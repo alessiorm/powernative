@@ -209,6 +209,24 @@ static void nq_flatten(nq_job *j,const uint8_t *p,unsigned depth) {
         p+=h.size;
     }
 }
+#ifdef __ANDROID__
+// Android: the Vulkan replay reads the game's objects (textures, programs, pool memory) when it records a job, and the game may finalize them as soon as its
+// submit returns. Recording later on this queue thread read freed objects (Captain Toad crashed in vkQueueSubmit opening its pause menu). So a submit or present
+// waits under nq_mu until its job is recorded, unless the queue's head is an event or sync wait (that may need a later submit from this very thread)
+static void nq_wait_recorded(nq_queue *q, nq_receipt *r) {
+    r->refs++;
+    for (;;) {
+        if (r->published) break;
+        nq_job *h = q->first; nq_node *n = h ? h->first : NULL;
+        if (n && (n->kind == NQ_EVENT || n->kind == NQ_SYNC)) break;
+        pthread_cond_wait(&nq_cv, &nq_mu);
+    }
+    nq_put(r);
+}
+#define NQ_WAIT_RECORDED(q, r) nq_wait_recorded((q), (r))
+#else
+#define NQ_WAIT_RECORDED(q, r) ((void)0)
+#endif
 static void nq_enqueue(nq_queue *q,nq_job *j) { if(q->last) q->last->next=j; else q->first=j; q->last=j; nq_put(q->tail); q->tail=j->receipt; q->tail->refs++; pthread_cond_broadcast(&nq_cv); }
 void nvn_queue_submit(queue_t *q,int count,const uint64_t *handles) {
     pthread_once(&nq_once,nq_start); nq_job *j=calloc(1,sizeof *j); if(!j) die("queue job allocation failed"); j->receipt=nq_new();
@@ -224,7 +242,7 @@ void nvn_queue_submit(queue_t *q,int count,const uint64_t *handles) {
         if(node->kind==NQ_FENCE) nq_set_sync((sync_t *)node->sync_source,node->receipt); else nq_snapshot_sync(node,node->sync_source);
         node->sync_source=NULL;
     }
-    nq_enqueue(nq_get(q),j); pthread_mutex_unlock(&nq_mu);
+    nq_queue *qq=nq_get(q); nq_enqueue(qq,j); NQ_WAIT_RECORDED(qq,j->receipt); pthread_mutex_unlock(&nq_mu);
 }
 // The window retains this logical receipt until it reacquires or finalizes that image.
 // Only replay turns it into a physical display ticket; present never waits on the guest thread.
@@ -234,7 +252,7 @@ uint64_t nvn_queue_present(queue_t *q,const tex_t *t,double period,const int cro
     j->receipt=nq_new(); j->frame=dm_nvn_frame_count(); nq_node *n=nq_append(j,NQ_PRESENT);
     n->texture=*t; mtl_tex_pin(t->serial); n->period=period; if(crop) memcpy(n->crop,crop,sizeof n->crop);
     pthread_mutex_lock(&nq_mu); j->receipt->refs++; uint64_t ticket=(uintptr_t)j->receipt;
-    nq_enqueue(nq_get(q),j); pthread_mutex_unlock(&nq_mu); return ticket;
+    nq_queue *qq=nq_get(q); nq_enqueue(qq,j); NQ_WAIT_RECORDED(qq,j->receipt); pthread_mutex_unlock(&nq_mu); return ticket;
 }
 void nvn_queue_present_release(uint64_t ticket) {
     if(!ticket) return; pthread_mutex_lock(&nq_mu); nq_put((nq_receipt *)(uintptr_t)ticket); pthread_mutex_unlock(&nq_mu);
