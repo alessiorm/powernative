@@ -532,7 +532,7 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
     // only reinterpretation DKB's level makes). A two-entry format list instead of a bare MUTABLE_FORMAT keeps Adreno's UBWC compression on the image; every other image
     // takes views of its own format only
     // DM_VK_UBWC=0: every colour image MUTABLE_FORMAT without a list, as before (any view format; no UBWC on Adreno)
-    int ubwc = VKA_ENV("DM_VK_UBWC", 1);   // live: images made from now on
+    int ubwc = VKA_ENV("DM_VK_UBWC", V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY);   // live: images made from now on. PowerVR has no UBWC: every colour image mutable, any view format (Ocarina's dynamic resolution outran the learned pairs: black world)
     VkFormat alt = f->kind == 0 && srgb_twin(f->vk) != f->vk ? srgb_twin(f->vk) : VK_FORMAT_UNDEFINED;
     VkFormat fls[6] = {f->vk, alt}; int nfl = 2;
     if (ubwc && f->kind == 0) { pthread_mutex_lock(&g_vlmu); im->nx = vl_formats(f->vk, im->w, im->h, im->xfmt, VL_PER_IMAGE); pthread_mutex_unlock(&g_vlmu); for (int k = 0; k < im->nx; k++) fls[nfl++] = im->xfmt[k]; }   // learned view formats
@@ -1901,7 +1901,9 @@ static VkImageView id_view(int id, VkCommandBuffer cb, uint8_t dim, int storage,
     if (!storage && !(im->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) return VK_NULL_HANDLE;
     // The sampled type must be the image format's class (float / sint / uint): another class is undefined in Vulkan
     int want = dim & DMSH_VK_DIM_SINT ? 2 : dim & DMSH_VK_DIM_UINT ? 1 : 0, have = im->f.kind == 1 ? 1 : im->f.kind == 2 ? 2 : 0;
-    if (want != have && !(im->f.kind >= 3 && want == 0)) return VK_NULL_HANDLE;
+    // A shader image written through a float declaration over an integer texture (Ocarina of Time's 1/4-size R16G16_UINT target, f8965bffbdf51d78): the Mac's Metal binds
+    // it as it is and the store keeps its bits; refused here it read as unbound, and the frame's exposure went white. DM_VK_STORAGE_ANYCLASS=0: refused as before
+    if (want != have && !(im->f.kind >= 3 && want == 0) && !(storage && im->f.kind <= 2 && VKA_ENV("DM_VK_STORAGE_ANYCLASS", 1))) return VK_NULL_HANDLE;
     if (imo) *imo = im;
     return view_of(&e, im, vt, storage);
 }
