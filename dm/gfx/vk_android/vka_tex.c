@@ -188,12 +188,77 @@ static int cpuw_take(uint64_t s, int add) {   // add: insert; else: remove and s
     }
 }
 
+// ---------- Compressed images on PowerVR: only the tiles inside the extent get memory (DM_VK_PAD_SPARSE) ----------
+// The PowerVR D-Series driver lays an ASTC image out on a block grid padded to powers of two: a 1365x1365 x90 ASTC 8x8 array asks for 120 MB for 53.8 MB of blocks
+// (x2.23), a 6144x6144 ASTC 5x5 for 85.3 MB for 30.8 MB (x2.78); flags, usage and the format list change nothing, and linear tiling has no ASTC (bcdec/texmemcheck.c,
+// 09.11.2026). As a sparse residency image the padding is address space only: binding the 4 KB pages of the tiles that overlap each level and the mip tails costs x1.17
+// and x1.02. Ocarina of Time's Kokiri Forest took the game to 13 GB and the low-memory killer. The binds go to the queue at once and are waited for (a new image: nothing
+// on the queue uses it yet). Only images worth it: 4 MiB or more, at least 1.3 times their blocks
+static int pad_sparse(vka_img *im, const VkImageCreateInfo *ci0, const vka_fmt *f, VkDeviceSize dense) {
+    if (!V.sparse_bind || !VKA_ENV("DM_VK_PAD_SPARSE", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)) return 0;
+    if (!compressed(f) || ci0->imageType != VK_IMAGE_TYPE_2D || ci0->samples != VK_SAMPLE_COUNT_1_BIT || dense < (4u << 20) || !f->bpb) return 0;
+    if (ci0->flags & (VK_IMAGE_CREATE_ALIAS_BIT | VK_IMAGE_CREATE_SPARSE_BINDING_BIT)) return 0;
+    double tight = 0;
+    for (uint32_t l = 0; l < ci0->mipLevels; l++) { uint32_t lw = ci0->extent.width >> l, lh = ci0->extent.height >> l; lw = lw ? lw : 1; lh = lh ? lh : 1;
+        tight += (double)((lw + f->bw - 1) / f->bw) * ((lh + f->bh - 1) / f->bh) * f->bpb; }
+    tight *= ci0->arrayLayers;
+    if ((double)dense < tight * 1.3) return 0;
+    VkImageCreateInfo ci = *ci0; ci.flags |= VK_IMAGE_CREATE_SPARSE_BINDING_BIT | VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT;
+    VkImageFormatProperties ip;
+    if (vk.vkGetPhysicalDeviceImageFormatProperties(V.pd, ci.format, ci.imageType, ci.tiling, ci.usage, ci.flags, &ip)) return 0;
+    VkImage img; if (vk.vkCreateImage(V.dev, &ci, NULL, &img)) return 0;
+    VkMemoryRequirements mr; vk.vkGetImageMemoryRequirements(V.dev, img, &mr);
+    uint32_t nr = 0; vk.vkGetImageSparseMemoryRequirements(V.dev, img, &nr, NULL);
+    VkSparseImageMemoryRequirements rq[4]; if (nr > 4) nr = 4; vk.vkGetImageSparseMemoryRequirements(V.dev, img, &nr, rq);
+    int k = -1; for (uint32_t i = 0; i < nr; i++) if (rq[i].formatProperties.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) k = (int)i;
+    VkDeviceSize page = mr.alignment;
+    if (k < 0 || !page) { vk.vkDestroyImage(V.dev, img, NULL); return 0; }
+    VkExtent3D g = rq[k].formatProperties.imageGranularity; uint32_t first = rq[k].imageMipTailFirstLod; if (first > ci.mipLevels) first = ci.mipLevels;
+    int single = (rq[k].formatProperties.flags & VK_SPARSE_IMAGE_FORMAT_SINGLE_MIPTAIL_BIT) != 0;
+    uint64_t ntile = 0;
+    for (uint32_t l = 0; l < first; l++) { uint32_t lw = ci.extent.width >> l, lh = ci.extent.height >> l; lw = lw ? lw : 1; lh = lh ? lh : 1;
+        ntile += (uint64_t)((lw + g.width - 1) / g.width) * ((lh + g.height - 1) / g.height); }
+    ntile *= ci.arrayLayers;
+    uint32_t ntail = first < ci.mipLevels && rq[k].imageMipTailSize ? (single ? 1 : ci.arrayLayers) : 0;
+    VkDeviceSize tailsz = (rq[k].imageMipTailSize + page - 1) / page * page, total = ntile * page + ntail * tailsz;
+    uint32_t mt = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+    if (!g.width || !g.height || (double)total > (double)dense * 0.85 || mt == UINT32_MAX || ntile > 4000000) { vk.vkDestroyImage(V.dev, img, NULL); return 0; }
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = total, .memoryTypeIndex = mt};
+    VkDeviceMemory dm; if (vk.vkAllocateMemory(V.dev, &ai, NULL, &dm)) { vk.vkDestroyImage(V.dev, img, NULL); return 0; }
+    VkSparseImageMemoryBind *b = malloc((size_t)ntile * sizeof *b); VkSparseMemoryBind *tb = ntail ? malloc(ntail * sizeof *tb) : NULL;
+    if (!b || (ntail && !tb)) { free(b); free(tb); vk.vkFreeMemory(V.dev, dm, NULL); vk.vkDestroyImage(V.dev, img, NULL); return 0; }
+    uint64_t n = 0; VkDeviceSize off = 0;
+    for (uint32_t ly = 0; ly < ci.arrayLayers; ly++)
+        for (uint32_t l = 0; l < first; l++) { uint32_t lw = ci.extent.width >> l, lh = ci.extent.height >> l; lw = lw ? lw : 1; lh = lh ? lh : 1;
+            for (uint32_t y = 0; y < lh; y += g.height) for (uint32_t x = 0; x < lw; x += g.width, n++, off += page)
+                b[n] = (VkSparseImageMemoryBind){{VK_IMAGE_ASPECT_COLOR_BIT, l, ly}, {(int32_t)x, (int32_t)y, 0},
+                    {x + g.width <= lw ? g.width : lw - x, y + g.height <= lh ? g.height : lh - y, 1}, dm, off, 0}; }
+    for (uint32_t i = 0; i < ntail; i++, off += tailsz)
+        tb[i] = (VkSparseMemoryBind){rq[k].imageMipTailOffset + i * rq[k].imageMipTailStride, rq[k].imageMipTailSize, dm, off, 0};
+    VkSparseImageMemoryBindInfo ib = {img, (uint32_t)ntile, b}; VkSparseImageOpaqueMemoryBindInfo ob = {img, ntail, tb};
+    VkBindSparseInfo bi = {VK_STRUCTURE_TYPE_BIND_SPARSE_INFO, .imageOpaqueBindCount = ntail ? 1 : 0, .pImageOpaqueBinds = &ob, .imageBindCount = 1, .pImageBinds = &ib};
+    VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; VkFence fe; VkResult r = vk.vkCreateFence(V.dev, &fi, NULL, &fe);
+    if (!r) { pthread_mutex_lock(&V.qmu); r = vk.vkQueueBindSparse(V.q, 1, &bi, fe); pthread_mutex_unlock(&V.qmu);
+              if (!r) r = vk.vkWaitForFences(V.dev, 1, &fe, VK_TRUE, 2000000000ull); vk.vkDestroyFence(V.dev, fe, NULL); }
+    free(b); free(tb);
+    if (r) { static _Atomic int nr_; if (atomic_fetch_add(&nr_, 1) < 4) VRED("padded image as sparse: bind %d, the dense image instead", r);
+             vk.vkFreeMemory(V.dev, dm, NULL); vk.vkDestroyImage(V.dev, img, NULL); return 0; }
+    vk.vkDestroyImage(V.dev, im->img, NULL);   // the dense one: no memory bound to it yet
+    im->img = img; im->pad_mem = dm; im->bytes = total;
+    static _Atomic uint64_t saved; uint64_t sv = atomic_fetch_add(&saved, dense - total) + (dense - total);
+    static _Atomic int nl; int c = atomic_fetch_add(&nl, 1);
+    if (c < 8 || c % 200 == 0) VLOG("padded image as sparse: %ux%u x%u levels %u VkFormat %d: %.1f MiB bound instead of %.1f (blocks %.1f); %.0f MiB saved so far (%d images)",
+                                     ci.extent.width, ci.extent.height, ci.arrayLayers, ci.mipLevels, (int)ci.format, total / 1048576.0, dense / 1048576.0, tight / 1048576.0, sv / 1048576.0, c + 1);
+    return 1;
+}
+
 static void img_destroy(void *arg) {
     vka_img *im = arg;
     if (im->zold) { img_destroy(im->zold); im->zold = NULL; }   // (the zero-shared image it left: no holder is left either)
     for (view_ent *v = im->views, *n; v; v = n) { n = v->next; vk.vkDestroyImageView(V.dev, v->v, NULL); free(v); }
     if (im->rs) { vks_free(im->rs); vks_va_give(im->va); }   // (its binds dropped or run first)
     if (im->img) vk.vkDestroyImage(V.dev, im->img, NULL);
+    if (im->pad_mem) vk.vkFreeMemory(V.dev, im->pad_mem, NULL);   // (img_destroy runs after the GPU is done: vka_after)
     vka_imem_free(&im->m);   // after the image: its run or allocation (vka_after: the GPU is done with it)
     free(im->snap); free(im);
 }
@@ -522,6 +587,7 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
                  im->layers, base, im->levels, d->format, rtw, rth, vks_tiled(im->rs), mr.size / 1048576.0, st); }
         return im;
     }
+    if (!zs && !res && pad_sparse(im, &ci, f, mr.size)) { g_img_bytes += im->bytes; vka_mem_grew(im->bytes); return im; }
     int fresh = 0;
     if (zs && mt != UINT32_MAX) {   // the key: the whole create info (ALIAS_BIT in its flags), the format list, the memory type and requirements (images that may alias consistently)
         struct { VkImageCreateFlags fl; VkFormat f; VkImageType it; uint32_t w, h, dp, lv, ly, sm; VkImageUsageFlags u; uint32_t mt, nfl; VkFormat fls[6]; VkDeviceSize size, al; } k;
