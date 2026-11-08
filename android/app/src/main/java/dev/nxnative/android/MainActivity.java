@@ -42,13 +42,13 @@ import java.util.List;
  * readable width, centered on a wide window. The activity handles rotation itself (configChanges), so a size change builds the page again (onConfigurationChanged).
  */
 public final class MainActivity extends Activity {
-    private static final int PICK_GAME = 1, PICK_PACK = 2, PICK_DLL = 3, PICK_DRIVER = 4, PICK_NUP = 5;
+    private static final int PICK_GAME = 1, PICK_PACK = 2, PICK_DLL = 3, PICK_DRIVER = 4, PICK_NUP = 5, PICK_NSP = 50, PICK_PROD_KEYS = 51, PICK_TITLE_KEYS = 52;
 
     private final List<Game> games = new ArrayList<>();
     private LinearLayout gameBox;   // the game cards (refresh)
     private View accessCard;
     private BananaBackgroundView bananas;   // the drifting bananas behind the screen
-    private Ui.Setting overlayRow, resRow, capRow, lsfgRow, gpuRow, updateRow;
+    private Ui.Setting overlayRow, resRow, capRow, lsfgRow, gpuRow, updateRow, keysRow;
     private boolean resumed, settingsPage;
     private boolean merged;   // the list's duplicates were merged (Game.collapse) since this activity started
     private File pendingGame;   // a game folder (or .nup) waiting for its pack folder
@@ -168,6 +168,8 @@ public final class MainActivity extends Activity {
         gpuRow = new Ui.Setting(this, "🎮", "GPU driver", v -> GpuDriver.dialog(this, PICK_DRIVER)).chevron(this);   // custom GPU drivers (GpuDriver.java)
         sys.addView(gpuRow.view);
         sys.addView(new Ui.Setting(this, "📁", "Folders", v -> Folders.dialog(this)).value("Game, pack and save folders").chevron(this).view);   // the game, pack and save folders, kept across updates (Folders.java)
+        keysRow = new Ui.Setting(this, "🔑", "Import keys", v -> NspExtract.keysDialog(this, PICK_PROD_KEYS, PICK_TITLE_KEYS)).chevron(this);   // the user's prod.keys / title.keys for .nsp and .xci (NspExtract)
+        sys.addView(keysRow.view);
 
         Ui.add(content, Ui.section(this, "Help"), Ui.SECTION_GAP);
         LinearLayout help = settingsCard(content);
@@ -206,6 +208,7 @@ public final class MainActivity extends Activity {
         lsfgRow.value(!BuildConfig.NX_LSFG ? "Not in this build" : Lsfg.on(this) ? "On · " + Lsfg.multiplier(this) + "x" + (Lsfg.find(this) == null ? " · Lossless.dll missing" : "") : "Off");
         GpuDriver.Info d = GpuDriver.selected(this);
         gpuRow.value(d == null ? "System" : d.label());
+        keysRow.value(NspExtract.keysState(this));
     }
 
     @Override public void onWindowFocusChanged(boolean focus) {
@@ -312,7 +315,7 @@ public final class MainActivity extends Activity {
         TextView h = Ui.heading(this, "Add your game");
         h.setGravity(Gravity.CENTER);
         Ui.add(c, h, 12, Ui.wrap());
-        TextView t = Ui.small(this, "Pick your dump folder, the one with base/ (and updates/), or your game's .nup file.");
+        TextView t = Ui.small(this, "Pick your dump folder, the one with base/ (and updates/), your game's .nup file, or its .nsp / .xci files.");
         t.setGravity(Gravity.CENTER);
         Ui.add(c, t, 6, Ui.wrap());
         LinearLayout steps = Ui.row(this);
@@ -501,13 +504,14 @@ public final class MainActivity extends Activity {
         startActivityForResult(i, request);
     }
 
-    /** Add game: the dump is a folder (base/, updates/) or one .nup file (NUP.md); the user says which, then the system picker opens for it */
+    /** Add game: the dump is a folder (base/, updates/), one .nup file (NUP.md) or Switch files (.nsp / .xci: NspExtract); the user says which, then the system picker opens for it */
     void addGame() {
         if (needAccess()) return;
         new AlertDialog.Builder(this).setTitle("Add game: your dump is…")
-                .setItems(new String[] {"A folder (with base/, and updates/ if any)", "A .nup file"}, (d, w) -> {
+                .setItems(new String[] {"A folder (with base/, and updates/ if any)", "A .nup file", "Switch files (.nsp / .xci, with update and DLC)"}, (d, w) -> {
                     if (w == 0) pickFolder(PICK_GAME, "Pick your dump folder (with base/, and updates/ if any)");
-                    else pickNup();
+                    else if (w == 1) pickNup();
+                    else pickNsp();
                 })
                 .setNegativeButton("Cancel", null).show();
     }
@@ -520,11 +524,47 @@ public final class MainActivity extends Activity {
         startActivityForResult(i, PICK_NUP);
     }
 
+    /** The system file picker for one game's Switch files: its base game's .nsp or .xci, with its update and DLC files (several at once) */
+    private void pickNsp() {
+        if (!NspExtract.haveKeys(this)) {
+            new AlertDialog.Builder(this).setTitle("Import your keys first").setMessage("Reading .nsp and .xci files needs your console's prod.keys (and title.keys, if you have one). The app keeps a copy in its private storage.")
+                    .setPositiveButton("Import prod.keys", (d, w) -> NspExtract.pick(this, PICK_PROD_KEYS, "Pick your prod.keys")).setNegativeButton("Cancel", null).show();
+            return;
+        }
+        Toast.makeText(this, "Pick the game's .nsp or .xci, with its update and DLC files", Toast.LENGTH_LONG).show();
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse("content://com.android.externalstorage.documents/document/primary%3A"));
+        startActivityForResult(i, PICK_NSP);
+    }
+
+    /** Picked Switch files (one or several documents) → their /storage paths, extracted into a dump folder (NspExtract), which is then added as a picked dump */
+    private void nspPicked(Intent data) {
+        List<Uri> uris = new ArrayList<>();
+        ClipData clip = data.getClipData();
+        if (clip != null) for (int k = 0; k < clip.getItemCount(); k++) uris.add(clip.getItemAt(k).getUri());
+        else if (data.getData() != null) uris.add(data.getData());
+        List<File> files = new ArrayList<>();
+        for (Uri u : uris) {
+            String p = PathUtil.documentToPath(u);
+            if (p == null) { error("That file is not on this phone's storage by a path the app can read (" + u + "). Pick it from the phone's storage (☰ › the phone's name), not from Recent or Downloads."); return; }
+            files.add(new File(p));
+        }
+        if (!files.isEmpty()) NspExtract.add(this, files, this::gamePicked);
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (Ondevice.activityResult(this, request, result, data)) return;
         if (request == ReadinessActivity.REQUEST) { if (result == ReadinessActivity.FIX_DRIVER) GpuDriver.dialog(this, PICK_DRIVER); return; }   // its "Pick a GPU driver"
+        if (request == PICK_NSP) { if (result == RESULT_OK && data != null) nspPicked(data); return; }   // several files come as ClipData, without getData()
         if (result != RESULT_OK || data == null || data.getData() == null) return;
+        if (request == PICK_PROD_KEYS || request == PICK_TITLE_KEYS) {
+            String err = NspExtract.importKeys(this, data.getData(), request == PICK_TITLE_KEYS);
+            if (err == null) Toast.makeText(this, request == PICK_TITLE_KEYS ? "title.keys imported" : "prod.keys imported", Toast.LENGTH_LONG).show();
+            else error(err);
+            refreshSettings();
+            return;
+        }
         if (request == PICK_DRIVER) { GpuDriver.picked(this, data.getData()); return; }
         if (PackUi.documentResult(this, request, data.getData())) return;
         if (request == PICK_NUP) {

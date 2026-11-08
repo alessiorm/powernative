@@ -16,7 +16,9 @@
 // Keys of a package: nx_extract <prod.keys> --keys <NSP, NSZ, XCI or XCZ>... checks that the keys open every NCA (an NCZ by its header, which nsz keeps as it was) without extracting anything.
 //   Keys older than a game (a prod.keys dumped from a console on older firmware) lack the newer master key and every key derived from it; the newest key missing is named with the firmware
 //   it came with, exit code 6. Extraction, --aoc and --contents run the same check before reading the NCAs it covers (LibHac would stop on the first such NCA with an unhandled MissingKeyException).
-// Title keys come from the common tickets (.tik) inside the NSPs, so only prod.keys is needed; key values are never printed.
+// Title keys come from the common tickets (.tik) inside the NSPs, so only prod.keys is needed; a title.keys beside prod.keys (rights ID = title key lines, as Eden reads it) is read too,
+//   for a package whose ticket is personalized. Key values are never printed.
+// --dump writes the code and data as lower-case exefs/ and romfs/ folders (the dump layout of scripts/pack_dump.py: <out dir> is base/ or updates/<version>/), not ExeFS/ and RomFS/.
 // The base game may also be a cartridge dump (.xci, Monster Hunter Rise): its secure partition holds the NCAs, which carry their keys in the key area (no ticket).
 //   When the cartridge also carries an update (1G+1U), only the base game's NCAs (those its Application content meta lists) are read; the update comes from the update NSP.
 using System;
@@ -41,7 +43,7 @@ using Path = System.IO.Path;
 static class P {
     [DllImport("libc", SetLastError = true)] static extern int clonefile(string src, string dst, uint flags);
 
-    static int Main(string[] a) {
+    internal static int Main(string[] a) {   // internal: the Android library's entry (dm/tools/nx_extract_android/Entry.cs) calls it
         try { return Run(a); }
         catch (KeysMissing e) { Console.WriteLine($"[RED] {e.Message}"); return 6; }
         // The tables a filesystem opens from fail the hash check (Mario & Luigi: Brothership's update: its Program NCA does not match its content ID): no file can be listed, so no file can be
@@ -55,6 +57,8 @@ static class P {
     static int Run(string[] a) {
         bool manifest = Array.IndexOf(a, "--manifest") >= 0; a = Array.FindAll(a, s => s != "--manifest");
         bool image = Array.IndexOf(a, "--romfs-image") >= 0; a = Array.FindAll(a, s => s != "--romfs-image");
+        bool dump = Array.IndexOf(a, "--dump") >= 0; a = Array.FindAll(a, s => s != "--dump");
+        string exeName = dump ? "exefs" : "ExeFS", romName = dump ? "romfs" : "RomFS";
         g_allow = Array.IndexOf(a, "--allow-damaged") >= 0; a = Array.FindAll(a, s => s != "--allow-damaged");
         string prog = Array.Find(a, s => s.StartsWith("--program=")); a = Array.FindAll(a, s => !s.StartsWith("--program="));
         ulong? progId = prog == null ? null : Convert.ToUInt64(prog.Substring(10), 16);
@@ -64,10 +68,10 @@ static class P {
         // always names the one it packs. Without it every Application content meta's NCAs are kept and the lowest Program NCA is the game
         ulong? app = null; int ai = Array.IndexOf(a, "--app");
         if (ai >= 0 && ai + 1 < a.Length) { app = Convert.ToUInt64(a[ai + 1], 16); var rest = new List<string>(a); rest.RemoveRange(ai, 2); a = rest.ToArray(); }
-        if (a.Length >= 3 && a[1] == "--contents") return Contents(ExternalKeyReader.ReadKeyFile(a[0]), a[2..]);
-        if (a.Length >= 3 && a[1] == "--keys") return Keys(ExternalKeyReader.ReadKeyFile(a[0]), a[2..]);
-        if (a.Length < 4) { Console.Error.WriteLine("usage: nx_extract <prod.keys> <base.nsp> <update.nsp|-> <out dir> [base RomFS dir] [--app <title ID>] [--program=<title ID>] [--list] [--html] [--romfs-image|--manifest] [--allow-damaged]\n       nx_extract <prod.keys> --aoc <dlc.nsp> <out dir or image> [<DLC title ID>] [--romfs-image]\n       nx_extract <prod.keys> --contents <nsp|nsz|xci|xcz>...\n       nx_extract <prod.keys> --keys <nsp|nsz|xci|xcz>..."); return 2; }
-        KeySet ks = ExternalKeyReader.ReadKeyFile(a[0]);
+        if (a.Length >= 3 && a[1] == "--contents") return Contents(ReadKeys(a[0]), a[2..]);
+        if (a.Length >= 3 && a[1] == "--keys") return Keys(ReadKeys(a[0]), a[2..]);
+        if (a.Length < 4) { Console.Error.WriteLine("usage: nx_extract <prod.keys> <base.nsp> <update.nsp|-> <out dir> [base RomFS dir] [--app <title ID>] [--program=<title ID>] [--list] [--html] [--romfs-image|--manifest|--dump] [--allow-damaged]\n       nx_extract <prod.keys> --aoc <dlc.nsp> <out dir or image> [<DLC title ID>] [--romfs-image]\n       nx_extract <prod.keys> --contents <nsp|nsz|xci|xcz>...\n       nx_extract <prod.keys> --keys <nsp|nsz|xci|xcz>..."); return 2; }
+        KeySet ks = ReadKeys(a[0]);
         if (a[1] == "--aoc") return Aoc(ks, a[2], a[3], image, a.Length > 4 ? Convert.ToUInt64(a[4], 16) : null);
         // each by its own content meta: a merged package (base game + update + DLC in one NSP, a cartridge dump with its update) is given as both the base game and the update,
         // and the base game's Program NCA and the update's have the same title ID, so without the filter the update would be layered on itself or on the wrong base
@@ -125,8 +129,8 @@ static class P {
             return 4;
         }
         // Code section: the update's ExeFS is complete; opening it layered over the base gives the same result
-        Copy(() => updProg != null ? baseProg.OpenFileSystemWithPatch(updProg, NcaSectionType.Code, IntegrityCheckLevel.ErrorOnInvalid) : baseProg.OpenFileSystem(NcaSectionType.Code, IntegrityCheckLevel.ErrorOnInvalid), Path.Combine(outDir, "ExeFS"), null);
-        string[] mods = Directory.GetFiles(Path.Combine(outDir, "ExeFS")); Array.Sort(mods, StringComparer.Ordinal);
+        Copy(() => updProg != null ? baseProg.OpenFileSystemWithPatch(updProg, NcaSectionType.Code, IntegrityCheckLevel.ErrorOnInvalid) : baseProg.OpenFileSystem(NcaSectionType.Code, IntegrityCheckLevel.ErrorOnInvalid), Path.Combine(outDir, exeName), null);
+        string[] mods = Directory.GetFiles(Path.Combine(outDir, exeName)); Array.Sort(mods, StringComparer.Ordinal);
         foreach (string p in mods) {   // build ID of every NSO module (main, sdk, subsdk*, rtld...)
             if (new FileInfo(p).Length < 0x50) continue;
             byte[] h = new byte[0x50]; using (var f = File.OpenRead(p)) f.ReadExactly(h);
@@ -136,7 +140,7 @@ static class P {
         // Preserve the extraction layout without asking LibHac to open an absent section.
         if (!baseProg.SectionExists(1) && (updProg == null || !updProg.SectionExists(1))) {
             if (image && !manifest) WriteImage(null, Path.Combine(outDir, "RomFS.img"));
-            else if (!manifest) Directory.CreateDirectory(Path.Combine(outDir, "RomFS"));
+            else if (!manifest) Directory.CreateDirectory(Path.Combine(outDir, romName));
             if (manifest) File.WriteAllText(Path.Combine(outDir, "romfs_manifest.tsv"), "# path\tbytes\tfirst 32 bytes (hex)\n");
             Console.WriteLine("program has no data section: empty RomFS");
             return Damaged();
@@ -147,8 +151,13 @@ static class P {
         g_lenient = () => Romfs(IntegrityCheckLevel.IgnoreOnInvalid);
         if (manifest) Manifest(romfs, Path.Combine(outDir, "romfs_manifest.tsv"));
         else if (image) WriteImage(romfs, Path.Combine(outDir, "RomFS.img"));
-        else Copy(romfs, Path.Combine(outDir, "RomFS"), cmpDir);
+        else Copy(romfs, Path.Combine(outDir, romName), cmpDir);
         return Damaged();
+    }
+
+    static KeySet ReadKeys(string prod) {   // prod.keys, and title.keys when it is beside it
+        string title = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(prod)), "title.keys");
+        return ExternalKeyReader.ReadKeyFile(prod, File.Exists(title) ? title : null);
     }
 
     // Every content meta of each package (the header says what is printed): the NSP script's scan of an NSP folder, one run for all its packages. Only headers and the meta NCAs are read
