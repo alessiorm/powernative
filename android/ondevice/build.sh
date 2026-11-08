@@ -58,6 +58,8 @@ $=CC $EXT -o $SP/lz4/block/_block.$SFX $L/lz4/block/_block.c $L/lz4libs/lz4.c $L
 # zbic: one extension module from its two C files, as its setup.py builds it
 ZB=$W/src/zbic-1.0.1.post1
 $=CC $EXT -DZSTD_ZBIC_SUPPORT=1 -I$ZB/src -o $SP/zbic.$SFX $ZB/src/module.c $ZB/src/zstd.c
+# yaz0c: Yaz0 in C for shader_split.py (Captain Toad / 3D World RomFS is .szs; the pure-Python loop took a quarter of an hour on the phone)
+$=CC $EXT -o $SP/yaz0c.$SFX $HERE/yaz0c.c
 # libnxpack.so (dm_pack.c: the C entry and the JNI one, class dev.nxnative.android.PackNative) and the test runner
 cp $P/lib/libpython3.14.so $S/lib/
 $=CC -shared -fPIC -O2 -Wall -I$INC -o $S/lib/libnxpack.so $HERE/dm_pack.c -L$P/lib -lpython3.14 -Wl,-z,max-page-size=16384

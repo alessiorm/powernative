@@ -2515,9 +2515,14 @@ def ungzip(d, label):
     return out
 
 
+try: import yaz0c as _yaz0c   # the on-device packer's C decoder (android/ondevice/yaz0c.c); elsewhere the Python loop below
+except ImportError: _yaz0c = None
 def yaz0(s, label='Yaz0'):
     """Yaz0 decompression (Super Mario 3D World + Bowser's Fury: almost all of RomFS is .szs = SARC wrapped in Yaz0). Pure Python runs at about 20–45 MB/s per core, under a minute for the whole 4.7 GB RomFS in parallel, and needs no extra dependency.
     Group header bits: 1 = one literal byte; 0 = back-reference, 2 bytes {length high nibble, 12-bit distance} (distance + 1); length 0 reads one more byte + 0x12, else + 2. Overlapping copies are expanded by their period"""
+    if _yaz0c:
+        try: return _yaz0c.decompress(s)
+        except ValueError as e: red(f'{label}: {e}')
     n = int.from_bytes(s[4:8], 'big'); out = bytearray(); si = 16
     try:
         while len(out) < n:
