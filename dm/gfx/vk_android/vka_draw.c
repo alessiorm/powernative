@@ -1351,11 +1351,11 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (bad) { g_skipped++; return; }
     if (!sh[5]) SKIP("dispatch with no compute shader bound: skipped");
     vka_layout lay; if (!vka_layout_of(sh, 1, &lay)) SKIP("dispatch skipped: no pipeline layout");
-    // DM_VK_CS_SKIP=<key>,<key>...: compute programs whose dispatches are skipped and whose pipelines are never made. Ocarina of Time's movie network (nine programs,
+    // DM_VK_CS_SKIP=<key>,<key>...: compute programs whose dispatches are skipped and whose pipelines are never made. Ocarina of Time's movie network (ten programs,
     // ~1.2 s of GPU a frame on the PowerVR DXT-48-1536, one of them 137 s to compile) shows its movies black with them skipped and keeps the game at its frame rate
     { const char *cs_skip = getenv("DM_VK_CS_SKIP"); char kx[17];
       if (!cs_skip && DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)   // DM_VK_CS_SKIP= (empty) runs them
-          cs_skip = "ba079f68ae288dba,a8b4fb48fee0ccf8,e2eebd7ba18fe35f,e6be82d835fbe4d3,9442573ee4ace011,0a56002cdc7e1fce,d15370a382630d4e,7f7ff0f36b54d90f,5a7d69b067a7f011";
+          cs_skip = "ba079f68ae288dba,a8b4fb48fee0ccf8,e2eebd7ba18fe35f,e6be82d835fbe4d3,9442573ee4ace011,0a56002cdc7e1fce,d15370a382630d4e,7f7ff0f36b54d90f,5a7d69b067a7f011,4f41ccf24f163e0d";
       if (cs_skip && *cs_skip) { snprintf(kx, sizeof kx, "%016llx", (unsigned long long)sh[5]->key); if (strstr(cs_skip, kx)) { g_skipped++; return; } } }
     VkPipeline p = vka_cs_pipeline(sh[5], &lay);
     if (vka_nan_on()) vka_tex_watch_dispatch(sh[5]->key);
