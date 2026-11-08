@@ -180,6 +180,8 @@ tasks.register('apk', Copy) {
 // -PnxPackStage=<that stage> (or the environment's NX_PACK_STAGE) names it. Into the APK go:
 //   lib/arm64-v8a/libpython3.14.so, libnxpack.so      (jniLibs: loaded by PackNative in the :pack process only)
 //   lib/arm64-v8a/libdmsh_xlate.so, libSPIRV-Tools-shared.so   the translator and the validator, which vk_android_build.py loads through ctypes in that process
+//   lib/arm64-v8a/libnx_extract.so, libssl.so, libcrypto.so   when the stage has them (dm/tools/nx_extract_android/build.sh): .nsp / .xci extraction (NspExtract, the
+//                            launcher's process) with the OpenSSL .NET's crypto needs on bionic; all three or none (without OpenSSL the library would abort its process)
 //   assets/pack/python.zip   the Python home (lib/python3.14 with lib-dynload, capstone, lz4), unpacked to filesDir by PackNative
 //   assets/pack/tools.zip    the repository's tools the job runs (scripts, dm/tools, dm/games/<game>, dm/gfx/tools without the Mac binaries, and the other sources DMSH_CHAIN
 //                            hashes), likewise
@@ -191,8 +193,10 @@ if (nxPackEngine == 'native') {
     def nxPack = layout.buildDirectory.dir('nxpack')
     def need = ['lib/libpython3.14.so', 'lib/libnxpack.so', 'lib/libdmsh_xlate.so', 'lib/libSPIRV-Tools-shared.so', 'python/lib/python3.14/os.py']
     need.each { if (!new File(stage, it).isFile()) throw new GradleException("$stage has no $it: run android/ondevice/build.sh <work dir> (it makes <work dir>/stage)") }
+    def nsp = ['lib/libnx_extract.so', 'lib/libssl.so', 'lib/libcrypto.so'].findAll { new File(stage, it).isFile() }
+    if (nsp && nsp.size() != 3) throw new GradleException("$stage has only ${nsp.join(', ')} of libnx_extract.so, libssl.so, libcrypto.so: dm/tools/nx_extract_android/build.sh <dir> lib, then ssl, makes all three")
     def jni = tasks.register('nxPackJni', Sync) {
-        from(new File(stage, 'lib')) { include 'libpython3.14.so', 'libnxpack.so', 'libdmsh_xlate.so', 'libSPIRV-Tools-shared.so' }
+        from(new File(stage, 'lib')) { include 'libpython3.14.so', 'libnxpack.so', 'libdmsh_xlate.so', 'libSPIRV-Tools-shared.so', 'libnx_extract.so', 'libssl.so', 'libcrypto.so' }
         into nxPack.map { it.dir('jni/arm64-v8a') }
     }
     def pyZip = tasks.register('nxPackPython', Zip) {

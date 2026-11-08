@@ -1,0 +1,33 @@
+<!-- nx_extract for Android: the same Program.cs (../nx_extract), compiled with .NET NativeAOT for linux-bionic-arm64, so the phone extracts the user's own .nsp / .xci itself
+     (the launcher's Add game › Switch files, android/app NspExtract.java). Built like dm/gfx/tools/dmsh_xlate_android (build.sh: an executable for adb shell tests and
+     libnx_extract.so for the app). Its own file is Entry.cs (the library's exported entries: a C one for ctypes / tests, a JNI one for the launcher).
+     LibHac's AES and SHA-256 are .NET's System.Security.Cryptography, which on bionic is OpenSSL: Android ships none (its BoringSSL lacks symbols .NET wants), so the
+     APK carries OpenSSL 3 built with the NDK (build.sh ssl: libssl.so, libcrypto.so; .NET's shim opens the unversioned libssl.so on Android).
+     dotnet build -p:RuntimeIdentifier= -p:PublishAot=false builds it for the host (a syntax check: the executable is nx_extract itself). -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>nx_extract</AssemblyName>
+    <RootNamespace>nx_extract</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <PublishAot>true</PublishAot>
+    <RuntimeIdentifier>linux-bionic-arm64</RuntimeIdentifier>
+    <!-- NativeAOT for bionic is linked with the NDK's clang (build.sh); the SDK calls that a cross-OS build -->
+    <DisableUnsupportedError>true</DisableUnsupportedError>
+    <PublishAotUsingRuntimePack>true</PublishAotUsingRuntimePack>
+    <!-- the summary lines ("N files 71.4 MB") stay with a point, as in ../nx_extract -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../nx_extract/Program.cs" />
+    <Compile Include="Entry.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="LibHac" Version="0.19.0" />
+    <!-- LibHac is kept whole: the trimmer cannot see everything it reaches by reflection (its key tables, result names) -->
+    <TrimmerRootAssembly Include="LibHac" />
+  </ItemGroup>
+</Project>

@@ -31,3 +31,8 @@ taps it, from the public GitHub release pages of [MrPurple666/purple-turnip](htt
 [K11MCH1/AdrenoToolsDrivers](https://github.com/K11MCH1/AdrenoToolsDrivers), [whitebelyash/freedreno_turnip-CI](https://github.com/whitebelyash/freedreno_turnip-CI),
 [Weab-chan/freedreno_turnip-CI](https://github.com/Weab-chan/freedreno_turnip-CI) and [crueter/GameHub-8Elite-Drivers](https://github.com/crueter/GameHub-8Elite-Drivers);
 thanks to their authors. Each download keeps its own licence: Mesa's Turnip driver is MIT-licensed, Qualcomm's Adreno driver binaries are proprietary.
+
+Switch files (`.nsp`, `.xci`) are read by `libnx_extract.so` ([`dm/tools/nx_extract_android`](../dm/tools/nx_extract_android/build.sh), when the stage has it): the repository's
+`nx_extract` with [LibHac](https://github.com/Thealexbarney/LibHac) by Alex Barney (MIT), compiled with .NET NativeAOT (the .NET runtime is MIT), and
+[OpenSSL](https://www.openssl.org/) 3 (`libssl.so`, `libcrypto.so`, Apache-2.0, [its license](https://www.openssl.org/source/license.html)), which .NET's crypto uses on
+Android. No keys are in this repository or in an APK: the user imports their own `prod.keys` (and `title.keys`), which the app keeps in its private storage only.
