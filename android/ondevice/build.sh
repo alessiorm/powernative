@@ -70,5 +70,8 @@ if [[ $WHAT == all || $WHAT == tools ]]; then
   zsh $G/build.sh $W/xlate lib > $W/xlate.log 2>&1 || { tail -20 $W/xlate.log; echo "[RED] the translator did not build (log: $W/xlate.log)"; exit 1; }
   zsh $G/build_spirv_tools.sh $W/spvtools > $W/spvtools.log 2>&1 || { tail -20 $W/spvtools.log; echo "[RED] SPIRV-Tools did not build (log: $W/spvtools.log)"; exit 1; }
   cp $W/xlate/lib/libdmsh_xlate.so $W/spvtools/libSPIRV-Tools-shared.so $S/lib/
+  # nx_extract (NSP / XCI with the player's keys, NspExtract.java) and the OpenSSL its .NET crypto loads on bionic
+  zsh $HERE/../../dm/tools/nx_extract_android/build.sh $W/nxx lib > $W/nxx.log 2>&1 && zsh $HERE/../../dm/tools/nx_extract_android/build.sh $W/nxx ssl >> $W/nxx.log 2>&1 || { tail -20 $W/nxx.log; echo "[RED] nx_extract did not build (log: $W/nxx.log)"; exit 1; }
+  cp $W/nxx/lib/libnx_extract.so $W/nxx/lib/libssl.so $W/nxx/lib/libcrypto.so $S/lib/
 fi
 du -sh $S/lib/* $S/python $S/bin/*
