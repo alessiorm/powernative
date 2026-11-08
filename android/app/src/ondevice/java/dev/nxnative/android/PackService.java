@@ -498,6 +498,14 @@ public final class PackService extends Service {
         try {
             File want = new File(PackNative.repo(), "dm/games/" + j.titleId() + "/shader_map.tsv");
             if (java.util.Arrays.equals(Files.readAllBytes(want.toPath()), Files.readAllBytes(have.toPath()))) return null;
+            // Another split of the same shaders (a dump without the profile's DLC, other RomFS order): vk_android_build.py reads each shader by its key
+            // (locate), so what counts is that every (stage, key) of the profile's map is in the split's. Missing keys still stop the step, as before
+            java.util.Set<String> got = new java.util.HashSet<>();
+            for (String l : Files.readAllLines(have.toPath())) { String[] c = l.split("	"); if (c.length >= 4 && !l.startsWith("#")) got.add(c[2] + " " + c[3]); }
+            int miss = 0, all = 0;
+            for (String l : Files.readAllLines(want.toPath())) { String[] c = l.split("	"); if (c.length < 4 || l.startsWith("#") || c[0].equals("package")) continue; all++; if (!got.contains(c[2] + " " + c[3])) miss++; }
+            Log.i(TAG, "split: " + all + " profile shaders, " + miss + " not in the dump's map (byte-for-byte different map: another split)");
+            if (miss == 0 && all > 0) return null;
         } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
             return "cannot compare the dump's shaders with the app's list: " + e.getMessage();
         }
