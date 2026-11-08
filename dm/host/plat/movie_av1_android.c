@@ -100,7 +100,11 @@ static void drain(mav1 *a, int64_t wait_us) {
         AMediaCodec_releaseOutputBuffer(a->c, (size_t)i, false);
     }
 }
+// shortcut: Ocarina of Time's movies go through its movie network, which is skipped on the PowerVR (vka_draw.c DM_VK_CS_SKIP): they would play black for minutes.
+// Refused pictures end each movie at once (the game goes on, as before AV1 decoding). DM_AV1=1 decodes them; upgrade when the network runs, or its output is replaced
+static int movies_off(void) { const char *e = getenv("DM_AV1"); return e && *e ? *e == '0' : DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000); }
 int mav1_decode(mav1 *a, const uint8_t *data, size_t n, mav1_picture *out) {
+    if (movies_off()) { if (!a->red++) LOG("[RED] movie: AV1 movies off for this game (DM_AV1=1 decodes them): the movie ends at once"); return -1; }
     if (!a->c) { if (!has_sequence_header(data, n)) return 0; if (!open_codec(a)) return -1; }
     ssize_t i = -1;
     for (int k = 0; k < 50 && i < 0; k++) { i = AMediaCodec_dequeueInputBuffer(a->c, 10000); if (i < 0) drain(a, 10000); }   // a full decoder frees inputs only when its outputs are taken
