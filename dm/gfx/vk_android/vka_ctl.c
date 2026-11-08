@@ -162,6 +162,7 @@ static pthread_mutex_t g_smu = PTHREAD_MUTEX_INITIALIZER;
 static char g_shot_path[1024]; static _Atomic int g_shot_want;
 static VkBuffer g_sbuf; static VkDeviceMemory g_smem; static void *g_smap; static VkDeviceSize g_ssize;
 static struct { int on, w, h, fmt, flip; uint64_t frame; } g_rec_shot;
+static vka_img *g_shot_hold;   // DM_VK_SHOT_SERIAL's image, held until the next screenshot
 static char g_ctl_dir[1024];
 static void ctl_dir(void) {
     if (g_ctl_dir[0]) return;
@@ -188,7 +189,8 @@ static int shot_buf(VkDeviceSize n) {
 }
 static int shot_bpp(VkFormat f) {
     switch (f) {
-    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB: case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_B8G8R8A8_SRGB: case VK_FORMAT_A2B10G10R10_UNORM_PACK32: return 4;
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB: case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_B8G8R8A8_SRGB: case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+    case VK_FORMAT_B10G11R11_UFLOAT_PACK32: return 4;
     case VK_FORMAT_R16G16B16A16_SFLOAT: return 8;
     default: return 0;
     }
@@ -197,6 +199,11 @@ void vka_ctl_shot_record(VkCommandBuffer cb, vka_img *im, int cx, int cy, int cw
     g_rec_shot.on = 0;
     if (!atomic_load_explicit(&g_shot_want, memory_order_relaxed) || !im || !im->inited) return;
     atomic_store(&g_shot_want, 0);
+    // DM_VK_SHOT_SERIAL=<serial>: the texture of that serial instead of the window texture (an intermediate target: is the scene drawn at all), whole
+    { const char *e = getenv("DM_VK_SHOT_SERIAL"); uint64_t sn = e && *e ? strtoull(e, NULL, 10) : 0; vka_img *o = sn ? vka_tex_acquire(sn) : NULL;
+      if (sn && !o) VLOG("ctl: screenshot: no image of serial %llu", (unsigned long long)sn);
+      if (o) { if (g_shot_hold) vka_tex_drop(g_shot_hold); g_shot_hold = o; im = o; cx = cy = 0; cw = (int)o->w; ch = (int)o->h;
+               VLOG("ctl: screenshot of serial %llu: %ux%u VkFormat %d", (unsigned long long)sn, o->w, o->h, (int)o->f.vk); } }
     int bpp = shot_bpp(im->f.vk);
     if (!bpp || im->samples != 1 || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT) { VLOG("ctl: screenshot: the window texture's format %d is not one the writer takes (RGBA8, BGRA8, RGB10A2, RGBA16F)", im->f.vk); return; }
     if (cx < 0 || cy < 0 || cw <= 0 || ch <= 0 || (uint32_t)(cx + cw) > im->w || (uint32_t)(cy + ch) > im->h) { cx = cy = 0; cw = (int)im->w; ch = (int)im->h; }
@@ -249,7 +256,9 @@ void vka_ctl_shot_done(VkFence fence) {   // present thread, after the present's
         else {
             const uint8_t *s = (const uint8_t *)g_smap + (size_t)sy * w * 4;
             for (int x = 0; x < w; x++, s += 4) {
-                if (fmt == VK_FORMAT_A2B10G10R10_UNORM_PACK32) { uint32_t p; memcpy(&p, s, 4); d[3 * x] = (uint8_t)((p & 1023) >> 2); d[3 * x + 1] = (uint8_t)((p >> 10 & 1023) >> 2); d[3 * x + 2] = (uint8_t)((p >> 20 & 1023) >> 2); }
+                if (fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32) { uint32_t p; memcpy(&p, s, 4);   // 11/11/10-bit floats: as halves (5-bit exponent, mantissa shifted up)
+                    d[3 * x] = half8((uint16_t)((p & 2047) << 4)); d[3 * x + 1] = half8((uint16_t)((p >> 11 & 2047) << 4)); d[3 * x + 2] = half8((uint16_t)((p >> 22 & 1023) << 5)); }
+                else if (fmt == VK_FORMAT_A2B10G10R10_UNORM_PACK32) { uint32_t p; memcpy(&p, s, 4); d[3 * x] = (uint8_t)((p & 1023) >> 2); d[3 * x + 1] = (uint8_t)((p >> 10 & 1023) >> 2); d[3 * x + 2] = (uint8_t)((p >> 20 & 1023) >> 2); }
                 else if (fmt == VK_FORMAT_B8G8R8A8_UNORM || fmt == VK_FORMAT_B8G8R8A8_SRGB) { d[3 * x] = s[2]; d[3 * x + 1] = s[1]; d[3 * x + 2] = s[0]; }
                 else { d[3 * x] = s[0]; d[3 * x + 1] = s[1]; d[3 * x + 2] = s[2]; }
             }
