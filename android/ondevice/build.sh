@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds the on-device packer's native side (android/ONDEVICE.md) on the Mac, the stage the APK takes (build.gradle -PnxPackStage=<work dir>/stage):
+# Builds the on-device packer's native side (android/ONDEVICE.md) on the Mac or Linux (GitHub Actions: build-src.yml in the build repo), the stage the APK takes (build.gradle -PnxPackStage=<work dir>/stage):
 #   python: the official CPython 3.14 Android build, Capstone 5 and python-lz4 built with the NDK, and libnxpack.so (dm_pack.c)
 #   tools:  the translator (dm/gfx/tools/dmsh_xlate_android/build.sh lib: libdmsh_xlate.so, NativeAOT, .NET 10 SDK) and SPIRV-Tools' validator
 #           (build_spirv_tools.sh: libSPIRV-Tools-shared.so), which vk_android_build.py loads through ctypes on the phone
@@ -13,7 +13,7 @@
 set -e
 W=${1:?usage: build.sh <work dir> [all|python|tools]}; WHAT=${2:-all}; HERE=${0:A:h}
 mkdir -p $W; W=${W:A}
-NDK=${ANDROID_NDK_HOME:-$(ls -d ~/Library/Android/sdk/ndk/* 2>/dev/null | sort -V | tail -1)}
+NDK=${ANDROID_NDK_HOME:-$(ls -d ${ANDROID_HOME:-$HOME/Library/Android/sdk}/ndk/* 2>/dev/null | sort -V | tail -1)}
 [ -d "$NDK/toolchains/llvm/prebuilt" ] || { echo "[RED] no Android NDK (set ANDROID_NDK_HOME)"; exit 1; }
 BIN=$(ls -d $NDK/toolchains/llvm/prebuilt/*/bin | head -1)
 CC="$BIN/clang --target=aarch64-linux-android33"
