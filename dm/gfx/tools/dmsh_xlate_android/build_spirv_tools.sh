@@ -6,7 +6,7 @@
 # Usage: build_spirv_tools.sh <work dir> [tag]   → <work dir>/libSPIRV-Tools-shared.so (stripped, 16 KB pages). Sources and the build go into <work dir> (keep it off the home folder)
 set -e
 W=${1:?usage: build_spirv_tools.sh <work dir> [tag]}; TAG=${2:-vulkan-sdk-1.4.363.0}
-NDK=${ANDROID_NDK_HOME:-$(ls -d ~/Library/Android/sdk/ndk/* 2>/dev/null | sort -V | tail -1)}
+NDK=${ANDROID_NDK_HOME:-$(ls -d ${ANDROID_HOME:-$HOME/Library/Android/sdk}/ndk/* 2>/dev/null | sort -V | tail -1)}
 [ -d "$NDK/toolchains/llvm/prebuilt" ] || { echo "[RED] no Android NDK (set ANDROID_NDK_HOME)"; exit 1; }
 mkdir -p $W; W=${W:A}
 [ -d $W/src ] || git clone -q --depth 1 -b $TAG https://github.com/KhronosGroup/SPIRV-Tools.git $W/src
