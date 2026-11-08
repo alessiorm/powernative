@@ -193,10 +193,10 @@ static int cpuw_take(uint64_t s, int add) {   // add: insert; else: remove and s
 // (x2.23), a 6144x6144 ASTC 5x5 for 85.3 MB for 30.8 MB (x2.78); flags, usage and the format list change nothing, and linear tiling has no ASTC (bcdec/texmemcheck.c,
 // 09.11.2026). As a sparse residency image the padding is address space only: binding the 4 KB pages of the tiles that overlap each level and the mip tails costs x1.17
 // and x1.02. Ocarina of Time's Kokiri Forest took the game to 13 GB and the low-memory killer. The binds go to the queue at once and are waited for (a new image: nothing
-// on the queue uses it yet). Only images worth it: 4 MiB or more, at least 1.3 times their blocks
+// on the queue uses it yet). Only images worth it: DM_VK_PAD_SPARSE_KB (128) or more, at least 1.3 times their blocks (most of a game's textures are under 4 MiB)
 static int pad_sparse(vka_img *im, const VkImageCreateInfo *ci0, const vka_fmt *f, VkDeviceSize dense) {
     if (!V.sparse_bind || !VKA_ENV("DM_VK_PAD_SPARSE", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)) return 0;
-    if (!compressed(f) || ci0->imageType != VK_IMAGE_TYPE_2D || ci0->samples != VK_SAMPLE_COUNT_1_BIT || dense < (4u << 20) || !f->bpb) return 0;
+    if (!compressed(f) || ci0->imageType != VK_IMAGE_TYPE_2D || ci0->samples != VK_SAMPLE_COUNT_1_BIT || dense < (VkDeviceSize)VKA_ENV("DM_VK_PAD_SPARSE_KB", 128) * 1024 || !f->bpb) return 0;
     if (ci0->flags & (VK_IMAGE_CREATE_ALIAS_BIT | VK_IMAGE_CREATE_SPARSE_BINDING_BIT)) return 0;
     double tight = 0;
     for (uint32_t l = 0; l < ci0->mipLevels; l++) { uint32_t lw = ci0->extent.width >> l, lh = ci0->extent.height >> l; lw = lw ? lw : 1; lh = lh ? lh : 1;
