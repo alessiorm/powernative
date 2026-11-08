@@ -1755,6 +1755,34 @@ int vka_tex_id_in_pass(int id) {
     pthread_mutex_unlock(&g_tmu);
     return r;
 }
+// Same-pass feedback (vka_draw.c fb_snap): of the n texture IDs ids, each whose sampled view starts at a level the draw renders (images ims at levels lvs, nt of them; ims NULL:
+// the open pass's attachments) gets that image in hit[k] and the level in hlv[k], else NULL; the count. A view starting below the attached level is cut by view_of instead
+int vka_tex_ids_feedback(const int *ids, int n, vka_img *const *ims, const uint32_t *lvs, int nt, vka_img **hit, uint32_t *hlv) {
+    if (!ims) { ims = g_fb_im; lvs = g_fb_lv; nt = g_nfb; }
+    int c = 0;
+    pthread_mutex_lock(&g_tmu);
+    for (int k = 0; k < n; k++) {
+        hit[k] = NULL; int id = ids[k];
+        smap_ent *s = id > 0 && id < g_ntreg && g_treg[id].t.serial ? map_get(g_treg[id].t.serial) : NULL;
+        if (!s || !s->im) continue;
+        const treg_ent *e = &g_treg[id]; vka_img *im = s->im;
+        uint32_t l0 = e->has_v && e->v.set_levels ? e->v.base_level : 0;
+        if (im->vtrack && l0 < im->vmin) l0 = im->vmin;
+        l0 = l0 < im->base ? 0 : l0 - im->base;   // (as view_of)
+        for (int i = 0; i < nt; i++) if (ims[i] == im && lvs[i] == l0) { hit[k] = im; hlv[k] = l0; c++; break; }
+    }
+    pthread_mutex_unlock(&g_tmu);
+    return c;
+}
+// Texture ID id's sampled view of shape dim over im instead of its own image (a feedback snapshot of the same shape); VK_NULL_HANDLE = none
+VkImageView vka_tex_id_view_on(int id, uint8_t dim, vka_img *im) {
+    pthread_mutex_lock(&g_tmu);
+    if (id <= 0 || id >= g_ntreg || !g_treg[id].t.serial) { pthread_mutex_unlock(&g_tmu); return VK_NULL_HANDLE; }
+    treg_ent e = g_treg[id];
+    pthread_mutex_unlock(&g_tmu);
+    int vt = dim_view_type(dim);
+    return vt < 0 ? VK_NULL_HANDLE : view_of(&e, im, vt, 0);
+}
 typedef struct { int id; uint8_t dim; uint32_t ver, gen; vka_img *im; VkImageView v; } vmemo;
 static vmemo g_vm[2048]; static struct { int id; uint32_t ver; VkSampler s; } g_sm[512];
 static inline vmemo *vm_slot(int id, uint8_t dim) { return &g_vm[((unsigned)id * 7u + dim) & 2047]; }

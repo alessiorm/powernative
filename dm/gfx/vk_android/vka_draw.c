@@ -585,6 +585,7 @@ static inline uint64_t cntvct(void) { uint64_t v; __asm__ volatile("mrs %0, cntv
 typedef struct { VkWriteDescriptorSet w[512]; VkDescriptorBufferInfo bi[512]; VkDescriptorImageInfo ii[512]; VkBufferView bv[512]; uint32_t n; } writes_t;
 static writes_t g_w;
 static vka_res g_res[512];   // the NaN scan's own walk (DM_VK_NANSCAN_FS)
+static struct { int tid; vka_img *src, *im; } g_fbs[8]; static int g_nfbs;   // this draw's texture IDs sampled from a feedback snapshot (fb_snap)
 // One stage's results as descriptor writes. 0 = the draw cannot run (logged)
 static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const vka_res *r, int n, int pool, c0_at *c0) {
     for (int i = 0; i < n; i++) {
@@ -629,6 +630,8 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             if (r[i].desc != VK_DESCRIPTOR_TYPE_SAMPLER) {
                 int tid = r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG ? r[i].tid : 0;
                 if (tid) v = vka_tex_id_view_rec(tid, g_cb, r[i].dim, storage, &lay);
+                if (tid && g_nfbs && st != 5 && r[i].what == VKA_R_TEX) for (int j = 0; j < g_nfbs; j++) if (g_fbs[j].tid == tid) {   // its feedback snapshot (fb_snap)
+                    VkImageView sv = vka_tex_id_view_on(tid, r[i].dim, g_fbs[j].im); if (sv) v = sv; break; }
                 // A 2D texture in a 3D or cube slot: what the game leaves bound where a shader's branch does not sample (DKB's materials keep a 1x1 2D texture in their volume slot 12).
                 // It reads as unbound, zeros, as nvn_mtl.m's zero 3D / zero cube fallback does; noted once. Other mismatches are reported
                 int dd = r[i].dim & DMSH_VK_DIM_MASK, tt = tid && !v ? vka_tex_id_target(tid) : -1;
@@ -792,6 +795,70 @@ static int bar_hazard(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
         for (int i = 0; i < g_wk.n[st]; i++) if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_TBUF) && r[i].tid && vka_tex_id_in_pass(r[i].tid)) return 1;
     }
     return 0;
+}
+
+// Same-pass feedback snapshots (DM_VK_FB_SNAP, live, default 1; 0: sampled in place, as before). A draw that samples the level it draws into (agl's post effect in Captain
+// Toad, 54f58a7cab608766: its 1920x1080 RGB10A2 target) reads texels Vulkan leaves undefined; on a tiler whole tiles of them (black 16x16 blocks). As nxnative's feedback
+// snapshot: the pass ends, the image is copied from that level on into a snapshot of the same shape, and this draw samples the copy (stage_writes). Snapshots are kept
+// for the process's life, one per shape (and per image of one draw), so no command buffer outlives one
+enum { NSNAP = 8 };
+static struct { vka_img *im; uint64_t used; } g_snap[NSNAP]; static int g_nsnap; static uint64_t g_fb_draw;   // used: the draw that took it last
+static vka_img *snap_get(const vka_img *src) {
+    for (int i = 0; i < g_nsnap; i++) { const vka_img *s = g_snap[i].im;
+        if (g_snap[i].used != g_fb_draw && s->f.vk == src->f.vk && s->d.format == src->d.format && s->d.target == src->d.target && s->w == src->w && s->h == src->h && s->depth == src->depth
+            && s->layers == src->layers && s->levels == src->levels && s->samples == src->samples) { g_snap[i].used = g_fb_draw; return g_snap[i].im; } }
+    if (g_nsnap == NSNAP) { VRED_ONCE("feedback snapshots: %d shapes in use, a draw of another one samples its target in place", NSNAP); return NULL; }
+    static tex_t t[NSNAP]; tex_t *tt = &t[g_nsnap];   // a texture of our own (no storage: zeroed at first use), as the placeholders
+    memset(tt, 0, sizeof *tt); tt->d = src->d; tt->d.flags = 0; tt->L = src->L; tt->serial = nvn_new_serial();
+    vka_img *s = vka_tex_get(tt, g_cb);
+    if (s) g_snap[g_nsnap++] = (typeof(g_snap[0])){s, g_fb_draw};
+    return s;
+}
+// Before rp_begin: the draw's sampled textures that start at a level of its targets (the open pass's when it stays open, else the ones rp_begin opens next) are copied, g_fbs
+static void fb_snap(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const p_set_rt *rt, int has_rt) {
+    g_nfbs = 0;
+    if (!has_rt || !VKA_ENV("DM_VK_FB_SNAP", 1)) return;
+    int ids[64], ist[64], n = 0;
+    for (int st = 0; st < VKA_NSTAGE; st++) {
+        if (!sh[st] || (st == 1 && d->rast_discard)) continue;
+        const vka_res *r = g_wk.r[st];
+        for (int i = 0; i < g_wk.n[st] && n < 64; i++) if (r[i].what == VKA_R_TEX && r[i].tid) { ids[n] = r[i].tid; ist[n++] = st; }
+    }
+    if (!n) return;
+    vka_img *tim[9], *hit[64]; uint32_t tlv[9], hlv[64]; int nt = -1;   // -1: the open pass's attachments
+    if (!R.on || (g_pass_keep && !rt_same(rt, has_rt, &R.rt, R.has_rt))) {   // rp_begin opens a pass over rt: its targets (an open one over others ends first, as there)
+        if (R.on) vka_rp_end();
+        nt = 0; uint32_t lv, l0, nl;
+        for (int i = 0; i < rt->n && i < 8; i++) { vka_img *im = rt->color[i] ? vka_tex_get(rt->color[i], g_cb) : NULL;
+            if (!im || !(im->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) continue;
+            rt_range(im, &rt->cview[i], rt->has_cview[i], &lv, &l0, &nl); if (lv < im->levels && nl) { tim[nt] = im; tlv[nt++] = lv; } }
+        vka_img *im = rt->depth ? vka_tex_get(rt->depth, g_cb) : NULL;
+        if (im && (im->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) { rt_range(im, &rt->dview, rt->has_dview, &lv, &l0, &nl); if (lv < im->levels && nl) { tim[nt] = im; tlv[nt++] = lv; } }
+        if (!nt) return;
+    }
+    if (!vka_tex_ids_feedback(ids, n, nt < 0 ? NULL : tim, tlv, nt < 0 ? 0 : nt, hit, hlv)) return;
+    if (R.on) vka_rp_end();   // (its barrier: the pass's writes before the copy)
+    g_fb_draw++;
+    for (int k = 0; k < n && g_nfbs < 8; k++) {
+        vka_img *src = hit[k], *s = NULL; if (!src || src->base || src->rs) continue;   // (not a sparse texture's image)
+        for (int j = 0; j < g_nfbs && !s; j++) if (g_fbs[j].src == src) s = g_fbs[j].im;   // the same image under another ID: copied already
+        if (!s) {
+            if (!(s = snap_get(src))) continue;
+            vka_tex_own(s, g_cb);   // (a zero-shared snapshot gets memory of its own before the copy writes it)
+            VkImageCopy c[16]; uint32_t nc = 0;
+            for (uint32_t l = hlv[k]; l < src->levels && nc < 16; l++) {
+                VkImageSubresourceLayers sr = {src->aspect, l, 0, src->layers};
+                c[nc++] = (VkImageCopy){sr, {0, 0, 0}, sr, {0, 0, 0}, {src->w >> l ? src->w >> l : 1, src->h >> l ? src->h >> l : 1, src->depth >> l ? src->depth >> l : 1}};
+            }
+            vk.vkCmdCopyImage(g_cb, src->img, VK_IMAGE_LAYOUT_GENERAL, s->img, VK_IMAGE_LAYOUT_GENERAL, nc, c);
+            vka_barrier(g_cb);
+            vka_img_written(s);
+            static _Atomic int once; if (!atomic_exchange(&once, 1))
+                VLOG("same-pass feedback: shader %016llx samples the level %u it draws into (texture ID %d, VkFormat %d, %ux%u): drawn from a snapshot copy (DM_VK_FB_SNAP=0: in place)",
+                     (unsigned long long)sh[ist[k]]->key, hlv[k], ids[k], src->f.vk, src->w >> hlv[k], src->h >> hlv[k]);
+        }
+        g_fbs[g_nfbs++] = (typeof(g_fbs[0])){ids[k], src, s};
+    }
 }
 
 // ---------- Draws ----------
@@ -1059,6 +1126,7 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
         int on = R.on; vka_rp_end(); (void)on;
         vka_nan_inputs(g_cb, ims, bs, ts, m);
     }
+    fb_snap(d, sh, rt, has_rt);   // DM_VK_FB_SNAP: a target the draw samples, copied first
     if (!rp_begin(rt, has_rt, d)) { g_skipped++; return; }
     if (!R.swrite && draw_writes(sh, d)) R.swrite = 1;   // (a game barrier in this pass from now on ends it: vka_rp_game_barrier)
     d->b.samples = R.samples;
