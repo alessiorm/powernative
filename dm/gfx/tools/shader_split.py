@@ -3185,6 +3185,8 @@ class InProcess:
 
 def pool(J, *initargs):
     """The scan's workers: J processes, or this process when J is 1 (InProcess)"""
+    if J > 1 and os.environ.get('DM_SPLIT_THREADS', '0') not in ('', '0'):   # the phone (no fork): threads; zstd, lz4 and yaz0c work outside the GIL
+        return cf.ThreadPoolExecutor(J, initializer=_pool_init, initargs=initargs)
     return cf.ProcessPoolExecutor(J, initializer=_pool_init, initargs=initargs) if J > 1 else InProcess(_pool_init, initargs)
 
 class ScanCache:
