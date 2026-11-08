@@ -1,8 +1,13 @@
 #include "nvn_capture.h"
 #include "nvn_hmap.h"
 
+#ifdef __APPLE__
 void *objc_autoreleasePoolPush(void);
 void objc_autoreleasePoolPop(void *);
+#else
+static void *objc_autoreleasePoolPush(void) { return NULL; }   // Android: no Objective-C objects to drain
+static void objc_autoreleasePoolPop(void *p) { (void)p; }
+#endif
 
 // Ready continuations of NVN queues share the renderer's one ordered Metal queue.
 // An unresolved wait parks its queue, never the submitting CPU or another queue.
@@ -94,21 +99,22 @@ static void nq_snapshot_sync(nq_node *n,const sync_t *s) {
     n->wait_kind=s->fenced; n->wait_fence=s->fence;
     if(s->fenced==3) { n->receipt=(nq_receipt *)(uintptr_t)s->fence; n->receipt->refs++; }
 }
+static uint64_t nq_thread_cpu_ns(void) { struct timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }   // portable clock_gettime_nsec_np
 typedef struct { uint64_t wall, cpu, instr, cycles, sys; } nq_cost;
 static nq_cost nq_cost_begin(void) {
-    nq_cost c={.wall=now_ns(),.cpu=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID),.sys=thr_sys_ns()};
+    nq_cost c={.wall=now_ns(),.cpu=nq_thread_cpu_ns(),.sys=thr_sys_ns()};
     thr_counts(&c.instr,&c.cycles); return c;
 }
 static void nq_cost_end(nq_cost c) {
-    uint64_t dw=now_ns()-c.wall, dc=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)-c.cpu, ins, cyc; thr_counts(&ins,&cyc);
+    uint64_t dw=now_ns()-c.wall, dc=nq_thread_cpu_ns()-c.cpu, ins, cyc; thr_counts(&ins,&cyc);
     atomic_fetch_add(&g_nvn_ns,dw); atomic_fetch_add(&g_sub_wall_ns,dw); atomic_fetch_add(&g_cum_sub_wall_ns,dw);
     atomic_fetch_add(&g_sub_cpu_ns,dc); atomic_fetch_add(&g_cum_sub_cpu_ns,dc);
     atomic_fetch_add(&g_sub_instr,ins-c.instr); atomic_fetch_add(&g_cum_sub_instr,ins-c.instr);
     atomic_fetch_add(&g_cum_sub_cyc,cyc-c.cycles); atomic_fetch_add(&g_cum_sub_sys_ns,thr_sys_ns()-c.sys);
 }
 static void *nq_worker(void *unused) {
-    (void)unused; pthread_setname_np("NVN queue replay");
-    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
+    (void)unused; plat_thread_set_name("NVN queue replay");
+    plat_qos_set_self(PLAT_QOS_USER_INTERACTIVE);
     uint64_t frame=UINT64_MAX;
     for(;;) {
         pthread_mutex_lock(&nq_mu); nq_queue *q=NULL; nq_node *n=NULL; nq_job *j=NULL;
@@ -137,7 +143,7 @@ static void *nq_worker(void *unused) {
             if(q) break;
             // NVN events can also be changed by plain stores through mapped pool memory.
             // A bounded notification poll only while such a word is awaited complements API/callback wakes.
-            if(mapped_event_wait) { struct timespec tick={0,1000000}; pthread_cond_timedwait_relative_np(&nq_cv,&nq_mu,&tick); }
+            if(mapped_event_wait) { struct timespec tick={0,1000000}; plat_cond_timedwait_rel(&nq_cv,&nq_mu,&tick); }
             else pthread_cond_wait(&nq_cv,&nq_mu);
         }
         j->first=n->next; if(!j->first) j->last=NULL;
@@ -237,7 +243,7 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
     while(!nq_sync_encoded(s,&fence)) {
         uint64_t elapsed=now_ns()-start; if(timeout!=UINT64_MAX && elapsed>=timeout) { pthread_mutex_unlock(&nq_mu); return 0; }
         if(timeout==UINT64_MAX) pthread_cond_wait(&nq_cv,&nq_mu);
-        else { uint64_t left=timeout-elapsed; struct timespec ts={(time_t)(left/1000000000ull),(long)(left%1000000000ull)}; pthread_cond_timedwait_relative_np(&nq_cv,&nq_mu,&ts); }
+        else { uint64_t left=timeout-elapsed; struct timespec ts={(time_t)(left/1000000000ull),(long)(left%1000000000ull)}; plat_cond_timedwait_rel(&nq_cv,&nq_mu,&ts); }
     }
     pthread_mutex_unlock(&nq_mu); uint64_t elapsed=now_ns()-start;
     return mtl_wait(fence,timeout==UINT64_MAX?timeout:elapsed>=timeout?0:timeout-elapsed);

@@ -26,3 +26,4 @@ __attribute__((visibility("default"))) int nxhost_main(int argc, char **argv) {
     if (!mallopt(M_BIONIC_SET_HEAP_TAGGING_LEVEL, M_HEAP_TAGGING_LEVEL_NONE)) LOG("[RED] heap pointer tagging could not be turned off: guest code sees tagged pointers");
     return main(argc, argv);
 }
+int front_ctrl_support(int min, int max) { (void)min; (void)max; return -1; }   // no prompt window on Android: the caller answers as the player closing it

@@ -412,6 +412,7 @@ static void window_take(void) {   // g_pmu held
 typedef struct { tex_t t; double period; int crop[4], has_crop; uint64_t ticket, fence; vka_img *src; double hold; } pq_item;   // src, hold: a generated frame (vka_framegen.c)
 static pq_item g_pq[PQ];
 static uint64_t g_pq_in, g_pq_read, g_pq_done, g_pq_fill;   // tickets: reserved, taken by the present thread, shown; filled (a ticket is reserved by the game's present, filled when the replay reaches it: vka_worker.c)
+void mtl_present_progress(uint64_t *queued, uint64_t *done) { *queued = __atomic_load_n(&g_pq_in, __ATOMIC_ACQUIRE); *done = __atomic_load_n(&g_pq_done, __ATOMIC_ACQUIRE); }   // hle_vi.c frame history
 
 static void pres_note(uint64_t n, double t) { if (!n) return; g_pres[n % PRING].n = n; g_pres[n % PRING].t = t; }
 static void timing_poll(void) {

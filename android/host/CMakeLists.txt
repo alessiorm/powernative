@@ -40,8 +40,8 @@ endforeach()
 
 # The host: every C file of dm/host but the Apple-only ones (the same wildcard as the Makefile, so a new hle_*.c needs no change here)
 file(GLOB HOST_C CONFIGURE_DEPENDS ${HOST}/*.c)
-list(REMOVE_ITEM HOST_C ${HOST}/hle_movie_avc.c)   # VideoToolbox: dm/host/plat/movie_avc_android.c stands in
-list(APPEND HOST_C ${HOST}/plat/plat_android.c ${HOST}/plat/movie_avc_android.c ${HOST}/plat/front_android.c)
+list(REMOVE_ITEM HOST_C ${HOST}/hle_movie_avc.c ${HOST}/hle_jit.c ${HOST}/hle_movie_av1.c)   # hle_jit.c: Apple only (Mach-O JIT); hle_movie_av1.c: VideoToolbox (plat/movie_av1_android.c stands in)   # VideoToolbox: dm/host/plat/movie_avc_android.c stands in
+list(APPEND HOST_C ${HOST}/plat/plat_android.c ${HOST}/plat/movie_avc_android.c ${HOST}/plat/movie_av1_android.c ${HOST}/plat/front_android.c)
 # Audio (AAudio, in hle_audio.c), AAC and H.264 (AMediaCodec), input, motion, rumble and the JNI bindings: dm/host/android
 file(GLOB HOST_ANDROID_C CONFIGURE_DEPENDS ${HOST}/android/*.c)
 list(APPEND HOST_C ${HOST_ANDROID_C})

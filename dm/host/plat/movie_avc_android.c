@@ -200,3 +200,5 @@ int mavc_take(mavc *a, int flush, uint8_t *dst, int w, int h, int64_t *pts_us) {
     free(f);
     return 1;
 }
+
+int mavc_bt709(const mavc *a, int h) { (void)a; return h >= 720; }   // the colour matrix from the size, as hle_movie_avc.c does when the SPS declares none
