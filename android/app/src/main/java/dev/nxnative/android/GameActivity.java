@@ -443,6 +443,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             if (ts != null) env.add("DM_NVN_GPU_TS=" + ts);
             String om = Prefs.opMode(this, id);   // Game settings › Console mode; after the resolution's DM_OPMODE, so the player's choice wins (env.txt lines come later still)
             if (om != null) env.add("DM_OPMODE=" + (om.equals("handheld") ? 0 : 1));
+            if (Prefs.psoAsync(this, id)) env.add("DM_VK_PSO_ASYNC=2");   // Game settings › Asynchronous shaders (default on); an env.txt line comes later and wins
             env.addAll(user);
             for (String kv : env) if (kv.startsWith("DM_OVERLAY=")) overlayEnv = !kv.substring(11).trim().equals("0");
             String[] args = {"nxhost", packDir.getPath()};

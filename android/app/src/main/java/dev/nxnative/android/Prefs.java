@@ -97,6 +97,9 @@ final class Prefs {
     static String gpuTs(Context c, String titleId) { return of(c).getString(gameKey("gpu_ts", titleId), null); }
     static void gpuTs(Context c, String titleId, String mode) { put(c, gameKey("gpu_ts", titleId), mode); }
     /** Console mode (Game settings): "handheld" or "docked", passed to the host as DM_OPMODE 0 / 1; null for the game's profile (op_mode) */
+    /** Asynchronous pipelines (Game settings, default on): DM_VK_PSO_ASYNC=2, a pipeline the cache lacks is built in the background and its draws skipped until then */
+    static boolean psoAsync(Context c, String titleId) { return of(c).getBoolean(gameKey("pso_async", titleId), true); }
+    static void psoAsync(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("pso_async", titleId), on).commit(); }
     static String opMode(Context c, String titleId) { return of(c).getString(gameKey("op_mode", titleId), null); }
     static void opMode(Context c, String titleId, String mode) { put(c, gameKey("op_mode", titleId), mode); }
 

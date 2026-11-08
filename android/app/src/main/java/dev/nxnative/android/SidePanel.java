@@ -142,6 +142,19 @@ final class SidePanel extends FrameLayout {
 
         Fsr.rows(act, box);
 
+        head("Console mode");   // handheld or docked, switched now: the host tells the game as the console does when it is docked (DM_CTL opmode, hle_oe.c dm_set_opmode)
+        RadioGroup modes = new RadioGroup(act);
+        String[] mlabel = {"Handheld", "Docked (TV)"};
+        String om = Prefs.opMode(act, game());
+        for (int i = 0; i < 2; i++) { RadioButton b = new RadioButton(act); b.setId(3000 + i); b.setText(mlabel[i]); if (om != null && om.equals(i == 0 ? "handheld" : "docked")) b.setChecked(true); modes.addView(b); }
+        modes.setOnCheckedChangeListener((g, id) -> {
+            int m = id - 3000;
+            Prefs.opMode(act, game(), m == 0 ? "handheld" : "docked");
+            try (java.io.FileWriter w = new java.io.FileWriter(new java.io.File(act.getExternalFilesDir(null), "ctl.txt"), true)) { w.write("opmode " + m + "\n"); } catch (java.io.IOException e) { note("Console mode not switched: " + e.getMessage()); }
+        });
+        box.addView(modes);
+        note("Some games change their resolution or controls when docked.");
+
         head("Overlay");
         Overlay.rows(act, box, null);
 

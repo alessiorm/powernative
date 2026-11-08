@@ -36,6 +36,9 @@ final class GameSettings {
         Ui.add(box, new Ui.Setting(a, "🎮", "GPU driver", v -> driver(a, g, again)).value(driverLabel(a, id)).chevron(a).view, 0);
         Ui.add(box, new Ui.Setting(a, "⏲️", "GPU timing", v -> gpuTiming(a, g, again)).value(gpuTsLabel(a, id)).chevron(a).view, 0);
         Ui.add(box, new Ui.Setting(a, "🕹️", "Console mode", v -> opMode(a, g, again)).value(opModeLabel(a, id)).chevron(a).view, 0);
+        Ui.Setting as = new Ui.Setting(a, "⚡", "Asynchronous shaders", null).toggle(a, Prefs.psoAsync(a, id), (b, on) -> Prefs.psoAsync(a, id, on));
+        as.value("A pipeline not built yet is made in the background; its objects can be missing for a moment instead of a stutter (next start)");
+        Ui.add(box, as.view, 0);
         Ui.Setting ret = new Ui.Setting(a, "⏸️", "Pause on return", null).toggle(a, Prefs.pauseOnReturn(a, id), (b, on) -> Prefs.pauseOnReturn(a, id, on));
         ret.value("Coming back from the background, the game waits paused for a tap");
         Ui.add(box, ret.view, 0);
