@@ -1342,6 +1342,36 @@ static int ups_blit(vka_shader *cs) {
     vka_barrier(g_cb);
     return 1;
 }
+// ---------- Ocarina of Time's movie network replaced by a linear blit ----------
+// Its movies: 49dff010b9832251 turns the decoded picture into an image, nine programs (DM_VK_CS_SKIP, ~1.2 s a frame on the PowerVR) process it and 4f41ccf24f163e0d
+// writes the 2560x1440 result. With the nine skipped, the image the first one wrote is blitted into the last one's storage image instead (DM_VK_MOVIE_BLIT=0: off, black)
+// shortcut: assumes the first program's largest storage image holds the picture in a blittable colour format; check its line in the log when a movie looks wrong
+static uint32_t g_mov_tid;
+static vka_img *largest_storage(void) {
+    vka_img *best = NULL, *m;
+    for (int i = 0; i < g_wk.n[5]; i++) { const vka_res *r = &g_wk.r[5][i];
+        if (r->what == VKA_R_IMG && r->tid && (m = vka_tex_id_img(r->tid, g_cb)) && (!best || (uint64_t)m->w * m->h > (uint64_t)best->w * best->h)) { best = m; } }
+    return best;
+}
+static int movie_blit(vka_shader *cs) {
+    if (cs->key != 0x49dff010b9832251ull && cs->key != 0x4f41ccf24f163e0dull) return 0;
+    if (!VKA_ENV("DM_VK_MOVIE_BLIT", 1)) return 0;
+    if (cs->key == 0x49dff010b9832251ull) {   // the picture: runs as usual, its image is remembered by texture ID
+        g_mov_tid = 0;
+        for (int i = 0; i < g_wk.n[5]; i++) { const vka_res *r = &g_wk.r[5][i]; vka_img *m, *b = largest_storage();
+            if (r->what == VKA_R_IMG && r->tid && (m = vka_tex_id_img(r->tid, g_cb)) && m == b) { g_mov_tid = r->tid; break; } }
+        return 0;
+    }
+    vka_img *dst = largest_storage(), *src = g_mov_tid ? vka_tex_id_img(g_mov_tid, g_cb) : NULL;
+    if (!dst || !src || src == dst) { VRED_ONCE("movie blit: no picture image (%s): the movie stays black", src ? "same as the target" : "the first program wrote none"); return 0; }
+    static int told; if (!told++) VLOG("movie blit: picture %ux%u VkFormat %d → target %ux%u VkFormat %d (linear blit in place of the movie network)", src->w, src->h, (int)src->f.vk, dst->w, dst->h, (int)dst->f.vk);
+    VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)src->w, (int32_t)src->h, 1}},
+                     {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)dst->w, (int32_t)dst->h, 1}}};
+    vka_barrier(g_cb);
+    vk.vkCmdBlitImage(g_cb, src->img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
+    vka_barrier(g_cb);
+    return 1;
+}
 void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
     if (!d->inited) vka_dstate_reset(d);
@@ -1351,11 +1381,11 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (bad) { g_skipped++; return; }
     if (!sh[5]) SKIP("dispatch with no compute shader bound: skipped");
     vka_layout lay; if (!vka_layout_of(sh, 1, &lay)) SKIP("dispatch skipped: no pipeline layout");
-    // DM_VK_CS_SKIP=<key>,<key>...: compute programs whose dispatches are skipped and whose pipelines are never made. Ocarina of Time's movie network (ten programs,
+    // DM_VK_CS_SKIP=<key>,<key>...: compute programs whose dispatches are skipped and whose pipelines are never made. Ocarina of Time's movie network (nine programs,
     // ~1.2 s of GPU a frame on the PowerVR DXT-48-1536, one of them 137 s to compile) shows its movies black with them skipped and keeps the game at its frame rate
     { const char *cs_skip = getenv("DM_VK_CS_SKIP"); char kx[17];
       if (!cs_skip && DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)   // DM_VK_CS_SKIP= (empty) runs them
-          cs_skip = "ba079f68ae288dba,a8b4fb48fee0ccf8,e2eebd7ba18fe35f,e6be82d835fbe4d3,9442573ee4ace011,0a56002cdc7e1fce,d15370a382630d4e,7f7ff0f36b54d90f,5a7d69b067a7f011,4f41ccf24f163e0d";
+          cs_skip = "ba079f68ae288dba,a8b4fb48fee0ccf8,e2eebd7ba18fe35f,e6be82d835fbe4d3,9442573ee4ace011,0a56002cdc7e1fce,d15370a382630d4e,7f7ff0f36b54d90f,5a7d69b067a7f011";
       if (cs_skip && *cs_skip) { snprintf(kx, sizeof kx, "%016llx", (unsigned long long)sh[5]->key); if (strstr(cs_skip, kx)) { g_skipped++; return; } } }
     VkPipeline p = vka_cs_pipeline(sh[5], &lay);
     if (vka_nan_on()) vka_tex_watch_dispatch(sh[5]->key);
@@ -1379,7 +1409,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
         vk.vkCmdCopyBuffer(g_cb, ib, c0.buf, d->b.nvn2 ? 2 : 1, c);
         vka_barrier(g_cb);
     }
-    if (!dp->ind && ups_blit(sh[5])) { g_dispatches++; return; }
+    if (!dp->ind && (ups_blit(sh[5]) || movie_blit(sh[5]))) { g_dispatches++; return; }
     // DM_VK_DISPATCH_LOG=1: one line per dispatch (its index in the submission's run of dispatches since the last log reset, key, groups, workgroup, shared memory, flags);
     // DM_VK_DISPATCH_SKIP=<from>[,<to>]: dispatches from..to (default: to the end) are recorded without their vkCmdDispatch, to find the one that writes a wrong picture
     uint64_t vka_frame(void); static unsigned long long nd; static uint64_t fr = ~0ull; static int lg; if (vka_frame() != fr) { fr = vka_frame(); lg = (int)VKA_ENV("DM_VK_DISPATCH_LOG", 0); nd = 0; }
