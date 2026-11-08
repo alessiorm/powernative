@@ -440,6 +440,9 @@ public final class PackService extends Service {
         PackEngine.setenv("NX_PACK_JOBS", String.valueOf(workers));
         PackEngine.setenv("J", String.valueOf(workers));   // the split: a thread pool of that size (DM_SPLIT_THREADS; the app's process must not fork)
         PackEngine.setenv("DM_SPLIT_THREADS", "1");
+        // only the RomFS files the profile's shader map names (Ocarina: 1,140 of 186,592); a split that then misses a profile key leaves full-split, and the Retry scans everything
+        File srcMap = new File(PackNative.repo(), "dm/games/" + j.titleId() + "/shader_map.tsv");
+        PackEngine.setenv("DM_SPLIT_SOURCES", !new File(od, "full-split").exists() && srcMap.isFile() ? srcMap.getPath() : "");
         PackEngine.setenv("DM_SPLIT_RESUME", splitScan.getPath());   // the split's kept scan results (only shader_split.py reads it)
         PackEngine.setenv("DM_PACKER_COMMIT", BuildConfig.NX_COMMIT);   // pack.tsv's packer: no repository on the phone to ask
         PackEngine.setenv("NX_PACK_WORK", od.getPath());
@@ -507,6 +510,7 @@ public final class PackService extends Service {
             for (String l : Files.readAllLines(want.toPath())) { String[] c = l.split("	"); if (c.length < 4 || l.startsWith("#") || c[0].equals("package")) continue; all++; if (!got.contains(c[2] + " " + c[3])) miss++; }
             Log.i(TAG, "split: " + all + " profile shaders, " + miss + " not in the dump's map (byte-for-byte different map: another split)");
             if (miss == 0 && all > 0) return null;
+            try { new File(split.getParentFile(), "full-split").createNewFile(); } catch (IOException e) { Log.w(TAG, "full-split: " + e.getMessage()); }   // the Retry scans every file
         } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
             return "cannot compare the dump's shaders with the app's list: " + e.getMessage();
         }

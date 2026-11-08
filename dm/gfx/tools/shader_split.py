@@ -3381,6 +3381,18 @@ def main():
         name = os.path.basename(os.path.normpath(romfs))
         tag = 'aoc/' + (name.removesuffix('.img') if is_image(romfs) else name)
         files += sorted((os.path.join(dp, f), tag + '/' + os.path.relpath(os.path.join(dp, f), romfs)) for dp, _, fs in os.walk(romfs) for f in fs)
+    srcf = os.environ.get('DM_SPLIT_SOURCES')   # the phone's split: only the RomFS files the profile's map names as sources (PackService checks the keys after); a full scan reads every file through Android's FUSE
+    if srcf and os.path.exists(srcf):
+        want = set()
+        for l in open(srcf, encoding='utf-8'):
+            c = l.rstrip('\n').split('\t')
+            if len(c) < 5 or l.startswith('#') or c[0] == 'package': continue
+            parts = c[4].split('#', 1)[0].strip('/').split('/')
+            want.update('/'.join(parts[:i]) for i in range(1, len(parts) + 1))
+        before = len(files)
+        norm = lambda r: r.replace(os.sep, '/').strip('/')   # (Windows test runs: relpath has backslashes)
+        files = [(p, r) for p, r in files if norm(r) in want or norm(r).split('/', 1)[-1] in want]
+        print(f'sources: {len(files)} of {before} RomFS files, those {os.path.basename(srcf)} names (DM_SPLIT_SOURCES)', flush=True)
     zdicts = {k: v for r in romfs_v + dlc_v for k, v in zs_dicts(r).items()}   # Tears of the Kingdom's zstd dictionaries (zs_dicts)
     keys = {}
     # First pass: every file; Unity bundles carry type trees, and the Shader trees are collected on the way. Second pass: Unity serialized files without type trees are scanned again with the borrowed trees
