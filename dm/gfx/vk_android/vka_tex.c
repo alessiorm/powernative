@@ -320,7 +320,7 @@ static int same_shape(const vka_img *a, const tex_t *t, const vka_fmt *f, int le
 // the image right from its first use. Meanwhile the texture gets its own image (same_shape), and a view keeps the fallback to the image's own format ([RED]) for the life
 // of an image made before the pair was learned (its views are in use; replacing it would mean rebinding every view and descriptor); so it stays in a run without DM_TEMP,
 // once the table is full (64 pairs) or with 4 formats learned for that image format and size (VL_PER_IMAGE).
-// A pair is taken (learned, or read from the file) only when both formats are uncompressed colour formats (kind 0) of one texel size: a format list may hold only formats
+// A pair is taken (learned, or read from the file) only when both formats are uncompressed colour formats (the image's kind 0, the view's also uint / sint) of one texel size: a format list may hold only formats
 // compatible with the image's, and a bad pair in the file (an older build's, a hand edit) would break that rule on every image of its format in every run. The file is
 // written whole (a temporary file renamed over it), so a run that ends while writing leaves the old one. DM_VK_VIEW_LEARN=0: nothing learned or read (views in the image's
 // own format, as before)
@@ -328,15 +328,17 @@ typedef struct { VkFormat a, b; uint32_t w, h; } vlearn;
 enum { NVL = 64 };
 static vlearn g_vl[NVL]; static int g_nvl, g_vl_loaded; static char g_vl_path[1024]; static pthread_mutex_t g_vlmu = PTHREAD_MUTEX_INITIALIZER;
 enum { VL_PER_IMAGE = 4 };   // learned formats one image takes at most (vka_img.xfmt)   // under g_vlmu
-static int vl_bytes(VkFormat v) {   // bytes per texel of an uncompressed colour (kind 0) format of the textures (an image's own format or its sRGB view format), else 0
+static int vl_bytes(VkFormat v, int ints) {   // bytes per texel of an uncompressed colour (kind 0; with ints also uint / sint) format of the textures (an image's own format or its sRGB view format), else 0
     for (int nf = 1; nf < 0x100; nf++) {
         fmt_ent e = fmt_ent_of(nf); int bw = 0, bh = 0, bpb;
         if (e.vk == VK_FORMAT_UNDEFINED || !(e.vk == v || (e.srgb && srgb_twin(e.vk) == v))) continue;
-        return e.kind == 0 && (bpb = nvn_fmt_bpb(nf, &bw, &bh)) && bw == 1 && bh == 1 ? bpb : 0;
+        return (e.kind == 0 || (ints && (e.kind == 1 || e.kind == 2))) && (bpb = nvn_fmt_bpb(nf, &bw, &bh)) && bw == 1 && bh == 1 ? bpb : 0;
     }
     return 0;
 }
-static int vl_pair_ok(VkFormat a, VkFormat b) { int n = vl_bytes(a); return n && a != b && n == vl_bytes(b); }
+// The view format may be a uint / sint one of the texel size (Vulkan's compatibility classes for uncompressed colour formats are by size): Ocarina of Time's compute
+// writes its 1440x810 B10G11R11 and RGBA8 scene targets through R32_UINT views; refused, its 3D world stayed black on the PowerVR (09.11.2026)
+static int vl_pair_ok(VkFormat a, VkFormat b) { int n = vl_bytes(a, 0); return n && a != b && n == vl_bytes(b, 1); }
 static void vl_save(void) {   // caller holds g_vlmu
     if (!g_vl_path[0]) return;
     char tmp[1100]; snprintf(tmp, sizeof tmp, "%s.%d.tmp", g_vl_path, (int)getpid());
