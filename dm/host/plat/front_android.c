@@ -6,6 +6,8 @@
 #include "../android/input_android.h"
 #include <malloc.h>
 #include <stdatomic.h>
+#include <sys/prctl.h>
+#include <errno.h>
 void front_run(void (*guest)(void)) { LOG("front end: the guest runs on this thread; presents go to the launcher's window (nxhost_set_window)"); guest(); }
 void *front_metal_layer(void) { return NULL; }
 int front_screen_max_fps(void) { return 0; }
@@ -24,6 +26,11 @@ int main(int argc, char **argv);
 // whose code may compare or mask pointers as Horizon's untagged ones. The manifest says the same (allowNativeHeapPointerTagging), this covers a launcher without it
 __attribute__((visibility("default"))) int nxhost_main(int argc, char **argv) {
     if (!mallopt(M_BIONIC_SET_HEAP_TAGGING_LEVEL, M_HEAP_TAGGING_LEVEL_NONE)) LOG("[RED] heap pointer tagging could not be turned off: guest code sees tagged pointers");
+    // Pointer authentication off for this thread and every thread it creates (guest, driver, replay): Switch 2 SDK code signs return addresses (paciasp/autiasp), and with
+    // Android's keys on, a mismatch raises SIGILL on the Tensor (FEAT_FPAC; Ocarina at sdk+0x16d40c). With the A/B keys disabled those hint instructions are NOPs everywhere.
+    // Safe here: the frames below (host_thread, __pthread_start) are not signed or never return
+    if (prctl(PR_PAC_SET_ENABLED_KEYS, PR_PAC_APIAKEY | PR_PAC_APIBKEY | PR_PAC_APDAKEY | PR_PAC_APDBKEY, 0, 0, 0)) LOG("[RED] pointer authentication could not be turned off (errno %d): signed guest code may fault", errno);
+    else LOG("pointer authentication keys off for the host and guest threads");
     return main(argc, argv);
 }
 int front_ctrl_support(int min, int max) { (void)min; (void)max; return -1; }   // no prompt window on Android: the caller answers as the player closing it
