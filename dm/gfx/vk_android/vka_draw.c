@@ -1343,7 +1343,7 @@ static int ups_blit(vka_shader *cs) {
     return 1;
 }
 // ---------- Ocarina of Time's movie network replaced by a linear blit ----------
-// Its movies: 49dff010b9832251 turns the decoded picture into an image, nine programs (DM_VK_CS_SKIP, ~1.2 s a frame on the PowerVR) process it and 4f41ccf24f163e0d
+// agl's upscaler network (the game's 1536x864 scene and its movies to 2560x1440). Movies: 49dff010b9832251 turns the decoded picture into an image, nine programs (DM_VK_CS_SKIP, ~1.2 s a frame on the PowerVR) process it and 4f41ccf24f163e0d
 // writes the 2560x1440 result. With the nine skipped, the image the first one wrote is blitted into the last one's storage image instead (DM_VK_MOVIE_BLIT=0: off, black)
 // shortcut: assumes the first program's largest storage image holds the picture in a blittable colour format; check its line in the log when a movie looks wrong
 static uint32_t g_mov_tid;
@@ -1352,6 +1352,14 @@ static vka_img *largest_storage(void) {
     for (int i = 0; i < g_wk.n[5]; i++) { const vka_res *r = &g_wk.r[5][i];
         if (r->what == VKA_R_IMG && r->tid && (m = vka_tex_id_img(r->tid, g_cb)) && (!best || (uint64_t)m->w * m->h > (uint64_t)best->w * best->h)) { best = m; } }
     return best;
+}
+// The network's first program reads the picture it upscales: in the game the 1536x864 scene (agl's upscaler, as in DKB), in a movie the decoded picture. Its largest
+// sampled texture is what the last program's target gets instead (in a movie the same image the first program of the movie wrote)
+static void movie_input(void) {
+    vka_img *best = NULL, *m; uint32_t tid = 0;
+    for (int i = 0; i < g_wk.n[5]; i++) { const vka_res *r = &g_wk.r[5][i];
+        if (r->what == VKA_R_TEX && r->tid && (m = vka_tex_id_img(r->tid, g_cb)) && (!best || (uint64_t)m->w * m->h > (uint64_t)best->w * best->h)) { best = m; tid = r->tid; } }
+    if (tid) g_mov_tid = tid;
 }
 static int movie_blit(vka_shader *cs) {
     if (cs->key != 0x49dff010b9832251ull && cs->key != 0x4f41ccf24f163e0dull) return 0;
@@ -1386,7 +1394,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     { const char *cs_skip = getenv("DM_VK_CS_SKIP"); char kx[17];
       if (!cs_skip && DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)   // DM_VK_CS_SKIP= (empty) runs them
           cs_skip = "ba079f68ae288dba,a8b4fb48fee0ccf8,e2eebd7ba18fe35f,e6be82d835fbe4d3,9442573ee4ace011,0a56002cdc7e1fce,d15370a382630d4e,7f7ff0f36b54d90f,5a7d69b067a7f011";
-      if (cs_skip && *cs_skip) { snprintf(kx, sizeof kx, "%016llx", (unsigned long long)sh[5]->key); if (strstr(cs_skip, kx)) { g_skipped++; return; } } }
+      if (cs_skip && *cs_skip) { snprintf(kx, sizeof kx, "%016llx", (unsigned long long)sh[5]->key); if (strstr(cs_skip, kx)) { if (sh[5]->key == 0xba079f68ae288dbaull) { walk_all(d, sh); movie_input(); } g_skipped++; return; } } }
     VkPipeline p = vka_cs_pipeline(sh[5], &lay);
     if (vka_nan_on()) vka_tex_watch_dispatch(sh[5]->key);
     if (!p) { g_skipped++; return; }
