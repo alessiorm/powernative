@@ -41,7 +41,7 @@ namespace Ryujinx.Graphics.Shader
         /// <summary>
         /// nxnative (after azmasm/switch2mac, MIT): the layout of a Switch 2 task / mesh program (TranslationFlags.TaskShader / MeshShader): max vertices, max primitives,
         /// task memory (payload) bytes, then the per-vertex planes (0-3 position x y z w, 4 + 4 g + c generic g component c), optionally -1 and the per-primitive values,
-        /// optionally -2 and generic locations to declare unwritten (StructuredIr/MeshShaderInfo.cs).
+        /// optionally -2 and generic locations to declare unwritten (StructuredIr/MeshShaderInfo.cs). The Android Vulkan build's native mesh stages (SPV_EXT_mesh_shader).
         /// </summary>
         int[] QueryMeshShaderLayout()
         {
@@ -55,6 +55,15 @@ namespace Ryujinx.Graphics.Shader
         int QueryMeshShaderGlDepthSpecId()
         {
             return -1;
+        }
+
+        /// <summary>
+        /// NVN2 (Switch 2) task and mesh shaders, translated as compute (the Metal build): the byte offsets in shared memory of the stage memory the build reads back (dmsh_meshstage.py): the
+        /// workgroup's number, the stage input (a task's payload), the outputs (a payload, or a mesh shader's attributes) and a mesh shader's primitive bytes; null for other shaders.
+        /// </summary>
+        int[] QueryAmpereStageMemory()
+        {
+            return null;
         }
 
         /// <summary>

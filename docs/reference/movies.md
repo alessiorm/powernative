@@ -10,6 +10,13 @@ The SDK's movie library (`movie::Decoder`, `movie::Extractor`), which the host t
 - **Cause:** the SDK movie library's hardware decoder opens nvdrv directly.
 - **Fix:** the host takes over `movie::Decoder` (`hle_movie.c`, [`movie::Decoder` taken over as a MediaCodec-style protocol](#moviedecoder-taken-over-as-a-mediacodec-style-protocol)); nvdrv opens fail (`hle_nvdrv.c`).
 
+### SDK 1 movie buffer getters
+
+- **Symptom:** constructing a movie decoder aborts with `FATAL movie: missing SDK symbol _ZNK5movie6Buffer4DataEv`.
+- **Cause:** SDK 1.3.1 exports `movie::Buffer::Data()`, `Capacity()` and `Size()` as non-const methods. Looking up only the const overloads misses the symbols in `subsdk0`.
+- **Fix:** resolve each getter by the const name first, then by its non-const name. The decoder still requires all three; it uses the guest's methods to read the buffer without assuming its layout.
+- **Found on:** [Ultra Street Fighter II: The Final Challengers (#960)](https://github.com/seedds/nxnative/issues/960).
+
 ### `movie::Decoder` taken over as a MediaCodec-style protocol
 
 - **Symptom:** the game waits forever at a movie (Engage's 94 s opening `S01F.webm`; frames keep presenting, nothing happens).
@@ -25,6 +32,13 @@ The SDK's movie library (`movie::Decoder`, `movie::Extractor`), which the host t
 - **Fix:** the host now sets everything the SDK's `DecoderImpl::GetOutputBufferFormatFromDecoder` (SDK 19 `subsdk0+0x121f50`) does: also `nv12-uv-stride`, the luma (Y) stride as for any NV12 picture, `nv12-width` and `nv12-height` (`md_format` in `hle_movie.c`).
 - **Found on:** [DRAGON QUEST VII Reimagined](../../dm/games/0100A9D01C446000/README.md) (the grey picture); [Catherine: Full Body](../../dm/games/0100BF00112C0000/README.md) (SDK 8.2.1, CRI middleware; one boot: the crash).
 
+### `nv12-colorspace` picks the game's YUV matrix
+
+- **Symptom:** a movie decodes and its sound plays, but the picture is black: `DM_MOVIE_TRACE=1` shows pictures coming out, the pass dump shows the two planes uploaded and one quad drawn, and the uniform block of the conversion shader (`DM_NVN_CBDUMP`) is all zeros.
+- **Cause:** the host's output format had no `nv12-colorspace`. The SDK's `DecoderImpl::GetOutputBufferFormatFromDecoder` sets it (SDK 4.4.1 `subsdk0+0x2d8c60`) to the hardware decoder's `hw-buf-ColorSpace` / 32 + 1, from 1 to 5. A player can index its matrices with it: Kirby Star Allies' (`main+0x1529f8`) copies a 64-byte block chosen by the value, 1 and 5 BT.601 limited range, 2 BT.601 full, 3 BT.709 limited, 4 BT.709 full, and for anything else, an unset key's 0 too, an all-zero block.
+- **Fix:** `md_format` sets the key from the stream, by the rule native-texture output already uses for its own conversion: the matrix the stream declares (the H.264 format description's `YCbCrMatrix`, the VP9 colour config), undeclared BT.709 from 720 lines up. H.264 pictures are reported as limited range, since VideoToolbox gives video range NV12 whatever the stream's range; VP8 and VP9 report the stream's range.
+- **Found on:** [Kirby Star Allies](../../dm/games/01007E3006DDA000/README.md): the opening movie and the movie after the first file start.
+
 ### SDK 4's `movie::Decoder` constructor without a priority
 
 - **Symptom:** a call through a null pointer in the host's `movie::Decoder::Configure` right after `nnMain` starts the logos.
@@ -39,6 +53,13 @@ The SDK's movie library (`movie::Decoder`, `movie::Extractor`), which the host t
 - **Fix:** the two-argument constructor is taken over as a CPU-mode decoder (mode 1) with format 3 as NV12 and 2 as ABGR (`h_movie_Decoder3` in `hle_movie.c`), and its decoders report 0x20 as `GetOutputBufferSize`'s second output (`out_align`). The host's NV12 already has the SDK 3 layout (`md_nv12`).
 - **Found on:** [Hyrule Warriors: Definitive Edition](../../dm/games/0100AE00096EA000/README.md) (SDK 3.5.1, H.264 MP4 movies through its own player): the title's background and the opening movie play.
 
+### The base-object constructors of `movie::Decoder`
+
+- **Symptom:** `CRASH sig=11 addr=0 pc=0` with `lr=h_movie_Configure+…`, as the first movie starts.
+- **Cause:** the host took over only `movie::Decoder`'s complete-object constructors (`C1`). A game that reaches the base-object constructor (`C2`) ran the SDK's: Mario Tennis Aces' SDK 4.5.0 has a `C1` of two instructions (`mov w4,#0; b C2`). The object then held a guest `DecoderImpl`, whose vtable pointer `Configure` read as the host's decoder.
+- **Fix:** `hle_movie.c` takes over the three `C2` forms as well. The class has no virtual bases, so both constructors do the same.
+- **Found on:** Mario Tennis Aces (`0100BDE00862A000`, no profile; [issue #1131](https://github.com/seedds/nxnative/issues/1131), found and tested by its reporter).
+
 ### The complete-object destructor
 
 - **Cause:** the game calls the complete-object destructor `movie::Decoder::~Decoder` (`D1`); the SDK's own one destroyed the host object as a `DecoderImpl`.
@@ -51,6 +72,15 @@ The SDK's movie library (`movie::Decoder`, `movie::Extractor`), which the host t
 - **Cause:** `RegisterClientEvents` copied the four event pointers, because Dread's struct had been overwritten by its second movie. DRAGON QUEST XI S (Unreal's Switch movie player, VP9 with 6-channel Vorbis) does the opposite: it registers its struct right after constructing the decoder (`main+0x39edab0`, through the decoder's vtable) and fills it later, so the copy held leftovers (`0xe00000010`). The SDK keeps only the pointer (`DecoderImpl::RegisterClientEvents` stores it at +0xd0) and reads the entry each time it signals, skipping a null one (`SendOutputBufferEventAvailableToClient` and the others, `subsdk0+0x1feb0`).
 - **Fix:** the host now does the same (`md_event` in `hle_movie.c`). When the client's entry is not a readable, 8-byte aligned pointer, it falls back to the entry's value at registration if that was one (Dread's case), and otherwise logs a red line.
 - **Found on:** [Metroid Dread](../../dm/games/010093801237C000/README.md); [DRAGON QUEST XI S](../../dm/games/01006C300E9F0000/README.md).
+
+### Video decoded off the caller's thread
+
+- **Symptom:** a crash reading address 0 at `main+0xab4e18` right after `[movie] Stop` and `decoder … destroyed`, at the first skip of the intro movie or the first menu change (Mario Strikers: Battle League; `MoviePlayerWorker` in the thread dump).
+- **Cause:** the SDK queues a video packet and returns; its codec thread decodes it and signals each result once the hardware has finished it. The host decoded inside the `SendInputBufferForDecode` or `ReleaseOutputBufferIndex` that started the decode, for the whole decode (3–8 ms a packet, longer in a burst). Strikers' movie worker feeds its decoder while the owner thread stops the movie, destroys the player and clears its pointer (`main+0xab55a4`); the worker, still inside the call, then read the cleared player (`main+0xab4e18`, `x8 = [[x21+0x6c0]+0x20] = 0`). `DM_PROBE_POLL` on the player's slot caught the null write: the owner was in the SDK decoder's destructor, the worker inside the player's update loop (`main+0xab4db8`).
+- **Fix:** each video decoder has its own thread (`md_pump_thread` in `hle_movie.c`). The send and release calls queue the work and return, as the SDK's do, and the decode runs there. Its results are signalled from the deferred thread, due at once (`md_pump_ev`): the pump thread is not a guest thread and `SignalEvent` is guest code. `Stop`, `Flush` and the destructor drop one still pending there, and `Stop` takes the deferred queue's lock, so none is delivered after `Stop`. The destructor stops the pump thread before it drops the pending signals and frees anything: a pump still running would otherwise queue a signal for a freed decoder. Audio decoders decode on the caller and signal at once: their players feed one packet per signal, and a packet decodes quickly.
+- **Open:** with the decoder's thread, 2 of 12 runs still crashed the same way on one Mac (0 of 30 on another), both right after `GetOutputBuffer`, `Stop`, destroy. In texture mode the host's `GetOutputBuffer` still writes the whole frame into the client's texture on the caller (`md_out_tex`, with a byte swap for BGRA textures), where the SDK starts a GPU copy and returns a sync object: the same kind of hold as the decode, suspected and not checked. Signalling every video result 16 ms late also gave 0 of 12 there, by letting `Stop` drop the signals of the movie's last frame, which the SDK would have delivered; it delayed every movie's signals and was left out as a workaround.
+- **Found on:** Mario Strikers: Battle League 1.3.2 (no profile), with a frame-stamped `DM_KEYS` script that skips the intro and changes menus (`f150:A~f5,f210:A~f7,f270:L-0.2/-0.9~f3,f280:L-0.2/-0.9~f3,f300:A~f5,f350:A~f5`), on two Macs: 3 of 4 runs crashed before; with the decoder's thread, 0 of 30 on one and 2 of 12 on the other ([seedds/nxnative#762](https://github.com/seedds/nxnative/pull/762)). Its provisional profile had `core_preempt on`; that key alone did not stop the crash.
+- **Check:** `t_movie_avc`: after a decode, the output event is queued for the deferred thread, due at once, not signalled on the decoding thread.
 
 ### `Flush`, `Stop` and `Start`
 
@@ -256,14 +286,30 @@ A decoder hands out as many outputs as it has slots, and while every slot is tak
 - **Found on:** [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md): 101 guide movies (`Movie/*.webm`, VP9 960×540, no sound); its player reads the pictures as NV12 (`ReadDecoderOutputImageNv12`, output format 3).
 - **Open:** AV1 (no decoder on the host: Initialize fails with a red line, so a client takes its error path instead of reaching the service), encrypted input, native image handles (the GPU route of decoded pictures), alias pools and the readback of part of a picture are not served (each prints a red line once). No game here plays VP8 or H.264 through this API yet: those paths are checked by the test only. Donkey Kong Bananza's player imports all four decoders; its movies are VP9.
 
-### SDK 21's `nn::codec` entry points
+### The submission-ready event counted as packets
 
-- **Symptom:** a Switch 2 game on SDK 21 aborts when a movie starts: `game called nn::diag abort: Result 0, call site sdk+0x32f998`, the call site inside `nn::codec::InitializeVp9DecoderByTransferMemory` (Mario Kart World 1.8.0, sdk 21.4.0, when the player teleports on the map, about 2.5 minutes into a session); no `[codec]` line before it.
-- **Cause:** SDK 21 renamed the calls that make things: the decoders' Initialize overloads became `Initialize…DecoderByTransferMemory` (a work buffer) and `…ByRemoteMemory` (none), each with an output mode; `MakeDecodeImagePreference` takes an `ImageTilingMode` and writes a 0x40-byte preference; `InitializeDecoderImagePool` lost its `CodecMode`; `Get…DecoderSubmissionReadyEvent` returns the event (the type's +8) instead of writing it out; the `Calculate…DecoderWorkBuffer` calls are gone and the decoder types are 0x260 bytes. The rest (Register, Acquire, Release, Submit, Finalize, the reads) kept their names. With only the 20.5 names taken over ([`nn::codec` video decoders taken over](#nncodec-video-decoders-taken-over)), the SDK's own Initialize ran, asked the decoder service the host does not serve, and the SDK aborted on its result (0x106c6f).
-- **Fix:** `dm/host/hle_codec_video.c` takes the SDK 21 names over too and maps them onto the same host decoder (VP9, VP8, H.264; AV1 fails as before), pool and returned event; `InitializeDecoderAliasImagePool` fails with a red line (alias pools, the GPU route, are not served: before, the pool kept whatever was at its +0) and the HDR reads (`ReadDecoderOutputImageRgbaHdr`, `…HdrFloat`) clear their output with a red line. Arguments on the stack are taken as 64-bit slots, as the guest passes them under AAPCS64; Apple's arm64 ABI packs narrower ones, which made the existing H.264 Initialize with an output mode read its parameter sets from the wrong slot on the Mac (fixed with it).
-- **Check:** `t_codec_video` (SDK 21 block): preference in a 0x40-byte slot, pool, `ByTransferMemory` and `ByRemoteMemory`, the returned event, a VP9 picture round trip, AV1's and the alias pool's refusals.
-- **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md) 1.8.0, a user session on the phone (2026-11-03): the abort at a teleport on the map.
-- **Open:** the teleport itself not yet replayed with the fix (the scripted runs do not reach it); HDR reads and alias pools.
+- **Symptom:** a movie stays black with the game waiting behind it, the decoder made and no `first picture` line (`Submit…InputBuffer` never called). Or `[RED] nn::codec VP9: Corrupt frame detected`, then `Keyframe / intra-only frame required`, each time about 6 s into a movie or after skipping in one.
+- **Cause:** [Mario Tennis Fever](../../dm/games/0400D4201C6EA000/README.md)'s player sends one packet per signal of the event it counts, and ignores `DecodeAsync`'s result (`nro0+0xd16130`), so each signal has to mean room for a packet. The host signalled at `Initialize`, which the player clears and drops while it is not started, and then only at releases. So nothing came after `Start`, and it never sent a packet. With a signal at `Start`, it then got one per release while a seek held back the samples, its count grew, and the host's refusal of a packet with 4 pictures waiting lost a frame for good: libvpx found everything after it corrupt until the next key frame.
+- **Fix:** `Start…Decoder` signals (`cv_dec_start`). After that the event rises when a packet was taken or room came back, not at every release (`drain`), and goes down at 4 pictures waiting, while packets are refused only at 12 (`CV_READY`, `CV_HOLD`), so a signal in flight still finds room.
+- **A refusal is no fault:** the refusal returns nn::codec 3603, which `NintendoSDK_movie` expects: `detail::SubmitDecoderInputBuffer` turns exactly that result into its own retry code 0x7a, which `VideoDecoder::DecodeAsync` hands back to its player, and aborts on any other failure (Ocarina of Time's `subsdk0` +0x10fd20, +0x103840). It is logged as `nn::codec <codec>: busy (result 3603), a packet refused …`, no longer as a red line (Ocarina of Time AV1, Kirby Air Riders VP9: 4 a run, movies play). A picture the host has to drop still prints `[RED] … one dropped`.
+- **Check:** `t_codec_video`.
+- **Found on:** [Mario Tennis Fever](../../dm/games/0400D4201C6EA000/README.md), every movie.
+
+### AV1 movies through SDK 22's decoder
+
+- **Symptom:** a crash in `nn::codec::video::InitializeAv1DecoderByTransferMemory` when a movie starts.
+- **Cause:** SDK 22 initializes its decoders by transfer or remote memory, with stack arguments, and the game's movies are AV1 decoded into native images: linear textures it makes over the output pool's memory with `nvnNativeImage*` and `nvnTextureInitializeFromNativeImage`.
+- **Fix:** `hle_codec_video.c` takes the SDK 22 forms and the native images (16 KB aligned, 64-byte stride); `hle_movie_av1.c` decodes on VideoToolbox, building the av1C record from the stream's sequence header. VideoToolbox's AV1 decoder is hardware only (M3 and A17 Pro and later). Elsewhere, for a stream VideoToolbox refuses, or with `DM_AV1_DAV1D=1`, dav1d decodes ([`dm/third_party/dav1d`](../../dm/third_party/dav1d/README.md), 1.5.4 with its arm64 assembly, built by `dm/host/Makefile` into `gen/dav1d/libdav1d.a`). Its planar pictures are handed over as NV12, 10- and 12-bit streams shifted to 8 bits. A stream with no colour matrix is taken as BT.601 below 720 lines and BT.709 from there, as VideoToolbox does. Pictures cannot be left black instead: the game's movie module aborts on a decoder that does not initialize (`movie::detail::InitializeDecoderByTransferMemory`, `subsdk2+0xf9b4` in Fire Emblem Fortune's Weave).
+- **Check:** `make -C dm/host/tests GAME=<id> run` runs `t_codec_video` (AddressSanitizer and UBSan), which covers the AV1 and SDK 22 forms, native images and the av1C record, and decodes a 64x64 AV1 key frame (SVT-AV1) on each backend the Mac has, read back as NV12.
+- **Found on:** [Fire Emblem Fortune's Weave](../../dm/games/04007EF01F8AE000/README.md): 82 movies in WebM at 2560x1440; the opening's 3,301 pictures play. On #957's branch, VideoToolbox and dav1d gave the same pictures, bit for bit, over the opening's first 600 (about 450 pictures a second each on an M3 Pro), and a tester's M1 Pro played the first two movies through dav1d, smooth and in sync ([seedds/nxnative#927](https://github.com/seedds/nxnative/issues/927)).
+
+### SDK 19's decoder forms
+
+- **Symptom:** an abort in `nn::codec` (the SDK's own decoder client, which opens a service the host does not have) when a movie starts in a game built with SDK 19 for the Switch 2.
+- **Cause:** SDK 19 names three calls differently from SDK 20 and 22. Initialize by remote memory takes two sizes before the picture size (`…DecoderEPNS0_14Vp9DecoderTypeEmmttj…`). The output buffer properties take a `nn::movie::ColorSpace*` before the time, nine arguments with the index in the first stack slot. The preference has a second form, `nn::codec::sdk::MakeDecodeImagePreferenceForCompat` (fewer output formats, `sdk+0x2c6040`), which the game chooses per decoder (`main+0x19e7860`).
+- **Fix:** `hle_codec_video.c` takes them for VP9, VP8, AV1 and H.264 into the same host decoder. The colour space is written as 0: the 32-bit value the SDK fills in from the service. The game does not read it near either call (`main+0x19e63d4`, `+0x19e702c`), and it converts the NV12 pictures it reads itself.
+- **Check:** `t_codec_video` initializes a VP9 decoder by SDK 19's remote memory form and reads a picture's properties through the nine-argument form.
+- **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md)'s base game (SDK 19.3.3 Ounce; its movie player is in `main`), from its imports: the Mushroom Cup's opening (VP9, 2560x1440) decodes with them.
 
 ## Movie players
 
