@@ -96,6 +96,9 @@ final class Prefs {
     /** GPU timing (Game settings): "segment" or "submission" passed to the host as DM_NVN_GPU_TS, null for the game's default (its profile's gpu_timestamps) */
     static String gpuTs(Context c, String titleId) { return of(c).getString(gameKey("gpu_ts", titleId), null); }
     static void gpuTs(Context c, String titleId, String mode) { put(c, gameKey("gpu_ts", titleId), mode); }
+    /** Console mode (Game settings): "handheld" or "docked", passed to the host as DM_OPMODE 0 / 1; null for the game's profile (op_mode) */
+    static String opMode(Context c, String titleId) { return of(c).getString(gameKey("op_mode", titleId), null); }
+    static void opMode(Context c, String titleId, String mode) { put(c, gameKey("op_mode", titleId), mode); }
 
     static String gameEnv(Context c, String titleId) { return of(c).getString(gameKey("env", titleId), ""); }
     static void gameEnv(Context c, String titleId, String text) { put(c, gameKey("env", titleId), text == null || text.trim().isEmpty() ? null : text.trim()); }

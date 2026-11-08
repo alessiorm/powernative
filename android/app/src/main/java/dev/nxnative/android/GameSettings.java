@@ -35,6 +35,7 @@ final class GameSettings {
         } else Ui.add(box, new Ui.Setting(a, "⏱️", "Frame rate cap", v -> cap(a, g, again)).value(capLabel(a, id)).chevron(a).view, 0);
         Ui.add(box, new Ui.Setting(a, "🎮", "GPU driver", v -> driver(a, g, again)).value(driverLabel(a, id)).chevron(a).view, 0);
         Ui.add(box, new Ui.Setting(a, "⏲️", "GPU timing", v -> gpuTiming(a, g, again)).value(gpuTsLabel(a, id)).chevron(a).view, 0);
+        Ui.add(box, new Ui.Setting(a, "🕹️", "Console mode", v -> opMode(a, g, again)).value(opModeLabel(a, id)).chevron(a).view, 0);
         Ui.Setting ret = new Ui.Setting(a, "⏸️", "Pause on return", null).toggle(a, Prefs.pauseOnReturn(a, id), (b, on) -> Prefs.pauseOnReturn(a, id, on));
         ret.value("Coming back from the background, the game waits paused for a tap");
         Ui.add(box, ret.view, 0);
@@ -62,6 +63,38 @@ final class GameSettings {
     }
 
     static final String[] GPU_TS = {"segment", "submission"};
+
+    static String opModeLabel(MainActivity a, String id) {
+        String m = Prefs.opMode(a, id);
+        return m == null ? "Game default" : m.equals("docked") ? "Docked (TV)" : "Handheld";
+    }
+
+    /** Console mode: handheld or docked, as the Switch reports it to the game (DM_OPMODE; the profile's op_mode is the default). Docked games usually render at a higher resolution */
+    private static void opMode(MainActivity a, Game g, Runnable done) {
+        String[] labels = {"Game default", "Handheld", "Docked (TV)"}, modes = {null, "handheld", "docked"};
+        String m = Prefs.opMode(a, g.titleId);
+        int checked = m == null ? 0 : m.equals("handheld") ? 1 : 2;
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        AlertDialog[] d = new AlertDialog[1];
+        box.addView(Ui.small(a, "What the game is told: handheld or docked on a TV. Docked usually renders at a higher resolution (slower); some games use the controller's "
+                + "motion for pointing when docked. Applies at the next start. A DM_OPMODE line in env.txt wins."));
+        android.widget.RadioGroup rg = new android.widget.RadioGroup(a);
+        for (int k = 0; k < labels.length; k++) {
+            android.widget.RadioButton rb = new android.widget.RadioButton(a);
+            rb.setText(labels[k]);
+            rb.setId(k + 1);
+            rg.addView(rb);
+        }
+        rg.check(checked + 1);
+        rg.setOnCheckedChangeListener((x, w) -> {
+            Prefs.opMode(a, g.titleId, modes[w - 1]);
+            d[0].dismiss();
+            done.run();
+        });
+        Ui.add(box, rg, 8);
+        d[0] = Ui.sheet(a, "Console mode · " + g.name, box).setNegativeButton("Cancel", null).show();
+    }
 
     private static String gpuTsName(String mode) { return mode.equals("segment") ? "Per segment" : "Per submission"; }
 
