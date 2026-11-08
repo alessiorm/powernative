@@ -186,12 +186,28 @@ BUILD = os.path.join(HERE, 'dmsh_build.py')
 BORROWED = ('record_index', 'vertex_ab', 'early_fragment_tests', 'tf_layout', 'job_for', 'decode_tex', 'const_sampler', 'decode_ubo_tex', 'c2_array', 'load_pairs', 'build_keys')
 
 
+METAL_MESH = ("stage in ('ts', 'ms')", "extra.get('mesh_stage')")   # job_for's Metal mesh path (dmsh_meshstage.py): a task / mesh shader rebuilt as compute, and its early return
+
+
+def without_metal_mesh(fn):
+    """job_for without its Metal mesh path: here a task or mesh shader stays one (SPV_EXT_mesh_shader, its layout from FACTS "mesh": Program.cs QueryMeshShaderLayout)"""
+    hit = []
+    class Strip(ast.NodeTransformer):
+        def visit_If(self, node):
+            if ast.unparse(node.test) in METAL_MESH: hit.append(node.test); return None
+            return self.generic_visit(node)
+    fn = Strip().visit(fn)
+    if len(hit) != len(METAL_MESH): sys.exit(f'[RED] {BUILD} job_for: its Metal mesh path is not the one vk_android_build.py takes out ({len(hit)} of {len(METAL_MESH)} found)')
+    return fn
+
+
 def borrow(namespace):
     tree = ast.parse(open(BUILD).read(), BUILD)
     fns = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
     missing = [n for n in BORROWED if n not in fns]
     if missing: sys.exit(f'[RED] {BUILD} no longer defines {", ".join(missing)}: vk_android_build.py takes them from there')
-    exec(compile(ast.Module(body=[fns[n] for n in BORROWED], type_ignores=[]), BUILD, 'exec'), namespace)
+    fns['job_for'] = without_metal_mesh(fns['job_for'])
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[fns[n] for n in BORROWED], type_ignores=[])), BUILD, 'exec'), namespace)
     return namespace
 
 
@@ -362,8 +378,9 @@ PAIRS = NS['load_pairs'](GAME, dm_dir)
 _dw = GAME.table('dual_want.tsv')   # pixel shaders a pipeline blends with output 1 as the second source (dmsh_build.py DUAL_WANT, from the Mac host's DM_NVN_DUAL_WANT)
 DUAL_WANT = {l.split()[0] for l in open(_dw) if l.strip() and not l.lstrip().startswith('#')} if _dw.exists() else set()
 VS_OF = collections.defaultdict(set)
-for _v, _ps in PAIRS.items():
-    for _p in _ps: VS_OF[_p].add(_v)
+for _v, _ps in PAIRS.items():   # vertex shaders only: shader_pairs.tsv also pairs mesh shaders with their pixel shaders
+    if _v in loc and loc[_v][0][:2] == 'vs':
+        for _p in _ps: VS_OF[_p].add(_v)
 
 STAGE = {'vs': VK['STAGE_VS'], 'hs': VK['STAGE_TCS'], 'ds': VK['STAGE_TES'], 'gs': VK['STAGE_GS'], 'ps': VK['STAGE_FS'], 'cs': VK['STAGE_CS'], 'ts': VK['STAGE_TS'], 'ms': VK['STAGE_MS']}
 BIND_RANGE = {**STAGE, 'cs': VK['STAGE_VS'], 'ts': VK['STAGE_TCS'], 'ms': VK['STAGE_VS']}   # the stage whose set-0 binding range a stage's bindings use (dmsh_abi_vk.h)
@@ -397,6 +414,9 @@ POOL_SUFFIX = '_cb0_40000000'   # a handle traced to no slot indexes the pools b
 def sampler_half(name):
     """The sampler of a texture name, as dmsh_build.py reflect gives the MSL <name>Smplr member: (kind, reg, off)"""
     ut = NS['decode_ubo_tex'](name)
+    if ut and ut[1][0] == 'c2':   # handle type 1, its sampler word in c2: the c2 sampler slot it is (decode_tex's), or a binding the replay refuses
+        r = ut[1][1] - abi.C2_SAMP; s = r // abi.C2_ROW
+        return (abi.KIND_SAMP, s, 0) if r >= 0 and r % abi.C2_ROW == 0 and s < abi.C2_SEP_SLOTS else (abi.KIND_UNKNOWN, None, 0)
     if ut: return (abi.KIND_SAMP_ID, ut[1][1], 0) if ut[1][0] == 'id' else (abi.KIND_SAMP_UBO, ut[1][0], ut[1][1])
     d = NS['decode_tex'](name)
     if not d: return abi.KIND_UNKNOWN, None, 0
@@ -422,7 +442,7 @@ def classify(stage, r, res, m):
         if desc not in (spv.VK_SAMPLER, spv.VK_SAMPLED_IMAGE): e['kind'] = abi.KIND_UNKNOWN   # a pool of combined or storage images: not in the ABI
     elif texlike and NS['decode_ubo_tex'](nm):
         ut, us = NS['decode_ubo_tex'](nm)
-        if desc == spv.VK_SAMPLER: e.update(kind=abi.KIND_SAMP_ID, reg=us[1]) if us[0] == 'id' else e.update(kind=abi.KIND_SAMP_UBO, reg=us[0], off=us[1])
+        if desc == spv.VK_SAMPLER: e.update(zip(('kind', 'reg', 'off'), sampler_half(nm)))
         elif desc == spv.VK_UNIFORM_TEXEL: e['kind'] = abi.KIND_UNKNOWN   # a bindless buffer texture: not implemented in the replay (as on Metal)
         else: e.update(kind=abi.KIND_TEX_UBO, reg=ut[0], off=ut[1])
     elif texlike and r['count'] > 1 and NS['c2_array'](nm, 'array<'):
