@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <sys/resource.h>
 #include <errno.h>
+#include <time.h>
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 // Suspend (mtl_drain, the app going to the background): the prewarm and optimizer threads stop between pipelines until the game submits again (vka_pso_pause(0) at the next
@@ -1078,5 +1079,37 @@ static VkPipeline cs_obtain(vka_shader *cs, const vka_layout *lay, int prewarm, 
     *made = 1;
     return p;
 }
-VkPipeline vka_cs_pipeline(vka_shader *cs, const vka_layout *lay) { int made; return cs_obtain(cs, lay, 0, &made); }
+// With DM_VK_PSO_ASYNC on, a compute pipeline the frame path lacks is made on a thread of its own and the frame waits for it up to DM_VK_CS_WAIT_MS (default 5000);
+// past that its dispatches are skipped until it is there. PowerVR's compiler (libusc) spent minutes on one of Ocarina of Time's title-movie compute programs
+// (e6be82d835fbe4d3) and the game stood still on the replay thread. A skipped dispatch whose output the game keeps stays wrong until it runs again
+typedef struct { vka_shader *cs; vka_layout lay; } cs_job;
+static void *cs_bg(void *a) {
+    cs_job *j = a; pthread_setname_np(pthread_self(), "vk-csasync"); setpriority(PRIO_PROCESS, 0, 10);
+    int made; cs_obtain(j->cs, &j->lay, 1, &made); free(j); return NULL;
+}
+VkPipeline vka_cs_pipeline(vka_shader *cs, const vka_layout *lay) {
+    int made;
+    if (as_threads() <= 0) return cs_obtain(cs, lay, 0, &made);
+    ckey k; memset(&k, 0, sizeof k); k.cs = cs; k.layout = lay->layout;
+    uint64_t h = fnv(&k, sizeof k, 1469598103934665603ull);
+    pthread_mutex_lock(&g_mu);
+    gval *g = km_get(&g_cs, &k, h);
+    if (g) { int busy = g->busy; VkPipeline p = busy ? VK_NULL_HANDLE : g->p; pthread_mutex_unlock(&g_mu); if (busy) atomic_fetch_add(&g_as_skips, 1); return p; }
+    pthread_mutex_unlock(&g_mu);
+    cs_job *j = malloc(sizeof *j); pthread_t th;
+    if (!j) return cs_obtain(cs, lay, 0, &made);
+    j->cs = cs; j->lay = *lay;
+    if (pthread_create(&th, NULL, cs_bg, j)) { free(j); return cs_obtain(cs, lay, 0, &made); }
+    pthread_detach(th);
+    long wait_ms = VKA_ENV("DM_VK_CS_WAIT_MS", 5000);
+    struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
+    dl.tv_sec += wait_ms / 1000; dl.tv_nsec += (wait_ms % 1000) * 1000000L; if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
+    VkPipeline p = VK_NULL_HANDLE; int timed_out = 0;
+    pthread_mutex_lock(&g_mu);
+    while (!(g = km_get(&g_cs, &k, h)) || g->busy) if (pthread_cond_timedwait(&g_busy_cv, &g_mu, &dl) == ETIMEDOUT) { timed_out = 1; break; }
+    if (!timed_out) p = g->p;
+    pthread_mutex_unlock(&g_mu);
+    if (timed_out) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) VRED("compute pipeline %016llx not made after %ld ms: made in the background, its dispatches skipped until then", (unsigned long long)cs->key, wait_ms); }
+    return p;
+}
 #endif
