@@ -510,6 +510,14 @@ public final class PackService extends Service {
             for (String l : Files.readAllLines(want.toPath())) { String[] c = l.split("	"); if (c.length < 4 || l.startsWith("#") || c[0].equals("package")) continue; all++; if (!got.contains(c[2] + " " + c[3])) miss++; }
             Log.i(TAG, "split: " + all + " profile shaders, " + miss + " not in the dump's map (byte-for-byte different map: another split)");
             if (miss == 0 && all > 0) return null;
+            // An untested version the profile registers without its modules' build IDs (a game.tsv build row with empty IDs, e.g. Echoes of Wisdom 1.0.1): the profile's map is of
+            // another version, so the build takes the dump's own shaders (its map in place of the profile's in this phone's tool tree). Its picture is untested
+            Profile prof = Profile.of(j.titleId()); java.util.Map<String, String> row = prof == null ? null : prof.buildMap().get(j.version());
+            if (row != null && row.containsValue("")) {
+                Files.copy(have.toPath(), want.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                Log.i(TAG, "split: version " + j.version() + " is an untested build row: its own shader map is used (" + got.size() + " shaders)");
+                return null;
+            }
             try { new File(split.getParentFile(), "full-split").createNewFile(); } catch (IOException e) { Log.w(TAG, "full-split: " + e.getMessage()); }   // the Retry scans every file
         } catch (IOException | RuntimeException | UnsatisfiedLinkError e) {
             return "cannot compare the dump's shaders with the app's list: " + e.getMessage();
