@@ -194,6 +194,7 @@ static int shot_bpp(VkFormat f) {
     case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB: case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_B8G8R8A8_SRGB: case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
     case VK_FORMAT_B10G11R11_UFLOAT_PACK32: return 4;
     case VK_FORMAT_R16G16B16A16_SFLOAT: return 8;
+    case VK_FORMAT_R32G32B32A32_SFLOAT: return 16;
     default: return 0;
     }
 }
@@ -208,7 +209,7 @@ void vka_ctl_shot_record(VkCommandBuffer cb, vka_img *im, int cx, int cy, int cw
       if (o) { if (g_shot_hold) vka_tex_drop(g_shot_hold); g_shot_hold = o; im = o; cx = cy = 0; cw = (int)o->w; ch = (int)o->h;
                VLOG("ctl: screenshot of serial %llu: %ux%u VkFormat %d", (unsigned long long)sn, o->w, o->h, (int)o->f.vk); } }
     int bpp = shot_bpp(im->f.vk);
-    if (!bpp || im->samples != 1 || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT) { VLOG("ctl: screenshot: the window texture's format %d is not one the writer takes (RGBA8, BGRA8, RGB10A2, RGBA16F)", im->f.vk); return; }
+    if (!bpp || im->samples != 1 || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT) { VLOG("ctl: screenshot: the window texture's format %d is not one the writer takes (RGBA8, BGRA8, RGB10A2, RG11B10F, RGBA16F, RGBA32F)", im->f.vk); return; }
     if (cx < 0 || cy < 0 || cw <= 0 || ch <= 0 || (uint32_t)(cx + cw) > im->w || (uint32_t)(cy + ch) > im->h) { cx = cy = 0; cw = (int)im->w; ch = (int)im->h; }
     if (!shot_buf((VkDeviceSize)cw * ch * bpp)) { VLOG("ctl: screenshot: no host-visible buffer of %d x %d", cw, ch); return; }
     vka_barrier(cb);
@@ -259,13 +260,16 @@ void vka_ctl_shot_done(VkFence fence) {   // present thread, after the present's
     if (g_shot_path[0]) snprintf(j->path, sizeof j->path, "%s", g_shot_path);
     else { ctl_dir(); snprintf(j->path, sizeof j->path, "%s/ctl-shot-%llu.png", g_ctl_dir, (unsigned long long)j->frame); }
     pthread_mutex_unlock(&g_smu);
+    { char rp[1150]; snprintf(rp, sizeof rp, "%s.raw", j->path); FILE *rf = fopen(rp, "wb");   // the texels as they are, beside the PNG (float formats lose range there)
+      if (rf) { fwrite(g_smap, 1, (size_t)w * h * shot_bpp((VkFormat)fmt), rf); fclose(rf); } }
     pthread_t th; if (pthread_create(&th, NULL, shot_main, j)) { free(rgb); free(j); return; }
     pthread_detach(th);
 }
 static void to_rgb(uint8_t *rgb, const void *src, int w, int h, int fmt, int flip) {   // texels as the copy left them → 8-bit RGB rows, top row first
     for (int y = 0; y < h; y++) {
         int sy = flip ? h - 1 - y : y; uint8_t *d = rgb + (size_t)y * w * 3;
-        if (fmt == VK_FORMAT_R16G16B16A16_SFLOAT) { const uint16_t *s = (const uint16_t *)src + (size_t)sy * w * 4; for (int x = 0; x < w; x++) { d[3 * x] = half8(s[4 * x]); d[3 * x + 1] = half8(s[4 * x + 1]); d[3 * x + 2] = half8(s[4 * x + 2]); } }
+        if (fmt == VK_FORMAT_R32G32B32A32_SFLOAT) { const float *s = (const float *)src + (size_t)sy * w * 4; for (int x = 0; x < w; x++) for (int c = 0; c < 3; c++) { float v = s[4 * x + c]; d[3 * x + c] = !(v > 0) ? 0 : v >= 1 ? 255 : (uint8_t)(powf(v, 1 / 2.2f) * 255 + 0.5f); } }
+        else if (fmt == VK_FORMAT_R16G16B16A16_SFLOAT) { const uint16_t *s = (const uint16_t *)src + (size_t)sy * w * 4; for (int x = 0; x < w; x++) { d[3 * x] = half8(s[4 * x]); d[3 * x + 1] = half8(s[4 * x + 1]); d[3 * x + 2] = half8(s[4 * x + 2]); } }
         else {
             const uint8_t *s = (const uint8_t *)src + (size_t)sy * w * 4;
             for (int x = 0; x < w; x++, s += 4) {
@@ -330,7 +334,7 @@ static void pd_flush(void) {   // present thread
             j->rgb = rgb; j->w = e->w; j->h = e->h; j->frame = f;
             snprintf(j->path, sizeof j->path, "%s/pd-%llu-p%03d-c%d-s%llu-%dx%d-f%d-fs%016llx-n%d.png", g_ctl_dir, (unsigned long long)f, e->pass, e->att, (unsigned long long)e->serial, e->w, e->h, e->fmt, (unsigned long long)e->fs, e->ndraw);
             { char rp[1150]; snprintf(rp, sizeof rp, "%.*s.raw", (int)(strlen(j->path) - 4), j->path); FILE *rf = fopen(rp, "wb");   // the texels as they are (float formats lose range in the PNG)
-              if (rf) { fwrite(e->p, 1, (size_t)e->w * e->h * (e->fmt == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : 4), rf); fclose(rf); } }
+              if (rf) { fwrite(e->p, 1, (size_t)e->w * e->h * shot_bpp((VkFormat)e->fmt), rf); fclose(rf); } }
             VLOG("ctl: pass dump p%03d c%d: vs %016llx fs %016llx, %d draws", e->pass, e->att, (unsigned long long)e->vs, (unsigned long long)e->fs, e->ndraw);
             shot_main(j);   // here, one after another: the buffers are freed below
         } else free(j);
