@@ -288,15 +288,17 @@ typedef struct { VkBuffer b; VkDeviceMemory m; void *p; int w, h, fmt, pass, att
 static uint64_t g_pd_fs, g_pd_vs; static int g_pd_nd;   // the pass's first draw's shaders and its draw count (vka_ctl_pass_draw)
 void vka_ctl_pass_draw(uint64_t vs, uint64_t fs) { if (!g_pd_nd++) { g_pd_vs = vs; g_pd_fs = fs; } }
 static pd_ent g_pd[NPD]; static int g_npd, g_pd_pass;
-static _Atomic int g_pd_want, g_pd_ready; static _Atomic uint64_t g_pd_frame;
-void dm_gfx_passdump_next(long n) { (void)n; atomic_store(&g_pd_want, 1); VLOG("ctl: pass dump of the next frame queued"); }
+static _Atomic int g_pd_want, g_pd_ready; static _Atomic uint64_t g_pd_frame; static int g_pd_skip;
+void dm_gfx_passdump_next(long n) {   // "passdump <k>": from the next frame's pass k on, passes in a row until NPD images or 200 passes (the replay's frame count moves mid-frame)
+    g_pd_skip = n > 1 ? (int)n : 0; atomic_store(&g_pd_want, 1); VLOG("ctl: pass dump from pass %d of the next frame queued", g_pd_skip); }
 void vka_ctl_pass_end(VkCommandBuffer cb, vka_img *const *cim, const uint32_t *clv, const uint32_t *cl0, int n) {   // replay thread, after vkCmdEndRendering and its barrier
     int nd = g_pd_nd; uint64_t pfs = g_pd_fs, pvs = g_pd_vs; g_pd_nd = 0; g_pd_fs = g_pd_vs = 0;   // this pass's draws, taken whether dumped or not
     uint64_t f = vka_frame(), pf = atomic_load(&g_pd_frame);
     if (!pf) { if (!atomic_load_explicit(&g_pd_want, memory_order_relaxed)) return; atomic_store(&g_pd_want, 0); atomic_store(&g_pd_frame, f + 1); g_npd = 0; g_pd_pass = 0; return; }
     if (atomic_load(&g_pd_ready) || f < pf) return;
-    if (f > pf) { atomic_store(&g_pd_ready, 1); return; }
+    if (g_npd >= NPD || g_pd_pass > g_pd_skip + 200) { atomic_store(&g_pd_ready, 1); return; }
     int pass = g_pd_pass++, any = 0;
+    if (pass < g_pd_skip) return;
     for (int i = 0; i < n && g_npd < NPD; i++) {
         vka_img *im = cim[i]; int bpp = im ? shot_bpp(im->f.vk) : 0;
         if (!bpp || im->samples != 1 || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT) continue;
