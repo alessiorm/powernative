@@ -14,6 +14,9 @@ pad_layout	full
 
 # ---- Versions ----
 build	v196608	1.1.0	main=9f221e1afa65ba5443e955158ab97da8	subsdk0=d6ad4f66925e3458f012915646501b4d	subsdk1=a4108e77b80cd0a9221b085a8e2c42d4	sdk=aa65d75ae1f61b1a2276f52a59f07d42
+# Untested on any host (Android, 2026-11-09): the base game 1.0.0 and update 1.0.1 by main build ID prefix (from the app's refusal); the profile has no address-keyed patches. The other modules' IDs are unknown: empty = any
+build	v65536	1.0.1	main=09a15c8259828a41	subsdk0=	subsdk1=	sdk=
+build	v0	1.0.0	main=a581406bc9858651	subsdk0=	subsdk1=	sdk=
 package	v196608
 shader_versions	v196608
 
