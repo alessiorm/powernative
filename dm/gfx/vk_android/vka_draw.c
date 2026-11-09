@@ -1116,9 +1116,9 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     // DM_VK_DRAW_WATCH=<fragment key>,...: a draw with one of these fragment shaders logs its storage buffers (guest address and size), at most 40 lines a switch
     { const char *ww = getenv("DM_VK_DRAW_WATCH"); static const char *wl; static int wn; char kx[17];
       if (ww != wl) { wl = ww; wn = 0; }
-      if (ww && *ww && sh[4] && wn < 40) { snprintf(kx, sizeof kx, "%016llx", (unsigned long long)sh[4]->key);
+      if (ww && *ww && sh[1] && wn < 40) { snprintf(kx, sizeof kx, "%016llx", (unsigned long long)sh[1]->key);
           if (strstr(ww, kx)) { char o[600]; size_t on = 0; o[0] = 0;
-              for (int i = 0; i < g_wk.n[4] && on < sizeof o - 60; i++) { const vka_res *r = &g_wk.r[4][i];
+              for (int i = 0; i < g_wk.n[1] && on < sizeof o - 60; i++) { const vka_res *r = &g_wk.r[1][i];
                   if (r->what == VKA_R_BUF && r->desc == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) on += (size_t)snprintf(o + on, sizeof o - on, " b%u:%#llx+%#llx", r->binding, (unsigned long long)r->addr, (unsigned long long)r->size); }
               wn++; VLOG("draw watch %s (vertex %016llx): storage%s", kx, sh[0] ? (unsigned long long)sh[0]->key : 0ull, o); } } }
     if (make_images(d, sh, 1)) { vka_rp_end(); make_images(d, sh, 0); }
@@ -1320,9 +1320,9 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
       if (vka_frame() != fr) { fr = vka_frame(); on = (int)VKA_ENV("DM_VK_DRAW_LOG", 0); }
       if (on) { char o[900]; size_t on_ = 0; o[0] = 0; vka_img *m;
           for (int i = 0; i < R.nci && on_ < sizeof o - 60; i++) if (R.cim[i]) on_ += (size_t)snprintf(o + on_, sizeof o - on_, " C%llu:%ux%u:%d", (unsigned long long)R.cim[i]->serial, R.cim[i]->w, R.cim[i]->h, (int)R.cim[i]->f.vk);
-          for (int i = 0; i < g_wk.n[4] && on_ < sizeof o - 60; i++) { const vka_res *r = &g_wk.r[4][i];
+          for (int i = 0; i < g_wk.n[1] && on_ < sizeof o - 60; i++) { const vka_res *r = &g_wk.r[1][i];
               if (r->what == VKA_R_TEX && r->tid && (m = vka_tex_id_img(r->tid, g_cb))) on_ += (size_t)snprintf(o + on_, sizeof o - on_, " T%llu:%ux%u:%d", (unsigned long long)m->serial, m->w, m->h, (int)m->f.vk); }
-          VLOG("draw vs %016llx fs %016llx:%s", sh[0] ? (unsigned long long)sh[0]->key : 0ull, sh[4] ? (unsigned long long)sh[4]->key : 0ull, o); } }
+          VLOG("draw vs %016llx fs %016llx:%s", sh[0] ? (unsigned long long)sh[0]->key : 0ull, sh[1] ? (unsigned long long)sh[1]->key : 0ull, o); } }
     if (vka_nan_on() >= 2 && vka_nan_split(R.cim, R.nci)) vka_rp_end();   // DM_VK_NANSCAN=2: a scan inside the game's pass
 }
 
