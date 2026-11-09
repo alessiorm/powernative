@@ -1159,7 +1159,7 @@ VkImageView placeholder(uint8_t dim, int storage) {
         tt->d.target = d == 2 ? NVN_TEXTURE_TARGET_3D : d == 0 ? NVN_TEXTURE_TARGET_1D_ARRAY : NVN_TEXTURE_TARGET_CUBEMAP_ARRAY; tt->d.format = NVN_FORMAT_RGBA8;
         tt->d.width = 1; tt->d.height = 1; tt->d.depth = d == 2 ? 1 : 6; tt->d.levels = 1; tt->d.flags = NVN_TEXTURE_FLAGS_IMAGE;
         nvn_tex_layout(&tt->d, &tt->L); tt->serial = nvn_new_serial();
-        *pim = vka_tex_get(tt, g_cb);
+        *pim = vka_tex_ref(vka_tex_get(tt, g_cb));   // held: the image cache must not evict it under the cached views
         if (!*pim) return VK_NULL_HANDLE;
     }
     static const VkFormat f[3] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SINT, VK_FORMAT_R8G8B8A8_UINT};
@@ -1463,7 +1463,8 @@ static vka_img *snap_get(const vka_img *src) {
     static tex_t t[NSNAP]; tex_t *tt = &t[g_nsnap];   // a texture of our own (no storage: zeroed at first use), as the placeholders
     memset(tt, 0, sizeof *tt); tt->d = src->d; tt->d.flags = 0; tt->L = src->L; tt->serial = nvn_new_serial();
     vka_img *s = vka_tex_get(tt, g_cb);
-    if (s) g_snap[g_nsnap++] = (typeof(g_snap[0])){s, g_fb_draw};
+    // a hold for the process's life: BananaNative's image cache (vka_tex_prune_locked) evicts unheld images unused for a while, and g_snap kept the freed pointer (SIGSEGV in vka_view)
+    if (s) g_snap[g_nsnap++] = (typeof(g_snap[0])){vka_tex_ref(s), g_fb_draw};
     return s;
 }
 // Before rp_begin: the draw's sampled textures that start at a level of its targets (the open pass's when it stays open, else the ones rp_begin opens next) are copied, g_fbs
