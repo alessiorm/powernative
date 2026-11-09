@@ -1481,7 +1481,8 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
         char o[700]; size_t on = 0; o[0] = 0;
         for (int i = 0; i < g_wk.n[5] && on < sizeof o - 80; i++) { const vka_res *r = &g_wk.r[5][i]; vka_img *m;
             if ((r->what == VKA_R_IMG || r->what == VKA_R_TEX) && r->tid && (m = vka_tex_id_img(r->tid, g_cb)))
-                on += (size_t)snprintf(o + on, sizeof o - on, " %c%d:%llu:%ux%u:%d", r->what == VKA_R_IMG ? 'S' : 'T', r->tid, (unsigned long long)m->serial, m->w, m->h, (int)m->f.vk); }
+                on += (size_t)snprintf(o + on, sizeof o - on, " %c%d:%llu:%ux%u:%d", r->what == VKA_R_IMG ? 'S' : 'T', r->tid, (unsigned long long)m->serial, m->w, m->h, (int)m->f.vk);
+            else if (r->what == VKA_R_BUF) on += (size_t)snprintf(o + on, sizeof o - on, " %c%u:%#llx+%#llx", r->desc == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ? 'B' : 'U', r->binding, (unsigned long long)r->addr, (unsigned long long)r->size); }
         VLOG("dispatch %llu images:%s", di, o);
     }
     if (skip) { vka_barrier(g_cb); g_dispatches++; return; }
