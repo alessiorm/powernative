@@ -1394,7 +1394,7 @@ static void up_run(void) {   // take parts until none is left
     }
 }
 static void *up_main(void *a) {
-    (void)a; pthread_setname_np(pthread_self(), "vk-upload");
+    (void)a; pthread_setname_np(pthread_self(), "vk-upload"); vka_fp_host("vk-upload");
     uint64_t seen = 0;
     for (;;) {
         pthread_mutex_lock(&UP.mu); while (UP.gen == seen) pthread_cond_wait(&UP.cv, &UP.mu); seen = UP.gen; pthread_mutex_unlock(&UP.mu);

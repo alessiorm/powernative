@@ -110,6 +110,9 @@ void *vka_driver_open(void);
 const char *vka_driver_tag(void);
 int vka_init(void);   // 1 = the device is up (idempotent, any thread); 0 = no Vulkan: every op logs and does nothing
 int vka_ok(void);
+// The host's FPCR (0) on this thread unless DM_VK_HOST_FPCR=0 (restart; default on for Ocarina of Time and Echoes of Wisdom); returns the FPCR it had, for
+// vka_fp_back. The game's threads run with flush-to-zero, and threads made from them inherit it (vka_dev.c)
+uint64_t vka_fp_host(const char *who); void vka_fp_back(uint64_t was); int vka_fp_on(void);
 uint32_t vka_mem_type(uint32_t bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid);
 VkResult vka_submit(VkCommandBuffer cb, uint64_t signal, uint32_t nwait, const VkSemaphore *wait, const uint64_t *wait_vals, const VkPipelineStageFlags *stages, VkSemaphore bin_signal);
 

@@ -380,7 +380,7 @@ static void run(const hdr *h) {
 }
 void vka_perf_thread(int nice);
 static void *enc_main(void *arg) {
-    (void)arg; pthread_setname_np(pthread_self(), "vk-enc");
+    (void)arg; pthread_setname_np(pthread_self(), "vk-enc"); vka_fp_host("vk-enc");
     vka_perf_thread(-8);   // the ADPF session and the replay thread's priority
     uint64_t t = 0;
     for (;;) {

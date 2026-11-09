@@ -65,7 +65,7 @@ static void aff_check(void) {
     if (r != r_was) { r_was = r; if (r) { aff_set(0, r); VLOG("DM_VK_AFF_REPLAY=%#x", r); } }
 }
 static void *worker_main(void *arg) {
-    (void)arg; pthread_setname_np(pthread_self(), "vk-replay");
+    (void)arg; pthread_setname_np(pthread_self(), "vk-replay"); vka_fp_host("vk-replay");
     for (;;) {
         uint64_t t0 = wns();
         pthread_mutex_lock(&g_mu);

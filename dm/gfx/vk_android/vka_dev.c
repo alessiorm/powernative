@@ -23,6 +23,7 @@ uint32_t vka_mem_type(uint32_t bits, VkMemoryPropertyFlags want, VkMemoryPropert
 static int has_ext(const VkExtensionProperties *e, uint32_t n, const char *name) { for (uint32_t i = 0; i < n; i++) if (!strcmp(e[i].extensionName, name)) return 1; return 0; }
 
 static void *completion_main(void *arg);
+static void fp_wrap_compiles(void);
 static int init_once(void) {
     void *lib = vka_driver_open();   // DM_VK_DRIVER: a custom driver through libadrenotools (vka_driver.c); NULL = the system's
     if (!lib) lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
@@ -143,6 +144,7 @@ static int init_once(void) {
 #define D(f) vk.f = (PFN_##f)vk.vkGetDeviceProcAddr(V.dev, #f);
     VKA_DEVICE_FNS(D)
 #undef D
+    fp_wrap_compiles();
     if (!vk.vkMapMemory2KHR) vk.vkMapMemory2KHR = (PFN_vkMapMemory2KHR)vk.vkGetDeviceProcAddr(V.dev, "vkMapMemory2");   // core in 1.4
     if (!vk.vkUnmapMemory2KHR) vk.vkUnmapMemory2KHR = (PFN_vkUnmapMemory2KHR)vk.vkGetDeviceProcAddr(V.dev, "vkUnmapMemory2");
     if (!vk.vkMapMemory2KHR || !vk.vkUnmapMemory2KHR) V.placed = V.placed_range = 0;
@@ -219,10 +221,55 @@ static int init_once(void) {
     vka_present_init();
     return 1;
 }
+// The game's code runs with the FPCR its SDK sets (Ocarina of Time: 0x1000000, flush-to-zero); the host's code a gate runs keeps it, and threads made there inherit it
+// (clone copies the FP state). So the replay's threads and the driver's shader compiler ran with flush-to-zero, and Qualcomm's compiler made pipelines whose
+// results differ (Ocarina's scene about 2^12 too bright at the bloom pass). Source: moceure/BananaNative c017e7b (vka_fpenv.h; idea and measurement Swap2-Native).
+// Check: the log line "host FPCR: <who> had the game's FPCR"; DM_VK_HOST_FPCR=0 (restart) keeps the inherited FPCR for an A/B
+int vka_fp_on(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("DM_VK_HOST_FPCR"); v = e && *e ? atoi(e) != 0 : DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) || DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000); }
+    return v;
+}
+static uint64_t fpcr_get(void) { uint64_t v = 0;
+#if defined(__aarch64__)
+    __asm__ volatile("mrs %0, fpcr" : "=r"(v));
+#endif
+    return v; }
+static void fpcr_set(uint64_t v) {
+#if defined(__aarch64__)
+    __asm__ volatile("msr fpcr, %0" :: "r"(v));
+#else
+    (void)v;
+#endif
+}
+uint64_t vka_fp_host(const char *who) {
+    uint64_t was = fpcr_get();
+    if (!vka_fp_on() || !was) return was;
+    fpcr_set(0);
+    static _Atomic int n; if (who && atomic_fetch_add(&n, 1) < 8) VLOG("host FPCR: %s had the game's FPCR %#llx, set 0 (DM_VK_HOST_FPCR=0 keeps it)", who, (unsigned long long)was);
+    return was;
+}
+void vka_fp_back(uint64_t was) { if (fpcr_get() != was) fpcr_set(was); }
+// The calls that compile run with the host's FPCR on whatever thread calls them, and put the caller's back
+static PFN_vkCreateShaderModule g_csm; static PFN_vkCreateGraphicsPipelines g_cgp; static PFN_vkCreateComputePipelines g_ccp;
+static VkResult VKAPI_CALL fp_csm(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *m) {
+    uint64_t f = vka_fp_host("a shader module"); VkResult r = g_csm(d, ci, a, m); vka_fp_back(f); return r; }
+static VkResult VKAPI_CALL fp_cgp(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *p) {
+    uint64_t f = vka_fp_host("a graphics pipeline"); VkResult r = g_cgp(d, c, n, ci, a, p); vka_fp_back(f); return r; }
+static VkResult VKAPI_CALL fp_ccp(VkDevice d, VkPipelineCache c, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *p) {
+    uint64_t f = vka_fp_host("a compute pipeline"); VkResult r = g_ccp(d, c, n, ci, a, p); vka_fp_back(f); return r; }
+static void fp_wrap_compiles(void) {
+    if (!vka_fp_on()) return;
+    if ((g_csm = vk.vkCreateShaderModule)) vk.vkCreateShaderModule = fp_csm;
+    if ((g_cgp = vk.vkCreateGraphicsPipelines)) vk.vkCreateGraphicsPipelines = fp_cgp;
+    if ((g_ccp = vk.vkCreateComputePipelines)) vk.vkCreateComputePipelines = fp_ccp;
+    VLOG("host FPCR: shader modules and pipelines compile with FPCR 0 (DM_VK_HOST_FPCR=0 off)");
+}
 int vka_init(void) {
     if (__atomic_load_n(&g_state, __ATOMIC_ACQUIRE)) return g_state > 0;
     pthread_mutex_lock(&g_init_mu);
-    if (!g_state) __atomic_store_n(&g_state, init_once() ? 1 : -1, __ATOMIC_RELEASE);
+    // with the host's FPCR: the driver compiles at device creation, and the threads it makes here inherit this thread's FPCR (often a game thread's)
+    if (!g_state) { uint64_t f = vka_fp_host("the device creation"); __atomic_store_n(&g_state, init_once() ? 1 : -1, __ATOMIC_RELEASE); vka_fp_back(f); }
     pthread_mutex_unlock(&g_init_mu);
     return g_state > 0;
 }
@@ -328,7 +375,7 @@ static void hang_declare(uint64_t want, uint64_t at, double s, const char *what)
 }
 
 static void *completion_main(void *arg) {
-    (void)arg; pthread_setname_np(pthread_self(), "vk-complete"); void vka_perf_thread(int nice); vka_perf_thread(-8);   // vka_perf.c
+    (void)arg; pthread_setname_np(pthread_self(), "vk-complete"); vka_fp_host("vk-complete"); void vka_perf_thread(int nice); vka_perf_thread(-8);   // vka_perf.c
     uint64_t stall_t0 = 0, stall_at = 0; int stall_logged = 0;
     for (;;) {
         pthread_mutex_lock(&g_fmu);

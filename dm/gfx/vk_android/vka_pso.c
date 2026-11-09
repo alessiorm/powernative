@@ -145,7 +145,8 @@ static void pc_open_once(void) {
     else if (e && *e) snprintf(g_pc_path, sizeof g_pc_path, "%s", e);
     else if ((t && *t) || (home && *home)) {   // a custom driver (DM_VK_DRIVER) keeps its own file, so switching drivers leaves the system driver's cache alone
         const char *dt = vka_driver_tag();
-        snprintf(g_pc_path, sizeof g_pc_path, "%s/vk_pipelines%s%s.bin", t && *t ? t : home, dt ? "-" : "", dt ? dt : "");
+        // "-fp0": compiled with the host FPCR (vka_fp_on); the older file holds pipelines compiled with the game's flush-to-zero
+        snprintf(g_pc_path, sizeof g_pc_path, "%s/vk_pipelines%s%s%s.bin", t && *t ? t : home, dt ? "-" : "", dt ? dt : "", vka_fp_on() ? "-fp0" : "");
     }
     // The prewarm list (pw_*): the pipeline keys of earlier runs, whatever the driver (a key names shaders and state, not driver code). DM_VK_PREWARM_FILE overrides
     const char *pf = getenv("DM_VK_PREWARM_FILE");
