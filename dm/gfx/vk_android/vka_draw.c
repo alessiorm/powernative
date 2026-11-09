@@ -1317,6 +1317,7 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     }
     g_draws++;
     PT(8);
+    vka_ctl_pass_draw(sh[0] ? sh[0]->key : 0, sh[1] ? sh[1]->key : 0);   // "passdump": the pass's shaders
     { uint64_t vka_frame(void); static uint64_t fr = ~0ull; static int on;   // DM_VK_DRAW_LOG=1 (live): each draw's shaders, colour targets and sampled textures (C/T serial:WxH:VkFormat)
       if (vka_frame() != fr) { fr = vka_frame(); on = (int)VKA_ENV("DM_VK_DRAW_LOG", 0); }
       if (on) { char o[900]; size_t on_ = 0; o[0] = 0; vka_img *m;

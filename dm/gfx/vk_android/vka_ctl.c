@@ -284,11 +284,14 @@ static void to_rgb(uint8_t *rgb, const void *src, int w, int h, int fmt, int fli
 // (vka_rp_end). Once the next frame's first pass ends the dump is complete; the next present waits for the queue and writes each as
 // pd-<frame>-p<pass>-c<attachment>-s<serial>-<w>x<h>-f<VkFormat>.png beside the control file. Debugging only: a stall and up to NPD buffers for that frame
 enum { NPD = 160 };
-typedef struct { VkBuffer b; VkDeviceMemory m; void *p; int w, h, fmt, pass, att; uint64_t serial; } pd_ent;
+typedef struct { VkBuffer b; VkDeviceMemory m; void *p; int w, h, fmt, pass, att, ndraw; uint64_t serial, fs, vs; } pd_ent;
+static uint64_t g_pd_fs, g_pd_vs; static int g_pd_nd;   // the pass's first draw's shaders and its draw count (vka_ctl_pass_draw)
+void vka_ctl_pass_draw(uint64_t vs, uint64_t fs) { if (!g_pd_nd++) { g_pd_vs = vs; g_pd_fs = fs; } }
 static pd_ent g_pd[NPD]; static int g_npd, g_pd_pass;
 static _Atomic int g_pd_want, g_pd_ready; static _Atomic uint64_t g_pd_frame;
 void dm_gfx_passdump_next(long n) { (void)n; atomic_store(&g_pd_want, 1); VLOG("ctl: pass dump of the next frame queued"); }
 void vka_ctl_pass_end(VkCommandBuffer cb, vka_img *const *cim, const uint32_t *clv, const uint32_t *cl0, int n) {   // replay thread, after vkCmdEndRendering and its barrier
+    int nd = g_pd_nd; uint64_t pfs = g_pd_fs, pvs = g_pd_vs; g_pd_nd = 0; g_pd_fs = g_pd_vs = 0;   // this pass's draws, taken whether dumped or not
     uint64_t f = vka_frame(), pf = atomic_load(&g_pd_frame);
     if (!pf) { if (!atomic_load_explicit(&g_pd_want, memory_order_relaxed)) return; atomic_store(&g_pd_want, 0); atomic_store(&g_pd_frame, f + 1); g_npd = 0; g_pd_pass = 0; return; }
     if (atomic_load(&g_pd_ready) || f < pf) return;
@@ -310,7 +313,7 @@ void vka_ctl_pass_end(VkCommandBuffer cb, vka_img *const *cim, const uint32_t *c
         }
         VkBufferImageCopy r = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, clv[i], cl0[i], 1}, {0, 0, 0}, {w, h, 1}};
         vk.vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, e->b, 1, &r);
-        e->w = (int)w; e->h = (int)h; e->fmt = im->f.vk; e->pass = pass; e->att = i; e->serial = im->serial; g_npd++; any = 1;
+        e->w = (int)w; e->h = (int)h; e->fmt = im->f.vk; e->pass = pass; e->att = i; e->serial = im->serial; e->ndraw = nd; e->fs = pfs; e->vs = pvs; g_npd++; any = 1;
     }
     if (any) vka_barrier(cb);   // the copies before the next pass writes these images again
 }
@@ -323,7 +326,10 @@ static void pd_flush(void) {   // present thread
         if (rgb) {
             to_rgb(rgb, e->p, e->w, e->h, e->fmt, flip);
             j->rgb = rgb; j->w = e->w; j->h = e->h; j->frame = f;
-            snprintf(j->path, sizeof j->path, "%s/pd-%llu-p%03d-c%d-s%llu-%dx%d-f%d.png", g_ctl_dir, (unsigned long long)f, e->pass, e->att, (unsigned long long)e->serial, e->w, e->h, e->fmt);
+            snprintf(j->path, sizeof j->path, "%s/pd-%llu-p%03d-c%d-s%llu-%dx%d-f%d-fs%016llx-n%d.png", g_ctl_dir, (unsigned long long)f, e->pass, e->att, (unsigned long long)e->serial, e->w, e->h, e->fmt, (unsigned long long)e->fs, e->ndraw);
+            { char rp[1150]; snprintf(rp, sizeof rp, "%.*s.raw", (int)(strlen(j->path) - 4), j->path); FILE *rf = fopen(rp, "wb");   // the texels as they are (float formats lose range in the PNG)
+              if (rf) { fwrite(e->p, 1, (size_t)e->w * e->h * (e->fmt == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : 4), rf); fclose(rf); } }
+            VLOG("ctl: pass dump p%03d c%d: vs %016llx fs %016llx, %d draws", e->pass, e->att, (unsigned long long)e->vs, (unsigned long long)e->fs, e->ndraw);
             shot_main(j);   // here, one after another: the buffers are freed below
         } else free(j);
         vk.vkDestroyBuffer(V.dev, e->b, NULL); vk.vkFreeMemory(V.dev, e->m, NULL);
