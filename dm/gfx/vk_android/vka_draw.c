@@ -1129,6 +1129,15 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
                   else if (r->what == VKA_R_TEX && r->tid) { vka_img *im = vka_tex_id_img(r->tid, g_cb);   // sampled textures: format and size (a lightmap or probe read wrong shows here)
                       on += (size_t)snprintf(o + on, sizeof o - on, " t%u:%d:s%llu:%ux%u:f%d", r->binding, (int)r->tid, im ? (unsigned long long)im->serial : 0ull, im ? im->w : 0u, im ? im->h : 0u, im ? (int)im->f.vk : 0); } }
               wn++; VLOG("draw watch %s (vertex %016llx):%s", kx, sh[0] ? (unsigned long long)sh[0]->key : 0ull, o); } } }
+    // DM_VK_BUF_POKE=<fragment key>:<binding>:<float index>=<value>,... (live): before such a draw that float of the buffer bound there is set in guest memory, which
+    // value of a shader's input makes its output wrong (Ocarina's room shader 792f87d4 binding 275: SH, a light colour, a divisor, eight 0.003s). The GPU may write it again
+    { const char *pk = getenv("DM_VK_BUF_POKE"); char kx[20];
+      if (pk && *pk && sh[1]) { snprintf(kx, sizeof kx, "%016llx:", (unsigned long long)sh[1]->key);
+          for (const char *p = strstr(pk, kx); p; p = strstr(p + 1, kx)) { unsigned b, ix; float v;
+              if (sscanf(p + 17, "%u:%u=%f", &b, &ix, &v) != 3) continue;
+              for (int i = 0; i < g_wk.n[1]; i++) { const vka_res *r = &g_wk.r[1][i];
+                  if (r->what == VKA_R_BUF && r->binding == b && (uint64_t)ix * 4 + 4 <= r->size) { uint64_t a = r->addr + (uint64_t)ix * 4;
+                      if (plat_mem_write(a, &v, 4)) memcpy((void *)(uintptr_t)a, &v, 4); } } } } }   // (shim pages refuse process_vm_writev: written in place)
     if (make_images(d, sh, 1)) { vka_rp_end(); make_images(d, sh, 0); }
     if (R.on && R.bar_pending && bar_hazard(sh, d)) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
     if (vka_nan_on() >= 2 && sh[1] && !d->rast_discard && vka_nan_probe(sh[1]->key)) {   // DM_VK_NANSCAN_FS: this draw's sampled textures, scanned before it
