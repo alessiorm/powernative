@@ -1316,6 +1316,13 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     }
     g_draws++;
     PT(8);
+    { uint64_t vka_frame(void); static uint64_t fr = ~0ull; static int on;   // DM_VK_DRAW_LOG=1 (live): each draw's shaders, colour targets and sampled textures (C/T serial:WxH:VkFormat)
+      if (vka_frame() != fr) { fr = vka_frame(); on = (int)VKA_ENV("DM_VK_DRAW_LOG", 0); }
+      if (on) { char o[900]; size_t on_ = 0; o[0] = 0; vka_img *m;
+          for (int i = 0; i < R.nci && on_ < sizeof o - 60; i++) if (R.cim[i]) on_ += (size_t)snprintf(o + on_, sizeof o - on_, " C%llu:%ux%u:%d", (unsigned long long)R.cim[i]->serial, R.cim[i]->w, R.cim[i]->h, (int)R.cim[i]->f.vk);
+          for (int i = 0; i < g_wk.n[4] && on_ < sizeof o - 60; i++) { const vka_res *r = &g_wk.r[4][i];
+              if (r->what == VKA_R_TEX && r->tid && (m = vka_tex_id_img(r->tid, g_cb))) on_ += (size_t)snprintf(o + on_, sizeof o - on_, " T%llu:%ux%u:%d", (unsigned long long)m->serial, m->w, m->h, (int)m->f.vk); }
+          VLOG("draw vs %016llx fs %016llx:%s", sh[0] ? (unsigned long long)sh[0]->key : 0ull, sh[4] ? (unsigned long long)sh[4]->key : 0ull, o); } }
     if (vka_nan_on() >= 2 && vka_nan_split(R.cim, R.nci)) vka_rp_end();   // DM_VK_NANSCAN=2: a scan inside the game's pass
 }
 
