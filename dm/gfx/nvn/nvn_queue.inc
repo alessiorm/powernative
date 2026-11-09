@@ -213,7 +213,15 @@ static void nq_flatten(nq_job *j,const uint8_t *p,unsigned depth) {
 // Android: the Vulkan replay reads the game's objects (textures, programs, pool memory) when it records a job, and the game may finalize them as soon as its
 // submit returns. Recording later on this queue thread read freed objects (Captain Toad crashed in vkQueueSubmit opening its pause menu). So a submit or present
 // waits under nq_mu until its job is recorded, unless the queue's head is an event or sync wait (that may need a later submit from this very thread)
+// Only for Captain Toad by default (DM_NQ_WAIT_RECORDED=0/1 for any game): the wait serializes the game thread with recording, Donkey Kong Bananza's submit+present
+// went from 3.5 to 39 ms a frame (15 → 12 fps at 3,500 draws) and BananaNative 0.1.5 without the wait plays it without crashing
+static int nq_wait_on(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("DM_NQ_WAIT_RECORDED"); v = e && *e ? atoi(e) != 0 : DM_GAME_PROGRAM_ID == UINT64_C(0x01009BF0072D4000); }
+    return v;
+}
 static void nq_wait_recorded(nq_queue *q, nq_receipt *r) {
+    if (!nq_wait_on()) return;
     r->refs++;
     for (;;) {
         if (r->published) break;
