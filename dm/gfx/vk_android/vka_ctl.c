@@ -303,6 +303,9 @@ void vka_ctl_pass_end(VkCommandBuffer cb, vka_img *const *cim, const uint32_t *c
     if (g_npd >= NPD || g_pd_pass > g_pd_skip + 200) { atomic_store(&g_pd_ready, 1); return; }
     int pass = g_pd_pass++, any = 0;
     if (pass < g_pd_skip) return;
+    // DM_VK_PASSDUMP_FS=<fragment key> (live): only the first pass whose first draw uses that shader, then the dump ends (one pass, a few MB: an A/B per setting)
+    const char *ff = getenv("DM_VK_PASSDUMP_FS"); uint64_t fk = ff && *ff ? strtoull(ff, NULL, 16) : 0;
+    if (fk && pfs != fk) return;
     for (int i = 0; i < n && g_npd < NPD; i++) {
         vka_img *im = cim[i]; int bpp = im ? shot_bpp(im->f.vk) : 0;
         if (!bpp || im->samples != 1 || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT) continue;
@@ -322,6 +325,7 @@ void vka_ctl_pass_end(VkCommandBuffer cb, vka_img *const *cim, const uint32_t *c
         e->w = (int)w; e->h = (int)h; e->fmt = im->f.vk; e->pass = pass; e->att = i; e->serial = im->serial; e->ndraw = nd; e->fs = pfs; e->vs = pvs; g_npd++; any = 1;
     }
     if (any) vka_barrier(cb);   // the copies before the next pass writes these images again
+    if (fk && any) atomic_store(&g_pd_ready, 1);
 }
 static void pd_flush(void) {   // present thread
     if (!atomic_load(&g_pd_ready)) return;
