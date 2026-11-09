@@ -532,7 +532,8 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
     // only reinterpretation DKB's level makes). A two-entry format list instead of a bare MUTABLE_FORMAT keeps Adreno's UBWC compression on the image; every other image
     // takes views of its own format only
     // DM_VK_UBWC=0: every colour image MUTABLE_FORMAT without a list, as before (any view format; no UBWC on Adreno)
-    int ubwc = VKA_ENV("DM_VK_UBWC", V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY);   // live: images made from now on. PowerVR has no UBWC: every colour image mutable, any view format (Ocarina's dynamic resolution outran the learned pairs: black world)
+    int ubwc = VKA_ENV("DM_VK_UBWC", V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY || DM_GAME_PROGRAM_ID != UINT64_C(0x0400486024DEC000));   // off by default only for Ocarina on PowerVR: other games keep the format lists (and the driver's compression)
+      // live: images made from now on. PowerVR has no UBWC: every colour image mutable, any view format (Ocarina's dynamic resolution outran the learned pairs: black world)
     VkFormat alt = f->kind == 0 && srgb_twin(f->vk) != f->vk ? srgb_twin(f->vk) : VK_FORMAT_UNDEFINED;
     VkFormat fls[6] = {f->vk, alt}; int nfl = 2;
     if (ubwc && f->kind == 0) { pthread_mutex_lock(&g_vlmu); im->nx = vl_formats(f->vk, im->w, im->h, im->xfmt, VL_PER_IMAGE); pthread_mutex_unlock(&g_vlmu); for (int k = 0; k < im->nx; k++) fls[nfl++] = im->xfmt[k]; }   // learned view formats
