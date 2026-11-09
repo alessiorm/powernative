@@ -1114,14 +1114,16 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     // Images first used by this draw are made (cleared or uploaded) outside the render pass, then the pass opens over the bound targets
     PT(2);
     walk_all(d, sh);
-    // DM_VK_DRAW_WATCH=<fragment key>,...: a draw with one of these fragment shaders logs its storage buffers (guest address and size), at most 40 lines a switch
+    // DM_VK_DRAW_WATCH=<fragment key>,...: a draw with one of these fragment shaders logs its buffers (b storage, u uniform: guest address and size) and sampled textures (t binding:ID:serial:size:VkFormat), at most 40 lines a switch
     { const char *ww = getenv("DM_VK_DRAW_WATCH"); static const char *wl; static int wn; char kx[17];
       if (ww != wl) { wl = ww; wn = 0; }
       if (ww && *ww && sh[1] && wn < 40) { snprintf(kx, sizeof kx, "%016llx", (unsigned long long)sh[1]->key);
-          if (strstr(ww, kx)) { char o[600]; size_t on = 0; o[0] = 0;
+          if (strstr(ww, kx)) { char o[1600]; size_t on = 0; o[0] = 0;
               for (int i = 0; i < g_wk.n[1] && on < sizeof o - 60; i++) { const vka_res *r = &g_wk.r[1][i];
-                  if (r->what == VKA_R_BUF && r->desc == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) on += (size_t)snprintf(o + on, sizeof o - on, " b%u:%#llx+%#llx", r->binding, (unsigned long long)r->addr, (unsigned long long)r->size); }
-              wn++; VLOG("draw watch %s (vertex %016llx): storage%s", kx, sh[0] ? (unsigned long long)sh[0]->key : 0ull, o); } } }
+                  if (r->what == VKA_R_BUF) on += (size_t)snprintf(o + on, sizeof o - on, " %c%u:%#llx+%#llx", r->desc == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ? 'b' : 'u', r->binding, (unsigned long long)r->addr, (unsigned long long)r->size);
+                  else if (r->what == VKA_R_TEX && r->tid) { vka_img *im = vka_tex_id_img(r->tid, g_cb);   // sampled textures: format and size (a lightmap or probe read wrong shows here)
+                      on += (size_t)snprintf(o + on, sizeof o - on, " t%u:%d:s%llu:%ux%u:f%d", r->binding, (int)r->tid, im ? (unsigned long long)im->serial : 0ull, im ? im->w : 0u, im ? im->h : 0u, im ? (int)im->f.vk : 0); } }
+              wn++; VLOG("draw watch %s (vertex %016llx):%s", kx, sh[0] ? (unsigned long long)sh[0]->key : 0ull, o); } } }
     if (make_images(d, sh, 1)) { vka_rp_end(); make_images(d, sh, 0); }
     if (R.on && R.bar_pending && bar_hazard(sh, d)) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
     if (vka_nan_on() >= 2 && sh[1] && !d->rast_discard && vka_nan_probe(sh[1]->key)) {   // DM_VK_NANSCAN_FS: this draw's sampled textures, scanned before it
