@@ -685,10 +685,9 @@ public final class MainActivity extends Activity {
                 String why = k.found != null && k.found.error != null ? k.found.error
                         : "No pack found for this " + what + ", and it is not a dump Prepare can start from.";
                 // A folder the app extracted itself (Add game › Switch files) that Prepare cannot use is deleted again: its gigabytes are of no use
-                if (k.game.getAbsolutePath().startsWith(NspExtract.gamesDir().getAbsolutePath() + File.separator)) { Job.deleteTree(k.game); why += "
-
-The files extracted from it were deleted again to free the space."; }
-                new AlertDialog.Builder(this).setTitle(k.found != null && k.found.version < 0 && k.found.titleId != null && Profile.of(k.found.titleId) != null && !DumpLayout.versions(k.game).isEmpty()
+                boolean other = k.found != null && k.found.version < 0 && k.found.titleId != null && Profile.of(k.found.titleId) != null && !DumpLayout.versions(k.game).isEmpty();
+                if (k.game.getAbsolutePath().startsWith(NspExtract.gamesDir().getAbsolutePath() + File.separator)) { Job.deleteTree(k.game); why += "\n\nThe files extracted from it were deleted again to free the space."; }
+                new AlertDialog.Builder(this).setTitle(other
                                 ? "Another version of " + k.name : "No pack for this " + what)
                         .setMessage(why + "\n\nIf you have a pack folder made for exactly this " + what + " (with pack.tsv), you can pick it.")
                         .setPositiveButton("OK", null)
