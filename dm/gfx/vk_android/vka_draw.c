@@ -1425,6 +1425,13 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (sk && *sk) { char *e; unsigned long long a = strtoull(sk, &e, 10), b = *e == ',' ? strtoull(e + 1, NULL, 10) : ~0ull; skip = di >= a && di <= b; }
     if (lg) VLOG("dispatch %llu: %016llx groups %d,%d,%d%s local %u,%u,%u shared %u flags %#x%s", di, (unsigned long long)sh[5]->key, dp->x, dp->y, dp->z, dp->ind ? " (indirect)" : "",
                  sh[5]->e->local[0], sh[5]->e->local[1], sh[5]->e->local[2], sh[5]->e->shared, sh[5]->e->flags, skip ? " SKIPPED" : "");
+    if (lg >= 2) {   // DM_VK_DISPATCH_LOG=2: its images too (texture ID, serial, size, VkFormat; S = written / storage, T = sampled)
+        char o[700]; size_t on = 0; o[0] = 0;
+        for (int i = 0; i < g_wk.n[5] && on < sizeof o - 80; i++) { const vka_res *r = &g_wk.r[5][i]; vka_img *m;
+            if ((r->what == VKA_R_IMG || r->what == VKA_R_TEX) && r->tid && (m = vka_tex_id_img(r->tid, g_cb)))
+                on += (size_t)snprintf(o + on, sizeof o - on, " %c%d:%llu:%ux%u:%d", r->what == VKA_R_IMG ? 'S' : 'T', r->tid, (unsigned long long)m->serial, m->w, m->h, (int)m->f.vk); }
+        VLOG("dispatch %llu images:%s", di, o);
+    }
     if (skip) { vka_barrier(g_cb); g_dispatches++; return; }
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     if (dp->ind) vk.vkCmdDispatchIndirect(g_cb, ib, io);
