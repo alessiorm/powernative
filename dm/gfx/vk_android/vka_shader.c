@@ -234,6 +234,12 @@ static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, con
     size_t nb = 0; uint32_t *w = vka_shlib_spirv(L, m, &nb, err, errn);
     if (!w) { *why = err; return VK_NULL_HANDLE; }
     if (e->flags & DMSH_VK_F_SUBGROUP) single_lane(key, e->stage, &w, &nb);
+    // DM_VK_FS_SCALE=<pixel key>:<factor>,... (read when the module is made: the env file): its colour output 0 times the factor (vka_spv_fout_scale), a workaround switch
+    const char *fsc = e->stage == DMSH_VK_STAGE_FS ? getenv("DM_VK_FS_SCALE") : NULL; char kx[20];
+    if (fsc && *fsc) { snprintf(kx, sizeof kx, "%016llx:", (unsigned long long)key); const char *p = strstr(fsc, kx);
+        if (p) { float f = strtof(p + 17, NULL); size_t on = 0; char e2[200] = ""; uint32_t *o = vka_spv_fout_scale(w, nb / 4, f, &on, e2, sizeof e2);
+            if (o) { free(w); w = o; nb = on * 4; VLOG("pixel shader %016llx (variant %u): colour output 0 scaled by %g (DM_VK_FS_SCALE)", (unsigned long long)key, m->variant, f); }
+            else VRED("pixel shader %016llx: DM_VK_FS_SCALE not applied: %s", (unsigned long long)key, e2); } }
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nb, .pCode = w};
     VkShaderModule mod = VK_NULL_HANDLE; VkResult r = mod_create(&ci, &mod);
     free(w);

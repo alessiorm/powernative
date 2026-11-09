@@ -488,3 +488,60 @@ fail:
     return NULL;
 #undef FAIL
 }
+
+// vka_spv_fout_scale: a pixel shader's colour output at location 0 multiplied by k in its first three components (alpha kept), each store (whole, or a component through an
+// access chain with a constant index) storing the product. A diagnosis and workaround switch (DM_VK_FS_SCALE), not a translation fix: Ocarina of Time's static room geometry
+// (792f87d4fb3b972d) and its probe capture (5490496d71e49df2) come out about 3,000x brighter than Link and the props on the PowerVR
+enum { OpFMul = 133 };
+uint32_t *vka_spv_fout_scale(const uint32_t *w, size_t nw, float k, size_t *out_nw, char *err, size_t errn) {
+#define FAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
+    uint32_t *loc = NULL, *cval = NULL, *comp = NULL; vec_t o = {0};
+    if (nw < 5 || w[0] != 0x07230203) { snprintf(err, errn, "not SPIR-V"); return NULL; }
+    uint32_t bound = w[3], t_f32 = 0, t_v4 = 0, v_out = 0, out_pt = 0; size_t first_fn = nw;
+    if (!(loc = calloc(bound, 4)) || !(cval = calloc(bound, 4)) || !(comp = calloc(bound, 4))) FAIL("out of memory");
+    uint32_t *ptee = calloc(bound, 4); if (!ptee) FAIL("out of memory");
+    for (uint32_t i = 0; i < bound; i++) { loc[i] = ~0u; cval[i] = ~0u; comp[i] = ~0u; }
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > nw) { free(ptee); FAIL("bad instruction at word %zu", i); }
+        if (op == OpDecorate && len >= 4 && w[i + 2] == DecLocation && w[i + 1] < bound) loc[w[i + 1]] = w[i + 3];
+        else if (op == OpTypeFloat && len >= 3 && w[i + 2] == 32) t_f32 = w[i + 1];
+        else if (op == OpTypeVector && len >= 4 && t_f32 && w[i + 2] == t_f32 && w[i + 3] == 4) t_v4 = w[i + 1];
+        else if (op == OpTypePointer && len >= 4 && w[i + 2] == SCOutput && w[i + 1] < bound) ptee[w[i + 1]] = w[i + 3];
+        else if (op == OpConstant && len == 4 && w[i + 2] < bound) cval[w[i + 2]] = w[i + 3];
+        else if (op == OpVariable && len >= 4 && w[i + 3] == SCOutput && w[i + 2] < bound && w[i + 1] < bound && loc[w[i + 2]] == 0 && i < first_fn) { v_out = w[i + 2]; out_pt = ptee[w[i + 1]]; }
+        else if (op == OpFunction && first_fn == nw) first_fn = i;
+        i += len;
+    }
+    free(ptee);
+    if (!v_out || !t_f32) FAIL("no float colour output at location 0");
+    if (out_pt != t_v4 && out_pt != t_f32) FAIL("output 0 is not a float or vec4");
+    uint32_t nb = bound, c_k = nb++, c_one = nb++, c_vec = out_pt == t_v4 ? nb++ : 0, kb; memcpy(&kb, &k, 4);
+    if (!put_n(&o, w, 5)) FAIL("out of memory");
+    int stores = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16; const uint32_t *in = w + i;
+        if (i == first_fn) {
+            uint32_t a[4] = {4u << 16 | OpConstant, t_f32, c_k, kb}, b[4] = {4u << 16 | OpConstant, t_f32, c_one, 0x3f800000u};
+            if (!put_n(&o, a, 4) || !put_n(&o, b, 4)) FAIL("out of memory");
+            if (c_vec) { uint32_t c[7] = {7u << 16 | OpConstantComposite, t_v4, c_vec, c_k, c_k, c_k, c_one}; if (!put_n(&o, c, 7)) FAIL("out of memory"); }
+        }
+        if ((op == OpAccessChain || op == OpInBoundsAccessChain) && len == 5 && w[i + 3] == v_out && w[i + 2] < bound && w[i + 4] < bound) comp[w[i + 2]] = cval[w[i + 4]];
+        if (op == OpStore && len >= 3 && w[i + 1] < bound && (w[i + 1] == v_out || comp[w[i + 1]] < 3)) {
+            uint32_t tmp = nb++, x[5] = {5u << 16 | OpFMul, w[i + 1] == v_out ? out_pt : t_f32, tmp, w[i + 2], w[i + 1] == v_out ? (c_vec ? c_vec : c_k) : c_k};
+            if (!put_n(&o, x, 5) || !put_n(&o, in, len)) FAIL("out of memory");
+            o.w[o.n - len + 2] = tmp; stores++;
+            i += len; continue;
+        }
+        if (!put_n(&o, in, len)) FAIL("out of memory");
+        i += len;
+    }
+    if (!stores) FAIL("no store to output 0");
+    o.w[3] = nb;
+    free(loc); free(cval); free(comp);
+    *out_nw = o.n; return o.w;
+fail:
+    free(loc); free(cval); free(comp); free(o.w);
+    return NULL;
+#undef FAIL
+}
