@@ -214,6 +214,11 @@ final class NspExtract {
         String id = NspPlan.hex(plan.app);
         String why = Profile.missing(id, "This game");
         if (why != null) throw new Failure(why);
+        // A profile without the base game (version 0) needs its update: say so before gigabytes are extracted that Prepare would refuse
+        Profile prof = Profile.of(id);
+        if (plan.update == null && prof != null && !prof.buildMap().isEmpty() && !prof.buildMap().containsKey(0L))
+            throw new Failure("These files hold only the base game of " + prof.name + ", without its update. " + prof.supported()
+                    + " Dump that update from your Switch and pick the base game and the update together (long-press one file, then tap the other).");
         for (String n : plan.notes) Log.i(TAG, "nsp: " + n);
         File game = new File(gamesDir(), id), marker = new File(game, MARKER);
         boolean redo = marker.exists();   // a run that did not finish: its parts are written again
@@ -254,7 +259,11 @@ final class NspExtract {
             } finally {
                 watch.interrupt();
             }
-            if (rc != 0) throw new Failure(Character.toUpperCase(s.what.charAt(0)) + s.what.substring(1) + " could not be extracted (nx_extract " + rc + ")" + red(read(log)));
+            if (rc != 0) {   // nothing half-written stays behind: its space is freed again
+                Job.deleteTree(s.out); if (!marker.delete()) Log.w(TAG, "could not delete " + marker);
+                String[] left = game.list(); if (left != null && left.length == 0 && !game.delete()) Log.w(TAG, "could not delete " + game);
+                throw new Failure(Character.toUpperCase(s.what.charAt(0)) + s.what.substring(1) + " could not be extracted (nx_extract " + rc + "); the partly extracted files were deleted." + red(read(log)));
+            }
         }
         if (!marker.delete()) Log.w(TAG, "could not delete " + marker);
         p.at("Done", 1);
