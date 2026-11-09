@@ -1380,6 +1380,48 @@ static int movie_blit(vka_shader *cs) {
     vka_barrier(g_cb);
     return 1;
 }
+// ---------- Ocarina of Time's in-game upscaler bypassed (DM_VK_NDSR_BYPASS), as Lichii's "No sharpening" ----------
+// In the game the frame's end runs agl's NDSR networks (shader map: agl_ndsr_vr.pck, agl_ndsr_vr_light.pck; f8965bffbdf51d78, a335c1db6270c355, fa3033d05c0a41d6 seen):
+// over 90 ms of GPU a frame on the PowerVR DXT-48-1536, and their packed R32_UINT writes came out black and white. Every dispatch of theirs is skipped (no pipeline made);
+// the tonemapped scene (the largest float texture the frame's first NDSR dispatch samples) is copied, or blitted where sizes or formats differ, into each float storage
+// image at least its size they would write (the output). Lichii (docs/nx2/oot-network-bypass.md) does the same on its Eden fork.
+// shortcut: picks images by size and kind, not by the networks' descriptors; check the "NDSR bypass" log line when the picture is wrong
+static int ndsr_key(uint64_t k) {
+    static const uint64_t K[] = {0xf8965bffbdf51d78ull, 0xd17eefaff4f0bc23ull, 0xddc1143b7932a93eull, 0x92918e9b7e2f89a4ull, 0x3426ccfe7d691d0full, 0x14c10aa70b81f04eull,
+        0xf407ab4429b8eae6ull, 0xcaf3a6e1b2f70605ull, 0x49e67caae643e42aull, 0x3bed6a425f72e4d6ull, 0x7a5a51af95b27ae5ull, 0xc16ce0c879c981a3ull, 0xe30678db92cf66ffull,
+        0x4aa7eec58d2fa656ull, 0x45f7364945aff920ull, 0x17c6bd35f159a957ull, 0x57cdcd5913bd385full, 0xe4b49569547e3d47ull, 0xf0c1f33f84b619dcull, 0xaec4dfce7ab3cefaull,
+        0x1fdc85178b60f6ceull, 0xa335c1db6270c355ull, 0x9327ea56aafa15b9ull, 0x8df148d58b7cbe8eull, 0x927ceaf3cf1be240ull, 0xfa3033d05c0a41d6ull, 0x48d00da84b3484dfull,
+        0xaad7ea7e5c02f41dull, 0x6160882513197af3ull, 0xb106afba1a18faa9ull, 0x2f9bca45ef842a3bull, 0xd8fffc05afaaa981ull, 0x04135bb812a0d66eull, 0x7c511cc23ff85d14ull,
+        0xc8b20adc9d4978e0ull, 0xbdb298c6aa71a298ull, 0xd99fbeeb53d38847ull};
+    for (size_t i = 0; i < sizeof K / sizeof *K; i++) if (K[i] == k) return 1;
+    return 0;
+}
+static void ndsr_bypass(void) {
+    uint64_t vka_frame(void); static uint64_t fr = ~0ull; static uint32_t src_tid, out_tid; vka_img *m;
+    if (vka_frame() != fr) {   // the frame's first NDSR dispatch: its input
+        fr = vka_frame(); src_tid = 0; vka_img *best = NULL;
+        for (int i = 0; i < g_wk.n[5]; i++) { const vka_res *r = &g_wk.r[5][i];
+            if (r->what == VKA_R_TEX && r->tid && r->tid != out_tid && (m = vka_tex_id_img(r->tid, g_cb)) && !m->f.kind && m->f.bw == 1 &&
+                (!best || (uint64_t)m->w * m->h > (uint64_t)best->w * best->h)) { best = m; src_tid = r->tid; } }
+    }
+    vka_img *src = src_tid ? vka_tex_id_img(src_tid, g_cb) : NULL, *dst = NULL; uint32_t dtid = 0;
+    if (!src) { VRED_ONCE("NDSR bypass: no float texture sampled by the first network dispatch: the picture stays as it is"); return; }
+    for (int i = 0; i < g_wk.n[5]; i++) { const vka_res *r = &g_wk.r[5][i];
+        if (r->what == VKA_R_IMG && r->tid && (m = vka_tex_id_img(r->tid, g_cb)) && m != src && !m->f.kind && m->f.bw == 1 && m->w >= src->w && m->h >= src->h &&
+            (!dst || (uint64_t)m->w * m->h > (uint64_t)dst->w * dst->h)) { dst = m; dtid = r->tid; } }
+    if (!dst) return;   // an intermediate (smaller or integer): nothing reads it once the networks are skipped
+    out_tid = dtid;
+    int same = dst->f.vk == src->f.vk && dst->w == src->w && dst->h == src->h;
+    static int told; if (told++ < 4) VLOG("NDSR bypass: scene tid %u %ux%u VkFormat %d → output tid %u %ux%u VkFormat %d (%s)", src_tid, src->w, src->h, (int)src->f.vk, dtid, dst->w, dst->h, (int)dst->f.vk, same ? "copy" : "blit");
+    vka_barrier(g_cb);
+    if (same) { VkImageCopy c = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {src->w, src->h, 1}};
+                vk.vkCmdCopyImage(g_cb, src->img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c); }
+    else { VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)src->w, (int32_t)src->h, 1}},
+                            {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)dst->w, (int32_t)dst->h, 1}}};
+           vk.vkCmdBlitImage(g_cb, src->img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR); }
+    vka_img_written(dst);
+    vka_barrier(g_cb);
+}
 void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
     if (!d->inited) vka_dstate_reset(d);
@@ -1391,6 +1433,8 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     vka_layout lay; if (!vka_layout_of(sh, 1, &lay)) SKIP("dispatch skipped: no pipeline layout");
     // DM_VK_CS_SKIP=<key>,<key>...: compute programs whose dispatches are skipped and whose pipelines are never made. Ocarina of Time's movie network (nine programs,
     // ~1.2 s of GPU a frame on the PowerVR DXT-48-1536, one of them 137 s to compile) shows its movies black with them skipped and keeps the game at its frame rate
+    if (ndsr_key(sh[5]->key) && VKA_ENV("DM_VK_NDSR_BYPASS", DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)) {
+        walk_all(d, sh); ndsr_bypass(); g_skipped++; return; }
     { const char *cs_skip = getenv("DM_VK_CS_SKIP"); char kx[17];
       if (!cs_skip && DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)   // DM_VK_CS_SKIP= (empty) runs them
           cs_skip = "ba079f68ae288dba,a8b4fb48fee0ccf8,e2eebd7ba18fe35f,e6be82d835fbe4d3,9442573ee4ace011,0a56002cdc7e1fce,d15370a382630d4e,7f7ff0f36b54d90f,5a7d69b067a7f011";
