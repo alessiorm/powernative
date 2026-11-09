@@ -395,6 +395,17 @@ static VkPipeline full_pipeline(pstate *P, vka_shader *const sh[VKA_NSTAGE], con
     g_create_ms += ms_; if (!how) g_create_ns += dns;   // made in the background or by prewarm: not the frame's time
     pthread_mutex_unlock(&g_mu);
     const vka_shader *pre = P->mesh ? sh[7] : sh[0];   // the vertex shader, or a mesh pipeline's mesh shader
+    if (VKA_ENV("DM_VK_PSO_HASH", 0)) {   // what the driver hashes, part by part: two runs' lines for the same shaders show which part moves between runs
+        uint64_t vka_module_hash(VkShaderModule mod); static _Atomic int nh; char mh[100]; size_t o = 0; mh[0] = 0;
+        for (uint32_t i = 0; i < P->ns && o < sizeof mh; i++) o += (size_t)snprintf(mh + o, sizeof mh - o, " %016llx", (unsigned long long)vka_module_hash(P->ss[i].module));
+        uint64_t hs = fnv(P->va, sizeof P->va, fnv(P->vb, sizeof P->vb, fnv(&P->ia.topology, 4, fnv(&P->rs.depthClampEnable, sizeof P->rs - offsetof(VkPipelineRasterizationStateCreateInfo, flags), 1469598103934665603ull))));
+        uint64_t hb = fnv(P->cb, sizeof P->cb, fnv(&P->bs.flags, sizeof P->bs - offsetof(VkPipelineColorBlendStateCreateInfo, flags) - sizeof(void *) - 4 * sizeof(float), fnv(P->dyn, P->dy.dynamicStateCount * sizeof *P->dyn, 1469598103934665603ull)));
+        uint64_t hr = fnv(P->cf, P->ri.colorAttachmentCount * sizeof *P->cf, fnv(&P->ri.depthAttachmentFormat, 8, fnv(&P->ms.rasterizationSamples, 4, fnv(&P->ms.alphaToCoverageEnable, 4, 1469598103934665603ull))));
+        uint64_t hp = 1469598103934665603ull; for (uint32_t i = 0; i < P->ns; i++) { const VkSpecializationInfo *sp = P->ss[i].pSpecializationInfo; if (sp) hp = fnv(sp->pData, sp->dataSize, fnv(&sp->pMapEntries[0], sizeof sp->pMapEntries[0], hp));
+                                                                                 if (P->ss[i].pNext) hp = fnv(&((const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo *)P->ss[i].pNext)->requiredSubgroupSize, 4, hp); }
+        if (atomic_fetch_add(&nh, 1) < 3000) VLOG("pso hash vs %016llx fs %016llx: modules%s; vtx/raster %016llx blend/dyn %016llx targets %016llx spec %016llx flags %#x nvi %u/%u", pre ? (unsigned long long)pre->key : 0ull,
+                                              sh[1] ? (unsigned long long)sh[1]->key : 0ull, mh, (unsigned long long)hs, (unsigned long long)hb, (unsigned long long)hr, (unsigned long long)hp, (unsigned)P->ci.flags, P->vi.vertexAttributeDescriptionCount, P->vi.vertexBindingDescriptionCount);
+    }
     if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) VRED("graphics pipeline (%s %016llx fragment %016llx, %u colour targets, topology %u): %d; its draws are skipped", P->mesh ? "mesh" : "vertex",
                                                                          pre ? (unsigned long long)pre->key : 0ull, sh[1] ? (unsigned long long)sh[1]->key : 0ull, P->ri.colorAttachmentCount, P->mesh ? 0u : P->ia.topology, r); }
     else if (P->mesh) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 32) VLOG("mesh pipeline: task %016llx mesh %016llx fragment %016llx, %.1f ms%s", sh[6] ? (unsigned long long)sh[6]->key : 0ull,
