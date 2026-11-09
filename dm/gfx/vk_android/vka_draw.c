@@ -669,6 +669,11 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
     for (int st = 0; st < VKA_NSTAGE; st++) {
         vka_shader *s = sh[st]; g_wk.n[st] = 0; g_wk.pool[st] = 0; if (!s) continue;
         g_wk.n[st] = vka_walk(&d->b, st, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], 512, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st]);
+        // DM_VK_TEX_KILL=<shader key>:<binding>,...: that texture binding reads as unbound (zeros), live through ctl.txt: which input makes a shader's output wrong
+        const char *kl = getenv("DM_VK_TEX_KILL");
+        if (kl && *kl) { char kx[24]; snprintf(kx, sizeof kx, "%016llx:", (unsigned long long)s->key);
+            for (const char *p = strstr(kl, kx); p; p = strstr(p + 1, kx)) { unsigned b = (unsigned)atoi(p + 17);
+                for (int i = 0; i < g_wk.n[st]; i++) if (g_wk.r[st][i].what == VKA_R_TEX && g_wk.r[st][i].binding == b) g_wk.r[st][i].tid = 0; } }
     }
     if (g_prof) g_ps[0] += cntvct() - t0_;
 }
