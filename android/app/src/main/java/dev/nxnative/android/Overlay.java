@@ -263,8 +263,12 @@ final class Overlay {
         private String key;
         private boolean sent;
 
+        private final int padTop, padEnd;   // the top-right block: away from the Pixel 10 Pro XL's rounded corner (as GameActivity's fps view), transparent rows / columns
+
         Block(int slot, TextView view) {
             this.slot = slot; this.view = view;
+            float dp = view.getResources().getDisplayMetrics().density;
+            padTop = slot == 1 ? Math.round(22 * dp) : 0; padEnd = slot == 1 ? Math.round(26 * dp) : 0;
             // A view that is never attached has no layout params, and TextView.setText reads them (checkForRelayout): without these the first block crashed the game
             // process with a NullPointerException two seconds into play
             if (view.getLayoutParams() == null) view.setLayoutParams(new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -290,18 +294,21 @@ final class Overlay {
             int w = view.getMeasuredWidth(), h = view.getMeasuredHeight();
             if (w <= 0 || h <= 0) return Native.overlaySet(slot, null, 0, 0, 0);
             view.layout(0, 0, w, h);
-            if (bm == null || bm.getWidth() < w || bm.getHeight() < h) {   // a little larger than asked, so a block a few pixels wider does not need a new one
-                bm = Bitmap.createBitmap(Math.max(w + 32, bm != null ? bm.getWidth() : 0), Math.max(h + 16, bm != null ? bm.getHeight() : 0), Bitmap.Config.ARGB_8888);
+            int bw = w + padEnd, bh = h + padTop;   // the text at the block's bottom left: its top and end edges stay clear
+            if (bm == null || bm.getWidth() < bw || bm.getHeight() < bh) {   // a little larger than asked, so a block a few pixels wider does not need a new one
+                bm = Bitmap.createBitmap(Math.max(bw + 32, bm != null ? bm.getWidth() : 0), Math.max(bh + 16, bm != null ? bm.getHeight() : 0), Bitmap.Config.ARGB_8888);
                 canvas = new Canvas(bm);
                 px = ByteBuffer.allocateDirect(bm.getByteCount());
             }
             bm.eraseColor(Color.TRANSPARENT);
-            int save = canvas.saveLayerAlpha(0, 0, w, h, Math.round(view.getAlpha() * 255));   // the view's own alpha, which its parent applies on screen
+            int save = canvas.save();
+            canvas.translate(0, padTop);
+            canvas.saveLayerAlpha(0, 0, w, h, Math.round(view.getAlpha() * 255));   // the view's own alpha, which its parent applies on screen
             view.draw(canvas);
             canvas.restoreToCount(save);
             px.rewind();
             bm.copyPixelsToBuffer(px);   // premultiplied RGBA bytes, as the present blends them
-            return Native.overlaySet(slot, px, w, h, bm.getRowBytes());
+            return Native.overlaySet(slot, px, bw, bh, bm.getRowBytes());
         }
     }
 
