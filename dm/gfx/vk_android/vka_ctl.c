@@ -163,6 +163,8 @@ static char g_shot_path[1024]; static _Atomic int g_shot_want;
 static VkBuffer g_sbuf; static VkDeviceMemory g_smem; static void *g_smap; static VkDeviceSize g_ssize;
 static struct { int on, w, h, fmt, flip; uint64_t frame; } g_rec_shot;
 static vka_img *g_shot_hold;   // DM_VK_SHOT_SERIAL's image, held until the next screenshot
+static void to_rgb(uint8_t *rgb, const void *src, int w, int h, int fmt, int flip);
+static void pd_flush(void);
 static char g_ctl_dir[1024];
 static void ctl_dir(void) {
     if (g_ctl_dir[0]) return;
@@ -196,6 +198,7 @@ static int shot_bpp(VkFormat f) {
     }
 }
 void vka_ctl_shot_record(VkCommandBuffer cb, vka_img *im, int cx, int cy, int cw, int ch) {   // present thread, before vkEndCommandBuffer
+    pd_flush();
     g_rec_shot.on = 0;
     if (!atomic_load_explicit(&g_shot_want, memory_order_relaxed) || !im || !im->inited) return;
     atomic_store(&g_shot_want, 0);
@@ -250,11 +253,21 @@ void vka_ctl_shot_done(VkFence fence) {   // present thread, after the present's
     int w = g_rec_shot.w, h = g_rec_shot.h, fmt = g_rec_shot.fmt;
     shot_job *j = calloc(1, sizeof *j); uint8_t *rgb = j ? malloc((size_t)w * h * 3) : NULL;
     if (!rgb) { free(j); return; }
+    to_rgb(rgb, g_smap, w, h, fmt, g_rec_shot.flip);
+    j->rgb = rgb; j->w = w; j->h = h; j->frame = g_rec_shot.frame;
+    pthread_mutex_lock(&g_smu);
+    if (g_shot_path[0]) snprintf(j->path, sizeof j->path, "%s", g_shot_path);
+    else { ctl_dir(); snprintf(j->path, sizeof j->path, "%s/ctl-shot-%llu.png", g_ctl_dir, (unsigned long long)j->frame); }
+    pthread_mutex_unlock(&g_smu);
+    pthread_t th; if (pthread_create(&th, NULL, shot_main, j)) { free(rgb); free(j); return; }
+    pthread_detach(th);
+}
+static void to_rgb(uint8_t *rgb, const void *src, int w, int h, int fmt, int flip) {   // texels as the copy left them → 8-bit RGB rows, top row first
     for (int y = 0; y < h; y++) {
-        int sy = g_rec_shot.flip ? h - 1 - y : y; uint8_t *d = rgb + (size_t)y * w * 3;
-        if (fmt == VK_FORMAT_R16G16B16A16_SFLOAT) { const uint16_t *s = (const uint16_t *)g_smap + (size_t)sy * w * 4; for (int x = 0; x < w; x++) { d[3 * x] = half8(s[4 * x]); d[3 * x + 1] = half8(s[4 * x + 1]); d[3 * x + 2] = half8(s[4 * x + 2]); } }
+        int sy = flip ? h - 1 - y : y; uint8_t *d = rgb + (size_t)y * w * 3;
+        if (fmt == VK_FORMAT_R16G16B16A16_SFLOAT) { const uint16_t *s = (const uint16_t *)src + (size_t)sy * w * 4; for (int x = 0; x < w; x++) { d[3 * x] = half8(s[4 * x]); d[3 * x + 1] = half8(s[4 * x + 1]); d[3 * x + 2] = half8(s[4 * x + 2]); } }
         else {
-            const uint8_t *s = (const uint8_t *)g_smap + (size_t)sy * w * 4;
+            const uint8_t *s = (const uint8_t *)src + (size_t)sy * w * 4;
             for (int x = 0; x < w; x++, s += 4) {
                 if (fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32) { uint32_t p; memcpy(&p, s, 4);   // 11/11/10-bit floats: as halves (5-bit exponent, mantissa shifted up)
                     d[3 * x] = half8((uint16_t)((p & 2047) << 4)); d[3 * x + 1] = half8((uint16_t)((p >> 11 & 2047) << 4)); d[3 * x + 2] = half8((uint16_t)((p >> 22 & 1023) << 5)); }
@@ -264,13 +277,59 @@ void vka_ctl_shot_done(VkFence fence) {   // present thread, after the present's
             }
         }
     }
-    j->rgb = rgb; j->w = w; j->h = h; j->frame = g_rec_shot.frame;
-    pthread_mutex_lock(&g_smu);
-    if (g_shot_path[0]) snprintf(j->path, sizeof j->path, "%s", g_shot_path);
-    else { ctl_dir(); snprintf(j->path, sizeof j->path, "%s/ctl-shot-%llu.png", g_ctl_dir, (unsigned long long)j->frame); }
-    pthread_mutex_unlock(&g_smu);
-    pthread_t th; if (pthread_create(&th, NULL, shot_main, j)) { free(rgb); free(j); return; }
-    pthread_detach(th);
+}
+
+// ---------- Pass dump ("passdump" in the control file, the Mac's DM_NVN_PASSDUMP) ----------
+// Every render pass of the next whole replayed frame copies its colour attachments (formats the screenshot writer takes) into host buffers of their own as the pass ends
+// (vka_rp_end). Once the next frame's first pass ends the dump is complete; the next present waits for the queue and writes each as
+// pd-<frame>-p<pass>-c<attachment>-s<serial>-<w>x<h>-f<VkFormat>.png beside the control file. Debugging only: a stall and up to NPD buffers for that frame
+enum { NPD = 160 };
+typedef struct { VkBuffer b; VkDeviceMemory m; void *p; int w, h, fmt, pass, att; uint64_t serial; } pd_ent;
+static pd_ent g_pd[NPD]; static int g_npd, g_pd_pass;
+static _Atomic int g_pd_want, g_pd_ready; static _Atomic uint64_t g_pd_frame;
+void dm_gfx_passdump_next(long n) { (void)n; atomic_store(&g_pd_want, 1); VLOG("ctl: pass dump of the next frame queued"); }
+void vka_ctl_pass_end(VkCommandBuffer cb, vka_img *const *cim, const uint32_t *clv, const uint32_t *cl0, int n) {   // replay thread, after vkCmdEndRendering and its barrier
+    uint64_t f = vka_frame(), pf = atomic_load(&g_pd_frame);
+    if (!pf) { if (!atomic_load_explicit(&g_pd_want, memory_order_relaxed)) return; atomic_store(&g_pd_want, 0); atomic_store(&g_pd_frame, f + 1); g_npd = 0; g_pd_pass = 0; return; }
+    if (atomic_load(&g_pd_ready) || f < pf) return;
+    if (f > pf) { atomic_store(&g_pd_ready, 1); return; }
+    int pass = g_pd_pass++, any = 0;
+    for (int i = 0; i < n && g_npd < NPD; i++) {
+        vka_img *im = cim[i]; int bpp = im ? shot_bpp(im->f.vk) : 0;
+        if (!bpp || im->samples != 1 || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT) continue;
+        uint32_t w = im->w >> clv[i], h = im->h >> clv[i]; if (!w) w = 1; if (!h) h = 1;
+        pd_ent *e = &g_pd[g_npd]; memset(e, 0, sizeof *e);
+        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = (VkDeviceSize)w * h * (VkDeviceSize)bpp, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        if (vk.vkCreateBuffer(V.dev, &bi, NULL, &e->b)) continue;
+        VkMemoryRequirements mr; vk.vkGetBufferMemoryRequirements(V.dev, e->b, &mr);
+        uint32_t t = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
+        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = t};
+        if (t == UINT32_MAX || vk.vkAllocateMemory(V.dev, &ai, NULL, &e->m) || vk.vkBindBufferMemory(V.dev, e->b, e->m, 0) || vk.vkMapMemory(V.dev, e->m, 0, VK_WHOLE_SIZE, 0, &e->p)) {
+            if (e->m) vk.vkFreeMemory(V.dev, e->m, NULL);
+            vk.vkDestroyBuffer(V.dev, e->b, NULL); continue;
+        }
+        VkBufferImageCopy r = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, clv[i], cl0[i], 1}, {0, 0, 0}, {w, h, 1}};
+        vk.vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, e->b, 1, &r);
+        e->w = (int)w; e->h = (int)h; e->fmt = im->f.vk; e->pass = pass; e->att = i; e->serial = im->serial; g_npd++; any = 1;
+    }
+    if (any) vka_barrier(cb);   // the copies before the next pass writes these images again
+}
+static void pd_flush(void) {   // present thread
+    if (!atomic_load(&g_pd_ready)) return;
+    pthread_mutex_lock(&V.qmu); vk.vkQueueWaitIdle(V.q); pthread_mutex_unlock(&V.qmu);
+    ctl_dir(); uint64_t f = atomic_load(&g_pd_frame); int flip = vka_origin_ll();
+    for (int i = 0; i < g_npd; i++) {
+        pd_ent *e = &g_pd[i]; shot_job *j = calloc(1, sizeof *j); uint8_t *rgb = j ? malloc((size_t)e->w * e->h * 3) : NULL;
+        if (rgb) {
+            to_rgb(rgb, e->p, e->w, e->h, e->fmt, flip);
+            j->rgb = rgb; j->w = e->w; j->h = e->h; j->frame = f;
+            snprintf(j->path, sizeof j->path, "%s/pd-%llu-p%03d-c%d-s%llu-%dx%d-f%d.png", g_ctl_dir, (unsigned long long)f, e->pass, e->att, (unsigned long long)e->serial, e->w, e->h, e->fmt);
+            shot_main(j);   // here, one after another: the buffers are freed below
+        } else free(j);
+        vk.vkDestroyBuffer(V.dev, e->b, NULL); vk.vkFreeMemory(V.dev, e->m, NULL);
+    }
+    VLOG("ctl: pass dump of frame %llu: %d images in %d passes", (unsigned long long)f, g_npd, g_pd_pass);
+    g_npd = 0; atomic_store(&g_pd_ready, 0); atomic_store(&g_pd_frame, 0);
 }
 
 // ---------- Commands ----------

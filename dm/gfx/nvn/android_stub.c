@@ -11,7 +11,6 @@
 // One line per function, the first time it is called
 #define RED(name) do { static _Atomic int once_; if (!atomic_exchange(&once_, 1)) LOG("[RED] gfx: %s not yet on Android (NVN → Vulkan replay)", name); } while (0)
 
-void dm_gfx_passdump_next(long n) { (void)n; RED(__func__); }
 void dm_gfx_texdump_next(const char *path) { (void)path; RED(__func__); }
 void dm_gfx_texlist(int target) { (void)target; RED(__func__); }
 void dm_gfx_texraw(uint64_t serial, const char *path) { (void)serial; (void)path; RED(__func__); }
