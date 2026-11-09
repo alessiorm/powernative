@@ -117,10 +117,14 @@ static inline int nx_yuv_kind(int color_format) {
     }
 }
 typedef struct { int kind, stride, slice, cl, ct, cw, ch; } nx_yuv_layout;
-// Bytes of a picture of this layout (the last chroma row needs only its own bytes)
+// Bytes a picture of this layout must have: the luma at its slice height, then the chroma rows the crop reads (nx_yuv_to_nv12), not the slice height's. Qualcomm's AV1 decoder
+// (c2.qti.av1.decoder) gives the first picture of a stream with its luma padded to a slice height of 1088 and 540 chroma rows after it (3,125,760 bytes for 1920x1080):
+// counted at 544 chroma rows the buffer looked short, the copy fell back to a slice height of 1080 and read its chroma from the luma's zero padding, which showed as green
+// stripes at the top of the first picture of every movie (Ocarina of Time, Galaxy S25)
 static inline size_t nx_yuv_bytes(const nx_yuv_layout *L) {
-    size_t y = (size_t)L->stride * L->slice, rows = (size_t)(L->slice + 1) / 2;
-    return L->kind == NXYUV_I420 ? y + 2 * rows * (size_t)((L->stride + 1) / 2) : y + rows * (size_t)L->stride;
+    size_t y = (size_t)L->stride * L->slice, plane = (size_t)(L->slice + 1) / 2, rows = (size_t)(L->ct / 2) + (size_t)((L->ch + 1) / 2);
+    if (rows > plane) rows = plane;
+    return L->kind == NXYUV_I420 ? y + (plane + rows) * (size_t)((L->stride + 1) / 2) : y + rows * (size_t)L->stride;   // I420: all of U, then the V rows read
 }
 // The cropped picture as tight NV12 of an even size (W = cw rounded up to even, H likewise): Y stride W, then UV at W * H, stride W.
 // Returns 0, or -1 when the buffer is smaller than the layout says
@@ -148,6 +152,13 @@ static inline int nx_yuv_to_nv12(const uint8_t *src, size_t n, const nx_yuv_layo
     }
     return 0;
 }
+#ifdef __ANDROID__   // the Vulkan replay's (vka_present.c), when it is linked in: 1 when the swapchain is BGRA
+__attribute__((weak)) int vka_swap_rb(void);
+#define NX_SWAP_RB() (&vka_swap_rb && vka_swap_rb())
+#else   // Mach-O has no undefined weak reference without -U at link time: the Mac host and the unit tests never swap
+#define NX_SWAP_RB() 0
+#endif
+
 // NV12 (stride w for both planes) into RGBA rows (memory order R G B A), BT.601 or BT.709, limited or full range
 static inline uint8_t nx_clamp8(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
 static inline void nx_nv12_to_rgba(const uint8_t *y, const uint8_t *uv, int w, int h, int stride, uint8_t *dst, int dstride, int bt709, int full) {
@@ -155,13 +166,17 @@ static inline void nx_nv12_to_rgba(const uint8_t *y, const uint8_t *uv, int w, i
     int ys = full ? 65536 : 76309, cs = full ? 65536 : 74606;   // 255/219, 255/224
     int rv = bt709 ? 103206 : 91881, gu = bt709 ? 12276 : 22553, gv = bt709 ? 30679 : 46802, bu = bt709 ? 121609 : 116130;
     rv = (int)((int64_t)rv * cs >> 16); gu = (int)((int64_t)gu * cs >> 16); gv = (int)((int64_t)gv * cs >> 16); bu = (int)((int64_t)bu * cs >> 16);
+    int swap_rb = NX_SWAP_RB();
     for (int r = 0; r < h; r++) {
         const uint8_t *yr = y + (size_t)r * stride, *cr = uv + (size_t)(r / 2) * stride; uint8_t *o = dst + (size_t)r * dstride;
         for (int x = 0; x < w; x++) {
             int Y = ((yr[x] - (full ? 0 : 16)) * ys), U = cr[x & ~1] - 128, V = cr[(x & ~1) + 1] - 128;
-            o[4 * x] = nx_clamp8((Y + rv * V + 32768) >> 16);
-            o[4 * x + 1] = nx_clamp8((Y - gu * U - gv * V + 32768) >> 16);
-            o[4 * x + 2] = nx_clamp8((Y + bu * U + 32768) >> 16);
+            uint8_t red = nx_clamp8((Y + rv * V + 32768) >> 16);
+            uint8_t green = nx_clamp8((Y - gu * U - gv * V + 32768) >> 16);
+            uint8_t blue = nx_clamp8((Y + bu * U + 32768) >> 16);
+            o[4 * x] = swap_rb ? blue : red;
+            o[4 * x + 1] = green;
+            o[4 * x + 2] = swap_rb ? red : blue;
             o[4 * x + 3] = 255;
         }
     }

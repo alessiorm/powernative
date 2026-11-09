@@ -21,7 +21,8 @@ import java.util.TreeSet;
  * The shader libraries of a pack folder (shaders/v-&lt;V&gt;/dmsh_vk.lib) and their delta update (android/SHADERS.md#delta-updates), as the launcher decides them:
  * <ul>
  * <li>{@link #playable}: a library of another version the host plays while this version's library is being made: its header names the game and carries this APK's
- * DMSH_VK_ABI, the rule of the replay's own choice (vka_shader.c lib_load, vka_shlib_check); the newest such one, as the replay takes it.</li>
+ * DMSH_VK_ABI, or else one of the older ABIs the host also plays (DMSH_VK_ABI_COMPAT, vka_abi_compat.h), the rule of the replay's own choice (vka_shader.c lib_load,
+ * vka_shlib_check); the newest such one, as the replay takes it.</li>
  * <li>{@link #toTranslate}: how many shaders the update translates from the older libraries the pack has, from the profile's delta manifest "from" rows (Profile.delta),
  * and {@link #minutes} the time that takes on the phone.</li>
  * <li>{@link #restamp}: an older library that is this version's byte for byte but for the header's version and abi (the manifest's "stamp" rows, Profile.stamp) becomes
@@ -74,21 +75,28 @@ final class ShaderLibs {
     }
 
     /**
-     * The library of another version than current the host plays (the newest one whose header names titleId and carries abi), null when none. current: this APK's
-     * DMSH_VK_CHAIN (its own library is the launcher's usual check, not this one); abi: its DMSH_VK_ABI
+     * The library of another version than current the host plays (the newest one whose header names titleId and carries abi; when there is none, the newest that carries
+     * one of compat, the older ABIs this APK's host also plays), null when none. current: this APK's DMSH_VK_CHAIN (its own library is the launcher's usual check, not this
+     * one); abi: its DMSH_VK_ABI; compat: its DMSH_VK_ABI_COMPAT (vka_abi_compat.h: space-separated, "" or null = none), the order of vka_shader.c lib_load
      */
-    static File playable(File packDir, String titleId, String current, String abi) {
+    static File playable(File packDir, String titleId, String current, String abi, String compat) {
         if (abi == null || !abi.matches("[0-9a-f]{12}")) return null;
-        File best = null;
+        Set<String> older = new HashSet<>();
+        if (compat != null) for (String c : compat.trim().split("\\s+")) if (c.matches("[0-9a-f]{12}") && !c.equals(abi)) older.add(c);
+        File best = null, bestOlder = null;
         for (File d : libraries(packDir)) {
             if (d.getName().equals("v-" + current)) continue;
             File lib = new File(d, "dmsh_vk.lib");
             Header h = header(lib);
-            if (h == null || !titleId.equals(h.game) || !abi.equals(h.abi)) continue;
-            if (best == null || lib.lastModified() > best.lastModified()) best = lib;
+            if (h == null || !titleId.equals(h.game)) continue;
+            if (abi.equals(h.abi)) { if (best == null || lib.lastModified() > best.lastModified()) best = lib; }
+            else if (older.contains(h.abi) && (bestOlder == null || lib.lastModified() > bestOlder.lastModified())) bestOlder = lib;
         }
-        return best;
+        return best != null ? best : bestOlder;
     }
+
+    /** As above with no older ABIs */
+    static File playable(File packDir, String titleId, String current, String abi) { return playable(packDir, titleId, current, abi, null); }
 
     /**
      * A library of another version made before the header's abi field (no ABI: whether the host reads it the same is not known), the newest; null when none. The host plays
@@ -233,6 +241,15 @@ final class ShaderLibs {
         f.delete();
     }
 
+    /**
+     * A game card's state while a background shader update runs (MainActivity's card, from the update's job): "Ready · updating shaders 1,234 / 22,852 · about 12 min
+     * left", "Ready · shader update paused 1,234 / 22,852", or without the count while the job has none yet. eta: Job.etaText ("" while unknown)
+     */
+    static String updatingText(Locale l, long done, long total, String eta, boolean paused) {
+        String count = total > 0 ? String.format(l, " %,d / %,d", Math.min(done, total), total) : "";
+        return (paused ? "Ready · shader update paused" : "Ready · updating shaders") + count + (!paused && eta != null && !eta.isEmpty() ? " · " + eta : "");
+    }
+
     static String minutesText(int n) {
         int[] m = minutes(n);
         return String.format(Locale.ROOT, "about %d-%d minutes", m[0], m[1]);
@@ -272,5 +289,35 @@ final class ShaderLibs {
             if (map.contains(k)) keys.add(k);
         }
         return new ArrayList<>(keys);
+    }
+
+    /** The profile's keys that a dump of one of its registered builds may lack: column 1 of dm/games/&lt;title ID&gt;/shader_optional.tsv (scripts/pack_android.py optional_keys) */
+    static final String OPTIONAL = "shader_optional.tsv";
+
+    /** The keys of a shader_map.tsv (column 4 of its package rows, as pack_android.py map_keys reads them) */
+    static Set<String> mapKeys(File map) throws IOException {
+        Set<String> keys = new HashSet<>();
+        for (String l : Files.readAllLines(map.toPath(), StandardCharsets.UTF_8)) {
+            String[] c = l.split("\t", 6);
+            if (c.length > 4 && c[0].endsWith(".bin")) keys.add(c[3]);
+        }
+        return keys;
+    }
+
+    /**
+     * The keys of the profile's shader_map.tsv that a split's map (splitMap) lacks, sorted, when the split is the profile's but for keys its {@link #OPTIONAL} names
+     * (a registered build of the game without a few of its shaders: Mario Kart World's 1.8.0 as an update, docs/reference/packing.md "A game with several registered
+     * builds"); null when the split has a key the profile's map does not, lacks one that is not optional, or lacks none. The shaders step then builds the map's other keys.
+     */
+    static List<String> absentOptional(File profile, File splitMap) throws IOException {
+        File opt = new File(profile, OPTIONAL);
+        if (!opt.isFile()) return null;
+        Set<String> want = mapKeys(new File(profile, "shader_map.tsv")), have = mapKeys(splitMap);
+        if (!want.containsAll(have)) return null;
+        Set<String> optional = new HashSet<>();
+        for (String l : Files.readAllLines(opt.toPath(), StandardCharsets.UTF_8)) if (!l.isEmpty() && !l.startsWith("#")) optional.add(l.split("\t", 2)[0]);
+        TreeSet<String> absent = new TreeSet<>(want);
+        absent.removeAll(have);
+        return !absent.isEmpty() && optional.containsAll(absent) ? new ArrayList<>(absent) : null;
     }
 }

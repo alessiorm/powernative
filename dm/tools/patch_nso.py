@@ -30,6 +30,21 @@ try: WORKERS = int(os.environ.get('DM_REWRITE_J') or os.cpu_count() or 1)
 except ValueError: sys.exit('[RED] DM_REWRITE_J must be a positive integer')
 if WORKERS < 1: sys.exit('[RED] DM_REWRITE_J must be a positive integer')
 
+# Progress: "progress <done> 1000 <phase>" lines, the module's rewrite in thousandths, which pack_android.py --in-process (the phone's rewrite step) passes on to
+# Prepare's bar. Each phase has a fixed share of the 1000 (PHASES: start, width), measured with one worker on large modules (docs/reference/packing.md
+# "Prepare stays at 1 % while it rewrites the code"); a phase reports its own count inside its share. At most one line a second, plus each phase's start.
+import time
+PHASES = {'load': (0, 30), 'x18': (30, 250), 'scan': (280, 80), 'functions': (360, 125), 'sites': (485, 15), 'spin': (500, 490), 'write': (990, 10)}
+_progress_at = [0.0, -1]
+def progress(phase, done=0, total=1):
+    start, width = PHASES[phase]
+    v = start + width * min(done, total) // max(total, 1)
+    now = time.monotonic()
+    if v == _progress_at[1] or (done and now - _progress_at[0] < 1.0): return
+    _progress_at[:] = [now, v]
+    print(f'progress {v} 1000 {phase}', flush=True)
+progress('load')
+
 # Targets: where the rewritten code finds this thread's slots. apple (the default, the output as it always was): tpidrro_el0 is the pthread TSD array and a slot is
 # tpidrro_el0 + key page entry (the key number × 8). android: Linux keeps tpidrro_el0 at 0 for arm64 tasks and tpidr_el0 is Bionic's thread pointer, whose TCB word 2
 # (TLS_SLOT_APP, left to applications) holds the host's slot block (dm/host/plat/plat_android.c); a slot is [tpidr_el0 + 0x10] + key page entry (the slot's offset in the block).
@@ -157,7 +172,7 @@ if BUILD_ID not in PATCHES['CUTS']:
     cuts += resolve(IMG, TEXT_END, PATCHES['SDK_MATCH_CUTS'].get(NAME, []), outcomes=sdk_outcomes, red=False)
     if BUILD_ID not in own and (known or outcomes or sdk_outcomes):   # a build the game was brought up on lost nothing
         os.makedirs(outdir, exist_ok=True)
-        with open(os.path.join(outdir, NAME + '.match.tsv'), 'w') as f:
+        with open(os.path.join(outdir, NAME + '.match.tsv'), 'w', encoding='utf-8', newline='\n') as f:
             f.write(f'# {NAME} {BUILD_ID}: not a registered build. registered: build ID, display version, cuts; patch (the game profile\'s) or sdk (SDK-wide): name, cut offsets or -, implementation or why not\n')
             for bid, disp, n in known: f.write(f'registered\t{bid}\t{disp}\t{n}\n')
             for kind, got in (('patch', outcomes), ('sdk', sdk_outcomes)):
@@ -726,8 +741,15 @@ def x18_words(lo, hi):
         a = last + 4 if last + 4 >= end else last + 8   # the chunk is done, or the word after the last decoded one is no instruction
     return out
 # The x18 scan and the spin wait search only read the original image, so they can run in worker processes.
-def in_parallel(fn, jobs):
-    """Returns [fn(*job) for job in jobs], computed in forked worker processes.
+def in_serial(fn, jobs, phase=None):
+    out = []
+    for i, job in enumerate(jobs):
+        out.append(fn(*job))
+        if phase: progress(phase, i + 1, len(jobs))
+    return out
+
+def in_parallel(fn, jobs, phase=None):
+    """Returns [fn(*job) for job in jobs], computed in forked worker processes (in this process, with progress lines for phase, with one worker or no fork).
     The workers are forked on each call, so they see the module's state as it is at that point.
     Pool.terminate takes the job queue's lock for good, sends each worker one SIGTERM and joins it with no timeout, so that SIGTERM must end a worker wherever it lands. Python's handler
     only sets a flag, which Python clears in a new child, so a worker just forked could lose the signal, wait for that lock forever and hang the rewrite (jobs too small for every worker to
@@ -735,7 +757,9 @@ def in_parallel(fn, jobs):
     In this process it acts only while waiting for the results: the handler's sys.exit raised during the pool's teardown could stop a terminate halfway and leave workers behind, or be discarded
     in a destructor."""
     if WORKERS < 2 or len(jobs) < 2:
-        return [fn(*job) for job in jobs]
+        return in_serial(fn, jobs, phase)
+    if 'fork' not in multiprocessing.get_all_start_methods():   # Windows: a spawned worker would import this script, which is the rewrite itself, not a module
+        return in_serial(fn, jobs, phase)                          # of functions; the same results, one piece after the other
     def worker_signals():
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
@@ -758,16 +782,20 @@ def find_x18_words():
         for lo in range(start, end, 0x100000):
             pieces.append((lo, min(lo + 0x100000, end)))
     words = set()
-    for found in in_parallel(x18_words, pieces):
+    for found in in_parallel(x18_words, pieces, 'x18'):
         words |= found
     return words
 
+progress('x18')
 x18 = find_x18_words()
 kinds = {}
 # Spin wait candidates (see "Spin waits" below): backward direct branches (b, b.cond, cbz / cbnz, tbz / tbnz) at most SPIN_WIN bytes back, by target
 SPIN_WIN, SPIN_TOPS = 512, {0x16, 0x17, 0x54, 0x34, 0x35, 0xB4, 0xB5, 0x36, 0x37, 0xB6, 0xB7}
 spin_cand = {}
-for o in (o for s, e in CODE_RANGES for o in range(s, e, 4)):
+progress('scan')
+SCAN_WORDS = sum(e - s for s, e in CODE_RANGES) // 4 or 1
+for n_scan, o in enumerate(o for s, e in CODE_RANGES for o in range(s, e, 4)):
+    if not n_scan & 0xFFFFF: progress('scan', n_scan, SCAN_WORDS)
     w = struct.unpack_from('<I', IMG, o)[0]
     if w >> 24 in SPIN_TOPS:
         t = w >> 24
@@ -1371,7 +1399,9 @@ if any(fb - fa > BIG_FN for fa, fb in funcs):
         split += [(p, q) for p, q in ps if bisect.bisect_left(sites18, p) < bisect.bisect_left(sites18, q)]   # the pieces that hold x18 sites
         print(f'function {fa:#x}..{fb:#x} ({(fb - fa) / 2**20:.2f} MB, no unwind entries) analysed in {len(ps)} pieces')
     funcs = split
-for fa, fb in funcs:
+progress('functions')
+for n_fn, (fa, fb) in enumerate(funcs):
+    progress('functions', n_fn, len(funcs))
     insl = disasm_fn(fa, fb)
     ws = find_windows(insl)
     for wseg in ws:
@@ -1458,7 +1488,9 @@ for wseg in windows:
     use_area(wseg[0].address); st, lo, hi = site_window(wseg); stat('window'); put_branch(lo, st)
 for parts in retries:
     use_area(parts[0][0][0].address); st = site_retry_window(parts); stat('retry_window'); put_branch(parts[0][0][0].address, st)
-for a in sorted(kinds):
+progress('sites')
+for n_site, a in enumerate(sorted(kinds)):
+    if not n_site & 0x3FFF: progress('sites', n_site, len(kinds))
     if a in done: continue
     use_area(a)
     k, arg = kinds[a]
@@ -1879,18 +1911,20 @@ def find_spin_regions():
     """spin_region for every candidate head that has one, in address order. Each job takes every nth head, so the slow stretches
     of code are spread across the workers. A region holds capstone objects, which can't be sent back from a worker, so the workers
     only say which heads have one and the regions are built again here."""
-    step = min(8 * WORKERS, len(spin_heads))
+    step = min(8 * WORKERS if WORKERS > 1 else 64, len(spin_heads))   # one worker: 64 jobs only for finer progress lines (the regions are sorted below either way)
     heads = []
-    for found in in_parallel(spin_heads_with_region, [(first, step) for first in range(step)]):
+    for found in in_parallel(spin_heads_with_region, [(first, step) for first in range(step)], 'spin'):
         heads += found
     return [spin_region(T, spin_cand[T]) for T in sorted(heads)]
 
+progress('spin')
 spin_regions = find_spin_regions()   # all found on the unchanged image first: emitting patches back-edges
 spin_sites = [(g['T'], sorted(g['valid']), sum(len(g['nodes'][a]['ins']) for a in g['R'])) for g in spin_regions]
 for g in spin_regions: spin_emit(g)
 if os.environ.get('DM_SPIN_LIST'):
     for T, bes, n in spin_sites: print(f'{NAME} spin wait {T:#x} ({n} instructions), back-edges ' + ' '.join(f'{b:#x}' for b in bes))
 
+progress('write')
 os.makedirs(outdir, exist_ok=True)
 P = lambda ext: os.path.join(outdir, f'{NAME}.{ext}')
 patch = patch_front
@@ -1899,6 +1933,8 @@ if FAR:   # patch area before the base: file = text + ro + data (padded to 16K) 
     if BIG_TEXT and len(patch) > FRONT - 0x4000 and 'DM_PATCH_FRONT' not in os.environ:
         need = (len(patch) + 0x4000 + 0xFFFF) & ~0xFFFF
         print(f'{NAME}: patch area of {len(patch):#x} bytes does not fit in {FRONT:#x} before the base; rewriting again with {need:#x}', flush=True)
+        if os.name == 'nt':   # Windows has no exec: os.execve starts a new process and ends this one, and the caller would take this one's exit as the rewrite's
+            import subprocess; sys.exit(subprocess.call([sys.executable] + sys.argv, env=dict(os.environ, DM_PATCH_FRONT=hex(need))))
         os.execve(sys.executable, [sys.executable] + sys.argv, dict(os.environ, DM_PATCH_FRONT=hex(need)))
     assert len(patch) <= FRONT - 0x4000, f'patch area of {len(patch):#x} bytes does not fit in the {FRONT:#x} before the base'
     if TWO:
@@ -1909,9 +1945,9 @@ if FAR:   # patch area before the base: file = text + ro + data (padded to 16K) 
 else:
     open(P('patched.bin'), 'wb').write(IMG + bytearray(PATCH_OFF - len(IMG)) + patch)
 import hashlib
-with open(os.path.join(outdir, 'build_src.sha256'), 'w') as f:   # the same for every module: the rewriter and every patch file, by path from dm/tools
-    for src_ in (os.path.abspath(__file__), nso.__file__, nso_code.__file__, nso_asm.__file__, ue_cvar.__file__, ue_malloc.__file__, fps_target.__file__, ue_fixed_rate.__file__, unity_fps.__file__, ue_region.__file__, ue_ring.__file__, snowdrop_pools.__file__, os.path.join(os.path.dirname(ue_malloc.__file__), 'loader_census.py'), *PATCH_FILES): f.write(hashlib.sha256(open(src_, 'rb').read()).hexdigest() + f'  {os.path.relpath(os.path.abspath(src_), os.path.dirname(os.path.abspath(__file__)))}\n')
-with open(P('fixups.tsv'), 'w') as f:
+with open(os.path.join(outdir, 'build_src.sha256'), 'w', encoding='utf-8', newline='\n') as f:   # the same for every module: the rewriter and every patch file, by path from dm/tools
+    for src_ in (os.path.abspath(__file__), nso.__file__, nso_code.__file__, nso_asm.__file__, ue_cvar.__file__, ue_malloc.__file__, fps_target.__file__, ue_fixed_rate.__file__, unity_fps.__file__, ue_region.__file__, ue_ring.__file__, snowdrop_pools.__file__, os.path.join(os.path.dirname(ue_malloc.__file__), 'loader_census.py'), *PATCH_FILES): f.write(hashlib.sha256(open(src_, 'rb').read()).hexdigest() + f'  {os.path.relpath(os.path.abspath(src_), os.path.dirname(os.path.abspath(__file__))).replace(os.sep, "/")}\n')
+with open(P('fixups.tsv'), 'w', encoding='utf-8', newline='\n') as f:
     f.write(f'# PATCH_OFF\t{PATCH_OFF:#x}\n# KEY_PAGE_OFF\t{KEY_PAGE_OFF:#x}\n# KEY_PAGE_SIZE\t0x4000\n# TEXT_END\t{TEXT_END:#x}\n# RO_OFF\t{RO_OFF:#x}\n# DATA_OFF\t{DATA_OFF:#x}\n')
     if FAR: f.write(f'# IMAGE_SIZE\t{IMAGE_SIZE:#x}\n# FILE_IMAGE_LEN\t{FILE_IMAGE_LEN:#x}\n')   # patch area before the base (negative PATCH_OFF): whole image size, length of the image part of the file
     if TWO: f.write(f'# BACK_OFF\t{BACK_OFF:#x}\n# BACK_LEN\t{BACK_LEN:#x}\n')   # the back patch area (TWO): its offset in the image, and its length, the last bytes of the file
@@ -1930,16 +1966,16 @@ with open(P('fixups.tsv'), 'w') as f:
             assert re.fullmatch(r'[A-Z][A-Z0-9_]*', capability), f'invalid capability {capability}'
             f.write(f'# {capability}\t1\n')
     f.write(f'# BUILD_ID\t{BUILD_ID}\n')   # the host identifies the build by it: features with hard-coded addresses only run on the build they belong to
-with open(P('gates.tsv'), 'w') as f:
+with open(P('gates.tsv'), 'w', encoding='utf-8', newline='\n') as f:
     for ret, k, arg, orig in gates: f.write(f'{ret:#x}\t{k}\t{arg}\t{orig:#x}\n')
-with open(P('sites.tsv'), 'w') as f:
+with open(P('sites.tsv'), 'w', encoding='utf-8', newline='\n') as f:
     for a in sorted(kinds):
         if a not in done: f.write(f'{a:#x}\t{kinds[a][0]}\n')
     for wseg in windows: f.write(f'{wseg[0].address:#x}\tW\t{wseg[-1].address + 4:#x}\n')
     for a, (b, c) in jumps.items(): f.write(f'{a:#x}\tJ\t{b:#x}\t{c}\n')
     for a, tgt in tabjumps.items(): f.write(f'{a:#x}\tT\t' + ' '.join(f'{t:#x}' for t in tgt) + '\n')   # offset-table jump and all its targets
     for t, bes, n in spin_sites: f.write(f'{t:#x}\tS\t' + ' '.join(f'{b:#x}' for b in bes) + '\n')   # spin wait: its head and the back-edges that enter its copy
-with open(P('cuts.tsv'), 'w') as f:
+with open(P('cuts.tsv'), 'w', encoding='utf-8', newline='\n') as f:
     f.write(f'# BUILD_ID\t{BUILD_ID}\n')
     for off, ob, nb, why in cuts: f.write(f'{off:#x}\t{ob}\t{nb}\t{why}\n')   # Columns: offset, original bytes, new bytes, reason
 # The text words whose instructions no longer run as the file has them: every word this rewriter changed (sites, cuts, lock
@@ -1961,10 +1997,10 @@ def changed_runs():
         if runs and runs[-1][0] + runs[-1][1] == w: runs[-1][1] += 4
         else: runs.append([w, 4])
     return runs
-with open(P('changed.tsv'), 'w') as f:
+with open(P('changed.tsv'), 'w', encoding='utf-8', newline='\n') as f:
     f.write(f'# BUILD_ID\t{BUILD_ID}\n')
     for off, n in changed_runs(): f.write(f'{off:#x}\t{n:#x}\n')   # Columns: offset, length in bytes
-with open(P('obs.tsv'), 'w') as f:
+with open(P('obs.tsv'), 'w', encoding='utf-8', newline='\n') as f:
     f.write(f'# BUILD_ID\t{BUILD_ID}\n')
     for off, oid, ow, why in obs: f.write(f'{off:#x}\t{oid}\t{ow}\t{why}\n')
 print(NAME, stats, 'cuts', len(cuts), 'obs', len(obs), 'patch', len(patch_front) + len(patch_back), 'PATCH_OFF', hex(PATCH_OFF), *(('BACK_OFF', hex(BACK_OFF), 'back', len(patch_back)) if TWO else ()), 'slot_refs', len(fix), 'gates', len(gates))

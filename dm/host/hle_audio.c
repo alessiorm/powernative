@@ -288,7 +288,11 @@ static aaudio_data_callback_result_t aa_render(AAudioStream *s, void *ctx, void 
     if (a->mute) memset(data, 0, (size_t)frames * fb);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
-static void aa_error(AAudioStream *s, void *ctx, aaudio_result_t err) { (void)s; (void)err; atomic_store(&((struct aa_out *)ctx)->lost, 1); }   // no stream call here: the next start reopens
+static void aa_error(AAudioStream *s, void *ctx, aaudio_result_t err) {
+    (void)s;
+    if (err == AAUDIO_ERROR_DISCONNECTED || err == AAUDIO_ERROR_TIMEOUT || err < 0)
+        atomic_store(&((struct aa_out *)ctx)->lost, 1);
+}   // no stream call here: the next start reopens
 static void aa_close(struct aa_out *o) {
     if (o->s) { AAudioStream_close(o->s); o->s = NULL; }
     free(o->scratch); o->scratch = NULL; o->scratch_frames = 0;
@@ -324,8 +328,8 @@ static aaudio_result_t aa_open(struct aa_out *o) {
         o->scratch = malloc((size_t)o->scratch_frames * 2 * o->ch);
         if (!o->scratch) { aa_close(o); atomic_store(&o->lost, 1); return AAUDIO_ERROR_NO_MEMORY; }
     }
-    int32_t burst = AAudioStream_getFramesPerBurst(o->s), want = 2 * burst;
-    if (want < o->rate / 200) want = o->rate / 200;
+    int32_t burst = AAudioStream_getFramesPerBurst(o->s), want = 4 * burst;
+    if (want < o->rate / 100) want = o->rate / 100;
     const char *e = getenv("DM_DBG_AU_FRAMES"); if (e && atoi(e) > 0) want = atoi(e);
     int32_t got = AAudioStream_setBufferSizeInFrames(o->s, want);
     LOG("audio #%d AAudio stream: %d Hz, %d channels, burst %d frames, buffer %d frames (asked %d), %s, %s, device %d", o->a->id, o->rate, o->ch, burst, got, want,
@@ -451,6 +455,20 @@ static void au_request_start(aout *a) {
 // The time is read under g_aos_lock: the startup helper stamps wd_t under it too, and a watchdog time read before the lock was older than the stamp of an AudioUnit the return from the background had just
 // started (DRAGON QUEST VII Reimagined on an iPhone: "has not called back for 18446744073662 ms", a restart of a running AudioUnit)
 enum { WD_TICK_MS = 50, WD_STALL_MS = 200 };
+static uint64_t wd_stall_ns(void) {
+    static uint64_t ns;
+    if (!ns) {
+        const char *e = getenv("DM_AUDIO_STALL_MS");
+        int ms = e ? atoi(e) : 0;
+#if !PLAT_APPLE
+        if (ms <= 0) ms = 3000;
+#else
+        if (ms <= 0) ms = WD_STALL_MS;
+#endif
+        ns = (uint64_t)ms * 1000000ull;
+    }
+    return ns;
+}
 typedef struct { audio_stats stats; int id, ch; } audio_report;
 // Both consumers hold g_aos_lock. A local copy owns every log argument, so a slow log cannot hold up registry changes or retain a closed output.
 static int stats_take(aout *a, audio_report *r) {
@@ -500,10 +518,15 @@ static void *au_watchdog(void *p) {
                 continue;
             }
             if (a->backend != BK_AU) continue;
-            if (gap > 4ull * WD_TICK_MS * 1000000 || n != a->wd_n) {
+            int lost = 0;
+#if PLAT_ANDROID
+            lost = atomic_load(&((struct aa_out *)a->au)->lost);   // the AAudio stream reported an error or a disconnect (aa_error): no need to wait out the stall
+#endif
+            if (gap > 4ull * WD_TICK_MS * 1000000 || (n != a->wd_n && !lost)) {
                 a->wd_n = n; a->wd_t = t;
-            } else if (t - a->wd_t > WD_STALL_MS * 1000000ull) {
-                LOG("[RED] audio #%d: the device has not called back for %.0f ms while playing: the silent sink stands in, retrying the AudioUnit", a->id, (t - a->wd_t) / 1e6);
+            } else if (lost || t - a->wd_t > wd_stall_ns()) {
+                LOG("[RED] audio #%d: the device has not called back for %.0f ms while playing%s: the silent sink stands in, retrying the AudioUnit",
+                    a->id, (t - a->wd_t) / 1e6, lost ? " (stream lost/error)" : "");
                 au_stop(a->au); a->backend = BK_NONE; null_start(a);
                 au_retry(a, t);
             }
@@ -722,6 +745,13 @@ static void os_reclaim(ostream *o) {   // under o->m: the blocks the output play
 HLE_FORCE("_ZN2nn5audio29GetDefaultVirtualOutputDeviceEPNS0_15AudioDeviceNameE", "connect to auddmg:u; the host has one output: its name", void, h_os_DefaultDev, char *name) {
     memset(name, 0, 0x100); strlcpy(name, "AudioVirtualOutput", 0x100);
 }
+HLE_FORCE("_ZN2nn5audio32GetVirtualOutputDevicePropertiesEPNS0_23VirtualDevicePropertiesERKNS0_15AudioDeviceNameE",
+          "connect to auddmg:u; the host's virtual output properties", Result, h_os_Props, void *props, const char *dev) {
+    if (!props || !dev || memcmp(dev, "AudioVirtualOutput", sizeof("AudioVirtualOutput") - 1)) return RES_FAIL;
+    memset(props, 0, 0x10c);
+    memcpy(props, dev, 0x100);
+    return RES_OK;
+}
 static Result os_open(void *g, void *ev, const int32_t *fmt, int frames, void *lr) {
     int f = fmt[0], ch = fmt[1], rate = fmt[2];
     if (f != OS_FLOAT && f != OS_PCM16) { LOG("[RED] OutputStream sample format %d: not supported, the open fails", f); return RES_FAIL; }
@@ -738,6 +768,12 @@ static Result os_open(void *g, void *ev, const int32_t *fmt, int frames, void *l
 HLE_FORCE("_ZN2nn5audio16OpenOutputStreamEPNS0_16OutputStreamTypeEPNS_2os11SystemEventEPvmRKNS0_15AudioDeviceNameERKNS0_12StreamFormatEiiNS_4util10BitFlagSetILi32ENS0_16OutputStreamFlagEEE",
           "connect to auddmg:u; an AudioOut of the host's", Result, h_os_Open, void *g, void *ev, void *buf, size_t size, const char *dev, const int32_t *fmt, int frames, int threshold, uint32_t flags) {
     (void)buf; (void)size; (void)dev; (void)threshold; (void)flags;
+    return os_open(g, ev, fmt, frames, __builtin_return_address(0));
+}
+HLE_FORCE("_ZN2nn5audio16OpenOutputStreamEPNS0_16OutputStreamTypeEPNS_2os11SystemEventEPvmRKNS0_15AudioDeviceNameERKNS0_12StreamFormatEii",
+          "connect to auddmg:u (event, no flags); an AudioOut of the host's", Result, h_os_OpenEvent,
+          void *g, void *ev, void *buf, size_t size, const char *dev, const int32_t *fmt, int frames, int threshold) {
+    (void)buf; (void)size; (void)dev; (void)threshold;
     return os_open(g, ev, fmt, frames, __builtin_return_address(0));
 }
 HLE_FORCE("_ZN2nn5audio16OpenOutputStreamEPNS0_16OutputStreamTypeEPvmRKNS0_15AudioDeviceNameERKNS0_12StreamFormatEiNS_4util10BitFlagSetILi32ENS0_16OutputStreamFlagEEE",
