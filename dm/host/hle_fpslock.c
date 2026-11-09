@@ -485,11 +485,12 @@ void dm_ctl_memdump(uint64_t a, uint64_t n, const char *path) {
     static uint8_t buf[1 << 16]; uint64_t done = 0;
     while (done < n) { size_t k = n - done < sizeof buf ? (size_t)(n - done) : sizeof buf;
         if (!rd(a + done, buf, k)) {
-#if defined(__ANDROID__)   // placed GPU memory (the PowerVR shim's pages) refuses process_vm_readv: read it directly when a placed segment holds the whole range
-            int vka_mem_chunks(uint64_t *lo, uint64_t *hi, uint64_t *bda, int max); static uint64_t lo[512], hi[512], bd[512]; int c = vka_mem_chunks(lo, hi, bd, 512), in = 0;
-            for (int i = 0; i < c && !in; i++) in = a + done >= lo[i] && a + done + k <= hi[i];
-            if (!in) break;
-            memcpy(buf, (const void *)(uintptr_t)(a + done), k);
+#if defined(__ANDROID__)   // placed GPU memory (the PowerVR shim's /dmabuf pages, 4 KiB each) refuses process_vm_readv: read it directly, page by page, where /proc/self/maps says readable
+            int plat_mem_region(uint64_t addr, uint64_t *start, uint64_t *size, int *prot); size_t got = 0;
+            while (got < k) { uint64_t p = a + done + got, st, sz; int pr;
+                if (plat_mem_region(p, &st, &sz, &pr) || st > p || !(pr & 1)) break;   // PROT_READ
+                size_t m = st + sz - p < k - got ? (size_t)(st + sz - p) : k - got; memcpy(buf + got, (const void *)(uintptr_t)p, m); got += m; }
+            if (got < k) break;
 #else
             break;
 #endif
