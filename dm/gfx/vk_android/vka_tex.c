@@ -2626,9 +2626,12 @@ void vka_tex_id_desc(int id, char *b, size_t n) {
     treg_ent e = g_treg[id]; smap_ent *m = map_get(e.t.serial); vka_img *im = m ? m->im : NULL;
     pthread_mutex_unlock(&g_tmu);
     const view_t *v = e.has_v ? &e.v : NULL;
-    snprintf(b, n, "serial %llu target %d format %#x %ux%ux%u levels %u flags %#x%s; view target %d layers %u+%u format %#x; image %s %ux%ux%u layers %u usage %#x",
+    const char *c = "01RGBA??"; unsigned ts = e.t.swz;   // the channel mapping the shader sees (view_of: the view's, else the texture's; '-' not set: identity)
+    char sw[16]; if (v && v->set_swizzle) snprintf(sw, sizeof sw, "view %c%c%c%c", c[v->swz[0] & 7], c[v->swz[1] & 7], c[v->swz[2] & 7], c[v->swz[3] & 7]);
+    else if (e.t.set_swz) snprintf(sw, sizeof sw, "tex %c%c%c%c", c[ts & 7], c[ts >> 3 & 7], c[ts >> 6 & 7], c[ts >> 9 & 7]); else snprintf(sw, sizeof sw, "-");
+    snprintf(b, n, "serial %llu target %d format %#x %ux%ux%u levels %u flags %#x%s; view target %d layers %u+%u format %#x; swizzle %s; image %s %ux%ux%u layers %u usage %#x",
              (unsigned long long)e.t.serial, e.t.d.target, e.t.d.format, e.t.d.width, e.t.d.height, e.t.d.depth, e.t.d.levels, e.t.d.flags, e.img ? " (image slot)" : "",
-             v && v->set_target ? v->target : -1, v && v->set_layers ? v->min_layer : 0, v && v->set_layers ? v->nlayers : 0, v && v->set_format ? v->format : 0,
+             v && v->set_target ? v->target : -1, v && v->set_layers ? v->min_layer : 0, v && v->set_layers ? v->nlayers : 0, v && v->set_format ? v->format : 0, sw,
              im ? "made" : m ? "refused" : "not made", im ? im->w : 0, im ? im->h : 0, im ? im->depth : 0, im ? im->layers : 0, im ? im->usage : 0);
 }
 // DM_VK_TEX_PEEK (vka_draw.c): a texture ID and what it stands for, with the guest storage and the image, to tell which textures share an image
