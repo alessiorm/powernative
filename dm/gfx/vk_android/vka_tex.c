@@ -2689,11 +2689,17 @@ VkSampler vka_samp_default(void) {
     return s;
 }
 
+// DM_VK_TEXPREP_PROF=1 (live, off): where vka_tex_prepare's time goes, every 1000 calls: Ocarina of Time spends 22 ms a frame here on the Pixel 10 Pro XL with no uploads
+static uint64_t g_tp[6], g_tp_n, g_tp_ids, g_tp_t; static int g_tp_on;
+#define TP(i) do { if (g_tp_on) { uint64_t t_ = now_ns(); g_tp[i] += t_ - g_tp_t; g_tp_t = t_; } } while (0)
 void vka_tex_prepare(VkCommandBuffer cb) {
     bindless_init();
+    if ((g_tp_on = VKA_ENV("DM_VK_TEXPREP_PROF", 0) != 0)) g_tp_t = now_ns();
     nvn_pool_use(1);   // the re-uploads below read guest storage: no pool is finalized (and unmapped) under them. Taken before g_tmu, as write_tex does
     pthread_mutex_lock(&g_tmu);
+    TP(0);
     vka_tex_prune_locked();   // (the limit measured again every 60 frames; nothing to do under it)
+    TP(1);
     int n_up = 0;
     for (int i = 0; i < g_nredo; i++) {   // CPU writes to textures that already have an image (WriteTexels): from now on they follow their storage
         smap_ent *e = map_get(g_redo[i]); vka_img *im = e ? e->im : NULL;
@@ -2746,6 +2752,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     }
     g_nreg_writes = 0;
     if (any_rw) vka_barrier(cb);
+    TP(2);
     // GPU writes whose submission is done: the images over them that did not get their bytes are uploaded again (see gw_t above)
     gml_poll();
     if (vka_nan_on()) watch_scan(cb);
@@ -2794,6 +2801,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
         #undef GW_TAKES
         g_ngw = k;
     }
+    TP(3);
     // Tracked images whose pages the CPU wrote since their last upload (a write to a protected page moves the dirty clock, so nothing is scanned while it stands still)
     // Sparse pools' textures also when a mapping request came since (the page table's generation moved)
     static uint64_t seen, vseen; uint64_t now = nvn_dirty_now(), vnow = nvn_sparse_gen();
@@ -2859,6 +2867,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
             if (g_reup++ < 8) VLOG("texture serial %llu %ux%u format %#x flags %#x target %d: its storage changed, re-uploaded", (unsigned long long)im->serial, im->w, im->h, im->d.format, im->d.flags, im->d.target);
         }
     }
+    TP(4); g_tp_ids += (uint64_t)g_ntd;
     nvn_pool_use(0);   // (write_tex takes it again for each ID, after letting g_tmu go: never twice on one thread)
     if (!g_set) { g_ntd = g_nsd = 0; if (g_tdflag) memset(g_tdflag, 0, 1 << 20); if (g_sdflag) memset(g_sdflag, 0, 4096 * 4); pthread_mutex_unlock(&g_tmu); return; }
     enum { BATCH = 64 }; VkWriteDescriptorSet w[BATCH]; VkDescriptorImageInfo ii[BATCH]; int nw = 0;
@@ -2880,6 +2889,12 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     }
     g_nsd = 0;
     if (nw) vk.vkUpdateDescriptorSets(V.dev, (uint32_t)nw, w, 0, NULL);
+    TP(5);
+    if (g_tp_on && ++g_tp_n == 1000) {
+        VLOG("texture prepare per call (us): lock %.0f, prune %.0f, CPU and region writes %.0f, GPU-write scan %.0f, live images %.0f (%d), descriptor writes %.0f (%.1f texture IDs)",
+             g_tp[0] / 1e6, g_tp[1] / 1e6, g_tp[2] / 1e6, g_tp[3] / 1e6, g_tp[4] / 1e6, g_nlive, g_tp[5] / 1e6, g_tp_ids / 1000.0);
+        memset(g_tp, 0, sizeof g_tp); g_tp_n = g_tp_ids = 0;
+    }
     pthread_mutex_unlock(&g_tmu);
 }
 
