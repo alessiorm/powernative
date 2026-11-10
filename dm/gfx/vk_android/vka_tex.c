@@ -21,6 +21,8 @@
 #include "vka_gml.h"
 #include "vka_texlimit.h"
 #include "game_profile.h"
+// DM_VK_EAGER_TEX off by default for Donkey Kong Bananza: its texture prepare took 9.1 of 34.6 ms recording a frame (0.8 without) on the Pixel 10 Pro XL
+#define EAGER_TEX_DEFAULT (DM_GAME_PROGRAM_ID != UINT64_C(0x040074A01BF12000))
 #include "vka_texown.h"
 
 __attribute__((weak)) int dm_codec_is_video_mem(const void *mem, uint64_t size, uint32_t *stride) { (void)mem; (void)size; (void)stride; return 0; }
@@ -1627,7 +1629,7 @@ static void vka_tex_prune_locked(void) {
     // so its last_frame does not move: evicting it rewrote its slot (redirty_ids), write_tex made it again at the next submission, and the cache evicted and
     // remade thousands of images a second (Turnip under 1 fps, a crash in Qualcomm's driver). An image a live pool slot names is in use: it stays, and a working
     // set over the limit is kept (logged below). DM_VK_EAGER_TEX=0 makes no image for a slot, so nothing to keep
-    int pool_keep = VKA_ENV("DM_VK_EAGER_TEX", 1), npool = 0;
+    int pool_keep = VKA_ENV("DM_VK_EAGER_TEX", EAGER_TEX_DEFAULT), npool = 0;
     if (pool_keep)
         for (int id = 1; id < g_ntreg; id++) {
             const treg_ent *te = &g_treg[id];
@@ -2370,7 +2372,7 @@ static void write_tex(int id, VkCommandBuffer cb, VkWriteDescriptorSet *w, VkDes
     // The slot's image is made here (and uploaded) when it is not made yet: a texture a shader reads only through the pool (a bindless handle from a record in a
     // storage buffer, as agl / gsys lit materials read their lightmaps) has no other first use, and a slot written while its image is not made stays the null view
     // (reads 0) until something rewrites it. DM_VK_EAGER_TEX=0: only an image already made is named (a319e773 .. this fix; Ocarina of Time's lightmaps read 0 then: black walls)
-    int eager = VKA_ENV("DM_VK_EAGER_TEX", 1);
+    int eager = VKA_ENV("DM_VK_EAGER_TEX", EAGER_TEX_DEFAULT);
     vka_img *im = NULL;
     if (eager) {
         pthread_mutex_unlock(&g_tmu);
