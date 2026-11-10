@@ -403,7 +403,12 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
     P->ts = (VkPipelineTessellationStateCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO, .patchControlPoints = 3};
     P->vp = (VkPipelineViewportStateCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};   // one viewport, as nvn_mtl.m draws
     P->rs = (VkPipelineRasterizationStateCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .depthClampEnable = k->depth_clamp && V.depth_clamp,
-        .polygonMode = (VkPolygonMode)k->poly_mode, .lineWidth = 1.0f};
+        .polygonMode = (VkPolygonMode)k->poly_mode, .lineWidth = 1.0f,
+        // The winding is dynamic (vka_draw.c: CW under a lower-left queue origin for NVN's default CCW), but PowerVR's driver reads gl_FrontFacing from this static value:
+        // with CCW here, every face a draw keeps under back culling read as a back face, and two-sided shaders turned their normals away from the light (Echoes of Wisdom's
+        // plants white, 2026-11-10). DM_VK_FF_STATIC (restart): 1 = the static winding is the dynamic one for NVN's default CCW (default on PowerVR), 0 = CCW as before.
+        // shortcut: a draw that sets NVN CW front still gets the other static value; upgrade to the pipeline key if one shows up
+        .frontFace = VKA_ENV("DM_VK_FF_STATIC", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY) && vka_queue_origin_ll() ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE};
     P->ms = (VkPipelineMultisampleStateCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = (VkSampleCountFlagBits)(k->samples ? k->samples : 1), .alphaToCoverageEnable = k->a2c};
     P->ds = (VkPipelineDepthStencilStateCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, .maxDepthBounds = 1.0f};
     for (int i = 0; i < k->ncolor; i++)
