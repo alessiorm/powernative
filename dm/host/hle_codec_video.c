@@ -68,6 +68,8 @@ static int g_cv_dec_seq;
 static pthread_mutex_t g_cv_mu = PTHREAD_MUTEX_INITIALIZER;   // lock order: g_cv_mu, then a decoder's mu, then g_spt_mu
 static cv_pool *g_active_pools[64];
 static pthread_mutex_t g_active_pools_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uint64_t g_active_gen = 1;   // raised when a pool joins or leaves g_active_pools: a texture's dm_codec_is_video_mem answer holds until then
+uint64_t dm_codec_pools_gen(void) { return atomic_load_explicit(&g_active_gen, memory_order_acquire); }
 
 static cv_dec *cv_of(void *t) { cv_dec *d = t ? *(cv_dec **)t : NULL; return d && d->magic == CV_MAGIC ? d : NULL; }
 static cv_pool *pool_of(const void *t) { cv_pool *p = t ? *(cv_pool *const *)t : NULL; return p && p->magic == CV_MAGIC ? p : NULL; }
@@ -190,6 +192,7 @@ static Result cv_pool_init(void *t, void *mem, uint64_t size, const cv_pref *p, 
     for (int i = 0; i < 64; i++) {
         if (!g_active_pools[i]) { g_active_pools[i] = o; break; }
     }
+    atomic_fetch_add_explicit(&g_active_gen, 1, memory_order_release);
     pthread_mutex_unlock(&g_active_pools_mu);
     LOG("[codec] pool registered: mem=%p size=%#llx w=%u h=%u count=%u", mem, (unsigned long long)size, p->w, p->h, o->count);
     static int once; if (!once++) LOG("[codec] image pool %ux%u format %u, tiling or mode %u, %u picture(s): the host keeps the decoded pictures", p->w, p->h, p->fmt, p->mode, o->count);
@@ -205,6 +208,7 @@ HLE_FORCE("_ZN2nn5codec24FinalizeDecoderImagePoolEPNS0_25VideoDecoderImagePoolTy
     for (int i = 0; i < 64; i++) {
         if (g_active_pools[i] == p) { g_active_pools[i] = NULL; break; }
     }
+    atomic_fetch_add_explicit(&g_active_gen, 1, memory_order_release);
     pthread_mutex_unlock(&g_active_pools_mu);
     pthread_mutex_lock(&g_cv_mu);   // a decoder still holding a buffer of this pool keeps it, with no pool to write its picture into
     for (int k = 0; k < 16; k++) if (g_cv[k]) { pthread_mutex_lock(&g_cv[k]->mu); for (int i = 0; i < CV_BUFS; i++) if (g_cv[k]->buf[i].pool == p) g_cv[k]->buf[i].pool = NULL; pthread_mutex_unlock(&g_cv[k]->mu); }

@@ -227,6 +227,7 @@ typedef struct vka_img {
     VkImageCreateFlags cflags; uint32_t nvf; VkFormat vf[6];   // as created: flags and the view format list (none: nvf 0), for imageless framebuffers (DM_VK_CLASSIC_RP)
     int refs, inited, gpu_owned, cpu_dirty;
     int is_video;
+    uint64_t vchk; uint32_t vstride; int vin;   // vka_tex_prepare: whether its storage lies in a video pool (stride vstride), as of the pools' generation vchk
     uint64_t last_frame;
     uint64_t pool_frame;     // the last prune that found a live texture pool slot naming it (vka_tex_prune_locked): shaders may read it through the pool, so it is in use
     uint64_t last_fence;

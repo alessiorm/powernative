@@ -27,6 +27,7 @@
 
 __attribute__((weak)) int dm_codec_is_video_mem(const void *mem, uint64_t size, uint32_t *stride) { (void)mem; (void)size; (void)stride; return 0; }
 __attribute__((weak)) uint64_t dm_codec_video_gen(const void *mem) { (void)mem; return 0; }
+__attribute__((weak)) uint64_t dm_codec_pools_gen(void) { return 0; }
 __attribute__((weak)) int dm_movie_playing(void) { return 0; }
 uint64_t vka_frame(void);
 
@@ -2806,9 +2807,13 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     // Sparse pools' textures also when a mapping request came since (the page table's generation moved)
     static uint64_t seen, vseen; uint64_t now = nvn_dirty_now(), vnow = nvn_sparse_gen();
     int vid_new = 0;
+    // Whether an image's storage lies in a video pool changes only when a pool joins or leaves (its storage address never changes): asked again only then. Asking
+    // for each live image at each submission (a lock and 64 pools each) took 18 of 22 ms a frame in Ocarina of Time (6,066 images, 37 submissions) on the Pixel 10 Pro XL
+    uint64_t pg = dm_codec_pools_gen();
+    #define IN_VIDEO(im) ((im)->vchk == pg ? (im)->vin : ((im)->vchk = pg, (im)->vin = dm_codec_is_video_mem((im)->mem, (im)->L.size, &(im)->vstride)))
     for (int i = 0; i < g_nlive; i++) {
         vka_img *im = g_live[i];
-        if (im && im->mem && (im->is_video || dm_codec_is_video_mem(im->mem, im->L.size, NULL))) {
+        if (im && im->mem && (im->is_video || IN_VIDEO(im))) {
             uint64_t vg = dm_codec_video_gen(im->mem);
             if (vg != im->vgen) { vid_new = 1; break; }
         }
@@ -2820,7 +2825,8 @@ void vka_tex_prepare(VkCommandBuffer cb) {
             if (img_pool_dead(im)) continue;
             if (!im->is_video && im->mem) {
                 uint32_t vs = 0;
-                if (dm_codec_is_video_mem(im->mem, im->L.size, &vs)) {
+                if (IN_VIDEO(im)) {
+                    vs = im->vstride;
                     im->is_video = 1;
                     im->d.flags |= NVN_TEXTURE_FLAGS_LINEAR;
                     if (!im->d.stride) im->d.stride = vs;
@@ -2867,6 +2873,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
             if (g_reup++ < 8) VLOG("texture serial %llu %ux%u format %#x flags %#x target %d: its storage changed, re-uploaded", (unsigned long long)im->serial, im->w, im->h, im->d.format, im->d.flags, im->d.target);
         }
     }
+    #undef IN_VIDEO
     TP(4); g_tp_ids += (uint64_t)g_ntd;
     nvn_pool_use(0);   // (write_tex takes it again for each ID, after letting g_tmu go: never twice on one thread)
     if (!g_set) { g_ntd = g_nsd = 0; if (g_tdflag) memset(g_tdflag, 0, 1 << 20); if (g_sdflag) memset(g_sdflag, 0, 4096 * 4); pthread_mutex_unlock(&g_tmu); return; }
