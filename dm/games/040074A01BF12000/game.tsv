@@ -49,6 +49,11 @@ gpu_timestamps	segment
 # the host writes DM_WINDOW_SIZE's size into them at load (loader.c window_apply; the Android launcher's Game resolution: Phone 1080p = 1920x1080), the game's own 2880x1620 without it (the game note, Window size)
 window_fn	e25c90c1c136638885659fd55bf8a03b	0x5bf770	0x5bf780	2880x1620
 
+# ---- Speed ----
+# The game advances its world by 60 / the frame-rate controller's interval each frame, from one sdiv (main+0x204b20). The host writes the measured frame rate into the
+# controller and switches that sdiv to a load of it (hle_fpslock.c sead_decouple), so the game keeps its speed between 20 and 30 fps (Pixel 10 Pro XL: ~24 fps). From BananaNative v0.2.8's profile
+fps_decouple	e25c90c1c136638885659fd55bf8a03b	0x204b20
+
 # ---- Test runs ----
 # DM_FASTBOOT=1: A every 12 presented frames (0.1 s held) from the first present through the boot screen, the title, Continue and the file, a [mark] once 5 frames in a row
 # have 3,000 draws or more (the title has 63, the loading screen 6-9, the first level 5,500 and more) and no presses after it. With the seed save, am start to the first level in 45-50 s on the PNM-N49
