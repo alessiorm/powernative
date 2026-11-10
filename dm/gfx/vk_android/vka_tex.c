@@ -23,10 +23,10 @@
 #include "vka_spvpatch.h"
 #include "game_profile.h"
 #include "vka_texown.h"
-// PowerVR (Pixel 10 Pro XL, driver 26.1): the texture pool read bitmap comes back empty (Ocarina of Time's house: 1 readback, 0 IDs; pink walls, white fog),
-// so there every registered texture is made eagerly (DM_VK_EAGER_TEX default 1) and the reports are off (DM_VK_POOL_FB default 0), as before BananaNative v0.2.9.
-// shortcut: the driver's cause is not known (Qualcomm's was a storage buffer beside the 2^20 sampled images, rendering.md); check again on a new driver
-#define PVR_NO_POOL_FB (V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)
+// PowerVR before driver 26.1@6967606 (Pixel 10 Pro XL): with the pool reads (and no eager images) Ocarina of Time's house had pink walls and white fog under memory
+// pressure (RAM low, the game swapped out), cause not isolated; there every registered texture is made eagerly (DM_VK_EAGER_TEX default 1) and the reports are off
+// (DM_VK_POOL_FB default 0). From 26.1 the reports work (bcdec/fbcheck: every bit arrives; the house right with 2,214 images, 4.1 GB, against 6,096 and 5.9 GB eager)
+#define PVR_NO_POOL_FB (V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY && V.props.driverVersion < 6967606)
 
 __attribute__((weak)) int dm_codec_is_video_mem(const void *mem, uint64_t size, uint32_t *stride) { (void)mem; (void)size; (void)stride; return 0; }
 __attribute__((weak)) uint64_t dm_codec_video_gen(const void *mem) { (void)mem; return 0; }
