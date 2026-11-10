@@ -803,6 +803,15 @@ static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
     else VRED_ONCE("uniform buffer at %#llx is not in placed guest RAM: bound as a copy of the CPU's bytes", (unsigned long long)addr);
     *bi = (VkDescriptorBufferInfo){s.buf, s.off, size}; return 1;
 }
+// Echoes of Wisdom's tonemap (fragment cff57133b9f0eaa6) scales the HDR scene by c5[0].x (binding 260, word 0) before its filmic curve. Its rooms reach the tonemap
+// 6-10x too dark on the Pixel 10 Pro XL (the cause is still open, ECHOES-LOGS-2026-11-10.md), so that word is multiplied by DM_VK_EOW_EXPOSURE (live, default 6;
+// 1 = off) in a copy of the buffer. shortcut: a brightness stand-in for Echoes only, drop it once the lighting is found
+static void eow_exposure(uint64_t addr, VkDescriptorBufferInfo *bi) {
+    float g = (float)VKA_ENVF("DM_VK_EOW_EXPOSURE", 6.0); vka_span s; float v;
+    if (g == 1.0f || bi->range < 4 || !vka_scratch(bi->range, V.ub_align, &s) || !cpu_read(addr, s.ptr, bi->range)) return;
+    memcpy(&v, s.ptr, 4); v *= g; memcpy(s.ptr, &v, 4);
+    *bi = (VkDescriptorBufferInfo){s.buf, s.off, bi->range};
+}
 // DM_VK_SB_PEEK=<hex key>[,…] (diagnostic): the storage buffers those shaders may write, as the CPU sees them when the draw or dispatch is recorded and again once its
 // submission has completed (vka_draw_peek_commit), to follow sums a shader leaves for the CPU (agl's scene analysis). The first DM_VK_SB_PEEK_LINES (default 200) lines from frame DM_VK_SB_PEEK_FROM (default 0) are logged
 typedef struct sb_peek { struct sb_peek *next; uint64_t key, addr, size, frame, fence; int st, binding, flags, n; uint32_t w[64]; } sb_peek;
@@ -1209,6 +1218,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 if (ok && storage && (r[i].flags & DMSH_VK_BF_RW)) vka_tex_gw_opaque(r[i].addr, bi->range);   // the shader may store into it
                 if (ok && storage) sb_peek_note(sh->key, st, &r[i]);
                 if (ok && !storage) ub_peek_note(sh->key, st, &r[i]);
+                if (ok && !storage && r[i].binding == 260 && sh->key == UINT64_C(0xcff57133b9f0eaa6) && DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000)) eow_exposure(r[i].addr, bi);
                 if (ok) sb_watch_use(sh->key, st, &r[i], storage, bi);
                 break;
             case VKA_R_C1: if (sh->c1_len) *bi = (VkDescriptorBufferInfo){sh->c1.buf, sh->c1.off, (sh->c1_len + 15) & ~(VkDeviceSize)15}; else ok = 0; break;
