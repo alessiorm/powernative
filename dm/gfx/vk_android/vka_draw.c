@@ -1470,7 +1470,8 @@ static vka_img *snap_get(const vka_img *src) {
 // Before rp_begin: the draw's sampled textures that start at a level of its targets (the open pass's when it stays open, else the ones rp_begin opens next) are copied, g_fbs
 static void fb_snap(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const p_set_rt *rt, int has_rt) {
     g_nfbs = 0;
-    if (!has_rt || !VKA_ENV("DM_VK_FB_SNAP", 1)) return;
+    // Off by default for Donkey Kong Bananza: 24 snapshots a frame (each ends the pass: tile flush + copy), 20 -> 24 fps on the Pixel 10 Pro XL without new artifacts
+    if (!has_rt || !VKA_ENV("DM_VK_FB_SNAP", DM_GAME_PROGRAM_ID != UINT64_C(0x040074A01BF12000))) return;
     int ids[64], ist[64], n = 0;
     for (int st = 0; st < VKA_NSTAGE; st++) {
         if (!sh[st] || (st == 1 && d->rast_discard)) continue;
