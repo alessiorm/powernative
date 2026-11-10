@@ -17,6 +17,38 @@
 #include <string.h>
 #include <unistd.h>
 #include <dirent.h>
+// DM_VK_SPV_OVERRIDE=<original.spv>=<replacement.spv>[,…] (diagnostic, restart, at most 8 pairs): a library module whose SPIR-V is byte for byte the original is replaced by the
+// replacement before every rewrite here, to bisect a shader's arithmetic on the device (an edited spirv-dis / spirv-as of one variant; match by content, so no key is needed)
+static struct { uint32_t *o, *n; size_t on, nn; } g_ovr[8]; static int g_novr; static pthread_once_t g_ovr_once = PTHREAD_ONCE_INIT;
+static uint32_t *ovr_read(const char *path, size_t *n) {
+    FILE *f = fopen(path, "rb"); if (!f) { VRED("DM_VK_SPV_OVERRIDE: %s not readable", path); return NULL; }
+    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET); uint32_t *w = sz >= 20 && sz % 4 == 0 ? malloc((size_t)sz) : NULL;
+    if (w && fread(w, 1, (size_t)sz, f) != (size_t)sz) { free(w); w = NULL; }
+    fclose(f); if (!w || w[0] != 0x07230203u) { VRED("DM_VK_SPV_OVERRIDE: %s is not SPIR-V", path); free(w); return NULL; }
+    *n = (size_t)sz; return w;
+}
+static void ovr_load(void) {
+    char b[2048]; if (!vka_env_str("DM_VK_SPV_OVERRIDE", b, sizeof b) || !*b) return;
+    for (char *save = NULL, *pair = strtok_r(b, ",", &save); pair && g_novr < 8; pair = strtok_r(NULL, ",", &save)) {
+        char *eq = strchr(pair, '='); if (!eq) continue; *eq = 0;
+        size_t on = 0, nn = 0; uint32_t *o = ovr_read(pair, &on), *n = o ? ovr_read(eq + 1, &nn) : NULL;
+        if (!n) { free(o); continue; }
+        g_ovr[g_novr].o = o; g_ovr[g_novr].on = on; g_ovr[g_novr].n = n; g_ovr[g_novr].nn = nn; g_novr++;
+        VLOG("DM_VK_SPV_OVERRIDE: modules equal to %s (%zu bytes) become %s (%zu bytes)", pair, on, eq + 1, nn);
+    }
+}
+static uint32_t *spv_get(const vka_shlib *L, const dmsh_vk_module *m, size_t *nb, char *err, size_t errn) {
+    size_t n = 0; uint32_t *w = vka_shlib_spirv(L, m, &n, err, errn);
+    pthread_once(&g_ovr_once, ovr_load);
+    for (int i = 0; w && i < g_novr; i++) if (n == g_ovr[i].on && !memcmp(w, g_ovr[i].o, n)) {
+        uint32_t *r = malloc(g_ovr[i].nn); if (!r) break;
+        memcpy(r, g_ovr[i].n, g_ovr[i].nn); free(w); w = r; n = g_ovr[i].nn;
+        static _Atomic int k; if (atomic_fetch_add(&k, 1) < 16) VLOG("DM_VK_SPV_OVERRIDE: a module of variant %u replaced (pair %d)", m->variant, i);
+        break;
+    }
+    if (w && nb) *nb = n;
+    return w;
+}
 // DM_VK_PSO_HASH: each module's SPIR-V hash by handle, for vka_pso.c's per-pipeline fingerprint (are a run's pipelines the same bytes as the last run's)
 enum { NMH = 1 << 16 };
 static struct { uint64_t m, h; } g_mh[NMH]; static pthread_mutex_t g_mh_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -246,7 +278,7 @@ static void single_lane(uint64_t key, int stage, uint32_t **w, size_t *nb) {
     free(*w); *w = o; *nb = on * 4;
 }
 static VkShaderModule spv_module_(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, uint64_t key, const char **why, char *err, size_t errn, uint8_t *fcomp) {
-    size_t nb = 0; uint32_t *w = vka_shlib_spirv(L, m, &nb, err, errn);
+    size_t nb = 0; uint32_t *w = spv_get(L, m, &nb, err, errn);
     if (!w) { *why = err; return VK_NULL_HANDLE; }
     if (fcomp && vka_spv_fout_comps(w, nb / 4, fcomp)) memset(fcomp, 0xf, 8);   // a pixel shader's output components (the colour write mask: vka_draw.c)
     if (e->flags & DMSH_VK_F_SUBGROUP) single_lane(key, e->stage, &w, &nb);
@@ -267,7 +299,7 @@ static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, con
 // library's SPIR-V; the caller caches it. VK_NULL_HANDLE (the reason logged a few times) when the shader cannot take it
 VkShaderModule vka_shader_inst_module(vka_shader *s, uint32_t binding, uint32_t loc) {
     char err[256]; const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_BASE);
-    size_t nb = 0; uint32_t *w = m ? vka_shlib_spirv(s->lib, m, &nb, err, sizeof err) : NULL;
+    size_t nb = 0; uint32_t *w = m ? spv_get(s->lib, m, &nb, err, sizeof err) : NULL;
     if (!w) return VK_NULL_HANDLE;
     if (s->e->flags & DMSH_VK_F_SUBGROUP) single_lane(s->key, s->e->stage, &w, &nb);
     size_t on = 0; uint32_t *o = vka_spv_instance(w, nb / 4, binding, loc, &on, err, sizeof err);
@@ -297,7 +329,7 @@ VkShaderModule vka_shader_module(vka_shader *s, int variant) {
 // primitive, each run writing memory). out NULL: only counts them. Made from the base module after the one-invocation subgroup rewrite
 static int gs_words(vka_shader *s, uint32_t **out, size_t *on, char *err, size_t errn) {
     const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_BASE);
-    size_t nb = 0; uint32_t *w = m ? vka_shlib_spirv(s->lib, m, &nb, err, errn) : NULL;
+    size_t nb = 0; uint32_t *w = m ? spv_get(s->lib, m, &nb, err, errn) : NULL;
     if (!w) return -1;
     if (s->e->flags & DMSH_VK_F_SUBGROUP) single_lane(s->key, s->e->stage, &w, &nb);
     int r = vka_spv_gs_claim(w, nb / 4, VKA_GS_CLAIM_BINDING, out, on, err, errn);
@@ -332,7 +364,7 @@ VkShaderModule vka_shader_spec_module(vka_shader *s, int gl) {
     if (have || none) return have;
     char err[256] = ""; VkShaderModule mod = VK_NULL_HANDLE;
     const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_BASE);
-    size_t nb = 0; uint32_t *w = m ? vka_shlib_spirv(s->lib, m, &nb, err, sizeof err) : NULL;
+    size_t nb = 0; uint32_t *w = m ? spv_get(s->lib, m, &nb, err, sizeof err) : NULL;
     if (w && (s->e->flags & DMSH_VK_F_SUBGROUP)) single_lane(s->key, s->e->stage, &w, &nb);
     size_t on = 0; uint32_t *o = w ? vka_spv_spec_freeze(w, nb / 4, DMSH_VK_SPEC_GL_DEPTH, (uint32_t)gl, &on) : NULL;
     free(w);
@@ -354,7 +386,7 @@ VkShaderModule vka_shader_spec_module(vka_shader *s, int gl) {
 struct vka_gslink { struct vka_gslink *next; uint64_t vs, fs; int claim; VkShaderModule mod; };
 static uint32_t *base_words(vka_shader *s, size_t *nb, char *err, size_t errn) {
     const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_BASE);
-    return m ? vka_shlib_spirv(s->lib, m, nb, err, errn) : NULL;
+    return m ? spv_get(s->lib, m, nb, err, errn) : NULL;
 }
 VkShaderModule vka_shader_gs_link_module(vka_shader *gs, vka_shader *vs, vka_shader *fs, int claim) {
     if (!gs || !vs || !fs || !VKA_ENV("DM_VK_GS_LINK", 1)) return VK_NULL_HANDLE;
@@ -388,7 +420,7 @@ VkShaderModule vka_shader_vin_module(vka_shader *s, uint32_t umask, uint32_t sma
     pthread_mutex_unlock(&g_mu);
     VkShaderModule mod = VK_NULL_HANDLE; char err[256] = ""; int own = 0;   // own: made here (the base module of the fallback is the shader's, never destroyed)
     const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_BASE);
-    size_t nb = 0; uint32_t *w = m ? vka_shlib_spirv(s->lib, m, &nb, err, sizeof err) : NULL;
+    size_t nb = 0; uint32_t *w = m ? spv_get(s->lib, m, &nb, err, sizeof err) : NULL;
     if (w && (s->e->flags & DMSH_VK_F_SUBGROUP)) single_lane(s->key, s->e->stage, &w, &nb);
     size_t on = 0; uint32_t *o = w ? vka_spv_vin_retype(w, nb / 4, umask, smask, &on, err, sizeof err) : NULL;
     if (o) { VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = on * 4, .pCode = o};
@@ -413,7 +445,7 @@ VkShaderModule vka_shader_fout_module(vka_shader *s, uint32_t umask, uint32_t sm
     pthread_mutex_unlock(&g_mu);
     VkShaderModule mod = VK_NULL_HANDLE; char err[256] = ""; int own = 0;
     const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_BASE);
-    size_t nb = 0; uint32_t *w = m ? vka_shlib_spirv(s->lib, m, &nb, err, sizeof err) : NULL;
+    size_t nb = 0; uint32_t *w = m ? spv_get(s->lib, m, &nb, err, sizeof err) : NULL;
     if (w && (s->e->flags & DMSH_VK_F_SUBGROUP)) single_lane(s->key, s->e->stage, &w, &nb);
     size_t on = 0; uint32_t *o = w ? vka_spv_fout_retype(w, nb / 4, umask, smask, &on, err, sizeof err) : NULL;
     if (o) { VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = on * 4, .pCode = o};
@@ -444,7 +476,7 @@ VkShaderModule vka_shader_img_module(vka_shader *s, uint64_t umask, uint64_t sma
     if (g_shuffle_lds < 0) shuffle_plan();
     int var = s->e->stage == DMSH_VK_STAGE_CS && g_shuffle_lds && vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_SHUFFLE_LDS) ? DMSH_VK_MOD_SHUFFLE_LDS : DMSH_VK_MOD_BASE;
     const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, var);
-    size_t nb = 0; uint32_t *w = m ? vka_shlib_spirv(s->lib, m, &nb, err, sizeof err) : NULL;
+    size_t nb = 0; uint32_t *w = m ? spv_get(s->lib, m, &nb, err, sizeof err) : NULL;
     if (w && (s->e->flags & DMSH_VK_F_SUBGROUP)) single_lane(s->key, s->e->stage, &w, &nb);
     size_t on = 0; uint32_t *o = w ? vka_spv_img_retype(w, nb / 4, 0, umask, smask, &on, err, sizeof err) : NULL;   // (compute: stage 0's binding range)
     if (o) { VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = on * 4, .pCode = o};
@@ -482,7 +514,7 @@ VkShaderModule vka_shader_tex_module(vka_shader *s, const vka_texmod_key *key) {
     pthread_mutex_unlock(&g_mu);
     VkShaderModule mod = VK_NULL_HANDLE; char err[256] = "";
     const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, k.variant);
-    size_t nb = 0; uint32_t *w = m ? vka_shlib_spirv(s->lib, m, &nb, err, sizeof err) : NULL;
+    size_t nb = 0; uint32_t *w = m ? spv_get(s->lib, m, &nb, err, sizeof err) : NULL;
     if (!m) snprintf(err, sizeof err, "no module of variant %d", k.variant);
     if (w && (s->e->flags & DMSH_VK_F_SUBGROUP)) single_lane(s->key, s->e->stage, &w, &nb);
     size_t on = 0; uint32_t *o;
