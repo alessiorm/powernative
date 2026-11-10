@@ -71,17 +71,6 @@ final class GameUpscaler {
         } catch (IOException e) { Native.note("[RED] game upscaler: the setting could not be sent to the game (" + e.getMessage() + "); it applies at the next start"); }
     }
 
-    /**
-     * Whether the in-game panel shows the rows: only for a game whose neural upscaler network the host can replace (it says so once the network has run: Native.ndsrStatus),
-     * remembered per game (ndsr_seen) so that the rows are there from the next start's first screens on, before the network's first frame. A host that cannot say: always
-     */
-    static boolean shown(Context c, String titleId) {
-        int st = Native.ndsrStatus();
-        String k = Prefs.gameKey("ndsr_seen", titleId);
-        if (st > 0 && !Prefs.of(c).getBoolean(k, false)) Prefs.of(c).edit().putBoolean(k, true).apply();
-        return st != 0 || Prefs.of(c).getBoolean(k, false);
-    }
-
     /** The in-game panel's rows: the upscaler, and FSR's sharpness while FSR 1 is the choice; each applied at once (the same per-game choice as Game settings › Upscaler) */
     static void rows(Context c, String titleId, LinearLayout box) {
         TextView head = new TextView(c);
