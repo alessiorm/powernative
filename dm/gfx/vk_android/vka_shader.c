@@ -54,7 +54,9 @@ static const uint32_t g_stage_bit[8] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_ST
 static void sg_plan(unsigned sg) {
     static const char *const nm[8] = {"vertex", "tess control", "tess evaluation", "geometry", "fragment", "compute", "task", "mesh"};
 #define SG_OK(n) (sg == 64 ? ((n) == 32 || (n) == 64) : (n) == sg)
-    unsigned pin = 0; int pm = VKA_ENV("DM_VK_SUBGROUP_PIN", 1); uint32_t pin_stages = pm == 1 ? V.subgroup_req_stages : V.subgroup_req_stages & (uint32_t)pm;
+    // Echoes of Wisdom: 0 (every stage one lane). Its lit pass ORs each tile's light mask across 32 lanes by shuffles (1..16); pinned at 64 on the Pixel 10 Pro XL's
+    // PowerVR the torches lit nothing, one lane lights the room as on the Switch (2026-11-10, ECHOES-LOGS-2026-11-10.md)
+    unsigned pin = 0; int pm = VKA_ENV("DM_VK_SUBGROUP_PIN", DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000) ? 0 : 1); uint32_t pin_stages = pm == 1 ? V.subgroup_req_stages : V.subgroup_req_stages & (uint32_t)pm;
     if (V.subgroup_min != V.subgroup_max && pin_stages)
         for (unsigned c = sg; c >= 32 && !pin; c /= 2) if (SG_OK(c) && c >= V.subgroup_min && c <= V.subgroup_max) pin = c;
     // Turnip's geometry stage computes subgroup operations wrong at a pinned 64 (T30, Mesa 26.3: DKB's terrain culling GS 5d537f7630ec3671 left the cave walls black; one-lane
