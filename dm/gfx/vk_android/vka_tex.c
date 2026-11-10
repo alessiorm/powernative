@@ -251,7 +251,12 @@ static int cpuw_take(uint64_t s, int add) {   // add: insert; else: remove and s
 // and x1.02. Ocarina of Time's Kokiri Forest took the game to 13 GB and the low-memory killer. The binds go to the queue at once and are waited for (a new image: nothing
 // on the queue uses it yet). Only images worth it: DM_VK_PAD_SPARSE_KB (128) or more, at least 1.3 times their blocks (most of a game's textures are under 4 MiB)
 static int pad_sparse(vka_img *im, const VkImageCreateInfo *ci0, const vka_fmt *f, VkDeviceSize dense) {
-    if (!V.sparse_bind || !VKA_ENV("DM_VK_PAD_SPARSE", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)) return 0;
+    // Driver 26.1@6967606 (Pixel 10 Pro XL, November 2026 update; its driverVersion is the build number) breaks sparse residency for block-compressed formats: bytes
+    // copied into an ASTC 4x4 or 8x8 sparse image come back wrong past its first tiles, bound tile by tile, in block units or one bind a level alike, while RGBA8 /
+    // RGBA16F sparse images and dense ASTC images round-trip (bcdec/sparsecheck.c). Ocarina of Time's title logo came out magenta and its lightmaps white fog.
+    // A driver bug: the padding stays dense there (more memory). shortcut: gated by build number, a probe at device creation would follow a fixed driver by itself
+    int pvr_pad = V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY && V.props.driverVersion < 6967606;
+    if (!V.sparse_bind || !VKA_ENV("DM_VK_PAD_SPARSE", pvr_pad)) return 0;
     if (!compressed(f) || ci0->imageType != VK_IMAGE_TYPE_2D || ci0->samples != VK_SAMPLE_COUNT_1_BIT || dense < (VkDeviceSize)VKA_ENV("DM_VK_PAD_SPARSE_KB", 128) * 1024 || !f->bpb) return 0;
     if (ci0->flags & (VK_IMAGE_CREATE_ALIAS_BIT | VK_IMAGE_CREATE_SPARSE_BINDING_BIT)) return 0;
     double tight = 0;
