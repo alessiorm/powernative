@@ -473,6 +473,10 @@ int vka_classic_rp(void);   // DM_VK_CLASSIC_RP: the game's passes as VkRenderPa
 VkRenderPass vka_rp_compat(const VkFormat *cf, uint32_t n, VkFormat df, VkFormat sf, uint32_t samples);   // a render pass pipelines of those targets are made against
 int vka_state_op(vka_dstate *d, uint32_t op, const void *a);   // 1 = a state record, taken
 // The render pass the draws of a submission go into: opened at a draw, closed by anything that is not a draw or state (vka_rp_end), and by a new SET_RT
+// Submissions recorded ahead of the GPU: a slot (command buffer, its descriptor pools and timestamps) is reused only once its fence is done. 8 tied the recording to the
+// GPU: Ocarina of Time hands the queue about 37 submissions a frame, so the 9th waited for the oldest (submission start 13 ms a frame, Pixel 10 Pro XL); 32 as
+// nxnative 9cf41e43 (Metal: 8 -> 32 command allocators for Hyrule Field's ~20 batches)
+enum { VKA_NSLOT = 32 };
 void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot);    // the slot's per-draw descriptor sets are free again (its last fence is done)
 void vka_rp_end(void);
 int vka_rp_split_ok(const p_set_rt *rt, int has_rt);
