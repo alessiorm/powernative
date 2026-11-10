@@ -155,6 +155,26 @@ final class SidePanel extends FrameLayout {
         return n;
     }
 
+    /** The render size for a game without the host's dynamic resolution control: a slider over its overlay steps (ResSteps), applied at the next start */
+    private void resolutionRows() {
+        java.util.List<Integer> steps = ResSteps.of(act, game());
+        TextView h = head("Resolution");
+        if (steps.isEmpty()) { note("This game has no resolution steps yet: it renders at its own size."); return; }
+        int cur = steps.indexOf(ResSteps.pick(act, game())); if (cur < 0) cur = 0;
+        SeekBar sb = new SeekBar(act);
+        sb.setMax(steps.size() - 1);
+        sb.setProgress(steps.size() - 1 - cur);   // right: 100 %
+        Runnable label = () -> { int p = steps.get(steps.size() - 1 - sb.getProgress()); h.setText("Resolution: " + p + " %" + (p == 100 ? " (the game's own)" : "")); };
+        label.run();
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar b, int v, boolean user) { label.run(); if (user) ResSteps.pick(act, game(), steps.get(steps.size() - 1 - v)); }
+            @Override public void onStartTrackingTouch(SeekBar b) {}
+            @Override public void onStopTrackingTouch(SeekBar b) {}
+        });
+        box.addView(sb);
+        note("The game's render sizes scaled from its own files. Applies at the next start, kept for this game.");
+    }
+
     /** The running game's title ID (GameActivity's intent): the panel's settings are that game's own */
     private String game() { return String.valueOf(act.getIntent().getStringExtra("title_id")); }
 
@@ -216,7 +236,7 @@ final class SidePanel extends FrameLayout {
         if (Prefs.drsGame(game())) {
             TextView drsHead = head("Dynamic resolution");   // the render size's range (Prefs.DRS), applied at each step; the heading shows it
             box.addView(DrsSlider.view(act, Prefs.drs(act, game()), drsHead::setText, i -> { Prefs.drs(act, game(), i); Native.drsSet(Prefs.DRS[i][0], Prefs.DRS[i][1]); }));
-        }
+        } else resolutionRows();   // every other game: the same place, its overlay steps or a note that it has none
 
         lsfgNow = Lsfg.rows(act, box, "", () -> { Lsfg.push(act); refresh(); });
 
