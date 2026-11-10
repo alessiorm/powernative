@@ -546,6 +546,30 @@ fail:
     return NULL;
 #undef FAIL
 }
+// vka_spv_front_flip: every load of the FrontFacing built-in followed by an OpLogicalNot that takes the load's place. A workaround (DM_VK_FRONT_FLIP, vka_shader.c): on the
+// Pixel 10 Pro XL's PowerVR, Echoes of Wisdom's two-sided shaders read gl_FrontFacing false for the faces back culling keeps, turned their normals away and lit the plants
+// white (2026-11-10: the same shader with the face sign forced to front drew them green and lit)
+enum { OpLogicalNot = 168, BIFrontFacing = 17 };
+uint32_t *vka_spv_front_flip(const uint32_t *w, size_t nw, size_t *out_nw) {
+    if (nw < 5 || w[0] != 0x07230203) return NULL;
+    uint32_t ff = 0, nb = w[3]; vec_t o = {0};
+    for (size_t i = 5; i < nw;) { uint32_t op = w[i] & 0xffff, len = w[i] >> 16; if (!len || i + len > nw) return NULL;
+        if (op == OpDecorate && len >= 4 && w[i + 2] == DecBuiltIn && w[i + 3] == BIFrontFacing) ff = w[i + 1];
+        i += len; }
+    if (!ff || !put_n(&o, w, 5)) return NULL;
+    int loads = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (op == OpLoad && len >= 4 && w[i + 3] == ff) {
+            uint32_t tmp = nb++, x[8] = {4u << 16 | OpLoad, w[i + 1], tmp, ff, 4u << 16 | OpLogicalNot, w[i + 1], w[i + 2], tmp};
+            if (!put_n(&o, x, 8)) { free(o.w); return NULL; }
+            loads++;
+        } else if (!put_n(&o, w + i, len)) { free(o.w); return NULL; }
+        i += len;
+    }
+    if (!loads) { free(o.w); return NULL; }
+    o.w[3] = nb; *out_nw = o.n; return o.w;
+}
 // vka_spv_spec_freeze: Qualcomm's Adreno 840 driver (Vulkan 1.4, driver 2150932524) reads SubgroupLocalInvocationId as 0 in every invocation of a compute or mesh shader
 // whose module has a specialization constant (any SpecId, used or not, with or without VkSpecializationInfo), and the subgroup masks derived from it (Eq/Ge/Gt/Le/Lt) as
 // those of lane 0; the subgroup operations themselves (shuffle, ballot, scans) still use the real lanes, and pixel shaders are not affected. Such a module with its
