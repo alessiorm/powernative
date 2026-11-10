@@ -1674,6 +1674,7 @@ static struct { int open; isnap base; VkPipeline ipipe; uint32_t wv, wp; VkDevic
     // the fast join (inst_fast): the moved block's uniform slots and their addresses at the run's first draw, the state generation, the draw's own records
     int fast, iv, ip; vka_range uv, up; uint32_t gen; uint64_t ibuf; int32_t prim, itype; int has_rt, has_sc; p_set_rt rt; p_scissor sc; } RUN;
 static uint64_t g_inst_runs, g_inst_joined, g_inst_falls, g_inst_fast;
+static int g_cnt_join, g_cnt_prev;   // DM_VK_INSTANCE=2: this draw / the last one would have joined a run (counting only)
 static int inst_snap(isnap *s, VkPipeline p, VkBuffer ib, VkDeviceSize io, VkIndexType it, const p_draw_idx *di, const vka_dstate *d) {
     if (g_w.n > 64) return s->valid = 0;
     s->p = p; s->ib = ib; s->io = io; s->it = it; s->cnt = (uint32_t)di->count; s->bv = di->base_vertex; s->nw = g_w.n;
@@ -1727,7 +1728,7 @@ static vka_shader *inst_variant_make(vka_shader *s, uint32_t binding);
 // The frame path and the prewarm threads (instanced variants in the prewarm list: vka_inst_variant) share the cache, so one variant is made once
 static pthread_mutex_t g_ivmu = PTHREAD_MUTEX_INITIALIZER;
 static vka_shader *inst_variant(vka_shader *s, uint32_t binding) { pthread_mutex_lock(&g_ivmu); vka_shader *v = inst_variant_make(s, binding); pthread_mutex_unlock(&g_ivmu); return v; }
-vka_shader *vka_inst_variant(vka_shader *s, uint32_t binding) { return VKA_ENV("DM_VK_INSTANCE", 0) ? inst_variant(s, binding) : NULL; }
+vka_shader *vka_inst_variant(vka_shader *s, uint32_t binding) { return VKA_ENV("DM_VK_INSTANCE", 0) == 1 ? inst_variant(s, binding) : NULL; }
 static vka_shader *inst_variant_make(vka_shader *s, uint32_t binding) {
     static struct { uint64_t key; uint32_t binding; vka_shader *v; } cache[128]; static int ncache;
     for (int i = 0; i < ncache; i++) if (cache[i].key == s->key && cache[i].binding == binding) return cache[i].v;
@@ -1798,6 +1799,11 @@ static void dprof_take(dprof *last, dprof *d) {   // the timed draws since the r
 static double tick_us(void) { uint64_t f; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); return 1e6 / (double)f; }
 static const char *g_pt_nm[8] = {"resolve", "layout", "images+pass+key", "vertex input", "pipeline", "sets", "vertex buffers+dynamic", "draw"};
 void vka_draw_prof(char *b, size_t n, double draws) {
+    if (g_inst_on == 2 && draws > 0) {   // the counting mode's result: draw calls a run would save (a chain of N draws: the first alone, then one indirect draw)
+        VLOG("instanced runs (count only): %llu draws in %llu chains could be runs, %.1f%% of %.0f draws; %.1f%% fewer draw calls", (unsigned long long)(g_inst_joined + 2 * g_inst_runs),
+             (unsigned long long)g_inst_runs, 100.0 * (double)(g_inst_joined + 2 * g_inst_runs) / draws, draws, 100.0 * (double)g_inst_joined / draws);
+        g_inst_runs = g_inst_joined = 0;
+    }
     static dprof last; dprof d; dprof_take(&last, &d);
     if (!g_prof_all || draws <= 0 || !d.n) { if (n) b[0] = 0; return; }
     double us = tick_us() / (double)d.n;
@@ -1806,7 +1812,7 @@ void vka_draw_prof(char *b, size_t n, double draws) {
     if (o < n) o += snprintf(b + o, n - o, "; pushes %.0f%% skipped as the last one", g_pd_skip + g_pd_push ? 100.0 * g_pd_skip / (double)(g_pd_skip + g_pd_push) : 0.0);
     g_pd_skip = g_pd_push = 0;
     if (o < n) o += snprintf(b + o, n - o, "; sets: walk %.2f, writes %.2f (driver segments %.2f, %.1f images %.2f), push %.2f", d.ps[0] * us, d.ps[1] * us, d.ps[3] * us, d.ps[5] / (double)d.n, d.ps[4] * us, d.ps[2] * us);
-    if (g_inst_on && o < n) o += snprintf(b + o, n - o, "; instanced runs %llu (%.1f draws joined each, %.0f%% of them without the walk), %llu fell back to single draws",
+    if (g_inst_on == 1 && o < n) o += snprintf(b + o, n - o, "; instanced runs %llu (%.1f draws joined each, %.0f%% of them without the walk), %llu fell back to single draws",
                                           (unsigned long long)g_inst_runs, g_inst_runs ? (double)g_inst_joined / (double)g_inst_runs : 0.0,
                                           g_inst_joined ? 100.0 * (double)g_inst_fast / (double)g_inst_joined : 0.0, (unsigned long long)g_inst_falls);
     g_inst_runs = g_inst_joined = g_inst_fast = g_inst_falls = 0;
@@ -2139,6 +2145,10 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         } else {   // a run from the last draw drawn alone: the same draw with the object block moved
             istart = !g_dry_pool && p == g_ia.p && DY.pipe == p && vka_enc_total() == g_ia.mark && inst_same_draw(&g_ia, i_ib, i_io, i_it, di, d)
                      && inst_cmp(&g_ia, &i_wv, &i_wp, &i_d, 0) == 2 && !(VI.zero && VI.zb == INST_BIND) && VI.nb < 33 && VI.na < 32;
+            // DM_VK_INSTANCE=2 counts instead: no variant and no instanced pipeline (=1 crashes PowerVR's driver in VertexInputCompileState::CompileUF), every draw drawn
+            // alone. A draw that could start a run from the last one counts as joining it; the chain goes on while the block moves forward (compared with the last draw,
+            // not the run's first, and without the 64 KB window or a dynamic state set later: an upper bound on what =1 joins)
+            if (g_inst_on == 2) { if (istart && i_d >= 0 && !(i_d & 15)) { g_cnt_join = 1; if (g_cnt_prev) g_inst_joined++; else g_inst_runs++; } istart = 0; }
             vka_shader *vv = istart ? inst_variant(sh[0], g_w.w[i_wv].dstBinding) : NULL, *vp = vv ? inst_variant(sh[1], g_w.w[i_wp].dstBinding) : NULL;
             VkPipeline ip = VK_NULL_HANDLE; VkDeviceSize wv = 0, wp = 0;
             if (vp) { vka_shader *ishv[VKA_NSTAGE]; memcpy(ishv, sh, sizeof ishv); ishv[0] = vv; ishv[1] = vp; ip = vka_gfx_pipeline(ishv, &lay, &k); }
@@ -2349,7 +2359,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             inst_fast_arm(d, rt, has_rt, sc, has_sc, di, 1);
         } else vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, 0, di->base_vertex, binst);
     }
-    g_draws++;
+    g_draws++; g_cnt_prev = g_cnt_join; g_cnt_join = 0;
     if (icand && !istart && !RUN.open) { if (inst_snap(&g_ia, p, i_ib, i_io, i_it, di, d)) g_ia.mark = vka_enc_total(); } else g_ia.valid = 0;   // a run may start from this draw
     PT(8);
     vka_ctl_pass_draw(sh[0] ? sh[0]->key : 0, sh[1] ? sh[1]->key : 0);   // "passdump": the pass's shaders
