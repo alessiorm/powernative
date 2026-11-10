@@ -208,7 +208,6 @@ static void *worker_main(void *arg) {
             // is released first, so the frame holds the work the game submitted before the present
             if (qon) { qs_force_all(&g_qs, QS_WHY_PRESENT); qs_publish(); }
             vka_present_fill(j.ticket, &j.t, j.period, j.has_crop ? j.crop : NULL);
-            if (vka_present_inorder()) vka_present_wait_queued(j.ticket);   // the copy before the next frame's submissions (vka_present.c)
         } else if (j.kind == J_FORGET) {
             if (qon) { qs_force_all(&g_qs, QS_WHY_FORGET); qs_publish(); }
             vka_rp_queue_forget(j.serial);

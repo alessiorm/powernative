@@ -642,21 +642,6 @@ static void window_take(void) {   // g_pmu held
 typedef struct { tex_t t; double period; int crop[4], has_crop; uint64_t ticket, fence; vka_img *src; double hold; } pq_item;   // src, hold: a generated frame (vka_framegen.c)
 static pq_item g_pq[PQ];
 static uint64_t g_pq_in, g_pq_read, g_pq_done, g_pq_fill;   // tickets: reserved, taken by the present thread, shown; filled (a ticket is reserved by the game's present, filled when the replay reaches it: vka_worker.c)
-static uint64_t g_pq_sub;   // the last game ticket whose copy was handed to the queue (vka_present_inorder)
-// In-order present (DM_VK_PRESENT_INORDER, default on for Captain Toad only): the worker waits after each present until its copy is in the queue, so the next frame's
-// submissions come after it. Without it the copy could land between them and show a half-drawn window texture (Toad's dark frames without FSR on the Pixel 10 Pro XL;
-// the old cure DM_VK_WORKER=0 cost 3 fps on the merged replay). The present then waits for the frame on the GPU only (no CPU prewait), so the worker loses no overlap
-int vka_present_inorder(void) {
-    static int v = -1;
-    if (v < 0) { const char *e = getenv("DM_VK_PRESENT_INORDER"); v = e && *e ? atoi(e) != 0 : DM_GAME_PROGRAM_ID == UINT64_C(0x01009BF0072D4000); }
-    return v;
-}
-void vka_present_wait_queued(uint64_t tk) {   // the worker, after vka_present_fill; at most 100 ms (an acquire that blocks: then as before)
-    struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); dl.tv_nsec += 100000000; if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
-    pthread_mutex_lock(&g_pmu);
-    while (g_thread_up && g_pq_sub < tk && g_pq_done < tk) if (pthread_cond_timedwait(&g_pcv, &g_pmu, &dl)) break;
-    pthread_mutex_unlock(&g_pmu);
-}
 void mtl_present_progress(uint64_t *queued, uint64_t *done) { *queued = __atomic_load_n(&g_pq_in, __ATOMIC_ACQUIRE); *done = __atomic_load_n(&g_pq_done, __ATOMIC_ACQUIRE); }   // hle_vi.c frame history
 
 static void pres_note(uint64_t n, double t) { if (!n) return; g_pres[n % PRING].n = n; g_pres[n % PRING].t = t; }
@@ -821,7 +806,7 @@ static int present_one(const pq_item *it) {
     // signalled (Turnip on KGSL emulates timeline semaphores: 25-35 ms a frame with the lock held, so every replay submission behind it waited; Ocarina of Time's note).
     // The copy cannot start before the frame ends anyway; only a value already handed to the queue is waited for here (a later one is handled under the lock below)
     // Test switch DM_VK_PRESENT_PREWAIT=0: no wait here (as before), for A/B runs
-    if (it->fence && !vka_hung() && VKA_ENV("DM_VK_PRESENT_PREWAIT", 1) && !(vka_present_inorder() && vka_worker_on()) && it->fence <= __atomic_load_n(&V.tl_queued, __ATOMIC_ACQUIRE)) {
+    if (it->fence && !vka_hung() && VKA_ENV("DM_VK_PRESENT_PREWAIT", 1) && it->fence <= __atomic_load_n(&V.tl_queued, __ATOMIC_ACQUIRE)) {
         VkResult vka_tl_wait(VkSemaphore s, uint64_t v, uint64_t timeout_ns); vka_tl_wait(V.tl, it->fence, vka_hang_ns());   // a timeout: the submission below waits as before, and the hang handling sees it
     }
     pthread_mutex_lock(&V.qmu);
@@ -840,7 +825,6 @@ static int present_one(const pq_item *it) {
     VkResult pr = r ? r : vk.vkQueuePresentKHR(V.q, &pi);
     vka_qhold_add(0, th1 - th0); vka_qhold_add(1, now_ns() - th1);
     pthread_mutex_unlock(&V.qmu);
-    if (it->ticket) { pthread_mutex_lock(&g_pmu); if (it->ticket > g_pq_sub) g_pq_sub = it->ticket; pthread_cond_broadcast(&g_pcv); pthread_mutex_unlock(&g_pmu); }   // vka_present_wait_queued
     g_fr[k].held = im;
     if (!r) vka_ctl_shot_done(g_fr[k].fence);
     if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("present submission %d", r); return 0; }

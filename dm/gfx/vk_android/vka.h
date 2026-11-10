@@ -137,7 +137,6 @@ int vka_worker_on(void);                              // DM_VK_WORKER (default 1
 uint64_t vka_present_reserve(void);
 void vka_present_fill(uint64_t tk, const tex_t *t, double period_s, const int crop[4]);
 uint64_t vka_present_inline(const tex_t *t, double period_s, const int crop[4]);
-int vka_present_inorder(void); void vka_present_wait_queued(uint64_t tk);   // DM_VK_PRESENT_INORDER (vka_present.c)
 uint64_t vka_hang_ns(void);                         // how long a fence may make no progress before it is a hang (DM_VK_HANG_S, default 6 s)
 int vka_hung(void);
 int vka_queue_idle(void);                           // vkQueueWaitIdle bounded by the hang time (0 = not idle: hung or timed out)                                 // 1 = a GPU hang was declared (vka_dev.c): nothing more is submitted, waits return at once
