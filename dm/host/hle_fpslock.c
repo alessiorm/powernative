@@ -357,6 +357,7 @@ int dm_fps_lock_rates(void) {
 // as far as at the game's own interval 3, where without this it went a third of that. Rounded up so the framework's own limiter (1 / rate) never waits longer
 #define DECOUPLE_ORIG 0x1ad50d08u   // sdiv w8, w8, w21
 #define DECOUPLE_LDR 0xb9405e88u    // ldr w8, [x20, #0x5c]
+static int g_decoupled;   // 1 once the controller reads the measured rate (sead_pin holds the interval only then)
 static void sead_decouple(const lock_t *L, uint64_t ctl) {
     static int on = -1, patched, nlog;
     if (on < 0) { const char *e = getenv("DM_FPS_DECOUPLE"); on = !e || atoi(e) != 0; if (!on) LOG("main: frame rate decoupling off (DM_FPS_DECOUPLE=0)"); }
@@ -377,7 +378,7 @@ static void sead_decouple(const lock_t *L, uint64_t ctl) {
     __atomic_store_n(w, DECOUPLE_LDR, __ATOMIC_RELEASE);
     mprotect((void *)pg, 0x4000, PROT_READ | PROT_EXEC);
     plat_icache_invalidate(w, 4);
-    patched = 1;
+    patched = 1; g_decoupled = 1;
     if (nlog++ < 2) LOG("main: frame rate decoupled from the present interval: the controller reads the measured rate (now %d fps) instead of 60 / interval (DM_FPS_DECOUPLE)", fps);
 }
 
@@ -393,7 +394,9 @@ static void sead_pin(uint64_t ctl, int on) {
     if (en < 0) { const char *e = getenv("DM_FPS_PIN"); en = PLAT_ANDROID && (!e || atoi(e) != 0); }   // Android only, like the rest of this pacing
     int32_t v[2]; if (!rd(ctl, v, sizeof v) || v[0] < 1 || v[1] < 1 || v[1] > 8) return;   // +0 shortest, +4 longest interval
     int32_t *p = (int32_t *)(uintptr_t)(ctl + 4);
-    if (on && en) {
+    // Only with the decoupling in place: without it the game steps its world by 60 / interval, so held at 1 below 60 fps it runs slow (Donkey Kong Bananza at
+    // ~22 fps on the Pixel 10 Pro XL: a third of its speed; our profile has no fps_decouple). Then the game keeps switching its interval itself, as before the merge
+    if (on && en && g_decoupled) {
         if (v[1] != 1) { g_pin_orig = v[1]; dm_guest_write_prepare(p, 4); __atomic_store_n(p, 1, __ATOMIC_RELAXED);
                          if (nlog++ < 4) LOG("main: frame-rate controller held at interval 1 (its longest was %d): the GPU or the frame limiter paces the game (DM_FPS_PIN)", g_pin_orig); }
     } else if (g_pin_orig && v[1] == 1) { dm_guest_write_prepare(p, 4); __atomic_store_n(p, g_pin_orig, __ATOMIC_RELAXED); LOG("main: frame-rate controller's longest interval back to %d", g_pin_orig); g_pin_orig = 0; }
