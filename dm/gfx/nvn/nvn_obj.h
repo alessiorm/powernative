@@ -119,6 +119,8 @@ typedef struct { int32_t n; const tex_t *color[8]; view_t cview[8]; uint8_t has_
 typedef struct { int32_t index, mask; float rgba[4]; } p_clear_color;
 typedef struct { uint64_t h; NVNdrawTextureRegion d, s; } p_draw_tex;   // nvnCommandBufferDrawTexture: texture handle, destination (pixels) and source (texels) regions
 typedef struct { int32_t mode, pad; uint64_t addr; } p_render_cond;   // mode 0 / 1: SetRenderEnableConditional (render if the 64-bit counters at addr and addr + 16 are equal / not equal), 2 / 3: SetRenderEnable(true / false)
+typedef struct { volatile uint32_t *val; uint32_t mode, value; } p_wait_event;   // nvnCommandBufferWaitEvent: the event's word, NVNeventWaitMode (0 EQUAL, 1 GEQUAL_WRAP), the value
+typedef struct { const sync_t *sync; } p_wait_sync;                                // nvnCommandBufferWaitSync
 typedef struct { float depth; int32_t depth_mask, stencil, stencil_mask; } p_clear_ds;
 typedef struct { int32_t first, n; float v[16][6]; } p_viewports;          // x, y, w, h, near, far (near and far are overridden by DEPTH_RANGE)
 typedef struct { int32_t x, y, w, h; } p_scissor;

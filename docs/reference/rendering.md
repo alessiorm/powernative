@@ -284,6 +284,13 @@ The replay on Metal (`dm/gfx/nvn/nvn_mtl.m`) and the Vulkan and OpenGL layers. E
 - **Found on:** reported by MacNativeGames (`f864eb0`): a mod's 1×1 texture in Tears of the Kingdom declaring 9 levels. No game here is known to reach it; the sample counts (an M4 Pro has 1, 2 and 4, and a multisample texture of one sample aborts) were checked on that Mac while porting the fix.
 - **Check:** `t_view_levels` makes each case with Metal's validation layer on: a 1×1 texture of 9 levels, a 3D texture whose depth holds the levels, an array of no layers, a 1D array of 4,096 layers, an 8-sample and a 1-sample multisample texture, and a copy at a missing level.
 
+### Textures read only through the pool were never made (Android)
+
+- **Symptom:** surfaces lit by baked lightmaps render black or near black, and the light the game gathers from them (environment captures, ambient probes) fades to zero a few frames after each capture; no red line. Ocarina of Time's Link's house: black walls on both drivers, lit on the Mac and in releases before 0.2.2.
+- **Cause:** from a319e773 (2026-11-07, in "cap zero-sharing to 32MB") until this fix, `write_tex` (`vka_tex.c`) filled a texture pool slot only with an image already made and gave every other slot the null view (reads 0). Nothing wrote the slot again when the image was made later, and a texture a shader reaches only through the pool (a bindless handle in a material record in a storage buffer, as agl / gsys lit materials read their lightmaps) has no other first use, so it was never made. Making the image when the slot is written (`DM_VK_EAGER_TEX`) brought a second fault: such an image is never bound by a draw, so its `last_frame` never moved, the image cache's prune evicted it two frames after it was made, the eviction wrote its slot again (`redirty_ids`) and `write_tex` made it again. Ocarina of Time evicted and remade 6,700 images in 20 s on Qualcomm's driver, which then crashed in a driver thread (SIGSEGV in `vulkan.adreno.so`), and 46,700 on Turnip (under 1 fps).
+- **Fix:** `write_tex` makes and uploads the slot's image when it is not made yet (`DM_VK_EAGER_TEX`, default 1; `0` for the old behaviour), and `vka_tex_prune_locked` stamps every image a live pool slot names and never evicts it: a working set over the image limit stays and is logged ("named by a texture pool slot (N images)"). Cost on Ocarina of Time: about 5,000-5,700 images kept, 5.1 GiB of Vulkan memory on Qualcomm's driver, 26-29 fps in the house (22-32 before).
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md). Donkey Kong Bananza is unchanged by it (about 100 evictions a run, as before).
+
 ### Unreal's texture streaming pool
 
 - **Symptom:** in an Unreal Engine game, textures and lighting turn blurry and muddy about a second after an area loads and stay that way, whatever the frame rate, render scale or upscaling; no red line.
@@ -1290,6 +1297,13 @@ The replay on Metal (`dm/gfx/nvn/nvn_mtl.m`) and the Vulkan and OpenGL layers. E
 - **Cause:** the visibility buffer holds 8,192 slots and is bound for a whole pass. A new one came only when a pass began, so a single pass with more queries than were left counted nothing for the rest.
 - **Fix:** the draw that needs a slot when none is left ends the pass, and the next begins with a new buffer.
 - **Found on:** [Splatoon Raiders](../../dm/games/0400380020056000/README.md): at the first level's load, one submission with about 9,000 draws.
+
+### Render conditions across a submission cut at a GPU wait (Vulkan replay)
+
+- **Symptom:** none seen on the Vulkan replay. Upstream, on the Mac: a draw disabled by `SetRenderEnable(false)` ran after an event or fence wait, or a conditional clear erased a target whose timestamp report should have made it skip.
+- **Cause:** a queue parked at a [GPU wait](nvn-objects.md#gpu-event-and-sync-waits-order-work-across-queues-on-the-vulkan-replay) goes on in a later Vulkan submission, after other queues' work. Upstream's physical submission start reset the render-enable state and forgot pending report values, which a wait boundary must not do (seedds/nxnative `ea0c98df`).
+- **Fix:** nothing to change on the Vulkan replay, checked while porting the waits: the render-enable state (`rc_skip`) is part of each queue's saved state (`qstate` in `vka_exec.c`), restored when the queue goes on. A report made before the cut is the latest at its address until it lands; its submission's fence is signalled only with the commit that covers it, so until then a condition on it is unknown and draws, as for any report still on the GPU. Its completion effect is carried to that commit (`carry_take`), so it never lands before its GPU work.
+- **Found on:** the port of upstream's queue fix for [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) (`render_cond on`); the phone check is pending.
 
 ## Vulkan layer
 
