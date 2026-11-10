@@ -199,6 +199,7 @@ static int shot_bpp(VkFormat f) {
     case VK_FORMAT_B10G11R11_UFLOAT_PACK32: return 4;
     case VK_FORMAT_R16G16B16A16_SFLOAT: return 8;
     case VK_FORMAT_R32G32B32A32_SFLOAT: return 16;
+    case VK_FORMAT_R8_UNORM: return 1;   // masks (Echoes of Wisdom's light mask): grey
     default: return 0;
     }
 }
@@ -273,7 +274,8 @@ void vka_ctl_shot_done(VkFence fence) {   // present thread, after the present's
 static void to_rgb(uint8_t *rgb, const void *src, int w, int h, int fmt, int flip) {   // texels as the copy left them → 8-bit RGB rows, top row first
     for (int y = 0; y < h; y++) {
         int sy = flip ? h - 1 - y : y; uint8_t *d = rgb + (size_t)y * w * 3;
-        if (fmt == VK_FORMAT_R32G32B32A32_SFLOAT) { const float *s = (const float *)src + (size_t)sy * w * 4; for (int x = 0; x < w; x++) for (int c = 0; c < 3; c++) { float v = s[4 * x + c]; d[3 * x + c] = !(v > 0) ? 0 : v >= 1 ? 255 : (uint8_t)(powf(v, 1 / 2.2f) * 255 + 0.5f); } }
+        if (fmt == VK_FORMAT_R8_UNORM) { const uint8_t *s = (const uint8_t *)src + (size_t)sy * w; for (int x = 0; x < w; x++) d[3 * x] = d[3 * x + 1] = d[3 * x + 2] = s[x]; }
+        else if (fmt == VK_FORMAT_R32G32B32A32_SFLOAT) { const float *s = (const float *)src + (size_t)sy * w * 4; for (int x = 0; x < w; x++) for (int c = 0; c < 3; c++) { float v = s[4 * x + c]; d[3 * x + c] = !(v > 0) ? 0 : v >= 1 ? 255 : (uint8_t)(powf(v, 1 / 2.2f) * 255 + 0.5f); } }
         else if (fmt == VK_FORMAT_R16G16B16A16_SFLOAT) { const uint16_t *s = (const uint16_t *)src + (size_t)sy * w * 4; for (int x = 0; x < w; x++) { d[3 * x] = half8(s[4 * x]); d[3 * x + 1] = half8(s[4 * x + 1]); d[3 * x + 2] = half8(s[4 * x + 2]); } }
         else {
             const uint8_t *s = (const uint8_t *)src + (size_t)sy * w * 4;
