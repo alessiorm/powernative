@@ -161,8 +161,10 @@ static uint64_t g_oqs_reset, g_oqs_rep, g_oqs_const, g_oqs_q, g_oqs_full, g_oqs_
 static int oq_on(void) {
     if (g_oq >= 0) return g_oq;
     g_oq = 0;
-    if (!VKA_ENV("DM_VK_OCCLUSION", 1)) { VLOG("occlusion queries: off (DM_VK_OCCLUSION=0): every samples-passed report writes 1"); return 0; }
     if (!vka_ok()) { VRED("occlusion queries: no device: every samples-passed report writes 1"); return 0; }
+    // Off by default on Imagination's driver: each submission with queries makes it kick an empty tile render and a compute job per query batch (simpleperf, Pixel 10 Pro XL:
+    // 37 % of the replay thread in vkQueueSubmit). Donkey Kong Bananza 13 -> 22 fps, GPU 65 -> 26 ms a frame; off is the behaviour before 2026-11-08
+    if (!VKA_ENV("DM_VK_OCCLUSION", V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY)) { VLOG("occlusion queries: off (DM_VK_OCCLUSION=0, default on PowerVR): every samples-passed report writes 1"); return 0; }
     VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
     vk.vkGetPhysicalDeviceFeatures2(V.pd, &f2);   // (the device was made with every feature it has: vka_dev.c)
