@@ -903,11 +903,19 @@ static void ptest_report(void *arg) {
     for (int p = 0; p < 6; p++) { const uint8_t *c = g_pt + 4096 * p, *g = g_pt_out.ptr + 4096 * p; int d = 0; for (int i = 0; i < 4096; i++) d += c[i] != g[i];
         VLOG("NaN scan: placed memory test: page %d (%s): %d of 4096 bytes differ between the CPU (%02x%02x%02x%02x) and the GPU (%02x%02x%02x%02x)", p, what[p], d, c[0], c[1], c[2], c[3], g[0], g[1], g[2], g[3]); }
 }
-static void ptest(VkCommandBuffer cb) {
-    static int done; if (done || !cb) return; done = 1;
+// The test's pool is placed before the texture lock is taken (vka_tex_prepare): a placement swaps the pages under the dirty tracker, which must not wait for that lock.
+// Before, the pool was only added, and pools are placed when the GPU is first given them, so the test always logged "not placed"
+static uint8_t *g_pt_m;
+static void ptest_place(void) {
+    static int done; if (done) return; done = 1;
     uint8_t *m = mmap(NULL, 1 << 16, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); if (m == MAP_FAILED) return;
     memset(m, 0x11, 1 << 16);
-    mtl_pool_add(m, 1 << 16);
+    mtl_pool_add(m, 1 << 16); mtl_pool_need(m, 1 << 16, "the NaN scan's placed memory test");   // as the selftest places its pool
+    g_pt_m = m;
+}
+static void ptest(VkCommandBuffer cb) {
+    static int done; if (done || !cb || !g_pt_m) return; done = 1;
+    uint8_t *m = g_pt_m;
     VkBuffer b; VkDeviceSize o; if (!vka_addr((uint64_t)(uintptr_t)m, 6 * 4096, &b, &o, NULL) || !vka_static(6 * 4096, 16, &g_pt_out)) { VLOG("NaN scan: placed memory test: not placed"); return; }
     g_pt = m; uint8_t *P[6]; for (int i = 0; i < 6; i++) P[i] = m + 4096 * i;
     memset(P[0], 0xa0, 4096);
@@ -2857,6 +2865,7 @@ static uint64_t g_tp[6], g_tp_n, g_tp_ids, g_tp_t; static int g_tp_on;
 void vka_tex_prepare(VkCommandBuffer cb) {
     bindless_init();
     if ((g_tp_on = VKA_ENV("DM_VK_TEXPREP_PROF", 0) != 0)) g_tp_t = now_ns();
+    if (vka_nan_on()) ptest_place();
     nvn_pool_use(1);   // the re-uploads below read guest storage: no pool is finalized (and unmapped) under them. Taken before g_tmu, as write_tex does
     pthread_mutex_lock(&g_tmu);
     TP(0);
