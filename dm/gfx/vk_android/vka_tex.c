@@ -2587,20 +2587,25 @@ vka_img *vka_tex_id_img(int id, VkCommandBuffer cb) {   // the image of texture 
     return im;
 }
 // DM_VK_NANSCAN_DUMP: level 0 of texture ID id as its storage holds it now (deswizzled), written to DM_TEMP as nan-now-<serial>.blk
-void vka_tex_id_dump(int id) {
+void vka_tex_id_dump(int id) {   // DM_VK_NANSCAN_DUMP=2: every level too (nan-now-<serial>-l<level>.blk), deswizzled as uploads do
     pthread_mutex_lock(&g_tmu);
     if (id <= 0 || id >= g_ntreg || !g_treg[id].t.serial) { pthread_mutex_unlock(&g_tmu); return; }
     treg_ent e = g_treg[id];
     pthread_mutex_unlock(&g_tmu);
     vka_fmt f; if (!e.t.mem || !vka_fmt_of(e.t.d.format, &f)) return;
-    uint32_t bx = (e.t.d.width + f.bw - 1) / f.bw, by = (e.t.d.height + f.bh - 1) / f.bh; size_t pitch = (size_t)bx * f.bpb, n = pitch * by;
-    uint8_t *buf = malloc(n); if (!buf) return;
-    nvn_pool_use(1); int bad = treg_dead(id, &e) || (e.t.pool && !nvn_pool_live(e.t.pool, NULL, NULL)) || nvn_deswizzle(&e.t.d, 0, 0, e.t.mem, buf, pitch); nvn_pool_use(0);   // (a finalized pool's storage is not read)
-    if (!bad) {
-        char fn[512]; snprintf(fn, sizeof fn, "%s/nan-now-%llu.blk", getenv("DM_TEMP") ? getenv("DM_TEMP") : "/data/local/tmp", (unsigned long long)e.t.serial);
-        FILE *fo = fopen(fn, "wb"); if (fo) { fwrite(buf, 1, n, fo); fclose(fo); VLOG("NaN scan: texture ID %d serial %llu storage %p (pool flags %#x, layout %d): level 0 as it is now written to %s", id, (unsigned long long)e.t.serial, (void *)e.t.mem, pool_flags(e.t.pool), e.t.has_layout, fn); }
+    const char *dd = getenv("DM_VK_NANSCAN_DUMP"); unsigned nl = dd && atoi(dd) == 2 && e.t.d.levels > 1 ? e.t.d.levels : 1;
+    for (unsigned lv = 0; lv < nl; lv++) {
+        uint32_t w = e.t.d.width >> lv, h = e.t.d.height >> lv; if (!w) w = 1; if (!h) h = 1;
+        uint32_t bx = (w + f.bw - 1) / f.bw, by = (h + f.bh - 1) / f.bh; size_t pitch = (size_t)bx * f.bpb, n = pitch * by;
+        uint8_t *buf = malloc(n); if (!buf) return;
+        nvn_pool_use(1); int bad = treg_dead(id, &e) || (e.t.pool && !nvn_pool_live(e.t.pool, NULL, NULL)) || nvn_deswizzle(&e.t.d, lv, 0, e.t.mem, buf, pitch); nvn_pool_use(0);   // (a finalized pool's storage is not read)
+        if (!bad) {
+            char fn[512], sfx[16] = ""; if (lv) snprintf(sfx, sizeof sfx, "-l%u", lv);
+            snprintf(fn, sizeof fn, "%s/nan-now-%llu%s.blk", getenv("DM_TEMP") ? getenv("DM_TEMP") : "/data/local/tmp", (unsigned long long)e.t.serial, sfx);
+            FILE *fo = fopen(fn, "wb"); if (fo) { fwrite(buf, 1, n, fo); fclose(fo); if (!lv) VLOG("NaN scan: texture ID %d serial %llu storage %p (pool flags %#x, layout %d): level 0 as it is now written to %s", id, (unsigned long long)e.t.serial, (void *)e.t.mem, pool_flags(e.t.pool), e.t.has_layout, fn); }
+        }
+        free(buf);
     }
-    free(buf);
 }
 // DM_VK_NANSCAN: texture ID id's storage now against its last upload: changed with the tracker's knowledge (re-uploaded at the next submission) or without it (a missed write)
 void vka_tex_id_check(int id) {
