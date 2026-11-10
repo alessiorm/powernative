@@ -46,10 +46,11 @@ static uint32_t *spv_get(const vka_shlib *L, const dmsh_vk_module *m, size_t *nb
         static _Atomic int k; if (atomic_fetch_add(&k, 1) < 16) VLOG("DM_VK_SPV_OVERRIDE: a module of variant %u replaced (pair %d)", m->variant, i);
         break;
     }
-    // DM_VK_FRONT_FLIP (restart; default on for Echoes of Wisdom on PowerVR): gl_FrontFacing negated (vka_spv_front_flip, which says why)
-    if (w && VKA_ENV("DM_VK_FRONT_FLIP", DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)) {
-        size_t on = 0; uint32_t *o = vka_spv_front_flip(w, n / 4, &on);
-        if (o) { free(w); w = o; n = on * 4; static _Atomic int k; if (!atomic_fetch_add(&k, 1)) VLOG("gl_FrontFacing negated in the pixel shaders that read it (DM_VK_FRONT_FLIP)"); }
+    // DM_VK_FRONT_FLIP (restart): 1 = gl_FrontFacing negated, 2 = always front (default for Echoes of Wisdom on PowerVR), 0 = as the driver gives it (vka_spv_front_flip says why)
+    int ffm = w ? VKA_ENV("DM_VK_FRONT_FLIP", DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 2 : 0) : 0;
+    if (ffm == 1 || ffm == 2) {
+        size_t on = 0; uint32_t *o = vka_spv_front_flip(w, n / 4, ffm, &on);
+        if (o) { free(w); w = o; n = on * 4; static _Atomic int k; if (!atomic_fetch_add(&k, 1)) VLOG("gl_FrontFacing %s in the pixel shaders that read it (DM_VK_FRONT_FLIP=%d)", ffm == 2 ? "always front" : "negated", ffm); }
     }
     if (w && nb) *nb = n;
     return w;
