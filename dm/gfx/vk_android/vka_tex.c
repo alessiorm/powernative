@@ -23,6 +23,10 @@
 #include "vka_spvpatch.h"
 #include "game_profile.h"
 #include "vka_texown.h"
+// PowerVR (Pixel 10 Pro XL, driver 26.1): the texture pool read bitmap comes back empty (Ocarina of Time's house: 1 readback, 0 IDs; pink walls, white fog),
+// so there every registered texture is made eagerly (DM_VK_EAGER_TEX default 1) and the reports are off (DM_VK_POOL_FB default 0), as before BananaNative v0.2.9.
+// shortcut: the driver's cause is not known (Qualcomm's was a storage buffer beside the 2^20 sampled images, rendering.md); check again on a new driver
+#define PVR_NO_POOL_FB (V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)
 
 __attribute__((weak)) int dm_codec_is_video_mem(const void *mem, uint64_t size, uint32_t *stride) { (void)mem; (void)size; (void)stride; return 0; }
 __attribute__((weak)) uint64_t dm_codec_video_gen(const void *mem) { (void)mem; return 0; }
@@ -1629,7 +1633,7 @@ static void vka_tex_prune_locked(void) {
     // so its last_frame does not move: evicting it rewrote its slot (redirty_ids), write_tex made it again at the next submission, and the cache evicted and
     // remade thousands of images a second (Turnip under 1 fps, a crash in Qualcomm's driver). An image a live pool slot names is in use: it stays, and a working
     // set over the limit is kept (logged below). Only with DM_VK_EAGER_TEX=1 (default 0): without it no image is made for a slot alone, so nothing to keep
-    int pool_keep = VKA_ENV("DM_VK_EAGER_TEX", 0), npool = 0;
+    int pool_keep = VKA_ENV("DM_VK_EAGER_TEX", PVR_NO_POOL_FB), npool = 0;
     if (pool_keep)
         for (int id = 1; id < g_ntreg; id++) {
             const treg_ent *te = &g_treg[id];
@@ -2185,7 +2189,7 @@ static int pfb_avail(void) {
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     pthread_mutex_lock(&mu);
     if ((v = atomic_load(&g_pfb)) >= 0) { pthread_mutex_unlock(&mu); return v; }
-    v = VKA_ENV("DM_VK_POOL_FB", 1) != 0 && V.dev && V.uab;
+    v = VKA_ENV("DM_VK_POOL_FB", !PVR_NO_POOL_FB) != 0 && V.dev && V.uab;
     if (v && !V.fstores) { VRED("texture pool reads: the device has no fragmentStoresAndAtomics: pool reads are not reported (a texture read only through the pool is not made)"); v = 0; }
     if (v) {
         VkPhysicalDeviceVulkan12Properties p12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
@@ -2503,7 +2507,7 @@ static void write_tex(int id, VkCommandBuffer cb, VkWriteDescriptorSet *w, VkDes
     // Ocarina of Time 6,000 images and 3.1-3.6 GiB of them in Link's house instead of 1,400 and 1.6 GiB, up to 4.5 GiB on a roam, and Android's low-memory killer closed it
     // (docs/reference/rendering.md "Textures read only through the pool were never made", issue #97). Open: make such a texture at its first read through the pool
     // A slot the GPU read through the pool while it held the null view (PFB_WANT, "Texture pool reads") is made here as a first use: the image the read asked for
-    int want = g_pfb_st && (g_pfb_st[id] & PFB_WANT), eager = want || VKA_ENV("DM_VK_EAGER_TEX", 0);
+    int want = g_pfb_st && (g_pfb_st[id] & PFB_WANT), eager = want || VKA_ENV("DM_VK_EAGER_TEX", PVR_NO_POOL_FB);
     if (want) g_pfb_st[id] &= (uint8_t)~PFB_WANT;
     vka_img *im = NULL;
     if (eager) {
