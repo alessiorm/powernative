@@ -496,7 +496,8 @@ int vka_state_op(vka_dstate *d, uint32_t op, const void *a);   // 1 = a state re
 // nxnative 9cf41e43 (Metal: 8 -> 32 command allocators for Hyrule Field's ~20 batches)
 enum { VKA_NSLOT = 32 };
 void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot);    // the slot's per-draw descriptor sets are free again (its last fence is done)
-void vka_rp_end(void);
+void vka_rp_end_at(const char *file, int line);
+#define vka_rp_end() vka_rp_end_at(__FILE_NAME__, __LINE__)   // the site is counted when the next pass reopens the same targets (vka_rp_bar_stats)
 int vka_rp_split_ok(const p_set_rt *rt, int has_rt);
 void vka_draw_cb_switch(VkCommandBuffer cb);
 void vka_dyn_invalidate(void);                       // the draws' dynamic state is set again in full at the next draw (another pipeline was bound)

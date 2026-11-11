@@ -328,9 +328,14 @@ void vka_rp_note_ts(void) { if (R.on && R.df) g_zs.nts++; if (g_zlog_pass && zlo
 // Game barriers (OP_BARRIER) that came with a pass open: taken inside it (DM_VK_BAR_KEEP), ended it at once, ended it later at a draw that needed it (bar_hazard)
 static uint64_t g_bar_in, g_bar_kept, g_bar_late;
 int vka_rp_on(void) { return R.on; }
-void vka_rp_end(void) {
+// Passes reopened over the targets of the pass just ended, by the site that ended it (file and line; "op" and the op that vka_state_op does not take in a pass): logged
+// with the barrier counts (vka_rp_bar_stats). On a tiler each such end is a store, a full barrier and a load of every attachment
+enum { NWHY = 24 };
+static struct { const char *f; int l; uint32_t n; } g_why[NWHY]; static const char *g_end_f; static int g_end_l;
+void vka_rp_end_at(const char *file, int line) {
     if (PC.n) pc_flush();
     if (!R.on) return;
+    g_end_f = file; g_end_l = line;
     if (g_zlog_pass && zlog_room()) VLOG("zlog pass %llu end", (unsigned long long)vka_n_rp);
     g_zlog_pass = 0;
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
@@ -415,6 +420,11 @@ static void rt_range(const vka_img *im, const view_t *v, int has_v, uint32_t *lv
 static int rp_begin(const p_set_rt *rt, int has_rt, const vka_dstate *d) {
     if (R.on) { if (!g_pass_keep || rt_same(rt, has_rt, &R.rt, R.has_rt)) return 1; vka_rp_end(); }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
     if (PC.n && !rt_same(rt, has_rt, &PC.rt, 1)) pc_flush();                             // clears of other targets: done before
+    if (g_end_f && rt_same(rt, has_rt, &R.rt, R.has_rt)) {   // (R still holds the ended pass's targets)
+        int i = 0; while (i < NWHY && g_why[i].f && (g_why[i].l != g_end_l || strcmp(g_why[i].f, g_end_f))) i++;
+        if (i < NWHY) { if (!g_why[i].f) { g_why[i].f = g_end_f; g_why[i].l = g_end_l; } g_why[i].n++; }
+    }
+    g_end_f = NULL;
     VkRenderingAttachmentInfo ca[8], da = {0}, sa; uint32_t w = UINT32_MAX, h = UINT32_MAX, layers = UINT32_MAX, samples = 0;
     vka_img *fb_im[9]; uint32_t fb_lv[9]; int nfb = 0;   // the attachments' images and levels (vka_tex_feedback)
     vka_img *s_im[9] = {0}; uint32_t s_lv[9] = {0}, s_nl[9] = {0};   // per colour slot and the depth / stencil target (8): for a classic pass's framebuffer
@@ -587,6 +597,12 @@ int vka_rp_game_barrier(uint32_t bits) {
 }
 void vka_rp_bar_stats(char *b, size_t n, double frames) {
     static uint64_t i0, k0, l0;
+    if (frames > 0 && g_why[0].f) {
+        char w[800]; size_t k = 0; w[0] = 0;
+        for (int i = 0; i < NWHY && g_why[i].f && k < sizeof w; i++) k += (size_t)snprintf(w + k, sizeof w - k, " %s:%d %.1f", g_why[i].f, g_why[i].l, g_why[i].n / frames);
+        VLOG("passes reopened over the same targets per frame, by what ended the one before:%s", w);
+        memset(g_why, 0, sizeof g_why);
+    }
     if (frames <= 0 || g_bar_in == i0) { if (n) b[0] = 0; i0 = g_bar_in; k0 = g_bar_kept; l0 = g_bar_late; return; }
     snprintf(b, n, "game barriers inside a draw pass per frame: %.1f, %.1f taken inside it (DM_VK_BAR_KEEP), %.1f of those ended it later at a draw sampling its targets or writing memory",
              (g_bar_in - i0) / frames, (g_bar_kept - k0) / frames, (g_bar_late - l0) / frames);
