@@ -1517,7 +1517,9 @@ static void fb_snap(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const
     g_nfbs = 0;
     // Off by default for Donkey Kong Bananza: 24 snapshots a frame (each ends the pass: tile flush + copy), 20 -> 24 fps on the Pixel 10 Pro XL without new artifacts.
     // Off for Ocarina of Time on PowerVR: 26 a frame in Link's house split the passes before the main one (122 -> 94 passes), GPU p50 49 -> 46 ms, 17.6 -> 18.5 fps, no artifacts seen (2026-11-11)
-    int fb_def = DM_GAME_PROGRAM_ID != UINT64_C(0x040074A01BF12000) && !(DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY);
+    // And for Echoes of Wisdom on PowerVR: 40 a frame in a dungeon reopened the passes, GPU p50/p90 26-28/39-41 -> 19/24 ms, recording 18 -> 12.5 ms, 24 -> 26-27.5 fps, none seen (2026-11-11)
+    int fb_def = DM_GAME_PROGRAM_ID != UINT64_C(0x040074A01BF12000) && !((DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) || DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000))
+                                                                        && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY);
     if (!has_rt || !VKA_ENV("DM_VK_FB_SNAP", fb_def)) return;
     int ids[64], ist[64], n = 0;
     for (int st = 0; st < VKA_NSTAGE; st++) {
