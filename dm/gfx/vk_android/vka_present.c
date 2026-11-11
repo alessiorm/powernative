@@ -880,7 +880,6 @@ uint64_t vka_present_reserve(void) {
     return tk;
 }
 void vka_present_fill(uint64_t tk, const tex_t *t, double period_s, const int crop[4]) {
-    vka_exec_async_wait();   // the frame's commits handed to the queue (vka_exec.c "Asynchronous commits"): its fence below is the last queued
     vka_perf_frame(period_s);
     pthread_mutex_lock(&g_pmu);
     if (!g_thread_up || tk <= g_pq_fill) { pthread_mutex_unlock(&g_pmu); return; }

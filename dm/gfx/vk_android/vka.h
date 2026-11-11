@@ -343,9 +343,6 @@ void vka_disp_census(uint64_t frame);   // the dispatches since the last call by
 void vka_dobj_census(uint64_t frame);   // DM_VK_DISP_OBJ: the dispatch objects line(s), every DM_VK_DISP_OBJ_EVERY frames (vka_draw.c)
 // DM_VK_GPUPROF (vka_gprof.c): GPU timestamps between the steps of a profiled frame
 extern int vka_gp_active;
-int vka_gp_idle(uint64_t frame);   // vka_gp_sub_begin(cb, frame) will not record into cb
-int vka_enc_tid(void);   // vka_enc.c
-void vka_exec_async_wait(void);   // vka_exec.c: the commits handed to the encoder thread are submitted (before anything else goes to the queue)
 int vka_gp_split(void);   // DM_VK_GPUPROF_SPLIT of the frame being profiled, 0 when none is
 void vka_gp_mark(VkCommandBuffer cb, const char *file, int line);
 void vka_gp_pass(const char *desc);

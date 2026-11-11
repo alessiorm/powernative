@@ -31,13 +31,6 @@ static uint64_t g_sub_frame; static int g_sub_frame_set;
 int vka_gp_active;                      // marks are taken (read by vka_barrier)
 static int g_split;                     // DM_VK_GPUPROF_SPLIT of the profiled frame
 int vka_gp_split(void) { return vka_gp_active ? g_split : 0; }
-// vka_gp_sub_begin(cb, frame) will not record into cb (no frame profiled now or starting): vka_exec.c's asynchronous commits begin cb on the encoder thread
-int vka_gp_idle(uint64_t frame) {
-    if (g_sub_frame_set) frame = g_sub_frame;
-    if (g_state == 1) return 0;
-    int every = VKA_ENV("DM_VK_GPUPROF", 0);
-    return every <= 0 || frame == g_frame || (g_last_frame && frame < g_last_frame + (uint64_t)every);
-}
 static gp_what g_w;                     // what the open step recorded so far
 void vka_gp_note(char k, uint64_t key, uint64_t pkey, uint64_t work) {
     if (!vka_gp_active) return;
