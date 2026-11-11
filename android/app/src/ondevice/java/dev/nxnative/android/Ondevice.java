@@ -61,9 +61,10 @@ final class Ondevice {
     static String shadersText(File packDir, String titleId) {
         int n = deltaShaders(packDir, titleId);
         Profile p = Profile.of(titleId);
-        if (n >= 0 && p != null) return String.format(Locale.getDefault(), "Updates the shaders from your dump: %,d of the %,d changed in this app version (%s, in the background).",
-                n, p.shaderTotal, ShaderLibs.minutesText(n));
-        return "Makes the shaders from your dump (" + (p != null ? ShaderLibs.minutesText(p.shaderTotal) : "about 20-35 minutes") + ", in the background).";
+        if (n == 0) return "Shaders up to date: nothing to translate.";
+        if (n > 0 && p != null) return String.format(Locale.getDefault(), "Translating %,d new shaders (the other %,d are reused; %s, in the background).",
+                n, p.shaderTotal - n, ShaderLibs.minutesText(n));
+        return "Translating shaders from your dump (" + (p != null ? ShaderLibs.minutesText(p.shaderTotal) : "about 20-35 minutes") + ", in the background).";
     }
 
     private static final java.util.Set<String> autoTried = new java.util.HashSet<>();
@@ -175,7 +176,7 @@ final class Ondevice {
         final LinearLayout view, card;
         final TextView head, title, status, detail, tile;
         final ProgressBar bar;
-        final Button go, goOn, anyway;
+        final Button go, goOn, anyway, update;
         final Ui.Details why;   // a failed job's technical part (the tool's error, the folders, the logs), closed by default
         final Ui.Action play;
         final View more;
@@ -243,6 +244,10 @@ final class Ondevice {
             anyway = Ui.button(a, "Try anyway…", Ui.Kind.SOFT, v -> tryAnyway());
             anyway.setVisibility(View.GONE);
             Ui.add(card, anyway, 8);
+            // a failed job that this app build cannot finish (PrepareText.FIX_UPDATE): the release app's updater, where it has one
+            update = Ui.button(a, "Check for updates", Ui.Kind.SOFT, v -> Updater.checkNow(a));
+            update.setVisibility(View.GONE);
+            Ui.add(card, update, 8);
             load();
             show();
         }
@@ -382,9 +387,11 @@ final class Ondevice {
             why.set(failed || notIncluded != null ? job.errorDetail() : "");
             boolean running = alive && ("running".equals(st) || "paused".equals(st) && !"user".equals(job.reason()) && !"timeout".equals(job.reason()));
             boolean noFix = notIncluded != null || failed && PrepareText.FIX_NONE.equals(job.fix());   // nothing in this app can make it work: no Retry that cannot succeed
+            boolean broken = failed && !alive && job.brokenApk(Job.installed(a));   // this app build cannot do it: no Retry until another install; an older pack may still play
             go.setText(running ? "Pause" : "done".equals(st) && !job.apkChanged() ? "Prepare again" : failed ? "Retry" : "pending".equals(st) ? "Start" : "Resume");
             go.setEnabled(!"done".equals(st) || job.apkChanged());
-            go.setVisibility(noFix ? View.GONE : View.VISIBLE);
+            go.setVisibility(noFix || broken ? View.GONE : View.VISIBLE);
+            update.setVisibility(broken && Updater.available(a) ? View.VISIBLE : View.GONE);
             goOn.setVisibility(alive && job.canGoOn() ? View.VISIBLE : View.GONE);
             anyway.setVisibility(!alive && failed && !noFix && PrepareText.FIX_ANYWAY.equals(job.fix()) && !job.tryAnyway() ? View.VISIBLE : View.GONE);
             keepScreen(running && Prefs.keepScreenPreparing(a));
@@ -569,9 +576,9 @@ final class Ondevice {
                 Runnable redo = () -> adopt(r, pd, code, shaders);
                 if (start) { redo.run(); return; }
                 int delta = shaders ? deltaShaders(pd, r.titleId) : -1;
-                String what = code && shaders ? (delta >= 0 ? "Rewrites the game code (a few minutes). " + shadersText(pd, r.titleId)
-                                : "Makes the game code and the shaders again from your dump (" + ShaderLibs.jobMinutesText(Profile.of(r.titleId).shaderTotal) + ", in the background).")
-                        : code ? "Rewrites the game code from your dump (a few minutes, in the background). The shaders are kept."
+                String what = code && shaders ? (delta >= 0 ? "Rewriting the game's code (a few minutes). " + shadersText(pd, r.titleId)
+                                : "Rewriting the game's code (a few minutes) and translating shaders from your dump (" + ShaderLibs.jobMinutesText(Profile.of(r.titleId).shaderTotal) + ", in the background).")
+                        : code ? "Rewriting the game's code (a few minutes, in the background). Shaders up to date: nothing to translate."
                         : shadersText(pd, r.titleId);
                 String why = (f.build != null ? f.build + "\n\n" : again && code ? "The pack's game code was made by other tools than this app's.\n\n" : "") + (lp != null ? lp + "\n\n" : "");
                 Ui.explain(a, code ? "Update the pack?" : "Prepare shaders?", what, why + "Pack: " + pd)
@@ -582,8 +589,7 @@ final class Ondevice {
             }
             Profile prof = Profile.of(r.titleId);   // DumpCheck refused a dump without one
             // what it makes, how long, and the space it needs, plainly; where the files go is in Details
-            String text = String.format(Locale.getDefault(), "%s, %d DLC.\n\nThe app makes the game's pack and %,d shaders from your dump, once: %s "
-                    + "in the background, best on the charger. You can pause any time.\n\nNeeds about 1.5 GB of free space (%.1f GB free now).",
+            String text = String.format(Locale.getDefault(), "%s, %d DLC.\n\nThe app makes the game's pack from your dump: rewrites the game's code (a few minutes) and translates %,d shaders (%s in the background, best on the charger). You can pause any time.\n\nNeeds about 1.5 GB of free space (%.1f GB free now).",
                     (r.version == 0 ? "Base game" : "Update " + r.version) + (r.untested ? " (untested version: Try anyway)" : ""), r.dlc, prof.shaderTotal,
                     ShaderLibs.jobMinutesText(prof.shaderTotal), r.free / 1073741824.0);
             String where = "Dump: " + r.dump + "\nWorking files: " + r.work + "\nPack: " + AppStorage.pack(a, r.titleId)

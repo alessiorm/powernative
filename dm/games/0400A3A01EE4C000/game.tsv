@@ -48,3 +48,7 @@ depth_mode	zero
 # ---- Shader split (shader_split.py) ----
 shader_groups	/motor_asset_re/=rdb
 shader_note	Pokemon Pokopia shaders
+# Frame rate cap (issue #143): the game has no frame limiter the host can set, so the host's limiter (a wait before each present) offers the cap; 60 changes nothing.
+# Whether the game's logic follows a lower rate (time steps) or slows down (frame counts) is not checked: fps_limit_present tells players so beside the cap
+fps_limit	60
+fps_limit_present	1

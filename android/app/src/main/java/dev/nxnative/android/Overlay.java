@@ -262,6 +262,14 @@ final class Overlay {
         private ByteBuffer px;
         private String key;
         private boolean sent;
+        private int inL, inT, inR;   // transparent margin round the text (OverlayInset): the host draws the bitmap flush in its corner, so this keeps the text clear of a rounded one
+
+        /** The margin (px) from the window's rounded corners and cutout (GameActivity.insetOverlay); the block is drawn again at the next host() when it changed */
+        void inset(int left, int top, int right) {
+            if (left == inL && top == inT && right == inR) return;
+            inL = left; inT = top; inR = right;
+            sent = false;
+        }
 
         private final int padTop, padEnd;   // the top-right block: away from the Pixel 10 Pro XL's rounded corner (as GameActivity's fps view), transparent rows / columns
 
@@ -294,18 +302,19 @@ final class Overlay {
             int w = view.getMeasuredWidth(), h = view.getMeasuredHeight();
             if (w <= 0 || h <= 0) return Native.overlaySet(slot, null, 0, 0, 0);
             view.layout(0, 0, w, h);
-            int bw = w + padEnd, bh = h + padTop;   // the text at the block's bottom left: its top and end edges stay clear
+            int bw = w + inL + inR, bh = h + inT;   // the margin is empty pixels at the block's top and its side(s)
             if (bm == null || bm.getWidth() < bw || bm.getHeight() < bh) {   // a little larger than asked, so a block a few pixels wider does not need a new one
                 bm = Bitmap.createBitmap(Math.max(bw + 32, bm != null ? bm.getWidth() : 0), Math.max(bh + 16, bm != null ? bm.getHeight() : 0), Bitmap.Config.ARGB_8888);
                 canvas = new Canvas(bm);
                 px = ByteBuffer.allocateDirect(bm.getByteCount());
             }
             bm.eraseColor(Color.TRANSPARENT);
-            int save = canvas.save();
-            canvas.translate(0, padTop);
-            canvas.saveLayerAlpha(0, 0, w, h, Math.round(view.getAlpha() * 255));   // the view's own alpha, which its parent applies on screen
+            canvas.save();
+            canvas.translate(inL, inT);
+            int save = canvas.saveLayerAlpha(0, 0, w, h, Math.round(view.getAlpha() * 255));   // the view's own alpha, which its parent applies on screen
             view.draw(canvas);
             canvas.restoreToCount(save);
+            canvas.restore();
             px.rewind();
             bm.copyPixelsToBuffer(px);   // premultiplied RGBA bytes, as the present blends them
             return Native.overlaySet(slot, px, bw, bh, bm.getRowBytes());

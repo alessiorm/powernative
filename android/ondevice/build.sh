@@ -78,5 +78,6 @@ if [[ $WHAT == all || $WHAT == tools ]]; then
   # nx_extract (NSP / XCI with the player's keys, NspExtract.java) and the OpenSSL its .NET crypto loads on bionic
   zsh $HERE/../../dm/tools/nx_extract_android/build.sh $W/nxx lib > $W/nxx.log 2>&1 && zsh $HERE/../../dm/tools/nx_extract_android/build.sh $W/nxx ssl >> $W/nxx.log 2>&1 || { tail -20 $W/nxx.log; echo "[RED] nx_extract did not build (log: $W/nxx.log)"; exit 1; }
   cp $W/nxx/lib/libnx_extract.so $W/nxx/lib/libssl.so $W/nxx/lib/libcrypto.so $S/lib/
+  python3 $HERE/../../dm/gfx/tools/xlate_tree.py --check-lib $S/lib/libdmsh_xlate.so || exit 1   # built from this tree (build.gradle checks it again at every APK build)
 fi
 du -sh $S/lib/* $S/python $S/bin/*

@@ -336,6 +336,17 @@ size_t nvn_dirty_block_at_least(size_t bytes) {
     return cur;
 }
 size_t nvn_dirty_block_bytes(void) { uintptr_t m = atomic_load(&g_bmask); return m ? (size_t)m + 1 : 0; }
+void nvn_dirty_release_all(void) {
+    pthread_mutex_lock(&g_slot_mu);
+    int n = atomic_load(&g_nr);
+    for (int i = 0; i < n; i++) {
+        if (!live_at(i)) continue;
+        range_t *r = rg(i);
+        size_t np = (r->end - r->base) >> g_shift;
+        if (np > 0) release_pages(r, 0, np - 1, NULL);
+    }
+    pthread_mutex_unlock(&g_slot_mu);
+}
 uint64_t nvn_dirty_now(void) { return atomic_load(&g_now); }
 // As nvn_dirty_since, with the caller's last range kept in *span (rechecked, scanned again only if it no longer holds the span; a slot reused by another pool over the same memory is as
 // good): a packaged texture keeps its handle (the scan over every range ran twice per texture lookup), and a sparse texture's page-table walk (hle_nvn.c vpt_walk) asks once per run of
