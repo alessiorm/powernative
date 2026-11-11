@@ -116,7 +116,7 @@ void vka_perf_thread(int nice) {
 // The game's own busy threads into the session too (DM_VK_ADPF_GUESTS, live, default 1; 0 adds no more). Echoes of Wisdom on the Pixel 10 Pro XL (Perfetto, 2026-11-11): the main
 // thread slept 6.4 of 10 s waiting for its job threads, those waited ~0.85 s each for a core, and the cores they ran on averaged 587-698 of 3052 MHz: the session held only
 // the submitting and replay threads, so nothing told the governor the job threads carry the frame. Every 2 s the sampler (ts_main) adds the guest threads ("0x<handle> …",
-// hle_thread.c) that ran at least 10 % of that window, while the session has room (16 threads). shortcut: never removed; a scene change keeps its old threads in
+// hle_thread.c) that ran at least 10 % of that window, while the session has room (16 threads), and those under 2 % leave again
 // (adpf_guests, after the sampler below)
 // Once per frame, on the thread that presents (mtl_present): the present period the game asked for, and this thread's CPU time since its last present as the work done
 // DM_VK_ADPF_SPAN=p (live; default 0 = off): the reports with GPU time say how long the frame's work took, not how long the frame was shown. Without it the total
@@ -135,10 +135,13 @@ void vka_perf_thread(int nice) {
 static int span_pct(void) { int vka_floor_adpf(void); int p = VKA_ENV("DM_VK_ADPF_SPAN", -1); if (p < 0) p = vka_floor_adpf() ? 100 : 0; return p <= 0 ? 0 : p > 100 ? 100 : p; }
 // DM_VK_ADPF_TARGET (live, default 1): what the span is reported against. 0: the game's shortest period, as above. 1: the period it presents at now (Echoes of Wisdom's 33.3 ms
 // at interval 2), at most 33.3 ms, so a game its controller dropped to 20 fps still aims at 30 (the trap above). 2: the period it presents at now, uncapped (a frame step of
-// 3 aims at 50 ms). Never shorter than the shortest period. Against 16.7 ms every frame of a game held at 30 fps reads twice late (2026-11-11)
+// 3 aims at 50 ms). Never shorter than the shortest period. Against 16.7 ms every frame of a game held at 30 fps reads twice late (2026-11-11). "The period it presents at"
+// is the longer of the present period and the time between the game's frames (g_frame_ns, smoothed over about 8): Donkey Kong Bananza, decoupled, presents on the 120 Hz
+// display tick (period 8.3 ms) while its frames take ~45 ms, so the present period alone left its target at 8.3 ms (2026-11-12)
+static int64_t g_frame_ns;   // the time between the game's frames, smoothed (vka_perf_frame's thread only)
 static int64_t span_target(double period_s, int pct) {
     int64_t vka_floor_period_ns(void); int64_t p = vka_floor_period_ns(); int m = VKA_ENV("DM_VK_ADPF_TARGET", 1);
-    if (m && period_s > 0.004 && period_s < 0.2) { int64_t c = (int64_t)(period_s * 1e9); if (m == 1 && c > 33333334) c = 33333334; if (c > p) p = c; }
+    if (m && period_s > 0.004 && period_s < 0.2) { int64_t c = (int64_t)(period_s * 1e9); if (g_frame_ns > c) c = g_frame_ns; if (m == 1 && c > 33333334) c = 33333334; if (c > p) p = c; }
     return p * pct / 100;
 }
 uint64_t vka_floor_span_of(uint64_t f); uint64_t vka_frame_start_ns(uint64_t f); uint64_t now_ns(void);
@@ -154,6 +157,7 @@ void vka_perf_frame(double period_s) {
     static __thread int64_t last; struct timespec ts; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
     int64_t c = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec, work = last ? c - last : 0; last = c;
     static __thread int64_t wlast; clock_gettime(CLOCK_MONOTONIC, &ts); int64_t w = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec, w0 = wlast; wlast = w;
+    if (w0 && w > w0) { int64_t d = w - w0 > 200000000 ? 200000000 : w - w0; g_frame_ns = g_frame_ns ? g_frame_ns + (d - g_frame_ns) / 8 : d; }   // (a load's long frame counts at most 200 ms)
     int64_t gpu = 0;   // the newest frame whose GPU time is in (it comes in a few frames late)
     int64_t s_start = 0, s_total = 0;   // DM_VK_ADPF_SPAN: that frame's start (CLOCK_MONOTONIC) and its span
     int with_gpu = H.report2 && H.wd_create && H.wd_gpu && VKA_ENV("DM_VK_ADPF_GPU", 1), pct = with_gpu ? span_pct() : 0;   // (the span goes in the reports with GPU time only)
@@ -382,6 +386,21 @@ static void *ts_main(void *a) {
 static void adpf_guests(const tsnap *base, const tsnap *now) {
     if (!VKA_ENV("DM_VK_ADPF_GUESTS", 1) || !avail() || now->t <= base->t) return;
     uint64_t win = now->t - base->t;
+    // The game's threads that ran under 2 % of the window leave again: Donkey Kong Bananza's loaders (al::Init, ARes Loader, Zstd, StageScene) filled the 16 places at the
+    // level load and idled from then on (2026-11-12)
+    pthread_mutex_lock(&g_mu);
+    int n = 0, gone = 0;
+    for (int k = 0; k < g_nt; k++) {
+        uint64_t d = 0; int seen = 0;
+        for (int i = 0; i < now->n && !seen; i++) if (now->e[i].tid == g_tid[k]) { seen = 1; uint64_t prev = 0;
+            for (int j = 0; j < base->n; j++) if (base->e[j].tid == g_tid[k]) { prev = base->e[j].ns; break; }
+            d = now->e[i].ns > prev ? now->e[i].ns - prev : 0; }
+        if (g_guest[k] && d * 50 < win) { gone++; continue; }   // (an exited one, unseen, goes too)
+        g_tid[n] = g_tid[k]; g_guest[n++] = g_guest[k];
+    }
+    if (gone) { g_nt = n; g_dirty = 1; session_update(); }
+    pthread_mutex_unlock(&g_mu);
+    if (gone) VLOG("ADPF: %d of the game's threads idle for %.1f s leave the session, now %d threads", gone, win / 1e9, n);
     for (int i = 0; i < now->n; i++) {
         uint64_t prev = 0; for (int j = 0; j < base->n; j++) if (base->e[j].tid == now->e[i].tid) { prev = base->e[j].ns; break; }
         uint64_t d = now->e[i].ns > prev ? now->e[i].ns - prev : 0;
