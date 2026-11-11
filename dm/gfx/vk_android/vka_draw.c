@@ -3012,11 +3012,16 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
   ndsr_net:
     if (!bind_sets(d, sh, &lay, VK_PIPELINE_BIND_POINT_COMPUTE, &c0)) { g_skipped++; return; }
     if (dp->ind && c0.buf) {   // the group counts the GPU wrote, into c0's dispatch words before the dispatch reads them (nvn_mtl.m g_c0_dim_buf); NVN2 reads them at c0 + 4 too
-        vka_disp_settle(g_cb);   // (a copy: after the dispatches before it, as before; "Dispatch order")
+        // DM_VK_IND_BAR (live, default 2): after the copy, a barrier to the dispatch's reads of c0 only; 1: the full barrier, as before; 0: none (a probe: the dispatch may read
+        // old counts). 3: also before the copy, the dispatches before it only to the copy's and the indirect read of the counts, their full barrier left pending ("Dispatch order")
+        int ibm = VKA_ENV("DM_VK_IND_BAR", 2);
+        if (ibm == 3 && atomic_load_explicit(&vka_disp_pend, memory_order_relaxed) == g_cb) {
+            VkMemoryBarrier pb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT};
+            vk.vkCmdPipelineBarrier(g_cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &pb, 0, NULL, 0, NULL);
+        } else vka_disp_settle(g_cb);   // (a copy: after the dispatches before it, as before; "Dispatch order")
         VkBufferCopy c[2] = {{io, c0.off + DMSH_C0_DISPATCH, 12}, {io, c0.off + DMSH_C0_DISPATCH_NVN2, 12}};
         vk.vkCmdCopyBuffer(g_cb, ib, c0.buf, d->b.nvn2 ? 2 : 1, c);
-        // DM_VK_IND_BAR (live, default 2): the copy before the dispatch's reads of c0 only; 1: the full barrier, as before; 0: none (a probe: the dispatch may read old counts)
-        int ibm = VKA_ENV("DM_VK_IND_BAR", 2);
+        if (ibm == 3) ibm = 2;
         if (ibm == 1) vka_barrier(g_cb);
         else if (ibm == 2) { VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_SHADER_READ_BIT};
                              vk.vkCmdPipelineBarrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL); }
