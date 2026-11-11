@@ -3015,7 +3015,11 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
         vka_disp_settle(g_cb);   // (a copy: after the dispatches before it, as before; "Dispatch order")
         VkBufferCopy c[2] = {{io, c0.off + DMSH_C0_DISPATCH, 12}, {io, c0.off + DMSH_C0_DISPATCH_NVN2, 12}};
         vk.vkCmdCopyBuffer(g_cb, ib, c0.buf, d->b.nvn2 ? 2 : 1, c);
-        vka_barrier(g_cb);
+        // DM_VK_IND_BAR (live, default 2): the copy before the dispatch's reads of c0 only; 1: the full barrier, as before; 0: none (a probe: the dispatch may read old counts)
+        int ibm = VKA_ENV("DM_VK_IND_BAR", 2);
+        if (ibm == 1) vka_barrier(g_cb);
+        else if (ibm == 2) { VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_SHADER_READ_BIT};
+                             vk.vkCmdPipelineBarrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL); }
     }
     if (!dp->ind && (ups_blit(sh[5]) || movie_blit(sh[5]))) { g_dispatches++; return; }
     // DM_VK_DISPATCH_LOG=1: one line per dispatch (its index in the submission's run of dispatches since the last log reset, key, groups, workgroup, shared memory, flags);
