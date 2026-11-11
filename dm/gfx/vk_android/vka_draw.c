@@ -315,24 +315,6 @@ void vka_rp_note_ts(void) { if (R.on && R.df) g_zs.nts++; if (g_zlog_pass && zlo
 // Game barriers (OP_BARRIER) that came with a pass open: taken inside it (DM_VK_BAR_KEEP), ended it at once, ended it later at a draw that needed it (bar_hazard)
 static uint64_t g_bar_in, g_bar_kept, g_bar_late;
 int vka_rp_on(void) { return R.on; }
-// Pass ends (DM_VK_PASS_BAR, live, default 2). A pass that only drew into its attachments ends with a barrier whose second scope leaves out the vertex stages (vertex
-// input, vertex / tessellation / geometry shaders, indirect argument reads): a tiler then runs the next pass's geometry while this pass's fragments finish. Its
-// attachments are images, which a vertex stage reads only by sampling, so a later draw whose vertex stages sample a texture, an image or the texture pool takes the
-// full barrier first (vka_vx_owed, cleared by every full barrier in the replay's command buffer); a pass whose draws wrote memory (storage, images, the write log) ends
-// with the full barrier, since a vertex or index buffer, an indirect argument or a vertex stage's storage read may read that memory. Ocarina of Time in Link's house
-// (Pixel 10 Pro XL, 2026-11-11): no barrier at all (the probe, 0) took the GPU from 50 to 46 ms a frame. 1: every pass ends with the full barrier, as before;
-// 0: no barrier (a probe: wrong pictures)
-int vka_vx_owed; static int g_pass_wrote;   // g_pass_wrote: a draw since the last pass end wrote memory (draw_writes)
-static void pass_end_barrier(void) {
-    int m = VKA_ENV("DM_VK_PASS_BAR", 2);
-    if (m == 0) return;
-    if (m == 1 || g_pass_wrote) { vka_barrier(g_cb); return; }
-    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
-    VkPipelineStageFlags dst = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
-                               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
-    vk.vkCmdPipelineBarrier(g_cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, dst, 0, 1, &mb, 0, NULL, 0, NULL);
-    vka_vx_owed = 1;
-}
 void vka_rp_end(void) {
     if (PC.n) pc_flush();
     if (!R.on) return;
@@ -340,10 +322,11 @@ void vka_rp_end(void) {
     g_zlog_pass = 0;
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
     if (R.classic) vk.vkCmdEndRenderPass(g_cb); else vk.vkCmdEndRendering(g_cb);
-    pass_end_barrier();   // the pass's writes before whatever reads them next (copies, the present, the next pass's samples)
+    // DM_VK_PASS_BAR=0 (live): a probe only, no barrier at a pass's end (later readers may see the pass unfinished): what the full barrier costs a tiler, as an upper bound
+    if (VKA_ENV("DM_VK_PASS_BAR", 1)) vka_barrier(g_cb);   // the pass's writes before whatever reads them next (copies, the present, the next pass's samples)
     vka_xp_ts(g_cb, 1);
     bcrt_flush();        // block-compressed targets drawn through shadows: their blocks back (bcrt_attach)
-    R.on = 0; g_pass_wrote = 0; vka_tex_feedback(NULL, NULL, 0);
+    R.on = 0; vka_tex_feedback(NULL, NULL, 0);
     if (vka_nan_on()) vka_nan_pass(g_cb, R.cim, R.clv, R.cl0, R.nci);
     vka_ctl_pass_end(g_cb, R.cim, R.clv, R.cl0, R.nci);   // "passdump" in the control file
 }
@@ -1470,16 +1453,6 @@ static int draw_writes(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
 }
 // After a game barrier taken inside the pass (vka_rp_game_barrier): this draw needs the pass ended first when it writes memory (earlier draws of the pass may read what it
 // overwrites), reads the texture pool directly (any texture, the pass's targets among them), or samples a texture whose image the pass draws into
-// The draw's vertex stages read an image (a texture, an image, the texture pool, or what the walk could not tell): after a pass end that left them out (vka_vx_owed)
-static int vx_reads_images(vka_shader *const sh[VKA_NSTAGE]) {
-    for (int st = 0; st < VKA_NSTAGE; st++) {
-        if (!sh[st] || st == 1 || st == 5) continue;
-        if (g_wk.pool[st] || g_wk.n[st] < 0) return 1;
-        const vka_res *r = g_wk.r[st];
-        for (int i = 0; i < g_wk.n[st]; i++) if (r[i].what == VKA_R_TEX || r[i].what == VKA_R_TBUF || r[i].what == VKA_R_IMG) return 1;
-    }
-    return 0;
-}
 static int bar_hazard(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
     if (draw_writes(sh, d)) return 1;
     for (int st = 0; st < VKA_NSTAGE; st++) {
@@ -2097,12 +2070,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                   if (r->what == VKA_R_BUF && r->binding == b && (uint64_t)ix * 4 + 4 <= r->size) { uint64_t a = r->addr + (uint64_t)ix * 4;
                       if (plat_mem_write(a, &v, 4)) memcpy((void *)(uintptr_t)a, &v, 4); } } } } }   // (shim pages refuse process_vm_writev: written in place)
     if (make_images(d, sh, 1)) { vka_rp_end(); make_images(d, sh, 0); }
-    if (R.on && R.bar_pending && bar_hazard(sh, d)) { g_bar_late++; g_pass_wrote = 1; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
-    {   // (Pass ends) after a narrow pass end: a draw whose vertex stages read an image, or one that writes memory (an earlier pass may have read it), takes the full barrier first
-        int w = draw_writes(sh, d);
-        if (vka_vx_owed && (w || vx_reads_images(sh))) { if (R.on) { g_pass_wrote = 1; vka_rp_end(); } if (vka_vx_owed) vka_barrier(g_cb); }
-        if (w) g_pass_wrote = 1;
-    }
+    if (R.on && R.bar_pending && bar_hazard(sh, d)) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
     uint64_t tstats = 0;   // DM_VK_TEX_STATS: this draw's fragment shader, its inputs' level 0 scanned and logged
     if (sh[1] && !d->rast_discard && ((vka_nan_on() >= 2 && vka_nan_probe(sh[1]->key)) || (vka_texstats_probe(sh[1]->key) && (tstats = sh[1]->key)))) {   // DM_VK_NANSCAN_FS: this draw's sampled textures, scanned before it
         char why[8]; int n = vka_walk(&d->b, 1, sh[1]->e, sh[1]->b, sh[1]->lib->h->ssbo_align, 0, rd_cb, NULL, g_res, 512, NULL, why, sizeof why), m = 0;

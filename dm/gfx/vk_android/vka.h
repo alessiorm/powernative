@@ -343,7 +343,6 @@ void vka_disp_census(uint64_t frame);   // the dispatches since the last call by
 void vka_dobj_census(uint64_t frame);   // DM_VK_DISP_OBJ: the dispatch objects line(s), every DM_VK_DISP_OBJ_EVERY frames (vka_draw.c)
 // DM_VK_GPUPROF (vka_gprof.c): GPU timestamps between the steps of a profiled frame
 extern int vka_gp_active;
-extern int vka_vx_owed;   // vka_draw.c "Pass ends": a pass ended with a barrier that left out the vertex stages; the next full barrier clears it
 int vka_gp_split(void);   // DM_VK_GPUPROF_SPLIT of the frame being profiled, 0 when none is
 void vka_gp_mark(VkCommandBuffer cb, const char *file, int line);
 void vka_gp_pass(const char *desc);
