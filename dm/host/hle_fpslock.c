@@ -505,7 +505,7 @@ static void dt_step_tick(void) {
     if (!on) { float f = 1 / 30.f; dm_guest_write_prepare(step, 4); __atomic_store_n((uint32_t *)step, *(uint32_t *)&f, __ATOMIC_RELAXED); }
     dt_step_word(w, on ? DTSTEP_NEW : DTSTEP_ORIG);
     now = on;
-    if (on) LOG("main: the game's time step comes from the host: the time between presents, smoothed (now %.1f ms; DM_DT_STEP)", ema * 1e3f);
+    if (on) LOG("main: the game's time step comes from the host: its own frame times, smoothed (now %.1f ms; DM_DT_STEP)", ema * 1e3f);
     else LOG("main: the game's own time step again, capped at 1/30 s (DM_DT_STEP=0)");
 }
 
