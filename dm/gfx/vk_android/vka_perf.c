@@ -133,7 +133,14 @@ void vka_perf_thread(int nice) {
 // holds the frame rate low after the phone cools is open (docs/reference/frame-rate.md "A dynamic interval that does not step back up after the phone cools on the Vulkan
 // replay"): DM_VK_ADPF_SPAN=100 is that A/B arm, the default stays until a phone run shows it helps
 static int span_pct(void) { int vka_floor_adpf(void); int p = VKA_ENV("DM_VK_ADPF_SPAN", -1); if (p < 0) p = vka_floor_adpf() ? 100 : 0; return p <= 0 ? 0 : p > 100 ? 100 : p; }
-static int64_t span_target(double period_s, int pct) { (void)period_s; int64_t vka_floor_period_ns(void); return vka_floor_period_ns() * pct / 100; }
+// DM_VK_ADPF_TARGET (live, default 1): what the span is reported against. 0: the game's shortest period, as above. 1: the period it presents at now (Echoes of Wisdom's 33.3 ms
+// at interval 2), at most 33.3 ms, so a game its controller dropped to 20 fps still aims at 30 (the trap above). 2: the period it presents at now, uncapped (a frame step of
+// 3 aims at 50 ms). Never shorter than the shortest period. Against 16.7 ms every frame of a game held at 30 fps reads twice late (2026-11-11)
+static int64_t span_target(double period_s, int pct) {
+    int64_t vka_floor_period_ns(void); int64_t p = vka_floor_period_ns(); int m = VKA_ENV("DM_VK_ADPF_TARGET", 1);
+    if (m && period_s > 0.004 && period_s < 0.2) { int64_t c = (int64_t)(period_s * 1e9); if (m == 1 && c > 33333334) c = 33333334; if (c > p) p = c; }
+    return p * pct / 100;
+}
 uint64_t vka_floor_span_of(uint64_t f); uint64_t vka_frame_start_ns(uint64_t f); uint64_t now_ns(void);
 static void pace_tick(double period_s);
 void vka_perf_frame(double period_s) {
