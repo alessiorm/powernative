@@ -464,9 +464,41 @@ static void fps_limit_wait(void) {
     next = (next > now || (next && now - next < period / 2) ? next : now) + period;   // keep the phase through small lateness, restart after a long frame
 }
 
+// A game that steps by the time its frames took but caps that step at 1/30 s plays in slow motion below 30 fps (The Legend of Zelda: Echoes of Wisdom 1.1.0: its frame timer
+// main+0x356f58 clamps the tick delta to [main+0x34cad94], which the game only ever sets to 1/30). The profile's dt_cap row names the cap's load, ldr s3, [x11, #0xd94]; the host puts
+// fmov s3, #0.125 there (the smallest such immediate: below 8 fps the game slows down again) and the original back at DM_DT_CAP=0, live. Only that load: the other readers of the
+// global keep 1/30. The word changes as sead_decouple's does, while the game's main thread may run it
+#define DTCAP_ORIG 0xbd4d9563u   // ldr s3, [x11, #0xd94]
+#define DTCAP_NEW 0x1e281003u    // fmov s3, #0.125
+extern _Atomic uint32_t vka_env_gen __attribute__((weak));   // the live control's generation (vka_ctl.c): DM_DT_CAP is read again after a live change only
+static void dt_cap_tick(void) {
+    static uint32_t *w, gen; static int state = -2, on = -1, now;   // state -2: not looked up, -1: no row or refused, 0: ready; now: the word in place is DTCAP_NEW
+    if (state == -1) return;
+    if (state == -2) {
+        static const struct { const char *build; uint64_t off; } dc[] = DM_GAME_DT_CAP;
+        state = -1;
+        for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) for (int k = 0; k < DM_GAME_NDT_CAP; k++) if (!strcmp(g_mod[i].build_id, dc[k].build)) w = (uint32_t *)(uintptr_t)(g_mod[i].base + dc[k].off);
+        if (!w) return;
+        if (*w != DTCAP_ORIG) { LOG("[RED] main: time step cap: the profile's dt_cap word is %08x, not ldr s3, [x11, #0xd94]: left as it is", *w); return; }
+        state = 0;
+    }
+    uint32_t g = &vka_env_gen ? atomic_load_explicit(&vka_env_gen, memory_order_relaxed) : 0;
+    if (on < 0 || g != gen) { const char *e = getenv("DM_DT_CAP"); on = !e || atoi(e) != 0; gen = g; }
+    if (on == now) return;
+    uintptr_t pg = (uintptr_t)w & ~(uintptr_t)0x3fff;
+    if (mprotect((void *)pg, 0x4000, PROT_READ | PROT_WRITE | PROT_EXEC)) { state = -1; LOG("[RED] main: time step cap: mprotect failed (%d)", errno); return; }
+    __atomic_store_n(w, on ? DTCAP_NEW : DTCAP_ORIG, __ATOMIC_RELEASE);
+    mprotect((void *)pg, 0x4000, PROT_READ | PROT_EXEC);
+    plat_icache_invalidate(w, 4);
+    now = on;
+    if (on) LOG("main: time step cap 1/30 → 1/8 s: the game keeps its speed down to 8 fps (DM_DT_CAP)");
+    else LOG("main: time step cap back to the game's 1/30 s (DM_DT_CAP=0)");
+}
+
 void dm_fps_lock_tick(void) {
     fps_limit_wait();
     dynamic_resolution_tick();   // separate from the FPS cap
+    dt_cap_tick();
     static int state = -2, nlog[NROWS], target, high, gen = -1, start_cap; static const char *src; static uint8_t over[NROWS];
     static uint32_t orig[NROWS][2]; static uint8_t have_orig[NROWS][2];   // what a row held before the host first wrote it: put back when the cap goes to 0 while the game runs
     if (state == -1) return;
