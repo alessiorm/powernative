@@ -242,11 +242,11 @@ def header_one(g):
         if len(r) != 2 or not re.fullmatch(r'[0-9a-f]{32}', r[0]) or not re.fullmatch(r'0x[0-9a-fA-F]+', r[1]):
             sys.exit(f"{g.id}: fps_decouple takes <main build ID (32 hex)> <offset of the frame-rate controller's sdiv>: {r}")
         fdc.append('{' + q(r[0]) + f', {r[1]}' + '}')
-    dts = []   # the time step the host hands the game, one row per main build: <main build ID> <offset of the frame timer's clamp fcsel> <offset of the step global> (hle_fpslock.c dt_step_tick)
+    dts = []   # the time step the host hands the game, one row per main build: <main build ID> <offset of the frame timer's clamp fcsel> <offset of the step global> <offset of the frame timer's start stamp> (hle_fpslock.c dt_step_tick)
     for r in g.values('dt_step') if g.get('dt_step', '') else []:
-        if len(r) != 3 or not re.fullmatch(r'[0-9a-f]{32}', r[0]) or not all(re.fullmatch(r'0x[0-9a-fA-F]+', x) for x in r[1:]):
-            sys.exit(f"{g.id}: dt_step takes <main build ID (32 hex)> <offset of the clamp's fcsel s0, s3, s0, gt> <offset of the float the game loads into s3>: {r}")
-        dts.append('{' + q(r[0]) + f', {r[1]}, {r[2]}' + '}')
+        if len(r) != 4 or not re.fullmatch(r'[0-9a-f]{32}', r[0]) or not all(re.fullmatch(r'0x[0-9a-fA-F]+', x) for x in r[1:]):
+            sys.exit(f"{g.id}: dt_step takes <main build ID (32 hex)> <offset of the clamp's fcsel s0, s3, s0, gt> <offset of the float the game loads into s3> <offset of the frame timer's start stamp, u64 nanoseconds>: {r}")
+        dts.append('{' + q(r[0]) + f', {r[1]}, {r[2]}, {r[3]}' + '}')
     # fps_steps: the game's framework runs a whole number of fixed steps each frame and presents at that many vsyncs; the frame rate cap holds 60, 30 or 20 through it (hle_fpslock.c
     # steps_tick). One row per main build: <main build ID> <global offset> <member offsets to the framework, comma-separated, or -> <mode field> <step count field>: the framework is at
     # [main + global], then [that + each member]
@@ -266,7 +266,7 @@ def header_one(g):
     if g.get('graphics_scale', ''):
         seen = set()
         for r in g.values('graphics_scale'):
-            if len(r) != 3 or not re.fullmatch(r'\d{1,5}x\d{1,5}|original', r[0]) or r[1] not in ('0', '1', '2') or r[2] not in ('console', 'handheld') or r[0] in seen:
+            if len(r) != 4 or not re.fullmatch(r'\d{1,5}x\d{1,5}|original', r[0]) or r[1] not in ('0', '1', '2') or r[2] not in ('console', 'handheld') or r[0] in seen:
                 sys.exit(f'{g.id}: graphics_scale takes <WxH | original> <scale 0|1|2> <console | handheld>, one row per choice: {r}')
             seen.add(r[0])
         if wfn: sys.exit(f'{g.id}: graphics_scale and window_fn are two levers for one setting: keep one')
@@ -359,7 +359,7 @@ def header_one(g):
          '#define DM_GAME_SUBGROUP_ONE_LANE {' + (', '.join(sol) or '0') + '}', f'#define DM_GAME_NSUBGROUP_ONE_LANE {len(sol)}',
          '#define DM_GAME_MESH_PREPASS_CUT {' + (', '.join(mpc) or '{0, 0}') + '}', f'#define DM_GAME_NMESH_PREPASS_CUT {len(mpc)}',
          f'#define DM_GAME_FPS_DECOUPLE {{{", ".join(fdc) or "{\"\", 0}"}}}', f'#define DM_GAME_NFPS_DECOUPLE {len(fdc)}',
-         f'#define DM_GAME_DT_STEP {{{", ".join(dts) or "{\"\", 0, 0}"}}}', f'#define DM_GAME_NDT_STEP {len(dts)}',
+         f'#define DM_GAME_DT_STEP {{{", ".join(dts) or "{\"\", 0, 0, 0}"}}}', f'#define DM_GAME_NDT_STEP {len(dts)}',
          '#define DM_GAME_FPS_STEPS {' + (', '.join(fst) or '{"", 0, 0, 0, 0, {0}}') + '}', f'#define DM_GAME_NFPS_STEPS {len(fst)}',
          f'#define DM_GAME_DRS_CTL {{{", ".join(drs) or "{\"\", 0, 0, 0, 0}"}}}', f'#define DM_GAME_NDRS_CTL {len(drs)}',
          '#define DM_GAME_RES_LEVELS {' + (', '.join(rlv) or '{"", 0, 0, 0, {{0, 0}}}') + '}', f'#define DM_GAME_NRES_LEVELS {len(rlv)}',

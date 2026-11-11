@@ -22,9 +22,10 @@ shader_versions	v196608
 
 # ---- Frame rate ----
 # The game steps by the time each frame took (frame timer main+0x356f58: tick delta → [main+0x34d1960] seconds, × 60 → the frame ratio), clamped to [main+0x34cad94] = 1/30 s,
-# so below 30 fps it ran in slow motion (Pixel 10 Pro XL, 18-26 fps). The clamp (fcsel at main+0x35700c) becomes a load of that global, and the host writes the smoothed
-# time between presents there (hle_fpslock.c dt_step_tick; DM_DT_STEP=0 live off). Raw tick deltas (26-59 ms at 23 fps) stuttered. 1.1.0 only
-dt_step	9f221e1afa65ba5443e955158ab97da8	0x35700c	0x34cad94
+# so below 30 fps it ran in slow motion (Pixel 10 Pro XL, 18-26 fps). The clamp (fcsel at main+0x35700c) becomes a load of that global, and the host writes the
+# game's frame times there, smoothed (from the timer's start stamp [main+0x34cada8], ns; hle_fpslock.c dt_step_tick; DM_DT_STEP=0 live off). Raw tick deltas (26-59 ms at
+# 23 fps) stuttered. 1.1.0 only
+dt_step	9f221e1afa65ba5443e955158ab97da8	0x35700c	0x34cad94	0x34cada8
 
 # ---- Files ----
 # every module main imports from

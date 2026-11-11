@@ -467,12 +467,14 @@ static void fps_limit_wait(void) {
 // A game that steps by the time its frames took but caps that step at 1/30 s plays in slow motion below 30 fps (The Legend of Zelda: Echoes of Wisdom 1.1.0: its frame timer
 // main+0x356f58 clamps the tick delta to [main+0x34cad94], which the game only ever sets to 1/30). Lifting the cap alone (2026-11-11) gave the right speed but stutter: the
 // tick delta swings 26-59 ms frame to frame at 23 fps. So the game takes its step from that global instead (the profile's dt_step row: the clamp's fcsel s0, s3, s0, gt becomes
-// fmov s0, s3; s3 holds the global), and the host writes there every present the time between presents, smoothed over about 8 (each sample within 1/120 .. 1/8 s: below 8 fps
-// the game slows down again). DM_DT_STEP=0 (live) puts the clamp and 1/30 back. The other readers of the global see the smoothed step instead of 1/30. The word changes as
+// fmov s0, s3; s3 holds the global), and the host writes there the game's own frame times, smoothed over about 8 frames (each within 1/120 .. 1/8 s: below 8 fps the game
+// slows down again). A frame time is the step of the frame timer's start stamp (the profile's third offset, nanoseconds), taken when it moves: this tick runs on every display
+// tick (120 Hz on the Pixel 10 Pro XL), not once a game frame, so the time between ticks gave 8.3 ms steps and half speed (2026-11-11). DM_DT_STEP=0 (live) puts the clamp and 1/30 back. The other readers of the global see the smoothed step instead of 1/30. The word changes as
 // sead_decouple's does, while the game's main thread may run it. shortcut: no carry of the smoothing's lag into later steps; add one if game time drifts from wall time
 #define DTSTEP_ORIG 0x1e20cc60u   // fcsel s0, s3, s0, gt
 #define DTSTEP_NEW 0x1e204060u    // fmov s0, s3
 extern _Atomic uint32_t vka_env_gen __attribute__((weak));   // the live control's generation (vka_ctl.c): DM_DT_STEP is read again after a live change only
+int vka_env_str(const char *key, char *out, size_t n) __attribute__((weak));   // the live control's value (its overrides first), Android
 static void dt_step_word(uint32_t *w, uint32_t v) {
     uintptr_t pg = (uintptr_t)w & ~(uintptr_t)0x3fff;
     if (mprotect((void *)pg, 0x4000, PROT_READ | PROT_WRITE | PROT_EXEC)) { LOG("[RED] main: time step: mprotect failed (%d)", errno); return; }
@@ -481,24 +483,24 @@ static void dt_step_word(uint32_t *w, uint32_t v) {
     plat_icache_invalidate(w, 4);
 }
 static void dt_step_tick(void) {
-    static uint32_t *w, gen; static float *step, ema; static int state = -2, on = -1, now; static uint64_t last, n;   // state -2: not looked up, -1: no row or refused, 0: ready
+    static uint32_t *w, gen; static float *step, ema; static int state = -2, on = -1, now; static uint64_t *stamp, last, n;   // state -2: not looked up, -1: no row or refused, 0: ready
     if (state == -1) return;
     if (state == -2) {
-        static const struct { const char *build; uint64_t fcsel, step; } dc[] = DM_GAME_DT_STEP;
+        static const struct { const char *build; uint64_t fcsel, step, stamp; } dc[] = DM_GAME_DT_STEP;
         state = -1;
         for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) for (int k = 0; k < DM_GAME_NDT_STEP; k++) if (!strcmp(g_mod[i].build_id, dc[k].build)) {
-            w = (uint32_t *)(uintptr_t)(g_mod[i].base + dc[k].fcsel); step = (float *)(uintptr_t)(g_mod[i].base + dc[k].step); }
+            w = (uint32_t *)(uintptr_t)(g_mod[i].base + dc[k].fcsel); step = (float *)(uintptr_t)(g_mod[i].base + dc[k].step); stamp = (uint64_t *)(uintptr_t)(g_mod[i].base + dc[k].stamp); }
         if (!w) return;
         if (*w != DTSTEP_ORIG) { LOG("[RED] main: time step: the profile's dt_step word is %08x, not fcsel s0, s3, s0, gt: left as it is", *w); return; }
         state = 0;
     }
-    uint64_t t = plat_abs_time();
-    if (last) { float dt = (float)(t - last) / 1e9f; dt = dt < 1 / 120.f ? 1 / 120.f : dt > 0.125f ? 0.125f : dt; ema = ema ? ema + (dt - ema) / 8 : dt; }
+    uint64_t t = __atomic_load_n(stamp, __ATOMIC_RELAXED), fresh = t != last;
+    if (fresh && last && t > last) { float dt = (float)(t - last) / 1e9f; dt = dt < 1 / 120.f ? 1 / 120.f : dt > 0.125f ? 0.125f : dt; ema = ema ? ema + (dt - ema) / 8 : dt; }
     last = t;
     uint32_t g = &vka_env_gen ? atomic_load_explicit(&vka_env_gen, memory_order_relaxed) : 0;
-    if (on < 0 || g != gen) { const char *e = getenv("DM_DT_STEP"); on = !e || atoi(e) != 0; gen = g; }
+    if (on < 0 || g != gen) { char b[16]; const char *e = vka_env_str ? (vka_env_str("DM_DT_STEP", b, sizeof b) ? b : NULL) : getenv("DM_DT_STEP"); on = !e || atoi(e) != 0; gen = g; }
     if (on && ema) { dm_guest_write_prepare(step, 4); __atomic_store_n((uint32_t *)step, *(uint32_t *)&ema, __ATOMIC_RELAXED); }
-    if (on && ema && ++n % 1800 == 0) LOG("main: time step %.1f ms (%.1f fps, DM_DT_STEP)", ema * 1e3f, 1 / ema);
+    if (on && ema && fresh && ++n % 1800 == 0) LOG("main: time step %.1f ms (%.1f fps, DM_DT_STEP)", ema * 1e3f, 1 / ema);
     if (on == now || (on && !ema)) return;
     if (!on) { float f = 1 / 30.f; dm_guest_write_prepare(step, 4); __atomic_store_n((uint32_t *)step, *(uint32_t *)&f, __ATOMIC_RELAXED); }
     dt_step_word(w, on ? DTSTEP_NEW : DTSTEP_ORIG);

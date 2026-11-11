@@ -28,7 +28,7 @@ class DtStep(unittest.TestCase):
 
     def test_header(self):
         h = game.header_one(game.load('01008CF01BAAC000'))
-        self.assertIn('#define DM_GAME_DT_STEP {{"9f221e1afa65ba5443e955158ab97da8", 0x35700c, 0x34cad94}}', h)
+        self.assertIn('#define DM_GAME_DT_STEP {{"9f221e1afa65ba5443e955158ab97da8", 0x35700c, 0x34cad94, 0x34cada8}}', h)
         self.assertIn('#define DM_GAME_NDT_STEP 1', h)
         self.assertIn('#define DM_GAME_NDT_STEP 0', game.header_one(game.load('040074A01BF12000')))   # no key: no row
 
