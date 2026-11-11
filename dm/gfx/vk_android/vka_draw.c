@@ -322,7 +322,8 @@ void vka_rp_end(void) {
     g_zlog_pass = 0;
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
     if (R.classic) vk.vkCmdEndRenderPass(g_cb); else vk.vkCmdEndRendering(g_cb);
-    vka_barrier(g_cb);   // the pass's writes before whatever reads them next (copies, the present, the next pass's samples)
+    // DM_VK_PASS_BAR=0 (live): a probe only, no barrier at a pass's end (later readers may see the pass unfinished): what the full barrier costs a tiler, as an upper bound
+    if (VKA_ENV("DM_VK_PASS_BAR", 1)) vka_barrier(g_cb);   // the pass's writes before whatever reads them next (copies, the present, the next pass's samples)
     vka_xp_ts(g_cb, 1);
     bcrt_flush();        // block-compressed targets drawn through shadows: their blocks back (bcrt_attach)
     R.on = 0; vka_tex_feedback(NULL, NULL, 0);
