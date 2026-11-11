@@ -356,6 +356,31 @@ static void unref_locked(vka_img *im) {
     uint64_t f = im->last_fence ? im->last_fence : (vka_fence_last() + 1);
     vka_after(f, img_destroy, im);
 }
+// Render targets kept after their texture's Finalize (DM_VK_IMG_KEEP=<frames>, live, default 8; 0: destroyed at once, as before). Ocarina of Time finalizes its bloom
+// chain (960x540 down to 30x16, R11G11B10) and a few other targets every 10-20 frames and initializes new texture objects over the same storage the next frame: each time
+// the images were destroyed and the same ones made again, 147 in 175 frames in Link's house (DM_VK_IMG_CHURN, Pixel 10 Pro XL, 2026-11-11), each with its own allocation.
+// An image the GPU drew (gpu_owned; not soft, sparse, zero-shared, held or video) whose last texture goes is kept here for that many frames, out of the live list; a texture
+// of the same storage and shape made meanwhile takes it back (vka_tex_get), with what the GPU last drew there, as the storage would hold it on the Switch
+enum { NGRAVE = 32 };
+static struct { vka_img *im; uint64_t frame; } g_grave[NGRAVE]; static int g_ngrave; static uint64_t g_grave_kept, g_grave_back;
+static void grave_free(int i) {   // caller holds g_tmu
+    vka_img *im = g_grave[i].im; g_grave[i] = g_grave[--g_ngrave];
+    vka_after(im->last_fence ? im->last_fence : (vka_fence_last() + 1), img_destroy, im);
+}
+static void grave_expire(uint64_t now, int keep) { for (int i = 0; i < g_ngrave;) if (now - g_grave[i].frame > (uint64_t)keep) grave_free(i); else i++; }
+static void unref_keep_locked(vka_img *im) {   // a texture's Finalize: unref_locked, or the image kept for a later texture over the same storage
+    uint64_t vka_frame(void); int keep = VKA_ENV("DM_VK_IMG_KEEP", 8);
+    if (im->refs != 1 || keep <= 0 || !im->gpu_owned || im->soft || im->rs || im->m.z || im->holds || im->zold || im->is_video || im->bytes > (64ull << 20)) { unref_locked(im); return; }
+    uint64_t now = vka_frame(); grave_expire(now, keep);
+    atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release);
+    im->refs = 0;
+    map_del_im(im);
+    for (int i = 0; i < g_nlive; i++) if (g_live[i] == im) { g_live[i] = g_live[--g_nlive]; g_live_gen++; break; }
+    for (int i = 0; i < g_nbig; i++) if (g_big[i] == im) { g_big[i] = g_big[--g_nbig]; break; }
+    g_img_bytes -= im->bytes;
+    if (g_ngrave == NGRAVE) { int o = 0; for (int i = 1; i < g_ngrave; i++) if (g_grave[i].frame < g_grave[o].frame) o = i; grave_free(o); }
+    g_grave[g_ngrave++] = (typeof(g_grave[0])){im, now}; g_grave_kept++;
+}
 
 // Textures of one memory and shape share an image (one storage, many texture objects: a clear through one and a present through another meet), and so do ones of another
 // uncompressed colour format of the same texel size whose formats (storage and view) the image's format list takes: they see the image through views in their own format.
@@ -1735,6 +1760,18 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
         // draws it again, and a large depth buffer is not made twice), but not one whose content came from the storage: the new pool's storage is the new texture's content,
         // and its pages were never protected for that image, so its tracking would not see the CPU's writes there and it kept the old pool's texels (tiles of the scene
         // before; docs/reference/nvn-objects.md "An image of a finalized pool taken over with its old content")
+        if (g_ngrave && t->mem) {   // (Render targets kept after their texture's Finalize, above)
+            uint64_t vka_frame(void); grave_expire(vka_frame(), VKA_ENV("DM_VK_IMG_KEEP", 8));
+            for (int i = 0; i < g_ngrave; i++) if (same_shape(g_grave[i].im, t, &f, 1)) {
+                vka_img *k = g_grave[i].im; g_grave[i] = g_grave[--g_ngrave]; g_grave_back++;
+                if (g_nlive == g_livecap) { g_livecap = g_livecap ? g_livecap * 2 : 256; g_live = realloc(g_live, (size_t)g_livecap * sizeof *g_live); }
+                g_live[g_nlive++] = k; g_live_gen++; g_img_bytes += k->bytes;   // (refs 0: the search below takes the reference)
+                if (g_grave_back <= 4 || !(g_grave_back & (g_grave_back - 1)))
+                    VLOG("texture serial %llu %ux%u format %#x: the image of finalized serial %llu over the same storage taken back (%llu so far, %llu kept; DM_VK_IMG_KEEP)",
+                         (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, (unsigned long long)k->serial, (unsigned long long)g_grave_back, (unsigned long long)g_grave_kept);
+                break;
+            }
+        }
         for (int i = 0; i < g_nlive && !im; i++) if (t->mem && same_shape(g_live[i], t, &f, 1) && !(g_live[i]->base && sparse_gpu(t, &f)) && (!img_pool_dead(g_live[i]) || g_live[i]->gpu_owned)) {
             im = g_live[i]; im->refs++;
             int revived = im->pdead;
@@ -2008,7 +2045,7 @@ void mtl_tex_release(tex_t *t) {
     smap_ent *e = map_get(t->serial); vka_img *im = e ? e->im : NULL;
     if (e) map_del(t->serial);
     cpuw_take(t->serial, 0);
-    if (im) unref_locked(im);
+    if (im) unref_keep_locked(im);
     pthread_mutex_unlock(&g_tmu);
 }
 // Linear textures the GPU wrote in this submission. Metal makes a linear texture on the pool buffer, so what the GPU renders there is in guest memory for the CPU to read
