@@ -38,7 +38,7 @@ static struct {
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static APerformanceHintSession *g_s; static int g_state;   // 0 not tried, 1 usable, -1 not available / off
 enum { MAXT = 16 };
-static int32_t g_tid[MAXT]; static int g_nt, g_dirty;
+static int32_t g_tid[MAXT]; static uint8_t g_guest[MAXT]; static int g_nt, g_dirty, g_guests_off;   // g_guest: added by adpf_guests; g_guests_off: a session with them was refused
 static int64_t g_target = 16666667;
 
 static int avail(void) {
@@ -64,10 +64,27 @@ static int avail(void) {
     g_state = 1;
     return 1;
 }
+static void session_make(void);
+// A thread that has exited makes the platform refuse the whole thread list (Echoes of Wisdom's intro movie thread, added by adpf_guests: no session at all, 27 -> 23 fps,
+// 2026-11-11), so exited ones leave the list first; a list still refused loses the game's threads and they are not added again
 static void session_update(void) {   // g_mu held
     if (!g_dirty || !g_nt) return;
     g_dirty = 0;
+    int n = 0; char path[48];
+    for (int i = 0; i < g_nt; i++) { snprintf(path, sizeof path, "/proc/self/task/%d", g_tid[i]); if (!access(path, F_OK)) { g_tid[n] = g_tid[i]; g_guest[n++] = g_guest[i]; } }
+    g_nt = n; if (!g_nt) return;
     if (g_s && H.threads && !H.threads(g_s, g_tid, (size_t)g_nt)) return;
+    session_make();
+    int ng = 0; for (int i = 0; i < g_nt; i++) ng += g_guest[i];
+    if (!g_s && ng) {
+        n = 0; for (int i = 0; i < g_nt; i++) if (!g_guest[i]) g_tid[n++] = g_tid[i];
+        for (int i = 0; i < n; i++) g_guest[i] = 0;
+        g_nt = n; g_guests_off = 1;
+        VRED("ADPF: the session with the game's %d threads was refused: without them, and no more added (DM_VK_ADPF_GUESTS)", ng);
+        if (g_nt) session_make();
+    }
+}
+static void session_make(void) {   // g_mu held: a new session of g_tid
     if (g_s && H.close) H.close(g_s);
     g_s = NULL; int pipe = 0;
     // DM_VK_ADPF_PIPELINE=0 (restart with the session; default 1): a plain session. With 1 (API 36) the session is made as part of the graphics pipeline, whose reported
@@ -92,7 +109,7 @@ void vka_perf_thread(int nice) {
     int32_t t = (int32_t)gettid();
     pthread_mutex_lock(&g_mu);
     int k = 0; while (k < g_nt && g_tid[k] != t) k++;
-    if (k == g_nt && g_nt < MAXT) { g_tid[g_nt++] = t; g_dirty = 1; }
+    if (k == g_nt && g_nt < MAXT) { g_guest[g_nt] = 0; g_tid[g_nt++] = t; g_dirty = 1; }
     session_update();
     pthread_mutex_unlock(&g_mu);
 }
@@ -368,7 +385,7 @@ static void adpf_guests(const tsnap *base, const tsnap *now) {
         int32_t t = (int32_t)now->e[i].tid; int added = 0, nt;
         pthread_mutex_lock(&g_mu);
         int k = 0; while (k < g_nt && g_tid[k] != t) k++;
-        if (k == g_nt && g_nt < MAXT) { g_tid[g_nt++] = t; g_dirty = 1; added = 1; session_update(); }
+        if (!g_guests_off && k == g_nt && g_nt < MAXT) { g_guest[g_nt] = 1; g_tid[g_nt++] = t; g_dirty = 1; added = 1; session_update(); added = !g_guests_off; }
         nt = g_nt;
         pthread_mutex_unlock(&g_mu);
         if (added) VLOG("ADPF: the game's thread '%s' (%.0f %% of the last %.1f s) joins the session, now %d threads (DM_VK_ADPF_GUESTS)", nm, 100.0 * d / win, win / 1e9, nt);
