@@ -474,6 +474,7 @@ static VkResult submit_x(VkCommandBuffer cb, uint64_t signal, uint32_t nwait, co
 // The queue idle, bounded by the hang time: the timeline up to the last value handed to it (the present's copies wait for no more), then vkQueueWaitIdle for the rest
 int vka_queue_idle(void) {
     if (vka_hung()) return 0;
+    vka_exec_async_wait();
     uint64_t q = vka_fence_queued();
     VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &V.tl, .pValues = &q};
     VkResult r = q ? vk.vkWaitSemaphores(V.dev, &wi, vka_hang_ns()) : VK_SUCCESS;
@@ -890,6 +891,7 @@ VkCommandBuffer vka_up_point(VkCommandBuffer cb) {
 }
 void vka_up_flush(void) {
     if (g_ui < 0) return;
+    vka_exec_async_wait();   // after the commits handed to the encoder thread (vka_exec.c "Asynchronous commits"), as recorded
     unsigned k = (unsigned)g_ui; g_ui = -1;
     VkCommandBuffer cb = g_ub[k].cb;
     vka_barrier(cb);   // everything the batch wrote, for every later submission on the queue
