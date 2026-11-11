@@ -1309,11 +1309,6 @@ static VkPipeline cs_obtain(vka_shader *cs, const vka_layout *lay, int prewarm, 
     pc_open();
     uint64_t t0 = now_ns();
     uint32_t pin = (cs->e->flags & DMSH_VK_F_SUBGROUP) ? vka_shader_sg_pin(DMSH_VK_STAGE_CS) : 0;
-    // DM_VK_CS_SG=<key>:<lanes>,... (restart, test): those compute programs pinned to that many lanes instead, the pin or half of it (a 64-lane module is right on 32 too:
-    // vka_shader.c sg_plan). To try 32 on Ocarina of Time's latency-bound agl pfx d5d7cbfd0add31f6 on PowerVR (its LDS shuffles' barriers wait for fewer lanes)
-    { const char *e = VKA_GETENV("DM_VK_CS_SG"); char kx[18]; const char *m;
-      if (pin && e && *e && (snprintf(kx, sizeof kx, "%016llx:", (unsigned long long)cs->key), m = strstr(e, kx))) {
-          unsigned n = (unsigned)atoi(m + 17); if ((n == pin || n * 2 == pin) && n >= V.subgroup_min && n <= V.subgroup_max) { pin = n; VLOG("compute %016llx: subgroups pinned to %u lanes (DM_VK_CS_SG)", (unsigned long long)cs->key, n); } } }
     VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rsg = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, .requiredSubgroupSize = pin};
     int spill = 0;   // shared memory in the spill buffer (vka_draw.c spill_dispatch): dispatched in parts with a base workgroup
     for (unsigned i = 0; i < cs->e->bind_count; i++) if (cs->b[i].kind == DMSH_VK_KIND_SHARED_SPILL) spill = 1;
