@@ -69,6 +69,9 @@ static inline double vka_env_c(vka_envc *c, const char *key, double def) {
 }
 #define VKA_ENVF(key, def) ({ static vka_envc c_; vka_env_c(&c_, key, def); })
 #define VKA_ENV(key, def) ((int)VKA_ENVF(key, def))
+// getenv(key) for a string switch read per draw or dispatch: while the switch is unset nothing reads the environment again until a live change (vka_env_gen), a set one is read
+// each call as before. Bionic's getenv walks the whole environment with strncmp: these per-draw reads were 4.7 % of the replay thread (Ocarina of Time, Pixel 10 Pro XL)
+#define VKA_GETENV(key) ({ static _Atomic uint32_t g_; uint32_t n_ = atomic_load_explicit(&vka_env_gen, memory_order_acquire); const char *v_ = NULL;                                    if (atomic_load_explicit(&g_, memory_order_relaxed) != n_ && !(v_ = getenv(key))) atomic_store_explicit(&g_, n_, memory_order_relaxed); v_; })
 int vka_env_str(const char *key, char *out, size_t n);   // a string switch as live control sees it (1 = set); not cached: for switches read rarely
 void vka_floor_span(uint64_t frame, uint64_t ns);   // vka_exec.c: a submission of frame ended ns after the frame began (the adaptive floor)
 void vka_floor_stats(char *b, size_t n);
