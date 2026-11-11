@@ -55,7 +55,8 @@ Measured on an M6 Mac with 16 GB, headless, on one walk with camera turns (`walk
   - Current: 17.4-17.7 fps, GPU p50 50 ms, replay recording 29 ms a frame (CPU 23.5), since idle scratch blocks stay 2 s (`vka_dev.c` `sblk_trim`). Before it, 13.2-14.5 fps, GPU 57-62 ms, recording 44 ms: the replay made and freed about 35 MiB of 16 MiB scratch blocks a frame (1,344 `memory:` lines in one run, 19 after), and `vkAllocateMemory` / `vkFreeMemory` took up to a fifth of its thread (simpleperf).
   - Probes, live (pictures not checked closely; the user saw only the flashes that were there before): no pass-end barrier (`DM_VK_PASS_BAR=0`) 18.7-19.1 fps, GPU 46 ms; with the five `FoliageShader.sharcb` compute programs skipped as well (`58f47abfa0a84773`, `e855420a39e60874`, `92247831f700213f`, `cee08c634ef1f343`, `5a2e37058f21c8a5`, all indirect) 20.1 fps, GPU 40 ms. The house has no foliage, yet the five cost 8-13 ms of GPU a frame (`58f47abf` alone 3-6 ms); skipping them outdoors would drop the grass.
   - Tried and dropped: the commit's end and `vkQueueSubmit` on the encoder thread (8428c50e, reverted): 11.4-11.8 fps against 14.0-14.5, the driver's submits 14.5 ms a frame from that thread instead of 9.
-  - Open: the narrow pass end (`DM_VK_PASS_BAR=2`, the default) measured +0.4 fps on a phone already throttling; to be measured cool. The game makes a new 1000x1000x3 depth texture (format `0x32`) every few frames, each with zeroed memory and then memory of its own (`vka_tex.c` `img_own`): not yet looked at.
+  - Tried and dropped: a pass end whose barrier left out the vertex stages (7d80f079, reverted): 14.4-15.9 fps against 14.8-15.0 with the full barrier, live A/B/A; only no barrier at all gained.
+  - Open: the game makes a new 1000x1000x3 depth texture (format `0x32`) every few frames, each with zeroed memory and then memory of its own (`vka_tex.c` `img_own`): not yet looked at.
 
 ## Dynamic resolution
 
