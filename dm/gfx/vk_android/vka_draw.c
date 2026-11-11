@@ -2879,6 +2879,17 @@ void vka_dobj_census(uint64_t frame) {
     }
     free(g_do); g_do = t; g_do_frame = frame;
 }
+// DM_VK_IND_PEEK=<hex key>,... (live, diagnostic): the group counts an indirect dispatch of those compute programs read, logged once its submission is done (at most 64 lines):
+// whether a dispatch the GPU times at milliseconds had any work
+typedef struct { uint64_t key; const uint32_t *p; } ind_peek_t;
+static void ind_peek_log(void *a) { ind_peek_t *q = a; VLOG("indirect dispatch of %016llx read groups %u x %u x %u", (unsigned long long)q->key, q->p[0], q->p[1], q->p[2]); free(q); }
+static void ind_peek(uint64_t key, VkBuffer ib, VkDeviceSize io) {
+    const char *k = VKA_GETENV("DM_VK_IND_PEEK"); char kx[17]; static _Atomic int n; vka_span sp;
+    if (!k || !*k) return; snprintf(kx, sizeof kx, "%016llx", (unsigned long long)key); if (!strstr(k, kx) || atomic_load(&n) >= 64 || !vka_scratch(12, 4, &sp)) return;
+    atomic_fetch_add(&n, 1);
+    VkBufferCopy c = {io, sp.off, 12}; vk.vkCmdCopyBuffer(g_cb, ib, sp.buf, 1, &c);   // (the submission's end makes it visible to the host)
+    ind_peek_t *q = malloc(sizeof *q); if (!q) return; q->key = key; q->p = (const uint32_t *)sp.ptr; vka_after(vka_fence_last() + 1, ind_peek_log, q);
+}
 void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
     if (!d->inited) vka_dstate_reset(d);
@@ -3030,7 +3041,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (vka_gp_active) vka_gp_note('c', sh[5]->key, 0, dp->ind ? 0 : (uint64_t)(dp->x > 0 ? dp->x : 0) * (uint64_t)(dp->y > 0 ? dp->y : 0) * (uint64_t)(dp->z > 0 ? dp->z : 0));
     vka_rw_pre(g_cb);   // DM_VK_RANGE_WATCH
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
-    if (dp->ind) vk.vkCmdDispatchIndirect(g_cb, ib, io);
+    if (dp->ind) { vk.vkCmdDispatchIndirect(g_cb, ib, io); ind_peek(sh[5]->key, ib, io); }
     else if (dp->x > 0 && dp->y > 0 && dp->z > 0) {
         if (sb && (uint64_t)dp->x * dp->y * dp->z > ns) spill_dispatch((uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z, ns);
         else vk.vkCmdDispatch(g_cb, (uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z);
