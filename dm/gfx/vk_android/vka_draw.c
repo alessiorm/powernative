@@ -2097,9 +2097,12 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                   if (r->what == VKA_R_BUF && r->binding == b && (uint64_t)ix * 4 + 4 <= r->size) { uint64_t a = r->addr + (uint64_t)ix * 4;
                       if (plat_mem_write(a, &v, 4)) memcpy((void *)(uintptr_t)a, &v, 4); } } } } }   // (shim pages refuse process_vm_writev: written in place)
     if (make_images(d, sh, 1)) { vka_rp_end(); make_images(d, sh, 0); }
-    if (R.on && R.bar_pending && bar_hazard(sh, d)) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
-    if (vka_vx_owed && vx_reads_images(sh)) { if (R.on) { g_pass_wrote = 1; vka_rp_end(); } if (vka_vx_owed) vka_barrier(g_cb); }   // (Pass ends: vertex stages after a narrow one)
-    if (!g_pass_wrote && draw_writes(sh, d)) g_pass_wrote = 1;
+    if (R.on && R.bar_pending && bar_hazard(sh, d)) { g_bar_late++; g_pass_wrote = 1; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
+    {   // (Pass ends) after a narrow pass end: a draw whose vertex stages read an image, or one that writes memory (an earlier pass may have read it), takes the full barrier first
+        int w = draw_writes(sh, d);
+        if (vka_vx_owed && (w || vx_reads_images(sh))) { if (R.on) { g_pass_wrote = 1; vka_rp_end(); } if (vka_vx_owed) vka_barrier(g_cb); }
+        if (w) g_pass_wrote = 1;
+    }
     uint64_t tstats = 0;   // DM_VK_TEX_STATS: this draw's fragment shader, its inputs' level 0 scanned and logged
     if (sh[1] && !d->rast_discard && ((vka_nan_on() >= 2 && vka_nan_probe(sh[1]->key)) || (vka_texstats_probe(sh[1]->key) && (tstats = sh[1]->key)))) {   // DM_VK_NANSCAN_FS: this draw's sampled textures, scanned before it
         char why[8]; int n = vka_walk(&d->b, 1, sh[1]->e, sh[1]->b, sh[1]->lib->h->ssbo_align, 0, rd_cb, NULL, g_res, 512, NULL, why, sizeof why), m = 0;
