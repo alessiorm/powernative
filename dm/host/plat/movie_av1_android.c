@@ -121,3 +121,9 @@ int mav1_decode(mav1 *a, const uint8_t *data, size_t n, mav1_picture *out) {
     *out = (mav1_picture){a->shown, a->shown + (size_t)a->shown_w * a->shown_h, (size_t)a->shown_w, (size_t)a->shown_w, a->shown_w, a->shown_h, a->bt709 ? 2 : 1, a->full};
     return 1;
 }
+
+// Frame-parallel dav1d (BananaNative v0.3.1's hle_movie_av1.c, profile av1_decoder dav1d): not in this decoder, which decodes one packet at a time on AMediaCodec.
+// shortcut: never asynchronous here, so hle_codec_video.c keeps calling mav1_decode; port hle_movie_av1.c's frame-parallel path if a profile's av1_decoder dav1d is needed on Android
+int mav1_async(const mav1 *a) { (void)a; return 0; }
+int mav1_send(mav1 *a, const uint8_t *data, size_t n, int64_t ts, mav1_emit emit, void *ctx) { (void)a; (void)data; (void)n; (void)ts; (void)emit; (void)ctx; return 0; }
+int mav1_flush(mav1 *a, mav1_emit emit, void *ctx) { (void)a; (void)emit; (void)ctx; return 0; }
