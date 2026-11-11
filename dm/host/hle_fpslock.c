@@ -358,9 +358,11 @@ int dm_fps_lock_rates(void) {
 #define DECOUPLE_ORIG 0x1ad50d08u   // sdiv w8, w8, w21
 #define DECOUPLE_LDR 0xb9405e88u    // ldr w8, [x20, #0x5c]
 static int g_decoupled;   // 1 once the controller reads the measured rate (sead_pin holds the interval only then)
+static int g_decouple_want;   // decoupling on with the profile's fps_decouple, not yet in place (menus before the first gameplay frame): sead_pin holds the interval already
 static void sead_decouple(const lock_t *L, uint64_t ctl) {
     static int on = -1, patched, nlog;
     if (on < 0) { const char *e = getenv("DM_FPS_DECOUPLE"); on = !e || atoi(e) != 0; if (!on) LOG("main: frame rate decoupling off (DM_FPS_DECOUPLE=0)"); }
+    g_decouple_want = PLAT_ANDROID && on && g_decouple_off && L->nderef >= 1 && patched >= 0 && !g_decoupled;
     if (!PLAT_ANDROID || !on || !g_decouple_off || L->nderef < 1) return;   // Android only: elsewhere presentation still follows the game's interval
     uint64_t app = 0, fw = 0; int64_t ticks = 0;
     if (!rd((uint64_t)(uintptr_t)(base + L->ptr_off), &app, 8) || !app || !rd(app + L->deref[0], &fw, 8) || !fw || !rd(fw + 0xe8, &ticks, 8) || ticks <= 0) return;
@@ -396,7 +398,10 @@ static void sead_pin(uint64_t ctl, int on) {
     int32_t *p = (int32_t *)(uintptr_t)(ctl + 4);
     // Only with the decoupling in place: without it the game steps its world by 60 / interval, so held at 1 below 60 fps it runs slow (Donkey Kong Bananza at
     // ~22 fps on the Pixel 10 Pro XL: a third of its speed; our profile has no fps_decouple). Then the game keeps switching its interval itself, as before the merge
-    if (on && en && g_decoupled) {
+    // Before it, with the decoupling on and still to come (Donkey Kong Bananza's menus, whose framework timer is not read yet: the game kept its own interval 2, 30 fps,
+    // where v0.2.7 held 60): held too. shortcut: until the decoupling lands the world steps 1/60 s a frame, so a menu under 60 fps runs a little slow; DKB decouples
+    // at its first gameplay frame. Upgrade if a game stays undecoupled in play (a [RED] decoupling line clears g_decouple_want)
+    if (on && en && (g_decoupled || g_decouple_want)) {
         if (v[1] != 1) { g_pin_orig = v[1]; dm_guest_write_prepare(p, 4); __atomic_store_n(p, 1, __ATOMIC_RELAXED);
                          if (nlog++ < 4) LOG("main: frame-rate controller held at interval 1 (its longest was %d): the GPU or the frame limiter paces the game (DM_FPS_PIN)", g_pin_orig); }
     } else if (g_pin_orig && v[1] == 1) { dm_guest_write_prepare(p, 4); __atomic_store_n(p, g_pin_orig, __ATOMIC_RELAXED); LOG("main: frame-rate controller's longest interval back to %d", g_pin_orig); g_pin_orig = 0; }
