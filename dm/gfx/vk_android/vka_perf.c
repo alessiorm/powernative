@@ -96,6 +96,11 @@ void vka_perf_thread(int nice) {
     session_update();
     pthread_mutex_unlock(&g_mu);
 }
+// The game's own busy threads into the session too (DM_VK_ADPF_GUESTS, live, default 1; 0 adds no more). Echoes of Wisdom on the Pixel 10 Pro XL (Perfetto, 2026-11-11): the main
+// thread slept 6.4 of 10 s waiting for its job threads, those waited ~0.85 s each for a core, and the cores they ran on averaged 587-698 of 3052 MHz: the session held only
+// the submitting and replay threads, so nothing told the governor the job threads carry the frame. Every 2 s the sampler (ts_main) adds the guest threads ("0x<handle> …",
+// hle_thread.c) that ran at least 10 % of that window, while the session has room (16 threads). shortcut: never removed; a scene change keeps its old threads in
+// (adpf_guests, after the sampler below)
 // Once per frame, on the thread that presents (mtl_present): the present period the game asked for, and this thread's CPU time since its last present as the work done
 // DM_VK_ADPF_SPAN=p (live; default 0 = off): the reports with GPU time say how long the frame's work took, not how long the frame was shown. Without it the total
 // duration of each report is the wall time between two presents, which is the present period itself: every report reads "exactly on target" whatever the work took
@@ -277,6 +282,7 @@ void vka_tex_new_stats(uint64_t *n, uint64_t *ns);   // vka_tex.c: new images an
 // threads carry "<handle> <guest name>" (hle_thread.c), the replay's "vk-…". A loading hitch whose own thread is idle then says who ran: the game's loader, a vk- thread, nobody
 enum { TS_MAX = 192, TS_RING = 16, TS_REQ = 16 };
 typedef struct { uint64_t t; int n; struct { int tid; uint64_t ns; } e[TS_MAX]; } tsnap;
+static void adpf_guests(const tsnap *base, const tsnap *now);   // the game's busy threads into the ADPF session (above)
 static tsnap g_ts[TS_RING]; static unsigned g_tsn;
 static struct { uint64_t f, since; int state; char s[220]; } g_tsq[TS_REQ];   // state 1 = asked, 2 = answered (under g_tsmu)
 static pthread_mutex_t g_tsmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_tscv = PTHREAD_COND_INITIALIZER;
@@ -344,9 +350,29 @@ static void *ts_main(void *a) {
             if (got && ok) { pthread_mutex_unlock(&g_tsmu); ts_busiest(base, tmp, b, sizeof b); pthread_mutex_lock(&g_tsmu); }
             if (g_tsq[q].f == fq && g_tsq[q].state == 1) { memcpy(g_tsq[q].s, b, sizeof b); g_tsq[q].state = 2; }   // (else a newer frame took the slot meanwhile: asked again)
         }
-        if (ok) { g_ts[g_tsn++ % TS_RING] = *tmp; next = ts_now() + (uint64_t)ts_period_ms() * 1000000ull; }
+        if (ok) { g_ts[g_tsn++ % TS_RING] = *tmp; next = ts_now() + (uint64_t)ts_period_ms() * 1000000ull;
+                  if (g_tsn > 8 && g_tsn % 8 == 0) { *base = g_ts[(g_tsn - 9) % TS_RING]; pthread_mutex_unlock(&g_tsmu); adpf_guests(base, tmp); pthread_mutex_lock(&g_tsmu); } }
     }
     return NULL;
+}
+static void adpf_guests(const tsnap *base, const tsnap *now) {
+    if (!VKA_ENV("DM_VK_ADPF_GUESTS", 1) || !avail() || now->t <= base->t) return;
+    uint64_t win = now->t - base->t;
+    for (int i = 0; i < now->n; i++) {
+        uint64_t prev = 0; for (int j = 0; j < base->n; j++) if (base->e[j].tid == now->e[i].tid) { prev = base->e[j].ns; break; }
+        uint64_t d = now->e[i].ns > prev ? now->e[i].ns - prev : 0;
+        if (d * 10 < win) continue;
+        char path[64], nm[32] = ""; snprintf(path, sizeof path, "/proc/self/task/%d/comm", now->e[i].tid);
+        FILE *f = fopen(path, "re"); if (f) { if (fgets(nm, sizeof nm, f)) nm[strcspn(nm, "\n")] = 0; fclose(f); }
+        if (strncmp(nm, "0x", 2)) continue;   // the game's threads only (the replay's own join through vka_perf_thread)
+        int32_t t = (int32_t)now->e[i].tid; int added = 0, nt;
+        pthread_mutex_lock(&g_mu);
+        int k = 0; while (k < g_nt && g_tid[k] != t) k++;
+        if (k == g_nt && g_nt < MAXT) { g_tid[g_nt++] = t; g_dirty = 1; added = 1; session_update(); }
+        nt = g_nt;
+        pthread_mutex_unlock(&g_mu);
+        if (added) VLOG("ADPF: the game's thread '%s' (%.0f %% of the last %.1f s) joins the session, now %d threads (DM_VK_ADPF_GUESTS)", nm, 100.0 * d / win, win / 1e9, nt);
+    }
 }
 void mtl_frame_extra(uint64_t f, char *out, size_t n) {
     static uint64_t proom, psub, penc, psave, ppw, ppl, pplb, ppln, pgv, pwr, pwo, pt, psc, pnn, pnns; static int init;
