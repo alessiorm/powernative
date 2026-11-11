@@ -8,7 +8,6 @@ uint64_t mtl_completed_fence(void) { return vka_done(); }   // submissions the G
 // shortcut: no reference counts; a program or texture finalized while a later queue replay still names it is read after the game freed it. Upgrade if nvn_queue.inc ever replays late on Android
 void mtl_prog_snapshot(prog_t *copy, const prog_t *source) { *copy = *source; }
 void mtl_prog_unpin(prog_t *p) { (void)p; }
-void mtl_prog_forget(const prog_t *p) { (void)p; }   // the replay binds programs per draw from the recorded state: no saved bindings to drop
 void mtl_tex_pin(uint64_t serial) { (void)serial; }
 void mtl_tex_unpin(uint64_t serial) { (void)serial; }
 
