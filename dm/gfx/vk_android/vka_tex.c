@@ -313,8 +313,17 @@ static int pad_sparse(vka_img *im, const VkImageCreateInfo *ci0, const vka_fmt *
     return 1;
 }
 
+// DM_VK_IMG_CHURN=n (live, diagnostic): the next n images made and destroyed, one line each (which images a scene makes and lets go again, frame after frame)
+static void churn_log(char what, const vka_img *im) {
+    static int last; static _Atomic int left; int n = VKA_ENV("DM_VK_IMG_CHURN", 0); if (n != last) { last = n; atomic_store(&left, n); }
+    if (n <= 0 || atomic_fetch_sub(&left, 1) <= 0) return;
+    uint64_t vka_frame(void);
+    VLOG("image %s: serial %llu %ux%u layers %u levels %u format %#x %.2f MiB at %p mode %d gpu_owned %d zero-shared %d, frame %llu", what == '+' ? "made" : "destroyed", (unsigned long long)im->serial,
+         im->w, im->h, im->layers, im->levels, im->d.format, im->bytes / 1048576.0, (const void *)im->mem, im->mode, im->gpu_owned, im->m.z != 0, (unsigned long long)vka_frame());
+}
 static void img_destroy(void *arg) {
     vka_img *im = arg;
+    churn_log('-', im);
     if (im->zold) { img_destroy(im->zold); im->zold = NULL; }   // (the zero-shared image it left: no holder is left either)
     for (view_ent *v = im->views, *n; v; v = n) { n = v->next; vk.vkDestroyImageView(V.dev, v->v, NULL); free(v); }
     if (im->rs) { vks_free(im->rs); vks_va_give(im->va); }   // (its binds dropped or run first)
@@ -563,7 +572,7 @@ static vka_img *img_create(const tex_t *t, const vka_fmt *f, uint32_t base) {
             if (b > base) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) { char st[256]; vks_stats(st, sizeof st);
                 VRED("sparse texture serial %llu %ux%u layers %u format %#x: levels %u-%u left out, the sparse address space is full (%s)", (unsigned long long)t->serial, t->d.width, t->d.height,
                      im->layers, t->d.format, base, b - 1, st); } }
-            return im;
+            churn_log('+', im); return im;
         }
         if (why != 1 || !sparse_sampled(t, f)) { b = base; break; }   // refused for another reason (3: the format has no sparse residency at this shape), or a GPU-written one (drawn into at level 0: no coarser start): dense from base
     }
@@ -577,6 +586,7 @@ static vka_img *img_create(const tex_t *t, const vka_fmt *f, uint32_t base) {
     if (im) { im->bfloor = b > base ? b : 0; im->bneed = need; im->dcap = (uint8_t)(capped && wlast != 2); }
     if (im && b > base && !capped) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16)
         VRED("sparse texture serial %llu %ux%u format %#x: dense from level %u (levels %u-%u left out: the sparse address space is full)", (unsigned long long)t->serial, t->d.width, t->d.height, t->d.format, b, base, b - 1); }
+    if (im) churn_log('+', im);
     return im;
 }
 // res: a sparse residency image; *why (with res, on NULL): 1 = the sparse address space is full, 2 = refused otherwise (a dense one may be made), 3 = the format has no sparse
