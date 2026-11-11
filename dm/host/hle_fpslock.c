@@ -509,6 +509,20 @@ static void dt_step_tick(void) {
     else LOG("main: the game's own time step again, capped at 1/30 s (DM_DT_STEP=0)");
 }
 
+// Hold 60 fps (from BananaNative v0.3.11; DM_FPS_HOLD60=1 at start, the Android launcher's Game settings; its in-game panel live: nxhost_fps_hold60_set). Here only for the
+// host's frame step (hle_nvn.c fstep_hold, Ocarina of Time): frames are not held longer than the cap's vsyncs and a late frame's time is paid back one extra step a frame.
+// shortcut: upstream's fps_steps rows (Mario Kart World's mode 1) are not in this tree, so the toggle does nothing for those games here
+static _Atomic int g_hold60 = -1;
+__attribute__((visibility("default"))) void nxhost_fps_hold60_set(int on) { atomic_store(&g_hold60, on != 0); LOG("main: hold 60 fps %s (the launcher's in-game panel)", on ? "on" : "off"); }
+static int hold60_on(void) {
+    int v = atomic_load(&g_hold60);
+    if (v >= 0) return v;
+    const char *e = getenv("DM_FPS_HOLD60"); int was = -1; v = e && atoi(e) > 0;
+    if (atomic_compare_exchange_strong(&g_hold60, &was, v) && v) LOG("main: hold 60 fps on (DM_FPS_HOLD60=1)");
+    return atomic_load(&g_hold60);
+}
+int dm_fps_hold60(void) { return PLAT_ANDROID && hold60_on(); }
+
 void dm_fps_lock_tick(void) {
     fps_limit_wait();
     dynamic_resolution_tick();   // separate from the FPS cap

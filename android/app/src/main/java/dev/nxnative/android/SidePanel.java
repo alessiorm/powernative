@@ -450,6 +450,13 @@ final class SidePanel extends FrameLayout {
             full.setOnCheckedChangeListener((b, on) -> { Prefs.decouple(act, game(), on); Native.decoupleSet(on); });
             box.addView(full);
         }
+        if (Prefs.steps(game())) {   // Hold 60 fps: one step a frame at the cap of 60 (Game settings has the same), live in the host
+            android.widget.CheckBox hold = new android.widget.CheckBox(act);
+            hold.setText("Hold 60 fps: never drop to 30, no frame holds");
+            hold.setChecked(Prefs.hold60(act, game()));
+            hold.setOnCheckedChangeListener((b, on) -> { Prefs.hold60(act, game(), on); Native.hold60Set(on); });
+            box.addView(hold);
+        }
         fpsNow = note("");
         {   // every game: the choice also sets the present's scaling of the window to the screen (not only a game's own upscaler network); right under the frame rate cap
             GameUpscaler.rows(act, game(), box);
