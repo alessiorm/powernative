@@ -30,7 +30,10 @@ def frame_step(ctx):
         emit(w)
     emit(B(here(), site + 4))
     emit(0x1e201828); emit(B(here(), site + 4))   # orig: fdiv s8,s1,s0; back
-    fs_put(site, [B(site, start)], 'frame ratio: the host\'s step × base rate / 60 instead of base rate / the game\'s frame rate (state page target fps; 0 = the game\'s ratio)')
+    # Lichii's add-ons (upstream's opt-in options) at their v131072 offsets: that build only (the docs' dry run, build_id None, lists this function's own sites)
+    unlock = lichii_options(ctx, site, start) if getattr(ctx, 'build_id', None) == 'e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348000000000000000000000000' else None
+    fs_put(site, [B(site, unlock or start)], "frame ratio: the host's step × base rate / 60 instead of base rate / the game's frame rate (state page target fps; 0 = the game's ratio)"
+           + ('; FPS Unlock (state +0x38 bit 2) first: the step from the guest clock' if unlock else ''))
     dynamic_resolution(ctx)
 
 # The game's dynamic resolution (game__gfx__DynamicResolutionParam: LoadThreshold, ReduceCounterMax, IncreaseCounterMax and a list of levels, each a ResolutionReduceScale and a
@@ -57,6 +60,81 @@ def dynamic_resolution(ctx):
     fs_put(site, [B(site, start)], 'dynamic resolution level: 0 (full resolution) unless state +0x40 (DM_DYNAMIC_RESOLUTION) runs the game\'s choice')
     ctx.capabilities.add('DYNAMIC_RESOLUTION')
 
+def lichii_options(ctx, game_step, ratio_stub):
+    """Native equivalents of Lichii's resolution, texture pool and frame timing add-ons. → the FPS Unlock stub's start, which frame_step puts at game_step (its own
+    frame-ratio site): with the flag clear it goes on to ratio_stub, frame_step's host-step ratio, instead of the original division"""
+    here, emit, site, put, state = ctx.here, ctx.emit, ctx.site, ctx.put, ctx.state
+
+    resolution, full_scale = 0x805bd0, 0x80640c
+    site(resolution, 'e8410036')             # tbz w8,#0,full_scale
+    start = here()
+    emit(0xa9bf47f0)                       # stp x16,x17,[sp,#-16]!
+    emit(ADRP(16, here(), state))
+    emit(0xb9403a10)                       # ldr w16,[x16,#0x38]
+    emit(0x37000090)                       # tbnz w16,#0,full
+    emit(0x36000068)                       # tbz w8,#0,full (original condition)
+    emit(0xa8c147f0)                       # ldp x16,x17,[sp],#16
+    emit(B(here(), resolution + 4))
+    emit(0xa8c147f0)                       # full: ldp x16,x17,[sp],#16
+    emit(B(here(), full_scale))
+    put(resolution, [B(resolution, start)], 'Max Resolution: optional full-scale branch of the dynamic resolution controller')
+
+    texture_pool = 0xc2a36c
+    site(texture_pool, 'e82701a9')           # stp x8,x9,[sp,#0x10]
+    start = here()
+    emit(0xa9bf47f0)                       # stp x16,x17,[sp,#-16]!
+    emit(ADRP(16, here(), state))
+    emit(0xb9403a10)                       # ldr w16,[x16,#0x38]
+    emit(0x36080050)                       # tbz w16,#1,store
+    emit(0xd37ff908)                       # lsl x8,x8,#1
+    emit(0xa8c147f0)                       # store: ldp x16,x17,[sp],#16
+    emit(0xa90127e8)                       # stp x8,x9,[sp,#0x10] (original store)
+    emit(B(here(), texture_pool + 4))
+    put(texture_pool, [B(texture_pool, start)], 'Texture Pool x2: optional doubling of the initial graphics allocation')
+
+    # This update adds s8 to the game's accumulator. The original divides a 30 or 60 Hz
+    # reference (s1) by the integer frame-rate field; the alternative multiplies it by
+    # elapsed guest seconds. Presentation is still governed by the separate frame controller.
+    # PowerVR line: the same site as frame_step's frame ratio (main+0x6e6cc4), so frame_step asserts and puts it; the previous sample is at state +0x58
+    # (+0x40 is DM_DYNAMIC_RESOLUTION's, +0x48..+0x57 the screen shape's)
+    start = here()
+    emit(0x1e201828)                       # fdiv s8,s1,s0 (also the first sample's fallback)
+    emit(0xa9bd2fea)                       # stp x10,x11,[sp,#-48]!
+    emit(ADRP(10, here(), state))
+    emit(0xb940394a)                       # ldr w10,[x10,#0x38]
+    emit(0x3710006a)                       # tbnz w10,#2,measure
+    emit(0xa8c32fea)                       # ldp x10,x11,[sp],#48
+    emit(B(here(), ratio_stub))            # flag clear: frame_step's host-step ratio
+    emit(0xf9000bec)                       # measure: str x12,[sp,#16]
+    emit(0x3d800bf0)                       # str q16,[sp,#32]
+    ctx.counter(10, game_step)             # x10 = the host's 31.25 MHz Switch 2 clock
+    emit(ADRP(11, here(), state))
+    for word in (
+        0xf9402d6c,                       # ldr x12,[x11,#0x58] (previous sample)
+        0xf9002d6a,                       # str x10,[x11,#0x58]
+        0xb40001cc,                       # cbz x12,restore
+        0xcb0c014a,                       # sub x10,x10,x12
+        0x9e220148,                       # scvtf s8,x10
+        0x528e0beb,                       # movz w11,#0x705f
+        0x72a6612b,                       # movk w11,#0x3309,lsl #16
+        0x1e270170,                       # fmov s16,w11 (1 / 31,250,000)
+        0x1e300908,                       # fmul s8,s8,s16
+        0x1e2703f0,                       # fmov s16,wzr
+        0x1e306908,                       # fmaxnm s8,s8,s16
+        0x529999ab,                       # movz w11,#0xcccd
+        0x72a7b98b,                       # movk w11,#0x3dcc,lsl #16
+        0x1e270170,                       # fmov s16,w11 (0.1 s; cap after a stall)
+        0x1e307908,                       # fminnm s8,s8,s16
+        0x1e210908,                       # fmul s8,s8,s1
+        0x3dc00bf0,                       # restore: ldr q16,[sp,#32]
+        0xf9400bec,                       # ldr x12,[sp,#16]
+        0xa8c32fea,                       # ldp x10,x11,[sp],#48
+    ):
+        emit(word)
+    emit(B(here(), game_step + 4))
+    ctx.oot_patches = 1
+    return start
+
 MATCH_FRAME_STEP = {'main': [
     {'name': 'frame ratio from the host\'s step', 'size': 0x9b4, 'fingerprints': ['6ae2aff5344d14568e4dbaf93455e2d8278384bf892ed6c6eca87fef98fbcd1d'], 'stub': frame_step,   # v131072 main+0x6e6be0
      'others': {'dynamic resolution': {'size': 0x294, 'fingerprints': ['7af6ceb0aedf8e0c17dc08ce17fcd6a7cba6d394a0d09e3b504c6d668dc418e7']}}},   # v131072 main+0x8065e0
@@ -69,4 +147,10 @@ BINDING = [
     {'what': 'dynamic resolution held at full size', 'now': 'game', 'goal': 'game', 'purpose': 'rendering',
      'why': "the game's own dynamic-resolution level function, found by its function's fingerprint on any build that keeps the function; switchable (DM_DYNAMIC_RESOLUTION)",
      'checked': 'v131072 main: one function with this fingerprint (a leaf, x16 / x17 free), its callers and the controller read by disassembly (2026-11-08)'},
+    {'what': 'Max Resolution: optional full-scale dynamic resolution path', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
+     'why': 'the title has its own dynamic resolution controller and full-scale branch', 'blocked': 'one full build ID and branch verified'},
+    {'what': 'Texture Pool x2: optional larger initial graphics allocation', 'now': 'build', 'goal': 'game', 'purpose': 'memory',
+     'why': 'the allocator is in the game and full-scale rendering can exhaust the original pool', 'blocked': 'one full build ID and allocator call verified'},
+    {'what': 'FPS Unlock: optional elapsed-time update step', 'now': 'build', 'goal': 'game', 'purpose': 'frame rate',
+     'why': 'the game update derives a fractional step from its integer frame rate', 'blocked': 'one full build ID and update hook verified'},
 ]

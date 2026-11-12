@@ -1,4 +1,4 @@
-# Star Fox (Switch 2, update v131072). Plays on the Mac: see README.md
+# Star Fox (Switch 2, update v131072). In bring-up: see README.md
 # A custom engine ("Viper": vfs, vrender, vjob, vscript, vspirv prefixes; Windows-built, project "eclipse"), SDK 21.4.4 built for the Switch 2 (Ounce), NVN2 with DLSS. Wwise 2024.1 audio, Bullet physics.
 # Modules main, sdk, subsdk0 (movie), subsdk3 (nn::camera); subsdk1 (libc) and subsdk2 (NintendoSDK_DLSS) are not imported by main.
 # The RomFS is one archive, data.zip: a zip with a VZIP preamble whose members are stored as 64 KB LZ4 chunks, each chained to the previous one (shader_split.py viper_zip_member).
@@ -19,14 +19,21 @@ build	v131072	v131072	main=a7730d0f74d168d90422354c8317f76f	subsdk0=593524e167fe
 package	v131072
 shader_versions	v131072
 
+# ---- Graphics ----
+# Android: the game's DLSS (NVN2) runs on vka's stand-in, Snapdragon GSR2 3-pass (vka_dlss.c); the launcher's Upscaler row offers its modes, with Motion clarity
+# (DM_VK_GSR2_CLARITY) and Temporal sharpness (DM_VK_DLSS_SHARP) sliders, in Game settings and the in-game panel
+dlss_standin	1
+
 # ---- Files ----
 # main imports nothing from subsdk1 (C / libc) or subsdk2 (NintendoSDK_DLSS) that the host does not supply (dm/games/profile_guess.py modules)
 modules	main subsdk0 subsdk3 sdk
 romfs_marker	data.zip
-zip_store	.zip:.metallib
+zip_store	.zip
 
 # ---- Memory ----
-# The Switch 2's 9 GB. The NPDM declares 16 MB of system resource, so virtual address memory is on, and main never sets a heap. Measured through the prologue and the tutorial: the alias region mapped up to +8.26 GB of its 16 GB
+# The Switch 2's 9 GB. The NPDM declares 16 MB of system resource, so virtual address memory is on, and main never sets a heap.
+# Measured through the prologue and the tutorial: the alias region mapped up to +8.26 GB of its 16 GB (8.5 GB resident, 4 GB GPU).
+# On Android, phone RAM constraints require devices with 12 GB or 16 GB RAM; mem_map_limit is on by default.
 mem_reserve	0x550000000
 mem_alias	0x400000000
 mem_stack	0x10000000

@@ -57,6 +57,7 @@ uint64_t now_ns(void) { return clock_ns; }
 uint64_t guest_ns(void) { return now_ns(); }
 int dm_detclock_enabled(void) { return 0; }
 int dm_guest_as_contains(uintptr_t addr) { (void)addr; return 0; }
+int dm_aoc_usable(int index) { (void)index; return 1; }
 int dm_sdk_major(void) { return 20; }
 int dm_game_imports(const char *prefix) { (void)prefix; return 1; }
 module_t *module_of(const void *p) { (void)p; return NULL; }
@@ -157,9 +158,11 @@ static void purchased_event(void) {
     void (*init)(void) = purchase_hook("_ZN2nn2ec24InitializePurchasedEventEv");
     void (*init_all)(void) = purchase_hook("_ZN2nn2ec27InitializeAllPurchasedEventEv");
     void (*init_app)(const uint64_t *) = purchase_hook("_ZN2nn2ec27InitializeAllPurchasedEventERKNS_13ApplicationIdE");
+    void (*init_perm)(void) = purchase_hook("_ZN2nn2ec33InitializePermanentPurchasedEventEv");
     void (*finish)(void) = purchase_hook("_ZN2nn2ec22FinalizePurchasedEventEv");
     test_event *(*get)(void) = purchase_hook("_ZN2nn2ec17GetPurchasedEventEv");
     unsigned (*pop)(void *) = purchase_hook("_ZN2nn2ec20PopPurchasedItemInfoEPNS0_17PurchasedItemInfoE");
+    unsigned (*pop_uid)(void *, const void *) = purchase_hook("_ZN2nn2ec20PopPurchasedItemInfoEPNS0_17PurchasedItemInfoERKNS_7account3UidE");
     unsigned (*pop_private)(void *) = purchase_hook("_ZN2nn2ec20PopPurchasedItemInfoEPNS0_27PurchasedItemInfoForPrivateE");
     init();
     pthread_t threads[4]; purchase_reader readers[4];
@@ -174,8 +177,8 @@ static void purchased_event(void) {
     uint64_t regs[32] = {0, (uintptr_t)&ev->rh, 1, 0};
     assert(svc_thread(0x18, regs) && regs[0] == R_TIMEOUT);
     uint64_t marker = 0xfeedface;
-    assert(!pop(&marker) && !pop_private(&marker) && marker == 0xfeedface);
-    finish(); init_all(); finish(); init_app(&marker);
+    assert(!pop(&marker) && !pop_uid(&marker, &marker) && !pop_private(&marker) && marker == 0xfeedface);
+    finish(); init_all(); finish(); init_app(&marker); finish(); init_perm();
     assert(get() && g_nse == 1 && !signalled(get())); finish();
 }
 int main(void) {
