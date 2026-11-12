@@ -1,10 +1,12 @@
-// DM_VK_GPU_WARM=<us> (live, default 0 = off): a little GPU work after each game frame, so the GPU's clock governor (precise_ondemand on the Pixel 10 Pro XL) sees the GPU
+// DM_VK_GPU_WARM=<k> (live, default 0 = off): a little GPU work after each game frame (k thousand steps of an ALU loop), so the GPU's clock governor (precise_ondemand on the Pixel 10 Pro XL) sees the GPU
 // busier and clocks it up. On PowerVR the replay records a frame and the GPU then runs it, one after the other: the GPU idles while the next frame is recorded (~60 % busy)
-// and its clock stays low. Donkey Kong Bananza, Unterebene 10, 960x540, live A/B/A (2026-11-12, bcdec/BEFUNDE-SWITCH.md): with frame generation (which adds GPU work at the
-// same place) the GPU ran at 1094 MHz 82 % of the time (mean 1048 MHz) against 701-755 MHz without, and the game's own rate rose 25.6/26.7 -> 28.8 fps.
+// and its clock stays low. Donkey Kong Bananza, Unterebene 10, 960x540, live A/B/A (2026-11-12, bcdec/BEFUNDE-SWITCH.md): frame generation (GPU work at the same
+// place) raised the game's own rate 25.6/26.7 -> 28.8 fps.
 // The work: one dispatch of a dependent ALU chain (no memory traffic) in its own submission right after the present's (vk-present thread), which itself waits for the
-// frame's GPU end; so it runs in the GPU's gap while the next frame is recorded and never lengthens the game's wait on its frame. Its length follows the switch: two
-// timestamps per dispatch, the loop count corrected by the measured time a few frames later. It must stay well under the recording (~16 ms) or it delays the next frame.
+// frame's GPU end; so it runs in the GPU's gap while the next frame is recorded and never lengthens the game's wait on its frame. A fixed amount of work, not a time:
+// the first version aimed at a length in us from two timestamps, but on PowerVR their span includes the wait behind the present's copy (4-5 ms with 64 loop steps), so
+// the loop shrank to nothing at 2000/4000 us and grew to 111k-333k steps at 8000 (+2.9 fps, GPU busy 25.0 -> 20.7 ms, the GPU at 1094 MHz 72 % against ~30 %).
+// The span is only logged. The work must stay well under the recording (~16 ms) or it delays the next frame's GPU start.
 // The shader (glslc --target-env=vulkan1.1 -O):
 //   layout(local_size_x = 64) in; layout(push_constant) uniform P { uint n; } p; layout(std430, binding = 0) writeonly buffer B { float o; } b;
 //   void main() { float x = float(gl_LocalInvocationIndex) * 0.001; for (uint i = 0u; i < p.n; i++) x = fma(x, 0.999, 0.25); if (x < -1.0) b.o = x; }
@@ -83,21 +85,15 @@ static int warm_init(void) {   // the present thread, at first use
 }
 
 void vka_warm_frame(void) {   // the present thread, after a game frame's present
-    double us = VKA_ENVF("DM_VK_GPU_WARM", 0.0);
-    if (!(us > 0) || W.state < 0 || (!W.state && !warm_init())) return;
-    if (us > 20000) us = 20000;
+    int kilo = VKA_ENV("DM_VK_GPU_WARM", 0);
+    if (kilo <= 0 || W.state < 0 || (!W.state && !warm_init())) return;
+    W.n = (uint32_t)(kilo > 5000 ? 5000 : kilo) * 1000u;
     unsigned k = W.k % WN;
     if (vk.vkGetFenceStatus(V.dev, W.f[k]) != VK_SUCCESS) return;   // that slot's dispatch still runs: skip this frame rather than wait on the present thread
     W.k++;
-    if (W.used[k]) {   // its last dispatch is done: correct the loop count toward the switch's length
+    if (W.used[k]) {   // its last dispatch is done: its span for the log (an upper bound: it includes waiting behind the present's copy)
         uint64_t t[2] = {0, 0};
-        if (!W.get(V.dev, W.qp, 2 * k, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) && t[1] > t[0]) {
-            double got = (t[1] - t[0]) * (double)V.props.limits.timestampPeriod / 1000.0, f = us / got;
-            if (f > 4) f = 4;
-            if (f < 0.25) f = 0.25;
-            double n = W.n * f; W.n = n < 64 ? 64 : n > 50000000 ? 50000000 : (uint32_t)n;
-            W.us_sum += got; W.us_n++;
-        }
+        if (!W.get(V.dev, W.qp, 2 * k, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) && t[1] > t[0]) { W.us_sum += (t[1] - t[0]) * (double)V.props.limits.timestampPeriod / 1000.0; W.us_n++; }
     }
     VkCommandBuffer cb = W.cb[k];
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
@@ -120,7 +116,7 @@ void vka_warm_frame(void) {   // the present thread, after a game frame's presen
     if (r) { VRED("GPU warm: submit %d: off", r); W.state = -1; return; }
     W.used[k] = 1;
     if (++W.calls % 300 == 1 || W.calls < 4)
-        VLOG("GPU warm (DM_VK_GPU_WARM=%.0f us): dispatch %llu, measured %.0f us on average, loop count %u", us, (unsigned long long)W.calls, W.us_n ? W.us_sum / W.us_n : 0.0, W.n);
+        VLOG("GPU warm (DM_VK_GPU_WARM=%d: %u loop steps): dispatch %llu, its span %.0f us on average (with the wait behind the present)", kilo, W.n, (unsigned long long)W.calls, W.us_n ? W.us_sum / W.us_n : 0.0);
     if (W.calls % 300 == 0) { W.us_sum = 0; W.us_n = 0; }
 }
 #endif
