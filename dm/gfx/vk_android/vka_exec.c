@@ -527,7 +527,11 @@ void vka_rp_sub_begin(void) {
     // 40 for Echoes of Wisdom on PowerVR: its ~280 draws a frame went to the queue as one part, so the GPU began only after the whole recording and the 8.6 ms
     // vkQueueSubmit; the game waits for that frame's GPU end before the next. Live 600/40/600/100/600 in a dungeon (Pixel 10 Pro XL, driver 26.1, 2026-11-11):
     // recording start to GPU end p50/p90 23.9/30.9 -> 20.7/26.3 ms (100: 22.5/28.5) at its 30 fps cap; the driver's submits +2.6 ms, the encoder 5 -> 11 ms busy
-    g_chunk_draws = VKA_ENV("DM_VK_CHUNK", DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 40 : 600);   // live: from the next submission
+    // Also 40 for Donkey Kong Bananza on PowerVR: live 600/40/150/600 in a level (720p, ~3,600 draws, 2026-11-12): 23.3-25.5 / 26.0-27.0 / 24.2-25.4 / 22.5-22.8 fps,
+    // recording start to GPU end ~47 -> ~39 ms. Not for every game on PowerVR: Ocarina of Time (GPU-bound, 67 ms) gained nothing, 13.0-13.4 against 12.9-13.8 fps,
+    // and its recording grew 3-10 ms (39 -> 45 submits a frame)
+    int ch_def = V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY && (DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000) || DM_GAME_PROGRAM_ID == UINT64_C(0x040074A01BF12000)) ? 40 : 600;
+    g_chunk_draws = VKA_ENV("DM_VK_CHUNK", ch_def);   // live: from the next submission
     g_nx = 0; g_chunk_d0 = g_stat_draws;
     g_t_begin += now_ns() - tb0;
 }
