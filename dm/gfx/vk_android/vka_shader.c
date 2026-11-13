@@ -12,6 +12,7 @@
 #include "../nvn/dmsh_chain_vk.h"
 #include "game_profile.h"
 #include "vka_spvpatch.h"
+#include "spv_gmcache.h"
 #include "plat/plat.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +39,18 @@ static void ovr_load(void) {
         VLOG("DM_VK_SPV_OVERRIDE: modules equal to %s (%zu bytes) become %s (%zu bytes)", pair, on, eq + 1, nn);
     }
 }
+// Raw global memory helpers keep their last pool table entry range and delta in private words (spv_gmcache.h). DM_SPV_GMCACHE=0: as translated
+static void gmcache_fit(uint32_t **w, size_t *nb) {
+    if (!*w || !VKA_ENV("DM_SPV_GMCACHE", 1)) return;
+    size_t nw = *nb / 4;
+    if (nw < 5 || !spv_gmcache_wanted(*w, nw)) return;
+    size_t cap = nw + SPV_GMCACHE_EXTRA(SPV_GMCACHE_MAX);
+    uint32_t *s = malloc(4 * (size_t)(*w)[3] * 4), *o = malloc(cap * 4); int why = 0;
+    size_t k = s && o ? spv_gmcache(*w, nw, s, o, cap, &why) : 0; free(s);
+    if (!k) { free(o); static _Atomic int told; if (why && !atomic_exchange(&told, 1)) VLOG("raw global memory helpers not in the translator form (%d), made as translated (said once)", why); return; }
+    static _Atomic int logged; if (!atomic_exchange(&logged, 1)) VLOG("raw global memory helpers keep their last entry range and delta in private words (DM_SPV_GMCACHE=0: as translated)");
+    free(*w); *w = o; *nb = k * 4;
+}
 static uint32_t *spv_get(const vka_shlib *L, const dmsh_vk_module *m, size_t *nb, char *err, size_t errn) {
     size_t n = 0; uint32_t *w = vka_shlib_spirv(L, m, &n, err, errn);
     pthread_once(&g_ovr_once, ovr_load);
@@ -53,6 +66,7 @@ static uint32_t *spv_get(const vka_shlib *L, const dmsh_vk_module *m, size_t *nb
         size_t on = 0; uint32_t *o = vka_spv_front_flip(w, n / 4, ffm, &on);
         if (o) { free(w); w = o; n = on * 4; static _Atomic int k; if (!atomic_fetch_add(&k, 1)) VLOG("gl_FrontFacing %s in the pixel shaders that read it (DM_VK_FRONT_FLIP=%d)", ffm == 2 ? "always front" : "negated", ffm); }
     }
+    gmcache_fit(&w, &n);
     if (w && nb) *nb = n;
     return w;
 }
