@@ -828,18 +828,18 @@ static int clear_in_pass(const vka_pclear *c) {
     return 0;
 }
 void vka_clear_outside(const vka_pclear *c) {
-    vka_img *im = c->im; VkClearValue val = c->out;
+    vka_img *im = c->im; VkClearValue val = c->out; int xfer = 0;
     if (c->ci >= 0) {
         int is3d = im->d.target == NVN_TEXTURE_TARGET_3D, some = is3d && (c->l0 || c->nl < vka_img_slices(im, c->lv));   // some of a 3D texture's slices: through a 2D-array view of them
         if (c->whole && c->fmt == im->f.vk && !some) {
             VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, c->lv, 1, is3d ? 0 : c->l0, is3d ? 1 : c->nl};
-            vk.vkCmdClearColorImage(g_cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &val.color, 1, &rg);
+            vk.vkCmdClearColorImage(g_cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &val.color, 1, &rg); xfer = 1;
         } else clear_rect(im, c->fmt, VK_IMAGE_ASPECT_COLOR_BIT, c->lv, c->l0, c->nl, c->rc, &val);
     } else {
-        if (c->whole) { VkImageSubresourceRange rg = {c->asp, c->lv, 1, c->l0, c->nl}; vk.vkCmdClearDepthStencilImage(g_cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &val.depthStencil, 1, &rg); }
+        if (c->whole) { VkImageSubresourceRange rg = {c->asp, c->lv, 1, c->l0, c->nl}; vk.vkCmdClearDepthStencilImage(g_cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &val.depthStencil, 1, &rg); xfer = 1; }
         else clear_rect(im, im->f.vk, c->asp, c->lv, c->l0, c->nl, c->rc, &val);
     }
-    vka_barrier(g_cb);
+    if (xfer && VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb);
 }
 static void clear_color(const p_clear_color *c) {
     vka_rp_prep_clear(&S.rt, S.has_rt);
@@ -955,13 +955,14 @@ static void clear_tex(const p_clear_tex *c) {
     uint32_t w, h; level_size(im, lv, &w, &h);
     VkClearValue val;
     if (c->is_uint) for (int i = 0; i < 4; i++) val.color.uint32[i] = c->c.u[i]; else val.color = color_value(&f, c->c.f);
+    int xfer = 0;
     if (c->r.xoffset == 0 && c->r.yoffset == 0 && (uint32_t)c->r.width >= w && (uint32_t)c->r.height >= h && f.vk == im->f.vk && (!is3d || (!l0 && nl == all))) {
-        VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, lv, 1, is3d ? 0 : l0, is3d ? 1 : nl}; vk.vkCmdClearColorImage(g_cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &val.color, 1, &rg);
+        VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, lv, 1, is3d ? 0 : l0, is3d ? 1 : nl}; vk.vkCmdClearColorImage(g_cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &val.color, 1, &rg); xfer = 1;
     } else clear_rect(im, f.vk, VK_IMAGE_ASPECT_COLOR_BIT, lv, l0, nl, (VkRect2D){{c->r.xoffset, c->r.yoffset}, {(uint32_t)c->r.width, (uint32_t)c->r.height}}, &val);
     if (g_rcl > 0 && is3d) { g_rcl--; VLOG("rc 3d cleartexture: frame %llu serial %llu %ux%ux%u fmt %#x level %u slices %u+%u of %u, rect %d,%d %dx%d, %s, value %08x %08x %08x %08x", (unsigned long long)g_frame, (unsigned long long)im->serial,
         im->w, im->h, vka_img_slices(im, 0), c->tex->d.format, lv, l0, nl, all, c->r.xoffset, c->r.yoffset, c->r.width, c->r.height, f.vk == im->f.vk ? "own format" : "view format", val.color.uint32[0], val.color.uint32[1], val.color.uint32[2], val.color.uint32[3]); }   // DM_VK_RC_LOG
     vka_img_written(im); g_stat_ops++;
-    vka_barrier(g_cb);
+    if (xfer && VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb);
 }
 
 // ---------- Copies ----------
@@ -997,7 +998,7 @@ static void copy_bt(const p_copy_b2t *c, int to_tex) {
         size_t wb = (size_t)((c->r.width + f->bw - 1) / f->bw) * f->bpb;
         if (!vka_scratch(wb * rows * (size_t)nz, al * 16, &s)) return;
         if (to_tex) for (int z = 0; z < nz; z++) for (size_t y = 0; y < rows; y++) { VkBufferCopy bc = {o + z * img + y * row, s.off + (z * rows + y) * wb, wb}; vk.vkCmdCopyBuffer(g_cb, b, s.buf, 1, &bc); }
-        if (to_tex) vka_barrier(g_cb);
+        if (to_tex) { if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb); }
         row = wb; img = wb * rows;
     }
     VkBufferImageCopy rg[64]; int n = 0;
@@ -1009,13 +1010,13 @@ static void copy_bt(const p_copy_b2t *c, int to_tex) {
         vka_tex_gw_opaque(c->src, span);
         vk.vkCmdCopyImageToBuffer(g_cb, im->img, VK_IMAGE_LAYOUT_GENERAL, bounce ? s.buf : b, (uint32_t)n, rg);
         if (bounce) {
-            vka_barrier(g_cb);
+            if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb);
             size_t wb = row, srow = S.copy_stride ? (size_t)S.copy_stride : wb, simg = S.copy_img_stride ? (size_t)S.copy_img_stride : srow * rows;
             for (int z = 0; z < nz; z++) for (size_t y = 0; y < rows; y++) { VkBufferCopy bc = {s.off + (z * rows + y) * wb, o + z * simg + y * srow, wb}; vk.vkCmdCopyBuffer(g_cb, s.buf, b, 1, &bc); }
         }
     }
     g_stat_ops++;
-    vka_barrier(g_cb);
+    if (to_tex && VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb);
 }
 static void copy_t2t(const p_copy_t2t *c) {
     if (!c->src || !c->dst) return;
@@ -1054,7 +1055,7 @@ static void copy_t2t(const p_copy_t2t *c) {
         vk.vkCmdBlitImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r, fl);
     }
     vka_img_written(d); g_stat_ops++;
-    vka_barrier(g_cb);
+    if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb);
 }
 
 // NVN2's DLSS (OP_DLSS, hle_nvn.c "NVN2's DLSS"): the network has no Vulkan counterpart, so the replay writes the output texture itself, so the game's post chain reads a
@@ -1094,7 +1095,7 @@ static void dlss_eval(const p_dlss *o) {
     VkFilter fl = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     vk.vkCmdBlitImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r, fl);
     vka_img_written(d); g_stat_ops++;
-    vka_barrier(g_cb);
+    if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb);
     n++;
     if (n == 1 || (!(n & (n - 1)) && n <= 4096))
         VLOG("DLSS stand-in (%s): %dx%d at %d,%d of %#x %ux%u → %dx%d at %d,%d of %#x %ux%u, reset %u, jitter %.3f %.3f (%llu evaluations)", fl == VK_FILTER_LINEAR ? "bilinear" : "nearest",
