@@ -1,11 +1,12 @@
-// DM_VK_GPU_WARM=<k> (live, default 0 = off): a little GPU work after each game frame (k thousand steps of an ALU loop), so the GPU's clock governor (precise_ondemand on the Pixel 10 Pro XL) sees the GPU
-// busier and clocks it up. On PowerVR the replay records a frame and the GPU then runs it, one after the other: the GPU idles while the next frame is recorded (~60 % busy)
-// and its clock stays low. Donkey Kong Bananza, Unterebene 10, 960x540, live A/B/A (2026-11-12, bcdec/BEFUNDE-SWITCH.md): frame generation (GPU work at the same
-// place) raised the game's own rate 25.6/26.7 -> 28.8 fps.
+// DM_VK_GPU_WARM=<k|auto> (live, default 0 = off): a little GPU work after each game frame (k thousand steps of an ALU loop, or "auto"/"-1" for adaptive control),
+// so the GPU's clock governor (precise_ondemand on the Pixel 10 Pro XL) sees the GPU busier and clocks it up. On PowerVR the replay records a frame and the GPU then
+// runs it, one after the other: the GPU idles while the next frame is recorded (~60 % busy) and its clock stays low. Donkey Kong Bananza, Unterebene 10, 960x540,
+// live A/B/A (2026-11-12, bcdec/BEFUNDE-SWITCH.md): frame generation (GPU work at the same place) raised the game's own rate 25.6/26.7 -> 28.8 fps.
 // The work: one dispatch of a dependent ALU chain (no memory traffic) in its own submission right after the present's (vk-present thread), which itself waits for the
-// frame's GPU end; so it runs in the GPU's gap while the next frame is recorded and never lengthens the game's wait on its frame. A fixed amount of work, not a time:
-// the first version aimed at a length in us from two timestamps, but on PowerVR their span includes the wait behind the present's copy (4-5 ms with 64 loop steps), so
-// the loop shrank to nothing at 2000/4000 us and grew to 111k-333k steps at 8000 (+2.9 fps, GPU busy 25.0 -> 20.7 ms, the GPU at 1094 MHz 72 % against ~30 %).
+// frame's GPU end; so it runs in the GPU's gap while the next frame is recorded and never lengthens the game's wait on its frame.
+// In "auto" (or -1) mode, the controller tracks EMA frame interval, GPU busy time (mtl_gpu_ms) and Start->GPU-End span (vka_floor_span_of): if GPU utilization > 85 %
+// or the idle gap < 5 ms (GPU-bound, e.g. Ocarina), warm work drops to 0 immediately; otherwise it fills up to 65 % of (gap - 4 ms), capped at 5.5 ms (~122k steps),
+// and backs off if a dispatch fence is still busy or Start->GPU-End span spikes without a matching GPU busy increase.
 // The span is only logged. The work must stay well under the recording (~16 ms) or it delays the next frame's GPU start.
 // The shader (glslc --target-env=vulkan1.1 -O):
 //   layout(local_size_x = 64) in; layout(push_constant) uniform P { uint n; } p; layout(std430, binding = 0) writeonly buffer B { float o; } b;
@@ -44,6 +45,9 @@ static struct {
     VkDescriptorSetLayout dsl; VkPipelineLayout lay; VkPipeline p; VkBuffer buf; VkDeviceMemory mem; VkQueryPool qp; VkCommandPool pool;
     VkCommandBuffer cb[WN]; VkFence f[WN]; int used[WN]; unsigned k; uint32_t n; uint64_t calls; double us_sum; int us_n;
     PFN_vkCmdResetQueryPool reset; PFN_vkCmdWriteTimestamp ts; PFN_vkGetQueryPoolResults get;
+    uint64_t last_ns, last_g, auto_ticks;
+    double ema_frame_ms, ema_gpu_ms, ema_span_ms, prev_span_ms, prev_gpu_ms, last_util, last_gap_ms;
+    int cur_k, cooldown, auto_active;
 } W;
 
 static int warm_init(void) {   // the present thread, at first use
@@ -84,12 +88,116 @@ static int warm_init(void) {   // the present thread, at first use
     W.n = 4096; W.state = 1; return 1;
 }
 
+uint64_t vka_frame(void);
+double mtl_gpu_ms(uint64_t f);
+uint64_t vka_floor_span_of(uint64_t frame);
+uint64_t now_ns(void);
+
+static int warm_parse_mode(int *is_auto) {
+    char buf[32];
+    if (!vka_env_str("DM_VK_GPU_WARM", buf, sizeof buf) || !buf[0]) { *is_auto = 0; return 0; }
+    if (!strcmp(buf, "auto") || !strcmp(buf, "AUTO")) { *is_auto = 1; return -1; }
+    int v = atoi(buf);
+    if (v < 0) { *is_auto = 1; return -1; }
+    *is_auto = 0;
+    return v;
+}
+
+static int warm_auto_update(void) {
+    uint64_t t = now_ns();
+    if (W.last_ns) {
+        double dt_ms = (double)(t - W.last_ns) / 1e6;
+        if (dt_ms < 4.0) dt_ms = 4.0;
+        if (dt_ms > 200.0) dt_ms = 200.0;
+        W.ema_frame_ms = W.ema_frame_ms > 0.0 ? W.ema_frame_ms * 0.875 + dt_ms * 0.125 : dt_ms;
+    }
+    W.last_ns = t;
+
+    uint64_t f = vka_frame();
+    for (uint64_t off = 2; off <= 13 && f >= off; off++) {
+        uint64_t g = f - off;
+        if (g <= W.last_g) break;
+        double gpu_ms = mtl_gpu_ms(g);
+        if (gpu_ms > 0.0) {
+            uint64_t span_ns = vka_floor_span_of(g);
+            double span_ms = span_ns ? (double)span_ns / 1e6 : 0.0;
+            W.prev_gpu_ms = W.ema_gpu_ms;
+            W.prev_span_ms = W.ema_span_ms;
+            W.ema_gpu_ms = W.ema_gpu_ms > 0.0 ? W.ema_gpu_ms * 0.75 + gpu_ms * 0.25 : gpu_ms;
+            if (span_ms > 0.0)
+                W.ema_span_ms = W.ema_span_ms > 0.0 ? W.ema_span_ms * 0.75 + span_ms * 0.25 : span_ms;
+            W.last_g = g;
+            break;
+        }
+    }
+
+    if (W.ema_frame_ms <= 0.0 || W.ema_gpu_ms <= 0.0) {
+        W.cur_k = 0;
+        W.last_util = 0.0;
+        W.last_gap_ms = 0.0;
+        return 0;
+    }
+
+    double util = W.ema_gpu_ms / W.ema_frame_ms;
+    double gap_ms = W.ema_frame_ms - W.ema_gpu_ms;
+    W.last_util = util;
+    W.last_gap_ms = gap_ms;
+
+    int target_k = 0;
+    if (util <= 0.85 && gap_ms >= 5.0) {
+        double target_warm_ms = (gap_ms - 4.0) * 0.65;
+        if (target_warm_ms > 5.5) target_warm_ms = 5.5;
+        if (target_warm_ms > 0.0) {
+            target_k = (int)(target_warm_ms * (100.0 / 4.5));
+            if (target_k > 150) target_k = 150;
+        }
+    }
+
+    if (target_k == 0) {
+        W.cur_k = 0;
+        return 0;
+    }
+    if (W.cooldown > 0) {
+        W.cooldown--;
+    } else if (W.cur_k > 0 && W.prev_span_ms > 0.0 && W.ema_span_ms > W.prev_span_ms + 3.0 && W.ema_gpu_ms <= W.prev_gpu_ms + 1.5) {
+        W.cur_k = (W.cur_k * 3) / 4;
+        W.cooldown = 10;
+    } else {
+        int diff = target_k - W.cur_k;
+        if (diff > 15) diff = 15;
+        if (diff < -25) diff = -25;
+        W.cur_k += diff;
+    }
+    if (W.cur_k < 0) W.cur_k = 0;
+    return W.cur_k;
+}
+
 void vka_warm_frame(void) {   // the present thread, after a game frame's present
-    int kilo = VKA_ENV("DM_VK_GPU_WARM", 0);
-    if (kilo <= 0 || W.state < 0 || (!W.state && !warm_init())) return;
+    int is_auto = 0;
+    int kilo = warm_parse_mode(&is_auto);
+    if (!is_auto) {
+        W.cur_k = 0; W.cooldown = 0; W.auto_ticks = 0; W.auto_active = 0;
+        if (kilo <= 0) return;
+    } else {
+        kilo = warm_auto_update();
+        W.auto_ticks++;
+        int active = kilo > 0;
+        if (!active) {
+            if (W.auto_ticks % 300 == 1 || W.auto_active)
+                VLOG("GPU warm (DM_VK_GPU_WARM=auto): paused (k=0, frame %.1f ms, gpu %.1f ms, util %.0f%%, gap %.1f ms)",
+                     W.ema_frame_ms, W.ema_gpu_ms, W.last_util * 100.0, W.last_gap_ms);
+            W.auto_active = 0;
+            return;
+        }
+        W.auto_active = 1;
+    }
+    if (W.state < 0 || (!W.state && !warm_init())) return;
     W.n = (uint32_t)(kilo > 5000 ? 5000 : kilo) * 1000u;
     unsigned k = W.k % WN;
-    if (vk.vkGetFenceStatus(V.dev, W.f[k]) != VK_SUCCESS) return;   // that slot's dispatch still runs: skip this frame rather than wait on the present thread
+    if (vk.vkGetFenceStatus(V.dev, W.f[k]) != VK_SUCCESS) {   // that slot's dispatch still runs: skip this frame rather than wait on the present thread
+        if (is_auto) { W.cur_k /= 2; W.cooldown = 15; }
+        return;
+    }
     W.k++;
     if (W.used[k]) {   // its last dispatch is done: its span for the log (an upper bound: it includes waiting behind the present's copy)
         uint64_t t[2] = {0, 0};
@@ -115,8 +223,13 @@ void vka_warm_frame(void) {   // the present thread, after a game frame's presen
     pthread_mutex_unlock(&V.qmu);
     if (r) { VRED("GPU warm: submit %d: off", r); W.state = -1; return; }
     W.used[k] = 1;
-    if (++W.calls % 300 == 1 || W.calls < 4)
-        VLOG("GPU warm (DM_VK_GPU_WARM=%d: %u loop steps): dispatch %llu, its span %.0f us on average (with the wait behind the present)", kilo, W.n, (unsigned long long)W.calls, W.us_n ? W.us_sum / W.us_n : 0.0);
+    if (++W.calls % 300 == 1 || W.calls < 4) {
+        if (is_auto)
+            VLOG("GPU warm (DM_VK_GPU_WARM=auto: k=%d / %u steps, frame %.1f ms, gpu %.1f ms, util %.0f%%, gap %.1f ms, span %.1f ms): dispatch %llu, its span %.0f us on average (with the wait behind the present)",
+                 kilo, W.n, W.ema_frame_ms, W.ema_gpu_ms, W.last_util * 100.0, W.last_gap_ms, W.ema_span_ms, (unsigned long long)W.calls, W.us_n ? W.us_sum / W.us_n : 0.0);
+        else
+            VLOG("GPU warm (DM_VK_GPU_WARM=%d: %u loop steps): dispatch %llu, its span %.0f us on average (with the wait behind the present)", kilo, W.n, (unsigned long long)W.calls, W.us_n ? W.us_sum / W.us_n : 0.0);
+    }
     if (W.calls % 300 == 0) { W.us_sum = 0; W.us_n = 0; }
 }
 #endif
