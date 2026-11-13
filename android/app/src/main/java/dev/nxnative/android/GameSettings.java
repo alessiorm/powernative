@@ -132,6 +132,9 @@ final class GameSettings {
         Ui.Setting as = new Ui.Setting(a, "⚡", "Asynchronous shaders", null).toggle(a, Prefs.psoAsync(a, id), (b, on) -> Prefs.psoAsync(a, id, on));
         as.value("A pipeline not built yet is made in the background; its objects can be missing for a moment instead of a stutter (next start)");
         Ui.add(box, as.view, 0);
+        Ui.Setting warm = new Ui.Setting(a, "🔥", "GPU clock warm-up", null).toggle(a, Prefs.gpuWarm(a, id), (b, on) -> Prefs.gpuWarm(a, id, on));
+        warm.value("Adaptive GPU warm-up in idle gaps so the clock governor stays up (DM_VK_GPU_WARM=auto; pauses when GPU-bound)");
+        Ui.add(box, warm.view, 0);
         Ui.Setting ram = new Ui.Setting(a, "💾", "RAM saver (uses storage)", null).toggle(a, Prefs.ramSaver(a, id), (b, on) -> Prefs.ramSaver(a, id, on));
         ram.value("Keeps the game's large texture data in a file instead of compressed RAM: more free RAM where the phone runs short, but each area load writes "
                 + "that data to storage (up to a few GB) and needs that much free space. Off: as before");
