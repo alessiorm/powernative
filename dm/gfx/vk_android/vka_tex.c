@@ -394,7 +394,11 @@ static int same_shape(const vka_img *a, const tex_t *t, const vka_fmt *f, int le
     if (lv && lw) return 1;
     if (!learn) return 0;
     pthread_mutex_lock(&g_vlmu);   // (under g_tmu: the order vka_view takes them in)
-    int learned = (!lv && vl_learn(a->f.vk, f->vk, a->w, a->h)) | (!lw && f->view != f->vk && vl_learn(a->f.vk, f->view, a->w, a->h));
+    uint32_t hv = (f->vk == VK_FORMAT_R32_UINT || f->vk == VK_FORMAT_R32_SINT) ? 0 : 1;
+    uint32_t hw = (f->view == VK_FORMAT_R32_UINT || f->view == VK_FORMAT_R32_SINT) ? 0 : 1;
+    int l1 = !lv && vl_learn(a->f.vk, f->vk, 0, hv);
+    int l2 = !lw && f->view != f->vk && vl_learn(a->f.vk, f->view, 0, hw);
+    int learned = l1 || l2;
     pthread_mutex_unlock(&g_vlmu);
     static struct { VkFormat a, b; } seen[16]; static int ns; int k = 0;   // (under g_tmu)
     while (k < ns && !(seen[k].a == a->f.vk && seen[k].b == f->vk)) k++;
@@ -466,7 +470,7 @@ static void vl_load(void) {   // caller holds g_vlmu
 static int vl_formats(VkFormat a, uint32_t w, uint32_t h, int img, VkFormat *out, int max) {   // caller holds g_vlmu
     if (!VKA_ENV("DM_VK_VIEW_LEARN", 1)) return 0;
     vl_load(); int n = 0;
-    for (int i = 0; i < g_nvl && n < max; i++) if (g_vl[i].a == a && ((g_vl[i].w == w && g_vl[i].h == h) || (img && !g_vl[i].w && !g_vl[i].h))) { int dup = 0; for (int k = 0; k < n; k++) dup |= out[k] == g_vl[i].b; if (!dup) out[n++] = g_vl[i].b; }   // (vl_learn and vl_load keep at most VL_PER_IMAGE a format and size)
+    for (int i = 0; i < g_nvl && n < max; i++) if (g_vl[i].a == a && ((g_vl[i].w == w && g_vl[i].h == h) || (img && !g_vl[i].w && !g_vl[i].h) || (!g_vl[i].w && g_vl[i].h == 1))) { int dup = 0; for (int k = 0; k < n; k++) dup |= out[k] == g_vl[i].b; if (!dup) out[n++] = g_vl[i].b; }   // (vl_learn and vl_load keep at most VL_PER_IMAGE a format and size)
     return n;
 }
 static int vl_learn(VkFormat a, VkFormat b, uint32_t w, uint32_t h) {   // caller holds g_vlmu; 1 = new
@@ -641,7 +645,7 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
     // only reinterpretation DKB's level makes). A two-entry format list instead of a bare MUTABLE_FORMAT keeps Adreno's UBWC compression on the image; every other image
     // takes views of its own format only
     // DM_VK_UBWC=0: every colour image MUTABLE_FORMAT without a list, as before (any view format; no UBWC on Adreno)
-    int ubwc = VKA_ENV("DM_VK_UBWC", V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY || DM_GAME_PROGRAM_ID != UINT64_C(0x0400486024DEC000));   // off by default only for Ocarina on PowerVR: other games keep the format lists (and the driver's compression)
+    int ubwc = VKA_ENV("DM_VK_UBWC", 1);   // off by default only for Ocarina on PowerVR: other games keep the format lists (and the driver's compression)
       // live: images made from now on. PowerVR has no UBWC: every colour image mutable, any view format (Ocarina's dynamic resolution outran the learned pairs: black world)
     VkFormat alt = f->kind == 0 && srgb_twin(f->vk) != f->vk ? srgb_twin(f->vk) :
                    f->kind == 0 && raw_unorm_twin(f->vk) != f->vk ? raw_unorm_twin(f->vk) : VK_FORMAT_UNDEFINED;
@@ -1975,7 +1979,8 @@ VkImageView vka_view(vka_img *im, VkFormat fmt, VkImageViewType type, VkImageAsp
     int listed = img_lists(im, fmt) || fmt == raw_unorm_twin(im->f.vk);
     if (!listed) {   // a format outside the image's format list (img_create): its own format instead; the pair is learned for the images made from now on (Learned view formats)
         int learned = 0;   // (only uncompressed colour formats of one texel size: vl_learn checks the pair)
-        if (im->f.kind <= 2 && !compressed(&im->f)) { pthread_mutex_lock(&g_vlmu); learned = vl_learn(im->f.vk, fmt, im->w, im->h); pthread_mutex_unlock(&g_vlmu); }
+        uint32_t lh = (fmt == VK_FORMAT_R32_UINT || fmt == VK_FORMAT_R32_SINT || fmt == VK_FORMAT_R32G32_UINT || fmt == VK_FORMAT_R32G32_SINT || fmt == VK_FORMAT_R32G32B32A32_UINT || fmt == VK_FORMAT_R32G32B32A32_SINT) ? 0 : 1;
+        if (im->f.kind <= 2 && !compressed(&im->f)) { pthread_mutex_lock(&g_vlmu); learned = vl_learn(im->f.vk, fmt, 0, lh); pthread_mutex_unlock(&g_vlmu); }
         if (learned)
             VLOG("image VkFormat %d (NVN %#x, %ux%u) asked for a view as VkFormat %d, which its format list does not have: viewed in its own format; learned (images of this format and size made from now on, and in the next runs, take it)", im->f.vk, im->d.format, im->w, im->h, fmt);
         else { static struct { VkFormat a, b; } seen[32]; static int ns; int k = 0;

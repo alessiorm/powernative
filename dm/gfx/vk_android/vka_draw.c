@@ -9,6 +9,7 @@
 #include "vka_skipwarn.h"
 #include "vka_gmem.h"
 #include "../nvn/nvn_mtl.h"
+#include "../nvn/nvn_cover.h"
 #include "../../host/plat/plat.h"
 #include "vka_gml.h"
 #include "game_profile.h"
@@ -22,6 +23,7 @@
 #include <string.h>
 
 static VkCommandBuffer g_cb; static unsigned g_slot; static int g_prof, g_dyn_filter = 1, g_pass_keep = 1, g_vb_filter = 1;   // g_prof: this draw is timed (vka_draw)
+uint64_t vka_frame(void);
 static int g_prof_all, g_prof_every;   // DM_VK_PROF: every draw timed; the pace line's sample (DM_VK_PACE_PROF): one draw in g_prof_every
 static int g_vin_skip = 1;             // DM_VK_VIN_SKIP (vin_build_kept)
 static int g_inst_on;   // DM_VK_INSTANCE (the instanced runs below)
@@ -313,7 +315,7 @@ int vka_classic_rp(void) {   // decided once, after the device is made (V.imagel
         if (on) VLOG("classic render passes (DM_VK_CLASSIC_RP)"); else if (want) VRED("classic render passes (DM_VK_CLASSIC_RP) need imagelessFramebuffer, which this device lacks: dynamic rendering"); }
     return on > 0;
 }
-typedef struct { VkFormat cf[8]; uint32_t n; VkFormat ds; uint32_t d, s, samples, clear; } rpkey;   // clear: bit i colour i, bit 8 depth, bit 9 stencil
+typedef struct { VkFormat cf[8]; uint32_t n; VkFormat ds; uint32_t d, s, samples, clear, dont_care; } rpkey;   // clear / dont_care: bit i colour i, bit 8 depth, bit 9 stencil
 // Every shape's render pass is kept for the run (the pipelines made against it hold no reference, but each pass begun with it does until its fence): the list grows, so a
 // shape past any cap never makes a new VkRenderPass per pass (the 256-entry array this was did, and leaked one at each)
 typedef struct { rpkey k; VkRenderPass rp; } rpent;
@@ -325,7 +327,8 @@ static VkRenderPass rp_obtain(const rpkey *k) {
     VkSampleCountFlagBits sc = (VkSampleCountFlagBits)(k->samples ? k->samples : 1);
     for (uint32_t i = 0; i < k->n; i++) {
         if (k->cf[i] == VK_FORMAT_UNDEFINED) { cr[i] = (VkAttachmentReference){VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_GENERAL}; continue; }
-        at[na] = (VkAttachmentDescription){0, k->cf[i], sc, k->clear >> i & 1 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE,
+        VkAttachmentLoadOp lo = k->clear >> i & 1 ? VK_ATTACHMENT_LOAD_OP_CLEAR : k->dont_care >> i & 1 ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
+        at[na] = (VkAttachmentDescription){0, k->cf[i], sc, lo, VK_ATTACHMENT_STORE_OP_STORE,
                                            VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
         cr[i] = (VkAttachmentReference){na++, VK_IMAGE_LAYOUT_GENERAL};
     }
@@ -577,6 +580,117 @@ static int rp_area_fits(const p_scissor *sc, int has_sc, const vka_dstate *d, co
     if (rt && has_rt) { if (g_miss_n && rt_same(rt, 1, &g_miss_rt, 1)) g_miss_n++; else { g_miss_rt = *rt; g_miss_n = 1; } }
     return 0;
 }
+static int cpu_read(uint64_t addr, void *out, size_t n);
+static struct {
+    int valid, prim;
+    vka_shader *const *sh;
+    const p_draw *dw;
+    const p_draw_idx *di;
+} g_open_cov;
+static uint64_t g_ldc_att;
+static uint8_t fmt_ch_mask(VkFormat f) {
+    switch (f) {
+    case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SNORM: case VK_FORMAT_R8_UINT: case VK_FORMAT_R8_SINT:
+    case VK_FORMAT_R16_SFLOAT: case VK_FORMAT_R16_UNORM: case VK_FORMAT_R16_SNORM: case VK_FORMAT_R16_UINT: case VK_FORMAT_R16_SINT:
+    case VK_FORMAT_R32_SFLOAT: case VK_FORMAT_R32_UINT: case VK_FORMAT_R32_SINT: return 0x1;
+    case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8G8_SNORM: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8_SINT:
+    case VK_FORMAT_R16G16_SFLOAT: case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R16G16_SNORM: case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16_SINT:
+    case VK_FORMAT_R32G32_SFLOAT: case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32_SINT: return 0x3;
+    case VK_FORMAT_R32G32B32_SFLOAT: case VK_FORMAT_R32G32B32_UINT: case VK_FORMAT_R32G32B32_SINT:
+    case VK_FORMAT_B5G6R5_UNORM_PACK16: case VK_FORMAT_R5G6B5_UNORM_PACK16:
+    case VK_FORMAT_B10G11R11_UFLOAT_PACK32: case VK_FORMAT_E5B9G9R9_UFLOAT_PACK32: return 0x7;
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SNORM: case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R8G8B8A8_SINT: case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_B8G8R8A8_SRGB:
+    case VK_FORMAT_R16G16B16A16_SFLOAT: case VK_FORMAT_R16G16B16A16_UNORM: case VK_FORMAT_R16G16B16A16_SNORM: case VK_FORMAT_R16G16B16A16_UINT: case VK_FORMAT_R16G16B16A16_SINT:
+    case VK_FORMAT_R32G32B32A32_SFLOAT: case VK_FORMAT_R32G32B32A32_UINT: case VK_FORMAT_R32G32B32A32_SINT:
+    case VK_FORMAT_A4B4G4R4_UNORM_PACK16: case VK_FORMAT_A1B5G5R5_UNORM_PACK16:
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: case VK_FORMAT_A2B10G10R10_SNORM_PACK32: case VK_FORMAT_A2B10G10R10_UINT_PACK32: case VK_FORMAT_A2B10G10R10_SINT_PACK32: return 0xf;
+    default: return 0;
+    }
+}
+static int open_draw_covers(const vka_dstate *d, uint32_t w, uint32_t h, const p_scissor *sc, int has_sc, int has_dp, int has_sp) {
+    if (!g_open_cov.valid || !VKA_ENV("DM_VK_LOAD_DONT_CARE", 1)) return 0;
+    static int ldc_log = -1, ldc_n = 0; if (ldc_log < 0) ldc_log = VKA_ENV("DM_VK_LDC_LOG", 0);
+    #define LDC_FAIL(fmt, ...) do { if (ldc_log && ldc_n < 50) { ldc_n++; VLOG("ldc skip %ux%u: " fmt, w, h, ##__VA_ARGS__); } return 0; } while (0)
+    if (!d || d->rast_discard || d->poly.mode != NVN_POLYGON_MODE_FILL || d->ms.a2c || d->color.logic_op != NVN_LOGIC_OP_COPY)
+        LDC_FAIL("state disc=%d polymode=%d a2c=%d logic=%d", d ? d->rast_discard : -1, d ? d->poly.mode : -1, d ? d->ms.a2c : -1, d ? d->color.logic_op : -1);
+    const vka_shader *vs = g_open_cov.sh[0], *fs = g_open_cov.sh[1];
+    if (!vs || !fs || g_open_cov.sh[2] || g_open_cov.sh[3] || g_open_cov.sh[4] || !vs->vs_cov.ok || fs->fs_kill)
+        LDC_FAIL("shader vs=%016llx(ok=%d) fs=%016llx(kill=%d) g/t=%d/%d/%d",
+                 vs ? (unsigned long long)vs->key : 0ull, vs ? vs->vs_cov.ok : -1,
+                 fs ? (unsigned long long)fs->key : 0ull, fs ? fs->fs_kill : -1,
+                 g_open_cov.sh[2] != NULL, g_open_cov.sh[3] != NULL, g_open_cov.sh[4] != NULL);
+    if ((fs->e->flags & DMSH_VK_F_ALPHA_TEST) && d->color.alpha_func != NVN_ALPHA_FUNC_ALWAYS) LDC_FAIL("alpha_func=%d", d->color.alpha_func);
+    if ((has_dp && d->ds.dt && d->ds.df != NVN_DEPTH_FUNC_ALWAYS) || (has_sp && d->ds.st)) LDC_FAIL("ds dp=%d dt=%d df=%d sp=%d st=%d", has_dp, d->ds.dt, d->ds.df, has_sp, d->ds.st);
+    int prim = g_open_cov.prim;
+    if (prim != NVN_COVER_TRIANGLES && prim != NVN_COVER_TRIANGLE_STRIP) LDC_FAIL("prim=%d", prim);
+    const p_draw *dw = g_open_cov.dw; const p_draw_idx *di = g_open_cov.di;
+    int n = dw ? dw->count : di->count, inst = dw ? dw->instances : di->instances;
+    if (n < 3 || n > 64 || inst < 1 || (dw && dw->first < 0)) LDC_FAIL("n=%d inst=%d", n, inst);
+    if (di && (d->restart.on || (di->itype == 0 && !V.idx8))) LDC_FAIL("restart/idx8");
+    int isz = di ? (di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4) : 0;
+    if (di) { VkBuffer ib; VkDeviceSize io; if (!di->ibuf || !vka_addr(di->ibuf, (uint64_t)isz * (uint64_t)n, &ib, &io, NULL) || (io % (uint64_t)isz)) LDC_FAIL("ibuf"); }
+    float vx = d->has_vp ? d->vp[0][0] : 0, vy = d->has_vp ? d->vp[0][1] : 0;
+    float vw = d->has_vp ? d->vp[0][2] : (float)w, vh = d->has_vp ? d->vp[0][3] : (float)h;
+    uint32_t sw; memcpy(&sw, d->vp_sw[0], 4);
+    if (sw != 0 && sw != 0x100) LDC_FAIL("sw=%x", sw);
+    int yflip = 0;
+    if (vx == 0.f && vy == 0.f && vw == (float)w && vh == (float)h) yflip = 0;
+    else if (vx == 0.f && vy == (float)h && vw == (float)w && vh == -(float)h) yflip = 1;
+    else LDC_FAIL("vp has=%d %g,%g,%g,%g", d->has_vp, vx, vy, vw, vh);
+    const va_st *a = NULL; int nc = 0, half = 0; uint32_t sd = 0; uint64_t base = 0; size_t esz = 0;
+    if (vs->vs_cov.attr_mask) {
+        uint8_t loc = vs->vs_cov.attr_loc;
+        a = loc < 16 && (int)loc < d->nattr ? &d->attr[loc] : NULL;
+        if (!a || !a->fmt) LDC_FAIL("attr loc=%u nattr=%d fmt=%#x", loc, d->nattr, a ? a->fmt : 0);
+        switch (a->fmt) {
+        case NVN_FORMAT_R32F: nc = 1; break; case NVN_FORMAT_RG32F: nc = 2; break; case NVN_FORMAT_RGB32F: nc = 3; break; case NVN_FORMAT_RGBA32F: nc = 4; break;
+        case NVN_FORMAT_R16F: nc = 1; half = 1; break; case NVN_FORMAT_RG16F: nc = 2; half = 1; break; case NVN_FORMAT_RGB16F: nc = 3; half = 1; break; case NVN_FORMAT_RGBA16F: nc = 4; half = 1; break;
+        default: LDC_FAIL("attr_fmt=%#x", a->fmt);
+        }
+        uint32_t st = a->stream & 15;
+        if (d->stream[st].divisor) LDC_FAIL("divisor");
+        sd = d->stream[st].stride; base = d->vbuf[st].address;
+        if (!base) LDC_FAIL("vbuf=0");
+        esz = (size_t)nc * (half ? 2 : 4);
+    }
+    float P[64][4]; float z = vka_depth_zero() ? vs->vs_cov.z_vk : vs->vs_cov.z_gl;
+    for (int k = 0; k < n; k++) {
+        float f[4] = {0};
+        if (a) {
+            int64_t vi = dw ? (int64_t)dw->first + k : -1;
+            if (di) { uint32_t ix = 0; if (!cpu_read(di->ibuf + (uint64_t)k * (uint64_t)isz, &ix, (size_t)isz)) LDC_FAIL("iread"); vi = (int64_t)di->base_vertex + ix; }
+            uint32_t st = a->stream & 15;
+            if (vi < 0) LDC_FAIL("vneg vi=%lld", (long long)vi);
+            if (d->vbuf[st].size && (uint64_t)vi * sd + a->offset + esz > d->vbuf[st].size) {
+                if (prim == NVN_COVER_TRIANGLES && k >= 3) { n = k - (k % 3); break; }
+                LDC_FAIL("vbounds n=%d k=%d prim=%d vi=%lld sd=%u sz=%llu", n, k, prim, (long long)vi, sd, (unsigned long long)d->vbuf[st].size);
+            }
+            uint8_t buf[16] = {0};
+            if (!cpu_read(base + (uint64_t)vi * sd + a->offset, buf, esz)) LDC_FAIL("vread");
+            for (int c = 0; c < nc; c++) {
+                if (half) {
+                    uint16_t h16; memcpy(&h16, buf + 2 * c, 2);
+                    uint32_t sg = (uint32_t)(h16 >> 15) << 31, ex = h16 >> 10 & 31, mn = h16 & 1023, u;
+                    u = ex == 0 ? (mn ? 0 : sg) : ex == 31 ? sg | 0x7f800000 | mn << 13 : sg | (ex + 112) << 23 | mn << 13;
+                    memcpy(&f[c], &u, 4);
+                    if (ex == 0 && mn) f[c] = (sg ? -1.f : 1.f) * (float)mn / 16777216.f;
+                } else memcpy(&f[c], buf + 4 * c, 4);
+            }
+        }
+        uint8_t c0 = vs->vs_cov.in_comp[0], c1 = vs->vs_cov.in_comp[1];
+        float x0 = (vs->vs_cov.attr_mask & 1) ? vs->vs_cov.mul[0] * (c0 < nc ? f[c0] : 0.f) + vs->vs_cov.add[0] : vs->vs_cov.add[0];
+        float y0 = (vs->vs_cov.attr_mask & 2) ? vs->vs_cov.mul[1] * (c1 < nc ? f[c1] : 0.f) + vs->vs_cov.add[1] : vs->vs_cov.add[1];
+        P[k][0] = x0; P[k][1] = yflip ? -y0 : y0; P[k][2] = z; P[k][3] = vs->vs_cov.w;
+    }
+    int front_ccw = (d->poly.front == NVN_FRONT_FACE_CCW) ^ (vka_queue_origin_ll() != 0) ^ (vka_origin_ll() != 0) ^ (sw == 0x100) ^ yflip;
+    int scr[4] = {sc ? sc->x : 0, sc ? sc->y : 0, sc ? sc->w : 0, sc ? sc->h : 0};
+    float vp4[4] = {0.f, 0.f, (float)w, (float)h};
+    int cov = nvn_cover((const float (*)[4])P, n, prim, (int)d->poly.cull, front_ccw, 1, vp4, has_sc, scr, (long)w, (long)h);
+    if (!cov) LDC_FAIL("nvn_cover=0 z=%g w=%g p0=(%g,%g) p1=(%g,%g) p2=(%g,%g) cull=%d fccw=%d", z, vs->vs_cov.w, P[0][0], P[0][1], P[1][0], P[1][1], P[2][0], P[2][1], d->poly.cull, front_ccw);
+    #undef LDC_FAIL
+    return 1;
+}
 // Opens the pass over the bound targets: 0 = it cannot (no target can be an attachment), logged
 static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const vka_dstate *d) {
     if (R.on) { if (!g_pass_keep || (rt_same(rt, has_rt, &R.rt, R.has_rt) && rp_area_fits(sc, has_sc, d, rt, has_rt))) return 1; vka_rp_end(); }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
@@ -681,12 +795,28 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
     if (sp) sp = &sa;
     #undef INAREA
     #undef WHOLE
+    if (VKA_ENV("DM_VK_LDC_LOG", 0) && (R.area_cut || aw != w || ah != h || layers != 1 || R.samples != 1 || R.nbc)) {
+        static int oc; if (oc++ < 20) VLOG("ldc outer skip %ux%ux%u area_cut=%d aw=%u ah=%u samp=%u nbc=%d", w, h, layers, R.area_cut, aw, ah, R.samples, R.nbc);
+    }
+    if (!R.area_cut && aw == w && ah == h && layers == 1 && R.samples == 1 && !R.nbc && open_draw_covers(d, w, h, sc, has_sc, dp != NULL, sp != NULL)) {
+        const vka_shader *fs = g_open_cov.sh[1];
+        for (int i = 0; i < n; i++) {
+            if (!ca[i].imageView || ca[i].loadOp != VK_ATTACHMENT_LOAD_OP_LOAD || R.ckind[i] != 0 || R.cnl[i] != 1 || R.cext[i].width != w || R.cext[i].height != h) continue;
+            if ((d->color.blend_en >> i & 1) || !(fs->e->fout_mask >> i & 1)) continue;
+            uint8_t fm = fmt_ch_mask(R.cf[i]);
+            if (!fm || (((d->chmask.mask >> (4 * i)) & fs->fcomp[i] & fm) != fm)) continue;
+            ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            if (g_ldc_att++ == 0)
+                VLOG("first-draw full coverage: LOAD_OP_DONT_CARE active (frame %llu, attachment %d %ux%u fmt %d, vs %016llx fs %016llx)",
+                     (unsigned long long)vka_frame(), i, w, h, R.cf[i], (unsigned long long)g_open_cov.sh[0]->key, (unsigned long long)fs->key);
+        }
+    }
     vka_tex_feedback(fb_im, fb_lv, nfb);
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = R.area, .layerCount = layers, .colorAttachmentCount = (uint32_t)n, .pColorAttachments = ca,
                           .pDepthAttachment = dp, .pStencilAttachment = sp};
     if (vka_gp_active) {   // DM_VK_GPUPROF: what the pass is, for the step it ends
         char b[96]; size_t bn = (size_t)snprintf(b, sizeof b, "%ux%ux%u", w, h, layers);
-        for (int i = 0; i < n && bn < sizeof b; i++) if (ca[i].imageView) bn += (size_t)snprintf(b + bn, sizeof b - bn, " c%d:%d%s", i, R.cf[i], ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "C" : "");
+        for (int i = 0; i < n && bn < sizeof b; i++) if (ca[i].imageView) bn += (size_t)snprintf(b + bn, sizeof b - bn, " c%d:%d%s", i, R.cf[i], ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "C" : ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE ? "D" : "");
         if (dp || sp) snprintf(b + bn, bn < sizeof b ? sizeof b - bn : 0, " d:%d%s", R.df ? R.df : R.sf, (dp ? dp : sp)->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "C" : "");
         vka_gp_pass(b);
     }
@@ -697,7 +827,9 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
         k.n = (uint32_t)n; k.samples = R.samples;
         for (int i = 0; i < n; i++) {
             if (!ca[i].imageView) { k.cf[i] = VK_FORMAT_UNDEFINED; continue; }
-            k.cf[i] = R.cf[i]; if (ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) k.clear |= 1u << i;
+            k.cf[i] = R.cf[i];
+            if (ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) k.clear |= 1u << i;
+            else if (ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE) k.dont_care |= 1u << i;
             fk.a[na] = fb_att(s_im[i], s_lv[i], s_nl[i], R.cf[i]); views[na] = ca[i].imageView; cv[na++] = ca[i].clearValue;
         }
         if (dp || sp) {
@@ -2588,7 +2720,11 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         vka_nan_inputs(g_cb, ims, bs, ts, m, tstats);
     }
     fb_snap(d, sh, rt, has_rt);   // DM_VK_FB_SNAP: a target the draw samples, copied first
-    if (!rp_begin(rt, has_rt, sc, has_sc, d)) { g_skipped++; return; }
+    g_open_cov.valid = !mesh && !memu_e && !ind && !expand && !g_fs_sub && !g_claim_words;
+    g_open_cov.prim = prim; g_open_cov.sh = sh; g_open_cov.dw = dw; g_open_cov.di = di;
+    int rp_ok = rp_begin(rt, has_rt, sc, has_sc, d);
+    g_open_cov.valid = 0;
+    if (!rp_ok) { g_skipped++; return; }
     if ((R.df || R.sf) && !R.dread && depth_sampled(sh, d)) R.dread = 1;
     if (!R.swrite && draw_writes(sh, d)) R.swrite = 1;   // (a game barrier in this pass from now on ends it: vka_rp_game_barrier)
     d->b.samples = R.samples;

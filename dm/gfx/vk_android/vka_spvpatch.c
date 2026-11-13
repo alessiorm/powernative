@@ -1517,3 +1517,270 @@ fail:
     free(loc); free(ptr_sc); free(ptr_to); free(var_ty); free(kind); free(o.w);
     return NULL;
 }
+
+int vka_spv_fs_may_discard(const uint32_t *w, size_t nw) {
+    if (!w || nw < 5 || w[0] != 0x07230203) return 1;
+    enum {
+        OpTypeInt = 21, OpConstTrue = 41, OpConst = 43, OpDecorate = 71, OpMemberDecorate = 72,
+        OpExecMode = 16, OpSelect = 169, OpIEqual = 170, OpLabel = 248, OpBranch = 249,
+        OpBrCond = 250, OpSwitch = 251, OpKill = 252, OpTerminate = 4416, DecBuiltIn = 11, DecSpecId = 1
+    };
+    uint32_t bound = w[3], alpha_spec = 0, nkill = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > nw) return 1;
+        if (op == PF_Demote || op == OpTerminate) return 1;
+        if (op == OpKill) nkill++;
+        if (op == OpExecMode && len >= 3 && (w[i + 2] == PF_DepthReplacing || (w[i + 2] >= 14 && w[i + 2] <= 16))) return 1;
+        if (op == OpDecorate && len >= 4 && w[i + 2] == DecBuiltIn && (w[i + 3] == PF_BISampleMask || w[i + 3] == PF_BIFragDepth)) return 1;
+        if (op == OpMemberDecorate && len >= 5 && w[i + 3] == DecBuiltIn && (w[i + 4] == PF_BISampleMask || w[i + 4] == PF_BIFragDepth)) return 1;
+        if (op == OpDecorate && len >= 4 && w[i + 2] == DecSpecId && w[i + 3] == 1 && w[i + 1] < bound) alpha_spec = w[i + 1];
+        i += len;
+    }
+    if (!nkill) return 0;
+    if (!alpha_spec || bound > 65536 || nkill > 16) return 1;
+    uint8_t *tag = calloc(bound, 1);   // 1:int, 2:nz_const, 4:true, 8:alpha_cmp, 16:alpha_pass, 32:alpha_dead
+    uint16_t *preds = calloc(bound, 2);
+    if (!tag || !preds) { free(tag); free(preds); return 1; }
+    uint32_t kill_lbls[16], nk = 0, cur_lbl = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (op == OpTypeInt && len >= 4 && w[i + 1] < bound) tag[w[i + 1]] |= 1;
+        else if (op == OpConstTrue && len >= 3 && w[i + 2] < bound) tag[w[i + 2]] |= 4 | 16;
+        else if (op == OpConst && len >= 4 && w[i + 1] < bound && (tag[w[i + 1]] & 1) && w[i + 2] < bound && w[i + 3] != 0) tag[w[i + 2]] |= 2;
+        else if (op == OpIEqual && len >= 5 && w[i + 2] < bound && w[i + 3] < bound && w[i + 4] < bound) {
+            if ((w[i + 3] == alpha_spec && (tag[w[i + 4]] & 2)) || (w[i + 4] == alpha_spec && (tag[w[i + 3]] & 2)))
+                tag[w[i + 2]] |= 8;
+        } else if (op == OpSelect && len >= 6 && w[i + 2] < bound && w[i + 3] < bound && w[i + 5] < bound) {
+            if ((tag[w[i + 3]] & 8) && (tag[w[i + 5]] & 16)) tag[w[i + 2]] |= 16;
+        } else if (op == OpLabel && len >= 2 && w[i + 1] < bound) cur_lbl = w[i + 1];
+        else if (op == OpBranch && len >= 2 && w[i + 1] < bound) { if (preds[w[i + 1]] < 65000) preds[w[i + 1]]++; }
+        else if (op == OpBrCond && len >= 4 && w[i + 1] < bound && w[i + 2] < bound && w[i + 3] < bound) {
+            if (preds[w[i + 2]] < 65000) preds[w[i + 2]]++;
+            if (preds[w[i + 3]] < 65000) preds[w[i + 3]]++;
+            if (tag[w[i + 1]] & 16) tag[w[i + 3]] |= 32;
+        } else if (op == OpSwitch && len >= 3) {
+            if (w[i + 2] < bound && preds[w[i + 2]] < 65000) preds[w[i + 2]] += 2;
+        } else if (op == OpKill) {
+            if (!cur_lbl || nk >= 16) { free(tag); free(preds); return 1; }
+            kill_lbls[nk++] = cur_lbl;
+        }
+        i += len;
+    }
+    int may = 0;
+    for (uint32_t k = 0; k < nk; k++) {
+        uint32_t l = kill_lbls[k];
+        if (!(tag[l] & 32) || preds[l] != 1) { may = 1; break; }
+    }
+    free(tag); free(preds);
+    return may;
+}
+
+typedef enum {
+    SE_NONE = 0, SE_CONST, SE_AFFINE, SE_SPEC_GLD, SE_SELECT_Z,
+    SE_PTR_FUNC, SE_PTR_IN, SE_PTR_IN_COMP, SE_PTR_POS, SE_PTR_POS_COMP
+} se_kind;
+typedef struct {
+    uint8_t kind, loc, comp;
+    float mul, add, alt;
+} s_expr;
+
+static int se_eval_affine(const s_expr *e, int op, const s_expr *b, s_expr *out) {
+    if (e->kind != SE_CONST && e->kind != SE_AFFINE) return 0;
+    if (b && b->kind != SE_CONST && b->kind != SE_AFFINE) return 0;
+    *out = *e;
+    if (op == 127) { out->mul = -e->mul; out->add = -e->add; return 1; }   // OpFNegate
+    if (op == 129) {   // OpFAdd
+        if (e->kind == SE_CONST && b->kind == SE_CONST) { out->add = e->add + b->add; return 1; }
+        if (b->kind == SE_CONST) { out->add += b->add; return 1; }
+        if (e->kind == SE_CONST) { *out = *b; out->add += e->add; return 1; }
+        if (e->loc == b->loc && e->comp == b->comp) { out->mul += b->mul; out->add += b->add; return 1; }
+        return 0;
+    }
+    if (op == 131) {   // OpFSub
+        if (b->kind == SE_CONST) { out->add -= b->add; return 1; }
+        if (e->kind == SE_CONST) { *out = *b; out->mul = -b->mul; out->add = e->add - b->add; return 1; }
+        if (e->loc == b->loc && e->comp == b->comp) { out->mul -= b->mul; out->add -= b->add; return 1; }
+        return 0;
+    }
+    if (op == 133) {   // OpFMul
+        if (b->kind == SE_CONST) { out->mul *= b->add; out->add *= b->add; return 1; }
+        if (e->kind == SE_CONST) { *out = *b; out->mul *= e->add; out->add *= e->add; return 1; }
+    }
+    return 0;
+}
+
+void vka_spv_vs_cover(const uint32_t *w, size_t nw, vka_vs_cover *out) {
+    memset(out, 0, sizeof *out);
+    if (!w || nw < 5 || w[0] != 0x07230203) return;
+    enum {
+        OpTypeVoid = 19, OpTypeBool = 20, OpTypeStruct = 30, OpTypeFun = 33, OpConst = 43, OpConstComp = 44,
+        OpStore = 62, OpVecShuf = 79, OpCompCtor = 80, OpCompExt = 81, OpCompIns = 82, OpCopyObj = 83,
+        OpFNeg = 127, OpFAdd = 129, OpFSub = 131, OpFMul = 133, OpVecMulS = 142, OpSelect = 169,
+        OpLabel = 248, OpReturn = 253, OpFunEnd = 56, SCFunc = 7, DecBuiltIn = 11
+    };
+    uint32_t bound = w[3]; if (bound > 65536) return;
+    uint32_t *loc = malloc(bound * 4), *spec = malloc(bound * 4), *cint = calloc(bound, 4), *ty = calloc(bound, 4);
+    uint8_t *is_int = calloc(bound, 1), *is_blk = calloc(bound, 1);
+    s_expr *vec = calloc((size_t)bound * 4, sizeof *vec), *fval = calloc((size_t)bound * 4, sizeof *fval);
+    uint8_t *vlen = calloc(bound, 1);
+    if (!loc || !spec || !cint || !ty || !is_int || !is_blk || !vec || !fval || !vlen) goto cleanup;
+    for (uint32_t i = 0; i < bound; i++) loc[i] = spec[i] = ~0u;
+    uint32_t t_f32 = 0, t_v4f = 0, pos_struct = ~0u, pos_member = ~0u, pos_var = 0;
+    size_t ep_at = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > nw) goto cleanup;
+        if (op == OpEntryPoint && len >= 3 && w[i + 1] == 0) ep_at = w[i + 2];
+        else if (op == OpDecorate && len >= 4 && w[i + 1] < bound) {
+            if (w[i + 2] == DecLocation) loc[w[i + 1]] = w[i + 3];
+            else if (w[i + 2] == DecSpecId) spec[w[i + 1]] = w[i + 3];
+        } else if (op == OpMemberDecorate && len >= 5 && w[i + 3] == DecBuiltIn && w[i + 4] == 0 && w[i + 1] < bound) {
+            pos_struct = w[i + 1]; pos_member = w[i + 2];
+        } else if (op == OpTypeFloat && len >= 3 && w[i + 2] == 32 && w[i + 1] < bound) { t_f32 = w[i + 1]; ty[t_f32] = 1; }
+        else if (op == OpTypeInt && len >= 4 && w[i + 2] == 32 && w[i + 1] < bound) { is_int[w[i + 1]] = 1; }
+        else if (op == OpTypeVector && len >= 4 && w[i + 2] < bound && w[i + 1] < bound && w[i + 2] == t_f32) {
+            ty[w[i + 1]] = w[i + 3]; if (w[i + 3] == 4) t_v4f = w[i + 1];
+        } else if (op == OpTypePointer && len >= 4 && w[i + 1] < bound) {
+            ty[w[i + 1]] = w[i + 3]; if (w[i + 3] == pos_struct && pos_struct != ~0u) is_blk[w[i + 1]] = 1;
+        } else if (op == OpConst && len >= 4 && w[i + 1] < bound && w[i + 2] < bound) {
+            if (w[i + 1] == t_f32) { float fv; memcpy(&fv, &w[i + 3], 4); vec[w[i + 2] * 4] = (s_expr){SE_CONST, 0, 0, 0.0f, fv, fv}; vlen[w[i + 2]] = 1; }
+            else if (is_int[w[i + 1]]) { is_int[w[i + 2]] = 2; cint[w[i + 2]] = w[i + 3]; }
+        } else if ((op == OpSpecConstantFalse || op == OpSpecConstantTrue) && len >= 3 && w[i + 2] < bound && spec[w[i + 2]] == 0) {
+            vec[w[i + 2] * 4].kind = SE_SPEC_GLD; vlen[w[i + 2]] = 1;
+        } else if (op == OpConstComp && len >= 4 && w[i + 2] < bound && w[i + 1] < bound && ty[w[i + 1]] >= 2 && ty[w[i + 1]] <= 4) {
+            uint32_t k = ty[w[i + 1]]; vlen[w[i + 2]] = (uint8_t)k;
+            for (uint32_t c = 0; c < k && 3 + c < len; c++) { uint32_t e = w[i + 3 + c]; if (e < bound) vec[w[i + 2] * 4 + c] = vec[e * 4]; }
+        } else if (op == OpVariable && len >= 4 && w[i + 1] < bound && w[i + 2] < bound) {
+            uint32_t id = w[i + 2], pty = w[i + 1], sc = w[i + 3];
+            if (sc == SCInput && loc[id] < 16) {
+                uint32_t pt = ty[pty]; uint8_t n = pt < bound && ty[pt] ? (uint8_t)ty[pt] : 4;
+                vec[id * 4] = (s_expr){SE_PTR_IN, (uint8_t)loc[id], n > 4 ? 4 : n, 1.0f, 0.0f, 0.0f}; vlen[id] = 1;
+            } else if (sc == 3 /* Output */ && ((pty < bound && is_blk[pty]) || ty[pty] == pos_struct)) {
+                pos_var = id; vec[id * 4] = (s_expr){SE_PTR_POS, 0, 0, 0, 0, 0}; vlen[id] = 1;
+            }
+        }
+        i += len;
+    }
+    if (!t_f32 || !t_v4f || !pos_var || !ep_at) goto cleanup;
+    s_expr pos[4] = {0}; int labels = 0, in_ep = 0, ok_fn = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (op == OpFunction && len >= 3) { in_ep = (w[i + 2] == ep_at); if (in_ep) ok_fn = 1; }
+        else if (op == OpFunEnd) in_ep = 0;
+        else if (in_ep) {
+            if (op == OpLabel) { if (++labels > 1) goto cleanup; }
+            else if (op == OpReturn) {}
+            else if ((op >= 245 && op <= 252) || op == 57 || op == 4416 || op == 5380) goto cleanup;   // branches, switch, calls, kill/demote
+            else if (op == OpVariable && len >= 4 && w[i + 3] == SCFunc && w[i + 2] < bound) {
+                uint32_t id = w[i + 2], pt = w[i + 1] < bound ? ty[w[i + 1]] : 0;
+                uint8_t k = pt < bound && ty[pt] >= 1 && ty[pt] <= 4 ? (uint8_t)ty[pt] : 1;
+                vec[id * 4].kind = SE_PTR_FUNC; vec[id * 4].comp = k; vlen[id] = k;
+            } else if ((op == OpAccessChain || op == OpInBoundsAccessChain) && len >= 5 && w[i + 2] < bound && w[i + 3] < bound) {
+                uint32_t id = w[i + 2], base = w[i + 3]; s_expr be = vec[base * 4];
+                if (be.kind == SE_PTR_IN && len == 5 && w[i + 4] < bound && is_int[w[i + 4]] == 2 && cint[w[i + 4]] < 4) {
+                    vec[id * 4] = (s_expr){SE_PTR_IN_COMP, be.loc, (uint8_t)cint[w[i + 4]], 1.0f, 0.0f, 0.0f}; vlen[id] = 1;
+                } else if (be.kind == SE_PTR_POS && w[i + 4] < bound && is_int[w[i + 4]] == 2 && cint[w[i + 4]] == pos_member) {
+                    if (len == 5) { vec[id * 4] = (s_expr){SE_PTR_POS, 0, 4, 0, 0, 0}; vlen[id] = 1; }
+                    else if (len == 6 && w[i + 5] < bound && is_int[w[i + 5]] == 2 && cint[w[i + 5]] < 4) {
+                        vec[id * 4] = (s_expr){SE_PTR_POS_COMP, 0, (uint8_t)cint[w[i + 5]], 0, 0, 0}; vlen[id] = 1;
+                    }
+                }
+            } else if (op == OpLoad && len >= 4 && w[i + 2] < bound && w[i + 3] < bound) {
+                uint32_t id = w[i + 2], ptr = w[i + 3]; s_expr pe = vec[ptr * 4];
+                if (pe.kind == SE_PTR_IN_COMP) {
+                    vec[id * 4] = (s_expr){SE_AFFINE, pe.loc, pe.comp, 1.0f, 0.0f, 0.0f}; vlen[id] = 1;
+                } else if (pe.kind == SE_PTR_IN) {
+                    vlen[id] = pe.comp;
+                    for (uint8_t c = 0; c < pe.comp; c++) vec[id * 4 + c] = (s_expr){SE_AFFINE, pe.loc, c, 1.0f, 0.0f, 0.0f};
+                } else if (pe.kind == SE_PTR_FUNC) {
+                    uint8_t n = vlen[ptr]; vlen[id] = n;
+                    for (uint8_t c = 0; c < n; c++) vec[id * 4 + c] = fval[ptr * 4 + c];
+                } else if (pe.kind == SE_PTR_POS && pe.comp == 4) {
+                    vlen[id] = 4; for (int c = 0; c < 4; c++) vec[id * 4 + c] = pos[c];
+                } else if (pe.kind == SE_PTR_POS_COMP && pe.comp < 4) {
+                    vlen[id] = 1; vec[id * 4] = pos[pe.comp];
+                }
+            } else if (op == OpStore && len >= 3 && w[i + 1] < bound && w[i + 2] < bound) {
+                uint32_t ptr = w[i + 1], val = w[i + 2]; s_expr pe = vec[ptr * 4];
+                if (pe.kind == SE_PTR_FUNC) {
+                    for (uint8_t c = 0; c < vlen[ptr]; c++) fval[ptr * 4 + c] = (c < vlen[val]) ? vec[val * 4 + c] : (s_expr){0};
+                } else if (pe.kind == SE_PTR_POS && pe.comp == 4) {
+                    for (int c = 0; c < 4; c++) pos[c] = (c < vlen[val]) ? vec[val * 4 + c] : (s_expr){0};
+                } else if (pe.kind == SE_PTR_POS_COMP && pe.comp < 4) {
+                    pos[pe.comp] = vec[val * 4];
+                }
+            } else if (op == OpCopyObj && len >= 4 && w[i + 2] < bound && w[i + 3] < bound) {
+                vlen[w[i + 2]] = vlen[w[i + 3]];
+                for (int c = 0; c < 4; c++) vec[w[i + 2] * 4 + c] = vec[w[i + 3] * 4 + c];
+            } else if (op == OpCompExt && len >= 5 && w[i + 2] < bound && w[i + 3] < bound && w[i + 4] < vlen[w[i + 3]]) {
+                vec[w[i + 2] * 4] = vec[w[i + 3] * 4 + w[i + 4]]; vlen[w[i + 2]] = 1;
+            } else if (op == OpCompIns && len >= 6 && w[i + 2] < bound && w[i + 3] < bound && w[i + 4] < bound && w[i + 5] < 4) {
+                vlen[w[i + 2]] = vlen[w[i + 4]];
+                for (int c = 0; c < 4; c++) vec[w[i + 2] * 4 + c] = vec[w[i + 4] * 4 + c];
+                vec[w[i + 2] * 4 + w[i + 5]] = vec[w[i + 3] * 4];
+            } else if (op == OpCompCtor && len >= 4 && w[i + 2] < bound && len - 3 <= 4) {
+                uint8_t k = 0;
+                for (size_t j = 3; j < len && k < 4; j++) {
+                    uint32_t s = w[i + j]; if (s >= bound) break;
+                    uint8_t sn = vlen[s] ? vlen[s] : 1;
+                    for (uint8_t c = 0; c < sn && k < 4; c++) vec[w[i + 2] * 4 + k++] = vec[s * 4 + c];
+                }
+                vlen[w[i + 2]] = k;
+            } else if (op == OpVecShuf && len >= 5 && w[i + 2] < bound && w[i + 3] < bound && w[i + 4] < bound && len - 5 <= 4) {
+                uint32_t id = w[i + 2], va = w[i + 3], vb = w[i + 4], na = vlen[va]; vlen[id] = (uint8_t)(len - 5);
+                for (size_t c = 0; c < len - 5; c++) {
+                    uint32_t idx = w[i + 5 + c];
+                    if (idx < na) vec[id * 4 + c] = vec[va * 4 + idx];
+                    else if (idx != ~0u && idx - na < vlen[vb]) vec[id * 4 + c] = vec[vb * 4 + (idx - na)];
+                }
+            } else if ((op == OpFNeg || op == OpFAdd || op == OpFSub || op == OpFMul) && len >= 4 && w[i + 2] < bound && w[i + 3] < bound) {
+                uint32_t id = w[i + 2], a = w[i + 3], b = (op != OpFNeg && len >= 5) ? w[i + 4] : 0;
+                if (op != OpFNeg && b >= bound) { i += len; continue; }
+                uint8_t n = vlen[a] ? vlen[a] : 1; vlen[id] = n;
+                for (uint8_t c = 0; c < n; c++) {
+                    s_expr r = {0};
+                    if (se_eval_affine(&vec[a * 4 + c], (int)op, b ? &vec[b * 4 + (vlen[b] > 1 ? c : 0)] : NULL, &r)) vec[id * 4 + c] = r;
+                }
+            } else if (op == OpVecMulS && len >= 5 && w[i + 2] < bound && w[i + 3] < bound && w[i + 4] < bound) {
+                uint32_t id = w[i + 2], a = w[i + 3], sc = w[i + 4];
+                vlen[id] = vlen[a];
+                for (uint8_t c = 0; c < vlen[a]; c++) { s_expr r = {0}; if (se_eval_affine(&vec[a * 4 + c], OpFMul, &vec[sc * 4], &r)) vec[id * 4 + c] = r; }
+            } else if (op == OpExtInst && len >= 8 && w[i + 4] == 50 /* GLSL Fma */ && w[i + 2] < bound) {
+                uint32_t id = w[i + 2], a = w[i + 5], b = w[i + 6], c = w[i + 7];
+                if (a < bound && b < bound && c < bound) {
+                    s_expr m = {0}, r = {0}; vlen[id] = vlen[a] ? vlen[a] : 1;
+                    for (uint8_t k = 0; k < vlen[id]; k++)
+                        if (se_eval_affine(&vec[a * 4 + k], OpFMul, &vec[b * 4 + (vlen[b] > 1 ? k : 0)], &m)
+                            && se_eval_affine(&m, OpFAdd, &vec[c * 4 + (vlen[c] > 1 ? k : 0)], &r)) vec[id * 4 + k] = r;
+                }
+            } else if (op == OpSelect && len >= 6 && w[i + 2] < bound && w[i + 3] < bound && w[i + 4] < bound && w[i + 5] < bound) {
+                uint32_t id = w[i + 2], cond = w[i + 3], t = w[i + 4], f = w[i + 5];
+                if (vec[cond * 4].kind == SE_SPEC_GLD && vec[t * 4].kind == SE_CONST && vec[f * 4].kind == SE_CONST) {
+                    vec[id * 4] = (s_expr){SE_SELECT_Z, 0, 0, 0.0f, vec[f * 4].add, vec[t * 4].add}; vlen[id] = 1;
+                }
+            }
+        }
+        i += len;
+    }
+    if (!ok_fn || pos[3].kind != SE_CONST || !(pos[3].add > 0.0f)) goto cleanup;
+    if ((pos[0].kind != SE_AFFINE && pos[0].kind != SE_CONST) || (pos[1].kind != SE_AFFINE && pos[1].kind != SE_CONST)) goto cleanup;
+    if (pos[2].kind != SE_CONST && pos[2].kind != SE_SELECT_Z) goto cleanup;
+    uint8_t have_loc = 0, aloc = 0, amask = 0;
+    for (int c = 0; c < 2; c++) {
+        if (pos[c].kind == SE_AFFINE) {
+            if (have_loc && pos[c].loc != aloc) goto cleanup;
+            aloc = pos[c].loc; have_loc = 1; amask |= (uint8_t)(1u << c);
+            out->in_comp[c] = pos[c].comp;
+        }
+        out->mul[c] = pos[c].mul; out->add[c] = pos[c].add;
+    }
+    if (!have_loc) goto cleanup;
+    out->w = pos[3].add;
+    out->gl_depth_branch = (pos[2].kind == SE_SELECT_Z);
+    out->z_vk = pos[2].add;
+    out->z_gl = pos[2].kind == SE_SELECT_Z ? pos[2].alt : pos[2].add;
+    out->attr_loc = aloc; out->attr_mask = amask; out->ok = 1;
+cleanup:
+    free(loc); free(spec); free(cint); free(ty); free(is_int); free(is_blk); free(vec); free(fval); free(vlen);
+}

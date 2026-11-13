@@ -542,6 +542,8 @@ DM_VK_IMG_UPGRADE	switch	`0` (Android, live: the next binding, on) a texture bou
 DM_VK_INSTANCE	switch	`1` (Android, live, off; Game settings › Instanced draws) runs of direct indexed draws that repeat one mesh and move only one vertex and one pixel uniform block by the same amount are drawn as one instanced draw with instanced shader variants
 DM_VK_INSTANCE_FAST	diagnostic	`0` (Android, with `DM_VK_INSTANCE`, default 1) a draw joins an instanced run only through the full path (the descriptor walk), never by the fast comparison of its uniform slots
 DM_VK_LC_GLOBAL	switch	(Android, restart, on) the recording thread's address lookup cache lives in a global the first recording thread owns, not in TLS (a dlopen'ed library's `__thread` access goes through the TLS resolver: 8 % of the replay thread); `0` TLS for every thread
+DM_VK_LDC_LOG	diagnostic	`1` (Android) logs why opening render-pass draws did not qualify for `LOAD_OP_DONT_CARE` (`DM_VK_LOAD_DONT_CARE`)
+DM_VK_LOAD_DONT_CARE	switch	`0` (Android, live, default 1) disables opening render-pass colour attachments with `VK_ATTACHMENT_LOAD_OP_DONT_CARE` when the opening draw is proven to overwrite every pixel and channel (`vka_draw.c`, `nvn_cover.h`)
 DM_VK_LOG	diagnostic	`=1` logs Vulkan object creation in the Vulkan-on-Metal layer
 DM_VK_MAPS	switch	`0` (Android, restart, on) the memory maps thread is not started: no count of /proc/self/maps, no `memory maps:` lines, no coarser write-protection blocks near vm.max_map_count, no compaction
 DM_VK_MAPS_BUDGET	switch	`=<percent>` (Android, default 75) the share of vm.max_map_count from which placed segments split by write protection get their CPU map made again in one piece (down to 55 %)
