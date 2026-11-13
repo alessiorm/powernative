@@ -355,12 +355,23 @@ __attribute__((visibility("default"))) int nxhost_replay(int argc, char **argv) 
     for (int rep = 0; rep < warm; rep++) {
         uint64_t fno = 1000000 + 4 * (uint64_t)(index * 1000 + rep), exec_ns = 0, setup_ns = 0, d0, s0, p0, n0, rp0 = vka_n_rp, dd, ds;
         uint64_t restored = 0, tr0 = mono();
-        if (rep) for (uint32_t r = 0; r < rp_nrg; r++) if (rp_rg[r].mem)   // back to the state at the first submit: runs of the blocks that changed, their pages unprotected first (the dirty tracker's)
-            for (uint64_t o = 0; o < rp_rg[r].size;) {
-                uint64_t e = o; while (e < rp_rg[r].size) { size_t l = (size_t)MIN(4096, rp_rg[r].size - e); if (!memcmp(rp_rg[r].mem + e, rp_rg[r].orig + e, l)) break; e += l; }
-                if (e > o) { dm_guest_write_prepare(rp_rg[r].mem + o, (size_t)(e - o)); memcpy(rp_rg[r].mem + o, rp_rg[r].orig + o, (size_t)(e - o)); restored += e - o; o = e; }
-                else o += 4096;
+        if (rep) {   // back to the state at the first submit: restore CAP_PDIF ranges directly without reading uncached GPU pool memory
+            if (getenv("DM_REPLAY_FULL_RESTORE")) {
+                for (uint32_t r = 0; r < rp_nrg; r++) if (rp_rg[r].mem)
+                    for (uint64_t o = 0; o < rp_rg[r].size;) {
+                        uint64_t e = o; while (e < rp_rg[r].size) { size_t l = (size_t)MIN(4096, rp_rg[r].size - e); if (!memcmp(rp_rg[r].mem + e, rp_rg[r].orig + e, l)) break; e += l; }
+                        if (e > o) { dm_guest_write_prepare(rp_rg[r].mem + o, (size_t)(e - o)); memcpy(rp_rg[r].mem + o, rp_rg[r].orig + o, (size_t)(e - o)); restored += e - o; o = e; }
+                        else o += 4096;
+                    }
+            } else {
+                for (size_t i = 0; i < rp_nch; i++) { if (rp_ch[i].c.tag != CAP_PDIF) continue; const uint8_t *d = rp_ch[i].d;
+                    for (size_t o = 0; o + 24 <= rp_ch[i].c.raw;) { uint32_t r; uint64_t off, len; memcpy(&r, d + o, 4); memcpy(&off, d + o + 8, 8); memcpy(&len, d + o + 16, 8);
+                        if (r < rp_nrg && rp_rg[r].mem && off + len <= rp_rg[r].size) { dm_guest_write_prepare(rp_rg[r].mem + off, (size_t)len); memcpy(rp_rg[r].mem + off, rp_rg[r].orig + off, (size_t)len); restored += len; }
+                        o += 24 + (size_t)len;
+                    }
+                }
             }
+        }
         if (rep) printf("replay %d: %.1f MB of pool memory restored to the capture's in %.0f ms\n", index + rep, restored / 1048576.0, (mono() - tr0) / 1e6);
         uint64_t fill0 = g_fill_n, prep_ns = 0, tw0 = 0;
         for (uint32_t s = 1; s <= nsub; s++) {
@@ -424,7 +435,7 @@ __attribute__((visibility("default"))) int nxhost_replay(int argc, char **argv) 
                "before the frame: %.1f ms applying the captured state (%llu images filled), %.1f ms preparing\n", index + rep, cpu, nsub, gpu, wall, (unsigned long long)dd, (unsigned long long)ds,
                (unsigned long long)(p1 - p0), (unsigned long long)(vka_n_rp - rp0), (unsigned long long)(n1 - n0), setup_ns / 1e6, (unsigned long long)(g_fill_n - fill0), prep_ns / 1e6);
         if (rep || warm == 1) { best_cpu = MIN(best_cpu, cpu); if (gpu >= 0) best_gpu = MIN(best_gpu, gpu); best_wall = MIN(best_wall, wall); }
-        if (rep == 0) {   // pool blocks after the frame against the live run's
+        if (rep == 0 && getenv("DM_REPLAY_PHSH")) {   // pool blocks after the frame against the live run's (opt-in: reads placed GPU memory)
             uint64_t live_only = 0, rep_only = 0, both = 0, blocks = 0;
             for (size_t i = 0; i < rp_nch; i++) { if (rp_ch[i].c.tag != CAP_PHSH) continue; const uint8_t *d = rp_ch[i].d;
                 for (size_t o = 0; o + 8 <= rp_ch[i].c.raw;) { uint32_t r, nb; memcpy(&r, d + o, 4); memcpy(&nb, d + o + 4, 4); o += 8;
