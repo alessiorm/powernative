@@ -180,7 +180,7 @@ static VkDescriptorSet set_alloc(VkDescriptorSetLayout l) {
 static struct {
     int on, classic; VkRect2D area; uint32_t full_w, full_h, layers, samples; int area_cut;   // classic: begun as a VkRenderPass (DM_VK_CLASSIC_RP); area_cut: area narrowed by DM_VK_RP_AREA
     uint32_t ncolor; VkFormat cf[8]; uint8_t ckind[8]; VkFormat df, sf;
-    vka_img *cim[8]; uint32_t clv[8], cl0[8]; int nci;   // the colour attachments (DM_VK_NANSCAN)
+    vka_img *cim[8], *dim; uint32_t clv[8], cl0[8]; int nci;   // the colour attachments (DM_VK_NANSCAN) and depth attachment
     p_set_rt rt; int has_rt;                             // the targets it was opened for: a later SET_RT of the same targets keeps it open
     uint32_t cnl[8], dnl; VkExtent2D cext[8], dext;      // each attachment's layers and level size (clears in the pass must cover what they would outside it)
     int swrite;                                          // a draw of the pass wrote memory (storage buffers or images, raw global stores, a geometry shader's claim)
@@ -212,14 +212,21 @@ static void ub_apply(uint64_t addr, void *out, size_t size) {
         if (lo < hi) memcpy(c + (lo - addr), UB.e[i].data + (lo - UB.e[i].dst), (size_t)(hi - lo));
     }
 }
+static void vka_stage_barrier(VkCommandBuffer cb, VkPipelineStageFlags src, VkAccessFlags srcA, VkPipelineStageFlags dst, VkAccessFlags dstA);
 static void ub_flush(void) {
     if (!UB.n) return;
     int n = UB.n; UB.n = 0; UB.m_valid = 0;
     uint64_t last_d = 0, last_n = 0;
     vka_rw_pre(g_cb);
+    int xb = VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def());
     for (int i = 0; i < n; i++) {
         uint64_t dst = UB.e[i].dst, sz = UB.e[i].n; const uint8_t *data = UB.e[i].data;
-        for (int j = 0; j < i; j++) if (UB.e[j].dst < dst + sz && dst < UB.e[j].dst + UB.e[j].n) { vka_barrier(g_cb); break; }
+        for (int j = 0; j < i; j++) if (UB.e[j].dst < dst + sz && dst < UB.e[j].dst + UB.e[j].n) {
+            if (xb) vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                                      VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+            else vka_barrier(g_cb);
+            break;
+        }
         vka_span s; if (!sz || !vka_scratch(sz, 16, &s)) { VRED_ONCE("inline uniform update at %#llx (%llu bytes): no staging memory, the update is lost", (unsigned long long)dst, (unsigned long long)sz); continue; }
         memcpy(s.ptr, data, (size_t)sz);
         for (uint64_t done = 0; done < sz;) {
@@ -229,7 +236,7 @@ static void ub_flush(void) {
         }
         last_d = dst; last_n = sz;
     }
-    vka_barrier(g_cb);
+    if (xb) vka_xfer_barrier(g_cb); else vka_barrier(g_cb);
     if (last_n) vka_rw_point(g_cb, 'u', 0, last_n, last_d);
 }
 static void inst_close(void);
@@ -425,6 +432,32 @@ int vka_rp_on(void) { return R.on; }
 // with the barrier counts (vka_rp_bar_stats). On a tiler each such end is a store, a full barrier and a load of every attachment
 enum { NWHY = 24 };
 static struct { const char *f; int l; uint32_t n; } g_why[NWHY]; static const char *g_end_f; static int g_end_l;
+static VkPipelineStageFlags g_vtx_pend_src; static VkAccessFlags g_vtx_pend_acc;
+static vka_img *g_pend_im[64]; static int g_npend_im;
+void vka_rp_synced(void) { g_vtx_pend_src = 0; g_vtx_pend_acc = 0; g_npend_im = 0; }
+static void pend_im_add(vka_img *im) {
+    if (!im || g_npend_im < 0) return;
+    for (int i = 0; i < g_npend_im; i++) if (g_pend_im[i] == im) return;
+    if (g_npend_im < 64) g_pend_im[g_npend_im++] = im; else g_npend_im = -1;
+}
+static int pend_im_has(const vka_img *im) {
+    if (!im) return 0;
+    if (g_npend_im < 0) return 1;
+    for (int i = 0; i < g_npend_im; i++) if (g_pend_im[i] == im) return 1;
+    return 0;
+}
+static void vka_stage_barrier(VkCommandBuffer cb, VkPipelineStageFlags src, VkAccessFlags srcA, VkPipelineStageFlags dst, VkAccessFlags dstA) {
+    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, srcA, dstA};
+    vk.vkCmdPipelineBarrier(cb, src, dst, 0, 1, &mb, 0, NULL, 0, NULL);
+}
+
+int vka_xfer_bar_def(void) { return V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY; }
+
+void vka_xfer_barrier(VkCommandBuffer cb) {
+    vka_stage_barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+}
 void vka_rp_end_at(const char *file, int line) {
     if (PC.n) pc_flush();
     if (!R.on) return;
@@ -433,8 +466,30 @@ void vka_rp_end_at(const char *file, int line) {
     g_zlog_pass = 0;
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
     if (R.classic) vk.vkCmdEndRenderPass(g_cb); else vk.vkCmdEndRendering(g_cb);
-    // DM_VK_PASS_BAR=0 (live): a probe only, no barrier at a pass's end (later readers may see the pass unfinished): what the full barrier costs a tiler, as an upper bound
-    if (VKA_ENV("DM_VK_PASS_BAR", 1)) vka_barrier(g_cb);   // the pass's writes before whatever reads them next (copies, the present, the next pass's samples)
+    // DM_VK_PASS_BAR (live): 0 = none (probe), 1 = full ALL_COMMANDS, 2 = attachment writes -> frag/attachment/compute/transfer (vertex/tess/geom synced lazily when reading a pending target)
+    int pb_def = V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 2 : 1;
+    int pb = VKA_ENV("DM_VK_PASS_BAR", pb_def);
+    if (pb == 1 || (pb >= 2 && (R.swrite || R.nbc))) {
+        vka_barrier(g_cb);
+        vka_rp_synced();
+    } else if (pb >= 2) {
+        VkPipelineStageFlags src = (R.nci ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : 0) | ((R.df || R.sf) ? VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT : 0);
+        VkAccessFlags srcA = (R.nci ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT : 0) | ((R.df || R.sf) ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0);
+        if (src) {
+            VkPipelineStageFlags dst = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                       VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+            VkAccessFlags dstA = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                                 VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+            vka_stage_barrier(g_cb, src, srcA, dst, dstA);
+            g_vtx_pend_src |= src; g_vtx_pend_acc |= srcA;
+            for (int i = 0; i < R.nci; i++) pend_im_add(R.cim[i]);
+            pend_im_add(R.dim);
+        } else {
+            vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, 0);
+        }
+    }
     vka_xp_ts(g_cb, 1);
     bcrt_flush();        // block-compressed targets drawn through shadows: their blocks back (bcrt_attach)
     ub_flush();          // inline uniform updates deferred during the pass: copied into placed guest RAM
@@ -580,7 +635,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
                 da = (VkRenderingAttachmentInfo){VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
                 if (im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) { dp = &da; R.df = im->f.vk; }
                 if (im->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) { sp = &da; R.sf = im->f.vk; }
-                samples = im->samples; fb_im[nfb] = im; fb_lv[nfb++] = lv; s_im[8] = im; s_lv[8] = lv; s_nl[8] = nl;
+                samples = im->samples; fb_im[nfb] = im; fb_lv[nfb++] = lv; s_im[8] = im; s_lv[8] = lv; s_nl[8] = nl; R.dim = im;
                 uint32_t lw = im->w >> lv ? im->w >> lv : 1, lh = im->h >> lv ? im->h >> lv : 1;
                 R.dnl = nl; R.dext = (VkExtent2D){lw, lh};
                 rt_peek("depth", 0, rt->depth, im, lv, l0, nl);
@@ -732,7 +787,7 @@ int vka_rp_open_for(const p_set_rt *rt, int has_rt) { return R.on && rt_same(rt,
 int vka_rp_depth(uint32_t *w, uint32_t *h) { if (w) *w = R.area.extent.width; if (h) *h = R.area.extent.height; return R.on && (R.df || R.sf); }
 // The draw about to come may start a new part of the submission: no pass is open over its targets and no clear waits for them (an open pass over other targets ends at it anyway)
 int vka_rp_split_ok(const p_set_rt *rt, int has_rt) { return R.on ? !rt_same(rt, has_rt, &R.rt, R.has_rt) : PC.n ? has_rt && !rt_same(rt, has_rt, &PC.rt, 1) : 1; }
-void vka_draw_cb_switch(VkCommandBuffer cb) { g_cb = cb; vka_dyn_invalidate(); }   // the submission goes on in another command buffer (vka_exec.c chunk): its bound state is gone
+void vka_draw_cb_switch(VkCommandBuffer cb) { g_cb = cb; vka_dyn_invalidate(); }   // the submission goes on in another command buffer (vka_exec.c chunk): its bound state is gone; pending vertex barrier carries across parts in queue order
 // Before a clear of these targets records anything (vka_tex_get may record a first upload): a pass over other targets ends, pending clears of other targets are done
 void vka_rp_prep_clear(const p_set_rt *rt, int has_rt) {
     if (R.on) { if (!rt_same(rt, has_rt, &R.rt, R.has_rt)) vka_rp_end(); }
@@ -2487,7 +2542,29 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
               for (int i = 0; i < g_wk.n[1]; i++) { const vka_res *r = &g_wk.r[1][i];
                   if (r->what == VKA_R_BUF && r->binding == b && (uint64_t)ix * 4 + 4 <= r->size) { uint64_t a = r->addr + (uint64_t)ix * 4;
                       if (plat_mem_write(a, &v, 4)) memcpy((void *)(uintptr_t)a, &v, 4); } } } } }   // (shim pages refuse process_vm_writev: written in place)
-    if (make_images(d, sh, 1)) { vka_rp_end(); make_images(d, sh, 0); }
+    if (make_images(d, sh, 1)) { if (R.on || !VKA_ENV("DM_VK_TBDR_PC", 1)) vka_rp_end(); make_images(d, sh, 0); }
+    if (g_vtx_pend_src) {
+        int nf_tex = 0;
+        for (int st = 0; st < VKA_NSTAGE && !nf_tex; st++) {
+            if (st == 1 || !sh[st]) continue;
+            if (g_wk.pool[st] || g_wk.n[st] < 0) { nf_tex = 1; break; }
+            const vka_res *r = g_wk.r[st];
+            for (int i = 0; i < g_wk.n[st]; i++) if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_TBUF || r[i].what == VKA_R_IMG) && r[i].tid) {
+                vka_img *im = vka_tex_id_img(r[i].tid, g_cb);
+                if (im && pend_im_has(im)) { nf_tex = 1; break; }
+            }
+        }
+        if (nf_tex) {
+            if (R.on) vka_rp_end();
+            if (g_vtx_pend_src) {
+                vka_stage_barrier(g_cb, g_vtx_pend_src, g_vtx_pend_acc,
+                                  VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT |
+                                  VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT | VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT,
+                                  VK_ACCESS_SHADER_READ_BIT);
+                vka_rp_synced();
+            }
+        }
+    }
     if (R.on && R.bar_pending && bar_hazard(sh, d)) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
     if (R.on && UB.n && ub_hazard(d, sh, mesh, dw, di)) vka_rp_end();
     if (R.on && (R.df || R.sf) && rt_same(rt, has_rt, &R.rt, R.has_rt)) {   // SetRenderTargets of the same targets between a depth write and sampling depth (or sampling depth then writing it)
