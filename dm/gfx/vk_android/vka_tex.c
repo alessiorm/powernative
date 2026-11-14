@@ -1713,8 +1713,10 @@ void vka_tex_soft_copy(vka_img *im, int dst_level, VkCommandBuffer cb) {
 
 static vka_img *g_bc_sync[64];
 static int g_nbc_sync;
-static void bc_cancel_locked(vka_img *im) {   // caller holds g_tmu: the forced free in vka_tex_drop_pool drops the queue's reference
-    for (int i = 0; i < g_nbc_sync; i++) if (g_bc_sync[i] == im) g_bc_sync[i] = NULL;
+static int bc_cancel_locked(vka_img *im) {   // caller holds g_tmu: the entries' references, which vka_tex_drop_pool gives back
+    int n = 0;
+    for (int i = 0; i < g_nbc_sync; i++) if (g_bc_sync[i] == im) { g_bc_sync[i] = NULL; n++; }
+    return n;
 }
 static int bc_alias_match(const vka_img *src, const vka_img *dst) {
     if (!src || !dst || src == dst || !src->mem || src->mem != dst->mem) return 0;
@@ -2185,25 +2187,31 @@ void vka_tex_drop(vka_img *im) {
     pthread_mutex_unlock(&g_tmu);
 }
 vka_img *vka_tex_ref(vka_img *im) { if (im) { pthread_mutex_lock(&g_tmu); im->refs++; im->holds++; im->last_fence = vka_fence_last(); pthread_mutex_unlock(&g_tmu); } return im; }
-static void wb_cancel_locked(vka_img *im);   // (below, with the copy-back queue)
+static int wb_cancel_locked(vka_img *im);   // (below, with the copy-back queue)
 void vka_tex_drop_pool(const void *pool) {
     if (!pool) return;
     pthread_mutex_lock(&g_tmu);
     int ndrop = 0;
     uint64_t bytes_dropped = 0;
+    // Each texture entry (serial → image) holds one reference, which mtl_tex_release gives back at the texture's Finalize; a finalized pool's textures may never be
+    // finalized, so their entries go here with their references. The others are holders' (the replay, its descriptors, pending uploads and writebacks): they give them
+    // back themselves, and the image goes with the last one. Setting refs to 1 here freed images those holders still dropped later, and their unref wrote into the freed
+    // block, by then another allocation of the process (Orbitals on Android: the host's arrays and the game's objects corrupted, malloc_debug free_track: a write at +232)
     for (int i = 0; i < g_nlive; ) {
         vka_img *im = g_live[i];
-        if (im->pool == pool) {
-            bytes_dropped += im->m.size;
-            ndrop++;
-            wb_cancel_locked(im);   // a queued copy-back goes with it: the count forced below would leave the queue holding a freed image
-            bc_cancel_locked(im);   // and its alias sync entry (the forced count below consumes the queue's reference)
-            map_del_im(im);
-            im->refs = 1;
-            unref_locked(im);
-        } else {
-            i++;
-        }
+        if (im->pool != pool) { i++; continue; }
+        // The references given back here: the serial map's, and the copy-back and alias sync queues' (their entries go with the pool's memory); a parked image (no
+        // reference, unmapped) goes at once
+        int n = vksm_del_im(&g_smap, im);
+        if (n) atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release);
+        n += wb_cancel_locked(im) + bc_cancel_locked(im);
+        if (!im->refs) { im->refs = 1; n = 1; }
+        if (!n) { i++; continue; }
+        ndrop++;
+        int last = im->refs <= n;
+        if (last) bytes_dropped += im->m.size;
+        while (n-- > 0 && im->refs > 0) unref_locked(im);
+        if (!last) i++;   // (the last reference took it out of g_live: index i holds the next one)
     }
     pthread_mutex_unlock(&g_tmu);
     if (ndrop) {
@@ -2428,16 +2436,19 @@ static void wb_queue_locked(vka_img *im) {
     g_wb[g_nwb++] = im;
 }
 
-static void wb_cancel_locked(vka_img *im) {
-    if (!im->wb_pending) return;
+static int wb_cancel_locked(vka_img *im) {   // the queue's reference, which vka_tex_drop_pool gives back (1, or 0 when none was queued)
+    if (!im->wb_pending) return 0;
+    int n = 0;
     for (int i = 0; i < g_nwb; i++) {
         if (g_wb[i] != im) continue;
-        // Leave the other writes in recording order. Forced eviction drops this reference.
+        // Leave the other writes in recording order
         g_wb[i] = NULL;
+        n = 1;
         break;
     }
     im->wb_pending = 0;
     im->tiled_wb_levels = 0;
+    return n;
 }
 
 static int tiled_wb_kind(const vka_img *im) {
