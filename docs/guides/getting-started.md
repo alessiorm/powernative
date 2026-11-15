@@ -15,10 +15,12 @@ This guide sets up a game with the phone alone. A Windows PC or a Mac prepares a
   ```
   Switch2/
     DonkeyKongBananza/
-      base/                  the game (exefs/, romfs/)
-      updates/<version>/     its update (exefs/, romfs/), if any
-      dlc/<title id>/<n>/    extra content, if any
+      base/program/0/                the game (exefs/, romfs/)
+      updates/<version>/program/0/   its update (exefs/, romfs/), if any
+      dlc/<title id>/<version>/      extra content (base/, and updates/ with its patch), if any
   ```
+  This is the console's own layout, the folder OunceCake serves: copy it as it is. A flattened folder, with
+  `exefs/` and `romfs/` directly in `base/` and `updates/<version>/`, works too.
 - About 1 GB free on the phone for the prepared game (the dump itself is read in place); preparing on the phone needs
   2 GB more while it runs.
 - Optional: your own `Lossless.dll` from Lossless Scaling for Windows, for frame generation (not included).
@@ -26,7 +28,7 @@ This guide sets up a game with the phone alone. A Windows PC or a Mac prepares a
 ## Steps
 
 1. **Copy your dump** to the phone, for example to `Switch2/DonkeyKongBananza`.
-2. **Install the app.** Download the APK from [Releases](https://github.com/moceure/BananaNative/releases) and
+2. **Install the app.** Download the APK from [Releases](https://git.eden-emu.dev/moceure/BananaNative/releases) and
    install it. Open **Banana Native**.
 3. **Allow file access.** The **Allow file access** card has an **Allow** button: it opens Android's settings, where
    you turn on **All files access** for Banana Native, then come back. (You can also skip it: a `.nup` file is then
@@ -46,6 +48,6 @@ A computer is recommended for Mario Kart World (`0400C3F00006E000`).
 
 - Settings (the gear at the top of Home) holds the defaults for every game: **Overlay**, **On-screen controls**,
   **Resolution**, **Frame rate cap**, **Frame generation**, **Button mapping** and more. A game's own settings
-  (its ⋯ button › **Game settings**) override them.
+  (its ⋯ button: the **Performance** and **Game** tabs) override them.
 - Back up your saves now and then: [Saves](saves.md).
 - Something wrong: [Troubleshooting](troubleshooting.md).

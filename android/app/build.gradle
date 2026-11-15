@@ -87,8 +87,16 @@ def stampOf = { String game -> def f = new File(repo, "dm/games/$game/vk_delta.t
     deltaCurrent(game, ls) ? ls.findAll { it ==~ /stamp\t[0-9a-f]{12}\t[0-9a-f]{64}\t[0-9a-f]{64}/ }.collect { it.split('\t').drop(1).join(':') }.join(';') : '' }
 // and last what Game resolution sets for it (Profile.resolutionEnv): "window" with window_fn or res_levels rows (DM_WINDOW_SIZE: the window, or a cap on a dynamic
 // resolution), "scale:<choice>=<scale>/<console|handheld>,…" with graphics_scale rows (DM_GRAPHICS_SCALE and DM_OPMODE), empty when it has none (the launcher then offers no
-// Game resolution for it)
-def resolutionOf = { String game -> !tsvRows(game, 'window_fn').isEmpty() || !tsvRows(game, 'res_levels').isEmpty() ? 'window' : tsvRows(game, 'graphics_scale').with { rs -> rs.isEmpty() ? '' : 'scale:' + rs.collect { c -> "${c[1].trim()}=${c[2].trim()}/${c[3].trim()}" }.join(',') } }
+// Game resolution for it). A game with a render_cfg row gets "render:<min output height>:<original WxH>:<render_cfg max_render WxH>:<rt_pool's own MiB>:<MiB=WxH>/…:<out_h>"
+// instead (the rt_pool fields empty without that row): the Resolution, Upscaling quality and Graphics quality rows (Profile.renderCfg; DM_WINDOW_SIZE, DM_RENDER_PCT, DM_GFX_QUALITY)
+def renderOf = { String game ->
+    def rc = tsvRows(game, 'render_cfg'); if (rc.isEmpty()) return ''
+    def kv = rc[0].drop(8).findAll { it.contains('=') }.collectEntries { def p = it.trim().split('=', 2); [(p[0]): p[1]] }
+    def rp = tsvRows(game, 'rt_pool').collect { r -> r.collect { it.trim() } }
+    def pool = rp.isEmpty() ? '::' : rp[0][5] + ':' + rp[0].drop(6).findAll { it ==~ /\d+=\d+x\d+/ }.join('/') + ':' + (rp[0].find { it.startsWith('out_h=') }?.substring(6) ?: '0')
+    "render:${kv['min'] ?: '720'}:${kv['original'] ?: ''}:${kv['max_render'] ?: ''}:${pool}"
+}
+def resolutionOf = { String game -> !renderOf(game).isEmpty() ? renderOf(game) : !tsvRows(game, 'window_fn').isEmpty() || !tsvRows(game, 'res_levels').isEmpty() ? 'window' : tsvRows(game, 'graphics_scale').with { rs -> rs.isEmpty() ? '' : 'scale:' + rs.collect { c -> "${c[1].trim()}=${c[2].trim()}/${c[3].trim()}" }.join(',') } }
 // The RomFS checks (game.tsv romfs_check rows, as "<path>|<line>|<expected or main>", ';' between them: Profile.romfsChecks, RomfsCheck.java)
 def romfsChecksOf = { String game -> tsvRows(game, 'romfs_check').findAll { it.size() >= 4 }.collect { c -> [c[1].trim(), c[2].trim(), c[3].trim().replaceAll(/[\\"]/, ' ')].join('|') }.join(';') }
 // The profile's GPU timestamp mode (game.tsv gpu_timestamps: segment or submission, the host's default when it has no row): Game settings › GPU timing names it as "Game default"
@@ -111,6 +119,7 @@ def presentOnlyOf = { String game -> tsvRows(game, 'fps_limit_present').isEmpty(
 // Hold 60 fps (Prefs.steps, Prefs.hold60: DM_FPS_HOLD60), one step a frame, where the game's own mode drops to two steps (30 fps) after a frame its work overran
 // or a host frame step (fps_target with the rewriter's FRAME_STEP stubs in the profile's patches.py: Ocarina of Time), which Hold 60 fps keeps at one vsync, late time paid back
 def stepsOf = { String game -> def pp = new File(repo, "dm/games/$game/patches.py"); def ft = tsvRows(game, 'fps_target'); (!tsvRows(game, 'fps_steps').isEmpty() || (!ft.isEmpty() && ft[0].size() > 1 && ft[0][1].trim() != '0' && pp.isFile() && pp.text.contains('FRAME_STEP'))) ? '1' : '' }
+def variantsOf = { String game -> tsvRows(game, 'variant').findAll { it.size() > 1 && it[1].trim() }.collect { it[1].trim() + '=' + (it.size() > 3 && it[3].trim() ? it[3].trim() : it[1].trim()) }.join(',') }   // game.tsv variant rows: "43=4:3,..." (Game settings > Aspect ratio)
 // Profile-declared opt-in settings (game.tsv option rows: "<env>|<label>|<description>|<restart or live>", ';' between them: Profile.options)
 def optionsOf = { String game ->
     tsvRows(game, 'option').collect { c ->
@@ -130,7 +139,83 @@ def optionsOf = { String game ->
         [env, label, desc, mode, implies, needs].collect { it.replaceAll(/[\t\n\\"]/, ' ').replaceAll(/[;|]/, ',').trim() }.join('|')
     }.join(';')
 }
-def nxProfiles = nxGames.collect { g -> [g, nameOf(g).replaceAll(/[\t\n\\"]/, ' '), shaderTotalOf(g), shaderInputsOf(g), buildsOf(g), reqsOf(g), statusOf(g), deltaOf(g), stampOf(g), resolutionOf(g), romfsChecksOf(g), gpuTsOf(g), windowOf(g), decoupleOf(g), drsOf(g), fpsLimitOf(g), dlssOf(g), presentOnlyOf(g), stepsOf(g), tsvRows(g, 'mesh_vegetation_cut').isEmpty() ? '' : '1', optionsOf(g)].join('\\t') }.join('\\n')
+// The 3D scene choices for Advanced (or 3D scene): the overlays (game.tsv scene_scale rows, only with a scene_scale_palette row: dm/tools/scene_res.py), "<name>|<label>|<scale>|<mode>",
+// then the game arguments (scene_arg rows: dm/games/game.py scene_args checks them), "<name>|<label>|<scale or ->|arg|<arguments with {s} replaced>"; ';' between them (Profile.scenes, SceneRes)
+def sceneOf = { String game ->
+    def clean = { String s -> s.replaceAll(/[\t\n\\"]/, ' ').replaceAll(/[;|]/, ',').trim() }
+    def label = { c, String name -> (c.size() > 4 ? c.drop(4).join(' ').trim() : name) ?: name }
+    def overlays = tsvRows(game, 'scene_scale_palette').isEmpty() ? [] : tsvRows(game, 'scene_scale').findAll { it.size() >= 4 }.collect { c ->
+        [c[1].trim(), label(c, c[1].trim()), c[2].trim(), c[3].trim()].collect(clean).join('|') }
+    def args = tsvRows(game, 'scene_arg').findAll { it.size() >= 5 }.collect { c ->
+        [c[1].trim(), label(c, c[1].trim()), c[2].trim(), 'arg', c[3].trim().split(/\s+/).collect { it.replace('{s}', c[2].trim()) }.join(' ')].collect(clean).join('|') }
+    (overlays + args).join(';') }
+// The Resolution presets (game.tsv res_preset rows, the first the default; a floor:H / fixed:H scene needs a scene_scale_palette row and the window's scene_output row, else the
+// row is left out; dm/tools/scene_res.py checks the rows): "<id>|<label>|<window>|<default, floor or fixed>|<height>|<output width>|<output height>|<measured or open>", ';' between them (Profile.presets, ResPresets)
+def presetsOf = { String game ->
+    def outs = tsvRows(game, 'scene_output').findAll { it.size() >= 4 && it[2].trim() ==~ /\d+x\d+/ }.collectEntries { c -> [(c[1].trim()): [c[2].trim().split('x'), c[3].trim()]] }
+    def pal = !tsvRows(game, 'scene_scale_palette').isEmpty()
+    tsvRows(game, 'res_preset').findAll { it.size() >= 4 }.collect { c ->
+        def id = c[1].trim(); def win = c[2].trim(); def t = c[3].trim(); def label = c.size() > 4 ? c.drop(4).join(' ').trim() : id
+        def m = t == 'default' ? ['default', '0'] : (t =~ /^(floor|fixed):(\d+)$/).with { it.find() ? [it.group(1), it.group(2)] : null }
+        def o = outs[win]
+        if (m == null || (m[0] != 'default' && (!pal || o == null))) return null
+        [id, label ?: id, win, m[0], m[1], o ? o[0][0] : '0', o ? o[0][1] : '0', o ? o[1] : 'open'].collect { it.replaceAll(/[\t\n\\"]/, ' ').replaceAll(/[;|]/, ',').trim() }.join('|')
+    }.findAll { it != null }.join(';') }
+// The Resolution choices that earlier profiles had (game.tsv res_preset_from rows, "<old id> <id>"): "<old id>=<id>", ';' between them (Profile.presetFrom, ResPresets.mapStored).
+// A row naming an id the profile does not offer, or an old id that is still a preset, is left out (dm/tools/scene_res.py res_presets refuses it)
+def presetFromOf = { String game ->
+    def ids = presetsOf(game).split(';').findAll { it }.collect { it.split('\\|')[0] }
+    tsvRows(game, 'res_preset_from').findAll { it.size() >= 3 && it[1].trim() ==~ /[A-Za-z0-9_-]+/ && it[2].trim() in ids && !(it[1].trim() in ids) }.collect { it[1].trim() + '=' + it[2].trim() }.join(';') }
+// The pixel shaders the game's Speedhack setting drops (game.tsv skip_layers: shader keys, comma separated), or empty. The launcher then offers the toggle (Prefs.skipLayersGame)
+def skipLayersOf = { String game -> tsvRows(game, 'skip_layers').with { rs -> rs.isEmpty() || rs[0].size() < 2 ? '' : rs[0][1].trim().replaceAll(/[^0-9a-fA-F,]/, '') } }
+// The recommended settings per phone (game.tsv recommend rows: "<match> <setting>=<value> …", in order, a later matching row winning; Recommend.java, dm/games/README.md
+// "Recommended settings"): "<match>|<setting>=<value> …", ';' between them (Profile.recommend). A typo fails the build: an unknown setting, a value the setting does not take,
+// a setting this game does not offer, a match on a fact that is not allowed (never a name: driver differences key on what the driver reports) or a driver row that sets
+// more than the driver. The value lists are Recommend.java's (dm/tools/recommend.py checks the same; test_android_recommend.py keeps the three the same)
+def recFacts = ['gpu.vendor', 'gpu.device', 'driver.id', 'driver.version', 'vk.api']
+def recFactPrefixes = ['feature.', 'ext.', 'limit.']
+def recCond = ~/([A-Za-z0-9_.]+)(?:&(0[xX][0-9a-fA-F]+|[0-9]+))?(!=|>=|<=|=|>|<)([0-9A-Za-z_.]+)/
+def recommendOf = { String game ->
+    def rows = tsvRows(game, 'recommend')
+    if (rows.isEmpty()) return ''
+    def fail = { String why -> throw new GradleException("dm/games/$game/game.tsv: recommend: $why (dm/games/README.md \"Recommended settings\")") }
+    def presets = presetsOf(game).split(';').findAll { it }.collect { it.split('\\|')[0] }
+    def opts = optionsOf(game).split(';').findAll { it }.collect { it.split('\\|')[0] }
+    def limited = decoupleOf(game) == '1' || fpsLimitOf(game) != ''
+    def dlss = dlssOf(game) == '1'
+    rows.collect { c ->
+        def words = c.drop(1).collectMany { it.trim().split(/\s+/) as List }.findAll { it }
+        if (words.size() < 2) fail("a row takes <match> <setting>=<value> …: ${c.join(' ')}")
+        def match = words[0]
+        if (match != 'any') match.split(',').each { cond ->
+            def m = recCond.matcher(cond)
+            if (!m.matches()) fail("the condition '$cond' is not <fact>[&<mask>]<op><value> (op =, !=, >=, <=, >, <)")
+            def f = m.group(1)
+            if (!(f in recFacts || recFactPrefixes.any { f.startsWith(it) && f.length() > it.length() })) fail("a match reads ${recFacts.join(', ')} and ${recFactPrefixes.collect { it + '*' }.join(', ')} (what the driver reports, never a name), not $f")
+        }
+        def set = words.drop(1)
+        set.each { kv ->
+            def eq = kv.indexOf('=')
+            if (eq <= 0 || eq == kv.length() - 1) fail("'$kv' is not <setting>=<value>")
+            def k = kv.substring(0, eq), v = kv.substring(eq + 1)
+            def take = { List ok, boolean offered -> if (!offered) fail("$k: this game does not offer the setting"); if (!(v in ok)) fail("$k takes ${ok.join(', ')}, not $v") }
+            if (k == 'res_preset') take(presets, !presets.isEmpty())
+            else if (k == 'driver') { if (!(v == 'system' || v ==~ /[1-9][0-9]*/)) fail("driver takes system or a VkDriverId (a number), not $v"); if (set.size() > 1) fail("a driver row sets only the driver: ${set.join(' ')}") }
+            else if (k == 'upscaler') take(dlss ? ['gsr2', 'fsr1', 'bilinear', 'fsr3'] : ['nearest', 'bilinear', 'fsr1', 'native', 'sgsr1'], true)
+            else if (k == 'hold60') take(['on', 'off'], stepsOf(game) == '1')
+            else if (k == 'fps_cap') take(limited ? ['60', '45', '40', '30', '20'] : ['own', '60', '30', '20', '15'], true)
+            else if (k == 'drs') take(['off', '80', '70', '60', '50', '40', '30'], drsOf(game) == '1')
+            else if (k == 'vegetation') take(['on', 'off'], !tsvRows(game, 'mesh_vegetation_cut').isEmpty())
+            else if (k == 'skip_layers') take(['on', 'off'], skipLayersOf(game) != '')
+            else if (k.startsWith('option.')) take(['on', 'off'], k.substring(7) in opts)
+            else fail("unknown setting $k (res_preset, driver, upscaler, hold60, fps_cap, drs, vegetation, skip_layers, option.<ENV>)")
+        }
+        match + '|' + set.join(' ')
+    }.join(';') }
+def linkPlayOf = { String game -> tsvRows(game, 'link_play').any { it.size() > 1 && it[1].trim() == '1' } ? '1' : '' }   // opt-in join settings only for profiles with checked Link Play
+def aspectsOf = { String game -> tsvRows(game, 'aspect').findAll { it.size() > 1 && it[1].trim() }.collect { it[1].trim() }.join(',') }   // game.tsv aspect rows: the picture shapes whose 3D cameras the host follows, no module variant ("21:9,4:3"); Game settings > Aspect ratio
+def timeOfDayOf = { String game -> tsvRows(game, 'time_of_day').any { it.size() > 1 && it[1].trim() == '1' } ? '1' : '' }   // the Game tab's Time of day row only for profiles whose day/night cycle follows the user clock
+def nxProfiles = nxGames.collect { g -> [g, nameOf(g).replaceAll(/[\t\n\\"]/, ' '), shaderTotalOf(g), shaderInputsOf(g), buildsOf(g), reqsOf(g), statusOf(g), deltaOf(g), stampOf(g), resolutionOf(g), romfsChecksOf(g), gpuTsOf(g), windowOf(g), decoupleOf(g), drsOf(g), fpsLimitOf(g), dlssOf(g), presentOnlyOf(g), stepsOf(g), tsvRows(g, 'mesh_vegetation_cut').isEmpty() ? '' : '1', optionsOf(g), sceneOf(g), presetsOf(g), skipLayersOf(g), recommendOf(g), variantsOf(g), presetFromOf(g), linkPlayOf(g), aspectsOf(g), timeOfDayOf(g)].join('\\t') }.join('\\n')
 def lockOf = { String key -> def f = new File(repo, 'dm/gfx/tools/dmsh_chain.lock'); f.isFile() ? (f.readLines().find { it.startsWith(key + '\t') }?.split('\t')?.getAt(1) ?: 'unknown') : 'unknown' }
 
 android {
@@ -222,6 +307,44 @@ def nxDigest = tasks.register('nxDigestAssets', Sync) {
 android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/nxdigest/assets'))
 tasks.named('preBuild') { dependsOn nxDigest }
 
+// The shared-font stand-in (GameFonts.java, dm/third_party/fonts): Noto Sans Regular, subset, with its licence, copied at every build into the APK's assets/fonts/
+def nxFontAssets = tasks.register('nxFontAssets', Sync) {
+    from(new File(repo, 'dm/third_party/fonts')) { include 'NotoSans-Regular-subset.ttf', 'OFL.txt' }
+    into layout.buildDirectory.dir('generated/nxfonts/assets/fonts')
+}
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/nxfonts/assets'))
+tasks.named('preBuild') { dependsOn nxFontAssets }
+
+// The Nintendo extension shared font's stand-in (button icons in game text, e.g. "Press L + R"): dm/tools/make_ext_font.py makes assets/fonts/nintendo_ext.ttf at
+// every build where its inputs changed (no font file in the sources); GameFonts places it beside standard.ttf in DM_FONT_DIR (hle_sdk16.c, shared-font type 5).
+// Its letters come from the bundled Noto Sans above (SIL OFL, so the APK ships no system font's glyphs); -PnxLetterFont=<a .ttf> names another. It needs a python3
+// with fontTools (android/environment.yml). Without fontTools the APK is built without it, and the games draw '?' for the icons (said here, and by the host's [YELLOW] line)
+def nxFontOut = layout.buildDirectory.dir('generated/nxextfont/assets/fonts')
+def nxFont = tasks.register('nxExtFont') {
+    def tool = new File(repo, 'dm/tools/make_ext_font.py')
+    def letters = providers.gradleProperty('nxLetterFont').getOrElse(new File(repo, 'dm/third_party/fonts/NotoSans-Regular-subset.ttf').path)
+    inputs.file(tool)
+    inputs.file(letters)
+    outputs.dir(nxFontOut)
+    outputs.upToDateWhen { nxFontOut.get().file('nintendo_ext.ttf').asFile.isFile() }   // one not made (no fontTools then) is tried again at the next build
+    doLast {
+        def out = nxFontOut.get().file('nintendo_ext.ttf').asFile
+        out.parentFile.mkdirs()
+        def cmd = ['python3', tool.path, out.path, letters]
+        def p
+        try { p = new ProcessBuilder(cmd).redirectErrorStream(true).start() } catch (IOException e) { p = null; logger.warn("[RED] nintendo_ext.ttf not made (python3: $e.message): button icons in game text will be drawn as '?'") }
+        if (p != null) {
+            def text = p.inputStream.text
+            if (p.waitFor() != 0 || !out.isFile()) {
+                out.delete()
+                logger.warn("[RED] nintendo_ext.ttf not made: button icons in game text will be drawn as '?' (dm/tools/make_ext_font.py needs fontTools: android/environment.yml)\n" + text.trim())
+            } else logger.lifecycle(text.trim())
+        }
+    }
+}
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/nxextfont/assets'))
+tasks.named('preBuild') { dependsOn nxFont }
+
 // ./gradlew apk → out/nxnative-android.apk (-PnxPlay=true: nxnative-android-play.apk; -PnxApp=<suffix>: nxnative-android-<suffix>.apk)
 tasks.register('apk', Copy) {
     dependsOn 'assembleRelease'
@@ -237,6 +360,7 @@ tasks.register('apk', Copy) {
 //   lib/arm64-v8a/libnx_extract.so, libssl.so, libcrypto.so   when the stage has them (dm/tools/nx_extract_android/build.sh): .nsp / .xci extraction (NspExtract, the
 //                            launcher's process) with the OpenSSL .NET's crypto needs on bionic; all three or none (without OpenSSL the library would abort its process)
 //   lib/arm64-v8a/libzbicdec.so   the ZBIC decoder (dm/third_party/zstd-zbic), which nso.py loads through ctypes for the segments of system 22.0.0+ modules
+//   lib/arm64-v8a/libcra.so       the unscramble of Camelot's archive (dm/gfx/tools/cra_unscramble.c), which cra.py loads through ctypes in the shader split
 //   assets/pack/python.zip   the Python home (lib/python3.14 with lib-dynload, capstone, lz4), unpacked to filesDir by PackNative
 //   assets/pack/tools.zip    the repository's tools the job runs (scripts, dm/tools, dm/games/<game>, dm/gfx/tools without the Mac binaries, and the other sources DMSH_CHAIN
 //                            hashes), likewise
@@ -246,7 +370,7 @@ if (nxPackEngine == 'native') {
     if (!stageProp) throw new GradleException('The APK carries the on-device packer: pass -PnxPackStage=<android/ondevice/build.sh work dir>/stage (or set NX_PACK_STAGE); -PnxPackEngine=fake builds a simulated one instead')
     def stage = file(stageProp)
     def nxPack = layout.buildDirectory.dir('nxpack')
-    def need = ['lib/libpython3.14.so', 'lib/libnxpack.so', 'lib/libzbicdec.so', 'lib/libdmsh_xlate.so', 'lib/libSPIRV-Tools-shared.so', 'python/lib/python3.14/os.py']
+    def need = ['lib/libpython3.14.so', 'lib/libnxpack.so', 'lib/libzbicdec.so', 'lib/libcra.so', 'lib/libdmsh_xlate.so', 'lib/libSPIRV-Tools-shared.so', 'python/lib/python3.14/os.py']
     need.each { if (!new File(stage, it).isFile()) throw new GradleException("$stage has no $it: run android/ondevice/build.sh <work dir> (it makes <work dir>/stage)") }
     def nsp = ['lib/libnx_extract.so', 'lib/libssl.so', 'lib/libcrypto.so'].findAll { new File(stage, it).isFile() }
     if (nsp && nsp.size() != 3) throw new GradleException("$stage has only ${nsp.join(', ')} of libnx_extract.so, libssl.so, libcrypto.so: dm/tools/nx_extract_android/build.sh <dir> lib, then ssl, makes all three")
@@ -266,7 +390,7 @@ if (nxPackEngine == 'native') {
     }
     def jni = tasks.register('nxPackJni', Sync) {
         dependsOn xlateCheck
-        from(new File(stage, 'lib')) { include 'libpython3.14.so', 'libnxpack.so', 'libzbicdec.so', 'libdmsh_xlate.so', 'libSPIRV-Tools-shared.so', 'libnx_extract.so', 'libssl.so', 'libcrypto.so' }
+        from(new File(stage, 'lib')) { include 'libpython3.14.so', 'libnxpack.so', 'libzbicdec.so', 'libcra.so', 'libdmsh_xlate.so', 'libSPIRV-Tools-shared.so', 'libnx_extract.so', 'libssl.so', 'libcrypto.so' }
         into nxPack.map { it.dir('jni/arm64-v8a') }
     }
     def pyZip = tasks.register('nxPackPython', Zip) {

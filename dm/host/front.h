@@ -47,6 +47,11 @@ int front_text_input(const char *title, const char *sub, const char *guide, cons
 // 0: closed (B, Escape); -1 with no window: nothing shown, the caller answers as the player closing it
 int front_ctrl_support(int min, int max);
 
+// User selector (nn::account::ShowUserSelector, hle_account.c): the front end shows the n users' names (UTF-8), offered[i] = whether user i may be picked (the game leaves
+// some out), def = the preselected user; the calling thread blocks until one is picked. The picked index, -1 for a cancel, -2 when the front end has no picker (the host
+// then takes the preselected user). Android: the launcher's picker (front_android.c); elsewhere a weak default returns -2
+int front_user_select(const char *const *names, const int *offered, int n, int def);
+
 // Early start of host loading (main.c): reading the NSO / relocation / forced takeover / prefetch start are moved to a background thread, in parallel with the front end (UIKit launch chain, Metal view);
 // the dm_main / main called afterwards waits for it to finish. For call timing and preconditions see the comments in main.c (set DM_ROMFS and the other environment variables and the cwd first; arguments identical item by item to those of the later main).
 void dm_host_preload_start(int argc, char **argv);

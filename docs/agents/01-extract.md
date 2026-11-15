@@ -12,6 +12,29 @@
 - Dumped `prod.keys` files may contain malformed lines (seen: 33 `*master_kek_source_*` lines with the wrong length) that make hactool refuse the whole file. Drop lines whose value length is wrong for the key type; keep a backup of the original.
 - Title key: the NSP carries `<rights id>.tik`. For a common ticket the encrypted title key is the first 16 bytes of the title-key block at 0x180; append `<rights id> = <key hex>` to `title.keys`. Never print the value.
 
+- The input is a dump folder of the game, made from your own console: its files already extracted, in the console's layout ([`scripts/pack_dump.py`](../../scripts/pack_dump.py) lists it). It has one folder for each content meta record the console keeps (application, patch, add-on, data patch), with each content at its program index, as OunceCake serves it:
+
+  ```
+  <dump folder>/
+    base/program/0/exefs/    main.npdm, main, sdk, rtld, subsdk* (NSO modules)
+    base/program/0/romfs/    the base game's RomFS tree
+    updates/<version>/program/0/exefs/   an update's code modules (optional; <version> is the title version in decimal, 458752 = 0x70000)
+    updates/<version>/program/0/romfs/   the update's RomFS: the whole patched tree the game sees, not a patch
+    updates/<version>/program/0/control/ (and meta/) other contents of the record; not read
+    updates/<version>/program/1/         a Switch 2 Edition's second program (exefs/, romfs/, control/): its own profile and pack
+    dlc/<DLC title ID>/<version>/base/program/0/romfs/                     add-on content (optional; the DLC title ID in hex)
+    dlc/<DLC title ID>/<version>/updates/<patch version>/program/0/romfs/  its data patch: the add-on with the patch applied
+  ```
+
+  - Program 0 is the game (`pack_dump.package_root`, the launcher's `DumpLayout.root`). A Switch 2 Edition's `program/1/` is another program (its own `0400…` title, the application's ID with the index in its low byte), which no profile of the program-0 title runs: it has a profile of its own under that ID, `pack_android.py --program 1` packs it from the newest version that has it (`pack_dump.program_dir`), and the launcher's game page switches the card between the two programs (`Edition.java`), one save for both, the card showing program 1's own icon and details then. It mounts program 0's RomFS through the indexed `MountRom` (`DM_ROMFS_PROGRAM_<n>`, `dm/host/hle_fs.c`) and reads the application's add-ons. A `.nup` holds program 0 only: its packages have no program index. When a program and a data content share an index, OunceCake puts them in `program/<index>/program/` and `.../data/`.
+  - Of an add-on, the newest data patch's RomFS is used, else the base's: like an update's, it is the patched tree. Of several add-on versions, the highest is used, as the console keeps one installed (`pack_dump.dlc_romfs`).
+  - Each package's content meta record (`program/<index>/meta/*.cnmt`, read by [`dm/tools/cnmt.py`](../../dm/tools/cnmt.py); the Switch 2 writes switchbrew's Switch 1 layout) is checked when the dump has one: an add-on folder's record is that add-on, and its data patch's record names it (`DataId`) and is the one it names (`DataPatchId`). `pack_android.py` prints a `[RED]` line when the game version it packs is below an add-on's `RequiredApplicationVersion` (`pack_dump.dlc_required_version`).
+  - The flattened layout is read too: program 0's folders in the version folder (`base/exefs/`, `updates/<version>/romfs/`), another program as `program<index>/` beside them (`updates/<version>/program1/`), and an add-on's RomFS as `dlc/<DLC title ID>/<version>/romfs/`. NSP-Box and nxnative take only that one. The other dump tools' layouts, as [github.com/a55uka/nup](https://github.com/a55uka/nup) reads them, are read as well: Yoink's (a Switch 2 Edition's program 1 at `switch2/base/` and `switch2/updates/<version>/`; an add-on's data patch as a folder of its own, `dlc/<data patch ID>/<version>/`, whose RomFS then stands for its add-on's), add-ons under `addons/`, and a one-version folder (`exefs/`, `romfs/` in the dump folder itself). `pack_dump.program_dir` (the launcher's `DumpLayout.programDir`) finds program n in any of them, at the newest version that has it. [`scripts/dump_layout.py`](../../scripts/dump_layout.py) moves a dump in any of these layouts into the console's (a rename each, logged; `--undo` puts them back), and checks it reads the same after.
+
+- A `.nup` file (one file holding base, updates and add-ons, [android/NUP.md](../../android/NUP.md)) stands for such a folder on Android and in `pack_dump.py`.
+- The title ID is the program ID in `main.npdm`. A dump in the console's layout has its control data, each version's `program/0/control/` (`<version>/control/` flattened): `control.nacp` and a JPEG icon per language, `icon_<Language>.dat`. The Android launcher shows the newest version's icon, display version and publisher (`DumpLayout.controlDir`, `Nacp.java`; [`dm/tools/nacp.py`](../../dm/tools/nacp.py) reads the same); the iOS app name still comes from the profile (or `--app-name`), and the app has no icon.
+- An update's RomFS is packed on its own, never laid over the base (Donkey Kong Bananza 458752 drops 42 base files). An update without code modules of its own runs the base game's (`pack_dump.version_part`).
+
 ## NSP → NCA → ExeFS / RomFS
 
 ```bash

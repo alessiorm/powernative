@@ -69,6 +69,8 @@ final class TouchControls extends View {
     private int pictureSize = PictureFit.SIZE_MAX;   // the picture's share of its fitted or stretched size (DM_VK_PICTURE_SIZE), %
     /** Stretch to screen and the picture size (GameActivity: from the game's environment at start, and the in-game panel's Picture rows while it runs, which send the
      *  host the same values): touches map to the rectangle the present draws (PictureFit.rect) */
+    private float aspect = 16f / 9f;   // the picture's shape when fitted (DM_VK_PICTURE_ASPECT: 4:3 with Game settings › Aspect ratio 4:3)
+    void setAspect(float a) { if (a > 0 && a != aspect) { aspect = a; layout(getWidth(), getHeight()); invalidate(); } }
     void setPicture(boolean on, int sizePct) {
         int sz = PictureFit.size(sizePct);
         if (stretch == on && pictureSize == sz) return;
@@ -180,12 +182,15 @@ final class TouchControls extends View {
         return u > dm.density * 0.6f && u < dm.density * 1.6f ? u : dm.density;
     }
 
+    /** Where the picture sits in the free space by default: the middle; in a portrait window (Settings › Screen rotation: Automatic) the top, so the controls have the free area below it */
+    private float defY() { return getHeight() > getWidth() ? 0f : 0.5f; }
+
     private void layout(int w, int h) {
         if (w <= 0 || h <= 0) return;
         float dp = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1, getResources().getDisplayMetrics()), u = unit();
         String key = Math.round(w / u / 40) + "x" + Math.round(h / u / 40);
         if (!key.equals(prof)) { prof = key; load(); }   // a new screen shape (a fold, an unfold): its own layout
-        float[] p = PictureFit.rect(w, h, placeX, placeY, stretch, pictureSize);
+        float[] p = PictureFit.rect(w, h, placeX, placeY, stretch, pictureSize, aspect);
         picX = p[0]; picY = p[1]; picW = p[2]; picH = p[3];
         if (input) { Native.picturePlace(placeX, placeY); Native.touchLayout(w, h, picX, picY, picW, picH); }
         // On a short screen (under 340 units high) everything shrinks with it
@@ -281,7 +286,7 @@ final class TouchControls extends View {
 
     private boolean custom() {
         for (int g = 0; g < GROUPS; g++) if (gdx[g] != 0 || gdy[g] != 0 || gsc[g] != 1) return true;
-        return placeX != 0.5f || placeY != 0.5f;
+        return placeX != 0.5f || placeY != defY();
     }
 
     private void load() {
@@ -291,8 +296,8 @@ final class TouchControls extends View {
             try { gdx[g] = Float.parseFloat(v[0]); gdy[g] = Float.parseFloat(v[1]); gsc[g] = Float.parseFloat(v[2]); }
             catch (RuntimeException e) { gdx[g] = 0; gdy[g] = 0; gsc[g] = 1; }
         }
-        String[] v = prefs().getString("picture@" + prof, "0.5 0.5").split(" ");
-        try { placeX = Float.parseFloat(v[0]); placeY = Float.parseFloat(v[1]); } catch (RuntimeException e) { placeX = placeY = 0.5f; }
+        String[] v = prefs().getString("picture@" + prof, "0.5 " + defY()).split(" ");
+        try { placeX = Float.parseFloat(v[0]); placeY = Float.parseFloat(v[1]); } catch (RuntimeException e) { placeX = 0.5f; placeY = defY(); }
     }
 
     private void saveLayout() {
@@ -335,7 +340,7 @@ final class TouchControls extends View {
     }
 
     private void resetLayout() {
-        Arrays.fill(gdx, 0); Arrays.fill(gdy, 0); Arrays.fill(gsc, 1); placeX = placeY = 0.5f;
+        Arrays.fill(gdx, 0); Arrays.fill(gdy, 0); Arrays.fill(gsc, 1); placeX = 0.5f; placeY = defY();
         relayout(); saveLayout();
     }
 

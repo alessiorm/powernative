@@ -152,6 +152,14 @@ See [04](04-graphics.md) section 7. Notes: pass dumps are large and may contain 
 
 To check a change to the replay layer on a frame without playing to it, or to tell a replay bug from a recording one: capture the frame with `DM_NVN_CAPTURE` and replay it with `dm/gfx/tests/nvn_replay` ([development.md](../development.md#frame-capture-and-replay)). Replays of an unchanged tree can differ from each other and from the live frame in a few pixels, so measure that noise with `--repeat` first and judge a change with `--max-pixels` set just above it.
 
+## On-device diagnostics (Android)
+
+The test app (`dev.nxnative.android`) takes switches from `env.txt` in its files folder and logs each run to `files/logs/`; a crash leaves its report in logcat ([android/TESTING.md](../../android/TESTING.md#diagnostic-switches)). Logs: [digest first](#players-issues-and-logs). Never touch the play app or a real save; run the system driver and Turnip (`DM_VK_DRIVER`).
+
+## Players' issues and logs
+
+`scripts/issue_digest.py <number>` (on Forgejo: `issue-digest.yml`) or `log_digest.py <log>`, then the raw log only around named lines.
+
 ## On-device diagnostics (iOS)
 
 The phone runs an unsigned IPA the user sideloads; nothing is attached to a debugger. The loop is: build an IPA with switches, the user plays and sends `Documents/log.txt` (the previous launch is `log.prev.txt`), read it, repeat.

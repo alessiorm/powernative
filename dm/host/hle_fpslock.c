@@ -383,17 +383,97 @@ static void sead_decouple(const lock_t *L, uint64_t ctl) {
     patched = 1; g_decoupled = 1;
     if (nlog++ < 2) LOG("main: frame rate decoupled from the present interval: the controller reads the measured rate (now %d fps) instead of 60 / interval (DM_FPS_DECOUPLE)", fps);
 }
+static struct { uint64_t ctl; double debt, game_s, wall_s; uint32_t presents, frames; struct timespec last, last_log; int32_t rate; } g_sr;
+// On or off: the Android launcher's "Full game speed at low frame rates" (Game settings, and the in-game panel live: nxhost_fps_decouple_set), else DM_FPS_DECOUPLE
+// at the first frame (default on; the launcher passes DM_FPS_DECOUPLE=0 for a start with the setting off). Off, the gate leaves the controller's 60 / interval as it is
+// (the game's own step; the pin still holds interval 1 where presentation follows the host's tick, sead_pin_wanted); on again, it starts from a fresh measurement. Read at every frame, so a change applies at the next one
+static _Atomic int g_decouple = -1;
+static const char *g_decouple_src;
+__attribute__((visibility("default"))) void nxhost_fps_decouple_set(int on) {
+    atomic_store(&g_decouple, on != 0); g_decouple_src = "the launcher's in-game panel";
+    LOG("main: frame rate decoupling %s (%s)", on ? "on" : "off", g_decouple_src);
+}
+static int sead_rate_on(void) {
+    int v = atomic_load(&g_decouple);
+    if (v >= 0) return v;
+    const char *e = getenv("DM_FPS_DECOUPLE"); int was = -1;
+    v = !e || atoi(e) != 0;
+    if (atomic_compare_exchange_strong(&g_decouple, &was, v)) { g_decouple_src = e ? "DM_FPS_DECOUPLE" : "default"; if (!v) LOG("main: frame rate decoupling off (DM_FPS_DECOUPLE=0)"); }
+    return atomic_load(&g_decouple);
+}
+// The gate's work at time now (the unit tests call it with their own clock): regs x0..x29 as the gate saved them, param N | M << 5 | C << 10
+static void sead_rate_at(uint64_t *r, int param, struct timespec now) {
+    int n = param & 31, m = (param >> 5) & 31, c = (param >> 10) & 31; static int nlog;
+    if (n > 28 || m > 28 || c > 28) return;
+    int32_t interval = (int32_t)r[m];
+    g_sr.ctl = r[c];
+    uint32_t pr = atomic_load(&g_presents), frames = pr - g_sr.presents; g_sr.presents = pr;
+    struct timespec last = g_sr.last; g_sr.last = now;
+    if (!last.tv_sec && !last.tv_nsec) { g_sr.last_log = now; return; }   // the first frame: its own 60 / interval
+    if (interval < 1 || interval > 8) return;   // not an interval: the game's own division
+    double dt = (double)(now.tv_sec - last.tv_sec) + (now.tv_nsec - last.tv_nsec) / 1e9;
+    if (frames > 1) dt /= frames;
+    int32_t rate = sead_rate_pick(dt, &g_sr.debt);
+    r[n] = (uint32_t)(rate * interval);   // sdiv wD, wN, wM: rate * interval / interval
+    g_sr.rate = rate; g_sr.frames++; g_sr.game_s += 1.0 / rate; g_sr.wall_s += dt * (frames > 1 ? frames : 1);
+    if (!nlog++) LOG("main: frame rate decoupled from the present interval: sead's controller (%#llx) hands the game the measured rate (now %d fps, interval %d) instead of 60 / interval (DM_FPS_DECOUPLE)",
+                     (unsigned long long)g_sr.ctl, rate, interval);
+    double since = (double)(now.tv_sec - g_sr.last_log.tv_sec) + (now.tv_nsec - g_sr.last_log.tv_nsec) / 1e9;
+    if (since >= 10) {   // the check of full speed: game time = wall time, whatever the frame rate
+        LOG("main: sead rate: %.2f s of game time in %.2f s (%.1f%%), %u frames, %.1f fps, rate now %d", g_sr.game_s, g_sr.wall_s, g_sr.wall_s > 0 ? 100 * g_sr.game_s / g_sr.wall_s : 0,
+            g_sr.frames, g_sr.wall_s > 0 ? g_sr.frames / g_sr.wall_s : 0, rate);
+        g_sr.game_s = g_sr.wall_s = 0; g_sr.frames = 0; g_sr.last_log = now;
+    }
+}
+// OBS_SEAD_RATE: on the game's main thread, once a frame, before the controller's sdiv. Also holds the controller's longest interval at 1 where the interval does not
+// pace the game (sead_pin)
+static void sead_pin(uint64_t ctl, int on);
+static int limit_raw(void);
+// Whether the controller's longest interval is held at 1. Wherever presentation follows the host's tick (DM_PRESENT_INTERVAL=display, the Android default of the profiles
+// that set it) with no frame rate cap, a frame lasts 1/60 s on screen whatever interval the game picked, so the game must not step 1/30 s (60 / 2) for it: that was the 2x
+// speed phases of #207 (Donkey Kong Bananza; the controller flips 1 <-> 2 after a few late frames). This holds whether or not Full game speed (decoupling) is on: decoupling
+// only changes the step's dividend (the measured rate), the pin keeps it from being the interval's. 0.2.4 pinned unconditionally; 0.2.9 (ad509ad8) made the pin follow
+// the setting, so off released it: the regression. Left free: a cap (dm_fps_target), where the cap's interval is the right step, and, with decoupling off, a frame limit below
+// 60 (the limiter then holds the presents to 30 or 40 and the game's own 60 / interval at its longer interval is the right step; interval 1 would run it slow). With decoupling
+// on, the measured rate is the step whatever the limit, so the limit does not matter
+static int g_sead_display = -1;   // the unit tests reset it
+static int sead_pin_wanted(int decoupled) {
+    if (g_sead_display < 0) { const char *m = getenv("DM_PRESENT_INTERVAL"); g_sead_display = m ? !strcmp(m, "display") : DM_GAME_PRESENT_DISPLAY; }
+    if (!g_sead_display || dm_fps_target() != 0) return 0;
+    int l = limit_raw();
+    return decoupled || l == 0 || l >= 60;
+}
+static void sead_rate_gate(uint64_t *r, int param, struct timespec now) {   // the gate's work, the platform aside (the unit tests call it)
+    int c = (param >> 10) & 31;
+    if (!sead_rate_on()) {   // off: the game's own 60 / interval (no measured rate), at interval 1 where the host presents on its own tick (sead_pin_wanted)
+        g_sr.last = (struct timespec){0}; g_sr.debt = 0;
+        if (c <= 28 && r[c]) sead_pin(r[c], sead_pin_wanted(0));
+        return;
+    }
+    sead_rate_at(r, param, now);
+    if (g_sr.ctl) sead_pin(g_sr.ctl, sead_pin_wanted(1));
+}
+static void sead_rate(uint64_t *r, int param) {
+    if (!PLAT_ANDROID) return;   // Android only: elsewhere the game keeps its own division
+    struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+    sead_rate_gate(r, param, now);
+}
+__attribute__((constructor)) static void sead_rate_attach(void) { gate_obs_set(OBS_SEAD_RATE, sead_rate); }
 
 // Without a cap (the uncapped mode and the frame limiter's caps: presents on the host's own tick, the limiter pacing) the controller kept the game's tuning: two late
 // frames moved it to a longer interval, six frames later it tried the shortest again. Each switch back to interval 1 let the game start its next frame without waiting:
 // two frames of GPU work queued, the one after waited up to ~100 ms, and the decoupling took one 60 fps measurement: a hitch about once a second (Donkey Kong Bananza at
 // 1080p, the controller flipping 3 and 1 several times a second, 2026-11-05). Here the interval does not pace the game (the GPU or the limiter does: 19-20 fps at
 // interval 1 and 3 alike), so its longest interval (+0x04) is held at 1 and the controller never switches; the game's own longest comes back with a cap that needs it.
-// DM_FPS_PIN=0 off
+// Only where presentation follows the host's tick (DM_PRESENT_INTERVAL=display, the launcher's frame limit): where the interval paces the presents, interval 1 would trade a
+// steady 30 for an uneven rate. The controller is the one the gate saw (sead_rate). DM_FPS_PIN=0 off
+#ifndef DM_TEST_PIN
+#define DM_TEST_PIN 0
+#endif
 static int32_t g_pin_orig;
 static void sead_pin(uint64_t ctl, int on) {
     static int en = -1, nlog;
-    if (en < 0) { const char *e = getenv("DM_FPS_PIN"); en = PLAT_ANDROID && (!e || atoi(e) != 0); }   // Android only, like the rest of this pacing
+    if (en < 0) { const char *e = getenv("DM_FPS_PIN"); en = (PLAT_ANDROID || DM_TEST_PIN) && (!e || atoi(e) != 0); }   // Android only, like the rest of this pacing (DM_TEST_PIN: the unit tests run the pin on the Mac)
     int32_t v[2]; if (!rd(ctl, v, sizeof v) || v[0] < 1 || v[1] < 1 || v[1] > 8) return;   // +0 shortest, +4 longest interval
     int32_t *p = (int32_t *)(uintptr_t)(ctl + 4);
     // Only with the decoupling in place: without it the game steps its world by 60 / interval, so held at 1 below 60 fps it runs slow (Donkey Kong Bananza at
@@ -558,8 +638,10 @@ void dm_fps_lock_tick(void) {
         target = t; high = t == 120; start_cap = first && t;
         if (!first) for (int r = 0; r < NROWS; r++) nlog[r] = over[r] = 0;
     }
-    if (!target) {   // no cap: the decoupling still runs (presentation may follow the host's own tick, DM_PRESENT_INTERVAL=display, where the interval no longer paces the game)
-        for (int r = 0; r < nrow; r++) if (rows[r]->kind == MIN_VSYNCS_I32) { uint64_t obj = row_obj(rows[r]); if (obj) { sead_decouple(rows[r], obj + rows[r]->field); sead_pin(obj + rows[r]->field, 1); } }
+    for (int r = 0; r < nrow; r++) if (rows[r]->kind == STEPS_I32) steps_tick(rows[r], r, target, src);   // every frame: the frame limit counts too, without a cap
+    if (!target) {   // no cap: the decoupling and the pin run in sead_rate, the controller's own gate
+        // Without that gate in the pack (a pack the rewriter made before the profile opted in, or by a build that did not find the site) fall back to sead_decouple + pin
+        if (!gate_obs_present(OBS_SEAD_RATE)) for (int r = 0; r < nrow; r++) if (rows[r]->kind == MIN_VSYNCS_I32) { uint64_t obj = row_obj(rows[r]); if (obj) { sead_decouple(rows[r], obj + rows[r]->field); sead_pin(obj + rows[r]->field, sead_pin_wanted(0)); } }
         return;
     }
     // The cap at start (DM_FPS_TARGET: the Android panel's saved cap, env.txt; or the profile) may be one this game cannot hold: 15 on Donkey Kong Bananza, whose controller goes to

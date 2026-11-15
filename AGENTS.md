@@ -5,9 +5,10 @@
 
   | Task | Read first |
   |---|---|
-  | A crash, abort, hang, `[RED]` line or wrong picture | [docs/agents/symptoms.md](docs/agents/symptoms.md): search it for the text in the log or what you see; it leads to the entry in [docs/reference](docs/reference/README.md) and the games it was found on. Recipes (crash reports, lldb, probes, dumps) are in [05-debugging.md](docs/agents/05-debugging.md) |
+  | A crash, abort, hang, `[RED]` line, wrong picture, player issue | [`issue_digest.py`](docs/agents/05-debugging.md#players-issues-and-logs) first, then [docs/agents/symptoms.md](docs/agents/symptoms.md): search it for the text in the log or what you see; it leads to the entry in [docs/reference](docs/reference/README.md) and the games it was found on. Recipes (crash reports, lldb, probes, dumps) are in [05-debugging.md](docs/agents/05-debugging.md) |
+  | A run on the phone, its log, switches, saves | [android/TESTING.md](android/TESTING.md) |
   | A game that does not reach its frame loop | [03-bringup.md](docs/agents/03-bringup.md) (the run loop, reading the log), then the symptom index |
-  | Rendering or shaders | [04-graphics.md](docs/agents/04-graphics.md), then [rendering](docs/reference/rendering.md), [shaders](docs/reference/shaders.md) and [NVN objects](docs/reference/nvn-objects.md) |
+  | Rendering or shaders | [android/SHADERS.md](android/SHADERS.md), [04-graphics.md](docs/agents/04-graphics.md), then [rendering](docs/reference/rendering.md), [shaders](docs/reference/shaders.md) and [NVN objects](docs/reference/nvn-objects.md) |
   | Work on one game, or a change to its profile | its note, `dm/games/<id>/README.md`, then [dm/games/README.md](dm/games/README.md) for the keys |
   | Another Switch title | the NSP script (below), then [docs/agents](docs/agents/README.md) |
   | Packing, building, prewarm lists, power | [docs/development.md](docs/development.md) |
@@ -27,6 +28,7 @@
   3. Rebuild the host.
 
   The translator is `dm/gfx/tools/dmsh_xlate_bin`, which matches `dmsh_chain.lock`; a fresh `dotnet publish` does not.
-- A change to the chain, host or tools runs `scripts/regress.py check --games` on the five local games it is most likely to reach (`regress.py impact` helps): more only when truly needed, fewer when its reach is narrow and clear. Its report, naming the games and why, goes into the PR ([06-dev-loop.md](docs/agents/06-dev-loop.md)).
-- iOS builds are unsigned IPAs that the user sideloads and tests; diagnostics come back as the app's `Documents/log.txt`. Do not sign or install builds on the user's devices.
-- Commit only when asked, with `git -c user.name=seedds -c user.email=seedds@gmail.com commit`. A change a front end must act on takes a `Front-ends:` line ([Following main](docs/frontends.md#following-main)).
+- Checking a change ([06-dev-loop.md](docs/agents/06-dev-loop.md#checking-a-change-for-android)): the unit tests (`make -C dm/host/tests GAME=<id> run`, and `dm/gfx/tests` where the change reaches graphics), the Python tests in `dm/tools/tests` (they include the launcher's JVM tests, `test_android_*.py`), then short phone runs. Phone runs use the test app `dev.nxnative.android` only, never the play app `dev.nxnative.android.play` or the release; never delete or overwrite a save folder ([Saves](android/TESTING.md#saves)); about 20 s of roaming play per run is enough ([Fast test runs](android/TESTING.md#fast-test-runs)); every round includes a run on a Turnip driver through `DM_VK_DRIVER` ([Custom GPU drivers](android/README.md#custom-gpu-drivers)) as well as the system driver; force-stop the test app afterwards. The pull request says what ran, on which driver, and what was not.
+- A change to the chain, host or tools runs `scripts/regress.py check --games` on the five local games it is most likely to reach (`regress.py impact` helps): more only when truly needed, fewer when its reach is narrow and clear.
+- Pull requests bring source only: no binary (`dm/gfx/tools/dmsh_xlate_bin`, `.so`, `.dll`, APK, GPU driver), no `dmsh_chain.lock` or chain header, no edit under `dm/third_party/`, no branch carrying commits the public branch no longer has. Every binary is built here from source; vendored code changes only as a documented version bump. Review with [07-pr-review.md](docs/agents/07-pr-review.md) and `dm/tools/pr_risk.py` before any merge.
+- Commit only when asked, with this checkout's git identity; public commits come only from the publish scripts.
