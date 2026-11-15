@@ -206,18 +206,22 @@ static nq_node *nq_append(nq_job *j,unsigned kind) { nq_node *n=calloc(1,sizeof 
 // (Donkey Kong Bananza: 37 % of the process's CPU in realloc's memmove / munmap on the game's present thread, ~10 fps at 3,300 draws; simpleperf 2026-11-10)
 static void nq_bytes(nq_node *n,const void *bytes,size_t length) { if(n->length+length>n->capacity) { size_t want=n->length+length; n->capacity=((want>2*n->capacity?want:2*n->capacity)+4095)&~(size_t)4095; n->bytes=realloc(n->bytes,n->capacity); if(!n->bytes) die("queue commands allocation failed"); } memcpy(n->bytes+n->length,bytes,length); n->length+=length; }
 static void nq_end(nq_job *j) { if(j->last && j->last->kind==NQ_COMMANDS && !j->last->closed) { op_hdr end={OP_END,8}; nq_bytes(j->last,&end,8); j->last->closed=1; } }
-// DM_NQ_STAGE (default 0; 1 stages: measured no gain, 2026-11-15 live 1/0 in DKB at ~34 ms either way): the game's command memory sits in its GPU memory pools, which on PowerVR are mapped without
+// DM_NQ_STAGE=<bytes> (live, default 0; 1 = 4 KiB windows, else the next power of two from 64). DKB with DM_NQ_OPSTAT (2026-11-15): the records' own time 16.4 -> 5.5 ms
+// a frame with 4 KiB windows, but each of ~9,600 calls a frame to another place copied a whole page, so the submit got slower (25 -> 38 ms, 13 -> 10 fps); hence smaller windows: the game's command memory sits in its GPU memory pools, which on PowerVR are mapped without
 // HOST_CACHED (the guest memory type is 0x7), so every 8-byte header and field read was an uncached load. Donkey Kong Bananza (Unterebene 100, ~29,000 records
 // a frame, 2026-11-15, Perfetto sampling on 0x1004): nq_flatten's own loop 54 %, memcpy 17 %, cap_rec_fields 26 % of a ~34 ms submit. The page a record lies in is
 // copied once (4 KiB, wide loads) into a cached buffer and read from there; a record that crosses a page is read in place. The copy is dropped at each submit,
 // so commands written since the last one are read anew
-static __thread struct { uintptr_t page; int on; uint8_t buf[4096]; } nq_pg;
-static void nq_stage_reset(void) { const char *e=getenv("DM_NQ_STAGE"); nq_pg.on=e && *e && atoi(e)!=0; nq_pg.page=0; }   // read at each submit: live through ctl.txt
+static __thread struct { uintptr_t page; size_t len; int on; unsigned win; uint8_t buf[4096]; } nq_pg;   // page: the copy's start, len its bytes
+static void nq_stage_reset(void) { const char *e=getenv("DM_NQ_STAGE"); int v=e && *e ? atoi(e) : 0; unsigned w=v==1 ? 4096 : 64; while(w<(unsigned)v && w<4096) w<<=1; nq_pg.on=v>0; nq_pg.win=w; nq_pg.page=0; }   // read at each submit: live through ctl.txt; 1 = 4 KiB, n = the next power of two from 64 to 4096
 static inline const uint8_t *nq_src(const uint8_t *p,size_t len) {
     if(!nq_pg.on) return p;
-    uintptr_t off=(uintptr_t)p&4095; if(off+len>4096) return p;
-    uintptr_t pg=(uintptr_t)p-off; if(pg!=nq_pg.page) { memcpy(nq_pg.buf,(const void *)pg,4096); nq_pg.page=pg; }
-    return nq_pg.buf+off;
+    uintptr_t a=(uintptr_t)p;
+    if(nq_pg.page && a>=nq_pg.page && a+len<=nq_pg.page+nq_pg.len) return nq_pg.buf+(a-nq_pg.page);
+    size_t rest=((a|4095)+1)-a, n=nq_pg.win<len ? len : nq_pg.win; if(n>rest) n=rest;   // from the record on, the window (at least the record), not past its page (mapped as the record is)
+    if(len>n) return p;   // a record across its page: read in place
+    memcpy(nq_pg.buf,p,n); nq_pg.page=a; nq_pg.len=n;
+    return nq_pg.buf;
 }
 // DM_NQ_OPSTAT=1 (live, read at each submit; diagnostic): the flatten's own time by command kind (copying the record and cap_rec_fields' snapshots), its records and
 // bytes, and the OP_CALLs it follows; every ~10 s a line with the kinds that took the most, per frame. Under g_sub_mu, so plain counters
