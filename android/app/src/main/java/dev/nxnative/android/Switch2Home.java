@@ -3,9 +3,15 @@ package dev.nxnative.android;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.Configuration;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.BatteryManager;
 import android.text.TextUtils;
@@ -19,7 +25,6 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.File;
@@ -30,38 +35,37 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Isolated Nintendo Switch 2 Light Home screen for Banana Native:
- * horizontal game carousel, glowing cyan focus selection, A-to-play / X-to-settings controller bindings,
- * circular bottom system dock, and controller legend strip. Reuses MainActivity's existing check/launch/manage/Ondevice
- * logic via tiny hooks so upstream merges stay conflict-free.
+ * Isolated Nintendo Switch 2 Light Home screen for Banana Native, modeled closely on the Switch 2 menu:
+ * pure light canvas, top avatar + clock/battery, floating game title over a horizontal tile rail with cyan-blue
+ * gradient focus ring, pill-shaped bottom icon dock, hairline footer with handheld glyph and (+ Options / A OK).
  */
 final class Switch2Home {
     private Switch2Home() {}
 
-    // Switch 2 Light palette
-    private static final int BG_LIGHT = 0xFFF1F3F7;
-    private static final int SURFACE = 0xFFFFFFFF;
-    private static final int PILL_BG = 0xFFE3E7EF;
-    private static final int HAIRLINE = 0x1A1A2233;
+    // Switch 2 Light exact palette
+    private static final int BG_WHITE = 0xFFFFFFFF;
+    private static final int DOCK_PILL = 0xFFF2F3F7;
+    private static final int CIRCLE_BG = 0xFFFFFFFF;
+    private static final int HAIRLINE = 0x16000000;
+    private static final int NINTENDO_RED = 0xFFE60012;
+    private static final int TITLE_BLUE = 0xFF1B7EC2;
     private static final int CYAN = 0xFF00C2FF;
-    private static final int CYAN_GLOW = 0xFF00D4FF;
-    private static final int CORAL = 0xFFFF4D5A;
-    private static final int INK = 0xFF181E29;
-    private static final int INK_2 = 0xFF5D687A;
-    private static final int INK_ON_CYAN = 0xFF071622;
+    private static final int FOCUS_INDIGO = 0xFF5A7BFF;
+    private static final int INK = 0xFF1F242D;
+    private static final int INK_2 = 0xFF667080;
     private static final int TAG_STATE = 0x52020001;
 
     private static final class Slot {
         final Game game;
         final FrameLayout tileFrame;
         final Ui.Action primary;
-        final LinearLayout detail;
+        final LinearLayout statusRow;
 
-        Slot(Game game, FrameLayout tileFrame, Ui.Action primary, LinearLayout detail) {
+        Slot(Game game, FrameLayout tileFrame, Ui.Action primary, LinearLayout statusRow) {
             this.game = game;
             this.tileFrame = tileFrame;
             this.primary = primary;
-            this.detail = detail;
+            this.statusRow = statusRow;
         }
     }
 
@@ -69,7 +73,9 @@ final class Switch2Home {
         final List<Slot> slots = new ArrayList<>();
         HorizontalScrollView carousel;
         LinearLayout rail;
-        FrameLayout detailHost;
+        TextView titleBar;
+        FrameLayout statusHost;
+        TextView dockHint;
         int selected = -1;
         String selectedDir;
     }
@@ -99,49 +105,61 @@ final class Switch2Home {
 
         act.getWindow().setDecorFitsSystemWindows(false);
 
-        ScrollView scroll = new ScrollView(act);
-        scroll.setFillViewport(true);
-        scroll.setBackgroundColor(BG_LIGHT);
-        scroll.setVerticalScrollBarEnabled(false);
-
         LinearLayout root = new LinearLayout(act);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setGravity(Gravity.CENTER_HORIZONTAL);
-        int padH = Math.round((landscape ? 24 : 16) * dp);
-        int padV = Math.round(10 * dp);
-        root.setPadding(padH, padV, padH, padV);
+        root.setBackgroundColor(BG_WHITE);
+        int padH = Math.round((landscape ? 26 : 16) * dp);
+        int padT = Math.round((landscape ? 12 : 14) * dp);
+        int padB = Math.round(10 * dp);
 
         root.addView(topBar(act, dp), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         View access = act.makeAccessCard();
         act.setAccessCardView(access);
         LinearLayout.LayoutParams acLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        acLp.topMargin = Math.round(10 * dp);
+        acLp.topMargin = Math.round(8 * dp);
         root.addView(access, acLp);
 
         Ondevice.attach(act, root, root.getChildCount());
         if (root.getChildCount() > 2) {
             View last = root.getChildAt(root.getChildCount() - 1);
             if (last != access && last.getLayoutParams() instanceof LinearLayout.LayoutParams) {
-                ((LinearLayout.LayoutParams) last.getLayoutParams()).topMargin = Math.round(10 * dp);
+                ((LinearLayout.LayoutParams) last.getLayoutParams()).topMargin = Math.round(8 * dp);
             }
         }
 
-        // Middle flex container for carousel + selected game bar
+        // Main Switch 2 middle area: title above selected tile -> horizontal tiles -> subtle status -> pill dock
         LinearLayout center = new LinearLayout(act);
         center.setOrientation(LinearLayout.VERTICAL);
         center.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        cLp.topMargin = Math.round(6 * dp);
-        cLp.bottomMargin = Math.round(6 * dp);
-        root.addView(center, cLp);
+        root.addView(center, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Floating title row above tiles (Switch 2 signature light blue title)
+        LinearLayout titleWrap = new LinearLayout(act);
+        titleWrap.setOrientation(LinearLayout.HORIZONTAL);
+        titleWrap.setGravity(Gravity.CENTER_VERTICAL);
+        int titleInset = Math.round((landscape ? 32 : 12) * dp);
+        titleWrap.setPadding(titleInset, 0, titleInset, Math.round(6 * dp));
+
+        st.titleBar = new TextView(act);
+        st.titleBar.setTextColor(TITLE_BLUE);
+        st.titleBar.setTextSize(TypedValue.COMPLEX_UNIT_SP, landscape ? 18 : 16);
+        st.titleBar.setTypeface(Typeface.create(Typeface.SANS_SERIF, 600, false));
+        st.titleBar.setMaxLines(1);
+        st.titleBar.setEllipsize(TextUtils.TruncateAt.END);
+        titleWrap.addView(st.titleBar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        st.statusHost = new FrameLayout(act);
+        LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        shLp.leftMargin = Math.round(10 * dp);
+        titleWrap.addView(st.statusHost, shLp);
+        center.addView(titleWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         st.carousel = new HorizontalScrollView(act);
         st.carousel.setHorizontalScrollBarEnabled(false);
         st.carousel.setClipToPadding(false);
         st.carousel.setClipChildren(false);
-        int sideInset = Math.round((landscape ? 36 : 16) * dp);
-        st.carousel.setPadding(sideInset, Math.round(12 * dp), sideInset, Math.round(12 * dp));
+        st.carousel.setPadding(titleInset, Math.round(6 * dp), titleInset, Math.round(10 * dp));
 
         st.rail = new LinearLayout(act);
         st.rail.setOrientation(LinearLayout.HORIZONTAL);
@@ -151,25 +169,34 @@ final class Switch2Home {
         st.carousel.addView(st.rail, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         center.addView(st.carousel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        st.detailHost = new FrameLayout(act);
-        LinearLayout.LayoutParams dhLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dhLp.topMargin = Math.round(6 * dp);
-        center.addView(st.detailHost, dhLp);
+        // Centered Switch 2 floating system pill dock
+        LinearLayout dockArea = new LinearLayout(act);
+        dockArea.setOrientation(LinearLayout.VERTICAL);
+        dockArea.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams daLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        daLp.topMargin = Math.round((landscape ? 10 : 16) * dp);
+        dockArea.addView(systemDock(act, st, dp, landscape), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        root.addView(systemDock(act, dp, landscape), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        st.dockHint = new TextView(act);
+        st.dockHint.setTextColor(INK_2);
+        st.dockHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        st.dockHint.setTypeface(Typeface.create(Typeface.SANS_SERIF, 600, false));
+        st.dockHint.setGravity(Gravity.CENTER);
+        st.dockHint.setVisibility(View.INVISIBLE);
+        LinearLayout.LayoutParams dhLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dhLp.topMargin = Math.round(4 * dp);
+        dockArea.addView(st.dockHint, dhLp);
+        center.addView(dockArea, daLp);
 
-        LinearLayout legend = controllerLegend(act, dp);
-        LinearLayout.LayoutParams lgLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lgLp.topMargin = Math.round(8 * dp);
-        root.addView(legend, lgLp);
+        root.addView(footerBar(act, st, dp), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        scroll.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        scroll.setOnApplyWindowInsetsListener((v, in) -> {
+        root.setPadding(padH, padT, padH, padB);
+        root.setOnApplyWindowInsetsListener((v, in) -> {
             Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            root.setPadding(padH + i.left, padV + i.top, padH + i.right, padV + i.bottom);
+            root.setPadding(padH + i.left, padT + i.top, padH + i.right, padB + i.bottom);
             return in;
         });
-        frame.addView(scroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        frame.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         frame.requestApplyInsets();
 
         populate(act, st);
@@ -186,19 +213,20 @@ final class Switch2Home {
         boolean landscape = act.getResources().getConfiguration().screenWidthDp >= 600;
         st.slots.clear();
         st.rail.removeAllViews();
-        st.detailHost.removeAllViews();
+        st.statusHost.removeAllViews();
         st.selected = -1;
 
         List<Game> games = act.homeGames();
         if (games.isEmpty() && !Ondevice.showing()) {
+            st.titleBar.setText("Add a game to get started");
             View emptyTile = buildEmptyTile(act, dp, landscape);
             st.rail.addView(emptyTile);
             if (!emptyTile.isInTouchMode()) emptyTile.requestFocus();
             return;
         }
 
-        int tileDp = landscape ? 148 : 132;
-        int gapPx = Math.round(16 * dp);
+        int tileDp = landscape ? 132 : 124;
+        int gapPx = Math.round(12 * dp);
         View pc = Ondevice.cardView();
         if (pc != null && pc.getParent() instanceof ViewGroup) ((ViewGroup) pc.getParent()).removeView(pc);
         boolean pcPlaced = false;
@@ -227,9 +255,9 @@ final class Switch2Home {
             st.slots.add(s);
 
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (idx > 0 || st.rail.getChildCount() > 0) lp.leftMargin = Math.round(14 * dp);
+            if (idx > 0 || st.rail.getChildCount() > 0) lp.leftMargin = gapPx;
             st.rail.addView(s.tileFrame, lp);
-            st.detailHost.addView(s.detail, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            st.statusHost.addView(s.statusRow, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
 
         if (!st.slots.isEmpty()) {
@@ -253,80 +281,42 @@ final class Switch2Home {
         frame.setFocusable(true);
         frame.setFocusableInTouchMode(false);
         frame.setClickable(true);
-        frame.setBackground(round(SURFACE, 22f * dp, HAIRLINE, Math.max(1, Math.round(dp))));
-        frame.setElevation(4f * dp);
+        frame.setBackground(round(BG_WHITE, 16f * dp, HAIRLINE, Math.max(1, Math.round(dp))));
         frame.setContentDescription(g.name);
 
         TextView iconTile = Ui.tile(act, g.name, tileDp - 8);
-        iconTile.setBackground(round(0xFF00B8F0, 18f * dp, 0, 0));
+        iconTile.setBackground(round(0xFF2896E8, 12f * dp, 0, 0));
         iconTile.setTextColor(Color.WHITE);
         frame.addView(iconTile, new FrameLayout.LayoutParams(sizePx - pad * 2, sizePx - pad * 2));
         GameMeta.loadControl(new File(g.gameDir), Edition.control(act, g), m -> { if (m.icon != null) Ui.tileIcon(iconTile, m.icon); });
 
-        // Detail panel (kept attached in detailHost so MainActivity.check/updateTick always find a live parent)
-        LinearLayout detail = new LinearLayout(act);
-        detail.setOrientation(LinearLayout.VERTICAL);
-        detail.setGravity(Gravity.CENTER_HORIZONTAL);
-        detail.setVisibility(View.GONE);
-        int dPad = Math.round(12 * dp);
-        detail.setPadding(dPad, Math.round(6 * dp), dPad, Math.round(4 * dp));
-
-        TextView title = new TextView(act);
-        title.setText(g.name);
-        title.setTextColor(INK);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-        title.setTypeface(Typeface.create(Typeface.SANS_SERIF, 800, false));
-        title.setGravity(Gravity.CENTER);
-        title.setMaxLines(1);
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        detail.addView(title, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
+        // Compact status badge (kept attached in statusHost so MainActivity.check/updateTick update safely)
         boolean night = (act.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         LinearLayout statusRow = new LinearLayout(act);
         statusRow.setOrientation(LinearLayout.HORIZONTAL);
-        statusRow.setGravity(Gravity.CENTER);
-        statusRow.setBackground(round(night ? 0xFF1E2634 : SURFACE, 999f * dp, HAIRLINE, Math.max(1, Math.round(dp))));
-        statusRow.setPadding(Math.round(12 * dp), Math.round(4 * dp), Math.round(12 * dp), Math.round(4 * dp));
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        statusRow.setVisibility(View.GONE);
+        statusRow.setBackground(round(night ? 0xFF1F2736 : DOCK_PILL, 999f * dp, HAIRLINE, Math.max(1, Math.round(dp))));
+        statusRow.setPadding(Math.round(10 * dp), Math.round(3 * dp), Math.round(10 * dp), Math.round(3 * dp));
+
         boolean other = Profile.of(g.titleId) == null;
         TextView status = Ui.status(act, other ? "Not in this app version" : "Checking\u2026", other ? R.color.bn_danger : R.color.bn_text_2);
-        status.setTextSize(12);
+        status.setTextSize(11);
         statusRow.addView(status, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        srLp.topMargin = Math.round(6 * dp);
-        detail.addView(statusRow, srLp);
 
-        LinearLayout actions = new LinearLayout(act);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        actLp.topMargin = Math.round(10 * dp);
-        detail.addView(actions, actLp);
-
-        Ui.Action play = Ui.action(act, 0, "Play", Ui.Kind.PRIMARY, v -> act.launch(g));
-        styleSwitchAction(play, true, dp);
-        play.setMinimumHeight(Math.round(44 * dp));
-        play.setPadding(Math.round(22 * dp), 0, Math.round(22 * dp), 0);
-        actions.addView(play, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        Ui.Action opts = Ui.action(act, R.drawable.ic_settings, "Options", Ui.Kind.TONAL, v -> act.manageGame(g));
-        styleSwitchAction(opts, false, dp);
-        opts.setMinimumHeight(Math.round(44 * dp));
-        opts.setPadding(Math.round(16 * dp), 0, Math.round(16 * dp), 0);
-        LinearLayout.LayoutParams opLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        opLp.leftMargin = Math.round(10 * dp);
-        actions.addView(opts, opLp);
-
+        // Reuse MainActivity.launch + readiness pipeline cleanly via Ui.Action holder
+        Ui.Action play = Ui.action(act, 0, "OK", Ui.Kind.PRIMARY, v -> act.launch(g));
         if (other) {
             play.setEnabled(false);
             TextView why = Ui.warnChip(act, "Why?", "Not in this app version", Profile.missing(g.titleId, g.name));
             LinearLayout.LayoutParams wl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            wl.leftMargin = Math.round(8 * dp);
+            wl.leftMargin = Math.round(6 * dp);
             statusRow.addView(why, wl);
         } else {
             act.checkCard(g, status, play, statusRow);
         }
 
-        // Controller focus selects; tap selects if unselected, else triggers play (or Options if disabled)
+        // Controller focus selects; tap selects first if unselected, else launches (Switch 2 style!)
         frame.setOnFocusChangeListener((v, has) -> {
             if (has) select(st, idx, dp, true);
         });
@@ -341,40 +331,50 @@ final class Switch2Home {
         });
         frame.setOnLongClickListener(v -> { act.manageGame(g); return true; });
 
-        return new Slot(g, frame, play, detail);
-    }
-
-    private static void styleSwitchAction(Ui.Action a, boolean primary, float dp) {
-        a.setBackground(round(primary ? CYAN : PILL_BG, 999f * dp, primary ? 0 : HAIRLINE, primary ? 0 : Math.max(1, Math.round(dp))));
-        a.label.setTextColor(primary ? INK_ON_CYAN : INK);
-        a.label.setTextSize(15);
-        a.setOnFocusChangeListener((v, has) -> {
-            v.setScaleX(has ? 1.05f : 1f);
-            v.setScaleY(has ? 1.05f : 1f);
-            v.setBackground(round(primary ? CYAN : SURFACE, 999f * dp, has ? (primary ? INK_ON_CYAN : CYAN_GLOW) : HAIRLINE,
-                    has ? Math.max(2, Math.round(2.5f * dp)) : (primary ? 0 : Math.max(1, Math.round(dp)))));
-        });
+        return new Slot(g, frame, play, statusRow);
     }
 
     private static void select(State st, int idx, float dp, boolean animate) {
         if (idx < 0 || idx >= st.slots.size()) return;
         if (st.selected >= 0 && st.selected < st.slots.size() && st.selected != idx) {
             Slot prev = st.slots.get(st.selected);
-            prev.tileFrame.setBackground(round(SURFACE, 22f * dp, HAIRLINE, Math.max(1, Math.round(dp))));
-            prev.tileFrame.setElevation(4f * dp);
+            prev.tileFrame.setBackground(round(BG_WHITE, 16f * dp, HAIRLINE, Math.max(1, Math.round(dp))));
             prev.tileFrame.setScaleX(1f);
             prev.tileFrame.setScaleY(1f);
-            prev.detail.setVisibility(View.GONE);
+            prev.statusRow.setVisibility(View.GONE);
         }
         Slot cur = st.slots.get(idx);
         st.selected = idx;
         st.selectedDir = cur.game.gameDir;
-        cur.tileFrame.setBackground(round(SURFACE, 22f * dp, CYAN_GLOW, Math.max(3, Math.round(3.5f * dp))));
-        cur.tileFrame.setElevation(12f * dp);
-        cur.tileFrame.setScaleX(1.06f);
-        cur.tileFrame.setScaleY(1.06f);
-        cur.detail.setVisibility(View.VISIBLE);
+        cur.tileFrame.setBackground(switch2FocusBorder(dp));
+        cur.tileFrame.setScaleX(1.03f);
+        cur.tileFrame.setScaleY(1.03f);
+        cur.statusRow.setVisibility(View.VISIBLE);
+        if (st.titleBar != null) st.titleBar.setText(cur.game.name);
         centerTile(st, cur.tileFrame, animate);
+    }
+
+    private static Drawable switch2FocusBorder(float dp) {
+        final float radius = 16f * dp;
+        final float stroke = Math.max(3f, 3.2f * dp);
+        return new Drawable() {
+            final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+            final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+            final RectF rect = new RectF();
+            @Override public void draw(Canvas c) {
+                rect.set(getBounds());
+                fill.setColor(BG_WHITE);
+                c.drawRoundRect(rect, radius, radius, fill);
+                rect.inset(stroke / 2f, stroke / 2f);
+                ring.setStyle(Paint.Style.STROKE);
+                ring.setStrokeWidth(stroke);
+                ring.setShader(new LinearGradient(rect.left, rect.top, rect.right, rect.bottom, CYAN, FOCUS_INDIGO, Shader.TileMode.CLAMP));
+                c.drawRoundRect(rect, radius - stroke / 2f, radius - stroke / 2f, ring);
+            }
+            @Override public void setAlpha(int a) {}
+            @Override public void setColorFilter(android.graphics.ColorFilter cf) {}
+            @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+        };
     }
 
     private static void centerTile(State st, View tile, boolean smooth) {
@@ -397,39 +397,29 @@ final class Switch2Home {
         card.setGravity(Gravity.CENTER);
         card.setFocusable(true);
         card.setClickable(true);
-        card.setBackground(round(SURFACE, 24f * dp, CYAN_GLOW, Math.max(2, Math.round(2.5f * dp))));
-        card.setElevation(8f * dp);
-        int pad = Math.round(24 * dp);
+        card.setBackground(switch2FocusBorder(dp));
+        int pad = Math.round(22 * dp);
         card.setPadding(pad, pad, pad, pad);
-        card.setMinimumWidth(Math.round((landscape ? 280 : 240) * dp));
+        card.setMinimumWidth(Math.round((landscape ? 260 : 220) * dp));
 
         TextView plus = new TextView(act);
-        plus.setText("＋");
-        plus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
-        plus.setTextColor(INK_ON_CYAN);
+        plus.setText("\uff0b");
+        plus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
+        plus.setTextColor(Color.WHITE);
         plus.setTypeface(Typeface.create(Typeface.SANS_SERIF, 700, false));
         plus.setGravity(Gravity.CENTER);
-        plus.setBackground(round(CYAN, 999f * dp, 0, 0));
-        int bs = Math.round(56 * dp);
+        plus.setBackground(round(NINTENDO_RED, 999f * dp, 0, 0));
+        int bs = Math.round(50 * dp);
         card.addView(plus, new LinearLayout.LayoutParams(bs, bs));
 
         TextView h = new TextView(act);
-        h.setText("Add your first game");
-        h.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        h.setText("Add game");
+        h.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         h.setTypeface(Typeface.create(Typeface.SANS_SERIF, 700, false));
         h.setTextColor(INK);
         LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hl.topMargin = Math.round(12 * dp);
+        hl.topMargin = Math.round(10 * dp);
         card.addView(h, hl);
-
-        TextView sub = new TextView(act);
-        sub.setText("Pick a dump folder, .nup or .nsp / .xci");
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        sub.setTextColor(INK_2);
-        sub.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sl.topMargin = Math.round(4 * dp);
-        card.addView(sub, sl);
 
         card.setOnClickListener(v -> act.addGame());
         return card;
@@ -440,108 +430,65 @@ final class Switch2Home {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
 
-        // User avatar pill
+        // Minimal Switch 2 circular avatar button on top-left
         String userName = activeUserName(act);
-        String initial = userName.isEmpty() ? "P" : userName.substring(0, 1).toUpperCase(Locale.ROOT);
-        LinearLayout userPill = new LinearLayout(act);
-        userPill.setOrientation(LinearLayout.HORIZONTAL);
-        userPill.setGravity(Gravity.CENTER_VERTICAL);
-        userPill.setFocusable(true);
-        userPill.setClickable(true);
-        userPill.setBackground(round(SURFACE, 999f * dp, HAIRLINE, Math.max(1, Math.round(dp))));
-        userPill.setElevation(2f * dp);
-        int ph = Math.round(6 * dp);
-        userPill.setPadding(ph, ph, Math.round(12 * dp), ph);
-
         TextView avatar = new TextView(act);
-        avatar.setText(initial);
+        avatar.setText(userName.isEmpty() ? "P" : userName.substring(0, 1).toUpperCase(Locale.ROOT));
         avatar.setGravity(Gravity.CENTER);
-        avatar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        avatar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         avatar.setTypeface(Typeface.create(Typeface.SANS_SERIF, 800, false));
         avatar.setTextColor(Color.WHITE);
-        avatar.setBackground(round(CORAL, 999f * dp, 0, 0));
-        int av = Math.round(28 * dp);
-        userPill.addView(avatar, new LinearLayout.LayoutParams(av, av));
-
-        TextView uName = new TextView(act);
-        uName.setText(userName);
-        uName.setTextColor(INK);
-        uName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        uName.setTypeface(Typeface.create(Typeface.SANS_SERIF, 700, false));
-        uName.setMaxLines(1);
-        uName.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams unLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        unLp.leftMargin = Math.round(8 * dp);
-        userPill.addView(uName, unLp);
-
-        Runnable syncUser = () -> {
+        avatar.setBackground(round(NINTENDO_RED, 999f * dp, 0x24000000, Math.max(1, Math.round(dp))));
+        avatar.setFocusable(true);
+        avatar.setClickable(true);
+        avatar.setContentDescription("User: " + userName);
+        avatar.setOnClickListener(v -> UsersUi.dialog(act, () -> {
             String n = activeUserName(act);
-            uName.setText(n);
             avatar.setText(n.isEmpty() ? "P" : n.substring(0, 1).toUpperCase(Locale.ROOT));
-        };
-        userPill.setOnClickListener(v -> UsersUi.dialog(act, syncUser));
-        focusRing(userPill, SURFACE, dp);
-        bar.addView(userPill, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            avatar.setContentDescription("User: " + n);
+        }));
+        avatar.setOnFocusChangeListener((v, has) -> {
+            v.setScaleX(has ? 1.12f : 1f);
+            v.setScaleY(has ? 1.12f : 1f);
+            v.setBackground(round(NINTENDO_RED, 999f * dp, has ? CYAN : 0x24000000, has ? Math.max(2, Math.round(2.5f * dp)) : Math.max(1, Math.round(dp))));
+        });
+        int av = Math.round(34 * dp);
+        bar.addView(avatar, new LinearLayout.LayoutParams(av, av));
 
-        TextView buildTag = new TextView(act);
-        buildTag.setText("Banana Native \u00b7 " + Prefs.buildId());
-        buildTag.setTextColor(INK_2);
-        buildTag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        buildTag.setMaxLines(1);
-        buildTag.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams btLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        btLp.leftMargin = Math.round(12 * dp);
-        bar.addView(buildTag, btLp);
+        bar.addView(new View(act), new LinearLayout.LayoutParams(0, 1, 1f));
 
-        // Clock + battery status
+        // Top-right clean clock + battery glyph (matching Switch 2 status corner)
         TextView sysInfo = new TextView(act);
         sysInfo.setText(statusClockAndBattery(act));
         sysInfo.setTextColor(INK);
-        sysInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        sysInfo.setTypeface(Typeface.create(Typeface.SANS_SERIF, 700, false));
-        LinearLayout.LayoutParams siLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        siLp.rightMargin = Math.round(10 * dp);
-        bar.addView(sysInfo, siLp);
-
-        ImageView gear = new ImageView(act);
-        gear.setImageResource(R.drawable.ic_settings);
-        gear.setColorFilter(INK);
-        gear.setScaleType(ImageView.ScaleType.CENTER);
-        gear.setFocusable(true);
-        gear.setClickable(true);
-        gear.setContentDescription("Settings");
-        gear.setBackground(round(SURFACE, 999f * dp, HAIRLINE, Math.max(1, Math.round(dp))));
-        gear.setElevation(2f * dp);
-        gear.setOnClickListener(v -> act.openSettingsPage());
-        focusRing(gear, SURFACE, dp);
-        int gs = Math.round(38 * dp);
-        bar.addView(gear, new LinearLayout.LayoutParams(gs, gs));
+        sysInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        sysInfo.setTypeface(Typeface.create(Typeface.SANS_SERIF, 600, false));
+        bar.addView(sysInfo, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         return bar;
     }
 
-    private static View systemDock(MainActivity act, float dp, boolean landscape) {
+    private static View systemDock(MainActivity act, State st, float dp, boolean landscape) {
         LinearLayout dock = new LinearLayout(act);
         dock.setOrientation(LinearLayout.HORIZONTAL);
         dock.setGravity(Gravity.CENTER);
-        dock.setBackground(round(SURFACE, 999f * dp, HAIRLINE, Math.max(1, Math.round(dp))));
-        dock.setElevation(4f * dp);
-        int ph = Math.round((landscape ? 18 : 10) * dp);
-        int pv = Math.round(8 * dp);
+        dock.setBackground(round(DOCK_PILL, 999f * dp, 0, 0));
+        int ph = Math.round((landscape ? 14 : 10) * dp);
+        int pv = Math.round(6 * dp);
         dock.setPadding(ph, pv, ph, pv);
 
-        int gap = Math.round((landscape ? 14 : 6) * dp);
-        dock.addView(dockButton(act, "\uff0b", "Add", CORAL, Color.WHITE, dp, act::addGame));
+        int gap = Math.round((landscape ? 10 : 6) * dp);
+        dock.addView(dockCircle(act, st, "\uff0b", "Add game", NINTENDO_RED, Color.WHITE, dp, act::addGame));
         dock.addView(spacer(act, gap));
-        dock.addView(dockButton(act, "\ud83d\udcc1", "Folders", PILL_BG, INK, dp, () -> Folders.dialog(act)));
+        dock.addView(dockCircle(act, st, "\ud83d\udcc1", "Folders", CIRCLE_BG, 0xFFE68A00, dp, () -> Folders.dialog(act)));
         dock.addView(spacer(act, gap));
-        dock.addView(dockButton(act, "\ud83c\udfae", "Drivers", PILL_BG, INK, dp, () -> GpuDriver.dialog(act, MainActivity.REQ_DRIVER)));
+        dock.addView(dockCircle(act, st, "\ud83c\udfae", "GPU driver", CIRCLE_BG, 0xFF198754, dp, () -> GpuDriver.dialog(act, MainActivity.REQ_DRIVER)));
         dock.addView(spacer(act, gap));
-        dock.addView(dockButton(act, "\ud83d\udc64", "Users", PILL_BG, INK, dp, () -> UsersUi.dialog(act, () -> refresh(act))));
+        dock.addView(dockCircle(act, st, "\ud83d\udc64", "Users", CIRCLE_BG, TITLE_BLUE, dp, () -> UsersUi.dialog(act, () -> refresh(act))));
         dock.addView(spacer(act, gap));
-        dock.addView(dockButton(act, "\ud83e\uddf9", "Storage", PILL_BG, INK, dp, () -> StorageUi.dialog(act)));
+        dock.addView(dockCircle(act, st, "\ud83e\uddf9", "Storage", CIRCLE_BG, 0xFF0097A7, dp, () -> StorageUi.dialog(act)));
         dock.addView(spacer(act, gap));
-        dock.addView(dockButton(act, "\u2699", "Settings", 0xFFD9F5FF, 0xFF0077A3, dp, act::openSettingsPage));
+        dock.addView(dockCircle(act, st, "\u2699", "System Settings", CIRCLE_BG, INK_2, dp, act::openSettingsPage));
 
         return dock;
     }
@@ -552,73 +499,124 @@ final class Switch2Home {
         return v;
     }
 
-    private static View dockButton(MainActivity act, String glyph, String label, int bg, int fg, float dp, Runnable onClick) {
-        LinearLayout col = new LinearLayout(act);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setGravity(Gravity.CENTER_HORIZONTAL);
-        col.setFocusable(true);
-        col.setClickable(true);
-        col.setContentDescription(label);
-        int p = Math.round(4 * dp);
-        col.setPadding(p, p, p, p);
-
-        TextView circle = new TextView(act);
-        circle.setText(glyph);
-        circle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        circle.setTypeface(Typeface.create(Typeface.SANS_SERIF, 700, false));
-        circle.setTextColor(fg);
-        circle.setGravity(Gravity.CENTER);
-        circle.setBackground(round(bg, 999f * dp, 0, 0));
-        int cs = Math.round(42 * dp);
-        col.addView(circle, new LinearLayout.LayoutParams(cs, cs));
-
-        TextView lbl = new TextView(act);
-        lbl.setText(label);
-        lbl.setTextColor(INK_2);
-        lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-        lbl.setTypeface(Typeface.create(Typeface.SANS_SERIF, 600, false));
-        lbl.setMaxLines(1);
-        LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ll.topMargin = Math.round(3 * dp);
-        col.addView(lbl, ll);
-
-        col.setOnClickListener(v -> onClick.run());
-        col.setOnFocusChangeListener((v, has) -> {
-            v.setScaleX(has ? 1.08f : 1f);
-            v.setScaleY(has ? 1.08f : 1f);
-            circle.setBackground(round(bg, 999f * dp, has ? CYAN_GLOW : 0, has ? Math.max(2, Math.round(2.5f * dp)) : 0));
-            lbl.setTextColor(has ? INK : INK_2);
+    private static View dockCircle(MainActivity act, State st, String glyph, String label, int bg, int fg, float dp, Runnable onClick) {
+        TextView c = new TextView(act);
+        c.setText(glyph);
+        c.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        c.setTypeface(Typeface.create(Typeface.SANS_SERIF, 700, false));
+        c.setTextColor(fg);
+        c.setGravity(Gravity.CENTER);
+        c.setFocusable(true);
+        c.setClickable(true);
+        c.setContentDescription(label);
+        c.setBackground(round(bg, 999f * dp, bg == NINTENDO_RED ? 0 : HAIRLINE, bg == NINTENDO_RED ? 0 : Math.max(1, Math.round(dp))));
+        int sz = Math.round(38 * dp);
+        c.setLayoutParams(new LinearLayout.LayoutParams(sz, sz));
+        c.setOnClickListener(v -> onClick.run());
+        c.setOnFocusChangeListener((v, has) -> {
+            v.setScaleX(has ? 1.12f : 1f);
+            v.setScaleY(has ? 1.12f : 1f);
+            v.setBackground(round(bg, 999f * dp, has ? CYAN : HAIRLINE, has ? Math.max(2, Math.round(2.5f * dp)) : (bg == NINTENDO_RED ? 0 : Math.max(1, Math.round(dp)))));
+            if (st.dockHint != null) {
+                st.dockHint.setText(has ? label : "");
+                st.dockHint.setVisibility(has ? View.VISIBLE : View.INVISIBLE);
+            }
         });
-        return col;
+        return c;
     }
 
-    private static LinearLayout controllerLegend(MainActivity act, float dp) {
-        LinearLayout bar = new LinearLayout(act);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER);
-        String[][] hints = {{"A", "Play"}, {"X", "Options"}, {"Y", "Add"}, {"L1/R1", "Switch"}, {"Start", "Settings"}};
-        for (int i = 0; i < hints.length; i++) {
-            if (i > 0) bar.addView(spacer(act, Math.round(12 * dp)));
-            TextView key = new TextView(act);
-            key.setText(hints[i][0]);
-            key.setTextColor(Color.WHITE);
-            key.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-            key.setTypeface(Typeface.create(Typeface.SANS_SERIF, 700, false));
-            key.setBackground(round(INK, 6f * dp, 0, 0));
-            int kh = Math.round(6 * dp), kv = Math.round(2 * dp);
-            key.setPadding(kh, kv, kh, kv);
-            bar.addView(key, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    private static View footerBar(MainActivity act, State st, float dp) {
+        LinearLayout wrap = new LinearLayout(act);
+        wrap.setOrientation(LinearLayout.VERTICAL);
 
-            TextView val = new TextView(act);
-            val.setText(hints[i][1]);
-            val.setTextColor(INK_2);
-            val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            val.setTypeface(Typeface.create(Typeface.SANS_SERIF, 600, false));
-            LinearLayout.LayoutParams vl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            vl.leftMargin = Math.round(4 * dp);
-            bar.addView(val, vl);
-        }
-        return bar;
+        View divider = new View(act);
+        divider.setBackgroundColor(HAIRLINE);
+        wrap.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(dp))));
+
+        LinearLayout row = new LinearLayout(act);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Math.round(4 * dp), Math.round(8 * dp), Math.round(4 * dp), 0);
+
+        // Bottom-left miniature handheld icon (Switch 2 signature)
+        View handheld = new View(act) {
+            final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            final RectF r = new RectF();
+            @Override protected void onDraw(Canvas c) {
+                float s = dp;
+                p.setColor(INK);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(Math.max(1.5f, 1.5f * s));
+                r.set(4 * s, 3 * s, getWidth() - 4 * s, getHeight() - 3 * s);
+                c.drawRoundRect(r, 3 * s, 3 * s, p);
+                c.drawLine(9 * s, r.top, 9 * s, r.bottom, p);
+                c.drawLine(getWidth() - 9 * s, r.top, getWidth() - 9 * s, r.bottom, p);
+            }
+        };
+        row.addView(handheld, new LinearLayout.LayoutParams(Math.round(30 * dp), Math.round(18 * dp)));
+
+        TextView tag = new TextView(act);
+        tag.setText(Prefs.buildId());
+        tag.setTextColor(INK_2);
+        tag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        LinearLayout.LayoutParams tgLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tgLp.leftMargin = Math.round(8 * dp);
+        row.addView(tag, tgLp);
+
+        // Bottom-right clickable Switch 2 prompts: (+ Options) (A OK)
+        View optPrompt = promptChip(act, "X / +", "Options", dp, () -> {
+            if (!st.slots.isEmpty() && st.selected >= 0 && st.selected < st.slots.size()) {
+                act.manageGame(st.slots.get(st.selected).game);
+            }
+        });
+        row.addView(optPrompt);
+
+        View okPrompt = promptChip(act, "A", "OK", dp, () -> {
+            if (!st.slots.isEmpty() && st.selected >= 0 && st.selected < st.slots.size()) {
+                Slot s = st.slots.get(st.selected);
+                if (s.primary.isEnabled()) s.primary.performClick();
+                else act.manageGame(s.game);
+            }
+        });
+        LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        okLp.leftMargin = Math.round(14 * dp);
+        row.addView(okPrompt, okLp);
+
+        wrap.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return wrap;
+    }
+
+    private static View promptChip(MainActivity act, String badge, String label, float dp, Runnable onClick) {
+        LinearLayout item = new LinearLayout(act);
+        item.setOrientation(LinearLayout.HORIZONTAL);
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        item.setClickable(true);
+        item.setFocusable(false);
+        item.setPadding(Math.round(4 * dp), Math.round(2 * dp), Math.round(4 * dp), Math.round(2 * dp));
+        item.setOnClickListener(v -> onClick.run());
+
+        TextView b = new TextView(act);
+        b.setText(badge);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        b.setTypeface(Typeface.create(Typeface.SANS_SERIF, 800, false));
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(round(INK, 999f * dp, 0, 0));
+        int h = Math.round(18 * dp);
+        int hp = Math.round(6 * dp);
+        b.setPadding(hp, 0, hp, 0);
+        b.setMinimumWidth(h);
+        item.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, h));
+
+        TextView l = new TextView(act);
+        l.setText(label);
+        l.setTextColor(INK);
+        l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        l.setTypeface(Typeface.create(Typeface.SANS_SERIF, 600, false));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = Math.round(6 * dp);
+        item.addView(l, lp);
+        return item;
     }
 
     static boolean onKey(MainActivity act, KeyEvent e) {
@@ -632,6 +630,12 @@ final class Switch2Home {
         if (e.getAction() != KeyEvent.ACTION_DOWN || e.getRepeatCount() != 0) return true;
         State st = stateOf(act);
         if (k == KeyEvent.KEYCODE_BUTTON_Y) { act.addGame(); return true; }
+        if ((k == KeyEvent.KEYCODE_BUTTON_START || k == KeyEvent.KEYCODE_MENU) && st != null && !st.slots.isEmpty()) {
+            // Switch 2 '+' opens Options for selected game; also accessible via X or Settings icon
+            int idx = Math.max(0, Math.min(st.selected, st.slots.size() - 1));
+            act.manageGame(st.slots.get(idx).game);
+            return true;
+        }
         if (k == KeyEvent.KEYCODE_BUTTON_START || k == KeyEvent.KEYCODE_MENU) { act.openSettingsPage(); return true; }
         if (st == null || st.slots.isEmpty()) return true;
         if (k == KeyEvent.KEYCODE_BUTTON_X) {
@@ -644,14 +648,6 @@ final class Switch2Home {
         int next = Math.max(0, Math.min(st.slots.size() - 1, cur + step));
         st.slots.get(next).tileFrame.requestFocus();
         return true;
-    }
-
-    private static void focusRing(View v, int fill, float dp) {
-        v.setOnFocusChangeListener((view, has) -> {
-            view.setScaleX(has ? 1.05f : 1f);
-            view.setScaleY(has ? 1.05f : 1f);
-            view.setBackground(round(fill, 999f * dp, has ? CYAN_GLOW : HAIRLINE, has ? Math.max(2, Math.round(2.5f * dp)) : Math.max(1, Math.round(dp))));
-        });
     }
 
     private static String activeUserName(MainActivity act) {
@@ -670,7 +666,7 @@ final class Switch2Home {
         int scale = bat.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
         if (lvl < 0 || scale <= 0) return time;
         int pct = Math.round(lvl * 100f / scale);
-        return time + "  \u00b7  " + pct + "%";
+        return time + "   " + pct + "%";
     }
 
     private static GradientDrawable round(int fill, float radiusPx, int stroke, int strokePx) {
