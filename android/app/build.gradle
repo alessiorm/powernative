@@ -221,7 +221,7 @@ def lockOf = { String key -> def f = new File(repo, 'dm/gfx/tools/dmsh_chain.loc
 android {
     namespace 'dev.nxnative.android'
     compileSdk 36
-    ndkVersion '28.2.13676358'
+    ndkVersion providers.gradleProperty('nxNdkVersion').getOrElse('28.2.13676358')
 
     defaultConfig {
         applicationId nxLive ? 'dev.bananative.android' : nxPlay ? 'dev.nxnative.android.play' : nxApp ? "dev.nxnative.android.$nxApp" : 'dev.nxnative.android'
@@ -286,7 +286,7 @@ android {
         }
     }
     externalNativeBuild {
-        cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' }
+        cmake { path 'src/main/cpp/CMakeLists.txt'; version providers.gradleProperty('nxCmakeVersion').getOrElse('3.22.1') }
     }
     packaging {
         jniLibs { useLegacyPackaging false }   // stored uncompressed and 16 KB-aligned in the APK, mapped in place

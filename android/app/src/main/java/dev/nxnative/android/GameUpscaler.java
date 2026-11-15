@@ -29,7 +29,7 @@ final class GameUpscaler {
     static final int MODE_FSR = 2;
     /** RCAS sharpness in stops (0 the strongest, each stop halves it); below 0: no RCAS */
     static final float[] SHARPS = {-1f, 1f, 0.5f, 0.25f, 0f};
-    static final String[] SHARP_NAMES = {"Off", "Softer", "Soft", "Default", "Max"};
+    static final String[] SHARP_NAMES = {"Off", "Low", "Medium", "High (Default)", "Max"};
 
     /** The choice's index in MODES (stored as ndsr_choice2: the earlier key's indices meant another order): the main screen's default, then each game's own */
     static int mode(Context c) { int m = Prefs.of(c).getInt("ndsr_choice2", MODE_DEFAULT); return m >= 0 && m < MODES.length ? m : MODE_DEFAULT; }

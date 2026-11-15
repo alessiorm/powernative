@@ -523,29 +523,35 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, 
         long top = 0;
         for (int c = 0; c < ncpu; c++) { long k = cpu_max_khz(c); if (k > top) top = k; }
         if (!top) return -1;   // no cpufreq: leave the scheduler alone
-        // Fast: the cores at the top clock, assigned to vk-enc. Middle: the others at 75 % of it or more, reserving the highest mid core for vk-replay (>= 3 mid cores),
-        // the next two highest mid cores for critical guest threads (0x1001, 0x1004, NVN queue), and remaining mid cores + top little core (leaving cpu0 free) for background 0x* threads.
-        cpu_set_t mid;
-        CPU_ZERO(&fast); CPU_ZERO(&replay_core); CPU_ZERO(&mid); CPU_ZERO(&guest_hi); CPU_ZERO(&guest_bg);
-        for (int c = 0; c < ncpu; c++) { long k = cpu_max_khz(c); if (k == top) CPU_SET(c, &fast); else if (k * 4 >= top * 3) CPU_SET(c, &mid); }
-        if (!CPU_COUNT(&mid)) { replay_core = fast; guest_hi = fast; guest_bg = fast; }
-        else {
-            if (CPU_COUNT(&mid) >= 3) {
-                for (int c = ncpu - 1; c >= 0; c--) if (CPU_ISSET(c, &mid)) { CPU_SET(c, &replay_core); CPU_CLR(c, &mid); break; }
-            } else replay_core = mid;
-            if (CPU_COUNT(&mid) >= 4) {
-                for (int c = ncpu - 1, picked = 0; c >= 0 && picked < 2; c--)
-                    if (CPU_ISSET(c, &mid)) { CPU_SET(c, &guest_hi); CPU_CLR(c, &mid); picked++; }
-                guest_bg = mid;
-                for (int c = ncpu - 1; c >= 1; c--) {
-                    long k = cpu_max_khz(c);
-                    if (k > 0 && k * 4 < top * 3) { CPU_SET(c, &guest_bg); break; }
-                }
-            } else { guest_hi = mid; guest_bg = mid; }
+        // Clusters from cpuinfo_max_freq: on Big.LITTLE SoCs with both fast/mid cores (k * 4 >= top * 3) and slow little cores (k * 4 < top * 3), keep all placed
+        // threads (vk-replay, vk-enc, 0x*, NVN queue) off the slow little cores and let the kernel schedule across the fast/mid mask (e.g. CPU 2-7 on Tensor G5).
+        // Without slow little cores, fall back to separating fast vs mid clusters. Manual DM_VK_AFF_* env overrides always win per group.
+        cpu_set_t mid, fast_all;
+        int has_slow = 0;
+        CPU_ZERO(&fast); CPU_ZERO(&fast_all); CPU_ZERO(&replay_core); CPU_ZERO(&mid); CPU_ZERO(&guest_hi); CPU_ZERO(&guest_bg);
+        for (int c = 0; c < ncpu; c++) {
+            long k = cpu_max_khz(c);
+            if (k == top) CPU_SET(c, &fast);
+            else if (k * 4 >= top * 3) CPU_SET(c, &mid);
+            else if (k > 0) has_slow = 1;
+            if (k * 4 >= top * 3) CPU_SET(c, &fast_all);
+        }
+        if (has_slow && CPU_COUNT(&fast_all) > 0) {
+            fast = fast_all;
+            replay_core = fast_all;
+            guest_hi = fast_all;
+            guest_bg = fast_all;
+        } else if (!CPU_COUNT(&mid)) {
+            replay_core = fast; guest_hi = fast; guest_bg = fast;
+        } else {
+            replay_core = mid;
+            guest_hi = mid;
+            guest_bg = mid;
         }
         ready = 1;
-        fprintf(stderr, "[nxlaunch] thread placement: vk-enc on %d core(s) at %ld MHz, vk-replay isolated on %d core(s), critical guest on %d, bg guest on %d%s\n",
-                CPU_COUNT(&fast), top / 1000, CPU_COUNT(&replay_core), CPU_COUNT(&guest_hi), CPU_COUNT(&guest_bg), CPU_EQUAL(&guest_hi, &fast) ? " (the same: no middle cluster)" : "");
+        fprintf(stderr, "[nxlaunch] thread placement: vk-enc on %d core(s) (top %ld MHz), vk-replay on %d, critical guest on %d, bg guest on %d%s\n",
+                CPU_COUNT(&fast), top / 1000, CPU_COUNT(&replay_core), CPU_COUNT(&guest_hi), CPU_COUNT(&guest_bg),
+                (has_slow && CPU_COUNT(&fast_all) > 0) ? " (all >=75% cores, excluding little)" : "");
     }
     cpu_set_t ov_r, ov_e, ov_g;
     int has_r = aff_env_set("DM_VK_AFF_REPLAY", ncpu, &ov_r);

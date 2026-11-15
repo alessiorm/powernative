@@ -326,6 +326,7 @@ static void *g_defres_ev[DEFRES_EV]; static _Atomic int g_defres_n;
 // whose answer changed (30 and 31 for the mode, 300 for the scale), each only when the game turned it on, so a game that re-queries on the first one already sees all of it.
 // m -1 keeps the mode; scale -2 keeps the setting, 3 follows the mode, 0-2 holds that scale in every mode
 static pthread_mutex_t g_state_lock = PTHREAD_MUTEX_INITIALIZER;   // two producers (the panel, an overheat downgrade) do not interleave their read and store
+void hle_hid_opmode_changed(void) __attribute__((weak));   // hle_hid.c (host unit tests may link hle_oe.c alone)
 static void oe_state_set(int m, int scale) {
     pthread_mutex_lock(&g_state_lock);
     int om = opmode(), os = gfx_setting(), nm = m < 0 ? om : m, ns = scale == -2 ? os : scale < 0 || scale > 2 ? 3 : scale;
@@ -335,6 +336,7 @@ static void oe_state_set(int m, int scale) {
     if (nm != om) LOG("oe operation mode %d → %d", om, nm);
     if (ns != os) LOG("oe: graphics scale setting %d → %d (3: following the operation mode), the game's scale %d", os, ns, gfx_scale_of(ns, nm));
     if (nm != om) {
+        if (hle_hid_opmode_changed) hle_hid_opmode_changed();
         if (g_ntf_opmode) mq_push(MSG_OPMODE);
         if (g_ntf_perfmode && !DM_GAME_PERF_BOOST) mq_push(MSG_PERFMODE);   // the performance mode follows the operation mode (profile perf_mode boost: always Boost, it does not change)
         int n = atomic_load(&g_defres_n); for (int i = 0; i < n; i++) hle_signal_system_event(g_defres_ev[i]);

@@ -58,7 +58,7 @@ class Wiring(unittest.TestCase):
         dl = java_list((SRC / 'DlssTune.java').read_text(encoding='utf-8'), 'MODE_NAMES')
         self.assertEqual([x.split(' (')[0].lower().replace(' ', '').replace('.1', '') for x in dl], recommend.DLSS_MODES)
         prefs = (SRC / 'Prefs.java').read_text(encoding='utf-8')
-        self.assertEqual([x.rstrip('%').lower() for x in java_list(prefs, 'DRS_NAMES')], recommend.DRS)
+        self.assertEqual([x.split(' (')[0].rstrip('%').lower() for x in java_list(prefs, 'DRS_NAMES')], recommend.DRS)
         self.assertEqual(java_list(prefs, 'int\\[\\] FPS_CAPS'), ['0', '60', '30', '20', '15'])
         self.assertEqual(java_list(prefs, 'int\\[\\] PACE_CAPS'), ['0', '45', '40', '30', '20'])
 
