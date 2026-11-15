@@ -45,6 +45,7 @@ import java.util.Locale;
  */
 public final class MainActivity extends Activity {
     private static final int PICK_GAME = 1, PICK_PACK = 2, PICK_DLL = 3, PICK_DRIVER = 4, PICK_NUP = 5, PICK_NUP_HERE = 6, PICK_NSP = 60, PICK_PROD_KEYS = 61, PICK_TITLE_KEYS = 62;   // not 50: GameCopy.PICK_TREE
+    static final int REQ_DRIVER = PICK_DRIVER;
 
     private final List<Game> games = new ArrayList<>();
     private LinearLayout gameBox;   // the game cards (refresh)
@@ -91,6 +92,12 @@ public final class MainActivity extends Activity {
 
     /** Home shows (not Settings, not a game's settings page) */
     private boolean onHome() { return !settingsPage && settingsGame == null; }
+    boolean isOnSubpage() { return !onHome(); }
+    void openSettingsPage() { page(true); }
+    List<Game> homeGames() { return games; }
+    View makeAccessCard() { return accessCard(); }
+    void setAccessCardView(View v) { accessCard = v; }
+    void checkCard(Game card, TextView st, Ui.Action play, LinearLayout info) { check(card, st, play, info); }
 
     /** Home ↔ Settings */
     private void page(boolean settings) {
@@ -136,6 +143,7 @@ public final class MainActivity extends Activity {
             if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0 && GameSettings.stepTab(settingsGame, step)) gameSettingsTop();
             return true;
         }
+        if (Switch2Home.onKey(this, e)) return true;
         return super.dispatchKeyEvent(e);
     }
 
@@ -161,6 +169,9 @@ public final class MainActivity extends Activity {
     private void build() {
         FrameLayout frame = (FrameLayout) bananas.getParent();
         while (frame.getChildCount() > 1) frame.removeViewAt(1);
+        boolean s2Home = !settingsPage && settingsGame == null && Prefs.switch2Ui(this);
+        bananas.setVisibility(s2Home ? View.GONE : View.VISIBLE);
+        if (s2Home) { accessCard = null; gameBox = null; overlayRow = null; Switch2Home.build(this, frame); refresh(); return; }
         boolean wide = getResources().getConfiguration().screenWidthDp >= 600;
         LinearLayout content = Ui.page(this, frame, settingsGame != null && wide ? 1040 : 640);
         if (settingsGame != null) for (Game x : Game.load(this)) if (x.gameDir.equals(settingsGame.gameDir)) { settingsGame = x; break; }   // its folders as they are now (Folders, Import pack)
@@ -294,6 +305,8 @@ public final class MainActivity extends Activity {
         // some phones stop or slow a background job once the screen is off (GitHub discussion 58): Home keeps the screen on while preparing (Ondevice), the service its wake lock
         sys.addView(new Ui.Setting(this, "🔆", "Keep the screen on while preparing", null).toggle(this, Prefs.keepScreenPreparing(this), (b, on) -> Prefs.keepScreenPreparing(this, on))
                 .value("While Home shows a game being prepared").view);
+        sys.addView(new Ui.Setting(this, "🎮", "Switch 2 UI", null).toggle(this, Prefs.switch2Ui(this), (b, on) -> Prefs.switch2Ui(this, on))
+                .value("Light Home carousel & quick menu theme (off = classic Banana)").view);
 
         Ui.add(content, Ui.section(this, "Help"), Ui.SECTION_GAP);
         LinearLayout help = settingsCard(content);
@@ -427,7 +440,7 @@ public final class MainActivity extends Activity {
 
     private void onResumeViews() {
         if (accessCard != null) accessCard.setVisibility(Environment.isExternalStorageManager() || !listNeedsAccess() ? View.GONE : View.VISIBLE);
-        bananas.setRunning(true);
+        bananas.setRunning(onHome() && !Prefs.switch2Ui(this));
         refreshSettings();
     }
 
@@ -482,11 +495,12 @@ public final class MainActivity extends Activity {
         updating.clear();
         games.clear();
         games.addAll(Game.load(this));
-        if (gameBox == null) return;
         if (!merged && games.size() > 1) {   // a list an older version left with two entries of one game: one card each (GameList.collapse; reads the dumps: off the main thread)
             merged = true;
             new Thread(() -> { if (Game.collapse(this)) runOnUiThread(() -> { if (!isFinishing()) refresh(); }); }, "nx-list-merge").start();
         }
+        if (Prefs.switch2Ui(this) && onHome()) { Switch2Home.refresh(this); return; }
+        if (gameBox == null) return;
         gameBox.removeAllViews();
         if (games.isEmpty() && !Ondevice.showing()) { gameBox.addView(emptyCard()); return; }
         // while a game is being prepared its card says what happens (the steps card would only repeat it), and the heading's Add game still adds another game

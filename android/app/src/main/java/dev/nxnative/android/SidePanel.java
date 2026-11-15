@@ -89,6 +89,8 @@ final class SidePanel extends FrameLayout {
         tabs.setBackgroundColor(0xFF2D2E31);
         sh.addView(tabs, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         sh.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        sh.addView(Switch2PanelStyle.footer(a, dp), new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        Switch2PanelStyle.styleSheet(sh, dp);
         addView(sh, new LayoutParams(PanelLook.widthPx(Prefs.panelSize(a), dp, a.getResources().getDisplayMetrics().widthPixels), LayoutParams.MATCH_PARENT, Gravity.END));
         sheet = sh;
         getViewTreeObserver().addOnGlobalFocusChangeListener(this::focusMoved);
@@ -110,6 +112,7 @@ final class SidePanel extends FrameLayout {
         box.removeAllViews();
         build();
         look();
+        Switch2PanelStyle.polishBox(box, getResources().getDisplayMetrics().density);
         setVisibility(VISIBLE);
         sheet.setTranslationX(sheet.getLayoutParams().width);
         sheet.animate().translationX(0).setDuration(180).start();
@@ -218,26 +221,24 @@ final class SidePanel extends FrameLayout {
         View f = findFocus();
         if (f != null && !isInTouchMode()) return;
         View t = tabs.getChildAt(tab);
+        if (t == null && tabs.getChildCount() > 0) t = tabs.getChildAt(0);
         if (t != null) t.requestFocusFromTouch();
         focusFirst();
     }
     private void focusFirst() {
         java.util.ArrayList<View> l = box.getFocusables(View.FOCUS_FORWARD);
-        View f = l.isEmpty() ? tabs.getChildAt(tab) : l.get(0);
+        View f = l.isEmpty() ? (tabs.getChildCount() > 0 ? tabs.getChildAt(0) : null) : l.get(0);
         if (f != null) f.requestFocus();
     }
 
-    /** The focus frame: a yellow outline on the focused row of the panel (not in touch mode, where nothing has the focus) */
+    /** The focus frame: a cyan outline on the focused row of the panel (not in touch mode, where nothing has the focus) */
     private void focusMoved(View old, View now) {
         if (lit != null) { lit.setForeground(null); lit = null; }
         if (now == null || !inside(now) || isInTouchMode()) return;
         float dp = getResources().getDisplayMetrics().density;
-        android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
-        d.setColor(0x26FFD54F);
-        d.setStroke(Math.round(2.5f * dp), FOCUS);
-        d.setCornerRadius(6 * dp);
-        now.setForeground(d);
+        now.setForeground(Switch2PanelStyle.focusFrame(dp));
         lit = now;
+        Switch2PanelStyle.ensureVisible(now, dp);
     }
 
     /**
@@ -258,58 +259,10 @@ final class SidePanel extends FrameLayout {
         return d;
     }
 
-    /** The tab bar: one button per tab (the selected one filled), then ✕; large enough to tap (the panel's row height, 48 dp at least), named for TalkBack */
+    /** The tab bar: pill track with L1 / R1 badges, selected pill in Switch 2 cyan, then circular ✕ close button */
     private void tabBar() {
-        tabs.removeAllViews();
         float dp = getResources().getDisplayMetrics().density;
-        int h = Math.max(Math.round(48 * dp), PanelLook.rowPx(Prefs.panelSize(act), dp)), pad = Math.round(4 * dp);
-        for (int i = 0; i < TAB_NAMES.length; i++) {
-            int k = i;
-            boolean on = i == tab;
-            TextView t = new TextView(act);
-            t.setText(TAB_NAMES[i]);
-            t.setGravity(Gravity.CENTER);
-            t.setMaxLines(1);
-            t.setIncludeFontPadding(false);
-            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);   // one size for every tab, set once the bar is laid out (tabTextSize)
-            t.setPadding(pad, 0, pad, 0);
-            t.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            t.setTextColor(on ? 0xFF000000 : 0xFFE8EAED);
-            t.setBackgroundColor(on ? FOCUS : 0);
-            t.setSelected(on);
-            t.setFocusable(true);
-            t.setOnClickListener(v -> showTab(k));
-            t.setContentDescription(TAB_NAMES[i] + " tab, " + (i + 1) + " of " + TAB_NAMES.length + (on ? ", selected" : ""));
-            tabs.addView(t, new LinearLayout.LayoutParams(0, h, 1f));
-        }
-        TextView x = new TextView(act);
-        x.setText("✕");
-        x.setGravity(Gravity.CENTER);
-        x.setTextSize(18);
-        x.setTextColor(0xFFE8EAED);
-        x.setFocusable(true);
-        x.setOnClickListener(v -> close());
-        x.setContentDescription("Close the panel, back to the game");
-        tabs.addView(x, new LinearLayout.LayoutParams(h, h));
-        tabs.post(this::tabTextSize);
-    }
-
-    /** One text size for all tab labels: the largest (16 sp at most, 10 at least) at which the widest label, in bold as when selected, fits its tab.
-     *  Auto-sizing each label on its own shrank "Performance" alone and set it lower than the others */
-    private void tabTextSize() {
-        if (tabs.getChildCount() <= TAB_NAMES.length) return;
-        float sp = getResources().getDisplayMetrics().scaledDensity, fit = 16;
-        android.graphics.Paint p = new android.graphics.Paint();
-        p.setTypeface(Typeface.DEFAULT_BOLD);
-        p.setTextSize(16 * sp);
-        for (int i = 0; i < TAB_NAMES.length; i++) {
-            TextView t = (TextView) tabs.getChildAt(i);
-            int room = t.getWidth() - t.getPaddingLeft() - t.getPaddingRight();
-            float w = p.measureText(TAB_NAMES[i]);
-            if (room > 0 && w > room) fit = Math.min(fit, 16 * room / w);
-        }
-        float size = Math.max(10, (float) Math.floor(fit * 2) / 2);
-        for (int i = 0; i < TAB_NAMES.length; i++) ((TextView) tabs.getChildAt(i)).setTextSize(TypedValue.COMPLEX_UNIT_SP, size);
+        Switch2PanelStyle.buildTabBar(act, tabs, TAB_NAMES, tab, PanelLook.rowPx(Prefs.panelSize(act), dp), dp, this::showTab, this::close);
     }
 
     /** Another tab: its rows built, scrolled to its top; with a controller the focus on its first row */
@@ -319,6 +272,7 @@ final class SidePanel extends FrameLayout {
         box.removeAllViews();
         build();
         look();
+        Switch2PanelStyle.polishBox(box, getResources().getDisplayMetrics().density);
         scroll.scrollTo(0, 0);
         if (!isInTouchMode()) focusFirst();
         refresh();
@@ -348,6 +302,7 @@ final class SidePanel extends FrameLayout {
             box.removeAllViews();
             build();
             look();
+            Switch2PanelStyle.polishBox(box, getResources().getDisplayMetrics().density);
             scroll.post(() -> {
                 scroll.scrollTo(0, y);
                 View f = focusId != 0 ? box.findViewById(focusId) : null;
