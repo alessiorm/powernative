@@ -206,10 +206,24 @@ static nq_node *nq_append(nq_job *j,unsigned kind) { nq_node *n=calloc(1,sizeof 
 // (Donkey Kong Bananza: 37 % of the process's CPU in realloc's memmove / munmap on the game's present thread, ~10 fps at 3,300 draws; simpleperf 2026-11-10)
 static void nq_bytes(nq_node *n,const void *bytes,size_t length) { if(n->length+length>n->capacity) { size_t want=n->length+length; n->capacity=((want>2*n->capacity?want:2*n->capacity)+4095)&~(size_t)4095; n->bytes=realloc(n->bytes,n->capacity); if(!n->bytes) die("queue commands allocation failed"); } memcpy(n->bytes+n->length,bytes,length); n->length+=length; }
 static void nq_end(nq_job *j) { if(j->last && j->last->kind==NQ_COMMANDS && !j->last->closed) { op_hdr end={OP_END,8}; nq_bytes(j->last,&end,8); j->last->closed=1; } }
+// DM_NQ_STAGE (default 0; 1 stages: measured no gain, 2026-11-15 live 1/0 in DKB at ~34 ms either way): the game's command memory sits in its GPU memory pools, which on PowerVR are mapped without
+// HOST_CACHED (the guest memory type is 0x7), so every 8-byte header and field read was an uncached load. Donkey Kong Bananza (Unterebene 100, ~29,000 records
+// a frame, 2026-11-15, Perfetto sampling on 0x1004): nq_flatten's own loop 54 %, memcpy 17 %, cap_rec_fields 26 % of a ~34 ms submit. The page a record lies in is
+// copied once (4 KiB, wide loads) into a cached buffer and read from there; a record that crosses a page is read in place. The copy is dropped at each submit,
+// so commands written since the last one are read anew
+static __thread struct { uintptr_t page; int on; uint8_t buf[4096]; } nq_pg;
+static void nq_stage_reset(void) { const char *e=getenv("DM_NQ_STAGE"); nq_pg.on=e && *e && atoi(e)!=0; nq_pg.page=0; }   // read at each submit: live through ctl.txt
+static inline const uint8_t *nq_src(const uint8_t *p,size_t len) {
+    if(!nq_pg.on) return p;
+    uintptr_t off=(uintptr_t)p&4095; if(off+len>4096) return p;
+    uintptr_t pg=(uintptr_t)p-off; if(pg!=nq_pg.page) { memcpy(nq_pg.buf,(const void *)pg,4096); nq_pg.page=pg; }
+    return nq_pg.buf+off;
+}
 static void nq_flatten(nq_job *j,const uint8_t *p,unsigned depth) {
     if(depth>64) die("NVN command call nesting exceeds64");
     for(;;) {
-        op_hdr h; memcpy(&h,p,8); if(h.size<8 || h.size&7) die("invalid NVN command size"); const uint8_t *a=p+8;
+        op_hdr h; memcpy(&h,nq_src(p,8),8); if(h.size<8 || h.size&7) die("invalid NVN command size");
+        const uint8_t *q=nq_src(p,h.size), *a=q+8;   // q: the record (the cached copy of its page, or in place)
         if(h.op==OP_END) return;
         if(h.op==OP_JUMP) { memcpy(&p,a,8); continue; }
         if(h.op==OP_CALL) { const uint8_t *called; memcpy(&called,a,8); nq_flatten(j,called,depth+1); p+=h.size; continue; }
@@ -219,7 +233,7 @@ static void nq_flatten(nq_job *j,const uint8_t *p,unsigned depth) {
             else { memcpy(&n->sync_source,a,8); if(h.op==OP_FENCE_SYNC) n->receipt=nq_new(); }
         } else {
             nq_node *n=j->last; if(!n || n->kind!=NQ_COMMANDS || n->closed) n=nq_append(j,NQ_COMMANDS);
-            size_t offset=n->length; nq_bytes(n,p,h.size);
+            size_t offset=n->length; nq_bytes(n,q,h.size);
             if(!cap_rec_fields(h.op,n->bytes+offset+8,h.size,&nq_snapshot_ops,j)) die("queue snapshot: unknown command %u",h.op);
             if(h.op==OP_SIGNAL_EVENT) { memcpy(&n->event,a,8); memcpy(&n->mode,a+8,4); memcpy(&n->value,a+12,4); nq_end(j); nq_append(j,NQ_FENCE)->receipt=nq_new(); }
         }
@@ -273,7 +287,7 @@ void nvn_queue_submit(queue_t *q,int count,const uint64_t *handles) {
     j->objects.klen=16; j->frame=dm_nvn_frame_count();
     // No scheduler lock while copying descriptors or resolving shader libraries.
     dm_host_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush(); dm_host_work++; mtl_prepare(); dm_host_work--; nq_cost cost=nq_cost_begin();
-    for(int i=0;i<count;i++) nq_flatten(j,(const uint8_t *)(uintptr_t)handles[i],0); nq_end(j);
+    nq_stage_reset(); for(int i=0;i<count;i++) nq_flatten(j,(const uint8_t *)(uintptr_t)handles[i],0); nq_end(j);
     nq_cost_end(cost); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
     int waits=0; for(nq_node *node=j->first;node;node=node->next) waits|=node->kind==NQ_EVENT || node->kind==NQ_SYNC;
     nvn_cap_queue(q->serial,waits);
