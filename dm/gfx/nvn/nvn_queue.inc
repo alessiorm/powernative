@@ -222,7 +222,7 @@ static inline const uint8_t *nq_src(const uint8_t *p,size_t len) {
 // DM_NQ_STREAM=<records> (live, read at each submit; default 0 = off): a submission's flattened commands go to the replay in parts of that many records.
 // At each cut the part is ended, enqueued as a job of its own, and g_sub_mu let go, so the queue worker (and behind it the Vulkan replay and the GPU) starts on it
 // while this thread flattens the rest; before, the game's submitting thread held g_sub_mu for the whole submission (Donkey Kong Bananza: ~30-40 ms a frame on 0x1004)
-// and recording waited for all of it. A cut is a node boundary like the one an OP_SIGNAL_EVENT makes; each part owns the snapshots of the records it holds
+// and recording waited for all of it. A cut is a node boundary like the one an OP_SIGNAL_EVENT makes; the snapshots pass from part to part and the last part's job frees them
 typedef struct { queue_t *q; unsigned every, since; nq_cost cost; void *pool; } nq_stream;
 static __thread nq_stream *nq_st;
 static nq_job *nq_job_new(void) {
@@ -232,8 +232,11 @@ static nq_job *nq_job_new(void) {
 static void nq_commit_job(queue_t *q,nq_job *j);
 static void nq_cut(nq_job **jp) {   // g_sub_mu held on entry and on return
     nq_stream *st=nq_st; nq_end(*jp);
+    // The snapshots (programs, textures) go on to the next part: a binding made in this part stays in use in the next ones, and a part's job is freed at its own
+    // fence (crash 2026-11-15: nvn_deswizzle read a freed texture snapshot, SIGSEGV at 0x2, with parts that each owned theirs). The last part frees them all
+    nq_job *next=nq_job_new(); next->owned=(*jp)->owned; next->objects=(*jp)->objects; (*jp)->owned=NULL; memset(&(*jp)->objects,0,sizeof (*jp)->objects);
     nq_cost_end(st->cost); objc_autoreleasePoolPop(st->pool); pthread_mutex_unlock(&g_sub_mu);
-    nq_commit_job(st->q,*jp); *jp=nq_job_new(); st->since=0;
+    nq_commit_job(st->q,*jp); *jp=next; st->since=0;
     dm_host_mutex_lock(&g_sub_mu); st->pool=objc_autoreleasePoolPush(); st->cost=nq_cost_begin();
 }
 static void nq_flatten(nq_job **jp,const uint8_t *p,unsigned depth) {
