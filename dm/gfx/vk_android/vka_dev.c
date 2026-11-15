@@ -537,7 +537,7 @@ static VkResult submit_now(VkCommandBuffer cb, uint64_t signal, uint32_t nwait, 
     if (r == VK_ERROR_DEVICE_LOST) vka_device_lost("a submission");
     return r;
 }
-// DM_VK_SUBMIT_THREAD (live, default 0): vka_submit / vka_submit_fence (a submission's parts from the encoder thread, its last part from the replay thread) only queue the
+// DM_VK_SUBMIT_THREAD (live, default 1 on PowerVR, else 0; Ocarina of Time, Kokiri Forest, live 0/1/0/1: 17.4 / 20.3 / 19.2 / 20.4 fps, recording 36 -> 23.5 ms): vka_submit / vka_submit_fence (a submission's parts from the encoder thread, its last part from the replay thread) only queue the
 // submission for a thread of its own (vk-submit), which makes the driver calls in that order, so the replay thread goes on recording instead of spending vkQueueSubmit's time
 // (Ocarina of Time, Kokiri Forest, 2026-11-15: 10.5 ms a frame of a 37 ms recording, about 40 submissions of ~260 us). Every other use of the queue (upload batches,
 // the present, sparse binds, a queue idle, captures) first waits until the queued ones are made (vka_submit_drain), so the queue's order stays what it was.
@@ -575,7 +575,7 @@ void vka_submit_drain(void) {
     pthread_mutex_unlock(&g_sq_mu);
 }
 static VkResult submit_x(VkCommandBuffer cb, uint64_t signal, uint32_t nwait, const VkSemaphore *wait, const uint64_t *wait_vals, const VkPipelineStageFlags *stages, VkSemaphore bin_signal, VkFence fence) {
-    if (!g_sq_self && !vka_hung() && VKA_ENV("DM_VK_SUBMIT_THREAD", 0)) {
+    if (!g_sq_self && !vka_hung() && VKA_ENV("DM_VK_SUBMIT_THREAD", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 1 : 0)) {
         pthread_mutex_lock(&g_sq_mu);
         if (!g_sq_started) { pthread_t th; if (!pthread_create(&th, NULL, sq_main, NULL)) { pthread_detach(th); __atomic_store_n(&g_sq_started, 1, __ATOMIC_RELEASE); } }
         if (g_sq_started) {
