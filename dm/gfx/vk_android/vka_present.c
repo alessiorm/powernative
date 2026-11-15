@@ -62,6 +62,7 @@ static VkImage g_simg[MAXIMG]; static VkSemaphore g_sdone[MAXIMG]; static uint32
 static struct { VkCommandBuffer cb; VkFence fence; VkSemaphore acq; vka_img *held; int used; } g_fr[NFRAME];
 static VkCommandPool g_ppool; static unsigned g_fi;
 static uint64_t g_refresh_ns, g_last_desired, g_drawable_ns;
+static uint64_t refresh_fix(uint64_t drv);   // (below)
 static int g_recreate;
 static struct { uint64_t n; double t; } g_pres[PRING];
 static VkSurfaceTransformFlagBitsKHR g_pre = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;   // the swapchain's preTransform
@@ -621,6 +622,7 @@ static int swap_create(void) {
     }
     g_refresh_ns = 0;
     if (V.display_timing && vk.vkGetRefreshCycleDurationGOOGLE) { VkRefreshCycleDurationGOOGLE rc; if (!vk.vkGetRefreshCycleDurationGOOGLE(V.dev, sw, &rc)) g_refresh_ns = rc.refreshDuration; }
+    g_refresh_ns = refresh_fix(g_refresh_ns);
     g_last_desired = 0; g_recreate = 0;
     g_refresh_n = 0;
     VLOG("swapchain %ux%u, %u images, format %d, FIFO, transform %#x (surface %#x%s), refresh %.2f Hz%s", ext.width, ext.height, g_nimg, pick.format, pre, caps.currentTransform,
@@ -696,6 +698,19 @@ static void frame_rate(double period) {
 }
 void vka_present_rates(int *fps, double *hz) { if (fps) *fps = g_fps_set; if (hz) *hz = g_refresh_ns ? 1e9 / (double)g_refresh_ns : 0; }   // the pace line (vka_perf.c)
 static int g_fg_on;   // frame generation on (present thread): its generated frames follow the panel's refresh (vka_framegen.c), so the refresh is read on while it runs
+// The refresh of the display the game is on: the launcher's DM_PRESENT_HZ (GameActivity.displayHz, the window's display) when the driver's reading is more than 10 % off it.
+// The Pixel 10 Pro XL's driver reports the built-in panel (120 Hz) for a game on an external display (a 60 Hz TV): frame generation and the present pacing then planned
+// 120 Hz slots, and 40 images a second on the 60 Hz TV alternated 1 and 2 refreshes (stutter, images standing still; 2026-11-15). shortcut: read at start, not when the
+// game's window moves to another display; upgrade if that is used
+static uint64_t refresh_fix(uint64_t drv) {
+    const char *e = getenv("DM_PRESENT_HZ"); int hz = e && *e ? atoi(e) : 0;
+    if (hz < 30 || hz > 240) return drv;
+    uint64_t want = 1000000000ull / (uint64_t)hz;
+    if (!drv) return want;
+    uint64_t d = drv > want ? drv - want : want - drv;
+    if (d * 10 > want) { static int told; if (!told++) VLOG("display refresh: the driver reports %.2f Hz, the game's display %d Hz (DM_PRESENT_HZ): %d Hz taken", 1e9 / drv, hz, hz); return want; }
+    return drv;
+}
 static void refresh_poll(void) {
     if (!V.display_timing || !vk.vkGetRefreshCycleDurationGOOGLE) return;
     // After a window frame rate change every 30 presents until 300; with frame generation on also every 240 after that (the panel may change on its own: LTPO, thermal)
@@ -704,7 +719,7 @@ static void refresh_poll(void) {
     VkRefreshCycleDurationGOOGLE rc;
     // A reading within 1 % of the last is the same refresh (the driver's estimate drifts by 0.01-0.02 Hz: 60.22 / 60.23 / 60.24 Hz): taken without a line, and the chain of
     // desired present times goes on; before 2026-11-03 each drift logged a line and restarted the chain (one frame paced from "now" instead of its slot)
-    if (!vk.vkGetRefreshCycleDurationGOOGLE(V.dev, g_swap, &rc) && rc.refreshDuration && rc.refreshDuration != g_refresh_ns) {
+    if (!vk.vkGetRefreshCycleDurationGOOGLE(V.dev, g_swap, &rc) && rc.refreshDuration && (rc.refreshDuration = refresh_fix(rc.refreshDuration)) != g_refresh_ns) {
         uint64_t a = rc.refreshDuration, b = g_refresh_ns, d = a > b ? a - b : b - a;
         if (b && d * 100 < b) g_refresh_ns = a;
         else { VLOG("display refresh %.2f Hz", 1e9 / rc.refreshDuration); g_refresh_ns = rc.refreshDuration; g_last_desired = 0; }
