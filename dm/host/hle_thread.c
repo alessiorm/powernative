@@ -167,23 +167,6 @@ void dm_thread_service_connect(void) {
 // the priority-44 main thread set the flag long before the worker ends. Held until the worker exited, main set the flag afterwards, for good, and every later slot read was refused.
 // The first request of a started thread also waits until its starter is back in guest code, then for about a service round trip; only that time gives this order on Horizon
 // too. The wait is bounded: the starter may itself wait for a peer that needs this thread, and it is no error for this thread to go first
-// Connecting to a service takes the caller a few round trips, and threads it started on other cores run meanwhile. Mario Tennis Fever's boot stub builds its last decoder thread's arguments on its stack
-// (main+0x97c), starts that thread and calls nn::ro::Initialize, then reuses the same stack slots for a string (main+0xa04): on Horizon the thread has read them long before. The host's Initialize
-// returns at once, and the pthread started too late and read null (main+0x1dc0, once in a dozen boots). So this waits until the threads started so far have been dispatched
-// into guest code, then for a round trip. As in dm_thread_service_request, it models a time; the bound is for a thread the host cannot run
-#define SERVICE_CONNECT_WAIT_NS 50000000
-void dm_thread_service_connect(void) {
-    uint64_t end = now_ns() + SERVICE_CONNECT_WAIT_NS;
-    for (;;) {
-        int waiting = 0;
-        pthread_mutex_lock(&G);
-        for (thr_t *t = g_all; t; t = t->all) if (t->started && !t->entered && !t->exited && !t->host_owned) waiting = 1;
-        pthread_mutex_unlock(&G);
-        if (!waiting || now_ns() >= end) break;
-        usleep(50);
-    }
-    usleep(200);
-}
 #define SERVICE_START_WAIT_NS 5000000
 #define SERVICE_ROUND_TRIP_NS 200000
 void dm_thread_service_request(void) {
