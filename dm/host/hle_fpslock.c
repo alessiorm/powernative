@@ -715,9 +715,10 @@ static void steps_tick(const lock_t *L, int r, int target, const char *src) {
     }
 }
 
+static __thread int g_tick_again;
 void dm_fps_lock_tick(void) {
     fps_limit_wait();
-    atomic_fetch_add_explicit(&g_presents, 1, memory_order_relaxed);   // sead_rate's frame count
+    if (!g_tick_again) atomic_fetch_add_explicit(&g_presents, 1, memory_order_relaxed);   // sead_rate's frame count: once a present
     dynamic_resolution_tick();   // separate from the FPS cap
     dt_step_tick();
     static int state = -2, nlog[NROWS], target, high, gen = -1, start_cap; static const char *src; static uint8_t over[NROWS];
@@ -852,6 +853,9 @@ void dm_fps_lock_tick(void) {
         }
     }
 }
+// The present's second tick (hle_nvn.c, after the frame step: the 120 fps target follows the hold just decided): not a present of its own for sead_rate. Counted twice,
+// every frame looked half as long, the measured rate came out 60 at 30 fps and Donkey Kong Bananza ran at half speed (2026-11-15, "sead rate: 50.0%", the v0.3.24 merge)
+void dm_fps_lock_tick_again(void) { g_tick_again = 1; dm_fps_lock_tick(); g_tick_again = 0; }
 
 // The Mac's DM_CTL "cvarf <main offset> <value>" (hle_hid.c), for trying an Unreal console variable while the game runs: the TAutoConsoleVariable at main+offset holds at +0x10
 // the pointer to its value, the game thread's copy then the render thread's; both are set to the float
