@@ -219,14 +219,32 @@ static inline const uint8_t *nq_src(const uint8_t *p,size_t len) {
     uintptr_t pg=(uintptr_t)p-off; if(pg!=nq_pg.page) { memcpy(nq_pg.buf,(const void *)pg,4096); nq_pg.page=pg; }
     return nq_pg.buf+off;
 }
-static void nq_flatten(nq_job *j,const uint8_t *p,unsigned depth) {
+// DM_NQ_STREAM=<records> (live, read at each submit; default 0 = off): a submission's flattened commands go to the replay in parts of that many records.
+// At each cut the part is ended, enqueued as a job of its own, and g_sub_mu let go, so the queue worker (and behind it the Vulkan replay and the GPU) starts on it
+// while this thread flattens the rest; before, the game's submitting thread held g_sub_mu for the whole submission (Donkey Kong Bananza: ~30-40 ms a frame on 0x1004)
+// and recording waited for all of it. A cut is a node boundary like the one an OP_SIGNAL_EVENT makes; each part owns the snapshots of the records it holds
+typedef struct { queue_t *q; unsigned every, since; nq_cost cost; void *pool; } nq_stream;
+static __thread nq_stream *nq_st;
+static nq_job *nq_job_new(void) {
+    nq_job *j=calloc(1,sizeof *j); if(!j) die("queue job allocation failed"); j->receipt=nq_new();
+    j->objects.klen=16; j->frame=dm_nvn_frame_count(); return j;
+}
+static void nq_commit_job(queue_t *q,nq_job *j);
+static void nq_cut(nq_job **jp) {   // g_sub_mu held on entry and on return
+    nq_stream *st=nq_st; nq_end(*jp);
+    nq_cost_end(st->cost); objc_autoreleasePoolPop(st->pool); pthread_mutex_unlock(&g_sub_mu);
+    nq_commit_job(st->q,*jp); *jp=nq_job_new(); st->since=0;
+    dm_host_mutex_lock(&g_sub_mu); st->pool=objc_autoreleasePoolPush(); st->cost=nq_cost_begin();
+}
+static void nq_flatten(nq_job **jp,const uint8_t *p,unsigned depth) {
     if(depth>64) die("NVN command call nesting exceeds64");
     for(;;) {
+        nq_job *j=*jp;
         op_hdr h; memcpy(&h,nq_src(p,8),8); if(h.size<8 || h.size&7) die("invalid NVN command size");
         const uint8_t *q=nq_src(p,h.size), *a=q+8;   // q: the record (the cached copy of its page, or in place)
         if(h.op==OP_END) return;
         if(h.op==OP_JUMP) { memcpy(&p,a,8); continue; }
-        if(h.op==OP_CALL) { const uint8_t *called; memcpy(&called,a,8); nq_flatten(j,called,depth+1); p+=h.size; continue; }
+        if(h.op==OP_CALL) { const uint8_t *called; memcpy(&called,a,8); nq_flatten(jp,called,depth+1); p+=h.size; continue; }
         if(h.op==OP_WAIT_EVENT || h.op==OP_WAIT_SYNC || h.op==OP_FENCE_SYNC) {
             nq_end(j); nq_node *n=nq_append(j,h.op==OP_WAIT_EVENT?NQ_EVENT:h.op==OP_WAIT_SYNC?NQ_SYNC:NQ_FENCE);
             if(h.op==OP_WAIT_EVENT) { memcpy(&n->event,a,8); memcpy(&n->mode,a+8,4); memcpy(&n->value,a+12,4); }
@@ -236,6 +254,7 @@ static void nq_flatten(nq_job *j,const uint8_t *p,unsigned depth) {
             size_t offset=n->length; nq_bytes(n,q,h.size);
             if(!cap_rec_fields(h.op,n->bytes+offset+8,h.size,&nq_snapshot_ops,j)) die("queue snapshot: unknown command %u",h.op);
             if(h.op==OP_SIGNAL_EVENT) { memcpy(&n->event,a,8); memcpy(&n->mode,a+8,4); memcpy(&n->value,a+12,4); nq_end(j); nq_append(j,NQ_FENCE)->receipt=nq_new(); }
+            else if(nq_st && nq_st->every && ++nq_st->since>=nq_st->every) nq_cut(jp);   // the record is copied and its snapshots taken: a part may end here
         }
         p+=h.size;
     }
@@ -283,12 +302,17 @@ void nvn_queue_submit(queue_t *q,int count,const uint64_t *handles) {
         nq_cost_end(cost); gfx_leave(); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
         return;
     }
-    pthread_once(&nq_once,nq_start); nq_job *j=calloc(1,sizeof *j); if(!j) die("queue job allocation failed"); j->receipt=nq_new();
-    j->objects.klen=16; j->frame=dm_nvn_frame_count();
+    pthread_once(&nq_once,nq_start); nq_job *j=nq_job_new();
     // No scheduler lock while copying descriptors or resolving shader libraries.
-    dm_host_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush(); dm_host_work++; mtl_prepare(); dm_host_work--; nq_cost cost=nq_cost_begin();
-    nq_stage_reset(); for(int i=0;i<count;i++) nq_flatten(j,(const uint8_t *)(uintptr_t)handles[i],0); nq_end(j);
-    nq_cost_end(cost); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
+    dm_host_mutex_lock(&g_sub_mu); nq_stream st={.q=q};
+    { const char *e=getenv("DM_NQ_STREAM"); st.every=e && *e ? (unsigned)atoi(e) : 0; }
+    st.pool=objc_autoreleasePoolPush(); dm_host_work++; mtl_prepare(); dm_host_work--; st.cost=nq_cost_begin();
+    nq_stage_reset(); nq_st=&st; for(int i=0;i<count;i++) nq_flatten(&j,(const uint8_t *)(uintptr_t)handles[i],0); nq_st=NULL; nq_end(j);
+    nq_cost_end(st.cost); objc_autoreleasePoolPop(st.pool); pthread_mutex_unlock(&g_sub_mu);
+    nq_commit_job(q,j);
+}
+// A flattened job (a whole submission, or a part of one: DM_NQ_STREAM) to its queue: syncs it signals or waits on are bound under nq_mu, then the worker may take it
+static void nq_commit_job(queue_t *q,nq_job *j) {
     int waits=0; for(nq_node *node=j->first;node;node=node->next) waits|=node->kind==NQ_EVENT || node->kind==NQ_SYNC;
     nvn_cap_queue(q->serial,waits);
     pthread_mutex_lock(&nq_mu);
