@@ -520,7 +520,9 @@ static void sead_pin(uint64_t ctl, int on) {
     // Before it, with the decoupling on and still to come (Donkey Kong Bananza's menus, whose framework timer is not read yet: the game kept its own interval 2, 30 fps,
     // where v0.2.7 held 60): held too. shortcut: until the decoupling lands the world steps 1/60 s a frame, so a menu under 60 fps runs a little slow; DKB decouples
     // at its first gameplay frame. Upgrade if a game stays undecoupled in play (a [RED] decoupling line clears g_decouple_want)
-    if (on && en && (g_decoupled || g_decouple_want)) {
+    // `on` is sead_pin_wanted's answer, as upstream has it: the merge of v0.3.24 had kept our condition on the old sdiv patch (g_decoupled / g_decouple_want), which the
+    // sead_rate gate never sets, so the pin never held and Donkey Kong Bananza stepped itself to interval 3 (20 fps) whenever a frame ran late (2026-11-15, with frame generation)
+    if (on && en) {
         if (v[1] != 1) { g_pin_orig = v[1]; dm_guest_write_prepare(p, 4); __atomic_store_n(p, 1, __ATOMIC_RELAXED);
                          if (nlog++ < 4) LOG("main: frame-rate controller held at interval 1 (its longest was %d): the GPU or the frame limiter paces the game (DM_FPS_PIN)", g_pin_orig); }
     } else if (g_pin_orig && v[1] == 1) { dm_guest_write_prepare(p, 4); __atomic_store_n(p, g_pin_orig, __ATOMIC_RELAXED); LOG("main: frame-rate controller's longest interval back to %d", g_pin_orig); g_pin_orig = 0; }
