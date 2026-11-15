@@ -276,10 +276,11 @@ final class Switch2Home {
     private static Slot createSlot(MainActivity act, State st, Game g, int idx, int tileDp, float dp) {
         FrameLayout frame = new FrameLayout(act);
         int sizePx = Math.round(tileDp * dp);
-        int pad = Math.round(4 * dp);
+        int pad = Math.round(5 * dp);
         frame.setPadding(pad, pad, pad, pad);
         frame.setFocusable(true);
         frame.setFocusableInTouchMode(false);
+        frame.setDefaultFocusHighlightEnabled(false);
         frame.setClickable(true);
         frame.setBackground(round(BG_WHITE, 16f * dp, HAIRLINE, Math.max(1, Math.round(dp))));
         frame.setContentDescription(g.name);
@@ -355,16 +356,23 @@ final class Switch2Home {
     }
 
     private static Drawable switch2FocusBorder(float dp) {
-        final float radius = 16f * dp;
-        final float stroke = Math.max(3f, 3.2f * dp);
+        final float radius = 17f * dp;
+        final float stroke = Math.max(4f, 4f * dp);
         return new Drawable() {
             final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+            final Paint halo = new Paint(Paint.ANTI_ALIAS_FLAG);
             final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
             final RectF rect = new RectF();
             @Override public void draw(Canvas c) {
                 rect.set(getBounds());
                 fill.setColor(BG_WHITE);
                 c.drawRoundRect(rect, radius, radius, fill);
+                halo.setStyle(Paint.Style.STROKE);
+                halo.setStrokeWidth(stroke + 2.5f * dp);
+                halo.setColor(0x3800C2FF);
+                RectF hr = new RectF(rect);
+                hr.inset(stroke * 0.5f, stroke * 0.5f);
+                c.drawRoundRect(hr, radius - stroke * 0.4f, radius - stroke * 0.4f, halo);
                 rect.inset(stroke / 2f, stroke / 2f);
                 ring.setStyle(Paint.Style.STROKE);
                 ring.setStrokeWidth(stroke);
@@ -440,6 +448,7 @@ final class Switch2Home {
         avatar.setTextColor(Color.WHITE);
         avatar.setBackground(round(NINTENDO_RED, 999f * dp, 0x24000000, Math.max(1, Math.round(dp))));
         avatar.setFocusable(true);
+        avatar.setDefaultFocusHighlightEnabled(false);
         avatar.setClickable(true);
         avatar.setContentDescription("User: " + userName);
         avatar.setOnClickListener(v -> UsersUi.dialog(act, () -> {
@@ -507,6 +516,7 @@ final class Switch2Home {
         c.setTextColor(fg);
         c.setGravity(Gravity.CENTER);
         c.setFocusable(true);
+        c.setDefaultFocusHighlightEnabled(false);
         c.setClickable(true);
         c.setContentDescription(label);
         c.setBackground(round(bg, 999f * dp, bg == NINTENDO_RED ? 0 : HAIRLINE, bg == NINTENDO_RED ? 0 : Math.max(1, Math.round(dp))));
