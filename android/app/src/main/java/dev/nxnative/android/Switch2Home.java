@@ -91,6 +91,7 @@ final class Switch2Home {
         boolean vertical;
         int selected = -1;
         String selectedDir;
+        FrameLayout host;
     }
 
     private static State stateOf(MainActivity act) {
@@ -109,7 +110,9 @@ final class Switch2Home {
     }
 
     static void build(MainActivity act, FrameLayout frame) {
+        Switch2GameSheet.close(act);   // a rebuild (rotation, refresh of the page) drops a sheet that was open
         State st = ensureState(act);
+        st.host = frame;
         st.slots.clear();
         st.selected = -1;
         st.hScroll = null;
@@ -387,17 +390,29 @@ final class Switch2Home {
             if (has) select(st, idx, dp, true);
         });
         frame.setOnClickListener(v -> {
-            if (st.selected != idx && frame.isInTouchMode()) {
-                select(st, idx, dp, true);
-            } else if (play.isEnabled()) {
-                play.performClick();
-            } else {
-                act.manageGame(g);
-            }
+            if (st.selected != idx && frame.isInTouchMode()) select(st, idx, dp, true);
+            else openSheet(act, st, idx);
         });
-        frame.setOnLongClickListener(v -> { act.manageGame(g); return true; });
+        frame.setOnLongClickListener(v -> { select(st, idx, dp, true); openSheet(act, st, idx); return true; });
 
         return new Slot(g, frame, play, statusRow);
+    }
+
+    /** The game sheet for a tile (Switch2GameSheet): its primary action, status line and cover go with it */
+    private static void openSheet(MainActivity act, State st, int idx) {
+        if (st.host == null || idx < 0 || idx >= st.slots.size()) return;
+        Slot s = st.slots.get(idx);
+        CharSequence status = null;
+        for (int i = 0; i < s.statusRow.getChildCount(); i++) {
+            View c = s.statusRow.getChildAt(i);
+            if (c instanceof TextView && !c.isClickable()) { status = ((TextView) c).getText(); break; }
+        }
+        Drawable cover = null;
+        for (int i = 0; i < s.tileFrame.getChildCount(); i++) {
+            View c = s.tileFrame.getChildAt(i);
+            if (c instanceof ImageView && c.getVisibility() == View.VISIBLE) { cover = ((ImageView) c).getDrawable(); break; }
+        }
+        Switch2GameSheet.show(act, st.host, s.game, s.primary, status, cover, s.tileFrame);
     }
 
     private static void loadTileIcon(MainActivity act, Game g, TextView letterTile, ImageView cover) {
@@ -412,7 +427,8 @@ final class Switch2Home {
             Bitmap bmp = findFallbackIcon(gameDir, g.packDir == null ? null : new File(g.packDir));
             if (bmp == null) return;
             MAIN.post(() -> {
-                if (cover.getVisibility() != View.VISIBLE && cover.isAttachedToWindow()) {
+                // no isAttachedToWindow check: on a cold start the tiles are built before the window attaches, and the icon was dropped until a rotation rebuilt them
+                if (cover.getVisibility() != View.VISIBLE) {
                     showCover(cover, letterTile, bmp);
                 }
             });
@@ -705,11 +721,7 @@ final class Switch2Home {
         row.addView(optPrompt);
 
         View okPrompt = promptChip(act, "A", "OK", dp, () -> {
-            if (!st.slots.isEmpty() && st.selected >= 0 && st.selected < st.slots.size()) {
-                Slot s = st.slots.get(st.selected);
-                if (s.primary.isEnabled()) s.primary.performClick();
-                else act.manageGame(s.game);
-            }
+            if (!st.slots.isEmpty() && st.selected >= 0 && st.selected < st.slots.size()) openSheet(act, st, st.selected);
         });
         LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         okLp.leftMargin = Math.round(14 * dp);
@@ -755,6 +767,11 @@ final class Switch2Home {
     static boolean onKey(MainActivity act, KeyEvent e) {
         if (!Prefs.switch2Ui(act) || act.isOnSubpage()) return false;
         int k = e.getKeyCode();
+        if (Switch2GameSheet.isOpen(act)) {   // the sheet: B closes it, Home's shortcuts wait; the D-pad and A move and press in it
+            if (PadFocus.isBack(k)) { if (e.getAction() == KeyEvent.ACTION_UP) Switch2GameSheet.close(act); return true; }
+            return k == KeyEvent.KEYCODE_BUTTON_X || k == KeyEvent.KEYCODE_BUTTON_Y || k == KeyEvent.KEYCODE_BUTTON_START
+                    || k == KeyEvent.KEYCODE_MENU || k == KeyEvent.KEYCODE_BUTTON_L1 || k == KeyEvent.KEYCODE_BUTTON_R1;
+        }
         if (k != KeyEvent.KEYCODE_BUTTON_X && k != KeyEvent.KEYCODE_BUTTON_Y
                 && k != KeyEvent.KEYCODE_BUTTON_START && k != KeyEvent.KEYCODE_MENU
                 && k != KeyEvent.KEYCODE_BUTTON_L1 && k != KeyEvent.KEYCODE_BUTTON_R1) {

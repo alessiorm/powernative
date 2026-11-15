@@ -46,6 +46,13 @@ final class GameSettings {
         a.gameSettings(g);
     }
 
+    /** Opens a game's page at a tab (the Switch 2 Home's game sheet); a game without a profile has only Saves and Storage */
+    static void openAt(MainActivity a, Game g, String at) {
+        boolean prof = Profile.missing(g.titleId, g.name) == null;
+        tab = prof || SAVES.equals(at) || STORAGE.equals(at) ? at : SAVES;
+        a.gameSettings(g);
+    }
+
     /** A controller's L1 / R1: the next (+1) or previous (-1) tab of the game's page, round; false when there is nothing to switch to */
     static boolean stepTab(Game g, int delta) {
         String[] keys = Profile.missing(g.titleId, g.name) == null ? new String[] {PERFORMANCE, GAME, SAVES, STORAGE} : new String[] {SAVES, STORAGE};

@@ -161,6 +161,7 @@ public final class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     @Override public void onBackPressed() {
         if (ReleasePage.back(this)) return;   // the release page over Home
+        if (Switch2GameSheet.close(this)) return;   // the Switch 2 Home's game sheet
         if (settingsPage || settingsGame != null) page(false);
         else super.onBackPressed();
     }
@@ -178,6 +179,10 @@ public final class MainActivity extends Activity {
         if (settingsGame != null) { accessCard = null; gameBox = null; overlayRow = null; GameSettings.build(this, content, settingsGame, this::gameSettingsAgain, () -> page(false)); }
         else if (settingsPage) buildSettings(content);
         else buildHome(content);
+        if ((settingsGame != null || settingsPage) && Prefs.switch2Ui(this)) {   // Switch 2 Light look for Settings / a game's settings (Switch2SettingsStyle restyles the built tree, so the builders stay merge-safe)
+            bananas.setVisibility(View.GONE);
+            Switch2SettingsStyle.apply(this, frame, content);
+        }
         if (settingsGame != null || settingsPage) frame.post(() -> {   // a controller (not touch mode): the focus starts on the page's selected tab, else its first row (Home: refresh puts it on the first tile)
             if (frame.isInTouchMode() || getCurrentFocus() != null && frame.hasFocus()) return;
             View v = PadFocus.first(PadFocus.focusables(frame));
