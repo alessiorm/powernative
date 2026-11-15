@@ -827,6 +827,7 @@ static int present_one(const pq_item *it) {
     // signalled (Turnip on KGSL emulates timeline semaphores: 25-35 ms a frame with the lock held, so every replay submission behind it waited; Ocarina of Time's note).
     // The copy cannot start before the frame ends anyway; only a value already handed to the queue is waited for here (a later one is handled under the lock below)
     // Test switch DM_VK_PRESENT_PREWAIT=0: no wait here (as before), for A/B runs
+    vka_submit_drain();   // (DM_VK_SUBMIT_THREAD) the frame's queued submissions reach the queue before the present reads V.tl_queued
     if (it->fence && !vka_hung() && VKA_ENV("DM_VK_PRESENT_PREWAIT", 1) && it->fence <= __atomic_load_n(&V.tl_queued, __ATOMIC_ACQUIRE)) {
         VkResult vka_tl_wait(VkSemaphore s, uint64_t v, uint64_t timeout_ns); vka_tl_wait(V.tl, it->fence, vka_hang_ns());   // a timeout: the submission below waits as before, and the hang handling sees it
     }

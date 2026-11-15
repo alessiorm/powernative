@@ -290,7 +290,7 @@ static int pad_sparse(vka_img *im, const VkImageCreateInfo *ci0, const vka_fmt *
     VkSparseImageMemoryBindInfo ib = {img, (uint32_t)ntile, b}; VkSparseImageOpaqueMemoryBindInfo ob = {img, ntail, tb};
     VkBindSparseInfo bi = {VK_STRUCTURE_TYPE_BIND_SPARSE_INFO, .imageOpaqueBindCount = ntail ? 1 : 0, .pImageOpaqueBinds = &ob, .imageBindCount = 1, .pImageBinds = &ib};
     VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; VkFence fe; VkResult r = vk.vkCreateFence(V.dev, &fi, NULL, &fe);
-    if (!r) { pthread_mutex_lock(&V.qmu); r = vk.vkQueueBindSparse(V.q, 1, &bi, fe); pthread_mutex_unlock(&V.qmu);
+    if (!r) { vka_submit_drain(); pthread_mutex_lock(&V.qmu); r = vk.vkQueueBindSparse(V.q, 1, &bi, fe); pthread_mutex_unlock(&V.qmu);
               if (!r) r = vk.vkWaitForFences(V.dev, 1, &fe, VK_TRUE, 2000000000ull); vk.vkDestroyFence(V.dev, fe, NULL); }
     free(b); free(tb);
     if (r) { static _Atomic int nr_; if (atomic_fetch_add(&nr_, 1) < 4) VRED("padded image as sparse: bind %d, the dense image instead", r);

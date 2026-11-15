@@ -512,7 +512,7 @@ VkResult vka_submit_fence(VkCommandBuffer cb, uint64_t signal, VkFence fence, ui
     VkSemaphore gs = gate ? vka_gate_sem() : VK_NULL_HANDLE; VkPipelineStageFlags st = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     return submit_x(cb, signal, gs ? 1 : 0, &gs, &gate, &st, VK_NULL_HANDLE, fence);
 }
-static VkResult submit_x(VkCommandBuffer cb, uint64_t signal, uint32_t nwait, const VkSemaphore *wait, const uint64_t *wait_vals, const VkPipelineStageFlags *stages, VkSemaphore bin_signal, VkFence fence) {
+static VkResult submit_now(VkCommandBuffer cb, uint64_t signal, uint32_t nwait, const VkSemaphore *wait, const uint64_t *wait_vals, const VkPipelineStageFlags *stages, VkSemaphore bin_signal, VkFence fence) {
     VkSemaphore sig[2]; uint64_t sv[2]; uint32_t ns = 0;
     VkFence hf = signal && V.tl_host ? tls_fence() : VK_NULL_HANDLE;   // host-signalled timelines: the fence after which the host signals `signal`
     if (signal && !hf) { sig[ns] = V.tl; sv[ns++] = signal; }
@@ -537,12 +537,68 @@ static VkResult submit_x(VkCommandBuffer cb, uint64_t signal, uint32_t nwait, co
     if (r == VK_ERROR_DEVICE_LOST) vka_device_lost("a submission");
     return r;
 }
+// DM_VK_SUBMIT_THREAD (live, default 0): vka_submit / vka_submit_fence (a submission's parts from the encoder thread, its last part from the replay thread) only queue the
+// submission for a thread of its own (vk-submit), which makes the driver calls in that order, so the replay thread goes on recording instead of spending vkQueueSubmit's time
+// (Ocarina of Time, Kokiri Forest, 2026-11-15: 10.5 ms a frame of a 37 ms recording, about 40 submissions of ~260 us). Every other use of the queue (upload batches,
+// the present, sparse binds, a queue idle, captures) first waits until the queued ones are made (vka_submit_drain), so the queue's order stays what it was.
+// shortcut: a queued submission that fails is logged and its timeline value signalled by the host (its effects then run as for a lost GPU); a fence-only submission that
+// fails leaves its command buffer slot waiting, as only a lost device makes a submission fail here. Upgrade if a submission can fail on a live device
+typedef struct { VkCommandBuffer cb; uint64_t signal; uint32_t nwait; VkSemaphore ws[8]; uint64_t wv[8]; VkPipelineStageFlags wst[8]; VkSemaphore bin; VkFence fence; } sq_job;
+enum { SQN = 256 };
+static sq_job g_sq[SQN];
+static unsigned g_sq_h, g_sq_t; static int g_sq_busy, g_sq_started;
+static pthread_mutex_t g_sq_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_sq_cv = PTHREAD_COND_INITIALIZER, g_sq_done = PTHREAD_COND_INITIALIZER;
+static __thread int g_sq_self;
+static void *sq_main(void *u) {
+    (void)u; g_sq_self = 1; pthread_setname_np(pthread_self(), "vk-submit");
+    for (;;) {
+        pthread_mutex_lock(&g_sq_mu);
+        while (g_sq_h == g_sq_t) pthread_cond_wait(&g_sq_cv, &g_sq_mu);
+        sq_job j = g_sq[g_sq_t % SQN]; g_sq_busy = 1;
+        pthread_mutex_unlock(&g_sq_mu);
+        VkResult r = submit_now(j.cb, j.signal, j.nwait, j.ws, j.wv, j.wst, j.bin, j.fence);
+        if (r) {
+            static _Atomic int nred; if (atomic_fetch_add(&nred, 1) < 8) VRED("queued submission (signal %llu): %d", (unsigned long long)j.signal, r);
+            if (j.signal && !vka_hung()) {   // as vka_exec.c's commit does for a failed submission: later work waiting for this value is not held
+                pthread_mutex_lock(&V.qmu); if (!vka_host_signal(V.tl, j.signal) && j.signal > V.tl_queued) __atomic_store_n(&V.tl_queued, j.signal, __ATOMIC_RELEASE); pthread_mutex_unlock(&V.qmu);
+            }
+        }
+        pthread_mutex_lock(&g_sq_mu); g_sq_t++; g_sq_busy = 0; pthread_cond_broadcast(&g_sq_done); pthread_mutex_unlock(&g_sq_mu);
+    }
+    return NULL;
+}
+void vka_submit_drain(void) {
+    if (!__atomic_load_n(&g_sq_started, __ATOMIC_ACQUIRE) || g_sq_self) return;
+    pthread_mutex_lock(&g_sq_mu);
+    while (g_sq_h != g_sq_t || g_sq_busy) pthread_cond_wait(&g_sq_done, &g_sq_mu);
+    pthread_mutex_unlock(&g_sq_mu);
+}
+static VkResult submit_x(VkCommandBuffer cb, uint64_t signal, uint32_t nwait, const VkSemaphore *wait, const uint64_t *wait_vals, const VkPipelineStageFlags *stages, VkSemaphore bin_signal, VkFence fence) {
+    if (!g_sq_self && !vka_hung() && VKA_ENV("DM_VK_SUBMIT_THREAD", 0)) {
+        pthread_mutex_lock(&g_sq_mu);
+        if (!g_sq_started) { pthread_t th; if (!pthread_create(&th, NULL, sq_main, NULL)) { pthread_detach(th); __atomic_store_n(&g_sq_started, 1, __ATOMIC_RELEASE); } }
+        if (g_sq_started) {
+            while (g_sq_h - g_sq_t >= SQN) pthread_cond_wait(&g_sq_done, &g_sq_mu);
+            sq_job *j = &g_sq[g_sq_h % SQN];
+            if (nwait > 8) { VRED_ONCE("vka_submit: %u waits, at most 8 taken: the rest are dropped", nwait); nwait = 8; }
+            *j = (sq_job){cb, signal, nwait, {0}, {0}, {0}, bin_signal, fence};
+            for (uint32_t i = 0; i < nwait; i++) { j->ws[i] = wait[i]; j->wv[i] = wait_vals[i]; j->wst[i] = stages[i]; }
+            g_sq_h++; pthread_cond_signal(&g_sq_cv); pthread_mutex_unlock(&g_sq_mu);
+            return VK_SUCCESS;
+        }
+        pthread_mutex_unlock(&g_sq_mu);
+    }
+    vka_submit_drain();
+    return submit_now(cb, signal, nwait, wait, wait_vals, stages, bin_signal, fence);
+}
 // The queue idle, bounded by the hang time: the timeline up to the last value handed to it (the present's copies wait for no more), then vkQueueWaitIdle for the rest.
 // A CPU wait on that value (vka_worker_cpu_wait): a gate the GPU is held at with nothing before it opens (the GPU would wait for this thread), as for any CPU fence wait.
 // Frame generation's teardown waited with vkQueueWaitIdle on the present thread while a gate held the queue and vka_gate_host_stall kept the gate's time from running:
 // Super Mario Bros. Wonder's program 1 hung when frame generation was switched on and off (the submission behind the gate never ran, the present never came back)
 int vka_queue_idle(void) {
     if (vka_hung()) return 0;
+    vka_submit_drain();   // (DM_VK_SUBMIT_THREAD) the queued submissions first
     uint64_t q = vka_fence_queued();
     VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &V.tl, .pValues = &q};
     int cw = q ? vka_worker_cpu_wait(q) : 0;
@@ -1031,6 +1087,7 @@ void vka_up_flush(void) {
     VkFence hf = V.tl_host && !r ? tls_fence() : VK_NULL_HANDLE;   // host-signalled timelines: the host signals v after this fence
     VkTimelineSemaphoreSubmitInfo ti = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, .signalSemaphoreValueCount = hf ? 0 : 1, .pSignalSemaphoreValues = &v};
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &ti, .commandBufferCount = 1, .pCommandBuffers = &cb, .signalSemaphoreCount = hf ? 0 : 1, .pSignalSemaphores = &g_utl};
+    vka_submit_drain();   // (DM_VK_SUBMIT_THREAD) after the submissions queued before it
     pthread_mutex_lock(&V.qmu);
     if (!r) {
         vks_queue_locked(&nw, ws, wv, wst);

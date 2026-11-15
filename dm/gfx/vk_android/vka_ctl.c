@@ -339,7 +339,7 @@ void vka_ctl_pass_end(VkCommandBuffer cb, vka_img *const *cim, const uint32_t *c
 }
 static void pd_flush(void) {   // present thread
     if (!atomic_load(&g_pd_ready)) return;
-    pthread_mutex_lock(&V.qmu); vk.vkQueueWaitIdle(V.q); pthread_mutex_unlock(&V.qmu);
+    vka_submit_drain(); pthread_mutex_lock(&V.qmu); vk.vkQueueWaitIdle(V.q); pthread_mutex_unlock(&V.qmu);
     ctl_dir(); uint64_t f = atomic_load(&g_pd_frame); int flip = vka_origin_ll();
     for (int i = 0; i < g_npd; i++) {
         pd_ent *e = &g_pd[i]; shot_job *j = calloc(1, sizeof *j); uint8_t *rgb = j ? malloc((size_t)e->w * e->h * 3) : NULL;
