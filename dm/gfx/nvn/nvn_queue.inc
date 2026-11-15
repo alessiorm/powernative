@@ -219,6 +219,24 @@ static inline const uint8_t *nq_src(const uint8_t *p,size_t len) {
     uintptr_t pg=(uintptr_t)p-off; if(pg!=nq_pg.page) { memcpy(nq_pg.buf,(const void *)pg,4096); nq_pg.page=pg; }
     return nq_pg.buf+off;
 }
+// DM_NQ_OPSTAT=1 (live, read at each submit; diagnostic): the flatten's own time by command kind (copying the record and cap_rec_fields' snapshots), its records and
+// bytes, and the OP_CALLs it follows; every ~10 s a line with the kinds that took the most, per frame. Under g_sub_mu, so plain counters
+static int nq_os_on; static uint64_t nq_os_ns[OP_COUNT_], nq_os_n[OP_COUNT_], nq_os_b[OP_COUNT_], nq_os_calls, nq_os_t0, nq_os_f0;
+static void nq_os_log(void) {
+    uint64_t now = now_ns(), fr = dm_nvn_frame_count();
+    if (!nq_os_t0) { nq_os_t0 = now; nq_os_f0 = fr; return; }
+    if (now - nq_os_t0 < 10000000000ull || fr <= nq_os_f0) return;
+    double nf = (double)(fr - nq_os_f0), tot = 0; for (int i = 0; i < OP_COUNT_; i++) tot += nq_os_ns[i];
+    char b[1400]; size_t o = (size_t)snprintf(b, sizeof b, "nq opstat over %.0f frames, a frame: %.2f ms in records (copy + snapshots), %.0f calls followed; by kind (op: ms, records, KB):", nf, tot / 1e6 / nf, nq_os_calls / nf);
+    for (int k = 0; k < 14 && o < sizeof b - 64; k++) {
+        int m = -1; for (int i = 0; i < OP_COUNT_; i++) if (nq_os_ns[i] && (m < 0 || nq_os_ns[i] > nq_os_ns[m])) m = i;
+        if (m < 0) break;
+        o += (size_t)snprintf(b + o, sizeof b - o, " %d: %.2f ms %.0f %.0f;", m, nq_os_ns[m] / 1e6 / nf, nq_os_n[m] / nf, nq_os_b[m] / 1024.0 / nf);
+        nq_os_ns[m] = 0;
+    }
+    LOG("%s", b);
+    memset(nq_os_ns, 0, sizeof nq_os_ns); memset(nq_os_n, 0, sizeof nq_os_n); memset(nq_os_b, 0, sizeof nq_os_b); nq_os_calls = 0; nq_os_t0 = now; nq_os_f0 = fr;
+}
 // DM_NQ_STREAM=<records> (live, read at each submit; default 0 = off): a submission's flattened commands go to the replay in parts of that many records.
 // At each cut the part is ended, enqueued as a job of its own, and g_sub_mu let go, so the queue worker (and behind it the Vulkan replay and the GPU) starts on it
 // while this thread flattens the rest; before, the game's submitting thread held g_sub_mu for the whole submission (Donkey Kong Bananza: ~30-40 ms a frame on 0x1004)
@@ -247,15 +265,17 @@ static void nq_flatten(nq_job **jp,const uint8_t *p,unsigned depth) {
         const uint8_t *q=nq_src(p,h.size), *a=q+8;   // q: the record (the cached copy of its page, or in place)
         if(h.op==OP_END) return;
         if(h.op==OP_JUMP) { memcpy(&p,a,8); continue; }
-        if(h.op==OP_CALL) { const uint8_t *called; memcpy(&called,a,8); nq_flatten(jp,called,depth+1); p+=h.size; continue; }
+        if(h.op==OP_CALL) { const uint8_t *called; memcpy(&called,a,8); nq_os_calls+=nq_os_on; nq_flatten(jp,called,depth+1); p+=h.size; continue; }
         if(h.op==OP_WAIT_EVENT || h.op==OP_WAIT_SYNC || h.op==OP_FENCE_SYNC) {
             nq_end(j); nq_node *n=nq_append(j,h.op==OP_WAIT_EVENT?NQ_EVENT:h.op==OP_WAIT_SYNC?NQ_SYNC:NQ_FENCE);
             if(h.op==OP_WAIT_EVENT) { memcpy(&n->event,a,8); memcpy(&n->mode,a+8,4); memcpy(&n->value,a+12,4); }
             else { memcpy(&n->sync_source,a,8); if(h.op==OP_FENCE_SYNC) n->receipt=nq_new(); }
         } else {
             nq_node *n=j->last; if(!n || n->kind!=NQ_COMMANDS || n->closed) n=nq_append(j,NQ_COMMANDS);
+            uint64_t ot0=nq_os_on?now_ns():0;
             size_t offset=n->length; nq_bytes(n,q,h.size);
             if(!cap_rec_fields(h.op,n->bytes+offset+8,h.size,&nq_snapshot_ops,j)) die("queue snapshot: unknown command %u",h.op);
+            if(nq_os_on && h.op<OP_COUNT_) { nq_os_ns[h.op]+=now_ns()-ot0; nq_os_n[h.op]++; nq_os_b[h.op]+=h.size; }
             if(h.op==OP_SIGNAL_EVENT) { memcpy(&n->event,a,8); memcpy(&n->mode,a+8,4); memcpy(&n->value,a+12,4); nq_end(j); nq_append(j,NQ_FENCE)->receipt=nq_new(); }
             else if(nq_st && nq_st->every && ++nq_st->since>=nq_st->every) nq_cut(jp);   // the record is copied and its snapshots taken: a part may end here
         }
@@ -310,7 +330,9 @@ void nvn_queue_submit(queue_t *q,int count,const uint64_t *handles) {
     dm_host_mutex_lock(&g_sub_mu); nq_stream st={.q=q};
     { const char *e=getenv("DM_NQ_STREAM"); st.every=e && *e ? (unsigned)atoi(e) : 0; }
     st.pool=objc_autoreleasePoolPush(); dm_host_work++; mtl_prepare(); dm_host_work--; st.cost=nq_cost_begin();
+    { const char *e=getenv("DM_NQ_OPSTAT"); nq_os_on=e && *e && atoi(e)!=0; if(!nq_os_on) nq_os_t0=0; }
     nq_stage_reset(); nq_st=&st; for(int i=0;i<count;i++) nq_flatten(&j,(const uint8_t *)(uintptr_t)handles[i],0); nq_st=NULL; nq_end(j);
+    if(nq_os_on) nq_os_log();
     nq_cost_end(st.cost); objc_autoreleasePoolPop(st.pool); pthread_mutex_unlock(&g_sub_mu);
     nq_commit_job(q,j);
 }
