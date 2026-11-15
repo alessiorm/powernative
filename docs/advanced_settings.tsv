@@ -494,6 +494,7 @@ DM_UE_FREE_CHECK	developer	Diagnostics			text			both
 DM_UE_LOD_SCALE	developer	Game			text			both							
 DM_UE_SHADERS	developer	Diagnostics			text			both							
 DM_UE_TEXTURE_POOL	internal	Memory			text			both						Mac or iOS only	
+DM_UE_TRANSLUCENT_VOLUME_OFF	developer	Game			text			both							
 DM_USER	developer	Game			text			both							
 DM_USERS	developer	Game			text			both							
 DM_VK_ADPF	developer	Graphics			text			both							
