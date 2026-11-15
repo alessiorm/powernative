@@ -2,6 +2,7 @@ package dev.nxnative.android;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.GameManager;
 import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
@@ -77,7 +78,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private final Handler ui = new Handler(Looper.getMainLooper());
     private PadMotion padMotion;   // a gamepad's own gyroscope and accelerometer as its player's six-axis sensor (PadMotion), the phone's own sensors stay the host's
     private volatile Rumble rumble;   // the game's vibration on the controller's or the phone's vibrator
-    private boolean input, started;
+    private boolean input, started, loaded;
     private InputManager inputManager;
     private AudioManager audio;
     private AudioFocusRequest focus;
@@ -98,6 +99,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         ExitWatch.game(this, id, getIntent().getStringExtra("name"), saved == null && !hostRunning);
         try {
             Native.load(id);
+            loaded = true;
         } catch (IllegalStateException e) {
             setContentView(new FrameLayout(this));
             fail(e.getMessage());
@@ -748,6 +750,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             String[] args = {"nxhost", packDir.getPath()};
             int r = Native.start(args, env.toArray(new String[0]), log.getPath(), files.getPath());
             if (r != 0) throw new IOException("the host did not start (" + r + (r == -1 ? ": a start was already tried in this process" : "") + ")");
+            syncGameMode();
             // Rumble (Game settings, Settings) once the host has its environment and the log (Native.start): its DM_RUMBLE / DM_RUMBLE_GAIN are read then, and the
             // setup lines reach the game's log. Pads registered before get their vibrator now
             if (Prefs.rumble(this, id)) { rumble = new Rumble(this); if (!rumble.start()) rumble = null; else for (int p : pads) rumble.route(p); }
@@ -1212,8 +1215,20 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         }
         Native.lifecycle(2);
     }
+    /** Read Android GameManager.getGameMode() on API 31+ and forward it to the native host. */
+    private void syncGameMode() {
+        if (!loaded || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+        int mode = 0;
+        try {
+            GameManager gm = (GameManager) getSystemService(Context.GAME_SERVICE);
+            if (gm != null) mode = gm.getGameMode();
+        } catch (Throwable ignored) {}
+        Native.gameMode(mode);
+    }
+
     @Override protected void onResume() {
         super.onResume();
+        syncGameMode();
         resumedNow = true;   // also before the start: start() can come after the first onResume (the readiness check), and hostSetup() then starts the sensors
         if (!started) return;
         Native.lifecycle(3);

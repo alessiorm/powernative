@@ -616,13 +616,14 @@ int nxhost_fps_decoupled(void) {
     pthread_once(&g_found, lock_find);
     return PLAT_ANDROID && gate_obs_present(OBS_SEAD_RATE) && sead_rate_on();   // live: the in-game panel may turn it off
 }
+void vka_perf_pace_wait(uint64_t ns) __attribute__((weak));   // vka_perf.c (host unit tests have no vk_android)
 static void fps_limit_wait(void) {
     if (!PLAT_ANDROID) return;   // only the Android launcher sets a frame limit
     int lim = limit_raw();
     static uint64_t next;
     if (!lim || dm_fps_limit_step()) { next = 0; return; }   // none, or the frame step holds it (dm_fps_limit_step)
     uint64_t now = plat_abs_time(), period = 1000000000ull / (uint64_t)lim;   // the platform's monotonic clock and sleep (plat.h): clock_nanosleep is Linux only
-    if (next > now && next - now <= period) { plat_wait_until(next); now = next; }
+    if (next > now && next - now <= period) { plat_wait_until(next); if (vka_perf_pace_wait) vka_perf_pace_wait(next - now); now = next; }
     next = (next > now || (next && now - next < period / 2) ? next : now) + period;   // keep the phase through small lateness, restart after a long frame
 }
 

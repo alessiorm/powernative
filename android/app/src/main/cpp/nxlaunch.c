@@ -49,6 +49,7 @@ void nxhost_env_changed(void);
 #pragma weak nxhost_motion_sens
 void nxhost_motion_sens(float factor);
 #pragma weak nxhost_lifecycle
+#pragma weak nxhost_game_mode
 #pragma weak nxhost_paused
 #pragma weak nxhost_audio_interrupt
 #pragma weak nxhost_audio_route_changed
@@ -66,6 +67,7 @@ void nxhost_motion_sens(float factor);
 #pragma weak nxhost_rumble_route
 #pragma weak nxhost_fps_limit_set
 void nxhost_fps_limit_set(int fps);   // hle_fpslock.c: the frame limiter, live from the in-game panel
+void nxhost_game_mode(int mode);      // input_android.c -> vka_perf.c: Android GameManager mode
 #pragma weak nxhost_fps_decouple_set
 void nxhost_fps_decouple_set(int on);
 #pragma weak nxhost_fps_hold60_set
@@ -271,6 +273,7 @@ static void user_select_setup(JNIEnv *env) {
 static ANativeWindow *g_window;
 static pthread_mutex_t g_win_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_win_ready;
+static _Atomic int g_game_mode;
 
 // start(args, env, log path, cwd): args[0] is the program name (main.c reads args[1] as the pack folder), env is KEY=VALUE strings. 0 = started; the host runs on
 JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_start(JNIEnv *env, jclass cls, jobjectArray args, jobjectArray envs, jstring log, jstring cwd) {
@@ -295,6 +298,7 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_start(JNIEnv *env, jclas
     exit_record_install(getenv("NX_EXIT_RECORD"));   // before the host thread: the host's crash handler (crash.c) takes this one as the handler before its own
     { const char *tc = getenv("DM_TEST_CRASH"); pthread_t ct; if (tc && !strcmp(tc, "native") && !pthread_create(&ct, NULL, test_crash_thread, NULL)) pthread_detach(ct); }
     if (nxhost_env_changed) nxhost_env_changed();   // the replay's cached switches read the environment again (some were read before it, with the window)
+    if (nxhost_game_mode) nxhost_game_mode(atomic_load(&g_game_mode));
     char *wd = jstr(env, cwd); if (chdir(wd)) fprintf(stderr, "[nxlaunch] chdir %s: %s\n", wd, strerror(errno)); free(wd);
     g_run.argc = (*env)->GetArrayLength(env, args);
     g_run.argv = calloc((size_t)g_run.argc + 1, sizeof *g_run.argv);
@@ -570,6 +574,11 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, 
     return placed;
 }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_fpsLimitSet(JNIEnv *env, jclass cls, jint fps) { (void)env; (void)cls; if (nxhost_fps_limit_set) nxhost_fps_limit_set(fps); }
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_gameMode(JNIEnv *env, jclass cls, jint mode) {
+    (void)env; (void)cls;
+    atomic_store(&g_game_mode, (int)mode);
+    if (nxhost_game_mode) nxhost_game_mode((int)mode);
+}
 // Full game speed at low frame rates, live from the in-game panel (Native.decoupleSet)
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_decoupleSet(JNIEnv *env, jclass cls, jboolean on) { (void)env; (void)cls; if (nxhost_fps_decouple_set) nxhost_fps_decouple_set(on ? 1 : 0); }
 // Hold 60 fps, live from the in-game panel (Native.hold60Set)

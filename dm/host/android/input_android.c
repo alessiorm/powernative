@@ -410,6 +410,9 @@ int nxhost_paused(void) {
     return p;
 }
 
+void vka_perf_game_mode(int mode) __attribute__((weak));   // vka_perf.c (graphics unit tests have no vk_android)
+void nxhost_game_mode(int mode) { if (vka_perf_game_mode) vka_perf_game_mode(mode); }
+
 // Which decoders the phone has, for a bring-up log (input_android.h): created and deleted at once
 void nxhost_codecs_log(void) {
     static const char *types[] = {"video/avc", "video/hevc", "video/x-vnd.on2.vp8", "video/x-vnd.on2.vp9", "video/av01", "audio/mp4a-latm"};

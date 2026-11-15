@@ -147,12 +147,47 @@ static int64_t span_target(double period_s, int pct) {
 }
 uint64_t vka_floor_span_of(uint64_t f); uint64_t vka_frame_start_ns(uint64_t f); uint64_t now_ns(void);
 static void pace_tick(double period_s);
+// Android Game Mode (GameManager.getGameMode()): 0 unsupported, 1 standard, 2 performance, 3 battery.
+// Updates arrive on the UI thread (onResume); the replay thread syncs cached ADPF overrides without per-frame getenv churn.
+static _Atomic int g_android_game_mode, g_game_mode_perf, g_game_mode_logged = -1;
+static _Atomic uint64_t g_pace_wait_ns;   // host pacing sleeps (fps_limit_wait / acquire pace_ns) excluded from ADPF work duration
+void vka_perf_game_mode(int mode) { atomic_store_explicit(&g_android_game_mode, mode, memory_order_release); }
+int vka_perf_game_mode_perf(void) { return atomic_load_explicit(&g_game_mode_perf, memory_order_acquire); }
+void vka_perf_pace_wait(uint64_t ns) { if (ns) atomic_fetch_add_explicit(&g_pace_wait_ns, ns, memory_order_relaxed); }
+
+static const char *game_mode_name(int mode) {
+    return mode == 2 ? "performance" : mode == 1 ? "standard" : mode == 3 ? "battery" : "unsupported";
+}
+static void game_mode_sync(void) {
+    static unsigned frames; static uint32_t env_g; static int explicit_override;
+    uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+    if (frames++ % 30 == 0 || g != env_g) {
+        env_g = g;
+        const char *e = getenv("DM_VK_ADPF");
+        explicit_override = (e && *e) || getenv("DM_VK_ADPF_TARGET") || getenv("DM_VK_ADPF_SPAN");
+    }
+    int mode = atomic_load_explicit(&g_android_game_mode, memory_order_acquire);
+    int perf = mode == 2 && !explicit_override;
+    atomic_store_explicit(&g_game_mode_perf, perf, memory_order_release);
+    int was = atomic_load_explicit(&g_game_mode_logged, memory_order_relaxed);
+    if (mode != was) {
+        atomic_store_explicit(&g_game_mode_logged, mode, memory_order_relaxed);
+        if (was >= 0 || mode != 0)
+            VLOG("Android Game Mode: %s (%d)%s", game_mode_name(mode), mode,
+                 perf ? " (performance policy)" : mode == 2 && explicit_override ? " (explicit ADPF override kept)" : "");
+    }
+}
 void vka_perf_frame(double period_s) {
+    game_mode_sync();
+    int nxhost_fps_limit_get(void) __attribute__((weak));
+    int lim = &nxhost_fps_limit_get ? nxhost_fps_limit_get() : 0;
+    double eff_period_s = lim > 0 && (period_s <= 0 || period_s < 1.0 / lim) ? 1.0 / lim : period_s;
     pace_tick(period_s);
     if (period_s > 0.004 && period_s < 0.2) {   // the shortest period the game asked for (vka_dev.c vka_floor_period_ns)
         extern _Atomic int64_t vka_period_min_ns; int64_t p = (int64_t)(period_s * 1e9), m = atomic_load_explicit(&vka_period_min_ns, memory_order_relaxed);
         if (!m || p < m) atomic_store_explicit(&vka_period_min_ns, p, memory_order_relaxed);
     }
+    uint64_t pace_wait = atomic_exchange_explicit(&g_pace_wait_ns, 0, memory_order_relaxed);
     if (!avail()) return;
     vka_perf_thread(0);
     static __thread int64_t last; struct timespec ts; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
@@ -177,7 +212,7 @@ void vka_perf_frame(double period_s) {
             break;
         }
     }
-    int64_t tgt = pct ? span_target(period_s, pct) : period_s > 0.004 && period_s < 0.2 ? (int64_t)(period_s * 1e9) : 16666667;
+    int64_t tgt = pct ? span_target(eff_period_s, pct) : eff_period_s > 0.004 && eff_period_s < 0.2 ? (int64_t)(eff_period_s * 1e9) : 16666667;
     pthread_mutex_lock(&g_mu);
     session_update();
     if (g_s && tgt != g_target) { g_target = tgt; H.target(g_s, tgt); VLOG("ADPF target %.2f ms", tgt / 1e6); }
@@ -189,8 +224,17 @@ void vka_perf_frame(double period_s) {
         }
     } else if (g_s && gpu > 0 && w0 && w > w0) {
         static void *wd; if (!wd) wd = H.wd_create();
-        if (wd) { H.wd_start(wd, w0); H.wd_total(wd, w - w0); H.wd_cpu(wd, work > 0 ? work : 0); H.wd_gpu(wd, gpu);
-                  int r = H.report2(g_s, wd); static int nl; if (r && nl++ < 3) VRED("ADPF report with GPU time: %d", r); else if (!r && !nl++) VLOG("ADPF: frames report their GPU time (%.2f ms)", gpu / 1e6); }
+        if (wd) {
+            // Host frame-limit / acquire pacing sleeps are wait time, not frame work: exclude them so ADPF does not boost for cap idle time
+            int64_t wall_ns = w - w0, cpu_ns = work > 0 ? work : 0;
+            int64_t total_ns = wall_ns > (int64_t)pace_wait ? wall_ns - (int64_t)pace_wait : 0;
+            if (total_ns < cpu_ns) total_ns = cpu_ns;
+            if (gpu > total_ns) total_ns = gpu;
+            if (total_ns > 0) {
+                H.wd_start(wd, w - total_ns); H.wd_total(wd, total_ns); H.wd_cpu(wd, cpu_ns); H.wd_gpu(wd, gpu);
+                int r = H.report2(g_s, wd); static int nl; if (r && nl++ < 3) VRED("ADPF report with GPU time: %d", r); else if (!r && !nl++) VLOG("ADPF: frames report their GPU time (%.2f ms)", gpu / 1e6);
+            }
+        }
     } else if (g_s && work > 0) H.report(g_s, work);
     pthread_mutex_unlock(&g_mu);
 }
@@ -306,6 +350,9 @@ void dm_perf_time_constraint(uint64_t period_ns, uint64_t comp_ns) {
     (void)comp_ns;
     vka_perf_thread(-8);
     if (!avail()) return;
+    int nxhost_fps_limit_get(void) __attribute__((weak));
+    int lim = &nxhost_fps_limit_get ? nxhost_fps_limit_get() : 0;
+    if (lim > 0) { uint64_t lp = 1000000000ull / (uint64_t)lim; if (period_ns < lp) period_ns = lp; }
     pthread_mutex_lock(&g_mu);
     if (!(H.report2 && span_pct()) && period_ns >= 4000000 && period_ns <= 200000000 && (int64_t)period_ns != g_target) { g_target = (int64_t)period_ns; if (g_s) H.target(g_s, g_target); }   // (with DM_VK_ADPF_SPAN vka_perf_frame sets it)
     pthread_mutex_unlock(&g_mu);
