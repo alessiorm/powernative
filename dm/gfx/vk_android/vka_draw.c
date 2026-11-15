@@ -1640,7 +1640,13 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 int tid = r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG ? r[i].tid : 0;
                 const wk_pre_t *pre = (g_wpre.ok && st < VKA_NSTAGE) ? &g_wpre.r[st][i] : NULL;
                 int pre_cls = (g_wpre.active && st < VKA_NSTAGE) ? g_wpre.r[st][i].cls : -1;
-                if (tid) {
+                if (tid && vka_tex_id_is_buffer(tid)) {   // a buffer texture read as an image: its copy (vka_tbuf.c, made in make_images); as a storage image, not done
+                    if (!storage) v = vka_tbuf_image_view(tid, r[i].dim);
+                    else { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 8) VRED("shader %016llx binding %u: buffer texture ID %d bound as a storage image: not done, it reads and writes nothing", (unsigned long long)sh->key, r[i].binding, tid); }
+                    if (!v && !V.null_desc) v = placeholder(r[i].dim, storage);
+                    if (!v && !V.null_desc) { VRED_ONCE("an unbound image of shape %#x and no null descriptors: the draw is skipped", r[i].dim); g_skip_dev[VKS_FEATURE]++; return 0; }
+                    tid = 0;
+                } else if (tid) {
                     if (pre && pre->v && !storage && r[i].what == VKA_R_TEX && r[i].dim == pre->dim0) {
                         v = pre->v;
                     } else {
@@ -1669,11 +1675,12 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             *ii = (VkDescriptorImageInfo){s, v, lay};
             w->pImageInfo = ii; if (g_prof) { g_ps[4] += cntvct() - ti_; g_ps[5]++; }
             break; }
-        case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER: case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
-            if (r[i].what != VKA_R_NULL) VRED_ONCE("texel buffers are not on Vulkan yet (shader %016llx binding %u): bound as null", (unsigned long long)sh->key, r[i].binding);
-            if (!V.null_desc) { VRED_ONCE("a texel buffer binding and no null descriptors: the draw is skipped"); g_skip_dev[VKS_FEATURE]++; return 0; }
-            g_w.bv[k] = VK_NULL_HANDLE; w->pTexelBufferView = &g_w.bv[k];
-            break;
+        case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER: case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER: {   // a buffer texture over guest memory (vka_tbuf.c)
+            int storage = r[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
+            VkBufferView bv = (r[i].what == VKA_R_TBUF || r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG) && r[i].tid ? vka_tbuf_view(r[i].tid, storage) : VK_NULL_HANDLE;
+            if (!bv && !V.null_desc) { VRED_ONCE("an unbound texel buffer and no null descriptors: the draw is skipped"); g_skip_dev[VKS_FEATURE]++; return 0; }
+            g_w.bv[k] = bv; w->pTexelBufferView = &g_w.bv[k];
+            break; }
         default: VRED_ONCE("descriptor type %u in a binding record", r[i].desc); return 0;
         }
         g_w.n++;
@@ -1860,6 +1867,10 @@ static int make_images(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], in
                                                  && (vka_tex_id_pending_rec(r[i].tid, r[i].dim) || (r[i].what == VKA_R_IMG && vka_tex_id_storage_pending(r[i].tid)))) {   // (an image remade with storage use copies its content: outside the pass)
             any = 1; if (dry) return 1;
             vka_tex_id_view(r[i].tid, g_cb, r[i].dim, wbf_view_of_binding(r[i].what == VKA_R_IMG, r[i].flags, DMSH_VK_BF_RW), NULL);
+        }
+        for (int i = 0; i < g_wk.n[st]; i++) if (r[i].what == VKA_R_TEX && r[i].tid && vka_tbuf_pending(r[i].tid, r[i].dim)) {   // a buffer texture read as an image: its copy (vka_tbuf.c), outside the pass
+            any = 1; if (dry) return 1;
+            vka_tbuf_refresh(r[i].tid, r[i].dim, g_cb);
         }
     }
     return any;
@@ -2848,6 +2859,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             }
             if (rr->tid && (rr->what == VKA_R_TEX || rr->what == VKA_R_IMG || rr->what == VKA_R_TBUF)) {
                 if (rr->what == VKA_R_TEX) {
+                    if (!any_pending && vka_tbuf_pending(rr->tid, rr->dim)) any_pending = 1;   // a buffer texture read as an image: its copy is made in make_images (vka_tbuf.c)
                     VkImageView pv = VK_NULL_HANDLE; vka_img *pim = NULL; int pcls = -1, pip = 0;
                     if (vka_tex_id_peek_rec(rr->tid, rr->dim, &pv, &pcls, &pip, &pim)) {
                         pre->v = pv; pre->cls = (int8_t)pcls;
@@ -2926,6 +2938,15 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
               for (int i = 0; i < g_wk.n[1]; i++) { const vka_res *r = &g_wk.r[1][i];
                   if (r->what == VKA_R_BUF && r->binding == b && (uint64_t)ix * 4 + 4 <= r->size) { uint64_t a = r->addr + (uint64_t)ix * 4;
                       if (plat_mem_write(a, &v, 4)) memcpy((void *)(uintptr_t)a, &v, 4); } } } } }   // (shim pages refuse process_vm_writev: written in place)
+    {   // DM_VK_BIND_LOG: a draw whose vertex or pixel shader is one of those keys logs its stages' bindings too, as a dispatch does (the first 12 draws in all)
+        const char *bl = getenv("DM_VK_BIND_LOG"); static _Atomic int nb; int hit = 0;
+        for (const char *q = bl; q && *q && !hit;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; hit = (sh[0] && k == sh[0]->key) || (sh[1] && k == sh[1]->key); q = *e == ',' ? e + 1 : e; }
+        if (hit && atomic_fetch_add(&nb, 1) < 12)
+            for (int st = 0; st < VKA_NSTAGE; st++) if (sh[st]) for (int i = 0; i < g_wk.n[st]; i++) { const vka_res *x = &g_wk.r[st][i]; char why[320] = "";
+                if ((x->what == VKA_R_TEX || x->what == VKA_R_IMG) && x->tid) vka_tex_id_desc(x->tid, why, sizeof why);
+                VLOG("bindings of draw %016llx stage %d: binding %u elem %u what %u desc %u dim %#x flags %#x tid %d sid %d addr %#llx size %#llx %s", (unsigned long long)sh[st]->key, st,
+                     x->binding, x->elem, x->what, x->desc, x->dim, x->flags, x->tid, x->sid, (unsigned long long)x->addr, (unsigned long long)x->size, why); }
+    }
     int rp_unchanged = 1;
     if (any_pending) { if (R.on || !VKA_ENV("DM_VK_TBDR_PC", 1)) vka_rp_end(); make_images(d, sh, 0); rp_unchanged = 0; }
     if (g_vtx_pend_src) {
@@ -3870,7 +3891,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
         static const uint64_t fol[] = {0x58f47abfa0a84773ull, 0xe855420a39e60874ull, 0x92247831f700213full, 0xcee08c634ef1f343ull, 0x5a2e37058f21c8a5ull, 0x510c344f1b4e4e55ull};
         for (size_t i = 0; i < sizeof fol / sizeof fol[0]; i++) if (sh[5]->key == fol[i]) { g_skipped++; return; }
     }
-    VkPipeline p = vka_cs_pipeline(sh[5], &lay);
+    VkPipeline p = vka_cs_pipeline_frame(sh[5], &lay);   // (VK_NULL_HANDLE while being made in the background, DM_VK_CS_ASYNC: the dispatch skipped)
     if (vka_nan_on()) vka_tex_watch_dispatch(sh[5]->key);
     if (!p) { g_skipped++; g_skip_dev[VKS_PIPELINE]++; return; }
     d->b.dispatch[0] = (uint32_t)dp->x; d->b.dispatch[1] = (uint32_t)dp->y; d->b.dispatch[2] = (uint32_t)dp->z; d->b.nvn2 = (uint32_t)vka_nvn2();
@@ -3967,6 +3988,8 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
       } }
   ndsr_net:
     g_wpre.active = 0; g_wpre.ok = 0;
+    for (int i = 0; i < g_wk.n[5]; i++) if (g_wk.r[5][i].what == VKA_R_TEX && g_wk.r[5][i].tid && vka_tbuf_pending(g_wk.r[5][i].tid, g_wk.r[5][i].dim))
+        vka_tbuf_refresh(g_wk.r[5][i].tid, g_wk.r[5][i].dim, g_cb);   // buffer textures read as images: their copies (vka_tbuf.c; no pass is open)
     if (!bind_sets(d, sh, &lay, VK_PIPELINE_BIND_POINT_COMPUTE, &c0)) { g_skipped++; return; }
     if (dp->ind && c0.buf) {   // the group counts the GPU wrote, into c0's dispatch words before the dispatch reads them (nvn_mtl.m g_c0_dim_buf); NVN2 reads them at c0 + 4 too
         // DM_VK_IND_BAR (live, default 2): after the copy, a barrier to the dispatch's reads of c0 only; 1: the full barrier, as before; 0: none (a probe: the dispatch may read

@@ -579,6 +579,8 @@ namespace Spv
             FragStencilRefEXT = 5014,
             ViewportMaskNV = 5253,
             SecondaryPositionNV = 5257,
+            BaryCoordKHR = 5286,   // nxnative: SPV_KHR_fragment_shader_barycentric
+            BaryCoordNoPerspKHR = 5287,
             SecondaryViewportMaskNV = 5258,
             PositionPerViewNV = 5261,
             ViewportMaskPerViewNV = 5262,
@@ -586,7 +588,10 @@ namespace Spv
             TaskCountNV = 5274,
             PrimitiveCountNV = 5275,
             PrimitiveIndicesNV = 5276,
+            PrimitivePointIndicesEXT = 5294,
+            PrimitiveLineIndicesEXT = 5295,
             PrimitiveTriangleIndicesEXT = 5296,
+            CullPrimitiveEXT = 5299,
             ClipDistancePerViewNV = 5277,
             CullDistancePerViewNV = 5278,
             LayerPerViewNV = 5279,
@@ -928,6 +933,7 @@ namespace Spv
             ShaderStereoViewNV = 5259,
             PerViewAttributesNV = 5260,
             FragmentFullyCoveredEXT = 5265,
+            FragmentBarycentricKHR = 5284,   // nxnative
             MeshShadingNV = 5266,
             MeshShadingEXT = 5283,
             ImageFootprintNV = 5282,

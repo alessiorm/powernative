@@ -118,8 +118,13 @@ namespace Ryujinx.Graphics.Shader.Instructions
         // 16-pixel strips on Android. Metal SIMD-groups are 32 wide, as the warp, and keep the bare index
         private static Operand AShuffle(EmitterContext context, Operand value, Operand index)
         {
-            // TensorPass lowers LdsmLane with a context of no translator: there the segment is always taken (a no-op on a 32-lane subgroup)
-            if ((context.TranslatorContext?.GpuAccessor.QueryHostSubgroupSize() ?? 64) > 32)
+            return WarpShuffle(context, value, index, context.TranslatorContext.GpuAccessor.QueryHostSubgroupSize() > 32);
+        }
+
+        // AShuffle with the subgroup width given: TensorPass lowers a compute shader's LDSM (LdsmLane) through an EmitterContext of its own, which has no TranslatorContext
+        private static Operand WarpShuffle(EmitterContext context, Operand value, Operand index, bool wideSubgroup)
+        {
+            if (wideSubgroup)
             {
                 index = context.BitwiseOr(context.BitwiseAnd(context.Load(StorageKind.Input, IoVariable.SubgroupLaneId), Const(~31)), index);
             }
@@ -290,7 +295,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             // the optimizer's dead code removal takes an operation whose destination nothing reads as dead, sources included
             for (int m = 0; m < count && x.Rd + m < RegisterConsts.RegisterZeroIndex; m++)
             {
-                Operand result = compute ? context.Add(Instruction.MatrixLoad, Local(), Const(id), Const(mode), addr, Const(m)) : LdsmLane(context, g, t, addr, id, m, mode);
+                Operand result = compute ? context.Add(Instruction.MatrixLoad, Local(), Const(id), Const(mode), addr, Const(m)) : LdsmLane(context, g, t, addr, id, m, mode, context.TranslatorContext.GpuAccessor.QueryHostSubgroupSize() > 32);
 
                 context.Copy(Register(x.Rd + m, RegisterType.Gpr), result);
             }
@@ -299,11 +304,11 @@ namespace Ryujinx.Graphics.Shader.Instructions
         }
 
         // LDSM per lane: lane L's register of matrix m (g = L / 4, t = L % 4), from the row addresses (bytes in shared memory `id`) the lanes hold in addr
-        public static Operand LdsmLane(EmitterContext context, Operand g, Operand t, Operand addr, int id, int m, int mode)
+        public static Operand LdsmLane(EmitterContext context, Operand g, Operand t, Operand addr, int id, int m, int mode, bool wideSubgroup)
         {
             if (mode == 0)
             {
-                Operand rowAddr = AShuffle(context, addr, context.IAdd(g, Const(8 * m)));
+                Operand rowAddr = WarpShuffle(context, addr, context.IAdd(g, Const(8 * m)), wideSubgroup);
                 Operand byteOffset = context.IAdd(rowAddr, context.ShiftLeft(t, Const(2)));
 
                 return context.Load(StorageKind.SharedMemory, id, context.ShiftRightU32(byteOffset, Const(2)));
@@ -314,7 +319,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             for (int j = 0; j < 2; j++)
             {
                 Operand row = context.IAdd(context.ShiftLeft(t, Const(1)), Const(j));
-                Operand rowAddr = AShuffle(context, addr, context.IAdd(row, Const(8 * m)));
+                Operand rowAddr = WarpShuffle(context, addr, context.IAdd(row, Const(8 * m)), wideSubgroup);
                 Operand byteOffset = context.IAdd(rowAddr, context.ShiftLeft(g, Const(1)));
                 Operand word = context.Load(StorageKind.SharedMemory, id, context.ShiftRightU32(byteOffset, Const(2)));
                 h[j] = context.BitfieldExtractU32(word, context.ShiftLeft(context.BitwiseAnd(byteOffset, Const(2)), Const(3)), Const(16));

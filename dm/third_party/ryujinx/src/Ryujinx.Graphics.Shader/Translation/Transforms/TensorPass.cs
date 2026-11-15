@@ -267,7 +267,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Transforms
             Operand g = emit.ShiftRightU32(lane, Const(2));
             Operand t = emit.BitwiseAnd(lane, Const(3));
 
-            emit.Copy(operation.Dest, InstEmit.LdsmLane(emit, g, t, operation.GetSource(2), operation.GetSource(0).Value, operation.GetSource(3).Value, operation.GetSource(1).Value));
+            emit.Copy(operation.Dest, InstEmit.LdsmLane(emit, g, t, operation.GetSource(2), operation.GetSource(0).Value, operation.GetSource(3).Value, operation.GetSource(1).Value, context.GpuAccessor.QueryHostSubgroupSize() > 32));
 
             LinkedListNode<INode> last = node;
 
