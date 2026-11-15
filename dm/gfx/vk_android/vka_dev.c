@@ -317,6 +317,9 @@ static int init_once(void) {
     if (V.guest_type == UINT32_MAX) V.guest_type = vka_mem_type(~0u, HV | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
     if (V.guest_type == UINT32_MAX) V.guest_type = vka_mem_type(~0u, HV, 0);
     V.upload_type = V.guest_type;
+    // Guest memory the CPU reads uncached (no HOST_CACHED: PowerVR's 0x7): the NVN queue reads a submission's commands through a 256-byte window copied from them
+    // (DM_NQ_STAGE, nvn_queue.inc), unless the environment sets it. Donkey Kong Bananza, Unterebene 100 (2026-11-15): 0x1004's submit 36.8 -> 11.4 ms a frame, 15 -> 21 fps
+    if (V.guest_type < 32 && !(V.memp.memoryTypes[V.guest_type].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) setenv("DM_NQ_STAGE", "256", 0);
     V.local_type = vka_mem_type(~0u, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
 
     VkSemaphoreTypeCreateInfo st = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE};
