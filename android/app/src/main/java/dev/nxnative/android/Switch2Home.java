@@ -3,41 +3,51 @@ package dev.nxnative.android;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.LinearGradient;
+import android.graphics.Outline;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.BatteryManager;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.WindowInsets;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * Isolated Nintendo Switch 2 Light Home screen for Banana Native, modeled closely on the Switch 2 menu:
- * pure light canvas, top avatar + clock/battery, floating game title over a horizontal tile rail with cyan-blue
- * gradient focus ring, pill-shaped bottom icon dock, hairline footer with handheld glyph and (+ Options / A OK).
+ * Isolated Nintendo Switch 2 Light Home screen for Banana Native:
+ * - Landscape: horizontal Switch 2 tile carousel
+ * - Portrait: vertically scrollable 2x2+ grid
+ * Loads game art via GameMeta as well as flattened folder icons (icon.jpg/png in updates/<ver>, base, gameDir, packDir).
  */
 final class Switch2Home {
     private Switch2Home() {}
@@ -54,6 +64,7 @@ final class Switch2Home {
     private static final int INK = 0xFF1F242D;
     private static final int INK_2 = 0xFF667080;
     private static final int TAG_STATE = 0x52020001;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static final class Slot {
         final Game game;
@@ -71,11 +82,13 @@ final class Switch2Home {
 
     private static final class State {
         final List<Slot> slots = new ArrayList<>();
-        HorizontalScrollView carousel;
+        HorizontalScrollView hScroll;
+        ScrollView vScroll;
         LinearLayout rail;
         TextView titleBar;
         FrameLayout statusHost;
         TextView dockHint;
+        boolean vertical;
         int selected = -1;
         String selectedDir;
     }
@@ -99,9 +112,12 @@ final class Switch2Home {
         State st = ensureState(act);
         st.slots.clear();
         st.selected = -1;
+        st.hScroll = null;
+        st.vScroll = null;
 
         float dp = act.getResources().getDisplayMetrics().density;
         boolean landscape = act.getResources().getConfiguration().screenWidthDp >= 600;
+        st.vertical = !landscape;
 
         act.getWindow().setDecorFitsSystemWindows(false);
 
@@ -109,7 +125,7 @@ final class Switch2Home {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG_WHITE);
         int padH = Math.round((landscape ? 26 : 16) * dp);
-        int padT = Math.round((landscape ? 12 : 14) * dp);
+        int padT = Math.round((landscape ? 12 : 12) * dp);
         int padB = Math.round(10 * dp);
 
         root.addView(topBar(act, dp), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -128,18 +144,18 @@ final class Switch2Home {
             }
         }
 
-        // Main Switch 2 middle area: title above selected tile -> horizontal tiles -> subtle status -> pill dock
+        // Main Switch 2 middle area
         LinearLayout center = new LinearLayout(act);
         center.setOrientation(LinearLayout.VERTICAL);
-        center.setGravity(Gravity.CENTER_VERTICAL);
+        center.setGravity(landscape ? Gravity.CENTER_VERTICAL : Gravity.TOP);
         root.addView(center, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Floating title row above tiles (Switch 2 signature light blue title)
+        // Floating title row above tiles (Switch 2 signature light blue title + Ready pill)
         LinearLayout titleWrap = new LinearLayout(act);
         titleWrap.setOrientation(LinearLayout.HORIZONTAL);
         titleWrap.setGravity(Gravity.CENTER_VERTICAL);
-        int titleInset = Math.round((landscape ? 32 : 12) * dp);
-        titleWrap.setPadding(titleInset, 0, titleInset, Math.round(6 * dp));
+        int titleInset = Math.round((landscape ? 32 : 4) * dp);
+        titleWrap.setPadding(titleInset, Math.round((landscape ? 0 : 8) * dp), titleInset, Math.round(6 * dp));
 
         st.titleBar = new TextView(act);
         st.titleBar.setTextColor(TITLE_BLUE);
@@ -155,26 +171,39 @@ final class Switch2Home {
         titleWrap.addView(st.statusHost, shLp);
         center.addView(titleWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        st.carousel = new HorizontalScrollView(act);
-        st.carousel.setHorizontalScrollBarEnabled(false);
-        st.carousel.setClipToPadding(false);
-        st.carousel.setClipChildren(false);
-        st.carousel.setPadding(titleInset, Math.round(6 * dp), titleInset, Math.round(10 * dp));
-
         st.rail = new LinearLayout(act);
-        st.rail.setOrientation(LinearLayout.HORIZONTAL);
-        st.rail.setGravity(Gravity.CENTER_VERTICAL);
         st.rail.setClipChildren(false);
         st.rail.setClipToPadding(false);
-        st.carousel.addView(st.rail, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        center.addView(st.carousel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        if (landscape) {
+            st.rail.setOrientation(LinearLayout.HORIZONTAL);
+            st.rail.setGravity(Gravity.CENTER_VERTICAL);
+            st.hScroll = new HorizontalScrollView(act);
+            st.hScroll.setHorizontalScrollBarEnabled(false);
+            st.hScroll.setClipToPadding(false);
+            st.hScroll.setClipChildren(false);
+            st.hScroll.setPadding(titleInset, Math.round(6 * dp), titleInset, Math.round(10 * dp));
+            st.hScroll.addView(st.rail, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            center.addView(st.hScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        } else {
+            // Vertical portrait mode: 2x2+ vertically scrollable grid
+            st.rail.setOrientation(LinearLayout.VERTICAL);
+            st.rail.setGravity(Gravity.CENTER_HORIZONTAL);
+            st.vScroll = new ScrollView(act);
+            st.vScroll.setVerticalScrollBarEnabled(true);
+            st.vScroll.setClipToPadding(false);
+            st.vScroll.setClipChildren(false);
+            st.vScroll.setPadding(0, Math.round(6 * dp), 0, Math.round(10 * dp));
+            st.vScroll.addView(st.rail, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            center.addView(st.vScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        }
 
         // Centered Switch 2 floating system pill dock
         LinearLayout dockArea = new LinearLayout(act);
         dockArea.setOrientation(LinearLayout.VERTICAL);
         dockArea.setGravity(Gravity.CENTER_HORIZONTAL);
         LinearLayout.LayoutParams daLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        daLp.topMargin = Math.round((landscape ? 10 : 16) * dp);
+        daLp.topMargin = Math.round((landscape ? 10 : 8) * dp);
         dockArea.addView(systemDock(act, st, dp, landscape), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         st.dockHint = new TextView(act);
@@ -182,7 +211,7 @@ final class Switch2Home {
         st.dockHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         st.dockHint.setTypeface(Typeface.create(Typeface.SANS_SERIF, 600, false));
         st.dockHint.setGravity(Gravity.CENTER);
-        st.dockHint.setVisibility(View.INVISIBLE);
+        st.dockHint.setVisibility(landscape ? View.INVISIBLE : View.GONE);
         LinearLayout.LayoutParams dhLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         dhLp.topMargin = Math.round(4 * dp);
         dockArea.addView(st.dockHint, dhLp);
@@ -210,7 +239,8 @@ final class Switch2Home {
 
     private static void populate(MainActivity act, State st) {
         float dp = act.getResources().getDisplayMetrics().density;
-        boolean landscape = act.getResources().getConfiguration().screenWidthDp >= 600;
+        int screenW = act.getResources().getConfiguration().screenWidthDp;
+        boolean landscape = screenW >= 600;
         st.slots.clear();
         st.rail.removeAllViews();
         st.statusHost.removeAllViews();
@@ -225,26 +255,35 @@ final class Switch2Home {
             return;
         }
 
-        int tileDp = landscape ? 132 : 124;
-        int gapPx = Math.round(12 * dp);
+        int gridGapDp = 12;
+        int tileDp = landscape ? 132 : Math.min(168, Math.max(120, (screenW - 32 - gridGapDp) / 2));
+        int gapPx = Math.round(gridGapDp * dp);
+
         View pc = Ondevice.cardView();
         if (pc != null && pc.getParent() instanceof ViewGroup) ((ViewGroup) pc.getParent()).removeView(pc);
         boolean pcPlaced = false;
         if (pc != null) {
             for (Game g : games) pcPlaced |= Ondevice.shows(g);
             if (!pcPlaced) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Math.round(tileDp * 1.45f * dp), ViewGroup.LayoutParams.WRAP_CONTENT);
-                lp.rightMargin = gapPx;
+                LinearLayout.LayoutParams lp = landscape
+                        ? new LinearLayout.LayoutParams(Math.round(tileDp * 1.45f * dp), ViewGroup.LayoutParams.WRAP_CONTENT)
+                        : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (landscape) lp.rightMargin = gapPx;
+                else lp.bottomMargin = gapPx;
                 st.rail.addView(pc, lp);
             }
         }
 
         int targetIdx = 0;
+        LinearLayout currentRow = null;
         for (int i = 0; i < games.size(); i++) {
             Game g = games.get(i);
             if (pc != null && Ondevice.shows(g)) {
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Math.round(tileDp * 1.45f * dp), ViewGroup.LayoutParams.WRAP_CONTENT);
-                lp.rightMargin = gapPx;
+                LinearLayout.LayoutParams lp = landscape
+                        ? new LinearLayout.LayoutParams(Math.round(tileDp * 1.45f * dp), ViewGroup.LayoutParams.WRAP_CONTENT)
+                        : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (landscape) lp.rightMargin = gapPx;
+                else lp.bottomMargin = gapPx;
                 st.rail.addView(pc, lp);
                 pc = null;
                 continue;
@@ -253,11 +292,27 @@ final class Switch2Home {
             if (g.gameDir.equals(st.selectedDir)) targetIdx = idx;
             Slot s = createSlot(act, st, g, idx, tileDp, dp);
             st.slots.add(s);
-
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (idx > 0 || st.rail.getChildCount() > 0) lp.leftMargin = gapPx;
-            st.rail.addView(s.tileFrame, lp);
             st.statusHost.addView(s.statusRow, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            if (landscape) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (idx > 0 || st.rail.getChildCount() > 0) lp.leftMargin = gapPx;
+                st.rail.addView(s.tileFrame, lp);
+            } else {
+                if (idx % 2 == 0) {
+                    currentRow = new LinearLayout(act);
+                    currentRow.setOrientation(LinearLayout.HORIZONTAL);
+                    currentRow.setGravity(Gravity.CENTER_HORIZONTAL);
+                    currentRow.setClipChildren(false);
+                    currentRow.setClipToPadding(false);
+                    LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    if (idx > 0) rowLp.topMargin = gapPx;
+                    st.rail.addView(currentRow, rowLp);
+                }
+                LinearLayout.LayoutParams tileLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (idx % 2 == 1) tileLp.leftMargin = gapPx;
+                currentRow.addView(s.tileFrame, tileLp);
+            }
         }
 
         if (!st.slots.isEmpty()) {
@@ -285,11 +340,23 @@ final class Switch2Home {
         frame.setBackground(round(BG_WHITE, 16f * dp, HAIRLINE, Math.max(1, Math.round(dp))));
         frame.setContentDescription(g.name);
 
-        TextView iconTile = Ui.tile(act, g.name, tileDp - 8);
-        iconTile.setBackground(round(0xFF2896E8, 12f * dp, 0, 0));
-        iconTile.setTextColor(Color.WHITE);
-        frame.addView(iconTile, new FrameLayout.LayoutParams(sizePx - pad * 2, sizePx - pad * 2));
-        GameMeta.loadControl(new File(g.gameDir), Edition.control(act, g), m -> { if (m.icon != null) Ui.tileIcon(iconTile, m.icon); });
+        int innerPx = sizePx - pad * 2;
+        TextView letterTile = Ui.tile(act, g.name, tileDp - 10);
+        letterTile.setBackground(round(0xFF2896E8, 12f * dp, 0, 0));
+        letterTile.setTextColor(Color.WHITE);
+        frame.addView(letterTile, new FrameLayout.LayoutParams(innerPx, innerPx));
+
+        ImageView cover = new ImageView(act);
+        cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        cover.setVisibility(View.GONE);
+        cover.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        cover.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View v, Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), 12f * dp); }
+        });
+        cover.setClipToOutline(true);
+        frame.addView(cover, new FrameLayout.LayoutParams(innerPx, innerPx));
+
+        loadTileIcon(act, g, letterTile, cover);
 
         // Compact status badge (kept attached in statusHost so MainActivity.check/updateTick update safely)
         boolean night = (act.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
@@ -305,7 +372,6 @@ final class Switch2Home {
         status.setTextSize(11);
         statusRow.addView(status, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Reuse MainActivity.launch + readiness pipeline cleanly via Ui.Action holder
         Ui.Action play = Ui.action(act, 0, "OK", Ui.Kind.PRIMARY, v -> act.launch(g));
         if (other) {
             play.setEnabled(false);
@@ -317,7 +383,6 @@ final class Switch2Home {
             act.checkCard(g, status, play, statusRow);
         }
 
-        // Controller focus selects; tap selects first if unselected, else launches (Switch 2 style!)
         frame.setOnFocusChangeListener((v, has) -> {
             if (has) select(st, idx, dp, true);
         });
@@ -333,6 +398,60 @@ final class Switch2Home {
         frame.setOnLongClickListener(v -> { act.manageGame(g); return true; });
 
         return new Slot(g, frame, play, statusRow);
+    }
+
+    private static void loadTileIcon(MainActivity act, Game g, TextView letterTile, ImageView cover) {
+        final File gameDir = new File(g.gameDir);
+        GameMeta.loadControl(gameDir, Edition.control(act, g), m -> {
+            if (m != null && m.icon != null) {
+                showCover(cover, letterTile, m.icon);
+            }
+        });
+        // Fallback for dumps whose icon sits directly in updates/<ver>/icon.jpg or gameDir/packDir
+        new Thread(() -> {
+            Bitmap bmp = findFallbackIcon(gameDir, g.packDir == null ? null : new File(g.packDir));
+            if (bmp == null) return;
+            MAIN.post(() -> {
+                if (cover.getVisibility() != View.VISIBLE && cover.isAttachedToWindow()) {
+                    showCover(cover, letterTile, bmp);
+                }
+            });
+        }, "nx-s2-icon").start();
+    }
+
+    private static void showCover(ImageView cover, TextView letterTile, Bitmap bmp) {
+        cover.setImageBitmap(bmp);
+        cover.setVisibility(View.VISIBLE);
+        letterTile.setVisibility(View.INVISIBLE);
+    }
+
+    private static Bitmap findFallbackIcon(File gameDir, File packDir) {
+        List<File> dirs = new ArrayList<>();
+        File updates = new File(gameDir, "updates");
+        File[] verDirs = updates.listFiles(f -> f.isDirectory() && f.getName().matches("\\d{1,18}"));
+        if (verDirs != null && verDirs.length > 0) {
+            Arrays.sort(verDirs, (a, b) -> Long.compare(Long.parseLong(b.getName()), Long.parseLong(a.getName())));
+            dirs.addAll(Arrays.asList(verDirs));
+        }
+        dirs.add(new File(gameDir, "base"));
+        dirs.add(gameDir);
+        if (packDir != null) dirs.add(packDir);
+        for (File d : dirs) {
+            for (String name : new String[] {"icon.jpg", "icon.png", "cover.jpg", "cover.png"}) {
+                File f = new File(d, name);
+                if (f.isFile()) {
+                    Bitmap b = BitmapFactory.decodeFile(f.getPath());
+                    if (b != null) return b;
+                }
+            }
+            File[] dats = d.listFiles((dir, n) -> n.startsWith("icon_") && n.endsWith(".dat"));
+            if (dats != null && dats.length > 0) {
+                Arrays.sort(dats);
+                Bitmap b = BitmapFactory.decodeFile(dats[0].getPath());
+                if (b != null) return b;
+            }
+        }
+        return null;
     }
 
     private static void select(State st, int idx, float dp, boolean animate) {
@@ -386,16 +505,21 @@ final class Switch2Home {
     }
 
     private static void centerTile(State st, View tile, boolean smooth) {
-        if (st.carousel == null || tile == null) return;
+        if (tile == null) return;
         Runnable run = () -> {
-            int cw = st.carousel.getWidth();
-            int tw = tile.getWidth();
-            if (cw <= 0 || tw <= 0) return;
-            int x = Math.max(0, tile.getLeft() - (cw - tw) / 2);
-            if (smooth) st.carousel.smoothScrollTo(x, 0);
-            else st.carousel.scrollTo(x, 0);
+            if (st.hScroll != null) {
+                int cw = st.hScroll.getWidth();
+                int tw = tile.getWidth();
+                if (cw <= 0 || tw <= 0) return;
+                int x = Math.max(0, tile.getLeft() - (cw - tw) / 2);
+                if (smooth) st.hScroll.smoothScrollTo(x, 0);
+                else st.hScroll.scrollTo(x, 0);
+            } else if (st.vScroll != null) {
+                Rect r = new Rect(0, 0, tile.getWidth(), tile.getHeight());
+                tile.requestRectangleOnScreen(r, !smooth);
+            }
         };
-        if (tile.getWidth() > 0 && st.carousel.getWidth() > 0) run.run();
+        if (tile.getWidth() > 0) run.run();
         else tile.post(run);
     }
 
@@ -404,6 +528,7 @@ final class Switch2Home {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER);
         card.setFocusable(true);
+        card.setDefaultFocusHighlightEnabled(false);
         card.setClickable(true);
         card.setBackground(switch2FocusBorder(dp));
         int pad = Math.round(22 * dp);
@@ -438,7 +563,6 @@ final class Switch2Home {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
 
-        // Minimal Switch 2 circular avatar button on top-left
         String userName = activeUserName(act);
         TextView avatar = new TextView(act);
         avatar.setText(userName.isEmpty() ? "P" : userName.substring(0, 1).toUpperCase(Locale.ROOT));
@@ -466,7 +590,6 @@ final class Switch2Home {
 
         bar.addView(new View(act), new LinearLayout.LayoutParams(0, 1, 1f));
 
-        // Top-right clean clock + battery glyph (matching Switch 2 status corner)
         TextView sysInfo = new TextView(act);
         sysInfo.setText(statusClockAndBattery(act));
         sysInfo.setTextColor(INK);
@@ -529,7 +652,7 @@ final class Switch2Home {
             v.setBackground(round(bg, 999f * dp, has ? CYAN : HAIRLINE, has ? Math.max(2, Math.round(2.5f * dp)) : (bg == NINTENDO_RED ? 0 : Math.max(1, Math.round(dp)))));
             if (st.dockHint != null) {
                 st.dockHint.setText(has ? label : "");
-                st.dockHint.setVisibility(has ? View.VISIBLE : View.INVISIBLE);
+                st.dockHint.setVisibility(has ? View.VISIBLE : (st.vertical ? View.GONE : View.INVISIBLE));
             }
         });
         return c;
@@ -548,7 +671,6 @@ final class Switch2Home {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(Math.round(4 * dp), Math.round(8 * dp), Math.round(4 * dp), 0);
 
-        // Bottom-left miniature handheld icon (Switch 2 signature)
         View handheld = new View(act) {
             final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             final RectF r = new RectF();
@@ -569,11 +691,12 @@ final class Switch2Home {
         tag.setText(Prefs.buildId());
         tag.setTextColor(INK_2);
         tag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        tag.setMaxLines(1);
+        tag.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams tgLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         tgLp.leftMargin = Math.round(8 * dp);
         row.addView(tag, tgLp);
 
-        // Bottom-right clickable Switch 2 prompts: (+ Options) (A OK)
         View optPrompt = promptChip(act, "X / +", "Options", dp, () -> {
             if (!st.slots.isEmpty() && st.selected >= 0 && st.selected < st.slots.size()) {
                 act.manageGame(st.slots.get(st.selected).game);
@@ -641,7 +764,6 @@ final class Switch2Home {
         State st = stateOf(act);
         if (k == KeyEvent.KEYCODE_BUTTON_Y) { act.addGame(); return true; }
         if ((k == KeyEvent.KEYCODE_BUTTON_START || k == KeyEvent.KEYCODE_MENU) && st != null && !st.slots.isEmpty()) {
-            // Switch 2 '+' opens Options for selected game; also accessible via X or Settings icon
             int idx = Math.max(0, Math.min(st.selected, st.slots.size() - 1));
             act.manageGame(st.slots.get(idx).game);
             return true;
