@@ -491,6 +491,7 @@ DM_TZ	developer	Game			text			both
 DM_UDC_SELFTEST	developer	Diagnostics			text			both							
 DM_UE_DYNRES_MIN	developer	Game			text			both							
 DM_UE_FREE_CHECK	developer	Diagnostics			text			both							
+DM_UE_LOD_SCALE	developer	Game			text			both							
 DM_UE_SHADERS	developer	Diagnostics			text			both							
 DM_UE_TEXTURE_POOL	internal	Memory			text			both						Mac or iOS only	
 DM_USER	developer	Game			text			both							
