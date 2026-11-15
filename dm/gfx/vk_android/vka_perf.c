@@ -34,6 +34,7 @@ static struct {
     // API 36: a session made from a creation config, marked as part of the graphics pipeline (the frame's work, CPU and GPU, rather than any thread's); the feature query
     void *(*cfg_create)(void); void (*cfg_release)(void *); void (*cfg_tids)(void *, const int32_t *, size_t); void (*cfg_target)(void *, int64_t); void (*cfg_pipeline)(void *, _Bool);
     int (*create_cfg)(APerformanceHintManager *, void *, APerformanceHintSession **); _Bool (*feature)(int);
+    int (*boost)(APerformanceHintSession *, _Bool, _Bool, const char *); int (*spike)(APerformanceHintSession *, _Bool, _Bool, const char *); int (*pe)(APerformanceHintSession *, _Bool);   // API 36 / 35: DM_VK_ADPF_BOOST
 } H;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static APerformanceHintSession *g_s; static int g_state;   // 0 not tried, 1 usable, -1 not available / off
@@ -56,6 +57,7 @@ static int avail(void) {
     H.cfg_create = dlsym(h, "ASessionCreationConfig_create"); H.cfg_release = dlsym(h, "ASessionCreationConfig_release"); H.cfg_tids = dlsym(h, "ASessionCreationConfig_setTids");
     H.cfg_target = dlsym(h, "ASessionCreationConfig_setTargetWorkDurationNanos"); H.cfg_pipeline = dlsym(h, "ASessionCreationConfig_setGraphicsPipeline");
     H.create_cfg = dlsym(h, "APerformanceHint_createSessionUsingConfig"); H.feature = dlsym(h, "APerformanceHint_isFeatureSupported");
+    H.boost = dlsym(h, "APerformanceHint_notifyWorkloadIncrease"); H.spike = dlsym(h, "APerformanceHint_notifyWorkloadSpike"); H.pe = dlsym(h, "APerformanceHint_setPreferPowerEfficiency");
     if (H.feature) {   // APerformanceHintFeature in the NDK's order: sessions, power efficiency, surface binding, graphics pipeline, auto CPU, auto GPU
         static const char *const nm[] = {"sessions", "power efficiency", "surface binding", "graphics pipeline", "auto CPU", "auto GPU"};
         char b[160]; size_t o = 0; for (int i = 0; i < 6 && o < sizeof b; i++) o += (size_t)snprintf(b + o, sizeof b - o, "%s%s %d", i ? "," : "", nm[i], (int)H.feature(i));
@@ -216,6 +218,12 @@ void vka_perf_frame(double period_s) {
     pthread_mutex_lock(&g_mu);
     session_update();
     if (g_s && tgt != g_target) { g_target = tgt; H.target(g_s, tgt); VLOG("ADPF target %.2f ms", tgt / 1e6); }
+    // DM_VK_ADPF_BOOST (live, default 1 on PowerVR, else 0): 1 asks for power efficiency off once and announces a CPU workload increase every frame, 2 only in frames slower than the target.
+    // Echoes of Wisdom in the village (2026-11-15, Perfetto): the fast cores sat at 0.7 of 3.05 GHz, 55-65 % busy, the job threads ~0.57 s of 10 s runnable; span reports did not raise them
+    { int bo = VKA_ENV("DM_VK_ADPF_BOOST", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 1 : 0); static int pe_was = -1;
+      if (g_s && H.pe && (bo > 0) != pe_was) { pe_was = bo > 0; int r = H.pe(g_s, !pe_was); VLOG("ADPF prefer power efficiency %s: %d", pe_was ? "off" : "on", r); }
+      if (g_s && H.boost && bo > 0 && bo < 3 && (bo == 1 || work > g_target)) { int r = H.boost(g_s, 1, 0, "dm frame"); static int nl; if (nl++ < 2) VLOG("ADPF workload increase: %d (DM_VK_ADPF_BOOST=%d)", r, bo); }
+      if (g_s && H.spike && bo == 3) { int r = H.spike(g_s, 1, 0, "dm frame"); static int nl; if (nl++ < 2) VLOG("ADPF workload spike: %d (DM_VK_ADPF_BOOST=3)", r); } }   // 3: the stronger one-shot hint, every frame
     if (g_s && pct) {
         if (gpu > 0 && s_total > 0 && s_start > 0) {
             static void *wd; if (!wd) wd = H.wd_create();
