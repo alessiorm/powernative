@@ -157,6 +157,9 @@ void vka_perf_frame(double period_s) {
     vka_perf_thread(0);
     static __thread int64_t last; struct timespec ts; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
     int64_t c = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec, work = last ? c - last : 0; last = c;
+    uint64_t vka_worker_sub_cpu(void);
+    static __thread uint64_t rlast; uint64_t rc = vka_worker_sub_cpu(), rwork = rlast && rc > rlast ? rc - rlast : 0; rlast = rc;
+    if ((int64_t)rwork > work) work = (int64_t)rwork;
     static __thread int64_t wlast; clock_gettime(CLOCK_MONOTONIC, &ts); int64_t w = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec, w0 = wlast; wlast = w;
     if (w0 && w > w0) { int64_t d = w - w0 > 200000000 ? 200000000 : w - w0; g_frame_ns = g_frame_ns ? g_frame_ns + (d - g_frame_ns) / 8 : d; }   // (a load's long frame counts at most 200 ms)
     int64_t gpu = 0;   // the newest frame whose GPU time is in (it comes in a few frames late)

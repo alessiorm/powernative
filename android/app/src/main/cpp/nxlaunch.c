@@ -457,23 +457,49 @@ static long cpu_max_khz(int c) {
     FILE *f = fopen(path, "r"); long v = 0; if (f) { if (fscanf(f, "%ld", &v) != 1) v = 0; fclose(f); }
     return v;
 }
+static int aff_env_set(const char *key, int n, cpu_set_t *out) {
+    const char *e = getenv(key); if (!e || !*e) return 0;
+    unsigned long m = strtoul(e, NULL, 0); if (!m) return 0;
+    CPU_ZERO(out);
+    for (int c = 0; c < n && c < 32 && c < CPU_SETSIZE; c++) if ((m >> c) & 1ul) CPU_SET(c, out);
+    return CPU_COUNT(out) > 0;
+}
 JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
-    static cpu_set_t fast, mid; static int ready;
+    static cpu_set_t fast, replay_core, guest_hi, guest_bg; static int ready, ncpu;
     if (!ready) {
-        int n = (int)sysconf(_SC_NPROCESSORS_CONF); if (n > CPU_SETSIZE) n = CPU_SETSIZE;
+        ncpu = (int)sysconf(_SC_NPROCESSORS_CONF); if (ncpu > CPU_SETSIZE) ncpu = CPU_SETSIZE;
         long top = 0;
-        for (int c = 0; c < n; c++) { long k = cpu_max_khz(c); if (k > top) top = k; }
+        for (int c = 0; c < ncpu; c++) { long k = cpu_max_khz(c); if (k > top) top = k; }
         if (!top) return -1;   // no cpufreq: leave the scheduler alone
-        // Fast: the cores at the top clock. Middle: the others at 75 % of it or more (a mid cluster: 2.8 of 3.19 GHz on a Snapdragon 8 Gen 2, 3.53 of 4.32 on an
-        // 8 Elite), never the small cores (1.8 of 2.8 on an older big.LITTLE). Without a middle group the encoder and the game share the fast cores
-        CPU_ZERO(&fast); CPU_ZERO(&mid);
-        for (int c = 0; c < n; c++) { long k = cpu_max_khz(c); if (k == top) CPU_SET(c, &fast); else if (k * 4 >= top * 3) CPU_SET(c, &mid); }
-        if (!CPU_COUNT(&mid)) mid = fast;
+        // Fast: the cores at the top clock, assigned to vk-enc. Middle: the others at 75 % of it or more, reserving the highest mid core for vk-replay (>= 3 mid cores),
+        // the next two highest mid cores for critical guest threads (0x1001, 0x1004, NVN queue), and remaining mid cores + top little core (leaving cpu0 free) for background 0x* threads.
+        cpu_set_t mid;
+        CPU_ZERO(&fast); CPU_ZERO(&replay_core); CPU_ZERO(&mid); CPU_ZERO(&guest_hi); CPU_ZERO(&guest_bg);
+        for (int c = 0; c < ncpu; c++) { long k = cpu_max_khz(c); if (k == top) CPU_SET(c, &fast); else if (k * 4 >= top * 3) CPU_SET(c, &mid); }
+        if (!CPU_COUNT(&mid)) { replay_core = fast; guest_hi = fast; guest_bg = fast; }
+        else {
+            if (CPU_COUNT(&mid) >= 3) {
+                for (int c = ncpu - 1; c >= 0; c--) if (CPU_ISSET(c, &mid)) { CPU_SET(c, &replay_core); CPU_CLR(c, &mid); break; }
+            } else replay_core = mid;
+            if (CPU_COUNT(&mid) >= 4) {
+                for (int c = ncpu - 1, picked = 0; c >= 0 && picked < 2; c--)
+                    if (CPU_ISSET(c, &mid)) { CPU_SET(c, &guest_hi); CPU_CLR(c, &mid); picked++; }
+                guest_bg = mid;
+                for (int c = ncpu - 1; c >= 1; c--) {
+                    long k = cpu_max_khz(c);
+                    if (k > 0 && k * 4 < top * 3) { CPU_SET(c, &guest_bg); break; }
+                }
+            } else { guest_hi = mid; guest_bg = mid; }
+        }
         ready = 1;
-        fprintf(stderr, "[nxlaunch] thread placement: the replay thread on %d core(s) at %ld MHz, the encoder and the game on %d%s\n",
-                CPU_COUNT(&fast), top / 1000, CPU_COUNT(&mid), CPU_EQUAL(&mid, &fast) ? " (the same: no middle cluster)" : "");
+        fprintf(stderr, "[nxlaunch] thread placement: vk-enc on %d core(s) at %ld MHz, vk-replay isolated on %d core(s), critical guest on %d, bg guest on %d%s\n",
+                CPU_COUNT(&fast), top / 1000, CPU_COUNT(&replay_core), CPU_COUNT(&guest_hi), CPU_COUNT(&guest_bg), CPU_EQUAL(&guest_hi, &fast) ? " (the same: no middle cluster)" : "");
     }
+    cpu_set_t ov_r, ov_e, ov_g;
+    int has_r = aff_env_set("DM_VK_AFF_REPLAY", ncpu, &ov_r);
+    int has_e = aff_env_set("DM_VK_AFF_ENC", ncpu, &ov_e);
+    int has_g = aff_env_set("DM_VK_AFF_GUEST", ncpu, &ov_g);
     DIR *d = opendir("/proc/self/task"); if (!d) return 0;
     int placed = 0; struct dirent *e;
     while ((e = readdir(d))) {
@@ -482,11 +508,14 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, 
         FILE *f = fopen(path, "r"); if (!f) continue;
         if (!fgets(name, sizeof name, f)) name[0] = 0; fclose(f);
         name[strcspn(name, "\n")] = 0;
-        int g = !strcmp(name, "vk-replay") ? 1 : !strcmp(name, "vk-enc") || !strncmp(name, "0x", 2) ? 2 : 0;
+        int g = !strcmp(name, "vk-replay") ? 1 : !strcmp(name, "vk-enc") ? 2 :
+                (!strncmp(name, "0x1001", 6) || !strncmp(name, "0x1004", 6) || !strncmp(name, "NVN queue", 9)) ? 3 :
+                !strncmp(name, "0x", 2) ? 4 : 0;
         if (!g) continue;   // not a placed thread; looked at again next time (a thread may be renamed after it starts)
         // Checked every call, not once: the replay thread starts under the name of the game thread that made it, and Android resets every thread to all cores
         // when it moves the app between foreground and background
-        const cpu_set_t *to = g == 1 ? &fast : &mid; cpu_set_t cur;
+        const cpu_set_t *to = g == 1 ? (has_r ? &ov_r : &replay_core) : g == 2 ? (has_e ? &ov_e : &fast) : g == 3 ? (has_g ? &ov_g : &guest_hi) : (has_g ? &ov_g : &guest_bg);
+        cpu_set_t cur;
         if (!sched_getaffinity(tid, sizeof cur, &cur) && CPU_EQUAL(&cur, to)) continue;
         if (!sched_setaffinity(tid, sizeof *to, to)) placed++;   // fails while a core is parked (core control at low load): the next call places it
     }

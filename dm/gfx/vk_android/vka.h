@@ -396,6 +396,9 @@ int vka_tex_id_pending_rec(int id, uint8_t dim);
 int vka_tex_id_storage_pending(int id);            // texture ID id's image exists without storage use and would be remade with it at its next storage binding (a draw ends its pass first)
 int vka_tex_id_class(int id);                       // the numeric class of texture ID id's view format: 1 uint, 2 sint, 0 other
 int vka_tex_id_class_rec(int id);                   // the same, memoized for the recording thread (by the ID's registration version)
+uint64_t vka_tex_epoch(void);                       // bumped whenever any texture/sampler version or g_tgen changes
+void vka_tex_rec_begin_draw(int active, uint64_t frame, uint64_t fence);   // cache frame/fence for recording-thread view memo hits within a draw
+int vka_tex_id_peek_rec(int id, uint8_t dim, VkImageView *vo, int *clso, int *in_pass_o, vka_img **imo);   // single memo probe: 1 = cached hit (pending 0), outputs in_pass, class, image, and view (if !in_pass)
 VkSampler vka_samp_id_rec(int id);
 VkSampler vka_samp_id(int id);                      // sampler ID id; VK_NULL_HANDLE = not registered
 VkSampler vka_samp_default(void);                   // the sampler an unbound sampler slot reads with (nearest, clamp to edge)

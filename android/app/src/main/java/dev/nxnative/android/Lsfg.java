@@ -28,7 +28,7 @@ final class Lsfg {
 
     /** The places looked in, in order; then the app's own folders */
     static final String[] KNOWN = {"/storage/emulated/0/Documents/Emulation/bios/Lossless.dll", "/storage/emulated/0/Switch2/Lossless.dll", "/storage/emulated/0/Download/Lossless.dll"};
-    static final int[] MULTS = {2, 3, 4}, TARGETS = {0, 60, 90, 120}, FLOWS = {25, 50, 75, 100};
+    static final int[] MULTS = {2, 3, 4}, TARGETS = {0, 30, 60, 90, 120}, FLOWS = {25, 50, 75, 100};
 
     static File privateCopy(Context c) { return new File(c.getFilesDir(), "lsfg/Lossless.dll"); }
 
@@ -141,7 +141,7 @@ final class Lsfg {
         st.setTextSize(12);
         box.addView(st);
         TextView l2 = new TextView(c); l2.setText("Target frame rate"); opts.addView(l2);
-        opts.addView(choice(c, TARGETS, target(c), new String[]{"Fixed", "60", "90", "120"}, v -> { prefs(c).edit().putInt("lsfg_target", v).commit(); vis.run(); apply.run(); }));
+        opts.addView(choice(c, TARGETS, target(c), new String[]{"Fixed", "30", "60", "90", "120"}, v -> { prefs(c).edit().putInt("lsfg_target", v).commit(); vis.run(); apply.run(); }));
         TextView l1 = new TextView(c); l1.setText("Frames per game frame"); fixed.addView(l1);
         fixed.addView(choice(c, MULTS, multiplier(c), new String[]{"2x", "3x", "4x"}, v -> { prefs(c).edit().putInt("lsfg_mult", v).commit(); apply.run(); }));
         opts.addView(fixed);

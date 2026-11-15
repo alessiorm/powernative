@@ -55,21 +55,53 @@ int vka_worker_on(void) {
     if (g_on < 0) { const char *e = getenv("DM_VK_WORKER"); g_on = !e || atoi(e); e = getenv("DM_VK_WORKER_FRAMES"); g_frames = e && atoi(e) > 0 ? atoi(e) : 1; }
     return g_on;
 }
-// Core placement experiments (live, CPU masks as decimal numbers, 0 = leave as is: 192 = cpus 6-7): DM_VK_AFF_REPLAY for this thread, DM_VK_AFF_ALL for every thread of the process (read at each job)
+// Core placement experiments (live, CPU masks as decimal numbers, 0 = leave as is: 192 = cpus 6-7): DM_VK_AFF_REPLAY, DM_VK_AFF_ENC, DM_VK_AFF_GUEST, DM_VK_AFF_ALL (read at each job)
 #include <sched.h>
 #include <dirent.h>
 #include <errno.h>
-static void aff_set(pid_t tid, unsigned mask) {
+#include <stdio.h>
+int vka_enc_tid(void);
+static int aff_set(pid_t tid, unsigned mask) {
     cpu_set_t cs; CPU_ZERO(&cs); for (int c = 0; c < 32; c++) if (mask >> c & 1) CPU_SET(c, &cs);
-    if (sched_setaffinity(tid, sizeof cs, &cs)) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("sched_setaffinity(%d, %#x): errno %d", (int)tid, mask, errno); }
+    if (sched_setaffinity(tid, sizeof cs, &cs)) {
+        if ((mask & 127) == 0) { CPU_SET(6, &cs); if (!sched_setaffinity(tid, sizeof cs, &cs)) return 1; }
+        static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("sched_setaffinity(%d, %#x): errno %d", (int)tid, mask, errno);
+    }
+    return 0;
 }
 static void aff_check(void) {
-    static unsigned r_was, a_was;
+    static unsigned r_was, a_was, e_was, g_was, tick;
+    static int fb_was;
+    int retry = (++tick & 255) == 0;
+    unsigned pvr = V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY;
     unsigned r = (unsigned)VKA_ENV("DM_VK_AFF_REPLAY", 0), a = (unsigned)VKA_ENV("DM_VK_AFF_ALL", 0);
-    if (a != a_was) { a_was = a; if (a) { DIR *d = opendir("/proc/self/task"); struct dirent *e; int n = 0;
-            while (d && (e = readdir(d))) if (e->d_name[0] != '.') { aff_set((pid_t)atoi(e->d_name), a); n++; }
+    unsigned e = (unsigned)VKA_ENV("DM_VK_AFF_ENC", 0), g = (unsigned)VKA_ENV("DM_VK_AFF_GUEST", 0);
+    (void)pvr;
+    if (a != a_was) { a_was = a; if (a) { DIR *d = opendir("/proc/self/task"); struct dirent *de; int n = 0;
+            while (d && (de = readdir(d))) if (de->d_name[0] != '.') { aff_set((pid_t)atoi(de->d_name), a); n++; }
             if (d) closedir(d); VLOG("DM_VK_AFF_ALL=%#x: %d threads", a, n); } }
-    if (r != r_was) { r_was = r; if (r) { aff_set(0, r); VLOG("DM_VK_AFF_REPLAY=%#x", r); } }
+    if (r != r_was || (r && retry)) {
+        int ch = r != r_was, fb0 = fb_was; r_was = r;
+        fb_was = r ? aff_set(0, r) : 0;
+        if (r && (ch || fb_was != fb0)) VLOG("DM_VK_AFF_REPLAY=%#x%s", r, fb_was ? " (fallback cpu6)" : "");
+    }
+    if (fb_was && pvr) { if (e == 64) e = 32; if (g == 60) g = 28; }
+    if (e != e_was || (e && retry)) {
+        if (!e) { e_was = 0; }
+        else { int etid = vka_enc_tid(); if (etid > 0) { int ch = e != e_was; e_was = e; aff_set((pid_t)etid, e); if (ch) VLOG("DM_VK_AFF_ENC=%#x (tid %d)", e, etid); } }
+    }
+    if (g != g_was || (g && retry)) {
+        int ch = g != g_was; g_was = g;
+        if (g) {
+            DIR *d = opendir("/proc/self/task"); struct dirent *de; int n = 0;
+            while (d && (de = readdir(d))) if (de->d_name[0] != '.') {
+                char p[64], nm[32] = ""; snprintf(p, sizeof p, "/proc/self/task/%s/comm", de->d_name);
+                FILE *f = fopen(p, "re"); if (f) { if (fgets(nm, sizeof nm, f)) nm[strcspn(nm, "\n")] = 0; fclose(f); }
+                if (!strncmp(nm, "0x", 2) || !strncmp(nm, "NVN queue", 9)) { aff_set((pid_t)atoi(de->d_name), g); n++; }
+            }
+            if (d) closedir(d); if (ch) VLOG("DM_VK_AFF_GUEST=%#x: %d threads", g, n);
+        }
+    }
 }
 // ---------- Queue dependencies (vka_qsched.h), on the worker thread ----------
 uint64_t vka_rp_sub_commit_sig(uint64_t reserved, uint64_t signal);   // vka_exec.c

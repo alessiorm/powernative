@@ -75,7 +75,15 @@ enum { NQ_COMMANDS, NQ_EVENT, NQ_SYNC, NQ_FENCE, NQ_PRESENT };
 static nq_receipt *nq_new(void) { nq_receipt *r=calloc(1,sizeof *r); if(!r) die("queue receipt allocation failed"); r->refs=1; return r; }
 static void nq_put(nq_receipt *r) { if(r && !--r->refs) free(r); }
 static void nq_set_sync(sync_t *s,nq_receipt *r) { if(s->fenced==3) nq_put((nq_receipt *)(uintptr_t)s->fence); r->refs++; s->fence=(uintptr_t)r; s->fenced=3; }
-void nvn_sync_release(sync_t *s) { pthread_mutex_lock(&nq_mu); if(s->fenced==3) nq_put((nq_receipt *)(uintptr_t)s->fence); s->fenced=0; s->fence=0; pthread_mutex_unlock(&nq_mu); }
+static int nq_bypass_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("DM_NQ_BYPASS");
+        v = e && *e ? atoi(e) != 0 : 0;
+    }
+    return v;
+}
+void nvn_sync_release(sync_t *s) { if(nq_bypass_on() && s->fenced!=3) { s->fenced=0; s->fence=0; return; } pthread_mutex_lock(&nq_mu); if(s->fenced==3) nq_put((nq_receipt *)(uintptr_t)s->fence); s->fenced=0; s->fence=0; pthread_mutex_unlock(&nq_mu); }
 static nq_queue *nq_get(queue_t *q) {
     nq_queue *p=nq_queues; while(p && p->serial!=q->serial) p=p->next;
     if(!p) { p=calloc(1,sizeof *p); if(!p) die("queue state allocation failed"); p->serial=q->serial; p->origin=q->origin_ll; p->next=nq_queues; nq_queues=p; }
@@ -104,7 +112,14 @@ static void nq_event_publish(volatile uint32_t *word,unsigned mode,uint32_t valu
     }
     pthread_cond_broadcast(&nq_cv); pthread_mutex_unlock(&nq_mu);
 }
-void nvn_event_publish(volatile uint32_t *word,unsigned mode,uint32_t value) { nq_event_publish(word,mode,value,0); }
+void nvn_event_publish(volatile uint32_t *word,unsigned mode,uint32_t value) {
+    if(nq_bypass_on()) {
+        if(word) { if(mode==1) __atomic_fetch_add(word,value,__ATOMIC_SEQ_CST); else __atomic_store_n(word,value,__ATOMIC_SEQ_CST); }
+        mtl_event_cpu_signal();
+        return;
+    }
+    nq_event_publish(word,mode,value,0);
+}
 void nvn_event_publish_gpu(volatile uint32_t *word,unsigned mode,uint32_t value,uint64_t fence) { nq_event_publish(word,mode,value,fence); }
 static void nq_snapshot_sync(nq_node *n,const sync_t *s) {
     n->wait_kind=s->fenced; n->wait_fence=s->fence;
@@ -239,6 +254,21 @@ static void nq_wait_recorded(nq_queue *q, nq_receipt *r) {
 #endif
 static void nq_enqueue(nq_queue *q,nq_job *j) { if(q->last) q->last->next=j; else q->first=j; q->last=j; nq_put(q->tail); q->tail=j->receipt; q->tail->refs++; pthread_cond_broadcast(&nq_cv); }
 void nvn_queue_submit(queue_t *q,int count,const uint64_t *handles) {
+    if(nq_bypass_on()) {
+        if(count<=0) return;
+        dm_host_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush();
+        dm_host_work++; mtl_prepare(); dm_host_work--;
+        gfx_enter(); nq_cost cost=nq_cost_begin();
+        mtl_set_frame(dm_nvn_frame_count());
+        mtl_queue_activate(q->serial); mtl_set_queue_origin_lower_left(q->origin_ll);
+        nvn_cap_submit(count,handles);
+        mtl_sub_begin(); nvn_ft_poll(); mtl_sub_index(handles,count);
+        mtl_exec_rest(NULL,0);
+        for(int i=0;i<count;i++) mtl_exec((const uint8_t *)(uintptr_t)handles[i]);
+        (void)mtl_sub_commit();
+        nq_cost_end(cost); gfx_leave(); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
+        return;
+    }
     pthread_once(&nq_once,nq_start); nq_job *j=calloc(1,sizeof *j); if(!j) die("queue job allocation failed"); j->receipt=nq_new();
     j->objects.klen=16; j->frame=dm_nvn_frame_count();
     // No scheduler lock while copying descriptors or resolving shader libraries.
@@ -257,6 +287,17 @@ void nvn_queue_submit(queue_t *q,int count,const uint64_t *handles) {
 // The window retains this logical receipt until it reacquires or finalizes that image.
 // Only replay turns it into a physical display ticket; present never waits on the guest thread.
 uint64_t nvn_queue_present(queue_t *q,const tex_t *t,double period,const int crop[4]) {
+    if(nq_bypass_on()) {
+        dm_host_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush();
+        dm_host_work++; mtl_prepare(); dm_host_work--;
+        gfx_enter(); nq_cost cost=nq_cost_begin();
+        mtl_set_frame(dm_nvn_frame_count());
+        mtl_queue_activate(q->serial); mtl_set_queue_origin_lower_left(q->origin_ll);
+        nvn_cap_present(t,crop);
+        uint64_t present=mtl_present(t,period,crop);
+        nq_cost_end(cost); gfx_leave(); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
+        return present;
+    }
     nvn_cap_queue(q->serial,0);
     pthread_once(&nq_once,nq_start); nq_job *j=calloc(1,sizeof *j); if(!j) die("queue present allocation failed");
     j->receipt=nq_new(); j->frame=dm_nvn_frame_count(); nq_node *n=nq_append(j,NQ_PRESENT);
@@ -265,19 +306,31 @@ uint64_t nvn_queue_present(queue_t *q,const tex_t *t,double period,const int cro
     nq_queue *qq=nq_get(q); nq_enqueue(qq,j); NQ_WAIT_RECORDED(qq,j->receipt); pthread_mutex_unlock(&nq_mu); return ticket;
 }
 void nvn_queue_present_release(uint64_t ticket) {
-    if(!ticket) return; pthread_mutex_lock(&nq_mu); nq_put((nq_receipt *)(uintptr_t)ticket); pthread_mutex_unlock(&nq_mu);
+    if(!ticket || nq_bypass_on()) return; pthread_mutex_lock(&nq_mu); nq_put((nq_receipt *)(uintptr_t)ticket); pthread_mutex_unlock(&nq_mu);
 }
 void nvn_queue_present_wait(uint64_t ticket) {
-    if(!ticket) return; nq_receipt *r=(nq_receipt *)(uintptr_t)ticket;
+    if(!ticket) return;
+    if(nq_bypass_on()) { mtl_present_wait(ticket); return; }
+    nq_receipt *r=(nq_receipt *)(uintptr_t)ticket;
     pthread_mutex_lock(&nq_mu); while(!r->published) pthread_cond_wait(&nq_cv,&nq_mu); uint64_t physical=r->present; pthread_mutex_unlock(&nq_mu);
     if(physical) mtl_present_wait(physical);
 }
 void nvn_queue_fence(queue_t *q,sync_t *s) {
+    if(nq_bypass_on()) {
+        (void)q;
+        if(s->fenced==3) { pthread_mutex_lock(&nq_mu); nq_put((nq_receipt *)(uintptr_t)s->fence); pthread_mutex_unlock(&nq_mu); }
+        s->fenced=1; s->fence=mtl_last_fence();
+        return;
+    }
     pthread_mutex_lock(&nq_mu); nq_queue *p=nq_get(q);
     if(p->tail) nq_set_sync(s,p->tail); else { if(s->fenced==3) nq_put((nq_receipt *)(uintptr_t)s->fence); s->fenced=1; s->fence=p->physical; }
     pthread_mutex_unlock(&nq_mu);
 }
 int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
+    if(nq_bypass_on() && s->fenced!=3) {
+        if(!s->fenced) return 0;
+        return (s->fenced==2 ? mtl_wait_acq : mtl_wait)(s->fence,timeout);
+    }
     uint64_t start=now_ns(),fence=0; pthread_mutex_lock(&nq_mu);
     while(!nq_sync_encoded(s,&fence)) {
         uint64_t elapsed=now_ns()-start; if(timeout!=UINT64_MAX && elapsed>=timeout) { pthread_mutex_unlock(&nq_mu); return 0; }
@@ -288,12 +341,21 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
     return mtl_wait(fence,timeout==UINT64_MAX?timeout:elapsed>=timeout?0:timeout-elapsed);
 }
 void nvn_queue_wait_sync(queue_t *q,const sync_t *s) {
+    if(nq_bypass_on()) {
+        if(s && s->fenced && s->fence) mtl_queue_wait_fence(q->serial,s->fence);
+        return;
+    }
     nvn_cap_queue(q->serial,1);
     pthread_once(&nq_once,nq_start); nq_job *j=calloc(1,sizeof *j); if(!j) die("queue wait allocation failed"); j->receipt=nq_new();
     pthread_mutex_lock(&nq_mu); nq_snapshot_sync(nq_append(j,NQ_SYNC),s); nq_enqueue(nq_get(q),j); pthread_mutex_unlock(&nq_mu);
 }
-void nvn_queue_finish(queue_t *q) { sync_t s={0}; nvn_queue_fence(q,&s); nvn_sync_wait(&s,UINT64_MAX); nvn_sync_release(&s);
+void nvn_queue_finish(queue_t *q) {
+    if(nq_bypass_on()) { (void)q; mtl_finish(); mtl_present_flush(); return; }
+    sync_t s={0}; nvn_queue_fence(q,&s); nvn_sync_wait(&s,UINT64_MAX); nvn_sync_release(&s);
     pthread_mutex_lock(&nq_mu); uint64_t present=nq_get(q)->present; pthread_mutex_unlock(&nq_mu);
     if(present) mtl_present_wait(present);
 }
-void nvn_queue_forget(queue_t *q) { nvn_queue_finish(q); pthread_mutex_lock(&nq_mu); nq_queue **p=&nq_queues; while(*p && (*p)->serial!=q->serial) p=&(*p)->next; if(*p) { nq_queue *old=*p; *p=old->next; nq_put(old->tail); free(old); } pthread_mutex_unlock(&nq_mu); }
+void nvn_queue_forget(queue_t *q) {
+    if(nq_bypass_on()) { nvn_queue_finish(q); return; }
+    nvn_queue_finish(q); pthread_mutex_lock(&nq_mu); nq_queue **p=&nq_queues; while(*p && (*p)->serial!=q->serial) p=&(*p)->next; if(*p) { nq_queue *old=*p; *p=old->next; nq_put(old->tail); free(old); } pthread_mutex_unlock(&nq_mu);
+}

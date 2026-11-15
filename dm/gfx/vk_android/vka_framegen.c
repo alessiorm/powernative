@@ -167,7 +167,8 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     { int lim = &nxhost_fps_limit_get ? nxhost_fps_limit_get() : 0; if (lim > 0 && period < 1.0 / lim) period = 1.0 / lim; }
     // The window's frame rate: a shorter output period at once, a longer one only after it held for 2 s. DKB switches its own present interval between 1 and 2 (60 and
     // 30 fps) many times a minute, and each switch would change the panel's mode (120 <-> 60 Hz); the generated frames are paced by hold, not by the panel's rate
-    double want = target > 0 ? 1.0 / target : period / (mult < 2 ? 2 : mult > 4 ? 4 : mult), tnow = mono_s();
+    int win_fps = target > 0 && target < 60 ? 60 : target;
+    double want = win_fps > 0 ? 1.0 / win_fps : period / (mult < 2 ? 2 : mult > 4 ? 4 : mult), tnow = mono_s();
     if (F.out_period <= 0 || want < F.out_period - 1e-4) { F.out_period = want; F.longer_since = 0; }
     else if (want > F.out_period + 1e-4) { if (!F.longer_since) F.longer_since = tnow; else if (tnow - F.longer_since >= 2.0) { F.out_period = want; F.longer_since = 0; } }
     else F.longer_since = 0;
@@ -186,13 +187,14 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
         if (!rebuild(e, flow)) { vka_tex_drop(im); unavailable("%s", "the frame generation chain could not be made (see the [RED] lines)"); vka_fps_fg(-1, 1); return 0; }
     }
     F.pacer.decoupled = &nxhost_fps_decoupled && nxhost_fps_decoupled();   // the game's speed follows its measured rate (hle_fpslock.c sead_rate), not only held by the limiter
-    F.pacer.min_base = (float)VKA_ENV("DM_LSFG_MIN_FPS", 30);   // its floor (live)
+    int def_min = target > 0 && target <= 30 ? (target * 45 / 100 > 10 ? target * 45 / 100 : 10) : 30;
+    F.pacer.min_base = (float)VKA_ENV("DM_LSFG_MIN_FPS", def_min);   // its floor (live)
     lsfg_plan plan = lsfg_pacer_plan(&F.pacer, LSFG_MAX_GENERATIONS, mult, target, mono_s());
-    uint64_t count = F.count++;
-    int warm = plan.warm && count + 1 >= 2;
+    int warm = plan.warm;
     F.warm_streak = warm ? F.warm_streak + 1 : 0;
-    size_t ng = warm && F.warm_streak >= 2 ? plan.generations : 0;
+    size_t ng = warm && F.warm_streak >= 3 ? plan.generations : 0;
     if (ng > LSFG_MAX_GENERATIONS) ng = LSFG_MAX_GENERATIONS;
+    if (warm && ng < plan.generations) F.pacer.issued = ng;
     // The panel shows one image a refresh (FIFO): more images per game frame than refreshes in the game's period hold the present thread, and the game behind it, to a
     // fraction of its rate. The window asks for the output rate (out_period above), but the system may keep the panel lower: on the Honor phone (LTPO) it sometimes stayed at
     // 60 Hz with the request for 120, and x2 held Donkey Kong Bananza's 60 fps menus at 30 fps (its level was reached 18 s later, int-792f6e4d t1). Generated frames only
@@ -209,6 +211,17 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
         size_t fit = n < 1.9 ? 0 : (size_t)(n + 0.1) - 1;
         if (ng > fit) { ng = fit; capped = 1; F.pacer.issued = ng; }   // the pacer counts what was generated (its unloaded rate is measured on frames without)
     }
+    if (!warm && !ng) {
+        vka_tex_drop(im);
+        *out_period = 0;
+        int met = target > 0 && F.pacer.smoothed_interval > 0 && 1.0f / F.pacer.smoothed_interval >= target * 0.95f;
+        static int was_met = -1;
+        if (atomic_exchange(&g_state, 2) != 2 || met != was_met) reason("%s", met ? "on, standby (target met)" : "on, waiting for a steady frame rate");
+        was_met = met;
+        vka_fps_fg(2, 1);
+        return 0;
+    }
+    uint64_t count = F.count++;
 
     unsigned k = F.fi++ % NFG;
     if (!F.fr[k].cb) {
@@ -244,14 +257,14 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     // A hold within 0.15 refresh of a whole number of refreshes is that number: the measured interval runs a little long (34 ms at a 30 fps frame step), and a hold of 17 ms on a
     // 16.7 ms panel let each image's desired time (vka_present.c, the previous one's plus the hold) drift across a refresh every few dozen frames, two images in one refresh
     if (ng && rns) { double r = *hold * 1e9 / (double)rns, w = floor(r + 0.5); if (w >= 1 && fabs(r - w) <= 0.15) *hold = w * (double)rns / 1e9; }
-    int st2 = ng ? 1 : 2;
+    int st2 = (ng || (warm && F.warm_streak >= 3 && !capped && target > 0)) ? 1 : 2;
     static int was_capped;
     if (atomic_exchange(&g_state, st2) != st2 || (st2 == 2 && capped != was_capped)) {
         char why[96]; snprintf(why, sizeof why, "on, the display runs at %.0f Hz: no refresh left for a generated frame", rns ? 1e9 / (double)rns : 0.0);
         reason("%s", st2 == 1 ? "generating" : capped ? why : "on, waiting for a steady frame rate");
         static int ncap; if (st2 == 2 && capped && ncap++ < 4) VLOG("frame generation: not generating, %s (game frame period %.1f ms, measured %.1f ms)", why + 4, period * 1e3, F.pacer.smoothed_interval * 1e3);
-        static int logged; if (st2 == 1 && !logged) { logged = 1; VLOG("frame generation: first %zu generated frame(s), game frame interval %.1f ms", ng, interval * 1e3); }
     }
+    static int logged; if (ng && !logged) { logged = 1; VLOG("frame generation: first %zu generated frame(s), game frame interval %.1f ms", ng, interval * 1e3); }
     was_capped = st2 == 2 && capped;
     vka_fps_fg(st2, (int)ng + 1);
     return (int)ng;

@@ -53,8 +53,9 @@ static void update_limit(lsfg_pacer *p, double now, float base_rate, float targe
         // A base slowed by the generation's own GPU work is a loss where the game locks to 60 / 30 (or would run slower). A decoupled game keeps its speed at any
         // rate and uses the whole GPU, so any generation slows it: there the probe is kept while the game stays at min_base or more (DM_LSFG_MIN_FPS) (its controls
         // answer at the base rate) and shows more frames (the two checks above)
+        float retention = target_rate <= 30.0f ? 0.65f : UNLOADED_BASE_RETENTION;
         int emulation_slowed = p->decoupled ? base_rate < p->min_base
-                                            : p->unloaded_base_rate > 0 && base_rate < p->unloaded_base_rate * UNLOADED_BASE_RETENTION;
+                                            : p->unloaded_base_rate > 0 && base_rate < p->unloaded_base_rate * retention;
         if (throughput_regressed || collapsed_for_marginal_gain || emulation_slowed) {
             p->limit = p->probe_previous_limit;
             p->probe_failures = p->probe_failures + 1 < MAX_PROBE_FAILURES ? p->probe_failures + 1 : MAX_PROBE_FAILURES;
@@ -122,7 +123,8 @@ lsfg_plan lsfg_pacer_plan(lsfg_pacer *p, size_t capacity, int multiplier, int ta
     update_limit(p, now, 1.0f / p->smoothed_interval, target, ceiling);
     size_t allowed = zmin(p->limit, ceiling);
     float desired_outputs = p->smoothed_interval * target;
-    if (!allowed || desired_outputs <= 1.0f) { p->output_credit = 0; return none; }
+    // Standby once the game is already within TARGET_SATISFIED_RATIO of target (e.g. >= 28.5 fps for a 30 fps target) so shared passes don't run for tiny jitter
+    if (!allowed || desired_outputs <= 1.0f / TARGET_SATISFIED_RATIO) { p->output_credit = 0; return none; }
     p->output_credit += desired_outputs;
     size_t outputs = (size_t)floorf(p->output_credit + CREDIT_EPSILON); if (outputs < 1) outputs = 1;
     size_t generations = zmin(outputs - 1, allowed);

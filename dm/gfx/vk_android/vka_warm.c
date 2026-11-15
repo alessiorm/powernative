@@ -144,12 +144,16 @@ static int warm_auto_update(void) {
     W.last_gap_ms = gap_ms;
 
     int target_k = 0;
+    int push = 0;
     if (util <= 0.85 && gap_ms >= 5.0) {
-        double target_warm_ms = (gap_ms - 4.0) * 0.65;
-        if (target_warm_ms > 5.5) target_warm_ms = 5.5;
+        push = (W.ema_span_ms > 32.5 && gap_ms >= 12.0) || (W.ema_frame_ms > 38.0 && gap_ms >= 16.0);
+        double scale = push ? 0.78 : 0.65, cap_ms = push ? 13.5 : 5.5;
+        int cap_k = push ? 300 : 150;
+        double target_warm_ms = (gap_ms - 4.0) * scale;
+        if (target_warm_ms > cap_ms) target_warm_ms = cap_ms;
         if (target_warm_ms > 0.0) {
             target_k = (int)(target_warm_ms * (100.0 / 4.5));
-            if (target_k > 150) target_k = 150;
+            if (target_k > cap_k) target_k = cap_k;
         }
     }
 
@@ -159,7 +163,7 @@ static int warm_auto_update(void) {
     }
     if (W.cooldown > 0) {
         W.cooldown--;
-    } else if (W.cur_k > 0 && W.prev_span_ms > 0.0 && W.ema_span_ms > W.prev_span_ms + 3.0 && W.ema_gpu_ms <= W.prev_gpu_ms + 1.5) {
+    } else if (!push && W.cur_k > 0 && W.prev_span_ms > 0.0 && W.ema_span_ms > W.prev_span_ms + 3.0 && W.ema_gpu_ms <= W.prev_gpu_ms + 1.5) {
         W.cur_k = (W.cur_k * 3) / 4;
         W.cooldown = 10;
     } else {

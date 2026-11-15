@@ -534,7 +534,7 @@ void vka_rp_sub_begin(void) {
     // Also 40 for Donkey Kong Bananza on PowerVR: live 600/40/150/600 in a level (720p, ~3,600 draws, 2026-11-12): 23.3-25.5 / 26.0-27.0 / 24.2-25.4 / 22.5-22.8 fps,
     // recording start to GPU end ~47 -> ~39 ms. Not for every game on PowerVR: Ocarina of Time (GPU-bound, 67 ms) gained nothing, 13.0-13.4 against 12.9-13.8 fps,
     // and its recording grew 3-10 ms (39 -> 45 submits a frame)
-    int ch_def = V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY && (DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000) || DM_GAME_PROGRAM_ID == UINT64_C(0x040074A01BF12000)) ? 40 : 600;
+    int ch_def = V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? (DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000) ? 40 : DM_GAME_PROGRAM_ID == UINT64_C(0x040074A01BF12000) ? 200 : 600) : 600;
     g_chunk_draws = VKA_ENV("DM_VK_CHUNK", ch_def);   // live: from the next submission
     g_nx = 0; g_chunk_d0 = g_stat_draws;
     g_t_begin += now_ns() - tb0;
@@ -620,8 +620,8 @@ static inline void chunk_check(void) {
     if (!g_cb || g_nx >= NCHUNK) return;   // no part left: chunk() would do nothing and leave the draw count, so every later draw would end its pass
     uint64_t in = g_stat_draws - g_chunk_d0;
     if (g_chunk_draws > 0 && in >= (uint64_t)g_chunk_draws && vka_rp_split_ok(&S.rt, S.has_rt)) { vka_rp_end(); chunk(); return; }
-    // On PowerVR TBDR splitting an open pass mid-draw forces an extra DRAM store + barrier + load per split; default 0 there, 600 elsewhere (live)
-    int cp_def = V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 0 : 600;
+    // 450-draw pass chunking on PowerVR: beats 0 and 600 in live DKB Unterebene 100 (reduces start->GPU end to 32.2 ms p50 / 36.1 ms p90 even at ~9,280 draws)
+    int cp_def = 450;
     int cp = VKA_ENV("DM_VK_CHUNK_PASS", cp_def);
     if (cp > 0 && in >= (uint64_t)cp && vka_rp_open_for(&S.rt, S.has_rt)) {
         uint32_t w = 0, h = 0; int dep = vka_rp_depth(&w, &h);
