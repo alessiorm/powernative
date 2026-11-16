@@ -308,7 +308,7 @@ final class Switch2GameSheet {
         int ds = Math.round(7 * dp);
         p.addView(d, new LinearLayout.LayoutParams(ds, ds));
         TextView t = new TextView(act);
-        t.setText(text);
+        t.setText(text.toString().replaceFirst("^[\\s•·]+", ""));   // the launcher's status starts with its own bullet: the coloured dot stands for it
         t.setTextColor(P.ink2);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         t.setTypeface(Typeface.create(Typeface.SANS_SERIF, 600, false));
