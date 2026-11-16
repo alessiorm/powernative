@@ -38,7 +38,7 @@ static struct {
 } H;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static APerformanceHintSession *g_s; static int g_state;   // 0 not tried, 1 usable, -1 not available / off
-enum { MAXT = 16 };
+enum { MAXT = 24 };   // (16 until 2026-11-16: DKB's main, job and execute threads with the replay's own need about 17)
 static int32_t g_tid[MAXT]; static uint8_t g_guest[MAXT]; static int g_nt, g_dirty, g_guests_off;   // g_guest: added by adpf_guests; g_guests_off: a session with them was refused
 static int64_t g_target = 16666667;
 
@@ -118,7 +118,7 @@ void vka_perf_thread(int nice) {
 // The game's own busy threads into the session too (DM_VK_ADPF_GUESTS, live, default 1; 0 adds no more). Echoes of Wisdom on the Pixel 10 Pro XL (Perfetto, 2026-11-11): the main
 // thread slept 6.4 of 10 s waiting for its job threads, those waited ~0.85 s each for a core, and the cores they ran on averaged 587-698 of 3052 MHz: the session held only
 // the submitting and replay threads, so nothing told the governor the job threads carry the frame. Every 2 s the sampler (ts_main) adds the guest threads ("0x<handle> …",
-// hle_thread.c) that ran at least 10 % of that window, while the session has room (16 threads), and those under 2 % leave again
+// hle_thread.c) that ran at least DM_VK_ADPF_GUEST_PCT % of that window (10, 4 on PowerVR), while the session has room (24 threads), and those under 2 % leave again
 // (adpf_guests, after the sampler below)
 // Once per frame, on the thread that presents (mtl_present): the present period the game asked for, and this thread's CPU time since its last present as the work done
 // DM_VK_ADPF_SPAN=p (live; default 0 = off): the reports with GPU time say how long the frame's work took, not how long the frame was shown. Without it the total
@@ -478,7 +478,11 @@ static void adpf_guests(const tsnap *base, const tsnap *now) {
     for (int i = 0; i < now->n; i++) {
         uint64_t prev = 0; for (int j = 0; j < base->n; j++) if (base->e[j].tid == now->e[i].tid) { prev = base->e[j].ns; break; }
         uint64_t d = now->e[i].ns > prev ? now->e[i].ns - prev : 0;
-        if (d * 10 < win) continue;
+        // DM_VK_ADPF_GUEST_PCT=<n> (live; default 10, 4 on PowerVR): the share of the window a game thread must run to join. Donkey Kong Bananza's heavy area on the Pixel 10 Pro
+        // XL (Perfetto, 2026-11-16): its five GameUpdate job threads ran 8-9 % each and its ExecuteD threads ~4.5 %, so none joined; the main thread waited on them over 3,000 times a
+        // second, they waited ~12 % for a core, and the cores averaged 1.7 of 3.05 GHz
+        int pct = VKA_ENV("DM_VK_ADPF_GUEST_PCT", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 4 : 10); if (pct < 1) pct = 1;
+        if (d * 100 < win * (uint64_t)pct) continue;
         char path[64], nm[32] = ""; snprintf(path, sizeof path, "/proc/self/task/%d/comm", now->e[i].tid);
         FILE *f = fopen(path, "re"); if (f) { if (fgets(nm, sizeof nm, f)) nm[strcspn(nm, "\n")] = 0; fclose(f); }
         if (strncmp(nm, "0x", 2)) continue;   // the game's threads only (the replay's own join through vka_perf_thread)
