@@ -1868,6 +1868,18 @@ NVN(nvnWindowSetPresentInterval, void, NVNwindow *w, int v) {
 }
 NVN(nvnWindowSetCrop, void, NVNwindow *w, int x, int y, int ww, int hh) {
     win_t *o = (win_t *)w; int v[4] = {x, y, ww, hh};
+    // A window the host resized (DM_WINDOW_SIZE, loader.c window_apply) is shown whole: the game's crop is for its own window size. Donkey Kong Bananza sets a 1920x1080
+    // crop when it goes handheld while it keeps drawing the whole window: at 640x360 the present read 1920x1080 out of 640x360 and smeared the edges over the screen
+    // (2026-11-16). DM_WINDOW_CROP=1: the game's crop as it is
+    { const char *ws = getenv("DM_WINDOW_SIZE"), *wc = getenv("DM_WINDOW_CROP");
+      if (ws && *ws && !(wc && atoi(wc)) && o->ntex && o->tex[0]) {
+          int tw = (int)CTX(o->tex[0])->d.width, th = (int)CTX(o->tex[0])->d.height;
+          if (tw > 0 && th > 0 && (x || y || ww != tw || hh != th)) {
+              int whole[4] = {0, 0, tw, th};
+              if (memcmp(o->crop, whole, sizeof whole)) LOG("[nvn] WindowCrop %d,%d %dx%d of a window the host resized to %dx%d: shown whole (DM_WINDOW_CROP=1: as the game asks)", x, y, ww, hh, tw, th);
+              memcpy(v, whole, sizeof v); x = 0; y = 0; ww = tw; hh = th;
+          }
+      } }
     if (memcmp(o->crop, v, sizeof v)) LOG("[nvn] WindowCrop %d,%d %dx%d", x, y, ww, hh);
     memcpy(o->crop, v, sizeof v);
 }
