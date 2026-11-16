@@ -60,3 +60,6 @@ typedef struct {
     float mul[2], add[2], z_vk, z_gl, w;
 } vka_vs_cover;
 void vka_spv_vs_cover(const uint32_t *w, size_t nw, vka_vs_cover *out);
+// DM_VK_FP16: every float operation's result in a pixel (stages 1) or pixel / compute (2) module decorated RelaxedPrecision: malloc'd (*out_nw words, *count results), NULL
+// when there is nothing to do (vka_spvpatch.c)
+uint32_t *vka_spv_relax(const uint32_t *w, size_t nw, int stages, size_t *out_nw, size_t *count);

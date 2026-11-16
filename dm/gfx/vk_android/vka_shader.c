@@ -66,6 +66,13 @@ static uint32_t *spv_get(const vka_shlib *L, const dmsh_vk_module *m, size_t *nb
         size_t on = 0; uint32_t *o = vka_spv_front_flip(w, n / 4, ffm, &on);
         if (o) { free(w); w = o; n = on * 4; static _Atomic int k; if (!atomic_fetch_add(&k, 1)) VLOG("gl_FrontFacing %s in the pixel shaders that read it (DM_VK_FRONT_FLIP=%d)", ffm == 2 ? "always front" : "negated", ffm); }
     }
+    // DM_VK_FP16 (restart; experiment, default 0): 1 = pixel shaders' float operations RelaxedPrecision (the driver may run them at 16 bits), 2 = also compute shaders
+    int f16 = w ? VKA_ENV("DM_VK_FP16", 0) : 0;
+    if (f16 == 1 || f16 == 2) {
+        size_t on = 0, cnt = 0; uint32_t *o = vka_spv_relax(w, n / 4, f16, &on, &cnt);
+        if (o) { free(w); w = o; n = on * 4; static _Atomic uint64_t mods, ops; uint64_t m = atomic_fetch_add(&mods, 1) + 1, t = atomic_fetch_add(&ops, cnt) + cnt;
+                 if (!(m & (m - 1))) VLOG("DM_VK_FP16=%d: %llu modules, %llu float results RelaxedPrecision", f16, (unsigned long long)m, (unsigned long long)t); }
+    }
     gmcache_fit(&w, &n);
     if (w && nb) *nb = n;
     return w;

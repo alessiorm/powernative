@@ -1784,3 +1784,38 @@ void vka_spv_vs_cover(const uint32_t *w, size_t nw, vka_vs_cover *out) {
 cleanup:
     free(loc); free(spec); free(cint); free(ty); free(is_int); free(is_blk); free(vec); free(fval); free(vlen);
 }
+// vka_spv_relax (DM_VK_FP16, an experiment: what would 16-bit floats give on PowerVR): the result of every float operation in a pixel module (stages 1) or a pixel or
+// compute module (stages 2) decorated RelaxedPrecision, which lets the driver run it at 16 bits: arithmetic, GLSL.std.450 functions, composites, selects, phis,
+// derivatives and texture samples. Loads, conversions and bit casts stay 32 bits (packed data, gl_FragCoord); a module with a vertex-like entry point is left alone
+// (positions). A malloc'd copy (*out_nw words, *count results decorated); NULL when there is nothing to do or the module is not understood
+// shortcut: all or nothing per module, no check of what a value is used for (texture coordinates of big textures lose precision); upgrade to a per-use analysis if it pays
+static int relax_pre(uint32_t op) { switch (op) { case 2: case 3: case 4: case 5: case 6: case 7: case 8: case 10: case 11: case 14: case 15: case 16: case 17: case 71: case 72:
+    case 73: case 74: case 75: case 317: case 330: case 331: case 332: case 5632: case 5633: return 1; } return 0; }
+static int relax_op(uint32_t op) { return op == 12 || op == 127 || op == 129 || op == 131 || op == 133 || op == 136 || op == 138 || op == 141 || (op >= 142 && op <= 148) ||
+    (op >= 77 && op <= 82) || op == 169 || op == 245 || (op >= 87 && op <= 98) || (op >= 207 && op <= 215); }
+uint32_t *vka_spv_relax(const uint32_t *w, size_t nw, int stages, size_t *out_nw, size_t *count) {
+    if (nw < 5 || w[0] != 0x07230203 || w[3] > (1u << 24)) return NULL;
+    uint32_t bound = w[3]; uint8_t *isf = calloc(bound ? bound : 1, 1); if (!isf) return NULL;
+    size_t at = 0, n = 0; int ok = 0, bad = 0, infn = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16; if (!len || i + len > nw) { bad = 1; break; }
+        if (op == 15 && len >= 2) { if (w[i + 1] == 4 || (stages >= 2 && w[i + 1] == 5)) ok = 1; else bad = 1; }
+        else if (op == 22 && len >= 3 && w[i + 1] < bound && w[i + 2] == 32) isf[w[i + 1]] = 1;
+        else if ((op == 23 || op == 24) && len >= 4 && w[i + 1] < bound && w[i + 2] < bound && isf[w[i + 2]]) isf[w[i + 1]] = 1;
+        if (!at && !relax_pre(op)) at = i;
+        if (op == 54) infn = 1;
+        if (infn && relax_op(op) && len >= 3 && w[i + 1] < bound && isf[w[i + 1]]) n++;
+        i += len;
+    }
+    uint32_t *o = !bad && ok && n && at ? malloc((nw + 3 * n) * 4) : NULL;
+    if (!o) { free(isf); return NULL; }
+    memcpy(o, w, at * 4); size_t k = at; infn = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (op == 54) infn = 1;
+        if (infn && relax_op(op) && len >= 3 && w[i + 1] < bound && isf[w[i + 1]]) { o[k++] = 3u << 16 | 71; o[k++] = w[i + 2]; o[k++] = 0; }
+        i += len;
+    }
+    memcpy(o + k, w + at, (nw - at) * 4); k += nw - at;
+    free(isf); *out_nw = k; *count = n; return o;
+}
