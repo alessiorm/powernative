@@ -374,6 +374,8 @@ void vka_dobj_census(uint64_t frame);   // DM_VK_DISP_OBJ: the dispatch objects 
 extern int vka_gp_active;
 int vka_gp_split(void);   // DM_VK_GPUPROF_SPLIT of the frame being profiled, 0 when none is
 void vka_gp_mark(VkCommandBuffer cb, const char *file, int line);
+void vka_gp_calib_init(int khr);       // VK_KHR (1) / EXT (0) calibrated timestamps enabled: DM_VK_GPUPROF puts its timestamps on the host clock (vka_gprof.c)
+void vka_gp_submitted(VkCommandBuffer cb);   // a command buffer reached vkQueueSubmit (vka_dev.c submit_now): the profiled frame's part submit time
 void vka_gp_pass(const char *desc);
 void vka_gp_note(char k, uint64_t key, uint64_t pkey, uint64_t work);   // DM_VK_GPUPROF: a draw ('v' / 'm') or dispatch ('c') in the open step
 void vka_gp_part(VkCommandBuffer cb);

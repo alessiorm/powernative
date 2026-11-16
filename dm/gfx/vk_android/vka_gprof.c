@@ -15,12 +15,13 @@
 #include "vka.h"
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 enum { NQ = 8192, DESC = 96 };   // NQ: room for DM_VK_GPUPROF_SPLIT=1 over a frame of ~4,000 draws
 enum { NK = 4 };
 typedef struct { char k; uint64_t key, pkey; uint32_t n; uint64_t work; } gp_key;   // k: 'v' vertex draw, 'm' mesh draw, 'c' dispatch
 typedef struct { uint32_t nv, nm, nc, nk; gp_key key[NK]; } gp_what;
-typedef struct { const char *file; int line; int kind; uint64_t draws, passes, ops; char desc[DESC]; gp_what w; } gp_mark;   // kind: 0 barrier, 1 submission start, 2 part start, 3 commit
+typedef struct { const char *file; int line; int kind; uint64_t draws, passes, ops, cpu; char desc[DESC]; gp_what w; } gp_mark;   // cpu: host CLOCK_MONOTONIC ns when recorded   // kind: 0 barrier, 1 submission start, 2 part start, 3 commit
 static gp_mark g_m[NQ]; static int g_n;
 static VkQueryPool g_qp; static int g_ok = -1; static double g_tick_ns;
 static PFN_vkCmdWriteTimestamp g_write; static PFN_vkCmdResetQueryPool g_reset; static PFN_vkGetQueryPoolResults g_get;
@@ -61,13 +62,71 @@ static int init(void) {
     g_tick_ns = V.props.limits.timestampPeriod; g_ok = 1;
     return 1;
 }
+// The timeline (calibrated timestamps, vka_gp_calib_init): each part of the profiled frame (a submission or a part of one: its first mark), the command buffer it was
+// recorded into and when that reached vkQueueSubmit (vka_gp_submitted, on the submit thread). The report splits the GPU's idle time between parts into the time before
+// the part was submitted (the GPU waited for the replay's recording) and the time after (submitted, not started: queue, waits, driver)
+static uint64_t mono_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec; }
+enum { NPART = 512 };
+static struct { VkCommandBuffer cb; int first; _Atomic uint64_t sub; } g_part[NPART]; static _Atomic int g_np;
+static PFN_vkGetCalibratedTimestampsKHR g_calib;
+void vka_gp_calib_init(int khr) {
+    g_calib = (PFN_vkGetCalibratedTimestampsKHR)vk.vkGetDeviceProcAddr(V.dev, khr ? "vkGetCalibratedTimestampsKHR" : "vkGetCalibratedTimestampsEXT");
+    if (g_calib) VLOG("gpu prof: calibrated timestamps (%s): the profile's timeline puts the GPU's idle gaps on the host clock", khr ? "KHR" : "EXT");
+}
+void vka_gp_submitted(VkCommandBuffer cb) {
+    if (!g_state) return;
+    for (int i = atomic_load(&g_np) - 1; i >= 0; i--) if (g_part[i].cb == cb) { if (!atomic_load(&g_part[i].sub)) atomic_store(&g_part[i].sub, mono_ns()); break; }
+}
+// The GPU tick that is host time 0 (ns), from one calibrated pair; 0 = not calibrated
+static int calib_now(double *off_ns) {
+    if (!g_calib) return 0;
+    VkCalibratedTimestampInfoKHR ci[2] = {{VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR, .timeDomain = VK_TIME_DOMAIN_DEVICE_KHR},
+                                          {VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR, .timeDomain = VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR}};
+    uint64_t ts[2], dev = 0;
+    if (g_calib(V.dev, 2, ci, ts, &dev)) return 0;
+    *off_ns = (double)ts[1] - (double)ts[0] * g_tick_ns;   // host ns = tick * g_tick_ns + off
+    return 1;
+}
+static void timeline(const uint64_t *t) {
+    int np = atomic_load(&g_np); if (np < 1) return;
+    double off = 0; int cal = calib_now(&off);
+    double span = t[g_n - 1] > t[0] ? (t[g_n - 1] - t[0]) * g_tick_ns / 1e6 : 0, idle = 0, before = 0, after = 0;
+    struct { int p; double ms, pre; } top[6] = {{0}}; int ngap = 0;
+    for (int p = 1; p < np; p++) {
+        int f = g_part[p].first; if (f <= 0 || f >= g_n) continue;
+        double gap = t[f] > t[f - 1] ? (t[f] - t[f - 1]) * g_tick_ns / 1e6 : 0, pre = -1;
+        idle += gap; ngap++;
+        uint64_t sub = atomic_load(&g_part[p].sub);
+        if (cal && sub) {   // the previous part's end on the host clock vs this part's submit
+            double end_prev = t[f - 1] * g_tick_ns + off, w = ((double)sub - end_prev) / 1e6;
+            pre = w < 0 ? 0 : w > gap ? gap : w; before += pre; after += gap - pre;
+        }
+        for (int k = 0; k < 6; k++) if (gap > top[k].ms) { for (int j = 5; j > k; j--) top[j] = top[j - 1]; top[k].p = p; top[k].ms = gap; top[k].pre = pre; break; }
+    }
+    char line[900]; size_t ln = 0; line[0] = 0;
+    for (int k = 0; k < 6 && top[k].ms > 0 && ln < sizeof line; k++) { const gp_mark *a = &g_m[g_part[top[k].p].first - 1];
+        ln += (size_t)snprintf(line + ln, sizeof line - ln, " %.2fms before part %d (after %s:%d%s%s; %s);", top[k].ms, top[k].p, a->file, a->line, a->desc[0] ? ", pass " : "", a->desc,
+                               top[k].pre < 0 ? "submit time unknown" : top[k].pre >= top[k].ms - 0.05 ? "waiting for its recording" : top[k].pre <= 0.05 ? "submitted, not started" : "partly both"); }
+    if (cal) VLOG("gpu timeline: frame %llu: first to last GPU timestamp %.2f ms in %d parts; idle between them %.2f ms (%d gaps): %.2f ms before the next part was submitted (the replay's recording), %.2f ms submitted but not started (queue, waits, driver); largest:%s",
+                  (unsigned long long)g_frame, span, np, idle, ngap, before, after, line);
+    else VLOG("gpu timeline: frame %llu: first to last GPU timestamp %.2f ms in %d parts; idle between them %.2f ms (%d gaps; no calibrated timestamps: not split); largest:%s",
+              (unsigned long long)g_frame, span, np, idle, ngap, line);
+    // the parts' recording: from each part's first mark to its submit, host clock
+    if (cal) { double rec = 0, sub2start = 0; int nr = 0;
+        for (int p = 0; p < np; p++) { int f = g_part[p].first; uint64_t sub = atomic_load(&g_part[p].sub); if (!sub || f < 0 || f >= g_n) continue;
+            rec += ((double)sub - (double)g_m[f].cpu) / 1e6; double st = t[f] * g_tick_ns + off; sub2start += (st - (double)sub) / 1e6; nr++; }
+        if (nr) VLOG("gpu timeline: frame %llu: %d parts recorded in %.2f ms of host time in all (their first mark to their submit); submit to GPU start %.2f ms on average",
+                     (unsigned long long)g_frame, nr, rec, sub2start / nr); }
+}
+
 static void mark(VkCommandBuffer cb, int kind, const char *file, int line) {
     if (g_n >= NQ) return;
+    if (kind == 1 || kind == 2) { int np = atomic_load(&g_np); if (np < NPART) { g_part[np].cb = cb; g_part[np].first = g_n; atomic_store(&g_part[np].sub, 0); atomic_store(&g_np, np + 1); } }
     gp_mark *m = &g_m[g_n]; m->file = file; m->line = line; m->kind = kind;
     uint64_t sk, di, pi; vka_draw_stats(&m->draws, &sk, &di, &pi); (void)sk; (void)di; (void)pi;
     extern uint64_t vka_n_rp; m->passes = vka_n_rp; uint64_t subs, rec; vka_exec_counts(&m->ops, &subs, &rec);
     if (g_pass_new) { memcpy(m->desc, g_pass, DESC); g_pass_new = 0; } else m->desc[0] = 0;
-    m->w = g_w; memset(&g_w, 0, sizeof g_w);
+    m->w = g_w; memset(&g_w, 0, sizeof g_w); m->cpu = mono_ns();
     vka_enc_sync();
     g_write(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_qp, (uint32_t)g_n);
     g_n++;
@@ -95,6 +154,7 @@ static void report(void) {
         else if (g_m[i].ops > g_m[i - 1].ops || g_m[i].draws > g_m[i - 1].draws) xfer += ms; else bare += ms;
         if (g_m[i - 1].kind == 1) first += ms;
     }
+    timeline(t);
     VLOG("gpu prof: frame %llu: %d timestamps, %.2f ms GPU: passes %.2f ms (%d), dispatches %.2f ms (%d), clears / copies %.2f ms, steps with nothing recorded (barriers, uploads, writebacks) %.2f ms",
          (unsigned long long)g_frame, g_n, tot, pass, npass, disp, ndisp, xfer, bare);
     if (VKA_ENV("DM_VK_GPUPROF_LIST", 0))   // every step in order
@@ -141,7 +201,7 @@ void vka_gp_sub_begin(VkCommandBuffer cb, uint64_t frame) {
     if (g_state == 0) {
         int every = VKA_ENV("DM_VK_GPUPROF", 0);
         if (every <= 0 || frame == g_frame || (g_last_frame && frame < g_last_frame + (uint64_t)every) || !init()) return;
-        g_state = 1; g_frame = g_last_frame = frame; g_n = 0; vka_gp_active = 1; g_pass_new = 0; memset(&g_w, 0, sizeof g_w);
+        g_state = 1; g_frame = g_last_frame = frame; g_n = 0; atomic_store(&g_np, 0); vka_gp_active = 1; g_pass_new = 0; memset(&g_w, 0, sizeof g_w);
         g_split = VKA_ENV("DM_VK_GPUPROF_SPLIT", 0); if (g_split < 0) g_split = 0;
         g_reset(cb, g_qp, 0, NQ);
     }
