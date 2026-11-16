@@ -24,6 +24,7 @@ void nvn_pool_note(const void *pool);   // hle_nvn.c: the replay reads pools onl
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <pthread.h>
 
 #ifndef MIN
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
@@ -141,6 +142,7 @@ static void add_pools(const uint8_t *d, size_t n) {   // the replay's pool list,
         mtl_pool_add((void *)(uintptr_t)a.mem, a.size); nvn_dirty_add_range((void *)(uintptr_t)a.mem, a.size); rp_pools_added++;
     }
 }
+static void *heat_main(void *u) { (void)u; void vka_warm_frame(void); for (;;) { vka_warm_frame(); usleep(500); } return NULL; }   // DM_REPLAY_HEAT (below)
 // A TPIX chunk: the image made as the replay makes it (vka_tex_get), then its levels and slices copied in from the captured bytes
 static uint64_t g_fill_n, g_fill_bytes;
 static void fill_tex(const uint8_t *d, size_t n) {
@@ -149,7 +151,10 @@ static void fill_tex(const uint8_t *d, size_t n) {
     const uint8_t *cs = d + sizeof h, *px = cs + (size_t)h.nsub * sizeof(cap_tsub);
     VkCommandBuffer cb = vcap_cb_begin(); if (!cb) RFAIL("no command buffer");
     vka_img *im = vka_tex_get(&h.t, cb);
-    if (!im) { vcap_cb_run(cb); RFAIL("texture ser=%llu %ux%u: the replay made no image for it", (unsigned long long)h.t.serial, h.width, h.height); }
+    // A texture the live run could not make either (a format with no Vulkan format on this device: BC7 on PowerVR's 26.1 driver, "NVN format 0x4e has no Vulkan format")
+    // is left out as live, where its draws read nothing; any other is a replay failure
+    if (!im) { vcap_cb_run(cb); { vka_fmt fq; if (!vka_fmt_of((int)h.t.d.format, &fq)) { static int nw; if (nw++ < 8) VRED("texture ser=%llu %ux%u format %#x: no Vulkan format here, left out as live", (unsigned long long)h.t.serial, h.width, h.height, h.t.d.format); return; } }
+               RFAIL("texture ser=%llu %ux%u: the replay made no image for it", (unsigned long long)h.t.serial, h.width, h.height); }
     cap_tsub *subs; uint64_t total; uint32_t ns = vcap_subs(im, &subs, &total);
     // Another format of the same texel size: live, the texture shared an image another texture of that memory made first (vka_tex.c same_shape, learned view formats);
     // here the captured textures are made in another order. The bytes are the same texels (each subresource's size is checked below), so they fill its own image
@@ -352,9 +357,21 @@ __attribute__((visibility("default"))) int nxhost_replay(int argc, char **argv) 
     for (size_t i = 0; i < rp_nch; i++) if (rp_ch[i].c.tag == CAP_LPIX) { lpix = rp_ch[i].d; lpixn = rp_ch[i].c.raw; }
     char live[65]; for (int i = 0; i < 32; i++) snprintf(live + 2 * i, 3, "%02x", pres->sha256[i]);
     int same_all = 1, ok_all = 1; uint64_t worst_px = 0; double best_cpu = 1e30, best_gpu = 1e30, best_wall = 1e30;
+    // DM_REPLAY_HEAT=1: a thread keeps GPU_WARM's dispatches coming for the whole run (their size from DM_VK_GPU_WARM=<k>; at most its few slots in flight), so the GPU stays
+    // at its working clock through the pauses where the replay applies captured state between submits. The frame's GPU time (mtl_gpu_ms) sums its parts' own spans only,
+    // so the dispatches between them are not counted (DKB, 2026-11-16: the frame's GPU time scattered +-6-8 ms without, heating only before the frame did not help)
+    if (getenv("DM_REPLAY_HEAT") && atoi(getenv("DM_REPLAY_HEAT"))) { pthread_t th; if (!pthread_create(&th, NULL, heat_main, NULL)) { pthread_detach(th); printf("GPU heat: on (DM_VK_GPU_WARM=%s)\n", getenv("DM_VK_GPU_WARM") ? getenv("DM_VK_GPU_WARM") : "unset: no dispatches"); } }
     for (int rep = 0; rep < warm; rep++) {
         uint64_t fno = 1000000 + 4 * (uint64_t)(index * 1000 + rep), exec_ns = 0, setup_ns = 0, d0, s0, p0, n0, rp0 = vka_n_rp, dd, ds;
         uint64_t restored = 0, tr0 = mono();
+        // DM_REPLAY_AB="K=a[,K2=a2]|K=b[,K2=b2]": the two settings alternately, A before even replays and B before odd ones (live switches only: set in the environment and
+        // vka_env_gen bumped), so an A/B runs inside one process and the GPU's thermal drift over the run (DKB 2026-11-16: 43 -> 58 ms over 16 replays) hits both arms
+        { const char *ab = getenv("DM_REPLAY_AB");
+          if (ab && *ab) { char bb[512]; snprintf(bb, sizeof bb, "%s", ab); char *bar = strchr(bb, '|');
+              if (bar) { *bar = 0; char *kv = (rep & 1) ? bar + 1 : bb; char shown[256]; snprintf(shown, sizeof shown, "%s", kv);
+                  for (char *q = kv; q && *q;) { char *c = strchr(q, ','); if (c) *c = 0; char *eq = strchr(q, '='); if (eq) { *eq = 0; setenv(q, eq + 1, 1); } q = c ? c + 1 : NULL; }
+                  void nxhost_env_changed(void); nxhost_env_changed();
+                  printf("replay %d: arm %c (%s)\n", index + rep, (rep & 1) ? 'B' : 'A', shown); } } }
         if (rep) {   // back to the state at the first submit: restore CAP_PDIF ranges directly without reading uncached GPU pool memory
             if (getenv("DM_REPLAY_FULL_RESTORE")) {
                 for (uint32_t r = 0; r < rp_nrg; r++) if (rp_rg[r].mem)
@@ -401,6 +418,10 @@ __attribute__((visibility("default"))) int nxhost_replay(int argc, char **argv) 
                 uint64_t tp = mono();
                 mtl_set_frame(fno - 1); mtl_sub_begin(); mtl_sub_commit(); mtl_finish();
                 prep_ns = mono() - tp;
+                // DM_REPLAY_HEAT_MS=<ms>: GPU_WARM's dispatches back to back for that long right before the timed frame (their size from DM_VK_GPU_WARM=<k>), so the GPU
+                // starts it at its working clock: between warm replays it idles 1-2 s while the captured state is applied, and the frame's GPU time scattered +-6 ms (DKB, 2026-11-16)
+                { const char *he = getenv("DM_REPLAY_HEAT_MS"); double heat = he ? atof(he) : 0;
+                  if (heat > 0) { void vka_warm_frame(void); uint64_t th = mono(); while ((mono() - th) / 1e6 < heat) { vka_warm_frame(); usleep(500); } vka_queue_idle(); } }
                 vka_draw_stats(&d0, &s0, &p0, &n0); tw0 = mono();
             }
             uint64_t t1 = mono();
