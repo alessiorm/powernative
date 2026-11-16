@@ -3551,6 +3551,9 @@ class InProcess:
 def pool(J, common, trees, zdicts):
     """The scan's workers: J processes sharing one lock for the large files read whole (LARGE_LOCK), or this process when J is 1 (InProcess)"""
     if J <= 1: return InProcess(_pool_init, (common, trees, zdicts))
+    if os.environ.get('DM_SPLIT_THREADS', '0') not in ('', '0'):   # the phone (no fork, no _multiprocessing): threads; zstd, lz4 and yaz0c work outside the GIL
+        import threading
+        return cf.ThreadPoolExecutor(J, initializer=_pool_init, initargs=(common, trees, zdicts, threading.Lock()))
     import multiprocessing
     return cf.ProcessPoolExecutor(J, initializer=_pool_init, initargs=(common, trees, zdicts, multiprocessing.Lock()))
 
