@@ -764,8 +764,14 @@ int vka_mem_release(uintptr_t lo, uintptr_t hi) {
 // The segments this thread found, by address block (the draws look up their vertex and uniform buffers, ~10 lookups a draw): valid while g_sg_gen stands.
 // A segment is unplaced only after the last fence reserved has completed (unplace), so one still in a cache that the generation has not caught yet is not freed under
 // a submission that uses it
-enum { NLC = 1024 };   // direct-mapped by 64 KiB block of the address: the level's ~8,000 draws read buffers in ~1,000 segments
-typedef struct { uint64_t gen; seg_t s[NLC]; } lcache;
+enum { NLC = 1024, LCW = 4 };   // sets by 64 KiB block of the address: the level's ~8,000 draws read buffers in ~1,000 segments
+// DM_VK_LC_WAYS=1..4 (live, default 1: direct-mapped as before): the recording thread's cache keeps that many segments a set, the most recently used first. Each entry
+// carries the table generation it was found under (eg), so a table change costs no clearing of the cache. Donkey Kong Bananza's heavy area (Pixel 10 Pro XL, simpleperf
+// 2026-11-16): lookup 3.9 % of the replay thread and its misses' read lock ~1.4 %. Other threads keep one way
+typedef struct { uint64_t gen; seg_t s[NLC * LCW]; uint64_t eg[NLC * LCW]; } lcache;
+// The recording thread's lookups (its owner writes them; vka_mem_lc_stats): hits, misses by cause (the entry was there before a table change; another segment held the
+// set; nothing there), addresses in no segment, and the table changes it saw
+static uint64_t g_lc_hit, g_lc_stale, g_lc_conf, g_lc_empty, g_lc_none, g_lc_wipe;
 static __thread lcache *t_lc;
 // The recording thread's cache outside TLS: a __thread variable of a dlopen'ed library is reached through the dynamic TLS descriptor resolver at every access, and the
 // lookups run ~10 times a draw (profile p2: the lookup 8 % of the replay thread, the resolver in it). The first thread that records a submission (vka_mem_rec_thread) owns it
@@ -776,12 +782,23 @@ void vka_mem_rec_thread(void) {
     if (!atomic_load_explicit(&g_rlc_tp, memory_order_relaxed) && VKA_ENV("DM_VK_LC_GLOBAL", 1)) atomic_compare_exchange_strong(&g_rlc_tp, &none, tp);
 }
 static const seg_t *lookup(uintptr_t a, seg_t *tmp) {   // the segment holding a, or NULL
-    lcache *c;
-    if (__builtin_thread_pointer() == atomic_load_explicit(&g_rlc_tp, memory_order_relaxed)) c = &g_rlc;
+    lcache *c; int rec = __builtin_thread_pointer() == atomic_load_explicit(&g_rlc_tp, memory_order_relaxed);
+    if (rec) c = &g_rlc;
     else { c = t_lc; if (!c) c = t_lc = calloc(1, sizeof *c); }
     uint64_t gen = atomic_load_explicit(&g_sg_gen, memory_order_acquire);
-    seg_t *e = c ? &c->s[(a >> 16) & (NLC - 1)] : NULL;
-    if (e && c->gen == gen && a >= e->lo && a < e->hi) return e;
+    int w = 1; if (rec) { w = VKA_ENV("DM_VK_LC_WAYS", 1); w = w < 1 ? 1 : w > LCW ? LCW : w; }
+    size_t b = (size_t)((a >> 16) & (NLC - 1)) * LCW;
+    if (c) {
+        if (c->gen != gen) { c->gen = gen; if (rec) g_lc_wipe++; }
+        for (int k = 0; k < w; k++) {
+            seg_t *e = &c->s[b + k];
+            if (c->eg[b + k] != gen || a < e->lo || a >= e->hi) continue;
+            if (k) { seg_t t = *e; memmove(&c->s[b + 1], &c->s[b], (size_t)k * sizeof t); memmove(&c->eg[b + 1], &c->eg[b], (size_t)k * sizeof c->eg[0]); c->s[b] = t; c->eg[b] = gen; }
+            if (rec) g_lc_hit++;
+            return &c->s[b];
+        }
+        if (rec) { const seg_t *e = &c->s[b]; if (c->eg[b] == gen) g_lc_conf++; else if (e->hi > e->lo && a >= e->lo && a < e->hi) g_lc_stale++; else g_lc_empty++; }
+    }
     if (pthread_rwlock_tryrdlock(&g_rw)) {   // contended: a table edit (or, under DM_VK_MEM_LOCK_WHOLE, a placement) holds it
         uint64_t t0 = mono_ns(); pthread_rwlock_rdlock(&g_rw);
         atomic_fetch_add_explicit(c == &g_rlc ? &g_lkw_rec_ns : &g_lkw_oth_ns, mono_ns() - t0, memory_order_relaxed);
@@ -790,10 +807,21 @@ static const seg_t *lookup(uintptr_t a, seg_t *tmp) {   // the segment holding a
     int i = sg_find(a); const seg_t *r = NULL;
     if (i >= 0 && a < g_sg[i].hi) {
         *tmp = g_sg[i]; r = tmp;
-        if (c) { if (c->gen != gen) { memset(c->s, 0, sizeof c->s); c->gen = gen; } *e = g_sg[i]; }
-    }
+        if (c) {   // in front of its set, the least recently used of the w ways out
+            if (w > 1) { memmove(&c->s[b + 1], &c->s[b], (size_t)(w - 1) * sizeof c->s[0]); memmove(&c->eg[b + 1], &c->eg[b], (size_t)(w - 1) * sizeof c->eg[0]); }
+            c->s[b] = g_sg[i]; c->eg[b] = gen;
+        }
+    } else if (rec) g_lc_none++;
     pthread_rwlock_unlock(&g_rw);
     return r;
+}
+void vka_mem_lc_stats(char *o, size_t n, double frames) {   // vka_exec.c's replay statistics, per frame since the last line
+    static uint64_t l[6]; uint64_t v[6] = {g_lc_hit, g_lc_stale, g_lc_conf, g_lc_empty, g_lc_none, g_lc_wipe}, d[6];
+    for (int i = 0; i < 6; i++) { d[i] = v[i] - l[i]; l[i] = v[i]; }
+    uint64_t all = d[0] + d[1] + d[2] + d[3];
+    if (!all || frames <= 0) { if (n) o[0] = 0; return; }
+    snprintf(o, n, "address lookups of the recording thread per frame: %.0f, kept %.1f%%; misses: after a table change %.0f, another segment in the set %.0f, none there %.0f; in no segment %.0f; table changes %.1f (DM_VK_LC_WAYS=%d)",
+             all / frames, 100.0 * d[0] / all, d[1] / frames, d[2] / frames, d[3] / frames, d[4] / frames, d[5] / frames, VKA_ENV("DM_VK_LC_WAYS", 1));
 }
 int vka_addr(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, VkDeviceAddress *bda) {
     seg_t tmp; const seg_t *g = lookup((uintptr_t)addr, &tmp);
