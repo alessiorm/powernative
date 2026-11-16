@@ -7,6 +7,7 @@ import android.content.IntentFilter;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.os.BatteryManager;
 import android.os.PowerManager;
 import android.os.SystemClock;
@@ -14,6 +15,7 @@ import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CheckBox;
@@ -184,14 +186,46 @@ final class Overlay {
 
     private static void line(SpannableStringBuilder s, String t) { s.append(s.length() > 0 ? "\n" : "").append(t); }
 
+
+    // MangoHud's default label colours: frame rate (its "engine"), GPU, CPU, RAM, battery; the bar graph is its frame time green, a bar past 50 ms (under 20 fps) red
+    private static final int C_FPS = 0xFFEB5B5B, C_GPU = 0xFF2E9762, C_CPU = 0xFF2E97CB, C_RAM = 0xFFC26693, C_BAT = 0xFFFF9078, C_GRAPH = 0xFF00FF00, C_SPIKE = 0xFFF44336;
+    private final float[] hist = new float[20];   // frame time (ms) of the last 20 ticks, 10 s
+    private int histAt, histN;
+
+    /** A row: the label bold in its colour, a space, the value in the text's white */
+    private static void row(SpannableStringBuilder s, String label, int color, String value) {
+        if (s.length() > 0) s.append('\n');
+        int a = s.length();
+        s.append(label);
+        s.setSpan(new ForegroundColorSpan(color), a, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        s.setSpan(new StyleSpan(Typeface.BOLD), a, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        s.append(' ').append(value);
+    }
+
+    /** The frame time of the last 10 s as block characters, oldest first, scaled to the window's slowest frame (at least 50 ms, so a steady 33 ms sits mid-height) */
+    private void graph(SpannableStringBuilder s) {
+        final String bars = "▁▂▃▄▅▆▇█";
+        float top = 50f;
+        for (int i = 0; i < histN; i++) top = Math.max(top, hist[i]);
+        s.append('\n');
+        int start = histN < hist.length ? 0 : histAt % hist.length;
+        for (int i = 0; i < histN; i++) {
+            float v = hist[(start + i) % hist.length];
+            int a = s.length();
+            s.append(bars.charAt(Math.max(0, Math.min(7, Math.round(v / top * 7)))));
+            s.setSpan(new ForegroundColorSpan(v > 50f ? C_SPIKE : C_GRAPH), a, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+    }
+
     /** "CPU 2.7/3.6" and a line per further cluster ("3.1/4.6 GHz"): cap / top clock in GHz, main cluster first */
     private void caps(SpannableStringBuilder s) {
         int n = 0;
         for (Cluster k : clusters) {
             if (k.capKHz <= 0) continue;
-            line(s, (n++ == 0 ? "CPU " : "") + String.format(Locale.ROOT, "%.1f/%.1f", k.capKHz / 1e6, k.maxKHz / 1e6));
+            String v = String.format(Locale.ROOT, "%.1f/%.1f", k.capKHz / 1e6, k.maxKHz / 1e6);
+            if (n++ == 0) row(s, "CPU", C_CPU, v); else line(s, "    " + v);   // a further cluster under the first, past the label
         }
-        if (n == 0) line(s, "CPU cap ?");
+        if (n == 0) row(s, "CPU", C_CPU, "cap ?");
         else s.append(" GHz");
     }
 
@@ -209,35 +243,35 @@ final class Overlay {
         if (bat) readBattery();
         boolean fresh = (fps || gpu) && Native.fps(rate);
 
-        // One short item a line, so that the block fits in the black bar right of the game's 16:9 picture on a wide phone and stays off the game's own HUD
+        // A table as MangoHud draws one: a coloured three-letter label, then the values, one item a row in a fixed-width face so the numbers do not jump (GameActivity.hudText),
+        // and the frame time of the last 10 s as a bar graph under the frame rate. Narrow enough for the black bar right of a 16:9 picture on a wide phone
         SpannableStringBuilder s = new SpannableStringBuilder();
-        if (dot) {
-            s.append("●");
-            s.setSpan(new ForegroundColorSpan(level >= 0 ? DOT[level] : Color.GRAY), s.length() - 1, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            s.setSpan(new RelativeSizeSpan(1.3f), s.length() - 1, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            if (fps) s.append(" ");
+        if (fps || dot) {
+            String v = !fps ? "" : !fresh ? "--" : rate[3] == 1 || rate[3] == 2 ? String.format(Locale.ROOT, "%.0f→%.0f", rate[0], rate[1]) : String.format(Locale.ROOT, "%3.0f", rate[0]);
+            if (fps && fresh) v += String.format(Locale.ROOT, " %5.1fms", rate[2]);
+            row(s, "FPS", C_FPS, v);
+            if (dot) {
+                s.append(fps ? " ●" : "●");
+                s.setSpan(new ForegroundColorSpan(level >= 0 ? DOT[level] : Color.GRAY), s.length() - 1, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
         }
-        if (fps) {
-            if (!fresh) s.append("-- fps");
-            else if (rate[3] == 1 || rate[3] == 2) s.append(String.format(Locale.ROOT, "%.0f→%.0f fps", rate[0], rate[1]));
-            else s.append(String.format(Locale.ROOT, "%.0f fps", rate[0]));
-        }
-        if (fps && fresh) line(s, String.format(Locale.ROOT, "%.1f ms", rate[2]));
-        if (fps && (rate[3] == 1 || rate[3] == 2)) line(s, "LSFG");
-        if (fps && rate[3] < 0) line(s, "no LSFG");
-        if (gpu && fresh && rate[5] >= 0) line(s, String.format(Locale.ROOT, "GPU %.1f ms", rate[5]));
+        if (fps && fresh) { hist[histAt++ % hist.length] = rate[2]; if (histN < hist.length) histN++; }
+        if (fps && histN > 1) graph(s);
+        if (fps && (rate[3] == 1 || rate[3] == 2)) row(s, "GEN", C_FPS, "LSFG");
+        if (fps && rate[3] < 0) row(s, "GEN", C_FPS, "no LSFG");
+        if (gpu && fresh && rate[5] >= 0) row(s, "GPU", C_GPU, String.format(Locale.ROOT, "%5.1fms", rate[5]));
         if (cpu) caps(s);
         if (bat && batLevel >= 0)
-            line(s, (Float.isNaN(batTemp) ? "" : String.format(Locale.ROOT, "%.0f°C ", batTemp)) + batLevel + (charging ? "% ⚡\uFE0E" : "%"));
-        if (mem && memTotal > 0) {   // two short lines, as the others: the game process's resident set, then the phone's RAM in use / total, "low" in red when Android says so
-            line(s, MemText.app(rss));
-            line(s, MemText.system(memTotal, memAvail));
+            row(s, "BAT", C_BAT, (Float.isNaN(batTemp) ? "" : String.format(Locale.ROOT, "%.0f°C ", batTemp)) + batLevel + (charging ? "% ⚡\uFE0E" : "%"));
+        if (mem && memTotal > 0) {   // the game process's resident set, then the phone's RAM in use / total, "low" in red when Android says so
+            row(s, "APP", C_RAM, MemText.app(rss).substring(4));
+            row(s, "RAM", C_RAM, MemText.system(memTotal, memAvail).substring(4));
             if (memLow) {
                 s.append(" low");
                 s.setSpan(new ForegroundColorSpan(DOT[2]), s.length() - 3, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
         }
-        return s;   // every line at the overlay's one size (GameActivity.OVERLAY_SP): at 8 sp a smaller second size would no longer read
+        return s;
     }
 
     /** The text with its colours (the dot's, "low"), so that a change of colour alone counts as a change of the text */

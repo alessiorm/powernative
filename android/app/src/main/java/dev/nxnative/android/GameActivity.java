@@ -128,7 +128,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             int top = b + ((FrameLayout.LayoutParams) tag.getLayoutParams()).topMargin;
             if (lp.topMargin != top) { lp.topMargin = top; overlay.post(overlay::requestLayout); }
         });
-        fps = overlayText(Gravity.TOP | Gravity.END, 0.85f);
+        fps = hudText();
         // PowerVR build: away from the rounded top-right corner of the Pixel 10 Pro XL (the text was clipped there and hard to read)
         FrameLayout.LayoutParams fpsLp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
         float fdp = getResources().getDisplayMetrics().density;
@@ -138,7 +138,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         TextView tagPic = overlayText(Gravity.TOP | Gravity.START, 1f);
         tagPic.setTypeface(Typeface.DEFAULT_BOLD);
         tagBlock = new Overlay.Block(0, tagPic);
-        fpsBlock = new Overlay.Block(1, overlayText(Gravity.TOP | Gravity.END, 0.85f));
+        fpsBlock = new Overlay.Block(1, hudText());
         stats = new Overlay(this);
         panel = new SidePanel(this, new SidePanel.Rows() {
             @Override public void controls(LinearLayout box) { controls.controlRows(GameActivity.this, box); }
@@ -220,6 +220,24 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         t.setBackground(bg);
         t.setClickable(false);
         t.setFocusable(false);
+        return t;
+    }
+
+    /** The top-right block (Overlay.tick's table) as MangoHud draws it: 10 sp in a fixed-width face so the values stay in their columns, left aligned, white on a
+     *  darker rounded panel with room round the text, fully opaque text. Larger than the 8 sp of the other overlay text, which was hard to read over a bright scene */
+    static final int HUD_SP = 10;
+    private TextView hudText() {
+        TextView t = overlayText(Gravity.TOP | Gravity.START, 1f);
+        float dp = getResources().getDisplayMetrics().density;
+        t.setTypeface(Typeface.MONOSPACE);
+        t.setTextSize(HUD_SP);
+        t.setLineSpacing(1 * dp, 1f);
+        t.setShadowLayer(1.5f, 0, 0, Color.BLACK);
+        t.setPadding(Math.round(6 * dp), Math.round(4 * dp), Math.round(6 * dp), Math.round(4 * dp));
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(0xB0101418);
+        bg.setCornerRadius(6 * dp);
+        t.setBackground(bg);
         return t;
     }
 
