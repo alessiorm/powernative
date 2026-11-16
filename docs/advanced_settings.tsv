@@ -758,6 +758,7 @@ DM_VK_PUSH_DELTA	developer	Diagnostics			text			both
 DM_VK_QS_TRACE	developer	Diagnostics			text			both							
 DM_VK_QS_TRACE_DUMP	developer	Diagnostics			text			both							
 DM_VK_QUAD_IND	developer	Graphics			text			both							
+DM_VK_QUAD_SHUFFLE	developer	Graphics			text			both							
 DM_VK_RAM_SAVER	developer	Memory			text			both							
 DM_VK_RANGE_WATCH	developer	Diagnostics			text			both							
 DM_VK_RANGE_WATCH_FRAMES	developer	Diagnostics			text			both							
