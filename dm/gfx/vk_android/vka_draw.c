@@ -1082,7 +1082,8 @@ static int cpu_read(uint64_t addr, void *out, size_t n) {   // guest bytes as th
     if (ok && UB.n) ub_apply(addr, out, n);
     return ok;
 }
-static int rd_cb(void *ctx, uint64_t addr, void *out, size_t n) { (void)ctx; return cpu_read(addr, out, n); }
+static uint64_t g_rd_n;   // rd_cb calls: a stage walk that read guest memory (handles in uniform buffers) is never reused (walk_all, DM_VK_WALK_CACHE)
+static int rd_cb(void *ctx, uint64_t addr, void *out, size_t n) { (void)ctx; g_rd_n++; return cpu_read(addr, out, n); }
 int vka_cpu_read(uint64_t addr, void *out, size_t n) { return cpu_read(addr, out, n); }
 // DM_VK_TEX_STATS_TABLE (vka_nanscan.c has the format): the bindless textures a draw reads through a record table of handles in a storage buffer, added to ims / bs / ts
 // (m used of cap); returns the new count. Words are read as the CPU sees them now (the records are the CPU's). Every texture is scanned once a frame (the draw's own inputs too)
@@ -1692,15 +1693,36 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
 }
 // Each stage's bindings, walked once a draw or dispatch (walk_all): the images first used are made from them (make_images), then set 0 is written from them (bind_sets)
 static struct { int n[VKA_NSTAGE], pool[VKA_NSTAGE]; char why[VKA_NSTAGE][200]; vka_res r[VKA_NSTAGE][512]; } g_wk;
+// DM_VK_WALK_CACHE (live, default 1; 0 = every draw walks every stage): a stage's walk is kept from the last one of that stage when every input it read is the same: the
+// shader, its texture / sampler / image and storage buffer stamps, the pushed constants' stamp, its uniform buffer bindings (compared, they have no stamp), the pools' bases,
+// the base instance, the sample count, the dispatch's group counts and DM_VK_TEXU_ELEM. A walk that read guest memory (rd_cb: handles kept in uniform buffers, which the game
+// or the GPU can rewrite under the same bindings) is never kept, nor a refused one, nor any while DM_VK_TEX_KILL is set. Donkey Kong Bananza's heavy area (Pixel 10 Pro XL,
+// 2026-11-16): walk_all 0.39 us a draw of 2.8, at ~8,400 draws ~3.3 ms a frame on the replay thread, which bounds the frame through the game's wait for the previous frame
+typedef struct { const vka_shader *s; const void *e; uint64_t s_ssbo, s_tex, s_push; vka_range ubo[16]; int tex_base, samp_base, texu, ok; uint32_t base_inst, samples, disp[3], nvn2; int n, pool; } wcache_t;
+static wcache_t g_wc[VKA_NSTAGE]; static uint64_t g_wc_hit, g_wc_miss;
+static vka_res g_wc_r[VKA_NSTAGE][512];   // each stage's walk as vka_walk wrote it: the draw path ORs integer DIM bits into g_wk.r afterwards (tex retype, img_retype)
 static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
     uint64_t t0_ = g_prof ? cntvct() : 0;
     g_wpre.active = 0; g_wpre.ok = 0;
     vka_texu_elem = VKA_ENV("DM_VK_TEXU_ELEM", 1);   // see vka_bind.h (live, A/B)
+    const char *kl = VKA_GETENV("DM_VK_TEX_KILL");
+    int wc_on = VKA_ENV("DM_VK_WALK_CACHE", 1) && !(kl && *kl);
     for (int st = 0; st < VKA_NSTAGE; st++) {
-        vka_shader *s = sh[st]; g_wk.n[st] = 0; g_wk.pool[st] = 0; if (!s) continue;
+        vka_shader *s = sh[st]; wcache_t *c = &g_wc[st];
+        if (!s) { g_wk.n[st] = 0; g_wk.pool[st] = 0; continue; }
+        if (wc_on && c->ok && c->s == s && c->e == (const void *)s->e && c->s_ssbo == d->s_ssbo[st] && c->s_tex == d->s_tex[st] && c->s_push == d->s_push
+            && c->texu == vka_texu_elem && c->tex_base == d->b.tex_base && c->samp_base == d->b.samp_base && c->base_inst == d->b.base_instance && c->samples == d->b.samples
+            && c->nvn2 == d->b.nvn2 && !memcmp(c->disp, d->b.dispatch, sizeof c->disp) && !memcmp(c->ubo, d->b.ubo[st], sizeof c->ubo)) {
+            g_wc_hit++; g_wk.n[st] = c->n; g_wk.pool[st] = c->pool; if (c->n > 0) memcpy(g_wk.r[st], g_wc_r[st], (size_t)c->n * sizeof(vka_res)); continue; }
+        g_wc_miss++;
+        uint64_t rd0 = g_rd_n;
+        g_wk.n[st] = 0; g_wk.pool[st] = 0;
         g_wk.n[st] = vka_walk(&d->b, st, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], 512, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st]);
+        *c = (wcache_t){s, (const void *)s->e, d->s_ssbo[st], d->s_tex[st], d->s_push, {{0}}, d->b.tex_base, d->b.samp_base, vka_texu_elem, g_wk.n[st] >= 0 && g_rd_n == rd0,
+                        d->b.base_instance, d->b.samples, {d->b.dispatch[0], d->b.dispatch[1], d->b.dispatch[2]}, d->b.nvn2, g_wk.n[st], g_wk.pool[st]};
+        memcpy(c->ubo, d->b.ubo[st], sizeof c->ubo);
+        if (c->ok && c->n > 0) memcpy(g_wc_r[st], g_wk.r[st], (size_t)c->n * sizeof(vka_res));
         // DM_VK_TEX_KILL=<shader key>:<binding>,...: that texture binding reads as unbound (zeros), live through ctl.txt: which input makes a shader's output wrong
-        const char *kl = VKA_GETENV("DM_VK_TEX_KILL");
         if (kl && *kl) { char kx[24]; snprintf(kx, sizeof kx, "%016llx:", (unsigned long long)s->key);
             for (const char *p = strstr(kl, kx); p; p = strstr(p + 1, kx)) { unsigned b = (unsigned)atoi(p + 17);
                 for (int i = 0; i < g_wk.n[st]; i++) if (g_wk.r[st][i].what == VKA_R_TEX && g_wk.r[st][i].binding == b) g_wk.r[st][i].tid = 0; } }
@@ -2406,6 +2428,8 @@ void vka_draw_pace(char *b, size_t n, double *draw_us) {
                                       o ? "; " : "", vk + vb ? 100.0 * vk / (double)(vk + vb) : 0.0, bk + bb ? 100.0 * bk / (double)(bk + bb) : 0.0, dh ? 100.0 * ds / (double)dh : 0.0, dh + dm ? 100.0 * dh / (double)(dh + dm) : 0.0);
     if ((eoh || eom) && o < n)
         o += (size_t)snprintf(b + o, n - o, "; early-out %.1f%% (%llu/%llu)", 100.0 * (double)eoh / (double)(eoh + eom), (unsigned long long)eoh, (unsigned long long)(eoh + eom));
+        { static uint64_t h0, m0; uint64_t h = g_wc_hit - h0, m = g_wc_miss - m0; h0 = g_wc_hit; m0 = g_wc_miss;
+          if (h + m) o += (size_t)snprintf(b + o, n - o, "; stage walks kept %.1f%% (DM_VK_WALK_CACHE)", 100.0 * (double)h / (double)(h + m)); }
 }
 #include "vka_memu_draw.inc"
 static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, const p_draw_idx *di);
