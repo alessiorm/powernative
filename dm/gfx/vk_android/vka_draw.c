@@ -99,7 +99,12 @@ int vka_state_op(vka_dstate *d, uint32_t op, const void *a) {
         uint64_t h[32]; memcpy(h, b->h, 8 * (size_t)b->n);
         if (b->defer && b->src && b->n) {   // BindTexturesDeferred: the handles as memory holds them now (nvn_mtl.m bh_fresh); placed guest memory read directly, else word by word through the fault-safe read
             uint32_t w[32];
-            if (vka_addr(b->src, 4u * (uint64_t)b->n, NULL, NULL, NULL)) { memcpy(w, (const void *)(uintptr_t)b->src, 4 * (size_t)b->n); for (int k = 0; k < b->n; k++) h[k] = w[k]; }
+            // DM_VK_HEAP_DIRECT (live, default 1; 0: as before): handles in the opened part of the game's heap (hle_svc.c dm_guest_heap_readable, no kernel trap) are read
+            // directly too. Donkey Kong Bananza's heavy area (simpleperf, 2026-11-16): process_vm_readv from here was 9.2 % of the replay thread, and each such run first
+            // missed the segment lookup (~2,900 a frame "in no segment", the table's read lock and a search)
+            extern __attribute__((weak)) int dm_guest_heap_readable(uint64_t a, size_t n);
+            if (dm_guest_heap_readable && VKA_ENV("DM_VK_HEAP_DIRECT", 1) && dm_guest_heap_readable(b->src, 4 * (size_t)b->n)) { memcpy(w, (const void *)(uintptr_t)b->src, 4 * (size_t)b->n); for (int k = 0; k < b->n; k++) h[k] = w[k]; }
+            else if (vka_addr(b->src, 4u * (uint64_t)b->n, NULL, NULL, NULL)) { memcpy(w, (const void *)(uintptr_t)b->src, 4 * (size_t)b->n); for (int k = 0; k < b->n; k++) h[k] = w[k]; }
             else if (!plat_mem_read(b->src, w, 4 * (size_t)b->n)) for (int k = 0; k < b->n; k++) h[k] = w[k];   // one read for the run (they are in the game's heap; profile p2: 3.4 % in process_vm_readv)
             else for (int k = 0; k < b->n; k++) if (!plat_mem_read(b->src + 4u * k, &w[k], 4)) h[k] = w[k];   // a run across an unreadable page: word by word
         }
