@@ -871,6 +871,7 @@ static int present_one(const pq_item *it) {
       if (mode && it->ticket == (uint64_t)at && it->fence) { wv[1] = mode == 1 ? vka_fence_last() + 1 : V.tl_queued + 1000000000ull;
           VRED("DM_VK_TEST_HANG=%d: present ticket %llu waits for fence %llu (%llu handed to the queue)", mode, (unsigned long long)it->ticket, (unsigned long long)wv[1], (unsigned long long)V.tl_queued); } }
     void vka_qhold_add(int k, uint64_t ns); uint64_t th0 = now_ns();
+    { void vka_gp_foreign(const char *); vka_gp_foreign("present copy"); }   // (DM_VK_GPUPROF timeline)
     r = vka_hung() ? VK_ERROR_DEVICE_LOST : vk.vkQueueSubmit(V.q, 1, &si, g_fr[k].fence);
     uint64_t th1 = now_ns();
     VkResult pr = r ? r : vk.vkQueuePresentKHR(V.q, &pi);

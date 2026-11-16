@@ -73,6 +73,15 @@ void vka_gp_calib_init(int khr) {
     g_calib = (PFN_vkGetCalibratedTimestampsKHR)vk.vkGetDeviceProcAddr(V.dev, khr ? "vkGetCalibratedTimestampsKHR" : "vkGetCalibratedTimestampsEXT");
     if (g_calib) VLOG("gpu prof: calibrated timestamps (%s): the profile's timeline puts the GPU's idle gaps on the host clock", khr ? "KHR" : "EXT");
 }
+// Other submissions to the queue while the profiled frame runs (the present's copy, GPU_WARM, upload batches, frame generation, readbacks, sparse binds): the timeline
+// names those queued inside each of its largest gaps, from the part before's submit to the next part's GPU start (Ocarina of Time, Kokiri Forest, 2026-11-16: one gap of
+// 11.5 ms "submitted, not started" before a part at a submission's start, with no gate, sparse bind or upload in the frame)
+enum { NFOR = 128 };
+static struct { uint64_t t; const char *what; } g_for[NFOR]; static _Atomic int g_nfor;
+void vka_gp_foreign(const char *what) {
+    if (!g_state) return;
+    int i = atomic_fetch_add(&g_nfor, 1); if (i < NFOR) { g_for[i].what = what; g_for[i].t = mono_ns(); }
+}
 void vka_gp_submitted(VkCommandBuffer cb) {
     if (!g_state) return;
     for (int i = atomic_load(&g_np) - 1; i >= 0; i--) if (g_part[i].cb == cb) { if (!atomic_load(&g_part[i].sub)) atomic_store(&g_part[i].sub, mono_ns()); break; }
@@ -103,10 +112,16 @@ static void timeline(const uint64_t *t) {
         }
         for (int k = 0; k < 6; k++) if (gap > top[k].ms) { for (int j = 5; j > k; j--) top[j] = top[j - 1]; top[k].p = p; top[k].ms = gap; top[k].pre = pre; break; }
     }
-    char line[900]; size_t ln = 0; line[0] = 0;
+    char line[1400]; size_t ln = 0; line[0] = 0; int nfor = atomic_load(&g_nfor); if (nfor > NFOR) nfor = NFOR;
     for (int k = 0; k < 6 && top[k].ms > 0 && ln < sizeof line; k++) { const gp_mark *a = &g_m[g_part[top[k].p].first - 1];
-        ln += (size_t)snprintf(line + ln, sizeof line - ln, " %.2fms before part %d (after %s:%d%s%s; %s);", top[k].ms, top[k].p, a->file, a->line, a->desc[0] ? ", pass " : "", a->desc,
-                               top[k].pre < 0 ? "submit time unknown" : top[k].pre >= top[k].ms - 0.05 ? "waiting for its recording" : top[k].pre <= 0.05 ? "submitted, not started" : "partly both"); }
+        ln += (size_t)snprintf(line + ln, sizeof line - ln, " %.2fms before part %d (after %s:%d%s%s; %s", top[k].ms, top[k].p, a->file, a->line, a->desc[0] ? ", pass " : "", a->desc,
+                               top[k].pre < 0 ? "submit time unknown" : top[k].pre >= top[k].ms - 0.05 ? "waiting for its recording" : top[k].pre <= 0.05 ? "submitted, not started" : "partly both");
+        if (cal && nfor) {   // other submissions queued from the part before's submit to this part's GPU start
+            uint64_t lo = atomic_load(&g_part[top[k].p - 1].sub); double hi = t[g_part[top[k].p].first] * g_tick_ns + off; int any = 0;
+            for (int i = 0; i < nfor && ln < sizeof line; i++) if (lo && g_for[i].t >= lo && (double)g_for[i].t <= hi) {
+                ln += (size_t)snprintf(line + ln, sizeof line - ln, "%s%s %.1f ms before its start", any ? ", " : "; queued in between: ", g_for[i].what, (hi - (double)g_for[i].t) / 1e6); any = 1; }
+        }
+        if (ln < sizeof line) ln += (size_t)snprintf(line + ln, sizeof line - ln, ");"); }
     if (cal) VLOG("gpu timeline: frame %llu: first to last GPU timestamp %.2f ms in %d parts; idle between them %.2f ms (%d gaps): %.2f ms before the next part was submitted (the replay's recording), %.2f ms submitted but not started (queue, waits, driver); largest:%s",
                   (unsigned long long)g_frame, span, np, idle, ngap, before, after, line);
     else VLOG("gpu timeline: frame %llu: first to last GPU timestamp %.2f ms in %d parts; idle between them %.2f ms (%d gaps; no calibrated timestamps: not split); largest:%s",
@@ -201,7 +216,7 @@ void vka_gp_sub_begin(VkCommandBuffer cb, uint64_t frame) {
     if (g_state == 0) {
         int every = VKA_ENV("DM_VK_GPUPROF", 0);
         if (every <= 0 || frame == g_frame || (g_last_frame && frame < g_last_frame + (uint64_t)every) || !init()) return;
-        g_state = 1; g_frame = g_last_frame = frame; g_n = 0; atomic_store(&g_np, 0); vka_gp_active = 1; g_pass_new = 0; memset(&g_w, 0, sizeof g_w);
+        g_state = 1; g_frame = g_last_frame = frame; g_n = 0; atomic_store(&g_np, 0); atomic_store(&g_nfor, 0); vka_gp_active = 1; g_pass_new = 0; memset(&g_w, 0, sizeof g_w);
         g_split = VKA_ENV("DM_VK_GPUPROF_SPLIT", 0); if (g_split < 0) g_split = 0;
         g_reset(cb, g_qp, 0, NQ);
     }

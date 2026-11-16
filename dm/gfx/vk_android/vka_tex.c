@@ -294,6 +294,7 @@ static int pad_sparse(vka_img *im, const VkImageCreateInfo *ci0, const vka_fmt *
     VkSparseImageMemoryBindInfo ib = {img, (uint32_t)ntile, b}; VkSparseImageOpaqueMemoryBindInfo ob = {img, ntail, tb};
     VkBindSparseInfo bi = {VK_STRUCTURE_TYPE_BIND_SPARSE_INFO, .imageOpaqueBindCount = ntail ? 1 : 0, .pImageOpaqueBinds = &ob, .imageBindCount = 1, .pImageBinds = &ib};
     VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; VkFence fe; VkResult r = vk.vkCreateFence(V.dev, &fi, NULL, &fe);
+    { void vka_gp_foreign(const char *); vka_gp_foreign("sparse bind"); }   // (DM_VK_GPUPROF timeline)
     if (!r) { vka_submit_drain(); pthread_mutex_lock(&V.qmu); r = vk.vkQueueBindSparse(V.q, 1, &bi, fe); pthread_mutex_unlock(&V.qmu);
               if (!r) r = vk.vkWaitForFences(V.dev, 1, &fe, VK_TRUE, 2000000000ull); vk.vkDestroyFence(V.dev, fe, NULL); }
     free(b); free(tb);
@@ -3627,6 +3628,7 @@ static int rt_gpu(vka_img *im, unsigned level, unsigned layer0, const NVNcopyReg
             vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hb_, 0, NULL, 0, NULL);
             vk.vkEndCommandBuffer(cb);
             VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
+            { void vka_gp_foreign(const char *); vka_gp_foreign("target readback"); }   // (DM_VK_GPUPROF timeline)
             pthread_mutex_lock(&V.qmu); VkResult sr = vk.vkQueueSubmit(V.q, 1, &si, fe); pthread_mutex_unlock(&V.qmu);
             if (nc == nz && !sr && !vk.vkWaitForFences(V.dev, 1, &fe, VK_TRUE, vka_hang_ns())) {
                 for (int z = 0; z < nz; z++) for (size_t y = 0; y < hb; y++) memcpy(dst + z * img + y * row, (uint8_t *)g_rtmap + ((size_t)z * hb + y) * wb, wb);

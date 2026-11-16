@@ -223,6 +223,7 @@ void vka_warm_frame(void) {   // the present thread, after a game frame's presen
     vk.vkResetFences(V.dev, 1, &W.f[k]);
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
     pthread_mutex_lock(&V.qmu);
+    { void vka_gp_foreign(const char *); vka_gp_foreign("GPU warm"); }   // (DM_VK_GPUPROF timeline)
     VkResult r = vka_hung() ? VK_ERROR_DEVICE_LOST : vk.vkQueueSubmit(V.q, 1, &si, W.f[k]);
     pthread_mutex_unlock(&V.qmu);
     if (r) { VRED("GPU warm: submit %d: off", r); W.state = -1; return; }

@@ -1133,6 +1133,7 @@ void vka_up_flush(void) {
     if (!r) {
         vks_queue_locked(&nw, ws, wv, wst);
         ti.waitSemaphoreValueCount = nw; ti.pWaitSemaphoreValues = wv; si.waitSemaphoreCount = nw; si.pWaitSemaphores = ws; si.pWaitDstStageMask = wst;
+        { void vka_gp_foreign(const char *); vka_gp_foreign("upload batch"); }   // (DM_VK_GPUPROF timeline)
         r = vka_hung() ? VK_ERROR_DEVICE_LOST : vk.vkQueueSubmit(V.q, 1, &si, hf);
     }
     if (hf) tls_queued(g_utl, v, hf, r);
