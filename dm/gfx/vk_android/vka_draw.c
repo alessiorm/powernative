@@ -1965,7 +1965,22 @@ static void fb_snap(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const
     // And for Echoes of Wisdom on PowerVR: 40 a frame in a dungeon reopened the passes, GPU p50/p90 26-28/39-41 -> 19/24 ms, recording 18 -> 12.5 ms, 24 -> 26-27.5 fps, none seen (2026-11-11)
     int fb_def = DM_GAME_PROGRAM_ID != UINT64_C(0x040074A01BF12000) && !((DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) || DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000))
                                                                         && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY);
-    if (!has_rt || !VKA_ENV("DM_VK_FB_SNAP", fb_def)) return;
+    if (!has_rt) return;
+    // DM_VK_FB_SNAP_KEYS=<key>[,<key>...] (restart): the draws of these shaders get the snapshot while DM_VK_FB_SNAP is off, the one copy a frame where in-place reads
+    // show. Default for Donkey Kong Bananza on PowerVR: f9b50f0536b57926, the pixel shader of agl_ndsr.pck's pass after the upscale, which reads the 1280x720 target it
+    // draws into; with v0.3.25's translator in place its tiles went to infinity and the bloom behind spread them into black squares (NaN scan 2026-11-16, frames 1333 / 1663
+    // pass 62 / 65; gone with DM_VK_FB_SNAP=1, which cost 17 -> 9.5 fps there)
+    static uint64_t fk[8]; static int nfk = -1;
+    if (nfk < 0) {
+        char b[160]; const char *e = vka_env_str("DM_VK_FB_SNAP_KEYS", b, sizeof b) ? b : DM_GAME_PROGRAM_ID == UINT64_C(0x040074A01BF12000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? "f9b50f0536b57926" : "";
+        nfk = 0; for (const char *p = e; *p && nfk < 8;) { char *x; uint64_t k = strtoull(p, &x, 16); if (x == p) break; fk[nfk++] = k; p = *x == ',' ? x + 1 : x; }
+        if (nfk) VLOG("same-pass feedback: %d shader(s) always drawn from a snapshot (DM_VK_FB_SNAP_KEYS, first %016llx)", nfk, (unsigned long long)fk[0]);
+    }
+    if (!VKA_ENV("DM_VK_FB_SNAP", fb_def)) {
+        int hitk = 0;
+        for (int st = 0; st < VKA_NSTAGE && !hitk; st++) if (sh[st]) for (int i = 0; i < nfk; i++) if (sh[st]->key == fk[i]) { hitk = 1; break; }
+        if (!hitk) return;
+    }
     int ids[64], ist[64], n = 0;
     for (int st = 0; st < VKA_NSTAGE; st++) {
         if (!sh[st] || (st == 1 && d->rast_discard)) continue;
