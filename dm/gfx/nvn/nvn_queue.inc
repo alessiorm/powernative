@@ -1,5 +1,6 @@
 #include "nvn_capture.h"
 #include "nvn_hmap.h"
+#include <sys/prctl.h>
 
 #ifdef __APPLE__
 void *objc_autoreleasePoolPush(void);
@@ -11,7 +12,7 @@ static void objc_autoreleasePoolPop(void *p) { (void)p; }
 
 // Ready continuations of NVN queues share the renderer's one ordered Metal queue.
 // An unresolved wait parks its queue, never the submitting CPU or another queue.
-typedef struct nq_receipt { unsigned refs, published; uint64_t fence, present; } nq_receipt;
+typedef struct nq_receipt { unsigned refs, published; uint64_t fence, present, frame; } nq_receipt;   /* frame: the game frame it was made in (DM_NVN_SYNCLOG) */
 typedef struct nq_node {
     struct nq_node *next;
     uint8_t *bytes; size_t length, capacity;
@@ -72,7 +73,7 @@ static void nq_event_issued(volatile uint32_t *word,uint64_t fence,unsigned mode
 }
 
 enum { NQ_COMMANDS, NQ_EVENT, NQ_SYNC, NQ_FENCE, NQ_PRESENT };
-static nq_receipt *nq_new(void) { nq_receipt *r=calloc(1,sizeof *r); if(!r) die("queue receipt allocation failed"); r->refs=1; return r; }
+static nq_receipt *nq_new(void) { nq_receipt *r=calloc(1,sizeof *r); if(!r) die("queue receipt allocation failed"); r->refs=1; r->frame=dm_nvn_frame_count(); return r; }
 static void nq_put(nq_receipt *r) { if(r && !--r->refs) free(r); }
 static void nq_set_sync(sync_t *s,nq_receipt *r) { if(s->fenced==3) nq_put((nq_receipt *)(uintptr_t)s->fence); r->refs++; s->fence=(uintptr_t)r; s->fenced=3; }
 static int nq_bypass_on(void) {
@@ -393,19 +394,48 @@ void nvn_queue_fence(queue_t *q,sync_t *s) {
     if(p->tail) nq_set_sync(s,p->tail); else { if(s->fenced==3) nq_put((nq_receipt *)(uintptr_t)s->fence); s->fenced=1; s->fence=p->physical; }
     pthread_mutex_unlock(&nq_mu);
 }
+// DM_NVN_SYNCLOG=1 (live; diagnostic): the game's waits on a queue fence (nvnSyncWait, QueueFinish) by the fence's age in game frames (0: made this frame, 1: the frame
+// before, 2+), split into the time until the replay had recorded the fenced job (its physical fence known) and the GPU wait after; the waiting threads with the most time.
+// A line every ~5 s. Donkey Kong Bananza's heavy area (2026-11-16): ~25 ms a frame of fence waits in a 59 ms frame, the GPU idle 75-80 % of it: which fence the game waits on
+// decides whether its signal can come earlier
+static struct { uint64_t n[5], enc[5], gpu[5], t0; struct { char nm[17]; uint64_t ns; } th[8]; int nth; } nq_sw; static pthread_mutex_t nq_sw_mu=PTHREAD_MUTEX_INITIALIZER;
+static int nq_sw_on(void) { const char *e=getenv("DM_NVN_SYNCLOG"); return e && *e && atoi(e)!=0; }
+static void nq_sw_note(int age,uint64_t enc,uint64_t gpu) {
+    int k=age==-2?4:age<0?3:age>2?2:age; char nm[17]=""; prctl(PR_GET_NAME,nm,0,0,0); nm[15]=0;
+    pthread_mutex_lock(&nq_sw_mu);
+    uint64_t now=now_ns(); if(!nq_sw.t0) nq_sw.t0=now;
+    nq_sw.n[k]++; nq_sw.enc[k]+=enc; nq_sw.gpu[k]+=gpu;
+    int i=0; while(i<nq_sw.nth && strcmp(nq_sw.th[i].nm,nm)) i++;
+    if(i==nq_sw.nth && i<8) { snprintf(nq_sw.th[i].nm,sizeof nq_sw.th[i].nm,"%s",nm); nq_sw.th[i].ns=0; nq_sw.nth++; }
+    if(i<nq_sw.nth) nq_sw.th[i].ns+=enc+gpu;
+    if(now-nq_sw.t0>=5000000000ull) {
+        double s5=(now-nq_sw.t0)/1e9; char tl[200]; size_t o=0; tl[0]=0;
+        for(int j=0;j<nq_sw.nth && o<sizeof tl;j++) o+=(size_t)snprintf(tl+o,sizeof tl-o," '%s' %.1f ms/s;",nq_sw.th[j].nm,nq_sw.th[j].ns/1e6/s5);
+        static const char *kn[5]={"this frame","the frame before","older","a physical fence","the swapchain acquire"};
+        char kl[600]; size_t ko=0; kl[0]=0;
+        for(int j=0;j<5;j++) if(nq_sw.n[j]) ko+=(size_t)snprintf(kl+ko,sizeof kl-ko," %s: %llu waits, %.1f ms/s until recorded + %.1f ms/s on the GPU;",kn[j],(unsigned long long)nq_sw.n[j],nq_sw.enc[j]/1e6/s5,nq_sw.gpu[j]/1e6/s5);
+        LOG("sync waits over %.1f s (fence age in game frames, DM_NVN_SYNCLOG):%s by thread:%s",s5,kl,tl);
+        memset(&nq_sw,0,sizeof nq_sw); nq_sw.t0=now;
+    }
+    pthread_mutex_unlock(&nq_sw_mu);
+}
 int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
     if(nq_bypass_on() && s->fenced!=3) {
         if(!s->fenced) return 0;
         return (s->fenced==2 ? mtl_wait_acq : mtl_wait)(s->fence,timeout);
     }
     uint64_t start=now_ns(),fence=0; pthread_mutex_lock(&nq_mu);
+    int64_t age=-1; if(s->fenced==3) age=(int64_t)dm_nvn_frame_count()-(int64_t)((nq_receipt *)(uintptr_t)s->fence)->frame;
     while(!nq_sync_encoded(s,&fence)) {
         uint64_t elapsed=now_ns()-start; if(timeout!=UINT64_MAX && elapsed>=timeout) { pthread_mutex_unlock(&nq_mu); return 0; }
         if(timeout==UINT64_MAX) pthread_cond_wait(&nq_cv,&nq_mu);
         else { uint64_t left=timeout-elapsed; struct timespec ts={(time_t)(left/1000000000ull),(long)(left%1000000000ull)}; plat_cond_timedwait_rel(&nq_cv,&nq_mu,&ts); }
     }
     pthread_mutex_unlock(&nq_mu); uint64_t elapsed=now_ns()-start;
-    return mtl_wait(fence,timeout==UINT64_MAX?timeout:elapsed>=timeout?0:timeout-elapsed);
+    if(!timeout || !nq_sw_on()) return mtl_wait(fence,timeout==UINT64_MAX?timeout:elapsed>=timeout?0:timeout-elapsed);
+    uint64_t g0=now_ns(); int ok=mtl_wait(fence,timeout==UINT64_MAX?timeout:elapsed>=timeout?0:timeout-elapsed); uint64_t g=now_ns()-g0;
+    if(elapsed+g>=200000) nq_sw_note((int)age,elapsed,g);
+    return ok;
 }
 void nvn_queue_wait_sync(queue_t *q,const sync_t *s) {
     if(nq_bypass_on()) {
