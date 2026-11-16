@@ -1566,6 +1566,9 @@ VkImageView placeholder(uint8_t dim, int storage) {
 // Where a draw's CPU time goes: the virtual counter at each phase boundary of vka_draw, in the draws timed (every draw with DM_VK_PROF=1, logged with the replay statistics;
 // else one in DM_VK_PACE_PROF for the pace line). Cumulative; each reader keeps its own last reading. g_pt_n: draws timed, g_pt_tot: their whole time
 static uint64_t g_pt_last, g_pt[9], g_ps[6], g_pt_n, g_pt_tot; static int g_pt_ph;
+// The images+pass+key phase split (timed draws only): walk_all, the early-out scan over the stages, the hazard checks before rp_begin, rp_begin, the pipeline key
+static uint64_t g_pi[5], g_pi_last;
+#define PI(i) do { if (g_prof) { uint64_t t_ = cntvct(); if ((i) >= 0) g_pi[(i)] += t_ - g_pi_last; g_pi_last = t_; } } while (0)
 static inline uint64_t cntvct(void) { uint64_t v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v; }
 // ---------- Set 0 from the walk ----------
 typedef struct { VkWriteDescriptorSet w[512]; VkDescriptorBufferInfo bi[512]; VkDescriptorImageInfo ii[512]; VkBufferView bv[512]; uint64_t ad[512]; uint8_t dim[512]; uint32_t n; } writes_t;   // ad: a guest buffer's address (0 = other); dim: the shape the shader declares (set_no_nulls)
@@ -2289,11 +2292,12 @@ static int inst_ib(const p_draw_idx *di, VkBuffer *ib, VkDeviceSize *io, VkIndex
     if (*it == VK_INDEX_TYPE_UINT8 && !V.idx8) return 0;
     return di->count > 0 && vka_addr(di->ibuf, isz * (uint64_t)di->count, ib, io, NULL) && !(*io % isz);
 }
-typedef struct { uint64_t pt[9], ps[6], n, tot; } dprof;
+typedef struct { uint64_t pt[9], ps[6], pi[5], n, tot; } dprof;
 static void dprof_take(dprof *last, dprof *d) {   // the timed draws since the reader's last reading
-    dprof c; memcpy(c.pt, g_pt, sizeof c.pt); memcpy(c.ps, g_ps, sizeof c.ps); c.n = g_pt_n; c.tot = g_pt_tot;
+    dprof c; memcpy(c.pt, g_pt, sizeof c.pt); memcpy(c.ps, g_ps, sizeof c.ps); memcpy(c.pi, g_pi, sizeof c.pi); c.n = g_pt_n; c.tot = g_pt_tot;
     for (int i = 0; i < 9; i++) d->pt[i] = c.pt[i] - last->pt[i];
     for (int i = 0; i < 6; i++) d->ps[i] = c.ps[i] - last->ps[i];
+    for (int i = 0; i < 5; i++) d->pi[i] = c.pi[i] - last->pi[i];
     d->n = c.n - last->n; d->tot = c.tot - last->tot; *last = c;
 }
 static double tick_us(void) { uint64_t f; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); return 1e6 / (double)f; }
@@ -2396,6 +2400,7 @@ void vka_draw_pace(char *b, size_t n, double *draw_us) {
         o += (size_t)snprintf(b + o, n - o, "draw path %.2f us a draw (1 in %d timed:", d.tot * us, g_prof_all ? 1 : g_prof_every);
         for (int i = 0; i < 8 && o < n; i++) o += (size_t)snprintf(b + o, n - o, " %s %.2f%s", g_pt_nm[i], d.pt[i] * us, i < 7 ? "," : "");
         if (o < n) o += (size_t)snprintf(b + o, n - o, "; sets: walk %.2f, writes %.2f (%.1f images %.2f, driver segments %.2f), push %.2f)", d.ps[0] * us, d.ps[1] * us, d.ps[5] / (double)d.n, d.ps[4] * us, d.ps[3] * us, d.ps[2] * us);
+        if (o < n) o += (size_t)snprintf(b + o, n - o, " (images+pass+key: walk %.2f, early-out scan %.2f, checks %.2f, pass %.2f, key %.2f)", d.pi[0] * us, d.pi[1] * us, d.pi[2] * us, d.pi[3] * us, d.pi[4] * us);
     }
     if (o < n) o += (size_t)snprintf(b + o, n - o, "%svertex input kept %.0f %% (DM_VK_VIN_SKIP), vertex buffers kept %.0f %%, driver segments %.0f %% by their inputs (DM_VK_DRV_STAMP) of %.0f %% bound again",
                                       o ? "; " : "", vk + vb ? 100.0 * vk / (double)(vk + vb) : 0.0, bk + bb ? 100.0 * bk / (double)(bk + bb) : 0.0, dh ? 100.0 * ds / (double)dh : 0.0, dh + dm ? 100.0 * dh / (double)(dh + dm) : 0.0);
@@ -2782,8 +2787,9 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     if (lok && !memcmp(lsh, sh, sizeof lsh)) lay = llay;
     else { lok = 0; if (!vka_layout_of(sh, 0, &lay)) SKIP("draw skipped: no pipeline layout"); memcpy(lsh, sh, sizeof lsh); llay = lay; lok = 1; }
     // Images first used by this draw are made (cleared or uploaded) outside the render pass, then the pass opens over the bound targets
-    PT(2);
+    PT(2); PI(-1);
     walk_all(d, sh);
+    PI(0);
     uint64_t cur_frame = vka_frame(), cur_fence = vka_fence_last();
     vka_tex_rec_begin_draw(1, cur_frame, cur_fence);
     int early_out = 0, shd_cand = 0;
@@ -2962,6 +2968,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                 VLOG("bindings of draw %016llx stage %d: binding %u elem %u what %u desc %u dim %#x flags %#x tid %d sid %d addr %#llx size %#llx %s", (unsigned long long)sh[st]->key, st,
                      x->binding, x->elem, x->what, x->desc, x->dim, x->flags, x->tid, x->sid, (unsigned long long)x->addr, (unsigned long long)x->size, why); }
     }
+    PI(1);
     int rp_unchanged = 1;
     if (any_pending) { if (R.on || !VKA_ENV("DM_VK_TBDR_PC", 1)) vka_rp_end(); make_images(d, sh, 0); rp_unchanged = 0; }
     if (g_vtx_pend_src) {
@@ -3013,7 +3020,9 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     fb_snap(d, sh, rt, has_rt);   // DM_VK_FB_SNAP: a target the draw samples, copied first
     g_open_cov.valid = !mesh && !memu_e && !ind && !expand && !g_fs_sub && !g_claim_words;
     g_open_cov.prim = prim; g_open_cov.sh = sh; g_open_cov.dw = dw; g_open_cov.di = di;
+    PI(2);
     int rp_ok = rp_begin(rt, has_rt, sc, has_sc, d);
+    PI(3);
     g_open_cov.valid = 0;
     if (!rp_ok) { vka_tex_rec_begin_draw(0, 0, 0); g_wpre.active = 0; g_skipped++; return; }
     if ((R.df || R.sf) && !R.dread && ((rp_unchanged && g_rp_epoch == scan_rp_ep) ? any_depth_pre : depth_sampled(sh, d))) R.dread = 1;
@@ -3103,6 +3112,7 @@ eo_after_tex_masks:;
     }
     if (src1_used) VRED_ONCE("a SRC1 blend factor with no dual-source module (MOD_DUAL; the profile's dual_want.tsv) or no dualSrcBlend: the second source reads as zero");
 
+    PI(4);
     PT(3);
     if (!mesh) vin_build_kept(d, sh[0], &k);
     PT(4);
