@@ -24,6 +24,7 @@
 #include <string.h>
 #include <time.h>
 #include <errno.h>
+#include <sched.h>
 
 #define ENC_FNS(X) \
     X(vkCmdPipelineBarrier) X(vkCmdCopyBuffer) X(vkCmdUpdateBuffer) X(vkCmdFillBuffer) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) \
@@ -460,15 +461,20 @@ void vka_perf_thread(int nice);
 static _Atomic uint32_t g_tail_every = 16384;
 // Where the encoder's time goes (the pace line, vka_enc_pace): one call in 16 timed by its kind (the virtual counter), and every call counted. Written by the encoder thread only
 static uint64_t g_kn[2][E_N], g_kt[2][E_N], g_ktn[2][E_N];
-static _Atomic int g_enc_tid;
+static _Atomic int g_enc_tid, g_enc_tid2;
 int vka_enc_tid(void) { return atomic_load_explicit(&g_enc_tid, memory_order_relaxed); }
+int vka_enc_tid2(void) { return atomic_load_explicit(&g_enc_tid2, memory_order_relaxed); }   // the second encoder (DM_VK_ENC2; vka_worker.c DM_VK_AFF_ENC2)
+// Which cores the encoders and the replay thread ran on (vka_enc_stats): the encoders sample at each batch of calls they take, the replay thread at each part's end.
+// Two encoders made each driver call ~1.6x as expensive in Donkey Kong Bananza (2026-11-16) where the bench (scratchpad mtrec, pinned to big cores) was 1.3x
+static _Atomic uint32_t g_cpu_n[3][8];
+static inline void cpu_note(int who) { int c = sched_getcpu(); if (c >= 0 && c < 8) atomic_fetch_add_explicit(&g_cpu_n[who][c], 1, memory_order_relaxed); }
 static inline uint64_t enc_cnt(void) { uint64_t v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v; }
 #define KADD(a, i, v) __atomic_store_n(&(a)[i], (a)[i] + (v), __ATOMIC_RELAXED)
 static void *enc_main(void *arg) {
     enc *const P = arg; const int ei = (int)(P - g_e);   // (shadows the replay thread's P: the macros name this encoder's ring)
     pthread_setname_np(pthread_self(), ei ? "vk-enc2" : "vk-enc"); vka_fp_host(ei ? "vk-enc2" : "vk-enc");
     vka_perf_thread(-8);   // the ADPF session and the replay thread's priority
-    if (!ei) atomic_store(&g_enc_tid, gettid());
+    atomic_store(ei ? &g_enc_tid2 : &g_enc_tid, gettid());
     uint64_t t = 0, tpub = 0; unsigned samp = 0;
     for (;;) {
         uint64_t h = atomic_load_explicit(&g_head, memory_order_acquire);
@@ -489,6 +495,7 @@ static void *enc_main(void *arg) {
                 continue;
             }
         }
+        cpu_note(ei);
         uint64_t b0 = mono_ns(); uint32_t every = atomic_load_explicit(&g_tail_every, memory_order_relaxed);
         while (t != h) {
             const hdr *r = (const hdr *)(g_ring + t % RING);
@@ -570,6 +577,7 @@ int vka_enc_part_ring(void) { return g_two && atomic_load_explicit(&g_ecb, memor
 // reset and begin are beg(ba). 0 = the encoder is off: the caller makes both calls itself
 int vka_enc_part(void (*sub)(const void *), const void *sa, void (*beg)(const void *), const void *ba, size_t n, VkCommandBuffer next) {
     VkCommandBuffer cb = atomic_load_explicit(&g_ecb, memory_order_relaxed); if (!cb) return 0;
+    cpu_note(2);
     { BEGIN(r_call, E_CALL, A8(n)); r->fn = sub; r->ord = g_two ? ++g_ord_next : 0; cpy(&at, sa, n); END(); }
     if (g_two) { flush_pub(); P = &g_e[(P - g_e) ^ 1]; }   // (the part's submit handed over at once)
     cb = next;
@@ -606,6 +614,14 @@ void vka_enc_stats(char *b, size_t n, double frames) {   // per frame
     snprintf(b, n, "command encoder per frame: %.0f calls (%.0f made directly to keep order), busy %.2f ms (second encoder %.2f ms, waited for the other's submit %.2f ms); the replay thread waited %.2f ms (%.1f times)",
              g_n_calls / frames, g_n_direct / frames, atomic_exchange(&g_e[0].busy_ns, 0) / 1e6 / frames, atomic_exchange(&g_e[1].busy_ns, 0) / 1e6 / frames, atomic_exchange(&g_ord_wait_ns, 0) / 1e6 / frames,
              g_wait_ns / 1e6 / frames, g_n_waits / frames);
+    static const char *who[3] = {"encoder", "second encoder", "replay"};
+    size_t o = strlen(b);
+    for (int w = 0; w < 3 && o < n; w++) {
+        uint32_t c[8], t = 0; for (int i = 0; i < 8; i++) t += c[i] = atomic_exchange_explicit(&g_cpu_n[w][i], 0, memory_order_relaxed);
+        if (!t) continue;
+        o += (size_t)snprintf(b + o, n - o, "%s %s on cpu", w ? "," : "; cores:", who[w]);
+        for (int i = 0; i < 8 && o < n; i++) if (c[i]) o += (size_t)snprintf(b + o, n - o, " %d %.0f%%", i, 100.0 * c[i] / t);
+    }
     g_n_calls = g_n_direct = g_n_waits = g_wait_ns = 0;
 }
 #endif

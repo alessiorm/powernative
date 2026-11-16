@@ -60,7 +60,7 @@ int vka_worker_on(void) {
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
-int vka_enc_tid(void);
+int vka_enc_tid(void); int vka_enc_tid2(void);
 static int aff_set(pid_t tid, unsigned mask) {
     cpu_set_t cs; CPU_ZERO(&cs); for (int c = 0; c < 32; c++) if (mask >> c & 1) CPU_SET(c, &cs);
     if (sched_setaffinity(tid, sizeof cs, &cs)) {
@@ -70,12 +70,12 @@ static int aff_set(pid_t tid, unsigned mask) {
     return 0;
 }
 static void aff_check(void) {
-    static unsigned r_was, a_was, e_was, g_was, tick;
+    static unsigned r_was, a_was, e_was, e2_was, g_was, tick;
     static int fb_was;
     int retry = (++tick & 255) == 0;
     unsigned pvr = V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY;
     unsigned r = (unsigned)VKA_ENV("DM_VK_AFF_REPLAY", 0), a = (unsigned)VKA_ENV("DM_VK_AFF_ALL", 0);
-    unsigned e = (unsigned)VKA_ENV("DM_VK_AFF_ENC", 0), g = (unsigned)VKA_ENV("DM_VK_AFF_GUEST", 0);
+    unsigned e = (unsigned)VKA_ENV("DM_VK_AFF_ENC", 0), g = (unsigned)VKA_ENV("DM_VK_AFF_GUEST", 0), e2 = (unsigned)VKA_ENV("DM_VK_AFF_ENC2", 0);   // e2: the second encoder (DM_VK_ENC2)
     (void)pvr;
     if (a != a_was) { a_was = a; if (a) { DIR *d = opendir("/proc/self/task"); struct dirent *de; int n = 0;
             while (d && (de = readdir(d))) if (de->d_name[0] != '.') { aff_set((pid_t)atoi(de->d_name), a); n++; }
@@ -89,6 +89,10 @@ static void aff_check(void) {
     if (e != e_was || (e && retry)) {
         if (!e) { e_was = 0; }
         else { int etid = vka_enc_tid(); if (etid > 0) { int ch = e != e_was; e_was = e; aff_set((pid_t)etid, e); if (ch) VLOG("DM_VK_AFF_ENC=%#x (tid %d)", e, etid); } }
+    }
+    if (e2 != e2_was || (e2 && retry)) {
+        if (!e2) e2_was = 0;
+        else { int t2 = vka_enc_tid2(); if (t2 > 0) { int ch = e2 != e2_was; e2_was = e2; aff_set((pid_t)t2, e2); if (ch) VLOG("DM_VK_AFF_ENC2=%#x (tid %d)", e2, t2); } }
     }
     if (g != g_was || (g && retry)) {
         int ch = g != g_was; g_was = g;
