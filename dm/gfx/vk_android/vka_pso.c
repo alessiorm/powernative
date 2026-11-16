@@ -1402,6 +1402,10 @@ VkPipeline vka_gfx_pipeline(vka_shader *const sh[VKA_NSTAGE], const vka_layout *
     // With vertex input dynamic state the key's static vertex input (va, vb: two thirds of it) stays zero: only what comes before it is hashed and compared with the
     // previous draw's key (draws in a row often share their pipeline). The entry's pipeline is read at each draw: the optimized one replaces a linked one in place
     size_t len = k->vin_static ? sizeof fk : offsetof(gkey_full, k.va);
+    // DM_VK_PSO_FAST (live, default 1; 0: as before): the previous draw's key is compared in place (shaders, layout, key) before the full key is cleared and built.
+    // Donkey Kong Bananza's heavy area (simpleperf, 2026-11-16): this function's memset / memcpy / memcmp were ~29 % of the replay thread's memcmp and memmove (~2 % of it)
+    if (last_g && VKA_ENV("DM_VK_PSO_FAST", 1) && !memcmp(last.sh, sh, sizeof last.sh) && last.layout == lay->layout && !memcmp(&last.k, k, len - offsetof(gkey_full, k)))
+        return gval_use(last_g);
     memset(&fk, 0, len);   // (the rest stays zero: vin_static is the device's, the same for every key)
     memcpy(fk.sh, sh, sizeof fk.sh); fk.layout = lay->layout; memcpy(&fk.k, k, len - offsetof(gkey_full, k));
     if (last_g && !memcmp(&fk, &last, len)) return gval_use(last_g);
