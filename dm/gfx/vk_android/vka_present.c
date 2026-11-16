@@ -636,6 +636,7 @@ static void window_take(void) {   // g_pmu held
     swap_destroy(1);
     if (g_win) ANativeWindow_release(g_win);
     g_win = w; g_fps_set = 0;
+    { void vka_perf_window(void *w); vka_perf_window(w); }   // DM_VK_ADPF_AUTO: the session on this window
     if (w && V.has_android_surface) {
         VkAndroidSurfaceCreateInfoKHR si = {VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, .window = w};
         VkResult r = vk.vkCreateAndroidSurfaceKHR(V.inst, &si, NULL, &g_surf); VkBool32 ok = VK_FALSE;

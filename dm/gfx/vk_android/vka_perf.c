@@ -34,6 +34,7 @@ static struct {
     // API 36: a session made from a creation config, marked as part of the graphics pipeline (the frame's work, CPU and GPU, rather than any thread's); the feature query
     void *(*cfg_create)(void); void (*cfg_release)(void *); void (*cfg_tids)(void *, const int32_t *, size_t); void (*cfg_target)(void *, int64_t); void (*cfg_pipeline)(void *, _Bool);
     int (*create_cfg)(APerformanceHintManager *, void *, APerformanceHintSession **); _Bool (*feature)(int);
+    void (*cfg_surfaces)(void *, void **, size_t, void **, size_t); void (*cfg_auto)(void *, _Bool, _Bool);   // API 36: DM_VK_ADPF_AUTO
     int (*boost)(APerformanceHintSession *, _Bool, _Bool, const char *); int (*spike)(APerformanceHintSession *, _Bool, _Bool, const char *); int (*pe)(APerformanceHintSession *, _Bool);   // API 36 / 35: DM_VK_ADPF_BOOST
 } H;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -57,6 +58,7 @@ static int avail(void) {
     H.cfg_create = dlsym(h, "ASessionCreationConfig_create"); H.cfg_release = dlsym(h, "ASessionCreationConfig_release"); H.cfg_tids = dlsym(h, "ASessionCreationConfig_setTids");
     H.cfg_target = dlsym(h, "ASessionCreationConfig_setTargetWorkDurationNanos"); H.cfg_pipeline = dlsym(h, "ASessionCreationConfig_setGraphicsPipeline");
     H.create_cfg = dlsym(h, "APerformanceHint_createSessionUsingConfig"); H.feature = dlsym(h, "APerformanceHint_isFeatureSupported");
+    H.cfg_surfaces = dlsym(h, "ASessionCreationConfig_setNativeSurfaces"); H.cfg_auto = dlsym(h, "ASessionCreationConfig_setUseAutoTiming");
     H.boost = dlsym(h, "APerformanceHint_notifyWorkloadIncrease"); H.spike = dlsym(h, "APerformanceHint_notifyWorkloadSpike"); H.pe = dlsym(h, "APerformanceHint_setPreferPowerEfficiency");
     if (H.feature) {   // APerformanceHintFeature in the NDK's order: sessions, power efficiency, surface binding, graphics pipeline, auto CPU, auto GPU
         static const char *const nm[] = {"sessions", "power efficiency", "surface binding", "graphics pipeline", "auto CPU", "auto GPU"};
@@ -86,20 +88,30 @@ static void session_update(void) {   // g_mu held
         if (g_nt) session_make();
     }
 }
+// DM_VK_ADPF_AUTO (live, default 0): the graphics pipeline session bound to the present's window (vka_perf_window) with the platform's own timing: 1 GPU, 2 CPU and GPU, 3 CPU.
+// The platform then measures the frames itself (the Pixel 10 Pro XL reports "auto GPU" and "surface binding"); our reports go on. A test against DM_VK_GPU_WARM, whose
+// dummy dispatch is what holds the PowerVR clock today (DKB: 18.0 fps with it, 14.4 without, the reported GPU time alone not enough, 2026-11-16)
+static void *g_pwin; static int g_auto_made;
+void vka_perf_window(void *w) {   // vka_present.c: the window the swapchain is on (NULL: none); a session with auto timing is made again on it
+    pthread_mutex_lock(&g_mu); g_pwin = w; if (g_auto_made && g_nt) session_make(); pthread_mutex_unlock(&g_mu);
+}
 static void session_make(void) {   // g_mu held: a new session of g_tid
     if (g_s && H.close) H.close(g_s);
-    g_s = NULL; int pipe = 0;
+    g_s = NULL; int pipe = 0, au = VKA_ENV("DM_VK_ADPF_AUTO", 0); g_auto_made = 0;
     // DM_VK_ADPF_PIPELINE=0 (restart with the session; default 1): a plain session. With 1 (API 36) the session is made as part of the graphics pipeline, whose reported
     // GPU time is the platform's input for the GPU's clock as well; a session the platform refuses as one (it limits graphics pipeline threads) is made plainly
     if (H.cfg_create && H.cfg_tids && H.cfg_target && H.cfg_pipeline && H.create_cfg && VKA_ENV("DM_VK_ADPF_PIPELINE", 1)) {
         void *c = H.cfg_create();
         if (c) { H.cfg_tids(c, g_tid, (size_t)g_nt); H.cfg_target(c, g_target); H.cfg_pipeline(c, 1);
+                 if (au > 0 && g_pwin && H.cfg_surfaces && H.cfg_auto) { void *w = g_pwin; H.cfg_surfaces(c, &w, 1, NULL, 0); H.cfg_auto(c, au >= 2, au <= 2); g_auto_made = au; }
                  int r = H.create_cfg(H.get(), c, &g_s); if (r || !g_s) { static int n; if (n++ < 2) VRED("ADPF graphics pipeline session of %d threads not made (%d): a plain one", g_nt, r); g_s = NULL; } else pipe = 1;
                  if (H.cfg_release) H.cfg_release(c); }
     }
     if (!g_s) g_s = H.create(H.get(), g_tid, (size_t)g_nt, g_target);
     if (!g_s) { static int n; if (n++ < 2) VRED("ADPF session of %d threads not made", g_nt); }
-    else VLOG("ADPF session%s: %d threads, target %.2f ms", pipe ? " (graphics pipeline)" : "", g_nt, g_target / 1e6);
+    else VLOG("ADPF session%s: %d threads, target %.2f ms%s", pipe ? " (graphics pipeline)" : "", g_nt, g_target / 1e6,
+              !pipe || !g_auto_made ? (au > 0 ? (g_pwin ? "; auto timing not made" : "; auto timing: no window yet") : "") : g_auto_made == 1 ? "; auto timing GPU (DM_VK_ADPF_AUTO=1)" : g_auto_made == 2 ? "; auto timing CPU and GPU (DM_VK_ADPF_AUTO=2)" : "; auto timing CPU (DM_VK_ADPF_AUTO=3)");
+    if (au > 0 && !g_auto_made && g_s) g_auto_made = -1;   // (asked, not made: not tried again until the switch changes)
 }
 // The calling thread takes part in frames: into the session (once)
 void vka_perf_thread(int nice) {
@@ -192,6 +204,8 @@ void vka_perf_frame(double period_s) {
     uint64_t pace_wait = atomic_exchange_explicit(&g_pace_wait_ns, 0, memory_order_relaxed);
     if (!avail()) return;
     vka_perf_thread(0);
+    { static int au_was; int au = VKA_ENV("DM_VK_ADPF_AUTO", 0);   // a change makes the session again (DM_VK_ADPF_AUTO above)
+      if (au != au_was) { au_was = au; pthread_mutex_lock(&g_mu); if (g_nt) session_make(); pthread_mutex_unlock(&g_mu); } }
     static __thread int64_t last; struct timespec ts; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
     int64_t c = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec, work = last ? c - last : 0; last = c;
     uint64_t vka_worker_sub_cpu(void);
