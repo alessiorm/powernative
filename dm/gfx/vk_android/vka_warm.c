@@ -8,6 +8,10 @@
 // or the idle gap < 5 ms (GPU-bound, e.g. Ocarina), warm work drops to 0 immediately; otherwise it fills up to 65 % of (gap - 4 ms), capped at 5.5 ms (~122k steps),
 // and backs off if a dispatch fence is still busy or Start->GPU-End span spikes without a matching GPU busy increase.
 // The span is only logged. The work must stay well under the recording (~16 ms) or it delays the next frame's GPU start.
+// DM_VK_GPU_WARM_SLICES=<n> (live, default 1 = the one dispatch above; up to 64): the frame's warm work as n dispatches of an n-th of the steps, each submitted by the
+// vk-warm thread when the one before is done. On PowerVR a compute job and vertex/fragment jobs never run at once (Perfetto gpu.renderstages, Donkey Kong Bananza,
+// 2026-11-17, bcdec/DKB-GPU-ZAEHLER-2026-11-17.md): auto's one 12-16 ms dispatch kept the next frame's first submissions waiting 6-9 ms on average. With slices at
+// most one is queued, so the game's work waits for one slice at most. A new frame's work replaces what is left of the last one's.
 // The shader (glslc --target-env=vulkan1.1 -O):
 //   layout(local_size_x = 64) in; layout(push_constant) uniform P { uint n; } p; layout(std430, binding = 0) writeonly buffer B { float o; } b;
 //   void main() { float x = float(gl_LocalInvocationIndex) * 0.001; for (uint i = 0u; i < p.n; i++) x = fma(x, 0.999, 0.25); if (x < -1.0) b.o = x; }
@@ -176,6 +180,61 @@ static int warm_auto_update(void) {
     return W.cur_k;
 }
 
+// The vk-warm thread (DM_VK_GPU_WARM_SLICES > 1): its own command pool, buffer and fence (the present thread keeps W.pool)
+static struct { pthread_mutex_t mu; pthread_cond_t cv; int started; uint64_t gen; uint32_t n; int ns; } S = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER};
+static void *slice_main(void *arg) {
+    (void)arg; pthread_setname_np(pthread_self(), "vk-warm");
+    VkCommandPool pool = VK_NULL_HANDLE; VkCommandBuffer cb = VK_NULL_HANDLE; VkFence f = VK_NULL_HANDLE;
+    VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = V.qf};
+    VkResult r = vk.vkCreateCommandPool(V.dev, &pi, NULL, &pool);
+    VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+    if (!r) r = vk.vkAllocateCommandBuffers(V.dev, &cai, &cb);
+    VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    if (!r) r = vk.vkCreateFence(V.dev, &fi, NULL, &f);
+    if (r) { VRED("GPU warm slices: setup %d: off", r); W.state = -1; return NULL; }
+    uint64_t gen = 0, frames = 0, done = 0, cut = 0;
+    for (;;) {
+        pthread_mutex_lock(&S.mu);
+        while (S.gen == gen) pthread_cond_wait(&S.cv, &S.mu);
+        gen = S.gen; uint32_t n = S.n; int ns = S.ns;
+        pthread_mutex_unlock(&S.mu);
+        int s = 0;
+        for (; s < ns && !r; s++) {
+            VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+            vk.vkBeginCommandBuffer(cb, &bi);
+            vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, W.p);
+            VkDescriptorBufferInfo dbi = {W.buf, 0, VK_WHOLE_SIZE};
+            VkWriteDescriptorSet wr = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &dbi};
+            vk.vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, W.lay, 0, 1, &wr);
+            vk.vkCmdPushConstants(cb, W.lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &n);
+            vk.vkCmdDispatch(cb, WGROUPS, 1, 1);
+            vk.vkEndCommandBuffer(cb);
+            VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
+            pthread_mutex_lock(&V.qmu);
+            { void vka_gp_foreign(const char *); vka_gp_foreign("GPU warm"); }   // (DM_VK_GPUPROF timeline)
+            r = vka_hung() ? VK_ERROR_DEVICE_LOST : vk.vkQueueSubmit(V.q, 1, &si, f);
+            pthread_mutex_unlock(&V.qmu);
+            if (r) break;
+            while ((r = vk.vkWaitForFences(V.dev, 1, &f, VK_TRUE, 500000000ull)) == VK_TIMEOUT && !vka_hung()) {}   // (the command buffer and the fence are free again only then)
+            if (!r) r = vk.vkResetFences(V.dev, 1, &f);
+            done++;
+            pthread_mutex_lock(&S.mu); int newer = S.gen != gen; pthread_mutex_unlock(&S.mu);
+            if (newer) { cut += (uint64_t)(ns - s - 1); break; }   // the next frame's work is here: what is left of this one's is dropped
+        }
+        if (r) { VRED("GPU warm slices: %d: off", r); W.state = -1; return NULL; }
+        if (++frames % 300 == 1) VLOG("GPU warm slices (DM_VK_GPU_WARM_SLICES=%d, %u steps each): frame %llu, %llu slices done, %llu dropped for a newer frame so far",
+                                      ns, n, (unsigned long long)frames, (unsigned long long)done, (unsigned long long)cut);
+    }
+}
+static int slices_post(uint32_t n, int ns) {   // the present thread; 0: no thread (the one dispatch instead)
+    pthread_mutex_lock(&S.mu);
+    if (!S.started) { pthread_t th; if (pthread_create(&th, NULL, slice_main, NULL)) { pthread_mutex_unlock(&S.mu); VRED_ONCE("GPU warm slices: no thread: one dispatch"); return 0; } pthread_detach(th); S.started = 1; }
+    S.n = n / (uint32_t)ns; S.ns = ns; S.gen++;
+    pthread_cond_signal(&S.cv);
+    pthread_mutex_unlock(&S.mu);
+    return 1;
+}
+
 void vka_warm_frame(void) {   // the present thread, after a game frame's present
     int is_auto = 0;
     int kilo = warm_parse_mode(&is_auto);
@@ -197,6 +256,8 @@ void vka_warm_frame(void) {   // the present thread, after a game frame's presen
     }
     if (W.state < 0 || (!W.state && !warm_init())) return;
     W.n = (uint32_t)(kilo > 5000 ? 5000 : kilo) * 1000u;
+    int ns = VKA_ENV("DM_VK_GPU_WARM_SLICES", 1);
+    if (ns > 1 && slices_post(W.n, ns > 64 ? 64 : ns)) return;
     unsigned k = W.k % WN;
     if (vk.vkGetFenceStatus(V.dev, W.f[k]) != VK_SUCCESS) {   // that slot's dispatch still runs: skip this frame rather than wait on the present thread
         if (is_auto) { W.cur_k /= 2; W.cooldown = 15; }
