@@ -132,6 +132,7 @@ public final class MainActivity extends Activity {
     }
 
     /** The Users page: the players as round pictures (UsersUi); Back returns to Home */
+    void openUsersPage() { openUsers(); }   // Switch2Home's avatar and Users circle
     private void openUsers() {
         advancedOpen = false;
         settingsPage = false;

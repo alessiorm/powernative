@@ -139,7 +139,7 @@ final class Switch2Home {
         acLp.topMargin = Math.round(8 * dp);
         root.addView(access, acLp);
 
-        Ondevice.attach(act, root, root.getChildCount());
+        Ondevice.attach(act);   // (v0.3.40: a game being prepared shows its progress on its tile; the card is in the job's sheet)
         if (root.getChildCount() > 2) {
             View last = root.getChildAt(root.getChildCount() - 1);
             if (last != access && last.getLayoutParams() instanceof LinearLayout.LayoutParams) {
@@ -262,7 +262,7 @@ final class Switch2Home {
         int tileDp = landscape ? 132 : Math.min(168, Math.max(120, (screenW - 32 - gridGapDp) / 2));
         int gapPx = Math.round(gridGapDp * dp);
 
-        View pc = Ondevice.cardView();
+        View pc = null;   // (v0.3.40: no Home card for a job any more, Ondevice.attach)
         if (pc != null && pc.getParent() instanceof ViewGroup) ((ViewGroup) pc.getParent()).removeView(pc);
         boolean pcPlaced = false;
         if (pc != null) {
@@ -591,11 +591,7 @@ final class Switch2Home {
         avatar.setDefaultFocusHighlightEnabled(false);
         avatar.setClickable(true);
         avatar.setContentDescription("User: " + userName);
-        avatar.setOnClickListener(v -> UsersUi.dialog(act, () -> {
-            String n = activeUserName(act);
-            avatar.setText(n.isEmpty() ? "P" : n.substring(0, 1).toUpperCase(Locale.ROOT));
-            avatar.setContentDescription("User: " + n);
-        }));
+        avatar.setOnClickListener(v -> act.openUsersPage());   // (v0.3.40: the players' page, UsersUi.build; Home is built again on Back)
         avatar.setOnFocusChangeListener((v, has) -> {
             v.setScaleX(has ? 1.12f : 1f);
             v.setScaleY(has ? 1.12f : 1f);
@@ -632,7 +628,7 @@ final class Switch2Home {
         dock.addView(spacer(act, gap));
         dock.addView(dockCircle(act, st, "\ud83c\udfae", "GPU driver", CIRCLE_BG, 0xFF198754, dp, () -> GpuDriver.dialog(act, MainActivity.REQ_DRIVER)));
         dock.addView(spacer(act, gap));
-        dock.addView(dockCircle(act, st, "\ud83d\udc64", "Users", CIRCLE_BG, TITLE_BLUE, dp, () -> UsersUi.dialog(act, () -> refresh(act))));
+        dock.addView(dockCircle(act, st, "\ud83d\udc64", "Users", CIRCLE_BG, TITLE_BLUE, dp, () -> act.openUsersPage()));
         dock.addView(spacer(act, gap));
         dock.addView(dockCircle(act, st, "\ud83e\uddf9", "Storage", CIRCLE_BG, 0xFF0097A7, dp, () -> StorageUi.dialog(act)));
         dock.addView(spacer(act, gap));
