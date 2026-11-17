@@ -281,12 +281,45 @@ out:
         }
 }
 
+// ---- draw distance (DM_DKB_DRAW_DISTANCE) ----
+// The camera gate (main+0x45e238) sits after the updater read its near plane (+0xf8, ldr s9 at main+0x45e230) and before it reads the far plane (+0xfc, ldp s11,s12 at main+0x45e24c);
+// both go into the sead::PerspectiveProjection (+0x98 / +0x9c) and the culling frustum (+0x1c8 ...), so a far plane written here clips and culls this frame (as Ocarina's
+// DM_OOT_DRAW_DISTANCE, oot_wide.c far_fix). DM_DKB_DRAW_DISTANCE=<10..1000000> (game units) caps far at near + that distance; read at every camera update, so ctl.txt `env` changes it
+// live; unset, 0, invalid or above the game's own far plane puts the game's far back. The updater keeps its far between updates (the game writes it on a lens change), so the game's own
+// value is remembered per updater: a far that is not the one written here last is the game's. The first planes are logged ("dkb far:"), to learn the game's units.
+enum { C_NEAR = 0xf8, C_FAR = 0xfc, FAR_SLOTS = 16 };
+static struct { uint64_t obj; float own, mine; } g_far[FAR_SLOTS];   // shortcut: unlocked, the camera updates run on one thread; a race only costs one frame's cap
+static _Atomic unsigned g_far_logged;
+
+static double far_distance(void) {
+    const char *e = getenv("DM_DKB_DRAW_DISTANCE");
+    if (!e || !*e) return 0;
+    char *end;
+    double v = strtod(e, &end);
+    return *end || !(v >= 10 && v <= 1e6) ? 0 : v;
+}
+static void far_cap(uint64_t obj) {
+    if (!obj || (obj & 3) || strcmp(dm_main_build(), DKB_MAIN_BUILD)) return;
+    float nr = ws_rdf(obj + C_NEAR), fr = ws_rdf(obj + C_FAR);
+    if (!(nr >= 0.0f && nr < fr && fr < 1e9f)) return;   // no planes the game made
+    unsigned i = ws_slot(obj) % FAR_SLOTS;
+    if (g_far[i].obj != obj || fr != g_far[i].mine) {   // a far plane the game wrote
+        g_far[i].obj = obj; g_far[i].own = g_far[i].mine = fr;
+        unsigned k = atomic_load_explicit(&g_far_logged, memory_order_relaxed);
+        if (k < 8 && atomic_compare_exchange_strong_explicit(&g_far_logged, &k, k + 1, memory_order_relaxed, memory_order_relaxed))
+            LOG("dkb far: camera near %.3f far %.1f (draw distance %.0f)", nr, fr, far_distance());
+    }
+    double d = far_distance();
+    float want = d && g_far[i].own > nr + d ? (float)(nr + d) : g_far[i].own;
+    if (want != fr) { ws_wrf(obj + C_FAR, want); g_far[i].mine = want; }
+}
+
 // The gate number's upper bits (param): the site kind from bit 5 (0 camera: the register in bits 0-4, 1 HUD: x0 the draw info, 2 a pane just sized: x19 the pane and x23 its record,
 // 3 a layout just built: x19)
 static void dkb_wide_gate(uint64_t *r, int param) {
     if (param < 0) return;
     switch (param >> 5) {
-    case 0: if ((param & 31) <= 28) camera(r[param & 31]); break;
+    case 0: if ((param & 31) <= 28) { far_cap(r[param & 31]); camera(r[param & 31]); } break;
     case 1: hud(r[0]); break;
     case 2: pane_tall(r[19], r[23]); break;
     case 3: layout_built(r[19]); break;

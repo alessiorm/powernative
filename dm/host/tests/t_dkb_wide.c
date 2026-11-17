@@ -310,7 +310,39 @@ static void pane_check(int which) {   // 0..5 nothing changes; 6..9 the shapes n
     assert(edge_shift(NAN, 180) == 0 && edge_shift(120, 180) == 180 && edge_shift(-120, 180) == -180 && edge_shift(119.9f, 180) == 0);
 }
 
+// DM_DKB_DRAW_DISTANCE: capped at near + distance, live, the game's far put back when unset, a far the game writes taken as its own, other builds and bad values untouched
+static void far_check(void) {
+    _Alignas(16) unsigned char p[0x120];
+    uint64_t a = (uintptr_t)p;
+    memset(p, 0, sizeof p);
+    setup(NULL, DKB_MAIN_BUILD);
+    ws_wrf(a + C_NEAR, 0.5f); ws_wrf(a + C_FAR, 8000.0f);
+    unsetenv("DM_DKB_DRAW_DISTANCE"); gate(a); assert(ws_rdf(a + C_FAR) == 8000.0f);
+    setenv("DM_DKB_DRAW_DISTANCE", "1000", 1); gate(a); assert(ws_rdf(a + C_FAR) == 1000.5f);
+    gate(a); assert(ws_rdf(a + C_FAR) == 1000.5f);                                        // again: not capped twice
+    setenv("DM_DKB_DRAW_DISTANCE", "500", 1); gate(a); assert(ws_rdf(a + C_FAR) == 500.5f);   // live, smaller
+    setenv("DM_DKB_DRAW_DISTANCE", "20000", 1); gate(a); assert(ws_rdf(a + C_FAR) == 8000.0f); // above the game's own: the game's
+    setenv("DM_DKB_DRAW_DISTANCE", "300", 1); gate(a); assert(ws_rdf(a + C_FAR) == 300.5f);
+    unsetenv("DM_DKB_DRAW_DISTANCE"); gate(a); assert(ws_rdf(a + C_FAR) == 8000.0f);         // unset: put back
+    setenv("DM_DKB_DRAW_DISTANCE", "300", 1); gate(a);
+    ws_wrf(a + C_FAR, 6000.0f); gate(a); assert(ws_rdf(a + C_FAR) == 300.5f);                 // the game writes a new far: capped, and it is the new own value
+    unsetenv("DM_DKB_DRAW_DISTANCE"); gate(a); assert(ws_rdf(a + C_FAR) == 6000.0f);
+    const char *bad[] = {"abc", "5", "2e6", "100x", "0"};
+    for (int i = 0; i < 5; i++) { setenv("DM_DKB_DRAW_DISTANCE", bad[i], 1); gate(a); assert(ws_rdf(a + C_FAR) == 6000.0f); }
+    setenv("DM_DKB_DRAW_DISTANCE", "300", 1); setup(NULL, "0000"); gate(a); assert(ws_rdf(a + C_FAR) == 6000.0f);   // another build
+    unsetenv("DM_DKB_DRAW_DISTANCE");
+}
+
 int main(void) {
+    {   // in a child of its own: the picture shape is read once per process
+        pid_t child = fork();
+        assert(child >= 0);
+        if (!child) { far_check(); _exit(0); }
+        int status;
+        assert(waitpid(child, &status, 0) == child);
+        if (!WIFEXITED(status) || WEXITSTATUS(status)) { fputs("dkb wide draw distance cases failed\n", stderr); return 1; }
+    }
+    puts("dkb wide: draw distance cases passed");
     for (int i = 0; i < 6; i++) {
         pid_t child = fork();
         assert(child >= 0);
