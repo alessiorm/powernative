@@ -686,7 +686,7 @@ public final class PackService extends Service {
     }
 
     /**
-     * null when the split found the shaders the app's profile lists (its shader_map.tsv byte for byte, as a Mac split of the same dump does), else what to do.
+     * null when the split found the shaders the app's profile lists (the rows of its shader_map.tsv, as a Mac split of the same dump writes them), else what to do.
      * vk_android_build.py builds the keys of the profile's map from the split's package: another map means a dump with other shaders (modified, or incomplete).
      */
     private String splitMatchesProfile(Job j, File split) {
@@ -694,7 +694,7 @@ public final class PackService extends Service {
         File have = new File(split, "shader_map.tsv");
         try {
             File want = new File(PackNative.repo(), "dm/games/" + j.titleId() + "/shader_map.tsv");
-            if (java.util.Arrays.equals(Files.readAllBytes(want.toPath()), Files.readAllBytes(have.toPath()))) return null;
+            if (ShaderLibs.sameMap(want, have)) return null;   // row by row: the comment lines are the split tool's wording, which changed (ShaderLibs.tableRows)
             // Another split of the same shaders (a dump without the profile's DLC, other RomFS order): vk_android_build.py reads each shader by its key
             // (locate), so what counts is that every (stage, key) of the profile's map is in the split's. Missing keys still stop the step, as before
             java.util.Set<String> got = new java.util.HashSet<>();

@@ -66,6 +66,7 @@ Checked on a Mac (M1, macOS 27, headless, an island save) against 16:9: the 3D v
 
 General host changes first needed here; each applies to every game:
 
+- **The audio render thread paced by the clock** (`hle_audren.c`): [Sound that drags and crackles: frames rendered in the output's bursts (Android)](../../../docs/reference/audio.md#sound-that-drags-and-crackles-frames-rendered-in-the-outputs-bursts-android).
 - **The host's shaders compiled when the host is built** (`dm/gfx/msl`, `host_msl_lib`): the HUD's `Compiled 2 shaders … 102.70ms` in play on an iPhone 17 Pro Max came from clear-triangle libraries compiled from source when a new room first issued a scissored clear; [The host's own shaders compiled from source at run time](../../../docs/reference/shaders.md#the-hosts-own-shaders-compiled-from-source-at-run-time).
 - **Halfword jump tables padded to their largest entry** (`half_count` in `patch_nso.py`): [Halfword jump table landing pads sized to the largest entry](../../../docs/reference/rewriter.md#halfword-jump-table-landing-pads-sized-to-the-largest-entry).
 - **Yields that make progress return at once** (`thr_yield` in `hle_thread.c`): [Yields that make progress return at once (`thr_yield`)](../../../docs/reference/threads.md#yields-that-make-progress-return-at-once-thr_yield) and [development.md, Power](../../../docs/development.md#power) ("Yield loops").
