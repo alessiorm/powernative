@@ -301,6 +301,7 @@ static int init_once(void) {
                 VLOG("tfbc probe %-10s mode=%d (%s): comp=%#x fixedRate=%#x size=%llu", fmts[fi].name, m, m == 0 ? "immut" : m == 1 ? "fmtlist" : m == 2 ? "bare_mut" : "fixedrate", icp.imageCompressionFlags, icp.imageCompressionFixedRateFlags, (unsigned long long)mr.size);
             }
         }
+    }
     if (vka_driver_tag()) {   // adrenotools hands back the system's driver when the custom one does not load (vka_driverpath.h): say so where the player's log shows it
         void vka_driver_lib(const char **dir, const char **name); int vka_driver_mapped(void); const char *dir, *name; vka_driver_lib(&dir, &name);
         int m = vka_driver_mapped();

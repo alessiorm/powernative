@@ -484,6 +484,7 @@ static void guest_zero(uint8_t *a, uint64_t n) {
 static void alias_zero(uint64_t p, uint64_t q) {
     if (g_gf_n) guest_zero(g_alias + (p << 12), (q - p) << 12);
     else memset(g_alias + (p << 12), 0, (q - p) << 12);
+}
 // UnmapMemory moves a MapMemory's contents back to the source and leaves the destination (a thread's stack in the stack region) mapped, readable and resident: a game that
 // starts and ends threads kept every ended thread's stack in RAM (docs/reference/memory.md "Unmapped guest memory stays resident"). The whole host pages inside the range
 // go back to the kernel and read zero (Horizon makes the range inaccessible and a later MapMemory copies the source over the whole of it). The pages at its edges are left:
