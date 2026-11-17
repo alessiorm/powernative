@@ -487,6 +487,8 @@ static void cal_log(unsigned slot, uint64_t f, uint32_t np, const uint64_t *t, u
 // The tick's real length (vka_tstick.h): each finished submission gives its last timestamp and the host time its completion was processed (g_cal_post). Once the
 // measure is in, a driver's period that is off it is replaced for every GPU time from then on (the busy times here, the segment timestamps a game reads, DM_VK_GPUPROF
 // through vka_ts_tick_ns). DM_VK_TS_TICK=0 keeps the driver's period
+// PowerVR line: off by default on PowerVR. Its counter does not keep pace with the host between submissions (Pixel 10 Pro XL, Ocarina of Time, 2026-11-17: measured
+// 479 ns and 0.00 ns a tick against the driver's 26.04 ns; GPU busy read -1, with DM_VK_TS_TICK=0 again 44-50 ms at 18 fps, as before v0.3.40). DM_VK_TS_TICK=1 to measure
 static vktk g_tk; static int g_tk_done;
 double vka_ts_tick_ns(void) { return g_ts_ok > 0 ? g_ts_ns : 0; }
 static void tick_sample(unsigned slot, uint64_t last_tick) {
@@ -495,7 +497,7 @@ static void tick_sample(unsigned slot, uint64_t last_tick) {
     double m = vktk_add(&g_tk, last_tick, post);
     if (!(m > 0)) return;
     g_tk_done = 1;
-    double drv = V.props.limits.timestampPeriod, pick = vktk_pick(drv, m); int on = VKA_ENV("DM_VK_TS_TICK", 1) != 0;
+    double drv = V.props.limits.timestampPeriod, pick = vktk_pick(drv, m); int on = VKA_ENV("DM_VK_TS_TICK", V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY) != 0;
     if (pick == drv) { VLOG("GPU time: the timestamp tick measured against the host clock is %.2f ns, as the driver's %.2f ns", m, drv); return; }
     VLOG("GPU time: the driver reports %.2f ns a timestamp tick, but against the host clock its counter advances one tick in %.2f ns (%d windows of %.0f s): its GPU times read %.0f %% %s; %s",
          drv, m, (int)VKTK_N, VKTK_WINDOW_NS / 1e9, fabs(m / drv - 1) * 100 / (m > drv ? m / drv : 1), m > drv ? "low" : "high",
