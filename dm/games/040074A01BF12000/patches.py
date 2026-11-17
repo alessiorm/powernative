@@ -33,6 +33,9 @@ _dkb_hud = 32 | 1 << 13
 # bottom of the 16:9 layer move to the canvas's edges. The three words are position independent (two read sp, which the gate block has restored by then)
 _dkb_pane = 32 | 2 << 13
 _dkb_layout = 32 | 3 << 13
+# Kind 4, sead::PerspectiveProjection's matrix update (main+0x158d3f8, x0 the projection: near +0x98, far +0x9c, fovy radians +0xa0, aspect +0xb0): the draw distance cap
+# (dkb_wide.c far_proj, DM_DKB_DRAW_DISTANCE). The first word reads only the near plane; the far plane is read at main+0x158d484, after the gate
+_dkb_proj = 32 | 4 << 13
 OBS = {
     'e25c90c1c136638885659fd55bf8a03b': [   # v458752
         (0x204b20, 27 | (8 | 21 << 5 | 20 << 10) << 8, '1ad50d08', sead_why),
@@ -41,6 +44,7 @@ OBS = {
         (0x803c9c, _dkb_hud, '910003e8', 'the second layout projection setup main+0x803b60 (the scene\'s layouts: HUD), after its copy main+0xb1314 (mov x8,sp; the adrp before it is not relocatable); x0 the draw info'),
         (0x861a00, _dkb_pane, 'a94057f6', 'pane constructor main+0x8615e0, after it stored the size (ldp x22,x21,[sp]); x19 the pane (size +0x50, translate +0x30), x23 its layout file record'),
         (0x850d3c, _dkb_layout, '52800020', 'nn::ui2d::Layout::Build main+0x850680, its build done (mov w0,#1); x19 the layout, the root pane at +0x18'),
+        (0x158d3f8, _dkb_proj, 'bd409800', 'sead::PerspectiveProjection matrix update (ldr s0,[x0,#0x98]); x0 the projection, its far plane +0x9c read later in the function'),
         (0x13cb50, _dkb_layout, 'a95e4ff4', "the game's own layout class's build main+0x13c94c, done (ldp x20,x19,[sp,#0x1e0]: x19 is still the layout); the root pane at +0x18"),
     ],
 }

@@ -287,8 +287,12 @@ out:
 // DM_OOT_DRAW_DISTANCE, oot_wide.c far_fix). DM_DKB_DRAW_DISTANCE=<10..1000000> (game units) caps far at near + that distance; read at every camera update, so ctl.txt `env` changes it
 // live; unset, 0, invalid or above the game's own far plane puts the game's far back. The updater keeps its far between updates (the game writes it on a lens change), so the game's own
 // value is remembered per updater: a far that is not the one written here last is the game's. The first planes are logged ("dkb far:"), to learn the game's units.
-enum { C_NEAR = 0xf8, C_FAR = 0xfc, FAR_SLOTS = 16 };
-static struct { uint64_t obj; float own, mine; } g_far[FAR_SLOTS];   // shortcut: unlocked, the camera updates run on one thread; a race only costs one frame's cap
+// On the phone (2026-11-17) that gate fired once, at the title screen (near 1, far 5000): the cap at 10 changed nothing in play. Kind 4 caps the same way on the
+// sead::PerspectiveProjection where its matrix is built (main+0x158d3f8, near +0x98, far +0x9c), every projection with a camera-like field of view (the layouts' 15 degree one
+// is not); the calls are counted in the log ("dkb far: matrix updates"), to see whether the game rebuilds its matrix every frame.
+enum { C_NEAR = 0xf8, C_FAR = 0xfc, PR_NEAR = 0x98, PR_FAR = 0x9c, PR_FOVY = 0xa0, FAR_SLOTS = 16 };
+typedef struct { uint64_t obj; float own, mine; } far_slot_t;
+static far_slot_t g_far[FAR_SLOTS], g_far_pr[FAR_SLOTS];   // shortcut: unlocked, the camera updates run on one thread; a race only costs one frame's cap
 static _Atomic unsigned g_far_logged;
 
 static double far_distance(void) {
@@ -298,24 +302,36 @@ static double far_distance(void) {
     double v = strtod(e, &end);
     return *end || !(v >= 10 && v <= 1e6) ? 0 : v;
 }
-static void far_cap(uint64_t obj) {
-    if (!obj || (obj & 3) || strcmp(dm_main_build(), DKB_MAIN_BUILD)) return;
-    float nr = ws_rdf(obj + C_NEAR), fr = ws_rdf(obj + C_FAR);
+static void far_at(far_slot_t *t, uint64_t obj, int near_off, int far_off, const char *what) {
+    float nr = ws_rdf(obj + near_off), fr = ws_rdf(obj + far_off);
     if (!(nr >= 0.0f && nr < fr && fr < 1e9f)) return;   // no planes the game made
-    unsigned i = ws_slot(obj) % FAR_SLOTS;
-    if (g_far[i].obj != obj || fr != g_far[i].mine) {   // a far plane the game wrote
-        g_far[i].obj = obj; g_far[i].own = g_far[i].mine = fr;
+    far_slot_t *s = &t[ws_slot(obj) % FAR_SLOTS];
+    if (s->obj != obj || fr != s->mine) {   // a far plane the game wrote
+        s->obj = obj; s->own = s->mine = fr;
         unsigned k = atomic_load_explicit(&g_far_logged, memory_order_relaxed);
-        if (k < 8 && atomic_compare_exchange_strong_explicit(&g_far_logged, &k, k + 1, memory_order_relaxed, memory_order_relaxed))
-            LOG("dkb far: camera near %.3f far %.1f (draw distance %.0f)", nr, fr, far_distance());
+        if (k < 16 && atomic_compare_exchange_strong_explicit(&g_far_logged, &k, k + 1, memory_order_relaxed, memory_order_relaxed))
+            LOG("dkb far: %s %#llx near %.3f far %.1f (draw distance %.0f)", what, (unsigned long long)obj, nr, fr, far_distance());
     }
     double d = far_distance();
-    float want = d && g_far[i].own > nr + d ? (float)(nr + d) : g_far[i].own;
-    if (want != fr) { ws_wrf(obj + C_FAR, want); g_far[i].mine = want; }
+    float want = d && s->own > nr + d ? (float)(nr + d) : s->own;
+    if (want != fr) { ws_wrf(obj + far_off, want); s->mine = want; }
+}
+static void far_cap(uint64_t obj) {
+    if (!obj || (obj & 3) || strcmp(dm_main_build(), DKB_MAIN_BUILD)) return;
+    far_at(g_far, obj, C_NEAR, C_FAR, "camera");
+}
+static void far_proj(uint64_t proj) {   // kind 4
+    static _Atomic unsigned calls;
+    unsigned n = atomic_fetch_add_explicit(&calls, 1, memory_order_relaxed) + 1;
+    if (n == 1 || n == 100 || n == 1000 || n % 10000 == 0) LOG("dkb far: matrix updates %u", n);
+    if (!proj || (proj & 3) || strcmp(dm_main_build(), DKB_MAIN_BUILD)) return;
+    float fovy = ws_rdf(proj + PR_FOVY);
+    if (!(fovy > 0.35f && fovy < 2.6f)) return;   // not a camera lens (the layouts' perspective is 15 degrees, 0.26)
+    far_at(g_far_pr, proj, PR_NEAR, PR_FAR, "projection");
 }
 
 // The gate number's upper bits (param): the site kind from bit 5 (0 camera: the register in bits 0-4, 1 HUD: x0 the draw info, 2 a pane just sized: x19 the pane and x23 its record,
-// 3 a layout just built: x19)
+// 3 a layout just built: x19, 4 sead's perspective matrix update: x0 the projection)
 static void dkb_wide_gate(uint64_t *r, int param) {
     if (param < 0) return;
     switch (param >> 5) {
@@ -323,6 +339,7 @@ static void dkb_wide_gate(uint64_t *r, int param) {
     case 1: hud(r[0]); break;
     case 2: pane_tall(r[19], r[23]); break;
     case 3: layout_built(r[19]); break;
+    case 4: far_proj(r[0]); break;
     }
 }
 

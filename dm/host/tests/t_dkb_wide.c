@@ -331,6 +331,17 @@ static void far_check(void) {
     for (int i = 0; i < 5; i++) { setenv("DM_DKB_DRAW_DISTANCE", bad[i], 1); gate(a); assert(ws_rdf(a + C_FAR) == 6000.0f); }
     setenv("DM_DKB_DRAW_DISTANCE", "300", 1); setup(NULL, "0000"); gate(a); assert(ws_rdf(a + C_FAR) == 6000.0f);   // another build
     unsetenv("DM_DKB_DRAW_DISTANCE");
+    // kind 4, the projection's matrix update: a camera lens is capped and put back, the layouts' 15 degree perspective is not touched
+    setup(NULL, DKB_MAIN_BUILD);
+    _Alignas(16) unsigned char q[0x120]; uint64_t b = (uintptr_t)q; memset(q, 0, sizeof q);
+    uint64_t r[31] = {0}; r[0] = b;
+    ws_wrf(b + PR_NEAR, 1.0f); ws_wrf(b + PR_FAR, 5000.0f); ws_wrf(b + PR_FOVY, 0.9f);
+    setenv("DM_DKB_DRAW_DISTANCE", "40", 1); callbacks[OBS_DKB_WIDE](r, 4 << 5); assert(ws_rdf(b + PR_FAR) == 41.0f);
+    unsetenv("DM_DKB_DRAW_DISTANCE"); callbacks[OBS_DKB_WIDE](r, 4 << 5); assert(ws_rdf(b + PR_FAR) == 5000.0f);
+    ws_wrf(b + PR_FAR, 10000.0f); ws_wrf(b + PR_FOVY, 15 * (float)M_PI / 180);
+    setenv("DM_DKB_DRAW_DISTANCE", "40", 1); callbacks[OBS_DKB_WIDE](r, 4 << 5); assert(ws_rdf(b + PR_FAR) == 10000.0f);
+    r[0] = 0; callbacks[OBS_DKB_WIDE](r, 4 << 5);   // no projection
+    unsetenv("DM_DKB_DRAW_DISTANCE");
 }
 
 int main(void) {

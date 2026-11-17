@@ -56,6 +56,7 @@ DM_DIRTY_BLOCK_AT	developer	Game			text			both
 DM_DIRTY_BLOCK_KB	developer	Game			text			both							
 DM_DIRTY_FAULT_RUN_KB	developer	Game			text			both							
 DM_DISPLAY_NAME	internal	Game			text			both						Mac or iOS only	
+DM_DKB_DRAW_DISTANCE	friendly	Graphics	Draw distance	the game is slow outdoors (a shorter distance draws less)	choice	Long (2000)=2000;Medium (1000)=1000;Short (300)=300;Very short (40)=40	Full (the game's own)	game	Far scenery is cut off and appears as you walk.			040074A01BF12000	slow;fps;lag		live
 DM_DKB_PANES	developer	Diagnostics			text			both							
 DM_DRS	developer	Graphics			text			both							
 DM_DRS_BACKOFF	developer	Graphics			text			both							
