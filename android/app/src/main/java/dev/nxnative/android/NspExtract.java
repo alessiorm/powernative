@@ -214,11 +214,11 @@ final class NspExtract {
         String id = NspPlan.hex(plan.app);
         String why = Profile.missing(id, "This game");
         if (why != null) throw new Failure(why);
-        // A profile without the base game (version 0) needs its update: say so before gigabytes are extracted that Prepare would refuse
+        // A profile without the base game (version 0) needs its update. Ours: imported anyway (Alessio, 2026-11-17); Prepare's version check (DumpLayout) then names the
+        // supported update and offers Try anyway, so the player decides there
         Profile prof = Profile.of(id);
         if (plan.update == null && prof != null && !prof.buildMap().isEmpty() && !prof.buildMap().containsKey(0L))
-            throw new Failure("These files hold only the base game of " + prof.name + ", without its update. " + prof.supported()
-                    + " Dump that update from your Switch and pick the base game and the update together (long-press one file, then tap the other).");
+            Log.w(TAG, "nsp: only the base game of " + prof.name + ", without its update; imported anyway, Prepare offers Try anyway. " + prof.supported());
         for (String n : plan.notes) Log.i(TAG, "nsp: " + n);
         File game = new File(gamesDir(), id), marker = new File(game, MARKER);
         boolean redo = marker.exists();   // a run that did not finish: its parts are written again
