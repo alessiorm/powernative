@@ -269,6 +269,22 @@ static void wake(thr_t *t, int64_t res) {
     wait_unlink(t); t->wkind = 0; t->woke = 1; t->wres = res; pthread_cond_signal(&t->cv);
     note_runnable(t);
 }
+// DM_WAIT_SPIN=<µs> (default 0 = off; live on Android): a guest wait polls this long for its wake, G released, before it sleeps. Echoes of Wisdom's main thread and its three job
+// workers hand work over about 100 times a frame; on a Pixel 10 78% of the main thread's sleeps were under 50 µs and each wake then waited 26 µs for a core (Perfetto, 2026-11-18).
+// A wake comes with G held (wake), so the woken poller also polls for G rather than sleep on it. Holding G; → the time to poll, in ns
+extern _Atomic uint32_t vka_env_gen __attribute__((weak));   // the live control's generation (vka_ctl.c)
+extern int vka_env_str(const char *key, char *out, size_t n) __attribute__((weak));
+static uint64_t g_wspin_hit, g_wspin_miss;
+static uint64_t wait_spin_ns(void) {
+    static uint64_t v; static uint32_t gen; static int init;
+    uint32_t g = &vka_env_gen ? atomic_load_explicit(&vka_env_gen, memory_order_relaxed) : 0;
+    if (init && g == gen) return v;
+    char b[16]; const char *e = vka_env_str ? (vka_env_str("DM_WAIT_SPIN", b, sizeof b) ? b : NULL) : getenv("DM_WAIT_SPIN");
+    uint64_t us = e && *e ? strtoull(e, 0, 10) : 0; if (us > 1000) us = 1000;
+    if (us * 1000 != v) LOG("DM_WAIT_SPIN: guest waits poll %llu µs for their wake before they sleep", (unsigned long long)us);
+    v = us * 1000; gen = g; init = 1;
+    return v;
+}
 // Suspend until woken or timed out (ns<0 infinite, 0 immediate timeout); returns wres or R_TIMEOUT
 static int64_t block_wait(thr_t *t, int kind, int64_t ns);
 static int64_t block(thr_t *t, int kind, int64_t ns) {
@@ -281,6 +297,11 @@ static int64_t block(thr_t *t, int kind, int64_t ns) {
     if (d > t->gw_max_ns) { t->gw_max_ns = d; t->gw_max_by = t->woke ? t->woke_by : 0; t->gw_max_kind = kind; }
     return r;
 }
+#if defined(__aarch64__)
+#define WAIT_SPIN_PAUSE() __asm__ volatile("isb")
+#else
+#define WAIT_SPIN_PAUSE() ((void)0)
+#endif
 static int64_t block_wait(thr_t *t, int kind, int64_t ns) {
     (void)kind;
     hand_leave(t);
@@ -289,6 +310,18 @@ static int64_t block_wait(thr_t *t, int kind, int64_t ns) {
     uint64_t guest_deadline = det_wait ? guest_ns() + (uint64_t)ns : 0;
     if (ns > 0 && !det_wait) { clock_gettime(CLOCK_REALTIME, &dl); dl.tv_sec += ns / 1000000000; dl.tv_nsec += ns % 1000000000;
                   if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; } }
+    uint64_t sp = det_wait ? 0 : wait_spin_ns();
+    if (sp && (ns < 0 || (uint64_t)ns > sp)) {
+        pthread_mutex_unlock(&G);
+        uint64_t t0 = now_ns();
+        while (!__atomic_load_n(&t->woke, __ATOMIC_RELAXED) && now_ns() - t0 < sp) WAIT_SPIN_PAUSE();   // woke is written under G: this read only ends the poll, the loop below reads it under G
+        while (pthread_mutex_trylock(&G)) { if (now_ns() - t0 > 2 * sp) { pthread_mutex_lock(&G); break; } WAIT_SPIN_PAUSE(); }
+        if (t->woke) g_wspin_hit++; else g_wspin_miss++;
+        if ((g_wspin_hit + g_wspin_miss) % 100000 == 0) {
+            LOG("DM_WAIT_SPIN: %llu of the last 100000 guest waits ended while polling, %llu went on to sleep", (unsigned long long)g_wspin_hit, (unsigned long long)g_wspin_miss);
+            g_wspin_hit = g_wspin_miss = 0;
+        }
+    }
     while (!t->woke) {
         int rc;
         if (det_wait) {
