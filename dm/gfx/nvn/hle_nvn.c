@@ -1088,7 +1088,10 @@ NVN(nvnProgramFinalize, void, NVNprogram *p) {
 // but not the address; looked up by address, a copy had no record, so its stages were keyed at the first draw from the control section, which the game had freed by then:
 // random keys, "not in the shader map", draws skipped and a picture of noise. A record stays as long as the process (64 bytes and a table entry a SetShaders): a copy can
 // outlive the program it was made from, and the host cannot see when the last copy goes. The Metal side finds a program's translation by its serial too (prog_get)
-typedef struct { uint8_t key[6][8]; uint8_t ok; } prog_keys_t;
+// ctl: an NVN2 stage's control section (its first 0xd8 bytes), copied at nvnProgramSetShaders (the guest's section is valid only during that call), for the Android shader layer
+// (vka_shader.c: a shader the library lacks is built from its control section and code); ctl_ok bit i = stage i has one
+#define PROG_CTL_LEN 0xd8
+typedef struct { uint8_t key[6][8]; uint8_t ok; uint8_t ctl_ok; uint8_t ctl[6][PROG_CTL_LEN]; } prog_keys_t;
 static pthread_mutex_t g_pk_mu = PTHREAD_MUTEX_INITIALIZER; static plat_ptrmap_t *g_pk;   // serial → record (a dedicated table: keys not shared with other side tables)
 static prog_keys_t *pk_get(uint64_t serial) {
     pthread_mutex_lock(&g_pk_mu);
@@ -1140,6 +1143,7 @@ int prog_key(const prog_t *p, unsigned st, uint8_t key[8]) {
     memcpy(key, k->key[st], 8);
     return 1;
 }
+const uint8_t *nvn_prog_ctl(const prog_t *p, unsigned st) { prog_keys_t *k = st < 6 ? pk_get(p->serial) : NULL; return k && (k->ctl_ok >> st & 1) ? k->ctl[st] : NULL; }
 // The Android frame replayer (vka_replay.c): a captured program's stage keys (its shader data is not in the capture)
 void nvn_prog_keys_set(const prog_t *p, const uint8_t key[6][8], uint8_t ok) { prog_keys_t *k = pk_get(p->serial); memcpy(k->key, key, sizeof k->key); k->ok = ok; }
 NVN(nvnProgramSetShaders, NVNboolean, NVNprogram *p, int n, const NVNshaderData *sd) {
@@ -1154,6 +1158,7 @@ NVN(nvnProgramSetShaders, NVNboolean, NVNprogram *p, int n, const NVNshaderData 
     prog_keys_t *k = pk_get(o->serial);   // a new serial: a new record
     for (int i = 0; i < n; i++) {
         if (keys_hash(&sd[i], 1, k->key[i])) k->ok |= (uint8_t)(1u << i);
+        if (sd[i].control && nvn2_ctl(sd[i].control)) { memcpy(k->ctl[i], sd[i].control, PROG_CTL_LEN); k->ctl_ok |= (uint8_t)(1u << i); }   // (nvn_prog_ctl)
         // A stage keyed later (its code area is in no memory pool yet) is keyed from the host's copy of its control section's key bytes, as NVN lets the game free its own
         // once this call returns; DM_NVN_SHDUMP keeps a copy of every stage, for the replay layer to save shaders missing from the map (it writes the same bytes). The program
         // and its copies point at it, so it stays as long as the process, as the record does. nvn_ctl_lens reads it again: NVN's key bytes hold +0x20 and +0x704, NVN2's +0x44
