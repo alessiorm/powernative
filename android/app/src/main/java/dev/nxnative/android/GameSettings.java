@@ -306,6 +306,8 @@ final class GameSettings {
             content = outer;
         }
         if (missing != null) Ui.add(content, Ui.small(a, missing), 12);
+        if (missing != null && Profile.otherPrograms(id).isEmpty())   // ours: download the game's support for this app version (GamePacks)
+            Ui.add(content, Ui.button(a, "Download game support", Ui.Kind.PRIMARY, v -> GamePacks.offer(a, id, g.name, again)), 8);
         if (Edition.offered(g)) {   // a set with a Switch 2 Edition (program 1) whose profile this APK has: which one Play starts (Edition); one save for both
             LinearLayout ed = Ui.add(content, Ui.listCard(a), 12);
             boolean on = Edition.on(a, id);

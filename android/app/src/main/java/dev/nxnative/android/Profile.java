@@ -531,12 +531,18 @@ final class Profile {
 
     /** The games this APK runs, in build.gradle's order (the first is the default) */
     static synchronized List<Profile> all() {
-        if (all == null) all = parse(BuildConfig.NX_PROFILES);
+        if (all == null) all = parse(BuildConfig.NX_PROFILES + GamePacks.rows());   // and the games added later (GamePacks)
         return all;
     }
 
+    /** The list again, after a game pack came in (GamePacks) */
+    static synchronized void reload() { all = null; }
+
     /** This APK's profile of a title ID, null when it has none */
     static Profile of(String titleId) {
+        for (Profile p : all()) if (p.titleId.equals(titleId)) return p;
+        if (!GamePacks.has(titleId)) return null;
+        reload();   // a pack another process installed after this one read the list
         for (Profile p : all()) if (p.titleId.equals(titleId)) return p;
         return null;
     }

@@ -244,6 +244,8 @@ android {
         // The games this APK runs, with what the launcher needs of their profiles (Profile.java)
         buildConfigField 'String', 'NX_PROFILES', "\"$nxProfiles\""
         buildConfigField 'String', 'NX_COMMIT', "\"${commit ?: 'unknown'}\""
+        // ours: the game-pack download key (GamePacks; the build repo's secret GAME_PACK_TOKEN, a fine-grained token of that repo alone); empty: no downloads
+        buildConfigField 'String', 'NX_PACK_TOKEN', "\"${providers.gradleProperty('nxPackToken').orElse(providers.environmentVariable('NX_PACK_TOKEN')).getOrElse('').replaceAll(/[^A-Za-z0-9_]/, '')}\""
         buildConfigField 'String', 'NX_BRANCH', "\"${branch ?: 'unknown'}\""
         buildConfigField 'String', 'NX_DIRTY', "\"${commit ? dirty : ''}\""
         buildConfigField 'boolean', 'NX_LSFG', "$nxLsfg"
@@ -375,6 +377,7 @@ tasks.register('apk', Copy) {
     dependsOn 'assembleRelease'
     from(layout.buildDirectory.dir('outputs/apk/release')) { include '*.apk' }
     into layout.projectDirectory.dir('out')
+    doLast { new File(projectDir, 'out/nx_profiles.tsv').text = nxProfiles.replace('\\t', '\t').replace('\\n', '\n') + '\n' }   // ours: the profile rows, for a game pack (game-pack workflow)
     rename { nxLive ? "banana-native-${nxVersion}${nxMinSdk < 33 ? '-android12' : ''}.apk" : nxPlay ? 'nxnative-android-play.apk' : nxApp ? "nxnative-android-${nxApp}.apk" : 'nxnative-android.apk' }
 }
 

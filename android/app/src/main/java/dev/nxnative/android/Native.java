@@ -20,8 +20,9 @@ final class Native {
         String why = Profile.missing(titleId, null);
         if (why != null) throw new IllegalStateException(why);
         try {
-            System.loadLibrary("nxhost_" + titleId);
-            System.loadLibrary("nxlaunch_" + titleId);
+            java.io.File host = GamePacks.lib(titleId, "nxhost"), launch = GamePacks.lib(titleId, "nxlaunch");   // a game added later: its pack's pair (nxhost first: nxlaunch needs it by name)
+            if (host != null && launch != null) { System.load(host.getAbsolutePath()); System.load(launch.getAbsolutePath()); }
+            else { System.loadLibrary("nxhost_" + titleId); System.loadLibrary("nxlaunch_" + titleId); }
         } catch (UnsatisfiedLinkError e) {
             throw new IllegalStateException("The host of " + titleId + " cannot be loaded: " + e.getMessage());
         }

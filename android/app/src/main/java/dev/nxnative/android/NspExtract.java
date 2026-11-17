@@ -213,7 +213,9 @@ final class NspExtract {
         if (plan.error != null) throw new Failure(plan.error);
         String id = NspPlan.hex(plan.app);
         String why = Profile.missing(id, "This game");
-        if (why != null) throw new Failure(why);
+        // Ours: a game this APK does not run is imported too; its page offers Download game support (GamePacks). A dump of the wrong program still stops here
+        if (why != null && !Profile.otherPrograms(id).isEmpty()) throw new Failure(why);
+        if (why != null) Log.w(TAG, "nsp: " + id + " is not in this app version; imported anyway, its page offers Download game support");
         // A profile without the base game (version 0) needs its update. Ours: imported anyway (Alessio, 2026-11-17); Prepare's version check (DumpLayout) then names the
         // supported update and offers Try anyway, so the player decides there
         Profile prof = Profile.of(id);

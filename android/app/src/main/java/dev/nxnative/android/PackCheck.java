@@ -188,6 +188,7 @@ final class PackCheck {
         } catch (IOException e) {
             return null;
         }
+        GamePacks.tools(out);   // the profiles of games added later
         tools = out;
         return tools;
     }

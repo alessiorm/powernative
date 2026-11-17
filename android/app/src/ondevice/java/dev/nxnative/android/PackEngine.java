@@ -124,7 +124,7 @@ final class PackNative {
 
     /** Unpacks the Python home and the tools when this APK's are not there yet, loads the library and starts Python (once per process) */
     private static synchronized File start() throws IOException {
-        if (root != null) return root;
+        if (root != null) { GamePacks.overlay(new File(root, "repo")); return root; }   // a game pack may come in while this process lives (GamePacks)
         if (app == null) throw new IllegalStateException("PackNative.context not set");
         String version;
         try (BufferedReader b = new BufferedReader(new InputStreamReader(app.getAssets().open("pack/version.txt"), StandardCharsets.UTF_8))) {
@@ -141,6 +141,7 @@ final class PackNative {
             if (!tmp.renameTo(dir)) throw new IOException("cannot rename " + tmp + " to " + dir);
             Log.i(TAG, "unpacked the packer " + version + " in " + (System.nanoTime() - t0) / 1_000_000 + " ms");
         }
+        GamePacks.overlay(new File(dir, "repo"));   // the profiles of games added later (GamePacks)
         File[] old = base.listFiles();
         if (old != null) for (File f : old) if (!f.getName().equals(version)) Job.deleteTree(f);
         if (!loaded) {
