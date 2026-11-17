@@ -2507,7 +2507,7 @@ static int *g_sdirty; static int g_nsd, g_sdcap;
 static uint8_t *g_sdflag;
 static VkDescriptorSetLayout g_dsl; static VkDescriptorPool g_dpool; static VkDescriptorSet g_set;
 static uint32_t g_ntex_slots, g_nsamp_slots, g_nimg_slots;
-typedef struct { samp_par p; VkSampler s; } samp_ent; static samp_ent *g_samp; static int g_nsamp;
+typedef struct { samp_par p; VkSampler s; int amax; } samp_ent; static samp_ent *g_samp; static int g_nsamp;
 static VkSampler *g_sres; static int g_nsres;   // the sampler of each registered ID, found once per registration (sampler_of searches every distinct sampler)
 static VkImageView g_null_view;
 
@@ -2716,11 +2716,20 @@ static VkSamplerAddressMode wrap(int w) {
     default: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     }
 }
-static VkSampler sampler_of(const samp_par *p) {
-    for (int i = 0; i < g_nsamp; i++) if (!memcmp(&g_samp[i].p, p, sizeof *p)) return g_samp[i].s;
+static VkSampler sampler_of(const samp_par *p) {   // (called under g_tmu)
+    // DM_VK_ANISO_MAX=<n> caps the game's anisotropic filtering at n (0 = the game's own): on PowerVR anisotropic is the costliest filter (Imagination, PowerVR Graphics
+    // Recommendations, texture-sampling.html). Part of the cache key, so a live change makes new samplers (vka_tex_prepare re-registers every sampler ID)
+    int amax = VKA_ENV("DM_VK_ANISO_MAX", 0);
+    for (int i = 0; i < g_nsamp; i++) if (g_samp[i].amax == amax && !memcmp(&g_samp[i].p, p, sizeof *p)) return g_samp[i].s;
     if (g_nsamp >= (int)g_nsamp_slots) { VRED_ONCE("more than %u distinct samplers", g_nsamp_slots); return VK_NULL_HANDLE; }
     int mip = p->minf >= NVN_MIN_FILTER_NEAREST_MIPMAP_NEAREST;
     float aniso = p->aniso > 1 ? (p->aniso < V.props.limits.maxSamplerAnisotropy ? p->aniso : V.props.limits.maxSamplerAnisotropy) : 1;
+    if (amax > 0 && aniso > amax) {
+        static unsigned capped; unsigned k = ++capped, lv[5] = {0};   // the registered sampler IDs by the game's level (1x 2x 4x 8x 16x): does the game filter anisotropically at all
+        if (k <= 1 || !(k & (k - 1))) { for (int id = 1; id < g_nsreg && g_sver; id++) if (atomic_load_explicit(&g_sver[id], memory_order_relaxed)) { float a = g_sreg[id].aniso; lv[a >= 16 ? 4 : a >= 8 ? 3 : a >= 4 ? 2 : a >= 2 ? 1 : 0]++; }
+                                        VLOG("sampler anisotropy %gx capped to %dx (DM_VK_ANISO_MAX; %u capped so far); sampler IDs by the game's level: 1x %u, 2x %u, 4x %u, 8x %u, 16x %u", aniso, amax, k, lv[0], lv[1], lv[2], lv[3], lv[4]); }
+        aniso = (float)amax;
+    }
     float bias = p->lod_bias, bl = V.props.limits.maxSamplerLodBias; if (bias > bl) bias = bl; if (bias < -bl) bias = -bl;
     int white = p->border[0] > 0.5f && p->border[3] > 0.5f, opaque = p->border[3] > 0.5f;
     VkSamplerCreateInfo ci = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
@@ -2741,7 +2750,7 @@ static VkSampler sampler_of(const samp_par *p) {
     } else if (p->reduction) VRED_ONCE("sampler reduction mode %d not applied: not an NVN reduction mode", p->reduction);
     VkSampler s = VK_NULL_HANDLE;
     if (vk.vkCreateSampler(V.dev, &ci, NULL, &s)) return VK_NULL_HANDLE;
-    g_samp = realloc(g_samp, (size_t)(g_nsamp + 1) * sizeof *g_samp); g_samp[g_nsamp++] = (samp_ent){*p, s};
+    g_samp = realloc(g_samp, (size_t)(g_nsamp + 1) * sizeof *g_samp); g_samp[g_nsamp++] = (samp_ent){*p, s, amax};
     return s;
 }
 static VkComponentSwizzle swz1(int n) { return n >= 0 && n <= 5 ? (VkComponentSwizzle)(n + 1) : VK_COMPONENT_SWIZZLE_IDENTITY; }   // NVN ZERO ONE R G B A = Vulkan's minus 1
@@ -3320,6 +3329,15 @@ int vka_tex_prepare(VkCommandBuffer cb) {
     nvn_pool_use(1);   // the re-uploads below read guest storage: no pool is finalized (and unmapped) under them. Taken before g_tmu, as write_tex does
     pthread_mutex_lock(&g_tmu);
     TP(0);
+    static int amax_was; int amax = VKA_ENV("DM_VK_ANISO_MAX", 0);
+    if (amax != amax_was && g_sver) {   // a live DM_VK_ANISO_MAX change: every registered sampler ID written again (the set is update-after-bind), as mtl_reg_samp does
+        amax_was = amax;
+        for (int id = 0; id < g_nsreg && id < 4096 * 4; id++) if (atomic_load_explicit(&g_sver[id], memory_order_relaxed)) {
+            if (id < g_nsres) g_sres[id] = VK_NULL_HANDLE;
+            dirty(&g_sdirty, &g_nsd, &g_sdcap, &g_sdflag, 4096 * 4, id); atomic_fetch_add_explicit(&g_sver[id], 1, memory_order_release);
+        }
+        tex_epoch_bump();
+    }
     pfb_consume_locked();   // the texture IDs read through the pool in submissions done: their images stamped used, null slots written again with their images ("Texture pool reads")
     vka_tex_prune_locked();   // (the limit measured again every 60 frames; nothing to do under it)
     TP(1);
