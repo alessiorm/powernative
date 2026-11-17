@@ -4376,16 +4376,20 @@ def merge_results(results, registered=None):
         if v[1] == old[1] and not v[0].startswith('/glslc_play/') and v[0].startswith('/aoc/') == old[0].startswith('/aoc/'): keys[key] = v
     return keys, pairs, collections.Counter(group(v[0]) for v in keys.values())
 
-def last_entries(found, registered=None):   # {key: entry} of the last copy of each key, unchecked (main's and the host's saved shaders, as before)
-    last, pref = {}, {}
-    for w, s, c, code in found:
-        k = skey(c, code); last[k] = (w, s, c, code)
-        if registered and registered.get((k, STAGE_NAME.get(s))) == w: pref.setdefault(k, (w, s, c, code))
-    # main's copies (registered: registered_sources): the copy at the place the profile's map names, when the scan finds the key there with the same stage, else the last
-    # (ACNH's main holds its BNSH variations in another order than a split made elsewhere names them: 22 of its rows)
-    for k, v in pref.items():
-        if v[1] == last[k][1]: last[k] = v
-    return {k: entry(w, s, c, code, k) for k, (w, s, c, code) in last.items()}
+def last_entries(found):   # {key: entry} of the last copy of each key, unchecked: the host's saved shaders (nvn_shdump), whose copies keep only the control bytes the host has
+    return {k: entry(w, s, c, code, k) for w, s, c, code in found for k in [skey(c, code)]}
+
+
+def main_entries(found, registered):
+    """Check every copy, then prefer the profile's registered source over the first."""
+    keys = uniq_keys(found)
+    preferred = {}
+    for where, stage, ctl, code in found:
+        key = skey(ctl, code)
+        if stage == keys[key][1] and registered.get((key, STAGE_NAME.get(stage))) == where:
+            preferred.setdefault(key, entry(where, stage, ctl, code, key))
+    keys.update(preferred)
+    return keys
 
 def nso_image(path):   # an NSO's image (dm/tools/nso.py); nso.Error (a ValueError) on a damaged file
     import nso
@@ -4653,7 +4657,7 @@ def main():
         # the archives themselves: a pak of movies or other assets needs none, and IoStore can hold a shader library beside such a pak (uepak.io_shader_tocs)
         if not names and (uepak.unreal_paks(romfs, inline=False, mains=[mainnso]) or uepak.io_shader_tocs(romfs)): red(f'the RomFS has Unreal shader archives, but there are no decoded shader code archives in {ued} (the NSP script writes them)')
         for nm in names: found += ue_shaders(open(os.path.join(ued, nm), 'rb').read(), f'/ue_shaders/{nm}')
-        results.append(('main', last_entries(found, registered_sources()), var_pairs(found), {}))
+        results.append(('main', main_entries(found, registered_sources() or {}), var_pairs(found), {}))
     for romfs in dlc_v:
         name = os.path.basename(os.path.normpath(romfs))
         tag = 'aoc/' + (name.removesuffix('.img') if is_image(romfs) else name)
