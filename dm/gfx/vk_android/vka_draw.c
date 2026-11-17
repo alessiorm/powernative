@@ -336,9 +336,10 @@ static int view_same(const view_t *a, const view_t *b) {
     return a->set_levels == b->set_levels && a->set_layers == b->set_layers && a->set_format == b->set_format && (!a->set_levels || (a->base_level == b->base_level && a->nlevels == b->nlevels)) &&
            (!a->set_layers || (a->min_layer == b->min_layer && a->nlayers == b->nlayers)) && (!a->set_format || a->format == b->format);
 }
-// DM_VK_RT_SERIAL (live, default 0): a target named by a copy of the texture object (the game may copy an NVNtexture by value: tex_t.serial) is the same target, so the
-// pass goes on. Donkey Kong Bananza draws its HUD as 15 two-draw passes a frame over one 640x360 target (serial 4624), each opened again with LOAD (2.0-2.3 ms GPU)
-static int tex_same(const tex_t *a, const tex_t *b) { return a == b || (a && b && a->serial && a->serial == b->serial && VKA_ENV("DM_VK_RT_SERIAL", 0)); }
+// DM_VK_RT_SERIAL (live, default 1; 0 off): a target named by a copy of the texture object (the game may copy an NVNtexture by value: tex_t.serial) is the same target, so the
+// pass goes on. Donkey Kong Bananza draws its HUD as 15 two-draw passes a frame over one 640x360 target (serial 4624), each opened again with LOAD: with 1 GPU p50
+// 26.9-27.3 -> 24.6-25.2 ms, recording -1.2 ms, 22.5 -> 23.7 fps (Pixel 10, live A/B/A/B/A, HUD unchanged)
+static int tex_same(const tex_t *a, const tex_t *b) { return a == b || (a && b && a->serial && a->serial == b->serial && VKA_ENV("DM_VK_RT_SERIAL", 1)); }
 static int rt_same(const p_set_rt *a, int ha, const p_set_rt *b, int hb) {
     if (!ha || !hb) return !ha && !hb;
     if (a->n != b->n || !tex_same(a->depth, b->depth) || !!a->has_dview != !!b->has_dview || (a->has_dview && !view_same(&a->dview, &b->dview))) return 0;
