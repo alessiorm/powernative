@@ -3,7 +3,7 @@
 //
 // The game draws a 16:9 frame whatever the screen; Game settings > Aspect ratio / Screen shape fit that frame into DM_VK_PICTURE_ASPECT=<w>:<h> (vka_present.c). For the scene to be neither
 // stretched nor cropped, the cameras must use the picture's ratio and the HUD must stay in the middle 16:9. Shared parts (the shape, the table of converted lenses, the row squeeze) are in
-// wide_shape.h; this file is the game's sites (seven gates in patches.py, OBS_DKB_WIDE; the kind in the parameter's bits from 5 up, the register of a camera site in bits 0-4): the camera
+// wide_shape.h; this file is the game's sites (eight gates in patches.py, OBS_DKB_WIDE; the kind in the parameter's bits from 5 up, the register of a camera site in bits 0-4): the camera
 // and the HUD projection here, and for a picture narrower than 16:9 the layouts' panes ("The layouts' panes" below):
 //   Camera  main+0x45e238 (ldr s0,[x19,#0x104]), in the projection update of the scene camera's updater (x19): near +0xf8, far +0xfc, aspect +0x100, fovy in degrees +0x104. It turns them
 //           into a sead::PerspectiveProjection (radians at +0xa0, sin, cos, tan at +0xac, aspect at +0xb0; the next block, +0x1c0..+0x1e0, is the culling frustum made from the same
@@ -17,8 +17,14 @@
 //           (main+0x45d194 to 0x45d1e8) it stores the getters' 1280 / 720 after them. The gameplay camera then kept 16:9: the 3D was a stretched 16:9 view at 21:9 (a 2688x1216
 //           screen: scaled sideways by 1.245) and at 4:3 (the Ingot Isle spawn: vertically by 1.33), with the HUD right (issue #348). For a picture wider than 16:9 a stored
 //           16:9 becomes the picture's aspect here, so every later use sees it (dkb-pc-recomp corrects this setter too; changing the getters it reads, main+0x45d560 / 0x45d570,
-//           corrected the gameplay view in a 4:3 test). A narrower picture is left to the camera gate: its Vert+ field of view is that gate's, and the gameplay camera's own
-//           field of view (45 degrees, a lens set through main+0x45d590) is not handled yet.
+//           corrected the gameplay view in a 4:3 test). For a narrower picture the view goes through the camera gate's own conversion here (camera() below: the aspect and,
+//           once, the Vert+ field of view at +0x104), so the two gates give the same view whichever runs first; the gameplay camera's angle is the lens's (next).
+//   Lens    main+0x45d5a0 (str s0,[x8,#0x18]), the lens setter's store (main+0x45d590 through main+0x45d59c; x8 the lens [[[camera+0xa0]+0x48]+0x40], s0 the angle in
+//           degrees). Each of the setter's callers, the five camera setups (main+0x3d3708, 0x45d1a0, 0x149afc4, 0x14bfca8, 0x14cab08), stores 45 there and then the aspect.
+//           The gameplay camera's vertical field of view is that 45 (its uniform block at 16:9 and with the aspect alone at 4:3, 2026-11-10), not the view's +0x104 (the
+//           constructor's 30): with the aspect alone at 4:3 the picture kept 45 degrees vertically and lost world at the sides. The gate runs before the store and, for a
+//           picture narrower than 16:9, rewrites s0 in the gate frame (the low word of q0, regs[32], which the frame loads back) to the Vert+ angle, 45 -> 57.6 at 4:3, so
+//           the store writes that. A wider picture keeps the angle (Hor+).
 //   HUD     main+0x45f9e0 and main+0x803c9c, the instruction after the matrix copy main+0xb1314 in the two layout projection setups (main+0x45f840 and main+0x803b60, the
 //           same code twice; the HUD's draw info is the second's; x0 the draw info, the matrix at +0x10, 4x4 floats row by row). The game's layouts (HUD, menus) are drawn in
 //           perspective, not orthographically: each setup builds a
@@ -41,10 +47,11 @@
 #define DKB_MAIN_BUILD "e25c90c1c136638885659fd55bf8a03b"
 #define K169 WS_K169
 enum { C_ASPECT = 0x100, C_FOVY = 0x104, HUD_MTX = 0x10 };   // the draw info's projection, row by row: m[r][c] at +0x10 + 16r + 4c
+enum { R_Q0 = 32 };   // the gate frame: x0..x30 at regs[0..30], q0..q31 from regs[32] (dm/host/entry.S)
 
 static ws_cfg_t g_cfg = WS_CFG_INIT;
 static ws_seen_t g_seen;   // updaters whose fovy we scaled: where, and the fovy (degrees) we wrote
-static _Atomic unsigned g_fixes, g_huds, g_aspects;
+static _Atomic unsigned g_fixes, g_huds, g_aspects, g_lenses;
 
 static double aspect(void) { return ws_aspect(&g_cfg, DKB_MAIN_BUILD, "dkb"); }
 
@@ -54,8 +61,9 @@ static void camera(uint64_t obj) {
     if (!a || !obj || (obj & 3)) return;
     float asp = ws_rdf(obj + C_ASPECT), fov = ws_rdf(obj + C_FOVY);
     if (!ws_close_to(asp, K169, 0.01)) return;
-    if (!(fov > 1.0f && fov < 170.0f)) return;   // not a lens the game made (degrees)
-    if (a < K169 && !ws_seen_has(g_seen, obj, fov)) {
+    int ours = a < K169 && ws_seen_has(g_seen, obj, fov);   // a fovy we widened before (it may be past 170): the aspect again, nothing else
+    if (!ours && !(fov > 1.0f && fov < 170.0f)) return;      // not a lens the game made (degrees)
+    if (a < K169 && !ours) {
         double half = ws_vertplus_half((float)tan(fov * M_PI / 360.0), a);   // under 172 degrees
         float nf = (float)(2 * half * 180.0 / M_PI);
         if (atomic_fetch_add_explicit(&g_fixes, 1, memory_order_relaxed) == 0)
@@ -66,14 +74,31 @@ static void camera(uint64_t obj) {
     ws_wrf(obj + C_ASPECT, (float)a);
 }
 
-// A view whose aspect the aspect setter has just stored ("Aspect" above): a 16:9 becomes a wider picture's aspect; a narrower picture, another aspect and the field of view are left alone
+// A view whose aspect the aspect setter has just stored ("Aspect" above): a 16:9 becomes the picture's aspect. Wider: the aspect only (Hor+). Narrower: the camera gate's own
+// conversion (the aspect, and the view's field of view widened once), so a view the camera gate converts later or converted before ends the same. Another aspect is left alone
 static void aspect_stored(uint64_t view) {
     double a = aspect();
-    if (!(a > K169) || !view || (view & 3)) return;
+    if (!a || !view || (view & 3)) return;
     float asp = ws_rdf(view + C_ASPECT);
     if (!ws_close_to(asp, K169, 0.01)) return;
-    ws_wrf(view + C_ASPECT, (float)a);
+    if (a > K169) ws_wrf(view + C_ASPECT, (float)a);
+    else camera(view);
+    if (ws_rdf(view + C_ASPECT) != (float)a) return;   // camera() refused it: its own field of view is no lens the game made
     if (atomic_fetch_add_explicit(&g_aspects, 1, memory_order_relaxed) == 0) LOG("dkb wide: first view aspect stored %.4f -> %.4f (the aspect setter)", asp, a);
+}
+
+// The lens angle the lens setter is about to store ("Lens" above): s0 in degrees, in the gate frame's q0. For a picture narrower than 16:9 the angle becomes the Vert+ one (the
+// tangent of the half angle times (16/9) / aspect), and the store that follows writes it; a wider picture and an angle that is no lens (outside 1 to 170 degrees) are left alone.
+// Every store is a fresh value from a camera setup (45), never one read back from the lens, so there is nothing to convert twice
+static void lens_store(uint64_t *r) {
+    double a = aspect();
+    if (!(a > 0 && a < K169)) return;
+    float deg;
+    memcpy(&deg, &r[R_Q0], 4);
+    if (!(deg > 1.0f && deg < 170.0f)) return;
+    float nd = (float)(2 * ws_vertplus_half((float)tan(deg * M_PI / 360.0), a) * 180.0 / M_PI);
+    memcpy(&r[R_Q0], &nd, 4);   // the low word only: the store writes s0
+    if (atomic_fetch_add_explicit(&g_lenses, 1, memory_order_relaxed) == 0) LOG("dkb wide: first lens fovy %.2f -> %.2f deg vertical (the lens setter)", deg, nd);
 }
 
 // The layout system's draw info after its projection was set (x0); the matrix is a copy of the game's, row by row
@@ -299,7 +324,7 @@ out:
 }
 
 // The gate number's upper bits (param): the site kind from bit 5 (0 camera: the register in bits 0-4, 1 HUD: x0 the draw info, 2 a pane just sized: x19 the pane and x23 its record,
-// 3 a layout just built: x19, 4 a view's aspect just stored: x0 the view)
+// 3 a layout just built: x19, 4 a view's aspect just stored: x0 the view, 5 a lens angle about to be stored: s0, written back through the frame)
 static void dkb_wide_gate(uint64_t *r, int param) {
     if (param < 0) return;
     switch (param >> 5) {
@@ -308,6 +333,7 @@ static void dkb_wide_gate(uint64_t *r, int param) {
     case 2: pane_tall(r[19], r[23]); break;
     case 3: layout_built(r[19]); break;
     case 4: aspect_stored(r[0]); break;
+    case 5: lens_store(r); break;
     }
 }
 
