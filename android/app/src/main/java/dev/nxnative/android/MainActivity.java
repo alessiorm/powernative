@@ -1019,6 +1019,9 @@ public final class MainActivity extends Activity {
         if (gameBox != null && Game.load(this).size() != games.size()) refresh();   // a card FrontendLaunch added while Home was in the background
         onResumeViews();
         Ondevice.resume(this);
+        String[] later = NspExtract.takeLater(this);   // ours: an import that ended while the app was closed goes on now
+        if (later[1] != null) error(later[1]);
+        else if (later[0] != null) imported(new File(later[0]));
         Updater.resume(this);   // back from "Install unknown apps" with an update download waiting
         ExitWatch.resume(this);
         sampleTick();   // the shader check's cards (the line goes on by itself in the background)
@@ -1982,7 +1985,7 @@ public final class MainActivity extends Activity {
             if (p == null) { error("That file is not on this phone's storage by a path the app can read (" + u + "). Pick it from the phone's storage (☰ › the phone's name), not from Recent or Downloads."); return; }
             files.add(new File(p));
         }
-        if (!files.isEmpty()) NspExtract.add(this, files, this::gamePicked);
+        if (!files.isEmpty()) NspExtract.add(this, files, this::imported);
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -2048,6 +2051,15 @@ public final class MainActivity extends Activity {
      * A picked game: one .nup, one dump folder (base/exefs/main.npdm or exefs/main.npdm), or a folder that holds games (PackFind.gamesIn: its .nup files and
      * dump subfolders), all of which are added (addAll); a folder with one game is that game
      */
+    private File importGame;   // ours: the folder Add game › Switch files extracted: its Prepare starts with no question (added)
+
+    /** Ours (Alessio, 2026-11-18: pick the files, close the app, it is imported): an extracted game is added and prepared at once; with Home not in front, when it is */
+    private void imported(File game) {
+        if (!resumed) { NspExtract.later(this, game, null); return; }
+        importGame = game;
+        gamePicked(game);
+    }
+
     private void gamePicked(File game) {
         if (relinkFor != null) { Game g = relinkFor; relinkFor = null; relinkTo(g, game); return; }
         if (Nup.isNup(game) || Nup.wrongCase(game)) { nupPicked(game); return; }
@@ -2142,7 +2154,9 @@ public final class MainActivity extends Activity {
                 if (k.found != null && k.found.error == null) {
                     if (k.found.build >= 0 && k.found.build != k.found.version)
                         android.util.Log.i("nxnative", "Add game: " + k.game.getName() + " " + DumpLayout.name(k.found.version) + " is " + Profile.of(k.id).buildName(k.found.build) + " by its build IDs");
-                    Ondevice.prepare(this, k.game, false);
+                    boolean start = k.game.equals(importGame);   // ours: an import prepares with no question
+                    if (start) importGame = null;
+                    Ondevice.prepare(this, k.game, false, start);
                     return;
                 }   // a dump of a supported build: Prepare makes its pack
                 if (k.found != null && k.found.otherBuild) { Ondevice.prepare(this, k.game, false); return; }   // a build this app does not list: Prepare says so and offers Try anyway

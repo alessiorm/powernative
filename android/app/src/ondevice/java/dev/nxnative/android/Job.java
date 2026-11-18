@@ -297,6 +297,20 @@ final class Job {
         }
     }
 
+    /** Ours: {shaders the library lacks (they did not translate), shaders built}, from PackService.shadersFailed; {0, 0} when none or not known */
+    synchronized long[] shadersFailed() {
+        JSONArray a = o.optJSONArray("shaders_failed");
+        return a == null ? new long[] {0, 0} : new long[] {a.optLong(0), a.optLong(1)};
+    }
+
+    synchronized void shadersFailed(long[] v) {
+        try {
+            o.put("shaders_failed", new JSONArray().put(v[0]).put(v[1]));
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     /** Try anyway: {shaders the dump's game version lacks, shaders to build} from the shaders step (PrepareText.missingShaders), {0, 0} when none */
     synchronized long[] shadersMissing() {
         JSONArray a = o.optJSONArray("shaders_missing");
@@ -611,7 +625,11 @@ final class Job {
         String s = state();
         String step = "step " + (current() + 1) + " of " + STEPS.length;
         switch (s) {
-            case "done": return codeOnly() ? PrepareText.READY_CODE_ONLY() : Tx.s(R.string.prepare_ready_to_play_2);
+            case "done": {
+                long[] f = shadersFailed();   // ours: what is missing, said once at the end
+                String miss = f[0] > 0 ? " " + String.format(Locale.getDefault(), "%,d of %,d shaders did not translate: parts of the picture may be missing.", f[0], f[1]) : "";
+                return (codeOnly() ? PrepareText.READY_CODE_ONLY() : Tx.s(R.string.prepare_ready_to_play_2)) + miss;
+            }
             case "failed": return PrepareText.failedText(stepText(current()), error(), o.has("fix"));
             case "pending": return "Not started yet.";
             case "paused": return "Paused: " + reasonText(reason()) + ". " + stepText() + "." + (reasonDetail().isEmpty() ? "" : "\n" + capital(reasonDetail()) + ".")

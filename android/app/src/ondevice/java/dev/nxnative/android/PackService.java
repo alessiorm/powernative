@@ -365,6 +365,7 @@ public final class PackService extends Service {
                 j.stepState(s, "done");
                 ranNow.add(s);
                 if (s.equals("rewrite")) j.codeModules(Outputs.codeModules(j.pack()));   // what the pack step and a later check of this step look for
+                if (s.equals("shaders")) j.shadersFailed(shadersFailed(new File(new File(j.dir(), "logs"), "shaders.log")));   // ours: said when the job is done
                 save(j, true);
                 if (s.equals("split")) Job.deleteTree(j.splitScan(this));   // recorded done: the scan results are no longer needed
             }
@@ -621,8 +622,9 @@ public final class PackService extends Service {
         PackEngine.setenv("DMSH_VK_DELTA_FROM", new File(pack, "shaders").getPath() + File.pathSeparator + new File(pack, "shaders/layer/lib").getPath());
         PackEngine.setenv("XLATE", "libdmsh_xlate.so");
         PackEngine.setenv("SPIRV_VAL", "libSPIRV-Tools-shared.so");
-        // a library without every shader is a failed step, never a finished one; with Try anyway (the player's choice, warned that parts may not show) it is written
-        PackEngine.setenv("DMSH_VK_REQUIRE_ALL", j.tryAnyway() ? "0" : "1");
+        // Ours (Alessio, 2026-11-18: "just import, say at the end what was missing"): the library is always written, without the shaders that did not translate;
+        // the job's end says how many (shadersFailed below, Job.statusText)
+        PackEngine.setenv("DMSH_VK_REQUIRE_ALL", "0");
         PackEngine.setenv("DMSH_VK_XLATE_J", "2");       // two translator calls at once: more threads of one process add little on the phone (android/ONDEVICE.md, The translator on the phone); the env file below can change it
         // worker interpreters (sub-interpreters of this process, each with its own GIL: the Python half no longer runs on one core), one a big or mid core, at most 4
         // (CpuCores; android/SHADERS.md#build); the library is the same for any count. J above is then the threads of all the workers together
@@ -758,6 +760,22 @@ public final class PackService extends Service {
             }
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "split log: " + e);
+        }
+        return out;
+    }
+
+    /** Ours: {shaders not in the library, shaders built} from the last run's "shaders <n>: ok <k>, …" line in shaders.log (vk_android_build.py); {0, 0} when none */
+    static long[] shadersFailed(File log) {
+        long[] out = {0, 0};
+        java.util.regex.Pattern p = java.util.regex.Pattern.compile("^shaders (\\d+): ok (\\d+)");
+        try {
+            for (String l : Files.readAllLines(log.toPath(), StandardCharsets.UTF_8)) {
+                if (l.startsWith("== ")) { out[0] = 0; out[1] = 0; continue; }
+                java.util.regex.Matcher m = p.matcher(l);
+                if (m.find()) { out[1] = Long.parseLong(m.group(1)); out[0] = out[1] - Long.parseLong(m.group(2)); }
+            }
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "shaders log: " + e);
         }
         return out;
     }

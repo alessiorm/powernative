@@ -192,11 +192,27 @@ final class NspExtract {
             UI.post(() -> {
                 a.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 if (d.isShowing()) d.dismiss();
-                if (a.isFinishing() || a.isDestroyed()) return;
+                if (a.isFinishing() || a.isDestroyed()) { later(a, g, fail); return; }   // ours: the app was closed meanwhile: Home goes on when it opens again (takeLater)
                 if (fail != null) msg(a, "Switch files not added", fail);
                 else then.accept(g);
             });
         }, "nx-nsp-extract").start();
+    }
+
+    /** Ours: an extraction that ended while Home was closed or not in front: its game folder (or why it failed) waits for Home's next onResume (takeLater) */
+    static void later(Context c, File game, String fail) {
+        android.content.SharedPreferences.Editor e = c.getApplicationContext().getSharedPreferences("nx_import", Context.MODE_PRIVATE).edit().clear();
+        if (fail != null) e.putString("error", fail);
+        else if (game != null) e.putString("game", game.getPath());
+        e.apply();
+    }
+
+    /** Ours: {game folder or null, error or null} of an extraction that ended while Home was away; cleared once read */
+    static String[] takeLater(Context c) {
+        android.content.SharedPreferences p = c.getApplicationContext().getSharedPreferences("nx_import", Context.MODE_PRIVATE);
+        String[] out = {p.getString("game", null), p.getString("error", null)};
+        if (out[0] != null || out[1] != null) p.edit().clear().apply();
+        return out;
     }
 
     private static final class Failure extends Exception { Failure(String m) { super(m); } }
@@ -223,6 +239,10 @@ final class NspExtract {
         Profile prof = Profile.of(id);
         if (plan.update == null && prof != null && !prof.buildMap().isEmpty() && !prof.buildMap().containsKey(0L))
             Log.w(TAG, "nsp: only the base game of " + prof.name + ", without its update; imported anyway, Prepare offers Try anyway. " + prof.supported());
+        // Ours (2026-11-18): an update this APK has no build of stops here, before hours of extracting (Tears of the Kingdom: update 1.1.0 picked, the profile is 1.4.3)
+        if (plan.update != null && prof != null && !prof.buildMap().isEmpty() && !prof.buildMap().containsKey(plan.version))
+            throw new Failure(prof.name + " runs in this app with " + prof.supportedShort() + " only. You picked update " + plan.version
+                    + ". Pick the base game together with " + prof.supportedShort() + ", nothing was extracted.");
         for (String n : plan.notes) Log.i(TAG, "nsp: " + n);
         File game = new File(gamesDir(), id), marker = new File(game, MARKER);
         boolean redo = marker.exists();   // a run that did not finish: its parts are written again
