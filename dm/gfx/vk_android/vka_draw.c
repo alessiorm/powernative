@@ -516,7 +516,7 @@ void vka_rp_end_at(const char *file, int line) {
     g_zlog_pass = 0;
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
     if (R.classic) vk.vkCmdEndRenderPass(g_cb); else vk.vkCmdEndRendering(g_cb);
-    // DM_VK_PASS_BAR (live): 0 = none (probe), 1 = full ALL_COMMANDS, 2 = attachment writes -> frag/attachment/compute/transfer (vertex/tess/geom synced lazily when reading a pending target)
+    // DM_VK_PASS_BAR (live): 0 = none (probe), 1 = full ALL_COMMANDS, 3 = as 2 without compute / transfer (probe), 2 = attachment writes -> frag/attachment/compute/transfer (vertex/tess/geom synced lazily when reading a pending target)
     int pb_def = V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 2 : 1;
     int pb = VKA_ENV("DM_VK_PASS_BAR", pb_def);
     if (pb == 1 || (pb >= 2 && (R.swrite || R.nbc))) {
@@ -526,12 +526,14 @@ void vka_rp_end_at(const char *file, int line) {
         VkPipelineStageFlags src = (R.nci ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : 0) | ((R.df || R.sf) ? VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT : 0);
         VkAccessFlags srcA = (R.nci ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT : 0) | ((R.df || R.sf) ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0);
         if (src) {
+            // 3 (probe, live): fragment and attachment stages only, compute / transfer readers of the pass's targets left unsynced. Whether TotK's ~130 mip passes a
+            // frame cost the barrier's breadth or the dependency itself (2026-11-18: PASS_BAR=0 took its 9-frame spike 76 -> 20 ms GPU but flickered)
             VkPipelineStageFlags dst = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                                        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
-                                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+                                       (pb == 3 ? 0 : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT);
             VkAccessFlags dstA = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
                                  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
-                                 VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+                                 (pb == 3 ? 0 : VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
             vka_stage_barrier(g_cb, src, srcA, dst, dstA);
             g_vtx_pend_src |= src; g_vtx_pend_acc |= srcA;
             for (int i = 0; i < R.nci; i++) pend_im_add(R.cim[i]);
