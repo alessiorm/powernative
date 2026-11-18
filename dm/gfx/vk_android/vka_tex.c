@@ -3238,6 +3238,20 @@ vka_img *vka_tex_id_img(int id, VkCommandBuffer cb) {   // the image of texture 
     nvn_pool_use(1); vka_img *im = treg_dead(id, &e) ? NULL : vka_tex_get(&e.t, cb); nvn_pool_use(0);
     return im;
 }
+// DM_VK_PASS_BAR=4 (vka_draw.c "Deferred pass barrier"): texture ID id's image and the image levels / layers its view covers (all of them without a view); 0 = no image
+int vka_tex_id_sub(int id, VkCommandBuffer cb, vka_img **im, uint32_t *lv0, uint32_t *nlv, uint32_t *l0, uint32_t *nl) {
+    pthread_mutex_lock(&g_tmu);
+    if (id <= 0 || id >= g_ntreg || !g_treg[id].t.serial) { pthread_mutex_unlock(&g_tmu); return 0; }
+    treg_ent e = g_treg[id];
+    pthread_mutex_unlock(&g_tmu);
+    nvn_pool_use(1); vka_img *m = treg_dead(id, &e) ? NULL : vka_tex_get(&e.t, cb); nvn_pool_use(0);
+    if (!m) return 0;
+    uint32_t a = 0; *nlv = *nl = UINT32_MAX; *l0 = 0;
+    if (e.has_v && e.v.set_levels) { a = e.v.base_level; if (e.v.nlevels) *nlv = e.v.nlevels; }
+    if (e.has_v && e.v.set_layers) { *l0 = e.v.min_layer; if (e.v.nlayers) *nl = e.v.nlayers; }
+    if (!vka_img_lv(m, &a)) { a = 0; *nlv = UINT32_MAX; }   // (a level the image leaves out: all of them, to be safe)
+    *im = m; *lv0 = a; return 1;
+}
 // DM_VK_NANSCAN_DUMP: level 0 of texture ID id as its storage holds it now (deswizzled), written to DM_TEMP as nan-now-<serial>.blk
 void vka_tex_id_dump(int id) {   // DM_VK_NANSCAN_DUMP=2: every level too (nan-now-<serial>-l<level>.blk), deswizzled as uploads do
     pthread_mutex_lock(&g_tmu);

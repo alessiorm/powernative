@@ -507,6 +507,72 @@ void vka_xfer_barrier(VkCommandBuffer cb) {
                       VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                       VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
 }
+// ---------- Deferred pass barrier (DM_VK_PASS_BAR=4, live) ----------
+// The pass-end barrier of DM_VK_PASS_BAR=2 is not made at the pass end: the pass's targets (image, levels, layers, guest storage) go into a set W, the levels / layers
+// the draws since sample into R, and the barrier is made, once for all of them, before the first command that may depend on them: a draw sampling a part of W (or reading
+// through the pool, a buffer texture or storage), a pass whose targets meet W (write after write) or R (write after read), and any command other than the draw path's next
+// pass (vka_def_hook from every vkCmd* entry of vka_enc.c that records outside a pass: copies, clears, dispatches, barriers, other passes, the submission's end barrier).
+// Tears of the Kingdom's 9-frame spike (2026-11-18, Pixel 10 Pro XL): ~130 passes into the 6 faces of cube maps' levels 64x64 .. 8x8, each with a barrier of its own
+// (~0.35 ms each on PowerVR): 76 ms GPU; with none (PASS_BAR=0) 20 ms, but it flickered (the next level reads the one before). Layout GENERAL throughout: memory barriers suffice
+typedef struct { VkImage vi; const uint8_t *mem; uint64_t bytes; uint32_t lv0, nlv, l0, nl; } dsub;
+enum { NDEF = 256 };
+static struct { dsub w[NDEF], r[NDEF]; int nw, nr, ow, orr, allow; VkPipelineStageFlags src; VkAccessFlags srcA; uint64_t made, kept; } g_def;
+static int g_rp_open;   // between the draw path's vkCmdBeginRendering / BeginRenderPass and its end: no barrier may be made there
+static int def_on(void) { return g_def.nw || g_def.nr || g_def.ow || g_def.orr; }
+static int def_mode(void) { return VKA_ENV("DM_VK_PASS_BAR", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 2 : 1) == 4; }
+static void dsub_of(dsub *s, const vka_img *im, uint32_t lv0, uint32_t nlv, uint32_t l0, uint32_t nl) {
+    *s = (dsub){im->img, im->mem, im->bytes, lv0, nlv, l0, nl};
+}
+static int rng(uint32_t a0, uint32_t an, uint32_t b0, uint32_t bn) { return (uint64_t)a0 < (uint64_t)b0 + bn && (uint64_t)b0 < (uint64_t)a0 + an; }
+static int dsub_meet(const dsub *a, const dsub *b) {
+    if (a->vi == b->vi) return rng(a->lv0, a->nlv, b->lv0, b->nlv) && rng(a->l0, a->nl, b->l0, b->nl);
+    return a->mem && b->mem && a->mem < b->mem + b->bytes && b->mem < a->mem + a->bytes;   // other images over the same guest storage
+}
+static int def_meets(const dsub *s, const dsub *set, int n, int over) { if (over) return 1; for (int i = 0; i < n; i++) if (dsub_meet(s, &set[i])) return 1; return 0; }
+static void def_add(dsub *set, int *n, int *over, const dsub *s) {
+    for (int i = 0; i < *n; i++) if (!memcmp(&set[i], s, sizeof *s)) return;
+    if (*n < NDEF) set[(*n)++] = *s; else *over = 1;
+}
+static void def_flush(void) {   // the deferred barrier, now (never inside a pass)
+    if (!def_on()) return;
+    VkPipelineStageFlags src = g_def.src | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;   // (the sampling stages: write after read)
+    VkAccessFlags srcA = g_def.srcA;
+    g_def.nw = g_def.nr = g_def.ow = g_def.orr = 0; g_def.src = 0; g_def.srcA = 0; g_def.made++;   // (cleared first: the barrier below comes through vka_def_hook)
+    vka_stage_barrier(g_cb, src, srcA,
+                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                      VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                      VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+}
+void vka_def_hook(VkCommandBuffer cb) { if (def_on() && cb == g_cb && !g_def.allow && !g_rp_open) def_flush(); }
+// A pass about to begin over these targets: the deferred barrier first when they meet what it holds back
+static void def_pass_begin(void) {
+    if (!def_on()) return;
+    for (int i = 0; i < R.nci; i++) { if (!R.cim[i]) continue; dsub s; dsub_of(&s, R.cim[i], R.clv[i], 1, R.cl0[i], R.layers ? R.layers : 1);
+        if (def_meets(&s, g_def.w, g_def.nw, g_def.ow) || def_meets(&s, g_def.r, g_def.nr, g_def.orr)) { def_flush(); return; } }
+    if (R.dim) { dsub s; dsub_of(&s, R.dim, 0, UINT32_MAX, 0, UINT32_MAX);
+        if (def_meets(&s, g_def.w, g_def.nw, g_def.ow) || def_meets(&s, g_def.r, g_def.nr, g_def.orr)) { def_flush(); return; } }
+    g_def.kept++;
+}
+// A draw's reads: 1 = it needs the deferred barrier before it (it samples a part of W, or reads what cannot be told apart); the parts it samples go into R
+static int def_draw_reads(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
+    int need = 0;
+    for (int st = 0; st < VKA_NSTAGE; st++) {
+        if (!sh[st] || (st == 1 && d->rast_discard)) continue;
+        if (g_wk.pool[st] || g_wk.n[st] < 0) { need = 1; continue; }
+        const vka_res *r = g_wk.r[st];
+        for (int i = 0; i < g_wk.n[st]; i++) {
+            if ((r[i].flags & DMSH_VK_BF_RW) || r[i].what == VKA_R_GMEM_LOG || r[i].what == VKA_R_TBUF || (r[i].what == VKA_R_IMG && r[i].tid)) { need = 1; continue; }
+            if (r[i].what != VKA_R_TEX || !r[i].tid) continue;
+            vka_img *im; dsub s; uint32_t a, n, b, c;
+            if (!vka_tex_id_sub(r[i].tid, g_cb, &im, &a, &n, &b, &c)) continue;
+            dsub_of(&s, im, a, n, b, c);
+            if (!need && def_meets(&s, g_def.w, g_def.nw, g_def.ow)) need = 1;
+            def_add(g_def.r, &g_def.nr, &g_def.orr, &s);
+        }
+    }
+    return need && g_def.nw + g_def.ow;
+}
 void vka_rp_end_at(const char *file, int line) {
     if (PC.n) pc_flush();
     if (!R.on) return;
@@ -516,13 +582,26 @@ void vka_rp_end_at(const char *file, int line) {
     g_zlog_pass = 0;
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
     if (R.classic) vk.vkCmdEndRenderPass(g_cb); else vk.vkCmdEndRendering(g_cb);
-    // DM_VK_PASS_BAR (live): 0 = none (probe), 1 = full ALL_COMMANDS, 3 = as 2 without compute / transfer (probe), 2 = attachment writes -> frag/attachment/compute/transfer (vertex/tess/geom synced lazily when reading a pending target)
+    g_rp_open = 0;
+    // DM_VK_PASS_BAR (live): 0 = none (probe), 1 = full ALL_COMMANDS, 3 = as 2 without compute / transfer (probe), 4 = as 2 but deferred ("Deferred pass barrier" above),
+    // 2 = attachment writes -> frag/attachment/compute/transfer (vertex/tess/geom synced lazily when reading a pending target)
     int pb_def = V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 2 : 1;
     int pb = VKA_ENV("DM_VK_PASS_BAR", pb_def);
-    if (pb == 1 || (pb >= 2 && (R.swrite || R.nbc))) {
+    if (pb == 4 && !R.swrite && !R.nbc && (R.nci || R.df || R.sf)) {
+        g_def.src |= (R.nci ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : 0) | ((R.df || R.sf) ? VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT : 0);
+        g_def.srcA |= (R.nci ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT : 0) | ((R.df || R.sf) ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0);
+        for (int i = 0; i < R.nci; i++) if (R.cim[i]) { dsub s; dsub_of(&s, R.cim[i], R.clv[i], 1, R.cl0[i], R.layers ? R.layers : 1); def_add(g_def.w, &g_def.nw, &g_def.ow, &s); }
+        if (R.dim) { dsub s; dsub_of(&s, R.dim, 0, UINT32_MAX, 0, UINT32_MAX); def_add(g_def.w, &g_def.nw, &g_def.ow, &s); }
+        if (R.nci + (R.dim != NULL) == 0) g_def.ow = 1;   // (targets not known: whatever comes next waits)
+        g_vtx_pend_src |= g_def.src; g_vtx_pend_acc |= g_def.srcA;   // vertex-stage reads: as for 2
+        for (int i = 0; i < R.nci; i++) pend_im_add(R.cim[i]);
+        pend_im_add(R.dim);
+    } else if (pb == 1 || (pb >= 2 && (R.swrite || R.nbc))) {
+        def_flush();
         vka_barrier(g_cb);
         vka_rp_synced();
     } else if (pb >= 2) {
+        def_flush();   // (switched from 4 live: what it held back first)
         VkPipelineStageFlags src = (R.nci ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : 0) | ((R.df || R.sf) ? VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT : 0);
         VkAccessFlags srcA = (R.nci ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT : 0) | ((R.df || R.sf) ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0);
         if (src) {
@@ -535,7 +614,7 @@ void vka_rp_end_at(const char *file, int line) {
                                  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
                                  (pb == 3 ? 0 : VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
             vka_stage_barrier(g_cb, src, srcA, dst, dstA);
-            g_vtx_pend_src |= src; g_vtx_pend_acc |= srcA;
+            g_vtx_pend_src |= src; g_vtx_pend_acc |= srcA;   // (pb 4 defers this barrier instead: above)
             for (int i = 0; i < R.nci; i++) pend_im_add(R.cim[i]);
             pend_im_add(R.dim);
         } else {
@@ -877,6 +956,8 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
         vka_gp_pass(b);
     }
     R.classic = 0;
+    if (def_mode()) def_pass_begin();   // DM_VK_PASS_BAR=4: the deferred barrier first when these targets meet what it holds back
+    g_def.allow = 1;   // (the begin below is this pass's own: vka_def_hook lets it through)
     if (vka_classic_rp()) {   // DM_VK_CLASSIC_RP: the same pass as a VkRenderPass with an imageless framebuffer
         rpkey k; memset(&k, 0, sizeof k); fbkey fk; memset(&fk, 0, sizeof fk);
         VkImageView views[9]; VkClearValue cv[9]; uint32_t na = 0;
@@ -910,6 +991,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
         last = cur; lastw = w;
     }
     if (!R.classic) vk.vkCmdBeginRendering(g_cb, &ri);
+    g_def.allow = 0; g_rp_open = 1;
     R.on = 1; vka_n_rp++; if (g_dyn_filter == 2) vka_dyn_invalidate();   // DM_VK_DYN_FILTER=2: the dynamic state set again at each pass (bisect)
     g_zdir = 0;
     if (dp) { g_zs.npb++; if (dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) g_zs.nlc++; for (int k = 0; k < nlate; k++) if (late[k]->asp & VK_IMAGE_ASPECT_DEPTH_BIT) g_zs.ncl++; }
@@ -958,6 +1040,7 @@ int vka_rp_game_barrier(uint32_t bits) {
 }
 void vka_rp_bar_stats(char *b, size_t n, double frames) {
     static uint64_t i0, k0, l0;
+    if (frames > 0 && (g_def.made || g_def.kept)) { VLOG("deferred pass barriers per frame (DM_VK_PASS_BAR=4): %.1f made, %.1f passes began without one", g_def.made / frames, g_def.kept / frames); g_def.made = g_def.kept = 0; }
     if (frames > 0 && g_why[0].f) {
         char w[800]; size_t k = 0; w[0] = 0;
         for (int i = 0; i < NWHY && g_why[i].f && k < sizeof w; i++) k += (size_t)snprintf(w + k, sizeof w - k, " %s:%d %.1f", g_why[i].f, g_why[i].l, g_why[i].n / frames);
@@ -3063,6 +3146,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     PI(1);
     int rp_unchanged = 1;
     if (any_pending) { if (R.on || !VKA_ENV("DM_VK_TBDR_PC", 1)) vka_rp_end(); make_images(d, sh, 0); rp_unchanged = 0; }
+    if (def_mode() && def_draw_reads(sh, d)) { if (R.on) vka_rp_end(); def_flush(); rp_unchanged = 0; }   // DM_VK_PASS_BAR=4: it samples what a deferred barrier holds back
     if (g_vtx_pend_src) {
         int nf_tex = rp_unchanged ? vtx_pend_hit : 0;
         if (!rp_unchanged) {
