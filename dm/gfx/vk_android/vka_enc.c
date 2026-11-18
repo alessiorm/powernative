@@ -208,62 +208,62 @@ static void VKAPI_CALL e_vkCmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStag
 }
 static void VKAPI_CALL e_vkCmdCopyBuffer(VkCommandBuffer cb, VkBuffer s, VkBuffer d, uint32_t n, const VkBufferCopy *rg) {
     vka_def_hook(cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier before this command
-    vka_ct_hook(cb);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
+    vka_ct_hook(cb, 3);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
     DIRECT(vkCmdCopyBuffer, cb, s, d, n, rg);
     BEGIN(r_cpb, E_vkCmdCopyBuffer, A8(n * sizeof *rg)); r->s = s; r->d = d; r->n = n; r->r = (void *)cpy(&at, rg, n * sizeof *rg); END();
 }
 static void VKAPI_CALL e_vkCmdUpdateBuffer(VkCommandBuffer cb, VkBuffer d, VkDeviceSize o, VkDeviceSize n, const void *p) {
     vka_def_hook(cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier before this command
-    vka_ct_hook(cb);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
+    vka_ct_hook(cb, 4);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
     DIRECT(vkCmdUpdateBuffer, cb, d, o, n, p);
     if (n > 65536) FALLBACK(vkCmdUpdateBuffer, cb, d, o, n, p);
     BEGIN(r_upd, E_vkCmdUpdateBuffer, A8(n)); r->d = d; r->o = o; r->n = n; r->p = cpy(&at, p, (size_t)n); END();
 }
 static void VKAPI_CALL e_vkCmdFillBuffer(VkCommandBuffer cb, VkBuffer d, VkDeviceSize o, VkDeviceSize n, uint32_t v) {
     vka_def_hook(cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier before this command
-    vka_ct_hook(cb);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
+    vka_ct_hook(cb, 5);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
     DIRECT(vkCmdFillBuffer, cb, d, o, n, v);
     BEGIN(r_fill, E_vkCmdFillBuffer, 0); r->d = d; r->o = o; r->n = n; r->v = v; END();
 }
 static void VKAPI_CALL e_vkCmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer b, VkImage im, VkImageLayout l, uint32_t n, const VkBufferImageCopy *rg) {
     vka_def_hook(cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier before this command
-    vka_ct_hook(cb);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
+    vka_ct_hook(cb, 6);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
     DIRECT(vkCmdCopyBufferToImage, cb, b, im, l, n, rg);
     BEGIN(r_b2i, E_vkCmdCopyBufferToImage, A8(n * sizeof *rg)); r->b = b; r->im = im; r->l = l; r->n = n; r->r = (void *)cpy(&at, rg, n * sizeof *rg); END();
 }
 static void VKAPI_CALL e_vkCmdCopyImageToBuffer(VkCommandBuffer cb, VkImage im, VkImageLayout l, VkBuffer b, uint32_t n, const VkBufferImageCopy *rg) {
     vka_def_hook(cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier before this command
-    vka_ct_hook(cb);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
+    vka_ct_hook(cb, 7);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
     DIRECT(vkCmdCopyImageToBuffer, cb, im, l, b, n, rg);
     BEGIN(r_b2i, E_vkCmdCopyImageToBuffer, A8(n * sizeof *rg)); r->b = b; r->im = im; r->l = l; r->n = n; r->r = (void *)cpy(&at, rg, n * sizeof *rg); END();
 }
 static void VKAPI_CALL e_vkCmdCopyImage(VkCommandBuffer cb, VkImage s, VkImageLayout sl, VkImage d, VkImageLayout dl, uint32_t n, const VkImageCopy *rg) {
     vka_def_hook(cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier before this command
-    vka_ct_hook(cb);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
+    vka_ct_hook(cb, 8);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
     DIRECT(vkCmdCopyImage, cb, s, sl, d, dl, n, rg);
     BEGIN(r_i2i, E_vkCmdCopyImage, A8(n * sizeof *rg)); r->s = s; r->sl = sl; r->d = d; r->dl = dl; r->n = n; r->r = cpy(&at, rg, n * sizeof *rg); END();
 }
 static void VKAPI_CALL e_vkCmdBlitImage(VkCommandBuffer cb, VkImage s, VkImageLayout sl, VkImage d, VkImageLayout dl, uint32_t n, const VkImageBlit *rg, VkFilter f) {
     vka_def_hook(cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier before this command
-    vka_ct_hook(cb);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
+    vka_ct_hook(cb, 9);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
     DIRECT(vkCmdBlitImage, cb, s, sl, d, dl, n, rg, f);
     BEGIN(r_i2i, E_vkCmdBlitImage, A8(n * sizeof *rg)); r->s = s; r->sl = sl; r->d = d; r->dl = dl; r->n = n; r->f = f; r->r = cpy(&at, rg, n * sizeof *rg); END();
 }
 static void VKAPI_CALL e_vkCmdResolveImage(VkCommandBuffer cb, VkImage s, VkImageLayout sl, VkImage d, VkImageLayout dl, uint32_t n, const VkImageResolve *rg) {
     vka_def_hook(cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier before this command
-    vka_ct_hook(cb);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
+    vka_ct_hook(cb, 10);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
     DIRECT(vkCmdResolveImage, cb, s, sl, d, dl, n, rg);
     BEGIN(r_i2i, E_vkCmdResolveImage, A8(n * sizeof *rg)); r->s = s; r->sl = sl; r->d = d; r->dl = dl; r->n = n; r->r = cpy(&at, rg, n * sizeof *rg); END();
 }
 static void VKAPI_CALL e_vkCmdClearColorImage(VkCommandBuffer cb, VkImage im, VkImageLayout l, const VkClearColorValue *v, uint32_t n, const VkImageSubresourceRange *rg) {
     vka_def_hook(cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier before this command
-    vka_ct_hook(cb);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
+    vka_ct_hook(cb, 11);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
     DIRECT(vkCmdClearColorImage, cb, im, l, v, n, rg);
     BEGIN(r_clr, E_vkCmdClearColorImage, A8(n * sizeof *rg)); r->im = im; r->l = l; r->v.color = *v; r->n = n; r->r = (void *)cpy(&at, rg, n * sizeof *rg); END();
 }
 static void VKAPI_CALL e_vkCmdClearDepthStencilImage(VkCommandBuffer cb, VkImage im, VkImageLayout l, const VkClearDepthStencilValue *v, uint32_t n, const VkImageSubresourceRange *rg) {
     vka_def_hook(cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier before this command
-    vka_ct_hook(cb);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
+    vka_ct_hook(cb, 12);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
     DIRECT(vkCmdClearDepthStencilImage, cb, im, l, v, n, rg);
     BEGIN(r_clr, E_vkCmdClearDepthStencilImage, A8(n * sizeof *rg)); r->im = im; r->l = l; r->v.depthStencil = *v; r->n = n; r->r = (void *)cpy(&at, rg, n * sizeof *rg); END();
 }
@@ -345,17 +345,17 @@ static void VKAPI_CALL e_vkCmdDrawMeshTasksIndirectEXT(VkCommandBuffer cb, VkBuf
 }
 static void VKAPI_CALL e_vkCmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z) {
     vka_def_hook(cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier before this command
-    vka_ct_hook(cb);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
+    vka_ct_hook(cb, 0);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
     DIRECT(vkCmdDispatch, cb, x, y, z); BEGIN(r_draw, E_vkCmdDispatch, 0); r->a = x; r->b = y; r->c = z; END();
 }
 static void VKAPI_CALL e_vkCmdDispatchBase(VkCommandBuffer cb, uint32_t bx, uint32_t by, uint32_t bz, uint32_t x, uint32_t y, uint32_t z) {
     vka_def_hook(cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier before this command
-    vka_ct_hook(cb);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
+    vka_ct_hook(cb, 1);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
     DIRECT(vkCmdDispatchBase, cb, bx, by, bz, x, y, z); BEGIN(r_draw, E_vkCmdDispatchBase, 0); r->a = bx; r->b = by; r->c = bz; r->d = x; r->f = y; r->e = (int32_t)z; END();
 }
 static void VKAPI_CALL e_vkCmdDispatchIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o) {
     vka_def_hook(cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier before this command
-    vka_ct_hook(cb);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
+    vka_ct_hook(cb, 2);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier, once, before the first such command
     DIRECT(vkCmdDispatchIndirect, cb, b, o); BEGIN(r_ind, E_vkCmdDispatchIndirect, 0); r->b = b; r->o = o; END();
 }
 static void VKAPI_CALL e_vkCmdSetViewport(VkCommandBuffer cb, uint32_t first, uint32_t n, const VkViewport *v) {

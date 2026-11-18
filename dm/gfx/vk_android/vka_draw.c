@@ -283,9 +283,14 @@ static void ub_flush(void) {
     if (xb) vka_xfer_barrier(g_cb); else vka_barrier(g_cb);
     if (last_n) vka_rw_point(g_cb, 'u', 0, last_n, last_d);
 }
+// DM_VK_UB_CARRY (live, default 0): the deferred inline uniform updates are not written at the pass end but carried on, coalesced, until a command that may read guest RAM
+// otherwise (a dispatch or transfer: vka_ct_hook, a draw whose other buffers meet them: ub_hazard, a direct update, the submission's end). Draws bind them through scratch
+// shadows meanwhile (ubo_desc). Each pass end with updates cost a barrier from the passes into the copy (write after read of the uniform buffer): TotK ~40 a frame, ~10 ms GPU
+static int ub_carry(void) { return VKA_ENV("DM_VK_UB_CARRY", 0) != 0; }
+void vka_ub_carry_flush(void) { if (UB.n && !R.on) ub_flush(); }
 static void inst_close(void);
 int vka_rp_ub_defer(uint64_t dst, uint64_t n, const void *data) {
-    if (!R.on || !n || n > 65536 || !VKA_ENV("DM_VK_UB_DEFER", 1)) return 0;
+    if ((!R.on && !(UB.n && ub_carry())) || !n || n > 65536 || !VKA_ENV("DM_VK_UB_DEFER", 1)) return 0;
     for (uint64_t done = 0; done < n;) {
         VkBuffer b; VkDeviceSize o; uint64_t k = vka_addr_run(dst + done, n - done, &b, &o);
         if (!k) return 0;
@@ -549,11 +554,20 @@ void vka_def_hook(VkCommandBuffer cb) { if (def_on() && cb == g_cb && !g_def.all
 // dispatch or transfer (vka_enc.c), for every pass ended since. TotK 2026-11-19 live at its fixed spot: 2 = ~27 fps (9-frame spike 65-80 ms GPU), 3 = ~32.5 (45 ms), 0 = ~34:
 // on PowerVR a barrier whose second scope holds compute / transfer costs most of it, and a frame has ~200 pass ends but ~21 dispatches
 static VkPipelineStageFlags g_ct_src; static VkAccessFlags g_ct_acc;
-void vka_ct_hook(VkCommandBuffer cb) {
-    if (!g_ct_src || cb != g_cb || g_rp_open) return;
+static const char *const g_ct_kind[13] = {"Dispatch", "DispatchBase", "DispatchIndirect", "CopyBuffer", "UpdateBuffer", "FillBuffer", "CopyBufferToImage",
+                                          "CopyImageToBuffer", "CopyImage", "BlitImage", "ResolveImage", "ClearColorImage", "ClearDepthStencilImage"};
+static uint64_t g_ct_n[13], g_ct_seen[13];   // barriers made before each kind of command, and those commands (vka_rp_bar_stats)
+void vka_ct_hook(VkCommandBuffer cb, int kind) {
+    if (kind >= 0 && kind < 13 && cb == g_cb) g_ct_seen[kind]++;
+    if (cb != g_cb || g_rp_open) return;
+    if (!g_ct_src) { vka_ub_carry_flush(); return; }   // (DM_VK_UB_CARRY: nothing since the last barrier into compute / transfer)
+    { static int skip = -1; if (skip < 0) skip = VKA_ENV("DM_VK_CT_SKIP", 0); if (kind >= 0 && kind < 13 && (skip >> kind & 1)) return; }   // (probe: no barrier before these kinds, bit = kind)
+    if (kind >= 0 && kind < 13) g_ct_n[kind]++;
+    { static int lim = -1; if (lim < 0) lim = VKA_ENV("DM_VK_CT_LOG", 0); if (lim > 0) { lim--; VLOG("ct barrier before %s, frame %llu, pass %llu", kind >= 0 && kind < 13 ? g_ct_kind[kind] : "?", (unsigned long long)vka_frame(), (unsigned long long)vka_n_rp); } }
     VkPipelineStageFlags src = g_ct_src; VkAccessFlags acc = g_ct_acc; g_ct_src = 0; g_ct_acc = 0;
     vka_stage_barrier(g_cb, src, acc, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                       VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+    vka_ub_carry_flush();   // DM_VK_UB_CARRY: the carried uniform updates now, behind this barrier (their copies come back here with nothing pending)
 }
 // A pass about to begin over these targets: the deferred barrier first when they meet what it holds back
 static void def_pass_begin(void) {
@@ -616,7 +630,7 @@ void vka_rp_end_at(const char *file, int line) {
     }
     vka_xp_ts(g_cb, 1);
     bcrt_flush();        // block-compressed targets drawn through shadows: their blocks back (bcrt_attach)
-    ub_flush();          // inline uniform updates deferred during the pass: copied into placed guest RAM
+    if (!ub_carry()) ub_flush();   // inline uniform updates deferred during the pass: copied into placed guest RAM (or carried on: DM_VK_UB_CARRY)
     R.on = 0; vka_tex_feedback(NULL, NULL, 0);
     if (vka_nan_on()) vka_nan_pass(g_cb, R.cim, R.clv, R.cl0, R.nci);
     vka_ctl_pass_end(g_cb, R.cim, R.clv, R.cl0, R.nci);   // "passdump" in the control file
@@ -1034,6 +1048,9 @@ int vka_rp_game_barrier(uint32_t bits) {
 void vka_rp_bar_stats(char *b, size_t n, double frames) {
     static uint64_t i0, k0, l0;
     if (frames > 0 && (g_def.made || g_def.kept)) { VLOG("deferred pass barriers per frame (DM_VK_PASS_BAR=4): %.1f made, %.1f passes began without one", g_def.made / frames, g_def.kept / frames); g_def.made = g_def.kept = 0; }
+    { char t[400]; int k = 0; for (int i = 0; i < 13; i++) if (g_ct_seen[i]) { k += snprintf(t + k, sizeof t - k, " %s %.1f/%.1f", g_ct_kind[i], g_ct_n[i] / frames, g_ct_seen[i] / frames); if (k >= (int)sizeof t) break; }
+      if (frames > 0 && k && VKA_ENV("DM_VK_PASS_BAR", 0) == 5) VLOG("compute / transfer barriers per frame (DM_VK_PASS_BAR=5), made / commands:%s", t);
+      memset(g_ct_n, 0, sizeof g_ct_n); memset(g_ct_seen, 0, sizeof g_ct_seen); }
     if (frames > 0 && g_why[0].f) {
         char w[800]; size_t k = 0; w[0] = 0;
         for (int i = 0; i < NWHY && g_why[i].f && k < sizeof w; i++) k += (size_t)snprintf(w + k, sizeof w - k, " %s:%d %.1f", g_why[i].f, g_why[i].l, g_why[i].n / frames);
@@ -3184,7 +3201,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         }
     }
     if (R.on && R.bar_pending && ((rp_unchanged && g_rp_epoch == scan_rp_ep) ? any_bar_haz : bar_hazard(sh, d))) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
-    if (R.on && UB.n && ub_hazard(d, sh, mesh, dw, di)) vka_rp_end();
+    if (UB.n && ub_hazard(d, sh, mesh, dw, di)) { if (R.on) vka_rp_end(); if (UB.n) ub_flush(); }   // (UB.n outside a pass only when carried)
     if (R.on && (R.df || R.sf) && rt_same(rt, has_rt, &R.rt, R.has_rt)) {   // SetRenderTargets of the same targets between a depth write and sampling depth (or sampling depth then writing it)
         int ds = (R.rt_cont || !R.dread) ? ((rp_unchanged && g_rp_epoch == scan_rp_ep) ? any_depth_pre : depth_sampled(sh, d)) : 0;
         int hd_ = R.df != VK_FORMAT_UNDEFINED, hs_ = R.sf != VK_FORMAT_UNDEFINED;

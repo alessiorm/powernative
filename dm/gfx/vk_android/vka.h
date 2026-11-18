@@ -614,7 +614,8 @@ int vka_texstats_table_new(int tid);   // 1 = scan this texture (DM_VK_TEX_STATS
 vka_img *vka_tex_id_img(int id, VkCommandBuffer cb);
 int vka_tex_id_sub(int id, VkCommandBuffer cb, vka_img **im, uint32_t *lv0, uint32_t *nlv, uint32_t *l0, uint32_t *nl);   // DM_VK_PASS_BAR=4: the image and levels / layers a texture ID samples
 void vka_def_hook(VkCommandBuffer cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier made before a command other than the next pass (vka_enc.c)
-void vka_ct_hook(VkCommandBuffer cb);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier before a dispatch or transfer (vka_enc.c)
+void vka_ct_hook(VkCommandBuffer cb, int kind);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier before a dispatch or transfer (vka_enc.c)
+void vka_ub_carry_flush(void);   // DM_VK_UB_CARRY (vka_draw.c): inline uniform updates carried past their pass, into guest RAM now (no pass open)
 void vka_tex_id_dump(int id);
 void vka_tex_id_check(int id);                      // DM_VK_NANSCAN: has texture ID id's storage changed since its upload, and does the tracker know
 // GPU writes into guest memory, as recorded (vka_tex.c gw_t): textures over them are uploaded with their bytes, or again once they are done
