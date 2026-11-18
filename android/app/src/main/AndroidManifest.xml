@@ -100,6 +100,11 @@
             android:authorities="${applicationId}.logs"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <!-- Ours: keeps the app running while Switch files are extracted (NspExtract); permissions in src/ondevice/AndroidManifest.xml -->
+        <service
+            android:name=".ExtractService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <meta-data
             android:name="android.game_mode_config"
             android:resource="@xml/game_mode_config" />

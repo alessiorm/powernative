@@ -42,6 +42,7 @@ final class NspExtract {
     private static final Handler UI = new Handler(Looper.getMainLooper());
     private static Boolean loaded;
     private static volatile boolean busy;
+    static boolean busy() { return busy; }   // ExtractService ends when this is false
 
     private NspExtract() {}
 
@@ -160,6 +161,7 @@ final class NspExtract {
         }
         if (busy) { msg(a, "Busy", "Other Switch files are being extracted. Wait until they are done."); return; }
         busy = true;
+        ExtractService.start(a);   // ours: the extraction goes on when another app is in front
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
         TextView st = Ui.body(a, "Reading " + (files.size() == 1 ? files.get(0).getName() : files.size() + " files") + "…");
@@ -167,7 +169,7 @@ final class NspExtract {
         ProgressBar bar = Ui.progress(a);
         bar.setMax(1000);
         Ui.add(box, bar, 12);
-        TextView hint = Ui.small(a, "This takes a few minutes for a large game. Keep the app open.");
+        TextView hint = Ui.small(a, "This takes a few minutes for a large game. You can switch to another app meanwhile.");
         Ui.add(box, hint, 10);
         AlertDialog d = Ui.sheet(a, "Adding Switch files", box).setCancelable(false).show();
         a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
