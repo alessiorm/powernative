@@ -378,7 +378,8 @@ public final class PackService extends Service {
                     Log.w(TAG, "split: " + e.getMessage());   // the job is done all the same; a later split begins by deleting it again
                 }
                 Job.deleteTree(j.splitScan(this));
-                j.deleteResults(this);
+                // ours (Alessio, 2026-11-18): the translation results stay (no_backup/xlate/<id>, one file per shader key, checked by its tools and inputs stamp):
+                // another update, a Retry or a repair of the same game translates only the shaders it has no result for. Manage › Delete working files still removes them
                 Job.deleteTree(new File(j.dir(), "lib"));
             } else if (stopReason != null) {
                 j.state("paused", stopReason, null);
