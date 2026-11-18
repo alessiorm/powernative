@@ -545,6 +545,16 @@ static void def_flush(void) {   // the deferred barrier, now (never inside a pas
                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
 }
 void vka_def_hook(VkCommandBuffer cb) { if (def_on() && cb == g_cb && !g_def.allow && !g_rp_open) def_flush(); }
+// DM_VK_PASS_BAR=5 (live): as 3, the pass-end barrier waits for the fragment and attachment stages only, and the compute / transfer half comes once, before the next
+// dispatch or transfer (vka_enc.c), for every pass ended since. TotK 2026-11-19 live at its fixed spot: 2 = ~27 fps (9-frame spike 65-80 ms GPU), 3 = ~32.5 (45 ms), 0 = ~34:
+// on PowerVR a barrier whose second scope holds compute / transfer costs most of it, and a frame has ~200 pass ends but ~21 dispatches
+static VkPipelineStageFlags g_ct_src; static VkAccessFlags g_ct_acc;
+void vka_ct_hook(VkCommandBuffer cb) {
+    if (!g_ct_src || cb != g_cb || g_rp_open) return;
+    VkPipelineStageFlags src = g_ct_src; VkAccessFlags acc = g_ct_acc; g_ct_src = 0; g_ct_acc = 0;
+    vka_stage_barrier(g_cb, src, acc, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+}
 // A pass about to begin over these targets: the deferred barrier first when they meet what it holds back
 static void def_pass_begin(void) {
     if (!def_on()) return;
@@ -565,6 +575,7 @@ void vka_rp_end_at(const char *file, int line) {
     if (R.classic) vk.vkCmdEndRenderPass(g_cb); else vk.vkCmdEndRendering(g_cb);
     g_rp_open = 0;
     // DM_VK_PASS_BAR (live): 0 = none (probe), 1 = full ALL_COMMANDS, 3 = as 2 without compute / transfer (probe), 4 = as 2 but deferred ("Deferred pass barrier" above),
+    // 5 = as 3 with the compute / transfer half made once before the next dispatch or transfer (vka_ct_hook),
     // 2 = attachment writes -> frag/attachment/compute/transfer (vertex/tess/geom synced lazily when reading a pending target)
     int pb_def = V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 2 : 1;
     int pb = VKA_ENV("DM_VK_PASS_BAR", pb_def);
@@ -590,11 +601,12 @@ void vka_rp_end_at(const char *file, int line) {
             // frame cost the barrier's breadth or the dependency itself (2026-11-18: PASS_BAR=0 took its 9-frame spike 76 -> 20 ms GPU but flickered)
             VkPipelineStageFlags dst = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                                        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
-                                       (pb == 3 ? 0 : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT);
+                                       (pb == 3 || pb == 5 ? 0 : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT);
             VkAccessFlags dstA = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
                                  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
-                                 (pb == 3 ? 0 : VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+                                 (pb == 3 || pb == 5 ? 0 : VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
             vka_stage_barrier(g_cb, src, srcA, dst, dstA);
+            if (pb == 5) { g_ct_src |= src; g_ct_acc |= srcA; }   // (vka_ct_hook)
             g_vtx_pend_src |= src; g_vtx_pend_acc |= srcA;   // (pb 4 defers this barrier instead: above)
             for (int i = 0; i < R.nci; i++) pend_im_add(R.cim[i]);
             pend_im_add(R.dim);
