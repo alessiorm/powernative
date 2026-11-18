@@ -554,25 +554,6 @@ static void def_pass_begin(void) {
         if (def_meets(&s, g_def.w, g_def.nw, g_def.ow) || def_meets(&s, g_def.r, g_def.nr, g_def.orr)) { def_flush(); return; } }
     g_def.kept++;
 }
-// A draw's reads: 1 = it needs the deferred barrier before it (it samples a part of W, or reads what cannot be told apart); the parts it samples go into R
-static int def_draw_reads(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
-    int need = 0;
-    for (int st = 0; st < VKA_NSTAGE; st++) {
-        if (!sh[st] || (st == 1 && d->rast_discard)) continue;
-        if (g_wk.pool[st] || g_wk.n[st] < 0) { need = 1; continue; }
-        const vka_res *r = g_wk.r[st];
-        for (int i = 0; i < g_wk.n[st]; i++) {
-            if ((r[i].flags & DMSH_VK_BF_RW) || r[i].what == VKA_R_GMEM_LOG || r[i].what == VKA_R_TBUF || (r[i].what == VKA_R_IMG && r[i].tid)) { need = 1; continue; }
-            if (r[i].what != VKA_R_TEX || !r[i].tid) continue;
-            vka_img *im; dsub s; uint32_t a, n, b, c;
-            if (!vka_tex_id_sub(r[i].tid, g_cb, &im, &a, &n, &b, &c)) continue;
-            dsub_of(&s, im, a, n, b, c);
-            if (!need && def_meets(&s, g_def.w, g_def.nw, g_def.ow)) need = 1;
-            def_add(g_def.r, &g_def.nr, &g_def.orr, &s);
-        }
-    }
-    return need && g_def.nw + g_def.ow;
-}
 void vka_rp_end_at(const char *file, int line) {
     if (PC.n) pc_flush();
     if (!R.on) return;
@@ -1810,6 +1791,25 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
 }
 // Each stage's bindings, walked once a draw or dispatch (walk_all): the images first used are made from them (make_images), then set 0 is written from them (bind_sets)
 static struct { int n[VKA_NSTAGE], pool[VKA_NSTAGE]; char why[VKA_NSTAGE][200]; vka_res r[VKA_NSTAGE][512]; } g_wk;
+// A draw's reads: 1 = it needs the deferred barrier before it (it samples a part of W, or reads what cannot be told apart); the parts it samples go into R
+static int def_draw_reads(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
+    int need = 0;
+    for (int st = 0; st < VKA_NSTAGE; st++) {
+        if (!sh[st] || (st == 1 && d->rast_discard)) continue;
+        if (g_wk.pool[st] || g_wk.n[st] < 0) { need = 1; continue; }
+        const vka_res *r = g_wk.r[st];
+        for (int i = 0; i < g_wk.n[st]; i++) {
+            if ((r[i].flags & DMSH_VK_BF_RW) || r[i].what == VKA_R_GMEM_LOG || r[i].what == VKA_R_TBUF || (r[i].what == VKA_R_IMG && r[i].tid)) { need = 1; continue; }
+            if (r[i].what != VKA_R_TEX || !r[i].tid) continue;
+            vka_img *im; dsub s; uint32_t a, n, b, c;
+            if (!vka_tex_id_sub(r[i].tid, g_cb, &im, &a, &n, &b, &c)) continue;
+            dsub_of(&s, im, a, n, b, c);
+            if (!need && def_meets(&s, g_def.w, g_def.nw, g_def.ow)) need = 1;
+            def_add(g_def.r, &g_def.nr, &g_def.orr, &s);
+        }
+    }
+    return need && g_def.nw + g_def.ow;
+}
 // DM_VK_WALK_CACHE (live, default 1; 0 = every draw walks every stage): a stage's walk is kept from the last one of that stage when every input it read is the same: the
 // shader, its texture / sampler / image and storage buffer stamps, the pushed constants' stamp, its uniform buffer bindings (compared, they have no stamp), the pools' bases,
 // the base instance, the sample count, the dispatch's group counts and DM_VK_TEXU_ELEM. A walk that read guest memory (rd_cb: handles kept in uniform buffers, which the game
