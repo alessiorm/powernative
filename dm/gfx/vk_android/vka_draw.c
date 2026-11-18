@@ -742,7 +742,12 @@ static int open_draw_covers(const vka_dstate *d, uint32_t w, uint32_t h, const p
 static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const vka_dstate *d) {
     if (R.on) { if (!g_pass_keep || (rt_same(rt, has_rt, &R.rt, R.has_rt) && rp_area_fits(sc, has_sc, d, rt, has_rt))) return 1; vka_rp_end(); }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
     if (PC.n && !rt_same(rt, has_rt, &PC.rt, 1)) pc_flush();                             // clears of other targets: done before
-    if (g_end_f && rt_same(rt, has_rt, &R.rt, R.has_rt)) {   // (R still holds the ended pass's targets)
+    int same_rt = g_end_f && rt_same(rt, has_rt, &R.rt, R.has_rt);
+    if (g_end_f && VKA_ENV("DM_VK_PASSEND_LOG", 0))   // (live) every pass end with the targets before and after: why a frame has the passes it has (TotK's 147-pass step, 2026-11-18)
+        VLOG("passend frame %llu pass %llu %ux%u ended at %s:%d, next over %s targets: colour %d %p depth %p -> colour %d %p depth %p", (unsigned long long)vka_frame(),
+             (unsigned long long)vka_n_rp, R.full_w, R.full_h, g_end_f, g_end_l, same_rt ? "the same" : "other", R.has_rt ? R.rt.n : 0, R.has_rt ? (const void *)R.rt.color[0] : NULL,
+             R.has_rt ? (const void *)R.rt.depth : NULL, has_rt ? rt->n : 0, has_rt ? (const void *)rt->color[0] : NULL, has_rt ? (const void *)rt->depth : NULL);
+    if (same_rt) {   // (R still holds the ended pass's targets)
         int i = 0; while (i < NWHY && g_why[i].f && (g_why[i].l != g_end_l || strcmp(g_why[i].f, g_end_f))) i++;
         if (i < NWHY) { if (!g_why[i].f) { g_why[i].f = g_end_f; g_why[i].l = g_end_l; } g_why[i].n++; }
     }
