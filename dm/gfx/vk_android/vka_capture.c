@@ -590,7 +590,16 @@ void nvn_cap_present(const tex_t *t, const int crop[4]) {
     if (!nvn_cap_enabled()) return;
     g_cap_presents++;
     if (!g_cap_frame) {   // @seconds: the next frame is the one
-        if ((now_ns() - g_t0_ns) / 1e9 >= g_cap_at_s) { g_cap_frame = (int)g_cap_presents + 1; CLOG("%.1f s: capturing frame %d (the next one)", (now_ns() - g_t0_ns) / 1e9, g_cap_frame); }
+        // DM_NVN_CAPTURE_SPIKE=<passes>[:<presents>]: after the seconds, wait for a present whose frame opened at least that many render passes and capture the frame
+        // that many presents later (default 9: TotK's every-9th cube-mip frame, 2026-11-19); the pass count is the replay's, which may trail the present by a frame
+        extern uint64_t vka_n_rp; static int spk = -1, ofs = 9; static uint64_t last_rp; static char hist[160]; static int hn;
+        if (spk < 0) { const char *e = getenv("DM_NVN_CAPTURE_SPIKE"); spk = 0; if (e && *e) sscanf(e, "%d:%d", &spk, &ofs); if (ofs < 1) ofs = 1; }
+        uint64_t rp = vka_n_rp, d = rp - last_rp; last_rp = rp;
+        if ((now_ns() - g_t0_ns) / 1e9 < g_cap_at_s) return;
+        if (!spk) { g_cap_frame = (int)g_cap_presents + 1; CLOG("%.1f s: capturing frame %d (the next one)", (now_ns() - g_t0_ns) / 1e9, g_cap_frame); return; }
+        if (hn < (int)sizeof hist - 8) hn += snprintf(hist + hn, sizeof hist - hn, " %llu", (unsigned long long)d);
+        if (d >= (uint64_t)spk) { g_cap_frame = (int)g_cap_presents + ofs; CLOG("%.1f s: a frame of %llu render passes at present %llu (passes per present since the seconds:%s): capturing frame %d",
+                                                    (now_ns() - g_t0_ns) / 1e9, (unsigned long long)d, (unsigned long long)g_cap_presents, hist, g_cap_frame); }
         return;
     }
     if (!g_cap_active || g_cap_presents != (uint64_t)g_cap_frame) {
