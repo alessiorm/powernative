@@ -23,7 +23,7 @@ static pthread_mutex_t g_sf_mu = PTHREAD_MUTEX_INITIALIZER;
 // The host schedules no alarms, so zeroed output is its answer: no alarms listed, a registration that never fires (ID 0), a parameter of 0 bytes
 // mnpp:app (13.0.0+): Initialize takes a PID and a reserved u64, SubmitEvent a Uid and an input buffer; neither has output. SNES Classics 6.0.0 links its own client and aborts
 // when sm refuses it (0xe15, main+0x37080). An offline stand-in: events are acknowledged and discarded, with no queue kept for an upload (services.md, "Mission events through mnpp:app")
-static const char *const sf_served[] = {"olsc:u", "caps:su", "caps:u", "caps:a", "caps:c", "caps:sc", "caps:ss", "notif:a", "mnpp:app"};
+static const char *const sf_served[] = {"prepo:u", "olsc:u", "caps:su", "caps:u", "caps:a", "caps:c", "caps:sc", "caps:ss", "notif:a", "mnpp:app"};
 
 static int sf_slot(uint32_t h) {
     unsigned i = h - SF_H0;
