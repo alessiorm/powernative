@@ -52,7 +52,7 @@ class Tree(unittest.TestCase):   # a tree of rewriter files (two with earlier eq
         (tools / 'rewriter_equiv/nso.py.bbbbbbbbbbbb').write_bytes(b'old nso')
         (tools / 'rewriter_equiv/README').write_bytes(b'not a rewriter file')   # no <file>.<commit> of a REWRITER file: ignored
         self.gdir = self.tree / 'dm/games' / GAME; self.gdir.mkdir(parents=True)
-        (self.gdir / 'game.tsv').write_text('name\tTest\n', newline='\n'); (self.gdir / 'patches.py').write_text('# patches\n')
+        (self.gdir / 'game.tsv').write_text('name\tTest\n', newline='\n'); (self.gdir / 'patches.py').write_text('# patches\n', newline='\n')
         self.mod = self.t / 'main'; self.mod.write_bytes(bytes(range(256)) * 300)
         self.cur = [(f, b'current ' + f.encode()) for f in pack_android.REWRITER]
         self.saved = pack_android.REPO, pack_android.EQUIV
@@ -81,7 +81,7 @@ class Equiv(Tree):
     def test_rewrite_keeps_an_equivalent_pack(self):
         out = self.t / 'pack'; out.mkdir()
         (out / 'main.patched.bin').write_bytes(b'code')
-        (out / 'main.android.key').write_text(key_with(self.tree, self.swap('patch_nso.py', b'old patch_nso'), self.mod, self.gdir) + '\n')
+        (out / 'main.android.key').write_text(key_with(self.tree, self.swap('patch_nso.py', b'old patch_nso'), self.mod, self.gdir) + '\n', newline='\n')
         pack_android.rewrite(sys.executable, {'main': self.mod}, out, 1, types.SimpleNamespace(dir=self.gdir, id=GAME))
         self.assertEqual((out / 'main.patched.bin').read_bytes(), b'code')   # kept: no rewrite ran
 
@@ -150,17 +150,17 @@ class Formula(Tree):
     def test_rewrite_keeps_and_upgrades(self):   # pack_android: the module is kept, its key brought to the current formula before the copy is replaced
         old = PROFILE.replace('segment', 'none')
         (self.pack / 'main.patched.bin').write_bytes(b'code'); (self.pack / 'game.tsv').write_text(old, newline='\n')
-        (self.pack / 'main.android.key').write_text(self.old_key(old) + '\n')
+        (self.pack / 'main.android.key').write_text(self.old_key(old) + '\n', newline='\n')
         g = types.SimpleNamespace(dir=self.gdir, id=GAME, values=lambda key: [])
         pack_android.upgrade_keys({'main': self.mod}, self.pack, g)
         self.assertEqual((self.pack / 'main.android.key').read_text().strip(), pack_android.rewrite_key(self.mod, g))
-        (self.pack / 'main.android.key').write_text(self.old_key(old) + '\n')
+        (self.pack / 'main.android.key').write_text(self.old_key(old) + '\n', newline='\n')
         pack_android.rewrite(sys.executable, {'main': self.mod}, self.pack, 1, g)
         self.assertEqual((self.pack / 'main.patched.bin').read_bytes(), b'code')   # kept: no rewrite ran
         self.assertEqual((self.pack / 'main.android.key').read_text().strip(), pack_android.rewrite_key(self.mod, g))
 
     def test_upgrade_leaves_other_keys(self):
-        (self.pack / 'main.android.key').write_text('other target=android\n')
+        (self.pack / 'main.android.key').write_text('other target=android\n', newline='\n')
         pack_android.upgrade_keys({'main': self.mod}, self.pack, types.SimpleNamespace(dir=self.gdir, id=GAME, values=lambda key: []))
         self.assertEqual((self.pack / 'main.android.key').read_text(), 'other target=android\n')
 
