@@ -1312,16 +1312,16 @@ static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
         UB.m_valid = 1; UB.m_seq = UB.seq; UB.m_addr = addr; UB.m_size = sz; UB.m_span = s;
         *bi = (VkDescriptorBufferInfo){s.buf, s.off, sz}; return 1;
     }
-    // DM_VK_UB_SNAP=1 (live, default 0): the buffer binds a scratch copy of its bytes as the GPU will read them here (vka_tex_gw_read), so the game may rewrite it while
+    // DM_VK_UB_SNAP=1 (live, default 1 for TotK, else 0): the buffer binds a scratch copy of its bytes as the GPU will read them here (vka_tex_gw_read), so the game may rewrite it while
     // the GPU still runs the frame (DM_NVN_SYNC_EARLY lets it work one frame ahead: TotK's ground and shadows flickered, 2026-11-19). A range with an opaque GPU write
     // pending binds in place. =2: no reuse (a copy per binding, the first build)
-    if (run && VKA_ENV("DM_VK_UB_SNAP", 0)) {
+    if (run && VKA_ENV("DM_VK_UB_SNAP", DM_GAME_PROGRAM_ID == UINT64_C(0x0100F2C0115B6000))) {
         uint64_t vka_tex_gw_seq(void), vka_sub_n(void);
         // a copy is reused for the same range while the submission and the recorded GPU writes are the same (TotK: ~5,900 copies a frame without this)
         static struct { uint64_t addr, sz, seq, sub; vka_span s; } cache[1024];
         uint64_t sz = run < size ? run : size, seq = vka_tex_gw_seq(), sub = vka_sub_n(); vka_span s;
         unsigned h = (unsigned)(((addr >> 4) ^ sz) * 0x9E3779B1u) >> 22;
-        if (cache[h].addr == addr && cache[h].sz == sz && cache[h].seq == seq && cache[h].sub == sub && VKA_ENV("DM_VK_UB_SNAP", 0) != 2) {
+        if (cache[h].addr == addr && cache[h].sz == sz && cache[h].seq == seq && cache[h].sub == sub && VKA_ENV("DM_VK_UB_SNAP", DM_GAME_PROGRAM_ID == UINT64_C(0x0100F2C0115B6000)) != 2) {
             g_ub_snap_hits++; *bi = (VkDescriptorBufferInfo){cache[h].s.buf, cache[h].s.off, sz}; return 1; }
         if (vka_scratch(sz, V.ub_align, &s) && vka_tex_gw_read(addr, sz, s.ptr)) {
             g_ub_snaps++; cache[h].addr = addr; cache[h].sz = sz; cache[h].seq = seq; cache[h].sub = sub; cache[h].s = s;
