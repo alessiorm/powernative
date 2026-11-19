@@ -4317,7 +4317,9 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
         walk_all(d, sh); ndsr_bypass(); g_skipped++; return; }
     { const char *cs_skip = VKA_GETENV("DM_VK_CS_SKIP"); char kx[17];
       if (!cs_skip && DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)   // DM_VK_CS_SKIP= (empty) runs them
-          cs_skip = "ba079f68ae288dba,a8b4fb48fee0ccf8,e2eebd7ba18fe35f,e6be82d835fbe4d3,9442573ee4ace011,0a56002cdc7e1fce,d15370a382630d4e,7f7ff0f36b54d90f,5a7d69b067a7f011";
+          cs_skip = "ba079f68ae288dba,a8b4fb48fee0ccf8,e2eebd7ba18fe35f,e6be82d835fbe4d3,9442573ee4ace011,0a56002cdc7e1fce,d15370a382630d4e,7f7ff0f36b54d90f,5a7d69b067a7f011,"
+                    // and eight whose output nothing showed in Link's house: GPU p50 38 -> 35 ms (720p-min), 33 -> 30.7 ms (360p), live A/B 2026-11-19
+                    "1c2548f4c2ad048a,04942f42cae10d0f,9e6b00b050e30801,739ed28066f58ca3,e7798c202c2c1c44,eacb0fb5db476ba8,84adcffc236e35a4,c109d8aafce9a7f3";
       if (cs_skip && *cs_skip) { snprintf(kx, sizeof kx, "%016llx", (unsigned long long)sh[5]->key); if (strstr(cs_skip, kx)) { if (sh[5]->key == 0xba079f68ae288dbaull) { walk_all(d, sh); movie_input(); } g_skipped++; return; } } }
     // DM_VK_FOLIAGE_SKIP (live): Ocarina of Time's FoliageShader.sharcb compute programs fill the buffers its foliage mesh draws read; with no mesh path (no mesh shaders, no
     // compute emulation) those draws are skipped, so their compute is dropped too. Default on for Ocarina on PowerVR without a mesh path: Kokiri Forest from the deck GPU p50
