@@ -639,6 +639,7 @@ static void sh_save(unsigned slot) {   // the slot's last use is done: its segme
     atomic_store(&g_sh_use[slot][j], use); g_slot_nq[slot] = 0;
 }
 static int g_sub_cont;
+uint64_t vka_sub_n(void) { return g_n_sub; }   // the submission being recorded (DM_VK_UB_SNAP reuses copies within it)
 void vka_rp_sub_cont(int on) { g_sub_cont = on != 0; }
 void vka_rp_sub_begin(void) {
     int cont = g_sub_cont; g_sub_cont = 0;
