@@ -25,7 +25,7 @@
 // (the movie decoder thread writing a frame into texture storage, a disk read into a guest buffer) could set the state back to NONE, then the mprotect landed => the page read-only with state NONE: a game thread writing it got only
 // "re-execute" from the fault handler and spun forever; a host system call reading into it saw NONE in prep_write, skipped, and failed with EFAULT (reproduced by t_dirty_race).
 // BUSY lasts at most one mprotect (plus a few atomic writes when setting read-only). The wait is capped at BUSY_WAIT_MS and reports red beyond it: in the fault handler it then returns "not our page" so the crash handler reports truthfully
-enum { PG_NONE = 0, PG_PROT = 1, PG_BUSY = 2 };
+enum { PG_NONE = 0, PG_PROT = 1, PG_BUSY = 2, PG_WB = 3 };   // PG_WB: read-only for the write barrier (see "Write barrier" below); released as PG_PROT is, after the wait
 enum { BUSY_WAIT_MS = 2000 };
 // Tracked ranges = the memory pools (registered by MemoryPoolInitialize). After a pool is destroyed its live=0 slot is reused; the signal handler scans without locks.
 // The table grows in blocks of 1,024 slots, up to 262,144; a block is never moved or freed, so the signal handler reads it without locks. A pool past the end goes untracked: its textures count
@@ -154,10 +154,14 @@ static int unprotect_page(range_t *r, uintptr_t p) {
 }
 // Unprotect one page of a range: if protected, unprotect and stamp it; if another thread is changing its protection, wait for it to finish and look again -- if the other side was setting read-only, the page is PROT after the wait and still has to be unprotected
 // (an unprotect-before-write never reaches the fault handler, so it must be done here). Returns 1 = this page is managed by this module; 0 = it is not, the wait on BUSY timed out, or it could not be made writable
+static int take_prot(range_t *r, uintptr_t p, uint8_t *st) {   // PROT or WB -> BUSY; *st: the state seen
+    *st = PG_PROT;
+    return atomic_compare_exchange_strong(&r->state[p], st, PG_BUSY) || (*st == PG_WB && atomic_compare_exchange_strong(&r->state[p], st, PG_BUSY));
+}
 static int release_page(range_t *r, uintptr_t p, _Atomic uint64_t *count) {
     for (;;) {
-        uint8_t st = PG_PROT;
-        if (atomic_compare_exchange_strong(&r->state[p], &st, PG_BUSY)) { if (unprotect_page(r, p)) return 0; if (count) atomic_fetch_add(count, 1); return 1; }
+        uint8_t st;
+        if (take_prot(r, p, &st)) { if (unprotect_page(r, p)) return 0; if (count) atomic_fetch_add(count, 1); return 1; }
         if (st != PG_BUSY) return atomic_load(&r->gen[p]) != 0;   // already NONE: just unprotected by another thread (the fault happened before the unprotect) -> re-execute; pages never protected are not ours
         if (!busy_wait(r, p)) return 0;
     }
@@ -177,6 +181,7 @@ static void fault_run(range_t *r, uintptr_t *p, uintptr_t *q) {
     while (e + 1 < np && e - *q < g_frun && atomic_load(&r->state[e + 1]) == PG_PROT) e++;
     *p = s; *q = e;
 }
+static void wb_fault(uintptr_t a);
 static int on_fault(void *addr, int is_write, void *uc) {
     (void)uc;
     if (!is_write) return 0;
@@ -184,7 +189,9 @@ static int on_fault(void *addr, int is_write, void *uc) {
     for (int i = 0; i < n; i++)   // Every range sharing the page must be released: releasing only one leaves the other range's state at "protected", and later writes no longer fault and are missed
         { range_t *r = rg(i); if (live_at(i) && a >= r->base && a < r->end) {
             uintptr_t f = (a - r->base) >> g_shift, p = f, q = f;
-            if (atomic_load(&r->state[f]) == PG_PROT) {   // (a page this range never protected releases nothing around it)
+            uint8_t s0 = atomic_load(&r->state[f]);
+            if (s0 == PG_WB) wb_fault(a);   // the GPU may still read it: wait for that work first
+            if (s0 == PG_PROT || s0 == PG_WB) {   // (a page this range never protected releases nothing around it)
                 if (g_bmask) block_bounds(r, &p, &q);
                 fault_run(r, &p, &q);
                 release_pages(r, p, q, &g_faults);   // (the faulting page among them, in one mprotect with its run)
@@ -197,7 +204,7 @@ static int on_fault(void *addr, int is_write, void *uc) {
 static void release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t *count) {
     uintptr_t run = 0; int open = 0;
     for (uintptr_t i = p; i <= q + 1; i++) {
-        uint8_t st = PG_PROT; int took = i <= q && atomic_compare_exchange_strong(&r->state[i], &st, PG_BUSY);
+        uint8_t st = PG_PROT; int took = i <= q && take_prot(r, i, &st);
         if (took) { if (!open) { run = i; open = 1; } continue; }
         if (open) {
             if (mp(r->base + (run << g_shift), (i - run) << g_shift, PROT_READ | PROT_WRITE)) {
@@ -224,10 +231,94 @@ static void prep_write(void *addr, size_t len) {
         uintptr_t lo = a > r->base ? a : r->base, hi = e < r->end ? e : r->end;
         uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift;
         if (g_bmask) block_bounds(r, &p, &q);
+        for (uintptr_t k = p; k <= q; k++) if (atomic_load(&r->state[k]) == PG_WB) wb_fault(r->base + (k << g_shift));   // a host write waits as a game write does
         release_pages(r, p, q, &g_preps);
     }
 }
 
+// ---------- Write barrier (DM_NVN_WB, nvn_queue.inc nvn_sync_wait) ----------
+// DM_NVN_SYNC_EARLY answers the game's wait for the frame before early, so the game writes the next frame's uniform and vertex data while the GPU may still read the last
+// frame's from the same memory (DKB's dithered fade flickered in heavy scenes: 6,000-10,000 uniform ranges changed before their fence every 2 s, bcdec/DKB-2026-11-19.md).
+// Copying them at recording froze GPU-written data (DK black), so instead the 64 KB blocks the replay reads in place (nvn_dirty_wb_read, with the submission) are made
+// read-only (PG_WB) at each early answer (nvn_dirty_wb_arm) while that submission is still on the GPU; a write into one waits in the fault handler until its fence is
+// done, then releases the page as a tracked write. Only blocks seen written during such a wait (hot) are protected each time; every probe-th answer protects all read blocks
+// to find new ones. The completion thread never waits (nvn_dirty_wb_nowait): it publishes the fences waited for
+enum { WB_SHIFT = 16, WB_CAP = 16384 };
+typedef struct { _Atomic uintptr_t blk, addr; _Atomic uint64_t sub; _Atomic uint8_t hot; } wb_ent;
+static wb_ent g_wb[WB_CAP];
+static _Atomic int g_wb_on, g_wb_full;
+static uint64_t (*_Atomic g_wb_done)(void), (*_Atomic g_wb_fence_of)(uint64_t);
+static _Atomic uint64_t g_wb_faults, g_wb_waits, g_wb_wait_ns, g_wb_runs, g_wb_arms;
+_Thread_local int nvn_dirty_wb_nowait;
+static wb_ent *wb_find(uintptr_t blk, int add) {   // (the fault path calls it with add 0: atomic loads only)
+    for (unsigned n = 0, s = (unsigned)((blk * 0x9e3779b97f4a7c15ull) >> 50); n < WB_CAP; n++, s = (s + 1) & (WB_CAP - 1)) {
+        uintptr_t v = atomic_load_explicit(&g_wb[s].blk, memory_order_acquire);
+        if (v == blk) return &g_wb[s];
+        if (!v) { if (!add) return NULL; if (atomic_compare_exchange_strong(&g_wb[s].blk, &v, blk) || v == blk) return &g_wb[s]; }
+    }
+    if (add) atomic_store(&g_wb_full, 1);
+    return NULL;
+}
+int nvn_dirty_wb_active(void) { return atomic_load_explicit(&g_wb_on, memory_order_relaxed); }
+void nvn_dirty_wb_read(const void *addr, size_t len, uint64_t sub) {
+    if (!nvn_dirty_wb_active() || !len) return;
+    uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
+    if (b1 - b0 > 63) b1 = b0 + 63;   // (a vertex stream bound to its segment's end)
+    for (uintptr_t b = b0; b <= b1; b++) {
+        wb_ent *e = wb_find(b, 1); if (!e) return;
+        if (!atomic_load_explicit(&e->addr, memory_order_relaxed)) atomic_store(&e->addr, b == b0 ? a : b << WB_SHIFT);   // an address inside a range (find_span)
+        atomic_store_explicit(&e->sub, sub, memory_order_relaxed);
+    }
+}
+static void wb_fault(uintptr_t a) {   // signal-safe: atomic loads, the clock, sched_yield
+    atomic_fetch_add(&g_wb_faults, 1);
+    uint64_t (*done)(void) = atomic_load(&g_wb_done), (*fo)(uint64_t) = atomic_load(&g_wb_fence_of);
+    wb_ent *e = wb_find(a >> WB_SHIFT, 0);
+    if (!e || !done || !fo || nvn_dirty_wb_nowait) return;
+    uint64_t f = fo(atomic_load(&e->sub));
+    if (!f || done() >= f) return;   // the GPU is through with it
+    atomic_store(&e->hot, 1);
+    uint64_t t0 = plat_abs_time(), ns = 0;
+    for (unsigned n = 1; done() < f; n++) { if (!(n & 63) && (ns = (plat_abs_time() - t0) * g_tb.numer / g_tb.denom) > 250000000ull) break; sched_yield(); }
+    atomic_fetch_add(&g_wb_waits, 1); atomic_fetch_add(&g_wb_wait_ns, (plat_abs_time() - t0) * g_tb.numer / g_tb.denom);
+}
+static void wb_protect(const wb_ent *e) {   // under g_slot_mu: the block's NONE pages in the range holding its address -> WB
+    uintptr_t a = atomic_load(&e->addr), b = atomic_load(&e->blk) << WB_SHIFT, be = b + ((uintptr_t)1 << WB_SHIFT);
+    range_t *r = a ? find_span(a, 1) : NULL; if (!r) return;
+    uintptr_t lo = b > r->base ? b : r->base, hi = be < r->end ? be : r->end; if (lo >= hi) return;
+    uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift, run = 0; int open = 0;
+    for (uintptr_t i = p; i <= q + 1; i++) {
+        uint8_t st = PG_NONE; int took = i <= q && atomic_compare_exchange_strong(&r->state[i], &st, PG_BUSY);
+        if (took) { if (!open) { run = i; open = 1; } continue; }
+        if (!open) continue;
+        uintptr_t ra = r->base + (run << g_shift); size_t rn = (i - run) << g_shift;
+        int err = mp(ra, rn, PROT_READ);
+        if (err) mp(ra, rn, PROT_READ | PROT_WRITE);   // (a partly applied protection undone: NONE is always writable)
+        for (uintptr_t k = run; k < i; k++) atomic_store(&r->state[k], err ? PG_NONE : PG_WB);
+        if (!err) atomic_fetch_add(&g_wb_runs, 1);
+        open = 0;
+    }
+}
+void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t)) {
+    atomic_store(&g_wb_done, done); atomic_store(&g_wb_fence_of, fence_of); atomic_store(&g_wb_on, 1);
+    if (!g_pg || !atomic_load(&g_nr)) return;
+    uint64_t d = done(), arms = atomic_fetch_add(&g_wb_arms, 1) + 1;
+    pthread_mutex_lock(&g_slot_mu);
+    for (int s = 0; s < WB_CAP; s++) {
+        const wb_ent *e = &g_wb[s];
+        if (!atomic_load_explicit(&e->blk, memory_order_relaxed) || (!probe && !atomic_load_explicit(&e->hot, memory_order_relaxed))) continue;
+        uint64_t f = fence_of(atomic_load_explicit(&e->sub, memory_order_relaxed));
+        if (f && f > d) wb_protect(e);   // read by work still on the GPU
+    }
+    pthread_mutex_unlock(&g_slot_mu);
+    if (!(arms & 127)) {
+        int nb = 0, nh = 0; for (int s = 0; s < WB_CAP; s++) if (atomic_load(&g_wb[s].blk)) { nb++; nh += atomic_load(&g_wb[s].hot); }
+        uint64_t w = atomic_exchange(&g_wb_waits, 0), wn = atomic_exchange(&g_wb_wait_ns, 0);
+        LOG("write barrier (DM_NVN_WB): last 128 early answers (fence %llu): %llu protected runs, %llu faults, %llu waits (%.2f ms each, %.2f ms an answer); %d blocks read in place, %d hot%s",
+            (unsigned long long)fence, (unsigned long long)atomic_exchange(&g_wb_runs, 0), (unsigned long long)atomic_exchange(&g_wb_faults, 0), (unsigned long long)w,
+            w ? wn / 1e6 / (double)w : 0.0, wn / 1e6 / 128.0, nb, nh, atomic_load(&g_wb_full) ? " (table full)" : "");
+    }
+}
 // For the crash report (a write fault no hook claimed): every range, live or retired, that covers the address, with the page's state, generation and whether it was ever
 // protected. A read-only page that no live range holds as PROT is a protection nobody owns (Kirby, 2026-11-13: writes into placed pool memory left r--s)
 static void explain(void *addr) {
@@ -350,8 +441,8 @@ void nvn_dirty_protect(const void *addr, size_t len) {
     // other). The failure is logged once per range, after the mutex is let go (a log line takes stderr's lock)
     uintptr_t run = 0, fa = 0; size_t fn = 0; int open = 0, fresh = 0, nfail = 0, ferr = 0, nstuck = 0;
     for (uintptr_t i = p; i <= q + 1; i++) {
-        uint8_t st = PG_NONE;
-        int took = i <= q && atomic_compare_exchange_strong(&r->state[i], &st, PG_BUSY);
+        uint8_t st = PG_NONE;   // a write-barrier page (already read-only) becomes a texture's PROT page: its writes are seen, though no longer held for the GPU
+        int took = i <= q && (atomic_compare_exchange_strong(&r->state[i], &st, PG_BUSY) || (st == PG_WB && atomic_compare_exchange_strong(&r->state[i], &st, PG_BUSY)));
         if (took && !r->ever[i]) { r->ever[i] = 1; if (!fresh) { fresh = 1; if (++g_ever == g_block_at && g_bwant && g_bmask != g_bwant) { g_bmask = g_bwant; LOG("dirty-page tracking: %llu regions protected so far, from now on in blocks of %zu KiB", (unsigned long long)g_ever, (size_t)((g_bwant + 1) >> 10)); } } }
         else fresh = 0;
         if (took && !open) { run = i; open = 1; }

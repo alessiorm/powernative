@@ -10,6 +10,7 @@
 #include "vka_gmem.h"
 #include "../nvn/nvn_mtl.h"
 #include "../nvn/nvn_cover.h"
+#include "../nvn/nvn_dirty.h"
 #include "../../host/plat/plat.h"
 #include "vka_gml.h"
 #include "game_profile.h"
@@ -1886,6 +1887,10 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             switch (r[i].what) {
             case VKA_R_BUF: ok = storage ? ssbo_desc(r[i].addr, r[i].size, bi) : ubo_desc(r[i].addr, r[i].size, bi);
                 if (ok) { hot_copy(sh->key, st, &r[i], bi, storage); race_note(sh->key, st, &r[i], bi, storage); }   // DM_VK_UB_HOT, DM_VK_RACE
+                if (ok && nvn_dirty_wb_active() && !(storage && (r[i].flags & DMSH_VK_BF_RW))) {   // DM_NVN_WB: bound in place, read by this submission
+                    VkBuffer wb; VkDeviceSize wo;
+                    if (vka_addr_run(r[i].addr, 1, &wb, &wo) && wb == bi->buffer && wo == bi->offset) nvn_dirty_wb_read((const void *)(uintptr_t)r[i].addr, (size_t)bi->range, vka_sub_n());
+                }
                 if (ok && storage && (r[i].flags & DMSH_VK_BF_RW)) vka_tex_gw_opaque(r[i].addr, bi->range);   // the shader may store into it
                 if (ok && storage) sb_peek_note(sh->key, st, &r[i]);
                 if (ok && !storage) ub_peek_note(sh->key, st, &r[i]);
@@ -2426,7 +2431,8 @@ static void vin_bind(const vka_dstate *d) {
         VkBuffer b = g_zero.buf; VkDeviceSize o = g_zero.off, sz = 65536;
         uint64_t addr = d->vbuf[st].address, size = d->vbuf[st].size;
         if (addr) { VkBuffer cb; VkDeviceSize co; uint64_t run = vka_addr_run(addr, size ? size : 1ull << 30, &cb, &co);
-                    if (run) { b = cb; o = co; sz = run; race_add(0, 0, st, addr, size && size < run ? size : run, cb, co, 4); } else VRED_ONCE("vertex stream at %#llx is not in placed guest RAM: it reads zeros", (unsigned long long)addr); }
+                    if (run) { b = cb; o = co; sz = run; race_add(0, 0, st, addr, size && size < run ? size : run, cb, co, 4);
+                               if (nvn_dirty_wb_active()) nvn_dirty_wb_read((const void *)(uintptr_t)addr, (size_t)(size && size < run ? size : run), vka_sub_n()); } else VRED_ONCE("vertex stream at %#llx is not in placed guest RAM: it reads zeros", (unsigned long long)addr); }
         vb_set(st, b, o, sz, &n0, &nn, rb, ro, rs);
     }
     if (VI.zero) vb_set(VI.zb, g_zero.buf, g_zero.off, 65536, &n0, &nn, rb, ro, rs);

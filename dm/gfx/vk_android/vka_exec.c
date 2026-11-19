@@ -74,6 +74,7 @@ static void rc_note(uint64_t a, uint32_t kind) {   // a report recorded at a
     }
     e->sub = g_n_sub; e->kind = kind;
 }
+uint64_t vka_sub_fence(uint64_t s) { unsigned k = s % 64; return g_rc_subf[k].sub == s ? g_rc_subf[k].fence : 0; }   // submission s's fence, 0 = not committed or 64+ old (DM_NVN_WB; signal-safe)
 static int rc_sub_done(uint64_t s) {   // submission s has completed (its reports are in memory)
     if (g_rc_rec && s == g_n_sub) return 0;
     unsigned k = s % 64;

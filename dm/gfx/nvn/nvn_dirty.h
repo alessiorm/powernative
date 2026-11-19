@@ -25,4 +25,9 @@ void nvn_dirty_stats(uint64_t *faults, uint64_t *preps);           // Cumulative
 void nvn_dirty_mp_stats(uint64_t *calls, uint64_t *pages, uint64_t *ns);   // Cumulative: this module's mprotect call count, pages covered, time spent
 void nvn_dirty_mp_fail(uint64_t *fails, int *err);                 // Cumulative: failed mprotect calls of this module, and the last one's errno
 void nvn_dirty_slot_stats(int *live, int *used_slots, uint64_t *adds_total); // Currently live slots, slot table high-water mark, total number of registrations
+// Write barrier for DM_NVN_SYNC_EARLY (DM_NVN_WB): blocks the replay reads in place stay read-only while their submission is on the GPU; a write waits for it (nvn_dirty.c)
+void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t sub));   // at an early answer for fence
+void nvn_dirty_wb_read(const void *addr, size_t len, uint64_t sub);   // the replay binds [addr, addr + len) in place in submission sub
+int nvn_dirty_wb_active(void);                                        // 1 once armed
+extern _Thread_local int nvn_dirty_wb_nowait;                         // set on the thread that publishes fences: its writes never wait
 void nvn_dirty_debug(const void *span, const void *addr, size_t len, uint64_t stamp, char *out, size_t n);   // diagnostics: the range and page states behind a span
