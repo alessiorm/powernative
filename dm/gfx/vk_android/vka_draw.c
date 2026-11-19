@@ -1747,6 +1747,74 @@ static void class_note(const vka_shader *sh, int st, const vka_res *r, int tid, 
     static const char *cn[3] = {"float", "uint", "sint"}; char why[320]; vka_tex_id_desc(tid, why, sizeof why);
     VLOG("class: shader %016llx stage %d binding %u declares a %s %s, texture ID %d is %s (%s)", (unsigned long long)sh->key, st, r->binding, cn[want], storage ? "image" : "texture", tid, cn[have], why);
 }
+// DM_VK_RACE=1 (live, diagnostic): uniform and storage buffers bound in place in guest memory are hashed (first and last 256 bytes) when recorded and again on the
+// signal thread just before their submission's fence is published done (vka_race_check: the guest's waits on it still block). A change means the CPU rewrote bytes the
+// GPU could still read (DM_NVN_SYNC_EARLY lets the game run a frame ahead: DKB's shadows flicker, 2026-11-19). Every 2 s: the counts and the 8 ranges changed most often
+typedef struct { uint64_t key, addr; uint32_t size, h; uint8_t st, ub; uint16_t binding; } race_e;
+typedef struct race_sub { struct race_sub *next; uint64_t fence; uint32_t n, cap; race_e e[]; } race_sub;
+static race_sub *g_race, *g_race_q;   // the submission being recorded; those committed, not yet done
+static pthread_mutex_t g_race_mu = PTHREAD_MUTEX_INITIALIZER;
+uint64_t now_ns(void), vka_sub_n(void);
+static uint32_t race_hash(uint64_t addr, uint32_t size) {
+    if (!vka_addr(addr, size, NULL, NULL, NULL)) return 0;
+    uint32_t w[128], n = size < 256 ? size / 4 : 64, h = 2166136261u;
+    memcpy(w, (const void *)(uintptr_t)addr, n * 4);
+    if (size > 256) { memcpy(w + 64, (const void *)(uintptr_t)(addr + size - 256), 256); n = 128; }
+    for (uint32_t i = 0; i < n; i++) h = (h ^ w[i]) * 16777619u;
+    return h | 1;
+}
+static void race_note(uint64_t key, int st, const vka_res *r, const VkDescriptorBufferInfo *bi, int storage) {
+    if (!VKA_ENV("DM_VK_RACE", 0) || bi->range < 4) return;
+    VkBuffer b; VkDeviceSize o;
+    if (!vka_addr_run(r->addr, 1, &b, &o) || b != bi->buffer || o != bi->offset) return;   // a copy: the GPU reads what was recorded
+    static struct { uint64_t a, sub; } seen[4096]; uint64_t sub = vka_sub_n();   // each range once a submission
+    unsigned k = (unsigned)(((r->addr >> 4) ^ bi->range) * 0x9E3779B1u) >> 20;
+    if (seen[k].a == r->addr && seen[k].sub == sub) return;
+    seen[k].a = r->addr; seen[k].sub = sub;
+    if (!g_race || g_race->n == g_race->cap) {
+        uint32_t cap = g_race ? g_race->cap * 2 : 1024; if (cap > 65536) return;
+        race_sub *s = realloc(g_race, sizeof *s + cap * sizeof s->e[0]); if (!s) return;
+        if (!g_race) s->n = 0;
+        s->cap = cap; g_race = s;
+    }
+    uint32_t sz = bi->range > 0xfffffff0u ? 0xfffffff0u : (uint32_t)bi->range;
+    g_race->e[g_race->n++] = (race_e){key, r->addr, sz, race_hash(r->addr, sz), (uint8_t)st, (uint8_t)!storage, (uint16_t)r->binding};
+}
+void vka_race_commit(uint64_t fence) {
+    race_sub *s = g_race; g_race = NULL; if (!s) return;
+    pthread_mutex_lock(&g_race_mu); s->fence = fence; s->next = g_race_q; g_race_q = s; pthread_mutex_unlock(&g_race_mu);
+}
+void vka_race_check(uint64_t done) {
+    static struct { uint64_t key, addr; uint32_t size, n; uint8_t st, ub; uint16_t binding; } top[64];
+    static uint64_t subs, ranges, changed, t0;
+    if (!__atomic_load_n(&g_race_q, __ATOMIC_RELAXED)) return;
+    race_sub *run = NULL, *s, **pp = &g_race_q;
+    pthread_mutex_lock(&g_race_mu);
+    while ((s = *pp)) if (s->fence <= done) { *pp = s->next; s->next = run; run = s; } else pp = &s->next;
+    pthread_mutex_unlock(&g_race_mu);
+    for (; run; run = s) {
+        s = run->next; subs++; ranges += run->n;
+        for (uint32_t i = 0; i < run->n; i++) {
+            race_e *e = &run->e[i];
+            if (!e->h || race_hash(e->addr, e->size) == e->h) continue;
+            changed++; int j, fr = -1;
+            for (j = 0; j < 64; j++) { if (top[j].n && top[j].key == e->key && top[j].addr == e->addr && top[j].binding == e->binding) break; if (!top[j].n && fr < 0) fr = j; }
+            if (j < 64) top[j].n++;
+            else if (fr >= 0) { top[fr].key = e->key; top[fr].addr = e->addr; top[fr].size = e->size; top[fr].n = 1; top[fr].st = e->st; top[fr].ub = e->ub; top[fr].binding = e->binding; }
+        }
+        free(run);
+    }
+    uint64_t t = now_ns(); if (!t0) t0 = t;
+    if (t - t0 < 2000000000ull) return;
+    VLOG("race check: %llu submissions, %llu ranges bound in place, %llu changed before their fence was done", (unsigned long long)subs, (unsigned long long)ranges, (unsigned long long)changed);
+    for (int m = 0; m < 8; m++) {
+        int b = -1; for (int j = 0; j < 64; j++) if (top[j].n && (b < 0 || top[j].n > top[b].n)) b = j;
+        if (b < 0) break;
+        VLOG("race check: %u x shader %016llx stage %d %s binding %u addr %#llx size %#x", top[b].n, (unsigned long long)top[b].key, top[b].st, top[b].ub ? "uniform" : "storage", top[b].binding, (unsigned long long)top[b].addr, top[b].size);
+        top[b].n = 0;
+    }
+    memset(top, 0, sizeof top); subs = ranges = changed = 0; t0 = t;
+}
 static vka_res g_res[512];   // the NaN scan's own walk (DM_VK_NANSCAN_FS)
 static struct { int tid; vka_img *src, *im; } g_fbs[8]; static int g_nfbs;   // this draw's texture IDs sampled from a feedback snapshot (fb_snap)
 // One stage's results as descriptor writes. 0 = the draw cannot run (logged)
@@ -1763,6 +1831,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             int storage = r[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             switch (r[i].what) {
             case VKA_R_BUF: ok = storage ? ssbo_desc(r[i].addr, r[i].size, bi) : ubo_desc(r[i].addr, r[i].size, bi);
+                if (ok) race_note(sh->key, st, &r[i], bi, storage);   // DM_VK_RACE
                 if (ok && storage && (r[i].flags & DMSH_VK_BF_RW)) vka_tex_gw_opaque(r[i].addr, bi->range);   // the shader may store into it
                 if (ok && storage) sb_peek_note(sh->key, st, &r[i]);
                 if (ok && !storage) ub_peek_note(sh->key, st, &r[i]);

@@ -992,6 +992,7 @@ static void *completion_main(void *arg) {
                 if (p->run) p->run(p->ops, p->n); else free(p->ops);
             }
         }
+        { void vka_race_check(uint64_t); vka_race_check(v); }   // DM_VK_RACE: before the guest's waits on these fences return
         pthread_mutex_lock(&g_fmu);
         for (uint64_t f = done + 1; f <= v; f++) if (g_post[f % POST_RING].fence == f) g_post[f % POST_RING].fence = 0;
         if (v > g_done) __atomic_store_n(&g_done, v, __ATOMIC_RELEASE);
