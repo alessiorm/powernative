@@ -1760,7 +1760,7 @@ uint64_t now_ns(void), vka_sub_n(void);
 // GPU will read them here, as DM_VK_UB_SNAP does for every uniform buffer. Seeded with DKB's list (vka_ubhot_dkb.inc); DM_VK_RACE adds every uniform binding it sees change
 // with no GPU write recorded over it. Storage buffers always bind in place: copying them (and uniforms the GPU writes) froze GPU results, DK black (2026-11-19)
 static _Atomic uint64_t g_hot[2048];
-static uint64_t g_hot_n;   // copies bound (logged by the race check)
+static _Atomic uint64_t g_hot_n;   // copies bound (logged by the race check)
 static uint64_t hot_id(uint64_t key, int st, unsigned binding) { return (key ^ (uint64_t)st << 56 ^ (uint64_t)binding << 40) | 1; }
 static int hot_find(uint64_t id, int add) {   // 1 = there (add: 1 = newly added)
     for (unsigned n = 0, s = (unsigned)(id * 0x9e3779b97f4a7c15ull >> 53); n < 2048; n++, s = (s + 1) & 2047) {
@@ -1783,7 +1783,7 @@ static void hot_copy(uint64_t key, int st, const vka_res *r, VkDescriptorBufferI
     if (!hot_find(hot_id(key, st, r->binding), 0)) return;
     VkBuffer b; VkDeviceSize o; vka_span s;
     if (!vka_addr_run(r->addr, 1, &b, &o) || b != bi->buffer || o != bi->offset) return;   // already a copy
-    if (vka_scratch(bi->range, storage ? V.sb_align : V.ub_align, &s) && vka_tex_gw_read(r->addr, bi->range, s.ptr)) { g_hot_n++; *bi = (VkDescriptorBufferInfo){s.buf, s.off, bi->range}; }
+    if (vka_scratch(bi->range, storage ? V.sb_align : V.ub_align, &s) && vka_tex_gw_read(r->addr, bi->range, s.ptr)) { atomic_fetch_add_explicit(&g_hot_n, 1, memory_order_relaxed); *bi = (VkDescriptorBufferInfo){s.buf, s.off, bi->range}; }
 }
 static uint32_t race_hash(uint64_t addr, uint32_t size) {
     if (!vka_addr(addr, size, NULL, NULL, NULL)) return 0;
@@ -1858,10 +1858,9 @@ void vka_race_check(uint64_t done) {
     }
     uint64_t t = now_ns(); if (!t0) t0 = t;
     if (t - t0 < 2000000000ull) return;
-    VLOG("race check: %llu submissions, %llu ranges bound in place, %llu changed before their fence was done; %llu hot copies (DM_VK_UB_HOT)", (unsigned long long)subs, (unsigned long long)ranges, (unsigned long long)changed, (unsigned long long)g_hot_n);
+    VLOG("race check: %llu submissions, %llu ranges bound in place, %llu changed before their fence was done; %llu hot copies (DM_VK_UB_HOT)", (unsigned long long)subs, (unsigned long long)ranges, (unsigned long long)changed, (unsigned long long)atomic_exchange(&g_hot_n, 0));
     VLOG("race check: changed by kind: uniform %llu, storage %llu, storage rw %llu, vertex %llu, index %llu; 64 KB blocks a submission (summed): %llu read in place, %llu of them CPU-changed (not rw)",
          (unsigned long long)by_kind[1], (unsigned long long)by_kind[0], (unsigned long long)by_kind[2], (unsigned long long)by_kind[4], (unsigned long long)by_kind[8], (unsigned long long)blk_all, (unsigned long long)blk_chg);
-    g_hot_n = 0;
     for (int m = 0; m < 12; m++) {
         int b = -1; for (int j = 0; j < 64; j++) if (top[j].n && (b < 0 || top[j].n > top[b].n)) b = j;
         if (b < 0) break;
