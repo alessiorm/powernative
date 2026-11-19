@@ -1535,7 +1535,7 @@
     <string name="games_folders_nothing_new">No new games in the games folders.</string>
     <string name="games_folders_no_game">No game was found in %1$s. It stays a games folder: games you put there later are added when the app starts.</string>
     <string name="games_folders_cannot_keep">That folder does not let the app keep reading it after a restart. Pick a folder on the phone\'s storage or an SD card.</string>
-    <string name="games_folders_cannot_read">%1$s cannot be read now. It may have been moved or deleted, or its permission taken back. Remove it in Settings › Games folders and add it again.</string>
+    <string name="games_folders_cannot_read">%1$s cannot be read now. It may have been moved or deleted, or its permission taken back. Remove it in Settings › Folders and add it again.</string>
     <string name="games_folders_dump_needs_access">%1$s is a dump folder: the app reads one by its path, which needs All files access.</string>
     <string name="games_folders_hint">A .nup, .nsp or .nx file is a game, and so is a dump folder; an update or DLC beside its game belongs to that game. The app looks through these folders when one is added, each time the app starts and with Look for new games, and adds the games that have no card yet (at a start only files that are new or changed, so a card you removed stays removed). It never removes a card.</string>
 </resources>
