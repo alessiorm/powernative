@@ -796,3 +796,4 @@ DM_VK_UB_CARRY	advanced	Performance	Batch uniform updates	the game is slow on a 
 DM_NVN_SYNC_EARLY	developer	Diagnostics			text			both							
 DM_VK_UB_SNAP	developer	Diagnostics			text			both							
 DM_VK_BAR_MERGE	developer	Diagnostics			text			both							
+DM_FSTEP_PROBE_STEP	developer	Diagnostics			text			both							

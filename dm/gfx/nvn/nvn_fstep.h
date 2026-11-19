@@ -68,6 +68,7 @@ typedef struct {
     double over[FSTEP_RUN], over_sum; int over_i, over_k;   // the last FSTEP_RUN frames at the hold over_k: shown − k of each (clamped), their sum; the next slot
     double last_cost[3];      // the last three frames' costs, oldest first
     int smax;                 // set by the caller: the largest step the game takes (its stub's STEP_MAX; 0 = FSTEP_MAX)
+    int probe_step;           // set by the caller: 1 = a probe tries one hold shorter (k − 1), not kmin (DM_FSTEP_PROBE_STEP)
     uint64_t late, paid, ups, downs, failed, probes; double dropped;   // statistics for the log
 } nvn_fstep;
 
@@ -148,7 +149,9 @@ static inline int nvn_fstep_next(nvn_fstep *s, double shown, double cost, int km
     if (!late) s->fit_run = s->k > kmin && cost <= FSTEP_FIT * (s->k - 1) ? s->fit_run + 1 : 0;
     if (s->fit_run >= FSTEP_RUN && s->since >= s->hold && !s->trial) { s->k--; s->downs++; s->trial = FSTEP_RUN; s->fit_run = 0; }
     else if ((slow || nvn_fstep_same(s)) && s->k > kmin && s->since >= s->hold && !s->trial) {   // probe: straight to kmin, so the controller sees the whole deadline
-        s->k = kmin; s->downs++; s->probes++; s->trial = FSTEP_RUN; s->probe = 1; s->grace = FSTEP_GRACE; s->fit_run = s->late_run = 0; s->pa = s->pb = 0; s->plate = s->ptotal = 0;
+        // DM_FSTEP_PROBE_STEP: one hold shorter, not straight to kmin. Ocarina (2026-11-19) at hold 3 costs 1.84–1.93 vsyncs at 360p, above FSTEP_FIT × 2 (1.70), so the
+        // fit trial never tries hold 2, and its probes went to hold 1 (60 fps) every few seconds and failed with ~33 late frames each time: hold 2 was never tried
+        s->k = s->probe_step && s->k - 1 > kmin ? s->k - 1 : kmin; s->downs++; s->probes++; s->trial = FSTEP_RUN; s->probe = 1; s->grace = FSTEP_GRACE; s->fit_run = s->late_run = 0; s->pa = s->pb = 0; s->plate = s->ptotal = 0;
     }
     s->step = s->k + (s->debt >= 1 && s->k < smax);
     s->paid += s->step > s->k;
