@@ -1793,7 +1793,7 @@ typedef struct race_sub { struct race_sub *next; uint64_t fence; uint32_t n, cap
 static race_sub *g_race, *g_race_q;   // the submission being recorded; those committed, not yet done
 static pthread_mutex_t g_race_mu = PTHREAD_MUTEX_INITIALIZER;
 uint64_t now_ns(void), vka_sub_n(void);
-// DM_VK_UB_HOT=1 (live; default 1 for DKB): the uniform bindings the CPU rewrites while the GPU may still read them (DM_NVN_SYNC_EARLY) bind a copy of their bytes as the
+// DM_VK_UB_HOT=1 (live, default 0; was 1 for DKB until DM_NVN_SYNC_EARLY went off there again): the uniform bindings the CPU rewrites while the GPU may still read them (DM_NVN_SYNC_EARLY) bind a copy of their bytes as the
 // GPU will read them here, as DM_VK_UB_SNAP does for every uniform buffer. Seeded with DKB's list (vka_ubhot_dkb.inc); DM_VK_RACE adds every uniform binding it sees change
 // with no GPU write recorded over it. Storage buffers always bind in place: copying them (and uniforms the GPU writes) froze GPU results, DK black (2026-11-19)
 static _Atomic uint64_t g_hot[2048];
@@ -1808,7 +1808,7 @@ static int hot_find(uint64_t id, int add) {   // 1 = there (add: 1 = newly added
     return 0;
 }
 static void hot_copy(uint64_t key, int st, const vka_res *r, VkDescriptorBufferInfo *bi, int storage) {
-    if (storage || !VKA_ENV("DM_VK_UB_HOT", DM_GAME_PROGRAM_ID == UINT64_C(0x040074A01BF12000)) || bi->range < 4 || bi->range > 262144) return;
+    if (storage || !VKA_ENV("DM_VK_UB_HOT", 0) || bi->range < 4 || bi->range > 262144) return;
     static int seeded;
     if (!seeded) {
         seeded = 1;

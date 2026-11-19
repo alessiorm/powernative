@@ -432,10 +432,10 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
         else { uint64_t left=timeout-elapsed; struct timespec ts={(time_t)(left/1000000000ull),(long)(left%1000000000ull)}; plat_cond_timedwait_rel(&nq_cv,&nq_mu,&ts); }
     }
     pthread_mutex_unlock(&nq_mu); uint64_t elapsed=now_ns()-start;
-    // DM_NVN_SYNC_EARLY=1 (live; default on for DKB and TotK, TotK with DM_VK_UB_SNAP: cave 33-34 -> 41-43 fps, no flicker): a wait on the frame before's fence waits for the one before it instead, so the game's next frame overlaps
+    // DM_NVN_SYNC_EARLY=1 (live; default on for TotK, with DM_VK_UB_SNAP: cave 33-34 -> 41-43 fps, no flicker. DKB: off, its dot-dither fade flickers black, UB_SNAP, UB_HOT and DM_NVN_WB did not fix it, 2026-11-19): a wait on the frame before's fence waits for the one before it instead, so the game's next frame overlaps
     // the GPU by one frame. DKB waits ~15 ms a frame for the frame it just submitted, the GPU idle during its ~13 ms CPU: 23-25 -> 30 fps, picture checked (2026-11-19)
     { static _Atomic uint64_t prev; const char *e=getenv("DM_NVN_SYNC_EARLY");
-      if(timeout && age==1 && (e && *e ? *e=='1' : (DM_GAME_PROGRAM_ID==UINT64_C(0x040074A01BF12000) || DM_GAME_PROGRAM_ID==UINT64_C(0x0100F2C0115B6000)))) { uint64_t f=atomic_exchange(&prev,fence); int ok=f && f<fence ? mtl_wait(f,timeout) : 1;
+      if(timeout && age==1 && (e && *e ? *e=='1' : DM_GAME_PROGRAM_ID==UINT64_C(0x0100F2C0115B6000))) { uint64_t f=atomic_exchange(&prev,fence); int ok=f && f<fence ? mtl_wait(f,timeout) : 1;
         // DM_NVN_WB=1 (live, default 0): a write barrier holds the game's writes into memory the GPU still reads for fence (nvn_dirty.c "Write barrier"); DM_NVN_WB_PROBE (default 32): every n-th answer looks for new blocks
         const char *w=getenv("DM_NVN_WB"); if(w && *w=='1') { static unsigned k; const char *pe=getenv("DM_NVN_WB_PROBE"); unsigned pn=pe && *pe ? (unsigned)strtoul(pe,NULL,0) : 32;
           uint64_t vka_done(void), vka_sub_fence(uint64_t); nvn_dirty_wb_arm(fence, pn && !(k++ % pn), vka_done, vka_sub_fence); }
