@@ -556,6 +556,7 @@ void vka_def_hook(VkCommandBuffer cb) { if (def_on() && cb == g_cb && !g_def.all
 static VkPipelineStageFlags g_ct_src; static VkAccessFlags g_ct_acc;
 static const char *const g_ct_kind[13] = {"Dispatch", "DispatchBase", "DispatchIndirect", "CopyBuffer", "UpdateBuffer", "FillBuffer", "CopyBufferToImage",
                                           "CopyImageToBuffer", "CopyImage", "BlitImage", "ResolveImage", "ClearColorImage", "ClearDepthStencilImage"};
+static uint64_t g_ub_snaps;   // uniform buffers bound as snapshot copies (DM_VK_UB_SNAP, vka_rp_bar_stats)
 static uint64_t g_ct_n[13], g_ct_seen[13];   // barriers made before each kind of command, and those commands (vka_rp_bar_stats)
 void vka_ct_hook(VkCommandBuffer cb, int kind) {
     if (kind >= 0 && kind < 13 && cb == g_cb) g_ct_seen[kind]++;
@@ -1051,6 +1052,7 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
     { char t[400]; int k = 0; for (int i = 0; i < 13; i++) if (g_ct_seen[i]) { k += snprintf(t + k, sizeof t - k, " %s %.1f/%.1f", g_ct_kind[i], g_ct_n[i] / frames, g_ct_seen[i] / frames); if (k >= (int)sizeof t) break; }
       if (frames > 0 && k && VKA_ENV("DM_VK_PASS_BAR", 0) == 5) VLOG("compute / transfer barriers per frame (DM_VK_PASS_BAR=5), made / commands:%s", t);
       memset(g_ct_n, 0, sizeof g_ct_n); memset(g_ct_seen, 0, sizeof g_ct_seen); }
+    if (frames > 0 && g_ub_snaps) { VLOG("uniform buffer snapshots per frame (DM_VK_UB_SNAP): %.1f", g_ub_snaps / frames); g_ub_snaps = 0; }
     if (frames > 0 && g_why[0].f) {
         char w[800]; size_t k = 0; w[0] = 0;
         for (int i = 0; i < NWHY && g_why[i].f && k < sizeof w; i++) k += (size_t)snprintf(w + k, sizeof w - k, " %s:%d %.1f", g_why[i].f, g_why[i].l, g_why[i].n / frames);
@@ -1309,6 +1311,13 @@ static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
         if (!vka_tex_gw_read(addr, sz, s.ptr) && !cpu_read(addr, s.ptr, (size_t)sz)) memset(s.ptr, 0, (size_t)sz);
         UB.m_valid = 1; UB.m_seq = UB.seq; UB.m_addr = addr; UB.m_size = sz; UB.m_span = s;
         *bi = (VkDescriptorBufferInfo){s.buf, s.off, sz}; return 1;
+    }
+    // DM_VK_UB_SNAP=1 (live, default 0): the buffer binds a scratch copy of its bytes as the GPU will read them here (vka_tex_gw_read), so the game may rewrite it while
+    // the GPU still runs the frame (DM_NVN_SYNC_EARLY lets it work one frame ahead: TotK's ground and shadows flickered, 2026-11-19). A range with an opaque GPU write
+    // pending binds in place. shortcut: a copy per binding, no reuse across draws; cache by (addr, size, gw generation) if it costs
+    if (run && VKA_ENV("DM_VK_UB_SNAP", 0)) {
+        uint64_t sz = run < size ? run : size; vka_span s;
+        if (vka_scratch(sz, V.ub_align, &s) && vka_tex_gw_read(addr, sz, s.ptr)) { g_ub_snaps++; *bi = (VkDescriptorBufferInfo){s.buf, s.off, sz}; return 1; }
     }
     if (run && !(o % V.ub_align) && !(addr % V.ub_align)) { *bi = (VkDescriptorBufferInfo){b, o, run}; return 1; }
     vka_span s; if (!vka_scratch(size, V.ub_align, &s)) return 0;
