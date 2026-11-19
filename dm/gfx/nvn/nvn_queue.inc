@@ -432,6 +432,10 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
         else { uint64_t left=timeout-elapsed; struct timespec ts={(time_t)(left/1000000000ull),(long)(left%1000000000ull)}; plat_cond_timedwait_rel(&nq_cv,&nq_mu,&ts); }
     }
     pthread_mutex_unlock(&nq_mu); uint64_t elapsed=now_ns()-start;
+    // DM_NVN_SYNC_EARLY=1 (live, experiment): a wait on the frame before's fence waits for the one before it instead, so the game's next frame overlaps
+    // the GPU by one frame. DKB waits ~15 ms a frame for the frame it just submitted, the GPU idle during its ~13 ms CPU (2026-11-19). Risk: data the GPU still reads
+    { static _Atomic uint64_t prev; const char *e=getenv("DM_NVN_SYNC_EARLY");
+      if(timeout && age==1 && e && *e=='1') { uint64_t f=atomic_exchange(&prev,fence); return f && f<fence ? mtl_wait(f,timeout) : 1; } }
     if(!timeout || !nq_sw_on()) return mtl_wait(fence,timeout==UINT64_MAX?timeout:elapsed>=timeout?0:timeout-elapsed);
     uint64_t g0=now_ns(); int ok=mtl_wait(fence,timeout==UINT64_MAX?timeout:elapsed>=timeout?0:timeout-elapsed); uint64_t g=now_ns()-g0;
     if(elapsed+g>=200000) nq_sw_note((int)age,elapsed,g);
