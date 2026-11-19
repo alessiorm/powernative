@@ -193,18 +193,29 @@ static inline uint8_t *cpy(uint8_t **at, const void *src, size_t n) { uint8_t *d
 #define BEGIN(T, id, extra) T *r = rec_alloc(id, A8(sizeof(T)) + (extra)); uint8_t *at = (uint8_t *)r + A8(sizeof(T)); (void)at; r->cb = cb;
 #define END() rec_done(r->h.size)
 #define DIRECT(f, ...) do { if (!mine(cb)) { R.f(__VA_ARGS__); return; } } while (0)
-#define FALLBACK(f, ...) do { g_n_direct++; g_n_total++; vka_enc_sync(); R.f(__VA_ARGS__); return; } while (0)
+#define FALLBACK(f, ...) do { g_n_direct++; g_n_total++; g_fb_direct++; vka_enc_sync(); R.f(__VA_ARGS__); return; } while (0)
 
+// DM_VK_BAR_MERGE=1 (live, default 0): a full barrier (all commands, memory write -> read/write, nothing else) right after another one on the same command buffer,
+// with nothing recorded between them (the ring head and the direct-call count unchanged), is left out: the first already orders everything before it before
+// everything after it. Idea from Mars7x/echora 0b66469 ("Coalesce consecutive full GPU barriers"); Ocarina has ~33 full barriers a frame on PowerVR (2026-11-19)
+static uint64_t g_fb_direct, g_fb_ph = UINT64_MAX, g_fb_dir, g_fb_skips; static VkCommandBuffer g_fb_cb;
+static int full_bar(VkPipelineStageFlags s, VkPipelineStageFlags d, uint32_t nm, const VkMemoryBarrier *m, uint32_t nb, uint32_t ni) {
+    return s == VK_PIPELINE_STAGE_ALL_COMMANDS_BIT && d == VK_PIPELINE_STAGE_ALL_COMMANDS_BIT && nm == 1 && !nb && !ni && m[0].srcAccessMask == VK_ACCESS_MEMORY_WRITE_BIT &&
+           (m[0].dstAccessMask & (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)) == (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+}
 static void VKAPI_CALL e_vkCmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStageFlags s, VkPipelineStageFlags d, VkDependencyFlags f, uint32_t nm, const VkMemoryBarrier *m, uint32_t nb, const VkBufferMemoryBarrier *b, uint32_t ni, const VkImageMemoryBarrier *i) {
     vka_def_hook(cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier before this command
     DIRECT(vkCmdPipelineBarrier, cb, s, d, f, nm, m, nb, b, ni, i);
     for (uint32_t k = 0; k < nm; k++) if (m[k].pNext) FALLBACK(vkCmdPipelineBarrier, cb, s, d, f, nm, m, nb, b, ni, i);
     for (uint32_t k = 0; k < nb; k++) if (b[k].pNext) FALLBACK(vkCmdPipelineBarrier, cb, s, d, f, nm, m, nb, b, ni, i);
     for (uint32_t k = 0; k < ni; k++) if (i[k].pNext) FALLBACK(vkCmdPipelineBarrier, cb, s, d, f, nm, m, nb, b, ni, i);
+    int full = full_bar(s, d, nm, m, nb, ni);
+    if (full && cb == g_fb_cb && g_ph == g_fb_ph && g_fb_direct == g_fb_dir && VKA_ENV("DM_VK_BAR_MERGE", 0)) { g_fb_skips++; return; }
     BEGIN(r_bar, E_vkCmdPipelineBarrier, A8(nm * sizeof *m) + A8(nb * sizeof *b) + A8(ni * sizeof *i));
     r->s = s; r->d = d; r->f = f; r->nm = nm; r->nb = nb; r->ni = ni;
     r->m = (void *)cpy(&at, m, nm * sizeof *m); r->b = (void *)cpy(&at, b, nb * sizeof *b); r->i = (void *)cpy(&at, i, ni * sizeof *i);
     END();
+    if (full) { g_fb_cb = cb; g_fb_ph = g_ph; g_fb_dir = g_fb_direct; }
 }
 static void VKAPI_CALL e_vkCmdCopyBuffer(VkCommandBuffer cb, VkBuffer s, VkBuffer d, uint32_t n, const VkBufferCopy *rg) {
     vka_def_hook(cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier before this command
@@ -643,6 +654,7 @@ void vka_enc_stats(char *b, size_t n, double frames) {   // per frame
     snprintf(b, n, "command encoder per frame: %.0f calls (%.0f made directly to keep order), busy %.2f ms (second encoder %.2f ms, waited for the other's submit %.2f ms); the replay thread waited %.2f ms (%.1f times)",
              g_n_calls / frames, g_n_direct / frames, atomic_exchange(&g_e[0].busy_ns, 0) / 1e6 / frames, atomic_exchange(&g_e[1].busy_ns, 0) / 1e6 / frames, atomic_exchange(&g_ord_wait_ns, 0) / 1e6 / frames,
              g_wait_ns / 1e6 / frames, g_n_waits / frames);
+    if (g_fb_skips) { size_t o0 = strlen(b); snprintf(b + o0, n - o0, "; full barriers merged into the one before (DM_VK_BAR_MERGE) %.1f", g_fb_skips / frames); g_fb_skips = 0; }
     static const char *who[3] = {"encoder", "second encoder", "replay"};
     size_t o = strlen(b);
     for (int w = 0; w < 3 && o < n; w++) {
