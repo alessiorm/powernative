@@ -855,10 +855,11 @@ static gw_t *g_gw; static int g_ngw, g_gwcap; static uint64_t g_gwseq = 1, g_gw_
 uint64_t vka_tex_gw_seq(void) { return g_gwseq; }   // grows with every recorded GPU write (DM_VK_UB_SNAP's copies stay valid while it holds)
 // 1 = no GPU write recorded since seq = vka_tex_gw_seq() overlaps [addr, addr + n) (DM_VK_UB_SNAP's cached copy of the range still holds what the GPU will read)
 int vka_tex_gw_clean_since(uint64_t addr, uint64_t n, uint64_t seq) {
-    if (!n || seq >= g_gwseq) return 1;
+    if (!n) return 1;
     uint64_t b = addr + n;
-    pthread_mutex_lock(&g_tmu);
+    pthread_mutex_lock(&g_tmu);   // (g_gwseq too: DM_VK_RACE calls this from the completion thread, review 2026-11-19)
     int ok = 1;
+    if (seq >= g_gwseq) { pthread_mutex_unlock(&g_tmu); return 1; }
     for (int i = g_ngw - 1; i >= 0 && g_gw[i].seq >= seq; i--)
         if (g_gw[i].lo < b && addr < g_gw[i].hi) { ok = 0; break; }
     pthread_mutex_unlock(&g_tmu);

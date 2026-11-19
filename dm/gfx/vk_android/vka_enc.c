@@ -199,8 +199,8 @@ static inline uint8_t *cpy(uint8_t **at, const void *src, size_t n) { uint8_t *d
 // with nothing recorded between them (the ring head and the direct-call count unchanged), is left out: the first already orders everything before it before
 // everything after it. Idea from Mars7x/echora 0b66469 ("Coalesce consecutive full GPU barriers"); Ocarina has ~33 full barriers a frame on PowerVR (2026-11-19)
 static uint64_t g_fb_direct, g_fb_ph = UINT64_MAX, g_fb_dir, g_fb_skips; static VkCommandBuffer g_fb_cb;
-static int full_bar(VkPipelineStageFlags s, VkPipelineStageFlags d, uint32_t nm, const VkMemoryBarrier *m, uint32_t nb, uint32_t ni) {
-    return s == VK_PIPELINE_STAGE_ALL_COMMANDS_BIT && d == VK_PIPELINE_STAGE_ALL_COMMANDS_BIT && nm == 1 && !nb && !ni && m[0].srcAccessMask == VK_ACCESS_MEMORY_WRITE_BIT &&
+static int full_bar(VkPipelineStageFlags s, VkPipelineStageFlags d, VkDependencyFlags f, uint32_t nm, const VkMemoryBarrier *m, uint32_t nb, uint32_t ni) {
+    return !f && s == VK_PIPELINE_STAGE_ALL_COMMANDS_BIT && d == VK_PIPELINE_STAGE_ALL_COMMANDS_BIT && nm == 1 && !nb && !ni && m[0].srcAccessMask == VK_ACCESS_MEMORY_WRITE_BIT &&
            (m[0].dstAccessMask & (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)) == (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
 }
 static void VKAPI_CALL e_vkCmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStageFlags s, VkPipelineStageFlags d, VkDependencyFlags f, uint32_t nm, const VkMemoryBarrier *m, uint32_t nb, const VkBufferMemoryBarrier *b, uint32_t ni, const VkImageMemoryBarrier *i) {
@@ -209,7 +209,7 @@ static void VKAPI_CALL e_vkCmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStag
     for (uint32_t k = 0; k < nm; k++) if (m[k].pNext) FALLBACK(vkCmdPipelineBarrier, cb, s, d, f, nm, m, nb, b, ni, i);
     for (uint32_t k = 0; k < nb; k++) if (b[k].pNext) FALLBACK(vkCmdPipelineBarrier, cb, s, d, f, nm, m, nb, b, ni, i);
     for (uint32_t k = 0; k < ni; k++) if (i[k].pNext) FALLBACK(vkCmdPipelineBarrier, cb, s, d, f, nm, m, nb, b, ni, i);
-    int full = full_bar(s, d, nm, m, nb, ni);
+    int full = full_bar(s, d, f, nm, m, nb, ni);
     if (full && cb == g_fb_cb && g_ph == g_fb_ph && g_fb_direct == g_fb_dir && VKA_ENV("DM_VK_BAR_MERGE", 0)) { g_fb_skips++; return; }
     BEGIN(r_bar, E_vkCmdPipelineBarrier, A8(nm * sizeof *m) + A8(nb * sizeof *b) + A8(ni * sizeof *i));
     r->s = s; r->d = d; r->f = f; r->nm = nm; r->nb = nb; r->ni = ni;
