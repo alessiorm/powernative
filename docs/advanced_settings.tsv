@@ -628,7 +628,7 @@ DM_VK_OVERLAY	developer	Graphics			text			both
 DM_VK_PACE_LOG	developer	Diagnostics			text			both							
 DM_VK_PACE_PROF	developer	Diagnostics			text			both							
 DM_VK_PARTLOG	developer	Diagnostics			text			both							
-DM_VK_PASS_BAR	advanced	Performance	Render pass sync	the game is slow on a PowerVR phone; lighter levels are faster, Off can flicker	choice	Full=1;Normal=2;Light=3;On demand=4;Off=0	Normal on PowerVR, Full elsewhere	both	Off can flicker or show wrong picture parts. Light and On demand are new and little tested.				slow;fps;lag		live
+DM_VK_PASS_BAR	advanced	Performance	Render pass sync	the game is slow on a PowerVR phone; lighter levels are faster, Off can flicker	choice	Full=1;Normal=2;Lean=5;Light=3;On demand=4;Off=0	Normal on PowerVR, Full elsewhere	both	Off and Light can flicker or show wrong picture parts. Lean and On demand are new and little tested.				slow;fps;lag		live
 DM_VK_PASS_CLEARS	developer	Graphics			text			both							
 DM_VK_PASS_KEEP	developer	Graphics			text			both							
 DM_VK_PCACHE	developer	Diagnostics			text			both							
@@ -788,3 +788,7 @@ DM_XCODE_PROJECT_DIR	developer	Diagnostics			text			both
 DM_XV_FILE	developer	Diagnostics			text			both							
 DM_YIELD_BACKOFF	developer	Game			text			both							
 DM_ZBIC_LIB	developer	Diagnostics			text			both							
+DM_NVN_CAPTURE_SPIKE	developer	Diagnostics			text			both							
+DM_VK_CT_LOG	developer	Diagnostics			text			both							
+DM_VK_CT_SKIP	developer	Diagnostics			text			both							
+DM_VK_UB_CARRY	advanced	Performance	Batch uniform updates	the game is slow on a PowerVR phone (Tears of the Kingdom: 26 -> 33 fps)	choice	Off=0;On=1	Off	both	New: check the picture once.				slow;fps;lag		live
