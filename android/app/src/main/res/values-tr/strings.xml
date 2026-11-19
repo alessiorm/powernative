@@ -1439,4 +1439,19 @@
     <string name="settings_touch_look">Ekran kontrollerinin görünümü</string>
     <string name="settings_panel_look">Oyun içi panelin görünümü</string>
     <string name="settings_player_one_away">Seçilen kumanda (bağlı değil)</string>
+    <string name="home_a_games_folder">Bir oyun klasörü (içindeki her oyunu ve sonradan gelen yenileri ekler)</string>
+    <string name="games_folders_pick">Oyunlarının bulunduğu klasörü seç.</string>
+    <string name="games_folders_title">Oyun klasörleri</string>
+    <string name="games_folders_value">Uygulamanın yeni oyun aradığı klasörler</string>
+    <string name="games_folders_none">Henüz oyun klasörü yok.</string>
+    <string name="games_folders_add">Oyun klasörü ekle</string>
+    <string name="games_folders_look">Yeni oyunları ara</string>
+    <string name="games_folders_removed">%1$s artık bir oyun klasörü değil. Oyunları ana ekranda kalır.</string>
+    <string name="games_folders_looking">Yeni oyunlar aranıyor…</string>
+    <string name="games_folders_nothing_new">Oyun klasörlerinde yeni oyun yok.</string>
+    <string name="games_folders_no_game">%1$s içinde oyun bulunamadı. Oyun klasörü olarak kalır: oraya sonradan koyduğun oyunlar uygulama başlarken eklenir.</string>
+    <string name="games_folders_cannot_keep">Bu klasör, uygulamanın yeniden başlatmadan sonra onu okumaya devam etmesine izin vermiyor. Telefon depolamasında veya SD kartta bir klasör seç.</string>
+    <string name="games_folders_cannot_read">%1$s şu anda okunamıyor. Taşınmış ya da silinmiş veya izni geri alınmış olabilir. Ayarlar › Oyun klasörleri\'nden kaldırıp yeniden ekle.</string>
+    <string name="games_folders_dump_needs_access">%1$s bir döküm klasörü: uygulama bunu yolundan okur, bu da tüm dosyalara erişim izni gerektirir (veya Oyun ekle › uygulamaya kopyala).</string>
+    <string name="games_folders_hint">Bir .nup, .nsp veya .nx dosyası bir oyundur, döküm klasörü de öyle; oyununun yanındaki bir güncelleme veya DLC o oyuna aittir. Uygulama bu klasörlere biri eklendiğinde, her başladığında ve Yeni oyunları ara ile bakar ve henüz kartı olmayan oyunları ekler (başlarken yalnızca yeni veya değişen dosyalar, yani kaldırdığın bir kart geri gelmez). Hiçbir kartı kaldırmaz.</string>
 </resources>
