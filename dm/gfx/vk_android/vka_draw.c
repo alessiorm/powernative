@@ -1755,6 +1755,35 @@ typedef struct race_sub { struct race_sub *next; uint64_t fence; uint32_t n, cap
 static race_sub *g_race, *g_race_q;   // the submission being recorded; those committed, not yet done
 static pthread_mutex_t g_race_mu = PTHREAD_MUTEX_INITIALIZER;
 uint64_t now_ns(void), vka_sub_n(void);
+// DM_VK_UB_HOT=1 (live; default 1 for DKB): the shader bindings the CPU rewrites while the GPU may still read them (DM_NVN_SYNC_EARLY) bind a copy of their bytes as the
+// GPU will read them here, as DM_VK_UB_SNAP does for every uniform buffer: a few dozen copies a frame instead of thousands. Seeded with DKB's list (DM_VK_RACE, 2026-11-19,
+// DKB-2026-11-19.md); DM_VK_RACE adds every read-only binding it sees change. Storage the shader may store into always binds in place
+static _Atomic uint64_t g_hot[512];
+static uint64_t g_hot_n;   // copies bound (logged by the race check)
+static uint64_t hot_id(uint64_t key, int st, unsigned binding) { return (key ^ (uint64_t)st << 56 ^ (uint64_t)binding << 40) | 1; }
+static int hot_find(uint64_t id, int add) {   // 1 = there (add: 1 = newly added)
+    for (unsigned n = 0, s = (unsigned)(id * 0x9e3779b97f4a7c15ull >> 55); n < 512; n++, s = (s + 1) & 511) {
+        uint64_t v = atomic_load_explicit(&g_hot[s], memory_order_relaxed);
+        if (v == id) return !add;
+        if (!v) { if (!add) return 0; if (atomic_compare_exchange_strong(&g_hot[s], &v, id)) return 1; if (v == id) return 0; }
+    }
+    return 0;
+}
+static void hot_copy(uint64_t key, int st, const vka_res *r, VkDescriptorBufferInfo *bi, int storage) {
+    if (!VKA_ENV("DM_VK_UB_HOT", DM_GAME_PROGRAM_ID == UINT64_C(0x040074A01BF12000)) || (storage && (r->flags & DMSH_VK_BF_RW)) || bi->range < 4 || bi->range > 262144) return;
+    static int seeded;
+    if (!seeded) {
+        seeded = 1;
+        static const struct { uint64_t key; int st, binding; } dkb[] = {
+            {0xa9b65acc2adc5aa3ull, 0, 1}, {0xd241dbb5bea37a6dull, 0, 1}, {0x21fb0230c779629aull, 1, 276}, {0xa16f2080cfc449d3ull, 1, 269}, {0xa16f2080cfc449d3ull, 1, 282},
+            {0x2baedd1f72b225c2ull, 1, 277}, {0x7516216f8dcdb9e1ull, 5, 4}, {0x3a4e3634d317f8f2ull, 5, 4}, {0xc3de3d90f81ac8e0ull, 5, 5}};
+        if (DM_GAME_PROGRAM_ID == UINT64_C(0x040074A01BF12000)) for (size_t i = 0; i < sizeof dkb / sizeof dkb[0]; i++) hot_find(hot_id(dkb[i].key, dkb[i].st, (unsigned)dkb[i].binding), 1);
+    }
+    if (!hot_find(hot_id(key, st, r->binding), 0)) return;
+    VkBuffer b; VkDeviceSize o; vka_span s;
+    if (!vka_addr_run(r->addr, 1, &b, &o) || b != bi->buffer || o != bi->offset) return;   // already a copy
+    if (vka_scratch(bi->range, storage ? V.sb_align : V.ub_align, &s) && vka_tex_gw_read(r->addr, bi->range, s.ptr)) { g_hot_n++; *bi = (VkDescriptorBufferInfo){s.buf, s.off, bi->range}; }
+}
 static uint32_t race_hash(uint64_t addr, uint32_t size) {
     if (!vka_addr(addr, size, NULL, NULL, NULL)) return 0;
     uint32_t w[128], n = size < 256 ? size / 4 : 64, h = 2166136261u;
@@ -1778,7 +1807,7 @@ static void race_note(uint64_t key, int st, const vka_res *r, const VkDescriptor
         s->cap = cap; g_race = s;
     }
     uint32_t sz = bi->range > 0xfffffff0u ? 0xfffffff0u : (uint32_t)bi->range;
-    g_race->e[g_race->n++] = (race_e){key, r->addr, sz, race_hash(r->addr, sz), (uint8_t)st, (uint8_t)!storage, (uint16_t)r->binding};
+    g_race->e[g_race->n++] = (race_e){key, r->addr, sz, race_hash(r->addr, sz), (uint8_t)st, (uint8_t)(!storage | ((storage && (r->flags & DMSH_VK_BF_RW)) ? 2 : 0)), (uint16_t)r->binding};   // ub: 1 uniform, 2 the shader may store into it
 }
 void vka_race_commit(uint64_t fence) {
     race_sub *s = g_race; g_race = NULL; if (!s) return;
@@ -1798,6 +1827,8 @@ void vka_race_check(uint64_t done) {
             race_e *e = &run->e[i];
             if (!e->h || race_hash(e->addr, e->size) == e->h) continue;
             changed++; int j, fr = -1;
+            if (!(e->ub & 2) && hot_find(hot_id(e->key, e->st, e->binding), 1))
+                VLOG("race hot: shader %016llx stage %d %s binding %u binds a copy from now on (DM_VK_UB_HOT)", (unsigned long long)e->key, e->st, e->ub & 1 ? "uniform" : "storage", e->binding);
             for (j = 0; j < 64; j++) { if (top[j].n && top[j].key == e->key && top[j].addr == e->addr && top[j].binding == e->binding) break; if (!top[j].n && fr < 0) fr = j; }
             if (j < 64) top[j].n++;
             else if (fr >= 0) { top[fr].key = e->key; top[fr].addr = e->addr; top[fr].size = e->size; top[fr].n = 1; top[fr].st = e->st; top[fr].ub = e->ub; top[fr].binding = e->binding; }
@@ -1806,7 +1837,8 @@ void vka_race_check(uint64_t done) {
     }
     uint64_t t = now_ns(); if (!t0) t0 = t;
     if (t - t0 < 2000000000ull) return;
-    VLOG("race check: %llu submissions, %llu ranges bound in place, %llu changed before their fence was done", (unsigned long long)subs, (unsigned long long)ranges, (unsigned long long)changed);
+    VLOG("race check: %llu submissions, %llu ranges bound in place, %llu changed before their fence was done; %llu hot copies (DM_VK_UB_HOT)", (unsigned long long)subs, (unsigned long long)ranges, (unsigned long long)changed, (unsigned long long)g_hot_n);
+    g_hot_n = 0;
     for (int m = 0; m < 8; m++) {
         int b = -1; for (int j = 0; j < 64; j++) if (top[j].n && (b < 0 || top[j].n > top[b].n)) b = j;
         if (b < 0) break;
@@ -1831,7 +1863,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             int storage = r[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             switch (r[i].what) {
             case VKA_R_BUF: ok = storage ? ssbo_desc(r[i].addr, r[i].size, bi) : ubo_desc(r[i].addr, r[i].size, bi);
-                if (ok) race_note(sh->key, st, &r[i], bi, storage);   // DM_VK_RACE
+                if (ok) { hot_copy(sh->key, st, &r[i], bi, storage); race_note(sh->key, st, &r[i], bi, storage); }   // DM_VK_UB_HOT, DM_VK_RACE
                 if (ok && storage && (r[i].flags & DMSH_VK_BF_RW)) vka_tex_gw_opaque(r[i].addr, bi->range);   // the shader may store into it
                 if (ok && storage) sb_peek_note(sh->key, st, &r[i]);
                 if (ok && !storage) ub_peek_note(sh->key, st, &r[i]);
