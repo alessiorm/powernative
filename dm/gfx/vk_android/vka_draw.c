@@ -1792,22 +1792,38 @@ static uint32_t race_hash(uint64_t addr, uint32_t size) {
     for (uint32_t i = 0; i < n; i++) h = (h ^ w[i]) * 16777619u;
     return h | 1;
 }
-static void race_note(uint64_t key, int st, const vka_res *r, const VkDescriptorBufferInfo *bi, int storage) {
-    if (!VKA_ENV("DM_VK_RACE", 0) || bi->range < 4) return;
+// kind (race_e.ub): 1 uniform, 0 storage, 2 storage the shader may store into, 4 vertex stream (binding: the stream), 8 index buffer
+static const char *race_kind(int ub) { return ub == 1 ? "uniform" : ub == 2 ? "storage rw" : ub == 4 ? "vertex" : ub == 8 ? "index" : "storage"; }
+static void race_add(uint64_t key, int st, unsigned binding, uint64_t addr, uint64_t range, VkBuffer buf, VkDeviceSize off, int kind) {
+    if (!VKA_ENV("DM_VK_RACE", 0) || range < 4) return;
     VkBuffer b; VkDeviceSize o;
-    if (!vka_addr_run(r->addr, 1, &b, &o) || b != bi->buffer || o != bi->offset) return;   // a copy: the GPU reads what was recorded
+    if (!vka_addr_run(addr, 1, &b, &o) || b != buf || o != off) return;   // a copy: the GPU reads what was recorded
     static struct { uint64_t a, sub; } seen[4096]; uint64_t sub = vka_sub_n();   // each range once a submission
-    unsigned k = (unsigned)(((r->addr >> 4) ^ bi->range) * 0x9E3779B1u) >> 20;
-    if (seen[k].a == r->addr && seen[k].sub == sub) return;
-    seen[k].a = r->addr; seen[k].sub = sub;
+    unsigned k = (unsigned)(((addr >> 4) ^ range) * 0x9E3779B1u) >> 20;
+    if (seen[k].a == addr && seen[k].sub == sub) return;
+    seen[k].a = addr; seen[k].sub = sub;
     if (!g_race || g_race->n == g_race->cap) {
         uint32_t cap = g_race ? g_race->cap * 2 : 1024; if (cap > 65536) return;
         race_sub *s = realloc(g_race, sizeof *s + cap * sizeof s->e[0]); if (!s) return;
         if (!g_race) s->n = 0;
         s->cap = cap; g_race = s;
     }
-    uint32_t sz = bi->range > 0xfffffff0u ? 0xfffffff0u : (uint32_t)bi->range;
-    g_race->e[g_race->n++] = (race_e){key, r->addr, sz, race_hash(r->addr, sz), (uint8_t)st, (uint8_t)(!storage | ((storage && (r->flags & DMSH_VK_BF_RW)) ? 2 : 0)), (uint16_t)r->binding};   // ub: 1 uniform, 2 the shader may store into it
+    uint32_t sz = range > 0xfffffff0u ? 0xfffffff0u : (uint32_t)range;
+    g_race->e[g_race->n++] = (race_e){key, addr, sz, race_hash(addr, sz), (uint8_t)st, (uint8_t)kind, (uint16_t)binding};
+}
+static void race_note(uint64_t key, int st, const vka_res *r, const VkDescriptorBufferInfo *bi, int storage) {
+    race_add(key, st, r->binding, r->addr, bi->range, bi->buffer, bi->offset, !storage ? 1 : (r->flags & DMSH_VK_BF_RW) ? 2 : 0);
+}
+// 64 KB blocks (nvn_dirty's protection unit on Android) a submission's ranges cover, each once: what a write barrier would protect (all) and fault on (changed, not rw)
+static uint32_t race_blocks(uint64_t *set, uint32_t *tag, uint32_t gen, uint64_t addr, uint32_t size) {
+    uint32_t added = 0; uint64_t b0 = addr >> 16, b1 = (addr + size - 1) >> 16;
+    if (b1 - b0 > 255) b1 = b0 + 255;   // (a stream bound to its segment's end)
+    for (uint64_t bk = b0; bk <= b1; bk++)
+        for (unsigned n = 0, s = (unsigned)((bk * 0x9e3779b97f4a7c15ull) >> 50); n < 16384; n++, s = (s + 1) & 16383) {
+            if (tag[s] != gen) { tag[s] = gen; set[s] = bk; added++; break; }
+            if (set[s] == bk) break;
+        }
+    return added;
 }
 void vka_race_commit(uint64_t fence) {
     race_sub *s = g_race; g_race = NULL; if (!s) return;
@@ -1815,20 +1831,24 @@ void vka_race_commit(uint64_t fence) {
 }
 void vka_race_check(uint64_t done) {
     static struct { uint64_t key, addr; uint32_t size, n; uint8_t st, ub; uint16_t binding; } top[64];
-    static uint64_t subs, ranges, changed, t0;
+    static uint64_t subs, ranges, changed, t0, blk_all, blk_chg, by_kind[9];
+    static uint64_t sa[16384], sc[16384]; static uint32_t ta[16384], tc[16384], gen;
     if (!__atomic_load_n(&g_race_q, __ATOMIC_RELAXED)) return;
     race_sub *run = NULL, *s, **pp = &g_race_q;
     pthread_mutex_lock(&g_race_mu);
     while ((s = *pp)) if (s->fence <= done) { *pp = s->next; s->next = run; run = s; } else pp = &s->next;
     pthread_mutex_unlock(&g_race_mu);
     for (; run; run = s) {
-        s = run->next; subs++; ranges += run->n;
+        s = run->next; subs++; ranges += run->n; gen++;
         for (uint32_t i = 0; i < run->n; i++) {
             race_e *e = &run->e[i];
+            blk_all += race_blocks(sa, ta, gen, e->addr, e->size);
             if (!e->h || race_hash(e->addr, e->size) == e->h) continue;
             changed++; int j, fr = -1;
+            if (e->ub <= 8) by_kind[e->ub]++;
+            if (e->ub != 2) blk_chg += race_blocks(sc, tc, gen, e->addr, e->size);
             if (e->ub == 1 && vka_tex_gw_clean_since(e->addr, e->size, 1) && hot_find(hot_id(e->key, e->st, e->binding), 1))   // (the done fence's GPU writes are still listed)
-                VLOG("race hot: shader %016llx stage %d %s binding %u binds a copy from now on (DM_VK_UB_HOT)", (unsigned long long)e->key, e->st, e->ub & 1 ? "uniform" : "storage", e->binding);
+                VLOG("race hot: shader %016llx stage %d %s binding %u binds a copy from now on (DM_VK_UB_HOT)", (unsigned long long)e->key, e->st, race_kind(e->ub), e->binding);
             for (j = 0; j < 64; j++) { if (top[j].n && top[j].key == e->key && top[j].addr == e->addr && top[j].binding == e->binding) break; if (!top[j].n && fr < 0) fr = j; }
             if (j < 64) top[j].n++;
             else if (fr >= 0) { top[fr].key = e->key; top[fr].addr = e->addr; top[fr].size = e->size; top[fr].n = 1; top[fr].st = e->st; top[fr].ub = e->ub; top[fr].binding = e->binding; }
@@ -1838,14 +1858,16 @@ void vka_race_check(uint64_t done) {
     uint64_t t = now_ns(); if (!t0) t0 = t;
     if (t - t0 < 2000000000ull) return;
     VLOG("race check: %llu submissions, %llu ranges bound in place, %llu changed before their fence was done; %llu hot copies (DM_VK_UB_HOT)", (unsigned long long)subs, (unsigned long long)ranges, (unsigned long long)changed, (unsigned long long)g_hot_n);
+    VLOG("race check: changed by kind: uniform %llu, storage %llu, storage rw %llu, vertex %llu, index %llu; 64 KB blocks a submission (summed): %llu read in place, %llu of them CPU-changed (not rw)",
+         (unsigned long long)by_kind[1], (unsigned long long)by_kind[0], (unsigned long long)by_kind[2], (unsigned long long)by_kind[4], (unsigned long long)by_kind[8], (unsigned long long)blk_all, (unsigned long long)blk_chg);
     g_hot_n = 0;
-    for (int m = 0; m < 8; m++) {
+    for (int m = 0; m < 12; m++) {
         int b = -1; for (int j = 0; j < 64; j++) if (top[j].n && (b < 0 || top[j].n > top[b].n)) b = j;
         if (b < 0) break;
-        VLOG("race check: %u x shader %016llx stage %d %s binding %u addr %#llx size %#x", top[b].n, (unsigned long long)top[b].key, top[b].st, top[b].ub ? "uniform" : "storage", top[b].binding, (unsigned long long)top[b].addr, top[b].size);
+        VLOG("race check: %u x shader %016llx stage %d %s binding %u addr %#llx size %#x", top[b].n, (unsigned long long)top[b].key, top[b].st, race_kind(top[b].ub), top[b].binding, (unsigned long long)top[b].addr, top[b].size);
         top[b].n = 0;
     }
-    memset(top, 0, sizeof top); subs = ranges = changed = 0; t0 = t;
+    memset(top, 0, sizeof top); memset(by_kind, 0, sizeof by_kind); subs = ranges = changed = blk_all = blk_chg = 0; t0 = t;
 }
 static vka_res g_res[512];   // the NaN scan's own walk (DM_VK_NANSCAN_FS)
 static struct { int tid; vka_img *src, *im; } g_fbs[8]; static int g_nfbs;   // this draw's texture IDs sampled from a feedback snapshot (fb_snap)
@@ -2404,7 +2426,7 @@ static void vin_bind(const vka_dstate *d) {
         VkBuffer b = g_zero.buf; VkDeviceSize o = g_zero.off, sz = 65536;
         uint64_t addr = d->vbuf[st].address, size = d->vbuf[st].size;
         if (addr) { VkBuffer cb; VkDeviceSize co; uint64_t run = vka_addr_run(addr, size ? size : 1ull << 30, &cb, &co);
-                    if (run) { b = cb; o = co; sz = run; } else VRED_ONCE("vertex stream at %#llx is not in placed guest RAM: it reads zeros", (unsigned long long)addr); }
+                    if (run) { b = cb; o = co; sz = run; race_add(0, 0, st, addr, size && size < run ? size : run, cb, co, 4); } else VRED_ONCE("vertex stream at %#llx is not in placed guest RAM: it reads zeros", (unsigned long long)addr); }
         vb_set(st, b, o, sz, &n0, &nn, rb, ro, rs);
     }
     if (VI.zero) vb_set(VI.zb, g_zero.buf, g_zero.off, 65536, &n0, &nn, rb, ro, rs);
@@ -3709,6 +3731,7 @@ eo_after_tex_masks:;
             if (!sets_push(&lay, VK_PIPELINE_BIND_POINT_GRAPHICS, 0)) { g_skipped++; return; }
             ijoin = 0; ib = i_ib; io = i_io; it = i_it;
         } else if (!vka_addr(di->ibuf, ind ? isz : isz * (uint64_t)(di->count > 0 ? di->count : 1), &ib, &io, NULL) || io % isz) SKIPD(VKS_GUESTMEM, "index buffer at %#llx is not in placed guest RAM: skipped", (unsigned long long)di->ibuf);
+        if (!ind && di->count > 0) race_add(0, 0, 0, di->ibuf, isz * (uint64_t)di->count, ib, io, 8);   // DM_VK_RACE (only when bound in place)
         const gsbp_rec *gr = ind && !sh[2] && gsbp_on() ? gsbp_find(ind) : NULL;
         if (gr) {   // the chunk's own indices, every triangle (DM_VK_GS_BYPASS)
             VkBuffer gb; VkDeviceSize go; VkIndexType gt = gr->itype == 0 ? VK_INDEX_TYPE_UINT8 : gr->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
