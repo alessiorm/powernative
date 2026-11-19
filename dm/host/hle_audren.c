@@ -3,6 +3,7 @@
 // ADPCM / PCM decoding, resampling, mixing, reverb / delay / biquad / limiter / compressor ...) into the application, for the "CPU rendering + manual execution" mode (AudioRendererParameter
 // +0x2c renderingDevice = 1 CPU, +0x30 executionMode = 1 manual). In this mode OpenAudioRenderer goes through the in-process DFC manager (CreateAudioRendererManagerByDfc),
 // RequestUpdate is parsed in-process, and rendering happens on the CPU of whichever thread calls nn::audio::ExecuteAudioRendererRendering, which then signals the renderer event (the renderer's own: ar_open).
+// More than one audio renderer: upstream nxnative 18b435ac38 and a334797d12
 // A game can open more than one renderer, as on Horizon (Mario & Luigi: Brothership: one at 48 kHz and Unreal's mixer at 32 kHz): each gets its own
 // state (ar_t), PCM blocks, render thread and output, and the sound card mixes them.
 // The host does three things:
@@ -90,8 +91,9 @@ HLE_FORCE("_ZN2nn5audio30GetAudioRendererWorkBufferSizeERKNS0_22AudioRendererPar
     return guest_n;
 }
 // ---------- rendering and output ----------
-// One renderer's state. Only the render thread and the updates of this renderer touch it, apart from the one lock over all renderers' rendering (g_render_mu). Until 2026-11-04 this was one set of
-// globals: a second renderer's updates rendered catch-up frames into the first one's output queue, about 10% of its frames (Mario & Luigi: Brothership), and its own frames were never rendered otherwise
+// One renderer's state (nxnative 18b435ac38 / a334797d12). Only the render thread and the updates of this renderer touch it, apart from the one lock over all renderers' rendering
+// (g_render_mu). This was one set of globals: a second renderer got no render thread, its updates rendered catch-up frames into the first one's output queue, about 10% of its frames
+// (Mario & Luigi: Brothership), and its own frames were never rendered otherwise
 enum { CQ = 4, AR_MAX = 4 };   // AR_MAX as g_rev below
 typedef struct { void *ptr; uint64_t cap, size; } gbuf;       // same as the front of hle_audio.c's AudioOutBuffer
 typedef struct {
@@ -103,10 +105,11 @@ typedef struct {
     _Atomic uint64_t frames, nonsilent, updates, renders, catchups;
     uint64_t last_r; int updated;            // the render count at the last update, once there was one
     int16_t cq[CQ][FRAME_MAX * 2]; int cq_n[CQ]; _Atomic uint32_t cq_head, cq_tail;   // output queue of catch-up frames
-    pthread_mutex_t cq_mu; pthread_cond_t cq_cv;   // the render thread signals each frame it takes off the queue (catch-up pacing)
+    pthread_mutex_t cq_mu; pthread_cond_t cq_cv;   // the render thread signals each frame it takes off the queue, and each render (catch-up pacing)
     int sink_logged;
+    uint64_t win_frames, win_nonsilent; int32_t win_peak;   // capture's log window since its last line
     int32_t up_buf[2 * (15 + FRAME_MAX)]; uint32_t up_pos;   // up_3_2's last samples and position
-    int16_t pcm[NBUF][FRAME_MAX * 2]; gbuf bufs[NBUF];   // the blocks its output plays from: AudioOut queues only the pointer and copies the samples when the sound card asks (issue #1336)
+    int16_t pcm[NBUF][FRAME_MAX * 2]; gbuf bufs[NBUF];   // the blocks its output plays from: AudioOut queues only the pointer and copies the samples when the sound card asks (nxnative issue #1336)
 } ar_t;
 static ar_t g_ar[AR_MAX];
 static pthread_mutex_t g_ar_mu = PTHREAD_MUTEX_INITIALIZER;   // the slots' handle and sys fields
@@ -135,10 +138,10 @@ static ar_t *ar_of_sys(uint8_t *sys) {
 }
 
 static void render_main(void *arg) {
-    ar_t *a = arg; t_ar = a;
+    ar_t *a = arg; t_ar = a;   // the thread's renderer
     void (*exec)(void *, void *) = gsym("_ZN2nn5audio29ExecuteAudioRendererRenderingENS0_19AudioRendererHandleE");
     void *out = dm_pcmout_open(2);
-    gbuf *free_list[NBUF]; int nfree = NBUF;
+    gbuf *free_list[NBUF]; int nfree = NBUF;   // The renderer's own blocks (a334797d12): in statics, every render thread filled the same ones, and a block queued for one output was rewritten by the other renderer's thread before it played
     for (int i = 0; i < NBUF; i++) { a->bufs[i] = (gbuf){a->pcm[i], sizeof a->pcm[i], 0}; free_list[i] = &a->bufs[i]; }
     dm_pcmout_start(out);
     // Android: the audio thread priority (THREAD_PRIORITY_AUDIO, nice -16), as upstream v0.3.43: every guest thread starts at the display priority, and under load this thread's
@@ -146,13 +149,15 @@ static void render_main(void *arg) {
 #if PLAT_ANDROID
     setpriority(PRIO_PROCESS, (id_t)gettid(), -16);
 #endif
-    LOG("audren: render thread %d started (%d buffers in flight, paced by the clock, held back by the output)", ar_index(a), NBUF);
-    // One block per 5 ms by the clock, as the DSP timer on Horizon (upstream v0.3.43); the output's releases only say how far ahead the thread may run. Android's AAudio without a
-    // fast track releases four blocks at once, and the thread followed it in bursts: the game's updates between them rendered catch-up frames and the sound dragged
+    LOG("audren: render thread %d started (%d buffers in flight, paced by the clock, held back by the output)", ar_index(a), NBUF);   // Clock-paced (see enum NBUF above); the renderer's number
+    // One block per 5 ms by the clock, as the DSP timer on Horizon; the output's releases only say how far ahead the thread may run (queue full: it waits, so the sound card stays
+    // the master; the clock is 0.5 % fast so it does). The Mac's output releases a block every 5 ms and the renders followed it; Android's AAudio without a fast track releases four
+    // at once, and the thread rendered four frames in 1.6 ms then nothing for 18 ms: the renderer event fired in bursts (one or two wakes for four frames), the game's updates between
+    // bursts rendered catch-up frames (Fire Emblem: Three Houses: 550 per 2000) and the sound dragged
     uint64_t next = now_ns();
     while (atomic_load(&a->open)) {
-        int held = 0;   // the output held the thread back (see the pacing below)
-        while (!nfree) {   // wait for the output to hand a block back (silent sink / sound card); it signals each release, so the thread sleeps until then
+        int held = 0;   // The output held the thread back (see the pacing below)
+        while (!nfree) {   // wait for the output to hand a block back (silent sink / sound card); it signals each release, so the thread sleeps until then (it used to poll every 1 ms)
             gbuf *b = dm_pcmout_released(out);
             if (b) { free_list[nfree++] = b; break; }
             held = 1; dm_pcmout_wait(out, 10);
@@ -168,10 +173,14 @@ static void render_main(void *arg) {
         else if (next > t) { struct timespec ts = {0, (long)(next - t)}; nanosleep(&ts, NULL); }
         next += FRAME_NS - FRAME_NS / 200;
         const int16_t *src; int got;
-        render_lock();   // the frame is copied out before the unlock: a catch-up render woken by cq_popped would otherwise overwrite the slot just taken (crackle, upstream v0.3.43)
-        uint32_t h = atomic_load(&a->cq_head);
+        render_lock();
+        uint32_t h = atomic_load(&a->cq_head);   // The renderer's own queue and frame (a->), here and in the two lines below
         if (h != atomic_load(&a->cq_tail)) { src = a->cq[h % CQ]; got = a->cq_n[h % CQ]; atomic_store(&a->cq_head, h + 1); cq_popped(a); }   // play queued catch-up output first
-        else { a->frame_n = 0; exec(a->handle[0], a->handle[1]); src = a->frame; got = a->frame_n; cq_popped(a); }   // SDK: generate commands → CPU processing (output taken in the host takeover) → signal the game's renderer event
+        else { a->frame_n = 0; exec(a->handle[0], a->handle[1]); src = a->frame; got = a->frame_n; cq_popped(a); }   // SDK: generate commands → CPU processing (output taken in the host takeover) → signal the game's renderer event; cq_popped wakes an update that waits for this render (h_ars_Update)
+        // The frame is copied out before the lock is released. Taking a frame off a full queue wakes the update that waits for room (cq_popped), and its catch-up
+        // render goes into the slot just taken: copied after the unlock, the block played was that newer frame, the frame taken was never played, and the newer one played
+        // again in its turn four blocks later. Fire Emblem: Three Houses keeps the queue full (one update in four renders a catch-up frame): 16.6 % of its sounding 5 ms
+        // blocks were exact copies of the block four before, heard as crackle; Animal Crossing: New Horizons the same
         int n = got ? got : 240;
         gbuf *b = free_list[--nfree];
         if (got) memcpy(b->ptr, src, (size_t)n * 4); else memset(b->ptr, 0, (size_t)n * 4);
@@ -258,6 +267,7 @@ static Result ar_open(void **handle, void *ev, const uint8_t *param, void *work,
             rev_set(sev, handle[0]);
         } else { destroy(ev); hle_bind_system_event(ev, 1); }   // no free renderer event: the earlier behaviour, which needs the game's object to live
     }
+    // A free slot for this renderer, and a render thread of its own (it used to log "[RED] audren: a second renderer (the host drives only one)" and render the first only)
     module_t *m = module_of(ra);
     pthread_mutex_lock(&g_ar_mu);
     ar_t *a = NULL;
@@ -281,6 +291,7 @@ HLE_FORCE("_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE", "close 
     static void (*orig)(void *, void *); if (!orig) orig = gsym("_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE");
     // Join the render thread first (it checks open every round and at most every 10 ms while waiting for the output): it may be inside exec(), which uses the renderer the SDK is about to free.
     // A fixed 20 ms sleep used to stand in for this, and a renderer reopened inside that window ran a second thread over the first one's blocks
+    // The renderer's own slot and thread; the slot is free again once the SDK has closed the renderer
     ar_t *a = NULL;
     for (int i = 0; i < AR_MAX && !a; i++) if (g_ar[i].handle[0] == obj) a = &g_ar[i];
     if (a && a->render_tt) { atomic_store(&a->open, 0); dm_guest_thread_join(a->render_tt); a->render_tt = NULL; }
@@ -338,7 +349,7 @@ HLE_FORCE("_ZN2nn5audio6server16UpsamplerManager8AllocateEv", "upsampler for a D
     return mgr ? orig(mgr) : NULL;
 }
 enum { RS_T = 16 };
-static uint32_t up_3_2(ar_t *a, const int32_t *in, uint32_t n, int32_t *out) {
+static uint32_t up_3_2(ar_t *a, const int32_t *in, uint32_t n, int32_t *out) {   // The history and position are the renderer's (a->up_buf, a->up_pos)
     static float h[3][RS_T]; int32_t *buf = a->up_buf; uint32_t pos = a->up_pos;   // pos: the next output's position in thirds of an input sample, from the frame start
     if (!h[0][RS_T / 2 - 1]) {
         for (int p = 0; p < 3; p++) {
@@ -443,16 +454,15 @@ static int capture(ar_t *a, const uint8_t *cl, size_t len, int16_t *dst) {
                 dst[s] = (int16_t)v; loud |= (uint64_t)v;
                 int32_t av = v < 0 ? -v : v; if (av > peak) peak = av;
             }
-            atomic_fetch_add(&a->frames, 1); if (loud) atomic_fetch_add(&a->nonsilent, 1);
-            // The window since the last line (this runs under g_render_mu): a short run still gets lines (the first second, the fifth, then every 15 s), and the window
-            // says whether the sound is there now, not only on average since the start of the run
-            static uint64_t win_frames, win_nonsilent; static int32_t win_peak;
-            win_frames++; if (loud) win_nonsilent++; if (peak > win_peak) win_peak = peak;
+            atomic_fetch_add(&a->frames, 1); if (loud) atomic_fetch_add(&a->nonsilent, 1);   // the renderer's own counts
+            // The window since the renderer's last line (this runs under g_render_mu): a short run still gets lines (the first second, the fifth, then every 15 s), and the
+            // window says whether the sound is there now, not only on average since the start of the run
+            a->win_frames++; if (loud) a->win_nonsilent++; if (peak > a->win_peak) a->win_peak = peak;
             uint64_t f = atomic_load(&a->frames);
             if (f == 200 || f == 1000 || f % 3000 == 0) {
                 LOG("audren: renderer %d rendered %llu frames, %llu of them not silent (the last %llu: %llu not silent, peak %d of 32767, at %.1f s)", ar_index(a), (unsigned long long)f,
-                    (unsigned long long)atomic_load(&a->nonsilent), (unsigned long long)win_frames, (unsigned long long)win_nonsilent, win_peak, dm_rel_s());
-                win_frames = win_nonsilent = 0; win_peak = 0;
+                    (unsigned long long)atomic_load(&a->nonsilent), (unsigned long long)a->win_frames, (unsigned long long)a->win_nonsilent, a->win_peak, dm_rel_s());
+                a->win_frames = a->win_nonsilent = 0; a->win_peak = 0;
             }
             return (int)nout;
         }
@@ -460,8 +470,8 @@ static int capture(ar_t *a, const uint8_t *cl, size_t len, int16_t *dst) {
     }
     return 0;
 }
-// Render one frame (generate commands + CPU processing); dst = output (stereo int16, *nout samples). The two callers (render thread, catch-up) are serialized by a host lock: they share one command buffer.
-// One lock over all renderers: the header layout is worked out once from whichever list comes first, by trying each layout in turn (capture); a frame takes hundredths of a millisecond (0.02 ms mean)
+// Render one frame (generate commands + CPU processing); dst = output (stereo int16, *nout samples). The two callers (render thread, catch-up) are serialized by the render lock (above
+// cq_popped): they share one command buffer   (the update, render and catch-up counts are each renderer's, in ar_t)
 // SDK 20's AudioRenderSystem (The Legend of Zelda: Breath of the Wild 1.9.0) has another layout: the member functions for mode / device / command buffer are inlined (sdk+0x22a70c ExecuteAudioRendererRendering:
 //   +0x48 rendering device and +0x4c execution mode, both must be 1; +0xf8 / +0x100 command buffer start / length), GenerateCommand takes a Span<std::byte> and returns a Span (x0 start, x1 length: the generated command list),
 //   and the update lock sits further on (update_lock). The layout is recognized by the presence of the Span version of GenerateCommand
@@ -593,14 +603,18 @@ HLE_FORCE("_ZN2nn5audio6server17AudioRenderSystem29ExecuteAudioRendererRendering
 HLE_FORCE("_ZN2nn5audio6server17AudioRenderSystem6UpdateEPvmS3_mPKvm", "renderer update: if nothing was rendered since the last update, render a catch-up frame first (so effects get initialized), then hand over to the SDK",
           Result, h_ars_Update, uint8_t *sys, void *o, size_t on, void *p, size_t pn, const void *in, size_t inn) {
     static Result (*orig)(void *, void *, size_t, void *, size_t, const void *, size_t); if (!orig) orig = gsym("_ZN2nn5audio6server17AudioRenderSystem6UpdateEPvmS3_mPKvm");
+    // The update's own renderer (nxnative 18b435ac38): its counts, queue and render thread, in every a-> below
     ar_t *a = ar_of_sys(sys);
     if (!a) return orig(sys, o, on, p, pn, in, inn);   // two renderers just opened, neither has rendered: at most one catch-up frame less
     uint64_t u = atomic_fetch_add(&a->updates, 1) + 1, r = atomic_load(&a->renders);
-    // An update with nothing rendered since the one before first waits for the render thread's next frame (at most 15 ms; DM_AUDREN_WAIT=0: no wait), and renders a
-    // catch-up frame only when none came (upstream v0.3.43: a catch-up frame ran the voices 5 ms ahead of the clock; Fire Emblem: Three Houses crackled)
+    // An update with nothing rendered since the one before first waits for the render thread's next frame (at most 15 ms; DM_AUDREN_WAIT=0: no wait, as before), and
+    // renders a catch-up frame only when none came. The console's renderer runs by its own 5 ms timer whatever the game does, so a sound thread that wakes late and updates
+    // twice in a row moves nothing there; a catch-up frame here ran the voices 5 ms ahead of the clock each time. Fire Emblem: Three Houses streams its music through a
+    // voice's four 5 ms wave buffers and refills them by the clock: one update in four rendered a catch-up frame, the voice reached buffers not refilled yet, and a quarter
+    // of the sounding blocks were exact copies of the block 20 ms before (crackle); Animal Crossing: New Horizons the same
     if (a->updated && r == a->last_r) {
         static int wait_on = -1; if (wait_on < 0) { const char *e = getenv("DM_AUDREN_WAIT"); wait_on = !e || atoi(e); }
-        if (wait_on && atomic_load(&a->cq_tail) == atomic_load(&a->cq_head)) {
+        if (wait_on && atomic_load(&a->cq_tail) == atomic_load(&a->cq_head)) {   // (no queued frame: the render thread renders its next one itself)
             struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); dl.tv_nsec += 15000000; if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
             pthread_mutex_lock(&a->cq_mu);
             dm_host_work++;   // a wait for the render thread is not a thread running on its core (see render_lock)
@@ -622,6 +636,7 @@ HLE_FORCE("_ZN2nn5audio6server17AudioRenderSystem6UpdateEPvmS3_mPKvm", "renderer
             dm_host_work--;
             pthread_mutex_unlock(&a->cq_mu);
         }
+        // Render lock around the catch-up render too (see above), so it cannot cross a render-thread render
         if (t - atomic_load(&a->cq_head) < CQ) { render_lock(); render_once(a, sys, a->cq[t % CQ], &a->cq_n[t % CQ]); atomic_store(&a->cq_tail, t + 1); render_unlock(); }
         else render_once(a, sys, NULL, NULL);   // still full (the output stopped): render anyway, output discarded
     }
@@ -633,10 +648,15 @@ HLE_FORCE("_ZN2nn5audio6server17AudioRenderSystem6UpdateEPvmS3_mPKvm", "renderer
 }
 
 // The renderer's state for the thread dump (hle_thread.c svc_thread_dump): a stalled audio clock shows as a render count that stops while the updates go on
-void dm_audren_dump(void) {
-    for (int i = 0; i < AR_MAX; i++) { ar_t *a = &g_ar[i]; if (!a->handle[0]) continue;
+void dm_audren_dump(void) {   // One line per renderer opened so far (a closed one's slot keeps its counts until the next open takes it)
+    int n = 0;
+    for (int i = 0; i < AR_MAX; i++) {
+        ar_t *a = &g_ar[i]; if (!a->handle[0] && !atomic_load(&a->updates) && !atomic_load(&a->renders)) continue;
         LOG("audren: renderer %d %s, %llu renders, %llu updates (%llu catch-up), catch-up queue %u of %d", i, atomic_load(&a->open) ? "open" : "closed", (unsigned long long)atomic_load(&a->renders),
-            (unsigned long long)atomic_load(&a->updates), (unsigned long long)atomic_load(&a->catchups), (unsigned)(atomic_load(&a->cq_tail) - atomic_load(&a->cq_head)), CQ); }
+            (unsigned long long)atomic_load(&a->updates), (unsigned long long)atomic_load(&a->catchups), (unsigned)(atomic_load(&a->cq_tail) - atomic_load(&a->cq_head)), CQ);
+        n++;
+    }
+    if (!n) LOG("audren: closed, no renderer opened yet");
 }
 
 // Output device: one built-in speaker, stereo (the audio device service still goes through IPC; the host answers directly)

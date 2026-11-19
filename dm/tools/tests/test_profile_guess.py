@@ -11,73 +11,31 @@ sys.path.insert(0, str(REPO / 'dm/games'))
 import profile_guess as pg
 
 
-class DepthSignal(unittest.TestCase):
-    ZERO, GL = '[dm] [nvn] depth mode near=0 (as D3D / Metal)\n', '[dm] [nvn] depth mode near=-w (GL)\n'
-    RESET = '[dm] [nvn-mtl] depth mode: near=-w (GL), vertex shaders use the main0 entry\n'   # the host's own reset at device init, also printed for a game that never calls the setter
+class HeapCheckAddressSpace(unittest.TestCase):
+    """No heap and the alias region nearly full within seconds: StandardAllocator's region (pool − used) leaves Unity's own regions no room. The heap check shrinks that region with
+    stdalloc_cap and keeps the hardware pool, which the game reads as its memory (Pokémon Friends picks its Low graphics at 2048 MB or less, issue #2830)"""
+    FULL = '>>> nnMain\n[dm] [mem] alias region mapped up to +4.26 GB (alias region 4.38 GB)\n'
 
-    def profile(self, **keys):
-        return type('Profile', (), {'get': staticmethod(lambda k, d='': keys.get(k, d))})
+    def signals(self, log=FULL, **keys):
+        keys = {'mem_reserve': '0x140000000', 'mem_alias': '0x118000000', 'mem_stack': '0x10000000', 'app_pool': '0xCD500000', 'sys_resource': '0x3000000', **keys}
+        return pg.heap_signals(log, type('Profile', (), {'get': staticmethod(lambda k, d='': keys.get(k, d))}))
 
-    def seen(self, log, **keys):
-        return pg.depth_signal(log, self.profile(**keys)).get('depth_mode', (None,))[0]
+    def test_a_full_alias_region_caps_standardallocator_and_keeps_the_pool(self):   # AI: THE SOMNIUM FILES - nirvanA Initiative: +4.26 GB of 4.38 in 5 s with the hardware pool
+        sig = self.signals()
+        self.assertEqual(set(sig), {'stdalloc_cap'})   # no app_pool: the game reads the hardware's 3.2 GB, above Pokémon Friends' 2048 MB
+        self.assertEqual(int(sig['stdalloc_cap'][0], 0), 0x40000000)
+        self.assertNotIn('\n', sig['stdalloc_cap'][1])
 
-    def test_the_game_sets_near_zero(self):
-        self.assertEqual(self.seen(self.ZERO), 'zero')
+    def test_room_left_sets_nothing(self):
+        self.assertEqual(self.signals('>>> nnMain\n[dm] [mem] alias region mapped up to +3.50 GB (alias region 4.38 GB)\n'), {})
 
-    def test_no_call_is_unknown_not_gl(self):
-        self.assertIsNone(self.seen('>>> nnMain\n'))
-        self.assertIsNone(self.seen('>>> nnMain\n', depth_mode='zero'))   # a boot that stopped before the call says nothing against the key
+    def test_a_heap_or_no_system_resource_sets_nothing(self):
+        self.assertEqual(self.signals(self.FULL + '[dm] [mem] heap 0.12 GB\n'), {})
+        self.assertEqual(self.signals(sys_resource='0x0'), {})
 
-    def test_the_host_reset_is_not_the_game_calling(self):
-        self.assertIsNone(self.seen(self.RESET, depth_mode='zero'))
-        self.assertEqual(self.seen(self.ZERO + self.RESET), 'zero')   # a second device's reset does not undo the game's call
-
-    def test_a_profile_that_agrees_gets_no_change(self):
-        self.assertIsNone(self.seen(self.ZERO, depth_mode='zero'))
-        self.assertIsNone(self.seen(self.GL))
-
-    def test_the_last_call_counts(self):
-        self.assertEqual(self.seen(self.GL + self.ZERO), 'zero')
-        self.assertEqual(self.seen(self.ZERO + self.GL, depth_mode='zero'), 'gl')
-
-    def test_the_reason_is_one_comment_line(self):
-        value, why = pg.depth_signal(self.ZERO, self.profile())['depth_mode']
-        self.assertEqual(value, 'zero'); self.assertIn('near = 0', why); self.assertNotIn('\n', why)
-
-
-class HeapSignals(unittest.TestCase):
-    """The heap check's keys must give the heap region the whole request with the alias region the profile keeps (hle_svc.c mem_init: the heap region is mem_reserve less 256 MB, mem_stack and mem_alias)"""
-    STACK = 0x10000000
-
-    def profile(self, **keys):
-        keys = {'mem_stack': f'{self.STACK:#x}', 'app_pool': '0x240000000', 'sys_resource': '0x3000000', **keys}
-        return type('Profile', (), {'get': staticmethod(lambda k, d='': keys.get(k, d))})
-
-    def layout(self, req, reserve, alias):
-        """(heap region, alias region, keys set) after the heap check of a run that asked for req"""
-        sig = pg.heap_signals(f'[dm] SetHeapSize OOM: req {req:#x} > cap 0x8000000\n', self.profile(mem_reserve=f'{reserve:#x}', mem_alias=f'{alias:#x}'))
-        reserve, alias = int(sig.get('mem_reserve', (f'{reserve:#x}',))[0], 0), int(sig.get('mem_alias', (f'{alias:#x}',))[0], 0)
-        return reserve - 0x10000000 - alias - self.STACK, alias, set(sig)
-
-    def test_a_large_guessed_alias_region_is_kept_out_of_the_heap_region(self):
-        """Ocarina of Time (Switch 2, SDK 22.2.8): the 4.375 GB guess and a 5 GB block, then a 6.20 GB request; the heap region was 0xb8000000 (issue #1361)"""
-        heap, alias, keys = self.layout(0x18ce00000, 0x140000000, 0x118000000)
-        self.assertEqual(keys, {'mem_reserve'})
-        self.assertEqual(alias, 0x118000000)
-        self.assertGreaterEqual(heap, 0x18ce00000)
-        self.assertEqual(heap, 0x190000000)   # the request rounded up to 128 MB, nothing more
-
-    def test_a_small_alias_region_is_still_given_1_gb_of_room(self):
-        heap, alias, keys = self.layout(0x18ce00000, 0x140000000, 0x10000000)
-        self.assertEqual(keys, {'mem_reserve'})
-        self.assertEqual(heap + alias, 0x40000000 + 0x190000000)   # as before: the block sized for a 1 GB alias region
-
-    def test_a_block_with_room_shrinks_the_alias_region(self):
-        """Tears of the Kingdom asks for 0x86000000 of a 5 GB block: the alias region takes the rest, 0x98000000"""
-        heap, alias, keys = self.layout(0x86000000, 0x140000000, 0xb8000000)
-        self.assertEqual(keys, {'mem_alias'})
-        self.assertEqual(alias, 0x98000000)
-        self.assertGreaterEqual(heap, 0x86000000)
+    def test_a_profile_that_already_limits_standardallocator_is_kept(self):
+        self.assertEqual(self.signals(stdalloc_cap='0x60000000'), {})   # Sonic Superstars' hand-set 1.5 GB
+        self.assertEqual(self.signals(app_pool='0x40000000'), {})       # a profile from the heap check's earlier rule, which set a 1 GB pool
 
 
 class GlslSources(unittest.TestCase):

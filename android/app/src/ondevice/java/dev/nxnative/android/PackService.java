@@ -483,6 +483,7 @@ public final class PackService extends Service {
         String[] argv;
         List<String> selected = null;
         String keysFrom = ShaderLibs.SELECTED;   // where the shaders step's key list comes from, for its log line
+        String otherVersionsNote = null;   // the line for a dump that lacks only other listed versions' shaders (ShaderLibs.otherVersionsLine), for the step's log
         // The tools' arguments: the in-process forms (pack_android.py --in-process: the rewriter in the same Python; shader_split.py with J=1 below: no process pool;
         // vk_android_build.py with the translator and the validator as libraries, XLATE / SPIRV_VAL below; the app's process must not fork, ONDEVICE.md "No subprocesses").
         // The split is resumable by RomFS file: its scan results are kept in the app's own storage (Job.splitScan, DM_SPLIT_RESUME, shader_split.py ScanCache) and a rerun scans only the files
@@ -520,11 +521,22 @@ public final class PackService extends Service {
                 selected = selection(j);
                 // a split without some of the profile's optional shaders (shader_optional.tsv, splitMatchesProfile): the key list is the map's (or the selection's) other
                 // keys, so vk_android_build.py with DMSH_VK_REQUIRE_ALL=1 neither stops on them nor passes a shader that did not build
-                List<String> absent = j.tryAnyway() || engine.simulated() ? null : ShaderLibs.absentOptional(new File(PackNative.repo(), "dm/games/" + j.titleId()), new File(split, "shader_map.tsv"));
+                // (or the shaders only another version in the profile's shader_versions has, ShaderLibs.otherVersionKeys: a dump of one of the versions the tables are the union of)
+                List<String> absent = j.tryAnyway() || engine.simulated() ? null
+                        : ShaderLibs.absentOptional(new File(PackNative.repo(), "dm/games/" + j.titleId()), new File(split, "shader_map.tsv"), j.version());
                 if (absent != null) {
                     if (selected == null) selected = new java.util.ArrayList<>(new java.util.TreeSet<>(ShaderLibs.mapKeys(new File(PackNative.repo(), "dm/games/" + j.titleId() + "/shader_map.tsv"))));
                     selected.removeAll(absent);
                     keysFrom = "shader_map.tsv without " + absent.size() + " of " + ShaderLibs.OPTIONAL;
+                    File prof = new File(PackNative.repo(), "dm/games/" + j.titleId());
+                    java.util.Set<String> theirs = ShaderLibs.otherVersionKeys(prof, j.version());
+                    theirs.retainAll(absent);
+                    if (!theirs.isEmpty()) {   // one plain line, in logcat and in the step's log (scripts/pack_android.py prints the same)
+                        String line = ShaderLibs.otherVersionsLine(theirs.size(), ShaderLibs.mapKeys(new File(prof, "shader_map.tsv")).size(), ShaderLibs.otherVersions(prof, j.version()), j.version());
+                        Log.i(TAG, "shaders: " + line);
+                        otherVersionsNote = line;
+                        keysFrom = "shader_map.tsv without " + absent.size() + " shaders of other versions of the game";
+                    }
                 }
                 if (selected != null && selected.isEmpty()) return "the profile's " + ShaderLibs.SELECTED + " names none of the shaders of its shader_map.tsv";
                 // a split that kept the code of another selection (DM_SPLIT_SELECTED below; an older app's set): split again
@@ -573,6 +585,7 @@ public final class PackService extends Service {
                 + tool + " " + (selected == null ? String.join(" ", argv)
                         : String.join(" ", java.util.Arrays.copyOf(argv, argv.length - selected.size())) + " <" + selected.size() + " keys of " + keysFrom + ">") + "\n";
         Files.write(log.toPath(), head.getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+        if (otherVersionsNote != null) Files.write(log.toPath(), ("shaders: " + otherVersionsNote + "\n").getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
         if (s.equals("shaders")) {   // a failed shader's kept result would fail every Retry the same way: those shaders are translated again (ShaderResults)
             List<ShaderResults.Failed> again = ShaderResults.dropFailed(xlate);
             StringBuilder b = new StringBuilder();
@@ -706,7 +719,7 @@ public final class PackService extends Service {
             for (String l : Files.readAllLines(want.toPath())) { String[] c = l.split("	"); if (c.length < 4 || l.startsWith("#") || c[0].equals("package")) continue; all++; if (!got.contains(c[2] + " " + c[3])) miss++; }
             Log.i(TAG, "split: " + all + " profile shaders, " + miss + " not in the dump's map (byte-for-byte different map: another split)");
             if (miss == 0 && all > 0) return null;
-            if (ShaderLibs.absentOptional(want.getParentFile(), have) != null) return null;   // a registered build that lacks only the profile's optional shaders (the shaders step leaves them out)
+            if (ShaderLibs.absentOptional(want.getParentFile(), have, j.version()) != null) return null;   // a registered build that lacks only the profile's optional shaders, or only what another listed version of the game has (v0.3.44)
             // An untested version the profile registers without its modules' build IDs (a game.tsv build row with empty IDs, e.g. Echoes of Wisdom 1.0.1): the profile's map is of
             // another version, so the build takes the dump's own shaders (its map in place of the profile's in this phone's tool tree). Its picture is untested
             Profile prof = Profile.of(j.titleId()); java.util.Map<String, String> row = prof == null ? null : prof.buildMap().get(j.version());
