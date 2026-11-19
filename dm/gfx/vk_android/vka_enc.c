@@ -284,6 +284,7 @@ static void VKAPI_CALL e_vkCmdClearAttachments(VkCommandBuffer cb, uint32_t na, 
 }
 static void VKAPI_CALL e_vkCmdBeginRendering(VkCommandBuffer cb, const VkRenderingInfo *ri) {
     vka_def_hook(cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier before this command
+    vka_xfer_flush(cb, 0);   // DM_VK_XFER_BAR=2 (vka_draw.c): deferred transfer barrier into graphics
     DIRECT(vkCmdBeginRendering, cb, ri);
     int pn = ri->pNext != NULL;
     for (uint32_t k = 0; k < ri->colorAttachmentCount; k++) pn |= ri->pColorAttachments[k].pNext != NULL;
@@ -300,6 +301,7 @@ static void VKAPI_CALL e_vkCmdBeginRendering(VkCommandBuffer cb, const VkRenderi
 }
 static void VKAPI_CALL e_vkCmdBeginRenderPass(VkCommandBuffer cb, const VkRenderPassBeginInfo *rb, VkSubpassContents sc) {   // (with or without one VkRenderPassAttachmentBeginInfo)
     vka_def_hook(cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier before this command
+    vka_xfer_flush(cb, 0);   // DM_VK_XFER_BAR=2 (vka_draw.c): deferred transfer barrier into graphics
     DIRECT(vkCmdBeginRenderPass, cb, rb, sc);
     const VkRenderPassAttachmentBeginInfo *ab = rb->pNext;
     if (ab && (ab->sType != VK_STRUCTURE_TYPE_RENDER_PASS_ATTACHMENT_BEGIN_INFO || ab->pNext)) FALLBACK(vkCmdBeginRenderPass, cb, rb, sc);

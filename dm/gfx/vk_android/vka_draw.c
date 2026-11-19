@@ -287,11 +287,11 @@ static void ub_flush(void) {
 // DM_VK_UB_CARRY (live, default 0): the deferred inline uniform updates are not written at the pass end but carried on, coalesced, until a command that may read guest RAM
 // otherwise (a dispatch or transfer: vka_ct_hook, a draw whose other buffers meet them: ub_hazard, a direct update, the submission's end). Draws bind them through scratch
 // shadows meanwhile (ubo_desc). Each pass end with updates cost a barrier from the passes into the copy (write after read of the uniform buffer): TotK ~40 a frame, ~10 ms GPU
-static int ub_carry(void) { return VKA_ENV("DM_VK_UB_CARRY", 0) != 0; }
+static int ub_carry(void) { return VKA_ENV("DM_VK_UB_CARRY", 0); }
 void vka_ub_carry_flush(void) { if (UB.n && !R.on) ub_flush(); }
 static void inst_close(void);
 int vka_rp_ub_defer(uint64_t dst, uint64_t n, const void *data) {
-    if ((!R.on && !(UB.n && ub_carry())) || !n || n > 65536 || !VKA_ENV("DM_VK_UB_DEFER", 1)) return 0;
+    if ((!R.on && !(ub_carry() >= 2 || (UB.n && ub_carry()))) || !n || n > 65536 || !VKA_ENV("DM_VK_UB_DEFER", 1)) return 0;
     for (uint64_t done = 0; done < n;) {
         VkBuffer b; VkDeviceSize o; uint64_t k = vka_addr_run(dst + done, n - done, &b, &o);
         if (!k) return 0;
@@ -508,10 +508,42 @@ static void vka_stage_barrier(VkCommandBuffer cb, VkPipelineStageFlags src, VkAc
 
 int vka_xfer_bar_def(void) { return V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY; }
 
+static VkCommandBuffer g_xb_cb;
+static int g_xb_gfx, g_xb_comp, g_xb_any;
+static uint64_t g_xb_def, g_xb_gfx_n, g_xb_comp_n, g_xb_xfer_n;
+
 void vka_xfer_barrier(VkCommandBuffer cb) {
+    if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def()) >= 2) {
+        g_xb_cb = cb; g_xb_gfx = 1; g_xb_comp = 1; g_xb_any = 1; g_xb_def++;
+        return;
+    }
     vka_stage_barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                       VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                       VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+}
+
+void vka_xfer_flush(VkCommandBuffer cb, int kind) {
+    if (kind == 3) {
+        if (cb == g_xb_cb) { g_xb_cb = VK_NULL_HANDLE; g_xb_gfx = g_xb_comp = g_xb_any = 0; }
+        return;
+    }
+    if (!cb || cb != g_xb_cb) return;
+    if (kind == 0 && g_xb_gfx) {
+        g_xb_gfx = 0; g_xb_any = 0; g_xb_gfx_n++;
+        vka_stage_barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
+                          VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+    } else if (kind == 1 && g_xb_comp) {
+        g_xb_comp = 0; g_xb_any = 0; g_xb_comp_n++;
+        vka_stage_barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                          VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+    } else if (kind == 2 && g_xb_any) {
+        g_xb_any = 0; g_xb_xfer_n++;
+        vka_stage_barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT,
+                          VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+    }
 }
 // ---------- Deferred pass barrier (DM_VK_PASS_BAR=4, live) ----------
 // The pass-end barrier of DM_VK_PASS_BAR=2 is not made at the pass end: the pass's targets (image, levels, layers, guest storage) go into a set W, the levels / layers
@@ -562,14 +594,19 @@ static uint64_t g_ct_n[13], g_ct_seen[13];   // barriers made before each kind o
 void vka_ct_hook(VkCommandBuffer cb, int kind) {
     if (kind >= 0 && kind < 13 && cb == g_cb) g_ct_seen[kind]++;
     if (cb != g_cb || g_rp_open) return;
-    if (!g_ct_src) { vka_ub_carry_flush(); return; }   // (DM_VK_UB_CARRY: nothing since the last barrier into compute / transfer)
-    { static int skip = -1; if (skip < 0) skip = VKA_ENV("DM_VK_CT_SKIP", 0); if (kind >= 0 && kind < 13 && (skip >> kind & 1)) return; }   // (probe: no barrier before these kinds, bit = kind)
+    if (!g_ct_src) {
+        vka_ub_carry_flush();
+        vka_xfer_flush(cb, kind >= 0 && kind <= 2 ? 1 : 2);
+        return;
+    }   // (DM_VK_UB_CARRY: nothing since the last barrier into compute / transfer)
+    { static int skip = -1; if (skip < 0) skip = VKA_ENV("DM_VK_CT_SKIP", 0); if (kind >= 0 && kind < 13 && (skip >> kind & 1)) { vka_xfer_flush(cb, kind <= 2 ? 1 : 2); return; } }   // (probe: no barrier before these kinds, bit = kind)
     if (kind >= 0 && kind < 13) g_ct_n[kind]++;
     { static int lim = -1; if (lim < 0) lim = VKA_ENV("DM_VK_CT_LOG", 0); if (lim > 0) { lim--; VLOG("ct barrier before %s, frame %llu, pass %llu", kind >= 0 && kind < 13 ? g_ct_kind[kind] : "?", (unsigned long long)vka_frame(), (unsigned long long)vka_n_rp); } }
     VkPipelineStageFlags src = g_ct_src; VkAccessFlags acc = g_ct_acc; g_ct_src = 0; g_ct_acc = 0;
     vka_stage_barrier(g_cb, src, acc, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                       VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
     vka_ub_carry_flush();   // DM_VK_UB_CARRY: the carried uniform updates now, behind this barrier (their copies come back here with nothing pending)
+    vka_xfer_flush(cb, kind >= 0 && kind <= 2 ? 1 : 2);
 }
 // A pass about to begin over these targets: the deferred barrier first when they meet what it holds back
 static void def_pass_begin(void) {

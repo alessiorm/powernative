@@ -838,6 +838,17 @@ static pop *carry_take(uint64_t fence, uint64_t signal, pop *ops, int *n) {
     if (*n) memcpy(all + m, ops, (size_t)*n * sizeof *all);
     free(ops); *n = tot; return all;
 }
+uint32_t vka_rp_sub_draws(void) { return (uint32_t)(g_stat_draws - g_sub_draws0); }
+void vka_rp_sub_xqueue(uint64_t serial) {
+    if (g_cb) {
+        vka_rp_end();
+        VkCommandBuffer p = atomic_load(&vka_disp_pend);
+        if (g_stat_draws > g_sub_draws0 || g_stat_ops > g_sub_ops0 || p == g_cb) {
+            vka_disp_settle(g_cb); vka_barrier(g_cb); vka_rp_synced();
+        }
+    }
+    vka_rp_queue_activate(serial);
+}
 static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal);
 uint64_t vka_rp_sub_commit(uint64_t reserved) { uint64_t t0 = now_ns(), f = sub_commit(reserved, 0, 0); g_t_commit += now_ns() - t0; return f; }
 // The worker's commit with qs_commit's timeline value (0: no signal: its effects wait for the commit that signals past its fence)
@@ -869,6 +880,7 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     vka_rw_point(g_cb, 'e', 0, 0, 0); vka_rw_commit(fence);   // DM_VK_RANGE_WATCH: the bytes at the submission's end, logged once it is done
     vka_tex_writeback(g_cb);   // linear textures the GPU wrote, back into their storage for the CPU
     vka_tex_pfb_commit(g_cb, fence);   // the texture IDs its shaders read through the pool: copied out for the host (the barrier below) and cleared
+    vka_xfer_flush(g_cb, 3);
     VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT};
     vk.vkCmdPipelineBarrier(g_cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     uint64_t tc0 = now_ns();

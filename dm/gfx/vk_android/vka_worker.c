@@ -352,10 +352,39 @@ static void *worker_main(void *arg) {
             vka_qtrace(QT_SUB, j.serial, j.fence, j.frame, (uint32_t)j.w0kind, j.w0mode, j.w0value, 0, j.w0word);
             qs_submit(&g_qs, q); qs_poll(&g_qs); qs_publish();
         } else if (j.kind == J_SUB) {
+            static uint64_t g_sub_merged, g_sub_merged0;
             vka_rp_queue_activate(j.serial); vka_rp_set_queue_origin(j.origin_ll);
             vka_gp_sub_frame(j.frame); vka_exec_sub_frame(j.frame); vka_rp_sub_begin();
             for (int i = 0; i < j.nh; i++) vka_rp_exec(j.h[i], j.fence);
-            vka_rp_sub_commit(j.fence);
+            uint64_t last_fence = j.fence;
+            if (VKA_ENV("DM_VK_SUB_MERGE", 0)) {
+                uint64_t cur_serial = j.serial;
+                int merged = 0;
+                for (;;) {
+                    pthread_mutex_lock(&g_mu);
+                    int can = g_qout + 1 < g_qin && !vka_worker_cpu_blocked();
+                    job_t nj = {0};
+                    if (can) {
+                        nj = g_q[(g_qout + 1) % NJOB];
+                        if (nj.kind == J_SUB && nj.frame == j.frame && merged < 32 && vka_rp_sub_draws() < 600) {
+                            g_qout++; pthread_cond_broadcast(&g_cv);
+                        } else can = 0;
+                    }
+                    pthread_mutex_unlock(&g_mu);
+                    if (!can) break;
+                    free(j.h); free(j.ws);
+                    j = nj; merged++; g_sub_merged++;
+                    if (j.serial != cur_serial) { vka_rp_sub_xqueue(j.serial); cur_serial = j.serial; }
+                    vka_rp_set_queue_origin(j.origin_ll);
+                    for (int i = 0; i < j.nh; i++) vka_rp_exec(j.h[i], j.fence);
+                    last_fence = j.fence;
+                }
+                if (j.frame && j.frame % 300 == 0 && g_sub_merged != g_sub_merged0) {
+                    VLOG("submissions merged (DM_VK_SUB_MERGE) up to frame %llu: %llu", (unsigned long long)j.frame, (unsigned long long)(g_sub_merged - g_sub_merged0));
+                    g_sub_merged0 = g_sub_merged;
+                }
+            }
+            vka_rp_sub_commit(last_fence);
             free(j.h); free(j.ws);
         } else if (j.kind == J_WAIT) {
             if (qon) { qs_sub *q = calloc(1, sizeof *q); q->serial = j.serial; q->wait_fence = j.fence; q->frame = j.frame; vka_qtrace(QT_SUB, j.serial, 0, j.frame, 3, 0, 0, 0, NULL); qs_submit(&g_qs, q); qs_publish(); }
