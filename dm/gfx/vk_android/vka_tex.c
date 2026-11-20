@@ -639,8 +639,9 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
     // only reinterpretation DKB's level makes). A two-entry format list instead of a bare MUTABLE_FORMAT keeps Adreno's UBWC compression on the image; every other image
     // takes views of its own format only
     // DM_VK_UBWC=0: every colour image MUTABLE_FORMAT without a list, as before (any view format; no UBWC on Adreno)
-    int ubwc = VKA_ENV("DM_VK_UBWC", V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY || DM_GAME_PROGRAM_ID != UINT64_C(0x0400486024DEC000));   // off by default only for Ocarina on PowerVR: other games keep the format lists (and the driver's compression)
-      // live: images made from now on. PowerVR has no UBWC: every colour image mutable, any view format (Ocarina's dynamic resolution outran the learned pairs: black world)
+    int is_pvr = V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY;
+    int ubwc = VKA_ENV("DM_VK_UBWC", !is_pvr);   // off by default on PowerVR: bare MUTABLE_FORMAT keeps TFBC (comp=0x4) on RGBA8 too (fmtlist drops RGBA8 to comp=0)
+      // live: images made from now on; DM_VK_UBWC=1 restores format lists on PowerVR
     VkFormat alt = f->kind == 0 && srgb_twin(f->vk) != f->vk ? srgb_twin(f->vk) :
                    f->kind == 0 && raw_unorm_twin(f->vk) != f->vk ? raw_unorm_twin(f->vk) : VK_FORMAT_UNDEFINED;
     im->fl = (vkfl){0};
@@ -684,7 +685,7 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
     for (int k = 0; k < 3 && vk.vkGetPhysicalDeviceImageFormatProperties(V.pd, f->vk, it, VK_IMAGE_TILING_OPTIMAL, u, fl, &ip); k++)
         u &= k == 0 ? ~(VkImageUsageFlags)VK_IMAGE_USAGE_STORAGE_BIT : ~(VkImageUsageFlags)(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
     im->usage = u; im->cflags = fl; im->nvf = (uint32_t)nfl; memcpy(im->vf, fls, sizeof im->vf);   // (fls: 2 + VKFL_MAX entries, as vf)
-    int tfbc = V.img_comp ? (int)VKA_ENV("DM_VK_TFBC", -1) : -1;
+    int tfbc = V.img_comp ? (int)VKA_ENV("DM_VK_TFBC", is_pvr ? 1 : -1) : -1;
     VkImageCompressionControlEXT icc = {VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_CONTROL_EXT, .pNext = nfl ? &fli : NULL,
         .flags = tfbc == 0 ? VK_IMAGE_COMPRESSION_DISABLED_EXT : tfbc == 2 ? VK_IMAGE_COMPRESSION_FIXED_RATE_DEFAULT_EXT : VK_IMAGE_COMPRESSION_DEFAULT_EXT};
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = tfbc >= 0 ? (const void *)&icc : (nfl ? (const void *)&fli : NULL), .flags = fl, .imageType = it, .format = f->vk, .extent = {im->w, im->h, im->depth}, .mipLevels = im->levels,

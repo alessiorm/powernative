@@ -166,7 +166,7 @@ static inline int nvn_fstep_next(nvn_fstep *s, double shown, double cost, int km
 // made the same work at hold 2 look not slowed
 #define FSTEP_GPU_SLOW 1.3    // GPU time at the longer hold against its time at kmin
 #define FSTEP_GPU_N 30        // frames at the longer hold before the comparison counts
-// DM_FSTEP_GPU_AGE (live, default 0): require FSTEP_HOLD_MAX frames at kmin before trusting ref_at[kmin] and retire GPU probes after 2 failed tries (prevents boot/loading-screen poisoning)
+// DM_FSTEP_GPU_AGE (live, default 1): require FSTEP_HOLD_MAX frames at kmin before trusting ref_at[kmin] and retire GPU probes after 2 failed tries (prevents boot/loading-screen poisoning)
 typedef struct { double ref, cur; int n, k; double ref_at[FSTEP_MAX + 1]; uint64_t ref_frames[FSTEP_MAX + 1]; uint8_t age_on, probe_fails[FSTEP_MAX + 1]; } nvn_fgpu;   // GPU time at kmin (running mean; of every kmin in ref_at); at the current hold k and its frame count
 static inline int nvn_fgpu_slow(const nvn_fgpu *g, int kmin) {
     if (g->age_on && (g->ref_frames[kmin] < FSTEP_HOLD_MAX || g->probe_fails[kmin] >= 2)) return 0;
