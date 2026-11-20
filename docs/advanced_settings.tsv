@@ -798,3 +798,4 @@ DM_NVN_SYNC_EARLY	developer	Diagnostics			text			both
 DM_VK_UB_SNAP	developer	Diagnostics			text			both							
 DM_VK_BAR_MERGE	developer	Diagnostics			text			both							
 DM_FSTEP_PROBE_STEP	developer	Diagnostics			text			both							
+DM_FSTEP_GPU_AGE	developer	Diagnostics			text			both							

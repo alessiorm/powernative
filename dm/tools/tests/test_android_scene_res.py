@@ -48,9 +48,9 @@ class Wiring(unittest.TestCase):
 
     def test_oot_presets(self):
         s = scene_of('0400486024DEC000')
-        self.assertEqual([p.split('|')[0] for p in s.split(';')], ['720p', '720p-min', '540p', '480p', '360p'])
+        self.assertEqual([p.split('|')[0] for p in s.split(';')], ['720p', '720p-min', '540p', '480p', '360p-safe', '360p'])
         self.assertTrue(all('|' in p and p.split('|')[1] for p in s.split(';')), s)
-        self.assertEqual([tuple(p.split('|')[2:]) for p in s.split(';')], [('0.6133', 'fixed'), ('0.6133', 'floor'), ('0.46875', 'fixed'), ('0.4166667', 'fixed'), ('0.3125', 'fixed')],
+        self.assertEqual([tuple(p.split('|')[2:]) for p in s.split(';')], [('0.6133', 'fixed'), ('0.6133', 'floor'), ('0.46875', 'fixed'), ('0.4166667', 'fixed'), ('0.3334', 'fixed'), ('0.3125', 'fixed')],
                          'each row\'s scale and mode, for the migration to presets (ResPresets.current)')
 
     def test_starfox_args(self):

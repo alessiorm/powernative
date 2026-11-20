@@ -338,6 +338,7 @@ typedef struct vka_img {
     // The texture cache's own bookkeeping (vka_tex.c "Live images"): its place in the live list + 1 (0: not in it), the next live image in its storage address's chain,
     // and the video pool registrations count (dm_codec_video_epoch) at which it was last checked for lying in a video pool
     int live_ix; struct vka_img *mnext; uint64_t vep;
+    uint8_t in_pool;
     uint32_t smap_n;   // its entries in the serial map (vka_smap.h: vksm_del_im stops after them), under g_tmu
 } vka_img;
 // Texture level lv as a level of im (a sparse or soft texture's image starts at level im->base): 0 when the image does not hold it
@@ -387,6 +388,7 @@ VkDescriptorSetLayout vka_bindless_layout(void);
 void vka_barrier_at(VkCommandBuffer cb, const char *file, int line);   // a full memory barrier (the replay orders every transfer op after the previous one)
 int vka_xfer_bar_def(void);
 void vka_xfer_barrier(VkCommandBuffer cb);
+void vka_xfer_flush(VkCommandBuffer cb, int kind);   // DM_VK_XFER_BAR=2: 0 = pass, 1 = dispatch, 2 = transfer, 3 = full/commit
 void vka_xfer_flush(VkCommandBuffer cb, int kind);   // DM_VK_XFER_BAR=2: 0 = pass, 1 = dispatch, 2 = transfer, 3 = full/commit
 void vka_xp_ts(VkCommandBuffer cb, int site);   // DM_VK_XP_TS experiment (vka_tex.c)
 #define vka_barrier(cb) vka_barrier_at(cb, __FILE_NAME__, __LINE__)   // the site names the step that ends there in DM_VK_GPUPROF's report (vka_gprof.c)
@@ -638,7 +640,9 @@ int vka_texstats_desc_new(uint64_t fs, int bind, int tid);   // 1 = log this inp
 int vka_texstats_table_new(int tid);   // 1 = scan this texture (DM_VK_TEX_STATS): not yet scanned this frame
 vka_img *vka_tex_id_img(int id, VkCommandBuffer cb);
 int vka_tex_id_sub(int id, VkCommandBuffer cb, vka_img **im, uint32_t *lv0, uint32_t *nlv, uint32_t *l0, uint32_t *nl);   // DM_VK_PASS_BAR=4: the image and levels / layers a texture ID samples
-void vka_def_hook(VkCommandBuffer cb);   // DM_VK_PASS_BAR=4 (vka_draw.c): a deferred pass-end barrier made before a command other than the next pass (vka_enc.c)
+void vka_def_hook(VkCommandBuffer cb);   // DM_VK_PASS_BAR=4/6 (vka_draw.c): a deferred pass-end barrier made before a command other than the next pass (vka_enc.c)
+void vka_def_ct_hook(VkCommandBuffer cb);   // DM_VK_PASS_BAR=4/6: before dispatch/transfer (6 leaves g_def intact for passes, vka_ct_hook handles compute/transfer)
+void vka_def_clear_full(VkCommandBuffer cb);   // DM_VK_PASS_BAR=6: a full barrier already syncs pending passes
 void vka_ct_hook(VkCommandBuffer cb, int kind);    // DM_VK_PASS_BAR=5 (vka_draw.c): the pass ends' compute / transfer barrier before a dispatch or transfer (vka_enc.c)
 void vka_ub_carry_flush(void);   // DM_VK_UB_CARRY (vka_draw.c): inline uniform updates carried past their pass, into guest RAM now (no pass open)
 void vka_tex_id_dump(int id);

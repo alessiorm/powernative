@@ -110,6 +110,7 @@ scene_scale	720p	0.6133	fixed	Fixed 0.6133
 scene_scale	720p-min	0.6133	floor	At least 0.6133 (dynamic)
 scene_scale	540p	0.46875	fixed	Fixed 0.46875
 scene_scale	480p	0.4166667	fixed	Fixed 0.4167
+scene_scale	360p-safe	0.3334	fixed	Fixed 0.3334
 scene_scale	360p	0.3125	fixed	Fixed 0.3125
 # Game settings > Aspect ratio (dm/games/README.md "Aspect ratio without a variant"): the picture shapes the 3D cameras follow (dm/host/android/oot_wide.c, patches.py OBS rows). The picture
 # is fitted at that shape (DM_VK_PICTURE_ASPECT) and the cameras take the same ratio; 16:9 stays the default. HUD, menus and movies keep their 16:9 layout (README.md "Aspect ratio")
