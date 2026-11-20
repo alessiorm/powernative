@@ -30,6 +30,7 @@ static void nq_job_free(nq_job *j) {
 // The Vulkan replay records a submission on its own thread after mtl_exec returns (vka_worker.c keeps the handle), so the bytes and the job's snapshot copies
 // (programs, textures the bytes point at) must outlive that: freed once the submission's fence is done (vka_after), not when this thread moves on
 void vka_after(uint64_t fence, void (*fn)(void *), void *arg);
+int vka_oq_immediate_sync(void);
 static void nq_job_free_cb(void *j) { nq_job_free(j); }
 #define NQ_JOB_FREE(j, f) vka_after((f), nq_job_free_cb, (j))
 #define NQ_BYTES_FREE(b, f) do { if ((f) && (b)) vka_after((f), free, (b)); else free(b); } while (0)
@@ -282,7 +283,19 @@ static void nq_flatten(nq_job **jp,const uint8_t *p,unsigned depth) {
             if(!cap_rec_fields(h.op,n->bytes+offset+8,h.size,&nq_snapshot_ops,j)) die("queue snapshot: unknown command %u",h.op);
             if(nq_os_on && h.op<OP_COUNT_) { nq_os_ns[h.op]+=now_ns()-ot0; nq_os_n[h.op]++; nq_os_b[h.op]+=h.size; }
             if(h.op==OP_SIGNAL_EVENT) { memcpy(&n->event,a,8); memcpy(&n->mode,a+8,4); memcpy(&n->value,a+12,4); nq_end(j); nq_append(j,NQ_FENCE)->receipt=nq_new(); }
-            else if(nq_st && nq_st->every && ++nq_st->since>=nq_st->every) nq_cut(jp);   // the record is copied and its snapshots taken: a part may end here
+            else {
+#ifdef __ANDROID__
+                if(h.op==OP_REPORT_COUNTER && h.size>=24) {
+                    uint64_t ct, ad; memcpy(&ct, a, 8); memcpy(&ad, a + 8, 8);
+                    if(ct==NVN_COUNTER_TYPE_SAMPLES_PASSED && ad && vka_oq_immediate_sync()) {
+                        uint64_t g=guest_ns(); if(!g) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts); g=(uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec; }
+                        uint64_t rec[2]={1, nvn_timestamp_from_ns(g)};
+                        memcpy((void *)(uintptr_t)ad, rec, sizeof rec);
+                    }
+                }
+#endif
+                if(nq_st && nq_st->every && ++nq_st->since>=nq_st->every) nq_cut(jp);   // the record is copied and its snapshots taken: a part may end here
+            }
         }
         p+=h.size;
     }

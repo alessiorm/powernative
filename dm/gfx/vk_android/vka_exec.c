@@ -204,7 +204,7 @@ static void post(pop o) {
 // The replay statistics (DM_VK_STATS) print "occlusion queries per frame: ..."
 enum { OQ_N = 16384, OQ_RB = 256 };   // queries in the ring; results read at a time
 static struct { VkQueryPool pool; int precise; PFN_vkCmdBeginQuery begin; PFN_vkCmdEndQuery end; PFN_vkResetQueryPool hreset; PFN_vkGetQueryPoolResults get; } OQ;
-static int g_oq = -1;                           // 1 counted; 0 the constant 1 (DM_VK_OCCLUSION=0, no device, no host query reset or no pool); -1 not decided yet
+static _Atomic int g_oq = -1;                   // 1 counted; 0 the constant 1 (DM_VK_OCCLUSION=0, no device, no host query reset or no pool); -1 not decided yet
 static int g_oq_count, g_oq_fresh, g_oq_open;   // a samples-passed reset came (draws count); a reset since the last report (its count starts from 0); a query is active in the open pass
 static uint32_t g_oq_lost;                      // draws of the segment that count 1 sample each (no query, or skipped by the replay)
 static uint64_t g_oq_head, g_oq_seg0;           // the next query's sequence number; the segment's first
@@ -212,26 +212,36 @@ static _Atomic uint64_t g_oq_ready;             // queries below it are reset an
 static uint64_t g_oq_acc; static pthread_mutex_t g_oq_mu = PTHREAD_MUTEX_INITIALIZER;   // the running count (post_run; vka_fence_cpu may run a submission's effects on another thread)
 static uint64_t g_oqs_reset, g_oqs_rep, g_oqs_const, g_oqs_q, g_oqs_full, g_oqs_skip, g_oqs_fly; static _Atomic uint64_t g_oqs_unav, g_oqs_zero;   // statistics (oq_stats)
 static int oq_on(void) {
-    if (g_oq >= 0) return g_oq;
-    g_oq = 0;
-    if (!vka_ok()) { VRED("occlusion queries: no device: every samples-passed report writes 1"); return 0; }
+    int cur = atomic_load_explicit(&g_oq, memory_order_acquire);
+    if (cur >= 0) return cur;
+    int val = 0;
+    if (!vka_ok()) { VRED("occlusion queries: no device: every samples-passed report writes 1"); atomic_store_explicit(&g_oq, 0, memory_order_release); return 0; }
     // Off by default on Imagination's driver: each submission with queries makes it kick an empty tile render and a compute job per query batch (simpleperf, Pixel 10 Pro XL:
     // 37 % of the replay thread in vkQueueSubmit). Donkey Kong Bananza 13 -> 22 fps, GPU 65 -> 26 ms a frame; off is the behaviour before 2026-11-08
-    if (!VKA_ENV("DM_VK_OCCLUSION", V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY)) { VLOG("occlusion queries: off (DM_VK_OCCLUSION=0, default on PowerVR): every samples-passed report writes 1"); return 0; }
+    if (!VKA_ENV("DM_VK_OCCLUSION", V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY)) { VLOG("occlusion queries: off (DM_VK_OCCLUSION=0, default on PowerVR): every samples-passed report writes 1"); atomic_store_explicit(&g_oq, 0, memory_order_release); return 0; }
     VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
     vk.vkGetPhysicalDeviceFeatures2(V.pd, &f2);   // (the device was made with every feature it has: vka_dev.c)
     OQ.begin = (PFN_vkCmdBeginQuery)vk.vkGetDeviceProcAddr(V.dev, "vkCmdBeginQuery"); OQ.end = (PFN_vkCmdEndQuery)vk.vkGetDeviceProcAddr(V.dev, "vkCmdEndQuery");
     OQ.hreset = (PFN_vkResetQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkResetQueryPool"); OQ.get = (PFN_vkGetQueryPoolResults)vk.vkGetDeviceProcAddr(V.dev, "vkGetQueryPoolResults");
     PFN_vkCreateQueryPool create = (PFN_vkCreateQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCreateQueryPool");
-    if (!f12.hostQueryReset || !OQ.hreset) { VRED("occlusion queries: the device has no host query reset: every samples-passed report writes 1"); return 0; }
+    if (!f12.hostQueryReset || !OQ.hreset) { VRED("occlusion queries: the device has no host query reset: every samples-passed report writes 1"); atomic_store_explicit(&g_oq, 0, memory_order_release); return 0; }
     OQ.precise = f2.features.occlusionQueryPrecise != 0;
     VkQueryPoolCreateInfo ci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_OCCLUSION, .queryCount = OQ_N};
     VkResult r = create && OQ.begin && OQ.end && OQ.get ? create(V.dev, &ci, NULL, &OQ.pool) : VK_ERROR_FEATURE_NOT_PRESENT;
-    if (r) { OQ.pool = VK_NULL_HANDLE; VRED("occlusion queries: no query pool (%d): every samples-passed report writes 1", r); return 0; }
+    if (r) { OQ.pool = VK_NULL_HANDLE; VRED("occlusion queries: no query pool (%d): every samples-passed report writes 1", r); atomic_store_explicit(&g_oq, 0, memory_order_release); return 0; }
     OQ.hreset(V.dev, OQ.pool, 0, OQ_N); atomic_store(&g_oq_ready, OQ_N);
     VLOG("occlusion queries: counted on the GPU (%s; a ring of %d; DM_VK_OCCLUSION=0: the constant 1)", OQ.precise ? "precise counts" : "not precise: a nonzero count for any sample", OQ_N);
-    return g_oq = 1;
+    val = 1;
+    atomic_store_explicit(&g_oq, val, memory_order_release);
+    return val;
+}
+int vka_oq_immediate_sync(void) {
+    if (VKA_ENV("DM_VK_OQ_IMMEDIATE", 0) != 2) return 0;
+    int cur = atomic_load_explicit(&g_oq, memory_order_acquire);
+    if (cur >= 0) return cur == 0;
+    if (!vka_ok()) return 0;
+    return !VKA_ENV("DM_VK_OCCLUSION", V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY);
 }
 typedef struct { VkCommandBuffer cb; uint32_t q, end; } oq_arg;
 static void oq_cmd(const void *a) { oq_arg w; memcpy(&w, a, sizeof w); if (w.end) OQ.end(w.cb, OQ.pool, w.q); else OQ.begin(w.cb, OQ.pool, w.q, OQ.precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0); }
@@ -299,7 +309,7 @@ static void oq_stats(char *b, size_t n, double frames) {   // every 300 frames w
     uint64_t un = atomic_load(&g_oqs_unav), ze = atomic_load(&g_oqs_zero);
     b[0] = 0;
     if (frames > 0 && (g_oqs_reset != r0 || g_oqs_rep != p0)) {
-        if (g_oq != 1) snprintf(b, n, "occlusion queries per frame (not counted: %s): %.1f samples-passed resets, %.1f reports, each written 1", g_oq < 0 ? "not decided yet" : "DM_VK_OCCLUSION=0 or no query pool",
+        if (g_oq != 1) snprintf(b, n, "occlusion queries per frame (not counted: %s): %.1f samples-passed resets, %.1f reports, each written 1", atomic_load_explicit(&g_oq, memory_order_relaxed) < 0 ? "not decided yet" : "DM_VK_OCCLUSION=0 or no query pool",
                                 (g_oqs_reset - r0) / frames, (g_oqs_rep - p0) / frames);
         else snprintf(b, n, "occlusion queries per frame (counted, %s): %.1f samples-passed resets, %.1f reports (%.1f written 1: before any reset or without the GPU; %.1f counted read 0 samples), "
                       "%.1f queries begun, %.1f draws counted 1 without a query (%.1f with the ring full, %.1f skipped by the replay), %.1f results not available after their fence (counted 1); "
@@ -1714,13 +1724,16 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
                 if (!vka_enc_call(seg_write, &w, sizeof w)) seg_write(&w);
                 vka_rp_note_ts();
             }
+            int oq_imm = VKA_ENV("DM_VK_OQ_IMMEDIATE", 0);
             int counted = t == NVN_COUNTER_TYPE_SAMPLES_PASSED && oq_report(ad, (uint32_t)t);   // (Occlusion queries: its record is written by oq_done)
             if (q) g_slot_nq[g_sq_base / SEGQ] = g_sq_n;
             // With DM_NVN_SYNC_EARLY=1, frame N waits on frame N-2's fence instead of N-1's (nvn_queue.inc ~438), so the game reads N-1's occlusion report before N-1's fence finishes.
-            // For uncounted SAMPLES_PASSED (!counted), DM_VK_OQ_IMMEDIATE=1 writes {1, ticks} at record time and skips post() so the game never sees stale memory before N-1's fence.
-            if (!counted && t == NVN_COUNTER_TYPE_SAMPLES_PASSED && VKA_ENV("DM_VK_OQ_IMMEDIATE", 0)) {
-                uint64_t rec[2] = {1, nvn_timestamp_from_ns(report_ns())};
-                if (ad) memcpy((void *)(uintptr_t)ad, rec, sizeof rec);
+            // For uncounted SAMPLES_PASSED (!counted): DM_VK_OQ_IMMEDIATE=1 writes {1, ticks} at replay record time; =2 already wrote it synchronously in nq_flatten and skips both replay write and post().
+            if (!counted && t == NVN_COUNTER_TYPE_SAMPLES_PASSED && oq_imm) {
+                if (oq_imm == 1) {
+                    uint64_t rec[2] = {1, nvn_timestamp_from_ns(report_ns())};
+                    if (ad) memcpy((void *)(uintptr_t)ad, rec, sizeof rec);
+                }
             } else if (!counted) post((pop){2, 0, q, (uint32_t)t, ad, q ? atomic_load(&g_slot_use[g_sq_base / SEGQ]) : 0});
             if (DM_GAME_RENDER_COND) rc_note(ad, t == NVN_COUNTER_TYPE_TIMESTAMP || t == NVN_COUNTER_TYPE_TIMESTAMP_TOP ? RCK_TS : counted ? RCK_OQ : RCK_CONST);
             if (atomic_load_explicit(&g_synclog, memory_order_relaxed) > 0) VLOG("sync report: frame %llu type %llu at draw %llu of the submission, part %d, recording at %.2f ms", (unsigned long long)g_frame,
