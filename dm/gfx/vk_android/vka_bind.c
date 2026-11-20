@@ -33,7 +33,11 @@ static unsigned ubo_elem(const dmsh_vk_bind *b, unsigned k) { return b->count > 
 #define HANDLE_NONE 0xffffffffu
 static int slot_tid(uint64_t h) { return (uint32_t)h == HANDLE_NONE ? 0 : (int)(h & 0xfffff); }   // a texture slot's or c2 handle's texture ID
 static int ubo_tex_id(const vka_bstate *s, uint32_t h) { int t = (int)(h & 0xfffff); return t && h != HANDLE_NONE ? t + s->tex_base : 0; }
-static int ubo_samp_id(const vka_bstate *s, uint32_t h) { if (h == HANDLE_NONE) return 0; int x = (int)(h >> 20); return x ? x + s->samp_base : 0; }
+// A handle's sampler of pool slot 0 (VKA_SID_POOL_ZERO): the driver fills slot 0 of every sampler pool itself (linear, no mipmaps, clamp to edge), so a handle that names a texture
+// and sampler 0 samples with that, not with the empty slot's sampler (vka_samp_default, nearest). The Witcher 3 samples its glyph atlas that way; with the nearest sampler thin
+// strokes of the text dropped out. A handle of 0 is no binding. After upstream nxnative (#3049)
+static int ubo_samp_id(const vka_bstate *s, uint32_t h) { if (h == HANDLE_NONE) return 0; int x = (int)(h >> 20); return x ? x + s->samp_base : h ? VKA_SID_POOL_ZERO : 0; }
+static int bound_sid(uint64_t h) { if ((uint32_t)h == HANDLE_NONE) return 0; int x = (int)(h >> 20 & 0x3fff); return x || !h ? x : VKA_SID_POOL_ZERO; }
 
 // A bound handle's sampler ID with its pool's base (hle_nvn.c bind_handles): 14 bits, the size of the sampler table (vka_tex.c mtl_reg_samp, 4 pools of 4096). Cut to
 // the 12 bits of a pool's own IDs, a sampler of a second pool became the first pool's entry of the same number: Fire Emblem: Three Houses draws its interface with a
@@ -42,13 +46,13 @@ static int ubo_samp_id(const vka_bstate *s, uint32_t h) { if (h == HANDLE_NONE) 
 // The sampler half of a combined image sampler (skind, sreg, soff); element k of an array
 static int samp_of(const vka_bstate *s, int st, const dmsh_vk_bind *b, unsigned k, vka_read_fn rd, void *ctx) {
     switch (b->skind) {
-    case DMSH_VK_KIND_SAMP_TEX: return b->sreg >= 0 && b->sreg < VKA_NTEX ? SID_OF(s->tex[st][b->sreg]) : 0;
+    case DMSH_VK_KIND_SAMP_TEX: return b->sreg >= 0 && b->sreg < VKA_NTEX ? bound_sid(s->tex[st][b->sreg]) : 0;
     case DMSH_VK_KIND_SAMP: return b->sreg >= 0 && b->sreg < 128 ? SID_OF(s->samp[st][b->sreg]) : 0;
     case DMSH_VK_KIND_SAMP_ID: return b->sreg > 0 ? b->sreg : 0;   // a constant of the shader (nvn_mtl.m NVN_RB_SAMPI): taken as it is
     case DMSH_VK_KIND_SAMP_UBO: return ubo_samp_id(s, (uint32_t)ubo_word(s, st, b->sreg, b->soff + ubo_elem(b, k), 4, rd, ctx));
     case DMSH_VK_KIND_SAMP_C2A: {   // the handle at c2 byte off + 8 k, ORed with the separate sampler word at soff (nvn_mtl.m NVN_RB_SAMPA)
         uint64_t sw = b->soff != 0xFFFF ? vka_c2_handle(s, st, b->soff) : 0;
-        return SID_OF(vka_c2_handle(s, st, b->off + 8u * k) | sw); }
+        return bound_sid(vka_c2_handle(s, st, b->off + 8u * k) | sw); }
     default: return 0;
     }
 }
