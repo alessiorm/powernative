@@ -2847,6 +2847,7 @@ static VkImageView view_of(const treg_ent *e, vka_img *im, int vt_want, int stor
     } else if (vt == VK_IMAGE_VIEW_TYPE_1D || vt == VK_IMAGE_VIEW_TYPE_2D) na = 1;
     else if (vt == VK_IMAGE_VIEW_TYPE_3D) { a0 = 0; na = 1; }
     VkImageAspectFlags asp = im->aspect == VK_IMAGE_ASPECT_COLOR_BIT ? VK_IMAGE_ASPECT_COLOR_BIT : e->t.stencil || (v && v->set_dsmode && v->dsmode) ? VK_IMAGE_ASPECT_STENCIL_BIT : im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_STENCIL_BIT;
+    im->sampled_read = 1; if (im->par) im->par->sampled_read = 1;
     return vka_view(im, ovr ? ovr : e->img || storage ? f.vk : f.view, vt, asp, l0, nl, a0, na, storage ? NULL : &m);
 }
 
@@ -3077,6 +3078,7 @@ VkImageView vka_tex_id_view_rec(int id, VkCommandBuffer cb, uint8_t dim, int sto
     vmemo *m = vm_slot(id, dim);
     if (vm_hit(m, id, dim)) {
         if (m->im) {
+            m->im->sampled_read = 1; if (m->im->par) m->im->par->sampled_read = 1;
             uint64_t f = g_rec_active ? g_rec_frame : vka_frame(), fn = g_rec_active ? g_rec_fence : vka_fence_last();
             if (m->im->last_frame != f) m->im->last_frame = f;
             if (m->im->last_fence != fn) m->im->last_fence = fn;
@@ -3109,6 +3111,7 @@ int vka_tex_id_peek_rec(int id, uint8_t dim, VkImageView *vo, int *clso, int *in
     *clso = m->cls;
     if (imo) *imo = m->im;
     if (!ip) {
+        m->im->sampled_read = 1; if (m->im->par) m->im->par->sampled_read = 1;
         uint64_t f = g_rec_active ? g_rec_frame : vka_frame(), fn = g_rec_active ? g_rec_fence : vka_fence_last();
         if (m->im->last_frame != f) m->im->last_frame = f;
         if (m->im->last_fence != fn) m->im->last_fence = fn;

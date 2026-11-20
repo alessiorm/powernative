@@ -43,6 +43,7 @@ static int inst_device_ok(void) {
 static int g_vattr_clear = 1;   // DM_VK_VATTR_CLEAR: a BindVertexAttribState replaces the whole attribute state, as the Metal backend does (S.nattr = b->n);
                                 // 0 = the old merge, where the attributes past its count keep the earlier binds' formats and offsets
 uint64_t vka_n_rp;   // render passes the draws opened (vka_exec.c replay statistics)
+static uint64_t g_sdc_depth, g_sdc_color, g_sdc_passes;
 static uint64_t g_draws, g_skipped, g_dispatches;
 static uint64_t g_skip_dev[VKS_N];   // the skips the warning counts by cause (vka_skipwarn.h: the device's, shaders missing from the pack), also counted in g_skipped; read by vka_draw_skips
 // The cause of a draw or dispatch skipped for its shaders (resolve's bad): a shader the pack's library does not have (VKA_BAD_MISSING) is the pack's, not the driver's
@@ -367,7 +368,7 @@ int vka_classic_rp(void) {   // decided once, after the device is made (V.imagel
         if (on) VLOG("classic render passes (DM_VK_CLASSIC_RP)"); else if (want) VRED("classic render passes (DM_VK_CLASSIC_RP) need imagelessFramebuffer, which this device lacks: dynamic rendering"); }
     return on > 0;
 }
-typedef struct { VkFormat cf[8]; uint32_t n; VkFormat ds; uint32_t d, s, samples, clear, dont_care; } rpkey;   // clear / dont_care: bit i colour i, bit 8 depth, bit 9 stencil
+typedef struct { VkFormat cf[8]; uint32_t n; VkFormat ds; uint32_t d, s, samples, clear, dont_care, store_dc; } rpkey;   // clear / dont_care / store_dc: bit i colour i, bit 8 depth, bit 9 stencil
 // Every shape's render pass is kept for the run (the pipelines made against it hold no reference, but each pass begun with it does until its fence): the list grows, so a
 // shape past any cap never makes a new VkRenderPass per pass (the 256-entry array this was did, and leaked one at each)
 typedef struct { rpkey k; VkRenderPass rp; } rpent;
@@ -380,13 +381,16 @@ static VkRenderPass rp_obtain(const rpkey *k) {
     for (uint32_t i = 0; i < k->n; i++) {
         if (k->cf[i] == VK_FORMAT_UNDEFINED) { cr[i] = (VkAttachmentReference){VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_GENERAL}; continue; }
         VkAttachmentLoadOp lo = k->clear >> i & 1 ? VK_ATTACHMENT_LOAD_OP_CLEAR : k->dont_care >> i & 1 ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
-        at[na] = (VkAttachmentDescription){0, k->cf[i], sc, lo, VK_ATTACHMENT_STORE_OP_STORE,
+        VkAttachmentStoreOp so = k->store_dc >> i & 1 ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+        at[na] = (VkAttachmentDescription){0, k->cf[i], sc, lo, so,
                                            VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
         cr[i] = (VkAttachmentReference){na++, VK_IMAGE_LAYOUT_GENERAL};
     }
     if (k->ds) {
-        at[na] = (VkAttachmentDescription){0, k->ds, sc, k->d && (k->clear >> 8 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE,
-                                           k->s && (k->clear >> 9 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
+        VkAttachmentStoreOp dso = k->d && (k->store_dc >> 8 & 1) ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+        VkAttachmentStoreOp sso = k->s && (k->store_dc >> 9 & 1) ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+        at[na] = (VkAttachmentDescription){0, k->ds, sc, k->d && (k->clear >> 8 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, dso,
+                                           k->s && (k->clear >> 9 & 1) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD, sso, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL};
         dr = (VkAttachmentReference){na++, VK_IMAGE_LAYOUT_GENERAL};
     }
     VkSubpassDescription sd = {0, VK_PIPELINE_BIND_POINT_GRAPHICS, 0, NULL, k->n, cr, NULL, k->ds ? &dr : NULL, 0, NULL};
@@ -999,6 +1003,15 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
         }
     }
     vka_tex_feedback(fb_im, fb_lv, nfb);
+    { uint64_t cf = vka_frame(); for (int fi = 0; fi < nfb; fi++) if (fb_im[fi] && fb_im[fi]->dc_seen_frame != cf) { fb_im[fi]->dc_seen_frame = cf; if (fb_im[fi]->dc_frames < 255) fb_im[fi]->dc_frames++; } }
+    uint32_t dc_mask = vka_exec_store_dc(rt, has_rt, w, h);
+    if (R.nbc) dc_mask &= ~0xffu;
+    g_sdc_passes++;
+    if (dc_mask) {
+        for (int i = 0; i < n; i++) if (ca[i].imageView && (dc_mask >> i & 1)) { ca[i].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; g_sdc_color++; }
+        if (dp && (dc_mask >> 8 & 1)) { da.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; g_sdc_depth++; }
+        if (sp && (dc_mask >> 9 & 1)) { sa.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; if (!(dp && (dc_mask >> 8 & 1))) g_sdc_depth++; }
+    }
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = R.area, .layerCount = layers, .colorAttachmentCount = (uint32_t)n, .pColorAttachments = ca,
                           .pDepthAttachment = dp, .pStencilAttachment = sp};
     if (vka_gp_active) {   // DM_VK_GPUPROF: what the pass is, for the step it ends
@@ -1019,11 +1032,13 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
             k.cf[i] = R.cf[i];
             if (ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) k.clear |= 1u << i;
             else if (ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE) k.dont_care |= 1u << i;
+            if (ca[i].storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE) k.store_dc |= 1u << i;
             fk.a[na] = fb_att(s_im[i], s_lv[i], s_nl[i], R.cf[i]); views[na] = ca[i].imageView; cv[na++] = ca[i].clearValue;
         }
         if (dp || sp) {
             k.ds = R.df ? R.df : R.sf; k.d = dp != NULL; k.s = sp != NULL;
             if (dp && dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) k.clear |= 1u << 8; if (sp && sp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) k.clear |= 1u << 9;
+            if (dp && dp->storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE) k.store_dc |= 1u << 8; if (sp && sp->storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE) k.store_dc |= 1u << 9;
             fk.a[na] = fb_att(s_im[8], s_lv[8], s_nl[8], k.ds); views[na] = da.imageView;
             cv[na].depthStencil.depth = da.clearValue.depthStencil.depth; cv[na++].depthStencil.stencil = sa.clearValue.depthStencil.stencil;
         }
@@ -1103,6 +1118,10 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
         VLOG("passes reopened over the same targets per frame, by what ended the one before:%s", w);
         memset(g_why, 0, sizeof g_why);
     }
+    if (frames > 0 && (VKA_ENV("DM_VK_STORE_DC", 0) || g_sdc_depth || g_sdc_color)) {
+        VLOG("store_dc: %llu depth, %llu color discarded / %llu passes", (unsigned long long)g_sdc_depth, (unsigned long long)g_sdc_color, (unsigned long long)g_sdc_passes);
+    }
+    g_sdc_depth = g_sdc_color = g_sdc_passes = 0;
     if (frames <= 0 || g_bar_in == i0) { if (n) b[0] = 0; i0 = g_bar_in; k0 = g_bar_kept; l0 = g_bar_late; return; }
     snprintf(b, n, "game barriers inside a draw pass per frame: %.1f, %.1f taken inside it (DM_VK_BAR_KEEP), %.1f of those ended it later at a draw sampling its targets or writing memory",
              (g_bar_in - i0) / frames, (g_bar_kept - k0) / frames, (g_bar_late - l0) / frames);
@@ -1760,6 +1779,7 @@ VkImageView placeholder(uint8_t dim, int storage) {
     }
     static const VkFormat f[3] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SINT, VK_FORMAT_R8G8B8A8_UINT};
     uint32_t na = vt == VK_IMAGE_VIEW_TYPE_CUBE || vt == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY ? 6 : vt == VK_IMAGE_VIEW_TYPE_2D_ARRAY || vt == VK_IMAGE_VIEW_TYPE_1D_ARRAY ? (*pim)->layers : 1;
+    (*pim)->sampled_read = 1;
     return cache[storage][vt][cls] = vka_view(*pim, f[cls], vt, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, na, NULL);
 }
 
