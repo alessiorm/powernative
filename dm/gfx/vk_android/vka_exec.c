@@ -1788,7 +1788,20 @@ static int dc_full_scissor(int has_sc, const p_scissor *sc, uint32_t w, uint32_t
 }
 uint32_t vka_exec_store_dc(const p_set_rt *rt, int has_rt, uint32_t pw, uint32_t ph) {
     int mode = VKA_ENV("DM_VK_STORE_DC", 0);
-    if (mode <= 0 || !has_rt || !g_exec_p || !rt) return 0;
+    if (mode <= 0 || !has_rt || !rt) return 0;
+    if (mode >= 3) {
+        uint32_t mask = 0;
+        if (rt->depth) mask |= (1u << 8) | (1u << 9);
+        if (mode >= 4) {
+            int nc = rt->n < 8 ? rt->n : 8;
+            for (int i = 0; i < nc; i++) {
+                const tex_t *t = rt->color[i];
+                if (t && !vka_is_window_tex(t->serial)) mask |= 1u << i;
+            }
+        }
+        return mask;
+    }
+    if (!g_exec_p) return 0;
     uint32_t cand = 0;
     const tex_t *ctex[10] = {0};
     if (rt->depth) {

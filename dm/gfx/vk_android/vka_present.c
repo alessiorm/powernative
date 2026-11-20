@@ -1075,7 +1075,9 @@ uint64_t vka_present_reserve(void) {
     pthread_mutex_unlock(&g_pmu);
     return tk;
 }
+void mtl_xv_window_tex(uint64_t serial);
 void vka_present_fill(uint64_t tk, const tex_t *t, double period_s, const int crop[4]) {
+    if (t && t->serial && !vka_is_window_tex(t->serial)) mtl_xv_window_tex(t->serial);
     vka_layer_poll();   // (a layer the packer made while the game runs: vka_shader.c)
     vka_perf_frame(period_s);
     pthread_mutex_lock(&g_pmu);
@@ -1110,7 +1112,23 @@ int mtl_display_hz(void) { return !g_surf ? 0 : g_refresh_ns ? (int)(1e9 / g_ref
 uint64_t vka_refresh_ns(void) { return g_refresh_ns; }   // the panel's refresh period (display timing; 0 = not known). Present thread
 int mtl_fps_target(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_FPS"); v = e && (atoi(e) == 30 || atoi(e) == 60) ? atoi(e) : 60; } return v; }
 uint64_t mtl_drawable_ns_take(void) { uint64_t v = g_drawable_ns; g_drawable_ns = 0; return v; }
-void mtl_xv_window_tex(uint64_t serial) { (void)serial; }
+static uint64_t g_win_tex[128];
+static _Atomic int g_nwin_tex;
+static pthread_mutex_t g_win_mu = PTHREAD_MUTEX_INITIALIZER;
+void mtl_xv_window_tex(uint64_t serial) {
+    if (!serial) return;
+    pthread_mutex_lock(&g_win_mu);
+    int n = atomic_load_explicit(&g_nwin_tex, memory_order_relaxed);
+    for (int i = 0; i < n; i++) if (g_win_tex[i] == serial) { pthread_mutex_unlock(&g_win_mu); return; }
+    if (n < 128) { g_win_tex[n] = serial; atomic_store_explicit(&g_nwin_tex, n + 1, memory_order_release); }
+    pthread_mutex_unlock(&g_win_mu);
+}
+int vka_is_window_tex(uint64_t serial) {
+    if (!serial) return 0;
+    int n = atomic_load_explicit(&g_nwin_tex, memory_order_acquire);
+    for (int i = 0; i < n; i++) if (g_win_tex[i] == serial) return 1;
+    return 0;
+}
 // No display link on Android: hle_nvn.c paces acquires by its own clock, and FIFO plus display timing hold each image on screen
 int mtl_link_active(void) { return 0; }
 int mtl_link_rate(void) { return 0; }
