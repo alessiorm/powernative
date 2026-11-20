@@ -337,6 +337,10 @@ static uint64_t sh_get(uint32_t qi, uint32_t use, PFN_vkGetQueryPoolResults get)
         return t; }
     return 0;
 }
+static uint64_t report_ns(void) {
+    uint64_t g = guest_ns(); if (!g) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); g = (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+    return g;
+}
 static void post_run(void *ops_, int n) {   // the completion thread, in submission order, before the fence reads as done
     pop *ops = ops_;
     for (int i = 0; i < n; i++) if (ops[i].kind < 1 || ops[i].kind > 7) {   // (diagnostic: an op array that is not one, see vka_dev.c's checks of the post records)
@@ -344,7 +348,7 @@ static void post_run(void *ops_, int n) {   // the completion thread, in submiss
                                                                    i, n, ops[i].kind, (unsigned long long)ops[i].addr);
         return;
     }
-    uint64_t g = guest_ns(); if (!g) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); g = (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+    uint64_t g = report_ns();
     uint64_t ticks = nvn_timestamp_from_ns(g);
     uint64_t gq[SEGQ], tmax = 0; int nq = 0;   // segment timestamps: each report's GPU time, the latest of them
     for (int i = 0; i < n && g_sqp; i++) if (ops[i].kind == 2 && ops[i].v) {
@@ -1712,7 +1716,12 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
             }
             int counted = t == NVN_COUNTER_TYPE_SAMPLES_PASSED && oq_report(ad, (uint32_t)t);   // (Occlusion queries: its record is written by oq_done)
             if (q) g_slot_nq[g_sq_base / SEGQ] = g_sq_n;
-            if (!counted) post((pop){2, 0, q, (uint32_t)t, ad, q ? atomic_load(&g_slot_use[g_sq_base / SEGQ]) : 0});
+            // With DM_NVN_SYNC_EARLY=1, frame N waits on frame N-2's fence instead of N-1's (nvn_queue.inc ~438), so the game reads N-1's occlusion report before N-1's fence finishes.
+            // For uncounted SAMPLES_PASSED (!counted), DM_VK_OQ_IMMEDIATE=1 writes {1, ticks} at record time and skips post() so the game never sees stale memory before N-1's fence.
+            if (!counted && t == NVN_COUNTER_TYPE_SAMPLES_PASSED && VKA_ENV("DM_VK_OQ_IMMEDIATE", 0)) {
+                uint64_t rec[2] = {1, nvn_timestamp_from_ns(report_ns())};
+                if (ad) memcpy((void *)(uintptr_t)ad, rec, sizeof rec);
+            } else if (!counted) post((pop){2, 0, q, (uint32_t)t, ad, q ? atomic_load(&g_slot_use[g_sq_base / SEGQ]) : 0});
             if (DM_GAME_RENDER_COND) rc_note(ad, t == NVN_COUNTER_TYPE_TIMESTAMP || t == NVN_COUNTER_TYPE_TIMESTAMP_TOP ? RCK_TS : counted ? RCK_OQ : RCK_CONST);
             if (atomic_load_explicit(&g_synclog, memory_order_relaxed) > 0) VLOG("sync report: frame %llu type %llu at draw %llu of the submission, part %d, recording at %.2f ms", (unsigned long long)g_frame,
                                                                            (unsigned long long)t, (unsigned long long)(g_stat_draws - g_sub_draws0), g_nx + 1, ms_now());
