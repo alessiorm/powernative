@@ -122,8 +122,99 @@ __attribute__((visibility("default"))) void nxhost_skip_status(char *buf, size_t
     int p = atomic_load_explicit(&g_skipw_pct, memory_order_acquire);
     if (n) { if (p > 0) snprintf(buf, n, "%d %s", p, g_skipw.causes); else buf[0] = 0; }
 }
+// DM_VK_SYNC_DIAG=1 (live, default 0): periodic (~2 s) breakdown of all remaining GPU->CPU paths (counters, events, T2B, B2B, linear writeback)
+static struct {
+    _Atomic uint64_t t0;
+    _Atomic uint64_t rc_sp_cnt, rc_sp_unc, rc_ts, rc_ts_top, rc_other, rc_other_hi;
+    _Atomic uint32_t rc_other_mask;
+    _Atomic uint64_t sig_n, sig_guest;
+    _Atomic uint64_t t2b_n, t2b_bytes, t2b_guest;
+    _Atomic uint64_t b2b_n, b2b_bytes, b2b_guest;
+    _Atomic uint64_t wb_n, wb_bytes;
+    _Atomic uint64_t post_ev, post_rc, post_oq;
+} g_sdiag;
+enum { SDIAG_ADDRS = 64 };
+static pthread_mutex_t g_sdiag_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_sdiag_addrs[SDIAG_ADDRS];
+static uint32_t g_sdiag_naddr, g_sdiag_uniq;
+
+void vka_sync_diag_wb(uint64_t bytes) {
+    if (!VKA_ENV("DM_VK_SYNC_DIAG", 0)) return;
+    atomic_fetch_add_explicit(&g_sdiag.wb_n, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_sdiag.wb_bytes, bytes, memory_order_relaxed);
+}
+static void sdiag_signal(uint64_t val) {
+    atomic_fetch_add_explicit(&g_sdiag.sig_n, 1, memory_order_relaxed);
+    if (val && vka_addr(val, 4, NULL, NULL, NULL)) atomic_fetch_add_explicit(&g_sdiag.sig_guest, 1, memory_order_relaxed);
+    pthread_mutex_lock(&g_sdiag_mu);
+    int seen = 0;
+    for (uint32_t i = 0; i < g_sdiag_naddr; i++) if (g_sdiag_addrs[i] == val) { seen = 1; break; }
+    if (!seen) {
+        if (g_sdiag_naddr < SDIAG_ADDRS) g_sdiag_addrs[g_sdiag_naddr++] = val;
+        g_sdiag_uniq++;
+    }
+    pthread_mutex_unlock(&g_sdiag_mu);
+}
+static void sdiag_tick(uint64_t f) {
+    if (!VKA_ENV("DM_VK_SYNC_DIAG", 0)) {
+        if (atomic_load_explicit(&g_sdiag.t0, memory_order_relaxed)) atomic_store_explicit(&g_sdiag.t0, 0, memory_order_relaxed);
+        return;
+    }
+    uint64_t now = now_ns(), t0 = atomic_load_explicit(&g_sdiag.t0, memory_order_relaxed);
+    if (!t0) {
+        atomic_store_explicit(&g_sdiag.t0, now, memory_order_relaxed);
+        return;
+    }
+    if (now - t0 < 2000000000ull) return;
+    atomic_store_explicit(&g_sdiag.t0, now, memory_order_relaxed);
+    uint64_t sp_cnt = atomic_exchange_explicit(&g_sdiag.rc_sp_cnt, 0, memory_order_relaxed);
+    uint64_t sp_unc = atomic_exchange_explicit(&g_sdiag.rc_sp_unc, 0, memory_order_relaxed);
+    uint64_t ts = atomic_exchange_explicit(&g_sdiag.rc_ts, 0, memory_order_relaxed);
+    uint64_t ts_top = atomic_exchange_explicit(&g_sdiag.rc_ts_top, 0, memory_order_relaxed);
+    uint64_t rc_oth = atomic_exchange_explicit(&g_sdiag.rc_other, 0, memory_order_relaxed);
+    uint64_t rc_ohi = atomic_exchange_explicit(&g_sdiag.rc_other_hi, 0, memory_order_relaxed);
+    uint32_t rc_omask = atomic_exchange_explicit(&g_sdiag.rc_other_mask, 0, memory_order_relaxed);
+    uint64_t sig_n = atomic_exchange_explicit(&g_sdiag.sig_n, 0, memory_order_relaxed);
+    uint64_t sig_g = atomic_exchange_explicit(&g_sdiag.sig_guest, 0, memory_order_relaxed);
+    uint64_t t2b_n = atomic_exchange_explicit(&g_sdiag.t2b_n, 0, memory_order_relaxed);
+    uint64_t t2b_b = atomic_exchange_explicit(&g_sdiag.t2b_bytes, 0, memory_order_relaxed);
+    uint64_t t2b_g = atomic_exchange_explicit(&g_sdiag.t2b_guest, 0, memory_order_relaxed);
+    uint64_t b2b_n = atomic_exchange_explicit(&g_sdiag.b2b_n, 0, memory_order_relaxed);
+    uint64_t b2b_b = atomic_exchange_explicit(&g_sdiag.b2b_bytes, 0, memory_order_relaxed);
+    uint64_t b2b_g = atomic_exchange_explicit(&g_sdiag.b2b_guest, 0, memory_order_relaxed);
+    uint64_t wb_n = atomic_exchange_explicit(&g_sdiag.wb_n, 0, memory_order_relaxed);
+    uint64_t wb_b = atomic_exchange_explicit(&g_sdiag.wb_bytes, 0, memory_order_relaxed);
+    uint64_t p_ev = atomic_exchange_explicit(&g_sdiag.post_ev, 0, memory_order_relaxed);
+    uint64_t p_rc = atomic_exchange_explicit(&g_sdiag.post_rc, 0, memory_order_relaxed);
+    uint64_t p_oq = atomic_exchange_explicit(&g_sdiag.post_oq, 0, memory_order_relaxed);
+    uint64_t saddrs[4] = {0}; uint32_t nshow = 0, suniq = 0;
+    pthread_mutex_lock(&g_sdiag_mu);
+    suniq = g_sdiag_uniq;
+    nshow = g_sdiag_naddr < 4 ? g_sdiag_naddr : 4;
+    for (uint32_t i = 0; i < nshow; i++) saddrs[i] = g_sdiag_addrs[i];
+    g_sdiag_naddr = g_sdiag_uniq = 0;
+    pthread_mutex_unlock(&g_sdiag_mu);
+    char abuf[128] = "none";
+    if (nshow) {
+        size_t o = 0;
+        for (uint32_t i = 0; i < nshow && o < sizeof abuf; i++)
+            o += (size_t)snprintf(abuf + o, sizeof abuf - o, "%s%#llx", i ? "," : "", (unsigned long long)saddrs[i]);
+    }
+    VLOG("sync_diag (%.2fs, frame %llu): rc[sp_cnt=%llu sp_unc=%llu ts=%llu ts_top=%llu other=%llu(mask=%#x hi=%llu)] "
+         "sig_ev[n=%llu uniq=%u guest=%llu addrs=%s] t2b[n=%llu bytes=%llu guest=%llu] "
+         "b2b[n=%llu bytes=%llu guest=%llu] tex_wb[n=%llu bytes=%llu] post[ev=%llu rc=%llu oq=%llu]",
+         (now - t0) / 1e9, (unsigned long long)f,
+         (unsigned long long)sp_cnt, (unsigned long long)sp_unc, (unsigned long long)ts, (unsigned long long)ts_top,
+         (unsigned long long)rc_oth, rc_omask, (unsigned long long)rc_ohi,
+         (unsigned long long)sig_n, suniq, (unsigned long long)sig_g, abuf,
+         (unsigned long long)t2b_n, (unsigned long long)t2b_b, (unsigned long long)t2b_g,
+         (unsigned long long)b2b_n, (unsigned long long)b2b_b, (unsigned long long)b2b_g,
+         (unsigned long long)wb_n, (unsigned long long)wb_b,
+         (unsigned long long)p_ev, (unsigned long long)p_rc, (unsigned long long)p_oq);
+}
 void mtl_set_frame(uint64_t f) {
     g_frame = f; vka_ctl_frame(f);
+    sdiag_tick(f);
     { if (atomic_load_explicit(&vka_synclog_n, memory_order_relaxed) > 0) VLOG("sync frame %llu begins at %.2f ms", (unsigned long long)f, (now_ns() % 1000000000000ull) / 1e6); }
     skipwarn_frame(f);
     static uint64_t f0, d0, rp0, b0, ub0, s0, r0, o0, pc0, ch0;
@@ -380,7 +471,7 @@ static void post_run(void *ops_, int n) {   // the completion thread, in submiss
         if (nt && atomic_fetch_sub(&tslog, 1) > 0) VLOG("ts log: submission completes at %.2f ms, %d timestamp reports spanning %.2f ms (%s):%s ... last%s", fmod((double)g / 1e6, 100000.0), nt, (double)(last - first) / 1e6, g_sqp ? "segment" : "submission", b, lb); }
     for (int i = 0, q = 0; i < n; i++) {
         if (ops[i].kind == 4) { atomic_store(&g_rc_done, ops[i].addr); continue; }   // DM_VK_RC_LOG: this submission's reports up to here are written
-        if (ops[i].kind == 5 || ops[i].kind == 6) { oq_done(&ops[i], ticks); continue; }   // a counted samples-passed report, queries given back (Occlusion queries)
+        if (ops[i].kind == 5 || ops[i].kind == 6) { if (ops[i].kind == 5 && VKA_ENV("DM_VK_SYNC_DIAG", 0)) atomic_fetch_add_explicit(&g_sdiag.post_oq, 1, memory_order_relaxed); oq_done(&ops[i], ticks); continue; }   // a counted samples-passed report, queries given back (Occlusion queries)
         if (ops[i].kind == 7) { atomic_store(&g_cal_post[(ops[i].q0 - 1) % NSLOT], now_ns()); continue; }   // this slot's submission had its completion processed now
         if (ops[i].kind == 3) {   // the frame's span to here (the adaptive GPU clock floor)
             uint64_t f = ops[i].addr; unsigned k = f % 64;
@@ -389,15 +480,18 @@ static void post_run(void *ops_, int n) {   // the completion thread, in submiss
             continue;
         }
         if (ops[i].kind == 2 && ops[i].v) {   // a segment timestamp: the completion time less the GPU time from this report to the last
+            if (VKA_ENV("DM_VK_SYNC_DIAG", 0)) atomic_fetch_add_explicit(&g_sdiag.post_rc, 1, memory_order_relaxed);
             uint64_t back = (uint64_t)((double)(tmax - gq[q++]) * g_sq_ns); uint64_t tk = nvn_timestamp_from_ns(g > back ? g - back : 0), tt = ops[i].type;
             uint64_t rec[2] = {DM_GAME_RENDER_COND ? 0 : tk, tk}; (void)tt;
             memcpy((void *)(uintptr_t)ops[i].addr, rec, sizeof rec); continue;
         }
         if (ops[i].kind == 1) { volatile uint32_t *v = (volatile uint32_t *)(uintptr_t)ops[i].addr; if (ops[i].mode == NVN_EVENT_SIGNAL_MODE_ADD) *v += ops[i].v; else *v = ops[i].v;
+                                if (VKA_ENV("DM_VK_SYNC_DIAG", 0)) atomic_fetch_add_explicit(&g_sdiag.post_ev, 1, memory_order_relaxed);
                                 vka_qtrace(QT_LAND, 0, vka_done(), 0, ops[i].mode, ops[i].v, *v, 0, v); }
         else {
             // A timestamp report's counter: the time, or 0 under render_cond (as on the GPU, nvn_mtl.m rc_value). Samples passed not counted (oq_report: DM_VK_OCCLUSION=0, no query
             // pool, no reset before it, no GPU): 1, so occlusion culling keeps everything visible
+            if (VKA_ENV("DM_VK_SYNC_DIAG", 0)) atomic_fetch_add_explicit(&g_sdiag.post_rc, 1, memory_order_relaxed);
             uint64_t t = ops[i].type, rec[2] = {t == NVN_COUNTER_TYPE_TIMESTAMP || t == NVN_COUNTER_TYPE_TIMESTAMP_TOP ? (DM_GAME_RENDER_COND ? 0 : ticks) : t == NVN_COUNTER_TYPE_SAMPLES_PASSED ? 1 : 0, ticks};
             memcpy((void *)(uintptr_t)ops[i].addr, rec, sizeof rec);
         }
@@ -1209,7 +1303,12 @@ static void copy_bt(const p_copy_b2t *c, int to_tex) {
     if (row % f->bpb) { VRED_ONCE("buffer copy row stride %zu is not a whole number of %u-byte blocks", row, f->bpb); return; }
     uint64_t span = img * (size_t)(nz - 1) + row * (rows - 1) + (size_t)((c->r.width + f->bw - 1) / f->bw) * f->bpb;
     VkBuffer b; VkDeviceSize o;
-    if (!vka_addr(c->src, span, &b, &o, NULL)) { static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("%s at %#llx (%llu bytes) is not in placed guest RAM", to_tex ? "buffer → texture copy source" : "texture → buffer copy destination", (unsigned long long)c->src, (unsigned long long)span); return; }
+    int in_guest = vka_addr(c->src, span, &b, &o, NULL);
+    if (!to_tex && VKA_ENV("DM_VK_SYNC_DIAG", 0)) {
+        atomic_fetch_add_explicit(&g_sdiag.t2b_bytes, span, memory_order_relaxed);
+        if (in_guest) atomic_fetch_add_explicit(&g_sdiag.t2b_guest, 1, memory_order_relaxed);
+    }
+    if (!in_guest) { static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("%s at %#llx (%llu bytes) is not in placed guest RAM", to_tex ? "buffer → texture copy source" : "texture → buffer copy destination", (unsigned long long)c->src, (unsigned long long)span); return; }
     if (!to_tex) { im->sampled_read = 1; if (im->par) im->par->sampled_read = 1; }
     vka_span s = {0}; VkDeviceSize al = asp == VK_IMAGE_ASPECT_COLOR_BIT ? (f->bpb % 4 == 0 ? f->bpb : f->bpb % 2 == 0 ? 2 * f->bpb : 4 * f->bpb) : 4;   // a whole block and a multiple of 4
     int bounce = o % al != 0 || (img % row) != 0;   // Vulkan wants block-aligned offsets and layers a whole number of rows apart
@@ -1821,6 +1920,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
             if (depth < 16) { g_xret[g_nxret++] = p + h.size; int pk = exec((const uint8_t *)(uintptr_t)t, depth + 1); g_nxret--; if (pk) return 1; } else VRED_ONCE("command lists nested deeper than 16");
             break; }
         case OP_SIGNAL_EVENT: { uint64_t val; uint32_t m, v; memcpy(&val, a, 8); memcpy(&m, (const uint8_t *)a + 8, 4); memcpy(&v, (const uint8_t *)a + 12, 4); post((pop){1, m, v, 0, val});
+            if (VKA_ENV("DM_VK_SYNC_DIAG", 0)) sdiag_signal(val);
             vka_event_replayed((volatile uint32_t *)(uintptr_t)val, m, v); break; }
         case OP_WAIT_EVENT: case OP_WAIT_SYNC:
             if (g_pk && !vka_wait_pass(h.op, a, p)) {
@@ -1839,6 +1939,16 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
             }
             int oq_imm = VKA_ENV("DM_VK_OQ_IMMEDIATE", 0);
             int counted = t == NVN_COUNTER_TYPE_SAMPLES_PASSED && oq_report(ad, (uint32_t)t);   // (Occlusion queries: its record is written by oq_done)
+            if (VKA_ENV("DM_VK_SYNC_DIAG", 0)) {
+                if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) atomic_fetch_add_explicit(counted ? &g_sdiag.rc_sp_cnt : &g_sdiag.rc_sp_unc, 1, memory_order_relaxed);
+                else if (t == NVN_COUNTER_TYPE_TIMESTAMP) atomic_fetch_add_explicit(&g_sdiag.rc_ts, 1, memory_order_relaxed);
+                else if (t == NVN_COUNTER_TYPE_TIMESTAMP_TOP) atomic_fetch_add_explicit(&g_sdiag.rc_ts_top, 1, memory_order_relaxed);
+                else {
+                    atomic_fetch_add_explicit(&g_sdiag.rc_other, 1, memory_order_relaxed);
+                    if (t < 32) atomic_fetch_or_explicit(&g_sdiag.rc_other_mask, 1u << (uint32_t)t, memory_order_relaxed);
+                    else atomic_store_explicit(&g_sdiag.rc_other_hi, t, memory_order_relaxed);
+                }
+            }
             if (q) g_slot_nq[g_sq_base / SEGQ] = g_sq_n;
             // With DM_NVN_SYNC_EARLY=1, frame N waits on frame N-2's fence instead of N-1's (nvn_queue.inc ~438), so the game reads N-1's occlusion report before N-1's fence finishes.
             // For uncounted SAMPLES_PASSED (!counted): DM_VK_OQ_IMMEDIATE=1 writes {1, ticks} at replay record time; =2 already wrote it synchronously in nq_flatten and skips both replay write and post().
@@ -1859,7 +1969,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
             break; }
         case OP_RESET_COUNTER: { uint64_t t; memcpy(&t, a, 8); if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) oq_reset(); break; }
         case OP_CLEAR_BUF: mdx_write(); if (g_cb) { const p_clear_buf *cb = a; vka_rw_pre(g_cb); buf_fill(cb->addr, cb->size, cb->value); if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb); vka_rw_point(g_cb, 'f', 0, cb->value, cb->addr); } break;
-        case OP_COPY_B2B: mdx_write(); if (g_cb) { uint64_t s_, d, n; memcpy(&s_, a, 8); memcpy(&d, (const uint8_t *)a + 8, 8); memcpy(&n, (const uint8_t *)a + 16, 8); vka_rw_pre(g_cb); buf_copy(s_, d, n); if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb); vka_rw_point(g_cb, 'c', 0, s_, d); } break;
+        case OP_COPY_B2B: mdx_write(); if (g_cb) { uint64_t s_, d, n; memcpy(&s_, a, 8); memcpy(&d, (const uint8_t *)a + 8, 8); memcpy(&n, (const uint8_t *)a + 16, 8); if (VKA_ENV("DM_VK_SYNC_DIAG", 0)) { atomic_fetch_add_explicit(&g_sdiag.b2b_n, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_sdiag.b2b_bytes, n, memory_order_relaxed); if (vka_addr(d, n, NULL, NULL, NULL)) atomic_fetch_add_explicit(&g_sdiag.b2b_guest, 1, memory_order_relaxed); } vka_rw_pre(g_cb); buf_copy(s_, d, n); if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb); vka_rw_point(g_cb, 'c', 0, s_, d); } break;
         case OP_UPDATE_UB: mdx_write(); g_n_ub++; if (g_cb) { uint64_t d, n; memcpy(&d, a, 8); memcpy(&n, (const uint8_t *)a + 8, 8); if (!vka_rp_ub_defer(d, n, (const uint8_t *)a + 16)) { if (vka_rp_on() || !VKA_ENV("DM_VK_TBDR_PC", 1)) vka_rp_end(); vka_ub_carry_flush(); vka_rw_pre(g_cb); buf_update((const uint8_t *)a + 16, d, n); if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else { vka_barrier(g_cb); vka_rp_synced(); } vka_rw_point(g_cb, 'u', 0, n, d); } } break;
         case OP_SET_RT: S.rt = *(const p_set_rt *)a; S.has_rt = 1; break;
         case OP_SCISSOR: S.sc = *(const p_scissor *)a; S.has_sc = 1; break;
@@ -1868,7 +1978,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         case OP_CLEAR_DS: if (!S.rc_skip && g_cb) clear_ds(a); break;
         case OP_CLEAR_TEX: if (!S.rc_skip && g_cb) clear_tex(a); break;
         case OP_COPY_B2T: if (g_cb) copy_bt(a, 1); break;
-        case OP_COPY_T2B: mdx_write(); if (g_cb) { vka_rw_pre(g_cb); copy_bt(a, 0); vka_rw_point(g_cb, 't', 0, 0, 0); } break;
+        case OP_COPY_T2B: mdx_write(); if (VKA_ENV("DM_VK_SYNC_DIAG", 0)) atomic_fetch_add_explicit(&g_sdiag.t2b_n, 1, memory_order_relaxed); if (g_cb) { vka_rw_pre(g_cb); copy_bt(a, 0); vka_rw_point(g_cb, 't', 0, 0, 0); } break;
         case OP_COPY_T2T: if (g_cb) copy_t2t(a); break;
         case OP_DLSS: if (!S.rc_skip && g_cb) dlss_eval(a); break;
         case OP_BARRIER: if (g_cb && !bar_kept) { int32_t bits; memcpy(&bits, a, 4); if (!vka_gbar_game(g_cb, (uint32_t)bits)) { vka_barrier(g_cb); vka_rp_synced(); } } break;   // (vka_gbar.c: between dispatches, a compute-to-compute barrier at the next one)
