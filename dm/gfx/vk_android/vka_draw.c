@@ -875,6 +875,134 @@ static int open_draw_covers(const vka_dstate *d, uint32_t w, uint32_t h, const p
     #undef LDC_FAIL
     return 1;
 }
+// Tracks cross-frame liveness of depth/stencil (and optional color) attachments for DM_VK_STORE_DC=5/6 (single recording thread).
+static uint64_t g_sdc_unexpected;
+static void dc_roll(vka_img *im, uint64_t cf, int rd, int rs, int rc) {
+    if (im->dc_frame_cur && im->dc_cur_writes > 0) {
+        uint32_t last = im->dc_cur_writes - 1;
+        if (rd) {
+            if (last < 64) im->dc_cur_req_d |= 1ull << last;
+            if (im->dc_cur_tail_disc & 1) { im->dc_cooldown = 16; g_sdc_unexpected++; }
+        }
+        if (rs) {
+            if (last < 64) im->dc_cur_req_s |= 1ull << last;
+            if (im->dc_cur_tail_disc & 2) { im->dc_cooldown = 16; g_sdc_unexpected++; }
+        }
+        if (rc) {
+            if (last < 64) im->dc_cur_req_c |= 1ull << last;
+            if (im->dc_cur_tail_disc & 4) { im->dc_cooldown = 16; g_sdc_unexpected++; }
+        }
+        im->dc_prev2_req_d = im->dc_prev_req_d; im->dc_prev2_req_s = im->dc_prev_req_s;
+        im->dc_prev2_req_c = im->dc_prev_req_c; im->dc_prev2_writes = im->dc_prev_writes;
+        im->dc_prev_req_d = im->dc_cur_req_d;   im->dc_prev_req_s = im->dc_cur_req_s;
+        im->dc_prev_req_c = im->dc_cur_req_c;   im->dc_prev_writes = im->dc_cur_writes;
+    }
+    im->dc_frame_cur = cf;
+    im->dc_cur_req_d = im->dc_cur_req_s = im->dc_cur_req_c = 0;
+    im->dc_cur_disc_d = im->dc_cur_disc_s = im->dc_cur_disc_c = 0;
+    im->dc_cur_writes = 0;
+    im->dc_cur_tail_disc = 0;
+    if (im->dc_cooldown) im->dc_cooldown--;
+}
+
+void vka_dc_note_read(vka_img *im, VkImageAspectFlags asp) {
+    if (!im) return;
+    int mode = VKA_ENV("DM_VK_STORE_DC", 0);
+    if (mode < 5) return;
+    if (im->par) im = im->par;
+    if (im->f.kind < 3 && mode < 6) return;
+    uint64_t cf = vka_frame();
+    int rd = im->f.kind >= 3 && (asp & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
+    int rs = im->f.kind >= 3 && (asp & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
+    int rc = im->f.kind < 3 && (asp & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
+    if (im->dc_frame_cur != cf) { dc_roll(im, cf, rd, rs, rc); return; }
+    if (!im->dc_cur_writes) return;
+    uint32_t w = im->dc_cur_writes - 1;
+    if (w >= 64) return;
+    if (rd) { im->dc_cur_req_d |= 1ull << w; if (im->dc_cur_disc_d >> w & 1) { im->dc_cooldown = 16; g_sdc_unexpected++; } }
+    if (rs) { im->dc_cur_req_s |= 1ull << w; if (im->dc_cur_disc_s >> w & 1) { im->dc_cooldown = 16; g_sdc_unexpected++; } }
+    if (rc) { im->dc_cur_req_c |= 1ull << w; if (im->dc_cur_disc_c >> w & 1) { im->dc_cooldown = 16; g_sdc_unexpected++; } }
+}
+
+void vka_dc_note_clear(vka_img *im, VkImageAspectFlags asp, int whole) {
+    if (!im || VKA_ENV("DM_VK_STORE_DC", 0) < 5) return;
+    if (!whole) { vka_dc_note_read(im, asp); return; }
+    if (im->par) im = im->par;
+    if (im->f.kind < 3 && VKA_ENV("DM_VK_STORE_DC", 0) < 6) return;
+    uint64_t cf = vka_frame();
+    if (im->dc_frame_cur != cf) dc_roll(im, cf, 0, 0, 0);
+    if (asp & VK_IMAGE_ASPECT_DEPTH_BIT) im->dc_cur_tail_disc &= (uint8_t)~1u;
+    if (asp & VK_IMAGE_ASPECT_STENCIL_BIT) im->dc_cur_tail_disc &= (uint8_t)~2u;
+    if (asp & VK_IMAGE_ASPECT_COLOR_BIT) im->dc_cur_tail_disc &= (uint8_t)~4u;
+}
+
+void vka_dc_pfb_hit(vka_img *im, uint64_t frame) {
+    if (!im) return;
+    if (im->par) im = im->par;
+    im->dc_pfb_read_until = frame + 180;
+}
+
+static uint32_t dc_liveness_mask(uint64_t cf, int mode, int n, const VkRenderingAttachmentInfo *ca,
+                                 const VkRenderingAttachmentInfo *dp, const VkRenderingAttachmentInfo *sp,
+                                 vka_img *const s_im[9], const p_set_rt *rt, int has_rt, int nlate, int area_cut, int nbc) {
+    uint32_t mask = 0;
+    int pfb_on = vka_pfb_layout() != VK_NULL_HANDLE;
+    if ((dp || sp) && s_im[8]) {
+        vka_img *dim = s_im[8]->par ? s_im[8]->par : s_im[8];
+        int rd = dp && (dp->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD || nlate > 0 || area_cut);
+        int rs = sp && (sp->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD || nlate > 0 || area_cut);
+        if (dim->dc_frame_cur != cf) dc_roll(dim, cf, rd, rs, 0);
+        else if (dim->dc_cur_writes > 0) {
+            uint32_t prev = dim->dc_cur_writes - 1;
+            if (prev < 64) {
+                if (rd) { dim->dc_cur_req_d |= 1ull << prev; if (dim->dc_cur_disc_d >> prev & 1) { dim->dc_cooldown = 16; g_sdc_unexpected++; } }
+                if (rs) { dim->dc_cur_req_s |= 1ull << prev; if (dim->dc_cur_disc_s >> prev & 1) { dim->dc_cooldown = 16; g_sdc_unexpected++; } }
+            }
+            dim->dc_cur_tail_disc &= (uint8_t)~3u;
+        }
+        uint32_t idx = dim->dc_cur_writes++;
+        int ok = idx < 64 && !area_cut && !nlate && dim->dc_frames >= 4 && dim->dc_cooldown == 0 &&
+                 dim->dc_pfb_read_until < cf && (pfb_on || !dim->in_pool) &&
+                 dim->dc_prev_writes > 0 && idx < dim->dc_prev_writes && dim->dc_prev_writes == dim->dc_prev2_writes &&
+                 dim->dc_prev_req_d == dim->dc_prev2_req_d && dim->dc_prev_req_s == dim->dc_prev2_req_s;
+        if (ok) {
+            if (dp && !(dim->dc_prev_req_d >> idx & 1)) {
+                mask |= 1u << 8; dim->dc_cur_disc_d |= 1ull << idx;
+                if (idx == dim->dc_prev_writes - 1) dim->dc_cur_tail_disc |= 1;
+            }
+            if (sp && !(dim->dc_prev_req_s >> idx & 1)) {
+                mask |= 1u << 9; dim->dc_cur_disc_s |= 1ull << idx;
+                if (idx == dim->dc_prev_writes - 1) dim->dc_cur_tail_disc |= 2;
+            }
+        }
+    }
+    if (mode >= 6 && !nbc && has_rt && rt) {
+        for (int i = 0; i < n && i < 8; i++) {
+            if (!ca[i].imageView || !s_im[i] || !rt->color[i]) continue;
+            if (vka_is_window_tex(rt->color[i]->serial)) continue;
+            vka_img *cim = s_im[i]->par ? s_im[i]->par : s_im[i];
+            if (cim->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) continue;
+            int rc = ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD || nlate > 0 || area_cut;
+            if (cim->dc_frame_cur != cf) dc_roll(cim, cf, 0, 0, rc);
+            else if (cim->dc_cur_writes > 0) {
+                uint32_t prev = cim->dc_cur_writes - 1;
+                if (prev < 64 && rc) { cim->dc_cur_req_c |= 1ull << prev; if (cim->dc_cur_disc_c >> prev & 1) { cim->dc_cooldown = 16; g_sdc_unexpected++; } }
+                cim->dc_cur_tail_disc &= (uint8_t)~4u;
+            }
+            uint32_t idx = cim->dc_cur_writes++;
+            int ok = idx < 64 && !area_cut && !nlate && cim->dc_frames >= 4 && cim->dc_cooldown == 0 &&
+                     cim->dc_pfb_read_until < cf && (pfb_on || !cim->in_pool) &&
+                     cim->dc_prev_writes > 0 && idx < cim->dc_prev_writes && cim->dc_prev_writes == cim->dc_prev2_writes &&
+                     cim->dc_prev_req_c == cim->dc_prev2_req_c;
+            if (ok && !(cim->dc_prev_req_c >> idx & 1)) {
+                mask |= 1u << i; cim->dc_cur_disc_c |= 1ull << idx;
+                if (idx == cim->dc_prev_writes - 1) cim->dc_cur_tail_disc |= 4;
+            }
+        }
+    }
+    return mask;
+}
+
 // Opens the pass over the bound targets: 0 = it cannot (no target can be an attachment), logged
 static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const vka_dstate *d) {
     if (R.on) { if (!g_pass_keep || (rt_same(rt, has_rt, &R.rt, R.has_rt) && rp_area_fits(sc, has_sc, d, rt, has_rt))) return 1; vka_rp_end(); }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
@@ -1003,8 +1131,10 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
         }
     }
     vka_tex_feedback(fb_im, fb_lv, nfb);
-    { uint64_t cf = vka_frame(); for (int fi = 0; fi < nfb; fi++) if (fb_im[fi] && fb_im[fi]->dc_seen_frame != cf) { fb_im[fi]->dc_seen_frame = cf; if (fb_im[fi]->dc_frames < 255) fb_im[fi]->dc_frames++; } }
-    uint32_t dc_mask = vka_exec_store_dc(rt, has_rt, w, h);
+    uint64_t dc_cf = vka_frame();
+    for (int fi = 0; fi < nfb; fi++) if (fb_im[fi] && fb_im[fi]->dc_seen_frame != dc_cf) { fb_im[fi]->dc_seen_frame = dc_cf; if (fb_im[fi]->dc_frames < 255) fb_im[fi]->dc_frames++; }
+    int dc_mode = VKA_ENV("DM_VK_STORE_DC", 0);
+    uint32_t dc_mask = dc_mode >= 5 ? dc_liveness_mask(dc_cf, dc_mode, n, ca, dp, sp, s_im, rt, has_rt, nlate, R.area_cut, R.nbc) : vka_exec_store_dc(rt, has_rt, w, h);
     if (R.nbc) dc_mask &= ~0xffu;
     g_sdc_passes++;
     if (dc_mask) {
@@ -1118,10 +1248,10 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
         VLOG("passes reopened over the same targets per frame, by what ended the one before:%s", w);
         memset(g_why, 0, sizeof g_why);
     }
-    if (frames > 0 && (VKA_ENV("DM_VK_STORE_DC", 0) || g_sdc_depth || g_sdc_color)) {
-        VLOG("store_dc: %llu depth, %llu color discarded / %llu passes", (unsigned long long)g_sdc_depth, (unsigned long long)g_sdc_color, (unsigned long long)g_sdc_passes);
+    if (frames > 0 && (VKA_ENV("DM_VK_STORE_DC", 0) || g_sdc_depth || g_sdc_color || g_sdc_unexpected)) {
+        VLOG("store_dc: %llu depth, %llu color discarded / %llu passes (unexpected=%llu)", (unsigned long long)g_sdc_depth, (unsigned long long)g_sdc_color, (unsigned long long)g_sdc_passes, (unsigned long long)g_sdc_unexpected);
     }
-    g_sdc_depth = g_sdc_color = g_sdc_passes = 0;
+    g_sdc_depth = g_sdc_color = g_sdc_passes = g_sdc_unexpected = 0;
     if (frames <= 0 || g_bar_in == i0) { if (n) b[0] = 0; i0 = g_bar_in; k0 = g_bar_kept; l0 = g_bar_late; return; }
     snprintf(b, n, "game barriers inside a draw pass per frame: %.1f, %.1f taken inside it (DM_VK_BAR_KEEP), %.1f of those ended it later at a draw sampling its targets or writing memory",
              (g_bar_in - i0) / frames, (g_bar_kept - k0) / frames, (g_bar_late - l0) / frames);

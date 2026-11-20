@@ -341,6 +341,12 @@ typedef struct vka_img {
     int live_ix; struct vka_img *mnext; uint64_t vep;
     uint8_t in_pool, sampled_read, dc_frames;
     uint64_t dc_seen_frame;
+    uint64_t dc_frame_cur, dc_pfb_read_until;
+    uint64_t dc_cur_req_d, dc_cur_req_s, dc_prev_req_d, dc_prev_req_s, dc_prev2_req_d, dc_prev2_req_s;
+    uint64_t dc_cur_req_c, dc_prev_req_c, dc_prev2_req_c;
+    uint64_t dc_cur_disc_d, dc_cur_disc_s, dc_cur_disc_c;
+    uint32_t dc_cur_writes, dc_prev_writes, dc_prev2_writes;
+    uint8_t dc_cur_tail_disc, dc_cooldown;
     uint32_t smap_n;   // its entries in the serial map (vka_smap.h: vksm_del_im stops after them), under g_tmu
 } vka_img;
 // Texture level lv as a level of im (a sparse or soft texture's image starts at level im->base): 0 when the image does not hold it
@@ -601,6 +607,9 @@ void vka_rp_note_ts(void);                 // a timestamp recorded (inside the o
 int vka_rp_game_barrier(uint32_t bits);                // a game barrier (OP_BARRIER): 1 = taken inside the open pass (DM_VK_BAR_KEEP), 0 = the caller ends the pass and records a full barrier
 void vka_rp_bar_stats(char *b, size_t n, double frames);
 uint32_t vka_exec_store_dc(const p_set_rt *rt, int has_rt, uint32_t w, uint32_t h);
+void vka_dc_note_read(vka_img *im, VkImageAspectFlags asp);
+void vka_dc_note_clear(vka_img *im, VkImageAspectFlags asp, int whole);
+void vka_dc_pfb_hit(vka_img *im, uint64_t frame);
 void vka_rp_synced(void);                            // a full barrier ran outside vka_rp_end (no pending pass writes await vertex stages)
 void vka_rp_prep_clear(const p_set_rt *rt, int has_rt); // before a clear of these targets: a pass or pending clears of other targets end
 // A clear of a bound target: everything the clear outside a pass needs (vka_clear_outside, vka_exec.c), and the value for the attachment inside one

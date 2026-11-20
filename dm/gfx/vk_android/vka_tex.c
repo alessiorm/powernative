@@ -2415,8 +2415,14 @@ void vka_tex_writeback(VkCommandBuffer cb) {
         if (!any) { vka_barrier(cb); any = 1; }
         VkBufferImageCopy c = {o, (uint32_t)(row / bpb), h, {im->aspect, 0, 0, 1}, {0, 0, 0}, {im->w, h, 1}};
         vk.vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, b, 1, &c);
-        vka_sync_diag_wb((uint64_t)row * (h - 1) + (uint64_t)im->w * bpb);
+        uint64_t wb_bytes = (uint64_t)row * (h - 1) + (uint64_t)im->w * bpb;
+        vka_sync_diag_wb(wb_bytes);
         im->wb_fence = vka_fence_last();   // (the submission this copy is recorded in, as vka_img_written's last_fence: vka_wbfollow.h)
+        { static int wbl_last = -1, wbl_n = 0; int wbl = VKA_ENV("DM_VK_WB_LOG", 0);
+          if (wbl != wbl_last) { wbl_last = wbl; wbl_n = 0; }
+          if (wbl > 0 && wbl_n < 32) { wbl_n++;
+              VLOG("tex_wb: frame %llu serial %llu %ux%u nvn=%#x vk=%d bytes=%llu mem=%p",
+                   (unsigned long long)vka_frame(), (unsigned long long)im->serial, im->w, h, im->d.format, im->f.vk, (unsigned long long)wb_bytes, (const void *)im->mem); } }
         static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VLOG("linear texture serial %llu %ux%u format %#x: the GPU's content copied back into its storage", (unsigned long long)im->serial, im->w, h, im->d.format);
         unref_locked(im);
     }
@@ -2656,7 +2662,7 @@ static void pfb_hit(int id, uint64_t frame, uint64_t fence) {
     if (!e->t.serial || e->img || (e->t.pool && e->pgen && nvn_pool_live(e->t.pool, NULL, NULL) != e->pgen)) return;   // (a storage image's ID is another table; a finalized pool's: null)
     g_pfb_hits++;
     smap_ent *se = map_get(e->t.serial); vka_img *im = se ? se->im : NULL;
-    if (im) { if (im->last_frame < frame) im->last_frame = frame; if (im->last_fence < fence) im->last_fence = fence; }
+    if (im) { if (im->last_frame < frame) im->last_frame = frame; if (im->last_fence < fence) im->last_fence = fence; vka_dc_pfb_hit(im, frame); }
     if (im && !(g_pfb_st[id] & PFB_NULL)) return;   // (its slot names its image)
     if (!(g_pfb_st[id] & PFB_WANT)) { g_pfb_st[id] |= PFB_WANT; g_pfb_wants++; }
     dirty(&g_tdirty, &g_ntd, &g_tdcap, &g_tdflag, 1 << 20, id);
@@ -3055,7 +3061,9 @@ VkImageView vka_tex_id_view_on(int id, uint8_t dim, vka_img *im) {
     treg_ent e = g_treg[id];
     pthread_mutex_unlock(&g_tmu);
     int vt = dim_view_type(dim);
-    return vt < 0 ? VK_NULL_HANDLE : view_of(&e, im, vt, 0, VK_FORMAT_UNDEFINED);
+    if (vt < 0) return VK_NULL_HANDLE;
+    vka_dc_note_read(im, im->aspect);
+    return view_of(&e, im, vt, 0, VK_FORMAT_UNDEFINED);
 }
 typedef struct { int id; uint8_t dim, cls; uint32_t ver, gen; vka_img *im; VkImageView v; } vmemo;
 static vmemo g_vm[2048]; static struct { int id; uint32_t ver; VkSampler s; } g_sm[512];
@@ -3080,6 +3088,7 @@ VkImageView vka_tex_id_view_rec(int id, VkCommandBuffer cb, uint8_t dim, int sto
     if (vm_hit(m, id, dim)) {
         if (m->im) {
             m->im->sampled_read = 1; if (m->im->par) m->im->par->sampled_read = 1;
+            vka_dc_note_read(m->im, m->im->aspect);
             uint64_t f = g_rec_active ? g_rec_frame : vka_frame(), fn = g_rec_active ? g_rec_fence : vka_fence_last();
             if (m->im->last_frame != f) m->im->last_frame = f;
             if (m->im->last_fence != fn) m->im->last_fence = fn;
@@ -3113,6 +3122,7 @@ int vka_tex_id_peek_rec(int id, uint8_t dim, VkImageView *vo, int *clso, int *in
     if (imo) *imo = m->im;
     if (!ip) {
         m->im->sampled_read = 1; if (m->im->par) m->im->par->sampled_read = 1;
+        vka_dc_note_read(m->im, m->im->aspect);
         uint64_t f = g_rec_active ? g_rec_frame : vka_frame(), fn = g_rec_active ? g_rec_fence : vka_fence_last();
         if (m->im->last_frame != f) m->im->last_frame = f;
         if (m->im->last_fence != fn) m->im->last_fence = fn;
@@ -3249,6 +3259,7 @@ static VkImageView id_view(int id, VkCommandBuffer cb, uint8_t dim, int storage,
                                    .descriptorType = e0.img ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .pImageInfo = &di};
         vk.vkUpdateDescriptorSets(V.dev, 1, &wr, 0, NULL);
     }
+    if (vw) vka_dc_note_read(im, im->aspect);
     return vw;
 }
 vka_img *vka_tex_id_img(int id, VkCommandBuffer cb) {   // the image of texture ID id (DM_VK_NANSCAN), NULL = none

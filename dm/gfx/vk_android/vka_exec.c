@@ -1152,6 +1152,7 @@ void vka_clear_outside(const vka_pclear *c) {
         else clear_rect(im, im->f.vk, c->asp, c->lv, c->l0, c->nl, c->rc, &val);
     }
     if (xfer && VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb);
+    vka_dc_note_clear(im, c->ci >= 0 ? VK_IMAGE_ASPECT_COLOR_BIT : c->asp, c->whole);
 }
 static void clear_color(const p_clear_color *c) {
     vka_rp_prep_clear(&S.rt, S.has_rt);
@@ -1275,6 +1276,7 @@ static void clear_tex(const p_clear_tex *c) {
         im->w, im->h, vka_img_slices(im, 0), c->tex->d.format, lv, l0, nl, all, c->r.xoffset, c->r.yoffset, c->r.width, c->r.height, f.vk == im->f.vk ? "own format" : "view format", val.color.uint32[0], val.color.uint32[1], val.color.uint32[2], val.color.uint32[3]); }   // DM_VK_RC_LOG
     vka_img_written(im); g_stat_ops++;
     if (xfer && VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb);
+    vka_dc_note_clear(im, VK_IMAGE_ASPECT_COLOR_BIT, xfer);
 }
 
 // ---------- Copies ----------
@@ -1309,7 +1311,7 @@ static void copy_bt(const p_copy_b2t *c, int to_tex) {
         if (in_guest) atomic_fetch_add_explicit(&g_sdiag.t2b_guest, 1, memory_order_relaxed);
     }
     if (!in_guest) { static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("%s at %#llx (%llu bytes) is not in placed guest RAM", to_tex ? "buffer → texture copy source" : "texture → buffer copy destination", (unsigned long long)c->src, (unsigned long long)span); return; }
-    if (!to_tex) { im->sampled_read = 1; if (im->par) im->par->sampled_read = 1; }
+    if (!to_tex) { im->sampled_read = 1; if (im->par) im->par->sampled_read = 1; vka_dc_note_read(im, asp); }
     vka_span s = {0}; VkDeviceSize al = asp == VK_IMAGE_ASPECT_COLOR_BIT ? (f->bpb % 4 == 0 ? f->bpb : f->bpb % 2 == 0 ? 2 * f->bpb : 4 * f->bpb) : 4;   // a whole block and a multiple of 4
     int bounce = o % al != 0 || (img % row) != 0;   // Vulkan wants block-aligned offsets and layers a whole number of rows apart
     if (bounce) {
@@ -1390,6 +1392,7 @@ static int t2t_depth_draw(vka_img *s, vka_img *d, VkImageSubresourceLayers ss, V
     VkPipeline p = dcp_pipeline(d->f.vk);
     if (!p) { VRED_ONCE("scaled depth copy (format %d): no pipeline (push descriptors: %d): not done", d->f.vk, V.push_desc); return 0; }
     s->sampled_read = 1; if (s->par) s->par->sampled_read = 1;
+    vka_dc_note_read(s, VK_IMAGE_ASPECT_DEPTH_BIT);
     uint32_t sw, sh; level_size(s, ss.mipLevel, &sw, &sh);
     float pc[6] = {(float)(x1 - x0) / sw, 0, 0, (float)(y1 - y0) / sh, (float)x0 / sw, (float)y0 / sh};   // uv = m * p + t, p = 0..1 over the viewport
     VkViewport v = {(float)dr.offset.x, (float)dr.offset.y, (float)dr.extent.width, (float)dr.extent.height, 0, 1};
@@ -1420,6 +1423,7 @@ static void copy_t2t(const p_copy_t2t *c) {
     vka_img *s = vka_tex_get(c->src, g_cb), *d = vka_tex_get(c->dst, g_cb);
     if (!s || !d) return;
     s->sampled_read = 1; if (s->par) s->par->sampled_read = 1;
+    vka_dc_note_read(s, s->aspect);
     vka_tex_own(d, g_cb);
     unsigned sl = c->has_sv && c->sv.set_levels ? c->sv.base_level : 0, dl = c->has_dv && c->dv.set_levels ? c->dv.base_level : 0;
     unsigned sz0 = c->has_sv && c->sv.set_layers ? c->sv.min_layer : 0, dz0 = c->has_dv && c->dv.set_layers ? c->dv.min_layer : 0;
@@ -1476,6 +1480,7 @@ static void dlss_eval(const p_dlss *o) {
     if (!ct || !ot) { VRED_ONCE("DLSS evaluation without an input colour or an output texture: skipped"); return; }
     vka_img *s = vka_tex_get(ct, g_cb), *d = vka_tex_get(ot, g_cb);
     if (!s || !d) return;
+    vka_dc_note_read(s, s->aspect);
     if ((s->aspect & VK_IMAGE_ASPECT_COLOR_BIT) == 0 || (d->aspect & VK_IMAGE_ASPECT_COLOR_BIT) == 0 || d->f.bw > 1 || d->samples > 1) {
         VRED_ONCE("DLSS stand-in: formats %#x → %#x: no colour input or an output a blit cannot write (compressed, depth or multisampled): the output stays unwritten", ct->d.format, ot->d.format); return; }
     vka_tex_own(d, g_cb);
@@ -1512,6 +1517,7 @@ static void dlss_eval(const p_dlss *o) {
         f.depth = o->tex[DLSS_DEPTH]; f.motion = o->tex[DLSS_MOTION]; memcpy(f.jitter, o->jitter, sizeof f.jitter); memcpy(f.mv, o->mv, sizeof f.mv); f.reset = o->reset;
         vka_img *z = f.depth ? vka_tex_get(f.depth, g_cb) : NULL, *m = f.motion ? vka_tex_get(f.motion, g_cb) : NULL;
         s->sampled_read = 1; if (z) z->sampled_read = 1; if (m) m->sampled_read = 1;
+        if (z) vka_dc_note_read(z, z->aspect); if (m) vka_dc_note_read(m, m->aspect);
         if (!o->base[DLSS_DEPTH][0] && !o->base[DLSS_DEPTH][1] && !o->base[DLSS_MOTION][0] && !o->base[DLSS_MOTION][1] && vka_dlss_fsr3(g_cb, s, sfmt, d, enc, z, m, &f)) { vka_img_written(d); g_stat_ops++; return; }
         mode = 2;
     }
@@ -1944,7 +1950,8 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
             break;
         case OP_REPORT_COUNTER: { uint64_t t, ad; memcpy(&t, a, 8); memcpy(&ad, (const uint8_t *)a + 8, 8);
             uint32_t q = 0;
-            if (g_sqp && g_cb && g_sq_n < SEGQ && (t == NVN_COUNTER_TYPE_TIMESTAMP || t == NVN_COUNTER_TYPE_TIMESTAMP_TOP)) {
+            int ts_imm = (t == NVN_COUNTER_TYPE_TIMESTAMP || t == NVN_COUNTER_TYPE_TIMESTAMP_TOP) && VKA_ENV("DM_VK_TS_IMMEDIATE", 0);
+            if (!ts_imm && g_sqp && g_cb && g_sq_n < SEGQ && (t == NVN_COUNTER_TYPE_TIMESTAMP || t == NVN_COUNTER_TYPE_TIMESTAMP_TOP)) {
                 q = (uint32_t)(g_sq_base + g_sq_n++) + 1;
                 struct { VkCommandBuffer cb; VkPipelineStageFlagBits st; uint32_t q; } w = {g_cb, t == NVN_COUNTER_TYPE_TIMESTAMP_TOP ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, q - 1};
                 if (!vka_enc_call(seg_write, &w, sizeof w)) seg_write(&w);
@@ -1965,7 +1972,11 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
             if (q) g_slot_nq[g_sq_base / SEGQ] = g_sq_n;
             // With DM_NVN_SYNC_EARLY=1, frame N waits on frame N-2's fence instead of N-1's (nvn_queue.inc ~438), so the game reads N-1's occlusion report before N-1's fence finishes.
             // For uncounted SAMPLES_PASSED (!counted): DM_VK_OQ_IMMEDIATE=1 writes {1, ticks} at replay record time; =2 already wrote it synchronously in nq_flatten and skips both replay write and post().
-            if (!counted && t == NVN_COUNTER_TYPE_SAMPLES_PASSED && oq_imm) {
+            if (ts_imm) {
+                uint64_t tk = nvn_timestamp_from_ns(report_ns());
+                uint64_t rec[2] = {DM_GAME_RENDER_COND ? 0 : tk, tk};
+                if (ad) memcpy((void *)(uintptr_t)ad, rec, sizeof rec);
+            } else if (!counted && t == NVN_COUNTER_TYPE_SAMPLES_PASSED && oq_imm) {
                 if (oq_imm == 1) {
                     uint64_t rec[2] = {1, nvn_timestamp_from_ns(report_ns())};
                     if (ad) memcpy((void *)(uintptr_t)ad, rec, sizeof rec);

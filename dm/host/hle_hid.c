@@ -248,19 +248,31 @@ static void ctl_press_player(int p, char *keys) {
     LOG("DM_CTL: player %d press %#llx (hold %.2f s)", p + 1, (unsigned long long)st.btn, st.hold);
     dm_pad_set_player(p, st.btn, st.lx, st.ly, st.rx, st.ry); usleep((useconds_t)(st.hold * 1e6)); dm_pad_set_player(p, 0, 0, 0, 0, 0);
 }
+static uint64_t ctl_sig(FILE *f, long off) {
+    if (off <= 0) return 0;
+    uint8_t buf[256]; size_t n1 = (size_t)(off < 128 ? off : 128);
+    if (fseek(f, 0, SEEK_SET) || fread(buf, 1, n1, f) != n1) return 0;
+    size_t n2 = 0;
+    if (off > 128) { n2 = (size_t)(off - 128 < 128 ? off - 128 : 128); if (fseek(f, off - (long)n2, SEEK_SET) || fread(buf + n1, 1, n2, f) != n2) return 0; }
+    uint64_t h = 0xcbf29ce484222325ull ^ (uint64_t)off;
+    for (size_t i = 0; i < n1 + n2; i++) { h ^= buf[i]; h *= 0x100000001b3ull; }
+    return h | 1ull;
+}
 static void *ctl_main(void *arg) {
-    const char *path = arg; long off = 0; char line[1100];
+    const char *path = arg; long off = 0; uint64_t sig = 0; char line[1100];
     int from_end = getenv("DM_PREV_PROGRAM") != NULL;   // oe::ExecuteProgram started this program in the last one's place: that program acted on what the file holds
 #if defined(__ANDROID__)
     from_end = 1;   // and on Android always: a previous run's lines are not replayed
 #endif
     if (from_end) {
-        FILE *f0 = fopen(path, "r"); if (f0) { if (!fseek(f0, 0, SEEK_END)) off = ftell(f0); fclose(f0); }
+        FILE *f0 = fopen(path, "r"); if (f0) { if (!fseek(f0, 0, SEEK_END)) { off = ftell(f0); sig = ctl_sig(f0, off); } fclose(f0); }
     }
     for (;;) {
         FILE *f = fopen(path, "r");
-        if (f && !fseek(f, 0, SEEK_END) && ftell(f) < off) off = 0;
+        long len = (f && !fseek(f, 0, SEEK_END)) ? ftell(f) : -1;
+        if (f && (len < off || (off > 0 && ctl_sig(f, off) != sig))) { off = 0; sig = 0; }   // truncated or overwritten in place (same or longer length)
         if (f && !fseek(f, off, SEEK_SET)) {
+            long prev_off = off;
             while (fgets(line, sizeof line, f)) {
                 size_t n = strlen(line); if (!n || line[n - 1] != '\n') break;   // a line still being written: read it next time
                 off += (long)n; line[--n] = 0; if (n && line[n - 1] == '\r') line[--n] = 0;
@@ -301,6 +313,7 @@ static void *ctl_main(void *arg) {
                 script_set(st.btn, st.lx, st.ly, st.rx, st.ry); usleep((useconds_t)(st.hold * 1e6)); script_set(0, 0, 0, 0, 0);
                 if (st.tap) dm_touch_script(NULL, 0);
             }
+            if (off != prev_off) sig = ctl_sig(f, off);
         }
         if (f) fclose(f);
         usleep(100000);
