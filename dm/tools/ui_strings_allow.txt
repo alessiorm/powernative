@@ -243,6 +243,11 @@ main/java/dev/nxnative/android/GameActivity.java	 starts without parameters
 main/java/dev/nxnative/android/GameActivity.java	): the game ends
 main/java/dev/nxnative/android/GameActivity.java	 bytes of launch parameters
 main/java/dev/nxnative/android/GameActivity.java	; Home starts it once this process has ended
+main/java/dev/nxnative/android/GameActivity.java	 Hz, frame generation at 
+main/java/dev/nxnative/android/GameActivity.java	 fps has its refreshes
+main/java/dev/nxnative/android/GameActivity.java	 Hz under frame generation's 
+main/java/dev/nxnative/android/GameActivity.java	 fps: asked again (
+main/java/dev/nxnative/android/GameActivity.java	 tries; frame generation makes no frames at this refresh
 main/java/dev/nxnative/android/GameActivity.java	 requests the shader library already has are dropped
 main/java/dev/nxnative/android/GameActivity.java	): the host uses the phone's own fonts
 main/java/dev/nxnative/android/GameActivity.java	): button icons in game text draw as '?'
