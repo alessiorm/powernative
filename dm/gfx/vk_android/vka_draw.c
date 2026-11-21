@@ -598,6 +598,7 @@ static VkPipelineStageFlags g_ct_src; static VkAccessFlags g_ct_acc;
 static const char *const g_ct_kind[13] = {"Dispatch", "DispatchBase", "DispatchIndirect", "CopyBuffer", "UpdateBuffer", "FillBuffer", "CopyBufferToImage",
                                           "CopyImageToBuffer", "CopyImage", "BlitImage", "ResolveImage", "ClearColorImage", "ClearDepthStencilImage"};
 static uint64_t g_ub_snaps, g_ub_snap_hits;   // uniform buffers bound as snapshot copies (DM_VK_UB_SNAP, vka_rp_bar_stats)
+static uint64_t g_vb_snaps, g_vb_snap_hits, g_vb_snap_bytes, g_vb_snap_big, g_vb_snap_gpu;   // DM_VK_VB_SNAP: copies, reused, bytes copied, too large, GPU write pending (in place)
 static uint64_t g_ct_n[13], g_ct_seen[13];   // barriers made before each kind of command, and those commands (vka_rp_bar_stats)
 void vka_ct_hook(VkCommandBuffer cb, int kind) {
     if (kind >= 0 && kind < 13 && cb == g_cb) g_ct_seen[kind]++;
@@ -1242,6 +1243,8 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
       if (frames > 0 && k && (pb_now() == 5 || pb_now() == 6)) VLOG("compute / transfer barriers per frame (DM_VK_PASS_BAR=%d), made / commands:%s", pb_now(), t);
       memset(g_ct_n, 0, sizeof g_ct_n); memset(g_ct_seen, 0, sizeof g_ct_seen); }
     if (frames > 0 && g_ub_snaps) { VLOG("uniform buffer snapshots per frame (DM_VK_UB_SNAP): %.1f copied, %.1f reused", g_ub_snaps / frames, g_ub_snap_hits / frames); g_ub_snaps = g_ub_snap_hits = 0; }
+    if (frames > 0 && (g_vb_snaps || g_vb_snap_big)) { VLOG("vertex/index snapshots per frame (DM_VK_VB_SNAP): %.1f copied (%.0f KB), %.1f reused, %.1f too large, %.1f GPU-written: in place", g_vb_snaps / frames, g_vb_snap_bytes / frames / 1024, g_vb_snap_hits / frames, g_vb_snap_big / frames, g_vb_snap_gpu / frames);
+                                                      g_vb_snaps = g_vb_snap_hits = g_vb_snap_bytes = g_vb_snap_big = g_vb_snap_gpu = 0; }
     if (frames > 0 && g_why[0].f) {
         char w[800]; size_t k = 0; w[0] = 0;
         for (int i = 0; i < NWHY && g_why[i].f && k < sizeof w; i++) k += (size_t)snprintf(w + k, sizeof w - k, " %s:%d %.1f", g_why[i].f, g_why[i].l, g_why[i].n / frames);
@@ -2601,6 +2604,26 @@ static void vin_build(const vka_dstate *d, const vka_shader *vs, vka_gkey *k) {
 // The vertex buffers the command buffer holds (slot: buffer, offset, size): a draw binds only the slots that changed, consecutive ones in one call. Vulkan keeps vertex
 // buffer bindings across pipeline binds and passes for the life of the command buffer; forgotten with the dynamic state (vka_dyn_invalidate: a new command buffer or
 // part). Profile p2: vin_bind was 13 % of the replay thread, one vkCmdBindVertexBuffers2 a stream a draw. DM_VK_VB_FILTER=0 (live): every slot every draw
+// DM_VK_VB_SNAP=<KB> (live, default 0; 1 = 256 KB): vertex streams and direct draws' index buffers bound in place bind a scratch copy of their bytes as the GPU will read them
+// (vka_tex_gw_read), each up to that size, so the game may rewrite them while the GPU still runs the frame (DM_NVN_SYNC_EARLY: Ocarina's HUD glyphs and flashes flickered
+// with DM_VK_UB_SNAP alone, 2026-11-21). A range with an opaque GPU write pending binds in place. A copy is reused within a submission while no GPU write overlaps it
+static int vb_snap(uint64_t addr, uint64_t sz, VkBuffer *b, VkDeviceSize *o) {
+    int kb = VKA_ENV("DM_VK_VB_SNAP", 0);
+    if (!kb || !sz) return 0;
+    if (sz > (kb == 1 ? 256 : (uint64_t)kb) << 10) { g_vb_snap_big++; return 0; }
+    uint64_t vka_tex_gw_seq(void);
+    static struct { uint64_t addr, sz, seq, sub; vka_span s; } cache[1024];
+    uint64_t seq = vka_tex_gw_seq(), sub = vka_sub_n(); vka_span s;
+    unsigned h = (unsigned)(((addr >> 4) ^ sz) * 0x9E3779B1u) >> 22;
+    if (cache[h].addr == addr && cache[h].sz == sz && cache[h].sub == sub && (cache[h].seq == seq || vka_tex_gw_clean_since(addr, sz, cache[h].seq))) {
+        cache[h].seq = seq; g_vb_snap_hits++; *b = cache[h].s.buf; *o = cache[h].s.off; return 1;
+    }
+    cache[h].addr = 0;
+    if (!vka_scratch(sz, 16, &s)) return 0;
+    if (!vka_tex_gw_read(addr, sz, s.ptr)) { g_vb_snap_gpu++; return 0; }
+    g_vb_snaps++; g_vb_snap_bytes += sz; cache[h].addr = addr; cache[h].sz = sz; cache[h].seq = seq; cache[h].sub = sub; cache[h].s = s;
+    *b = s.buf; *o = s.off; return 1;
+}
 static struct { int valid, vin_stale; VkBuffer b[33]; VkDeviceSize o[33], sz[33]; uint32_t vnb, vna; VkVertexInputBindingDescription2EXT vb[33]; VkVertexInputAttributeDescription2EXT va[32]; } VB;
 static void vb_set(uint32_t slot, VkBuffer b, VkDeviceSize o, VkDeviceSize sz, uint32_t *n0, uint32_t *nn, VkBuffer *rb, VkDeviceSize *ro, VkDeviceSize *rs) {
     if (slot >= 33) return;
@@ -2624,7 +2647,8 @@ static void vin_bind(const vka_dstate *d) {
         VkBuffer b = g_zero.buf; VkDeviceSize o = g_zero.off, sz = 65536;
         uint64_t addr = d->vbuf[st].address, size = d->vbuf[st].size;
         if (addr) { VkBuffer cb; VkDeviceSize co; uint64_t run = vka_addr_run(addr, size ? size : 1ull << 30, &cb, &co);
-                    if (run) { b = cb; o = co; sz = run; race_add(0, 0, st, addr, size && size < run ? size : run, cb, co, 4);
+                    if (run && size && size <= run && vb_snap(addr, size, &b, &o)) sz = size;   // DM_VK_VB_SNAP
+                    else if (run) { b = cb; o = co; sz = run; race_add(0, 0, st, addr, size && size < run ? size : run, cb, co, 4);
                                if (nvn_dirty_wb_active()) nvn_dirty_wb_read((const void *)(uintptr_t)addr, (size_t)(size && size < run ? size : run), vka_sub_n()); } else VRED_ONCE("vertex stream at %#llx is not in placed guest RAM: it reads zeros", (unsigned long long)addr); }
         vb_set(st, b, o, sz, &n0, &nn, rb, ro, rs);
     }
@@ -3930,7 +3954,9 @@ eo_after_tex_masks:;
             if (!sets_push(&lay, VK_PIPELINE_BIND_POINT_GRAPHICS, 0)) { g_skipped++; return; }
             ijoin = 0; ib = i_ib; io = i_io; it = i_it;
         } else if (!vka_addr(di->ibuf, ind ? isz : isz * (uint64_t)(di->count > 0 ? di->count : 1), &ib, &io, NULL) || io % isz) SKIPD(VKS_GUESTMEM, "index buffer at %#llx is not in placed guest RAM: skipped", (unsigned long long)di->ibuf);
-        if (!ind && di->count > 0) race_add(0, 0, 0, di->ibuf, isz * (uint64_t)di->count, ib, io, 8);   // DM_VK_RACE (only when bound in place)
+        VkBuffer pb; VkDeviceSize po;   // DM_VK_VB_SNAP: only indices bound in place (not the widened 8-bit copy)
+        if (!ind && di->count > 0 && !(vka_addr_run(di->ibuf, 1, &pb, &po) && pb == ib && po == io && vb_snap(di->ibuf, isz * (uint64_t)di->count, &ib, &io)))
+            race_add(0, 0, 0, di->ibuf, isz * (uint64_t)di->count, ib, io, 8);   // DM_VK_RACE (only when bound in place)
         const gsbp_rec *gr = ind && !sh[2] && gsbp_on() ? gsbp_find(ind) : NULL;
         if (gr) {   // the chunk's own indices, every triangle (DM_VK_GS_BYPASS)
             VkBuffer gb; VkDeviceSize go; VkIndexType gt = gr->itype == 0 ? VK_INDEX_TYPE_UINT8 : gr->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
