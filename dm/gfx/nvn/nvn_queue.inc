@@ -449,6 +449,12 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
     // the GPU by one frame. DKB waits ~15 ms a frame for the frame it just submitted, the GPU idle during its ~13 ms CPU: 23-25 -> 30 fps, picture checked (2026-11-19)
     { static _Atomic uint64_t prev; const char *e=getenv("DM_NVN_SYNC_EARLY");
       if(timeout && age==1 && (e && *e ? *e=='1' : DM_GAME_PROGRAM_ID==UINT64_C(0x0100F2C0115B6000))) { uint64_t f=atomic_exchange(&prev,fence); int ok=f && f<fence ? mtl_wait(f,timeout) : 1;
+        // DM_NVN_EARLY_WB=1 (live, default 0): the early answer also waits for the frame before's last copy-back of a linear texture into guest memory (vka_tex_writeback), as the game reads it
+        // on the CPU after this wait: DKB reads a 320x180 R16F texture (two in turn) and a 1x1 one each frame; read before the copy, it is two frames old (its dot-dither fade flickers black, 2026-11-22)
+        const char *ew=getenv("DM_NVN_EARLY_WB"); if(ok && ew && *ew=='1') { uint64_t vka_wb_fence_in(uint64_t,uint64_t); uint64_t w=vka_wb_fence_in(f,fence);
+          static uint64_t en,ewn,ens,epos; en++;
+          if(w) { uint64_t w0=now_ns(); ok=mtl_wait(w,timeout); ens+=now_ns()-w0; ewn++; if(fence>f) epos+=(w-f)*100/(fence-f); }
+          if(en>=300) { LOG("early answers (DM_NVN_EARLY_WB): %llu of %llu waited for a copy-back, %.2f ms each, at %llu %% of the frame's fences",(unsigned long long)ewn,(unsigned long long)en,ewn?ens/1e6/ewn:0.0,(unsigned long long)(ewn?epos/ewn:0)); en=ewn=ens=epos=0; } }
         // DM_NVN_WB=1 (live, default 0): a write barrier holds the game's writes into memory the GPU still reads for fence (nvn_dirty.c "Write barrier"); DM_NVN_WB_PROBE (default 32): every n-th answer looks for new blocks
         const char *w=getenv("DM_NVN_WB"); if(w && *w=='1') { static unsigned k; const char *pe=getenv("DM_NVN_WB_PROBE"); unsigned pn=pe && *pe ? (unsigned)strtoul(pe,NULL,0) : 32;
           uint64_t vka_done(void), vka_sub_fence(uint64_t); nvn_dirty_wb_arm(fence, pn && !(k++ % pn), vka_done, vka_sub_fence); }

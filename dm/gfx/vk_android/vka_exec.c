@@ -74,6 +74,13 @@ static void rc_note(uint64_t a, uint32_t kind) {   // a report recorded at a
     }
     e->sub = g_n_sub; e->kind = kind;
 }
+// The fences of the latest submissions that copy a linear texture back into its storage (DM_NVN_EARLY_WB: nvn_sync_wait); one writer, sub_commit
+static _Atomic uint64_t g_wbf_ring[16]; static _Atomic unsigned g_wbf_n;
+static void wbf_note(uint64_t fence) { unsigned n = atomic_load_explicit(&g_wbf_n, memory_order_relaxed); atomic_store_explicit(&g_wbf_ring[n % 16], fence, memory_order_relaxed); atomic_store_explicit(&g_wbf_n, n + 1, memory_order_release); }
+uint64_t vka_wb_fence_in(uint64_t lo, uint64_t hi) {   // the latest copy-back fence in (lo, hi], 0: none
+    uint64_t best = 0; for (int i = 0; i < 16; i++) { uint64_t f = atomic_load_explicit(&g_wbf_ring[i], memory_order_acquire); if (f > lo && f <= hi && f > best) best = f; }
+    return best;
+}
 uint64_t vka_sub_fence(uint64_t s) { unsigned k = s % 64; return g_rc_subf[k].sub == s ? g_rc_subf[k].fence : 0; }   // submission s's fence, 0 = not committed or 64+ old (DM_NVN_WB; signal-safe)
 static int rc_sub_done(uint64_t s) {   // submission s has completed (its reports are in memory)
     if (g_rc_rec && s == g_n_sub) return 0;
@@ -986,7 +993,7 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     if (VKA_ENV("DM_VK_PARTLOG", 0) && g_nx) { char zb[400]; vka_rp_zstats(zb, sizeof zb); VLOG("last part of the submission of frame %llu: %llu draws%s", (unsigned long long)g_frame, (unsigned long long)(g_stat_draws - g_chunk_d0), zb); }
     vka_disp_settle(g_cb);   // the submission's last dispatches before the steps below and the next submission's (vka_draw.c "Dispatch order")
     vka_rw_point(g_cb, 'e', 0, 0, 0); vka_rw_commit(fence);   // DM_VK_RANGE_WATCH: the bytes at the submission's end, logged once it is done
-    vka_tex_writeback(g_cb);   // linear textures the GPU wrote, back into their storage for the CPU
+    if (vka_tex_writeback(g_cb)) wbf_note(fence);   // linear textures the GPU wrote, back into their storage for the CPU
     vka_tex_pfb_commit(g_cb, fence);   // the texture IDs its shaders read through the pool: copied out for the host (the barrier below) and cleared
     vka_xfer_flush(g_cb, 3);
     VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT};

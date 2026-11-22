@@ -2403,7 +2403,7 @@ void vka_img_written_at(vka_img *im, const char *file, int line) {
     }
     pthread_mutex_unlock(&g_tmu);
 }
-void vka_tex_writeback(VkCommandBuffer cb) {
+int vka_tex_writeback(VkCommandBuffer cb) {
     pthread_mutex_lock(&g_tmu);
     int any = 0;
     for (int i = 0; i < g_nwb; i++) {
@@ -2428,6 +2428,7 @@ void vka_tex_writeback(VkCommandBuffer cb) {
     }
     g_nwb = 0;
     pthread_mutex_unlock(&g_tmu);
+    return any;
 }
 int mtl_tex_gpu_owned(uint64_t serial) {   // hle_nvn.c nvn_ft_poll: the GPU has written the image (render target, copy or clear destination)
     pthread_mutex_lock(&g_tmu); smap_ent *e = map_get(serial); int r = e && e->im && (e->im->gpu_owned || (e->im->par && e->im->par->gpu_owned)); pthread_mutex_unlock(&g_tmu); return r;
