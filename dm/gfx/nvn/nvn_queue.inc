@@ -455,6 +455,11 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
           static uint64_t en,ewn,ens,epos; en++;
           if(w) { uint64_t w0=now_ns(); ok=mtl_wait(w,timeout); ens+=now_ns()-w0; ewn++; if(fence>f) epos+=(w-f)*100/(fence-f); }
           if(en>=300) { LOG("early answers (DM_NVN_EARLY_WB): %llu of %llu waited for a copy-back, %.2f ms each, at %llu %% of the frame's fences",(unsigned long long)ewn,(unsigned long long)en,ewn?ens/1e6/ewn:0.0,(unsigned long long)(ewn?epos/ewn:0)); en=ewn=ens=epos=0; } }
+        // DM_NVN_EARLY_WAIT_SUB=k (live, default 0 = off): the early answer also waits for the k-th fence after the one before's (capped at the frame's last); stepping k finds the submission of the frame
+        // before whose GPU work the game reads or rewrites after this wait (DKB's dot-dither fade, Ocarina's HUD glyphs, 2026-11-22). Every 300 answers a line with the wait and the frame's fence count
+        const char *ws=getenv("DM_NVN_EARLY_WAIT_SUB"); unsigned long wk=ws && *ws ? strtoul(ws,NULL,0) : 0;
+        if(ok && wk && f && fence>f) { static uint64_t sn,sns,sfn; uint64_t w=f+wk<fence ? f+wk : fence, w0=now_ns(); ok=mtl_wait(w,timeout); sns+=now_ns()-w0; sfn+=fence-f;
+          if(++sn>=300) { LOG("early answers (DM_NVN_EARLY_WAIT_SUB=%lu): %.2f ms waited each, the frame before had %.1f fences on average",wk,sns/1e6/sn,(double)sfn/sn); sn=sns=sfn=0; } }
         // DM_NVN_WB=1 (live, default 0): a write barrier holds the game's writes into memory the GPU still reads for fence (nvn_dirty.c "Write barrier"); DM_NVN_WB_PROBE (default 32): every n-th answer looks for new blocks
         const char *w=getenv("DM_NVN_WB"); if(w && *w=='1') { static unsigned k; const char *pe=getenv("DM_NVN_WB_PROBE"); unsigned pn=pe && *pe ? (unsigned)strtoul(pe,NULL,0) : 32;
           uint64_t vka_done(void), vka_sub_fence(uint64_t); nvn_dirty_wb_arm(fence, pn && !(k++ % pn), vka_done, vka_sub_fence); }
