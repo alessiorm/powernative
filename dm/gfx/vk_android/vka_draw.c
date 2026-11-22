@@ -2042,8 +2042,8 @@ void vka_race_commit(uint64_t fence) {
     pthread_mutex_lock(&g_race_mu); s->fence = fence; s->pos = (uint32_t)(fence - f0); s->next = g_race_q; g_race_q = s; pthread_mutex_unlock(&g_race_mu);
 }
 void vka_race_check(uint64_t done) {
-    static struct { uint64_t key, addr; uint32_t size, n; uint8_t st, ub; uint16_t binding; } top[64];
-    static uint64_t subs, ranges, changed, t0, blk_all, blk_chg, by_kind[9], by_pos[64];
+    static struct { uint64_t key, addr; uint32_t size, n, gw; uint8_t st, ub; uint16_t binding; } top[64];
+    static uint64_t subs, ranges, changed, t0, blk_all, blk_chg, by_kind[9], by_pos[64], by_kind_gw[9];
     static uint64_t sa[16384], sc[16384]; static uint32_t ta[16384], tc[16384], gen;
     if (!__atomic_load_n(&g_race_q, __ATOMIC_RELAXED)) return;
     race_sub *run = NULL, *s, **pp = &g_race_q;
@@ -2058,13 +2058,15 @@ void vka_race_check(uint64_t done) {
             if (!e->h || race_hash(e->addr, e->size) == e->h) continue;
             changed++; int j, fr = -1;
             if (e->ub <= 8) by_kind[e->ub]++;
+            int gw = !vka_tex_gw_clean_since(e->addr, e->size, 1);   // a GPU write is listed over the range: the change may be the GPU's own, not the CPU's
+            if (gw && e->ub <= 8) by_kind_gw[e->ub]++;
             by_pos[run->pos < 63 ? run->pos : 63]++;
             if (e->ub != 2) blk_chg += race_blocks(sc, tc, gen, e->addr, e->size);
             if (e->ub == 1 && vka_tex_gw_clean_since(e->addr, e->size, 1) && hot_find(hot_id(e->key, e->st, e->binding), 1))   // (the done fence's GPU writes are still listed)
                 VLOG("race hot: shader %016llx stage %d %s binding %u binds a copy from now on (DM_VK_UB_HOT)", (unsigned long long)e->key, e->st, race_kind(e->ub), e->binding);
             for (j = 0; j < 64; j++) { if (top[j].n && top[j].key == e->key && top[j].addr == e->addr && top[j].binding == e->binding) break; if (!top[j].n && fr < 0) fr = j; }
-            if (j < 64) top[j].n++;
-            else if (fr >= 0) { top[fr].key = e->key; top[fr].addr = e->addr; top[fr].size = e->size; top[fr].n = 1; top[fr].st = e->st; top[fr].ub = e->ub; top[fr].binding = e->binding; }
+            if (j < 64) { top[j].n++; top[j].gw += gw; }
+            else if (fr >= 0) { top[fr].key = e->key; top[fr].addr = e->addr; top[fr].size = e->size; top[fr].n = 1; top[fr].gw = gw; top[fr].st = e->st; top[fr].ub = e->ub; top[fr].binding = e->binding; }
         }
         free(run);
     }
@@ -2073,15 +2075,16 @@ void vka_race_check(uint64_t done) {
     VLOG("race check: %llu submissions, %llu ranges bound in place, %llu changed before their fence was done; %llu hot copies (DM_VK_UB_HOT)", (unsigned long long)subs, (unsigned long long)ranges, (unsigned long long)changed, (unsigned long long)atomic_exchange(&g_hot_n, 0));
     VLOG("race check: changed by kind: uniform %llu, storage %llu, storage rw %llu, vertex %llu, index %llu; 64 KB blocks a submission (summed): %llu read in place, %llu of them CPU-changed (not rw)",
          (unsigned long long)by_kind[1], (unsigned long long)by_kind[0], (unsigned long long)by_kind[2], (unsigned long long)by_kind[4], (unsigned long long)by_kind[8], (unsigned long long)blk_all, (unsigned long long)blk_chg);
+    VLOG("race check: of the changed, with a GPU write listed over the range (may be the GPU's own): uniform %llu, storage %llu, storage rw %llu", (unsigned long long)by_kind_gw[1], (unsigned long long)by_kind_gw[0], (unsigned long long)by_kind_gw[2]);
     { char pb[512]; int o = 0; for (int j = 0; j < 64 && o < 480; j++) if (by_pos[j]) o += snprintf(pb + o, sizeof pb - o, " %d%s:%llu", j, j == 63 ? "+" : "", (unsigned long long)by_pos[j]);
       if (o) VLOG("race check: changed by the submission's place in its frame (fence - the frame's first, compare DM_NVN_EARLY_WAIT_SUB):%s", pb); }
     for (int m = 0; m < 12; m++) {
         int b = -1; for (int j = 0; j < 64; j++) if (top[j].n && (b < 0 || top[j].n > top[b].n)) b = j;
         if (b < 0) break;
-        VLOG("race check: %u x shader %016llx stage %d %s binding %u addr %#llx size %#x", top[b].n, (unsigned long long)top[b].key, top[b].st, race_kind(top[b].ub), top[b].binding, (unsigned long long)top[b].addr, top[b].size);
+        VLOG("race check: %u x (%u GPU-written) shader %016llx stage %d %s binding %u addr %#llx size %#x", top[b].n, top[b].gw, (unsigned long long)top[b].key, top[b].st, race_kind(top[b].ub), top[b].binding, (unsigned long long)top[b].addr, top[b].size);
         top[b].n = 0;
     }
-    memset(top, 0, sizeof top); memset(by_kind, 0, sizeof by_kind); memset(by_pos, 0, sizeof by_pos); subs = ranges = changed = blk_all = blk_chg = 0; t0 = t;
+    memset(top, 0, sizeof top); memset(by_kind, 0, sizeof by_kind); memset(by_pos, 0, sizeof by_pos); memset(by_kind_gw, 0, sizeof by_kind_gw); subs = ranges = changed = blk_all = blk_chg = 0; t0 = t;
 }
 static vka_res g_res[512];   // the NaN scan's own walk (DM_VK_NANSCAN_FS)
 static struct { int tid; vka_img *src, *im; } g_fbs[8]; static int g_nfbs;   // this draw's texture IDs sampled from a feedback snapshot (fb_snap)
