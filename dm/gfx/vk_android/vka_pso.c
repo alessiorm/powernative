@@ -1261,7 +1261,7 @@ static void pw_run_record(size_t off, int order, int me) {
         if (order) { pthread_mutex_lock(&g_pw_qmu); vkpo_compiling(&g_pw_q, me, now_ns()); pthread_mutex_unlock(&g_pw_qmu); }
         spec_begin(key);
     }
-    int made = 0;
+    int made = 0, other = 0;
     if (bad) { atomic_fetch_add(&g_pw_bad, 1); pw_mark_bad(off); }
     else if (r.kind == VKA_PW_CS) {   // (with its retype masks: the module its dispatches use)
         uint64_t m[2] = {0, 0}; if (r.klen == VKA_PW_CS_MASKS) memcpy(m, kb, sizeof m);
@@ -1269,7 +1269,7 @@ static void pw_run_record(size_t off, int order, int me) {
     }
     else {
         vka_gkey k; memset(&k, 0, sizeof k); memcpy(&k, kb, r.klen < sizeof k ? r.klen : sizeof k);
-        if (k.vin_static != (uint32_t)!V.vin_dyn) { atomic_fetch_add(&g_pw_bad, 1); }   // a list from a device with the other vertex input (not this one's keys)
+        if (k.vin_static != (uint32_t)!V.vin_dyn) { atomic_fetch_add(&g_pw_bad, 1); other = 1; }   // a list from a device with the other vertex input (not this one's keys)
         else {
             gkey_full fk; memset(&fk, 0, sizeof fk); memcpy(fk.sh, sh, sizeof fk.sh); fk.layout = lay.layout; fk.k = k;
             size_t len = k.vin_static ? sizeof fk : offsetof(gkey_full, k.va);
@@ -1278,7 +1278,7 @@ static void pw_run_record(size_t off, int order, int me) {
     }
     if (!bad) spec_end(key);
     gate_leave(tok);
-    if (made) atomic_fetch_add(&g_pw_made, 1); else if (!bad) atomic_fetch_add(&g_pw_had, 1);
+    if (made) atomic_fetch_add(&g_pw_made, 1); else if (!bad && !other) atomic_fetch_add(&g_pw_had, 1);
 }
 static void *pw_main(void *a) {
     // Publish the final worker count before workers start processing records.
