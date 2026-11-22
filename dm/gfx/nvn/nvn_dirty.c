@@ -244,11 +244,12 @@ static void prep_write(void *addr, size_t len) {
 // done, then releases the page as a tracked write. Only blocks seen written during such a wait (hot) are protected each time; every probe-th answer protects all read blocks
 // to find new ones. The completion thread never waits (nvn_dirty_wb_nowait): it publishes the fences waited for
 enum { WB_SHIFT = 16, WB_CAP = 16384 };
-typedef struct { _Atomic uintptr_t blk, addr; _Atomic uint64_t sub; _Atomic uint8_t hot; } wb_ent;
+typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub; _Atomic uint8_t hot, nr; } wb_ent;   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
 static wb_ent g_wb[WB_CAP];
 static _Atomic int g_wb_on, g_wb_full;
 static uint64_t (*_Atomic g_wb_done)(void), (*_Atomic g_wb_fence_of)(uint64_t);
-static _Atomic uint64_t g_wb_faults, g_wb_waits, g_wb_wait_ns, g_wb_runs, g_wb_arms;
+static _Atomic uint64_t g_wb_faults, g_wb_waits, g_wb_wait_ns, g_wb_runs, g_wb_arms, g_wb_in, g_wb_out;
+static _Atomic uintptr_t g_wb_smp[8][3]; static _Atomic unsigned g_wb_nsmp;   // the first faults of a log period: address, the range it fell in (or 0), its end
 _Thread_local int nvn_dirty_wb_nowait;
 static wb_ent *wb_find(uintptr_t blk, int add) {   // (the fault path calls it with add 0: atomic loads only)
     for (unsigned n = 0, s = (unsigned)((blk * 0x9e3779b97f4a7c15ull) >> 50); n < WB_CAP; n++, s = (s + 1) & (WB_CAP - 1)) {
@@ -268,12 +269,21 @@ void nvn_dirty_wb_read(const void *addr, size_t len, uint64_t sub) {
         wb_ent *e = wb_find(b, 1); if (!e) return;
         if (!atomic_load_explicit(&e->addr, memory_order_relaxed)) atomic_store(&e->addr, b == b0 ? a : b << WB_SHIFT);   // an address inside a range (find_span)
         atomic_store_explicit(&e->sub, sub, memory_order_relaxed);
+        uintptr_t lo = a, hi = a + len; int k, n = atomic_load_explicit(&e->nr, memory_order_relaxed);
+        for (k = 0; k < 4 && k < n; k++) if (atomic_load_explicit(&e->lo[k], memory_order_relaxed) == lo && atomic_load_explicit(&e->hi[k], memory_order_relaxed) == hi) break;
+        if (k == 4 || k == n) { k = n < 4 ? n : (int)(sub & 3); atomic_store(&e->lo[k], lo); atomic_store(&e->hi[k], hi); if (n < 4) atomic_store(&e->nr, (uint8_t)(n + 1)); }
     }
 }
 static void wb_fault(uintptr_t a) {   // signal-safe: atomic loads, the clock, sched_yield
     atomic_fetch_add(&g_wb_faults, 1);
     uint64_t (*done)(void) = atomic_load(&g_wb_done), (*fo)(uint64_t) = atomic_load(&g_wb_fence_of);
     wb_ent *e = wb_find(a >> WB_SHIFT, 0);
+    if (e) {   // in a range read in place, or beside one in the same block
+        uintptr_t lo = 0, hi = 0; int n = atomic_load(&e->nr);
+        for (int k = 0; k < n && k < 4; k++) { uintptr_t l = atomic_load(&e->lo[k]), h = atomic_load(&e->hi[k]); if (a >= l && a < h) { lo = l; hi = h; break; } }
+        atomic_fetch_add(lo ? &g_wb_in : &g_wb_out, 1);
+        unsigned j = atomic_fetch_add(&g_wb_nsmp, 1); if (j < 8) { atomic_store(&g_wb_smp[j][0], a); atomic_store(&g_wb_smp[j][1], lo); atomic_store(&g_wb_smp[j][2], hi); }
+    }
     if (!e || !done || !fo || nvn_dirty_wb_nowait) return;
     uint64_t f = fo(atomic_load(&e->sub));
     if (!f || done() >= f) return;   // the GPU is through with it
@@ -317,6 +327,11 @@ void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_
         LOG("write barrier (DM_NVN_WB): last 128 early answers (fence %llu): %llu protected runs, %llu faults, %llu waits (%.2f ms each, %.2f ms an answer); %d blocks read in place, %d hot%s",
             (unsigned long long)fence, (unsigned long long)atomic_exchange(&g_wb_runs, 0), (unsigned long long)atomic_exchange(&g_wb_faults, 0), (unsigned long long)w,
             w ? wn / 1e6 / (double)w : 0.0, wn / 1e6 / 128.0, nb, nh, atomic_load(&g_wb_full) ? " (table full)" : "");
+        LOG("write barrier (DM_NVN_WB): faults in a range read in place %llu, beside one in its 64 KB block %llu", (unsigned long long)atomic_exchange(&g_wb_in, 0), (unsigned long long)atomic_exchange(&g_wb_out, 0));
+        unsigned ns = atomic_exchange(&g_wb_nsmp, 0); if (ns > 8) ns = 8;
+        for (unsigned j = 0; j < ns; j++) { uintptr_t fa = atomic_load(&g_wb_smp[j][0]), lo = atomic_load(&g_wb_smp[j][1]), hi = atomic_load(&g_wb_smp[j][2]);
+            if (lo) LOG("write barrier: fault %#lx in the range %#lx-%#lx (+%#lx)", (unsigned long)fa, (unsigned long)lo, (unsigned long)hi, (unsigned long)(fa - lo));
+            else LOG("write barrier: fault %#lx beside the ranges read in its block", (unsigned long)fa); }
     }
 }
 // For the crash report (a write fault no hook claimed): every range, live or retired, that covers the address, with the page's state, generation and whether it was ever
