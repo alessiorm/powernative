@@ -627,7 +627,7 @@ final class SidePanel extends FrameLayout {
         lp.topMargin = Math.round(24 * getResources().getDisplayMetrics().density);
         box.addView(stop, lp);
         Button done = new Button(act);
-        done.setText(Tx.s(R.string.game_back_to_the_game));
+        done.setText(Tx.s(R.string.game_resume_the_game));
         done.setOnClickListener(v -> close());
         box.addView(done, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
     }
