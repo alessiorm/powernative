@@ -662,12 +662,15 @@ static VkPipeline full_pipeline(pstate *P, vka_shader *const sh[VKA_NSTAGE], con
     else if (ms_ > 50) {
         static _Atomic int n;
         if (atomic_fetch_add(&n, 1) < 200) {
+            // The whole pipeline's hit flag is the driver's: Turnip sets it when any stage was found in the cache and marks no stage (cached), so a slow pipeline with it
+            // compiled at least one stage, which the stage times show (Ocarina of Time, 2026-11-22: "hit; vertex 5 ms, fragment 470 ms" was a fragment shader compiled);
+            // the line says "hit for some stages" for it, not "hit"
             char st[160]; size_t o = 0; st[0] = 0;
             for (uint32_t i = 0; i < P->ns && o < sizeof st; i++)
                 o += (size_t)snprintf(st + o, sizeof st - o, "%s%s %.0f ms%s", i ? ", " : "", stage_name(P->ss[i].stage), (fb_st[i].flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT) ? fb_st[i].duration / 1e6 : -1.0,
                                       (fb_st[i].flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT) ? " (cached)" : "");
             VLOG("graphics pipeline (%s %016llx fragment %016llx) took %.0f ms%s (pipeline cache %s; %s)", P->mesh ? "mesh" : "vertex", pre ? (unsigned long long)pre->key : 0ull, sh[1] ? (unsigned long long)sh[1]->key : 0ull, ms_, how ? how : "",
-                 !(fb_all.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT) ? "?" : (fb_all.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT) ? "hit" : "miss", st[0] ? st : "no stage times");
+                 !(fb_all.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT) ? "?" : (fb_all.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT) ? "hit for some stages" : "miss", st[0] ? st : "no stage times");
         }
     }
     return p;
@@ -1289,6 +1292,8 @@ static void pw_run_record(size_t off, int order, int me) {
     if (!bad) spec_end(key);
     gate_leave(tok);
     if (made) atomic_fetch_add(&g_pw_made, 1); else if (!bad && !other) atomic_fetch_add(&g_pw_had, 1);
+    // During the boot hold the replay thread is waiting, so the workers also request periodic cache saves.
+    if (made && atomic_load(&g_prep)) vka_pso_save(0);
 }
 
 // ---------- The boot hold (DM_VK_PREPARE) ----------
