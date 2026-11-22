@@ -1592,6 +1592,10 @@ NVN(nvnCommandBufferCopyCommands, void, NVNcommandBuffer *c, int n, const NVNcom
         while (ctl_next(&it, &v))
             for (const uint8_t *p = ctl_addr(v), *pe = p + ctl_chunk_bytes(v); nvn_piece_record((const void *)(uintptr_t)h[i], v, p, pe, &r); p += r.size) {
                 uint8_t *d = cmd_alloc(o, r.size); memcpy(d, p, r.size); cs_op(r.op, r.size);
+                if (r.op == OP_COPY_B2T && r.size >= 8 + sizeof(p_copy_b2t) && (((p_copy_b2t *)(d + 8))->flags & DM_COPY_KEPT)) {   // a copied staging upload keeps its own bytes, with the copy's lifetime
+                    p_copy_b2t *cp = (p_copy_b2t *)(d + 8); p_copy_kept *k = (p_copy_kept *)copy_kept(cp); uint8_t *m = keep_take(o, d, r.size, k->n);
+                    if (m) { memcpy(m, k->data, k->n); k->data = m; } else cp->flags &= ~DM_COPY_KEPT;
+                }
             }
     }
 }
