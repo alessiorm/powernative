@@ -1440,4 +1440,5 @@
     <string name="settings_build_preview">أنت تستخدم نسخة معاينة (v%1$s). قد تعطّل النسخ التجريبية الألعاب. تحل محلها النسخة المستقرة v%2$s عند صدورها.</string>
     <string name="settings_build_preview_channel">قناتك هي %1$s: ينقلك التطبيق إلى النسخة المستقرة v%2$s عند صدورها.</string>
     <string name="settings_build_hotfix">أنت تستخدم إصلاحًا سريعًا (v%1$s): إصلاح صغير بين الإصدارات الأسبوعية. يتضمنه الإصدار الأسبوعي التالي.</string>
+    <string name="game_back_to_the_game">العودة إلى اللعبة</string>
 </resources>

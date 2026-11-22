@@ -1416,4 +1416,5 @@
     <string name="settings_build_preview">Estás usando una versión de vista previa (v%1$s). Las vistas previas pueden romper juegos. La versión estable v%2$s la reemplaza cuando salga.</string>
     <string name="settings_build_preview_channel">Tu canal es %1$s: la app te pasa a la versión estable v%2$s cuando salga.</string>
     <string name="settings_build_hotfix">Estás usando una corrección urgente (v%1$s): un arreglo pequeño entre versiones semanales. La próxima versión semanal la incluye.</string>
+    <string name="game_back_to_the_game">Volver al juego</string>
 </resources>

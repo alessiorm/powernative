@@ -1424,4 +1424,5 @@
     <string name="settings_build_preview">Ти користуєшся тестовою збіркою (v%1$s). Тестові збірки можуть ламати ігри. Стабільна v%2$s замінить її, коли вийде.</string>
     <string name="settings_build_preview_channel">Твій канал: %1$s. Коли вийде стабільна v%2$s, застосунок переведе тебе на неї.</string>
     <string name="settings_build_hotfix">Ти користуєшся хотфіксом (v%1$s): невеликим виправленням між щотижневими випусками. Наступний щотижневий випуск його містить.</string>
+    <string name="game_back_to_the_game">Повернутися до гри</string>
 </resources>
