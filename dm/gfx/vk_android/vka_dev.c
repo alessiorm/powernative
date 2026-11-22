@@ -643,7 +643,11 @@ void vka_submit_drain(void) {
     while (g_sq_h != g_sq_t || g_sq_busy) pthread_cond_wait(&g_sq_done, &g_sq_mu);
     pthread_mutex_unlock(&g_sq_mu);
 }
+// When the replay last handed a submission over (queued or made): DM_VK_GPU_WARM_MODE=2 submits no warm slice after it (vka_warm.c)
+static _Atomic uint64_t g_hand_ns;
+uint64_t vka_hand_ns(void) { return atomic_load_explicit(&g_hand_ns, memory_order_acquire); }
 static VkResult submit_x(VkCommandBuffer cb, uint64_t signal, uint32_t nwait, const VkSemaphore *wait, const uint64_t *wait_vals, const VkPipelineStageFlags *stages, VkSemaphore bin_signal, VkFence fence) {
+    atomic_store_explicit(&g_hand_ns, now_ns(), memory_order_release);
     if (!g_sq_self && !vka_hung() && VKA_ENV("DM_VK_SUBMIT_THREAD", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 1 : 0)) {
         pthread_mutex_lock(&g_sq_mu);
         if (!g_sq_started) { pthread_t th; if (!pthread_create(&th, NULL, sq_main, NULL)) { pthread_detach(th); __atomic_store_n(&g_sq_started, 1, __ATOMIC_RELEASE); } }

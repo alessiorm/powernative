@@ -12,6 +12,12 @@
 // vk-warm thread when the one before is done. On PowerVR a compute job and vertex/fragment jobs never run at once (Perfetto gpu.renderstages, Donkey Kong Bananza,
 // 2026-11-17, bcdec/DKB-GPU-ZAEHLER-2026-11-17.md): auto's one 12-16 ms dispatch kept the next frame's first submissions waiting 6-9 ms on average. With slices at
 // most one is queued, so the game's work waits for one slice at most. A new frame's work replaces what is left of the last one's.
+// DM_VK_GPU_WARM_MODE=<m> (live, default 0 = as above: submitted after vkQueuePresentKHR). On the one queue that put the warm behind the present copy, whose submission
+// waits for the swapchain image (acquire semaphore) and the frame's timeline value, and the next frame's first parts behind the warm: Echoes of Wisdom handheld auto
+// 51 vs off 60 fps (start->GPU end 19 vs 12.6 ms), even a fixed 0.9 ms warm (=20) +7 ms a frame; Ocarina auto 18.9 vs off 24.3 fps (2026-11-22/23). So its place costs, not its size.
+// 1: the warm goes to the queue before the present copy, once the frame is done on the GPU (the present's prewait): it no longer waits for the display's image.
+// 2: as 1, and as slices (DM_VK_GPU_WARM_SLICES, at least 8) of which none is submitted once the replay has handed a submission over since the frame's warm was posted
+//    (vka_dev.c vka_hand_ns): the next frame's work waits for one slice at most. Its log line counts slices placed / skipped and the delay they caused.
 // The shader (glslc --target-env=vulkan1.1 -O):
 //   layout(local_size_x = 64) in; layout(push_constant) uniform P { uint n; } p; layout(std430, binding = 0) writeonly buffer B { float o; } b;
 //   void main() { float x = float(gl_LocalInvocationIndex) * 0.001; for (uint i = 0u; i < p.n; i++) x = fma(x, 0.999, 0.25); if (x < -1.0) b.o = x; }
@@ -181,7 +187,7 @@ static int warm_auto_update(void) {
 }
 
 // The vk-warm thread (DM_VK_GPU_WARM_SLICES > 1): its own command pool, buffer and fence (the present thread keeps W.pool)
-static struct { pthread_mutex_t mu; pthread_cond_t cv; int started; uint64_t gen; uint32_t n; int ns; } S = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER};
+static struct { pthread_mutex_t mu; pthread_cond_t cv; int started; uint64_t gen, post_ns; uint32_t n; int ns, yield; } S = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER};
 static void *slice_main(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk-warm");
     VkCommandPool pool = VK_NULL_HANDLE; VkCommandBuffer cb = VK_NULL_HANDLE; VkFence f = VK_NULL_HANDLE;
@@ -192,14 +198,16 @@ static void *slice_main(void *arg) {
     VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     if (!r) r = vk.vkCreateFence(V.dev, &fi, NULL, &f);
     if (r) { VRED("GPU warm slices: setup %d: off", r); W.state = -1; return NULL; }
-    uint64_t gen = 0, frames = 0, done = 0, cut = 0;
+    uint64_t gen = 0, frames = 0, done = 0, cut = 0, skip = 0, hit = 0, d_sum = 0, d_max = 0;   // skip/hit/d_*: DM_VK_GPU_WARM_MODE=2 (yield)
+    uint64_t vka_hand_ns(void);
     for (;;) {
         pthread_mutex_lock(&S.mu);
         while (S.gen == gen) pthread_cond_wait(&S.cv, &S.mu);
-        gen = S.gen; uint32_t n = S.n; int ns = S.ns;
+        gen = S.gen; uint32_t n = S.n; int ns = S.ns, yield = S.yield; uint64_t post = S.post_ns;
         pthread_mutex_unlock(&S.mu);
         int s = 0;
         for (; s < ns && !r; s++) {
+            if (yield && vka_hand_ns() > post) { skip += (uint64_t)(ns - s); break; }   // the game's next work is handed over: no slice in front of it
             VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
             vk.vkBeginCommandBuffer(cb, &bi);
             vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, W.p);
@@ -212,30 +220,35 @@ static void *slice_main(void *arg) {
             VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
             pthread_mutex_lock(&V.qmu);
             { void vka_gp_foreign(const char *); vka_gp_foreign("GPU warm"); }   // (DM_VK_GPUPROF timeline)
+            uint64_t t_sub = now_ns();
             r = vka_hung() ? VK_ERROR_DEVICE_LOST : vk.vkQueueSubmit(V.q, 1, &si, f);
             pthread_mutex_unlock(&V.qmu);
             if (r) break;
             while ((r = vk.vkWaitForFences(V.dev, 1, &f, VK_TRUE, 500000000ull)) == VK_TIMEOUT && !vka_hung()) {}   // (the command buffer and the fence are free again only then)
             if (!r) r = vk.vkResetFences(V.dev, 1, &f);
             done++;
+            { uint64_t h = vka_hand_ns(), td = now_ns();   // work handed over while this slice was queued or ran waited for it at most this long (CPU-seen fence end)
+              if (yield && h > t_sub && td > h) { hit++; d_sum += td - h; if (td - h > d_max) d_max = td - h; } }
             pthread_mutex_lock(&S.mu); int newer = S.gen != gen; pthread_mutex_unlock(&S.mu);
             if (newer) { cut += (uint64_t)(ns - s - 1); break; }   // the next frame's work is here: what is left of this one's is dropped
         }
         if (r) { VRED("GPU warm slices: %d: off", r); W.state = -1; return NULL; }
-        if (++frames % 300 == 1) VLOG("GPU warm slices (DM_VK_GPU_WARM_SLICES=%d, %u steps each): frame %llu, %llu slices done, %llu dropped for a newer frame so far",
-                                      ns, n, (unsigned long long)frames, (unsigned long long)done, (unsigned long long)cut);
+        if (++frames % 300 == 1) VLOG("GPU warm slices (DM_VK_GPU_WARM_SLICES=%d, %u steps each, mode %d): frame %llu, %llu slices done, %llu dropped for a newer frame, "
+                                      "%llu skipped for the game's work, %llu ran into it (delay %.2f ms on average, %.2f at most) so far",
+                                      ns, n, yield ? 2 : VKA_ENV("DM_VK_GPU_WARM_MODE", 0), (unsigned long long)frames, (unsigned long long)done, (unsigned long long)cut,
+                                      (unsigned long long)skip, (unsigned long long)hit, hit ? d_sum / 1e6 / hit : 0.0, d_max / 1e6);
     }
 }
-static int slices_post(uint32_t n, int ns) {   // the present thread; 0: no thread (the one dispatch instead)
+static int slices_post(uint32_t n, int ns, int yield) {   // the present thread; 0: no thread (the one dispatch instead)
     pthread_mutex_lock(&S.mu);
     if (!S.started) { pthread_t th; if (pthread_create(&th, NULL, slice_main, NULL)) { pthread_mutex_unlock(&S.mu); VRED_ONCE("GPU warm slices: no thread: one dispatch"); return 0; } pthread_detach(th); S.started = 1; }
-    S.n = n / (uint32_t)ns; S.ns = ns; S.gen++;
+    S.n = n / (uint32_t)ns; S.ns = ns; S.yield = yield; S.post_ns = now_ns(); S.gen++;
     pthread_cond_signal(&S.cv);
     pthread_mutex_unlock(&S.mu);
     return 1;
 }
 
-void vka_warm_frame(void) {   // the present thread, after a game frame's present
+void vka_warm_frame(void) {   // the present thread: after a game frame's present (DM_VK_GPU_WARM_MODE=0) or before its copy (1, 2)
     int is_auto = 0;
     int kilo = warm_parse_mode(&is_auto);
     if (!is_auto) {
@@ -256,8 +269,9 @@ void vka_warm_frame(void) {   // the present thread, after a game frame's presen
     }
     if (W.state < 0 || (!W.state && !warm_init())) return;
     W.n = (uint32_t)(kilo > 5000 ? 5000 : kilo) * 1000u;
-    int ns = VKA_ENV("DM_VK_GPU_WARM_SLICES", 1);
-    if (ns > 1 && slices_post(W.n, ns > 64 ? 64 : ns)) return;
+    int ns = VKA_ENV("DM_VK_GPU_WARM_SLICES", 1), yield = VKA_ENV("DM_VK_GPU_WARM_MODE", 0) >= 2;
+    if (yield && ns < 8) ns = 8;
+    if (ns > 1 && slices_post(W.n, ns > 64 ? 64 : ns, yield)) return;
     unsigned k = W.k % WN;
     if (vk.vkGetFenceStatus(V.dev, W.f[k]) != VK_SUCCESS) {   // that slot's dispatch still runs: skip this frame rather than wait on the present thread
         if (is_auto) { W.cur_k /= 2; W.cooldown = 15; }
