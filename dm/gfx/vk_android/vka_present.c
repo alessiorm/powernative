@@ -61,7 +61,7 @@ void nxhost_set_window(ANativeWindow *w) {
 enum { NFRAME = 3, MAXIMG = 8, PQ = 8, PRING = 512 };
 static ANativeWindow *g_win; static VkSurfaceKHR g_surf; static VkSwapchainKHR g_swap; static VkFormat g_swap_fmt; static VkExtent2D g_ext;
 static VkImage g_simg[MAXIMG]; static VkSemaphore g_sdone[MAXIMG]; static uint32_t g_nimg;
-static struct { VkCommandBuffer cb; VkFence fence; VkSemaphore acq; vka_img *held; int used; } g_fr[NFRAME];
+static struct { VkCommandBuffer cb; VkFence fence, afence; VkSemaphore acq; vka_img *held; int used; } g_fr[NFRAME];   // afence: DM_VK_ACQ_FENCE's acquire
 static VkCommandPool g_ppool; static unsigned g_fi;
 static uint64_t g_refresh_ns, g_last_desired, g_drawable_ns;
 static uint64_t refresh_fix(uint64_t drv);   // (below)
@@ -698,7 +698,9 @@ static int swap_create(void) {
         else { g_dev_refused = 1; VRED_ONCE("device scaling: buffer %ux%u outside the surface's %ux%u..%ux%u: the present scales (bilinear)", bw, bh, caps.minImageExtent.width, caps.minImageExtent.height,
                        caps.maxImageExtent.width, caps.maxImageExtent.height); }
     }
-    uint32_t n = caps.minImageCount < 3 ? 3 : caps.minImageCount; if (caps.maxImageCount && n > caps.maxImageCount) n = caps.maxImageCount; if (n > MAXIMG) n = MAXIMG;
+    uint32_t n = caps.minImageCount < 3 ? 3 : caps.minImageCount;
+    { int want = VKA_ENV("DM_VK_SWAP_IMAGES", 0); if (want > (int)n) n = (uint32_t)want; }   // DM_VK_SWAP_IMAGES=<n> (restart, default 3): more swapchain images, so an acquire waits less for the display
+    if (caps.maxImageCount && n > caps.maxImageCount) n = caps.maxImageCount; if (n > MAXIMG) n = MAXIMG;
     VkCompositeAlphaFlagBitsKHR ca = caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR :
                                      caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR : (VkCompositeAlphaFlagBitsKHR)(caps.supportedCompositeAlpha & -caps.supportedCompositeAlpha);
     VkSwapchainKHR old = g_swap;
@@ -860,6 +862,7 @@ static int present_one(const pq_item *it) {
         VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g_ppool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
         VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT}; VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         vk.vkAllocateCommandBuffers(V.dev, &ai, &g_fr[k].cb); vk.vkCreateFence(V.dev, &fi, NULL, &g_fr[k].fence); vk.vkCreateSemaphore(V.dev, &sci, NULL, &g_fr[k].acq);
+        VkFenceCreateInfo fa = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; vk.vkCreateFence(V.dev, &fa, NULL, &g_fr[k].afence);
     }
     // The frame's last copy done, bounded: after a GPU hang (vka_dev.c) nothing more is presented
     for (VkResult w; !vka_hung() && (w = vk.vkWaitForFences(V.dev, 1, &g_fr[k].fence, VK_TRUE, 100000000ull)) == VK_TIMEOUT;) {}
@@ -867,7 +870,11 @@ static int present_one(const pq_item *it) {
     if (g_fr[k].held) { vka_tex_drop(g_fr[k].held); g_fr[k].held = NULL; }
     if (g_fsr.mid[k] && !fsr_wanted()) fsr_free(k);   // FSR switched off live: frame k's fence is signalled, so its intermediate image is no longer read
     uint32_t idx; uint64_t t0 = now_ns();
-    VkResult r = vk.vkAcquireNextImageKHR(V.dev, g_swap, 1000000000ull, g_fr[k].acq, VK_NULL_HANDLE, &idx);
+    // DM_VK_ACQ_FENCE=1 (live, default 0): the image is waited for here on the CPU (a fence) instead of by the copy's submission (a semaphore). On one queue a batch waiting for
+    // the display holds every batch behind it: Ocarina's next frame's first submission sat 8-10 ms "submitted, not started" behind the present copy (gpu timeline, 2026-11-22)
+    int afence = VKA_ENV("DM_VK_ACQ_FENCE", 0) && g_fr[k].afence;
+    VkResult r = vk.vkAcquireNextImageKHR(V.dev, g_swap, 1000000000ull, afence ? VK_NULL_HANDLE : g_fr[k].acq, afence ? g_fr[k].afence : VK_NULL_HANDLE, &idx);
+    if (afence && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR)) { vk.vkWaitForFences(V.dev, 1, &g_fr[k].afence, VK_TRUE, 1000000000ull); vk.vkResetFences(V.dev, 1, &g_fr[k].afence); }
     g_drawable_ns += now_ns() - t0;
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { g_recreate = 1; vka_tex_drop(im); return 0; }
     if (r == VK_SUBOPTIMAL_KHR) suboptimal();   // presented this once; the next present recreates when the size or the rotation changed
@@ -959,9 +966,11 @@ static int present_one(const pq_item *it) {
     vk.vkEndCommandBuffer(cb);
     VkSemaphore ws[2] = {g_fr[k].acq, V.tl}; uint64_t wv[2] = {0, it->fence}; VkPipelineStageFlags st[2] = {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};   // the image's first barrier is ALL_COMMANDS
     VkTimelineSemaphoreSubmitInfo ti = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, .waitSemaphoreValueCount = 2, .pWaitSemaphoreValues = wv, .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = wv};
-    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &ti, .waitSemaphoreCount = it->fence ? 2 : 1, .pWaitSemaphores = ws, .pWaitDstStageMask = st,
+    // DM_VK_ACQ_FENCE: the image is ours already; only the frame's timeline value (ws[1], wv[1], clamped below) is waited for
+    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &ti, .waitSemaphoreCount = afence ? (it->fence ? 1 : 0) : it->fence ? 2 : 1, .pWaitSemaphores = afence ? ws + 1 : ws, .pWaitDstStageMask = afence ? st + 1 : st,
                        .commandBufferCount = 1, .pCommandBuffers = &cb, .signalSemaphoreCount = 1, .pSignalSemaphores = &g_sdone[idx]};
     if (!it->fence) ti.waitSemaphoreValueCount = 1;
+    if (afence) { ti.waitSemaphoreValueCount = it->fence ? 1 : 0; ti.pWaitSemaphoreValues = wv + 1; }
     frame_rate(it->period); refresh_poll();
     // The frame done on the GPU before the queue lock is taken: a submission that waits for a timeline value still pending can block inside vkQueueSubmit until it is
     // signalled (Turnip on KGSL emulates timeline semaphores: 25-35 ms a frame with the lock held, so every replay submission behind it waited; Ocarina of Time's note).
