@@ -597,6 +597,13 @@ Games read this count as a position in their own command memory and size their h
 
 - **Android:** Vulkan copies the rendered mip levels of tracked, single-sample 2D colour textures to staging and packs them back into CPU-accessible, placed pool storage before the submission completes (`vka_tex.c` `vka_tex_writeback` → `tiled_wb_record`, a compute pass, `vka_block_linear_spv.h`). It uses NVN’s mip offsets and block geometry for both GOB orders and preserves padding bytes. This path covers the terrain normal maps. It is off by default until its GPU cost per submission is measured: `DM_VK_TILED_WB=1` turns it on. Found and checked in Peanuts Native on an AYN Thor (Tears of the Kingdom's grass, below); not run here.
 
+### Block-compressed textures written through an uncompressed alias (Android)
+
+- **Symptom:** (Android) a block-compressed texture that the GPU fills through an uncompressed texture over the same storage shows its old content or none: Unreal's runtime virtual texture pools (`PF_DXT5` / `PF_BC5`), which the engine renders as one texel per 4×4 block and samples as BC.
+- **Cause:** on Vulkan the two textures are separate images over the same guest storage. A GPU write into the uncompressed one stays in its image; the block-compressed image was uploaded from the storage once and never saw it.
+- **Fix:** general (`vka_tex.c` `bc_alias_match`, `bc_sync_queue_locked`, `vka_tex_prepare`): an uncompressed image the GPU writes whose storage has a block-compressed image with the same bytes per block, levels, layers and a texel per block (an alias) is queued; before the next submission the queue copies it into the alias, every level while the block grid lines up, then leaves it until its next GPU write. A block-compressed image made over a GPU-written alias queues it too. A dropped pool takes its images out of the queue; a full queue (64) is reported once.
+- **Found on:** in Peanuts Native (its PR #167, for DRAGON BALL: Sparking! ZERO's runtime virtual texture pools, which has no profile here); whether it ends that game's dark terrain is not recorded. Not run here.
+
 ### Sampled textures in a sparse pool uploaded through the page table
 
 - **Symptom:** textures that should hold CPU-written data come out magenta (ASTC's error colour) or black.
