@@ -599,6 +599,7 @@ static const char *const g_ct_kind[13] = {"Dispatch", "DispatchBase", "DispatchI
                                           "CopyImageToBuffer", "CopyImage", "BlitImage", "ResolveImage", "ClearColorImage", "ClearDepthStencilImage"};
 static uint64_t g_ub_snaps, g_ub_snap_hits;   // uniform buffers bound as snapshot copies (DM_VK_UB_SNAP, vka_rp_bar_stats)
 static uint64_t g_vb_snaps, g_vb_snap_hits, g_vb_snap_bytes, g_vb_snap_big, g_vb_snap_gpu;   // DM_VK_VB_SNAP: copies, reused, bytes copied, too large, GPU write pending (in place)
+static uint64_t g_sb_snaps, g_sb_snap_bytes, g_sb_snap_big, g_sb_snap_gpu;   // DM_VK_SB_SNAP: copies, bytes copied, too large, GPU write pending (in place)
 static uint64_t g_ct_n[13], g_ct_seen[13];   // barriers made before each kind of command, and those commands (vka_rp_bar_stats)
 void vka_ct_hook(VkCommandBuffer cb, int kind) {
     if (kind >= 0 && kind < 13 && cb == g_cb) g_ct_seen[kind]++;
@@ -1243,6 +1244,7 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
       if (frames > 0 && k && (pb_now() == 5 || pb_now() == 6)) VLOG("compute / transfer barriers per frame (DM_VK_PASS_BAR=%d), made / commands:%s", pb_now(), t);
       memset(g_ct_n, 0, sizeof g_ct_n); memset(g_ct_seen, 0, sizeof g_ct_seen); }
     if (frames > 0 && g_ub_snaps) { VLOG("uniform buffer snapshots per frame (DM_VK_UB_SNAP): %.1f copied, %.1f reused", g_ub_snaps / frames, g_ub_snap_hits / frames); g_ub_snaps = g_ub_snap_hits = 0; }
+    if (frames > 0 && (g_sb_snaps || g_sb_snap_big || g_sb_snap_gpu)) { VLOG("read-only storage snapshots per frame (DM_VK_SB_SNAP): %.1f copied (%.0f KB), %.1f too large, %.1f GPU-written: in place", g_sb_snaps / frames, g_sb_snap_bytes / frames / 1024, g_sb_snap_big / frames, g_sb_snap_gpu / frames); g_sb_snaps = g_sb_snap_bytes = g_sb_snap_big = g_sb_snap_gpu = 0; }
     if (frames > 0 && (g_vb_snaps || g_vb_snap_big)) { VLOG("vertex/index snapshots per frame (DM_VK_VB_SNAP): %.1f copied (%.0f KB), %.1f reused, %.1f too large, %.1f GPU-written: in place", g_vb_snaps / frames, g_vb_snap_bytes / frames / 1024, g_vb_snap_hits / frames, g_vb_snap_big / frames, g_vb_snap_gpu / frames);
                                                       g_vb_snaps = g_vb_snap_hits = g_vb_snap_bytes = g_vb_snap_big = g_vb_snap_gpu = 0; }
     if (frames > 0 && g_why[0].f) {
@@ -1981,6 +1983,18 @@ static void hot_copy(uint64_t key, int st, const vka_res *r, VkDescriptorBufferI
     if (!vka_addr_run(r->addr, 1, &b, &o) || b != bi->buffer || o != bi->offset) return;   // already a copy
     if (vka_scratch(bi->range, storage ? V.sb_align : V.ub_align, &s) && vka_tex_gw_read(r->addr, bi->range, s.ptr)) { atomic_fetch_add_explicit(&g_hot_n, 1, memory_order_relaxed); *bi = (VkDescriptorBufferInfo){s.buf, s.off, bi->range}; }
 }
+// DM_VK_SB_SNAP=<KB> (live, default 0): storage buffers a shader only reads, up to that size (1 = 64 KB), bind a scratch copy of their bytes as the GPU will read them here, so the
+// game may rewrite them while the GPU still runs the frame (DM_NVN_SYNC_EARLY: DM_VK_RACE saw Ocarina rewrite ~5,600 read-only storage ranges per 2 s in its last ~3 submissions,
+// 2026-11-22). A range with a GPU write pending (vka_tex_gw_read 0) stays in place: copying GPU results froze them (DKB black, 2026-11-19)
+static void sb_snap(uint64_t addr, VkDescriptorBufferInfo *bi) {
+    int kb = VKA_ENV("DM_VK_SB_SNAP", 0); VkBuffer b; VkDeviceSize o; vka_span s;
+    if (!kb || bi->range < 4) return;
+    if (bi->range > (VkDeviceSize)(kb == 1 ? 64 : kb) << 10) { g_sb_snap_big++; return; }
+    if (!vka_addr_run(addr, 1, &b, &o) || b != bi->buffer || o != bi->offset) return;   // not in place (already a copy)
+    if (!vka_scratch(bi->range, V.sb_align, &s)) return;
+    if (!vka_tex_gw_read(addr, bi->range, s.ptr)) { g_sb_snap_gpu++; return; }
+    g_sb_snaps++; g_sb_snap_bytes += bi->range; *bi = (VkDescriptorBufferInfo){s.buf, s.off, bi->range};
+}
 static uint32_t race_hash(uint64_t addr, uint32_t size) {
     if (!vka_addr(addr, size, NULL, NULL, NULL)) return 0;
     uint32_t w[128], n = size < 256 ? size / 4 : 64, h = 2166136261u;
@@ -2085,7 +2099,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             int storage = r[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             switch (r[i].what) {
             case VKA_R_BUF: ok = storage ? ssbo_desc(r[i].addr, r[i].size, bi) : ubo_desc(r[i].addr, r[i].size, bi);
-                if (ok) { hot_copy(sh->key, st, &r[i], bi, storage); race_note(sh->key, st, &r[i], bi, storage); }   // DM_VK_UB_HOT, DM_VK_RACE
+                if (ok) { hot_copy(sh->key, st, &r[i], bi, storage); if (storage && !(r[i].flags & DMSH_VK_BF_RW)) sb_snap(r[i].addr, bi); race_note(sh->key, st, &r[i], bi, storage); }   // DM_VK_UB_HOT, DM_VK_SB_SNAP, DM_VK_RACE
                 if (ok && nvn_dirty_wb_active() && !(storage && (r[i].flags & DMSH_VK_BF_RW))) {   // DM_NVN_WB: bound in place, read by this submission
                     VkBuffer wb; VkDeviceSize wo;
                     if (vka_addr_run(r[i].addr, 1, &wb, &wo) && wb == bi->buffer && wo == bi->offset) nvn_dirty_wb_read((const void *)(uintptr_t)r[i].addr, (size_t)bi->range, vka_sub_n());
