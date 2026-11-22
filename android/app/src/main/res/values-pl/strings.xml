@@ -1427,4 +1427,12 @@
     <string name="home_moved_title">Aktualizacje przechodzą do nowego głównego opiekuna</string>
     <string name="home_moved_body">Następne wydanie Banana Native będzie odtąd budowane i podpisywane przez nowego opiekuna. Instaluje się jednorazowo jako nowa aplikacja i tam będzie dostawać aktualizacje. Poprzednie wersje nadal działają. Śledź stronę projektu.</string>
     <string name="home_moved_open">Otwórz stronę projektu</string>
+    <string name="common_picture_size">Rozmiar obrazu</string>
+    <string name="game_lsfg_on_target">Włączone · %1$d kl./s</string>
+    <string name="game_own_follows_settings">Ta gra korzysta z Ustawień (%1$s). Zmiana tutaj będzie dotyczyć tylko tej gry.</string>
+    <string name="game_own_settings_note">To są własne ustawienia tej gry. „Domyślne z Ustawień” przywraca korzystanie z Ustawień.</string>
+    <string name="game_use_settings_default">Domyślne z Ustawień</string>
+    <string name="settings_touch_look">Wygląd sterowania na ekranie</string>
+    <string name="settings_panel_look">Wygląd panelu w grze</string>
+    <string name="settings_player_one_away">Wybrany kontroler (niepodłączony)</string>
 </resources>
