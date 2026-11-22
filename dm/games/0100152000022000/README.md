@@ -78,6 +78,7 @@ General host changes first needed here; each applies to every game:
 - **The audio renderer's update lock read off each SDK's `Update`** (`update_lock`): [The renderer's update lock (`update_lock`)](../../../docs/reference/audio.md#the-renderers-update-lock-update_lock).
 - **The zero cube for a 2D array of fewer than six layers in a cube slot** (`tex_fit`): [A 2D texture in a cube slot binds the zero cube](../../../docs/reference/rendering.md#a-2d-texture-in-a-cube-slot-binds-the-zero-cube).
 - **Cold Mac Metal shader builds:** [Cold Mac shader builds compile each pixel shader more than once](../../../docs/reference/shaders.md#cold-mac-shader-builds-compile-each-pixel-shader-more-than-once). Apple M2, `J=8`, no keys, `own_compilers`: 22:46 (1366 s) to 14:47 (886.86 s), 1.54×.
+- **Frame generation on Android** (measured on the title screen, 2x at a 30 fps limit; resolved): [Frame generation's chain larger than the picture on screen](../../../docs/reference/frame-rate.md#frame-generations-chain-larger-than-the-picture-on-screen), [Frame generation's waits after a GPU hang](../../../docs/reference/frame-rate.md#frame-generations-waits-after-a-gpu-hang).
 
 ## Open
 

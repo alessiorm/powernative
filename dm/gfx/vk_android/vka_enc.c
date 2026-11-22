@@ -25,6 +25,7 @@
 #include <time.h>
 #include <errno.h>
 #include <sched.h>
+#include <stdio.h>
 
 #define ENC_FNS(X) \
     X(vkCmdPipelineBarrier) X(vkCmdCopyBuffer) X(vkCmdUpdateBuffer) X(vkCmdFillBuffer) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) \
@@ -33,11 +34,11 @@
     X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdBindVertexBuffers2) X(vkCmdBindIndexBuffer) \
     X(vkCmdDraw) X(vkCmdDrawIndexed) X(vkCmdDrawIndirect) X(vkCmdDrawIndexedIndirect) X(vkCmdDispatch) X(vkCmdDispatchIndirect) X(vkCmdDispatchBase) \
     X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetCullMode) X(vkCmdSetFrontFace) X(vkCmdSetPrimitiveTopology) \
-    X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) X(vkCmdSetDepthCompareOp) X(vkCmdSetDepthBoundsTestEnable) X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) \
+    X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) X(vkCmdSetDepthCompareOp) X(vkCmdSetDepthBoundsTestEnable) X(vkCmdSetDepthBounds) X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) \
     X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference) X(vkCmdSetDepthBias) X(vkCmdSetDepthBiasEnable) \
     X(vkCmdSetRasterizerDiscardEnable) X(vkCmdSetPrimitiveRestartEnable) X(vkCmdSetBlendConstants) X(vkCmdSetLineWidth) \
     X(vkCmdPushDescriptorSetKHR) X(vkCmdSetVertexInputEXT) X(vkCmdPushConstants) X(vkCmdDrawMeshTasksEXT) X(vkCmdDrawMeshTasksIndirectEXT) \
-    X(vkCmdDrawIndirectCount) X(vkCmdDrawIndexedIndirectCount)
+    X(vkCmdDrawIndirectCount) X(vkCmdDrawIndexedIndirectCount) X(vkCmdBeginQuery) X(vkCmdEndQuery)
 #define ENC_ID(f) E_##f,
 enum { E_WRAP = 0, E_CALL, ENC_FNS(ENC_ID) E_N };
 #define ENC_REAL(f) PFN_##f f;
@@ -186,6 +187,7 @@ typedef struct { CB_FIELD uint32_t v[5]; float f[4]; } r_val;               // t
 typedef struct { CB_FIELD VkPipelineBindPoint bp; VkPipelineLayout l; uint32_t set, n; const VkWriteDescriptorSet *w; } r_push;
 typedef struct { CB_FIELD uint32_t nb, na; const VkVertexInputBindingDescription2EXT *b; const VkVertexInputAttributeDescription2EXT *a; } r_vin;
 typedef struct { CB_FIELD VkPipelineLayout l; VkShaderStageFlags st; uint32_t o, n; const void *p; } r_pc;
+typedef struct { CB_FIELD VkQueryPool pool; uint32_t q; VkQueryControlFlags flags; } r_qry;
 typedef struct { CB_FIELD void (*fn)(const void *); uint32_t ord; } r_call;   // ord: made only after the call ord - 1 (on either encoder), 0 = no order   // a function of the replay's own, made in order with the calls (its argument bytes follow)
 
 static inline int mine(VkCommandBuffer cb) { return cb && cb == atomic_load_explicit(&g_ecb, memory_order_relaxed); }
@@ -389,6 +391,9 @@ TWO(vkCmdSetStencilCompareMask) TWO(vkCmdSetStencilWriteMask) TWO(vkCmdSetStenci
 static void VKAPI_CALL e_vkCmdSetDepthBias(VkCommandBuffer cb, float a, float b, float c) {
     DIRECT(vkCmdSetDepthBias, cb, a, b, c); BEGIN(r_val, E_vkCmdSetDepthBias, 0); r->f[0] = a; r->f[1] = b; r->f[2] = c; END();
 }
+static void VKAPI_CALL e_vkCmdSetDepthBounds(VkCommandBuffer cb, float lo, float hi) {
+    DIRECT(vkCmdSetDepthBounds, cb, lo, hi); BEGIN(r_val, E_vkCmdSetDepthBounds, 0); r->f[0] = lo; r->f[1] = hi; END();
+}
 static void VKAPI_CALL e_vkCmdSetBlendConstants(VkCommandBuffer cb, const float c[4]) {
     DIRECT(vkCmdSetBlendConstants, cb, c); BEGIN(r_val, E_vkCmdSetBlendConstants, 0); memcpy(r->f, c, 16); END();
 }
@@ -430,6 +435,14 @@ static void VKAPI_CALL e_vkCmdSetVertexInputEXT(VkCommandBuffer cb, uint32_t nb,
 static void VKAPI_CALL e_vkCmdPushConstants(VkCommandBuffer cb, VkPipelineLayout l, VkShaderStageFlags st, uint32_t o, uint32_t n, const void *p) {
     DIRECT(vkCmdPushConstants, cb, l, st, o, n, p);
     BEGIN(r_pc, E_vkCmdPushConstants, A8(n)); r->l = l; r->st = st; r->o = o; r->n = n; r->p = cpy(&at, p, n); END();
+}
+static void VKAPI_CALL e_vkCmdBeginQuery(VkCommandBuffer cb, VkQueryPool pool, uint32_t q, VkQueryControlFlags flags) {
+    DIRECT(vkCmdBeginQuery, cb, pool, q, flags);
+    BEGIN(r_qry, E_vkCmdBeginQuery, 0); r->pool = pool; r->q = q; r->flags = flags; END();
+}
+static void VKAPI_CALL e_vkCmdEndQuery(VkCommandBuffer cb, VkQueryPool pool, uint32_t q) {
+    DIRECT(vkCmdEndQuery, cb, pool, q);
+    BEGIN(r_qry, E_vkCmdEndQuery, 0); r->pool = pool; r->q = q; END();
 }
 
 // ---------- The encoder thread ----------
@@ -485,11 +498,14 @@ static void run(const hdr *h) {
     case E_vkCmdSetDepthBiasEnable: { C(r_val); R.vkCmdSetDepthBiasEnable(r->cb, r->v[0]); break; }
     case E_vkCmdSetRasterizerDiscardEnable: { C(r_val); R.vkCmdSetRasterizerDiscardEnable(r->cb, r->v[0]); break; }
     case E_vkCmdSetPrimitiveRestartEnable: { C(r_val); R.vkCmdSetPrimitiveRestartEnable(r->cb, r->v[0]); break; }
+    case E_vkCmdSetDepthBounds: { C(r_val); R.vkCmdSetDepthBounds(r->cb, r->f[0], r->f[1]); break; }
     case E_vkCmdSetBlendConstants: { C(r_val); R.vkCmdSetBlendConstants(r->cb, r->f); break; }
     case E_vkCmdSetLineWidth: { C(r_val); R.vkCmdSetLineWidth(r->cb, r->f[0]); break; }
     case E_vkCmdPushDescriptorSetKHR: { C(r_push); R.vkCmdPushDescriptorSetKHR(r->cb, r->bp, r->l, r->set, r->n, r->w); break; }
     case E_vkCmdSetVertexInputEXT: { C(r_vin); R.vkCmdSetVertexInputEXT(r->cb, r->nb, r->b, r->na, r->a); break; }
     case E_vkCmdPushConstants: { C(r_pc); R.vkCmdPushConstants(r->cb, r->l, r->st, r->o, r->n, r->p); break; }
+    case E_vkCmdBeginQuery: { C(r_qry); R.vkCmdBeginQuery(r->cb, r->pool, r->q, r->flags); break; }
+    case E_vkCmdEndQuery: { C(r_qry); R.vkCmdEndQuery(r->cb, r->pool, r->q); break; }
     case E_CALL: { C(r_call); if (r->ord) ord_wait(r->ord); r->fn((const uint8_t *)r + A8(sizeof *r)); if (r->ord) { atomic_store_explicit(&g_ord_done, r->ord, memory_order_release); fwake(&g_ord_done); } break; }
     default: break;
     }
@@ -510,6 +526,29 @@ int vka_enc_tid2(void) { return atomic_load_explicit(&g_enc_tid2, memory_order_r
 // Two encoders made each driver call ~1.6x as expensive in Donkey Kong Bananza (2026-11-16) where the bench (scratchpad mtrec, pinned to big cores) was 1.3x
 static _Atomic uint32_t g_cpu_n[3][8];
 static inline void cpu_note(int who) { int c = sched_getcpu(); if (c >= 0 && c < 8) atomic_fetch_add_explicit(&g_cpu_n[who][c], 1, memory_order_relaxed); }
+// The crash report's line for a fault on the encoder thread (dm_fault_explain_register; in the signal handler): which call it was making, and for vkCmdBeginRenderPass
+// the render pass, framebuffer and views (vka_draw.c vka_rp_crash_note: what the classic render pass list knows of it). Qualcomm's driver on Android 13 crashed in
+// vkCmdBeginRenderPass after refused pipelines (docs/reference/rendering.md "Classic render passes crashed Qualcomm's driver in vkCmdBeginRenderPass after refused
+// pipelines"); the report said only an address in the driver
+static const hdr *_Atomic g_cur;   // the record the encoder thread is making (with g_running)
+#define ENC_NAME(f) #f,
+static const char *const g_enc_name[E_N] = {"wrap", "call", ENC_FNS(ENC_NAME)};
+static void crash_note(void *addr) {
+    (void)addr;
+    int tid = atomic_load_explicit(&g_enc_tid, memory_order_relaxed);
+    if (!tid || gettid() != tid) return;
+    int id = atomic_load_explicit(&g_running, memory_order_relaxed); const hdr *h = atomic_load_explicit(&g_cur, memory_order_relaxed);
+    if (id < 0 || !h) { fprintf(stderr, "[dm] fault encoder: on the encoder thread between calls\n"); return; }
+    fprintf(stderr, "[dm] fault encoder: on the encoder thread in %s (record %d)\n", id < E_N ? g_enc_name[id] : "?", id);
+    if (id == E_vkCmdBeginRenderPass) {
+        const r_rpb *r = (const r_rpb *)h;
+        fprintf(stderr, "[dm] fault encoder: vkCmdBeginRenderPass render pass %#llx framebuffer %#llx area %ux%u at %d,%d, %u clear values, %u views (imageless: %s)\n",
+                (unsigned long long)(uint64_t)r->rb.renderPass, (unsigned long long)(uint64_t)r->rb.framebuffer, r->rb.renderArea.extent.width, r->rb.renderArea.extent.height,
+                r->rb.renderArea.offset.x, r->rb.renderArea.offset.y, r->rb.clearValueCount, r->ab.sType ? r->ab.attachmentCount : 0u, r->ab.sType ? "yes" : "no");
+        for (uint32_t i = 0; r->ab.sType && i < r->ab.attachmentCount && i < 9; i++) fprintf(stderr, "[dm] fault encoder:   view %u %#llx\n", i, (unsigned long long)(uint64_t)r->ab.pAttachments[i]);
+        vka_rp_crash_note((uint64_t)r->rb.renderPass);
+    }
+}
 static inline uint64_t enc_cnt(void) { uint64_t v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v; }
 #define KADD(a, i, v) __atomic_store_n(&(a)[i], (a)[i] + (v), __ATOMIC_RELAXED)
 static void *enc_main(void *arg) {
@@ -517,6 +556,7 @@ static void *enc_main(void *arg) {
     pthread_setname_np(pthread_self(), ei ? "vk-enc2" : "vk-enc"); vka_fp_host(ei ? "vk-enc2" : "vk-enc");
     vka_perf_thread(-8);   // the ADPF session and the replay thread's priority
     atomic_store(ei ? &g_enc_tid2 : &g_enc_tid, gettid());
+    { static int reg; if (!reg) { reg = 1; dm_fault_explain_register(crash_note); } }   // (one encoder thread per run; a restarted one does not add it again)
     uint64_t t = 0, tpub = 0; unsigned samp = 0;
     for (;;) {
         uint64_t h = atomic_load_explicit(&g_head, memory_order_acquire);
@@ -543,7 +583,7 @@ static void *enc_main(void *arg) {
             const hdr *r = (const hdr *)(g_ring + t % RING);
             if (r->id != E_WRAP) {
                 uint32_t id = r->id < E_N ? r->id : 0; KADD(g_kn[ei], id, 1);
-                atomic_store_explicit(&g_running, (int)r->id, memory_order_relaxed);
+                atomic_store_explicit(&g_cur, r, memory_order_relaxed); atomic_store_explicit(&g_running, (int)r->id, memory_order_relaxed);
                 if (++samp >= 16) { samp = 0; uint64_t c0 = enc_cnt(); run(r); KADD(g_kt[ei], id, enc_cnt() - c0); KADD(g_ktn[ei], id, 1); } else run(r);
                 atomic_store_explicit(&g_running, -1, memory_order_relaxed);
             }
@@ -630,8 +670,8 @@ int vka_enc_part(void (*sub)(const void *), const void *sa, void (*beg)(const vo
 // The pace line's view of the encoder: per frame, the time of each kind of call (from the timed sample) and their counts, since the last reading
 void vka_enc_pace(char *b, size_t n, double frames) {
     static uint64_t ln[E_N], lt[E_N], ltn[E_N];
-    enum { G_PUSH, G_DRAW, G_PIPE, G_VTX, G_SETS, G_STATE, G_PASS, G_BAR, G_COPY, G_DISP, G_OWN, G_N };
-    static const char *gn[G_N] = {"push descriptors", "draws", "pipelines", "vertex/index buffers", "sets+constants", "dynamic state", "passes", "barriers", "copies/clears", "dispatches", "part submits"};
+    enum { G_PUSH, G_DRAW, G_PIPE, G_VTX, G_SETS, G_STATE, G_PASS, G_BAR, G_COPY, G_DISP, G_QRY, G_OWN, G_N };
+    static const char *gn[G_N] = {"push descriptors", "draws", "pipelines", "vertex/index buffers", "sets+constants", "dynamic state", "passes", "barriers", "copies/clears", "dispatches", "queries", "part submits"};
     double ms[G_N] = {0}, cnt[G_N] = {0};
     uint64_t f; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
     for (int i = 0; i < E_N; i++) {
@@ -642,7 +682,8 @@ void vka_enc_pace(char *b, size_t n, double frames) {
               : i == E_vkCmdBindPipeline ? G_PIPE : i == E_vkCmdBindVertexBuffers2 || i == E_vkCmdBindIndexBuffer || i == E_vkCmdSetVertexInputEXT ? G_VTX
               : i == E_vkCmdBindDescriptorSets || i == E_vkCmdPushConstants ? G_SETS
               : i == E_vkCmdBeginRendering || i == E_vkCmdEndRendering || i == E_vkCmdBeginRenderPass || i == E_vkCmdEndRenderPass || i == E_vkCmdClearAttachments ? G_PASS
-              : i == E_vkCmdPipelineBarrier ? G_BAR : i == E_vkCmdDispatch || i == E_vkCmdDispatchBase || i == E_vkCmdDispatchIndirect ? G_DISP : i == E_CALL ? G_OWN
+              : i == E_vkCmdPipelineBarrier ? G_BAR : i == E_vkCmdDispatch || i == E_vkCmdDispatchBase || i == E_vkCmdDispatchIndirect ? G_DISP
+              : i == E_vkCmdBeginQuery || i == E_vkCmdEndQuery ? G_QRY : i == E_CALL ? G_OWN
               : i >= E_vkCmdCopyBuffer && i <= E_vkCmdClearDepthStencilImage ? G_COPY : G_STATE;
         cnt[g] += (double)dn;
         if (dtn) ms[g] += (double)dt / (double)dtn * (double)dn / (double)f * 1e3;   // the timed calls' mean, times every call of the kind

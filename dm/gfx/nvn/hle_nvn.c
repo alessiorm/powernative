@@ -803,7 +803,9 @@ static void ft_add(const tex_t *t) {
     if (!DM_GAME_TEX_FLUSH_UPLOAD || !t->mem || !t->pool || t->pool->vp || t->has_layout || t->d.target == NVN_TEXTURE_TARGET_BUFFER || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) ||
         (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))) return;
     flush_tex f = {t->mem, t->L.size, *t, nvn_dirty_now(), NULL, {0, 0}, 0};
+#ifndef __ANDROID__   // Android protects at first use instead (vka_tex.c storage_mode ST_TRACK; upstream 37ca4b51)
     if (DM_GAME_TEX_DIRTY_UPLOAD) nvn_dirty_protect(t->mem, t->L.size);   // see nvn_ft_written
+#endif
     f.span = nvn_dirty_span(t->mem, t->L.size);
     if (DM_GAME_TEX_DIRTY_UPLOAD) ft_edges_take(&f);
     pthread_mutex_lock(&g_ft_mu);
@@ -848,6 +850,9 @@ int nvn_ft_tracked(uint64_t serial) {   // registered and not resolved yet: its 
 // Checking every texture at every submission cost TOTK 0.4 ms of submit CPU per frame on the Mac; this way a texture is picked up a few submissions later at most
 enum { FT_POLL_BYTES = 128 << 20 };
 void nvn_ft_poll(void) {
+#ifdef __ANDROID__
+    return;   // Android inspects storage at first use and tracks from then on (vka_tex.c storage_mode), avoiding pre-fill write-protection faults
+#else
     if (!DM_GAME_TEX_DIRTY_UPLOAD) return;
     static uint64_t gen; static size_t cur, left;
     static struct { tex_t t; size_t at; int how; } *hit; static size_t chit; size_t nhit = 0;
@@ -888,6 +893,7 @@ void nvn_ft_poll(void) {
         else g_ft[j] = g_ft[--g_nft];
     }
     pthread_mutex_unlock(&g_ft_mu);
+#endif
 }
 static void ft_flush(const uint8_t *a, uint64_t n) {
     if (!DM_GAME_TEX_FLUSH_UPLOAD || !a || !n) return;
@@ -1404,10 +1410,50 @@ static uint8_t *hostseg_take(const cmd_t *o, size_t n) {
     if (t == 1 || t % 1024 == 0) LOG("[nvn] the game's command memory ran short, the host lends a segment of %zu KB (%u times so far, frame %llu, segment pool %d segments, %llu KB)", n >> 10, t, (unsigned long long)f, ns, (unsigned long long)(bytes >> 10));
     return m;
 }
-// The game gives out [lo, hi): segments whose recording's guest bytes overlap it are dead, reclaim them
+// Source bytes a recording keeps for a CPU staging upload (copy_keep, profile key tex_copy_staging). They have the lifetime of the record: like a host segment, each block remembers
+// the guest range of the command memory its record is in (that segment's origin when the record is in a host segment) and dies when the game gives that range out again. A dead
+// block is freed KEEP_GRACE frames later, as the encoder can still be replaying the last submission that used it. KEEP_CAP bounds the live bytes (blocks whose origin is unknown
+// are never released); past it the copy reads the guest memory as before
+#define KEEP_CAP (256u << 20)
+#define KEEP_GRACE 3
+typedef struct { uint8_t *mem; size_t n; uintptr_t lo, hi; uint64_t dead; } keep_t;   // dead: the frame it was released in + 1 (0 = live)
+static keep_t *g_keep; static int g_nkeep, g_capkeep; static uint64_t g_keep_bytes;
+static void keep_sweep(uint64_t f) {   // caller holds g_hostseg_mu
+    int k = 0;
+    for (int i = 0; i < g_nkeep; i++) {
+        if (g_keep[i].dead && f >= g_keep[i].dead + KEEP_GRACE) { free(g_keep[i].mem); g_keep_bytes -= g_keep[i].n; continue; }
+        g_keep[k++] = g_keep[i];
+    }
+    g_nkeep = k;
+}
+// The guest range a record at [p, p + n) hangs off: its own bytes in the game's command memory, or the origin of the host segment it is in
+static void keep_origin(const uint8_t *p, size_t n, uintptr_t *lo, uintptr_t *hi) {   // caller holds g_hostseg_mu
+    *lo = (uintptr_t)p; *hi = (uintptr_t)p + n;
+    for (int i = 0; i < g_nhostseg; i++)
+        if (p >= g_hostseg[i].mem && p < g_hostseg[i].mem + g_hostseg[i].n) { *lo = g_hostseg[i].org_lo; *hi = g_hostseg[i].org_hi; return; }
+}
+// A block of n bytes kept for the record at [rec, rec + rec_n); NULL past KEEP_CAP
+static uint8_t *keep_take(const uint8_t *rec, size_t rec_n, size_t n) {
+    uint64_t f = dm_nvn_frame_count(); uint8_t *m = NULL; static int full;
+    pthread_mutex_lock(&g_hostseg_mu);
+    keep_sweep(f);
+    if (g_keep_bytes + n <= KEEP_CAP && (m = malloc(n))) {
+        if (g_nkeep == g_capkeep) { g_capkeep = g_capkeep ? g_capkeep * 2 : 64; g_keep = realloc(g_keep, sizeof *g_keep * (size_t)g_capkeep); }
+        uintptr_t lo, hi; keep_origin(rec, rec_n, &lo, &hi);
+        g_keep[g_nkeep++] = (keep_t){ m, n, lo, hi, 0 }; g_keep_bytes += n;
+    }
+    uint64_t live = g_keep_bytes; int nk = g_nkeep;
+    pthread_mutex_unlock(&g_hostseg_mu);
+    if (!m && !full++) LOG("[RED] NVN staging upload: the kept source bytes reached %llu MB in %d blocks without the game giving their command memory out again; this copy reads the guest memory, which the game may have reused", (unsigned long long)(live >> 20), nk);
+    return m;
+}
+// The game gives out [lo, hi): segments whose recording's guest bytes overlap it are dead, reclaim them, and the kept bytes of records in that range
 static void hostseg_release(uintptr_t lo, uintptr_t hi) {
+    uint64_t f = dm_nvn_frame_count();
     pthread_mutex_lock(&g_hostseg_mu);
     for (int i = 0; i < g_nhostseg; i++) if (g_hostseg[i].busy && g_hostseg[i].org_hi > lo && g_hostseg[i].org_lo < hi) g_hostseg[i].busy = 0;
+    for (int i = 0; i < g_nkeep; i++) if (!g_keep[i].dead && g_keep[i].hi > lo && g_keep[i].lo < hi) g_keep[i].dead = f + 1;
+    if (g_nkeep) keep_sweep(f);
     pthread_mutex_unlock(&g_hostseg_mu);
 }
 NVN(nvnCommandBufferAddCommandMemory, void, NVNcommandBuffer *c, const NVNmemoryPool *p, ptrdiff_t off, size_t n) {
@@ -1860,7 +1906,6 @@ NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h)
 static void nvn_nop(void) {}
 static const char *const g_nops[] = {
     "nvnCommandBufferSetPatchSize",
-    "nvnCommandBufferSetDepthBounds",
     "nvnCommandBufferSetShaderScratchMemory",
     "nvnCommandBufferPushDebugGroupDynamic",
     "nvnCommandBufferPopDebugGroup",
@@ -3321,6 +3366,11 @@ NVN_NOPROTO(nvnDlssParametersSetJitterOffset, void, dlss_params_t *p, float x, f
 NVN_NOPROTO(nvnDlssParametersSetPreExposure, void, dlss_params_t *p, float e) { p->pre_exposure = e; }
 NVN_NOPROTO(nvnDlssParametersSetHistoryReset, void, dlss_params_t *p, uint32_t on) { p->reset = on & 0xff; }   // an NVNboolean: only its low 8 bits are the guest's
 NVN_NOPROTO(nvnDlssParametersSetEvaluationIndex, void, dlss_params_t *p, int i) { (void)p; (void)i; }   // which of the network's frames in flight: the replay runs them in order
+// Debug overlay setters: the host's DLSS stand-in (MetalFX on Apple, GSR2 / FSR1 on Android) has no debug overlay
+NVN_NOPROTO(nvnDlssParametersSetOverlayDebugLayer, void, dlss_params_t *p, int layer, uint32_t on) { (void)p; (void)layer; (void)on; }
+NVN_NOPROTO(nvnDlssParametersSetOverlayFullScreen, void, dlss_params_t *p, uint32_t on) { (void)p; (void)on; }
+NVN_NOPROTO(nvnDlssParametersSetOverlayJitterDebug, void, dlss_params_t *p, uint32_t on) { (void)p; (void)on; }
+NVN_NOPROTO(nvnDlssParametersSetOverlayShowNans, void, dlss_params_t *p, uint32_t on) { (void)p; (void)on; }
 NVN_NOPROTO(nvnCommandBufferEvaluateDlss, void, NVNcommandBuffer *c, const dlss_net_t *n, const dlss_params_t *p) {
     p_dlss *o = REC_SNAP(c, OP_DLSS, p_dlss, DLSS_TEXTURES);
     for (int k = 0; k < DLSS_TEXTURES; k++) {
@@ -3563,6 +3613,10 @@ NVN(nvnCommandBufferSetRenderEnableConditional, void, NVNcommandBuffer *c, NVNco
 }
 // Fire Emblem: Three Houses turns depth clamp on for its scenes; ignored, the ground right under its close-up battle cameras was clipped away and the lighting pass painted the sky's fog colour there
 NVN(nvnCommandBufferSetDepthClamp, void, NVNcommandBuffer *c, uint32_t en) { REC(c, OP_DEPTH_CLAMP, p_depth_clamp)->on = (en & 0xff) != 0; }
+// The depth bounds test: a fragment passes when the depth already stored at its sample lies in [lo, hi]. It was a no-op here (g_nops), so a draw meant to touch only a
+// depth range drew everywhere. Breath of the Wild, Tears of the Kingdom and Pokémon Scarlet call it 23 to 67 times a frame, always off with (0, 1) on the routes upstream
+// measured. The Vulkan replay applies it where the device has depthBounds (vka_draw.c)
+NVN(nvnCommandBufferSetDepthBounds, void, NVNcommandBuffer *c, uint32_t en, float lo, float hi) { *REC(c, OP_DEPTH_BOUNDS, p_depth_bounds) = (p_depth_bounds){(en & 0xff) != 0, lo, hi}; }
 // Absolum (FNA3D's NVN driver) keeps the lower-left window origin and sets viewport 0's swizzle every frame (NEGATIVE_Y: clip y negated, how a GL-heritage renderer flips its picture).
 // Ignored, its whole picture came out upside down. The replay applies it to the viewport (draw in nvn_mtl.m)
 NVN(nvnCommandBufferSetViewportSwizzles, void, NVNcommandBuffer *c, int first, int n, const NVNviewportSwizzle *s) {
