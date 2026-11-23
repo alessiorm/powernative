@@ -28,7 +28,7 @@ enum { N_R = 6, N_D = 5 };
 static const float R_EDGE[N_R - 1] = {0.5f, 1, 2, 5, 10}, D_EDGE[N_D - 1] = {25, 50, 100, 200};
 
 static struct {
-    _Atomic uint64_t calls, vis[4], area[6], skip_on, hidden, state1, r[N_R], d[N_D], sf, sf_skip, sf_hidden;
+    _Atomic uint64_t calls, vis[4], area[6], skip_on, calc_on, hidden, state1, r[N_R], d[N_D], sf, sf_skip, sf_hidden;
 } g;
 static _Atomic uint64_t g_next_ns, g_period_ns, g_start_ns;   // (g_next_ns: when the switches are read again)
 static _Atomic uint32_t g_rmax_bits, g_dmin_bits;
@@ -49,12 +49,12 @@ static void report(uint64_t now) {
     for (int i = 0; i < N_R; i++) r[i] = TAKE(g.r[i]);
     for (int i = 0; i < N_D; i++) d[i] = TAKE(g.d[i]);
     double s = (now - atomic_exchange(&g_start_ns, now)) / 1e9;
-    LOG("oot judge: %.1f s, %llu judged; visibility out/in/in-recent/other %llu/%llu/%llu/%llu; area 1..5 %llu/%llu/%llu/%llu/%llu (other %llu); draw skip allowed %llu, "
+    LOG("oot judge: %.1f s, %llu judged; visibility out/in/in-recent/other %llu/%llu/%llu/%llu; area 1..5 %llu/%llu/%llu/%llu/%llu (other %llu); draw skip allowed %llu, calc skip allowed %llu, "
         "hidden %llu (state 1: %llu); radius <0.5/<1/<2/<5/<10/more %llu/%llu/%llu/%llu/%llu/%llu; distance <25/<50/<100/<200/more %llu/%llu/%llu/%llu/%llu; "
         "small (r<%.1f) and far (d>%.0f) %llu, of them draw skip allowed %llu, hidden %llu", s, (unsigned long long)c,
         (unsigned long long)v[1], (unsigned long long)v[2], (unsigned long long)v[3], (unsigned long long)v[0],
         (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3], (unsigned long long)a[4], (unsigned long long)a[5], (unsigned long long)a[0],
-        (unsigned long long)TAKE(g.skip_on), (unsigned long long)TAKE(g.hidden), (unsigned long long)TAKE(g.state1),
+        (unsigned long long)TAKE(g.skip_on), (unsigned long long)TAKE(g.calc_on), (unsigned long long)TAKE(g.hidden), (unsigned long long)TAKE(g.state1),
         (unsigned long long)r[0], (unsigned long long)r[1], (unsigned long long)r[2], (unsigned long long)r[3], (unsigned long long)r[4], (unsigned long long)r[5],
         (unsigned long long)d[0], (unsigned long long)d[1], (unsigned long long)d[2], (unsigned long long)d[3], (unsigned long long)d[4],
         bitsf(atomic_load(&g_rmax_bits)), bitsf(atomic_load(&g_dmin_bits)), (unsigned long long)TAKE(g.sf), (unsigned long long)TAKE(g.sf_skip), (unsigned long long)TAKE(g.sf_hidden));
@@ -65,12 +65,15 @@ static void report(uint64_t now) {
 // so the game's own draw skip hides its models (its hide reason in the model, main+0x134600) and shows them again (main+0x134760) when it is back. The host never calls game
 // code: a game function behind PAC and the rewriter's x18 is not ours to call. A component we set the bit on is remembered; when it no longer qualifies (Link near, the switch
 // off) the visibility is left alone and the bit is cleared once the game has shown its models again (bit 13 of +0xc4 clear), so nothing stays hidden or flagged.
-// shortcut: whether "outside + EnableDrawSkip" makes the game hide is not proven yet (no Hyrule Field actor has the bit of its own): the log line's hidden count says it
+// DM_OOT_SMALL_FAR_MODE (live, default 2) picks what is forced: 1 the visibility (outside), 2 the area (1, the farthest), 3 both; EnableDrawSkip is set in every mode. Mode 1
+// alone hid nothing (Hyrule Field, 2026-11-23: 23 actors held, 0 hidden), and no code reading bit 13 of +0xb8 was found, so which state starts the game's hide is what the
+// modes find out. The area also starts the calc skip (actor update) of an actor with EnableCalcSkip (bit 11 of +0xb8, at area <= 3: main+0x2074): such actors are left alone
+// unless DM_OOT_SMALL_FAR_CALC=1. shortcut: the trigger of the game's hide is not proven; the log line's hidden count says whether a mode works
 enum { SF_N = 4096 };
 static struct { uint64_t comp; uint8_t set_bit, hid; } g_sf[SF_N];   // (hid: hidden at its last judgement; a stale pointer is never read)
 static int g_sf_used;
 static pthread_mutex_t g_sf_mu = PTHREAD_MUTEX_INITIALIZER;
-static _Atomic int g_sf_on;                                   // the switch on, or components still to release
+static _Atomic int g_sf_on, g_sf_mode, g_sf_calc;                                   // the switch on, or components still to release
 static _Atomic uint32_t g_sf_k_bits, g_sf_dmin_bits;
 static _Atomic uint64_t g_sf_forced, g_sf_released, g_sf_log_ns;
 
@@ -94,6 +97,8 @@ static void sf_refresh(uint64_t now) {
     if (!(k > 0 && k < 1)) k = 0;
     atomic_store(&g_sf_k_bits, fbits(k));
     atomic_store(&g_sf_dmin_bits, fbits((float)env_num("DM_OOT_SMALL_FAR_D", 50)));
+    int mode = (int)env_num("DM_OOT_SMALL_FAR_MODE", 2); atomic_store(&g_sf_mode, mode >= 1 && mode <= 3 ? mode : 2);
+    atomic_store(&g_sf_calc, env_num("DM_OOT_SMALL_FAR_CALC", 0) == 1);
     pthread_mutex_lock(&g_sf_mu); int used = g_sf_used; pthread_mutex_unlock(&g_sf_mu);
     atomic_store(&g_sf_on, k > 0 || used > 0);
     if ((k > 0 || used) && now - atomic_load(&g_sf_log_ns) >= 5000000000ull) {
@@ -102,18 +107,20 @@ static void sf_refresh(uint64_t now) {
         pthread_mutex_lock(&g_sf_mu);
         for (int i = 0; i < SF_N; i++) if (g_sf[i].comp) hid += g_sf[i].hid;
         pthread_mutex_unlock(&g_sf_mu);
-        LOG("oot small far: size < %.4f beyond %.0f: %d actors held (%d of them hidden by the game), %llu judgements forced outside, %llu released in 5 s", k,
+        LOG("oot small far: mode %d%s, size < %.4f beyond %.0f: %d actors held (%d of them hidden by the game), %llu judgements forced, %llu released in 5 s", atomic_load(&g_sf_mode), atomic_load(&g_sf_calc) ? " with calc skip actors" : "", k,
             bitsf(atomic_load(&g_sf_dmin_bits)), used, hid, (unsigned long long)TAKE(g_sf_forced), (unsigned long long)TAKE(g_sf_released));
     }
 }
 static void small_far(uint64_t *x, uint64_t comp, unsigned vis, float r, float d, uint64_t flags, int hidden) {
     float k = bitsf(atomic_load_explicit(&g_sf_k_bits, memory_order_relaxed)), dmin = bitsf(atomic_load_explicit(&g_sf_dmin_bits, memory_order_relaxed));
-    int want = k > 0 && (vis == 2 || vis == 3) && isfinite(r) && r >= 0 && d > dmin && d > 0 && r / d < k;
+    int mode = atomic_load_explicit(&g_sf_mode, memory_order_relaxed);
+    int want = k > 0 && (vis == 2 || vis == 3) && isfinite(r) && r >= 0 && d > dmin && d > 0 && r / d < k && (!((flags >> 11) & 1) || atomic_load_explicit(&g_sf_calc, memory_order_relaxed));
     pthread_mutex_lock(&g_sf_mu);
     int i = sf_find(comp, want);
     if (i >= 0) g_sf[i].hid = (uint8_t)hidden;
     if (want && i >= 0) {
-        x[8] = (x[8] & ~0xffull) | 1;   // stored as outside the view (the gate sits before `strb w8,[x20,#0xb5]`)
+        if (mode & 1) x[8] = (x[8] & ~0xffull) | 1;     // stored as outside the view (the gate sits before `strb w8,[x20,#0xb5]`)
+        if (mode & 2) x[24] = (x[24] & ~0xffull) | 1;   // stored as the farthest area (the gated instruction itself, `strb w24,[x20,#0xb4]`)
         if (!((flags >> 13) & 1)) { flags |= 0x2000; memcpy((void *)(uintptr_t)(comp + C_FLAGS), &flags, 8); g_sf[i].set_bit = 1; }
         INC(g_sf_forced);
     } else if (!want && i >= 0 && !hidden) {   // shown again by the game (or never hidden): our bit off, forgotten
@@ -149,6 +156,7 @@ static void oot_judge_gate(uint64_t *x, int param) {
     if (!diag) return;
     INC(g.calls); INC(g.vis[vis >= 1 && vis <= 3 ? vis : 0]); INC(g.area[area >= 1 && area <= 5 ? area : 0]);
     if (skip) INC(g.skip_on);
+    if ((flags >> 11) & 1) INC(g.calc_on);
     if (hidden) INC(g.hidden);
     if (st == 1) INC(g.state1);
     if (isfinite(r) && r >= 0) INC(g.r[bin(r, R_EDGE, N_R)]);

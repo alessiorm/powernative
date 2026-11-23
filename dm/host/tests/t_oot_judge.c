@@ -44,20 +44,24 @@ int main(void) {
     report(mono_ns() + 1); assert(g.calls == 0 && g.sf == 0);   // a summary takes the counts
     // DM_OOT_SMALL_FAR: a small far actor in view is stored outside and gets EnableDrawSkip; a near or big one is left alone; once it no longer qualifies and the game has
     // shown it again, the bit we set is cleared and the component forgotten; while it is still hidden it is kept
-    unsetenv("DM_OOT_JUDGE_LOG"); setenv("DM_OOT_SMALL_FAR", "0.01", 1); refresh();
+    unsetenv("DM_OOT_JUDGE_LOG"); setenv("DM_OOT_SMALL_FAR", "0.01", 1); setenv("DM_OOT_SMALL_FAR_MODE", "3", 1); refresh();
     uint64_t x2[31];
     #define SF_CALL(vis_, dist_, rad_, hidden_) do { memset(comp, 0, sizeof comp); uint16_t h_ = (hidden_) ? 0x2000 : 0; memcpy(comp + C_HIDDEN, &h_, 2); memcpy(comp + C_FLAGS, &keep_flags, 8); \
         float rr_ = (rad_); uint64_t fp_ = (uintptr_t)frame + 0x300; memcpy((void *)(uintptr_t)(fp_ - FRAME_RADIUS), &rr_, 4); memset(x2, 0, sizeof x2); \
         x2[20] = (uintptr_t)comp; x2[8] = (vis_); x2[24] = 3; x2[28] = fbits((float)(dist_) * (float)(dist_)); x2[29] = fp_; callbacks[OBS_OOT_JUDGE](x2, 0); \
         memcpy(&keep_flags, comp + C_FLAGS, 8); } while (0)
     uint64_t keep_flags = 0;
-    SF_CALL(3, 300, 1.0f, 0); assert(x2[8] == 1 && (keep_flags & 0x2000) && g_sf_used == 1);    // 1/300 < 0.01: forced outside, bit set
+    SF_CALL(3, 300, 1.0f, 0); assert(x2[8] == 1 && x2[24] == 1 && (keep_flags & 0x2000) && g_sf_used == 1);   // mode 3: visibility and area    // 1/300 < 0.01: forced outside, bit set
     SF_CALL(3, 300, 1.0f, 1); assert(x2[8] == 1 && g_sf_used == 1);                              // still small and far, now hidden by the game
     SF_CALL(3, 30, 1.0f, 1); assert(x2[8] == 3 && (keep_flags & 0x2000) && g_sf_used == 1);      // Link near (30 < 50): visibility left, kept while hidden
     SF_CALL(3, 30, 1.0f, 0); assert(x2[8] == 3 && !(keep_flags & 0x2000) && g_sf_used == 0);     // shown again: our bit cleared, forgotten
     SF_CALL(3, 300, 10.0f, 0); assert(x2[8] == 3 && !(keep_flags & 0x2000) && g_sf_used == 0);   // big (10/300 > 0.01): untouched
     SF_CALL(1, 300, 1.0f, 0); assert(x2[8] == 1 && !(keep_flags & 0x2000) && g_sf_used == 0);    // already outside the view: untouched
-    keep_flags = 0x2000; SF_CALL(3, 300, 1.0f, 0); assert(x2[8] == 1 && g_sf_used == 1 && !g_sf[sf_find((uintptr_t)comp, 0)].set_bit);   // the game's own bit: never cleared by us
+    keep_flags = 0x800; SF_CALL(3, 300, 1.0f, 0); assert(x2[8] == 3 && x2[24] == 3 && g_sf_used == 0);        // EnableCalcSkip: left alone
+    setenv("DM_OOT_SMALL_FAR_CALC", "1", 1); sf_refresh(mono_ns()); keep_flags = 0x800; SF_CALL(3, 300, 1.0f, 0); assert(x2[24] == 1 && g_sf_used == 1);   // unless asked
+    SF_CALL(3, 30, 1.0f, 0); assert(g_sf_used == 0); unsetenv("DM_OOT_SMALL_FAR_CALC"); setenv("DM_OOT_SMALL_FAR_MODE", "2", 1); sf_refresh(mono_ns());
+    keep_flags = 0; SF_CALL(3, 300, 1.0f, 0); assert(x2[8] == 3 && x2[24] == 1 && g_sf_used == 1); SF_CALL(3, 30, 1.0f, 0); assert(g_sf_used == 0);   // mode 2: area only
+    keep_flags = 0x2000; SF_CALL(3, 300, 1.0f, 0); assert(x2[24] == 1 && g_sf_used == 1 && !g_sf[sf_find((uintptr_t)comp, 0)].set_bit);   // the game's own bit: never cleared by us
     unsetenv("DM_OOT_SMALL_FAR"); sf_refresh(mono_ns()); assert(atomic_load(&g_sf_on));                        // switched off with one still held: still releasing
     SF_CALL(3, 300, 1.0f, 0); assert(x2[8] == 3 && (keep_flags & 0x2000) && g_sf_used == 0);     // released, the game's bit kept
     sf_refresh(mono_ns()); assert(!atomic_load(&g_sf_on));
