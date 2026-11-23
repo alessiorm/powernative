@@ -106,11 +106,12 @@ static int rk_load(void) {
     if (vk.vkCreateGraphicsPipelines) rk.vkCreateGraphicsPipelines = vk.vkCreateGraphicsPipelines;
     return ok = 1;
 }
-// The rotated copy's pipeline for a swapchain format (g_rot's layout): blend 0 writes the picture as it is, 1 draws a premultiplied source over the image (the overlay)
-static VkResult rot_pipeline(VkFormat fmt, int blend, VkPipeline *out) {
+// The rotated copy's pipeline for a swapchain format (g_rot's layout): blend 0 writes the picture as it is, 1 draws a premultiplied source over the image (the overlay).
+// frag, lay: another fragment shader with the same input (uv) and its layout (the generate pass, DM_LSFG_FRAG); NULL: the copy's own
+static VkResult rot_pipeline(VkFormat fmt, int blend, VkPipeline *out, const uint32_t *frag, size_t fbytes, VkPipelineLayout lay) {
     VkShaderModule sm[2] = {0};
     VkShaderModuleCreateInfo mv = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_rot_vert, .pCode = vka_rot_vert}, mf = mv;
-    mf.codeSize = sizeof vka_rot_frag; mf.pCode = vka_rot_frag;
+    mf.codeSize = frag ? fbytes : sizeof vka_rot_frag; mf.pCode = frag ? frag : vka_rot_frag;
     VkResult r = rk.vkCreateShaderModule(V.dev, &mv, NULL, &sm[0]);
     if (!r) r = rk.vkCreateShaderModule(V.dev, &mf, NULL, &sm[1]);
     VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = sm[0], .pName = "main"},
@@ -128,7 +129,7 @@ static VkResult rot_pipeline(VkFormat fmt, int blend, VkPipeline *out) {
     VkPipelineDynamicStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2, .pDynamicStates = dyn};
     VkPipelineRenderingCreateInfo rci = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 1, .pColorAttachmentFormats = &fmt};
     VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rci, .stageCount = 2, .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
-        .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms, .pColorBlendState = &cb, .pDynamicState = &ds, .layout = g_rot.lay};
+        .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms, .pColorBlendState = &cb, .pDynamicState = &ds, .layout = frag ? lay : g_rot.lay};
     if (!r) r = rk.vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &gi, NULL, out);
     for (int i = 0; i < 2; i++) if (sm[i]) rk.vkDestroyShaderModule(V.dev, sm[i], NULL);
     return r;
@@ -159,7 +160,7 @@ static int rot_ready(VkFormat fmt) {
         if (r) { VRED("pre-rotation: descriptor set, layout or sampler: %d", r); g_rot.state = -1; return 0; }
     }
     if (g_rot.pipe) { vka_queue_idle(); rk.vkDestroyPipeline(V.dev, g_rot.pipe, NULL); g_rot.pipe = VK_NULL_HANDLE; }   // a new swapchain format: no copy in flight
-    VkResult r = rot_pipeline(fmt, 0, &g_rot.pipe);
+    VkResult r = rot_pipeline(fmt, 0, &g_rot.pipe, NULL, 0, VK_NULL_HANDLE);
     if (r) { VRED("pre-rotation: pipeline for format %d: %d; the compositor rotates", fmt, r); g_rot.state = -1; return 0; }
     g_rot.state = 1; g_rot.fmt = fmt;
     return 1;
@@ -215,42 +216,82 @@ static int one_pass_wanted(void) { int ps = present_scale(); return ps == PS_BIC
 // turned by g_pre: the preTransform is the turn applied to the content before presentation, so ROTATE_90 draws the picture a quarter turn clockwise, and the display's
 // (u, v) lands on the image's (s, t) = (1 - v, u); ROTATE_180 on (1 - u, 1 - v), ROTATE_270 on (v, 1 - u). The vertex shader maps the viewport's own (0..1) position to
 // texture coordinates with m and t
-static void rot_copy(VkCommandBuffer cb, unsigned k, uint32_t idx, vka_img *im, int ok, int cx, int cy, int cw, int ch, int dx, int dy, int dw, int dh, int linear) {
+static struct { int state; VkFormat fmt; VkPipelineLayout lay; VkPipeline pipe; } g_gf;   // DM_LSFG_FRAG's pipeline (vka_present_frag_ready)
+// One draw of the rotated copy: the crop (cx, cy, cw, ch) of a tw x th texture onto the display's rectangle (dx, dy, dw, dh) as the user sees it, with pipeline pipe
+static void rot_draw(VkCommandBuffer cb, VkPipeline pipe, VkPipelineLayout lay, VkDescriptorSet set, float tw, float th, float cx, float cy, float cw, float ch,
+                     float dx, float dy, float dw, float dh) {
+    float W = (float)g_ext.width, H = (float)g_ext.height;   // the image; the display is H x W for a quarter turn
+    VkViewport v = {0, 0, 0, 0, 0, 1};
+    float a, b, c, d;   // display-local (ul, vl) = (a px + b py + e, c px + d py + f) for the viewport's own (px, py)
+    float e, f;
+    switch (g_pre) {
+    case VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR:  v.x = W - (dy + dh); v.y = dx; v.width = dh; v.height = dw; a = 0; b = 1; e = 0; c = -1; d = 0; f = 1; break;
+    case VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR: v.x = dy; v.y = H - (dx + dw); v.width = dh; v.height = dw; a = 0; b = -1; e = 1; c = 1; d = 0; f = 0; break;
+    case VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR: v.x = W - (dx + dw); v.y = H - (dy + dh); v.width = dw; v.height = dh; a = -1; b = 0; e = 1; c = 0; d = -1; f = 1; break;
+    default:                                      v.x = dx; v.y = dy; v.width = dw; v.height = dh; a = 1; b = 0; e = 0; c = 0; d = 1; f = 0; break;
+    }
+    // texture (u, v) = (cx + ul cw, cy + vl ch) / size, vl turned over for a lower-left origin (stored bottom-up)
+    float su = cw / tw, sv = ch / th, ou = cx / tw, ov = cy / th;
+    if (vka_origin_ll()) { sv = -sv; ov = (cy + ch) / th; }
+    float pc[6] = {su * a, su * b, sv * c, sv * d, ou + su * e, ov + sv * f};
+    VkRect2D sc = {{0, 0}, g_ext};
+    rk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    rk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, lay, 0, 1, &set, 0, NULL);
+    rk.vkCmdPushConstants(cb, lay, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pc, pc);
+    rk.vkCmdSetViewport(cb, 0, 1, &v);
+    rk.vkCmdSetScissor(cb, 0, 1, &sc);
+    rk.vkCmdDraw(cb, 3, 1, 0, 0);
+}
+// gset: a generated frame drawn by the generate pass itself (DM_LSFG_FRAG) with that set, in place of sampling im; gd: its draw (vka_fg_frag_set, DM_LSFG_TILES)
+static void rot_copy(VkCommandBuffer cb, unsigned k, uint32_t idx, vka_img *im, int ok, int cx, int cy, int cw, int ch, int dx, int dy, int dw, int dh, int linear, VkDescriptorSet gset, const vka_fg_draw *gd) {
     if (!rot_ready(g_swap_fmt)) return;
     vka_img_barrier(cb, g_simg[idx], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = g_sview[idx], .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .clearValue = {.color = {{0, 0, 0, 1}}}};
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_ext}, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca};
     vk.vkCmdBeginRendering(cb, &ri);
-    VkImageView view = ok ? vka_view(im, g_pfmt ? g_pfmt : raw_unorm_twin(im->f.vk), VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, vka_swap_rb() ? &g_swz_rb : NULL) : VK_NULL_HANDLE;
-    if (view) {
-        VkDescriptorImageInfo ii = {g_rot.samp[linear && !nearest_wanted()], view, VK_IMAGE_LAYOUT_GENERAL};   // nearest_wanted: the launcher's Upscaler or Screen scaling, nearest neighbor
-        VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_rot.set[k], .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
-        vk.vkUpdateDescriptorSets(V.dev, 1, &w, 0, NULL);
-        float W = (float)g_ext.width, H = (float)g_ext.height;   // the image; the display is H x W for a quarter turn
-        VkViewport v = {0, 0, 0, 0, 0, 1};
-        float a, b, c, d;   // display-local (ul, vl) = (a px + b py + e, c px + d py + f) for the viewport's own (px, py)
-        float e, f;
-        switch (g_pre) {
-        case VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR:  v.x = W - (float)(dy + dh); v.y = (float)dx; v.width = (float)dh; v.height = (float)dw; a = 0; b = 1; e = 0; c = -1; d = 0; f = 1; break;
-        case VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR: v.x = (float)dy; v.y = H - (float)(dx + dw); v.width = (float)dh; v.height = (float)dw; a = 0; b = -1; e = 1; c = 1; d = 0; f = 0; break;
-        case VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR: v.x = W - (float)(dx + dw); v.y = H - (float)(dy + dh); v.width = (float)dw; v.height = (float)dh; a = -1; b = 0; e = 1; c = 0; d = -1; f = 1; break;
-        default:                                      v.x = (float)dx; v.y = (float)dy; v.width = (float)dw; v.height = (float)dh; a = 1; b = 0; e = 0; c = 0; d = 1; f = 0; break;
+    VkImageView view = ok && !gset ? vka_view(im, g_pfmt ? g_pfmt : raw_unorm_twin(im->f.vk), VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, vka_swap_rb() ? &g_swz_rb : NULL) : VK_NULL_HANDLE;
+    if (view || (ok && gset)) {
+        if (view) {
+            VkDescriptorImageInfo ii = {g_rot.samp[linear && !nearest_wanted()], view, VK_IMAGE_LAYOUT_GENERAL};   // nearest_wanted: the launcher's Upscaler or Screen scaling, nearest neighbor
+            VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_rot.set[k], .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
+            vk.vkUpdateDescriptorSets(V.dev, 1, &w, 0, NULL);
         }
-        // texture (u, v) = (cx + ul cw, cy + vl ch) / size, vl turned over for a lower-left origin (stored bottom-up)
-        float tw = (float)im->w, th = (float)im->h, su = cw / tw, sv = ch / th, ou = cx / tw, ov = cy / th;
-        if (vka_origin_ll()) { sv = -sv; ov = (cy + ch) / th; }
-        float pc[6] = {su * a, su * b, sv * c, sv * d, ou + su * e, ov + sv * f};
-        VkRect2D sc = {{0, 0}, g_ext};
-        rk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_rot.pipe);
-        rk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_rot.lay, 0, 1, &g_rot.set[k], 0, NULL);
-        rk.vkCmdPushConstants(cb, g_rot.lay, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pc, pc);
-        rk.vkCmdSetViewport(cb, 0, 1, &v);
-        rk.vkCmdSetScissor(cb, 0, 1, &sc);
-        rk.vkCmdDraw(cb, 3, 1, 0, 0);
+        if (gset && gd->base) {   // DM_LSFG_TILES: the game frame, then the generate pass over the moving rectangles (one render pass: the tile memory takes both)
+            VkDescriptorImageInfo ii = {g_rot.samp[1], gd->base, VK_IMAGE_LAYOUT_GENERAL};
+            VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_rot.set[k], .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
+            vk.vkUpdateDescriptorSets(V.dev, 1, &w, 0, NULL);
+            float tw = (float)im->w, th = (float)im->h;   // (a generated frame: the crop is the whole image)
+            rot_draw(cb, g_rot.pipe, g_rot.lay, g_rot.set[k], tw, th, 0, 0, tw, th, (float)dx, (float)dy, (float)dw, (float)dh);
+            for (int q = 0; q < gd->n; q++) {   // the rectangle's place on the display: from the top of the picture, or its bottom for a lower-left origin (stored bottom-up)
+                float rx = (float)gd->r[q][0], ry = (float)gd->r[q][1], rw = (float)gd->r[q][2], rh = (float)gd->r[q][3], vy = vka_origin_ll() ? th - ry - rh : ry;
+                rot_draw(cb, g_gf.pipe, g_gf.lay, gset, tw, th, rx, ry, rw, rh, dx + rx / tw * dw, dy + vy / th * dh, rw / tw * dw, rh / th * dh);
+            }
+        } else rot_draw(cb, gset ? g_gf.pipe : g_rot.pipe, gset ? g_gf.lay : g_rot.lay, gset ? gset : g_rot.set[k], (float)im->w, (float)im->h, (float)cx, (float)cy, (float)cw, (float)ch,
+                        (float)dx, (float)dy, (float)dw, (float)dh);
     }
     vk.vkCmdEndRendering(cb);
     vka_img_barrier(cb, g_simg[idx], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+}
+
+// DM_LSFG_FRAG (vka_framegen.c): the generate pass's fragment shader (lsfg_frag.c) in the rotated copy's place for a generated frame, so the frame is never written to an
+// image of its own and read back. Its pipeline for the swapchain's format, with the generate pass's set layout and the copy's push constants: 1 = ready. A failure is
+// logged once and leaves the compute pass. Present thread (vka_fg_frame asks before it leaves the generate pass out)
+int vka_present_frag_ready(VkDescriptorSetLayout dsl, const uint32_t *code, size_t bytes) {
+    if (g_gf.state < 0 || !g_swap || !code || !bytes || !rot_ready(g_swap_fmt)) return 0;
+    if (g_gf.state > 0 && g_gf.fmt == g_swap_fmt) return 1;
+    VkResult r = VK_SUCCESS;
+    if (!g_gf.lay) {   // the set layouts of the chains are all defined alike (lsfg_chain.c passes), so the first one's serves every chain
+        VkPushConstantRange pc = {VK_SHADER_STAGE_VERTEX_BIT, 0, 6 * sizeof(float)};
+        VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pc};
+        r = rk.vkCreatePipelineLayout(V.dev, &li, NULL, &g_gf.lay);
+    }
+    if (!r && g_gf.pipe) { vka_queue_idle(); rk.vkDestroyPipeline(V.dev, g_gf.pipe, NULL); g_gf.pipe = VK_NULL_HANDLE; }   // a new swapchain format
+    if (!r) r = rot_pipeline(g_swap_fmt, 0, &g_gf.pipe, code, bytes, g_gf.lay);
+    if (r) { VRED("frame generation: the generate pass as a fragment pass (DM_LSFG_FRAG), pipeline for format %d: %d; the compute pass stays", g_swap_fmt, r); g_gf.state = -1; return 0; }
+    VLOG("frame generation: the generate pass draws into the swapchain image (DM_LSFG_FRAG), format %d", g_swap_fmt);
+    g_gf.state = 1; g_gf.fmt = g_swap_fmt;
+    return 1;
 }
 
 // ---------- FSR 1 upscale: EASU into an intermediate image, then RCAS into the swapchain image (vka_present_fsr.h) ----------
@@ -593,7 +634,7 @@ static void ovl_draw(VkCommandBuffer cb, unsigned k, uint32_t idx) {
     if (!rot_ready(g_swap_fmt)) { ovl_fail("the rotated copy's layout", VK_ERROR_INITIALIZATION_FAILED); return; }
     if (!g_ovl.pipe || g_ovl.fmt != g_swap_fmt) {
         if (g_ovl.pipe) { vka_queue_idle(); rk.vkDestroyPipeline(V.dev, g_ovl.pipe, NULL); g_ovl.pipe = VK_NULL_HANDLE; }
-        VkResult r = rot_pipeline(g_swap_fmt, 1, &g_ovl.pipe);
+        VkResult r = rot_pipeline(g_swap_fmt, 1, &g_ovl.pipe, NULL, 0, VK_NULL_HANDLE);
         if (r) { g_ovl.pipe = VK_NULL_HANDLE; ovl_fail("pipeline", r); return; }
         g_ovl.fmt = g_swap_fmt;
     }
@@ -944,7 +985,11 @@ static int present_one(const pq_item *it) {
     // attachment views yet: blitted once, and the next swapchain has them. A view that failed on a swapchain made for FSR is not asked for again: each present would make a
     // new swapchain (a queue idle) and fail the same way
     int one = one_pass_wanted(), scaler = fsr_wanted() || one >= 0;
-    int fsr = blit > 0 && scaler && (dw > cw || dh > ch) && (im->usage & VK_IMAGE_USAGE_SAMPLED_BIT)
+    // DM_LSFG_FRAG: a generated frame whose generate pass is left to this copy (vka_framegen.c vka_fg_frag_set); its image was never written. shortcut: a swapchain of
+    // another format since vka_fg_frame shows that image (the last frame generated into it) once, until the next frame asks for the new format's pipeline
+    vka_fg_draw gd = {0}; VkDescriptorSet gset = VK_NULL_HANDLE;
+    if (it->src && g_gf.state > 0 && g_gf.fmt == g_swap_fmt && g_sview[idx] && vka_fg_frag_set(it->src, &gd)) gset = gd.set;
+    int fsr = !gset && blit > 0 && scaler && (dw > cw || dh > ch) && (im->usage & VK_IMAGE_USAGE_SAMPLED_BIT)
               && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
     if (!fsr && scaler && im) { static int told; if (!told++) VLOG("%s wanted but not used: blit %d, picture %dx%d -> %dx%d, usage %#x, linear filter %d", one >= 0 ? g_ps_names[one] : "FSR", blit, cw, ch, dw, dh,
                                                            (unsigned)im->usage, (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0); }
@@ -957,11 +1002,11 @@ static int present_one(const pq_item *it) {
         blit = -1;
     } else if (fsr && one < 0 && fsr_ready(g_swap_fmt) && fsr_mid(k, (uint32_t)dw, (uint32_t)dh) && fsr_copy(cb, k, idx, im, cx, cy, cw, ch, dx, dy, dw, dh)) {
         blit = -1;
-    } else if (rot_rotates(g_pre) || vka_swap_rb() || (ownfmt && g_sview[idx])) {
+    } else if (gset || rot_rotates(g_pre) || vka_swap_rb() || (ownfmt && g_sview[idx])) {
         int ok = im && im->inited && im->aspect == VK_IMAGE_ASPECT_COLOR_BIT && im->f.kind == 0 && im->samples == 1 && (im->usage & VK_IMAGE_USAGE_SAMPLED_BIT) && g_sview[idx];
         if (ok) vka_barrier(cb);   // the replay's writes to the window texture (earlier submissions, in submission order)
         else if (im) VRED_ONCE("window texture serial %llu (format %#x) cannot be sampled for the rotated copy: presented black", (unsigned long long)im->serial, im->d.format);
-        rot_copy(cb, k, idx, im, ok, cx, cy, cw, ch, dx, dy, dw, dh, !!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT));
+        rot_copy(cb, k, idx, im, ok, cx, cy, cw, ch, dx, dy, dw, dh, !!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT), gset, &gd);
         blit = -1;
     } else vka_img_barrier(cb, g_simg[idx], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     if (blit < 0) {}

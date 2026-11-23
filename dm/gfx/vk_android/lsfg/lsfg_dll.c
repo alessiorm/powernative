@@ -179,6 +179,9 @@ int lsfg_dll_load(const char *path, lsfg_modules *out) {
             for (uint32_t id = QUALITY_FIRST; id <= QUALITY_LAST && !r; id++) r = take(out, res_find(res, nres, id), id);
             out->quality = !r;
         }
+        const lsfg_module *g = r ? NULL : lsfg_module_get(out, LSFG_SH_GENERATE);   // DM_LSFG_FRAG's fragment shader (none: the compute pass only)
+        uint32_t cap = g ? g->nwords + 64 : 0, *fw = cap ? malloc(cap * 4u) : NULL, fn = fw ? lsfg_frag_from_generate(g->words, g->nwords, fw, cap) : 0;
+        if (fn) out->frag = (lsfg_module){LSFG_SH_GENERATE, fn, fw}; else free(fw);
     }
     free(b);
     if (r) lsfg_modules_free(out);
@@ -194,7 +197,7 @@ int lsfg_dll_validate(const char *path) {
     return r;
 }
 
-void lsfg_modules_free(lsfg_modules *m) { for (int i = 0; i < m->n; i++) free(m->m[i].words); memset(m, 0, sizeof *m); }
+void lsfg_modules_free(lsfg_modules *m) { for (int i = 0; i < m->n; i++) free(m->m[i].words); free(m->frag.words); memset(m, 0, sizeof *m); }
 
 const lsfg_module *lsfg_module_get(const lsfg_modules *m, uint32_t id) { for (int i = 0; i < m->n; i++) if (m->m[i].id == id) return &m->m[i]; return NULL; }
 

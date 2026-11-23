@@ -137,7 +137,7 @@ typedef struct { int n; VkDescriptorType t; } lbind;
 static void pass_new(int *bad, VkPipelineCache pc, lpass *p, const lsfg_modules *mods, uint32_t id, const lbind *b, int nb) {
     if (*bad) return;
     VkDescriptorSetLayoutBinding bs[32]; uint32_t n = 0;
-    for (int i = 0; i < nb; i++) for (int j = 0; j < b[i].n && n < 32; j++, n++) bs[n] = (VkDescriptorSetLayoutBinding){n, b[i].t, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
+    for (int i = 0; i < nb; i++) for (int j = 0; j < b[i].n && n < 32; j++, n++) bs[n] = (VkDescriptorSetLayoutBinding){n, b[i].t, 1, VK_SHADER_STAGE_COMPUTE_BIT | (id == LSFG_SH_GENERATE ? VK_SHADER_STAGE_FRAGMENT_BIT : 0), NULL};   // generate: also the present's fragment pass (DM_LSFG_FRAG)
     VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = n, .pBindings = bs};
     VkResult r = vk.vkCreateDescriptorSetLayout(V.dev, &dl, NULL, &p->dsl);
     VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &p->dsl};
@@ -500,6 +500,7 @@ void lsfg_chain_free(lsfg_chain *c) {   // the pipelines stay (passes_get)
 }
 
 VkImage lsfg_chain_input(lsfg_chain *c, uint64_t count) { return c->frames[count % 2]->img; }
+VkImageView lsfg_chain_input_view(lsfg_chain *c, uint64_t count) { return c->frames[count % 2]->view; }
 VkImage lsfg_chain_probe(lsfg_chain *c, VkExtent2D *ext) { const limg *m = c->mip[PROBE_MIP]; *ext = m->ext; return m->img; }
 int lsfg_chain_debug_images(lsfg_chain *c, lsfg_dbg_img *out, int max) {
     const limg *l[7] = {c->frames[0], c->frames[1], c->mip[0], c->gamma[0].c[0].out, c->gamma[MIPS - 1].c[0].out, c->delta[DELTA_N - 1].c[0].out1, c->delta[DELTA_N - 1].c[0].out2};
@@ -558,7 +559,9 @@ static int wave_gen_step(void) {
 }
 
 // LsfgChain::DispatchGeneration for generations 0..ngen-1 between game frames count - 1 and count, into outs[0..ngen-1]
-void lsfg_chain_generate(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size_t ngen, int serial) {
+VkDescriptorSetLayout lsfg_chain_gen_layout(lsfg_chain *c) { return c->gen_pass.dsl; }
+VkDescriptorSet lsfg_chain_gen_set(lsfg_chain *c, uint64_t count, size_t ngen, size_t gen) { return c->gen_sets[gen_slot(ngen, gen)][count % 2]; }
+void lsfg_chain_generate(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size_t ngen, int serial, int no_gen) {
     if (ngen > c->gens) ngen = c->gens;
     int h = (int)(count % HIST);
     if (serial) {   // Eden's order: one generation after another, a barrier before every pass
@@ -568,7 +571,7 @@ void lsfg_chain_generate(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size
                 for (int k = 0; k < GAMMA_STAGES; k++) { cbar(cb); gamma_run(c, cb, i, k, slot, h); }
                 if (i >= FIRST_DELTA_LEVEL) for (int k = 0; k < DELTA_STAGES; k++) { cbar(cb); delta_run(c, cb, i, k, slot, h); }
             }
-            cbar(cb); gen_run(c, cb, slot, count);
+            if (!no_gen) { cbar(cb); gen_run(c, cb, slot, count); }
         }
         return;
     }
@@ -583,7 +586,7 @@ void lsfg_chain_generate(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size
             int k = step - wave_delta_start(i);
             if (k >= 0 && k < DELTA_STAGES) for (size_t gen = 0; gen < ngen; gen++) delta_run(c, cb, i, k, gen_slot(ngen, gen), h);
         }
-        if (step == last) for (size_t gen = 0; gen < ngen; gen++) gen_run(c, cb, gen_slot(ngen, gen), count);
+        if (step == last && !no_gen) for (size_t gen = 0; gen < ngen; gen++) gen_run(c, cb, gen_slot(ngen, gen), count);
     }
 }
 #endif

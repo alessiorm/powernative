@@ -44,6 +44,16 @@ int main(void) {
     CHECK(vkpp_binds_write(wr, 3), "a storage buffer it writes: run with rasterizer discard");
     CHECK(vkpp_binds_write(img, 1) && vkpp_binds_write(unk, 1), "image atomics, or a slot not decoded: counted as writes");
 
+    // DM_VK_PREPASS_CUT's geometry table: only a colour draw whose own prepass draw was cut leaves EQUAL; the func keeps its direction (reversed depth: GEQUAL)
+    static vkpp_geom g[VKPP_GEOM_SLOTS];
+    const uint64_t a = (1ull << 63) | 0x1234, b = (1ull << 63) | (0x1234 + VKPP_GEOM_SLOTS);   // the same slot
+    CHECK(vkpp_relaxed(2) == 4 && vkpp_relaxed(4) == 4 && vkpp_relaxed(5) == 7 && vkpp_relaxed(7) == 7 && !vkpp_relaxed(3) && !vkpp_relaxed(8), "LESS / LEQUAL to LEQUAL, GREATER / GEQUAL to GEQUAL, others not cut");
+    CHECK(vkpp_geom_put(g, a, 10, 5) && vkpp_geom_put(g, b, 10, 2), "two geometries in one slot: both noted");
+    CHECK(vkpp_geom_func(g, a, 10) == 7 && vkpp_geom_func(g, b, 11) == 4, "each colour draw gets its own prepass's func, this frame or the next");
+    CHECK(!vkpp_geom_func(g, a, 12) && !vkpp_geom_func(g, (1ull << 63) | 99, 10), "two frames later, or a geometry not cut: EQUAL as asked");
+    for (uint64_t k = 2; k < VKPP_GEOM_PROBE; k++) CHECK(vkpp_geom_put(g, a + k * VKPP_GEOM_SLOTS, 10, 4), "the probe window fills");
+    CHECK(!vkpp_geom_put(g, a + 100ull * VKPP_GEOM_SLOTS, 10, 4) && vkpp_geom_put(g, a + 100ull * VKPP_GEOM_SLOTS, 12, 4), "full: drawn as asked; stale slots are taken again");
+
     if (g_fail) { printf("t_android_prepass: %d FAILED\n", g_fail); return 1; }
     printf("PASS: mesh_prepass_cut depth-image rule (vka_prepass.h): by shape, a depth texture renewed each frame still matches, a shadow image does not\n");
     return 0;

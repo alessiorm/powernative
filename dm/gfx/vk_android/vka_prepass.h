@@ -48,3 +48,29 @@ static inline int vkpp_binds_write(const dmsh_vk_bind *b, unsigned n) {
         if ((b[j].flags & (DMSH_VK_BF_RW | DMSH_VK_BF_ATOMIC | DMSH_VK_BF_NOSLOT)) || b[j].kind == DMSH_VK_KIND_GMEM_LOG || b[j].kind == DMSH_VK_KIND_UNKNOWN) return 1;
     return 0;
 }
+
+// DM_VK_PREPASS_CUT (vka_draw.c vtx_cut): the vertex-draw form of the cut. The cut depth-only prepass draws of a frame, by geometry (index buffer, counts, indirect
+// record), so that only the colour draws whose own prepass draw was cut leave EQUAL; a colour draw whose prepass was drawn (a pixel shader that discards) keeps EQUAL and
+// its cut-out. The NVN depth funcs (nvn.h): LESS 2, EQUAL 3, LEQUAL 4, GREATER 5, GEQUAL 7
+enum { VKPP_GEOM_SLOTS = 4096, VKPP_GEOM_PROBE = 8 };
+typedef struct { uint64_t key, frame; uint32_t func; } vkpp_geom;
+// The func a colour draw tests in place of EQUAL after a prepass of func df was cut: equal allowed, the direction kept (reversed depth: GEQUAL); 0: a func not cut
+static inline uint32_t vkpp_relaxed(uint32_t df) { return df == 2 || df == 4 ? 4 : df == 5 || df == 7 ? 7 : 0; }
+// A cut prepass draw of geometry key (never 0) in frame f, depth func df: noted. 0: no slot free (the draw is then drawn as asked, so no colour draw waits for it)
+static inline int vkpp_geom_put(vkpp_geom *t, uint64_t key, uint64_t f, uint32_t df) {
+    uint32_t h = (uint32_t)(key ^ key >> 32) % VKPP_GEOM_SLOTS; vkpp_geom *free_ = 0;
+    for (int k = 0; k < VKPP_GEOM_PROBE; k++) {
+        vkpp_geom *e = &t[(h + k) % VKPP_GEOM_SLOTS];
+        if (e->key == key) { e->frame = f; e->func = vkpp_relaxed(df); return 1; }
+        if (!free_ && (!e->key || f - e->frame > 1)) free_ = e;
+    }
+    if (!free_) return 0;
+    free_->key = key; free_->frame = f; free_->func = vkpp_relaxed(df);
+    return 1;
+}
+// The func a colour draw of geometry key tests in frame f in place of EQUAL: its prepass draw's, relaxed, when that was cut in this frame or the one before; 0: EQUAL as asked
+static inline uint32_t vkpp_geom_func(const vkpp_geom *t, uint64_t key, uint64_t f) {
+    uint32_t h = (uint32_t)(key ^ key >> 32) % VKPP_GEOM_SLOTS;
+    for (int k = 0; k < VKPP_GEOM_PROBE; k++) { const vkpp_geom *e = &t[(h + k) % VKPP_GEOM_SLOTS]; if (e->key == key && f - e->frame <= 1) return e->func; }
+    return 0;
+}

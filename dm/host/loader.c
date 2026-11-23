@@ -850,23 +850,44 @@ static int levels_apply(module_t *m, unsigned cw, unsigned ch) {
     return 1;
 }
 // Grezzo's scene steps (profile key res_steps; Echoes of Wisdom): a table of u32 scene widths, step 0 the largest and each step smaller (the height is the width × 0.5625, as the
-// game computes it), lists of six u32 steps per operation mode that the game's dynamic resolution walks (it dedups and sorts them into a vector at boot), and the steps each mode
-// starts at, built by one movz / movk pair (handheld in the low word, console in the high one). The game throws when a mode's starting step is not in its list. With
-// DM_WINDOW_SIZE=<w>x<h> each list whose largest size does not fit is rewritten to start at the largest step that fits and go down from there, and a starting step above it
-// moves down to it; the table, so the game's own sizes, stays. Checked: the table must shrink, every list word and both starting steps must be steps
+// game computes it), lists of six u32 steps per operation mode that the game's dynamic resolution walks (it dedups and sorts them into a vector at boot), the steps each mode
+// starts at, built by one movz / movk pair (handheld in the low word, console in the high one), and each mode's starting scene size, a movz / movk pair of its own (width low,
+// height high) that the scene is made with at boot: the boot's step command does not resize it (on the phone, docked stayed at 1408x792 with the steps lowered). Over both, the
+// game sets each mode's step and size from datasheets/Resolution.gsheet (RomFS), a size name such as "1408x792" that a parser turns into its step by searching the names from
+// step 0 (mov xN, xzr) and answering a default (movz w0) when none matches: the search starts at the cap and the default is at least the cap. The game throws
+// when a mode's starting step is not in its list. With DM_WINDOW_SIZE=<w>x<h> each list whose largest size does not fit is rewritten to start at the largest step that fits and
+// go down from there, and a starting step above it moves down to it, with its size; the table, so the game's own sizes, stays. Checked: the table must shrink, every list word
+// and both starting steps must be steps, and each starting size must be its starting step's
+static uint32_t *xpair(module_t *m, uint64_t off, unsigned *lo, unsigned *hi) {   // movz xd,#lo ; [one other] ; movk xd,#hi,lsl #32 at main+off: its movz, else NULL
+    if (off + 12 > m->text_end) return NULL;
+    uint32_t *w = (uint32_t *)(m->base + off);
+    if ((w[0] & 0xFFE00000u) != 0xD2800000u) return NULL;
+    for (int k = 1; k <= 2; k++) if ((w[k] & 0xFFE0001Fu) == (0xF2C00000u | (w[0] & 31))) { *lo = (w[0] >> 5) & 0xFFFF; *hi = (w[k] >> 5) & 0xFFFF; return w; }
+    return NULL;
+}
+static void xpair_set(uint32_t *w, unsigned lo, unsigned hi) {
+    w[0] = (w[0] & ~(0xFFFFu << 5)) | (lo << 5);
+    for (int k = 1; k <= 2; k++) if ((w[k] & 0xFFE0001Fu) == (0xF2C00000u | (w[0] & 31))) { w[k] = (w[k] & ~(0xFFFFu << 5)) | (hi << 5); return; }
+}
 static int steps_apply(module_t *m, unsigned cw, unsigned ch) {
-    static const struct { const char *build; uint64_t table; unsigned n; uint64_t start; unsigned nl; struct { uint64_t off; unsigned len; } l[4]; } rows[] = DM_GAME_RES_STEPS;
+    static const struct { const char *build; uint64_t table; unsigned n; uint64_t start, size[2], parse; unsigned nl; struct { uint64_t off; unsigned len; } l[4]; } rows[] = DM_GAME_RES_STEPS;
     int r = -1;
     for (int i = 0; i < DM_GAME_NRES_STEPS; i++) if (!strcmp(rows[i].build, m->build_id)) r = i;
     if (r < 0) return 0;
     unsigned n = rows[r].n;
-    if (rows[r].table + 4ull * n > m->size || rows[r].start + 8 > m->text_end) { LOG("[RED] res_steps: main+%#llx or +%#llx is outside main; the resolution stays the game's", (unsigned long long)rows[r].table, (unsigned long long)rows[r].start); return 1; }
+    if (rows[r].table + 4ull * n > m->size) { LOG("[RED] res_steps: main+%#llx is outside main; the resolution stays the game's", (unsigned long long)rows[r].table); return 1; }
     const uint32_t *tw = (const uint32_t *)(m->base + rows[r].table);
     for (unsigned i = 0; i < n; i++) if (!tw[i] || (i && tw[i] >= tw[i - 1])) { LOG("[RED] res_steps: the width table at main+%#llx does not shrink at step %u (%u); the resolution stays the game's", (unsigned long long)rows[r].table, i, tw[i]); return 1; }
-    uint32_t *sw = (uint32_t *)(m->base + rows[r].start);
-    unsigned rd = sw[0] & 31, s0 = (sw[0] >> 5) & 0xFFFF, s1 = (sw[1] >> 5) & 0xFFFF;
-    if ((sw[0] & 0xFFE00000u) != 0xD2800000u || (sw[1] & 0xFFE0001Fu) != (0xF2C00000u | rd) || s0 >= n || s1 >= n) {   // movz xd,#s0 ; movk xd,#s1,lsl #32
-        LOG("[RED] res_steps: main+%#llx is %08x %08x, not movz / movk lsl 32 of two steps; the resolution stays the game's", (unsigned long long)rows[r].start, sw[0], sw[1]); return 1;
+#define STEP_H(i) ((unsigned)((float)tw[i] * 0.5625f))
+    unsigned s[2], z[2][2];
+    uint32_t *sw = xpair(m, rows[r].start, &s[0], &s[1]), *zw[2];
+    if (!sw || s[0] >= n || s[1] >= n) { LOG("[RED] res_steps: main+%#llx is not movz / movk lsl 32 of two steps; the resolution stays the game's", (unsigned long long)rows[r].start); return 1; }
+    for (int k = 0; k < 2; k++) if (!(zw[k] = xpair(m, rows[r].size[k], &z[k][0], &z[k][1])) || z[k][0] != tw[s[k]] || z[k][1] != STEP_H(s[k])) {
+        LOG("[RED] res_steps: main+%#llx is not movz / movk lsl 32 of step %u's size %ux%u; the resolution stays the game's", (unsigned long long)rows[r].size[k], s[k], tw[s[k]], STEP_H(s[k])); return 1;
+    }
+    uint32_t *pw = rows[r].parse + 8 <= m->text_end ? (uint32_t *)(m->base + rows[r].parse) : NULL;
+    if (!pw || (pw[0] & 0xFFFFFFE0u) != 0xAA1F03E0u || (pw[1] & 0xFFE0001Fu) != 0x52800000u || ((pw[1] >> 5) & 0xFFFF) >= n) {   // mov xN,xzr ; movz w0,#default
+        LOG("[RED] res_steps: main+%#llx is not the size name parser's mov xN, xzr / movz w0; the resolution stays the game's", (unsigned long long)rows[r].parse); return 1;
     }
     for (unsigned k = 0; k < rows[r].nl; k++) {
         if (rows[r].l[k].off + 4ull * rows[r].l[k].len > m->size) { LOG("[RED] res_steps: list main+%#llx is outside main; the resolution stays the game's", (unsigned long long)rows[r].l[k].off); return 1; }
@@ -874,7 +895,7 @@ static int steps_apply(module_t *m, unsigned cw, unsigned ch) {
         for (unsigned i = 0; i < rows[r].l[k].len; i++) if (p[i] >= n) { LOG("[RED] res_steps: list main+%#llx holds %u, not a step; the resolution stays the game's", (unsigned long long)rows[r].l[k].off, p[i]); return 1; }
     }
     unsigned top = n - 1;
-    for (unsigned i = n; i-- > 0;) if (tw[i] <= cw && (unsigned)((float)tw[i] * 0.5625f) <= ch) top = i;   // the largest size that fits, else the smallest
+    for (unsigned i = n; i-- > 0;) if (tw[i] <= cw && STEP_H(i) <= ch) top = i;   // the largest size that fits, else the smallest
     int changed = 0;
     for (unsigned k = 0; k < rows[r].nl; k++) {
         uint32_t *p = (uint32_t *)(m->base + rows[r].l[k].off), lo = n;
@@ -883,10 +904,15 @@ static int steps_apply(module_t *m, unsigned cw, unsigned ch) {
         for (unsigned i = 0; i < rows[r].l[k].len; i++) p[i] = top + i < n ? top + i : n - 1;   // the game drops the repeats
         changed++;
     }
-    unsigned t0 = s0 < top ? top : s0, t1 = s1 < top ? top : s1;
-    sw[0] = (sw[0] & ~(0xFFFFu << 5)) | (t0 << 5); sw[1] = (sw[1] & ~(0xFFFFu << 5)) | (t1 << 5);
-    LOG("resolution: 3D scene at most %ux%u (step %u of the game's %u, DM_WINDOW_SIZE=%ux%u): %d of %u step lists lowered, starting steps %u/%u -> %u/%u (handheld/console)",
-        tw[top], (unsigned)((float)tw[top] * 0.5625f), top, n, cw, ch, changed, rows[r].nl, s0, s1, t0, t1);
+    unsigned t[2] = {s[0] < top ? top : s[0], s[1] < top ? top : s[1]};
+    xpair_set(sw, t[0], t[1]);
+    for (int k = 0; k < 2; k++) xpair_set(zw[k], tw[t[k]], STEP_H(t[k]));
+    // shortcut: the parser's path for a missing name (its own default, main+0x2361dc8 in Echoes) is left as it is; a sheet always names the sizes
+    unsigned pd = (pw[1] >> 5) & 0xFFFF;
+    pw[0] = 0xD2800000u | (top << 5) | (pw[0] & 31); pw[1] = 0x52800000u | ((pd < top ? top : pd) << 5);   // movz xN,#top ; movz w0,#max(default, top)
+    LOG("resolution: 3D scene at most %ux%u (step %u of the game's %u, DM_WINDOW_SIZE=%ux%u): %d of %u step lists lowered, starting steps %u/%u -> %u/%u, sizes %ux%u/%ux%u (handheld/console)",
+        tw[top], STEP_H(top), top, n, cw, ch, changed, rows[r].nl, s[0], s[1], t[0], t[1], tw[t[0]], STEP_H(t[0]), tw[t[1]], STEP_H(t[1]));
+#undef STEP_H
     return 1;
 }
 
