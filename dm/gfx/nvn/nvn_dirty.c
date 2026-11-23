@@ -247,7 +247,7 @@ static void prep_write(void *addr, size_t len) {
 // done, then releases the page as a tracked write. Only blocks seen written during such a wait (hot) are protected each time; every probe-th answer protects all read blocks
 // to find new ones. The completion thread never waits (nvn_dirty_wb_nowait): it publishes the fences waited for
 enum { WB_SHIFT = 16, WB_CAP = 16384 };
-typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub, gsub, gkey; _Atomic uint8_t hot, nr, gw; _Atomic uint32_t pw, pwh; _Atomic uintptr_t pwa, pwb, pwe; } wb_ent;   // pw/pwh: waits of game/host writes into a dirty-tracked page of the block (pwa the last address, pwb-pwe its tracked range)   // gsub/gkey/gw: the last GPU write into the block (DM_NVN_WB=2/3)   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
+typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub, gsub, gkey; _Atomic uint8_t hot, nr, gw, gwo; _Atomic uint32_t pw, pwh; _Atomic uintptr_t pwa, pwb, pwe; } wb_ent;   // pw/pwh: waits of game/host writes into a dirty-tracked page of the block (pwa the last address, pwb-pwe its tracked range)   // gsub/gkey/gw: the last GPU write into the block (DM_NVN_WB=2/3)   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
 static wb_ent g_wb[WB_CAP];
 static _Atomic int g_wb_on, g_wb_full;
 static uint64_t (*_Atomic g_wb_done)(void), (*_Atomic g_wb_fence_of)(uint64_t);
@@ -268,8 +268,11 @@ int nvn_dirty_wb_hot(const void *addr, size_t len) {   // DM_NVN_WB_COPY: a 64 K
     if (!nvn_dirty_wb_active() || !len) return 0;
     uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
     if (b1 - b0 > 63) b1 = b0 + 63;
-    for (uintptr_t b = b0; b <= b1; b++) { wb_ent *e = wb_find(b, 0); if (e && atomic_load_explicit(&e->hot, memory_order_relaxed)) return 1; }
-    return 0;
+    int hot = 0;
+    for (uintptr_t b = b0; b <= b1; b++) { wb_ent *e = wb_find(b, 0); if (!e) continue;
+        if (atomic_load_explicit(&e->gwo, memory_order_relaxed)) return 0;   // the GPU writes the block (lights, results): a copy froze them (DKB lasers, 2026-11-23)
+        hot |= atomic_load_explicit(&e->hot, memory_order_relaxed); }
+    return hot;
 }
 void nvn_dirty_wb_read(const void *addr, size_t len, uint64_t sub) {
     if (!nvn_dirty_wb_active() || !len) return;
@@ -385,13 +388,14 @@ static void gw_count(uint64_t key, uintptr_t pc, uint64_t pos, int is_write) {  
 }
 
 void nvn_dirty_wb_gpuwrite(const void *addr, size_t len, uint64_t sub, uint64_t key) {
-    if (!atomic_load_explicit(&g_gw_on, memory_order_relaxed) || !len) return;
+    if ((!atomic_load_explicit(&g_gw_on, memory_order_relaxed) && !nvn_dirty_wb_active()) || !len) return;   // (also under the barrier alone: DM_NVN_WB_COPY leaves GPU-written blocks out)
     uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
     if (b1 - b0 > 255) b1 = b0 + 255;
     for (uintptr_t b = b0; b <= b1; b++) {
         wb_ent *e = wb_find(b, 1); if (!e) return;
         if (!atomic_load_explicit(&e->addr, memory_order_relaxed)) atomic_store(&e->addr, b == b0 ? a : b << WB_SHIFT);
         atomic_store(&e->gsub, sub); atomic_store(&e->gkey, key); atomic_store(&e->gw, 1);
+        uint64_t tag = key >> 48; if (tag != 0xC0B5 && tag != 0xC0B6 && tag != 0xC0B7) atomic_store(&e->gwo, 1);   // opaque: shader stores, texture copies, copy-backs (not buffer copies, fills, inline updates, whose bytes a copy reads right)
     }
 }
 static int gw_fault(uintptr_t a, int is_write, void *uc) {   // signal-safe: atomic loads, the clock, sched_yield, mprotect

@@ -2037,7 +2037,7 @@ static void hot_copy(uint64_t key, int st, const vka_res *r, VkDescriptorBufferI
 // 2026-11-22). A range with a GPU write pending (vka_tex_gw_read 0) stays in place: copying GPU results froze them (DKB black, 2026-11-19)
 static void sb_snap(uint64_t addr, VkDescriptorBufferInfo *bi) {
     int kb = VKA_ENV("DM_VK_SB_SNAP", 0); VkBuffer b; VkDeviceSize o; vka_span s;
-    if (!kb && wb_copy(addr, bi->range)) kb = 1024;   // DM_NVN_WB_COPY
+    if (!kb && wb_copy(addr, bi->range)) kb = 64;   // DM_NVN_WB_COPY (up to 64 KB: 1 MB took 156 MB of copies a frame, 1.5 fps)
     if (!kb || bi->range < 4) return;
     if (bi->range > (VkDeviceSize)(kb == 1 ? 64 : kb) << 10) { g_sb_snap_big++; return; }
     if (!vka_addr_run(addr, 1, &b, &o) || b != bi->buffer || o != bi->offset) return;   // not in place (already a copy)
@@ -2710,7 +2710,7 @@ static void vin_build(const vka_dstate *d, const vka_shader *vs, vka_gkey *k) {
 // with DM_VK_UB_SNAP alone, 2026-11-21). A range with an opaque GPU write pending binds in place. A copy is reused within a submission while no GPU write overlaps it
 static int vb_snap(uint64_t addr, uint64_t sz, VkBuffer *b, VkDeviceSize *o) {
     int kb = VKA_ENV("DM_VK_VB_SNAP", 0);
-    if (!kb && wb_copy(addr, sz)) kb = 1024;   // DM_NVN_WB_COPY
+    if (!kb && wb_copy(addr, sz)) kb = 256;   // DM_NVN_WB_COPY
     if (!kb || !sz) return 0;
     if (sz > (kb == 1 ? 256 : (uint64_t)kb) << 10) { g_vb_snap_big++; return 0; }
     uint64_t vka_tex_gw_seq(void);
