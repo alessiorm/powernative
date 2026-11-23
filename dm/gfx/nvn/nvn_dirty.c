@@ -183,6 +183,7 @@ static void fault_run(range_t *r, uintptr_t *p, uintptr_t *q) {
     *p = s; *q = e;
 }
 static void wb_fault(uintptr_t a);
+static int wb_recent(void);
 static int gw_fault(uintptr_t a, int is_write, void *uc);
 static int on_fault(void *addr, int is_write, void *uc) {
     if (gw_fault((uintptr_t)addr, is_write, uc)) return 1;   // DM_NVN_WB=2/3: a read or write into memory a GPU submission still writes
@@ -192,7 +193,7 @@ static int on_fault(void *addr, int is_write, void *uc) {
         { range_t *r = rg(i); if (live_at(i) && a >= r->base && a < r->end) {
             uintptr_t f = (a - r->base) >> g_shift, p = f, q = f;
             uint8_t s0 = atomic_load(&r->state[f]);
-            if (s0 == PG_WB) wb_fault(a);   // the GPU may still read it: wait for that work first
+            if (s0 == PG_WB || (s0 == PG_PROT && wb_recent())) wb_fault(a);   // the GPU may still read it: wait for that work first (a dirty-tracked page too, while the barrier is armed)
             if (s0 == PG_PROT || s0 == PG_WB) {   // (a page this range never protected releases nothing around it)
                 if (g_bmask) block_bounds(r, &p, &q);
                 fault_run(r, &p, &q);
@@ -233,7 +234,7 @@ static void prep_write(void *addr, size_t len) {
         uintptr_t lo = a > r->base ? a : r->base, hi = e < r->end ? e : r->end;
         uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift;
         if (g_bmask) block_bounds(r, &p, &q);
-        for (uintptr_t k = p; k <= q; k++) if (atomic_load(&r->state[k]) == PG_WB) wb_fault(r->base + (k << g_shift));   // a host write waits as a game write does
+        for (uintptr_t k = p; k <= q; k++) if (atomic_load(&r->state[k]) == PG_WB || (atomic_load(&r->state[k]) == PG_PROT && wb_recent())) wb_fault(r->base + (k << g_shift));   // a host write waits as a game write does
         release_pages(r, p, q, &g_preps);
     }
 }
@@ -311,7 +312,12 @@ static void wb_protect(const wb_ent *e) {   // under g_slot_mu: the block's NONE
         open = 0;
     }
 }
+// The barrier also holds writes into pages the dirty tracking keeps read-only (PG_PROT: textures share pools with uniform and vertex data), which it never takes to PG_WB:
+// before 2026-11-23 such a write released the page at once, without waiting for the GPU (4,000-7,400 pages per 128 answers in DKB). Only while answers arm it (the last within 0.5 s)
+static _Atomic uint64_t g_wb_last_arm;
+static int wb_recent(void) { uint64_t t = atomic_load_explicit(&g_wb_last_arm, memory_order_relaxed); return t && (plat_abs_time() - t) * g_tb.numer / g_tb.denom < 500000000ull; }
 void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t)) {
+    atomic_store_explicit(&g_wb_last_arm, plat_abs_time(), memory_order_relaxed);
     atomic_store(&g_wb_done, done); atomic_store(&g_wb_fence_of, fence_of); atomic_store(&g_wb_on, 1);
     if (!g_pg || !atomic_load(&g_nr)) return;
     uint64_t d = done(), arms = atomic_fetch_add(&g_wb_arms, 1) + 1;
