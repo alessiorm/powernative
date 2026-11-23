@@ -194,7 +194,7 @@ class RenderCfg(unittest.TestCase):   # render_cfg + render_quality (hle_render.
 
 
 class ResSteps(unittest.TestCase):   # res_steps (loader.c steps_apply): the header's row, the row check and the levers it excludes
-    ROW = 'res_steps\t0123456789abcdef0123456789abcdef\t0x2948260\t21\t0x33ca84\t0x28daa4c:6\t0x28daa64:6\n'
+    ROW = 'res_steps\t0123456789abcdef0123456789abcdef\t0x2948260\t21\t0x33ca84\t0x33caa8\t0x33ca8c\t0x2361c40\t0x28daa4c:6\t0x28daa64:6\n'
 
     def test_row(self):
         with tempfile.TemporaryDirectory() as d:
@@ -203,7 +203,7 @@ class ResSteps(unittest.TestCase):   # res_steps (loader.c steps_apply): the hea
             r = subprocess.run([sys.executable, str(GAME), 'header', ID, str(Path(d, ID) / 'game.h')], env={**os.environ, 'DM_GAMES_DIR': d}, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             h = (Path(d, ID) / 'game.h').read_text()
-        self.assertIn('#define DM_GAME_RES_STEPS {{"0123456789abcdef0123456789abcdef", 0x2948260, 21, 0x33ca84, 2, {{0x28daa4c, 6}, {0x28daa64, 6}, {0, 0}, {0, 0}}}}', h)
+        self.assertIn('#define DM_GAME_RES_STEPS {{"0123456789abcdef0123456789abcdef", 0x2948260, 21, 0x33ca84, {0x33caa8, 0x33ca8c}, 0x2361c40, 2, {{0x28daa4c, 6}, {0x28daa64, 6}, {0, 0}, {0, 0}}}}', h)
         self.assertIn('#define DM_GAME_NRES_STEPS 1', h)
 
     def test_refused(self):
