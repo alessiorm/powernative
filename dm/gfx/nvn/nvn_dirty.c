@@ -182,7 +182,7 @@ static void fault_run(range_t *r, uintptr_t *p, uintptr_t *q) {
     while (e + 1 < np && e - *q < g_frun && atomic_load(&r->state[e + 1]) == PG_PROT) e++;
     *p = s; *q = e;
 }
-static void wb_fault(uintptr_t a);
+static void wb_fault(uintptr_t a, int prot, const range_t *pr);
 static int wb_recent(void);
 static int gw_fault(uintptr_t a, int is_write, void *uc);
 static int on_fault(void *addr, int is_write, void *uc) {
@@ -193,7 +193,7 @@ static int on_fault(void *addr, int is_write, void *uc) {
         { range_t *r = rg(i); if (live_at(i) && a >= r->base && a < r->end) {
             uintptr_t f = (a - r->base) >> g_shift, p = f, q = f;
             uint8_t s0 = atomic_load(&r->state[f]);
-            if (s0 == PG_WB || (s0 == PG_PROT && wb_recent())) wb_fault(a);   // the GPU may still read it: wait for that work first (a dirty-tracked page too, while the barrier is armed)
+            if (s0 == PG_WB || (s0 == PG_PROT && wb_recent())) wb_fault(a, s0 == PG_PROT ? 1 : 0, r);   // the GPU may still read it: wait for that work first (a dirty-tracked page too, while the barrier is armed)
             if (s0 == PG_PROT || s0 == PG_WB) {   // (a page this range never protected releases nothing around it)
                 if (g_bmask) block_bounds(r, &p, &q);
                 fault_run(r, &p, &q);
@@ -234,7 +234,7 @@ static void prep_write(void *addr, size_t len) {
         uintptr_t lo = a > r->base ? a : r->base, hi = e < r->end ? e : r->end;
         uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift;
         if (g_bmask) block_bounds(r, &p, &q);
-        for (uintptr_t k = p; k <= q; k++) if (atomic_load(&r->state[k]) == PG_WB || (atomic_load(&r->state[k]) == PG_PROT && wb_recent())) wb_fault(r->base + (k << g_shift));   // a host write waits as a game write does
+        for (uintptr_t k = p; k <= q; k++) { uint8_t sk = atomic_load(&r->state[k]); if (sk == PG_WB || (sk == PG_PROT && wb_recent())) wb_fault(r->base + (k << g_shift), sk == PG_PROT ? 2 : 0, r); }   // a host write waits as a game write does
         release_pages(r, p, q, &g_preps);
     }
 }
@@ -247,7 +247,7 @@ static void prep_write(void *addr, size_t len) {
 // done, then releases the page as a tracked write. Only blocks seen written during such a wait (hot) are protected each time; every probe-th answer protects all read blocks
 // to find new ones. The completion thread never waits (nvn_dirty_wb_nowait): it publishes the fences waited for
 enum { WB_SHIFT = 16, WB_CAP = 16384 };
-typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub, gsub, gkey; _Atomic uint8_t hot, nr, gw; } wb_ent;   // gsub/gkey/gw: the last GPU write into the block (DM_NVN_WB=2/3)   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
+typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub, gsub, gkey; _Atomic uint8_t hot, nr, gw; _Atomic uint32_t pw, pwh; _Atomic uintptr_t pwa, pwb, pwe; } wb_ent;   // pw/pwh: waits of game/host writes into a dirty-tracked page of the block (pwa the last address, pwb-pwe its tracked range)   // gsub/gkey/gw: the last GPU write into the block (DM_NVN_WB=2/3)   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
 static wb_ent g_wb[WB_CAP];
 static _Atomic int g_wb_on, g_wb_full;
 static uint64_t (*_Atomic g_wb_done)(void), (*_Atomic g_wb_fence_of)(uint64_t);
@@ -277,7 +277,7 @@ void nvn_dirty_wb_read(const void *addr, size_t len, uint64_t sub) {
         if (k == 4 || k == n) { k = n < 4 ? n : (int)(sub & 3); atomic_store(&e->lo[k], lo); atomic_store(&e->hi[k], hi); if (n < 4) atomic_store(&e->nr, (uint8_t)(n + 1)); }
     }
 }
-static void wb_fault(uintptr_t a) {   // signal-safe: atomic loads, the clock, sched_yield
+static void wb_fault(uintptr_t a, int prot, const range_t *pr) {   // signal-safe: atomic loads, the clock, sched_yield. prot: 1 a game write, 2 a host write into a dirty-tracked page (PG_PROT)
     atomic_fetch_add(&g_wb_faults, 1);
     uint64_t (*done)(void) = atomic_load(&g_wb_done), (*fo)(uint64_t) = atomic_load(&g_wb_fence_of);
     wb_ent *e = wb_find(a >> WB_SHIFT, 0);
@@ -291,6 +291,7 @@ static void wb_fault(uintptr_t a) {   // signal-safe: atomic loads, the clock, s
     uint64_t f = fo(atomic_load(&e->sub));
     if (!f || done() >= f) return;   // the GPU is through with it
     atomic_store(&e->hot, 1);
+    if (prot) { atomic_fetch_add(prot == 2 ? &e->pwh : &e->pw, 1); atomic_store(&e->pwa, a); if (pr) { atomic_store(&e->pwb, pr->base); atomic_store(&e->pwe, pr->end); } }
     uint64_t t0 = plat_abs_time(), ns = 0;
     for (unsigned n = 1; done() < f; n++) { if (!(n & 63) && (ns = (plat_abs_time() - t0) * g_tb.numer / g_tb.denom) > 250000000ull) break; sched_yield(); }
     atomic_fetch_add(&g_wb_waits, 1); atomic_fetch_add(&g_wb_wait_ns, (plat_abs_time() - t0) * g_tb.numer / g_tb.denom);
@@ -340,6 +341,17 @@ void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_
         for (unsigned j = 0; j < ns; j++) { uintptr_t fa = atomic_load(&g_wb_smp[j][0]), lo = atomic_load(&g_wb_smp[j][1]), hi = atomic_load(&g_wb_smp[j][2]);
             if (lo) LOG("write barrier: fault %#lx in the range %#lx-%#lx (+%#lx)", (unsigned long)fa, (unsigned long)lo, (unsigned long)hi, (unsigned long)(fa - lo));
             else LOG("write barrier: fault %#lx beside the ranges read in its block", (unsigned long)fa); }
+        for (int m = 0; m < 16; m++) {   // the blocks whose dirty-tracked pages (PG_PROT) held writes most often in these 128 answers
+            int b = -1; uint32_t bn = 0;
+            for (int s2 = 0; s2 < WB_CAP; s2++) { uint32_t c = atomic_load(&g_wb[s2].pw) + atomic_load(&g_wb[s2].pwh); if (c > bn) { bn = c; b = s2; } }
+            if (b < 0) break;
+            wb_ent *e = &g_wb[b]; uintptr_t rb = atomic_load(&e->pwb), re = atomic_load(&e->pwe);
+            LOG("write barrier PG_PROT: %u game + %u host writes held in block %#lx (last %#lx), read in place there %#lx-%#lx; tracked range %#lx-%#lx (%lu KB)",
+                atomic_load(&e->pw), atomic_load(&e->pwh), (unsigned long)(atomic_load(&e->blk) << WB_SHIFT), (unsigned long)atomic_load(&e->pwa),
+                (unsigned long)atomic_load(&e->lo[0]), (unsigned long)atomic_load(&e->hi[0]), (unsigned long)rb, (unsigned long)re, (unsigned long)((re - rb) >> 10));
+            atomic_store(&e->pw, 0); atomic_store(&e->pwh, 0);
+        }
+        for (int s2 = 0; s2 < WB_CAP; s2++) { atomic_store(&g_wb[s2].pw, 0); atomic_store(&g_wb[s2].pwh, 0); }
     }
 }
 // ---------- GPU-write trap (DM_NVN_WB=2, or 3 with the write barrier) ----------
