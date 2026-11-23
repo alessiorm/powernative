@@ -142,8 +142,55 @@ static inline void publish(void) {
     atomic_thread_fence(memory_order_seq_cst);   // the head before the encoder's sleep flag is read
     if (atomic_load(&g_csleep) && atomic_exchange(&g_csleep, 0)) { atomic_fetch_add(&g_cseq, 1); fwake(&g_cseq); }   // one wake a sleep (clearing a flag of the encoder's next sleep is safe: it read the sequence before setting it, and the bump follows)
 }
+// ---------- Draw runs for multi-draw indirect (DM_VK_MDI_STAT=<frames>, diagnostic, live, default 0) ----------
+// drawcost (bcdec/drawcost, 2026-11-24, PowerVR DXT-48 driver 26.1): each vkCmdDraw* with a vertex shader of Ocarina's size (23 KB SPIR-V) costs ~1.6 us of GPU time plus
+// ~2-3 ns a vertex (300 vertices: 4-5 us), whatever the state between draws (push constants, descriptors, dynamic states, pipelines: <= 1-2 us each); the same draws in one
+// vkCmdDrawIndirect with drawCount = n cost 0.25-0.47 us each, in runs of 8 0.87 us: the driver does not overlap one draw's vertex work with the next's. This counts what
+// stands between consecutive draws of the replay's command buffer, as recorded: nothing (mergeable into one indirect draw as they are), only push constants, only push
+// descriptors, only both (mergeable with per-draw data indexed by the draw), or other commands (counted by kind); a line every DM_VK_MDI_STAT frames. Reads nothing back
+uint64_t vka_frame(void);
+#define ENC_NAME(f) #f,
+static const char *const g_enc_name[E_N] = {"wrap", "call", ENC_FNS(ENC_NAME)};
+static struct { uint64_t mask, frame, n_frames, draws, gap[5], kind[E_N]; int every; } MS;   // gap: nothing, pc, pd, pc+pd, other
+static void mdi_note(uint32_t id) {
+    if (id == E_WRAP || id == E_CALL) return;   // (not commands)
+    uint64_t f = vka_frame();
+    if (f != MS.frame) {   // a new frame: the switch again, and the line when due
+        MS.frame = f; MS.n_frames++;
+        MS.every = (int)VKA_ENV("DM_VK_MDI_STAT", 0);
+        if (MS.every > 0 && MS.n_frames >= (uint64_t)MS.every && MS.draws) {
+            uint64_t g = MS.gap[0] + MS.gap[1] + MS.gap[2] + MS.gap[3] + MS.gap[4]; double d = g ? 100.0 / (double)g : 0;
+            char b[700]; size_t o = (size_t)snprintf(b, sizeof b, "mdi runs up to frame %llu: %.0f draws a frame; before a draw that follows a draw: nothing %.1f %%, only push constants %.1f %%, "
+                "only push descriptors %.1f %%, both %.1f %%, other %.1f %%; other most:", (unsigned long long)f, (double)MS.draws / (double)MS.n_frames,
+                MS.gap[0] * d, MS.gap[1] * d, MS.gap[2] * d, MS.gap[3] * d, MS.gap[4] * d);
+            for (int k = 0; k < 6 && o < sizeof b - 60; k++) {   // the kinds that broke the most runs
+                int best = -1; for (int i = 0; i < E_N; i++) if (MS.kind[i] && (best < 0 || MS.kind[i] > MS.kind[best])) best = i;
+                if (best < 0) break;
+                o += (size_t)snprintf(b + o, sizeof b - o, " %s %.1f %%", g_enc_name[best] + (best >= 2 ? 5 : 0), MS.kind[best] * d); MS.kind[best] = 0;
+            }
+            VLOG("%s", b);
+            memset(MS.gap, 0, sizeof MS.gap); memset(MS.kind, 0, sizeof MS.kind); MS.draws = 0; MS.n_frames = 0;
+        }
+        if (MS.every <= 0) { MS.n_frames = 0; MS.draws = 0; }
+    }
+    if (MS.every <= 0) return;
+    if (id == E_vkCmdDraw || id == E_vkCmdDrawIndexed) {
+        MS.draws++;
+        if (MS.mask != ~0ull) {   // a draw came before this one in the pass
+            uint64_t pc = 1ull << E_vkCmdPushConstants, pd = 1ull << E_vkCmdPushDescriptorSetKHR, m = MS.mask;
+            int g = !m ? 0 : m == pc ? 1 : m == pd ? 2 : m == (pc | pd) ? 3 : 4;
+            MS.gap[g]++;
+            if (g == 4) for (int i = 0; i < E_N; i++) if ((m >> i & 1) && i != E_vkCmdPushConstants && i != E_vkCmdPushDescriptorSetKHR) MS.kind[i]++;
+        }
+        MS.mask = 0;
+    } else if (id == E_vkCmdBeginRendering || id == E_vkCmdBeginRenderPass || id == E_vkCmdEndRendering || id == E_vkCmdEndRenderPass) MS.mask = ~0ull;   // no draw before in this pass
+    else if (MS.mask != ~0ull) MS.mask |= 1ull << id;
+}
+_Static_assert(E_N <= 64, "mdi_note: one bit a command kind");
+
 // Room for a record of n bytes (8-byte multiple), contiguous in the ring
 static void *rec_alloc(uint32_t id, size_t n) {
+    mdi_note(id);   // DM_VK_MDI_STAT
     uint64_t pos = g_ph % RING;
     if (pos + n > RING) {   // a wrap record fills the rest of the ring
         uint64_t rest = RING - pos;
@@ -531,8 +578,6 @@ static inline void cpu_note(int who) { int c = sched_getcpu(); if (c >= 0 && c <
 // vkCmdBeginRenderPass after refused pipelines (docs/reference/rendering.md "Classic render passes crashed Qualcomm's driver in vkCmdBeginRenderPass after refused
 // pipelines"); the report said only an address in the driver
 static const hdr *_Atomic g_cur;   // the record the encoder thread is making (with g_running)
-#define ENC_NAME(f) #f,
-static const char *const g_enc_name[E_N] = {"wrap", "call", ENC_FNS(ENC_NAME)};
 static void crash_note(void *addr) {
     (void)addr;
     int tid = atomic_load_explicit(&g_enc_tid, memory_order_relaxed);
