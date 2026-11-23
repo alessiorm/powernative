@@ -3395,6 +3395,42 @@ static void prepass_side(const vka_dstate *d, const p_set_rt *rt, int has_rt, co
         VLOG("mesh_prepass_cut: prepass %016llx writes guest memory: run with rasterizer discard, so its writes happen and nothing is rasterized", (unsigned long long)sh[7]->key);
     g_pp_side = 1; draw_body(&d2, rt, has_rt, sc, has_sc, dw, NULL); g_pp_side = 0;
 }
+// DM_VK_PREPASS_CUT=1 (live, default 0; PowerVR's driver only): mesh_cut's first form for indexed vertex draws, a measurement switch. Ocarina of Time draws its static
+// world twice, a depth-only prepass, then the lit pass testing EQUAL with no depth write; a tile renderer removes hidden surfaces itself, so the prepass is mostly geometry
+// work twice. A depth-only indexed draw (no colour channel written, depth func LESS / LEQUAL / GREATER / GEQUAL, no stencil test, no discard or alpha test, no stage writing
+// memory) into a depth image of the shape EQUAL colour draws tested against in the last frames (vkpp_prepass) is not drawn; its geometry is noted (vkpp_geom_put). An EQUAL
+// colour draw of the same geometry then tests the prepass's func with equal allowed (GEQUAL for reversed depth) and writes depth, so the lit pass lays the depth down itself.
+// What the prepass's depth fed before the lit pass (a copy agl makes, the ambient occlusion and shadow passes reading it) then sees the cleared depth: open, look at the picture.
+// -1: a prepass draw, cut; above 0: the NVN depth func a colour draw tests in place of EQUAL, with depth writes; 0: neither
+static vkpp_pair g_vpc_dep; static vkpp_geom g_vpc[VKPP_GEOM_SLOTS]; static uint64_t g_vpc_frame, g_vpc_n[3];   // cut, relaxed, depth-only kept
+static uint32_t vtx_cut(const vka_dstate *d, const p_set_rt *rt, int has_rt, const p_draw_idx *di, vka_shader *const *sh) {
+    if (!di || g_inst_on || V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY || !VKA_ENV("DM_VK_PREPASS_CUT", 0)) return 0;   // (joined instanced draws pass by this)
+    uint64_t vka_frame(void), f = vka_frame() + 1, dep = depth_id(rt, has_rt);
+    if (f != g_vpc_frame) {
+        if (g_vpc_frame && (g_vpc_frame % 120 == 1 || g_vpc_frame < 4))
+            VLOG("prepass cut (DM_VK_PREPASS_CUT): frame %llu: %llu depth-only draws not drawn, %llu EQUAL colour draws tested LEQUAL / GEQUAL with depth writes, %llu depth-only draws drawn as asked",
+                 (unsigned long long)g_vpc_frame, (unsigned long long)g_vpc_n[0], (unsigned long long)g_vpc_n[1], (unsigned long long)g_vpc_n[2]);
+        g_vpc_frame = f; g_vpc_n[0] = g_vpc_n[1] = g_vpc_n[2] = 0;
+    }
+    if (!dep || !d->ds.dt) return 0;
+    uint64_t v[8] = {di->ibuf, (uint64_t)di->itype, (uint64_t)(uint32_t)di->count, (uint64_t)(uint32_t)di->base_vertex, (uint64_t)(uint32_t)di->base_instance,
+                     (uint64_t)(uint32_t)di->instances, di->ind, (uint64_t)(uint32_t)di->mdi_i}, key = 0xcbf29ce484222325ull;
+    for (int i = 0; i < 8; i++) { key ^= v[i]; key *= 0x100000001b3ull; key ^= key >> 29; }
+    key |= 1ull << 63;
+    if (d->ds.df == NVN_DEPTH_FUNC_EQUAL) {
+        if (!vkpp_colour(&g_vpc_dep, dep, f)) return 0;
+        uint32_t r = vkpp_geom_func(g_vpc, key, f);
+        if (r) g_vpc_n[1]++;
+        return r;
+    }
+    if (!depth_only(d, rt, has_rt)) return 0;
+    int ok = vkpp_relaxed(d->ds.df) && !d->ds.st && !d->rast_discard && !d->tf_on && !d->ms.a2c && !(sh[1] && sh[1]->fs_kill)
+          && !(sh[1] && (sh[1]->e->flags & DMSH_VK_F_ALPHA_TEST) && d->color.alpha_func && d->color.alpha_func != NVN_ALPHA_FUNC_ALWAYS);
+    for (int st = 0; ok && st < 5; st++) if (sh[st] && vkpp_binds_write(sh[st]->b, sh[st]->e->bind_count)) ok = 0;
+    if (!ok || !vkpp_prepass(&g_vpc_dep, dep, f) || !vkpp_geom_put(g_vpc, key, f, d->ds.df)) { g_vpc_n[2]++; return 0; }
+    g_vpc_n[0]++;
+    return (uint32_t)-1;
+}
 // Indirect-count multi-draws (nvnCommandBufferMultiDraw*IndirectCount, hle_nvn.c: one record per draw, each naming the whole multi-draw). NVN's GPU reads the count when
 // it runs the draws, so it sees what the work before them wrote. The replay used to read the count on the CPU while recording, which is only right when the count's
 // producer finished before the replay reached the draws. With GPU waits honoured (vka_qsched.h) it does not: a queue parked at its wait goes on as soon as the producer on
@@ -3471,6 +3507,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     int mesh = dw && dw->prim == NVN_PRIM_MESH;
     memu_ent *memu_e = NULL;   // a mesh draw through compute (vka_memu_draw.inc): drawn as a vertex draw of the arena
     int eq_relax = 0;   // mesh_cut: EQUAL drawn as LEQUAL
+    uint32_t vpc_df = 0;   // vtx_cut: EQUAL drawn as this func, with depth writes
     if (mesh) {
         if (!V.mesh && !V.memu) SKIPD(VKS_MESH, "mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
         // The program whose task and mesh shaders run: the fragment stage's when it has a mesh shader (a program's stages are bound together), else the one bound at the
@@ -3522,6 +3559,8 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         if (sh[1] && (sh[1]->e->flags & DMSH_VK_F_MESH_PRIM)) SKIP("pixel shader %016llx reads per-primitive mesh outputs and is drawn with a vertex shader: skipped", (unsigned long long)sh[1]->key);
         if (d->rast_discard && d->tf_on) SKIP("transform feedback is not on Vulkan yet (F_TF): the draw is skipped");
         if (d->tf_on) VRED_ONCE("transform feedback is not on Vulkan yet: the draw is drawn without capture");
+        vpc_df = vtx_cut(d, rt, has_rt, di, sh);   // DM_VK_PREPASS_CUT
+        if (vpc_df == (uint32_t)-1) { g_skipped++; return; }
     }
     // DM_VK_DRAW_SKIP_KEY=<pixel shader key>,... (diagnostic): the draws of those pixel shaders are not drawn (their pass still opens and clears), to see a pass's share of the picture
     { static char sk[1024]; static int got; if (!got) { const char *e = getenv("DM_VK_DRAW_SKIP_KEY"); snprintf(sk, sizeof sk, "%s", e ? e : ""); got = 1; }
@@ -3582,7 +3621,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         cur_egen = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
         cur_samples = R.on ? R.samples : d->b.samples;
         cur_alpha = sh[1] && !d->rast_discard && (sh[1]->e->flags & DMSH_VK_F_ALPHA_TEST) && d->color.alpha_func && d->color.alpha_func != NVN_ALPHA_FUNC_ALWAYS;
-        cur_dw = !d->rast_discard && ((R.df != VK_FORMAT_UNDEFINED && d->ds.dt && d->ds.dw) || (R.sf != VK_FORMAT_UNDEFINED && d->ds.st && (d->st_wmask[0] || d->st_wmask[1])));
+        cur_dw = !d->rast_discard && ((R.df != VK_FORMAT_UNDEFINED && d->ds.dt && (d->ds.dw || vpc_df)) || (R.sf != VK_FORMAT_UNDEFINED && d->ds.st && (d->st_wmask[0] || d->st_wmask[1])));
         int cur_area_ok = !R.area_cut || d->rast_discard;
         if (!cur_area_ok && has_sc) {
             int64_t x1 = (int64_t)sc->x + sc->w, y1 = (int64_t)sc->y + sc->h;
@@ -3780,7 +3819,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     if (R.on && (R.df || R.sf) && rt_same(rt, has_rt, &R.rt, R.has_rt)) {   // SetRenderTargets of the same targets between a depth write and sampling depth (or sampling depth then writing it)
         int ds = (R.rt_cont || !R.dread) ? ((rp_unchanged && g_rp_epoch == scan_rp_ep) ? any_depth_pre : depth_sampled(sh, d)) : 0;
         int hd_ = R.df != VK_FORMAT_UNDEFINED, hs_ = R.sf != VK_FORMAT_UNDEFINED;
-        int dw_ = !d->rast_discard && ((hd_ && d->ds.dt && d->ds.dw) || (hs_ && d->ds.st && (d->st_wmask[0] || d->st_wmask[1])));
+        int dw_ = !d->rast_discard && ((hd_ && d->ds.dt && (d->ds.dw || vpc_df)) || (hs_ && d->ds.st && (d->st_wmask[0] || d->st_wmask[1])));
         if ((ds && R.rt_cont) || (dw_ && R.dread)) vka_rp_end();
         else if (ds) R.dread = 1;
     }
@@ -3959,7 +3998,7 @@ eo_after_tex_masks:;
             scur->bar_pending = R.bar_pending;
             scur->ub_n = UB.n;
             scur->vtx_pend_src = g_vtx_pend_src;
-            scur->dw_ = !d->rast_discard && ((R.df != VK_FORMAT_UNDEFINED && d->ds.dt && d->ds.dw) || (R.sf != VK_FORMAT_UNDEFINED && d->ds.st && (d->st_wmask[0] || d->st_wmask[1])));
+            scur->dw_ = !d->rast_discard && ((R.df != VK_FORMAT_UNDEFINED && d->ds.dt && (d->ds.dw || vpc_df)) || (R.sf != VK_FORMAT_UNDEFINED && d->ds.st && (d->st_wmask[0] || d->st_wmask[1])));
             scur->valid = 1;
             g_shd_idx ^= 1;
         } else {
@@ -4009,8 +4048,8 @@ eo_after_tex_masks:;
     else DY_SET1(topo, (uint32_t)(topo), vk.vkCmdSetPrimitiveTopology(g_cb, DY.topo));
     int hd = R.df != VK_FORMAT_UNDEFINED, hs = R.sf != VK_FORMAT_UNDEFINED;
     DY_SET1(dt, (uint32_t)(hd && d->ds.dt), vk.vkCmdSetDepthTestEnable(g_cb, DY.dt));
-    DY_SET1(dw, (uint32_t)(hd && d->ds.dt && d->ds.dw), vk.vkCmdSetDepthWriteEnable(g_cb, DY.dw));
-    uint32_t dfv = eq_relax && d->ds.df == NVN_DEPTH_FUNC_EQUAL ? NVN_DEPTH_FUNC_LEQUAL : d->ds.df;   // mesh_cut
+    DY_SET1(dw, (uint32_t)(hd && d->ds.dt && (d->ds.dw || vpc_df)), vk.vkCmdSetDepthWriteEnable(g_cb, DY.dw));
+    uint32_t dfv = vpc_df ? vpc_df : eq_relax && d->ds.df == NVN_DEPTH_FUNC_EQUAL ? NVN_DEPTH_FUNC_LEQUAL : d->ds.df;   // vtx_cut, mesh_cut
     DY_SET1(dc, (uint32_t)(dfv >= 1 && dfv <= 8 ? (VkCompareOp)(dfv - 1) : VK_COMPARE_OP_ALWAYS), vk.vkCmdSetDepthCompareOp(g_cb, DY.dc));
     // The depth bounds test (SetDepthBounds): a fragment passes when the depth already stored at its sample lies in [lo, hi]. Bounds no stored depth can meet (min above max,
     // out of range, NaN) go to the GPU as (1, 0), which rejects every fragment as the Switch's GPU does, the pixel shader's side effects included; Vulkan takes bounds in
