@@ -2211,6 +2211,10 @@ public final class MainActivity extends Activity {
     private void added(List<Pick> picks, boolean single) {
         if (single) {
             Pick k = picks.get(0);
+            if (k.unsupported && k.id != null) {   // no profile in this APK: offer to download the game's support (GamePacks; without a download key it says why), then add the same file again
+                GamePacks.offer(this, k.id, k.game.getName(), () -> addAll(java.util.Collections.singletonList(k.game), true));
+                return;
+            }
             if (k.error != null) {
                 if (k.plain != null) Ui.explain(this, Tx.s(R.string.home_cannot_use_this_nsp), k.plain, k.error).setPositiveButton(android.R.string.ok, null).show();
                 else error(k.error);
@@ -2228,6 +2232,11 @@ public final class MainActivity extends Activity {
                     return;
                 }   // a dump of a supported build: Prepare makes its pack
                 if (k.found != null && k.found.otherBuild) { Ondevice.prepare(this, k.game, false); return; }   // a build this app does not list: Prepare says so and offers Try anyway
+                if (k.found != null && k.found.titleId != null && Profile.of(k.found.titleId) == null && !Profile.otherPrograms(k.found.titleId).isEmpty()) {
+                    // program 0 has no profile here while a program n > 0 has (a Switch 2 Edition: DumpLayout checks the build through program 0): download program 0's support, then add again
+                    GamePacks.offer(this, k.found.titleId, k.name, () -> addAll(java.util.Collections.singletonList(k.game), true));
+                    return;
+                }
                 pendingGame = k.game;
                 pendingId = k.id;
                 String what = Nup.isNup(k.game) ? ".nup" : "folder";
