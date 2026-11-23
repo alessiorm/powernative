@@ -61,6 +61,13 @@ OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'] += [
     (0x6428a4, _OOT_FOG | 21 << 8, 'f9464ea0', "scene draw, before the sky's constants (ldr x0,[x21,#0xc98], the main sky); x21 the manager"),
 ]
 
+# v131072 main: a read-only diagnostic of the actors' area judge (DM_OOT_JUDGE_LOG; dm/host/android/oot_judge.c, MIT). One observation gate on the judge's store of an LOD component's
+# area and visibility (main+0x5768, `strb w24,[x20,#0xb4]`; every path to the store passes it): x20 the component, w24 the area, w8 the visibility, w28 the squared distance's bits,
+# x29 the judge's frame (its radius at x29 - 0x264). The callback only counts; nothing is written
+_OOT_JUDGE = 41   # OBS_OOT_JUDGE in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
+    (0x5768, _OOT_JUDGE, '3902d298', 'actor area judge: strb w24,[x20,#0xb4] (the area; w8 the visibility, w28 the squared distance, x20 the LOD component, x29 the frame)'))
+
 from nso_asm import ADRP, B
 
 # The game's frame ratio. Once a frame the function at main+0x6e6be0 (v131072) divides its base rate (60.0, or 30.0 while bit 0 of [x21+0x24f] is set) by the int frame rate at
