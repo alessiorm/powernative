@@ -371,7 +371,7 @@ void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_
 // copies, linear-texture copy-backs: nvn_dirty_wb_gpuwrite) with its submission; each early answer takes those blocks whose submission is still on the GPU to no access.
 // A fault there is logged (read or write, the guest PC, the fence's place after the answer, the writing shader) and waits for that fence, then the block is accessible again.
 // Diagnostic: while a page is PG_GW the dirty tracking skips it (a texture protected meanwhile misses that page)
-static _Atomic int g_gw_on; static _Atomic uint64_t g_gw_base, g_gw_arms, g_gw_runs, g_gw_rf, g_gw_wf, g_gw_wns, g_gw_pos[16][2];
+static _Atomic int g_gw_on, g_gw_ro; static _Atomic uint64_t g_gw_base, g_gw_arms, g_gw_runs, g_gw_rf, g_gw_wf, g_gw_wns, g_gw_pos[16][2];
 static _Atomic uintptr_t g_gw_smp[8][6]; static _Atomic unsigned g_gw_nsmp;
 static _Atomic uint64_t g_gw_skip;   // pages of a written block left out: another state than NONE (the dirty tracking's, the write barrier's)
 enum { GW_TOP = 64 };
@@ -449,14 +449,15 @@ static void gw_protect(const wb_ent *e) {   // under g_slot_mu: the block's NONE
         if (i <= q) atomic_fetch_add(&g_gw_skip, 1);
         if (!open) continue;
         uintptr_t ra = r->base + (run << g_shift); size_t rn = (i - run) << g_shift;
-        int err = mp(ra, rn, PROT_NONE);
+        int err = mp(ra, rn, atomic_load(&g_gw_ro) ? PROT_READ : PROT_NONE);   // (DM_NVN_WB=4: writes only, reads stay free)
         if (err) mp(ra, rn, PROT_READ | PROT_WRITE);
         for (uintptr_t k = run; k < i; k++) atomic_store(&r->state[k], err ? PG_NONE : PG_GW);
         if (!err) atomic_fetch_add(&g_gw_runs, 1);
         open = 0;
     }
 }
-void nvn_dirty_gw_arm(uint64_t base, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t)) {
+void nvn_dirty_gw_arm(uint64_t base, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t), int write_only) {
+    atomic_store(&g_gw_ro, write_only);
     atomic_store(&g_wb_done, done); atomic_store(&g_wb_fence_of, fence_of); atomic_store(&g_gw_base, base); atomic_store(&g_gw_on, 1); atomic_store(&g_wb_on, 1);
     if (!g_pg || !atomic_load(&g_nr)) return;
     uint64_t d = done(), arms = atomic_fetch_add(&g_gw_arms, 1) + 1;

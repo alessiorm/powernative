@@ -29,7 +29,7 @@ void nvn_dirty_slot_stats(int *live, int *used_slots, uint64_t *adds_total); // 
 void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t sub));   // at an early answer for fence
 void nvn_dirty_wb_read(const void *addr, size_t len, uint64_t sub);   // the replay binds [addr, addr + len) in place in submission sub
 void nvn_dirty_wb_gpuwrite(const void *addr, size_t len, uint64_t sub, uint64_t key);   // DM_NVN_WB=2/3: submission sub writes [addr, addr + len) (key: the shader, or a tag)
-void nvn_dirty_gw_arm(uint64_t base, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t sub));   // DM_NVN_WB=2/3, at an early answer whose fence before is base
+void nvn_dirty_gw_arm(uint64_t base, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t sub), int write_only);   // DM_NVN_WB=2/3 (4: writes only), at an early answer whose fence before is base
 int nvn_dirty_wb_active(void);
 int nvn_dirty_wb_hot(const void *addr, size_t len);                 // DM_NVN_WB_COPY: a block of the range is hot (a write into it waited for the GPU)                                        // 1 once armed
 extern _Thread_local int nvn_dirty_wb_nowait;                         // set on the thread that publishes fences: its writes never wait
