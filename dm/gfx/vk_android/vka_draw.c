@@ -2151,7 +2151,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                     VkBuffer wb; VkDeviceSize wo;
                     if (vka_addr_run(r[i].addr, 1, &wb, &wo) && wb == bi->buffer && wo == bi->offset) nvn_dirty_wb_read((const void *)(uintptr_t)r[i].addr, (size_t)bi->range, vka_sub_n());
                 }
-                if (ok && storage && (r[i].flags & DMSH_VK_BF_RW)) vka_tex_gw_opaque(r[i].addr, bi->range);   // the shader may store into it
+                if (ok && storage && (r[i].flags & DMSH_VK_BF_RW)) { extern _Thread_local uint64_t vka_gw_key; vka_gw_key = sh->key; vka_tex_gw_opaque(r[i].addr, bi->range); }   // the shader may store into it
                 if (ok && storage) sb_peek_note(sh->key, st, &r[i]);
                 if (ok && !storage) ub_peek_note(sh->key, st, &r[i]);
                 if (ok && !storage && r[i].binding == 260 && sh->key == UINT64_C(0xcff57133b9f0eaa6) && DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000)) eow_exposure(r[i].addr, bi);

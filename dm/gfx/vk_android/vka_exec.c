@@ -1413,6 +1413,7 @@ static void copy_bt(const p_copy_b2t *c, int to_tex, uint32_t size) {
             {asp, lv, is3d ? 0 : l0 + (uint32_t)c->r.zoffset + (uint32_t)z, 1}, {c->r.xoffset, c->r.yoffset, is3d ? c->r.zoffset : 0}, {(uint32_t)c->r.width, (uint32_t)c->r.height, is3d ? (uint32_t)nz : 1}};
     if (to_tex) { vk.vkCmdCopyBufferToImage(g_cb, bounce ? s.buf : b, im->img, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)n, rg); vka_img_written(im); }
     else {
+        { extern _Thread_local uint64_t vka_gw_key; vka_gw_key = 0xC0B2000000000000ull | c->tex->serial; }   // DM_NVN_WB=2/3: a texture -> buffer copy (tag C0B2, its serial)
         vka_tex_gw_opaque(c->src, span);
         vk.vkCmdCopyImageToBuffer(g_cb, im->img, VK_IMAGE_LAYOUT_GENERAL, bounce ? s.buf : b, (uint32_t)n, rg);
         if (bounce) {

@@ -892,10 +892,11 @@ static void gw_add(int kind, uint64_t dst, uint64_t n, uint64_t src, uint32_t va
     g_gw[g_ngw++] = (gw_t){dst, dst + n, src, g_gwseq++, 0, (uint32_t)kind, value, cp};
     pthread_mutex_unlock(&g_tmu);
 }
-void vka_tex_gw_copy(uint64_t src, uint64_t dst, uint64_t n) { gw_add(GW_COPY, dst, n, src, 0, NULL); }
-void vka_tex_gw_fill(uint64_t dst, uint64_t n, uint32_t value) { gw_add(GW_FILL, dst, n, 0, value, NULL); }
-void vka_tex_gw_update(uint64_t dst, uint64_t n, const void *data) { gw_add(GW_UPDATE, dst, n, 0, 0, data); }
-void vka_tex_gw_opaque(uint64_t dst, uint64_t n) { gw_add(GW_OPAQUE, dst, n, 0, 0, NULL); }
+void vka_tex_gw_copy(uint64_t src, uint64_t dst, uint64_t n) { gw_add(GW_COPY, dst, n, src, 0, NULL); uint64_t vka_sub_n(void); nvn_dirty_wb_gpuwrite((const void *)(uintptr_t)dst, (size_t)n, vka_sub_n(), 0xC0B5000000000000ull); }   // (DM_NVN_WB=2/3 tags: C0B5 copy, C0B6 fill, C0B7 inline update)
+void vka_tex_gw_fill(uint64_t dst, uint64_t n, uint32_t value) { gw_add(GW_FILL, dst, n, 0, value, NULL); uint64_t vka_sub_n(void); nvn_dirty_wb_gpuwrite((const void *)(uintptr_t)dst, (size_t)n, vka_sub_n(), 0xC0B6000000000000ull); }
+void vka_tex_gw_update(uint64_t dst, uint64_t n, const void *data) { gw_add(GW_UPDATE, dst, n, 0, 0, data); uint64_t vka_sub_n(void); nvn_dirty_wb_gpuwrite((const void *)(uintptr_t)dst, (size_t)n, vka_sub_n(), 0xC0B7000000000000ull); }
+_Thread_local uint64_t vka_gw_key;   // the shader (or a tag) of the GPU write noted next (DM_NVN_WB=2/3, nvn_dirty_wb_gpuwrite)
+void vka_tex_gw_opaque(uint64_t dst, uint64_t n) { gw_add(GW_OPAQUE, dst, n, 0, 0, NULL); uint64_t vka_sub_n(void); nvn_dirty_wb_gpuwrite((const void *)(uintptr_t)dst, (size_t)n, vka_sub_n(), vka_gw_key); }
 // Stores through raw global memory (an address the shader loaded: dmsh_abi.h DMSH_GMEM_LOG_*) land where only the GPU knows: each draw or dispatch with such stores gets a write
 // log of its own, read once its submission is done; its pools (or, in an older ABI's page-hash log, its pages) become writes of unknown bytes, done (the images over them are
 // uploaded again). The log's format is the playing library's (vka_gml.h, vka_shader_lib_differs): each buffer holds either, each log is bound at its format's size
@@ -2419,6 +2420,7 @@ int vka_tex_writeback(VkCommandBuffer cb) {
         VkBufferImageCopy c = {o, (uint32_t)(row / bpb), h, {im->aspect, 0, 0, 1}, {0, 0, 0}, {im->w, h, 1}};
         vk.vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, b, 1, &c);
         uint64_t wb_bytes = (uint64_t)row * (h - 1) + (uint64_t)im->w * bpb;
+        { uint64_t vka_sub_n(void); nvn_dirty_wb_gpuwrite(im->mem, (size_t)wb_bytes, vka_sub_n(), 0xC0B4000000000000ull | im->serial); }   // DM_NVN_WB=2/3: a copy-back (tag C0B4, its serial)
         vka_sync_diag_wb(wb_bytes);
         im->wb_fence = vka_fence_last();   // (the submission this copy is recorded in, as vka_img_written's last_fence: vka_wbfollow.h)
         { static int wbl_last = -1, wbl_n = 0; int wbl = VKA_ENV("DM_VK_WB_LOG", 0);

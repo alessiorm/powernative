@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #ifdef __ANDROID__
 #define DIRTY_BLOCK_KB 64
 #else
@@ -25,7 +26,7 @@
 // (the movie decoder thread writing a frame into texture storage, a disk read into a guest buffer) could set the state back to NONE, then the mprotect landed => the page read-only with state NONE: a game thread writing it got only
 // "re-execute" from the fault handler and spun forever; a host system call reading into it saw NONE in prep_write, skipped, and failed with EFAULT (reproduced by t_dirty_race).
 // BUSY lasts at most one mprotect (plus a few atomic writes when setting read-only). The wait is capped at BUSY_WAIT_MS and reports red beyond it: in the fault handler it then returns "not our page" so the crash handler reports truthfully
-enum { PG_NONE = 0, PG_PROT = 1, PG_BUSY = 2, PG_WB = 3 };   // PG_WB: read-only for the write barrier (see "Write barrier" below); released as PG_PROT is, after the wait
+enum { PG_NONE = 0, PG_PROT = 1, PG_BUSY = 2, PG_WB = 3, PG_GW = 4 };   // PG_GW: no access, a GPU-write trap (DM_NVN_WB=2/3, "GPU-write trap" below); back to NONE after the wait   // PG_WB: read-only for the write barrier (see "Write barrier" below); released as PG_PROT is, after the wait
 enum { BUSY_WAIT_MS = 2000 };
 // Tracked ranges = the memory pools (registered by MemoryPoolInitialize). After a pool is destroyed its live=0 slot is reused; the signal handler scans without locks.
 // The table grows in blocks of 1,024 slots, up to 262,144; a block is never moved or freed, so the signal handler reads it without locks. A pool past the end goes untracked: its textures count
@@ -182,8 +183,9 @@ static void fault_run(range_t *r, uintptr_t *p, uintptr_t *q) {
     *p = s; *q = e;
 }
 static void wb_fault(uintptr_t a);
+static int gw_fault(uintptr_t a, int is_write, void *uc);
 static int on_fault(void *addr, int is_write, void *uc) {
-    (void)uc;
+    if (gw_fault((uintptr_t)addr, is_write, uc)) return 1;   // DM_NVN_WB=2/3: a read or write into memory a GPU submission still writes
     if (!is_write) return 0;
     uintptr_t a = (uintptr_t)addr; int ours = 0, n = atomic_load(&g_nr);
     for (int i = 0; i < n; i++)   // Every range sharing the page must be released: releasing only one leaves the other range's state at "protected", and later writes no longer fault and are missed
@@ -244,7 +246,7 @@ static void prep_write(void *addr, size_t len) {
 // done, then releases the page as a tracked write. Only blocks seen written during such a wait (hot) are protected each time; every probe-th answer protects all read blocks
 // to find new ones. The completion thread never waits (nvn_dirty_wb_nowait): it publishes the fences waited for
 enum { WB_SHIFT = 16, WB_CAP = 16384 };
-typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub; _Atomic uint8_t hot, nr; } wb_ent;   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
+typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub, gsub, gkey; _Atomic uint8_t hot, nr, gw; } wb_ent;   // gsub/gkey/gw: the last GPU write into the block (DM_NVN_WB=2/3)   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
 static wb_ent g_wb[WB_CAP];
 static _Atomic int g_wb_on, g_wb_full;
 static uint64_t (*_Atomic g_wb_done)(void), (*_Atomic g_wb_fence_of)(uint64_t);
@@ -333,6 +335,100 @@ void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_
             if (lo) LOG("write barrier: fault %#lx in the range %#lx-%#lx (+%#lx)", (unsigned long)fa, (unsigned long)lo, (unsigned long)hi, (unsigned long)(fa - lo));
             else LOG("write barrier: fault %#lx beside the ranges read in its block", (unsigned long)fa); }
     }
+}
+// ---------- GPU-write trap (DM_NVN_WB=2, or 3 with the write barrier) ----------
+// The write barrier only sees the game writing memory the GPU still reads. DKB's black DK and plants with DM_NVN_SYNC_EARLY need the other half: the game reading (or
+// writing) memory a submission of the frame before still writes, after the early answer. Stepping DM_NVN_EARLY_WAIT_SUB put it in the 7th fence after the answer
+// (6 flickers, 7 clean, 2026-11-23). The replay notes each GPU write into guest memory (storage buffers bound read-write, buffer textures stored to, texture -> buffer
+// copies, linear-texture copy-backs: nvn_dirty_wb_gpuwrite) with its submission; each early answer takes those blocks whose submission is still on the GPU to no access.
+// A fault there is logged (read or write, the guest PC, the fence's place after the answer, the writing shader) and waits for that fence, then the block is accessible again.
+// Diagnostic: while a page is PG_GW the dirty tracking skips it (a texture protected meanwhile misses that page)
+static _Atomic int g_gw_on; static _Atomic uint64_t g_gw_base, g_gw_arms, g_gw_runs, g_gw_rf, g_gw_wf, g_gw_wns, g_gw_pos[16][2];
+static _Atomic uintptr_t g_gw_smp[8][6]; static _Atomic unsigned g_gw_nsmp;
+void nvn_dirty_wb_gpuwrite(const void *addr, size_t len, uint64_t sub, uint64_t key) {
+    if (!atomic_load_explicit(&g_gw_on, memory_order_relaxed) || !len) return;
+    uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
+    if (b1 - b0 > 255) b1 = b0 + 255;
+    for (uintptr_t b = b0; b <= b1; b++) {
+        wb_ent *e = wb_find(b, 1); if (!e) return;
+        if (!atomic_load_explicit(&e->addr, memory_order_relaxed)) atomic_store(&e->addr, b == b0 ? a : b << WB_SHIFT);
+        atomic_store(&e->gsub, sub); atomic_store(&e->gkey, key); atomic_store(&e->gw, 1);
+    }
+}
+static int gw_fault(uintptr_t a, int is_write, void *uc) {   // signal-safe: atomic loads, the clock, sched_yield, mprotect
+    if (!atomic_load_explicit(&g_gw_on, memory_order_relaxed)) return 0;
+    int n = atomic_load(&g_nr), hit = 0;
+    for (int i = 0; i < n && !hit; i++) { range_t *r = rg(i); if (live_at(i) && a >= r->base && a < r->end) hit = atomic_load(&r->state[(a - r->base) >> g_shift]) == PG_GW; }
+    if (!hit) return 0;
+    uint64_t (*done)(void) = atomic_load(&g_wb_done), (*fo)(uint64_t) = atomic_load(&g_wb_fence_of);
+    wb_ent *e = wb_find(a >> WB_SHIFT, 0);
+    uint64_t f = e && fo ? fo(atomic_load(&e->gsub)) : 0, base = atomic_load(&g_gw_base), pos = f > base ? f - base : 0;
+    uintptr_t pc = 0;
+#if defined(__ANDROID__) && defined(__aarch64__)
+    if (uc) pc = (uintptr_t)((ucontext_t *)uc)->uc_mcontext.pc;
+#else
+    (void)uc;
+#endif
+    atomic_fetch_add(is_write ? &g_gw_wf : &g_gw_rf, 1); atomic_fetch_add(&g_gw_pos[pos < 15 ? pos : 15][is_write ? 1 : 0], 1);
+    uint64_t t0 = plat_abs_time();
+    if (f && done && !nvn_dirty_wb_nowait) for (unsigned k = 1; done() < f; k++) { if (!(k & 63) && (plat_abs_time() - t0) * g_tb.numer / g_tb.denom > 250000000ull) break; sched_yield(); }
+    uint64_t wns = (plat_abs_time() - t0) * g_tb.numer / g_tb.denom; atomic_fetch_add(&g_gw_wns, wns);
+    unsigned j = atomic_fetch_add(&g_gw_nsmp, 1);
+    if (j < 8) { atomic_store(&g_gw_smp[j][0], a); atomic_store(&g_gw_smp[j][1], (uintptr_t)is_write); atomic_store(&g_gw_smp[j][2], pc); atomic_store(&g_gw_smp[j][3], (uintptr_t)pos);
+                 atomic_store(&g_gw_smp[j][4], e ? (uintptr_t)atomic_load(&e->gkey) : 0); atomic_store(&g_gw_smp[j][5], (uintptr_t)(wns / 1000)); }
+    for (int i = 0; i < n; i++) {   // the whole 64 KB block back to NONE, in every range over it
+        range_t *r = rg(i); if (!live_at(i) || a < r->base || a >= r->end) continue;
+        uintptr_t b = a >> WB_SHIFT << WB_SHIFT, lo = b > r->base ? b : r->base, hi = b + ((uintptr_t)1 << WB_SHIFT); if (hi > r->end) hi = r->end;
+        for (uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift; p <= q; p++) {
+            uint8_t st = PG_GW;
+            if (atomic_compare_exchange_strong(&r->state[p], &st, PG_BUSY)) { mp(r->base + (p << g_shift), g_pg, PROT_READ | PROT_WRITE); atomic_store(&r->state[p], PG_NONE); }
+            else for (unsigned k = 0; st == PG_BUSY && k < 100000; k++) { sched_yield(); st = atomic_load(&r->state[p]); }   // another fault restores it
+        }
+    }
+    return 1;
+}
+static void gw_protect(const wb_ent *e) {   // under g_slot_mu: the block's NONE pages in the range holding its address -> no access (PG_GW)
+    uintptr_t a = atomic_load(&e->addr), b = atomic_load(&e->blk) << WB_SHIFT, be = b + ((uintptr_t)1 << WB_SHIFT);
+    range_t *r = a ? find_span(a, 1) : NULL; if (!r) return;
+    uintptr_t lo = b > r->base ? b : r->base, hi = be < r->end ? be : r->end; if (lo >= hi) return;
+    uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift, run = 0; int open = 0;
+    for (uintptr_t i = p; i <= q + 1; i++) {
+        uint8_t st = PG_NONE; int took = i <= q && atomic_compare_exchange_strong(&r->state[i], &st, PG_BUSY);
+        if (took) { if (!open) { run = i; open = 1; } continue; }
+        if (!open) continue;
+        uintptr_t ra = r->base + (run << g_shift); size_t rn = (i - run) << g_shift;
+        int err = mp(ra, rn, PROT_NONE);
+        if (err) mp(ra, rn, PROT_READ | PROT_WRITE);
+        for (uintptr_t k = run; k < i; k++) atomic_store(&r->state[k], err ? PG_NONE : PG_GW);
+        if (!err) atomic_fetch_add(&g_gw_runs, 1);
+        open = 0;
+    }
+}
+void nvn_dirty_gw_arm(uint64_t base, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t)) {
+    atomic_store(&g_wb_done, done); atomic_store(&g_wb_fence_of, fence_of); atomic_store(&g_gw_base, base); atomic_store(&g_gw_on, 1); atomic_store(&g_wb_on, 1);
+    if (!g_pg || !atomic_load(&g_nr)) return;
+    uint64_t d = done(), arms = atomic_fetch_add(&g_gw_arms, 1) + 1;
+    pthread_mutex_lock(&g_slot_mu);
+    for (int s = 0; s < WB_CAP; s++) {
+        const wb_ent *e = &g_wb[s];
+        if (!atomic_load_explicit(&e->blk, memory_order_relaxed) || !atomic_load_explicit(&e->gw, memory_order_relaxed)) continue;
+        uint64_t f = fence_of(atomic_load_explicit(&e->gsub, memory_order_relaxed));
+        if (f && f > d) gw_protect(e);   // written by work still on the GPU
+    }
+    pthread_mutex_unlock(&g_slot_mu);
+    if (arms & 127) return;
+    char pb[400]; int o = 0;
+    for (int p = 0; p < 16 && o < 360; p++) {
+        uint64_t rd = atomic_exchange(&g_gw_pos[p][0], 0), wr = atomic_exchange(&g_gw_pos[p][1], 0);
+        if (rd | wr) o += snprintf(pb + o, sizeof pb - o, " +%d%s:%llur/%lluw", p, p == 15 ? "+" : "", (unsigned long long)rd, (unsigned long long)wr);
+    }
+    uint64_t rf = atomic_exchange(&g_gw_rf, 0), wf = atomic_exchange(&g_gw_wf, 0), wn = atomic_exchange(&g_gw_wns, 0);
+    LOG("GPU-write trap (DM_NVN_WB=2): last 128 early answers (fence %llu): %llu runs protected, %llu read faults, %llu write faults, %.2f ms waited an answer; by the fence's place after the answer:%s",
+        (unsigned long long)base, (unsigned long long)atomic_exchange(&g_gw_runs, 0), (unsigned long long)rf, (unsigned long long)wf, wn / 1e6 / 128.0, o ? pb : " none");
+    unsigned ns = atomic_exchange(&g_gw_nsmp, 0); if (ns > 8) ns = 8;
+    for (unsigned j = 0; j < ns; j++)
+        LOG("GPU-write trap: %s %#lx at pc %#lx, fence +%lu, written by %#llx, waited %lu us", atomic_load(&g_gw_smp[j][1]) ? "write" : "read", (unsigned long)atomic_load(&g_gw_smp[j][0]),
+            (unsigned long)atomic_load(&g_gw_smp[j][2]), (unsigned long)atomic_load(&g_gw_smp[j][3]), (unsigned long long)atomic_load(&g_gw_smp[j][4]), (unsigned long)atomic_load(&g_gw_smp[j][5]));
 }
 // For the crash report (a write fault no hook claimed): every range, live or retired, that covers the address, with the page's state, generation and whether it was ever
 // protected. A read-only page that no live range holds as PROT is a protection nobody owns (Kirby, 2026-11-13: writes into placed pool memory left r--s)
