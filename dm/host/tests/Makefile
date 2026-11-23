@@ -38,6 +38,7 @@ run: $(B)/t_net_eventfd $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_to
 	$(B)/t_fpslock
 	$(B)/t_oot_wide
 	$(B)/t_oot_shadow
+	$(B)/t_oot_judge
 	$(B)/t_oot_foliage
 	$(B)/t_oot_fog
 	$(B)/t_dkb_wide
@@ -740,6 +741,9 @@ $(B)/t_oot_wide: t_oot_wide.c ../android/oot_wide.c ../android/wide_shape.h ../h
 run: $(B)/t_oot_shadow
 $(B)/t_oot_shadow: t_oot_shadow.c ../android/oot_shadow.c ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wno-unused-function -I.. $(GINC) -o $@ t_oot_shadow.c -lm -pthread
+run: $(B)/t_oot_judge
+$(B)/t_oot_judge: t_oot_judge.c ../android/oot_judge.c ../hle.h ../dm.h $(GAME_H) | $(B)
+	$(CLANG) -O1 -g -Wno-unused-function -I.. $(GINC) -o $@ t_oot_judge.c -lm -pthread
 run: $(B)/t_oot_foliage
 $(B)/t_oot_foliage: t_oot_foliage.c ../android/oot_foliage.c ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wno-unused-function -I.. $(GINC) -o $@ t_oot_foliage.c -lm -pthread
