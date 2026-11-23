@@ -4899,6 +4899,12 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     // DM_VK_DISPATCH_SKIP_KEY=<hex key>[,…]: the dispatches of those compute shaders are recorded without their vkCmdDispatch (by shader instead of by index)
     const char *sks = VKA_GETENV("DM_VK_DISPATCH_SKIP_KEY");
     for (const char *p = sks; !skip && p && *p;) { char *e; unsigned long long k = strtoull(p, &e, 16); if (e == p) break; skip = k == sh[5]->key; p = *e == ',' ? e + 1 : e; }
+    // DM_VK_DISPATCH_EVERY_KEY=<hex key>:<n>[,…] (live): those compute shaders run only in every n-th frame (default 2), their outputs (volumes, buffers) stay as last written.
+    // A mobile-port lever, not a diagnostic: Ocarina of Time's agl froxel volumetrics (9ed48d10, 5b2bb092) and environment light (1bba09ec, dc9bb120) cost ~1 ms each a frame
+    // on the PowerVR (skipped entirely: 23.4 -> 23.9 / 24.0 fps, 2026-11-23); one n for a group keeps its passes in the same frame (frame % n)
+    const char *eks = VKA_GETENV("DM_VK_DISPATCH_EVERY_KEY");
+    for (const char *p = eks; !skip && p && *p;) { char *e; unsigned long long k = strtoull(p, &e, 16); if (e == p) break; unsigned long n = *e == ':' ? strtoul(e + 1, &e, 10) : 2;
+        if (k == sh[5]->key && n > 1) skip = fr % n != 0; p = *e == ',' ? e + 1 : e; }
     if (lg) VLOG("dispatch %llu: %016llx groups %d,%d,%d%s local %u,%u,%u shared %u flags %#x%s", di, (unsigned long long)sh[5]->key, dp->x, dp->y, dp->z, dp->ind ? " (indirect)" : "",
                  sh[5]->e->local[0], sh[5]->e->local[1], sh[5]->e->local[2], sh[5]->e->shared, sh[5]->e->flags, skip ? " SKIPPED" : "");
     if (lg >= 2) {   // DM_VK_DISPATCH_LOG=2: its images too (texture ID, serial, size, VkFormat; S = written / storage, T = sampled)
