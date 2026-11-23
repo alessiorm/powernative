@@ -775,7 +775,12 @@ def write_library(results):
 # The device answers only this build gives the translator (Program.cs; dmsh_abi_vk.h): Adreno's 64-lane subgroups, storage buffers bound at an aligned-down address, and
 # geometry passthrough the shader does itself (no SPV_NV_geometry_shader_passthrough). The Apple jobs carry none of these keys, so their translations stay as they were
 ANSWERS = {'subgroup_size': VK['SUBGROUP_SIZE'], 'ssbo_align': VK['SSBO_ALIGN'], 'gs_passthrough': False, 'shared_max': VK['SHARED_MAX']}
-keys = NS['build_keys'](want, loc, PAIRS) if want else sorted(loc)
+# A key list that leaves out shader_optional.tsv's keys (shaders only some registered builds have: the app passes "the map without the optional ones" for a build that lacks
+# them) must not get them back as paired pixel shaders: build_keys adds the pairs of every wanted vertex shader found in loc, and Super Mario Bros. Wonder 327680's
+# Prepare stopped with "3451 of the 16268 shaders to build are not in the package" (2026-11-23). Those keys leave the locations a partial build pairs from
+_op = GAME.table('shader_optional.tsv')
+OPT = ({ln.split('	')[0] for ln in open(_op, encoding='utf-8').read().splitlines() if ln and not ln.startswith('#')} - want) if want and _op.exists() else set()
+keys = NS['build_keys'](want, {k: v for k, v in loc.items() if k not in OPT} if OPT else loc, PAIRS) if want else sorted(loc)
 NJ = int(os.environ.get('J', '8')); BATCH = max(1, int(os.environ.get('DMSH_VK_BATCH', '64')))
 STAGE_OF = {k: loc[k][0][:2] for k in keys}   # the package file's name gives the stage (dmsh_build.py job_for)
 ORDER = [k for k in keys if STAGE_OF[k] != 'vs'] + [k for k in keys if STAGE_OF[k] == 'vs']   # pixel shaders first: their inputs pad their vertex shaders' outputs
