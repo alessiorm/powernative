@@ -3584,6 +3584,12 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     // of the picture. Live because a restart cannot reach every place: Ocarina of Time loads a child's field save in Link's house
     { const char *sk = VKA_GETENV("DM_VK_DRAW_SKIP_KEY");
       if (sk && sk[0] && sh[1]) { char hex[17]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)sh[1]->key); if (strstr(sk, hex)) { g_skipped++; return; } } }
+    // DM_VK_MIN_VERTS=<n> (live, default 0 = off): a direct, depth-tested vertex draw of n vertices or fewer (count × instances) is not drawn. PowerVR pays ~11 us of GPU a
+    // draw whatever its size (Ocarina of Time, Hyrule Field, 2026-11-23); UI, text and post effects (no depth test) and indirect / mesh draws are never touched. An object's
+    // depth prepass and colour draw have the same count, so both go together. shortcut: drops near small parts too; the clean form is "small and far" in the game's culling
+    { int mv = (int)VKA_ENV("DM_VK_MIN_VERTS", 0);
+      if (mv > 0 && !mesh && d->ds.dt) { int ind = dw ? dw->ind : di->ind; long long nv = (long long)(dw ? dw->count : di->count) * (dw ? dw->instances : di->instances);
+          if (!ind && nv > 0 && nv <= mv) { g_skipped++; return; } } }
     if (d->poly.cull == NVN_FACE_FRONT_AND_BACK && !d->rast_discard) { vka_rtlog_skip(rt, has_rt, d, "not drawn: both faces culled"); return; }
     if (!g_pp_side) rd_run(d);   // rasterizer-discard runs (above draw_body)
     int prim = dw ? dw->prim : di->prim, expand = 0;
