@@ -15,6 +15,7 @@
 #include "hle.h"
 #include "dm.h"
 #include <math.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -59,6 +60,69 @@ static void report(uint64_t now) {
         bitsf(atomic_load(&g_rmax_bits)), bitsf(atomic_load(&g_dmin_bits)), (unsigned long long)TAKE(g.sf), (unsigned long long)TAKE(g.sf_skip), (unsigned long long)TAKE(g.sf_hidden));
 }
 
+// DM_OOT_SMALL_FAR=<s> (experimental, live; unset or 0: off): an actor the frustum test sees, farther than DM_OOT_SMALL_FAR_D (default 50) and whose apparent size radius /
+// distance is below s (0.01: smaller than about 1 % of the distance), is stored as outside the view (w8 = 1) and gets EnableDrawSkip (bit 13 of +0xb8) for as long as that holds,
+// so the game's own draw skip hides its models (its hide reason in the model, main+0x134600) and shows them again (main+0x134760) when it is back. The host never calls game
+// code: a game function behind PAC and the rewriter's x18 is not ours to call. A component we set the bit on is remembered; when it no longer qualifies (Link near, the switch
+// off) the visibility is left alone and the bit is cleared once the game has shown its models again (bit 13 of +0xc4 clear), so nothing stays hidden or flagged.
+// shortcut: whether "outside + EnableDrawSkip" makes the game hide is not proven yet (no Hyrule Field actor has the bit of its own): the log line's hidden count says it
+enum { SF_N = 4096 };
+static struct { uint64_t comp; uint8_t set_bit, hid; } g_sf[SF_N];   // (hid: hidden at its last judgement; a stale pointer is never read)
+static int g_sf_used;
+static pthread_mutex_t g_sf_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int g_sf_on;                                   // the switch on, or components still to release
+static _Atomic uint32_t g_sf_k_bits, g_sf_dmin_bits;
+static _Atomic uint64_t g_sf_forced, g_sf_released, g_sf_log_ns;
+
+static int sf_find(uint64_t comp, int add) {   // (under g_sf_mu) the slot of comp, or a new one when add; -1 none or full
+    unsigned h = (unsigned)((comp >> 4) * 0x9E3779B1u) % SF_N;
+    for (int n = 0; n < SF_N; n++, h = (h + 1) % SF_N) {
+        if (g_sf[h].comp == comp) return (int)h;
+        if (!g_sf[h].comp) { if (!add) return -1; g_sf[h].comp = comp; g_sf[h].set_bit = 0; g_sf[h].hid = 0; g_sf_used++; return (int)h; }
+    }
+    return -1;
+}
+static void sf_drop(int i) {   // (under g_sf_mu) remove slot i, keeping the probe chains whole
+    g_sf[i].comp = 0; g_sf_used--;
+    for (int j = (i + 1) % SF_N; g_sf[j].comp; j = (j + 1) % SF_N) {
+        uint64_t c = g_sf[j].comp; uint8_t b = g_sf[j].set_bit, hd = g_sf[j].hid; g_sf[j].comp = 0; g_sf_used--;
+        int k = sf_find(c, 1); if (k >= 0) { g_sf[k].set_bit = b; g_sf[k].hid = hd; }
+    }
+}
+static void sf_refresh(uint64_t now) {
+    float k = strcmp(dm_main_build(), OOT_MAIN_BUILD) ? 0 : (float)env_num("DM_OOT_SMALL_FAR", 0);
+    if (!(k > 0 && k < 1)) k = 0;
+    atomic_store(&g_sf_k_bits, fbits(k));
+    atomic_store(&g_sf_dmin_bits, fbits((float)env_num("DM_OOT_SMALL_FAR_D", 50)));
+    pthread_mutex_lock(&g_sf_mu); int used = g_sf_used; pthread_mutex_unlock(&g_sf_mu);
+    atomic_store(&g_sf_on, k > 0 || used > 0);
+    if ((k > 0 || used) && now - atomic_load(&g_sf_log_ns) >= 5000000000ull) {
+        atomic_store(&g_sf_log_ns, now);
+        int hid = 0;
+        pthread_mutex_lock(&g_sf_mu);
+        for (int i = 0; i < SF_N; i++) if (g_sf[i].comp) hid += g_sf[i].hid;
+        pthread_mutex_unlock(&g_sf_mu);
+        LOG("oot small far: size < %.4f beyond %.0f: %d actors held (%d of them hidden by the game), %llu judgements forced outside, %llu released in 5 s", k,
+            bitsf(atomic_load(&g_sf_dmin_bits)), used, hid, (unsigned long long)TAKE(g_sf_forced), (unsigned long long)TAKE(g_sf_released));
+    }
+}
+static void small_far(uint64_t *x, uint64_t comp, unsigned vis, float r, float d, uint64_t flags, int hidden) {
+    float k = bitsf(atomic_load_explicit(&g_sf_k_bits, memory_order_relaxed)), dmin = bitsf(atomic_load_explicit(&g_sf_dmin_bits, memory_order_relaxed));
+    int want = k > 0 && (vis == 2 || vis == 3) && isfinite(r) && r >= 0 && d > dmin && d > 0 && r / d < k;
+    pthread_mutex_lock(&g_sf_mu);
+    int i = sf_find(comp, want);
+    if (i >= 0) g_sf[i].hid = (uint8_t)hidden;
+    if (want && i >= 0) {
+        x[8] = (x[8] & ~0xffull) | 1;   // stored as outside the view (the gate sits before `strb w8,[x20,#0xb5]`)
+        if (!((flags >> 13) & 1)) { flags |= 0x2000; memcpy((void *)(uintptr_t)(comp + C_FLAGS), &flags, 8); g_sf[i].set_bit = 1; }
+        INC(g_sf_forced);
+    } else if (!want && i >= 0 && !hidden) {   // shown again by the game (or never hidden): our bit off, forgotten
+        if (g_sf[i].set_bit) { flags &= ~0x2000ull; memcpy((void *)(uintptr_t)(comp + C_FLAGS), &flags, 8); }
+        sf_drop(i); INC(g_sf_released);
+    }
+    pthread_mutex_unlock(&g_sf_mu);
+}
+
 static void oot_judge_gate(uint64_t *x, int param) {
     (void)param;
     uint64_t now = mono_ns(), next = atomic_load_explicit(&g_next_ns, memory_order_relaxed);
@@ -69,8 +133,10 @@ static void oot_judge_gate(uint64_t *x, int param) {
         atomic_store(&g_rmax_bits, fbits((float)env_num("DM_OOT_JUDGE_R", 2)));
         atomic_store(&g_dmin_bits, fbits((float)env_num("DM_OOT_JUDGE_D", 100)));
         if (pn && now - atomic_load(&g_start_ns) >= pn) report(now);
+        sf_refresh(now);
     }
-    if (!atomic_load_explicit(&g_period_ns, memory_order_relaxed)) return;
+    int diag = atomic_load_explicit(&g_period_ns, memory_order_relaxed) != 0, sf = atomic_load_explicit(&g_sf_on, memory_order_relaxed);
+    if (!diag && !sf) return;
     uint64_t comp = x[20], fp = x[29];
     if (!comp || (comp & 7) || !fp || (fp & 7)) return;
     unsigned vis = (unsigned)(x[8] & 0xff), area = (unsigned)(x[24] & 0xff);
@@ -79,6 +145,8 @@ static void oot_judge_gate(uint64_t *x, int param) {
     memcpy(&flags, (void *)(uintptr_t)(comp + C_FLAGS), 8); memcpy(&hid, (void *)(uintptr_t)(comp + C_HIDDEN), 2); st = *(uint8_t *)(uintptr_t)(comp + C_STATE);
     int skip = (flags >> 13) & 1, hidden = (hid >> 13) & 1;
     float d = d2 >= 0 && isfinite(d2) ? sqrtf(d2) : -1;
+    if (sf) small_far(x, comp, vis, r, d, flags, hidden);
+    if (!diag) return;
     INC(g.calls); INC(g.vis[vis >= 1 && vis <= 3 ? vis : 0]); INC(g.area[area >= 1 && area <= 5 ? area : 0]);
     if (skip) INC(g.skip_on);
     if (hidden) INC(g.hidden);
