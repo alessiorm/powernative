@@ -719,5 +719,9 @@ void vka_fps_fg(int state, int mult);
 // and the output period for the window's frame rate (0 = frame generation off). Present thread only
 enum { VKA_FG_MAX = 3 };
 int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence, int format, vka_img **gen, double *hold, double *out_period);
+// DM_LSFG_FRAG (vka_framegen.c): generated frame src is drawn by the present with the generate pass's set. base (DM_LSFG_TILES; VK_NULL_HANDLE: none): the game frame
+// (the chain's input, RGBA8, GENERAL) drawn first, then the generate pass only over the n rectangles r {x, y, w, h} in src's pixels. 0: src is not left to the present
+typedef struct { VkDescriptorSet set; VkImageView base; int n; const int (*r)[4]; } vka_fg_draw;
+int vka_fg_frag_set(const vka_img *src, vka_fg_draw *out);
 void vka_present_picture_size(int cw, int ch, int *pw, int *ph);   // vka_present.c: the size in swapchain pixels a crop is shown at, 0 x 0 without a swapchain (present thread)
 uint64_t vka_refresh_ns(void);   // vka_present.c: the panel's refresh period in ns from display timing, 0 when not known (present thread)

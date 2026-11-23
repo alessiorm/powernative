@@ -61,9 +61,9 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     if (atomic_load(&g_on) > 0) { atomic_store(&g_state, -1); reason("%s", "not in this build (built without NX_LSFG)"); vka_fps_fg(-1, 1); }
     return 0;
 }
-int vka_fg_frag_set(const vka_img *src, VkDescriptorSet *set) { (void)src; (void)set; return 0; }
+int vka_fg_frag_set(const vka_img *src, vka_fg_draw *out) { (void)src; (void)out; return 0; }
 #else
-enum { NFG = 3 };
+enum { NFG = 3, TILE_P = 6, TILE_HOLD = 3, TILE_CAP = 128 };   // DM_LSFG_TILES: tiles of 6x6 probe pixels (32x32 at 720p, flow 75 %), still after 3 matches
 static struct {
     int state;                         // 0 not tried, 1 ready (modules loaded), -1 unavailable
     lsfg_modules mods;
@@ -78,6 +78,7 @@ static struct {
     size_t fit_held, fit_pending; double fit_since; int fit_set;   // the refresh cap's held verdict (cap_hold)
     int auto_flow, af_user, af_dir; double af_since, fg_ms, fg_at;   // the flow the GPU time allows (autoflow), the GPU time's average and when it was last measured
     int frag; size_t frag_ng; uint64_t frag_count;   // DM_LSFG_FRAG: the last game frame's generated frames are left to the present's fragment pass (vka_fg_frag_set)
+    uint8_t *tile_still; int nrect, rect[TILE_CAP][4];   // DM_LSFG_TILES: lsfg_tiles.c's counts for the probe's tiles; the moving rectangles of the last game frame (-1: the whole frame)
 } F;
 
 static double mono_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
@@ -126,7 +127,7 @@ static void teardown(void) {
     lsfg_pacer_reset(&F.pacer); F.count = 0; F.warm_streak = 0; F.out_period = 0; F.longer_since = 0;
     if (F.probe_buf) vk.vkDestroyBuffer(V.dev, F.probe_buf, NULL);
     if (F.probe_mem) vk.vkFreeMemory(V.dev, F.probe_mem, NULL);
-    free(F.probe_last);
+    free(F.probe_last); free(F.tile_still); F.tile_still = NULL;
     F.probe_buf = VK_NULL_HANDLE; F.probe_mem = VK_NULL_HANDLE; F.probe_map = F.probe_last = NULL; F.probe_last_count = 0; F.still = 0;
     for (int i = 0; i < NFG; i++) F.fr[i].probed = 0;
     F.fit_set = 0; F.fit_since = 0; F.fg_ms = 0; F.fg_at = 0; F.frag = 0;
@@ -150,6 +151,7 @@ static int probe_make(VkExtent2D e) {
     if (!r) r = vk.vkBindBufferMemory(V.dev, F.probe_buf, F.probe_mem, 0);
     void *map = NULL; if (!r) r = vk.vkMapMemory(V.dev, F.probe_mem, 0, VK_WHOLE_SIZE, 0, &map);
     if (!r && !(F.probe_last = malloc((size_t)n))) r = VK_ERROR_OUT_OF_HOST_MEMORY;
+    if (!r) F.tile_still = calloc((size_t)((e.width + TILE_P - 1) / TILE_P) * ((e.height + TILE_P - 1) / TILE_P), 1);   // (none: DM_LSFG_TILES stays off)
     if (r) { VRED("frame generation: still-picture buffer: %d (the check is off)", r); if (F.probe_buf) vk.vkDestroyBuffer(V.dev, F.probe_buf, NULL); if (F.probe_mem) vk.vkFreeMemory(V.dev, F.probe_mem, NULL);
              F.probe_buf = VK_NULL_HANDLE; F.probe_mem = VK_NULL_HANDLE; return 0; }
     F.probe_map = map;
@@ -162,7 +164,11 @@ static void probe_poll(void) {   // every finished submission's probe, oldest fi
         if (j < 0 || vk.vkWaitForFences(V.dev, 1, &F.fr[j].fence, VK_TRUE, 0) != VK_SUCCESS) return;
         F.fr[j].probed = 0;
         size_t n = (size_t)F.probe_ext.width * F.probe_ext.height; const uint8_t *p = F.probe_map + (size_t)j * F.probe_stride;
-        int same = F.probe_last_count && F.fr[j].probe_count == F.probe_last_count + 1 && !memcmp(p, F.probe_last, n);
+        int consec = F.probe_last_count && F.fr[j].probe_count == F.probe_last_count + 1, same = consec && !memcmp(p, F.probe_last, n);
+        if (F.tile_still) {   // DM_LSFG_TILES: off, the counts start again (a mask from before would trust tiles that moved meanwhile)
+            if (VKA_ENV("DM_LSFG_TILES", 0)) lsfg_tiles_note(F.tile_still, p, F.probe_last, (int)F.probe_ext.width, (int)F.probe_ext.height, TILE_P, consec);
+            else memset(F.tile_still, 0, (size_t)((F.probe_ext.width + TILE_P - 1) / TILE_P) * ((F.probe_ext.height + TILE_P - 1) / TILE_P));
+        }
         F.still = same ? F.still + 1 : 0;
         memcpy(F.probe_last, p, n); F.probe_last_count = F.fr[j].probe_count;
     }
@@ -326,9 +332,14 @@ static void fg_dump(unsigned k, uint64_t count, size_t ng) {
     if (mem) vk.vkFreeMemory(V.dev, mem, NULL);
 }
 
-// vka_present.c present_one: generated frame src is left to the present's fragment pass (DM_LSFG_FRAG), which draws it with *set (the generate pass's). Present thread
-int vka_fg_frag_set(const vka_img *src, VkDescriptorSet *set) {
-    for (size_t g = 0; F.frag && F.chain && g < F.frag_ng && g < LSFG_MAX_GENERATIONS; g++) if (src == F.out[g]) { *set = lsfg_chain_gen_set(F.chain, F.frag_count, F.frag_ng, g); return 1; }
+// vka_present.c present_one: generated frame src is left to the present's fragment pass (DM_LSFG_FRAG), with DM_LSFG_TILES's game frame and rectangles. Present thread
+int vka_fg_frag_set(const vka_img *src, vka_fg_draw *out) {
+    for (size_t g = 0; F.frag && F.chain && g < F.frag_ng && g < LSFG_MAX_GENERATIONS; g++)
+        if (src == F.out[g]) {
+            *out = (vka_fg_draw){lsfg_chain_gen_set(F.chain, F.frag_count, F.frag_ng, g), F.nrect >= 0 ? lsfg_chain_input_view(F.chain, F.frag_count) : VK_NULL_HANDLE,
+                                 F.nrect > 0 ? F.nrect : 0, (const int (*)[4])F.rect};
+            return 1;
+        }
     return 0;
 }
 int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence, int format, vka_img **gen, double *hold, double *out_period) {
@@ -500,6 +511,13 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     // texture's view; the pass writes what it computes). The GPU time below (and autoflow, DM_LSFG_GPUTIME) then leaves generate out; DM_LSFG_DUMP's gen images are stale
     int vka_present_frag_ready(VkDescriptorSetLayout dsl, const uint32_t *code, size_t bytes);
     int frag = ng && VKA_ENV("DM_LSFG_FRAG", 0) && !vka_swap_rb() && F.mods.frag.nwords && vka_present_frag_ready(lsfg_chain_gen_layout(F.chain), F.mods.frag.words, F.mods.frag.nwords * 4u);
+    // DM_LSFG_TILES=1 (live, default 0; with DM_LSFG_FRAG): the present draws the game frame itself where the probe stood still (lsfg_tiles.c) and the generate pass only
+    // over the rest. The mask is the last probe read (a frame or two old): a tile that starts to move shows the game frame for that one frame
+    F.nrect = frag && F.tile_still && VKA_ENV("DM_LSFG_TILES", 0) ? lsfg_tiles_rects(F.tile_still, (int)F.probe_ext.width, (int)F.probe_ext.height, TILE_P, TILE_HOLD,
+                                                                                   (int)F.ext.width, (int)F.ext.height, F.rect, TILE_CAP) : -1;
+    { static uint64_t n, nt, area; n++; if (F.nrect >= 0) { nt++; for (int i = 0; i < F.nrect; i++) area += (uint64_t)F.rect[i][2] * F.rect[i][3]; }
+      if (n == 600) { if (nt) VLOG("frame generation: tiles (DM_LSFG_TILES) in %llu of 600 game frames, the generate pass drew %.0f%% of their area", (unsigned long long)nt,
+                                   100.0 * area / ((double)nt * F.ext.width * F.ext.height)); n = nt = area = 0; } }
     if (ng) lsfg_chain_generate(F.chain, cb, count, ng, in_order, frag);
     if (timed) T.write(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, T.qp, 2 * k + 1);
     F.fr[k].timed = timed; F.fr[k].serial = in_order; F.fr[k].ng = ng; F.fr[k].flow = F.flow; F.fr[k].cgen = F.cgen;

@@ -500,6 +500,7 @@ void lsfg_chain_free(lsfg_chain *c) {   // the pipelines stay (passes_get)
 }
 
 VkImage lsfg_chain_input(lsfg_chain *c, uint64_t count) { return c->frames[count % 2]->img; }
+VkImageView lsfg_chain_input_view(lsfg_chain *c, uint64_t count) { return c->frames[count % 2]->view; }
 VkImage lsfg_chain_probe(lsfg_chain *c, VkExtent2D *ext) { const limg *m = c->mip[PROBE_MIP]; *ext = m->ext; return m->img; }
 int lsfg_chain_debug_images(lsfg_chain *c, lsfg_dbg_img *out, int max) {
     const limg *l[7] = {c->frames[0], c->frames[1], c->mip[0], c->gamma[0].c[0].out, c->gamma[MIPS - 1].c[0].out, c->delta[DELTA_N - 1].c[0].out1, c->delta[DELTA_N - 1].c[0].out2};

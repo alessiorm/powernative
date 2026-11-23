@@ -25,6 +25,9 @@ const lsfg_module *lsfg_module_get(const lsfg_modules *m, uint32_t id);
 const char *lsfg_status_name(int status);
 // lsfg_frag.c: the generate module (in, n words) as a fragment shader into out (cap words, at least n + 32): its word count, 0 when the module has another shape
 uint32_t lsfg_frag_from_generate(const uint32_t *in, uint32_t n, uint32_t *out, uint32_t cap);
+// lsfg_tiles.c (DM_LSFG_TILES): the still tiles of the probe image, and the moving part of the chain's frame as rectangles
+void lsfg_tiles_note(uint8_t *still, const uint8_t *a, const uint8_t *b, int pw, int ph, int tp, int consec);
+int lsfg_tiles_rects(const uint8_t *still, int pw, int ph, int tp, int hold, int cw, int ch, int (*r)[4], int cap);
 
 // ---------- The pacer (lsfg_pacer.c): how many frames to generate for the next game frame ----------
 typedef struct {
@@ -51,6 +54,7 @@ typedef struct lsfg_chain lsfg_chain;
 lsfg_chain *lsfg_chain_new(const lsfg_modules *mods, VkExtent2D ext, float flow_scale, size_t gens, int quality, VkImage outs[LSFG_MAX_GENERATIONS], VkImageView out_views[LSFG_MAX_GENERATIONS]);
 void lsfg_chain_free(lsfg_chain *c);   // the GPU must be done with it
 VkImage lsfg_chain_input(lsfg_chain *c, uint64_t count);   // the image game frame count is copied into (GENERAL layout)
+VkImageView lsfg_chain_input_view(lsfg_chain *c, uint64_t count);   // (its view, RGBA8: DM_LSFG_TILES draws it)
 VkImage lsfg_chain_probe(lsfg_chain *c, VkExtent2D *ext);   // a small R8 image of the flow input lsfg_chain_shared writes (GENERAL layout): the still-picture check (vka_framegen.c)
 void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count);                            // after the copy: mipmaps, alpha, beta of frame count
 // After lsfg_chain_shared: generations 0..ngen-1 (ngen up to the chain's gens) between frames count - 1 and count, into outs[0..ngen-1]; serial: Eden's order (one
