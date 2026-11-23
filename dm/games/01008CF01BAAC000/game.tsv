@@ -27,6 +27,12 @@ shader_versions	v196608
 # 23 fps) stuttered. 1.1.0 only
 dt_step	9f221e1afa65ba5443e955158ab97da8	0x35700c	0x34cad94	0x34cada8
 
+# ---- Render size ----
+# The 3D scene is one of 21 steps of 64x36 (main+0x2948260: u32 widths 1920 down to 640, the height is the width × 0.5625), picked per operation mode from two lists of six steps
+# (handheld main+0x28daa4c: 10-15, 1280x720 to 960x540; console main+0x28daa64: 0 2 5 7 8 9) that the game's dynamic resolution walks (main+0x345f38), starting at the steps
+# the movz / movk at main+0x33ca84 build (14 = 1024x576 handheld, 8 = 1408x792 console). DM_WINDOW_SIZE (Game resolution) caps it; the HUD keeps the window (README, Render size)
+res_steps	9f221e1afa65ba5443e955158ab97da8	0x2948260	21	0x33ca84	0x28daa4c:6	0x28daa64:6
+
 # ---- Files ----
 # every module main imports from
 modules	main subsdk0 subsdk1 sdk

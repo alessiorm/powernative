@@ -376,6 +376,16 @@ def header_one(g):
             ls += [('0', 0)] * (12 - len(ls))
             rlv.append('{' + q(r[0]) + f', {r[1]}, {n}, {len(r) - 3}, ' + '{' + ', '.join(f'{{{o}, {ln}}}' for o, ln in ls) + '}}')
         if g.get('graphics_scale', ''): sys.exit(f'{g.id}: graphics_scale and res_levels are two levers for one setting: keep one')
+    # Grezzo's scene steps, one row per main build: <main build ID> <width table offset> <steps> <starting steps movz offset> <list offset>:<words>... (loader.c steps_apply):
+    # DM_WINDOW_SIZE=WxH caps the 3D scene by lowering the step lists and the starting steps (Game resolution as with window_fn: build.gradle resolutionOf)
+    rst = []
+    for r in g.values('res_steps') if g.get('res_steps', '') else []:
+        if not 5 <= len(r) <= 4 + 4 or not re.fullmatch(r'[0-9a-f]{32}', r[0]) or not all(re.fullmatch(r'0x[0-9a-fA-F]+', x) for x in (r[1], r[3])) or not re.fullmatch(r'\d{1,3}', r[2]) \
+                or not 2 <= int(r[2]) <= 255 or not all(re.fullmatch(r'0x[0-9a-fA-F]+:\d', x) and 1 <= int(x.split(':')[1]) <= 8 for x in r[4:]):
+            sys.exit(f"{g.id}: res_steps takes <main build ID (32 hex)> <width table offset> <steps 2-255> <starting steps movz offset> <list offset>:<words 1-8> (1 to 4 lists): {r}")
+        ls = [x.split(':') for x in r[4:]] + [('0', '0')] * (4 - len(r[4:]))
+        rst.append('{' + q(r[0]) + f', {r[1]}, {r[2]}, {r[3]}, {len(r) - 4}, ' + '{' + ', '.join(f'{{{o}, {ln}}}' for o, ln in ls) + '}}')
+    if rst and (g.get('res_levels', '') or g.get('window_fn', '') or g.get('graphics_scale', '')): sys.exit(f'{g.id}: res_steps and window_fn / res_levels / graphics_scale are two levers for one setting: keep one')
     # Render configurations the host rewrites (hle_render.c; README.md render_cfg): one row per main build, <main build ID> <slot table offset> <slots> <slot stride> <output field>
     # <render field> <the game's own OWxOH/RWxRH per slot, comma-separated> original=<WxH> max_render=<WxH> min=<output height>; with one render_quality row,
     # quality=<boost|normal>:<level> performance=<boost|normal>:<level> (the performance mode and the smallest largest-buffer level of each graphics quality)
@@ -394,7 +404,7 @@ def header_one(g):
             ow, oh = map(int, sz(kv['original']).groups()); mw, mh = map(int, sz(kv['max_render']).groups())
             rows_c = ', '.join('{' + ', '.join(e.groups()) + '}' for e in ents)
             rcf.append('{' + q(r[0]) + f', {r[1]}, {r[2]}, {r[3]}, {r[4]}, {r[5]}, {{{rows_c}}}, {ow}, {oh}, {mw}, {mh}, {kv["min"]}' + '}')
-        for k in ('graphics_scale', 'window_fn', 'res_levels'):
+        for k in ('graphics_scale', 'window_fn', 'res_levels', 'res_steps'):
             if g.get(k, ''): sys.exit(f'{g.id}: render_cfg and {k} are two levers for one setting: keep one')
         qr = g.values('render_quality')
         words = dict(w.split('=', 1) for w in ' '.join(qr[0]).split() if '=' in w) if len(qr) == 1 else {}
@@ -561,6 +571,7 @@ def header_one(g):
          '#define DM_GAME_RENDER_QUALITY {' + ', '.join(map(str, rq)) + '}', f'#define DM_GAME_RENDER_DEFAULT_OUT {q(aw or "1920x1080")}',
          '#define DM_GAME_RT_POOL {' + (', '.join(rtp) or '{"", "", 0, 0, 0, 0, {0}, {0}, {0}, 0}') + '}', f'#define DM_GAME_NRT_POOL {len(rtp)}',
          '#define DM_GAME_RES_LEVELS {' + (', '.join(rlv) or '{"", 0, 0, 0, {{0, 0}}}') + '}', f'#define DM_GAME_NRES_LEVELS {len(rlv)}',
+         '#define DM_GAME_RES_STEPS {' + (', '.join(rst) or '{"", 0, 0, 0, 0, {{0, 0}}}') + '}', f'#define DM_GAME_NRES_STEPS {len(rst)}',
          *([f'#define DM_GAME_NVN_API_MAJOR {api.split(".")[0]}', f'#define DM_GAME_NVN_API_MINOR {api.split(".")[1]}'] if g.get('device_api', '') else []),   # without the key: by the SDK version (hle_nvn.c nvn_api)
          '']
     return '\n'.join(L)

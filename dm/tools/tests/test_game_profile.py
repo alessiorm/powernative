@@ -193,6 +193,29 @@ class RenderCfg(unittest.TestCase):   # render_cfg + render_quality (hle_render.
             self.assertIn(f': render_cfg and {k} are two levers for one setting: keep one', out, k)
 
 
+class ResSteps(unittest.TestCase):   # res_steps (loader.c steps_apply): the header's row, the row check and the levers it excludes
+    ROW = 'res_steps\t0123456789abcdef0123456789abcdef\t0x2948260\t21\t0x33ca84\t0x28daa4c:6\t0x28daa64:6\n'
+
+    def test_row(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, ID).mkdir()
+            (Path(d, ID) / 'game.tsv').write_text(TSV + self.ROW)
+            r = subprocess.run([sys.executable, str(GAME), 'header', ID, str(Path(d, ID) / 'game.h')], env={**os.environ, 'DM_GAMES_DIR': d}, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            h = (Path(d, ID) / 'game.h').read_text()
+        self.assertIn('#define DM_GAME_RES_STEPS {{"0123456789abcdef0123456789abcdef", 0x2948260, 21, 0x33ca84, 2, {{0x28daa4c, 6}, {0x28daa64, 6}, {0, 0}, {0, 0}}}}', h)
+        self.assertIn('#define DM_GAME_NRES_STEPS 1', h)
+
+    def test_refused(self):
+        for rows in (self.ROW.replace('\t21', '\t1'), self.ROW.replace(':6\t', ':9\t'), self.ROW.replace('\t0x33ca84', '')):
+            rc, out = header(rows)
+            self.assertNotEqual(rc, 0, rows)
+            self.assertIn(': res_steps takes', out, rows)
+        rc, out = header(self.ROW + 'window_fn\t0123456789abcdef0123456789abcdef\t0x10\t0x20\t1920x1080\n')
+        self.assertNotEqual(rc, 0)
+        self.assertIn(': res_steps and window_fn / res_levels / graphics_scale are two levers', out)
+
+
 RP = 'rt_pool\t0123456789abcdef0123456789abcdef\tmain\t0x646f88\t52a7e009\t1008\t1536=1920x1080\t2048=2560x1440\tout_h=1440\n'
 LR = 'low_ram_place_part_mb\t256\n'
 

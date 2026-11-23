@@ -849,6 +849,46 @@ static int levels_apply(module_t *m, unsigned cw, unsigned ch) {
     LOG("resolution: at most %ux%u (level %d of the game's %u, DM_WINDOW_SIZE=%ux%u): %d of %u level lists lowered", tw[top], th[top], top, n, cw, ch, changed, rows[r].nl);
     return 1;
 }
+// Grezzo's scene steps (profile key res_steps; Echoes of Wisdom): a table of u32 scene widths, step 0 the largest and each step smaller (the height is the width × 0.5625, as the
+// game computes it), lists of six u32 steps per operation mode that the game's dynamic resolution walks (it dedups and sorts them into a vector at boot), and the steps each mode
+// starts at, built by one movz / movk pair (handheld in the low word, console in the high one). The game throws when a mode's starting step is not in its list. With
+// DM_WINDOW_SIZE=<w>x<h> each list whose largest size does not fit is rewritten to start at the largest step that fits and go down from there, and a starting step above it
+// moves down to it; the table, so the game's own sizes, stays. Checked: the table must shrink, every list word and both starting steps must be steps
+static int steps_apply(module_t *m, unsigned cw, unsigned ch) {
+    static const struct { const char *build; uint64_t table; unsigned n; uint64_t start; unsigned nl; struct { uint64_t off; unsigned len; } l[4]; } rows[] = DM_GAME_RES_STEPS;
+    int r = -1;
+    for (int i = 0; i < DM_GAME_NRES_STEPS; i++) if (!strcmp(rows[i].build, m->build_id)) r = i;
+    if (r < 0) return 0;
+    unsigned n = rows[r].n;
+    if (rows[r].table + 4ull * n > m->size || rows[r].start + 8 > m->text_end) { LOG("[RED] res_steps: main+%#llx or +%#llx is outside main; the resolution stays the game's", (unsigned long long)rows[r].table, (unsigned long long)rows[r].start); return 1; }
+    const uint32_t *tw = (const uint32_t *)(m->base + rows[r].table);
+    for (unsigned i = 0; i < n; i++) if (!tw[i] || (i && tw[i] >= tw[i - 1])) { LOG("[RED] res_steps: the width table at main+%#llx does not shrink at step %u (%u); the resolution stays the game's", (unsigned long long)rows[r].table, i, tw[i]); return 1; }
+    uint32_t *sw = (uint32_t *)(m->base + rows[r].start);
+    unsigned rd = sw[0] & 31, s0 = (sw[0] >> 5) & 0xFFFF, s1 = (sw[1] >> 5) & 0xFFFF;
+    if ((sw[0] & 0xFFE00000u) != 0xD2800000u || (sw[1] & 0xFFE0001Fu) != (0xF2C00000u | rd) || s0 >= n || s1 >= n) {   // movz xd,#s0 ; movk xd,#s1,lsl #32
+        LOG("[RED] res_steps: main+%#llx is %08x %08x, not movz / movk lsl 32 of two steps; the resolution stays the game's", (unsigned long long)rows[r].start, sw[0], sw[1]); return 1;
+    }
+    for (unsigned k = 0; k < rows[r].nl; k++) {
+        if (rows[r].l[k].off + 4ull * rows[r].l[k].len > m->size) { LOG("[RED] res_steps: list main+%#llx is outside main; the resolution stays the game's", (unsigned long long)rows[r].l[k].off); return 1; }
+        const uint32_t *p = (const uint32_t *)(m->base + rows[r].l[k].off);
+        for (unsigned i = 0; i < rows[r].l[k].len; i++) if (p[i] >= n) { LOG("[RED] res_steps: list main+%#llx holds %u, not a step; the resolution stays the game's", (unsigned long long)rows[r].l[k].off, p[i]); return 1; }
+    }
+    unsigned top = n - 1;
+    for (unsigned i = n; i-- > 0;) if (tw[i] <= cw && (unsigned)((float)tw[i] * 0.5625f) <= ch) top = i;   // the largest size that fits, else the smallest
+    int changed = 0;
+    for (unsigned k = 0; k < rows[r].nl; k++) {
+        uint32_t *p = (uint32_t *)(m->base + rows[r].l[k].off), lo = n;
+        for (unsigned i = 0; i < rows[r].l[k].len; i++) if (p[i] < lo) lo = p[i];
+        if (lo >= top) continue;
+        for (unsigned i = 0; i < rows[r].l[k].len; i++) p[i] = top + i < n ? top + i : n - 1;   // the game drops the repeats
+        changed++;
+    }
+    unsigned t0 = s0 < top ? top : s0, t1 = s1 < top ? top : s1;
+    sw[0] = (sw[0] & ~(0xFFFFu << 5)) | (t0 << 5); sw[1] = (sw[1] & ~(0xFFFFu << 5)) | (t1 << 5);
+    LOG("resolution: 3D scene at most %ux%u (step %u of the game's %u, DM_WINDOW_SIZE=%ux%u): %d of %u step lists lowered, starting steps %u/%u -> %u/%u (handheld/console)",
+        tw[top], (unsigned)((float)tw[top] * 0.5625f), top, n, cw, ch, changed, rows[r].nl, s0, s1, t0, t1);
+    return 1;
+}
 
 // A main build with a render_cfg row takes DM_WINDOW_SIZE as the output of its render configurations instead (hle_render.c), at run time
 #include "render_cfg.h"
@@ -867,7 +907,7 @@ static void window_apply(module_t *m) {
         unsigned a, b; char x;
         if (own) return;
         if (sscanf(e, "%ux%u%c", &a, &b, &x) != 2 || !a || !b) { LOG("[RED] DM_WINDOW_SIZE=%s: must be <width>x<height> or original; the size stays the game's", e); return; }
-        if (!levels_apply(m, a, b)) LOG("[RED] DM_WINDOW_SIZE=%s: the profile has no window_fn or res_levels row for main build %s; the window stays the game's", e, m->build_id);
+        if (!levels_apply(m, a, b) && !steps_apply(m, a, b)) LOG("[RED] DM_WINDOW_SIZE=%s: the profile has no window_fn, res_levels or res_steps row for main build %s; the window stays the game's", e, m->build_id);
         return;
     }
     unsigned w = rows[r].w, h = rows[r].h;
