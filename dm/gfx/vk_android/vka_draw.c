@@ -1541,6 +1541,10 @@ static inline uint64_t addr_run_mru2(seg_mru mru[32][2], uint64_t addr, uint64_t
     return full > len ? len : full;
 }
 
+// DM_NVN_WB_COPY=1 (live, default 0): uniform buffers, read-only storage buffers, vertex streams and index buffers in a hot block (one where DM_NVN_WB=1 held a game write
+// for the GPU: DKB rewrites them while the frame before still reads them in place under DM_NVN_SYNC_EARLY) bind a scratch copy as UB_SNAP / SB_SNAP / VB_SNAP do, the
+// rest in place. Run DM_NVN_WB=1 (with DM_NVN_WB_PROBE=1) a few seconds first to learn the blocks; a range with an opaque GPU write pending stays in place (vka_tex_gw_read)
+static int wb_copy(uint64_t addr, uint64_t len) { return len && VKA_ENV("DM_NVN_WB_COPY", 0) && nvn_dirty_wb_hot((const void *)(uintptr_t)addr, (size_t)len); }
 static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
     if (!size || size > V.ub_range) size = size ? V.ub_range : 65536 < V.ub_range ? 65536 : V.ub_range;
     VkBuffer b; VkDeviceSize o;
@@ -1550,6 +1554,7 @@ static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
     // the GPU still runs the frame (DM_NVN_SYNC_EARLY lets it work one frame ahead: TotK's ground and shadows flickered, 2026-11-19). A range with an opaque GPU write
     // pending binds in place. =2: no reuse (a copy per binding, the first build); =3: invalidate all cached copies on any GPU write (f7462e1b)
     int snap = run ? VKA_ENV("DM_VK_UB_SNAP", DM_GAME_PROGRAM_ID == UINT64_C(0x0100F2C0115B6000)) : 0;
+    if (!snap && run && wb_copy(addr, run < size ? run : size)) snap = 1;   // DM_NVN_WB_COPY
     if (snap) {
         uint64_t vka_tex_gw_seq(void), vka_sub_n(void);
         // a copy is reused for the same range within a submission while no recorded GPU write overlaps it (TotK: ~5,900 copies a frame without reuse, ~2,035 with global invalidation)
@@ -2032,6 +2037,7 @@ static void hot_copy(uint64_t key, int st, const vka_res *r, VkDescriptorBufferI
 // 2026-11-22). A range with a GPU write pending (vka_tex_gw_read 0) stays in place: copying GPU results froze them (DKB black, 2026-11-19)
 static void sb_snap(uint64_t addr, VkDescriptorBufferInfo *bi) {
     int kb = VKA_ENV("DM_VK_SB_SNAP", 0); VkBuffer b; VkDeviceSize o; vka_span s;
+    if (!kb && wb_copy(addr, bi->range)) kb = 1024;   // DM_NVN_WB_COPY
     if (!kb || bi->range < 4) return;
     if (bi->range > (VkDeviceSize)(kb == 1 ? 64 : kb) << 10) { g_sb_snap_big++; return; }
     if (!vka_addr_run(addr, 1, &b, &o) || b != bi->buffer || o != bi->offset) return;   // not in place (already a copy)
@@ -2704,6 +2710,7 @@ static void vin_build(const vka_dstate *d, const vka_shader *vs, vka_gkey *k) {
 // with DM_VK_UB_SNAP alone, 2026-11-21). A range with an opaque GPU write pending binds in place. A copy is reused within a submission while no GPU write overlaps it
 static int vb_snap(uint64_t addr, uint64_t sz, VkBuffer *b, VkDeviceSize *o) {
     int kb = VKA_ENV("DM_VK_VB_SNAP", 0);
+    if (!kb && wb_copy(addr, sz)) kb = 1024;   // DM_NVN_WB_COPY
     if (!kb || !sz) return 0;
     if (sz > (kb == 1 ? 256 : (uint64_t)kb) << 10) { g_vb_snap_big++; return 0; }
     uint64_t vka_tex_gw_seq(void);
@@ -4204,7 +4211,8 @@ eo_after_tex_masks:;
         } else if (!vka_addr(di->ibuf, ind ? isz : isz * (uint64_t)(di->count > 0 ? di->count : 1), &ib, &io, NULL) || io % isz) SKIPD(VKS_GUESTMEM, "index buffer at %#llx is not in placed guest RAM: skipped", (unsigned long long)di->ibuf);
         VkBuffer pb; VkDeviceSize po;   // DM_VK_VB_SNAP: only indices bound in place (not the widened 8-bit copy)
         if (!ind && di->count > 0 && !(vka_addr_run(di->ibuf, 1, &pb, &po) && pb == ib && po == io && vb_snap(di->ibuf, isz * (uint64_t)di->count, &ib, &io)))
-            race_add(0, 0, 0, di->ibuf, isz * (uint64_t)di->count, ib, io, 8);   // DM_VK_RACE (only when bound in place)
+            { race_add(0, 0, 0, di->ibuf, isz * (uint64_t)di->count, ib, io, 8);   // DM_VK_RACE (only when bound in place)
+              if (nvn_dirty_wb_active()) nvn_dirty_wb_read((const void *)(uintptr_t)di->ibuf, (size_t)(isz * (uint64_t)di->count), vka_sub_n()); }   // DM_NVN_WB: index buffers read in place too
         const gsbp_rec *gr = ind && !sh[2] && gsbp_on() ? gsbp_find(ind) : NULL;
         if (gr) {   // the chunk's own indices, every triangle (DM_VK_GS_BYPASS)
             VkBuffer gb; VkDeviceSize go; VkIndexType gt = gr->itype == 0 ? VK_INDEX_TYPE_UINT8 : gr->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;

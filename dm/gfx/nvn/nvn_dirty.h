@@ -30,6 +30,7 @@ void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_
 void nvn_dirty_wb_read(const void *addr, size_t len, uint64_t sub);   // the replay binds [addr, addr + len) in place in submission sub
 void nvn_dirty_wb_gpuwrite(const void *addr, size_t len, uint64_t sub, uint64_t key);   // DM_NVN_WB=2/3: submission sub writes [addr, addr + len) (key: the shader, or a tag)
 void nvn_dirty_gw_arm(uint64_t base, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t sub));   // DM_NVN_WB=2/3, at an early answer whose fence before is base
-int nvn_dirty_wb_active(void);                                        // 1 once armed
+int nvn_dirty_wb_active(void);
+int nvn_dirty_wb_hot(const void *addr, size_t len);                 // DM_NVN_WB_COPY: a block of the range is hot (a write into it waited for the GPU)                                        // 1 once armed
 extern _Thread_local int nvn_dirty_wb_nowait;                         // set on the thread that publishes fences: its writes never wait
 void nvn_dirty_debug(const void *span, const void *addr, size_t len, uint64_t stamp, char *out, size_t n);   // diagnostics: the range and page states behind a span

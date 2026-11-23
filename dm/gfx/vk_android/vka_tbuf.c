@@ -65,6 +65,8 @@ VkBufferView vka_tbuf_view(int id, int writes) {
         return VK_NULL_HANDLE;
     }
     if (writes) { extern _Thread_local uint64_t vka_gw_key; vka_gw_key = 0xC0B3000000000000ull | (uint64_t)(uint32_t)id; }   // DM_NVN_WB=2/3: a buffer texture stored to (tag C0B3, its ID)
+    else { int nvn_dirty_wb_active(void); void nvn_dirty_wb_read(const void *, size_t, uint64_t); uint64_t vka_sub_n(void);
+           if (nvn_dirty_wb_active()) nvn_dirty_wb_read((const void *)(uintptr_t)t.addr, (size_t)range, vka_sub_n()); }   // DM_NVN_WB: a buffer texture read in place
     if (writes) vka_tex_gw_opaque(t.addr, range);   // the shader may store into the memory: images over it are uploaded again (vka_tex.c)
     uint64_t now = vka_frame();
     pthread_mutex_lock(&g_mu);

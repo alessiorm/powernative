@@ -264,6 +264,13 @@ static wb_ent *wb_find(uintptr_t blk, int add) {   // (the fault path calls it w
     return NULL;
 }
 int nvn_dirty_wb_active(void) { return atomic_load_explicit(&g_wb_on, memory_order_relaxed); }
+int nvn_dirty_wb_hot(const void *addr, size_t len) {   // DM_NVN_WB_COPY: a 64 KB block of the range had a write held by the barrier (hot; learnt while DM_NVN_WB=1 ran)
+    if (!nvn_dirty_wb_active() || !len) return 0;
+    uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
+    if (b1 - b0 > 63) b1 = b0 + 63;
+    for (uintptr_t b = b0; b <= b1; b++) { wb_ent *e = wb_find(b, 0); if (e && atomic_load_explicit(&e->hot, memory_order_relaxed)) return 1; }
+    return 0;
+}
 void nvn_dirty_wb_read(const void *addr, size_t len, uint64_t sub) {
     if (!nvn_dirty_wb_active() || !len) return;
     uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
