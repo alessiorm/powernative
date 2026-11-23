@@ -629,7 +629,8 @@ static VkPipelineStageFlags g_ct_src; static VkAccessFlags g_ct_acc;
 static const char *const g_ct_kind[13] = {"Dispatch", "DispatchBase", "DispatchIndirect", "CopyBuffer", "UpdateBuffer", "FillBuffer", "CopyBufferToImage",
                                           "CopyImageToBuffer", "CopyImage", "BlitImage", "ResolveImage", "ClearColorImage", "ClearDepthStencilImage"};
 static uint64_t g_ind_snaps;   // indirect arguments bound as copies (DM_NVN_WB_COPY, ind_snap)
-static uint64_t g_ub_snaps, g_ub_snap_hits;   // uniform buffers bound as snapshot copies (DM_VK_UB_SNAP, vka_rp_bar_stats)
+static uint64_t g_ub_snaps, g_ub_snap_hits, g_ub_snap_xhits, g_ub_snap_bytes, g_ub_snap_ns;   // uniform buffers bound as snapshot copies (DM_VK_UB_SNAP, vka_rp_bar_stats): copies, reused (by a later submission), bytes and ns copying
+static uint64_t snap_hash(const uint8_t *p, uint64_t n) { uint64_t h = 1469598103934665603ull, v, i = 0; for (; i + 8 <= n; i += 8) { memcpy(&v, p + i, 8); h = (h ^ v) * 1099511628211ull; } for (; i < n; i++) h = (h ^ p[i]) * 1099511628211ull; return h | 1; }   // (never 0: no hash)
 static uint64_t g_vb_snaps, g_vb_snap_hits, g_vb_snap_bytes, g_vb_snap_big, g_vb_snap_gpu;   // DM_VK_VB_SNAP: copies, reused, bytes copied, too large, GPU write pending (in place)
 static uint64_t g_sb_snaps, g_sb_snap_bytes, g_sb_snap_big, g_sb_snap_gpu;   // DM_VK_SB_SNAP: copies, bytes copied, too large, GPU write pending (in place)
 static uint64_t g_ct_n[13], g_ct_seen[13];   // barriers made before each kind of command, and those commands (vka_rp_bar_stats)
@@ -1288,7 +1289,9 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
     { char t[400]; int k = 0; for (int i = 0; i < 13; i++) if (g_ct_seen[i]) { k += snprintf(t + k, sizeof t - k, " %s %.1f/%.1f", g_ct_kind[i], g_ct_n[i] / frames, g_ct_seen[i] / frames); if (k >= (int)sizeof t) break; }
       if (frames > 0 && k && (pb_now() == 5 || pb_now() == 6)) VLOG("compute / transfer barriers per frame (DM_VK_PASS_BAR=%d), made / commands:%s", pb_now(), t);
       memset(g_ct_n, 0, sizeof g_ct_n); memset(g_ct_seen, 0, sizeof g_ct_seen); }
-    if (frames > 0 && g_ub_snaps) { VLOG("uniform buffer snapshots per frame (DM_VK_UB_SNAP): %.1f copied, %.1f reused", g_ub_snaps / frames, g_ub_snap_hits / frames); g_ub_snaps = g_ub_snap_hits = 0; }
+    if (frames > 0 && g_ub_snaps) { VLOG("uniform buffer snapshots per frame (DM_VK_UB_SNAP / DM_NVN_WB_COPY): %.1f copied (%.0f KB, %.2f ms), %.1f reused (%.1f by a later submission, DM_VK_SNAP_XSUB)",
+                                         g_ub_snaps / frames, g_ub_snap_bytes / 1024.0 / frames, g_ub_snap_ns / 1e6 / frames, g_ub_snap_hits / frames, g_ub_snap_xhits / frames);
+                                    g_ub_snaps = g_ub_snap_hits = g_ub_snap_xhits = g_ub_snap_bytes = g_ub_snap_ns = 0; }
     if (frames > 0 && (g_sb_snaps || g_sb_snap_big || g_sb_snap_gpu)) { VLOG("read-only storage snapshots per frame (DM_VK_SB_SNAP): %.1f copied (%.0f KB), %.1f too large, %.1f GPU-written: in place", g_sb_snaps / frames, g_sb_snap_bytes / frames / 1024, g_sb_snap_big / frames, g_sb_snap_gpu / frames); g_sb_snaps = g_sb_snap_bytes = g_sb_snap_big = g_sb_snap_gpu = 0; }
     if (frames > 0 && (g_vb_snaps || g_vb_snap_big)) { VLOG("vertex/index snapshots per frame (DM_VK_VB_SNAP): %.1f copied (%.0f KB), %.1f reused, %.1f too large, %.1f GPU-written: in place", g_vb_snaps / frames, g_vb_snap_bytes / frames / 1024, g_vb_snap_hits / frames, g_vb_snap_big / frames, g_vb_snap_gpu / frames);
     if (frames > 0 && g_ind_snaps) { VLOG("indirect argument copies per frame (DM_NVN_WB_COPY): %.1f", g_ind_snaps / frames); g_ind_snaps = 0; }
@@ -1546,7 +1549,7 @@ static inline uint64_t addr_run_mru2(seg_mru mru[32][2], uint64_t addr, uint64_t
 // DM_NVN_WB_COPY=1 (live, default 0): uniform buffers, read-only storage buffers, vertex streams and index buffers in a hot block (one where DM_NVN_WB=1 held a game write
 // for the GPU: DKB rewrites them while the frame before still reads them in place under DM_NVN_SYNC_EARLY) bind a scratch copy as UB_SNAP / SB_SNAP / VB_SNAP do, the
 // rest in place. Run DM_NVN_WB=1 (with DM_NVN_WB_PROBE=1) a few seconds first to learn the blocks; a range with an opaque GPU write pending stays in place (vka_tex_gw_read)
-static int wb_copy(uint64_t addr, uint64_t len) { return len && VKA_ENV("DM_NVN_WB_COPY", 0) && nvn_dirty_wb_hot((const void *)(uintptr_t)addr, (size_t)len); }
+static int wb_copy(uint64_t addr, uint64_t len) { return len && (VKA_ENV("DM_NVN_WB_COPY", 0) || nvn_dirty_wb_auto(-1)) && nvn_dirty_wb_hot((const void *)(uintptr_t)addr, (size_t)len); }   // (DM_NVN_WB_AUTO past its learning too)
 // Indirect arguments (draw records, the count of an indirect-count draw, dispatch groups) the GPU reads in place: noted with the barrier (DM_NVN_WB) and, in a hot block
 // under DM_NVN_WB_COPY, bound as a scratch copy. DKB's effects (lasers, the "!", sky swirls) went missing for a frame with the rest fixed: their arguments were rewritten
 // for the next frame while the frame before still read them (2026-11-23). A range with an opaque GPU write pending stays in place (vka_tex_gw_read)
@@ -1564,23 +1567,36 @@ static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
     // DM_VK_UB_SNAP=1 (live, default 1 for TotK, else 0): the buffer binds a scratch copy of its bytes as the GPU will read them here (vka_tex_gw_read), so the game may rewrite it while
     // the GPU still runs the frame (DM_NVN_SYNC_EARLY lets it work one frame ahead: TotK's ground and shadows flickered, 2026-11-19). A range with an opaque GPU write
     // pending binds in place. =2: no reuse (a copy per binding, the first build); =3: invalidate all cached copies on any GPU write (f7462e1b)
-    int snap = run ? VKA_ENV("DM_VK_UB_SNAP", DM_GAME_PROGRAM_ID == UINT64_C(0x0100F2C0115B6000)) : 0;
-    if (!snap && run && wb_copy(addr, run < size ? run : size)) snap = 1;   // DM_NVN_WB_COPY
+    int snap = run ? VKA_ENV("DM_VK_UB_SNAP", DM_GAME_PROGRAM_ID == UINT64_C(0x0100F2C0115B6000)) : 0, wc = 0;
+    if (!snap && run && wb_copy(addr, run < size ? run : size)) snap = wc = 1;   // DM_NVN_WB_COPY
     if (snap) {
-        uint64_t vka_tex_gw_seq(void), vka_sub_n(void);
-        // a copy is reused for the same range within a submission while no recorded GPU write overlaps it (TotK: ~5,900 copies a frame without reuse, ~2,035 with global invalidation)
-        static struct { uint64_t addr, sz, seq, sub; vka_span s; } cache[1024];
+        uint64_t vka_tex_gw_seq(void), vka_sub_n(void), now_ns(void);
+        // a copy is reused for the same range within a submission while no recorded GPU write overlaps it (TotK: ~5,900 copies a frame without reuse, ~2,035 with global invalidation).
+        // DM_VK_SNAP_XSUB (live; unset: on for DM_NVN_WB_COPY's copies, off for DM_VK_UB_SNAP's; 0 off, 1 on for both): later submissions reuse it too, while no GPU write overlaps
+        // it, the range's bytes in guest memory still hash as the copy (a game write since makes a new one) and its scratch block can be held (vka_scratch_hold). DKB under WB_COPY
+        // took ~3,600 copies a frame, the same ranges again in each of its ~14 submissions (2026-11-23). Only within 32 submissions of the copy (s0): a held block stays out of use
+        // that long (copies of data unchanged for many frames would keep their blocks for good). Two-way: slots h and h + 1, the older submission's replaced
+        static struct { uint64_t addr, sz, seq, sub, s0, h; vka_span s; } cache[4096];
         uint64_t sz = run < size ? run : size, seq = vka_tex_gw_seq(), sub = vka_sub_n(); vka_span s;
-        unsigned h = (unsigned)(((addr >> 4) ^ sz) * 0x9E3779B1u) >> 22;
-        if (cache[h].addr == addr && cache[h].sz == sz && cache[h].sub == sub && snap != 2) {
-            if (cache[h].seq == seq || (snap != 3 && vka_tex_gw_clean_since(addr, sz, cache[h].seq))) {
-                cache[h].seq = seq;
-                g_ub_snap_hits++; *bi = (VkDescriptorBufferInfo){cache[h].s.buf, cache[h].s.off, sz}; return 1;
+        int xs = VKA_ENV("DM_VK_SNAP_XSUB", -1); xs = xs < 0 ? wc : xs;
+        unsigned h = ((unsigned)(((addr >> 4) ^ sz) * 0x9E3779B1u) >> 20) & ~1u, k = h;
+        for (unsigned j = h; j <= (h | 1); j++) { if (cache[j].addr == addr && cache[j].sz == sz) { k = j; break; } if (cache[j].sub < cache[k].sub) k = j; }
+        if (cache[k].addr == addr && cache[k].sz == sz && snap != 2) {
+            int ok = cache[k].seq == seq || (snap != 3 && vka_tex_gw_clean_since(addr, sz, cache[k].seq));
+            int x = ok && cache[k].sub != sub;
+            if (x) ok = xs && cache[k].h && sub - cache[k].s0 < 32 && vka_addr(addr, sz, NULL, NULL, NULL) && snap_hash((const uint8_t *)(uintptr_t)addr, sz) == cache[k].h && vka_scratch_hold(&cache[k].s);
+            if (ok) {
+                cache[k].seq = seq; cache[k].sub = sub; g_ub_snap_hits++; g_ub_snap_xhits += (uint64_t)x;
+                *bi = (VkDescriptorBufferInfo){cache[k].s.buf, cache[k].s.off, sz}; return 1;
             }
-            cache[h].addr = 0;
+            cache[k].addr = 0;
         }
+        uint64_t t0 = now_ns();
         if (vka_scratch(sz, V.ub_align, &s) && vka_tex_gw_read(addr, sz, s.ptr)) {
-            g_ub_snaps++; cache[h].addr = addr; cache[h].sz = sz; cache[h].seq = seq; cache[h].sub = sub; cache[h].s = s;
+            g_ub_snaps++; g_ub_snap_bytes += sz;
+            cache[k].addr = addr; cache[k].sz = sz; cache[k].seq = seq; cache[k].sub = cache[k].s0 = sub; cache[k].s = s;
+            cache[k].h = xs && vka_addr(addr, sz, NULL, NULL, NULL) ? snap_hash(s.ptr, sz) : 0;   // (of the copy: the game may write the guest bytes meanwhile)
+            g_ub_snap_ns += now_ns() - t0;
             *bi = (VkDescriptorBufferInfo){s.buf, s.off, sz}; return 1; }
     }
     if (UB.n && ub_overlaps(addr, run ? run : size)) {

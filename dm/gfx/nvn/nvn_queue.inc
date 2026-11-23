@@ -448,7 +448,18 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
     // DM_NVN_SYNC_EARLY=1 (live; default on for TotK, with DM_VK_UB_SNAP: cave 33-34 -> 41-43 fps, no flicker. DKB: off, its dot-dither fade flickers black, UB_SNAP, UB_HOT and DM_NVN_WB did not fix it, 2026-11-19): a wait on the frame before's fence waits for the one before it instead, so the game's next frame overlaps
     // the GPU by one frame. DKB waits ~15 ms a frame for the frame it just submitted, the GPU idle during its ~13 ms CPU: 23-25 -> 30 fps, picture checked (2026-11-19)
     { static _Atomic uint64_t prev; const char *e=getenv("DM_NVN_SYNC_EARLY");
-      if(timeout && age==1 && (e && *e ? *e=='1' : DM_GAME_PROGRAM_ID==UINT64_C(0x0100F2C0115B6000))) { uint64_t f=atomic_exchange(&prev,fence); int ok=f && f<fence ? mtl_wait(f,timeout) : 1;
+      // DM_NVN_WB_AUTO=1 (live, default 0): DKB's recipe without switching by hand (2026-11-23: 21.5 -> 26.3-27.5 fps, DK and plants clean). With DM_NVN_SYNC_EARLY (which it turns on
+      // unless that is set), the first 10 s after it is on learn the hot blocks (DM_NVN_WB=1, DM_NVN_WB_PROBE=1), then only GPU-written blocks hold writes and hot blocks bind
+      // copies (DM_NVN_WB=4, DM_NVN_WB_COPY=1), a log line at each step. A set DM_NVN_WB wins; turned off or overridden, the next time it is on learns again
+      const char *wa=getenv("DM_NVN_WB_AUTO"), *w=getenv("DM_NVN_WB"); int au=wa && *wa=='1' && !(w && *w); static _Atomic uint64_t au_t0; static _Atomic int au_ph;   // 1 learning, 2 copying
+      if(!au && atomic_load_explicit(&au_ph,memory_order_relaxed) && atomic_exchange(&au_ph,0)) { atomic_store(&au_t0,0); nvn_dirty_wb_auto(0); LOG("write barrier auto (DM_NVN_WB_AUTO): off, DM_NVN_WB_COPY's copies of hot blocks stop"); }
+      if(timeout && age==1 && (e && *e ? *e=='1' : au || DM_GAME_PROGRAM_ID==UINT64_C(0x0100F2C0115B6000))) { uint64_t f=atomic_exchange(&prev,fence); int ok=f && f<fence ? mtl_wait(f,timeout) : 1;
+        unsigned apn=0;   // DM_NVN_WB_AUTO learning: every answer probes
+        if(au) { uint64_t t=now_ns(), z=0; int ph=0; atomic_compare_exchange_strong(&au_t0,&z,t);
+          if(atomic_compare_exchange_strong(&au_ph,&ph,1)) LOG("write barrier auto (DM_NVN_WB_AUTO): learning the hot blocks for 10 s (DM_NVN_WB=1, DM_NVN_WB_PROBE=1)");
+          ph=1; if(t-atomic_load(&au_t0)>=10000000000ull && atomic_compare_exchange_strong(&au_ph,&ph,2))
+            LOG("write barrier auto (DM_NVN_WB_AUTO): learnt %d hot blocks; now DM_NVN_WB=4 with DM_NVN_WB_COPY=1",nvn_dirty_wb_auto(1));
+          if(atomic_load(&au_ph)==2) w="4"; else { w="1"; apn=1; } }
         // DM_NVN_EARLY_WB=1 (live, default 0): the early answer also waits for the frame before's last copy-back of a linear texture into guest memory (vka_tex_writeback), as the game reads it
         // on the CPU after this wait: DKB reads a 320x180 R16F texture (two in turn) and a 1x1 one each frame; read before the copy, it is two frames old (its dot-dither fade flickers black, 2026-11-22)
         const char *ew=getenv("DM_NVN_EARLY_WB"); if(ok && ew && *ew=='1') { uint64_t vka_wb_fence_in(uint64_t,uint64_t); uint64_t w=vka_wb_fence_in(f,fence);
@@ -462,8 +473,8 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
           if(++sn>=300) { LOG("early answers (DM_NVN_EARLY_WAIT_SUB=%lu): %.2f ms waited each, the frame before had %.1f fences on average",wk,sns/1e6/sn,(double)sfn/sn); sn=sns=sfn=0; } }
         // DM_NVN_WB=1 (live, default 0): a write barrier holds the game's writes into memory the GPU still reads for fence (nvn_dirty.c "Write barrier"); DM_NVN_WB_PROBE (default 32): every n-th answer looks for new blocks
         // DM_NVN_WB=2: the GPU-write trap instead (the game's reads and writes into memory the frame before's submissions still write, nvn_dirty.c "GPU-write trap"); 3: both
-        const char *w=getenv("DM_NVN_WB"); if(ok && w && (*w=='2' || *w=='3' || *w=='4')) { uint64_t vka_done(void), vka_sub_fence(uint64_t); nvn_dirty_gw_arm(f, vka_done, vka_sub_fence, *w=='4'); }   // 4: the game's writes into blocks the frame before still writes wait for it (reads free)
-        if(w && (*w=='1' || *w=='3')) { static unsigned k; const char *pe=getenv("DM_NVN_WB_PROBE"); unsigned pn=pe && *pe ? (unsigned)strtoul(pe,NULL,0) : 32;
+        if(ok && w && (*w=='2' || *w=='3' || *w=='4')) { uint64_t vka_done(void), vka_sub_fence(uint64_t); nvn_dirty_gw_arm(f, vka_done, vka_sub_fence, *w=='4'); }   // 4: the game's writes into blocks the frame before still writes wait for it (reads free)
+        if(w && (*w=='1' || *w=='3')) { static unsigned k; const char *pe=getenv("DM_NVN_WB_PROBE"); unsigned pn=apn ? apn : pe && *pe ? (unsigned)strtoul(pe,NULL,0) : 32;
           uint64_t vka_done(void), vka_sub_fence(uint64_t); nvn_dirty_wb_arm(fence, pn && !(k++ % pn), vka_done, vka_sub_fence); }
         return ok; } }
     if(!timeout || !nq_sw_on()) return mtl_wait(fence,timeout==UINT64_MAX?timeout:elapsed>=timeout?0:timeout-elapsed);

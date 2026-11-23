@@ -224,8 +224,9 @@ int vka_crumbs_level(void);
 void vka_after(uint64_t fence, void (*fn)(void *), void *arg);   // deferred destruction: fn(arg) once fence is done
 
 // Host-visible scratch memory for one submission (uploads, deswizzled texels, readbacks); valid until the submission's fence
-typedef struct { VkBuffer buf; uint8_t *ptr; VkDeviceSize off; } vka_span;
+typedef struct { VkBuffer buf; uint8_t *ptr; VkDeviceSize off; uint64_t gen; } vka_span;   // gen: the use of its scratch block (vka_scratch_hold), 0 outside vka_scratch
 int vka_scratch(VkDeviceSize n, VkDeviceSize align, vka_span *out);
+int vka_scratch_hold(const vka_span *s);           // a span of an earlier submission used again: 1 = its block still holds it and now retires with the submission being recorded
 void vka_scratch_retire(uint64_t fence);            // everything handed out since the last call belongs to fence
 // Upload batches (vka_dev.c): a new image's first content recorded into a command buffer of its own, whose staging retires on its own completion. Replay thread only.
 // vka_up_begin: the open batch (begun when none; NULL = none, record into the submission), and vka_scratch on this thread takes the batch's staging until vka_up_end.

@@ -1048,8 +1048,8 @@ static void *completion_main(void *arg) {
 // Blocks of host-visible memory handed out linearly. Two owners: the submission being recorded (class 0: the blocks retire at its fence, vka_scratch_retire) and the
 // open upload batch (class 1, while vka_scr_up is set on the calling thread: the blocks retire at the batch's value on the upload timeline, vka_up_flush). A block goes
 // back to use once that value is reached
-typedef struct sblk { struct sblk *next; VkBuffer buf; VkDeviceMemory mem; uint8_t *ptr; VkDeviceSize size, used; uint64_t fence, t; int up; } sblk;   // t: when it was last retired
-static sblk *g_open[2], *g_busy;
+typedef struct sblk { struct sblk *next; VkBuffer buf; VkDeviceMemory mem; uint8_t *ptr; VkDeviceSize size, used; uint64_t fence, t, gen; int up; } sblk;   // t: when it was last retired; gen: this use (from 1, unique)
+static sblk *g_open[2], *g_busy; static uint64_t g_sgen;
 static _Atomic uint64_t g_scratch_bytes; static _Atomic uint32_t g_scratch_n;
 static pthread_mutex_t g_smu = PTHREAD_MUTEX_INITIALIZER;
 _Thread_local int vka_scr_up;
@@ -1115,9 +1115,9 @@ int vka_scratch(VkDeviceSize n, VkDeviceSize align, vka_span *out) {
         sblk_trim(done, udone);
         if (!b) b = sblk_new(n > (16u << 20) ? (n + 0xFFFF) & ~(VkDeviceSize)0xFFFF : 16u << 20);
         if (!b) { pthread_mutex_unlock(&g_smu); return 0; }
-        b->used = 0; b->up = c; b->next = g_open[c]; g_open[c] = b; o = 0;
+        b->used = 0; b->up = c; b->gen = ++g_sgen; b->next = g_open[c]; g_open[c] = b; o = 0;
     }
-    b->used = o + n; *out = (vka_span){b->buf, b->ptr + o, o};
+    b->used = o + n; *out = (vka_span){b->buf, b->ptr + o, o, b->gen};
     if (c) g_ubytes += n;
     pthread_mutex_unlock(&g_smu);
     return 1;
@@ -1129,6 +1129,23 @@ static void retire(int c, uint64_t value) {
     pthread_mutex_unlock(&g_smu);
 }
 void vka_scratch_retire(uint64_t fence) { retire(0, fence); }
+// DM_NVN_WB_COPY's copies are reused by later submissions (vka_draw.c ubo_desc): a span's block, retired with the fence of the submission that took it, could be taken again
+// (used reset, gen changed) while a later one still reads it. A retired block of the same use goes back with this submission's blocks, so it retires with its fence again
+int vka_scratch_hold(const vka_span *s) {
+    if (!s->gen) return 0;
+    pthread_mutex_lock(&g_smu);
+    int ok = 0;
+    for (sblk *b = g_open[0]; b; b = b->next) if (b->buf == s->buf) { ok = b->gen == s->gen; goto out; }
+    for (sblk **pp = &g_busy; *pp; pp = &(*pp)->next) if ((*pp)->buf == s->buf) {
+        sblk *b = *pp; if (b->gen != s->gen || b->up) goto out;
+        *pp = b->next; ok = 1;
+        if (g_open[0]) { b->next = g_open[0]->next; g_open[0]->next = b; } else { b->next = NULL; g_open[0] = b; }   // (behind the open block: it is the one handed out from)
+        goto out;
+    }
+out:
+    pthread_mutex_unlock(&g_smu);
+    return ok;
+}
 
 // ---------- Upload batches ----------
 // The first content of an image the replay makes (its upload from guest memory, or its clear) is recorded into a command buffer of its own, an upload batch, instead of

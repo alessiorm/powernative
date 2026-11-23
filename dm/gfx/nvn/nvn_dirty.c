@@ -264,6 +264,13 @@ static wb_ent *wb_find(uintptr_t blk, int add) {   // (the fault path calls it w
     return NULL;
 }
 int nvn_dirty_wb_active(void) { return atomic_load_explicit(&g_wb_on, memory_order_relaxed); }
+static _Atomic int g_wb_auto_copy;   // DM_NVN_WB_AUTO past its learning (nvn_queue.inc): the replay copies hot blocks as with DM_NVN_WB_COPY=1
+int nvn_dirty_wb_auto(int on) {
+    if (on < 0) return atomic_load_explicit(&g_wb_auto_copy, memory_order_relaxed);
+    atomic_store(&g_wb_auto_copy, on);
+    int nh = 0; for (int s = 0; s < WB_CAP; s++) nh += atomic_load_explicit(&g_wb[s].hot, memory_order_relaxed);
+    return nh;
+}
 int nvn_dirty_wb_hot(const void *addr, size_t len) {   // DM_NVN_WB_COPY: a 64 KB block of the range had a write held by the barrier (hot; learnt while DM_NVN_WB=1 ran)
     if (!nvn_dirty_wb_active() || !len) return 0;
     uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
