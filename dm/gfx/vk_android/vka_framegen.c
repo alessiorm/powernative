@@ -61,6 +61,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     if (atomic_load(&g_on) > 0) { atomic_store(&g_state, -1); reason("%s", "not in this build (built without NX_LSFG)"); vka_fps_fg(-1, 1); }
     return 0;
 }
+int vka_fg_frag_set(const vka_img *src, VkDescriptorSet *set) { (void)src; (void)set; return 0; }
 #else
 enum { NFG = 3 };
 static struct {
@@ -76,6 +77,7 @@ static struct {
     VkBuffer probe_buf; VkDeviceMemory probe_mem; uint8_t *probe_map, *probe_last; VkDeviceSize probe_stride; VkExtent2D probe_ext; uint64_t probe_last_count; uint32_t still;
     size_t fit_held, fit_pending; double fit_since; int fit_set;   // the refresh cap's held verdict (cap_hold)
     int auto_flow, af_user, af_dir; double af_since, fg_ms, fg_at;   // the flow the GPU time allows (autoflow), the GPU time's average and when it was last measured
+    int frag; size_t frag_ng; uint64_t frag_count;   // DM_LSFG_FRAG: the last game frame's generated frames are left to the present's fragment pass (vka_fg_frag_set)
 } F;
 
 static double mono_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
@@ -127,7 +129,7 @@ static void teardown(void) {
     free(F.probe_last);
     F.probe_buf = VK_NULL_HANDLE; F.probe_mem = VK_NULL_HANDLE; F.probe_map = F.probe_last = NULL; F.probe_last_count = 0; F.still = 0;
     for (int i = 0; i < NFG; i++) F.fr[i].probed = 0;
-    F.fit_set = 0; F.fit_since = 0; F.fg_ms = 0; F.fg_at = 0;
+    F.fit_set = 0; F.fit_since = 0; F.fg_ms = 0; F.fg_at = 0; F.frag = 0;
 }
 
 // The still-picture check (DM_LSFG_STILL=0: off, live). Between two identical game frames frame generation makes identical frames: GPU time and power for nothing (a paused
@@ -324,6 +326,11 @@ static void fg_dump(unsigned k, uint64_t count, size_t ng) {
     if (mem) vk.vkFreeMemory(V.dev, mem, NULL);
 }
 
+// vka_present.c present_one: generated frame src is left to the present's fragment pass (DM_LSFG_FRAG), which draws it with *set (the generate pass's). Present thread
+int vka_fg_frag_set(const vka_img *src, VkDescriptorSet *set) {
+    for (size_t g = 0; F.frag && F.chain && g < F.frag_ng && g < LSFG_MAX_GENERATIONS; g++) if (src == F.out[g]) { *set = lsfg_chain_gen_set(F.chain, F.frag_count, F.frag_ng, g); return 1; }
+    return 0;
+}
 int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence, int format, vka_img **gen, double *hold, double *out_period) {
     settings_init();
     *hold = 0; *out_period = 0;
@@ -488,7 +495,12 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
         vk.vkCmdBlitImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, lsfg_chain_input(F.chain, count), VK_IMAGE_LAYOUT_GENERAL, 1, &b, fit ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     }
     if (warm) lsfg_chain_shared(F.chain, cb, count);
-    if (ng) lsfg_chain_generate(F.chain, cb, count, ng, in_order);
+    // DM_LSFG_FRAG=1 (live, default 0): the generate pass is left to the present, which draws each generated frame with it straight into the swapchain image (vka_present.c
+    // vka_present_frag_ready, lsfg_frag.c): the frame's own RGBA8 image is neither written here nor read by the copy. Not with DM_VK_SWAP_RB (the copy swizzles the window
+    // texture's view; the pass writes what it computes). The GPU time below (and autoflow, DM_LSFG_GPUTIME) then leaves generate out; DM_LSFG_DUMP's gen images are stale
+    int vka_present_frag_ready(VkDescriptorSetLayout dsl, const uint32_t *code, size_t bytes);
+    int frag = ng && VKA_ENV("DM_LSFG_FRAG", 0) && !vka_swap_rb() && F.mods.frag.nwords && vka_present_frag_ready(lsfg_chain_gen_layout(F.chain), F.mods.frag.words, F.mods.frag.nwords * 4u);
+    if (ng) lsfg_chain_generate(F.chain, cb, count, ng, in_order, frag);
     if (timed) T.write(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, T.qp, 2 * k + 1);
     F.fr[k].timed = timed; F.fr[k].serial = in_order; F.fr[k].ng = ng; F.fr[k].flow = F.flow; F.fr[k].cgen = F.cgen;
     vka_barrier(cb);   // the outputs for the presents after this
@@ -521,6 +533,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     if (r) { vk.vkDestroyFence(V.dev, F.fr[k].fence, NULL); VkFenceCreateInfo sfi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT}; vk.vkCreateFence(V.dev, &sfi, NULL, &F.fr[k].fence); }   // (reset and never submitted: the slot's next wait would not end)
     F.fr[k].held = im;   // the window texture stays alive until this submission is done
     if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("frame generation submission %d", r); ng = 0; F.fr[k].timed = 0; F.fr[k].probed = 0; }
+    F.frag = frag && ng; F.frag_ng = ng; F.frag_count = count;
     { static int last, left; int d = VKA_ENV("DM_LSFG_DUMP", 0);   // (see fg_dump)
       if (d != last) { last = d; left = d > 0 ? d : 0; }
       if (left > 0 && ng) { left--; fg_dump(k, count, ng); } }
