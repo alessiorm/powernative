@@ -5,6 +5,7 @@
 // until the shader side lands. Every transfer op is followed by a full memory barrier: correct, not fast
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "../nvn/nvn_dirty.h"
 #include "vka_hangparts.h"
 #include "../nvn/nvn_mtl.h"
 #include "../nvn/nvn_timestamp.h"
@@ -1130,6 +1131,7 @@ void mtl_drain(void) { vka_pso_pause(1); vka_pso_save(1); mtl_present_flush(); m
 // ---------- Buffers ----------
 static void buf_copy(uint64_t src, uint64_t dst, uint64_t n) {
     vka_tex_gw_copy(src, dst, n);
+    if (nvn_dirty_wb_active()) nvn_dirty_wb_read((const void *)(uintptr_t)src, (size_t)n, vka_sub_n());   // DM_NVN_WB: the source is read in place when the copy runs
     while (n) {
         VkBuffer sb, db; VkDeviceSize so, dof;
         uint64_t a = vka_addr_run(src, n, &sb, &so), b = vka_addr_run(dst, n, &db, &dof), k = a < b ? a : b;
@@ -1411,7 +1413,8 @@ static void copy_bt(const p_copy_b2t *c, int to_tex, uint32_t size) {
     for (int z = 0; z < (is3d ? 1 : nz) && n < 64; z++)
         rg[n++] = (VkBufferImageCopy){(bounce ? s.off : o) + (is3d ? 0 : z * img), (uint32_t)(row / f->bpb * f->bw), (uint32_t)(img / row * f->bh),
             {asp, lv, is3d ? 0 : l0 + (uint32_t)c->r.zoffset + (uint32_t)z, 1}, {c->r.xoffset, c->r.yoffset, is3d ? c->r.zoffset : 0}, {(uint32_t)c->r.width, (uint32_t)c->r.height, is3d ? (uint32_t)nz : 1}};
-    if (to_tex) { vk.vkCmdCopyBufferToImage(g_cb, bounce ? s.buf : b, im->img, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)n, rg); vka_img_written(im); }
+    if (to_tex) { if (!k && nvn_dirty_wb_active()) nvn_dirty_wb_read((const void *)(uintptr_t)c->src, (size_t)span, vka_sub_n());   // DM_NVN_WB: a staging upload read in place
+                  vk.vkCmdCopyBufferToImage(g_cb, bounce ? s.buf : b, im->img, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)n, rg); vka_img_written(im); }
     else {
         { extern _Thread_local uint64_t vka_gw_key; vka_gw_key = 0xC0B2000000000000ull | c->tex->serial; }   // DM_NVN_WB=2/3: a texture -> buffer copy (tag C0B2, its serial)
         vka_tex_gw_opaque(c->src, span);

@@ -628,6 +628,7 @@ void vka_def_clear_full(VkCommandBuffer cb) { if (cb == g_cb && pb_now() == 6) {
 static VkPipelineStageFlags g_ct_src; static VkAccessFlags g_ct_acc;
 static const char *const g_ct_kind[13] = {"Dispatch", "DispatchBase", "DispatchIndirect", "CopyBuffer", "UpdateBuffer", "FillBuffer", "CopyBufferToImage",
                                           "CopyImageToBuffer", "CopyImage", "BlitImage", "ResolveImage", "ClearColorImage", "ClearDepthStencilImage"};
+static uint64_t g_ind_snaps;   // indirect arguments bound as copies (DM_NVN_WB_COPY, ind_snap)
 static uint64_t g_ub_snaps, g_ub_snap_hits;   // uniform buffers bound as snapshot copies (DM_VK_UB_SNAP, vka_rp_bar_stats)
 static uint64_t g_vb_snaps, g_vb_snap_hits, g_vb_snap_bytes, g_vb_snap_big, g_vb_snap_gpu;   // DM_VK_VB_SNAP: copies, reused, bytes copied, too large, GPU write pending (in place)
 static uint64_t g_sb_snaps, g_sb_snap_bytes, g_sb_snap_big, g_sb_snap_gpu;   // DM_VK_SB_SNAP: copies, bytes copied, too large, GPU write pending (in place)
@@ -1290,6 +1291,7 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
     if (frames > 0 && g_ub_snaps) { VLOG("uniform buffer snapshots per frame (DM_VK_UB_SNAP): %.1f copied, %.1f reused", g_ub_snaps / frames, g_ub_snap_hits / frames); g_ub_snaps = g_ub_snap_hits = 0; }
     if (frames > 0 && (g_sb_snaps || g_sb_snap_big || g_sb_snap_gpu)) { VLOG("read-only storage snapshots per frame (DM_VK_SB_SNAP): %.1f copied (%.0f KB), %.1f too large, %.1f GPU-written: in place", g_sb_snaps / frames, g_sb_snap_bytes / frames / 1024, g_sb_snap_big / frames, g_sb_snap_gpu / frames); g_sb_snaps = g_sb_snap_bytes = g_sb_snap_big = g_sb_snap_gpu = 0; }
     if (frames > 0 && (g_vb_snaps || g_vb_snap_big)) { VLOG("vertex/index snapshots per frame (DM_VK_VB_SNAP): %.1f copied (%.0f KB), %.1f reused, %.1f too large, %.1f GPU-written: in place", g_vb_snaps / frames, g_vb_snap_bytes / frames / 1024, g_vb_snap_hits / frames, g_vb_snap_big / frames, g_vb_snap_gpu / frames);
+    if (frames > 0 && g_ind_snaps) { VLOG("indirect argument copies per frame (DM_NVN_WB_COPY): %.1f", g_ind_snaps / frames); g_ind_snaps = 0; }
                                                       g_vb_snaps = g_vb_snap_hits = g_vb_snap_bytes = g_vb_snap_big = g_vb_snap_gpu = 0; }
     if (frames > 0 && g_why[0].f) {
         char w[800]; size_t k = 0; w[0] = 0;
@@ -1545,6 +1547,15 @@ static inline uint64_t addr_run_mru2(seg_mru mru[32][2], uint64_t addr, uint64_t
 // for the GPU: DKB rewrites them while the frame before still reads them in place under DM_NVN_SYNC_EARLY) bind a scratch copy as UB_SNAP / SB_SNAP / VB_SNAP do, the
 // rest in place. Run DM_NVN_WB=1 (with DM_NVN_WB_PROBE=1) a few seconds first to learn the blocks; a range with an opaque GPU write pending stays in place (vka_tex_gw_read)
 static int wb_copy(uint64_t addr, uint64_t len) { return len && VKA_ENV("DM_NVN_WB_COPY", 0) && nvn_dirty_wb_hot((const void *)(uintptr_t)addr, (size_t)len); }
+// Indirect arguments (draw records, the count of an indirect-count draw, dispatch groups) the GPU reads in place: noted with the barrier (DM_NVN_WB) and, in a hot block
+// under DM_NVN_WB_COPY, bound as a scratch copy. DKB's effects (lasers, the "!", sky swirls) went missing for a frame with the rest fixed: their arguments were rewritten
+// for the next frame while the frame before still read them (2026-11-23). A range with an opaque GPU write pending stays in place (vka_tex_gw_read)
+static void ind_snap(uint64_t addr, uint64_t n, VkBuffer *b, VkDeviceSize *o) {
+    if (!n || !nvn_dirty_wb_active()) return;
+    uint64_t vka_sub_n(void); vka_span s;
+    if (wb_copy(addr, n) && vka_scratch(n, 16, &s) && vka_tex_gw_read(addr, n, s.ptr)) { *b = s.buf; *o = s.off; g_ind_snaps++; return; }
+    nvn_dirty_wb_read((const void *)(uintptr_t)addr, (size_t)n, vka_sub_n());
+}
 static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
     if (!size || size > V.ub_range) size = size ? V.ub_range : 65536 < V.ub_range ? 65536 : V.ub_range;
     VkBuffer b; VkDeviceSize o;
@@ -4188,9 +4199,9 @@ eo_after_tex_masks:;
     } else if (dw) {
         if (ind) { VkBuffer b, cb; VkDeviceSize o, co; if (ind_peek(sh, ind, mdi, mdi_n, mdi_st, 0)) { g_skipped++; return; }
                    VRED_ONCE("indirect draws: outside vertex shaders, the driver segment's base instance (c0 + 0x644) reads the record's, not the GPU's");
-                   if (mdi_n) { if (mdi_ranges(ind, mdi, mdi_n, mdi_st, 16, &b, &o, &cb, &co)) vk.vkCmdDrawIndirectCount(g_cb, b, o, cb, co, mdi_n, mdi_st); else mdi_cpu(0, ind, mdi, mdi_n, mdi_st); }
+                   if (mdi_n) { if (mdi_ranges(ind, mdi, mdi_n, mdi_st, 16, &b, &o, &cb, &co)) { ind_snap(ind, (uint64_t)(mdi_n - 1) * mdi_st + 16, &b, &o); ind_snap(mdi, 4, &cb, &co); vk.vkCmdDrawIndirectCount(g_cb, b, o, cb, co, mdi_n, mdi_st); } else mdi_cpu(0, ind, mdi, mdi_n, mdi_st); }
                    else { if (!vka_addr(ind, 16, &b, &o, NULL) || (o & 3)) SKIPD(VKS_GUESTMEM, "indirect draw arguments at %#llx are not in placed guest RAM: skipped", (unsigned long long)ind);
-                          vk.vkCmdDrawIndirect(g_cb, b, o, 1, 16); } }
+                          ind_snap(ind, 16, &b, &o); vk.vkCmdDrawIndirect(g_cb, b, o, 1, 16); } }
         else vk.vkCmdDraw(g_cb, (uint32_t)dw->count, inst, (uint32_t)dw->first, binst);
     } else {
         VkBuffer ib; VkDeviceSize io; VkIndexType it = di->itype == 0 ? VK_INDEX_TYPE_UINT8 : di->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
@@ -4226,9 +4237,9 @@ eo_after_tex_masks:;
         }
         ib_bind(ib, io, it);
         if (ind) { VkBuffer b, cb; VkDeviceSize o, co; if (ind_peek(sh, ind, mdi, mdi_n, mdi_st, 1)) { g_skipped++; return; }
-                   if (mdi_n) { if (mdi_ranges(ind, mdi, mdi_n, mdi_st, 20, &b, &o, &cb, &co)) vk.vkCmdDrawIndexedIndirectCount(g_cb, b, o, cb, co, mdi_n, mdi_st); else mdi_cpu(1, ind, mdi, mdi_n, mdi_st); }
+                   if (mdi_n) { if (mdi_ranges(ind, mdi, mdi_n, mdi_st, 20, &b, &o, &cb, &co)) { ind_snap(ind, (uint64_t)(mdi_n - 1) * mdi_st + 20, &b, &o); ind_snap(mdi, 4, &cb, &co); vk.vkCmdDrawIndexedIndirectCount(g_cb, b, o, cb, co, mdi_n, mdi_st); } else mdi_cpu(1, ind, mdi, mdi_n, mdi_st); }
                    else { if (!vka_addr(ind, 20, &b, &o, NULL) || (o & 3)) SKIPD(VKS_GUESTMEM, "indirect draw arguments at %#llx are not in placed guest RAM: skipped", (unsigned long long)ind);
-                          vk.vkCmdDrawIndexedIndirect(g_cb, b, o, 1, 20); } }
+                          ind_snap(ind, 20, &b, &o); vk.vkCmdDrawIndexedIndirect(g_cb, b, o, 1, 20); } }
         else if (istart) {   // the run's first draw: indirect, its instance count raised by the draws that join
             RUN.args[0] = (uint32_t)di->count; RUN.args[1] = 1; RUN.args[2] = 0; RUN.args[3] = (uint32_t)di->base_vertex; RUN.args[4] = 0;
             vk.vkCmdDrawIndexedIndirect(g_cb, i_aa.buf, i_aa.off, 1, 20); RUN.mark = vka_enc_total(); g_inst_runs++;
@@ -4929,7 +4940,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     vka_rw_pre(g_cb);   // DM_VK_RANGE_WATCH
     vka_crumb(g_cb, CR_DISPATCH, sh[5]->key);   // DM_VK_CRUMBS=2
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
-    if (dp->ind) { vk.vkCmdDispatchIndirect(g_cb, ib, io); ind_peek_disp(sh[5]->key, ib, io); }
+    if (dp->ind) { ind_snap(dp->ind, 12, &ib, &io); vk.vkCmdDispatchIndirect(g_cb, ib, io); ind_peek_disp(sh[5]->key, ib, io); }
     else if (dp->x > 0 && dp->y > 0 && dp->z > 0) {
         if (sb && (uint64_t)dp->x * dp->y * dp->z > ns) spill_dispatch((uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z, ns);
         else vk.vkCmdDispatch(g_cb, (uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z);
