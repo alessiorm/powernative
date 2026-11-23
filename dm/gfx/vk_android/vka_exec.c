@@ -492,6 +492,14 @@ static void post_run(void *ops_, int n) {   // the completion thread, in submiss
             char one[160]; snprintf(one, sizeof one, " [%s %#llx %+.2f%s%s slot %d gpu-%.2f]", ops[i].type == NVN_COUNTER_TYPE_TIMESTAMP_TOP ? "top" : "bot", (unsigned long long)ops[i].addr, ((double)ns - (double)nvn_timestamp_to_ns(ticks)) / 1e6, ops[i].v ? "" : " completion", "", ops[i].v ? (int)((ops[i].v - 1) / SEGQ) : -1, gms);
             if (shown < 4) { shown++; k += snprintf(b + k, sizeof b - (size_t)k, "%s", one); } snprintf(lb, sizeof lb, "%s", one); }
         if (nt && atomic_fetch_sub(&tslog, 1) > 0) VLOG("ts log: submission completes at %.2f ms, %d timestamp reports spanning %.2f ms (%s):%s ... last%s", fmod((double)g / 1e6, 100000.0), nt, (double)(last - first) / 1e6, g_sqp ? "segment" : "submission", b, lb); }
+    // DM_VK_TS_GPUCLOCK=1 (live, default 0; with segment timestamps: profile gpu_timestamps segment or DM_NVN_GPU_TS=segment at start): every report rides one map of the
+    // GPU clock onto the guest clock (nx2android #510 / 4b2ae4f), instead of being back-dated from its own submission's completion. The completion thread drains several
+    // submissions in one burst, so the guest's difference of two reports (its frame time) came out short: an engine's dynamic resolution read a frame cheaper than it was.
+    // The map is anchored again when its end leads now (the guest clock held) or trails it by over 100 ms (a counter wrap, drift); a report with no query of its own takes the
+    // submission's GPU end on the same map
+    static uint64_t g_tso; static int g_tso_set;   // (the completion thread only)
+    int gclock = nq && VKA_ENV("DM_VK_TS_GPUCLOCK", 0);
+    if (gclock) { uint64_t e = (uint64_t)((double)tmax * g_sq_ns); if (!g_tso_set || g_tso + e > g || g - (g_tso + e) > 100000000ull) { g_tso = g - e; g_tso_set = 1; } ticks = nvn_timestamp_from_ns(g_tso + e); }
     for (int i = 0, q = 0; i < n; i++) {
         if (ops[i].kind == 4) { atomic_store(&g_rc_done, ops[i].addr); continue; }   // DM_VK_RC_LOG: this submission's reports up to here are written
         if (ops[i].kind == 5 || ops[i].kind == 6) { if (ops[i].kind == 5 && VKA_ENV("DM_VK_SYNC_DIAG", 0)) atomic_fetch_add_explicit(&g_sdiag.post_oq, 1, memory_order_relaxed); oq_done(&ops[i], ticks); continue; }   // a counted samples-passed report, queries given back (Occlusion queries)
@@ -505,7 +513,7 @@ static void post_run(void *ops_, int n) {   // the completion thread, in submiss
         }
         if (ops[i].kind == 2 && ops[i].v) {   // a segment timestamp: the completion time less the GPU time from this report to the last
             if (VKA_ENV("DM_VK_SYNC_DIAG", 0)) atomic_fetch_add_explicit(&g_sdiag.post_rc, 1, memory_order_relaxed);
-            uint64_t back = (uint64_t)((double)(tmax - gq[q++]) * g_sq_ns); uint64_t tk = nvn_timestamp_from_ns(g > back ? g - back : 0), tt = ops[i].type;
+            uint64_t back = (uint64_t)((double)(tmax - gq[q]) * g_sq_ns); uint64_t tk = nvn_timestamp_from_ns(gclock ? g_tso + (uint64_t)((double)gq[q] * g_sq_ns) : g > back ? g - back : 0), tt = ops[i].type; q++;
             uint64_t rec[2] = {DM_GAME_RENDER_COND ? 0 : tk, tk}; (void)tt;
             memcpy((void *)(uintptr_t)ops[i].addr, rec, sizeof rec); continue;
         }
