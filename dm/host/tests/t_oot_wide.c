@@ -10,6 +10,8 @@ module_t *g_mod = test_modules;
 int g_nmod;
 static void (*callbacks[OBS_MAX])(uint64_t *, int);
 
+static float g_planes[2];
+void dm_view_planes(float n, float f) { g_planes[0] = n; g_planes[1] = f; }   // (vka_draw.c in the app)
 void gate_obs_set(int id, void (*fn)(uint64_t *, int)) {
     assert(id > 0 && id < OBS_MAX);
     callbacks[id] = fn;
@@ -193,14 +195,15 @@ static void far_check(int which) {   // 0 unset, 1 "0", 2 junk, 3 "5" (below 10)
     for (int i = 0; i < 1000; i++) gate(a, i % 29);
     assert(cut ? rdf(a + P_FAR) == 100.5f : rdf(a + P_FAR) == 1000.0f);
     if (!cut) return;
+    assert(g_planes[0] == 0.5f && g_planes[1] == 100.5f);   // the depth fog gets the planes the frame draws with
     // the camera update writes a fresh far plane: capped again; a live change takes the next fresh value; a plane inside the cap stays
     wrf(a + P_ASPECT, (float)K169); wrf(a + P_FAR, 2000.0f); gate(a, 20); gate(a, 20);
     assert(rdf(a + P_FAR) == 100.5f);
     setenv("DM_OOT_DRAW_DISTANCE", "250", 1);
     wrf(a + P_ASPECT, (float)K169); wrf(a + P_FAR, 2000.0f); gate(a, 20);
-    assert(rdf(a + P_FAR) == 250.5f);
+    assert(rdf(a + P_FAR) == 250.5f && g_planes[1] == 250.5f);
     wrf(a + P_ASPECT, (float)K169); wrf(a + P_FAR, 200.0f); gate(a, 20);
-    assert(rdf(a + P_FAR) == 200.0f);
+    assert(rdf(a + P_FAR) == 200.0f && g_planes[1] == 200.0f);
     unsetenv("DM_OOT_DRAW_DISTANCE");
     wrf(a + P_ASPECT, (float)K169); wrf(a + P_FAR, 2000.0f); gate(a, 20);
     assert(rdf(a + P_FAR) == 2000.0f);

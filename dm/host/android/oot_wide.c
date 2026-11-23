@@ -56,6 +56,7 @@ static uint8_t *main_base(void) { return ws_main_base(); }
 // env` changes it live; unset, 0 or a value above the game's own far plane leaves the game as it made it. The same gates and the same "16:9 camera" test as the aspect fix pick the
 // projection; shadow and light projections have other shapes. Not a general mechanism: the engine's planes are this build's (+0x98 / +0x9c are the same in every sead title, the
 // gates are fixed addresses of this build; BINDING in patches.py) and no host-side lever sees what the game decides to draw.
+void dm_view_planes(float n, float f);   // vka_draw.c
 static ws_seen_t g_far_seen;   // projections whose far plane we wrote, and the value
 static _Atomic unsigned g_far_logged;
 static double far_distance(void) {
@@ -70,6 +71,7 @@ static void far_fix(uint64_t proj) {
     double d = far_distance();
     float nr = rdf(proj + P_NEAR), fr = rdf(proj + P_FAR);
     if (!(nr >= 0.0f && nr < fr && fr < 1e8f)) return;   // no planes the game made
+    dm_view_planes(nr, d && fr > nr + d ? (float)(nr + d) : fr);   // the planes the frame draws with, for the depth fog (vka_draw.c DM_VK_DEPTH_FOG)
     if (ws_seen_has(g_far_seen, proj, fr)) return;   // the far plane is one we wrote: not capped twice
     unsigned k = atomic_load_explicit(&g_far_logged, memory_order_relaxed);
     if (k < 8 && atomic_compare_exchange_strong_explicit(&g_far_logged, &k, k + 1, memory_order_relaxed, memory_order_relaxed))   // the first planes seen, with or without the cap

@@ -634,9 +634,140 @@ static uint64_t snap_hash(const uint8_t *p, uint64_t n) { uint64_t h = 146959810
 static uint64_t g_vb_snaps, g_vb_snap_hits, g_vb_snap_bytes, g_vb_snap_big, g_vb_snap_gpu;   // DM_VK_VB_SNAP: copies, reused, bytes copied, too large, GPU write pending (in place)
 static uint64_t g_sb_snaps, g_sb_snap_bytes, g_sb_snap_big, g_sb_snap_gpu;   // DM_VK_SB_SNAP: copies, bytes copied, too large, GPU write pending (in place)
 static uint64_t g_ct_n[13], g_ct_seen[13];   // barriers made before each kind of command, and those commands (vka_rp_bar_stats)
+// ---------- Depth fog (DM_VK_DEPTH_FOG, live) ----------
+// A short draw distance (Ocarina of Time's DM_OOT_DRAW_DISTANCE) ends in a hard edge, and the game's own fogs do not hide it: its ground and model shaders ignore the adhoc
+// fog (DM_OOT_FOG_WALL fogged only the sky, 2026-11-23). This fogs the scene from its depth instead: when the scene pass ends (one B10G11R11 colour target at least 256 wide over
+// a D32 depth target of its size: Ocarina's 427x240 at graphics scale 2, before its transparent effects, post and HUD) it is remembered, and before the next pass over another
+// colour target or the next dispatch one full-viewport triangle (rot.vert + vka_depthfog_spv.h) samples the depth, turns it into view distance with the main camera's planes
+// (dm_view_planes, from the game's camera hook; GL or near-0 depth as nvnDeviceSetDepthMode set it, vka_depth_zero) and blends the fog colour over the scene by smoothstep(start, end) of that distance over near..far. Deferred so a
+// scene pass reopened over the same targets is fogged once, after its last part. DM_VK_DEPTH_FOG=<1..100>: the fog's opacity at the end (0 or unset: off);
+// DM_VK_DEPTH_FOG_START / _END=<0..100>: where it starts and is full, percent of near..far (with the draw distance's cap far = near + the distance; default 50 / 95);
+// DM_VK_DEPTH_FOG_RGB=<rrggbb> (default a0a8b0) times DM_VK_DEPTH_FOG_I (default 1; the target holds the scene's linear HDR colour, before tone mapping);
+// DM_VK_DEPTH_FOG_SKY=0 leaves the sky (depth at the far plane) unfogged. All read at each fog, live
+#include "vka_present_rot.h"
+#include "vka_depthfog_spv.h"
+static struct { vka_img *c, *d; uint32_t clv, cl0, dlv; uint64_t frame; } g_dfog;   // the scene pass waiting for its fog (replay thread)
+static _Atomic uint64_t g_dfog_planes;   // the main camera's near and far planes, two floats (dm_view_planes)
+void dm_view_planes(float n, float f) { uint32_t a, b; memcpy(&a, &n, 4); memcpy(&b, &f, 4); atomic_store_explicit(&g_dfog_planes, (uint64_t)b << 32 | a, memory_order_relaxed); }
+static VkPipeline g_dfog_pipe; static VkPipelineLayout g_dfog_lay; static VkDescriptorSetLayout g_dfog_dsl; static VkSampler g_dfog_smp; static int g_dfog_tried;
+static uint64_t g_dfog_last, g_dfog_n; static int g_dfog_twice;
+static VkPipeline dfog_pipeline(void) {
+    if (g_dfog_tried) return g_dfog_pipe;
+    g_dfog_tried = 1;   // one try: a failure is logged and the fog stays off
+    VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &fp);
+    int blend = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0;
+    if (!V.push_desc || !blend) { VRED("depth fog: push descriptors %d, blending into B10G11R11 %d: off", V.push_desc, blend); return VK_NULL_HANDLE; }
+    VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 1, .pBindings = &b};
+    VkPushConstantRange pc[2] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 6 * sizeof(float)}, {VK_SHADER_STAGE_FRAGMENT_BIT, 32, 10 * sizeof(float)}};
+    VkShaderModuleCreateInfo mv = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_rot_vert, .pCode = vka_rot_vert};
+    VkShaderModuleCreateInfo mf = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_depthfog_frag, .pCode = vka_depthfog_frag};
+    VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                              .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+    VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE; VkResult r;
+    if (!(r = vk.vkCreateDescriptorSetLayout(V.dev, &dl, NULL, &g_dfog_dsl))) {
+        VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_dfog_dsl, .pushConstantRangeCount = 2, .pPushConstantRanges = pc};
+        r = vk.vkCreatePipelineLayout(V.dev, &li, NULL, &g_dfog_lay);
+    }
+    if (!r) r = vk.vkCreateShaderModule(V.dev, &mv, NULL, &vs);
+    if (!r) r = vk.vkCreateShaderModule(V.dev, &mf, NULL, &fs);
+    if (!r) r = vk.vkCreateSampler(V.dev, &si, NULL, &g_dfog_smp);
+    if (!r) {
+        VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vs, .pName = "main"},
+                                                 {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs, .pName = "main"}};
+        VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+        VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
+        VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .polygonMode = VK_POLYGON_MODE_FILL, .cullMode = VK_CULL_MODE_NONE, .lineWidth = 1};
+        VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+        VkPipelineDepthStencilStateCreateInfo dss = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        VkPipelineColorBlendAttachmentState ba = {VK_TRUE, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD,
+                                                  VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT};
+        VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1, .pAttachments = &ba};
+        VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2, .pDynamicStates = dyn};
+        VkFormat cf = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+        VkPipelineRenderingCreateInfo rci = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 1, .pColorAttachmentFormats = &cf};
+        VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rci, .stageCount = 2, .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
+            .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &dss, .pColorBlendState = &cb, .pDynamicState = &ds, .layout = g_dfog_lay};
+        r = vk.vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &gi, NULL, &g_dfog_pipe);
+    }
+    if (vs) vk.vkDestroyShaderModule(V.dev, vs, NULL);
+    if (fs) vk.vkDestroyShaderModule(V.dev, fs, NULL);
+    if (r) { VRED("depth fog: pipeline objects %d: off", r); g_dfog_pipe = VK_NULL_HANDLE; }
+    return g_dfog_pipe;
+}
+// A percent switch as a fraction: def when unset or outside 0..100
+static float dfog_pct(const char *name, int def) {
+    const char *e = getenv(name); char *x;
+    if (!e || !*e) return def / 100.0f;
+    long v = strtol(e, &x, 10);
+    return *x || v < 0 || v > 100 ? def / 100.0f : v / 100.0f;
+}
+static void dfog_flush(void) {
+    vka_img *c = g_dfog.c, *d = g_dfog.d;
+    g_dfog.c = NULL;   // first: the commands below pass the hooks that flush
+    if (!c || g_dfog.frame != vka_frame()) return;
+    int op = (int)VKA_ENV("DM_VK_DEPTH_FOG", 0);
+    if (op <= 0 || op > 100) return;
+    VkPipeline p = dfog_pipeline();
+    if (!p) return;
+    uint64_t pl = atomic_load_explicit(&g_dfog_planes, memory_order_relaxed); uint32_t pa = (uint32_t)pl, pb = (uint32_t)(pl >> 32); float n, f; memcpy(&n, &pa, 4); memcpy(&f, &pb, 4);
+    if (!(n > 0 && f > n)) { VRED_ONCE("depth fog: no camera planes from the game (only Ocarina of Time's camera hook gives them): not drawn"); return; }
+    uint32_t w = c->w >> g_dfog.clv ? c->w >> g_dfog.clv : 1, h = c->h >> g_dfog.clv ? c->h >> g_dfog.clv : 1;
+    VkImageView cv = vka_view(c, c->f.view ? c->f.view : c->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, g_dfog.clv, 1, g_dfog.cl0, 1, NULL);
+    VkImageView dv = vka_view(d, d->f.view ? d->f.view : d->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, g_dfog.dlv, 1, 0, 1, NULL);
+    if (!cv || !dv) return;
+    d->sampled_read = 1; if (d->par) d->par->sampled_read = 1;
+    vka_dc_note_read(d, VK_IMAGE_ASPECT_DEPTH_BIT);   // the depth is read after its pass: its store is kept (DM_VK_STORE_DC)
+    const char *rgbs = getenv("DM_VK_DEPTH_FOG_RGB"); char *x = NULL; long rgb = rgbs && strlen(rgbs) == 6 ? strtol(rgbs, &x, 16) : -1;
+    if (rgb < 0 || (x && *x)) rgb = 0xa0a8b0;
+    float in = VKA_ENVF("DM_VK_DEPTH_FOG_I", 1.0), s = dfog_pct("DM_VK_DEPTH_FOG_START", 50), e = dfog_pct("DM_VK_DEPTH_FOG_END", 95);
+    if (e <= s) e = s + 0.01f;
+    float pv[6] = {1, 0, 0, 1, 0, 0};
+    float pf[10] = {(rgb >> 16 & 255) / 255.0f * in, (rgb >> 8 & 255) / 255.0f * in, (rgb & 255) / 255.0f * in, op / 100.0f, n, f, s, e, (float)VKA_ENV("DM_VK_DEPTH_FOG_SKY", 1),
+                     vka_depth_zero() ? 0.0f : 1.0f};   // (the depth's convention: nvnDeviceSetDepthMode)
+    vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    VkRect2D area = {{0, 0}, {w, h}}; VkViewport v = {0, 0, (float)w, (float)h, 0, 1};
+    VkRenderingAttachmentInfo a = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = cv, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = area, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &a};
+    VkDescriptorImageInfo ii = {g_dfog_smp, dv, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet wr = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
+    vk.vkCmdBeginRendering(g_cb, &ri);
+    vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dfog_lay, 0, 1, &wr);
+    vk.vkCmdPushConstants(g_cb, g_dfog_lay, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pv, pv);
+    vk.vkCmdPushConstants(g_cb, g_dfog_lay, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof pf, pf);
+    vk.vkCmdSetViewport(g_cb, 0, 1, &v); vk.vkCmdSetScissor(g_cb, 0, 1, &area);
+    vk.vkCmdDraw(g_cb, 3, 1, 0, 0);
+    vk.vkCmdEndRendering(g_cb);
+    vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+    vka_dyn_invalidate();   // its pipeline replaced the draws' state
+    uint64_t fr = vka_frame();
+    if (fr == g_dfog_last && !g_dfog_twice++) VRED("depth fog: drawn twice in frame %llu (the scene target reopened after a dispatch: its earlier part is fogged twice)", (unsigned long long)fr);
+    g_dfog_last = fr;
+    if (!g_dfog_n++) VLOG("depth fog: first over serial %llu %ux%u (depth serial %llu level %u), planes %.3f..%.1f (%s depth), %d %% from %.0f to %.0f %% of the range, colour %06lx x %.2f",
+                          (unsigned long long)c->serial, w, h, (unsigned long long)d->serial, g_dfog.dlv, n, f, vka_depth_zero() ? "near-0" : "GL", op, s * 100, e * 100, rgb, in);
+}
+// At a pass's end: the scene pass is remembered for its fog (the same target again: still one fog, after its last part)
+static void dfog_pass_end(void) {
+    if (g_dfog.c && (!R.nci || g_dfog.c != R.cim[0])) dfog_flush();
+    int op = (int)VKA_ENV("DM_VK_DEPTH_FOG", 0);
+    if (op <= 0 || op > 100 || R.ncolor != 1 || R.nci != 1 || !R.cim[0] || !R.dim || R.cf[0] != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || R.df != VK_FORMAT_D32_SFLOAT || R.samples > 1) return;
+    vka_img *c = R.cim[0], *d = R.dim; uint32_t w = c->w >> R.clv[0], h = c->h >> R.clv[0], dlv = 0;
+    if (!(d->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) { VRED_ONCE("depth fog: the scene's D32 depth is not sampled (format features): no fog"); return; }
+    while (dlv + 1 < d->levels && (d->w >> dlv) > w) dlv++;
+    if (w < 256 || (d->w >> dlv) != w || (d->h >> dlv) != h) return;   // the scene, not a cube face or a reduction
+    g_dfog = (typeof(g_dfog)){c, d, R.clv[0], R.cl0[0], dlv, vka_frame()};
+}
+
 void vka_ct_hook(VkCommandBuffer cb, int kind) {
     if (kind >= 0 && kind < 13 && cb == g_cb) g_ct_seen[kind]++;
     if (cb != g_cb || g_rp_open) return;
+    if (g_dfog.c && kind >= 0 && kind <= 2) dfog_flush();   // DM_VK_DEPTH_FOG: the scene's fog before a dispatch reads it
     if (!g_ct_src) {
         vka_ub_carry_flush();
         vka_xfer_flush(cb, kind >= 0 && kind <= 2 ? 1 : 2);
@@ -719,6 +850,7 @@ void vka_rp_end_at(const char *file, int line) {
     vka_crumb(g_cb, CR_PASS_END, (uint64_t)R.area.extent.width << 32 | R.area.extent.height);   // DM_VK_CRUMBS=2
     if (vka_nan_on()) vka_nan_pass(g_cb, R.cim, R.clv, R.cl0, R.nci);
     vka_ctl_pass_end(g_cb, R.cim, R.clv, R.cl0, R.nci);   // "passdump" in the control file
+    dfog_pass_end();     // DM_VK_DEPTH_FOG
 }
 static void rt_peek(const char *what, int i, const tex_t *t, const vka_img *im, uint32_t lv, uint32_t l0, uint32_t nl);   // DM_VK_TEX_PEEK
 static void rt_range(const vka_img *im, const view_t *v, int has_v, uint32_t *lv, uint32_t *l0, uint32_t *nl);
@@ -1198,6 +1330,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
         if (dp || sp) snprintf(b + bn, bn < sizeof b ? sizeof b - bn : 0, " d:%d%s", R.df ? R.df : R.sf, (dp ? dp : sp)->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "C" : "");
         vka_gp_pass(b);
     }
+    if (g_dfog.c && (!R.nci || g_dfog.c != R.cim[0])) dfog_flush();   // DM_VK_DEPTH_FOG: the scene's fog before a pass over another target
     R.classic = 0;
     if (def_mode()) def_pass_begin();   // DM_VK_PASS_BAR=4: the deferred barrier first when these targets meet what it holds back
     g_def.allow = 1;   // (the begin below is this pass's own: vka_def_hook lets it through)
