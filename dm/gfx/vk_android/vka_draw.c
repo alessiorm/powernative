@@ -3562,9 +3562,10 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         vpc_df = vtx_cut(d, rt, has_rt, di, sh);   // DM_VK_PREPASS_CUT
         if (vpc_df == (uint32_t)-1) { g_skipped++; return; }
     }
-    // DM_VK_DRAW_SKIP_KEY=<pixel shader key>,... (diagnostic): the draws of those pixel shaders are not drawn (their pass still opens and clears), to see a pass's share of the picture
-    { static char sk[1024]; static int got; if (!got) { const char *e = getenv("DM_VK_DRAW_SKIP_KEY"); snprintf(sk, sizeof sk, "%s", e ? e : ""); got = 1; }
-      if (sk[0] && sh[1]) { char hex[17]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)sh[1]->key); if (strstr(sk, hex)) { g_skipped++; return; } } }
+    // DM_VK_DRAW_SKIP_KEY=<pixel shader key>,... (diagnostic, live): the draws of those pixel shaders are not drawn (their pass still opens and clears), to see a pass's share
+    // of the picture. Live because a restart cannot reach every place: Ocarina of Time loads a child's field save in Link's house
+    { const char *sk = VKA_GETENV("DM_VK_DRAW_SKIP_KEY");
+      if (sk && sk[0] && sh[1]) { char hex[17]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)sh[1]->key); if (strstr(sk, hex)) { g_skipped++; return; } } }
     if (d->poly.cull == NVN_FACE_FRONT_AND_BACK && !d->rast_discard) { vka_rtlog_skip(rt, has_rt, d, "not drawn: both faces culled"); return; }
     if (!g_pp_side) rd_run(d);   // rasterizer-discard runs (above draw_body)
     int prim = dw ? dw->prim : di->prim, expand = 0;
