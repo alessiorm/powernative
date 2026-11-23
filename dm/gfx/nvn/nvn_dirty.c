@@ -345,6 +345,20 @@ void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_
 // Diagnostic: while a page is PG_GW the dirty tracking skips it (a texture protected meanwhile misses that page)
 static _Atomic int g_gw_on; static _Atomic uint64_t g_gw_base, g_gw_arms, g_gw_runs, g_gw_rf, g_gw_wf, g_gw_wns, g_gw_pos[16][2];
 static _Atomic uintptr_t g_gw_smp[8][6]; static _Atomic unsigned g_gw_nsmp;
+static _Atomic uint64_t g_gw_skip;   // pages of a written block left out: another state than NONE (the dirty tracking's, the write barrier's)
+enum { GW_TOP = 64 };
+static struct { _Atomic uint64_t id, key, pc, n; } g_gw_top[GW_TOP];   // id: hash of (writer, pc, place, read/write), 0 = free
+static void gw_count(uint64_t key, uintptr_t pc, uint64_t pos, int is_write) {   // signal-safe
+    uint64_t id = (key * 0x9e3779b97f4a7c15ull) ^ ((uint64_t)pc * 0xff51afd7ed558ccdull) ^ (pos << 1 | (uint64_t)(is_write != 0)) ^ 1;
+    id = (id & ~(uint64_t)0x1f) | (pos < 15 ? pos : 15) << 1 | (uint64_t)(is_write != 0);   // (the low bits keep the place and read/write for the log)
+    if (!id) id = 0x20;
+    for (unsigned k = 0, h = (unsigned)(id >> 7) % GW_TOP; k < GW_TOP; k++, h = (h + 1) % GW_TOP) {
+        uint64_t v = atomic_load(&g_gw_top[h].id);
+        if (!v && atomic_compare_exchange_strong(&g_gw_top[h].id, &v, id)) { atomic_store(&g_gw_top[h].key, key); atomic_store(&g_gw_top[h].pc, (uint64_t)pc); v = id; }
+        if (v == id) { atomic_fetch_add(&g_gw_top[h].n, 1); return; }
+    }
+}
+
 void nvn_dirty_wb_gpuwrite(const void *addr, size_t len, uint64_t sub, uint64_t key) {
     if (!atomic_load_explicit(&g_gw_on, memory_order_relaxed) || !len) return;
     uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
@@ -357,9 +371,16 @@ void nvn_dirty_wb_gpuwrite(const void *addr, size_t len, uint64_t sub, uint64_t 
 }
 static int gw_fault(uintptr_t a, int is_write, void *uc) {   // signal-safe: atomic loads, the clock, sched_yield, mprotect
     if (!atomic_load_explicit(&g_gw_on, memory_order_relaxed)) return 0;
-    int n = atomic_load(&g_nr), hit = 0;
-    for (int i = 0; i < n && !hit; i++) { range_t *r = rg(i); if (live_at(i) && a >= r->base && a < r->end) hit = atomic_load(&r->state[(a - r->base) >> g_shift]) == PG_GW; }
-    if (!hit) return 0;
+    int n = atomic_load(&g_nr), hit = 0, pass = 0;
+    for (int i = 0; i < n && !hit; i++) { range_t *r = rg(i); if (live_at(i) && a >= r->base && a < r->end) {
+        uint8_t st = atomic_load(&r->state[(a - r->base) >> g_shift]); hit = st == PG_GW; pass |= st == PG_BUSY || st == PG_NONE; } }
+    if (!hit) {   // the trap was there when the access faulted and another thread is restoring or has restored it (or is setting it): run the access again
+        static _Thread_local uintptr_t last; static _Thread_local unsigned tries;
+        if (!pass) return 0;
+        wb_ent *e0 = wb_find(a >> WB_SHIFT, 0); if (!e0 || !atomic_load(&e0->gw)) return 0;
+        if (last == a) { if (++tries > 200000) { tries = 0; return 0; } } else { last = a; tries = 0; }
+        sched_yield(); return 1;
+    }
     uint64_t (*done)(void) = atomic_load(&g_wb_done), (*fo)(uint64_t) = atomic_load(&g_wb_fence_of);
     wb_ent *e = wb_find(a >> WB_SHIFT, 0);
     uint64_t f = e && fo ? fo(atomic_load(&e->gsub)) : 0, base = atomic_load(&g_gw_base), pos = f > base ? f - base : 0;
@@ -370,6 +391,7 @@ static int gw_fault(uintptr_t a, int is_write, void *uc) {   // signal-safe: ato
     (void)uc;
 #endif
     atomic_fetch_add(is_write ? &g_gw_wf : &g_gw_rf, 1); atomic_fetch_add(&g_gw_pos[pos < 15 ? pos : 15][is_write ? 1 : 0], 1);
+    gw_count(e ? atomic_load(&e->gkey) : 0, pc, pos, is_write);
     uint64_t t0 = plat_abs_time();
     if (f && done && !nvn_dirty_wb_nowait) for (unsigned k = 1; done() < f; k++) { if (!(k & 63) && (plat_abs_time() - t0) * g_tb.numer / g_tb.denom > 250000000ull) break; sched_yield(); }
     uint64_t wns = (plat_abs_time() - t0) * g_tb.numer / g_tb.denom; atomic_fetch_add(&g_gw_wns, wns);
@@ -395,6 +417,7 @@ static void gw_protect(const wb_ent *e) {   // under g_slot_mu: the block's NONE
     for (uintptr_t i = p; i <= q + 1; i++) {
         uint8_t st = PG_NONE; int took = i <= q && atomic_compare_exchange_strong(&r->state[i], &st, PG_BUSY);
         if (took) { if (!open) { run = i; open = 1; } continue; }
+        if (i <= q) atomic_fetch_add(&g_gw_skip, 1);
         if (!open) continue;
         uintptr_t ra = r->base + (run << g_shift); size_t rn = (i - run) << g_shift;
         int err = mp(ra, rn, PROT_NONE);
@@ -425,6 +448,17 @@ void nvn_dirty_gw_arm(uint64_t base, uint64_t (*done)(void), uint64_t (*fence_of
     uint64_t rf = atomic_exchange(&g_gw_rf, 0), wf = atomic_exchange(&g_gw_wf, 0), wn = atomic_exchange(&g_gw_wns, 0);
     LOG("GPU-write trap (DM_NVN_WB=2): last 128 early answers (fence %llu): %llu runs protected, %llu read faults, %llu write faults, %.2f ms waited an answer; by the fence's place after the answer:%s",
         (unsigned long long)base, (unsigned long long)atomic_exchange(&g_gw_runs, 0), (unsigned long long)rf, (unsigned long long)wf, wn / 1e6 / 128.0, o ? pb : " none");
+    LOG("GPU-write trap: %llu pages of written blocks left out (protected by the dirty tracking or the write barrier)", (unsigned long long)atomic_exchange(&g_gw_skip, 0));
+    for (int m = 0; m < 16; m++) {   // the most frequent (writer, guest pc, place, read/write) of these 128 answers
+        int b = -1; uint64_t bn = 0;
+        for (int h = 0; h < GW_TOP; h++) { uint64_t c = atomic_load(&g_gw_top[h].n); if (c > bn) { bn = c; b = h; } }
+        if (b < 0) break;
+        uint64_t id = atomic_load(&g_gw_top[b].id);
+        LOG("GPU-write trap top: %llu x %s at pc %#llx, fence +%llu, written by %#llx", (unsigned long long)bn, id & 1 ? "write" : "read", (unsigned long long)atomic_load(&g_gw_top[b].pc),
+            (unsigned long long)(id >> 1 & 15), (unsigned long long)atomic_load(&g_gw_top[b].key));
+        atomic_store(&g_gw_top[b].n, 0);
+    }
+    for (int h = 0; h < GW_TOP; h++) { atomic_store(&g_gw_top[h].n, 0); atomic_store(&g_gw_top[h].id, 0); }
     unsigned ns = atomic_exchange(&g_gw_nsmp, 0); if (ns > 8) ns = 8;
     for (unsigned j = 0; j < ns; j++)
         LOG("GPU-write trap: %s %#lx at pc %#lx, fence +%lu, written by %#llx, waited %lu us", atomic_load(&g_gw_smp[j][1]) ? "write" : "read", (unsigned long)atomic_load(&g_gw_smp[j][0]),
