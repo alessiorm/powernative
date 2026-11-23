@@ -947,6 +947,8 @@ static void chunk(void) {
     if (ts) { g_part_draws[k][part - 1] = (uint32_t)(g_stat_draws - g_chunk_d0); g_slot_parts[k] = part + 1; }
     if (VKA_ENV("DM_VK_PARTLOG", 0)) { char zb[400]; vka_rp_zstats(zb, sizeof zb);
         VLOG("part %u of the submission of frame %llu ended at %.3f s: %llu draws%s", part, (unsigned long long)g_frame, now_ns() / 1e9, (unsigned long long)(g_stat_draws - g_chunk_d0), zb); }
+    { extern int vka_gp_active; void vka_gp_mark(VkCommandBuffer, const char *, int);   // DM_VK_GPUPROF: the part's last step ends here; without this mark the work after its last
+      if (vka_gp_active) vka_gp_mark(g_cb, "vka_exec.c", __LINE__); }                   // barrier showed as idle "submitted, not started" (Ocarina: ~9-10 ms a frame, 2026-11-23)
     vka_gbar_settle(g_cb);   // a game barrier left pending (vka_gbar.c), in this part: it covers the parts after it
     vka_crumb(g_cb, CR_PART_END, 0);
     vka_up_flush(); vka_up_throttle();   // the upload batch goes first: the part may use what it made (vka_dev.c "Upload batches")
