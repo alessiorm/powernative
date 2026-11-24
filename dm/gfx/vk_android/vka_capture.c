@@ -230,7 +230,28 @@ static treg_seen *g_cap_treg0; static int g_cap_ntreg0; static samp_par *g_cap_s
 static char g_cap_where[96]; static const uint8_t *g_cap_where_base, *g_cap_orig;
 #define CAP_WHERE(base, ...) (snprintf(g_cap_where, sizeof g_cap_where, __VA_ARGS__), g_cap_where_base = (const uint8_t *)(base))
 
+// ctl "nvncap" after a finished capture (vka_capture_trigger): the next frame goes to <path>-2, -3 … (the base name before its extension). Set by the control thread,
+// done here on the submit / present thread that owns the capture state: everything a capture gathered is dropped, as at the process's start
+static _Atomic int g_cap_rearm; static int g_cap_nth = 1; static char g_cap_base[1024];
+static void cap_rearm(void) {
+    if (!g_cap_base[0]) strlcpy(g_cap_base, g_cap_path, sizeof g_cap_base);
+    const char *dot = strrchr(g_cap_base, '.'), *sl = strrchr(g_cap_base, '/'); int stem = dot && (!sl || dot > sl) ? (int)(dot - g_cap_base) : (int)strlen(g_cap_base);
+    snprintf(g_cap_path, sizeof g_cap_path, "%.*s-%d%s", stem, g_cap_base, ++g_cap_nth, g_cap_base + stem);
+    for (uint32_t i = 0; i < g_cap_nreg; i++) free(g_cap_reg[i].hash);
+    free(g_cap_reg); g_cap_reg = NULL; g_cap_nreg = 0; free(g_cap_rid); g_cap_rid = NULL; g_cap_nrid = 0;
+    nvn_hmap *hm[] = {&g_cap_tex, &g_cap_prog, &g_cap_dpol, &g_cap_sync, &g_cap_pool, &g_cap_seg, &g_cap_read, &g_cap_img};
+    for (size_t i = 0; i < sizeof hm / sizeof *hm; i++) nvn_hm_clear(hm[i], NULL);
+    cap_buf *cb[] = {&g_cap_tobj, &g_cap_pobj, &g_cap_progb, &g_cap_dpolb, &g_cap_kind};
+    for (size_t i = 0; i < sizeof cb / sizeof *cb; i++) cap_buf_free(cb[i]);
+    free(g_cap_treg0); g_cap_treg0 = NULL; g_cap_ntreg0 = 0; free(g_cap_sreg0); g_cap_sreg0 = NULL; free(g_cap_sreg0_ok); g_cap_sreg0_ok = NULL; g_cap_nsreg0 = 0;
+    g_cap_ntex = g_cap_nprog = g_cap_ndpol = g_cap_nsync = g_cap_npool = 0; g_cap_no_read = 0;   // (g_cap_nseg starts again at each submit)
+    g_cap_gone = g_cap_nostore = g_cap_ns = g_cap_unmapped = g_cap_segs = g_cap_tex_bytes = g_cap_tex_n = g_cap_tex_skip = 0;
+    g_cap_submit = g_cap_cur_submit = 0; g_cap_active = g_cap_failed = 0;
+    g_cap_frame = 0; g_cap_at_s = 1e-6; g_cap_done = 0;
+    CLOG("triggered again: the next frame is captured into %s", g_cap_path);
+}
 static int nvn_cap_enabled(void) {
+    if (g_cap_done && atomic_exchange(&g_cap_rearm, 0)) cap_rearm();
     if (g_cap_frame >= 0) return (g_cap_frame > 0 || g_cap_at_s > 0) && !g_cap_done;
     g_cap_frame = 0;
     const char *e = getenv("DM_NVN_CAPTURE"); int f = 0, n = 0, used = 0; double s = 0;
@@ -597,7 +618,7 @@ void vka_capture_trigger(void) {
         g_cap_at_s = 1e-6; CLOG("triggered: the next frame is captured");
         const char *d = getenv("DM_NVN_CAPTURE_DRY");
         if (d && *d == '1' && !atomic_exchange(&g_cap_dry, 1)) CLOG("dry: from now on nothing more goes to the GPU (DM_NVN_CAPTURE_DRY)");
-    }
+    } else if (g_cap_done && g_cap_path[0] && !atomic_exchange(&g_cap_rearm, 1)) CLOG("trigger after a finished capture: the next one takes a new file (at the next present)");
 }
 
 // Hook: nvnQueuePresentTexture, before the present is queued
