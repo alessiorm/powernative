@@ -210,6 +210,7 @@ static void oe_start(int index, const void *param, size_t n, int relaunch) {
     for (;;) pause();   // another thread is ending the host
 }
 void dm_oe_execute(int index, const void *param, size_t n) { oe_start(index, param, n, 0); }
+// (both on the big host stack: they log and write a file on the game's thread, whose stack may be nearly used up)
 HLE_FORCE_BIG("_ZN2nn2oe14ExecuteProgramEiPKvm", "end this program and start another of the application (the front end starts it: DM_EXEC_OUT); never returns", void, h_oe_ExecProgram, int index, const void *param, size_t n) { dm_oe_execute(index, param, n); }
 // Super Smash Bros. Ultimate 13.0.5 calls it after Options > Language > Yes ("the software will restart"), once the new language is saved. The SDK asks the am application proxy, which the
 // host never opens: applet::RequestToLaunchApplication read through the null proxy (sdk+0x804c8, SIGSEGV at address 0)
