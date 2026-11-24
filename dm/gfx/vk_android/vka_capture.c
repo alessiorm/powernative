@@ -235,8 +235,7 @@ static char g_cap_where[96]; static const uint8_t *g_cap_where_base, *g_cap_orig
 static _Atomic int g_cap_rearm; static int g_cap_nth = 1; static char g_cap_base[1024];
 static void cap_rearm(void) {
     if (!g_cap_base[0]) strlcpy(g_cap_base, g_cap_path, sizeof g_cap_base);
-    const char *dot = strrchr(g_cap_base, '.'), *sl = strrchr(g_cap_base, '/'); int stem = dot && (!sl || dot > sl) ? (int)(dot - g_cap_base) : (int)strlen(g_cap_base);
-    snprintf(g_cap_path, sizeof g_cap_path, "%.*s-%d%s", stem, g_cap_base, ++g_cap_nth, g_cap_base + stem);
+    cap_nth_path(g_cap_path, sizeof g_cap_path, g_cap_base, ++g_cap_nth);
     for (uint32_t i = 0; i < g_cap_nreg; i++) free(g_cap_reg[i].hash);
     free(g_cap_reg); g_cap_reg = NULL; g_cap_nreg = 0; free(g_cap_rid); g_cap_rid = NULL; g_cap_nrid = 0;
     nvn_hmap *hm[] = {&g_cap_tex, &g_cap_prog, &g_cap_dpol, &g_cap_sync, &g_cap_pool, &g_cap_seg, &g_cap_read, &g_cap_img};

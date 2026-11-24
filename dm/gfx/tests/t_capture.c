@@ -204,6 +204,11 @@ int main(void) {
     CHECK(cap_load(&rd, path) == 1 && cap_next(&rd, &c, &d) == 1 && c.tag == CAP_FAIL && c.raw == strlen(why) && !memcmp(d, why, c.raw), "failure reason survives the capture file round-trip");
     free(d); cap_unload(&rd);
     unlink(path);
+    // ctl "nvncap" again: the second, third ... capture of one run go to numbered files beside the first
+    char np[256];
+    cap_nth_path(np, sizeof np, "/sdcard/caps/totk-gras.nvncap", 2); CHECK(!strcmp(np, "/sdcard/caps/totk-gras-2.nvncap"), "a second capture takes <stem>-2<ext>");
+    cap_nth_path(np, sizeof np, "/sdcard/caps.d/totk", 3); CHECK(!strcmp(np, "/sdcard/caps.d/totk-3"), "a dot in a folder name is not the extension");
+    cap_nth_path(np, sizeof np, "a.b.nvncap", 4); CHECK(!strcmp(np, "a.b-4.nvncap"), "only the last dot starts the extension");
     printf("t_capture: %d checks, %d failed\n", checks, failed);
     return failed != 0;
 }

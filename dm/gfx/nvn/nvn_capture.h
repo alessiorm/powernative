@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <stdatomic.h>
 #include "nvn_obj.h"
 
@@ -49,6 +50,11 @@ typedef struct { uint32_t tag, codec; uint64_t raw, stored; uint32_t submit, pad
 #define CAP_ADDR_TAG 0xCAull
 #define CAP_REGION_BITS 20
 #define CAP_OFF_BITS 36
+// The k-th capture of one run (ctl "nvncap" again, vka_capture.c cap_rearm): "<stem>-<k><extension>", the extension being the last '.' after the last '/'
+static inline void cap_nth_path(char *out, size_t n, const char *base, int k) {
+    const char *dot = strrchr(base, '.'), *sl = strrchr(base, '/'); int stem = dot && (!sl || dot > sl) ? (int)(dot - base) : (int)strlen(base);
+    snprintf(out, n, "%.*s-%d%s", stem, base, k, base + stem);
+}
 static inline uint64_t cap_addr(uint32_t region, uint64_t off) { return CAP_ADDR_TAG << 56 | (uint64_t)region << CAP_OFF_BITS | off; }
 static inline int cap_is_addr(uint64_t v) { return v >> 56 == CAP_ADDR_TAG; }
 static inline uint32_t cap_addr_region(uint64_t v) { return (uint32_t)(v >> CAP_OFF_BITS) & ((1u << CAP_REGION_BITS) - 1); }
