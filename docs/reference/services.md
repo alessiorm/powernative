@@ -756,6 +756,12 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** both are taken over by name in `hle_offline.c`, next to the newer `ProfanityFilter` overloads: the check reports no profanity, and the mask leaves the text unchanged.
 - **Found on:** Cruis'n Blast (0100B41013C82000, SDK 10, version 1.0.7; no profile in this repository).
 
+### Offline HTML sessions without a web view (`web::OfflineWebSession`)
+
+- **Symptom:** SIGSEGV reading address 0 at boot in `applet::StartLibraryAppletImmediately` (`sdk+0x140784` in Super Mario Sunshine 1.1.4), called from `web::OfflineWebSession::Start` right after the save is mounted.
+- **Cause:** the SDK's `Start` creates the web applet through `am::GetSelfController()`, which the host never made. Sunshine starts its launcher pause menu (an offline HTML page) hidden at boot and shows it with `Appear` when the player suspends.
+- **Fix:** `dm/host/hle_web.c` takes the session over with upstream's stand-in (this host has no web view): the page loads at once, sends one empty content message (the game waits for one before `Appear`) and closes when it appears (exit reason 0, no last URL); `WaitForExit` gives the guest core up while it waits. The synchronous `web::ShowOfflineHtmlPage` stays cut (`hle_offline.c`).
+- **Found on:** Super Mario 3D All-Stars' Super Mario Sunshine (`010049900F546002`); Super Mario 64 imports the same.
 ## Display, window and operation mode
 
 ### `vi::CreateLayer` with the layer's size
@@ -1478,3 +1484,10 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** without a `DM_ROMFS_PROGRAM_<n>`, the index that is the program's own (the low byte of the profile's program ID) mounts `DM_ROMFS`, as index 0 does (`hle_fs.c`). Another program's index still fails as a missing target.
 - **Check:** `t_fs`: the program's own index mounts `DM_ROMFS`, with a program 1 profile and a program 0 one; another program's index fails as a missing target without its `DM_ROMFS_PROGRAM_<n>` and mounts it when set.
 - **Found on:** Xenoblade Chronicles X: Definitive Edition - Nintendo Switch 2 Edition (`0400453019AA8001`).
+
+### `nn::jit` taken over by the host
+
+- **Symptom:** `nn::jit::Initialize` crashes reaching for the jit service (`sdk+0x2e5414` in Super Mario 64 1.1.4).
+- **Cause:** on Horizon the jit service loads the game's JIT plugin (an NRO the game reads from its own files) into a process of its own, maps the game's code memory read-write there and read + execute in the game, and runs the plugin's `nnjitpluginGenerateCode` / `nnjitpluginControl` for each request. The host has no service process.
+- **Fix:** `dm/host/hle_jit.c` (upstream's, without its capture and served image) takes over `Initialize`, `CreateJitEnvironment`, `GenerateCode`, `Control`, `GetJitEnvironmentInfo`, `DestroyJitEnvironment` and `Finalize`. `CreateJitEnvironment` finds the plugin among the rewritten NROs by SHA-256 (`nro_collect.py` collects it through the game's NRR), loads it alone (`loader.c` `nro_load_alone`: relocated against itself, left out of the game's symbol lookups; `nro_reset_data` starts every load from the data as rewritten and refuses a second load of a live module) and runs it as the service does. The code memory is one mapping for the plugin's writes and the game's calls: `MAP_JIT` on the Mac (writable only while the plugin runs on that thread), an anonymous read + write + execute mapping on Android (the game runs code it made earlier while the plugin writes more, so the memory cannot turn read + execute between requests). `GenerateCode` invalidates the instruction cache over the range returned. `DM_JIT_LOG=1` logs every request.
+- **Found on:** Super Mario 3D All-Stars' Super Mario 64 (`010049900F546001`): command 3 at boot turns 4,235 precompiled MIPS blocks into 14.2 MB of code (upstream's measurement on the Mac).
