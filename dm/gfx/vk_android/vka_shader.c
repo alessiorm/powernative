@@ -511,12 +511,12 @@ static void fsum_fit(uint64_t key, int stage, uint32_t **w, size_t *nb) {
     if (!*w || stage != DMSH_VK_STAGE_CS || runs_one_lane(key, stage)) return;
     if (!VKA_ENV("DM_SPV_FSUM", 0)) return;   // (default off until measured on the PowerVR: A/B/A gate >= 1 ms GPU)
     if (!(V.subgroup_stages & VK_SHADER_STAGE_COMPUTE_BIT) ||
-        (V.subgroup_ops & (VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT)) != (VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT))
+        (V.subgroup_ops & (VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT)) != (VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT))   // (vote: the all-equal check of a computed word)
         return;
     size_t nw = *nb / 4;
     if (nw < 5 || !spv_fsum_wanted(*w, nw)) return;
     size_t cap = nw + SPV_FSUM_EXTRA(SPV_FSUM_MAX);
-    uint32_t *s = malloc(3 * (size_t)(*w)[3] * 4), *o = malloc(cap * 4); int why = 0;
+    uint32_t *s = malloc(4 * (size_t)(*w)[3] * 4), *o = malloc(cap * 4); int why = 0;
     size_t k = s && o ? spv_fsum(*w, nw, s, o, cap, &why) : 0; free(s);
     if (!k) { free(o); return; }
     static _Atomic int logged;

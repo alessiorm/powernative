@@ -31,7 +31,13 @@ def cs(words=(0,), debug=True, index=None, use_after=False, value_int=False):
     body_end = []
     for n, w in enumerate(words):
         el = index or f'%i{w}'
-        out += [f'OpBranch %h{n}', f'%h{n} = OpLabel', f'OpLoopMerge %m{n} %c{n} None', f'OpBranch %b{n}', f'%b{n} = OpLabel',
+        comp = []
+        if index == 'c0':   # the address from a local stored before the loop, the base from the uniform block c0 (64-byte aligned binding), through a once-stored local
+            el = f'%ix{n}'
+            comp = [f'%ad{n} = OpLoad %int %laddr', f'%cc{n} = OpAccessChain %puu %cbuf %i0 %i49', f'%cv{n} = OpLoad %uint %cc{n}', f'%ci{n} = OpBitcast %int %cv{n}',
+                    f'%cm{n} = OpBitwiseAnd %int %ci{n} %in64', f'%df{n} = OpISub %int %ad{n} %cm{n}', f'%sh{n} = OpShiftRightLogical %int %df{n} %i2',
+                    f'OpStore %lix{n} %sh{n}', f'%ix{n} = OpLoad %int %lix{n}']
+        out += [f'OpBranch %h{n}', f'%h{n} = OpLabel', f'OpLoopMerge %m{n} %c{n} None', f'OpBranch %b{n}', f'%b{n} = OpLabel', *comp,
                 f'%p{n} = OpAccessChain %psu %buf %i0 {el}', f'%o{n} = OpLoad %uint %p{n}', f'%of{n} = OpBitcast %float %o{n}']
         if debug: out += [f'OpStore %lo{n} %of{n}', f'%oa{n} = OpLoad %float %lo{n}']
         old = f'%oa{n}' if debug else f'%of{n}'
@@ -49,8 +55,8 @@ def cs(words=(0,), debug=True, index=None, use_after=False, value_int=False):
         res = f'%ra{n}' if debug else f'%r{n}'
         out += [f'%ne{n} = OpINotEqual %bool {res} %ou{n}', f'OpBranch %c{n}', f'%c{n} = OpLabel', f'OpBranchConditional %ne{n} %h{n} %m{n}', f'%m{n} = OpLabel']
         if use_after: body_end += [f'%pa{n} = OpAccessChain %psu %buf %i0 %i9', f'OpStore %pa{n} {"%ra" if debug else "%r"}{n}' if not debug else f'%rz{n} = OpLoad %uint %lr{n}', *( [f'OpStore %pa{n} %rz{n}'] if debug else [])]
-    locs = ['%lv = OpVariable %pff Function', '%lvi = OpVariable %pfi Function'] + [f'%l{t}{n} = OpVariable {ty} Function' for n in range(len(words)) for t, ty in (('o', '%pff'), ('s', '%pff'), ('r', '%pfu'))]
-    if not debug: locs = []
+    locs = ['%lv = OpVariable %pff Function', '%lvi = OpVariable %pfi Function', '%laddr = OpVariable %pfi Function'] + [f'%lix{n} = OpVariable %pfi Function' for n in range(len(words))] + [f'%l{t}{n} = OpVariable {ty} Function' for n in range(len(words)) for t, ty in (('o', '%pff'), ('s', '%pff'), ('r', '%pfu'))]
+    if not debug: locs = [x for x in locs if '%laddr' in x or '%lix' in x]
     return f'''OpCapability Shader
 OpMemoryModel Logical GLSL450
 OpEntryPoint GLCompute %main "main" %lid
@@ -61,6 +67,11 @@ OpMemberDecorate %bb 0 Offset 0
 OpDecorate %bb Block
 OpDecorate %buf DescriptorSet 0
 OpDecorate %buf Binding 3
+OpDecorate %cra ArrayStride 16
+OpMemberDecorate %cbb 0 Offset 0
+OpDecorate %cbb Block
+OpDecorate %cbuf DescriptorSet 0
+OpDecorate %cbuf Binding 4
 %void = OpTypeVoid
 %fn = OpTypeFunction %void
 %uint = OpTypeInt 32 0
@@ -85,12 +96,21 @@ OpDecorate %buf Binding 3
 %i9 = OpConstant %int 9
 %u0 = OpConstant %uint 0
 %u1 = OpConstant %uint 1
+%u64 = OpConstant %uint 64
+%i49 = OpConstant %int 49
+%in64 = OpConstant %int -64
+%cra = OpTypeArray %uint %u64
+%cbb = OpTypeStruct %cra
+%pcbb = OpTypePointer Uniform %cbb
+%puu = OpTypePointer Uniform %uint
+%cbuf = OpVariable %pcbb Uniform
 %main = OpFunction %void None %fn
 %ml = OpLabel
 {chr(10).join(locs)}
 %lvv = OpLoad %v3uint %lid
 %x = OpCompositeExtract %uint %lvv 0
 %xi = OpBitcast %int %x
+OpStore %laddr %i9
 {chr(10).join(pre)}
 {chr(10).join(out)}
 {chr(10).join(body_end)}
@@ -119,7 +139,7 @@ class SpvFsum(unittest.TestCase):
                        f'{export} int wanted(const uint32_t *w, size_t n) {{ return spv_fsum_wanted(w, n); }}\n')
         env = dict(os.environ, MSYS_NO_PATHCONV='1')
         if os.name == 'nt':   # no C library: a DLL linked by lld alone
-            subprocess.run([cls.bin / 'clang.exe', '--target=x86_64-pc-windows-msvc', '-ffreestanding', '-nostdlib', '-O1', '-Wall', '-Werror', '-I', REPO / 'dm/gfx/vk_android', '-c', src,
+            subprocess.run([cls.bin / 'clang.exe', '--target=x86_64-pc-windows-msvc', '-ffreestanding', '-nostdlib', '-mno-stack-arg-probe', '-O1', '-Wall', '-Werror', '-I', REPO / 'dm/gfx/vk_android', '-c', src,
                             '-o', cls.tmp / 't.obj'], check=True)
             subprocess.run([cls.bin / 'ld.lld.exe', '-flavor', 'link', '-dll', '-noentry', f'-out:{cls.tmp / "t.dll"}', str(cls.tmp / 't.obj')], check=True, env=env)
             cls.lib = ctypes.CDLL(str(cls.tmp / 't.dll'))
@@ -145,7 +165,7 @@ class SpvFsum(unittest.TestCase):
 
     def run_on(self, data, cap=None):
         n = len(data) // 4; w = (ctypes.c_uint32 * n).from_buffer_copy(data); cap = cap or 2 * n + 4096; o = (ctypes.c_uint32 * cap)()
-        sc = (ctypes.c_uint32 * (3 * struct.unpack_from('<I', data, 12)[0]))(); why = ctypes.c_int(-1)
+        sc = (ctypes.c_uint32 * (4 * struct.unpack_from('<I', data, 12)[0]))(); why = ctypes.c_int(-1)
         k = self.lib.run(w, n, sc, o, cap, ctypes.byref(why))
         return (bytes(o)[:4 * k] if k else None), why.value
 
@@ -185,8 +205,32 @@ class SpvFsum(unittest.TestCase):
 
     def test_spirv_14(self): self.check(cs().replace('"main" %lid', '"main" %lid %buf'), 'v14', 1, 'vulkan1.1spv1.4')
 
-    def test_computed_element_left(self):   # each invocation may add to another word: no sum across them
-        out, why = self.run_on(self.asm(cs(index='%xi'), 'idx')); self.assertIsNone(out); self.assertEqual(why, FORM)
+    def guarded(self, text, name):   # a computed word: the sum only where OpGroupNonUniformAllEqual holds; else every invocation its own loop with its own value
+        data = self.asm(text, name); out, why = self.run_on(data); self.assertIsNotNone(out, why); assert out is not None
+        self.valid(out, name); o = ops(out)
+        self.assertIn(62, {x[0] for op, x in o if op == 17})   # GroupNonUniformVote
+        ae = [x for op, x in o if op == 336]; self.assertEqual(len(ae), 1)
+        nae = [x for op, x in o if op == 168 and x[2] == ae[0][1]]; run = [x for op, x in o if op == 166 and nae and x[3] == nae[0][1]]; self.assertEqual(len(run), 1)
+        self.assertEqual(len([x for op, x in o if op == 250 and x[0] == run[0][1]]), 1)   # the loop entered on elected-or-not-all-equal
+        sel = [x for op, x in o if op == 169 and x[2] == ae[0][1]]; self.assertEqual(len(sel), 1)
+        self.assertTrue(any(op == 129 and sel[0][1] in x[2:4] for op, x in o))   # the add takes the selected value
+        self.assertEqual(len([x for op, x in o if op == 230]), 1)
+        return o, ae[0]
+
+    def test_computed_element_guarded(self):   # each invocation may add to another word: the sum only when all reach the same one
+        self.guarded(cs(index='%xi'), 'idx')
+
+    def test_c0_base_index(self):   # Ocarina's form on our host: (address - (c0 & -64)) >> 2 computed in the loop through locals, copied before it for the check
+        o, ae = self.guarded(cs(index='c0'), 'c0idx')
+        pre = [op for op, x in o]
+        self.assertGreaterEqual(pre.count(199), 2)   # the BitwiseAnd: the loop's and its copy before the loop
+        self.assertGreaterEqual(pre.count(130), 2)   # the ISub likewise
+
+    def test_c0_base_index_ssa(self): self.guarded(cs(index='c0', debug=False), 'c0ssa')
+
+    def test_storage_buffer_index_left(self):   # an index read from the storage buffer itself: the loop may change it, left
+        text = cs(index='c0').replace('%cc0 = OpAccessChain %puu %cbuf %i0 %i49', '%cc0 = OpAccessChain %psu %buf %i0 %i49').replace('%cv0 = OpLoad %uint %cc0', '%cv0 = OpLoad %uint %cc0')
+        out, why = self.run_on(self.asm(text, 'sbidx')); self.assertIsNone(out); self.assertEqual(why, FORM)
 
     def test_result_used_left(self):   # an ATOM whose value before the add is read after the loop
         out, why = self.run_on(self.asm(cs(use_after=True), 'use')); self.assertIsNone(out); self.assertEqual(why, FORM)

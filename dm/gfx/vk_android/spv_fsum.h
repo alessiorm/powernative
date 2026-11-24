@@ -14,10 +14,16 @@
 
 enum { SPV_FSUM_FORM = 1, SPV_FSUM_ROOM = 2 };   // why a module was left: none of its float add loops in the form; out too small
 #define SPV_FSUM_MAX 32   // loops rewritten at most in one module
-#define SPV_FSUM_EXTRA(nl) (24 + (size_t)(nl) * 48)   // words a rewrite adds at most for nl loops: two capabilities, a constant, a pointer type, and each loop's load, sum,
+#define SPV_FSUM_CLONES 24   // instructions of a computed word index copied before the loop at most
+#define SPV_FSUM_EXTRA(nl) (26 + (size_t)(nl) * (48 + 6 * SPV_FSUM_CLONES + 20))   // words a rewrite adds at most for nl loops: two capabilities, a constant, a pointer type, and each loop's load, sum,
                                                     // elect, merge, block, local, its first read and stores
 
-typedef struct { size_t pre, head, mlab, add, cas, ld, fb; uint32_t m, m2, var, lty, src, bc, t, v, fty, sum, el, vpos, ve, c, e0; } spv_fsum_loop;   // pre: the preheader's OpBranch; head: the header's OpLoopMerge;
+typedef struct { size_t pre, head, mlab, add, cas, ld, fb; uint32_t m, m2, var, lty, src, bc, t, v, fty, sum, el, vpos, ve, c, e0;
+                 int ncl; uint32_t dq, clo[SPV_FSUM_CLONES], cln[SPV_FSUM_CLONES], cla[SPV_FSUM_CLONES], ae, nae, run, sel; } spv_fsum_loop;
+// A word at a computed index (dq != 0; our host binds storage buffers 64-byte aligned, so the translator computes (address - (c0 base & -64)) >> 2): the index's
+// computation is copied before the loop (clo: its instructions in order, cln: their copies, cla: a load of a once-stored local, which stands for that value), and the
+// subgroup sum is taken only when OpGroupNonUniformAllEqual (ae) says every invocation there reaches the same word; else every invocation runs its own loop with its own
+// value as before (run: elected or not all equal; sel: the sum or the own value)   // pre: the preheader's OpBranch; head: the header's OpLoopMerge;
 // mlab: the merge's OpLabel; add: the OpFAdd, vpos its value's word (3 or 4); the value: a load (type lty) of the local var the loop doesn't store, or the id src from before
 // the loop, through an OpBitcast to float in the loop where bc; fty: the float type; t, v: the preheader's load and bitcast; ld: the loop's load of the word, which then
 // reads the local ve instead (0: kept), the word read once in the preheader (chain c, load e0) and each compare-and-swap's result stored there; fb: where its function's
@@ -32,15 +38,57 @@ static int spv_fsum_wanted(const uint32_t *w, size_t n) {
     return cas && loop;
 }
 
-// The module rewritten into o (cap words) -> its length; 0 when nothing is done (*why says why: 0 none of the loops found, else SPV_FSUM_*). sc: 3 * bound words of scratch
+static uint32_t spv_fsum_map(const spv_fsum_loop *l, uint32_t id) { for (int c = 0; c < l->ncl; c++) if (l->clo[c] == id) return l->cln[c]; return id; }
+// Whether index id of the word's chain can be computed before the loop at lm..mlab (gfn: the first function, fs: this one): constants and values from before the loop as
+// they are; loads of locals the loop doesn't store, of a local it stores once (that value's computation), of constant chains on uniform blocks (not BufferBlock, which the
+// loop may change); integer add, sub, mul, shifts, bitwise operations, conversions and bitcasts. Appends the instructions to copy, operands first, to l->clo
+static int spv_fsum_hoist(const uint32_t *w, const uint32_t *def, const uint32_t *stv, const uint32_t *cls, const uint8_t *bblk, uint32_t bound, size_t gfn, size_t fs,
+                          size_t lm, size_t mlab, spv_fsum_loop *l, uint32_t id, int depth) {
+    if (id >= bound || depth > 12) return 0;
+    if (cls[id] == 0x100) return 1;   // a constant
+    size_t d = def[id]; if (!d) return 0;
+    if (d < lm && (d < gfn || d > fs)) return 1;   // defined before the loop: global, or earlier in its function
+    for (int k = 0; k < l->ncl; k++) if (l->clo[k] == id) return 1;
+    if (l->ncl == SPV_FSUM_CLONES) return 0;
+    uint32_t op = w[d] & 0xffff, len = w[d] >> 16;
+    if (op == 61 && len >= 4) {
+        uint32_t ptr = w[d + 3];
+        if (ptr < bound && cls[ptr] == 7 + 1) {   // a local
+            int st = 0; for (size_t j = lm; j < mlab; j += w[j] >> 16) if ((w[j] & 0xffff) == 62 && w[j + 1] == ptr) st = 1;
+            if (!st) { l->cla[l->ncl] = 0; l->clo[l->ncl++] = id; return 1; }
+            uint32_t v = stv[ptr]; if (!v || v == ~0u) return 0;
+            if (!spv_fsum_hoist(w, def, stv, cls, bblk, bound, gfn, fs, lm, mlab, l, v, depth + 1) || l->ncl == SPV_FSUM_CLONES) return 0;
+            l->cla[l->ncl] = v; l->clo[l->ncl++] = id; return 1;
+        }
+        if (ptr < bound && def[ptr] && (w[def[ptr]] & 0xffff) == 65) {   // a constant chain on a uniform block
+            const uint32_t *ac = w + def[ptr]; uint32_t acl = ac[0] >> 16, base = ac[3];
+            if (acl < 4 || base >= bound || (cls[base] != 2 + 1 && cls[base] != 9 + 1) || !def[base]) return 0;
+            uint32_t pt = w[def[base] + 1]; if (pt >= bound || !def[pt] || (w[def[pt]] & 0xffff) != 32) return 0;
+            uint32_t st = w[def[pt] + 3]; if (st < bound && bblk[st]) return 0;
+            for (uint32_t q = 4; q < acl; q++) if (ac[q] >= bound || cls[ac[q]] != 0x100) return 0;
+            int have = 0; for (int k = 0; k < l->ncl; k++) if (l->clo[k] == ptr) have = 1;
+            if (!have) { if (l->ncl + 2 > SPV_FSUM_CLONES) return 0; l->cla[l->ncl] = 0; l->clo[l->ncl++] = ptr; }
+            l->cla[l->ncl] = 0; l->clo[l->ncl++] = id; return 1;
+        }
+        return 0;
+    }
+    if (!(op == 124 || op == 128 || op == 130 || op == 132 || op == 113 || op == 114 || (op >= 194 && op <= 199)) || len < 4) return 0;
+    for (uint32_t q = 3; q < len; q++) if (!spv_fsum_hoist(w, def, stv, cls, bblk, bound, gfn, fs, lm, mlab, l, w[d + q], depth + 1)) return 0;
+    if (l->ncl == SPV_FSUM_CLONES) return 0;
+    l->cla[l->ncl] = 0; l->clo[l->ncl++] = id; return 1;
+}
+
+// The module rewritten into o (cap words) -> its length; 0 when nothing is done (*why says why: 0 none of the loops found, else SPV_FSUM_*). sc: 4 * bound words of scratch
 static size_t spv_fsum(const uint32_t *w, size_t n, uint32_t *sc, uint32_t *o, size_t cap, int *why) {
     *why = 0;
     if (n < 5 || w[0] != 0x07230203 || w[1] < 0x10300) return 0;   // the group operations need SPIR-V 1.3
     uint32_t bound = w[3], *def = sc, *stv = sc + bound, *cls = sc + 2 * (size_t)bound;   // def: each result's word; stv: a Function variable's one store's value (~0: more);
-    for (size_t i = 0; i < 3 * (size_t)bound; i++) sc[i] = 0;                               // cls: a variable's storage class + 1, a constant's +0x100 (its value below)
-    size_t i_fn = 0, i_cap = 0; uint32_t uty = 0, bty = 0, c3 = 0; int has61 = 0, has63 = 0;
+    uint8_t *bblk = (uint8_t *)(sc + 3 * (size_t)bound);                                      // cls: a variable's storage class + 1, a constant's +0x100; bblk: BufferBlock types
+    for (size_t i = 0; i < 4 * (size_t)bound; i++) sc[i] = 0;
+    size_t i_fn = 0, i_cap = 0; uint32_t uty = 0, bty = 0, c3 = 0; int has61 = 0, has62 = 0, has63 = 0;
     for (size_t i = 5; i < n; ) { uint32_t len = w[i] >> 16, op = w[i] & 0xffff; const uint32_t *x = w + i; if (!len || i + len > n) return 0;
-        if (op == 17 && len == 2) { if (!i_cap) i_cap = i; if (x[1] == 61) has61 = 1; if (x[1] == 63) has63 = 1; }
+        if (op == 17 && len == 2) { if (!i_cap) i_cap = i; if (x[1] == 61) has61 = 1; if (x[1] == 62) has62 = 1; if (x[1] == 63) has63 = 1; }
+        if (op == 71 && len == 3 && x[2] == 3 && x[1] < bound) bblk[x[1]] = 1;   // OpDecorate BufferBlock
         if (op == 54 && !i_fn) i_fn = i;
         if (op == 21 && len == 4 && x[2] == 32 && x[3] == 0 && !uty) uty = x[1];
         if (op == 20 && len == 2 && !bty) bty = x[1];
@@ -69,7 +117,12 @@ static size_t spv_fsum(const uint32_t *w, size_t n, uint32_t *sc, uint32_t *o, s
         // the word: a chain on a global variable with constant indices
         uint32_t p = x[3]; if (FS_OP(p) != 65) continue;
         const uint32_t *ac = w + def[p]; uint32_t acl = ac[0] >> 16; int ok = acl >= 5 && ac[3] < bound && cls[ac[3]] && def[ac[3]] < i_fn;
-        for (uint32_t q = 4; q < acl && ok; q++) ok = ac[q] < bound && cls[ac[q]] == 0x100;
+        spv_fsum_loop *lw = &L[nl]; lw->ncl = 0; lw->dq = 0;   // constant indices, or one computed index whose computation can come before the loop
+        { size_t fs0 = 0; for (size_t j = i_fn; j < lm; j += w[j] >> 16) if ((w[j] & 0xffff) == 54) fs0 = j;
+          for (uint32_t q = 4; q < acl && ok; q++) {
+              if (ac[q] < bound && cls[ac[q]] == 0x100) continue;
+              if (lw->dq || !spv_fsum_hoist(w, def, stv, cls, bblk, bound, i_fn, fs0, lm, mlab, lw, ac[q], 0)) ok = 0;
+              else lw->dq = ac[q]; } }
         if (!ok) continue;
         // the new value: an OpFAdd of the old word and the value, through bitcasts and once-stored locals
         #define FS_ROOT(v0, out) do { uint32_t v_ = (v0); for (int k_ = 0; k_ < 8 && v_ < bound; k_++) { uint32_t o_ = FS_OP(v_); \
@@ -113,7 +166,7 @@ static size_t spv_fsum(const uint32_t *w, size_t n, uint32_t *sc, uint32_t *o, s
         // the loop's load of the word (the old value's root): through a chain on the same variable with the same indices, so the word can be read once before the loop
         // and each retry start from the value its compare-and-swap found, instead of a load of its own
         l->ld = 0; l->fb = 0;
-        if (FS_OP(old) == 61 && def[old] > lm && def[old] < i && w[def[old] + 1] == x[1] && FS_OP(w[def[old] + 3]) == 65) {
+        if (!l->dq && FS_OP(old) == 61 && def[old] > lm && def[old] < i && w[def[old] + 1] == x[1] && FS_OP(w[def[old] + 3]) == 65) {   // (a computed word: its chain may need the loop's values)
             const uint32_t *lc = w + def[w[def[old] + 3]]; int same = (lc[0] >> 16) == acl && lc[1] == ac[1];
             for (uint32_t q = 3; q < acl && same; q++) same = lc[q] == ac[q];
             size_t fs = 0; for (size_t j = i_fn; j < lm; j += w[j] >> 16) if ((w[j] & 0xffff) == 54) fs = j;
@@ -130,10 +183,15 @@ static size_t spv_fsum(const uint32_t *w, size_t n, uint32_t *sc, uint32_t *o, s
     for (size_t i = 5; i < i_fn && anyld && !pfu; i += w[i] >> 16) if ((w[i] & 0xffff) == 32 && (w[i] >> 16) == 4 && w[i + 2] == 7 && w[i + 3] == uty) pfu = w[i + 1];
     if (anyld && !pfu) pfu = nb_++;
     for (int q = 0; q < nl; q++) if (L[q].ld) { L[q].ve = nb_++; L[q].c = nb_++; L[q].e0 = nb_++; }
+    int anydyn = 0;
+    for (int q = 0; q < nl; q++) if (L[q].dq) { anydyn = 1;
+        for (int c = 0; c < L[q].ncl; c++) L[q].cln[c] = 0;
+        for (int c = 0; c < L[q].ncl; c++) L[q].cln[c] = L[q].cla[c] ? spv_fsum_map(&L[q], L[q].cla[c]) : nb_++;   // (a once-stored local: its value's copy, made earlier)
+        L[q].ae = nb_++; L[q].nae = nb_++; L[q].run = nb_++; L[q].sel = nb_++; }
     size_t k = 0;
     for (int q = 0; q < 5; q++) o[k++] = w[q];
     for (size_t i = 5; i < n; ) { uint32_t len = w[i] >> 16, op = w[i] & 0xffff; const uint32_t *x = w + i;
-        if (i == i_cap) { if (!has61) { o[k++] = 2u << 16 | 17; o[k++] = 61; } if (!has63) { o[k++] = 2u << 16 | 17; o[k++] = 63; } }
+        if (i == i_cap) { if (!has61) { o[k++] = 2u << 16 | 17; o[k++] = 61; } if (!has63) { o[k++] = 2u << 16 | 17; o[k++] = 63; } if (anydyn && !has62) { o[k++] = 2u << 16 | 17; o[k++] = 62; } }
         if (i == i_fn && c3 >= bound) { o[k++] = 4u << 16 | 43; o[k++] = uty; o[k++] = c3; o[k++] = 3; }
         if (i == i_fn && anyld && pfu >= bound) { o[k++] = 4u << 16 | 32; o[k++] = pfu; o[k++] = 7; o[k++] = uty; }
         const spv_fsum_loop *l = 0; for (int q = 0; q < nl && !l; q++) if (i >= L[q].pre && i <= L[q].mlab) l = &L[q];
@@ -145,10 +203,21 @@ static size_t spv_fsum(const uint32_t *w, size_t n, uint32_t *sc, uint32_t *o, s
                 o[k++] = 3u << 16 | 62; o[k++] = l->ve; o[k++] = l->e0; }
             if (l->var) { o[k++] = 4u << 16 | 61; o[k++] = l->lty; o[k++] = l->t; o[k++] = l->var; }
             if (l->bc) { o[k++] = 4u << 16 | 124; o[k++] = l->fty; o[k++] = v; o[k++] = l->t; }
+            for (int c = 0; c < l->ncl; c++) {   // the index's computation, copied (a once-stored local's load is its value's copy: nothing to emit)
+                if (l->cla[c]) continue;
+                const uint32_t *y = w + def[l->clo[c]]; uint32_t yl = y[0] >> 16, yop = y[0] & 0xffff;
+                o[k++] = y[0]; o[k++] = y[1]; o[k++] = l->cln[c];
+                for (uint32_t q = 3; q < yl; q++) o[k++] = (yop == 61 && q >= 4) ? y[q] : spv_fsum_map(l, y[q]);   // (a load's memory operands are literals)
+            }
+            if (l->dq) { o[k++] = 5u << 16 | 336; o[k++] = bty; o[k++] = l->ae; o[k++] = c3; o[k++] = spv_fsum_map(l, l->dq); }   // OpGroupNonUniformAllEqual Subgroup
             o[k++] = 6u << 16 | 350; o[k++] = l->fty; o[k++] = l->sum; o[k++] = c3; o[k++] = 0; o[k++] = v;   // OpGroupNonUniformFAdd Subgroup Reduce
             o[k++] = 4u << 16 | 333; o[k++] = bty; o[k++] = l->el; o[k++] = c3;   // OpGroupNonUniformElect Subgroup
+            if (l->dq) {   // the sum only where every invocation reaches the same word; else each its own loop with its own value, as before
+                o[k++] = 4u << 16 | 168; o[k++] = bty; o[k++] = l->nae; o[k++] = l->ae;   // OpLogicalNot
+                o[k++] = 5u << 16 | 166; o[k++] = bty; o[k++] = l->run; o[k++] = l->el; o[k++] = l->nae;   // OpLogicalOr
+                o[k++] = 6u << 16 | 169; o[k++] = l->fty; o[k++] = l->sel; o[k++] = l->ae; o[k++] = l->sum; o[k++] = v; }   // OpSelect
             o[k++] = 3u << 16 | 247; o[k++] = l->m; o[k++] = 0;   // OpSelectionMerge merge None
-            o[k++] = 4u << 16 | 250; o[k++] = l->el; o[k++] = x[1]; o[k++] = l->m;
+            o[k++] = 4u << 16 | 250; o[k++] = l->dq ? l->run : l->el; o[k++] = x[1]; o[k++] = l->m;
             i += len; continue; }
         if (l && i == l->mlab) { o[k++] = 2u << 16 | 248; o[k++] = l->m2; o[k++] = 2u << 16 | 249; o[k++] = l->m; }   // the loop's own merge, then on to the old one
         if (l && l->ld && i == l->ld) { o[k++] = 4u << 16 | 61; o[k++] = x[1]; o[k++] = x[2]; o[k++] = l->ve; i += len; continue; }   // the word as the local holds it
@@ -157,7 +226,7 @@ static size_t spv_fsum(const uint32_t *w, size_t n, uint32_t *sc, uint32_t *o, s
             if (op == 246) o[k + 1] = l->m2;
             if (op == 249 && x[1] == l->m) o[k + 1] = l->m2;
             if (op == 250) { if (x[2] == l->m) o[k + 2] = l->m2; if (x[3] == l->m) o[k + 3] = l->m2; }
-            if (i == l->add) o[k + l->vpos] = l->sum;   // the subgroup's sum where the value was
+            if (i == l->add) o[k + l->vpos] = l->dq ? l->sel : l->sum;   // the subgroup's sum (not all on one word: the own value) where the value was
         }
         k += len; i += len;
         if (l && l->ld && i - len == l->cas) { o[k++] = 3u << 16 | 62; o[k++] = l->ve; o[k++] = x[2]; }   // what the compare-and-swap found: the next try's expected value
