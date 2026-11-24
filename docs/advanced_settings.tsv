@@ -830,3 +830,6 @@ DM_VK_UB_SNAP	developer	Diagnostics			text			both
 DM_VK_BAR_MERGE	developer	Diagnostics			text			both							
 DM_FSTEP_PROBE_STEP	developer	Diagnostics			text			both							
 DM_FSTEP_GPU_AGE	developer	Diagnostics			text			both							
+DM_SPV_FSUM	developer	Diagnostics			text			both							
+DM_VK_IND_CDIM	developer	Diagnostics			text			both							
+DM_SPV_GMPAGE	developer	Diagnostics			text			both							

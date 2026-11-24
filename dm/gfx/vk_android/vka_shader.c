@@ -13,6 +13,9 @@
 #include "game_profile.h"
 #include "vka_spvpatch.h"
 #include "spv_gmcache.h"
+#include "spv_gmpage.h"   // DM_SPV_GMPAGE (port of droidnative 6bbfcc20)
+#include "spv_cdim.h"
+#include "spv_fsum.h"
 #include "vka_layerreq.h"
 #include "plat/plat.h"
 #include <stdio.h>
@@ -52,6 +55,19 @@ static void gmcache_fit(uint32_t **w, size_t *nb) {
     static _Atomic int logged; if (!atomic_exchange(&logged, 1)) VLOG("raw global memory helpers keep their last entry range and delta in private words (DM_SPV_GMCACHE=0: as translated)");
     free(*w); *w = o; *nb = k * 4;
 }
+// Raw global memory helpers look a missed address up in the page map after the pool table (vka_gmem.h vka_gmem_pages) before their 13-step search (spv_gmpage.h; port of
+// droidnative 6bbfcc20: Ocarina of Time's compute searched ~150,000 times a frame). DM_SPV_GMPAGE=1 (restart, default 0); vka_draw.c gmem_map adds the map to the table
+static void gmpage_fit(uint32_t **w, size_t *nb) {
+    if (!*w || !VKA_ENV("DM_SPV_GMPAGE", 0)) return;
+    size_t nw = *nb / 4;
+    if (nw < 5 || !spv_gmcache_wanted(*w, nw)) return;   // (the same helpers: a module without them is left)
+    size_t cap = nw + SPV_GMPAGE_EXTRA(SPV_GMPAGE_MAX);
+    uint32_t *s = malloc(2 * (size_t)(*w)[3] * 4), *o = malloc(cap * 4); int why = 0;
+    size_t k = s && o ? spv_gmpage(*w, nw, s, o, cap, &why) : 0; free(s);
+    if (!k) { free(o); static _Atomic int told; if (why && !atomic_exchange(&told, 1)) VLOG("raw global memory helpers not given the page map (%d), made without it (said once)", why); return; }
+    static _Atomic int logged; if (!atomic_exchange(&logged, 1)) VLOG("raw global memory helpers read the page map after the pool table before they search (DM_SPV_GMPAGE)");
+    free(*w); *w = o; *nb = k * 4;
+}
 static uint32_t *spv_get(const vka_shlib *L, const dmsh_vk_module *m, size_t *nb, char *err, size_t errn) {
     size_t n = 0; uint32_t *w = vka_shlib_spirv(L, m, &n, err, errn);
     pthread_once(&g_ovr_once, ovr_load);
@@ -74,6 +90,7 @@ static uint32_t *spv_get(const vka_shlib *L, const dmsh_vk_module *m, size_t *nb
         if (o) { free(w); w = o; n = on * 4; static _Atomic uint64_t mods, ops; uint64_t m = atomic_fetch_add(&mods, 1) + 1, t = atomic_fetch_add(&ops, cnt) + cnt;
                  if (!(m & (m - 1))) VLOG("DM_VK_FP16=%d: %llu modules, %llu float results RelaxedPrecision", f16, (unsigned long long)m, (unsigned long long)t); }
     }
+    gmpage_fit(&w, &n);   // before gmcache_fit, as in droidnative (test_spv_gmpage: spv_gmcache still takes the result)
     gmcache_fit(&w, &n);
     if (w && nb) *nb = n;
     return w;
@@ -488,9 +505,27 @@ static void gs_fill(uint64_t key, int stage, uint32_t **w, size_t *nb) {
     static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("geometry shader %016llx: emits a degenerate primitive where it would emit none (DM_VK_GS_FILL)", (unsigned long long)key);
     free(*w); *w = o; *nb = on * 4;
 }
-// The library's words for a module, made ready for this device: subgroups of one lane where the stage has none (single_lane), a geometry shader's empty runs filled (gs_fill)
+// Float atomic add compare-and-swap loops on a fixed word summed across the subgroup first (spv_fsum.h; DM_SPV_FSUM=1, restart, default off)
+static void fsum_fit(uint64_t key, int stage, uint32_t **w, size_t *nb) {
+    if (!*w || stage != DMSH_VK_STAGE_CS || runs_one_lane(key, stage)) return;
+    if (!VKA_ENV("DM_SPV_FSUM", 0)) return;   // (default off until measured on the PowerVR: A/B/A gate >= 1 ms GPU)
+    if (!(V.subgroup_stages & VK_SHADER_STAGE_COMPUTE_BIT) ||
+        (V.subgroup_ops & (VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT)) != (VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT))
+        return;
+    size_t nw = *nb / 4;
+    if (nw < 5 || !spv_fsum_wanted(*w, nw)) return;
+    size_t cap = nw + SPV_FSUM_EXTRA(SPV_FSUM_MAX);
+    uint32_t *s = malloc(3 * (size_t)(*w)[3] * 4), *o = malloc(cap * 4); int why = 0;
+    size_t k = s && o ? spv_fsum(*w, nw, s, o, cap, &why) : 0; free(s);
+    if (!k) { free(o); return; }
+    static _Atomic int logged;
+    if (!atomic_exchange(&logged, 1)) VLOG("float atomic adds to a fixed word are summed across the subgroup, one invocation of it adding (DM_SPV_FSUM unset or 0: each its own compare-and-swap loop). First: %016llx", (unsigned long long)key);
+    free(*w); *w = o; *nb = k * 4;
+}
+// The library's words for a module, made ready for this device: subgroups of one lane where the stage has none (single_lane), float atomic add sum (fsum_fit), a geometry shader's empty runs filled (gs_fill)
 static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_t *nb) {
     if (e->flags & DMSH_VK_F_SUBGROUP) single_lane(key, e->stage, w, nb);
+    fsum_fit(key, e->stage, w, nb);
     gs_fill(key, e->stage, w, nb);
 }
 // A library module's words. With the mesh draws drawn through compute (V.memu, vka_memu.c), a pixel shader of per-primitive inputs is only ever drawn behind the generated
@@ -504,12 +539,25 @@ static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dms
     }
     return w;
 }
-static VkShaderModule spv_module_(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, uint64_t key, const char **why, char *err, size_t errn, uint8_t *fcomp, uint8_t *fs_kill, vka_vs_cover *vs_cov) {
+// Whether compute shader e may read its group counts from its c0 bank (spv_cdim.h): 0 only when it binds no c0 or reads neither count element
+static uint8_t cs_cdim(const vka_shlib *L, const dmsh_vk_entry *e, const uint32_t *w, size_t nw) {
+    if (!L || !e || !w || nw < 5 || !w[3]) return 1;
+    const dmsh_vk_bind *b = vka_shlib_binds(L, e);
+    uint32_t bind = UINT32_MAX;
+    for (unsigned i = 0; i < e->bind_count; i++)
+        if (b[i].kind == DMSH_VK_KIND_DRVCB && b[i].reg == 0) { bind = b[i].binding; break; }
+    if (bind == UINT32_MAX) return 0;
+    uint32_t *sc = malloc((size_t)w[3] * sizeof *sc); if (!sc) return 1;
+    int r = spv_cdim_read(w, nw, bind, sc); free(sc);
+    return (uint8_t)(r != 0);
+}
+static VkShaderModule spv_module_(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, uint64_t key, const char **why, char *err, size_t errn, uint8_t *fcomp, uint8_t *fs_kill, vka_vs_cover *vs_cov, uint8_t *cdim) {
     size_t nb = 0; uint32_t *w = lib_words(L, e, m, &nb, err, errn);
     if (!w) { *why = err; return VK_NULL_HANDLE; }
     if (fcomp && vka_spv_fout_comps(w, nb / 4, fcomp)) memset(fcomp, 0xf, 8);   // a pixel shader's output components (the colour write mask: vka_draw.c)
     if (fs_kill) *fs_kill = (uint8_t)(vka_spv_fs_may_discard(w, nb / 4) != 0);
     if (vs_cov) vka_spv_vs_cover(w, nb / 4, vs_cov);
+    if (cdim) *cdim = cs_cdim(L, e, w, nb / 4);
     prep_words(e, key, &w, &nb);
     // DM_VK_FS_SCALE=<pixel key>:<factor>,... (read when the module is made: the env file): its colour output 0 times the factor (vka_spv_fout_scale), a workaround switch
     const char *fsc = e->stage == DMSH_VK_STAGE_FS ? getenv("DM_VK_FS_SCALE") : NULL; char kx[20];
@@ -523,7 +571,7 @@ static VkShaderModule spv_module_(const vka_shlib *L, const dmsh_vk_entry *e, co
     if (r) { snprintf(err, errn, "vkCreateShaderModule %d (variant %u of %016llx)", r, m->variant, (unsigned long long)key); *why = err; return VK_NULL_HANDLE; }
     return mod;
 }
-static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, uint64_t key, const char **why, char *err, size_t errn) { return spv_module_(L, e, m, key, why, err, errn, NULL, NULL, NULL); }
+static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, uint64_t key, const char **why, char *err, size_t errn) { return spv_module_(L, e, m, key, why, err, errn, NULL, NULL, NULL, NULL); }
 // An instanced variant (vka_draw.c's instanced runs): the base module with the uniform block at `binding` read at data[i + d] (vka_spv_instance), made from the
 // library's SPIR-V; the caller caches it. VK_NULL_HANDLE (the reason logged a few times) when the shader cannot take it
 VkShaderModule vka_shader_inst_module(vka_shader *s, uint32_t binding, uint32_t loc) {
@@ -816,9 +864,9 @@ static vka_shader *make_new(const vka_shlib *L, uint64_t key) {
         const dmsh_vk_module *m = why ? NULL : vka_shlib_module(L, e, DMSH_VK_MOD_BASE);
         if (!why && !m) why = "no base module";
         memset(s->fcomp, 0xf, sizeof s->fcomp);
-        s->fs_kill = 1; memset(&s->vs_cov, 0, sizeof s->vs_cov);
+        s->fs_kill = 1; s->cdim = 1; memset(&s->vs_cov, 0, sizeof s->vs_cov);
         if (m && V.memu && (e->stage == DMSH_VK_STAGE_TS || e->stage == DMSH_VK_STAGE_MS)) {}   // drawn through compute: its converted modules are made at its first draw (vka_memu.c)
-        else if (m) s->mods[DMSH_VK_MOD_BASE] = spv_module_(L, e, m, key, &why, err, sizeof err, e->stage == DMSH_VK_STAGE_FS && VKA_ENV("DM_VK_FOUT_COMPS", 1) ? s->fcomp : NULL, e->stage == DMSH_VK_STAGE_FS ? &s->fs_kill : NULL, e->stage == DMSH_VK_STAGE_VS ? &s->vs_cov : NULL);
+        else if (m) s->mods[DMSH_VK_MOD_BASE] = spv_module_(L, e, m, key, &why, err, sizeof err, e->stage == DMSH_VK_STAGE_FS && VKA_ENV("DM_VK_FOUT_COMPS", 1) ? s->fcomp : NULL, e->stage == DMSH_VK_STAGE_FS ? &s->fs_kill : NULL, e->stage == DMSH_VK_STAGE_VS ? &s->vs_cov : NULL, e->stage == DMSH_VK_STAGE_CS ? &s->cdim : NULL);
         if (!why && e->stage == DMSH_VK_STAGE_GS && VKA_ENV("DM_VK_GS_CLAIM", 1)) {   // memory writes: made once per primitive (vka_spv_gs_claim)
             char e2[256] = ""; s->gs_fx = gs_words(s, NULL, NULL, e2, sizeof e2);
             if (s->gs_fx < 0) VRED("geometry shader %016llx: memory writes not put under a claim (%s): drawn as it is, its writes repeated by the device's runs of each primitive", (unsigned long long)key, e2);

@@ -35,6 +35,52 @@ static inline void vka_gmem_hints(uint8_t *table, const uint64_t *lo, const uint
     }
 }
 
+// DM_SPV_GMPAGE (spv_gmpage.h; port of droidnative 6bbfcc20 gmem_table.h): a page map after the table, one word per 4 KiB guest page by its low VKA_GMEM_PAGE_BITS bits,
+// holding the entry that holds the whole page in the low 13 bits and the page's high bits (page >> VKA_GMEM_PAGE_BITS) above them, 0 = none. Pages below 2^28 (addresses
+// below 2^40, the hint's own limit) fit: 10 tag bits. Only pages whose 2 MiB chunk's hint does not already name their entry are mapped
+#define VKA_GMEM_PAGE_SHIFT 12
+#define VKA_GMEM_PAGE_BITS 18
+#define VKA_GMEM_TAB_BYTES ((size_t)DMSH_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY)
+#define VKA_GMEM_PAGE_WORD (VKA_GMEM_TAB_BYTES / 4)   // spv_gmpage.h SPV_GMPAGE_WORD
+#define VKA_GMEM_PAGED_BYTES (VKA_GMEM_TAB_BYTES + ((size_t)4 << VKA_GMEM_PAGE_BITS))
+_Static_assert(VKA_GMEM_PAGE_WORD == 65536, "spv_gmpage.h SPV_GMPAGE_WORD");
+
+// Fill the page map of table t (VKA_GMEM_PAGED_BYTES; entries and hints done; e: entries used, 1 + pools) -> pages mapped; *lost: pages whose word another page took
+static inline int vka_gmem_pages(uint8_t *t, int e, int *lost) {
+    uint32_t *pm = (uint32_t *)(void *)(t + VKA_GMEM_TAB_BYTES); memset(pm, 0, (size_t)4 << VKA_GMEM_PAGE_BITS);
+    int got = 0; *lost = 0;
+    for (int k = 1; k < e && k < DMSH_GMEM_MAP_ENTRIES; k++) {
+        uint64_t r[2]; memcpy(r, t + (size_t)k * DMSH_GMEM_MAP_ENTRY, 16);
+        uint64_t p = (r[0] + (1u << VKA_GMEM_PAGE_SHIFT) - 1) >> VKA_GMEM_PAGE_SHIFT, last = r[1] >> VKA_GMEM_PAGE_SHIFT;
+        if (last > 1ull << 28) last = 1ull << 28;
+        while (p < last) {
+            uint64_t c = p >> (DMSH_GMEM_HINT_SHIFT - VKA_GMEM_PAGE_SHIFT), cend = (c + 1) << (DMSH_GMEM_HINT_SHIFT - VKA_GMEM_PAGE_SHIFT); uint32_t hint;
+            memcpy(&hint, t + (size_t)vka_gmem_hint_entry(c) * DMSH_GMEM_MAP_ENTRY + VKA_GMEM_HINT_WORD * 4, 4);
+            if (vka_gmem_hint_entry(c) && hint == (uint32_t)(c << VKA_GMEM_INDEX_BITS | (unsigned)k)) { p = cend; continue; }   // the chunk's hint names this entry already
+            for (; p < last && p < cend; p++) { uint32_t *w = &pm[p & ((1u << VKA_GMEM_PAGE_BITS) - 1)];
+                if (*w) { (*lost)++; continue; }
+                *w = (uint32_t)(p >> VKA_GMEM_PAGE_BITS) << VKA_GMEM_INDEX_BITS | (unsigned)k; got++; }
+        }
+    }
+    return got;
+}
+// The entry the translator's helper takes for address a (paged: with spv_gmpage.h's page map), from the invocation's cached entry *last, and the cache it leaves; 0: in
+// no entry. Its order: the cached entry's range, the chunk's hint (a's high word under 256), with paged the page map, the 13-step search (t_android_gmem)
+static inline uint32_t vka_gmem_find(const uint8_t *t, uint64_t a, uint32_t *last, int paged) {
+    uint64_t r[2]; memcpy(r, t + (size_t)*last * DMSH_GMEM_MAP_ENTRY, 16);
+    if (r[0] <= a && a < r[1]) return *last;
+    uint32_t chunk = (uint32_t)(a >> DMSH_GMEM_HINT_SHIFT), hint; memcpy(&hint, t + (size_t)(chunk & (DMSH_GMEM_MAP_ENTRIES - 1)) * DMSH_GMEM_MAP_ENTRY + VKA_GMEM_HINT_WORD * 4, 4);
+    if ((hint & (DMSH_GMEM_MAP_ENTRIES - 1)) && hint >> VKA_GMEM_INDEX_BITS == chunk && (a >> 32) < 256) return *last = hint & (DMSH_GMEM_MAP_ENTRIES - 1);
+    if (paged && (a >> 32) < 256) {
+        uint32_t page = (uint32_t)(a >> VKA_GMEM_PAGE_SHIFT), pw; memcpy(&pw, t + VKA_GMEM_TAB_BYTES + 4 * (size_t)(page & ((1u << VKA_GMEM_PAGE_BITS) - 1)), 4);
+        if ((pw & (DMSH_GMEM_MAP_ENTRIES - 1)) && pw >> VKA_GMEM_INDEX_BITS == page >> VKA_GMEM_PAGE_BITS) return *last = pw & (DMSH_GMEM_MAP_ENTRIES - 1);
+    }
+    uint32_t i = 0;
+    for (uint32_t step = DMSH_GMEM_MAP_ENTRIES / 2; step; step >>= 1) { uint64_t s; memcpy(&s, t + (size_t)(i + step) * DMSH_GMEM_MAP_ENTRY, 8); if (s <= a) i += step; }
+    memcpy(r, t + (size_t)i * DMSH_GMEM_MAP_ENTRY, 16);
+    return *last = r[0] <= a && a < r[1] ? i : 0;
+}
+
 // The sink's address in a buffer at device address raw of at least 2 * VKA_GMEM_SINK_ALIGN bytes
 static inline uint64_t vka_gmem_sink_at(uint64_t raw) { return (raw + VKA_GMEM_SINK_ALIGN - 1) & ~(uint64_t)(VKA_GMEM_SINK_ALIGN - 1); }
 #endif

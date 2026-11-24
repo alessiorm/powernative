@@ -2047,7 +2047,8 @@ static int drv_seg(const vka_dstate *d, int st, int bank, int pool, VkDescriptor
 // (kept while no segment comes or goes: vka_mem_gen, and DM_VK_DRV_MEMO)
 uint64_t vka_mem_gen(void);
 static int gmem_map(VkDescriptorBufferInfo *bi) {
-    size_t n = (size_t)DMSH_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY;
+    static int paged = -1; if (paged < 0) paged = VKA_ENV("DM_SPV_GMPAGE", 0) != 0;   // DM_SPV_GMPAGE (restart): the page map after the table (vka_gmem.h vka_gmem_pages)
+    size_t n = paged ? VKA_GMEM_PAGED_BYTES : VKA_GMEM_TAB_BYTES;
     uint64_t gen = vka_mem_gen();
     if (g_drv_memo && g_gm.valid && g_gm.gen == gen) { *bi = (VkDescriptorBufferInfo){g_gm.s.buf, g_gm.s.off, n}; return 1; }
     vka_span s; if (!vka_scratch(n, V.sb_align, &s)) return 0;
@@ -2057,6 +2058,9 @@ static int gmem_map(VkDescriptorBufferInfo *bi) {
     int k = vka_mem_chunks(lo, hi, bda, DMSH_GMEM_MAP_ENTRIES - 1);
     for (int i = 0; i < k && i + 1 < DMSH_GMEM_MAP_ENTRIES; i++) { uint64_t e[4] = {lo[i], hi[i], bda[i] - lo[i], 0}; memcpy(s.ptr + (size_t)(i + 1) * DMSH_GMEM_MAP_ENTRY, e, sizeof e); }
     vka_gmem_hints(s.ptr, lo, hi, k);   // the 2 MiB chunks' lookup hints, none at entry 0 (the sink's words: vka_gmem.h)
+    if (paged) { int lost = 0, pages = vka_gmem_pages(s.ptr, k + 1, &lost);
+        static int said; int lvl = k >= 400 ? 4 : k >= 200 ? 3 : k >= 100 ? 2 : k >= 50 ? 1 : 0;
+        if (lvl >= said) { said = lvl + 1; VLOG("raw global memory: the page map after the table holds %d pages of %d pieces that no chunk hint names; %d pages left to the search, their word taken (DM_SPV_GMPAGE)", pages, k, lost); } }
     g_gm.valid = 1; g_gm.gen = gen; g_gm.s = s;   // (a segment that came between the read of gen and the table: the next draw sees a new gen and builds it again)
     *bi = (VkDescriptorBufferInfo){s.buf, s.off, n}; return 1;
 }
@@ -5049,7 +5053,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
           else vka_tbuf_refresh(g_wk.r[5][i].tid, g_wk.r[5][i].dim, g_cb);   // buffer textures read as images: their copies (vka_tbuf.c; no pass is open)
       } }
     if (!bind_sets(d, sh, &lay, VK_PIPELINE_BIND_POINT_COMPUTE, &c0)) { g_skipped++; return; }
-    if (dp->ind && c0.buf) {   // the group counts the GPU wrote, into c0's dispatch words before the dispatch reads them (nvn_mtl.m g_c0_dim_buf); NVN2 reads them at c0 + 4 too
+    if (dp->ind && c0.buf && (sh[5]->cdim || !VKA_ENV("DM_VK_IND_CDIM", 0))) {   // DM_VK_IND_CDIM (live, default 0): skip the c0 count copy and its barriers when the compute shader reads no group count from c0 (spv_cdim.h); otherwise copy into c0 (NVN2 reads at c0 + 4 too)
         // DM_VK_IND_BAR (live, default 2): after the copy, a barrier to the dispatch's reads of c0 only; 1: the full barrier, as before; 0: none (a probe: the dispatch may read
         // old counts). 3: also before the copy, the dispatches before it only to the copy's and the indirect read of the counts, their full barrier left pending ("Dispatch order")
         int ibm = VKA_ENV("DM_VK_IND_BAR", 2);
