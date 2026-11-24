@@ -1825,7 +1825,7 @@ uint32_t *vka_spv_relax(const uint32_t *w, size_t nw, int stages, size_t *out_nw
 // lighting pass takes an exact match (TOTKDroid 1ff1c7b4b2). NULL: nothing to do
 uint32_t *vka_spv_precise_depth(const uint32_t *w, size_t nw, size_t *out_count) {
     enum { ExtInstImport = 11, FNegate = 127, FAdd = 129, FSub = 131, FMul = 133, FDiv = 136,
-           GLSLstd450Fma = 50, NoContraction = 42 };
+           GLSLstd450Fma = 50, NoContraction = 42, CompositeExtract = 81 };
     if (nw < 5 || w[0] != 0x07230203 || !w[3] || w[3] > 0x3fffff) return NULL;
     uint32_t bound = w[3], glsl = 0, depth = 0;
     size_t insert = 0;
@@ -1841,11 +1841,13 @@ uint32_t *vka_spv_precise_depth(const uint32_t *w, size_t nw, size_t *out_count)
         i += len;
     }
     if (!depth || depth >= bound) return NULL;
-    struct expr { size_t offset; unsigned char first, stride, arithmetic, precise, seen; };
+    // (ours) last: operands after first that are ids (CompositeExtract: only its composite); load: the variable an OpLoad reads, followed into every value stored to it
+    // (dmsh stores FragDepth from a register variable, never the arithmetic directly)
+    struct expr { size_t offset; uint32_t load; unsigned short last; unsigned char first, stride, arithmetic, precise, seen; };
     struct expr *expr = calloc(bound, sizeof *expr);
-    uint32_t *queue = malloc((size_t)bound * sizeof *queue), *out = NULL;
-    size_t size = 0, additions = 0;
-    if (!expr || !queue) goto done;
+    uint32_t *queue = malloc((size_t)bound * sizeof *queue), *out = NULL, *st = malloc((nw / 3 + 1) * 2 * sizeof *st);
+    size_t size = 0, additions = 0, nst = 0;
+    if (!expr || !queue || !st) goto done;
     for (size_t i = 5; i < nw;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
         if (!len || len > nw - i) goto done;
@@ -1855,26 +1857,35 @@ uint32_t *vka_spv_precise_depth(const uint32_t *w, size_t nw, size_t *out_count)
             expr[w[i+2]].seen = 1;
             queue[size++] = w[i+2];
         }
-        unsigned first = 0, stride = 1, arithmetic = 0;
+        if (op == OpStore && len >= 3) { st[nst++] = w[i+1]; st[nst++] = w[i+2]; }
+        unsigned first = 0, stride = 1, arithmetic = 0, last = len, load = 0;
         if ((op == FAdd || op == FSub || op == FMul || op == FDiv) && len == 5) {
             first = 3; arithmetic = 1;
         } else if (op == OpExtInst && len == 8 && glsl && w[i+3] == glsl && w[i+4] == GLSLstd450Fma) {
             first = 5; arithmetic = 1;
-        } else if ((op == FNegate || op == OpCopyObject) && len == 4) first = 3;
+        } else if (op == OpExtInst && len >= 6 && glsl && w[i+3] == glsl) first = 5;
+        else if ((op == FNegate || op == OpCopyObject) && len == 4) first = 3;
         else if (op == OpSelect && len == 6) first = 4;
         else if (op == OpPhi && len >= 5) { first = 3; stride = 2; }
-        if (first && w[i+2] < bound) {
+        else if (op == OpCompositeConstruct && len >= 4) first = 3;
+        else if (op == CompositeExtract && len >= 5) { first = 3; last = 4; }
+        else if (op == OpLoad && len >= 4) load = w[i+3];
+        if ((first || load) && w[i+2] < bound) {
             struct expr *e = &expr[w[i+2]];
-            e->offset = i; e->first = first; e->stride = stride; e->arithmetic = arithmetic;
+            e->offset = i; e->first = first; e->stride = stride; e->last = last; e->arithmetic = arithmetic; e->load = load;
         }
         i += len;
     }
     for (size_t q = 0; q < size; q++) {
         const struct expr *e = &expr[queue[q]];
+        if (e->load) {
+            for (size_t k = 0; k < nst; k += 2)
+                if (st[k] == e->load && st[k+1] < bound && !expr[st[k+1]].seen) { expr[st[k+1]].seen = 1; queue[size++] = st[k+1]; }
+            continue;
+        }
         if (!e->first) continue;
         if (e->arithmetic && !e->precise) additions++;
-        unsigned len = w[e->offset] >> 16;
-        for (unsigned j = e->first; j < len; j += e->stride) {
+        for (unsigned j = e->first; j < e->last; j += e->stride) {
             uint32_t id = w[e->offset+j];
             if (id >= bound || expr[id].seen) continue;
             expr[id].seen = 1;
@@ -1895,6 +1906,6 @@ uint32_t *vka_spv_precise_depth(const uint32_t *w, size_t nw, size_t *out_count)
     memcpy(out + pos, w + insert, (nw - insert) * sizeof *out);
     *out_count = nw + 3 * additions;
 done:
-    free(expr); free(queue);
+    free(expr); free(queue); free(st);
     return out;
 }
