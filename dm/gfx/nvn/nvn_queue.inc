@@ -476,8 +476,10 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
           if(++sn>=300) { LOG("early answers (DM_NVN_EARLY_WAIT_SUB=%lu): %.2f ms waited each, the frame before had %.1f fences on average",wk,sns/1e6/sn,(double)sfn/sn); sn=sns=sfn=0; } }
         // DM_NVN_WB=1 (live, default 0): a write barrier holds the game's writes into memory the GPU still reads for fence (nvn_dirty.c "Write barrier"); DM_NVN_WB_PROBE (default 32): every n-th answer looks for new blocks
         // DM_NVN_WB=2: the GPU-write trap instead (the game's reads and writes into memory the frame before's submissions still write, nvn_dirty.c "GPU-write trap"); 3: both
-        if(ok && w && (*w=='2' || *w=='3' || *w=='4')) { uint64_t vka_done(void), vka_sub_fence(uint64_t); nvn_dirty_gw_arm(f, vka_done, vka_sub_fence, *w=='4'); }   // 4: the game's writes into blocks the frame before still writes wait for it (reads free)
-        if(w && (*w=='1' || *w=='3')) { static unsigned k; const char *pe=getenv("DM_NVN_WB_PROBE"); unsigned pn=apn ? apn : pe && *pe ? (unsigned)strtoul(pe,NULL,0) : 32;
+        // 5: 1 and 4 together. With DM_NVN_WB_COPY=1 after DM_NVN_WB_AUTO learnt, the barrier then holds only hot blocks still read in place (vertex, index, storage data: copied
+        // uniform ranges do not note a read), which WB=4 left open: DKB's map terrain, DK's head, plants flickered under 4 and not while WB=1 learnt (2026-11-24)
+        if(ok && w && (*w=='2' || *w=='3' || *w=='4' || *w=='5')) { uint64_t vka_done(void), vka_sub_fence(uint64_t); nvn_dirty_gw_arm(f, vka_done, vka_sub_fence, *w=='4' || *w=='5'); }   // 4: the game's writes into blocks the frame before still writes wait for it (reads free)
+        if(w && (*w=='1' || *w=='3' || *w=='5')) { static unsigned k; const char *pe=getenv("DM_NVN_WB_PROBE"); unsigned pn=apn ? apn : pe && *pe ? (unsigned)strtoul(pe,NULL,0) : 32;
           uint64_t vka_done(void), vka_sub_fence(uint64_t); nvn_dirty_wb_arm(fence, pn && !(k++ % pn), vka_done, vka_sub_fence); }
         return ok; } }
     if(!timeout || !nq_sw_on()) return mtl_wait(fence,timeout==UINT64_MAX?timeout:elapsed>=timeout?0:timeout-elapsed);
