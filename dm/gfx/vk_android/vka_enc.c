@@ -151,93 +151,7 @@ static inline void publish(void) {
 uint64_t vka_frame(void);
 #define ENC_NAME(f) #f,
 static const char *const g_enc_name[E_N] = {"wrap", "call", ENC_FNS(ENC_NAME)};
-// Bits 0 and 1 of the mask (E_WRAP/E_CALL, not commands) stand for an index or vertex buffer bound again at another offset of the same VkBuffer (same index
-// type; vertex: the same buffer in each slot): such draws merge through firstIndex/vertexOffset (vertex offsets in whole strides; not checked). A rebind of the same
-// buffer at the same offset counts as nothing. Runs: consecutive draws of one pass, "as they are" when only those offset binds stand between them, "with per-draw
-// data" when push constants and push descriptors may stand there too; each run's draws go to its length's bucket, by pass size (render area)
-enum { MS_IB_OFF = 0, MS_VB_OFF = 1, MS_NB = 6, MS_NP = 12 };
-typedef struct { uint32_t w, h; uint64_t passes, draws, hm[MS_NB], hd[MS_NB]; } ms_pass;
-static struct {
-    uint64_t mask, frame, n_frames, draws, gap[5], kind[E_N]; int every;
-    VkBuffer ib, vb[16]; VkDeviceSize ibo, vbo[16]; VkIndexType ibt;
-    uint32_t run_m, run_d; int cur; ms_pass p[MS_NP];
-} MS = {.cur = -1};   // gap: nothing, pc, pd, pc+pd, other
-static int g_ms_bind = -1;   // the class of the bind being recorded (ms_ib/ms_vb): 0 another buffer, 1 same buffer other offset, 2 unchanged; -1 none
-static int ms_bucket(uint32_t n) { return n <= 1 ? 0 : n == 2 ? 1 : n <= 4 ? 2 : n <= 8 ? 3 : n <= 16 ? 4 : 5; }
-static void ms_close(void) {   // the open runs end
-    if (MS.cur >= 0) { if (MS.run_m) MS.p[MS.cur].hm[ms_bucket(MS.run_m)] += MS.run_m; if (MS.run_d) MS.p[MS.cur].hd[ms_bucket(MS.run_d)] += MS.run_d; }
-    MS.run_m = MS.run_d = 0;
-}
-static void ms_pass_begin(uint32_t w, uint32_t h) {   // before the record of a pass begin (its mdi_note resets the mask)
-    if (MS.every <= 0) return;
-    ms_close(); MS.ib = VK_NULL_HANDLE; memset(MS.vb, 0, sizeof MS.vb);
-    int k = 0; while (k < MS_NP - 1 && MS.p[k].w && (MS.p[k].w != w || MS.p[k].h != h)) k++;   // (more sizes than slots: the last holds the rest)
-    if (!MS.p[k].w) { MS.p[k].w = w; MS.p[k].h = h; }
-    MS.cur = k; MS.p[k].passes++;
-}
-static int ms_ib(VkBuffer b, VkDeviceSize o, VkIndexType t) {
-    int r = b == MS.ib && t == MS.ibt ? (o == MS.ibo ? 2 : 1) : 0; MS.ib = b; MS.ibo = o; MS.ibt = t; return r;
-}
-static int ms_vb(uint32_t first, uint32_t n, const VkBuffer *b, const VkDeviceSize *o) {
-    int same = 1, moved = 0;
-    for (uint32_t k = 0; k < n; k++) { uint32_t s = first + k; if (s >= 16) { same = 0; continue; } same &= b[k] == MS.vb[s]; moved |= o[k] != MS.vbo[s]; MS.vb[s] = b[k]; MS.vbo[s] = o[k]; }
-    return same ? (moved ? 1 : 2) : 0;
-}
-static void ms_line(uint64_t f) {
-    uint64_t g = MS.gap[0] + MS.gap[1] + MS.gap[2] + MS.gap[3] + MS.gap[4]; double d = g ? 100.0 / (double)g : 0, nf = (double)MS.n_frames;
-    char b[900]; size_t o = (size_t)snprintf(b, sizeof b, "mdi runs up to frame %llu: %.0f draws a frame; before a draw that follows a draw: nothing %.1f %%, only push constants %.1f %%, "
-        "only push descriptors %.1f %%, both %.1f %%, other %.1f %% (offset-only index/vertex binds count as nothing); other most:", (unsigned long long)f, (double)MS.draws / nf,
-        MS.gap[0] * d, MS.gap[1] * d, MS.gap[2] * d, MS.gap[3] * d, MS.gap[4] * d);
-    for (int k = 0; k < 7 && o < sizeof b - 60; k++) {   // the kinds that broke the most runs (offset-only binds: only among those broken by something else too)
-        int best = -1; for (int i = 0; i < E_N; i++) if (MS.kind[i] && (best < 0 || MS.kind[i] > MS.kind[best])) best = i;
-        if (best < 0) break;
-        o += (size_t)snprintf(b + o, sizeof b - o, " %s %.1f %%", best == MS_IB_OFF ? "IndexBuffer(same buffer, other offset)" : best == MS_VB_OFF ? "VertexBuffers(same buffers, other offsets)"
-            : g_enc_name[best] + 5, MS.kind[best] * d);
-        MS.kind[best] = 0;
-    }
-    VLOG("%s", b);
-    for (int t = 0; t < 4; t++) {   // the four pass sizes with the most draws
-        int best = -1; for (int k = 0; k < MS_NP; k++) if (MS.p[k].draws && (best < 0 || MS.p[k].draws > MS.p[best].draws)) best = k;
-        if (best < 0) break;
-        ms_pass *q = &MS.p[best]; double e = 100.0 / (double)q->draws;
-        VLOG("mdi runs in %ux%u passes (%.1f a frame, %.0f draws a frame): share of draws in runs of 1/2/3-4/5-8/9-16/17+ as they are %.1f/%.1f/%.1f/%.1f/%.1f/%.1f %% (2+: %.1f %%), "
-             "with per-draw data %.1f/%.1f/%.1f/%.1f/%.1f/%.1f %% (2+: %.1f %%)", q->w, q->h, (double)q->passes / nf, (double)q->draws / nf,
-             q->hm[0] * e, q->hm[1] * e, q->hm[2] * e, q->hm[3] * e, q->hm[4] * e, q->hm[5] * e, (double)(q->draws - q->hm[0]) * e,
-             q->hd[0] * e, q->hd[1] * e, q->hd[2] * e, q->hd[3] * e, q->hd[4] * e, q->hd[5] * e, (double)(q->draws - q->hd[0]) * e);
-        q->draws = 0;   // (printed)
-    }
-    memset(MS.gap, 0, sizeof MS.gap); memset(MS.kind, 0, sizeof MS.kind); memset(MS.p, 0, sizeof MS.p); MS.draws = 0; MS.n_frames = 0; MS.cur = -1;
-}
-static void mdi_note(uint32_t id) {
-    if (id == E_WRAP || id == E_CALL) return;   // (not commands)
-    int bind = g_ms_bind; g_ms_bind = -1;
-    uint64_t f = vka_frame();
-    if (f != MS.frame) {   // a new frame: the switch again, and the lines when due
-        MS.frame = f; MS.n_frames++;
-        MS.every = (int)VKA_ENV("DM_VK_MDI_STAT", 0);
-        if (MS.every > 0 && MS.n_frames >= (uint64_t)MS.every && MS.draws) { ms_close(); ms_line(f); }
-        if (MS.every <= 0) { MS.n_frames = 0; MS.draws = 0; MS.cur = -1; }
-    }
-    if (MS.every <= 0) return;
-    if (id == E_vkCmdDraw || id == E_vkCmdDrawIndexed) {
-        MS.draws++;
-        if (MS.cur >= 0) MS.p[MS.cur].draws++;
-        if (MS.mask != ~0ull) {   // a draw came before this one in the pass
-            uint64_t pc = 1ull << E_vkCmdPushConstants, pd = 1ull << E_vkCmdPushDescriptorSetKHR, m = MS.mask & ~(1ull << MS_IB_OFF | 1ull << MS_VB_OFF);
-            int g = !m ? 0 : m == pc ? 1 : m == pd ? 2 : m == (pc | pd) ? 3 : 4;
-            MS.gap[g]++;
-            if (g == 4) for (int i = 0; i < E_N; i++) if ((MS.mask >> i & 1) && i != E_vkCmdPushConstants && i != E_vkCmdPushDescriptorSetKHR) MS.kind[i]++;
-            if (!m) MS.run_m++; else { if (MS.cur >= 0) MS.p[MS.cur].hm[ms_bucket(MS.run_m)] += MS.run_m; MS.run_m = 1; }
-            if (!(m & ~(pc | pd))) MS.run_d++; else { if (MS.cur >= 0) MS.p[MS.cur].hd[ms_bucket(MS.run_d)] += MS.run_d; MS.run_d = 1; }
-        } else { ms_close(); MS.run_m = MS.run_d = 1; }
-        MS.mask = 0;
-    } else if (id == E_vkCmdBeginRendering || id == E_vkCmdBeginRenderPass || id == E_vkCmdEndRendering || id == E_vkCmdEndRenderPass) { ms_close(); MS.mask = ~0ull; }   // no draw before in this pass
-    else if (MS.mask != ~0ull) {
-        if ((id == E_vkCmdBindIndexBuffer || id == E_vkCmdBindVertexBuffers2) && bind > 0) { if (bind == 1) MS.mask |= 1ull << (id == E_vkCmdBindIndexBuffer ? MS_IB_OFF : MS_VB_OFF); }
-        else MS.mask |= 1ull << id;
-    }
-}
-_Static_assert(E_N <= 64, "mdi_note: one bit a command kind");
+#include "vka_mdistat.h"   // DM_VK_MDI_STAT: mdi_note
 
 // Room for a record of n bytes (8-byte multiple), contiguous in the ring
 static void *rec_alloc(uint32_t id, size_t n) {
@@ -418,22 +332,24 @@ static void VKAPI_CALL e_vkCmdBeginRenderPass(VkCommandBuffer cb, const VkRender
 static void VKAPI_CALL e_vkCmdEndRenderPass(VkCommandBuffer cb) { DIRECT(vkCmdEndRenderPass, cb); BEGIN(r_val, E_vkCmdEndRenderPass, 0); END(); }
 static void VKAPI_CALL e_vkCmdEndRendering(VkCommandBuffer cb) { DIRECT(vkCmdEndRendering, cb); BEGIN(r_val, E_vkCmdEndRendering, 0); END(); }
 static void VKAPI_CALL e_vkCmdBindPipeline(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipeline p) {
-    DIRECT(vkCmdBindPipeline, cb, bp, p); BEGIN(r_pipe, E_vkCmdBindPipeline, 0); r->bp = bp; r->p = p; END();
+    DIRECT(vkCmdBindPipeline, cb, bp, p); if (MS.every > 0) g_ms_same = ms_pipe(bp, p);   // DM_VK_MDI_STAT
+    BEGIN(r_pipe, E_vkCmdBindPipeline, 0); r->bp = bp; r->p = p; END();
 }
 static void VKAPI_CALL e_vkCmdBindDescriptorSets(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout l, uint32_t first, uint32_t n, const VkDescriptorSet *s, uint32_t nd, const uint32_t *d) {
     DIRECT(vkCmdBindDescriptorSets, cb, bp, l, first, n, s, nd, d);
+    if (MS.every > 0 && bp == VK_PIPELINE_BIND_POINT_GRAPHICS) g_ms_same = ms_val(&MS.sets, ms_hash(ms_hash(ms_hash(0xcbf29ce484222325ull ^ first, s, n * sizeof *s), d, nd * sizeof *d), &l, sizeof l));   // DM_VK_MDI_STAT
     BEGIN(r_sets, E_vkCmdBindDescriptorSets, A8(n * sizeof *s) + A8(nd * sizeof *d)); r->bp = bp; r->l = l; r->first = first; r->n = n; r->nd = nd;
     r->s = (void *)cpy(&at, s, n * sizeof *s); r->d = nd ? (void *)cpy(&at, d, nd * sizeof *d) : NULL; END();
 }
 static void VKAPI_CALL e_vkCmdBindVertexBuffers2(VkCommandBuffer cb, uint32_t first, uint32_t n, const VkBuffer *b, const VkDeviceSize *o, const VkDeviceSize *sz, const VkDeviceSize *st) {
     DIRECT(vkCmdBindVertexBuffers2, cb, first, n, b, o, sz, st);
-    if (MS.every > 0) g_ms_bind = ms_vb(first, n, b, o);
+    if (MS.every > 0) g_ms_same = ms_vb(first, n, b, o);   // DM_VK_MDI_STAT
     size_t a = n * sizeof(VkDeviceSize);
     BEGIN(r_vb, E_vkCmdBindVertexBuffers2, A8(n * sizeof *b) + 3 * A8(a)); r->first = first; r->n = n;
     r->b = (void *)cpy(&at, b, n * sizeof *b); r->o = (void *)cpy(&at, o, a); r->sz = sz ? (void *)cpy(&at, sz, a) : NULL; r->st = st ? (void *)cpy(&at, st, a) : NULL; END();
 }
 static void VKAPI_CALL e_vkCmdBindIndexBuffer(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, VkIndexType t) {
-    DIRECT(vkCmdBindIndexBuffer, cb, b, o, t); if (MS.every > 0) g_ms_bind = ms_ib(b, o, t);
+    DIRECT(vkCmdBindIndexBuffer, cb, b, o, t); if (MS.every > 0) g_ms_same = ms_ib(b, o, t);   // DM_VK_MDI_STAT
     BEGIN(r_ib, E_vkCmdBindIndexBuffer, 0); r->b = b; r->o = o; r->t = t; END();
 }
 static void VKAPI_CALL e_vkCmdDraw(VkCommandBuffer cb, uint32_t n, uint32_t i, uint32_t f, uint32_t fi) {
@@ -519,6 +435,7 @@ static void VKAPI_CALL e_vkCmdPushDescriptorSetKHR(VkCommandBuffer cb, VkPipelin
     DIRECT(vkCmdPushDescriptorSetKHR, cb, bp, l, set, n, w);
     size_t extra = A8(n * sizeof *w);
     for (uint32_t k = 0; k < n; k++) { size_t sz; if (w[k].pNext || !info_of(&w[k], &sz)) FALLBACK(vkCmdPushDescriptorSetKHR, cb, bp, l, set, n, w); extra += A8(sz); }
+    if (MS.every > 0 && bp == VK_PIPELINE_BIND_POINT_GRAPHICS) g_ms_same = ms_push(set, n, w);   // DM_VK_MDI_STAT
     BEGIN(r_push, E_vkCmdPushDescriptorSetKHR, extra); r->bp = bp; r->l = l; r->set = set; r->n = n;
     VkWriteDescriptorSet *ww = (VkWriteDescriptorSet *)cpy(&at, w, n * sizeof *w); r->w = ww;
     for (uint32_t k = 0; k < n; k++) {
@@ -532,6 +449,7 @@ static void VKAPI_CALL e_vkCmdSetVertexInputEXT(VkCommandBuffer cb, uint32_t nb,
     DIRECT(vkCmdSetVertexInputEXT, cb, nb, b, na, a);
     for (uint32_t k = 0; k < nb; k++) if (b[k].pNext) FALLBACK(vkCmdSetVertexInputEXT, cb, nb, b, na, a);
     for (uint32_t k = 0; k < na; k++) if (a[k].pNext) FALLBACK(vkCmdSetVertexInputEXT, cb, nb, b, na, a);
+    if (MS.every > 0) g_ms_same = ms_val(&MS.vin, ms_hash(ms_hash(0xcbf29ce484222325ull, b, nb * sizeof *b), a, na * sizeof *a));   // DM_VK_MDI_STAT
     BEGIN(r_vin, E_vkCmdSetVertexInputEXT, A8(nb * sizeof *b) + A8(na * sizeof *a)); r->nb = nb; r->na = na; r->b = (void *)cpy(&at, b, nb * sizeof *b); r->a = (void *)cpy(&at, a, na * sizeof *a); END();
 }
 static void VKAPI_CALL e_vkCmdPushConstants(VkCommandBuffer cb, VkPipelineLayout l, VkShaderStageFlags st, uint32_t o, uint32_t n, const void *p) {

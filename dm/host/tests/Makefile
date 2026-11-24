@@ -41,6 +41,7 @@ run: $(B)/t_net_eventfd $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_to
 	$(B)/t_oot_judge
 	$(B)/t_oot_foliage
 	$(B)/t_oot_fog
+	$(B)/t_mdi_stat
 	$(B)/t_dkb_wide
 	$(B)/t_mkw_wide
 	$(B)/t_mtf_glyph
@@ -751,6 +752,10 @@ $(B)/t_oot_foliage: t_oot_foliage.c ../android/oot_foliage.c ../hle.h ../dm.h $(
 run: $(B)/t_oot_fog
 $(B)/t_oot_fog: t_oot_fog.c ../android/oot_fog.c ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wno-unused-function -I.. $(GINC) -o $@ t_oot_fog.c -lm -pthread
+
+run: $(B)/t_mdi_stat
+$(B)/t_mdi_stat: t_mdi_stat.c ../../gfx/vk_android/vka_mdistat.h | $(B)
+	$(CLANG) -O1 -g -Wall -Wno-unused-function -I../../third_party/vulkan-headers/include -o $@ t_mdi_stat.c
 
 run: $(B)/t_dkb_wide
 $(B)/t_dkb_wide: t_dkb_wide.c ../android/dkb_wide.c ../android/wide_shape.h ../hle.h ../dm.h $(GAME_H) | $(B)
