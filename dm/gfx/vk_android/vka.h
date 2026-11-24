@@ -318,6 +318,7 @@ typedef struct vka_img {
     int track, wb_pending; uint64_t stamp; const void *span;
     uint64_t wb_fence;       // the fence of the submission that holds the last copy of its GPU content back into its storage (vka_tex_writeback; 0: none): vka_wbfollow.h
     int wbf_waiting;         // the prepare's last scan found it waiting for that copy-back; a scan that only runs for waiting images visits just these (wbf_visit)
+    uint8_t dwb_noted; uint64_t dwb_done, dwb_hash;   // vka_tex.c drawn write-back (vka_dwb.h): noted once, the drawing (wr_frame) last written back, a hash of what it wrote (0: none)
     int wt;                  // the game writes it through WriteTexels (vka_tex.c mtl_tex_write_region): never tracked again
     uint64_t edge_h[2]; int edged;
     uint64_t hash;           // DM_VK_NANSCAN: a hash of the storage at the last upload (vka_tex_id_check)
