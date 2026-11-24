@@ -326,11 +326,15 @@ def build_sources(exefs, romfs, modules):
     for d, _, names in os.walk(romfs):
         for n in names:
             with open(os.path.join(d, n), 'rb') as f: oodle_ue3 += ue3_oodle_package(f.read(0x1000))
-    anvil_forges = 0   # Ubisoft Anvil / Scimitar forges ('scimitar\0', Immortals Fenyx Rising, The Ezio Collection): every entry's blocks are Oodle, decoded with the game's own decoder (shader_split.py forge_jobs)
+    import forge
+    anvil_forges = 0   # Ubisoft Anvil / Scimitar forges ('scimitar\0'): the Oodle versions (25, 28, 31) are decoded with the game's own decoder (shader_split.py forge_jobs); the v27 reader decodes LZO1X itself
     for d, _, names in os.walk(romfs):
         for n in names:
             if n.endswith('.forge'):
-                with open(os.path.join(d, n), 'rb') as f: anvil_forges += f.read(9) == b'scimitar\0'
+                with open(os.path.join(d, n), 'rb') as f: head = f.read(13)
+                if len(head) == 13 and forge.is_forge(head):
+                    version = forge.version(head)
+                    anvil_forges += version in forge.KNOWN_VERSIONS and version != forge.SCIMITAR_LZO_VERSION
     import frostbite   # Frostbite's superbundles (EA SPORTS FC 27): every item of the cas files is Oodle Leviathan, decoded with the game's own decoder
     # a shader library may be in an IoStore container with no shader archive in the pak beside it.
     ue_archives = uepak.unreal_paks(str(romfs), inline=False) or uepak.io_shader_tocs(str(romfs))
