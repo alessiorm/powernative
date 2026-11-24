@@ -42,14 +42,19 @@ static inline uint64_t dwb_hash(const uint8_t *p, size_t n) {   // FNV-1a over 8
 }
 static inline int dwb_may_write(const uint8_t *now, size_t n, uint64_t own_hash) { return dwb_all_zero(now, n) || (own_hash && dwb_hash(now, n) == own_hash); }
 
-// A compare and write a word at a time: a word that still holds `from` takes `to`; a word a guest thread wrote in between keeps the guest's bytes (the game's threads run meanwhile).
-// n a multiple of 8, dst 8-byte aligned. Returns the words left to the guest
+// A compare and write a word at a time: a word that still holds `from` takes `to`; a word a guest thread wrote before the compare keeps the guest's bytes (the game's threads
+// run meanwhile). Plain loads and stores, no atomic: the storage is placed guest memory, mapped uncached on the Pixel 10 (guest memory type 0x7, no HOST_CACHED), and an
+// atomic compare-and-swap there raised an asynchronous SError, a kernel panic (TotK 24.11.2026, last_kmsg: vk-replay, x2 a guest address). shortcut: a guest write between
+// the compare and the store of one word is lost; the tiles are written by the GPU and copied later, so none is expected. n a multiple of 8, dst 8-byte aligned. Returns the
+// words left to the guest
 static inline size_t dwb_cas_write(uint8_t *dst, const uint8_t *from, const uint8_t *to, size_t n) {
     size_t left = 0;
     for (size_t i = 0; i + 8 <= n; i += 8) {
         uint64_t f, t; memcpy(&f, from + i, 8); memcpy(&t, to + i, 8);
         if (f == t) continue;
-        if (!__atomic_compare_exchange_n((uint64_t *)(void *)(dst + i), &f, t, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) left++;
+        volatile uint64_t *w = (volatile uint64_t *)(void *)(dst + i);
+        if (*w != f) { left++; continue; }
+        *w = t;
     }
     return left;
 }
