@@ -6,6 +6,7 @@
 //                     (the switch reads as unset). Switches that need a restart are named in the log line (g_restart)
 //   "capture <n>"     the next n frames, one log line each: draws, skipped draws, render passes, full barriers, clears / copies, submissions, recording ms, GPU ms
 //   "screenshot [p]"  the next presented game frame (the window texture, before the present's scaling) as a PNG, by default ctl-shot-<frame>.png beside the control file
+//   "nvncap"          with DM_NVN_CAPTURE=@<far>:1:<path> from launch: the next frame is captured (vka_capture_trigger)
 //   "stats"           log lines now: the last 60 frames' averages, the frame rate, placed memory, pipelines, the switches set live, and the images by content and by why they stay
 // Every answer is a log line starting "[vk] ctl:" (android/tools/nxctl.sh waits for them)
 #if defined(__ANDROID__)
@@ -390,6 +391,8 @@ int dm_gfx_ctl(const char *line) {   // the control thread (hle_hid.c ctl_main):
         dm_gfx_shot_at(1, p); VLOG("ctl: screenshot of the next frame queued%s%s", *p ? " → " : "", p); return 1;
     }
     if (!strcmp(line, "stats")) { atomic_store(&g_stats, 1); return 1; }
+    // "nvncap": with DM_NVN_CAPTURE=@<far>:1:<path> set at launch, the next frame is captured now (one per process); a frame chosen by eye (TotK's grass, gone ~30 s after loading)
+    if (!strcmp(line, "nvncap")) { void vka_capture_trigger(void); vka_capture_trigger(); VLOG("ctl: nvncap: a waiting @seconds DM_NVN_CAPTURE takes the next frame (nothing when none waits)"); return 1; }
     return 0;
 }
 #endif
