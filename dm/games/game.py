@@ -299,14 +299,16 @@ def header_one(g):
     if pm not in ('follow', 'boost'): sys.exit(f'{g.id}: perf_mode must be follow or boost: {pm}')
     dmo = g.get('depth_mode', 'gl')   # the NVN depth mode the game sets, for the pipeline archive made offline (dm/gfx/tools/pso_offline.py; the host follows the game at run time): gl / zero
     if dmo not in ('gl', 'zero'): sys.exit(f'{g.id}: depth_mode must be gl or zero: {dmo}')
-    wfn = []   # window size getters, one row per main build: <main build ID> <width fn> <height fn> <the game's own WxH> (loader.c window_apply; DM_WINDOW_SIZE=WxH sets the size, unset = the game's own)
+    wfn = []   # window size getters, one row per main build: <main build ID> <width fn> <height fn> <the game's own WxH> [<handheld movz x> <handheld movk x,lsl #32> <the game's own handheld WxH>]
+    # (loader.c window_apply; DM_WINDOW_SIZE=WxH sets the size, unset = the game's own; the handheld pair, when given, gets the same size)
     if g.get('window_fn', ''):
         for r in g.values('window_fn'):
-            if len(r) != 4 or not re.fullmatch(r'[0-9a-f]{32}', r[0]) or not all(re.fullmatch(r'0x[0-9a-fA-F]+', x) for x in r[1:3]) or not re.fullmatch(r'\d{1,5}x\d{1,5}', r[3]):
-                sys.exit(f"{g.id}: window_fn takes <main build ID (32 hex)> <width function offset> <height function offset> <the game's own WxH>: {r}")
-            w, h = map(int, r[3].split('x'))
-            if not (0 < w < 65536 and 0 < h < 65536): sys.exit(f'{g.id}: window_fn size must be 1..65535 each: {r[3]}')
-            wfn.append('{' + q(r[0]) + f', {r[1]}, {r[2]}, {w}, {h}' + '}')
+            if len(r) not in (4, 7) or not re.fullmatch(r'[0-9a-f]{32}', r[0]) or not all(re.fullmatch(r'0x[0-9a-fA-F]+', x) for x in r[1:3] + r[4:6]) or not all(re.fullmatch(r'\d{1,5}x\d{1,5}', x) for x in r[3::3]):
+                sys.exit(f"{g.id}: window_fn takes <main build ID (32 hex)> <width function offset> <height function offset> <the game's own WxH> [<handheld movz offset> <handheld movk offset> <handheld WxH>]: {r}")
+            sz = [tuple(map(int, x.split('x'))) for x in r[3::3]]
+            if not all(0 < a < 65536 and 0 < b < 65536 for a, b in sz): sys.exit(f'{g.id}: window_fn sizes must be 1..65535 each: {r}')
+            hh = f', {r[4]}, {r[5]}, {sz[1][0]}, {sz[1][1]}' if len(r) == 7 else ', 0, 0, 0, 0'
+            wfn.append('{' + q(r[0]) + f', {r[1]}, {r[2]}, {sz[0][0]}, {sz[0][1]}' + hh + '}')
     fdc = []   # the frame-rate controller's sdiv the host switches to the measured rate, one row per main build: <main build ID> <offset> (hle_fpslock.c sead_decouple)
     for r in g.values('fps_decouple') if g.get('fps_decouple', '') else []:
         if r in (['sead'], ['skip']): continue   # (v0.3.40's form, below)

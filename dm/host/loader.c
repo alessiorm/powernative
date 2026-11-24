@@ -926,7 +926,7 @@ static int render_cfg_row(const char *build) {
 static void window_apply(module_t *m) {
     if (strcmp(m->name, "main") || m->nro || render_cfg_row(m->build_id)) return;
     const char *e = getenv("DM_WINDOW_SIZE");
-    static const struct { const char *build; uint64_t wfn, hfn; unsigned w, h; } rows[] = DM_GAME_WINDOW_FN;
+    static const struct { const char *build; uint64_t wfn, hfn; unsigned w, h; uint64_t hhz, hhk; unsigned hhw, hhh; } rows[] = DM_GAME_WINDOW_FN;
     int r = -1, own = !e || !*e || !strcmp(e, "original");
     for (int i = 0; i < DM_GAME_NWINDOW_FN; i++) if (!strcmp(rows[i].build, m->build_id)) r = i;
     if (r < 0) {
@@ -954,6 +954,18 @@ static void window_apply(module_t *m) {
     for (int i = 0; i < 2; i++) *(uint32_t *)(m->base + fn[i]) = 0x52800000u | (v[i] << 5);   // movz w0,#v (the old cut's bytes: 1920 = 00f08052, 1080 = 00878052)
     LOG("window: %ux%u (%s; main+%#llx / +%#llx; the game's own %ux%u, the pack's %ux%u)", w, h, own ? "the game's own" : "DM_WINDOW_SIZE",
         (unsigned long long)fn[0], (unsigned long long)fn[1], rows[r].w, rows[r].h, was[0], was[1]);
+    // The handheld output size, a movz xN,#W / movk xN,#H,lsl #32 pair (Donkey Kong Bananza: 1920x1080 next to the window getters' 2880x1620): it gets the window's size too.
+    // Left at 1920x1080, a handheld run drew its upscaler's 1920x1080 output into the resized window, showed its top-left corner (zoomed in) and rendered for 1080p (2026-11-25)
+    if (own || !rows[r].hhz) return;
+    uint32_t *z = (uint32_t *)(m->base + rows[r].hhz), *k = (uint32_t *)(m->base + rows[r].hhk);
+    if (rows[r].hhz + 4 > m->text_end || rows[r].hhk + 4 > m->text_end || (*z & 0xFFE00000u) != 0xD2800000u || (*k & 0xFFE00000u) != 0xF2C00000u || (*z & 31) != (*k & 31)
+        || ((*z >> 5) & 0xFFFF) != rows[r].hhw || ((*k >> 5) & 0xFFFF) != rows[r].hhh) {
+        LOG("[RED] window_fn: the handheld size at main+%#llx / +%#llx is %08x %08x, not movz/movk of %ux%u: handheld stays the game's", (unsigned long long)rows[r].hhz,
+            (unsigned long long)rows[r].hhk, *z, *k, rows[r].hhw, rows[r].hhh);
+        return;
+    }
+    *z = (*z & 0xFFE0001Fu) | (w << 5); *k = (*k & 0xFFE0001Fu) | (h << 5);
+    LOG("window: handheld %ux%u too (main+%#llx / +%#llx; the game's own %ux%u)", w, h, (unsigned long long)rows[r].hhz, (unsigned long long)rows[r].hhk, rows[r].hhw, rows[r].hhh);
 }
 
 // The render target pool (profile key rt_pool, rt_pool.h): a game that makes its render target pool from one movz in its text gets the size the setting the run starts with

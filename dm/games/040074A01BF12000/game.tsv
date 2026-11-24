@@ -47,7 +47,9 @@ render_cond	on
 gpu_timestamps	segment
 # The window size (the nvnWindow textures the upscaler's output is copied to; the render targets scale with it) is the constant pair two leaf functions of main return (mov w0,#2880 / #1620; ret):
 # the host writes DM_WINDOW_SIZE's size into them at load (loader.c window_apply; the Android launcher's Game resolution: Phone 1080p = 1920x1080), the game's own 2880x1620 without it (the game note, Window size)
-window_fn	e25c90c1c136638885659fd55bf8a03b	0x5bf770	0x5bf780	2880x1620
+# The handheld output size is an immediate pair next to the first window getter call (main+0x5399a8 mov x8,#1920 / +0x5399b4 movk x8,#1080,lsl #32, stored beside the window size):
+# with DM_WINDOW_SIZE it gets the window's size too, else handheld draws 1920x1080 into the smaller window (zoomed in) and renders for 1080p
+window_fn	e25c90c1c136638885659fd55bf8a03b	0x5bf770	0x5bf780	2880x1620	0x5399a8	0x5399b4	1920x1080
 
 # The game advances its world by the frame rate sead's frame-rate controller hands its framework, 60 / the interval it picked, from one sdiv (v458752 main+0x204b20,
 # v0 main+0x1eadf0). With this key the rewriter gates that sdiv (v458752's place is an OBS row of patches.py, any other build's found by its code) and the host makes
