@@ -833,3 +833,4 @@ DM_FSTEP_GPU_AGE	developer	Diagnostics			text			both
 DM_SPV_FSUM	developer	Diagnostics			text			both							
 DM_VK_IND_CDIM	developer	Diagnostics			text			both							
 DM_SPV_GMPAGE	developer	Diagnostics			text			both							
+DM_VK_FLAT_FS	developer	Diagnostics			text			both							

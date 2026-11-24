@@ -13,6 +13,7 @@
 #include "game_profile.h"
 #include "vka_spvpatch.h"
 #include "spv_gmcache.h"
+#include "spv_flatfs.h"   // DM_VK_FLAT_FS: a pixel shader's flat stand-in (vka_shader_flat_module)
 #include "spv_gmpage.h"   // DM_SPV_GMPAGE (port of droidnative 6bbfcc20)
 #include "spv_cdim.h"
 #include "spv_fsum.h"
@@ -747,6 +748,32 @@ VkShaderModule vka_shader_vin_module(vka_shader *s, uint32_t umask, uint32_t sma
     return mod;
 }
 // The base pixel module with the float outputs of umask / smask retyped for integer attachments (vka_spvpatch.c vka_spv_fout_retype): made once per pair of masks, as the vertex ones
+// DM_VK_FLAT_FS (vka_draw.c): the pixel shader's flat stand-in (spv_flatfs.h): its every input read and summed into colour 0, nothing else; made once, kept in s->fout
+// under the masks ~0 / ~0 (no retype pair is ever those). VK_NULL_HANDLE when the shader's inputs or outputs don't fit (the draw keeps its own module)
+VkShaderModule vka_shader_flat_module(vka_shader *s) {
+    pthread_mutex_lock(&g_mu);
+    for (struct vka_vinmod *v = s->fout; v; v = v->next) if (v->u == ~0u && v->s == ~0u) { VkShaderModule m = v->mod; pthread_mutex_unlock(&g_mu); return m; }
+    pthread_mutex_unlock(&g_mu);
+    VkShaderModule mod = VK_NULL_HANDLE; char err[256] = ""; int why = 0;
+    const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_BASE);
+    size_t nb = 0; uint32_t *w = m ? lib_words(s->lib, s->e, m, &nb, err, sizeof err) : NULL;
+    if (w) prep_words(s->e, s->key, &w, &nb);
+    size_t cap = 4096; uint32_t *sc = w ? malloc(4 * (size_t)w[3] * 4) : NULL, *o = sc ? malloc(cap * 4) : NULL;
+    size_t on = o ? spv_flatfs(w, nb / 4, sc, o, cap, &why) : 0;
+    if (on) { VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = on * 4, .pCode = o};
+              if (mod_create(&ci, &mod)) mod = VK_NULL_HANDLE; }
+    free(w); free(sc); free(o);
+    { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("pixel shader %016llx: %s (DM_VK_FLAT_FS)", (unsigned long long)s->key, mod ? "a flat stand-in that reads all its inputs" : why ? "no flat stand-in: inputs or colour 0 of another form" : "no flat stand-in: no module"); }
+    pthread_mutex_lock(&g_mu);
+    for (struct vka_vinmod *x = s->fout; x; x = x->next) if (x->u == ~0u && x->s == ~0u) {
+        VkShaderModule had = x->mod; pthread_mutex_unlock(&g_mu);
+        if (mod && mod != had) vk.vkDestroyShaderModule(V.dev, mod, NULL);
+        return had; }
+    struct vka_vinmod *v = malloc(sizeof *v);
+    if (v) { *v = (struct vka_vinmod){s->fout, ~0u, ~0u, mod}; s->fout = v; }
+    pthread_mutex_unlock(&g_mu);
+    return mod;
+}
 VkShaderModule vka_shader_fout_module(vka_shader *s, uint32_t umask, uint32_t smask) {
     pthread_mutex_lock(&g_mu);
     for (struct vka_vinmod *v = s->fout; v; v = v->next) if (v->u == umask && v->s == smask) { VkShaderModule m = v->mod; pthread_mutex_unlock(&g_mu); return m; }

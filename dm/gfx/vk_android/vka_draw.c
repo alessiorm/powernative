@@ -4085,6 +4085,11 @@ eo_after_tex_masks:;
         for (uint32_t i = 0; i < R.ncolor; i++) if (R.cf[i] && (R.ckind[i] == 1 || R.ckind[i] == 2) && (fs->e->fout_mask >> i & 1) && (fs->e->fout_types >> (2 * i) & 3) == DMSH_VK_TYPE_FLOAT) { if (R.ckind[i] == 1) fu |= 1u << i; else fsm |= 1u << i; }
         if ((fu | fsm) && vka_shader_fout_retyped((vka_shader *)fs, fu, fsm)) variant = VKA_FS_RETYPE;
     }
+    // DM_VK_FLAT_FS=1 (diagnostic, live, default 0; the picture goes flat): a light-pass draw (depth test EQUAL without depth writes, colour 0 written without blending, as
+    // Ocarina of Time's light pass after its depth pre-pass) draws with its pixel shader's flat stand-in, which reads all the inputs (so the vertex shader keeps its outputs:
+    // the driver drops unread ones) and computes nothing else: an A/B/A shows the light pass's pixel shader cost (spv_flatfs.h, vka_shader_flat_module)
+    if (fs && !g_fs_sub && variant == DMSH_VK_MOD_BASE && VKA_ENV("DM_VK_FLAT_FS", 0) && d->ds.dt && !d->ds.dw && d->ds.df == NVN_DEPTH_FUNC_EQUAL && (d->chmask.mask & 0xf)
+        && !(d->color.blend_en & 1) && vka_shader_flat_module((vka_shader *)fs)) variant = VKA_FS_FLAT;
     k.fs_variant = (uint8_t)variant; k.gs_fx = g_claim_words != 0;
     int src1_used = 0;
     for (uint32_t i = 0; i < R.ncolor; i++) {
