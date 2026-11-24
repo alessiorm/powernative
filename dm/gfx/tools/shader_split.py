@@ -53,8 +53,9 @@
 #   · VFS2 (Cornfox & Bros., Oceanhorn: Monster of Uncharted Seas): indexed archives (directory table, file table, optional name table) holding GLSLC outputs stored raw, bitwise-inverted, or length-prefixed zlib; see vfs2_shaders
 #   · SHADERS\0 (DrinkBox Studios, Guacamelee! STCE / Guacamelee! 2): indexed whole-file shader container (shaders.dat.nx) with string table, uniform descriptors, per-shader {header, uniforms, code area, control section} blobs and trailing 29-byte entry table; see dbx_shaders
 #   · MVGL / NXSH (Media.Vision, Digimon Story Time Stranger): MDB1 archives (wide 64-bit LZ4 or legacy 32-bit doboz, mvgl.py) whose .shad entries and embedded main records are NXVS / NXFS / NXCS containers with control and code spans; see mvgl_jobs and nxsh_shader
-#   · Anvil forges (Ubisoft's Anvil, Immortals Fenyx Rising): 'GPUCODEONLY' shader records (code area, then control section) in the forge files' Oodle containers (decoded by the game's own
-#     decoder in the Mac host) and in the loose ShaderDataNVN.bin, see forge_jobs and anvil_shaders
+#   · Anvil / Scimitar forges (Ubisoft, forge.py): version 28 (Immortals Fenyx Rising, 'GPUCODEONLY' records in the forge files' Oodle containers and in the loose ShaderDataNVN.bin) and
+#     versions 25 / 31 (Assassin's Creed: The Ezio Collection, control sections each followed by its code area in Oodle Leviathan / Mermaid blocks), decoded by the game's own decoder in the
+#     Mac host, see forge_jobs, forge_shaders and anvil_shaders
 # Code area: 0x30 header + (graphics) 0x50 SPH + instructions; header magic 0x12345678 for graphics, 0x12345679 for compute. The control section starts with 0x98761234, +0x704 = code area length,
 #   +0x700 = start of the c1 constant segment within the code area; for compute +0x748 thread group xyz (u32 ×3), +0x754 shared memory bytes (checked one by one against PC reflection on D2R's 22 compute shaders).
 # Stage: BNSH uses the stage slot; BAHS uses bits 10..13 of SPH word 0 (1 vertex 2 hull 3 domain 4 geometry 5 pixel), and a compute header means compute.
@@ -2824,53 +2825,42 @@ FORGE, FORGE_DATA, ANVIL_CODE = b'scimitar\0', bytes.fromhex('33aafb5799fa0410')
 ANVIL_FORGE = 'Anvil forge'
 
 def forge_entries(f, label):
-    """The files of an Anvil forge (Ubisoft's Anvil, Immortals Fenyx Rising: version 28): 'scimitar\\0', u32 version, u64 data header offset; the data header holds the u32 file count,
-    and at +0x24 the offset of the first index header {u32 count, u32, u64 index table offset, u64 next index header or -1}; each index table row is {u64 offset, u64 file ID, u32 size}.
-    → [(offset, size, file ID), …]; the counts of the chained index headers must add up to the data header's"""
-    f.seek(0); h = f.read(0x15)
-    if h[:9] != FORGE: red(f'{label}: not an Anvil forge')
-    ver, dh = struct.unpack_from('<IQ', h, 9)
-    if ver != 28: red(f'{label}: forge version {ver}, only version 28 (Immortals Fenyx Rising) is known')
-    f.seek(dh); d = f.read(0x2c); total = field(d, '<I', 0, label)[0]; ih = field(d, '<Q', 0x24, label)[0]
-    out, seen = [], set()
-    while ih != 0xffffffffffffffff:
-        if ih in seen: red(f'{label}: index header {ih:#x} chained twice')
-        seen.add(ih); f.seek(ih); cnt, _, tab, nxt = field(f.read(0x18), '<IIQQ', 0, f'{label}: index header {ih:#x}')
-        f.seek(tab); t = f.read(20 * cnt)
-        if len(t) != 20 * cnt: red(f'{label}: index table at {tab:#x} runs past the end')
-        out += [(o, s, i) for o, i, s in struct.iter_unpack('<QQI', t)]; ih = nxt
-    if len(out) != total: red(f'{label}: the index tables list {len(out)} files, the data header {total}')
-    return out
-
-def forge_container(d, o, label):
-    """One Anvil compressed data container at o: 33 AA FB 57 99 FA 04 10, u16 version, u8 compression, u32 chunk size, u32 chunk count, per chunk {u32 raw size, u32 stored size},
-    then per chunk {u32 checksum, data}; a chunk whose two sizes are equal is stored, the others are Oodle (8C 0A), decoded with the game's own decoder. → (the decoded bytes, end offset)"""
-    if d[o:o + 8] != FORGE_DATA: red(f'{label}: no data container at {o:#x}')
-    n = field(d, '<I', o + 15, label)[0]; tab = span(d, o + 19, 8 * n, f'{label}: chunk table at {o:#x}'); p = o + 19 + 8 * n
-    out = []
-    for u, c in struct.iter_unpack('<II', tab):
-        blk = span(d, p + 4, c, f'{label}: chunk at {p:#x}'); p += 4 + c
-        out.append(blk if u == c else oodle(blk, u))
-    return b''.join(out), p
+    """The entries of a Ubisoft Anvil / Scimitar forge (forge.py): version 28 (Immortals Fenyx Rising) or versions 25 / 31 (The Ezio Collection)."""
+    import forge
+    f.seek(0)
+    try: return forge.entries(f.read(), label)
+    except ValueError as e: red(str(e))
 
 def forge_jobs(files, parts=64):
-    """Anvil forges (Immortals Fenyx Rising: 372 forges in the game, its update and its DLC, 15 GB): their files, each a small metadata container and the resource's own container,
-    Oodle-compressed. → ([(forge path, rel, (ANVIL_FORGE, ((offset, size, file ID), …))), …] in about equal stored sizes, the forges taken)"""
+    """Ubisoft Anvil / Scimitar forges (forge.py): version 28 (Immortals Fenyx Rising: GPUCODEONLY records) and versions 25 / 31 (Assassin's Creed: The Ezio Collection: control sections
+    followed by code areas in material templates). Every entry is Oodle-compressed and decoded by the game's own decoder in the Mac host.
+    → ([(forge path, rel, (ANVIL_FORGE, version, entries)), …] in about equal stored sizes, plus error jobs for unknown-version / damaged forges; the forges taken)"""
+    import forge
+    from romfs import mmap
     jobs, taken, ents = [], set(), []
     for p, r in files:
         if not p.endswith('.forge'): continue
         with open(p, 'rb') as f:
-            if f.read(9) != FORGE: continue
-            ents.append((p, r, sorted(forge_entries(f, '/' + r))))
-        taken.add(p)
+            h = f.read(13)
+            if not forge.is_forge(h): continue
+            taken.add(p)
+            try:
+                ver = forge.version(h, '/' + r)
+                with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:
+                    es = forge.entries(d, '/' + r)
+            except ValueError as e:
+                jobs.append((p, r, (ANVIL_FORGE, None, str(e))))
+                continue
+            if ver in forge.ANVIL_VERSIONS: es = sorted(es)
+            ents.append((p, r, ver, es))
     if not ents: return jobs, taken
-    step = sum(s for _, _, e in ents for _, s, _ in e) / parts
-    for p, r, e in ents:
+    step = sum(s for _, _, _, e in ents for _, s, _ in e) / parts
+    for p, r, ver, e in ents:
         cur, size = [], 0
         for x in e:
             cur.append(x); size += x[1]
-            if size >= step: jobs.append((p, r, (ANVIL_FORGE, tuple(cur)))); cur, size = [], 0
-        if cur: jobs.append((p, r, (ANVIL_FORGE, tuple(cur))))
+            if size >= step: jobs.append((p, r, (ANVIL_FORGE, ver, tuple(cur)))); cur, size = [], 0
+        if cur: jobs.append((p, r, (ANVIL_FORGE, ver, tuple(cur))))
     return jobs, taken
 
 def anvil_shaders(d, label):
@@ -2888,18 +2878,33 @@ def anvil_shaders(d, label):
         out.append((where, st, ctl, code))
     return out
 
-def forge_shaders(path, rel, ents, out):
-    """A range of one forge's files (forge_jobs): each file's containers decoded and its shader records read (anvil_shaders). Labels: /<forge>#<file ID>#GPUCODEONLY@<offset>"""
+def forge_shaders(path, rel, ver, ents, out):
+    """A range of one Ubisoft Anvil / Scimitar forge's entries (forge_jobs), each decoded with the game's Oodle.
+    Version 28 (Immortals Fenyx Rising): GPUCODEONLY records, labels /<forge>#<file ID>#GPUCODEONLY@<offset>.
+    Versions 25 / 31 (The Ezio Collection): control sections each followed by its code area (forge.nvn_shaders), labels /<forge>#SCIMITAR:<entry name>@<offset in its block>"""
+    import forge
     from romfs import mmap
     with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:
-        for off, size, fid in ents:
-            label = f'/{rel}#{fid:x}'
-            if off + size > len(d): red(f'{label}: {size} bytes at {off:#x} run past the forge')
-            p, end = off, off + size
-            while p < end and d[p:p + 8] == FORGE_DATA:   # a metadata container, then the resource's (a few files have only one)
-                b, p = forge_container(d, p, label)
-                if ANVIL_CODE in b: out += anvil_shaders(b, label)
-            if p > end: red(f'{label}: its containers run {p - end} bytes past its index size')
+        if ver in forge.ANVIL_VERSIONS:
+            for off, size, fid in ents:
+                label = f'/{rel}#{fid:x}'
+                try: blobs = forge.read(d, off, size, oodle, label, version=ver)
+                except ValueError as e: red(str(e))
+                for b in blobs:
+                    if ANVIL_CODE in b: out += anvil_shaders(b, label)
+        else:
+            for off, size, name in ents:
+                label = f'/{rel}#SCIMITAR:{name}'
+                try: blobs = forge.read(d, off, size, oodle, label, version=ver)
+                except ValueError as e: red(str(e))
+                for b in blobs:
+                    found, bad = forge.nvn_shaders(b)
+                    for c, why in bad: print(f'[RED] {label}@{c:#x}: {why}; left out', flush=True)
+                    for c, ctl, code in found:
+                        st = glslc_stage(ctl, code)
+                        why = check(label, st, ctl, code) if st else 'no stage in the code area header'
+                        if why: print(f'[RED] {label}@{c:#x}: {why}; left out', flush=True); continue
+                        out.append((f'{label}@{c:#x}', st, ctl, code))
 
 def smash_arc_jobs(files, parts=128):
     """Super Smash Bros. Ultimate's data.arc (17.6 GB, smash_arc.py): the game's current files, in ranges of about equal stored size. → ([(path, rel, entries), …], the paths taken)"""
@@ -2935,7 +2940,7 @@ _OODLE = None
 def oodle_ask(comp, n):
     """The game's own decoder: OodleLZ_Decompress (Trinity's packs are Oodle Mermaid, Pokémon Legends: Arceus's GFPAK entries Oodle Kraken, and Oodle is linked into main), or LZ5_decompress_safe (DRAGON QUEST XI S's legacy Unreal paks):
     one Mac host per worker process in its tool mode (dm/host/hle_oodle.c, DM_OODLE_SERVE), fed over a pipe. DM_OODLE_HOST = the host, DM_OODLE_MODULES = the rewritten modules it loads
-    (the NSP script sets both for a game with Trinity packs, Oodle PKZ or GFPAK entries, or legacy Unreal paks, profile_guess.py shader_sources). → (the decoded bytes or None, the host is gone)"""
+    (the NSP script sets both for a game with Trinity packs, Oodle PKZ or GFPAK entries, Anvil / Scimitar forges, or legacy Unreal paks, profile_guess.py shader_sources). → (the decoded bytes or None, the host is gone)"""
     global _OODLE
     if _OODLE is None:
         import tempfile
@@ -3979,11 +3984,12 @@ def pixel_input_cover(shaders):
         k = min(ins, key=lambda k: (-len(ins[k] & left), k)); cover.append(k); left -= ins[k]
     return cover
 
-SINGLE_STAGE = ('#GLSLC@', '#VIPER', '#UE', '#MTSPK@', '#MGFX@', '#NLG', '#PGSO', '#RAW@', '#TFXO@', '#NEEDLE@', '#SNOWDROP@', '#PHYRE@', '#SUMO@', '#NVNSH@', '#NXSD@', '#SHDR#', '#NXSH@')   # sources whose every shader is a program of one stage: GLSLC outputs, Unreal's shader records, MT Framework's shader package (BNSH variations, Unity programs, MSHD and SDF pair theirs);
+SINGLE_STAGE = ('#GLSLC@', '#VIPER', '#UE', '#MTSPK@', '#MGFX@', '#NLG', '#PGSO', '#RAW@', '#TFXO@', '#NEEDLE@', '#SNOWDROP@', '#PHYRE@', '#SUMO@', '#NVNSH@', '#NXSD@', '#SHDR#', '#NXSH@', '#SCIMITAR:')   # sources whose every shader is a program of one stage: GLSLC outputs, Unreal's shader records, MT Framework's shader package (BNSH variations, Unity programs, MSHD and SDF pair theirs);
 # Unreal Engine 3's shader caches (ue3_shaders, '#UE3@'); MonoGame's effects, whose passes may name no vertex shader and keep the one bound (Celeste: 10 of its 13 effects draw through SpriteBatch's vertex shader, which is in main); Next Level Games'
 # archives (Luigi's Mansion 3 makes 5,317 programs of one stage each at boot); PlatinumGames' shader objects (Bayonetta 3: one stage each, pg_shader); control sections loose in main
 # (Advance Wars 1+2: Re-Boot Camp's Bink shaders, raw_shaders), which no file pairs; YEBIS's effect file (tfxo_shaders); and Sumo's Ninty_NX descriptors and NVNsh records, one stage
-# each (Team Sonic Racing: 2,116 vertex and 2,399 pixel programs, sumo_shaders)
+# each (Team Sonic Racing: 2,116 vertex and 2,399 pixel programs, sumo_shaders); and Scimitar's material templates (forge_shaders v25/v31): Assassin's Creed II binds its vertex and pixel
+# programs apart (BindProgram stage bits) and pairs them at draw time, so without the cover 8 pairs failed to link, the Ubisoft logo movie's among them (a black screen with its sound)
 def separable_pairs(keys):
     """Single-stage programs (13 Sentinels: each GLSLC output becomes a program with one stage, and BindProgram's stage bits combine vertex and pixel programs per draw; Unreal combines its shaders per draw
     from the pipeline state) have their real pairs only at draw time. vs_pad uses only the union of the locations the paired pixel shaders read, so every single-stage vertex shader is paired with
@@ -4385,8 +4391,9 @@ def scan_file_in(args):
     if len(args) > 2 and args[2][0] == FB_CAS:   # CompiledBytecode resources of a Frostbite cas file (frostbite_jobs)
         frostbite_shaders(path, rel, args[2][1], found)
         return rel, uniq_keys(found), var_pairs(found), trees
-    if len(args) > 2 and args[2][0] == ANVIL_FORGE:   # files of an Anvil forge (forge_jobs)
-        forge_shaders(path, rel, args[2][1], found)
+    if len(args) > 2 and args[2][0] == ANVIL_FORGE:   # files of a Ubisoft Anvil / Scimitar forge (forge_jobs)
+        if args[2][1] is None: red(args[2][2])
+        forge_shaders(path, rel, args[2][1], args[2][2], found)
         return rel, uniq_keys(found), var_pairs(found), trees
     if len(args) > 2 and head[:4] == PKZL:   # entries of a PlatinumGames PKZ (pkz_jobs)
         pkz_shaders(path, rel, args[2], found)
@@ -5036,7 +5043,7 @@ def scan_jobs(files, want=None, mains=(), nros=()):
     zp_jobs, zips = zip_jobs(by_head)
     ah_jobs, arhs = arh_jobs(files)   # Monolith's ARH1/ARD archives and embedded XBC1/HCPS programs
     fb_jobs, fbs = frostbite_jobs(files)   # EA SPORTS FC 27's Frostbite bundles, Oodle Leviathan decoded by the game's own decoder in the Mac host
-    fg_jobs, forges = forge_jobs(files)   # Immortals Fenyx Rising's Anvil forges, Oodle decoded by the game's own decoder in the Mac host
+    fg_jobs, forges = forge_jobs(files)   # Ubisoft Anvil / Scimitar forges (Immortals Fenyx Rising v28, The Ezio Collection v25/v31), Oodle decoded by the game's own decoder in the Mac host
     pd_jobs, pdats = pdat_jobs(by_head)
     falcom_archives = []
     for path, rel in by_head:
