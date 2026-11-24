@@ -525,6 +525,14 @@ static void fsum_fit(uint64_t key, int stage, uint32_t **w, size_t *nb) {
 }
 // The library's words for a module, made ready for this device: subgroups of one lane where the stage has none (single_lane), float atomic add sum (fsum_fit), a geometry shader's empty runs filled (gs_fill)
 static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_t *nb) {
+    if (e->stage == DMSH_VK_STAGE_FS && VKA_ENV("DM_VK_PRECISE_DEPTH", 0)) {   // a pixel shader's arithmetic into FragDepth keeps its rounding (vka_spv_precise_depth, upstream a15d676b: TotK's D16
+        size_t count = 0;                                                     // material class met by an equal-depth lighting pass). Off by default until the phone A/B; set before the start
+        uint32_t *precise = vka_spv_precise_depth(*w, *nb / sizeof **w, &count);   // (modules already made keep their words)
+        if (precise) {
+            static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VLOG("pixel shader %016llx: depth arithmetic kept precise, %zu words added (DM_VK_PRECISE_DEPTH)", (unsigned long long)key, count - *nb / sizeof **w);
+            free(*w); *w = precise; *nb = count * sizeof **w;
+        }
+    }
     if (e->flags & DMSH_VK_F_SUBGROUP) single_lane(key, e->stage, w, nb);
     fsum_fit(key, e->stage, w, nb);
     gs_fill(key, e->stage, w, nb);

@@ -62,4 +62,6 @@ typedef struct {
 void vka_spv_vs_cover(const uint32_t *w, size_t nw, vka_vs_cover *out);
 // DM_VK_FP16: every float operation's result in a pixel (stages 1) or pixel / compute (2) module decorated RelaxedPrecision: malloc'd (*out_nw words, *count results), NULL
 // when there is nothing to do (vka_spvpatch.c)
+// NoContraction on the arithmetic feeding a FragDepth store (DM_VK_PRECISE_DEPTH, vka_shader.c prep_words). NULL if no decorations are needed
+uint32_t *vka_spv_precise_depth(const uint32_t *words, size_t count, size_t *out_count);
 uint32_t *vka_spv_relax(const uint32_t *w, size_t nw, int stages, size_t *out_nw, size_t *count);
