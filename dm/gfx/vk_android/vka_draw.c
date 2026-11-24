@@ -1705,13 +1705,14 @@ static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
     if (snap) {
         uint64_t vka_tex_gw_seq(void), vka_sub_n(void), now_ns(void);
         // a copy is reused for the same range within a submission while no recorded GPU write overlaps it (TotK: ~5,900 copies a frame without reuse, ~2,035 with global invalidation).
-        // DM_VK_SNAP_XSUB (live; unset: on for DM_NVN_WB_COPY's copies, off for DM_VK_UB_SNAP's; 0 off, 1 on for both): later submissions reuse it too, while no GPU write overlaps
+        // DM_VK_SNAP_XSUB=1 (live, default 0; off: DKB 2026-11-24 under WB_AUTO, its checks cost 17-24 ms a frame against 4.5 ms for every copy without it, and after ~3 min DK, plants
+        // and ropes flickered black again, gone at 0): later submissions reuse it too, while no GPU write overlaps
         // it, the range's bytes in guest memory still hash as the copy (a game write since makes a new one) and its scratch block can be held (vka_scratch_hold). DKB under WB_COPY
         // took ~3,600 copies a frame, the same ranges again in each of its ~14 submissions (2026-11-23). Only within 32 submissions of the copy (s0): a held block stays out of use
         // that long (copies of data unchanged for many frames would keep their blocks for good). Two-way: slots h and h + 1, the older submission's replaced
         static struct { uint64_t addr, sz, seq, sub, s0, h; vka_span s; } cache[4096];
         uint64_t sz = run < size ? run : size, seq = vka_tex_gw_seq(), sub = vka_sub_n(); vka_span s;
-        int xs = VKA_ENV("DM_VK_SNAP_XSUB", -1); xs = xs < 0 ? wc : xs;
+        int xs = VKA_ENV("DM_VK_SNAP_XSUB", 0);
         unsigned h = ((unsigned)(((addr >> 4) ^ sz) * 0x9E3779B1u) >> 20) & ~1u, k = h;
         for (unsigned j = h; j <= (h | 1); j++) { if (cache[j].addr == addr && cache[j].sz == sz) { k = j; break; } if (cache[j].sub < cache[k].sub) k = j; }
         if (cache[k].addr == addr && cache[k].sz == sz && snap != 2) {

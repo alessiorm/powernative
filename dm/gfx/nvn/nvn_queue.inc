@@ -450,8 +450,11 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
     { static _Atomic uint64_t prev; const char *e=getenv("DM_NVN_SYNC_EARLY");
       // DM_NVN_WB_AUTO=1 (live, default 0): DKB's recipe without switching by hand (2026-11-23: 21.5 -> 26.3-27.5 fps, DK and plants clean). With DM_NVN_SYNC_EARLY (which it turns on
       // unless that is set), the first 10 s after it is on learn the hot blocks (DM_NVN_WB=1, DM_NVN_WB_PROBE=1), then only GPU-written blocks hold writes and hot blocks bind
-      // copies (DM_NVN_WB=4, DM_NVN_WB_COPY=1), a log line at each step. A set DM_NVN_WB wins; turned off or overridden, the next time it is on learns again
-      const char *wa=getenv("DM_NVN_WB_AUTO"), *w=getenv("DM_NVN_WB"); int au=wa && *wa=='1' && !(w && *w); static _Atomic uint64_t au_t0; static _Atomic int au_ph;   // 1 learning, 2 copying
+      // copies (DM_NVN_WB=4, DM_NVN_WB_COPY=1), a log line at each step. A set DM_NVN_WB wins; turned off or overridden, the next time it is on learns again.
+      // DM_NVN_WB_AUTO=<n> with n > 1: all of it (DM_NVN_SYNC_EARLY too) waits n s after the first frame that sees it, so a value set at launch starts after the loading screen
+      // (2026-11-24: on from launch it would overlap the loading; live after loading DKB 21.5 -> 28.5 fps, clean with DM_VK_SNAP_XSUB=0)
+      const char *wa=getenv("DM_NVN_WB_AUTO"), *w=getenv("DM_NVN_WB"); long an=wa ? strtol(wa,NULL,10) : 0; int au=an>0 && !(w && *w); static _Atomic uint64_t au_t0, au_s; static _Atomic int au_ph;   // 1 learning, 2 copying
+      if(au && an>1) { uint64_t t=now_ns(), z=0; atomic_compare_exchange_strong(&au_s,&z,t); if(t-atomic_load(&au_s)<(uint64_t)an*1000000000ull) au=0; }   // shortcut: the delay counts once per process, a later off/on starts at once
       if(!au && atomic_load_explicit(&au_ph,memory_order_relaxed) && atomic_exchange(&au_ph,0)) { atomic_store(&au_t0,0); nvn_dirty_wb_auto(0); LOG("write barrier auto (DM_NVN_WB_AUTO): off, DM_NVN_WB_COPY's copies of hot blocks stop"); }
       if(timeout && age==1 && (e && *e ? *e=='1' : au || DM_GAME_PROGRAM_ID==UINT64_C(0x0100F2C0115B6000))) { uint64_t f=atomic_exchange(&prev,fence); int ok=f && f<fence ? mtl_wait(f,timeout) : 1;
         unsigned apn=0;   // DM_NVN_WB_AUTO learning: every answer probes
