@@ -182,7 +182,7 @@ static void fault_run(range_t *r, uintptr_t *p, uintptr_t *q) {
     while (e + 1 < np && e - *q < g_frun && atomic_load(&r->state[e + 1]) == PG_PROT) e++;
     *p = s; *q = e;
 }
-static void wb_fault(uintptr_t a, int prot, const range_t *pr);
+static void wb_fault(uintptr_t a, int prot, const range_t *pr, uintptr_t rlo, uintptr_t rhi);
 static int wb_recent(void);
 static int gw_fault(uintptr_t a, int is_write, void *uc);
 static int on_fault(void *addr, int is_write, void *uc) {
@@ -193,10 +193,9 @@ static int on_fault(void *addr, int is_write, void *uc) {
         { range_t *r = rg(i); if (live_at(i) && a >= r->base && a < r->end) {
             uintptr_t f = (a - r->base) >> g_shift, p = f, q = f;
             uint8_t s0 = atomic_load(&r->state[f]);
-            if (s0 == PG_WB || (s0 == PG_PROT && wb_recent())) wb_fault(a, s0 == PG_PROT ? 1 : 0, r);   // the GPU may still read it: wait for that work first (a dirty-tracked page too, while the barrier is armed)
+            if (s0 == PG_PROT || s0 == PG_WB) { if (g_bmask) block_bounds(r, &p, &q); fault_run(r, &p, &q); }   // the pages its release frees (below)
+            if (s0 == PG_WB || (s0 == PG_PROT && wb_recent())) wb_fault(a, s0 == PG_PROT ? 1 : 0, r, r->base + (p << g_shift), r->base + ((q + 1) << g_shift));   // the GPU may still read it: wait for that work first (a dirty-tracked page too, while the barrier is armed)
             if (s0 == PG_PROT || s0 == PG_WB) {   // (a page this range never protected releases nothing around it)
-                if (g_bmask) block_bounds(r, &p, &q);
-                fault_run(r, &p, &q);
                 release_pages(r, p, q, &g_faults);   // (the faulting page among them, in one mprotect with its run)
             }
             ours |= release_page(r, f, &g_faults); } }   // its state now: NONE (released above or by another thread) claims it; still PROT tries the page alone
@@ -234,7 +233,7 @@ static void prep_write(void *addr, size_t len) {
         uintptr_t lo = a > r->base ? a : r->base, hi = e < r->end ? e : r->end;
         uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift;
         if (g_bmask) block_bounds(r, &p, &q);
-        for (uintptr_t k = p; k <= q; k++) { uint8_t sk = atomic_load(&r->state[k]); if (sk == PG_WB || (sk == PG_PROT && wb_recent())) wb_fault(r->base + (k << g_shift), sk == PG_PROT ? 2 : 0, r); }   // a host write waits as a game write does
+        for (uintptr_t k = p; k <= q; k++) { uint8_t sk = atomic_load(&r->state[k]); if (sk == PG_WB || (sk == PG_PROT && wb_recent())) wb_fault(r->base + (k << g_shift), sk == PG_PROT ? 2 : 0, r, r->base + (p << g_shift), r->base + ((q + 1) << g_shift)); }   // a host write waits as a game write does
         release_pages(r, p, q, &g_preps);
     }
 }
@@ -251,9 +250,19 @@ typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub
 static wb_ent g_wb[WB_CAP];
 static _Atomic int g_wb_on, g_wb_full;
 static uint64_t (*_Atomic g_wb_done)(void), (*_Atomic g_wb_fence_of)(uint64_t);
-static _Atomic uint64_t g_wb_faults, g_wb_waits, g_wb_wait_ns, g_wb_runs, g_wb_arms, g_wb_in, g_wb_out;
+static _Atomic uint64_t g_wb_faults, g_wb_waits, g_wb_wait_ns, g_wb_runs, g_wb_arms, g_wb_in, g_wb_out, g_wb_spared;   // spared: faults not waited for with DM_NVN_WB_SPANS
 static _Atomic uintptr_t g_wb_smp[8][3]; static _Atomic unsigned g_wb_nsmp;   // the first faults of a log period: address, the range it fell in (or 0), its end
 _Thread_local int nvn_dirty_wb_nowait;
+// DM_NVN_WB_SPANS=1 (live, default 0; read at each early answer): the barrier keeps to the bytes read in place, after Longshot 682a6640 (git.magicbean.dev/MagicBeanDev/Longshot,
+// reads wait only for their own bytes, not their page's). While a block has fewer than 4 ranges read in place (lo/hi then hold all of them), only its pages touching one are
+// made PG_WB, and a write fault waits only if the pages it releases (the whole run and block, [p, q]) hold bytes of one: released, they no longer hold later writes either.
+// DKB 2026-11-23: of ~65,000 faults ~43,000 fell beside the ranges read in their block (bcdec/DKB-FLACKERN-2026-11-23.md). 0: the whole block, as before
+static _Atomic int g_wb_spans;
+static int wb_span_hit(const wb_ent *e, uintptr_t lo, uintptr_t hi) {   // signal-safe: [lo, hi) may hold bytes read in place in e's block (1 also when its ranges are not all known)
+    int n = atomic_load(&e->nr); if (n >= 4) return 1;
+    for (int k = 0; k < n; k++) if (atomic_load(&e->lo[k]) < hi && atomic_load(&e->hi[k]) > lo) return 1;
+    return 0;
+}
 static wb_ent *wb_find(uintptr_t blk, int add) {   // (the fault path calls it with add 0: atomic loads only)
     for (unsigned n = 0, s = (unsigned)((blk * 0x9e3779b97f4a7c15ull) >> 50); n < WB_CAP; n++, s = (s + 1) & (WB_CAP - 1)) {
         uintptr_t v = atomic_load_explicit(&g_wb[s].blk, memory_order_acquire);
@@ -294,7 +303,7 @@ void nvn_dirty_wb_read(const void *addr, size_t len, uint64_t sub) {
         if (k == 4 || k == n) { k = n < 4 ? n : (int)(sub & 3); atomic_store(&e->lo[k], lo); atomic_store(&e->hi[k], hi); if (n < 4) atomic_store(&e->nr, (uint8_t)(n + 1)); }
     }
 }
-static void wb_fault(uintptr_t a, int prot, const range_t *pr) {   // signal-safe: atomic loads, the clock, sched_yield. prot: 1 a game write, 2 a host write into a dirty-tracked page (PG_PROT)
+static void wb_fault(uintptr_t a, int prot, const range_t *pr, uintptr_t rlo, uintptr_t rhi) {   // signal-safe: atomic loads, the clock, sched_yield. prot: 1 a game write, 2 a host write into a dirty-tracked page (PG_PROT). [rlo, rhi): the bytes the caller releases after it
     atomic_fetch_add(&g_wb_faults, 1);
     uint64_t (*done)(void) = atomic_load(&g_wb_done), (*fo)(uint64_t) = atomic_load(&g_wb_fence_of);
     wb_ent *e = wb_find(a >> WB_SHIFT, 0);
@@ -305,6 +314,7 @@ static void wb_fault(uintptr_t a, int prot, const range_t *pr) {   // signal-saf
         unsigned j = atomic_fetch_add(&g_wb_nsmp, 1); if (j < 8) { atomic_store(&g_wb_smp[j][0], a); atomic_store(&g_wb_smp[j][1], lo); atomic_store(&g_wb_smp[j][2], hi); }
     }
     if (!e || !done || !fo || nvn_dirty_wb_nowait) return;
+    if (atomic_load_explicit(&g_wb_spans, memory_order_relaxed) && !wb_span_hit(e, rlo, rhi)) { atomic_fetch_add(&g_wb_spared, 1); return; }   // (DM_NVN_WB_SPANS: none of its read bytes go free)
     uint64_t f = fo(atomic_load(&e->sub));
     if (!f || done() >= f) return;   // the GPU is through with it
     atomic_store(&e->hot, 1);
@@ -317,9 +327,9 @@ static void wb_protect(const wb_ent *e) {   // under g_slot_mu: the block's NONE
     uintptr_t a = atomic_load(&e->addr), b = atomic_load(&e->blk) << WB_SHIFT, be = b + ((uintptr_t)1 << WB_SHIFT);
     range_t *r = a ? find_span(a, 1) : NULL; if (!r) return;
     uintptr_t lo = b > r->base ? b : r->base, hi = be < r->end ? be : r->end; if (lo >= hi) return;
-    uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift, run = 0; int open = 0;
+    uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift, run = 0; int open = 0, spans = atomic_load_explicit(&g_wb_spans, memory_order_relaxed);   // (DM_NVN_WB_SPANS: only pages holding read bytes)
     for (uintptr_t i = p; i <= q + 1; i++) {
-        uint8_t st = PG_NONE; int took = i <= q && atomic_compare_exchange_strong(&r->state[i], &st, PG_BUSY);
+        uint8_t st = PG_NONE; int took = i <= q && (!spans || wb_span_hit(e, r->base + (i << g_shift), r->base + ((i + 1) << g_shift))) && atomic_compare_exchange_strong(&r->state[i], &st, PG_BUSY);
         if (took) { if (!open) { run = i; open = 1; } continue; }
         if (!open) continue;
         uintptr_t ra = r->base + (run << g_shift); size_t rn = (i - run) << g_shift;
@@ -337,6 +347,7 @@ static int wb_recent(void) { uint64_t t = atomic_load_explicit(&g_wb_last_arm, m
 void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t)) {
     atomic_store_explicit(&g_wb_last_arm, plat_abs_time(), memory_order_relaxed);
     atomic_store(&g_wb_done, done); atomic_store(&g_wb_fence_of, fence_of); atomic_store(&g_wb_on, 1);
+    { const char *sp = getenv("DM_NVN_WB_SPANS"); atomic_store_explicit(&g_wb_spans, sp && *sp == '1', memory_order_relaxed); }   // (live: ctl.txt sets the environment)
     if (!g_pg || !atomic_load(&g_nr)) return;
     uint64_t d = done(), arms = atomic_fetch_add(&g_wb_arms, 1) + 1;
     pthread_mutex_lock(&g_slot_mu);
@@ -353,7 +364,8 @@ void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_
         LOG("write barrier (DM_NVN_WB): last 128 early answers (fence %llu): %llu protected runs, %llu faults, %llu waits (%.2f ms each, %.2f ms an answer); %d blocks read in place, %d hot%s",
             (unsigned long long)fence, (unsigned long long)atomic_exchange(&g_wb_runs, 0), (unsigned long long)atomic_exchange(&g_wb_faults, 0), (unsigned long long)w,
             w ? wn / 1e6 / (double)w : 0.0, wn / 1e6 / 128.0, nb, nh, atomic_load(&g_wb_full) ? " (table full)" : "");
-        LOG("write barrier (DM_NVN_WB): faults in a range read in place %llu, beside one in its 64 KB block %llu", (unsigned long long)atomic_exchange(&g_wb_in, 0), (unsigned long long)atomic_exchange(&g_wb_out, 0));
+        LOG("write barrier (DM_NVN_WB): faults in a range read in place %llu, beside one in its 64 KB block %llu; not waited for (DM_NVN_WB_SPANS=%d) %llu", (unsigned long long)atomic_exchange(&g_wb_in, 0), (unsigned long long)atomic_exchange(&g_wb_out, 0),
+            atomic_load(&g_wb_spans), (unsigned long long)atomic_exchange(&g_wb_spared, 0));
         unsigned ns = atomic_exchange(&g_wb_nsmp, 0); if (ns > 8) ns = 8;
         for (unsigned j = 0; j < ns; j++) { uintptr_t fa = atomic_load(&g_wb_smp[j][0]), lo = atomic_load(&g_wb_smp[j][1]), hi = atomic_load(&g_wb_smp[j][2]);
             if (lo) LOG("write barrier: fault %#lx in the range %#lx-%#lx (+%#lx)", (unsigned long)fa, (unsigned long)lo, (unsigned long)hi, (unsigned long)(fa - lo));
