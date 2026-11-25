@@ -262,13 +262,13 @@ static _Atomic int g_wb_spans;
 // place, but a write into one is only counted, never waited for: by what the read in place was (uniform, storage, vertex, index, indirect, copy source, buffer texture)
 // and, once per range and answer, the range's bytes. That is what a ring of copies of the blocks WB=4 leaves open would copy a frame (DKB flickers there under WB_AUTO,
 // 2026-11-25). Every 128 answers one line per kind
-static _Atomic int g_wb_census, g_wb_census_log; static _Atomic uint64_t g_wb_answer, g_cs_faults[WBK_N], g_cs_bytes[WBK_N], g_cs_beside;
+static _Atomic int g_wb_census, g_wb_census_log; static _Atomic uint64_t g_wb_ring_new, g_wb_ring_marked; static _Atomic uint64_t g_wb_answer, g_cs_faults[WBK_N], g_cs_bytes[WBK_N], g_cs_beside;
 static int wb_census_note(wb_ent *e, uintptr_t a) {   // signal-safe: 1 = counted (the fault does not wait)
     if (!atomic_load_explicit(&g_wb_census, memory_order_relaxed)) return 0;
     int n = atomic_load(&e->nr); uint64_t ans = atomic_load_explicit(&g_wb_answer, memory_order_relaxed);
     for (int k = 0; k < n && k < 4; k++) { uintptr_t l = atomic_load(&e->lo[k]), h = atomic_load(&e->hi[k]); if (a < l || a >= h) continue;
         int kd = atomic_load_explicit(&e->kd[k], memory_order_relaxed); if (kd >= WBK_N) kd = WBK_UNKNOWN;
-        if (!atomic_load_explicit(&e->chot, memory_order_relaxed)) atomic_store(&e->chot, 1);   // DM_NVN_WB_RING: a block written while read in place (nvn_dirty_wb_ring_hot)
+        { uint8_t z = 0; if (!atomic_load_explicit(&e->chot, memory_order_relaxed) && atomic_compare_exchange_strong(&e->chot, &z, 1)) { atomic_fetch_add(&g_wb_ring_new, 1); atomic_fetch_add(&g_wb_ring_marked, 1); } }   // DM_NVN_WB_RING: a block written while read in place (nvn_dirty_wb_ring_hot)
         atomic_fetch_add(&g_cs_faults[kd], 1);
         uint64_t seen = atomic_load(&e->cseen[k]);
         if (seen != ans && atomic_compare_exchange_strong(&e->cseen[k], &seen, ans)) atomic_fetch_add(&g_cs_bytes[kd], h - l);   // (once per range and answer)
@@ -398,6 +398,7 @@ void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_
             w ? wn / 1e6 / (double)w : 0.0, wn / 1e6 / 128.0, nb, nh, atomic_load(&g_wb_full) ? " (table full)" : "");
         LOG("write barrier (DM_NVN_WB): faults in a range read in place %llu, beside one in its 64 KB block %llu; not waited for (DM_NVN_WB_SPANS=%d) %llu", (unsigned long long)atomic_exchange(&g_wb_in, 0), (unsigned long long)atomic_exchange(&g_wb_out, 0),
             atomic_load(&g_wb_spans), (unsigned long long)atomic_exchange(&g_wb_spared, 0));
+        { const char *rg = getenv("DM_NVN_WB_RING"); if (rg && *rg && *rg != '0') LOG("write barrier ring (DM_NVN_WB_RING): %llu blocks newly marked in the last 128 early answers, %llu marked in all", (unsigned long long)atomic_exchange(&g_wb_ring_new, 0), (unsigned long long)atomic_load(&g_wb_ring_marked)); }
         if (atomic_load(&g_wb_census_log)) {
             static const char *const kn[WBK_N] = {"unknown", "uniform", "storage", "vertex", "index", "indirect", "copy source", "buffer texture"};
             char cb[600]; int co = 0; double kb_all = 0;
