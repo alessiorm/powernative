@@ -273,7 +273,11 @@ static int wb_census_note(wb_ent *e, uintptr_t a) {   // signal-safe: 1 = counte
         uint64_t seen = atomic_load(&e->cseen[k]);
         if (seen != ans && atomic_compare_exchange_strong(&e->cseen[k], &seen, ans)) atomic_fetch_add(&g_cs_bytes[kd], h - l);   // (once per range and answer)
         return 1; }
-    atomic_fetch_add(&g_cs_beside, 1); return 1;
+    atomic_fetch_add(&g_cs_beside, 1);
+    // A block with 4 ranges noted may hold more (lo/hi keep the last 4): the write may be in one the table forgot, so the ring marks the block all the same
+    // (DKB 2026-11-25: two bushes kept flickering with the ring on; the blocks the census saw written beside the known ranges were never marked)
+    if (n >= 4) { uint8_t z = 0; if (!atomic_load_explicit(&e->chot, memory_order_relaxed) && atomic_compare_exchange_strong(&e->chot, &z, 1)) { atomic_fetch_add(&g_wb_ring_new, 1); atomic_fetch_add(&g_wb_ring_marked, 1); } }
+    return 1;
 }
 static int wb_span_hit(const wb_ent *e, uintptr_t lo, uintptr_t hi) {   // signal-safe: [lo, hi) may hold bytes read in place in e's block (1 also when its ranges are not all known)
     int n = atomic_load(&e->nr); if (n >= 4) return 1;
