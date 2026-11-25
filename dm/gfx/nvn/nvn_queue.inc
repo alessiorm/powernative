@@ -217,6 +217,7 @@ static void nq_end(nq_job *j) { if(j->last && j->last->kind==NQ_COMMANDS && !j->
 static __thread struct { uintptr_t page; size_t len; int on; unsigned win; uint8_t buf[4096]; } nq_pg;   // page: the copy's start, len its bytes
 static void nq_stage_reset(void) { const char *e=getenv("DM_NQ_STAGE"); int v=e && *e ? atoi(e) : 0; unsigned w=v==1 ? 4096 : 64; while(w<(unsigned)v && w<4096) w<<=1; nq_pg.on=v>0; nq_pg.win=w; nq_pg.page=0; }   // read at each submit: live through ctl.txt; 1 = 4 KiB, n = the next power of two from 64 to 4096
 static inline const uint8_t *nq_src(const uint8_t *p,size_t len) {
+    if(g_cmdsh_delta) return cmd_sh(p);   // DM_NVN_CMD_SHADOW: the records are in the cached mirror (nvn_cmdshadow.h), no window copy
     if(!nq_pg.on) return p;
     uintptr_t a=(uintptr_t)p;
     if(nq_pg.page && a>=nq_pg.page && a+len<=nq_pg.page+nq_pg.len) return nq_pg.buf+(a-nq_pg.page);

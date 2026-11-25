@@ -10,6 +10,7 @@
 #if defined(__ANDROID__)
 #include "vka_capture.h"
 #include "../nvn/nvn_hmap.h"
+#include "../nvn/nvn_cmdshadow.h"
 #include "../../host/plat/plat.h"
 #include <errno.h>
 #include <math.h>
@@ -391,7 +392,7 @@ static uint64_t cap_seg_get(uint64_t addr) {
     g_cap_segq[idx] = addr; return idx;
 }
 static void cap_seg_write(uint32_t idx) {
-    const uint8_t *p = (const uint8_t *)(uintptr_t)g_cap_segq[idx]; size_t n = 0;
+    const uint8_t *p = cmd_sh((const void *)(uintptr_t)g_cap_segq[idx]); size_t n = 0;   // (DM_NVN_CMD_SHADOW: the records' bytes are in the mirror)
     for (;;) {
         op_hdr h; memcpy(&h, p + n, 8);
         if (h.size < 8 || (h.size & 7) || h.size > (64u << 20) || h.op >= OP_COUNT_) { cap_fail("a corrupt record in a submitted segment"); CRED("segment %p offset %zu: op %u size %u", p, n, h.op, h.size); break; }

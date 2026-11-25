@@ -196,7 +196,7 @@ static uint64_t cap_seg_get(uint64_t addr) {   // a segment's index in this subm
     g_cap_segq[idx] = addr; return idx;
 }
 static void cap_seg_write(uint32_t idx) {   // copy the records from the segment start to its END or JUMP, then encode them in the copy
-    const uint8_t *p = (const uint8_t *)(uintptr_t)g_cap_segq[idx]; size_t n = 0;
+    const uint8_t *p = cmd_sh((const void *)(uintptr_t)g_cap_segq[idx]); size_t n = 0;   // (DM_NVN_CMD_SHADOW: the records' bytes are in the mirror)
     for (;;) {
         op_hdr h; memcpy(&h, p + n, 8);
         if (h.size < 8 || (h.size & 7) || h.size > (64u << 20) || h.op >= OP_COUNT_) { cap_fail("a corrupt record in a submitted segment"); MLOG("[RED] DM_NVN_CAPTURE: segment %p offset %zu: op %u size %u", p, n, h.op, h.size); break; }

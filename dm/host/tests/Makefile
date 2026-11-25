@@ -122,6 +122,7 @@ run: $(B)/t_net_eventfd $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_to
 	$(B)/t_nvn_dpool
 	$(B)/t_android_t2tpath
 	$(B)/t_android_wbfollow
+	$(B)/t_nvn_cmdshadow
 	$(B)/t_nvn_levelof
 	$(B)/t_android_pckeep
 	$(B)/t_android_pwlist
@@ -587,6 +588,10 @@ run: $(B)/t_nvn_levelof
 $(B)/t_android_wbfollow: t_android_wbfollow.c $(VKA)/vka_wbfollow.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_wbfollow.c
 run: $(B)/t_android_wbfollow
+# The command memory mirror's address translation (nvn_cmdshadow.h, DM_NVN_CMD_SHADOW)
+$(B)/t_nvn_cmdshadow: t_nvn_cmdshadow.c ../../gfx/nvn/nvn_cmdshadow.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I.. -o $@ t_nvn_cmdshadow.c
+run: $(B)/t_nvn_cmdshadow
 $(B)/t_android_psogate: t_android_psogate.c $(VKA)/vka_psogate.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_psogate.c
 # The driver host memory and Vulkan object counts of the memory maps diagnostics (vka_hostmem.h; vka_hostmem.c)

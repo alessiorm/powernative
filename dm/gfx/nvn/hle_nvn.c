@@ -20,6 +20,7 @@
 #include "nvn_timestamp.h"
 #include "../../host/front.h"
 #include "nvn_dirty.h"
+#include "nvn_cmdshadow.h"
 #if PLAT_APPLE
 #include <mach/mach.h>
 #include <mach/thread_policy.h>
@@ -1354,12 +1355,25 @@ static void cs_dump(void) {   // Called once per frame (at present)
         (unsigned long long)f, g_cs.bytes / n / 1024.0, g_cs.recs / n, g_cs.grants / n, g_cs.grants ? g_cs.grant_bytes / (double)g_cs.grants / 1024.0 : 0, g_cs.grant_min / 1024.0, g_cs.grant_max / 1024.0, g_cs.cbs / n, g_cs.hostseg / n, g_cs.waste / n / 1024.0, top);
     int on = g_cs.on; memset(&g_cs, 0, sizeof g_cs); g_cs.on = on; g_cs.frame0 = f; pthread_mutex_unlock(&g_cs_mu);
 }
+uintptr_t g_cmdsh_lo; size_t g_cmdsh_size; intptr_t g_cmdsh_delta;   // nvn_cmdshadow.h
+// The mirror is made before the first command memory is written (the game's first AddCommandMemory) and kept for the process: once records went into it, reading
+// them from the guest storage would find nothing
+static void cmd_shadow_make(void) {
+    const char *e = getenv("DM_NVN_CMD_SHADOW"); if (!e || *e != '1') return;
+    void dm_guest_as_range(uintptr_t *, size_t *); uintptr_t lo; size_t sz; dm_guest_as_range(&lo, &sz);
+    if (!lo || !sz) { LOG("[RED] DM_NVN_CMD_SHADOW: no guest address block, off"); return; }
+    void *m = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (m == MAP_FAILED) { LOG("[RED] DM_NVN_CMD_SHADOW: mirror of %#zx bytes not mapped (errno %d), off", sz, errno); return; }
+    g_cmdsh_lo = lo; g_cmdsh_size = sz; __atomic_store_n(&g_cmdsh_delta, (intptr_t)m - (intptr_t)lo, __ATOMIC_RELEASE);
+    LOG("[nvn] command memory mirror (DM_NVN_CMD_SHADOW): guest %#lx +%#zx at %p", (unsigned long)lo, sz, m);
+}
+static void cmd_shadow_init(void) { static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, cmd_shadow_make); }
 static void put_hdr(uint8_t *p, uint32_t op, uint32_t size) { op_hdr h = {op, size}; memcpy(p, &h, sizeof h); if (op) cs_op(op, size); }
 // New segment: if the recording in progress has records, write a JUMP at the end of the old segment to link it. A recording with none yet starts in the new segment
 // (its first record is its handle), and the bytes at the old write position are not its own: after an END that took the last bytes there is no room there at all
 static void cmd_new_segment(cmd_t *o, uint8_t *mem, size_t n) {
     uint8_t *start = align8(mem), *end = mem + n;
-    if (o->recording == 1 && o->cur) { if (cs_on() && o->end > o->cur) { pthread_mutex_lock(&g_cs_mu); g_cs.waste += (uint64_t)(o->end - o->cur); pthread_mutex_unlock(&g_cs_mu); } put_hdr(o->cur, OP_JUMP, 16); memcpy(o->cur + 8, &start, 8);
+    if (o->recording == 1 && o->cur) { if (cs_on() && o->end > o->cur) { pthread_mutex_lock(&g_cs_mu); g_cs.waste += (uint64_t)(o->end - o->cur); pthread_mutex_unlock(&g_cs_mu); } put_hdr(cmd_sh(o->cur), OP_JUMP, 16); memcpy(cmd_sh(o->cur) + 8, &start, 8);   // (start: a guest address, the mirror only holds the bytes)
         o->used += 16; }   // the JUMP also occupies guest memory of this recording: count it in used, so the game packing the next recording right behind by used does not overwrite it
     o->cur = start; o->end = end;
 }
@@ -1464,7 +1478,8 @@ NVN(nvnCommandBufferAddCommandMemory, void, NVNcommandBuffer *c, const NVNmemory
     if (!pl || n < 24) { if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.hostseg++; pthread_mutex_unlock(&g_cs_mu); } size_t sz = hostseg_size(CB(c), !pl, n); cmd_new_segment(CB(c), hostseg_take(CB(c), sz), sz); return; }
     if (!pl->mem) { LOG("[RED] AddCommandMemory: pool has no CPU storage"); return; }
     hostseg_release((uintptr_t)(pl->mem + off), (uintptr_t)(pl->mem + off + n));
-    dm_guest_write_prepare(pl->mem + off, n);
+    cmd_shadow_init();
+    if (!g_cmdsh_delta) dm_guest_write_prepare(pl->mem + off, n);   // (with the mirror the host never writes the guest's command memory)
     if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.grants++; g_cs.grant_bytes += n; if (!g_cs.grant_min || n < g_cs.grant_min) g_cs.grant_min = n; if (n > g_cs.grant_max) g_cs.grant_max = n; pthread_mutex_unlock(&g_cs_mu); }
     { static int cblog = -1; if (cblog < 0) cblog = getenv("DM_NVN_CBLOG") != NULL; static uint64_t ng; if (cblog && (++ng <= 60 || ng % 500 == 0)) LOG("[nvn] AddCommandMemory #%llu cmd=%p pool %p +%#lx length %#zx (recording %d)", (unsigned long long)ng, (void *)c, (const void *)pl, (long)off, n, CB(c)->recording); }
     cmd_new_segment(CB(c), pl->mem + off, n);
@@ -1489,9 +1504,9 @@ static uint8_t *cmd_alloc_keep(cmd_t *o, uint32_t size, uint32_t keep) {
         o->cb((NVNcommandBuffer *)o, NVN_COMMAND_BUFFER_MEMORY_EVENT_OUT_OF_COMMAND_MEMORY, size + keep, o->cb_data);
     }
     if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.bytes += size; g_cs.recs++; pthread_mutex_unlock(&g_cs_mu); }
-    uint8_t *p = o->cur; o->cur += size; o->used += size; put_hdr(p, 0, size);
-    if (o->recording == 2) { o->begin = p; o->recording = 1; }   // The recording's first record is its handle
-    return p;
+    uint8_t *p = o->cur; o->cur += size; o->used += size; put_hdr(cmd_sh(p), 0, size);
+    if (o->recording == 2) { o->begin = p; o->recording = 1; }   // The recording's first record is its handle (a guest address)
+    return cmd_sh(p);   // where the caller writes the record's fields: the mirror with DM_NVN_CMD_SHADOW, else the command memory itself
 }
 static uint8_t *cmd_alloc(cmd_t *o, uint32_t size) { return cmd_alloc_keep(o, size, OP_RESERVE); }
 // A recording starts with its first command, as in NVN: no BEGIN record, so an empty recording takes only its END. Games size command memory by GetCommandMemoryUsed

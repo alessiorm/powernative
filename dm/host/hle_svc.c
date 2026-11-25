@@ -50,6 +50,7 @@ static uint64_t *g_alias_exposed;   // one bit per host page ever opened; protec
 static uint8_t *g_stack; static size_t g_stack_cap;
 // The address lies in the guest address block (every guest thread stack is here: the game's own heap or the stack region); the big-stack entry (hle_bigstack.c) uses it to decide whether to switch stacks
 int dm_guest_as_contains(uintptr_t a) { uintptr_t b = (uintptr_t)g_as; return g_as && a >= b && a - b < g_reserve; }
+void dm_guest_as_range(uintptr_t *base, size_t *size) { *base = (uintptr_t)g_as; *size = g_as ? g_reserve : 0; }   // (nvn_cmdshadow.h: the command memory mirror)
 
 // Guest RAM the graphics layer may back with GPU memory (dm/gfx/vk_android, placed Vulkan memory at the guest addresses): the regions whose pages are opened and given back here,
 // each page range before it is opened, and the give-back (1 = done there). No-ops on the Apple builds
