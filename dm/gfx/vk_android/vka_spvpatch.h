@@ -52,6 +52,7 @@ uint32_t *vka_spv_pool_fb(const uint32_t *w, size_t nw, uint32_t set, uint32_t t
 uint32_t *vka_spv_input_remap(const uint32_t *w, size_t nw, uint64_t map, size_t *out_nw, uint32_t *moved, uint32_t *consts, char *err, size_t errn);
 // 1 when a pixel module may discard/demote/terminate fragments, write sample mask, or replace depth; 0 when guaranteed not to drop fragments or write depth/sampleMask.
 int vka_spv_fs_may_discard(const uint32_t *w, size_t nw);
+int vka_spv_fs_strip_alpha_kill(uint32_t *w, size_t nw);   // DM_VK_ALPHA_STRIP: the alpha test's discards made returns, in place; 1 when changed
 // Affine full-coverage position summary of a vertex shader (built once when the base module loads, vka_spvpatch.c): when ok, gl_Position.xy = mul[c] * attr[in_comp[c]] + add[c]
 // (or constant when (attr_mask & (1<<c)) == 0) for vertex input location attr_loc, and z_vk / z_gl / w are constants (w > 0). Zero false positives: any branch, indirect load or
 // unknown instruction leaves ok = 0.

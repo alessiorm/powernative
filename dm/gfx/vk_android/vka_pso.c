@@ -383,6 +383,7 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
     int last_pre = -1;
     for (int i = 0; i < nord - 1; i++) if (sh[order[i]]) last_pre = order[i];
     P->gl_true = VK_TRUE; P->me = (VkSpecializationMapEntry){DMSH_VK_SPEC_GL_DEPTH, 0, sizeof(VkBool32)}; P->spec = (VkSpecializationInfo){1, &P->me, sizeof P->gl_true, &P->gl_true};
+    if (k->alpha_func && k->alpha_func != 8) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("pipeline with the NVN alpha test on: function %d (DM_VK_ALPHA_STRIP drops it)", (int)k->alpha_func); }
     P->afunc = k->alpha_func; P->ae = (VkSpecializationMapEntry){DMSH_VK_SPEC_ALPHA_FUNC, 0, sizeof(uint32_t)};   // the alpha test's function on an F_ALPHA_TEST pixel shader
     P->aspec = (VkSpecializationInfo){1, &P->ae, sizeof P->afunc, &P->afunc};
     for (int i = 0; i < nord; i++) {

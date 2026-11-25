@@ -1518,14 +1518,20 @@ fail:
     return NULL;
 }
 
-int vka_spv_fs_may_discard(const uint32_t *w, size_t nw) {
+static int fs_discard(const uint32_t *w, size_t nw, uint32_t *mut);
+int vka_spv_fs_may_discard(const uint32_t *w, size_t nw) { return fs_discard(w, nw, NULL); }
+// vka_spv_fs_strip_alpha_kill (DM_VK_ALPHA_STRIP): a pixel shader whose only discards are the alpha test's (each in a block reached only when the alpha_spec comparison
+// chain says kill) has them made returns, in place (OpKill and OpReturn are one word each; only in a function returning void). 1 when it changed the module. The question it
+// answers: whether PowerVR treats every such module as punch-through (no hidden surface removal) though the specialization constant leaves the test off
+int vka_spv_fs_strip_alpha_kill(uint32_t *w, size_t nw) { return fs_discard(w, nw, w) == 2; }
+static int fs_discard(const uint32_t *w, size_t nw, uint32_t *mut) {
     if (!w || nw < 5 || w[0] != 0x07230203) return 1;
     enum {
         OpTypeInt = 21, OpConstTrue = 41, OpConst = 43, OpDecorate = 71, OpMemberDecorate = 72,
         OpExecMode = 16, OpSelect = 169, OpIEqual = 170, OpLabel = 248, OpBranch = 249,
-        OpBrCond = 250, OpSwitch = 251, OpKill = 252, OpTerminate = 4416, DecBuiltIn = 11, DecSpecId = 1
+        OpBrCond = 250, OpSwitch = 251, OpKill = 252, OpTerminate = 4416, DecBuiltIn = 11, DecSpecId = 1, OpTypeVoid = 19, OpFunction = 54, OpRet = 253
     };
-    uint32_t bound = w[3], alpha_spec = 0, nkill = 0;
+    uint32_t bound = w[3], alpha_spec = 0, nkill = 0, t_void = 0, fn_void = 0; size_t kill_at[16];
     for (size_t i = 5; i < nw;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
         if (!len || i + len > nw) return 1;
@@ -1542,9 +1548,11 @@ int vka_spv_fs_may_discard(const uint32_t *w, size_t nw) {
     uint8_t *tag = calloc(bound, 1);   // 1:int, 2:nz_const, 4:true, 8:alpha_cmp, 16:alpha_pass, 32:alpha_dead
     uint16_t *preds = calloc(bound, 2);
     if (!tag || !preds) { free(tag); free(preds); return 1; }
-    uint32_t kill_lbls[16], nk = 0, cur_lbl = 0;
+    uint32_t kill_lbls[16], nk = 0, cur_lbl = 0, kill_void = 1;
     for (size_t i = 5; i < nw;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (op == OpTypeVoid && len >= 2) t_void = w[i + 1];
+        else if (op == OpFunction && len >= 5) fn_void = w[i + 1] == t_void;
         if (op == OpTypeInt && len >= 4 && w[i + 1] < bound) tag[w[i + 1]] |= 1;
         else if (op == OpConstTrue && len >= 3 && w[i + 2] < bound) tag[w[i + 2]] |= 4 | 16;
         else if (op == OpConst && len >= 4 && w[i + 1] < bound && (tag[w[i + 1]] & 1) && w[i + 2] < bound && w[i + 3] != 0) tag[w[i + 2]] |= 2;
@@ -1563,7 +1571,7 @@ int vka_spv_fs_may_discard(const uint32_t *w, size_t nw) {
             if (w[i + 2] < bound && preds[w[i + 2]] < 65000) preds[w[i + 2]] += 2;
         } else if (op == OpKill) {
             if (!cur_lbl || nk >= 16) { free(tag); free(preds); return 1; }
-            kill_lbls[nk++] = cur_lbl;
+            kill_at[nk] = i; kill_void &= fn_void != 0; kill_lbls[nk++] = cur_lbl;
         }
         i += len;
     }
@@ -1572,6 +1580,7 @@ int vka_spv_fs_may_discard(const uint32_t *w, size_t nw) {
         uint32_t l = kill_lbls[k];
         if (!(tag[l] & 32) || preds[l] != 1) { may = 1; break; }
     }
+    if (!may && mut && nk && kill_void) { for (uint32_t k = 0; k < nk; k++) mut[kill_at[k]] = 1u << 16 | OpRet; may = 2; }   // (vka_spv_fs_strip_alpha_kill)
     free(tag); free(preds);
     return may;
 }

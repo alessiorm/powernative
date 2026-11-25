@@ -533,6 +533,10 @@ static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_
             free(*w); *w = precise; *nb = count * sizeof **w;
         }
     }
+    // DM_VK_ALPHA_STRIP=1 (read when a module is made, so set before the start; default 0): a pixel shader's alpha test discards removed (vka_spv_fs_strip_alpha_kill).
+    // An experiment: pipelines that turn the NVN alpha test on lose it (vka_pso.c logs the first ones)
+    if (e->stage == DMSH_VK_STAGE_FS && (e->flags & DMSH_VK_F_ALPHA_TEST) && VKA_ENV("DM_VK_ALPHA_STRIP", 0) && vka_spv_fs_strip_alpha_kill(*w, *nb / sizeof **w)) {
+        static _Atomic uint64_t n; uint64_t c = atomic_fetch_add(&n, 1) + 1; if (c == 1 || c == 100 || c == 1000 || c == 5000) VLOG("pixel shaders with the alpha test's discard removed (DM_VK_ALPHA_STRIP): %llu, latest %016llx", (unsigned long long)c, (unsigned long long)key); }
     if (e->flags & DMSH_VK_F_SUBGROUP) single_lane(key, e->stage, w, nb);
     fsum_fit(key, e->stage, w, nb);
     gs_fill(key, e->stage, w, nb);
