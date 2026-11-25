@@ -447,15 +447,22 @@ static void vl_load(void) {   // caller holds g_vlmu
     char ln[128]; int dropped = 0;
     while (g_nvl < NVL && fgets(ln, sizeof ln, f)) {
         unsigned a, b, w, h; char more;
-        if (sscanf(ln, "%u %u %u %u %c", &a, &b, &w, &h, &more) != 4 || (!w) != (!h) || !vl_pair_ok((VkFormat)a, (VkFormat)b)) { dropped++; continue; }
+        // (0, 0) = image-intent all sizes (R32_UINT); (0, 1) = any image all sizes; (w>0, h>0) = exact size
+        if (sscanf(ln, "%u %u %u %u %c", &a, &b, &w, &h, &more) != 4 || (!w && h > 1) || (w && !h) || !vl_pair_ok((VkFormat)a, (VkFormat)b)) { dropped++; continue; }
         int dup = 0, same = 0;
         for (int i = 0; i < g_nvl; i++) { dup |= g_vl[i].a == (VkFormat)a && g_vl[i].b == (VkFormat)b && g_vl[i].w == w && g_vl[i].h == h; same += g_vl[i].a == (VkFormat)a && g_vl[i].w == w && g_vl[i].h == h; }
         if (dup || same >= VL_PER_IMAGE) { dropped++; continue; }
         g_vl[g_nvl++] = (vlearn){(VkFormat)a, (VkFormat)b, w, h};
     }
     fclose(f);
-    if (g_nvl || dropped) VLOG("learned view formats %s: %d pairs (images of those formats and sizes take the second format in their format list)%s", g_vl_path, g_nvl,
-                               dropped ? "; dropped lines that are not a pair of uncompressed colour formats of one texel size, duplicates and those past 4 for one format and size (the file is written again without them)" : "");
+    if (g_nvl || dropped) {
+        char pairs[768] = ""; size_t po = 0;
+        for (int i = 0; i < g_nvl && po + 28 < sizeof pairs; i++)
+            po += (size_t)snprintf(pairs + po, sizeof pairs - po, "%s%u->%u(%ux%u)", i ? " " : ": ", (unsigned)g_vl[i].a, (unsigned)g_vl[i].b, g_vl[i].w, g_vl[i].h);
+        if (g_nvl && po + 28 >= sizeof pairs) snprintf(pairs + po, sizeof pairs - po, " ...");
+        VLOG("learned view formats %s: %d pairs%s (images of those formats and sizes take the second format in their format list)%s", g_vl_path, g_nvl, pairs,
+             dropped ? "; dropped lines that are not a pair of uncompressed colour formats of one texel size, duplicates and those past 4 for one format and size (the file is written again without them)" : "");
+    }
     if (dropped) vl_save();
 }
 // img: the texture has image intent (NVN_TEXTURE_FLAGS_IMAGE, or bound to an image slot): it also takes the pairs learned from shader-image views, which are kept for every
@@ -641,7 +648,7 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
     // takes views of its own format only
     // DM_VK_UBWC=0: every colour image MUTABLE_FORMAT without a list, as before (any view format; no UBWC on Adreno)
     int is_pvr = V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY;
-    int ubwc = VKA_ENV("DM_VK_UBWC", !is_pvr);   // off by default on PowerVR: bare MUTABLE_FORMAT keeps TFBC (comp=0x4) on RGBA8 too (fmtlist drops RGBA8 to comp=0)
+    int ubwc = VKA_ENV("DM_VK_UBWC", !is_pvr);   // currently 0 by default on PowerVR until A/B confirms 1 (note: comp=0 is DEFAULT/TFBC allowed, comp=0x4 is DISABLED; bare MUTABLE_FORMAT forces comp=0x4 on all colour RTs)
       // live: images made from now on; DM_VK_UBWC=1 restores format lists on PowerVR
     VkFormat alt = f->kind == 0 && srgb_twin(f->vk) != f->vk ? srgb_twin(f->vk) :
                    f->kind == 0 && raw_unorm_twin(f->vk) != f->vk ? raw_unorm_twin(f->vk) : VK_FORMAT_UNDEFINED;
