@@ -776,6 +776,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Check:** `DMSH_TEST_XLATE=<translator> python3 dm/gfx/tests/test_dmsh_ampere_alu.py HalfRed` (on the Mac: the translated MSL has the swap loop). A translator built from this source on Windows translated both of its encodings to SPIR-V with one `OpAtomicCompareExchange` and no `Invalid reduction type` line; the translator before the change logged the line and wrote no atomic. Upstream's GPU check (1,024 threads adding (1.0, 0.5) end at exactly (1024.0, 512.0); (2048.0, 2048.0) + (3.0, 1.5) gives (2052.0, 2050.0)) ran on the Mac only.
 - **Found on:** [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md): `be71d8f78b52e62f` and `e5f7ed151822e560`, 24 adds each (48 log lines in the build). Layer 1400: the blots on melting muck are gone on the Mac (upstream nxnative PR #3200). Not yet checked on a phone.
 
+### UIMAD.WIDE's carry out written to the lane predicate
+
+- **Symptom:** no wrong picture seen so far. A shader that reads the carry out of UIMAD.WIDE's 64-bit addition through a uniform predicate (a uniform guard, a uniform carry in) reads false there, and a lane predicate of the same number is overwritten.
+- **Cause:** `AImadWide` handles IMAD.WIDE (0x025) and UIMAD.WIDE (0x0a5, registered as uniform) and passed the uniform flag to its sources, its carry in (`AImadCarryIn`) and its destination register pair, but not to `ASetPred` for the carry out (Pd at 81..84). UIMAD.WIDE wrote the lane predicate of that number, and the uniform predicate UPd stayed unwritten; an unwritten predicate reads false.
+- **Fix:** `AImadWide` passes the uniform flag to `ASetPred`, so UIMAD.WIDE writes UPd (upstream nxnative `48c1154d`, PR #1548). A chain change; the phone's translator builds from the same source.
+- **Check:** `DMSH_TEST_XLATE=<translator> python3 dm/gfx/tests/test_dmsh_ampere_alu.py ImadWideCarry`: synthetic encodings (form 1, carry in off) of UIMAD.WIDE guarding a uniform move on UP0, and of UIMAD.WIDE and IMAD.WIDE next to a lane guard on P0.
+- **Found on:** upstream's review of the translator, on synthetic encodings. No game met uses that carry: Hyrule Warriors: Age of Imprisonment and Ocarina of Time have 149 UIMAD.WIDE, all with PT there (upstream's survey).
+
 ### Position invariance across shaders
 
 - **Symptom:** the ground kept stale 32×32 blocks where the G-buffer draw failed the depth test: blocks of a stale image where a depth pre-pass and a later pass with other vertex shaders meet (Odyssey: 32×32 blocks on every fourth frame).
