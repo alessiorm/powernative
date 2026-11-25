@@ -70,16 +70,53 @@ HLE_FORCE("_ZN2nn2vi20GetLatestFrameNumberEPmPKNS0_5LayerE", "the layer's latest
 // waits for every fence (FFrameEndSync), waited for ever after the opening logo: nothing was presented again (Orbitals on Android: 7 frames, then only the audio thread).
 // FrameInfo is 40 bytes, as the SDK's ListFrameHistory fills it from the compositor's records: status (2 shown with a present time, 1 queued and not shown yet), frame number (the
 // numbering of GetLatestFrameNumber), the queue tick and the present tick twice; newest first. A frame is shown once the present has handed it on (mtl_present_progress: the Metal
-// present queue, nvn_mtl.m; the Vulkan present thread, vka_present.c) and the system did not drop it; its present time is the presented time when the present reports one (Metal's
-// drawable, Vulkan's display timing), else the time it was first seen handed on. After upstream nxnative (Minecraft Dungeons II)
+// present queue, nvn_mtl.m; the Vulkan present thread, vka_present.c). Each entry carries its own frame's present ticket, the one mtl_present returned for it (dm_vi_frame_ticket);
+// a present with no window texture has none (ticket 0) and counts as handed on. A Switch's compositor shows every frame it is handed, in order, so a frame the system dropped
+// (presented time -1: the Mac never put the drawable on screen; on Android no surface, the app in the background, or an acquire that failed) still counts as shown: listed as
+// queued, the newest ones stayed so for ever when the game presented nothing more until their flip came (Orbitals on the Mac, main+0x1540460: its FFrameEndSync waited for the
+// flip of a dropped frame until Unreal aborted, "GameThread timed out waiting for …").
+// Its present time is the presented time when the present reports one (Metal's drawable; Vulkan's display timing, which reports a frame a few presents late, or without display
+// timing the time vkQueuePresentKHR returned). Else (headless, before the report arrives, or dropped), when the host pacer drives a vsync grid, it is the first tick of that grid at
+// or after both its present and the end of its GPU work, latched once reached so a frame never reverts to queued or shifts its flip tick: a game that times its frames by these flips
+// (Star Fox's throttle, docs/reference/frame-rate.md "A frame throttle steered by the layer's flips") sees a fixed vsync grid, as on the Switch, instead of the time of its own
+// first read. Without a pacer grid (DM_DETCLOCK, the Mac's display-link pacing, or unpaced presents) the time it was first seen handed on stays. After upstream nxnative
+// (Minecraft Dungeons II, Orbitals, Star Fox)
 #define VFH 8
-typedef struct { uint64_t frame, ticket, queued_ns, seen_ns; } vfh_ent;
+typedef struct { uint64_t frame, ticket, queued_ns, seen_ns, at, grid, tick, vsync_ns; uint8_t queued, enqueued; } vfh_ent;   // at, grid, tick, vsync_ns: present, pacer vsync, one vsync,
+                                                                                                                             // latched flip (now_ns clock, ns); queued: the game's present recorded it; enqueued: its ticket is known
 static vfh_ent g_vfh[VFH]; static pthread_mutex_t g_vfh_mu = PTHREAD_MUTEX_INITIALIZER;
 void mtl_present_progress(uint64_t *queued, uint64_t *done);   // nvn_mtl.m, vka_present.c
 double mtl_presented_time(uint64_t n);                         // the now_ns clock in seconds, 0 not yet, -1 dropped (nvn_mtl.m, vka_present.c)
-void dm_vi_frame_queued(uint64_t frame) {   // hle_nvn.c, at each present the game queues: frame = GetLatestFrameNumber's count with it
-    uint64_t q, d; mtl_present_progress(&q, &d); (void)d;
-    pthread_mutex_lock(&g_vfh_mu); g_vfh[frame % VFH] = (vfh_ent){frame, q, guest_ns(), 0}; pthread_mutex_unlock(&g_vfh_mu);
+int mtl_gpu_done(uint64_t f, uint64_t *t1);                    // 1 the frame's GPU work completed (its end on the now_ns clock in *t1, 0 if not known), 0 running, -1 no record (nvn_mtl.m, vka_exec.c)
+void dm_vi_frame_queued(uint64_t frame, uint64_t at, uint64_t grid, uint64_t tick) {   // hle_nvn.c, at each present the game queues: frame = GetLatestFrameNumber's count with it;
+    pthread_mutex_lock(&g_vfh_mu);                                                      // at, grid, tick: the present time, the pacer's vsync for it and one vsync (0 0 0: no pacer grid)
+    vfh_ent *e = &g_vfh[frame % VFH];
+    uint64_t tk = e->frame == frame && e->enqueued ? e->ticket : 0;
+    uint8_t enq = e->frame == frame ? e->enqueued : 0;
+    *e = (vfh_ent){frame, tk, guest_ns(), 0, at, grid, tick, 0, 1, enq};
+    pthread_mutex_unlock(&g_vfh_mu);
+}
+// The frame's present ticket (hle_nvn.c, from mtl_present's return; 0 when nothing was presented), before or after dm_vi_frame_queued: either order is kept, and a ticket for a frame
+// whose slot already holds a newer one is dropped. Upstream binds it in its asynchronous queue worker; here mtl_present reserves the ticket on the game's thread (vka_present_reserve)
+void dm_vi_frame_ticket(uint64_t frame, uint64_t ticket) {
+    pthread_mutex_lock(&g_vfh_mu);
+    vfh_ent *e = &g_vfh[frame % VFH];
+    if (e->frame == frame) { e->ticket = ticket; e->enqueued = 1; }
+    else if (e->frame < frame) *e = (vfh_ent){frame, ticket, 0, 0, 0, 0, 0, 0, 0, 1};
+    pthread_mutex_unlock(&g_vfh_mu);
+}
+// The vsync a display would show the frame at (now_ns clock): 1 with it, 0 not yet (its GPU work still running, or that vsync still to come), -1 no pacer grid. Once reached,
+// e->vsync_ns latches the flip time so later reads stay monotonic. The frame's GPU work is tagged with the frame count before its present (mtl_set_frame after each present),
+// one less than its number here
+static int vfh_vsync(vfh_ent *e, uint64_t hnow, uint64_t *at) {
+    if (e->vsync_ns) { *at = e->vsync_ns; return 1; }
+    if (!e->grid || !e->tick) return -1;
+    uint64_t ready = e->at, end = 0; int g = mtl_gpu_done(e->frame - 1, &end);
+    if (!g) return 0;
+    if (g > 0 && end > ready) ready = end;
+    uint64_t t = ready <= e->grid ? e->grid : e->grid + (ready - e->grid + e->tick - 1) / e->tick * e->tick;
+    if (t > hnow) return 0;
+    e->vsync_ns = t; *at = t; return 1;
 }
 static uint64_t vfh_ticks(uint64_t ns) { return dm_sdk_ounce() ? ns / 32 : ns * 12 / 625; }   // as guest_ticks (hle_os.c)
 HLE_FORCE("_ZN2nn2vi16ListFrameHistoryEPNS0_9FrameInfoEiPKNS0_5LayerE", "the layer's frame history: the last 8 presents, newest first, shown once the present handed them on", int, h_vi_FrameHist, void *out, int n, const void *layer) {
@@ -90,11 +127,16 @@ HLE_FORCE("_ZN2nn2vi16ListFrameHistoryEPNS0_9FrameInfoEiPKNS0_5LayerE", "the lay
     int k = 0;
     pthread_mutex_lock(&g_vfh_mu);
     for (uint64_t f = latest; f > 0 && latest - f < VFH && k < n; f--) {
-        vfh_ent *e = &g_vfh[f % VFH]; if (e->frame != f) continue;
+        vfh_ent *e = &g_vfh[f % VFH]; if (e->frame != f || !e->queued) continue;
         uint64_t *o = (uint64_t *)out + 5 * k++, shown = 0;
-        double pt = e->ticket <= d ? mtl_presented_time(e->ticket) : -1;
+        int handed = e->enqueued && e->ticket <= d;
+        double pt = handed && e->ticket ? mtl_presented_time(e->ticket) : 0;
         if (pt > 0) { uint64_t ago = hnow > (uint64_t)(pt * 1e9) ? hnow - (uint64_t)(pt * 1e9) : 0; shown = gnow > ago ? gnow - ago : 1; }
-        else if (pt == 0) { if (!e->seen_ns) e->seen_ns = gnow; shown = e->seen_ns; }
+        else if (handed) {
+            uint64_t vs; int v = vfh_vsync(e, hnow, &vs);
+            if (v > 0) { uint64_t ago = hnow > vs ? hnow - vs : 0; shown = gnow > ago ? gnow - ago : 1; }
+            else if (v < 0) { if (!e->seen_ns) e->seen_ns = gnow; shown = e->seen_ns; }
+        }
         o[0] = shown ? 2 : 1; o[1] = f; o[2] = vfh_ticks(e->queued_ns); o[3] = o[4] = shown ? vfh_ticks(shown) : 0;
     }
     pthread_mutex_unlock(&g_vfh_mu);

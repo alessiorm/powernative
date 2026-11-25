@@ -543,6 +543,28 @@ double vka_gpu_span_ms(uint64_t f) {
     return atomic_load(&g_gpu[k].span) / 1e6;
 }
 int mtl_gpu_span(uint64_t f, uint64_t *t0, uint64_t *t1) { (void)f; if (t0) *t0 = 0; if (t1) *t1 = 0; return 0; }   // GPU ticks are not on the host clock (no calibrated timestamps yet)
+// Each frame's last fence (the highest of its submissions', in the frame they were recorded in, as the GPU time above), for the layer's frame history (hle_vi.c): mtl_gpu_done is
+// 1 once the timeline has reached it, with the host time it was seen reached (vka_dev.c vka_done_at: the GPU's end plus the report's latency; 0 if no longer known), 0 while it
+// runs, -1 when no submission of the frame is recorded. Read at once, not when the slot is next used: g_gpu's pending count above drops only when a later submission begins,
+// and a game that waits for a flip before it submits again would wait for ever. frame stores frame + 1 (0: an empty slot), published after the fence
+static struct { _Atomic uint64_t frame, fence; } g_ffence[GRING];
+static void frame_fence(uint64_t f, uint64_t fence) {   // the replay's commit thread
+    unsigned k = f % GRING; uint64_t tag = f + 1;
+    if (atomic_load_explicit(&g_ffence[k].frame, memory_order_relaxed) != tag) {
+        atomic_store_explicit(&g_ffence[k].frame, 0, memory_order_release);
+        atomic_store_explicit(&g_ffence[k].fence, fence, memory_order_release);
+        atomic_store_explicit(&g_ffence[k].frame, tag, memory_order_release);
+    } else if (fence > atomic_load_explicit(&g_ffence[k].fence, memory_order_relaxed)) atomic_store_explicit(&g_ffence[k].fence, fence, memory_order_release);
+}
+uint64_t vka_done_at(uint64_t fence);   // vka_dev.c
+int mtl_gpu_done(uint64_t f, uint64_t *t1) {
+    unsigned k = f % GRING; uint64_t tag = f + 1;
+    if (atomic_load_explicit(&g_ffence[k].frame, memory_order_acquire) != tag) return -1;
+    uint64_t fence = atomic_load_explicit(&g_ffence[k].fence, memory_order_acquire);
+    if (atomic_load_explicit(&g_ffence[k].frame, memory_order_acquire) != tag) return -1;
+    if (vka_done() < fence) return 0;
+    *t1 = vka_done_at(fence); return 1;
+}
 
 void vka_perf_thread(int nice);   // vka_perf.c
 // After a hang that did not lose the device: for each submission still in flight, which of its parts the GPU started and finished (the parts' timestamp queries with
@@ -879,6 +901,7 @@ uint64_t vka_rp_sub_commit(uint64_t reserved) { uint64_t t0 = now_ns(), f = sub_
 uint64_t vka_rp_sub_commit_sig(uint64_t reserved, uint64_t signal) { uint64_t t0 = now_ns(), f = sub_commit(reserved, 1, signal); g_t_commit += now_ns() - t0; return f; }
 static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     uint64_t fence = reserved ? reserved : vka_fence_next(); g_cur_fence = 0; g_crumb_fence = fence;
+    frame_fence(g_job_frame_set ? g_job_frame : g_frame, fence);   // the layer's frame history (mtl_gpu_done)
     {   // (diagnostic) g_post and g_carry have no lock: one thread commits
         static _Atomic(void *) tp; void *me = __builtin_thread_pointer(), *was = NULL;
         if (!atomic_compare_exchange_strong(&tp, &was, me) && was != me) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 4) VRED("submission commit on another thread than the first (fence %llu, signal %llu)", (unsigned long long)fence, (unsigned long long)signal); atomic_store(&tp, me); }
