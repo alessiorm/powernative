@@ -1043,7 +1043,7 @@ static int present_one(const pq_item *it) {
         VkResult vka_tl_wait(VkSemaphore s, uint64_t v, uint64_t timeout_ns); vka_tl_wait(V.tl, it->fence, vka_hang_ns());   // a timeout: the submission below waits as before, and the hang handling sees it
     }
     // DM_VK_GPU_WARM_MODE=1/2 (vka_warm.c): the warm goes to the queue here, the frame done on the GPU, before the copy that waits for the display's image
-    if (!it->src && VKA_ENV("DM_VK_GPU_WARM_MODE", 0) > 0) { void vka_warm_frame(void); vka_warm_frame(); }
+    if (!it->src) { int vka_warm_mode(void); if (vka_warm_mode() > 0) { void vka_warm_frame(void); vka_warm_frame(); } }
     // No gate pending when the copy goes to the queue (vka_dev.c vka_gate_drain): on Turnip the driver would hold the copy back behind the gated work while Android
     // already shows the image. DM_VK_PRESENT_GATE_WAIT=<ms> (live; 30 on Turnip, 0 = off elsewhere): the longest wait, after which the present goes on as before
     uint64_t gw_ns = (uint64_t)(VKA_ENVF("DM_VK_PRESENT_GATE_WAIT", V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? 30.0 : 0.0) * 1e6), gw_t0 = now_ns(); int gw_had = 0, gw_left = 0;
@@ -1129,7 +1129,7 @@ static void *present_main(void *arg) {
         for (int g = 0; g < ng; g++) { pq_item gi = it; gi.src = gen[g]; gi.fit_w = it.has_crop && it.crop[2] > 0 && it.crop[3] > 0 ? it.crop[2] : (int)it.t.d.width; gi.fit_h = it.has_crop && it.crop[2] > 0 && it.crop[3] > 0 ? it.crop[3] : (int)it.t.d.height; gi.has_crop = 0; gi.ticket = 0; gi.fence = 0; gi.hold = hold; vka_fps_note(present_one(&gi), 1); }
         it.hold = ng ? hold : game_period;
         int shown = present_one(&it);
-        if (shown && VKA_ENV("DM_VK_GPU_WARM_MODE", 0) <= 0) { void vka_warm_frame(void); vka_warm_frame(); }   // DM_VK_GPU_WARM (vka_warm.c); modes 1, 2: before the copy
+        if (shown) { int vka_warm_mode(void); if (vka_warm_mode() <= 0) { void vka_warm_frame(void); vka_warm_frame(); } }   // DM_VK_GPU_WARM (vka_warm.c); modes 1, 2: before the copy
         if (shown) dm_guest_frame_tick();
         if (!shown || !V.display_timing) pres_note(it.ticket, shown ? now_ns() / 1e9 : -1);
         vka_fps_note(shown, 0);

@@ -113,6 +113,14 @@ static int warm_parse_mode(int *is_auto) {
     return v;
 }
 
+int vka_warm_mode(void) {   // DM_VK_GPU_WARM_MODE: defaults to 2 (yield slices before present copy) for auto so warm never blocks the next frame, else 0
+    char buf[32];
+    if (vka_env_str("DM_VK_GPU_WARM_MODE", buf, sizeof buf) && buf[0]) return atoi(buf);
+    int is_auto = 0;
+    warm_parse_mode(&is_auto);
+    return is_auto ? 2 : 0;
+}
+
 static int warm_auto_update(void) {
     uint64_t t = now_ns();
     if (W.last_ns) {
@@ -173,7 +181,7 @@ static int warm_auto_update(void) {
     }
     if (W.cooldown > 0) {
         W.cooldown--;
-    } else if (!push && W.cur_k > 0 && W.prev_span_ms > 0.0 && W.ema_span_ms > W.prev_span_ms + 3.0 && W.ema_gpu_ms <= W.prev_gpu_ms + 1.5) {
+    } else if (W.cur_k > 0 && W.prev_span_ms > 0.0 && W.ema_span_ms > W.prev_span_ms + 3.0 && W.ema_gpu_ms <= W.prev_gpu_ms + 1.5) {
         W.cur_k = (W.cur_k * 3) / 4;
         W.cooldown = 10;
     } else {
@@ -235,7 +243,7 @@ static void *slice_main(void *arg) {
         if (r) { VRED("GPU warm slices: %d: off", r); W.state = -1; return NULL; }
         if (++frames % 300 == 1) VLOG("GPU warm slices (DM_VK_GPU_WARM_SLICES=%d, %u steps each, mode %d): frame %llu, %llu slices done, %llu dropped for a newer frame, "
                                       "%llu skipped for the game's work, %llu ran into it (delay %.2f ms on average, %.2f at most) so far",
-                                      ns, n, yield ? 2 : VKA_ENV("DM_VK_GPU_WARM_MODE", 0), (unsigned long long)frames, (unsigned long long)done, (unsigned long long)cut,
+                                      ns, n, yield ? 2 : vka_warm_mode(), (unsigned long long)frames, (unsigned long long)done, (unsigned long long)cut,
                                       (unsigned long long)skip, (unsigned long long)hit, hit ? d_sum / 1e6 / hit : 0.0, d_max / 1e6);
     }
 }
@@ -269,7 +277,7 @@ void vka_warm_frame(void) {   // the present thread: after a game frame's presen
     }
     if (W.state < 0 || (!W.state && !warm_init())) return;
     W.n = (uint32_t)(kilo > 5000 ? 5000 : kilo) * 1000u;
-    int ns = VKA_ENV("DM_VK_GPU_WARM_SLICES", 1), yield = VKA_ENV("DM_VK_GPU_WARM_MODE", 0) >= 2;
+    int ns = VKA_ENV("DM_VK_GPU_WARM_SLICES", 1), yield = vka_warm_mode() >= 2;
     if (yield && ns < 8) ns = 8;
     if (ns > 1 && slices_post(W.n, ns > 64 ? 64 : ns, yield)) return;
     unsigned k = W.k % WN;
