@@ -481,7 +481,11 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
         // uniform ranges do not note a read), which WB=4 left open: DKB's map terrain, DK's head, plants flickered under 4 and not while WB=1 learnt (2026-11-24)
         if(ok && w && (*w=='2' || *w=='3' || *w=='4' || *w=='5')) { uint64_t vka_done(void), vka_sub_fence(uint64_t); nvn_dirty_gw_arm(f, vka_done, vka_sub_fence, *w=='4' || *w=='5'); }   // 4: the game's writes into blocks the frame before still writes wait for it (reads free)
         // DM_NVN_WB_CENSUS=1 (nvn_dirty.c): under WB=4 the barrier also covers every block read in place, writes counted, never waited for
-        { const char *ce=getenv("DM_NVN_WB_CENSUS"); if(w && *w=='4' && ce && *ce=='1') { uint64_t vka_done(void), vka_sub_fence(uint64_t); nvn_dirty_wb_arm(fence, 1, vka_done, vka_sub_fence); } }
+        // DM_NVN_WB_RING=1 (live, default 0; =<KB>: the largest storage range copied, 1 = 1024): under WB=4 the same barrier marks the blocks written while read in place (probing
+        // every answer for its first 10 s, then every 32nd), and the replay binds copies of marked ranges (vka_draw.c wb_copy: uniform, storage, vertex, index, indirect)
+        { const char *ce=getenv("DM_NVN_WB_CENSUS"), *rg=getenv("DM_NVN_WB_RING"); int cs=ce && *ce=='1', ring=rg && *rg && *rg!='0'; static uint64_t ring_t0; static unsigned ring_k;
+          if(!ring) ring_t0=0; else if(!ring_t0) { ring_t0=now_ns(); LOG("write barrier ring (DM_NVN_WB_RING): marking the blocks written while read in place, every answer for 10 s"); }
+          if(w && *w=='4' && (cs || ring)) { uint64_t vka_done(void), vka_sub_fence(uint64_t); int pr=cs || now_ns()-ring_t0<10000000000ull || !(ring_k++ % 32); nvn_dirty_wb_arm(fence, pr, vka_done, vka_sub_fence); } }
         if(w && (*w=='1' || *w=='3' || *w=='5')) { static unsigned k; const char *pe=getenv("DM_NVN_WB_PROBE"); unsigned pn=apn ? apn : pe && *pe ? (unsigned)strtoul(pe,NULL,0) : 32;
           uint64_t vka_done(void), vka_sub_fence(uint64_t); nvn_dirty_wb_arm(fence, pn && !(k++ % pn), vka_done, vka_sub_fence); }
         return ok; } }

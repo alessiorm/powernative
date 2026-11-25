@@ -34,6 +34,7 @@ void nvn_dirty_wb_gpuwrite(const void *addr, size_t len, uint64_t sub, uint64_t 
 void nvn_dirty_gw_arm(uint64_t base, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t sub), int write_only);   // DM_NVN_WB=2/3 (4: writes only), at an early answer whose fence before is base
 int nvn_dirty_wb_active(void);
 int nvn_dirty_wb_auto(int on);                                      // DM_NVN_WB_AUTO: on >= 0 sets the copying of hot blocks and returns their count; -1 reads the setting
+int nvn_dirty_wb_ring_hot(const void *addr, size_t len);            // DM_NVN_WB_RING: a block of the range was written while read in place (census marks)
 int nvn_dirty_wb_hot(const void *addr, size_t len);                 // DM_NVN_WB_COPY: a block of the range is hot (a write into it waited for the GPU)                                        // 1 once armed
 extern _Thread_local int nvn_dirty_wb_nowait;                         // set on the thread that publishes fences: its writes never wait
 void nvn_dirty_debug(const void *span, const void *addr, size_t len, uint64_t stamp, char *out, size_t n);   // diagnostics: the range and page states behind a span

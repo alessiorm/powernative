@@ -1690,7 +1690,8 @@ static inline uint64_t addr_run_mru2(seg_mru mru[32][2], uint64_t addr, uint64_t
 // DM_NVN_WB_COPY=1 (live, default 0): uniform buffers, read-only storage buffers, vertex streams and index buffers in a hot block (one where DM_NVN_WB=1 held a game write
 // for the GPU: DKB rewrites them while the frame before still reads them in place under DM_NVN_SYNC_EARLY) bind a scratch copy as UB_SNAP / SB_SNAP / VB_SNAP do, the
 // rest in place. Run DM_NVN_WB=1 (with DM_NVN_WB_PROBE=1) a few seconds first to learn the blocks; a range with an opaque GPU write pending stays in place (vka_tex_gw_read)
-static int wb_copy(uint64_t addr, uint64_t len) { return len && (VKA_ENV("DM_NVN_WB_COPY", 0) || nvn_dirty_wb_auto(-1)) && nvn_dirty_wb_hot((const void *)(uintptr_t)addr, (size_t)len); }   // (DM_NVN_WB_AUTO past its learning too)
+static int wb_ring(uint64_t addr, uint64_t len) { return len && VKA_ENV("DM_NVN_WB_RING", 0) > 0 && nvn_dirty_wb_ring_hot((const void *)(uintptr_t)addr, (size_t)len); }   // DM_NVN_WB_RING (nvn_queue.inc)
+static int wb_copy(uint64_t addr, uint64_t len) { return len && (VKA_ENV("DM_NVN_WB_COPY", 0) || nvn_dirty_wb_auto(-1)) && (nvn_dirty_wb_hot((const void *)(uintptr_t)addr, (size_t)len) || wb_ring(addr, len)); }   // (DM_NVN_WB_AUTO past its learning too)
 // Indirect arguments (draw records, the count of an indirect-count draw, dispatch groups) the GPU reads in place: noted with the barrier (DM_NVN_WB) and, in a hot block
 // under DM_NVN_WB_COPY, bound as a scratch copy. DKB's effects (lasers, the "!", sky swirls) went missing for a frame with the rest fixed: their arguments were rewritten
 // for the next frame while the frame before still read them (2026-11-23). A range with an opaque GPU write pending stays in place (vka_tex_gw_read)
@@ -2211,12 +2212,21 @@ static void hot_copy(uint64_t key, int st, const vka_res *r, VkDescriptorBufferI
 static void sb_snap(uint64_t addr, VkDescriptorBufferInfo *bi) {
     int kb = VKA_ENV("DM_VK_SB_SNAP", 0); VkBuffer b; VkDeviceSize o; vka_span s;
     if (!kb && wb_copy(addr, bi->range)) kb = 64;   // DM_NVN_WB_COPY (up to 64 KB: 1 MB took 156 MB of copies a frame, 1.5 fps)
+    // DM_NVN_WB_RING: a range the census barrier saw written while read in place copies up to its limit (DKB 2026-11-25: ~20-27 such storage ranges, 0.5-0.7 MB a frame)
+    if (kb == 64 && wb_ring(addr, bi->range)) { int r = VKA_ENV("DM_NVN_WB_RING", 0); kb = r > 1 ? r : 1024; }
     if (!kb || bi->range < 4) return;
     if (bi->range > (VkDeviceSize)(kb == 1 ? 64 : kb) << 10) { g_sb_snap_big++; return; }
     if (!vka_addr_run(addr, 1, &b, &o) || b != bi->buffer || o != bi->offset) return;   // not in place (already a copy)
+    // a copy is reused for the same range within a submission while no recorded GPU write overlaps it (as vb_snap): a range bound by many draws is copied once
+    uint64_t vka_tex_gw_seq(void); static struct { uint64_t addr, sz, seq, sub; vka_span s; } cache[1024];
+    uint64_t seq = vka_tex_gw_seq(), sub = vka_sub_n(); unsigned h = (unsigned)(((addr >> 4) ^ bi->range) * 0x9E3779B1u) >> 22;
+    if (cache[h].addr == addr && cache[h].sz == bi->range && cache[h].sub == sub && (cache[h].seq == seq || vka_tex_gw_clean_since(addr, bi->range, cache[h].seq))) {
+        cache[h].seq = seq; *bi = (VkDescriptorBufferInfo){cache[h].s.buf, cache[h].s.off, bi->range}; return; }
+    cache[h].addr = 0;
     if (!vka_scratch(bi->range, V.sb_align, &s)) return;
     if (!vka_tex_gw_read(addr, bi->range, s.ptr)) { g_sb_snap_gpu++; return; }
     g_sb_snaps++; g_sb_snap_bytes += bi->range; *bi = (VkDescriptorBufferInfo){s.buf, s.off, bi->range};
+    cache[h].addr = addr; cache[h].sz = bi->range; cache[h].seq = seq; cache[h].sub = sub; cache[h].s = s;
 }
 static uint32_t race_hash(uint64_t addr, uint32_t size) {
     if (!vka_addr(addr, size, NULL, NULL, NULL)) return 0;
