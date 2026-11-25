@@ -493,6 +493,8 @@ int main(void) {
         CHECK(read_fs("save:/dir/f", got, sizeof got) && !strcmp(got, "bs"), "it is save:/dir/f");
         CHECK(h_fs_RenameFile("save:\\dir\\f", "save:\\dir\\g") == RES_OK && h_fs_GetEntryType(&t, "save:/dir/g") == RES_OK && t == ENT_FILE, "rename by backslash path");
         h = 0; CHECK(h_fs_OpenDirectory(&h, "save:\\dir", DIRMODE_FILE) == RES_OK && h_fs_ReadDirectory(&cnt, de, h, 4) == RES_OK && cnt == 1 && !strcmp(de[0].name, "g"), "the directory lists g, not a name with backslashes (%s)", cnt ? de[0].name : "-"); h_fs_CloseDirectory(h);
+        CHECK(h_fs_DeleteFile("save:/dir") == RES_PATH_NOT_FOUND && h_fs_GetEntryType(&t, "save:/dir/g") == RES_OK && t == ENT_FILE, "DeleteFile on a directory answers PathNotFound and changes nothing (unlink: EISDIR on Linux, EPERM on Apple)");
+        CHECK(h_fs_Commit("save") == RES_OK && h_fs_GetEntryType(&t, "save:/dir") == RES_OK && t == ENT_DIR, "the save still commits, the directory with it");
     }
 
     printf("⑧ a save folder that cannot clone, and symlinks in recursive deletes\n");
