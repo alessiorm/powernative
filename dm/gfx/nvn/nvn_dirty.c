@@ -246,7 +246,7 @@ static void prep_write(void *addr, size_t len) {
 // done, then releases the page as a tracked write. Only blocks seen written during such a wait (hot) are protected each time; every probe-th answer protects all read blocks
 // to find new ones. The completion thread never waits (nvn_dirty_wb_nowait): it publishes the fences waited for
 enum { WB_SHIFT = 16, WB_CAP = 16384 };
-typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub, gsub, gkey, cseen[4]; _Atomic uint8_t hot, nr, gw, gwo, kd[4], chot; _Atomic uint32_t pw, pwh; _Atomic uintptr_t pwa, pwb, pwe; } wb_ent;   // pw/pwh: waits of game/host writes into a dirty-tracked page of the block (pwa the last address, pwb-pwe its tracked range)   // gsub/gkey/gw: the last GPU write into the block (DM_NVN_WB=2/3)   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
+typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub, gsub, gkey, cseen[4]; _Atomic uint8_t hot, nr, gw, gwo, kd[4], chot, rr; _Atomic uint32_t pw, pwh; _Atomic uintptr_t pwa, pwb, pwe; } wb_ent;   // pw/pwh: waits of game/host writes into a dirty-tracked page of the block (pwa the last address, pwb-pwe its tracked range)   // gsub/gkey/gw: the last GPU write into the block (DM_NVN_WB=2/3)   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
 static wb_ent g_wb[WB_CAP];
 static _Atomic int g_wb_on, g_wb_full;
 static uint64_t (*_Atomic g_wb_done)(void), (*_Atomic g_wb_fence_of)(uint64_t);
@@ -262,7 +262,7 @@ static _Atomic int g_wb_spans;
 // place, but a write into one is only counted, never waited for: by what the read in place was (uniform, storage, vertex, index, indirect, copy source, buffer texture)
 // and, once per range and answer, the range's bytes. That is what a ring of copies of the blocks WB=4 leaves open would copy a frame (DKB flickers there under WB_AUTO,
 // 2026-11-25). Every 128 answers one line per kind
-static _Atomic int g_wb_census, g_wb_census_log; static _Atomic uint64_t g_wb_ring_new, g_wb_ring_marked; static _Atomic uint64_t g_wb_answer, g_cs_faults[WBK_N], g_cs_bytes[WBK_N], g_cs_beside;
+static _Atomic int g_wb_census, g_wb_census_log, g_wb_ring_beside; static _Atomic uint64_t g_wb_ring_new, g_wb_ring_marked; static _Atomic uint64_t g_wb_answer, g_cs_faults[WBK_N], g_cs_bytes[WBK_N], g_cs_beside;
 static int wb_census_note(wb_ent *e, uintptr_t a) {   // signal-safe: 1 = counted (the fault does not wait)
     if (!atomic_load_explicit(&g_wb_census, memory_order_relaxed)) return 0;
     int n = atomic_load(&e->nr); uint64_t ans = atomic_load_explicit(&g_wb_answer, memory_order_relaxed);
@@ -276,7 +276,8 @@ static int wb_census_note(wb_ent *e, uintptr_t a) {   // signal-safe: 1 = counte
     atomic_fetch_add(&g_cs_beside, 1);
     // A block with 4 ranges noted may hold more (lo/hi keep the last 4): the write may be in one the table forgot, so the ring marks the block all the same
     // (DKB 2026-11-25: two bushes kept flickering with the ring on; the blocks the census saw written beside the known ranges were never marked)
-    if (n >= 4) { uint8_t z = 0; if (!atomic_load_explicit(&e->chot, memory_order_relaxed) && atomic_compare_exchange_strong(&e->chot, &z, 1)) { atomic_fetch_add(&g_wb_ring_new, 1); atomic_fetch_add(&g_wb_ring_marked, 1); } }
+    if (n >= 4 && atomic_load_explicit(&g_wb_ring_beside, memory_order_relaxed)) { uint8_t z = 0;   // DM_NVN_WB_RING_BESIDE=1 (live, default 0)
+                  if (!atomic_load_explicit(&e->chot, memory_order_relaxed) && atomic_compare_exchange_strong(&e->chot, &z, 1)) { atomic_fetch_add(&g_wb_ring_new, 1); atomic_fetch_add(&g_wb_ring_marked, 1); } }
     return 1;
 }
 static int wb_span_hit(const wb_ent *e, uintptr_t lo, uintptr_t hi) {   // signal-safe: [lo, hi) may hold bytes read in place in e's block (1 also when its ranges are not all known)
@@ -332,7 +333,8 @@ void nvn_dirty_wb_read_k(const void *addr, size_t len, uint64_t sub, int kind) {
         atomic_store_explicit(&e->sub, sub, memory_order_relaxed);
         uintptr_t lo = a, hi = a + len; int k, n = atomic_load_explicit(&e->nr, memory_order_relaxed);
         for (k = 0; k < 4 && k < n; k++) if (atomic_load_explicit(&e->lo[k], memory_order_relaxed) == lo && atomic_load_explicit(&e->hi[k], memory_order_relaxed) == hi) break;
-        if (k == 4 || k == n) { k = n < 4 ? n : (int)(sub & 3); atomic_store(&e->lo[k], lo); atomic_store(&e->hi[k], hi); if (n < 4) atomic_store(&e->nr, (uint8_t)(n + 1)); }
+        if (k == 4 || k == n) { k = n < 4 ? n : atomic_fetch_add_explicit(&e->rr, 1, memory_order_relaxed) & 3;   // full: the slots in turn (sub & 3 put every range of a submission into one slot)
+                                 atomic_store(&e->lo[k], lo); atomic_store(&e->hi[k], hi); if (n < 4) atomic_store(&e->nr, (uint8_t)(n + 1)); }
         atomic_store_explicit(&e->kd[k], (uint8_t)kind, memory_order_relaxed);
     }
 }
@@ -383,7 +385,8 @@ void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_
     atomic_store(&g_wb_done, done); atomic_store(&g_wb_fence_of, fence_of); atomic_store(&g_wb_on, 1);
     { const char *sp = getenv("DM_NVN_WB_SPANS"); atomic_store_explicit(&g_wb_spans, sp && *sp == '1', memory_order_relaxed); }   // (live: ctl.txt sets the environment)
     { const char *ce = getenv("DM_NVN_WB_CENSUS"), *rg = getenv("DM_NVN_WB_RING"); int cs = ce && *ce == '1', ring = rg && *rg && *rg != '0';
-      atomic_store_explicit(&g_wb_census, cs || ring, memory_order_relaxed); atomic_store_explicit(&g_wb_census_log, cs, memory_order_relaxed); atomic_fetch_add(&g_wb_answer, 1); }   // (the ring marks the blocks the same way, without the log)
+      atomic_store_explicit(&g_wb_census, cs || ring, memory_order_relaxed); atomic_store_explicit(&g_wb_census_log, cs, memory_order_relaxed); atomic_fetch_add(&g_wb_answer, 1);
+      const char *bs = getenv("DM_NVN_WB_RING_BESIDE"); atomic_store_explicit(&g_wb_ring_beside, bs && *bs == '1', memory_order_relaxed); }   // (the ring marks the blocks the same way, without the log)
     if (!g_pg || !atomic_load(&g_nr)) return;
     uint64_t d = done(), arms = atomic_fetch_add(&g_wb_arms, 1) + 1;
     pthread_mutex_lock(&g_slot_mu);
