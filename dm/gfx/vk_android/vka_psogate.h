@@ -102,6 +102,18 @@ static inline const char *vkpg_wait_why(int w) {
     }
 }
 
+// The frame's wait budget (DM_VK_PSO_WAIT_FRAME_MS, vka_pso.c psow_budget): how many ms a draw may still wait for its pipeline (vkpg_draw_waits) in this frame, given the
+// frame's waits so far (used_ns) and the per-pipeline bound wait_ms. budget_ms 0 = no frame budget (wait_ms). 0 = none left: the draw is skipped and its pipeline queued, as
+// without a wait. Without a budget, the waits of a scene's first frame add up: Fast Fusion's race-open frame took 4.1 s with ~70 waits on Qualcomm's driver (1.1 s skipping)
+static inline int vkpg_wait_budget(uint64_t used_ns, int budget_ms, int wait_ms) {
+    if (wait_ms <= 0) return 0;
+    if (budget_ms <= 0) return wait_ms;
+    uint64_t b = (uint64_t)budget_ms * 1000000ull;
+    if (used_ns >= b) return 0;
+    uint64_t left = (b - used_ns + 999999ull) / 1000000ull;
+    return left < (uint64_t)wait_ms ? (int)left : wait_ms;
+}
+
 // The pipeline cache saver's debounce (vka_pso.c vka_pso_save / saver_main): how many nanoseconds remain before a pending save (slow = 1: a compile over 1 s asked for
 // DM_VK_PCACHE_SAVE_SLOW_S, else DM_VK_PCACHE_SAVE_S) may run after the last save at last_ns (0: no save yet, due at once). A save requested during the debounce waits
 // for the remainder on the saver thread instead of being dropped

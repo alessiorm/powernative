@@ -173,6 +173,13 @@ int main(void) {
     CHECK(vkpg_draw_waits(0, 0, 0, 0, 1, 1920, 1080) == VKPG_WAIT_NONE && vkpg_draw_waits(0, 0, 0, 0, 1, 1280, 720) == VKPG_WAIT_NONE,
           "a blended single-target full-size overlay with no depth or memory write is skipped while compiling");
 
+    // The frame's wait budget (vkpg_wait_budget, DM_VK_PSO_WAIT_FRAME_MS)
+    CHECK(vkpg_wait_budget(5000000000ull, 0, 200) == 200, "no frame budget: every wait keeps its 200 ms bound");
+    CHECK(vkpg_wait_budget(0, 250, 200) == 200 && vkpg_wait_budget(100000000ull, 250, 200) == 150, "a frame that waited 100 ms of 250 may wait 150 ms more");
+    CHECK(vkpg_wait_budget(250000000ull, 250, 200) == 0 && vkpg_wait_budget(400000000ull, 250, 200) == 0, "a spent budget skips the draw");
+    CHECK(vkpg_wait_budget(249500000ull, 250, 200) == 1, "a part of a ms left rounds up to 1 ms");
+    CHECK(vkpg_wait_budget(0, 250, 0) == 0, "no wait when DM_VK_PSO_WAIT_MS is 0");
+
     // The pipeline cache saver's debounce (vkpg_save_wait_ns)
     CHECK(vkpg_save_wait_ns(10000000000ull, 0, 0, 3, 20) == 0 && vkpg_save_wait_ns(10000000000ull, 0, 1, 3, 20) == 0, "first save is due at once");
     CHECK(vkpg_save_wait_ns(11200000000ull, 10000000000ull, 1, 3, 20) == 1800000000ull, "slow compile 1.2 s after a save waits the remaining 1.8 s instead of being dropped");

@@ -1344,6 +1344,24 @@ static _Atomic uint64_t g_as_queued, g_as_made, g_as_skips, g_as_ns, g_as_lat_ma
 static _Atomic int g_csw_busy, g_psow_busy;   // compiles a dispatch (DM_VK_CS_WAIT_MS, csw_wait) or a draw (DM_VK_PSO_WAIT_MS, psow_wait) waits for, on their own threads
 static _Atomic uint64_t g_csw_n, g_csw_late, g_csw_ns;   // dispatches that waited, those whose pipeline was not made in time, the frame's time waiting
 static _Atomic uint64_t g_psow_n, g_psow_late, g_psow_ns;   // graphics pipelines a draw waited for, those not made in time, the frame's time waiting
+// The frame's wait budget (DM_VK_PSO_WAIT_FRAME_MS, vkpg_wait_budget): the frame (vka_frame) the waits are counted for, their time in it, the most one frame waited,
+// and the draws that would have waited but found the frame's budget spent (skipped, their pipeline queued)
+static pthread_mutex_t g_fw_mu = PTHREAD_MUTEX_INITIALIZER; static uint64_t g_fw_frame, g_fw_ns, g_fw_max_ns, g_fw_cut;
+uint64_t vka_frame(void);
+static int psow_budget(int wms) {
+    pthread_mutex_lock(&g_fw_mu);
+    uint64_t f = vka_frame(); if (f != g_fw_frame) { g_fw_frame = f; g_fw_ns = 0; }
+    int ms = vkpg_wait_budget(g_fw_ns, VKA_ENV("DM_VK_PSO_WAIT_FRAME_MS", 0), wms);
+    if (!ms && wms > 0) g_fw_cut++;
+    pthread_mutex_unlock(&g_fw_mu);
+    return ms;
+}
+static void psow_spent(uint64_t dt) {
+    pthread_mutex_lock(&g_fw_mu);
+    uint64_t f = vka_frame(); if (f != g_fw_frame) { g_fw_frame = f; g_fw_ns = 0; }
+    g_fw_ns += dt; if (g_fw_ns > g_fw_max_ns) g_fw_max_ns = g_fw_ns;
+    pthread_mutex_unlock(&g_fw_mu);
+}
 static _Atomic uint64_t g_warm_t0, g_warm_n0, g_warm_late0, g_warm_ns0, g_warm_skip0;
 static void warm_tick(uint64_t t) {
     uint64_t t0 = atomic_load_explicit(&g_warm_t0, memory_order_relaxed);
@@ -1492,7 +1510,7 @@ static int psow_wait(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], cons
     pthread_mutex_unlock(&g_mu);
     if (done) atomic_fetch_sub(&g_psow_busy, 1);
     psow_put(j);
-    atomic_fetch_add(&g_psow_n, 1); atomic_fetch_add(&g_psow_ns, dt);
+    atomic_fetch_add(&g_psow_n, 1); atomic_fetch_add(&g_psow_ns, dt); psow_spent(dt);
     if (!done) atomic_fetch_add(&g_psow_late, 1);
     psow_log(sh, wait_why, done, dt, ms);
     return done;
@@ -1504,18 +1522,19 @@ void vka_pso_async_line(char *out, size_t n) {
     pthread_mutex_lock(&g_as_mu);
     uint64_t cn = g_as_cheap_n, on = g_as_old_n; double cl = cn ? g_as_lat_cheap_ns / 1e6 / cn : 0.0, ol = on ? g_as_lat_old_ns / 1e6 / on : 0.0;
     pthread_mutex_unlock(&g_as_mu);
+    pthread_mutex_lock(&g_fw_mu); double fwmax = g_fw_max_ns / 1e6; unsigned long long fwcut = (unsigned long long)g_fw_cut; pthread_mutex_unlock(&g_fw_mu);
     snprintf(out, n, "asynchronous: %llu queued, %llu made (%.0f ms in all, longest wait from the miss %.0f ms), deepest queue %d, draws skipped waiting %llu, "
              "%llu made on the frame path for targets not drawn every frame; "
              "background compiles %d at once (%s), their gate held the frame's %.0f ms and the speculative ones %.0f ms; "
              "taken %s: %llu cheapest (mean wait %.0f ms), %llu oldest (mean wait %.0f ms); "
-             "graphics draws that waited for their pipeline %llu, %llu of them not made in time, %.0f ms in all (DM_VK_PSO_WAIT_MS); "
+             "graphics draws that waited for their pipeline %llu, %llu of them not made in time, %.0f ms in all (DM_VK_PSO_WAIT_MS), at most %.0f ms in one frame, %llu skipped for the frame's budget (DM_VK_PSO_WAIT_FRAME_MS); "
              "compute dispatches that waited for their pipeline %llu, %llu of them not made in time, %.0f ms in all (DM_VK_CS_WAIT_MS)",
              (unsigned long long)atomic_load(&g_as_queued), (unsigned long long)atomic_load(&g_as_made), atomic_load(&g_as_ns) / 1e6, atomic_load(&g_as_lat_max_ns) / 1e6,
              atomic_load(&g_as_depth_max), (unsigned long long)atomic_load(&g_as_skips), (unsigned long long)atomic_load(&g_as_kept), atomic_load(&g_gate_slots), pso_overlap() ? "ungated: DM_VK_PREWARM_OVERLAP=1" : "by memory, DM_VK_PSO_SLOTS",
              atomic_load(&g_gate_frame_wait_ns) / 1e6, atomic_load(&g_gate_spec_wait_ns) / 1e6,
              g_as_order ? "least cost first, the oldest in turn (DM_VK_PSO_ORDER)" : "in arrival order (DM_VK_PSO_ORDER=0)",
              (unsigned long long)cn, cl, (unsigned long long)on, ol,
-             (unsigned long long)atomic_load(&g_psow_n), (unsigned long long)atomic_load(&g_psow_late), atomic_load(&g_psow_ns) / 1e6,
+             (unsigned long long)atomic_load(&g_psow_n), (unsigned long long)atomic_load(&g_psow_late), atomic_load(&g_psow_ns) / 1e6, fwmax, fwcut,
              (unsigned long long)atomic_load(&g_csw_n), (unsigned long long)atomic_load(&g_csw_late), atomic_load(&g_csw_ns) / 1e6);
 }
 static gval *gfx_obtain(const gkey_full *fk, uint64_t h, size_t len, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k, int prewarm, int wait_why, int *made) {
@@ -1529,7 +1548,7 @@ static gval *gfx_obtain(const gkey_full *fk, uint64_t h, size_t len, vka_shader 
         if (g->busy && prewarm) { pthread_mutex_unlock(&g_mu); return NULL; }
         if (g->busy && kept) atomic_fetch_add(&g_as_kept, 1);
         if (g->busy && async) {
-            if (wms > 0 && !g->waited && atomic_load(&g_psow_busy) < gate_slots()) {
+            if (wms > 0 && !g->waited && atomic_load(&g_psow_busy) < gate_slots() && (wms = psow_budget(wms)) > 0) {
                 __atomic_store_n(&g->waited, 1, __ATOMIC_RELEASE);
                 if (g->pw && g->tid > 0) { errno = 0; int me = getpriority(PRIO_PROCESS, 0); if (!(me == -1 && errno)) setpriority(PRIO_PROCESS, (id_t)g->tid, me); }
                 uint64_t t0 = now_ns();
@@ -1542,7 +1561,7 @@ static gval *gfx_obtain(const gkey_full *fk, uint64_t h, size_t len, vka_shader 
                 g_create_ns += dt;
                 if (g->pw) atomic_fetch_add(&g_pw_wait_ns, dt);
                 pthread_mutex_unlock(&g_mu);
-                atomic_fetch_add(&g_psow_n, 1); atomic_fetch_add(&g_psow_ns, dt);
+                atomic_fetch_add(&g_psow_n, 1); atomic_fetch_add(&g_psow_ns, dt); psow_spent(dt);
                 if (!done) atomic_fetch_add(&g_psow_late, 1);
                 psow_log(sh, wait_why, done, dt, wms);
                 return g;
@@ -1580,7 +1599,7 @@ static gval *gfx_obtain(const gkey_full *fk, uint64_t h, size_t len, vka_shader 
             *made = 1;
             return g;
         }
-        if (wms > 0 && psow_wait(g, len, sh, lay, k, t_make, wms, wait_why) >= 0) {
+        if (wms > 0 && (wms = psow_budget(wms)) > 0 && psow_wait(g, len, sh, lay, k, t_make, wms, wait_why) >= 0) {
             *made = 1;
             return g;
         }
