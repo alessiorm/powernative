@@ -421,10 +421,32 @@ static void half_check(int which) {
     dm_fps_target_set(45, "test"); dm_fps_lock_tick(); assert(dm_fps_target() == 0 && *flag == 0x49 && writes == 5);   // a cap set while running that it cannot hold
 }
 
+// A frame interval with a 60 fps mode byte (VMODE_I32, vmode_tick; a row of the test's own, [main+0x1000]+0x10 and the byte at [main+0x2000]+0x301): at a cap of 30
+// the interval 2 and the mode off, written again when the game sets its own pair; 60 gives the game's own pair back once; no cap leaves the game's own 30 fps form; a pair
+// not set yet is left alone
+static void vmode_check(void) {
+    size_t len = 0x10000; uint8_t *mem = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); assert(mem != MAP_FAILED);
+    uint8_t *iv_obj = mem + 0x4000, *mode_obj = mem + 0x8000; int32_t *iv = (int32_t *)(iv_obj + 0x10); uint8_t *mode = mode_obj + 0x301;
+    base = mem; *(uintptr_t *)(mem + 0x1000) = (uintptr_t)iv_obj; *(uintptr_t *)(mem + 0x2000) = (uintptr_t)mode_obj;
+    const lock_t L = { "", "test frame interval and 60 fps mode", 0x1000, 0x10, VMODE_I32, 1, 0x2000, 0, {0x301}, 0 };
+    assert(vsync_kind(VMODE_I32) && follows_game(VMODE_I32));   // whole vsyncs only; the game keeps setting its present interval
+    writes = 0;
+    *iv = 0; *mode = 1; vmode_tick(&L, 0, 30, "test"); assert(*iv == 0 && *mode == 1 && writes == 0);   // not set yet
+    *iv = 1; vmode_tick(&L, 0, 30, "test"); assert(*iv == 2 && *mode == 0 && writes == 2);   // 30: the game's own 30 fps form
+    vmode_tick(&L, 0, 30, "test"); assert(writes == 2);   // held: nothing to write
+    *iv = 1; *mode = 1; vmode_tick(&L, 0, 30, "test"); assert(*iv == 2 && *mode == 0 && writes == 4);   // the game set its own pair again (a scene's setup): written again
+    vmode_tick(&L, 0, 60, "test"); assert(*iv == 1 && *mode == 1 && writes == 6);   // 60: the game's own pair back
+    vmode_tick(&L, 0, 60, "test"); assert(writes == 6);   // once
+    *iv = 2; *mode = 0; vmode_tick(&L, 0, 0, "test"); assert(*iv == 2 && *mode == 0 && writes == 6);   // no cap: the game's own 30 fps stretch is left as it is
+    *iv = 1; *mode = 1; vmode_tick(&L, 0, 0, "test"); assert(*iv == 1 && *mode == 1 && writes == 6);   // and its 60 too
+    munmap(mem, len); base = NULL;
+}
+
 int main(void) {
     for (int i = 0; i < 3; i++) { pid_t p = fork(); assert(p >= 0); if (!p) { half_check(i); _exit(0); } int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0); }
     for (int i = 0; i < 3; i++) { pid_t p = fork(); assert(p >= 0); if (!p) { steps_check(i); _exit(0); } int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0); }
     sead_rate_check();
+    { pid_t p = fork(); assert(p >= 0); if (!p) { vmode_check(); _exit(0); } int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0); }
     { pid_t p = fork(); assert(p >= 0); if (!p) { step_check(); _exit(0); } int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0); }
     // Each process starts the production one-time initialization with a fresh build and target.
     for (int i = 0; i < 38; i++) {

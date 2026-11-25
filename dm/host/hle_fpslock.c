@@ -37,14 +37,18 @@
 // world steps a frame; a late frame takes it there, a quick one back, no hysteresis). Target 60 writes 0, 0 (never 30: a late frame shows one vsync late instead), 30 writes 1, 1.
 // The game rewrites both itself (boost on and off, a level's own least), so the row is re-asserted at every present; the game keeps setting its present interval (follows_game)
 // And Monolith's interval: vsyncs per frame as an int32 whose 0 means the engine's native default of 2 (VSYNCS_DEFAULT2_I32)
-enum { FPS_F32, VSYNCS_I32, MS_F32, FPS_I32, TICKS_U32, SECS_F32, MODE_U32, FPS_F64, MIN_VSYNCS_I32, STEPS_I32, EXTRA_VSYNCS_U8, VSYNCS_DEFAULT2_I32 };
+// And a frame interval with a mode: the game's frame interval in vsyncs (an int32 its limiter waits, its frame time multiplies and its present interval follows) beside a byte that
+// selects its 60 fps mode, whose readers halve what counts 30 fps frames; the game sets the pair itself (1 and on in play, 2 and off where it runs at 30). A cap of 30 writes 2 and
+// off, the game's own 30 fps form; 60 and no cap give the game's own pair back (vmode_tick). field = the interval, scale = the global that points to the mode byte's object,
+// deref[0] = the byte's offset in it
+enum { FPS_F32, VSYNCS_I32, MS_F32, FPS_I32, TICKS_U32, SECS_F32, MODE_U32, FPS_F64, MIN_VSYNCS_I32, STEPS_I32, EXTRA_VSYNCS_U8, VSYNCS_DEFAULT2_I32, VMODE_I32 };
 #define MS_MARGIN 0.5f
 static float ms_want(int fps) { return 1000.0f / (float)fps - (fps == 60 ? MS_MARGIN : 0); }
 // deref: after [main + ptr_off], nderef more pointers, each at the object reached so far + deref[i] (an object behind a global, then members)
 // flag: byte offset << 8 | bit mask the object must have set for the write (0: none; Unreal's bUseFixedFrameRate)
 typedef struct { const char *build, *what; uint64_t ptr_off; uint32_t field; uint8_t kind, copies; uint32_t scale; uint8_t nderef; uint16_t deref[3]; uint32_t flag; } lock_t;
-static int vsync_kind(int kind) { return kind == VSYNCS_I32 || kind == MIN_VSYNCS_I32 || kind == STEPS_I32 || kind == EXTRA_VSYNCS_U8 || kind == VSYNCS_DEFAULT2_I32; }
-static int follows_game(int kind) { return kind == MIN_VSYNCS_I32 || kind == STEPS_I32 || kind == EXTRA_VSYNCS_U8; }   // the game still sets its present interval itself (dm_fps_lock_engine leaves these out)
+static int vsync_kind(int kind) { return kind == VSYNCS_I32 || kind == MIN_VSYNCS_I32 || kind == STEPS_I32 || kind == EXTRA_VSYNCS_U8 || kind == VSYNCS_DEFAULT2_I32 || kind == VMODE_I32; }
+static int follows_game(int kind) { return kind == MIN_VSYNCS_I32 || kind == STEPS_I32 || kind == EXTRA_VSYNCS_U8 || kind == VMODE_I32; }   // the game still sets its present interval itself (dm_fps_lock_engine leaves these out)
 static int rate_ok(int kind, int target) { return !vsync_kind(kind) || 60 % target == 0; }
 static const lock_t k_locks[] = {
     // Donkey Kong Bananza v458752: sead's dynamic present interval controller (main+0x204a18, called each frame from the framework's main+0x203674). It picks the interval from
@@ -578,7 +582,7 @@ static int floor_max(const lock_t *L) {
 // Whether a row can hold cap t: its kind's rates (rate_ok), and for a floor no more vsyncs than the controller's own maximum (while that is unknown, the write waits for it)
 static int row_holds(const lock_t *L, int t) {
     if (!rate_ok(L->kind, t)) return 0;
-    int mx = L->kind == MIN_VSYNCS_I32 ? floor_max(L) : L->kind == STEPS_I32 ? STEPS_MAX : 0;
+    int mx = L->kind == MIN_VSYNCS_I32 ? floor_max(L) : L->kind == STEPS_I32 ? STEPS_MAX : L->kind == VMODE_I32 ? 2 : 0;   // a mode pair: the game's two forms, 60 and 30
     return !mx || 60 / t <= mx;
 }
 static int holds(int t) {
@@ -897,6 +901,30 @@ static void half_tick(void) {
     } else if (!(cur & m)) g_half.ours = 0;   // the game cleared it itself
 }
 
+// A frame interval with a mode (VMODE_I32, above): at a cap of 30 the interval 2 and the mode off, written whenever the game set its own pair since; at 60 or no cap the pair
+// the game last set itself, given back once. A pair the game sets equal to the host's while the cap holds is not seen as its own: a cap lifted then gives back the one before
+// it, until the game sets the next (open)
+static struct { int32_t game_iv; uint8_t game_mode, ours; int nlog; } g_vm[NROWS];
+static void vmode_tick(const lock_t *L, int r, int target, const char *src) {
+    uint64_t iv = row_obj(L), mobj = 0; int32_t cur; uint8_t mode;
+    if (!iv || !rd((uint64_t)(uintptr_t)(base + L->scale), &mobj, sizeof mobj) || !mobj || !rd(iv + L->field, &cur, sizeof cur) || !rd(mobj + L->deref[0], &mode, sizeof mode)) return;   // not made yet
+    if (cur < 1 || cur > 2) return;   // not set yet
+    int32_t *pi = (int32_t *)(uintptr_t)(iv + L->field); uint8_t *pm = (uint8_t *)(uintptr_t)(mobj + L->deref[0]);
+    if (g_vm[r].ours && (cur != 2 || mode)) g_vm[r].ours = 0;   // the game set its own since
+    if (!g_vm[r].ours) { g_vm[r].game_iv = cur; g_vm[r].game_mode = mode; }
+    if (target == 30) {
+        if (cur != 2 || mode) {
+            dm_guest_write_prepare(pi, sizeof *pi); __atomic_store_n(pi, 2, __ATOMIC_RELAXED); dm_guest_write_prepare(pm, 1); __atomic_store_n(pm, 0, __ATOMIC_RELAXED);
+            if (g_vm[r].nlog < 16) { g_vm[r].nlog++; LOG("main: %s: interval %d, mode %d → 2, 0: the game's own 30 fps form (%s)", L->what, cur, mode, src); }
+        }
+        g_vm[r].ours = 1;
+    } else if (g_vm[r].ours) {
+        dm_guest_write_prepare(pi, sizeof *pi); __atomic_store_n(pi, g_vm[r].game_iv, __ATOMIC_RELAXED); dm_guest_write_prepare(pm, 1); __atomic_store_n(pm, g_vm[r].game_mode, __ATOMIC_RELAXED);
+        g_vm[r].ours = 0;
+        if (g_vm[r].nlog < 16) { g_vm[r].nlog++; LOG("main: %s back to the game's own interval %d, mode %d (%s)", L->what, g_vm[r].game_iv, g_vm[r].game_mode, src); }
+    }
+}
+
 void dm_fps_lock_tick(void) {
     fps_limit_wait();
     atomic_fetch_add_explicit(&g_presents, 1, memory_order_relaxed);   // sead_rate's frame count
@@ -941,6 +969,7 @@ void dm_fps_lock_tick(void) {
     }
     for (int r = 0; r < nrow; r++) if (rows[r]->kind == STEPS_I32) steps_tick(rows[r], r, target, src);   // every frame: the frame limit counts too, without a cap
     if (sk.n) sk_tick(target, src);   // every frame: the frame limit counts too, and with no cap it gives the game its own type back
+    for (int r = 0; r < nrow; r++) if (rows[r]->kind == VMODE_I32) vmode_tick(rows[r], r, target, src);   // every frame: no cap gives the game's own pair back
     if (!target) {   // no cap: the decoupling and the pin run in sead_rate, the controller's own gate
         // Without that gate in the pack (a pack the rewriter made before the profile opted in, or by a build that did not find the site) nothing else holds the pin, and the
         // controller flipped 1 <-> 2 under the host's tick: the 2x speed phases of #207 again. The floor row names the same controller, so the pin is held from here
@@ -985,7 +1014,7 @@ void dm_fps_lock_tick(void) {
     if (fb.n) fb_tick(target, src);
     if (uq.base && 60 % target == 0 && 60 / target <= 4) unity_vsync_tick(target, src);   // a count of whole vsyncs: 40 and 45 leave it (targetFrameRate, where found, takes them)
     for (int r = 0; r < nrow; r++) {
-        const lock_t *L = rows[r]; if (!rate_ok(L->kind, target) || L->kind == STEPS_I32) continue;   // step counts: steps_tick
+        const lock_t *L = rows[r]; if (!rate_ok(L->kind, target) || L->kind == STEPS_I32 || L->kind == VMODE_I32) continue;   // step counts: steps_tick; mode pairs: vmode_tick
         uint64_t obj = row_obj(L); if (!obj) continue;   // not created yet
         if (L->flag) { uint8_t b; if (!rd(obj + (L->flag >> 8), &b, 1) || !(b & (L->flag & 0xff))) continue; }   // the object's flag is off (Unreal: no fixed frame rate in use)
         if (L->kind == MIN_VSYNCS_I32) { sead_pin(obj + L->field, 0); sead_ctl_tune(obj + L->field, target, src); }
