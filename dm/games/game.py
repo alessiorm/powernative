@@ -266,6 +266,8 @@ def header_one(g):
     if rss not in ('on', 'off'): sys.exit(f'{g.id}: ram_saver_soft must be on or off: {rss}')
     evw = g.get('event_wait', 'on')   # Android: GPU event and sync waits across NVN queues honoured by the Vulkan replay (vka_worker.c qs_on; DM_VK_EVENT_WAIT overrides): on / off
     if evw not in ('on', 'off'): sys.exit(f'{g.id}: event_wait must be on or off: {evw}')
+    pdp = g.get('precise_depth', 'off')   # Android: a pixel shader's arithmetic into FragDepth keeps its rounding (vka_shader.c prep_words, vka_spv_precise_depth; DM_VK_PRECISE_DEPTH overrides, set before the start): on / off
+    if pdp not in ('on', 'off'): sys.exit(f'{g.id}: precise_depth must be on or off: {pdp}')
     twb = g.get('tiled_wb', 'off')   # Android: the GPU-drawn mips of block-linear textures packed into their guest storage by a compute pass (vka_tex.c tiled_wb_record; DM_VK_TILED_WB overrides): on / off
     if twb not in ('on', 'off'): sys.exit(f'{g.id}: tiled_wb must be on or off: {twb}')
     oqs = g.get('occlusion_split_pass', 'off')
@@ -555,6 +557,7 @@ def header_one(g):
          f'#define DM_GAME_OCCLUSION_SPLIT_PASS {int(oqs == "on")}',
          f'#define DM_GAME_EVENT_WAIT {int(evw == "on")}',
          f'#define DM_GAME_TILED_WB {int(twb == "on")}',
+         f'#define DM_GAME_PRECISE_DEPTH {int(pdp == "on")}',
          f'#define DM_GAME_GPU_TS_SEGMENT {int(gts == "segment")}',
          f'#define DM_GAME_DRAW_BARRIERS_GAME {int(dbr == "game")}',
          f'#define DM_GAME_UPSCALER_KEYS {q(",".join(ups))}', f'#define DM_GAME_UPSCALER_N {len(ups)}',
