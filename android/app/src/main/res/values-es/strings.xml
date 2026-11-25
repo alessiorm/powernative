@@ -1028,6 +1028,7 @@
     <string name="game_phone_480p_848x480">Móvil 480p (848x480)</string>
     <string name="game_phone_540p_960x540">Móvil 540p (960x540)</string>
     <string name="game_phone_720p_1280x720">Móvil 720p (1280x720)</string>
+    <string name="game_phone_900p_1600x900">Móvil 900p (1600x900)</string>
     <string name="game_phone_1080p_1920x1080">Móvil 1080p (1920x1080)</string>
     <string name="game_phone_1440p_2560x1440">Móvil 1440p (2560x1440)</string>
     <string name="game_original_the_game_s_own">Original (el tamaño propio del juego)</string>

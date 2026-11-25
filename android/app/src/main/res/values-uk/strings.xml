@@ -1035,6 +1035,7 @@
     <string name="game_phone_480p_848x480">Телефон 480p (848x480)</string>
     <string name="game_phone_540p_960x540">Телефон 540p (960x540)</string>
     <string name="game_phone_720p_1280x720">Телефон 720p (1280x720)</string>
+    <string name="game_phone_900p_1600x900">Телефон 900p (1600x900)</string>
     <string name="game_phone_1080p_1920x1080">Телефон 1080p (1920x1080)</string>
     <string name="game_phone_1440p_2560x1440">Телефон 1440p (2560x1440)</string>
     <string name="game_original_the_game_s_own">Оригінал (власний розмір гри)</string>

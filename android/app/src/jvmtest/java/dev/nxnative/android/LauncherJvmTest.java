@@ -100,6 +100,8 @@ public final class LauncherJvmTest {
         check(sc.resolutionEnv("2560x1440").equals(List.of("DM_GRAPHICS_SCALE=0", "DM_OPMODE=0")), "a size without a row: the largest row that fits (1080p): " + sc.resolutionEnv("2560x1440"));
         check(sc.resolutionEnv("960x540").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0")) && sc.resolutionEnv("848x480").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0")),
                 "a size below every row: the smallest row (720p): " + sc.resolutionEnv("848x480"));
+        check(win.resolutionEnv("1600x900").equals(List.of("DM_WINDOW_SIZE=1600x900")) && sc.resolutionEnv("1600x900").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0")),
+                "Phone 900p: the window size, or the largest row that fits (720p): " + sc.resolutionEnv("1600x900"));
         Profile sc4 = Profile.parse("0400486024DEC000\tO\t0\tx\t\t\t\t\t\tscale:original=1/console,2560x1440=1/console,1920x1080=0/handheld,1280x720=2/handheld").get(0);
         check(sc4.resolutionEnv("2560x1440").equals(List.of("DM_GRAPHICS_SCALE=1", "DM_OPMODE=1")) && sc4.resolutionEnv("original").equals(List.of("DM_GRAPHICS_SCALE=1", "DM_OPMODE=1"))
                 && sc4.resolutionEnv("960x540").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0")), "four rows: " + sc4.resolutionEnv("960x540"));
