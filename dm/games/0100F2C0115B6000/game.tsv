@@ -41,6 +41,9 @@ app_pool	0xCD500000
 tex_flush_upload	on
 render_cond	on
 tex_dirty_upload	on
+# The grass and ground tiles are drawn on the GPU (260x260 RG8, nine levels) and later copied by the CPU from their storage: the drawn mips are packed into it (dm/games/README.md tiled_wb;
+# Pixel 10 2026-11-25: the grass stays and the dark ground rectangles are gone, 27.0 fps p50 against 27.8 without)
+tiled_wb	on
 # 60 fps (30 on the Switch): the host decides each frame's step in whole vsyncs and holds the frame that long (rewriter stubs at FPSLocker's sites, patches.py FRAME_STEP);
 # 30 when 60 does not hold, game time = real time. DM_FPS_TARGET=30 (Documents/env.txt on the iPhone) saves power, 0 = the game's own step. Until the host has decided a step
 # (the first frames) the stub steps by the measured frame time
