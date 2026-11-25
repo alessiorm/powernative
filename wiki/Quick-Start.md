@@ -16,8 +16,6 @@ Five steps from nothing to playing. Each step links to the page with the details
 4. **Add and prepare the game.** Tap **Add game**, pick your folder or `.nup` file, then tap **Prepare** when the app asks. This takes from 20 minutes to over an hour, once per game. Keep the phone on the charger. A Windows PC or a Mac does it faster ([PC or Mac](First-Start-and-Prepare#preparing-on-a-pc-or-a-mac)). More: [First start and Prepare](First-Start-and-Prepare).
 5. **Play.** When the game's card says it is ready, tap **Play**. More: [Playing](Playing).
 
-![Banana Native Home: a row of game tiles with the dock at the bottom and the round Add game button](images/home-launcher.jpg)
-
 ## If something looks wrong
 
 - The app has a self-check: **Settings** > **Readiness check** says whether the phone can run your games and has buttons that fix what is missing.

@@ -42,7 +42,6 @@ fxpaket_env	DM_OOT_CUBE_SIZE=64 DM_OOT_SHADOW_CASCADES=2 DM_OOT_VOLFOG=0
 # ---- Cheats ----
 # Atmosphère-format cheat file of main build e0f3ccfa, named by the first 16 hex digits of the build ID as dmnt and the host's cheat engine pick it (hle_cheats.c): Prepare copies
 # it into the pack, and the launcher's Game settings › Cheats (off by default) passes it to the host; the in-game panel then lists its cheats (README.md "Cheats")
-cheats	cheats/E0F3CCFAF50065AE.txt
 
 # ---- Memory ----
 # The Switch 2 leaves games 9 GB of its 12 GB. The NPDM declares 48 MB of system resource.

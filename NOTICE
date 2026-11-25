@@ -1,0 +1,61 @@
+<Projektname>
+Copyright (C) 2026 alessiorm
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version (GPL-3.0-or-later). See LICENSE.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+<Projektname> is a fork of BananaNative / nxnative with its own PowerVR
+(Pixel 10, Imagination DXT) backend work. It contains code from the projects
+below under their own licenses. Their copyright notices are kept. The full
+per-file notes (license texts, which files, what was taken) are in
+android/NOTICE.md; third-party code keeps its own license (dm/third_party).
+
+MIT-licensed parts (see LICENSES/MIT-upstream.txt):
+  - nxnative                Copyright (c) 2026 seedds
+                            (incl. NVN2 counter nanoseconds, d6bb5894;
+                            feedback-snapshot idea for 2ffca094)
+  - Swap2-Native            Copyright (c) 2026 Swap2-Native contributors
+  - Anka Native             Copyright (c) 2026 EddizEge (file-backed memory
+                            pools, adb control gate, texture-pool feedback)
+  - BananaNative            moceure (git.eden-emu.dev/moceure/BananaNative),
+                            incl. DM_VK_TILED_WB and DM_VK_PRECISE_DEPTH (a15d676b)
+                            and the driver-thread FPCR fix (c017e7b, idea from
+                            Swap2-Native)
+  - droidnative             enjoyerofslop (spv_gmcache 329d5ca0, Ocarina compute
+                            6bbfcc20, format-converting copies 97fce01c)
+  - Peanuts Native          igawa6 (DM_VK_RD_GW after 0ffe6b5)
+  - nx2android              Tung Pham (translator fixes; DM_VK_TS_GPUCLOCK
+                            after #510)
+  - kartnative, switch2mac (outside nx2_lower), mkw-recomp: findings and sites,
+                            see android/NOTICE.md
+
+GPL-3.0-or-later parts:
+  - Hookshot                NotRexed (drawn write-back, 06a892fc ->
+                            dm/gfx/vk_android/vka_dwb.h, DM_VK_DRAWN_WB)
+  - Longshot                MagicBeanDev (byte-exact write barrier, 682a6640 ->
+                            DM_NVN_WB_SPANS)
+  - Eden / lsfg-vk          frame generation (dm/gfx/vk_android/lsfg)
+  - switch2mac / Eglantine  task and mesh shader lowering (dm/third_party/ryujinx)
+  - Hokkaido                compute mesh emulation (dm/gfx/vk_android/vka_memu*)
+  - Recompia, dkb-pc-recomp and the ultrawide patch lists: the optional wide
+                            aspects under dm/host/android (see android/NOTICE.md)
+
+Ideas only, no code taken:
+  - echora                  Mars7x (DM_VK_BAR_MERGE, 0b66469; GPL-3.0-or-later)
+  - Lichii                  zortos293 (DM_VK_NDSR_BYPASS as its "No sharpening",
+                            game facts noted in patches.py; GPL-3.0-or-later)
+
+Other licenses (BSD, Apache-2.0, PSF, proprietary downloads the user supplies):
+see android/NOTICE.md and dm/third_party.
+
+No Nintendo keys, firmware, game files, cover art or cheat lists are in this
+repository. The user supplies their own dump and keys.
+
+The name "<Projektname>" and its logo are not covered by the GPL. Forks are
+welcome, but please give them a different name so users can tell them apart.

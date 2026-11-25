@@ -2,8 +2,6 @@
 
 Supported. This was the first game the app ran, and it is the app's default game. On the tested phone it holds 30 fps in the first level on both the system driver and Turnip, with stretches near 60. It needs a 16 GB phone to be comfortable.
 
-![Donkey Kong Bananza](images/donkey-kong-bananza.jpg)
-
 ## At a glance
 
 | | |
