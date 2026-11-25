@@ -1344,14 +1344,15 @@ static _Atomic uint64_t g_as_queued, g_as_made, g_as_skips, g_as_ns, g_as_lat_ma
 static _Atomic int g_csw_busy, g_psow_busy;   // compiles a dispatch (DM_VK_CS_WAIT_MS, csw_wait) or a draw (DM_VK_PSO_WAIT_MS, psow_wait) waits for, on their own threads
 static _Atomic uint64_t g_csw_n, g_csw_late, g_csw_ns;   // dispatches that waited, those whose pipeline was not made in time, the frame's time waiting
 static _Atomic uint64_t g_psow_n, g_psow_late, g_psow_ns;   // graphics pipelines a draw waited for, those not made in time, the frame's time waiting
-// The frame's wait budget (DM_VK_PSO_WAIT_FRAME_MS, vkpg_wait_budget): the frame (vka_frame) the waits are counted for, their time in it, the most one frame waited,
+// The frame's wait budget (DM_VK_PSO_WAIT_FRAME_MS, live, 100; 0 = none; vkpg_wait_budget): 100 ms kept Fast Fusion's race-open frame at stock (1.12 s against 1.09 s;
+// 0 waited up to 209-224 ms a frame) and Ocarina of Time's fresh-cache pace (38-40 ms a frame), Odin 3, Qualcomm's driver, 2026-11-24. The frame (vka_frame) the waits are counted for, their time in it, the most one frame waited,
 // and the draws that would have waited but found the frame's budget spent (skipped, their pipeline queued)
 static pthread_mutex_t g_fw_mu = PTHREAD_MUTEX_INITIALIZER; static uint64_t g_fw_frame, g_fw_ns, g_fw_max_ns, g_fw_cut;
 uint64_t vka_frame(void);
 static int psow_budget(int wms) {
     pthread_mutex_lock(&g_fw_mu);
     uint64_t f = vka_frame(); if (f != g_fw_frame) { g_fw_frame = f; g_fw_ns = 0; }
-    int ms = vkpg_wait_budget(g_fw_ns, VKA_ENV("DM_VK_PSO_WAIT_FRAME_MS", 0), wms);
+    int ms = vkpg_wait_budget(g_fw_ns, VKA_ENV("DM_VK_PSO_WAIT_FRAME_MS", 100), wms);
     if (!ms && wms > 0) g_fw_cut++;
     pthread_mutex_unlock(&g_fw_mu);
     return ms;
