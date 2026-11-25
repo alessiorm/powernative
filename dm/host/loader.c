@@ -1013,34 +1013,52 @@ static void rt_pool_apply(module_t *m) {
 }
 
 // A native-aspect variant that follows the picture's shape (profile key shape_table; Fire Emblem Fortune's Weave's 4:3 mod, its patches.py _SHAPE_WORDS): the variant reads
-// every value that depends on the shape from seven float words of main's text, which hold the 4:3 values. With DM_PATCH_VARIANT=<the row's variant> and
-// DM_VK_PICTURE_ASPECT=<w>:<h> from 1:1 to 16:9 (the launcher's Aspect ratio › Screen shape, or a fixed shape), they are written here for that shape, while the text is still
-// writable: cam = h / w (the 3D camera's height over width), squeeze = shape x 9/16 (the UI's y in the 16:9 frame), the UI height 1920 / shape, shift = (that - 1080) / 2
-// (the edge move), nshift = -shift, fade = 1 + shift / 360, top = half the UI height, stretch = the UI height / 1080. A word that does not hold its 4:3 value (another
-// pack's cut) leaves all seven as they are, and so does a shape outside 1:1..16:9: the variant is then the 4:3 mod.
+// every value that depends on the shape from seven float words of main's text. A tall variant's words hold the 4:3 values, a wide one's (laid out wider than 16:9:
+// the HUD in the middle 16:9, the squeeze and stretches on x) the 21:9 values; which one a row is follows from what its words hold. With DM_PATCH_VARIANT=<the row's
+// variant> and DM_VK_PICTURE_ASPECT=<w>:<h> (the launcher's Aspect ratio › Screen shape, or a fixed shape), they are written here for that shape, while the text is still
+// writable. Tall (1:1 to 16:9): cam = h / w (the 3D camera's height over width), squeeze = shape x 9/16 (the UI's y in the 16:9 frame), the UI height 1920 / shape,
+// shift = (that - 1080) / 2 (the edge move), nshift = -shift, fade = 1 + shift / 360, top = half the UI height, stretch = the UI height / 1080. Wide (16:9 to 4:1):
+// cam = h / w, squeeze = (16/9) / shape (the UI's x), shift = (1080 x shape - 1920) / 2 (the side move: the UI is laid out 1080 x shape wide), no y move
+// (nshift 0), fade = stretch = shape x 9/16 (the full-screen layers' x), top 540. Words that hold neither set
+// (another pack's cut) are left as they are, and so is a shape outside the row's range: the variant is then its 4:3 or 21:9 mod.
 static void shape_apply(module_t *m) {
     static const struct { const char *build, *variant; uint64_t off[7]; } rows[] = DM_GAME_SHAPE_TABLE;
     static const float four3[7] = {0.75f, 0.75f, 180.0f, -180.0f, 1.5f, 720.0f, 4.0f / 3.0f};
+    static const float wide21[7] = {(float)(9.0 / 21.0), (float)(16.0 / 21.0), 300.0f, 0.0f, (float)(21.0 / 16.0), 540.0f, (float)(21.0 / 16.0)};
     static const char *names[7] = {"cam", "squeeze", "shift", "nshift", "fade", "top", "stretch"};
     if (strcmp(m->name, "main") || m->nro) return;
     const char *v = getenv("DM_PATCH_VARIANT"), *e = getenv("DM_VK_PICTURE_ASPECT");
     int r = -1;
     for (int i = 0; i < DM_GAME_NSHAPE_TABLE; i++) if (!strcmp(rows[i].build, m->build_id) && v && !strcmp(rows[i].variant, v)) r = i;
     if (r < 0 || !e || !*e) return;
-    unsigned aw, ah; char x;
-    if (sscanf(e, "%u:%u%c", &aw, &ah, &x) != 2 || !aw || !ah) { LOG("[RED] shape_table: DM_VK_PICTURE_ASPECT=%s is not <w>:<h>; the variant stays 4:3", e); return; }
-    double a = (double)aw / ah;
-    if (a < 1.0 - 1e-6 || a > 16.0 / 9.0 + 1e-6) { LOG("[RED] shape_table: %s is outside 1:1..16:9; the variant stays 4:3", e); return; }
+    float cur[7];
+    int tall = 1, wide = 1;
     for (int i = 0; i < 7; i++) {
-        float f;
-        if (rows[r].off[i] + 4 > m->text_end) { LOG("[RED] shape_table: main+%#llx is outside main's text; the variant stays 4:3", (unsigned long long)rows[r].off[i]); return; }
-        memcpy(&f, m->base + rows[r].off[i], 4);
-        if (f != four3[i]) { LOG("[RED] shape_table: %s at main+%#llx is %g, not its 4:3 value %g (another cut of the variant); the variant stays 4:3", names[i], (unsigned long long)rows[r].off[i], f, four3[i]); return; }
+        if (rows[r].off[i] + 4 > m->text_end) { LOG("[RED] shape_table: main+%#llx is outside main's text; the variant stays as packed", (unsigned long long)rows[r].off[i]); return; }
+        memcpy(&cur[i], m->base + rows[r].off[i], 4);
+        if (cur[i] != four3[i]) tall = 0;
+        if (cur[i] != wide21[i]) wide = 0;
     }
-    double uh = 1920.0 / a, shift = (uh - 1080.0) / 2;
-    float val[7] = {(float)(1.0 / a), (float)(a * 9.0 / 16.0), (float)shift, (float)-shift, (float)(1.0 + shift / 360.0), (float)(uh / 2), (float)(uh / 1080.0)};
+    if (!tall && !wide) {
+        for (int i = 0; i < 7; i++) if (cur[i] != four3[i]) { LOG("[RED] shape_table: %s at main+%#llx is %g, neither its 4:3 value %g nor its 21:9 one %g (another cut of the variant); the variant stays as packed", names[i], (unsigned long long)rows[r].off[i], cur[i], four3[i], wide21[i]); break; }
+        return;
+    }
+    unsigned aw, ah; char x;
+    if (sscanf(e, "%u:%u%c", &aw, &ah, &x) != 2 || !aw || !ah) { LOG("[RED] shape_table: DM_VK_PICTURE_ASPECT=%s is not <w>:<h>; the variant stays %s", e, tall ? "4:3" : "21:9"); return; }
+    double a = (double)aw / ah;
+    if (tall && (a < 1.0 - 1e-6 || a > 16.0 / 9.0 + 1e-6)) { LOG("[RED] shape_table: %s is outside 1:1..16:9; the variant stays 4:3", e); return; }
+    if (wide && (a < 16.0 / 9.0 - 1e-6 || a > 4.0 + 1e-6)) { LOG("[RED] shape_table: %s is outside 16:9..4:1; the variant stays 21:9", e); return; }
+    float val[7];
+    if (tall) {
+        double uh = 1920.0 / a, shift = (uh - 1080.0) / 2;
+        float t[7] = {(float)(1.0 / a), (float)(a * 9.0 / 16.0), (float)shift, (float)-shift, (float)(1.0 + shift / 360.0), (float)(uh / 2), (float)(uh / 1080.0)};
+        memcpy(val, t, sizeof val);
+    } else {
+        float t[7] = {(float)(1.0 / a), (float)(16.0 / 9.0 / a), (float)((1080.0 * a - 1920.0) / 2), 0.0f, (float)(a * 9.0 / 16.0), 540.0f, (float)(a * 9.0 / 16.0)};
+        memcpy(val, t, sizeof val);
+    }
     for (int i = 0; i < 7; i++) memcpy(m->base + rows[r].off[i], &val[i], 4);
-    LOG("shape_table: variant %s laid out for %s (cam %.4f, squeeze %.4f, shift %.1f, fade %.3f, top %.1f, stretch %.4f)", v, e, val[0], val[1], val[2], val[4], val[5], val[6]);
+    LOG("shape_table: variant %s (%s) laid out for %s (cam %.4f, squeeze %.4f, shift %.1f, fade %.3f, top %.1f, stretch %.4f)", v, tall ? "tall" : "wide", e, val[0], val[1], val[2], val[4], val[5], val[6]);
 }
 
 // Switch 2 SDKs (Ounce) compile with APIBKey (pacibsp / autibsp / retab) and APGAKey (pacga), both process-wide on Linux arm64, except in

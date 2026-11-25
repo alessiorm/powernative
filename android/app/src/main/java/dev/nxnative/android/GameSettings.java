@@ -1272,7 +1272,7 @@ final class GameSettings {
             // the game build has no such variant; Screen shape counts too when the variant is all it has (no host camera follows the shape: Fire Emblem Fortune's Weave), as at the start (GameActivity.settingsEnv)
             boolean none = v != null && (!ScreenShape.CHOICE.equals(as.get(k)) || prof.cameraAspects.isEmpty()) && VariantState.of(pack(g), v, prof.variantModules(v)) == VariantState.State.NONE;
             // short labels, one line each, the same words as the row's value (aspectLabel): a game that lays out tall shapes only says 16:9 is its limit
-            labels[k + 1] = (ScreenShape.CHOICE.equals(as.get(k)) ? Tx.s(AspectHint.tallOnly(prof) && !none ? R.string.game_aspect_screen_tall : R.string.game_aspect_screen_name)
+            labels[k + 1] = (ScreenShape.CHOICE.equals(as.get(k)) ? Tx.s(AspectHint.tallOnly(prof) && prof.wideVariant() == null && !none ? R.string.game_aspect_screen_tall : R.string.game_aspect_screen_name)
                     : as.get(k) + (none ? "" : v != null ? Tx.s(R.string.game_aspect_native) : Tx.s(R.string.game_aspect_3d_view))) + (none ? Tx.s(R.string.game_aspect_native_none) : "");
             if (hint.kind != AspectHint.Kind.NATIVE_SOON && as.get(k).equals(hint.choice())) labels[k + 1] += Tx.s(R.string.game_aspect_best_here);
         }

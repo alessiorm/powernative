@@ -9,3 +9,4 @@ void md_nv12(const vpx_image_t *im, uint8_t *dst, int w, int h);
 void md_rgba(const vpx_image_t *im, uint8_t *dst, int w, int h);
 // < 1 when a native-aspect variant lays the game out taller than 16:9: the share of the frame height a 16:9 movie picture keeps, letterboxed (hle_movie.c)
 float md_lb_factor(void);
+float md_pb_factor(void);   // the pillarbox for a variant wider than 16:9 (hle_movie.c), also used by the nn::codec image pools

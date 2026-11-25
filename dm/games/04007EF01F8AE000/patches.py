@@ -1147,8 +1147,353 @@ _UI_V36 = [
 ]
 
 
+# v39: the World Map's roads and road spots (Gmap SpotList / ProcGmapMap) are not ui2d panes: the game writes them as sprites in 1920 x 1080
+# pixels (map spot x zoom + 960, 540 - ...) into the engine's 2D sprite pass, which maps those pixels onto the whole render target through its
+# viewport (0x19ce430: x 0, y 0, the target's width and height). The UI projection is squeezed, that pass was not, so at 4:3 the roads sat 4/3
+# as far from the centre on y as the map under them (and at 21:9 1.31 as far on x). The viewport is now squeezed the same way: its height times
+# the squeeze word, centred (cave 0x104404 / 0x104644; the wide variant squeezes its width, see _WIDE_SWAPS). Found on a PC emulator by
+# squeezing each viewport of the pass in turn; towns, menus and battle do not draw through it.
+_UI_V39 = [
+    (0x019ce450, '03114029', 'edd79c17', 'v39: b 0x104404 (the sprite pass viewport, squeezed)'),
+    (0x00104404, '00000000', '03114029', 'v39: ldp w3, w4, [x8] (the render target width, height (as the game))'),
+    (0x00104408, '00000000', '9000221e', 'v39: scvtf s16, w4 (its height)'),
+    (0x0010440c, '00000000', 'd02200f0', "v39: adrp x16, the squeeze word's page"),
+    (0x00104410, '00000000', '11ba45bd', 'v39: ldr s17, [x16, #0x5b8] (the squeeze word)'),
+    (0x00104414, '00000000', '110a311e', 'v39: fmul s17, s16, s17 (height x squeeze)'),
+    (0x00104418, '00000000', '103a311e', 'v39: fsub s16, s16, s17'),
+    (0x0010441c, '00000000', '8a000014', 'v39: b 0x104644'),
+    (0x00104644, '00000000', '12102c1e', 'v39: fmov s18, #0.5'),
+    (0x00104648, '00000000', '100a321e', 'v39: fmul s16, s16, s18 (y: the rest split above and below)'),
+    (0x0010464c, '00000000', '0202381e', 'v39: fcvtzs w2, s16 (viewport y)'),
+    (0x00104650, '00000000', '2402381e', 'v39: fcvtzs w4, s17 (viewport height)'),
+    (0x00104654, '00000000', '80276314', 'v39: b 0x19ce454'),
+]
+
+
+# VARIANT_CUTS['219']: the same mod for a picture WIDER than 16:9 (21:9, and through Screen shape any shape from 16:9 to 4:1). The 3D camera gets the
+# wider shape (more at the sides). The 2D layer is laid out the way the 4:3 variant lays it out, turned on its side: 1080 x shape wide, squeezed into
+# the 16:9 frame on x (the squeeze 4:3 puts on the projection's y row goes on its x row), and what sits in a side band at 16:9 moves to that side's
+# edge, so the HUD's corners stay in the picture's corners and what is in the middle stays in the middle. The y edge rule is off (no room is added
+# above or below). The scissor and the two full-screen stretches (the overlay rule, the obelisk Fade) work on x.
+# Instructions that change against the 4:3 variant (each a word of it):
+#   0x55f614 ldr q26, [x2]          / 0x55d98c str q26, [x2]          the UI matrix's x row is the one scaled (4:3: the y row at +0x10)
+#   0x574564 ldr q0, [x0, #0x10]    / 0x574570 str q0, [x0, #0x10]    the second form of it (4:3: +0x20)
+#   0x59c554 fmul s17, s17, s21     / 0x59c558 fmul s7, s7, s21        the scissor's x scale and x offset (4:3: s16 / s6, its y)
+#   0x57f054 fmul s4, s4, s19       / 0x5cd914 fmul s4, s4, s19        the overlay rule's and the Fade's x scale (4:3: s1, their y scale)
+#   0x58e5c4 mov w10, #0            / 0x5d7988 mov w10, #0             no y edge move, no L_Info move up (4:3: the shift word)
+#   0x58f004 b SIDE      a pane under the screen's centre that reaches the rules (4:3: fadd s16, s16, s2, which SIDE ends with)
+#   0x586354 b.ne PY     its parent is off the centre's y (4:3: b.ne 0x5c03c4)
+#   0x570988 b.ne PX     its parent is on the centre's y but off its x (4:3: b.ne 0x56ce04)
+#   0x5caa70 / 0x5caa78 b.ne ROOTLEAF   a full-width pane under the centre, under 960 tall, not the Fade (4:3: b.ne 0x58faac)
+#   0x19ce450 b VP     the engine's 2D sprite pass viewport (the World Map's roads): squeezed on x (4:3: v39's cave, on y)
+#   0xa7f144 / 0x80edb4 / 0x156bf24 / 0xb81c00   v37's and v25's 4:3 y scaling off (their original words): at a wide shape the world-to-screen
+#             helper keeps its 16:9 pixels, so every on-screen test of the game's (x 0..1920, y 0..1080) stays right as it is; the UI placed from
+#             those pixels is widened where its layout x is made instead (WX, WB, WH1..3 below). v38's tests in y take the top word, 540 here: as is.
+#   v38's container exits for UI the game places from the helper (parent N_Spot 0x4ac4f8 / 0x4e3eb8, N_AccessPoint 0x4b13b8, N_Unit 0x4d5928,
+#             N_Command 0x4ddfe8): b.eq WX (the World Map overlay's exits, N_Pin and the rest, place by map spot and stay as v38 has them)
+#   0x162fb18 / 0x1633fb0 / 0x9b19e4 / 0x9b2fac   b WB / WH1 / WH2 / WH3: the battle map's unit info and hold icon and two more world points,
+#             where the game makes a layout x (x - 960) from the helper's pixel (these words are added to the 4:3 list, not swapped)
+# The rules (_WIDE_CAVES, zero padding after a ret; made from a symbolic listing by devlog genwide.py):
+#   SIDE      a pane 240 or more from the centre at 16:9 moves by the shape word shift ((1080 x shape - 1920) / 2: 300 at 21:9) to its side.
+#             Before that: the unit details' left column (Battle_UnitInfoDetail Left: a 30 x 30 group whose first child is a part laid out
+#             3400 x 1625) moves left by the shift as one block; the World Map's pin layer (a pane holding N_Pin, i.e. Gmap_UI_MapInfo_Pin's
+#             N_Body, which the game places on the map, or a part under one of its groups) keeps the place the game gives it (as v38 does at 4:3).
+#             The map picture (a part laid out 1474 x 1066: the World Map's L_Img at x 220, inside the centre band) right of the centre
+#             moves right by the shift, so it ends at the picture's right edge as at 16:9 instead of 300 short of it with a hard cloud edge;
+#             the game places the pin layer and the roads from it, so they follow. Its own left edge (dark smoke, hidden by the menu at 16:9)
+#             now shows as a faint step between the menu and the map.
+#   ROOTLEAF  a full-width pane with no panes in it (a backdrop) is stretched on x from the centre: x and its x scale times the shape word stretch
+#             (shape x 9/16), so it spans the picture; no further rule.
+#   PY        under an empty 0x0 group centred on x (Common_Header N_Bg), a full-width leaf is stretched as ROOTLEAF does (the header's Bg, 1920x80
+#             at x -960). Then, as PX:
+#   PX / OTHER a pane whose parent is right under the root keeps its parent's move, unless parent and pane lie in opposite side bands: it then
+#             moves by the difference between its own side's move and its parent's, both read from the 16:9 layout (the parent's x and its own).
+#             The panes of a parent in the middle stay with it (the Adventure Guide's quest columns). The Common_Header
+#             N_Root (30x40 at x -910, moved left) holds the title (A_Title, x 0: stays with it) and the Gold / Renown block (A_Stock, x 1829: at
+#             919 on the screen, so it moves right by twice the shift). Other parents' panes are as at 4:3.
+#   VP        the sprite pass viewport (from 0x19ce450): x = width x (1 - squeeze) / 2, width x squeeze, so the World Map's roads and road
+#             spots (1920 x 1080 sprites) are squeezed with the layout and lie on the map.
+#   WX        UI on a world point (travel map spot names, Dagsion name tags, army markers and command menu): its layout x times the shape word
+#             stretch (shape x 9/16: the wide layout is that much wider than the 16:9 pixels the game placed it by), then no further rule.
+#   WB, WH1..3 the same stretch where the game turns the helper's pixel into a layout x: the battle map's unit info on each unit
+#             (Battle_UnitInfoOnMap N_Root, 0x162fb18), the hold icon (N_IconHold, 0x1633fb0) and the points at 0x9b19e4 / 0x9b2fac.
+#   ROOTCHK   a pane named N_Map right under a layout root that has no parent (the battle minimap, Common_MiniMap, whose root the game places at
+#             the top right) moves to its side by its place on the screen (the root's x + its own). Other such roots (world-placed popups) stay.
+_WIDE_SWAPS = {0x55f614: '5a00c03d', 0x55d98c: '5a00803d', 0x574564: '0004c03d', 0x574570: '0004803d',
+               0x59c554: '310a351e', 0x59c558: 'e708351e', 0x57f054: '8408331e', 0x5cd914: '8408331e',
+               0x58e5c4: '0a008052', 0x5d7988: '0a008052'}
+_WIDE_ENTRY = {'SIDE': 0x50216c, 'PY': 0x5154c8, 'PX': 0x51afa4, 'ROOTLEAF': 0x514d8c, 'VP': 0x523408, 'WX': 0x526d24, 'WB': 0x52746c, 'WH1': 0x527584, 'WH2': 0x527c64, 'WH3': 0x529e8c, 'WC': 0x52c008, 'WZ': 0x52f028}
+_WIDE_DEFAULT = 21 / 9
+_WIDE_CAVES = [
+    (0x5010e8, '00008042', '.float 64 (F64)'),
+    (0x5010ec, '00007043', '.float 240 (BAND)'),
+    (0x5010f0, '0000ed44', '.float 1896 (FULL)'),
+    (0x50216c, '0c2840f9', 'ldr x12, [x0, #0x50]'),
+    (0x502170, '0a3ea8d2', 'mov x10, #0x41f00000'),
+    (0x502174, '0a3ee8f2', 'movk x10, #0x41f0, lsl #48'),
+    (0x502178, '9f010aeb', 'cmp x12, x10'),
+    (0x50217c, 'e40c0014', 'b 0x50550c'),
+    (0x50550c, '018d0454', 'b.ne S_band'),
+    (0x505510, '0a1440f9', 'ldr x10, [x0, #0x28]'),
+    (0x505514, '0b800091', 'add x11, x0, #0x20'),
+    (0x505518, '5f010beb', 'cmp x10, x11'),
+    (0x50551c, 'db160014', 'b 0x50b088'),
+    (0x50b088, '20b10154', 'b.eq S_band'),
+    (0x50b08c, '4c2540f9', 'ldr x12, [x10, #0x48]'),
+    (0x50b090, '0b0090d2', 'mov x11, #0x8000'),
+    (0x50b094, '8baaa8f2', 'movk x11, #0x4554, lsl #16'),
+    (0x50b098, '0b00c4f2', 'movk x11, #0x2000, lsl #32'),
+    (0x50b09c, '3c070014', 'b 0x50cd8c'),
+    (0x50cd8c, '6b99e8f2', 'movk x11, #0x44cb, lsl #48'),
+    (0x50cd90, '9f010beb', 'cmp x12, x11'),
+    (0x50cd94, 'c1c80054', 'b.ne S_band'),
+    (0x50cd98, '91ac291c', 'ldr s17, =SHIFT'),
+    (0x50cd9c, '3b000014', 'b 0x50ce88'),
+    (0x50ce88, '0038311e', 'fsub s0, s0, s17'),
+    (0x50ce8c, 'f41d0014', 'b S_done'),
+    (0x50e6ac, '0c2840f9', 'ldr x12, [x0, #0x50]'),
+    (0x50e6b0, '0a0088d2', 'mov x10, #0x4000'),
+    (0x50e6b4, '0a97a8f2', 'movk x10, #0x44b8, lsl #16'),
+    (0x50e6b8, '0a00c8f2', 'movk x10, #0x4000, lsl #32'),
+    (0x50e6bc, 'db040014', 'b 0x50fa28'),
+    (0x50fa28, 'aa90e8f2', 'movk x10, #0x4485, lsl #48'),
+    (0x50fa2c, '9f010aeb', 'cmp x12, x10'),
+    (0x50fa30, 'a1850054', 'b.ne S_pins'),
+    (0x50fa34, '0820201e', 'fcmp s0, #0.0'),
+    (0x50fa38, '6d850054', 'b.le S_pins'),
+    (0x50fa3c, '1b030014', 'b 0x5106a8'),
+    (0x5106a8, '11e4271c', 'ldr s17, =SHIFT'),
+    (0x5106ac, '0028311e', 'fadd s0, s0, s17'),
+    (0x5106b0, 'eb0f0014', 'b S_done'),
+    (0x510ae4, 'eb37bea9', 'stp x11, x13, [sp, #-0x20]!'),
+    (0x510ae8, 'ee3f01a9', 'stp x14, x15, [sp, #0x10]'),
+    (0x510aec, 'cce98bd2', 'mov x12, #0x5f4e'),
+    (0x510af0, '0c2aadf2', 'movk x12, #0x6950, lsl #16'),
+    (0x510af4, 'cc0dc0f2', 'movk x12, #0x6e, lsl #32'),
+    (0x510af8, 'ee0300aa', 'mov x14, x0'),
+    (0x510afc, '4b000014', 'b 0x510c28'),
+    (0x510c28, '4f0080d2', 'mov x15, #2'),
+    (0x510c2c, 'cd810091', 'add x13, x14, #0x20'),
+    (0x510c30, 'ca1140f9', 'ldr x10, [x14, #0x20]'),
+    (0x510c34, '5f010deb', 'cmp x10, x13'),
+    (0x510c38, 'a0220054', 'b.eq S_next'),
+    (0x510c3c, '44000014', 'b 0x510d4c'),
+    (0x510d4c, '4b5540f9', 'ldr x11, [x10, #0xa8]'),
+    (0x510d50, '6bbd4092', 'and x11, x11, #0xffffffffffff'),
+    (0x510d54, '7f010ceb', 'cmp x11, x12'),
+    (0x510d58, '60900154', 'b.eq S_pin'),
+    (0x510d5c, '22000014', 'b 0x510de4'),
+    (0x510de4, '4a0140f9', 'ldr x10, [x10]'),
+    (0x510de8, '93ffff17', 'b S_kid'),
+    (0x51108c, 'ef0500f1', 'subs x15, x15, #1'),
+    (0x511090, 'c0a40154', 'b.eq S_nopin'),
+    (0x511094, '0e0c40f9', 'ldr x14, [x0, #0x18]'),
+    (0x511098, '8ea401b4', 'cbz x14, S_nopin'),
+    (0x51109c, 'c4090014', 'b 0x5137ac'),
+    (0x5137ac, 'ce0d40f9', 'ldr x14, [x14, #0x18]'),
+    (0x5137b0, 'ce6b00b4', 'cbz x14, S_nopin'),
+    (0x5137b4, '1ef5ff17', 'b S_try'),
+    (0x513f64, 'ee3f41a9', 'ldp x14, x15, [sp, #0x10]'),
+    (0x513f68, 'eb37c2a8', 'ldp x11, x13, [sp], #0x20'),
+    (0x513f6c, 'bc010014', 'b S_done'),
+    (0x514528, 'ee3f41a9', 'ldp x14, x15, [sp, #0x10]'),
+    (0x51452c, 'eb37c2a8', 'ldp x11, x13, [sp], #0x20'),
+    (0x514530, '11c0201e', 'fabs s17, s0'),
+    (0x514534, 'd25df61c', 'ldr s18, =BAND'),
+    (0x514538, '2022321e', 'fcmp s17, s18'),
+    (0x51453c, '42000014', 'b 0x514644'),
+    (0x514644, 'cb000054', 'b.lt S_done'),
+    (0x514648, '11e7251c', 'ldr s17, =SHIFT'),
+    (0x51464c, '3342211e', 'fneg s19, s17'),
+    (0x514650, '0820201e', 'fcmp s0, #0.0'),
+    (0x514654, '31ce331e', 'fcsel s17, s17, s19, gt'),
+    (0x514658, '0028311e', 'fadd s0, s0, s17'),
+    (0x51465c, '83010014', 'b 0x514c68'),
+    (0x514c68, '102a221e', 'fadd s16, s16, s2'),
+    (0x514c6c, 'e7e80114', 'b 0x58f008'),
+    (0x514d8c, '0a1440f9', 'ldr x10, [x0, #0x28]'),
+    (0x514d90, '0b800091', 'add x11, x0, #0x20'),
+    (0x514d94, '5f010beb', 'cmp x10, x11'),
+    (0x514d98, 'a1683d54', 'b.ne 0x58faac'),
+    (0x514d9c, '42000014', 'b 0x514ea4'),
+    (0x514ea4, '32b8251c', 'ldr s18, =STRETCH'),
+    (0x514ea8, '8408321e', 'fmul s4, s4, s18'),
+    (0x514eac, '0008321e', 'fmul s0, s0, s18'),
+    (0x514eb0, '71e50114', 'b 0x58e474'),
+    (0x5154c8, '322940fd', 'ldr d18, [x9, #0x50]'),
+    (0x5154cc, '4a02669e', 'fmov x10, d18'),
+    (0x5154d0, 'ead601b5', 'cbnz x10, PY_top'),
+    (0x5154d4, '2822201e', 'fcmp s17, #0.0'),
+    (0x5154d8, 'a1d60154', 'b.ne PY_top'),
+    (0x5154dc, '44000014', 'b 0x5155ec'),
+    (0x5155ec, '125040bd', 'ldr s18, [x0, #0x50]'),
+    (0x5155f0, '13d8f51c', 'ldr s19, =FULL'),
+    (0x5155f4, '4022331e', 'fcmp s18, s19'),
+    (0x5155f8, 'abcd0154', 'b.lt PY_top'),
+    (0x5155fc, 'b4050014', 'b 0x516ccc'),
+    (0x516ccc, '0a1440f9', 'ldr x10, [x0, #0x28]'),
+    (0x516cd0, '0b800091', 'add x11, x0, #0x20'),
+    (0x516cd4, '5f010beb', 'cmp x10, x11'),
+    (0x516cd8, 'a1160154', 'b.ne PY_top'),
+    (0x516cdc, '3c070014', 'b 0x5189cc'),
+    (0x5189cc, 'f2de231c', 'ldr s18, =STRETCH'),
+    (0x5189d0, '8408321e', 'fmul s4, s4, s18'),
+    (0x5189d4, '0008321e', 'fmul s0, s0, s18'),
+    (0x5189d8, 'a7d60114', 'b 0x58e474'),
+    (0x518fac, '2a0d40f9', 'ldr x10, [x9, #0x18]'),
+    (0x518fb0, 'aa5e04b4', 'cbz x10, ROOTCHK'),
+    (0x518fb4, '4b0d40f9', 'ldr x11, [x10, #0x18]'),
+    (0x518fb8, '6ba053b5', 'cbnz x11, 0x5c03c4'),
+    (0x518fbc, 'ec0c0014', 'b OTHER'),
+    (0x51afa4, '2a0d40f9', 'ldr x10, [x9, #0x18]'),
+    (0x51afa8, 'eaf228b4', 'cbz x10, 0x56ce04'),
+    (0x51afac, '4b0d40f9', 'ldr x11, [x10, #0x18]'),
+    (0x51afb0, 'abf228b5', 'cbnz x11, 0x56ce04'),
+    (0x51afb4, 'ee040014', 'b OTHER'),
+    (0x51c36c, '303140bd', 'ldr s16, [x9, #0x30]'),
+    (0x51c370, '11c2201e', 'fabs s17, s16'),
+    (0x51c374, 'd26bf21c', 'ldr s18, =BAND'),
+    (0x51c378, '2022321e', 'fcmp s17, s18'),
+    (0x51c37c, '44050014', 'b 0x51d88c'),
+    (0x51d88c, 'f103271e', 'fmov s17, wzr'),
+    (0x51d890, 'eb250054', 'b.lt O_p'),
+    (0x51d894, 'b154211c', 'ldr s17, =SHIFT'),
+    (0x51d898, '3342211e', 'fneg s19, s17'),
+    (0x51d89c, '2a010014', 'b 0x51dd44'),
+    (0x51dd44, '0822201e', 'fcmp s16, #0.0'),
+    (0x51dd48, '31ce331e', 'fcsel s17, s17, s19, gt'),
+    (0x51dd4c, '102a201e', 'fadd s16, s16, s0'),
+    (0x51dd50, '13c2201e', 'fabs s19, s16'),
+    (0x51dd54, '6022321e', 'fcmp s19, s18'),
+    (0x51dd58, 'f303271e', 'fmov s19, wzr'),
+    (0x51dd5c, '54040014', 'b 0x51eeac'),
+    (0x51eeac, '2bcd0054', 'b.lt O_c'),
+    (0x51eeb0, 'd3a3201c', 'ldr s19, =SHIFT'),
+    (0x51eeb4, '0822201e', 'fcmp s16, #0.0'),
+    (0x51eeb8, 'cccc0054', 'b.gt O_c'),
+    (0x51eebc, '64060014', 'b 0x52084c'),
+    (0x52084c, '7342211e', 'fneg s19, s19'),
+    (0x520850, '320a331e', 'fmul s18, s17, s19'),
+    (0x520854, '4822201e', 'fcmp s18, #0.0'),
+    (0x520858, 'eae03654', 'b.ge 0x58e474'),
+    (0x52085c, '83040014', 'b 0x521a68'),
+    (0x521a68, '733a311e', 'fsub s19, s19, s17'),
+    (0x521a6c, '0028331e', 'fadd s0, s0, s19'),
+    (0x521a70, '81b20114', 'b 0x58e474'),
+    (0x521b84, '6cbd4092', 'and x12, x11, #0xffffffffffff'),
+    (0x521b88, 'cae98bd2', 'mov x10, #0x5f4e'),
+    (0x521b8c, 'aa29acf2', 'movk x10, #0x614d, lsl #16'),
+    (0x521b90, '0a0ec0f2', 'movk x10, #0x70, lsl #32'),
+    (0x521b94, '9f010aeb', 'cmp x12, x10'),
+    (0x521b98, '61414f54', 'b.ne 0x5c03c4'),
+    (0x521b9c, '4a030014', 'b 0x5228c4'),
+    (0x5228c4, '322a201e', 'fadd s18, s17, s0'),
+    (0x5228c8, '53c2201e', 'fabs s19, s18'),
+    (0x5228cc, '1041ef1c', 'ldr s16, =BAND'),
+    (0x5228d0, '6022301e', 'fcmp s19, s16'),
+    (0x5228d4, '0bdd3554', 'b.lt 0x58e474'),
+    (0x5228d8, '90d21e1c', 'ldr s16, =SHIFT'),
+    (0x5228dc, '5b000014', 'b 0x522a48'),
+    (0x522a48, '1342211e', 'fneg s19, s16'),
+    (0x522a4c, '4822201e', 'fcmp s18, #0.0'),
+    (0x522a50, '10ce331e', 'fcsel s16, s16, s19, gt'),
+    (0x522a54, '0028301e', 'fadd s0, s0, s16'),
+    (0x522a58, '87ae0114', 'b 0x58e474'),
+    (0x523408, '03114029', 'ldp w3, w4, [x8]'),
+    (0x52340c, '7000221e', 'scvtf s16, w3'),
+    (0x523410, '510d1e1c', 'ldr s17, =SQUEEZE'),
+    (0x523414, '110a311e', 'fmul s17, s16, s17'),
+    (0x523418, '103a311e', 'fsub s16, s16, s17'),
+    (0x52341c, '0c0c0014', 'b 0x52644c'),
+    (0x52644c, '12102c1e', 'fmov s18, #0.5'),
+    (0x526450, '100a321e', 'fmul s16, s16, s18'),
+    (0x526454, '0102381e', 'fcvtzs w1, s16'),
+    (0x526458, '2302381e', 'fcvtzs w3, s17'),
+    (0x52645c, 'fe9f5214', 'b 0x19ce454'),
+    (0x526d24, '31c41c1c', 'ldr s17, =STRETCH'),
+    (0x526d28, '0008311e', 'fmul s0, s0, s17'),
+    (0x526d2c, 'd29d0114', 'b 0x58e474'),
+    (0x52746c, '6028201e', 'fadd s0, s3, s0'),
+    (0x527470, 'd0891c1c', 'ldr s16, =STRETCH'),
+    (0x527474, '0008301e', 'fmul s0, s0, s16'),
+    (0x527478, 'a9214414', 'b 0x162fb1c'),
+    (0x527584, '0128211e', 'fadd s1, s0, s1'),
+    (0x527588, '10811c1c', 'ldr s16, =STRETCH'),
+    (0x52758c, '2108301e', 'fmul s1, s1, s16'),
+    (0x527590, '89324414', 'b 0x1633fb4'),
+    (0x527c64, '0128211e', 'fadd s1, s0, s1'),
+    (0x527c68, '104a1c1c', 'ldr s16, =STRETCH'),
+    (0x527c6c, '2108301e', 'fmul s1, s1, s16'),
+    (0x527c70, '5e271214', 'b 0x9b19e8'),
+    (0x529e8c, '0128211e', 'fadd s1, s0, s1'),
+    (0x529e90, 'd0381b1c', 'ldr s16, =STRETCH'),
+    (0x529e94, '2108301e', 'fmul s1, s1, s16'),
+    (0x529e98, '46241214', 'b 0x9b2fb0'),
+    (0x52c008, '102d1a1c', 'ldr s16, =STRETCH'),
+    (0x52c00c, '1110211e', 'fmov s17, #3.0'),
+    (0x52c010, '100a311e', 'fmul s16, s16, s17'),
+    (0x52c014, '1110201e', 'fmov s17, #2.0'),
+    (0x52c018, '103a311e', 'fsub s16, s16, s17'),
+    (0x52c01c, '8a0b0014', 'b 0x52ee44'),
+    (0x52ee44, '3009301e', 'fmul s16, s9, s16'),
+    (0x52ee48, '0038301e', 'fsub s0, s0, s16'),
+    (0x52ee4c, '042a241e', 'fadd s4, s16, s4'),
+    (0x52ee50, '5a3b3814', 'b 0x133dbb8'),
+    (0x52f028, '10ac181c', 'ldr s16, =STRETCH'),
+    (0x52f02c, '102a301e', 'fadd s16, s16, s16'),
+    (0x52f030, '11102e1e', 'fmov s17, #1.0'),
+    (0x52f034, '103a311e', 'fsub s16, s16, s17'),
+    (0x52f038, '3009301e', 'fmul s16, s9, s16'),
+    (0x52f03c, 'd2000014', 'b 0x52f384'),
+    (0x52f384, '4238301e', 'fsub s2, s2, s16'),
+    (0x52f388, '052a251e', 'fadd s5, s16, s5'),
+    (0x52f38c, '153a3814', 'b 0x133dbe0'),
+]
+
+
+def _b(pc, to, cond=None):   # b / b.<cond> pc -> to
+    if cond is None:
+        return (0x14000000 | (((to - pc) // 4) & 0x3ffffff)).to_bytes(4, 'little').hex()
+    return (0x54000000 | ((((to - pc) // 4) & 0x7ffff) << 5) | cond).to_bytes(4, 'little').hex()
+
+
+def _wide_values(a):   # the seven shape words for a picture of shape a (> 16:9); loader.c shape_apply computes the same
+    return {'cam': 1 / a, 'squeeze': (16 / 9) / a, 'shift': (1080 * a - 1920) / 2, 'nshift': 0.0, 'fade': a * 9 / 16, 'top': 540.0, 'stretch': a * 9 / 16}
+
+
+def _wide(cuts):
+    import struct
+    vals, words, e = _wide_values(_WIDE_DEFAULT), {v: k for k, v in _SHAPE_WORDS.items()}, _WIDE_ENTRY
+    swaps = dict(_WIDE_SWAPS)
+    swaps.update({0x58f004: _b(0x58f004, e['SIDE']), 0x586354: _b(0x586354, e['PY'], 1), 0x570988: _b(0x570988, e['PX'], 1),
+                  0x5caa70: _b(0x5caa70, e['ROOTLEAF'], 1), 0x5caa78: _b(0x5caa78, e['ROOTLEAF'], 1),
+                  0x19ce450: _b(0x19ce450, e['VP']),
+                  0xa7f144: '0101271e', 0x80edb4: '0101271e', 0x156bf24: '03040c5e', 0xb81c00: '0201271e',   # v37's and v25's 4:3 y scaling off: 16:9 pixels
+                  0x4ac4f8: _b(0x4ac4f8, e['WX'], 0), 0x4e3eb8: _b(0x4e3eb8, e['WX'], 0), 0x4b13b8: _b(0x4b13b8, e['WX'], 0),
+                  0x4d5928: _b(0x4d5928, e['WX'], 0), 0x4ddfe8: _b(0x4ddfe8, e['WX'], 0)})
+    out = []
+    for o, orig, new, why in cuts:
+        if o in swaps:
+            new, why = swaps[o], why + ' (21:9: see _WIDE_SWAPS)'
+        elif o in words:
+            k = words[o]
+            new, why = struct.pack('<f', vals[k]).hex(), f'Screen shape table: {k} (21:9 {vals[k]:g})'
+        out.append((o, orig, new, why))
+    assert len({c[0] for c in out} & set(swaps)) == len(swaps)
+    out += [(0x162fb18, '6028201e', _b(0x162fb18, e['WB']), "21:9: b WB (the battle map's unit info on a unit: its layout x out by the stretch word)"),
+            (0x1633fb0, '0128211e', _b(0x1633fb0, e['WH1']), "21:9: b WH1 (the battle map's hold icon N_IconHold: its layout x out by the stretch word)"),
+            (0x9b19e4, '0128211e', _b(0x9b19e4, e['WH2']), "21:9: b WH2 (a world point's layout x out by the stretch word)"),
+            (0x9b2fac, '0128211e', _b(0x9b2fac, e['WH3']), "21:9: b WH3 (a world point's layout x out by the stretch word)"),
+            (0x133dbb0, '0038291e', _b(0x133dbb0, e['WC']), "21:9: b WC (the travel map camera's x inset times (3 x stretch - 2): the map edge stays out of the wider view)"),
+            (0x133dbd8, '4238291e', _b(0x133dbd8, e['WZ']), "21:9: b WZ (the travel map camera's depth inset the same, for the map's slanted corners)")]
+    caves = [(o, '00000000', w, '21:9: ' + why) for o, w, why in _WIDE_CAVES]
+    assert not {o for o, *_ in caves} & {o for o, *_ in out}
+    return out + caves
+
+
 _MAIN = 'db93b0125f4850601d61c3edde012f8e'
-VARIANT_CUTS = {'43': {_MAIN: _shape(_V11 + _SCISSOR43 + _UI_V12 + _UI_V13 + _UI_V14 + _UI_V15 + _UI_V16 + _UI_V17 + _UI_V18 + _UI_V20 + _UI_V21 + _UI_V22 + _UI_V24 + _UI_V25 + _UI_V27 + _UI_V28 + _UI_V30 + _UI_V36 + _UI_V37 + _UI_V38)}}
+_CUTS43 = _shape(_V11 + _SCISSOR43 + _UI_V12 + _UI_V13 + _UI_V14 + _UI_V15 + _UI_V16 + _UI_V17 + _UI_V18 + _UI_V20 + _UI_V21 + _UI_V22 + _UI_V24 + _UI_V25 + _UI_V27 + _UI_V28 + _UI_V30 + _UI_V36 + _UI_V37 + _UI_V38 + _UI_V39)
+VARIANT_CUTS = {'43': {_MAIN: _CUTS43}, '219': {_MAIN: _wide(_CUTS43)}}
 
 BINDING = [
     {'what': "Fire Emblem Fortune's Weave native 4:3 variant (VARIANT_CUTS['43']: camera aspect and ui2d pane rules)", 'now': 'build', 'goal': 'unreviewed', 'purpose': 'rendering',
