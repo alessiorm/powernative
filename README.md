@@ -478,7 +478,7 @@ Thank you to everyone whose pull requests are part of Banana Native:
 
 ## License and credits
 
-<Projektname> is licensed under the **GNU GPL v3 or later** (GPL-3.0-or-later, see [LICENSE](LICENSE)).
+PowerNative is licensed under the **GNU GPL v3 or later** (GPL-3.0-or-later, see [LICENSE](LICENSE)).
 You may use, study, change and share it. If you distribute it or a modified
 version, you must publish the full source under the same license and keep the
 copyright notices.
@@ -488,7 +488,7 @@ others ([LICENSES/MIT-upstream.txt](LICENSES/MIT-upstream.txt)), and includes GP
 Details: [NOTICE](NOTICE) and [android/NOTICE.md](android/NOTICE.md).
 
 **Forks:** please use a different name and logo, and say that your project is
-based on <Projektname>.
+based on PowerNative.
 
 The Android app is **GPL-3.0-or-later** as a whole ([android/NOTICE.md](android/NOTICE.md)), because it includes frame
 generation ported from [Eden](https://git.eden-emu.dev/eden-emu/eden) / [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk)

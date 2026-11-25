@@ -1,4 +1,4 @@
-<Projektname>
+PowerNative
 Copyright (C) 2026 alessiorm
 
 This program is free software: you can redistribute it and/or modify it under
@@ -10,7 +10,7 @@ This program is distributed in the hope that it will be useful, but WITHOUT
 ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
 FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
 
-<Projektname> is a fork of BananaNative / nxnative with its own PowerVR
+PowerNative is a fork of BananaNative / nxnative with its own PowerVR
 (Pixel 10, Imagination DXT) backend work. It contains code from the projects
 below under their own licenses. Their copyright notices are kept. The full
 per-file notes (license texts, which files, what was taken) are in
@@ -57,5 +57,5 @@ see android/NOTICE.md and dm/third_party.
 No Nintendo keys, firmware, game files, cover art or cheat lists are in this
 repository. The user supplies their own dump and keys.
 
-The name "<Projektname>" and its logo are not covered by the GPL. Forks are
+The name "PowerNative" and its logo are not covered by the GPL. Forks are
 welcome, but please give them a different name so users can tell them apart.
