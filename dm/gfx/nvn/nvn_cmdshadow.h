@@ -1,4 +1,4 @@
-// DM_NVN_CMD_SHADOW=1 (read once, at the game's first AddCommandMemory; default 0): the records the host writes into the game's command memory go into a host mirror
+// DM_NVN_CMD_SHADOW=1 (read once, at the game's first AddCommandMemory; default the profile's cmd_shadow, DKB on): the records the host writes into the game's command memory go into a host mirror
 // of the guest address block instead (anonymous, cached, MAP_NORESERVE: pages only where written), and nq_flatten reads them from there. On PowerVR the game's command
 // memory lies in placed guest memory without HOST_CACHED (type 0x7): Donkey Kong Bananza read ~3 MB of records a frame back from it at submit (80,000 records, 9,500
 // calls of kept lists; ~5 ms of memmove and most of nq_flatten's ~11 ms on 0x1004, 2026-11-25). Every address inside the records and every handle stays a guest

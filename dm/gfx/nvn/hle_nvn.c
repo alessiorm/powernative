@@ -1359,7 +1359,7 @@ uintptr_t g_cmdsh_lo; size_t g_cmdsh_size; intptr_t g_cmdsh_delta;   // nvn_cmds
 // The mirror is made before the first command memory is written (the game's first AddCommandMemory) and kept for the process: once records went into it, reading
 // them from the guest storage would find nothing
 static void cmd_shadow_make(void) {
-    const char *e = getenv("DM_NVN_CMD_SHADOW"); if (!e || *e != '1') return;
+    const char *e = getenv("DM_NVN_CMD_SHADOW"); if (e && *e ? *e != '1' : !DM_GAME_CMD_SHADOW) return;   // default: the profile's cmd_shadow (DKB on)
     void dm_guest_as_range(uintptr_t *, size_t *); uintptr_t lo; size_t sz; dm_guest_as_range(&lo, &sz);
     if (!lo || !sz) { LOG("[RED] DM_NVN_CMD_SHADOW: no guest address block, off"); return; }
     void *m = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);

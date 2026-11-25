@@ -266,6 +266,8 @@ def header_one(g):
     if rss not in ('on', 'off'): sys.exit(f'{g.id}: ram_saver_soft must be on or off: {rss}')
     evw = g.get('event_wait', 'on')   # Android: GPU event and sync waits across NVN queues honoured by the Vulkan replay (vka_worker.c qs_on; DM_VK_EVENT_WAIT overrides): on / off
     if evw not in ('on', 'off'): sys.exit(f'{g.id}: event_wait must be on or off: {evw}')
+    csh = g.get('cmd_shadow', 'off')   # Android: the host's command records go into a cached mirror of the guest block (hle_nvn.c cmd_shadow_make; DM_NVN_CMD_SHADOW overrides): on / off
+    if csh not in ('on', 'off'): sys.exit(f'{g.id}: cmd_shadow must be on or off: {csh}')
     pul = g.get('present_unlock', 'off')   # Android: the present lets go of the queue lock while its copy runs (vka_present.c; DM_VK_PRESENT_UNLOCK overrides): on / off
     if pul not in ('on', 'off'): sys.exit(f'{g.id}: present_unlock must be on or off: {pul}')
     pdp = g.get('precise_depth', 'off')   # Android: a pixel shader's arithmetic into FragDepth keeps its rounding (vka_shader.c prep_words, vka_spv_precise_depth; DM_VK_PRECISE_DEPTH overrides, set before the start): on / off
@@ -561,6 +563,7 @@ def header_one(g):
          f'#define DM_GAME_TILED_WB {int(twb == "on")}',
          f'#define DM_GAME_PRECISE_DEPTH {int(pdp == "on")}',
          f'#define DM_GAME_PRESENT_UNLOCK {int(pul == "on")}',
+         f'#define DM_GAME_CMD_SHADOW {int(csh == "on")}',
          f'#define DM_GAME_GPU_TS_SEGMENT {int(gts == "segment")}',
          f'#define DM_GAME_DRAW_BARRIERS_GAME {int(dbr == "game")}',
          f'#define DM_GAME_UPSCALER_KEYS {q(",".join(ups))}', f'#define DM_GAME_UPSCALER_N {len(ups)}',

@@ -42,6 +42,9 @@ shader_note	Donkey Kong Bananza shaders
 # agl's render buffer binding wraps its clears in render conditions (SetRenderEnableConditional(RENDER_IF_NOT_EQUAL) at main+0x12798c before the ClearColor at main+0x1279d4):
 # without the key, a clear-only rebinding of the composite target right after the composite draw wiped it before the upscaler read it, and every gameplay frame came out black
 render_cond	on
+# The host's command records go into a cached mirror (dm/games/README.md cmd_shadow; Pixel 10 2026-11-25: submit no longer reads ~3 MB of records a frame back from
+# uncached placed memory; with the GPU warm-up off 22 -> 25.7-26.9 fps, picture unchanged)
+cmd_shadow	on
 # Dynamic resolution and the present interval read the GPU time between the frame's timestamp reports (about 26 a frame): with one time for the whole submission they read about 0,
 # the game kept 2304x1296 at 46 ms of GPU a frame and fell to interval 3 (15 fps before the odd-interval fix of the display link, 20 after). Each report takes its segment's GPU start / end: in the slow areas it steps down to 1152x648 with its upscaler and holds 30 fps
 gpu_timestamps	segment
