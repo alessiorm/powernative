@@ -602,7 +602,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         String aspect = Prefs.aspect(this, id), variant = aspect == null || Profile.of(id) == null ? null : Profile.of(id).aspectVariant(aspect);
         if (variant != null && ScreenShape.CHOICE.equals(aspect)) {   // Screen shape on a native-aspect variant that follows the shape (game.tsv variant label "screen", loader.c shape_apply): the window's shape, 1:1 to 16:9
             android.graphics.Rect b = getWindowManager().getCurrentWindowMetrics().getBounds();
-            String shape = ScreenShape.tall(ScreenShape.ratio(b.width(), b.height(), orientationFixed()));
+            String shape = AspectHint.screenShape(Profile.of(id), b.width(), b.height(), orientationFixed());   // tall shapes only for a variant that follows the shape (AspectHint.tallOnly)
             // the variant only when the pack holds it (VariantState: its keys and modules, the APK's profile's module list); a pack without it shows the picture at the shape when the
             // host's own camera follows it, else as shipped: never a variant the loader would silently leave out, which the picture shape alone then squeezes
             VariantState.State vs = VariantState.of(packDir, variant, Profile.of(id).variantModules(variant));
@@ -619,10 +619,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             env.add("DM_VK_PICTURE_ASPECT=" + aspect);
         } else if (ScreenShape.CHOICE.equals(aspect) && Profile.of(id) != null && !Profile.of(id).cameraAspects.isEmpty()) {   // Screen shape: the window's own shape (ScreenShape), read now, once; a 16:9-ish window passes nothing
             android.graphics.Rect b = getWindowManager().getCurrentWindowMetrics().getBounds();
-            String shape = ScreenShape.ratio(b.width(), b.height(), orientationFixed());
-            boolean tallOnly = true;   // a host that follows taller shapes only (every aspect row narrower than 16:9, Pokopia): a wider window keeps 16:9, as a variant's does
-            for (String r : Profile.of(id).cameraAspects.split(",")) if (r.trim().matches("[0-9]+:[0-9]+") && ScreenShape.tall(r.trim()) == null) tallOnly = false;   // "screen" (Screen shape only) is not a ratio
-            if (tallOnly) shape = ScreenShape.tall(shape);
+            String shape = AspectHint.screenShape(Profile.of(id), b.width(), b.height(), orientationFixed());   // a host that follows taller shapes only (every aspect row narrower than 16:9, Pokopia) keeps 16:9 on a wider window (AspectHint.tallOnly)
             if (shape != null) env.add("DM_VK_PICTURE_ASPECT=" + shape);
             shapeNote = ("[nxlaunch] aspect ratio: screen shape, window " + b.width() + "x" + b.height() + (orientationFixed() ? " (landscape)" : "") + (shape == null ? ": about 16:9, nothing passed" : " -> " + shape));
         }
@@ -1400,13 +1397,16 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (getRequestedOrientation() != want) setRequestedOrientation(want);
     }
     /** Whether the window asks for landscape (GameOrientation): Settings › Screen rotation Landscape, on a phone; Automatic asks for nothing */
-    private boolean orientationFixed() {
+    private boolean orientationFixed() { return fixedLandscape(this, titleId()); }
+
+    /** The same for any activity of the app (Game settings' Aspect ratio hint asks it for the window the game will have): see GameOrientation */
+    static boolean fixedLandscape(android.app.Activity a, String titleId) {
         // DeX or another external display (PR #73): the activity's own display is not the default one, so the desktop sizes the window and the monitor's orientation decides.
         // The activity's display is what counts: screen recording, casting and virtual displays appear in DisplayManager.getDisplays() and must not unlock the phone.
-        android.view.Display d = getDisplay();
+        android.view.Display d = a.getDisplay();
         if (d != null && d.getDisplayId() != android.view.Display.DEFAULT_DISPLAY) return false;
-        android.graphics.Rect b = getWindowManager().getMaximumWindowMetrics().getBounds();
-        return GameOrientation.fixedLandscape(b.width(), b.height(), getResources().getDisplayMetrics().density, Prefs.rotationAuto(this, titleId()));
+        android.graphics.Rect b = a.getWindowManager().getMaximumWindowMetrics().getBounds();
+        return GameOrientation.fixedLandscape(b.width(), b.height(), a.getResources().getDisplayMetrics().density, Prefs.rotationAuto(a, titleId));
     }
 
     /** Full screen: the status and navigation bars (and the swipe handle) are hidden, a swipe from the edge shows them for a moment; the picture also runs under a display cutout */

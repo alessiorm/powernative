@@ -1082,7 +1082,6 @@
     <string name="game_default_main_screens">Par défaut (celui de l\'écran principal : %1$s)</string>
     <string name="game_aspect_native">" (natif)"</string>
     <string name="game_aspect_3d_view">" (vue 3D)"</string>
-    <string name="game_aspect_3d_follows">" (la vue 3D le suit ; l'interface et les menus gardent leur disposition 16:9)"</string>
     <string name="game_auto_colon">Auto : %1$s</string>
     <string name="game_none_lower">aucun</string>
     <string name="game_automatic_paren">" (automatique)"</string>
@@ -1150,12 +1149,15 @@
     <string name="game_by_touch_swipe_or_back">. Au toucher : balayez depuis le bord droit, ou Retour</string>
     <string name="prepare_copying_progress">Copie de %1$s : %2$s sur %3$s GiB (%4$d %%)\n%5$s\n\nGardez l\'app ouverte. La copie va dans le stockage propre de l\'app, elle n\'a donc pas besoin de l\'accès à tous les fichiers.</string>
     <string name="game_turnip_slow_note">Les pilotes Turnip font tourner ce jeu lentement (faibles performances). Un pilote Qualcomm, comme 891.14, ou Système est plus rapide.</string>
-    <string name="game_aspect_native_laid_out">" (natif : caméras et menus disposés pour %1$s)"</string>
     <string name="game_aspect_variant_waits">Le %1$s natif arrive avec la mise à jour du code.</string>
     <string name="game_aspect_variant_missing">Le %1$s natif n’est pas dans ce pack. Préparer à nouveau l’ajoute.</string>
     <string name="game_aspect_variant_none">Le %1$s natif n’est pas disponible pour cette version du jeu.</string>
     <string name="game_aspect_native_none">" (indisponible)"</string>
+    <string name="game_aspect_hint">Le mieux pour cet écran : %1$s</string>
+    <string name="game_aspect_hint_soon">Le %1$s natif convient à cet écran. Préparer à nouveau l’ajoute.</string>
+    <string name="game_aspect_screen_tall">Screen shape (jusqu’à 16:9)</string>
     <string name="game_aspect_screen_name">Screen shape</string>
+    <string name="game_aspect_best_here">" · le plus adapté"</string>
     <string name="game_hold60_text">Désactivé : le jeu descend à 30 ips quand il ne peut pas tenir 60, comme sur la console. Activé : le jeu tourne toujours en mode 60 ips et Banana Native ne retient pas d\'images, il ne descend donc jamais à 30 ; la cadence est moins régulière et le jeu va un peu plus lentement sous 60. Seulement avec la limite de 60 ips</string>
     <string name="game_present_only_note">Expérimental pour ce jeu : la limite ne restreint que la fréquence d\'affichage de l\'image, pas le jeu lui-même. Attendez-vous à des bugs (par exemple le jeu plus lent ou plus rapide).</string>
     <string name="prepare_save_default_earlier">" (par défaut : votre sauvegarde de jeu d'une version antérieure, à côté du jeu. Le prochain démarrage du jeu la copie dans le stockage de l'app, %1$s, et la joue à partir de là ; ce dossier n'est jamais modifié)"</string>

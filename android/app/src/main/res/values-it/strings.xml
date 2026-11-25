@@ -991,7 +991,7 @@
     <string name="home_the_pack_is_for_another">Il pacchetto è per un altro aggiornamento di questo gioco. «Prepara di nuovo» riscrive il codice del gioco (qualche minuto; gli shader vengono mantenuti).</string>
     <string name="home_unsupported_version_parts_of_the">Versione non supportata: probabilmente mancano parti dell\'immagine, oppure potrebbe non avviarsi. «Gioca» chiede prima conferma.</string>
     <string name="home_this_game_has_no_pack_3">Questo gioco non ha un pacchetto adatto e non è un dump da cui Prepara possa partire. La pagina del gioco › Archiviazione › Cartelle sceglie un pacchetto, oppure Archiviazione › Importa pacchetto… ne porta uno creato altrove.</string>
-    <string name="game_16_9_as_shipped">16:9 (come fornito)</string>
+    <string name="game_16_9_as_shipped">16:9 (originale)</string>
     <string name="game_sharper">Più nitido</string>
     <string name="game_softer">Più morbido</string>
     <string name="game_system_the_phone_s_own">Sistema (il driver del telefono)</string>
@@ -1082,7 +1082,6 @@
     <string name="game_default_main_screens">Predefinito (dello schermo principale: %1$s)</string>
     <string name="game_aspect_native">" (nativo)"</string>
     <string name="game_aspect_3d_view">" (vista 3D)"</string>
-    <string name="game_aspect_3d_follows">" (la vista 3D lo segue; HUD e menu mantengono la loro disposizione 16:9)"</string>
     <string name="game_auto_colon">Auto: %1$s</string>
     <string name="game_none_lower">nessuno</string>
     <string name="game_automatic_paren">" (automatico)"</string>
@@ -1150,12 +1149,15 @@
     <string name="game_by_touch_swipe_or_back">. Con il tocco: scorri dal bordo destro, oppure Indietro</string>
     <string name="prepare_copying_progress">Copia di %1$s: %2$s di %3$s GiB (%4$d %%)\n%5$s\n\nTieni aperta l\'app. La copia va nell\'archiviazione propria dell\'app, quindi non richiede l\'accesso a tutti i file.</string>
     <string name="game_turnip_slow_note">I driver Turnip eseguono questo gioco lentamente (prestazioni basse). Un driver Qualcomm, come 891.14, o Sistema è più veloce.</string>
-    <string name="game_aspect_native_laid_out">" (nativo: camere e menu impostati per %1$s)"</string>
     <string name="game_aspect_variant_waits">Il %1$s nativo arriva con l’aggiornamento del codice.</string>
     <string name="game_aspect_variant_missing">Il %1$s nativo non è in questo pacchetto. Prepara di nuovo lo aggiunge.</string>
     <string name="game_aspect_variant_none">Il %1$s nativo non è disponibile per questa versione del gioco.</string>
     <string name="game_aspect_native_none">" (non disponibile)"</string>
+    <string name="game_aspect_hint">Il migliore per questo schermo: %1$s</string>
+    <string name="game_aspect_hint_soon">Il %1$s nativo è adatto a questo schermo. Prepara di nuovo lo aggiunge.</string>
+    <string name="game_aspect_screen_tall">Screen shape (fino a 16:9)</string>
     <string name="game_aspect_screen_name">Screen shape</string>
+    <string name="game_aspect_best_here">" · il più adatto"</string>
     <string name="game_hold60_text">No: il gioco scende a 30 fps quando non riesce a mantenere i 60, come su console. Sì: il gioco usa sempre la sua modalità a 60 fps e Banana Native non trattiene fotogrammi, quindi non scende mai a 30; il frame rate è meno regolare e il gioco va un po\' più lento sotto i 60. Solo con il limite a 60 fps</string>
     <string name="game_present_only_note">Sperimentale per questo gioco: il limite regola solo la frequenza con cui l\'immagine viene mostrata, non il gioco stesso. Aspettati dei bug (per esempio il gioco più lento o più veloce).</string>
     <string name="prepare_save_default_earlier">" (predefinito: il tuo salvataggio di una versione precedente, accanto al gioco. Il prossimo avvio del gioco lo copia nell'archiviazione dell'app, %1$s, e lo usa da lì; questa cartella non viene mai modificata)"</string>

@@ -1012,7 +1012,7 @@
     <string name="home_the_pack_is_for_another">الحزمة لتحديث آخر لهذه اللعبة. «إعادة التجهيز» تعيد كتابة رمز اللعبة (بضع دقائق؛ وتبقى المُظلِّلات).</string>
     <string name="home_unsupported_version_parts_of_the">إصدار غير مدعوم: من المرجّح أن تغيب أجزاء من الصورة، أو ألا تبدأ اللعبة. سيسأل «تشغيل» أولًا.</string>
     <string name="home_this_game_has_no_pack_3">ليست لهذه اللعبة حزمة مناسبة، وليست تفريغًا يستطيع «تجهيز» البدء منه. صفحة اللعبة › التخزين › المجلدات تختار حزمة، أو التخزين › استيراد حزمة… يجلب حزمة صُنعت في مكان آخر.</string>
-    <string name="game_16_9_as_shipped">16:9 (كما صدرت)</string>
+    <string name="game_16_9_as_shipped">16:9 (الأصلي)</string>
     <string name="game_sharper">أحد</string>
     <string name="game_softer">أنعم</string>
     <string name="game_system_the_phone_s_own">النظام (تعريف الهاتف نفسه)</string>
@@ -1103,7 +1103,6 @@
     <string name="game_default_main_screens">افتراضي (للشاشة الرئيسية: %1$s)</string>
     <string name="game_aspect_native">" (أصلي)"</string>
     <string name="game_aspect_3d_view">" (العرض ثلاثي الأبعاد)"</string>
-    <string name="game_aspect_3d_follows">" (يتبعه العرض ثلاثي الأبعاد؛ وتبقى الواجهة والقوائم بتخطيط 16:9)"</string>
     <string name="game_auto_colon">تلقائي: %1$s</string>
     <string name="game_none_lower">لا شيء</string>
     <string name="game_automatic_paren">" (تلقائي)"</string>
@@ -1174,12 +1173,15 @@
     <string name="game_by_touch_swipe_or_back">. باللمس: اسحب من الحافة اليمنى إلى الداخل، أو زر الرجوع</string>
     <string name="prepare_copying_progress">جارٍ نسخ %1$s: %2$s من %3$s GiB (%4$d %%)\n%5$s\n\nأبقِ التطبيق مفتوحًا. يُنسخ إلى مساحة التطبيق الخاصة، لذا لا يحتاج إلى إذن الوصول إلى كل الملفات.</string>
     <string name="game_turnip_slow_note">تعريفات Turnip تشغّل هذه اللعبة ببطء (أداء منخفض). تعريف Qualcomm، مثل 891.14، أو «النظام» أسرع.</string>
-    <string name="game_aspect_native_laid_out">" (أصلي: الكاميرات والقوائم مخططة لـ %1$s)"</string>
     <string name="game_aspect_variant_waits">سيصل %1$s الأصلي مع تحديث الرمز.</string>
     <string name="game_aspect_variant_missing">%1$s الأصلي غير موجود في هذه الحزمة. تضيفه إعادة التجهيز.</string>
     <string name="game_aspect_variant_none">%1$s الأصلي غير متاح لهذا الإصدار من اللعبة.</string>
     <string name="game_aspect_native_none">" (غير متاح)"</string>
+    <string name="game_aspect_hint">الأنسب لهذه الشاشة: %1$s</string>
+    <string name="game_aspect_hint_soon">%1$s الأصلي يناسب هذه الشاشة. تضيفه إعادة التجهيز.</string>
+    <string name="game_aspect_screen_tall">Screen shape (حتى 16:9)</string>
     <string name="game_aspect_screen_name">Screen shape</string>
+    <string name="game_aspect_best_here">" · الأنسب"</string>
     <string name="game_hold60_text">متوقف: تهبط اللعبة إلى 30 fps عندما لا تثبت على 60، كما على الجهاز الأصلي. مفعّل: تعمل اللعبة دائمًا بوضع 60 fps ولا يحجز Banana Native الإطارات، فلا تهبط إلى 30؛ ويكون معدل الإطارات أقل انتظامًا وتعمل اللعبة أبطأ قليلًا تحت 60. فقط مع حد 60 fps</string>
     <string name="game_present_only_note">تجريبي لهذه اللعبة: الحد يقيّد عدد مرات عرض الصورة فقط، لا اللعبة نفسها. توقّع أخطاء (مثل أن تعمل اللعبة أبطأ أو أسرع).</string>
     <string name="prepare_save_default_earlier">" (افتراضي: حفظك من إصدار سابق، بجانب اللعبة. عند البدء التالي تنسخه اللعبة إلى مساحة التطبيق، %1$s، وتلعب منها؛ ولا يتغير هذا المجلد أبدًا)"</string>

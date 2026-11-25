@@ -984,7 +984,7 @@
     <string name="home_the_pack_is_for_another">Paket bu oyunun başka bir güncellemesi için. Yeniden hazırla oyunun kodunu yeniden yazar (birkaç dakika; gölgelendiriciler korunur).</string>
     <string name="home_unsupported_version_parts_of_the">Desteklenmeyen sürüm: görüntünün bazı kısımları büyük olasılıkla eksik olur veya başlamayabilir. Oyna önce sorar.</string>
     <string name="home_this_game_has_no_pack_3">Bu oyunun uygun bir paketi yok ve Hazırla\'nın başlayabileceği bir döküm değil. Oyun sayfası › Depolama › Klasörler bir paket seçer, Depolama › Paketi içe aktar… ise başka yerde yapılmış birini getirir.</string>
-    <string name="game_16_9_as_shipped">16:9 (olduğu gibi)</string>
+    <string name="game_16_9_as_shipped">16:9 (orijinal)</string>
     <string name="game_sharper">Daha keskin</string>
     <string name="game_softer">Daha yumuşak</string>
     <string name="game_system_the_phone_s_own">Sistem (telefonun kendi sürücüsü)</string>
@@ -1075,7 +1075,6 @@
     <string name="game_default_main_screens">Varsayılan (ana ekranınki: %1$s)</string>
     <string name="game_aspect_native">" (yerel)"</string>
     <string name="game_aspect_3d_view">" (3B görünüm)"</string>
-    <string name="game_aspect_3d_follows">" (3B görünüm onu izler; HUD ve menüler 16:9 düzenini korur)"</string>
     <string name="game_auto_colon">Otomatik: %1$s</string>
     <string name="game_none_lower">yok</string>
     <string name="game_automatic_paren">" (otomatik)"</string>
@@ -1142,12 +1141,15 @@
     <string name="game_by_touch_swipe_or_back">. Dokunmatikle: sağ kenardan içeri kaydırın veya Geri</string>
     <string name="prepare_copying_progress">%1$s kopyalanıyor: %2$s / %3$s GiB (%4$d %%)\n%5$s\n\nUygulamayı açık tutun. Kopya uygulamanın kendi depolamasına gider, bu yüzden Tüm dosyalara erişim gerekmez.</string>
     <string name="game_turnip_slow_note">Turnip sürücüleri bu oyunu yavaş çalıştırır (düşük performans). 891.14 gibi bir Qualcomm sürücüsü veya Sistem daha hızlıdır.</string>
-    <string name="game_aspect_native_laid_out">" (yerel: kameralar ve menüler %1$s için düzenlenmiş)"</string>
     <string name="game_aspect_variant_waits">Yerel %1$s, kod güncellemesiyle gelir.</string>
     <string name="game_aspect_variant_missing">Yerel %1$s bu pakette yok. Yeniden hazırlama onu ekler.</string>
     <string name="game_aspect_variant_none">Yerel %1$s bu oyun sürümü için kullanılamaz.</string>
     <string name="game_aspect_native_none">" (kullanılamaz)"</string>
+    <string name="game_aspect_hint">Bu ekran için en iyisi: %1$s</string>
+    <string name="game_aspect_hint_soon">Yerel %1$s bu ekrana uygun. Yeniden hazırlama onu ekler.</string>
+    <string name="game_aspect_screen_tall">Screen shape (16:9’a kadar)</string>
     <string name="game_aspect_screen_name">Screen shape</string>
+    <string name="game_aspect_best_here">" · en uygun"</string>
     <string name="game_hold60_text">Kapalı: oyun 60\'ı tutamadığında konsoldaki gibi 30 fps\'e düşer. Açık: oyun her zaman 60 fps modunda çalışır ve Banana Native kare tutmaz, bu yüzden hiç 30\'a düşmez; kare hızı daha az düzgün olur ve oyun 60\'ın altındayken biraz yavaş çalışır. Yalnızca 60 fps sınırıyla</string>
     <string name="game_present_only_note">Bu oyun için deneysel: sınır yalnızca görüntünün ne sıklıkla gösterildiğini sınırlar, oyunun kendisini değil. Hatalar bekleyin (örneğin oyunun daha yavaş veya daha hızlı çalışması).</string>
     <string name="prepare_save_default_earlier">" (varsayılan: oyunun yanındaki, önceki bir sürümden kaydınız. Oyunun bir sonraki başlatması onu uygulamanın depolamasına, %1$s, kopyalar ve oradan oynar; bu klasör asla değişmez)"</string>
