@@ -1348,3 +1348,11 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Cause:** `PlayReport::Send` returns a nontrivial `AsyncContext` in the caller's x8 storage that expects an initialized state and connects to `prepo:u` if unhandled.
 - **Fix:** in `dm/host/hle_offline.c`, `h_prepo_SendU` invokes the guest's `nn::prepo::AsyncContext::AsyncContext(Result)` constructor with `RES_OK` via x8, completing the asynchronous telemetry report offline without requiring a service session.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md).
+
+### MountRom with the program's own index
+
+- **Symptom:** `[RED] fs::MountRom(romo, program index 1): DM_ROMFS_PROGRAM_1 is unset`, and the game runs on without the files of that mount.
+- **Cause:** the indexed `MountRom` overload took only index 0 as `DM_ROMFS`. A Switch 2 Edition is program 1 of its application and may mount its own RomFS by its own index: this game mounts `rom` plainly and `romo` with index 1.
+- **Fix:** without a `DM_ROMFS_PROGRAM_<n>`, the index that is the program's own (the low byte of the profile's program ID) mounts `DM_ROMFS`, as index 0 does (`hle_fs.c`). Another program's index still fails as a missing target.
+- **Check:** `t_fs`: the program's own index mounts `DM_ROMFS`, with a program 1 profile and a program 0 one; another program's index fails as a missing target without its `DM_ROMFS_PROGRAM_<n>` and mounts it when set.
+- **Found on:** Xenoblade Chronicles X: Definitive Edition - Nintendo Switch 2 Edition (`0400453019AA8001`).
