@@ -156,6 +156,7 @@ static ui_box g_ring[UI_RING]; static uint64_t g_ring_t[UI_RING]; static uint32_
 static uint64_t ui_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec; }
 static void ui_box_add(const ui_box *e) { g_ring[g_ring_n & (UI_RING - 1)] = *e; g_ring_t[g_ring_n & (UI_RING - 1)] = g_pass_t; g_ring_n++; }
 static uint32_t g_member[UI_SET];
+enum { UI_NRJ = 64 }; static ui_box g_rjbox[UI_NRJ]; static int g_nrj;   // groups left in place (a stack up the screen): their bounds
 static ui_box g_mbox[UI_NB], g_cbox[UI_NB]; static int g_nmbox, g_ncbox; static float g_mtop;
 static signed char g_mside[UI_NB], g_cside[UI_NB];   // wider than 16:9: the side a member's cluster moves to (-1 left, 1 right, 0 stays: one that spans the middle)   // the previous frame's members, this frame's moved elements (boxes before the move)
 static int g_full_seen;   // this frame drew an element covering the whole window already: a later 16:9 picture is an overlay (the title's logo), not a background   // hashes of the previous frame's members (0: empty)
@@ -164,6 +165,7 @@ static uint32_t ui_key(const ui_box *b) { uint32_t k = (uint32_t)lroundf(b->y0 *
 static void set_add(uint32_t k) { for (uint32_t i = k & (UI_SET - 1), n = 0; n < UI_SET; i = (i + 1) & (UI_SET - 1), n++) { if (!g_member[i]) { g_member[i] = k; return; } if (g_member[i] == k) return; } }
 static int set_has(uint32_t k) { for (uint32_t i = k & (UI_SET - 1), n = 0; n < UI_SET; i = (i + 1) & (UI_SET - 1), n++) { if (!g_member[i]) return 0; if (g_member[i] == k) return 1; } return 0; }
 static int touch(const ui_box *a, const ui_box *b) { return a->x0 <= b->x1 + 6 && a->x1 >= b->x0 - 6 && a->y0 <= b->y1 + 6 && a->y1 >= b->y0 - 6; }
+static int ui_in_rejected(const ui_box *e) { for (int i = 0; i < g_nrj; i++) if (touch(e, &g_rjbox[i])) return 1; return 0; }
 // A UI pass: Slate writes each frame's elements into its own vertex buffer (three in turn) from vertex 0. The renderer's frame counter is no clock for it: one of its
 // frames can hold two UI passes or none, and a pass can straddle it (v18: the title's background lost its cover scale for a frame, a member was missed: a flicker)
 static uint64_t g_pass_vb; static int64_t g_pass_hi;   // (a buffer used again for the next pass: it starts again from vertex 0)
@@ -190,12 +192,35 @@ static void ui_frame(float W, float H, float f, uint64_t vb, int64_t v0) {
     }
     static unsigned char in[UI_NB]; static int mem[UI_NB]; int nm = 0;
     for (int i = 0; i < n; i++) { const ui_box *e = &bx[i]; in[i] = e->y1 - e->y0 <= 0.5f * H && e->y1 >= ui_seed_y(H, f); if (in[i]) mem[nm++] = i; }
-    for (int grew = 1; grew; ) {   // members take in what touches them, until nothing more does
+    for (int grew = 1; grew; ) {   // members take in what touches them, until nothing more does (never an element reaching above the window's middle)
         grew = 0;
         for (int i = 0; i < n; i++) {
-            if (in[i] || bx[i].y1 - bx[i].y0 > 0.5f * H) continue;
+            if (in[i] || bx[i].y1 - bx[i].y0 > 0.5f * H || bx[i].y0 < 0.5f * H) continue;
             for (int j = 0; j < nm; j++) if (touch(&bx[i], &bx[mem[j]])) { in[i] = 1; mem[nm++] = i; grew = 1; break; }
         }
+    }
+    // A group that touches a small element reaching above the middle is part of a stack running up the screen (the lobby's Edit Team: a column of portraits from
+    // the top to the help bar, the team list beside it), not a band the game anchored at the bottom: it stays where the game puts it, with whatever appears in its
+    // area later (portraits scrolling in). Without it the whole screen moved down and the column's portraits jumped while it scrolled. A large overlay touching the
+    // battle's HUD (a KO's lettering) is no stack
+    {
+        static int cp[UI_NB]; static ui_box cbb[UI_NB]; static unsigned char rj[UI_NB];
+        for (int j = 0; j < nm; j++) cp[j] = j;
+        for (int j = 0; j < nm; j++) for (int k = j + 1; k < nm; k++) if (touch(&bx[mem[j]], &bx[mem[k]])) {
+            int a = j, b = k; while (cp[a] != a) a = cp[a]; while (cp[b] != b) b = cp[b]; if (a != b) cp[b] = a; }
+        for (int j = 0; j < nm; j++) { cbb[j] = (ui_box){1e30f, -1e30f, 1e30f, -1e30f}; rj[j] = 0; }
+        for (int j = 0; j < nm; j++) { int a = j; while (cp[a] != a) a = cp[a]; ui_box *c = &cbb[a]; const ui_box *m = &bx[mem[j]];
+            if (m->x0 < c->x0) c->x0 = m->x0; if (m->x1 > c->x1) c->x1 = m->x1; if (m->y0 < c->y0) c->y0 = m->y0; if (m->y1 > c->y1) c->y1 = m->y1; }
+        for (int i = 0; i < n; i++) {
+            if (in[i] || bx[i].y0 >= 0.5f * H || bx[i].y1 - bx[i].y0 > 0.2f * H) continue;
+            for (int j = 0; j < nm; j++) if (touch(&bx[i], &bx[mem[j]])) { int a = j; while (cp[a] != a) a = cp[a]; rj[a] = 1; }
+        }
+        g_nrj = 0; int keep = 0;
+        for (int j = 0; j < nm; j++) { int a = j; while (cp[a] != a) a = cp[a];
+            if (!rj[a]) { mem[keep++] = mem[j]; continue; }
+            if (a == j && g_nrj < UI_NRJ) g_rjbox[g_nrj++] = cbb[a]; }
+        nm = keep;
+        if (g_nrj && g_ui_logleft > 0) LOG("dbfz ui: %d group(s) left in place: a stack up the screen (first x %.0f-%.0f y %.0f-%.0f)", g_nrj, g_rjbox[0].x0, g_rjbox[0].x1, g_rjbox[0].y0, g_rjbox[0].y1);
     }
     memset(g_member, 0, sizeof g_member);
     for (int j = 0; j < nm; j++) set_add(ui_key(&bx[mem[j]]));
@@ -254,7 +279,7 @@ static void ui_element(uint64_t vb, int64_t lo, int64_t hi, float W, float H, fl
         // (Menus keep the game's centred 16:9 layout, as Banana Native's other wide games keep theirs: a dialogue box is drawn in pieces of several widths, and stretching
         // the full-width ones only (v31) split it)
         int side = 2; float sy = ui_seed_y(H, 1.0f);
-        if (h > 0.5f * H || !(ui_member_side(&e, &side) || e.y1 >= sy)) { UI_LOG('S'); return; }
+        if (h > 0.5f * H || ui_in_rejected(&e) || (e.y1 < sy && e.y0 < 0.5f * H) || !(ui_member_side(&e, &side) || e.y1 >= sy)) { UI_LOG('S'); return; }
         if (g_ncbox < UI_NB) { g_cside[g_ncbox] = (signed char)(side == 2 ? 0 : side); g_cbox[g_ncbox++] = e; }
         if (side == 2 || side == 0) { UI_LOG('s'); return; }   // (a member that spans the middle, or a seed seen first now: its cluster is known next pass)
         UI_LOG(side < 0 ? 'L' : 'R');
@@ -271,7 +296,8 @@ static void ui_element(uint64_t vb, int64_t lo, int64_t hi, float W, float H, fl
         UI_LOG('C'); return;
     }
     float sy = ui_seed_y(H, f);
-    if (h > 0.5f * H || (e.y1 < sy && !ui_member(&e))) { UI_LOG('S'); return; }   // not in the bottom group (a seed now, or a member last frame): stays where the game puts it
+    if (h > 0.5f * H || ui_in_rejected(&e) || (e.y1 < sy && (e.y0 < 0.5f * H || !ui_member(&e)))) { UI_LOG('S'); return; }   // not in the bottom group (a seed now, or a member last frame): stays where the game puts it
+    // (a member's top is below the middle, as ui_frame's growth: battle's centred hit ring reaches the meters' rows and touched them, and one copy of it moved 180 down for a frame)
     UI_LOG(e.y1 >= sy ? 'B' : 'M');
     if (g_ncbox < UI_NB) g_cbox[g_ncbox++] = e;
     float off = H * (1 - f) * 0.5f;
@@ -293,7 +319,8 @@ static void ui_hook(uint64_t vs, uint64_t vb, uint32_t stride, uint64_t ib, int 
     int off_target = fabsf(vpw - (float)g_win_w) > 1.5f || fabsf(vph - (float)g_win_h) > 1.5f;
     if ((f < 1.0f || g > 1.0f) && off_target && !g_ui_logleft) return;   // an offscreen target (the character select's 16:9 picture): its own layout
     if (off_target) f = g = 1.0f;   // (logged, not moved)
-    {   // the draw's first vertex
+    if (!off_target) {   // the draw's first vertex (an offscreen target's draws, logged only, never start a pass: with the log on they once ran the grouping at
+                         // their own 16:9 size and pulled the character select's grid into the bottom group)
         int64_t v0 = first;
         if (ib) v0 = (int64_t)bv + (itype == 1 ? ((const uint16_t *)ib)[0] : itype == 2 ? (int64_t)((const uint32_t *)ib)[0] : ((const uint8_t *)ib)[0]);
         ui_frame(vpw, H, f, vb, v0);
