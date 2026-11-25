@@ -28,6 +28,8 @@ void nvn_dirty_slot_stats(int *live, int *used_slots, uint64_t *adds_total); // 
 // Write barrier for DM_NVN_SYNC_EARLY (DM_NVN_WB): blocks the replay reads in place stay read-only while their submission is on the GPU; a write waits for it (nvn_dirty.c)
 void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t sub));   // at an early answer for fence
 void nvn_dirty_wb_read(const void *addr, size_t len, uint64_t sub);   // the replay binds [addr, addr + len) in place in submission sub
+enum { WBK_UNKNOWN, WBK_UNIFORM, WBK_STORAGE, WBK_VERTEX, WBK_INDEX, WBK_INDIRECT, WBK_COPYSRC, WBK_TEXBUF, WBK_N };   // what a read in place is (DM_NVN_WB_CENSUS)
+void nvn_dirty_wb_read_k(const void *addr, size_t len, uint64_t sub, int kind);   // the same, with what it is
 void nvn_dirty_wb_gpuwrite(const void *addr, size_t len, uint64_t sub, uint64_t key);   // DM_NVN_WB=2/3: submission sub writes [addr, addr + len) (key: the shader, or a tag)
 void nvn_dirty_gw_arm(uint64_t base, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t sub), int write_only);   // DM_NVN_WB=2/3 (4: writes only), at an early answer whose fence before is base
 int nvn_dirty_wb_active(void);

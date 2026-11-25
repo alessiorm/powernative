@@ -246,7 +246,7 @@ static void prep_write(void *addr, size_t len) {
 // done, then releases the page as a tracked write. Only blocks seen written during such a wait (hot) are protected each time; every probe-th answer protects all read blocks
 // to find new ones. The completion thread never waits (nvn_dirty_wb_nowait): it publishes the fences waited for
 enum { WB_SHIFT = 16, WB_CAP = 16384 };
-typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub, gsub, gkey; _Atomic uint8_t hot, nr, gw, gwo; _Atomic uint32_t pw, pwh; _Atomic uintptr_t pwa, pwb, pwe; } wb_ent;   // pw/pwh: waits of game/host writes into a dirty-tracked page of the block (pwa the last address, pwb-pwe its tracked range)   // gsub/gkey/gw: the last GPU write into the block (DM_NVN_WB=2/3)   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
+typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub, gsub, gkey, cseen[4]; _Atomic uint8_t hot, nr, gw, gwo, kd[4]; _Atomic uint32_t pw, pwh; _Atomic uintptr_t pwa, pwb, pwe; } wb_ent;   // pw/pwh: waits of game/host writes into a dirty-tracked page of the block (pwa the last address, pwb-pwe its tracked range)   // gsub/gkey/gw: the last GPU write into the block (DM_NVN_WB=2/3)   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
 static wb_ent g_wb[WB_CAP];
 static _Atomic int g_wb_on, g_wb_full;
 static uint64_t (*_Atomic g_wb_done)(void), (*_Atomic g_wb_fence_of)(uint64_t);
@@ -258,6 +258,22 @@ _Thread_local int nvn_dirty_wb_nowait;
 // made PG_WB, and a write fault waits only if the pages it releases (the whole run and block, [p, q]) hold bytes of one: released, they no longer hold later writes either.
 // DKB 2026-11-23: of ~65,000 faults ~43,000 fell beside the ranges read in their block (bcdec/DKB-FLACKERN-2026-11-23.md). 0: the whole block, as before
 static _Atomic int g_wb_spans;
+// DM_NVN_WB_CENSUS=1 (live, read at each early answer; diagnostic): with DM_NVN_WB_AUTO past its learning (WB=4 + COPY) the barrier also covers every block read in
+// place, but a write into one is only counted, never waited for: by what the read in place was (uniform, storage, vertex, index, indirect, copy source, buffer texture)
+// and, once per range and answer, the range's bytes. That is what a ring of copies of the blocks WB=4 leaves open would copy a frame (DKB flickers there under WB_AUTO,
+// 2026-11-25). Every 128 answers one line per kind
+static _Atomic int g_wb_census; static _Atomic uint64_t g_wb_answer, g_cs_faults[WBK_N], g_cs_bytes[WBK_N], g_cs_beside;
+static int wb_census_note(wb_ent *e, uintptr_t a) {   // signal-safe: 1 = counted (the fault does not wait)
+    if (!atomic_load_explicit(&g_wb_census, memory_order_relaxed)) return 0;
+    int n = atomic_load(&e->nr); uint64_t ans = atomic_load_explicit(&g_wb_answer, memory_order_relaxed);
+    for (int k = 0; k < n && k < 4; k++) { uintptr_t l = atomic_load(&e->lo[k]), h = atomic_load(&e->hi[k]); if (a < l || a >= h) continue;
+        int kd = atomic_load_explicit(&e->kd[k], memory_order_relaxed); if (kd >= WBK_N) kd = WBK_UNKNOWN;
+        atomic_fetch_add(&g_cs_faults[kd], 1);
+        uint64_t seen = atomic_load(&e->cseen[k]);
+        if (seen != ans && atomic_compare_exchange_strong(&e->cseen[k], &seen, ans)) atomic_fetch_add(&g_cs_bytes[kd], h - l);   // (once per range and answer)
+        return 1; }
+    atomic_fetch_add(&g_cs_beside, 1); return 1;
+}
 static int wb_span_hit(const wb_ent *e, uintptr_t lo, uintptr_t hi) {   // signal-safe: [lo, hi) may hold bytes read in place in e's block (1 also when its ranges are not all known)
     int n = atomic_load(&e->nr); if (n >= 4) return 1;
     for (int k = 0; k < n; k++) if (atomic_load(&e->lo[k]) < hi && atomic_load(&e->hi[k]) > lo) return 1;
@@ -290,7 +306,8 @@ int nvn_dirty_wb_hot(const void *addr, size_t len) {   // DM_NVN_WB_COPY: a 64 K
         hot |= atomic_load_explicit(&e->hot, memory_order_relaxed); }
     return hot;
 }
-void nvn_dirty_wb_read(const void *addr, size_t len, uint64_t sub) {
+void nvn_dirty_wb_read(const void *addr, size_t len, uint64_t sub) { nvn_dirty_wb_read_k(addr, len, sub, WBK_UNKNOWN); }
+void nvn_dirty_wb_read_k(const void *addr, size_t len, uint64_t sub, int kind) {
     if (!nvn_dirty_wb_active() || !len) return;
     uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
     if (b1 - b0 > 63) b1 = b0 + 63;   // (a vertex stream bound to its segment's end)
@@ -301,6 +318,7 @@ void nvn_dirty_wb_read(const void *addr, size_t len, uint64_t sub) {
         uintptr_t lo = a, hi = a + len; int k, n = atomic_load_explicit(&e->nr, memory_order_relaxed);
         for (k = 0; k < 4 && k < n; k++) if (atomic_load_explicit(&e->lo[k], memory_order_relaxed) == lo && atomic_load_explicit(&e->hi[k], memory_order_relaxed) == hi) break;
         if (k == 4 || k == n) { k = n < 4 ? n : (int)(sub & 3); atomic_store(&e->lo[k], lo); atomic_store(&e->hi[k], hi); if (n < 4) atomic_store(&e->nr, (uint8_t)(n + 1)); }
+        atomic_store_explicit(&e->kd[k], (uint8_t)kind, memory_order_relaxed);
     }
 }
 static void wb_fault(uintptr_t a, int prot, const range_t *pr, uintptr_t rlo, uintptr_t rhi) {   // signal-safe: atomic loads, the clock, sched_yield. prot: 1 a game write, 2 a host write into a dirty-tracked page (PG_PROT). [rlo, rhi): the bytes the caller releases after it
@@ -317,6 +335,7 @@ static void wb_fault(uintptr_t a, int prot, const range_t *pr, uintptr_t rlo, ui
     if (atomic_load_explicit(&g_wb_spans, memory_order_relaxed) && !wb_span_hit(e, rlo, rhi)) { atomic_fetch_add(&g_wb_spared, 1); return; }   // (DM_NVN_WB_SPANS: none of its read bytes go free)
     uint64_t f = fo(atomic_load(&e->sub));
     if (!f || done() >= f) return;   // the GPU is through with it
+    if (wb_census_note(e, a)) return;   // DM_NVN_WB_CENSUS: counted, not waited for, not made hot
     atomic_store(&e->hot, 1);
     if (prot) { atomic_fetch_add(prot == 2 ? &e->pwh : &e->pw, 1); atomic_store(&e->pwa, a); if (pr) { atomic_store(&e->pwb, pr->base); atomic_store(&e->pwe, pr->end); } }
     uint64_t t0 = plat_abs_time(), ns = 0;
@@ -348,6 +367,7 @@ void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_
     atomic_store_explicit(&g_wb_last_arm, plat_abs_time(), memory_order_relaxed);
     atomic_store(&g_wb_done, done); atomic_store(&g_wb_fence_of, fence_of); atomic_store(&g_wb_on, 1);
     { const char *sp = getenv("DM_NVN_WB_SPANS"); atomic_store_explicit(&g_wb_spans, sp && *sp == '1', memory_order_relaxed); }   // (live: ctl.txt sets the environment)
+    { const char *ce = getenv("DM_NVN_WB_CENSUS"); atomic_store_explicit(&g_wb_census, ce && *ce == '1', memory_order_relaxed); atomic_fetch_add(&g_wb_answer, 1); }
     if (!g_pg || !atomic_load(&g_nr)) return;
     uint64_t d = done(), arms = atomic_fetch_add(&g_wb_arms, 1) + 1;
     pthread_mutex_lock(&g_slot_mu);
@@ -366,6 +386,13 @@ void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_
             w ? wn / 1e6 / (double)w : 0.0, wn / 1e6 / 128.0, nb, nh, atomic_load(&g_wb_full) ? " (table full)" : "");
         LOG("write barrier (DM_NVN_WB): faults in a range read in place %llu, beside one in its 64 KB block %llu; not waited for (DM_NVN_WB_SPANS=%d) %llu", (unsigned long long)atomic_exchange(&g_wb_in, 0), (unsigned long long)atomic_exchange(&g_wb_out, 0),
             atomic_load(&g_wb_spans), (unsigned long long)atomic_exchange(&g_wb_spared, 0));
+        if (atomic_load(&g_wb_census)) {
+            static const char *const kn[WBK_N] = {"unknown", "uniform", "storage", "vertex", "index", "indirect", "copy source", "buffer texture"};
+            char cb[600]; int co = 0; double kb_all = 0;
+            for (int k = 0; k < WBK_N; k++) { uint64_t fa = atomic_exchange(&g_cs_faults[k], 0), by = atomic_exchange(&g_cs_bytes[k], 0); kb_all += by / 1024.0 / 128.0;
+                if (fa && co < (int)sizeof cb - 64) co += snprintf(cb + co, sizeof cb - co, " %s %.1f KB (%.1f faults);", kn[k], by / 1024.0 / 128.0, fa / 128.0); }
+            LOG("write census (DM_NVN_WB_CENSUS): per early answer, written while still read in place: %.1f KB in all;%s beside the ranges %.1f faults", kb_all, co ? cb : " none;", atomic_exchange(&g_cs_beside, 0) / 128.0);
+        }
         unsigned ns = atomic_exchange(&g_wb_nsmp, 0); if (ns > 8) ns = 8;
         for (unsigned j = 0; j < ns; j++) { uintptr_t fa = atomic_load(&g_wb_smp[j][0]), lo = atomic_load(&g_wb_smp[j][1]), hi = atomic_load(&g_wb_smp[j][2]);
             if (lo) LOG("write barrier: fault %#lx in the range %#lx-%#lx (+%#lx)", (unsigned long)fa, (unsigned long)lo, (unsigned long)hi, (unsigned long)(fa - lo));

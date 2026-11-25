@@ -480,6 +480,8 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
         // 5: 1 and 4 together. With DM_NVN_WB_COPY=1 after DM_NVN_WB_AUTO learnt, the barrier then holds only hot blocks still read in place (vertex, index, storage data: copied
         // uniform ranges do not note a read), which WB=4 left open: DKB's map terrain, DK's head, plants flickered under 4 and not while WB=1 learnt (2026-11-24)
         if(ok && w && (*w=='2' || *w=='3' || *w=='4' || *w=='5')) { uint64_t vka_done(void), vka_sub_fence(uint64_t); nvn_dirty_gw_arm(f, vka_done, vka_sub_fence, *w=='4' || *w=='5'); }   // 4: the game's writes into blocks the frame before still writes wait for it (reads free)
+        // DM_NVN_WB_CENSUS=1 (nvn_dirty.c): under WB=4 the barrier also covers every block read in place, writes counted, never waited for
+        { const char *ce=getenv("DM_NVN_WB_CENSUS"); if(w && *w=='4' && ce && *ce=='1') { uint64_t vka_done(void), vka_sub_fence(uint64_t); nvn_dirty_wb_arm(fence, 1, vka_done, vka_sub_fence); } }
         if(w && (*w=='1' || *w=='3' || *w=='5')) { static unsigned k; const char *pe=getenv("DM_NVN_WB_PROBE"); unsigned pn=apn ? apn : pe && *pe ? (unsigned)strtoul(pe,NULL,0) : 32;
           uint64_t vka_done(void), vka_sub_fence(uint64_t); nvn_dirty_wb_arm(fence, pn && !(k++ % pn), vka_done, vka_sub_fence); }
         return ok; } }

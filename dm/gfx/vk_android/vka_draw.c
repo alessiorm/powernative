@@ -1698,7 +1698,7 @@ static void ind_snap(uint64_t addr, uint64_t n, VkBuffer *b, VkDeviceSize *o) {
     if (!n || !nvn_dirty_wb_active()) return;
     uint64_t vka_sub_n(void); vka_span s;
     if (wb_copy(addr, n) && vka_scratch(n, 16, &s) && vka_tex_gw_read(addr, n, s.ptr)) { *b = s.buf; *o = s.off; g_ind_snaps++; return; }
-    nvn_dirty_wb_read((const void *)(uintptr_t)addr, (size_t)n, vka_sub_n());
+    nvn_dirty_wb_read_k((const void *)(uintptr_t)addr, (size_t)n, vka_sub_n(), WBK_INDIRECT);
 }
 static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
     if (!size || size > V.ub_range) size = size ? V.ub_range : 65536 < V.ub_range ? 65536 : V.ub_range;
@@ -2328,7 +2328,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 if (ok) { hot_copy(sh->key, st, &r[i], bi, storage); if (storage && !(r[i].flags & DMSH_VK_BF_RW)) sb_snap(r[i].addr, bi); race_note(sh->key, st, &r[i], bi, storage); }   // DM_VK_UB_HOT, DM_VK_SB_SNAP, DM_VK_RACE
                 if (ok && nvn_dirty_wb_active() && !(storage && (r[i].flags & DMSH_VK_BF_RW))) {   // DM_NVN_WB: bound in place, read by this submission
                     VkBuffer wb; VkDeviceSize wo;
-                    if (vka_addr_run(r[i].addr, 1, &wb, &wo) && wb == bi->buffer && wo == bi->offset) nvn_dirty_wb_read((const void *)(uintptr_t)r[i].addr, (size_t)bi->range, vka_sub_n());
+                    if (vka_addr_run(r[i].addr, 1, &wb, &wo) && wb == bi->buffer && wo == bi->offset) nvn_dirty_wb_read_k((const void *)(uintptr_t)r[i].addr, (size_t)bi->range, vka_sub_n(), storage ? WBK_STORAGE : WBK_UNIFORM);
                 }
                 if (ok && storage && (r[i].flags & DMSH_VK_BF_RW)) { extern _Thread_local uint64_t vka_gw_key; vka_gw_key = sh->key; vka_tex_gw_opaque(r[i].addr, bi->range); }   // the shader may store into it
                 if (ok && storage) sb_peek_note(sh->key, st, &r[i]);
@@ -2924,7 +2924,7 @@ static void vin_bind(const vka_dstate *d) {
         if (addr) { VkBuffer cb; VkDeviceSize co; uint64_t run = vka_addr_run(addr, size ? size : 1ull << 30, &cb, &co);
                     if (run && size && size <= run && vb_snap(addr, size, &b, &o)) sz = size;   // DM_VK_VB_SNAP
                     else if (run) { b = cb; o = co; sz = run; race_add(0, 0, st, addr, size && size < run ? size : run, cb, co, 4);
-                               if (nvn_dirty_wb_active()) nvn_dirty_wb_read((const void *)(uintptr_t)addr, (size_t)(size && size < run ? size : run), vka_sub_n()); } else VRED_ONCE("vertex stream at %#llx is not in placed guest RAM: it reads zeros", (unsigned long long)addr); }
+                               if (nvn_dirty_wb_active()) nvn_dirty_wb_read_k((const void *)(uintptr_t)addr, (size_t)(size && size < run ? size : run), vka_sub_n(), WBK_VERTEX); } else VRED_ONCE("vertex stream at %#llx is not in placed guest RAM: it reads zeros", (unsigned long long)addr); }
         vb_set(st, b, o, sz, &n0, &nn, rb, ro, rs);
     }
     if (VI.zero) vb_set(VI.zb, g_zero.buf, g_zero.off, 65536, &n0, &nn, rb, ro, rs);
@@ -4397,7 +4397,7 @@ eo_after_tex_masks:;
         VkBuffer pb; VkDeviceSize po;   // DM_VK_VB_SNAP: only indices bound in place (not the widened 8-bit copy)
         if (!ind && di->count > 0 && !(vka_addr_run(di->ibuf, 1, &pb, &po) && pb == ib && po == io && vb_snap(di->ibuf, isz * (uint64_t)di->count, &ib, &io)))
             { race_add(0, 0, 0, di->ibuf, isz * (uint64_t)di->count, ib, io, 8);   // DM_VK_RACE (only when bound in place)
-              if (nvn_dirty_wb_active()) nvn_dirty_wb_read((const void *)(uintptr_t)di->ibuf, (size_t)(isz * (uint64_t)di->count), vka_sub_n()); }   // DM_NVN_WB: index buffers read in place too
+              if (nvn_dirty_wb_active()) nvn_dirty_wb_read_k((const void *)(uintptr_t)di->ibuf, (size_t)(isz * (uint64_t)di->count), vka_sub_n(), WBK_INDEX); }   // DM_NVN_WB: index buffers read in place too
         const gsbp_rec *gr = ind && !sh[2] && gsbp_on() ? gsbp_find(ind) : NULL;
         if (gr) {   // the chunk's own indices, every triangle (DM_VK_GS_BYPASS)
             VkBuffer gb; VkDeviceSize go; VkIndexType gt = gr->itype == 0 ? VK_INDEX_TYPE_UINT8 : gr->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
