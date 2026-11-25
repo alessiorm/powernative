@@ -1559,11 +1559,14 @@ static void cs_queue(gval *g, vka_shader *cs, const vka_layout *lay, VkShaderMod
     atomic_fetch_add(&g_as_queued, 1);
     pthread_mutex_lock(&g_as_mu); *g_as_tail = j; g_as_tail = &j->next; pthread_cond_signal(&g_as_cv); pthread_mutex_unlock(&g_as_mu);
 }
-// DM_VK_CS_WAIT_MS (live; default 5000 on PowerVR, else 0): a frame dispatch whose compute pipeline is being made in the background waits for it this long before it is
-// skipped. PowerVR's compiler (libusc) spent minutes on one of Ocarina of Time's title-movie compute programs (e6be82d835fbe4d3); most finish within the wait, so their
-// dispatches are not lost. With g_mu held; 1 = made (g->p, possibly VK_NULL_HANDLE when it failed), 0 = timed out
+// DM_VK_CS_BUSY_WAIT_MS (live; default 0 = skipped at once): a frame dispatch whose compute pipeline is being made in the background waits for it this long before it
+// is skipped. It was DM_VK_CS_WAIT_MS with 5000 on PowerVR: PowerVR's compiler (libusc) spent minutes on one of Ocarina of Time's title-movie compute programs
+// (e6be82d835fbe4d3), and most finished within the wait. Since the first dispatch waits csw_wait's 150 ms (DM_VK_CS_WAIT_MS) and its compile goes on beside, the
+// next dispatch of the same pipeline found it busy and waited up to 5 s in a running frame: Donkey Kong Bananza, entering an area, a 4,509 ms frame for
+// 9e5597e2fcfc3c2f (4,654 ms to make; 2026-11-25). Now those dispatches are skipped until it is made: an effect may be missing or frozen for those frames.
+// With g_mu held; 1 = made (g->p, possibly VK_NULL_HANDLE when it failed), 0 = timed out
 static int cs_wait_locked(gval *g, vka_shader *cs) {
-    long wait_ms = VKA_ENV("DM_VK_CS_WAIT_MS", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 5000 : 0);
+    long wait_ms = VKA_ENV("DM_VK_CS_BUSY_WAIT_MS", 0);
     if (wait_ms <= 0) return !g->busy;
     struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
     dl.tv_sec += wait_ms / 1000; dl.tv_nsec += (wait_ms % 1000) * 1000000L; if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
