@@ -46,6 +46,8 @@ tex_dirty_upload	on
 tiled_wb	on
 # A pixel shader's arithmetic into the depth keeps its rounding (dm/games/README.md precise_depth; Pixel 10 2026-11-25: the dark square beside Link gone, the single-frame dark tree crowns much weaker)
 precise_depth	on
+# The present lets go of the queue lock while its copy runs (dm/games/README.md present_unlock; Pixel 10 2026-11-25: submissions no longer wait 7 ms a frame, +1.2-2.2 fps, picture unchanged)
+present_unlock	on
 # 60 fps (30 on the Switch): the host decides each frame's step in whole vsyncs and holds the frame that long (rewriter stubs at FPSLocker's sites, patches.py FRAME_STEP);
 # 30 when 60 does not hold, game time = real time. DM_FPS_TARGET=30 (Documents/env.txt on the iPhone) saves power, 0 = the game's own step. Until the host has decided a step
 # (the first frames) the stub steps by the measured frame time

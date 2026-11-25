@@ -1073,10 +1073,10 @@ static int present_one(const pq_item *it) {
     r = vka_hung() ? VK_ERROR_DEVICE_LOST : vk.vkQueueSubmit(V.q, 1, &si, g_fr[k].fence);
     uint64_t th1 = now_ns(), tu = 0;
     VkResult pr = r;
-    // DM_VK_PRESENT_UNLOCK=1 (live, default 0): the queue lock is let go while the copy runs on the GPU and taken again for vkQueuePresentKHR alone. TotK 2026-11-25: the
+    // DM_VK_PRESENT_UNLOCK=1 (live; default the profile's present_unlock, TotK on): the queue lock is let go while the copy runs on the GPU and taken again for vkQueuePresentKHR alone. TotK 2026-11-25: the
     // present held the lock 11.7 ms a frame, 10.1 of them in vkQueuePresentKHR, and every submission waited 7.8 ms for it; the guess is that PowerVR waits on the CPU there
     // for g_sdone (the copy). The present stays externally synchronised with the queue's submissions (it is still made under the lock); the wait shows apart (pace cost)
-    if (!r && !vka_hung() && VKA_ENV("DM_VK_PRESENT_UNLOCK", 0)) {
+    if (!r && !vka_hung() && VKA_ENV("DM_VK_PRESENT_UNLOCK", DM_GAME_PRESENT_UNLOCK)) {
         pthread_mutex_unlock(&V.qmu);
         uint64_t u0 = now_ns(); vk.vkWaitForFences(V.dev, 1, &g_fr[k].fence, VK_TRUE, vka_hang_ns());   // (a timeout or a lost device: the present below reports it)
         pthread_mutex_lock(&V.qmu); tu = now_ns() - u0;
