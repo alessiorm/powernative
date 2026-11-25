@@ -89,7 +89,7 @@ class Wiring(unittest.TestCase):
         act = (SRC / 'GameActivity.java').read_text(encoding='utf-8')
         self.assertIn('Native.note(Recommend.logLine(Prefs.recStates(this, id)));', act)
         self.assertIn('Prefs.rememberFacts(this, probedChoice, vulkan);', act)
-        self.assertLess(act.index('Prefs.pinDriver(this, id);'), act.index('settingsEnv(id, genv);'), 'the driver is pinned before the check probes it')
+        self.assertLess(act.index('Prefs.pinDriver(this, id);'), act.index('settingsEnv(id, packDir(), genv);'), 'the driver is pinned before the check probes it')
         self.assertIn('Prefs.chosenFpsCap(this, id)', act)
         self.assertIn('Prefs.rememberFacts(app,', (SRC / 'ReadinessActivity.java').read_text(encoding='utf-8'))
         gs = (SRC / 'GameSettings.java').read_text(encoding='utf-8')
