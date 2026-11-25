@@ -1143,6 +1143,11 @@
     <string name="prepare_copying_progress">%1$s kopyalanıyor: %2$s / %3$s GiB (%4$d %%)\n%5$s\n\nUygulamayı açık tutun. Kopya uygulamanın kendi depolamasına gider, bu yüzden Tüm dosyalara erişim gerekmez.</string>
     <string name="game_turnip_slow_note">Turnip sürücüleri bu oyunu yavaş çalıştırır (düşük performans). 891.14 gibi bir Qualcomm sürücüsü veya Sistem daha hızlıdır.</string>
     <string name="game_aspect_native_laid_out">" (yerel: kameralar ve menüler %1$s için düzenlenmiş)"</string>
+    <string name="game_aspect_variant_waits">Yerel %1$s, kod güncellemesiyle gelir.</string>
+    <string name="game_aspect_variant_missing">Yerel %1$s bu pakette yok. Yeniden hazırlama onu ekler.</string>
+    <string name="game_aspect_variant_none">Yerel %1$s bu oyun sürümü için kullanılamaz.</string>
+    <string name="game_aspect_native_none">" (kullanılamaz)"</string>
+    <string name="game_aspect_screen_name">Screen shape</string>
     <string name="game_hold60_text">Kapalı: oyun 60\'ı tutamadığında konsoldaki gibi 30 fps\'e düşer. Açık: oyun her zaman 60 fps modunda çalışır ve Banana Native kare tutmaz, bu yüzden hiç 30\'a düşmez; kare hızı daha az düzgün olur ve oyun 60\'ın altındayken biraz yavaş çalışır. Yalnızca 60 fps sınırıyla</string>
     <string name="game_present_only_note">Bu oyun için deneysel: sınır yalnızca görüntünün ne sıklıkla gösterildiğini sınırlar, oyunun kendisini değil. Hatalar bekleyin (örneğin oyunun daha yavaş veya daha hızlı çalışması).</string>
     <string name="prepare_save_default_earlier">" (varsayılan: oyunun yanındaki, önceki bir sürümden kaydınız. Oyunun bir sonraki başlatması onu uygulamanın depolamasına, %1$s, kopyalar ve oradan oynar; bu klasör asla değişmez)"</string>
