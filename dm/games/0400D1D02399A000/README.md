@@ -24,6 +24,7 @@ No `patches.py`.
 
 - The core mask from the NPDM (`core_mask`).
 - [Mesh programs that write clip distances had no mesh layout](../../../docs/reference/shaders.md#mesh-programs-that-write-clip-distances-had-no-mesh-layout): the 40 FLVER mesh programs.
+- [An image-only texture size query loads a combined descriptor](../../../docs/reference/shaders.md#an-image-only-texture-size-query-loads-a-combined-descriptor): `DownSampleDepth16CS` (`4c86be7336cbb298`) and `GXViewSpaceShadowVolume_BuildESM` (`7fedb658c57c9984`) failed validation on both Vulkan chains `3abe9fa7fc63` and `632c76f664ca`. Resolved in the shader builder. The two missing cutscene keys below are separate observations.
 - The delivery cache from a host folder (`hle_fs.c`).
 - Fiber pointer authentication in its SDK 20 form: the `sdk` signs the fiber entry with `pacia x1, x9` / `pacia x8, x9` and checks with one `autiasp`, the module's only APIAKey instructions; the loader switches them to the B key (`loader.c` `fiber_pac_apply`).
 - gRPC reads a socket option back after setting it and closes the socket when it differs; it passes the C library's `O_NONBLOCK` (0x800) to `nnsocketFcntl` (`hle_online.c`).
