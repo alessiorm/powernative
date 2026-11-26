@@ -174,6 +174,7 @@ final class Recommend {
             long minor = Long.parseLong(m.group(1)), patch = Long.parseLong(m.group(2));
             if (minor < 1024 && patch < 4096) s.append("driver.id=8\ndriver.version=0x").append(Long.toHexString(0x80000000L | minor << 12 | patch)).append('\n');
         } else if (id == 0x13B5) s.append("driver.id=9\n");
+        else if (id == 0x1010) s.append("driver.id=7\n");
         return s.toString();
     }
 

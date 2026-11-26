@@ -152,6 +152,9 @@ public final class RecommendJvmTest {
         check(Recommend.values(oot, Readiness.facts("")).equals(Map.of("res_preset", "performance", "vegetation", "off")) && Recommend.driver(oot, Readiness.facts("")) == null, "no facts at all: the any row (Performance, Full vegetation off) and no driver");
         check(Recommend.glFacts("Qualcomm", "OpenGL ES 3.2 Mesa 25.1.0").equals("gpu.vendor=0x5143\ndriver.id=13\n"), "Mesa on an Adreno");
         check(Recommend.glFacts("ARM", "OpenGL ES 3.2 v1.r44p0-01eac0").equals("gpu.vendor=0x13b5\ndriver.id=9\n"), "Arm's own driver");
+        String pvrGl = Recommend.glFacts("Imagination Technologies", "OpenGL ES 3.2 build 26.1@6967606");
+        check(pvrGl.equals("gpu.vendor=0x1010\ndriver.id=7\n"), "PowerVR's own driver: " + pvrGl);
+        check(Recommend.values(oot, Readiness.facts(pvrGl)).equals(Map.of("res_preset", "medium", "vegetation", "off")), "Ocarina of Time on PowerVR: Balanced (720p), not 540p: " + Recommend.values(oot, Readiness.facts(pvrGl)));
         check(Recommend.glFacts("Google", "x").isEmpty() && Recommend.glFacts(null, null).isEmpty() && Recommend.keep("").isEmpty(), "an unknown vendor: nothing");
         // The start-up check's driver choice: an explicit DM_VK_DRIVER=system line probes the system driver, so its facts are kept
         check(Recommend.SYSTEM.equals(Recommend.probedChoice("DM_VK_DRIVER=system", null, Recommend.SYSTEM)), "system line, system choice");

@@ -104,6 +104,8 @@ recommend	driver.id=8,driver.version>=0x80320000	driver=system
 # Qualcomm phones"); a player who never chose Resolution gets Performance (Prefs.resolutionChoice takes the recommended preset), an explicit choice stays. Not changed: the Upscaler
 # (Native 48.7 ms, Bilinear no change, so SGSR stays), Max resolution and Texture pool x2 (more work and memory, off), Unlocked frame rate (no fps gain). No Hold 60 fps: fps_steps is not set
 recommend	any	res_preset=performance	vegetation=off
+# PowerVR (Pixel 10 Pro XL, driver.id=7): fixed 540p with visibility cap corrupts the picture (colourful noise, 2026-11-25); Balanced (fixed 720p) is clean
+recommend	driver.id=7	res_preset=medium	vegetation=off
 # Advanced › 3D scene (testers): fixed scales, labelled by scale (the launcher adds the size at the Advanced window where it has an output row). Names kept from before the
 # presets: a stored choice keeps working (ResPresets.current maps it to a preset where one matches)
 scene_scale	720p	0.6133	fixed	Fixed 0.6133
