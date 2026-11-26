@@ -3896,7 +3896,6 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             }
             if (rr->tid && (rr->what == VKA_R_TEX || rr->what == VKA_R_IMG || rr->what == VKA_R_TBUF)) {
                 if (rr->what == VKA_R_TEX) {
-                    if (!any_pending && vka_tbuf_pending(rr->tid, rr->dim)) any_pending = 1;   // a buffer texture read as an image: its copy is made in make_images (vka_tbuf.c)
                     VkImageView pv = VK_NULL_HANDLE; vka_img *pim = NULL; int pcls = -1, pip = 0;
                     if (vka_tex_id_peek_rec(rr->tid, rr->dim, &pv, &pcls, &pip, &pim)) {
                         pre->v = pv; pre->cls = (int8_t)pcls;
@@ -3909,6 +3908,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                             if (pcls == 1) um |= bit; else if (pcls == 2) sm |= bit; else fm |= bit;
                         }
                     } else {
+                        if (!any_pending && vka_tbuf_pending(rr->tid, rr->dim)) any_pending = 1;   // buffer textures never land in vmemo; checked only on peek miss
                         if (!any_pending && vka_tex_id_pending_rec(rr->tid, rr->dim)) any_pending = 1;
                         if (active_st && (!any_bar_haz || !any_depth_pre)) {
                             int ip = vka_tex_id_in_pass_rec(rr->tid, rr->dim);

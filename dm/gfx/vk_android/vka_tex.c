@@ -233,6 +233,7 @@ uint64_t vka_tex_epoch(void) { return atomic_load_explicit(&g_tex_epoch, memory_
 void vka_tex_rec_begin_draw(int active, uint64_t frame, uint64_t fence) { g_rec_active = active; g_rec_frame = frame; g_rec_fence = fence; }
 static inline void tex_epoch_bump(void) { atomic_fetch_add_explicit(&g_tex_epoch, 1, memory_order_release); }
 static _Atomic uint8_t *g_tisbuf;                   // per texture ID: registered as a buffer texture (vka_tex_id_is_buffer)
+static _Atomic int g_tisbuf_any;                    // 1 once any buffer texture is registered (fast-path skip when none)
 static smap_ent *map_get(uint64_t s) { return vksm_get(&g_smap, s); }
 static void map_put(uint64_t s, vka_img *im) { vksm_put(&g_smap, s, im); }   // (no memory for a new key: the texture has no entry, so its next lookup makes its image again; the old image goes when its refs do)
 static void map_del(uint64_t s) { if (vksm_del(&g_smap, s)) { atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release); tex_epoch_bump(); } }   // a tombstone (never a valid serial)
@@ -2927,12 +2928,15 @@ static void treg(int id, const tex_t *t, const view_t *v, int img) {
     if (!g_tver) g_tver = calloc(1 << 20, sizeof *g_tver);
     if (g_tver) atomic_fetch_add_explicit(&g_tver[id], 1, memory_order_release);
     tex_epoch_bump();
-    if (!g_tisbuf) g_tisbuf = calloc(1 << 20, 1);
-    if (g_tisbuf) atomic_store_explicit(&g_tisbuf[id], (v && v->set_target ? v->target : t->d.target) == NVN_TEXTURE_TARGET_BUFFER, memory_order_release);
+    int is_buf = (v && v->set_target ? v->target : t->d.target) == NVN_TEXTURE_TARGET_BUFFER;
+    if (is_buf) {
+        if (!g_tisbuf) g_tisbuf = calloc(1 << 20, 1);
+        if (g_tisbuf) { atomic_store_explicit(&g_tisbuf[id], 1, memory_order_release); atomic_store_explicit(&g_tisbuf_any, 1, memory_order_release); }
+    } else if (g_tisbuf) atomic_store_explicit(&g_tisbuf[id], 0, memory_order_release);
     pthread_mutex_unlock(&g_tmu);
 }
 int vka_tex_id_is_buffer(int id) {   // (no lock: the draw path asks it for every texture binding)
-    return id > 0 && id < (1 << 20) && g_tisbuf && atomic_load_explicit(&g_tisbuf[id], memory_order_acquire);
+    return atomic_load_explicit(&g_tisbuf_any, memory_order_acquire) && id > 0 && id < (1 << 20) && g_tisbuf && atomic_load_explicit(&g_tisbuf[id], memory_order_acquire);
 }
 void mtl_reg_tex(int id, const tex_t *t, const view_t *v) { treg(id, t, v, 0); }
 void mtl_reg_image(int id, const tex_t *t, const view_t *v) { treg(id, t, v, 1); }
