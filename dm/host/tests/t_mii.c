@@ -35,6 +35,9 @@ int main(int argc, char **argv) {
     CHECK(h_mii_Count(NULL, MII_SRC_DATABASE) == 1 && h_mii_GetE(NULL, &n, el, 10, 3) == RES_OK && n == 7 && el[0].source == 0 && el[1].source == 1, "Get lists the new Mii first");
     CHECK(h_mii_GetE(NULL, &n, el, 1, 3) == RES_OK && n == 1, "Get stops at the room given");
     mii_charinfo made = el[0].c;
+    mii_charinfo edited = {0};
+    CHECK(h_mii_EditUpdate(&edited, &made) == RES_OK && !memcmp(&edited, &made, sizeof made),
+          "EditAndUpdateMii keeps the Mii as given");
     CHECK(made.nickname[0] == 'n' && made.height == 64 && memcmp(made.create_id, def0.create_id, 16), "the default Mii, with a create ID of its own");
     CHECK((made.create_id[6] & 0xf0) == 0x40 && (made.create_id[8] & 0xc0) == 0x80, "a version 4 create ID");
     CHECK(h_mii_Index(NULL, &idx, &made) == RES_OK && idx == 0, "GetIndex finds the new Mii");
