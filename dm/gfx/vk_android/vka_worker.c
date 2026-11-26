@@ -46,8 +46,9 @@ typedef struct {
 } job_t;
 enum { NJOB = 256 };
 static job_t g_q[NJOB]; static uint64_t g_qin, g_qout, g_pres_in, g_pres_out;   // jobs queued / done; presents queued / done
+static _Atomic uint64_t g_rec_done;   // highest contiguous fence completely recorded by vk-replay (vka_worker_wait_recorded)
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
-static int g_on = -1, g_frames = 1, g_up;
+static int g_on = -1, g_frames = 1; static _Atomic int g_up;
 // The submission being gathered on the game's thread (the host submits under its own lock: one at a time)
 static job_t g_cur; static int g_cur_cap, g_in_sub; static uint64_t g_pend_serial; static int g_pend_origin;
 
@@ -222,6 +223,15 @@ static void qs_note_cb(void *c, int what, const qs_sub *s) {
     else VLOG("GPU wait: queue %llu submission %llu goes on after %.2f ms (%s) after queue %llu submission %llu", (unsigned long long)s->serial, (unsigned long long)s->fence,
               (wns() - s->t_park) / 1e6, w, (unsigned long long)g_last_serial, (unsigned long long)g_last_fence);
 }
+static void rec_publish(uint64_t f) {
+    if (!f) return;
+    pthread_mutex_lock(&g_mu);
+    if (f > atomic_load_explicit(&g_rec_done, memory_order_relaxed)) {
+        atomic_store_explicit(&g_rec_done, f, memory_order_release);
+        pthread_cond_broadcast(&g_cv);
+    }
+    pthread_mutex_unlock(&g_mu);
+}
 static int qs_run_cb(void *c, qs_sub *s) {
     (void)c;
     vka_rp_queue_activate(s->serial); vka_rp_set_queue_origin(s->origin_ll);
@@ -236,6 +246,7 @@ static int qs_run_cb(void *c, qs_sub *s) {
     vka_rp_sub_commit_sig(s->fence, sig);
     vka_qtrace(QT_COMMIT, s->serial, s->fence, sig, !parked, (uint32_t)vka_done(), (uint32_t)vka_fence_queued(), 0, NULL);
     qs_publish();
+    rec_publish(g_qs.lo);
     g_last_serial = s->serial; g_last_fence = s->fence;
     return parked;
 }
@@ -389,6 +400,7 @@ static void *worker_main(void *arg) {
                 }
             }
             vka_rp_sub_commit(last_fence);
+            rec_publish(last_fence);
             free(j.h); free(j.ws);
         } else if (j.kind == J_WAIT) {
             if (qon) { qs_sub *q = calloc(1, sizeof *q); q->serial = j.serial; q->wait_fence = j.fence; q->frame = j.frame; vka_qtrace(QT_SUB, j.serial, 0, j.frame, 3, 0, 0, 0, NULL); qs_submit(&g_qs, q); qs_publish(); }
@@ -420,12 +432,38 @@ static void *worker_main(void *arg) {
 }
 static int up(void) {
     if (!vka_worker_on()) return 0;
-    if (g_up) return g_up > 0;
+    int u = atomic_load_explicit(&g_up, memory_order_acquire);
+    if (u) return u > 0;
     pthread_t th;
-    if (vka_compiler_thread(&th, worker_main, NULL)) { VRED("cannot start the replay worker: submissions are replayed inline"); g_up = -1; g_on = 0; return 0; }
-    pthread_detach(th); g_up = 1;
+    if (vka_compiler_thread(&th, worker_main, NULL)) { VRED("cannot start the replay worker: submissions are replayed inline"); atomic_store_explicit(&g_up, -1, memory_order_release); g_on = 0; return 0; }
+    pthread_detach(th); atomic_store_explicit(&g_up, 1, memory_order_release);
     VLOG("replay worker: submissions and presents are replayed on their own thread, at most %d frame%s behind the game (DM_VK_WORKER=0: inline)", g_frames, g_frames == 1 ? "" : "s");
     return 1;
+}
+int vka_worker_wait_recorded(uint64_t fence) {
+    if (!fence || t_worker || !vka_worker_on() || atomic_load_explicit(&g_up, memory_order_acquire) <= 0) return 1;
+    if (atomic_load_explicit(&g_rec_done, memory_order_acquire) >= fence) return 1;
+    if (vka_hung()) return 0;
+    int cw = vka_worker_cpu_wait(fence);   // breaks parked-queue / CPU-event deadlocks after QS_STUCK_NS; must stay outside g_mu
+    uint64_t t0 = wns(), lim = vka_hang_ns();
+    pthread_mutex_lock(&g_mu);
+    while (atomic_load_explicit(&g_rec_done, memory_order_acquire) < fence && !vka_hung()) {
+        uint64_t el = wns() - t0;
+        if (el >= lim) break;
+        uint64_t step = lim - el; if (step > 100000000ull) step = 100000000ull;
+        struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
+        uint64_t ns = (uint64_t)dl.tv_nsec + step;
+        dl.tv_sec += (time_t)(ns / 1000000000ull); dl.tv_nsec = (long)(ns % 1000000000ull);
+        pthread_cond_timedwait(&g_cv, &g_mu, &dl);
+    }
+    int ok = atomic_load_explicit(&g_rec_done, memory_order_acquire) >= fence;
+    pthread_mutex_unlock(&g_mu);
+    vka_worker_cpu_wait_end(cw);
+    if (!ok && !vka_hung()) {
+        static _Atomic int n;
+        if (atomic_fetch_add(&n, 1) < 8) VRED("wait recorded: fence %llu not recorded in %.1f s (recorded %llu)", (unsigned long long)fence, lim / 1e9, (unsigned long long)atomic_load_explicit(&g_rec_done, memory_order_relaxed));
+    }
+    return ok;
 }
 static void push(const job_t *j) {
     uint64_t t0 = wns();
