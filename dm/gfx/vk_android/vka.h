@@ -694,6 +694,8 @@ void vka_tex_gw_fill(uint64_t dst, uint64_t n, uint32_t value);
 void vka_tex_gw_update(uint64_t dst, uint64_t n, const void *data);
 void vka_tex_gw_opaque(uint64_t dst, uint64_t n);   // bytes the host does not know at recording (shader stores, texture → buffer copies)
 int vka_tex_gw_read(uint64_t addr, uint64_t n, void *out);   // [addr, addr + n) as the GPU sees it now (guest RAM + pending gw_t writes); out NULL = only whether known (no opaque write)
+int vka_tex_gw_read_placed(uint64_t addr, uint64_t n, void *out);   // same as vka_tex_gw_read when caller already proved [addr, addr + n) is in placed guest RAM
+void vka_tex_gw_stats(uint64_t *reads, uint64_t *ngw_sum, uint64_t *hits, uint64_t *fast_skip);   // gw_read stats since last call (vka_draw.c uniform buffer snapshots)
 int vka_tex_gw_clean_since(uint64_t addr, uint64_t n, uint64_t seq);   // 1 = no GPU write recorded since seq = vka_tex_gw_seq() overlaps [addr, addr + n)
 int vka_tex_gml_take(VkDescriptorBufferInfo *bi);  // a raw global memory write log for one draw or dispatch, read when its submission is done (0 = none free)
 void vka_tex_gw_commit(uint64_t fence);

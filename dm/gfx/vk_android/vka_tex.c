@@ -866,10 +866,80 @@ static uint64_t mem_hash(const uint8_t *p, uint64_t n) { uint64_t h = 1469598103
 enum { GW_COPY, GW_FILL, GW_UPDATE, GW_OPAQUE };
 typedef struct { uint64_t lo, hi, src, seq, fence; uint32_t kind, value; uint8_t *data; } gw_t;
 static gw_t *g_gw; static int g_ngw, g_gwcap; static uint64_t g_gwseq = 1, g_gw_over, g_gw_late;
+// Lock-free seqlock + min/max + 256-bit 64 KiB-block bloom summary of g_gw (DM_VK_GW_FAST=1, live, default 0).
+// Updated ONLY under g_tmu before inserting an entry (or after pruning completed entries): an odd epoch or changed epoch forces the lock, so false-negatives are impossible.
+static _Atomic uint64_t g_gw_ep, g_gw_lo = UINT64_MAX, g_gw_hi = 0, g_gw_bloom[4];
+static _Atomic int g_gw_n;
+static _Atomic uint64_t g_gw_stat_reads, g_gw_stat_ngw_sum, g_gw_stat_hits, g_gw_stat_fast_skip;
+static inline uint32_t gw_bhash(uint64_t blk) { return (uint32_t)((blk * 0x9e3779b97f4a7c15ull) >> 56); }
+static void gw_summary_note_locked(uint64_t a, uint64_t b, int n) {
+    atomic_fetch_add_explicit(&g_gw_ep, 1, memory_order_release);
+    atomic_thread_fence(memory_order_acq_rel);
+    atomic_store_explicit(&g_gw_n, n, memory_order_relaxed);
+    if (a < b) {
+        uint64_t lo = atomic_load_explicit(&g_gw_lo, memory_order_relaxed), hi = atomic_load_explicit(&g_gw_hi, memory_order_relaxed);
+        if (a < lo) atomic_store_explicit(&g_gw_lo, a, memory_order_relaxed);
+        if (b > hi) atomic_store_explicit(&g_gw_hi, b, memory_order_relaxed);
+        uint64_t b0 = a >> 16, b1 = (b - 1) >> 16;
+        if (b1 - b0 > 63) { for (int i = 0; i < 4; i++) atomic_store_explicit(&g_gw_bloom[i], ~0ull, memory_order_relaxed); }
+        else for (uint64_t bk = b0; bk <= b1; bk++) {
+            uint32_t h = gw_bhash(bk);
+            uint64_t v = atomic_load_explicit(&g_gw_bloom[h >> 6], memory_order_relaxed);
+            atomic_store_explicit(&g_gw_bloom[h >> 6], v | (1ull << (h & 63)), memory_order_relaxed);
+        }
+    }
+    atomic_fetch_add_explicit(&g_gw_ep, 1, memory_order_release);
+}
+static void gw_summary_rebuild_locked(void) {
+    atomic_fetch_add_explicit(&g_gw_ep, 1, memory_order_release);
+    atomic_thread_fence(memory_order_acq_rel);
+    uint64_t lo = UINT64_MAX, hi = 0, bl[4] = {0, 0, 0, 0};
+    for (int i = 0; i < g_ngw; i++) {
+        uint64_t a = g_gw[i].lo, b = g_gw[i].hi; if (a >= b) continue;
+        if (a < lo) lo = a;
+        if (b > hi) hi = b;
+        uint64_t b0 = a >> 16, b1 = (b - 1) >> 16;
+        if (b1 - b0 > 63) { bl[0] = bl[1] = bl[2] = bl[3] = ~0ull; }
+        else for (uint64_t bk = b0; bk <= b1; bk++) { uint32_t h = gw_bhash(bk); bl[h >> 6] |= 1ull << (h & 63); }
+    }
+    atomic_store_explicit(&g_gw_n, g_ngw, memory_order_relaxed);
+    atomic_store_explicit(&g_gw_lo, lo, memory_order_relaxed);
+    atomic_store_explicit(&g_gw_hi, hi, memory_order_relaxed);
+    for (int i = 0; i < 4; i++) atomic_store_explicit(&g_gw_bloom[i], bl[i], memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_gw_ep, 1, memory_order_release);
+}
+static int gw_may_overlap_fast(uint64_t addr, uint64_t n) {   // 0 = guaranteed no overlap with any entry in g_gw; 1 = may overlap or writer active
+    if (!n) return 0;
+    uint64_t b = addr + n; if (b < addr) return 1;
+    uint64_t ep0 = atomic_load_explicit(&g_gw_ep, memory_order_acquire);
+    if (ep0 & 1) return 1;
+    int ngw = atomic_load_explicit(&g_gw_n, memory_order_relaxed), hit = 0;
+    if (ngw > 0) {
+        uint64_t lo = atomic_load_explicit(&g_gw_lo, memory_order_relaxed), hi = atomic_load_explicit(&g_gw_hi, memory_order_relaxed);
+        if (b > lo && addr < hi) {
+            uint64_t b0 = addr >> 16, b1 = (b - 1) >> 16;
+            if (b1 - b0 > 63) hit = 1;
+            else for (uint64_t bk = b0; bk <= b1; bk++) {
+                uint32_t h = gw_bhash(bk);
+                if ((atomic_load_explicit(&g_gw_bloom[h >> 6], memory_order_relaxed) >> (h & 63)) & 1ull) { hit = 1; break; }
+            }
+        }
+    }
+    atomic_thread_fence(memory_order_acquire);
+    if (atomic_load_explicit(&g_gw_ep, memory_order_acquire) != ep0) return 1;
+    return hit;
+}
+void vka_tex_gw_stats(uint64_t *reads, uint64_t *ngw_sum, uint64_t *hits, uint64_t *fast_skip) {
+    if (reads) *reads = atomic_exchange_explicit(&g_gw_stat_reads, 0, memory_order_relaxed);
+    if (ngw_sum) *ngw_sum = atomic_exchange_explicit(&g_gw_stat_ngw_sum, 0, memory_order_relaxed);
+    if (hits) *hits = atomic_exchange_explicit(&g_gw_stat_hits, 0, memory_order_relaxed);
+    if (fast_skip) *fast_skip = atomic_exchange_explicit(&g_gw_stat_fast_skip, 0, memory_order_relaxed);
+}
 uint64_t vka_tex_gw_seq(void) { return g_gwseq; }   // grows with every recorded GPU write (DM_VK_UB_SNAP's copies stay valid while it holds)
 // 1 = no GPU write recorded since seq = vka_tex_gw_seq() overlaps [addr, addr + n) (DM_VK_UB_SNAP's cached copy of the range still holds what the GPU will read)
 int vka_tex_gw_clean_since(uint64_t addr, uint64_t n, uint64_t seq) {
     if (!n) return 1;
+    if (VKA_ENV("DM_VK_GW_FAST", 0) && !gw_may_overlap_fast(addr, n)) return 1;
     uint64_t b = addr + n;
     pthread_mutex_lock(&g_tmu);   // (g_gwseq too: DM_VK_RACE calls this from the completion thread, review 2026-11-19)
     int ok = 1;
@@ -898,6 +968,7 @@ static void gw_add(int kind, uint64_t dst, uint64_t n, uint64_t src, uint32_t va
             if (g_gw[i].lo < dst + n && dst < g_gw[i].hi) break;
         }
     uint8_t *cp = NULL; if (kind == GW_UPDATE && (cp = malloc(n))) memcpy(cp, data, n); else if (kind == GW_UPDATE) kind = GW_OPAQUE;
+    gw_summary_note_locked(dst, dst + n, g_ngw + 1);
     g_gw[g_ngw++] = (gw_t){dst, dst + n, src, g_gwseq++, 0, (uint32_t)kind, value, cp};
     pthread_mutex_unlock(&g_tmu);
 }
@@ -931,11 +1002,11 @@ static void gml_entry(void *arg, int k) {   // the bitmap: table entry k (1 + th
     if (k - 1 >= c->nchunks) return;
     uint64_t a = c->lo[k - 1], b = c->hi[k - 1];
     for (int j = g_ngw - 1; j >= 0 && j >= g_ngw - 32; j--) if (g_gw[j].kind == GW_OPAQUE && g_gw[j].lo <= a && g_gw[j].hi >= b) return;
-    gw_grow(); g_gw[g_ngw++] = (gw_t){a, b, 0, g_gwseq++, c->fence, GW_OPAQUE, 0, NULL}; g_gml_pages += (b - a) >> 12;
+    gw_grow(); gw_summary_note_locked(a, b, g_ngw + 1); g_gw[g_ngw++] = (gw_t){a, b, 0, g_gwseq++, c->fence, GW_OPAQUE, 0, NULL}; g_gml_pages += (b - a) >> 12;
 }
 static void gml_page(void *arg, uint64_t a) {   // the page-hash set of an older ABI: the 4 KiB page at a was written
     gml_ctx *c = arg;
-    gw_grow(); g_gw[g_ngw++] = (gw_t){a, a + 4096, 0, g_gwseq++, c->fence, GW_OPAQUE, 0, NULL}; g_gml_pages++;
+    gw_grow(); gw_summary_note_locked(a, a + 4096, g_ngw + 1); g_gw[g_ngw++] = (gw_t){a, a + 4096, 0, g_gwseq++, c->fence, GW_OPAQUE, 0, NULL}; g_gml_pages++;
 }
 static void gml_poll(void) {   // caller holds g_tmu
     uint64_t done = vka_done();
@@ -1078,18 +1149,26 @@ static uint8_t *gw_content(const uint8_t *mem, uint64_t n, uint64_t *seen) {
 }
 // Guest range [addr, addr + n) as the GPU sees it after the writes recorded so far (for a uniform buffer shadowed in scratch while inline updates are deferred in an open pass):
 // 1 = known and written to out (or, when out is NULL, known without reading), 0 = an uncompleted opaque write or a copy from a range with a pending write overlaps [addr, addr + n)
-int vka_tex_gw_read(uint64_t addr, uint64_t n, void *out) {
+static int gw_read_inner(uint64_t addr, uint64_t n, void *out, int placed) {
     if (!n) return 1;
+    int fast = VKA_ENV("DM_VK_GW_FAST", 0) != 0;
+    atomic_fetch_add_explicit(&g_gw_stat_reads, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_gw_stat_ngw_sum, (uint64_t)atomic_load_explicit(&g_gw_n, memory_order_relaxed), memory_order_relaxed);
     if (out) {
-        if (vka_addr(addr, n, NULL, NULL, NULL)) memcpy(out, (const void *)(uintptr_t)addr, (size_t)n);
+        if ((fast && placed) || vka_addr(addr, n, NULL, NULL, NULL)) memcpy(out, (const void *)(uintptr_t)addr, (size_t)n);
         else dm_guest_read_mapped(out, (uintptr_t)addr, (size_t)n);
-    } else if (!vka_addr(addr, n, NULL, NULL, NULL) && dm_guest_unmapped((uintptr_t)addr, n)) return 0;
+    } else if (!(fast && placed) && !vka_addr(addr, n, NULL, NULL, NULL) && dm_guest_unmapped((uintptr_t)addr, n)) return 0;
+    if (fast && !gw_may_overlap_fast(addr, n)) {
+        atomic_fetch_add_explicit(&g_gw_stat_fast_skip, 1, memory_order_relaxed);
+        return 1;
+    }
     pthread_mutex_lock(&g_tmu);
-    uint64_t a = addr, b = a + n, done = vka_done(); uint8_t *c = out; int ok = 1;
+    uint64_t a = addr, b = a + n, done = vka_done(); uint8_t *c = out; int ok = 1, hit = 0;
     for (int i = 0; i < g_ngw; i++) {
         const gw_t *w = &g_gw[i];
         if (w->fence && w->fence <= done) continue;
         if (w->hi <= a || w->lo >= b) continue;
+        hit = 1;
         if (w->kind == GW_OPAQUE) { ok = 0; break; }
         uint64_t lo = w->lo > a ? w->lo : a, hi = w->hi < b ? w->hi : b;
         if (w->kind == GW_COPY) {
@@ -1106,8 +1185,11 @@ int vka_tex_gw_read(uint64_t addr, uint64_t n, void *out) {
         }
     }
     pthread_mutex_unlock(&g_tmu);
+    if (hit) atomic_fetch_add_explicit(&g_gw_stat_hits, 1, memory_order_relaxed);
     return ok;
 }
+int vka_tex_gw_read(uint64_t addr, uint64_t n, void *out) { return gw_read_inner(addr, n, out, 0); }
+int vka_tex_gw_read_placed(uint64_t addr, uint64_t n, void *out) { return gw_read_inner(addr, n, out, 1); }
 // Storage the guest has not mapped (all or part of it): its content as zeros, in a copy (NULL: all mapped). A memory pool is placed memory only once the GPU gets an address
 // in it (vka_mem.c mtl_pool_need); before, placing mapped the whole pool read-write, and Mario Kart World 1.8.0 uploads a texture of a CPU_NO_ACCESS pool whose pages its
 // SDK has not mapped (SIGSEGV in the deswizzle at 0x4074003000, phone m22)
@@ -3728,6 +3810,7 @@ int vka_tex_prepare(VkCommandBuffer cb) {
         }
         #undef GW_TAKES
         g_ngw = k;
+        gw_summary_rebuild_locked();
     }
     TP(3);
     // Tracked images whose pages the CPU wrote since their last upload (a write to a protected page moves the dirty clock, so nothing is scanned while it stands still)
