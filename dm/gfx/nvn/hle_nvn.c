@@ -1195,7 +1195,7 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     if (!o->fenced) { atomic_fetch_add_explicit(&nvn_sync_wait_n[3], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED; }
     if (o->fenced == 4) {   // an acquire sync: its deferred wait (the slot's pacing, the texture's previous present), then the fence it stands for, all within the timeout
         uint64_t t0 = now_ns(), f = 0; int waited = 0, ok = acq_sync_wait(o, timeout, &waited, &f);
-        if (ok && !mtl_wait_acq(f, 0)) {
+        if (ok && f && !mtl_wait_acq(f, 0)) {
             uint64_t el = now_ns() - t0;
             ok = timeout && (timeout == UINT64_MAX || el < timeout) && mtl_wait_acq(f, timeout == UINT64_MAX ? UINT64_MAX : timeout - el);
             waited = 1;
@@ -2093,8 +2093,13 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
     // The slot's release time, its previous present and the fence its sync stands for, taken now: a presentation thread of the game's may present this slot again before the wait runs
     pthread_mutex_lock(&g_acq.mu);
     uint64_t at = *idx < 4 ? o->avail[*idx] : 0, tk = *idx < 4 ? o->ticket[*idx] : 0, pf = *idx < 4 ? o->pfence[*idx] : 0;
+#ifdef __ANDROID__
+    // Its own present releases the image. The first present after it contributes
+    // its submitted rendering fence, without waiting for that other image's copy.
+    if (*idx < 4 && o->successor_fence[*idx] > pf) pf = o->successor_fence[*idx];
+#endif
     pthread_mutex_unlock(&g_acq.mu);
-    uint64_t f = s ? mtl_acquire_fence(pf) : 0;   // the swapchain texture becomes available once the graphics layer says (mtl_acquire_fence)
+    uint64_t f = mtl_acquire_fence(pf);   // the swapchain texture becomes available once the graphics layer says (mtl_acquire_fence)
     if (s) {
         pthread_mutex_lock(&g_acq.mu);
         uint64_t id = nvn_acq_new_locked(&g_acq, o, at, tk, f);
@@ -2105,6 +2110,9 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
     }
     int waited = 0; acq_pace_do(o, at, UINT64_MAX, UINT64_MAX, &waited);   // without a sync object (or a record): waited here, before the index is handed out
     if (tk) acq_present_wait(tk, UINT64_MAX);
+#ifdef __ANDROID__
+    if (!s && f) mtl_wait_acq(f, UINT64_MAX);
+#endif
     if (s) { ((sync_t *)s)->fenced = 2; ((sync_t *)s)->fence = f; }   // fenced 2: an acquire sync, for the wait ledger
     return NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS;
 }
@@ -2680,7 +2688,19 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
         const tex_t *t = CTX(o->tex[idx]); int lc[4]; const int *crop = present_crop(o->crop, (int)t->d.width, (int)t->d.height, lc);
         nvn_cap_present(t, crop);   // DM_NVN_CAPTURE (nvn_capture.inc)
         uint64_t tk = mtl_present(t, present_period(o) / 1e9, crop), pf = mtl_last_fence();
-        pthread_mutex_lock(&g_acq.mu); o->ticket[idx] = tk; o->pfence[idx] = pf; pthread_mutex_unlock(&g_acq.mu);   // read by a later acquire on the game's other thread
+        pthread_mutex_lock(&g_acq.mu);
+#ifdef __ANDROID__
+        for (int i = 0; i < 4; i++) {
+            if (o->ticket[i] && o->ticket[i] < tk && (!o->successor[i] || tk < o->successor[i])) {
+                o->successor[i] = tk;
+                o->successor_fence[i] = pf;
+            }
+        }
+        o->successor[idx] = o->successor_fence[idx] = 0;
+#endif
+        o->ticket[idx] = tk;
+        o->pfence[idx] = pf;
+        pthread_mutex_unlock(&g_acq.mu);
         presented = 1; dm_vi_frame_ticket(g_frame + 1, tk);   // the layer's frame history (hle_vi.c): this frame's own ticket; dump_frame below counts the frame
     }
     gfx_leave();
