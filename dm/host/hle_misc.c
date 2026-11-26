@@ -16,22 +16,21 @@
 // Room for every index the scan accepts (1..2000): Super Smash Bros. Ultimate has 99 DLC, and a cap below the folder count dropped whichever readdir returned last (fighters among them).
 static int g_aoc[2000], g_naoc = -1;
 int dm_aoc_usable(int index);   // hle_fs.c: the index's DM_AOC_DIR entry is there and opens (a [RED] line when it does not)
-static int aoc_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 static void aoc_load(void) {
     if (g_naoc >= 0) return;
     g_naoc = 0;
     const char *e = getenv("DM_AOC_OWNED"), *dir = getenv("DM_AOC_DIR"); const char *why = "no DM_AOC_DIR";
     if (e && !strcmp(e, "0")) why = "DM_AOC_OWNED=0";
     else if (dir && *dir) {
+        unsigned char seen[2001] = {0};
         why = dir; DIR *d = opendir(dir); struct dirent *ent;
-        while (d && (ent = readdir(d)) && g_naoc < (int)(sizeof g_aoc / sizeof *g_aoc)) {
+        while (d && (ent = readdir(d))) {
             char *end; long i = strtol(ent->d_name, &end, 10);
-            if (ent->d_name[0] >= '1' && ent->d_name[0] <= '9' && (!*end || !strcmp(end, ".img") || !strcmp(end, ".nup") || !strcmp(end, ".nsp") || !strcmp(end, ".nx")) && i <= 2000) g_aoc[g_naoc++] = (int)i;
+            if (ent->d_name[0] >= '1' && ent->d_name[0] <= '9' && (!*end || !strcmp(end, ".img") || !strcmp(end, ".nup") || !strcmp(end, ".nsp") || !strcmp(end, ".nx")) && i >= 1 && i <= 2000) seen[i] = 1;
         }
         if (d) closedir(d);
-        qsort(g_aoc, g_naoc, sizeof *g_aoc, aoc_int_cmp);
-        int unique = 0; for (int i = 0; i < g_naoc; i++) if (!i || g_aoc[i] != g_aoc[i - 1]) g_aoc[unique++] = g_aoc[i];
-        g_naoc = unique;   // a legacy directory and its replacement image (or .nup link) report the same DLC once
+        // A legacy directory and its replacement image or container report the same DLC once.
+        for (int i = 1; i <= 2000; i++) if (seen[i]) g_aoc[g_naoc++] = i;
         // Only add-on content that can be read is owned: one that cannot (a .nup without that add-on, a cut-off image, a link to nothing) is a [RED] line from
         // dm_aoc_usable and the game runs as without it, which on hardware it would; reported as owned, the game mounts it and the run stopped there (Forgejo #30)
         int usable = 0; for (int i = 0; i < g_naoc; i++) if (dm_aoc_usable(g_aoc[i])) g_aoc[usable++] = g_aoc[i];
