@@ -181,21 +181,28 @@ static Result domain_request(uint32_t h, uint32_t *m, unsigned cmd, int pid, voi
     d[4] = 0x49434653; d[5] = 0; d[6] = cmd; d[7] = 0;
     return h_sf_Send(h, m, 0x100);
 }
-static unsigned calls;
-static Result counted_answer(sf_req *r) {
-    (void)r;
-    calls++;
+struct counted_session { unsigned calls, closes; };
+static Result counted_answer(sf_req *request) {
+    struct counted_session *session = request->ctx;
+    session->calls++;
     return RES_OK;
+}
+static void counted_close(void *ctx) {
+    struct counted_session *session = ctx;
+    session->closes++;
 }
 
 static void test_shared_session(void) {
     uint32_t m[0x40], dup = 0;
-    uint32_t h = sf_session("count", counted_answer, NULL, NULL);
+    struct counted_session session = {0};
+    uint32_t h = sf_session("count", counted_answer, &session, counted_close);
     CHECK(h_sf_Dup(&dup, h) == RES_OK && dup != h, "duplicate gets its own handle");
     CHECK(g_sf[sf_slot(h)].obj == g_sf[sf_slot(dup)].obj, "duplicates share an owner");
     h_sf_Close(h);
-    CHECK(request(dup, m, 1) == RES_OK && calls == 1, "duplicate works after original closes");
+    CHECK(session.closes == 0, "the shared service stays open");
+    CHECK(request(dup, m, 1) == RES_OK && session.calls == 1, "duplicate works after original closes");
     h_sf_Close(dup);
+    CHECK(session.closes == 1, "closing the last handle destroys the service once");
 }
 
 int main(void) {
