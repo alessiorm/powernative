@@ -262,7 +262,7 @@ static _Atomic int g_wb_spans;
 // place, but a write into one is only counted, never waited for: by what the read in place was (uniform, storage, vertex, index, indirect, copy source, buffer texture)
 // and, once per range and answer, the range's bytes. That is what a ring of copies of the blocks WB=4 leaves open would copy a frame (DKB flickers there under WB_AUTO,
 // 2026-11-25). Every 128 answers one line per kind
-static _Atomic int g_wb_census, g_wb_census_log, g_wb_ring_beside; static _Atomic uint64_t g_wb_ring_new, g_wb_ring_marked; static _Atomic uint64_t g_wb_answer, g_cs_faults[WBK_N], g_cs_bytes[WBK_N], g_cs_beside;
+static _Atomic int g_wb_census, g_wb_census_log, g_wb_ring_beside, g_wb_ring_gwo_wait; static _Atomic uint64_t g_wb_ring_new, g_wb_ring_marked, g_wb_ring_gwo_faults, g_wb_ring_gwo_waits, g_wb_ring_gwo_wait_ns; static _Atomic uint64_t g_wb_answer, g_cs_faults[WBK_N], g_cs_bytes[WBK_N], g_cs_beside;
 static int wb_census_note(wb_ent *e, uintptr_t a) {   // signal-safe: 1 = counted (the fault does not wait)
     if (!atomic_load_explicit(&g_wb_census, memory_order_relaxed)) return 0;
     int n = atomic_load(&e->nr); uint64_t ans = atomic_load_explicit(&g_wb_answer, memory_order_relaxed);
@@ -351,13 +351,21 @@ static void wb_fault(uintptr_t a, int prot, const range_t *pr, uintptr_t rlo, ui
     if (!e || !done || !fo || nvn_dirty_wb_nowait) return;
     if (atomic_load_explicit(&g_wb_spans, memory_order_relaxed) && !wb_span_hit(e, rlo, rhi)) { atomic_fetch_add(&g_wb_spared, 1); return; }   // (DM_NVN_WB_SPANS: none of its read bytes go free)
     uint64_t f = fo(atomic_load(&e->sub));
-    if (!f || done() >= f) return;   // the GPU is through with it
-    if (wb_census_note(e, a)) return;   // DM_NVN_WB_CENSUS: counted, not waited for, not made hot
+    int gwo = atomic_load_explicit(&e->gwo, memory_order_relaxed), cs = atomic_load_explicit(&g_wb_census, memory_order_relaxed);
+    uint64_t fg = cs && gwo ? fo(atomic_load(&e->gsub)) : 0, fw = fg > f ? fg : f, d = done();
+    if (!fw || d >= fw) return;   // the GPU is through with it
+    if (cs && gwo) {
+        atomic_fetch_add(&g_wb_ring_gwo_faults, 1);
+        if (!atomic_load_explicit(&g_wb_ring_gwo_wait, memory_order_relaxed)) { if (f && d < f) wb_census_note(e, a); return; }   // DM_NVN_WB_RING_GWO_WAIT=1 (live, default 0): wait instead of skipping uncopied GPU-written blocks
+        f = fw;
+    } else if (wb_census_note(e, a)) return;   // DM_NVN_WB_CENSUS: counted, not waited for, not made hot
     atomic_store(&e->hot, 1);
     if (prot) { atomic_fetch_add(prot == 2 ? &e->pwh : &e->pw, 1); atomic_store(&e->pwa, a); if (pr) { atomic_store(&e->pwb, pr->base); atomic_store(&e->pwe, pr->end); } }
     uint64_t t0 = plat_abs_time(), ns = 0;
     for (unsigned n = 1; done() < f; n++) { if (!(n & 63) && (ns = (plat_abs_time() - t0) * g_tb.numer / g_tb.denom) > 250000000ull) break; sched_yield(); }
-    atomic_fetch_add(&g_wb_waits, 1); atomic_fetch_add(&g_wb_wait_ns, (plat_abs_time() - t0) * g_tb.numer / g_tb.denom);
+    uint64_t wns = (plat_abs_time() - t0) * g_tb.numer / g_tb.denom;
+    atomic_fetch_add(&g_wb_waits, 1); atomic_fetch_add(&g_wb_wait_ns, wns);
+    if (cs && gwo) { atomic_fetch_add(&g_wb_ring_gwo_waits, 1); atomic_fetch_add(&g_wb_ring_gwo_wait_ns, wns); }
 }
 static void wb_protect(const wb_ent *e) {   // under g_slot_mu: the block's NONE pages in the range holding its address -> WB
     uintptr_t a = atomic_load(&e->addr), b = atomic_load(&e->blk) << WB_SHIFT, be = b + ((uintptr_t)1 << WB_SHIFT);
@@ -386,7 +394,7 @@ void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_
     { const char *sp = getenv("DM_NVN_WB_SPANS"); atomic_store_explicit(&g_wb_spans, sp && *sp == '1', memory_order_relaxed); }   // (live: ctl.txt sets the environment)
     { const char *ce = getenv("DM_NVN_WB_CENSUS"), *rg = getenv("DM_NVN_WB_RING"); int cs = ce && *ce == '1', ring = rg && *rg && *rg != '0';
       atomic_store_explicit(&g_wb_census, cs || ring, memory_order_relaxed); atomic_store_explicit(&g_wb_census_log, cs, memory_order_relaxed); atomic_fetch_add(&g_wb_answer, 1);
-      const char *bs = getenv("DM_NVN_WB_RING_BESIDE"); atomic_store_explicit(&g_wb_ring_beside, bs && *bs == '1', memory_order_relaxed); }   // (the ring marks the blocks the same way, without the log)
+      const char *bs = getenv("DM_NVN_WB_RING_BESIDE"), *gw = getenv("DM_NVN_WB_RING_GWO_WAIT"); atomic_store_explicit(&g_wb_ring_beside, bs && *bs == '1', memory_order_relaxed); atomic_store_explicit(&g_wb_ring_gwo_wait, gw && *gw == '1', memory_order_relaxed); }   // (the ring marks the blocks the same way, without the log)
     if (!g_pg || !atomic_load(&g_nr)) return;
     uint64_t d = done(), arms = atomic_fetch_add(&g_wb_arms, 1) + 1;
     pthread_mutex_lock(&g_slot_mu);
@@ -405,7 +413,10 @@ void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_
             w ? wn / 1e6 / (double)w : 0.0, wn / 1e6 / 128.0, nb, nh, atomic_load(&g_wb_full) ? " (table full)" : "");
         LOG("write barrier (DM_NVN_WB): faults in a range read in place %llu, beside one in its 64 KB block %llu; not waited for (DM_NVN_WB_SPANS=%d) %llu", (unsigned long long)atomic_exchange(&g_wb_in, 0), (unsigned long long)atomic_exchange(&g_wb_out, 0),
             atomic_load(&g_wb_spans), (unsigned long long)atomic_exchange(&g_wb_spared, 0));
-        { const char *rg = getenv("DM_NVN_WB_RING"); if (rg && *rg && *rg != '0') LOG("write barrier ring (DM_NVN_WB_RING): %llu blocks newly marked in the last 128 early answers, %llu marked in all", (unsigned long long)atomic_exchange(&g_wb_ring_new, 0), (unsigned long long)atomic_load(&g_wb_ring_marked)); }
+        { uint64_t gf = atomic_exchange(&g_wb_ring_gwo_faults, 0), gw = atomic_exchange(&g_wb_ring_gwo_waits, 0), gwn = atomic_exchange(&g_wb_ring_gwo_wait_ns, 0);
+          const char *rg = getenv("DM_NVN_WB_RING"); if (rg && *rg && *rg != '0') LOG("write barrier ring (DM_NVN_WB_RING): %llu blocks newly marked in the last 128 early answers, %llu marked in all; gwo faults %llu, waits %llu (%.2f ms an answer, GWO_WAIT=%d)",
+              (unsigned long long)atomic_exchange(&g_wb_ring_new, 0), (unsigned long long)atomic_load(&g_wb_ring_marked),
+              (unsigned long long)gf, (unsigned long long)gw, gwn / 1e6 / 128.0, atomic_load_explicit(&g_wb_ring_gwo_wait, memory_order_relaxed)); }
         if (atomic_load(&g_wb_census_log)) {
             static const char *const kn[WBK_N] = {"unknown", "uniform", "storage", "vertex", "index", "indirect", "copy source", "buffer texture"};
             char cb[600]; int co = 0; double kb_all = 0;

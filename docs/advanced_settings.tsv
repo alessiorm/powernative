@@ -333,6 +333,7 @@ DM_NVN_WB_CENSUS	developer	Diagnostics			text			both
 DM_NVN_WB_COPY	developer	Graphics			text			both							
 DM_NVN_WB_RING	developer	Graphics			text			both							
 DM_NVN_WB_RING_BESIDE	developer	Graphics			text			both							
+DM_NVN_WB_RING_GWO_WAIT	developer	Graphics			text			both							
 DM_NVN_WB_SPANS	developer	Graphics			text			both							
 DM_NVN_XV	developer	Graphics			text			both							
 DM_NVN_ZBLOCK	developer	Diagnostics			text			both							
