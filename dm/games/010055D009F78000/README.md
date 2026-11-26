@@ -80,6 +80,7 @@ General host changes first needed here; each applies to every game:
 - **Lighting that alternated between lit and unlit frames on an iPhone** (one of the light list's two copies sits at a pool offset the phone's linear-texture alignment rejects, read as zeros; `tbuf_rows_copy`): [Buffer texture rows at a pool offset the device will not view](../../../docs/reference/rendering.md#buffer-texture-rows-at-a-pool-offset-the-device-will-not-view).
 - **GLSLC 0x848 / 0x850 controls and headerless compute code** (`glslc_shaders`) and the **SPKG / LINKDATA reader** (`kt_shaders`): [SPKG packages in KTGL LINKDATA](../../../docs/reference/shaders.md#spkg-packages-in-ktgl-linkdata).
 - **Yield back-off** and the **yield-progress rule** (`thr_yield`; this game's limiter is a poll that keeps its registers): [development.md, Power](../../../docs/development.md#power).
+- **A one-player game's rumble on the controller last used** (`vib_pick`; the AYN Thor itself vibrated beside the Joy-Cons played on): [A one-player game's rumble on every merged controller](../../../docs/reference/services.md#a-one-player-games-rumble-on-every-merged-controller).
 
 ## Open
 
