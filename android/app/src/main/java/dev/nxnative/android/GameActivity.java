@@ -1269,6 +1269,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (relaunch) env.add("DM_RELAUNCH=1");
         else if (i.hasExtra("prev_program") && prev >= 0) {
             env.add("DM_PREV_PROGRAM=" + prev);
+            String users = i.getStringExtra("open_users");
+            if (users != null && users.matches("[0-9a-f]{1,2}")) env.add("DM_OPEN_USERS=" + users);
             if (lp != null && !lp.isEmpty()) env.add("DM_LAUNCH_PARAM=" + lp);
         }
         if (program > 0 || i.hasExtra("prev_program") || relaunch) {
@@ -1282,7 +1284,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
      * The host hands over to program index (ProgramSwitch.handoff, on the UI thread; the host ends when this returns): the parameters out of the host's record, the request
      * for Home, then Home starts and this screen goes. The host's own graceful exit ends the process, so the save's commits finish; Home starts the program once it is gone
      */
-    void programHandoff(int index, int prev, String note) {
+    void programHandoff(int index, int prev, int users, String note) {
         String id = titleId();
         android.content.Intent i = getIntent();
         byte[] rec = null;
@@ -1296,6 +1298,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         req.put("title_id", id); req.put("name", String.valueOf(i.getStringExtra("name"))); req.put("game", i.getStringExtra("game")); req.put("pack", i.getStringExtra("pack"));
         req.put("program", String.valueOf(index)); req.put("prev", String.valueOf(prev)); req.put("relaunch", prev < 0 ? "1" : "0");
         req.put("param", prev < 0 ? "" : pf.getPath()); req.put("frontend", i.getBooleanExtra("frontend", false) ? "1" : "0");
+        if (prev >= 0 && users > 0 && users < 256) req.put("open_users", Integer.toHexString(users));
         if (note != null) req.put("note", note);
         req.put("pid", String.valueOf(android.os.Process.myPid())); req.put("time", String.valueOf(System.currentTimeMillis()));
         try { java.nio.file.Files.write(ProgramSwitch.request(this).toPath(), ProgramSwitch.format(req).getBytes(java.nio.charset.StandardCharsets.UTF_8)); }

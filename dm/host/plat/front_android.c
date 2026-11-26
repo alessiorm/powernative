@@ -29,6 +29,8 @@ void nxhost_program_callback(nxhost_program_fn fn, void *ctx) {
     atomic_store(&g_pg_ctx, ctx); atomic_store(&g_pg_fn, fn);
     LOG("front end: a program switch goes to the launcher%s", fn ? "" : " (none: the program just ends)");
 }
+unsigned dm_oe_handoff_users(void);
+NXHOST_API unsigned nxhost_program_open_users(void) { return dm_oe_handoff_users(); }
 void front_program_handoff(int index, const char *name) {
     nxhost_program_fn fn = atomic_load(&g_pg_fn);
     int prev; const char *note; dm_oe_handoff(&prev, &note);

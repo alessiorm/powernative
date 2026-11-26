@@ -178,6 +178,9 @@ static const char *prog_name(int index) {   // the profile's name of a program o
 #endif
     (void)index; return NULL;
 }
+unsigned dm_account_pushed_users(void);
+static _Atomic unsigned g_handoff_users;
+unsigned dm_oe_handoff_users(void) { return g_handoff_users; }
 static _Atomic int g_handoff_prev = -1;   // the program the next one names as its previous (-1 for a relaunch, as from HOME), for the front end (dm_oe_handoff)
 static const char *_Atomic g_handoff_note;   // why this program hands over, when it is not the game's own call (dm_program_refuse): the front end tells the player
 void dm_oe_handoff(int *prev, const char **note) { if (prev) *prev = g_handoff_prev; if (note) *note = g_handoff_note; }
@@ -199,6 +202,7 @@ static void oe_start(int index, const void *param, size_t n, int relaunch) {
         FILE *fp = fopen(rec, "wb"); int32_t i32 = ix;
         if (!fp || fwrite(&i32, 4, 1, fp) != 1 || (n && fwrite(param, n, 1, fp) != 1)) LOG("[RED] %s: cannot write DM_EXEC_OUT %s", call, rec);
         if (fp) fclose(fp);
+        g_handoff_users = relaunch || ix != index || g_handoff_note ? 0 : dm_account_pushed_users();
         g_handoff_prev = relaunch ? -1 : cur;
         LOG("%s: program %d recorded, this program ends", call, ix);
         front_program_handoff(ix, prog_name(ix));

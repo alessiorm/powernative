@@ -49,7 +49,7 @@ final class ProgramSwitch {
     static volatile GameActivity screen;
 
     /** nxlaunch.c, on a thread attached for the call while the guest thread waits: the screen does its part on the UI thread, and the host ends when this returns */
-    static void handoff(int index, int prev, byte[] note) {
+    static void handoff(int index, int prev, int users, byte[] note) {
         GameActivity a = screen;
         for (int i = 0; a == null && i < 40; i++) {   // a host that hands over at once (a refused program) may call before the screen took the run (GameActivity sets screen after Native.start)
             try { Thread.sleep(50); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
@@ -60,7 +60,7 @@ final class ProgramSwitch {
         CountDownLatch done = new CountDownLatch(1);
         String n = note == null ? null : new String(note, StandardCharsets.UTF_8);
         new Handler(Looper.getMainLooper()).post(() -> {
-            try { s.programHandoff(index, prev, n); }
+            try { s.programHandoff(index, prev, users, n); }
             catch (RuntimeException e) { Log.w(TAG, "program switch: " + e); }
             finally { done.countDown(); }
         });
@@ -109,7 +109,11 @@ final class ProgramSwitch {
                 .putExtra("program", Integer.parseInt(req.get("program")));
         if ("1".equals(req.get("frontend"))) i.putExtra("frontend", true);
         if ("1".equals(req.get("relaunch"))) i.putExtra("relaunch", true);
-        else i.putExtra("prev_program", Integer.parseInt(req.getOrDefault("prev", "-1")));
+        else {
+            i.putExtra("prev_program", Integer.parseInt(req.getOrDefault("prev", "-1")));
+            String users = req.getOrDefault("open_users", "");
+            if (users.matches("[0-9a-f]{1,2}")) i.putExtra("open_users", users);
+        }
         String lp = req.getOrDefault("param", "");
         if (!lp.isEmpty()) i.putExtra("launch_param", lp);
         String note = req.getOrDefault("note", "");

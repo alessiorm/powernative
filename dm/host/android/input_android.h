@@ -89,6 +89,7 @@ int android_controller_support(const void *arg, int *count);   // host-internal 
 // Without a callback the program just ends
 typedef void (*nxhost_program_fn)(void *ctx, int index, int prev, const char *note);
 NXHOST_API void nxhost_program_callback(nxhost_program_fn fn, void *ctx);
+NXHOST_API unsigned nxhost_program_open_users(void);
 
 // ---- Lifecycle ----
 // event: 0 onPause, 1 onStop, 2 onStart (after onStop), 3 onResume, 4 pause, 5 continue. The app is suspended while it is stopped (1 until 2) or paused (4 until 5):

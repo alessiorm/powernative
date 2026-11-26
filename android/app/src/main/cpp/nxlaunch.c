@@ -79,6 +79,7 @@ void nxhost_fps_hold60_set(int on);   // hle_fpslock.c: a steps framework held a
 #pragma weak nxhost_ctrl_state
 #pragma weak nxhost_ctrl_button
 #pragma weak nxhost_program_callback
+#pragma weak nxhost_program_open_users
 
 // ---- Log: the host's stdout and stderr go straight into the log file (nothing is lost when the process dies), and a thread copies new lines to logcat ----
 // At the end of the file the thread sleeps until the file is written (inotify IN_MODIFY), not on a 20 ms timer: the timer woke it 50 times a second for the whole game,
@@ -308,18 +309,18 @@ JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_ctrlButton(JNIEnv *env, 
 // game's screen again with that program once this process is gone; called the way the input box is (a thread of this shim attached for the call while the guest thread waits).
 // The host ends when this returns ----
 static jclass g_ps_class; static jmethodID g_ps_handoff;
-typedef struct { int index, prev; const char *note; } prog_req;
+typedef struct { int index, prev; unsigned users; const char *note; } prog_req;
 static void *program_thread(void *p) {
     prog_req *q = p; JNIEnv *env = NULL; JavaVMAttachArgs a = {JNI_VERSION_1_6, "nxprogram", NULL};
     if ((*g_vm)->AttachCurrentThread(g_vm, &env, &a) != JNI_OK) { fprintf(stderr, "[RED] [nxlaunch] program switch: cannot attach to the VM\n"); return NULL; }
     jbyteArray note = q->note ? jbytes(env, q->note) : NULL;
-    (*env)->CallStaticVoidMethod(env, g_ps_class, g_ps_handoff, (jint)q->index, (jint)q->prev, note);
+    (*env)->CallStaticVoidMethod(env, g_ps_class, g_ps_handoff, (jint)q->index, (jint)q->prev, (jint)q->users, note);
     if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionDescribe(env); (*env)->ExceptionClear(env); fprintf(stderr, "[RED] [nxlaunch] program switch: ProgramSwitch.handoff threw\n"); }
     (*g_vm)->DetachCurrentThread(g_vm);
     return NULL;
 }
 static void program_handoff(void *ctx, int index, int prev, const char *note) {
-    (void)ctx; prog_req q = {index, prev, note}; pthread_t t;
+    (void)ctx; prog_req q = {index, prev, nxhost_program_open_users ? nxhost_program_open_users() : 0, note}; pthread_t t;
     int e = pthread_create(&t, NULL, program_thread, &q);
     if (e) { fprintf(stderr, "[RED] [nxlaunch] program switch: cannot start its thread: %s\n", strerror(e)); return; }
     pthread_join(t, NULL);
@@ -327,7 +328,7 @@ static void program_handoff(void *ctx, int index, int prev, const char *note) {
 static void program_setup(JNIEnv *env) {
     if (!nxhost_program_callback) { fprintf(stderr, "[nxlaunch] program switch: not in this host (a switch ends the game)\n"); return; }
     jclass k = (*env)->FindClass(env, "dev/nxnative/android/ProgramSwitch");
-    jmethodID m = k ? (*env)->GetStaticMethodID(env, k, "handoff", "(II[B)V") : NULL;
+    jmethodID m = k ? (*env)->GetStaticMethodID(env, k, "handoff", "(III[B)V") : NULL;
     if (!m || (!g_vm && (*env)->GetJavaVM(env, &g_vm) != JNI_OK)) { (*env)->ExceptionClear(env); fprintf(stderr, "[RED] [nxlaunch] program switch: no ProgramSwitch.handoff: a switch ends the game\n"); return; }
     g_ps_class = (*env)->NewGlobalRef(env, k); g_ps_handoff = m;
     nxhost_program_callback(program_handoff, NULL);
