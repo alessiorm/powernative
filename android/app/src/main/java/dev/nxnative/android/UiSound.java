@@ -58,8 +58,10 @@ final class UiSound {
     static void select(Context c) { if (Prefs.uiSounds(c)) play(c, select, 1f); }
 
     private static void play(Context c, int id, float vol) {
+        float g = vol * AppVolume.gain(Prefs.volume(c));
+        if (g <= 0f) return;
         init(c);
-        if (loaded && id != 0) pool.play(id, vol, vol, 1, 0, 1f);
+        if (loaded && id != 0) pool.play(id, g, g, 1, 0, 1f);
     }
 
     /** Copies the sound the user picked; false when it cannot be read as audio */

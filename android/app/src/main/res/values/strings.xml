@@ -69,6 +69,7 @@
     <string name="common_help">Help</string>
     <string name="common_hide">Hide</string>
     <string name="common_import_pack">Import pack…</string>
+    <string name="common_muted">Muted</string>
     <string name="common_not_in_this_app_version">Not in this app version</string>
     <string name="common_on_screen_controls">On-screen controls</string>
     <string name="common_open_settings">Open settings</string>
@@ -92,6 +93,7 @@
     <string name="common_upscaler">Upscaler</string>
     <string name="common_use_fast_cores">Use fast cores</string>
     <string name="common_users">Users</string>
+    <string name="common_volume">Volume</string>
 
     <!-- Home, the dock, adding and removing a game -->
     <string name="home_a_command_from_another_app">A command from another app was ignored (Settings › ADB control is off)</string>
@@ -242,6 +244,7 @@
     <string name="settings_ui_sounds">UI sounds</string>
     <string name="settings_update">Update</string>
     <string name="settings_updates">Updates</string>
+    <string name="settings_volume_note">All games and UI sounds; each game can override this.</string>
     <string name="settings_what_s_new">What\'s new</string>
     <string name="settings_while_home_shows_a_game">While Home shows a game being prepared</string>
     <string name="settings_xbox_button_label_swap">Xbox button label swap</string>

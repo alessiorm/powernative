@@ -58,6 +58,7 @@
     <string name="common_help">Ayuda</string>
     <string name="common_hide">Ocultar</string>
     <string name="common_import_pack">Importar paquete…</string>
+    <string name="common_muted">Silenciado</string>
     <string name="common_not_in_this_app_version">No está en esta versión de la app</string>
     <string name="common_on_screen_controls">Controles en pantalla</string>
     <string name="common_open_settings">Abrir ajustes</string>
@@ -81,6 +82,7 @@
     <string name="common_upscaler">Escalador</string>
     <string name="common_use_fast_cores">Usar núcleos rápidos</string>
     <string name="common_users">Usuarios</string>
+    <string name="common_volume">Volumen</string>
     <string name="home_a_command_from_another_app">Se ignoró un comando de otra app (Ajustes › Control ADB está desactivado)</string>
     <string name="home_a_dump_folder_copied_into">Una carpeta de volcado (copiada en la app: una carpeta necesita acceso a Todos los archivos para leerse donde está)</string>
     <string name="home_a_shortcut_that_starts_this">Un acceso directo que inicia este juego</string>
@@ -228,6 +230,7 @@
     <string name="settings_ui_sounds">Sonidos de la interfaz</string>
     <string name="settings_update">Actualizar</string>
     <string name="settings_updates">Actualizaciones</string>
+    <string name="settings_volume_note">Todos los juegos y sonidos de la interfaz; cada juego puede anular esto.</string>
     <string name="settings_what_s_new">Novedades</string>
     <string name="settings_while_home_shows_a_game">Mientras Inicio muestra un juego en preparación</string>
     <string name="settings_xbox_button_label_swap">Intercambio de etiquetas de botones Xbox</string>

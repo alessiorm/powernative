@@ -107,6 +107,16 @@ final class Prefs {
     static void rumbleOwn(Context c, String titleId, Boolean on) {
         if (on == null) of(c).edit().remove(gameKey("rumble", titleId)).commit(); else rumble(c, titleId, on);
     }
+    /** App volume in percent (0..100, AppVolume): the main screen's default (100), then each game's own */
+    static int volume(Context c) { return AppVolume.clamp(of(c).getInt("app_volume", AppVolume.DEFAULT)); }
+    static void volumeDefault(Context c, int pct) { of(c).edit().putInt("app_volume", AppVolume.clamp(pct)).commit(); }
+    static int volume(Context c, String titleId) { return AppVolume.clamp(of(c).getInt(gameKey("app_volume", titleId), volume(c))); }
+    static void volume(Context c, String titleId, int pct) { of(c).edit().putInt(gameKey("app_volume", titleId), AppVolume.clamp(pct)).commit(); }
+    static boolean ownVolume(Context c, String titleId) { return of(c).contains(gameKey("app_volume", titleId)); }
+    /** null: back to the default (the main screen's value) */
+    static void volumeOwn(Context c, String titleId, Integer pct) {
+        if (pct == null) of(c).edit().remove(gameKey("app_volume", titleId)).commit(); else volume(c, titleId, pct);
+    }
     /** Use fast cores (Native.pinThreads): the main screen's default (off: not measured yet, and it may work against the ADPF hint session of vka_perf.c), then each game's own */
     static boolean pinThreads(Context c) { return of(c).getBoolean("pin_threads", false); }
     static void pinThreadsDefault(Context c, boolean on) { of(c).edit().putBoolean("pin_threads", on).commit(); }

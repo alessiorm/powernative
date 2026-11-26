@@ -58,6 +58,7 @@
     <string name="common_help">Hilfe</string>
     <string name="common_hide">Ausblenden</string>
     <string name="common_import_pack">Paket importieren…</string>
+    <string name="common_muted">Stumm</string>
     <string name="common_not_in_this_app_version">Nicht in dieser App-Version</string>
     <string name="common_on_screen_controls">Bildschirmsteuerung</string>
     <string name="common_open_settings">Einstellungen öffnen</string>
@@ -81,6 +82,7 @@
     <string name="common_upscaler">Upscaler</string>
     <string name="common_use_fast_cores">Schnelle Kerne verwenden</string>
     <string name="common_users">Nutzer</string>
+    <string name="common_volume">Lautstärke</string>
     <string name="home_a_command_from_another_app">Ein Befehl einer anderen App wurde ignoriert (Einstellungen › ADB-Steuerung ist aus)</string>
     <string name="home_a_dump_folder_copied_into">Ein Dump-Ordner (in die App kopiert: Ein Ordner braucht Zugriff auf alle Dateien, um dort gelesen zu werden, wo er liegt)</string>
     <string name="home_a_shortcut_that_starts_this">Eine Verknüpfung, die dieses Spiel startet</string>
@@ -227,6 +229,7 @@
     <string name="settings_ui_sounds">UI-Sounds</string>
     <string name="settings_update">Update</string>
     <string name="settings_updates">Updates</string>
+    <string name="settings_volume_note">Alle Spiele und UI-Töne; jedes Spiel kann dies überschreiben.</string>
     <string name="settings_what_s_new">Neuigkeiten</string>
     <string name="settings_while_home_shows_a_game">Solange Home ein Spiel zeigt, das vorbereitet wird</string>
     <string name="settings_xbox_button_label_swap">Xbox-Tastenbeschriftung tauschen</string>

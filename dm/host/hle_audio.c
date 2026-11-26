@@ -54,6 +54,52 @@ typedef struct {
 static aout *g_aos[AOMAX];
 static pthread_mutex_t g_aos_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_suspended;
+static _Atomic uint64_t g_master_vol = 0x3f800000ull;   // bit 32: initialized (DM_AUDIO_VOLUME or dm_audio_set_volume); low 32 bits: gain float (1.0 default)
+
+static float master_vol_clamp(float gain) {
+    if (!(gain > 0.f)) return 0.0f;
+    if (gain >= 1.f) return 1.0f;
+    return gain;
+}
+
+static float master_vol_parse_env(const char *e) {
+    if (!e || !*e) return 1.0f;
+    char *end = NULL;
+    long pct = strtol(e, &end, 10);
+    if (end == e) return 1.0f;
+    for (int i = 0; i < 8 && (*end == ' ' || *end == '\t'); i++) end++;
+    if (*end != '\0') return 1.0f;
+    if (pct <= 0) return 0.0f;
+    if (pct >= 100) return 1.0f;
+    return (float)pct / 100.0f;
+}
+
+static uint32_t master_vol_bits(void) {
+    uint64_t cur = atomic_load_explicit(&g_master_vol, memory_order_acquire);
+    if ((cur >> 32) == 0) {
+        float g = master_vol_parse_env(getenv("DM_AUDIO_VOLUME"));
+        uint32_t bits; memcpy(&bits, &g, 4);
+        uint64_t next = (1ull << 32) | bits;
+        if (!atomic_compare_exchange_strong_explicit(&g_master_vol, &cur, next,
+                memory_order_acq_rel, memory_order_acquire)) {
+            return (uint32_t)cur;
+        }
+        return bits;
+    }
+    return (uint32_t)cur;
+}
+
+void dm_audio_set_volume(float gain) {
+    float g = master_vol_clamp(gain);
+    uint32_t bits; memcpy(&bits, &g, 4);
+    atomic_store_explicit(&g_master_vol, (1ull << 32) | bits, memory_order_release);
+}
+
+float dm_audio_get_volume(void) {
+    uint32_t bits = master_vol_bits();
+    float g; memcpy(&g, &bits, 4);
+    return g;
+}
 static aout *ao(const void *g) { aout *a = objmap_get(g); if (!a) die("AudioOut %p was not created by the host", g); return a; }
 // the call site as "module+offset"; "host" when the host itself calls (in-process audio renderer)
 static const char *site(void *lr, char *buf, size_t n) {
@@ -120,9 +166,15 @@ static uint64_t pull_x(aout *a, uint8_t *dst, uint64_t n, int pad) {   // pad 0 
     }
     uint64_t ns = (n0 - (pad ? 0 : n)) / 2;   // the samples taken (all n0 when padded)
     uint32_t vb = atomic_load_explicit(&a->vol, memory_order_relaxed);
-    if (vb != 0x3f800000u) {   // the output's volume (SetAudioOutVolume), as the audout session applies it to the PCM16 it plays; saturating
-        float v; memcpy(&v, &vb, 4);
-        for (uint64_t i = 0; i < ns; i++) { float x = s16[i] * v; s16[i] = (int16_t)(x > 32767.f ? 32767.f : x < -32768.f ? -32768.f : x); }
+    uint32_t mb = master_vol_bits();
+    if (vb != 0x3f800000u || mb != 0x3f800000u) {   // output volume (SetAudioOutVolume) and/or host master volume; saturating
+        float v, m; memcpy(&v, &vb, 4); memcpy(&m, &mb, 4);
+        float g = v * m;
+        if (g <= 0.f) {
+            memset(s16, 0, ns * sizeof *s16);
+        } else {
+            for (uint64_t i = 0; i < ns; i++) { float x = s16[i] * g; s16[i] = (int16_t)(x > 32767.f ? 32767.f : x < -32768.f ? -32768.f : x); }
+        }
     }
     if (released) {
         if (a->event) notify_release(a);   // the notify thread only signals the guest's event: outputs without one (the host's renderer output, games that poll) need no wake-up

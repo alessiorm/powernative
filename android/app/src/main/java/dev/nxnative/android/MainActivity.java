@@ -797,6 +797,16 @@ public final class MainActivity extends Activity {
         look.addView(lay.view);
         look.addView(new Ui.Setting(this, "🔊", Tx.s(R.string.settings_ui_sounds), null).toggle(this, Prefs.uiSounds(this), (b, on) -> { Prefs.uiSounds(this, on); if (on) UiSound.select(this); })
                 .value(Tx.s(R.string.settings_a_tick_when_the_focus)).view);
+        Ui.Setting vol = new Ui.Setting(this, "🔉", Tx.s(R.string.common_volume), null).chevron(this);
+        vol.note(Tx.s(R.string.settings_volume_note)).value(AppVolume.label(Prefs.volume(this)));
+        vol.view.setOnClickListener(v -> StepSlider.dialog(this, Tx.s(R.string.common_volume), "", AppVolume.names(),
+                AppVolume.stepOf(Prefs.volume(this)), AppVolume.label(AppVolume.MIN), AppVolume.label(AppVolume.MAX), null, true,
+                i -> {
+                    int pct = AppVolume.pctOfStep(i);
+                    Prefs.volumeDefault(this, pct);
+                    vol.value(AppVolume.label(pct));
+                }, () -> {}));
+        look.addView(vol.view);
         Ui.Setting snd = new Ui.Setting(this, "🎵", Tx.s(R.string.settings_my_sound), null).chevron(this);
         snd.view.setOnClickListener(v -> {
             if (UiSound.custom(this).isFile()) new PadFocus.Builder(this).setTitle(Tx.s(R.string.settings_my_sound)).setItems(new String[]{Tx.s(R.string.settings_pick_another_sound), Tx.s(R.string.settings_use_the_built_in_sounds)}, (d, w) -> {

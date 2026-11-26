@@ -58,6 +58,7 @@
     <string name="common_help">Aiuto</string>
     <string name="common_hide">Nascondi</string>
     <string name="common_import_pack">Importa pacchetto…</string>
+    <string name="common_muted">Disattivato</string>
     <string name="common_not_in_this_app_version">Non in questa versione dell\'app</string>
     <string name="common_on_screen_controls">Comandi su schermo</string>
     <string name="common_open_settings">Apri impostazioni</string>
@@ -81,6 +82,7 @@
     <string name="common_upscaler">Upscaler</string>
     <string name="common_use_fast_cores">Usa i core veloci</string>
     <string name="common_users">Utenti</string>
+    <string name="common_volume">Volume</string>
     <string name="home_a_command_from_another_app">Un comando di un\'altra app è stato ignorato (Impostazioni › Controllo ADB è disattivato)</string>
     <string name="home_a_dump_folder_copied_into">Una cartella di dump (copiata nell\'app: una cartella ha bisogno dell\'accesso a tutti i file per essere letta dov\'è)</string>
     <string name="home_a_shortcut_that_starts_this">Un collegamento che avvia questo gioco</string>
@@ -228,6 +230,7 @@
     <string name="settings_ui_sounds">Suoni dell\'interfaccia</string>
     <string name="settings_update">Aggiornamento</string>
     <string name="settings_updates">Aggiornamenti</string>
+    <string name="settings_volume_note">Tutti i giochi e i suoni dell\'interfaccia; ogni gioco può ignorare questa impostazione.</string>
     <string name="settings_what_s_new">Novità</string>
     <string name="settings_while_home_shows_a_game">Mentre Home mostra un gioco in preparazione</string>
     <string name="settings_xbox_button_label_swap">Scambio etichette tasti Xbox</string>
