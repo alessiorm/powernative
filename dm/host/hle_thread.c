@@ -872,6 +872,10 @@ static void yield_for(thr_t *me, uint64_t run_ns) {
 // With sched_yield on each such yield (about 200,000 a second) it was 108–121% of a core and 0.38–0.70 W.
 // A loop that waits at two yields comes back to the registers of the yield before last: Hades' NetworkPollThread (main+0x27aaa0) yields between its passes (w23 = 0) and once
 // in each pass's wait for the nifm request (w23 = 2,000, its retry count), and spun a host core as one that moved on at every yield
+static uint64_t poll_mix(uint64_t sig, uint64_t value) {
+    return (sig ^ value) * 0x100000001b3ull;
+}
+
 static void thr_yield(thr_t *me, const uint64_t *regs) {
     if (!me) { sched_yield(); return; }
     uint64_t y0 = now_ns(), sig = 0xcbf29ce484222325ull;
@@ -922,10 +926,36 @@ static int64_t poll_wait_begin(int64_t ns) {
     return (int64_t)bo;
 }
 // After the wait (ns: the guest's timeout): a signalled wait ends the run, the loop moves on
-static void poll_wait_end(int64_t ns, int64_t r) {
-    if (ns <= 0 || ns >= 20000 || dm_detclock_enabled()) return;
-    thr_t *me = pthread_getspecific(g_keythr); if (!me) return;
-    if (r == R_TIMEOUT) me->poll_ret = now_ns(); else me->yrun_svc = 0;
+static void poll_wait_end(int64_t ns, int64_t r, const uint64_t *regs, uint64_t target) {
+    if (ns < 0 || ns >= 20000 || dm_detclock_enabled()) return;
+    thr_t *me = pthread_getspecific(g_keythr);
+    if (!me) return;
+    if (r != R_TIMEOUT) { me->yrun_svc = 0; return; }
+    uint64_t now = now_ns();
+    if (!ns) {
+        // A zero-timeout request remains a poll. Back off only after it returns,
+        // and distinguish a loop polling different addresses or handle sets.
+        uint64_t sig = poll_mix(poll_mix(0xcbf29ce484222325ull, target), regs[30]);
+        for (int i = 19; i <= 28; i++) sig = poll_mix(sig, regs[i]);
+        int same = me->yrun_svc && me->yrun_svc + 1 == me->nsvc &&
+                   now - me->poll_ret <= SPIN_GAP_NS &&
+                   (me->yrun_sig == sig || me->yrun_sig2 == sig);
+        if (!same) me->yrun_t0 = now;
+        me->yrun_svc = me->nsvc;
+        me->yrun_sig2 = me->yrun_sig;
+        me->yrun_sig = sig;
+        uint64_t backoff = yield_backoff_ns(now - me->yrun_t0);
+        if (backoff) {
+            me->nyield++;
+            me->nbackoff++;
+            me->sleeping = 1;
+            struct timespec ts = {(time_t)(backoff / 1000000000ull), (long)(backoff % 1000000000ull)};
+            nanosleep(&ts, NULL);
+            me->sleeping = 0;
+            now = now_ns();
+        }
+    }
+    me->poll_ret = now;
 }
 // The threads that yielded or passed through spin waits most since the last call (the power line every 300 frames, hle_nvn.c): "handle name N (back-off sleeps M)", at most two,
 // N the yields (spin wait passes that yielded among them), with the spin wait passes and the last one's site ("; spin passes K, last at main+0x…")
@@ -1161,7 +1191,7 @@ static int svc_thread_impl(int num, uint64_t *regs) {
 #endif
         int64_t r = block(t, 2, poll_wait_begin((int64_t)regs[3]));   // Timeout: the lock is not re-acquired (user mode takes it itself)
         pthread_mutex_unlock(&G);
-        poll_wait_end((int64_t)regs[3], r);
+        poll_wait_end((int64_t)regs[3], r, regs, poll_mix(poll_mix(0x1c, regs[0]), regs[1]));
         regs[0] = (uint64_t)r; return 1;
     }
     case 0x1D: {  // SignalProcessWideKey(x0 condition key, w1 count, <=0 all)
@@ -1184,7 +1214,7 @@ static int svc_thread_impl(int num, uint64_t *regs) {
         if (!ok) r = R_BAD_STATE;
         else { t->waddr = addr; r = block(t, 3, poll_wait_begin((int64_t)regs[3])); }
         pthread_mutex_unlock(&G);
-        if (ok) poll_wait_end((int64_t)regs[3], r);
+        if (ok) poll_wait_end((int64_t)regs[3], r, regs, poll_mix(poll_mix(poll_mix(0x34, addr), (uint64_t)type), regs[2]));
         regs[0] = (uint64_t)r; return 1;
     }
     case 0x35: {  // SignalToAddress(x0 address, w1 type, w2 value, w3 count): 0 wake, 1 increment if equal and wake, 2 if equal modify the value by waiter count and wake
@@ -1246,7 +1276,10 @@ static int svc_thread_impl(int num, uint64_t *regs) {
             if (br == R_TIMEOUT) { r = R_TIMEOUT; break; }
         }
         pthread_mutex_unlock(&G);
-        poll_wait_end((int64_t)regs[3], r);
+        uint64_t target = poll_mix(0x18, (uint64_t)n);
+        if (!regs[3] && r == R_TIMEOUT)
+            for (int i = 0; i < n; i++) target = poll_mix(target, hs[i]);
+        poll_wait_end((int64_t)regs[3], r, regs, target);
         regs[0] = (uint64_t)r; regs[1] = idx >= 0 ? (uint64_t)idx : 0; return 1;
     }
     case 0x19: {  // CancelSynchronization(w0 thread)
