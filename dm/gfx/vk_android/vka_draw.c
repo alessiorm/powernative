@@ -3868,6 +3868,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     int any_bar_haz = any_write, any_depth_pre = 0, vtx_pend_hit = 0;
     uint64_t st_um[VKA_NSTAGE] = {0}, st_sm[VKA_NSTAGE] = {0};
     int tex_retype_on = VKA_ENV("DM_VK_TEX_RETYPE", 1) != 0;
+    int tbuf_fast = VKA_ENV("DM_VK_TBUF_FAST", 0) != 0;
     int vtx_check = g_vtx_pend_src != 0;
     uint64_t scan_rp_ep = g_rp_epoch;
     g_wpre.rp_epoch = scan_rp_ep; g_wpre.active = 1; g_wpre.ok = 0;
@@ -3906,6 +3907,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             }
             if (rr->tid && (rr->what == VKA_R_TEX || rr->what == VKA_R_IMG || rr->what == VKA_R_TBUF)) {
                 if (rr->what == VKA_R_TEX) {
+                    if (!tbuf_fast && !any_pending && vka_tbuf_pending(rr->tid, rr->dim)) any_pending = 1;   // DM_VK_TBUF_FAST=0: check before vmemo peek (as before)
                     VkImageView pv = VK_NULL_HANDLE; vka_img *pim = NULL; int pcls = -1, pip = 0;
                     if (vka_tex_id_peek_rec(rr->tid, rr->dim, &pv, &pcls, &pip, &pim)) {
                         pre->v = pv; pre->cls = (int8_t)pcls;
@@ -3918,7 +3920,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                             if (pcls == 1) um |= bit; else if (pcls == 2) sm |= bit; else fm |= bit;
                         }
                     } else {
-                        if (!any_pending && vka_tbuf_pending(rr->tid, rr->dim)) any_pending = 1;   // buffer textures never land in vmemo; checked only on peek miss
+                        if (tbuf_fast && !any_pending && vka_tbuf_pending(rr->tid, rr->dim)) any_pending = 1;   // DM_VK_TBUF_FAST=1: buffer textures never land in vmemo; check only on peek miss
                         if (!any_pending && vka_tex_id_pending_rec(rr->tid, rr->dim)) any_pending = 1;
                         if (active_st && (!any_bar_haz || !any_depth_pre)) {
                             int ip = vka_tex_id_in_pass_rec(rr->tid, rr->dim);

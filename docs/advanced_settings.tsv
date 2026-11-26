@@ -866,6 +866,7 @@ DM_VK_SYNCLOG	developer	Diagnostics			text			both
 DM_VK_SYNC_DIAG	developer	Diagnostics			text			both							
 DM_VK_TBDR_PC	developer	Graphics			text			both							
 DM_VK_TBUF	developer	Graphics			text			both							
+DM_VK_TBUF_FAST	developer	Graphics			text			both							
 DM_VK_TBUF_RECOPY	developer	Diagnostics			text			both							
 DM_VK_TEST_HANG	developer	Diagnostics			text			both							
 DM_VK_TEXU_ELEM	developer	Diagnostics			text			both							

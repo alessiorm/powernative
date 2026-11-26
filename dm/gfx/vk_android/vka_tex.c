@@ -3011,14 +3011,14 @@ static void treg(int id, const tex_t *t, const view_t *v, int img) {
     if (g_tver) atomic_fetch_add_explicit(&g_tver[id], 1, memory_order_release);
     tex_epoch_bump();
     int is_buf = (v && v->set_target ? v->target : t->d.target) == NVN_TEXTURE_TARGET_BUFFER;
-    if (is_buf) {
-        if (!g_tisbuf) g_tisbuf = calloc(1 << 20, 1);
-        if (g_tisbuf) { atomic_store_explicit(&g_tisbuf[id], 1, memory_order_release); atomic_store_explicit(&g_tisbuf_any, 1, memory_order_release); }
-    } else if (g_tisbuf) atomic_store_explicit(&g_tisbuf[id], 0, memory_order_release);
+    if (!g_tisbuf) g_tisbuf = calloc(1 << 20, 1);
+    if (g_tisbuf) atomic_store_explicit(&g_tisbuf[id], is_buf, memory_order_release);
+    if (is_buf) atomic_store_explicit(&g_tisbuf_any, 1, memory_order_release);
     pthread_mutex_unlock(&g_tmu);
 }
 int vka_tex_id_is_buffer(int id) {   // (no lock: the draw path asks it for every texture binding)
-    return atomic_load_explicit(&g_tisbuf_any, memory_order_acquire) && id > 0 && id < (1 << 20) && g_tisbuf && atomic_load_explicit(&g_tisbuf[id], memory_order_acquire);
+    if (VKA_ENV("DM_VK_TBUF_FAST", 0) && !atomic_load_explicit(&g_tisbuf_any, memory_order_acquire)) return 0;
+    return id > 0 && id < (1 << 20) && g_tisbuf && atomic_load_explicit(&g_tisbuf[id], memory_order_acquire);
 }
 void mtl_reg_tex(int id, const tex_t *t, const view_t *v) { treg(id, t, v, 0); }
 void mtl_reg_image(int id, const tex_t *t, const view_t *v) { treg(id, t, v, 1); }
