@@ -498,7 +498,8 @@ static const char *stage_name(VkShaderStageFlagBits b) { return b == VK_SHADER_S
 // Pipelines being made now (whole pipelines, any thread): the watchdog's dump names them (vka_pso_wait_dump), so a stop inside the driver's compiler says which shaders
 // (a frame-pointer backtrace ends in the stripped driver). Slots are claimed with a compare-and-swap; a build that finds none full is simply not listed
 enum { NBUILD = 16 };
-static struct { _Atomic pid_t tid; _Atomic uint64_t t0, vs, fs; const char *_Atomic what; } g_build[NBUILD];
+static struct { _Atomic pid_t tid; _Atomic int pw; _Atomic uint64_t t0, vs, fs; const char *_Atomic what; } g_build[NBUILD];
+static __thread int t_pw;   // this thread is a prewarm thread (pw_run_record): its builds are marked pw in g_build
 static void vka_pso_wait_dump(void) {
     uint64_t t = now_ns(); int n = 0;
     for (int i = 0; i < NBUILD; i++) { pid_t id = atomic_load(&g_build[i].tid); if (!id) continue; n++;
@@ -511,7 +512,7 @@ static void build_reg(void) { crash_set_wait_dump(vka_pso_wait_dump); }
 static int build_begin(const char *what, uint64_t vs, uint64_t fs) {
     static pthread_once_t o = PTHREAD_ONCE_INIT; pthread_once(&o, build_reg);
     for (int i = 0; i < NBUILD; i++) { pid_t z = 0; if (atomic_compare_exchange_strong(&g_build[i].tid, &z, -1)) {
-        atomic_store(&g_build[i].what, what); atomic_store(&g_build[i].vs, vs); atomic_store(&g_build[i].fs, fs); atomic_store(&g_build[i].t0, now_ns()); atomic_store(&g_build[i].tid, gettid()); return i; } }
+        atomic_store(&g_build[i].what, what); atomic_store(&g_build[i].pw, t_pw); atomic_store(&g_build[i].vs, vs); atomic_store(&g_build[i].fs, fs); atomic_store(&g_build[i].t0, now_ns()); atomic_store(&g_build[i].tid, gettid()); return i; } }
     return -1;
 }
 // Shaders (pre-rasterization or compute keys) whose build took DM_VK_PREWARM_HEAVY_MS or more on this driver, kept beside its pipeline cache (<cache file>.heavy, a hex key
@@ -889,15 +890,17 @@ static int pso_heavy_ms(void) { return VKA_ENV("DM_VK_PREWARM_HEAVY_MS", 1000); 
 static uint64_t pso_heavy_ns(void) { int ms = pso_heavy_ms(); return ms > 0 ? (uint64_t)ms * 1000000ull : 0; }
 
 // Whether a pipeline thread holds its next compile: while a build anywhere in the process (frame path, asynchronous, prewarm) has run for heavy_ns or more, or while
-// another build of the same pre-rasterization or compute shader (key) runs. check_heavy: also hold while another .heavy shader builds (disabled for prewarm compute
-// when DM_VK_PREWARM_HEAVY_LANES governs heavy compute concurrency).
+// another build of the same pre-rasterization or compute shader (key) runs. check_heavy 1: also hold while another .heavy shader builds; 2 (prewarm compute under
+// DM_VK_PREWARM_HEAVY_LANES, which governs heavy compute among the prewarm threads): only while a .heavy shader builds outside prewarm (frame path, asynchronous,
+// optimizer), whose compiles the lanes do not count, so a known-long prewarm compile still never overlaps a known-long one there.
 static int pw_heavy_hold(uint64_t key, uint64_t heavy_ns, int check_heavy) {
     uint64_t t = now_ns(); int mine = check_heavy && key && heavy_has(key);
     for (int i = 0; i < NBUILD; i++) {
         if (atomic_load(&g_build[i].tid) <= 0) continue;
         uint64_t vs = atomic_load(&g_build[i].vs);
         uint64_t fs = atomic_load(&g_build[i].fs);
-        if (t - atomic_load(&g_build[i].t0) >= heavy_ns || (key && (vs == key || fs == key)) || (mine && ((vs && heavy_has(vs)) || (fs && heavy_has(fs))))) return 1;
+        int other = mine && !(check_heavy == 2 && atomic_load(&g_build[i].pw));
+        if (t - atomic_load(&g_build[i].t0) >= heavy_ns || (key && (vs == key || fs == key)) || (other && ((vs && heavy_has(vs)) || (fs && heavy_has(fs))))) return 1;
     }
     return 0;
 }
@@ -1216,6 +1219,7 @@ static int pw_memu_rec(const pwrec *r) {
 }
 // Build one record at byte offset off in g_pw_load. order: DM_VK_PREWARM_ORDER active (heavy-compute lane handles compute gating; vkpo_compiling marks compile start).
 static void pw_run_record(size_t off, int order, int me) {
+    t_pw = 1;
     pwrec r; memcpy(&r, g_pw_load + off, sizeof r);
     const uint8_t *kb = g_pw_load + off + sizeof r;
     vka_shader *sh[VKA_NSTAGE]; memset(sh, 0, sizeof sh); int bad = !vka_pw_rec_ok(&r, kb);
@@ -1253,7 +1257,7 @@ static void pw_run_record(size_t off, int order, int me) {
         }
         int cs_lane = order && r.kind == VKA_PW_CS;
         tok = gate_enter(0, cs_lane ? 0 : gate_heavy(pre, r.kind == VKA_PW_CS ? NULL : sh[1]));
-        atomic_fetch_add(&g_pw_heavywait_ns, gate_hold(tok, key, !cs_lane));
+        atomic_fetch_add(&g_pw_heavywait_ns, gate_hold(tok, key, cs_lane ? 2 : 1));
         if (order) { pthread_mutex_lock(&g_pw_qmu); vkpo_compiling(&g_pw_q, me, now_ns()); pthread_mutex_unlock(&g_pw_qmu); }
         spec_begin(key);
     }
@@ -1366,14 +1370,16 @@ static void pw_start(void) {
     if (g_pw_heavy_lanes < 1) g_pw_heavy_lanes = 1;
     if (g_pw_order) {
         uint32_t max = (uint32_t)VKA_ENV("DM_VK_PREWARM_MAX", 8192);
-        vkpo_init(&g_pw_q, g_pw_load, g_pw_load_n, max, 1, g_pw_heavy_lanes, pso_heavy_ns());
+        if (!vkpo_init(&g_pw_q, g_pw_load, g_pw_load_n, max, 1, g_pw_heavy_lanes, pso_heavy_ns())) {   // no memory for the queue: the list's own order
+            VRED("prewarm order: no memory for the queue of %u keys; prewarm keeps the list's order", g_pw_load_n); g_pw_order = 0;
+        }
     }
     g_pw_t0 = now_ns(); g_pw_threads = 0;
     for (int i = 0; i < nt; i++) { pthread_t th; if (!vka_compiler_thread(&th, pw_main, NULL)) { pthread_detach(th); g_pw_threads++; } }
     if (!g_pw_threads && g_pw_order) vkpo_free(&g_pw_q);
     if (g_pw_order) VLOG("prewarm: %u pipeline keys of earlier runs made ahead on %d background threads (graphics first, %d heavy compute lane%s; DM_VK_PREWARM=0 off, DM_VK_PREWARM_ORDER=0 off)",
                          g_pw_load_n, g_pw_threads, g_pw_heavy_lanes, g_pw_heavy_lanes == 1 ? "" : "s");
-    else VLOG("prewarm: %u pipeline keys of earlier runs made ahead on %d background threads (DM_VK_PREWARM=0 off, DM_VK_PREWARM_ORDER=0)", g_pw_load_n, g_pw_threads);
+    else VLOG("prewarm: %u pipeline keys of earlier runs made ahead on %d background threads (DM_VK_PREWARM=0 off)", g_pw_load_n, g_pw_threads);
 }
 
 // ---------- Graphics pipelines: the lookup ----------
