@@ -159,7 +159,9 @@ static void *nq_worker(void *unused) {
                     // The queued GPU write satisfies the wait: the GPU runs this continuation after it (nq_event_write). Ocarina of Time waits on about 25 events a frame; each wait
                     // for the writer's completion left the GPU idle while the host encoded the next submission, 2 ms of its 14.5 ms frame, which its dynamic resolution read as work
                     nq_event_write *queued=predecessor>mtl_completed_fence() ? nq_event_write_of(n->event) : NULL;
-                    if(queued && queued->exact && nq_predicate(queued->value,n->mode,n->value)) break;
+                    // DM_NVN_EVENT_WRITER_FENCE=1 (live, default 0; nxnative 110868ee, PR #3276): the writer's fence goes with the wait (q->physical below), so a fence
+                    // right behind it waits for the writer instead of reporting a stale value while the writer still runs on the GPU
+                    if(queued && queued->exact && nq_predicate(queued->value,n->mode,n->value)) { const char *wf=getenv("DM_NVN_EVENT_WRITER_FENCE"); if(wf && *wf=='1') n->wait_fence=queued->fence; break; }
                     if(predecessor>mtl_completed_fence() || !nq_predicate(atomic_load_explicit((_Atomic uint32_t *)n->event,memory_order_acquire),n->mode,n->value)) { n->waiting=1; mapped_event_wait=1; continue; }
                 }
                 if(n->kind==NQ_SYNC) {
