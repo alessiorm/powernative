@@ -1129,7 +1129,7 @@ static uint32_t dc_liveness_mask(uint64_t cf, int mode, int n, const VkRendering
             dim->dc_cur_tail_disc &= (uint8_t)~3u;
         }
         uint32_t idx = dim->dc_cur_writes++;
-        int ok = idx < 64 && !area_cut && !nlate && dim->dc_frames >= 4 && dim->dc_cooldown == 0 &&
+        int ok = idx < 64 && !area_cut && !nlate && dim->layers == 1 && dim->levels == 1 && dim->dc_frames >= 4 && dim->dc_cooldown == 0 &&
                  dim->dc_pfb_read_until < cf && (pfb_on || !dim->in_pool) &&
                  dim->dc_prev_writes > 0 && idx < dim->dc_prev_writes && dim->dc_prev_writes == dim->dc_prev2_writes &&
                  dim->dc_prev_req_d == dim->dc_prev2_req_d && dim->dc_prev_req_s == dim->dc_prev2_req_s;
@@ -1158,7 +1158,7 @@ static uint32_t dc_liveness_mask(uint64_t cf, int mode, int n, const VkRendering
                 cim->dc_cur_tail_disc &= (uint8_t)~4u;
             }
             uint32_t idx = cim->dc_cur_writes++;
-            int ok = idx < 64 && !area_cut && !nlate && cim->dc_frames >= 4 && cim->dc_cooldown == 0 &&
+            int ok = idx < 64 && !area_cut && !nlate && cim->layers == 1 && cim->levels == 1 && cim->dc_frames >= 4 && cim->dc_cooldown == 0 &&
                      cim->dc_pfb_read_until < cf && (pfb_on || !cim->in_pool) &&
                      cim->dc_prev_writes > 0 && idx < cim->dc_prev_writes && cim->dc_prev_writes == cim->dc_prev2_writes &&
                      cim->dc_prev_req_c == cim->dc_prev2_req_c;
@@ -2832,6 +2832,7 @@ static void fb_snap(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const
                 VkImageSubresourceLayers sr = {src->aspect, l, 0, src->layers};
                 c[nc++] = (VkImageCopy){sr, {0, 0, 0}, sr, {0, 0, 0}, {src->w >> l ? src->w >> l : 1, src->h >> l ? src->h >> l : 1, src->depth >> l ? src->depth >> l : 1}};
             }
+            vka_dc_note_read(src, src->aspect);   // copies prior pass's content before rp_begin advances dc_cur_writes (DM_VK_STORE_DC>=5)
             vk.vkCmdCopyImage(g_cb, src->img, VK_IMAGE_LAYOUT_GENERAL, s->img, VK_IMAGE_LAYOUT_GENERAL, nc, c);
             vka_barrier(g_cb);
             vka_img_written(s);
