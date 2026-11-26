@@ -22,6 +22,8 @@
 #include <string.h>
 #include <time.h>
 
+void mtl_present_progress(uint64_t *queued, uint64_t *done);
+void mtl_present_wait_until(uint64_t ticket, uint64_t deadline);
 void mtl_present_wait(uint64_t ticket);   // vka_present.c
 int mtl_fps_target(void);                 // vka_present.c: 60, or DM_FPS
 void dm_vi_layer_crop(int c[4]);          // hle_vi.c: x, y, w, h the game last cropped its layer to (all 0 = none)
@@ -1074,6 +1076,8 @@ typedef struct {
     uint32_t n, next, w, h; VkFormat fmt;
     vka_img *im[GV_NSWAP]; VkCommandBuffer acq[GV_NSWAP], hand[GV_NSWAP]; uint64_t ticket[GV_NSWAP];
     VkCommandPool pool;
+    uint64_t next_acq;
+    unsigned char acquired[GV_NSWAP];
 } gv_swap;
 static VkFormat unorm_twin(VkFormat f) {
     switch (f) {
@@ -1172,27 +1176,81 @@ GV(vkGetSwapchainImagesKHR, VkResult, VkDevice d, VkSwapchainKHR s, uint32_t *n,
     uint32_t k = *n < sc->n ? *n : sc->n; for (uint32_t i = 0; i < k; i++) out[i] = sc->im[i]->img;
     *n = k; return k < sc->n ? VK_INCOMPLETE : VK_SUCCESS;
 }
-// FIFO: at most one image a display refresh. The acquire waits until the image's previous present has been handed to the queue (its copy queued before the
-// transition that gives it back to the game) and paces itself to the host's frame rate (60, DM_FPS, the frame rate cap) on its own clock
-static uint64_t g_next_acq;
+// Ownership and pacing are protected by the same lock as present submission.
+static pthread_mutex_t g_pres_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_swap_cv;
+static pthread_once_t g_swap_once = PTHREAD_ONCE_INIT;
+
+static void swap_wait_init(void) {
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    pthread_cond_init(&g_swap_cv, &attr);
+    pthread_condattr_destroy(&attr);
+}
+
 GVB(vkAcquireNextImageKHR, VkResult, VkDevice d, VkSwapchainKHR s, uint64_t timeout, VkSemaphore sem, VkFence f, uint32_t *idx) {
     GV_IN("vkAcquireNextImageKHR");
-    (void)d; (void)timeout; gv_swap *sc = (gv_swap *)(uintptr_t)s;
-    uint32_t i = sc->next++ % sc->n;
-    int fps = mtl_fps_target(); int nxhost_fps_limit_get(void) __attribute__((weak));
-    { int lim = &nxhost_fps_limit_get ? nxhost_fps_limit_get() : 0; if (lim > 0 && lim < fps) fps = lim; }
-    uint64_t period = 1000000000ull / (uint64_t)(fps > 0 ? fps : 60), now = now_ns();
-    if (g_next_acq > now + 2 * period) g_next_acq = now;   // (a clock jump, a long stop)
-    if (g_next_acq > now) { uint64_t w = g_next_acq - now; struct timespec ts = {(time_t)(w / 1000000000ull), (long)(w % 1000000000ull)}; nanosleep(&ts, NULL); }
-    now = now_ns(); g_next_acq = g_next_acq && now < g_next_acq + period ? g_next_acq + period : now + period;
-    if (sc->ticket[i]) mtl_present_wait(sc->ticket[i]);
-    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &sc->acq[i], .signalSemaphoreCount = sem ? 1 : 0, .pSignalSemaphores = &sem};
-    pthread_mutex_lock(&V.qmu); VkResult r = vka_hung() ? VK_ERROR_DEVICE_LOST : R.vkQueueSubmit(V.q, 1, &si, f); pthread_mutex_unlock(&V.qmu);
-    if (r) { GRED_ONCE("vkAcquireNextImageKHR: the transition's submission: %d", r); return r; }
-    *idx = i; return VK_SUCCESS;
+    (void)d;
+    gv_swap *sc = (gv_swap *)(uintptr_t)s;
+    int fps = mtl_fps_target();
+    int nxhost_fps_limit_get(void) __attribute__((weak));
+    if (nxhost_fps_limit_get) {
+        int lim = nxhost_fps_limit_get();
+        if (lim > 0 && lim < fps) fps = lim;
+    }
+    uint64_t period = 1000000000ull / (uint64_t)(fps > 0 ? fps : 60);
+    uint64_t start = now_ns();
+    uint64_t deadline = timeout > UINT64_MAX - start ? UINT64_MAX : start + timeout;
+    pthread_once(&g_swap_once, swap_wait_init);
+    pthread_mutex_lock(&g_pres_mu);
+    for (;;) {
+        uint64_t now = now_ns(), done, pending = 0;
+        if (vka_hung()) { pthread_mutex_unlock(&g_pres_mu); return VK_ERROR_DEVICE_LOST; }
+        mtl_present_progress(NULL, &done);
+        if (sc->next_acq > now + 2 * period) sc->next_acq = now;
+        uint32_t i = sc->n;
+        for (uint32_t k = 0; k < sc->n; k++) {
+            uint32_t slot = (sc->next + k) % sc->n;
+            if (sc->acquired[slot]) continue;
+            uint64_t ticket = sc->ticket[slot];
+            if (ticket <= done) { i = slot; break; }
+            if (!pending || ticket < pending) pending = ticket;
+        }
+        if (i < sc->n && sc->next_acq <= now && (!timeout || now <= deadline)) {
+            VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &sc->acq[i],
+                               .signalSemaphoreCount = sem ? 1 : 0, .pSignalSemaphores = &sem};
+            pthread_mutex_lock(&V.qmu);
+            VkResult r = R.vkQueueSubmit(V.q, 1, &si, f);
+            pthread_mutex_unlock(&V.qmu);
+            if (r == VK_SUCCESS) {
+                sc->acquired[i] = 1;
+                sc->next = (i + 1) % sc->n;
+                sc->next_acq = sc->next_acq && now - sc->next_acq < period ? sc->next_acq + period : now + period;
+                *idx = i;
+            }
+            pthread_mutex_unlock(&g_pres_mu);
+            return r;
+        }
+        if (!timeout || now >= deadline) {
+            pthread_mutex_unlock(&g_pres_mu);
+            return timeout ? VK_TIMEOUT : VK_NOT_READY;
+        }
+        if (i == sc->n && pending) {
+            pthread_mutex_unlock(&g_pres_mu);
+            mtl_present_wait_until(pending, deadline);
+            pthread_mutex_lock(&g_pres_mu);
+        } else {
+            uint64_t wake = i < sc->n && sc->next_acq < deadline ? sc->next_acq : deadline;
+            if (wake == UINT64_MAX) pthread_cond_wait(&g_swap_cv, &g_pres_mu);
+            else {
+                struct timespec ts = {(time_t)(wake / 1000000000ull), (long)(wake % 1000000000ull)};
+                pthread_cond_timedwait(&g_swap_cv, &g_pres_mu, &ts);
+            }
+        }
+    }
 }
 uint64_t vka_present_guest(vka_img *im, double period_s, const int crop[4], uint64_t fence);   // vka_present.c
-static pthread_mutex_t g_pres_mu = PTHREAD_MUTEX_INITIALIZER;   // a present's fence reserved and signalled in order
 static uint64_t g_frames;
 GVB(vkQueuePresentKHR, VkResult, VkQueue q, const VkPresentInfoKHR *pi) {
     GV_IN("vkQueuePresentKHR");
@@ -1200,10 +1258,15 @@ GVB(vkQueuePresentKHR, VkResult, VkQueue q, const VkPresentInfoKHR *pi) {
     int crop[4]; dm_vi_layer_crop(crop);   // the vi layer crop (hle_vi.c): Super Mario Galaxy shows the top-left 1280x720 of its 1920x1080 swapchain in handheld mode
     double period = 1.0 / mtl_fps_target();
     VkResult res = VK_SUCCESS;
+    pthread_once(&g_swap_once, swap_wait_init);
     pthread_mutex_lock(&g_pres_mu);
     for (uint32_t i = 0; i < pi->swapchainCount; i++) {
         gv_swap *sc = (gv_swap *)(uintptr_t)pi->pSwapchains[i]; uint32_t k = pi->pImageIndices[i];
-        if (k >= sc->n) { if (pi->pResults) pi->pResults[i] = VK_ERROR_OUT_OF_DATE_KHR; res = VK_ERROR_OUT_OF_DATE_KHR; continue; }
+        if (k >= sc->n || !sc->acquired[k]) {
+            if (pi->pResults) pi->pResults[i] = VK_ERROR_OUT_OF_DATE_KHR;
+            if (res == VK_SUCCESS) res = VK_ERROR_OUT_OF_DATE_KHR;
+            continue;
+        }
         uint32_t nw = i ? 0 : pi->waitSemaphoreCount; VkSemaphore ws[8]; uint64_t wv[8] = {0}; VkPipelineStageFlags st[8];
         if (nw > 8) { GRED_ONCE("a present waits for %u semaphores: 8 taken", nw); nw = 8; }
         for (uint32_t j = 0; j < nw; j++) { ws[j] = pi->pWaitSemaphores[j]; st[j] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT; }
@@ -1212,15 +1275,19 @@ GVB(vkQueuePresentKHR, VkResult, VkQueue q, const VkPresentInfoKHR *pi) {
         if (r) { GRED_ONCE("vkQueuePresentKHR: the hand-over's submission: %d", r); vka_host_signal(V.tl, fence); vka_fence_cpu(fence, NULL, 0, NULL); }
         else vka_fence_post(fence, NULL, 0, NULL);
         int fit = crop[2] > 0 && crop[3] > 0 && (uint32_t)(crop[0] + crop[2]) <= sc->w && (uint32_t)(crop[1] + crop[3]) <= sc->h;
-        sc->ticket[k] = vka_present_guest(sc->im[k], period, fit ? crop : NULL, fence);
+        if (r == VK_SUCCESS) {
+            sc->ticket[k] = vka_present_guest(sc->im[k], period, fit ? crop : NULL, fence);
+            sc->acquired[k] = 0;
+            pthread_cond_broadcast(&g_swap_cv);
+        }
         if (pi->pResults) pi->pResults[i] = r;
-        if (r) res = r;
+        if (r == VK_ERROR_DEVICE_LOST || (r && res == VK_SUCCESS)) res = r;
     }
     pthread_mutex_unlock(&g_pres_mu);
     dm_gfx_leave();
     uint64_t fr = ++g_frames;
     if (fr <= 3 || fr % 600 == 0) GLOG("frame %llu presented (%llu submissions so far)", (unsigned long long)fr, (unsigned long long)g_nsubmit);
-    return res == VK_ERROR_DEVICE_LOST ? res : VK_SUCCESS;
+    return res;
 }
 
 // ---------- Function lookup ----------
