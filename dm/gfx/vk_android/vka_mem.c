@@ -627,11 +627,14 @@ static void pend_done(uintptr_t lo, uintptr_t hi) {
     for (int i = 0; i < g_npend; i++) if (g_pend[i].lo == lo && g_pend[i].hi == hi) { g_pend[i] = g_pend[--g_npend]; break; }
     pthread_cond_broadcast(&g_pendcv); pthread_mutex_unlock(&g_pendmu);
 }
-static void detach(int i, segvec *v) {   // caller holds g_pl, and g_rw for writing
+static void pend_add(uintptr_t lo, uintptr_t hi) {   // caller holds g_pl: a range becomes pending only under it
     pthread_mutex_lock(&g_pendmu);
     if (g_npend == g_pendcap) { g_pendcap = g_pendcap ? 2 * g_pendcap : 16; g_pend = realloc(g_pend, (size_t)g_pendcap * sizeof *g_pend); }
-    g_pend[g_npend].lo = g_sg[i].lo; g_pend[g_npend++].hi = g_sg[i].hi;
+    g_pend[g_npend].lo = lo; g_pend[g_npend++].hi = hi;
     pthread_mutex_unlock(&g_pendmu);
+}
+static void detach(int i, segvec *v) {   // caller holds g_pl, and g_rw for writing
+    pend_add(g_sg[i].lo, g_sg[i].hi);
     if (v->n == v->cap) { v->cap = v->cap ? v->cap * 2 : 8; v->s = realloc(v->s, (size_t)v->cap * sizeof *v->s); }
     v->s[v->n++] = g_sg[i]; g_placed_bytes -= g_sg[i].hi - g_sg[i].lo;
     atomic_fetch_add(&g_sg_gen, 1);
@@ -776,7 +779,6 @@ static int giveback_async(void); static void pend_wait_range(uintptr_t lo, uintp
 int vka_mem_release(uintptr_t lo, uintptr_t hi) {
     if (!vka_ok() || hi <= lo) return 0;
     segvec v = {0};
-    if (giveback_async()) pend_wait_range(lo, hi);   // a give-back still running on the worker over the range ends before the host maps fresh pages there
     pthread_mutex_lock(&g_pl); pthread_rwlock_wrlock(&g_rw);
     int k = sg_find(lo); if (k < 0 || g_sg[k].hi <= lo) k++;
     while (k < g_nsg && g_sg[k].lo < hi) {
@@ -785,6 +787,11 @@ int vka_mem_release(uintptr_t lo, uintptr_t hi) {
     }
     pthread_rwlock_unlock(&g_rw); pthread_mutex_unlock(&g_pl);
     unplace_all(&v);
+    // A give-back still queued or running on the worker over the range ends before the host maps fresh pages there. Waited for here, after this call's own pass over
+    // the table under g_pl: ranges become pending only under g_pl (pend_add), so a pool finalized just before that pass is pending by now, and after it no segment is
+    // left in the range for a later finalize to detach. (Waiting before taking g_pl left a gap: a finalize in between detached a segment, this call then found none
+    // and returned while the worker still owned the give-back.)
+    if (giveback_async()) pend_wait_range(lo, hi);
     lazy_release_note(lo, hi);   // pools not placed yet (DM_VK_PLACE_LAZY) over the range: their storage leaves the guest too
     fb_gone(lo, hi, 0);          // file-backed pieces there: dropped (the host maps fresh pages over the range next)
     return 0;
@@ -1149,6 +1156,7 @@ static void *gb_worker(void *arg) {
         pthread_mutex_unlock(&g_gbmu);
         unplace_all(&j->v);
         fb_gone(j->lo, j->hi, 1);
+        pend_done(j->lo, j->hi);   // (the job's own entry, made at mtl_pool_del: a release of the range waits until here)
         free(j);
     }
     return NULL;
@@ -1187,11 +1195,16 @@ void mtl_pool_del(const void *mem) {
     free(e.gmap);
     if (!e.segs.n) { free(e.segs.lo); fb_gone((uintptr_t)mem, (uintptr_t)mem + e.size, 1); return; }
     segvec v = {0}; uint64_t t0 = mono_ns();
-    pthread_mutex_lock(&g_pl); pthread_rwlock_wrlock(&g_rw); uncover(&e.segs, &v); pthread_rwlock_unlock(&g_rw); pthread_mutex_unlock(&g_pl);
-    if (v.n && giveback_async() && giveback_queue(&v, (uintptr_t)mem, (uintptr_t)mem + e.size)) { atomic_fetch_add(&g_give_ns, mono_ns() - t0); return; }   // (fb_gone on the worker)
+    // Asynchronous: the pool's whole range becomes pending too, in the same step as its segments (under g_pl), and stays so until the worker is done with the job,
+    // its file-backed pieces included (fb_gone runs after the segments' own entries end)
+    pthread_mutex_lock(&g_pl); pthread_rwlock_wrlock(&g_rw); uncover(&e.segs, &v);
+    int job = v.n && giveback_async(); if (job) pend_add((uintptr_t)mem, (uintptr_t)mem + e.size);
+    pthread_rwlock_unlock(&g_rw); pthread_mutex_unlock(&g_pl);
+    if (job && giveback_queue(&v, (uintptr_t)mem, (uintptr_t)mem + e.size)) { atomic_fetch_add(&g_give_ns, mono_ns() - t0); return; }   // (fb_gone and the entry's end on the worker)
     unplace_all(&v);
     atomic_fetch_add(&g_give_ns, mono_ns() - t0);
     fb_gone((uintptr_t)mem, (uintptr_t)mem + e.size, 1);
+    if (job) pend_done((uintptr_t)mem, (uintptr_t)mem + e.size);   // (no worker: given back here)
 }
 // Joining parts (see above). Segments k0..k1 (end to end, held by this pool alone: l) into one: a new allocation of the guest type mapped placed over their range with
 // their bytes. Caller holds g_pl, on the replay thread at a submission's start with the queue idle (vka_mem_join_due). 1 = joined, 0 = not (the parts as they were)
