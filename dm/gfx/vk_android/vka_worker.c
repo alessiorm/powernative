@@ -339,6 +339,7 @@ static void qs_stats(uint64_t ticket) {
 }
 static void *worker_main(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk-replay"); vka_fp_host("vk-replay");
+    { extern _Thread_local int nvn_dirty_wb_nowait; nvn_dirty_wb_nowait = 1; }   // DM_NVN_EARLY_READS: this thread records and publishes the fences a held write waits for
     t_worker = 1; int qon = qs_on();
     for (;;) {
         uint64_t t0 = wns();

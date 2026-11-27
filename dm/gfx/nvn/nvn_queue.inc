@@ -21,7 +21,7 @@ typedef struct nq_node {
     tex_t texture; double period; int crop[4];
 } nq_node;
 typedef struct nq_owned { struct nq_owned *next; unsigned kind; uint64_t data[]; } nq_owned;
-typedef struct nq_job { struct nq_job *next; nq_node *first, *last; nq_receipt *receipt; nq_owned *owned; nvn_hmap objects; uint64_t frame; } nq_job;
+typedef struct nq_job { struct nq_job *next; nq_node *first, *last; nq_receipt *receipt; nq_owned *owned; nvn_hmap objects; uint64_t frame, early_seq; int has_linear_rt; } nq_job;
 static void nq_job_free(nq_job *j) {
     for(nq_owned *o=j->owned,*next;o;o=next) { next=o->next; if(o->kind==CAP_K_PROG) mtl_prog_unpin((prog_t *)o->data); else if(o->kind==CAP_K_TEX) mtl_tex_unpin(((tex_t *)o->data)->serial); free(o); }
     free(j->objects.keys); free(j->objects.vals); free(j);
@@ -38,7 +38,168 @@ static void nq_job_free_cb(void *j) { nq_job_free(j); }
 #define NQ_JOB_FREE(j, f) nq_job_free(j)
 #define NQ_BYTES_FREE(b, f) free(b)
 #endif
-static int nq_snapshot_address(void *ctx,uint64_t *field,uint64_t len,int writable) { (void)ctx;(void)field;(void)len;(void)writable;return 1; }
+// ---------- S0 (DM_NVN_SUBMIT_READS) & S1 (DM_NVN_EARLY_READS): submit-thread range capture + seq -> fence table ----------
+// Signal-safe table mapping monotonic submit sequence numbers (1, 2, ...) to physical GPU fences (NVN_FENCE_PENDING while queued/recording, 0 if no GPU work or 4096+ old).
+enum { NQ_SEQ_CAP = 4096, NQ_SEQ_MASK = NQ_SEQ_CAP - 1 };
+static _Atomic uint64_t g_nq_seq_gen;
+static struct { _Atomic uint64_t seq, fence; } g_nq_seqf[NQ_SEQ_CAP];
+static uint64_t nq_seq_alloc(void) {
+    uint64_t seq = atomic_fetch_add_explicit(&g_nq_seq_gen, 1, memory_order_relaxed) + 1;
+    unsigned k = (unsigned)(seq & NQ_SEQ_MASK);
+    atomic_store_explicit(&g_nq_seqf[k].fence, NVN_FENCE_PENDING, memory_order_relaxed);
+    atomic_store_explicit(&g_nq_seqf[k].seq, seq, memory_order_release);
+    return seq;
+}
+static void nq_seq_publish(uint64_t seq, uint64_t fence) {
+    if (!seq) return;
+    unsigned k = (unsigned)(seq & NQ_SEQ_MASK);
+    if (atomic_load_explicit(&g_nq_seqf[k].seq, memory_order_acquire) == seq)
+        atomic_store_explicit(&g_nq_seqf[k].fence, fence, memory_order_release);
+}
+static uint64_t nq_seq_fence(uint64_t seq) {   // signal-safe: NVN_FENCE_PENDING, physical fence, or 0 if done/wrapped
+    if (!seq) return 0;
+    unsigned k = (unsigned)(seq & NQ_SEQ_MASK);
+    if (atomic_load_explicit(&g_nq_seqf[k].seq, memory_order_acquire) != seq) return 0;
+    return atomic_load_explicit(&g_nq_seqf[k].fence, memory_order_acquire);
+}
+static _Atomic uint64_t g_nq_se_frame;   // last game frame where SYNC_EARLY armed the write barrier (avoids double-arming at present)
+// Linear-RT submit ring (DM_NVN_EARLY_READS + DM_NVN_EARLY_WB): jobs with a linear render target, matched by frame before at early answer
+static struct { _Atomic uint64_t frame, seq; } g_nq_lrt[16];
+static _Atomic unsigned g_nq_lrt_n;
+static void nq_lrt_note(uint64_t frame, uint64_t seq) {
+    unsigned n = atomic_fetch_add_explicit(&g_nq_lrt_n, 1, memory_order_relaxed) & 15;
+    atomic_store_explicit(&g_nq_lrt[n].seq, seq, memory_order_relaxed);
+    atomic_store_explicit(&g_nq_lrt[n].frame, frame, memory_order_release);
+}
+// Per-queue persistent buffer bindings (carry across submissions and nq_cut() parts; accessed strictly under g_sub_mu)
+typedef struct { uint64_t addr, len; } nq_rng;
+typedef struct { uint64_t serial; nq_rng ubo[6][16], ssbo[6][16], vbuf[16]; } nq_qbinds;
+enum { NQ_QBINDS_MAX = 16 };
+static nq_qbinds g_nq_qb[NQ_QBINDS_MAX];
+static int g_nq_nqb;
+static nq_qbinds *nq_qbinds_get(uint64_t serial) {
+    for (int i = 0; i < g_nq_nqb; i++) if (g_nq_qb[i].serial == serial) return &g_nq_qb[i];
+    if (g_nq_nqb < NQ_QBINDS_MAX) { nq_qbinds *b = &g_nq_qb[g_nq_nqb++]; memset(b, 0, sizeof *b); b->serial = serial; return b; }
+    return &g_nq_qb[0];   // shortcut: >16 distinct queues reuse slot 0; upgrade to dynamic list if a game creates >16 NVN queues
+}
+// Thread-local submit-range collector (reused across jobs: zero per-job malloc, generation-stamped dedup hash: zero memset)
+typedef struct { uint64_t addr, len, key; int kind, is_write; } nq_sr_span;
+enum { NQ_SR_H = 1024, NQ_SR_HM = NQ_SR_H - 1 };
+static __thread struct {
+    int s0, s1;   // s0: DM_NVN_SUBMIT_READS, s1: DM_NVN_EARLY_READS (0/1/2)
+    uint32_t op, size; const uint8_t *payload; nq_qbinds *qb;
+    nq_sr_span *sp; uint32_t nsp, cap;
+    struct { uint64_t addr, len; uint32_t gen; uint8_t tag; } ht[NQ_SR_H];
+    uint32_t hgen;
+    uint64_t hook_ns;
+} nq_sr;
+static void nq_sr_push(uint64_t addr, uint64_t len, int kind, int is_write, uint64_t key) {
+    if (!addr || !len) return;
+    uint8_t tag = (uint8_t)((is_write ? 0x80 : 0) | (kind & 0x7f));
+    unsigned h = (unsigned)(((addr >> 4) ^ (len << 3) ^ tag) * 0x9e3779b97f4a7c15ull >> 54) & NQ_SR_HM;
+    for (unsigned k = 0; k < 8; k++, h = (h + 1) & NQ_SR_HM) {
+        if (nq_sr.ht[h].gen == nq_sr.hgen) {
+            if (nq_sr.ht[h].addr == addr && nq_sr.ht[h].len == len && nq_sr.ht[h].tag == tag) return;
+        } else {
+            nq_sr.ht[h].addr = addr; nq_sr.ht[h].len = len; nq_sr.ht[h].tag = tag; nq_sr.ht[h].gen = nq_sr.hgen;
+            break;
+        }
+    }
+    if (nq_sr.nsp == nq_sr.cap) { nq_sr.cap = nq_sr.cap ? nq_sr.cap * 2 : 256; nq_sr.sp = realloc(nq_sr.sp, (size_t)nq_sr.cap * sizeof *nq_sr.sp); if (!nq_sr.sp) die("submit reads allocation failed"); }
+    nq_sr.sp[nq_sr.nsp++] = (nq_sr_span){ addr, len, key, kind, is_write };
+}
+static void nq_sr_add_write(uint64_t addr, uint64_t len, uint64_t key) { nq_sr_push(addr, len, WBK_UNKNOWN, 1, key); }
+// S0 periodic diagnostics (under g_sub_mu, logged every ~10 s)
+static struct {
+    uint64_t t0, f0, hook_ns, ranges[WBK_N], bytes[WBK_N], gt64k[WBK_N], max_b[WBK_N], wr_ranges, wr_bytes, blks_total, blks_unseen;
+} nq_s0;
+static void nq_s0_log(void) {
+    uint64_t now = now_ns(), fr = dm_nvn_frame_count();
+    if (!nq_s0.t0) { nq_s0.t0 = now; nq_s0.f0 = fr; return; }
+    if (now - nq_s0.t0 < 10000000000ull || fr <= nq_s0.f0) return;
+    double nf = (double)(fr - nq_s0.f0);
+    static const char *const kn[WBK_N] = {"other", "ubo", "ssbo", "vbuf", "idx", "ind", "copy", "tbuf"};
+    char b[1024]; size_t o = 0; double tot_r = 0, tot_kb = 0;
+    for (int k = 0; k < WBK_N; k++) { tot_r += (double)nq_s0.ranges[k] / nf; tot_kb += (double)nq_s0.bytes[k] / 1024.0 / nf; }
+    o += (size_t)snprintf(b + o, sizeof b - o, "submit reads (DM_NVN_SUBMIT_READS, %.0f frames): %.0f ranges %.1f KB/frame (writes %.0f, %.1f KB); hook %.2f ms/frame; gap blocks %.0f/%.0f never in replay; sub0/pending faults %llu; by kind:",
+        nf, tot_r, tot_kb, nq_s0.wr_ranges / nf, nq_s0.wr_bytes / 1024.0 / nf, nq_s0.hook_ns / 1e6 / nf,
+        nq_s0.blks_unseen / nf, nq_s0.blks_total / nf, (unsigned long long)nvn_dirty_wb_sub0_faults_take());
+    for (int k = 0; k < WBK_N && o < sizeof b - 80; k++) {
+        if (!nq_s0.ranges[k]) continue;
+        o += (size_t)snprintf(b + o, sizeof b - o, " %s %.0f/%.1fKB(>64K:%llu,max:%lluKB);", kn[k], nq_s0.ranges[k] / nf, nq_s0.bytes[k] / 1024.0 / nf,
+            (unsigned long long)nq_s0.gt64k[k], (unsigned long long)(nq_s0.max_b[k] >> 10));
+    }
+    LOG("%s", b);
+    memset(&nq_s0, 0, sizeof nq_s0); nq_s0.t0 = now; nq_s0.f0 = fr;
+}
+static int nq_snapshot_address(void *ctx,uint64_t *field,uint64_t len,int writable) {
+    (void)ctx;
+    if (!(nq_sr.s0 | nq_sr.s1)) return 1;
+    uint64_t addr = *field; if (!addr) return 1;
+    uint32_t op = nq_sr.op; const uint8_t *pl = nq_sr.payload;
+    int kind = WBK_UNKNOWN, is_write = 0; uint64_t key = 0;
+    switch (op) {
+        case OP_BIND_UBO: case OP_BIND_UBO_SMALL: {
+            kind = WBK_UNIFORM;
+            p_bind_buf tmp; const p_bind_buf *b = bind_buf_rec(op, pl, &tmp);
+            if (nq_sr.qb && (unsigned)b->stage < 6 && (unsigned)b->index < 16) nq_sr.qb->ubo[b->stage][b->index] = (nq_rng){ addr, len };
+            break;
+        }
+        case OP_BIND_SSBO: {
+            kind = WBK_STORAGE;   // conservative read superset at submit; shader RW reflection decides gwo at replay
+            const p_bind_buf *b = (const p_bind_buf *)pl;
+            if (nq_sr.qb && (unsigned)b->stage < 6 && (unsigned)b->index < 16) nq_sr.qb->ssbo[b->stage][b->index] = (nq_rng){ addr, len };
+            break;
+        }
+        case OP_BIND_VBUF: {
+            kind = WBK_VERTEX;
+            const p_bind_vbuf *b = (const p_bind_vbuf *)pl;
+            size_t off = (const uint8_t *)field - pl;
+            if (nq_sr.qb && off >= offsetof(p_bind_vbuf, r)) {
+                int slot = b->first + (int)((off - offsetof(p_bind_vbuf, r)) / 16);
+                if ((unsigned)slot < 16) nq_sr.qb->vbuf[slot] = (nq_rng){ addr, len };
+            }
+            break;
+        }
+        case OP_BIND_VBUF1: {
+            kind = WBK_VERTEX;
+            const p_bind_vbuf1 *b = (const p_bind_vbuf1 *)pl;
+            if (nq_sr.qb && b->index < 16) nq_sr.qb->vbuf[b->index] = (nq_rng){ addr, len };
+            break;
+        }
+        case OP_DRAW_IDX: {
+            size_t off = (const uint8_t *)field - pl;
+            if (off == offsetof(p_draw_idx, ibuf)) {
+                kind = WBK_INDEX;
+                p_draw_idx tmp; const p_draw_idx *d = draw_idx_rec(pl, nq_sr.size, &tmp);
+                uint64_t isz = d->itype == 0 ? 1 : d->itype == 1 ? 2 : 4;
+                len = d->count > 0 ? (uint64_t)d->count * isz : 65536ull;
+            } else kind = WBK_INDIRECT;
+            break;
+        }
+        case OP_MULTI_DRAW: {
+            size_t off = (const uint8_t *)field - pl;
+            if (off == offsetof(p_multi_draw, ibuf)) { kind = WBK_INDEX; if (!len) len = 65536ull; } else kind = WBK_INDIRECT;
+            break;
+        }
+        case OP_DRAW: case OP_DISPATCH: case OP_RENDER_COND: kind = WBK_INDIRECT; break;
+        case OP_COPY_B2B: if (writable) { is_write = 1; key = 0xC0B5000000000000ull; } else kind = WBK_COPYSRC; break;
+        case OP_COPY_B2T: case OP_COPY_T2B: {
+            const p_copy_b2t *c = (const p_copy_b2t *)pl;
+            uint64_t sz = (c->tex && c->tex->L.size && c->tex->L.size <= (16ull << 20)) ? (uint64_t)c->tex->L.size : 65536ull;
+            len = sz;
+            if (op == OP_COPY_T2B) { is_write = 1; key = 0xC0B4000000000000ull; } else kind = WBK_COPYSRC;
+            break;
+        }
+        case OP_UPDATE_UB: is_write = 1; key = 0xC0B7000000000000ull; break;
+        case OP_CLEAR_BUF: is_write = 1; key = 0xC0B6000000000000ull; break;
+        case OP_TF_BIND: case OP_TF_STATE: case OP_REPORT_COUNTER: is_write = 1; key = 0xC0B8000000000000ull; break;
+        case OP_SIGNAL_EVENT: case OP_WAIT_EVENT: return 1;   // CPU polls event words; do not trap them as PG_GW
+        default: if (writable) { is_write = 1; key = 0xC0B8000000000000ull; } break;
+    }
+    if (len) nq_sr_push(addr, len, kind, is_write, key);
+    return 1;
+}
 static int nq_snapshot_object(void *ctx,int kind,uint64_t *field,uint8_t *payload,uint32_t size) {
     (void)payload;(void)size; nq_job *j=ctx; if(!*field || (kind!=CAP_K_PROG && kind!=CAP_K_TEX)) return 1;
     uint64_t key[2]={*field,(unsigned)kind}; nq_owned *o=nvn_hm_get(&j->objects,key);
@@ -49,7 +210,57 @@ static int nq_snapshot_object(void *ctx,int kind,uint64_t *field,uint8_t *payloa
         else { memcpy(o->data,(const void *)(uintptr_t)*field,bytes); mtl_tex_pin(((tex_t *)o->data)->serial); }
         nvn_hm_put(&j->objects,key,o);
     }
+    if ((nq_sr.s0 | nq_sr.s1) && kind == CAP_K_TEX && nq_sr.op == OP_SET_RT) {
+        const tex_t *t = (const tex_t *)o->data;
+        if (t->mem && (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) && t->L.size) {
+            nq_sr_add_write((uint64_t)(uintptr_t)t->mem, (uint64_t)t->L.size, 0xC0B4000000000000ull | t->serial);
+            j->has_linear_rt = 1;
+        }
+    }
     *field=(uintptr_t)o->data;return 1;
+}
+static void nq_sr_finish_job(nq_job *j) {   // under g_sub_mu, right after nq_end(j) and before unlocking g_sub_mu
+    if (!(nq_sr.s0 | nq_sr.s1)) return;
+    if (nq_sr.qb) {   // persistent bindings from earlier submissions remain live on this queue
+        for (int s = 0; s < 6; s++) for (int i = 0; i < 16; i++) {
+            if (nq_sr.qb->ubo[s][i].addr && nq_sr.qb->ubo[s][i].len) nq_sr_push(nq_sr.qb->ubo[s][i].addr, nq_sr.qb->ubo[s][i].len, WBK_UNIFORM, 0, 0);
+            if (nq_sr.qb->ssbo[s][i].addr && nq_sr.qb->ssbo[s][i].len) nq_sr_push(nq_sr.qb->ssbo[s][i].addr, nq_sr.qb->ssbo[s][i].len, WBK_STORAGE, 0, 0);
+        }
+        for (int i = 0; i < 16; i++) if (nq_sr.qb->vbuf[i].addr && nq_sr.qb->vbuf[i].len) nq_sr_push(nq_sr.qb->vbuf[i].addr, nq_sr.qb->vbuf[i].len, WBK_VERTEX, 0, 0);
+    }
+    if (nq_sr.s0) {
+        nq_s0.hook_ns += nq_sr.hook_ns; nq_sr.hook_ns = 0;
+        for (uint32_t i = 0; i < nq_sr.nsp; i++) {
+            const nq_sr_span *sp = &nq_sr.sp[i];
+            if (sp->is_write) { nq_s0.wr_ranges++; nq_s0.wr_bytes += sp->len; continue; }
+            int k = (unsigned)sp->kind < WBK_N ? sp->kind : WBK_UNKNOWN;
+            nq_s0.ranges[k]++; nq_s0.bytes[k] += sp->len;
+            if (sp->len > 65536ull) nq_s0.gt64k[k]++;
+            if (sp->len > nq_s0.max_b[k]) nq_s0.max_b[k] = sp->len;
+            uintptr_t b0 = (uintptr_t)sp->addr >> 16, b1 = (uintptr_t)(sp->addr + sp->len - 1) >> 16;
+            if (b1 - b0 > 63) b1 = b0 + 63;
+            for (uintptr_t b = b0; b <= b1; b++) { nq_s0.blks_total++; if (!nvn_dirty_wb_block_seen_replay(b << 16)) nq_s0.blks_unseen++; }
+        }
+        nq_s0_log();
+    }
+    if (nq_sr.s1) {
+        j->early_seq = nq_seq_alloc();
+        if (j->has_linear_rt) nq_lrt_note(j->frame, j->early_seq);
+        for (uint32_t i = 0; i < nq_sr.nsp; i++) {
+            const nq_sr_span *sp = &nq_sr.sp[i];
+            if (sp->is_write) nvn_dirty_wb_gpuwrite_early((const void *)(uintptr_t)sp->addr, (size_t)sp->len, j->early_seq, sp->key);
+            else nvn_dirty_wb_read_early((const void *)(uintptr_t)sp->addr, (size_t)sp->len, j->early_seq, sp->kind);
+        }
+    }
+    if (nq_sr.s1 < 2) { nq_sr.nsp = 0; if (++nq_sr.hgen == 0) { memset(nq_sr.ht, 0, sizeof nq_sr.ht); nq_sr.hgen = 1; } }
+}
+static void nq_sr_protect_after_unlock(void) {   // DM_NVN_EARLY_READS=2: outside g_sub_mu to keep g_slot_mu leaf-locked
+    if (nq_sr.s1 < 2) return;
+    for (uint32_t i = 0; i < nq_sr.nsp; i++) {
+        const nq_sr_span *sp = &nq_sr.sp[i];
+        nvn_dirty_wb_protect_range((const void *)(uintptr_t)sp->addr, (size_t)sp->len, sp->is_write);
+    }
+    nq_sr.nsp = 0; if (++nq_sr.hgen == 0) { memset(nq_sr.ht, 0, sizeof nq_sr.ht); nq_sr.hgen = 1; }
 }
 static const cap_ops nq_snapshot_ops={nq_snapshot_address,nq_snapshot_object};
 typedef struct nq_queue {
@@ -143,6 +354,7 @@ static void nq_cost_end(nq_cost c) {
 static void *nq_worker(void *unused) {
     (void)unused; plat_thread_set_name("NVN queue replay");
     plat_qos_set_self(PLAT_QOS_USER_INTERACTIVE);
+    nvn_dirty_wb_nowait = 1;   // DM_NVN_EARLY_READS: this thread publishes early_seq -> fence, never wait on itself
     uint64_t frame=UINT64_MAX;
     for(;;) {
         pthread_mutex_lock(&nq_mu); nq_queue *q=NULL; nq_node *n=NULL; nq_job *j=NULL;
@@ -151,7 +363,7 @@ static void *nq_worker(void *unused) {
             int mapped_event_wait=0;
             for(q=nq_queues;q;q=q->next) {
                 j=q->first; if(!j) continue; n=j->first;
-                if(!n) { nq_publish(j->receipt,q->physical); q->first=j->next; if(!q->first) q->last=NULL; nq_put(j->receipt);
+                if(!n) { nq_seq_publish(j->early_seq,q->physical); nq_publish(j->receipt,q->physical); q->first=j->next; if(!q->first) q->last=NULL; nq_put(j->receipt);
                     pthread_mutex_unlock(&nq_mu); pthread_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush(); NQ_JOB_FREE(j,q->physical); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu); pthread_mutex_lock(&nq_mu); goto scan_again; }
                 if(n->kind==NQ_EVENT && n->event) {
                     uint64_t predecessor=nq_event_pending(n->event);
@@ -258,11 +470,12 @@ static nq_job *nq_job_new(void) {
 }
 static void nq_commit_job(queue_t *q,nq_job *j);
 static void nq_cut(nq_job **jp) {   // g_sub_mu held on entry and on return
-    nq_stream *st=nq_st; nq_end(*jp);
+    nq_stream *st=nq_st; nq_end(*jp); nq_sr_finish_job(*jp);
     // The snapshots (programs, textures) go on to the next part: a binding made in this part stays in use in the next ones, and a part's job is freed at its own
     // fence (crash 2026-11-15: nvn_deswizzle read a freed texture snapshot, SIGSEGV at 0x2, with parts that each owned theirs). The last part frees them all
     nq_job *next=nq_job_new(); next->owned=(*jp)->owned; next->objects=(*jp)->objects; (*jp)->owned=NULL; memset(&(*jp)->objects,0,sizeof (*jp)->objects);
     nq_cost_end(st->cost); objc_autoreleasePoolPop(st->pool); pthread_mutex_unlock(&g_sub_mu);
+    nq_sr_protect_after_unlock();
     nq_commit_job(st->q,*jp); *jp=next; st->since=0;
     dm_host_mutex_lock(&g_sub_mu); st->pool=objc_autoreleasePoolPush(); st->cost=nq_cost_begin();
 }
@@ -281,9 +494,11 @@ static void nq_flatten(nq_job **jp,const uint8_t *p,unsigned depth) {
             else { memcpy(&n->sync_source,a,8); if(h.op==OP_FENCE_SYNC) n->receipt=nq_new(); }
         } else {
             nq_node *n=j->last; if(!n || n->kind!=NQ_COMMANDS || n->closed) n=nq_append(j,NQ_COMMANDS);
-            uint64_t ot0=nq_os_on?now_ns():0;
+            uint64_t ot0=(nq_os_on || nq_sr.s0)?now_ns():0;
             size_t offset=n->length; nq_bytes(n,q,h.size);
+            nq_sr.op=h.op; nq_sr.size=h.size; nq_sr.payload=n->bytes+offset+8;
             if(!cap_rec_fields(h.op,n->bytes+offset+8,h.size,&nq_snapshot_ops,j)) die("queue snapshot: unknown command %u",h.op);
+            if(nq_sr.s0) nq_sr.hook_ns+=now_ns()-ot0;
             if(nq_os_on && h.op<OP_COUNT_) { nq_os_ns[h.op]+=now_ns()-ot0; nq_os_n[h.op]++; nq_os_b[h.op]+=h.size; }
             if(h.op==OP_SIGNAL_EVENT) { memcpy(&n->event,a,8); memcpy(&n->mode,a+8,4); memcpy(&n->value,a+12,4); nq_end(j); nq_append(j,NQ_FENCE)->receipt=nq_new(); }
             else {
@@ -375,9 +590,23 @@ void nvn_queue_submit(queue_t *q,int count,const uint64_t *handles) {
     { const char *e=getenv("DM_NQ_STREAM"); st.every=e && *e ? (unsigned)atoi(e) : 0; }
     st.pool=objc_autoreleasePoolPush(); dm_host_work++; mtl_prepare(); dm_host_work--; st.cost=nq_cost_begin();
     { const char *e=getenv("DM_NQ_OPSTAT"); nq_os_on=e && *e && atoi(e)!=0; if(!nq_os_on) nq_os_t0=0; }
-    nq_stage_reset(); nq_st=&st; for(int i=0;i<count;i++) nq_flatten(&j,(const uint8_t *)(uintptr_t)handles[i],0); nq_st=NULL; nq_end(j);
+    { const char *es0=getenv("DM_NVN_SUBMIT_READS"), *es1=getenv("DM_NVN_EARLY_READS");
+      nq_sr.s0=es0 && *es0 && atoi(es0)!=0; nq_sr.s1=es1 && *es1 ? atoi(es1) : 0; if(nq_sr.s1<0) nq_sr.s1=0;
+      if(!nq_sr.s0) nq_s0.t0=0;
+      if(nq_sr.s1) {
+#ifdef __ANDROID__
+          uint64_t vka_done(void); nvn_dirty_wb_set_early_fn(vka_done, nq_seq_fence);
+#else
+          nvn_dirty_wb_set_early_fn(NULL, nq_seq_fence);
+#endif
+      }
+      nvn_dirty_wb_early_set(nq_sr.s1!=0);
+      nq_sr.qb=(nq_sr.s0 | nq_sr.s1) ? nq_qbinds_get(q->serial) : NULL;
+      nq_sr.nsp=0; nq_sr.hook_ns=0; if(!nq_sr.hgen) nq_sr.hgen=1; }
+    nq_stage_reset(); nq_st=&st; for(int i=0;i<count;i++) nq_flatten(&j,(const uint8_t *)(uintptr_t)handles[i],0); nq_st=NULL; nq_end(j); nq_sr_finish_job(j);
     if(nq_os_on) nq_os_log();
     nq_cost_end(st.cost); objc_autoreleasePoolPop(st.pool); pthread_mutex_unlock(&g_sub_mu);
+    nq_sr_protect_after_unlock();
     nq_commit_job(q,j);
 }
 // A flattened job (a whole submission, or a part of one: DM_NQ_STREAM) to its queue: syncs it signals or waits on are bound under nq_mu, then the worker may take it
@@ -410,7 +639,17 @@ uint64_t nvn_queue_present(queue_t *q,const tex_t *t,double period,const int cro
     j->receipt=nq_new(); j->frame=dm_nvn_frame_count(); nq_node *n=nq_append(j,NQ_PRESENT);
     n->texture=*t; mtl_tex_pin(t->serial); n->period=period; if(crop) memcpy(n->crop,crop,sizeof n->crop);
     pthread_mutex_lock(&nq_mu); j->receipt->refs++; uint64_t ticket=(uintptr_t)j->receipt;
-    nq_queue *qq=nq_get(q); nq_enqueue(qq,j); uint64_t wf=NQ_WAIT_RECORDED(qq,j->receipt); pthread_mutex_unlock(&nq_mu); NQ_WAIT_WORKER_REC(wf); return ticket;
+    nq_queue *qq=nq_get(q); nq_enqueue(qq,j); uint64_t wf=NQ_WAIT_RECORDED(qq,j->receipt); pthread_mutex_unlock(&nq_mu); NQ_WAIT_WORKER_REC(wf);
+#ifdef __ANDROID__
+    // DM_NVN_EARLY_READS=1/2 (S1): for games without DM_NVN_SYNC_EARLY (e.g. Captain Toad), arm the write barrier at present before the game rewrites buffers for frame N+1
+    { const char *es1=getenv("DM_NVN_EARLY_READS");
+      if(es1 && *es1 && atoi(es1)>0 && dm_nvn_frame_count() > atomic_load_explicit(&g_nq_se_frame, memory_order_relaxed) + 1) {
+          uint64_t vka_done(void), vka_sub_fence(uint64_t);
+          nvn_dirty_wb_set_early_fn(vka_done, nq_seq_fence); nvn_dirty_wb_early_set(1);
+          nvn_dirty_wb_arm(0, 1, vka_done, vka_sub_fence);
+      } }
+#endif
+    return ticket;
 }
 void nvn_queue_present_release(uint64_t ticket) {
     if(!ticket || nq_bypass_on()) return; pthread_mutex_lock(&nq_mu); nq_put((nq_receipt *)(uintptr_t)ticket); pthread_mutex_unlock(&nq_mu);
@@ -492,6 +731,15 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
         // DM_NVN_EARLY_WB=1 (live, default 0): the early answer also waits for the frame before's last copy-back of a linear texture into guest memory (vka_tex_writeback), as the game reads it
         // on the CPU after this wait: DKB reads a 320x180 R16F texture (two in turn) and a 1x1 one each frame; read before the copy, it is two frames old (its dot-dither fade flickers black, 2026-11-22)
         const char *ew=getenv("DM_NVN_EARLY_WB"); if(ok && ew && *ew=='1') { uint64_t vka_wb_fence_in(uint64_t,uint64_t); uint64_t w=vka_wb_fence_in(f,fence);
+          // DM_NVN_EARLY_READS + DM_NVN_EARLY_WB: also cover linear-RT copy-backs marked at submit whose recording has not yet finished
+          const char *es1=getenv("DM_NVN_EARLY_READS"); if(es1 && *es1 && atoi(es1)>0) {
+              uint64_t pf = dm_nvn_frame_count() ? dm_nvn_frame_count() - 1 : 0;
+              for(int li=0;li<16;li++) if(atomic_load_explicit(&g_nq_lrt[li].frame,memory_order_acquire)==pf) {
+                  uint64_t ls=atomic_load_explicit(&g_nq_lrt[li].seq,memory_order_relaxed), lf=nq_seq_fence(ls), t0=now_ns();
+                  while(lf==NVN_FENCE_PENDING && now_ns()-t0<250000000ull) { sched_yield(); lf=nq_seq_fence(ls); }
+                  if(lf && lf!=NVN_FENCE_PENDING && lf>w) w=lf;
+              }
+          }
           static uint64_t en,ewn,ens,epos; en++;
           if(w) { uint64_t w0=now_ns(); ok=mtl_wait(w,timeout); ens+=now_ns()-w0; ewn++; if(fence>f) epos+=(w-f)*100/(fence-f); }
           if(en>=300) { LOG("early answers (DM_NVN_EARLY_WB): %llu of %llu waited for a copy-back, %.2f ms each, at %llu %% of the frame's fences",(unsigned long long)ewn,(unsigned long long)en,ewn?ens/1e6/ewn:0.0,(unsigned long long)(ewn?epos/ewn:0)); en=ewn=ens=epos=0; } }
@@ -518,8 +766,9 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
         { const char *ce=getenv("DM_NVN_WB_CENSUS"), *rg=getenv("DM_NVN_WB_RING"); int cs=ce && *ce=='1', ring=rg && *rg && *rg!='0'; static uint64_t ring_t0; static unsigned ring_k;
           if(!ring) ring_t0=0; else if(!ring_t0) { ring_t0=now_ns(); LOG("write barrier ring (DM_NVN_WB_RING): marking the blocks written while read in place, every answer for 10 s"); }
           if(w && *w=='4' && (cs || ring)) { uint64_t vka_done(void), vka_sub_fence(uint64_t); int pr=cs || now_ns()-ring_t0<10000000000ull || !(ring_k++ % 32); nvn_dirty_wb_arm(fence, pr, vka_done, vka_sub_fence); } }
-        if(w && (*w=='1' || *w=='3' || *w=='5')) { static unsigned k; const char *pe=getenv("DM_NVN_WB_PROBE"); unsigned pn=apn ? apn : pe && *pe ? (unsigned)strtoul(pe,NULL,0) : 32;
-          uint64_t vka_done(void), vka_sub_fence(uint64_t); nvn_dirty_wb_arm(fence, pn && !(k++ % pn), vka_done, vka_sub_fence); }
+        { const char *es1=getenv("DM_NVN_EARLY_READS"); int s1=es1 && *es1 && atoi(es1)>0;
+          if((w && (*w=='1' || *w=='3' || *w=='5')) || (s1 && (!w || !*w))) { static unsigned k; const char *pe=getenv("DM_NVN_WB_PROBE"); unsigned pn=apn ? apn : pe && *pe ? (unsigned)strtoul(pe,NULL,0) : (s1 ? 1u : 32u);
+            uint64_t vka_done(void), vka_sub_fence(uint64_t); atomic_store_explicit(&g_nq_se_frame, dm_nvn_frame_count(), memory_order_relaxed); nvn_dirty_wb_arm(fence, pn && !(k++ % pn), vka_done, vka_sub_fence); } }
         return ok; } }
     if(!timeout || !nq_sw_on()) return mtl_wait(fence,timeout==UINT64_MAX?timeout:elapsed>=timeout?0:timeout-elapsed);
     uint64_t g0=now_ns(); int ok=mtl_wait(fence,timeout==UINT64_MAX?timeout:elapsed>=timeout?0:timeout-elapsed); uint64_t g=now_ns()-g0;

@@ -55,7 +55,9 @@ enum { RCM_MAX = 1u << 20 };   // addresses kept at most (24 MB): a condition on
 static rc_ent *g_rcm; static uint32_t g_rcm_cap, g_rcm_n;
 static uint64_t g_n_sub;   // (the submission count, below)
 static int g_rc_rec;       // a submission (number g_n_sub) is being recorded: mtl_sub_begin to its commit
-static struct { uint64_t sub, fence; } g_rc_subf[64];   // the fences of the latest submissions by number (sub_commit)
+enum { RC_SUBF_CAP = 4096, RC_SUBF_MASK = RC_SUBF_CAP - 1 };
+static _Atomic uint64_t g_rc_rec_sub;   // signal-safe: g_n_sub while being recorded, 0 once g_rc_subf holds its fence
+static struct { _Atomic uint64_t sub, fence; } g_rc_subf[RC_SUBF_CAP];   // the fences of the latest submissions by number (sub_commit; signal-safe)
 static rc_ent *rcm_find(uint64_t a) {
     if (!g_rcm_cap || !a) return NULL;
     for (uint32_t i = (uint32_t)(a >> 4) & (g_rcm_cap - 1);; i = (i + 1) & (g_rcm_cap - 1)) { if (g_rcm[i].addr == a) return &g_rcm[i]; if (!g_rcm[i].addr) return NULL; }
@@ -82,12 +84,20 @@ uint64_t vka_wb_fence_in(uint64_t lo, uint64_t hi) {   // the latest copy-back f
     uint64_t best = 0; for (int i = 0; i < 16; i++) { uint64_t f = atomic_load_explicit(&g_wbf_ring[i], memory_order_acquire); if (f > lo && f <= hi && f > best) best = f; }
     return best;
 }
-uint64_t vka_sub_fence(uint64_t s) { unsigned k = s % 64; return g_rc_subf[k].sub == s ? g_rc_subf[k].fence : 0; }   // submission s's fence, 0 = not committed or 64+ old (DM_NVN_WB; signal-safe)
+uint64_t vka_sub_fence(uint64_t s) {   // submission s's fence, NVN_FENCE_PENDING while recording, 0 if 4096+ old (DM_NVN_WB; signal-safe)
+    if (!s) return 0;
+    unsigned k = (unsigned)(s & RC_SUBF_MASK);
+    if (atomic_load_explicit(&g_rc_subf[k].sub, memory_order_acquire) == s)
+        return atomic_load_explicit(&g_rc_subf[k].fence, memory_order_relaxed);
+    if (atomic_load_explicit(&g_rc_rec_sub, memory_order_acquire) == s) return NVN_FENCE_PENDING;
+    return 0;
+}
 static int rc_sub_done(uint64_t s) {   // submission s has completed (its reports are in memory)
     if (g_rc_rec && s == g_n_sub) return 0;
-    unsigned k = s % 64;
-    if (g_rc_subf[k].sub == s) return g_rc_subf[k].fence <= vka_done();
-    return 1;   // 64 or more submissions old: done (mtl_sub_begin waits for a slot's fence before reusing it, and there are NSLOT)
+    unsigned k = (unsigned)(s & RC_SUBF_MASK);
+    if (atomic_load_explicit(&g_rc_subf[k].sub, memory_order_acquire) == s)
+        return atomic_load_explicit(&g_rc_subf[k].fence, memory_order_relaxed) <= vka_done();
+    return 1;   // 4096 or more submissions old: done (mtl_sub_begin waits for a slot's fence before reusing it, and there are NSLOT)
 }
 static int g_rcl = -1; static _Atomic uint64_t g_rc_done;   // DM_VK_RC_LOG lines left (rcl_op); the latest submission whose reports post_run has written
 
@@ -793,13 +803,13 @@ void vka_rp_sub_begin(void) {
     if (VKA_ENV("DM_VK_PART_SERIAL", 0) && vka_ok() && !vka_hung()) vka_queue_idle();
     atomic_store_explicit(&g_rec_tid, gettid(), memory_order_relaxed); replay_nice();
     { uint64_t f = g_job_frame_set ? g_job_frame : g_frame; if (atomic_load(&g_fstart_f[f % 64]) != f) { atomic_store(&g_fstart[f % 64], now_ns()); atomic_store(&g_fstart_f[f % 64], f); } }
-    g_npost = 0; g_rc_rec = 0; g_cb = VK_NULL_HANDLE;
+    g_npost = 0; g_rc_rec = 0; atomic_store_explicit(&g_rc_rec_sub, 0, memory_order_release); g_cb = VK_NULL_HANDLE;
     if (!vka_init()) return;
     vka_gpu_floor();
     if (vka_hung()) { VRED_ONCE("GPU hang: submissions from now on run their effects without the GPU"); return; }   // no command buffer: mtl_sub_commit takes the CPU path
     if (vka_cap_dry()) return;   // a dry capture (vka_capture.c DM_NVN_CAPTURE_DRY): the same CPU path
     { uint64_t tj0 = now_ns(); vka_mem_join_due(); g_t_join += now_ns() - tj0; }   // parts of a pool placed by parts that a range given to the GPU lies across, joined into one (vka_mem.c "Joining parts"): before anything is recorded
-    g_sub_draws0 = g_stat_draws; g_sub_ops0 = g_stat_ops; g_sub_skip0 = g_stat_skipped; g_sub_t0 = now_ns(); g_n_sub++; g_rc_rec = 1;
+    g_sub_draws0 = g_stat_draws; g_sub_ops0 = g_stat_ops; g_sub_skip0 = g_stat_skipped; g_sub_t0 = now_ns(); g_n_sub++; g_rc_rec = 1; atomic_store_explicit(&g_rc_rec_sub, g_n_sub, memory_order_release);
     if (!g_pool) {
         VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = V.qf};
         VkCommandBuffer cbs[NSLOT];
@@ -1062,7 +1072,13 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
         if (!atomic_compare_exchange_strong(&tp, &was, me) && was != me) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 4) VRED("submission commit on another thread than the first (fence %llu, signal %llu)", (unsigned long long)fence, (unsigned long long)signal); atomic_store(&tp, me); }
     }
     if (!has_sig) signal = fence;
-    if (g_rc_rec) { g_rc_subf[g_n_sub % 64].sub = g_n_sub; g_rc_subf[g_n_sub % 64].fence = fence; g_rc_rec = 0; }   // (rc_sub_done)
+    if (g_rc_rec) {
+        unsigned k = (unsigned)(g_n_sub & RC_SUBF_MASK);
+        atomic_store_explicit(&g_rc_subf[k].fence, fence, memory_order_relaxed);
+        atomic_store_explicit(&g_rc_subf[k].sub, g_n_sub, memory_order_release);
+        atomic_store_explicit(&g_rc_rec_sub, 0, memory_order_release);
+        g_rc_rec = 0;
+    }   // (rc_sub_done, vka_sub_fence)
     vka_draw_peek_commit(fence);   // DM_VK_SB_PEEK: this submission's storage buffers, read again once it has completed
     { void vka_race_commit(uint64_t); vka_race_commit(fence); }   // DM_VK_RACE: its in-place buffers, hashed again before the fence is published done
     int tail = 0;   // counted for the tail floor (DM_VK_GPU_FLOOR_AUTO=2): given back by the span op when it completes

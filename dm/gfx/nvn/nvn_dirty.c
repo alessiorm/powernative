@@ -246,11 +246,12 @@ static void prep_write(void *addr, size_t len) {
 // done, then releases the page as a tracked write. Only blocks seen written during such a wait (hot) are protected each time; every probe-th answer protects all read blocks
 // to find new ones. The completion thread never waits (nvn_dirty_wb_nowait): it publishes the fences waited for
 enum { WB_SHIFT = 16, WB_CAP = 16384 };
-typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub, gsub, gkey, cseen[4]; _Atomic uint8_t hot, nr, gw, gwo, kd[4], chot, rr; _Atomic uint32_t pw, pwh; _Atomic uintptr_t pwa, pwb, pwe; } wb_ent;   // pw/pwh: waits of game/host writes into a dirty-tracked page of the block (pwa the last address, pwb-pwe its tracked range)   // gsub/gkey/gw: the last GPU write into the block (DM_NVN_WB=2/3)   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
+typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub, gsub, esub, egsub, gkey, cseen[4]; _Atomic uint8_t hot, nr, gw, gwo, kd[4], chot, rr; _Atomic uint32_t pw, pwh; _Atomic uintptr_t pwa, pwb, pwe; } wb_ent;   // esub/egsub: submit-thread seq (DM_NVN_EARLY_READS), separate from replay sub/gsub so late replay never overwrites a newer submit   // pw/pwh: waits of game/host writes into a dirty-tracked page of the block (pwa the last address, pwb-pwe its tracked range)   // gsub/gkey/gw: the last GPU write into the block (DM_NVN_WB=2/3)   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
 static wb_ent g_wb[WB_CAP];
-static _Atomic int g_wb_on, g_wb_full;
-static uint64_t (*_Atomic g_wb_done)(void), (*_Atomic g_wb_fence_of)(uint64_t);
+static _Atomic int g_wb_on, g_wb_full, g_wb_early_on;
+static uint64_t (*_Atomic g_wb_done)(void), (*_Atomic g_wb_fence_of)(uint64_t), (*_Atomic g_wb_early_fence_of)(uint64_t);
 static _Atomic uint64_t g_wb_faults, g_wb_waits, g_wb_wait_ns, g_wb_runs, g_wb_arms, g_wb_in, g_wb_out, g_wb_spared;   // spared: faults not waited for with DM_NVN_WB_SPANS
+static _Atomic uint64_t g_wb_sub0_faults, g_wb_pend_waits, g_wb_pend_wait_ns, g_wb_pend_timeouts;   // S0/S1: faults hitting NVN_FENCE_PENDING (recording/unsubmitted), pending waits, timeouts (250 ms cap)
 static _Atomic uintptr_t g_wb_smp[8][3]; static _Atomic unsigned g_wb_nsmp;   // the first faults of a log period: address, the range it fell in (or 0), its end
 _Thread_local int nvn_dirty_wb_nowait;
 // DM_NVN_WB_SPANS=1 (live, default 0; read at each early answer): the barrier keeps to the bytes read in place, after Longshot 682a6640 (git.magicbean.dev/MagicBeanDev/Longshot,
@@ -338,9 +339,68 @@ void nvn_dirty_wb_read_k(const void *addr, size_t len, uint64_t sub, int kind) {
         atomic_store_explicit(&e->kd[k], (uint8_t)kind, memory_order_relaxed);
     }
 }
+// ---------- S0 / S1 submit-thread registration & signal-safe PENDING resolution ----------
+static uint64_t wb_resolve(uint64_t (*fo)(uint64_t), uint64_t (*efo)(uint64_t), uint64_t rsub, uint64_t esub, uint64_t rgsub, uint64_t egsub) {
+    uint64_t m = 0, f;
+    if (fo && rsub) { f = fo(rsub); if (f > m) m = f; }
+    if (efo && esub) { f = efo(esub); if (f > m) m = f; }
+    if (fo && rgsub) { f = fo(rgsub); if (f > m) m = f; }
+    if (efo && egsub) { f = efo(egsub); if (f > m) m = f; }
+    return m;
+}
+void nvn_dirty_wb_set_early_fn(uint64_t (*done)(void), uint64_t (*early_fence_of)(uint64_t seq)) {
+    if (done) atomic_store(&g_wb_done, done);
+    atomic_store(&g_wb_early_fence_of, early_fence_of);
+}
+void nvn_dirty_wb_early_set(int on) { atomic_store_explicit(&g_wb_early_on, on != 0, memory_order_release); }
+int nvn_dirty_wb_block_seen_replay(uintptr_t addr) { wb_ent *e = wb_find(addr >> WB_SHIFT, 0); return e && atomic_load_explicit(&e->sub, memory_order_relaxed) != 0; }
+uint64_t nvn_dirty_wb_sub0_faults_take(void) { return atomic_exchange(&g_wb_sub0_faults, 0); }
+static void wb_max_store(_Atomic uint64_t *slot, uint64_t v) {
+    uint64_t cur = atomic_load_explicit(slot, memory_order_relaxed);
+    while (v > cur && !atomic_compare_exchange_weak_explicit(slot, &cur, v, memory_order_release, memory_order_relaxed)) {}
+}
+void nvn_dirty_wb_read_early(const void *addr, size_t len, uint64_t seq, int kind) {
+    if (!len || !seq) return;
+    uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
+    if (b1 - b0 > 63) b1 = b0 + 63;
+    for (uintptr_t b = b0; b <= b1; b++) {
+        wb_ent *e = wb_find(b, 1); if (!e) return;
+        if (!atomic_load_explicit(&e->addr, memory_order_relaxed)) atomic_store(&e->addr, b == b0 ? a : b << WB_SHIFT);
+        wb_max_store(&e->esub, seq);
+        uintptr_t lo = a, hi = a + len; int k, n = atomic_load_explicit(&e->nr, memory_order_relaxed);
+        for (k = 0; k < 4 && k < n; k++) if (atomic_load_explicit(&e->lo[k], memory_order_relaxed) == lo && atomic_load_explicit(&e->hi[k], memory_order_relaxed) == hi) break;
+        if (k == 4 || k == n) { k = n < 4 ? n : atomic_fetch_add_explicit(&e->rr, 1, memory_order_relaxed) & 3;
+                                 atomic_store(&e->lo[k], lo); atomic_store(&e->hi[k], hi); if (n < 4) atomic_store(&e->nr, (uint8_t)(n + 1)); }
+        atomic_store_explicit(&e->kd[k], (uint8_t)kind, memory_order_relaxed);
+    }
+}
+void nvn_dirty_wb_gpuwrite_early(const void *addr, size_t len, uint64_t seq, uint64_t key) {
+    if (!len || !seq) return;
+    uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
+    if (b1 - b0 > 255) b1 = b0 + 255;
+    for (uintptr_t b = b0; b <= b1; b++) {
+        wb_ent *e = wb_find(b, 1); if (!e) return;
+        if (!atomic_load_explicit(&e->addr, memory_order_relaxed)) atomic_store(&e->addr, b == b0 ? a : b << WB_SHIFT);
+        wb_max_store(&e->egsub, seq); atomic_store(&e->gkey, key); atomic_store(&e->gw, 1);
+        uint64_t tag = key >> 48; if (tag != 0xC0B5 && tag != 0xC0B6 && tag != 0xC0B7) atomic_store(&e->gwo, 1);
+    }
+}
+static void wb_protect(const wb_ent *e);
+static void gw_protect(const wb_ent *e);
+void nvn_dirty_wb_protect_range(const void *addr, size_t len, int gw_only) {
+    if (!len || !g_pg || !atomic_load(&g_nr)) return;
+    uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
+    if (b1 - b0 > 63) b1 = b0 + 63;
+    pthread_mutex_lock(&g_slot_mu);
+    for (uintptr_t b = b0; b <= b1; b++) {
+        wb_ent *e = wb_find(b, 0); if (!e) continue;
+        if (gw_only) gw_protect(e); else wb_protect(e);
+    }
+    pthread_mutex_unlock(&g_slot_mu);
+}
 static void wb_fault(uintptr_t a, int prot, const range_t *pr, uintptr_t rlo, uintptr_t rhi) {   // signal-safe: atomic loads, the clock, sched_yield. prot: 1 a game write, 2 a host write into a dirty-tracked page (PG_PROT). [rlo, rhi): the bytes the caller releases after it
     atomic_fetch_add(&g_wb_faults, 1);
-    uint64_t (*done)(void) = atomic_load(&g_wb_done), (*fo)(uint64_t) = atomic_load(&g_wb_fence_of);
+    uint64_t (*done)(void) = atomic_load(&g_wb_done), (*fo)(uint64_t) = atomic_load(&g_wb_fence_of), (*efo)(uint64_t) = atomic_load(&g_wb_early_fence_of);
     wb_ent *e = wb_find(a >> WB_SHIFT, 0);
     if (e) {   // in a range read in place, or beside one in the same block
         uintptr_t lo = 0, hi = 0; int n = atomic_load(&e->nr);
@@ -348,23 +408,43 @@ static void wb_fault(uintptr_t a, int prot, const range_t *pr, uintptr_t rlo, ui
         atomic_fetch_add(lo ? &g_wb_in : &g_wb_out, 1);
         unsigned j = atomic_fetch_add(&g_wb_nsmp, 1); if (j < 8) { atomic_store(&g_wb_smp[j][0], a); atomic_store(&g_wb_smp[j][1], lo); atomic_store(&g_wb_smp[j][2], hi); }
     }
-    if (!e || !done || !fo || nvn_dirty_wb_nowait) return;
+    if (!e || !done || (!fo && !efo) || nvn_dirty_wb_nowait) return;
     if (atomic_load_explicit(&g_wb_spans, memory_order_relaxed) && !wb_span_hit(e, rlo, rhi)) { atomic_fetch_add(&g_wb_spared, 1); return; }   // (DM_NVN_WB_SPANS: none of its read bytes go free)
-    uint64_t f = fo(atomic_load(&e->sub));
+    int early_on = atomic_load_explicit(&g_wb_early_on, memory_order_relaxed);
+    uint64_t rsub = atomic_load_explicit(&e->sub, memory_order_relaxed), esub = early_on ? atomic_load_explicit(&e->esub, memory_order_relaxed) : 0;
     int gwo = atomic_load_explicit(&e->gwo, memory_order_relaxed), cs = atomic_load_explicit(&g_wb_census, memory_order_relaxed);
-    uint64_t fg = cs && gwo ? fo(atomic_load(&e->gsub)) : 0, fw = fg > f ? fg : f, d = done();
-    if (!fw || d >= fw) return;   // the GPU is through with it
+    uint64_t rgsub = (cs && gwo) ? atomic_load_explicit(&e->gsub, memory_order_relaxed) : 0;
+    uint64_t egsub = (cs && gwo && early_on) ? atomic_load_explicit(&e->egsub, memory_order_relaxed) : 0;
+    uint64_t f = wb_resolve(fo, efo, rsub, esub, 0, 0);
+    uint64_t fg = (cs && gwo) ? wb_resolve(fo, efo, 0, 0, rgsub, egsub) : 0;
+    uint64_t fw = fg > f ? fg : f, d = done();
+    if (fw == NVN_FENCE_PENDING) {
+        atomic_fetch_add(&g_wb_sub0_faults, 1);
+        if (!early_on) return;   // S0 / default: count the recording-in-progress hole without changing behavior
+    }
+    if (!fw || (fw != NVN_FENCE_PENDING && d >= fw)) return;   // the GPU is through with it
     if (cs && gwo) {
         atomic_fetch_add(&g_wb_ring_gwo_faults, 1);
-        if (!atomic_load_explicit(&g_wb_ring_gwo_wait, memory_order_relaxed)) { if (f && d < f) wb_census_note(e, a); return; }   // DM_NVN_WB_RING_GWO_WAIT=1 (live, default 0): wait instead of skipping uncopied GPU-written blocks
+        if (!atomic_load_explicit(&g_wb_ring_gwo_wait, memory_order_relaxed)) { if (f && (f == NVN_FENCE_PENDING || d < f)) wb_census_note(e, a); return; }   // DM_NVN_WB_RING_GWO_WAIT=1 (live, default 0): wait instead of skipping uncopied GPU-written blocks
         f = fw;
     } else if (wb_census_note(e, a)) return;   // DM_NVN_WB_CENSUS: counted, not waited for, not made hot
+    else { rgsub = 0; egsub = 0; }
     atomic_store(&e->hot, 1);
     if (prot) { atomic_fetch_add(prot == 2 ? &e->pwh : &e->pw, 1); atomic_store(&e->pwa, a); if (pr) { atomic_store(&e->pwb, pr->base); atomic_store(&e->pwe, pr->end); } }
-    uint64_t t0 = plat_abs_time(), ns = 0;
-    for (unsigned n = 1; done() < f; n++) { if (!(n & 63) && (ns = (plat_abs_time() - t0) * g_tb.numer / g_tb.denom) > 250000000ull) break; sched_yield(); }
+    int was_pend = (f == NVN_FENCE_PENDING), timed_out = 0;
+    uint64_t t0 = plat_abs_time();
+    for (unsigned n = 1; ; n++) {
+        if (f == NVN_FENCE_PENDING) {
+            f = wb_resolve(fo, efo, rsub, esub, rgsub, egsub);
+            if (!f) break;
+        }
+        if (f != NVN_FENCE_PENDING && done() >= f) break;
+        if (!(n & 63) && (plat_abs_time() - t0) * g_tb.numer / g_tb.denom > 250000000ull) { timed_out = 1; break; }
+        sched_yield();
+    }
     uint64_t wns = (plat_abs_time() - t0) * g_tb.numer / g_tb.denom;
     atomic_fetch_add(&g_wb_waits, 1); atomic_fetch_add(&g_wb_wait_ns, wns);
+    if (was_pend) { atomic_fetch_add(&g_wb_pend_waits, 1); atomic_fetch_add(&g_wb_pend_wait_ns, wns); if (timed_out) atomic_fetch_add(&g_wb_pend_timeouts, 1); }
     if (cs && gwo) { atomic_fetch_add(&g_wb_ring_gwo_waits, 1); atomic_fetch_add(&g_wb_ring_gwo_wait_ns, wns); }
 }
 static void wb_protect(const wb_ent *e) {   // under g_slot_mu: the block's NONE pages in the range holding its address -> WB
@@ -397,12 +477,14 @@ void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_
       const char *bs = getenv("DM_NVN_WB_RING_BESIDE"), *gw = getenv("DM_NVN_WB_RING_GWO_WAIT"); atomic_store_explicit(&g_wb_ring_beside, bs && *bs == '1', memory_order_relaxed); atomic_store_explicit(&g_wb_ring_gwo_wait, gw && *gw == '1', memory_order_relaxed); }   // (the ring marks the blocks the same way, without the log)
     if (!g_pg || !atomic_load(&g_nr)) return;
     uint64_t d = done(), arms = atomic_fetch_add(&g_wb_arms, 1) + 1;
+    uint64_t (*efo)(uint64_t) = atomic_load(&g_wb_early_fence_of);
+    int early_on = atomic_load_explicit(&g_wb_early_on, memory_order_relaxed);
     pthread_mutex_lock(&g_slot_mu);
     for (int s = 0; s < WB_CAP; s++) {
         const wb_ent *e = &g_wb[s];
         if (!atomic_load_explicit(&e->blk, memory_order_relaxed) || (!probe && !atomic_load_explicit(&e->hot, memory_order_relaxed))) continue;
-        uint64_t f = fence_of(atomic_load_explicit(&e->sub, memory_order_relaxed));
-        if (f && f > d) wb_protect(e);   // read by work still on the GPU
+        uint64_t f = wb_resolve(fence_of, efo, atomic_load_explicit(&e->sub, memory_order_relaxed), early_on ? atomic_load_explicit(&e->esub, memory_order_relaxed) : 0, 0, 0);
+        if (f && (f == NVN_FENCE_PENDING || f > d)) wb_protect(e);   // read by work still recording or on the GPU
     }
     pthread_mutex_unlock(&g_slot_mu);
     if (!(arms & 127)) {
@@ -411,6 +493,9 @@ void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_
         LOG("write barrier (DM_NVN_WB): last 128 early answers (fence %llu): %llu protected runs, %llu faults, %llu waits (%.2f ms each, %.2f ms an answer); %d blocks read in place, %d hot%s",
             (unsigned long long)fence, (unsigned long long)atomic_exchange(&g_wb_runs, 0), (unsigned long long)atomic_exchange(&g_wb_faults, 0), (unsigned long long)w,
             w ? wn / 1e6 / (double)w : 0.0, wn / 1e6 / 128.0, nb, nh, atomic_load(&g_wb_full) ? " (table full)" : "");
+        { uint64_t pw = atomic_exchange(&g_wb_pend_waits, 0), pwn = atomic_exchange(&g_wb_pend_wait_ns, 0), pt = atomic_exchange(&g_wb_pend_timeouts, 0);
+          if (early_on || pw || pt) LOG("write barrier early (DM_NVN_EARLY_READS): %llu pending waits (%.2f ms each, %.2f ms an answer), %llu timeouts (250 ms cap)",
+              (unsigned long long)pw, pw ? pwn / 1e6 / (double)pw : 0.0, pwn / 1e6 / 128.0, (unsigned long long)pt); }
         LOG("write barrier (DM_NVN_WB): faults in a range read in place %llu, beside one in its 64 KB block %llu; not waited for (DM_NVN_WB_SPANS=%d) %llu", (unsigned long long)atomic_exchange(&g_wb_in, 0), (unsigned long long)atomic_exchange(&g_wb_out, 0),
             atomic_load(&g_wb_spans), (unsigned long long)atomic_exchange(&g_wb_spared, 0));
         { uint64_t gf = atomic_exchange(&g_wb_ring_gwo_faults, 0), gw = atomic_exchange(&g_wb_ring_gwo_waits, 0), gwn = atomic_exchange(&g_wb_ring_gwo_wait_ns, 0);
@@ -487,9 +572,13 @@ static int gw_fault(uintptr_t a, int is_write, void *uc) {   // signal-safe: ato
         if (last == a) { if (++tries > 200000) { tries = 0; return 0; } } else { last = a; tries = 0; }
         sched_yield(); return 1;
     }
-    uint64_t (*done)(void) = atomic_load(&g_wb_done), (*fo)(uint64_t) = atomic_load(&g_wb_fence_of);
+    uint64_t (*done)(void) = atomic_load(&g_wb_done), (*fo)(uint64_t) = atomic_load(&g_wb_fence_of), (*efo)(uint64_t) = atomic_load(&g_wb_early_fence_of);
     wb_ent *e = wb_find(a >> WB_SHIFT, 0);
-    uint64_t f = e && fo ? fo(atomic_load(&e->gsub)) : 0, base = atomic_load(&g_gw_base), pos = f > base ? f - base : 0;
+    int early_on = atomic_load_explicit(&g_wb_early_on, memory_order_relaxed);
+    uint64_t rgsub = e ? atomic_load_explicit(&e->gsub, memory_order_relaxed) : 0;
+    uint64_t egsub = (e && early_on) ? atomic_load_explicit(&e->egsub, memory_order_relaxed) : 0;
+    uint64_t f = wb_resolve(fo, efo, 0, 0, rgsub, egsub), base = atomic_load(&g_gw_base);
+    uint64_t pos = (f && f != NVN_FENCE_PENDING && f > base) ? f - base : 0;
     uintptr_t pc = 0;
 #if defined(__ANDROID__) && defined(__aarch64__)
     if (uc) pc = (uintptr_t)((ucontext_t *)uc)->uc_mcontext.pc;
@@ -498,9 +587,19 @@ static int gw_fault(uintptr_t a, int is_write, void *uc) {   // signal-safe: ato
 #endif
     atomic_fetch_add(is_write ? &g_gw_wf : &g_gw_rf, 1); atomic_fetch_add(&g_gw_pos[pos < 15 ? pos : 15][is_write ? 1 : 0], 1);
     gw_count(e ? atomic_load(&e->gkey) : 0, pc, pos, is_write);
+    int was_pend = (f == NVN_FENCE_PENDING), timed_out = 0;
+    if (was_pend) atomic_fetch_add(&g_wb_sub0_faults, 1);
     uint64_t t0 = plat_abs_time();
-    if (f && done && !nvn_dirty_wb_nowait) for (unsigned k = 1; done() < f; k++) { if (!(k & 63) && (plat_abs_time() - t0) * g_tb.numer / g_tb.denom > 250000000ull) break; sched_yield(); }
+    if (f && done && !nvn_dirty_wb_nowait && (early_on || !was_pend)) {
+        for (unsigned k = 1; ; k++) {
+            if (f == NVN_FENCE_PENDING) { f = wb_resolve(fo, efo, 0, 0, rgsub, egsub); if (!f) break; }
+            if (f != NVN_FENCE_PENDING && done() >= f) break;
+            if (!(k & 63) && (plat_abs_time() - t0) * g_tb.numer / g_tb.denom > 250000000ull) { timed_out = 1; break; }
+            sched_yield();
+        }
+    }
     uint64_t wns = (plat_abs_time() - t0) * g_tb.numer / g_tb.denom; atomic_fetch_add(&g_gw_wns, wns);
+    if (was_pend && early_on) { atomic_fetch_add(&g_wb_pend_waits, 1); atomic_fetch_add(&g_wb_pend_wait_ns, wns); if (timed_out) atomic_fetch_add(&g_wb_pend_timeouts, 1); }
     unsigned j = atomic_fetch_add(&g_gw_nsmp, 1);
     if (j < 8) { atomic_store(&g_gw_smp[j][0], a); atomic_store(&g_gw_smp[j][1], (uintptr_t)is_write); atomic_store(&g_gw_smp[j][2], pc); atomic_store(&g_gw_smp[j][3], (uintptr_t)pos);
                  atomic_store(&g_gw_smp[j][4], e ? (uintptr_t)atomic_load(&e->gkey) : 0); atomic_store(&g_gw_smp[j][5], (uintptr_t)(wns / 1000)); }
@@ -538,12 +637,14 @@ void nvn_dirty_gw_arm(uint64_t base, uint64_t (*done)(void), uint64_t (*fence_of
     atomic_store(&g_wb_done, done); atomic_store(&g_wb_fence_of, fence_of); atomic_store(&g_gw_base, base); atomic_store(&g_gw_on, 1); atomic_store(&g_wb_on, 1);
     if (!g_pg || !atomic_load(&g_nr)) return;
     uint64_t d = done(), arms = atomic_fetch_add(&g_gw_arms, 1) + 1;
+    uint64_t (*efo)(uint64_t) = atomic_load(&g_wb_early_fence_of);
+    int early_on = atomic_load_explicit(&g_wb_early_on, memory_order_relaxed);
     pthread_mutex_lock(&g_slot_mu);
     for (int s = 0; s < WB_CAP; s++) {
         const wb_ent *e = &g_wb[s];
         if (!atomic_load_explicit(&e->blk, memory_order_relaxed) || !atomic_load_explicit(&e->gw, memory_order_relaxed)) continue;
-        uint64_t f = fence_of(atomic_load_explicit(&e->gsub, memory_order_relaxed));
-        if (f && f > d) gw_protect(e);   // written by work still on the GPU
+        uint64_t f = wb_resolve(fence_of, efo, 0, 0, atomic_load_explicit(&e->gsub, memory_order_relaxed), early_on ? atomic_load_explicit(&e->egsub, memory_order_relaxed) : 0);
+        if (f && (f == NVN_FENCE_PENDING || f > d)) gw_protect(e);   // written by work still recording or on the GPU
     }
     pthread_mutex_unlock(&g_slot_mu);
     if (arms & 127) return;
