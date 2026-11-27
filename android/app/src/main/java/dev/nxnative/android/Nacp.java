@@ -99,11 +99,15 @@ final class Nacp {
      * The same, of a control folder inside an .nx package (DumpLayout.nxControl: a spec such as &lt;file&gt;.nx:program1/update/&lt;v&gt;/data/control), its files
      * read through Nup; null when it has no control.nacp or it cannot be read
      */
-    static Control read(String spec, String langTag) {
+    static Control read(String spec, String langTag) { return read(spec, langTag, true); }
+
+    static Control read(String spec, String langTag, boolean readIcon) {
         try {
             Nup.At at = Nup.at(spec + "/control.nacp");
             if (at == null || at.node == null || at.node.dir) return null;
             int lang = language(langTag);
+            byte[] nacp = at.nup.read(at.node, -1);
+            if (!readIcon) return control(nacp, lang, null);
             byte[] icon = null;
             Nup.At dir = Nup.at(spec);
             List<String> names = new ArrayList<>();
@@ -111,7 +115,7 @@ final class Nacp {
             java.util.Collections.sort(names);
             for (String n : new String[] {"icon_" + LANGUAGES[lang][1] + ".dat", "icon_" + LANGUAGES[0][1] + ".dat", names.isEmpty() ? null : names.get(0)})   // as icon(File, lang)
                 if (n != null && names.contains(n)) { icon = dir.nup.read(dir.nup.lookup(dir.pkg, Nup.parse(spec).sub + "/" + n), -1); break; }
-            return control(at.nup.read(at.node, -1), lang, icon);
+            return control(nacp, lang, icon);
         } catch (IOException | RuntimeException e) {
             return null;
         }

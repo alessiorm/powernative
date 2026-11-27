@@ -35,7 +35,7 @@ def have_zstd():
 def compile_test(case, t):
     (t / 'BuildConfig.java').write_text(STUB, encoding='utf-8')
     r = subprocess.run(['javac', '-encoding', 'UTF-8', '-d', str(t / 'classes')]
-                       + [str(SRC / f'{c}.java') for c in ('Nx', 'Nacp', 'Nup', 'Nsp', 'Zstd', 'Pack', 'DumpLayout', 'BuildCheck', 'RomfsCheck', 'Profile', 'ShaderLibs',
+                       + [str(SRC / f'{c}.java') for c in ('Nx', 'NxGameMeta', 'Nacp', 'Nup', 'Nsp', 'Zstd', 'Pack', 'DumpLayout', 'BuildCheck', 'RomfsCheck', 'Profile', 'ShaderLibs',
                                                           'PickedPath', 'CopyPlan', 'PackFind', 'GamesFolder', 'Words')]
                        + [str(TEST), str(t / 'BuildConfig.java')], capture_output=True, text=True, errors='replace')
     case.assertEqual(r.returncode, 0, r.stdout + r.stderr)

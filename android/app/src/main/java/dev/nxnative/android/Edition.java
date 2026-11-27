@@ -12,8 +12,8 @@ import java.util.Map;
  * updates/&lt;v&gt;/program/1/ in the console's layout, DumpLayout.programDir) plays either program from one card. The card keeps the application's title ID; the
  * switch (per application, the game page) picks program 1, which has its own profile, host (libnxhost_&lt;its ID&gt;.so) and pack (pack_android.py --program 1),
  * while the save stays the application's, as on the console (GameActivity save_id). Program 1 is offered only when this APK has its profile. A .nup holds
- * program 0 only, so its card has no switch; an .nx's program 1 is found as its packages or folder (DumpLayout.programSpec; its card shows the Catalog's
- * details, as it has no control folder). A dump whose game this APK does not run but whose program 1 it does gets a card of program 1 itself
+ * program 0 only, so its card has no switch; an .nx's program 1 is found as its packages or folder (DumpLayout.programSpec). A dump whose game this APK
+ * does not run but whose program 1 it does gets a card of program 1 itself
  * (Pack.playableIdOf), which has no switch either: there is nothing to switch to.
  */
 final class Edition {
@@ -54,21 +54,17 @@ final class Edition {
     /** Whether the card is program 1 itself (Pack.playableIdOf: the APK runs the Edition and not the game) */
     static boolean isProgram1(Game g) { return g.titleId.equals(program1(new File(g.gameDir))); }
 
-    /**
-     * Program 1's control folder when the card's switch is on and the dump has one (program 1's icon, version and publisher on the Home tile and the game page,
-     * GameMeta.loadControl), else null: the card shows the game's own. A folder's path, or for an .nx the full name of program 1's control data in it
-     * (DumpLayout.nxControl: its package's data/control/ or data/)
-     */
-    static String control(Context c, Game g) {
-        if (!isProgram1(g) && (!on(c, g.titleId) || !offered(g))) return null;
-        File game = new File(g.gameDir);
-        if (Nx.isNx(game.getName())) return DumpLayout.nxControl(DumpLayout.programSpec(game, 1));
-        File d = DumpLayout.programDir(game, 1), ctl = d == null ? null : new File(d, "control");
-        return ctl != null && new File(ctl, "control.nacp").isFile() ? ctl.getPath() : null;
+    /** The program whose metadata belongs on the card. Reads the dump off the main thread. */
+    static int metadataProgram(Game g, boolean switched) {
+        String p1 = program1(new File(g.gameDir));
+        return p1 != null && (p1.equals(g.titleId) || switched && Profile.of(p1) != null) ? 1 : 0;
     }
 
-    /** Which details control() would name, told without opening anything (its title ID and the switch): GameMeta's kept details are per tag */
-    static String tag(Context c, Game g) { return g.titleId + (on(c, g.titleId) ? ":program1" : ""); }
+    static File controlDir(File game, int program) {
+        File d = program == 0 ? null : DumpLayout.programDir(game, program);
+        File ctl = d == null ? null : new File(d, "control");
+        return ctl != null && new File(ctl, "control.nacp").isFile() ? ctl : DumpLayout.controlDir(game);
+    }
 
     /** The switch's state for an application: true = program 1 */
     static boolean on(Context c, String appId) { return Prefs.of(c).getBoolean(Prefs.gameKey("edition_program1", appId), false); }
