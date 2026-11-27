@@ -538,9 +538,12 @@ static int nq_wait_on(void) {
     if (v < 0) { const char *e = getenv("DM_NQ_WAIT_RECORDED"); v = e && *e ? atoi(e) != 0 : DM_GAME_PROGRAM_ID == UINT64_C(0x01009BF0072D4000); }
     return v;
 }
-// DM_VK_WAIT_REC=1 (Android, live, default 0): wait outside nq_mu until vk-replay finishes recording this job's fence (not for the GPU).
+// DM_VK_WAIT_REC=1 (Android, live, default 1 for Captain Toad, 0 otherwise): wait outside nq_mu until vk-replay finishes recording this job's fence (not for the GPU).
 // Closes the recording-lag gap where NQ_WAIT_RECORDED returned as soon as nq_worker pushed into vka_worker's FIFO.
-static int vk_wait_rec_on(void) { const char *e = getenv("DM_VK_WAIT_REC"); return e && *e && atoi(e) != 0; }
+static int vk_wait_rec_on(void) {
+    const char *e = getenv("DM_VK_WAIT_REC");
+    return e && *e ? atoi(e) != 0 : DM_GAME_PROGRAM_ID == UINT64_C(0x01009BF0072D4000);
+}
 int vka_worker_wait_recorded(uint64_t fence);
 static uint64_t nq_wait_recorded(nq_queue *q, nq_receipt *r) {
     int wr = vk_wait_rec_on();
