@@ -387,8 +387,10 @@ void nvn_dirty_wb_gpuwrite_early(const void *addr, size_t len, uint64_t seq, uin
 }
 static void wb_protect(const wb_ent *e);
 static void gw_protect(const wb_ent *e);
+static _Atomic int g_gw_on;
 void nvn_dirty_wb_protect_range(const void *addr, size_t len, int gw_only) {
     if (!len || !g_pg || !atomic_load(&g_nr)) return;
+    if (gw_only && !atomic_load_explicit(&g_gw_on, memory_order_relaxed)) return;   // never set PG_GW (PROT_NONE) while gw_fault is disarmed
     uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
     if (b1 - b0 > 63) b1 = b0 + 63;
     pthread_mutex_lock(&g_slot_mu);
