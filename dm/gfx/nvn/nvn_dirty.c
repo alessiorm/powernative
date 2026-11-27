@@ -351,6 +351,7 @@ static uint64_t wb_resolve(uint64_t (*fo)(uint64_t), uint64_t (*efo)(uint64_t), 
 void nvn_dirty_wb_set_early_fn(uint64_t (*done)(void), uint64_t (*early_fence_of)(uint64_t seq)) {
     if (done) atomic_store(&g_wb_done, done);
     atomic_store(&g_wb_early_fence_of, early_fence_of);
+    if (done && early_fence_of) atomic_store_explicit(&g_wb_on, 1, memory_order_release);
 }
 void nvn_dirty_wb_early_set(int on) { atomic_store_explicit(&g_wb_early_on, on != 0, memory_order_release); }
 int nvn_dirty_wb_block_seen_replay(uintptr_t addr) { wb_ent *e = wb_find(addr >> WB_SHIFT, 0); return e && atomic_load_explicit(&e->sub, memory_order_relaxed) != 0; }
@@ -390,7 +391,7 @@ static void gw_protect(const wb_ent *e);
 static _Atomic int g_gw_on;
 void nvn_dirty_wb_protect_range(const void *addr, size_t len, int gw_only) {
     if (!len || !g_pg || !atomic_load(&g_nr)) return;
-    if (gw_only && !atomic_load_explicit(&g_gw_on, memory_order_relaxed)) return;   // never set PG_GW (PROT_NONE) while gw_fault is disarmed
+    if (gw_only ? !atomic_load_explicit(&g_gw_on, memory_order_acquire) : !atomic_load_explicit(&g_wb_on, memory_order_acquire)) return;   // never protect while fault handler is disarmed
     uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
     if (b1 - b0 > 63) b1 = b0 + 63;
     pthread_mutex_lock(&g_slot_mu);
@@ -412,11 +413,11 @@ static void wb_fault(uintptr_t a, int prot, const range_t *pr, uintptr_t rlo, ui
     }
     if (!e || !done || (!fo && !efo) || nvn_dirty_wb_nowait) return;
     if (atomic_load_explicit(&g_wb_spans, memory_order_relaxed) && !wb_span_hit(e, rlo, rhi)) { atomic_fetch_add(&g_wb_spared, 1); return; }   // (DM_NVN_WB_SPANS: none of its read bytes go free)
-    int early_on = atomic_load_explicit(&g_wb_early_on, memory_order_relaxed);
-    uint64_t rsub = atomic_load_explicit(&e->sub, memory_order_relaxed), esub = early_on ? atomic_load_explicit(&e->esub, memory_order_relaxed) : 0;
+    int early_on = atomic_load_explicit(&g_wb_early_on, memory_order_acquire);
+    uint64_t rsub = atomic_load_explicit(&e->sub, memory_order_acquire), esub = early_on ? atomic_load_explicit(&e->esub, memory_order_acquire) : 0;
     int gwo = atomic_load_explicit(&e->gwo, memory_order_relaxed), cs = atomic_load_explicit(&g_wb_census, memory_order_relaxed);
-    uint64_t rgsub = (cs && gwo) ? atomic_load_explicit(&e->gsub, memory_order_relaxed) : 0;
-    uint64_t egsub = (cs && gwo && early_on) ? atomic_load_explicit(&e->egsub, memory_order_relaxed) : 0;
+    uint64_t rgsub = (cs && gwo) ? atomic_load_explicit(&e->gsub, memory_order_acquire) : 0;
+    uint64_t egsub = (cs && gwo && early_on) ? atomic_load_explicit(&e->egsub, memory_order_acquire) : 0;
     uint64_t f = wb_resolve(fo, efo, rsub, esub, 0, 0);
     uint64_t fg = (cs && gwo) ? wb_resolve(fo, efo, 0, 0, rgsub, egsub) : 0;
     uint64_t fw = fg > f ? fg : f, d = done();
@@ -480,12 +481,12 @@ void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_
     if (!g_pg || !atomic_load(&g_nr)) return;
     uint64_t d = done(), arms = atomic_fetch_add(&g_wb_arms, 1) + 1;
     uint64_t (*efo)(uint64_t) = atomic_load(&g_wb_early_fence_of);
-    int early_on = atomic_load_explicit(&g_wb_early_on, memory_order_relaxed);
+    int early_on = atomic_load_explicit(&g_wb_early_on, memory_order_acquire);
     pthread_mutex_lock(&g_slot_mu);
     for (int s = 0; s < WB_CAP; s++) {
         const wb_ent *e = &g_wb[s];
         if (!atomic_load_explicit(&e->blk, memory_order_relaxed) || (!probe && !atomic_load_explicit(&e->hot, memory_order_relaxed))) continue;
-        uint64_t f = wb_resolve(fence_of, efo, atomic_load_explicit(&e->sub, memory_order_relaxed), early_on ? atomic_load_explicit(&e->esub, memory_order_relaxed) : 0, 0, 0);
+        uint64_t f = wb_resolve(fence_of, efo, atomic_load_explicit(&e->sub, memory_order_acquire), early_on ? atomic_load_explicit(&e->esub, memory_order_acquire) : 0, 0, 0);
         if (f && (f == NVN_FENCE_PENDING || f > d)) wb_protect(e);   // read by work still recording or on the GPU
     }
     pthread_mutex_unlock(&g_slot_mu);
@@ -576,9 +577,9 @@ static int gw_fault(uintptr_t a, int is_write, void *uc) {   // signal-safe: ato
     }
     uint64_t (*done)(void) = atomic_load(&g_wb_done), (*fo)(uint64_t) = atomic_load(&g_wb_fence_of), (*efo)(uint64_t) = atomic_load(&g_wb_early_fence_of);
     wb_ent *e = wb_find(a >> WB_SHIFT, 0);
-    int early_on = atomic_load_explicit(&g_wb_early_on, memory_order_relaxed);
-    uint64_t rgsub = e ? atomic_load_explicit(&e->gsub, memory_order_relaxed) : 0;
-    uint64_t egsub = (e && early_on) ? atomic_load_explicit(&e->egsub, memory_order_relaxed) : 0;
+    int early_on = atomic_load_explicit(&g_wb_early_on, memory_order_acquire);
+    uint64_t rgsub = e ? atomic_load_explicit(&e->gsub, memory_order_acquire) : 0;
+    uint64_t egsub = (e && early_on) ? atomic_load_explicit(&e->egsub, memory_order_acquire) : 0;
     uint64_t f = wb_resolve(fo, efo, 0, 0, rgsub, egsub), base = atomic_load(&g_gw_base);
     uint64_t pos = (f && f != NVN_FENCE_PENDING && f > base) ? f - base : 0;
     uintptr_t pc = 0;
@@ -640,12 +641,12 @@ void nvn_dirty_gw_arm(uint64_t base, uint64_t (*done)(void), uint64_t (*fence_of
     if (!g_pg || !atomic_load(&g_nr)) return;
     uint64_t d = done(), arms = atomic_fetch_add(&g_gw_arms, 1) + 1;
     uint64_t (*efo)(uint64_t) = atomic_load(&g_wb_early_fence_of);
-    int early_on = atomic_load_explicit(&g_wb_early_on, memory_order_relaxed);
+    int early_on = atomic_load_explicit(&g_wb_early_on, memory_order_acquire);
     pthread_mutex_lock(&g_slot_mu);
     for (int s = 0; s < WB_CAP; s++) {
         const wb_ent *e = &g_wb[s];
         if (!atomic_load_explicit(&e->blk, memory_order_relaxed) || !atomic_load_explicit(&e->gw, memory_order_relaxed)) continue;
-        uint64_t f = wb_resolve(fence_of, efo, 0, 0, atomic_load_explicit(&e->gsub, memory_order_relaxed), early_on ? atomic_load_explicit(&e->egsub, memory_order_relaxed) : 0);
+        uint64_t f = wb_resolve(fence_of, efo, 0, 0, atomic_load_explicit(&e->gsub, memory_order_acquire), early_on ? atomic_load_explicit(&e->egsub, memory_order_acquire) : 0);
         if (f && (f == NVN_FENCE_PENDING || f > d)) gw_protect(e);   // written by work still recording or on the GPU
     }
     pthread_mutex_unlock(&g_slot_mu);

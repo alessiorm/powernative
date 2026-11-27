@@ -135,20 +135,20 @@ static void nq_s0_log(void) {
 static int nq_snapshot_address(void *ctx,uint64_t *field,uint64_t len,int writable) {
     (void)ctx;
     if (!(nq_sr.s0 | nq_sr.s1)) return 1;
-    uint64_t addr = *field; if (!addr) return 1;
+    uint64_t addr = *field;
     uint32_t op = nq_sr.op; const uint8_t *pl = nq_sr.payload;
     int kind = WBK_UNKNOWN, is_write = 0; uint64_t key = 0;
     switch (op) {
         case OP_BIND_UBO: case OP_BIND_UBO_SMALL: {
             kind = WBK_UNIFORM;
             p_bind_buf tmp; const p_bind_buf *b = bind_buf_rec(op, pl, &tmp);
-            if (nq_sr.qb && (unsigned)b->stage < 6 && (unsigned)b->index < 16) nq_sr.qb->ubo[b->stage][b->index] = (nq_rng){ addr, len };
+            if (nq_sr.qb && (unsigned)b->stage < 6 && (unsigned)b->index < 16) nq_sr.qb->ubo[b->stage][b->index] = addr && len ? (nq_rng){ addr, len } : (nq_rng){ 0, 0 };
             break;
         }
         case OP_BIND_SSBO: {
             kind = WBK_STORAGE;   // conservative read superset at submit; shader RW reflection decides gwo at replay
             const p_bind_buf *b = (const p_bind_buf *)pl;
-            if (nq_sr.qb && (unsigned)b->stage < 6 && (unsigned)b->index < 16) nq_sr.qb->ssbo[b->stage][b->index] = (nq_rng){ addr, len };
+            if (nq_sr.qb && (unsigned)b->stage < 6 && (unsigned)b->index < 16) nq_sr.qb->ssbo[b->stage][b->index] = addr && len ? (nq_rng){ addr, len } : (nq_rng){ 0, 0 };
             break;
         }
         case OP_BIND_VBUF: {
@@ -157,16 +157,21 @@ static int nq_snapshot_address(void *ctx,uint64_t *field,uint64_t len,int writab
             size_t off = (const uint8_t *)field - pl;
             if (nq_sr.qb && off >= offsetof(p_bind_vbuf, r)) {
                 int slot = b->first + (int)((off - offsetof(p_bind_vbuf, r)) / 16);
-                if ((unsigned)slot < 16) nq_sr.qb->vbuf[slot] = (nq_rng){ addr, len };
+                if ((unsigned)slot < 16) nq_sr.qb->vbuf[slot] = addr && len ? (nq_rng){ addr, len } : (nq_rng){ 0, 0 };
             }
             break;
         }
         case OP_BIND_VBUF1: {
             kind = WBK_VERTEX;
             const p_bind_vbuf1 *b = (const p_bind_vbuf1 *)pl;
-            if (nq_sr.qb && b->index < 16) nq_sr.qb->vbuf[b->index] = (nq_rng){ addr, len };
+            if (nq_sr.qb && b->index < 16) nq_sr.qb->vbuf[b->index] = addr && len ? (nq_rng){ addr, len } : (nq_rng){ 0, 0 };
             break;
         }
+        default: if (!addr) return 1; break;
+    }
+    if (!addr) return 1;
+    switch (op) {
+        case OP_BIND_UBO: case OP_BIND_UBO_SMALL: case OP_BIND_SSBO: case OP_BIND_VBUF: case OP_BIND_VBUF1: break;
         case OP_DRAW_IDX: {
             size_t off = (const uint8_t *)field - pl;
             if (off == offsetof(p_draw_idx, ibuf)) {
@@ -243,7 +248,7 @@ static void nq_sr_finish_job(nq_job *j) {   // under g_sub_mu, right after nq_en
         }
         nq_s0_log();
     }
-    if (nq_sr.s1) {
+    if (nq_sr.s1 && j->first && nq_sr.nsp) {
         j->early_seq = nq_seq_alloc();
         if (j->has_linear_rt) nq_lrt_note(j->frame, j->early_seq);
         for (uint32_t i = 0; i < nq_sr.nsp; i++) {
@@ -364,7 +369,11 @@ static void *nq_worker(void *unused) {
             for(q=nq_queues;q;q=q->next) {
                 j=q->first; if(!j) continue; n=j->first;
                 if(!n) { nq_seq_publish(j->early_seq,q->physical); nq_publish(j->receipt,q->physical); q->first=j->next; if(!q->first) q->last=NULL; nq_put(j->receipt);
+#ifdef __ANDROID__
+                    uint64_t phys=q->physical; pthread_mutex_unlock(&nq_mu); NQ_JOB_FREE(j,phys); pthread_mutex_lock(&nq_mu); goto scan_again; }   // vka_after uses its own g_fmu; avoids blocking on g_sub_mu before publishing the next job's early_seq
+#else
                     pthread_mutex_unlock(&nq_mu); pthread_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush(); NQ_JOB_FREE(j,q->physical); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu); pthread_mutex_lock(&nq_mu); goto scan_again; }
+#endif
                 if(n->kind==NQ_EVENT && n->event) {
                     uint64_t predecessor=nq_event_pending(n->event);
                     if(!n->waiting) n->event_predecessor=predecessor;
@@ -721,7 +730,7 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
       const char *wa=getenv("DM_NVN_WB_AUTO"), *w=getenv("DM_NVN_WB"); long an=wa ? strtol(wa,NULL,10) : 0; int au=an>0 && !(w && *w); static _Atomic uint64_t au_t0, au_s; static _Atomic int au_ph;   // 1 learning, 2 copying
       if(au && an>1) { uint64_t t=now_ns(), z=0; atomic_compare_exchange_strong(&au_s,&z,t); if(t-atomic_load(&au_s)<(uint64_t)an*1000000000ull) au=0; }   // shortcut: the delay counts once per process, a later off/on starts at once
       if(!au && atomic_load_explicit(&au_ph,memory_order_relaxed) && atomic_exchange(&au_ph,0)) { atomic_store(&au_t0,0); nvn_dirty_wb_auto(0); LOG("write barrier auto (DM_NVN_WB_AUTO): off, DM_NVN_WB_COPY's copies of hot blocks stop"); }
-      if(timeout && age==1 && (e && *e ? *e=='1' : au || DM_GAME_PROGRAM_ID==UINT64_C(0x0100F2C0115B6000))) { uint64_t f=atomic_exchange(&prev,fence); int ok=f && f<fence ? mtl_wait(f,timeout) : 1;
+      if(timeout && age==1 && (e && *e ? *e=='1' : au || DM_GAME_PROGRAM_ID==UINT64_C(0x0100F2C0115B6000))) { atomic_store_explicit(&g_nq_se_frame, dm_nvn_frame_count(), memory_order_relaxed); uint64_t f=atomic_exchange(&prev,fence); int ok=f && f<fence ? mtl_wait(f,timeout) : 1;
         unsigned apn=0;   // DM_NVN_WB_AUTO learning: every answer probes
         if(au) { uint64_t t=now_ns(), z=0; int ph=0; atomic_compare_exchange_strong(&au_t0,&z,t);
           if(atomic_compare_exchange_strong(&au_ph,&ph,1)) LOG("write barrier auto (DM_NVN_WB_AUTO): learning the hot blocks for 10 s (DM_NVN_WB=1, DM_NVN_WB_PROBE=1)");
@@ -768,7 +777,7 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
           if(w && *w=='4' && (cs || ring)) { uint64_t vka_done(void), vka_sub_fence(uint64_t); int pr=cs || now_ns()-ring_t0<10000000000ull || !(ring_k++ % 32); nvn_dirty_wb_arm(fence, pr, vka_done, vka_sub_fence); } }
         { const char *es1=getenv("DM_NVN_EARLY_READS"); int s1=es1 && *es1 && atoi(es1)>0;
           if((w && (*w=='1' || *w=='3' || *w=='5')) || (s1 && (!w || !*w))) { static unsigned k; const char *pe=getenv("DM_NVN_WB_PROBE"); unsigned pn=apn ? apn : pe && *pe ? (unsigned)strtoul(pe,NULL,0) : (s1 ? 1u : 32u);
-            uint64_t vka_done(void), vka_sub_fence(uint64_t); atomic_store_explicit(&g_nq_se_frame, dm_nvn_frame_count(), memory_order_relaxed); nvn_dirty_wb_arm(fence, pn && !(k++ % pn), vka_done, vka_sub_fence); } }
+            uint64_t vka_done(void), vka_sub_fence(uint64_t); nvn_dirty_wb_arm(fence, pn && !(k++ % pn), vka_done, vka_sub_fence); } }
         return ok; } }
     if(!timeout || !nq_sw_on()) return mtl_wait(fence,timeout==UINT64_MAX?timeout:elapsed>=timeout?0:timeout-elapsed);
     uint64_t g0=now_ns(); int ok=mtl_wait(fence,timeout==UINT64_MAX?timeout:elapsed>=timeout?0:timeout-elapsed); uint64_t g=now_ns()-g0;

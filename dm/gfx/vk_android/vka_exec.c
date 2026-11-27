@@ -90,6 +90,9 @@ uint64_t vka_sub_fence(uint64_t s) {   // submission s's fence, NVN_FENCE_PENDIN
     if (atomic_load_explicit(&g_rc_subf[k].sub, memory_order_acquire) == s)
         return atomic_load_explicit(&g_rc_subf[k].fence, memory_order_relaxed);
     if (atomic_load_explicit(&g_rc_rec_sub, memory_order_acquire) == s) return NVN_FENCE_PENDING;
+    // Re-check g_rc_subf after g_rc_rec_sub in case sub_commit published sub and cleared g_rc_rec_sub between the two loads
+    if (atomic_load_explicit(&g_rc_subf[k].sub, memory_order_acquire) == s)
+        return atomic_load_explicit(&g_rc_subf[k].fence, memory_order_relaxed);
     return 0;
 }
 static int rc_sub_done(uint64_t s) {   // submission s has completed (its reports are in memory)
