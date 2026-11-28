@@ -50,6 +50,9 @@ static int checks, fails;
 #define CHECK(c, text) do { checks++; int ok = !!(c); fails += !ok; printf("%s %s\n", ok ? "PASS" : "FAIL", text); } while (0)
 
 int main(void) {
+    uint64_t untouched = UINT64_MAX;
+    CHECK(h_fs_OpenDirectory(&untouched, NULL, 3) == RES_FAIL && untouched == UINT64_MAX,
+          "null directory path fails without publishing a handle");
     char root[1024], file[1100];
     const char *tmp = getenv("TMPDIR");
     snprintf(root, sizeof root, "%s/t_fs_directory.XXXXXX", tmp ? tmp : "/private/tmp");
@@ -59,6 +62,10 @@ int main(void) {
     if (!f) { perror("fopen"); rmdir(root); return 2; }
     fputs("hello", f); fclose(f);
     CHECK(mount("test", root, 0) == RES_OK, "mount the synthetic folder");
+
+    uint64_t invalid = 0x1234;
+    CHECK(h_fs_OpenDirectory(&invalid, NULL, DIRMODE_FILE) == RES_FAIL && invalid == 0x1234,
+          "a null path fails without publishing a directory handle");
 
     const uint64_t initial[] = {0, 0x1234};
     for (size_t i = 0; i < sizeof initial / sizeof initial[0]; i++) {
