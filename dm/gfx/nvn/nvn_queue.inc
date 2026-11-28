@@ -286,7 +286,7 @@ static void nq_sr_begin_job(nq_qbinds *qb) {   // under g_sub_mu, at start of su
         for (int s = 0; s < 8; s++) for (int i = 0; i < 16; i++) {
             if (!qb->ssbo[s][i].addr || !qb->ssbo[s][i].len) continue;
             if (qb->prog_rw_unk & (1u << s)) nq_sr.ssbo_rw_unk = 1;
-            else if (qb->prog_rw[s] & (1u << i)) nq_sr_wr_note(qb->ssbo[s][i].addr, qb->ssbo[s][i].len);
+            else if (qb->prog_rw[s] & (1u << i)) nq_sr_add_write(qb->ssbo[s][i].addr, qb->ssbo[s][i].len, 0xC0B9000000000000ull);
         }
     }
     if (qb && (nq_sr.s2 || qb->any_shadowed)) {
@@ -378,7 +378,7 @@ static int nq_snapshot_address(void *ctx,uint64_t *field,uint64_t len,int writab
                 nq_sr.qb->ssbo[b->stage][b->index] = addr && len ? (nq_rng){ addr, len, bgen, 0 } : (nq_rng){ 0, 0, bgen, 0 };
                 if (nq_sr.s2 >= 2 && addr && len) {
                     if (nq_sr.qb->prog_rw_unk & (1u << b->stage)) nq_sr.ssbo_rw_unk = 1;
-                    else if (nq_sr.qb->prog_rw[b->stage] & (1u << b->index)) nq_sr_wr_note(addr, len);
+                    else if (nq_sr.qb->prog_rw[b->stage] & (1u << b->index)) nq_sr_add_write(addr, len, 0xC0B9000000000000ull);
                 }
             }
             break;
@@ -482,7 +482,7 @@ static int nq_snapshot_object(void *ctx,int kind,uint64_t *field,uint8_t *payloa
                     nq_sr.qb->prog_rw_unk &= (uint8_t)~(1u << s);
                     for (int i = 0; i < 16; i++)
                         if ((rw[s] & (1u << i)) && nq_sr.qb->ssbo[s][i].addr && nq_sr.qb->ssbo[s][i].len)
-                            nq_sr_wr_note(nq_sr.qb->ssbo[s][i].addr, nq_sr.qb->ssbo[s][i].len);
+                            nq_sr_add_write(nq_sr.qb->ssbo[s][i].addr, nq_sr.qb->ssbo[s][i].len, 0xC0B9000000000000ull);
                 }
             } else {
                 nq_sr.qb->prog_rw_unk |= smask;
