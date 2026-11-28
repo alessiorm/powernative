@@ -407,7 +407,13 @@ static int pull(const char *save, const char *bundle, ss_meta *r, char *kept, si
 
 // What this device committed goes to the cloud, unless the cloud already has it. A cloud save changed since this device's last sync (another device sent it) is kept first.
 // 1 = in step with the cloud, 0 = not: the cloud cannot be read or written now (the next Commit, a flush or the Mac launcher tries again)
+static int save_sync_offline(void) {
+    const char *choice = getenv("DM_SAVE_SYNC_CHOICE");
+    return choice && !strcmp(choice, "offline");
+}
+
 static int send_save(const char *save, const char *title, const char *cloud) {
+    if (save_sync_offline()) return 0;
     char tmp[PATH_MAX], snap[PATH_MAX], packed[PATH_MAX], theirs[PATH_MAX], base[SS_HASH + 1], dir[PATH_MAX], kept[PATH_MAX], t[32];
     ss_meta mine, other; int ok = 0, got;
     snprintf(tmp, sizeof tmp, "%s.sync-tmp/out", save); snprintf(snap, sizeof snap, "%s/s", tmp);
@@ -591,6 +597,7 @@ static void *sender(void *arg) {
 }
 
 static void mount_once(const char *save, const char *title) {
+    if (save_sync_offline()) return;
     char cloud[PATH_MAX], tmp[PATH_MAX], theirs[PATH_MAX], base[SS_HASH + 1], kept[PATH_MAX], t[32];
     ss_meta mine, other; memset(&other, 0, sizeof other);
     if (!cloud_file(title, cloud, sizeof cloud)) return;
@@ -646,6 +653,7 @@ void save_sync_committed(void) {
 }
 
 int save_sync_flush(int timeout_ms) {
+    if (save_sync_offline()) return 0;
     if (!atomic_load(&g_on)) return 1;
     struct timespec ts; deadline(timeout_ms, &ts);
     pthread_mutex_lock(&g_mu);
