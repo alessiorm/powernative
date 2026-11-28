@@ -648,10 +648,19 @@ static uint64_t g_ct_n[13], g_ct_seen[13];   // barriers made before each kind o
 #include "vka_depthfog_spv.h"
 uint64_t vka_frame(void);
 double mtl_gpu_ms(uint64_t f);
+#if DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000)
 void dm_oot_dyn_dist(float d);
+#else
+static inline void dm_oot_dyn_dist(float d) { (void)d; }
+#endif
 static struct { vka_img *d; uint32_t dlv, w, h; uint64_t frame; } g_dfog;   // the scene pass's D32 depth for ndsr_bypass() (replay thread)
 static struct { float dist, ema_ms; uint64_t last_g; int on; } g_dfog_dyn = {150.0f, 0.0f, 0, 0};
 static void dfog_drop(void) { if (g_dfog.d) { vka_tex_drop(g_dfog.d); g_dfog.d = NULL; } }
+static int dfog_opacity(void) {
+    int op = (int)VKA_ENV("DM_VK_DEPTH_FOG", 0);
+    if (op > 0 && op <= 100) return op;
+    return (DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_OOT_DYNAMIC_FOG", 0)) ? 100 : 0;
+}
 static _Atomic uint64_t g_dfog_planes;   // the main camera's near and far planes, two floats (dm_view_planes)
 void dm_view_planes(float n, float f) { uint32_t a, b; memcpy(&a, &n, 4); memcpy(&b, &f, 4); atomic_store_explicit(&g_dfog_planes, (uint64_t)b << 32 | a, memory_order_relaxed); }
 static VkPipeline g_dfog_pipe; static VkPipelineLayout g_dfog_lay; static VkDescriptorSetLayout g_dfog_dsl; static VkSampler g_dfog_smp; static int g_dfog_tried;
@@ -744,7 +753,7 @@ static void dfog_dyn_update(void) {
 }
 static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     vka_img *d = g_dfog.d;
-    int op = (int)VKA_ENV("DM_VK_DEPTH_FOG", 0);
+    int op = dfog_opacity();
     if (op <= 0 || op > 100 || !d || g_dfog.frame != vka_frame()) { dfog_drop(); return; }
     if (vka_classic_rp()) { VRED_ONCE("depth fog: classic render pass not supported: off"); dfog_drop(); return; }
     if (!src || src->f.vk != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || !(src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) ||
@@ -801,7 +810,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
 }
 // At a pass's end: the scene pass's D32 depth is held via vka_tex_ref for ndsr_bypass()
 static void dfog_pass_end(void) {
-    int op = (int)VKA_ENV("DM_VK_DEPTH_FOG", 0);
+    int op = dfog_opacity();
     if (op <= 0 || op > 100) { dfog_drop(); return; }
     if (R.ncolor != 1 || R.nci != 1 || !R.cim[0] || !R.dim || R.cf[0] != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || R.df != VK_FORMAT_D32_SFLOAT || R.samples > 1) return;
     vka_img *c = R.cim[0], *d = R.dim; uint32_t w = c->w >> R.clv[0], h = c->h >> R.clv[0], dlv = 0;
