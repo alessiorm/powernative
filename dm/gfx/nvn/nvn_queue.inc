@@ -925,16 +925,18 @@ static int nq_wait_on(void) {
     if (v < 0) { const char *e = getenv("DM_NQ_WAIT_RECORDED"); v = e && *e ? atoi(e) != 0 : DM_GAME_PROGRAM_ID == UINT64_C(0x01009BF0072D4000); }
     return v;
 }
-// DM_VK_WAIT_REC=1 (Android, live, default 1 for Captain Toad, 0 otherwise): wait outside nq_mu until vk-replay finishes recording this job's fence (not for the GPU).
+// DM_VK_WAIT_REC=1|2 (Android, live, default 1 for Captain Toad, 0 otherwise): wait outside nq_mu until vk-replay finishes recording this job's fence (not for the GPU).
+// 1: after every submit and present; 2: only at present (frame boundary; risks intra-frame overwrites between submits).
 // Closes the recording-lag gap where NQ_WAIT_RECORDED returned as soon as nq_worker pushed into vka_worker's FIFO.
 static int vk_wait_rec_on(void) {
     const char *e = getenv("DM_VK_WAIT_REC");
-    return e && *e ? atoi(e) != 0 : DM_GAME_PROGRAM_ID == UINT64_C(0x01009BF0072D4000);
+    if (e && *e) { int v = atoi(e); return v >= 2 ? 2 : v > 0 ? 1 : 0; }
+    return DM_GAME_PROGRAM_ID == UINT64_C(0x01009BF0072D4000) ? 1 : 0;
 }
 int vka_worker_wait_recorded(uint64_t fence);
-static uint64_t nq_wait_recorded(nq_queue *q, nq_receipt *r) {
-    int wr = vk_wait_rec_on();
-    if (!nq_wait_on() && !wr) return 0;
+static uint64_t nq_wait_recorded(nq_queue *q, nq_receipt *r, int is_present) {
+    int wr = vk_wait_rec_on(), want_wr = wr == 1 || (wr == 2 && is_present);
+    if (!nq_wait_on() && !want_wr) return 0;
     r->refs++;
     for (;;) {
         if (r->published) break;
@@ -942,7 +944,7 @@ static uint64_t nq_wait_recorded(nq_queue *q, nq_receipt *r) {
         if (n && (n->kind == NQ_EVENT || n->kind == NQ_SYNC)) break;
         pthread_cond_wait(&nq_cv, &nq_mu);
     }
-    uint64_t wf = wr && r->published ? r->fence : 0;
+    uint64_t wf = want_wr && r->published ? r->fence : 0;
     nq_put(r);
     return wf;
 }
@@ -960,10 +962,10 @@ static void nq_wait_worker_rec(uint64_t fence) {
         LOG("wait recorded (DM_VK_WAIT_REC): %.2f ms waited each (%llu of 300 waited)", ns / 1e6 / 300.0, (unsigned long long)wn);
     }
 }
-#define NQ_WAIT_RECORDED(q, r) nq_wait_recorded((q), (r))
+#define NQ_WAIT_RECORDED(q, r, p) nq_wait_recorded((q), (r), (p))
 #define NQ_WAIT_WORKER_REC(f) nq_wait_worker_rec((f))
 #else
-#define NQ_WAIT_RECORDED(q, r) ((uint64_t)0)
+#define NQ_WAIT_RECORDED(q, r, p) ((uint64_t)0)
 #define NQ_WAIT_WORKER_REC(f) ((void)(f))
 #endif
 static void nq_enqueue(nq_queue *q,nq_job *j) { if(q->last) q->last->next=j; else q->first=j; q->last=j; nq_put(q->tail); q->tail=j->receipt; q->tail->refs++; pthread_cond_broadcast(&nq_cv); }
@@ -1024,7 +1026,7 @@ static void nq_commit_job(queue_t *q,nq_job *j) {
         if(node->kind==NQ_FENCE) nq_set_sync((sync_t *)node->sync_source,node->receipt); else nq_snapshot_sync(node,node->sync_source);
         node->sync_source=NULL;
     }
-    nq_queue *qq=nq_get(q); nq_enqueue(qq,j); uint64_t wf=NQ_WAIT_RECORDED(qq,j->receipt); pthread_mutex_unlock(&nq_mu); NQ_WAIT_WORKER_REC(wf);
+    nq_queue *qq=nq_get(q); nq_enqueue(qq,j); uint64_t wf=NQ_WAIT_RECORDED(qq,j->receipt,0); pthread_mutex_unlock(&nq_mu); NQ_WAIT_WORKER_REC(wf);
 }
 // DM_NVN_WB_PROBE_AUTO=1 (live, default 0): when S1/S2 is active and DM_NVN_WB_PROBE is unset, probe every frame for 10 s, then every 32nd; default 0 keeps per-frame probing.
 static int nq_wb_probe_now(int s1, unsigned apn) {
@@ -1056,12 +1058,14 @@ uint64_t nvn_queue_present(queue_t *q,const tex_t *t,double period,const int cro
     j->receipt=nq_new(); j->frame=dm_nvn_frame_count(); nq_node *n=nq_append(j,NQ_PRESENT);
     n->texture=*t; mtl_tex_pin(t->serial); n->period=period; if(crop) memcpy(n->crop,crop,sizeof n->crop);
     pthread_mutex_lock(&nq_mu); j->receipt->refs++; uint64_t ticket=(uintptr_t)j->receipt;
-    nq_queue *qq=nq_get(q); nq_enqueue(qq,j); uint64_t wf=NQ_WAIT_RECORDED(qq,j->receipt); pthread_mutex_unlock(&nq_mu); NQ_WAIT_WORKER_REC(wf);
+    nq_queue *qq=nq_get(q); nq_enqueue(qq,j); uint64_t wf=NQ_WAIT_RECORDED(qq,j->receipt,1); pthread_mutex_unlock(&nq_mu); NQ_WAIT_WORKER_REC(wf);
 #ifdef __ANDROID__
     // DM_NVN_EARLY_READS=1/2 (S1) or DM_NVN_SUBMIT_COPY=1 (S2): for games without DM_NVN_SYNC_EARLY (e.g. Captain Toad), arm the write barrier at present before the game rewrites buffers for frame N+1
-    { const char *es1=getenv("DM_NVN_EARLY_READS"), *es2=getenv("DM_NVN_SUBMIT_COPY");
+    { const char *es1=getenv("DM_NVN_EARLY_READS"), *es2=getenv("DM_NVN_SUBMIT_COPY"), *se=getenv("DM_NVN_SYNC_EARLY");
       int on=(es1 && *es1 && atoi(es1)>0) || (es2 && *es2 && atoi(es2)>0);
-      if(on && dm_nvn_frame_count() > atomic_load_explicit(&g_nq_se_frame, memory_order_relaxed) + 1) {
+      uint64_t fr=dm_nvn_frame_count(), sef=atomic_load_explicit(&g_nq_se_frame, memory_order_relaxed);
+      if(on && fr > sef + 1) {
+          if(se && *se=='1') { static uint64_t pf_n; if((++pf_n & 127)==0) LOG("write barrier present fallback (DM_NVN_SYNC_EARLY=1): %llu frames hit present-arm instead of age==1 (frame %llu, last se_frame %llu)", (unsigned long long)pf_n, (unsigned long long)fr, (unsigned long long)sef); }
           uint64_t vka_sub_fence(uint64_t);
           nvn_dirty_wb_set_early_fn(vka_done, nq_seq_fence); nvn_dirty_wb_early_set(1);
           nvn_dirty_wb_arm(0, nq_wb_probe_now(1, 0), vka_done, vka_sub_fence);
@@ -1167,9 +1171,11 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
         if(ok && wk && f && fence>f) { static uint64_t sn,sns,sfn; uint64_t w=f+wk<fence ? f+wk : fence, w0=now_ns(); ok=mtl_wait(w,timeout); sns+=now_ns()-w0; sfn+=fence-f;
           if(++sn>=300) { LOG("early answers (DM_NVN_EARLY_WAIT_SUB=%lu): %.2f ms waited each, the frame before had %.1f fences on average",wk,sns/1e6/sn,(double)sfn/sn); sn=sns=sfn=0; } }
 #ifdef __ANDROID__
-        // DM_NVN_EARLY_WAIT_REC=1 (live, default 0): wait until vk-replay finishes recording frame N-1 (fence), not for the GPU,
+        // DM_NVN_EARLY_WAIT_REC=1 (live, default 0; =auto or =2: active when S1/S2 is on): wait until vk-replay finishes recording frame N-1 (fence), not for the GPU,
         // before nvn_dirty_gw_arm / wb_arm so copies and the barrier cover all of frame N-1 before frame N overwrites guest memory
-        { const char *er=getenv("DM_NVN_EARLY_WAIT_REC"); if(ok && er && *er=='1') { static uint64_t ern,erwn,erns; uint64_t w0=now_ns();
+        { const char *er=getenv("DM_NVN_EARLY_WAIT_REC"), *es1=getenv("DM_NVN_EARLY_READS"), *es2=getenv("DM_NVN_SUBMIT_COPY");
+          int er_auto = er && (!strcmp(er,"auto") || *er=='2') && ((es1 && *es1 && atoi(es1)>0) || (es2 && *es2 && atoi(es2)>0));
+          if(ok && ((er && *er=='1') || er_auto)) { static uint64_t ern,erwn,erns; uint64_t w0=now_ns();
           ok=vka_worker_wait_recorded(fence); uint64_t dt=now_ns()-w0; ern++; if(dt>=50000) erwn++; erns+=dt;
           if(ern>=300) { LOG("early answers (DM_NVN_EARLY_WAIT_REC): %.2f ms waited each (%llu of %llu waited)",erns/1e6/ern,(unsigned long long)erwn,(unsigned long long)ern); ern=erwn=erns=0; } } }
 #endif
