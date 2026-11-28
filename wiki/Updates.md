@@ -2,6 +2,18 @@
 
 How the app updates itself, what happens to your game's shaders afterwards, and where updates come from. Updates come only from the project's official releases.
 
+## Project hand-over
+
+On 30 November 2026 the project's founder, moceure, handed Banana Native over to a team led by Wick3dPhant0m. The new team signs its releases with a new key, and Android installs an update only when it carries the same key as the app already on the phone. So the app you have now cannot update to the new team's app: it is a **one-time reinstall**.
+
+1. For each game, open its page, Saves tab, **Back up saves**. Backups go to `/sdcard/Switch2/save-backups/<title ID>/`, which an uninstall never touches.
+2. In the Storage tab, **Export pack…** keeps the prepared game, so you need not prepare it again.
+3. Install the new app from the project's releases. If it has a new package name it installs beside the old one.
+4. In the new app, add the game, **Import pack…**, then the game's page, **Restore saves**.
+5. Uninstall the old app when the new one runs your game.
+
+The last release of the previous key shows an "Updates are moving to a new lead maintainer" card on Home. The project page: https://git.eden-emu.dev/moceure/BananaNative
+
 ## Updating the app
 
 Since v0.1.4 the app offers a newer release at start (**Update** or **Later**), downloads it from the project's [releases](https://git.eden-emu.dev/moceure/BananaNative/releases) and installs it after you confirm. Settings > **Updates** > **Check for updates** checks at any time. Updates download from the official site only.

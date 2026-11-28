@@ -1416,4 +1416,7 @@
     <string name="settings_build_preview">Stai usando una versione di anteprima (v%1$s). Le anteprime possono rovinare i giochi. La stabile v%2$s la sostituisce quando esce.</string>
     <string name="settings_build_preview_channel">Il tuo canale è %1$s: l\'app ti porta alla versione stabile v%2$s quando esce.</string>
     <string name="settings_build_hotfix">Stai usando un hotfix (v%1$s): una piccola correzione tra le versioni settimanali. La prossima versione settimanale la include.</string>
+    <string name="home_moved_title">Gli aggiornamenti passano a un nuovo responsabile</string>
+    <string name="home_moved_body">La prossima versione di Banana Native sarà compilata e firmata d’ora in poi dal nuovo responsabile. Si installa una sola volta come nuova app e da lì riceverà gli aggiornamenti. Le versioni precedenti continuano a funzionare. Segui la pagina del progetto.</string>
+    <string name="home_moved_open">Apri la pagina del progetto</string>
 </resources>

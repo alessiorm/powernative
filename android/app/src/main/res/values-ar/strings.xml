@@ -1440,4 +1440,7 @@
     <string name="settings_build_preview">أنت تستخدم نسخة معاينة (v%1$s). قد تعطّل النسخ التجريبية الألعاب. تحل محلها النسخة المستقرة v%2$s عند صدورها.</string>
     <string name="settings_build_preview_channel">قناتك هي %1$s: ينقلك التطبيق إلى النسخة المستقرة v%2$s عند صدورها.</string>
     <string name="settings_build_hotfix">أنت تستخدم إصلاحًا سريعًا (v%1$s): إصلاح صغير بين الإصدارات الأسبوعية. يتضمنه الإصدار الأسبوعي التالي.</string>
+    <string name="home_moved_title">التحديثات تنتقل إلى مشرف رئيسي جديد</string>
+    <string name="home_moved_body">سيُبنى الإصدار التالي من Banana Native ويُوقَّع من الآن فصاعدًا بواسطة المشرف الجديد. يُثبَّت مرة واحدة كتطبيق جديد ويتلقى التحديثات من هناك. تبقى الإصدارات السابقة تعمل. تابع صفحة المشروع.</string>
+    <string name="home_moved_open">فتح صفحة المشروع</string>
 </resources>

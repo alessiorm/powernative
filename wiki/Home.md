@@ -1,5 +1,7 @@
 # Banana Native wiki
 
+> **Updates are moving to a new lead maintainer (30 November 2026).** Banana Native is now led by Wick3dPhant0m. The next release is built and signed by the new maintainer; it installs once as a new app and receives updates from there. Previous versions keep working. See [Updates](Updates#project-hand-over) before you update.
+
 Banana Native runs Switch 2 games from your own dumps on Android phones. It emulates no hardware: the game's own ARM64 code runs on the phone's CPU, and Banana Native supplies the system services the game calls and translates its graphics to Vulkan. This wiki is for players: how to install, set up, play and fix things. It is unofficial and experimental, and not affiliated with Nintendo, nxnative or Eden.
 
 ![Donkey Kong Bananza on Banana Native](images/donkey-kong-bananza.jpg)

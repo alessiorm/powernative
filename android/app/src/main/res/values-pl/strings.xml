@@ -1424,4 +1424,7 @@
     <string name="settings_build_preview">Używasz wersji podglądowej (v%1$s). Wersje podglądowe mogą psuć gry. Stabilna v%2$s zastąpi ją, gdy się pojawi.</string>
     <string name="settings_build_preview_channel">Twój kanał to %1$s: gdy pojawi się stabilna v%2$s, aplikacja przeniesie Cię na nią.</string>
     <string name="settings_build_hotfix">Używasz poprawki (v%1$s): małej poprawki między wydaniami tygodniowymi. Następne wydanie tygodniowe ją zawiera.</string>
+    <string name="home_moved_title">Aktualizacje przechodzą do nowego głównego opiekuna</string>
+    <string name="home_moved_body">Następne wydanie Banana Native będzie odtąd budowane i podpisywane przez nowego opiekuna. Instaluje się jednorazowo jako nowa aplikacja i tam będzie dostawać aktualizacje. Poprzednie wersje nadal działają. Śledź stronę projektu.</string>
+    <string name="home_moved_open">Otwórz stronę projektu</string>
 </resources>

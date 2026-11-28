@@ -13,4 +13,4 @@ cd "$tmp/w"
 git add -A
 if git diff --cached --quiet; then echo "wiki: no change"; exit 0; fi
 git --no-pager diff --cached --stat
-if [ "${PUSH:-0}" = 1 ]; then git -c user.name=moceure -c user.email=moceure@eden-emu.dev commit -q -m "Update wiki from wiki/" && git push; else echo "dry run: set PUSH=1 to push"; fi
+if [ "${PUSH:-0}" = 1 ]; then git -c user.name="${WIKI_GIT_NAME:-moceure}" -c user.email="${WIKI_GIT_EMAIL:-moceure@eden-emu.dev}" commit -q -m "Update wiki from wiki/" && git push; else echo "dry run: set PUSH=1 to push"; fi

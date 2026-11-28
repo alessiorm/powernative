@@ -420,6 +420,7 @@ public final class MainActivity extends Activity {
         top.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
         top.addView(dock(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)));
         content.addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+        if (!BuildConfig.NX_MOVED_TO.isEmpty()) Ui.add(content, movedCard(), 8);   // the project's hand-over: never dismissed, in every language
         accessCard = accessCard();
         Ui.add(content, accessCard, 8);
         Ondevice.attach(this);   // a game being prepared: its tile carries the ring, the card is only in the job's sheet (never added to Home)
@@ -621,6 +622,16 @@ public final class MainActivity extends Activity {
             ViewGroup.LayoutParams p = v.getLayoutParams();
             if (p instanceof LinearLayout.LayoutParams && ((LinearLayout.LayoutParams) p).topMargin == 0) ((LinearLayout.LayoutParams) p).topMargin = dp(gapDp);
         }
+    }
+
+    /** "Updates are moving to a new lead maintainer": a permanent card, only in a build made with -PnxMovedTo (the last release of the old signing key); its button opens that page */
+    private View movedCard() {
+        LinearLayout c = Ui.card(this);
+        c.setBackground(Ui.round(Ui.col(this, R.color.bn_warn_tint), dp(20), Ui.col(this, R.color.bn_banana_deep), dp(1)));
+        c.addView(Ui.heading(this, Tx.s(R.string.home_moved_title)));
+        Ui.add(c, Ui.body(this, Tx.s(R.string.home_moved_body)), 4);
+        Ui.add(c, Ui.button(this, Tx.s(R.string.home_moved_open), Ui.Kind.PRIMARY, v -> openLink(BuildConfig.NX_MOVED_TO)), 14, Ui.wrap());
+        return c;
     }
 
     private View accessCard() {

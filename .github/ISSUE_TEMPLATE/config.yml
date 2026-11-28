@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Project hand-over (read first)
+    url: https://git.eden-emu.dev/moceure/BananaNative/issues/702
+    about: Banana Native is now led by Wick3dPhant0m. Apps from the previous signing key get no more updates; the first new release is a one-time reinstall.
   # Hosted on git.eden-emu.dev while GitHub is unavailable. The GitHub links below go back in when the project returns there
   # (Forgejo has no Discussions; Questions and ideas have their own form there).
   - name: Install and use

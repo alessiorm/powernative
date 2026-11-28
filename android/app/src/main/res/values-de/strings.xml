@@ -1408,4 +1408,7 @@
     <string name="settings_build_preview">Du nutzt eine Vorschauversion (v%1$s). Vorschauversionen können Spiele kaputt machen. Die stabile v%2$s ersetzt sie, sobald sie erscheint.</string>
     <string name="settings_build_preview_channel">Dein Kanal ist %1$s: Die App stellt dich auf die stabile v%2$s um, sobald sie erscheint.</string>
     <string name="settings_build_hotfix">Du nutzt einen Hotfix (v%1$s): eine kleine Korrektur zwischen den wöchentlichen Versionen. Die nächste wöchentliche Version enthält sie.</string>
+    <string name="home_moved_title">Updates übernimmt ein neuer Hauptbetreuer</string>
+    <string name="home_moved_body">Die nächste Banana-Native-Version wird ab jetzt vom neuen Betreuer gebaut und signiert. Sie wird einmalig als neue App installiert und erhält dort weiterhin Updates. Frühere Versionen funktionieren weiter. Folge der Projektseite.</string>
+    <string name="home_moved_open">Projektseite öffnen</string>
 </resources>

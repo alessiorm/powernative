@@ -1400,4 +1400,7 @@
     <string name="settings_build_preview">你正在使用预览版（v%1$s）。预览版可能导致游戏出问题。稳定版 v%2$s 发布后会替换它。</string>
     <string name="settings_build_preview_channel">你的更新渠道是%1$s：稳定版 v%2$s 发布后，应用会将你切换到该版本。</string>
     <string name="settings_build_hotfix">你正在使用热修复版（v%1$s）：两次每周版本之间的小修复。下一个每周版本已包含它。</string>
+    <string name="home_moved_title">更新将转由新的主要维护者负责</string>
+    <string name="home_moved_body">Banana Native 的下一个版本今后由新维护者构建并签名。它将作为新应用安装一次,并从此持续获得更新。旧版本仍可继续使用。请关注项目页面。</string>
+    <string name="home_moved_open">打开项目页面</string>
 </resources>

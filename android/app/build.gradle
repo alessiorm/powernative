@@ -21,6 +21,9 @@ if (nxApp && !(nxApp ==~ /[a-z][a-z0-9]*/)) throw new GradleException("nxApp mus
 if (nxApp && nxPlay) throw new GradleException('nxApp and nxPlay build different apps: give one of them')
 // -PnxLive=true builds the public release (dev.bananative.android, "Banana Native"): the play app's behaviour (saves/<id>, no test switches), not debuggable, signed
 // with the release key named by the environment (NX_SIGN_STORE, NX_SIGN_ALIAS, NX_SIGN_PASS; the key never lives in this repository). -PnxVersion sets its version
+// -PnxMovedTo=<https URL> adds a permanent card to Home, "Updates are moving to a new lead maintainer", that opens the URL: the last release of a signing key hands the project over (docs/maintainers/handover.md); empty for every other build
+def nxMovedTo = providers.gradleProperty('nxMovedTo').getOrElse('')
+if (nxMovedTo && !(nxMovedTo ==~ /https:\/\/[^\s"\\]+/)) throw new GradleException("nxMovedTo must be an https URL without spaces, quotes or backslashes, not $nxMovedTo")
 def nxLive = providers.gradleProperty('nxLive').getOrElse('false') == 'true'
 if (nxLive && (nxPlay || nxApp)) throw new GradleException('nxLive builds the release app: give neither nxPlay nor nxApp')
 def nxVersion = providers.gradleProperty('nxVersion').getOrElse('0.1-bringup')
@@ -253,6 +256,7 @@ android {
         buildConfigField 'String', 'NX_BRANCH', "\"${branch ?: 'unknown'}\""
         buildConfigField 'String', 'NX_DIRTY', "\"${commit ? dirty : ''}\""
         buildConfigField 'String', 'NX_RELEASE_KIND', "\"${nxVersion.endsWith('-preview') ? 'preview' : nxReleaseKind}\""
+        buildConfigField 'String', 'NX_MOVED_TO', "\"${nxMovedTo}\""
         buildConfigField 'boolean', 'NX_LSFG', "$nxLsfg"
         buildConfigField 'int', 'NX_MIN_SDK', "$nxMinSdk"
         // The play app and the release behave alike (saves/<id>, the user's build tag, no test switches); every other app is a test app

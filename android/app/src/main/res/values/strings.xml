@@ -1491,4 +1491,7 @@
     <string name="settings_build_preview">You\'re running a preview build (v%1$s). Previews may break games. The stable v%2$s replaces it when it\'s out.</string>
     <string name="settings_build_preview_channel">Your channel is %1$s: the app moves you to the stable v%2$s when it ships.</string>
     <string name="settings_build_hotfix">You\'re running a hotfix (v%1$s): a small fix between weekly releases. The next weekly release includes it.</string>
+    <string name="home_moved_title">Updates are moving to a new lead maintainer</string>
+    <string name="home_moved_body">The next Banana Native release is built and signed by the new maintainer from now on. It installs once as a new app and receives updates from there. Previous versions keep working. Follow the project page.</string>
+    <string name="home_moved_open">Open project page</string>
 </resources>
