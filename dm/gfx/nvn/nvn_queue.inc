@@ -166,7 +166,7 @@ static void nq_s2_log(void) {}
 typedef struct { uint64_t addr, len, key; uint32_t refs, patched; int kind, is_write; } nq_sr_span;
 typedef struct { nq_node *node; uint32_t off, sp_idx, bind_gen; uint64_t addr, len; uint8_t slot_kind, stage, idx; } nq_sr_patch;
 typedef struct { uint64_t addr, len; uint32_t gen; uint8_t slot_kind, stage, idx, was_shadowed; } nq_sr_inh;
-enum { NQ_SR_H = 1024, NQ_SR_HM = NQ_SR_H - 1, NQ_WR_H = 512, NQ_WR_HM = NQ_WR_H - 1, NQ_DD_H = 256, NQ_DD_HM = NQ_DD_H - 1 };
+enum { NQ_SR_H = 1024, NQ_SR_HM = NQ_SR_H - 1, NQ_WR_H = 512, NQ_WR_HM = NQ_WR_H - 1, NQ_DD_H = 2048, NQ_DD_HM = NQ_DD_H - 1 };
 static __thread struct {
     int s0, s1, s2;   // s0: DM_NVN_SUBMIT_READS, s1: DM_NVN_EARLY_READS (0/1/2), s2: DM_NVN_SUBMIT_COPY (0/1)
     uint32_t op, size, bind_gen; const uint8_t *payload; nq_node *node; nq_qbinds *qb;
@@ -216,7 +216,7 @@ static int nq_sr_wr_conflict(uint64_t addr, uint64_t len) {
     return 0;
 }
 static uint64_t nq_sc_copy_cached(uint64_t addr, uint64_t len, unsigned *used_mask) {
-    unsigned h = (unsigned)(((addr >> 4) ^ (len << 3)) * 0x9e3779b97f4a7c15ull >> 56) & NQ_DD_HM;
+    unsigned h = (unsigned)(((addr >> 4) ^ (len << 3)) * 0x9e3779b97f4a7c15ull >> 53) & NQ_DD_HM;
     int slot = -1;
     for (unsigned k = 0; k < 8; k++, h = (h + 1) & NQ_DD_HM) {
         if (nq_sr.dd_ht[h].gen == nq_sr.dd_gen) {

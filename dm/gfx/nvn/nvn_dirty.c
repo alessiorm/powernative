@@ -246,7 +246,7 @@ static void prep_write(void *addr, size_t len) {
 // done, then releases the page as a tracked write. Only blocks seen written during such a wait (hot) are protected each time; every probe-th answer protects all read blocks
 // to find new ones. The completion thread never waits (nvn_dirty_wb_nowait): it publishes the fences waited for
 enum { WB_SHIFT = 16, WB_CAP = 16384 };
-typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub, gsub, esub, egsub, gkey, cseen[4]; _Atomic uint8_t hot, nr, gw, gwo, kd[4], chot, rr; _Atomic uint32_t pw, pwh; _Atomic uintptr_t pwa, pwb, pwe; } wb_ent;   // esub/egsub: submit-thread seq (DM_NVN_EARLY_READS), separate from replay sub/gsub so late replay never overwrites a newer submit   // pw/pwh: waits of game/host writes into a dirty-tracked page of the block (pwa the last address, pwb-pwe its tracked range)   // gsub/gkey/gw: the last GPU write into the block (DM_NVN_WB=2/3)   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
+typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub, gsub, esub, egsub, gkey, cseen[4]; _Atomic uint16_t hot_pg; _Atomic uint8_t hot, nr, gw, gwo, kd[4], chot, rr; _Atomic uint32_t pw, pwh; _Atomic uintptr_t pwa, pwb, pwe; } wb_ent;   // hot_pg: 4 KB pages hit in-range by wb_fault; esub/egsub: submit-thread seq (DM_NVN_EARLY_READS), separate from replay sub/gsub so late replay never overwrites a newer submit   // pw/pwh: waits of game/host writes into a dirty-tracked page of the block (pwa the last address, pwb-pwe its tracked range)   // gsub/gkey/gw: the last GPU write into the block (DM_NVN_WB=2/3)   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
 static wb_ent g_wb[WB_CAP];
 static _Atomic int g_wb_on, g_wb_full, g_wb_early_on;
 enum { WB_IGN_MAX = 8 };
@@ -376,6 +376,14 @@ void nvn_dirty_wb_set_early_fn(uint64_t (*done)(void), uint64_t (*early_fence_of
 void nvn_dirty_wb_early_set(int on) { atomic_store_explicit(&g_wb_early_on, on != 0, memory_order_release); }
 int nvn_dirty_wb_block_seen_replay(uintptr_t addr) { wb_ent *e = wb_find(addr >> WB_SHIFT, 0); return e && atomic_load_explicit(&e->sub, memory_order_relaxed) != 0; }
 uint64_t nvn_dirty_wb_sub0_faults_take(void) { return atomic_exchange(&g_wb_sub0_faults, 0); }
+static uint16_t wb_blk_pgmask(uintptr_t b, uintptr_t a, size_t len) {
+    uintptr_t bs = b << WB_SHIFT, be = bs + ((uintptr_t)1 << WB_SHIFT);
+    uintptr_t lo = a > bs ? a : bs, hi = (a + len) < be ? (a + len) : be;
+    if (lo >= hi) return 0;
+    unsigned p0 = (unsigned)((lo - bs) >> 12), p1 = (unsigned)((hi - 1 - bs) >> 12);
+    return (uint16_t)(((1u << (p1 - p0 + 1)) - 1u) << p0);
+}
+// Invariant: any range without a set 4-KB hot_pg bit (or chot) is not shadowed (sp->patched < sp->refs) and remains under full S1 protection (nvn_dirty_wb_read_early); a finer mask can at most trigger one wait (which sets the bit), never flickering.
 int nvn_dirty_wb_submit_copy_ok(const void *addr, size_t len, int is_ssbo) {
     if (!len || wb_is_ignored((uintptr_t)addr)) return 0;
     uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
@@ -386,7 +394,9 @@ int nvn_dirty_wb_submit_copy_ok(const void *addr, size_t len, int is_ssbo) {
         if (!e) { if (is_ssbo) return 0; continue; }
         if (atomic_load_explicit(&e->gw, memory_order_acquire) || atomic_load_explicit(&e->gwo, memory_order_acquire)) return 0;
         if (is_ssbo && !atomic_load_explicit(&e->sub, memory_order_acquire)) return 0;   // wait until replay shader reflection confirms !gw/!gwo
-        hot |= atomic_load_explicit(&e->hot, memory_order_relaxed) | atomic_load_explicit(&e->chot, memory_order_relaxed);
+        uint16_t pm = wb_blk_pgmask(b, a, len);
+        uint16_t hp = atomic_load_explicit(&e->hot_pg, memory_order_acquire);
+        hot |= ((hp & pm) != 0) | atomic_load_explicit(&e->chot, memory_order_relaxed);
     }
     return hot != 0;
 }
@@ -439,9 +449,11 @@ static void wb_fault(uintptr_t a, int prot, const range_t *pr, uintptr_t rlo, ui
     atomic_fetch_add(&g_wb_faults, 1);
     uint64_t (*done)(void) = atomic_load(&g_wb_done), (*fo)(uint64_t) = atomic_load(&g_wb_fence_of), (*efo)(uint64_t) = atomic_load(&g_wb_early_fence_of);
     wb_ent *e = wb_find(a >> WB_SHIFT, 0);
+    int in_range = 0;
     if (e) {   // in a range read in place, or beside one in the same block
         uintptr_t lo = 0, hi = 0; int n = atomic_load(&e->nr);
         for (int k = 0; k < n && k < 4; k++) { uintptr_t l = atomic_load(&e->lo[k]), h = atomic_load(&e->hi[k]); if (a >= l && a < h) { lo = l; hi = h; break; } }
+        in_range = (lo != 0);
         atomic_fetch_add(lo ? &g_wb_in : &g_wb_out, 1);
         unsigned j = atomic_fetch_add(&g_wb_nsmp, 1); if (j < 8) { atomic_store(&g_wb_smp[j][0], a); atomic_store(&g_wb_smp[j][1], lo); atomic_store(&g_wb_smp[j][2], hi); }
     }
@@ -467,6 +479,7 @@ static void wb_fault(uintptr_t a, int prot, const range_t *pr, uintptr_t rlo, ui
     } else if (wb_census_note(e, a)) return;   // DM_NVN_WB_CENSUS: counted, not waited for, not made hot
     else { rgsub = 0; egsub = 0; }
     atomic_store(&e->hot, 1);
+    if (in_range) atomic_fetch_or_explicit(&e->hot_pg, (uint16_t)(1u << ((a >> 12) & 15)), memory_order_release);
     if (prot) { atomic_fetch_add(prot == 2 ? &e->pwh : &e->pw, 1); atomic_store(&e->pwa, a); if (pr) { atomic_store(&e->pwb, pr->base); atomic_store(&e->pwe, pr->end); } }
     int was_pend = (f == NVN_FENCE_PENDING), timed_out = 0;
     uint64_t t0 = plat_abs_time();
@@ -508,7 +521,10 @@ static int wb_recent(void) { uint64_t t = atomic_load_explicit(&g_wb_last_arm, m
 void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t)) {
     atomic_store_explicit(&g_wb_last_arm, plat_abs_time(), memory_order_relaxed);
     atomic_store(&g_wb_done, done); atomic_store(&g_wb_fence_of, fence_of); atomic_store(&g_wb_on, 1);
-    { const char *sp = getenv("DM_NVN_WB_SPANS"); atomic_store_explicit(&g_wb_spans, sp && *sp == '1', memory_order_relaxed); }   // (live: ctl.txt sets the environment)
+    { const char *sp = getenv("DM_NVN_WB_SPANS"), *sc = getenv("DM_NVN_SUBMIT_COPY");
+      int sc_on = sc && *sc && atoi(sc) > 0;
+      int spans_on = (sp && *sp) ? (atoi(sp) != 0) : sc_on;
+      atomic_store_explicit(&g_wb_spans, spans_on, memory_order_relaxed); }   // (live: ctl.txt sets the environment; defaults on under SUBMIT_COPY)
     { const char *ce = getenv("DM_NVN_WB_CENSUS"), *rg = getenv("DM_NVN_WB_RING"); int cs = ce && *ce == '1', ring = rg && *rg && *rg != '0';
       atomic_store_explicit(&g_wb_census, cs || ring, memory_order_relaxed); atomic_store_explicit(&g_wb_census_log, cs, memory_order_relaxed); atomic_fetch_add(&g_wb_answer, 1);
       const char *bs = getenv("DM_NVN_WB_RING_BESIDE"), *gw = getenv("DM_NVN_WB_RING_GWO_WAIT"); atomic_store_explicit(&g_wb_ring_beside, bs && *bs == '1', memory_order_relaxed); atomic_store_explicit(&g_wb_ring_gwo_wait, gw && *gw == '1', memory_order_relaxed); }   // (the ring marks the blocks the same way, without the log)
