@@ -181,6 +181,7 @@ static __thread struct {
     uint32_t hgen;
     struct { uintptr_t blk; uint32_t gen; } wr_ht[NQ_WR_H];
     uint32_t wr_gen; int wr_ovf;
+    struct { uint64_t lo, hi; } wr_big[16]; int wr_nbig;
     struct { uint64_t addr, len, shadow; uint32_t gen; } dd_ht[NQ_DD_H];
     uint32_t dd_gen;
     uint64_t hook_ns;
@@ -195,7 +196,14 @@ static int nq_sc_cap_ok(uint64_t len, int kind) {
 static void nq_sr_wr_note(uint64_t addr, uint64_t len) {
     if (!addr || !len) return;
     uintptr_t b0 = (uintptr_t)addr >> 16, b1 = (uintptr_t)(addr + len - 1) >> 16;
-    if (b1 - b0 > 63) { nq_sr.wr_ovf = 1; return; }
+    if (b1 - b0 > 63) {
+        uint64_t lo = addr, hi = addr + len;
+        if (hi < lo) { nq_sr.wr_ovf = 1; return; }
+        for (int i = 0; i < nq_sr.wr_nbig; i++) if (nq_sr.wr_big[i].lo == lo && nq_sr.wr_big[i].hi == hi) return;
+        if (nq_sr.wr_nbig < 16) { nq_sr.wr_big[nq_sr.wr_nbig].lo = lo; nq_sr.wr_big[nq_sr.wr_nbig].hi = hi; nq_sr.wr_nbig++; return; }
+        nq_sr.wr_ovf = 1;
+        return;
+    }
     for (uintptr_t b = b0; b <= b1; b++) {
         unsigned h = (unsigned)((b * 0x9e3779b97f4a7c15ull) >> 55) & NQ_WR_HM;
         int placed = 0;
@@ -208,6 +216,10 @@ static void nq_sr_wr_note(uint64_t addr, uint64_t len) {
 }
 static int nq_sr_wr_conflict(uint64_t addr, uint64_t len) {
     if (nq_sr.wr_ovf) return 1;
+    uint64_t hi = addr + len;
+    if (hi < addr) return 1;
+    for (int i = 0; i < nq_sr.wr_nbig; i++)
+        if (addr < nq_sr.wr_big[i].hi && hi > nq_sr.wr_big[i].lo) return 1;
     uintptr_t b0 = (uintptr_t)addr >> 16, b1 = (uintptr_t)(addr + len - 1) >> 16;
     for (uintptr_t b = b0; b <= b1; b++) {
         unsigned h = (unsigned)((b * 0x9e3779b97f4a7c15ull) >> 55) & NQ_WR_HM;
@@ -277,7 +289,7 @@ static void nq_sr_add_write(uint64_t addr, uint64_t len, uint64_t key) {
     (void)nq_sr_push(addr, len, WBK_UNKNOWN, 1, key);
 }
 static void nq_sr_begin_job(nq_qbinds *qb) {   // under g_sub_mu, at start of submit and after each nq_cut()
-    nq_sr.nsp = 0; nq_sr.npt = 0; nq_sr.ninh = 0; nq_sr.wr_ovf = 0; nq_sr.node = NULL;
+    nq_sr.nsp = 0; nq_sr.npt = 0; nq_sr.ninh = 0; nq_sr.wr_ovf = 0; nq_sr.wr_nbig = 0; nq_sr.node = NULL;
     if (++nq_sr.hgen == 0) { memset(nq_sr.ht, 0, sizeof nq_sr.ht); nq_sr.hgen = 1; }
     if (++nq_sr.wr_gen == 0) { memset(nq_sr.wr_ht, 0, sizeof nq_sr.wr_ht); nq_sr.wr_gen = 1; }
     if (qb && nq_sr.s2 < 2) qb->prog_rw_unk = 0xffu;   // invalidate cached reflection while =2 is off

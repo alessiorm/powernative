@@ -246,7 +246,7 @@ static void prep_write(void *addr, size_t len) {
 // done, then releases the page as a tracked write. Only blocks seen written during such a wait (hot) are protected each time; every probe-th answer protects all read blocks
 // to find new ones. The completion thread never waits (nvn_dirty_wb_nowait): it publishes the fences waited for
 enum { WB_SHIFT = 16, WB_CAP = 16384 };
-typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub, gsub, esub, egsub, gkey, cseen[4]; _Atomic uint16_t hot_pg; _Atomic uint8_t hot, nr, gw, gwo, kd[4], chot, rr; _Atomic uint32_t pw, pwh; _Atomic uintptr_t pwa, pwb, pwe; } wb_ent;   // hot_pg: 4 KB pages hit in-range by wb_fault; esub/egsub: submit-thread seq (DM_NVN_EARLY_READS), separate from replay sub/gsub so late replay never overwrites a newer submit   // pw/pwh: waits of game/host writes into a dirty-tracked page of the block (pwa the last address, pwb-pwe its tracked range)   // gsub/gkey/gw: the last GPU write into the block (DM_NVN_WB=2/3)   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
+typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub, gsub, esub, egsub, gkey, cseen[4]; _Atomic uint16_t hot_pg, rd_pg; _Atomic uint8_t hot, nr, gw, gwo, kd[4], chot, rr; _Atomic uint32_t pw, pwh; _Atomic uintptr_t pwa, pwb, pwe; } wb_ent;   // hot_pg/rd_pg: 4 KB pages hit in-range by wb_fault / ever read in-place; esub/egsub: submit-thread seq (DM_NVN_EARLY_READS), separate from replay sub/gsub so late replay never overwrites a newer submit   // pw/pwh: waits of game/host writes into a dirty-tracked page of the block (pwa the last address, pwb-pwe its tracked range)   // gsub/gkey/gw: the last GPU write into the block (DM_NVN_WB=2/3)   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
 static wb_ent g_wb[WB_CAP];
 static _Atomic int g_wb_on, g_wb_full, g_wb_early_on;
 enum { WB_IGN_MAX = 8 };
@@ -301,8 +301,21 @@ static int wb_census_note(wb_ent *e, uintptr_t a) {   // signal-safe: 1 = counte
                   if (!atomic_load_explicit(&e->chot, memory_order_relaxed) && atomic_compare_exchange_strong(&e->chot, &z, 1)) { atomic_fetch_add(&g_wb_ring_new, 1); atomic_fetch_add(&g_wb_ring_marked, 1); } }
     return 1;
 }
-static int wb_span_hit(const wb_ent *e, uintptr_t lo, uintptr_t hi) {   // signal-safe: [lo, hi) may hold bytes read in place in e's block (1 also when its ranges are not all known)
-    int n = atomic_load(&e->nr); if (n >= 4) return 1;
+static uint16_t wb_blk_pgmask(uintptr_t b, uintptr_t a, size_t len) {
+    uintptr_t bs = b << WB_SHIFT, be = bs + ((uintptr_t)1 << WB_SHIFT);
+    uintptr_t lo = a > bs ? a : bs, hi = (a + len) < be ? (a + len) : be;
+    if (lo >= hi) return 0;
+    unsigned p0 = (unsigned)((lo - bs) >> 12), p1 = (unsigned)((hi - 1 - bs) >> 12);
+    return (uint16_t)(((1u << (p1 - p0 + 1)) - 1u) << p0);
+}
+static int wb_span_hit(const wb_ent *e, uintptr_t lo, uintptr_t hi) {   // signal-safe: [lo, hi) may hold bytes read in place in e's block (n >= 4 falls back to 4 KB rd_pg bitmask)
+    if (lo >= hi) return 0;
+    int n = atomic_load(&e->nr);
+    if (n >= 4) {
+        uintptr_t blk = atomic_load_explicit(&e->blk, memory_order_relaxed);
+        uint16_t rp = atomic_load_explicit(&e->rd_pg, memory_order_acquire);
+        return (rp & wb_blk_pgmask(blk, lo, (size_t)(hi - lo))) != 0;
+    }
     for (int k = 0; k < n; k++) if (atomic_load(&e->lo[k]) < hi && atomic_load(&e->hi[k]) > lo) return 1;
     return 0;
 }
@@ -352,6 +365,7 @@ void nvn_dirty_wb_read_k(const void *addr, size_t len, uint64_t sub, int kind) {
         wb_ent *e = wb_find(b, 1); if (!e) return;
         if (!atomic_load_explicit(&e->addr, memory_order_relaxed)) atomic_store(&e->addr, b == b0 ? a : b << WB_SHIFT);   // an address inside a range (find_span)
         atomic_store_explicit(&e->sub, sub, memory_order_relaxed);
+        atomic_fetch_or_explicit(&e->rd_pg, wb_blk_pgmask(b, a, len), memory_order_release);   // before lo/hi so a concurrent fault never misses a fresh read
         uintptr_t lo = a, hi = a + len; int k, n = atomic_load_explicit(&e->nr, memory_order_relaxed);
         for (k = 0; k < 4 && k < n; k++) if (atomic_load_explicit(&e->lo[k], memory_order_relaxed) == lo && atomic_load_explicit(&e->hi[k], memory_order_relaxed) == hi) break;
         if (k == 4 || k == n) { k = n < 4 ? n : atomic_fetch_add_explicit(&e->rr, 1, memory_order_relaxed) & 3;   // full: the slots in turn (sub & 3 put every range of a submission into one slot)
@@ -376,13 +390,6 @@ void nvn_dirty_wb_set_early_fn(uint64_t (*done)(void), uint64_t (*early_fence_of
 void nvn_dirty_wb_early_set(int on) { atomic_store_explicit(&g_wb_early_on, on != 0, memory_order_release); }
 int nvn_dirty_wb_block_seen_replay(uintptr_t addr) { wb_ent *e = wb_find(addr >> WB_SHIFT, 0); return e && atomic_load_explicit(&e->sub, memory_order_relaxed) != 0; }
 uint64_t nvn_dirty_wb_sub0_faults_take(void) { return atomic_exchange(&g_wb_sub0_faults, 0); }
-static uint16_t wb_blk_pgmask(uintptr_t b, uintptr_t a, size_t len) {
-    uintptr_t bs = b << WB_SHIFT, be = bs + ((uintptr_t)1 << WB_SHIFT);
-    uintptr_t lo = a > bs ? a : bs, hi = (a + len) < be ? (a + len) : be;
-    if (lo >= hi) return 0;
-    unsigned p0 = (unsigned)((lo - bs) >> 12), p1 = (unsigned)((hi - 1 - bs) >> 12);
-    return (uint16_t)(((1u << (p1 - p0 + 1)) - 1u) << p0);
-}
 // Invariant: any range without a set 4-KB hot_pg bit (or chot) is not shadowed (sp->patched < sp->refs) and remains under full S1 protection (nvn_dirty_wb_read_early); a finer mask can at most trigger one wait (which sets the bit), never flickering.
 int nvn_dirty_wb_submit_copy_ok(const void *addr, size_t len, int is_ssbo) {
     if (!len || wb_is_ignored((uintptr_t)addr)) return 0;
@@ -412,6 +419,7 @@ void nvn_dirty_wb_read_early(const void *addr, size_t len, uint64_t seq, int kin
         wb_ent *e = wb_find(b, 1); if (!e) return;
         if (!atomic_load_explicit(&e->addr, memory_order_relaxed)) atomic_store(&e->addr, b == b0 ? a : b << WB_SHIFT);
         wb_max_store(&e->esub, seq);
+        atomic_fetch_or_explicit(&e->rd_pg, wb_blk_pgmask(b, a, len), memory_order_release);   // before lo/hi so a concurrent fault never misses a fresh read
         uintptr_t lo = a, hi = a + len; int k, n = atomic_load_explicit(&e->nr, memory_order_relaxed);
         for (k = 0; k < 4 && k < n; k++) if (atomic_load_explicit(&e->lo[k], memory_order_relaxed) == lo && atomic_load_explicit(&e->hi[k], memory_order_relaxed) == hi) break;
         if (k == 4 || k == n) { k = n < 4 ? n : atomic_fetch_add_explicit(&e->rr, 1, memory_order_relaxed) & 3;
