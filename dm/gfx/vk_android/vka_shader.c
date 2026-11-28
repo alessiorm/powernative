@@ -1321,9 +1321,9 @@ int vka_prog_shaders(const prog_t *p, vka_progsh *out) {
     return 1;
 }
 // Lock-leaf query (only g_pr cache under g_mu; g_mu never takes g_sub_mu or vka_mem locks):
-// returns 1 if all active stages of p are cached and known, filling rw_mask[0..5] with RW/atomic SSBO slots.
-int vka_prog_rw_ssbo_mask(const prog_t *p, uint16_t rw_mask[6]) {
-    memset(rw_mask, 0, 6 * sizeof rw_mask[0]);
+// returns 1 if all active stages of p are cached and known, filling rw_mask[0..7] with RW/atomic SSBO slots.
+int vka_prog_rw_ssbo_mask(const prog_t *p, uint16_t rw_mask[8]) {
+    memset(rw_mask, 0, 8 * sizeof rw_mask[0]);
     if (!p || !p->serial) return 0;
     vka_progsh ps = {0};
     pthread_mutex_lock(&g_mu);
@@ -1331,16 +1331,16 @@ int vka_prog_rw_ssbo_mask(const prog_t *p, uint16_t rw_mask[6]) {
     if (e) ps = e->ps;
     pthread_mutex_unlock(&g_mu);
     if (!e || (ps.bad & VKA_BAD_MISSING)) return 0;
-    for (int st = 0; st < 6; st++) {
+    for (int st = 0; st < VKA_NSTAGE; st++) {
         const vka_shader *s = ps.sh[st];
         if (!s) continue;
         if (s->bad || !s->e || !s->b) return 0;
         for (unsigned j = 0; j < s->e->bind_count; j++) {
             const dmsh_vk_bind *b = &s->b[j];
             if (b->kind != DMSH_VK_KIND_SBUF || !(b->flags & (DMSH_VK_BF_RW | DMSH_VK_BF_ATOMIC))) continue;
-            if ((b->flags & DMSH_VK_BF_NOSLOT) || b->reg < 0 || b->reg >= 16) return 0;
             unsigned cnt = b->count ? b->count : 1;
-            for (unsigned c = 0; c < cnt && (unsigned)b->reg + c < 16; c++)
+            if ((b->flags & DMSH_VK_BF_NOSLOT) || b->reg < 0 || (unsigned)b->reg + cnt > 16) return 0;
+            for (unsigned c = 0; c < cnt; c++)
                 rw_mask[st] |= (uint16_t)(1u << ((unsigned)b->reg + c));
         }
     }
