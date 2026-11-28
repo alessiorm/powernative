@@ -22,6 +22,22 @@ Read this list for every release. Each line is something that happened or nearly
 - **Pull requests.** Source only: no binaries, no vendored-code edits, no chain lock or header from outside (`dm/tools/pr_risk.py`). Review each one before merging, and merge with a merge commit so authors stay in the history.
 - **Say what was not tested** in the notes, in words.
 
+## 0. The release machine (once)
+
+Releases are built on a Mac. Install: JDK 17, the Android SDK with NDK 28.2.13676358 (`android/app/local.properties` with `sdk.dir=`), the .NET 10 SDK, and a Python 3.14 environment with `lz4`, `capstone<6` and `fonttools` (the tests and the button-icon font need them). Then make the packer's native side, the **stage** every APK carries ([android/README.md](../../android/README.md)):
+
+```bash
+android/ondevice/build.sh <work dir>     # CPython for Android, Capstone, python-lz4, libnxpack, libzbicdec, libcra, the translator and SPIRV-Tools
+```
+
+Keep the work folder outside the repository and the home folder if space is short. Check the stage before each release build; the build is wrong without these:
+
+- the stage's translator matches the repository: `strings <stage>/lib/libdmsh_xlate.so | grep -x "$(python3 dm/gfx/tools/xlate_tree.py)"` prints a line;
+- `<stage>/lib/libcra.so` exists;
+- no file with `zbic` in its name under `<stage>/python` (that code is GPL and must not ship as Python).
+
+Pass it with `-PnxPackStage=<work dir>/stage` (or `NX_PACK_STAGE`).
+
 ## 1. Before you start
 
 - Everything for the release is merged on `android` (pull requests: merge commit, never squash, so each author stays in the history). Review each pull request with [07-pr-review.md](../agents/07-pr-review.md) and `python3 dm/tools/pr_risk.py` first.
@@ -38,6 +54,8 @@ export NX_SIGN_STORE=/path/to/release.keystore NX_SIGN_ALIAS=<alias> NX_SIGN_PAS
 ```
 
 Back the keystore up in two places. A lost key means every player reinstalls once more. Never hand the keystore or its password to anyone.
+
+Make the key once: `keytool -genkeypair -v -keystore <file> -alias <alias> -keyalg RSA -keysize 4096 -validity 10000`. Every release of your app must be signed with it.
 
 ## 3. Build the APK
 
@@ -67,7 +85,7 @@ A Markdown file. Contents:
 
 ## 5. Publish
 
-Create the release on Forgejo (`Releases` > `New release`): tag `vX.Y.Z` on the commit you built, the notes as the body, the APK as an asset. Tag `vX.Y.Z` (or `vX.Y.Z-preview`): the updater ignores any other form of tag. Hotfixes and `-preview` tags are marked **pre-release**; the app reads pre-releases too and skips only drafts. Open the release page, download the APK and check its size and that it installs over the last release.
+Create the release on Forgejo (`Releases` > `New release`): tag `vX.Y.Z` on the commit you built, the notes as the body, the APK as an asset. Tag `vX.Y.Z` (or `vX.Y.Z-preview`): the updater ignores any other form of tag. Hotfixes and `-preview` tags are marked **pre-release**; the app reads pre-releases too and skips only drafts. Forgejo accepts an attachment of at most 100 MiB; the stable APK of v0.3.54 is 95.5 MiB, so watch its size and tell a contributor early if a change would push it over. Open the release page, download the APK and check its size and that it installs over the last release.
 
 Forgejo can serve a cached releases list for a few minutes; the app adds a cache-busting query, so it still finds the release at once ([the entry](../reference/packing.md#the-app-says-up-to-date-though-a-newer-release-is-on-giteden-emudev)).
 

@@ -13,6 +13,7 @@ Everyone whose pull requests are part of Banana Native is listed under Contribut
 
 - **Work happens directly on the `android` branch** of this repository, through pull requests ([CONTRIBUTING.md](CONTRIBUTING.md)). There is no private mirror and no squash snapshot any more.
 - **Releases** are built and signed by the lead maintainer with the project's own key: [docs/maintainers/releasing.md](docs/maintainers/releasing.md).
+- **New to running the project?** Start with [docs/maintainers/onboarding.md](docs/maintainers/onboarding.md).
 - **What is open** and where the project stands: [docs/maintainers/open-work.md](docs/maintainers/open-work.md). The hand-over itself: [docs/maintainers/handover.md](docs/maintainers/handover.md).
 - **Want to help?** Open pull requests, answer issues, test games on your phone and report with the log. Anyone who keeps doing that can be asked to join as a maintainer; ask the lead.
 
