@@ -35,14 +35,14 @@ class GameSettingsPage(unittest.TestCase):
         self.assertIn('Prefs.rumbleOwn(a, id, ', self.gs)
         self.assertIn('Prefs.gameOption(a, id, opt.env, checked)', self.gs, "the profile's options")
 
-    def test_keep_gpu_clock_up(self):   # PR 472's ADPF rule as a player switch: off by default (heat), on passes DM_VK_ADPF_SPAN_ANY=1, in Speed, cleared by Reset to defaults
+    def test_keep_gpu_clock_up(self):   # PR 472's ADPF rule as a player switch: off by default (heat) unless the profile recommends it, on passes DM_VK_ADPF_SPAN_ANY=1, in Speed, cleared by Reset to defaults
         prefs = (SRC / 'Prefs.java').read_text(encoding='utf-8')
-        self.assertIn('static boolean keepGpuUp(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_adpf_span_any", titleId), false); }', prefs, 'off by default')
+        self.assertIn('static boolean keepGpuUp(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_adpf_span_any", titleId), Recommend.bool(rec(c, titleId, Recommend.KEEP_GPU), false)); }', prefs, 'off by default, unless recommended')
         self.assertRegex(prefs, r'GAME_SETTINGS = \{[^}]*"vk_adpf_span_any"', 'Reset to defaults clears it')
         act = (SRC / 'GameActivity.java').read_text(encoding='utf-8')
         self.assertIn('if (Prefs.keepGpuUp(this, id)) env.add("DM_VK_ADPF_SPAN_ANY=1");', act, 'only the switch on passes the env line')
         self.assertNotIn('DM_VK_ADPF_SPAN=', act, 'the launcher never sets the share itself')
-        self.assertRegex(self.gs, r'speed\.add\(new Ui\.Setting\(a, "[^"]+", "Keep GPU clock up", null\)\.toggle\(a, Prefs\.keepGpuUp\(a, id\)', 'a Speed row on the Performance tab')
+        self.assertRegex(self.gs, r'speed\.add\(track\(recRows, Recommend\.KEEP_GPU, new Ui\.Setting\(a, "[^"]+", "Keep GPU clock up", null\)\.toggle\(a, Prefs\.keepGpuUp\(a, id\)', 'a Speed row on the Performance tab, with its Recommended tag')
         self.assertIn('the phone runs warmer', self.gs, 'the row says the cost')
 
     def test_short_titles(self):

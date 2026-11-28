@@ -79,7 +79,7 @@ class Wiring(unittest.TestCase):
 
     def test_settings_and_start(self):
         prefs = (SRC / 'Prefs.java').read_text(encoding='utf-8')
-        for getter in ('Recommend.VEGETATION), true)', 'Recommend.OPTION + env), false)', 'Recommend.HOLD60), false)', 'Recommend.SKIP_LAYERS), false)',
+        for getter in ('Recommend.VEGETATION), true)', 'Recommend.OPTION + env), false)', 'Recommend.HOLD60), false)', 'Recommend.SKIP_LAYERS), false)', 'Recommend.KEEP_GPU), false)',
                        'Integer r = recCap(c, titleId);', 'rec(c, titleId, Recommend.DRS)', 'rec(c, titleId, Recommend.RES_PRESET)'):
             self.assertIn(getter, prefs, 'a getter whose default is the recommendation')
         self.assertIn('Recommend.UPSCALERS, Prefs.rec(c, titleId, Recommend.UPSCALER)', (SRC / 'GameUpscaler.java').read_text(encoding='utf-8'))
@@ -98,9 +98,9 @@ class Wiring(unittest.TestCase):
         self.assertNotIn('Default · ', gs, 'rows show their value alone')
         self.assertNotIn('Recommended · ', gs)
         self.assertIn('Default (Settings: %1$s)', gs, "a list's first choice still says Default")
-        for s in ('RES_PRESET', 'DRIVER', 'UPSCALER', 'HOLD60', 'FPS_CAP', 'DRS', 'VEGETATION', 'SKIP_LAYERS'):
+        for s in ('RES_PRESET', 'DRIVER', 'UPSCALER', 'HOLD60', 'FPS_CAP', 'DRS', 'VEGETATION', 'SKIP_LAYERS', 'KEEP_GPU'):
             self.assertIn(f'track(recRows, Recommend.{s}, ', gs, f'{s}: its row carries the tag')
-        for t in ('fullVegetation', 'skipLayers', 'hold60'): self.assertIn(f'Prefs.{t}(a, id, on); refresh[0].run();', gs, f'{t}: the tag follows a toggle')
+        for t in ('fullVegetation', 'skipLayers', 'hold60', 'keepGpuUp'): self.assertIn(f'Prefs.{t}(a, id, on); refresh[0].run();', gs, f'{t}: the tag follows a toggle')
         ui = (SRC / 'Ui.java').read_text(encoding='utf-8')
         self.assertIn('static TextView tag(Context c, CharSequence s, boolean warn)', ui)
         self.assertIn('R.color.bn_warn_tint', ui)
