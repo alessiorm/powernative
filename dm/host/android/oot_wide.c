@@ -57,9 +57,16 @@ static uint8_t *main_base(void) { return ws_main_base(); }
 // projection; shadow and light projections have other shapes. Not a general mechanism: the engine's planes are this build's (+0x98 / +0x9c are the same in every sead title, the
 // gates are fixed addresses of this build; BINDING in patches.py) and no host-side lever sees what the game decides to draw.
 void dm_view_planes(float n, float f);   // vka_draw.c
+static _Atomic uint32_t g_dyn_dist_bits;   // DM_OOT_DYNAMIC_FOG: draw distance pushed once a frame by vka_draw.c (0 = inactive)
+void dm_oot_dyn_dist(float d) { uint32_t b; memcpy(&b, &d, 4); atomic_store_explicit(&g_dyn_dist_bits, b, memory_order_relaxed); }
 static ws_seen_t g_far_seen;   // projections whose far plane we wrote, and the value
 static _Atomic unsigned g_far_logged;
 static double far_distance(void) {
+    uint32_t db = atomic_load_explicit(&g_dyn_dist_bits, memory_order_relaxed);
+    if (db) {
+        float dv; memcpy(&dv, &db, 4);
+        if (dv >= 10.0f && dv <= 20000.0f) return dv;
+    }
     const char *e = getenv("DM_OOT_DRAW_DISTANCE");
     if (!e || !*e) return 0;
     char *end;
