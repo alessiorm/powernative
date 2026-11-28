@@ -39,6 +39,8 @@ void nvn_dirty_wb_gpuwrite_early(const void *addr, size_t len, uint64_t seq, uin
 void nvn_dirty_wb_protect_range(const void *addr, size_t len, int gw_only);               // S1 strict (DM_NVN_EARLY_READS=2): protect blocks immediately on submit
 int nvn_dirty_wb_block_seen_replay(uintptr_t addr);                         // S0 (DM_NVN_SUBMIT_READS): 1 if 64 KB block was ever noted by replay (e->sub != 0)
 uint64_t nvn_dirty_wb_sub0_faults_take(void);                               // S0: faults where a recording submission had no fence yet (NVN_FENCE_PENDING)
+void nvn_dirty_wb_ignore_range(uintptr_t lo, uintptr_t hi);                 // S2 (DM_NVN_SUBMIT_COPY): exclude immutable shadow-ring chunks from g_wb tracking
+int nvn_dirty_wb_submit_copy_ok(const void *addr, size_t len, int is_ssbo); // S2: 1 if range is hot/ring-marked, never GPU-written (!gw && !gwo), and (for SSBO) replay-seen
 void nvn_dirty_gw_arm(uint64_t base, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t sub), int write_only);   // DM_NVN_WB=2/3 (4: writes only), at an early answer whose fence before is base
 int nvn_dirty_wb_active(void);
 int nvn_dirty_wb_auto(int on);                                      // DM_NVN_WB_AUTO: on >= 0 sets the copying of hot blocks and returns their count; -1 reads the setting

@@ -749,6 +749,8 @@ void *vka_mem_mapped(size_t n) {
     pthread_mutex_lock(&g_pl); pthread_rwlock_wrlock(&g_rw); sg_insert(&s); pthread_rwlock_unlock(&g_rw); pthread_mutex_unlock(&g_pl);
     return p;
 }
+int vka_addr_valid(uint64_t addr, uint64_t len) { return vka_addr(addr, len, NULL, NULL, NULL); }
+uint64_t vka_buf_align(void) { uint64_t a = V.ub_align > V.sb_align ? V.ub_align : V.sb_align; return a > 256 ? a : 256; }
 
 // The host gives [lo, hi) back (heap shrink, UnmapPhysicalMemory). Pools live there are a game error: their segments are given back first (logged), then the host's own release runs
 static void lazy_release_note(uintptr_t lo, uintptr_t hi);

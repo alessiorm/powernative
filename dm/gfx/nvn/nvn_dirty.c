@@ -249,6 +249,26 @@ enum { WB_SHIFT = 16, WB_CAP = 16384 };
 typedef struct { _Atomic uintptr_t blk, addr, lo[4], hi[4]; _Atomic uint64_t sub, gsub, esub, egsub, gkey, cseen[4]; _Atomic uint8_t hot, nr, gw, gwo, kd[4], chot, rr; _Atomic uint32_t pw, pwh; _Atomic uintptr_t pwa, pwb, pwe; } wb_ent;   // esub/egsub: submit-thread seq (DM_NVN_EARLY_READS), separate from replay sub/gsub so late replay never overwrites a newer submit   // pw/pwh: waits of game/host writes into a dirty-tracked page of the block (pwa the last address, pwb-pwe its tracked range)   // gsub/gkey/gw: the last GPU write into the block (DM_NVN_WB=2/3)   // lo/hi: the last 4 ranges read in place in the block (where a fault lands: in one or beside)
 static wb_ent g_wb[WB_CAP];
 static _Atomic int g_wb_on, g_wb_full, g_wb_early_on;
+enum { WB_IGN_MAX = 8 };
+static struct { _Atomic uintptr_t lo, hi; } g_wb_ign[WB_IGN_MAX];
+static _Atomic int g_wb_nign;
+void nvn_dirty_wb_ignore_range(uintptr_t lo, uintptr_t hi) {
+    if (hi <= lo) return;
+    int n = atomic_load_explicit(&g_wb_nign, memory_order_acquire);
+    for (int i = 0; i < n; i++) if (atomic_load_explicit(&g_wb_ign[i].lo, memory_order_relaxed) == lo) return;
+    int idx = atomic_fetch_add_explicit(&g_wb_nign, 1, memory_order_acq_rel);
+    if (idx >= WB_IGN_MAX) { atomic_store_explicit(&g_wb_nign, WB_IGN_MAX, memory_order_release); return; }
+    atomic_store_explicit(&g_wb_ign[idx].lo, lo, memory_order_relaxed);
+    atomic_store_explicit(&g_wb_ign[idx].hi, hi, memory_order_release);
+}
+static inline int wb_is_ignored(uintptr_t a) {
+    int n = atomic_load_explicit(&g_wb_nign, memory_order_acquire);
+    for (int i = 0; i < n; i++) {
+        uintptr_t hi = atomic_load_explicit(&g_wb_ign[i].hi, memory_order_acquire);
+        if (hi && a >= atomic_load_explicit(&g_wb_ign[i].lo, memory_order_relaxed) && a < hi) return 1;
+    }
+    return 0;
+}
 static uint64_t (*_Atomic g_wb_done)(void), (*_Atomic g_wb_fence_of)(uint64_t), (*_Atomic g_wb_early_fence_of)(uint64_t);
 static _Atomic uint64_t g_wb_faults, g_wb_waits, g_wb_wait_ns, g_wb_runs, g_wb_arms, g_wb_in, g_wb_out, g_wb_spared;   // spared: faults not waited for with DM_NVN_WB_SPANS
 static _Atomic uint64_t g_wb_sub0_faults, g_wb_pend_waits, g_wb_pend_wait_ns, g_wb_pend_timeouts;   // S0/S1: faults hitting NVN_FENCE_PENDING (recording/unsubmitted), pending waits, timeouts (250 ms cap)
@@ -325,7 +345,7 @@ int nvn_dirty_wb_hot(const void *addr, size_t len) {   // DM_NVN_WB_COPY: a 64 K
 }
 void nvn_dirty_wb_read(const void *addr, size_t len, uint64_t sub) { nvn_dirty_wb_read_k(addr, len, sub, WBK_UNKNOWN); }
 void nvn_dirty_wb_read_k(const void *addr, size_t len, uint64_t sub, int kind) {
-    if (!nvn_dirty_wb_active() || !len) return;
+    if (!nvn_dirty_wb_active() || !len || wb_is_ignored((uintptr_t)addr)) return;
     uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
     if (b1 - b0 > 63) b1 = b0 + 63;   // (a vertex stream bound to its segment's end)
     for (uintptr_t b = b0; b <= b1; b++) {
@@ -356,12 +376,26 @@ void nvn_dirty_wb_set_early_fn(uint64_t (*done)(void), uint64_t (*early_fence_of
 void nvn_dirty_wb_early_set(int on) { atomic_store_explicit(&g_wb_early_on, on != 0, memory_order_release); }
 int nvn_dirty_wb_block_seen_replay(uintptr_t addr) { wb_ent *e = wb_find(addr >> WB_SHIFT, 0); return e && atomic_load_explicit(&e->sub, memory_order_relaxed) != 0; }
 uint64_t nvn_dirty_wb_sub0_faults_take(void) { return atomic_exchange(&g_wb_sub0_faults, 0); }
+int nvn_dirty_wb_submit_copy_ok(const void *addr, size_t len, int is_ssbo) {
+    if (!len || wb_is_ignored((uintptr_t)addr)) return 0;
+    uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
+    if (b1 - b0 > 63) return 0;
+    int hot = 0;
+    for (uintptr_t b = b0; b <= b1; b++) {
+        wb_ent *e = wb_find(b, 0);
+        if (!e) { if (is_ssbo) return 0; continue; }
+        if (atomic_load_explicit(&e->gw, memory_order_acquire) || atomic_load_explicit(&e->gwo, memory_order_acquire)) return 0;
+        if (is_ssbo && !atomic_load_explicit(&e->sub, memory_order_acquire)) return 0;   // wait until replay shader reflection confirms !gw/!gwo
+        hot |= atomic_load_explicit(&e->hot, memory_order_relaxed) | atomic_load_explicit(&e->chot, memory_order_relaxed);
+    }
+    return hot != 0;
+}
 static void wb_max_store(_Atomic uint64_t *slot, uint64_t v) {
     uint64_t cur = atomic_load_explicit(slot, memory_order_relaxed);
     while (v > cur && !atomic_compare_exchange_weak_explicit(slot, &cur, v, memory_order_release, memory_order_relaxed)) {}
 }
 void nvn_dirty_wb_read_early(const void *addr, size_t len, uint64_t seq, int kind) {
-    if (!len || !seq) return;
+    if (!len || !seq || wb_is_ignored((uintptr_t)addr)) return;
     uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
     if (b1 - b0 > 63) b1 = b0 + 63;
     for (uintptr_t b = b0; b <= b1; b++) {
@@ -376,7 +410,7 @@ void nvn_dirty_wb_read_early(const void *addr, size_t len, uint64_t seq, int kin
     }
 }
 void nvn_dirty_wb_gpuwrite_early(const void *addr, size_t len, uint64_t seq, uint64_t key) {
-    if (!len || !seq) return;
+    if (!len || !seq || wb_is_ignored((uintptr_t)addr)) return;
     uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
     if (b1 - b0 > 255) b1 = b0 + 255;
     for (uintptr_t b = b0; b <= b1; b++) {
@@ -553,7 +587,7 @@ static void gw_count(uint64_t key, uintptr_t pc, uint64_t pos, int is_write) {  
 }
 
 void nvn_dirty_wb_gpuwrite(const void *addr, size_t len, uint64_t sub, uint64_t key) {
-    if ((!atomic_load_explicit(&g_gw_on, memory_order_relaxed) && !nvn_dirty_wb_active()) || !len) return;   // (also under the barrier alone: DM_NVN_WB_COPY leaves GPU-written blocks out)
+    if ((!atomic_load_explicit(&g_gw_on, memory_order_relaxed) && !nvn_dirty_wb_active()) || !len || wb_is_ignored((uintptr_t)addr)) return;   // (also under the barrier alone: DM_NVN_WB_COPY leaves GPU-written blocks out)
     uintptr_t a = (uintptr_t)addr, b0 = a >> WB_SHIFT, b1 = (a + len - 1) >> WB_SHIFT;
     if (b1 - b0 > 255) b1 = b0 + 255;
     for (uintptr_t b = b0; b <= b1; b++) {
