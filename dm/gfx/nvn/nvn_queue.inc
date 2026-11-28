@@ -172,6 +172,7 @@ static __thread struct {
     uint32_t op, size, bind_gen; const uint8_t *payload; nq_node *node; nq_qbinds *qb;
     nq_sr_span *sp; uint32_t nsp, cap;
     nq_sr_patch *pt; uint32_t npt, pcap;
+    uint8_t *pre; size_t pre_cap;
     nq_sr_inh inh[208]; uint32_t ninh;
     struct { uint64_t addr, len; uint32_t gen, idx; uint8_t tag; } ht[NQ_SR_H];
     uint32_t hgen;
@@ -184,7 +185,8 @@ static __thread struct {
 static int nq_sc_cap_ok(uint64_t len, int kind) {
     if (!len) return 0;
     if (kind == WBK_VERTEX || kind == WBK_INDEX) return len <= 262144ull;
-    if (kind == WBK_UNIFORM || kind == WBK_STORAGE || kind == WBK_INDIRECT || kind == WBK_COPYSRC) return len <= 65536ull;
+    if (kind == WBK_STORAGE) return nq_sr.s2 >= 2 && len <= 65536ull;   // skip SSBO at =1: shader RW reflection is only known at replay, copying an RW SSBO would drop GPU writes
+    if (kind == WBK_UNIFORM || kind == WBK_INDIRECT || kind == WBK_COPYSRC) return len <= 65536ull;
     return 0;
 }
 static void nq_sr_wr_note(uint64_t addr, uint64_t len) {
@@ -485,7 +487,9 @@ static void nq_sr_finish_job(nq_job *j) {   // under g_sub_mu, right after nq_en
         }
         // Pass 2b: carry persistent bindings across submissions / nq_cut() (refresh shadow copies or restore original guest addr)
         if (first_cmd && nq_sr.ninh) {
-            uint8_t pre[8192]; size_t pre_len = 0;
+            size_t max_rec = 8 + sizeof(p_bind_vbuf), need = (size_t)nq_sr.ninh * max_rec;
+            if (nq_sr.pre_cap < need) { nq_sr.pre = realloc(nq_sr.pre, need); if (!nq_sr.pre) die("submit copy prepend allocation failed"); nq_sr.pre_cap = need; }
+            uint8_t *pre = nq_sr.pre; size_t pre_len = 0;
             for (uint32_t i = 0; i < nq_sr.ninh; i++) {
                 const nq_sr_inh *ih = &nq_sr.inh[i];
                 nq_rng *sl = nq_qb_slot(nq_sr.qb, ih->slot_kind, ih->stage, ih->idx);
@@ -499,7 +503,7 @@ static void nq_sr_finish_job(nq_job *j) {   // under g_sub_mu, right after nq_en
 #endif
                     } else {
                         uint64_t sh = nq_sc_copy_cached(ih->addr, ih->len, &used_chunks);
-                        if (sh && pre_len + 280 <= sizeof pre) {
+                        if (sh) {
                             pre_len += nq_emit_bind(pre + pre_len, ih->slot_kind, ih->stage, ih->idx, sh, ih->len);
                             shadowed = 1;
                             if (unchanged) { sl->shadowed = 1; nq_sr.qb->any_shadowed = 1; }
@@ -510,7 +514,7 @@ static void nq_sr_finish_job(nq_job *j) {   // under g_sub_mu, right after nq_en
                     }
                 }
                 if (!shadowed) {
-                    if (ih->was_shadowed && pre_len + 280 <= sizeof pre) {
+                    if (ih->was_shadowed) {
                         pre_len += nq_emit_bind(pre + pre_len, ih->slot_kind, ih->stage, ih->idx, ih->addr, ih->len);
                         if (unchanged) sl->shadowed = 0;
                     }
@@ -927,7 +931,7 @@ void nvn_queue_submit(queue_t *q,int count,const uint64_t *handles) {
         return;
     }
     pthread_once(&nq_once,nq_start); nq_job *j=nq_job_new();
-    int sc_want=0; { const char *esc=getenv("DM_NVN_SUBMIT_COPY"); sc_want=esc && *esc && atoi(esc)>0 ? 1 : 0; }
+    int sc_want=0; { const char *esc=getenv("DM_NVN_SUBMIT_COPY"); sc_want=esc && *esc ? atoi(esc) : 0; if(sc_want<0) sc_want=0; }
     if(sc_want && !nq_sc_ensure_init()) sc_want=0;   // map shadow chunks outside g_sub_mu (no lock-order coupling with vka_mem)
     // No scheduler lock while copying descriptors or resolving shader libraries.
     dm_host_mutex_lock(&g_sub_mu); nq_stream st={.q=q};
