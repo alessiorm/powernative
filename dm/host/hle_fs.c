@@ -977,11 +977,13 @@ HLE_FORCE("_ZN2nn2fs14EnsureSaveDataERKNS_7account3UidE", "fsp-srv; the user's s
 }
 // Another application's save data (Tears of the Kingdom asks by application ID and would mount it read-only): the host keeps only this game's own saves, one per user
 HLE_FORCE("_ZN2nn2fs18IsSaveDataExistingENS_13ApplicationIdERKNS_7account3UidE", "fsp-srv; only this game's own save data exists, a user's once made", int, h_fs_SaveExisting, uint64_t app, const void *uid) {
+    if (!app) app = DM_GAME_PROGRAM_ID;
     int r = app == DM_GAME_PROGRAM_ID && user_save_exists(uid);
     LOG("fs asks whether save data exists: program %016llx → %s", (unsigned long long)app, app != DM_GAME_PROGRAM_ID ? "another program, no" : r ? "this game, yes" : "this game, not for this user yet");
     return r;
 }
 HLE_FORCE("_ZN2nn2fs21MountSaveDataReadOnlyEPKcNS_13ApplicationIdERKNS_7account3UidE", "fsp-srv; mount this program's committed save read-only", Result, h_fs_MountSaveRO, const char *name, uint64_t app, const void *uid) {
+    if (!app) app = DM_GAME_PROGRAM_ID;
     dm_thread_service_request();
     const char *base = getenv("DM_SAVE");
     if (app != DM_GAME_PROGRAM_ID || !base || !*base) return RES_TARGET_NOT_FOUND;
