@@ -673,7 +673,7 @@ static VkPipeline dfog_pipeline(void) {
     if (!V.push_desc || !blend) { VRED("depth fog: push descriptors %d, blending into B10G11R11 %d: off", V.push_desc, blend); return VK_NULL_HANDLE; }
     VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
     VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 1, .pBindings = &b};
-    VkPushConstantRange pc[2] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 6 * sizeof(float)}, {VK_SHADER_STAGE_FRAGMENT_BIT, 32, 10 * sizeof(float)}};
+    VkPushConstantRange pc[2] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 6 * sizeof(float)}, {VK_SHADER_STAGE_FRAGMENT_BIT, 32, 15 * sizeof(float)}};
     VkShaderModuleCreateInfo mv = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_rot_vert, .pCode = vka_rot_vert};
     VkShaderModuleCreateInfo mf = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_depthfog_frag, .pCode = vka_depthfog_frag};
     VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
@@ -751,6 +751,11 @@ static void dfog_dyn_update(void) {
     }
     dm_oot_dyn_dist(g_dfog_dyn.dist);
 }
+// A 6-hex-digit RGB switch, or def when unset or invalid
+static long dfog_rgb(const char *name, long def) {
+    const char *s = getenv(name); char *x = NULL; long v = s && strlen(s) == 6 ? strtol(s, &x, 16) : -1;
+    return v < 0 || (x && *x) ? def : v;
+}
 static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     vka_img *d = g_dfog.d;
     int op = dfog_opacity();
@@ -768,8 +773,8 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     if (!cv || !dv) { dfog_drop(); return; }
     d->sampled_read = 1; if (d->par) d->par->sampled_read = 1;
     vka_dc_note_read(d, VK_IMAGE_ASPECT_DEPTH_BIT);   // the depth is read after its pass: its store is kept (DM_VK_STORE_DC)
-    const char *rgbs = getenv("DM_VK_DEPTH_FOG_RGB"); char *x = NULL; long rgb = rgbs && strlen(rgbs) == 6 ? strtol(rgbs, &x, 16) : -1;
-    if (rgb < 0 || (x && *x)) rgb = 0xa0a8b0;
+    long rgb = dfog_rgb("DM_VK_DEPTH_FOG_RGB", 0xa0a8b0), hrgb = dfog_rgb("DM_VK_DEPTH_FOG_HORIZON_RGB", 0xc8d8e8);
+    int style = VKA_ENV("DM_VK_DEPTH_FOG_STYLE", 0) != 0;
     float in = VKA_ENVF("DM_VK_DEPTH_FOG_I", 1.0), s = dfog_pct("DM_VK_DEPTH_FOG_START", 50), e = dfog_pct("DM_VK_DEPTH_FOG_END", 95);
     if (g_dfog_dyn.on) {
         float t = (g_dfog_dyn.dist - 45.0f) / (150.0f - 45.0f);
@@ -779,8 +784,9 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     }
     if (e <= s) e = s + 0.01f;
     float pv[6] = {1, 0, 0, 1, 0, 0};
-    float pf[10] = {(rgb >> 16 & 255) / 255.0f * in, (rgb >> 8 & 255) / 255.0f * in, (rgb & 255) / 255.0f * in, op / 100.0f, n, f, s, e, (float)VKA_ENV("DM_VK_DEPTH_FOG_SKY", 1),
-                     vka_depth_zero() ? 0.0f : 1.0f};   // (the depth's convention: nvnDeviceSetDepthMode)
+    float pf[15] = {(rgb >> 16 & 255) / 255.0f * in, (rgb >> 8 & 255) / 255.0f * in, (rgb & 255) / 255.0f * in, op / 100.0f,
+                    (hrgb >> 16 & 255) / 255.0f * in, (hrgb >> 8 & 255) / 255.0f * in, (hrgb & 255) / 255.0f * in, 0.0f,
+                    n, f, s, e, (float)VKA_ENV("DM_VK_DEPTH_FOG_SKY", 1), vka_depth_zero() ? 0.0f : 1.0f, (float)style};   // (the depth's convention: nvnDeviceSetDepthMode)
     vka_disp_settle(g_cb);
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
