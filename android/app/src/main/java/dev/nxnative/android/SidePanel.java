@@ -54,6 +54,8 @@ final class SidePanel extends FrameLayout {
     private int heldDir = PadPanel.NONE, stickHeld = PadPanel.NONE, repeats;
     private final Runnable repeat = this::repeatTick;
     private View lit;   // the view with the focus frame
+    private static final java.util.Map<String, Integer> quickIdx = new java.util.HashMap<>();
+    private static boolean quickErrLogged;
     /** GameActivity: the game's held buttons released when the panel opens (releaseGameInput) */
     Runnable onOpen;
 
@@ -457,6 +459,7 @@ final class SidePanel extends FrameLayout {
             }
         }
         liveChoices(box);
+        addQuickMenuRows(quickMenuItems(true), true);
     }
 
     /** The Advanced table's live choice rows for this game (a `live` column, e.g. Ocarina of Time's Draw distance): a slider, Auto first then the choices in order, that sends each step to the
@@ -493,6 +496,48 @@ final class SidePanel extends FrameLayout {
         try (java.io.FileWriter w = new java.io.FileWriter(new java.io.File(ext, "ctl.txt"), true)) {
             w.write("env " + env + "=" + value + "\n");
         } catch (java.io.IOException e) { Native.note("[RED] game option " + env + ": the setting could not be sent to the game (" + e.getMessage() + "); it applies at the next start"); }
+    }
+
+    private java.util.List<QuickMenu.Item> quickMenuItems(boolean liveMode) {
+        java.io.File ext = act.getExternalFilesDir(null);
+        if (ext == null) return java.util.Collections.emptyList();
+        java.io.File f = new java.io.File(ext, "quickmenu.json");
+        if (!f.isFile()) return java.util.Collections.emptyList();
+        String text;
+        try { text = new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8); }
+        catch (java.io.IOException e) { return java.util.Collections.emptyList(); }
+        String[] err = new String[1];
+        java.util.List<QuickMenu.Item> all = QuickMenu.parse(text, err);
+        if (err[0] != null && !quickErrLogged) { quickErrLogged = true; Native.note("[RED] quickmenu.json: " + err[0]); }
+        java.util.List<QuickMenu.Item> out = new java.util.ArrayList<>();
+        for (QuickMenu.Item it : QuickMenu.forGame(all, game())) if (it.isLive() == liveMode) out.add(it);
+        return out;
+    }
+
+    private void addQuickMenuRows(java.util.List<QuickMenu.Item> items, boolean liveMode) {
+        if (items.isEmpty()) return;
+        head(liveMode ? "Quick menu" : "Quick menu (next start)");
+        String curEnv = Prefs.gameEnv(act, game()), id = game();
+        for (QuickMenu.Item it : items) {
+            Integer saved = quickIdx.get(id + ":" + it.env);
+            int idx = saved != null ? Math.max(0, Math.min(saved, it.values.length - 1)) : QuickMenu.currentIndex(it, curEnv);
+            if (it.isToggle()) {
+                android.widget.CheckBox cb = new android.widget.CheckBox(act);
+                cb.setText(it.name + (it.persist ? " (saved)" : ""));
+                cb.setChecked(idx == 1);
+                cb.setOnCheckedChangeListener((b, on) -> applyQuickItem(it, on ? 1 : 0));
+                box.addView(cb);
+            } else {
+                TextView h = head(it.name);
+                box.addView(StepSlider.view(act, it.name, it.labels, idx, it.labels[0], it.labels[it.labels.length - 1], h::setText, i -> applyQuickItem(it, i)));
+            }
+        }
+    }
+
+    private void applyQuickItem(QuickMenu.Item it, int idx) {
+        quickIdx.put(game() + ":" + it.env, idx);
+        if (it.isLive()) pushLiveEnv(it.env, it.values[idx]);
+        if (it.persist) Prefs.gameEnv(act, game(), QuickMenu.mergeGameEnv(Prefs.gameEnv(act, game()), it.env, it.values[idx]));
     }
 
     /** Display: Resolution (a render_cfg game: Resolution alone), Screen scaling for a game on the DLSS stand-in, the picture (Fit / Stretch, size, position) and the overlay's items */
@@ -850,6 +895,7 @@ final class SidePanel extends FrameLayout {
         Button map = row(ID_MAP, Tx.s(R.string.common_button_mapping), sum);
         map.setContentDescription(Tx.s(R.string.game_button_mapping_applies, sum));
         map.setOnClickListener(v -> PadMapUi.forGame(act, ga.game(), () -> restyle(ID_MAP)));
+        addQuickMenuRows(quickMenuItems(false), false);
     }
 
     /**

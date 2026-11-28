@@ -115,6 +115,27 @@ public final class PanelJvmTest {
         check(near(r[0], 0.25f) && near(r[1], 0.25f) && near(r[2], 0.5f) && near(r[3], 0.5f), "stretch at 50 %");
         r = PictureFit.rect(1200, 900, 3f, -1f, false, 100);
         check(near(r[0], 0) && near(r[1], 0), "the place clamped: " + r[0] + " " + r[1]);
+
+        // QuickMenu (quickmenu.json): parsing, validation, game filter, ctlLine, mergeGameEnv
+        check(QuickMenu.parse(null).isEmpty() && QuickMenu.parse("").isEmpty() && QuickMenu.parse("{bad").isEmpty(), "quickmenu missing/malformed -> empty");
+        String qmJson = "{\"items\":["
+                + "{\"name\":\"Copy\",\"env\":\"DM_NVN_SUBMIT_COPY\",\"values\":[\"0\",\"1\",\"2\"],\"labels\":[\"Off\",\"A\",\"A+B\"],\"games\":[\"040074A01BF12000\"]},"
+                + "{\"name\":\"Fog\",\"env\":\"DM_OOT_DYNAMIC_FOG\",\"values\":[0,1],\"mode\":\"restart\"},"
+                + "{\"name\":\"BadKey\",\"env\":\"DM_BAD=1\",\"values\":[\"0\",\"1\"]},"
+                + "{\"name\":\"BadCtrl\",\"env\":\"DM_OK\",\"values\":[\"0\",\"1\\n2\"]},"
+                + "{\"name\":\"OneVal\",\"env\":\"DM_OK\",\"values\":[\"0\"]}"
+                + "]}";
+        java.util.List<QuickMenu.Item> qmAll = QuickMenu.parse(qmJson);
+        check(qmAll.size() == 2, "quickmenu valid count: " + qmAll.size());
+        java.util.List<QuickMenu.Item> qmDkb = QuickMenu.forGame(qmAll, "040074a01bf12000");
+        java.util.List<QuickMenu.Item> qmOot = QuickMenu.forGame(qmAll, "0400486024DEC000");
+        check(qmDkb.size() == 2 && qmOot.size() == 1, "quickmenu game filter");
+        check(qmDkb.get(0).isLive() && !qmDkb.get(0).persist && qmDkb.get(0).labels[2].equals("A+B"), "quickmenu item 0");
+        check(qmDkb.get(1).isRestart() && qmDkb.get(1).persist && qmDkb.get(1).isToggle(), "quickmenu restart implies persist + toggle");
+        check(QuickMenu.ctlLine(qmDkb.get(0), 2).equals("env DM_NVN_SUBMIT_COPY=2"), "quickmenu ctlLine");
+        check(QuickMenu.currentIndex(qmDkb.get(0), "FOO=1\nDM_NVN_SUBMIT_COPY=2\n") == 2, "quickmenu currentIndex");
+        check(QuickMenu.mergeGameEnv("FOO=1\nDM_NVN_SUBMIT_COPY=1\nBAR=2", "DM_NVN_SUBMIT_COPY", "2").equals("FOO=1\nBAR=2\nDM_NVN_SUBMIT_COPY=2"), "quickmenu merge update");
+        check(QuickMenu.mergeGameEnv("FOO=1\nDM_NVN_SUBMIT_COPY=2", "DM_NVN_SUBMIT_COPY", "").equals("FOO=1"), "quickmenu merge clear");
         System.out.println("ok");
     }
 }
