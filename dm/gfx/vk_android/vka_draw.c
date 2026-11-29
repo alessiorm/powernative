@@ -653,10 +653,14 @@ void dm_oot_dyn_dist(float d);
 #else
 static inline void dm_oot_dyn_dist(float d) { (void)d; }
 #endif
-static struct { vka_img *d; uint32_t dlv, w, h; uint64_t frame; } g_dfog;   // the scene pass's D32 depth for ndsr_bypass() (replay thread)
+static struct { vka_img *d; uint32_t dlv, w, h; uint64_t frame; } g_dfog;   // the depth being drawn with, held only inside dfog_ndsr_apply (replay thread)
+// This frame's passes that qualify (one B10G11R11 colour + D32 depth, >= 256 wide), by serials: several do in Ocarina, and the last of them was not always the scene's
+// (the fog came and went frame by frame, 29.11.). dfog_ndsr_apply takes the one whose colour is the image the upscaler reads
+static struct { uint64_t cser, dser; uint32_t dlv, w, h; } g_dfog_c[8]; static uint64_t g_dfog_cfr; static int g_dfog_nc, g_dfog_lastc;
 static struct { uint64_t serial, frame; uint32_t dlv, w, h; } g_dfog_last;   // the last scene depth drawn with, by serial only: no reference outlives the frame (a pool finalize destroys the image whatever its references)
 static struct { float dist, ema_ms, cut; uint64_t last_g; int on; } g_dfog_dyn = {150.0f, 0.0f, 0.0f, 0, 0};
-static struct { uint32_t fresh, held, old, size, planes; } g_dfog_st;   // frames drawn with this frame's depth / a held one, and missed by reason (the "depth fog frames" line)
+static struct { uint32_t fresh, held, old, size, planes, other, redepth, logged; } g_dfog_st;   // frames drawn with this frame's depth / a held one, and missed by reason (the "depth fog frames" line)
+static uint64_t dfog_root(const vka_img *m) { return m->par ? m->par->serial : m->serial; }
 static void dfog_drop(void) { if (g_dfog.d) { vka_tex_drop(g_dfog.d); g_dfog.d = NULL; } }
 static int dfog_opacity(void) {
     int op = (int)VKA_ENV("DM_VK_DEPTH_FOG", 0);
@@ -859,11 +863,26 @@ static long dfog_rgb(const char *name, long def) {
     return v < 0 || (x && *x) ? def : v;
 }
 static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
-    vka_img *d = g_dfog.d;
     int op = dfog_opacity();
     // DM_VK_DEPTH_FOG_HOLD=<0..30> (default 4): a frame without its own scene depth looks the last one up again by serial, up to this many frames old (0: off that frame, it flickered)
     int hold = VKA_ENV("DM_VK_DEPTH_FOG_HOLD", 4); hold = hold < 0 ? 0 : hold > 30 ? 30 : hold;
-    uint64_t age = d && g_dfog.frame == vka_frame() ? 0 : ~0ull;
+    // The depth of the pass that drew src (HOLD=0: the last qualifying pass, the old rule)
+    int pick = -1, nc = g_dfog_cfr == vka_frame() ? g_dfog_nc : 0;
+    if (hold == 0) pick = nc ? g_dfog_lastc : -1;
+    else if (src) for (int i = 0; i < nc; i++) if (g_dfog_c[i].cser == dfog_root(src)) pick = i;
+    if (nc && pick < 0 && src && op > 0 && op <= 100) {
+        g_dfog_st.other++;
+        if (g_dfog_st.logged < 4) {   // what the frame had instead: to tell which pass the upscaler's picture comes from
+            g_dfog_st.logged++;
+            VLOG("depth fog: no pass drew src serial %llu %ux%u with a D32 depth; this frame's %d: colour/depth serial %llu/%llu %llu/%llu %llu/%llu", (unsigned long long)dfog_root(src), src->w, src->h, nc,
+                 (unsigned long long)g_dfog_c[0].cser, (unsigned long long)g_dfog_c[0].dser, nc > 1 ? (unsigned long long)g_dfog_c[1].cser : 0ull, nc > 1 ? (unsigned long long)g_dfog_c[1].dser : 0ull,
+                 nc > 2 ? (unsigned long long)g_dfog_c[2].cser : 0ull, nc > 2 ? (unsigned long long)g_dfog_c[2].dser : 0ull);
+        }
+    }
+    dfog_drop();
+    vka_img *d = pick >= 0 ? (g_dfog.d = vka_tex_acquire(g_dfog_c[pick].dser)) : NULL;   // NULL once the image is gone
+    if (d) { g_dfog.dlv = g_dfog_c[pick].dlv; g_dfog.w = g_dfog_c[pick].w; g_dfog.h = g_dfog_c[pick].h; g_dfog.frame = vka_frame(); }
+    uint64_t age = d ? 0 : ~0ull;
     if (age && hold && op > 0 && op <= 100 && g_dfog_last.serial && vka_frame() - g_dfog_last.frame <= (uint64_t)hold) {
         dfog_drop();
         if ((d = g_dfog.d = vka_tex_acquire(g_dfog_last.serial))) {   // NULL once the image is gone: no fog this frame
@@ -871,9 +890,9 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
         }
     }
     if (g_dfog_st.fresh + g_dfog_st.held + g_dfog_st.old + g_dfog_st.size + g_dfog_st.planes >= 600) {
-        VLOG("depth fog frames: %u fresh, %u held, missed %u (no depth within %d frames) %u (size) %u (planes); cut %.0f m, fog %.0f m", g_dfog_st.fresh, g_dfog_st.held,
-             g_dfog_st.old, hold, g_dfog_st.size, g_dfog_st.planes, g_dfog_dyn.cut, g_dfog_dyn.dist);
-        memset(&g_dfog_st, 0, sizeof g_dfog_st);
+        VLOG("depth fog frames: %u fresh, %u held, missed %u (no depth within %d frames) %u (size) %u (planes); mismatch %u (other pass), %u (second depth on the colour); cut %.0f m, fog %.0f m",
+             g_dfog_st.fresh, g_dfog_st.held, g_dfog_st.old, hold, g_dfog_st.size, g_dfog_st.planes, g_dfog_st.other, g_dfog_st.redepth, g_dfog_dyn.cut, g_dfog_dyn.dist);
+        uint32_t lg = g_dfog_st.logged; memset(&g_dfog_st, 0, sizeof g_dfog_st); g_dfog_st.logged = lg;
     }
     if (op <= 0 || op > 100 || !d || age > (uint64_t)hold) { if (op > 0 && op <= 100) g_dfog_st.old++; dfog_drop(); return; }
     if (vka_classic_rp()) { VRED_ONCE("depth fog: classic render pass not supported: off"); dfog_drop(); return; }
@@ -981,15 +1000,19 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
 // At a pass's end: the scene pass's D32 depth is held via vka_tex_ref for ndsr_bypass()
 static void dfog_pass_end(void) {
     int op = dfog_opacity();
-    if (op <= 0 || op > 100) { dfog_drop(); return; }
+    if (op <= 0 || op > 100) return;
     if (R.ncolor != 1 || R.nci != 1 || !R.cim[0] || !R.dim || R.cf[0] != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || R.df != VK_FORMAT_D32_SFLOAT || R.samples > 1) return;
     vka_img *c = R.cim[0], *d = R.dim; uint32_t w = c->w >> R.clv[0], h = c->h >> R.clv[0], dlv = 0;
     if (!(d->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) { VRED_ONCE("depth fog: the scene's D32 depth is not sampled (format features): no fog"); return; }
     while (dlv + 1 < d->levels && (d->w >> dlv) > w) dlv++;
     if (w < 256 || (d->w >> dlv) != w || (d->h >> dlv) != h) return;   // the scene, not a cube face or a reduction
-    if (VKA_ENV("DM_VK_DEPTH_FOG_HOLD", 4) > 0 && g_dfog.d && g_dfog.frame == vka_frame() && (uint64_t)w * h < (uint64_t)g_dfog.w * g_dfog.h) return;   // a smaller pass after the scene's (a probe, a reflection): the scene's stays
-    if (g_dfog.d != d) { dfog_drop(); g_dfog.d = vka_tex_ref(d); }
-    g_dfog.dlv = dlv; g_dfog.w = w; g_dfog.h = h; g_dfog.frame = vka_frame();
+    if (g_dfog_cfr != vka_frame()) { g_dfog_cfr = vka_frame(); g_dfog_nc = 0; }
+    uint64_t cs = dfog_root(c); int i = 0;
+    while (i < g_dfog_nc && g_dfog_c[i].cser != cs) i++;
+    if (i == (int)(sizeof g_dfog_c / sizeof *g_dfog_c)) return;
+    if (i == g_dfog_nc) g_dfog_nc++;
+    else if (g_dfog_c[i].dser != d->serial) g_dfog_st.redepth++;   // the same colour drawn again with another depth: the later one is taken
+    g_dfog_c[i].cser = cs; g_dfog_c[i].dser = d->serial; g_dfog_c[i].dlv = dlv; g_dfog_c[i].w = w; g_dfog_c[i].h = h; g_dfog_lastc = i;
 }
 
 void vka_ct_hook(VkCommandBuffer cb, int kind) {
