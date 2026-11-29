@@ -414,6 +414,7 @@ void vka_tex_uploads(VkCommandBuffer cb);
 VkDescriptorSet vka_bindless_set(void);
 VkDescriptorSetLayout vka_bindless_layout(void);
 void vka_barrier_at(VkCommandBuffer cb, const char *file, int line);   // a full memory barrier (the replay orders every transfer op after the previous one)
+void vka_barrier_dst_at(VkCommandBuffer cb, VkPipelineStageFlags dst, const char *file, int line);   // the same, waited for by the stages dst only (DM_VK_SUB_BAR)
 int vka_xfer_bar_def(void);
 void vka_xfer_barrier(VkCommandBuffer cb);
 void vka_xfer_flush(VkCommandBuffer cb, int kind);   // DM_VK_XFER_BAR=2: 0 = pass, 1 = dispatch, 2 = transfer, 3 = full/commit
@@ -666,6 +667,11 @@ void vka_gbar_cb(VkCommandBuffer cb);       // the replay's command buffer (a su
 void vka_gbar_settle(VkCommandBuffer cb);   // before it ends: what is pending, recorded
 int vka_gbar_game(VkCommandBuffer cb, uint32_t bits);   // a game barrier outside a draw pass: 1 = taken, 0 = record the full barrier
 void vka_gbar_stats(char *b, size_t n, double frames);
+// DM_VK_SUB_BAR (vka_exec.c vka_rp_sub_begin): the submission's start barrier left the vertex stages out; the first pass begin or indirect dispatch recorded into the replay's
+// command buffer (vka_gbar.c) first records a barrier from these stages (0 = none owed) to the vertex / indirect stages. A full barrier recorded meanwhile clears it
+extern VkPipelineStageFlags vka_sub_vtx_src;
+extern uint64_t vka_sub_vtx_made;
+void vka_gbar_known(VkCommandBuffer cb);   // a barrier that orders everything before it (but what vka_sub_vtx_src owes): what came before is known
 void vka_enc_start(VkCommandBuffer cb);     // after vkBeginCommandBuffer on the replay thread: its calls into cb are deferred (when DM_VK_ENC is on)
 void vka_enc_stop(void);                    // before vkEndCommandBuffer / a submit / a pool use: every deferred call made, none deferred from now on
 void vka_enc_sync(void);                    // every deferred call made (a direct call that must land in order follows)

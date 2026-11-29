@@ -863,9 +863,29 @@ void vka_rp_sub_begin(void) {
     }
     vka_gp_sub_begin(g_cb, g_frame);
     vka_enc_start(g_cb);
-    vka_barrier(g_cb);   // the host's writes to guest memory before this submission (made available by the submit), and earlier submissions' writes
+    // DM_VK_SUB_BAR (live, default 0): the start barrier waits in the fragment, attachment, compute and transfer stages only, so the vertex / tiling work of this
+    // submission's first passes need not wait for the earlier submission's end (PowerVR: TA overlapping 3D; Ocarina ~36 submissions a frame, ~34 % of the GPU idle,
+    // bcdec/ENTWURF-PASSMERGE-2026-11-29.md "Barrieren"). The host's writes the submit makes visible to every stage itself. What earlier submissions wrote for the
+    // vertex / indirect stages, buffers included, is waited for before the first pass begin or indirect dispatch (vka_gbar.c sub_vtx): 1 = from every stage (the
+    // earlier work's end); 2 (probe) = from compute / transfer only, attachment writes sampled by vertex shaders through g_vtx_pend (fragment-shader stores into
+    // buffers that vertex stages read are then not covered)
+    int sb = VKA_ENV("DM_VK_SUB_BAR", 0);
+    if (sb) {
+        vka_barrier_dst_at(g_cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, __FILE_NAME__, __LINE__);
+        vka_gbar_known(g_cb);   // (only the vertex stages are owed, and sub_vtx records them before any vertex work)
+        vka_sub_vtx_src |= sb == 2 ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    } else vka_barrier(g_cb);   // the host's writes to guest memory before this submission (made available by the submit), and earlier submissions' writes
+    {   static uint64_t f0, n0, v0, nn;
+        nn += sb != 0;
+        if (!f0 || g_frame < f0) f0 = g_frame;
+        else if (g_frame - f0 >= 600) {
+            double fr = (double)(g_frame - f0);
+            if (nn != n0) VLOG("submission start barriers per frame (DM_VK_SUB_BAR=%d): %.1f narrow, %.1f vertex catch-ups", sb, (nn - n0) / fr, (vka_sub_vtx_made - v0) / fr);
+            f0 = g_frame; n0 = nn; v0 = vka_sub_vtx_made;
+        } }
     vka_crumb(g_cb, CR_PART_BEGIN, 0);
-    vka_rp_synced();
+    if (sb != 2) vka_rp_synced();
     if (!cont) { uint64_t tp0 = now_ns(); int up = vka_tex_prepare(g_cb); g_t_prep += now_ns() - tp0;
                  if (up || !VKA_ENV("DM_VK_PREP_BAR", 1)) {
                      if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb);

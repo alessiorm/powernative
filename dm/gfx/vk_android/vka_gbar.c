@@ -37,6 +37,19 @@ static inline void pre(VkCommandBuffer cb, int kind) {
     if (b) rec(cb, b, ind);
 }
 #define W(f, kind, params, ...) static void VKAPI_CALL g_##f params { pre(cb, kind); N.f(cb, __VA_ARGS__); }
+// DM_VK_SUB_BAR (vka_exec.c vka_rp_sub_begin): what the submission's start barrier left out, recorded before the first command that has vertex or indirect stages (a pass
+// begin: every draw lies in one; an indirect dispatch). Vertex shaders, index, vertex and indirect buffers may read what earlier submissions wrote, buffers too, so the
+// barrier is a memory barrier over everything, not the pending targets of g_vtx_pend
+VkPipelineStageFlags vka_sub_vtx_src; uint64_t vka_sub_vtx_made;
+static void sub_vtx(VkCommandBuffer cb) {
+    if (!vka_sub_vtx_src || !cb || cb != atomic_load_explicit(&g_tcb, memory_order_relaxed)) return;
+    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
+    N.vkCmdPipelineBarrier(cb, vka_sub_vtx_src, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                           VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT | VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT | VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT |
+                           (V.task ? VK_PIPELINE_STAGE_TASK_SHADER_BIT_EXT : 0) | (V.mesh ? VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT : 0), 0, 1, &mb, 0, NULL, 0, NULL);
+    vka_sub_vtx_src = 0; vka_sub_vtx_made++;
+}
+#define WV(f, kind, params, ...) static void VKAPI_CALL g_##f params { sub_vtx(cb); pre(cb, kind); N.f(cb, __VA_ARGS__); }
 W(vkCmdCopyBuffer, VKGB_C_WORK, (VkCommandBuffer cb, VkBuffer s, VkBuffer d, uint32_t n, const VkBufferCopy *r), s, d, n, r)
 W(vkCmdUpdateBuffer, VKGB_C_WORK, (VkCommandBuffer cb, VkBuffer d, VkDeviceSize o, VkDeviceSize n, const void *p), d, o, n, p)
 W(vkCmdFillBuffer, VKGB_C_WORK, (VkCommandBuffer cb, VkBuffer d, VkDeviceSize o, VkDeviceSize n, uint32_t v), d, o, n, v)
@@ -47,10 +60,10 @@ W(vkCmdBlitImage, VKGB_C_WORK, (VkCommandBuffer cb, VkImage s, VkImageLayout sl,
 W(vkCmdResolveImage, VKGB_C_WORK, (VkCommandBuffer cb, VkImage s, VkImageLayout sl, VkImage d, VkImageLayout dl, uint32_t n, const VkImageResolve *r), s, sl, d, dl, n, r)
 W(vkCmdClearColorImage, VKGB_C_WORK, (VkCommandBuffer cb, VkImage im, VkImageLayout l, const VkClearColorValue *v, uint32_t n, const VkImageSubresourceRange *r), im, l, v, n, r)
 W(vkCmdClearDepthStencilImage, VKGB_C_WORK, (VkCommandBuffer cb, VkImage im, VkImageLayout l, const VkClearDepthStencilValue *v, uint32_t n, const VkImageSubresourceRange *r), im, l, v, n, r)
-W(vkCmdBeginRendering, VKGB_C_WORK, (VkCommandBuffer cb, const VkRenderingInfo *ri), ri)
-W(vkCmdBeginRenderPass, VKGB_C_WORK, (VkCommandBuffer cb, const VkRenderPassBeginInfo *rb, VkSubpassContents sc), rb, sc)
+WV(vkCmdBeginRendering, VKGB_C_WORK, (VkCommandBuffer cb, const VkRenderingInfo *ri), ri)
+WV(vkCmdBeginRenderPass, VKGB_C_WORK, (VkCommandBuffer cb, const VkRenderPassBeginInfo *rb, VkSubpassContents sc), rb, sc)
 W(vkCmdDispatch, VKGB_C_DISPATCH, (VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z), x, y, z)
-W(vkCmdDispatchIndirect, VKGB_C_DISPATCH_IND, (VkCommandBuffer cb, VkBuffer b, VkDeviceSize o), b, o)
+WV(vkCmdDispatchIndirect, VKGB_C_DISPATCH_IND, (VkCommandBuffer cb, VkBuffer b, VkDeviceSize o), b, o)
 W(vkCmdDispatchBase, VKGB_C_DISPATCH, (VkCommandBuffer cb, uint32_t bx, uint32_t by, uint32_t bz, uint32_t x, uint32_t y, uint32_t z), bx, by, bz, x, y, z)
 // A full barrier (vka_barrier_at: every stage, every write to every read) covers anything pending; any other barrier (an image's layout change, the submission's end
 // toward the host) is work of its own: what is pending is recorded before it
@@ -60,6 +73,7 @@ static void VKAPI_CALL g_vkCmdPipelineBarrier(VkCommandBuffer cb, VkPipelineStag
     if (s == VK_PIPELINE_STAGE_ALL_COMMANDS_BIT && d == VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)
         for (uint32_t k = 0; k < nm && !full; k++) full = (m[k].srcAccessMask & VK_ACCESS_MEMORY_WRITE_BIT) && (m[k].dstAccessMask & (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)) == (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
     pre(cb, full ? VKGB_C_FULL : VKGB_C_WORK);
+    if (full && cb == atomic_load_explicit(&g_tcb, memory_order_relaxed)) vka_sub_vtx_src = 0;   // (DM_VK_SUB_BAR: it covers what was owed)
     N.vkCmdPipelineBarrier(cb, s, d, f, nm, m, nb, b, ni, i);
 }
 #define GB_HOOK(f) N.f = vk.f; if (N.f) vk.f = g_##f;
@@ -69,6 +83,7 @@ void vka_gbar_install(void) {   // vka_dev.c, after vka_enc_install
 }
 // The replay's command buffer: a submission's first, or the next part's (vka_exec.c). What came before it is not known until its first full barrier
 void vka_gbar_cb(VkCommandBuffer cb) { vkgb_reset(&G); atomic_store_explicit(&g_tcb, cb, memory_order_relaxed); }
+void vka_gbar_known(VkCommandBuffer cb) { if (cb && cb == atomic_load_explicit(&g_tcb, memory_order_relaxed)) { int ind; vkgb_cmd(&G, VKGB_C_FULL, &ind, &GS); } }
 // Before the command buffer ends (a part of the submission goes to the queue): what is pending or owed, recorded (a barrier in one part covers the parts after it)
 void vka_gbar_settle(VkCommandBuffer cb) { pre(cb, VKGB_C_WORK); }
 // A game barrier outside a draw pass (vka_exec.c OP_BARRIER): 1 = taken, 0 = the caller records the full barrier

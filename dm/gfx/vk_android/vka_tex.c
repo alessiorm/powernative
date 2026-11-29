@@ -160,13 +160,14 @@ void vka_xp_ts(VkCommandBuffer cb, int site) {
     if (cb == vka_rp_cb()) vka_enc_sync();
     rs(cb, qp, q, 1); wr(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, q);
 }
-void vka_barrier_at(VkCommandBuffer cb, const char *file, int line) {
+void vka_barrier_at(VkCommandBuffer cb, const char *file, int line) { vka_barrier_dst_at(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, file, line); }
+void vka_barrier_dst_at(VkCommandBuffer cb, VkPipelineStageFlags dst, const char *file, int line) {
     vka_n_bar++;
     vka_xfer_flush(cb, 3);
     vka_def_clear_full(cb);
     { extern uint64_t vka_disp_cleared; VkCommandBuffer p = cb; if (cb && atomic_compare_exchange_strong(&vka_disp_pend, &p, VK_NULL_HANDLE)) vka_disp_cleared++; }   // this barrier also orders the dispatches before it (vka_disp_settle)
     VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
-    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, dst, 0, 1, &mb, 0, NULL, 0, NULL);
     if (vka_gp_active) vka_gp_mark(cb, file, line);
     vka_xp_ts(cb, 8);
 }
