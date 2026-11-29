@@ -521,6 +521,12 @@ int vka_rp_on(void) { return R.on; }
 // Passes reopened over the targets of the pass just ended, by the site that ended it (file and line; "op" and the op that vka_state_op does not take in a pass): logged
 // with the barrier counts (vka_rp_bar_stats). On a tiler each such end is a store, a full barrier and a load of every attachment
 enum { NWHY = 24 };
+// Pass merge (DM_VK_PM_CLEAR, DM_VK_PM_DISPATCH): the census (vka_rp_bar_stats) and the dispatches kept while a pass is open (pmd_flush)
+static struct { uint64_t clears, dropped, moved, haz, n_rp0; } g_pmc;
+enum { PMD_N = 8, PMD_W = 64 };
+static struct { int n, nw, busy; struct { vka_dstate d; p_dispatch dp; } q[PMD_N]; struct { uint64_t a, n; vka_img *im; } w[PMD_W]; } g_pmd;
+static void pmd_flush(void);
+static int pmd_hazard(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], int mesh, const p_draw *dw, const p_draw_idx *di);
 static struct { const char *f; int l; uint32_t n; } g_why[NWHY]; static const char *g_end_f; static int g_end_l;
 static VkPipelineStageFlags g_vtx_pend_src; static VkAccessFlags g_vtx_pend_acc;
 static vka_img *g_pend_im[64]; static int g_npend_im;
@@ -1154,6 +1160,7 @@ void vka_rp_end_at(const char *file, int line) {
     if (vka_nan_on()) vka_nan_pass(g_cb, R.cim, R.clv, R.cl0, R.nci);
     vka_ctl_pass_end(g_cb, R.cim, R.clv, R.cl0, R.nci);   // "passdump" in the control file
     dfog_pass_end();     // DM_VK_DEPTH_FOG
+    pmd_flush();         // DM_VK_PM_DISPATCH: the dispatches kept while it was open
 }
 static void rt_peek(const char *what, int i, const tex_t *t, const vka_img *im, uint32_t lv, uint32_t l0, uint32_t nl);   // DM_VK_TEX_PEEK
 static void rt_range(const vka_img *im, const view_t *v, int has_v, uint32_t *lv, uint32_t *l0, uint32_t *nl);
@@ -1774,6 +1781,10 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
         char w[800]; size_t k = 0; w[0] = 0;
         for (int i = 0; i < NWHY && g_why[i].f && k < sizeof w; i++) k += (size_t)snprintf(w + k, sizeof w - k, " %s:%d %.1f", g_why[i].f, g_why[i].l, g_why[i].n / frames);
         VLOG("passes reopened over the same targets per frame, by what ended the one before:%s", w);
+        if (VKA_ENV("DM_VK_PM_CLEAR", 0) || VKA_ENV("DM_VK_PM_DISPATCH", 0))
+            VLOG("pass merge: clears kept in pass %.1f, submit splits avoided 0.0 (not built), dispatches moved %.1f (dropped %.1f, ended at a draw %.1f), passes per frame %.1f",
+                 g_pmc.clears / frames, g_pmc.moved / frames, g_pmc.dropped / frames, g_pmc.haz / frames, (double)(vka_n_rp - g_pmc.n_rp0) / frames);
+        g_pmc.clears = g_pmc.moved = g_pmc.dropped = g_pmc.haz = 0; g_pmc.n_rp0 = vka_n_rp;
         memset(g_why, 0, sizeof g_why);
     }
     if (frames > 0 && (VKA_ENV("DM_VK_STORE_DC", 0) || g_sdc_depth || g_sdc_color || g_sdc_unexpected)) {
@@ -1799,8 +1810,18 @@ int vka_rp_depth(uint32_t *w, uint32_t *h) { if (w) *w = R.area.extent.width; if
 int vka_rp_split_ok(const p_set_rt *rt, int has_rt) { return R.on ? !rt_same(rt, has_rt, &R.rt, R.has_rt) : PC.n ? has_rt && !rt_same(rt, has_rt, &PC.rt, 1) : 1; }
 void vka_draw_cb_switch(VkCommandBuffer cb) { g_cb = cb; vka_dyn_invalidate(); }   // the submission goes on in another command buffer (vka_exec.c chunk): its bound state is gone; pending vertex barrier carries across parts in queue order
 // Before a clear of these targets records anything (vka_tex_get may record a first upload): a pass over other targets ends, pending clears of other targets are done
-void vka_rp_prep_clear(const p_set_rt *rt, int has_rt) {
-    if (R.on) { if (!rt_same(rt, has_rt, &R.rt, R.has_rt)) vka_rp_end(); }
+// DM_VK_PM_CLEAR (live, default 0): a clear whose target is an attachment of the open pass, bound through other targets (the game binds only that target to clear it), goes
+// into the pass (vkCmdClearAttachments) instead of ending it: the scene's pass was reopened with LOAD after such a clear (Ocarina, vka_draw.c prep_clear 1.0 a frame)
+static int pm_att(const p_set_rt *rt, int has_rt, int ci) {   // the open pass's attachment the clear's target is: colour index, 8 depth / stencil, -1 none
+    if (!R.on || !has_rt || !R.has_rt || !VKA_ENV("DM_VK_PM_CLEAR", 0)) return -1;
+    if (ci < 0) return rt->depth && tex_same(rt->depth, R.rt.depth) && !!rt->has_dview == !!R.rt.has_dview && (!rt->has_dview || view_same(&rt->dview, &R.rt.dview)) ? 8 : -1;
+    if (ci >= rt->n || ci >= 8 || !rt->color[ci]) return -1;
+    for (int j = 0; j < R.rt.n && j < 8; j++)
+        if (tex_same(rt->color[ci], R.rt.color[j]) && !!rt->has_cview[ci] == !!R.rt.has_cview[j] && (!rt->has_cview[ci] || view_same(&rt->cview[ci], &R.rt.cview[j]))) return j;
+    return -1;
+}
+void vka_rp_prep_clear(const p_set_rt *rt, int has_rt, int ci) {
+    if (R.on) { if (!rt_same(rt, has_rt, &R.rt, R.has_rt) && pm_att(rt, has_rt, ci) < 0) vka_rp_end(); }
     else if (PC.n && !rt_same(rt, has_rt, &PC.rt, 1)) pc_flush();
 }
 // A clear of one of the bound targets (colour index ci, or depth / stencil when ci < 0) inside the render pass: an open pass over the same targets takes it as
@@ -1809,19 +1830,21 @@ void vka_rp_prep_clear(const p_set_rt *rt, int has_rt) {
 int vka_rp_clear(const p_set_rt *rt, int has_rt, const vka_dstate *d, const vka_pclear *c) {
     (void)d;
     if (!g_cb || !has_rt || !draws_on()) return 0;
-    if (R.on && !rt_same(rt, has_rt, &R.rt, R.has_rt)) return 0;
+    int ci = c->ci, pm = 0;   // ci: the pass's attachment
+    if (R.on && !rt_same(rt, has_rt, &R.rt, R.has_rt)) { int a = pm_att(rt, has_rt, c->ci); if (a < 0) return 0; ci = a == 8 ? -1 : a; pm = 1; }
     if (!R.on) {
         if (PC.n && (!rt_same(rt, has_rt, &PC.rt, 1) || PC.n == NPC)) pc_flush();
         if (!PC.n) PC.rt = *rt;
         PC.c[PC.n++] = *c;
         return 1;
     }
-    int ci = c->ci; uint32_t nl = c->nl; VkRect2D rc = c->rc;
+    uint32_t nl = c->nl; VkRect2D rc = c->rc;
     if (ci >= 0 ? ci >= 8 || !R.cf[ci] || R.cnl[ci] != nl || nl != R.layers : ((c->asp & VK_IMAGE_ASPECT_DEPTH_BIT) && !R.df) || ((c->asp & VK_IMAGE_ASPECT_STENCIL_BIT) && !R.sf) || R.dnl != nl || nl != R.layers) return 0;
     if ((uint32_t)rc.offset.x + rc.extent.width > R.area.extent.width || (uint32_t)rc.offset.y + rc.extent.height > R.area.extent.height) return 0;
     VkClearAttachment ca = {c->asp, ci >= 0 ? (uint32_t)ci : 0, c->in}; VkClearRect cr = {rc, 0, nl};
     vka_oq_pass_end();   // a clear adds no samples on NVN: outside any occlusion query (the next draw begins another)
     vk.vkCmdClearAttachments(g_cb, 1, &ca, 1, &cr);
+    g_pmc.clears += pm;
     if (c->asp & VK_IMAGE_ASPECT_DEPTH_BIT) { g_zs.ncl++; if (g_zlog_pass && zlog_room()) VLOG("zlog depth clear inside pass %llu: %.6f at %d,%d %ux%u", (unsigned long long)vka_n_rp, c->in.depthStencil.depth, rc.offset.x, rc.offset.y, rc.extent.width, rc.extent.height); }
     return 1;
 }
@@ -4374,6 +4397,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             }
         }
     }
+    if (R.on && g_pmd.n && pmd_hazard(d, sh, mesh, dw, di)) { g_pmc.haz++; vka_rp_end(); }   // DM_VK_PM_DISPATCH: the kept dispatches first
     if (R.on && R.bar_pending && ((rp_unchanged && g_rp_epoch == scan_rp_ep) ? any_bar_haz : bar_hazard(sh, d))) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
     if (UB.n && ub_hazard(d, sh, mesh, dw, di)) { if (R.on) vka_rp_end(); if (UB.n) ub_flush(); }   // (UB.n outside a pass only when carried)
     if (R.on && (R.df || R.sf) && rt_same(rt, has_rt, &R.rt, R.has_rt)) {   // SetRenderTargets of the same targets between a depth write and sampling depth (or sampling depth then writing it)
@@ -5306,6 +5330,117 @@ static void ind_peek_disp(uint64_t key, VkBuffer ib, VkDeviceSize io) {
     VkBufferCopy c = {io, sp.off, 12}; vk.vkCmdCopyBuffer(g_cb, ib, sp.buf, 1, &c);   // (the submission's end makes it visible to the host)
     ind_peek_t *q = malloc(sizeof *q); if (!q) return; q->key = key; q->p = (const uint32_t *)sp.ptr; vka_after(vka_fence_last() + 1, ind_peek_log, q);
 }
+// Compute programs vka_dispatch drops without recording anything (also asked with a pass open: DM_VK_PM_DISPATCH bit 1)
+static int cs_skip_key(uint64_t key) {
+    const char *cs_skip = VKA_GETENV("DM_VK_CS_SKIP"); char kx[17];
+    if (!cs_skip && DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)   // DM_VK_CS_SKIP= (empty) runs them
+        cs_skip = "ba079f68ae288dba,a8b4fb48fee0ccf8,e2eebd7ba18fe35f,e6be82d835fbe4d3,9442573ee4ace011,0a56002cdc7e1fce,d15370a382630d4e,7f7ff0f36b54d90f,5a7d69b067a7f011,"
+                  // and eight whose output nothing showed in Link's house: GPU p50 38 -> 35 ms (720p-min), 33 -> 30.7 ms (360p), live A/B 2026-11-19
+                  "1c2548f4c2ad048a,04942f42cae10d0f,9e6b00b050e30801,739ed28066f58ca3,e7798c202c2c1c44,eacb0fb5db476ba8,84adcffc236e35a4,c109d8aafce9a7f3";
+    if (!cs_skip || !*cs_skip) return 0;
+    snprintf(kx, sizeof kx, "%016llx", (unsigned long long)key);
+    return strstr(cs_skip, kx) != NULL;
+}
+// DM_VK_FOLIAGE_SKIP (live): Ocarina of Time's FoliageShader.sharcb compute programs fill the buffers its foliage mesh draws read; with no mesh path (no mesh shaders, no
+// compute emulation) those draws are skipped, so their compute is dropped too. Default on for Ocarina on PowerVR without a mesh path: Kokiri Forest from the deck GPU p50
+// 84 -> 52 ms, 11 -> 14-15 fps, no difference seen (2026-11-12, live A/B); 0 runs them
+static int foliage_key(uint64_t key) {
+    if (DM_GAME_PROGRAM_ID != UINT64_C(0x0400486024DEC000) || !VKA_ENV("DM_VK_FOLIAGE_SKIP", !V.mesh && !V.memu && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)) return 0;
+    static const uint64_t fol[] = {0x58f47abfa0a84773ull, 0xe855420a39e60874ull, 0x92247831f700213full, 0xcee08c634ef1f343ull, 0x5a2e37058f21c8a5ull, 0x510c344f1b4e4e55ull};
+    for (size_t i = 0; i < sizeof fol / sizeof fol[0]; i++) if (key == fol[i]) return 1;
+    return 0;
+}
+// DM_VK_DISPATCH_SKIP_KEY=<hex key>[,...]: the dispatches of those compute shaders are recorded without their vkCmdDispatch (by shader instead of by index).
+// DM_VK_DISPATCH_EVERY_KEY=<hex key>:<n>[,...] (live): those compute shaders run only in every n-th frame (default 2), their outputs (volumes, buffers) stay as last written.
+// A mobile-port lever, not a diagnostic: Ocarina of Time's agl froxel volumetrics (9ed48d10, 5b2bb092) and environment light (1bba09ec, dc9bb120) cost ~1 ms each a frame
+// on the PowerVR (skipped entirely: 23.4 -> 23.9 / 24.0 fps, 2026-11-23); one n for a group keeps its passes in the same frame (frame % n)
+static int key_skip_now(uint64_t key, uint64_t fr) {
+    int skip = 0;
+    const char *sks = VKA_GETENV("DM_VK_DISPATCH_SKIP_KEY");
+    for (const char *p = sks; !skip && p && *p;) { char *e; unsigned long long k = strtoull(p, &e, 16); if (e == p) break; skip = k == key; p = *e == ',' ? e + 1 : e; }
+    const char *eks = VKA_GETENV("DM_VK_DISPATCH_EVERY_KEY");
+    for (const char *p = eks; !skip && p && *p;) { char *e; unsigned long long k = strtoull(p, &e, 16); if (e == p) break; unsigned long n = *e == ':' ? strtoul(e + 1, &e, 10) : 2;
+        if (k == key && n > 1) skip = fr % n != 0; p = *e == ',' ? e + 1 : e; }
+    return skip;
+}
+// ---------- Dispatches with a pass open (DM_VK_PM_DISPATCH, live, default 0) ----------
+// A dispatch between draws of one pass ended it, and the next draw reopened the same targets with LOAD (Ocarina's 797x448 scene: 3 a frame, "op:27" in the reopen line).
+// Bit 1: a dispatch vka_dispatch drops (the keys above) leaves the pass open. Bit 2: a dispatch that touches no attachment of the pass, no raw global memory, no texture pool,
+// nothing to upload first, is kept (its state copied) and recorded right after the pass ends (pmd_flush), in order; the pass ends first at a draw that writes memory or reads
+// what a kept dispatch writes (pmd_hazard), and at any op but draws, state, clears and SetRenderTargets (vka_pm_op). Bit 4: kept across game barriers too (else they end it)
+static int pmd_hits(uint64_t a, uint64_t n, const vka_img *im) {   // an image, or a buffer range, a kept dispatch writes
+    for (int i = 0; i < g_pmd.nw; i++) {
+        if (im && g_pmd.w[i].im == im) return 1;
+        if (!im && g_pmd.w[i].n && a < g_pmd.w[i].a + g_pmd.w[i].n && g_pmd.w[i].a < a + n) return 1;
+    }
+    return 0;
+}
+static int pmd_hazard(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], int mesh, const p_draw *dw, const p_draw_idx *di) {
+    if (draw_writes(sh, d)) return 1;   // (a kept dispatch may read what it overwrites)
+    for (int st = 0; st < VKA_NSTAGE; st++) {
+        if (!sh[st]) continue;
+        if (g_wk.n[st] < 0 || g_wk.pool[st]) return 1;
+        const vka_res *r = g_wk.r[st];
+        for (int i = 0; i < g_wk.n[st]; i++) {
+            if (r[i].what == VKA_R_GMEM_MAP) return 1;
+            if (r[i].what == VKA_R_BUF && pmd_hits(r[i].addr, r[i].size ? r[i].size : V.sb_range, NULL)) return 1;
+            if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_TBUF || r[i].what == VKA_R_IMG) && r[i].tid) { vka_img *im = vka_tex_id_img(r[i].tid, g_cb); if (im && pmd_hits(0, 0, im)) return 1; }
+        }
+    }
+    if (!mesh) {
+        for (int st = 0; st < 16; st++) if (d->vbuf[st].address && pmd_hits(d->vbuf[st].address, d->vbuf[st].size ? d->vbuf[st].size : 65536, NULL)) return 1;
+        if (di && di->ibuf && pmd_hits(di->ibuf, 1u << 20, NULL)) return 1;
+    }
+    uint64_t ind = dw ? dw->ind : di ? di->ind : 0;
+    return ind && pmd_hits(ind, 20, NULL);
+}
+static void pmd_flush(void) {   // (vka_rp_end_at, the pass just ended) the kept dispatches, in order
+    if (!g_pmd.n || g_pmd.busy) return;
+    int n = g_pmd.n, wn[VKA_NSTAGE], wp[VKA_NSTAGE]; g_pmd.n = 0; g_pmd.nw = 0; g_pmd.busy = 1;
+    memcpy(wn, g_wk.n, sizeof wn); memcpy(wp, g_wk.pool, sizeof wp);
+    for (int i = 0; i < n; i++) vka_dispatch(&g_pmd.q[i].d, &g_pmd.q[i].dp);
+    memcpy(g_wk.n, wn, sizeof wn); memcpy(g_wk.pool, wp, sizeof wp);   // a draw that ended the pass keeps its walk (a dispatch walks stage 5 and zeroes the others' counts)
+    g_pmd.busy = 0;
+}
+// OP_DISPATCH with a pass open (vka_exec.c): 1 = taken here (dropped or kept), the pass stays open; 0 = the pass ends and the dispatch is recorded as before
+int vka_pm_dispatch(vka_dstate *d, const p_dispatch *dp) {
+    int m = VKA_ENV("DM_VK_PM_DISPATCH", 0);
+    if (!m || !R.on || !g_cb || !draws_on() || !statics() || !d->inited || g_pmd.busy) return 0;
+    vka_shader *sh[VKA_NSTAGE] = {0}; unsigned bad = 0;
+    if (!resolve(d->cprog, 5, &sh[5], &bad) || bad || !sh[5]) return 0;
+    uint64_t k = sh[5]->key, vka_frame(void);
+    if ((m & 1) && k != 0xba079f68ae288dbaull && (cs_skip_key(k) || foliage_key(k) || key_skip_now(k, vka_frame()))) { g_skipped++; g_pmc.dropped++; return 1; }
+    if (!(m & 2) || R.swrite || dp->ind || spill_bytes(sh[5]) || g_pmd.n == PMD_N || ndsr_key(k)) return 0;
+    d->b.dispatch[0] = (uint32_t)dp->x; d->b.dispatch[1] = (uint32_t)dp->y; d->b.dispatch[2] = (uint32_t)dp->z; d->b.nvn2 = (uint32_t)vka_nvn2();   // (as vka_dispatch sets them before its walk)
+    { int wn[VKA_NSTAGE], wp[VKA_NSTAGE]; memcpy(wn, g_wk.n, sizeof wn); memcpy(wp, g_wk.pool, sizeof wp);
+      walk_all(d, sh);   // (stage 5 only: the last draw's walk kept for whatever reuses it)
+      for (int st = 0; st < VKA_NSTAGE; st++) if (st != 5) { g_wk.n[st] = wn[st]; g_wk.pool[st] = wp[st]; } }
+    if (g_wk.n[5] < 0 || g_wk.pool[5]) return 0;
+    int nw = g_pmd.nw;
+    for (int i = 0; i < g_wk.n[5]; i++) {
+        const vka_res *r = &g_wk.r[5][i];
+        if (r->what == VKA_R_GMEM_MAP || r->what == VKA_R_GMEM_LOG || r->what == VKA_R_SHARED_SPILL) return 0;
+        if ((r->what == VKA_R_TEX || r->what == VKA_R_TBUF || r->what == VKA_R_IMG) && r->tid) {
+            if (vka_tex_id_in_pass_rec(r->tid, r->dim) || vka_tex_id_pending_rec(r->tid, r->dim) || vka_tbuf_pending(r->tid, r->dim) || (r->what == VKA_R_IMG && vka_tex_id_storage_pending(r->tid))) return 0;
+            if (r->what == VKA_R_IMG) { vka_img *im = vka_tex_id_img(r->tid, g_cb); if (!im || nw == PMD_W) return 0; g_pmd.w[nw].a = 0; g_pmd.w[nw].n = 0; g_pmd.w[nw++].im = im; }
+        }
+        if (r->what == VKA_R_BUF && (r->flags & DMSH_VK_BF_RW)) { if (nw == PMD_W) return 0; g_pmd.w[nw].a = r->addr; g_pmd.w[nw].n = r->size ? r->size : V.sb_range; g_pmd.w[nw++].im = NULL; }
+    }
+    g_pmd.nw = nw; g_pmd.q[g_pmd.n].d = *d; g_pmd.q[g_pmd.n].dp = *dp; g_pmd.n++; g_pmc.moved++;
+    return 1;
+}
+// Every op while dispatches are kept (vka_exec.c exec): one the draws' checks do not cover ends the pass first (its end records them)
+void vka_pm_op(uint32_t op) {
+    if (!g_pmd.n) return;
+    switch (op) {
+    case OP_DRAW: case OP_DRAW_IDX: case OP_DISPATCH: case OP_SET_RT: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_SCISSOR: case OP_VIEWPORTS: case OP_DEPTH_RANGE:
+    case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF: case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_SAMP:
+    case OP_STENCIL: case OP_POLY_OFFSET: case OP_END: case OP_JUMP: case OP_CALL: return;
+    case OP_BARRIER: if (VKA_ENV("DM_VK_PM_DISPATCH", 0) & 4) return; break;
+    default: break;
+    }
+    vka_rp_end();
+}
 void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
     if (!d->inited) vka_dstate_reset(d);
@@ -5326,19 +5461,8 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     // ~1.2 s of GPU a frame on the PowerVR DXT-48-1536, one of them 137 s to compile) shows its movies black with them skipped and keeps the game at its frame rate
     if (ndsr_key(sh[5]->key) && VKA_ENV("DM_VK_NDSR_BYPASS", DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)) {
         walk_all(d, sh); ndsr_bypass(); g_skipped++; return; }
-    { const char *cs_skip = VKA_GETENV("DM_VK_CS_SKIP"); char kx[17];
-      if (!cs_skip && DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)   // DM_VK_CS_SKIP= (empty) runs them
-          cs_skip = "ba079f68ae288dba,a8b4fb48fee0ccf8,e2eebd7ba18fe35f,e6be82d835fbe4d3,9442573ee4ace011,0a56002cdc7e1fce,d15370a382630d4e,7f7ff0f36b54d90f,5a7d69b067a7f011,"
-                    // and eight whose output nothing showed in Link's house: GPU p50 38 -> 35 ms (720p-min), 33 -> 30.7 ms (360p), live A/B 2026-11-19
-                    "1c2548f4c2ad048a,04942f42cae10d0f,9e6b00b050e30801,739ed28066f58ca3,e7798c202c2c1c44,eacb0fb5db476ba8,84adcffc236e35a4,c109d8aafce9a7f3";
-      if (cs_skip && *cs_skip) { snprintf(kx, sizeof kx, "%016llx", (unsigned long long)sh[5]->key); if (strstr(cs_skip, kx)) { if (sh[5]->key == 0xba079f68ae288dbaull) { walk_all(d, sh); movie_input(); } g_skipped++; return; } } }
-    // DM_VK_FOLIAGE_SKIP (live): Ocarina of Time's FoliageShader.sharcb compute programs fill the buffers its foliage mesh draws read; with no mesh path (no mesh shaders, no
-    // compute emulation) those draws are skipped, so their compute is dropped too. Default on for Ocarina on PowerVR without a mesh path: Kokiri Forest from the deck GPU p50
-    // 84 -> 52 ms, 11 -> 14-15 fps, no difference seen (2026-11-12, live A/B); 0 runs them
-    if (DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_FOLIAGE_SKIP", !V.mesh && !V.memu && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)) {
-        static const uint64_t fol[] = {0x58f47abfa0a84773ull, 0xe855420a39e60874ull, 0x92247831f700213full, 0xcee08c634ef1f343ull, 0x5a2e37058f21c8a5ull, 0x510c344f1b4e4e55ull};
-        for (size_t i = 0; i < sizeof fol / sizeof fol[0]; i++) if (sh[5]->key == fol[i]) { g_skipped++; return; }
-    }
+    if (cs_skip_key(sh[5]->key)) { if (sh[5]->key == 0xba079f68ae288dbaull) { walk_all(d, sh); movie_input(); } g_skipped++; return; }
+    if (foliage_key(sh[5]->key)) { g_skipped++; return; }
     if (vka_nan_on()) vka_tex_watch_dispatch(sh[5]->key);
     d->b.dispatch[0] = (uint32_t)dp->x; d->b.dispatch[1] = (uint32_t)dp->y; d->b.dispatch[2] = (uint32_t)dp->z; d->b.nvn2 = (uint32_t)vka_nvn2();
     VkBuffer ib = VK_NULL_HANDLE; VkDeviceSize io = 0;
@@ -5464,15 +5588,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (sk && *sk) { char *e; unsigned long long a = strtoull(sk, &e, 10), b = *e == ',' ? strtoull(e + 1, NULL, 10) : ~0ull; skip = di >= a && di <= b; }
     if (!skip && VKA_ENV("DM_VK_SKIP_NDVE", V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY) && vka_is_ndve_key(sh[5]->key)) skip = 1;
     if (!skip && (bisect_drop(sh) || vka_cap_dry())) skip = 1;
-    // DM_VK_DISPATCH_SKIP_KEY=<hex key>[,…]: the dispatches of those compute shaders are recorded without their vkCmdDispatch (by shader instead of by index)
-    const char *sks = VKA_GETENV("DM_VK_DISPATCH_SKIP_KEY");
-    for (const char *p = sks; !skip && p && *p;) { char *e; unsigned long long k = strtoull(p, &e, 16); if (e == p) break; skip = k == sh[5]->key; p = *e == ',' ? e + 1 : e; }
-    // DM_VK_DISPATCH_EVERY_KEY=<hex key>:<n>[,…] (live): those compute shaders run only in every n-th frame (default 2), their outputs (volumes, buffers) stay as last written.
-    // A mobile-port lever, not a diagnostic: Ocarina of Time's agl froxel volumetrics (9ed48d10, 5b2bb092) and environment light (1bba09ec, dc9bb120) cost ~1 ms each a frame
-    // on the PowerVR (skipped entirely: 23.4 -> 23.9 / 24.0 fps, 2026-11-23); one n for a group keeps its passes in the same frame (frame % n)
-    const char *eks = VKA_GETENV("DM_VK_DISPATCH_EVERY_KEY");
-    for (const char *p = eks; !skip && p && *p;) { char *e; unsigned long long k = strtoull(p, &e, 16); if (e == p) break; unsigned long n = *e == ':' ? strtoul(e + 1, &e, 10) : 2;
-        if (k == sh[5]->key && n > 1) skip = fr % n != 0; p = *e == ',' ? e + 1 : e; }
+    if (!skip) skip = key_skip_now(sh[5]->key, fr);
     if (lg) VLOG("dispatch %llu: %016llx groups %d,%d,%d%s local %u,%u,%u shared %u flags %#x%s", di, (unsigned long long)sh[5]->key, dp->x, dp->y, dp->z, dp->ind ? " (indirect)" : "",
                  sh[5]->e->local[0], sh[5]->e->local[1], sh[5]->e->local[2], sh[5]->e->shared, sh[5]->e->flags, skip ? " SKIPPED" : "");
     if (lg >= 2) {   // DM_VK_DISPATCH_LOG=2: its images too (texture ID, serial, size, VkFormat; S = written / storage, T = sampled)

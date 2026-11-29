@@ -641,7 +641,7 @@ void vka_dc_note_read(vka_img *im, VkImageAspectFlags asp);
 void vka_dc_note_clear(vka_img *im, VkImageAspectFlags asp, int whole);
 void vka_dc_pfb_hit(vka_img *im, uint64_t frame);
 void vka_rp_synced(void);                            // a full barrier ran outside vka_rp_end (no pending pass writes await vertex stages)
-void vka_rp_prep_clear(const p_set_rt *rt, int has_rt); // before a clear of these targets: a pass or pending clears of other targets end
+void vka_rp_prep_clear(const p_set_rt *rt, int has_rt, int ci); // before a clear of these targets (ci: colour index, -1 depth / stencil): a pass or pending clears of other targets end (DM_VK_PM_CLEAR: not a pass the target is an attachment of)
 // A clear of a bound target: everything the clear outside a pass needs (vka_clear_outside, vka_exec.c), and the value for the attachment inside one
 typedef struct { int ci; vka_img *im; VkFormat fmt; VkImageAspectFlags asp; uint32_t lv, l0, nl; VkRect2D rc; int whole; VkClearValue out, in; } vka_pclear;
 void vka_clear_outside(const vka_pclear *c);         // the clear on the image, outside any pass, then a barrier
@@ -650,6 +650,8 @@ void vka_clear_outside(const vka_pclear *c);         // the clear on the image, 
 int vka_rp_clear(const p_set_rt *rt, int has_rt, const vka_dstate *d, const vka_pclear *c);
 void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, const p_draw_idx *di);
 void vka_dispatch(vka_dstate *d, const p_dispatch *dp);
+int vka_pm_dispatch(vka_dstate *d, const p_dispatch *dp);   // DM_VK_PM_DISPATCH: a dispatch with a pass open taken without ending it (1)
+void vka_pm_op(uint32_t op);   // every op while such dispatches are kept: one their checks do not cover ends the pass first
 // Whether the game is a Switch 2 one (NVN2: its compute reads the group counts at c0 + DMSH_C0_DISPATCH_NVN2): dm_sdk_ounce() unless set (the replayer sets it from the capture)
 int vka_nvn2(void);
 void vka_set_nvn2(int on);

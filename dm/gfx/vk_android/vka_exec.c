@@ -1282,7 +1282,7 @@ void vka_clear_outside(const vka_pclear *c) {
     vka_dc_note_clear(im, c->ci >= 0 ? VK_IMAGE_ASPECT_COLOR_BIT : c->asp, c->whole);
 }
 static void clear_color(const p_clear_color *c) {
-    vka_rp_prep_clear(&S.rt, S.has_rt);
+    vka_rp_prep_clear(&S.rt, S.has_rt, c->index);
     if (S.rc_skip) return;
     if (!S.has_rt || c->index < 0 || c->index >= S.rt.n || c->index >= 8 || !S.rt.color[c->index]) { VRED_ONCE("color clear of target %d, which is not bound", c->index); return; }
     if (!c->mask) return;
@@ -1360,7 +1360,7 @@ static void stencil_masked(vka_img *im, uint32_t lv, uint32_t l0, uint32_t nl, V
     vka_dyn_invalidate();   // its pipeline's static state replaced the draws' dynamic state
 }
 static void clear_ds(const p_clear_ds *c) {
-    vka_rp_prep_clear(&S.rt, S.has_rt);
+    vka_rp_prep_clear(&S.rt, S.has_rt, -1);
     if (S.rc_skip || !S.has_rt || !S.rt.depth) return;
     vka_img *im = vka_tex_get(S.rt.depth, g_cb);
     if (!im || im->f.kind < 3) return;
@@ -2197,6 +2197,8 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         if ((h.op == OP_DRAW || h.op == OP_DRAW_IDX) && h.size >= 8 && mdi_rest(h.op, a, h.size)) { p += h.size; continue; }
         if (g_memu_cover && !memu_allowed(h.op) && !(h.op == OP_BARRIER && memu_cross())) g_memu_cover = 0;   // (mesh draws through compute: the look-ahead stopped here)
         int bar_kept = 0;   // a game barrier taken inside the open pass (vka_rp_game_barrier): no pass end, no full barrier
+        int pm_kept = 0;    // DM_VK_PM_DISPATCH: a dispatch the open pass goes on over (vka_pm_dispatch)
+        if (g_cb) vka_pm_op(h.op);
         switch (h.op) {   // GPU work other than a dispatch: after the barrier the dispatches before it left pending (vka_draw.c "Dispatch order"), and before a part ends at a draw
         case OP_DRAW: case OP_DRAW_IDX: case OP_DRAW_TEX: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_CLEAR_TEX: case OP_CLEAR_BUF: case OP_COPY_B2B: case OP_COPY_B2T:
         case OP_COPY_T2B: case OP_COPY_T2T: case OP_UPDATE_UB: case OP_REPORT_COUNTER: vka_disp_settle(g_cb); break;
@@ -2211,6 +2213,8 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
                          if (vka_memu_on()) { vka_memu_bar_met(bar_kept); if (!bar_kept) g_memu_cover = 0; }   // (the batch's entries past a barrier not taken in the pass go: vka_memu_draw.inc)
                          break;
         case OP_CLEAR_COLOR: case OP_CLEAR_DS: break;   // the pass is ended by the next draw over other targets, or the clear (vka_rp_clear)
+        case OP_DISPATCH: if (g_cb && vka_rp_on() && !S.rc_skip && vka_pm_dispatch(&S.d, a)) { pm_kept = 1; break; }
+                          __attribute__((fallthrough));   // (as before: the pass ends)
         default: if (g_cb && !vka_state_op(&S.d, h.op, a) && (vka_rp_on() || !VKA_ENV("DM_VK_TBDR_PC", 1) || (h.op != OP_CLEAR_BUF && h.op != OP_COPY_B2B))) vka_rp_end_at("op", (int)h.op); else if (!g_cb) vka_state_op(&S.d, h.op, a); break;
         }
         switch (h.op) {
@@ -2294,7 +2298,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         case OP_DRAW_IDX: if (S.rc_skip) vka_rtlog_skip(&S.rt, S.has_rt, &S.d, "skipped by a render condition");
                           if (!S.rc_skip && g_cb) { p_draw_idx t; g_stat_draws++; mdx_before_draw(p, NULL); qdx_before_draw(p, NULL); memu_before_draw(p, NULL); uint64_t sk = 0; if (g_oq_count) vka_draw_stats(NULL, &sk, NULL, NULL);
                           g_exec_p = p; vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, NULL, draw_idx_rec(a, h.size, &t)); g_exec_p = NULL; oq_lost(sk); } else if (!S.rc_skip && g_oq_count) g_oq_lost++; break;
-        case OP_DISPATCH: mdx_write(); qdx_write(); if (!S.rc_skip && g_cb) vka_dispatch(&S.d, a); break;
+        case OP_DISPATCH: mdx_write(); qdx_write(); if (!S.rc_skip && g_cb && !pm_kept) vka_dispatch(&S.d, a); break;
         case OP_DRAW_TEX: not_yet(h.op); if (!S.rc_skip && g_oq_count) { g_oq_lost++; g_oqs_skip++; } break;
         default: break;   // state: taken by vka_state_op above
         }
