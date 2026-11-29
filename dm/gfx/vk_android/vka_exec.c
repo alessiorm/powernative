@@ -362,6 +362,15 @@ static int oq_on(void) {
     atomic_store_explicit(&g_oq, val, memory_order_release);
     return val;
 }
+// DM_VK_OQ_CONST=<n> (live, default 1 = as before): the count an uncounted samples-passed report writes (DM_VK_OCCLUSION=0, default on PowerVR). Ocarina (agl) reads such a
+// count as how much of a light's proxy shows; 1 against a proxy of many samples says "all but hidden", so glare and lanterns hang on a threshold and flash (Kakariko/Kokiri, about
+// 1880 reports a frame there against ~250 elsewhere). After NX2navi's oq_hold (tangerineturtle1/NX2navi 9d5f16bda45c, vk_oq_hold.h: a short count flickers light and glare); we
+// count nothing, so a steady "visible" value is the nearest thing. Log: "occlusion queries: uncounted samples-passed reports write <n> (DM_VK_OQ_CONST)"
+uint64_t vka_oq_const(void) {
+    static _Atomic int last = 1; int v = VKA_ENV("DM_VK_OQ_CONST", 1);
+    if (atomic_exchange_explicit(&last, v, memory_order_relaxed) != v) VLOG("occlusion queries: uncounted samples-passed reports write %u (DM_VK_OQ_CONST)", (unsigned)v);
+    return (uint32_t)v;
+}
 int vka_oq_immediate_sync(void) {
     if (VKA_ENV("DM_VK_OQ_IMMEDIATE", 0) != 2) return 0;
     int cur = atomic_load_explicit(&g_oq, memory_order_acquire);
@@ -537,7 +546,7 @@ static void post_run(void *ops_, int n) {   // the completion thread, in submiss
             // A timestamp report's counter: the time, or 0 under render_cond (as on the GPU, nvn_mtl.m rc_value). Samples passed not counted (oq_report: DM_VK_OCCLUSION=0, no query
             // pool, no reset before it, no GPU): 1, so occlusion culling keeps everything visible
             if (VKA_ENV("DM_VK_SYNC_DIAG", 0)) atomic_fetch_add_explicit(&g_sdiag.post_rc, 1, memory_order_relaxed);
-            uint64_t t = ops[i].type, rec[2] = {t == NVN_COUNTER_TYPE_TIMESTAMP || t == NVN_COUNTER_TYPE_TIMESTAMP_TOP ? (DM_GAME_RENDER_COND ? 0 : ticks) : t == NVN_COUNTER_TYPE_SAMPLES_PASSED ? 1 : 0, ticks};
+            uint64_t t = ops[i].type, rec[2] = {t == NVN_COUNTER_TYPE_TIMESTAMP || t == NVN_COUNTER_TYPE_TIMESTAMP_TOP ? (DM_GAME_RENDER_COND ? 0 : ticks) : t == NVN_COUNTER_TYPE_SAMPLES_PASSED ? vka_oq_const() : 0, ticks};
             memcpy((void *)(uintptr_t)ops[i].addr, rec, sizeof rec);
         }
     }
@@ -2251,7 +2260,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
                 if (ad) memcpy((void *)(uintptr_t)ad, rec, sizeof rec);
             } else if (!counted && t == NVN_COUNTER_TYPE_SAMPLES_PASSED && oq_imm) {
                 if (oq_imm == 1) {
-                    uint64_t rec[2] = {1, nvn_timestamp_from_ns(report_ns())};
+                    uint64_t rec[2] = {vka_oq_const(), nvn_timestamp_from_ns(report_ns())};
                     if (ad) memcpy((void *)(uintptr_t)ad, rec, sizeof rec);
                 }
             } else if (!counted) post((pop){2, 0, q, (uint32_t)t, ad, q ? atomic_load(&g_slot_use[g_sq_base / SEGQ]) : 0});

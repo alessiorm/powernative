@@ -32,6 +32,7 @@ static void nq_job_free(nq_job *j) {
 // (programs, textures the bytes point at) must outlive that: freed once the submission's fence is done (vka_after), not when this thread moves on
 void vka_after(uint64_t fence, void (*fn)(void *), void *arg);
 int vka_oq_immediate_sync(void);
+uint64_t vka_oq_const(void);
 static void nq_job_free_cb(void *j) { nq_job_free(j); }
 #define NQ_JOB_FREE(j, f) vka_after((f), nq_job_free_cb, (j))
 #define NQ_BYTES_FREE(b, f) do { if ((f) && (b)) vka_after((f), free, (b)); else free(b); } while (0)
@@ -923,7 +924,7 @@ static void nq_flatten(nq_job **jp,const uint8_t *p,unsigned depth) {
                     uint64_t ct, ad; memcpy(&ct, a, 8); memcpy(&ad, a + 8, 8);
                     if(ct==NVN_COUNTER_TYPE_SAMPLES_PASSED && ad && vka_oq_immediate_sync()) {
                         uint64_t g=guest_ns(); if(!g) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts); g=(uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec; }
-                        uint64_t rec[2]={1, nvn_timestamp_from_ns(g)};
+                        uint64_t rec[2]={vka_oq_const(), nvn_timestamp_from_ns(g)};
                         memcpy((void *)(uintptr_t)ad, rec, sizeof rec);
                     }
                 }
