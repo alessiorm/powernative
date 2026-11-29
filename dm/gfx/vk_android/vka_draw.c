@@ -667,7 +667,7 @@ static struct { vka_img *d; uint32_t dlv, w, h; uint64_t frame; } g_dfog;   // t
 static struct { uint64_t cser, dser; const vka_img *dp; uint32_t dlv, w, h; } g_dfog_c[8]; static uint64_t g_dfog_cfr; static int g_dfog_nc, g_dfog_lastc;
 static struct { uint64_t serial, frame; const vka_img *p; uint32_t dlv, w, h; } g_dfog_last;   // the last scene depth drawn with, by serial only: no reference outlives the frame (a pool finalize destroys the image whatever its references)
 static struct { float dist, ema_ms, cut; uint64_t last_g; int on; } g_dfog_dyn = {150.0f, 0.0f, 0.0f, 0, 0};
-static struct { uint32_t fresh, held, old, size, planes, other, redepth, logged; } g_dfog_st;   // frames drawn with this frame's depth / a held one, and missed by reason (the "depth fog frames" line)
+static struct { uint32_t fresh, held, old, size, planes, other, redepth, logged, swap; } g_dfog_st;   // frames drawn with this frame's depth / a held one, and missed by reason (the "depth fog frames" line)
 static uint64_t dfog_root(const vka_img *m) { return m->par ? m->par->serial : m->serial; }
 static void dfog_drop(void) { if (g_dfog.d) { vka_tex_drop(g_dfog.d); g_dfog.d = NULL; } }
 static int dfog_opacity(void) {
@@ -934,8 +934,8 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
         }
     }
     if (g_dfog_st.fresh + g_dfog_st.held + g_dfog_st.old + g_dfog_st.size + g_dfog_st.planes >= 600) {
-        VLOG("depth fog frames: %u fresh, %u held, missed %u (no depth within %d frames) %u (size) %u (planes); mismatch %u (other pass), %u (second depth on the colour); cut %.0f m, fog %.0f m",
-             g_dfog_st.fresh, g_dfog_st.held, g_dfog_st.old, hold, g_dfog_st.size, g_dfog_st.planes, g_dfog_st.other, g_dfog_st.redepth, g_dfog_dyn.cut, g_dfog_dyn.dist);
+        VLOG("depth fog frames: %u fresh, %u held, missed %u (no depth within %d frames) %u (size) %u (planes); mismatch %u (other pass), %u (second depth on the colour), depth changed %u; cut %.0f m, fog %.0f m",
+             g_dfog_st.fresh, g_dfog_st.held, g_dfog_st.old, hold, g_dfog_st.size, g_dfog_st.planes, g_dfog_st.other, g_dfog_st.redepth, g_dfog_st.swap, g_dfog_dyn.cut, g_dfog_dyn.dist);
         uint32_t lg = g_dfog_st.logged; memset(&g_dfog_st, 0, sizeof g_dfog_st); g_dfog_st.logged = lg;
     }
     if (op <= 0 || op > 100 || !d || age > (uint64_t)hold) { if (op > 0 && op <= 100) g_dfog_st.old++; dfog_drop(); return; }
@@ -1053,7 +1053,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     if (!g_dfog_n++) VLOG("depth fog (ndsr_bypass): first over tid %u %ux%u (depth serial %llu level %u), planes %.3f..%.1f (%s depth), %d %% from %.0f to %.0f %% of the range, colour %06lx x %.2f",
                           src_tid, w, h, (unsigned long long)d->serial, g_dfog.dlv, n, f, vka_depth_zero() ? "near-0" : "GL", op, s * 100, e * 100, rgb, in);
     if (age) g_dfog_st.held++;
-    else { g_dfog_st.fresh++; g_dfog_last.serial = d->serial; g_dfog_last.p = d; g_dfog_last.frame = vka_frame(); g_dfog_last.dlv = g_dfog.dlv; g_dfog_last.w = g_dfog.w; g_dfog_last.h = g_dfog.h; }
+    else { g_dfog_st.fresh++; g_dfog_st.swap += g_dfog_last.serial && g_dfog_last.serial != d->serial; g_dfog_last.serial = d->serial; g_dfog_last.p = d; g_dfog_last.frame = vka_frame(); g_dfog_last.dlv = g_dfog.dlv; g_dfog_last.w = g_dfog.w; g_dfog_last.h = g_dfog.h; }
     dfog_drop();
 }
 // At a pass's end: the scene pass's D32 depth is held via vka_tex_ref for ndsr_bypass()
@@ -1070,7 +1070,10 @@ static void dfog_pass_end(void) {
     while (i < g_dfog_nc && g_dfog_c[i].cser != cs) i++;
     if (i == (int)(sizeof g_dfog_c / sizeof *g_dfog_c)) return;
     if (i == g_dfog_nc) g_dfog_nc++;
-    else if (g_dfog_c[i].dser != d->serial) g_dfog_st.redepth++;   // the same colour drawn again with another depth: the later one is taken
+    else if (g_dfog_c[i].dser != d->serial) {   // the same colour drawn again with another depth: the later one is taken, unless the kept one is the depth the fog used the frame
+        g_dfog_st.redepth++;                     // before (DM_VK_DEPTH_FOG_STICKY, live, default 1): a single frame took another pass's depth and the haze over far hills was gone (M12, 29.11.)
+        if (VKA_ENV("DM_VK_DEPTH_FOG_STICKY", 1) && g_dfog_c[i].dser == g_dfog_last.serial) return;
+    }
     g_dfog_c[i].cser = cs; g_dfog_c[i].dser = d->serial; g_dfog_c[i].dp = d; g_dfog_c[i].dlv = dlv; g_dfog_c[i].w = w; g_dfog_c[i].h = h; g_dfog_lastc = i;
 }
 
