@@ -590,6 +590,8 @@ void vka_xfer_flush(VkCommandBuffer cb, int kind) {
 typedef struct { VkImage vi; const uint8_t *mem; uint64_t bytes; uint32_t lv0, nlv, l0, nl; } dsub;
 enum { NDEF = 256 };
 static struct { dsub w[NDEF], r[NDEF]; int nw, nr, ow, orr, allow, w_pool; VkPipelineStageFlags src; VkAccessFlags srcA; uint64_t made, kept; } g_def;
+// DM_VK_MIN_VERTS_SCENE (vka_draw): set at each pass begin, 1 in the scene pass (one B10G11R11 colour + D32 depth of the same size, at least 256 wide, as dfog_pass_end)
+static int g_mvs_scene; static long long g_mvs_skip, g_mvs_passes; static uint64_t g_mvs_frame;
 static int g_rp_open;   // between the draw path's vkCmdBeginRendering / BeginRenderPass and its end: no barrier may be made there
 static int def_on(void) { return g_def.nw || g_def.nr || g_def.ow || g_def.orr; }
 static int pb_now(void) { return VKA_ENV("DM_VK_PASS_BAR", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 2 : 1); }
@@ -1674,6 +1676,17 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
     g_zdir = 0;
     if (dp) { g_zs.npb++; if (dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) g_zs.nlc++; for (int k = 0; k < nlate; k++) if (late[k]->asp & VK_IMAGE_ASPECT_DEPTH_BIT) g_zs.ncl++; }
     g_rtl_pass = rtl_size(w, h); g_rtl_d = 0;
+    g_mvs_scene = 0;
+    { int mv = (int)VKA_ENV("DM_VK_MIN_VERTS_SCENE", 0);
+      if (mv > 0 && R.ncolor == 1 && R.nci == 1 && R.cim[0] && R.dim && R.cf[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && R.df == VK_FORMAT_D32_SFLOAT && R.samples <= 1) {
+          const vka_img *c = R.cim[0], *dd = R.dim; uint32_t cw = c->w >> R.clv[0], ch = c->h >> R.clv[0], dlv = 0;
+          while (dlv + 1 < dd->levels && (dd->w >> dlv) > cw) dlv++;
+          g_mvs_scene = cw >= 256 && (dd->w >> dlv) == cw && (dd->h >> dlv) == ch;
+          if (g_mvs_scene) {
+              g_mvs_passes++; uint64_t f = vka_frame();
+              if (f - g_mvs_frame >= 300) { VLOG("min verts scene: n=%d, skipped %lld draws in %lld scene passes", mv, g_mvs_skip, g_mvs_passes); g_mvs_frame = f; g_mvs_skip = g_mvs_passes = 0; }
+          }
+      } }
     if (g_rtl_pass && rtl_room()) {   // DM_VK_RT_LOG: the pass's targets
         char b[600]; size_t bn = 0;
         for (int i = 0; i < n && bn < sizeof b; i++) if (ca[i].imageView) {
@@ -4073,6 +4086,11 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     { int mv = (int)VKA_ENV("DM_VK_MIN_VERTS", 0);
       if (mv > 0 && !mesh && d->ds.dt) { int ind = dw ? dw->ind : di->ind; long long nv = (long long)(dw ? dw->count : di->count) * (dw ? dw->instances : di->instances);
           if (!ind && nv > 0 && nv <= mv) { g_skipped++; return; } } }
+    // DM_VK_MIN_VERTS_SCENE=<n> (live, default 0 = off): as DM_VK_MIN_VERTS, only in the scene pass (g_mvs_scene), so shadow, probe, post and UI passes keep their small
+    // draws (Link's shadow; the global form took it, 2026-11-29). Indexed draws count indices × instances
+    if (g_mvs_scene && !mesh && d->ds.dt) { int mv = (int)VKA_ENV("DM_VK_MIN_VERTS_SCENE", 0); uint64_t ind = dw ? dw->ind : di->ind; int in = dw ? dw->instances : di->instances;
+        long long nv = (long long)(dw ? dw->count : di->count) * (in > 0 ? in : 1);
+        if (mv > 0 && !ind && nv > 0 && nv <= mv) { g_mvs_skip++; g_skipped++; return; } }
     if (d->poly.cull == NVN_FACE_FRONT_AND_BACK && !d->rast_discard) { vka_rtlog_skip(rt, has_rt, d, "not drawn: both faces culled"); return; }
     if (!g_pp_side) rd_run(d);   // rasterizer-discard runs (above draw_body)
     int prim = dw ? dw->prim : di->prim, expand = 0;
