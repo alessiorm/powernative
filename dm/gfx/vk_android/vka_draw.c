@@ -663,22 +663,66 @@ static int dfog_opacity(void) {
 }
 static _Atomic uint64_t g_dfog_planes;   // the main camera's near and far planes, two floats (dm_view_planes)
 void dm_view_planes(float n, float f) { uint32_t a, b; memcpy(&a, &n, 4); memcpy(&b, &f, 4); atomic_store_explicit(&g_dfog_planes, (uint64_t)b << 32 | a, memory_order_relaxed); }
-static VkPipeline g_dfog_pipe; static VkPipelineLayout g_dfog_lay; static VkDescriptorSetLayout g_dfog_dsl; static VkSampler g_dfog_smp; static int g_dfog_tried;
+static VkPipeline g_dfog_pipe; static VkPipelineLayout g_dfog_lay; static VkDescriptorSetLayout g_dfog_dsl; static VkSampler g_dfog_smp, g_dfog_nsmp;
+static VkImage g_dfog_nimg; static VkDeviceMemory g_dfog_nmem; static VkImageView g_dfog_nv; static int g_dfog_tried, g_dfog_n_up;
 static uint64_t g_dfog_n, g_dfog_t0; static int g_dfog_anim_logged;
 uint64_t now_ns(void);
+static float dfog_h8(int x, int y, uint32_t s) {
+    uint32_t v = (uint32_t)(x & 7) * 374761393u + (uint32_t)(y & 7) * 668265263u + s * 1442695041u;
+    v = (v ^ (v >> 13)) * 1274126177u;
+    return (float)((v ^ (v >> 16)) & 0xffffu) * (1.0f / 65535.0f);
+}
+// Uploads the 64x64 tileable R8G8_UNORM noise texture once before vkCmdBeginRendering (no render pass open here); returns 0 on failure (caller turns depth fog off).
+static int dfog_noise_upload(void) {
+    vka_span sp;
+    if (!vka_scratch(64 * 64 * 2, 16, &sp)) { VRED("depth fog: noise texture staging failed: off"); return 0; }
+    float raw[2][64 * 64];
+    for (int ch = 0; ch < 2; ch++) {
+        float lo = 1e9f, hi = -1e9f; uint32_t seed = (uint32_t)(ch + 1);
+        for (int py = 0; py < 64; py++) {
+            int gy = py >> 3; float fy = (py & 7) * (1.0f / 8.0f), ky = fy * fy * (3.0f - 2.0f * fy);
+            for (int px = 0; px < 64; px++) {
+                int gx = px >> 3; float fx = (px & 7) * (1.0f / 8.0f), kx = fx * fx * (3.0f - 2.0f * fx);
+                float a = dfog_h8(gx, gy, seed), b = dfog_h8(gx + 1, gy, seed);
+                float c = dfog_h8(gx, gy + 1, seed), d = dfog_h8(gx + 1, gy + 1, seed);
+                float v = (a + (b - a) * kx) * (1.0f - ky) + (c + (d - c) * kx) * ky;
+                raw[ch][py * 64 + px] = v;
+                if (v < lo) lo = v; if (v > hi) hi = v;
+            }
+        }
+        float inv = hi > lo ? 255.0f / (hi - lo) : 0.0f;
+        uint8_t *dst = (uint8_t *)sp.ptr;
+        for (int i = 0; i < 64 * 64; i++) {
+            int q = (int)((raw[ch][i] - lo) * inv + 0.5f);
+            dst[i * 2 + ch] = (uint8_t)(q < 0 ? 0 : q > 255 ? 255 : q);
+        }
+    }
+    vka_img_barrier(g_cb, g_dfog_nimg, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    VkBufferImageCopy bc = {.bufferOffset = sp.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {64, 64, 1}};
+    vk.vkCmdCopyBufferToImage(g_cb, sp.buf, g_dfog_nimg, VK_IMAGE_LAYOUT_GENERAL, 1, &bc);
+    vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    g_dfog_n_up = 1;
+    return 1;
+}
 static VkPipeline dfog_pipeline(void) {
     if (g_dfog_tried) return g_dfog_pipe;
     g_dfog_tried = 1;   // one try: a failure is logged and the fog stays off
     VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &fp);
     int blend = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0;
     if (!V.push_desc || !blend) { VRED("depth fog: push descriptors %d, blending into B10G11R11 %d: off", V.push_desc, blend); return VK_NULL_HANDLE; }
-    VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
-    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 1, .pBindings = &b};
+    VkDescriptorSetLayoutBinding b[2] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
+                                         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL}};
+    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 2, .pBindings = b};
     VkPushConstantRange pc[2] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 6 * sizeof(float)}, {VK_SHADER_STAGE_FRAGMENT_BIT, 32, 16 * sizeof(float)}};
     VkShaderModuleCreateInfo mv = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_rot_vert, .pCode = vka_rot_vert};
     VkShaderModuleCreateInfo mf = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_depthfog_frag, .pCode = vka_depthfog_frag};
     VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                               .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+    VkSamplerCreateInfo nsi = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_LINEAR, .minFilter = VK_FILTER_LINEAR, .addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+                               .addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT, .addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT};
+    VkImageCreateInfo nci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R8G8_UNORM, .extent = {64, 64, 1}, .mipLevels = 1, .arrayLayers = 1,
+                             .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
     VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE; VkResult r;
     if (!(r = vk.vkCreateDescriptorSetLayout(V.dev, &dl, NULL, &g_dfog_dsl))) {
         VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_dfog_dsl, .pushConstantRangeCount = 2, .pPushConstantRanges = pc};
@@ -687,6 +731,19 @@ static VkPipeline dfog_pipeline(void) {
     if (!r) r = vk.vkCreateShaderModule(V.dev, &mv, NULL, &vs);
     if (!r) r = vk.vkCreateShaderModule(V.dev, &mf, NULL, &fs);
     if (!r) r = vk.vkCreateSampler(V.dev, &si, NULL, &g_dfog_smp);
+    if (!r) r = vk.vkCreateSampler(V.dev, &nsi, NULL, &g_dfog_nsmp);
+    if (!r) r = vk.vkCreateImage(V.dev, &nci, NULL, &g_dfog_nimg);
+    if (!r) {
+        VkMemoryRequirements mr = {0}; vk.vkGetImageMemoryRequirements(V.dev, g_dfog_nimg, &mr);
+        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0)};
+        r = ai.memoryTypeIndex == UINT32_MAX ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vk.vkAllocateMemory(V.dev, &ai, NULL, &g_dfog_nmem);
+    }
+    if (!r) r = vk.vkBindImageMemory(V.dev, g_dfog_nimg, g_dfog_nmem, 0);
+    if (!r) {
+        VkImageViewCreateInfo nvi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_dfog_nimg, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_R8G8_UNORM,
+                                     .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        r = vk.vkCreateImageView(V.dev, &nvi, NULL, &g_dfog_nv);
+    }
     if (!r) {
         VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vs, .pName = "main"},
                                                  {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs, .pName = "main"}};
@@ -779,13 +836,13 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     int anim = VKA_ENVF("DM_VK_DEPTH_FOG_ANIM", 0.0) >= 0.5;
     float anim_amt = 0.0f, anim_t = 0.0f;
     if (anim) {
-        anim_amt = (float)VKA_ENVF("DM_VK_DEPTH_FOG_ANIM_AMT", 0.35);
+        anim_amt = (float)VKA_ENVF("DM_VK_DEPTH_FOG_ANIM_AMT", 0.7);
         if (!(anim_amt > 0.0f)) anim_amt = 0.0f;
-        else if (anim_amt > 0.8f) anim_amt = 0.8f;
+        else if (anim_amt > 1.0f) anim_amt = 1.0f;
         uint64_t t = now_ns();
         if (!g_dfog_t0) g_dfog_t0 = t;
         anim_t = (float)fmod((double)(t - g_dfog_t0) * 1e-9, 4096.0);
-        if (anim_amt > 0.0f && !g_dfog_anim_logged) { g_dfog_anim_logged = 1; VLOG("depth fog anim: amt %.2f", anim_amt); }
+        if (anim_amt > 0.0f && !g_dfog_anim_logged) { g_dfog_anim_logged = 1; VLOG("depth fog anim: amt %.2f (noise 64x64)", anim_amt); }
     }
     float in = VKA_ENVF("DM_VK_DEPTH_FOG_I", 1.0), s = dfog_pct("DM_VK_DEPTH_FOG_START", 50), e = dfog_pct("DM_VK_DEPTH_FOG_END", 95);
     if (g_dfog_dyn.on) {
@@ -800,6 +857,8 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
                     (hrgb >> 16 & 255) / 255.0f * in, (hrgb >> 8 & 255) / 255.0f * in, (hrgb & 255) / 255.0f * in, anim_amt,
                     n, f, s, e, (float)VKA_ENV("DM_VK_DEPTH_FOG_SKY", 1), vka_depth_zero() ? 0.0f : 1.0f, (float)style, anim_t};   // (the depth's convention: nvnDeviceSetDepthMode)
     vka_disp_settle(g_cb);
+    // No render pass is open here (ndsr_bypass runs before vkCmdBeginRendering); upload noise once and always bind binding 1, else disable depth fog completely.
+    if (!g_dfog_n_up && !dfog_noise_upload()) { g_dfog_pipe = VK_NULL_HANDLE; dfog_drop(); return; }
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -807,11 +866,12 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     VkRect2D area = {{0, 0}, {w, h}}; VkViewport v = {0, 0, (float)w, (float)h, 0, 1};
     VkRenderingAttachmentInfo a = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = cv, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = area, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &a};
-    VkDescriptorImageInfo ii = {g_dfog_smp, dv, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet wr = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
+    VkDescriptorImageInfo ii[2] = {{g_dfog_smp, dv, VK_IMAGE_LAYOUT_GENERAL}, {g_dfog_nsmp, g_dfog_nv, VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet wr[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[0]},
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[1]}};
     vk.vkCmdBeginRendering(g_cb, &ri);
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
-    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dfog_lay, 0, 1, &wr);
+    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dfog_lay, 0, 2, wr);
     vk.vkCmdPushConstants(g_cb, g_dfog_lay, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pv, pv);
     vk.vkCmdPushConstants(g_cb, g_dfog_lay, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof pf, pf);
     vk.vkCmdSetViewport(g_cb, 0, 1, &v); vk.vkCmdSetScissor(g_cb, 0, 1, &area);
