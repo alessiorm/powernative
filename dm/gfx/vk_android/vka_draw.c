@@ -654,6 +654,7 @@ void dm_oot_dyn_dist(float d);
 static inline void dm_oot_dyn_dist(float d) { (void)d; }
 #endif
 static struct { vka_img *d; uint32_t dlv, w, h; uint64_t frame; } g_dfog;   // the scene pass's D32 depth for ndsr_bypass() (replay thread)
+static struct { uint64_t serial, frame; uint32_t dlv, w, h; } g_dfog_last;   // the last scene depth drawn with, by serial only: no reference outlives the frame (a pool finalize destroys the image whatever its references)
 static struct { float dist, ema_ms, cut; uint64_t last_g; int on; } g_dfog_dyn = {150.0f, 0.0f, 0.0f, 0, 0};
 static struct { uint32_t fresh, held, old, size, planes; } g_dfog_st;   // frames drawn with this frame's depth / a held one, and missed by reason (the "depth fog frames" line)
 static void dfog_drop(void) { if (g_dfog.d) { vka_tex_drop(g_dfog.d); g_dfog.d = NULL; } }
@@ -860,9 +861,15 @@ static long dfog_rgb(const char *name, long def) {
 static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     vka_img *d = g_dfog.d;
     int op = dfog_opacity();
-    // DM_VK_DEPTH_FOG_HOLD=<0..30> (default 4): a frame without its own scene depth reuses the last one this many frames, the fog stays (0: off that frame, it flickered)
-    uint64_t age = d ? vka_frame() - g_dfog.frame : ~0ull; int hold = VKA_ENV("DM_VK_DEPTH_FOG_HOLD", 4);
-    hold = hold < 0 ? 0 : hold > 30 ? 30 : hold;
+    // DM_VK_DEPTH_FOG_HOLD=<0..30> (default 4): a frame without its own scene depth looks the last one up again by serial, up to this many frames old (0: off that frame, it flickered)
+    int hold = VKA_ENV("DM_VK_DEPTH_FOG_HOLD", 4); hold = hold < 0 ? 0 : hold > 30 ? 30 : hold;
+    uint64_t age = d && g_dfog.frame == vka_frame() ? 0 : ~0ull;
+    if (age && hold && op > 0 && op <= 100 && g_dfog_last.serial && vka_frame() - g_dfog_last.frame <= (uint64_t)hold) {
+        dfog_drop();
+        if ((d = g_dfog.d = vka_tex_acquire(g_dfog_last.serial))) {   // NULL once the image is gone: no fog this frame
+            g_dfog.dlv = g_dfog_last.dlv; g_dfog.w = g_dfog_last.w; g_dfog.h = g_dfog_last.h; age = vka_frame() - g_dfog_last.frame;
+        }
+    }
     if (g_dfog_st.fresh + g_dfog_st.held + g_dfog_st.old + g_dfog_st.size + g_dfog_st.planes >= 600) {
         VLOG("depth fog frames: %u fresh, %u held, missed %u (no depth within %d frames) %u (size) %u (planes); cut %.0f m, fog %.0f m", g_dfog_st.fresh, g_dfog_st.held,
              g_dfog_st.old, hold, g_dfog_st.size, g_dfog_st.planes, g_dfog_dyn.cut, g_dfog_dyn.dist);
@@ -967,7 +974,9 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     vka_img_written(src);
     if (!g_dfog_n++) VLOG("depth fog (ndsr_bypass): first over tid %u %ux%u (depth serial %llu level %u), planes %.3f..%.1f (%s depth), %d %% from %.0f to %.0f %% of the range, colour %06lx x %.2f",
                           src_tid, w, h, (unsigned long long)d->serial, g_dfog.dlv, n, f, vka_depth_zero() ? "near-0" : "GL", op, s * 100, e * 100, rgb, in);
-    if (age) g_dfog_st.held++; else g_dfog_st.fresh++;   // the depth stays referenced: the next frame may need it (DM_VK_DEPTH_FOG_HOLD)
+    if (age) g_dfog_st.held++;
+    else { g_dfog_st.fresh++; g_dfog_last.serial = d->serial; g_dfog_last.frame = vka_frame(); g_dfog_last.dlv = g_dfog.dlv; g_dfog_last.w = g_dfog.w; g_dfog_last.h = g_dfog.h; }
+    dfog_drop();
 }
 // At a pass's end: the scene pass's D32 depth is held via vka_tex_ref for ndsr_bypass()
 static void dfog_pass_end(void) {
@@ -978,7 +987,7 @@ static void dfog_pass_end(void) {
     if (!(d->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) { VRED_ONCE("depth fog: the scene's D32 depth is not sampled (format features): no fog"); return; }
     while (dlv + 1 < d->levels && (d->w >> dlv) > w) dlv++;
     if (w < 256 || (d->w >> dlv) != w || (d->h >> dlv) != h) return;   // the scene, not a cube face or a reduction
-    if (g_dfog.d && g_dfog.frame == vka_frame() && (uint64_t)w * h < (uint64_t)g_dfog.w * g_dfog.h) return;   // a smaller pass after the scene's (a probe, a reflection): the scene's stays
+    if (VKA_ENV("DM_VK_DEPTH_FOG_HOLD", 4) > 0 && g_dfog.d && g_dfog.frame == vka_frame() && (uint64_t)w * h < (uint64_t)g_dfog.w * g_dfog.h) return;   // a smaller pass after the scene's (a probe, a reflection): the scene's stays
     if (g_dfog.d != d) { dfog_drop(); g_dfog.d = vka_tex_ref(d); }
     g_dfog.dlv = dlv; g_dfog.w = w; g_dfog.h = h; g_dfog.frame = vka_frame();
 }
