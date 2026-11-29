@@ -654,7 +654,8 @@ void dm_oot_dyn_dist(float d);
 static inline void dm_oot_dyn_dist(float d) { (void)d; }
 #endif
 static struct { vka_img *d; uint32_t dlv, w, h; uint64_t frame; } g_dfog;   // the scene pass's D32 depth for ndsr_bypass() (replay thread)
-static struct { float dist, ema_ms; uint64_t last_g; int on; } g_dfog_dyn = {150.0f, 0.0f, 0, 0};
+static struct { float dist, ema_ms, cut; uint64_t last_g; int on; } g_dfog_dyn = {150.0f, 0.0f, 0.0f, 0, 0};
+static struct { uint32_t fresh, held, old, size, planes; } g_dfog_st;   // frames drawn with this frame's depth / a held one, and missed by reason (the "depth fog frames" line)
 static void dfog_drop(void) { if (g_dfog.d) { vka_tex_drop(g_dfog.d); g_dfog.d = NULL; } }
 static int dfog_opacity(void) {
     int op = (int)VKA_ENV("DM_VK_DEPTH_FOG", 0);
@@ -844,7 +845,12 @@ static void dfog_dyn_update(void) {
             break;
         }
     }
-    dm_oot_dyn_dist(g_dfog_dyn.dist);
+    // The far-plane cut (what the game culls by) is not the fog: at 45 m whole ground pieces near Link went missing (Kokiri, 29.11., the game culls them by bounds past the far
+    // plane). It stays at DM_OOT_DYN_CUT_MIN or more and moves only in steps of 10 m, always at or beyond the fog's distance; the fog ends before it (dfog_ndsr_apply)
+    float cmin = (float)VKA_ENVF("DM_OOT_DYN_CUT_MIN", 90.0), want = g_dfog_dyn.dist > cmin ? g_dfog_dyn.dist : cmin;
+    if (want > 150.0f) want = 150.0f;
+    if (want > g_dfog_dyn.cut || want < g_dfog_dyn.cut - 10.0f) g_dfog_dyn.cut = want + 5.0f > 150.0f ? 150.0f : want + 5.0f;
+    dm_oot_dyn_dist(g_dfog_dyn.cut);
 }
 // A 6-hex-digit RGB switch, or def when unset or invalid
 static long dfog_rgb(const char *name, long def) {
@@ -854,14 +860,22 @@ static long dfog_rgb(const char *name, long def) {
 static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     vka_img *d = g_dfog.d;
     int op = dfog_opacity();
-    if (op <= 0 || op > 100 || !d || g_dfog.frame != vka_frame()) { dfog_drop(); return; }
+    // DM_VK_DEPTH_FOG_HOLD=<0..30> (default 4): a frame without its own scene depth reuses the last one this many frames, the fog stays (0: off that frame, it flickered)
+    uint64_t age = d ? vka_frame() - g_dfog.frame : ~0ull; int hold = VKA_ENV("DM_VK_DEPTH_FOG_HOLD", 4);
+    hold = hold < 0 ? 0 : hold > 30 ? 30 : hold;
+    if (g_dfog_st.fresh + g_dfog_st.held + g_dfog_st.old + g_dfog_st.size + g_dfog_st.planes >= 600) {
+        VLOG("depth fog frames: %u fresh, %u held, missed %u (no depth within %d frames) %u (size) %u (planes); cut %.0f m, fog %.0f m", g_dfog_st.fresh, g_dfog_st.held,
+             g_dfog_st.old, hold, g_dfog_st.size, g_dfog_st.planes, g_dfog_dyn.cut, g_dfog_dyn.dist);
+        memset(&g_dfog_st, 0, sizeof g_dfog_st);
+    }
+    if (op <= 0 || op > 100 || !d || age > (uint64_t)hold) { if (op > 0 && op <= 100) g_dfog_st.old++; dfog_drop(); return; }
     if (vka_classic_rp()) { VRED_ONCE("depth fog: classic render pass not supported: off"); dfog_drop(); return; }
     if (!src || src->f.vk != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || !(src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) ||
-        vka_tex_id_vkfmt(src_tid) != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || src->w != g_dfog.w || src->h != g_dfog.h) { dfog_drop(); return; }
+        vka_tex_id_vkfmt(src_tid) != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || src->w != g_dfog.w || src->h != g_dfog.h) { g_dfog_st.size++; dfog_drop(); return; }
     VkPipeline p = dfog_pipeline();
     if (!p) { dfog_drop(); return; }
     uint64_t pl = atomic_load_explicit(&g_dfog_planes, memory_order_relaxed); uint32_t pa = (uint32_t)pl, pb = (uint32_t)(pl >> 32); float n, f; memcpy(&n, &pa, 4); memcpy(&f, &pb, 4);
-    if (!(n > 0 && f > n)) { VRED_ONCE("depth fog: no camera planes from the game (only Ocarina of Time's camera hook gives them): not drawn"); dfog_drop(); return; }
+    if (!(n > 0 && f > n)) { VRED_ONCE("depth fog: no camera planes from the game (only Ocarina of Time's camera hook gives them): not drawn"); g_dfog_st.planes++; dfog_drop(); return; }
     uint32_t w = src->w, h = src->h;
     VkImageView cv = vka_view(src, src->f.view ? src->f.view : src->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, NULL);
     VkImageView dv = vka_view(d, d->f.view ? d->f.view : d->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, g_dfog.dlv, 1, 0, 1, NULL);
@@ -901,6 +915,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
         float s_lo = s * 0.5f, e_lo = e < 0.88f ? e : 0.88f;
         s = s_lo + t * (s - s_lo);
         e = e_lo + t * (e - e_lo);
+        if (f - n > g_dfog_dyn.dist) { float k = g_dfog_dyn.dist / (f - n); s *= k; e *= k; }   // fractions of the fog's distance, not of the cut beyond it
     }
     if (e <= s) e = s + 0.01f;
     float pv[6] = {1, 0, 0, 1, 0, 0};
@@ -952,7 +967,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     vka_img_written(src);
     if (!g_dfog_n++) VLOG("depth fog (ndsr_bypass): first over tid %u %ux%u (depth serial %llu level %u), planes %.3f..%.1f (%s depth), %d %% from %.0f to %.0f %% of the range, colour %06lx x %.2f",
                           src_tid, w, h, (unsigned long long)d->serial, g_dfog.dlv, n, f, vka_depth_zero() ? "near-0" : "GL", op, s * 100, e * 100, rgb, in);
-    dfog_drop();
+    if (age) g_dfog_st.held++; else g_dfog_st.fresh++;   // the depth stays referenced: the next frame may need it (DM_VK_DEPTH_FOG_HOLD)
 }
 // At a pass's end: the scene pass's D32 depth is held via vka_tex_ref for ndsr_bypass()
 static void dfog_pass_end(void) {
@@ -963,6 +978,7 @@ static void dfog_pass_end(void) {
     if (!(d->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) { VRED_ONCE("depth fog: the scene's D32 depth is not sampled (format features): no fog"); return; }
     while (dlv + 1 < d->levels && (d->w >> dlv) > w) dlv++;
     if (w < 256 || (d->w >> dlv) != w || (d->h >> dlv) != h) return;   // the scene, not a cube face or a reduction
+    if (g_dfog.d && g_dfog.frame == vka_frame() && (uint64_t)w * h < (uint64_t)g_dfog.w * g_dfog.h) return;   // a smaller pass after the scene's (a probe, a reflection): the scene's stays
     if (g_dfog.d != d) { dfog_drop(); g_dfog.d = vka_tex_ref(d); }
     g_dfog.dlv = dlv; g_dfog.w = w; g_dfog.h = h; g_dfog.frame = vka_frame();
 }

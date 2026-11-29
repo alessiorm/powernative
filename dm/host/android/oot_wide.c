@@ -60,6 +60,7 @@ void dm_view_planes(float n, float f);   // vka_draw.c
 static _Atomic uint32_t g_dyn_dist_bits;   // DM_OOT_DYNAMIC_FOG: draw distance pushed once a frame by vka_draw.c (0 = inactive)
 void dm_oot_dyn_dist(float d) { uint32_t b; memcpy(&b, &d, 4); atomic_store_explicit(&g_dyn_dist_bits, b, memory_order_relaxed); }
 static ws_seen_t g_far_seen;   // projections whose far plane we wrote, and the value
+static ws_seen_t g_far_own;    // the same projections' own far plane (in the tangent field)
 static _Atomic unsigned g_far_logged;
 static double far_distance(void) {
     uint32_t db = atomic_load_explicit(&g_dyn_dist_bits, memory_order_relaxed);
@@ -78,14 +79,24 @@ static void far_fix(uint64_t proj) {
     double d = far_distance();
     float nr = rdf(proj + P_NEAR), fr = rdf(proj + P_FAR);
     if (!(nr >= 0.0f && nr < fr && fr < 1e8f)) return;   // no planes the game made
-    dm_view_planes(nr, d && fr > nr + d ? (float)(nr + d) : fr);   // the planes the frame draws with, for the depth fog (vka_draw.c DM_VK_DEPTH_FOG)
-    if (ws_seen_has(g_far_seen, proj, fr)) return;   // the far plane is one we wrote: not capped twice
+    if (ws_seen_has(g_far_seen, proj, fr)) {   // the far plane is one we wrote: a distance changed since (DM_OOT_DYNAMIC_FOG) moves it, up to the game's own far plane
+        unsigned s = ws_slot(proj);
+        float own; uint32_t ob = atomic_load_explicit(&g_far_own[s].tan, memory_order_relaxed); memcpy(&own, &ob, 4);
+        if (atomic_load_explicit(&g_far_own[s].proj, memory_order_relaxed) == proj && own >= fr) {
+            float nf = d && own > nr + d ? (float)(nr + d) : own;
+            if (nf != fr) { wrf(proj + P_FAR, nf); ws_seen_set(g_far_seen, proj, nf); fr = nf; }
+        }
+        dm_view_planes(nr, fr);   // the planes the frame draws with, for the depth fog (vka_draw.c DM_VK_DEPTH_FOG)
+        return;
+    }
+    dm_view_planes(nr, d && fr > nr + d ? (float)(nr + d) : fr);
     unsigned k = atomic_load_explicit(&g_far_logged, memory_order_relaxed);
     if (k < 8 && atomic_compare_exchange_strong_explicit(&g_far_logged, &k, k + 1, memory_order_relaxed, memory_order_relaxed))   // the first planes seen, with or without the cap
         LOG("oot far: projection near %.3f far %.1f (draw distance %.0f)", nr, fr, d);
     if (!d || fr <= nr + d) return;
     float nf = (float)(nr + d);
     wrf(proj + P_FAR, nf);
+    ws_seen_set(g_far_own, proj, fr);   // the game's own far plane, for a later distance change
     ws_seen_set(g_far_seen, proj, nf);
 }
 

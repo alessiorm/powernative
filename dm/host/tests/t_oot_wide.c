@@ -196,6 +196,13 @@ static void far_check(int which) {   // 0 unset, 1 "0", 2 junk, 3 "5" (below 10)
     assert(cut ? rdf(a + P_FAR) == 100.5f : rdf(a + P_FAR) == 1000.0f);
     if (!cut) return;
     assert(g_planes[0] == 0.5f && g_planes[1] == 100.5f);   // the depth fog gets the planes the frame draws with
+    // a live distance change while the game keeps the far plane we wrote (DM_OOT_DYNAMIC_FOG): it follows, up to the game's own far plane, and back down
+    setenv("DM_OOT_DRAW_DISTANCE", "300", 1); wrf(a + P_ASPECT, (float)K169); gate(a, 20);
+    assert(rdf(a + P_FAR) == 300.5f && g_planes[1] == 300.5f);
+    setenv("DM_OOT_DRAW_DISTANCE", "5000", 1); wrf(a + P_ASPECT, (float)K169); gate(a, 20);
+    assert(rdf(a + P_FAR) == 1000.0f && g_planes[1] == 1000.0f);
+    setenv("DM_OOT_DRAW_DISTANCE", "100", 1); wrf(a + P_ASPECT, (float)K169); gate(a, 20);
+    assert(rdf(a + P_FAR) == 100.5f && g_planes[1] == 100.5f);
     // the camera update writes a fresh far plane: capped again; a live change takes the next fresh value; a plane inside the cap stays
     wrf(a + P_ASPECT, (float)K169); wrf(a + P_FAR, 2000.0f); gate(a, 20); gate(a, 20);
     assert(rdf(a + P_FAR) == 100.5f);
