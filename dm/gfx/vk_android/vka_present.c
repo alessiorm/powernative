@@ -1165,16 +1165,23 @@ void vka_present_init(void) {
 
 // The present in two steps: the ticket when the game presents (vka_present_reserve, the game's thread: its order and the bound on frames in flight), the frame when the replay
 // has handed every submission before it to the queue (vka_present_fill, the replay's thread). Without the replay worker both run at once (mtl_present)
+// The tickets reserved so far (the game's thread) and the last the replay filled (its thread), without the lock: a camera update tagged with the first is the frame the
+// replay draws while the second is one less (DM_OOT_PANO, vka_pano.h)
+static _Atomic uint64_t g_res_seen, g_fill_seen;
+uint64_t vka_present_reserved(void) { return atomic_load_explicit(&g_res_seen, memory_order_relaxed); }
+uint64_t vka_present_last_fill(void) { return atomic_load_explicit(&g_fill_seen, memory_order_relaxed); }
 uint64_t vka_present_reserve(void) {
     pthread_mutex_lock(&g_pmu);
-    if (!g_thread_up) { uint64_t tk = ++g_pq_in; g_pq_read = g_pq_done = g_pq_fill = tk; pres_note(tk, -1); pthread_mutex_unlock(&g_pmu); return tk; }
+    if (!g_thread_up) { uint64_t tk = ++g_pq_in; g_pq_read = g_pq_done = g_pq_fill = tk; pres_note(tk, -1); atomic_store_explicit(&g_res_seen, tk, memory_order_relaxed); pthread_mutex_unlock(&g_pmu); return tk; }
     while (g_pq_in - g_pq_read >= PQ) pthread_cond_wait(&g_pcv, &g_pmu);
     uint64_t tk = ++g_pq_in;
+    atomic_store_explicit(&g_res_seen, tk, memory_order_relaxed);
     pthread_mutex_unlock(&g_pmu);
     return tk;
 }
 void mtl_xv_window_tex(uint64_t serial);
 void vka_present_fill(uint64_t tk, const tex_t *t, double period_s, const int crop[4]) {
+    atomic_store_explicit(&g_fill_seen, tk, memory_order_relaxed);
     if (t && t->serial && !vka_is_window_tex(t->serial)) mtl_xv_window_tex(t->serial);
     vka_layer_poll();   // (a layer the packer made while the game runs: vka_shader.c)
     vka_perf_frame(period_s);

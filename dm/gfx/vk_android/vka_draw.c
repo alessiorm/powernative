@@ -765,11 +765,13 @@ static VkPipeline dfog_pipeline(void) {
     VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &fp);
     int blend = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0;
     if (!V.push_desc || !blend) { VRED("depth fog: push descriptors %d, blending into B10G11R11 %d: off", V.push_desc, blend); return VK_NULL_HANDLE; }
-    VkDescriptorSetLayoutBinding b[4] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
+    VkDescriptorSetLayoutBinding b[6] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
                                          {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
                                          {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-                                         {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL}};
-    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 4, .pBindings = b};
+                                         {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
+                                         {4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},   // DM_OOT_PANO's camera (zeros without it)
+                                         {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL}};   // its picture (the noise without it)
+    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 6, .pBindings = b};
     VkPushConstantRange pc[2] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 6 * sizeof(float)}, {VK_SHADER_STAGE_FRAGMENT_BIT, 32, 18 * sizeof(float)}};
     VkDescriptorSetLayoutBinding cb_b[3] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
                                             {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
@@ -785,8 +787,9 @@ static VkPipeline dfog_pipeline(void) {
                                .addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT, .addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT};
     VkImageCreateInfo nci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R8G8_UNORM, .extent = {64, 64, 1}, .mipLevels = 1, .arrayLayers = 1,
                              .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
-    VkImageCreateInfo aci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R16G16B16A16_SFLOAT, .extent = {1, 1, 1}, .mipLevels = 1, .arrayLayers = 1,
-                             .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT};
+    // texel 0 the average, texel 1 the pure sky's colour and share (DM_OOT_PANO; read back for its decisions)
+    VkImageCreateInfo aci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R16G16B16A16_SFLOAT, .extent = {2, 1, 1}, .mipLevels = 1, .arrayLayers = 1,
+                             .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT};
     VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE, cs = VK_NULL_HANDLE; VkResult r;
     if (!(r = vk.vkCreateDescriptorSetLayout(V.dev, &dl, NULL, &g_dfog_dsl))) {
         VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_dfog_dsl, .pushConstantRangeCount = 2, .pPushConstantRanges = pc};
@@ -856,6 +859,7 @@ static VkPipeline dfog_pipeline(void) {
     if (r) { VRED("depth fog: pipeline objects %d: off", r); g_dfog_pipe = VK_NULL_HANDLE; }
     return g_dfog_pipe;
 }
+#include "vka_pano.h"
 // A percent switch as a fraction: def when unset or outside 0..100
 static float dfog_pct(const char *name, int def) {
     const char *e = getenv(name); char *x;
@@ -878,6 +882,7 @@ static void dfog_dyn_update(void) {
     for (uint64_t off = 2; off <= 13 && f >= off; off++) {
         uint64_t g = f - off;
         if (g <= g_dfog_dyn.last_g) break;
+        if (pano_full_frame(g)) { if (mtl_gpu_ms(g) > 0.0) { g_dfog_dyn.last_g = g; break; } continue; }   // a panorama picture's full-view frame is no load sample
         double gms = mtl_gpu_ms(g);
         if (gms > 0.0) {
             g_dfog_dyn.ema_ms = g_dfog_dyn.ema_ms > 0.0f ? g_dfog_dyn.ema_ms * 0.85f + (float)gms * 0.15f : (float)gms;
@@ -959,6 +964,11 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     if (day && !(src->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) { VRED_ONCE("depth fog day: src image not sampled: day haze off"); day = 0; }
     int wind = day && VKA_ENVF("DM_VK_DEPTH_FOG_WIND", 0.0) >= 0.5;
     if (wind && !(src->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) { VRED_ONCE("depth fog wind: src image not a transfer source: wind off"); wind = 0; }
+    // DM_OOT_PANO (vka_pano.h), by day: the frame's own camera and planes (a picture frame decodes its depth with the full far plane fdec); binding 4 holds zeros without it
+    float pub[20] = {0}, ppc[16], fdec = f; int pmode = day && pano_on() && (!g_pano.tried || g_pano.ok) ? pano_frame(&n, &f, &fdec, pub, ppc) : 0;
+    vka_span ubs;
+    if (!vka_scratch(sizeof pub, V.ub_align, &ubs)) { VRED_ONCE("depth fog: no staging for its camera block: not drawn"); dfog_drop(); return; }
+    memcpy(ubs.ptr, pub, sizeof pub);
     float anim_amt = 0.0f, anim_t = 0.0f, day_alpha = 0.06f;
     uint64_t t_now = (anim || day) ? now_ns() : 0;
     if (anim) {
@@ -997,7 +1007,9 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     vka_disp_settle(g_cb);
     // No render pass is open here (ndsr_bypass runs before vkCmdBeginRendering); upload noise & clear 1x1 avg once and always bind bindings 1+2, else disable depth fog completely.
     if (!g_dfog_n_up && !dfog_noise_upload()) { g_dfog_pipe = VK_NULL_HANDLE; dfog_drop(); return; }
+    if (pmode && !pano_init()) { pmode = 0; memset(ubs.ptr, 0, sizeof pub); }
     if (day) {
+        if (pmode) pano_gpu_pre();   // last picture's save, a clear or a loaded cell
         // B1: wait for scene colour + depth writes (and any prior fragment read of g_dfog_avg) before compute samples src & depth.
         vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                           VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
@@ -1006,12 +1018,13 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
         VkWriteDescriptorSet cwr[3] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &cii[0]},
                                        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &cii[1]},
                                        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 2, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &cii[2]}};
-        float pc_avg[4] = {day_alpha, n, f, vka_depth_zero() ? 0.0f : 1.0f};
+        float pc_avg[4] = {day_alpha, n, pmode ? fdec : f, vka_depth_zero() ? 0.0f : 1.0f};
         // Like nf_pass: vka_dyn_invalidate() at end of this pass clears g_pd[1].n = 0; subsequent game compute dispatches re-bind their own pipeline.
         vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_dfog_cpipe);
         vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_dfog_clay, 0, 3, cwr);
         vk.vkCmdPushConstants(g_cb, g_dfog_clay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc_avg, pc_avg);
         vk.vkCmdDispatch(g_cb, 1, 1, 1);
+        if (pmode) pano_gpu_post(cwr, pmode == 2 ? ppc : NULL);   // the picture (from the same src and depth), the average's readback
     }
     if (wind && dfog_wind_img((w + 1) / 2, (h + 1) / 2)) {
         // scene colour written (and last frame's fog draw done reading the copy) before the blit; the barrier below makes the copy visible to the fog draw
@@ -1031,15 +1044,18 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     VkRenderingAttachmentInfo a = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = cv, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = area, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &a};
     // binding 3 always bound (the noise when there is no copy); the copy goes through the linear repeat sampler, the shader clamps its coordinate
-    VkDescriptorImageInfo ii[4] = {{g_dfog_smp, dv, VK_IMAGE_LAYOUT_GENERAL}, {g_dfog_nsmp, g_dfog_nv, VK_IMAGE_LAYOUT_GENERAL}, {g_dfog_smp, g_dfog_avgv, VK_IMAGE_LAYOUT_GENERAL},
-                                   {g_dfog_nsmp, pf[17] > 0.5f ? g_dfog_w.v : g_dfog_nv, VK_IMAGE_LAYOUT_GENERAL}};
-    VkWriteDescriptorSet wr[4] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[0]},
+    VkDescriptorImageInfo ii[5] = {{g_dfog_smp, dv, VK_IMAGE_LAYOUT_GENERAL}, {g_dfog_nsmp, g_dfog_nv, VK_IMAGE_LAYOUT_GENERAL}, {g_dfog_smp, g_dfog_avgv, VK_IMAGE_LAYOUT_GENERAL},
+                                   {g_dfog_nsmp, pf[17] > 0.5f ? g_dfog_w.v : g_dfog_nv, VK_IMAGE_LAYOUT_GENERAL}, {g_dfog_nsmp, pmode ? g_pano.v : g_dfog_nv, VK_IMAGE_LAYOUT_GENERAL}};
+    VkDescriptorBufferInfo ubi = {ubs.buf, ubs.off, sizeof pub};
+    VkWriteDescriptorSet wr[6] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[0]},
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[1]},
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 2, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[2]},
-                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 3, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[3]}};
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 3, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[3]},
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 4, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &ubi},
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 5, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[4]}};
     vk.vkCmdBeginRendering(g_cb, &ri);
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
-    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dfog_lay, 0, 4, wr);
+    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dfog_lay, 0, 6, wr);
     vk.vkCmdPushConstants(g_cb, g_dfog_lay, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pv, pv);
     vk.vkCmdPushConstants(g_cb, g_dfog_lay, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof pf, pf);
     vk.vkCmdSetViewport(g_cb, 0, 1, &v); vk.vkCmdSetScissor(g_cb, 0, 1, &area);
@@ -2175,7 +2191,7 @@ static void peek_done(void *arg) {
         free(p);
     }
 }
-void vka_draw_peek_commit(uint64_t fence) { sb_peek *p = g_peek; g_peek = NULL; for (sb_peek *q = p; q; q = q->next) q->fence = fence; if (p) vka_after(fence, peek_done, p); }
+void vka_draw_peek_commit(uint64_t fence) { pano_commit(fence); sb_peek *p = g_peek; g_peek = NULL; for (sb_peek *q = p; q; q = q->next) q->fence = fence; if (p) vka_after(fence, peek_done, p); }
 // DM_VK_RANGE_WATCH=<hex addr>[+<hex bytes>] (diagnostic, default 16 bytes, at most 64): who writes those guest bytes, whatever the path (a storage binding, a store through a
 // loaded address, a copy, a fill, inline data). In DM_VK_RANGE_WATCH_FRAMES (default 3) frames from DM_VK_RANGE_WATCH_FROM, the GPU copies the range into a slot of its own
 // before the submission's first dispatch or transfer (vka_rw_pre) and after each one (vka_rw_point); once the submission is done, every step that changed the bytes is logged with its

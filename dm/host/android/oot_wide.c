@@ -62,7 +62,9 @@ void dm_oot_dyn_dist(float d) { uint32_t b; memcpy(&b, &d, 4); atomic_store_expl
 static ws_seen_t g_far_seen;   // projections whose far plane we wrote, and the value
 static ws_seen_t g_far_own;    // the same projections' own far plane (in the tangent field)
 static _Atomic unsigned g_far_logged;
+static _Atomic int g_full_cycle;   // DM_OOT_PANO: this camera update (from the param-20 gate to the next) draws with the game's own far plane, for one panorama picture
 static double far_distance(void) {
+    if (atomic_load_explicit(&g_full_cycle, memory_order_relaxed)) return 0;
     uint32_t db = atomic_load_explicit(&g_dyn_dist_bits, memory_order_relaxed);
     if (db) {
         float dv; memcpy(&dv, &db, 4);
@@ -161,6 +163,34 @@ static void lod_fix(uint64_t mgr) {
             param ? "" : " (no ModelLodParam of its own here: start coefficient only)");
     }
     pthread_mutex_unlock(&g_lod_lock);
+}
+
+// ---- camera for the panorama (DM_OOT_PANO, vka_pano.h) ----
+// At the param-20 gate (main+0x4c5340, x20 the projection) x19 is the camera update's owner: [x19+0x18] the view container, whose +0x10 is that projection and +0x08 the
+// sead::Camera, its view matrix (Matrix34f, rows right / up / back with the translation in the 4th column) at camera +0x08..+0x37, updated earlier in the same function
+// (disassembly in bcdec/ENTWURF-NEBEL-A8-2026-11-29.md 3.1). Taken only when the container names x20 and the rows are a rotation; forward is up x right (a right-handed
+// view looking down -z as sead's GL-style projection), the position -R^T t. Pushed with the planes the update leaves (after fix) and whether it was a full-view one.
+void dm_view_cam(const float *c, int full);   // vka_draw.c: right[3] up[3] forward[3] pos[3] tan aspect near far
+int dm_pano_full_now(void);                   // vka_draw.c: 1 = the panorama wants this camera update drawn with the game's own far plane
+static int pano_on(void) { const char *e = getenv("DM_OOT_PANO"); return e && atoi(e) > 0; }
+static void cam_read(const uint64_t *r) {
+    uint64_t view, prj, cam;
+    if (!r[19] || (r[19] & 7) || !r[20]) return;
+    memcpy(&view, (void *)(r[19] + 0x18), 8);
+    if (!view || (view & 7)) return;
+    memcpy(&prj, (void *)(view + 0x10), 8); memcpy(&cam, (void *)(view + 0x08), 8);
+    if (prj != r[20] || !cam || (cam & 7)) return;
+    float m[12], c[16];
+    memcpy(m, (void *)(cam + 0x08), sizeof m);
+    const float *R = m, *U = m + 4, *B = m + 8;
+    for (int i = 0; i < 3; i++) { const float *v = m + 4 * i; float l = v[0] * v[0] + v[1] * v[1] + v[2] * v[2]; if (!(l > 0.96f && l < 1.04f)) return; }
+    float det = R[0] * (U[1] * B[2] - U[2] * B[1]) - R[1] * (U[0] * B[2] - U[2] * B[0]) + R[2] * (U[0] * B[1] - U[1] * B[0]);
+    if (!(det > 0.95f && det < 1.05f)) return;
+    for (int i = 0; i < 3; i++) { c[i] = R[i]; c[3 + i] = U[i]; c[9 + i] = -(R[i] * m[3] + U[i] * m[7] + B[i] * m[11]); }
+    c[6] = U[1] * R[2] - U[2] * R[1]; c[7] = U[2] * R[0] - U[0] * R[2]; c[8] = U[0] * R[1] - U[1] * R[0];
+    c[12] = rdf(r[20] + P_TAN); c[13] = rdf(r[20] + P_ASPECT); c[14] = rdf(r[20] + P_NEAR); c[15] = rdf(r[20] + P_FAR);
+    if (!(c[12] > 0.01f && c[12] < 20.0f && c[13] > 0.1f && c[13] < 10.0f && c[14] > 0.0f && c[15] > c[14])) return;
+    dm_view_cam(c, atomic_load_explicit(&g_full_cycle, memory_order_relaxed));
 }
 
 // One projection, in place (the callbacks below; the unit test calls it through them)
@@ -267,7 +297,16 @@ static void thumb(uint64_t *r) {
 static void oot_wide_gate(uint64_t *r, int param) {
     if (param < 0) return;
     switch (param >> 5) {
-    case 0: if ((param & 31) <= 28) fix(r[param & 31]); break;
+    case 0:
+        if ((param & 31) == 20) {   // the camera update: a new cycle for the panorama's full-view request, its camera after the fix
+            int pano = pano_on() && !strcmp(dm_main_build(), OOT_MAIN_BUILD);
+            atomic_store_explicit(&g_full_cycle, pano && dm_pano_full_now(), memory_order_relaxed);
+            fix(r[20]);
+            if (pano) cam_read(r);
+            break;
+        }
+        if ((param & 31) <= 28) fix(r[param & 31]);
+        break;
     case 1: hud(r); break;
     case 2: movie(r); break;
     case 3: thumb(r); break;
