@@ -323,7 +323,7 @@ void mtl_pso_line(char *out, size_t n) {
     int k = snprintf(out, n, "%llu graphics + %llu compute pipelines (%llu failed, %llu compute (program, layout) pairs not made for shared memory, %llu on the frame path), %llu set layouts, %.0f ms creating", (unsigned long long)g_ngfx, (unsigned long long)g_ncs,
                      (unsigned long long)g_nfail, (unsigned long long)g_ncs_over, (unsigned long long)g_frame_made, (unsigned long long)g_nlayouts, g_create_ms);
     if (V.gpl && k > 0 && (size_t)k + 3 < n) { memcpy(out + k, "; ", 3); vka_gpl_line(out + k + 2, n - (size_t)k - 2); }
-    size_t o = strlen(out); char a[200]; vka_pso_async_line(a, sizeof a);
+    size_t o = strlen(out); char a[800]; vka_pso_async_line(a, sizeof a);
     if (a[0] && o + 2 < n) snprintf(out + o, n - o, "; %s", a);
 }
 
@@ -1331,6 +1331,7 @@ static as_job *g_as_head, **g_as_tail = &g_as_head; static pthread_mutex_t g_as_
 static _Atomic uint64_t g_as_queued, g_as_made, g_as_skips, g_as_ns, g_as_lat_max_ns; static _Atomic int g_as_depth, g_as_depth_max;
 static _Atomic int g_csw_busy;   // a compute compile a dispatch waits for, running on its own thread (DM_VK_CS_WAIT_MS, csw_wait)
 static _Atomic uint64_t g_csw_n, g_csw_late, g_csw_ns;   // dispatches that waited, those whose pipeline was not made in time, the frame's time waiting
+static _Atomic uint64_t g_gw_n, g_gw_late, g_gw_ns;   // draws that waited for their background pipeline (DM_VK_PSO_WAIT_MS, gfx_wait), those still skipped, the time
 // The queue's order (vka_psogate.h vkpg_take_oldest): the job of least predicted cost first, the oldest in its turn. DM_VK_PSO_ORDER=0 (restart): arrival order, as
 // before 2026-11-11. DM_VK_PSO_FAIR_MS (restart, 2000; 0 never): how long the oldest job waits before it takes turns with the cheapest. Under g_as_mu: g_as_credit (ns)
 static int g_as_order = -1; static uint64_t g_as_fair_ns; static int64_t g_as_credit; static uint64_t g_as_cheap_n, g_as_old_n, g_as_lat_cheap_ns, g_as_lat_old_ns;
@@ -1407,13 +1408,14 @@ void vka_pso_async_line(char *out, size_t n) {
     pthread_mutex_lock(&g_as_mu);
     uint64_t cn = g_as_cheap_n, on = g_as_old_n; double cl = cn ? g_as_lat_cheap_ns / 1e6 / cn : 0.0, ol = on ? g_as_lat_old_ns / 1e6 / on : 0.0;
     pthread_mutex_unlock(&g_as_mu);
-    snprintf(out, n, "asynchronous: %llu queued, %llu made (%.0f ms in all, longest wait from the miss %.0f ms), deepest queue %d, draws skipped waiting %llu, "
+    snprintf(out, n, "asynchronous: %llu queued, %llu made (%.0f ms in all, longest wait from the miss %.0f ms), deepest queue %d, draws skipped waiting %llu (%llu draws waited up to DM_VK_PSO_WAIT_MS, %llu of them skipped after all, %.0f ms in all), "
              "%llu made on the frame path for targets not drawn every frame; "
              "background compiles %d at once (%s), their gate held the frame's %.0f ms and the speculative ones %.0f ms; "
              "taken %s: %llu cheapest (mean wait %.0f ms), %llu oldest (mean wait %.0f ms); "
              "compute dispatches that waited for their pipeline %llu, %llu of them not made in time, %.0f ms in all (DM_VK_CS_WAIT_MS)",
              (unsigned long long)atomic_load(&g_as_queued), (unsigned long long)atomic_load(&g_as_made), atomic_load(&g_as_ns) / 1e6, atomic_load(&g_as_lat_max_ns) / 1e6,
-             atomic_load(&g_as_depth_max), (unsigned long long)atomic_load(&g_as_skips), (unsigned long long)atomic_load(&g_as_kept), atomic_load(&g_gate_slots), pso_overlap() ? "ungated: DM_VK_PREWARM_OVERLAP=1" : "by memory, DM_VK_PSO_SLOTS",
+             atomic_load(&g_as_depth_max), (unsigned long long)atomic_load(&g_as_skips),
+             (unsigned long long)atomic_load(&g_gw_n), (unsigned long long)atomic_load(&g_gw_late), atomic_load(&g_gw_ns) / 1e6, (unsigned long long)atomic_load(&g_as_kept), atomic_load(&g_gate_slots), pso_overlap() ? "ungated: DM_VK_PREWARM_OVERLAP=1" : "by memory, DM_VK_PSO_SLOTS",
              atomic_load(&g_gate_frame_wait_ns) / 1e6, atomic_load(&g_gate_spec_wait_ns) / 1e6,
              g_as_order ? "least cost first, the oldest in turn (DM_VK_PSO_ORDER)" : "in arrival order (DM_VK_PSO_ORDER=0)",
              (unsigned long long)cn, cl, (unsigned long long)on, ol,
@@ -1511,12 +1513,34 @@ static void gfx_build(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], con
     if (linked) opt_queue(g, sh, lay, k);
 }
 _Thread_local int vka_pso_wait;   // set by the pipeline calls of a draw or dispatch: the NULL they return is a pipeline still being made on the asynchronous threads (not a refusal), vka.h
+// DM_VK_PSO_WAIT_MS=<ms> (live; default 0 = skipped at once, as before): a draw whose pipeline is being made in the background (DM_VK_PSO_ASYNC) waits for it, at most
+// this long in all per frame and thread, before its draws are skipped. Ocarina of Time on PowerVR (2026-11-29): skipped wall and floor draws let the sky show through for
+// up to ~1 s when turning; most background builds took 1-30 ms, the long waits came from the queue (one slot with RAM saver Strong). 1 = made in time
+uint64_t vka_frame(void);
+static int gfx_wait(gval *g, long ms) {
+    static _Thread_local uint64_t fr = UINT64_MAX, left_ns;
+    uint64_t f = vka_frame(); if (f != fr) { fr = f; left_ns = (uint64_t)ms * 1000000ull; }
+    if (!left_ns) return 0;
+    uint64_t t0 = now_ns(); struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
+    dl.tv_sec += (time_t)(left_ns / 1000000000ull); dl.tv_nsec += (long)(left_ns % 1000000000ull); if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
+    pthread_mutex_lock(&g_mu);
+    while (__atomic_load_n(&g->busy, __ATOMIC_ACQUIRE)) if (pthread_cond_timedwait(&g_busy_cv, &g_mu, &dl) == ETIMEDOUT) break;
+    int ok = !g->busy;
+    pthread_mutex_unlock(&g_mu);
+    uint64_t d = now_ns() - t0; left_ns = d < left_ns ? left_ns - d : 0;
+    atomic_fetch_add(&g_gw_n, 1); atomic_fetch_add(&g_gw_ns, d); if (!ok) atomic_fetch_add(&g_gw_late, 1);
+    return ok;
+}
 static inline VkPipeline gval_use(gval *g) {
     vka_pso_wait = 0;
     if (!g) return VK_NULL_HANDLE;
     if (__atomic_load_n(&g->linked, __ATOMIC_ACQUIRE)) atomic_fetch_add_explicit(&g_hy_draws, 1, memory_order_relaxed);
     VkPipeline p = __atomic_load_n(&g->p, __ATOMIC_ACQUIRE);
-    if (!p && __atomic_load_n(&g->busy, __ATOMIC_ACQUIRE)) { atomic_fetch_add_explicit(&g_as_skips, 1, memory_order_relaxed); vka_pso_wait = 1; }
+    if (!p && __atomic_load_n(&g->busy, __ATOMIC_ACQUIRE)) {
+        long ms = VKA_ENV("DM_VK_PSO_WAIT_MS", 0);
+        if (ms > 0 && gfx_wait(g, ms)) p = __atomic_load_n(&g->p, __ATOMIC_ACQUIRE);
+        else { atomic_fetch_add_explicit(&g_as_skips, 1, memory_order_relaxed); vka_pso_wait = 1; }
+    }
     return p;
 }
 VkPipeline vka_gfx_pipeline(vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k) {
