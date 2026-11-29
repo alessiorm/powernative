@@ -2234,6 +2234,15 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
     if (throttle) vka_up_throttle();
     return im;
 }
+// The depth fog's scene depth: an image keeps the serial of the texture it was made for, and that texture's entry can go while other textures over the same storage keep the
+// image (Ocarina, M9 29.11.: by serial it was found in the first frames only, then the fog was off in every frame). Looked for among the live images, the serial guarding a reused address
+vka_img *vka_tex_acquire_live(const vka_img *p, uint64_t serial) {
+    vka_img *im = NULL; pthread_mutex_lock(&g_tmu);
+    for (int i = 0; p && i < g_nlive; i++) if (g_live[i] == p) { if (p->serial == serial) im = g_live[i]; break; }
+    if (!im) { smap_ent *e = map_get(serial); im = e ? e->im : NULL; }
+    if (im) { im->refs++; im->holds++; im->last_frame = vka_frame(); im->last_fence = vka_fence_last(); }
+    pthread_mutex_unlock(&g_tmu); return im;
+}
 vka_img *vka_tex_acquire(uint64_t serial) {
     pthread_mutex_lock(&g_tmu); smap_ent *e = map_get(serial); vka_img *im = e ? e->im : NULL; if (im) { im->refs++; im->holds++; im->last_frame = vka_frame(); im->last_fence = vka_fence_last(); } pthread_mutex_unlock(&g_tmu); return im;
 }
