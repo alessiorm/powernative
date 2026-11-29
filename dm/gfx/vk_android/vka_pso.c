@@ -1370,6 +1370,8 @@ static void *as_main(void *a) {
         int tok = gate_enter(1, gate_heavy(pre, j->cs ? NULL : j->sh[1]));   // the frame's: its draws (dispatches) are skipped until it is made, so it goes before the speculative ones
         gate_hold(tok, key);
         uint64_t t0 = now_ns();
+        setpriority(PRIO_PROCESS, 0, 10);   // back under the game's threads if a waiting draw raised it (gfx_wait)
+        if (!j->cs) { pthread_mutex_lock(&g_mu); j->g->tid = gettid(); pthread_mutex_unlock(&g_mu); }   // (for gfx_wait; pw stays 0, so busy_wait leaves it)
         if (j->cs) cs_build(j->g, j->sh[5], &j->lay, j->umask | j->smask ? vka_shader_img_module(j->sh[5], j->umask, j->smask) : vka_shader_cs_module(j->sh[5]), j->umask, j->smask, 0, 1);
         else gfx_build(j->g, j->len, j->sh, &j->lay, &j->k, 0, 1, j->t0);
         gate_leave(tok);
@@ -1524,6 +1526,8 @@ static int gfx_wait(gval *g, long ms) {
     uint64_t t0 = now_ns(); struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
     dl.tv_sec += (time_t)(left_ns / 1000000000ull); dl.tv_nsec += (long)(left_ns % 1000000000ull); if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
     pthread_mutex_lock(&g_mu);
+    // The builder runs at nice 10 (as_main): raised to this thread's priority while it is waited for, as busy_wait does; as_main puts itself back before its next job
+    if (g->busy && g->tid > 0) { errno = 0; int me = getpriority(PRIO_PROCESS, 0); if (!(me == -1 && errno)) setpriority(PRIO_PROCESS, (id_t)g->tid, me); }
     while (__atomic_load_n(&g->busy, __ATOMIC_ACQUIRE)) if (pthread_cond_timedwait(&g_busy_cv, &g_mu, &dl) == ETIMEDOUT) break;
     int ok = !g->busy;
     pthread_mutex_unlock(&g_mu);
