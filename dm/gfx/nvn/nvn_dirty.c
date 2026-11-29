@@ -273,6 +273,7 @@ static uint64_t (*_Atomic g_wb_done)(void), (*_Atomic g_wb_fence_of)(uint64_t), 
 static _Atomic uint64_t g_wb_faults, g_wb_waits, g_wb_wait_ns, g_wb_runs, g_wb_arms, g_wb_in, g_wb_out, g_wb_spared;   // spared: faults not waited for with DM_NVN_WB_SPANS
 static _Atomic uint64_t g_wb_tot_ns, g_wb_tot_pend_ns;   // never reset (vka_profile.c)
 uint64_t nvn_dirty_wait_totals(uint64_t *pend_ns) { *pend_ns = atomic_load_explicit(&g_wb_tot_pend_ns, memory_order_relaxed); return atomic_load_explicit(&g_wb_tot_ns, memory_order_relaxed); }
+static _Atomic uint64_t g_wb_cap, g_wb_capped;   // DM_NVN_WB_PRESENT_CAP: the fence a wait stops at (0 = none), set by nvn_dirty_wb_arm_cap; waits it shortened
 static _Atomic uint64_t g_wb_sub0_faults, g_wb_pend_waits, g_wb_pend_wait_ns, g_wb_pend_timeouts;   // S0/S1: faults hitting NVN_FENCE_PENDING (recording/unsubmitted), pending waits, timeouts (250 ms cap)
 static _Atomic uintptr_t g_wb_smp[8][3]; static _Atomic unsigned g_wb_nsmp;   // the first faults of a log period: address, the range it fell in (or 0), its end
 _Thread_local int nvn_dirty_wb_nowait;
@@ -492,11 +493,14 @@ static void wb_fault(uintptr_t a, int prot, const range_t *pr, uintptr_t rlo, ui
     if (in_range) atomic_fetch_or_explicit(&e->hot_pg, (uint16_t)(1u << ((a >> 12) & 15)), memory_order_release);
     if (prot) { atomic_fetch_add(prot == 2 ? &e->pwh : &e->pw, 1); atomic_store(&e->pwa, a); if (pr) { atomic_store(&e->pwb, pr->base); atomic_store(&e->pwe, pr->end); } }
     int was_pend = (f == NVN_FENCE_PENDING), timed_out = 0;
+    uint64_t cap = atomic_load_explicit(&g_wb_cap, memory_order_acquire);
+    if (cap && f != NVN_FENCE_PENDING && f > cap) { f = cap; atomic_fetch_add(&g_wb_capped, 1); }   // DM_NVN_WB_PRESENT_CAP: wait for the frame before, not this frame (a pending block first waits until recorded)
     uint64_t t0 = plat_abs_time();
     for (unsigned n = 1; ; n++) {
         if (f == NVN_FENCE_PENDING) {
             f = wb_resolve(fo, efo, rsub, esub, rgsub, egsub);
             if (!f) break;
+            if (cap && f != NVN_FENCE_PENDING && f > cap) { f = cap; atomic_fetch_add(&g_wb_capped, 1); }
         }
         if (f != NVN_FENCE_PENDING && done() >= f) break;
         if (!(n & 63) && (plat_abs_time() - t0) * g_tb.numer / g_tb.denom > 250000000ull) { timed_out = 1; break; }
@@ -528,7 +532,9 @@ static void wb_protect(const wb_ent *e) {   // under g_slot_mu: the block's NONE
 // before 2026-11-23 such a write released the page at once, without waiting for the GPU (4,000-7,400 pages per 128 answers in DKB). Only while answers arm it (the last within 0.5 s)
 static _Atomic uint64_t g_wb_last_arm;
 static int wb_recent(void) { uint64_t t = atomic_load_explicit(&g_wb_last_arm, memory_order_relaxed); return t && (plat_abs_time() - t) * g_tb.numer / g_tb.denom < 500000000ull; }
-void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t)) {
+void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t)) { nvn_dirty_wb_arm_cap(fence, probe, done, fence_of, 0); }
+void nvn_dirty_wb_arm_cap(uint64_t fence, int probe, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t), uint64_t cap) {
+    atomic_store_explicit(&g_wb_cap, cap, memory_order_release);   // before any page is protected below; 0 = waits exactly as before
     atomic_store_explicit(&g_wb_last_arm, plat_abs_time(), memory_order_relaxed);
     atomic_store(&g_wb_done, done); atomic_store(&g_wb_fence_of, fence_of); atomic_store(&g_wb_on, 1);
     { const char *sp = getenv("DM_NVN_WB_SPANS"), *sc = getenv("DM_NVN_SUBMIT_COPY");
@@ -557,8 +563,9 @@ void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_
             (unsigned long long)fence, (unsigned long long)atomic_exchange(&g_wb_runs, 0), (unsigned long long)atomic_exchange(&g_wb_faults, 0), (unsigned long long)w,
             w ? wn / 1e6 / (double)w : 0.0, wn / 1e6 / 128.0, nb, nh, atomic_load(&g_wb_full) ? " (table full)" : "");
         { uint64_t pw = atomic_exchange(&g_wb_pend_waits, 0), pwn = atomic_exchange(&g_wb_pend_wait_ns, 0), pt = atomic_exchange(&g_wb_pend_timeouts, 0);
-          if (early_on || pw || pt) LOG("write barrier early (DM_NVN_EARLY_READS): %llu pending waits (%.2f ms each, %.2f ms an answer), %llu timeouts (250 ms cap)",
-              (unsigned long long)pw, pw ? pwn / 1e6 / (double)pw : 0.0, pwn / 1e6 / 128.0, (unsigned long long)pt); }
+          uint64_t cw = atomic_exchange(&g_wb_capped, 0);
+          if (early_on || pw || pt) LOG("write barrier early (DM_NVN_EARLY_READS): %llu pending waits (%.2f ms each, %.2f ms an answer), %llu timeouts (250 ms cap), %llu waits capped at the frame before (DM_NVN_WB_PRESENT_CAP, fence %llu)",
+              (unsigned long long)pw, pw ? pwn / 1e6 / (double)pw : 0.0, pwn / 1e6 / 128.0, (unsigned long long)pt, (unsigned long long)cw, (unsigned long long)atomic_load(&g_wb_cap)); }
         LOG("write barrier (DM_NVN_WB): faults in a range read in place %llu, beside one in its 64 KB block %llu; not waited for (DM_NVN_WB_SPANS=%d) %llu", (unsigned long long)atomic_exchange(&g_wb_in, 0), (unsigned long long)atomic_exchange(&g_wb_out, 0),
             atomic_load(&g_wb_spans), (unsigned long long)atomic_exchange(&g_wb_spared, 0));
         { uint64_t gf = atomic_exchange(&g_wb_ring_gwo_faults, 0), gw = atomic_exchange(&g_wb_ring_gwo_waits, 0), gwn = atomic_exchange(&g_wb_ring_gwo_wait_ns, 0);

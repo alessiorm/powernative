@@ -63,7 +63,27 @@ static uint64_t nq_seq_fence(uint64_t seq) {   // signal-safe: NVN_FENCE_PENDING
     if (atomic_load_explicit(&g_nq_seqf[k].seq, memory_order_acquire) != seq) return 0;
     return atomic_load_explicit(&g_nq_seqf[k].fence, memory_order_acquire);
 }
-static _Atomic uint64_t g_nq_se_frame;   // last game frame where SYNC_EARLY armed the write barrier (avoids double-arming at present)
+static _Atomic uint64_t g_nq_se_frame;
+// DM_NVN_WB_PRESENT_CAP: the last fence submitted before each of the last two presents (nq_worker), by the present's game frame
+static struct { _Atomic uint64_t frame, fence; } g_nq_pcap[2];
+static _Atomic unsigned g_nq_pcap_n;
+static void nq_pcap_note(uint64_t frame, uint64_t fence) {   // the worker only
+    unsigned k = atomic_fetch_add_explicit(&g_nq_pcap_n, 1, memory_order_relaxed) & 1;
+    atomic_store_explicit(&g_nq_pcap[k].frame, UINT64_MAX, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+    atomic_store_explicit(&g_nq_pcap[k].fence, fence, memory_order_relaxed);
+    atomic_store_explicit(&g_nq_pcap[k].frame, frame, memory_order_release);
+}
+static uint64_t nq_pcap_before(uint64_t frame) {   // the fence of the newest present recorded for a frame before frame, 0 if none (no cap)
+    uint64_t best = 0, bf = 0;
+    for (int k = 0; k < 2; k++) {
+        uint64_t f1 = atomic_load_explicit(&g_nq_pcap[k].frame, memory_order_acquire), fe = atomic_load_explicit(&g_nq_pcap[k].fence, memory_order_relaxed);
+        atomic_thread_fence(memory_order_acquire);
+        if (f1 == UINT64_MAX || f1 >= frame || f1 != atomic_load_explicit(&g_nq_pcap[k].frame, memory_order_relaxed)) continue;   // being written, or this frame's
+        if (!best || f1 > bf) { best = fe; bf = f1; }
+    }
+    return best;
+}   // last game frame where SYNC_EARLY armed the write barrier (avoids double-arming at present)
 // Linear-RT submit ring (DM_NVN_EARLY_READS + DM_NVN_EARLY_WB): jobs with a linear render target, matched by frame before at early answer
 static struct { _Atomic uint64_t frame, seq; } g_nq_lrt[16];
 static _Atomic unsigned g_nq_lrt_n;
@@ -803,7 +823,7 @@ static void *nq_worker(void *unused) {
                 mtl_exec_rest(NULL,0); mtl_exec(n->bytes); fence=mtl_sub_commit();
             } else {
                 nvn_cap_present(&n->texture,n->crop);
-                present=mtl_present(&n->texture,n->period,n->crop); mtl_tex_unpin(n->texture.serial);
+                present=mtl_present(&n->texture,n->period,n->crop); mtl_tex_unpin(n->texture.serial); nq_pcap_note(j->frame,mtl_last_fence());
             }
             nq_cost_end(cost); gfx_leave(); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
         }
@@ -1068,7 +1088,9 @@ uint64_t nvn_queue_present(queue_t *q,const tex_t *t,double period,const int cro
           if(se && *se=='1') { static uint64_t pf_n; if((++pf_n & 127)==0) LOG("write barrier present fallback (DM_NVN_SYNC_EARLY=1): %llu frames hit present-arm instead of age==1 (frame %llu, last se_frame %llu)", (unsigned long long)pf_n, (unsigned long long)fr, (unsigned long long)sef); }
           uint64_t vka_sub_fence(uint64_t);
           nvn_dirty_wb_set_early_fn(vka_done, nq_seq_fence); nvn_dirty_wb_early_set(1);
-          nvn_dirty_wb_arm(0, nq_wb_probe_now(1, 0), vka_done, vka_sub_fence);
+          // DM_NVN_WB_PRESENT_CAP=1 (live, default 0): a held write waits at most for the frame before's last fence (the game waited for this frame itself, no early answer), a pending block until recorded
+          const char *pc=getenv("DM_NVN_WB_PRESENT_CAP");
+          nvn_dirty_wb_arm_cap(0, nq_wb_probe_now(1, 0), vka_done, vka_sub_fence, pc && *pc=='1' ? nq_pcap_before(fr) : 0);
       } }
 #endif
     return ticket;
@@ -1128,6 +1150,11 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
     }
     uint64_t start=now_ns(),fence=0; pthread_mutex_lock(&nq_mu);
     int64_t age=-1; if(s->fenced==3) age=(int64_t)dm_nvn_frame_count()-(int64_t)((nq_receipt *)(uintptr_t)s->fence)->frame;
+    // DM_NVN_SYNC_AGELOG=1 (live, default 0): the game's waits by fence age and timeout (0 / >0), a line every 128 game frames (under nq_mu)
+    { const char *al=getenv("DM_NVN_SYNC_AGELOG"); static uint64_t c[4][2], f0;
+      if(al && *al=='1') { uint64_t fr=dm_nvn_frame_count(); c[age<0?3:age>2?2:(int)age][timeout!=0]++; if(!f0 || fr<f0) f0=fr;
+        if(fr-f0>=128) { LOG("sync wait ages (DM_NVN_SYNC_AGELOG) over %llu frames, timeout 0/>0: age 0 %llu/%llu, age 1 %llu/%llu, age 2+ %llu/%llu, physical %llu/%llu",(unsigned long long)(fr-f0),
+            (unsigned long long)c[0][0],(unsigned long long)c[0][1],(unsigned long long)c[1][0],(unsigned long long)c[1][1],(unsigned long long)c[2][0],(unsigned long long)c[2][1],(unsigned long long)c[3][0],(unsigned long long)c[3][1]); memset(c,0,sizeof c); f0=fr; } } }
     while(!nq_sync_encoded(s,&fence)) {
         uint64_t elapsed=now_ns()-start; if(timeout!=UINT64_MAX && elapsed>=timeout) { pthread_mutex_unlock(&nq_mu); return 0; }
         if(timeout==UINT64_MAX) pthread_cond_wait(&nq_cv,&nq_mu);

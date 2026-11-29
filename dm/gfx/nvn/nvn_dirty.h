@@ -28,6 +28,7 @@ void nvn_dirty_slot_stats(int *live, int *used_slots, uint64_t *adds_total); // 
 // Write barrier for DM_NVN_SYNC_EARLY (DM_NVN_WB): blocks the replay reads in place stay read-only while their submission is on the GPU; a write waits for it (nvn_dirty.c)
 #define NVN_FENCE_PENDING UINT64_MAX                                // returned by fence_of(sub) while a submission is still being recorded / not yet handed to the GPU
 void nvn_dirty_wb_arm(uint64_t fence, int probe, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t sub));   // at an early answer for fence
+void nvn_dirty_wb_arm_cap(uint64_t fence, int probe, uint64_t (*done)(void), uint64_t (*fence_of)(uint64_t sub), uint64_t cap);   // the same; cap != 0: a held write waits at most for fence cap (DM_NVN_WB_PRESENT_CAP)
 void nvn_dirty_wb_read(const void *addr, size_t len, uint64_t sub);   // the replay binds [addr, addr + len) in place in submission sub
 enum { WBK_UNKNOWN, WBK_UNIFORM, WBK_STORAGE, WBK_VERTEX, WBK_INDEX, WBK_INDIRECT, WBK_COPYSRC, WBK_TEXBUF, WBK_N };   // what a read in place is (DM_NVN_WB_CENSUS)
 void nvn_dirty_wb_read_k(const void *addr, size_t len, uint64_t sub, int kind);   // the same, with what it is
