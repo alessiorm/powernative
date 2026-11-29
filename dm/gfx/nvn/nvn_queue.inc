@@ -1099,9 +1099,11 @@ void nvn_queue_fence(queue_t *q,sync_t *s) {
 // A line every ~5 s. Donkey Kong Bananza's heavy area (2026-11-16): ~25 ms a frame of fence waits in a 59 ms frame, the GPU idle 75-80 % of it: which fence the game waits on
 // decides whether its signal can come earlier
 static struct { uint64_t n[5], enc[5], gpu[5], t0; struct { char nm[17]; uint64_t ns; } th[8]; int nth; } nq_sw; static pthread_mutex_t nq_sw_mu=PTHREAD_MUTEX_INITIALIZER;
-static int nq_sw_on(void) { const char *e=getenv("DM_NVN_SYNCLOG"); return e && *e && atoi(e)!=0; }
+static int nq_sw_on(void) { const char *e=getenv("DM_NVN_SYNCLOG"), *p=getenv("DM_PROFILE"); return (e && *e && atoi(e)!=0) || (p && atoi(p)!=0); }   // (DM_PROFILE: the waits are timed for vka_profile.c, which also prints the SYNCLOG lines)
+static _Atomic uint64_t nq_sw_tot; uint64_t nvn_sync_wait_total(void) { return atomic_load_explicit(&nq_sw_tot,memory_order_relaxed); }   // never reset
 static void nq_sw_note(int age,uint64_t enc,uint64_t gpu) {
     int k=age==-2?4:age<0?3:age>2?2:age; char nm[17]=""; prctl(PR_GET_NAME,nm,0,0,0); nm[15]=0;
+    atomic_fetch_add_explicit(&nq_sw_tot,enc+gpu,memory_order_relaxed);
     pthread_mutex_lock(&nq_sw_mu);
     uint64_t now=now_ns(); if(!nq_sw.t0) nq_sw.t0=now;
     nq_sw.n[k]++; nq_sw.enc[k]+=enc; nq_sw.gpu[k]+=gpu;

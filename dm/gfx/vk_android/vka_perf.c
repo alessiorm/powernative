@@ -166,7 +166,7 @@ static int64_t span_target(double period_s, int pct) {
     return p * pct / 100;
 }
 uint64_t vka_floor_span_of(uint64_t f); uint64_t vka_frame_start_ns(uint64_t f); uint64_t now_ns(void);
-static void pace_tick(double period_s);
+static void pace_tick(double period_s); void vka_profile_tick(void);
 // Android Game Mode (GameManager.getGameMode()): 0 unsupported, 1 standard, 2 performance, 3 battery.
 // Updates arrive on the UI thread (onResume); the replay thread syncs cached ADPF overrides without per-frame getenv churn.
 static _Atomic int g_android_game_mode, g_game_mode_perf, g_game_mode_logged = -1;
@@ -276,14 +276,14 @@ void vka_perf_frame(double period_s) {
 // panel's refresh show whether the panel runs below the game's rate (vka_present.c frame_rate, DM_VK_FRAME_RATE_HOLD)
 void vka_worker_waits(uint64_t *room_ns, uint64_t *sub_ns); uint64_t vka_worker_sub_cpu(void); void mtl_stats(uint64_t *passes, uint64_t *draws);
 const char *vka_floor_state(int *pct, int *res); void vka_present_rates(int *fps, double *hz);
-static int pace_thermal(float *headroom) {   // the thermal status (-1: not available) and the headroom (NaN when the platform has none)
+int pace_thermal(float *headroom) {   // the thermal status (-1: not available) and the headroom (NaN when the platform has none)
     static int looked; static void *mgr; static int (*st)(void *); static float (*hr)(void *, int);
     if (!looked) { looked = 1; void *h = dlopen("libandroid.so", RTLD_NOW); void *(*acq)(void) = h ? (void *(*)(void))dlsym(h, "AThermal_acquireManager") : NULL;
                    if (acq) { mgr = acq(); st = (int (*)(void *))dlsym(h, "AThermal_getCurrentThermalStatus"); hr = (float (*)(void *, int))dlsym(h, "AThermal_getThermalHeadroom"); } }
     *headroom = mgr && hr ? hr(mgr, 0) : __builtin_nanf("");
     return mgr && st ? st(mgr) : -1;
 }
-static void pace_cpu(char *b, size_t n) {   // "now/cap" MHz of each cpufreq policy
+void pace_cpu(char *b, size_t n) {   // "now/cap" MHz of each cpufreq policy
     size_t o = 0; b[0] = 0;
     for (int k = 0; k < 16 && o < n; k++) {
         char p[96]; unsigned long cur = 0, max = 0; FILE *f;
@@ -296,7 +296,7 @@ static void pace_cpu(char *b, size_t n) {   // "now/cap" MHz of each cpufreq pol
 // "now/cap" MHz of the GPU (KGSL: gpuclk and max_gpuclk in Hz, the cap lowered by thermal limits; else devfreq's cur_freq / max_freq), "not readable" where neither is.
 // With the CPU's it tells a frame held by a clock cap (Forgejo #224, #248, #264: CPU caps of 1.7-2.0 GHz on a Galaxy S25 with Qualcomm's driver while the GPU clock floor
 // asked for its highest clock) from one that is not
-static void pace_gpu(char *b, size_t n) {
+void pace_gpu(char *b, size_t n) {
     static const char *const pp[2][2] = {{"/sys/class/kgsl/kgsl-3d0/gpuclk", "/sys/class/kgsl/kgsl-3d0/max_gpuclk"}, {"/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq", "/sys/class/kgsl/kgsl-3d0/devfreq/max_freq"}};
     for (int k = 0; k < 2; k++) {
         unsigned long cur = 0, max = 0; FILE *f;
@@ -349,6 +349,7 @@ static void pace_cost(uint64_t f, double nf, uint64_t draws, double rec_ms) {
 }
 static void pace_tick(double period_s) {
     static vkpace P; static uint64_t sampled;
+    vka_profile_tick();   // DM_PROFILE (vka_profile.c): independent of DM_VK_PACE_LOG
     int ms = VKA_ENV("DM_VK_PACE_LOG", 5000); if (ms <= 0) return;
     uint64_t now = now_ns(), f = vka_frame(), draws = 0, rec = 0, cpu = vka_worker_sub_cpu(); mtl_stats(NULL, &draws); vka_worker_waits(NULL, &rec);
     if (!P.t0) { vkpace_reset(&P, now, f, draws, rec, cpu); sampled = f > 10 ? f - 10 : 0; return; }   // (sampled <= f - 10 from here on: the catch-up below cannot wrap)

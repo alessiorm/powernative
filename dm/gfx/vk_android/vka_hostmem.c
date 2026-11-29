@@ -44,7 +44,8 @@ ONE(vkAllocateMemory, VKO_MEMORY, VkDeviceMemory, VkMemoryAllocateInfo)  GONE(vk
 GONE(vkDestroyPipeline, VKO_PIPELINE, VkPipeline)
 #undef ONE
 #undef GONE
-static void pipes_made(uint32_t n, const VkPipeline *p) { int64_t k = 0; for (uint32_t i = 0; i < n; i++) k += p[i] != VK_NULL_HANDLE; vko_made(&g_vo, VKO_PIPELINE, k); }
+_Atomic uint64_t vka_pipes_total;   // pipelines ever made (vka_profile.c)
+static void pipes_made(uint32_t n, const VkPipeline *p) { int64_t k = 0; for (uint32_t i = 0; i < n; i++) k += p[i] != VK_NULL_HANDLE; vko_made(&g_vo, VKO_PIPELINE, k); atomic_fetch_add_explicit(&vka_pipes_total, (uint64_t)k, memory_order_relaxed); }
 static VkResult VKAPI_CALL w_vkCreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *p) {
     VkResult r = nx_vkCreateGraphicsPipelines(d, c, n, ci, a, p); if (r >= 0) pipes_made(n, p); return r; }   // (a failed one is VK_NULL_HANDLE; PIPELINE_COMPILE_REQUIRED is > 0)
 static VkResult VKAPI_CALL w_vkCreateComputePipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *p) {

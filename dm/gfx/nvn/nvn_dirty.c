@@ -271,6 +271,8 @@ static inline int wb_is_ignored(uintptr_t a) {
 }
 static uint64_t (*_Atomic g_wb_done)(void), (*_Atomic g_wb_fence_of)(uint64_t), (*_Atomic g_wb_early_fence_of)(uint64_t);
 static _Atomic uint64_t g_wb_faults, g_wb_waits, g_wb_wait_ns, g_wb_runs, g_wb_arms, g_wb_in, g_wb_out, g_wb_spared;   // spared: faults not waited for with DM_NVN_WB_SPANS
+static _Atomic uint64_t g_wb_tot_ns, g_wb_tot_pend_ns;   // never reset (vka_profile.c)
+uint64_t nvn_dirty_wait_totals(uint64_t *pend_ns) { *pend_ns = atomic_load_explicit(&g_wb_tot_pend_ns, memory_order_relaxed); return atomic_load_explicit(&g_wb_tot_ns, memory_order_relaxed); }
 static _Atomic uint64_t g_wb_sub0_faults, g_wb_pend_waits, g_wb_pend_wait_ns, g_wb_pend_timeouts;   // S0/S1: faults hitting NVN_FENCE_PENDING (recording/unsubmitted), pending waits, timeouts (250 ms cap)
 static _Atomic uintptr_t g_wb_smp[8][3]; static _Atomic unsigned g_wb_nsmp;   // the first faults of a log period: address, the range it fell in (or 0), its end
 _Thread_local int nvn_dirty_wb_nowait;
@@ -501,8 +503,8 @@ static void wb_fault(uintptr_t a, int prot, const range_t *pr, uintptr_t rlo, ui
         sched_yield();
     }
     uint64_t wns = (plat_abs_time() - t0) * g_tb.numer / g_tb.denom;
-    atomic_fetch_add(&g_wb_waits, 1); atomic_fetch_add(&g_wb_wait_ns, wns);
-    if (was_pend) { atomic_fetch_add(&g_wb_pend_waits, 1); atomic_fetch_add(&g_wb_pend_wait_ns, wns); if (timed_out) atomic_fetch_add(&g_wb_pend_timeouts, 1); }
+    atomic_fetch_add(&g_wb_waits, 1); atomic_fetch_add(&g_wb_wait_ns, wns); atomic_fetch_add(&g_wb_tot_ns, wns);
+    if (was_pend) { atomic_fetch_add(&g_wb_tot_pend_ns, wns); atomic_fetch_add(&g_wb_pend_waits, 1); atomic_fetch_add(&g_wb_pend_wait_ns, wns); if (timed_out) atomic_fetch_add(&g_wb_pend_timeouts, 1); }
     if (cs && gwo) { atomic_fetch_add(&g_wb_ring_gwo_waits, 1); atomic_fetch_add(&g_wb_ring_gwo_wait_ns, wns); }
 }
 static void wb_protect(const wb_ent *e) {   // under g_slot_mu: the block's NONE pages in the range holding its address -> WB
@@ -660,7 +662,8 @@ static int gw_fault(uintptr_t a, int is_write, void *uc) {   // signal-safe: ato
         }
     }
     uint64_t wns = (plat_abs_time() - t0) * g_tb.numer / g_tb.denom; atomic_fetch_add(&g_gw_wns, wns);
-    if (was_pend && early_on) { atomic_fetch_add(&g_wb_pend_waits, 1); atomic_fetch_add(&g_wb_pend_wait_ns, wns); if (timed_out) atomic_fetch_add(&g_wb_pend_timeouts, 1); }
+    atomic_fetch_add(&g_wb_tot_ns, wns);
+    if (was_pend && early_on) { atomic_fetch_add(&g_wb_tot_pend_ns, wns); atomic_fetch_add(&g_wb_pend_waits, 1); atomic_fetch_add(&g_wb_pend_wait_ns, wns); if (timed_out) atomic_fetch_add(&g_wb_pend_timeouts, 1); }
     unsigned j = atomic_fetch_add(&g_gw_nsmp, 1);
     if (j < 8) { atomic_store(&g_gw_smp[j][0], a); atomic_store(&g_gw_smp[j][1], (uintptr_t)is_write); atomic_store(&g_gw_smp[j][2], pc); atomic_store(&g_gw_smp[j][3], (uintptr_t)pos);
                  atomic_store(&g_gw_smp[j][4], e ? (uintptr_t)atomic_load(&e->gkey) : 0); atomic_store(&g_gw_smp[j][5], (uintptr_t)(wns / 1000)); }
