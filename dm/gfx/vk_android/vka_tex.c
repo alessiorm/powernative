@@ -3374,6 +3374,7 @@ VkImageView vka_tex_id_view_rec(int id, VkCommandBuffer cb, uint8_t dim, int sto
     uint32_t gen = atomic_load_explicit(&g_tgen, memory_order_acquire), ver = g_tver ? atomic_load_explicit(&g_tver[id], memory_order_acquire) : 0;
     vka_img *im = NULL; int cls = 0; VkImageView v = id_view(id, cb, dim, 0, &im, VK_FORMAT_UNDEFINED, &cls);
     if (im) {
+        vka_dc_note_read(im, im->aspect);   // (the memo's hit notes it too: a miss was not seen by the DM_VK_STORE_DC tracker)
         uint64_t f = g_rec_active ? g_rec_frame : vka_frame(), fn = g_rec_active ? g_rec_fence : vka_fence_last();
         if (im->last_frame != f) im->last_frame = f;
         if (im->last_fence != fn) im->last_fence = fn;

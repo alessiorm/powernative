@@ -1348,6 +1348,8 @@ static int open_draw_covers(const vka_dstate *d, uint32_t w, uint32_t h, const p
 }
 // Tracks cross-frame liveness of depth/stencil (and optional color) attachments for DM_VK_STORE_DC=5/6 (single recording thread).
 static uint64_t g_sdc_unexpected;
+// The tracker's mode: DM_VK_STORE_DC, or 6 while DM_VK_STORE_DC_SEL bit 4 asks for it (classes chosen in rp_begin)
+static int dc_track(void) { int m = VKA_ENV("DM_VK_STORE_DC", 0); return m >= 5 ? m : (VKA_ENV("DM_VK_STORE_DC_SEL", 0) & 16) ? 6 : m; }
 static void dc_roll(vka_img *im, uint64_t cf, int rd, int rs, int rc) {
     if (im->dc_frame_cur && im->dc_cur_writes > 0) {
         uint32_t last = im->dc_cur_writes - 1;
@@ -1378,7 +1380,7 @@ static void dc_roll(vka_img *im, uint64_t cf, int rd, int rs, int rc) {
 
 void vka_dc_note_read(vka_img *im, VkImageAspectFlags asp) {
     if (!im) return;
-    int mode = VKA_ENV("DM_VK_STORE_DC", 0);
+    int mode = dc_track();
     if (mode < 5) return;
     if (im->par) im = im->par;
     if (im->f.kind < 3 && mode < 6) return;
@@ -1396,10 +1398,10 @@ void vka_dc_note_read(vka_img *im, VkImageAspectFlags asp) {
 }
 
 void vka_dc_note_clear(vka_img *im, VkImageAspectFlags asp, int whole) {
-    if (!im || VKA_ENV("DM_VK_STORE_DC", 0) < 5) return;
+    if (!im || dc_track() < 5) return;
     if (!whole) { vka_dc_note_read(im, asp); return; }
     if (im->par) im = im->par;
-    if (im->f.kind < 3 && VKA_ENV("DM_VK_STORE_DC", 0) < 6) return;
+    if (im->f.kind < 3 && dc_track() < 6) return;
     uint64_t cf = vka_frame();
     if (im->dc_frame_cur != cf) dc_roll(im, cf, 0, 0, 0);
     if (asp & VK_IMAGE_ASPECT_DEPTH_BIT) im->dc_cur_tail_disc &= (uint8_t)~1u;
@@ -1415,7 +1417,7 @@ void vka_dc_pfb_hit(vka_img *im, uint64_t frame) {
 
 static uint32_t dc_liveness_mask(uint64_t cf, int mode, int n, const VkRenderingAttachmentInfo *ca,
                                  const VkRenderingAttachmentInfo *dp, const VkRenderingAttachmentInfo *sp,
-                                 vka_img *const s_im[9], const p_set_rt *rt, int has_rt, int nlate, int area_cut, int nbc) {
+                                 vka_img *const s_im[9], const p_set_rt *rt, int has_rt, int nlate, int area_cut, int nbc, uint32_t allow) {
     uint32_t mask = 0;
     int pfb_on = vka_pfb_layout() != VK_NULL_HANDLE;
     if ((dp || sp) && s_im[8]) {
@@ -1437,11 +1439,11 @@ static uint32_t dc_liveness_mask(uint64_t cf, int mode, int n, const VkRendering
                  dim->dc_prev_writes > 0 && idx < dim->dc_prev_writes && dim->dc_prev_writes == dim->dc_prev2_writes &&
                  dim->dc_prev_req_d == dim->dc_prev2_req_d && dim->dc_prev_req_s == dim->dc_prev2_req_s;
         if (ok) {
-            if (dp && !(dim->dc_prev_req_d >> idx & 1)) {
+            if (dp && (allow >> 8 & 1) && !(dim->dc_prev_req_d >> idx & 1)) {
                 mask |= 1u << 8; dim->dc_cur_disc_d |= 1ull << idx;
                 if (idx == dim->dc_prev_writes - 1) dim->dc_cur_tail_disc |= 1;
             }
-            if (sp && !(dim->dc_prev_req_s >> idx & 1)) {
+            if (sp && (allow >> 9 & 1) && !(dim->dc_prev_req_s >> idx & 1)) {
                 mask |= 1u << 9; dim->dc_cur_disc_s |= 1ull << idx;
                 if (idx == dim->dc_prev_writes - 1) dim->dc_cur_tail_disc |= 2;
             }
@@ -1465,13 +1467,34 @@ static uint32_t dc_liveness_mask(uint64_t cf, int mode, int n, const VkRendering
                      cim->dc_pfb_read_until < cf && (pfb_on || !cim->in_pool) &&
                      cim->dc_prev_writes > 0 && idx < cim->dc_prev_writes && cim->dc_prev_writes == cim->dc_prev2_writes &&
                      cim->dc_prev_req_c == cim->dc_prev2_req_c;
-            if (ok && !(cim->dc_prev_req_c >> idx & 1)) {
+            if (ok && (allow >> i & 1) && !(cim->dc_prev_req_c >> idx & 1)) {
                 mask |= 1u << i; cim->dc_cur_disc_c |= 1ull << idx;
                 if (idx == cim->dc_prev_writes - 1) cim->dc_cur_tail_disc |= 4;
             }
         }
     }
     return mask;
+}
+
+// DM_VK_STORE_DC_SEL (live, default 0; only with DM_VK_STORE_DC=0): STORE_OP_DONT_CARE by attachment class, to bisect DM_VK_STORE_DC=3's gain and its broken picture.
+// Classes: a (bit 0) depth/stencil of the other passes (the scene's), b (bit 1) non-swapchain colour, c (bit 2) helpers: MSAA or both sides < 256 (probes, the 199x112
+// chain), d (bit 3) depth of a depth-only square pass (shadow maps). Without bit 4 the chosen classes are forced blind (upper bound, breaks what is read later); with
+// bit 4 only where the frame tracker (DM_VK_STORE_DC=6's) saw no read of that write in the two frames before (bits 0-3 none: all classes): per attachment and aspect, a write
+// whose content no later texture read, copy / blit source or LOAD_OP_LOAD met before its next write (CLEAR / DONT_CARE load) or the next frame. Swapchain images never
+static uint64_t g_sel_n[4], g_sel_b[4];
+static uint32_t dc_sel_mask(int sel, uint64_t cf, int n, const VkRenderingAttachmentInfo *ca, const VkRenderingAttachmentInfo *dp, const VkRenderingAttachmentInfo *sp,
+                            vka_img *const s_im[9], const p_set_rt *rt, int has_rt, int nlate, uint32_t w, uint32_t h, uint32_t samples, int cls[10]) {
+    int nc = 0; for (int i = 0; i < n; i++) if (ca[i].imageView) nc++;
+    int help = samples > 1 || (w < 256 && h < 256);
+    uint32_t want = (sel & 15) ? (uint32_t)sel & 15 : 15, allow = 0;
+    for (int i = 0; i < n && i < 8; i++) {
+        cls[i] = help ? 2 : 1;
+        if (ca[i].imageView && has_rt && rt->color[i] && !vka_is_window_tex(rt->color[i]->serial) && (want >> cls[i] & 1)) allow |= 1u << i;
+    }
+    cls[8] = cls[9] = help ? 2 : !nc && w == h ? 3 : 0;
+    if ((dp || sp) && (want >> cls[8] & 1)) allow |= (dp && !(sel & 32) ? 1u << 8 : 0) | (sp ? 1u << 9 : 0);   // bit 5: the stencil only (depth often read later, stencil rarely)
+    if (!(sel & 16)) return allow;
+    return dc_liveness_mask(cf, 6, n, ca, dp, sp, s_im, rt, has_rt, nlate, R.area_cut, R.nbc, allow);
 }
 
 // Whether the pass's draws may be skipped while their pipeline is made in the background (DM_VK_PSO_ASYNC, vka_pso.c vka_pso_redrawn): only when the game drew every one of
@@ -1616,9 +1639,12 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
     vka_tex_feedback(fb_im, fb_lv, nfb);
     uint64_t dc_cf = vka_frame();
     for (int fi = 0; fi < nfb; fi++) if (fb_im[fi] && fb_im[fi]->dc_seen_frame != dc_cf) { fb_im[fi]->dc_seen_frame = dc_cf; if (fb_im[fi]->dc_frames < 255) fb_im[fi]->dc_frames++; }
-    int dc_mode = VKA_ENV("DM_VK_STORE_DC", 0);
-    uint32_t dc_mask = dc_mode >= 5 ? dc_liveness_mask(dc_cf, dc_mode, n, ca, dp, sp, s_im, rt, has_rt, nlate, R.area_cut, R.nbc) : vka_exec_store_dc(rt, has_rt, w, h);
+    int dc_mode = VKA_ENV("DM_VK_STORE_DC", 0), dc_sel = dc_mode ? 0 : VKA_ENV("DM_VK_STORE_DC_SEL", 0);
+    uint32_t dc_mask = dc_mode >= 5 ? dc_liveness_mask(dc_cf, dc_mode, n, ca, dp, sp, s_im, rt, has_rt, nlate, R.area_cut, R.nbc, 0x3ffu) : vka_exec_store_dc(rt, has_rt, w, h);
+    int dc_cls[10]; if (dc_sel) dc_mask = dc_sel_mask(dc_sel, dc_cf, n, ca, dp, sp, s_im, rt, has_rt, nlate, w, h, R.samples, dc_cls);
     if (R.nbc) dc_mask &= ~0xffu;
+    if (dc_sel && dc_mask) for (int i = 0; i < 10; i++) if ((dc_mask >> i & 1) && (i < 8 ? i < n && ca[i].imageView : i == 8 ? dp != NULL : sp && !(dp && (dc_mask >> 8 & 1)))) {
+        const vka_img *im = s_im[i < 8 ? i : 8]; g_sel_n[dc_cls[i]]++; g_sel_b[dc_cls[i]] += (uint64_t)w * h * layers * R.samples * (im ? im->f.bpb : 4); }
     g_sdc_passes++;
     if (dc_mask) {
         for (int i = 0; i < n; i++) if (ca[i].imageView && (dc_mask >> i & 1)) { ca[i].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; g_sdc_color++; }
@@ -1753,6 +1779,12 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
     if (frames > 0 && (VKA_ENV("DM_VK_STORE_DC", 0) || g_sdc_depth || g_sdc_color || g_sdc_unexpected)) {
         VLOG("store_dc: %llu depth, %llu color discarded / %llu passes (unexpected=%llu)", (unsigned long long)g_sdc_depth, (unsigned long long)g_sdc_color, (unsigned long long)g_sdc_passes, (unsigned long long)g_sdc_unexpected);
     }
+    if (frames > 0 && VKA_ENV("DM_VK_STORE_DC_SEL", 0)) {
+        VLOG("store_dc_sel=%d over %.0f frames (stores discarded, MB a frame): a scene depth %llu %.1f, b colour %llu %.1f, c helper/MSAA %llu %.1f, d shadow depth %llu %.1f; unexpected=%llu",
+             VKA_ENV("DM_VK_STORE_DC_SEL", 0), frames, (unsigned long long)g_sel_n[0], g_sel_b[0] / frames / 1048576.0, (unsigned long long)g_sel_n[1], g_sel_b[1] / frames / 1048576.0,
+             (unsigned long long)g_sel_n[2], g_sel_b[2] / frames / 1048576.0, (unsigned long long)g_sel_n[3], g_sel_b[3] / frames / 1048576.0, (unsigned long long)g_sdc_unexpected);
+    }
+    memset(g_sel_n, 0, sizeof g_sel_n); memset(g_sel_b, 0, sizeof g_sel_b);
     g_sdc_depth = g_sdc_color = g_sdc_passes = g_sdc_unexpected = 0;
     if (frames <= 0 || g_bar_in == i0) { if (n) b[0] = 0; i0 = g_bar_in; k0 = g_bar_kept; l0 = g_bar_late; return; }
     snprintf(b, n, "game barriers inside a draw pass per frame: %.1f, %.1f taken inside it (DM_VK_BAR_KEEP), %.1f of those ended it later at a draw sampling its targets or writing memory",
