@@ -67,6 +67,7 @@ static uint64_t g_refresh_ns, g_last_desired, g_drawable_ns;
 static uint64_t refresh_fix(uint64_t drv);   // (below)
 static int g_recreate;
 static struct { uint64_t n; double t; } g_pres[PRING];
+static struct { uint64_t n, ns; } g_filled[PRING];   // when each ticket's frame had every submission handed to the queue (vka_present_fill), for the latency line (timing_poll)
 static VkSurfaceTransformFlagBitsKHR g_pre = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;   // the swapchain's preTransform
 static VkImageView g_sview[MAXIMG];   // the swapchain images as colour attachments (pre-rotation, FSR, the overlay)
 // Device scaling (DM_VK_PRESENT_SCALE=device): a picture scaled up gets a swapchain whose extent is the window's size divided by the picture's scale, so the picture fills
@@ -812,6 +813,17 @@ static void timing_poll(void) {
     VkPastPresentationTimingGOOGLE pt[16]; uint32_t n = 16;
     if (vk.vkGetPastPresentationTimingGOOGLE(V.dev, g_swap, &n, pt) < 0) return;
     for (uint32_t i = 0; i < n; i++) pres_note(pt[i].presentID, pt[i].actualPresentTime / 1e9);
+    // Every 300 game frames: from the moment a frame's last submission was handed to the queue to its first refresh on screen (BananaNative PR #604, read silently)
+    static double lat[300]; static int nl;
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t id = pt[i].presentID; if (!id || g_filled[id % PRING].n != id || pt[i].actualPresentTime <= g_filled[id % PRING].ns) continue;
+        lat[nl++] = (pt[i].actualPresentTime - g_filled[id % PRING].ns) / 1e6;
+        if (nl == 300) {
+            for (int a = 1; a < nl; a++) for (int b = a; b > 0 && lat[b - 1] > lat[b]; b--) { double x = lat[b]; lat[b] = lat[b - 1]; lat[b - 1] = x; }
+            VLOG("present latency: last submission to screen p50/p90 %.1f/%.1f ms over %d frames (DM_VK_PRESENT_ORDER=%d)", lat[150], lat[270], nl, (int)VKA_ENV("DM_VK_PRESENT_ORDER", 0));
+            nl = 0;
+        }
+    }
 }
 
 // VK_SUBOPTIMAL_KHR: recreate when the window has a new size, or the surface a new rotation that pre-rotation can follow (the phone turned over: ROTATE_90 ↔ ROTATE_270).
@@ -952,6 +964,11 @@ static int present_one(const pq_item *it) {
     VkCommandBuffer cb = g_fr[k].cb; vk.vkResetCommandBuffer(cb, 0);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vk.vkBeginCommandBuffer(cb, &bi);
+    // DM_VK_PRESENT_ORDER=1 (live, default 0; BananaNative PR #604): a frame whose submissions are all on the queue already (its fence <= V.tl_queued; one queue, vka_dev.c)
+    // is waited for by the queue's order alone plus a barrier making their writes visible, instead of its timeline value (and the CPU pre-wait, DM_VK_PRESENT_PREWAIT).
+    // That wait let the next frame's work reach the queue ahead of the copy, so a frame could wait for the next one's GPU work before it was shown. Line: "present latency"
+    uint64_t fence = it->fence;
+    if (fence && VKA_ENV("DM_VK_PRESENT_ORDER", 0) && fence <= __atomic_load_n(&V.tl_queued, __ATOMIC_ACQUIRE)) { fence = 0; vka_barrier(cb); }
     int cx = 0, cy = 0, cw = im ? (int)im->w : 1, ch = im ? (int)im->h : 1;
     if (it->has_crop && it->crop[2] > 0 && it->crop[3] > 0) { cx = it->crop[0]; cy = it->crop[1]; cw = it->crop[2]; ch = it->crop[3]; }
     int ew = (int)(rot_quarter(g_pre) ? g_ext.height : g_ext.width), eh = (int)(rot_quarter(g_pre) ? g_ext.width : g_ext.height);   // the display, as the user sees it
@@ -1026,21 +1043,21 @@ static int present_one(const pq_item *it) {
     ovl_draw(cb, k, idx);   // the launcher's overlay over the picture (generated frames too)
     if (!it->src) vka_ctl_shot_record(cb, im, g_pfmt, cx, cy, cw, ch);   // the game's own frames only
     vk.vkEndCommandBuffer(cb);
-    VkSemaphore ws[2] = {g_fr[k].acq, V.tl}; uint64_t wv[2] = {0, it->fence}; VkPipelineStageFlags st[2] = {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};   // the image's first barrier is ALL_COMMANDS
+    VkSemaphore ws[2] = {g_fr[k].acq, V.tl}; uint64_t wv[2] = {0, fence}; VkPipelineStageFlags st[2] = {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};   // the image's first barrier is ALL_COMMANDS
     VkTimelineSemaphoreSubmitInfo ti = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, .waitSemaphoreValueCount = 2, .pWaitSemaphoreValues = wv, .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = wv};
     // DM_VK_ACQ_FENCE: the image is ours already; only the frame's timeline value (ws[1], wv[1], clamped below) is waited for
-    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &ti, .waitSemaphoreCount = afence ? (it->fence ? 1 : 0) : it->fence ? 2 : 1, .pWaitSemaphores = afence ? ws + 1 : ws, .pWaitDstStageMask = afence ? st + 1 : st,
+    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &ti, .waitSemaphoreCount = afence ? (fence ? 1 : 0) : fence ? 2 : 1, .pWaitSemaphores = afence ? ws + 1 : ws, .pWaitDstStageMask = afence ? st + 1 : st,
                        .commandBufferCount = 1, .pCommandBuffers = &cb, .signalSemaphoreCount = 1, .pSignalSemaphores = &g_sdone[idx]};
-    if (!it->fence) ti.waitSemaphoreValueCount = 1;
-    if (afence) { ti.waitSemaphoreValueCount = it->fence ? 1 : 0; ti.pWaitSemaphoreValues = wv + 1; }
+    if (!fence) ti.waitSemaphoreValueCount = 1;
+    if (afence) { ti.waitSemaphoreValueCount = fence ? 1 : 0; ti.pWaitSemaphoreValues = wv + 1; }
     frame_rate(it->period); refresh_poll();
     // The frame done on the GPU before the queue lock is taken: a submission that waits for a timeline value still pending can block inside vkQueueSubmit until it is
     // signalled (Turnip on KGSL emulates timeline semaphores: 25-35 ms a frame with the lock held, so every replay submission behind it waited; Ocarina of Time's note).
     // The copy cannot start before the frame ends anyway; only a value already handed to the queue is waited for here (a later one is handled under the lock below)
     // Test switch DM_VK_PRESENT_PREWAIT=0: no wait here (as before), for A/B runs
     vka_submit_drain();   // (DM_VK_SUBMIT_THREAD) the frame's queued submissions reach the queue before the present reads V.tl_queued
-    if (it->fence && !vka_hung() && VKA_ENV("DM_VK_PRESENT_PREWAIT", 1) && it->fence <= __atomic_load_n(&V.tl_queued, __ATOMIC_ACQUIRE)) {
-        VkResult vka_tl_wait(VkSemaphore s, uint64_t v, uint64_t timeout_ns); vka_tl_wait(V.tl, it->fence, vka_hang_ns());   // a timeout: the submission below waits as before, and the hang handling sees it
+    if (fence && !vka_hung() && VKA_ENV("DM_VK_PRESENT_PREWAIT", 1) && fence <= __atomic_load_n(&V.tl_queued, __ATOMIC_ACQUIRE)) {
+        VkResult vka_tl_wait(VkSemaphore s, uint64_t v, uint64_t timeout_ns); vka_tl_wait(V.tl, fence, vka_hang_ns());   // a timeout: the submission below waits as before, and the hang handling sees it
     }
     // DM_VK_GPU_WARM_MODE=1/2 (vka_warm.c): the warm goes to the queue here, the frame done on the GPU, before the copy that waits for the display's image
     if (!it->src) { int vka_warm_mode(void); if (vka_warm_mode() > 0) { void vka_warm_frame(void); vka_warm_frame(); } }
@@ -1066,7 +1083,7 @@ static int present_one(const pq_item *it) {
     // vka_fence_queued. Mode 1: the next fence (a later submission signals it: the wait-before-signal on one queue); mode 2: a value nothing ever signals (a sure stall, for
     // the hang handling). Not set in the product
     { static int mode = -1, at; if (mode < 0) { const char *e = getenv("DM_VK_TEST_HANG"); mode = 0; if (e && sscanf(e, "%d,%d", &mode, &at) < 1) mode = 0; if (at <= 0) at = 600; }
-      if (mode && it->ticket == (uint64_t)at && it->fence) { wv[1] = mode == 1 ? vka_fence_last() + 1 : V.tl_queued + 1000000000ull;
+      if (mode && it->ticket == (uint64_t)at && fence) { wv[1] = mode == 1 ? vka_fence_last() + 1 : V.tl_queued + 1000000000ull;
           VRED("DM_VK_TEST_HANG=%d: present ticket %llu waits for fence %llu (%llu handed to the queue)", mode, (unsigned long long)it->ticket, (unsigned long long)wv[1], (unsigned long long)V.tl_queued); } }
     void vka_qhold_add(int k, uint64_t ns); uint64_t th0 = now_ns();
     { void vka_gp_foreign(const char *); vka_gp_foreign("present copy"); }   // (DM_VK_GPUPROF timeline)
@@ -1169,6 +1186,7 @@ void vka_present_fill(uint64_t tk, const tex_t *t, double period_s, const int cr
     // be queued after this copy, which then waits for it forever (a wait-before-signal on one queue). On the Adreno 840 phone that froze the queue while the first level loaded
     // (fence N+2 never reached at N, android-perf c1ff15fa, three runs), and the compositor waiting on the frame restarted the system server
     it->ticket = tk; it->fence = vka_fence_queued(); it->src = NULL; it->hold = 0; it->fit_w = it->fit_h = 0;
+    g_filled[tk % PRING].n = tk; g_filled[tk % PRING].ns = now_ns();
     uint64_t res = vka_fence_last();
     if (res > it->fence && !vka_worker_on()) { static _Atomic uint64_t n; uint64_t k = atomic_fetch_add(&n, 1) + 1;
         if (k <= 3 || !(k & (k - 1))) VLOG("present ticket %llu came while fence %llu was still being recorded (%llu queued): the present waits for %llu (%llu such presents)",
