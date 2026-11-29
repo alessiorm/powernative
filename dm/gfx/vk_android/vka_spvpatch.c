@@ -1251,6 +1251,7 @@ static int pf_lit(uint32_t op, uint32_t k) {
     }
 }
 static int pf_mem_write(uint32_t op) { return op == OpStore || op == OpCopyMemory || op == OpCopyMemorySized || (op >= 228 && op <= 242) || op == 5614 || op == 5615 || op == 6035; }
+static int fs_discard(const uint32_t *w, size_t nw, uint32_t *mut);
 static int pf_pass(const uint32_t *w, size_t nw, uint32_t set, uint32_t tex_binding, uint32_t fb_set, uint32_t fb_binding, unsigned flags, uint32_t alpha_spec, const uint32_t *last, uint32_t *rec, vec_t *o,
                    int *sites, int *early, char *err, size_t errn) {
 #define FAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
@@ -1309,7 +1310,8 @@ static int pf_pass(const uint32_t *w, size_t nw, uint32_t set, uint32_t tex_bind
     int exports = depth_mode;
     for (uint32_t id = 1; id < bound; id++) if (bi[id] && vsc[id] == SCOutput + 1 && (bi[id] - 1 == PF_BIFragDepth || bi[id] - 1 == PF_BISampleMask || bi[id] - 1 == PF_BIStencilRef)) exports = 1;
     // Early tests give the result late ones do: kind 1 always, kind 2 when the alpha test is off (its one discard, under the alpha_spec constant, the only one), 0 never
-    int kind = model != PF_Fragment || has_early || exports || mem_writes ? 0 : !kill ? 1 : kill == 1 && aspec ? 2 : 0;
+    int kind = model != PF_Fragment || has_early || exports || mem_writes ? 0 : !kill ? 1 : kill == 1 && aspec ? 2
+             : aspec && (flags & VKA_PFB_EARLY_ALPHA) && !fs_discard(w, nw, NULL) ? 3 : 0;   // 3: several discards, each the alpha test's (Ocarina's Link shader 7d5f72d6: two)
     int add_early = (flags & VKA_PFB_EARLY) && kind;
     if (first_annot > first_fn) first_annot = first_fn;
     // New ids, in the same order in both passes: missing types, the buffer's types and variable, the constants; then each site's

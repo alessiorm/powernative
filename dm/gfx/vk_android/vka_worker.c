@@ -419,6 +419,7 @@ static void *worker_main(void *arg) {
             vka_rp_prog_forget((const prog_t *)(uintptr_t)j.serial);
         }
         uint64_t t2 = wns(); g_busy_ns += t2 - t1; if (j.kind == J_SUB) { g_sub_ns += t2 - t1; atomic_fetch_add_explicit(&g_sub_all, t2 - t1, memory_order_relaxed); atomic_fetch_add_explicit(&g_sub_cpu_all, thread_cpu_ns() - c1, memory_order_relaxed); }
+        if (j.kind == J_PRESENT && j.ticket % 600 == 0) vka_shader_pfb_stats();
         if (j.kind == J_PRESENT && j.ticket % 300 == 0) {
             VLOG("replay worker up to present %llu: busy %.1f ms a frame (submissions %.1f), idle %.1f; the game waited %.1f ms a frame for the worker",
                  (unsigned long long)j.ticket, g_busy_ns / 300e6, g_sub_ns / 300e6, g_idle_ns / 300e6, g_room_ns / 300e6);
