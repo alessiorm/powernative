@@ -921,7 +921,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
         else if (anim_amt > 1.0f) anim_amt = 1.0f;
         if (!g_dfog_t0) g_dfog_t0 = t_now;
         anim_t = (float)fmod((double)(t_now - g_dfog_t0) * 1e-9, 4096.0);
-        if (anim_amt > 0.0f && !g_dfog_anim_logged) { g_dfog_anim_logged = 1; VLOG("depth fog anim: amt %.2f (rim 64x64)", anim_amt); }
+        if (anim_amt > 0.0f && !g_dfog_anim_logged) { g_dfog_anim_logged = 1; VLOG("depth fog anim: amt %.2f (night rim, A7 warp)", anim_amt); }
     }
     if (day) {
         if (g_dfog_day_last && t_now > g_dfog_day_last) {
