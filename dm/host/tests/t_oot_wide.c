@@ -12,6 +12,9 @@ static void (*callbacks[OBS_MAX])(uint64_t *, int);
 
 static float g_planes[2];
 void dm_view_planes(float n, float f) { g_planes[0] = n; g_planes[1] = f; }   // (vka_draw.c in the app)
+static float g_cam[16]; static int g_cam_n, g_cam_full, g_want_full;
+void dm_view_cam(const float *c, int full) { memcpy(g_cam, c, sizeof g_cam); g_cam_n++; g_cam_full = full; }   // (vka_draw.c, DM_OOT_PANO)
+int dm_pano_full_now(void) { return g_want_full; }
 void gate_obs_set(int id, void (*fn)(uint64_t *, int)) {
     assert(id > 0 && id < OBS_MAX);
     callbacks[id] = fn;
@@ -278,7 +281,56 @@ static void lod_check(int which) {   // 0 unset, 1 junk, 2 "0.05" (below 0.1), 3
     assert(rdf((uintptr_t)odd + M_LOD_START) == 0.0f);
 }
 
+// ---- panorama camera (DM_OOT_PANO): read at the param-20 gate from x19's view container, only when it names x20; a full-view request lifts the far-plane cap for that update ----
+static void cam_check(int which) {   // 0 DM_OOT_PANO unset, 1 on, 2 on with a container naming another projection, 3 on with a matrix that is no rotation
+    _Alignas(16) unsigned char p[0x100], owner[0x40], view[0x20], cam[0x40];
+    uint64_t a = (uintptr_t)p, o = (uintptr_t)owner, v = (uintptr_t)view, c = (uintptr_t)cam, other = a + 16;
+    g_nmod = 1;
+    strcpy(g_mod[0].name, "main");
+    strcpy(g_mod[0].build_id, OOT_MAIN_BUILD);
+    unsetenv("DM_VK_PICTURE_ASPECT");
+    setenv("DM_OOT_DRAW_DISTANCE", "100", 1);
+    if (which) setenv("DM_OOT_PANO", "1", 1); else unsetenv("DM_OOT_PANO");
+    make(p, 60, K169);
+    wrf(a + P_NEAR, 0.5f); wrf(a + P_FAR, 1000.0f);
+    memcpy(owner + 0x18, &v, 8); memcpy(view + 0x08, &c, 8); memcpy(view + 0x10, which == 2 ? &other : &a, 8);
+    // the camera at (10, 2, -30), turned 90 degrees about y: right (0,0,-1), up (0,1,0), back (1,0,0); t = -R pos
+    float m[12] = {0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0}, pos[3] = {10, 2, -30};
+    if (which == 3) m[5] = 2;
+    for (int i = 0; i < 3; i++) m[4 * i + 3] = -(m[4 * i] * pos[0] + m[4 * i + 1] * pos[1] + m[4 * i + 2] * pos[2]);
+    memcpy(cam + 0x08, m, sizeof m);
+    uint64_t r[31] = {0};
+    r[19] = o; r[20] = a;
+    callbacks[OBS_OOT_WIDE](r, 20);
+    assert(rdf(a + P_FAR) == 100.5f);
+    if (which != 1) { assert(!g_cam_n); return; }
+    assert(g_cam_n == 1 && !g_cam_full);
+    assert(g_cam[6] == -1 && g_cam[7] == 0 && g_cam[8] == 0);   // forward = -back
+    assert(fabsf(g_cam[9] - 10) < 1e-4f && fabsf(g_cam[10] - 2) < 1e-4f && fabsf(g_cam[11] + 30) < 1e-4f);
+    assert(g_cam[14] == 0.5f && g_cam[15] == 100.5f);
+    // a full-view request: this update and the gates after it draw with the game's own far plane, until the next camera update
+    g_want_full = 1; wrf(a + P_ASPECT, (float)K169);
+    callbacks[OBS_OOT_WIDE](r, 20);
+    assert(rdf(a + P_FAR) == 1000.0f && g_cam_full && g_cam[15] == 1000.0f);
+    gate(a, 0); assert(rdf(a + P_FAR) == 1000.0f);
+    g_want_full = 0; wrf(a + P_ASPECT, (float)K169);
+    callbacks[OBS_OOT_WIDE](r, 20);
+    assert(rdf(a + P_FAR) == 100.5f && !g_cam_full);
+}
+
 int main(void) {
+    for (int i = 0; i < 4; i++) {
+        pid_t child = fork();
+        assert(child >= 0);
+        if (!child) { cam_check(i); _exit(0); }
+        int status;
+        assert(waitpid(child, &status, 0) == child);
+        if (!WIFEXITED(status) || WEXITSTATUS(status)) {
+            fprintf(stderr, "oot pano camera case %d failed\n", i);
+            return 1;
+        }
+    }
+    puts("oot pano: 4 camera cases passed");
     for (int i = 0; i < 8; i++) {
         pid_t child = fork();
         assert(child >= 0);
