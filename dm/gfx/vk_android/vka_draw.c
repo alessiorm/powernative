@@ -1110,6 +1110,7 @@ void vka_rp_end_at(const char *file, int line) {
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
     if (R.classic) vk.vkCmdEndRenderPass(g_cb); else vk.vkCmdEndRendering(g_cb);
     g_rp_open = 0;
+    if (vka_gp_active && VKA_ENV("DM_VK_GPUPROF_PASS", 0)) vka_gp_mark(g_cb, "pass end", 0);   // DM_VK_GPUPROF_PASS: each render pass its own step (no barrier, a timestamp)
     // DM_VK_PASS_BAR (live): 0 = none (probe), 1 = full ALL_COMMANDS, 3 = as 2 without compute / transfer (probe), 4 = as 2 but deferred ("Deferred pass barrier" above),
     // 5 = as 3 with the compute / transfer half made once before the next dispatch or transfer (vka_ct_hook),
     // 2 = attachment writes -> frag/attachment/compute/transfer (vertex/tess/geom synced lazily when reading a pending target)
