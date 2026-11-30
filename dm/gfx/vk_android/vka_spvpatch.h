@@ -69,3 +69,6 @@ uint32_t *vka_spv_precise_depth(const uint32_t *words, size_t count, size_t *out
 uint32_t *vka_spv_relax(const uint32_t *w, size_t nw, int stages, size_t *out_nw, size_t *count);
 // DM_VK_TERRAIN_FAST: the ground shader's one-material threshold (0.50186) replaced by thr (vka_shader.c prep_words). NULL if the pattern is absent
 uint32_t *vka_spv_terrain_fast(const uint32_t *w, size_t nw, float thr, size_t *out_nw);
+// DM_VK_TERRAIN_SKIP: Grad samples with the same image variable, coordinate and gradients as an earlier one in the block reuse its result (bit-exact). NULL: none
+// cnt_set != UINT32_MAX: also counts per site the samples still taken (DM_VK_TERRAIN_SKIP=2, vka_spvpatch.c)
+uint32_t *vka_spv_sample_reuse(const uint32_t *w, size_t nw, uint32_t cnt_set, uint32_t cnt_binding, uint32_t cnt_base, size_t *out_nw, int *count);

@@ -2852,7 +2852,7 @@ static VkImageView g_null_view;
 // depth tests (each one that reads the pool then runs its tests after shading). Needs fragmentStoresAndAtomics and update-after-bind storage buffers beyond set 0's
 // (a vertex-pipeline module also vertexPipelineStoresAndAtomics, else it reports nothing). Idea and bitmap layout after Anka Native's texture-use feedback (MIT, copyright 2026
 // seedds and 2026 EddizEge), which needs a library built with it; here no library change
-enum { PFB_BYTES = 1 << 17, PFB_RING = 8, PFB_WANT = 1, PFB_NULL = 2, PFB_MADE = 4 };
+enum { PFB_BYTES = 1 << 17, PFB_CNT_BYTES = 32 * 9 * 4, PFB_RING = 8, PFB_WANT = 1, PFB_NULL = 2, PFB_MADE = 4 };
 static _Atomic int g_pfb = -1;   // -1 not decided; 0 off; 1 on (the bitmap and the ring made)
 static vka_span g_pfb_map, g_pfb_ring;
 static VkDescriptorSetLayout g_pfb_dsl; static VkDescriptorPool g_pfb_dpool; static VkDescriptorSet g_pfb_set;   // the bitmap's set (made in bindless_init)
@@ -2879,9 +2879,9 @@ static int pfb_avail(void) {
     if (v) {
         VkDeviceSize al = V.sb_align > 256 ? V.sb_align : 256;
         uint8_t *st = calloc(1u << 20, 1);
-        if (!st || !vka_static(PFB_BYTES, al, &g_pfb_map) || !vka_static((VkDeviceSize)PFB_BYTES * PFB_RING, al, &g_pfb_ring)) { free(st); VRED("texture pool reads: no memory for the bitmap: not reported"); v = 0; }
+        if (!st || !vka_static(PFB_BYTES + PFB_CNT_BYTES, al, &g_pfb_map) || !vka_static((VkDeviceSize)PFB_BYTES * PFB_RING, al, &g_pfb_ring)) { free(st); VRED("texture pool reads: no memory for the bitmap: not reported"); v = 0; }
         else {
-            memset(g_pfb_map.ptr, 0, PFB_BYTES); memset(g_pfb_ring.ptr, 0, (size_t)PFB_BYTES * PFB_RING); g_pfb_st = st;
+            memset(g_pfb_map.ptr, 0, PFB_BYTES + PFB_CNT_BYTES); memset(g_pfb_ring.ptr, 0, (size_t)PFB_BYTES * PFB_RING); g_pfb_st = st;
             // The bitmap's set (set VKA_POOL_FB_SET of every pipeline layout), written once: made here, at device init, before any module or pipeline layout
             VkDescriptorSetLayoutBinding fb = {VKA_POOL_FB_BINDING, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL, NULL};
             VkDescriptorSetLayoutCreateInfo fli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &fb};
@@ -2893,7 +2893,7 @@ static int pfb_avail(void) {
                 ((fai.descriptorPool = g_pfb_dpool), (r = vk.vkAllocateDescriptorSets(V.dev, &fai, &g_pfb_set)))) {
                 VRED("texture pool reads: the bitmap's descriptor set: %d; pool reads are not reported", r); g_pfb_set = VK_NULL_HANDLE; v = 0;
             } else {
-                VkDescriptorBufferInfo bi = {g_pfb_map.buf, g_pfb_map.off, PFB_BYTES};
+                VkDescriptorBufferInfo bi = {g_pfb_map.buf, g_pfb_map.off, PFB_BYTES + PFB_CNT_BYTES};   // (the counters after the bitmap: VKA_PFB_CNT_WORD)
                 VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_pfb_set, .dstBinding = VKA_POOL_FB_BINDING, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi};
                 vk.vkUpdateDescriptorSets(V.dev, 1, &w, 0, NULL);
             }
@@ -2946,8 +2946,23 @@ static void pfb_hit(int id, uint64_t frame, uint64_t fence) {
 // spike. With it on, the prepare waits (at most the hang time) for the oldest readback still out instead of only taking those already done, so the image is made about one
 // submission after its first pool read. Off by default: the wait stalls the recording thread, on frames that are already long, and it has not been measured on a device
 // (after nx2android's Vulkan backend)
+// DM_VK_TERRAIN_SKIP=2: the ground shader's counters (vka_spv_sample_reuse), summed over their 32 words; every 300 frames the shares since the last line
+static void terrain_counts_log(uint64_t frame) {
+    static uint64_t last_frame, last[9];
+    if (VKA_ENV("DM_VK_TERRAIN_SKIP", 0) != 2 || frame < last_frame + 300) return;
+    const volatile uint32_t *c = (const volatile uint32_t *)(g_pfb_map.ptr + PFB_BYTES);
+    uint64_t now[9] = {0}, d[9];
+    for (int k = 0; k < 9; k++) { for (int j = 0; j < 32; j++) now[k] += c[k * 32 + j]; d[k] = now[k] - last[k]; last[k] = now[k]; }   // (32-bit words: a wrap shows as one odd line)
+    uint64_t frames = last_frame ? frame - last_frame : 0; last_frame = frame;
+    if (!d[0]) { VLOG("terrain fast: no ground shader pixel counted in %llu frames (DM_VK_TERRAIN_SKIP=2)", (unsigned long long)frames); return; }
+    double r[4], all = 0;
+    for (int k = 0; k < 4; k++) { r[k] = 100.0 * (1.0 - (double)d[k + 1] / (double)d[0]); all += r[k] / 4; }
+    VLOG("terrain fast: material 1 reused in %.1f %% of the material 2/3 samples (tcb_8 m2 %.1f, m3 %.1f, tcb_A m2 %.1f, m3 %.1f %%), %.0f ground pixels a frame over %llu frames (DM_VK_TERRAIN_SKIP=2, the adds cost: no FPS)",
+         all, r[0], r[1], r[2], r[3], frames ? (double)d[0] / (double)frames : 0.0, (unsigned long long)frames);
+}
 static void pfb_consume_locked(void) {
     if (atomic_load(&g_pfb) <= 0) return;
+    terrain_counts_log(vka_frame());
     if (VKA_ENV("DM_VK_POOL_EAGER", 0)) {
         uint64_t oldest = UINT64_MAX;
         for (int k = 0; k < PFB_RING; k++) if (g_pfb_r[k].busy && g_pfb_r[k].fence < oldest) oldest = g_pfb_r[k].fence;

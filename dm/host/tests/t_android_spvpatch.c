@@ -532,6 +532,29 @@ int main(void) {
             free(t);
         }
         CHECK(!vka_spv_terrain_fast(m, 60, 0.25f, &n), "terrain fast: no compare, no rewrite");
+        static const uint32_t g[] = {   // DM_VK_TERRAIN_SKIP: two Grad samples of one texture, coordinates differ at run time -> one reuse site, still valid
+            0x07230203, 0x00010600, 0x00070000, 0x0000001a, 0x00000000, 0x00020011, 0x00000001, 0x0003000e, 0x00000000, 0x00000001, 0x0008000f, 0x00000004,
+            0x00000001, 0x6e69616d, 0x00000000, 0x00000002, 0x00000003, 0x00000004, 0x00030010, 0x00000001, 0x00000007, 0x00040047, 0x00000002, 0x0000001e,
+            0x00000000, 0x00040047, 0x00000003, 0x0000001e, 0x00000000, 0x00040047, 0x00000004, 0x00000022, 0x00000000, 0x00040047, 0x00000004, 0x00000021,
+            0x00000000, 0x00020013, 0x00000005, 0x00030021, 0x00000006, 0x00000005, 0x00030016, 0x00000007, 0x00000020, 0x00040015, 0x00000008, 0x00000020,
+            0x00000000, 0x00020014, 0x00000009, 0x00040017, 0x0000000a, 0x00000007, 0x00000002, 0x00040017, 0x0000000b, 0x00000007, 0x00000004, 0x00040017,
+            0x0000000c, 0x00000009, 0x00000002, 0x00090019, 0x0000000d, 0x00000007, 0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000001, 0x00000000,
+            0x0003001b, 0x0000000e, 0x0000000d, 0x00040020, 0x0000000f, 0x00000000, 0x0000000e, 0x0004003b, 0x0000000f, 0x00000004, 0x00000000, 0x00040020,
+            0x00000010, 0x00000003, 0x0000000b, 0x0004003b, 0x00000010, 0x00000002, 0x00000003, 0x00040020, 0x00000011, 0x00000001, 0x0000000a, 0x0004003b,
+            0x00000011, 0x00000003, 0x00000001, 0x00050036, 0x00000005, 0x00000001, 0x00000000, 0x00000006, 0x000200f8, 0x00000012, 0x0004003d, 0x0000000a,
+            0x00000013, 0x00000003, 0x00050085, 0x0000000a, 0x00000014, 0x00000013, 0x00000013, 0x0004003d, 0x0000000e, 0x00000015, 0x00000004, 0x00080058,
+            0x0000000b, 0x00000016, 0x00000015, 0x00000013, 0x00000004, 0x00000014, 0x00000014, 0x0004003d, 0x0000000e, 0x00000017, 0x00000004, 0x00080058,
+            0x0000000b, 0x00000018, 0x00000017, 0x00000014, 0x00000004, 0x00000014, 0x00000014, 0x00050081, 0x0000000b, 0x00000019, 0x00000016, 0x00000018,
+            0x0003003e, 0x00000002, 0x00000019, 0x000100fd, 0x00010038 };
+        int sites = 0; uint32_t *u = vka_spv_sample_reuse(g, sizeof g / 4, UINT32_MAX, 0, 0, &n, &sites);
+        CHECK(u && sites == 1 && n == sizeof g / 4 + 57 && u[3] == 37, "sample reuse: one site, 57 words, 11 ids");
+        if (u && val) CHECK(validate(u, n, "sample reuse"), "sample reuse valid");
+        free(u);
+        u = vka_spv_sample_reuse(g, sizeof g / 4, 2, 0, 32768, &n, &sites);   // counting: the buffer, EarlyFragmentTests, two adds
+        CHECK(u && sites == 1 && u[3] == 56, "sample reuse counting: 19 more ids (got %u)", u ? u[3] : 0);
+        if (u && val) CHECK(validate(u, n, "sample reuse counting"), "sample reuse counting valid");
+        free(u);
+        CHECK(!vka_spv_sample_reuse(m, nm, UINT32_MAX, 0, 0, &n, &sites), "sample reuse: no Grad sample, no rewrite");
         const char *tp = getenv("DM_VK_TERRAIN_SPV"); FILE *f = tp ? fopen(tp, "rb") : NULL;
         if (f) {
             long sz = fseek(f, 0, SEEK_END) ? -1 : ftell(f); uint32_t *w = sz > 20 && !fseek(f, 0, SEEK_SET) ? malloc((size_t)sz) : NULL;
@@ -539,6 +562,14 @@ int main(void) {
             uint32_t *x = w ? vka_spv_terrain_fast(w, nw, -1.0f, &n) : NULL;
             CHECK(x, "%s: terrain fast pattern found", tp);
             if (x && val) CHECK(validate(x, n, tp), "%s terrain fast valid", tp);
+            int rs = 0; uint32_t *y = w ? vka_spv_sample_reuse(w, nw, UINT32_MAX, 0, 0, &n, &rs) : NULL;
+            CHECK(y && rs == 4, "%s: 4 material samples reuse material 1's (got %d)", tp, rs);
+            if (y && val) CHECK(validate(y, n, tp), "%s sample reuse valid", tp);
+            free(y);
+            y = w ? vka_spv_sample_reuse(w, nw, 2, 0, 32768, &n, &rs) : NULL;
+            CHECK(y && rs == 4, "%s: counting form made", tp);
+            if (y && val) CHECK(validate(y, n, tp), "%s sample reuse counting valid", tp);
+            free(y);
             free(x); free(w);
         }
     }

@@ -404,6 +404,7 @@ void vka_sync_diag_wb(uint64_t bytes);        // vka_exec.c: DM_VK_SYNC_DIAG=1 w
 #define VKA_POOL_FB_SET 2
 #define VKA_POOL_FB_BINDING 0
 VkDescriptorSetLayout vka_pfb_layout(void);   // the bitmap's set layout (set VKA_POOL_FB_SET of every pipeline layout), VK_NULL_HANDLE when pool reads are not reported
+#define VKA_PFB_CNT_WORD (1u << 15)        // DM_VK_TERRAIN_SKIP=2: the ground shader's counters, 32 x 9 words after the bitmap (vka_spv_sample_reuse), never cleared
 VkDescriptorSet vka_pfb_set(void);            // the bitmap's set, bound with the pool's set (vka_draw.c sets_push)
 unsigned vka_tex_pfb_flags(void);              // 0: off; else the VKA_PFB_* flags of vka_spv_pool_fb for every module made (vka_shader.c's vkCreateShaderModule hook)
 void vka_tex_pfb_draw(void);                   // the draw or dispatch being recorded reads the pool (vka_draw.c): this submission copies the bitmap out
