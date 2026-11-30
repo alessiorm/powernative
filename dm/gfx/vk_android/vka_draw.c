@@ -4935,6 +4935,8 @@ static int ndsr_key(uint64_t k) {
     for (size_t i = 0; i < sizeof K / sizeof *K; i++) if (K[i] == k) return 1;
     return 0;
 }
+static int g_nf_quiet;   // ndsr_bypass's calls: no "replaced by" line (sizes alternate every call)
+static int ndsr_fsr(int tin, int tout, vka_img *a, vka_img *b, VkFormat fb, int sq, int kernel);
 static void ndsr_bypass(void) {
     static uint64_t fr = ~0ull; static uint32_t src_tid, out_tid; vka_img *m;
     if (vka_frame() != fr) {   // the frame's first NDSR dispatch: its input
@@ -4954,6 +4956,13 @@ static void ndsr_bypass(void) {
     out_tid = dtid;
     int same = dst->f.vk == src->f.vk && dst->w == src->w && dst->h == src->h;
     static int told; if (told++ < 4) VLOG("NDSR bypass: scene tid %u %ux%u VkFormat %d → output tid %u %ux%u VkFormat %d (%s)", src_tid, src->w, src->h, (int)src->f.vk, dtid, dst->w, dst->h, (int)dst->f.vk, same ? "copy" : "blit");
+    // DM_VK_BLIT_DRAW=1 (live, default 0): the copy / blit as NDSR FSR's compute pass (kernel 2 nearest = the copy, 1 bilinear = the linear blit) instead of a transfer
+    // job (PowerVR: its own job, synced hard between fragment jobs). Only B10G11R11 outputs (ndsr_fsr's store); others and a refusal stay transfers
+    static uint64_t bd_f0, bd_n, bd_t; int bd = VKA_ENV("DM_VK_BLIT_DRAW", 0) != 0; bd_t++;
+    if (!bd_f0 || vka_frame() < bd_f0) bd_f0 = vka_frame();
+    else if (vka_frame() - bd_f0 >= 600) { double fr = (double)(vka_frame() - bd_f0); if (bd) VLOG("NDSR bypass: %.1f of %.1f copies / blits a frame as compute passes (DM_VK_BLIT_DRAW=1)", bd_n / fr, bd_t / fr); bd_f0 = vka_frame(); bd_n = bd_t = 0; }
+    if (bd) { g_nf_quiet = 1; int ok = ndsr_fsr((int)src_tid, (int)dtid, src, dst, dst->f.vk, 0, same ? 2 : 1); g_nf_quiet = 0;
+              if (ok) { bd_n++; vka_img_written(dst); return; } }   // (ndsr_fsr has its own barriers before and after)
     vka_barrier(g_cb);
     if (same) { VkImageCopy c = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {src->w, src->h, 1}};
                 vk.vkCmdCopyImage(g_cb, src->img, VK_IMAGE_LAYOUT_GENERAL, dst->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c); }
@@ -5112,7 +5121,7 @@ static int ndsr_fsr(int tin, int tout, vka_img *a, vka_img *b, VkFormat fb, int 
         nf_pass(p2, g_nf.mv, VK_IMAGE_LAYOUT_GENERAL, vb, lb, pc, b->w, b->h);
     }
     vka_barrier(g_cb);
-    static uint32_t lw, lh, lo, lk; if (a->w != lw || a->h != lh || b->w != lo || (uint32_t)(kernel << 2 | sq << 1 | rcas) != lk) {   // logged again at every size or mode change
+    static uint32_t lw, lh, lo, lk; if (!g_nf_quiet && (a->w != lw || a->h != lh || b->w != lo || (uint32_t)(kernel << 2 | sq << 1 | rcas) != lk)) {   // logged again at every size or mode change
         lw = a->w; lh = a->h; lo = b->w; lk = (uint32_t)(kernel << 2 | sq << 1 | rcas);
         VLOG("NDSR upscaler replaced by %s: %ux%u -> %ux%u, input %s, output %s (DM_VK_NDSR: 0 the game's network, 1 the stretch, 2 FSR 1, 3 nearest)",
              kernel == 1 ? "a bilinear sample" : kernel == 2 ? "the nearest texel" : rcas ? "FSR 1 (EASU + RCAS)" : "FSR 1 (EASU)", a->w, a->h, b->w, b->h, sq ? "sqrt(colour), squared at the end" : "linear",
