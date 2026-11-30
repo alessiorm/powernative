@@ -12,33 +12,54 @@ SUFFIX = ' (BananaNative)'
 PATHVAR = 'PATH=/usr/local/bin:/usr/bin:/bin'
 
 # ---- binary VDF: a map is a list of (type, key, value); types 0 map, 1 string, 2 int32, 3 float32, 7 uint64, end 8
+MAX_VDF_DEPTH = 64
+
 def parse(b):
     pos = 0
     def cstr():
         nonlocal pos
-        e = b.index(b'\x00', pos); s = b[pos:e]; pos = e + 1; return s
-    def mapping():
-        nonlocal pos
-        out = []
-        while True:
-            t = b[pos]; pos += 1
-            if t == 8: return out
-            k = cstr()
-            if t == 0: out.append((0, k, mapping()))
-            elif t == 1: out.append((1, k, cstr()))
-            elif t in (2, 3): out.append((t, k, b[pos:pos + 4])); pos += 4
-            elif t == 7: out.append((7, k, b[pos:pos + 8])); pos += 8
-            else: raise ValueError(f'unknown VDF type {t} at {pos - 1}')
-    root = mapping()
+        e = b.find(b'\x00', pos)
+        if e < 0: raise ValueError('unterminated string in shortcuts.vdf')
+        s = b[pos:e]; pos = e + 1; return s
+    stack, keys, root = [[]], [], None
+    while stack:
+        if pos >= len(b): raise ValueError('truncated shortcuts.vdf')
+        t = b[pos]; pos += 1
+        if t == 8:
+            finished = stack.pop()
+            if not stack: root = finished; break
+            stack[-1].append((0, keys.pop(), finished))
+            continue
+        k = cstr()
+        if t == 0:
+            if len(stack) >= MAX_VDF_DEPTH: raise ValueError('shortcuts.vdf nested too deep')
+            keys.append(k); stack.append([])
+        elif t == 1: stack[-1].append((1, k, cstr()))
+        elif t in (2, 3):
+            if pos + 4 > len(b): raise ValueError('truncated shortcuts.vdf')
+            stack[-1].append((t, k, b[pos:pos + 4])); pos += 4
+        elif t == 7:
+            if pos + 8 > len(b): raise ValueError('truncated shortcuts.vdf')
+            stack[-1].append((7, k, b[pos:pos + 8])); pos += 8
+        else: raise ValueError(f'unknown VDF type {t} at {pos - 1}')
     if pos != len(b): raise ValueError('trailing bytes in shortcuts.vdf')
     return root
 
 def dump(m):
-    out = bytearray()
-    for t, k, v in m:
+    out, stack = bytearray(), [(m, 0)]
+    while stack:
+        cur, idx = stack[-1]
+        if idx >= len(cur):
+            out += b'\x08'; stack.pop(); continue
+        t, k, v = cur[idx]
+        stack[-1] = (cur, idx + 1)
         out += bytes([t]) + k + b'\x00'
-        out += dump(v) if t == 0 else (v + b'\x00' if t == 1 else v)
-    return bytes(out + b'\x08')
+        if t == 0:
+            if len(stack) >= MAX_VDF_DEPTH: raise ValueError('shortcuts.vdf nested too deep')
+            stack.append((v, 0))
+        elif t == 1: out += v + b'\x00'
+        else: out += v
+    return bytes(out)
 
 def get(m, key):
     key = key.encode() if isinstance(key, str) else key

@@ -133,32 +133,33 @@ class Nsp:
         need(dt + ds <= size and ft + fs <= size and data <= size, f'{name}: RomFS tables out of bounds')
         dirs, files = self.read(off + dt, ds), self.read(off + ft, fs)
         out, seen_d, seen_f = {}, set(), set()
-        def visit(d, prefix, depth):
+        stack = [(0, '', 0)]
+        while stack:
+            d, prefix, depth = stack.pop()
+            if d == NONE: continue
             need(depth < 256, f'{name}: RomFS nested too deep')
-            while d != NONE:
-                need(d + 0x18 <= ds and d not in seen_d, f'{name}: bad or cyclic RomFS directory')
-                seen_d.add(d)
-                _, sib, child, first, _, n = struct.unpack_from('<6I', dirs, d)
-                need(n <= ds - d - 0x18, f'{name}: RomFS directory name out of bounds')
-                label = dirs[d + 0x18:d + 0x18 + n].decode('utf-8')
-                if d and (not label or '/' in label or label in ('.', '..')): raise Error(f'{name}: unsafe RomFS name {label!r}')
-                here = f'{prefix}/{label}' if prefix and label else (prefix or label)
-                f = first
-                while f != NONE:
-                    need(f + 0x20 <= fs and f not in seen_f, f'{name}: bad or cyclic RomFS file')
-                    seen_f.add(f)
-                    _, nxt, fo, fsize, _, fn = struct.unpack_from('<IIQQII', files, f)
-                    need(fn <= fs - f - 0x20 and fo + fsize <= size - data, f'{name}: RomFS file out of bounds')
-                    label = files[f + 0x20:f + 0x20 + fn].decode('utf-8')
-                    need(label and '/' not in label and label not in ('.', '..') and '\0' not in label, f'{name}: unsafe RomFS name {label!r}')
-                    path = f'{here}/{label}' if here else label
-                    need(path not in out, f'{name}: {path} twice')
-                    out[path] = (off + data + fo, fsize)
-                    f = nxt
-                if child != NONE: visit(child, here, depth + 1)
-                d = sib
-                if d != NONE and depth == 0: raise Error(f'{name}: the RomFS root has a sibling')
-        visit(0, '', 0)
+            need(d + 0x18 <= ds and d not in seen_d, f'{name}: bad or cyclic RomFS directory')
+            seen_d.add(d)
+            _, sib, child, first, _, n = struct.unpack_from('<6I', dirs, d)
+            need(n <= ds - d - 0x18, f'{name}: RomFS directory name out of bounds')
+            label = dirs[d + 0x18:d + 0x18 + n].decode('utf-8')
+            if d and (not label or '/' in label or label in ('.', '..')): raise Error(f'{name}: unsafe RomFS name {label!r}')
+            here = f'{prefix}/{label}' if prefix and label else (prefix or label)
+            f = first
+            while f != NONE:
+                need(f + 0x20 <= fs and f not in seen_f, f'{name}: bad or cyclic RomFS file')
+                seen_f.add(f)
+                _, nxt, fo, fsize, _, fn = struct.unpack_from('<IIQQII', files, f)
+                need(fn <= fs - f - 0x20 and fo + fsize <= size - data, f'{name}: RomFS file out of bounds')
+                flabel = files[f + 0x20:f + 0x20 + fn].decode('utf-8')
+                need(flabel and '/' not in flabel and flabel not in ('.', '..') and '\0' not in flabel, f'{name}: unsafe RomFS name {flabel!r}')
+                path = f'{here}/{flabel}' if here else flabel
+                need(path not in out, f'{name}: {path} twice')
+                out[path] = (off + data + fo, fsize)
+                f = nxt
+            if sib != NONE and depth == 0: raise Error(f'{name}: the RomFS root has a sibling')
+            if sib != NONE: stack.append((sib, prefix, depth))
+            if child != NONE: stack.append((child, here, depth + 1))
         return out
 
     def _sha_name(self, name, off, size):
@@ -237,15 +238,13 @@ def nup_toc(packages):
         if b not in names: names[b] = len(pool); pool.extend(b)
         return names[b], len(b)
     dirs, files, kids, roots, recs = [], [], [], [], []
-    def visit(label, node):   # node: {name: subnode dict | (offset, size)}; returns the directory's index
+    def alloc_dir(node, parent_slot, label, depth):
+        need(depth < 256, 'TOC directory tree nested too deep')
         d = len(dirs); dirs.append(None)
+        if parent_slot is not None: kids[parent_slot] = ('d', d)
         entries = sorted(node.items(), key=lambda kv: kv[0].encode('utf-8'))
         first = len(kids); kids.extend([None] * len(entries))
-        for i, (n, v) in enumerate(entries):
-            if isinstance(v, dict): kids[first + i] = ('d', visit(n, v))
-            else: kids[first + i] = ('f', len(files)); files.append((name(n), v))
-        dirs[d] = (name(label), first, len(entries))
-        return d
+        return [label, d, first, entries, 0, depth]
     for p in packages:
         tree = {}
         for path, ext in p.files.items():
@@ -253,7 +252,21 @@ def nup_toc(packages):
             b = tree
             for part in parts[:-1]: b = b.setdefault(part, {})
             b[parts[-1]] = ext
-        roots.append(visit('', tree))
+        frame = alloc_dir(tree, None, '', 0)
+        roots.append(frame[1])
+        stack = [frame]
+        while stack:
+            top = stack[-1]
+            label, d, first, entries, idx, depth = top
+            if idx < len(entries):
+                n, v = entries[idx]
+                top[4] = idx + 1
+                slot = first + idx
+                if isinstance(v, dict): stack.append(alloc_dir(v, slot, n, depth + 1))
+                else: kids[slot] = ('f', len(files)); files.append((name(n), v))
+            else:
+                stack.pop()
+                dirs[d] = (name(label), first, len(entries))
     index = {}   # (package, 'exefs'|'romfs') -> directory index, found through the root's children
     for i, r in enumerate(roots):
         _, first, count = dirs[r]
