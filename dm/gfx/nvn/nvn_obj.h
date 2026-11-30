@@ -76,7 +76,8 @@ typedef struct {
 } win_t;   // ticket[i]: ticket of the most recent present of image i; pfence[i]: the last fence reserved when it was presented; acq: its deferred acquire wait not waited for yet (nvn_acq.h id, 0: none); offscreen: virtual native window whose frames are dropped
 FITS(win_t, NVNwindow);
 
-// Command buffer: commands are written into the command memory given by the game (AddCommandMemory), handle = segment start address; when it runs out, the game is called back for more memory
+// Command buffer: commands are written into the command memory given by the game (AddCommandMemory), and the list that strings a recording's pieces together into its control memory
+// (AddControlMemory), as in NVN; the handle is the address of that list (ctl_e below). When either runs out, the game is called back for more memory
 typedef struct {
     uint32_t magic, recording;
     uint8_t *cur;                        // Write pointer of the current command memory segment
@@ -84,13 +85,21 @@ typedef struct {
                                          // +0x10 is left to the game: its inlined NVN header code writes byte 1 here after AddCommandMemory and before BeginRecording / CallCommands (an internal flag of real NVN; main+0x4da5c, main+0xb8dec etc.).
                                          // This used to be the low byte of end: rewritten to 01 it cut the segment end by up to 254 bytes, and SMBW's material setup handles (512-byte blocks at minimum) kept overflowing into host segments at the iPhone's addresses
     uint8_t *end;                        // End of the current command memory segment
-    uint8_t *begin;                      // First record of this recording (its handle); recording 2 = not written yet
+    uint8_t *begin;                      // First record of this recording; recording 2 = not written yet
     PFNNVNCOMMANDBUFFERMEMORYCALLBACKPROC cb; void *cb_data;
     NVNdevice *dev;
-    uint64_t used;                       // Bytes written since the game last added command memory, across recordings and host segments, including segment-switch JUMPs (returned by GetCommandMemoryUsed)
+    uint64_t used;                       // Record bytes written since the game last added command memory, across recordings and host segments (returned by GetCommandMemoryUsed)
     int32_t tex_base, samp_base;         // Host-table bases of the texture / sampler pool this command buffer last bound (hle_nvn.c dpool_add; 0 = the first pool of its kind)
-    size_t ctl_size;                     // Bytes in the last control memory block supplied by the game (the host records no control commands)
+    uint8_t *ctl_mem;                   // The control memory block the game last added (aligned to 8), or a host-lent one when the game gave none (hle_nvn.c ctl_put)
+    uint32_t ctl_size, ctl_used;         // Its bytes, and the bytes of control entries written into it (GetControlMemorySize / Used, which also count the entries in ctl_q)
+    uint64_t ctl_q[2];                   // The recording's control entries not written yet (0 = none): the last waits for the next one or the END (CTL_LAST); a piece closed by AddCommandMemory waits
+                                         // for the next record, so that the game's control-memory callback never runs inside its own command-memory callback (hle_nvn.c ctl_push)
+    uint8_t *ctl_list;                   // The recording's first control entry once written: its handle (NULL before)
+    uint8_t *chunk;                      // Start of the recording's piece of records in the current segment not yet in a CTL_CHUNK entry (NULL = none open)
     int64_t copy_row, copy_img;          // The last SetCopyRowStride / SetCopyImageStride recorded into this command buffer (copy_keep: the layout of the bytes it keeps)
+    uint32_t rec_id;                     // The current or last recording's serial (hle_nvn.c BeginRecording): its own host-lent segments are not freed by its own writes (hostseg_written)
+    uint32_t own_back;                   // end - the recording's first byte in the current segment: its first record there, or the write position where a record did not fit (0 = none yet);
+                                         // a segment the host lends hangs off [that byte, write position) (hle_nvn.c cmd_own, hostseg_take)
 } cmd_t;                                                                                   FITS(cmd_t, NVNcommandBuffer);
 
 // ---------- State objects (defaults follow the NVN / GL defaults) ----------
@@ -111,6 +120,55 @@ typedef struct { uint32_t stride, divisor; } vs_st;                             
 
 // ---------- Command records: {op, size (including header, aligned to 8)} + payload ----------
 typedef struct { uint32_t op, size; } op_hdr;
+// A recording's control list (NVN's control memory, hle_nvn.c EndRecording): 8-byte entries, the handle is the first. Command memory holds only the records, as the driver's holds
+// only GPU commands: the end of a recording and the link to its next piece when command memory ran out take no command memory, so they take none of what GetCommandMemoryUsed
+// reports and games size their command memory by (docs/reference/memory.md, "Model heaps sized by the host's command record sizes"). CallCommands copies the called list's
+// pieces into the caller's list, as the driver copies a command set's GPU FIFO entries: the called recording's control memory may be given out again once the call is recorded,
+// its command memory not before the caller has run (Donkey Kong Bananza resets the arena of its control memory twice per arena of command memory).
+//   bits 63-62 kind: CTL_CHUNK records at addr, len bytes; CTL_LINK the list goes on at addr (its control memory ran out). Kinds 0 and 2 are never written.
+//   bit 61 CTL_LAST: the list ends after this entry (not on a LINK). bits 60-45 len / 8 (CTL_CHUNK: at most CTL_CHUNK_MAX bytes; CTL_ONE = one record, as long as its header says).
+//   bits 44-0 addr / 8 (every address is 8-aligned, below 2^48). Upstream keeps 17 bits of length and addresses below 2^47, as macOS gives no user address above that; an
+//   Android kernel with 48-bit user addresses maps the host's own blocks (the segments it lends, hle_nvn.c hostseg_take / ctlseg_take) up to 2^48, so a bit moves to the address
+enum { CTL_CHUNK = 1, CTL_LINK = 3 };
+#define CTL_LAST (UINT64_C(1) << 61)
+#define CTL_ONE (((UINT64_C(1) << 16) - 1) * 8)
+#define CTL_CHUNK_MAX (CTL_ONE - 8)
+#define CTL_ADDR_LIMIT (UINT64_C(1) << 48)
+static inline uint64_t ctl_e(unsigned kind, const void *addr, uint64_t len) { return (uint64_t)kind << 62 | (len >> 3) << 45 | (uint64_t)(uintptr_t)addr >> 3; }
+static inline unsigned ctl_kind(uint64_t e) { return (unsigned)(e >> 62); }
+static inline const uint8_t *ctl_addr(uint64_t e) { return (const uint8_t *)(uintptr_t)((e & ((UINT64_C(1) << 45) - 1)) << 3); }
+static inline uint64_t ctl_len(uint64_t e) { return (e >> 45 & ((UINT64_C(1) << 16) - 1)) << 3; }
+static inline size_t ctl_chunk_bytes(uint64_t e) { uint64_t n = ctl_len(e); if (n == CTL_ONE) { op_hdr h; memcpy(&h, ctl_addr(e), sizeof h); n = h.size; } return (size_t)n; }
+// Compact records: forms only command memory holds, as small as the driver's command for the same call or close to it where the 8-byte header allows (docs/reference/memory.md,
+// "Model heaps sized by the host's command record sizes"). The queue's flatten expands each into the canonical records (hle_nvn.c rec_expand), so replay and capture never see them.
+// Header: op = OPC_* in the low 8 bits (canonical ops are below 64) and small arguments in the upper 24; payload below.
+enum {
+    OPC_BASE = 0x80,
+    OPC_DRAW = OPC_BASE,   // prim | first, count (i32)                                  → OP_DRAW, one instance
+    OPC_DRAW_INST,         // prim | first, count, base instance, instances              → OP_DRAW
+    OPC_DRAW_IND,          // prim | ind (u64)                                           → OP_DRAW, indirect
+    OPC_DRAW_IDX,          // prim, index type << 8 | count, base vertex, ibuf (u64)     → OP_DRAW_IDX, one instance
+    OPC_DRAW_IDX_INST,     // prim, index type << 8 | count, base vertex, base instance, instances, ibuf
+    OPC_DRAW_IDX_IND,      // prim, index type << 8 | ibuf, ind (u64)                    → OP_DRAW_IDX, indirect
+    OPC_VIEWPORTS,         // first | n << 8 | (origin + 1) << 16; n × {x, y, w, h} (f32) → OP_VIEWPORTS
+    OPC_STENCIL,           // face, which << 2, value << 4 (20 bits) | none              → OP_STENCIL
+    OPC_HANDLES,           // op, stage << 6, first << 9, n << 17 | n × handle (u32)     → op (OP_BIND_TEX / _SAMP / _IMG), handles already moved to the bound pools
+    OPC_BUFS,              // op, stage << 6, first << 9, n << 17 | n × {addr (u64), size (u32)} → n records of op (OP_BIND_UBO_SMALL / OP_BIND_SSBO)
+    OPC_VBUFS,             // first, n << 8 | n × {addr (u64), size (u32)}               → OP_BIND_VBUF
+    OPC_VATTR,             // n | n × attribute state (u32)                              → OP_BIND_VATTR, from 0
+    OPC_VSTREAM,           // n | n × stream state (8 bytes)                             → OP_BIND_VSTREAM, from 0
+    OPC_UBO,               // stage, first << 3, n << 7 | n × (addr >> 8 | size << 40)   → n OP_BIND_UBO_SMALL (addresses 256-aligned, sizes below 2^18)
+    OPC_STATE,             // kind, value << 3 (21 bits) | none                          → OP_BIND_STATE of a 4-byte state
+    OPC_STATE8,            // kind | the 8-byte state                                    → OP_BIND_STATE
+    OPC_BARRIER,           // bits (24) | none                                           → OP_BARRIER
+    OPC_PRIM_RESTART,      // on, all-ones index << 1, index << 2 (22 bits) | none       → OP_PRIM_RESTART
+    OPC_SCISSOR,           // none | x, y, w, h (u16)                                    → OP_SCISSOR
+    OPC_END_
+};
+#define REC_EXPAND_MAX 4096   // the most canonical bytes one compact record expands to
+static inline int rec_compact(uint32_t op) { return (op & 0xff) >= OPC_BASE; }
+// A recording's records in order, as one block ending in OP_END (malloc'd; hle_nvn.c): for tests that replay a handle with mtl_exec, and diagnostics
+uint8_t *nvn_rec_linear(uint64_t handle, size_t *len);
 enum {
     OP_END, OP_JUMP, OP_BEGIN, OP_CALL,                                             // OP_BEGIN is no longer recorded (hle_nvn.c BeginRecording)
     OP_SIGNAL_EVENT, OP_REPORT_COUNTER, OP_COPY_B2B, OP_UPDATE_UB,                 // CPU-visible side effects
@@ -222,6 +280,36 @@ typedef struct { int64_t stride; int image; } p_copy_stride;   // image: SetCopy
 // NVN2's DLSS evaluation: the parameters at the time of the call, each texture snapped after the record (hle_nvn.c "NVN2's DLSS"; vka_exec.c dlss_eval)
 enum { DLSS_COLOR, DLSS_DEPTH, DLSS_MOTION, DLSS_OUTPUT, DLSS_BIAS, DLSS_EXPOSURE, DLSS_TEXTURES };
 typedef struct { const tex_t *tex[DLSS_TEXTURES]; uint64_t net; int32_t iw, ih, ow, oh, base[DLSS_TEXTURES][2]; float mv[2], jitter[2], pre_exposure; uint32_t flags, reset; } p_dlss;
+// A record with texture snapshots (hle_nvn.c tex_snap: SET_RT, COPY_B2T / T2B, COPY_T2T, CLEAR_TEX, DLSS) names each texture by a pointer to its snapshot, inside the record
+// where it was recorded. A copy of the record (CopyCommands) must name its own snapshots, as the game may record over the source as soon as it is copied:
+// nvn_snap_relocate moves each pointer into the source record [src, src + size) to the same byte of base (the copy); a pointer elsewhere (an object that was not valid to
+// snap, kept by its address) stays. size: the whole record, header included. Returns how many pointers moved
+static inline int nvn_snap_fields(uint8_t *rec, uint32_t size, uint8_t **f, int max) {   // the record's snapshot pointer fields (at most 8 + 1)
+    op_hdr h; memcpy(&h, rec, sizeof h); uint8_t *a = rec + 8; uint32_t plen = size >= 8 ? size - 8 : 0; int n = 0;
+    #define NVN_SNAP_F(T, fl) do { if (offsetof(T, fl) + 8 <= plen && n < max) f[n++] = a + offsetof(T, fl); } while (0)
+    switch (h.op) {
+    case OP_SET_RT: {
+        if (plen < sizeof(int32_t)) break;
+        int32_t k; memcpy(&k, a, 4); if (k < 0 || k > 8) break;
+        for (int i = 0; i < k; i++) NVN_SNAP_F(p_set_rt, color[i]);
+        NVN_SNAP_F(p_set_rt, depth); break; }
+    case OP_COPY_B2T: case OP_COPY_T2B: NVN_SNAP_F(p_copy_b2t, tex); break;
+    case OP_COPY_T2T: NVN_SNAP_F(p_copy_t2t, src); NVN_SNAP_F(p_copy_t2t, dst); break;
+    case OP_CLEAR_TEX: NVN_SNAP_F(p_clear_tex, tex); break;
+    case OP_DLSS: for (int k = 0; k < DLSS_TEXTURES; k++) NVN_SNAP_F(p_dlss, tex[k]); break;
+    default: break;
+    }
+    #undef NVN_SNAP_F
+    return n;
+}
+static inline int nvn_snap_relocate(uint8_t *copy, const uint8_t *src, uint32_t size, uint64_t base) {
+    uint8_t *f[9]; int n = nvn_snap_fields(copy, size, f, 9), moved = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t v; memcpy(&v, f[i], 8);
+        if (v >= (uint64_t)(uintptr_t)src && v - (uint64_t)(uintptr_t)src + sizeof(tex_t) <= size) { v = base + (v - (uint64_t)(uintptr_t)src); memcpy(f[i], &v, 8); moved++; }
+    }
+    return moved;
+}
 typedef struct { uint64_t addr, size; uint32_t value, _pad; } p_clear_buf;   // buffer filled with a 32-bit value (ClearBuffer)
 typedef struct { float rgba[4]; } p_blend_color;
 typedef struct { float ref; } p_alpha_ref;
