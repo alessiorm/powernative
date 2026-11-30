@@ -1035,6 +1035,9 @@ void vka_part_split(void) { if (g_cb) chunk(); }   // the work recorded so far g
 // time (20.2-20.5 ms a frame with them, 20.8-21.0 without); with the GPU clock floor the GPU finished 6-10 ms after recording instead of 10-33
 static inline void chunk_check(void) {
     int gs = vka_gp_split();   // DM_VK_GPUPROF_SPLIT (vka_gprof.c): in the profiled frame a pass ends after every gs draws and opens again at the next one, with no new part
+    // DM_VK_PASS_SPLIT=<n> (live, 0 = off; a probe, not a fix): the same split in every frame, no profiler. Its GPU-time delta over the extra reopens it adds ("passes reopened"
+    // line, this file's site) is what one reopen (LOAD + STORE + pass setup) costs on the tiler: the gate for merging passes / submissions (STUDIO-PLAN 30.11. Strang I)
+    if (!gs) gs = VKA_ENV("DM_VK_PASS_SPLIT", 0);
     if (gs > 0 && g_cb) {   // nd: draws in the open pass; ob: the draw about to come opens a pass (none open over its targets, or this split ended it)
         static uint64_t rp; static uint32_t nd; static int ob;
         if (vka_rp_open_for(&S.rt, S.has_rt)) {
