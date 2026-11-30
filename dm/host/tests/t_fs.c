@@ -406,6 +406,8 @@ int main(void) {
     // 6a Recloning after a refused commit fails: do not exit, the work directory is untouched and the committed version unchanged; the next commit is refused again and the reclone succeeds; the transaction after that commits normally
     setenv("DM_TEST_FS_FAILAT", "reclone:1", 1);
     CHECK(write_save("save:/a", "bad") == RES_OK, "write a=bad");
+    uint64_t stale = 0;
+    CHECK(h_fs_OpenFile(&stale, "save:/a", MODE_WRITE) == RES_OK, "open writable handle before rollback");
     save_poison(ENOSPC); int nf0 = g_nfail;   // a save write of this transaction failed
     CHECK(h_fs_Commit("save") == RES_FAIL && g_nfail == nf0 + 1, "this transaction is refused (injected reclone failure), the process is still alive, front end notified once");
     snprintf(p, sizeof p, "%s/a", save); CHECK(same(p, "new"), "committed directory a is still new");
@@ -415,6 +417,10 @@ int main(void) {
     snprintf(p, sizeof p, "%s.re", work); CHECK(access(p, F_OK) != 0, "no .re left");
     CHECK(write_save("save:/a", "good") == RES_OK && h_fs_Commit("save") == RES_OK, "next transaction writes a=good, commit succeeds");
     snprintf(p, sizeof p, "%s/a", save); CHECK(same(p, "good"), "committed a = good");
+    CHECK(h_fs_WriteFile(stale, 0, "stale", 5, NULL) == RES_FAIL, "rollback rejects writes through stale handles");
+    CHECK(h_fs_SetFileSize(stale, 0) == RES_FAIL, "rollback rejects resizes through stale handles");
+    h_fs_CloseFile(stale);
+
     // 6b Writing the guest name after a rename fails and the rollback fails too: do not exit; the file is in a transactional save, so this transaction's commit is refused and the committed version is unchanged; after recloning everything works
     setenv("DM_TEST_FS_FAILAT", "guestname:1,renameback:1", 1);
     h_fs_CreateFile("save:/c", 0); CHECK(write_save("save:/c", "c") == RES_OK, "write c");
