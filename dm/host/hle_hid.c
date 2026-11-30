@@ -49,13 +49,22 @@ static void shake_note(void) {
     if (on) { if (t >= atomic_load(&g_shake_end)) atomic_store(&g_shake_t0, t); atomic_store(&g_shake_end, UINT64_MAX); }
     else { uint64_t t0 = atomic_load(&g_shake_t0); atomic_store(&g_shake_end, t0 + ((t - t0) / SHAKE_CYCLE_NS + 1) * SHAKE_CYCLE_NS); }
 }
+// When each player's controller was last used (now_ns of a new press or of a stick past STICK_THRESH; 0: not yet). The controllers merged into player 1 in a one-player
+// game share its rumble, which goes to the one last used (vib_pick). A stick's small moves do not count: a resting DualShock 4's sticks change all the time
+static _Atomic uint64_t g_pad_used[DM_PLAYERS];
+static int tilted(int32_t v) { return v > STICK_THRESH || v < -STICK_THRESH; }
+static void pad_used(int p, uint64_t pressed, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
+    if (pressed || tilted(lx) || tilted(ly) || tilted(rx) || tilted(ry)) atomic_store(&g_pad_used[p], now_ns());
+}
 void dm_input_set(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
     uint64_t old = atomic_exchange(&g_btn, buttons); atomic_fetch_or(&g_latch, buttons & ~old); atomic_store(&g_axes, pack(lx, ly, rx, ry));
+    pad_used(0, buttons & ~old, lx, ly, rx, ry);   // the keyboard and the touch gamepad are player 1's
     shake_note();
 }
 void dm_pad_set_player(int p, uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
     if (p < 0 || p >= DM_PLAYERS) return;
     uint64_t old = atomic_exchange(&g_pad_btn[p], buttons); atomic_fetch_or(&g_pad_latch[p], buttons & ~old); atomic_store(&g_pad_axes[p], pack(lx, ly, rx, ry));
+    pad_used(p, buttons & ~old, lx, ly, rx, ry);
     if (!p) shake_note();
 }
 void dm_pad_set(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) { dm_pad_set_player(0, buttons, lx, ly, rx, ry); }
@@ -1130,13 +1139,27 @@ static uint32_t vib_valid(uint32_t h, int *motor) {
     if (motor) *motor = (int)dev;
     return p == 0 ? 1u | merged_players() : 1u << p;
 }
-static uint32_t vib_targets(uint32_t h, int *motor) { return vib_valid(h, motor) & dm_haptics_available(); }   // the players of a send: a valid channel with a routed output
+// Player 1's rumble in a one-player game, where every controller feeds player 1 (merged_players): the player holds one of them, so it goes to one routed output, the
+// controller last used (g_pad_used), player 1's own while none has been. Sent to all of them, a handheld's built-in pad, whose motor is the device's own, made the
+// handheld vibrate while the player held and played on a Bluetooth pad (an AYN Thor beside Joy-Cons). Players of a game for several keep their own rumble
+static uint32_t vib_pick(uint32_t t) {
+    if (!(t & (t - 1))) return t;
+    int best = __builtin_ctz(t); uint64_t when = atomic_load(&g_pad_used[best]);
+    for (int p = best + 1; p < DM_PLAYERS; p++) if (t >> p & 1) { uint64_t w = atomic_load(&g_pad_used[p]); if (w > when) { when = w; best = p; } }
+    return 1u << best;
+}
+static uint32_t vib_targets(uint32_t h, int *motor) { return vib_pick(vib_valid(h, motor) & dm_haptics_available()); }   // the player of a send: a valid channel with a routed output
+static _Atomic int g_vib_merged = -1;   // the merged player the last such send went to: when another one takes the rumble, its motors stop
 static void vib_send(const uint32_t *handles, const dm_vibration *values, int n) {
     if (!handles || !values || n <= 0) return;
     dm_vibration_update updates[DM_PLAYERS * 2];
     uint32_t used = 0; int unrouted = 0;
     for (int i = 0; i < n; i++) {
-        int m = 0; uint32_t targets = vib_targets(handles[i], &m);
+        int m = 0; uint32_t all = vib_valid(handles[i], &m) & dm_haptics_available(), targets = vib_pick(all);
+        if (all != targets) {
+            int to = __builtin_ctz(targets), was = atomic_exchange(&g_vib_merged, to);
+            if (was >= 0 && was != to && all >> was & 1) dm_haptics_clear(was);
+        }
         if (!targets) unrouted++;
         for (int p = 0; p < DM_PLAYERS; p++) if (targets >> p & 1) {
             int k = p * 2 + m;

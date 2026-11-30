@@ -82,6 +82,7 @@ General host changes first needed here; each applies to every game:
 - **Sampler IDs of the second sampler pool on Android** (window frames tiled with the first pool's repeat sampler; `SID_OF`, a 4 × 4,096 sampler table): [Sampler IDs of a second sampler pool on the Vulkan replay (Android)](../../../docs/reference/nvn-objects.md#sampler-ids-of-a-second-sampler-pool-on-the-vulkan-replay-android).
 - **Indirect quad draws on Android** (KTGL's 2D path; the draws were skipped): [Indirect draws of quads or a line loop on the Vulkan replay (Android)](../../../docs/reference/rendering.md#indirect-draws-of-quads-or-a-line-loop-on-the-vulkan-replay-android).
 - **Yield back-off** and the **yield-progress rule** (`thr_yield`; this game's limiter is a poll that keeps its registers): [development.md, Power](../../../docs/development.md#power).
+- **A one-player game's rumble on the controller last used** (`vib_pick`; the AYN Thor itself vibrated beside the Joy-Cons played on): [A one-player game's rumble on every merged controller](../../../docs/reference/services.md#a-one-player-games-rumble-on-every-merged-controller).
 
 ## Open
 

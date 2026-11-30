@@ -370,9 +370,27 @@ static void t_vibration(void) {
     CHECK(vibration_calls == 1 && vibration[0].motor[0].amplitude_low == 0.1f && vibration[0].motor[1].amplitude_low == 0.6f, "HID batch publishes one complete pair");
     h_hid_InitVib(&h[0]);
     CHECK(dm_haptics_actual(0, 0).amplitude_low == 0 && dm_haptics_actual(0, 1).amplitude_low == 0.6f, "initializing one motor leaves its partner intact");
+    // A one-player game: player 2's controller is merged into player 1, and player 1's rumble goes to one of the two, the controller last used
     ids((uint32_t[]){0, NPAD_HANDHELD}, 2);
+    uint64_t was_now = motion_now;
+    memset(g_pad_used, 0, sizeof g_pad_used); atomic_store(&g_vib_merged, -1);
     h_hid_SendVib(&h[0], &v);
-    CHECK(dm_haptics_actual(1, 0).amplitude_low == 0.25f, "one-player rumble reaches controllers whose input is merged into player 1");
+    CHECK(dm_haptics_actual(0, 0).amplitude_low == 0.25f && dm_haptics_actual(1, 0).amplitude_low == 0, "one-player rumble: player 1's own controller while none was used");
+    motion_now += 1000; dm_pad_set_player(1, DM_BTN_A, 0, 0, 0, 0); dm_pad_set_player(1, 0, 0, 0, 0, 0);
+    h_hid_SendVib(&h[0], &v);
+    CHECK(dm_haptics_actual(1, 0).amplitude_low == 0.25f && dm_haptics_actual(0, 0).amplitude_low == 0, "one-player rumble moves to the merged controller pressed last, and the other one stops");
+    motion_now += 1000; dm_pad_set_player(0, 0, 0, 100, 0, 0);
+    h_hid_SendVib(&h[0], &v);
+    CHECK(dm_haptics_actual(1, 0).amplitude_low == 0.25f, "a stick's small move does not take the rumble");
+    motion_now += 1000; dm_pad_set_player(0, 0, 0, 0, 0, -DM_STICK_MAX); dm_pad_set_player(0, 0, 0, 0, 0, 0);
+    h_hid_SendVib(&h[0], &v);
+    CHECK(dm_haptics_actual(0, 0).amplitude_low == 0.25f && dm_haptics_actual(1, 0).amplitude_low == 0, "a stick tilted all the way takes the rumble back");
+    motion_now += 1000; dm_input_set(0, 0, 0, 0, 0); dm_pad_set_player(1, DM_BTN_B, 0, 0, 0, 0); dm_pad_set_player(1, 0, 0, 0, 0, 0);
+    ids((uint32_t[]){0, 1, NPAD_HANDHELD}, 3);
+    h_hid_SendVib(&h[0], &v);
+    CHECK(dm_haptics_actual(0, 0).amplitude_low == 0.25f, "a game for two: player 1's rumble stays player 1's, whoever pressed last");
+    ids((uint32_t[]){0, NPAD_HANDHELD}, 2);
+    motion_now = was_now; atomic_store(&g_pad_latch[1], 0);   // no game reads the presses above: none stays latched for the tests after this one
     dm_haptics_route(0, 0);
     CHECK(h_hid_VibHandles(h, 2, &id, STYLE_FULLKEY) == 2, "merged controller supplies rumble when player 1 has no physical output");
     g_mode = 0; id = NPAD_HANDHELD;
