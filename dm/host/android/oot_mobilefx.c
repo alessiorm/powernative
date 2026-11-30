@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: MIT
+// The Legend of Zelda: Ocarina of Time (Switch 2), main v131072 (build ID e0f3ccfaf50065ae4ea01eb5aeb13b1a): post effects set to "mobile" at the source (DM_OOT_MOBILE_FX).
+//
+// Where the game decides its effects. gsys's ModelSceneConfigParam (reflection main+0x35667c0, keys CreateLightMap .. CreateNdsr) has one create_<feature> bool per entry of
+// the feature table at main+0x4c0b200 (43 entries of 0x20: name, flags, ...). The param object's builder (main+0x703ef0) puts feature i's create_<name> parameter at
+// +0x9c8 + 0x20 i, its value at +0x9e0 + 0x20 i; the game's own data (gsys.bgmsconf in Shader/ApplicationPackage, configs "Main" and "UI") fills them. Main has
+// create_ssocclusion 1, create_occluded_effect 1, create_bloom 1, create_env_cube_map 1 (UI: occluded_effect 0, so that off path is the game's own). The model scene's
+// render pipeline is built once per scene by main+0xc5bd00 (`ldr x20,[x0,#0x168]`, the config), which calls each feature's creator and makes the object only when the
+// value is 1: env cube map main+0x9aa980 (+0xaa0, then main+0xc3e630), SSAO main+0x9acbc0 (+0xbc0), post effects main+0xce3050 (bloom +0xe40 to +0x60, dof, colour
+// correction, hdr ...), occluded effect main+0x8069d0 (+0xe60). The per-frame users test the value and the object (SSAO main+0x9270a4, main+0x636fa4, main+0xa28318).
+//
+// The gate (patches.py OBS row, OBS_OOT_MOBILEFX) sits on that load (main+0xc5bd24; x0 the pipeline). With DM_OOT_MOBILE_FX=<mask> the masked features' values are
+// set to 0 in the config before anything is created, as if the game's data said so: the engine then never builds, runs or samples them. Bits (cost from the 25.11. field
+// profile, 797x448): 1 SSAO (ssao_* computes, ~0.5 ms), 2 occluded effect (effect_sun_occlusion_cs, the sun's lens-flare occlusion, ~0.4 ms), 4 bloom (the 199x112
+// bloom chain, ~1 ms), 8 env cube map (the two 128x128 capture passes and cube_map_probe_analyze, ~2.7 ms). Read when a scene's pipeline is built (start-up), not live; a
+// bit unset again gives the game's value back at the next build. Not checked on the phone: bits 1, 4 and 8 have no off path the game itself uses.
+// A per-game rule: the host sees only passes and dispatches, not which feature they belong to; the offsets and the gate are this build's.
+#include "hle.h"
+#include "dm.h"
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define OOT_MFX_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+enum { PIPE_CONFIG = 0x168, CREATE_VALUE = 0x9e0, MFX_BITS = 4, MFX_NSEEN = 8 };
+static const struct { int index; const char *name; } k_fx[MFX_BITS] = {   // index in the feature table
+    {15, "ssocclusion"}, {36, "occluded_effect"}, {35, "bloom"}, {6, "env_cube_map"}};
+
+typedef struct { uint64_t cfg; unsigned cleared; uint8_t orig[MFX_BITS]; } mfx_seen_t;   // configs whose values we set to 0, and the game's
+static mfx_seen_t g_seen[MFX_NSEEN];
+static unsigned g_seen_next, g_logged;
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_build_ok = -1;   // under g_lock
+
+// The mask: 0 unset or empty; decimal or 0x hex up to 15; anything else 0, logged
+static unsigned mfx_mask(void) {
+    const char *e = getenv("DM_OOT_MOBILE_FX");
+    if (!e || !*e) return 0;
+    char *end;
+    unsigned long v = strtoul(e, &end, 0);
+    if (*end || v >= 1u << MFX_BITS || e[0] == '-') { LOG("[RED] oot mobile fx: DM_OOT_MOBILE_FX=%s is not 0..15; the game's effects", e); return 0; }
+    return (unsigned)v;
+}
+
+static mfx_seen_t *seen(uint64_t cfg, int add) {
+    for (unsigned i = 0; i < MFX_NSEEN; i++) if (g_seen[i].cfg == cfg) return &g_seen[i];
+    if (!add) return NULL;
+    mfx_seen_t *s = &g_seen[g_seen_next++ % MFX_NSEEN];
+    memset(s, 0, sizeof *s);
+    s->cfg = cfg;
+    return s;
+}
+
+static void oot_mobilefx_gate(uint64_t *r, int param) {
+    int reg = param & 31;
+    if (reg > 28) return;
+    pthread_mutex_lock(&g_lock);
+    if (g_build_ok < 0) {
+        g_build_ok = !strcmp(dm_main_build(), OOT_MFX_BUILD);
+        if (!g_build_ok) LOG("[RED] oot mobile fx: the gate ran outside main %s; the game's effects", OOT_MFX_BUILD);
+    }
+    uint64_t pipe = r[reg], cfg = 0;
+    if (g_build_ok && pipe && !(pipe & 7)) memcpy(&cfg, (void *)(uintptr_t)(pipe + PIPE_CONFIG), 8);
+    if (cfg && !(cfg & 7)) {
+        unsigned mask = mfx_mask();
+        mfx_seen_t *s = seen(cfg, mask != 0);
+        char line[160] = "";
+        for (int b = 0; b < MFX_BITS; b++) {
+            uint8_t *v = (uint8_t *)(uintptr_t)(cfg + CREATE_VALUE + 0x20 * k_fx[b].index);
+            if (mask >> b & 1) {
+                if (!(s->cleared >> b & 1)) { s->orig[b] = *v; s->cleared |= 1u << b; }
+                *v = 0;
+            } else if (s && s->cleared >> b & 1) {   // unset again: the game's value
+                *v = s->orig[b];
+                s->cleared &= ~(1u << b);
+            }
+            size_t n = strlen(line);
+            snprintf(line + n, sizeof line - n, " %s %d", k_fx[b].name, *v);
+        }
+        if (g_logged < 8) { g_logged++; LOG("oot mobile fx: DM_OOT_MOBILE_FX=%u, scene config created with%s", mask, line); }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+__attribute__((constructor)) static void oot_mobilefx_attach(void) { gate_obs_set(OBS_OOT_MOBILEFX, oot_mobilefx_gate); }

@@ -68,6 +68,13 @@ _OOT_JUDGE = 41   # OBS_OOT_JUDGE in dm/host/dm.h
 OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
     (0x5768, _OOT_JUDGE, '3902d298', 'actor area judge: strb w24,[x20,#0xb4] (the area; w8 the visibility, w28 the squared distance, x20 the LOD component, x29 the frame)'))
 
+# v131072 main: post effects turned off at the source (DM_OOT_MOBILE_FX; dm/host/android/oot_mobilefx.c, MIT). One observation gate where the model scene's render pipeline
+# builder (main+0xc5bd00) loads its ModelSceneConfigParam object, before it calls the feature creators; x0 the pipeline, the config at [x0+0x168]. The callback sets the masked
+# create_<feature> values to 0 and does nothing while the switch is unset
+_OOT_MOBILEFX = 42   # OBS_OOT_MOBILEFX in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
+    (0xc5bd24, _OOT_MOBILEFX | 0 << 8, 'f940b414', 'model scene pipeline build (ldr x20,[x0,#0x168], the scene config); x0 the pipeline'))
+
 from nso_asm import ADRP, B
 
 # The game's frame ratio. Once a frame the function at main+0x6e6be0 (v131072) divides its base rate (60.0, or 30.0 while bit 0 of [x21+0x24f] is set) by the int frame rate at
