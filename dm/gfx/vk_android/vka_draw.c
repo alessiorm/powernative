@@ -344,7 +344,8 @@ int vka_rp_ub_defer(uint64_t dst, uint64_t n, const void *data) {
 // anything else does them outside a pass first (pc_flush), as before
 enum { NPC = 16 };
 static struct { int n; p_set_rt rt; vka_pclear c[NPC]; } PC;
-static void pc_flush(void) { int n = PC.n; PC.n = 0; for (int i = 0; i < n; i++) vka_clear_outside(&PC.c[i]); }
+static p_set_rt g_pe_fl; static uint64_t g_pe_fl_fr = ~0ull;   // the targets whose waiting clears pc_flush last did outside a pass, and the frame (DM_VK_PASS_EVERY_KEY)
+static void pc_flush(void) { int n = PC.n; PC.n = 0; if (n) { g_pe_fl = PC.rt; g_pe_fl_fr = vka_frame(); } for (int i = 0; i < n; i++) vka_clear_outside(&PC.c[i]); }
 // The same targets: the same textures and the same views of them (field by field: the records' padding is not compared)
 static int view_same(const view_t *a, const view_t *b) {
     return a->set_levels == b->set_levels && a->set_layers == b->set_layers && a->set_format == b->set_format && (!a->set_levels || (a->base_level == b->base_level && a->nlevels == b->nlevels)) &&
@@ -362,6 +363,52 @@ static int rt_same(const p_set_rt *a, int ha, const p_set_rt *b, int hb) {
         if (a->color[i] && a->has_cview[i] && !view_same(&a->cview[i], &b->cview[i])) return 0;
     }
     return 1;
+}
+// ---------- Time-sliced passes (DM_VK_PASS_EVERY_KEY) ----------
+// DM_VK_PASS_EVERY_KEY=<hex pixel shader key>:<n>[:<phase>][,...] (live, default empty): a render pass whose first draw uses that pixel shader is left out whole (its waiting
+// clears, load / store, draws) unless the key runs this frame; its targets keep what they last held, untouched, so their layouts and barriers stay as tracked. As
+// DM_VK_DISPATCH_EVERY_KEY for draws: slowly changing side results (environment cube and its mip chain, probes). One decision per key a frame, so a chain of passes with one
+// key runs or rests together. Without a phase it runs when it last ran n or more frames ago (a pass the game itself draws only every few frames, Ocarina's cube chain one
+// frame in 8, is not left out for good); with one, in frames where frame % n == phase (keys spread over frames for an even frame time), and after 2n frames regardless.
+// It also runs when its first pass's targets are not those of its last run (another texture, a pooled target), and after another key's pass began over those targets.
+// shortcut: the left-out pass ends at a draw over other targets or a new frame; a different pass right after it over the same targets would be left out too; targets are
+// compared as the game's textures (serial) and views, not the memory behind them
+enum { PE_N = 8 };
+static struct { int on, ki; p_set_rt rt; uint64_t fr; } PE;   // the pass being left out
+static struct { uint64_t key, dfr, last; int run, any, dirty; p_set_rt rt0; unsigned ran, frames, passes, draws, fresh; } PEK[PE_N];   // rt0: its first pass's targets when it last ran
+static int pe_skip(const p_set_rt *rt, int has_rt, uint64_t key) {   // 1 = this draw is not drawn (its pass is left out)
+    uint64_t f = vka_frame();
+    if (PE.on && (PE.fr != f || !rt_same(rt, has_rt, &PE.rt, 1))) PE.on = 0;
+    if (PE.on) { PEK[PE.ki].draws++; return 1; }
+    const char *s = VKA_GETENV("DM_VK_PASS_EVERY_KEY");
+    if (!s || !*s || !has_rt || !key || (R.on && rt_same(rt, has_rt, &R.rt, R.has_rt))) return 0;   // only the first draw of a pass decides
+    for (int j = 0; j < PE_N && PEK[j].key; j++) if (PEK[j].key != key && PEK[j].any && rt_same(rt, 1, &PEK[j].rt0, 1)) PEK[j].dirty = 1;   // another pass writes its targets
+    unsigned long n = 0; long ph = -1;
+    for (const char *p = s; p && *p;) { char *e; unsigned long long k = strtoull(p, &e, 16); if (e == p) break; unsigned long m = *e == ':' ? strtoul(e + 1, &e, 10) : 2;
+        long q = *e == ':' ? strtol(e + 1, &e, 10) : -1;
+        if (k == key) { n = m; ph = q; break; } p = *e == ',' ? e + 1 : e; }
+    if (n < 2) return 0;
+    int i = 0;
+    while (i < PE_N && PEK[i].key && PEK[i].key != key) i++;
+    if (i == PE_N) return 0;
+    if (PEK[i].key != key) { memset(&PEK[i], 0, sizeof PEK[i]); PEK[i].key = key; }
+    if (PEK[i].dfr != f || !PEK[i].frames) {
+        PEK[i].dfr = f; PEK[i].frames++;
+        int fresh = !PEK[i].any || PEK[i].dirty || !rt_same(rt, 1, &PEK[i].rt0, 1);
+        PEK[i].run = fresh || (ph < 0 ? f - PEK[i].last >= n : (long)(f % n) == ph % (long)n || f - PEK[i].last >= 2 * n);
+        if (PEK[i].run) { PEK[i].last = f; PEK[i].any = 1; PEK[i].dirty = 0; PEK[i].rt0 = *rt; PEK[i].ran++; PEK[i].fresh += fresh; }
+    }
+    if (PEK[i].run) return 0;
+    if (g_pe_fl_fr == f && rt_same(rt, 1, &g_pe_fl, 1)) return 0;   // its clears were already done outside a pass: left out now, the targets would stay cleared
+    if (PC.n && rt_same(rt, 1, &PC.rt, 1)) PC.n = 0;   // its waiting clears go with it
+    PE.on = 1; PE.ki = i; PE.rt = *rt; PE.fr = f; PEK[i].passes++; PEK[i].draws++;
+    return 1;
+}
+static void pe_stats(void) {
+    for (int i = 0; i < PE_N && PEK[i].key; i++) {
+        if (PEK[i].frames) VLOG("pass every: %016llx ran %u of %u frames, skipped %u passes (%u draws), %u runs for new or overwritten targets", (unsigned long long)PEK[i].key, PEK[i].ran, PEK[i].frames, PEK[i].passes, PEK[i].draws, PEK[i].fresh);
+        PEK[i].ran = PEK[i].frames = PEK[i].passes = PEK[i].draws = PEK[i].fresh = 0;
+    }
 }
 // ---------- Classic render passes (DM_VK_CLASSIC_RP) ----------
 // The game's passes as VkRenderPass objects begun with an imageless VkFramebuffer instead of dynamic rendering. Qualcomm's driver (Adreno 740, 512.863) spends 13 us of
@@ -1827,6 +1874,7 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
         g_pmc.clears = g_pmc.moved = g_pmc.dropped = g_pmc.haz = 0; g_pmc.n_rp0 = vka_n_rp;
         memset(g_why, 0, sizeof g_why);
     }
+    if (frames > 0) pe_stats();   // DM_VK_PASS_EVERY_KEY
     if (frames > 0 && (VKA_ENV("DM_VK_STORE_DC", 0) || g_sdc_depth || g_sdc_color || g_sdc_unexpected)) {
         VLOG("store_dc: %llu depth, %llu color discarded / %llu passes (unexpected=%llu)", (unsigned long long)g_sdc_depth, (unsigned long long)g_sdc_color, (unsigned long long)g_sdc_passes, (unsigned long long)g_sdc_unexpected);
     }
@@ -1870,6 +1918,7 @@ void vka_rp_prep_clear(const p_set_rt *rt, int has_rt, int ci) {
 int vka_rp_clear(const p_set_rt *rt, int has_rt, const vka_dstate *d, const vka_pclear *c) {
     (void)d;
     if (!g_cb || !has_rt || !draws_on()) return 0;
+    if (PE.on && PE.fr == vka_frame() && rt_same(rt, has_rt, &PE.rt, 1)) return 1;   // a clear inside a pass DM_VK_PASS_EVERY_KEY leaves out: left out with it
     int ci = c->ci, pm = 0;   // ci: the pass's attachment
     if (R.on && !rt_same(rt, has_rt, &R.rt, R.has_rt)) { int a = pm_att(rt, has_rt, c->ci); if (a < 0) return 0; ci = a == 8 ? -1 : a; pm = 1; }
     if (!R.on) {
@@ -4231,6 +4280,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     // of the picture. Live because a restart cannot reach every place: Ocarina of Time loads a child's field save in Link's house
     { const char *sk = VKA_GETENV("DM_VK_DRAW_SKIP_KEY");
       if (sk && sk[0] && sh[1]) { char hex[17]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)sh[1]->key); if (strstr(sk, hex)) { g_skipped++; return; } } }
+    if (pe_skip(rt, has_rt, sh[1] ? sh[1]->key : 0)) { g_skipped++; return; }   // DM_VK_PASS_EVERY_KEY (above the classic render passes)
     // DM_VK_MIN_VERTS=<n> (live, default 0 = off): a direct, depth-tested vertex draw of n vertices or fewer (count × instances) is not drawn. PowerVR pays ~11 us of GPU a
     // draw whatever its size (Ocarina of Time, Hyrule Field, 2026-11-23); UI, text and post effects (no depth test) and indirect / mesh draws are never touched. An object's
     // depth prepass and colour draw have the same count, so both go together. shortcut: drops near small parts too; the clean form is "small and far" in the game's culling
