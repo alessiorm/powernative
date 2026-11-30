@@ -489,6 +489,8 @@ final class GameSettings {
             options.add(new Ui.Setting(a, "🔗", Tx.s(R.string.game_link_play), v -> LinkPlay.dialog(a, g, again)).value(LinkPlay.label(a, id)).chevron(a));
         options.add(Covers.row(a, g, again));
         options.add(new Ui.Setting(a, "🌐", Tx.s(R.string.game_game_language), v -> language(a, g, again)).value(GameLanguage.label(Prefs.gameLang(a, id), phoneTag())).chevron(a));   // not a tester's knob: with the game's options, never folded
+        options.add(new Ui.Setting(a, "🔊", Tx.s(R.string.common_volume), v -> volume(a, g, again))
+                .value(ownLabel(Prefs.ownVolume(a, id), AppVolume.label(Prefs.volume(a, id)))).chevron(a));
         if (prof != null && prof.timeOfDay)   // the one global setting (Prefs.timeOverride → DM_TIME), here for a game whose day/night cycle follows the user clock
             options.add(new Ui.Setting(a, "🕒", Tx.s(R.string.common_time_of_day), v -> TimeOfDay.dialog(a, again)).value(TimeOfDay.label(a)).chevron(a));
 
@@ -1119,6 +1121,11 @@ final class GameSettings {
     private static void motionSens(MainActivity a, Game g, Runnable done) {   // the phone's gyro scale (Prefs.MOTION_PCT, DM_MOTION_SENS); read when the game starts
         StepSlider.dialog(a, Tx.s(R.string.game_motion_sensitivity), " · " + g.name, Prefs.MOTION_NAMES, Prefs.motionSens(a, g.titleId), "Slower", "Faster",
                           Prefs.MOTION_NAMES[Prefs.MOTION_DEFAULT], Prefs.ownMotionSens(a, g.titleId), v -> Prefs.motionSens(a, g.titleId, v), done);
+    }
+    private static void volume(MainActivity a, Game g, Runnable done) {   // app-wide output gain (Prefs.volume -> DM_AUDIO_VOLUME); live in SidePanel too
+        StepSlider.dialog(a, Tx.s(R.string.common_volume), " · " + g.name, AppVolume.names(), AppVolume.stepOf(Prefs.volume(a, g.titleId)),
+                AppVolume.label(AppVolume.MIN), AppVolume.label(AppVolume.MAX), AppVolume.label(Prefs.volume(a)),
+                Prefs.ownVolume(a, g.titleId), v -> Prefs.volumeOwn(a, g.titleId, v == null ? null : AppVolume.pctOfStep(v)), done);
     }
     private static void drs(MainActivity a, Game g, Runnable done) {   // the render size's range (Prefs.DRS), from the next start; the in-game panel changes it live
         DrsSlider.dialog(a, " · " + g.name, Prefs.drs(a, g.titleId), firstLabel(recLabel(Prefs.DRS_NAMES, Recommend.DRS_VALUES, Prefs.rec(a, g.titleId, Recommend.DRS)), Prefs.DRS_NAMES[Prefs.drs(a)]), Prefs.ownDrs(a, g.titleId), v -> Prefs.drs(a, g.titleId, v), done);

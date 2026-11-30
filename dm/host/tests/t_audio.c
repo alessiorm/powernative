@@ -78,8 +78,53 @@ static int test_output_lifetime(void) {
     printf("AudioOut fields and lifetime (%s): %d guarded open / close / unmap / resume cycles, no consumer left\n", real_audio() ? "real output" : "silent sink", CYCLES);
     return 0;
 }
+static int test_master_volume(void) {
+    enum { FRAMES = 16 };
+    if (master_vol_parse_env(NULL) != 1.0f || master_vol_parse_env("") != 1.0f
+            || master_vol_parse_env("abc") != 1.0f || master_vol_parse_env("50x") != 1.0f
+            || master_vol_parse_env("-5") != 0.0f || master_vol_parse_env("0") != 0.0f
+            || master_vol_parse_env("75") != 0.75f || master_vol_parse_env("250") != 1.0f) {
+        puts("FAIL master_vol_parse_env"); return 1;
+    }
+    setenv("DM_AUDIO_VOLUME", "50", 1);
+    if (dm_audio_get_volume() != 0.5f) { printf("FAIL env DM_AUDIO_VOLUME=50 -> %.3f\n", dm_audio_get_volume()); return 1; }
+    unsetenv("DM_AUDIO_VOLUME");
+
+    int16_t in[FRAMES * 2], out[FRAMES * 2];
+    for (int i = 0; i < FRAMES * 2; i++) in[i] = (i & 1) ? -10000 : 10000;
+    const float gains[3] = {0.5f, 0.25f, 0.0f};
+    const float guest[3] = {1.0f, 0.5f, 1.0f};
+    const int16_t exp_pos[3] = {5000, 1250, 0};
+    for (int t = 0; t < 3; t++) {
+        gbuf b = {in, sizeof in, sizeof in};
+        aout a = {.ch = 2};
+        atomic_init(&a.state, STATE_STARTED); atomic_init(&a.vol, 0x3f800000u);
+        a.q[0] = &b; atomic_init(&a.q_tail, 1);
+        int key = 1; objmap_put(&key, &a);
+        h_au_SetVol(&key, guest[t]);
+        if (h_au_GetVol(&key) != guest[t]) { objmap_del(&key); puts("FAIL GetAudioOutVolume"); return 1; }
+        dm_audio_set_volume(gains[t]);
+        memset(out, 0x5a, sizeof out);
+        AudioBufferList bl = {.mNumberBuffers = 1, .mBuffers = {{2, sizeof out, out}}};
+        au_render(&a, NULL, NULL, 0, FRAMES, &bl);
+        objmap_del(&key);
+        for (int i = 0; i < FRAMES * 2; i++) {
+            int16_t want = (i & 1) ? (int16_t)-exp_pos[t] : exp_pos[t];
+            if (out[i] != want) { printf("FAIL volume case %d idx %d: want %d got %d\n", t, i, want, out[i]); return 1; }
+        }
+        if (atomic_load(&a.q_head) != 1 || atomic_load(&a.rel_tail) != 1 || atomic_load(&a.under_n)) {
+            printf("FAIL volume case %d buffer release\n", t); return 1;
+        }
+    }
+    dm_audio_set_volume(-1.0f); if (dm_audio_get_volume() != 0.0f) return 1;
+    dm_audio_set_volume(2.5f); if (dm_audio_get_volume() != 1.0f) return 1;
+    dm_audio_set_volume(0.0f / 0.0f); if (dm_audio_get_volume() != 0.0f) return 1;
+    dm_audio_set_volume(1.0f);
+    puts("master volume: env init, scaling, SetAudioOutVolume composition, mute & clamp verified");
+    return 0;
+}
 int main(void) {
-    if (test_surround_output() || test_output_lifetime()) return 1;
+    if (test_master_volume() || test_surround_output() || test_output_lifetime()) return 1;
     char out[64], ev[64]; uint8_t prm[16]; gbuf b[3]; static int16_t pcm[3][4800 * 2];
     h_au_InitParam(prm);
     if (h_au_Open(out, ev, NULL, prm)) return 1;

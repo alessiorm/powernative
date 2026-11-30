@@ -406,3 +406,8 @@ For a replaced DSP renderer the size query keeps the service's work-buffer contr
 - **Cause:** SDK 22 added `nn::audio::ListVirtualInputDevices` and related virtual device query hooks (`auddmg:u`), which were unhandled.
 - **Fix:** implement `ListVirtualInputDevices` (returning 0 devices) and `GetVirtualInputDeviceProperties` (`RES_FAIL`), along with input stream hooks in `dm/host/hle_audio.c`.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md).
+
+### App-wide output volume (`DM_AUDIO_VOLUME`)
+
+- **Control:** `DM_AUDIO_VOLUME=<0..100>` sets the initial host master output gain at start (percent, default `100`), and `nxhost_audio_volume(float gain)` updates it live from Android (`Prefs.volume` in Settings, Game settings, and the in-game panel's General tab).
+- **Path:** applied alongside per-stream `SetAudioOutVolume` scaling in `hle_audio.c` (`pull_x`), affecting game `AudioOut` streams, `AudioRenderer`, and decoded movie audio uniformly while leaving `GetAudioOutVolume` untouched. `0` zeroes the pulled PCM frames while preserving guest buffer release pacing.

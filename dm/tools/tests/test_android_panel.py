@@ -10,7 +10,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 WORDS = REPO / 'android/app/src/main/java/dev/nxnative/android/Words.java'   # the pure classes' text (Words), compiled with them
 JAVA = REPO / 'android/app/src/main/java/dev/nxnative/android'
-SRC = [JAVA / 'PanelLook.java', JAVA / 'PictureFit.java', JAVA / 'DlssTune.java']
+SRC = [JAVA / 'PanelLook.java', JAVA / 'PictureFit.java', JAVA / 'DlssTune.java', JAVA / 'AppVolume.java']
 TEST = REPO / 'android/app/src/jvmtest/java/dev/nxnative/android/PanelJvmTest.java'
 FIT = REPO / 'dm/gfx/vk_android/vka_present_fit.h'
 CC = shutil.which('cc') or shutil.which('clang') or shutil.which('gcc')

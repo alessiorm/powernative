@@ -94,6 +94,8 @@ NXHOST_API int nxhost_paused(void);
 NXHOST_API void nxhost_audio_interrupt(bool on);
 // The audio device changed (AudioDeviceCallback: headphones in or out); the streams are opened again on the new route. The host also notices a disconnected stream by itself
 NXHOST_API void nxhost_audio_route_changed(void);
+// App-wide output gain (0.0 muted .. 1.0 full), applied in pull_x() (hle_audio.c dm_audio_set_volume)
+NXHOST_API void nxhost_audio_volume(float gain);
 // ---- Frame rate cap (the in-game panel) ----
 // fps: 0 = the game's own frame rate, else 15, 20, 30, 40, 45 or 60, applied while the game runs (hle_fpslock.c dm_fps_target_set); DM_FPS_TARGET sets it at start.
 // The status fills buf with "<cap> <rates> <the game's frame rate now>": the cap in effect, the caps this game's limiters hold (a bit each for 15, 20, 30, 40, 45, 60;

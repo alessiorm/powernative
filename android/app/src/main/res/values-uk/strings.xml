@@ -58,6 +58,7 @@
     <string name="common_help">Довідка</string>
     <string name="common_hide">Сховати</string>
     <string name="common_import_pack">Імпортувати пак…</string>
+    <string name="common_muted">Вимкнено</string>
     <string name="common_not_in_this_app_version">Немає в цій версії додатка</string>
     <string name="common_on_screen_controls">Екранне керування</string>
     <string name="common_open_settings">Відкрити налаштування</string>
@@ -81,6 +82,7 @@
     <string name="common_upscaler">Апскейлер</string>
     <string name="common_use_fast_cores">Використовувати швидкі ядра</string>
     <string name="common_users">Користувачі</string>
+    <string name="common_volume">Гучність</string>
     <string name="home_a_command_from_another_app">Команду від іншого додатка проігноровано (Налаштування › Керування через ADB вимкнено)</string>
     <string name="home_a_dump_folder_copied_into">Папка дампа (скопійована в додаток: для читання папки на її поточному місці потрібен доступ до всіх файлів)</string>
     <string name="home_a_shortcut_that_starts_this">Ярлик для швидкого запуску цієї гри</string>
@@ -229,6 +231,7 @@
     <string name="settings_ui_sounds">Звуки інтерфейсу</string>
     <string name="settings_update">Оновити</string>
     <string name="settings_updates">Оновлення</string>
+    <string name="settings_volume_note">Усі ігри та звуки інтерфейсу; кожна гра може перевизначити це.</string>
     <string name="settings_what_s_new">Що нового</string>
     <string name="settings_while_home_shows_a_game">Поки на головному екрані триває підготовка гри</string>
     <string name="settings_update_shaders_automatically">Оновлювати шейдери автоматично</string>

@@ -58,6 +58,7 @@
     <string name="common_help">مساعدة</string>
     <string name="common_hide">إخفاء</string>
     <string name="common_import_pack">استيراد حزمة…</string>
+    <string name="common_muted">مكتوم</string>
     <string name="common_not_in_this_app_version">غير موجود في هذا الإصدار من التطبيق</string>
     <string name="common_on_screen_controls">عناصر التحكم على الشاشة</string>
     <string name="common_open_settings">فتح الإعدادات</string>
@@ -81,6 +82,7 @@
     <string name="common_upscaler">مكبّر الدقة</string>
     <string name="common_use_fast_cores">استخدام الأنوية السريعة</string>
     <string name="common_users">المستخدمون</string>
+    <string name="common_volume">مستوى الصوت</string>
     <string name="home_a_command_from_another_app">تم تجاهل أمر من تطبيق آخر (الإعدادات › التحكم عبر ADB متوقف)</string>
     <string name="home_a_dump_folder_copied_into">مجلد تفريغ (يُنسخ إلى التطبيق: يحتاج المجلد إلى إذن «الوصول إلى كل الملفات» ليُقرأ في مكانه)</string>
     <string name="home_a_shortcut_that_starts_this">اختصار يشغّل هذه اللعبة</string>
@@ -231,6 +233,7 @@
     <string name="settings_ui_sounds">أصوات الواجهة</string>
     <string name="settings_update">تحديث</string>
     <string name="settings_updates">التحديثات</string>
+    <string name="settings_volume_note">كل الألعاب وأصوات الواجهة؛ يمكن لكل لعبة تجاوز هذا الإعداد.</string>
     <string name="settings_what_s_new">الجديد</string>
     <string name="settings_while_home_shows_a_game">عندما تعرض الرئيسية لعبة قيد التجهيز</string>
     <string name="settings_update_shaders_automatically">تحديث المظللات تلقائيًا</string>

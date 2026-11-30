@@ -58,6 +58,7 @@
     <string name="common_help">Aide</string>
     <string name="common_hide">Masquer</string>
     <string name="common_import_pack">Importer un pack…</string>
+    <string name="common_muted">Muet</string>
     <string name="common_not_in_this_app_version">Absent de cette version de l\'app</string>
     <string name="common_on_screen_controls">Commandes à l\'écran</string>
     <string name="common_open_settings">Ouvrir les paramètres</string>
@@ -81,6 +82,7 @@
     <string name="common_upscaler">Upscaler</string>
     <string name="common_use_fast_cores">Utiliser les cœurs rapides</string>
     <string name="common_users">Utilisateurs</string>
+    <string name="common_volume">Volume</string>
     <string name="home_a_command_from_another_app">Une commande d\'une autre app a été ignorée (Paramètres › Contrôle ADB est désactivé)</string>
     <string name="home_a_dump_folder_copied_into">Un dossier de dump (copié dans l\'app : un dossier demande l\'accès à Tous les fichiers pour être lu sur place)</string>
     <string name="home_a_shortcut_that_starts_this">Un raccourci qui lance ce jeu</string>
@@ -228,6 +230,7 @@
     <string name="settings_ui_sounds">Sons de l\'interface</string>
     <string name="settings_update">Mettre à jour</string>
     <string name="settings_updates">Mises à jour</string>
+    <string name="settings_volume_note">Tous les jeux et sons d\'interface ; chaque jeu peut remplacer ce réglage.</string>
     <string name="settings_what_s_new">Nouveautés</string>
     <string name="settings_while_home_shows_a_game">Tant que l\'Accueil affiche un jeu en préparation</string>
     <string name="settings_update_shaders_automatically">Mettre à jour les shaders automatiquement</string>

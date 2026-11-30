@@ -115,6 +115,17 @@ public final class PanelJvmTest {
         check(near(r[0], 0.25f) && near(r[1], 0.25f) && near(r[2], 0.5f) && near(r[3], 0.5f), "stretch at 50 %");
         r = PictureFit.rect(1200, 900, 3f, -1f, false, 100);
         check(near(r[0], 0) && near(r[1], 0), "the place clamped: " + r[0] + " " + r[1]);
+
+        // App-wide master audio volume steps (AppVolume): 0..100 % in 5 % steps
+        check(AppVolume.MIN == 0 && AppVolume.MAX == 100 && AppVolume.STEP == 5 && AppVolume.DEFAULT == 100 && AppVolume.STEPS == 20, "app volume constants");
+        check(AppVolume.clamp(-5) == 0 && AppVolume.clamp(55) == 55 && AppVolume.clamp(120) == 100, "app volume clamp");
+        check(AppVolume.names().length == 21 && AppVolume.names()[0].equals("Muted") && AppVolume.names()[20].equals("100 %"), "app volume names");
+        check(AppVolume.label(0).equals("Muted") && AppVolume.label(50).equals("50 %") && AppVolume.label(100).equals("100 %"), "app volume labels");
+        check(near(AppVolume.gain(-1), 0f) && near(AppVolume.gain(55), 0.55f) && near(AppVolume.gain(140), 1f), "app volume gain");
+        check(AppVolume.pctOfStep(-1) == 0 && AppVolume.pctOfStep(11) == 55 && AppVolume.pctOfStep(99) == 100, "app volume step to pct");
+        for (int s = 0; s <= AppVolume.STEPS; s++) check(AppVolume.stepOf(AppVolume.pctOfStep(s)) == s, "app volume round trip " + s);
+        check(AppVolume.envLine(100) == null && AppVolume.envLine(120) == null && "DM_AUDIO_VOLUME=0".equals(AppVolume.envLine(0))
+                && "DM_AUDIO_VOLUME=55".equals(AppVolume.envLine(-0 + 55)), "app volume env lines");
         System.out.println("ok");
     }
 }
