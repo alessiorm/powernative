@@ -2860,6 +2860,24 @@ static struct { uint64_t fence; uint32_t n; int busy; } g_pfb_r[PFB_RING];   // 
 static _Atomic int g_pfb_any;   // the submission being recorded has a draw or dispatch that reads the pool
 static uint8_t *g_pfb_st;   // (under g_tmu) per texture ID: PFB_WANT, PFB_NULL (its slot was last written with the null view)
 static uint64_t g_pfb_nrb, g_pfb_skip, g_pfb_hits, g_pfb_wants, g_pfb_made, g_pfb_made_b, g_pfb_again, g_pfb_logged;   // (under g_tmu)
+// DM_VK_POOL_FB_DL=1 (restart, default 0; PowerVR, bcdec/FUND-GPU-AUSLASTUNG-2026-11-30.md "Umbau POOL_FB"): the bitmap in device-local memory without HOST_VISIBLE
+// (the host never touches it: it reads the ring) and cleared only every DM_VK_POOL_FB_CLEAR_EVERY=<n> pool-reading submissions (0, the default: once a frame) instead of
+// at every one. The bits stay set in between, so a shader's test finds its bit set and skips the atomicOr. Every submission still copies the bitmap to a ring slot (no
+// ID lost, none later than before), behind one shader-write -> copy barrier; the fill and its two barriers come only with a clear. The host skips the bits a slot of the
+// same clear epoch already gave (g_pfb_seen), so a sticky bitmap costs no extra pfb_hit calls.
+static int g_pfb_dl, g_pfb_every, g_pfb_zeroed; static uint64_t g_pfb_ep, g_pfb_since, g_pfb_cfr, g_pfb_clears, g_pfb_lfr, g_pfb_lcl;   // (g_pfb_ep.. under g_tmu)
+static uint64_t g_pfb_rep[PFB_RING], g_pfb_seen_ep = UINT64_MAX; static uint32_t *g_pfb_seen;   // (under g_tmu) each slot's clear epoch; the bits taken in epoch g_pfb_seen_ep
+static int pfb_dl_alloc(vka_span *out) {   // a device-local storage buffer of PFB_BYTES, never mapped (zeroed by the first commit)
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = PFB_BYTES + PFB_CNT_BYTES, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    VkBuffer b = VK_NULL_HANDLE; VkDeviceMemory m = VK_NULL_HANDLE; VkMemoryRequirements mr;
+    if (vk.vkCreateBuffer(V.dev, &bi, NULL, &b)) return 0;
+    vk.vkGetBufferMemoryRequirements(V.dev, b, &mr);
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)};
+    if (ai.memoryTypeIndex == UINT32_MAX || vk.vkAllocateMemory(V.dev, &ai, NULL, &m) || vk.vkBindBufferMemory(V.dev, b, m, 0)) {
+        if (m) vk.vkFreeMemory(V.dev, m, NULL); vk.vkDestroyBuffer(V.dev, b, NULL); return 0; }
+    *out = (vka_span){b, NULL, 0, 0};
+    return 1;
+}
 static int pfb_avail(void) {
     int v = atomic_load(&g_pfb);
     if (v >= 0) return v;
@@ -2879,9 +2897,17 @@ static int pfb_avail(void) {
     if (v) {
         VkDeviceSize al = V.sb_align > 256 ? V.sb_align : 256;
         uint8_t *st = calloc(1u << 20, 1);
-        if (!st || !vka_static(PFB_BYTES + PFB_CNT_BYTES, al, &g_pfb_map) || !vka_static((VkDeviceSize)PFB_BYTES * PFB_RING, al, &g_pfb_ring)) { free(st); VRED("texture pool reads: no memory for the bitmap: not reported"); v = 0; }
+        if (VKA_ENV("DM_VK_POOL_FB_DL", 0)) {
+            int every = VKA_ENV("DM_VK_POOL_FB_CLEAR_EVERY", 0);
+            if (!(g_pfb_seen = calloc(PFB_BYTES / 4, 4)) || !pfb_dl_alloc(&g_pfb_map)) { free(g_pfb_seen); g_pfb_seen = NULL; VRED("texture pool reads: no device-local bitmap: host-visible as before (DM_VK_POOL_FB_DL)"); }
+            else { g_pfb_dl = 1; g_pfb_every = every < 0 ? 0 : every;
+                if (g_pfb_every) VLOG("pool feedback: bitmap device-local, cleared every %d submissions (was every submission)", g_pfb_every);
+                else VLOG("pool feedback: bitmap device-local, cleared once a frame (was every submission)"); }
+        }
+        if (!st || (!g_pfb_dl && !vka_static(PFB_BYTES + PFB_CNT_BYTES, al, &g_pfb_map)) || !vka_static((VkDeviceSize)PFB_BYTES * PFB_RING, al, &g_pfb_ring)) { free(st); VRED("texture pool reads: no memory for the bitmap: not reported"); v = 0; }
         else {
-            memset(g_pfb_map.ptr, 0, PFB_BYTES + PFB_CNT_BYTES); memset(g_pfb_ring.ptr, 0, (size_t)PFB_BYTES * PFB_RING); g_pfb_st = st;
+            if (!g_pfb_dl) memset(g_pfb_map.ptr, 0, PFB_BYTES + PFB_CNT_BYTES);   // (with POOL_FB_DL the TERRAIN_SKIP=2 counters are not readable by the CPU)
+            memset(g_pfb_ring.ptr, 0, (size_t)PFB_BYTES * PFB_RING); g_pfb_st = st;
             // The bitmap's set (set VKA_POOL_FB_SET of every pipeline layout), written once: made here, at device init, before any module or pipeline layout
             VkDescriptorSetLayoutBinding fb = {VKA_POOL_FB_BINDING, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_ALL, NULL};
             VkDescriptorSetLayoutCreateInfo fli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &fb};
@@ -2915,6 +2941,33 @@ void vka_tex_pfb_commit(VkCommandBuffer cb, uint64_t fence) {
     uint32_t n = (uint32_t)(((uint64_t)g_ntreg + 31) / 32 * 4), k = PFB_RING; if (n > PFB_BYTES) n = PFB_BYTES;
     for (uint32_t i = 0; i < PFB_RING && k == PFB_RING; i++) if (!g_pfb_r[i].busy) k = i;
     if (!n || k == PFB_RING) { g_pfb_skip++; atomic_store(&g_pfb_any, 1); pthread_mutex_unlock(&g_tmu); return; }   // (every slot waiting: the bits stay for the next submission's copy)
+    if (g_pfb_dl) {
+        uint64_t fr = vka_frame();
+        int zero = !g_pfb_zeroed, clear = zero || (g_pfb_every ? ++g_pfb_since >= (uint64_t)g_pfb_every : fr != g_pfb_cfr);
+        if (!zero) { g_pfb_r[k].fence = fence; g_pfb_r[k].n = n; g_pfb_r[k].busy = 1; g_pfb_rep[k] = g_pfb_ep; }
+        if (clear) { g_pfb_ep++; g_pfb_since = 0; g_pfb_cfr = fr; g_pfb_clears++; g_pfb_zeroed = 1; }
+        if (fr >= g_pfb_lfr + 600) {
+            if (g_pfb_lfr) VLOG("pool feedback: %.2f bitmap clears a frame (device-local bitmap, DM_VK_POOL_FB_CLEAR_EVERY=%d)", (double)(g_pfb_clears - g_pfb_lcl) / (double)(fr - g_pfb_lfr), g_pfb_every);
+            g_pfb_lfr = fr; g_pfb_lcl = g_pfb_clears; }
+        pthread_mutex_unlock(&g_tmu);
+        // shortcut: the first commit only zeroes the uninitialised bitmap; that submission's reads are reported by the next frame's (a texture is read each frame it is drawn)
+        if (!zero) {
+            VkMemoryBarrier w2c = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};   // (write: a fill after the copy)
+            vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &w2c, 0, NULL, 0, NULL);
+            VkBufferCopy c = {g_pfb_map.off, g_pfb_ring.off + (VkDeviceSize)k * PFB_BYTES, n}; vk.vkCmdCopyBuffer(cb, g_pfb_map.buf, g_pfb_ring.buf, 1, &c);
+        }
+        if (clear) {   // (a later shader's atomicOr before the copy only sets a bit early: no barrier copy -> shader without a fill)
+            VkMemoryBarrier r2w = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT};
+            vk.vkCmdPipelineBarrier(cb, zero ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &r2w, 0, NULL, 0, NULL);
+            vk.vkCmdFillBuffer(cb, g_pfb_map.buf, g_pfb_map.off, PFB_BYTES, 0);
+            VkMemoryBarrier f2s = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT};
+            vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &f2s, 0, NULL, 0, NULL);
+        } else {   // the ring slot to the host only: nothing on the GPU waits for it
+            VkMemoryBarrier c2h = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+            vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &c2h, 0, NULL, 0, NULL);
+        }
+        return;
+    }
     g_pfb_r[k].fence = fence; g_pfb_r[k].n = n; g_pfb_r[k].busy = 1;
     pthread_mutex_unlock(&g_tmu);
     VkMemoryBarrier b0 = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
@@ -2973,8 +3026,15 @@ static void pfb_consume_locked(void) {
     for (int k = 0; k < PFB_RING; k++) {
         if (!g_pfb_r[k].busy || g_pfb_r[k].fence > done) continue;
         const uint32_t *wd = (const uint32_t *)(g_pfb_ring.ptr + (size_t)k * PFB_BYTES);
-        for (uint32_t i = 0, nw = g_pfb_r[k].n / 4; i < nw; i++)
-            for (uint32_t x = wd[i]; x; x &= x - 1) pfb_hit((int)(i * 32 + (uint32_t)__builtin_ctz(x)), frame, fence);
+        int dd = 0;   // DM_VK_POOL_FB_DL: skip bits an earlier slot of the same clear epoch gave (an older epoch's slot taken late is read whole: pfb_hit repeats harmlessly)
+        if (g_pfb_dl) {
+            if (g_pfb_seen_ep == UINT64_MAX || g_pfb_rep[k] > g_pfb_seen_ep) { memset(g_pfb_seen, 0, PFB_BYTES); g_pfb_seen_ep = g_pfb_rep[k]; }
+            dd = g_pfb_rep[k] == g_pfb_seen_ep;
+        }
+        for (uint32_t i = 0, nw = g_pfb_r[k].n / 4; i < nw; i++) {
+            uint32_t x = wd[i]; if (dd) { x &= ~g_pfb_seen[i]; g_pfb_seen[i] |= x; }
+            for (; x; x &= x - 1) pfb_hit((int)(i * 32 + (uint32_t)__builtin_ctz(x)), frame, fence);
+        }
         g_pfb_r[k].busy = 0; g_pfb_nrb++;
     }
     if (g_pfb_nrb >= g_pfb_logged + 1800 || (g_pfb_nrb && !g_pfb_logged)) {
