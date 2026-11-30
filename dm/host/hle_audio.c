@@ -601,7 +601,7 @@ HLE_FORCE("_ZN2nn5audio27InitializeAudioOutParameterEPNS0_17AudioOutParameterE",
 // AudioOutInfo = { char name[256] }
 HLE_FORCE("_ZN2nn5audio13ListAudioOutsEPNS0_12AudioOutInfoEi", "audio output device list; 1 on the host", int, h_au_List, char *info, int n) {
     if (n < 1) return 0;
-    memset(info, 0, 256); strcpy(info, "DeviceOut"); return 1;
+    memset(info, 0, 256); memcpy(info, "DeviceOut", sizeof "DeviceOut"); return 1;
 }
 // The front of the guest AudioOut as the SDK's OpenAudioOut fills it from the service's answer: sample rate, channel count, sample format, state (+0 / +4 / +8 / +0xc, the same in SDK 8, 12, 18 and 20;
 // its GetAudioOutSampleRate / ChannelCount / SampleFormat are single loads from there); CloseAudioOut sets the state to stopped and leaves the rest. Code outside the SDK reads these fields too:

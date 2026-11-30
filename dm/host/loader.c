@@ -318,7 +318,7 @@ static void read_layout(module_t *m, const char *dir) {
         else if (!strcmp(key, "UNITY_QS_VSYNC")) m->unity_qs_vsync = (uint32_t)v;
         else if (!strncmp(key, "UE_CVAR:", 8)) {
             if (m->n_ue_cvar == (int)(sizeof m->ue_cvar / sizeof *m->ue_cvar) || strlen(key + 8) >= sizeof m->ue_cvar[0].name) die("%s: too many Unreal console variables, or too long a name: %s", path, key);
-            strcpy(m->ue_cvar[m->n_ue_cvar].name, key + 8); m->ue_cvar[m->n_ue_cvar++].off = v;
+            snprintf(m->ue_cvar[m->n_ue_cvar].name, sizeof m->ue_cvar[0].name, "%s", key + 8); m->ue_cvar[m->n_ue_cvar++].off = v;
         }
         else if (!strcmp(key, "BUILD_ID")) sscanf(line, "# %*s %32s", m->build_id);
         else if (!strcmp(key, "TARGET_ANDROID")) android = v != 0;   // patch_nso.py --target android: the slot base the rewritten code reads (plat.h "Guest thread slots")
@@ -655,7 +655,7 @@ void loader_hash_log(void) {
                 plat_sha256_update(&c, &tail, 8);
             }
         uint8_t d[32]; plat_sha256_final(d, &c); free(cp);
-        char hx[65]; for (int i = 0; i < 32; i++) sprintf(hx + 2 * i, "%02x", d[i]);
+        char hx[65]; for (int i = 0; i < 32; i++) snprintf(hx + 2 * i, sizeof hx - (size_t)(2 * i), "%02x", d[i]);
         LOG("DM_LOADHASH %s size %#zx relocation slots %u sha256 %s", m->name, m->size, nslot, hx);
     }
 }

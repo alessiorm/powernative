@@ -217,7 +217,7 @@ __attribute__((visibility("default"))) int nxhost_replay(int argc, char **argv) 
     }
     if (!path) { fprintf(stderr, USAGE, argv[0]); return 2; }
     uint64_t maxpx = strtoull(maxpx_arg, NULL, 10);
-    char outb[1100]; if (!outdir) { snprintf(outb, sizeof outb, "%s", path); char *s = strrchr(outb, '/'); if (s) *s = 0; else strcpy(outb, "."); outdir = outb; }
+    char outb[1100]; if (!outdir) { snprintf(outb, sizeof outb, "%s", path); char *s = strrchr(outb, '/'); if (s) *s = 0; else memcpy(outb, ".", 2); outdir = outb; }
     const char *cname = strrchr(path, '/'); cname = cname ? cname + 1 : path;
     if (repeat > 1) {   // each replay in a fresh process
         int ok = 0, worst = 0; char self[1024]; ssize_t sl = readlink("/proc/self/exe", self, sizeof self - 1); if (sl <= 0) RFAIL("no /proc/self/exe"); self[sl] = 0;
