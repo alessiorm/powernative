@@ -2066,3 +2066,51 @@ done:
     free(type); free(var); free(bvec); free(vecn); free(vcomp); free(samp); free(ref);
     return out;
 }
+// DM_OOT_LIGHT_CAP: Ocarina's lit pixel shaders loop over a cluster's lights `min(count, c[452]) + 1` times (count from the light list in storage buffer s0, word 452 =
+// [113].x of a uniform block bit-cast to int: TerrainGround 2a712d1a62f11442 reads it from fp_c6, NVN slot 3). Each such SMin gets a second SMin against cap - 1 in front, so a
+// pixel runs at most `cap` lights: the first ones of its cluster's list. *binding: that uniform block's binding (UINT32_MAX: no such loop). cap <= 0 only finds it. Returns the
+// malloc'd module (*out_nw words), NULL when nothing is rewritten
+uint32_t *vka_spv_light_cap(const uint32_t *w, size_t nw, int cap, size_t *out_nw, uint32_t *binding) {
+    enum { OpExtInstImport = 11, GlslSMin = 39 };
+    *binding = UINT32_MAX;
+    if (nw < 5 || w[0] != 0x07230203 || !w[3] || w[3] > 0x3fffff) return NULL;
+    uint32_t bound = w[3], c0 = 0, c113 = 0, glsl = 0, itype = 0, nsite = 0, site[16];
+    uint8_t *k = calloc(bound, 1); uint32_t *bnd = calloc(bound, 4);   // k: 1 Uniform variable, 2 its [0][113][0], 3 that loaded, 4 bit-cast; bnd: a variable's binding + 1
+    if (!k || !bnd) { free(k); free(bnd); return NULL; }
+    size_t fn = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || len > nw - i) { nsite = 0; break; }
+        const uint32_t *a = w + i + 1;
+        if (op == OpExtInstImport && len >= 3 && !memcmp(a + 1, "GLSL.std.450", 12)) glsl = a[0];
+        else if (op == OpDecorate && len >= 4 && a[0] < bound && a[1] == DecBinding) bnd[a[0]] = a[2] + 1;
+        else if (!fn && op == OpConstant && len == 4 && a[1] < bound) { if (a[2] == 0 && !c0) c0 = a[1]; if (a[2] == 113 && !c113) c113 = a[1]; }
+        else if (op == OpVariable && len >= 4 && a[1] < bound && a[2] == SCUniform) k[a[1]] = 1;
+        else if (op == OpFunction && !fn) fn = i;
+        else if (fn && op == OpAccessChain && len == 7 && a[1] < bound && a[2] < bound && k[a[2]] == 1 && a[3] == c0 && a[4] == c113 && a[5] == c0) { k[a[1]] = 2; if (*binding == UINT32_MAX && bnd[a[2]]) *binding = bnd[a[2]] - 1; }
+        else if (fn && op == OpLoad && len >= 4 && a[1] < bound && a[2] < bound && k[a[2]] == 2) k[a[1]] = 3;
+        else if (fn && op == OpBitcast && len == 4 && a[1] < bound && a[2] < bound && k[a[2]] == 3) k[a[1]] = 4;
+        else if (fn && op == OpExtInst && len == 7 && glsl && a[2] == glsl && a[3] == GlslSMin && a[5] < bound && k[a[5]] == 4 && nsite < 16) { site[nsite++] = (uint32_t)i; itype = a[0]; }
+        i += len;
+    }
+    free(k); free(bnd);
+    if (!nsite) *binding = UINT32_MAX;
+    if (cap <= 0 || !nsite || !fn) return NULL;
+    // shortcut: matches SMin(x, the word) with the word second, the order the translator writes; add the swapped form if a shader with the loop shows none
+    uint32_t *o = malloc((nw + 4 + 7 * nsite) * 4);
+    if (!o) return NULL;
+    uint32_t cid = bound, nid = bound + 1;
+    memcpy(o, w, fn * 4);
+    o[3] = bound + 1 + nsite;
+    size_t p = fn; o[p++] = 4u << 16 | OpConstant; o[p++] = itype; o[p++] = cid; o[p++] = (uint32_t)(cap - 1);
+    size_t from = fn;
+    for (uint32_t s = 0; s < nsite; s++) {
+        memcpy(o + p, w + from, (site[s] - from) * 4); p += site[s] - from;
+        const uint32_t *a = w + site[s] + 1;   // %new = SMin(word, cap - 1) in front, then the game's SMin reads %new
+        o[p++] = 7u << 16 | OpExtInst; o[p++] = itype; o[p++] = nid; o[p++] = glsl; o[p++] = GlslSMin; o[p++] = a[5]; o[p++] = cid;
+        memcpy(o + p, w + site[s], 7 * 4); o[p + 6] = nid++; p += 7; from = site[s] + 7;
+    }
+    memcpy(o + p, w + from, (nw - from) * 4); p += nw - from;
+    *out_nw = p;
+    return o;
+}

@@ -572,6 +572,18 @@ int main(void) {
             free(y);
             free(x); free(w);
         }
+        uint32_t lb = 0;   // DM_OOT_LIGHT_CAP: a module without the light loop is left alone; DM_OOT_LIGHT_SPV=<a lit pixel shader .spv> gets one SMin per loop
+        CHECK(!vka_spv_light_cap(m, nm, 4, &n, &lb) && lb == UINT32_MAX, "light cap: no loop, no rewrite");
+        const char *lp = getenv("DM_OOT_LIGHT_SPV"); FILE *lf = lp ? fopen(lp, "rb") : NULL;
+        if (lf) {
+            long sz = fseek(lf, 0, SEEK_END) ? -1 : ftell(lf); uint32_t *w = sz > 20 && !fseek(lf, 0, SEEK_SET) ? malloc((size_t)sz) : NULL;
+            size_t nw = w ? fread(w, 1, (size_t)sz, lf) / 4 : 0; fclose(lf);
+            CHECK(w && !vka_spv_light_cap(w, nw, 0, &n, &lb) && lb != UINT32_MAX, "%s: light loop found (cap 0 only finds)", lp);
+            uint32_t *x = w ? vka_spv_light_cap(w, nw, 4, &n, &lb) : NULL;
+            CHECK(x && n > nw + 4 && (n - nw - 4) % 7 == 0 && x[3] > w[3], "%s: light cap rewritten (one constant, one SMin a loop)", lp);
+            if (x && val) CHECK(validate(x, n, lp), "%s light cap valid", lp);
+            free(x); free(w);
+        }
     }
     printf("t_android_spvpatch: %s%s\n", g_fail ? "FAILED" : "ok", val ? "" : " (no spirv-val: structure only)");
     return g_fail != 0;

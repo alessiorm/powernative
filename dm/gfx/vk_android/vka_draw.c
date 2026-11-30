@@ -3161,6 +3161,23 @@ static void ubo_peek(const vka_bstate *s, vka_shader *const sh[VKA_NSTAGE], int 
         }
     }
 }
+// DM_OOT_LIGHT_CAP (vka_shader.c): the game's per-pixel light limit (word 452 + 1 of the light shaders' uniform block, read on the CPU as the draws bind it) over each frame's
+// lit draws, one "oot lights:" line every 300 frames. The limit is what the game allows a pixel, not how many lights its cluster holds (that list is in storage buffer s0)
+static struct { uint64_t frame, logged; int draws, mn, mx; double sum; } g_olt;
+static void oot_lights(const vka_bstate *s, const vka_shader *sh, const vka_res *r, int n) {
+    uint64_t vka_frame(void), f = vka_frame(); uint32_t v;
+    if (f != g_olt.frame) {
+        int cap = VKA_ENV("DM_OOT_LIGHT_CAP", 0);
+        if (g_olt.draws && f >= g_olt.logged + 300) {
+            g_olt.logged = f;
+            VLOG("oot lights: game limit over %d lit draws a frame: mean %.1f, min %d, max %d lights a pixel; DM_OOT_LIGHT_CAP=%d%s", g_olt.draws, g_olt.sum / g_olt.draws, g_olt.mn, g_olt.mx, cap, cap > 0 && cap < 99 ? " holds it to that (set at start)" : " (no cap)");
+        }
+        g_olt.frame = f; g_olt.draws = 0; g_olt.sum = 0; g_olt.mn = 1 << 30; g_olt.mx = -(1 << 30);
+    }
+    if (!res_word(s, r, n, (int)sh->light_bind - 1, 452, &v)) return;
+    int l = (int)v + 1;   // (the loop runs min(count, word) + 1 times)
+    g_olt.draws++; g_olt.sum += l; if (l < g_olt.mn) g_olt.mn = l; if (l > g_olt.mx) g_olt.mx = l;
+}
 static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, VkPipelineBindPoint bp, c0_at *c0) {
     g_w.n = 0;
     int any_pool = 0;
@@ -3172,6 +3189,7 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
         if (n < 0) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 16) VRED("shader %016llx: %s; skipped", (unsigned long long)s->key, g_wk.why[st]); return 0; }
         any_pool |= g_wk.pool[st];
         if (st == 1) ubo_peek(&d->b, sh, st, g_wk.r[st], n);   // DM_VK_UBO_PEEK (one frame compare a draw while unset; reparsed every 60 frames)
+        if (st == 1 && s->light_bind) oot_lights(&d->b, s, g_wk.r[st], n);   // DM_OOT_LIGHT_CAP's log (light_bind is only set with it)
         if (!stage_writes(d, st, s, g_wk.r[st], n, g_wk.pool[st], st == 5 ? c0 : NULL)) return 0;
     }
     if (g_prof) g_ps[1] += cntvct() - t1_;

@@ -72,3 +72,6 @@ uint32_t *vka_spv_terrain_fast(const uint32_t *w, size_t nw, float thr, size_t *
 // DM_VK_TERRAIN_SKIP: Grad samples with the same image variable, coordinate and gradients as an earlier one in the block reuse its result (bit-exact). NULL: none
 // cnt_set != UINT32_MAX: also counts per site the samples still taken (DM_VK_TERRAIN_SKIP=2, vka_spvpatch.c)
 uint32_t *vka_spv_sample_reuse(const uint32_t *w, size_t nw, uint32_t cnt_set, uint32_t cnt_binding, uint32_t cnt_base, size_t *out_nw, int *count);
+// DM_OOT_LIGHT_CAP: the per-pixel light loop `min(count, c[452]) + 1` of Ocarina's lit pixel shaders held to `cap` lights (vka_spvpatch.c). *binding: the uniform block
+// with word 452 (UINT32_MAX: no such loop); cap <= 0 only finds it. NULL if nothing is rewritten
+uint32_t *vka_spv_light_cap(const uint32_t *w, size_t nw, int cap, size_t *out_nw, uint32_t *binding);
