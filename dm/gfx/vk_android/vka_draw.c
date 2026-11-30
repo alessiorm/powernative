@@ -3036,6 +3036,60 @@ static int sets_push(const vka_layout *lay, VkPipelineBindPoint bp, int any_pool
     return 1;
 }
 static void memu_bind_arena(void);
+// DM_VK_UBO_PEEK=<shader key hex>:<bank>:<w0>-<w1>[,<bank>:<w0>-<w1>...] (live, diagnostic): the uniform words of that shader's bank c<bank> (c3.. the game's uniform
+// slots, bank - 3; c0 / c2 the driver segments; c1 the shader's own bytes) as the draws bind them, read on the CPU (no GPU work): min / max over the draws of a frame,
+// one "ubo peek:" line per bank at most every 300 frames. Up to 64 words in all. Reparsed every 60 frames
+static struct { uint64_t key, frame, logged, parsed; int nb, bank[8], w0[8], w1[8], draws; uint32_t lo[64], hi[64]; int have[64]; } g_ubopk;
+static void ubo_peek(const vka_bstate *s, vka_shader *const sh[VKA_NSTAGE], int st, const vka_res *r, int n) {
+    uint64_t vka_frame(void), f = vka_frame();
+    if (f >= g_ubopk.parsed + 60 || !g_ubopk.parsed) {
+        g_ubopk.parsed = f ? f : 1; g_ubopk.nb = 0; g_ubopk.key = 0;
+        char e[200], *q, *x; if (!vka_env_str("DM_VK_UBO_PEEK", e, sizeof e) || !*e) return;
+        g_ubopk.key = strtoull(e, &x, 16); int tot = 0;
+        for (q = x; *q == ':' || *q == ','; ) {
+            int bk = (int)strtol(q + 1, &x, 10); if (*x != ':') break;
+            int a = (int)strtol(x + 1, &x, 10), z = a; if (*x == '-') z = (int)strtol(x + 1, &x, 10);
+            if (g_ubopk.nb == 8 || a < 0 || z < a || tot + z - a + 1 > 64) break;
+            g_ubopk.bank[g_ubopk.nb] = bk; g_ubopk.w0[g_ubopk.nb] = a; g_ubopk.w1[g_ubopk.nb++] = z; tot += z - a + 1; q = x;
+        }
+    }
+    if (!g_ubopk.nb || !sh[st] || sh[st]->key != g_ubopk.key) return;
+    if (f != g_ubopk.frame) {   // a new frame: the last one's line when due, then start again
+        if (g_ubopk.draws && f >= g_ubopk.logged + 300) {
+            g_ubopk.logged = f;
+            for (int k = 0, o = 0; k < g_ubopk.nb; o += g_ubopk.w1[k] - g_ubopk.w0[k] + 1, k++) {
+                char line[2048]; size_t m = 0;
+                for (int j = g_ubopk.w0[k]; j <= g_ubopk.w1[k] && m < sizeof line - 96; j++) {
+                    int i = o + j - g_ubopk.w0[k]; float a, z; memcpy(&a, &g_ubopk.lo[i], 4); memcpy(&z, &g_ubopk.hi[i], 4);
+                    if (!g_ubopk.have[i]) m += (size_t)snprintf(line + m, sizeof line - m, " [%d]-", j);
+                    else if (g_ubopk.lo[i] == g_ubopk.hi[i]) m += (size_t)snprintf(line + m, sizeof line - m, " [%d]%g(%08x)", j, a, g_ubopk.lo[i]);
+                    else m += (size_t)snprintf(line + m, sizeof line - m, " [%d]%g..%g(%08x..%08x)", j, a, z, g_ubopk.lo[i], g_ubopk.hi[i]);
+                }
+                VLOG("ubo peek: %016llx c%d over %d draws:%s", (unsigned long long)g_ubopk.key, g_ubopk.bank[k], g_ubopk.draws, line);
+            }
+        }
+        g_ubopk.frame = f; g_ubopk.draws = 0; memset(g_ubopk.have, 0, sizeof g_ubopk.have);
+    }
+    g_ubopk.draws++;
+    const dmsh_vk_entry *e = sh[st]->e; const dmsh_vk_bind *bs = sh[st]->b;
+    for (int k = 0, o = 0; k < g_ubopk.nb; o += g_ubopk.w1[k] - g_ubopk.w0[k] + 1, k++) {
+        int bk = g_ubopk.bank[k], binding = -1;
+        for (unsigned i = 0; i < e->bind_count; i++) {
+            const dmsh_vk_bind *x = &bs[i];
+            if ((x->kind == DMSH_VK_KIND_CBUF && x->reg == bk - 3) || (x->kind == DMSH_VK_KIND_DRVCB && x->reg == bk) || (x->kind == DMSH_VK_KIND_C1 && bk == 1)) { binding = x->binding; break; }
+        }
+        if (binding < 0) continue;   // (the shader does not read that bank)
+        for (int j = g_ubopk.w0[k]; j <= g_ubopk.w1[k]; j++) {
+            int i = o + j - g_ubopk.w0[k]; uint32_t v;
+            int ok = bk == 1 ? (sh[st]->c1_len >= (VkDeviceSize)j * 4 + 4 && sh[st]->c1.ptr ? (memcpy(&v, sh[st]->c1.ptr + (size_t)j * 4, 4), 1) : 0) : res_word(s, r, n, binding, j, &v);
+            if (!ok) continue;
+            float fv, lo, hi; memcpy(&fv, &v, 4); memcpy(&lo, &g_ubopk.lo[i], 4); memcpy(&hi, &g_ubopk.hi[i], 4);
+            if (!g_ubopk.have[i]) { g_ubopk.lo[i] = g_ubopk.hi[i] = v; g_ubopk.have[i] = 1; continue; }
+            if (fv < lo || (fv != fv && v != g_ubopk.lo[i])) g_ubopk.lo[i] = v;
+            if (fv > hi) g_ubopk.hi[i] = v;
+        }
+    }
+}
 static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, VkPipelineBindPoint bp, c0_at *c0) {
     g_w.n = 0;
     int any_pool = 0;
@@ -3046,6 +3100,7 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
         int n = g_wk.n[st];
         if (n < 0) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 16) VRED("shader %016llx: %s; skipped", (unsigned long long)s->key, g_wk.why[st]); return 0; }
         any_pool |= g_wk.pool[st];
+        if (st == 1) ubo_peek(&d->b, sh, st, g_wk.r[st], n);   // DM_VK_UBO_PEEK (one frame compare a draw while unset; reparsed every 60 frames)
         if (!stage_writes(d, st, s, g_wk.r[st], n, g_wk.pool[st], st == 5 ? c0 : NULL)) return 0;
     }
     if (g_prof) g_ps[1] += cntvct() - t1_;
