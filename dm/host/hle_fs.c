@@ -572,7 +572,9 @@ HLE_FORCE("_ZN2nn2fs8MountRomEPKciPvm", "fsp-srv; rom of program index n → DM_
     char key[64]; snprintf(key, sizeof key, "DM_ROMFS_PROGRAM_%d", idx);
     const char *dir = getenv(key);
     if (dir && *dir) { dm_thread_service_request(); return mount(name, dir, 1); }
-    if (!idx) return h_fs_MountRom(name, cache, sz);
+    // This program's own index (the low byte of its program ID: 1 for a Switch 2 Edition's program 1) is its own RomFS, DM_ROMFS: Xenoblade Chronicles X: Definitive
+    // Edition's Switch 2 Edition (0400453019AA8001) mounts "rom" plainly and "romo" with index 1 (its sts and stso archives, one RomFS in a dump that packs program 1 as the base)
+    if (!idx || idx == (int)(DM_GAME_PROGRAM_ID & 0xff)) return h_fs_MountRom(name, cache, sz);
     LOG("[RED] fs::MountRom(%s, program index %d): %s is unset", name, idx, key);
     return RES_TARGET_NOT_FOUND;
 }

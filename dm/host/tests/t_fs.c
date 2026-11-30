@@ -248,6 +248,16 @@ int main(void) {
     }
     g_nmnt = 0;
     unsetenv("DM_ROMFS_OVERLAY");
+    {   // MountRom with a program index (SDK 19+): DM_ROMFS_PROGRAM_<n> when set; without it, index 0 and this program's own index (the low byte of its program ID: 1 for a
+        // Switch 2 Edition's program 1) are DM_ROMFS, and another program's index fails as a missing target
+        int own = (int)(DM_GAME_PROGRAM_ID & 0xff), other = own + 1; char key[32];
+        snprintf(key, sizeof key, "DM_ROMFS_PROGRAM_%d", other); unsetenv(key);
+        CHECK(h_fs_MountRomIdx("romo", own, NULL, 0) == RES_OK && read_fs("romo:/data/base", got, sizeof got) && !strcmp(got, "only-base"), "the program's own index (%d) mounts DM_ROMFS", own);
+        CHECK(h_fs_MountRomIdx("romx", other, NULL, 0) == RES_TARGET_NOT_FOUND, "another program's index (%d) without %s fails as a missing target", other, key);
+        setenv(key, rom, 1);
+        CHECK(h_fs_MountRomIdx("romx", other, NULL, 0) == RES_OK && read_fs("romx:/data/base", got, sizeof got) && !strcmp(got, "only-base"), "and mounts %s once it is set", key);
+        unsetenv(key); g_nmnt = 0;
+    }
     {   // game files that are neither a folder nor a file (a stale path, a fifo) stop the rom mount with a FATAL line, in a child so the abort does not end this test
         char gone[1200], fifo[1200], out[1200]; snprintf(gone, sizeof gone, "%s/RomFS", root); snprintf(fifo, sizeof fifo, "%s/fifo", root); snprintf(out, sizeof out, "%s/fatal.txt", root);
         mkfifo(fifo, 0644);
