@@ -1920,9 +1920,9 @@ done:
     free(expr); free(queue); free(st);
     return out;
 }
-// DM_VK_TERRAIN_FAST: Ocarina's ground shader (TerrainGround, key 2a712d1a62f11442) skips its 12-block material choice and blend (~1.650 ALU) when the strongest splat
-// weight exceeds 0.50186 (bits 0x3f0079f3, its first OpFOrdGreaterThan against that constant). The compare gets a new constant `thr`, so more pixels take the shader's
-// own one-material path. NULL: pattern not found
+// DM_VK_TERRAIN_FAST (diagnostic): Ocarina's ground shader (key 2a712d1a62f11442) skips its 12-block material choice when a splat value exceeds 0.50186 (bits
+// 0x3f0079f3, its first OpFOrdGreaterThan against that constant), into a special path with material coordinates 0 and id 160 (not a one-material shortcut).
+// The compare gets a new constant `thr`. NULL: pattern not found
 uint32_t *vka_spv_terrain_fast(const uint32_t *w, size_t nw, float thr, size_t *out_nw) {
     enum { OpFOrdGreaterThan = 186 };
     if (nw < 5 || w[0] != 0x07230203 || !w[3] || w[3] > 0x3fffff) return NULL;
@@ -1946,4 +1946,72 @@ uint32_t *vka_spv_terrain_fast(const uint32_t *w, size_t nw, float thr, size_t *
     o[cmp + 4 + 4] = id;
     *out_nw = nw + 4;
     return o;
+}
+// DM_VK_TERRAIN_SKIP: a Grad sample whose image variable, coordinate and gradients equal (OpFOrdEqual, all components) those of an earlier Grad sample of the
+// same variable in the same block reuses that result instead of sampling: OpPhi(earlier result | sample in a branch). Bit-exact by construction (explicit
+// gradients, same inputs). Ocarina's ground shader samples 3 materials from tcb_8 / tcb_A; where materials 2/3 repeat material 1, 4 of 6 samples drop.
+// shortcut: refuses modules with OpPhi (block splitting would need predecessor renaming) and skips samples in a loop header block, fine for dmsh's ground shader
+uint32_t *vka_spv_sample_reuse(const uint32_t *w, size_t nw, size_t *out_nw, int *count) {
+    enum { OpLogicalAnd = 167, OpAll = 155, OpFOrdEqual = 180 };
+    if (nw < 5 || w[0] != 0x07230203 || !w[3] || w[3] > 0x3fffff) return NULL;
+    uint32_t bound = w[3], tbool = 0;
+    uint32_t *type = calloc(bound, 4), *var = calloc(bound, 4), *bvec = calloc(bound, 4), *vecn = calloc(bound, 4), *out = NULL;
+    size_t nsamp = 0, *samp = malloc((nw / 8 + 1) * sizeof *samp), *ref = malloc((nw / 8 + 1) * sizeof *ref);
+    if (!type || !var || !bvec || !vecn || !samp || !ref) goto done;
+    int fn = 0; size_t first[8], blk = 0; int nfirst = 0;   // per block: the first Grad sample of each image variable (at most 8 kept)
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || len > nw - i || op == OpPhi) goto done;
+        if (op == OpLoopMerge) while (nsamp && samp[nsamp - 1] > blk) nsamp--;   // the merge must stay in the header: no split there
+        if (op == OpFunction) fn = 1;
+        if (op == OpTypeBool && len == 2) tbool = w[i + 1];
+        if (op == OpTypeVector && len == 4 && w[i + 1] < bound && w[i + 2] < bound) { vecn[w[i + 1]] = w[i + 3]; if (w[i + 2] == tbool && w[i + 3] < 8) bvec[w[i + 3]] = w[i + 1]; }
+        if (fn && !no_result(op) && len >= 3 && w[i + 2] < bound) type[w[i + 2]] = w[i + 1];
+        if (op == OpLoad && len >= 4 && w[i + 2] < bound) var[w[i + 2]] = w[i + 3];
+        if (op == OpLabel) { nfirst = 0; blk = i; }
+        if (op == OpImageSampleExplicitLod && len == 8 && w[i + 5] == 4 && w[i + 3] < bound && var[w[i + 3]]) {   // Grad only
+            size_t hit = 0;
+            for (int k = 0; k < nfirst && !hit; k++) {
+                const uint32_t *f = w + first[k];
+                if (var[f[3]] == var[w[i + 3]] && f[1] == w[i + 1] && type[f[4]] == type[w[i + 4]] && type[f[6]] == type[w[i + 6]] && type[f[7]] == type[w[i + 7]]) hit = first[k];
+            }
+            if (hit && bvec[vecn[type[w[i + 4]]]] && bvec[vecn[type[w[i + 6]]]] && bvec[vecn[type[w[i + 7]]]]) { samp[nsamp] = i; ref[nsamp++] = hit; }
+            else if (!hit && nfirst < 8) first[nfirst++] = i;
+        }
+        i += len;
+    }
+    if (!nsamp) goto done;
+    enum { PER = 3 * 5 + 3 * 4 + 2 * 5 + 3 + 4 + 2 + 2 + 2 + 7 };   // equals, alls, ands, merge, branch, label, branch, label, phi (the sample itself moves)
+    out = malloc((nw + PER * nsamp) * 4);
+    if (!out) goto done;
+    size_t o = 0, s = 0; uint32_t id = bound, cur = 0;
+    for (size_t i = 0; i < nw;) {
+        uint32_t len = i < 5 ? 5 : w[i] >> 16;
+        if (i >= 5 && (w[i] & 0xffff) == OpLabel) cur = w[i + 1];
+        if (s < nsamp && i == samp[s]) {
+            const uint32_t *f = w + ref[s]; uint32_t eq[3], a[3], ops[3] = { 4, 6, 7 };
+            for (int k = 0; k < 3; k++) {
+                uint32_t t = type[w[i + ops[k]]];
+                eq[k] = id++; a[k] = id++;
+                out[o++] = 5u << 16 | OpFOrdEqual; out[o++] = bvec[vecn[t]]; out[o++] = eq[k]; out[o++] = w[i + ops[k]]; out[o++] = f[ops[k]];
+                out[o++] = 4u << 16 | OpAll; out[o++] = tbool; out[o++] = a[k]; out[o++] = eq[k];
+            }
+            uint32_t a01 = id++, same = id++, T = id++, M = id++, r = id++;
+            out[o++] = 5u << 16 | OpLogicalAnd; out[o++] = tbool; out[o++] = a01; out[o++] = a[0]; out[o++] = a[1];
+            out[o++] = 5u << 16 | OpLogicalAnd; out[o++] = tbool; out[o++] = same; out[o++] = a01; out[o++] = a[2];
+            out[o++] = 3u << 16 | OpSelectionMerge; out[o++] = M; out[o++] = 0;
+            out[o++] = 4u << 16 | OpBranchConditional; out[o++] = same; out[o++] = M; out[o++] = T;
+            out[o++] = 2u << 16 | OpLabel; out[o++] = T;
+            memcpy(out + o, w + i, 32); out[o + 2] = r; o += 8;
+            out[o++] = 2u << 16 | OpBranch; out[o++] = M;
+            out[o++] = 2u << 16 | OpLabel; out[o++] = M;
+            out[o++] = 7u << 16 | OpPhi; out[o++] = w[i + 1]; out[o++] = w[i + 2]; out[o++] = f[2]; out[o++] = cur; out[o++] = r; out[o++] = T;
+            cur = M; s++;
+        } else { memcpy(out + o, w + i, len * 4); o += len; }
+        i += len;
+    }
+    out[3] = id; *out_nw = o; *count = (int)nsamp;
+done:
+    free(type); free(var); free(bvec); free(vecn); free(samp); free(ref);
+    return out;
 }
