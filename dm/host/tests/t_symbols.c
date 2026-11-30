@@ -58,7 +58,33 @@ static void expect_abort(int duplicate) {
     assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
 }
 
+static void check_sdk_modules(void) {
+    uint8_t ro[64] = {0};
+    strcpy((char *)ro + 16, "NintendoSDK_nnSdk-13_3_5");
+    module_t mods[] = {
+        {.name = "main"},
+        {.name = "subsdk10"},
+        {.name = "subsdk_bad"},
+        {.name = "subsdk"},
+        {.name = "subsdk2"},
+        {.name = "subsdk0", .base = ro, .size = sizeof ro, .ro_off = 16, .key_page_off = sizeof ro},
+        {.name = "sdk"},
+    };
+    g_mod = mods; g_nmod = (int)(sizeof mods / sizeof *mods);
+    module_t *out[8];
+    int n = dm_sdk_modules(out, 8);
+    assert(n == 4 && !strcmp(out[0]->name, "sdk") && !strcmp(out[1]->name, "subsdk0") &&
+           !strcmp(out[2]->name, "subsdk2") && !strcmp(out[3]->name, "subsdk10"));
+    // Without an sdk module, dm_sdk_major falls back to subsdk0 in numerical order.
+    g_nmod = (int)(sizeof mods / sizeof *mods) - 1;
+    n = dm_sdk_modules(out, 8);
+    assert(n == 3 && !strcmp(out[0]->name, "subsdk0") && !strcmp(out[1]->name, "subsdk2") && !strcmp(out[2]->name, "subsdk10"));
+    assert(dm_sdk_major() == 13);
+    g_mod = NULL; g_nmod = 0;
+}
+
 int main(void) {
+    check_sdk_modules();
     // Empty/missing sections must still give misses after lazy initialization.
     assert(!hle_implements("absent")); assert(!hle_implements("absent"));
     force_init(); assert(!force_lookup("absent")); reset_sections();
