@@ -221,6 +221,15 @@ def upgrade_keys(srcs, out, g):
         if have in keys and have != keys[0]:
             tmp = out / f'{m}.android.key.tmp'; write_lf(tmp, keys[0] + '\n'); os.replace(tmp, kf)
             print(f'  {m}: key brought to the current formula (same rewrite)')
+    for v, mods in variants(g):   # a variant's key: the module's key and ' variant=<name>' (rewrite_variants), with ' none' for a build without that variant's cuts
+        for m in mods:
+            kf = out / v / f'{m}.android.key'
+            if m not in srcs or not kf.is_file(): continue
+            have, keys = kf.read_text().strip(), rewrite_keys(srcs[m], g, out)
+            for tail in (f' variant={v}', f' variant={v} none'):
+                if have.endswith(tail) and have[:-len(tail)] in keys and have[:-len(tail)] != keys[0]:
+                    tmp = out / v / f'{m}.android.key.tmp'; write_lf(tmp, keys[0] + tail + '\n'); os.replace(tmp, kf)
+                    print(f'  {m} ({v}): key brought to the current formula (same rewrite)'); break
 
 
 def nso_text_size(path):   # the module's code segment, decompressed (NSO header +0x18; an NRO's at +0x24): what the rewriter's time follows
@@ -532,19 +541,64 @@ def variants(g):
     return [(v[0], (v[1] if len(v) > 1 and v[1] else 'main').replace(',', ' ').split()) for v in g.values('variant') if v and v[0]]
 
 
+def variant_cuts(g):
+    """The profile's own patches.py VARIANT_CUTS ({variant: {build ID: cuts}}), or None when that cannot be told (no patches.py, or one that does not load here:
+    the caller then lets patch_nso.py decide, as it always did). Loaded the way patch_nso.py loads it (dm/tools on the path)"""
+    p = g.dir / 'patches.py'
+    if not p.is_file(): return None
+    tools = str(REPO / 'dm/tools'); sys.path.insert(0, tools)
+    try:
+        ns: dict = {'__name__': f'variant_patches_{g.id}', '__file__': str(p)}
+        exec(compile(p.read_bytes(), str(p), 'exec'), ns)   # the file itself, not an import: no stale .pyc of an edit within the same second
+        return dict(ns.get('VARIANT_CUTS', {}))
+    except Exception: return None
+    finally:
+        try: sys.path.remove(tools)
+        except ValueError: pass
+
+
+def variant_none(vout, m):
+    """A variant module whose build has no cuts of that variant (VARIANT_CUTS has no entry for its build ID): the module's outputs from an earlier pack (a cut-free copy that
+    looked like a variant) removed, `<m>.patched.bin` first and the key (written by the caller) last, so a pack stopped part way never holds tables without code or
+    code without a key the launcher would still load. The rewrite's log stays"""
+    (vout / f'{m}.patched.bin').unlink(missing_ok=True)
+    shutil.rmtree(staging(vout, m), ignore_errors=True)
+    for f in sorted(vout.glob(f'{m}.*')):
+        if f.name != f'{m}.android.key' and f.is_file(): f.unlink()
+
+
 def rewrite_variants(py, srcs, out, g, in_process=False):
     """Each variant row's modules rewritten again with DM_PATCH_VARIANT=<name> (patch_nso.py VARIANT_CUTS: a game's native 4:3 mod) into out/<name>/,
     keyed '<the module's rewrite_key> variant=<name>' (the launcher's PackCheck checks it the same way); a module whose key matches is kept. Both versions
     stay in the pack, so the launcher's Game settings › Aspect ratio switches between them without another Prepare: the host loads a module from
-    out/<name>/ when DM_PATCH_VARIANT=<name> (loader.c)"""
+    out/<name>/ when DM_PATCH_VARIANT=<name> (loader.c).
+    A module whose build has no cuts of the variant (the profile's patches.py VARIANT_CUTS has no entry for its build ID: a game update the mod was not made for) is not
+    rewritten: patch_nso.py would write a copy without the mod that looks like the variant. It gets only its key, '<rewrite_key> variant=<name> none', and no
+    <module>.patched.bin: the loader takes a module the variant folder lacks from the pack (loader.c), and the launcher reads the key (PackCheck, VariantState)"""
+    cuts = variant_cuts(g)
     for v, mods in variants(g):
         if not v.isalnum(): raise Error(f'{g.id}: variant name {v!r} is not a plain folder name')
         vout = out / v; vout.mkdir(exist_ok=True)
         for m in mods:
             if m not in srcs: raise Error(f'{g.id}: variant {v} names module {m}, which the profile does not have')
-            key = rewrite_key(srcs[m], g) + f' variant={v}'; kf = vout / f'{m}.android.key'
-            if (vout / f'{m}.patched.bin').is_file() and kf.is_file() and kf.read_text().strip() == key:
+            keys = [k + f' variant={v}' for k in rewrite_keys(srcs[m], g, out)]   # the current key first, then the ones that count as the same rewrite (rewrite())
+            kf = vout / f'{m}.android.key'
+            bid = nso_build_id(srcs[m])
+            plain = cuts is not None and bid not in cuts.get(v, {})   # None: not known here, patch_nso.py decides
+            have = kf.read_text().strip() if kf.is_file() else None
+            if plain:
+                none_keys = [k + ' none' for k in keys]
+                if have in none_keys and not (vout / f'{m}.patched.bin').exists():
+                    if have != none_keys[0]: tmp = vout / f'{m}.android.key.tmp'; write_lf(tmp, none_keys[0] + '\n'); os.replace(tmp, kf)
+                    print(f'  {m} ({v}): no {v} cuts for build {bid}, kept as it is'); continue
+                kf.unlink(missing_ok=True); variant_none(vout, m)
+                tmp = vout / f'{m}.android.key.tmp'; write_lf(tmp, none_keys[0] + '\n'); os.replace(tmp, kf)
+                print(f'  {m} ({v}): no {v} cuts for build {bid}: the variant is not made (its key only; the game runs as it is)', flush=True)
+                continue
+            if (vout / f'{m}.patched.bin').is_file() and have in keys:
+                if have != keys[0]: tmp = vout / f'{m}.android.key.tmp'; write_lf(tmp, keys[0] + '\n'); os.replace(tmp, kf)
                 print(f'  {m} ({v}): unchanged, kept'); continue
+            key = keys[0]
             kf.unlink(missing_ok=True); shutil.rmtree(staging(vout, m), ignore_errors=True)
             print(f'  {m} ({v}): rewriting', flush=True)
             t0, src, log = time.monotonic(), rewriter_src(srcs[m], out, m), vout / f'rewrite_{m}.log'

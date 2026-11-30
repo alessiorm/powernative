@@ -151,7 +151,7 @@ class Formula(Tree):
         old = PROFILE.replace('segment', 'none')
         (self.pack / 'main.patched.bin').write_bytes(b'code'); (self.pack / 'game.tsv').write_text(old, newline='\n')
         (self.pack / 'main.android.key').write_text(self.old_key(old) + '\n')
-        g = types.SimpleNamespace(dir=self.gdir, id=GAME)
+        g = types.SimpleNamespace(dir=self.gdir, id=GAME, values=lambda key: [])
         pack_android.upgrade_keys({'main': self.mod}, self.pack, g)
         self.assertEqual((self.pack / 'main.android.key').read_text().strip(), pack_android.rewrite_key(self.mod, g))
         (self.pack / 'main.android.key').write_text(self.old_key(old) + '\n')
@@ -161,7 +161,7 @@ class Formula(Tree):
 
     def test_upgrade_leaves_other_keys(self):
         (self.pack / 'main.android.key').write_text('other target=android\n')
-        pack_android.upgrade_keys({'main': self.mod}, self.pack, types.SimpleNamespace(dir=self.gdir, id=GAME))
+        pack_android.upgrade_keys({'main': self.mod}, self.pack, types.SimpleNamespace(dir=self.gdir, id=GAME, values=lambda key: []))
         self.assertEqual((self.pack / 'main.android.key').read_text(), 'other target=android\n')
 
 

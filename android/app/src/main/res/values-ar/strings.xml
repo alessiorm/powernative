@@ -1175,6 +1175,11 @@
     <string name="prepare_copying_progress">جارٍ نسخ %1$s: %2$s من %3$s GiB (%4$d %%)\n%5$s\n\nأبقِ التطبيق مفتوحًا. يُنسخ إلى مساحة التطبيق الخاصة، لذا لا يحتاج إلى إذن الوصول إلى كل الملفات.</string>
     <string name="game_turnip_slow_note">تعريفات Turnip تشغّل هذه اللعبة ببطء (أداء منخفض). تعريف Qualcomm، مثل 891.14، أو «النظام» أسرع.</string>
     <string name="game_aspect_native_laid_out">" (أصلي: الكاميرات والقوائم مخططة لـ %1$s)"</string>
+    <string name="game_aspect_variant_waits">سيصل %1$s الأصلي مع تحديث الرمز.</string>
+    <string name="game_aspect_variant_missing">%1$s الأصلي غير موجود في هذه الحزمة. تضيفه إعادة التجهيز.</string>
+    <string name="game_aspect_variant_none">%1$s الأصلي غير متاح لهذا الإصدار من اللعبة.</string>
+    <string name="game_aspect_native_none">" (غير متاح)"</string>
+    <string name="game_aspect_screen_name">Screen shape</string>
     <string name="game_hold60_text">متوقف: تهبط اللعبة إلى 30 fps عندما لا تثبت على 60، كما على الجهاز الأصلي. مفعّل: تعمل اللعبة دائمًا بوضع 60 fps ولا يحجز Banana Native الإطارات، فلا تهبط إلى 30؛ ويكون معدل الإطارات أقل انتظامًا وتعمل اللعبة أبطأ قليلًا تحت 60. فقط مع حد 60 fps</string>
     <string name="game_present_only_note">تجريبي لهذه اللعبة: الحد يقيّد عدد مرات عرض الصورة فقط، لا اللعبة نفسها. توقّع أخطاء (مثل أن تعمل اللعبة أبطأ أو أسرع).</string>
     <string name="prepare_save_default_earlier">" (افتراضي: حفظك من إصدار سابق، بجانب اللعبة. عند البدء التالي تنسخه اللعبة إلى مساحة التطبيق، %1$s، وتلعب منها؛ ولا يتغير هذا المجلد أبدًا)"</string>

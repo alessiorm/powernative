@@ -1135,6 +1135,11 @@
     <string name="prepare_copying_progress">正在複製 %1$s：%2$s / %3$s GiB（%4$d %%）\n%5$s\n\n請保持應用程式開啟。複製到應用程式自己的儲存空間，因此不需要“所有檔案”存取權限。</string>
     <string name="game_turnip_slow_note">Turnip 驅動執行此遊戲較慢（性能低）。Qualcomm 驅動（如 891.14）或“系統”更快。</string>
     <string name="game_aspect_native_laid_out">（原生：鏡頭和選單按 %1$s 佈局）</string>
+    <string name="game_aspect_variant_waits">原生 %1$s 會隨程式碼更新一併提供。</string>
+    <string name="game_aspect_variant_missing">此套件中沒有原生 %1$s。重新準備會加入它。</string>
+    <string name="game_aspect_variant_none">此遊戲版本不提供原生 %1$s。</string>
+    <string name="game_aspect_native_none">（不可用）</string>
+    <string name="game_aspect_screen_name">Screen shape</string>
     <string name="game_hold60_text">關：遊戲無法維持 60 時降到 30 fps，與主機相同。開：遊戲始終執行其 60 fps 模式，Banana Native 不會停影格，因此不會降到 30；影格率不夠均勻，且低於 60 時遊戲會稍慢一些。僅在使用 60 fps 上限時</string>
     <string name="game_present_only_note">此遊戲為實驗性：上限只限制畫面顯示的頻率，不限制遊戲本身。可能出現問題（例如遊戲變慢或變快）。</string>
     <string name="prepare_save_default_earlier">（預設：你早期版本的存檔，位於遊戲旁邊。遊戲下次啟動時會把它複製到應用程式儲存 %1$s 中，並從那裡遊玩；此資料夾不會被更改）</string>

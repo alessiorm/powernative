@@ -1143,6 +1143,11 @@
     <string name="prepare_copying_progress">%1$s wird kopiert: %2$s von %3$s GiB (%4$d %%)\n%5$s\n\nLass die App geöffnet. Die Kopie geht in den eigenen Speicher der App, daher braucht sie keinen Zugriff auf alle Dateien.</string>
     <string name="game_turnip_slow_note">Turnip-Treiber führen dieses Spiel langsam aus (niedrige Leistung). Ein Qualcomm-Treiber wie 891.14 oder System ist schneller.</string>
     <string name="game_aspect_native_laid_out">" (nativ: Kameras und Menüs für %1$s ausgelegt)"</string>
+    <string name="game_aspect_variant_waits">Natives %1$s kommt mit dem Code-Update.</string>
+    <string name="game_aspect_variant_missing">Natives %1$s ist nicht in diesem Paket. Erneut vorbereiten fügt es hinzu.</string>
+    <string name="game_aspect_variant_none">Natives %1$s ist für diese Spielversion nicht verfügbar.</string>
+    <string name="game_aspect_native_none">" (nicht verfügbar)"</string>
+    <string name="game_aspect_screen_name">Screen shape</string>
     <string name="game_hold60_text">Aus: Das Spiel fällt auf 30 fps, wenn es 60 nicht halten kann, wie auf der Konsole. An: Das Spiel läuft immer in seinem 60-fps-Modus und Banana Native hält keine Bilder an, daher fällt es nie auf 30; die Bildrate ist ungleichmäßiger und das Spiel läuft unter 60 etwas langsamer. Nur mit dem 60-fps-Limit</string>
     <string name="game_present_only_note">Experimentell für dieses Spiel: Das Limit begrenzt nur, wie oft das Bild angezeigt wird, nicht das Spiel selbst. Rechne mit Fehlern (zum Beispiel läuft das Spiel langsamer oder schneller).</string>
     <string name="prepare_save_default_earlier">" (Standard: dein Spielstand aus einer früheren Version, neben dem Spiel. Der nächste Start des Spiels kopiert ihn in den Speicher der App, %1$s, und spielt ihn von dort; dieser Ordner wird nie verändert)"</string>

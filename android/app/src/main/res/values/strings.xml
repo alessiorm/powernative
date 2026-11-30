@@ -1214,6 +1214,11 @@
     <string name="prepare_copying_progress">Copying %1$s: %2$s of %3$s GiB (%4$d %%)\n%5$s\n\nKeep the app open. The copy goes to the app\'s own storage, so it needs no All files access.</string>
     <string name="game_turnip_slow_note">Turnip drivers run this game slowly (low performance). A Qualcomm driver, such as 891.14, or System is faster.</string>
     <string name="game_aspect_native_laid_out">" (native: cameras and menus laid out for %1$s)"</string>
+    <string name="game_aspect_variant_waits">Native %1$s comes with the code update.</string>
+    <string name="game_aspect_variant_missing">Native %1$s is not in this pack. Prepare again adds it.</string>
+    <string name="game_aspect_variant_none">Native %1$s is not available for this game version.</string>
+    <string name="game_aspect_native_none">" (not available)"</string>
+    <string name="game_aspect_screen_name">Screen shape</string>
     <string name="game_hold60_text">Off: the game drops to 30 fps when it cannot keep 60, as on the console. On: the game always runs its 60 fps mode and Banana Native does not hold frames, so it never drops to 30; the frame rate is less even and the game runs a little slower while under 60. Only with the 60 fps cap</string>
     <string name="game_present_only_note">Experimental for this game: the cap only limits how often the picture is shown, not the game itself. Expect bugs (for example the game running slower or faster).</string>
 

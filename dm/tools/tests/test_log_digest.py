@@ -120,6 +120,22 @@ class Verdicts(Base):
         lines.insert(-1, '[dm] [RED] vm.max_map_count: /proc/sys/vm/max_map_count could not be read (open, errno 13): 65530, the kernel\'s default, assumed')
         self.assertIn('errno 13', self.digest(lines + frames(1))['header']['max_map_count'])
 
+    def test_aspect_ratio_in_header_and_variant_symptoms(self):
+        d = self.digest(start() + frames(1))
+        self.assertNotIn('aspect_ratio', d['header'])
+        d = self.digest(start() + ['[nxlaunch] aspect ratio: screen shape, window 1280x960 (landscape) -> 4:3'] + frames(1))
+        self.assertEqual(d['header']['aspect_ratio'], 'screen shape, window 1280x960 (landscape) -> 4:3')
+        self.assertIn('aspect ratio: screen shape, window 1280x960 (landscape) -> 4:3', L.render(d))
+        d = self.digest(start() + ['[nxlaunch] [nxlaunch] aspect ratio: 4:3 native variant missing (<pack>/43/), Screen shape at 4:3'] + frames(1))
+        self.assertEqual(d['header']['aspect_ratio'], '4:3 native variant missing (<pack>/43/), Screen shape at 4:3')
+        want_doc = 'docs/reference/packing.md#a-game-update-the-native-mod-was-not-made-for-a-copy-of-the-module-that-looks-like-the-variant-android'
+        for red in (
+            '[dm] [RED] DM_PATCH_VARIANT=43: the pack has no 43/ folder (Prepare again makes it): the game runs without the variant',
+            '[dm] [RED] pkp ui43: DM_PATCH_VARIANT=43 but main+0x9131a8 is 0x6e0c0400 (not 4:3 fitw cut); falling back to non-variant mode',
+        ):
+            d = self.digest(start() + [red] + frames(1))
+            self.assertTrue(any(s['doc'] == want_doc for s in d['symptoms']), (red, d['symptoms']))
+
     def test_crash(self):
         d = self.digest(start() + frames(1) + CRASH)
         self.assertEqual(d['verdict']['kind'], 'crashed')

@@ -537,7 +537,24 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private Profile.Render startRender;   // the render setting this run started with (settingsEnv), null for a game without a render_cfg row
     Profile.Render startRender() { return startRender; }
 
-    private String settingsEnv(String id, List<String> env) {
+    /** The pack folder this run was started with (the intent's), null when it names none */
+    private File packDir() {
+        String p = getIntent().getStringExtra("pack");
+        return p == null ? null : new File(p);
+    }
+
+    /** The log line for a native-variant aspect choice the pack cannot run (Game settings › Aspect ratio): why, and what the start did instead */
+    private static String variantNote(String label, String variant, VariantState.State s, boolean shown) {
+        // one format string a case, each a log line of its own ("[nxlaunch] ...": not text for the player)
+        String f = s == VariantState.State.NONE
+                ? (shown ? "[nxlaunch] aspect ratio: %1$s native variant not made for this game build (<pack>/%2$s/ has no module), Screen shape at %1$s"
+                         : "[nxlaunch] aspect ratio: %1$s native variant not made for this game build (<pack>/%2$s/ has no module), 16:9 as shipped")
+                : (shown ? "[nxlaunch] aspect ratio: %1$s native variant missing (<pack>/%2$s/), Screen shape at %1$s"
+                         : "[nxlaunch] aspect ratio: %1$s native variant missing (<pack>/%2$s/), 16:9 as shipped");
+        return String.format(Locale.ROOT, f, label, variant);
+    }
+
+    private String settingsEnv(String id, File packDir, List<String> env) {
         // Game resolution: the game's own setting, else the main screen's: the window size the host gives the game (window_fn), or the graphics scale and operation
         // mode that give that size (graphics_scale rows), as its profile says (Profile.resolutionEnv); nothing for a game with neither
         Profile prof = Profile.of(id);
@@ -587,11 +604,18 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (variant != null && ScreenShape.CHOICE.equals(aspect)) {   // Screen shape on a native-aspect variant that follows the shape (game.tsv variant label "screen", loader.c shape_apply): the window's shape, 1:1 to 16:9
             android.graphics.Rect b = getWindowManager().getCurrentWindowMetrics().getBounds();
             String shape = ScreenShape.tall(ScreenShape.ratio(b.width(), b.height(), orientationFixed()));
-            if (shape != null) { env.add("DM_PATCH_VARIANT=" + variant); env.add("DM_VK_PICTURE_ASPECT=" + shape); }
+            // the variant only when the pack holds it (VariantState: its keys and modules, the APK's profile's module list); a pack without it shows the picture at the shape when the
+            // host's own camera follows it, else as shipped: never a variant the loader would silently leave out, which the picture shape alone then squeezes
+            VariantState.State vs = VariantState.of(packDir, variant, Profile.of(id).variantModules(variant));
+            List<String> ve = shape == null ? new ArrayList<>() : VariantState.env(vs, variant, shape, Profile.of(id).cameraFollows(shape));
+            env.addAll(ve);
             shapeNote = ("[nxlaunch] aspect ratio: screen shape (native variant " + variant + "), window " + b.width() + "x" + b.height() + (orientationFixed() ? " (landscape)" : "") + (shape == null ? ": 16:9 or wider, as shipped" : " -> " + shape));
+            if (shape != null && vs != VariantState.State.READY) shapeNote = variantNote(shape, variant, vs, !ve.isEmpty()) + ", window " + b.width() + "x" + b.height();
         } else if (variant != null) {   // Game settings › Aspect ratio: the pack's native-aspect modules (<pack>/<variant>/, loader.c) and the picture shown at that aspect
-            env.add("DM_PATCH_VARIANT=" + variant);
-            env.add("DM_VK_PICTURE_ASPECT=" + aspect);
+            VariantState.State vs = VariantState.of(packDir, variant, Profile.of(id).variantModules(variant));
+            List<String> ve = VariantState.env(vs, variant, aspect, Profile.of(id).cameraFollows(aspect));
+            env.addAll(ve);
+            if (vs != VariantState.State.READY) shapeNote = variantNote(aspect, variant, vs, !ve.isEmpty());
         } else if (aspect != null && aspect.matches("[0-9]+:[0-9]+") && Profile.of(id) != null && Arrays.asList(Profile.of(id).cameraAspects.split(",")).contains(aspect)) {   // a shape the host's camera patch follows (game.tsv aspect rows): the picture at that shape, no variant
             env.add("DM_VK_PICTURE_ASPECT=" + aspect);
         } else if (ScreenShape.CHOICE.equals(aspect) && Profile.of(id) != null && !Profile.of(id).cameraAspects.isEmpty()) {   // Screen shape: the window's own shape (ScreenShape), read now, once; a 16:9-ish window passes nothing
@@ -621,7 +645,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         // the game's environment as start() will set it (the launcher's settings, then the user's lines, which win), less the paths start() sets: the check makes the
         // process's first Vulkan device, and a driver reads some variables only then (FD_DEV_FEATURES, TU_DEBUG: GitHub #40)
         List<String> genv = new ArrayList<>();
-        settingsEnv(id, genv);
+        settingsEnv(id, packDir(), genv);
         genv.addAll(AdvancedSettings.lines(this, id, PROTECTED));   // Advanced rows come before env.txt's lines
         genv.addAll(quietEnv(new File(files, "env.txt")));
         genv.addAll(envLines(Prefs.gameEnv(this, id)));
@@ -873,7 +897,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 GameFonts.place(new File(getFilesDir(), "fonts"), GameFonts.EXT, Streams.readAll(fin));
             } catch (java.io.FileNotFoundException e) {   // an APK built without fontTools: the host's [YELLOW] line says so
             } catch (IOException e) { unknownNotes.add("[nxlaunch] the button-icon font is not placed (" + e.getMessage() + "): button icons in game text draw as '?'"); }
-            String gpuNote = settingsEnv(id, env);
+            String gpuNote = settingsEnv(id, packDir(), env);
             cheatsEnv(id, pack, packDir, env);
             // The 3D scene (Game settings › Resolution, ResPresets; Advanced › 3D scene, SceneRes): the chosen RomFS overlay in the pack, made by the pack step from the player's files,
             // or the chosen game arguments (scene_arg); a DM_ROMFS_OVERLAY or DM_GAME_ARGS_ADD line of the user's comes later and wins

@@ -1159,6 +1159,11 @@
     <string name="prepare_copying_progress">Kopiowanie %1$s: %2$s z %3$s GiB (%4$d %%)\n%5$s\n\nPozostaw aplikację otwartą. Kopia trafia do własnej pamięci aplikacji, więc nie potrzeba dostępu do wszystkich plików.</string>
     <string name="game_turnip_slow_note">Sterowniki Turnip uruchamiają tę grę wolno (niska wydajność). Sterownik Qualcomm, np. 891.14, lub System działa szybciej.</string>
     <string name="game_aspect_native_laid_out">" (natywny: kamery i menu ułożone dla %1$s)"</string>
+    <string name="game_aspect_variant_waits">Natywny %1$s pojawi się wraz z aktualizacją kodu.</string>
+    <string name="game_aspect_variant_missing">Natywnego %1$s nie ma w tym pakiecie. Ponowne przygotowanie go doda.</string>
+    <string name="game_aspect_variant_none">Natywny %1$s nie jest dostępny dla tej wersji gry.</string>
+    <string name="game_aspect_native_none">" (niedostępny)"</string>
+    <string name="game_aspect_screen_name">Screen shape</string>
     <string name="game_hold60_text">Wyłączone: gra spada do 30 fps, gdy nie utrzyma 60, jak na konsoli. Włączone: gra zawsze działa w trybie 60 fps, a Banana Native nie wstrzymuje klatek, więc nigdy nie spada do 30; liczba klatek jest mniej równa, a gra działa trochę wolniej poniżej 60. Tylko z limitem 60 fps</string>
     <string name="game_present_only_note">Eksperymentalne dla tej gry: limit ogranicza tylko, jak często pokazywany jest obraz, a nie samą grę. Spodziewaj się błędów (np. gra działa wolniej lub szybciej).</string>
     <string name="prepare_save_default_earlier">" (domyślnie: twój zapis z wcześniejszej wersji, obok gry. Następne uruchomienie gry kopiuje go do pamięci aplikacji, %1$s, i gra z niej; ten folder nigdy nie jest zmieniany)"</string>

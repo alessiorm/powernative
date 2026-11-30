@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -44,6 +45,24 @@ final class Profile {
     boolean linkPlay;   // game.tsv link_play 1: offer the opt-in phone-to-PC join settings (LinkPlay); absent means no row.
     String cameraAspects = "";   // game.tsv aspect rows (build.gradle aspectsOf): "21:9,4:3", ',' between them; picture shapes the host's own 3D camera patch follows, with no module variant (Game settings › Aspect ratio)
     String variants = "";   // game.tsv variant rows (build.gradle variantsOf): "<name>=<label>", ',' between them; a native 4:3 mod is "43=4:3" (Game settings › Aspect ratio)
+    String variantMods = "";   // the modules each variant row rewrites (build.gradle variantModsOf): "<name>=<module> <module>", ';' between them; "43=main" (VariantState)
+
+    /** The modules the profile's variant of that name rewrites (game.tsv variant row, its second cell), from this APK; empty when the profile has no such variant */
+    List<String> variantModules(String name) {
+        List<String> out = new ArrayList<>();
+        for (String v : variantMods.split(";")) {
+            int eq = v.indexOf('=');
+            if (eq > 0 && v.substring(0, eq).equals(name)) for (String m : v.substring(eq + 1).split(" +")) if (!m.isEmpty()) out.add(m);
+        }
+        return out;
+    }
+
+    /** Whether the host's own camera patch follows a picture of this shape without the module variant (game.tsv aspect rows: the shape itself, or "screen": any shape the host follows),
+     *  so the picture can be shown at that shape when the variant's modules are not in the pack */
+    boolean cameraFollows(String shape) {
+        List<String> rows = Arrays.asList(cameraAspects.split(","));
+        return shape != null && (rows.contains(shape) || rows.contains("screen"));   // "screen": the game.tsv aspect row for any shape (ScreenShape.CHOICE; not named here, the JVM tests build Profile alone)
+    }
 
     /** The variant whose label is w:h (a native aspect mod: "43" for "4:3"), or null when the profile has none */
     String aspectVariant(String label) {
@@ -522,6 +541,7 @@ final class Profile {
             p.timeOfDay = c.length > 29 && c[29].equals("1");
             p.cheats = c.length > 30 && c[30].equals("1");
             p.mods = c.length > 31 && c[31].equals("1");
+            p.variantMods = c.length > 32 ? c[32] : "";
             out.add(p);
         }
         return Collections.unmodifiableList(out);

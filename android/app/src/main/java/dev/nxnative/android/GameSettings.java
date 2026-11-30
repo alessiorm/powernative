@@ -397,7 +397,7 @@ final class GameSettings {
         }
         picture.add(new Ui.Setting(a, "📺", Tx.s(R.string.common_display), v -> display(a, g, again)).value(Tx.arr(R.array.arr_display)[Prefs.stretch(a, id) ? 1 : 0]).chevron(a));
         if (!aspects(prof).isEmpty())   // a profile with a native aspect mod (game.tsv variant rows labelled w:h)
-            picture.add(new Ui.Setting(a, "🔳", Tx.s(R.string.game_aspect_ratio), v -> aspect(a, g, again)).value(aspectLabel(a, id)).chevron(a));
+            aspectState(a, g, prof, picture.add(new Ui.Setting(a, "🔳", Tx.s(R.string.game_aspect_ratio), v -> aspect(a, g, again)).value(aspectLabel(a, id)).chevron(a)));
 
         // ---- Speed ----
         if (!Prefs.limited(id) && Prefs.ownRate(a, id)) {   // the host found no limiter it can hold for this game: choices would do nothing (the host's frame limiter holds a limited game)
@@ -1134,10 +1134,45 @@ final class GameSettings {
         return out;
     }
 
+    /** The game's pack folder, null when it has none (VariantState then says MISSING) */
+    private static File pack(Game g) { return g.packDir == null ? null : new File(g.packDir); }
+
+    /** The w:h label of a variant ("4:3" for variant "43"), else null: a variant also offered as Screen shape has both labels */
+    private static String variantLabel(Profile p, String variant) {
+        for (String v : p.variants.split(",")) { int eq = v.indexOf('='); if (eq > 0 && v.substring(0, eq).equals(variant) && v.substring(eq + 1).matches("[0-9]+:[0-9]+")) return v.substring(eq + 1); }
+        return null;
+    }
+
+    /** A game code update (the job's rewrite step) is waiting, running or paused for this game's card: it brings the pack's native variant, so "Prepare again" would not be the answer */
+    private static boolean codeUpdateComing(MainActivity a, Game g) {
+        Job j = Ondevice.cardJob(a, g);
+        if (j == null) return false;
+        String st = j.state();
+        return ("pending".equals(st) || "running".equals(st) || "paused".equals(st)) && !"done".equals(j.stepState("rewrite"));
+    }
+
+    /**
+     * The Aspect ratio row's line about the pack's native variant (VariantState, which the start asks too, so the row and the start agree). Nothing is cleared or changed: the choice
+     * stays as the player made it. For the choice that is on now: the pack's variant is there (no line), the game build has no such variant (a note), the variant is missing and a
+     * game code update is on its way (a note: it comes with it) or is not (the one line in the danger style, an actionable one: Prepare again). Without the variant the start shows
+     * Screen shape at that shape where the host's camera follows it (GameActivity.settingsEnv), so the game still plays
+     */
+    private static void aspectState(MainActivity a, Game g, Profile prof, Ui.Setting row) {
+        String cur = Prefs.aspect(a, g.titleId), variant = cur == null || !aspects(prof).contains(cur) ? null : prof.aspectVariant(cur);
+        String label = variant == null ? null : variantLabel(prof, variant);
+        if (label == null) return;
+        VariantState.State st = VariantState.of(pack(g), variant, prof.variantModules(variant));
+        if (st == VariantState.State.NONE) row.note(Tx.s(R.string.game_aspect_variant_none, label));
+        else if (st == VariantState.State.MISSING) {
+            if (codeUpdateComing(a, g)) row.note(Tx.s(R.string.game_aspect_variant_waits, label));
+            else row.status(Tx.s(R.string.game_aspect_variant_missing, label));
+        }
+    }
+
     static String aspectLabel(android.content.Context a, String id) {
         String l = Prefs.aspect(a, id);
         Profile p = Profile.of(id);
-        if (ScreenShape.CHOICE.equals(l) && aspects(p).contains(l)) return "Screen shape";
+        if (ScreenShape.CHOICE.equals(l) && aspects(p).contains(l)) return Tx.s(R.string.game_aspect_screen_name);
         return l == null || !aspects(p).contains(l) ? "16:9 (as shipped)" : l + (p.aspectVariant(l) != null ? Tx.s(R.string.game_aspect_native) : Tx.s(R.string.game_aspect_3d_view));
     }
 
@@ -1148,9 +1183,14 @@ final class GameSettings {
         List<String> as = aspects(Profile.of(g.titleId));
         String[] labels = new String[as.size() + 1];
         labels[0] = Tx.s(R.string.game_16_9_as_shipped);
-        for (int k = 0; k < as.size(); k++) labels[k + 1] = ScreenShape.CHOICE.equals(as.get(k)) ? "Screen shape (the picture fills the window; applies at the next start)"
-                    : as.get(k) + (Profile.of(g.titleId).aspectVariant(as.get(k)) != null ? Tx.s(R.string.game_aspect_native_laid_out, as.get(k))
-                    : Tx.s(R.string.game_aspect_3d_follows));
+        Profile prof = Profile.of(g.titleId);
+        for (int k = 0; k < as.size(); k++) {
+            String v = prof.aspectVariant(as.get(k));
+            // the game build has no such variant; Screen shape counts too when the variant is all it has (no host camera follows the shape: Fire Emblem Fortune's Weave), as at the start (GameActivity.settingsEnv)
+            boolean none = v != null && (!ScreenShape.CHOICE.equals(as.get(k)) || prof.cameraAspects.isEmpty()) && VariantState.of(pack(g), v, prof.variantModules(v)) == VariantState.State.NONE;
+            labels[k + 1] = ScreenShape.CHOICE.equals(as.get(k)) ? (none ? Tx.s(R.string.game_aspect_screen_name) + Tx.s(R.string.game_aspect_native_none) : "Screen shape (the picture fills the window; applies at the next start)")
+                    : as.get(k) + (none ? Tx.s(R.string.game_aspect_native_none) : v != null ? Tx.s(R.string.game_aspect_native_laid_out, as.get(k)) : Tx.s(R.string.game_aspect_3d_follows));
+        }
         String cur = Prefs.aspect(a, g.titleId);
         int checked = cur == null ? 0 : Math.max(0, as.indexOf(cur) + 1);
         new PadFocus.Builder(a).setTitle(Tx.s(R.string.game_title_for, Tx.s(R.string.game_aspect_ratio), g.name)).setSingleChoiceItems(labels, checked, (x, w) -> {
