@@ -1281,6 +1281,9 @@ static void pw_run_record(size_t off, int order, int me) {
     if (made) atomic_fetch_add(&g_pw_made, 1); else if (!bad) atomic_fetch_add(&g_pw_had, 1);
 }
 static void *pw_main(void *a) {
+    // Publish the final worker count before workers start processing records.
+    pthread_mutex_lock(&g_pw_qmu);
+    pthread_mutex_unlock(&g_pw_qmu);
     (void)a; pthread_setname_np(pthread_self(), "vk-prewarm"); vka_fp_host("vk-prewarm");
     setpriority(PRIO_PROCESS, 0, 10);   // this thread (Linux: per-thread nice), under the game's threads
     uint32_t max = (uint32_t)VKA_ENV("DM_VK_PREWARM_MAX", 8192);
@@ -1374,9 +1377,11 @@ static void pw_start(void) {
             VRED("prewarm order: no memory for the queue of %u keys; prewarm keeps the list's order", g_pw_load_n); g_pw_order = 0;
         }
     }
+    pthread_mutex_lock(&g_pw_qmu);
     g_pw_t0 = now_ns(); g_pw_threads = 0;
     for (int i = 0; i < nt; i++) { pthread_t th; if (!vka_compiler_thread(&th, pw_main, NULL)) { pthread_detach(th); g_pw_threads++; } }
     if (!g_pw_threads && g_pw_order) vkpo_free(&g_pw_q);
+    pthread_mutex_unlock(&g_pw_qmu);
     if (g_pw_order) VLOG("prewarm: %u pipeline keys of earlier runs made ahead on %d background threads (graphics first, %d heavy compute lane%s; DM_VK_PREWARM=0 off, DM_VK_PREWARM_ORDER=0 off)",
                          g_pw_load_n, g_pw_threads, g_pw_heavy_lanes, g_pw_heavy_lanes == 1 ? "" : "s");
     else VLOG("prewarm: %u pipeline keys of earlier runs made ahead on %d background threads (DM_VK_PREWARM=0 off)", g_pw_load_n, g_pw_threads);
