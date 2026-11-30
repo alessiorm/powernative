@@ -19,6 +19,9 @@
 // Shown: vka_depthfog_frag, by day only, sky in view only: sky pixels (and beyond-cut ones) get the panorama's land (3-tap blur, retinted by sky now / sky at the pictures,
 // 35 % toward the sky colour); the edge band (d 0.93..1) fades into that, or into the pure sky colour where there is no land (instead of the horizon average).
 // Night (day share 0), DM_OOT_PANO=0 or no camera: the fog is the one before (binding 4 holds zeros).
+// pano-fix (30.11.): the picture is taken from an origin (the camera of its first picture, in the file's head, version 2) and holds each land texel's distance from it; the
+// fog reprojects from the camera now. Before, the land (mostly 64..300 m away) was drawn as if seen from anywhere in the 100 m cell: far hills up to ~20 deg off, the edge
+// band in sky colour where the picture had none, trees in the sky ("tree + white", look test 30.11.). A cell whose origin is more than 1.5 cells away starts empty.
 // shortcut: cells by position only, no scene id (none known in this build): two areas with the same coordinates share a cell file; teleport detection clears on a jump
 #include <dirent.h>
 #include <sys/stat.h>
@@ -29,8 +32,8 @@
 uint64_t vka_present_reserved(void);
 uint64_t vka_present_last_fill(void);
 enum { PANO_W = 1024, PANO_H = 192, PANO_BYTES = PANO_W * PANO_H * 4, PANO_MAXF = 64 };
-typedef struct { char magic[4]; uint32_t ver, w, h, size; int32_t cx, cy, cz; uint64_t cov[2]; float sky[3]; uint32_t nsky; } pano_head;   // 64 bytes
-_Static_assert(sizeof(pano_head) == 64, "pano head");
+typedef struct { char magic[4]; uint32_t ver, w, h, size; int32_t cx, cy, cz; uint64_t cov[2]; float sky[3]; uint32_t nsky; float org[3]; uint32_t pad; } pano_head;   // 80 bytes
+_Static_assert(sizeof(pano_head) == 80, "pano head");
 
 typedef struct { uint64_t tag; float c[16]; int full, n; } pano_cam;
 static float pano_smooth(float a, float b, float x) { float t = (x - a) / (b - a); t = t < 0 ? 0 : t > 1 ? 1 : t; return t * t * (3 - 2 * t); }
@@ -53,7 +56,7 @@ static struct {
     int tried, ok, gl_logged; VkImage img; VkDeviceMemory mem; VkImageView v; VkPipeline pipe; VkPipelineLayout lay;
     VkBuffer hb; VkDeviceMemory hm; uint8_t *hp;   // host: 4 x 16 B average readback, then 2 save slots of PANO_BYTES
     float sky[8];                                  // the average's two texels as last read back (rgb lum, rgb sky share)
-    int have, cx, cy, cz, csize; uint64_t cov[2]; float csky[3]; uint32_t nsky;
+    int have, cx, cy, cz, csize; uint64_t cov[2]; float csky[3]; uint32_t nsky; float org[3]; int org_ok;   // org: where the picture is taken from (world)
     int clear, dirty, loading; uint8_t *up;        // GPU work for the next frame: clear, save, upload (a loaded file)
     pano_head old; int save_old; uint64_t load_ns; // the cell just left, to save before the picture changes; when its load began
     float lf[3], lp[3], rate, speed; uint64_t lns, cap_ns, req_tk; int req;
@@ -118,7 +121,7 @@ static void pano_saved(void *q) { pthread_t th; if (pthread_create(&th, NULL, pa
 static void *pano_read_main(void *q) {
     pano_load *l = q; char p[800]; pano_path(p, sizeof p, (int)l->h.size, l->h.cx, l->h.cy, l->h.cz);
     FILE *f = fopen(p, "rb"); pano_head h;
-    if (f && fread(&h, 1, sizeof h, f) == sizeof h && !memcmp(h.magic, "PNOC", 4) && h.ver == 1 && h.w == PANO_W && h.h == PANO_H && h.size == l->h.size && h.cx == l->h.cx &&
+    if (f && fread(&h, 1, sizeof h, f) == sizeof h && !memcmp(h.magic, "PNOC", 4) && h.ver == 2 && h.w == PANO_W && h.h == PANO_H && h.size == l->h.size && h.cx == l->h.cx &&
         h.cy == l->h.cy && h.cz == l->h.cz && (l->data = malloc(PANO_BYTES)) && fread(l->data, 1, PANO_BYTES, f) == PANO_BYTES) { l->h = h; l->ok = 1; }
     else if (l->data) { free(l->data); l->data = NULL; }
     if (f) fclose(f);
@@ -155,7 +158,7 @@ static int pano_init(void) {
     }
     if (!r) r = vk.vkBindBufferMemory(V.dev, g_pano.hb, g_pano.hm, 0);
     if (!r) r = vk.vkMapMemory(V.dev, g_pano.hm, 0, VK_WHOLE_SIZE, 0, (void **)&g_pano.hp);
-    VkPushConstantRange pc = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 16 * sizeof(float)};
+    VkPushConstantRange pc = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 20 * sizeof(float)};
     VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_dfog_cdsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pc};
     if (!r) r = vk.vkCreatePipelineLayout(V.dev, &li, NULL, &g_pano.lay);   // the average's set layout: src, depth, a storage image
     VkShaderModuleCreateInfo mc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_pano_cap_comp, .pCode = vka_pano_cap_comp};
@@ -172,8 +175,9 @@ static int pano_init(void) {
     return 1;
 }
 static void pano_head_now(pano_head *h) {
-    memset(h, 0, sizeof *h); memcpy(h->magic, "PNOC", 4); h->ver = 1; h->w = PANO_W; h->h = PANO_H; h->size = (uint32_t)g_pano.csize; h->cx = g_pano.cx; h->cy = g_pano.cy; h->cz = g_pano.cz;
+    memset(h, 0, sizeof *h); memcpy(h->magic, "PNOC", 4); h->ver = 2; h->w = PANO_W; h->h = PANO_H; h->size = (uint32_t)g_pano.csize; h->cx = g_pano.cx; h->cy = g_pano.cy; h->cz = g_pano.cz;
     h->cov[0] = g_pano.cov[0]; h->cov[1] = g_pano.cov[1]; memcpy(h->sky, g_pano.csky, sizeof h->sky); h->nsky = g_pano.nsky;
+    memcpy(h->org, g_pano.org, sizeof h->org);
 }
 // A save of the picture as it is now into a free host slot: the copy goes into this frame, the file once the GPU is past it
 static void pano_save_now(const pano_head *h) {
@@ -211,14 +215,14 @@ static void pano_gpu_pre(void) {
                       VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT);
 }
 // After the average's dispatch: the picture (capture frame) and the average's readback
-static void pano_gpu_post(const VkWriteDescriptorSet *cwr, const float *pc) {
+static void pano_gpu_post(const VkWriteDescriptorSet *cwr, const float *pc, uint32_t sw, uint32_t sh) {   // sw x sh: the scene size
     if (pc) {
         VkDescriptorImageInfo pi = {VK_NULL_HANDLE, g_pano.v, VK_IMAGE_LAYOUT_GENERAL};
         VkWriteDescriptorSet w[3] = {cwr[0], cwr[1], cwr[2]}; w[2].pImageInfo = &pi;
         vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_pano.pipe);
         vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_pano.lay, 0, 3, w);
-        vk.vkCmdPushConstants(g_cb, g_pano.lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16 * sizeof(float), pc);
-        vk.vkCmdDispatch(g_cb, PANO_W / 16, PANO_H / 16, 1);
+        vk.vkCmdPushConstants(g_cb, g_pano.lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, 20 * sizeof(float), pc);
+        vk.vkCmdDispatch(g_cb, (sw / 2 + 15) / 16, (sh / 2 + 15) / 16, 1);   // a thread per 2x2 scene pixels
     }
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     uintptr_t slot = (uintptr_t)(vka_frame() & 3);
@@ -243,7 +247,7 @@ static void pano_load_start(uint64_t now) {   // the file of the cell we are in,
     g_pano.loading = nl && !pthread_create(&th, NULL, pano_read_main, nl); g_pano.load_ns = now;
     if (g_pano.loading) pthread_detach(th); else free(nl);
 }
-// The frame's camera and planes for the fog (ub: binding 4). 0: no camera, the fog as without the panorama; 2: this frame is a picture (pc: the compute's constants)
+// The frame's camera and planes for the fog (ub: binding 4). 0: no camera, the fog as without the panorama; 2: this frame is a picture (pc: the compute's 20 constants)
 static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
     pano_cam e; uint64_t tk = vka_present_last_fill();
     if (!pano_cam_at(tk, &e)) return 0;
@@ -269,7 +273,8 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
     if (l) {
         if (l->h.cx == g_pano.cx && l->h.cy == g_pano.cy && l->h.cz == g_pano.cz && (int)l->h.size == g_pano.csize && g_pano.loading) {
             g_pano.loading = 0;
-            if (l->ok) { free(g_pano.up); g_pano.up = l->data; l->data = NULL; g_pano.cov[0] = l->h.cov[0]; g_pano.cov[1] = l->h.cov[1]; memcpy(g_pano.csky, l->h.sky, sizeof g_pano.csky); g_pano.nsky = l->h.nsky; g_pano.hits++; }
+            if (l->ok) { free(g_pano.up); g_pano.up = l->data; l->data = NULL; g_pano.cov[0] = l->h.cov[0]; g_pano.cov[1] = l->h.cov[1]; memcpy(g_pano.csky, l->h.sky, sizeof g_pano.csky); g_pano.nsky = l->h.nsky;
+                         memcpy(g_pano.org, l->h.org, sizeof g_pano.org); g_pano.org_ok = 1; g_pano.hits++; }
             else g_pano.news++;
         }
         free(l->data); free(l);
@@ -283,7 +288,8 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
     for (int i = 0; i < 3; i++) if (P[i] < cc[i] * (float)size - 3.0f || P[i] > (cc[i] + 1) * (float)size + 3.0f) out = 1;   // 3 m past the border: no loads while standing on it
     if (!g_pano.have || jump || size != g_pano.csize || out) {
         if (g_pano.have && g_pano.dirty) { pano_head_now(&g_pano.old); g_pano.save_old = 1; g_pano.dirty = 0; }   // the old cell's picture, saved before it changes (pano_gpu_pre)
-        if (!g_pano.have || jump) g_pano.clear = 1;         // a new area: nothing of the old one; a neighbour cell keeps the picture as a start
+        float od = sqrtf((P[0] - g_pano.org[0]) * (P[0] - g_pano.org[0]) + (P[1] - g_pano.org[1]) * (P[1] - g_pano.org[1]) + (P[2] - g_pano.org[2]) * (P[2] - g_pano.org[2]));
+        if (!g_pano.have || jump || !g_pano.org_ok || od > 1.5f * size) { g_pano.clear = 1; g_pano.org_ok = 0; }   // a new area or a far origin: empty; a neighbour cell keeps the picture (and its origin) as a start
         g_pano.have = 1; g_pano.cx = cx; g_pano.cy = cy; g_pano.cz = cz; g_pano.csize = size; g_pano.cov[0] = g_pano.cov[1] = 0; g_pano.nsky = 0;
         free(g_pano.up); g_pano.up = NULL;
         pano_load_start(now);
@@ -297,6 +303,7 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
         pano_cam pe;
         if (e.full && pano_cam_at(tk - 1, &pe) && pe.full && !g_pano.loading) {   // this frame and the one before at full view: the picture
             cap = 1; g_pano.req = 0; g_pano.cap_ns = now; g_pano.caps++;
+            if (!g_pano.org_ok) { memcpy(g_pano.org, P, sizeof g_pano.org); g_pano.org_ok = 1; }   // the cell's first picture: its camera is the origin
             pano_gaps(yaw, half, 1);
             float k = 1.0f / (float)(g_pano.nsky < 8 ? g_pano.nsky + 1 : 8);
             for (int i = 0; i < 3; i++) g_pano.csky[i] = g_pano.nsky ? g_pano.csky[i] + (sky_now[i] - g_pano.csky[i]) * k : sky_now[i];
@@ -310,9 +317,10 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
         atomic_store_explicit(&g_pano_full_until, g_pano.req_tk + 2, memory_order_relaxed);
     }
     float sk[3]; for (int i = 0; i < 3; i++) sk[i] = g_pano.nsky ? g_pano.csky[i] : sky_now[i];
-    float u[20] = {R[0], R[1], R[2], tn, U[0], U[1], U[2], asp, F[0], F[1], F[2], 1.0f, *fdec, 0, 0, 0, sk[0], sk[1], sk[2], 0};
+    float o[3] = {P[0] - g_pano.org[0], P[1] - g_pano.org[1], P[2] - g_pano.org[2]};   // (no origin yet: the picture is empty)
+    float u[20] = {R[0], R[1], R[2], tn, U[0], U[1], U[2], asp, F[0], F[1], F[2], 1.0f, *fdec, o[0], o[1], o[2], sk[0], sk[1], sk[2], 0};
     memcpy(ub, u, sizeof u);
-    if (cap) { float c[16] = {R[0], R[1], R[2], tn, U[0], U[1], U[2], asp, F[0], F[1], F[2], 0, *n, *fdec, vka_depth_zero() ? 0.0f : 1.0f, 0.85f * cut}; memcpy(pc, c, sizeof c); }
+    if (cap) { float c[20] = {R[0], R[1], R[2], tn, U[0], U[1], U[2], asp, F[0], F[1], F[2], 0, *n, *fdec, vka_depth_zero() ? 0.0f : 1.0f, 0.85f * cut, o[0], o[1], o[2], 0}; memcpy(pc, c, sizeof c); }
     if (vf >= g_pano.lframe + 600) {
         g_pano.lframe = vf;
         int nf = atomic_load(&g_pano_files);
