@@ -831,6 +831,12 @@ int main(void) {
     t_join();
     t_assign();
     t_joy_styles();
+    {
+        const uint32_t id = NPAD_NO1;
+        uint64_t handle = UINT64_MAX;
+        CHECK(!h_hidbus_GetBusHandle(&handle, &id, 2), "an external controller bus handle is unavailable");
+        CHECK(handle == UINT64_MAX, "a failed bus lookup leaves the handle untouched");
+    }
     printf("hid players: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }
