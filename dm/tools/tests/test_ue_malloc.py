@@ -20,7 +20,7 @@ def put(img, at, *words): struct.pack_into('<' + 'I' * len(words), img, at, *wor
 def store_vt(at): return [ADRP(8, at, VT), ADDI(8, 8, VT & 0xfff), STRX(8, 0), RET]   # the vtable into [x0]
 
 
-def image(slot=19, calls=1, relocated=False, name=True):
+def image(slot=19, calls=1, relocated=False, name=True, rtti_name=None):  # optional relocated type information
     img = bytearray(END)
     if name: img[NAME:NAME + 16] = 'Binned3'.encode('utf-16-le') + b'\0\0'
     put(img, GETTER, ADRP(0, GETTER, NAME), ADDI(0, 0, NAME & 0xfff), RET)
@@ -34,8 +34,15 @@ def image(slot=19, calls=1, relocated=False, name=True):
     # The vtable's words are 0 in place: R_AARCH64_RELATIVE relocations (RELA, in ro as the linker puts them) give them
     struct.pack_into('<I', img, 4, 0x20); img[0x20:0x24] = b'MOD0'; struct.pack_into('<i', img, 0x24, 0xb800 - 0x20)
     rela = 0x9000
-    for k, v in enumerate(slots): struct.pack_into('<QQq', img, rela + 24 * k, VT + 8 * k, 1027, v)
-    for k, (tag, v) in enumerate(((7, rela), (8, 24 * len(slots)), (0, 0))): struct.pack_into('<qQ', img, 0xb800 + 16 * k, tag, v)
+    entries = [(VT + 8 * k, v) for k, v in enumerate(slots)]  # also relocate the RTTI and its name
+    if rtti_name is not None:
+        rtti, type_name = 0xa400, 0x8200
+        entries.extend([(VT - 8, rtti), (rtti + 8, type_name)])
+        img[type_name:type_name + len(rtti_name)] = rtti_name
+    for k, (offset, value) in enumerate(entries):
+        struct.pack_into('<QQq', img, rela + 24 * k, offset, 1027, value)
+    for k, (tag, v) in enumerate(((7, rela), (8, 24 * len(entries)), (0, 0))):
+        struct.pack_into('<qQ', img, 0xb800 + 16 * k, tag, v)
     return img
 
 
@@ -52,6 +59,15 @@ class FindTest(unittest.TestCase):
     def test_found_through_relocations(self):
         call, vt, slot, why = find(image(slot=26, relocated=True))
         self.assertEqual((call, vt, slot), ((CALLER + 4,), VT, 26), why)
+
+    def test_found_with_relocated_rtti(self):  # Captain Tsubasa 2: World Fighters has RTTI at its primary address point
+        call, vt, slot, why = find(image(slot=26, relocated=True, rtti_name=b'14FMallocBinned3\0'))
+        self.assertEqual((call, vt, slot), ((CALLER + 4,), VT, 26), why)
+
+    def test_reject_wrong_rtti(self):  # only a header naming FMallocBinned3 lets the constructor be cut
+        call, _, _, why = find(image(slot=26, relocated=True, rtti_name=b'7FMalloc\0'))
+        self.assertIsNone(call)
+        self.assertIn('RTTI does not name FMallocBinned3', why)
 
     def test_no_name_is_not_red(self):
         call, _, _, why = find(image(name=False))

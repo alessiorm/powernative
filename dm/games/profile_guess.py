@@ -326,7 +326,9 @@ def build_sources(exefs, romfs, modules):
         for n in names:
             with open(os.path.join(d, n), 'rb') as f: oodle_ue3 += ue3_oodle_package(f.read(0x1000))
     import frostbite   # Frostbite's superbundles (EA SPORTS FC 27): every item of the cas files is Oodle Leviathan, decoded with the game's own decoder
-    return shader_sources(imports, glsl_src, glslc_mods, spirv, len(uepak.unreal_paks(str(romfs), inline=False)), trinity, len(uepak.unreal_paks(str(romfs), inline=True)), gl_names, gl_src, gl_files, oodle_pkz, nro_imp,
+    # a shader library may be in an IoStore container with no shader archive in the pak beside it.
+    ue_archives = uepak.unreal_paks(str(romfs), inline=False) or uepak.io_shader_tocs(str(romfs))
+    return shader_sources(imports, glsl_src, glslc_mods, spirv, len(ue_archives), trinity, len(uepak.unreal_paks(str(romfs), inline=True)), gl_names, gl_src, gl_files, oodle_pkz, nro_imp,
                           oodle_gfpak=oodle_gfpak, oodle_ue3=oodle_ue3, frostbite=frostbite.is_frostbite(str(romfs)), romfs_glsl=romfs_glsl)
 
 
