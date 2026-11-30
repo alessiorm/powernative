@@ -2492,7 +2492,7 @@ static int tiled_wb_record(VkCommandBuffer cb, vka_img *im, uint32_t levels) {
         copies[count] = (VkBufferImageCopy){size, pitch / bpb, 0,
             {VK_IMAGE_ASPECT_COLOR_BIT, lv, 0, 1}, {0, 0, 0}, {row / bpb, rows, 1}};
         uint32_t g[] = {size / 4, (dst_off - dst_base + base) / 4, row, pitch / 4, rows,
-                        gobs, th, bytes / 4, nvn_gob_switch2};
+                        gobs, th, bytes / 4, (uint32_t)nvn_gob_order(&im->d)};
         memcpy(geometry[count++], g, sizeof g);
         size += (VkDeviceSize)pitch * rows;
     }
