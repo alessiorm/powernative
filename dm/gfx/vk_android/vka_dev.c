@@ -581,6 +581,19 @@ static after_rec *g_after;
 static uint64_t g_fence, g_submitted, g_done;
 static pthread_mutex_t g_fmu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_fcv = PTHREAD_COND_INITIALIZER, g_scv = PTHREAD_COND_INITIALIZER;
+// When each fence was seen reached on the host clock (now_ns): the completion thread's wait for the timeline returned (or the fence was done on the CPU). The device has no
+// GPU end on the host clock (vka_exec.c mtl_gpu_span), so this is the nearest one: the GPU's end plus the driver's report and the thread's wake-up. Read by the layer's frame
+// history (vka_exec.c mtl_gpu_done, hle_vi.c): 0 when not known (not reached yet, or more than DONE_AT fences ago)
+enum { DONE_AT = 256 };
+static _Atomic uint64_t g_done_at_v[DONE_AT], g_done_at_t[DONE_AT];
+static void done_at(uint64_t from, uint64_t to, uint64_t t) {   // fences from + 1 to to, reached at t
+    if (to > from + DONE_AT) from = to - DONE_AT;
+    for (uint64_t f = from + 1; f <= to; f++) { unsigned k = f % DONE_AT; atomic_store(&g_done_at_v[k], 0); atomic_store(&g_done_at_t[k], t); atomic_store(&g_done_at_v[k], f); }
+}
+uint64_t vka_done_at(uint64_t fence) {
+    unsigned k = fence % DONE_AT; uint64_t v = atomic_load(&g_done_at_v[k]), t = atomic_load(&g_done_at_t[k]);
+    return v == fence && atomic_load(&g_done_at_v[k]) == fence ? t : 0;
+}
 
 uint64_t vka_fence_last(void) { pthread_mutex_lock(&g_fmu); uint64_t f = g_fence; pthread_mutex_unlock(&g_fmu); return f; }
 uint64_t vka_fence_next(void) { pthread_mutex_lock(&g_fmu); uint64_t f = ++g_fence; pthread_mutex_unlock(&g_fmu); return f; }
@@ -605,7 +618,7 @@ void vka_fence_cpu(uint64_t fence, void *ops, int n, void (*run)(void *, int)) {
         if (pend && atomic_fetch_add(&k, 1) < 8) VRED("fence %llu done on the CPU while %llu earlier fences' effects are pending (done %llu, submitted %llu)", (unsigned long long)fence, (unsigned long long)pend, (unsigned long long)g_done, (unsigned long long)g_submitted);
     }
     if (fence > g_submitted) g_submitted = fence;
-    if (fence > g_done) __atomic_store_n(&g_done, fence, __ATOMIC_RELEASE);
+    if (fence > g_done) { done_at(g_done, fence, now_ns()); __atomic_store_n(&g_done, fence, __ATOMIC_RELEASE); }
     pthread_cond_broadcast(&g_fcv); pthread_mutex_unlock(&g_fmu);
 }
 uint64_t vka_done(void) { return __atomic_load_n(&g_done, __ATOMIC_ACQUIRE); }
@@ -889,14 +902,14 @@ static void *completion_main(void *arg) {
         // held every earlier fence back until all work queued at that moment had run: Donkey Kong Bananza waits for its previous frame's last fence after queueing two
         // submissions of the next frame, so its wait ended only when those were done too. DM_VK_DONE_LAST=1 (live) waits for the last one, as before, for A/B runs
         uint64_t sub = g_submitted, done = g_done, want = VKA_ENV("DM_VK_DONE_LAST", 0) ? sub : done + 1; pthread_mutex_unlock(&g_fmu);
-        uint64_t v = 0;
+        uint64_t v = 0, v_at = 0;
         if (!vka_hung()) {
             // The counter is read only for DM_VK_DONE_LAST: a wait that returned has reached want, and on a driver whose zero-timeout queries wait for the GPU ("Host-signalled
             // timelines") the read waited for every submission handed to the queue, holding the timeline's lock, so the replay's next submission waited for them too
             VkResult r = vka_tl_wait(V.tl, want, 500000000ull);
             if (want == sub && VKA_ENV("DM_VK_DONE_LAST", 0)) vk.vkGetSemaphoreCounterValue(V.dev, V.tl, &v);
             else v = r ? done : want;
-            uint64_t t = now_ns();
+            uint64_t t = now_ns(); v_at = t;
             if (r == VK_TIMEOUT && v <= done) {   // no progress in this wait
                 if (!stall_t0 || stall_at != done) { stall_t0 = t - 500000000ull; stall_at = done; stall_logged = 0; }
                 double st = (t - stall_t0) / 1e9;
@@ -910,6 +923,7 @@ static void *completion_main(void *arg) {
         }
         if (vka_hung()) v = sub;   // every fence submitted so far is taken as done: its CPU-side effects run, the guest's waits return
         if (v > sub) v = sub;
+        if (v > done) done_at(done, v, v_at ? v_at : now_ns());   // (before g_done publishes them: mtl_gpu_done finds the time of a fence it sees done)
         for (uint64_t f = done + 1; f <= v; f++) {
             post_rec *p = &g_post[f % POST_RING];
             if (p->fence == f) {
