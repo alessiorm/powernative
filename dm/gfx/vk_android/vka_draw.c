@@ -934,7 +934,9 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     vka_img *d = pick >= 0 ? (g_dfog.d = vka_tex_acquire_live(g_dfog_c[pick].dp, g_dfog_c[pick].dser)) : NULL;   // NULL once the image is gone
     if (d) { g_dfog.dlv = g_dfog_c[pick].dlv; g_dfog.w = g_dfog_c[pick].w; g_dfog.h = g_dfog_c[pick].h; g_dfog.frame = vka_frame(); }
     uint64_t age = d ? 0 : ~0ull;
-    if (age && hold && op > 0 && op <= 100 && g_dfog_last.serial && vka_frame() - g_dfog_last.frame <= (uint64_t)hold) {
+    // DM_VK_DEPTH_FOG_HELD=0 (live, default 1): a frame without its own depth draws no fog instead of an older frame's depth (fog at the wrong place while the camera moves;
+    // Kokiri 30.11.: ~8 depths a colour, 6-10 held frames per 600); counted under "missed (no depth)"
+    if (age && hold && op > 0 && op <= 100 && g_dfog_last.serial && vka_frame() - g_dfog_last.frame <= (uint64_t)hold && VKA_ENV("DM_VK_DEPTH_FOG_HELD", 1)) {
         dfog_drop();
         if ((d = g_dfog.d = vka_tex_acquire_live(g_dfog_last.p, g_dfog_last.serial))) {   // NULL once the image is gone: no fog this frame
             g_dfog.dlv = g_dfog_last.dlv; g_dfog.w = g_dfog_last.w; g_dfog.h = g_dfog_last.h; age = vka_frame() - g_dfog_last.frame;
