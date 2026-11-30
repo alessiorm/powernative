@@ -85,44 +85,54 @@ static int is_fitw_branch(uint32_t insn) {
 // With DM_PATCH_VARIANT=43, lock to 4:3 + kg175 UI once main+0x9131a8 shows the variant branch.
 // Any other DM_PATCH_VARIANT disables camera/UI correction. When DM_PATCH_VARIANT is unset, fall
 // back from DM_PKP_ASPECT to Screen shape's DM_VK_PICTURE_ASPECT=<w>:<h>.
+// DM_PATCH_VARIANT=43 whose variant is not in main (the loader left stock main: no <pack>/43/, or main without the cut at +0x9131a8) is Screen shape at
+// DM_VK_PICTURE_ASPECT, never the 16:9 picture squeezed into 4:3 (the present applies DM_VK_PICTURE_ASPECT whatever the code is): DM_PKP_ASPECT stays ignored
+// there, as with the variant. Without a usable DM_VK_PICTURE_ASPECT nothing is corrected, as before.
+static int screen_shape(const char *e, double *a) {   // DM_VK_PICTURE_ASPECT's w:h as a camera aspect: 0 when unset, malformed, or 16:9 and wider (nothing to correct)
+    unsigned w = 0, h = 0; char x;
+    if (!e || !*e || strchr(e, '-') || sscanf(e, "%u:%u%c", &w, &h, &x) != 2 || !w || !h) return 0;   // as loader.c reads it: nothing after <h>, and no sign (%u takes "-4" as a huge number)
+    *a = (double)w / h;
+    return *a > 0.4 && *a < K169 - 0.02;
+}
+
 static void config_init(void) {
     const module_t *m = find_main_mod();
     if (!m || strcmp(m->build_id, PKP_MAIN_BUILD)) return;
     g_main_base = (uint64_t)(uintptr_t)m->base;
     const char *var = getenv("DM_PATCH_VARIANT");
+    char why[96] = "";   // set when variant 43 was asked for but main does not have it
     if (var && *var) {
-        if (!strcmp(var, "43")) {
-            if (!m->base || (m->text_end && m->text_end < PKP_FITW_OFF + 4)) {
-                LOG("[RED] pkp ui43: DM_PATCH_VARIANT=43 but main image is unavailable; falling back to non-variant mode");
-                return;
-            }
-            uint32_t insn = rdu(g_main_base + PKP_FITW_OFF);
-            if (!is_fitw_branch(insn)) {
-                LOG("[RED] pkp ui43: DM_PATCH_VARIANT=43 but main+%#x is %#010x (not 4:3 fitw cut); falling back to non-variant mode",
-                    PKP_FITW_OFF, insn);
-                return;
-            }
-            g_variant_43 = 1;
-            g_aspect = 4.0 / 3.0;
-            LOG("pkp aspect: variant 43 active (4:3 world camera + kg175 UI)");
+        if (strcmp(var, "43")) {
+            LOG("pkp aspect: disabled under DM_PATCH_VARIANT=%s", var);
             return;
         }
-        LOG("pkp aspect: disabled under DM_PATCH_VARIANT=%s", var);
-        return;
+        if (!m->base || (m->text_end && m->text_end < PKP_FITW_OFF + 4)) snprintf(why, sizeof why, "main image is unavailable");
+        else {
+            uint32_t insn = rdu(g_main_base + PKP_FITW_OFF);
+            if (!is_fitw_branch(insn)) snprintf(why, sizeof why, "main+%#x is %#010x (not 4:3 fitw cut)", PKP_FITW_OFF, insn);
+            else {
+                g_variant_43 = 1;
+                g_aspect = 4.0 / 3.0;
+                LOG("pkp aspect: variant 43 active (4:3 world camera + kg175 UI)");
+                return;
+            }
+        }
     }
-    const char *e = getenv("DM_PKP_ASPECT"), *src = "DM_PKP_ASPECT";
+    const char *e = why[0] ? NULL : getenv("DM_PKP_ASPECT"), *src = "DM_PKP_ASPECT";
     double a = 0;
     if (e && *e) {
         char *end;
         errno = 0;
         a = strtod(e, &end);
         if (end == e || *end || errno == ERANGE || !isfinite(a)) return;
-    } else if ((e = getenv("DM_VK_PICTURE_ASPECT")) && *e) {
-        unsigned w = 0, h = 0;
-        if (sscanf(e, "%u:%u", &w, &h) != 2 || !w || !h) return;
-        a = (double)w / h; src = "DM_VK_PICTURE_ASPECT";
-    } else return;
-    if (a <= 0.4 || a >= K169 - 0.02) return;
+        if (a <= 0.4 || a >= K169 - 0.02) return;
+    } else {
+        e = getenv("DM_VK_PICTURE_ASPECT"); src = "DM_VK_PICTURE_ASPECT";
+        int ok = screen_shape(e, &a);
+        // the destination is named only once DM_VK_PICTURE_ASPECT is known to be one Screen shape can follow
+        if (why[0]) LOG("[RED] pkp ui43: DM_PATCH_VARIANT=43 but %s; %s", why, ok ? "falling back to Screen shape from DM_VK_PICTURE_ASPECT" : "no usable DM_VK_PICTURE_ASPECT: falling back to non-variant mode, no correction");
+        if (!ok) return;
+    }
     g_aspect = a;
     LOG("pkp aspect: startup %.6f from %s (restart to change)", a, src);
 }
