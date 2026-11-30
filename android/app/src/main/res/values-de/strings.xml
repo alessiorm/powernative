@@ -1428,4 +1428,12 @@
     <string name="home_moved_title">Updates übernimmt ein neuer Hauptbetreuer</string>
     <string name="home_moved_body">Die nächste Banana-Native-Version wird ab jetzt vom neuen Betreuer gebaut und signiert. Sie wird einmalig als neue App installiert und erhält dort weiterhin Updates. Frühere Versionen funktionieren weiter. Folge der Projektseite.</string>
     <string name="home_moved_open">Projektseite öffnen</string>
+    <string name="common_picture_size">Bildgröße</string>
+    <string name="game_lsfg_on_target">An · %1$d fps</string>
+    <string name="game_own_follows_settings">Dieses Spiel folgt den Einstellungen (%1$s). Eine Änderung hier gilt nur für dieses Spiel.</string>
+    <string name="game_own_settings_note">Das sind die eigenen Einstellungen dieses Spiels. Mit „Standard der Einstellungen“ folgt es wieder den Einstellungen.</string>
+    <string name="game_use_settings_default">Standard der Einstellungen</string>
+    <string name="settings_touch_look">Aussehen der Bildschirmsteuerung</string>
+    <string name="settings_panel_look">Aussehen des Spielpanels</string>
+    <string name="settings_player_one_away">Der gewählte Controller (nicht verbunden)</string>
 </resources>

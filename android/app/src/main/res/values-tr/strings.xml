@@ -1428,4 +1428,12 @@
     <string name="home_moved_title">Güncellemeler yeni bir baş bakımcıya geçiyor</string>
     <string name="home_moved_body">Banana Native’in bir sonraki sürümü bundan sonra yeni bakımcı tarafından derlenip imzalanacak. Bir kez yeni uygulama olarak kurulur ve güncellemeleri oradan almaya devam eder. Önceki sürümler çalışmaya devam eder. Proje sayfasını takip edin.</string>
     <string name="home_moved_open">Proje sayfasını aç</string>
+    <string name="common_picture_size">Görüntü boyutu</string>
+    <string name="game_lsfg_on_target">Açık · %1$d fps</string>
+    <string name="game_own_follows_settings">Bu oyun Ayarlar\'ı izliyor (%1$s). Burada yapılan bir değişiklik bu oyuna özel olur.</string>
+    <string name="game_own_settings_note">Bunlar bu oyunun kendi ayarları. Ayarlar\'a yeniden uymak için Ayarlar varsayılanını kullanın.</string>
+    <string name="game_use_settings_default">Ayarlar varsayılanını kullan</string>
+    <string name="settings_touch_look">Ekran kontrollerinin görünümü</string>
+    <string name="settings_panel_look">Oyun içi panelin görünümü</string>
+    <string name="settings_player_one_away">Seçilen kumanda (bağlı değil)</string>
 </resources>

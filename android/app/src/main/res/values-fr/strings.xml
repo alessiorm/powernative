@@ -1436,4 +1436,12 @@
     <string name="home_moved_title">Les mises à jour passent à un nouveau responsable</string>
     <string name="home_moved_body">La prochaine version de Banana Native est désormais compilée et signée par le nouveau responsable. Elle s’installe une seule fois comme nouvelle application et recevra les mises à jour à partir de là. Les versions précédentes continuent de fonctionner. Suivez la page du projet.</string>
     <string name="home_moved_open">Ouvrir la page du projet</string>
+    <string name="common_picture_size">Taille de l\'image</string>
+    <string name="game_lsfg_on_target">Activé · %1$d i/s</string>
+    <string name="game_own_follows_settings">Ce jeu suit les Paramètres (%1$s). Une modification ici devient propre à ce jeu.</string>
+    <string name="game_own_settings_note">Ce sont les réglages propres à ce jeu. « Valeur des Paramètres » le fait de nouveau suivre les Paramètres.</string>
+    <string name="game_use_settings_default">Valeur des Paramètres</string>
+    <string name="settings_touch_look">Apparence des commandes à l\'écran</string>
+    <string name="settings_panel_look">Apparence du panneau en jeu</string>
+    <string name="settings_player_one_away">La manette choisie (non connectée)</string>
 </resources>
