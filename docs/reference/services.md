@@ -401,6 +401,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Found on:** [Super Mario Odyssey](../../dm/games/0100000000010000/README.md); [Hollow Knight: Silksong](../../dm/games/010013C00E930000/README.md).
 - **Note:** Odyssey's six-axis history is read the same way ([Six-axis sensors](#six-axis-sensors)).
 
+### Host controller sticks past full tilt on a diagonal
+
+- **Symptom:** with a controller whose stick axes each reach full tilt on their own, both analog sticks move the character or camera erratically while the D-pad works (Persona 3 Portable 1.0.2 with a DualSense on the Mac).
+- **Cause:** a Switch stick's calibrated value stays inside the circle of radius `DM_STICK_MAX`, but an Android or Mac controller's axes (and the keyboard's and the on-screen sticks' values) each reach full tilt on their own, so a diagonal reads more than full tilt: up to about 1.41 for a square gate, 1.15 for a DualSense. A game that takes the stick's magnitude as at most full tilt got more than it could.
+- **Fix:** `hle_hid.c` holds each stick inside that circle, keeping its direction, for every npad state it fills (`stick_circle` in `fill`). A stick inside the circle is unchanged. After upstream nxnative ([PR #3053](https://github.com/seedds/nxnative/pull/3053)).
+- **Found on:** Persona 3 Portable (no profile here; upstream [#3050](https://github.com/seedds/nxnative/pull/3050)).
+- **Check:** `t_hid` puts a full-tilt diagonal on both sticks and checks that each stays inside the circle and keeps its direction (run on the phone).
+
 ### Npad style set update event
 
 - **Symptom:** the game never reads the controller (the title's "Press L+R" never sees a press; no `GetNpadState` call at all).
@@ -695,6 +703,19 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Cause:** Bezel Engine's input layer makes one (an IR camera) per controller and asks its status (`main+0x497f84`).
 - **Fix:** the IR camera (`irsensor`) answers every camera unconnected, and processors cannot run.
 - **Found on:** [Big Brain Academy: Brain vs. Brain](../../dm/games/0100620012D6E000/README.md) (SDK 11.4.3, NintendoWare Bezel Engine).
+
+### Direct `irs` connection and status memory
+
+- **Symptom:** `[RED] sf: the game connects to service irs itself, which the host does not serve`, then a null read at `main+0xeaca34` before the first scene.
+- **Cause:** the game's `nn::irsensor` client makes its own HIPC session. With `irs` unregistered, the client object remains null. Letting it connect without supplying command 304's copied handle exposes a second fault: SVC `0x13` answered success without mapping the StatusManager, and the SDK read its applet table at +0x7fb0 (`main+0xeaf7b8`).
+- **Fix:** `hle_irs.c` registers the service and supplies a read-only 0x8000-byte StatusManager with all nine cameras disconnected and no samples. SVC `0x13` and `0x14` map and unmap immutable service memory on free host-page-aligned alias pages. Command 307 (`RunClusteringProcessor`) accepts a valid initial configuration and keeps the disconnected status. It rejects a player index outside 0–8 or a nonzero camera type with `0x198cd`, and gain outside 1–16 with `0x19ccd`.
+- **Firmware evidence:** local replay of the retail HID module's command 307 handler on Switch OS 20.5.0 (`main+0xe82a0`) and 21.2.0 (`main+0xf0520`), with simulated IPC and idle device state, returned `0` after storing a valid configuration and signalling a worker. Camera startup follows asynchronously. The shared status is how the client can report disconnection (`0xdccd`) when reading clustering states. [libnx clustering state handling](https://github.com/switchbrew/libnx/blob/master/nx/source/services/irs.c#L3412-L3458)
+- **Other processor starts:** replay on the same two firmware builds returned `0` for Moment (306), Image Transfer (308), Tera Plugin (310, including adaptive clustering and hand analysis modes), Pointing (312), Image Transfer Ex (316), and IR LED (317). This held for player 1 and handheld slots, including another request before the worker ran. All six rejected invalid camera handles with `0x198cd` and a different applet resource user ID with `0x60a`. Moment, Pointing, and the image-transfer modes reject invalid configuration fields with `0x19ccd`. Tera Plugin and IR LED accepted their packed configuration before interpreting it in the worker. The host accepts valid starts and reports disconnection and zero samples through the StatusManager. A physical-console run remains open.
+- **Processor state and control.** On both firmware builds, player 1 and handheld returned `0xf0cd` from 309 (`GetImageTransferProcessorState`) with the output untouched while idle, after 308 or 316 started, and after suspension. Command 313 (`SuspendImageProcessor`) returned success and, after either start, unmapped the buffer and closed the service's copied handle. The first 314 (`CheckFirmwareVersion`) returned `0xdecd` because the controller lookup found no MCU. An immediate repeat returned success while the check was pending. Command 315 (`SetFunctionLevel`) stored the packed level for the applet and camera and returned success. All four rejected an invalid camera handle with `0x198cd` and a different applet resource user ID with `0x60a`. A client can still report `0xdccd` from the shared disconnected camera status. [Libnx image-state handling](https://github.com/switchbrew/libnx/blob/master/nx/source/services/irs.c#L945-L982)
+- **Transfer memory.** Firmware commands 308 and 316 mapped their copied transfer-memory handle before returning. Injecting a mapping failure returned `0x19acd`. The host's SVC `0x15` creates a typed handle for the caller's backed region, size and owner permission. IRS holds an in-place service mapping for each camera until suspend, stop or applet deactivation. That mapping keeps the backing available independently of the guest handle's lifetime. With a disconnected camera, the image buffer receives no samples.
+- **Check:** `t_sf` covers valid and invalid processor starts and checks the shared status after those starts. `t_svc_memory` checks mapping metadata, physical-map conflicts, unmap/reuse and transfer-buffer backing. `t_system_event` checks typed transfer-handle lookup and close. Rayman Legends's legacy audio client called SVC `0x15` once in each 25-second baseline and candidate boot and reached its frame loop in both on M4 Pro/macOS 27.2.1. L.A. Noire 1.2 reached the frame loop with audio in the windowed startup test. Its command 307 request (player index 0, gain 2) returned `0` on the Mac host and in both firmware replays. A headless boot with the other start handlers enabled also reached the frame loop.
+- `t_sf` also covers the four state and control requests, including the untouched receive buffer, per-camera pending checks and function level, and release on suspend, stop and deactivation. `t_svc_memory` checks that closing the guest handle leaves the service mapping live and that releasing the mapping lets the backing be unmapped. L.A. Noire 1.2 reached the frame loop in a 25-second headless boot on M4 Pro/macOS 27.2.1 with the state and control handlers enabled. Its startup exercised commands 302, 304, 307 and 311.
+- **Found on:** L.A. Noire 1.2 ([NX2Apple issue #1386](https://github.com/LNPANDY/NX2Apple/issues/1386)).
 
 ## Software keyboard and applets
 
@@ -1156,6 +1177,14 @@ Most service calls can be found before they crash, before the first boot or the 
   - The adjustable user clock (`time::AdjustableUserSystemClock::GetCurrentTime`, which the game's days follow) reads the time service's shared memory in the SDK (`MonotonicSystemClock::GetCurrentTime`, `sdk+0x4421cc`), which the host never maps, so it is the host's clock, as the user clock; `time::GetStandardSteadyClockCurrentTimePoint`, the free-function form of the steady clock ([Animal Crossing: New Horizons](../../dm/games/01006F8002326000/README.md) SDK 20.5.4, found in `main`'s imports before the first boot).
 - **Found on:** [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md), [The Legend of Zelda: Tears of the Kingdom](../../dm/games/0100F2C0115B6000/README.md), [Animal Crossing: New Horizons](../../dm/games/01006F8002326000/README.md).
 
+### A game restart reports a user clock change
+
+- **Symptom:** after a plain restart of the game, Pokémon Brilliant Diamond can record a time penalty and skip its daily or weekly events, though the device's clock was never set.
+- **Cause:** the first user clock context of each process (its offset: user time minus steady time) subtracted the whole-second steady time from the whole-second user time, so it depended on where in its second the first read fell and could differ by one second between two runs. The renewal also compared the user clock with the guest ticks, which stop while the game is suspended as the steady clock runs on.
+- **Fix:** `hle_time.c` reads the steady clock on both sides of the user clock (`sample_clocks`), subtracts at nanosecond precision and rounds the offset once; the snapshot takes its user time and steady time point from the same pair. The context is renewed when the offset moves by more than one second against the steady clock. The user clock is the host's, or `DM_TIME` / `DM_TIME_OFFSET`'s. After upstream nxnative ([PR #3065](https://github.com/seedds/nxnative/pull/3065)).
+- **Found on:** [Pokémon Brilliant Diamond](../../dm/games/0100000011D90000/README.md) 1.3.0 on macOS. The change covers restarts within one device boot (the steady clock restarts with the device).
+- **Check:** `t_time` (Mac only: it finds the hooks in the Mach-O sections) makes the first context at two phases in fresh processes and checks the one-second threshold, forward and backward changes and elapsed time with the guest ticks standing still. Not run here.
+
 ### The adjustable network clock aborts in `Adjust`
 
 - **Symptom:** `game called nn::diag abort: Result 0x74, call site sdk+…` within the first frames, the backtrace's first `sdk` frame right past `time::AdjustableNetworkSystemClock::Adjust` (its last instruction is the call of `diag::detail::AbortImpl`, so the return address names the next function, `GetSystemClockContext` of the same class). Any other reader of an adjustable network clock, or the adjustable user clock's `now()`, aborts in `diag::detail::AbortImpl` under `time::detail::MonotonicSystemClock`.
@@ -1221,6 +1250,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Symptom:** a library's `free` rejects a pointer (`CentralHeap::Free` → `NotNMallocPtrError`).
 - **Cause:** the game's `main` defines its own `operator new` / `delete` (Unity's memory manager) and `sdk` has a copy forwarding to `malloc` / `free`.
 - **Fix:** symbols are resolved globally in load order (the first module's definition wins, also for a module's references to its own exports); only local / non-default-visibility symbols bind to the module itself (`loader.c`). The loader logs how many references bind to an earlier module.
+
+### Module initializers run dependencies first
+
+- **Symptom:** a crash during `main`'s static initializers, before `nnMain`: `CRASH sig=11 addr=0xffffffffffffffe8 pc=sdk+0x46d880 lr=main+0x164410` — a null-vptr read inside the sdk module's `std::ostream::write`, called from a game log helper that `std::cout.write`s its first line.
+- **Cause:** `run_module_inits` called each module's DT_INIT in forward order of the load list (main, subsdk0, sdk). The list puts dependents first and dependencies last: `main`'s initializers already write to `std::cout`, which the sdk module's DT_INIT (libc++'s `ios_base::Init`) constructs, so the game wrote to a not-yet-constructed `cout`.
+- **Fix:** the DT_INITs run in reverse load order (`loader.c`), so a module's dependencies initialize before it; the timing is unchanged (after `nninitStartup` and `_init_libc2`, before `nnMain`).
+- **Found on:** Little Busters! Converted Edition (`0100943010310000`, 1.0.0, SDK 8.3.2), a provisional profile, no note (not in the games table). With the fix the game passes all module inits and boots; If My Heart Had Wings (`01001AC00ED72000`) boots unchanged with the same host.
 
 ### Undefined weak imports bind to 0
 

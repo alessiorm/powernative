@@ -604,6 +604,13 @@ Games read this count as a position in their own command memory and size their h
 - **Fix:** a sampled texture in a sparse pool (not a render target, image, linear or buffer texture) is now uploaded like a packaged one, through the pool's page table ([Textures read through a 4 KB page table of a sparse pool](#textures-read-through-a-4-kb-page-table-of-a-sparse-pool)).
 - **Found on:** [Monster Hunter Rise](../../dm/games/0100B04011742000/README.md): the hunter's innerwear (ASTC 6x6) came out magenta and the face black.
 
+### Block-compressed textures with sparse layout in CPU-visible pools
+
+- **Symptom:** bright magenta patches on materials that sample block-compressed (BC or ASTC) textures; the image holds all-zero blocks while the texture's pool holds texture data.
+- **Cause:** `SPARSE` also selects the byte layout of a texture in an ordinary, non-virtual pool. The host took sparse textures from their storage only in virtual pools, and the first-use upload of block-compressed textures left out `SPARSE`, so a texture the game filled directly in a CPU-visible pool kept its zero-filled image.
+- **Fix:** block-compressed textures with `SPARSE` in a non-virtual pool the CPU can access (not images, compressible, multisampled or 1D array textures) are tracked from their storage from their first use, even while it is still empty: on Metal in `tex_from_storage`, on the Vulkan replay in `storage_mode` (`vka_tex.c`, `ST_TRACK`). The first CPU writes and later level uploads reach the image; virtual pools keep their page tables.
+- **Found on:** Bloodstained: Ritual of the Night (1.60 on Apple M6, upstream nxnative's profile `0100BF500207C000`, ported from seedds/nxnative 950212b9f): seven zero-filled ASTC inputs in the portrait pass; the opening dialogue and the status screen render with their intended colors. No game here is known to hit it yet; the Vulkan path is untested on a phone (open).
+
 ### Dirty-page ranges of pools that share a host page
 
 - **Symptom:** some textures are re-uploaded every frame (several MB per frame).
@@ -726,6 +733,15 @@ Games read this count as a position in their own command memory and size their h
 - **Cause:** `nvnDeviceGetInteger` answered 4096 for item 0x5F, `SEPARATE_SAMPLER_BINDINGS_PER_STAGE`, a guess from the sampler pool's size: the table measured on a Switch (Super Mario Odyssey's SDK) ends at 0x5E, and the host answered 0 with a red line for 0x60 to 0x68 but 0x67. Frostpunk's renderer keeps a binding table of 32 slots per stage, takes its slot count as min(0x5E, 0x5F) (`main+0x1aa68d4`, then min(128, 4096) = 128) and clears that many slots each frame (`main+0x762f50`), so it wrote 96 slots past the table and released whatever object pointers lay there.
 - **Fix:** `g_devinfo` (`hle_nvn.c`) takes 0x5F to 0x68 from the Switch's own driver. The NVN linked into a game's `sdk` answers the items it does not read from the device from a table of constants, items 2 to 0x68 and 0 past them (SDK 19.3: Metroid Prime 4's `sdk+0x4a3cb0`, Pokémon Legends: Z-A's `sdk+0x4a3820`, read statically; both alike, and they agree with the measured items). 0x5F is 32, as NVN2's; 0x60 to 0x68 are 65535, 1, 32 (0x62: the driver reads it from the device, `+0xbc`, which `nvnDeviceInitialize` copies from the GPU description the system gives, `+0x228` (`sdk+0x4b7f30`, `sdk+0x4b34e4`); the table's 32 is the X1's, as on 0x2B, 0x2D and 0x38, where the table and the device both answer and the table holds the measured values), 256, 16, 65535, 65535, 256 and 16383. `t_nvn.c` checks 0x5E, 0x5F and the new items.
 - **Found on:** Frostpunk (`0100B1C0249B4000`, SDK 20.5.19, 11 bit studios' Liquid engine): the Mac.
+
+### Sampler pool slot zero
+
+- **Symptom:** thin strokes of text drop out (The Witcher 3's glyph atlas): a texture sampled with nearest filtering where the game expects linear.
+- **Cause:** the NVN driver fills slot 0 of every sampler pool itself (linear minification and magnification, no mipmaps, clamp to edge; NVN SDKs 11.4.3 and 15.3.0, NVN2 SDK 20.5.19), and a game may name it: a texture handle whose sampler field is 0. The replay read sampler 0 as no binding and sampled with its empty-slot sampler (`vka_samp_default`, nearest).
+- **Fix:** `vka_bind.c` gives a handle that is not 0 but names sampler 0 (a bound combined handle, a handle in a uniform buffer, a driver-table handle) `VKA_SID_POOL_ZERO`, which `vka_draw.c` binds as `vka_samp_pool_zero` (`vka_tex.c`). A handle of 0, and a separate sampler handle of slot 0 (which is 0), are still no binding. After upstream nxnative ([#3049](https://github.com/seedds/nxnative/pull/3049)).
+- **Open:** the bindless sampler table (shaders that read the pools) still has nothing at a pool's slot 0; upstream's Metal replay also fills that entry.
+- **Found on:** The Witcher 3 (`0100A0800E9C4000`, no profile here; upstream #3049, on the Mac).
+- **Check:** `t_android_shlib` walks a combined slot and a uniform-buffer handle with sampler 0, and a zero sampler word (run on the phone).
 
 ### Extensions fetched by name and called unchecked
 
