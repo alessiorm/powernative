@@ -2633,21 +2633,19 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     if (d->color.logic_op != NVN_LOGIC_OP_COPY && V.logic_op) { k.logic_en = 1; k.logic_op = (uint8_t)d->color.logic_op; }
     k.gl_depth = !vka_depth_zero();
     const vka_shader *fs = d->rast_discard ? NULL : sh[1];
-    // The pixel shader's module (android/SHADERS.md "Variants"): MOD_DUAL when target 0 blends with a SRC1 factor; else the base. The alpha test is the base's specialization
-    // constant in every variant. An older library's integer variants (MOD_UINT, MOD_UINT_MIXED) are not taken: the outputs that go to integer targets are the pipeline's,
-    // retyped below (VKA_FS_RETYPE), and the library guessed them from the shader's code, where a float colour is bit-cast to its output as an integer one is
+    // A blendable colour 0 can take the library's dual-source module or one made from the base. Integer attachments use the pipeline's retype below.
     int variant = DMSH_VK_MOD_BASE;
     if (fs && !g_fs_sub) {   // (prepass_draw's pixel shader has only its base module, moved inputs; it writes no colour)
-        if ((d->color.blend_en & 1) && V.dual_src && vka_shlib_module(fs->lib, fs->e, DMSH_VK_MOD_DUAL)) {
+        if (R.ncolor && R.cf[0] && R.ckind[0] == 0 && (d->color.blend_en & 1) && V.dual_src) {
             blend_st b0 = adv_blend(d->blend[0]);
-            if (is_src1(b0.src_rgb) || is_src1(b0.dst_rgb) || is_src1(b0.src_a) || is_src1(b0.dst_a)) variant = DMSH_VK_MOD_DUAL;
+            if ((is_src1(b0.src_rgb) || is_src1(b0.dst_rgb) || is_src1(b0.src_a) || is_src1(b0.dst_a)) && vka_shader_has_dual((vka_shader *)fs)) variant = DMSH_VK_MOD_DUAL;
         }
     }
     if (fs && (fs->e->flags & DMSH_VK_F_ALPHA_TEST) && d->color.alpha_func != NVN_ALPHA_FUNC_ALWAYS) k.alpha_func = (uint8_t)d->color.alpha_func;
     // A float output into an integer attachment: the base module with exactly the outputs at the pipeline's UINT / SINT attachments retyped as the integer vectors of their
     // bits (VKA_FS_RETYPE, vka_spv_fout_retype), which is what the hardware writes. DM_VK_FOUT_RETYPE=0: not written (test only)
     // Only a module that was rewritten is used (one the rewrite refuses falls back to the base module, whose float outputs those targets then do not take: written = 0 below).
-    // MOD_DUAL pipelines keep their variant; a float output there into an integer target stays unwritten (open)
+    // MOD_DUAL is selected only for a float target 0, and its second output belongs to that target's blend.
     if (fs && !g_fs_sub && variant == DMSH_VK_MOD_BASE && VKA_ENV("DM_VK_FOUT_RETYPE", 1)) {
         uint32_t fu = 0, fsm = 0;
         for (uint32_t i = 0; i < R.ncolor; i++) if (R.cf[i] && (R.ckind[i] == 1 || R.ckind[i] == 2) && (fs->e->fout_mask >> i & 1) && (fs->e->fout_types >> (2 * i) & 3) == DMSH_VK_TYPE_FLOAT) { if (R.ckind[i] == 1) fu |= 1u << i; else fsm |= 1u << i; }
@@ -2659,11 +2657,12 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         k.cfmt[i] = R.cf[i];
         if (!R.cf[i]) continue;
         uint32_t m = d->chmask.mask >> (4 * i) & 0xf;
-        int written = fs && (fs->e->fout_mask >> i & 1);
+        // In a dual-source module output 1 feeds target 0's blend, so target 1 keeps its contents.
+        int written = fs && (fs->e->fout_mask >> i & 1) && !(variant == DMSH_VK_MOD_DUAL && i == 1);
         int out_cls = !fs ? 0 : (int)(fs->e->fout_types >> (2 * i) & 3);
         int att_cls = R.ckind[i] == 1 ? DMSH_VK_TYPE_UINT : R.ckind[i] == 2 ? DMSH_VK_TYPE_SINT : DMSH_VK_TYPE_FLOAT;
         if (variant == VKA_FS_RETYPE && out_cls == DMSH_VK_TYPE_FLOAT && att_cls != DMSH_VK_TYPE_FLOAT) out_cls = att_cls;   // (retyped in the module: vka_pso.c fout_masks)
-        if (written && out_cls != att_cls) {   // Vulkan leaves a class mismatch undefined: the target is not written (SINT attachments have no variant yet)
+        if (written && out_cls != att_cls) {   // Vulkan leaves a class mismatch undefined: leave the target unwritten if its output still has the wrong class
             static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("fragment shader %016llx writes a %s output to a %s target %u: that target is not written", (unsigned long long)fs->key,
                                                                        out_cls == 0 ? "float" : out_cls == 1 ? "sint" : "uint", att_cls == 0 ? "float" : att_cls == 1 ? "sint" : "uint", i);
             written = 0;
@@ -2676,7 +2675,10 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             k.att[i] = (typeof(k.att[i])){1, (uint8_t)bfac(b.src_rgb), (uint8_t)bfac(b.dst_rgb), (uint8_t)bop(b.eq_rgb), (uint8_t)bfac(b.src_a), (uint8_t)bfac(b.dst_a), (uint8_t)bop(b.eq_a), (uint8_t)m};
         }
     }
-    if (src1_used) VRED_ONCE("a SRC1 blend factor with no dual-source module (MOD_DUAL; the profile's dual_want.tsv) or no dualSrcBlend: the second source reads as zero");
+    if (src1_used) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4)
+        VRED("pixel shader %016llx: a SRC1 blend factor with no dual-source module (%s): the second source reads as zero", (unsigned long long)(fs ? fs->key : 0),
+             !V.dual_src ? "the device has no dualSrcBlend" : variant != DMSH_VK_MOD_BASE ? "an integer-output variant"
+             : "only target 0 takes a second source, from a pixel shader whose colour outputs are exactly the float outputs 0 and 1"); }
 
     PT(3);
     if (!mesh) vin_build_kept(d, sh[0], &k);

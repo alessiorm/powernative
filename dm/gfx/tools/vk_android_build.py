@@ -367,8 +367,6 @@ for ln in open(MAP):
     c = ln.rstrip('\n').split('\t')
     if len(c) > 4 and c[0].endswith('.bin'): pc_of.setdefault(c[3], c[4]); loc.setdefault(c[3], (c[0], int(c[1])))
 PAIRS = NS['load_pairs'](GAME, dm_dir)
-_dw = GAME.table('dual_want.tsv')   # pixel shaders a pipeline blends with output 1 as the second source (dmsh_build.py DUAL_WANT, from the Mac host's DM_NVN_DUAL_WANT)
-DUAL_WANT = {l.split()[0] for l in open(_dw) if l.strip() and not l.lstrip().startswith('#')} if _dw.exists() else set()
 VS_OF = collections.defaultdict(set)
 for _v, _ps in PAIRS.items():
     for _p in _ps: VS_OF[_p].add(_v)
@@ -675,7 +673,6 @@ def finish(key, w, job, c1):
         gl = any(d.get(spv.DEC_SPEC_ID) == [VK['SPEC_GL_DEPTH']] for d in m.decos.values())
     alpha = stage == 'ps' and spv.alpha_test(m, VK['SPEC_ALPHA_FUNC'])
     mods = [(VK['MOD_BASE'], m.data())]
-    if stage == 'ps': mods += ps_variants(key, m)   # the variants of the same module (dmsh_abi_vk.h DMSH_VK_MOD_*)
     if stage == 'cs':   # its subgroup shuffles through workgroup memory, for drivers without an arbitrary-index shuffle instruction (vk_android_spv.py shuffle_lds)
         x = spv.Module(m.data())
         if spv.shuffle_lds(x, VK['SHARED_MAX']): mods.append((VK['MOD_SHUFFLE_LDS'], x.data()))
@@ -702,21 +699,6 @@ def finish(key, w, job, c1):
     if tex_pool: refl['tex_pool'] = tex_pool   # (only then: the records of a shader that fits stay as they were)
     loose = os.environ.get('DMSH_VK_LOOSE') == '1'
     return 'ok', '', (refl, [(variant, len(data), *pack_module(data), data if loose else None) for variant, data in mods])   # compressed here, in parallel
-
-
-def ps_variants(key, m):
-    """A pixel shader's extra modules (dmsh_build.py fs_dual on SPIR-V): MOD_DUAL for the profile's dual_want.tsv shaders writing exactly colours 0 and 1. → [(variant, SPIR-V)]
-    No integer colour variants (MOD_UINT, MOD_UINT_MIXED; upstream's main0_u / main0_m): which outputs go to integer targets is the pipeline's, not the shader's. The translator
-    keeps registers in integer locals, so a float colour reaches its output through OpBitcast as an integer one does: in Kirby Star Allies' G-buffer (RGBA16F, RGBA8 sRGB,
-    RGBA8Uint, RG11B10F) every output looked integer, and no MOD_UINT_MIXED was made. Those modules were also a large part of a library (Kirby and the Forgotten Land:
-    51 of 180 MB stored, MOD_UINT 42.9 and MOD_UINT_MIXED 8.3), used only when a pipeline's integer targets matched the guess exactly. The replay retypes the base
-    module's float outputs at exactly the pipeline's UINT / SINT attachments (vka_spvpatch.c vka_spv_fout_retype, VKA_FS_RETYPE), as upstream's main0_u now takes the
-    pipeline's integer target mask as function constants (nxnative c398ff35b)"""
-    out = []
-    if key in DUAL_WANT:
-        d = spv.Module(m.data())
-        if spv.dual_source(d): out.append((VK['MOD_DUAL'], d.data()))
-    return out
 
 
 def key_int(k): return int(k, 16)
