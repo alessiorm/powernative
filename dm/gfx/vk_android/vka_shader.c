@@ -544,6 +544,15 @@ static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_
     // An experiment: pipelines that turn the NVN alpha test on lose it (vka_pso.c logs the first ones)
     if (e->stage == DMSH_VK_STAGE_FS && (e->flags & DMSH_VK_F_ALPHA_TEST) && VKA_ENV("DM_VK_ALPHA_STRIP", 0) && vka_spv_fs_strip_alpha_kill(*w, *nb / sizeof **w)) {
         static _Atomic uint64_t n; uint64_t c = atomic_fetch_add(&n, 1) + 1; if (c == 1 || c == 100 || c == 1000 || c == 5000) VLOG("pixel shaders with the alpha test's discard removed (DM_VK_ALPHA_STRIP): %llu, latest %016llx", (unsigned long long)c, (unsigned long long)key); }
+    // DM_VK_TERRAIN_FAST=N (read when a module is made; default 0): Ocarina's ground shader takes its own one-material path when the strongest splat weight > N/100
+    // (shader: 0.502), N >= 100 always (vka_spv_terrain_fast). shortcut: one key only, extend when other ground shaders show up in the GPU profile
+    int tf = key == UINT64_C(0x2a712d1a62f11442) ? VKA_ENV("DM_VK_TERRAIN_FAST", 0) : 0;
+    if (tf > 0) {
+        size_t n = 0; uint32_t *t = vka_spv_terrain_fast(*w, *nb / sizeof **w, tf >= 100 ? -1.0f : tf / 100.0f, &n);
+        static _Atomic uint64_t c; uint64_t k = t ? atomic_fetch_add(&c, 1) + 1 : atomic_load(&c);
+        VLOG("terrain fast: %016llx %s (DM_VK_TERRAIN_FAST=%d), %llu modules rewritten", (unsigned long long)key, t ? "one-material threshold lowered" : "pattern not found", tf, (unsigned long long)k);
+        if (t) { free(*w); *w = t; *nb = n * sizeof **w; }
+    }
     if (e->flags & DMSH_VK_F_SUBGROUP) single_lane(key, e->stage, w, nb);
     fsum_fit(key, e->stage, w, nb);
     gs_fill(key, e->stage, w, nb);

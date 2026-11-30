@@ -515,6 +515,33 @@ int main(void) {
         if (dir) closedir(dir);
         printf("t_android_spvpatch: %d of %d modules in %s read the pool and were rewritten\n", nrw, nmod, pd);
     }
+    {   // DM_VK_TERRAIN_FAST: only the first compare against 0.50186 gets the new threshold constant; DM_VK_TERRAIN_SPV=<ground shader .spv> also rewrites that module
+        static const uint32_t m[] = { 0x07230203, 0x00010600, 0x00070000, 0x00000010, 0x00000000, 0x00020011, 0x00000001, 0x0003000e, 0x00000000, 0x00000001, 0x0006000f,
+            0x00000004, 0x00000001, 0x6e69616d, 0x00000000, 0x00000002, 0x00030010, 0x00000001, 0x00000007, 0x00040047, 0x00000002, 0x0000001e, 0x00000000, 0x00020013,
+            0x00000003, 0x00030021, 0x00000004, 0x00000003, 0x00030016, 0x00000005, 0x00000020, 0x00020014, 0x00000006, 0x00040020, 0x00000007, 0x00000003, 0x00000005,
+            0x0004003b, 0x00000007, 0x00000002, 0x00000003, 0x0004002b, 0x00000005, 0x00000008, 0x3f0079f3, 0x0004002b, 0x00000005, 0x00000009, 0x3f800000, 0x0004002b,
+            0x00000005, 0x0000000a, 0x00000000, 0x00050036, 0x00000003, 0x00000001, 0x00000000, 0x00000004, 0x000200f8, 0x0000000b, 0x000500ba, 0x00000006, 0x0000000c,
+            0x00000009, 0x00000008, 0x000500ba, 0x00000006, 0x0000000d, 0x0000000a, 0x00000008, 0x000600a9, 0x00000005, 0x0000000e, 0x0000000c, 0x00000009, 0x0000000a,
+            0x000600a9, 0x00000005, 0x0000000f, 0x0000000d, 0x0000000e, 0x0000000a, 0x0003003e, 0x00000002, 0x0000000f, 0x000100fd, 0x00010038 };
+        size_t n = 0, nm = sizeof m / 4; uint32_t *t = vka_spv_terrain_fast(m, nm, 0.25f, &n);
+        CHECK(t && n == nm + 4 && t[3] == 0x11, "terrain fast: one constant added");
+        if (t) {
+            CHECK(t[53] == 0x0004002b && t[54] == 5 && t[55] == 0x10 && t[56] == 0x3e800000, "terrain fast: constant 0.25 before the function");
+            CHECK(t[60 + 4 + 4] == 0x10 && t[65 + 4 + 4] == 8, "terrain fast: first compare patched, second kept");
+            if (val) CHECK(validate(t, n, "terrain fast"), "terrain fast valid");
+            free(t);
+        }
+        CHECK(!vka_spv_terrain_fast(m, 60, 0.25f, &n), "terrain fast: no compare, no rewrite");
+        const char *tp = getenv("DM_VK_TERRAIN_SPV"); FILE *f = tp ? fopen(tp, "rb") : NULL;
+        if (f) {
+            long sz = fseek(f, 0, SEEK_END) ? -1 : ftell(f); uint32_t *w = sz > 20 && !fseek(f, 0, SEEK_SET) ? malloc((size_t)sz) : NULL;
+            size_t nw = w ? fread(w, 1, (size_t)sz, f) / 4 : 0; fclose(f);
+            uint32_t *x = w ? vka_spv_terrain_fast(w, nw, -1.0f, &n) : NULL;
+            CHECK(x, "%s: terrain fast pattern found", tp);
+            if (x && val) CHECK(validate(x, n, tp), "%s terrain fast valid", tp);
+            free(x); free(w);
+        }
+    }
     printf("t_android_spvpatch: %s%s\n", g_fail ? "FAILED" : "ok", val ? "" : " (no spirv-val: structure only)");
     return g_fail != 0;
 }

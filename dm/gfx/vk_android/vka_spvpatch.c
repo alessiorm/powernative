@@ -1920,3 +1920,30 @@ done:
     free(expr); free(queue); free(st);
     return out;
 }
+// DM_VK_TERRAIN_FAST: Ocarina's ground shader (TerrainGround, key 2a712d1a62f11442) skips its 12-block material choice and blend (~1.650 ALU) when the strongest splat
+// weight exceeds 0.50186 (bits 0x3f0079f3, its first OpFOrdGreaterThan against that constant). The compare gets a new constant `thr`, so more pixels take the shader's
+// own one-material path. NULL: pattern not found
+uint32_t *vka_spv_terrain_fast(const uint32_t *w, size_t nw, float thr, size_t *out_nw) {
+    enum { OpFOrdGreaterThan = 186 };
+    if (nw < 5 || w[0] != 0x07230203 || !w[3] || w[3] > 0x3fffff) return NULL;
+    uint32_t c = 0, type = 0, id = w[3], bits; memcpy(&bits, &thr, 4);
+    size_t fn = 0, cmp = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || len > nw - i) return NULL;
+        if (!fn && op == OpConstant && len == 4 && w[i + 3] == 0x3f0079f3 && !c) { type = w[i + 1]; c = w[i + 2]; }
+        if (!fn && op == OpFunction) fn = i;
+        if (fn && c && op == OpFOrdGreaterThan && len == 5 && w[i + 4] == c) { cmp = i; break; }
+        i += len;
+    }
+    if (!cmp) return NULL;
+    uint32_t *o = malloc((nw + 4) * 4);
+    if (!o) return NULL;
+    memcpy(o, w, fn * 4);
+    o[3] = id + 1;
+    o[fn] = 4u << 16 | OpConstant; o[fn + 1] = type; o[fn + 2] = id; o[fn + 3] = bits;
+    memcpy(o + fn + 4, w + fn, (nw - fn) * 4);
+    o[cmp + 4 + 4] = id;
+    *out_nw = nw + 4;
+    return o;
+}
