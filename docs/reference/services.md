@@ -253,7 +253,7 @@ Most service calls can be found before they crash, before the first boot or the 
 
 - **Symptom:** Android: after an app update every game starts with no save (Forgejo #428, Donkey Kong Bananza and others, v0.3.43), or after the game hung on a load and the phone was forced off, the game no longer sees its save, also after the player copied a backup into `Android/data/<app>/files/saves` by hand (#451, Ocarina of Time). Neither report has a log.
 - **Cause:** open. No path changed between v0.3.42 and v0.3.43 (`AppStorage`, `Users`, `hle_fs.c`, the application ID), and the in-app update keeps the app's storage. Two host and launcher paths could each produce the symptom: (1) a commit cloned the work folder into `<save>.new` and swapped it in without `fsync`, so a power loss or forced restart after the swap could leave files of the right names and sizes with their data never written (zeros or nothing): the game then reads no save; (2) when the save folder was there but the app could not write it (made or replaced outside the app, as in #506), `GameActivity.saveDir` silently played an empty folder of its own (`files/save/<id>`), so the real save looked deleted; its only trace was the log's `save folder … unusable (…), using the app's private folder`. A swap journal left part way (`<save>.pend1` / `.pend2`) also lost its `.new`: the failed commit and the next mount removed it, leaving the save half swapped.
-- **Fix:** `hle_fs.c` fsyncs every file and folder of `.new` before the swap and the save's folder after it (a failed `fsync` refuses the commit); a commit or mount with a journal left keeps `.new` (the commit first runs the recovery and refuses while the journal stays; the mount goes read-only). The launcher stops the start of a save folder it cannot list or write with a sentence naming it (`GameFile.saveLocked`), instead of playing another folder. An uninstall (it deletes `Android/data/<app>` unless the player keeps the data) is not ruled out for #428.
+- **Fix:** `hle_fs.c` fsyncs every file and folder of `.new` before the swap and the save's folder after it (a failed `fsync` refuses the commit); `plat_rename_swap` (`plat_android.c`) also syncs the tree it swaps in, so the save cloud's pull (`save_sync.c`, which had no sync) is covered, makes the file-level journal's stage 2 durable before `.pend2` goes, and syncs the folder after a `RENAME_EXCHANGE` (ported from Peanuts Native, where a phone rebooted seconds after a save came back with that save empty); a commit or mount with a journal left keeps `.new` (the commit first runs the recovery and refuses while the journal stays; the mount goes read-only). The launcher stops the start of a save folder it cannot list or write with a sentence naming it (`GameFile.saveLocked`), instead of playing another folder. An uninstall (it deletes `Android/data/<app>` unless the player keeps the data) is not ruled out for #428.
 - **Check:** `dm/host/tests/t_fs.c` section 10 (an injected `fsync` failure, a journal left at commit and at mount); `test_android_saf.py` (`GameFile.saveLocked`). To prove a case: the game's log line `[nxlaunch] save: <path> (<how>)` with any note after it, and `ls -la` of `files/saves/` (owners, sizes, `.new`, `.pend1`, `.pend2`).
 - **Found on:** [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md) (#428) and [Ocarina of Time](../../dm/games/0400486024DEC000/README.md) (#451).
 
@@ -363,6 +363,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** `aoc::CountAddOnContent` and `ListAddOnContent` run on the big host stack (`HLE_FORCE_BIG`, `hle_misc.c`).
 - **Found on:** [Digimon Story Cyber Sleuth: Complete Edition](../../dm/games/010014E00DB56000/README.md) (SDK 6.4.0; one boot).
 
+### Notification and focus calls on a small guest stack
+
+- **Symptom:** the game closes when the player goes to Home: SIGSEGV in `vfprintf` on a guard page below a guest thread's stack, under `h_oe_TryPopMsg` or `h_oe_PopMsg`.
+- **Cause:** a game that sets focus handling mode 2 is told of focus changes and pauses itself; the thread that pops the notification has little stack left, and the host's log line for the pop runs it off its stack.
+- **Fix:** `TryPopNotificationMessage`, `PopNotificationMessage`, `SetFocusHandlingMode` and the other `oe` take-overs that log run on the big host stack (`HLE_FORCE_BIG`, `hle_oe.c`), as the file system and the add-on content queries do.
+- **Found on:** Resident Evil 4 in Peanuts Native (which of its two releases, `010099A00BC1E000` or `0400569027BF4000`, is not recorded; not run here).
+
 ### An add-on content mount name used again after Unmount
 
 - **Symptom:** the game shows the add-on content version error (`game asks to show an error: add-on content version mismatch`) after its title screen, with every add-on in `DM_AOC_DIR`; with `DM_FS=1` the first add-on's file opens and the second's is not found under the same mount name (Pokémon Friends: `AVCtitle:/AocVersion/AocVersion_DLC01.json` opens, `AocVersion_DLC02.json` is `fs stat not found`).
@@ -467,6 +474,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** `onResume` records that the screen is resumed before it checks the start, and `hostSetup()` (run by `start()` and `attach()`) starts the sensors when it is, unless the game is paused. `nxhost_motion_start` does nothing when they already run.
 - **Found on:** [Splatoon Raiders](../../dm/games/0400380020056000/README.md) on Android, with the phone's own gyroscope. Check with `DM_MOTION_LOG=1` (the log shows the sample once a second).
 - **Open:** a controller's own gyro (a DualSense or Switch Pro on the phone) still has no source on Android; only the phone's sensors reach the game.
+
+### Nintendo controllers' pitch and roll inverted (Android)
+
+- **Symptom:** Android, a Pro Controller or Joy-Con's own gyro (`PadMotion.java`): turning it left and right (yaw) aims the right way, tilting it forward or sideways (pitch, roll) aims the opposite way.
+- **Cause:** the kernel's `hid-nintendo` reports the controller's own IMU frame (X toward the triggers, Y to the left, Z up out of the buttons; it turns the right Joy-Con to match), which is the six-axis sensor's frame turned half a turn about Z. Other controllers report the sensor's frame.
+- **Fix:** for USB vendor 0x057e, `PadMotion` negates X and Y of both the gyroscope and the accelerometer (a rotation, so gravity stays consistent with the gyro); the `padmotion:` log line says so.
+- **Found on:** in Peanuts Native, with Nintendo controllers on Android; not run here.
 
 ### The phone's gyro aims badly: big movements, no steady hold
 
