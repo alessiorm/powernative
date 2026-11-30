@@ -1,5 +1,6 @@
 // Donkey Kong Bananza camera and UI callback (android/dkb_wide.c): opt-in and build gates, Hor+ / Vert+ on the scene camera's updater, repeated callbacks, a game that writes 16:9 back,
-// the aspect setter's store given a wider picture's aspect (narrower ones left to the camera gate),
+// the aspect setter's store given the picture's aspect (wider: the aspect only; narrower: the camera gate's own conversion, in either order), the lens setter's angle widened for a
+// narrower picture (Vert+, written back through the gate frame's q0) and a whole camera setup in the game's order,
 // objects that are no 16:9 lens, and the layout system's perspective projection squeezed into the middle 16:9 (orthographic and other shapes, scaled ones and null pointers untouched). Every case runs in its own process
 // (the picture shape is read once). The layouts' panes: full-screen picture panes made as tall as the canvas and panes near the top and bottom moved to its edges, for shapes narrower
 // than 16:9 only, on pane trees linked as the game links them (groups kept whole, parts, origins, rotation and scale, trees the walk refuses, repeats).
@@ -97,27 +98,85 @@ static void aspect_gate(uint64_t view) {   // the aspect gate: x0 the view the a
     r[0] = view;
     callbacks[OBS_DKB_WIDE](r, 4 << 5);
 }
-static void aspect_check(int which) {   // 0..2 no change (unset, 16:9, another build); 3 21:9 and 4 13:6 wider; 5 4:3 and 6 1:1 narrower, left to the camera gate
+static void aspect_check(int which) {   // 0..2 no change (unset, 16:9, another build); 3 21:9 and 4 13:6 wider (the aspect only); 5 4:3 and 6 1:1 narrower (the camera gate's conversion)
     static const char *env[] = {NULL, "16:9", "21:9", "21:9", "13:6", "4:3", "1:1"};
-    _Alignas(16) unsigned char p[0x120], before[0x120], cam[0x120], once[0x120];
+    static const double shape_of[] = {0, 0, 0, 21.0 / 9, 13.0 / 6, 4.0 / 3, 1.0};
+    _Alignas(16) unsigned char p[0x120], before[0x120], cam[0x120], cam2[0x120], once[0x120];
     uint64_t a = (uintptr_t)p;
     setup(env[which], which == 2 ? "0000" : DKB_MAIN_BUILD);
     memset(p, 0, sizeof p);
     make(p, 45, K169);
     memcpy(before, p, sizeof p);
     aspect_gate(a);
-    if (which < 3 || which > 4) { assert(!memcmp(before, p, sizeof p)); return; }
-    double A = which == 3 ? 21.0 / 9 : 13.0 / 6;
-    assert(fabs(ws_rdf(a + C_ASPECT) - A) < 1e-6 && ws_rdf(a + C_FOVY) == 45.0f);   // the aspect only: Hor+ keeps the vertical field of view
+    if (which < 3) { assert(!memcmp(before, p, sizeof p)); return; }
+    double A = shape_of[which];
+    assert(fabs(ws_rdf(a + C_ASPECT) - A) < 1e-6);
+    if (A > K169) assert(ws_rdf(a + C_FOVY) == 45.0f);                                                  // Hor+: the aspect only, the vertical field of view stays
+    else assert(ws_rdf(a + C_FOVY) > 45.0f && fabs(m00(p) - 1.0 / (tan(45 * M_PI / 360.0) * K169)) < 1e-5);   // Vert+: the horizontal reach of a 16:9 picture
     memcpy(once, p, sizeof p);
     for (int i = 0; i < 100; i++) aspect_gate(a);
     assert(!memcmp(once, p, sizeof p));                                                // the gate again and again: the same
-    ws_wrf(a + C_ASPECT, (float)K169); aspect_gate(a); assert(!memcmp(once, p, sizeof p));   // the setter stores the 16:9 again: converted again
+    ws_wrf(a + C_ASPECT, (float)K169); aspect_gate(a); assert(!memcmp(once, p, sizeof p));   // the setter stores the 16:9 again (the widened fovy kept): the aspect again, nothing twice
     gate(a); assert(!memcmp(once, p, sizeof p));                                       // the camera gate's rebuild afterwards leaves it so
     memset(cam, 0, sizeof cam); make(cam, 45, K169); gate((uintptr_t)cam); assert(!memcmp(once, cam, sizeof cam));   // the camera gate alone gives the same
+    memset(cam2, 0, sizeof cam2); make(cam2, 45, K169); gate((uintptr_t)cam2);         // the camera gate first (a near setter's rebuild), then the setter's 16:9 and this gate
+    ws_wrf((uintptr_t)cam2 + C_ASPECT, (float)K169); aspect_gate((uintptr_t)cam2); assert(!memcmp(once, cam2, sizeof cam2));   // the same view again
     make(p, 45, 1.0); memcpy(before, p, sizeof p); aspect_gate(a); assert(!memcmp(before, p, sizeof p));               // another aspect (the caller with its own): untouched
+    make(p, 400, K169); memcpy(before, p, sizeof p); aspect_gate(a);
+    if (A < K169) assert(!memcmp(before, p, sizeof p));                                // narrower: a view whose own field of view is no lens is left as it is
+    if (A < K169) {   // a wide authored angle the camera gate widened past 170 degrees, then the setter's 16:9: the aspect is set again, the angle kept (Sol's review, 2026-11-18)
+        memset(cam, 0, sizeof cam); make(cam, 168, K169); gate((uintptr_t)cam);
+        float wide = ws_rdf((uintptr_t)cam + C_FOVY);
+        assert(wide > 170.0f && fabs(ws_rdf((uintptr_t)cam + C_ASPECT) - A) < 1e-6);
+        ws_wrf((uintptr_t)cam + C_ASPECT, (float)K169); aspect_gate((uintptr_t)cam);
+        assert(fabs(ws_rdf((uintptr_t)cam + C_ASPECT) - A) < 1e-6 && ws_rdf((uintptr_t)cam + C_FOVY) == wide);
+        ws_wrf((uintptr_t)cam + C_ASPECT, (float)K169); gate((uintptr_t)cam);          // the same through the camera gate's rebuild
+        assert(fabs(ws_rdf((uintptr_t)cam + C_ASPECT) - A) < 1e-6 && ws_rdf((uintptr_t)cam + C_FOVY) == wide);
+    }
     aspect_gate(0);
     aspect_gate(a + 1);
+}
+
+// The lens gate as the rewriter's block calls it (kind 5): s0 the angle, the low word of q0 in the gate frame (regs[32]); returns s0 as the frame loads it back, and checks that
+// nothing else in the frame changed (the x registers, q0's upper bits, the other vector registers)
+static float lens_gate(float deg) {
+    uint64_t r[100], before[100];
+    for (int i = 0; i < 100; i++) r[i] = 0x9e3779b97f4a7c15ULL * (uint64_t)(i + 1);
+    memcpy(&r[R_Q0], &deg, 4);
+    memcpy(before, r, sizeof r);
+    callbacks[OBS_DKB_WIDE](r, 5 << 5);
+    float out;
+    memcpy(&out, &r[R_Q0], 4);
+    memcpy(&r[R_Q0], &deg, 4);
+    assert(!memcmp(before, r, sizeof r));
+    return out;
+}
+static void lens_check(int which) {   // 0..3 no change (unset, 16:9, another build, 21:9: Hor+ keeps the angle); 4 4:3, 5 1:1, 6 181:196 narrower
+    static const char *env[] = {NULL, "16:9", "4:3", "21:9", "4:3", "1:1", "181:196"};
+    static const double shape_of[] = {0, 0, 0, 0, 4.0 / 3, 1.0, 181.0 / 196};
+    setup(env[which], which == 2 ? "0000" : DKB_MAIN_BUILD);
+    float o = lens_gate(45.0f);
+    if (which < 4) { assert(o == 45.0f); return; }
+    double A = shape_of[which];
+    assert(o > 45.0f && fabs(tan(o * M_PI / 360.0) * A - tan(45 * M_PI / 360.0) * K169) < 1e-5);   // Vert+: the horizontal reach of a 16:9 picture at 45 degrees
+    if (which == 4) assert(fabs(o - 57.82) < 0.01);                                     // 45 -> 57.82 at 4:3
+    assert(lens_gate(45.0f) == o);                                                      // every store is a fresh 45: the same angle each time
+    assert(lens_gate(0.5f) == 0.5f && lens_gate(400.0f) == 400.0f && isnan(lens_gate(NAN)));   // no lens angle: left alone
+    float w = lens_gate(150.0f);
+    assert(w > 150.0f && w <= 172.0f && isfinite(w));                                    // a very wide lens is held under 172 degrees
+
+    // A whole camera setup in the game's order (main+0x45d194): the lens set (45, this gate), near and far (the rebuild: the camera gate, on the constructor's 30 degrees),
+    // then the aspect setter's 16:9 (the aspect gate). The view ends converted once; the lens and the stored aspect give the horizontal reach of a 16:9 picture
+    _Alignas(16) unsigned char v[0x120], ref[0x120];
+    memset(v, 0, sizeof v); make(v, 30, K169);
+    float lens = lens_gate(45.0f);
+    gate((uintptr_t)v); gate((uintptr_t)v);
+    ws_wrf((uintptr_t)v + C_ASPECT, (float)K169); aspect_gate((uintptr_t)v);
+    memset(ref, 0, sizeof ref); make(ref, 30, K169); gate((uintptr_t)ref);
+    assert(!memcmp(v, ref, sizeof v));                                                  // the view as the camera gate alone makes it
+    float asp = ws_rdf((uintptr_t)v + C_ASPECT);
+    assert(fabs(asp - A) < 1e-6);
+    assert(fabs(1.0 / (tan(lens * M_PI / 360.0) * asp) - 1.0 / (tan(45 * M_PI / 360.0) * K169)) < 1e-5);   // m00 from the lens and the stored aspect: 16:9's
 }
 
 // the draw info: the projection copy at +0x10 (4x4 floats row by row), the layout system's perspective (main+0x45f840: fovy 15 degrees, aspect 1920 / 1080, near 1, far 10000)
@@ -158,7 +217,7 @@ static void ui_check(int which) {   // 0..2 no change (unset, 16:9, another buil
     // an unknown kind and a negative parameter do nothing
     uint64_t r[31] = {0}; r[0] = (uintptr_t)d; r[19] = (uintptr_t)d;
     memcpy(d, keep, sizeof d); memcpy(once, d, sizeof d);
-    callbacks[OBS_DKB_WIDE](r, 5 << 5); callbacks[OBS_DKB_WIDE](r, -1); callbacks[OBS_DKB_WIDE](r, 29);
+    callbacks[OBS_DKB_WIDE](r, 6 << 5); callbacks[OBS_DKB_WIDE](r, -1); callbacks[OBS_DKB_WIDE](r, 29);
     assert(!memcmp(once, d, sizeof d));
 }
 
@@ -367,6 +426,15 @@ int main(void) {
         if (!WIFEXITED(status) || WEXITSTATUS(status)) { fprintf(stderr, "dkb wide aspect case %d failed\n", i); return 1; }
     }
     puts("dkb wide: 7 aspect setter cases passed");
+    for (int i = 0; i < 7; i++) {
+        pid_t child = fork();
+        assert(child >= 0);
+        if (!child) { lens_check(i); _exit(0); }
+        int status;
+        assert(waitpid(child, &status, 0) == child);
+        if (!WIFEXITED(status) || WEXITSTATUS(status)) { fprintf(stderr, "dkb wide lens case %d failed\n", i); return 1; }
+    }
+    puts("dkb wide: 7 lens setter cases passed (off, 16:9, another build, 21:9; 4:3, 1:1 and 181:196 Vert+, and a whole camera setup in the game's order)");
     for (int i = 0; i < 10; i++) {
         pid_t child = fork();
         assert(child >= 0);
