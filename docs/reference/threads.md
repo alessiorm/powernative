@@ -4,6 +4,14 @@ Guest threads, their synchronization and how the host schedules them. Each entry
 
 ## Thread creation and cores
 
+### Concurrent first use of scheduler settings
+
+- **Symptom:** TSan reports races when guest threads first yield, sleep briefly, or enter rewritten spin waits together; a concurrent caller could also see `DM_YIELD_BACKOFF`'s default cap before its configured cap and start threshold were parsed.
+- **Cause:** `hle_thread.c` lazily parsed `DM_YIELD_BACKOFF`, `DM_SPIN` and `DM_SPIN_POLL` on unlocked hot paths (`yield_backoff_ns`, `dm_spin_wait`), and `yield_backoff_ns` wrote the default cap (`>= 0`) before parsing the environment string.
+- **Fix:** `yield_spin_init` reads the three settings once in `svc_thread_main_init`, before any other guest thread exists (alongside `qos_map_init` and `DM_PREEMPT`), with safe compile-time defaults on the file-scope statics. Hot-path readers drop their lazy-init branches with no per-call synchronization; defaults, parsing, logging and scheduling behavior are unchanged.
+- **Check:** `make -C dm/host/tests GAME=<id> scheduler-config` (and `scheduler-config-tsan`) runs eight simultaneous workers across `yield_backoff_ns`, `thr_yield` and `dm_spin_wait` in fresh processes for default, custom, disabled and empty environment settings; `t_pollwait` and `t_preempt` also pass.
+- **Found on:** a code audit (upstream nxnative PR #2031), with host unit tests; no game failure is known.
+
 ### Publishing a new thread's scheduler fields
 
 - **Symptom:** TSan reports `thread_main` writing `host_work` while `thr_runnable` reads it during a same-core yield (`t_notify_sched`, issue #411).
@@ -55,6 +63,30 @@ Guest threads, their synchronization and how the host schedules them. Each entry
 - **Cause:** the Boehm collector pauses each thread, reads its registers for roots and scans its stack. `SetThreadActivity` (0x32) and `GetThreadContext3` (0x33) were placeholders that only reported success: threads kept running and the context was empty, so roots held only in registers were missed.
 - **Fix:** both really pause and report registers (`hle_thread.c`). A thread inside an SVC counts as paused at once, with the gate frame as its context (`thr_svc_enter` / `thr_svc_leave` around every gate SVC; it waits at the SVC exit while paused). A thread in guest code gets SIGUSR2, and the handler saves the ucontext and waits there. A thread in host code is retried every 100 µs. The context is Horizon's 0x320-byte `ThreadContext`.
 - **Found on:** Unity / IL2CPP titles in general.
+
+### A pause acknowledged past its resume
+
+- **Symptom:** in an IL2CPP title, about once an hour, a crash on a thread that keeps working while the collector has the world stopped: an indirect call to a non-code address with `0x30` in the top byte (Aokana: NVorbis's `BufferedReadStream.Seek` on FMOD's stream thread).
+- **Cause:** `paused` outlived the request it acknowledged. A pause that found the thread inside an SVC set it at once, and the resume did not clear it. The thread then left the SVC by `thr_svc_leave`'s lock-free exit (no pause pending) and ran guest code with the flag still set. The next `SetThreadActivity(pause)` saw the flag, sent no SIGUSR2 and returned with the thread running; `GetThreadContext3` gave an all-zero context. The same happened when the pause was met by `thr_svc_enter` and the resume came before the SVC returned. IL2CPP's liveness pass (`Resources.UnloadUnusedAssets`) marks objects by setting bit 0 of their class word while the world is stopped, and the running thread made a virtual call through a marked word.
+- **Fix:** the resume clears `paused`, and a thread that waits for the resume in the signal handler sets it again on every wakeup, as the SVC exit already did (`hle_thread.c`). Clearing alone is not enough: a new pause can come before the woken thread has retaken `G`, SIGUSR2 is blocked inside the handler, and the requester would wait for ever.
+- **Check:** `t_pause` pauses a thread again after a resume from inside an SVC (entered from guest code and from host code), and resumes and pauses again while the handler is parked. Built for Android and run on the phone, the two SVC cases failed before the fix (the worker advanced millions of steps while reported paused, and the context was all zeros) and pass after; upstream saw the parked-handler case hang with the clearing alone.
+- **Found on:** Aokana - Four Rhythms Across the Blue (`0100990011866000`, Unity 2018.4.22f1 IL2CPP with FMOD, upstream nxnative; no profile here): three of five automated play sessions crashed at `BufferedReadStream.Seek`, each time on FMOD's stream thread, which sleeps in `SleepThread` between buffers and so was mostly paused inside an SVC.
+
+### A pause holds its target until it returns
+
+- **Symptom:** ASan reports a heap-use-after-free in `svc_thread_impl` (`SetThreadActivity`) reading `paused` or waiting on `pcv` of a thread that exited during the pause.
+- **Cause:** a pause of a thread in host code loops: it lets go of `G` to send SIGUSR2 and to wait 100 µs. The target could exit and its handle be closed meanwhile; `thread_exit` then freed the object (closed and exited), and the loop read it again.
+- **Fix:** the pause takes a reference (`thr_t.refs`) before the loop and drops it with `thr_put` after; `thread_exit` and `CloseHandle` free a closed, exited thread only when no reference is left, and the last holder frees it (`hle_thread.c`).
+- **Check:** `t_pause` exit_and_close_during_pause: a pause waits on a thread in host code, its handle is closed and it exits; the pause returns and the object is freed. Upstream found the use-after-free with ASan before the fix.
+- **Found on:** a code audit (upstream nxnative), with host unit tests; no game failure is known.
+
+### A pause before StartThread, a second pause and a resume without a pause succeeded
+
+- **Symptom:** none seen in a game. `SetThreadActivity` returned success where Horizon answers `InvalidState` (0xFA01), and a thread paused before `StartThread` ran once started while the requester believed it stopped (upstream nxnative issue #1855).
+- **Cause:** the SVC checked only the handle and the caller's own thread (returning `InvalidState` rather than `Busy`). A pause of a thread not yet started or already exited set `paused` at once (`thread_main` waits only for `started`, so the thread entered guest code with the request pending and no handler to stop it), a second pause or a resume of a thread that was not paused succeeded and changed nothing, any activity value other than 1 was treated as a resume, and concurrent `SetThreadActivity` / `GetThreadContext3` calls were not serialized across an in-flight pause wait (a concurrent resume could clear `pause_req` mid-loop and strand the pauser). Horizon's `svc::SetThreadActivity` / `svc::GetThreadContext3` reject activity values outside `{0, 1}` with `InvalidEnumValue` (0xF001) and the caller's own thread with `Busy` (0xF401); `KThread::SetActivity` / `KThread::GetThreadContext3` serialize on `m_activity_pause_lock`, accept only a Waiting or Runnable thread with no matching request pending (`InvalidState`, 0xFA01), and zero the context without failing if a paused thread has since exited.
+- **Fix:** `hle_thread.c` (SVCs 0x32 and 0x33) validates the activity enum (`R_BAD_ENUM`), answers `R_BUSY` for the caller's own thread, serializes `SetThreadActivity` and `GetThreadContext3` per target across in-flight pause waits (`act_busy` / `act_waiters` under `G`, holding a reference via `thr_t.refs`), and answers `R_BAD_STATE` without changing state for unstarted/exited threads, duplicate pauses and unpaused resumes; a pause sets `paused` at once only for a thread inside an SVC. `thread_exit` clears `svc_regs` / `ctx_ok` and broadcasts `pcv` if a pause is pending, so a thread that exits during a pause wakes the requester at once, a later pause or resume answers `R_BAD_STATE`, and `GetThreadContext3` on a paused exited thread returns a zeroed context without reading dead stack memory.
+- **Check:** `t_pause`'s `invalid_states` (self `0xF401` on both SVCs, invalid enum `0xF001`, pause/resume before `StartThread`, pause/resume/`GetThreadContext3` on exited threads, unpaused resume, duplicate pause with context preserved, duplicate resume) and `concurrent_activity_serialized` (`GetThreadContext3` and resume racing an in-flight host-code pause); all `t_pause` cases pass built for Android on the phone.
+- **Found on:** no game. IL2CPP pauses only threads attached to its runtime, which have started; a collector that pauses a thread list while another thread starts new ones would see the difference.
 
 ### SVCs leave the stack below sp untouched
 

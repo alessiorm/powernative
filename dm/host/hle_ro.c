@@ -34,6 +34,15 @@ HLE_FORCE("_ZN2nn2ro18LookupModuleSymbolEPmmPKc", "look up a definition in the m
     return 0;
 }
 
+// The offline host refuses the EOS NRO. An unresolved import would return zero (EOS_Success),
+// so Shredder's Revenge proceeds to create a platform and dereferences the null result.
+// Report the missing implementation so the game takes its own initialization failure path.
+HLE("EOS_Initialize", int32_t, h_eos_Initialize, const void *options) {
+    (void)options;
+    LOG("EOS_Initialize: offline, returning EOS_NotImplemented");
+    return 16;   // EOS_NotImplemented
+}
+
 HLE_FORCE("_ZN2nn2ro12LookupSymbolEPmPKc", "look up a definition by name in the loaded modules", Result, h_ro_LookupSymbol, uintptr_t *out, const char *name) {
     void *p = name ? guest_sym(name) : NULL;
     static int n; if (n++ < 40) LOG("ro::LookupSymbol %s → %p", name ? name : "(null)", p);

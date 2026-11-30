@@ -668,6 +668,13 @@ Games read this count as a position in their own command memory and size their h
 - **Fix:** `bind_handles` (`hle_nvn.c`) keeps the low 32 bits of each handle before it moves the IDs to the part of the host's table of the pool the command buffer bound (which may then pass 12 bits).
 - **Found on:** [EA SPORTS FC 27](../../dm/games/0100C49025D3E000/README.md), at the title and in the menus.
 
+### Binds of more than 32 handles
+
+- **Symptom:** `[RED] bind handle count 49` (or another count above 32); the draws that follow sample stale or dummy textures in those slots.
+- **Cause:** a bind record (`p_bind_handles`) holds 32 handles, and `bind_handles` (`hle_nvn.c`) dropped any `nvnCommandBufferBindTextures`, `BindTexturesDeferred`, `BindSeparateTextures`, `BindSeparateSamplers` or `BindImages` call with more. NVN allows a call to bind up to the stage's slot count; Immortals Fenyx Rising binds 49 textures at once. On Android the replay of a deferred bind (`vka_draw.c`, `OP_BIND_TEX` with `defer`) also read the game's handle array as 4-byte words, while `NVNtextureHandle` is 8 bytes (as `bh_fresh` in `nvn_mtl.m` and the capture read it): in a record of more than one handle, handle k was a half of handle k / 2.
+- **Fix:** `bind_handles_ex` splits the call into records of 32 handles (`BIND_REC_MAX`) in slot order, each with its own first slot; a deferred record's `src` points at its own part of the array (`h + k`), so each reads only its own handles at replay. The Android replay reads deferred handles 8 bytes apart and keeps their low 32 bits.
+- **Found on:** Immortals Fenyx Rising (no profile in this repository; [nxnative PR #3126](https://github.com/seedds/nxnative/pull/3126)).
+
 ### Version and capability checks that fail quietly
 
 - **Symptom:** device / subsystem setup returns quietly and the next stage never starts.
@@ -679,8 +686,15 @@ Games read this count as a position in their own command memory and size their h
 
 - **Symptom:** a null-pointer crash early in `nnMain`, right after NVN setup should have happened (Super Mario 3D World + Bowser's Fury, `main+0x759e08`: the device singleton `main+0x1a28ea0` is still null).
 - **Cause:** the game checks `nvnDeviceGetInteger(API_MAJOR / API_MINOR)` for major == 53 and minor ≥ 313 (`main+0x711c88`) and quietly skips creating its device otherwise.
-- **Fix:** the reported version follows the SDK (`hle_nvn.c` `nvn_api`: 53.313 for SDK 10 and older, 55.15 for later ones, Mario's requirement); the profile key `device_api` overrides it. NVN 53 also brings `nvnQueueAcquireTexture` (the older window acquire: the queue waits instead of a sync object), `nvnSamplerCompare` and the debug group calls (no-ops).
-- **Found on:** [Super Mario 3D World + Bowser's Fury](../../dm/games/010028600EBDA000/README.md) (SDK 10); [Super Mario Bros. Wonder](../../dm/games/010015100B514000/README.md) (needs 55.15).
+- **Fix:** the reported version follows the SDK (`hle_nvn.c` `nvn_api`: 53 for SDK 10 and older, 55.15 for later ones, Mario's requirement). The profile key `device_api` overrides it. NVN 53 also brings `nvnQueueAcquireTexture` (the older window acquire, where the queue waits), `nvnSamplerCompare` and the debug group calls (no-ops).
+- **Found on:** [Super Mario 3D World + Bowser's Fury](../../dm/games/010028600EBDA000/README.md) (SDK 10) and [Super Mario Bros. Wonder](../../dm/games/010015100B514000/README.md) (needs 55.15).
+
+### Older NVN minor versions from the SDK
+
+- **Symptom:** Assassin's Creed III Remastered's launcher exits on `Break#1 reason=0` in `NvnDevice::Init` (launcher NRO +0xd744) just after the host reports API 53.313.
+- **Cause:** the launcher compares the minor version for equality with 209. Its SDK 5.4.0 build (`26ffb122262ca25e4c016c0af2f92a29`) reports 53.209 in its own device-info switch (SDK +0x3a2ab0).
+- **Fix:** for older SDKs, `dm_sdk_nvn1_minor` reads the minor from the SDK's device-info jump table when its dispatch and both version cases match the observed instruction layout. Unrecognized layouts keep 53.313. The host reports the version without executing the SDK's NVN driver.
+- **Found on:** Assassin's Creed III Remastered 1.0.0 (no profile here), upstream nxnative (issue #3118). The launcher passed the assertion with 53.209 and displayed the game selector on Mac. Here it reaches every SDK 10 and older profile whose SDK has that layout; not run on Android yet.
 
 ### Newest GPU code version reported by the driver
 
