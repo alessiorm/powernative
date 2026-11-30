@@ -19,6 +19,8 @@
 // Shown: vka_depthfog_frag, by day only, sky in view only: sky pixels (and beyond-cut ones) get the panorama's land (3-tap blur, retinted by sky now / sky at the pictures,
 // 35 % toward the sky colour); the edge band (d 0.93..1) fades into that, or into the pure sky colour where there is no land (instead of the horizon average).
 // Night (day share 0), DM_OOT_PANO=0 or no camera: the fog is the one before (binding 4 holds zeros).
+// Night version (DM_OOT_PANO_NIGHT=<1..100>, cn.x of binding 4): the day picture stays behind the night fog and smoke, darkened by the sky now / sky at the picture (down
+// to x 0.06), the fog over it (and over the edge band's land) at most that opaque; pictures are still taken by day only.
 // pano-fix (30.11.): the picture is taken from an origin (the camera of its first picture, in the file's head, version 2) and holds each land texel's distance from it; the
 // fog reprojects from the camera now. Before, the land (mostly 64..300 m away) was drawn as if seen from anywhere in the 100 m cell: far hills up to ~20 deg off, the edge
 // band in sky colour where the picture had none, trees in the sky ("tree + white", look test 30.11.). A cell whose origin is more than 1.5 cells away starts empty.

@@ -965,7 +965,9 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     int wind = day && VKA_ENVF("DM_VK_DEPTH_FOG_WIND", 0.0) >= 0.5;
     if (wind && !(src->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) { VRED_ONCE("depth fog wind: src image not a transfer source: wind off"); wind = 0; }
     // DM_OOT_PANO (vka_pano.h), by day: the frame's own camera and planes (a picture frame decodes its depth with the full far plane fdec); binding 4 holds zeros without it
-    float pub[20] = {0}, ppc[20], fdec = f; int pmode = day && pano_on() && (!g_pano.tried || g_pano.ok) ? pano_frame(&n, &f, &fdec, pub, ppc) : 0;
+    float pub[24] = {0}, ppc[20], fdec = f; int pmode = day && pano_on() && (!g_pano.tried || g_pano.ok) ? pano_frame(&n, &f, &fdec, pub, ppc) : 0;
+    // DM_OOT_PANO_NIGHT=<1..100> (live; unset/0: off, the picture by day only) at night the picture stays behind the fog, which covers it at most this many percent (cn.x)
+    if (pmode) { float pn = VKA_ENVF("DM_OOT_PANO_NIGHT", 0.0) / 100.0f; pub[20] = pn > 0 ? (pn < 1 ? pn : 1) : 0; }
     vka_span ubs;
     if (!vka_scratch(sizeof pub, V.ub_align, &ubs)) { VRED_ONCE("depth fog: no staging for its camera block: not drawn"); dfog_drop(); return; }
     memcpy(ubs.ptr, pub, sizeof pub);
