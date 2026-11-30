@@ -980,7 +980,9 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     int wind = day && VKA_ENVF("DM_VK_DEPTH_FOG_WIND", 0.0) >= 0.5;
     if (wind && !(src->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) { VRED_ONCE("depth fog wind: src image not a transfer source: wind off"); wind = 0; }
     // DM_OOT_PANO (vka_pano.h), by day: the frame's own camera and planes (a picture frame decodes its depth with the full far plane fdec); binding 4 holds zeros without it
-    float pub[20] = {0}, ppc[16], fdec = f; int pmode = day && pano_on() && (!g_pano.tried || g_pano.ok) ? pano_frame(&n, &f, &fdec, pub, ppc) : 0;
+    float pub[24] = {0}, ppc[20], fdec = f; int pmode = day && pano_on() && (!g_pano.tried || g_pano.ok) ? pano_frame(&n, &f, &fdec, pub, ppc) : 0;
+    // DM_OOT_PANO_NIGHT=<1..100> (live; unset/0: off, the picture by day only) at night the picture stays behind the fog, which covers it at most this many percent (cn.x)
+    if (pmode) { float pn = VKA_ENVF("DM_OOT_PANO_NIGHT", 0.0) / 100.0f; pub[20] = pn > 0 ? (pn < 1 ? pn : 1) : 0; }
     vka_span ubs;
     if (!vka_scratch(sizeof pub, V.ub_align, &ubs)) { VRED_ONCE("depth fog: no staging for its camera block: not drawn"); dfog_drop(); return; }
     memcpy(ubs.ptr, pub, sizeof pub);
@@ -1023,6 +1025,9 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     // No render pass is open here (ndsr_bypass runs before vkCmdBeginRendering); upload noise & clear 1x1 avg once and always bind bindings 1+2, else disable depth fog completely.
     if (!g_dfog_n_up && !dfog_noise_upload()) { g_dfog_pipe = VK_NULL_HANDLE; dfog_drop(); return; }
     if (pmode && !pano_init()) { pmode = 0; memset(ubs.ptr, 0, sizeof pub); }
+    // DM_VK_DEPTH_FOG_CAP=<1..100> (live; unset/0: off) the fog in front of the cut at most this opaque, full only in the edge band (d 0.93..1): a dark wood counts as night
+    // (day share from brightness) and the 45 m fog of DM_OOT_DYNAMIC_FOG became a brown wall (Kokiri, 30.11.); in the camera block's free ck.w (zeros otherwise: as before)
+    { float cap = VKA_ENVF("DM_VK_DEPTH_FOG_CAP", 0.0) / 100.0f; ((float *)ubs.ptr)[19] = cap > 0 ? (cap < 1 ? cap : 1) : 0; }
     if (day) {
         if (pmode) pano_gpu_pre();   // last picture's save, a clear or a loaded cell
         // B1: wait for scene colour + depth writes (and any prior fragment read of g_dfog_avg) before compute samples src & depth.
@@ -1039,7 +1044,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
         vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_dfog_clay, 0, 3, cwr);
         vk.vkCmdPushConstants(g_cb, g_dfog_clay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc_avg, pc_avg);
         vk.vkCmdDispatch(g_cb, 1, 1, 1);
-        if (pmode) pano_gpu_post(cwr, pmode == 2 ? ppc : NULL);   // the picture (from the same src and depth), the average's readback
+        if (pmode) pano_gpu_post(cwr, pmode == 2 ? ppc : NULL, w, h);   // the picture (from the same src and depth), the average's readback
     }
     if (wind && dfog_wind_img((w + 1) / 2, (h + 1) / 2)) {
         // scene colour written (and last frame's fog draw done reading the copy) before the blit; the barrier below makes the copy visible to the fog draw
