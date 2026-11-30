@@ -1950,22 +1950,37 @@ uint32_t *vka_spv_terrain_fast(const uint32_t *w, size_t nw, float thr, size_t *
 // DM_VK_TERRAIN_SKIP: a Grad sample whose image variable, coordinate and gradients equal (OpFOrdEqual, all components) those of an earlier Grad sample of the
 // same variable in the same block reuses that result instead of sampling: OpPhi(earlier result | sample in a branch). Bit-exact by construction (explicit
 // gradients, same inputs). Ocarina's ground shader samples 3 materials from tcb_8 / tcb_A; where materials 2/3 repeat material 1, 4 of 6 samples drop.
+// Counting (cnt_set != UINT32_MAX, DM_VK_TERRAIN_SKIP=2): a storage buffer at cnt_set / cnt_binding gets atomic adds at word cnt_base + 32 * k + (bits of the
+// coordinate's x & 31), k 0 = invocations reaching the first site, k = 1 + site = samples still taken there; EarlyFragmentTests added unless the module may
+// discard or writes depth / sample mask / stencil (then the adds also count hidden fragments, the shares stay). A diagnostic: the adds cost.
 // shortcut: refuses modules with OpPhi (block splitting would need predecessor renaming) and skips samples in a loop header block, fine for dmsh's ground shader
-uint32_t *vka_spv_sample_reuse(const uint32_t *w, size_t nw, size_t *out_nw, int *count) {
-    enum { OpLogicalAnd = 167, OpAll = 155, OpFOrdEqual = 180 };
+uint32_t *vka_spv_sample_reuse(const uint32_t *w, size_t nw, uint32_t cnt_set, uint32_t cnt_binding, uint32_t cnt_base, size_t *out_nw, int *count) {
+    enum { OpLogicalAnd = 167, OpAll = 155, OpFOrdEqual = 180, OpCompositeExtract = 81, OpAtomicIAdd = 234, OpBitwiseAnd = 199, OpIAdd = 128, DecBlock = 2,
+           DecArrayStride = 6, DecOffset = 35, SCStorageBuffer = 12, EarlyTests = 9 };
     if (nw < 5 || w[0] != 0x07230203 || !w[3] || w[3] > 0x3fffff) return NULL;
-    uint32_t bound = w[3], tbool = 0;
-    uint32_t *type = calloc(bound, 4), *var = calloc(bound, 4), *bvec = calloc(bound, 4), *vecn = calloc(bound, 4), *out = NULL;
+    int cnt = cnt_set != UINT32_MAX, noearly = 0;
+    uint32_t bound = w[3], tbool = 0, tu32 = 0;
+    uint32_t *type = calloc(bound, 4), *var = calloc(bound, 4), *bvec = calloc(bound, 4), *vecn = calloc(bound, 4), *vcomp = calloc(bound, 4), *out = NULL;
     size_t nsamp = 0, *samp = malloc((nw / 8 + 1) * sizeof *samp), *ref = malloc((nw / 8 + 1) * sizeof *ref);
-    if (!type || !var || !bvec || !vecn || !samp || !ref) goto done;
+    size_t ep = 0, xm = 0, annot = 0, fn0 = 0; int neps = 0, early = 0;
+    if (!type || !var || !bvec || !vecn || !vcomp || !samp || !ref) goto done;
     int fn = 0; size_t first[8], blk = 0; int nfirst = 0;   // per block: the first Grad sample of each image variable (at most 8 kept)
     for (size_t i = 5; i < nw;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
         if (!len || len > nw - i || op == OpPhi) goto done;
         if (op == OpLoopMerge) while (nsamp && samp[nsamp - 1] > blk) nsamp--;   // the merge must stay in the header: no split there
-        if (op == OpFunction) fn = 1;
+        if (op == OpEntryPoint) { ep = i; neps++; }
+        if (op == OpExecutionMode && len >= 3) { if (!xm) xm = i; if (w[i + 2] == EarlyTests) early = 1; if (w[i + 2] == PF_DepthReplacing || (w[i + 2] >= 14 && w[i + 2] <= 16)) noearly = 1; }
+        if (op == OpDecorate && len >= 4 && w[i + 2] == DecBuiltIn && (w[i + 3] == PF_BIFragDepth || w[i + 3] == PF_BISampleMask || w[i + 3] == PF_BIStencilRef)) noearly = 1;
+        if (op == OpKill || op == OpTerminateInvocation || op == PF_Demote) noearly = 1;
+        if (is_annot(op) && !annot) annot = i;
+        if (op == OpFunction) { fn = 1; if (!fn0) fn0 = i; }
         if (op == OpTypeBool && len == 2) tbool = w[i + 1];
-        if (op == OpTypeVector && len == 4 && w[i + 1] < bound && w[i + 2] < bound) { vecn[w[i + 1]] = w[i + 3]; if (w[i + 2] == tbool && w[i + 3] < 8) bvec[w[i + 3]] = w[i + 1]; }
+        if (op == OpTypeInt && len == 4 && w[i + 2] == 32 && !w[i + 3] && !tu32) tu32 = w[i + 1];
+        if (op == OpTypeVector && len == 4 && w[i + 1] < bound && w[i + 2] < bound) {
+            vecn[w[i + 1]] = w[i + 3]; vcomp[w[i + 1]] = w[i + 2];
+            if (w[i + 2] == tbool && w[i + 3] < 8) bvec[w[i + 3]] = w[i + 1];
+        }
         if (fn && !no_result(op) && len >= 3 && w[i + 2] < bound) type[w[i + 2]] = w[i + 1];
         if (op == OpLoad && len >= 4 && w[i + 2] < bound) var[w[i + 2]] = w[i + 3];
         if (op == OpLabel) { nfirst = 0; blk = i; }
@@ -1981,15 +1996,45 @@ uint32_t *vka_spv_sample_reuse(const uint32_t *w, size_t nw, size_t *out_nw, int
         i += len;
     }
     if (!nsamp) goto done;
-    enum { PER = 3 * 5 + 3 * 4 + 2 * 5 + 3 + 4 + 2 + 2 + 2 + 7 };   // equals, alls, ands, merge, branch, label, branch, label, phi (the sample itself moves)
-    out = malloc((nw + PER * nsamp) * 4);
+    if (cnt && (w[1] < 0x10300 || neps != 1 || !xm || !annot || !tu32 || !fn0)) goto done;   // counting asked and not possible: no rewrite (the caller logs it)
+    if (nsamp > 8) nsamp = 8;   // (the counters' words: 32 × (1 + 8))
+    enum { PER = 3 * 5 + 3 * 4 + 2 * 5 + 3 + 4 + 2 + 2 + 2 + 7, CPER = 5 + 4 + 5 + 2 * (5 + 6 + 7) + 4 };   // equals, alls, ands, merge, branch, label, branch, label, phi; counting
+    out = malloc((nw + (PER + CPER) * nsamp + 80) * 4);
     if (!out) goto done;
-    size_t o = 0, s = 0; uint32_t id = bound, cur = 0;
+    uint32_t id = bound, cur = 0, buf = 0, pel = 0, c0 = 0, c1 = 0, c31 = 0, cb = 0, sb[8] = {0}, rta = 0, st = 0, pst = 0;
+    if (cnt) { buf = id++; pel = id++; c0 = id++; c1 = id++; c31 = id++; cb = id++; rta = id++; st = id++; pst = id++; for (size_t k = 0; k < nsamp; k++) sb[k] = id++; }
+    size_t o = 0, s = 0;
     for (size_t i = 0; i < nw;) {
         uint32_t len = i < 5 ? 5 : w[i] >> 16;
+        if (cnt && i == ep && w[1] >= 0x10400) { memcpy(out + o, w + i, len * 4); out[o] += 1u << 16; o += len; out[o++] = buf; i += len; continue; }   // (1.4 on: every global it uses is an interface)
+        if (cnt && i == xm && !early && !noearly) { out[o++] = 3u << 16 | OpExecutionMode; out[o++] = w[ep + 2]; out[o++] = EarlyTests; }
+        if (cnt && i == annot) {
+            uint32_t d[] = { 4u << 16 | OpDecorate, rta, DecArrayStride, 4, 5u << 16 | OpMemberDecorate, st, 0, DecOffset, 0, 3u << 16 | OpDecorate, st, DecBlock,
+                             4u << 16 | OpDecorate, buf, DecDescriptorSet, cnt_set, 4u << 16 | OpDecorate, buf, DecBinding, cnt_binding };
+            memcpy(out + o, d, sizeof d); o += sizeof d / 4;
+        }
+        if (cnt && i == fn0) {
+            uint32_t d[] = { 3u << 16 | OpTypeRuntimeArray, rta, tu32, 3u << 16 | OpTypeStruct, st, rta, 4u << 16 | OpTypePointer, pst, SCStorageBuffer, st,
+                             4u << 16 | OpTypePointer, pel, SCStorageBuffer, tu32, 4u << 16 | OpVariable, pst, buf, SCStorageBuffer,
+                             4u << 16 | OpConstant, tu32, c0, 0, 4u << 16 | OpConstant, tu32, c1, 1, 4u << 16 | OpConstant, tu32, c31, 31, 4u << 16 | OpConstant, tu32, cb, cnt_base };
+            memcpy(out + o, d, sizeof d); o += sizeof d / 4;
+            for (size_t k = 0; k < nsamp; k++) { out[o++] = 4u << 16 | OpConstant; out[o++] = tu32; out[o++] = sb[k]; out[o++] = cnt_base + 32 * (uint32_t)(k + 1); }
+        }
         if (i >= 5 && (w[i] & 0xffff) == OpLabel) cur = w[i + 1];
         if (s < nsamp && i == samp[s]) {
-            const uint32_t *f = w + ref[s]; uint32_t eq[3], a[3], ops[3] = { 4, 6, 7 };
+            const uint32_t *f = w + ref[s]; uint32_t eq[3], a[3], ops[3] = { 4, 6, 7 }, ln = 0;
+            if (cnt) {   // the counter lane: the coordinate's x bits & 31 (spreads the adds over 32 words)
+                uint32_t x = id++, xb = id++; ln = id++;
+                out[o++] = 5u << 16 | OpCompositeExtract; out[o++] = vcomp[type[w[i + 4]]]; out[o++] = x; out[o++] = w[i + 4]; out[o++] = 0;
+                out[o++] = 4u << 16 | OpBitcast; out[o++] = tu32; out[o++] = xb; out[o++] = x;
+                out[o++] = 5u << 16 | OpBitwiseAnd; out[o++] = tu32; out[o++] = ln; out[o++] = xb; out[o++] = c31;
+                if (s == 0) {
+                    uint32_t ix = id++, pp = id++, r0 = id++;
+                    out[o++] = 5u << 16 | OpIAdd; out[o++] = tu32; out[o++] = ix; out[o++] = cb; out[o++] = ln;
+                    out[o++] = 6u << 16 | OpAccessChain; out[o++] = pel; out[o++] = pp; out[o++] = buf; out[o++] = c0; out[o++] = ix;
+                    out[o++] = 7u << 16 | OpAtomicIAdd; out[o++] = tu32; out[o++] = r0; out[o++] = pp; out[o++] = c1; out[o++] = c0; out[o++] = c1;
+                }
+            }
             for (int k = 0; k < 3; k++) {
                 uint32_t t = type[w[i + ops[k]]];
                 eq[k] = id++; a[k] = id++;
@@ -2003,6 +2048,12 @@ uint32_t *vka_spv_sample_reuse(const uint32_t *w, size_t nw, size_t *out_nw, int
             out[o++] = 4u << 16 | OpBranchConditional; out[o++] = same; out[o++] = M; out[o++] = T;
             out[o++] = 2u << 16 | OpLabel; out[o++] = T;
             memcpy(out + o, w + i, 32); out[o + 2] = r; o += 8;
+            if (cnt) {
+                uint32_t ix = id++, pp = id++, r1 = id++;
+                out[o++] = 5u << 16 | OpIAdd; out[o++] = tu32; out[o++] = ix; out[o++] = sb[s]; out[o++] = ln;
+                out[o++] = 6u << 16 | OpAccessChain; out[o++] = pel; out[o++] = pp; out[o++] = buf; out[o++] = c0; out[o++] = ix;
+                out[o++] = 7u << 16 | OpAtomicIAdd; out[o++] = tu32; out[o++] = r1; out[o++] = pp; out[o++] = c1; out[o++] = c0; out[o++] = c1;
+            }
             out[o++] = 2u << 16 | OpBranch; out[o++] = M;
             out[o++] = 2u << 16 | OpLabel; out[o++] = M;
             out[o++] = 7u << 16 | OpPhi; out[o++] = w[i + 1]; out[o++] = w[i + 2]; out[o++] = f[2]; out[o++] = cur; out[o++] = r; out[o++] = T;
@@ -2012,6 +2063,6 @@ uint32_t *vka_spv_sample_reuse(const uint32_t *w, size_t nw, size_t *out_nw, int
     }
     out[3] = id; *out_nw = o; *count = (int)nsamp;
 done:
-    free(type); free(var); free(bvec); free(vecn); free(samp); free(ref);
+    free(type); free(var); free(bvec); free(vecn); free(vcomp); free(samp); free(ref);
     return out;
 }

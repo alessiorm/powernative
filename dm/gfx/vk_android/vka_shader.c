@@ -554,11 +554,15 @@ static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_
         if (t) { free(*w); *w = t; *nb = n * sizeof **w; }
     }
     // DM_VK_TERRAIN_SKIP=1 (read when a module is made; default 0): in the ground shader a Grad sample with the same inputs as material 1's reuses its result
-    // instead of sampling again (vka_spv_sample_reuse, bit-exact). shortcut: one key only, like DM_VK_TERRAIN_FAST
-    if (key == UINT64_C(0x2a712d1a62f11442) && VKA_ENV("DM_VK_TERRAIN_SKIP", 0)) {
-        size_t n = 0; int sites = 0; uint32_t *t = vka_spv_sample_reuse(*w, *nb / sizeof **w, &n, &sites);
+    // instead of sampling again (vka_spv_sample_reuse, bit-exact). =2 also counts how often (atomic adds after the pool reads' bitmap, logged by vka_tex.c every
+    // 300 frames; a diagnostic, needs DM_VK_POOL_FB). shortcut: one key only, like DM_VK_TERRAIN_FAST
+    int ts = key == UINT64_C(0x2a712d1a62f11442) ? VKA_ENV("DM_VK_TERRAIN_SKIP", 0) : 0;
+    if (ts) {
+        int cnt = ts == 2 && vka_pfb_layout() != VK_NULL_HANDLE;
+        if (ts == 2 && !cnt) VLOG("terrain fast: DM_VK_TERRAIN_SKIP=2 needs the pool reads' bitmap (DM_VK_POOL_FB): not counted");
+        size_t n = 0; int sites = 0; uint32_t *t = vka_spv_sample_reuse(*w, *nb / sizeof **w, cnt ? VKA_POOL_FB_SET : UINT32_MAX, VKA_POOL_FB_BINDING, VKA_PFB_CNT_WORD, &n, &sites);
         static _Atomic uint64_t c; uint64_t k = t ? atomic_fetch_add(&c, 1) + 1 : atomic_load(&c);
-        VLOG("terrain fast: %016llx %d Grad samples reuse an equal earlier one (DM_VK_TERRAIN_SKIP), %llu modules rewritten", (unsigned long long)key, sites, (unsigned long long)k);
+        VLOG("terrain fast: %016llx %d Grad samples reuse an equal earlier one (DM_VK_TERRAIN_SKIP=%d%s), %llu modules rewritten", (unsigned long long)key, sites, ts, cnt ? ", counted" : "", (unsigned long long)k);
         if (t) { free(*w); *w = t; *nb = n * sizeof **w; }
     }
     if (e->flags & DMSH_VK_F_SUBGROUP) single_lane(key, e->stage, w, nb);
