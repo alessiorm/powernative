@@ -1071,7 +1071,6 @@
     <string name="game_default_main_screens">默认（主屏幕的：%1$s）</string>
     <string name="game_aspect_native">（原生）</string>
     <string name="game_aspect_3d_view">（3D 视图）</string>
-    <string name="game_aspect_3d_follows">（3D 视图跟随此项；HUD 和菜单保持 16:9 布局）</string>
     <string name="game_auto_colon">自动：%1$s</string>
     <string name="game_none_lower">无</string>
     <string name="game_automatic_paren">（自动）</string>
@@ -1137,12 +1136,15 @@
     <string name="game_by_touch_swipe_or_back">。触屏操作：从右边缘向内滑动，或按返回键</string>
     <string name="prepare_copying_progress">正在复制 %1$s：%2$s / %3$s GiB（%4$d %%）\n%5$s\n\n请保持应用打开。复制到应用自己的存储空间，因此不需要“所有文件”访问权限。</string>
     <string name="game_turnip_slow_note">Turnip 驱动运行此游戏较慢（性能低）。Qualcomm 驱动（如 891.14）或“系统”更快。</string>
-    <string name="game_aspect_native_laid_out">（原生：镜头和菜单按 %1$s 布局）</string>
     <string name="game_aspect_variant_waits">原生 %1$s 将随代码更新一起提供。</string>
     <string name="game_aspect_variant_missing">此包中没有原生 %1$s。重新准备会添加它。</string>
     <string name="game_aspect_variant_none">此游戏版本不提供原生 %1$s。</string>
     <string name="game_aspect_native_none">（不可用）</string>
+    <string name="game_aspect_hint">最适合此屏幕：%1$s</string>
+    <string name="game_aspect_hint_soon">原生 %1$s 适合此屏幕。重新准备会添加它。</string>
+    <string name="game_aspect_screen_tall">Screen shape（最高 16:9）</string>
     <string name="game_aspect_screen_name">Screen shape</string>
+    <string name="game_aspect_best_here">" · 最适合"</string>
     <string name="game_hold60_text">关：游戏无法维持 60 时降到 30 fps，与主机相同。开：游戏始终运行其 60 fps 模式，Banana Native 不会停帧，因此不会降到 30；帧率不够均匀，且低于 60 时游戏会稍慢一些。仅在使用 60 fps 上限时</string>
     <string name="game_present_only_note">此游戏为实验性：上限只限制画面显示的频率，不限制游戏本身。可能出现问题（例如游戏变慢或变快）。</string>
     <string name="prepare_save_default_earlier">（默认：你早期版本的存档，位于游戏旁边。游戏下次启动时会把它复制到应用存储 %1$s 中，并从那里游玩；此文件夹不会被更改）</string>

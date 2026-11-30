@@ -980,7 +980,7 @@
     <string name="home_the_pack_is_for_another">팩이 이 게임의 다른 업데이트용이에요. 다시 준비하면 게임 코드를 다시 작성해요(몇 분 걸리며, 셰이더는 유지돼요).</string>
     <string name="home_unsupported_version_parts_of_the">지원하지 않는 버전: 화면 일부가 빠지거나 시작되지 않을 수 있어요. 플레이 전에 먼저 물어봐요.</string>
     <string name="home_this_game_has_no_pack_3">이 게임에 맞는 팩이 없고, 준비를 시작할 수 있는 덤프도 아니에요. 게임 페이지 › 저장 공간 › 폴더에서 팩을 선택하거나, 저장 공간 › 팩 가져오기…로 다른 곳에서 만든 팩을 가져오세요.</string>
-    <string name="game_16_9_as_shipped">16:9(기본)</string>
+    <string name="game_16_9_as_shipped">16:9 (원본)</string>
     <string name="game_sharper">더 선명하게</string>
     <string name="game_softer">더 부드럽게</string>
     <string name="game_system_the_phone_s_own">시스템(휴대폰 기본 드라이버)</string>
@@ -1071,7 +1071,6 @@
     <string name="game_default_main_screens">기본값(메인 화면: %1$s)</string>
     <string name="game_aspect_native">" (네이티브)"</string>
     <string name="game_aspect_3d_view">" (3D 뷰)"</string>
-    <string name="game_aspect_3d_follows">" (3D 뷰가 따라가요. HUD와 메뉴는 16:9 배치를 유지해요)"</string>
     <string name="game_auto_colon">자동: %1$s</string>
     <string name="game_none_lower">없음</string>
     <string name="game_automatic_paren">" (자동)"</string>
@@ -1137,12 +1136,15 @@
     <string name="game_by_touch_swipe_or_back">. 터치: 오른쪽 가장자리에서 안쪽으로 스와이프하거나 뒤로</string>
     <string name="prepare_copying_progress">%1$s 복사 중: %3$s GiB 중 %2$s GiB (%4$d %%)\n%5$s\n\n앱을 열어 두세요. 앱 자체 저장 공간으로 복사하므로 모든 파일 액세스 권한이 필요 없어요.</string>
     <string name="game_turnip_slow_note">Turnip 드라이버에서는 이 게임이 느리게 실행돼요(성능 낮음). 891.14 같은 Qualcomm 드라이버나 시스템 드라이버가 더 빨라요.</string>
-    <string name="game_aspect_native_laid_out">" (네이티브: 카메라와 메뉴가 %1$s에 맞춰 배치됨)"</string>
     <string name="game_aspect_variant_waits">네이티브 %1$s는 코드 업데이트와 함께 제공돼요.</string>
     <string name="game_aspect_variant_missing">네이티브 %1$s가 이 팩에 없어요. 다시 준비하면 추가돼요.</string>
     <string name="game_aspect_variant_none">이 게임 버전에서는 네이티브 %1$s를 사용할 수 없어요.</string>
     <string name="game_aspect_native_none">" (사용할 수 없음)"</string>
+    <string name="game_aspect_hint">이 화면에 가장 적합: %1$s</string>
+    <string name="game_aspect_hint_soon">네이티브 %1$s가 이 화면에 맞아요. 다시 준비하면 추가돼요.</string>
+    <string name="game_aspect_screen_tall">Screen shape (최대 16:9)</string>
     <string name="game_aspect_screen_name">Screen shape</string>
+    <string name="game_aspect_best_here">" · 가장 적합"</string>
     <string name="game_hold60_text">끔: 본체처럼 60fps를 유지하지 못하면 30fps로 떨어져요. 켬: 게임이 항상 60fps 모드로 실행되고 Banana Native가 프레임을 유지하지 않아서 30으로 떨어지지 않아요. 대신 60 미만일 때는 프레임 레이트가 덜 균일하고 게임이 조금 느려져요. 60fps 제한일 때만 사용 가능</string>
     <string name="game_present_only_note">이 게임에서는 실험적 기능이에요: 제한은 게임 자체가 아니라 화면 표시 빈도만 제한해요. 버그가 있을 수 있어요(예: 게임이 더 느리거나 빠르게 실행됨).</string>
     <string name="prepare_save_default_earlier">" (기본값: 이전 버전에서 쓰던 게임 옆의 세이브. 다음 게임 시작 때 앱 저장 공간(%1$s)으로 복사해서 거기서 플레이하며, 이 폴더는 절대 바뀌지 않아요)"</string>

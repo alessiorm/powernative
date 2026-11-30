@@ -1160,20 +1160,37 @@ final class GameSettings {
     private static void aspectState(MainActivity a, Game g, Profile prof, Ui.Setting row) {
         String cur = Prefs.aspect(a, g.titleId), variant = cur == null || !aspects(prof).contains(cur) ? null : prof.aspectVariant(cur);
         String label = variant == null ? null : variantLabel(prof, variant);
-        if (label == null) return;
-        VariantState.State st = VariantState.of(pack(g), variant, prof.variantModules(variant));
-        if (st == VariantState.State.NONE) row.note(Tx.s(R.string.game_aspect_variant_none, label));
-        else if (st == VariantState.State.MISSING) {
-            if (codeUpdateComing(a, g)) row.note(Tx.s(R.string.game_aspect_variant_waits, label));
-            else row.status(Tx.s(R.string.game_aspect_variant_missing, label));
+        if (label != null) {
+            VariantState.State st = VariantState.of(pack(g), variant, prof.variantModules(variant));
+            if (st == VariantState.State.NONE) { row.note(Tx.s(R.string.game_aspect_variant_none, label)); return; }
+            if (st == VariantState.State.MISSING) {
+                if (codeUpdateComing(a, g)) row.note(Tx.s(R.string.game_aspect_variant_waits, label));
+                else row.status(Tx.s(R.string.game_aspect_variant_missing, label));
+                return;
+            }
         }
+        AspectHint.Result h = aspectHint(a, g, prof);
+        if (java.util.Objects.equals(h.choice(), cur)) return;   // already the choice the screen suits (null: 16:9 as shipped)
+        row.note(hintText(a, g, h));
+    }
+
+    /** What suits this screen (AspectHint): the launcher's window with the landscape lock the game window gets. Advice only: the game's window can be of another shape (a fold, a split screen) */
+    private static AspectHint.Result aspectHint(MainActivity a, Game g, Profile prof) {
+        android.graphics.Rect b = a.getWindowManager().getCurrentWindowMetrics().getBounds();
+        return AspectHint.of(prof, b.width(), b.height(), GameActivity.fixedLandscape(a, g.titleId),
+                v -> VariantState.of(pack(g), v, prof.variantModules(v)));
+    }
+
+    private static String hintText(MainActivity a, Game g, AspectHint.Result h) {
+        if (h.kind == AspectHint.Kind.NATIVE_SOON) return Tx.s(codeUpdateComing(a, g) ? R.string.game_aspect_variant_waits : R.string.game_aspect_hint_soon, h.label);   // a code update on its way brings it; else Prepare again
+        return Tx.s(R.string.game_aspect_hint, h.kind == AspectHint.Kind.NATIVE ? h.label + Tx.s(R.string.game_aspect_native) : h.kind == AspectHint.Kind.SCREEN ? Tx.s(R.string.game_aspect_screen_name) : Tx.s(R.string.game_16_9_as_shipped));
     }
 
     static String aspectLabel(android.content.Context a, String id) {
         String l = Prefs.aspect(a, id);
         Profile p = Profile.of(id);
         if (ScreenShape.CHOICE.equals(l) && aspects(p).contains(l)) return Tx.s(R.string.game_aspect_screen_name);
-        return l == null || !aspects(p).contains(l) ? "16:9 (as shipped)" : l + (p.aspectVariant(l) != null ? Tx.s(R.string.game_aspect_native) : Tx.s(R.string.game_aspect_3d_view));
+        return l == null || !aspects(p).contains(l) ? Tx.s(R.string.game_16_9_as_shipped) : l + (p.aspectVariant(l) != null ? Tx.s(R.string.game_aspect_native) : Tx.s(R.string.game_aspect_3d_view));
     }
 
     /** Aspect ratio: as shipped, or a native aspect mod (the pack holds both, so it takes effect at the next start without Prepare); 4:3 shows the picture at 4:3, filling a
@@ -1184,13 +1201,17 @@ final class GameSettings {
         String[] labels = new String[as.size() + 1];
         labels[0] = Tx.s(R.string.game_16_9_as_shipped);
         Profile prof = Profile.of(g.titleId);
+        AspectHint.Result hint = aspectHint(a, g, prof);   // the choice this screen suits gets a marker (advice only)
         for (int k = 0; k < as.size(); k++) {
             String v = prof.aspectVariant(as.get(k));
             // the game build has no such variant; Screen shape counts too when the variant is all it has (no host camera follows the shape: Fire Emblem Fortune's Weave), as at the start (GameActivity.settingsEnv)
             boolean none = v != null && (!ScreenShape.CHOICE.equals(as.get(k)) || prof.cameraAspects.isEmpty()) && VariantState.of(pack(g), v, prof.variantModules(v)) == VariantState.State.NONE;
-            labels[k + 1] = ScreenShape.CHOICE.equals(as.get(k)) ? (none ? Tx.s(R.string.game_aspect_screen_name) + Tx.s(R.string.game_aspect_native_none) : "Screen shape (the picture fills the window; applies at the next start)")
-                    : as.get(k) + (none ? Tx.s(R.string.game_aspect_native_none) : v != null ? Tx.s(R.string.game_aspect_native_laid_out, as.get(k)) : Tx.s(R.string.game_aspect_3d_follows));
+            // short labels, one line each, the same words as the row's value (aspectLabel): a game that lays out tall shapes only says 16:9 is its limit
+            labels[k + 1] = (ScreenShape.CHOICE.equals(as.get(k)) ? Tx.s(AspectHint.tallOnly(prof) && !none ? R.string.game_aspect_screen_tall : R.string.game_aspect_screen_name)
+                    : as.get(k) + (none ? "" : v != null ? Tx.s(R.string.game_aspect_native) : Tx.s(R.string.game_aspect_3d_view))) + (none ? Tx.s(R.string.game_aspect_native_none) : "");
+            if (hint.kind != AspectHint.Kind.NATIVE_SOON && as.get(k).equals(hint.choice())) labels[k + 1] += Tx.s(R.string.game_aspect_best_here);
         }
+        if (hint.kind == AspectHint.Kind.SHIPPED) labels[0] += Tx.s(R.string.game_aspect_best_here);
         String cur = Prefs.aspect(a, g.titleId);
         int checked = cur == null ? 0 : Math.max(0, as.indexOf(cur) + 1);
         new PadFocus.Builder(a).setTitle(Tx.s(R.string.game_title_for, Tx.s(R.string.game_aspect_ratio), g.name)).setSingleChoiceItems(labels, checked, (x, w) -> {
