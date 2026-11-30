@@ -410,7 +410,11 @@ static void *worker_main(void *arg) {
             // is released first, so the frame holds the work the game submitted before the present
             if (qon) { qs_force_all(&g_qs, QS_WHY_PRESENT); qs_publish(); }
             vka_qtrace(QT_PRESENT, 0, 0, j.ticket, 0, 0, 0, 0, NULL);
-            { void vka_ndsr_present_note(uint64_t ser); vka_ndsr_present_note(j.t.serial); }   // (vka_draw.c: was the bypass's picture presented)
+            // DM_VK_NDSR_PRESENT_HOLD=1 (live, default 1): a present the game made without its NDSR dispatch (no bypass, no depth fog: a flash in Kokiri) shows the present
+            // before again; its window texture is written again only by a later frame's work, queued after this present's copy
+            { int vka_ndsr_present_note(void); static tex_t prev; static int have, logged;
+              if (vka_ndsr_present_note() && have && VKA_ENV("DM_VK_NDSR_PRESENT_HOLD", 1)) { j.t = prev; if (!logged++) VLOG("NDSR bypass: a present without the NDSR dispatch shows the one before (DM_VK_NDSR_PRESENT_HOLD)"); }
+              else { prev = j.t; have = 1; } }
             vka_present_fill(j.ticket, &j.t, j.period, j.has_crop ? j.crop : NULL);
         } else if (j.kind == J_FORGET) {
             if (qon) { qs_force_all(&g_qs, QS_WHY_FORGET); qs_publish(); }
