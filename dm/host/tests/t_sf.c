@@ -31,7 +31,25 @@ static Result domain_request(uint32_t h, uint32_t *m, unsigned cmd, int pid, voi
     d[4] = 0x49434653; d[5] = 0; d[6] = cmd; d[7] = 0;
     return h_sf_Send(h, m, 0x100);
 }
+static unsigned calls;
+static Result counted_answer(unsigned cmd, uint32_t *copy) {
+    (void)cmd; (void)copy;
+    calls++;
+    return RES_OK;
+}
+
+static void test_shared_session(void) {
+    uint32_t m[0x40], dup = 0;
+    uint32_t h = sf_new("count", 0, counted_answer);
+    CHECK(h_sf_Dup(&dup, h) == RES_OK && dup != h, "duplicate gets its own handle");
+    CHECK(g_sf[sf_slot(h)].obj == g_sf[sf_slot(dup)].obj, "duplicates share an owner");
+    h_sf_Close(h);
+    CHECK(request(dup, m, 1) == RES_OK && calls == 1, "duplicate works after original closes");
+    h_sf_Close(dup);
+}
+
 int main(void) {
+    test_shared_session();
     uint32_t m[0x40], h = 0;
     CHECK(h_sf_Connect(&h, "olsc:u") == RES_OK && h, "olsc:u is served");
     CHECK(request(h, m, 0) == RES_OK, "olsc:u request");
