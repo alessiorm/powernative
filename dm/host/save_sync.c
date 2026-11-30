@@ -426,6 +426,10 @@ static int send_save(const char *save, const char *title, const char *cloud) {
         SRED("the cloud's save %s cannot be verified; leaving it in place", cloud);
         goto done;
     }
+    else if (got && strcasecmp(other.title, title)) {
+        SRED("not sent: the cloud's save %s is %s's, not %s's", cloud, other.title, title);
+        goto done;
+    }
     else if (got && !strcmp(other.hash, mine.hash)) { write_base(save, mine.hash); ok = 1; goto done; }
     else if (got && other.files && strcmp(other.hash, base)) {
         if (backup_dir(save, "cloud", kept, sizeof kept) || ss_read(theirs, kept, &other)) { SRED("cannot keep the cloud's save before replacing it (errno=%d); not sent", errno); goto done; }
