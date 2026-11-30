@@ -186,6 +186,45 @@ static void alias_lifecycle(void) {
     assert(pages(1, alias + g_alias_cap - P, 2 * P) == BAD);
 }
 
+// Device-shared memory (an NVN memory pool's storage, hle_nvn.c) is not given back: UnmapPhysicalMemory or a shrinking SetHeapSize over any page of it fails with InvalidCurrentMemory and
+// leaves every page and byte as it was, as on Horizon; once the pool is gone (each registration removed) both work again (PR #1616, Monster Jam Steel Titans 2)
+static void device_shared_refused(void) {
+    assert(!pages(1, alias, 16 * P));
+    memset((void *)alias, 0x6d, 16 * P);
+    int64_t mapped = g_alias_mapped;
+    dm_device_share((void *)(alias + 4 * P), 4 * P, 1); dm_device_share((void *)(alias + 4 * P), 4 * P, 1);   // two pools over the same storage
+    assert(pages(0, alias + 7 * P, 2 * P) == BAD && pages(0, alias, 16 * P) == BAD && pages(0, alias + 4 * P, 4 * P) == BAD);
+    assert(g_alias_mapped == mapped);
+    for (size_t i = 0; i < 16 * P; ++i) assert(((uint8_t *)alias)[i] == 0x6d);
+    assert(!pages(0, alias + 12 * P, 4 * P) && !pages(0, alias, 2 * P));   // beside it: given back
+    assert(!pages(1, alias + 2 * P, 2 * P) && !pages(1, alias + 8 * P, 2 * P));   // touching it on either side: still allowed
+    dm_device_share((void *)(alias + 4 * P), 4 * P, 0);
+    assert(pages(0, alias + 4 * P, P) == BAD);   // the other pool still holds it
+    dm_device_share((void *)(alias + 4 * P), 4 * P, 0);
+    assert(!pages(0, alias, 16 * P) && !g_alias_mapped);
+    assert(!resize(4 * 1024 * 1024));
+    dm_device_share((void *)(heap + 3 * 1024 * 1024), P, 1);
+    assert(resize(2 * 1024 * 1024) == BAD && g_heap_cur == 4 * 1024 * 1024);
+    dm_device_share((void *)(heap + 3 * 1024 * 1024), P, 0);
+    dm_device_share((void *)(heap + 1024 * 1024), P, 1);
+    assert(!resize(2 * 1024 * 1024) && g_heap_cur == 2 * 1024 * 1024);   // below the new end: left alone
+    assert(resize(0) == BAD);
+    dm_device_share((void *)(heap + 1024 * 1024), P, 0);
+    assert(!resize(0));
+    // UnmapMemory over device-shared memory is refused too, and leaves the mapping, its bytes and the source as they were (upstream nxnative 6c50d74e5)
+    assert(!pages(1, alias, 4 * P));
+    memset((void *)alias, 0x5a, 4 * P);
+    assert(!map(stack + P, alias + P, 2 * P));
+    memset((void *)(stack + P), 0x5b, 2 * P);
+    dm_device_share((void *)(stack + 2 * P), P, 1);
+    assert(unmap(stack + P, alias + P, 2 * P) == BAD);
+    for (size_t i = 0; i < 2 * P; ++i) assert(((uint8_t *)(stack + P))[i] == 0x5b);
+    dm_device_share((void *)(stack + 2 * P), P, 0);
+    assert(!unmap(stack + P, alias + P, 2 * P));
+    for (size_t i = 0; i < 2 * P; ++i) assert(((uint8_t *)(alias + P))[i] == 0x5b);
+    assert(!pages(0, alias, 4 * P));
+}
+
 static void ownership(void) {
     assert(!pages(1, alias, 16 * P));
     memset((void *)alias, 0x34, 16 * P);
@@ -486,6 +525,107 @@ static void release_fallback(void) {
     assert(!resize(0) && !g_heap_cur);
     fail_mmap = 0;
 }
+typedef struct { uint64_t addr; size_t size, guard; } pending_probe_t;
+static void *pending_probe_worker(void *arg) {
+    pending_probe_t *p = arg;
+    p->addr = dm_stack_alloc(p->size, P, 0, p->guard);
+    return NULL;
+}
+static void assert_stack_guards_free(uint64_t dst, size_t size, size_t guard) {
+    memory_info lo = query(dst - guard), hi = query(dst + size);
+    assert(lo.state == 0 && lo.base <= dst - guard && lo.base + lo.size >= dst);
+    assert(hi.state == 0 && hi.base <= dst + size && hi.base + hi.size >= dst + size + guard);
+}
+static void stack_placement(void) {
+    const size_t G = 0x10000, M = 1024 * 1024;
+    size_t pg = memory_getpagesize();
+    assert(dm_stack_region_matches(stack, stack + DM_GAME_MEM_STACK));
+    assert(!dm_stack_region_matches(stack, stack + DM_GAME_MEM_STACK - P));
+    assert(!dm_stack_region_matches(alias, alias + DM_GAME_MEM_ALIAS));
+    assert(!dm_stack_region_matches(heap, heap + g_heap_cap));
+    assert(!dm_stack_alloc(0, P, 0, G) && !dm_stack_alloc(P, 0, 0, G) && !dm_stack_alloc(P, 0x800, 0, G) && !dm_stack_alloc(DM_GAME_MEM_STACK, P, 0, G));
+
+    // Back 14 MB in the alias region (APP_POOL 16 MB - MEM_USED 2 MB) inside the 20 MB test stack region.
+    assert(!pages(1, alias, 14 * M));
+
+    // Dual-ended packing: small stacks (< 2 MB) pack bottom-up, large stacks (>= 2 MB) top-down,
+    // each host-page aligned with exact guard pages verified through QueryMemory.
+    uint64_t s0 = dm_stack_alloc(M, P, 0, G);
+    assert(s0 == stack + G && !(s0 & (pg - 1)) && !map(s0, alias, M));
+    assert_stack_guards_free(s0, M, G);
+
+    uint64_t big0 = dm_stack_alloc(2 * M, P, 0, G);
+    assert(big0 == stack + DM_GAME_MEM_STACK - G - 2 * M && !(big0 & (pg - 1)) && !map(big0, alias + M, 2 * M));
+    assert_stack_guards_free(big0, 2 * M, G);
+
+    uint64_t s1 = dm_stack_alloc(M, P, 0, G);
+    assert(s1 == s0 + M + G && !(s1 & (pg - 1)) && !map(s1, alias + 3 * M, M));
+    assert_stack_guards_free(s1, M, G);
+
+    uint64_t big1 = dm_stack_alloc(2 * M, P, 0, G);
+    assert(big1 == big0 - G - 2 * M && !(big1 & (pg - 1)) && !map(big1, alias + 4 * M, 2 * M));
+    assert_stack_guards_free(big1, 2 * M, G);
+
+    // Churn small and large stacks across waves: 20 MB region holds 14 MB live (four 2 MB + six 1 MB) without fragmentation failure.
+    uint64_t smalls[6] = {s0, s1}, bigs[4] = {big0, big1};
+    uint64_t ssrc[6] = {alias, alias + 3 * M}, bsrc[4] = {alias + M, alias + 4 * M};
+    for (int i = 2; i < 6; ++i) {
+        ssrc[i] = alias + (6 + (size_t)(i - 2)) * M;
+        smalls[i] = dm_stack_alloc(M, P, 0, G);
+        assert(smalls[i] && !map(smalls[i], ssrc[i], M));
+        assert_stack_guards_free(smalls[i], M, G);
+    }
+    for (int i = 2; i < 4; ++i) {
+        bsrc[i] = alias + (10 + 2 * (size_t)(i - 2)) * M;
+        bigs[i] = dm_stack_alloc(2 * M, P, 0, G);
+        assert(bigs[i] && !map(bigs[i], bsrc[i], 2 * M));
+        assert_stack_guards_free(bigs[i], 2 * M, G);
+    }
+
+    // Exhaustion: 14 MB + 10 guards live in 20 MB leaves ~5.3 MB contiguous, so a 6 MB stack returns 0 cleanly.
+    assert(!dm_stack_alloc(6 * M, P, 0, G));
+
+    // Unmap alternating small/large stacks and reallocate repeatedly: freed gaps are reused cleanly.
+    for (int round = 0; round < 16; ++round) {
+        int si = round % 6, bi = round % 4;
+        assert(!unmap(smalls[si], ssrc[si], M));
+        assert(!unmap(bigs[bi], bsrc[bi], 2 * M));
+        smalls[si] = dm_stack_alloc(M, P, 0, G);
+        bigs[bi] = dm_stack_alloc(2 * M, P, 0, G);
+        assert(smalls[si] && bigs[bi]);
+        assert(!map(smalls[si], ssrc[si], M) && !map(bigs[bi], bsrc[bi], 2 * M));
+        assert_stack_guards_free(smalls[si], M, G);
+        assert_stack_guards_free(bigs[bi], 2 * M, G);
+    }
+    for (int i = 0; i < 6; ++i) assert(!unmap(smalls[i], ssrc[i], M));
+    for (int i = 0; i < 4; ++i) assert(!unmap(bigs[i], bsrc[i], 2 * M));
+
+    // Concurrent in-flight hint: a second thread asking before the first maps gets a disjoint slot,
+    // and both MapMemory calls succeed without collision.
+    pending_probe_t probe = {.size = 2 * M, .guard = G};
+    pthread_t pt; assert(!pthread_create(&pt, NULL, pending_probe_worker, &probe));
+    assert(!pthread_join(pt, NULL));
+    assert(probe.addr != 0);
+    uint64_t second = dm_stack_alloc(2 * M, P, 0, G);
+    assert(second && (second + 2 * M + G <= probe.addr || probe.addr + 2 * M + G <= second));
+    assert(!map(probe.addr, alias, 2 * M) && !map(second, alias + 2 * M, 2 * M));
+    assert(!unmap(probe.addr, alias, 2 * M) && !unmap(second, alias + 2 * M, 2 * M));
+
+    // Pass-2 fallback: a stale pending hint from an exited thread cannot cause false OOM when the region needs that space.
+    pending_probe_t stale = {.size = 11 * M, .guard = G};
+    assert(!pthread_create(&pt, NULL, pending_probe_worker, &stale));
+    assert(!pthread_join(pt, NULL));
+    assert(stale.addr != 0);
+    uint64_t reclaim = dm_stack_alloc(11 * M, P, 0, G);
+    assert(reclaim && !map(reclaim, alias, 11 * M) && !unmap(reclaim, alias, 11 * M));
+
+    // Explicit non-zero align_offset is respected (SDK 12+ AllocateSpace contract).
+    uint64_t aligned = dm_stack_alloc(P, 0x10000, 0x3000, 0x4000);
+    assert(aligned && ((aligned - 0x3000) % 0x10000) == 0 && !map(aligned, alias, P) && !unmap(aligned, alias, P));
+
+    assert(!pages(0, alias, 14 * M));
+    assert(!g_nmap && !g_alias_mapped);
+}
 // Exercise the real host helper through SDK-shaped test entry points. Its stack
 // allocation must reach MapMemory as guest backing and outlive SDK copyback.
 #include "../hle_guestthread.c"
@@ -573,7 +713,7 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < 8; ++i) assert(!pthread_create(&threads[i], NULL, init_worker, &addresses[i]));
     for (unsigned i = 0; i < 8; ++i) { assert(!pthread_join(threads[i], NULL)); assert(addresses[i] == addresses[0]); }
     alias = addresses[0]; stack = info(I_StackAddr); heap = info(I_HeapAddr);
-    lazy_commit(); alias_lifecycle(); ownership(); unmap_gives_pages_back(); module_sources(); module_back_patch(); failures(); release_fallback(); concurrency(); fragmented_queries();
+    lazy_commit(); alias_lifecycle(); device_shared_refused(); ownership(); unmap_gives_pages_back(); module_sources(); module_back_patch(); failures(); release_fallback(); stack_placement(); concurrency(); fragmented_queries();
     guest_helper(); read_mapped_race();
     if (!DM_GAME_MEM_MAP_LIMIT) metadata_limit();
     else reported_lower();
