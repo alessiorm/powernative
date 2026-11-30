@@ -12,8 +12,11 @@
 // The gate (patches.py OBS row, OBS_OOT_MOBILEFX) sits on that load (main+0xc5bd24; x0 the pipeline). With DM_OOT_MOBILE_FX=<mask> the masked features' values are
 // set to 0 in the config before anything is created, as if the game's data said so: the engine then never builds, runs or samples them. Bits (cost from the 25.11. field
 // profile, 797x448): 1 SSAO (ssao_* computes, ~0.5 ms), 2 occluded effect (effect_sun_occlusion_cs, the sun's lens-flare occlusion, ~0.4 ms), 4 bloom (the 199x112
-// bloom chain, ~1 ms), 8 env cube map (the two 128x128 capture passes and cube_map_probe_analyze, ~2.7 ms). Read when a scene's pipeline is built (start-up), not live; a
-// bit unset again gives the game's value back at the next build. Not checked on the phone: bits 1, 4 and 8 have no off path the game itself uses.
+// bloom chain, ~1 ms). Read when a scene's pipeline is built (start-up), not live; a bit unset again gives the game's value back at the next build. Bits 1 and 4 have no
+// off path the game itself uses (not phone-checked one by one).
+// Bit 8 (create_env_cube_map) is retired: logged and ignored. Without it the cube map object at pipeline+0x30f0 (pipeline+0x2f00 is main+0x9aa980's x0, main+0xc5ce88;
+// main+0xc3e630 stores at +0x1f0) stays null, and 23 of its 55 readers in the game's code use it unchecked: the phone crashed in the scene build at main+0xdbdbb8
+// (`ldr w21,[x8,#0x2c8]`, x8 = [pipeline+0x30f0] + 0x848 or 0 from main+0xdbaf18). Its cost is throttled on the host instead (DM_VK_PASS_EVERY_KEY on the capture passes).
 // A per-game rule: the host sees only passes and dispatches, not which feature they belong to; the offsets and the gate are this build's.
 #include "hle.h"
 #include "dm.h"
@@ -24,9 +27,9 @@
 #include <string.h>
 
 #define OOT_MFX_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
-enum { PIPE_CONFIG = 0x168, CREATE_VALUE = 0x9e0, MFX_BITS = 4, MFX_NSEEN = 8 };
+enum { PIPE_CONFIG = 0x168, CREATE_VALUE = 0x9e0, MFX_BITS = 3, MFX_RETIRED = 8, MFX_NSEEN = 8 };
 static const struct { int index; const char *name; } k_fx[MFX_BITS] = {   // index in the feature table
-    {15, "ssocclusion"}, {36, "occluded_effect"}, {35, "bloom"}, {6, "env_cube_map"}};
+    {15, "ssocclusion"}, {36, "occluded_effect"}, {35, "bloom"}};
 
 typedef struct { uint64_t cfg; unsigned cleared; uint8_t orig[MFX_BITS]; } mfx_seen_t;   // configs whose values we set to 0, and the game's
 static mfx_seen_t g_seen[MFX_NSEEN];
@@ -40,8 +43,9 @@ static unsigned mfx_mask(void) {
     if (!e || !*e) return 0;
     char *end;
     unsigned long v = strtoul(e, &end, 0);
-    if (*end || v >= 1u << MFX_BITS || e[0] == '-') { LOG("[RED] oot mobile fx: DM_OOT_MOBILE_FX=%s is not 0..15; the game's effects", e); return 0; }
-    return (unsigned)v;
+    if (*end || v > 15 || e[0] == '-') { LOG("[RED] oot mobile fx: DM_OOT_MOBILE_FX=%s is not 0..15; the game's effects", e); return 0; }
+    if (v & MFX_RETIRED) LOG("[RED] oot mobile fx: bit 8 (env cube map) is retired (the game crashes without the cube map); ignored");
+    return (unsigned)v & ((1u << MFX_BITS) - 1);
 }
 
 static mfx_seen_t *seen(uint64_t cfg, int add) {
