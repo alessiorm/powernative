@@ -365,29 +365,39 @@ static int rt_same(const p_set_rt *a, int ha, const p_set_rt *b, int hb) {
     return 1;
 }
 // ---------- Time-sliced passes (DM_VK_PASS_EVERY_KEY) ----------
-// DM_VK_PASS_EVERY_KEY=<hex pixel shader key>:<n>[,...] (live, default empty): a render pass whose first draw uses that pixel shader is left out whole (its waiting clears,
-// load / store, draws) unless the key last ran n or more frames ago; its targets keep what they last held, untouched, so their layouts and barriers stay as tracked. As
+// DM_VK_PASS_EVERY_KEY=<hex pixel shader key>:<n>[:<phase>][,...] (live, default empty): a render pass whose first draw uses that pixel shader is left out whole (its waiting
+// clears, load / store, draws) unless the key runs this frame; its targets keep what they last held, untouched, so their layouts and barriers stay as tracked. As
 // DM_VK_DISPATCH_EVERY_KEY for draws: slowly changing side results (environment cube and its mip chain, probes). One decision per key a frame, so a chain of passes with one
-// key runs or rests together; "n frames since it last ran" instead of frame % n, so a pass the game itself draws only every few frames is not left out for good.
-// shortcut: the left-out pass ends at a draw over other targets or a new frame; a different pass right after it over the same targets would be left out too
+// key runs or rests together. Without a phase it runs when it last ran n or more frames ago (a pass the game itself draws only every few frames, Ocarina's cube chain one
+// frame in 8, is not left out for good); with one, in frames where frame % n == phase (keys spread over frames for an even frame time), and after 2n frames regardless.
+// It also runs when its first pass's targets are not those of its last run (another texture, a pooled target), and after another key's pass began over those targets.
+// shortcut: the left-out pass ends at a draw over other targets or a new frame; a different pass right after it over the same targets would be left out too; targets are
+// compared as the game's textures (serial) and views, not the memory behind them
 enum { PE_N = 8 };
 static struct { int on, ki; p_set_rt rt; uint64_t fr; } PE;   // the pass being left out
-static struct { uint64_t key, dfr, last; int run, any; unsigned ran, frames, passes, draws; } PEK[PE_N];
+static struct { uint64_t key, dfr, last; int run, any, dirty; p_set_rt rt0; unsigned ran, frames, passes, draws, fresh; } PEK[PE_N];   // rt0: its first pass's targets when it last ran
 static int pe_skip(const p_set_rt *rt, int has_rt, uint64_t key) {   // 1 = this draw is not drawn (its pass is left out)
     uint64_t f = vka_frame();
     if (PE.on && (PE.fr != f || !rt_same(rt, has_rt, &PE.rt, 1))) PE.on = 0;
     if (PE.on) { PEK[PE.ki].draws++; return 1; }
     const char *s = VKA_GETENV("DM_VK_PASS_EVERY_KEY");
     if (!s || !*s || !has_rt || !key || (R.on && rt_same(rt, has_rt, &R.rt, R.has_rt))) return 0;   // only the first draw of a pass decides
-    unsigned long n = 0;
+    for (int j = 0; j < PE_N && PEK[j].key; j++) if (PEK[j].key != key && PEK[j].any && rt_same(rt, 1, &PEK[j].rt0, 1)) PEK[j].dirty = 1;   // another pass writes its targets
+    unsigned long n = 0; long ph = -1;
     for (const char *p = s; p && *p;) { char *e; unsigned long long k = strtoull(p, &e, 16); if (e == p) break; unsigned long m = *e == ':' ? strtoul(e + 1, &e, 10) : 2;
-        if (k == key) { n = m; break; } p = *e == ',' ? e + 1 : e; }
+        long q = *e == ':' ? strtol(e + 1, &e, 10) : -1;
+        if (k == key) { n = m; ph = q; break; } p = *e == ',' ? e + 1 : e; }
     if (n < 2) return 0;
     int i = 0;
     while (i < PE_N && PEK[i].key && PEK[i].key != key) i++;
     if (i == PE_N) return 0;
     if (PEK[i].key != key) { memset(&PEK[i], 0, sizeof PEK[i]); PEK[i].key = key; }
-    if (PEK[i].dfr != f || !PEK[i].frames) { PEK[i].dfr = f; PEK[i].frames++; PEK[i].run = !PEK[i].any || f - PEK[i].last >= n; if (PEK[i].run) { PEK[i].last = f; PEK[i].any = 1; PEK[i].ran++; } }
+    if (PEK[i].dfr != f || !PEK[i].frames) {
+        PEK[i].dfr = f; PEK[i].frames++;
+        int fresh = !PEK[i].any || PEK[i].dirty || !rt_same(rt, 1, &PEK[i].rt0, 1);
+        PEK[i].run = fresh || (ph < 0 ? f - PEK[i].last >= n : (long)(f % n) == ph % (long)n || f - PEK[i].last >= 2 * n);
+        if (PEK[i].run) { PEK[i].last = f; PEK[i].any = 1; PEK[i].dirty = 0; PEK[i].rt0 = *rt; PEK[i].ran++; PEK[i].fresh += fresh; }
+    }
     if (PEK[i].run) return 0;
     if (g_pe_fl_fr == f && rt_same(rt, 1, &g_pe_fl, 1)) return 0;   // its clears were already done outside a pass: left out now, the targets would stay cleared
     if (PC.n && rt_same(rt, 1, &PC.rt, 1)) PC.n = 0;   // its waiting clears go with it
@@ -396,8 +406,8 @@ static int pe_skip(const p_set_rt *rt, int has_rt, uint64_t key) {   // 1 = this
 }
 static void pe_stats(void) {
     for (int i = 0; i < PE_N && PEK[i].key; i++) {
-        if (PEK[i].frames) VLOG("pass every: %016llx ran %u of %u frames, skipped %u passes (%u draws)", (unsigned long long)PEK[i].key, PEK[i].ran, PEK[i].frames, PEK[i].passes, PEK[i].draws);
-        PEK[i].ran = PEK[i].frames = PEK[i].passes = PEK[i].draws = 0;
+        if (PEK[i].frames) VLOG("pass every: %016llx ran %u of %u frames, skipped %u passes (%u draws), %u runs for new or overwritten targets", (unsigned long long)PEK[i].key, PEK[i].ran, PEK[i].frames, PEK[i].passes, PEK[i].draws, PEK[i].fresh);
+        PEK[i].ran = PEK[i].frames = PEK[i].passes = PEK[i].draws = PEK[i].fresh = 0;
     }
 }
 // ---------- Classic render passes (DM_VK_CLASSIC_RP) ----------
