@@ -1008,6 +1008,9 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     // No render pass is open here (ndsr_bypass runs before vkCmdBeginRendering); upload noise & clear 1x1 avg once and always bind bindings 1+2, else disable depth fog completely.
     if (!g_dfog_n_up && !dfog_noise_upload()) { g_dfog_pipe = VK_NULL_HANDLE; dfog_drop(); return; }
     if (pmode && !pano_init()) { pmode = 0; memset(ubs.ptr, 0, sizeof pub); }
+    // DM_VK_DEPTH_FOG_CAP=<1..100> (live; unset/0: off) the fog in front of the cut at most this opaque, full only in the edge band (d 0.93..1): a dark wood counts as night
+    // (day share from brightness) and the 45 m fog of DM_OOT_DYNAMIC_FOG became a brown wall (Kokiri, 30.11.); in the camera block's free ck.w (zeros otherwise: as before)
+    { float cap = VKA_ENVF("DM_VK_DEPTH_FOG_CAP", 0.0) / 100.0f; ((float *)ubs.ptr)[19] = cap > 0 ? (cap < 1 ? cap : 1) : 0; }
     if (day) {
         if (pmode) pano_gpu_pre();   // last picture's save, a clear or a loaded cell
         // B1: wait for scene colour + depth writes (and any prior fragment read of g_dfog_avg) before compute samples src & depth.
