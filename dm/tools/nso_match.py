@@ -359,15 +359,7 @@ class Function:
         return out
 
 
-def validate(rule):
-    """Reject malformed rules and replacements whose meaning depends on an address."""
-    if 'functions' in rule:
-        if set(rule) != {'name', 'functions'}: raise ValueError('a patch of several functions needs only name and functions')
-        if not isinstance(rule['functions'], (list, tuple)) or len(rule['functions']) < 2: raise ValueError('a patch of several functions needs at least two')
-        for fn in rule['functions']:
-            if 'name' in fn or 'functions' in fn: raise ValueError('a function of a patch has size, fingerprints, cuts and optional called_by')
-            validate(dict(fn, name=rule['name']))
-        return
+def _validate_single(rule):
     required = {'name', 'size', 'fingerprints', 'cuts'}
     if not required <= set(rule) <= required | {'called_by'}:
         raise ValueError('function patch needs name, size, fingerprints and cuts')
@@ -388,6 +380,18 @@ def validate(rule):
             branch = _relative(w)
             if _pc_relative(w) and not (branch and 0 <= delta + i * 4 + branch[1] < rule['size']):
                 raise ValueError('replacement must not contain PC-relative instructions, except branches inside the matched function')
+
+
+def validate(rule):
+    """Reject malformed rules and replacements whose meaning depends on an address."""
+    if 'functions' in rule:
+        if set(rule) != {'name', 'functions'}: raise ValueError('a patch of several functions needs only name and functions')
+        if not isinstance(rule['functions'], (list, tuple)) or len(rule['functions']) < 2: raise ValueError('a patch of several functions needs at least two')
+        for fn in rule['functions']:
+            if 'name' in fn or 'functions' in fn: raise ValueError('a function of a patch has size, fingerprints, cuts and optional called_by')
+            _validate_single(dict(fn, name=rule['name']))
+        return
+    _validate_single(rule)
 
 
 def resolve(image, text_end, rules, report=print, outcomes=None, red=True):

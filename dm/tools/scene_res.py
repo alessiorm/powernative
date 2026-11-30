@@ -137,16 +137,19 @@ class Byml:
 
     def floats(self, path):
         """[(offset, value)] of every float word under the key path (None: every child), in the order found; a node shared by several parents counts once"""
-        seen, out = set(), []
-        def walk(off, i):
+        seen, out, stack = set(), [], [(self.root, 0)]
+        while stack:
+            off, i = stack.pop()
+            if i >= 64: raise Error(f'{self.label}: path depth limit exceeded')
+            next_frames = []
             for k, t, v, at in self.children(off):
                 if path[i] is not None and k != path[i]: continue
                 if i == len(path) - 1:
                     if t != 0xD2: raise Error(f'{self.label}: {path[i]} at {at:#x} is of type {t:#x}, not a float')
                     if at not in seen: seen.add(at); out.append((at, struct.unpack_from('<f', self.b, at)[0]))
-                elif t in (0xC0, 0xC1, 0x20): walk(v, i + 1)
+                elif t in (0xC0, 0xC1, 0x20): next_frames.append((v, i + 1))
                 elif path[i] is not None: raise Error(f'{self.label}: {path[i]} at {at:#x} is of type {t:#x}, not a container')
-        walk(self.root, 0)
+            for frame in reversed(next_frames): stack.append(frame)
         return out
 
 

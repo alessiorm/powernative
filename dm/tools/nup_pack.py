@@ -29,15 +29,23 @@ class File:
 
 
 def tree(name, path):
-    d = Dir(name)
-    with os.scandir(path) as it:
-        for e in it:
-            if e.name == '.listing': continue
-            n = e.name.encode()
-            if e.is_dir(): d.kids.append(tree(n, e.path))
-            elif e.is_file(): d.kids.append(File(n, e.path, e.stat().st_size))
-    d.kids.sort(key=lambda k: k.name)
-    return d
+    root = Dir(name)
+    stack = [(root, path, 0)]
+    while stack:
+        d, p, depth = stack.pop()
+        if depth >= 256: raise OSError(f'{p}: directory tree nested too deep')
+        with os.scandir(p) as it:
+            for e in it:
+                if e.name == '.listing': continue
+                n = e.name.encode()
+                if e.is_dir():
+                    child = Dir(n)
+                    d.kids.append(child)
+                    stack.append((child, e.path, depth + 1))
+                elif e.is_file():
+                    d.kids.append(File(n, e.path, e.stat().st_size))
+        d.kids.sort(key=lambda k: k.name)
+    return root
 
 
 def npdm_program_id(path):
