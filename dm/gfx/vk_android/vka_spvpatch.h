@@ -50,3 +50,6 @@ uint32_t *vka_spv_input_remap(const uint32_t *w, size_t nw, uint64_t map, size_t
 // OpBitcast from the vector to the pointer). NULL with *changed 0: nothing to do or not this case (the module as it is)
 uint32_t *vka_spv_no_int64(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);
 int vka_spv_declares_int64(const uint32_t *w, size_t nw);   // 1 = the module declares the Int64 capability
+
+// preserve the rounding of arithmetic feeding a translated FragDepth store. NULL if no decorations are needed.
+uint32_t *vka_spv_precise_depth(const uint32_t *words, size_t count, size_t *out_count);
