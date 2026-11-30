@@ -952,6 +952,7 @@ int vka_tex_gw_clean_since(uint64_t addr, uint64_t n, uint64_t seq) {
 }
 static void gw_add(int kind, uint64_t dst, uint64_t n, uint64_t src, uint32_t value, const void *data) {
     if (!n) return;
+    if (vka_meminv_on) vka_meminv_note(MI_W_COPY + kind, dst, n);   // DM_VK_MEM_INVENTORY (GW_* order)
     vka_tbuf_wrote(dst, n);   // (images of buffer textures over it are copied again at their next use)
     pthread_mutex_lock(&g_tmu);
     if (g_ngw == g_gwcap) { g_gwcap = g_gwcap ? 2 * g_gwcap : 256; g_gw = realloc(g_gw, (size_t)g_gwcap * sizeof *g_gw); }

@@ -149,6 +149,7 @@ static void stats_line(uint64_t f) {
     vka_tex_kind_log();
 }
 void vka_ctl_frame(uint64_t f) {   // mtl_set_frame: frame f begins
+    vka_meminv_frame(f);   // DM_VK_MEM_INVENTORY
     snap(&g_rec[f % NREC], f);
     long c = atomic_load_explicit(&g_capture, memory_order_relaxed);
     if (c > 0) { if (!g_cap_from) { g_cap_from = f; g_cap_to = f + (uint64_t)c; VLOG("ctl: capture of frames %llu-%llu begins", (unsigned long long)f, (unsigned long long)(g_cap_to - 1)); } atomic_store(&g_capture, 0); }
