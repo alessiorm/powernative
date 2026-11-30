@@ -33,7 +33,7 @@ Tap **Recommended** at the top of the game's page. On Qualcomm phones it selects
 | Shadow range | Shortens the moving shadows (Long 500, Medium 200, Short 100, Very short 50). Live slider. | When it is slow. | About 10 to 20 % fewer objects at Short and Very short. Distant shadows stop at a line at the short values. | Auto |
 | Foliage distance | Grass, bushes and small trees end at 75, 50 or 35 % of the game's distance. Live slider. | In vegetation-heavy places. | Not measured to lower the object count yet. | Auto |
 | Model detail distance | Models switch to simpler versions nearer (0.75, 0.5, 0.3). Live slider. | In towns and fields. | Does not lower the object count; any gain would be GPU time and is not confirmed. | Auto |
-| Full vegetation | Turning it off removes some grass and foliage at the next launch. | On Qualcomm phones for speed. | In one comparison, 41.0 ms against 42.7 ms of GPU time. Foliage density changes visibly. | On in the app, off in the recommendation |
+| Full vegetation | Turning it off removes some grass and foliage at the next launch. | On Qualcomm phones for speed. | In one comparison, 41.0 ms against 42.7 ms of GPU time. Foliage density changes visibly. | Off (the game's recommendation) unless you turn it on |
 | Max resolution | Keeps the 3D scene at full size: sharper, more GPU work. Best with Quality. Switches on Texture pool x2. | If you have headroom. | More memory and GPU work. | Off |
 | Texture pool x2 | Twice the game's starting graphics memory. Max resolution needs it. | With Max resolution. | More memory. | Off |
 | Unlocked frame rate | Game logic follows real time, so speed holds when fps changes. Does not raise fps. | If the game runs slow when fps drops. | Not a speedup. | Off |
