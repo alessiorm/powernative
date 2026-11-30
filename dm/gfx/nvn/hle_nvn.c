@@ -1299,8 +1299,17 @@ static void cmd_new_segment(cmd_t *o, uint8_t *mem, size_t n) {
 #define HOSTSEG_SMALL (4u << 10)
 #define HOSTSEG_CAP (1u << 30)
 uint64_t dm_nvn_frame_count(void);
+// Doubles a table of elem_size entries (initial entries the first time); dies when the size overflows or the allocation fails, as a table the host cannot grow cannot hold its entry
+static void *grow_pool_table(void *table, size_t *cap, size_t elem_size, size_t initial, const char *name) {
+    if (*cap > SIZE_MAX / elem_size / 2) die("%s table capacity overflow", name);
+    size_t next = *cap ? 2 * *cap : initial;
+    void *grown = realloc(table, next * elem_size);
+    if (!grown) die("%s table allocation failed", name);
+    *cap = next;
+    return grown;
+}
 typedef struct { uint8_t *mem; size_t n; uint64_t frame; int busy; uintptr_t org_lo, org_hi; } hostseg_t;   // org: the guest range of the recording it hangs off (0 = unknown, never reclaimed)
-static hostseg_t *g_hostseg; static int g_nhostseg, g_caphostseg; static uint64_t g_hostseg_bytes;
+static hostseg_t *g_hostseg; static size_t g_nhostseg, g_caphostseg; static uint64_t g_hostseg_bytes;
 static pthread_mutex_t g_hostseg_mu = PTHREAD_MUTEX_INITIALIZER;
 static size_t hostseg_size(const cmd_t *o, int empty_pool, size_t want) {
     if (empty_pool) return want && want <= HOSTSEG_SMALL && !o->recording ? HOSTSEG_SMALL : HOSTSEG_SZ;
@@ -1312,18 +1321,18 @@ static uint8_t *hostseg_take(const cmd_t *o, size_t n) {
     uintptr_t lo = 0, hi = 0, cur = o ? (uintptr_t)o->cur : 0;
     pthread_mutex_lock(&g_hostseg_mu);
     int in_seg = 0;   // by the segment's end too: a small segment can end where another one starts
-    for (int i = 0; i < g_nhostseg && cur; i++) if (cur >= (uintptr_t)g_hostseg[i].mem && o->end == g_hostseg[i].mem + g_hostseg[i].n) { lo = g_hostseg[i].org_lo; hi = g_hostseg[i].org_hi; in_seg = 1; break; }
+    for (size_t i = 0; i < g_nhostseg && cur; i++) if (cur >= (uintptr_t)g_hostseg[i].mem && o->end == g_hostseg[i].mem + g_hostseg[i].n) { lo = g_hostseg[i].org_lo; hi = g_hostseg[i].org_hi; in_seg = 1; break; }
     if (!in_seg && o && o->recording && o->cur) { lo = o->recording == 1 && o->begin && (uintptr_t)o->begin <= cur ? (uintptr_t)o->begin : cur; hi = cur + 16; }
-    for (int i = 0; i < g_nhostseg && !m; i++)
+    for (size_t i = 0; i < g_nhostseg && !m; i++)
         if (!g_hostseg[i].busy && g_hostseg[i].n == n) { g_hostseg[i] = (hostseg_t){ g_hostseg[i].mem, n, f, 1, lo, hi }; m = g_hostseg[i].mem; }
     if (!m && g_hostseg_bytes + n <= HOSTSEG_CAP && (m = malloc(n))) {
-        if (g_nhostseg == g_caphostseg) { g_caphostseg = g_caphostseg ? g_caphostseg * 2 : 64; g_hostseg = realloc(g_hostseg, sizeof *g_hostseg * (size_t)g_caphostseg); }
+        if (g_nhostseg == g_caphostseg) g_hostseg = grow_pool_table(g_hostseg, &g_caphostseg, sizeof *g_hostseg, 64, "host command segment");
         g_hostseg[g_nhostseg++] = (hostseg_t){ m, n, f, 1, lo, hi }; g_hostseg_bytes += n;
     }
-    unsigned t = ++total; int ns = g_nhostseg; uint64_t bytes = g_hostseg_bytes;
+    unsigned t = ++total; size_t ns = g_nhostseg; uint64_t bytes = g_hostseg_bytes;
     pthread_mutex_unlock(&g_hostseg_mu);
     if (!m) die("NVN command memory: the game's pool is empty and host-lent segments reached %u MB without being reclaimed by the game's blocks", HOSTSEG_CAP >> 20);
-    if (t == 1 || t % 1024 == 0) LOG("[nvn] the game's command memory ran short, the host lends a segment of %zu KB (%u times so far, frame %llu, segment pool %d segments, %llu KB)", n >> 10, t, (unsigned long long)f, ns, (unsigned long long)(bytes >> 10));
+    if (t == 1 || t % 1024 == 0) LOG("[nvn] the game's command memory ran short, the host lends a segment of %zu KB (%u times so far, frame %llu, segment pool %zu segments, %llu KB)", n >> 10, t, (unsigned long long)f, ns, (unsigned long long)(bytes >> 10));
     return m;
 }
 // Source bytes a recording keeps for a CPU staging upload (copy_keep, profile key tex_copy_staging). They have the lifetime of the record: like a host segment, each block remembers
@@ -1333,10 +1342,10 @@ static uint8_t *hostseg_take(const cmd_t *o, size_t n) {
 #define KEEP_CAP (256u << 20)
 #define KEEP_GRACE 3
 typedef struct { uint8_t *mem; size_t n; uintptr_t lo, hi; uint64_t dead; } keep_t;   // dead: the frame it was released in + 1 (0 = live)
-static keep_t *g_keep; static int g_nkeep, g_capkeep; static uint64_t g_keep_bytes;
+static keep_t *g_keep; static size_t g_nkeep, g_capkeep; static uint64_t g_keep_bytes;
 static void keep_sweep(uint64_t f) {   // caller holds g_hostseg_mu
-    int k = 0;
-    for (int i = 0; i < g_nkeep; i++) {
+    size_t k = 0;
+    for (size_t i = 0; i < g_nkeep; i++) {
         if (g_keep[i].dead && f >= g_keep[i].dead + KEEP_GRACE) { free(g_keep[i].mem); g_keep_bytes -= g_keep[i].n; continue; }
         g_keep[k++] = g_keep[i];
     }
@@ -1345,7 +1354,7 @@ static void keep_sweep(uint64_t f) {   // caller holds g_hostseg_mu
 // The guest range a record at [p, p + n) hangs off: its own bytes in the game's command memory, or the origin of the host segment it is in
 static void keep_origin(const uint8_t *p, size_t n, uintptr_t *lo, uintptr_t *hi) {   // caller holds g_hostseg_mu
     *lo = (uintptr_t)p; *hi = (uintptr_t)p + n;
-    for (int i = 0; i < g_nhostseg; i++)
+    for (size_t i = 0; i < g_nhostseg; i++)
         if (p >= g_hostseg[i].mem && p < g_hostseg[i].mem + g_hostseg[i].n) { *lo = g_hostseg[i].org_lo; *hi = g_hostseg[i].org_hi; return; }
 }
 // A block of n bytes kept for the record at [rec, rec + rec_n); NULL past KEEP_CAP
@@ -1354,21 +1363,21 @@ static uint8_t *keep_take(const uint8_t *rec, size_t rec_n, size_t n) {
     pthread_mutex_lock(&g_hostseg_mu);
     keep_sweep(f);
     if (g_keep_bytes + n <= KEEP_CAP && (m = malloc(n))) {
-        if (g_nkeep == g_capkeep) { g_capkeep = g_capkeep ? g_capkeep * 2 : 64; g_keep = realloc(g_keep, sizeof *g_keep * (size_t)g_capkeep); }
+        if (g_nkeep == g_capkeep) g_keep = grow_pool_table(g_keep, &g_capkeep, sizeof *g_keep, 64, "kept staging source");
         uintptr_t lo, hi; keep_origin(rec, rec_n, &lo, &hi);
         g_keep[g_nkeep++] = (keep_t){ m, n, lo, hi, 0 }; g_keep_bytes += n;
     }
-    uint64_t live = g_keep_bytes; int nk = g_nkeep;
+    uint64_t live = g_keep_bytes; size_t nk = g_nkeep;
     pthread_mutex_unlock(&g_hostseg_mu);
-    if (!m && !full++) LOG("[RED] NVN staging upload: the kept source bytes reached %llu MB in %d blocks without the game giving their command memory out again; this copy reads the guest memory, which the game may have reused", (unsigned long long)(live >> 20), nk);
+    if (!m && !full++) LOG("[RED] NVN staging upload: the kept source bytes reached %llu MB in %zu blocks without the game giving their command memory out again; this copy reads the guest memory, which the game may have reused", (unsigned long long)(live >> 20), nk);
     return m;
 }
 // The game gives out [lo, hi): segments whose recording's guest bytes overlap it are dead, reclaim them, and the kept bytes of records in that range
 static void hostseg_release(uintptr_t lo, uintptr_t hi) {
     uint64_t f = dm_nvn_frame_count();
     pthread_mutex_lock(&g_hostseg_mu);
-    for (int i = 0; i < g_nhostseg; i++) if (g_hostseg[i].busy && g_hostseg[i].org_hi > lo && g_hostseg[i].org_lo < hi) g_hostseg[i].busy = 0;
-    for (int i = 0; i < g_nkeep; i++) if (!g_keep[i].dead && g_keep[i].hi > lo && g_keep[i].lo < hi) g_keep[i].dead = f + 1;
+    for (size_t i = 0; i < g_nhostseg; i++) if (g_hostseg[i].busy && g_hostseg[i].org_hi > lo && g_hostseg[i].org_lo < hi) g_hostseg[i].busy = 0;
+    for (size_t i = 0; i < g_nkeep; i++) if (!g_keep[i].dead && g_keep[i].hi > lo && g_keep[i].lo < hi) g_keep[i].dead = f + 1;
     if (g_nkeep) keep_sweep(f);
     pthread_mutex_unlock(&g_hostseg_mu);
 }
@@ -3570,7 +3579,24 @@ static void write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r
     int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
     if (!bpb) { ONCE_LOG("[RED] WriteTexels: unknown format %#x", t->d.format); return; }
     unsigned level = v && v->set_levels ? (unsigned)v->base_level : 0, layer0 = v && v->set_layers ? (unsigned)v->min_layer : 0;
-    int is3d = t->d.target == NVN_TEXTURE_TARGET_3D, nz = r->depth ? r->depth : 1;
+    unsigned levels = t->d.levels ? t->d.levels : 1;
+    int is3d = t->d.target == NVN_TEXTURE_TARGET_3D, one_d = t->d.target == NVN_TEXTURE_TARGET_1D || t->d.target == NVN_TEXTURE_TARGET_1D_ARRAY;
+    int nz = r->depth ? r->depth : 1;
+    // Out-of-range regions are refused here, before any storage is touched: the block-linear writes below refuse them too, but then fell back to the whole-level scratch buffer,
+    // which had no bounds checks (copied past the end of lin), and a multi-layer region overflowing on a later layer had already written the earlier ones (nxnative PR #2906)
+    if (level >= levels || level >= 32 || r->xoffset < 0 || r->yoffset < 0 || r->zoffset < 0 || r->width < 0 || r->height < 0 || nz < 0) {
+        ONCE_LOG("[RED] WriteTexels: invalid mip or region");
+        return;
+    }
+    uint32_t lw = t->d.width >> level ? t->d.width >> level : 1;
+    uint32_t lh = one_d ? 1 : (t->d.height >> level ? t->d.height >> level : 1);
+    uint32_t lz = is3d ? (t->d.depth >> level ? t->d.depth >> level : 1) : 1;
+    if ((uint64_t)r->xoffset + (uint64_t)r->width > lw || (uint64_t)r->yoffset + (uint64_t)r->height > lh ||
+        (uint64_t)r->zoffset + (uint64_t)nz + (is3d ? 0ull : (uint64_t)layer0) > (is3d ? lz : t->L.layers)) {
+        ONCE_LOG("[RED] WriteTexels: region exceeds the mip dimensions or layers");
+        return;
+    }
+    if (!r->width || !r->height) return;
     if (!is3d) {
         size_t wb0 = (size_t)((r->width + bw - 1) / bw) * bpb, row0 = row ? row : wb0, img0 = img ? img : row0 * (size_t)((r->height + bh - 1) / bh);
         uint64_t lo = nvn_tex_level_offset(&t->d, level), hi = level + 1 < t->d.levels ? nvn_tex_level_offset(&t->d, level + 1) : t->L.layer_size;
@@ -3584,7 +3610,6 @@ static void write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r
         for (int z = 0; z < nz && ok; z++) ok = !write_region_bl(t, level, layer0 + (unsigned)(r->zoffset + z), r, src + (size_t)z * img0, row0, bw, bh, bpb);
         if (ok) { mtl_tex_write_region(t, level, layer0, r, src, row0, img0); return; }
     }
-    uint32_t lw = t->d.width >> level ? t->d.width >> level : 1, lh = t->d.height >> level ? t->d.height >> level : 1, lz = is3d ? (t->d.depth >> level ? t->d.depth >> level : 1) : 1;
     size_t lp = (size_t)((lw + bw - 1) / bw) * bpb, lr = (lh + bh - 1) / bh;
     size_t wb = (size_t)((r->width + bw - 1) / bw) * bpb, hb = (size_t)(r->height + bh - 1) / bh;
     if (!row) row = wb;
