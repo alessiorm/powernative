@@ -667,7 +667,7 @@ static struct { vka_img *d; uint32_t dlv, w, h; uint64_t frame; } g_dfog;   // t
 static struct { uint64_t cser, dser; const vka_img *dp; uint32_t dlv, w, h; } g_dfog_c[8]; static uint64_t g_dfog_cfr; static int g_dfog_nc, g_dfog_lastc;
 static struct { uint64_t serial, frame; const vka_img *p; uint32_t dlv, w, h; } g_dfog_last;   // the last scene depth drawn with, by serial only: no reference outlives the frame (a pool finalize destroys the image whatever its references)
 static struct { float dist, ema_ms, cut; uint64_t last_g; int on; } g_dfog_dyn = {150.0f, 0.0f, 0.0f, 0, 0};
-static struct { uint32_t fresh, held, old, size, planes, other, redepth, logged, swap, pchg, pblip, pheld; float bn, bf; } g_dfog_st;   // frames drawn with this frame's depth / a held one, and missed by reason (the "depth fog frames" line)
+static struct { uint32_t fresh, held, old, size, planes, other, redepth, logged, swap, pchg, pblip, pheld, nondsr; float bn, bf; } g_dfog_st;   // frames drawn with this frame's depth / a held one, and missed by reason (the "depth fog frames" line)
 static uint64_t dfog_root(const vka_img *m) { return m->par ? m->par->serial : m->serial; }
 static void dfog_drop(void) { if (g_dfog.d) { vka_tex_drop(g_dfog.d); g_dfog.d = NULL; } }
 static int dfog_opacity(void) {
@@ -944,9 +944,9 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     }
     if (g_dfog_st.fresh + g_dfog_st.held + g_dfog_st.old + g_dfog_st.size + g_dfog_st.planes >= 600) {
         VLOG("depth fog frames: %u fresh, %u held, missed %u (no depth within %d frames) %u (size) %u (planes); mismatch %u (other pass), %u (second depth on the colour), depth changed %u; cut %.0f m, fog %.0f m; "
-             "planes changed %u, one-frame %u (last %.3f..%.1f), held %u, game writes %u",
+             "planes changed %u, one-frame %u (last %.3f..%.1f), held %u, game writes %u; frames without NDSR dispatch %u",
              g_dfog_st.fresh, g_dfog_st.held, g_dfog_st.old, hold, g_dfog_st.size, g_dfog_st.planes, g_dfog_st.other, g_dfog_st.redepth, g_dfog_st.swap, g_dfog_dyn.cut, g_dfog_dyn.dist,
-             g_dfog_st.pchg, g_dfog_st.pblip, g_dfog_st.bn, g_dfog_st.bf, g_dfog_st.pheld, atomic_exchange_explicit(&g_dfog_pwr, 0, memory_order_relaxed));
+             g_dfog_st.pchg, g_dfog_st.pblip, g_dfog_st.bn, g_dfog_st.bf, g_dfog_st.pheld, atomic_exchange_explicit(&g_dfog_pwr, 0, memory_order_relaxed), g_dfog_st.nondsr);
         uint32_t lg = g_dfog_st.logged; memset(&g_dfog_st, 0, sizeof g_dfog_st); g_dfog_st.logged = lg;
     }
     if (op <= 0 || op > 100 || !d || age > (uint64_t)hold) { if (op > 0 && op <= 100) g_dfog_st.old++; dfog_drop(); return; }
@@ -4955,6 +4955,12 @@ static int ndsr_fsr(int tin, int tout, vka_img *a, vka_img *b, VkFormat fb, int 
 static void ndsr_bypass(void) {
     static uint64_t fr = ~0ull; static uint32_t src_tid, out_tid; vka_img *m;
     if (vka_frame() != fr) {   // the frame's first NDSR dispatch: its input
+        // Frames between two NDSR frames had no bypass, no depth fog: their picture is not ours (Kokiri M15 flash: a frame without fog and without the falling leaves).
+        // Short gaps (1..3 frames, in play) are logged with their frame numbers; long ones are menus and loads
+        if (fr != ~0ull && vka_frame() > fr + 1) {
+            uint64_t gap = vka_frame() - fr - 1; g_dfog_st.nondsr += (uint32_t)gap;
+            static int ng; if (gap <= 3 && ng < 40) { ng++; VLOG("NDSR bypass: %llu frame(s) without an NDSR dispatch before frame %llu (at %.2f s)", (unsigned long long)gap, (unsigned long long)vka_frame(), (now_ns() % 1000000000000ull) / 1e9); }
+        }
         fr = vka_frame(); src_tid = 0; vka_img *best = NULL;
         for (int i = 0; i < g_wk.n[5]; i++) { const vka_res *r = &g_wk.r[5][i];
             if (r->what == VKA_R_TEX && r->tid && r->tid != out_tid && (m = vka_tex_id_img(r->tid, g_cb)) && !m->f.kind && m->f.bw == 1 &&
