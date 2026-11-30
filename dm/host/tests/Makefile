@@ -42,6 +42,7 @@ run: $(B)/t_net_eventfd $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_to
 	$(B)/t_oot_foliage
 	$(B)/t_oot_fog
 	$(B)/t_oot_mobilefx
+	$(B)/t_oot_linkfade
 	$(B)/t_mdi_stat
 	$(B)/t_dkb_wide
 	$(B)/t_mkw_wide
@@ -762,6 +763,10 @@ $(B)/t_oot_fog: t_oot_fog.c ../android/oot_fog.c ../hle.h ../dm.h $(GAME_H) | $(
 run: $(B)/t_oot_mobilefx
 $(B)/t_oot_mobilefx: t_oot_mobilefx.c ../android/oot_mobilefx.c ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wno-unused-function -I.. $(GINC) -o $@ t_oot_mobilefx.c -lm -pthread
+
+run: $(B)/t_oot_linkfade
+$(B)/t_oot_linkfade: t_oot_linkfade.c ../android/oot_linkfade.c ../hle.h ../dm.h $(GAME_H) | $(B)
+	$(CLANG) -O1 -g -Wno-unused-function -I.. $(GINC) -o $@ t_oot_linkfade.c -lm -pthread
 
 run: $(B)/t_mdi_stat
 $(B)/t_mdi_stat: t_mdi_stat.c ../../gfx/vk_android/vka_mdistat.h | $(B)

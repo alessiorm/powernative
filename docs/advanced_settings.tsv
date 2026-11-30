@@ -361,6 +361,7 @@ DM_OOT_FPS_UNLOCK	developer	Performance			text			both
 DM_OOT_JUDGE_LOG	developer	Diagnostics			text			both							
 DM_OOT_LOD_SCALE	friendly	Graphics	Model detail distance	the game is slow in a town or field (models switch to simpler versions nearer)	choice	A little nearer (0.75)=0.75;Nearer (0.5)=0.5;Much nearer (0.3)=0.3	Full (the game's own)	game	Distant people, buildings and props look simpler and may change as you walk closer.			0400486024DEC000	slow;fps;lag		live
 DM_OOT_MOBILE_FX	developer	Game			text			both							
+DM_OOT_LINK_FADE	developer	Game			text			both							
 DM_OOT_MAX_RESOLUTION	developer	Game			text			both							
 DM_OOT_SHADOW_RANGE	friendly	Graphics	Shadow range	the game is slow in a field or town (a shorter range draws fewer shadow casters)	choice	Long (500)=500;Medium (200)=200;Short (100)=100;Very short (50)=50	Full (the game's own)	game	Shadows end nearer to Link; at Short and Very short distant shadows stop at a line.			0400486024DEC000	slow;fps;lag		live
 DM_OOT_SMALL_FAR	developer	Game			text			both							

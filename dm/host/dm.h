@@ -138,7 +138,8 @@ enum { OBS_UE_MALLOC = 21,                                       // Unreal's FMa
        OBS_MTF_GLYPH = 40,                                              // Mario Tennis Fever (nro0 1.1.1): the glyph upload's store that marks the dirty-rect ring consumed (android/mtf_glyph.c)
        OBS_OOT_JUDGE = 41,                                              // Ocarina of Time (main v131072): the actor area judge's store of area and visibility, a read-only diagnostic (android/oot_judge.c)
        OBS_OOT_MOBILEFX = 42,                                           // Ocarina of Time (main v131072): the model scene pipeline about to load its config (register in the parameter bits 0-4), effects turned off at the source (android/oot_mobilefx.c)
-       OBS_MAX = 43 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
+       OBS_OOT_LINKFADE = 43,                                           // Ocarina of Time (main v131072): the camera parameters' field visitor returning (register in the parameter bits 0-4), Link's near-camera fade as a hard cut (android/oot_linkfade.c)
+       OBS_MAX = 44 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
 // A gate number's bits from 8 up are a parameter for its callback (OBS_REGION_GOT: the register that holds the address). Callbacks read the registers; a write to x0–x29 takes
 // effect when the gate returns (entry.S restores them from the frame), which OBS_STDALLOC_INIT and OBS_UE_REGION do
 void gate_obs_set(int id, void (*fn)(uint64_t *regs, int param));

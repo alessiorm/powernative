@@ -75,6 +75,13 @@ _OOT_MOBILEFX = 42   # OBS_OOT_MOBILEFX in dm/host/dm.h
 OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
     (0xc5bd24, _OOT_MOBILEFX | 0 << 8, 'f940b414', 'model scene pipeline build (ldr x20,[x0,#0x168], the scene config); x0 the pipeline'))
 
+# v131072 main: Link's near-camera fade as a hard cut (DM_OOT_LINK_FADE; dm/host/android/oot_linkfade.c, MIT). One observation gate on the epilogue of the camera parameters'
+# field visitor (main+0x2d75290, every path passes main+0x2d769c0), after the game's data has filled PlayerAlphaFadeDist* / PlayerAlphaOutDist; x20 the object. The callback
+# shortens the fade ramps to 1 cm and does nothing while the switch is unset
+_OOT_LINKFADE = 43   # OBS_OOT_LINKFADE in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
+    (0x2d769c0, _OOT_LINKFADE | 20 << 8, 'a9484ff4', 'camera parameters field visitor epilogue (ldp x20,x19,[sp,#0x80]); x20 the parameter object'))
+
 from nso_asm import ADRP, B
 
 # The game's frame ratio. Once a frame the function at main+0x6e6be0 (v131072) divides its base rate (60.0, or 30.0 while bit 0 of [x21+0x24f] is set) by the int frame rate at
