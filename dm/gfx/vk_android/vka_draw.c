@@ -4950,6 +4950,18 @@ static int ndsr_key(uint64_t k) {
     for (size_t i = 0; i < sizeof K / sizeof *K; i++) if (K[i] == k) return 1;
     return 0;
 }
+// The presented picture against the bypass (worker thread, J_PRESENT, the same thread as ndsr_bypass): a present with no bypass since the one before, or of another image than
+// the bypass output, shows a picture without our fog (Kokiri M16: ~50 of 600 frames without an NDSR dispatch = the flashes). Logged at most 30 times, counted per 600 presents
+static uint64_t g_ndsr_out_ser, g_ndsr_bp_n;
+void vka_ndsr_present_note(uint64_t ser) {
+    static uint64_t last_bp, n, nobp, other; static int nl;
+    int bp = g_ndsr_bp_n != last_bp; last_bp = g_ndsr_bp_n;
+    if (!g_ndsr_out_ser) return;   // no bypass yet
+    n++; nobp += !bp; other += ser != g_ndsr_out_ser;
+    if ((!bp || ser != g_ndsr_out_ser) && nl < 30) { nl++; VLOG("NDSR bypass: present of serial %llu (bypass output %llu)%s, frame %llu", (unsigned long long)ser,
+        (unsigned long long)g_ndsr_out_ser, bp ? "" : ", no bypass since the present before", (unsigned long long)vka_frame()); }
+    if (n % 600 == 0) { VLOG("NDSR bypass presents: %llu of 600 without a bypass before them, %llu of another image", (unsigned long long)nobp, (unsigned long long)other); nobp = other = 0; }
+}
 static int g_nf_quiet;   // ndsr_bypass's calls: no "replaced by" line (sizes alternate every call)
 static int ndsr_fsr(int tin, int tout, vka_img *a, vka_img *b, VkFormat fb, int sq, int kernel);
 static void ndsr_bypass(void) {
@@ -4974,7 +4986,7 @@ static void ndsr_bypass(void) {
         if (r->what == VKA_R_IMG && r->tid && (m = vka_tex_id_img(r->tid, g_cb)) && m != src && !m->f.kind && m->f.bw == 1 && m->w >= src->w && m->h >= src->h &&
             (!dst || (uint64_t)m->w * m->h > (uint64_t)dst->w * dst->h)) { dst = m; dtid = r->tid; } }
     if (!dst) return;   // an intermediate (smaller or integer): nothing reads it once the networks are skipped
-    out_tid = dtid;
+    out_tid = dtid; g_ndsr_out_ser = dst->par ? dst->par->serial : dst->serial; g_ndsr_bp_n++;
     int same = dst->f.vk == src->f.vk && dst->w == src->w && dst->h == src->h;
     static int told; if (told++ < 4) VLOG("NDSR bypass: scene tid %u %ux%u VkFormat %d → output tid %u %ux%u VkFormat %d (%s)", src_tid, src->w, src->h, (int)src->f.vk, dtid, dst->w, dst->h, (int)dst->f.vk, same ? "copy" : "blit");
     // DM_VK_BLIT_DRAW=1 (live, default 0): the copy / blit as NDSR FSR's compute pass (kernel 2 nearest = the copy, 1 bilinear = the linear blit) instead of a transfer
