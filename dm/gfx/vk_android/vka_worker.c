@@ -410,6 +410,7 @@ static void *worker_main(void *arg) {
             // is released first, so the frame holds the work the game submitted before the present
             if (qon) { qs_force_all(&g_qs, QS_WHY_PRESENT); qs_publish(); }
             vka_qtrace(QT_PRESENT, 0, 0, j.ticket, 0, 0, 0, 0, NULL);
+            { void vka_ndsr_present_note(uint64_t ser); vka_ndsr_present_note(j.t.serial); }   // (vka_draw.c: was the bypass's picture presented)
             vka_present_fill(j.ticket, &j.t, j.period, j.has_crop ? j.crop : NULL);
         } else if (j.kind == J_FORGET) {
             if (qon) { qs_force_all(&g_qs, QS_WHY_FORGET); qs_publish(); }
