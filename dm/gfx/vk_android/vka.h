@@ -745,3 +745,10 @@ typedef struct { VkDescriptorSet set; VkImageView base; int n; const int (*r)[4]
 int vka_fg_frag_set(const vka_img *src, vka_fg_draw *out);
 void vka_present_picture_size(int cw, int ch, int *pw, int *ph);   // vka_present.c: the size in swapchain pixels a crop is shown at, 0 x 0 without a swapchain (present thread)
 uint64_t vka_refresh_ns(void);   // vka_present.c: the panel's refresh period in ns from display timing, 0 when not known (present thread)
+// vka_meminv.c (DM_VK_MEM_INVENTORY): one frame's GPU accesses to guest memory and its render passes, logged. Callers test vka_meminv_on first
+enum { MI_W_COPY, MI_W_FILL, MI_W_UPDATE, MI_W_OPAQUE, MI_R_UB_IN, MI_R_UB_COPY, MI_R_SSBO, MI_RW_SSBO, MI_R_VB, MI_R_IB, MI_GMEM, MI_N };   // (MI_W_* in vka_tex.c gw_add's order)
+extern _Atomic int vka_meminv_on;
+void vka_meminv_note(int kind, uint64_t addr, uint64_t n);
+void vka_meminv_pass(uint32_t w, uint32_t h, uint32_t layers, uint32_t samples, int n, const VkRenderingAttachmentInfo *ca, const VkFormat *cf, vka_img *const *im,
+                     const VkRenderingAttachmentInfo *ds, VkFormat df);
+void vka_meminv_frame(uint64_t f);

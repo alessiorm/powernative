@@ -1745,6 +1745,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
         if (dp && (dc_mask >> 8 & 1)) { da.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; g_sdc_depth++; }
         if (sp && (dc_mask >> 9 & 1)) { sa.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; if (!(dp && (dc_mask >> 8 & 1))) g_sdc_depth++; }
     }
+    if (vka_meminv_on) vka_meminv_pass(w, h, layers, R.samples, n, ca, R.cf, s_im, dp ? dp : sp, R.df ? R.df : R.sf);   // DM_VK_MEM_INVENTORY
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = R.area, .layerCount = layers, .colorAttachmentCount = (uint32_t)n, .pColorAttachments = ca,
                           .pDepthAttachment = dp, .pStencilAttachment = sp};
     if (vka_gp_active) {   // DM_VK_GPUPROF: what the pass is, for the step it ends
@@ -2812,6 +2813,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 if (ok && !storage) ub_peek_note(sh->key, st, &r[i]);
                 if (ok && !storage && r[i].binding == 260 && sh->key == UINT64_C(0xcff57133b9f0eaa6) && DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000)) eow_exposure(r[i].addr, bi);
                 if (ok) sb_watch_use(sh->key, st, &r[i], storage, bi);
+                if (ok && vka_meminv_on) vka_meminv_note(storage ? ((r[i].flags & DMSH_VK_BF_RW) ? MI_RW_SSBO : MI_R_SSBO) : in_place ? MI_R_UB_IN : MI_R_UB_COPY, r[i].addr, bi->range);   // DM_VK_MEM_INVENTORY
                 break; }
             case VKA_R_C1: if (sh->c1_len) *bi = (VkDescriptorBufferInfo){sh->c1.buf, sh->c1.off, (sh->c1_len + 15) & ~(VkDeviceSize)15}; else ok = 0; break;
             case VKA_R_SUPPORT:
@@ -2828,7 +2830,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 if (!drv_seg(d, st, r[i].bank, pool, bi, c0)) return 0;
                 if (g_prof) g_ps[3] += cntvct() - td_;
                 break; }
-            case VKA_R_GMEM_MAP: ok = gmem_map(bi); break;
+            case VKA_R_GMEM_MAP: ok = gmem_map(bi); if (vka_meminv_on) vka_meminv_note(MI_GMEM, sh->key, 0); break;   // (inventory: the shader's key in place of an address)
             case VKA_R_GMEM_LOG: ok = gmem_log(bi); break;
             case VKA_R_SHARED_SPILL: ok = st == 5 && g_spill_range && g_spill.buf; if (ok) *bi = (VkDescriptorBufferInfo){g_spill.buf, g_spill.off, g_spill_range}; break;
             default: ok = 0; break;
@@ -3457,7 +3459,7 @@ static void vin_bind(const vka_dstate *d) {
         uint64_t addr = d->vbuf[st].address, size = d->vbuf[st].size;
         if (addr) { VkBuffer cb; VkDeviceSize co; uint64_t run = vka_addr_run(addr, size ? size : 1ull << 30, &cb, &co);
                     if (run && size && size <= run && vb_snap(addr, size, &b, &o)) sz = size;   // DM_VK_VB_SNAP
-                    else if (run) { b = cb; o = co; sz = run; race_add(0, 0, st, addr, size && size < run ? size : run, cb, co, 4);
+                    else if (run) { b = cb; o = co; sz = run; race_add(0, 0, st, addr, size && size < run ? size : run, cb, co, 4); if (vka_meminv_on) vka_meminv_note(MI_R_VB, addr, size && size < run ? size : run);
                                if (nvn_dirty_wb_active()) nvn_dirty_wb_read_k((const void *)(uintptr_t)addr, (size_t)(size && size < run ? size : run), vka_sub_n(), WBK_VERTEX); } else VRED_ONCE("vertex stream at %#llx is not in placed guest RAM: it reads zeros", (unsigned long long)addr); }
         vb_set(st, b, o, sz, &n0, &nn, rb, ro, rs);
     }
@@ -4940,6 +4942,7 @@ eo_after_tex_masks:;
         VkBuffer pb; VkDeviceSize po;   // DM_VK_VB_SNAP: only indices bound in place (not the widened 8-bit copy)
         if (!ind && di->count > 0 && !(vka_addr_run(di->ibuf, 1, &pb, &po) && pb == ib && po == io && vb_snap(di->ibuf, isz * (uint64_t)di->count, &ib, &io)))
             { race_add(0, 0, 0, di->ibuf, isz * (uint64_t)di->count, ib, io, 8);   // DM_VK_RACE (only when bound in place)
+              if (vka_meminv_on) vka_meminv_note(MI_R_IB, di->ibuf, isz * (uint64_t)di->count);   // DM_VK_MEM_INVENTORY
               if (nvn_dirty_wb_active()) nvn_dirty_wb_read_k((const void *)(uintptr_t)di->ibuf, (size_t)(isz * (uint64_t)di->count), vka_sub_n(), WBK_INDEX); }   // DM_NVN_WB: index buffers read in place too
         const gsbp_rec *gr = ind && !sh[2] && gsbp_on() ? gsbp_find(ind) : NULL;
         if (gr) {   // the chunk's own indices, every triangle (DM_VK_GS_BYPASS)
