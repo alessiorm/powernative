@@ -258,7 +258,7 @@ In the order they block. Line numbers are those of `dm/gfx/vk_android/vka_tex.c`
 - 1.8.0 has not been booted anywhere: the SDK moved from 19.3.3 to 21.4.0 (newer than any other profile here), `main` imports 143 functions the earlier build did not (among them `nn::chat`, NVN2 native images `nvnNativeImage*` / `nvnTextureInitializeFromNativeImage`, `nn::gs` native memory and sync, `nn::hid` mouse and Joy-Con mouse states), and subsdk1 is loaded now.
 - NVN2 variable-rate shading (`BindShadingRateImage`, `ShadingRateImagePalette`) and mesh shader draws (`DrawMeshTasks`), which Donkey Kong Bananza does not call.
 - Whether `render_cond` is needed; the 9 GB pool.
-- **Turnip v27.0.0-R3 (native mesh shaders) hangs in races (current, 2026-11-26):** on the Adreno 830 with R3's defaults the game hung twice (`MISC: GPU hang detected`); with `DM_VK_MESH_EMU=1` it matched Turnip v32. On a Turnip build that reports `VK_EXT_mesh_shader`, use `DM_VK_MESH_EMU=1` ([Custom GPU drivers](../../../android/README.md#custom-gpu-drivers)). Cause not known.
+- **Turnip v27.0.0-R3 (native mesh shaders) hangs in races (current, 2026-11-26):** on the AYN Odin 3 Ultra (Snapdragon 8 Elite / Adreno 830) with R3's defaults the game hung twice (`MISC: GPU hang detected`); with `DM_VK_MESH_EMU=1` it matched Turnip v32. On a Turnip build that reports `VK_EXT_mesh_shader`, use `DM_VK_MESH_EMU=1` ([Custom GPU drivers](../../../android/README.md#custom-gpu-drivers)). Cause not known.
 
 ## Found on this game
 
