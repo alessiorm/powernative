@@ -133,7 +133,8 @@ enum { I_CoreMask=0, I_PriorityMask=1, I_AliasAddr=2, I_AliasSize=3, I_HeapAddr=
        I_AslrAddr=12, I_AslrSize=13, I_StackAddr=14, I_StackSize=15, I_SysResTotal=16, I_SysResUsed=17,
        I_ProgramId=18, I_InitProcIdRange=19, I_UserExcAddr=20, I_TotalNonSys=21, I_UsedNonSys=22, I_IsApplication=23, I_FreeThreadCount=24,
        I_ThreadTickCount=25, I_IsSvcPermitted=26, I_IoRegionHint=27, I_AliasExtraSize=28,
-       I_RemoteAddr=29, I_RemoteSize=30, I_RemoteUsage0=31, I_RemoteUsage1=32, I_PageSize=33 };
+       I_RemoteAddr=29, I_RemoteSize=30, I_RemoteUsage0=31, I_RemoteUsage1=32, I_PageSize=33, I_TransferMemoryHint=34,
+       I_AddressSpaceSize=36, I_ShadowStackAddr=37, I_ShadowStackSize=38, I_ThreadTickCountDeprecated=0xf0000002u };
 
 static uint8_t g_seen[256];
 
@@ -1145,7 +1146,7 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         regs[0] = 0; return 0;
     }
     case 0x29: {  // GetInfo(out*, id, handle, subid) → x1 = value
-        uint64_t id = regs[1], v = 0;
+        uint32_t id = (uint32_t)regs[1]; uint64_t v = 0;
         switch (id) {
         // The cores the NPDM allows the process (profile core_mask; cores 0-2 without the key). A game sizes per-core tables from the highest core here and indexes them with
         // GetCurrentProcessorNumber, which answers the core a thread asked for: a mask smaller than the NPDM's makes those writes land past the table (The Duskbloods Network Test,
@@ -1193,7 +1194,17 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         // nn::os::GetRemoteMemoryUsage returns types 31 and 32. The SDK's only user is the GPU driver's boot (nv::InitializeGraphics → nn::gs::sdk::BootGraphicsSystem →
         // BootWithRemoteMemory), which the host's own nv::InitializeGraphics replaces (dm/gfx/hle_nv.c), so the process has no remote region and no remote memory (Donkey Kong Bananza)
         case I_RemoteAddr: case I_RemoteSize: case I_RemoteUsage0: case I_RemoteUsage1: v = 0; break;
-        default: { static uint8_t seen[64]; if (id < 64 && !seen[id]) { seen[id] = 1; LOG("[RED] svc GetInfo: unknown info type %llu (answered 0)", (unsigned long long)id); } v = 0; break; }
+        case I_ThreadTickCountDeprecated: v = 0; break;
+        case I_ResourceLimit: case I_IdleTick: case I_InitProcIdRange: case I_TransferMemoryHint:
+        case I_AddressSpaceSize: case I_ShadowStackAddr: case I_ShadowStackSize: {
+            static uint8_t seen[I_ShadowStackSize + 1];
+            if (!seen[id]) { seen[id] = 1; LOG("[RED] svc GetInfo: unimplemented info type %u (answered 0)", id); }
+            break;
+        }
+        default:
+            // Invalid info types fail before the kernel writes the value. The caller's x1 survives the SVC.
+            regs[0] = 0xf001;   // ResultInvalidEnumValue (kernel module 1, description 120)
+            return 0;
         }
         regs[0] = 0; regs[1] = v; return 0;
     }
