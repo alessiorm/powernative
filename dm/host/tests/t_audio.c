@@ -139,7 +139,7 @@ static int test_inflight_limit(void) {
     gbuf b[QMAX + 2] = {0};
     for (int i = 0; i < QMAX + 2; i++) {
         pcm[i][0] = (int16_t)(i + 1); pcm[i][1] = (int16_t)-(i + 1);
-        set_buf(&b[i], pcm[i], sizeof pcm[i], sizeof pcm[i]);
+        h_au_SetBuf(&b[i], pcm[i], sizeof pcm[i], sizeof pcm[i]);
     }
     for (int i = 0; i < QMAX; i++)
         if (!h_au_Append(out, &b[i])) { printf("FAIL inflight: append %d refused\n", i); h_au_Close(out); return 1; }
@@ -178,8 +178,20 @@ static int test_inflight_limit(void) {
     puts("AudioOut in-flight limit: 64-descriptor cap verified across wraparound, playback drain and Stop");
     return 0;
 }
+static int test_notify_worker_lifecycle(void) {
+    char out[64], event[64]; uint8_t param[16];
+    h_au_InitParam(param);
+    if (h_au_OpenDef0(out, param)) return 1;
+    int bad = ao(out)->notify_sem != NULL || atomic_load(&ao(out)->notify_run);
+    h_au_Close(out);
+    if (h_au_Open(out, event, NULL, param)) return 1;
+    bad |= ao(out)->notify_sem == NULL || !atomic_load(&ao(out)->notify_run);
+    h_au_Close(out);
+    if (bad) puts("FAIL AudioOut release worker lifetime");
+    return bad;
+}
 int main(void) {
-    if (test_master_volume() || test_surround_output() || test_output_lifetime() || test_inflight_limit()) return 1;
+    if (test_master_volume() || test_surround_output() || test_output_lifetime() || test_inflight_limit() || test_notify_worker_lifecycle()) return 1;
     char out[64], ev[64]; uint8_t prm[16]; gbuf b[3]; static int16_t pcm[3][4800 * 2];
     h_au_InitParam(prm);
     if (h_au_Open(out, ev, NULL, prm)) return 1;
