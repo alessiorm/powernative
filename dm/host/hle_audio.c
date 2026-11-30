@@ -762,11 +762,11 @@ HLE_FORCE("_ZN2nn5audio20AppendAudioOutBufferEPNS0_8AudioOutEPNS0_14AudioOutBuff
       if (df && b && b->ptr && b->size) fwrite(b->ptr, 1, (size_t)b->size, df); }
     pthread_mutex_lock(&a->m);
     uint32_t qt = atomic_load_explicit(&a->q_tail, memory_order_relaxed);
-    uint32_t qh = atomic_load_explicit(&a->q_head, memory_order_acquire);
-    int ok = qt - qh < QMAX;
+    uint32_t rr = atomic_load_explicit(&a->rel_head, memory_order_acquire);
+    int ok = qt - rr < QMAX;
     if (ok) { a->q[qt & (QMAX - 1)] = b; atomic_store_explicit(&a->q_tail, qt + 1, memory_order_release); }
     pthread_mutex_unlock(&a->m);
-    return ok;      // bool: false when the queue is full (the real device has a limit too)
+    return ok;      // bool: false when QMAX descriptors are already in flight (pending + unreleased)
 }
 HLE_FORCE("_ZN2nn5audio25GetReleasedAudioOutBufferEPNS0_8AudioOutE", "get a played buffer; NULL if none", gbuf *, h_au_Released, void *g) {
     aout *a = ao(g); gbuf *b = NULL;

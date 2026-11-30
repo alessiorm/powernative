@@ -123,8 +123,63 @@ static int test_master_volume(void) {
     puts("master volume: env init, scaling, SetAudioOutVolume composition, mute & clamp verified");
     return 0;
 }
+// Every accepted descriptor must have a guaranteed slot in the released queue: admission bounds total in-flight
+// descriptors (pending + unreclaimed released) to QMAX across uint32_t counter wraparound, playback drain and Stop.
+static int test_inflight_limit(void) {
+    uint32_t out[16] = {0}; uint8_t prm[16];
+    h_au_InitParam(prm);
+    if (h_au_OpenDef0(out, prm)) return 1;
+    aout *a = ao(out);
+    atomic_store(&a->state, STATE_STARTED);   // drive playback deterministically with pull()
+    uint32_t base = UINT32_MAX - 3;
+    atomic_store(&a->q_head, base); atomic_store(&a->q_tail, base);
+    atomic_store(&a->rel_head, base); atomic_store(&a->rel_tail, base);
+
+    int16_t pcm[QMAX + 2][2], played[QMAX * 2];
+    gbuf b[QMAX + 2] = {0};
+    for (int i = 0; i < QMAX + 2; i++) {
+        pcm[i][0] = (int16_t)(i + 1); pcm[i][1] = (int16_t)-(i + 1);
+        set_buf(&b[i], pcm[i], sizeof pcm[i], sizeof pcm[i]);
+    }
+    for (int i = 0; i < QMAX; i++)
+        if (!h_au_Append(out, &b[i])) { printf("FAIL inflight: append %d refused\n", i); h_au_Close(out); return 1; }
+    if (h_au_Append(out, &b[QMAX])) { puts("FAIL inflight: 65th pending append accepted"); h_au_Close(out); return 1; }
+
+    // Play all 64 frames without reclaiming: pending is 0, released is 64, so a 65th append must still be refused.
+    pull(a, (uint8_t *)played, QMAX * sizeof pcm[0]);
+    if (h_au_BufCount(out) != 0) { puts("FAIL inflight: pending count not drained"); h_au_Close(out); return 1; }
+    if (h_au_Append(out, &b[QMAX])) { puts("FAIL inflight: 65th append accepted while 64 released unreclaimed"); h_au_Close(out); return 1; }
+
+    // Reclaim one -> exactly one slot opens; Stop flushes the newly appended buffer into that slot without overflow.
+    if (h_au_Released(out) != &b[0]) { puts("FAIL inflight: first reclaim wrong descriptor"); h_au_Close(out); return 1; }
+    if (!h_au_Append(out, &b[QMAX])) { puts("FAIL inflight: append after one reclaim refused"); h_au_Close(out); return 1; }
+    if (h_au_Append(out, &b[QMAX + 1])) { puts("FAIL inflight: second append after one reclaim accepted"); h_au_Close(out); return 1; }
+    h_au_Stop(out);
+    for (int i = 1; i <= QMAX; i++) {
+        gbuf *r = h_au_Released(out);
+        if (r != &b[i]) { printf("FAIL inflight: stop reclaim %d wrong descriptor\n", i); h_au_Close(out); return 1; }
+    }
+    if (h_au_Released(out) != NULL) { puts("FAIL inflight: extra descriptor after stop drain"); h_au_Close(out); return 1; }
+
+    // Second pass: exercise full playback drain of 64 descriptors split across two 32-buffer pulls without reclaim.
+    atomic_store(&a->state, STATE_STARTED);
+    for (int i = 0; i < QMAX / 2; i++) if (!h_au_Append(out, &b[i])) { puts("FAIL inflight: half1 append"); h_au_Close(out); return 1; }
+    pull(a, (uint8_t *)played, (QMAX / 2) * sizeof pcm[0]);
+    for (int i = QMAX / 2; i < QMAX; i++) if (!h_au_Append(out, &b[i])) { puts("FAIL inflight: half2 append"); h_au_Close(out); return 1; }
+    if (h_au_Append(out, &b[QMAX])) { puts("FAIL inflight: 65th append accepted across half-played queue"); h_au_Close(out); return 1; }
+    pull(a, (uint8_t *)played, (QMAX / 2) * sizeof pcm[0]);
+    for (int i = 0; i < QMAX; i++) {
+        gbuf *r = h_au_Released(out);
+        if (r != &b[i]) { printf("FAIL inflight: drain reclaim %d wrong descriptor\n", i); h_au_Close(out); return 1; }
+    }
+    if (h_au_Released(out) != NULL) { puts("FAIL inflight: extra descriptor after playback drain"); h_au_Close(out); return 1; }
+
+    h_au_Close(out);
+    puts("AudioOut in-flight limit: 64-descriptor cap verified across wraparound, playback drain and Stop");
+    return 0;
+}
 int main(void) {
-    if (test_master_volume() || test_surround_output() || test_output_lifetime()) return 1;
+    if (test_master_volume() || test_surround_output() || test_output_lifetime() || test_inflight_limit()) return 1;
     char out[64], ev[64]; uint8_t prm[16]; gbuf b[3]; static int16_t pcm[3][4800 * 2];
     h_au_InitParam(prm);
     if (h_au_Open(out, ev, NULL, prm)) return 1;
