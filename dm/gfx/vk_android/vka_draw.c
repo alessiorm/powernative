@@ -667,7 +667,7 @@ static struct { vka_img *d; uint32_t dlv, w, h; uint64_t frame; } g_dfog;   // t
 static struct { uint64_t cser, dser; const vka_img *dp; uint32_t dlv, w, h; } g_dfog_c[8]; static uint64_t g_dfog_cfr; static int g_dfog_nc, g_dfog_lastc;
 static struct { uint64_t serial, frame; const vka_img *p; uint32_t dlv, w, h; } g_dfog_last;   // the last scene depth drawn with, by serial only: no reference outlives the frame (a pool finalize destroys the image whatever its references)
 static struct { float dist, ema_ms, cut; uint64_t last_g; int on; } g_dfog_dyn = {150.0f, 0.0f, 0.0f, 0, 0};
-static struct { uint32_t fresh, held, old, size, planes, other, redepth, logged, swap; } g_dfog_st;   // frames drawn with this frame's depth / a held one, and missed by reason (the "depth fog frames" line)
+static struct { uint32_t fresh, held, old, size, planes, other, redepth, logged, swap, pchg, pblip, pheld; float bn, bf; } g_dfog_st;   // frames drawn with this frame's depth / a held one, and missed by reason (the "depth fog frames" line)
 static uint64_t dfog_root(const vka_img *m) { return m->par ? m->par->serial : m->serial; }
 static void dfog_drop(void) { if (g_dfog.d) { vka_tex_drop(g_dfog.d); g_dfog.d = NULL; } }
 static int dfog_opacity(void) {
@@ -676,7 +676,9 @@ static int dfog_opacity(void) {
     return (DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_OOT_DYNAMIC_FOG", 0)) ? 100 : 0;
 }
 static _Atomic uint64_t g_dfog_planes;   // the main camera's near and far planes, two floats (dm_view_planes)
-void dm_view_planes(float n, float f) { uint32_t a, b; memcpy(&a, &n, 4); memcpy(&b, &f, 4); atomic_store_explicit(&g_dfog_planes, (uint64_t)b << 32 | a, memory_order_relaxed); }
+static _Atomic uint32_t g_dfog_pwr;     // writes that changed the planes (two projections writing in turn count every write)
+void dm_view_planes(float n, float f) { uint32_t a, b; memcpy(&a, &n, 4); memcpy(&b, &f, 4); uint64_t v = (uint64_t)b << 32 | a;
+    if (atomic_exchange_explicit(&g_dfog_planes, v, memory_order_relaxed) != v) atomic_fetch_add_explicit(&g_dfog_pwr, 1, memory_order_relaxed); }
 static VkPipeline g_dfog_pipe, g_dfog_cpipe; static VkPipelineLayout g_dfog_lay, g_dfog_clay; static VkDescriptorSetLayout g_dfog_dsl, g_dfog_cdsl; static VkSampler g_dfog_smp, g_dfog_nsmp;
 static VkImage g_dfog_nimg, g_dfog_avg; static VkDeviceMemory g_dfog_nmem, g_dfog_avgm; static VkImageView g_dfog_nv, g_dfog_avgv; static int g_dfog_tried, g_dfog_n_up;
 static uint64_t g_dfog_n, g_dfog_t0, g_dfog_day_last; static int g_dfog_anim_logged, g_dfog_day_logged;
@@ -939,8 +941,10 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
         }
     }
     if (g_dfog_st.fresh + g_dfog_st.held + g_dfog_st.old + g_dfog_st.size + g_dfog_st.planes >= 600) {
-        VLOG("depth fog frames: %u fresh, %u held, missed %u (no depth within %d frames) %u (size) %u (planes); mismatch %u (other pass), %u (second depth on the colour), depth changed %u; cut %.0f m, fog %.0f m",
-             g_dfog_st.fresh, g_dfog_st.held, g_dfog_st.old, hold, g_dfog_st.size, g_dfog_st.planes, g_dfog_st.other, g_dfog_st.redepth, g_dfog_st.swap, g_dfog_dyn.cut, g_dfog_dyn.dist);
+        VLOG("depth fog frames: %u fresh, %u held, missed %u (no depth within %d frames) %u (size) %u (planes); mismatch %u (other pass), %u (second depth on the colour), depth changed %u; cut %.0f m, fog %.0f m; "
+             "planes changed %u, one-frame %u (last %.3f..%.1f), held %u, game writes %u",
+             g_dfog_st.fresh, g_dfog_st.held, g_dfog_st.old, hold, g_dfog_st.size, g_dfog_st.planes, g_dfog_st.other, g_dfog_st.redepth, g_dfog_st.swap, g_dfog_dyn.cut, g_dfog_dyn.dist,
+             g_dfog_st.pchg, g_dfog_st.pblip, g_dfog_st.bn, g_dfog_st.bf, g_dfog_st.pheld, atomic_exchange_explicit(&g_dfog_pwr, 0, memory_order_relaxed));
         uint32_t lg = g_dfog_st.logged; memset(&g_dfog_st, 0, sizeof g_dfog_st); g_dfog_st.logged = lg;
     }
     if (op <= 0 || op > 100 || !d || age > (uint64_t)hold) { if (op > 0 && op <= 100) g_dfog_st.old++; dfog_drop(); return; }
@@ -949,7 +953,16 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
         vka_tex_id_vkfmt(src_tid) != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || src->w != g_dfog.w || src->h != g_dfog.h) { g_dfog_st.size++; dfog_drop(); return; }
     VkPipeline p = dfog_pipeline();
     if (!p) { dfog_drop(); return; }
-    uint64_t pl = atomic_load_explicit(&g_dfog_planes, memory_order_relaxed); uint32_t pa = (uint32_t)pl, pb = (uint32_t)(pl >> 32); float n, f; memcpy(&n, &pa, 4); memcpy(&f, &pb, 4);
+    uint64_t pl = atomic_load_explicit(&g_dfog_planes, memory_order_relaxed);
+    // The planes are the game thread's newest, not the drawn frame's: a value seen one frame only (A B A) is another projection's or a race (M12/M13 flicker, haze gone for one
+    // frame). DM_VK_DEPTH_FOG_PLANES_HOLD=1 (live, default 0): a new value is taken the frame after it first shows, a one-frame value never; the log line counts both ways
+    static uint64_t pl_prev, pl_prev2, pl_used, pl_cand;
+    if (pl != pl_prev) g_dfog_st.pchg++;
+    if (pl == pl_prev2 && pl != pl_prev) { g_dfog_st.pblip++; memcpy(&g_dfog_st.bn, &pl_prev, 4); uint32_t bb = (uint32_t)(pl_prev >> 32); memcpy(&g_dfog_st.bf, &bb, 4); }
+    pl_prev2 = pl_prev; pl_prev = pl;
+    if (VKA_ENV("DM_VK_DEPTH_FOG_PLANES_HOLD", 0) && pl_used && pl != pl_used && pl != pl_cand) { pl_cand = pl; pl = pl_used; g_dfog_st.pheld++; }
+    else { pl_used = pl; pl_cand = 0; }
+    uint32_t pa = (uint32_t)pl, pb = (uint32_t)(pl >> 32); float n, f; memcpy(&n, &pa, 4); memcpy(&f, &pb, 4);
     if (!(n > 0 && f > n)) { VRED_ONCE("depth fog: no camera planes from the game (only Ocarina of Time's camera hook gives them): not drawn"); g_dfog_st.planes++; dfog_drop(); return; }
     uint32_t w = src->w, h = src->h;
     VkImageView cv = vka_view(src, src->f.view ? src->f.view : src->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, NULL);
