@@ -1136,8 +1136,33 @@ def capture_glslc(repo, dirs, pkg_ver, patched, work, env, logs, g):
 UE_DECODE_SECS = 300   # the longest Oodle decode run: Octopath Traveler 0's 10,596 shaders take about 10 s, the boot up to nnMain included
 
 
-def ue_stamp(d):   # what an extraction's decoded shader archives were made from: its paks and IoStore TOCs (paths and sizes)
-    return ''.join(f'{p.relative_to(rfs.source(d))}\t{p.stat().st_size}\n' for p in sorted([*(rfs.source(d)).rglob('*.pak'), *(rfs.source(d)).rglob('*.utoc')]))
+def ue_stamp(d, repo=None):
+    """Fingerprint the complete decode input set before reusing or publishing shaders."""
+    repo = Path(repo) if repo is not None else Path(__file__).resolve().parents[1]
+    d = Path(d)
+    source = rfs.source(d)
+    import romfs_image
+
+    def identity(path):
+        try: return romfs_image.file_identity(path)
+        except FileNotFoundError: return None
+
+    if rfs.is_image(source):
+        inputs = {'image': identity(source)}
+    else:
+        source = Path(source)
+        files = {}
+        for path in source.rglob('*'):
+            name = path.name.casefold()
+            if path.is_file() and (name.endswith(('.pak', '.utoc', '.ucas')) or
+                                   name.startswith('manifest_') and name.endswith('.txt')):
+                files[path.relative_to(source).as_posix()] = identity(path)
+        inputs = {'loose': files}
+    tools = python_tool_files(repo, 'dm/gfx/tools/uepak.py', ('dm/gfx/tools', 'dm/tools'))
+    decoder = repo / 'dm/host/hle_oodle.c'
+    inputs['decoder'] = fingerprint(('files', [*tools, decoder]))
+    inputs['main'] = identity(d / 'ExeFS/main')
+    return 'ue-archives-v3\n' + json.dumps(inputs, separators=(',', ':'), sort_keys=True) + '\n'
 
 
 def decode_ue_shaders(repo, dirs, pkg_ver, patched, work, env, logs, g):
@@ -1148,7 +1173,13 @@ def decode_ue_shaders(repo, dirs, pkg_ver, patched, work, env, logs, g):
     which uepak.py decodes itself, so such a game needs no host run here. Unreal Engine 5.6 (FINAL FANTASY RESONANCE) keeps its shader libraries in the IoStore container instead, two layers
     of Oodle (container blocks, then each shader group): uepak.py reads them through the game's Oodle in the host's tool mode (uepak.OodleHost), with no boot. A folder whose stamp matches its paks is reused"""
     sys.path.insert(0, str(repo / 'dm/gfx/tools')); import uepak
-    todo = {v: d for v, d in dirs.items() if not ((d / 'ue_shaders/stamp').exists() and (d / 'ue_shaders/stamp').read_text() == ue_stamp(d))}
+    stamps = {v: ue_stamp(d, repo) for v, d in dirs.items()}
+    todo = {}
+    for v, d in dirs.items():
+        stamp = d / 'ue_shaders/stamp'
+        try: valid = stamp.is_file() and stamp.read_text() == stamps[v]
+        except OSError: valid = False
+        if not valid: todo[v] = d
     PROG.stage('UE shader decode')
     if not todo:
         say(f'reusing the decoded shader archives: {", ".join(str(d / "ue_shaders") for d in dirs.values())}')
@@ -1184,7 +1215,12 @@ def decode_ue_shaders(repo, dirs, pkg_ver, patched, work, env, logs, g):
                 PROG.say(f'---- last lines of {log} ----\n' + ''.join(collections.deque(open(log, errors='replace'), maxlen=20)).rstrip('\n'))
                 raise BuildError(f'the Oodle decode run stopped with exit {rc} (host output: {log})')
         out = d / 'ue_shaders.partial'; rmtree(out)
-        uepak.finish(str(jd), str(out)); (out / 'stamp').write_text(ue_stamp(d))
+        uepak.finish(str(jd), str(out))
+        if ue_stamp(d, repo) != stamps[v]:
+            rmtree(out); rmtree(jd); rmtree(rd)
+            PROG.end(ok=False)
+            raise BuildError(f'{v}: Unreal shader inputs changed while decoding; run again when inputs are stable')
+        (out / 'stamp').write_text(stamps[v])
         swap_in(out, d / 'ue_shaders'); rmtree(jd); rmtree(rd); total += n + sum(x['shaders'] for x in listing if x['compression'] == 'IoStore, decoded')
     PROG.end(f'{total:,} shaders in {hms(time.time() - t0)}')
 
