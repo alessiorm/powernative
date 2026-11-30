@@ -4,7 +4,8 @@
 // The camera's parameter object (0x238 bytes, built by main+0x117f750, vtable main+0x4b42038, registered by main+0x10c05b0) has, by its field visitor main+0x2d75290
 // (vtable slot +0x90; one call per field with its name): PlayerAlphaFadeDist +0x1a8 (default 0.5), ...ForBow +0x1ac (1.8), ...ForClimb +0x1b0 (0.7), ...ForEvent +0x1b4 (0.3),
 // ...ForTalkNear +0x1b8 (0.3), PlayerAlphaOutDist +0x1bc (0.25): Link fades out between the fade distance and the out distance from the camera. While he is part transparent
-// his model takes the dithered path (gsys's p_dither_alpha), which turns off the PowerVR's hidden surface removal for his large shader; fully drawn or fully gone is fast.
+// the frame rate drops (his pixel shader 7d5f72d617cb0dc7 multiplies its alpha by a constant buffer value, then the pipeline's alpha test or blending; which of the two is open),
+// fully drawn or fully gone is fast.
 //
 // The gate (patches.py OBS row, OBS_OOT_LINKFADE) sits on the visitor's epilogue (main+0x2d769c0, `ldp x20,x19,[sp,#0x80]`; every path passes it), after the game's data
 // has filled the fields; x20 the object. With DM_OOT_LINK_FADE=hard each fade distance but the bow's becomes the out distance + 0.01, so the ramp is 1 cm long: Link is drawn
