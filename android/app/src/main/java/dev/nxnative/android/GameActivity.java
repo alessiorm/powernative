@@ -780,6 +780,25 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private Map<String, String> rFacts;
     private List<Readiness.Check> rChecks;
 
+    /** Make a package's raw control data available to the native save services, when supplied. */
+    private File packedControl(File game, Pack pack, File temp) throws IOException {
+        if (!Nup.isNup(game)) return null;
+        String version = pack.gameVersion(game);
+        String selector = version.equals("0") ? "base" : "update/" + version;
+        for (String pick : new String[] {selector, "base"}) {
+            Nup packageFile = Nup.open(Nup.holder(game, pick));
+            Nup.Pkg entry = packageFile.find(pick);
+            if (entry == null) continue;
+            Nup.Node control = packageFile.lookup(entry, "control/control.nacp");
+            if (control == null) control = packageFile.lookup(entry, "control.nacp");
+            if (control == null || control.dir || control.size != 0x4000 || control.extentSize > 0x8000) continue;
+            File out = new File(temp, "control.nacp");
+            java.nio.file.Files.write(out.toPath(), packageFile.read(control, -1));
+            return out;
+        }
+        return null;
+    }
+
     private void start() {
         String id = getIntent().getStringExtra("title_id"), name = getIntent().getStringExtra("name");
         bootName = name != null && !name.isEmpty() ? name : String.valueOf(id);
@@ -810,6 +829,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             // its temp, logs and host are its own. So every start of it (the card's edition switch, a frontend, a shortcut) plays the same save
             String saveId = pack.application.isEmpty() ? id : pack.application;
             File save = saveDir(files, game, saveId), temp = mkdirs(new File(files, "temp/" + id)), root = mkdirs(new File(files, "root"));
+            File control = null;
+            try { control = packedControl(game, pack, temp); }
+            catch (IOException e) { Native.note("[RED] control.nacp could not be read: " + e.getMessage()); }
             // The DLC links live in internal app storage: the external files folder is shared storage (FUSE), which refuses symbolic links (errno not yet confirmed on a phone; a refused link is now a [RED] line), so
             // every link failed there and no game saw its DLC (docs/reference/packing.md "DLC links in shared storage"). Their targets stay where they are
             File aoc = aocLinks(mkdirs(new File(getFilesDir(), "aoc/" + id)), game, pack, nupFd);
@@ -821,6 +843,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                     "DM_ROMFS=" + romfs, "DM_SAVE=" + save, "DM_TEMP=" + temp, "DM_ROOT=" + root, "DM_AOC_DIR=" + aoc,
                     "HOME=" + files, "TMPDIR=" + getCacheDir(), "DM_BUILD_COMMIT=" + BuildConfig.NX_COMMIT,
                     "DM_CTL=" + new File(files, "ctl.txt"), "NX_EXIT_RECORD=" + ExitWatch.record(this)));   // live control lines (android/TESTING.md "Live control", android/tools/nxctl.sh); DM_CTL= in env.txt turns it off
+            if (control != null) env.add("DM_CONTROL_NACP=" + control);
             // The shader layer lives in the pack (shaders/layer, kept between runs: LayerDir); a pack folder that cannot take it leaves the host's own place, DM_TEMP/shader_layer
             layerRoot = LayerDir.resolve(packDir, temp);
             runLayer = ShaderLibs.layerCovers(id, Prefs.layerEnv(this, id));   // the switch as the host gets it (DM_VK_LAYER=0 while Shaders while playing is off or in the player's lines; a Switch 2 title only)
@@ -1155,7 +1178,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
 
     /** Environment keys only the launcher sets: a line of env.txt, env-<id>.txt or the game's own lines that names one is refused (DM_SAVE: see allowSave) */
-    static final java.util.Set<String> PROTECTED = new java.util.HashSet<>(java.util.Arrays.asList("DM_SAVE", "DM_ROMFS", "DM_TEMP", "DM_ROOT", "DM_AOC_DIR", "DM_VK_LAYER_DIR", "HOME"));
+    static final java.util.Set<String> PROTECTED = new java.util.HashSet<>(java.util.Arrays.asList("DM_SAVE", "DM_ROMFS", "DM_CONTROL_NACP", "DM_TEMP", "DM_ROOT", "DM_AOC_DIR", "DM_VK_LAYER_DIR", "HOME"));
     private final List<String> refused = new ArrayList<>();
     private String testSave;   // DM_SAVE from env-<id>.txt in the test app: a test run's own save folder (a copied seed), never the user's
 
