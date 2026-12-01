@@ -12,6 +12,27 @@ SDK calls and system services the host answers (`dm/host/hle_*.c`). Each entry: 
 - **Found on:** [Super Mario Galaxy](../../dm/games/010099C022B96000/README.md) (SDK 18): `nn::hid::InitializeTouchScreen(int, int)`, the SDK 18 overload of the hooked `InitializeTouchScreen()`; [Super Mario Odyssey](../../dm/games/0100000000010000/README.md) (SDK 7): `account::OpenPreselectedUser`, then `bcat::Initialize`, then `audio::AcquireAudioDeviceSwitchNotification`, and a null read in `account::GetLastOpenedUser`.
 - **Note:** the same abort from other services: `ec::InitializeForShopServiceAccessors` ([Shop service accessors](#shop-service-accessors)), `pctl::IsFreeCommunicationAvailable` ([Parental controls and free communication](#parental-controls-and-free-communication)), `oe::FinishStartupLogo` ([The startup logo](#the-startup-logo)), `hid::VibrationNode::Update` ([Vibration values flushed by the SDK's vibration graph](#vibration-values-flushed-by-the-sdks-vibration-graph)), `audio::GetAudioDeviceOutputVolume` ([Audio device output volume and names](audio.md#audio-device-output-volume-and-names)), `capsrv::InitializeForApplication` ([Album calls fail with no album](#album-calls-fail-with-no-album)), `settings::LanguageCode` ([Language codes](#language-codes)), and the rest of this file.
 
+### Local BCAT delivery cache
+
+- **Symptom:** The BCAT mount fails and the game sees no delivered files.
+- **Cause:** BCAT uses a cache owned by the application. Its files are separate from RomFS and from account and device saves.
+- **Fix:** `hle_fs.c` serves `DM_BCAT_DIR` as a read-only directory of delivery directories. It supplies local sync results, file reads and directory entries with sizes and digests. On Android, [Importing BCAT](../../android/README.md#importing-bcat) installs the data for the next launch.
+- **Found on:** [Pokémon Legends: Z-A](../../dm/games/0100F43008C44000/README.md#local-mystery-gift) imports the delivery cache directory and file APIs.
+
+### Older SDK network request blocks local BCAT
+
+- **Symptom:** Get via internet returns to the menu before the game can read the imported card.
+- **Cause:** Older SDKs use `nifm::HandleNetworkRequestResult` before checking network availability, and read total and transferred byte counts during BCAT sync.
+- **Fix:** Return an evaluated network result for the local account on builds with a matching `local_bcat` row and gift bundle. A sync against the existing cache transfers zero bytes.
+- **Found on:** The older SDK BCAT path.
+
+### NPLN IssueToken returns an empty message
+
+- **Symptom:** Legends: Arceus aborts when opening **Get via Internet** after the in-process service answers `Auth/IssueToken`.
+- **Cause:** that RPC returns a `Token` in field 1. The service handled `IssuePrearrangedUserToken`, whose response places the user in field 1 and the token in field 2. The unhandled call gave the game an empty user resource name.
+- **Fix:** write the local token in field 1 for `Auth/IssueToken` and preserve the prearranged response. A profile with a local gift bundle can route its login hostname to this in-process service.
+- **Found on:** [Pokémon Legends: Arceus](../../dm/games/01001F5010DFA000/README.md) 1.1.1. See the [NPLN auth schema](https://github.com/kinnay/NintendoClients/wiki/Auth-Service#issuetoken).
+
 ### SDK 3.6.0 answered as SDK 4
 
 - SDK 3.6.0 booted to its frame loop with the provisional profile as generated and no host change: the services, the NVN API version (53, as for every SDK up to 10), the audio output and the heap all answered as for SDK 4.

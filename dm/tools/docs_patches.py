@@ -68,6 +68,9 @@ def payoff(gap):   # the Gaps order: open gaps, then blocked, kept and unreviewe
 
 # The host's build-keyed rows: (table, the start of the row's label ('' = any), main build ('' = any), entry); the first that fits classifies a row
 HOST_BINDING = [
+    ('', '', 'b1f12fd919eae86ab8a978317677e64b', {'what': "Z-A's local Mystery Gift login completion", 'now': 'build', 'goal': 'game', 'purpose': 'runtime',
+     'why': "the game's own request runs a publisher login before BCAT and the state and success branch are fixed for this build",
+     'checked': 'original words and completion branch in Z-A 2.0.2; gameplay verification open'}),
     ('', '', 'e0f3ccfaf50065ae4ea01eb5aeb13b1a', {'what': 'Ocarina of Time camera and 2D layer aspect callback, and foliage distance and fog callbacks, in main v131072', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
      'why': "the aspect callback reads sead's PerspectiveProjection fields, the same in every title of this engine, but its eight gates (five cameras, the HUD canvas, the movie viewport and the save picture) are fixed addresses of this build; the foliage callback's six gates are loads of the foliage update of this build, the fog callback's two gates the scene manager's loads of its sky in this build",
      'blocked': 'one build on hand; the projection reads are plain sead code a function fingerprint could find'}),

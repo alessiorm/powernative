@@ -31,7 +31,16 @@ HLE_FORCE("_ZN2nn4nifm22IsNetworkRequestOnHoldEv", "offline: on hold for the fir
     return h > 0;
 }
 // DM_ONLINE=1 (hle.h dm_online): the network is available and has a private address; no socket works, so nothing leaves the host
-HLE_FORCE("_ZN2nn4nifm18IsNetworkAvailableEv", "offline: the network is unavailable (online with DM_ONLINE=1)", int, h_nifm_Available, void) { NET_TRACE("nifm::IsNetworkAvailable -> %d", dm_online()); return dm_online(); }
+HLE_FORCE("_ZN2nn4nifm18IsNetworkAvailableEv", "connection status for local Mystery Gift and in-host online services", int, h_nifm_Available, void) {
+    int available = dm_bcat_local_gifts() || dm_online();
+    NET_TRACE("nifm::IsNetworkAvailable -> %d", available);
+    return available;
+}
+HLE_FORCE("_ZN2nn4nifm26HandleNetworkRequestResultEv", "result of an evaluated network request (older SDK)", Result, h_nifm_RequestResult, void) {
+    Result result = (dm_bcat_local_gifts() || dm_online()) ? RES_OK : RES_FAIL;
+    NET_TRACE("nifm::HandleNetworkRequestResult -> %#x", result);
+    return result;
+}
 // Returns bool (`and w0, w0, #1`, Metroid Dread's sdk+0x336210): whether the system's network screen resolved the error
 HLE_FORCE("_ZN2nn4nifm31HandleNetworkRequestErrorResultEv", "offline: not resolved, shows no system network screen", unsigned, h_nifm_HandleErr, void) { return 0; }
 HLE_FORCE("_ZN2nn4nifm26GetCurrentPrimaryIpAddressEPNS_6socket6InAddrE", "offline: no IP (192.168.1.2 with DM_ONLINE=1)", Result, h_nifm_GetIp, uint32_t *a) {

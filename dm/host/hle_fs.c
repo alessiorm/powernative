@@ -1909,48 +1909,336 @@ HLE_FORCE("_ZN2nn2fs26SetPriorityOnCurrentThreadENS0_8PriorityE", "fsp-srv; file
 HLE_FORCE("_ZN2nn2fs6detail18IsEnabledAccessLogEj", "fsp-srv; access log always off (returns bool)", unsigned, h_fs_AccessLogMask, unsigned mask) { (void)mask; return 0; }
 HLE_FORCE("_ZN2nn2fs6detail18IsEnabledAccessLogEv", "fsp-srv; access log always off (returns bool)", unsigned, h_fs_AccessLog, void) { return 0; }
 
-// ---------- bcat: the delivery cache, data the publisher's server delivers to the console (nn::bcat). The host has no delivery: the cache is a host folder the user fills,
-// DM_BCAT_DIR (default <DM_ROOT>/bcat/<program ID>), holding <directory>/<file> as the game names them. With the folder a sync reports done and the files are read from it;
-// without it mounting fails ("nothing delivered", as before: Super Mario Odyssey skips its news) and a sync ends in bcat's "internet request denied" (2122-0008), the result
-// the SDK's own code gave on this host. The Duskbloods Network Test reads its parameter file from there (Regulation/regulation_nt_1_0.bin) and does not start an online
-// session without it ("Failed to retrieve latest calibrations") ----------
-#define BCAT_MOUNT "dmbcat"
-#define RES_BCAT_DENIED 0x107Au   // bcat module 122, description 8
-static const char *bcat_dir(char *b, size_t n) {
-    const char *v = getenv("DM_BCAT_DIR");
-    if (v && *v) return v;
-    snprintf(b, n, "%s%s/bcat/%016llX", getenv("DM_ROOT") ?: getenv("HOME"), getenv("DM_ROOT") ? "" : "/dm-work", (unsigned long long)DM_GAME_PROGRAM_ID); return b;
+// BCAT is a title's read-only delivery cache. The guest uses fixed-size directory and file names
+// and sees the imported payloads, independent of its account and device saves.
+#define BCAT_NAME_SIZE 32
+#define RES_BCAT_DENIED 0x107Au      // 2122-0008: internet request denied
+typedef struct { char name[BCAT_NAME_SIZE]; int64_t size; uint8_t digest[16]; } bcat_entry;
+_Static_assert(sizeof(bcat_entry) == 0x38, "BCAT directory entry ABI");
+
+static int bcat_root(void) {
+    const char *dir = getenv("DM_BCAT_DIR");
+    char path[PATH_MAX];
+    if (!dir || !*dir) {
+        const char *root = getenv("DM_ROOT"), *home = getenv("HOME");
+        if (!root && !home) return -1;
+        int n = snprintf(path, sizeof path, "%s%s/bcat/%016llX", root ? root : home,
+                         root ? "" : "/dm-work", (unsigned long long)DM_GAME_PROGRAM_ID);
+        if (n < 0 || (size_t)n >= sizeof path) return -1;
+        dir = path;
+    }
+    return open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 }
-static int bcat_have(void) { char b[1100]; struct stat st; return !stat(bcat_dir(b, sizeof b), &st) && S_ISDIR(st.st_mode); }
-HLE_FORCE("_ZN2nn4bcat25MountDeliveryCacheStorageEv", "mount the delivery cache → DM_BCAT_DIR (fails without the folder: nothing delivered)", Result, h_bcat_Mount, void) {
-    static atomic_int done; char b[1100];
-    if (!bcat_have()) return RES_FAIL;
-    if (atomic_exchange(&done, 1)) return RES_OK;
-    LOG("bcat: delivery cache → %s", bcat_dir(b, sizeof b));
-    return mount(BCAT_MOUNT, bcat_dir(b, sizeof b), 1);
+
+static int bcat_component(const char *name, size_t len, int directory) {
+    if (!len || len >= BCAT_NAME_SIZE || name[len - 1] == '.') return 0;
+    for (size_t i = 0; i < len; i++) {
+        char c = name[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '_' || c == '-' || (!directory && c == '.')) continue;
+        return 0;
+    }
+    return 1;
 }
-HLE_FORCE("_ZN2nn4bcat27UnmountDeliveryCacheStorageEv", "unmount the delivery cache (the host keeps its mount)", void, h_bcat_Unmount, void) {}
-// A sync: nothing to fetch, done at once. DeliveryCacheProgress is the SDK's object; the host keeps nothing in it
-HLE_FORCE("_ZN2nn4bcat24RequestSyncDeliveryCacheEPNS0_21DeliveryCacheProgressE", "delivery cache sync: done at once (the cache is DM_BCAT_DIR)", Result, h_bcat_Sync, void *progress) {
-    (void)progress; LOG("bcat: RequestSyncDeliveryCache: %s", bcat_have() ? "the delivery cache folder is there, done" : "no delivery cache folder, internet request denied"); return RES_OK; }
-HLE_FORCE("_ZN2nn4bcat21DeliveryCacheProgressC1Ev", "delivery cache progress (host: no state)", void, h_bcat_ProgCtor, void *self) { (void)self; }
-HLE_FORCE("_ZN2nn4bcat21DeliveryCacheProgressD1Ev", "delivery cache progress (host: no state)", void, h_bcat_ProgDtor, void *self) { (void)self; }
-HLE_FORCE("_ZN2nn4bcat21DeliveryCacheProgress6UpdateEv", "delivery cache progress (host: no state)", void, h_bcat_ProgUpdate, void *self) { (void)self; }
-HLE_FORCE("_ZNK2nn4bcat21DeliveryCacheProgress9GetStatusEv", "delivery cache progress: done (DeliveryCacheProgressStatus_Done)", int, h_bcat_ProgStatus, const void *self) { (void)self; return 9; }
-HLE_FORCE("_ZNK2nn4bcat21DeliveryCacheProgress9GetResultEv", "delivery cache progress: success with a delivery cache folder, else internet request denied", Result, h_bcat_ProgResult, const void *self) {
-    (void)self; return bcat_have() ? RES_OK : RES_BCAT_DENIED; }
-// DeliveryCacheFile: the host keeps the open file's handle in the object's first 8 bytes (the SDK's own members are not used: every method is taken over)
-HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFileC1Ev", "delivery cache file (host: its handle in the object)", void, h_bcat_FileCtor, uint64_t *self) { *self = 0; }
-HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFileD1Ev", "delivery cache file: closes an open file", void, h_bcat_FileDtor, uint64_t *self) { if (*self) { h_fs_CloseFile(*self); *self = 0; } }
-HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile4OpenEPKc", "delivery cache file <directory>/<file> → DM_BCAT_DIR", Result, h_bcat_FileOpen, uint64_t *self, const char *path) {
-    char p[1100]; uint64_t h = 0;
-    if (!path || strstr(path, "..")) return RES_PATH_NOT_FOUND;
-    snprintf(p, sizeof p, BCAT_MOUNT ":/%s", path);
-    Result r = h_fs_OpenFile(&h, p, MODE_READ);
-    LOG("bcat: DeliveryCacheFile::Open(%s) → %#x", path, r);
-    if (r == RES_OK) *self = h;
-    return r;
+
+static int bcat_open_dir(const char *name, size_t len) {
+    if (!bcat_component(name, len, 1)) return -1;
+    int root = bcat_root();
+    if (root < 0) return -1;
+    char part[BCAT_NAME_SIZE] = {0};
+    memcpy(part, name, len);
+    int fd = openat(root, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    close(root);
+    return fd;
 }
-HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile4ReadEPmlPvm", "delivery cache file read", Result, h_bcat_FileRead, uint64_t *self, size_t *out, int64_t off, void *buf, size_t sz) { return h_fs_ReadFile(out, *self, off, buf, sz); }
-HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile7GetSizeEv", "delivery cache file size", int64_t, h_bcat_FileSize, uint64_t *self) { int64_t n = 0; return h_fs_GetFileSize(&n, *self) == RES_OK ? n : 0; }
-HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile5CloseEv", "delivery cache file close", void, h_bcat_FileClose, uint64_t *self) { if (*self) { h_fs_CloseFile(*self); *self = 0; } }
+
+// BCAT uses the MD5 of the payload for its directory entries.
+static void bcat_md5_block(uint32_t hash[4], const uint8_t block[64]) {
+    static const uint32_t k[64] = {
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+    };
+    static const unsigned shifts[4][4] = {{7, 12, 17, 22}, {5, 9, 14, 20}, {4, 11, 16, 23}, {6, 10, 15, 21}};
+    uint32_t words[16];
+    memcpy(words, block, sizeof words);   // the host targets are little-endian
+    uint32_t a = hash[0], b = hash[1], c = hash[2], d = hash[3];
+    for (unsigned i = 0; i < 64; i++) {
+        uint32_t f;
+        unsigned j;
+        switch (i / 16) {
+        case 0: f = (b & c) | (~b & d); j = i; break;
+        case 1: f = (d & b) | (~d & c); j = 5 * i + 1; break;
+        case 2: f = b ^ c ^ d; j = 3 * i + 5; break;
+        default: f = c ^ (b | ~d); j = 7 * i; break;
+        }
+        uint32_t x = a + f + k[i] + words[j % 16];
+        unsigned s = shifts[i / 16][i % 4];
+        a = d; d = c; c = b; b += (x << s) | (x >> (32 - s));
+    }
+    hash[0] += a; hash[1] += b; hash[2] += c; hash[3] += d;
+}
+
+static int bcat_md5(int fd, uint8_t digest[16]) {
+    uint32_t hash[4] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476};
+    uint8_t buf[4096];
+    off_t off = 0;
+    size_t tail = 0;
+    for (;;) {
+        ssize_t n = pread(fd, buf + tail, sizeof buf - tail, off);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return -1;
+        if (!n) break;
+        off += n;
+        size_t used = tail + (size_t)n, full = used & ~(size_t)63;
+        for (size_t i = 0; i < full; i += 64) bcat_md5_block(hash, buf + i);
+        tail = used - full;
+        memmove(buf, buf + full, tail);
+    }
+    size_t padded = tail < 56 ? 64 : 128;
+    memset(buf + tail, 0, padded - tail);
+    buf[tail] = 0x80;
+    uint64_t bits = (uint64_t)off * 8;
+    memcpy(buf + padded - 8, &bits, 8);
+    for (size_t i = 0; i < padded; i += 64) bcat_md5_block(hash, buf + i);
+    memcpy(digest, hash, 16);
+    return 0;
+}
+
+HLE_FORCE("_ZN2nn4bcat10InitializeEv", "initialize local BCAT storage", void, h_bcat_Init, void) {}
+HLE_FORCE("_ZN2nn4bcat25MountDeliveryCacheStorageEv", "open the title's local delivery cache", Result, h_bcat_Mount, void) {
+    int fd = bcat_root();
+    if (fd < 0) return RES_FAIL;
+    close(fd);
+    return RES_OK;
+}
+HLE_FORCE("_ZN2nn4bcat27UnmountDeliveryCacheStorageEv", "release the local delivery cache", void, h_bcat_Unmount, void) {}
+HLE_FORCE("_ZN2nn4bcat21DeliveryCacheProgressC1Ev", "initialize BCAT sync progress", void, h_bcat_ProgCtor, Result *self) {
+    *self = RES_BCAT_DENIED;
+}
+HLE_FORCE("_ZN2nn4bcat21DeliveryCacheProgressD1Ev", "release BCAT sync progress", void, h_bcat_ProgDtor, Result *self) { (void)self; }
+HLE_FORCE("_ZN2nn4bcat24RequestSyncDeliveryCacheEPNS0_21DeliveryCacheProgressE", "resolve BCAT sync from the local cache", Result, h_bcat_Sync, Result *progress) {
+    *progress = h_bcat_Mount() == RES_OK ? RES_OK : RES_BCAT_DENIED;
+    return RES_OK;
+}
+HLE_FORCE("_ZN2nn4bcat24RequestSyncDeliveryCacheEPNS0_21DeliveryCacheProgressEPKc", "resolve BCAT directory sync from the local cache",
+          Result, h_bcat_SyncDir, Result *progress, const char *name) {
+    int fd = name ? bcat_open_dir(name, strnlen(name, BCAT_NAME_SIZE)) : -1;
+    *progress = fd < 0 ? RES_BCAT_DENIED : RES_OK;
+    if (fd >= 0) close(fd);
+    return RES_OK;
+}
+HLE_FORCE("_ZN2nn4bcat21DeliveryCacheProgress6UpdateEv", "local BCAT sync completes when requested", void, h_bcat_ProgUpdate, void *self) { (void)self; }
+HLE_FORCE("_ZNK2nn4bcat21DeliveryCacheProgress9GetStatusEv", "local BCAT sync status: Done", int, h_bcat_ProgStatus, const void *self) { (void)self; return 9; }
+HLE_FORCE("_ZNK2nn4bcat21DeliveryCacheProgress9GetResultEv", "local BCAT sync result", Result, h_bcat_ProgResult, const Result *self) { return *self; }
+HLE_FORCE("_ZNK2nn4bcat21DeliveryCacheProgress13GetWholeTotalEv", "bytes to download for local BCAT sync", int64_t, h_bcat_ProgTotal, const void *self) {
+    (void)self;
+    return 0;
+}
+HLE_FORCE("_ZNK2nn4bcat21DeliveryCacheProgress18GetWholeDownloadedEv", "bytes downloaded by local BCAT sync", int64_t, h_bcat_ProgDownloaded, const void *self) {
+    return h_bcat_ProgTotal(self);
+}
+
+HLE_FORCE("_ZN2nn4bcat31EnumerateDeliveryCacheDirectoryEPiPNS0_13DirectoryNameEi", "list the title's delivery directories",
+          Result, h_bcat_Enumerate, int *out, char (*names)[BCAT_NAME_SIZE], int capacity) {
+    *out = 0;
+    int fd = bcat_root();
+    if (fd < 0) return RES_PATH_NOT_FOUND;
+    DIR *dir = fdopendir(fd);
+    if (!dir) { close(fd); return RES_FAIL; }
+    struct dirent *e;
+    while (*out < capacity && (e = readdir(dir))) {
+        size_t n = strlen(e->d_name);
+        struct stat st;
+        if (!bcat_component(e->d_name, n, 1) ||
+            fstatat(fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) || !S_ISDIR(st.st_mode)) continue;
+        memset(names[*out], 0, BCAT_NAME_SIZE);
+        memcpy(names[(*out)++], e->d_name, n);
+    }
+    closedir(dir);
+    return RES_OK;
+}
+
+HLE_FORCE("_ZN2nn4bcat22DeliveryCacheDirectoryC1Ev", "initialize a local delivery directory", void, h_bcat_DirCtor, DIR **self) { *self = NULL; }
+HLE_FORCE("_ZN2nn4bcat22DeliveryCacheDirectory5CloseEv", "close a local delivery directory", void, h_bcat_DirClose, DIR **self) {
+    if (*self) { closedir(*self); *self = NULL; }
+}
+HLE_FORCE("_ZN2nn4bcat22DeliveryCacheDirectoryD1Ev", "release a local delivery directory", void, h_bcat_DirDtor, DIR **self) { h_bcat_DirClose(self); }
+HLE_FORCE("_ZN2nn4bcat22DeliveryCacheDirectory4OpenEPKc", "open a local delivery directory", Result, h_bcat_DirOpen, DIR **self, const char *name) {
+    int fd = name ? bcat_open_dir(name, strnlen(name, BCAT_NAME_SIZE)) : -1;
+    if (fd < 0) return RES_PATH_NOT_FOUND;
+    DIR *dir = fdopendir(fd);
+    if (!dir) { close(fd); return RES_FAIL; }
+    h_bcat_DirClose(self);
+    *self = dir;
+    return RES_OK;
+}
+HLE_FORCE("_ZN2nn4bcat22DeliveryCacheDirectory4OpenERKNS0_13DirectoryNameE", "open a local delivery directory by name",
+          Result, h_bcat_DirOpenName, DIR **self, const char *name) { return h_bcat_DirOpen(self, name); }
+HLE_FORCE("_ZN2nn4bcat22DeliveryCacheDirectory4ReadEPiPNS0_27DeliveryCacheDirectoryEntryEi", "read delivery file names, sizes and digests",
+          Result, h_bcat_DirRead, DIR **self, int *out, bcat_entry *entries, int capacity) {
+    *out = 0;
+    if (!*self) return RES_FAIL;
+    struct dirent *e;
+    while (*out < capacity && (e = readdir(*self))) {
+        size_t n = strlen(e->d_name);
+        if (!bcat_component(e->d_name, n, 0) || e->d_name[0] == '.') continue;
+        int fd = openat(dirfd(*self), e->d_name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        if (fd < 0) continue;
+        struct stat st;
+        bcat_entry entry = {0};
+        int valid = !fstat(fd, &st) && S_ISREG(st.st_mode) && !bcat_md5(fd, entry.digest);
+        close(fd);
+        if (!valid) continue;
+        memcpy(entry.name, e->d_name, n);
+        entry.size = st.st_size;
+        entries[(*out)++] = entry;
+    }
+    return RES_OK;
+}
+
+HLE_FORCE("_ZN2nn4bcat22DeliveryCacheDirectory8GetCountEv", "count files in a delivery directory",
+          int, h_bcat_DirCount, DIR **self) {
+    if (!*self) return 0;
+    int fd = openat(dirfd(*self), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    DIR *dir = fdopendir(fd);
+    if (!dir) { close(fd); return 0; }
+    int count = 0;
+    struct dirent *e;
+    while ((e = readdir(dir))) {
+        struct stat st;
+        if (e->d_name[0] != '.' && bcat_component(e->d_name, strlen(e->d_name), 0) &&
+            !fstatat(fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode)) count++;
+    }
+    closedir(dir);
+    return count;
+}
+
+HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFileC1Ev", "initialize a local delivery file", void, h_bcat_FileCtor, int *self) { *self = -1; }
+HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile5CloseEv", "close a local delivery file", void, h_bcat_FileClose, int *self) {
+    if (*self >= 0) { close(*self); *self = -1; }
+}
+HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFileD1Ev", "release a local delivery file", void, h_bcat_FileDtor, int *self) { h_bcat_FileClose(self); }
+
+static Result bcat_open_file(int *self, const char *dir, size_t dir_len, const char *file) {
+    if (!bcat_component(file, strnlen(file, BCAT_NAME_SIZE), 0)) return RES_PATH_NOT_FOUND;
+    int root = bcat_open_dir(dir, dir_len);
+    if (root < 0) return RES_PATH_NOT_FOUND;
+    int fd = openat(root, file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    close(root);
+    if (fd < 0) return RES_PATH_NOT_FOUND;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode)) { close(fd); return RES_PATH_NOT_FOUND; }
+    h_bcat_FileClose(self);
+    *self = fd;
+    return RES_OK;
+}
+
+HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile4OpenEPKc", "open a read-only delivery file by path",
+          Result, h_bcat_FileOpen, int *self, const char *path) {
+    if (!path) return RES_PATH_NOT_FOUND;
+    if (*path == '/') path++;
+    const char *sep = strchr(path, '/');
+    Result ret = sep ? bcat_open_file(self, path, (size_t)(sep - path), sep + 1) : RES_PATH_NOT_FOUND;
+    NET_TRACE("bcat::FileOpen %.63s -> %#x", path, ret);
+    return ret;
+}
+HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile4OpenERKNS0_13DirectoryNameERKNS0_8FileNameE", "open a read-only delivery file by name",
+          Result, h_bcat_FileOpenName, int *self, const char *dir, const char *file) {
+    Result ret = bcat_open_file(self, dir, strnlen(dir, BCAT_NAME_SIZE), file);
+    NET_TRACE("bcat::FileOpen %.31s/%.31s -> %#x", dir, file, ret);
+    return ret;
+}
+HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile7GetSizeEv", "size of a delivery file", int64_t, h_bcat_FileSize, int *self) {
+    struct stat st;
+    return fstat(*self, &st) ? 0 : st.st_size;
+}
+HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile4ReadEPmlPvm", "read bytes from a delivery file", Result, h_bcat_FileRead,
+          int *self, size_t *out, int64_t off, void *buf, size_t size) {
+    *out = 0;
+    ssize_t n;
+    do { n = pread(*self, buf, size, off); } while (n < 0 && errno == EINTR);
+    if (n < 0) return RES_FAIL;
+    *out = (size_t)n;
+    return RES_OK;
+}
+typedef struct { uint8_t bytes[16]; } bcat_digest;
+HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile9GetDigestEv", "MD5 digest of a delivery file", bcat_digest, h_bcat_FileDigest, int *self) {
+    bcat_digest digest = {0};
+    bcat_md5(*self, digest.bytes);
+    return digest;
+}
+
+#if PLAT_ANDROID
+static int g_bcat_local_gifts;
+static const char *g_bcat_online_host;
+int dm_bcat_local_gifts(void) { return g_bcat_local_gifts; }
+const char *dm_bcat_online_host(void) { return g_bcat_online_host; }
+
+static int bcat_has_bundle(const char *directory, const char *file, int record_size) {
+    if (!strcmp(file, "*")) {
+        DIR *dir = NULL;
+        if (h_bcat_DirOpen(&dir, directory) != RES_OK) return 0;
+        struct dirent *e;
+        int count = 0, valid = 0;
+        while ((e = readdir(dir))) {
+            struct stat st;
+            if (e->d_name[0] == '.' || !bcat_component(e->d_name, strlen(e->d_name), 0) ||
+                fstatat(dirfd(dir), e->d_name, &st, AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode)) continue;
+            count++;
+            valid = st.st_size == record_size;
+        }
+        h_bcat_DirClose(&dir);
+        return count == 1 && valid;
+    }
+    int fd = -1;
+    if (bcat_open_file(&fd, directory, strlen(directory), file) != RES_OK) return 0;
+    int64_t size = h_bcat_FileSize(&fd);
+    h_bcat_FileClose(&fd);
+    return size > 0 && size % record_size == 0;
+}
+
+void dm_bcat_prepare_local_gifts(module_t *m) {
+    if (m->nro || strcmp(m->name, "main")) return;
+#ifdef DM_GAME_LOCAL_BCAT
+    static const struct {
+        const char *build, *directory, *file;
+        int record_size;
+        const char *host;
+    } deliveries[] = DM_GAME_LOCAL_BCAT;
+    for (size_t i = 0; i < sizeof deliveries / sizeof deliveries[0]; i++) {
+        if (strcmp(m->build_id, deliveries[i].build) ||
+            !bcat_has_bundle(deliveries[i].directory, deliveries[i].file, deliveries[i].record_size)) continue;
+        g_bcat_local_gifts = 1;
+        g_bcat_online_host = deliveries[i].host;
+        LOG("BCAT: local delivery cache is available");
+        return;
+    }
+#endif
+
+    // Z-A 2.0.2's Mystery Gift request list reaches the publisher login before BCAT.
+    // With local gift data, set the login's state to complete and take its existing
+    // success callback. The account and clock shims below that path use host data.
+    const size_t offset = 0x191f2c4;
+    static const uint32_t expected[] = {0xb9405268, 0x71000d1f, 0x54000a00};
+    static const uint32_t completed[] = {0x52800048, 0xb9005268, 0x14000034};
+    if (DM_GAME_PROGRAM_ID != 0x0100F43008C44000ull ||
+        strcmp(m->build_id, "b1f12fd919eae86ab8a978317677e64b") ||
+        m->text_end < offset + sizeof expected || !bcat_has_bundle("normal", "distribution_internet", 0x2c8)) return;
+    uint8_t *code = m->base + offset;
+    if (memcmp(code, expected, sizeof expected)) {
+        LOG("[RED] BCAT: Z-A Mystery Gift login instructions differ from the registered build");
+        return;
+    }
+    memcpy(code, completed, sizeof completed);
+    __builtin___clear_cache((char *)code, (char *)code + sizeof completed);
+    g_bcat_local_gifts = 1;
+    LOG("BCAT: local Mystery Gift is available");
+}
+#endif
