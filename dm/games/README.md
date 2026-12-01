@@ -405,7 +405,7 @@ One row per profile; the notes are each profile's `README.md`.
 
 | Row | Meaning |
 |---|---|
-| `status <playable\|bring-up>` | The game's state on Android. `bring-up` shows a warning on every phone (it may stop or draw wrongly anywhere). The row also marks the game as supported on Android: `android/app/gradle.properties`' `nxGames`, the games every APK built without `-PnxGames` carries, is exactly these profiles (`dm/tools/tests/test_android_games.py`) |
+| `status <playable\|bring-up>` | The game's state on Android. `bring-up` shows a warning on every phone (it may stop or draw wrongly anywhere). The row also marks the game as supported on Android: `android/app/gradle.properties`' `nxGames`, the games every APK built without `-PnxGames` or `-PnxExperimentalGames` carries, is exactly these profiles (`dm/tools/tests/test_android_games.py`). An explicitly bundled profile without a status row gets the same `bring-up` warning |
 | `required <fact> <at least> <title>: <why>` | Without it the game does not run, stops, or draws nothing of what needs it: the start shows **This phone lacks what this game needs** with **Try anyway** |
 | `degraded <fact> <at least> <title>: <why>` | The game runs without it, with something missing or at lower detail: a notice the player can turn off |
 
