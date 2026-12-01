@@ -26,3 +26,6 @@ STUTTER-TEST*.md
 linux/build/
 linux/sysroot/
 dm/gfx/tools/dmsh_xlate_bin/dmsh_xlate-linux
+
+# Source releases prepared by scripts/fetch_online_deps.py
+/.online-deps/

@@ -182,15 +182,15 @@ static Result domain_request(uint32_t h, uint32_t *m, unsigned cmd, int pid, voi
     return h_sf_Send(h, m, 0x100);
 }
 static unsigned calls;
-static Result counted_answer(unsigned cmd, uint32_t *copy) {
-    (void)cmd; (void)copy;
+static Result counted_answer(sf_req *r) {
+    (void)r;
     calls++;
     return RES_OK;
 }
 
 static void test_shared_session(void) {
     uint32_t m[0x40], dup = 0;
-    uint32_t h = sf_new("count", 0, counted_answer);
+    uint32_t h = sf_session("count", counted_answer, NULL, NULL);
     CHECK(h_sf_Dup(&dup, h) == RES_OK && dup != h, "duplicate gets its own handle");
     CHECK(g_sf[sf_slot(h)].obj == g_sf[sf_slot(dup)].obj, "duplicates share an owner");
     h_sf_Close(h);

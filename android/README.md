@@ -75,6 +75,8 @@ micromamba create -p <dump drive>\bananative-env -f android\environment.yml
 
 ## Build the APK
 
+To prepare the pinned source libraries for the in-host online services, run `python3 scripts/fetch_online_deps.py` from the repository root before building a host with online services. The command verifies SHA-256 and retains the unpacked releases in `.online-deps/`. To prepare from previously downloaded release archives, pass `--archives <directory>`.
+
 ```sh
 android/ondevice/build.sh <work dir>                                   # once (and after a change to dm_pack.c, the translator or the pins): <work dir>/stage
 cd android/app && ./gradlew -PnxPackStage=<work dir>/stage apk         # → android/app/out/nxnative-android.apk
