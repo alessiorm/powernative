@@ -2,6 +2,8 @@
 
 A Switch 2 game: update v131072 (Ver. 1.0.2 on its title screen), SDK 20.5.15 built for the Switch 2 (`Ounce`). Unreal Engine 5.4.4 (`SDK MW+EpicGames+UnrealEngine-5_4_4` in `main`; project `PJ045`, platform `Sage`) with its deferred renderer on NVN2. Modules `main`, `subsdk2` (NintendoSDK_movie) and `sdk`; `sdk` and the movie module are the builds Hyrule Warriors: Age of Imprisonment runs. **Plays on the Mac** at 60 fps from a new save: the opening movie, Mr. E's dialogue, Chapter 1's page, the first habitat, walking, jumping and the flower friend, ending an exploration, a save, and a reload of that save. No IPA has been built.
 
+**Android (current).** Update v131072 reached the rendered title with a fresh test save on an AYN Thor using the Qualcomm system driver and Turnip v27.0.0-R3. These runs used a compatible older Vulkan library. Gameplay beyond the title still needs coverage.
+
 ## What it needs
 
 | Setting | Where | Why |

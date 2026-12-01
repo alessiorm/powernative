@@ -10,9 +10,13 @@ Usage:
   vk_prewarm.py show <list>...                      counts by kind, the header's key layout
   vk_prewarm.py merge -o <out> <list>...            the records of every list, each once, in the order of the first list, then the keys the next ones add
   vk_prewarm.py seed <id> <list>...                 merge into the profile's dm/games/<id>/vk_prewarm.bin (replaced), then show it
+  vk_prewarm.py import-compute <id> <manifest> -o <out>   extract Vulkan compute seed candidates from a Metal pso_manifest.tsv[.gz]
 A list of another key layout than the first is refused (exit 1): every list must come from the same host build. After a change to vka_gkey (vka_gkey.h) the profiles'
 seeds no longer load (the host logs a [RED] line; dm/host/tests t_android_pwlist fails): make them again from runs of the new host.
 """
+import argparse
+import gzip
+import re
 import struct
 import sys
 from pathlib import Path
@@ -26,6 +30,30 @@ KINDS = {0: 'vertex', 1: 'compute', 2: 'mesh'}
 
 class Error(Exception):
     pass
+
+
+def import_compute(manifest: Path, shader_map: Path) -> tuple[list[str], int]:
+    """Return unique base compute keys in manifest order and the number missing from the map."""
+    keys: dict[str, bool] = {}
+    opener = gzip.open if manifest.suffix == '.gz' else open
+    with opener(manifest, 'rt', encoding='utf-8') as f:
+        for line in f:
+            row = line.split()
+            if not row or row[0] != 'C':
+                continue
+            if len(row) != 2 or not re.fullmatch(r'[0-9a-fA-F]{16}(?:_b)?', row[1]):
+                continue
+            key = row[1].removesuffix('_b').lower()
+            keys[key] = False
+    with shader_map.open(encoding='utf-8') as f:
+        for line in f:
+            cols = line.split('\t', 4)
+            if len(cols) >= 4 and cols[2] == 'compute':
+                key = cols[3].lower()
+                if key in keys and key != '0' * 16:
+                    keys[key] = True
+    matched = [key for key, present in keys.items() if present]
+    return matched, len(keys) - len(matched)
 
 
 def parse(data, name='list'):
@@ -91,9 +119,21 @@ def main(argv):
             sys.path.insert(0, str(REPO / 'dm/games')); import game
             out = game.load(a[1]).dir / game.SEED; data = merge([(p, Path(p).read_bytes()) for p in a[2:]])
             tmp = out.with_name(out.name + '.tmp'); tmp.write_bytes(data); tmp.replace(out); print(show(str(out), data))
+        elif a and a[0] == 'import-compute':
+            parser = argparse.ArgumentParser(prog='vk_prewarm.py import-compute')
+            parser.add_argument('id')
+            parser.add_argument('manifest', type=Path)
+            parser.add_argument('-o', '--output', type=Path, required=True)
+            args = parser.parse_args(a[1:])
+            sys.path.insert(0, str(REPO / 'dm/games')); import game
+            keys, missing = import_compute(args.manifest, game.load(args.id).table('shader_map.tsv'))
+            if not keys:
+                raise Error(f'{args.manifest}: no base compute keys match the profile')
+            game.write_if_changed(args.output, '# Vulkan compute prewarm shader keys, in capture order.\n' + '\n'.join(keys) + '\n')
+            print(f'{args.output}: {len(keys)} compute keys ({missing} missing from the profile shader map)')
         else:
             print(__doc__, file=sys.stderr); return 1
-    except (Error, OSError) as e:
+    except (Error, OSError, EOFError, UnicodeError) as e:
         print(f'vk_prewarm.py: {e}', file=sys.stderr); return 1
     return 0
 

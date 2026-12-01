@@ -2,7 +2,9 @@
 
 Update v262144 (4.0.0) over the base game. SDK 11.4.0, NVN. Camelot's engine on NintendoWare (G3d, Vfx), with NEX and Pia for online play. Modules `main`, `subsdk0` (NintendoSDK_movie) and `sdk`, plus one NRO that `main` loads with `nn::ro`.
 
-**Ported from upstream nxnative `7eaf79116`; not run on Android.** No pack was made and no shader library built here (no game files on this machine). Upstream plays it on the Mac (M6, 2026-11-13): the opening movie, the title, the main menu, Play Golf's menus, character and course select, and Standard Golf on the Rookie Course's first hole at 60 fps; Golf Adventure starts with a Mii the host makes in the editor's place and plays its opening.
+**Ported from upstream nxnative `7eaf79116`.** Upstream plays it on the Mac (M6, 2026-11-13): the opening movie, the title, the main menu, Play Golf's menus, character and course select, and Standard Golf on the Rookie Course's first hole at 60 fps; Golf Adventure starts with a Mii the host makes in the editor's place and plays its opening.
+
+**Android (current).** Update v262144. On an AYN Thor, the opening rendered at about 60 fps with the Qualcomm system driver and Turnip v27.0.0-R3 using a compatible older Vulkan library. This profile ships in Android bring-up while gameplay routes need checking.
 
 **It needs open PR #554 to draw the course.** The game copies each model's set-up out of one scratch recording with `nvnCommandBufferCopyCommands` and records over that recording at once. This tree's `CopyCommands` records a call that reads the source at submit, so without PR #554 (`CopyCommands` copies the records into the caller's command memory: upstream's [A recording's end and links are in control memory](https://github.com/seedds/nxnative/blob/7eaf79116d35a58ed93c1564525bf2a4759b19fb/docs/reference/nvn-objects.md#a-recordings-end-and-links-are-in-control-memory), f02d0474c and a780d2cd6) upstream's reporter saw a course with no golfers, trees or buildings.
 

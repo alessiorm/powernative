@@ -2,6 +2,8 @@
 
 A Switch 2 game: update v458752 (display version 1.3.3), SDK 20.5.26 built for the Switch 2 (`Ounce`), NVN2. The engine's namespace is `phx`, its platform layer `Aurora` (`WindApplication`); PhysX 5.2 and NPLN for online play. Modules `main`, `subsdk0` (CUDA), `sdk`; `subsdk1` (NGX) is shipped but `main` imports nothing from it. **Plays on the Mac** (M4 Pro, 48 GB): title, attract mode, menus, a lesson and Air Ride races from start to the results screen, on Floria Fields and other courses (the course is random), with scripted input and sound on. It holds 57 to 60 fps in races after the first run, at about 10 GB resident. No IPA has been built, and a player has not yet played it through a window on this build.
 
+**Android (current).** Update v458752 rendered the opening race sequence in a fresh-save test on an AYN Thor, using a compatible older Vulkan library. The measured windows near the end ran at about 6 fps on the Qualcomm system driver and 19 fps on Turnip v27.0.0-R3. This profile ships in bring-up. Controlled races and sustained performance still need checking.
+
 ## What it needs
 
 | Setting | Where | Why |

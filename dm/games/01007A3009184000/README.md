@@ -2,7 +2,9 @@
 
 The base game, 1.0.0 (v0), SDK 15.3.2. Good-Feel's game on Unreal Engine 4.27 (project `PJ037`, one `PJ037-Switch.pak`) with Nintendo's NVN RHI and Wwise. Modules `main`, `subsdk0` (NintendoSDK_movie) and `sdk`.
 
-**Status: ported from upstream nxnative `cc60a0c1d`; not run on Android.** The profile and this note come from upstream's commits 8c10c0114 (Princess Peach: Showtime! plays on the Mac), d145b9563 (a size query takes its texture's type from the shader's other instructions; its translator change is in this tree) and cc60a0c1d (a shader build reports what it lost), with the host heap's 64 KiB alignment for Wwise ported from f17664443. No shader library, pack or APK has been built for it here.
+**Status: ported from upstream nxnative `cc60a0c1d`.** The profile and this note come from upstream's commits 8c10c0114 (Princess Peach: Showtime! plays on the Mac), d145b9563 (a size query takes its texture's type from the shader's other instructions; its translator change is in this tree) and cc60a0c1d (a shader build reports what it lost), with the host heap's 64 KiB alignment for Wwise ported from f17664443.
+
+**Android (current).** Base build 1.0.0. A fresh-save Thor boot with a compatible older Vulkan library reached the rendered opening on Turnip v27.0.0-R3. The run using the Qualcomm system driver stopped with SIGSEGV during startup. This profile ships in Android bring-up.
 
 Upstream status (Mac): plays on the Mac. From a new game, on chain `be66496d6205`, a headless run went through the opening movie, the title, the lobby, the ticket event, the opening cutscene and the whole first swordfighter play: ribbon fights, the forest's three spotlight plants, the first Sparkle Gem, the castle, the transformation and sword fights, then the lobby with 1 Sparkle Gem and a written save. On chain `16dec73a79e7` that save loads and the ninja play's first set renders, with no crash. On chain `a86eb233a4f0`, with the [size query fix](#found-on-this-game), the same route has no red lines and holds 60 fps; later chains have not been run with this game. Not tested on the iPhone: no IPA has been built.
 
