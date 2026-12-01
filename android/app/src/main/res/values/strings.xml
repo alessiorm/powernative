@@ -1206,6 +1206,13 @@
     <string name="prepare_simulated">" (simulated)"</string>
     <string name="prepare_starting">Starting…</string>
     <string name="prepare_decoder_failed">The game’s decoder could not unpack some shader archives. Tap Retry for another attempt. Details has the decoder error.</string>
+    <string name="prepare_survey">Bring-up survey</string>
+    <string name="prepare_survey_detail">Write a provisional profile beside the game files.</string>
+    <string name="prepare_survey_running">Reading the game files…</string>
+    <string name="prepare_survey_done">Bring-up survey ready</string>
+    <string name="prepare_survey_failed">Bring-up survey stopped</string>
+    <string name="prepare_survey_busy">Close the running game or wait for Prepare to finish, then try again.</string>
+    <string name="prepare_survey_profile_build">Building and testing a host with this provisional profile is required before the game can launch.</string>
     <string name="prepare_name_is_ready_title">%1$s is ready to play</string>
     <string name="prepare_open_and_tap_play">Open Banana Native and tap Play.</string>
     <string name="prepare_waiting_name">Waiting: %1$s</string>

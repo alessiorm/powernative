@@ -73,6 +73,10 @@ def host_hooks(host, forced=True):
     return hooks
 
 if __name__ == '__main__':
+    if len(sys.argv) == 4 and sys.argv[1] == '--write-host-hooks':
+        with open(sys.argv[3], 'w', encoding='utf-8', newline='\n') as out:
+            out.write('\n'.join(sorted(host_hooks(sys.argv[2], forced=False))) + '\n')
+        sys.exit(0)
     host, A, B = sys.argv[1:4]
     hooks = host_hooks(host)
     import nso

@@ -1936,6 +1936,9 @@ public final class MainActivity extends Activity {
         LinearLayout pack = Ui.add(content, Ui.listCard(this), 6);
         if (Ondevice.isDump(new File(g.gameDir)) && noProfile == null)
             pack.addView(new Ui.Setting(this, "🔁", Tx.s(R.string.common_prepare_again), v -> { page(false); Ondevice.prepare(this, new File(g.gameDir), true); }).value(Tx.s(R.string.home_remakes_what_does_not_fit)).chevron(this).view);
+        if (noProfile != null && Ondevice.isDump(new File(g.gameDir)) && !"fake".equals(BuildConfig.NX_PACK_ENGINE))
+            pack.addView(new Ui.Setting(this, "📄", Tx.s(R.string.prepare_survey), v -> Ondevice.survey(this, g))
+                    .value(Tx.s(R.string.prepare_survey_detail)).chevron(this).view);
         if (Ondevice.shows(g))   // its card is the progress card: the job's own Manage (Forget, the deletes)
             pack.addView(new Ui.Setting(this, "⏳", Tx.s(R.string.common_preparing), v -> { page(false); Ondevice.manageJob(this); }).value(Tx.s(R.string.home_forget_the_job_or_delete)).chevron(this).view);
         pack.addView(new Ui.Setting(this, "📦", Tx.s(R.string.home_export_pack), v -> PackUi.exportPick(this, g)).value(Tx.s(R.string.home_one_zip_into_a_folder)).chevron(this).view);
@@ -2291,7 +2294,12 @@ public final class MainActivity extends Activity {
                     continue;
                 }
                 String why = Profile.missing(k.id, single ? null : g.getName());
-                if (why != null) { k.unsupported = true; k.error = why; continue; }
+                if (why != null) {
+                    k.unsupported = true;
+                    k.error = why;
+                    k.dump = single && Pack.isDump(g);
+                    continue;
+                }
                 k.name = Profile.of(k.id).name;
                 k.dump = Pack.isDump(g);
                 String pp = Folders.pickedPack(this, k.id);
@@ -2318,6 +2326,10 @@ public final class MainActivity extends Activity {
             if (k.error != null) {
                 if (k.plain != null) Ui.explain(this, Tx.s(Nx.isNx(k.game.getName()) ? R.string.home_cannot_use_this_nx : R.string.home_cannot_use_this_nsp), k.plain, k.error)
                         .setPositiveButton(android.R.string.ok, null).show();
+                else if (k.unsupported && k.dump && !"fake".equals(BuildConfig.NX_PACK_ENGINE))
+                    new PadFocus.Builder(this).setMessage(k.error)
+                            .setPositiveButton(Tx.s(R.string.prepare_survey), (d, w) -> Ondevice.survey(this, k.game, k.id, k.name))
+                            .setNegativeButton(android.R.string.cancel, null).show();
                 else error(k.error);
                 return;
             }

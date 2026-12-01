@@ -65,6 +65,8 @@ The window runs `pack_android.py` as a subprocess with the options it shows (the
 
 ## Pack a game
 
+For a recognized dump without a bundled profile, open **Storage → Bring-up survey**. The report and provisional profile go into the dump's adjacent `<title ID>-work/survey/` folder. On a computer, `python3 scripts/survey_android.py <dump>` does the same for a folder, `.nup`, or `.nx`. The profile starts with static guesses about the dump's modules and memory. A developer builds the title's Android host, checks the shader tables, and tests the title before enabling it in an APK.
+
 ```sh
 <dump folder>/.venv-nxnative/bin/python scripts/pack_android.py <dump folder>/<game folder>
 ```

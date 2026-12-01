@@ -6,6 +6,8 @@ The **Game** tab of a game's page holds the options that belong to that game: it
 
 Rows appear only when the game's profile has them. If this app has no profile for a game at all, its page shows only **Saves** and **Storage**, with a line saying the game is not in this build (Settings > About lists the games this build includes).
 
+For a recognized dump without a profile, **Storage > Bring-up survey** writes a report and a provisional profile beside the game files. A developer can use those files to build and test support for the title.
+
 ## Switch 2 Edition
 
 - **What it does:** shown for a game that has a Switch 2 Edition in the dump (Super Mario Bros. Wonder, `040015100B514001`). **Off:** Play starts the Switch game. **On:** Play starts the Switch 2 Edition, which has its own pack.

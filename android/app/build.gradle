@@ -452,6 +452,24 @@ if (nxPackEngine == 'native') {
         preserveFileTimestamps = false
         reproducibleFileOrder = true
     }
+    def hookRoot = nxPack.map { it.dir('survey-assets') }
+    def hookTable = hookRoot.map { it.file('pack/provisional_host_hooks.txt') }
+    def surveyHooks = tasks.register('nxSurveyHooks') {
+        def symbols = new File(repo, 'dm/tools/nso_syms.py')
+        inputs.file(symbols)
+        inputs.files(fileTree(repo) { include 'dm/host/*.c', 'dm/gfx/*.c', 'dm/gfx/nvn/*.c', 'dm/gfx/vk/*.m' })
+        outputs.file(hookTable)
+        doLast {
+            def out = hookTable.get().asFile
+            out.parentFile.mkdirs()
+            providers.exec {
+                workingDir repo
+                commandLine 'python3', symbols.path, '--write-host-hooks', 'dm/host', out.path
+            }.result.get().assertNormalExitValue()
+        }
+    }
+    android.sourceSets.main.assets.srcDir(hookRoot)
+    tasks.named('preBuild') { dependsOn surveyHooks }
     def toolsZip = tasks.register('nxPackTools', Zip) {
         from(repo) {
             include 'scripts/*.py', 'dm/tools/*.py', 'dm/games/*.py', 'dm/gfx/nvn/*.h'

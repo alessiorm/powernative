@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -60,7 +61,7 @@ public final class PackService extends Service {
     static final String EXTRA_JOB = "job";
     /** ACTION_PAUSE's sender, for the logs (a job paused with reason "user"): notification, launcher or adb; missing = an intent from elsewhere */
     static final String EXTRA_FROM = "from";
-    static final int MSG_REGISTER = 1, MSG_UNREGISTER = 2, MSG_STATE = 3;
+    static final int MSG_REGISTER = 1, MSG_UNREGISTER = 2, MSG_STATE = 3, MSG_SURVEY = 4;
     private static final String TAG = "nxpack", CHANNEL = "pack";
     private static final int NOTE = 1;
     /** Starts of one step the process may not live through before the job fails (Job.start) */
@@ -1154,9 +1155,54 @@ public final class PackService extends Service {
             case MSG_UNREGISTER:
                 clients.remove(m.replyTo);
                 return true;
+            case MSG_SURVEY:
+                Messenger reply = m.replyTo;
+                if (reply == null) return true;
+                Bundle args = m.getData();
+                if (engine.simulated() || busy() || Ondevice.gameRunning(this) || !PackLock.tryLayer()) {
+                    replySurvey(reply, false, Tx.s(R.string.prepare_survey_busy));
+                    return true;
+                }
+                new Thread(() -> surveyDump(reply, args), "nxpack-survey").start();
+                return true;
             default:
                 return false;
         }
+    }
+
+    private void surveyDump(Messenger reply, Bundle args) {
+        Map<String, android.os.ParcelFileDescriptor> held = new java.util.LinkedHashMap<>();
+        try {
+            File dump = new File(args.getString("dump")).getAbsoluteFile();
+            String id = args.getString("title");
+            if (id == null || !id.matches("[0-9A-F]{16}")) throw new IOException("invalid title ID");
+            File dir = new File(DumpCheck.workOf(dump, id), "survey");
+            Files.createDirectories(dir.toPath());
+            File log = new File(dir, "survey.log");
+            Files.deleteIfExists(log.toPath());
+            String hooks;
+            try (java.io.InputStream input = getAssets().open("pack/provisional_host_hooks.txt")) {
+                hooks = new String(Streams.readAll(input), StandardCharsets.UTF_8);
+            }
+            int rc = PackNative.packRun("scripts/survey_android.py",
+                    new String[] {dump.getPath(), "--name=" + args.getString("name", id), "--out", dir.getPath(), "--title", id},
+                    log.getPath(), Map.of("DM_NUP_FD", PickedNup.toolsFd(this, dump, held), "NX_SURVEY_HOST_HOOKS", hooks));
+            replySurvey(reply, rc == 0, new File(dir, rc == 0 ? "survey.md" : "survey.log").getPath());
+        } catch (IOException | RuntimeException e) {
+            replySurvey(reply, false, e.getMessage());
+        } finally {
+            for (android.os.ParcelFileDescriptor fd : held.values()) try { fd.close(); } catch (IOException ignored) { }
+            PackLock.endLayer();
+        }
+    }
+
+    private void replySurvey(Messenger reply, boolean success, String detail) {
+        Message response = Message.obtain(null, MSG_SURVEY);
+        Bundle result = new Bundle();
+        result.putBoolean("success", success);
+        result.putString("detail", detail);
+        response.setData(result);
+        try { reply.send(response); } catch (RemoteException e) { Log.d(TAG, "survey screen closed", e); }
     }
 
     private Notification note(Job j) {
