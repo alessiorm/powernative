@@ -217,6 +217,9 @@ static int init_once(void) {
     int x_vrs = want_vrs && has_ext(de, nde, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
     if (want_vrs && !x_vrs) VRED("DM_VK_VRS: the device has no VK_KHR_fragment_shading_rate: every pass shades each pixel");
     if (x_vrs) dext[ndext++] = VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME;
+    // VK_KHR_pipeline_executable_properties, only for DM_VK_PSO_STATS (vka_pso.c pso_stats): each pipeline's per-stage statistics and code as the driver compiled them
+    int x_pexec = VKA_ENV("DM_VK_PSO_STATS", 0) && has_ext(de, nde, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+    if (x_pexec) dext[ndext++] = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
     V.mem_budget = has_ext(de, nde, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);   // the image heap's budget, for the texture cache's limit (vka_tex.c img_limit_update)
     if (V.mem_budget) dext[ndext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
     // GPU timestamps on the host clock, for DM_VK_TSCAL (vka_exec.c): where the device has calibrated timestamps
@@ -235,10 +238,11 @@ static int init_once(void) {
     VkPhysicalDeviceMeshShaderFeaturesEXT fmesh = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
     VkPhysicalDeviceFaultFeaturesEXT ffault = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
     VkPhysicalDeviceFragmentShadingRateFeaturesKHR fvrs = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
+    VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR fpexec = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
     void *chain = placed ? &fmp : NULL;
 #define LINK(on, st) if (on) { (st).pNext = chain; chain = &(st); }
     struct { VkStructureType sType; void *pNext; VkBool32 queuePerfHint; } fph = {(VkStructureType)1000302001};   // VkPhysicalDeviceQueuePerfHintFeaturesQCOM (not in the NDK's headers yet)
-    LINK(x_vin, fvin) LINK(x_rob, frob) LINK(x_i8, fi8) LINK(x_div, fdiv) LINK(x_ph, fph) LINK(x_gpl, fgpl) LINK(x_mesh, fmesh) LINK(x_fault, ffault) LINK(x_vrs, fvrs)
+    LINK(x_vin, fvin) LINK(x_rob, frob) LINK(x_i8, fi8) LINK(x_div, fdiv) LINK(x_ph, fph) LINK(x_gpl, fgpl) LINK(x_mesh, fmesh) LINK(x_fault, ffault) LINK(x_vrs, fvrs) LINK(x_pexec, fpexec)
 #undef LINK
     VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = chain};
     VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13};
@@ -257,7 +261,7 @@ static int init_once(void) {
     if (x_vrs && !V.vrs) { VRED("DM_VK_VRS: the device's fragment shading rate has no pipeline rate: every pass shades each pixel"); x_vrs = 0; }
     V.push_desc = x_push; V.vin_dyn = x_vin && fvin.vertexInputDynamicState; V.null_desc = x_rob && frob.nullDescriptor; V.idx8 = x_i8 && fi8.indexTypeUint8;
     V.divisor = x_div && fdiv.vertexAttributeInstanceRateDivisor; V.logic_op = f2.features.logicOp; V.dual_src = f2.features.dualSrcBlend; V.geom = f2.features.geometryShader;
-    V.tess = f2.features.tessellationShader; V.depth_clamp = f2.features.depthClamp; V.fill_lines = f2.features.fillModeNonSolid; V.depth_bias_clamp = f2.features.depthBiasClamp;
+    V.tess = f2.features.tessellationShader; V.depth_clamp = f2.features.depthClamp; V.pexec = x_pexec && fpexec.pipelineExecutableInfo; V.fill_lines = f2.features.fillModeNonSolid; V.depth_bias_clamp = f2.features.depthBiasClamp;
     V.depth_bounds = f2.features.depthBounds && VKA_ENV("DM_VK_DEPTH_BOUNDS", 1);   // (enabled with the rest of f2; DM_VK_DEPTH_BOUNDS=0: the bounds ignored, as before)
     V.multi_vp = f2.features.multiViewport; V.a2c = 1; V.vstores = f2.features.vertexPipelineStoresAndAtomics; V.fstores = f2.features.fragmentStoresAndAtomics; V.mesh = x_mesh && fmesh.meshShader; V.task = V.mesh && fmesh.taskShader;
     if (!f12.timelineSemaphore || !f13.dynamicRendering) { VRED("the device lacks timeline semaphores (%d) or dynamic rendering (%d)", f12.timelineSemaphore, f13.dynamicRendering); return 0; }
@@ -1457,5 +1461,39 @@ void vka_gpu_floor(void) {
     int again = !V.perf_hint && (f >= sent_f + 30 || f < sent_f);
     if (again) sent_f = f;
     floor_set_(s, 0, again);
+}
+// DM_VK_KGSL_PERF=<group>:<countable>[,…] (diagnostic, restart; Android with KGSL): the GPU's performance counters through the kernel's own interface
+// (IOCTL_KGSL_PERFCOUNTER_GET reserves a counter and programs its selector, IOCTL_KGSL_PERFCOUNTER_READ reads it), since KGSL does not let a driver write the
+// selectors from its command stream (Turnip leaves VK_KHR_performance_query off there). Group ids are KGSL's (msm_kgsl.h KGSL_PERFCOUNTER_GROUP_*: 0 CP, 1 RBBM,
+// 2 PC, 3 VFD, 4 HLSQ, 5 VPC, 6 TSE, 7 RAS, 8 UCHE, 9 TP, 10 SP, 11 RB, 25 LRZ), countables the GPU's (Mesa's a7xx_perfcntrs.xml). The counters count the
+// whole GPU, which only this game uses while it runs; each pace line is followed by their increase a frame over its window (vka_perf.c pace_tick)
+struct kg_get { unsigned int groupid, countable, offset, offset_hi, pad; };
+struct kg_rg { unsigned int groupid, countable; unsigned long long value; };
+struct kg_rd { struct kg_rg *reads; unsigned int count, pad[2]; };
+#define KG_PERF_GET _IOWR(0x09, 0x38, struct kg_get)
+#define KG_PERF_READ _IOWR(0x09, 0x3B, struct kg_rd)
+void vka_kgsl_perf(uint64_t frame, double nf) {
+    enum { N = 24 };
+    static int fd = -2, n; static struct kg_rg rg[N]; static unsigned long long last[N];
+    if (fd == -2) {
+        fd = -1; char b[256]; if (!vka_env_str("DM_VK_KGSL_PERF", b, sizeof b)) return;
+        if ((fd = open("/dev/kgsl-3d0", O_RDWR | O_CLOEXEC)) < 0) { VRED("kgsl perf: /dev/kgsl-3d0: %d", errno); return; }
+        for (char *t = strtok(b, ","); t && n < N; t = strtok(NULL, ",")) {
+            unsigned g, c; if (sscanf(t, "%u:%u", &g, &c) != 2) continue;
+            struct kg_get q = {g, c, 0, 0, 0};
+            if (ioctl(fd, KG_PERF_GET, &q) < 0) { VRED("kgsl perf: counter %u:%u not reserved (%d)", g, c, errno); continue; }
+            rg[n].groupid = g; rg[n].countable = c; n++;
+        }
+        VLOG("kgsl perf: %d counters reserved", n);
+    }
+    if (fd < 0 || !n) return;
+    struct kg_rd r = {rg, (unsigned)n, {0, 0}};
+    if (ioctl(fd, KG_PERF_READ, &r) < 0) { VRED_ONCE("kgsl perf: read failed (%d)", errno); return; }
+    char line[1200]; size_t o = 0;
+    for (int i = 0; i < n && o < sizeof line - 40; i++) {
+        if (last[i] && nf > 0) o += (size_t)snprintf(line + o, sizeof line - o, " %u:%u %.0f", rg[i].groupid, rg[i].countable, (double)(rg[i].value - last[i]) / nf);
+        last[i] = rg[i].value;
+    }
+    if (o) VLOG("kgsl perf up to frame %llu, a frame:%s", (unsigned long long)frame, line);
 }
 #endif
