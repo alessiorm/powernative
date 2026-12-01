@@ -4,6 +4,14 @@ SDK calls and system services the host answers (`dm/host/hle_*.c`). Each entry: 
 
 ## Service connections
 
+### A rename between two mounts
+
+- **Symptom:** a rename from a writable save mount can move a file to another mount, including a read-only RomFS mount.
+- **Cause:** the host resolved the destination independently while checking writability only on the source mount.
+- **Fix:** compare the guest mount names before resolving the paths. Both file and directory renames return `0x2F2402` (module 2, description 6034) when the mount names differ, including two names backed by the same host directory.
+- **Check:** the filesystem fixture covers writable and read-only destinations, two names for one save, and successful same-mount renames.
+- **Found on:** an [upstream code audit](https://github.com/seedds/nxnative/commit/3084f7a20).
+
 ### SDK calls that open a system service through sm
 
 - **Symptom:** `sm::Initialize` aborts right after `ConnectToNamedPort` (SVC 0x1F) and `SendSyncRequest` (0x21); abort inside `nn::sm::Initialize`, the log showing `SVC 0x1f` (ConnectToNamedPort, port name `sm:`) and `SVC 0x21` answered by placeholders, then an `nn::diag` abort; abort with no message at start-up in a service call the host has no hook for (`Break` from `sdk+…` with an `nn::diag` backtrace).

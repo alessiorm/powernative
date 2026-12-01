@@ -297,6 +297,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 
 ## Services and SDK calls
 
+- a rename from a writable save mount can move a file to another mount, including a read-only RomFS mount. → [A rename between two mounts](../reference/services.md#a-rename-between-two-mounts)
 - `sm::Initialize` aborts right after `ConnectToNamedPort` (SVC 0x1F) and `SendSyncRequest` (0x21); abort inside `nn::sm::Initialize`, the log showing `SVC 0x1f` (ConnectToNamedPort, port name `sm:`) and `SVC 0x21` answered by placeholders, then an `nn::diag` abort; abort with no message at start-up in a service call the host has no hook for (`Break` from `sdk+…` with an `nn::diag` backtrace). → [SDK calls that open a system service through sm](../reference/services.md#sdk-calls-that-open-a-system-service-through-sm)
 - The BCAT mount fails and the game sees no delivered files. → [Local BCAT delivery cache](../reference/services.md#local-bcat-delivery-cache)
 - Get via internet returns to the menu before the game can read the imported card. → [Older SDK network request blocks local BCAT](../reference/services.md#older-sdk-network-request-blocks-local-bcat)
