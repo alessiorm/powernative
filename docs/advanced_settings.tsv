@@ -622,6 +622,8 @@ DM_VK_HANG_EXIT	developer	Graphics			text			both
 DM_VK_HANG_S	developer	Graphics			text			both							
 DM_VK_HOOKDIR	developer	Diagnostics			text			both							
 DM_VK_HOSTMEM	developer	Diagnostics			text			both							
+DM_VK_HOSTMEM_ARENA	developer	Memory			text		1 with Qualcomm's driver, 0 with others	both							
+DM_VK_HOSTMEM_ARENA_MB	developer	Memory			text			both							
 DM_VK_IMGMEM	developer	Memory			text			both							
 DM_VK_IMG_AGE	developer	Memory			text			both							
 DM_VK_IMG_DEFICIT	developer	Memory			text			both							

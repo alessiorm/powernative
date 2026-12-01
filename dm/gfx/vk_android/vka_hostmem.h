@@ -32,12 +32,54 @@ static inline void vkhm_count(vkhm_stats *s, const vkhm_hdr *h, int d) {
     atomic_fetch_add_explicit(&s->n[sc][c], d, memory_order_relaxed);
     atomic_fetch_add_explicit(&s->bytes[sc][c], d * (int64_t)h->size, memory_order_relaxed);
 }
+// The arena (DM_VK_HOSTMEM_ARENA=1): blocks of 64 KiB to 1 MiB (header included) are carved from one reserved range instead of malloc, which gives each of them a map of
+// its own with guard maps beside it (up to 3 maps a block). On Qualcomm's driver those are mostly its pipelines' (about 2.6 blocks of `object` scope a pipeline; Ocarina of
+// Time reaches 5,000+ pipelines and 10,000+ such blocks in two hours of play, and with their guard maps that took the process past vm.max_map_count: #236, #357).
+// The range is one anonymous mapping that nothing protects again, so it stays one map however many blocks it holds. Blocks are rounded up to a power of two (64 KiB to
+// 1 MiB, 5 classes) and aligned to their own size; a freed block goes on its class's list and its pages back to the system (the release callback: madvise, which does not
+// split the map). The rounding costs address space, not memory: the pages past what the driver writes are never touched. When the range is full, malloc as before.
+enum { VKHM_ACLASSES = 5 };
+typedef struct {
+    uint8_t *base; size_t cap, top;   // the range, its size and how much of it was carved
+    void *free_[VKHM_ACLASSES];       // a list of freed blocks per class (the first 8 bytes of a free block point at the next)
+    void (*release)(void *p, size_t n);   // gives a freed block's pages back (NULL: nothing)
+    _Atomic int lock;
+    _Atomic int64_t live, carved, reused, full;
+} vkhm_arena;
+static vkhm_arena *vkhm_g_arena;   // set by vka_hostmem.c (or the test) before the first allocation
+static inline int vkhm_aclass(size_t total) { if (total < (64u << 10) || total > (1u << 20)) return -1; int c = 0; while (((size_t)64 << 10 << c) < total) c++; return c; }
+static inline void vkhm_alock(vkhm_arena *ar) { while (atomic_exchange_explicit(&ar->lock, 1, memory_order_acquire)) { } }
+static inline void vkhm_aunlock(vkhm_arena *ar) { atomic_store_explicit(&ar->lock, 0, memory_order_release); }
+static inline int vkhm_ain(const vkhm_arena *ar, const void *p) { return ar && ar->base && (const uint8_t *)p >= ar->base && (const uint8_t *)p < ar->base + ar->cap; }
+static inline void *vkhm_aget(vkhm_arena *ar, size_t total) {   // a block of total bytes or more, aligned to its class's size; NULL: not a class, or the range is full
+    int c = vkhm_aclass(total); if (c < 0 || !ar || !ar->base) return NULL;
+    size_t bs = (size_t)64 << 10 << c; void *b = NULL;
+    vkhm_alock(ar);
+    if (ar->free_[c]) { b = ar->free_[c]; memcpy(&ar->free_[c], b, sizeof(void *)); atomic_fetch_add_explicit(&ar->reused, 1, memory_order_relaxed); }
+    else {
+        size_t at = (ar->top + bs - 1) & ~(bs - 1);
+        if (at <= ar->cap && bs <= ar->cap - at) { b = ar->base + at; ar->top = at + bs; atomic_fetch_add_explicit(&ar->carved, 1, memory_order_relaxed); }
+        else atomic_fetch_add_explicit(&ar->full, 1, memory_order_relaxed);
+    }
+    vkhm_aunlock(ar);
+    if (b) atomic_fetch_add_explicit(&ar->live, 1, memory_order_relaxed);
+    return b;
+}
+static inline void vkhm_aput(vkhm_arena *ar, void *b, size_t total) {   // b came from vkhm_aget(total)
+    int c = vkhm_aclass(total); size_t bs = (size_t)64 << 10 << c;
+    if (ar->release) ar->release(b, bs);   // pages back; the block reads 0 afterwards, so its list link is written after
+    vkhm_alock(ar); memcpy(b, &ar->free_[c], sizeof(void *)); ar->free_[c] = b; vkhm_aunlock(ar);
+    atomic_fetch_sub_explicit(&ar->live, 1, memory_order_relaxed);
+}
+
 // PFN_vkAllocationFunction: size bytes at alignment (a power of two, Vulkan's rule; anything else is refused), NULL when out of memory
 static inline void *vkhm_alloc(vkhm_stats *s, size_t size, size_t align, int scope) {
     size_t a = align < 16 ? 16 : align;
     if (a & (a - 1)) { atomic_fetch_add_explicit(&s->fails, 1, memory_order_relaxed); return NULL; }
     void *raw = NULL;
-    if (size > SIZE_MAX - a || posix_memalign(&raw, a, a + size)) { atomic_fetch_add_explicit(&s->fails, 1, memory_order_relaxed); return NULL; }
+    if (size > SIZE_MAX - a) { atomic_fetch_add_explicit(&s->fails, 1, memory_order_relaxed); return NULL; }
+    raw = vkhm_aget(vkhm_g_arena, a + size);   // a block aligned to its class's size (64 KiB or more), so raw + a is aligned to a
+    if (!raw && posix_memalign(&raw, a, a + size)) { atomic_fetch_add_explicit(&s->fails, 1, memory_order_relaxed); return NULL; }
     uint8_t *p = (uint8_t *)raw + a;
     vkhm_hdr h = {size, (uint32_t)vkhm_scope(scope), (uint32_t)a};
     memcpy(p - sizeof h, &h, sizeof h);
@@ -48,7 +90,9 @@ static inline void vkhm_free(vkhm_stats *s, void *p) {   // PFN_vkFreeFunction (
     if (!p) return;
     vkhm_hdr h; memcpy(&h, (uint8_t *)p - sizeof h, sizeof h);
     vkhm_count(s, &h, -1);
-    free((uint8_t *)p - h.off);
+    uint8_t *raw = (uint8_t *)p - h.off;
+    if (vkhm_ain(vkhm_g_arena, raw)) vkhm_aput(vkhm_g_arena, raw, (size_t)h.off + (size_t)h.size);
+    else free(raw);
 }
 // PFN_vkReallocationFunction: NULL original = allocate; size 0 = free and return NULL; else a new block with the original's bytes (as many as fit), the original freed.
 // On failure NULL and the original is left as it was

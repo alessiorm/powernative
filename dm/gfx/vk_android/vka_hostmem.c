@@ -6,6 +6,9 @@
 #include "vka.h"
 #include "vka_hostmem.h"
 #include <malloc.h>
+#include <errno.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
 
 static vkhm_stats g_hm;
 static vko_stats g_vo;
@@ -16,10 +19,28 @@ static void *VKAPI_CALL hm_realloc(void *u, void *p, size_t size, size_t align, 
 static void VKAPI_CALL hm_free(void *u, void *p) { (void)u; vkhm_free(&g_hm, p); }
 static const VkAllocationCallbacks g_cb = {.pfnAllocation = hm_alloc, .pfnReallocation = hm_realloc, .pfnFree = hm_free};
 
-// The allocator for vkCreateInstance and vkCreateDevice: DM_VK_HOSTMEM=1 (restart only, read once at the instance), else NULL (the driver's own, as before)
+// The arena of DM_VK_HOSTMEM_ARENA (vka_hostmem.h): one reserved range, never protected again, so one map whatever it holds
+static vkhm_arena g_ar;
+static void ar_release(void *p, size_t n) { madvise(p, n, MADV_DONTNEED); }
+static void ar_setup(void) {
+    size_t mb = (size_t)VKA_ENV("DM_VK_HOSTMEM_ARENA_MB", 8192); if (mb < 256) mb = 256;
+    void *b = mmap(NULL, mb << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (b == MAP_FAILED) { VRED("DM_VK_HOSTMEM_ARENA: reserving %zu MiB failed (errno %d): the driver's blocks go to malloc", mb, errno); return; }
+    prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, (unsigned long)b, mb << 20, (unsigned long)"nxnative driver arena");
+    g_ar.base = b; g_ar.cap = mb << 20; g_ar.release = ar_release; vkhm_g_arena = &g_ar;
+    VLOG("DM_VK_HOSTMEM_ARENA: the driver's blocks of 64 KiB to 1 MiB come from one %zu MiB range (one memory map) instead of a map each", mb);
+}
+// The allocator for vkCreateInstance: DM_VK_HOSTMEM=1 (restart only, read once), else NULL (the driver's own)
 const VkAllocationCallbacks *vka_hostmem_callbacks(void) {
     if (g_hm_on < 0) { g_hm_on = VKA_ENV("DM_VK_HOSTMEM", 0) != 0; if (g_hm_on) VLOG("DM_VK_HOSTMEM: the driver's host memory goes through the replay's allocator and is counted by scope and size"); }
     return g_hm_on ? &g_cb : NULL;
+}
+// The allocator for vkCreateDevice, which the device's objects (its pipelines among them) take theirs from: the counting one with DM_VK_HOSTMEM=1, and the arena with
+// DM_VK_HOSTMEM_ARENA (default 1 on Qualcomm's driver, driver ID 8, where the map-limit crashes were measured; 0 elsewhere), else NULL
+const VkAllocationCallbacks *vka_hostmem_device_callbacks(int driver_id) {
+    static int arena = -1;
+    if (arena < 0) { arena = VKA_ENV("DM_VK_HOSTMEM_ARENA", driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY) != 0; if (arena) ar_setup(); }
+    return vka_hostmem_callbacks() || vkhm_g_arena ? &g_cb : NULL;
 }
 
 // ---------- The objects: a wrapper per create and destroy entry point, counting what succeeded ----------
@@ -66,6 +87,9 @@ void vka_hostmem_log(void) {
     char b[1600];
     if (nx_vkCreateImage) { vko_line(&g_vo, b, sizeof b); VLOG("%s", b); }
     if (g_hm_on > 0) { vkhm_line(&g_hm, b, sizeof b); VLOG("%s", b); }
+    if (g_ar.base) VLOG("driver arena: %lld blocks live, %.1f of %zu MiB carved, %lld carved and %lld reused so far, %lld refused (range full: malloc)",
+                        (long long)atomic_load(&g_ar.live), g_ar.top / 1048576.0, g_ar.cap >> 20, (long long)atomic_load(&g_ar.carved),
+                        (long long)atomic_load(&g_ar.reused), (long long)atomic_load(&g_ar.full));
     struct mallinfo mi = mallinfo();
     VLOG("malloc in use: %.1f MiB in all of the process (host, driver, the driver's compiler; mallinfo), %.1f MiB mapped by the allocator",
          mi.uordblks / 1048576.0, mi.hblkhd / 1048576.0);
