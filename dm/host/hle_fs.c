@@ -261,14 +261,11 @@ static Result mount_impl(const char *name, const char *dir, int ro, int txn, int
     for (int i = 0; i < g_nmnt; i++) {
         if (mnt_named(&g_mnt[i], name)) {
             // A releasable mount under a name in use: the same target again is harmless, another one is refused (MountNameAlreadyExists), as on Horizon
-            if (releasable) {
+            if (releasable || save) {
                 const char *backing = g_mnt[i].commit[0] ? g_mnt[i].commit : g_mnt[i].dir;
                 Result r = !strcmp(backing, dir) && g_mnt[i].ro == ro ? RES_OK : RES_PATH_EXISTS;
                 pthread_mutex_unlock(&g_lock); return r;
             }
-            // A save mounted under a name that already holds another user's save, with no Unmount between: on Horizon the mount fails (the name exists); here the name keeps
-            // the save it has, which the game then reads as the other user's
-            if (txn && g_mnt[i].save && g_mnt[i].commit[0] && strcmp(g_mnt[i].commit, dir)) LOG("[RED] fs mount %s: the name still holds the save %s, not %s (no Unmount before it)", name, g_mnt[i].commit, dir);
             pthread_mutex_unlock(&g_lock); return RES_OK;
         }
         if (releasable && !txn && g_mnt[i].released && g_mnt[i].releasable && g_mnt[i].ro == ro && !g_mnt[i].commit[0] && !strcmp(g_mnt[i].dir, dir)) back = i;
@@ -364,20 +361,31 @@ static Result mount(const char *name, const char *dir, int ro) { return mount_ex
 // Add-on content mounts soft: files that no longer open answer "target not found"
 static Result mount_releasable(const char *name, const char *dir, int ro, int soft) { return mount_impl(name, dir, ro, 0, soft, 0, 1); }
 // Unmount of a host mount, under one lock: 0 when the name is not in the host's table (h_fs_Unmount may then release an SDK-owned mount with no host lock held), else 1.
-// A releasable entry is released (the entry and any open image stay, so handles left open still read); with more than one user a save's name is freed (h_fs_Unmount)
+// A releasable entry is released (the entry and any open image stay, so handles left open still read); a save releases its name and invalidates write handles when its last alias closes
 int dm_account_users(void);   // hle_account.c (a weak single-user form below)
 static int host_unmount(const char *name) {
     char released[sizeof g_mnt[0].dir] = "";
-    int found = 0, users = dm_account_users();
+    int found = 0;
     PATH_LOCK(); pthread_mutex_lock(&g_lock);
     for (int i = 0; i < g_nmnt && !found; i++)
         if (mnt_named(&g_mnt[i], name)) {
             found = 1;
-            if (g_mnt[i].releasable) { g_mnt[i].released = 1; strlcpy(released, g_mnt[i].dir, sizeof released); }
+            mount_t *m = &g_mnt[i];
+            if (m->releasable) { m->released = 1; strlcpy(released, m->dir, sizeof released); }
+            if (m->save) {
+                strlcpy(released, m->commit[0] ? m->commit : m->dir, sizeof released);
+                m->name[0] = 0;
+                int txn = m->txn_root;
+                if (txn < 0) continue;
+                int j = 0;
+                while (j < g_nmnt && (!g_mnt[j].name[0] || g_mnt[j].txn_root != txn)) j++;
+                if (j == g_nmnt) {
+                    pthread_rwlock_wrlock(&g_txn_lock[txn]);
+                    atomic_store(&g_mnt[txn].work_gen, ++g_work_gen);
+                    pthread_rwlock_unlock(&g_txn_lock[txn]);
+                }
+            }
         }
-    if (found && !released[0] && users >= 2)
-        for (int i = 0; i < g_nmnt; i++)
-            if (g_mnt[i].save && mnt_named(&g_mnt[i], name)) { LOG("fs unmount %s (save %s)", name, g_mnt[i].commit[0] ? g_mnt[i].commit : g_mnt[i].dir); g_mnt[i].name[0] = 0; }
     pthread_mutex_unlock(&g_lock);
     if (released[0]) LOG("fs unmount %s: released (%s)", name, released);
     return found;
@@ -999,11 +1007,13 @@ HLE_FORCE("_ZN2nn2fs14EnsureSaveDataERKNS_7account3UidE", "fsp-srv; the user's s
 }
 // Another application's save data (Tears of the Kingdom asks by application ID and would mount it read-only): the host keeps only this game's own saves, one per user
 HLE_FORCE("_ZN2nn2fs18IsSaveDataExistingENS_13ApplicationIdERKNS_7account3UidE", "fsp-srv; only this game's own save data exists, a user's once made", int, h_fs_SaveExisting, uint64_t app, const void *uid) {
+    if (!app) app = DM_GAME_PROGRAM_ID;
     int r = app == DM_GAME_PROGRAM_ID && user_save_exists(uid);
     LOG("fs asks whether save data exists: program %016llx → %s", (unsigned long long)app, app != DM_GAME_PROGRAM_ID ? "another program, no" : r ? "this game, yes" : "this game, not for this user yet");
     return r;
 }
 HLE_FORCE("_ZN2nn2fs21MountSaveDataReadOnlyEPKcNS_13ApplicationIdERKNS_7account3UidE", "fsp-srv; mount this program's committed save read-only", Result, h_fs_MountSaveRO, const char *name, uint64_t app, const void *uid) {
+    if (!app) app = DM_GAME_PROGRAM_ID;
     dm_thread_service_request();
     const char *base = getenv("DM_SAVE");
     if (app != DM_GAME_PROGRAM_ID || !base || !*base) return RES_TARGET_NOT_FOUND;
@@ -1193,13 +1203,11 @@ HLE_FORCE("_ZN2nn2fs14CommitSaveDataEPKc", "fsp-srv; same as Commit (SDK 11's ol
 // is dropped, as on Horizon. An add-on content or cache storage mount's name is released (mount_releasable: a game may mount the next add-on or cache storage index under it),
 // with any number of users. Other host mounts (rom) stay: their table entries are permanent, as before. The freed entry is taken by the next save
 // mount (mount_impl), so a game that mounts and unmounts its save again and again does not fill the table.
-// Only with more than one user (dm_account_users): with one, every MountSaveData names the same save, so a kept name mounts the right one, and Unmount stays the no-op it
-// always was (a game that unmounts with writes not committed keeps them, as every earlier run did).
 // A mount call the host does not take over runs in the SDK and registers in the SDK's own table (nn::fs::MountRamDisk), and only the SDK can release it. Paper Mario: The
 // Thousand-Year Door unmounts its "cache" RAM disk, frees the buffer and mounts it again, which with the entry left behind failed with MountNameAlreadyExists and aborted
 // (main+0x303b74, GitHub issue #1012). The SDK's Unmount aborts on a name it does not hold, hence its IsMounted first; a name in neither table stays a no-op. No host lock is
 // held across the SDK's calls, which take the SDK's own locks and free guest memory
-HLE_FORCE("_ZN2nn2fs7UnmountEPKc", "fsp-srv; host mounts: an add-on content or cache storage mount releases its name, with more than one user a save's name is freed (its uncommitted writes dropped), others stay; a mount in the SDK's own table (RAM disk) is released there", void, h_fs_Unmount, const char *name) {
+HLE_FORCE("_ZN2nn2fs7UnmountEPKc", "fsp-srv; host mounts: an add-on content or cache storage mount releases its name, a save name is freed and its last alias drops uncommitted writes, others stay; a mount in the SDK's own table (RAM disk) is released there", void, h_fs_Unmount, const char *name) {
     if (!name || host_unmount(name)) return;
     int (*sdk_is_mounted)(const char *) = guest_sym("_ZN2nn2fs9IsMountedEPKc");
     void (*sdk_unmount)(const char *) = guest_sym("_ZN2nn2fs7UnmountEPKc");

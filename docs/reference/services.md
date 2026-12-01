@@ -299,6 +299,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** it reports 256 MB of data and journal, as `GetSaveDataSize` does (`hle_fs.c`). `fs::GetCacheStorageSize` and `fs::GetFreeSpaceSize` give the same answers. Also hooked: `fs::GetSaveDataSize` / `ExtendSaveData` and the one-argument `fs::MountCacheStorage`.
 - **Found on:** [Octopath Traveler 0](../../dm/games/01005270232F2000/README.md) (`GetSaveDataSizeMax`, `GetCacheStorageSize`, `GetFreeSpaceSize`, found by the import list); [Monster Hunter Rise](../../dm/games/0100B04011742000/README.md) (SDK 11: `GetSaveDataSize`, `ExtendSaveData`, `MountCacheStorage`).
 
+### Release save mount names and resolve caller application ID
+
+- **Symptom:** A save name cannot be remounted writable, or a call with application ID zero cannot find the caller’s save.
+- **Cause:** The single-user host kept save names after unmount and rejected zero as a foreign application.
+- **Fix:** Release names and invalidate old writable handles when the last alias closes. Resolve application ID zero to the caller.
+- **Found on:** Upstream nxnative. [`e26d42aec`](https://github.com/seedds/nxnative/commit/e26d42aec) [`40b4cbdb0`](https://github.com/seedds/nxnative/commit/40b4cbdb0)
+
 ### Cache storage and other titles' save data
 
 - **Symptom:** each aborted in `sm::Initialize` or read a null applet proxy, one per boot.
