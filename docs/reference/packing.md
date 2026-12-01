@@ -1,5 +1,12 @@
 # Packing
 
+## The cached shader library belongs to another split package (Android)
+
+- **Symptom:** Preparing a changed shader package copies a cached library built from the previous package.
+- **Cause:** The cache checked the shader-chain version and profile inputs. The split package can change independently of those inputs, for example when it gains a shader captured at run time.
+- **Fix:** A cached library accompanied by a split package must match its content digest. Rebuilding validates the digest before publishing the replacement stamp. A failed scan or decode remains eligible for retry, and changing the bytes of a shader invalidates reuse even when its size stays the same.
+- **Check:** `test_pack_android.py` exercises package identity with unchanged, moved, added, and same-size changed inputs.
+
 ## Build tools
 
 ### Homebrew .NET is on PATH but apphosts cannot find the runtime

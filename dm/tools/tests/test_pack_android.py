@@ -65,6 +65,24 @@ class Builds(unittest.TestCase):
         self.assertEqual(pack_android.unregistered(G(), {'main': 'ee', 'subsdk0': 'ff'}), {'main': ['aa', 'cc']}, 'an unknown main; a module no row names is not listed')
 
 
+class ShaderPackageDigest(unittest.TestCase):
+    def test_digest_tracks_relative_paths_and_content(self):
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d) / 'package'
+            pkg.mkdir()
+            shader = pkg / 'shader.bin'
+            shader.write_bytes(b'old')
+            before = pack_android.shader_package_digest(pkg)
+            self.assertEqual(before, pack_android.shader_package_digest(pkg))
+            shader.write_bytes(b'new')
+            self.assertNotEqual(before, pack_android.shader_package_digest(pkg))
+            after = pack_android.shader_package_digest(pkg)
+            moved = pkg.rename(pkg.with_name('moved'))
+            self.assertEqual(after, pack_android.shader_package_digest(moved))
+            (moved / 'second.bin').touch()
+            self.assertNotEqual(after, pack_android.shader_package_digest(moved))
+
+
 class Progress(unittest.TestCase):
     """The phone's rewrite step: a tool run in process passes its progress lines on, placed in the module's share of the step's 1000 (Prepare's bar)"""
     def test_run_in_process_passes_progress_on_in_the_module_share(self):
