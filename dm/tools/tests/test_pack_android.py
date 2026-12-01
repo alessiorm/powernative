@@ -65,6 +65,24 @@ class Builds(unittest.TestCase):
         self.assertEqual(pack_android.unregistered(G(), {'main': 'ee', 'subsdk0': 'ff'}), {'main': ['aa', 'cc']}, 'an unknown main; a module no row names is not listed')
 
 
+class ShaderPackageDigest(unittest.TestCase):
+    def test_digest_tracks_relative_paths_and_content(self):
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d) / 'package'
+            pkg.mkdir()
+            shader = pkg / 'shader.bin'
+            shader.write_bytes(b'old')
+            before = pack_android.shader_package_digest(pkg)
+            self.assertEqual(before, pack_android.shader_package_digest(pkg))
+            shader.write_bytes(b'new')
+            self.assertNotEqual(before, pack_android.shader_package_digest(pkg))
+            after = pack_android.shader_package_digest(pkg)
+            moved = pkg.rename(pkg.with_name('moved'))
+            self.assertEqual(after, pack_android.shader_package_digest(moved))
+            (moved / 'second.bin').touch()
+            self.assertNotEqual(after, pack_android.shader_package_digest(moved))
+
+
 class Progress(unittest.TestCase):
     """The phone's rewrite step: a tool run in process passes its progress lines on, placed in the module's share of the step's 1000 (Prepare's bar)"""
     def test_run_in_process_passes_progress_on_in_the_module_share(self):
@@ -88,6 +106,25 @@ class Progress(unittest.TestCase):
             self.assertEqual(pack_android.nso_text_size(f), 0x123400)
             f.write_bytes(b'NOPE' + bytes(0x40))
             self.assertEqual(pack_android.nso_text_size(f), 0)
+
+    def test_in_process_rewrite_retries_with_requested_front_size(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            tools = root / 'dm' / 'tools'
+            tools.mkdir(parents=True)
+            (tools / 'patch_nso.py').write_text(
+                'import os, sys\n'
+                'front = os.environ.get("DM_PATCH_FRONT")\n'
+                'print(front or "first pass")\n'
+                'if front is None: sys.exit(("DM_PATCH_FRONT", 0x50000))\n'
+                'if front != "0x50000": sys.exit(1)\n', encoding='utf-8')
+            log = root / 'rewrite.log'
+            with patch.object(pack_android, 'REPO', root):
+                self.assertEqual(pack_android.rewrite_in_process([], {}, log), 0)
+            self.assertEqual(log.read_text().splitlines(), ['first pass', '0x50000'])
+            self.assertNotIn('DM_REWRITE_IN_PROCESS', os.environ)
+            self.assertNotIn('DM_PATCH_FRONT', os.environ)
 
 
 if __name__ == '__main__':
