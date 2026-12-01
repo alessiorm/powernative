@@ -91,6 +91,25 @@ class Resume(unittest.TestCase):
         self.assertEqual(restored.cached(0, 1), [fake_scan(self.jobs[0])])
         self.assertIsNone(restored.cached(1, 1))
 
+    def test_self_contained_package_member_reuses_by_content(self):
+        path = self.tmp / 'program.bnsh'
+        path.write_bytes(b'BNSHfixture')
+        job = (str(path), 'program.bnsh')
+        package = mock.Mock()
+        package.synthetic = False
+        package.is_dir.return_value = False
+        package.record.return_value = (11, 0, 0, b'a' * 32, 0)
+        result = fake_scan(job)
+        with mock.patch.object(ss.nup, 'resolve', return_value=(package, 1)), mock.patch.object(ss, 'scan_digest', return_value='tools'), \
+             mock.patch.object(ss, 'scan_file', return_value=result) as scan:
+            engine = ss.InProcess(lambda: None, ())
+            for _ in range(2):
+                self.assertEqual(ss.pooled(engine, [job], 1, reuse=ss.SplitReuse(self.tmp / 'reuse')), [result])
+            self.assertEqual(scan.call_count, 1)
+            package.record.return_value = (11, 0, 0, b'b' * 32, 0)
+            self.assertEqual(ss.pooled(engine, [job], 1, reuse=ss.SplitReuse(self.tmp / 'reuse')), [result])
+            self.assertEqual(scan.call_count, 2)
+
     def test_digest_names_the_files(self):
         f = self.tmp / 'a.bin'; f.write_bytes(b'x')
         a = ss.scan_digest(['x'], [(str(f), 'a.bin')])

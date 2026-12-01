@@ -644,6 +644,7 @@ final class Ondevice {
         void tick() {
             if (!resumed) return;
             if (service == null || !jobAlive) load();
+            addQueuedCompletions();
             show();
             maybeResumeAfterGame();
             h.postDelayed(this::tick, 1000);
@@ -861,6 +862,22 @@ final class Ondevice {
         }
 
         /** The finished job's game into the list (its dump and pack); a picked pack folder (Folders) follows to the new pack */
+        private void addQueuedCompletions() {
+            File[] files = PackQueue.completions(a).listFiles((dir, name) -> name.endsWith(".job"));
+            if (files == null) return;
+            for (File file : files) try {
+                String path = new String(java.nio.file.Files.readAllBytes(file.toPath()),
+                        java.nio.charset.StandardCharsets.UTF_8);
+                Job j = Job.read(new File(path));
+                if (ready(j)) addGame(j);
+                java.nio.file.Files.deleteIfExists(file.toPath());
+            } catch (java.nio.file.NoSuchFileException e) {
+                file.delete();
+            } catch (IOException e) {
+                android.util.Log.w("nxpack", "reading completed Prepare job", e);
+            }
+        }
+
         void addGame(Job j) {
             Prefs.open(a, "ondevice").edit().putString("added", addedKey(j)).apply();
             if (listed(j)) return;
@@ -960,17 +977,23 @@ final class Ondevice {
                 show();
                 return;
             }
+            if (card && alive()) return;
             // A job in progress for this dump is resumed
             if (f.existing != null) {
                 try {
                     Job j = Job.read(f.existing);
                     boolean same = j.dump().getPath().equals(r.dump.getPath()) && j.version() == r.version && (packOverride == null || packOverride.equals(j.pack()));
                     String s = j.state();
-                    if (same && (s.equals("running") || s.equals("paused") || s.equals("failed") || s.equals("pending"))) {
-                        Job.remember(a, f.existing);
+                    if (same && (s.equals("running") || s.equals("paused") || s.equals("failed") || s.equals("pending") || s.equals("queued"))) {
+                        if (s.equals("queued")) {
+                            if (start) startService(j);
+                            else if (!card) confirm(Tx.s(R.string.prepare_resume_preparing), j.statusText(false),
+                                    Tx.s(R.string.prepare_resume), () -> startService(j));
+                            return;
+                        }
+                        if (!alive()) Job.remember(a, f.existing);
                         if (card && s.equals("paused") && "user".equals(j.reason())) return;   // the player paused it: an automatic update never starts it again (the sheet's Resume does)
-                        job = j;
-                        show();
+                        if (!alive()) { job = j; show(); }
                         if (start) startService(j);
                         else if (canSkip(j))   // stopped in the shader translation: it can also finish with the code only and play now
                             new PadFocus.Builder(a).setTitle(Tx.s(R.string.prepare_resume_preparing)).setMessage(j.statusText(false) + "\n\n" + Tx.s(R.string.prepare_it_goes_on) + " " + PrepareText.SKIP_SHADERS_TEXT())
@@ -991,11 +1014,6 @@ final class Ondevice {
                 } catch (IOException e) {
                     // a damaged job.json or one of another format: a new job replaces it
                 }
-            }
-            // One job at a time: the service runs only the job it has, so a new one is not written or remembered while it runs
-            if (alive() && job != null && !"done".equals(job.state())) {
-                a.error(Tx.s(R.string.err_being_prepared_now, job.name(), job.statusText(true)));
-                return;
             }
             if (card && (f.pack == null || f.build != null)) return;   // an automatic update only updates the shaders of the card's own pack, when its code fits
             // A pack already there (the picked pack folder, else beside the dump): what fits is kept
@@ -1053,10 +1071,9 @@ final class Ondevice {
                 try {
                     Job j = Job.create(r, AppStorage.pack(a, r.titleId), covered && !all);
                     if (packOverride != null) j.pack(packOverride);
+                    if (PackQueue.contains(a, j.file)) { startService(Job.read(j.file)); return; }
                     j.save();
-                    Job.remember(a, j.file);
-                    job = j;
-                    show();
+                    if (!alive()) { Job.remember(a, j.file); job = j; show(); }
                     startService(j);
                 } catch (Exception e) {
                     a.error(Tx.s(R.string.err_cannot_start_reason, e.getMessage()));
@@ -1113,9 +1130,9 @@ final class Ondevice {
         void adopt(DumpCheck.Result r, File packDir, boolean code, boolean shaders) {
             try {
                 Job j = Job.adopt(r, packDir, code, shaders);
+                if (PackQueue.contains(a, j.file)) { startService(Job.read(j.file)); return; }
                 j.save();
-                Job.remember(a, j.file);
-                job = j;
+                if (!alive()) { Job.remember(a, j.file); job = j; }
                 if (code || shaders) { show(); startService(j); return; }
                 Prefs.open(a, "ondevice").edit().putString("added", addedKey(j)).apply();
                 Pack p = Pack.read(packDir);
@@ -1149,6 +1166,11 @@ final class Ondevice {
         private boolean userAsked;   // the player started this Prepare (Add game, Prepare again): its sheet opens when the job starts, an automatic update never opens it
 
         void startService(Job j) {
+            boolean queued = alive() && job != null && !job.file.equals(j.file);
+            if (queued) {
+                android.widget.Toast.makeText(a, Tx.s(R.string.prepare_added_to_queue), android.widget.Toast.LENGTH_SHORT).show();
+                userAsked = false;
+            }
             if (userAsked) { userAsked = false; if (!sheetShowing()) h.post(() -> sheet(a)); }
             // Android 13+: the progress notification needs the user's yes; the job runs either way (without it the notification shows only in the task manager)
             if (android.os.Build.VERSION.SDK_INT >= 33 && a.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)

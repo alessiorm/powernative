@@ -247,6 +247,13 @@
 
 ## Packing on the phone
 
+### A game update changes only part of its shader inputs
+
+- **Symptom:** Prepare spends time extracting shaders from package members whose bytes are unchanged since the last version.
+- **Cause:** The split's resumable cache uses the input job list and package modification time, so it only helps restart that exact split.
+- **Fix:** On the phone, keep successful scans of self-contained BNSH and GLSLC files in the app cache. The key uses the package member SHA-256, its size and its relative path, plus the shader tools and profile. Each game retains up to 128 MiB of entries.
+- **Check:** `test_split_resume.py` verifies that the same package member is reused and that a change to its hash causes another scan.
+
 ### The embedded rewriter needs a second pass for a larger patch area (Android)
 
 - **Symptom:** Prepare stops during a module rewrite after the rewriter says it needs a larger patch area.
@@ -614,3 +621,17 @@
 - **Cause:** The packer checked the code and key without checking the module tables.
 - **Fix:** Require code, fixups and gates before keeping or publishing a rewrite. Apply the same rule to the base modules and rewritten NROs when using `--keep-code`, and to variants with cuts.
 - **Found on:** Android host and tool checks.
+
+### Prepare requests arriving during another job
+
+- **Symptom:** A second Prepare request can arrive while a different game is still preparing. An interrupted or unresponsive step can keep the next game waiting.
+- **Cause:** The service previously owned a single job path and discarded starts while its worker was active.
+- **Fix:** The service persists a FIFO of explicit requests, resumes its head after a sticky restart, and advances when the job finishes, fails or is paused by the user. Game and Android time-limit pauses keep the queue. The watchdog interrupts a tool after five minutes without log activity or measurable CPU work and records a retryable failure.
+- **Found on:** [Peanuts Prepare queue and watchdog](https://github.com/igawa6/peanuts-native/commit/61beb49).
+
+### Critical heat interrupted the code rewrite
+
+- **Symptom:** If a phone reaches critical heat while Prepare rewrites code, a later cooldown can send the same module back to the start.
+- **Cause:** The service interrupted the embedded Python interpreter on a thermal pause. A partially rewritten module cannot be resumed from disk.
+- **Fix:** The Android rewriter waits at a checkpoint and acknowledges the thermal hold. Prepare releases its wake lock after acknowledgement and resumes the same interpreter when the thermal policy clears. If the rewrite does not acknowledge the hold within 15 seconds, Prepare interrupts it and retries the step after cooldown.
+- **Found on:** [Peanuts Prepare thermal recovery](https://github.com/igawa6/peanuts-native/commit/6f030f5).

@@ -1589,4 +1589,5 @@
     <string name="saves_root_err_not_writable">The folder %1$s cannot be written. Pick another folder or check All files access.</string>
     <string name="saves_root_err_in_app">The folder %1$s is inside the app\'s packs, games, or temporary folders. Pick a folder outside them.</string>
     <string name="saves_root_err_in_game">The folder %1$s is inside a game folder. Pick a separate folder.</string>
+    <string name="prepare_added_to_queue">Added to the Prepare queue.</string>
 </resources>
