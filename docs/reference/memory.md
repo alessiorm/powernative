@@ -4,6 +4,13 @@ The guest address space, heaps, pools, virtual address memory and the allocators
 
 ## Guest layout
 
+### Unreal allocator constructor publication
+
+- **Symptom:** UE 5.7.3 can read a null allocator after the host substitutes its own allocator.
+- **Cause:** the skipped constructor published both the allocator object and the address of its global slot.
+- **Fix:** verify the two stores, their common destination address, and the relocated GOT pointer. After the observation gate initializes the allocator, replay just those stores. The verified pattern is also bounded by the module's writable image and BSS.
+- **Found on:** [Bluey's Happy Snaps and Captain Tsubasa 2 upstream](https://github.com/seedds/nxnative/commit/4f4e737c4).
+
 ### Partitioning the guest block between alias region, stacks and heap
 
 - **Symptom:** large resources silently skipped, later a null deref where the resource is used; also visible as `SetHeapSize` asking for much less than the pool.
