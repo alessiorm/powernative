@@ -644,7 +644,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `game`**, runtime, gap, checked: original words and completion branch in Z-A 2.0.2; gameplay verification open: Z-A's local Mystery Gift login completion. The game's own request runs a publisher login before BCAT and the state and success branch are fixed for this build
 
 - **2.0.2 `main`** `b1f12fd9…`
-  - host [hle_fs.c:2232](../../dm/host/hle_fs.c#L2232): build check
+  - host [hle_fs.c:2373](../../dm/host/hle_fs.c#L2373): build check
 
 ### Pokémon Shield
 
