@@ -892,6 +892,15 @@ static Result save_size_get(int64_t *size, int64_t *journal, int device, const v
 // checks NACP max bounds (ResultExtensionSizeTooLarge), grows monotonically per dimension
 // without shrinking (so e.g. journal=0 keeps the current journal), requires 1 MiB alignment on
 // each growing dimension (ResultExtensionSizeInvalid), and fails if persisting the record fails.
+// Horizon fs ResultTargetLocked (module 2, description 7) gives the caller a retryable result.
+static Result save_store_result(int status) {
+    if (status == SS_LOCK_BUSY) return 0xe02u;
+    LOG("[RED] save store: cannot acquire save ownership (errno=%d)", errno);
+    return RES_FAIL;
+}
+
+static void save_store_release_token(uint64_t *token) { save_store_release(*token); }
+
 static Result save_size_extend(int device, const void *uid, int64_t size, int64_t journal) {
     if (size < 0 || journal < 0) return RES_INVALID_SIZE;
     char p[1100];
@@ -905,6 +914,19 @@ static Result save_size_extend(int device, const void *uid, int64_t size, int64_
             device ? "device" : "account", (long long)size, (long long)journal, (long long)max_s, (long long)max_j);
         return RES_EXT_SIZE_TOO_LARGE;
     }
+    char store[1024];
+    if (device) {
+        const char *base = getenv("DM_SAVE");
+        if (!base || strlcpy(store, base, sizeof store) >= sizeof store) return RES_FAIL;
+    } else {
+        size_t len = strlen(p) - strlen(".size");
+        if (len >= sizeof store) return RES_FAIL;
+        memcpy(store, p, len);
+        store[len] = 0;
+    }
+    uint64_t token __attribute__((cleanup(save_store_release_token))) = 0;
+    int status = save_store_acquire_temp(store, &token);
+    if (status != SS_LOCK_OK) return save_store_result(status);
     pthread_mutex_lock(&g_lock);
     int64_t cur_s = 0, cur_j = 0;
     save_size_current_locked(p, device, &cur_s, &cur_j, NULL);
@@ -993,9 +1015,9 @@ HLE_FORCE("_ZN2nn2fs21MountSaveDataReadOnlyEPKcNS_13ApplicationIdERKNS_7account3
 HLE_FORCE("_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE", "fsp-srv; save data → the user's host directory (DM_SAVE for the first user)", Result, h_fs_MountSave, const char *name, const void *uid) { dm_thread_service_request();
     // No default directory: silently landing on a directory with no characters distorts the "character select" measurement (this once caused a misjudgment). Runs always use a fresh copy of save_ref
     char dd[1024];
-    if (user_save_dir(uid, dd, sizeof dd))
-        save_sync_mount(dd, DM_GAME_ID);   // DM_SAVE_SYNC: the cloud's save comes in before the work directory is cloned from the committed one (save_sync.h)
-    else { static int once; if (!once++) LOG("fs save data of another user: %s (save sync, DM_SAVE_SYNC, covers the first user's save only)", dd); }
+    int primary = user_save_dir(uid, dd, sizeof dd);
+    int status = primary ? save_sync_mount(dd, DM_GAME_ID) : save_store_acquire(dd);
+    if (status != SS_LOCK_OK) return save_store_result(status);
     return mount_ex(name, dd, 0, 1, 0);
 }
 // Device save data: one save for the console instead of one per user. Animal Crossing: New Horizons keeps its island there (3.0.3's main mounts no account save data at all); the host
@@ -1008,7 +1030,8 @@ HLE_FORCE("_ZN2nn2fs19MountDeviceSaveDataEPKc", "fsp-srv; device save data → t
     const char *d = getenv("DM_SAVE");
     if (!d) die("DM_SAVE is not set: point it at a writable copy of a save directory");
     char dd[1024]; strlcpy(dd, d, sizeof dd); size_t L = strlen(dd); while (L > 1 && dd[L - 1] == '/') dd[--L] = 0;
-    save_sync_mount(dd, DM_GAME_ID);   // the cloud's save holds both, so it comes in at whichever of the two mounts first
+    int status = save_sync_mount(dd, DM_GAME_ID);
+    if (status != SS_LOCK_OK) return save_store_result(status);
     strlcat(dd, "_device", sizeof dd);
     return mount_ex(name, dd, 0, 1, 0);
 }

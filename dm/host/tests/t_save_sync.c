@@ -1,3 +1,4 @@
+#include <assert.h>
 // Cloud save sync unit test (takes seconds): dm/host/save_sync.c through hle_fs.c's own save mount and Commit, with a plain folder standing in for iCloud Drive.
 // Each device's game session runs in a child process (the host's sync state is once per process, as it is once per start of the app); the parent checks what each left
 // in its save, its backups and the cloud. All expected values are written by hand from the semantics in save_sync.h:
@@ -72,9 +73,29 @@ static int session(const char *save, const char *cloud, const char *file, const 
     int st; waitpid(p, &st, 0); return WIFEXITED(st) ? WEXITSTATUS(st) : 99;
 }
 
+static void store_lock_test(const char *save) {
+    uint64_t token;
+    assert(save_store_acquire_temp(save, &token) == SS_LOCK_OK);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) _exit(save_store_acquire(save) == SS_LOCK_BUSY ? 0 : 1);
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    save_store_release(token);
+    child = fork();
+    assert(child >= 0);
+    if (!child) _exit(save_store_acquire(save) == SS_LOCK_OK ? 0 : 1);
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
 int main(void) {
     char root[1024]; const char *sp = getenv("TMPDIR"); snprintf(root, sizeof root, "%s/t_save_sync.XXXXXX", sp ? sp : "/private/tmp");
     if (!mkdtemp(root)) { perror("mkdtemp"); return 1; }
+    char lock_save[1200], lock_file[1220];
+    snprintf(lock_save, sizeof lock_save, "%s/store", root);
+    store_lock_test(lock_save);
+    snprintf(lock_file, sizeof lock_file, "%s.lock", lock_save);
+    assert(!unlink(lock_file));
     char p[1400], q[1400], u[1400], bundle[1400];
     ss_meta m, m2;
 
