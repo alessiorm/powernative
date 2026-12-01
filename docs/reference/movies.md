@@ -392,3 +392,10 @@ A decoder hands out as many outputs as it has slots, and while every slot is tak
 - Unity's `Hidden/VideoDecode` samples luma as `.w` of an `R8` texture with the swizzle `(0, 0, 0, R)` (Unity's Alpha8) and chroma from an `RG8` texture at half size; both are CPU-written block-linear textures ([nvn-objects.md](nvn-objects.md)).
 - **Check:** to check the movie path apart from the decoder, fill the frames with a gradient in `hle_movie.c`; it should appear on screen.
 - **Found on:** [Fire Emblem Engage](../../dm/games/0100A6301214E000/README.md).
+
+### Match the CPU AVC decoder input capacity
+
+- **Symptom:** A movie stalls before the audio packets that advance playback.
+- **Cause:** Four video inputs fill before the demuxer can reach the audio. The SDK CPU AVC port has ten slots.
+- **Fix:** Give CPU-mode AVC ten input slots, including ownership and flush bookkeeping, and keep four slots in other modes.
+- **Found on:** Upstream nxnative. [`5ddd359fe`](https://github.com/seedds/nxnative/commit/5ddd359fe)
