@@ -555,7 +555,7 @@ final class Switch2Home {
 
     private static void loadTileIcon(MainActivity act, Game g, TextView letterTile, ImageView cover, OnIcon onIcon) {
         final File gameDir = new File(g.gameDir);
-        GameMeta.loadControl(gameDir, Edition.control(act, g), m -> {
+        GameMeta.loadControl(gameDir, Edition.tag(act, g), () -> Edition.control(act, g), m -> {
             if (m != null && m.icon != null) {
                 showCover(cover, letterTile, m.icon);
                 onIcon.got(m.icon);
