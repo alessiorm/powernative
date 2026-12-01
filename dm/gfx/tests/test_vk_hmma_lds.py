@@ -216,6 +216,8 @@ class TranslatorHmma(unittest.TestCase):
             (0x000fe200078e02ff, 0x0000000909027224),  # IMAD R2, R9, R9, RZ
             (0x000fe200078e02ff, 0x0000001002027824),  # IMAD R2, R2, 16, RZ
             (0x000e220000000200, 0x000000000224783b),  # LDSM.16.M88.4 R36, [R2]
+            (0x0000000000000000, 0x000000002404723a),  # MOVM.16.MT88 R4, R36
+            (0x0000000000000000, 0x000000002505723a),  # MOVM.16.MT88 R5, R37
             (0x041ff000000008ff, 0x00000004242e723c),  # HMMA R46, R36, R4, RZ
             (0x000fe2000000082e, 0x00000006242e723c),  # HMMA R46, R36, R6, R46
             (0x000fe8000000c800, 0x0000082e09008388),  # STS R46
@@ -223,7 +225,7 @@ class TranslatorHmma(unittest.TestCase):
         )
         binary = b''.join(struct.pack('<QQ', lo, hi | 0x3f << 52) for hi, lo in instructions)
         binary += struct.pack('<QQ', 0x000000000000794d, 0x000fea0003800000)
-        data = translate(self, binary, arch='sm86', nvn2_cs=[0, 0, 3, 0x40, 0])
+        data = translate(self, binary, arch='sm86', nvn2_cs=[0, 0, 3, 0x40, 0], subgroup_size=64)
         module = spv.Module(data)
         helper = spv.functions_named(module)[spv.HMMA_NAME]
         calls = [x for x in module.ins if x[0] & 0xffff == spv.OP_FUNCTION_CALL and x[3] == helper]

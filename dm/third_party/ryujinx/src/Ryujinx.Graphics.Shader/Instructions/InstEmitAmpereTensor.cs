@@ -340,7 +340,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             // nxnative: in a compute shader a MatrixMove (source: the matrix), which TensorPass lowers to the same per-lane code (MovmLane) once it knows whether the HMMAs whose
             // B it is take B from the matrix before the move instead (FlagBMovm: the move is a transpose, which the Metal body's load of B undoes)
             Operand src = AGpr(x.Ra);
-            Operand result = context.TranslatorContext.Definitions.Stage == ShaderStage.Compute ? context.Add(Instruction.MatrixMove, Local(), src) : MovmLane(context, ALaneId(context), src);
+            Operand result = context.TranslatorContext.Definitions.Stage == ShaderStage.Compute ? context.Add(Instruction.MatrixMove, Local(), src) : MovmLane(context, ALaneId(context), src, context.TranslatorContext.GpuAccessor.QueryHostSubgroupSize() > 32);
 
             if (x.Rd < RegisterConsts.RegisterZeroIndex)
             {
@@ -349,7 +349,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         }
 
         // MOVM per lane: lane L's register of the transpose of the 8 x 8 matrix the warp holds in src
-        public static Operand MovmLane(EmitterContext context, Operand lane, Operand src)
+        public static Operand MovmLane(EmitterContext context, Operand lane, Operand src, bool wideSubgroup)
         {
             Operand r = context.ShiftRightU32(lane, Const(2));
             Operand t = context.BitwiseAnd(lane, Const(3));
@@ -359,7 +359,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             {
                 // out (r, c = 2t + j) = in (c, r): held by lane 4c + r / 2, half r % 2
                 Operand c = context.IAdd(context.ShiftLeft(t, Const(1)), Const(j));
-                Operand v = AShuffle(context, src, context.IAdd(context.ShiftLeft(c, Const(2)), context.ShiftRightU32(r, Const(1))));
+                Operand v = WarpShuffle(context, src, context.IAdd(context.ShiftLeft(c, Const(2)), context.ShiftRightU32(r, Const(1))), wideSubgroup);
                 h[j] = context.BitfieldExtractU32(v, context.ShiftLeft(context.BitwiseAnd(r, Const(1)), Const(4)), Const(16));
             }
 

@@ -465,12 +465,14 @@ namespace Ryujinx.Graphics.Shader.Translation.Transforms
             EmitterContext emit = new();
             Operand lane = emit.Load(StorageKind.Input, IoVariable.SubgroupLaneId);
 
-            if (context.GpuAccessor.QueryHostSubgroupSize() > 32)
+            bool wideSubgroup = context.GpuAccessor.QueryHostSubgroupSize() > 32;
+
+            if (wideSubgroup)
             {
                 lane = emit.BitwiseAnd(lane, Const(0x1f));
             }
 
-            emit.Copy(operation.Dest, InstEmit.MovmLane(emit, lane, operation.GetSource(0)));
+            emit.Copy(operation.Dest, InstEmit.MovmLane(emit, lane, operation.GetSource(0), wideSubgroup));
 
             LinkedListNode<INode> last = node;
 
