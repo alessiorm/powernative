@@ -11,6 +11,33 @@ The Android port of the host: one launcher APK (`android/app`) that holds the ho
 
 **License.** nxnative is MIT. The Android build includes Lossless Scaling frame generation ported from Eden ([`dm/gfx/vk_android/lsfg`](../dm/gfx/vk_android/lsfg/LICENSE.md)), which is GPL-3.0-or-later: **an APK built with it (the default) is GPL-3.0-or-later as a whole**; `-PnxLsfg=false` builds one without it. See [NOTICE.md](NOTICE.md). `Lossless.dll` is never in the repository or the APK.
 
+## Importing BCAT
+
+Open a game's **Manage** page, select **Saves**, and choose **Import BCAT…** while the game is stopped. Select a folder or ZIP containing `<directory>/<file>` entries, or a BCAT backup with `directories/<directory>/files/<file>`. A full snapshot replaces the delivery cache for that title and takes effect on the next launch. The launcher keeps the cache separate from game packs and saves.
+
+For a CitrusBolt snapshot, select the downloaded snapshot folder or ZIP containing `<directory>/files/<file>`. The importer uses the files under `files/` and skips `files.meta`.
+
+The Pokémon importer also accepts loose cards and raw card bundles for the selected title. It writes a single card for Let's Go and builds the other games' bundles from the cards in the import. A complete backup keeps its delivery directories, including files for raids and outbreaks. Importing those files makes them available to the game.
+
+For a Wild Area event, Tera Raid, or Mass Outbreak backup, select one event folder or ZIP. The importer uses the binary delivery files and preserves their version suffixes. In Scarlet and Violet, an event import updates the selected tables and keeps the other files in the delivery cache. Use an event compatible with the installed game version.
+
+Pokémon Violet 1.0.0 reads imported raid events through **Poké Portal → Mystery Gift → Check Poké Portal News**.
+
+For Violet 4.0.0, import a compatible Violet snapshot with `raid`, `stadium`, and `encountOutbreak` before importing loose cards. A loose `.wc9` import replaces the gift bundle and keeps the snapshot files Violet reads before opening the gift list.
+
+| Game | Loose card | Cache file created |
+|---|---|---|
+| Let's Go Pikachu / Eevee | `.wb7full` | `normal/<card ID>_gift` |
+| Sword / Shield | `.wc8` | `normal/distribution_internet` |
+| Brilliant Diamond / Shining Pearl | `.wb8` | `99/99` |
+| Legends: Arceus | `.wa8` | `normal/distribution_internet` |
+| Scarlet / Violet | `.wc9` | `normal/distribution_internet` |
+| Legends: Z-A | `.wa9` | `normal/distribution_internet` |
+
+Offline redemption depends on the game build and its local delivery cache. See the [Violet game note](../dm/games/01008F6008C5E000/README.md#local-mystery-gift-and-raid-events) and the [Z-A game note](../dm/games/0100F43008C44000/README.md#local-mystery-gift).
+
+For a Z-A snapshot, the importer also recognizes extensionless wonder cards under `normal/files/`. It appends cards that are missing from an existing `distribution_internet` bundle, preserving the bundle's original order.
+
 ## The environment
 
 The packer runs the rewriter, which needs Capstone 5, lz4 and, on a PC or Mac, zbic from PyPI (the ZBIC segments of system 22.0.0+ modules, as The Legend of Zelda: Ocarina of Time (`0400486024DEC000`) has; the APK carries its own decoder, [libzbicdec](../dm/third_party/zstd-zbic/README.md), instead; `pyproject.toml`, dependency group `android-pack`). Keep the environment on the dump drive, not in the home folder:

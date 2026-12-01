@@ -53,6 +53,44 @@ static Result write_save(const char *path, const char *s) {           // open ->
 static int mnt_find(const char *name) { for (int i = 0; i < g_nmnt; i++) if (!strcmp(g_mnt[i].name, name)) return 1; return 0; }
 static int read_fs(const char *path, char *out, size_t n) { uint64_t h; size_t got = 0; if (h_fs_OpenFile(&h, path, MODE_READ)) return 0; Result r = h_fs_ReadFile(&got, h, 0, out, n - 1); h_fs_CloseFile(h); out[got] = 0; return !r; }
 
+static void bcat_test(const char *root) {
+    char cache[1024], normal[1100], file[1200];
+    snprintf(cache, sizeof cache, "%s/bcat", root);
+    snprintf(normal, sizeof normal, "%s/normal", cache);
+    snprintf(file, sizeof file, "%s/gift.bin", normal);
+    setenv("DM_BCAT_DIR", cache, 1);
+    Result progress;
+    h_bcat_ProgCtor(&progress);
+    CHECK(h_bcat_Mount() != RES_OK && h_bcat_Sync(&progress) == RES_OK &&
+          h_bcat_ProgResult(&progress) == RES_BCAT_DENIED, "BCAT without a cache keeps the offline result");
+    mkdir(cache, 0755);
+    mkdir(normal, 0755);
+    put(file, "abc");
+    CHECK(h_bcat_Mount() == RES_OK && h_bcat_Sync(&progress) == RES_OK &&
+          h_bcat_ProgStatus(&progress) == 9 && h_bcat_ProgResult(&progress) == RES_OK, "BCAT sync sees the installed cache");
+    int n;
+    char name[1][BCAT_NAME_SIZE];
+    CHECK(h_bcat_Enumerate(&n, name, 1) == RES_OK && n == 1 && !strcmp(name[0], "normal"), "BCAT enumerates delivery directories");
+    DIR *dir;
+    bcat_entry entry;
+    h_bcat_DirCtor(&dir);
+    static const uint8_t md5[] = {0x90, 0x01, 0x50, 0x98, 0x3c, 0xd2, 0x4f, 0xb0, 0xd6, 0x96, 0x3f, 0x7d, 0x28, 0xe1, 0x7f, 0x72};
+    CHECK(h_bcat_DirOpen(&dir, "normal") == RES_OK && h_bcat_DirCount(&dir) == 1 &&
+          h_bcat_DirRead(&dir, &n, &entry, 1) == RES_OK && n == 1 &&
+          !strcmp(entry.name, "gift.bin") && entry.size == 3 && !memcmp(entry.digest, md5, sizeof md5),
+          "BCAT reads the file name, size and MD5 without the count advancing the directory");
+    h_bcat_DirDtor(&dir);
+    int fd;
+    char buf[4] = {0};
+    size_t read;
+    h_bcat_FileCtor(&fd);
+    CHECK(h_bcat_FileOpen(&fd, "normal/gift.bin") == RES_OK && h_bcat_FileSize(&fd) == 3 &&
+          h_bcat_FileRead(&fd, &read, 1, buf, sizeof buf) == RES_OK && read == 2 && !strcmp(buf, "bc"), "BCAT opens and reads a delivery file slice");
+    CHECK(h_bcat_FileOpen(&fd, "normal/../gift.bin") != RES_OK, "BCAT rejects paths outside a delivery directory");
+    h_bcat_FileDtor(&fd);
+    unsetenv("DM_BCAT_DIR");
+}
+
 // ---------- NUP container (nup_image.h, android/NUP.md) ----------
 // A .nup written here from SPEC.md's layout, independently of dm/tools/nup_pack.py: four packages (base, two updates, an add-on), raw, empty and
 // zstd files, and one extent shared by two files (dedup)
@@ -508,6 +546,7 @@ int main(void) {
     char root[1024], save[1100], work[1200], p[1200];
     const char *sp = getenv("TMPDIR"); snprintf(root, sizeof root, "%s/t_fs.XXXXXX", sp ? sp : "/private/tmp");
     if (!mkdtemp(root)) { perror("mkdtemp"); return 1; }
+    bcat_test(root);
     {   // cache storage mounts: <DM_TEMP>_cache<index>
         char temp[1100], c[1200]; snprintf(temp, sizeof temp, "%s/temp2", root); setenv("DM_TEMP", temp, 1);
         {   // one mount name for the cache storages in turn, unmounted in between (Taiko no Tatsujin: Rhythm Festival mounts index 1, unmounts, mounts index 2, all as "MyIndexCache")

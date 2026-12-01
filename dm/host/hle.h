@@ -13,6 +13,16 @@ typedef struct { const char *name; void *fn; } hle_ent;
 typedef uint32_t Result;   // nn::Result: w0, 0 = success
 #define RES_OK 0u
 #define RES_FAIL 0x2A2u      // Generic failure (cut features such as networking uniformly return this)
+
+#if PLAT_ANDROID
+void dm_bcat_prepare_local_gifts(module_t *m);
+int dm_bcat_local_gifts(void);
+const char *dm_bcat_online_host(void);
+#else
+static inline int dm_bcat_local_gifts(void) { return 0; }
+static inline const char *dm_bcat_online_host(void) { return NULL; }
+#endif
+
 enum { DM_APPLET_RESOURCE_USER_ID = 0x80 };   // identity of the game's applet in the single-process host
 
 // Guest address → host object side table
@@ -69,7 +79,7 @@ void dm_applet_leave(void);
 static inline int dm_online(void) {
     static int v = -1;
     if (v < 0) { const char *e = getenv("DM_ONLINE"), *h = getenv("DM_ONLINE_HOSTS"); v = (e && *e && strcmp(e, "0") != 0) || (h && *h); }   // DM_ONLINE_HOSTS: the in-host services (hle_online.h), which need the network reported too
-    return v;
+    return v || dm_bcat_online_host() != NULL;
 }
 // DM_NET_TRACE=1: logs each nifm / nsd / network clock / socket call the game makes with its result (first 400), to see what a game's online check asks. Read once per translation unit
 static inline int dm_net_trace(void) {

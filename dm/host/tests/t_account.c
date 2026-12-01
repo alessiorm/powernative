@@ -13,6 +13,12 @@ int main(void) {
     assert(h_acc_TryOpenPre(&h));
     assert(h_acc_GetUserId(&out, &h) == RES_OK);
     assert(!memcmp(&out, &k_uid, sizeof out));
+    assert(h.v[2] != HANDLE_MAGIC && account_handle_open(&h));
+    UserHandle wrong_user = h;
+    wrong_user.v[0] ^= 1;
+    assert(!account_handle_open(&wrong_user));
+    h_acc_CloseUser(&h);
+    assert(!account_handle_open(&h));
     // A handle the game built: EA SPORTS FC 27's second controller passes third word 0x2, the FC 26 patch reports 8
     const uint64_t third[] = {2, 8, 0, UINT64_MAX};
     for (unsigned i = 0; i < sizeof third / sizeof third[0]; i++) {

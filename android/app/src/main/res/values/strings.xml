@@ -1538,4 +1538,21 @@
     <string name="games_folders_cannot_read">%1$s cannot be read now. It may have been moved or deleted, or its permission taken back. Remove it in Settings › Folders and add it again.</string>
     <string name="games_folders_dump_needs_access">%1$s is a dump folder: the app reads one by its path, which needs All files access.</string>
     <string name="games_folders_hint">A .nup, .nsp or .nx file is a game, and so is a dump folder; an update or DLC beside its game belongs to that game. The app looks through these folders when one is added, each time the app starts and with Look for new games, and adds the games that have no card yet (at a start only files that are new or changed, so a card you removed stays removed). It never removes a card.</string>
+    <string name="bcat_import">Import BCAT…</string>
+    <string name="bcat_next_launch">Delivery cache for the next launch</string>
+    <string name="bcat_busy">A BCAT import for %1$s is in progress.</string>
+    <string name="bcat_launch_busy">A BCAT import is in progress. Wait for it to finish, then play again.</string>
+    <string name="bcat_stop">Stop %1$s before importing BCAT.</string>
+    <string name="bcat_gift_file">ZIP, %1$s or raw wonder card file</string>
+    <string name="bcat_zip">ZIP file</string>
+    <string name="bcat_gift_folder">BCAT or %1$s folder</string>
+    <string name="bcat_event_folder">BCAT, %1$s, or EventsGallery folder</string>
+    <string name="bcat_folder">BCAT folder</string>
+    <string name="bcat_importing">Importing BCAT…</string>
+    <string name="bcat_imported">BCAT imported</string>
+    <string name="bcat_failed">BCAT import failed.\n\n%1$s</string>
+    <plurals name="bcat_import_count">
+        <item quantity="one">%d file is available on the next launch.</item>
+        <item quantity="other">%d files are available on the next launch.</item>
+    </plurals>
 </resources>

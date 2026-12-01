@@ -70,19 +70,30 @@ static void token(online_buf *b) {
 }
 
 // ---- the replies ----
-// IssuePrearrangedUserToken, the sign-in: request field 1 is the parent, `tenants/<tenant>` (else the npln-tenant-id header names the tenant).
-// → {1: User {1 name, 2 "E", 3 and 4 Timestamps}, 2: UserToken {1 name, 2 access token, 3 refresh token, 4 Duration 3600 s}}
-static void reply_login(stream *st, const uint8_t *req, size_t n, online_buf *out) {
+// Field 1 names a tenant for IssuePrearrangedUserToken and a user of that tenant
+// for IssueToken. The prearranged response includes the User before the Token.
+static void reply_login(stream *st, const uint8_t *req, size_t n, online_buf *out, int prearranged) {
     const uint8_t *p; size_t len; char name[224];
-    if (pb_find(req, n, 1, &p, &len) && len > 8 && len < sizeof st->tenant + 8 && !memcmp(p, "tenants/", 8)) { memcpy(st->tenant, p + 8, len - 8); st->tenant[len - 8] = 0; }
+    if (pb_find(req, n, 1, &p, &len) && len > 8 && !memcmp(p, "tenants/", 8)) {
+        const uint8_t *end = memchr(p + 8, '/', len - 8);
+        size_t tenant_len = end ? (size_t)(end - (p + 8)) : len - 8;
+        if (tenant_len && tenant_len < sizeof st->tenant) {
+            memcpy(st->tenant, p + 8, tenant_len);
+            st->tenant[tenant_len] = 0;
+        }
+    }
     snprintf(name, sizeof name, "tenants/%s/users/" USER, st->tenant);
-    uint64_t now = (uint64_t)time(NULL);
-    online_buf user = {0}, tok = {0}, jwt = {0};
-    pb_str(&user, 1, name); pb_str(&user, 2, "E"); pb_seconds(&user, 3, now); pb_seconds(&user, 4, now);
+    online_buf tok = {0}, jwt = {0};
     token(&jwt);
     pb_str(&tok, 1, name); pb_bytes(&tok, 2, jwt.p, jwt.n); pb_str(&tok, 3, "refresh-" USER); pb_seconds(&tok, 4, 3600);
     online_buf_free(&jwt);
-    pb_msg(out, 1, &user); pb_msg(out, 2, &tok);
+    if (prearranged) {
+        uint64_t now = (uint64_t)time(NULL);
+        online_buf user = {0};
+        pb_str(&user, 1, name); pb_str(&user, 2, "E"); pb_seconds(&user, 3, now); pb_seconds(&user, 4, now);
+        pb_msg(out, 1, &user);
+    }
+    pb_msg(out, prearranged ? 2 : 1, &tok);
     online_logf("NPLN sign-in for tenant %s as " USER, *st->tenant ? st->tenant : "(none named)");
 }
 // KeepAlive's acknowledgement: {1: {1: Duration 30 s, 2: Duration 30 s}}
@@ -133,7 +144,8 @@ static void on_message(grpc_t *g, stream *st, const uint8_t *msg, size_t n) {
         if (st->keepalive && pb_find(msg, n, 1, &p, &len)) { reply_keepalive(&out); send_msg(g, st, &out, 0); }
     } else if (!st->responded) {   // a unary call's or a server stream's one request
         const char *m = method_of(st->path);
-        if (!strcmp(m, "IssuePrearrangedUserToken")) reply_login(st, msg, n, &out);
+        if (!strcmp(m, "IssuePrearrangedUserToken")) reply_login(st, msg, n, &out, 1);
+        else if (!strcmp(st->path, "/nn.npln.auth.v1.Auth/IssueToken")) reply_login(st, msg, n, &out, 0);
         online_logf("NPLN %s: %s (%zu bytes) -> %zu bytes%s", st->kind == UNARY ? "call" : "stream", st->path, n, out.n, st->kind == UNARY ? "" : st->ends_after_first ? ", ended" : ", kept open");
         send_msg(g, st, &out, st->kind == UNARY || st->ends_after_first);
     }
