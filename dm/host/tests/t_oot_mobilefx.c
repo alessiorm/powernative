@@ -1,6 +1,6 @@
 // Ocarina of Time effects off at the source (android/oot_mobilefx.c): nothing changes while DM_OOT_MOBILE_FX is unset, 0 or invalid; bits 1, 2, 4 set their create_<feature> value
 // in the scene config to 0 (and only that one; bit 8, the env cube map, is retired and ignored); repeated builds do not lose the game's value; an unset bit gives it back; another main build does nothing.
-// Bit 32 is retired. Bit 16 sets an environment palette's VolumeFogIsEnabled to 0 and its set flag to 1, nothing else; without it, or with an invalid mask, the palette stays.
+// Bit 64 sets near_enable to 0 in each of the depth of field object's parameter sets, each call. Bit 32 is retired. Bit 16 sets an environment palette's VolumeFogIsEnabled to 0 and its set flag to 1, nothing else; without it, or with an invalid mask, the palette stays.
 #include "../android/oot_mobilefx.c"
 #include <assert.h>
 #include <stdio.h>
@@ -117,6 +117,37 @@ static void volfog(void) {
     assert(!memcmp(before, g_pal, sizeof g_pal));
 }
 
+static _Alignas(16) unsigned char g_dpipe[0x1a60], g_dof[0x600], g_set1[0x600];
+static void dof_make(void) {
+    memset(g_dpipe, 0, sizeof g_dpipe); memset(g_dof, 0x5a, sizeof g_dof); memset(g_set1, 0x5a, sizeof g_set1);
+    uint64_t d = (uintptr_t)g_dof, ptrs[2] = {(uintptr_t)g_dof + 0x30, (uintptr_t)g_set1}; uint32_t n = 2;
+    static uint64_t arr[2]; memcpy(arr, ptrs, sizeof arr);
+    uint64_t a = (uintptr_t)arr;
+    memcpy(g_dpipe + 0x1a58, &d, 8); memcpy(g_dof + 0x5d0, &a, 8); memcpy(g_dof + 0x5c8, &n, 4);
+    g_dof[0x48] = 1; g_set1[0x18] = 1;
+}
+static void dofnear(void) {
+    g_nmod = 1;
+    strcpy(g_mod[0].name, "main");
+    strcpy(g_mod[0].build_id, OOT_MFX_BUILD);
+    uint64_t r[31] = {0};
+    r[22] = (uintptr_t)g_dpipe;
+    static const char *own[] = {NULL, "", "0", "63", "128", "0x40x"};
+    for (unsigned k = 0; k < sizeof own / sizeof *own; k++) {
+        dof_make(); mask(own[k]); callbacks[OBS_OOT_DOFNEAR](r, 22);
+        assert(g_dof[0x48] == 1 && g_set1[0x18] == 1);
+    }
+    dof_make(); mask("0x40"); callbacks[OBS_OOT_DOFNEAR](r, 22); callbacks[OBS_OOT_DOFNEAR](r, 22);
+    assert(g_dof[0x48] == 0 && g_set1[0x18] == 0);
+    for (unsigned i = 0; i < sizeof g_set1; i++) if (i != 0x18) assert(g_set1[i] == 0x5a);
+    for (unsigned i = 0x30; i < 0x5c8; i++) if (i != 0x48) assert(g_dof[i] == 0x5a);
+    // No pipeline, a register no gate names, too many sets: nothing written
+    dof_make(); r[22] = 0; callbacks[OBS_OOT_DOFNEAR](r, 22);
+    r[22] = (uintptr_t)g_dpipe; callbacks[OBS_OOT_DOFNEAR](r, 31);
+    uint32_t big = 17; memcpy(g_dof + 0x5c8, &big, 4); callbacks[OBS_OOT_DOFNEAR](r, 22);
+    assert(g_dof[0x48] == 1 && g_set1[0x18] == 1);
+}
+
 static void other_build(void) {
     g_nmod = 1;
     strcpy(g_mod[0].name, "main");
@@ -131,6 +162,8 @@ static void other_build(void) {
     r[20] = (uintptr_t)g_pal;
     callbacks[OBS_OOT_VOLFOG](r, 20);
     assert(g_pal[0x24c] == 1);
+    dof_make(); r[22] = (uintptr_t)g_dpipe; mask("64"); callbacks[OBS_OOT_DOFNEAR](r, 22);
+    assert(g_dof[0x48] == 1 && g_set1[0x18] == 1);
 }
 
 static int in_child(void (*fn)(void)) {
@@ -142,7 +175,8 @@ static int in_child(void (*fn)(void)) {
 }
 
 int main(void) {
-    assert(callbacks[OBS_OOT_MOBILEFX] && callbacks[OBS_OOT_VOLFOG]);
+    assert(callbacks[OBS_OOT_MOBILEFX] && callbacks[OBS_OOT_VOLFOG] && callbacks[OBS_OOT_DOFNEAR]);
+    assert(in_child(dofnear));
     assert(in_child(cases));
     assert(in_child(volfog));
     assert(in_child(other_build));

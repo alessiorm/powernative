@@ -29,6 +29,12 @@
 // no depth test). That they are depth of field's near layer is the lead, not proven.
 // Bit 32 is retired: logged and ignored. Without create_dof the scene build (main+0xdbb130) calls main+0xdbe9e0, which reads the object at [pipeline+0x1a58] unchecked and
 // stores into it (`str w10,[x8,#0x12c8]` at main+0xdbea1c): the phone crashed there (sig 11, addr 0x12c8, 2026-12-01). Its cost needs a runtime lever instead.
+// Bit 64 is that lever: the depth of field object stays, its near layer goes. agl's depth of field keeps one parameter set per view (pointers at +0x5d0, count at +0x5c8;
+// set 0 is the object's own at +0x30, the others 0x588 apart, made by main+0xce3800); each set is a list of agl::utl::Parameter of 0x20 bytes (value at +0x18) whose first,
+// by the names main+0xcdfb20 gives them, is near_enable (default 0; then far_enable 1, depth_blur 0, ...). The near layer is the 'dof_near_mask' pass and the near objects
+// drawn again at half size without depth (284x160 at a 569x320 scene), 13-15 ms of GPU a frame zoomed in on Link (2026-12-01, after DM_VK_POOL_FB_EARLY_ALPHA). A third
+// gate (OBS_OOT_DOFNEAR) on the scene manager's per-frame view update (main+0x478844, `ldr x8,[x22,#0x1a58]`; x22 the pipeline, which reads the object unchecked
+// there) sets near_enable to 0 in every set, each frame. Open: whether something sets it again between the view update and the depth of field's draw.
 // A per-game rule: the host sees only passes and dispatches, not which feature they belong to; the offsets and the gate are this build's.
 #include "hle.h"
 #include "dm.h"
@@ -39,7 +45,7 @@
 #include <string.h>
 
 #define OOT_MFX_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
-enum { PIPE_CONFIG = 0x168, CREATE_VALUE = 0x9e0, MFX_BITS = 4, MFX_RETIRED = 8, MFX_NSEEN = 8, MFX_VOLFOG = 16, MFX_DOF = 32, MFX_MAX = 63, PAL_FOG = 0x24c, PAL_FOG_SET = 0x264 };
+enum { PIPE_CONFIG = 0x168, CREATE_VALUE = 0x9e0, MFX_BITS = 4, MFX_RETIRED = 8, MFX_NSEEN = 8, MFX_VOLFOG = 16, MFX_DOF = 32, MFX_DOFNEAR = 64, MFX_MAX = 127, PAL_FOG = 0x24c, PAL_FOG_SET = 0x264 };
 static const struct { int index; const char *name; } k_fx[MFX_BITS] = {   // index in the feature table; switch bits 1, 2, 4, 32 (8 retired, 16 the palette gate's)
     {15, "ssocclusion"}, {36, "occluded_effect"}, {35, "bloom"}, {33, "dof"}};
 
@@ -49,16 +55,16 @@ static unsigned g_seen_next, g_logged, g_fog_logged;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_build_ok = -1;   // under g_lock
 
-// The mask: 0 unset or empty; decimal or 0x hex up to 63; anything else 0, logged. Bits 1, 2, 4, 16 and 32 (8 retired)
+// The mask: 0 unset or empty; decimal or 0x hex up to 127; anything else 0, logged. Bits 1, 2, 4, 16 and 64 (8 and 32 retired)
 static unsigned mfx_mask(void) {
     const char *e = getenv("DM_OOT_MOBILE_FX");
     if (!e || !*e) return 0;
     char *end;
     unsigned long v = strtoul(e, &end, 0);
-    if (*end || v > MFX_MAX || e[0] == '-') { LOG("[RED] oot mobile fx: DM_OOT_MOBILE_FX=%s is not 0..63; the game's effects", e); return 0; }
+    if (*end || v > MFX_MAX || e[0] == '-') { LOG("[RED] oot mobile fx: DM_OOT_MOBILE_FX=%s is not 0..127; the game's effects", e); return 0; }
     if (v & MFX_RETIRED) LOG("[RED] oot mobile fx: bit 8 (env cube map) is retired (the game crashes without the cube map); ignored");
     if (v & MFX_DOF) LOG("[RED] oot mobile fx: bit 32 (depth of field) is retired (the game crashes without the depth of field object); ignored");
-    return (unsigned)v & (7u | MFX_VOLFOG);
+    return (unsigned)v & (7u | MFX_VOLFOG | MFX_DOFNEAR);
 }
 
 static mfx_seen_t *seen(uint64_t cfg, int add) {
@@ -124,4 +130,43 @@ static void oot_volfog_gate(uint64_t *r, int param) {
     pthread_mutex_unlock(&g_lock);
 }
 
-__attribute__((constructor)) static void oot_mobilefx_attach(void) { gate_obs_set(OBS_OOT_MOBILEFX, oot_mobilefx_gate); gate_obs_set(OBS_OOT_VOLFOG, oot_volfog_gate); }
+// Bit 64: the scene manager's view update is about to load the depth of field object (main+0x478844; the pipeline in the register of the parameter)
+enum { PIPE_DOF = 0x1a58, DOF_SETS = 0x5d0, DOF_NSETS = 0x5c8, DOF_NEAR = 0x18 };
+static unsigned g_near_logged, g_near_seen_on;
+static void oot_dofnear_gate(uint64_t *r, int param) {
+    int reg = param & 31;
+    const char *e = getenv("DM_OOT_MOBILE_FX");   // (quietly: the scene config's gate logs a bad value)
+    char *end;
+    unsigned long m = e && *e && e[0] != '-' ? strtoul(e, &end, 0) : 0;
+    if (reg > 28 || !e || !*e || *end || m > MFX_MAX || !(m & MFX_DOFNEAR)) return;
+    pthread_mutex_lock(&g_lock);
+    if (g_build_ok < 0) {
+        g_build_ok = !strcmp(dm_main_build(), OOT_MFX_BUILD);
+        if (!g_build_ok) LOG("[RED] oot mobile fx: the gate ran outside main %s; the game's effects", OOT_MFX_BUILD);
+    }
+    uint64_t pipe = r[reg], dof = 0, sets = 0;
+    uint32_t n = 0;
+    if (g_build_ok && pipe && !(pipe & 7)) memcpy(&dof, (void *)(uintptr_t)(pipe + PIPE_DOF), 8);
+    if (dof && !(dof & 7)) { memcpy(&sets, (void *)(uintptr_t)(dof + DOF_SETS), 8); memcpy(&n, (void *)(uintptr_t)(dof + DOF_NSETS), 4); }
+    if (sets && !(sets & 7) && n <= 16) {
+        unsigned on = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            uint64_t s;
+            memcpy(&s, (void *)(uintptr_t)(sets + 8 * i), 8);
+            if (!s || (s & 7)) continue;
+            uint8_t *v = (uint8_t *)(uintptr_t)(s + DOF_NEAR);
+            on += *v != 0;
+            *v = 0;
+        }
+        if (on) g_near_seen_on++;
+        if (g_near_logged < 4 || (on && g_near_seen_on <= 4)) {   // the first calls, and the first frames the game had turned it on
+            g_near_logged++;
+            LOG("oot mobile fx: DM_OOT_MOBILE_FX bit 64, depth of field near layer off: %u parameter sets, %u had near_enable on (%u such frames so far)", n, on, g_near_seen_on);
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+__attribute__((constructor)) static void oot_mobilefx_attach(void) {
+    gate_obs_set(OBS_OOT_MOBILEFX, oot_mobilefx_gate); gate_obs_set(OBS_OOT_VOLFOG, oot_volfog_gate); gate_obs_set(OBS_OOT_DOFNEAR, oot_dofnear_gate);
+}

@@ -89,6 +89,13 @@ _OOT_VOLFOG = 44   # OBS_OOT_VOLFOG in dm/host/dm.h
 OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
     (0x3434138, _OOT_VOLFOG | 20 << 8, 'a9494ff4', 'env palette field visitor epilogue (ldp x20,x19,[sp,#0x90]); x20 the palette'))
 
+# v131072 main: depth of field's near layer off at run time (DM_OOT_MOBILE_FX bit 64; dm/host/android/oot_mobilefx.c, MIT). One observation gate on the scene manager's per-frame
+# view update where it loads the depth of field object (main+0x478844, `ldr x8,[x22,#0x1a58]`); x22 the pipeline. The callback sets near_enable to 0 in each of the object's
+# parameter sets and does nothing while bit 64 is unset
+_OOT_DOFNEAR = 45   # OBS_OOT_DOFNEAR in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
+    (0x478844, _OOT_DOFNEAR | 22 << 8, 'f94d2ec8', 'scene view update loading the depth of field object (ldr x8,[x22,#0x1a58]); x22 the pipeline'))
+
 from nso_asm import ADRP, B
 
 # The game's frame ratio. Once a frame the function at main+0x6e6be0 (v131072) divides its base rate (60.0, or 30.0 while bit 0 of [x21+0x24f] is set) by the int frame rate at
