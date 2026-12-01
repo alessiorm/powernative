@@ -295,6 +295,19 @@ class FrameGen(unittest.TestCase):   # the fg_* rows (the motion-vector frame ge
             self.assertNotEqual(rc, 0, rows)
             self.assertIn(msg, out, rows)
 
+    def test_tune_canonical(self):   # the parsed value, never the row's spelling: 08 is no C literal, 010 is octal 8
+        for name, text, line in (('uisr', '08', 'UISR 8'), ('uisr', '010', 'UISR 10'), ('fill', '06', 'FILL 6'), ('uisinteg', '02', 'UISINTEG 2'),
+                                 ('tol', '040', 'TOL 40.0'), ('cut_res', '012', 'CUT_RES 12.0'), ('ratio', '00.05', 'RATIO 0.05'), ('edge', '01.50', 'EDGE 1.5')):
+            rc, out, h = self.text(f'fg_tune\t{name}\t{text}\n')
+            self.assertEqual((rc, out), (0, ''), text)
+            self.assertIn(f'#define DM_GAME_FG_TUNE_{line}\n', h, text)
+
+    def test_tune_ascii_digits(self):   # Arabic-Indic or full-width digits pass \d and float() but are no C literal
+        for name, text in (('uisr', '\u0665'), ('uisr', '\uff15'), ('tol', '4\u0660'), ('ratio', '0.\u0660\u0665')):
+            rc, out, _ = self.text(f'fg_tune\t{name}\t{text}\n')
+            self.assertNotEqual(rc, 0, text)
+            self.assertIn(f'fg_tune {name} takes', out, text)
+
 
 class SkipLayers(unittest.TestCase):   # skip_layers (DM_VK_SKIP_FS through the launcher's Speedhack): keys found to be visible elsewhere stay out
     def test_oot_castle_town_material_out(self):

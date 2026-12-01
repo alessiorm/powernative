@@ -174,10 +174,11 @@ def fg_rows(g):
         if len(r) != 2 or r[0] not in FG_TUNE: sys.exit(f'{g.id}: fg_tune takes <name> <value>, the name one of {", ".join(FG_TUNE)}: {r}')
         if r[0] in seen: sys.exit(f'{g.id}: fg_tune {r[0]} twice')
         seen.add(r[0]); lo, hi, whole = FG_TUNE[r[0]]
-        ok = re.fullmatch(r'\d+' if whole else r'\d+(\.\d+)?', r[1]) is not None and lo <= float(r[1]) <= hi
-        if r[0] == 'uisinteg' and ok: ok = r[1] in ('0', '2')
-        if not ok: sys.exit(f'{g.id}: fg_tune {r[0]} takes {"a whole number" if whole else "a number"} from {lo:g} to {hi:g}{" (0 or 2)" if r[0] == "uisinteg" else ""}: {r[1]}')
-        L.append(f'#define DM_GAME_FG_TUNE_{r[0].upper()} {r[1]}')   # (the row's text: the host's double is the one strtod reads from it)
+        ok = re.fullmatch(r'[0-9]+' if whole else r'[0-9]+(\.[0-9]+)?', r[1]) is not None and lo <= float(r[1]) <= hi   # ASCII digits (\d takes any Unicode digit)
+        v = (int(r[1]) if whole else float(r[1])) if ok else None
+        if r[0] == 'uisinteg' and ok: ok = v in (0, 2)
+        if not ok: sys.exit(f'{g.id}: fg_tune {r[0]} takes {"a whole number" if whole else "a number"} from {lo:g} to {hi:g}{" (0 or 2)" if r[0] == "uisinteg" else ""}: {r[1]!a}')
+        L.append(f'#define DM_GAME_FG_TUNE_{r[0].upper()} {v!r}')   # the parsed value as a canonical C literal, never the row's text (08 is no C literal, 010 is octal 8); a double's repr reads back as the same double
     return L
 
 
