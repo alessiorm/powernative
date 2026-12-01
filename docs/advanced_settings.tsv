@@ -866,6 +866,7 @@ DM_VK_ZLOG_MIN	developer	Diagnostics			text			both
 DM_VK_ZSHARE	developer	Graphics			text			both							
 DM_VK_ZSHARE_MAX_MB	developer	Graphics			text		No limit with Turnip, 32 MiB with other drivers	both							
 DM_VK_ZSHARE_MB	developer	Graphics			text			both							
+DM_VK_ZS_SPLIT	developer	Graphics			text			both							
 DM_VSYNC_HZ	developer	Game			text			both							
 DM_WATCH	developer	Diagnostics			text			both							
 DM_WATCH_SAMPLE	internal	Diagnostics			text			both						Mac or iOS only	
