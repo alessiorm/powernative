@@ -38,11 +38,31 @@ if WORKERS < 1: sys.exit('[RED] DM_REWRITE_J must be a positive integer')
 import time
 PHASES = {'load': (0, 30), 'x18': (30, 250), 'scan': (280, 80), 'functions': (360, 125), 'sites': (485, 15), 'spin': (500, 490), 'write': (990, 10)}
 _progress_at = [0.0, -1]
+_rewrite_hold = os.environ.get('DM_REWRITE_HOLD') if os.environ.get('DM_REWRITE_IN_PROCESS') == '1' else None
+
+
+def wait_if_held():
+    if not _rewrite_hold or not os.path.isfile(_rewrite_hold):
+        return
+    ack = _rewrite_hold + '.ack'
+    try:
+        with open(ack, 'w'):
+            pass
+        while os.path.isfile(_rewrite_hold):
+            time.sleep(0.2)
+    finally:
+        try:
+            os.unlink(ack)
+        except FileNotFoundError:
+            pass
+
+
 def progress(phase, done=0, total=1):
     start, width = PHASES[phase]
     v = start + width * min(done, total) // max(total, 1)
     now = time.monotonic()
     if v == _progress_at[1] or (done and now - _progress_at[0] < 1.0): return
+    wait_if_held()
     _progress_at[:] = [now, v]
     print(f'progress {v} 1000 {phase}', flush=True)
 progress('load')
@@ -1991,7 +2011,13 @@ def spin_emit(g):
 spin_heads = sorted(spin_cand)
 
 def spin_heads_with_region(first, step):
-    return [T for T in spin_heads[first::step] if spin_region(T, spin_cand[T])]
+    found = []
+    for i, t in enumerate(spin_heads[first::step]):
+        if not i % 256:
+            wait_if_held()
+        if spin_region(t, spin_cand[t]):
+            found.append(t)
+    return found
 
 def find_spin_regions():
     """spin_region for every candidate head that has one, in address order. Each job takes every nth head, so the slow stretches
@@ -2001,7 +2027,13 @@ def find_spin_regions():
     heads = []
     for found in in_parallel(spin_heads_with_region, [(first, step) for first in range(step)], 'spin'):
         heads += found
-    return [g for T in sorted(heads) if (g := spin_region(T, spin_cand[T]))]
+    regions = []
+    for i, t in enumerate(sorted(heads)):
+        if not i % 256:
+            wait_if_held()
+        if g := spin_region(t, spin_cand[t]):
+            regions.append(g)
+    return regions
 
 progress('spin')
 spin_regions = find_spin_regions()   # all found on the unchanged image first: emitting patches back-edges
