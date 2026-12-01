@@ -1183,6 +1183,7 @@
     <string name="prepare_save_default_earlier">" (domyślnie: twój zapis z wcześniejszej wersji, obok gry. Następne uruchomienie gry kopiuje go do pamięci aplikacji, %1$s, i gra z niej; ten folder nigdy nie jest zmieniany)"</string>
     <string name="prepare_save_default_in_app_copied">" (domyślnie: w pamięci aplikacji; skopiowany z %1$s, który zostaje bez zmian)."</string>
     <string name="prepare_save_default_in_app">" (domyślnie: w pamięci aplikacji)."</string>
+    <string name="prepare_save_default_shared">" (domyślnie: współdzielony folder zapisów)."</string>
     <string name="prepare_backup_makes_zip">Utwórz kopię zapisów tworzy plik .zip w wybranym miejscu, więc zostaje po odinstalowaniu aplikacji.</string>
     <string name="prepare_backup_puts_copies">Utwórz kopię zapisów umieszcza kopie w %1$s, w pamięci współdzielonej: zostają po odinstalowaniu aplikacji.</string>
     <string name="prepare_picked_paren">" (wybrany)"</string>
@@ -1496,5 +1497,34 @@
         <item quantity="few">%d pliki będą dostępne przy następnym uruchomieniu.</item>
         <item quantity="many">%d plików będzie dostępnych przy następnym uruchomieniu.</item>
         <item quantity="other">%d pliku będzie dostępnego przy następnym uruchomieniu.</item>
+    </plurals>
+    <string name="saves_root_title">Folder zapisów</string>
+    <string name="saves_root_hint">Domyślny folder, w którym wszystkie gry przechowują zapisy (według ID tytułu). Folder zapisu wybrany dla jednej gry nadal ma pierwszeństwo.</string>
+    <string name="saves_root_pick">Wybierz współdzielony folder na zapisy.</string>
+    <string name="saves_root_shared_paren">" (współdzielony)"</string>
+    <string name="saves_root_summary_item">Zapisy: %1$s</string>
+    <string name="saves_root_gone">Współdzielony folder zapisów %1$s zniknął. Użyj zapisów aplikacji lub wybierz folder ponownie.</string>
+    <string name="saves_root_use_app_saves">Użyj zapisów aplikacji</string>
+    <string name="saves_root_checking">Sprawdzanie istniejących zapisów…</string>
+    <string name="saves_root_copy_title">Skopiować istniejące zapisy?</string>
+    <string name="saves_root_copy_and_use">Kopiuj i użyj</string>
+    <string name="saves_root_use_without_copy">Użyj bez kopiowania</string>
+    <string name="saves_root_copying">Kopiowanie zapisów…</string>
+    <string name="saves_root_set">Ustawiono współdzielony folder zapisów na %1$s.</string>
+    <string name="saves_root_default_set">Używanie folderu zapisów aplikacji.</string>
+    <string name="saves_root_err_not_writable">Nie można zapisać w folderze %1$s. Wybierz inny folder lub sprawdź dostęp do wszystkich plików.</string>
+    <string name="saves_root_err_in_app">Folder %1$s znajduje się wewnątrz paczek, gier lub folderów tymczasowych aplikacji. Wybierz folder poza nimi.</string>
+    <string name="saves_root_err_in_game">Folder %1$s znajduje się wewnątrz folderu gry. Wybierz osobny folder.</string>
+    <plurals name="saves_root_copy_question">
+        <item quantity="one">Znaleziono %1$d istniejący zapis, którego nie ma jeszcze w %2$s. Skopiować teraz bez nadpisywania obecnych tam plików? Istniejące foldery pozostaną nietknięte.</item>
+        <item quantity="few">Znaleziono %1$d istniejące zapisy, których nie ma jeszcze w %2$s. Skopiować je teraz bez nadpisywania obecnych tam plików? Istniejące foldery pozostaną nietknięte.</item>
+        <item quantity="many">Znaleziono %1$d istniejących zapisów, których nie ma jeszcze w %2$s. Skopiować je teraz bez nadpisywania obecnych tam plików? Istniejące foldery pozostaną nietknięte.</item>
+        <item quantity="other">Znaleziono %1$d istniejących zapisów, których nie ma jeszcze w %2$s. Skopiować je teraz bez nadpisywania obecnych tam plików? Istniejące foldery pozostaną nietknięte.</item>
+    </plurals>
+    <plurals name="saves_root_copied_files">
+        <item quantity="one">Skopiowano %1$d plik.</item>
+        <item quantity="few">Skopiowano %1$d pliki.</item>
+        <item quantity="many">Skopiowano %1$d plików.</item>
+        <item quantity="other">Skopiowano %1$d plików.</item>
     </plurals>
 </resources>

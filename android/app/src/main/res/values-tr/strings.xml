@@ -1167,6 +1167,7 @@
     <string name="prepare_save_default_earlier">" (varsayılan: oyunun yanındaki, önceki bir sürümden kaydınız. Oyunun bir sonraki başlatması onu uygulamanın depolamasına, %1$s, kopyalar ve oradan oynar; bu klasör asla değişmez)"</string>
     <string name="prepare_save_default_in_app_copied">" (varsayılan: uygulamanın depolamasında; %1$s konumundan kopyalandı, o olduğu gibi kalır)."</string>
     <string name="prepare_save_default_in_app">" (varsayılan: uygulamanın depolamasında)."</string>
+    <string name="prepare_save_default_shared">" (varsayılan: paylaşılan kayıt klasörü)."</string>
     <string name="prepare_backup_makes_zip">Kayıtları yedekle, seçtiğiniz bir yerde bir .zip oluşturur, böylece uygulama kaldırılsa da kalır.</string>
     <string name="prepare_backup_puts_copies">Kayıtları yedekle kopyaları paylaşılan depolamada %1$s konumuna koyar: uygulama kaldırılsa da kalırlar.</string>
     <string name="prepare_picked_paren">" (seçildi)"</string>
@@ -1478,5 +1479,30 @@
     <plurals name="bcat_import_count">
         <item quantity="one">Sonraki başlatmada %d dosya kullanılabilir.</item>
         <item quantity="other">Sonraki başlatmada %d dosya kullanılabilir.</item>
+    </plurals>
+    <string name="saves_root_title">Kayıt klasörü</string>
+    <string name="saves_root_hint">Tüm oyunların kayıtlarını sakladığı varsayılan klasör (başlık kimliğine göre). Tek bir oyun için seçilen kayıt klasörü yine önceliklidir.</string>
+    <string name="saves_root_pick">Kayıtlar için paylaşılan bir klasör seçin.</string>
+    <string name="saves_root_shared_paren">" (paylaşılan)"</string>
+    <string name="saves_root_summary_item">Kayıtlar: %1$s</string>
+    <string name="saves_root_gone">Paylaşılan kayıt klasörü %1$s artık yok. Uygulamanın kayıtlarını kullanın veya klasörü yeniden seçin.</string>
+    <string name="saves_root_use_app_saves">Uygulama kayıtlarını kullan</string>
+    <string name="saves_root_checking">Mevcut kayıtlar kontrol ediliyor…</string>
+    <string name="saves_root_copy_title">Mevcut kayıtlar kopyalansın mı?</string>
+    <string name="saves_root_copy_and_use">Kopyala ve kullan</string>
+    <string name="saves_root_use_without_copy">Kopyalamadan kullan</string>
+    <string name="saves_root_copying">Kayıtlar kopyalanıyor…</string>
+    <string name="saves_root_set">Paylaşılan kayıt klasörü %1$s olarak ayarlandı.</string>
+    <string name="saves_root_default_set">Uygulamanın kayıt klasörü kullanılıyor.</string>
+    <string name="saves_root_err_not_writable">%1$s klasörüne yazılamıyor. Başka bir klasör seçin veya Tüm dosyalara erişim iznini kontrol edin.</string>
+    <string name="saves_root_err_in_app">%1$s klasörü uygulamanın paketlerinin, oyunlarının veya geçici klasörlerinin içinde. Bunların dışında bir klasör seçin.</string>
+    <string name="saves_root_err_in_game">%1$s klasörü bir oyun klasörünün içinde. Ayrı bir klasör seçin.</string>
+    <plurals name="saves_root_copy_question">
+        <item quantity="one">%2$s içinde henüz olmayan %1$d mevcut kayıt bulundu. Oradaki dosyaların üzerine yazmadan şimdi kopyalansın mı? Mevcut klasörlere dokunulmaz.</item>
+        <item quantity="other">%2$s içinde henüz olmayan %1$d mevcut kayıt bulundu. Oradaki dosyaların üzerine yazmadan şimdi kopyalansın mı? Mevcut klasörlere dokunulmaz.</item>
+    </plurals>
+    <plurals name="saves_root_copied_files">
+        <item quantity="one">%1$d dosya kopyalandı.</item>
+        <item quantity="other">%1$d dosya kopyalandı.</item>
     </plurals>
 </resources>

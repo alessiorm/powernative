@@ -742,6 +742,10 @@ final class Prefs {
     static String folder(Context c, String key) { return of(c).getString("folder_" + key, null); }
     static void folder(Context c, String key, String path) { of(c).edit().putString("folder_" + key, path).commit(); }
 
+    /** The shared default saves folder picked in Settings > Folders (folder_saves_root), or null for app storage */
+    static String savesRoot(Context c) { return folder(c, SavesRoot.PREF_KEY); }
+    static void savesRoot(Context c, String path) { folder(c, SavesRoot.PREF_KEY, path); }
+
     /**
      * The default save folder of versions up to 0.1.0, on shared storage: <Switch2 root>/saves/<id> for the play app, saves-test/<id> for the others, the root
      * being the folder that holds the game folder or the .nup. The default is now the app's own saves/<id> (AppStorage.save); a save found here is copied in once

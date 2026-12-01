@@ -1174,6 +1174,7 @@
     <string name="prepare_save_default_earlier">" (padrão: seu save de uma versão anterior, ao lado do jogo. Na próxima inicialização, ele é copiado para o armazenamento do app, %1$s, e usado de lá; esta pasta nunca é alterada)"</string>
     <string name="prepare_save_default_in_app_copied">" (padrão: no armazenamento do app; copiado de %1$s, que foi mantido como estava)."</string>
     <string name="prepare_save_default_in_app">" (padrão: no armazenamento do app)."</string>
+    <string name="prepare_save_default_shared">" (padrão: pasta compartilhada de saves)."</string>
     <string name="prepare_backup_makes_zip">Fazer backup dos saves cria um .zip em um local escolhido por você, para que ele permaneça mesmo se o app for desinstalado.</string>
     <string name="prepare_backup_puts_copies">Fazer backup dos saves coloca cópias em %1$s, no armazenamento compartilhado: elas permanecem se o app for desinstalado.</string>
     <string name="prepare_picked_paren">" (escolhido)"</string>
@@ -1487,5 +1488,32 @@
         <item quantity="one">%d arquivo está disponível na próxima inicialização.</item>
         <item quantity="many">%d arquivos estão disponíveis na próxima inicialização.</item>
         <item quantity="other">%d arquivos estão disponíveis na próxima inicialização.</item>
+    </plurals>
+    <string name="saves_root_title">Pasta de saves</string>
+    <string name="saves_root_hint">Pasta padrão onde todos os jogos mantêm seus saves (por ID do título). Uma pasta escolhida para um jogo ainda tem prioridade.</string>
+    <string name="saves_root_pick">Escolha uma pasta compartilhada para os saves.</string>
+    <string name="saves_root_shared_paren">" (compartilhada)"</string>
+    <string name="saves_root_summary_item">Saves: %1$s</string>
+    <string name="saves_root_gone">A pasta compartilhada de saves %1$s sumiu. Use os saves do app ou escolha a pasta novamente.</string>
+    <string name="saves_root_use_app_saves">Usar saves do app</string>
+    <string name="saves_root_checking">Verificando saves existentes…</string>
+    <string name="saves_root_copy_title">Copiar saves existentes?</string>
+    <string name="saves_root_copy_and_use">Copiar e usar</string>
+    <string name="saves_root_use_without_copy">Usar sem copiar</string>
+    <string name="saves_root_copying">Copiando saves…</string>
+    <string name="saves_root_set">Pasta compartilhada de saves definida para %1$s.</string>
+    <string name="saves_root_default_set">Usando a pasta de saves do aplicativo.</string>
+    <string name="saves_root_err_not_writable">Não foi possível gravar na pasta %1$s. Escolha outra pasta ou verifique o acesso a todos os arquivos.</string>
+    <string name="saves_root_err_in_app">A pasta %1$s está dentro dos pacotes, jogos ou pastas temporárias do aplicativo. Escolha uma pasta fora deles.</string>
+    <string name="saves_root_err_in_game">A pasta %1$s está dentro da pasta de um jogo. Escolha uma pasta separada.</string>
+    <plurals name="saves_root_copy_question">
+        <item quantity="one">Encontrado %1$d save existente ainda não presente em %2$s. Copiar agora sem sobrescrever arquivos existentes? As pastas atuais permanecem intactas.</item>
+        <item quantity="many">Encontrados %1$d saves existentes ainda não presentes em %2$s. Copiar agora sem sobrescrever arquivos existentes? As pastas atuais permanecem intactas.</item>
+        <item quantity="other">Encontrados %1$d saves existentes ainda não presentes em %2$s. Copiar agora sem sobrescrever arquivos existentes? As pastas atuais permanecem intactas.</item>
+    </plurals>
+    <plurals name="saves_root_copied_files">
+        <item quantity="one">%1$d arquivo copiado.</item>
+        <item quantity="many">%1$d arquivos copiados.</item>
+        <item quantity="other">%1$d arquivos copiados.</item>
     </plurals>
 </resources>

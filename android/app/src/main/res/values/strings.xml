@@ -1240,6 +1240,7 @@
     <string name="prepare_save_default_earlier">" (default: your save from an earlier version, beside the game. The game's next start copies it into the app's storage, %1$s, and plays it from there; this folder is never changed)"</string>
     <string name="prepare_save_default_in_app_copied">" (default: in the app's storage; copied from %1$s, which is kept as it was)."</string>
     <string name="prepare_save_default_in_app">" (default: in the app's storage)."</string>
+    <string name="prepare_save_default_shared">" (default: shared saves folder)."</string>
     <string name="prepare_backup_makes_zip">Back up saves makes a .zip in a place you pick, so it stays when the app is uninstalled.</string>
     <string name="prepare_backup_puts_copies">Back up saves puts copies in %1$s, on shared storage: they stay when the app is uninstalled.</string>
     <string name="prepare_picked_paren">" (picked)"</string>
@@ -1563,4 +1564,29 @@
         <item quantity="one">%d file is available on the next launch.</item>
         <item quantity="other">%d files are available on the next launch.</item>
     </plurals>
+    <string name="saves_root_title">Saves folder</string>
+    <string name="saves_root_hint">Default folder where all games keep their saves (by title ID). A save folder picked for one game still wins.</string>
+    <string name="saves_root_pick">Pick a shared folder for saves.</string>
+    <string name="saves_root_shared_paren">" (shared)"</string>
+    <string name="saves_root_summary_item">Saves: %1$s</string>
+    <string name="saves_root_gone">The shared saves folder %1$s is gone. Use the app\'s saves, or pick the folder again.</string>
+    <string name="saves_root_use_app_saves">Use the app\'s saves</string>
+    <string name="saves_root_checking">Checking existing saves…</string>
+    <string name="saves_root_copy_title">Copy existing saves?</string>
+    <plurals name="saves_root_copy_question">
+        <item quantity="one">Found %1$d existing save not yet in %2$s. Copy it now without overwriting files there? Existing folders stay untouched.</item>
+        <item quantity="other">Found %1$d existing saves not yet in %2$s. Copy them now without overwriting files there? Existing folders stay untouched.</item>
+    </plurals>
+    <string name="saves_root_copy_and_use">Copy and use</string>
+    <string name="saves_root_use_without_copy">Use without copying</string>
+    <string name="saves_root_copying">Copying saves…</string>
+    <string name="saves_root_set">Shared saves folder set to %1$s.</string>
+    <string name="saves_root_default_set">Using the app\'s saves folder.</string>
+    <plurals name="saves_root_copied_files">
+        <item quantity="one">Copied %1$d file.</item>
+        <item quantity="other">Copied %1$d files.</item>
+    </plurals>
+    <string name="saves_root_err_not_writable">The folder %1$s cannot be written. Pick another folder or check All files access.</string>
+    <string name="saves_root_err_in_app">The folder %1$s is inside the app\'s packs, games, or temporary folders. Pick a folder outside them.</string>
+    <string name="saves_root_err_in_game">The folder %1$s is inside a game folder. Pick a separate folder.</string>
 </resources>

@@ -1701,7 +1701,7 @@ public final class MainActivity extends Activity {
         if (saveGone != null) {   // a picked save folder that is gone: the start would make a new empty save there, so it asks first
             Problem s = new Problem(Tx.s(R.string.prepare_save_folder_gone), false);
             s.saveGone = saveGone;
-            s.reason = GameFile.saveGoneText(saveGone.getName());
+            s.reason = Folders.saveGoneText(this, g, saveGone);
             s.detail = saveGone.getPath();
             return s;
         }

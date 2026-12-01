@@ -1183,6 +1183,7 @@
     <string name="prepare_save_default_earlier">" (за замовчуванням: ваше збереження з попередньої версії поруч із грою. Під час наступного запуску гри воно скопіюється у сховище додатка, %1$s, і використовуватиметься звідти; ця папка ніколи не змінюється)"</string>
     <string name="prepare_save_default_in_app_copied">" (за замовчуванням: у сховищі додатка; скопійовано з %1$s, яку залишено без змін)."</string>
     <string name="prepare_save_default_in_app">" (за замовчуванням: у сховищі додатка)."</string>
+    <string name="prepare_save_default_shared">" (типово: спільна тека збережень)."</string>
     <string name="prepare_backup_makes_zip">«Створити резервну копію збережень» створює .zip-архів у вибраному вами місці, тож він зберігається навіть після видалення додатка.</string>
     <string name="prepare_backup_puts_copies">«Створити резервну копію збережень» зберігає копії в %1$s у спільному сховищі: вони залишаються навіть після видалення додатка.</string>
     <string name="prepare_picked_paren">" (обрано)"</string>
@@ -1496,5 +1497,34 @@
         <item quantity="few">%d файли будуть доступні під час наступного запуску.</item>
         <item quantity="many">%d файлів будуть доступні під час наступного запуску.</item>
         <item quantity="other">%d файлу буде доступно під час наступного запуску.</item>
+    </plurals>
+    <string name="saves_root_title">Тека збережень</string>
+    <string name="saves_root_hint">Типова тека, де всі ігри зберігають свої файли (за ID гри). Тека збережень, вибрана для окремої гри, все одно має перевагу.</string>
+    <string name="saves_root_pick">Виберіть спільну теку для збережень.</string>
+    <string name="saves_root_shared_paren">" (спільна)"</string>
+    <string name="saves_root_summary_item">Збереження: %1$s</string>
+    <string name="saves_root_gone">Спільна тека збережень %1$s зникла. Використайте збереження програми або виберіть теку знову.</string>
+    <string name="saves_root_use_app_saves">Використати збереження програми</string>
+    <string name="saves_root_checking">Перевірка наявних збережень…</string>
+    <string name="saves_root_copy_title">Скопіювати наявні збереження?</string>
+    <string name="saves_root_copy_and_use">Скопіювати й використати</string>
+    <string name="saves_root_use_without_copy">Використати без копіювання</string>
+    <string name="saves_root_copying">Копіювання збережень…</string>
+    <string name="saves_root_set">Спільну теку збережень змінено на %1$s.</string>
+    <string name="saves_root_default_set">Використовується тека збережень програми.</string>
+    <string name="saves_root_err_not_writable">Неможливо записати в теку %1$s. Виберіть іншу теку або перевірте доступ до всіх файлів.</string>
+    <string name="saves_root_err_in_app">Тека %1$s міститься всередині пакунків, ігор або тимчасових тек програми. Виберіть теку поза ними.</string>
+    <string name="saves_root_err_in_game">Тека %1$s міститься всередині теки гри. Виберіть окрему теку.</string>
+    <plurals name="saves_root_copy_question">
+        <item quantity="one">Знайдено %1$d наявне збереження, якого ще немає в %2$s. Скопіювати зараз без перезапису тамтешніх файлів? Наявні теки залишаться без змін.</item>
+        <item quantity="few">Знайдено %1$d наявні збереження, яких ще немає в %2$s. Скопіювати зараз без перезапису тамтешніх файлів? Наявні теки залишаться без змін.</item>
+        <item quantity="many">Знайдено %1$d наявних збережень, яких ще немає в %2$s. Скопіювати зараз без перезапису тамтешніх файлів? Наявні теки залишаться без змін.</item>
+        <item quantity="other">Знайдено %1$d наявних збережень, яких ще немає в %2$s. Скопіювати зараз без перезапису тамтешніх файлів? Наявні теки залишаться без змін.</item>
+    </plurals>
+    <plurals name="saves_root_copied_files">
+        <item quantity="one">Скопійовано %1$d файл.</item>
+        <item quantity="few">Скопійовано %1$d файли.</item>
+        <item quantity="many">Скопійовано %1$d файлів.</item>
+        <item quantity="other">Скопійовано %1$d файлів.</item>
     </plurals>
 </resources>
