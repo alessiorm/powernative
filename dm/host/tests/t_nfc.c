@@ -108,8 +108,9 @@ int main(void) {
         Result (*recreate_area)(const NfpDeviceHandle *, const uint8_t *) = forced(&hle_force_h_nfp_RecreateArea, "_ZN2nn3nfp23RecreateApplicationAreaERKNS0_12DeviceHandleERKNS0_25ApplicationAreaCreateInfoE");
         Result (*get_area)(void *, uint64_t *, const NfpDeviceHandle *, uint64_t) = forced(&hle_force_h_nfp_GetArea, "_ZN2nn3nfp18GetApplicationAreaEPvPmRKNS0_12DeviceHandleEm");
         Result (*set_area)(const NfpDeviceHandle *, const void *, uint64_t) = forced(&hle_force_h_nfp_SetArea, "_ZN2nn3nfp18SetApplicationAreaERKNS0_12DeviceHandleEPKvm");
-        char root[512], sys[560], path[600], bad[600], name[128], cmd[700]; const char *tmp = getenv("TMPDIR");
-        snprintf(root, sizeof root, "%s/t_nfc.%d", tmp && *tmp ? tmp : "/tmp", (int)getpid()); mkdir(root, 0755);
+        char root[512], sys[560], path[600], bad[600], name[128]; const char *tmp = getenv("TMPDIR");
+        snprintf(root, sizeof root, "%s/t_nfc.XXXXXX", tmp && *tmp ? tmp : "/tmp");
+        if (!mkdtemp(root)) { perror("mkdtemp"); return 1; }
         snprintf(sys, sizeof sys, "%s/sys", root);
         unsetenv("DM_ROOT"); setenv("DM_SYSTEM_DIR", sys, 1);   // works with DM_SYSTEM_DIR alone (as on iOS, where DM_ROOT is unset)
         uint8_t dump[540]; memset(dump, 0, sizeof dump);
@@ -183,7 +184,13 @@ int main(void) {
         nfp_fini();
         CHECK(atomic_load(&signal_held_lock) == 0, "system events are never signalled while holding the NFP mutex");
         unsetenv("DM_SYSTEM_DIR");
-        snprintf(cmd, sizeof cmd, "rm -rf '%s'", root); if (system(cmd)) fails++;
+        char fixture[640];
+        snprintf(fixture, sizeof fixture, "%s/host/amiibo/04112233445566.area", sys);
+        CHECK(!unlink(fixture) && !unlink(path) && !unlink(bad), "remove the synthetic tag and its test application area");
+        snprintf(fixture, sizeof fixture, "%s/host/amiibo", sys);
+        CHECK(!rmdir(fixture), "remove the test amiibo folder");
+        snprintf(fixture, sizeof fixture, "%s/host", sys);
+        CHECK(!rmdir(fixture) && !rmdir(sys) && !rmdir(root), "remove the temporary system directories");
     }
     CHECK(lookups == 0, "NFC and NFP hooks do not call an original SDK service path");
     printf("NFC availability: %d checks, %d failed\n", checks, fails);
