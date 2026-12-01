@@ -155,7 +155,7 @@ run: $(B)/t_pack_modules
 run: $(B)/t_game_args
 run: $(B)/t_arbitrate_lock
 $(B)/t_arbitrate_lock: t_arbitrate_lock.c t_condvar_stub.c ../hle_thread.c ../thread.c ../dm.h $(GAME_H) | $(B)
-	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -DDM_TEST_THREAD_ENTER -DDM_TEST_REAL_THREAD -DDM_TEST_THREAD_ENTER -I.. $(GINC) -o $@ t_arbitrate_lock.c t_condvar_stub.c ../thread.c
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -DDM_TEST_THREAD_ENTER -DDM_TEST_REAL_THREAD -I.. $(GINC) -o $@ t_arbitrate_lock.c t_condvar_stub.c ../thread.c
 run: $(B)/t_symbols
 run: $(B)/t_gates
 $(B)/t_gates: t_gates.c ../hle.c ../hle.h ../dm.h $(GAME_H) | $(B)
