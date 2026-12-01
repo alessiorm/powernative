@@ -983,7 +983,7 @@ public final class PackService extends Service {
         }
         for (String skippedFile : skipped) {
             if (skippedFile.contains("Android game decoder unavailable:") || skippedFile.contains("the game's decoder failed on")) {
-                failure = new PrepareText.Failure("The game’s decoder could not unpack some shader archives. Tap Retry. Details has the decoder error.",
+                failure = new PrepareText.Failure(Tx.s(R.string.prepare_decoder_failed),
                         skippedFile + "\n" + log, PrepareText.FIX_RETRY);
                 return "the game's shader archive decoder failed: " + skippedFile;
             }

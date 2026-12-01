@@ -311,6 +311,9 @@ DM_OODLE_ADB_NET	switch	`=<address>`: the phone's network address for `dm/tools/
 DM_OODLE_ADB_SERIAL	switch	`=<serial>`: the phone `dm/tools/oodle_adb.py` uses (default `ANDROID_SERIAL`, then adb's only device)
 DM_OODLE_ADB_TIMEOUT	switch	`=<seconds>`: how long `dm/tools/oodle_adb.py` waits for one answer before it starts a fresh `nxoodle` and sends the request again (default 15; the first answer of a connection gets 30 s more)
 DM_OODLE_ADB_TRACE	diagnostic	`=<folder>`: `dm/tools/oodle_adb.py` writes one trace per bridge there: decoder starts, lost answers, the round-trip time every 500 requests
+DM_OODLE_ANDROID_ERROR	diagnostic	Android Prepare passes the decoder service startup error to the scanner when its socket is unavailable.
+DM_OODLE_ANDROID_FD	diagnostic	Android Prepare passes the bound decoder service socket descriptor to the embedded shader scanner.
+DM_OODLE_ANDROID_LOG	path	Android Prepare passes the path to the bound decoder service log to the embedded shader scanner.
 DM_OODLE_HOST	path	The Mac host binary that `shader_split.py` runs in its Oodle tool mode to decode Trinity packs (`ONEPACK` files); set by the NSP script; on a PC without a Mac, `dm/tools/oodle_adb.py`, which runs the decoder on an arm64 Android phone (`nxoodle`, android/TESTING.md)
 DM_OODLE_JOB	path	`=<job file>`: the host runs the game's own Oodle decoder on every record of the job file right before `nnMain`, writes `<job file>.out` and exits (Unreal shader archives)
 DM_OODLE_MODULES	path	The rewritten modules the Mac host's Oodle tool mode loads when `shader_split.py` decodes Trinity packs; set by the NSP script; with `dm/tools/oodle_adb.py`, the local folder whose copy on the phone `nxoodle` loads
