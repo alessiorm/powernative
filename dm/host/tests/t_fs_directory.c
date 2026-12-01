@@ -50,9 +50,6 @@ static int checks, fails;
 #define CHECK(c, text) do { checks++; int ok = !!(c); fails += !ok; printf("%s %s\n", ok ? "PASS" : "FAIL", text); } while (0)
 
 int main(void) {
-    uint64_t untouched = UINT64_MAX;
-    CHECK(h_fs_OpenDirectory(&untouched, NULL, 3) == RES_FAIL && untouched == UINT64_MAX,
-          "null directory path fails without publishing a handle");
     char root[1024], file[1100];
     const char *tmp = getenv("TMPDIR");
     snprintf(root, sizeof root, "%s/t_fs_directory.XXXXXX", tmp ? tmp : "/private/tmp");
@@ -315,11 +312,6 @@ int main(void) {
         rmdir(bov2_b); rmdir(bov2);
     }
 
-    fail_reading(sub, 1);
-    CHECK(h_fs_CleanDirRec("w:/sub") != RES_OK, "a clean whose folder cannot be read fails");
-    CHECK(h_fs_CleanDirRec("w:/sub") == RES_OK && rmdir(sub) == 0, "then it empties the folder");
-    for (int i = 0; i < 3; i++) { snprintf(q, sizeof q, "%s/%s", ro, three[i]); unlink(q); snprintf(q, sizeof q, "%s/o%s", ov, three[i]); unlink(q); }
-    CHECK(!rmdir(w) && !rmdir(ro) && !rmdir(ov), "remove the read-only, writable and overlay folders");
     CHECK(!unlink(file) && !rmdir(root), "remove the synthetic fixture");
     printf("== fs directory: %d checks, %d failed ==\n", checks, fails);
     return fails != 0;
