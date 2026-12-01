@@ -1,6 +1,14 @@
 # Kirby Star Allies (`01007E3006DDA000`)
 
-Update 4.0.0a (v393216) over the base game, SDK 4.4.1. HAL Laboratory's own engine on NintendoWare (G3d, Font, Ui2d, Vfx) with `nn::atk` sound. Modules `main`, `subsdk0` (NintendoSDK_movie 4.4.1) and `sdk`. Plays on the Mac: the opening movie, the title, the update notices, the movie after the first file start, the World of Peace map and the first part of Green Gardens, with a copy ability prompt and a friend made with a Friend Heart. iOS is untested.
+Update 4.0.0a (v393216) over the base game, SDK 4.4.1. HAL Laboratory's own engine on NintendoWare (G3d, Font, Ui2d, Vfx) with `nn::atk` sound. Modules `main`, `subsdk0` (NintendoSDK_movie 4.4.1) and `sdk`. Upstream, it plays on the Mac: the opening movie, the title, the update notices, the movie after the first file start, the World of Peace map and the first part of Green Gardens, with a copy ability prompt and a friend made with a Friend Heart. iOS is untested.
+
+**Status: ported from upstream nxnative `c398ff35b`; not run on Android.** The profile, its shader tables and this note come from upstream (commits `a4d7bb7ba`, the port; `79741184a`, the movie packets as Annex B; `c398ff35b`, integer colour outputs by the pipeline's targets), with the links to entries this repository lacks pointing to upstream. Neither this game's shader library nor its pack has been built here.
+
+## Android
+
+- **Movies:** both movies need `nv12-colorspace` from the stream and H.264 read as Annex B ([`nv12-colorspace` picks the game's YUV matrix](../../../docs/reference/movies.md#nv12-colorspace-picks-the-games-yuv-matrix)); without the key the player selects an all-zero YUV matrix and they draw black.
+- **G-buffer:** its targets are RGBA16F, RGBA8 sRGB, RGBA8Uint and RG11B10F, and the integer material target stayed zero on the Mac until upstream's `a4d7bb7ba` and `c398ff35b`. On Android the replay retypes the base module's outputs into the pipeline's integer targets when it makes the pipeline (`vka_spv_fout_retype`), so the target is written; no library variant is needed for it. Both are read from the code, not run.
+- **Not known:** how much of its 3.14 GB guest heap ([Memory](#memory)) and its 1.13 GB of Metal pipeline archive translate to a phone; the frame rate on a phone; the Vulkan library's size.
 
 ## What it needs
 
@@ -15,7 +23,7 @@ No code of the game is cut, and no run-time key is set. The game asks for presen
 ## Memory
 
 - The NPDM declares no system resource, so there is no virtual address memory: the game sets a heap of the pool less the used memory, 3.14 GB (`[mem] heap 3.14 GB (heap region 3.25 GB)`).
-- **Current:** about 4.0 GB resident on the Mac in Green Gardens with the pipeline archive on the internal disk, 5.1 GB with it on an external drive, which reads its 1.13 GB into memory ([A pipeline archive on an external drive is read into memory](../../../docs/reference/memory.md#a-pipeline-archive-on-an-external-drive-is-read-into-memory)). Nearly flat over about 15 minutes on the external drive (5,070 → 5,125 MB). `footprint` with the archive on the internal disk: 3.15 GB untagged, the guest memory (all of the 3.14 GB heap, already at the title; Kirby and the Forgotten Land on the same host touches 2.6 GB of its heap, so this looks like the game's doing, not traced to an instruction); 0.66 GB graphics; 0.15 GB small mallocs. How much a phone allows is open.
+- **Current:** about 4.0 GB resident on the Mac in Green Gardens with the pipeline archive on the internal disk, 5.1 GB with it on an external drive, which reads its 1.13 GB into memory ([A pipeline archive on an external drive is read into memory](https://github.com/seedds/nxnative/blob/c398ff35b6f492c153c25a8e350d738391d53e2f/docs/reference/memory.md#a-pipeline-archive-on-an-external-drive-is-read-into-memory)). Nearly flat over about 15 minutes on the external drive (5,070 → 5,125 MB). `footprint` with the archive on the internal disk: 3.15 GB untagged, the guest memory (all of the 3.14 GB heap, already at the title; Kirby and the Forgotten Land on the same host touches 2.6 GB of its heap, so this looks like the game's doing, not traced to an instruction); 0.66 GB graphics; 0.15 GB small mallocs. How much a phone allows is open.
 
 ## Files and shaders
 
@@ -25,13 +33,13 @@ No code of the game is cut, and no run-time key is set. The game asks for presen
 ## Rendering
 
 - Deferred. The G-buffer is RGBA16F (normals), RGBA8 sRGB (albedo), RGBA8Uint (material bits) and RG11B10F; the lighting pass reads the material bits to choose how a pixel is lit.
-- **Resolved: grass, ground and trees dark, and most of the World of Peace map black.** The integer target stayed zero for 687 of the G-buffer's pixel shaders ([Integer outputs told from float bits](../../../docs/reference/shaders.md#integer-outputs-told-from-float-bits)).
+- **Resolved: grass, ground and trees dark, and most of the World of Peace map black.** The integer target stayed zero for 687 of the G-buffer's pixel shaders ([Integer outputs told by the pipeline's targets](https://github.com/seedds/nxnative/blob/c398ff35b6f492c153c25a8e350d738391d53e2f/docs/reference/shaders.md#integer-outputs-told-by-the-pipelines-targets)).
 - **Current, harmless:** `[RED] stage 0 cb1 has no uniform buffer bound`, once per run, first seen as the movie after the first file start begins ([An unbound uniform slot reads the zero bank](../../../docs/reference/rendering.md#an-unbound-uniform-slot-reads-the-zero-bank)). Which shader it is was not looked at; nothing visibly wrong goes with it.
 
 ## Movies
 
 - Both are 1920×1080 H.264 at 30 fps with AAC sound, BT.709 limited range. The player copies each picture's planes into two textures and converts them in a pixel shader.
-- **Resolved: both movies played black.** The conversion matrix was all zeros, because the host's output format did not set `nv12-colorspace` ([`nv12-colorspace` picks the game's YUV matrix](../../../docs/reference/movies.md#nv12-colorspace-picks-the-games-yuv-matrix)). The player and its matrices are at `main+0x1529d8` and `main+0x3b99f0`.
+- **Resolved: both movies played black.** The conversion matrix was all zeros, because the host's output format did not set `nv12-colorspace` ([`nv12-colorspace` picks the game's YUV matrix](https://github.com/seedds/nxnative/blob/c398ff35b6f492c153c25a8e350d738391d53e2f/docs/reference/movies.md#nv12-colorspace-picks-the-games-yuv-matrix)). The player and its matrices are at `main+0x1529d8` and `main+0x3b99f0`.
 
 ## Frame rate
 
@@ -43,7 +51,7 @@ No code of the game is cut, and no run-time key is set. The game asks for presen
 
 ## Mac routes
 
-- Build with `scripts/build_ipa_from_nsp.py <NSP folder> -k <prod.keys> --platform mac`; its last line runs the game.
+- Build with `scripts/build_ipa_from_nsp.py <dump folder> --platform mac` (`base/` and `updates/<version>/`); its last line runs the game.
 - A fresh save: the opening movie plays first (46 s), then the title. `A`, `A` (File 1); the free update notices and the Dream Friends pages take about a minute of `A` presses, 1.5 s apart; then the second movie (84 s) and the map.
 - With a save past that, the title is up about 15 s after boot. `A` (wait 7 s), `A` (wait 12 s), four `A` presses, `A` closes the world card, `LRight` for 1.5 s reaches Green Gardens, `A` enters it. In the stage `A` jumps and floats, `B` attacks and inhales, `X` throws a Friend Heart.
 - The tutorial stops at a door (up to enter) and later waits for `X` before it goes on.
@@ -61,5 +69,6 @@ No code of the game is cut, and no run-time key is set. The game asks for presen
 ## Found on this game
 
 - [`nv12-colorspace` picks the game's YUV matrix](../../../docs/reference/movies.md#nv12-colorspace-picks-the-games-yuv-matrix).
-- [Integer outputs told from float bits](../../../docs/reference/shaders.md#integer-outputs-told-from-float-bits).
-- [A pipeline archive on an external drive is read into memory](../../../docs/reference/memory.md#a-pipeline-archive-on-an-external-drive-is-read-into-memory).
+- [H.264 packets are Annex B, not NAL lengths](../../../docs/reference/movies.md#h264-packets-are-annex-b-not-nal-lengths): its `ImageMovie.mp4` has 167 samples whose first NAL length begins `00 00 01`, and plays in full, so its packets come as Annex B.
+- [Integer outputs told by the pipeline's targets](https://github.com/seedds/nxnative/blob/c398ff35b6f492c153c25a8e350d738391d53e2f/docs/reference/shaders.md#integer-outputs-told-by-the-pipelines-targets).
+- [A pipeline archive on an external drive is read into memory](https://github.com/seedds/nxnative/blob/c398ff35b6f492c153c25a8e350d738391d53e2f/docs/reference/memory.md#a-pipeline-archive-on-an-external-drive-is-read-into-memory).

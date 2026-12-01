@@ -20,6 +20,9 @@ uint32_t *vka_spv_fout_retype(const uint32_t *w, size_t nw, uint32_t umask, uint
 uint32_t *vka_spv_fout_scale(const uint32_t *w, size_t nw, float k, size_t *out_nw, char *err, size_t errn);
 // gl_FrontFacing at every load negated (front 1) or true (front 2) (a malloc'd copy, *out_nw words); NULL when the module does not read it
 uint32_t *vka_spv_front_flip(const uint32_t *w, size_t nw, int front, size_t *out_nw);
+// A pixel shader whose colour outputs are exactly locations 0 and 1 with output 1 moved to Location 0 Index 1, the second blend source of a pipeline whose target 0 blends with
+// a SRC1 factor (dual-source blending, DMSH_VK_MOD_DUAL): malloc'd (*out_nw words), NULL with the reason in err (vka_spvpatch.c)
+uint32_t *vka_spv_dual_source(const uint32_t *w, size_t nw, size_t *out_nw, char *err, size_t errn);
 // A compute-like module's specialization constants made plain constants, SpecId spec_id taking value, when it reads a subgroup lane built-in (Qualcomm's driver reads the
 // lane as 0 in such a module that has any specialization constant): malloc'd (*out_nw words), NULL when there is nothing to do or it cannot (vka_spvpatch.c)
 uint32_t *vka_spv_spec_freeze(const uint32_t *w, size_t nw, uint32_t spec_id, uint32_t value, size_t *out_nw);
@@ -75,3 +78,7 @@ uint32_t *vka_spv_sample_reuse(const uint32_t *w, size_t nw, uint32_t cnt_set, u
 // DM_OOT_LIGHT_CAP: the per-pixel light loop `min(count, c[452]) + 1` of Ocarina's lit pixel shaders held to `cap` lights (vka_spvpatch.c). *binding: the uniform block
 // with word 452 (UINT32_MAX: no such loop); cap <= 0 only finds it. NULL if nothing is rewritten
 uint32_t *vka_spv_light_cap(const uint32_t *w, size_t nw, int cap, size_t *out_nw, uint32_t *binding);
+// A module whose only 64-bit integers make physical-storage-buffer pointers from two 32-bit words, rewritten without them for a device that has no shaderInt64 (SPIR-V 1.5:
+// OpBitcast from the vector to the pointer). NULL with *changed 0: nothing to do or not this case (the module as it is)
+uint32_t *vka_spv_no_int64(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);
+int vka_spv_declares_int64(const uint32_t *w, size_t nw);   // 1 = the module declares the Int64 capability

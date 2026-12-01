@@ -69,6 +69,7 @@
     <string name="common_help">Help</string>
     <string name="common_hide">Hide</string>
     <string name="common_import_pack">Import pack…</string>
+    <string name="common_muted">Muted</string>
     <string name="common_not_in_this_app_version">Not in this app version</string>
     <string name="common_on_screen_controls">On-screen controls</string>
     <string name="common_open_settings">Open settings</string>
@@ -92,6 +93,7 @@
     <string name="common_upscaler">Upscaler</string>
     <string name="common_use_fast_cores">Use fast cores</string>
     <string name="common_users">Users</string>
+    <string name="common_volume">Volume</string>
 
     <!-- Home, the dock, adding and removing a game -->
     <string name="home_a_command_from_another_app">A command from another app was ignored (Settings › ADB control is off)</string>
@@ -134,7 +136,7 @@
     <string name="home_pick_pack_folder">Pick pack folder</string>
     <string name="home_pick_the_pack_folder_android">Pick the pack folder (android-pack, with pack.tsv)</string>
     <string name="home_pick_your_dump_folder_with">Pick your dump folder (with base/, and updates/ if any)</string>
-    <string name="home_pick_your_game_s_nup">Pick your game\'s .nup or .nsp file</string>
+    <string name="home_pick_your_game_s_nup">Pick your game\'s .nup, .nsp or .nx file</string>
     <string name="home_play_anyway">Play anyway</string>
     <string name="home_ported_from_eden_gpl_3">Ported from Eden (GPL-3.0-or-later). Lossless.dll is yours; it is never part of the app.</string>
     <string name="home_reading_the_game_files">Reading the game files…</string>
@@ -242,8 +244,12 @@
     <string name="settings_ui_sounds">UI sounds</string>
     <string name="settings_update">Update</string>
     <string name="settings_updates">Updates</string>
+    <string name="settings_volume_note">All games and UI sounds; each game can override this.</string>
     <string name="settings_what_s_new">What\'s new</string>
     <string name="settings_while_home_shows_a_game">While Home shows a game being prepared</string>
+    <string name="settings_update_shaders_automatically">Update shaders automatically</string>
+    <string name="settings_auto_shader_update_on">A game whose shaders are out of date updates them in the background</string>
+    <string name="settings_auto_shader_update_off">Off: the game\'s page updates them when you ask</string>
     <string name="settings_xbox_button_label_swap">Xbox button label swap</string>
 
     <!-- The game page, the in-game panel, pickers and sliders -->
@@ -478,8 +484,8 @@
     <string name="settings_pick_another_sound">Pick another sound</string>
     <string name="settings_use_the_built_in_sounds">Use the built-in sounds</string>
     <string name="home_a_folder_with_base_and">A folder (with base/, and updates/ if any)</string>
-    <string name="home_a_nup_file_or_an">A .nup file, or an NSP Box .nsp file</string>
-    <string name="home_a_nup_or_nsp_file">A .nup or .nsp file (used where it is)</string>
+    <string name="home_a_nup_file_or_an">A .nup or .nx file, or an NSP Box .nsp file</string>
+    <string name="home_a_nup_or_nsp_file">A .nup, .nsp or .nx file (used where it is)</string>
     <string name="home_allow_all_files_access">Allow All files access</string>
     <string name="prepare_a_zip_file_made_by">A .zip file (made by Export pack…)</string>
     <string name="prepare_a_pack_folder_with_pack">A pack folder (with pack.tsv and shaders/)</string>
@@ -508,6 +514,7 @@
     <string name="settings_turn_on">Turn on</string>
     <string name="home_cannot_use_this_file">Cannot use this file</string>
     <string name="home_cannot_use_this_nsp">Cannot use this NSP</string>
+    <string name="home_cannot_use_this_nx">Cannot use this .nx file</string>
     <string name="common_remove">Remove</string>
     <string name="home_no_pack_for_the_switch">No pack for the Switch 2 Edition yet</string>
     <string name="home_game_file_gone">Game file gone</string>
@@ -590,7 +597,7 @@
     <string name="settings_adb_control_warning">While it is on, adb, and any other app on this phone, can add games, start Prepare and install or pick a GPU driver through Banana Native\'s launcher, without asking you. A GPU driver is code that runs inside the game. Turn it on only while you use adb, then off again.</string>
     <string name="home_pick_dump_folder_again">Pick the dump folder of %1$s again</string>
     <string name="err_no_game_in_folder">%1$s has no main.npdm (base/exefs/, updates/&lt;version&gt;/exefs/ or exefs/), no .nup file and no game folder in it. Pick the game\'s own folder, its .nup file, or the folder that holds your games.</string>
-    <string name="err_nup_rename">%1$s: rename it so that its name ends in ".nup" or ".nsp" (lower case); the game and the tools read only that name.</string>
+    <string name="err_nup_rename">%1$s: rename it so that its name ends in ".nup", ".nsp" or ".nx" (lower case); the game and the tools read only that name.</string>
     <string name="err_cannot_be_read">%1$s cannot be read. Check that All files access is on.</string>
     <string name="home_no_pack_found_for_this">No pack found for this %1$s, and it is not a dump Prepare can start from.</string>
     <string name="home_no_pack_for_this_what">No pack for this %1$s</string>
@@ -854,6 +861,9 @@
     <string name="home_lossless_dll_missing">" · Lossless.dll missing"</string>
     <string name="home_why">Why?</string>
     <string name="home_shaders_need_one_update">Shaders need one update</string>
+    <string name="home_other_pack_has_shaders">Another pack has the shaders</string>
+    <string name="home_other_pack_has_shaders_message">The pack this card uses has no shaders for this version of the app. Another pack of %1$s has them. Use that pack for this card?</string>
+    <string name="home_use_that_pack">Use that pack</string>
     <string name="home_nup">" (.nup)"</string>
     <string name="game_applies_from_the_next_frame">Applies from the next frame, kept for this game (the same setting as Game settings › Upscaler).</string>
     <string name="game_applies_from_the_next_frame_2">Applies from the next frame, kept for this game (the same setting as Game settings › Screen scaling).</string>
@@ -1045,7 +1055,7 @@
     <string name="home_the_pack_is_for_another">The pack is for another update of this game. Prepare again rewrites the game\'s code (a few minutes; shaders are kept).</string>
     <string name="home_unsupported_version_parts_of_the">Unsupported version: parts of the picture are likely missing, or it may not start. Play asks first.</string>
     <string name="home_this_game_has_no_pack_3">This game has no pack that fits, and it is not a dump Prepare can start from. The game page › Storage › Folders picks a pack, or Storage › Import pack… brings one made elsewhere.</string>
-    <string name="game_16_9_as_shipped">16:9 (as shipped)</string>
+    <string name="game_16_9_as_shipped">16:9 (original)</string>
     <string name="game_sharper">Sharper</string>
     <string name="game_softer">Softer</string>
     <string name="game_system_the_phone_s_own">System (the phone\'s own driver)</string>
@@ -1082,6 +1092,7 @@
     <string name="game_phone_480p_848x480">Phone 480p (848x480)</string>
     <string name="game_phone_540p_960x540">Phone 540p (960x540)</string>
     <string name="game_phone_720p_1280x720">Phone 720p (1280x720)</string>
+    <string name="game_phone_900p_1600x900">Phone 900p (1600x900)</string>
     <string name="game_phone_1080p_1920x1080">Phone 1080p (1920x1080)</string>
     <string name="game_phone_1440p_2560x1440">Phone 1440p (2560x1440)</string>
     <string name="game_original_the_game_s_own">Original (the game\'s own size)</string>
@@ -1138,7 +1149,6 @@
     <string name="game_default_main_screens">Default (the main screen\'s: %1$s)</string>
     <string name="game_aspect_native">" (native)"</string>
     <string name="game_aspect_3d_view">" (3D view)"</string>
-    <string name="game_aspect_3d_follows">" (3D view follows it; HUD and menus keep their 16:9 layout)"</string>
     <string name="game_auto_colon">Auto: %1$s</string>
     <string name="game_none_lower">none</string>
     <string name="game_automatic_paren">" (automatic)"</string>
@@ -1213,7 +1223,15 @@
     <string name="game_by_touch_swipe_or_back">. By touch: swipe in from the right edge, or Back</string>
     <string name="prepare_copying_progress">Copying %1$s: %2$s of %3$s GiB (%4$d %%)\n%5$s\n\nKeep the app open. The copy goes to the app\'s own storage, so it needs no All files access.</string>
     <string name="game_turnip_slow_note">Turnip drivers run this game slowly (low performance). A Qualcomm driver, such as 891.14, or System is faster.</string>
-    <string name="game_aspect_native_laid_out">" (native: cameras and menus laid out for %1$s)"</string>
+    <string name="game_aspect_variant_waits">Native %1$s comes with the code update.</string>
+    <string name="game_aspect_variant_missing">Native %1$s is not in this pack. Prepare again adds it.</string>
+    <string name="game_aspect_variant_none">Native %1$s is not available for this game version.</string>
+    <string name="game_aspect_native_none">" (not available)"</string>
+    <string name="game_aspect_hint">Best fit for this screen: %1$s</string>
+    <string name="game_aspect_hint_soon">Native %1$s suits this screen. Prepare again adds it.</string>
+    <string name="game_aspect_screen_tall">Screen shape (up to 16:9)</string>
+    <string name="game_aspect_screen_name">Screen shape</string>
+    <string name="game_aspect_best_here">" · best fit"</string>
     <string name="game_hold60_text">Off: the game drops to 30 fps when it cannot keep 60, as on the console. On: the game always runs its 60 fps mode and Banana Native does not hold frames, so it never drops to 30; the frame rate is less even and the game runs a little slower while under 60. Only with the 60 fps cap</string>
     <string name="game_present_only_note">Experimental for this game: the cap only limits how often the picture is shown, not the game itself. Expect bugs (for example the game running slower or faster).</string>
 
@@ -1315,10 +1333,12 @@
     <string name="ready_is_not_a_folder_this">" is not a folder this app can read."</string>
     <string name="ready_cannot_be_used">" cannot be used: "</string>
     <string name="ready_a_nup_that_reads_and">: a .nup that reads and checks (</string>
+    <string name="ready_an_nx_that_reads_and">: an .nx that reads and checks (</string>
     <string name="ready_its_card_s_button_picks">; its card\'s button picks it.)</string>
     <string name="ready_its_card_s_button_picks_2">" (its card's button picks it.)"</string>
     <string name="ready_packages_its_table_of_contents">" packages, its table of contents checked). It needs no All files access."</string>
     <string name="ready_a_nup_used_where_it">": a .nup used where it is (picked with the file picker; "</string>
+    <string name="ready_an_nx_used_where_it">": an .nx used where it is (picked with the file picker; "</string>
     <string name="ready_with_less_here">" with less here."</string>
     <string name="ready_what_it_needs">" what it needs"</string>
     <string name="ready_the_check_before_the_game">. The check before the game starts uses the game\'s driver, and its result can differ from this one.</string>
@@ -1331,7 +1351,7 @@
     <string name="err_no_game_with_title_id">"No game with title ID "</string>
     <string name="err_cannot_be_read_check_that">" cannot be read. Check that All files access is on."</string>
     <string name="err_is_not_there_the_frontend">" is not there (the frontend sent "</string>
-    <string name="err_rename_it_so_that_its">: rename it so that its name ends in \".nup\" or \".nsp\" (lower case); the game and the tools read only that name.</string>
+    <string name="err_rename_it_so_that_its">: rename it so that its name ends in \".nup\", \".nsp\" or \".nx\" (lower case); the game and the tools read only that name.</string>
     <string name="err_the_frontend_sent_no_game">The frontend sent no game: send the .nup (or the game folder) as the intent\'s data, or the extra \"game\" with its path.</string>
     <string name="err_which_is_not_a_file">, which is not a file on this phone\'s storage by a path the app can read. Set the frontend to send the file\'s path, or its storage (SAF) URI from the phone\'s own storage.</string>
     <string name="err_the_frontend_sent">"The frontend sent "</string>
@@ -1492,4 +1512,31 @@
     <string name="settings_build_preview_channel">Your channel is %1$s: the app moves you to the stable v%2$s when it ships.</string>
     <string name="settings_build_hotfix">You\'re running a hotfix (v%1$s): a small fix between weekly releases. The next weekly release includes it.</string>
     <string name="game_back_to_the_game">Back to the game</string>
+    <string name="home_moved_title">Updates are moving to a new lead maintainer</string>
+    <string name="home_moved_body">The next Banana Native release is built and signed by the new maintainer from now on. It installs once as a new app and receives updates from there. Previous versions keep working. Follow the project page.</string>
+    <string name="home_moved_open">Open project page</string>
+    <string name="common_picture_size">Picture size</string>
+    <string name="game_lsfg_on_target">On · %1$d fps</string>
+    <string name="game_own_follows_settings">This game follows Settings (%1$s). A change here becomes this game\'s own.</string>
+    <string name="game_own_settings_note">These are this game\'s own settings. Use Settings\' default to follow Settings again.</string>
+    <string name="game_use_settings_default">Use Settings\' default</string>
+    <string name="settings_touch_look">On-screen controls look</string>
+    <string name="settings_panel_look">In-game panel look</string>
+    <string name="settings_player_one_away">The chosen controller (not connected)</string>
+    <!-- Games folders (GamesFolders, GamesFolder: Add game › A games folder, Settings › Games folders) -->
+    <string name="home_a_games_folder">A games folder (adds every game in it, and new ones later)</string>
+    <string name="games_folders_pick">Pick the folder that holds your games.</string>
+    <string name="games_folders_title">Games folders</string>
+    <string name="games_folders_value">Folders the app looks through for new games</string>
+    <string name="games_folders_none">No games folder yet.</string>
+    <string name="games_folders_add">Add a games folder</string>
+    <string name="games_folders_look">Look for new games</string>
+    <string name="games_folders_removed">%1$s is no longer a games folder. Its games stay on Home.</string>
+    <string name="games_folders_looking">Looking for new games…</string>
+    <string name="games_folders_nothing_new">No new games in the games folders.</string>
+    <string name="games_folders_no_game">No game was found in %1$s. It stays a games folder: games you put there later are added when the app starts.</string>
+    <string name="games_folders_cannot_keep">That folder does not let the app keep reading it after a restart. Pick a folder on the phone\'s storage or an SD card.</string>
+    <string name="games_folders_cannot_read">%1$s cannot be read now. It may have been moved or deleted, or its permission taken back. Remove it in Settings › Folders and add it again.</string>
+    <string name="games_folders_dump_needs_access">%1$s is a dump folder: the app reads one by its path, which needs All files access.</string>
+    <string name="games_folders_hint">A .nup, .nsp or .nx file is a game, and so is a dump folder; an update or DLC beside its game belongs to that game. The app looks through these folders when one is added, each time the app starts and with Look for new games, and adds the games that have no card yet (at a start only files that are new or changed, so a card you removed stays removed). It never removes a card.</string>
 </resources>

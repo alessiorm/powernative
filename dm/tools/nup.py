@@ -13,14 +13,17 @@ A file's content is read through its record: codec 0 is a slice of the file (pre
 so a raw-only file needs no zstd module. A small zstd file is decompressed into memory when it is first read, a large one is streamed (a seek back starts the
 frame again) and goes to an unlinked temporary file only when a caller asks for its descriptor (mmap: romfs.py).
 romfs.py's Path / open / os / mmap take these paths as they take paths inside a RomFS image, so tools that read a RomFS folder through romfs.py read a package.
+An NX archive (`.nx`, magic NXAR, android/NX.md) is taken wherever a .nup is, by the same names (`<file>.nx:update/<version>/romfs`): open_nup gives an nx.Nx, a
+Nup whose files are block lists (dm/tools/nx.py).
 
 A .nup may also be read through a descriptor in place of its path (android/NUP.md "A .nup used where it is"): DM_NUP_FD=<fd>:<path> names a path that is read
 through descriptor fd (duplicated for each reader, read with pread only), whether or not anything is at that path. The phone's packer sets it for a .nup the user
-picked with the system file picker, which the app may not open by any path; the tools name the file by its stand-in path as usual.
+picked with the system file picker, which the app may not open by any path; the tools name the file by its stand-in path as usual. It may hold several such lines,
+one per file: a game of a games folder read through the provider and the files beside it (its updates and DLC), which beside() lists with the folder's own.
 
 Usage: nup.py <file>.nup [packages | ls [<name>] | cat <name> | verify [<name>]]   (exit 1 on a bad file; <name> is a selector with a path)
 """
-import errno, functools, hashlib, io, os, re, stat as _stat, struct, sys, tempfile
+import errno, fnmatch, functools, glob, hashlib, io, os, re, stat as _stat, struct, sys, tempfile, time
 
 MAGIC, TOC_MAGIC = b'NUP\x01', b'TOC\x01'
 SB = struct.Struct('<4sHHQQ32sQQII16s32s')     # superblock, 0x80 bytes (SPEC §2)
@@ -43,7 +46,8 @@ class Error(ValueError): pass
 
 # Windows has no os.pread, and os.open there opens in text mode (CR LF read as LF) unless O_BINARY is given: every descriptor of a .nup (and romfs.py's of an
 # image) is opened with O_RDONLY | O_BINARY (0 elsewhere) and read with pread, os.pread where there is one, else a seek and reads under a lock (each stream has a
-# descriptor of its own; the lock keeps two threads reading one stream from moving its position under each other)
+# descriptor of its own; the lock keeps two threads reading one stream from moving its position under each other). As pread, the fallback leaves the position where
+# it was: a duplicate of DM_NUP_FD's descriptor shares its position with that descriptor, which its owner may read from
 O_RDONLY = os.O_RDONLY | getattr(os, 'O_BINARY', 0)
 if hasattr(os, 'pread'): pread = os.pread
 else:
@@ -52,23 +56,48 @@ else:
     def pread(fd, n, offset):
         out = []
         with _seek_lock:
-            os.lseek(fd, offset, os.SEEK_SET)
-            while n > 0:
-                b = os.read(fd, min(n, 1 << 30))
-                if not b: break
-                out.append(b); n -= len(b)
+            was = os.lseek(fd, 0, os.SEEK_CUR)
+            try:
+                os.lseek(fd, offset, os.SEEK_SET)
+                while n > 0:
+                    b = os.read(fd, min(n, 1 << 30))
+                    if not b: break
+                    out.append(b); n -= len(b)
+            finally: os.lseek(fd, was, os.SEEK_SET)
         return b''.join(out)
 
 
+def fd_paths():
+    """DM_NUP_FD's (descriptor, path) pairs: one `<fd>:<path>` per line (a game file and the files beside it of a games folder read through the provider). Read at
+    each call: the phone's packer runs the tools in one Python, with the environment of each run"""
+    out = []
+    for line in os.environ.get('DM_NUP_FD', '').split('\n'):
+        fd, sep, named = line.partition(':')
+        if sep and fd.isdigit() and named: out.append((int(fd), named))
+    return out
+
+
 def fd_of(path):
-    """The descriptor DM_NUP_FD gives for path (`<fd>:<path>`, the paths compared after realpath), else None. Read at each call: the phone's packer runs the tools
-    in one Python, with the environment of each run"""
-    v = os.environ.get('DM_NUP_FD', '')
-    fd, sep, named = v.partition(':')
-    if not sep or not fd.isdigit() or not named: return None
-    try: same = os.path.realpath(os.fsdecode(path)) == os.path.realpath(named)
+    """The descriptor DM_NUP_FD gives for path (`<fd>:<path>`, the paths compared after realpath), else None"""
+    pairs = fd_paths()
+    if not pairs: return None
+    try: real = os.path.realpath(os.fsdecode(path))
     except (TypeError, ValueError): return None
-    return int(fd) if same else None
+    for fd, named in pairs:
+        if real == os.path.realpath(named): return fd
+    return None
+
+
+def beside(folder, patterns=('*.nsp', '*.nup', '*.nx')):
+    """The game files in a folder (glob patterns), with the paths DM_NUP_FD names in it, which may be stand-ins with nothing at them (a games folder's files read
+    through the provider): sorted, each once"""
+    folder = os.fspath(folder)
+    found = {os.path.join(folder, os.path.basename(g)) for p in patterns for g in glob.glob(os.path.join(glob.escape(folder), p))}
+    real = os.path.realpath(folder)
+    for _, named in fd_paths():
+        if os.path.realpath(os.path.dirname(named)) == real and any(fnmatch.fnmatchcase(os.path.basename(named), p) for p in patterns):
+            found.add(os.path.join(folder, os.path.basename(named)))
+    return sorted(found)
 
 
 def open_fd(path):
@@ -78,10 +107,28 @@ def open_fd(path):
     return os.dup(fd) if fd is not None else os.open(path, O_RDONLY)
 
 
+STAT_S = float(os.environ.get('DM_NUP_STAT_S', '2'))   # seconds an archive's os.stat is reused (0: every call asks the file system)
+_stats = {}   # path → (monotonic time, os.stat result)
+
 def stat(path):
-    """os.stat of a .nup, or fstat of DM_NUP_FD's descriptor for its path"""
+    """os.stat of a .nup, or fstat of DM_NUP_FD's descriptor for its path. Every path operation inside an archive (romfs.py's stat, scandir, open of
+    `<file>.nx:<rest>`) resolves the archive again, which stats it twice (resolve, open_nup): about 9 ms each on a network share, so a walk of a game's
+    20,000 files spent all its time in this function (shader_split.py on Kirby and the Forgotten Land's .nx on an SMB share: 6.7 hours, 99.6% of the
+    samples here). A stat taken within STAT_S seconds is reused; a file replaced after that is seen at the next call, as before"""
     fd = fd_of(path)
-    return os.fstat(fd) if fd is not None else os.stat(path)
+    if fd is not None: return os.fstat(fd)
+    if STAT_S <= 0: return os.stat(path)
+    now = time.monotonic(); hit = _stats.get(path)
+    if hit and now - hit[0] < STAT_S: return hit[1]
+    st = os.stat(path)
+    if len(_stats) > 64: _stats.clear()
+    _stats[path] = (now, st)
+    return st
+
+
+def forget(path):
+    """Drops path's reused stat: a tool that has just written the file (scripts/nup_meta.py) reads it back as it now is"""
+    _stats.pop(path, None); _stats.pop(os.path.abspath(os.fsdecode(path)), None)
 
 
 def zstd():
@@ -242,11 +289,20 @@ class Nup:
         if not m: raise Error(f'{selector!r} is not a package selector (base, update/<version>, addon/<16 hex digits>)')
         if selector == 'base': hits = [p for p in self.packages if p.kind == BASE]
         elif m.group(1) is not None: hits = [p for p in self.packages if p.kind == UPDATE and p.version == int(m.group(1))]
-        else: hits = [p for p in self.packages if p.kind == ADDON and p.title_id == int(m.group(2), 16)]
+        else: hits = self._newest_addons([p for p in self.packages if p.kind == ADDON and p.title_id == int(m.group(2), 16)])
         if not hits:
             raise Error(f'{self.path}: no package {selector} (has: {", ".join(p.selector for p in self.packages if p.selector) or "none"})')
         if len(hits) > 1: raise Error(f'{self.path}: {len(hits)} packages {selector}')
         return hits[0]
+
+    @staticmethod
+    def _newest_addons(ps):
+        """An add-on's newest version only: a container can hold an add-on and a later version of it (an .nx of a console's install: Super Mario Bros. Wonder's
+        add-on 010015100B515001 at v0 and v131072); Horizon installs one version of an add-on, the newest, which replaces the older, so addon/<title id> names
+        that one. Two packages of the same title ID and version stay two (an error for select)"""
+        top = {}
+        for p in ps: top[p.title_id] = max(top.get(p.title_id, p.version), p.version)
+        return [p for p in ps if p.kind != ADDON or p.version == top[p.title_id]]
 
     # ---- the tree ----
     def children(self, k):
@@ -256,7 +312,7 @@ class Nup:
             return ([('addon', 'addon')] if any(p.kind == ADDON for p in self.packages) else []) + ([('base', ('pkg', base[0].index))] if base else []) + \
                    ([('update', 'update')] if any(p.kind == UPDATE for p in self.packages) else [])
         if k in ('update', 'addon'):
-            ps = [p for p in self.packages if p.kind == (UPDATE if k == 'update' else ADDON)]
+            ps = self._newest_addons([p for p in self.packages if p.kind == (UPDATE if k == 'update' else ADDON)])   # (addon/: each add-on's newest version)
             return sorted(((p.selector.split('/')[1], ('pkg', p.index)) for p in ps), key=lambda c: c[0].encode())
         if isinstance(k, tuple):
             p = self.packages[k[1]]
@@ -461,12 +517,25 @@ class _Zstd(io.RawIOBase):
         super().close()
 
 
+NX_MAGIC = b'NXAR'   # an NX archive (android/NX.md): read by nx.py, whose Nx is a Nup of the same tree and names
+
+
+def _is_nx(path):
+    fd = open_fd(path)
+    try: return pread(fd, 4, 0) == NX_MAGIC
+    finally: os.close(fd)
+
+
 @functools.lru_cache(maxsize=8)
-def _open(path, identity): return Nup(path)
+def _open(path, identity):
+    if _is_nx(path):
+        import nx
+        return nx.Nx(path)
+    return Nup(path)
 
 
 def open_nup(path):
-    """The Nup of a .nup file, kept while the file is unchanged"""
+    """The Nup of a .nup file (or of a plaintext NSP, or an nx.Nx of an NX archive: the file's magic decides), kept while the file is unchanged"""
     path = os.path.abspath(os.fsdecode(path))
     st = stat(path)
     return _open(path, (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
@@ -478,17 +547,20 @@ def split(path):
     (a drive letter's colon is not '.nup:')"""
     p = os.fsdecode(path)
     i = max(p.rfind('.nup:'), p.rfind('.nsp:'))   # a plaintext NSP is read as a NUP file (nsp.py): `<file>.nsp:update/<version>/romfs`
-    if i < 0: return None
-    rest = p[i + 5:]
+    j = p.rfind('.nx:')   # an NX archive (nx.py, android/NX.md): `<file>.nx:update/<version>/romfs`
+    if i < 0 and j < 0: return None
+    n = 4 if i > j else 3   # the extension's length
+    i = max(i, j)
+    rest = p[i + n + 1:]
     if os.sep != '/': rest = rest.replace(os.sep, '/')
-    return p[:i + 4], rest.strip('/')
+    return p[:i + n], rest.strip('/')
 
 
 def is_nup(path):
-    """Whether path is a NUP file itself (no selector), or a plaintext NSP, which is read as one: its magic, whatever its name"""
+    """Whether path is a NUP file itself (no selector), or a plaintext NSP or an NX archive, which are read as one: its magic, whatever its name"""
     try:
         fd = open_fd(path)
-        try: return _stat.S_ISREG(os.fstat(fd).st_mode) and pread(fd, 4, 0) in (MAGIC, b'PFS0')
+        try: return _stat.S_ISREG(os.fstat(fd).st_mode) and pread(fd, 4, 0) in (MAGIC, b'PFS0', NX_MAGIC)
         finally: os.close(fd)
     except (OSError, TypeError, ValueError): return False
 
@@ -511,11 +583,13 @@ def default_romfs(path):
     p = os.fsdecode(path)
     s = split(p)
     if s is None:
-        if p.endswith(('.nup', '.nsp')) and is_nup(p): return f'{p}:{open_nup(p).default().selector}/romfs'
+        if p.endswith(('.nup', '.nsp', '.nx')) and is_nup(p): return f'{p}:{open_nup(p).default().selector}/romfs'
         return p
     f, rest = s
+    prog = re.fullmatch(r'(program[0-9]+/)(.*)', rest, re.S) if f.endswith('.nx') else None   # an NX archive's program n (android/NX.md): `<file>.nx:program1/update/<v>`
+    if prog: rest = prog.group(2)
     m = SELECTOR.fullmatch(rest)
-    if m and not m.group(2) and is_nup(f): return f'{f}:{m.group(1)}/romfs'
+    if m and not m.group(2) and is_nup(f): return f'{f}:{prog.group(1) if prog else ""}{m.group(1)}/romfs'
     if not rest and is_nup(f): return f'{f}:{open_nup(f).default().selector}/romfs'
     return p
 

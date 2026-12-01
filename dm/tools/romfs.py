@@ -112,7 +112,7 @@ def is_image(path):
 
 def _resolve(path):
     p = _os.path.abspath(_os.fsdecode(path))
-    if '.nup:' in p or '.nsp:' in p:
+    if '.nup:' in p or '.nsp:' in p or '.nx:' in p:   # a NUP file, a plaintext NSP or an NX archive (nup.py, nx.py)
         found = _nup.resolve(p)
         if found: return _NupView(*found), ''
     parts = p.replace(_os.sep, '/').split('/') if _os.sep != '/' else p.split('/')   # Windows: abspath gives '\\'; the image is opened as 'C:/…/RomFS.img'
@@ -230,18 +230,26 @@ def scandir(path):
 def walk(top, topdown=True, onerror=None, followlinks=False):
     if not _resolve(top):
         yield from _os.walk(top, topdown=topdown, onerror=onerror, followlinks=followlinks); return
-    def visit(path):
+    stack = [('enter', top, 0)]
+    while stack:
+        op, arg, extra = stack.pop()
+        if op == 'exit':
+            yield arg, extra[0], extra[1]
+            continue
+        if extra >= 256:
+            if onerror: onerror(OSError('RomFS nested too deep'))
+            continue
         try:
             dirs, files = [], []
-            with scandir(path) as entries:
+            with scandir(arg) as entries:
                 for e in entries: (dirs if e.is_dir() else files).append(e.name)
         except OSError as error:
             if onerror: onerror(error)
-            return
-        if topdown: yield str(path), dirs, files
-        for name in dirs: yield from visit(_os.path.join(path, name))
-        if not topdown: yield str(path), dirs, files
-    yield from visit(top)
+            continue
+        if topdown: yield str(arg), dirs, files
+        else: stack.append(('exit', str(arg), (dirs, files)))
+        for name in reversed(dirs):
+            stack.append(('enter', _os.path.join(arg, name), extra + 1))
 
 
 class Path(type(_Path())):

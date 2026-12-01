@@ -86,8 +86,8 @@ final class PackCheck {
             Profile prof = Profile.of(p.titleId);
             if (prof != null) for (String v : prof.variants.split(",")) {   // a variant's key (<pack>/<variant>/<module>.android.key) made since
                 int eq = v.indexOf('='); if (eq <= 0) continue;
-                File vk = new File(new File(p.dir, v.substring(0, eq)), m + ".android.key");
-                id.append('|').append(vk.length()).append(':').append(vk.lastModified());
+                File vd = new File(p.dir, v.substring(0, eq)), vk = new File(vd, m + ".android.key"), vb = new File(vd, m + ".patched.bin");
+                id.append('|').append(vk.length()).append(':').append(vk.lastModified()).append(':').append(vb.length()).append(':').append(vb.lastModified());   // the key, and the module it is for (a "none" key has none)
             }
         }
         File gt = new File(p.dir, "game.tsv");   // the pack's copy: an earlier key may have been made with it (RewriteKey)
@@ -147,10 +147,11 @@ final class PackCheck {
                     int eq = v.indexOf('='); if (eq <= 0) continue;
                     String name = v.substring(0, eq);
                     if (!variantModules(t.get(gd + "game.tsv"), name).contains(m)) continue;
-                    File vk = new File(new File(p.dir, name), m + ".android.key");
+                    File vd = new File(p.dir, name), vk = new File(vd, m + ".android.key");
                     if (!vk.isFile()) return false;
-                    String vh = new String(Files.readAllBytes(vk.toPath()), StandardCharsets.UTF_8).trim(), suffix = " variant=" + name;
-                    if (!vh.endsWith(suffix) || !ok.contains(vh.substring(0, vh.length() - suffix.length()))) return false;
+                    // the module changed by the variant must be there, a "none" key (a build with no cuts of the variant) must have no module beside it (VariantState.current)
+                    String vh = new String(Files.readAllBytes(vk.toPath()), StandardCharsets.UTF_8).trim();
+                    if (!VariantState.current(vh, name, ok, new File(vd, m + ".patched.bin").exists())) return false;
                 }
             } catch (IOException e) {
                 return null;

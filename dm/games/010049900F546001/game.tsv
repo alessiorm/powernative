@@ -46,7 +46,8 @@ jit_route	25:Plus,29:A*22/3,96:LUp~14,111:B,113:LUp~8
 
 # ---- Shader split ----
 shader_groups	/Message/=message /rom/=rom /nro/=nro /.nrr/=nrr
-shader_note	Super Mario 64 (Super Mario 3D All-Stars) shaders
+# it draws with Vulkan (dm/gfx/vk/hle_vk.m): no NVN shader, so no shader library in an Android pack (pack_android.py no_nvn_shaders)
+shader_note	Super Mario 64 (Super Mario 3D All-Stars) shaders: no NVN shaders, it draws with Vulkan
 
 # ---- Launch ----
 # Super Mario 3D All-Stars' launcher (program 0) starts each game with oe::ExecuteProgram and a 16-byte parameter: the language code and two volumes (1.12 and 2.24, launcher main+0x10a54).

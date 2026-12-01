@@ -36,6 +36,16 @@ int g_nmod;
 struct dm_flags g_flag;
 void hlecount_svc(int num) { (void)num; }
 int svc_thread(int num, uint64_t *regs) { (void)num; (void)regs; return 0; }
+static const uint8_t readonly_bytes[0x8000] = { 0x53, [0x7fff] = 0x49 };
+static const hle_readonly_shmem readonly_memory = { readonly_bytes, sizeof readonly_bytes };
+const hle_readonly_shmem *hle_get_readonly_shmem(uint32_t handle) { return handle == 0x1042 ? &readonly_memory : NULL; }
+static hle_transfer_memory transfer_memory;
+uint32_t hle_new_transfer_memory(hle_transfer_memory memory) { transfer_memory = memory; return 0x1043; }
+int hle_get_transfer_memory(uint32_t handle, hle_transfer_memory *memory) {
+    if (handle != 0x1043 || !transfer_memory.size) return 0;
+    *memory = transfer_memory;
+    return 1;
+}
 void dm_backtrace(uint64_t fp) { (void)fp; }
 void guest_clock_read_wait(void) {}
 uint64_t guest_ns(void) { return 0; }
@@ -51,7 +61,7 @@ module_t *module_of(const void *p) {
     for (int i = 0; i < g_nmod; ++i) {
         uintptr_t b = (uintptr_t)g_mod[i].base;
         if (a >= b && a - b < g_mod[i].size) return &g_mod[i];
-        if (g_mod[i].patch_off < 0 && a >= b + g_mod[i].patch_off && a < b) return &g_mod[i];
+        if (g_mod[i].patch_off < 0 && a >= b + g_mod[i].patch_off && a < b + g_mod[i].patch_off + g_mod[i].patch_len) return &g_mod[i];
     }
     return NULL;
 }
@@ -134,6 +144,56 @@ static void expect(uintptr_t a, uintptr_t base, size_t size, unsigned state, uns
     memory_info m = query(a);
     assert(m.base == base && m.size == size && m.state == state && m.attr == attr && m.perm == perm);
 }
+static uint32_t shared_svc(int svc, uint32_t handle, uintptr_t addr, size_t size, unsigned permission) {
+    uint64_t regs[31] = { handle, addr, size, permission };
+    svc_dispatch(svc, regs, 0);
+    return (uint32_t)regs[0];
+}
+static void readonly_shared_memory(void) {
+    uintptr_t addr = alias + 0x10000;
+    size_t size = sizeof readonly_bytes;
+    assert(shared_svc(0x13, 0, addr, size, 1) == 0xe401u);
+    assert(shared_svc(0x13, 0x1042, addr, size, 3) != 0);
+    assert(!pages(1, addr, size));
+    assert(shared_svc(0x13, 0x1042, addr, size, 1) == BAD);
+    assert(!pages(0, addr, size));
+    assert(!shared_svc(0x13, 0x1042, addr, size, 1));
+    expect(addr, addr, size, 6, 0, 1);
+    assert(!memcmp((void *)addr, readonly_bytes, size));
+    assert(pages(1, addr, size) == BAD && pages(0, addr, size) == BAD);
+    assert(shared_svc(0x13, 0x1042, addr, size, 1) == BAD);
+    assert(!shared_svc(0x14, 0x1042, addr, size, 0));
+    assert(query(addr).state == 0);
+    assert(!pages(1, addr, size));
+    assert(*(uint8_t *)addr == 0 && *(uint8_t *)(addr + size - 1) == 0);
+    assert(!pages(0, addr, size));
+}
+static void transfer_memory_setup(void) {
+    uintptr_t addr = alias + 0x10000;
+    size_t size = memory_getpagesize();
+    assert(shared_svc(0x15, 0, addr, size, 0) == BAD);   // unbacked
+    assert(!pages(1, addr, size));
+    assert(shared_svc(0x15, 0, addr + 1, size, 0) == 0xcc01u);
+    assert(shared_svc(0x15, 0, addr, size - 1, 0) == 0xca01u);
+    assert(shared_svc(0x15, 0, addr, size, 2) == 0xd801u);
+    uint64_t regs[31] = {0, addr, size, 0};
+    svc_dispatch(0x15, regs, 0);
+    assert(!regs[0] && regs[1] == 0x1043 && transfer_memory.address == addr);
+    *(uint8_t *)addr = 0x42;
+    hle_transfer_mapping mapping = {0};
+    assert(hle_map_transfer_memory(&mapping, 0x1043, size, 0));
+    assert(mapping.address == addr && *(uint8_t *)mapping.address == 0x42);
+    assert(!hle_map_transfer_memory(&mapping, 0x1042, size, 0));
+    assert(!hle_map_transfer_memory(&mapping, 0x1043, size * 2, 0));
+    assert(!hle_map_transfer_memory(&mapping, 0x1043, size, 1));
+    transfer_memory.size = 0;   // The guest closed its own handle.
+    assert(pages(0, addr, size) == BAD);
+    hle_unmap_transfer_memory(&mapping);
+    hle_unmap_transfer_memory(&mapping);
+    assert(!pages(0, addr, size));
+    transfer_memory = (hle_transfer_memory){addr, size, 0};
+    assert(!hle_map_transfer_memory(&mapping, 0x1043, size, 0));
+}
 static void fatal(unsigned svc, uint64_t x0, uint64_t x1, uint64_t x2) {
     fflush(NULL); pid_t pid = fork(); assert(pid >= 0);
     if (!pid) {
@@ -212,6 +272,18 @@ static void device_shared_refused(void) {
     assert(resize(0) == BAD);
     dm_device_share((void *)(heap + 1024 * 1024), P, 0);
     assert(!resize(0));
+    // UnmapMemory over device-shared memory is refused too, and leaves the mapping, its bytes and the source as they were (upstream nxnative 6c50d74e5)
+    assert(!pages(1, alias, 4 * P));
+    memset((void *)alias, 0x5a, 4 * P);
+    assert(!map(stack + P, alias + P, 2 * P));
+    memset((void *)(stack + P), 0x5b, 2 * P);
+    dm_device_share((void *)(stack + 2 * P), P, 1);
+    assert(unmap(stack + P, alias + P, 2 * P) == BAD);
+    for (size_t i = 0; i < 2 * P; ++i) assert(((uint8_t *)(stack + P))[i] == 0x5b);
+    dm_device_share((void *)(stack + 2 * P), P, 0);
+    assert(!unmap(stack + P, alias + P, 2 * P));
+    for (size_t i = 0; i < 2 * P; ++i) assert(((uint8_t *)(alias + P))[i] == 0x5b);
+    assert(!pages(0, alias, 4 * P));
 }
 
 static void ownership(void) {
@@ -233,7 +305,6 @@ static void ownership(void) {
     assert(!pages(1, alias + 15 * P, 2 * P));
     expect(alias + P, alias + P, 2 * P, 5, 1, 0);
     assert(*(uint8_t *)(alias + P) == 0x34);
-    expect(UINTPTR_MAX, UINTPTR_MAX - P + 1, P, 0, 0, 0);
     assert(call(2, alias + P, P, 3) == BAD && call(3, alias + P, P, 0) == BAD);
     assert(unmap(stack + P, alias + P, P) == BAD);
     assert(unmap(stack + P, alias + 4 * P, 2 * P) == BAD);
@@ -297,6 +368,7 @@ static void module_back_patch(void) {
     assert(!mprotect(b + 0x10000, 0x4000, PROT_READ));
     assert(!mprotect(b + 0x20000, 0x8000, PROT_READ));
     expect((uintptr_t)b - 0x8000, (uintptr_t)b - 0x8000, 0x4000, 4, 0, 5);
+    expect((uintptr_t)b - 0x4000, (uintptr_t)b - 0x4000, 0x4000, 0, 0, 0);
     expect((uintptr_t)b + 0x4000, (uintptr_t)b + 0x4000, 0xc000, 4, 0, 3);
     expect((uintptr_t)b + 0x14000, (uintptr_t)b + 0x14000, 0xc000, 4, 0, 3);
     expect((uintptr_t)b + 0x20000, (uintptr_t)b + 0x20000, 0x8000, 4, 0, 5);
@@ -306,6 +378,38 @@ static void module_back_patch(void) {
     assert(!map(stack, (uintptr_t)b + 0x14000, P));
     assert(!unmap(stack, (uintptr_t)b + 0x14000, P));
     g_nmod = 0; memset(g_mod, 0, sizeof test_modules); assert(!munmap(a, 0x30000));
+}
+
+// The SDK's module parser starts at zero and advances to each returned block's end.
+static void process_memory_walk(void) {
+    const uintptr_t nso = 0x10000, nro = 0x30000;
+    g_mod[0] = (module_t){.base = (uint8_t *)nro, .size = 3 * P, .ro_off = P, .data_off = 2 * P, .nro = 1};
+    g_mod[1] = (module_t){.base = (uint8_t *)nso, .size = 3 * P, .ro_off = P, .data_off = 2 * P, .loaded = 1};
+    g_nmod = 2;
+    expect(0, 0, nso, 0, 0, 0);
+    expect(nso, nso, P, 3, 0, 5);
+    expect(nso + P, nso + P, P, 3, 0, 1);
+    assert(query(nro).state == 0);
+    g_mod[0].loaded = 1;
+    expect(nro - 1, nso + 3 * P, nro - (nso + 3 * P), 0, 0, 0);
+    expect(nro, nro, P, 3, 0, 5);
+
+    uintptr_t cursor = 0;
+    unsigned code_blocks = 0;
+    for (unsigned i = 0; i < 20; ++i) {
+        memory_info m = query(cursor);
+        code_blocks += m.state == 3;
+        uintptr_t next = m.base + m.size;
+        if (!next) {
+            assert(m.state == 0x10 && m.perm == 0 && code_blocks == 4);
+            expect(UINTPTR_MAX, m.base, m.size, 0x10, 0, 0);
+            g_nmod = 0; memset(g_mod, 0, sizeof test_modules);
+            return;
+        }
+        assert(next > cursor);
+        cursor = next;
+    }
+    assert(!"whole-process QueryMemory walk did not terminate");
 }
 
 // Apple has no pthread_barrier. The gate makes races deterministic at entry,
@@ -530,6 +634,107 @@ static void heap_regrow(void) {
     for (size_t i = 0; i < P; ++i) assert(((uint8_t *)heap)[3 * 1024 * 1024 + i] == 0);
     assert(!resize(0));
 }
+typedef struct { uint64_t addr; size_t size, guard; } pending_probe_t;
+static void *pending_probe_worker(void *arg) {
+    pending_probe_t *p = arg;
+    p->addr = dm_stack_alloc(p->size, P, 0, p->guard);
+    return NULL;
+}
+static void assert_stack_guards_free(uint64_t dst, size_t size, size_t guard) {
+    memory_info lo = query(dst - guard), hi = query(dst + size);
+    assert(lo.state == 0 && lo.base <= dst - guard && lo.base + lo.size >= dst);
+    assert(hi.state == 0 && hi.base <= dst + size && hi.base + hi.size >= dst + size + guard);
+}
+static void stack_placement(void) {
+    const size_t G = 0x10000, M = 1024 * 1024;
+    size_t pg = memory_getpagesize();
+    assert(dm_stack_region_matches(stack, stack + DM_GAME_MEM_STACK));
+    assert(!dm_stack_region_matches(stack, stack + DM_GAME_MEM_STACK - P));
+    assert(!dm_stack_region_matches(alias, alias + DM_GAME_MEM_ALIAS));
+    assert(!dm_stack_region_matches(heap, heap + g_heap_cap));
+    assert(!dm_stack_alloc(0, P, 0, G) && !dm_stack_alloc(P, 0, 0, G) && !dm_stack_alloc(P, 0x800, 0, G) && !dm_stack_alloc(DM_GAME_MEM_STACK, P, 0, G));
+
+    // Back 14 MB in the alias region (APP_POOL 16 MB - MEM_USED 2 MB) inside the 20 MB test stack region.
+    assert(!pages(1, alias, 14 * M));
+
+    // Dual-ended packing: small stacks (< 2 MB) pack bottom-up, large stacks (>= 2 MB) top-down,
+    // each host-page aligned with exact guard pages verified through QueryMemory.
+    uint64_t s0 = dm_stack_alloc(M, P, 0, G);
+    assert(s0 == stack + G && !(s0 & (pg - 1)) && !map(s0, alias, M));
+    assert_stack_guards_free(s0, M, G);
+
+    uint64_t big0 = dm_stack_alloc(2 * M, P, 0, G);
+    assert(big0 == stack + DM_GAME_MEM_STACK - G - 2 * M && !(big0 & (pg - 1)) && !map(big0, alias + M, 2 * M));
+    assert_stack_guards_free(big0, 2 * M, G);
+
+    uint64_t s1 = dm_stack_alloc(M, P, 0, G);
+    assert(s1 == s0 + M + G && !(s1 & (pg - 1)) && !map(s1, alias + 3 * M, M));
+    assert_stack_guards_free(s1, M, G);
+
+    uint64_t big1 = dm_stack_alloc(2 * M, P, 0, G);
+    assert(big1 == big0 - G - 2 * M && !(big1 & (pg - 1)) && !map(big1, alias + 4 * M, 2 * M));
+    assert_stack_guards_free(big1, 2 * M, G);
+
+    // Churn small and large stacks across waves: 20 MB region holds 14 MB live (four 2 MB + six 1 MB) without fragmentation failure.
+    uint64_t smalls[6] = {s0, s1}, bigs[4] = {big0, big1};
+    uint64_t ssrc[6] = {alias, alias + 3 * M}, bsrc[4] = {alias + M, alias + 4 * M};
+    for (int i = 2; i < 6; ++i) {
+        ssrc[i] = alias + (6 + (size_t)(i - 2)) * M;
+        smalls[i] = dm_stack_alloc(M, P, 0, G);
+        assert(smalls[i] && !map(smalls[i], ssrc[i], M));
+        assert_stack_guards_free(smalls[i], M, G);
+    }
+    for (int i = 2; i < 4; ++i) {
+        bsrc[i] = alias + (10 + 2 * (size_t)(i - 2)) * M;
+        bigs[i] = dm_stack_alloc(2 * M, P, 0, G);
+        assert(bigs[i] && !map(bigs[i], bsrc[i], 2 * M));
+        assert_stack_guards_free(bigs[i], 2 * M, G);
+    }
+
+    // Exhaustion: 14 MB + 10 guards live in 20 MB leaves ~5.3 MB contiguous, so a 6 MB stack returns 0 cleanly.
+    assert(!dm_stack_alloc(6 * M, P, 0, G));
+
+    // Unmap alternating small/large stacks and reallocate repeatedly: freed gaps are reused cleanly.
+    for (int round = 0; round < 16; ++round) {
+        int si = round % 6, bi = round % 4;
+        assert(!unmap(smalls[si], ssrc[si], M));
+        assert(!unmap(bigs[bi], bsrc[bi], 2 * M));
+        smalls[si] = dm_stack_alloc(M, P, 0, G);
+        bigs[bi] = dm_stack_alloc(2 * M, P, 0, G);
+        assert(smalls[si] && bigs[bi]);
+        assert(!map(smalls[si], ssrc[si], M) && !map(bigs[bi], bsrc[bi], 2 * M));
+        assert_stack_guards_free(smalls[si], M, G);
+        assert_stack_guards_free(bigs[bi], 2 * M, G);
+    }
+    for (int i = 0; i < 6; ++i) assert(!unmap(smalls[i], ssrc[i], M));
+    for (int i = 0; i < 4; ++i) assert(!unmap(bigs[i], bsrc[i], 2 * M));
+
+    // Concurrent in-flight hint: a second thread asking before the first maps gets a disjoint slot,
+    // and both MapMemory calls succeed without collision.
+    pending_probe_t probe = {.size = 2 * M, .guard = G};
+    pthread_t pt; assert(!pthread_create(&pt, NULL, pending_probe_worker, &probe));
+    assert(!pthread_join(pt, NULL));
+    assert(probe.addr != 0);
+    uint64_t second = dm_stack_alloc(2 * M, P, 0, G);
+    assert(second && (second + 2 * M + G <= probe.addr || probe.addr + 2 * M + G <= second));
+    assert(!map(probe.addr, alias, 2 * M) && !map(second, alias + 2 * M, 2 * M));
+    assert(!unmap(probe.addr, alias, 2 * M) && !unmap(second, alias + 2 * M, 2 * M));
+
+    // Pass-2 fallback: a stale pending hint from an exited thread cannot cause false OOM when the region needs that space.
+    pending_probe_t stale = {.size = 11 * M, .guard = G};
+    assert(!pthread_create(&pt, NULL, pending_probe_worker, &stale));
+    assert(!pthread_join(pt, NULL));
+    assert(stale.addr != 0);
+    uint64_t reclaim = dm_stack_alloc(11 * M, P, 0, G);
+    assert(reclaim && !map(reclaim, alias, 11 * M) && !unmap(reclaim, alias, 11 * M));
+
+    // Explicit non-zero align_offset is respected (SDK 12+ AllocateSpace contract).
+    uint64_t aligned = dm_stack_alloc(P, 0x10000, 0x3000, 0x4000);
+    assert(aligned && ((aligned - 0x3000) % 0x10000) == 0 && !map(aligned, alias, P) && !unmap(aligned, alias, P));
+
+    assert(!pages(0, alias, 14 * M));
+    assert(!g_nmap && !g_alias_mapped);
+}
 // Exercise the real host helper through SDK-shaped test entry points. Its stack
 // allocation must reach MapMemory as guest backing and outlive SDK copyback.
 #include "../hle_guestthread.c"
@@ -591,6 +796,7 @@ static void read_mapped_race(void) {
     assert(!pages(0, a, 8 * P) && g_alias_mapped == before);
     memset(buf, 1, sizeof buf); assert(dm_guest_read_mapped(buf, a, 8 * P) == 8);
     for (size_t i = 0; i < 8 * P; ++i) assert(buf[i] == 0);
+}
 // The block: 256 MB in front, the heap region, the stack region, the alias region up to its end. The heap and stack sizes are the profile's, whatever the alias region's size
 static void layout_order(void) {
     assert(info(I_HeapAddr) == (uint64_t)(uintptr_t)g_as + 0x10000000);
@@ -631,8 +837,10 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < 8; ++i) assert(!pthread_create(&threads[i], NULL, init_worker, &addresses[i]));
     for (unsigned i = 0; i < 8; ++i) { assert(!pthread_join(threads[i], NULL)); assert(addresses[i] == addresses[0]); }
     alias = addresses[0]; stack = info(I_StackAddr); heap = info(I_HeapAddr);
-    lazy_commit(); alias_lifecycle(); ownership(); unmap_gives_pages_back(); module_sources(); module_back_patch(); failures(); release_fallback(); concurrency(); fragmented_queries();
-    guest_helper(); read_mapped_race();
+    readonly_shared_memory(); transfer_memory_setup();
+    readonly_shared_memory();
+    lazy_commit(); alias_lifecycle(); device_shared_refused(); ownership(); unmap_gives_pages_back(); module_sources(); module_back_patch(); failures(); release_fallback(); stack_placement(); concurrency(); fragmented_queries();
+    guest_helper(); process_memory_walk(); read_mapped_race();
     if (!DM_GAME_MEM_MAP_LIMIT) metadata_limit();
     else reported_lower();
 #ifdef TEST_REAL_DIRTY

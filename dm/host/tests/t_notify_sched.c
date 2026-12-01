@@ -15,6 +15,8 @@ static int observed_wait(pthread_cond_t *, pthread_mutex_t *);
 void dm_host_shutdown_then(const char *why, void (*then)(void *), void *arg) { (void)why; (void)then; (void)arg; }   // oe::ExecuteProgram: not exercised here
 void dm_host_shutdown(const char *why) { (void)why; }
 #undef pthread_cond_wait
+void dm_host_shutdown(const char *why) { (void)why; }   // oe::ExecuteProgram: not exercised here
+__asm__(".text\n.p2align 2\n.globl " PLAT_ASM_SYM(dm_bigstack_enter) "\n" PLAT_ASM_SYM(dm_bigstack_enter) ":\n    br x16\n");   // the big host stack (hle_bigstack.c) of hle_oe.c's ExecuteProgram: not exercised here
 static _Atomic int waiting, resumed, finish;
 static uint32_t message;
 static thr_t *notifier;
@@ -25,6 +27,7 @@ static int observed_wait(pthread_cond_t *cv, pthread_mutex_t *mu) {
 void dm_audio_suspend(int on) { (void)on; }
 void guest_clock_freeze_for(int reason, int on) { (void)reason; (void)on; }
 void dm_gfx_suspend(int on) { (void)on; }
+unsigned dm_account_pushed_users(void) { return 0; }   // this test does not open account sessions
 static void timeout(int sig) { (void)sig; const char message[] = "[RED] notification scheduler test timed out\n"; write(2, message, sizeof message - 1); _exit(99); }
 static void notify(uint64_t unused) {
     (void)unused;

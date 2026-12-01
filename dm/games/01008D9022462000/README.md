@@ -2,6 +2,8 @@
 
 Update 1.1.0 (v262144) over the base game, SDK 20.5.29. Evil Empire's game on Unity 6000.0.64f1 IL2CPP with FMOD (one AudioOut) on NVN. Modules `main`, `subsdk0` (the SDK's movie library) and `sdk`, plus one NRO plugin in the RomFS. It plays on the Mac at 60 fps (30 on the Switch), up to 120, with no game-specific rewriter cut and no host change of its own: the frame rate goes through Unity's settings, found by the engine's internal-call table. Reached: the title, the first-run options, the save slots, the opening narration, the intro movie and the first level, with running, jumping, climbing, the weapon, the wall run and the pause menu. No enemy was met. Not run on an iPhone or iPad.
 
+**Android (current): ported from upstream nxnative `62f6a52c4`; not run on Android.** The profile and the notes below are upstream's (seedds/nxnative, commits `62f6a52c4`, `e940e1f3e`): their status, measurements and open items are from the Mac, and from the iPhone where they say so. No readiness rows, so the launcher does not list the game as supported on Android. Links to reference entries and notes this tree does not have go to upstream. `fps_max 120` (the Mac's 120 fps option) is left out of `game.tsv`: this tree has no such key.
+
 ## What it needs
 
 | Setting | Where | Why |
@@ -15,7 +17,7 @@ Update 1.1.0 (v262144) over the base game, SDK 20.5.29. Evil Empire's game on Un
 
 - **60 fps (30 on the Switch), up to 120 on the Mac** (`fps_target 60`, `fps_max 120`; `DM_FPS_TARGET=30` gives the Switch's rate). The game sets Unity's `QualitySettings.vSyncCount` to 2 (present interval 2) and leaves `Application.targetFrameRate` at -1. The rewriter finds both through Unity's internal-call table, with no build ID, and the host writes the count and presents at the target ([Unity's vSyncCount and targetFrameRate](../../../docs/reference/frame-rate.md#unitys-vsynccount-and-targetframerate-found-through-the-internal-call-table)). GPU time is about 2 ms a frame at the first level.
 - **Speed:** Unity steps the game by the time that really passed. A timed walk from the same save (1 s, then 2 s of the stick) ends at the same place at 30 and 60, and the user found the speed right at 120 (2026-11-08).
-- **Measured** (headless, then windowed with a 120 Hz screen): 30 fps p50 33.33 ms; 60 fps p50 16.6 ms; 120 fps 8.33 ms in every window through the title, the opening and the first level, 60 while the intro movie plays (the frame step caps movies). 120 needed the display's vsync event at 120: Unity's NVN device waits for each vblank ([The display's vsync event follows 120 fps](../../../docs/reference/frame-rate.md#the-displays-vsync-event-follows-120-fps)).
+- **Measured** (headless, then windowed with a 120 Hz screen): 30 fps p50 33.33 ms; 60 fps p50 16.6 ms; 120 fps 8.33 ms in every window through the title, the opening and the first level, 60 while the intro movie plays (the frame step caps movies). 120 needed the display's vsync event at 120: Unity's NVN device waits for each vblank ([The display's vsync event follows 120 fps](https://github.com/seedds/nxnative/blob/62f6a52c4fa9b42b73e5c37ef9a88794c8d15ae5/docs/reference/frame-rate.md#the-displays-vsync-event-follows-120-fps)).
 
 ## Memory
 
@@ -52,4 +54,4 @@ Update 1.1.0 (v262144) over the base game, SDK 20.5.29. Evil Empire's game on Un
 ## Found on this game
 
 - [Unity's vSyncCount and targetFrameRate, found through the internal-call table](../../../docs/reference/frame-rate.md#unitys-vsynccount-and-targetframerate-found-through-the-internal-call-table).
-- [The display's vsync event follows 120 fps](../../../docs/reference/frame-rate.md#the-displays-vsync-event-follows-120-fps).
+- [The display's vsync event follows 120 fps](https://github.com/seedds/nxnative/blob/62f6a52c4fa9b42b73e5c37ef9a88794c8d15ae5/docs/reference/frame-rate.md#the-displays-vsync-event-follows-120-fps).

@@ -407,6 +407,14 @@ static int oq_report(uint64_t ad, uint32_t t) {   // OP_REPORT_COUNTER(SAMPLES_P
     // Store and reload the attachments through vka_rp_end. The reported count and its completion fence still use the regular query path.
     int split = g_oq_open && vka_rp_depth(NULL, NULL) &&
                 VKA_ENV("DM_VK_OQ_SPLIT_PASS", DM_GAME_OCCLUSION_SPLIT_PASS && V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY);
+    // Each split stores and reloads the pass's attachments, which a tiler pays for in full: Hyrule Field reports about 1,600 times a frame.
+    // The profile's occlusion_split_every (DM_VK_OQ_SPLIT_EVERY overrides, live) closes the pass at only every n-th report that would split;
+    // Ocarina of Time on an Adreno 830 keeps its geometry at 4 (README, cave geometry). The count runs across passes, as measured.
+    static uint32_t s_oq_since_split;
+    if (split) {
+        int every = VKA_ENV("DM_VK_OQ_SPLIT_EVERY", DM_GAME_OCCLUSION_SPLIT_EVERY);
+        if (every > 1 && ++s_oq_since_split < (uint32_t)every) split = 0; else s_oq_since_split = 0;
+    }
     oq_close(); vka_draw_run_break();   // (draws after it begin a new query; an instanced run is not extended across the report, even with no query open)
     post((pop){5, (uint32_t)g_oq_fresh, g_oq_lost, t, ad, g_oq_seg0, g_oq_head});
     g_oq_seg0 = g_oq_head; g_oq_fresh = 0; g_oq_lost = 0;
@@ -712,6 +720,28 @@ double vka_gpu_span_ms(uint64_t f) {
     return atomic_load(&g_gpu[k].span) / 1e6;
 }
 int mtl_gpu_span(uint64_t f, uint64_t *t0, uint64_t *t1) { (void)f; if (t0) *t0 = 0; if (t1) *t1 = 0; return 0; }   // GPU ticks are not on the host clock (no calibrated timestamps yet)
+// Each frame's last fence (the highest of its submissions', in the frame they were recorded in, as the GPU time above), for the layer's frame history (hle_vi.c): mtl_gpu_done is
+// 1 once the timeline has reached it, with the host time it was seen reached (vka_dev.c vka_done_at: the GPU's end plus the report's latency; 0 if no longer known), 0 while it
+// runs, -1 when no submission of the frame is recorded. Read at once, not when the slot is next used: g_gpu's pending count above drops only when a later submission begins,
+// and a game that waits for a flip before it submits again would wait for ever. frame stores frame + 1 (0: an empty slot), published after the fence
+static struct { _Atomic uint64_t frame, fence; } g_ffence[GRING];
+static void frame_fence(uint64_t f, uint64_t fence) {   // the replay's commit thread
+    unsigned k = f % GRING; uint64_t tag = f + 1;
+    if (atomic_load_explicit(&g_ffence[k].frame, memory_order_relaxed) != tag) {
+        atomic_store_explicit(&g_ffence[k].frame, 0, memory_order_release);
+        atomic_store_explicit(&g_ffence[k].fence, fence, memory_order_release);
+        atomic_store_explicit(&g_ffence[k].frame, tag, memory_order_release);
+    } else if (fence > atomic_load_explicit(&g_ffence[k].fence, memory_order_relaxed)) atomic_store_explicit(&g_ffence[k].fence, fence, memory_order_release);
+}
+uint64_t vka_done_at(uint64_t fence);   // vka_dev.c
+int mtl_gpu_done(uint64_t f, uint64_t *t1) {
+    unsigned k = f % GRING; uint64_t tag = f + 1;
+    if (atomic_load_explicit(&g_ffence[k].frame, memory_order_acquire) != tag) return -1;
+    uint64_t fence = atomic_load_explicit(&g_ffence[k].fence, memory_order_acquire);
+    if (atomic_load_explicit(&g_ffence[k].frame, memory_order_acquire) != tag) return -1;
+    if (vka_done() < fence) return 0;
+    *t1 = vka_done_at(fence); return 1;
+}
 
 void vka_perf_thread(int nice);   // vka_perf.c
 // After a hang that did not lose the device: for each submission still in flight, which of its parts the GPU started and finished (the parts' timestamp queries with
@@ -1102,6 +1132,7 @@ uint64_t vka_rp_sub_commit(uint64_t reserved) { uint64_t t0 = now_ns(), f = sub_
 uint64_t vka_rp_sub_commit_sig(uint64_t reserved, uint64_t signal) { uint64_t t0 = now_ns(), f = sub_commit(reserved, 1, signal); g_t_commit += now_ns() - t0; return f; }
 static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     uint64_t fence = reserved ? reserved : vka_fence_next(); g_cur_fence = 0; g_crumb_fence = fence;
+    frame_fence(g_job_frame_set ? g_job_frame : g_frame, fence);   // the layer's frame history (mtl_gpu_done)
     {   // (diagnostic) g_post and g_carry have no lock: one thread commits
         static _Atomic(void *) tp; void *me = __builtin_thread_pointer(), *was = NULL;
         if (!atomic_compare_exchange_strong(&tp, &was, me) && was != me) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 4) VRED("submission commit on another thread than the first (fence %llu, signal %llu)", (unsigned long long)fence, (unsigned long long)signal); atomic_store(&tp, me); }
@@ -1131,7 +1162,7 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     if (VKA_ENV("DM_VK_PARTLOG", 0) && g_nx) { char zb[400]; vka_rp_zstats(zb, sizeof zb); VLOG("last part of the submission of frame %llu: %llu draws%s", (unsigned long long)g_frame, (unsigned long long)(g_stat_draws - g_chunk_d0), zb); }
     vka_disp_settle(g_cb);   // the submission's last dispatches before the steps below and the next submission's (vka_draw.c "Dispatch order")
     vka_rw_point(g_cb, 'e', 0, 0, 0); vka_rw_commit(fence);   // DM_VK_RANGE_WATCH: the bytes at the submission's end, logged once it is done
-    if (vka_tex_writeback(g_cb)) wbf_note(fence);   // linear textures the GPU wrote, back into their storage for the CPU
+    if (vka_tex_writeback(g_cb)) wbf_note(fence);   // textures the GPU wrote (linear ones, and the rendered mips of block-linear ones), back into their storage for the CPU, before the host barrier
     vka_tex_pfb_commit(g_cb, fence);   // the texture IDs its shaders read through the pool: copied out for the host (the barrier below) and cleared
     vka_xfer_flush(g_cb, 3);
     VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT | VK_ACCESS_HOST_WRITE_BIT};

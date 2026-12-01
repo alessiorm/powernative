@@ -629,6 +629,7 @@ HDR = [
     ('vk_custom_driver', re.compile(r'^\[dm\] \[vk\] custom GPU driver: (.+)$')),
     ('shader_library', re.compile(r'^\[dm\] \[vk\] shader library \S+: (\d+ shaders, .+)$')),
     ('sdk', re.compile(r'^\[dm\] sdk: (NintendoSDK \S+)')),
+    ('aspect_ratio', re.compile(r'^(?:\[nxlaunch\] )+aspect ratio: (.+)$')),
 ]
 BUILD_ID_RX = re.compile(r'^\[dm\] (?:\[RED\] )?cheats: .*(?:no file for build|not main\'s) ([0-9A-F]{16})')
 DRIVER_ID_RX = re.compile(r'driver ID (\d+)')
@@ -862,6 +863,7 @@ class Digest:
                   'gpu': rd.split('; driver ')[0].split('; ', 1)[-1] if rd else None, 'driver': (h.get('vk_driver') or (rd.split('; driver ', 1)[1].split(', driver ID')[0] if '; driver ' in rd else None)),
                   'driver_kind': drv, 'driver_id': int(did.group(1)) if did else None, 'readiness': rd.split(';')[0] if rd else None,
                   'game': h.get('game'), 'game_build_id': self.build_id, 'host_build': h.get('host_build'), 'sdk': h.get('sdk'), 'max_map_count': h.get('max_map_count'), 'shader_library': h.get('shader_library'),
+                  'aspect_ratio': h.get('aspect_ratio'),
                   'switches': switches(self.env)}
         header = {k: (redact(v) if isinstance(v, str) else [redact(x) for x in v] if isinstance(v, list) else v) for k, v in header.items()}
         header = {k: v for k, v in header.items() if v not in (None, [], '')}
@@ -916,7 +918,7 @@ def render(d):
         o.append('-- header')
         for k, label in (('app_build', 'app'), ('app_version', 'version'), ('app_id', 'app id'), ('device', 'device'), ('gpu', 'GPU'), ('driver', 'driver'),
                          ('driver_kind', 'driver kind'), ('driver_id', 'driver ID'), ('readiness', 'readiness'), ('game', 'game'), ('game_build_id', 'game build ID'),
-                         ('host_build', 'host'), ('sdk', 'SDK'), ('max_map_count', 'memory maps limit'), ('shader_library', 'shader library')):
+                         ('host_build', 'host'), ('sdk', 'SDK'), ('max_map_count', 'memory maps limit'), ('shader_library', 'shader library'), ('aspect_ratio', 'aspect ratio')):
             if k in h: o.append(f'  {label}: {h[k]}')
         if 'switches' in h: o.append('  switches: ' + ' '.join(h['switches']))
     o += adv_lines(d.get('adv'))

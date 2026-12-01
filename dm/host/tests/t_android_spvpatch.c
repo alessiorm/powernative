@@ -181,6 +181,110 @@ static const uint32_t SPV_REMAP_FRAG[] = {
     0x000200f8, 0x00000016, 0x000100fc, 0x000200f8, 0x00000017, 0x0004003d, 0x00000007, 0x0000001c, 0x0000001b, 0x00050041, 0x0000000c, 0x0000001e,
     0x00000009, 0x0000001d, 0x0004003d, 0x00000006, 0x0000001f, 0x0000001e, 0x0005008e, 0x00000007, 0x00000020, 0x0000001c, 0x0000001f, 0x0003003e,
     0x0000001a, 0x00000020, 0x000100fd, 0x00010038};
+// A buffer address made a pointer through a 64-bit integer (vka_spv_no_int64), assembled in the translator's shape (SPIR-V 1.3): a compute shader reads two 32-bit words
+// from a BufferBlock storage buffer, bitcasts them to a uint64 and that to a physical-storage-buffer pointer, loads through it, adds a constant whose value equals
+// the uint64 type's id (6) and stores the sum to the storage buffer. SPV_I64_BAD also adds the uint64 to itself before the pointer is made
+static const uint32_t SPV_I64_ADDR[] = {
+    0x07230203, 0x00010300, 0x00000000, 0x0000001c, 0x00000000, 0x00020011, 0x00000001, 0x00020011, 0x0000000b, 0x00020011, 0x000014e3, 0x0009000a,
+    0x5f565053, 0x5f52484b, 0x73796870, 0x6c616369, 0x6f74735f, 0x65676172, 0x6675625f, 0x00726566, 0x0003000e, 0x000014e4, 0x00000001, 0x0005000f,
+    0x00000005, 0x00000001, 0x6e69616d, 0x00000000, 0x00060010, 0x00000001, 0x00000011, 0x00000001, 0x00000001, 0x00000001, 0x00040005, 0x00000015,
+    0x72646461, 0x00000000, 0x00030047, 0x00000009, 0x00000003, 0x00050048, 0x00000009, 0x00000000, 0x00000023, 0x00000000, 0x00050048, 0x00000009,
+    0x00000001, 0x00000023, 0x00000008, 0x00040047, 0x0000000b, 0x00000022, 0x00000000, 0x00040047, 0x0000000b, 0x00000021, 0x00000000, 0x00030047,
+    0x00000007, 0x00000002, 0x00050048, 0x00000007, 0x00000000, 0x00000023, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002,
+    0x00040015, 0x00000004, 0x00000020, 0x00000000, 0x00040017, 0x00000005, 0x00000004, 0x00000002, 0x00040015, 0x00000006, 0x00000040, 0x00000000,
+    0x0003001e, 0x00000007, 0x00000004, 0x00040020, 0x00000008, 0x000014e5, 0x00000007, 0x0004001e, 0x00000009, 0x00000005, 0x00000004, 0x00040020,
+    0x0000000a, 0x00000002, 0x00000009, 0x0004003b, 0x0000000a, 0x0000000b, 0x00000002, 0x00040015, 0x0000000c, 0x00000020, 0x00000001, 0x0004002b,
+    0x0000000c, 0x0000000d, 0x00000000, 0x0004002b, 0x0000000c, 0x0000000e, 0x00000001, 0x00040020, 0x0000000f, 0x00000002, 0x00000005, 0x00040020,
+    0x00000010, 0x00000002, 0x00000004, 0x00040020, 0x00000011, 0x000014e5, 0x00000004, 0x0004002b, 0x00000004, 0x0000001a, 0x00000006, 0x00050036,
+    0x00000002, 0x00000001, 0x00000000, 0x00000003, 0x000200f8, 0x00000012, 0x00050041, 0x0000000f, 0x00000013, 0x0000000b, 0x0000000d, 0x0004003d,
+    0x00000005, 0x00000014, 0x00000013, 0x0004007c, 0x00000006, 0x00000015, 0x00000014, 0x00040078, 0x00000008, 0x00000016, 0x00000015, 0x00050041,
+    0x00000011, 0x00000017, 0x00000016, 0x0000000d, 0x0006003d, 0x00000004, 0x00000018, 0x00000017, 0x00000002, 0x00000004, 0x00050080, 0x00000004,
+    0x0000001b, 0x00000018, 0x0000001a, 0x00050041, 0x00000010, 0x00000019, 0x0000000b, 0x0000000e, 0x0003003e, 0x00000019, 0x0000001b, 0x000100fd,
+    0x00010038};
+static const uint32_t SPV_I64_BAD[] = {
+    0x07230203, 0x00010300, 0x00000000, 0x0000001d, 0x00000000, 0x00020011, 0x00000001, 0x00020011, 0x0000000b, 0x00020011, 0x000014e3, 0x0009000a,
+    0x5f565053, 0x5f52484b, 0x73796870, 0x6c616369, 0x6f74735f, 0x65676172, 0x6675625f, 0x00726566, 0x0003000e, 0x000014e4, 0x00000001, 0x0005000f,
+    0x00000005, 0x00000001, 0x6e69616d, 0x00000000, 0x00060010, 0x00000001, 0x00000011, 0x00000001, 0x00000001, 0x00000001, 0x00040005, 0x00000015,
+    0x72646461, 0x00000000, 0x00030047, 0x00000009, 0x00000003, 0x00050048, 0x00000009, 0x00000000, 0x00000023, 0x00000000, 0x00050048, 0x00000009,
+    0x00000001, 0x00000023, 0x00000008, 0x00040047, 0x0000000b, 0x00000022, 0x00000000, 0x00040047, 0x0000000b, 0x00000021, 0x00000000, 0x00030047,
+    0x00000007, 0x00000002, 0x00050048, 0x00000007, 0x00000000, 0x00000023, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002,
+    0x00040015, 0x00000004, 0x00000020, 0x00000000, 0x00040017, 0x00000005, 0x00000004, 0x00000002, 0x00040015, 0x00000006, 0x00000040, 0x00000000,
+    0x0003001e, 0x00000007, 0x00000004, 0x00040020, 0x00000008, 0x000014e5, 0x00000007, 0x0004001e, 0x00000009, 0x00000005, 0x00000004, 0x00040020,
+    0x0000000a, 0x00000002, 0x00000009, 0x0004003b, 0x0000000a, 0x0000000b, 0x00000002, 0x00040015, 0x0000000c, 0x00000020, 0x00000001, 0x0004002b,
+    0x0000000c, 0x0000000d, 0x00000000, 0x0004002b, 0x0000000c, 0x0000000e, 0x00000001, 0x00040020, 0x0000000f, 0x00000002, 0x00000005, 0x00040020,
+    0x00000010, 0x00000002, 0x00000004, 0x00040020, 0x00000011, 0x000014e5, 0x00000004, 0x0004002b, 0x00000004, 0x0000001a, 0x00000006, 0x00050036,
+    0x00000002, 0x00000001, 0x00000000, 0x00000003, 0x000200f8, 0x00000012, 0x00050041, 0x0000000f, 0x00000013, 0x0000000b, 0x0000000d, 0x0004003d,
+    0x00000005, 0x00000014, 0x00000013, 0x0004007c, 0x00000006, 0x00000015, 0x00000014, 0x00050080, 0x00000006, 0x0000001c, 0x00000015, 0x00000015,
+    0x00040078, 0x00000008, 0x00000016, 0x0000001c, 0x00050041, 0x00000011, 0x00000017, 0x00000016, 0x0000000d, 0x0006003d, 0x00000004, 0x00000018,
+    0x00000017, 0x00000002, 0x00000004, 0x00050080, 0x00000004, 0x0000001b, 0x00000018, 0x0000001a, 0x00050041, 0x00000010, 0x00000019, 0x0000000b,
+    0x0000000e, 0x0003003e, 0x00000019, 0x0000001b, 0x000100fd, 0x00010038};
+// A geometry shader that writes a storage buffer, as SPIR-V 1.5 (glslc --target-env=vulkan1.2): the per-primitive claim (vka_spv_gs_claim) takes the 1.4 rules
+//   layout(points) in; layout(points, max_vertices = 1) out; layout(std430, set = 0, binding = 0) buffer B { uint v[]; } b;
+//   b.v[gl_PrimitiveIDIn] = 1u; gl_Position = gl_in[0].gl_Position; EmitVertex();
+static const uint32_t SPV_GS15[] = {
+    0x07230203, 0x00010500, 0x000d000a, 0x00000022, 0x00000000, 0x00020011, 0x00000002, 0x0006000b, 0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e,
+    0x00000000, 0x0003000e, 0x00000000, 0x00000001, 0x0009000f, 0x00000003, 0x00000004, 0x6e69616d, 0x00000000, 0x0000000a, 0x0000000e, 0x00000018,
+    0x0000001c, 0x00030010, 0x00000004, 0x00000013, 0x00040010, 0x00000004, 0x00000000, 0x00000001, 0x00030010, 0x00000004, 0x0000001b, 0x00040010,
+    0x00000004, 0x0000001a, 0x00000001, 0x00030003, 0x00000002, 0x000001c2, 0x000a0004, 0x475f4c47, 0x4c474f4f, 0x70635f45, 0x74735f70, 0x5f656c79,
+    0x656e696c, 0x7269645f, 0x69746365, 0x00006576, 0x00080004, 0x475f4c47, 0x4c474f4f, 0x6e695f45, 0x64756c63, 0x69645f65, 0x74636572, 0x00657669,
+    0x00040005, 0x00000004, 0x6e69616d, 0x00000000, 0x00030005, 0x00000008, 0x00000042, 0x00040006, 0x00000008, 0x00000000, 0x00000076, 0x00030005,
+    0x0000000a, 0x00000062, 0x00070005, 0x0000000e, 0x505f6c67, 0x696d6972, 0x65766974, 0x6e494449, 0x00000000, 0x00060005, 0x00000016, 0x505f6c67,
+    0x65567265, 0x78657472, 0x00000000, 0x00060006, 0x00000016, 0x00000000, 0x505f6c67, 0x7469736f, 0x006e6f69, 0x00070006, 0x00000016, 0x00000001,
+    0x505f6c67, 0x746e696f, 0x657a6953, 0x00000000, 0x00070006, 0x00000016, 0x00000002, 0x435f6c67, 0x4470696c, 0x61747369, 0x0065636e, 0x00070006,
+    0x00000016, 0x00000003, 0x435f6c67, 0x446c6c75, 0x61747369, 0x0065636e, 0x00030005, 0x00000018, 0x00000000, 0x00060005, 0x00000019, 0x505f6c67,
+    0x65567265, 0x78657472, 0x00000000, 0x00060006, 0x00000019, 0x00000000, 0x505f6c67, 0x7469736f, 0x006e6f69, 0x00070006, 0x00000019, 0x00000001,
+    0x505f6c67, 0x746e696f, 0x657a6953, 0x00000000, 0x00070006, 0x00000019, 0x00000002, 0x435f6c67, 0x4470696c, 0x61747369, 0x0065636e, 0x00070006,
+    0x00000019, 0x00000003, 0x435f6c67, 0x446c6c75, 0x61747369, 0x0065636e, 0x00040005, 0x0000001c, 0x695f6c67, 0x0000006e, 0x00040047, 0x00000007,
+    0x00000006, 0x00000004, 0x00050048, 0x00000008, 0x00000000, 0x00000023, 0x00000000, 0x00030047, 0x00000008, 0x00000002, 0x00040047, 0x0000000a,
+    0x00000022, 0x00000000, 0x00040047, 0x0000000a, 0x00000021, 0x00000000, 0x00040047, 0x0000000e, 0x0000000b, 0x00000007, 0x00050048, 0x00000016,
+    0x00000000, 0x0000000b, 0x00000000, 0x00050048, 0x00000016, 0x00000001, 0x0000000b, 0x00000001, 0x00050048, 0x00000016, 0x00000002, 0x0000000b,
+    0x00000003, 0x00050048, 0x00000016, 0x00000003, 0x0000000b, 0x00000004, 0x00030047, 0x00000016, 0x00000002, 0x00050048, 0x00000019, 0x00000000,
+    0x0000000b, 0x00000000, 0x00050048, 0x00000019, 0x00000001, 0x0000000b, 0x00000001, 0x00050048, 0x00000019, 0x00000002, 0x0000000b, 0x00000003,
+    0x00050048, 0x00000019, 0x00000003, 0x0000000b, 0x00000004, 0x00030047, 0x00000019, 0x00000002, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000000, 0x0003001d, 0x00000007, 0x00000006, 0x0003001e, 0x00000008, 0x00000007, 0x00040020,
+    0x00000009, 0x0000000c, 0x00000008, 0x0004003b, 0x00000009, 0x0000000a, 0x0000000c, 0x00040015, 0x0000000b, 0x00000020, 0x00000001, 0x0004002b,
+    0x0000000b, 0x0000000c, 0x00000000, 0x00040020, 0x0000000d, 0x00000001, 0x0000000b, 0x0004003b, 0x0000000d, 0x0000000e, 0x00000001, 0x0004002b,
+    0x00000006, 0x00000010, 0x00000001, 0x00040020, 0x00000011, 0x0000000c, 0x00000006, 0x00030016, 0x00000013, 0x00000020, 0x00040017, 0x00000014,
+    0x00000013, 0x00000004, 0x0004001c, 0x00000015, 0x00000013, 0x00000010, 0x0006001e, 0x00000016, 0x00000014, 0x00000013, 0x00000015, 0x00000015,
+    0x00040020, 0x00000017, 0x00000003, 0x00000016, 0x0004003b, 0x00000017, 0x00000018, 0x00000003, 0x0006001e, 0x00000019, 0x00000014, 0x00000013,
+    0x00000015, 0x00000015, 0x0004001c, 0x0000001a, 0x00000019, 0x00000010, 0x00040020, 0x0000001b, 0x00000001, 0x0000001a, 0x0004003b, 0x0000001b,
+    0x0000001c, 0x00000001, 0x00040020, 0x0000001d, 0x00000001, 0x00000014, 0x00040020, 0x00000020, 0x00000003, 0x00000014, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200f8, 0x00000005, 0x0004003d, 0x0000000b, 0x0000000f, 0x0000000e, 0x00060041, 0x00000011, 0x00000012,
+    0x0000000a, 0x0000000c, 0x0000000f, 0x0003003e, 0x00000012, 0x00000010, 0x00060041, 0x0000001d, 0x0000001e, 0x0000001c, 0x0000000c, 0x0000000c,
+    0x0004003d, 0x00000014, 0x0000001f, 0x0000001e, 0x00050041, 0x00000020, 0x00000021, 0x00000018, 0x0000000c, 0x0003003e, 0x00000021, 0x0000001f,
+    0x000100da, 0x000100fd, 0x00010038};
+
+// A G-buffer pixel shader as the translator writes one (spirv-as --target-env spv1.3): its registers are integer locals, so all four vec4 colour outputs are stored through
+// OpBitcast, those at locations 0, 1 and 3 the bits of floats and location 2 material bits (Kirby Star Allies' G-buffer: RGBA16F, RGBA8 sRGB, RGBA8Uint, RG11B10F)
+static const uint32_t SPV_GBUF_FRAG[] = {
+    0x07230203, 0x00010300, 0x00070000, 0x0000001c, 0x00000000, 0x00020011, 0x00000001, 0x0003000e, 0x00000000, 0x00000001,
+    0x000a000f, 0x00000004, 0x00000001, 0x6e69616d, 0x00000000, 0x00000002, 0x00000003, 0x00000004, 0x00000005, 0x00000006,
+    0x00030010, 0x00000001, 0x00000007, 0x00040047, 0x00000002, 0x0000001e, 0x00000000, 0x00040047, 0x00000003, 0x0000001e,
+    0x00000000, 0x00040047, 0x00000004, 0x0000001e, 0x00000001, 0x00040047, 0x00000005, 0x0000001e, 0x00000002, 0x00040047,
+    0x00000006, 0x0000001e, 0x00000003, 0x00020013, 0x00000007, 0x00030021, 0x00000008, 0x00000007, 0x00030016, 0x00000009,
+    0x00000020, 0x00040015, 0x0000000a, 0x00000020, 0x00000000, 0x00040017, 0x0000000b, 0x00000009, 0x00000004, 0x00040017,
+    0x0000000c, 0x0000000a, 0x00000004, 0x00040020, 0x0000000d, 0x00000001, 0x0000000b, 0x00040020, 0x0000000e, 0x00000003,
+    0x0000000b, 0x0004003b, 0x0000000d, 0x00000002, 0x00000001, 0x0004003b, 0x0000000e, 0x00000003, 0x00000003, 0x0004003b,
+    0x0000000e, 0x00000004, 0x00000003, 0x0004003b, 0x0000000e, 0x00000005, 0x00000003, 0x0004003b, 0x0000000e, 0x00000006,
+    0x00000003, 0x0004002b, 0x0000000a, 0x0000000f, 0x00000003, 0x0004002b, 0x0000000a, 0x00000010, 0x00000060, 0x0007002c,
+    0x0000000c, 0x00000011, 0x0000000f, 0x00000010, 0x0000000f, 0x00000010, 0x00050036, 0x00000007, 0x00000001, 0x00000000,
+    0x00000008, 0x000200f8, 0x00000012, 0x0004003d, 0x0000000b, 0x00000013, 0x00000002, 0x0004007c, 0x0000000c, 0x00000014,
+    0x00000013, 0x0004007c, 0x0000000b, 0x00000015, 0x00000014, 0x0003003e, 0x00000003, 0x00000015, 0x00050085, 0x0000000b,
+    0x00000016, 0x00000013, 0x00000013, 0x0004007c, 0x0000000c, 0x00000017, 0x00000016, 0x0004007c, 0x0000000b, 0x00000018,
+    0x00000017, 0x0003003e, 0x00000004, 0x00000018, 0x000500c5, 0x0000000c, 0x00000019, 0x00000011, 0x00000014, 0x0004007c,
+    0x0000000b, 0x0000001a, 0x00000019, 0x0003003e, 0x00000005, 0x0000001a, 0x0004007c, 0x0000000b, 0x0000001b, 0x00000017,
+    0x0003003e, 0x00000006, 0x0000001b, 0x000100fd, 0x00010038};
+// 1 when the Output variable at location loc points to an integer (or integer vector) type, 0 a float one, -1 none
+static int out_int(const uint32_t *w, size_t n, uint32_t loc) {
+    uint32_t var = 0, ptr = 0, pt = 0, ct = 0;
+    for (size_t i = 5; i < n && (w[i] >> 16); i += w[i] >> 16) if ((w[i] & 0xffff) == 71 && w[i + 2] == 30 && w[i + 3] == loc) var = w[i + 1];
+    for (size_t i = 5; i < n && (w[i] >> 16); i += w[i] >> 16) if ((w[i] & 0xffff) == 59 && w[i + 2] == var && w[i + 3] == 3) ptr = w[i + 1];
+    for (size_t i = 5; i < n && (w[i] >> 16); i += w[i] >> 16) if ((w[i] & 0xffff) == 32 && w[i + 1] == ptr) pt = w[i + 3];
+    ct = pt;
+    for (size_t i = 5; i < n && (w[i] >> 16); i += w[i] >> 16) if ((w[i] & 0xffff) == 23 && w[i + 1] == pt) ct = w[i + 2];
+    for (size_t i = 5; i < n && (w[i] >> 16); i += w[i] >> 16) if (w[i + 1] == ct) { if ((w[i] & 0xffff) == 21) return 1; if ((w[i] & 0xffff) == 22) return 0; }
+    return -1;
+}
 // Whether a variable is decorated Location loc (*var: the first one), and a global variable's storage class (-1: none)
 static int loc_of(const uint32_t *w, size_t n, uint32_t loc, uint32_t *var) {
     for (size_t i = 5; i < n && (w[i] >> 16); i += w[i] >> 16) if ((w[i] & 0xffff) == 71 && (w[i] >> 16) >= 4 && w[i + 2] == 30 && w[i + 3] == loc) { if (var) *var = w[i + 1]; return 1; }
@@ -289,6 +393,20 @@ int main(void) {
         CHECK(!vka_spv_fout_retype(SPV_TRI_FRAG, fn, 2, 0, &on, err, sizeof err), "a location the module does not write is refused");
         CHECK(!vka_spv_fout_retype(SPV_TRI_FRAG, fn, 1, 1, &on, err, sizeof err), "a location both uint and int is refused");
     }
+    {   // A G-buffer of float and integer targets: the pipeline's integer attachments decide which outputs are retyped, not how the shader computed them (every output is a
+        // bit cast). Only location 2 for the RGBA8Uint material target, the others stay float; any other set the pipeline has (2 and 3) is made as well
+        size_t gn = sizeof SPV_GBUF_FRAG / 4;
+        static const uint32_t masks[2] = {0x4, 0xc};
+        for (int k = 0; k < 2; k++) {
+            uint32_t *f = vka_spv_fout_retype(SPV_GBUF_FRAG, gn, masks[k], 0, &on, err, sizeof err);
+            CHECK(f, "G-buffer fragment outputs %#x not retyped: %s", masks[k], err);
+            if (!f) continue;
+            for (uint32_t l = 0; l < 4; l++) CHECK(out_int(f, on, l) == (int)(masks[k] >> l & 1), "G-buffer outputs %#x: location %u is %s", masks[k], l, out_int(f, on, l) ? "integer" : "float");
+            if (val) CHECK(validate(f, on, k ? "G-buffer fragment (2, 3)" : "G-buffer fragment (2)"), "valid SPIR-V");
+            free(f);
+        }
+        if (val) CHECK(validate(SPV_GBUF_FRAG, gn, "G-buffer fragment as written"), "valid SPIR-V");
+    }
     {   // The components a pixel shader's colour outputs write (vka_spv_fout_comps): the selftest's whole vec4 store, and a module that stores only z and w of location 0
         uint8_t m[8]; size_t fn = sizeof SPV_TRI_FRAG / 4;
         CHECK(!vka_spv_fout_comps(SPV_TRI_FRAG, fn, m) && m[0] == 0xf && !m[1], "selftest fragment: location 0 all four components (%x %x)", m[0], m[1]);
@@ -307,6 +425,34 @@ int main(void) {
             5u << 16 | 65, 4, 10, 8, 7, 3u << 16 | 62, 10, 11,  // w
             1u << 16 | 253, 1u << 16 | 56};
         CHECK(!vka_spv_fout_comps(zw, sizeof zw / 4, m) && m[0] == 0xc, "stores into z and w only: mask %x", m[0]);
+    }
+    {   // Dual-source blending (vka_spv_dual_source): a pixel shader writing vec4 outputs at locations 0 and 1 gets output 1 at Location 0 Index 1
+        // ids: 1 float, 2 vec4, 3 ptr Output vec4, 4 / 5 the outputs, 6 void, 7 fn type, 8 main, 9 label, 10 const 1.0, 11 vec4 of it
+        uint32_t two[] = {0x07230203, 0x00010000, 0, 12, 0,
+            2u << 16 | 17, 1, 3u << 16 | 14, 0, 1,
+            7u << 16 | 15, 4, 8, 0x6e69616d, 0, 4, 5,      // OpEntryPoint Fragment %8 "main" %4 %5
+            3u << 16 | 16, 8, 7,                           // OriginUpperLeft
+            4u << 16 | 71, 4, 30, 0,                       // OpDecorate %4 Location 0
+            4u << 16 | 71, 5, 30, 1,                       // OpDecorate %5 Location 1
+            3u << 16 | 22, 1, 32, 4u << 16 | 23, 2, 1, 4, 4u << 16 | 32, 3, 3, 2,
+            4u << 16 | 59, 3, 4, 3, 4u << 16 | 59, 3, 5, 3,
+            2u << 16 | 19, 6, 3u << 16 | 33, 7, 6,
+            4u << 16 | 43, 1, 10, 0x3f800000, 7u << 16 | 44, 2, 11, 10, 10, 10, 10,
+            5u << 16 | 54, 6, 8, 0, 7, 2u << 16 | 248, 9,
+            3u << 16 | 62, 4, 11, 3u << 16 | 62, 5, 11,
+            1u << 16 | 253, 1u << 16 | 56};
+        size_t tn = sizeof two / 4;
+        uint32_t *d = vka_spv_dual_source(two, tn, &on, err, sizeof err);
+        CHECK(d && on == tn + 4, "dual-source module made (%s)", err);
+        if (d) {
+            int idx = 0, loc1 = 0;
+            for (size_t i = 5; i < on; i += d[i] >> 16) if ((d[i] & 0xffff) == 71 && d[i + 1] == 5) { if (d[i + 2] == 32 && d[i + 3] == 1) idx = 1; if (d[i + 2] == 30 && d[i + 3] == 1) loc1 = 1; }
+            CHECK(idx && !loc1, "output 1 at Location 0 Index 1");
+            if (val) CHECK(validate(d, on, "dual source"), "dual-source module valid");
+            free(d);
+        }
+        CHECK(!vka_spv_dual_source(SPV_TRI_FRAG, sizeof SPV_TRI_FRAG / 4, &on, err, sizeof err), "only location 0 written: refused");
+        two[27] = 2; CHECK(!vka_spv_dual_source(two, tn, &on, err, sizeof err), "locations 0 and 2: refused");
     }
     {   // A geometry shader writing only gl_Position between the selftest's vertex and pixel shaders (vka_spv_gs_link): the pixel input at location 0 added, copied
         size_t gn = sizeof SPV_PASS_GEOM / 4, vn = sizeof SPV_TRI_VERT / 4, fn = sizeof SPV_TRI_FRAG / 4; uint32_t cp = 0, nl = 0;
@@ -583,6 +729,46 @@ int main(void) {
             CHECK(x && n > nw + 4 && (n - nw - 4) % 7 == 0 && x[3] > w[3], "%s: light cap rewritten (one constant, one SMin a loop)", lp);
             if (x && val) CHECK(validate(x, n, lp), "%s light cap valid", lp);
             free(x); free(w);
+        }
+    }
+    {   // 64-bit integers only for a buffer address (vka_spv_no_int64): made without them, as SPIR-V 1.5 with the storage buffer StorageBuffer-class
+        size_t in = sizeof SPV_I64_ADDR / 4; int ch = 0;
+        CHECK(vka_spv_declares_int64(SPV_I64_ADDR, in) && !vka_spv_declares_int64(SPV_TRI_VERT, n), "Int64 found in the address module only");
+        uint32_t *x = vka_spv_no_int64(SPV_I64_ADDR, in, &on, &ch, err, sizeof err);
+        CHECK(x && ch, "address module not rewritten: %s", err);
+        if (x) {
+            int cap64 = 0, int64t = 0, bufblock = 0, uni = 0, sbuf = 0;
+            for (size_t i = 5; i < on && (x[i] >> 16); i += x[i] >> 16) {
+                uint32_t op = x[i] & 0xffff;
+                cap64 += op == 17 && x[i + 1] == 11; int64t += op == 21 && x[i + 2] == 64; bufblock += op == 71 && x[i + 2] == 3;
+                if (op == 59) { uni += x[i + 3] == 2; sbuf += x[i + 3] == 12; }
+            }
+            CHECK(x[1] == 0x10500, "SPIR-V 1.5 (%08x)", x[1]);
+            CHECK(!cap64 && !int64t && !count_op(x, on, 120), "no Int64 capability, 64-bit type or OpConvertUToPtr left");
+            CHECK(count_op(x, on, 124) == 1, "the pointer made by one bitcast from the two words");
+            CHECK(!bufblock && !uni && sbuf == 1, "the storage buffer Block-decorated and StorageBuffer-class");
+            if (val) CHECK(validate(x, on, "no-Int64 address module"), "valid SPIR-V");
+            free(x);
+        }
+        err[0] = 1; x = vka_spv_no_int64(SPV_I64_BAD, sizeof SPV_I64_BAD / 4, &on, &ch, err, sizeof err);
+        CHECK(!x && !ch && !err[0], "a 64-bit integer used some other way: left as it is, without an error");
+        x = vka_spv_no_int64(SPV_TRI_VERT, n, &on, &ch, err, sizeof err);
+        CHECK(!x && !ch && !err[0], "a module without Int64: nothing to do");
+    }
+    {   // The per-primitive claim of a SPIR-V 1.5 geometry shader (a module vka_spv_no_int64 rewrote): a StorageBuffer-class Block, and the claim buffer and the guard in the interface
+        uint32_t *x = NULL; size_t xn = 0;
+        int r = vka_spv_gs_claim(SPV_GS15, sizeof SPV_GS15 / 4, 5, &x, &xn, err, sizeof err);
+        CHECK(r > 0 && x, "1.5 geometry shader not claimed: %s", err);
+        if (x) {
+            int bufblock = 0, uni = 0, ep_words = 0, ep0 = 0;
+            for (size_t i = 5; i < xn && (x[i] >> 16); i += x[i] >> 16) {
+                uint32_t op = x[i] & 0xffff;
+                bufblock += op == 71 && x[i + 2] == 3; if (op == 59) uni += x[i + 3] == 2; if (op == 15) ep_words = (int)(x[i] >> 16);
+            }
+            for (size_t i = 5; i < sizeof SPV_GS15 / 4 && (SPV_GS15[i] >> 16); i += SPV_GS15[i] >> 16) if ((SPV_GS15[i] & 0xffff) == 15) ep0 = (int)(SPV_GS15[i] >> 16);
+            CHECK(!bufblock && !uni && ep_words == ep0 + 2, "no BufferBlock or Uniform buffer; two more interface ids (%d -> %d)", ep0, ep_words);
+            if (val) CHECK(validate(x, xn, "claimed 1.5 geometry shader"), "valid SPIR-V");
+            free(x);
         }
     }
     printf("t_android_spvpatch: %s%s\n", g_fail ? "FAILED" : "ok", val ? "" : " (no spirv-val: structure only)");

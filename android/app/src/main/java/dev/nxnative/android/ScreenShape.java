@@ -34,6 +34,16 @@ final class ScreenShape {
         return (w / g) + ":" + (h / g);
     }
 
+    /** True when the window is of the shape "w:h" (a variant's label), within the same share NEAR_169 uses to call a window 16:9 (so 1280x960 and 1280x934 are 4:3, 3:2 is not) */
+    static boolean near(int widthPx, int heightPx, boolean landscapeLocked, String label) {
+        if (widthPx <= 0 || heightPx <= 0 || label == null || !label.matches("[0-9]+:[0-9]+")) return false;
+        int c = label.indexOf(':');
+        double want = Double.parseDouble(label.substring(0, c)) / Double.parseDouble(label.substring(c + 1));
+        int w = widthPx, h = heightPx;
+        if (landscapeLocked && w < h) { w = heightPx; h = widthPx; }
+        return want > 0 && Math.abs((double) w / h / want - 1) < NEAR_169;
+    }
+
     /** For a native-aspect variant that lays out tall shapes only (loader.c shape_apply: 1:1 to 16:9): the shape itself, "1:1" for a narrower one, null (as shipped) for
      *  16:9 or wider or none */
     static String tall(String shape) {

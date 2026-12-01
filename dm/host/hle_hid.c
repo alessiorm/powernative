@@ -52,13 +52,22 @@ static void shake_note(void) {
     if (on) { if (t >= atomic_load(&g_shake_end)) atomic_store(&g_shake_t0, t); atomic_store(&g_shake_end, UINT64_MAX); }
     else { uint64_t t0 = atomic_load(&g_shake_t0); atomic_store(&g_shake_end, t0 + ((t - t0) / SHAKE_CYCLE_NS + 1) * SHAKE_CYCLE_NS); }
 }
+// When each player's controller was last used (now_ns of a new press or of a stick past STICK_THRESH; 0: not yet). The controllers merged into player 1 in a one-player
+// game share its rumble, which goes to the one last used (vib_pick). A stick's small moves do not count: a resting DualShock 4's sticks change all the time
+static _Atomic uint64_t g_pad_used[DM_PLAYERS];
+static int tilted(int32_t v) { return v > STICK_THRESH || v < -STICK_THRESH; }
+static void pad_used(int p, uint64_t pressed, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
+    if (pressed || tilted(lx) || tilted(ly) || tilted(rx) || tilted(ry)) atomic_store(&g_pad_used[p], now_ns());
+}
 void dm_input_set(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
     uint64_t old = atomic_exchange(&g_btn, buttons); atomic_fetch_or(&g_latch, buttons & ~old); atomic_fetch_or(&g_peek_latch, buttons & ~old); atomic_store(&g_axes, pack(lx, ly, rx, ry));
+    pad_used(0, buttons & ~old, lx, ly, rx, ry);   // the keyboard and the touch gamepad are player 1's
     shake_note();
 }
 void dm_pad_set_player(int p, uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
     if (p < 0 || p >= DM_PLAYERS) return;
     uint64_t old = atomic_exchange(&g_pad_btn[p], buttons); atomic_fetch_or(&g_pad_latch[p], buttons & ~old); atomic_fetch_or(&g_peek_latch, buttons & ~old); atomic_store(&g_pad_axes[p], pack(lx, ly, rx, ry));
+    pad_used(p, buttons & ~old, lx, ly, rx, ry);
     if (!p) shake_note();
 }
 static int32_t pick(int32_t a, int32_t b);
@@ -228,8 +237,9 @@ void hid_keys_init(void) {
 //   registered textures of that target (2 = 3D) with storage address and block-linear layout (nvn_mtl.m dm_gfx_texlist), "texraw <serial> <path>"
 //   saves a host texture's level 0 raw, every slice (a cube's six faces, a 3D texture's depth slices) (nvn_mtl.m dm_gfx_texraw), "drag <x0> <y0> <x1> <y1> [seconds=0.3]" moves one finger in a straight line between the two normalized picture
 //   points over that time and lifts it (the touch screen's pans and swipes, hle_touch.c gesture_sample), "dump" logs what each guest thread waits on and the graphics wait points
-//   (crash_dump_now, as the iOS app's DM_LOG_PORT dump; scripts/regress.py asks for it before stopping a hung game), "program <n>" makes oe::ExecuteProgram(n) with no parameters (a multi-program application's way between its programs, headless), "webshot <path>" saves the offline page shown as a PNG,
-//   "fps <n>" sets the frame rate cap while the game runs (0 = the game's own, 15 to 60: hle_fpslock.c dm_fps_target_set), "#…" is ignored.
+//   (crash_dump_now, as the iOS app's DM_LOG_PORT dump; scripts/regress.py asks for it before stopping a hung game), "fps <n>" sets the frame rate cap while the game runs
+//   (0 = the game's own, 15 to 60: hle_fpslock.c dm_fps_target_set), "program <n>" makes oe::ExecuteProgram(n) with no parameters (a multi-program application's way between its
+//   programs, hle_oe.c), "webshot <path>" saves the offline page shown as a PNG, "#…" is ignored.
 //   Look at a screen, decide, press, look again: menus whose timing moves from run to run (loading) need no blind timed script.
 // On Android (the launcher sets DM_CTL=<app files>/ctl.txt, android/tools/nxctl.sh appends to it) the reader starts at the file's end, so a previous run's lines are not
 // replayed; "env" lines go to the replay (dm_gfx_ctl_env: applied at the next frame boundary, VKA_ENV switches read again), and the replay takes "capture <n>",
@@ -260,11 +270,8 @@ static uint64_t ctl_sig(FILE *f, long off) {
 }
 static void *ctl_main(void *arg) {
     const char *path = arg; long off = 0; uint64_t sig = 0; char line[1100];
-    int from_end = getenv("DM_PREV_PROGRAM") != NULL;   // oe::ExecuteProgram started this program in the last one's place: that program acted on what the file holds
-#if defined(__ANDROID__)
-    from_end = 1;   // and on Android always: a previous run's lines are not replayed
-#endif
-    if (from_end) {
+    // Android: always; elsewhere after a program switch (oe::ExecuteProgram started this program in the last one's place, hle_oe.c), whose presses the last program acted on
+    if (PLAT_ANDROID || getenv("DM_PREV_PROGRAM") || getenv("DM_RELAUNCH")) {
         FILE *f0 = fopen(path, "r"); if (f0) { if (!fseek(f0, 0, SEEK_END)) { off = ftell(f0); sig = ctl_sig(f0, off); } fclose(f0); }
     }
     for (;;) {
@@ -531,6 +538,15 @@ static void rec_start(void) {
     LOG("DM_REC: recording player 1's input to %s as DM_KEYS steps in presented frames", e);
 }
 
+// Each stick held inside the circle of radius DM_STICK_MAX, as Horizon's hid reports it: a Switch stick's calibrated value never leaves that circle, while an
+// Android (or Mac) controller's axes each reach ±1 on their own, so a diagonal read up to about 1.15 of full tilt (as do the on-screen sticks and the keyboard).
+// A game that takes the magnitude as at most full tilt got more than it could; the direction is kept. After upstream nxnative (Persona 3 Portable)
+static void stick_circle(int32_t a[4]) {
+    for (int i = 0; i < 4; i += 2) {
+        double m = hypot((double)a[i], (double)a[i + 1]);
+        if (m > DM_STICK_MAX) { a[i] = (int32_t)lrint(a[i] * DM_STICK_MAX / m); a[i + 1] = (int32_t)lrint(a[i + 1] * DM_STICK_MAX / m); }
+    }
+}
 // A whole controller shown as one Joy-Con (pad_style): the other half's buttons count as the ones in the same place on the shown side (the D-pad as A / B / X / Y on a right
 // Joy-Con, and the other way round), and the more deflected stick is that side's stick; the other half reads nothing
 static uint64_t single_joy_fold(uint32_t style, uint64_t b, int32_t a[4]) {
@@ -574,6 +590,7 @@ static void fill(NpadState *s, uint32_t id, uint32_t style) {
     if (atomic_load(&g_hold)) { b = 0; memset(a, 0, sizeof a); }   // an applet is in front: the game reads nothing (the latches were taken all the same)
     b &= 0xffffull;
     if (single_joy(shown)) b = single_joy_fold(shown, b, a);
+    stick_circle(a);
     s->lx = a[0]; s->ly = a[1]; s->rx = a[2]; s->ry = a[3];
     if (s->lx < -STICK_THRESH) b |= 1u << 16;
     if (s->ly > STICK_THRESH) b |= 1u << 17;
@@ -1161,9 +1178,16 @@ HLE_FORCE("_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_1
 // Vibration handles: byte 0 = SDK style index (FullKey 3, Handheld 4, JoyDual 5, JoyLeft 6, JoyRight 7: 3 + the style's bit number), byte 1 = npad id, byte 2 = device
 // (the left or right motor of a pad, the Joy-Con of a pair; a single Joy-Con's own side). See libnx hid.c _hidGetVibrationDeviceHandles. Only the styles this host connects are exposed.
 // The players a vibration handle names, before its haptics output is asked about: the handle bytes are checked and the npad's style decides the rest. A game asks whether
-// a channel is mounted once, often at boot: on the console the controller is there then, while a Bluetooth pad here may connect seconds later, so mounted and
-// GetVibrationDeviceInfo answer from this (Echoes of Wisdom cached "not mounted" at boot and never sent rumble, upstream nxnative PR #2859); sends keep only the
-// players that have a routed output (vib_targets)
+// a channel is mounted once, often at boot: on the console the controller is there then, while a Bluetooth pad here may connect seconds later, so mounted answers
+// from this (Echoes of Wisdom cached "not mounted" at boot and never sent rumble, upstream nxnative PR #2859); sends keep only the players that have a routed output
+// (vib_targets). GetVibrationDeviceInfo describes the handle's own device (vib_handle_channel), connected or not
+// The channel a handle names from its bytes alone: an npad ID, device 0 or 1, a style this host knows; a single Joy-Con's one device is its own side
+static int vib_handle_channel(uint32_t h, int *motor) {
+    unsigned type = h & 0xff, id = h >> 8 & 0xff, dev = h >> 16 & 0xff;
+    if (h >> 24 || !id_bit(id) || dev > 1 || type < 3 || type > 7 || (type >= 6 && dev != (type == 7))) return 0;
+    if (motor) *motor = (int)dev;
+    return 1;
+}
 // motor: the pad's motor the handle drives (0 left, 1 right). A FullKey handle a game got before its controller was shown in another style still reaches it, as a pair's Joy-Cons
 // or the shown side of a single Joy-Con: games keep the handles they got first (Super Mario Odyssey keeps sending to its FullKey ones after a pair connects)
 static uint32_t vib_valid(uint32_t h, int *motor) {
@@ -1171,18 +1195,37 @@ static uint32_t vib_valid(uint32_t h, int *motor) {
     if (h >> 24 || dev > 1 || type < 3 || type > 7) return 0;
     int p = player_of(id);
     uint32_t st = style_for_player(id, p);
-    if (!st || (st != (1u << (type - 3)) && !(type == 3 && (st == STYLE_JOYDUAL || st == (dev ? STYLE_JOYRIGHT : STYLE_JOYLEFT))))) return 0;
+    // A cached full-key handle still reaches a pair's motors or the exposed side of a single Joy-Con, and a JoyDual handle reaches both motors of a whole controller
+    // (FullKey or Handheld): Metroid Prime 4: Beyond builds its vibration graph at boot from JoyDual handles for every npad (upstream nxnative PR #2580)
+    bool ok = st && (st == (1u << (type - 3)) ||
+                     (type == 3 && (st == STYLE_JOYDUAL || st == (dev ? STYLE_JOYRIGHT : STYLE_JOYLEFT))) ||
+                     (type == 5 && (st == STYLE_FULLKEY || st == STYLE_HANDHELD)));
+    if (!ok) return 0;
     if (type >= 6 && dev != (type == 7)) return 0;   // a single Joy-Con's one device is its own side
     if (motor) *motor = (int)dev;
     return p == 0 ? 1u | merged_players() : 1u << p;
 }
-static uint32_t vib_targets(uint32_t h, int *motor) { return vib_valid(h, motor) & dm_haptics_available(); }   // the players of a send: a valid channel with a routed output
+// Player 1's rumble in a one-player game, where every controller feeds player 1 (merged_players): the player holds one of them, so it goes to one routed output, the
+// controller last used (g_pad_used), player 1's own while none has been. Sent to all of them, a handheld's built-in pad, whose motor is the device's own, made the
+// handheld vibrate while the player held and played on a Bluetooth pad (an AYN Thor beside Joy-Cons). Players of a game for several keep their own rumble
+static uint32_t vib_pick(uint32_t t) {
+    if (!(t & (t - 1))) return t;
+    int best = __builtin_ctz(t); uint64_t when = atomic_load(&g_pad_used[best]);
+    for (int p = best + 1; p < DM_PLAYERS; p++) if (t >> p & 1) { uint64_t w = atomic_load(&g_pad_used[p]); if (w > when) { when = w; best = p; } }
+    return 1u << best;
+}
+static uint32_t vib_targets(uint32_t h, int *motor) { return vib_pick(vib_valid(h, motor) & dm_haptics_available()); }   // the player of a send: a valid channel with a routed output
+static _Atomic int g_vib_merged = -1;   // the merged player the last such send went to: when another one takes the rumble, its motors stop
 static void vib_send(const uint32_t *handles, const dm_vibration *values, int n) {
     if (!handles || !values || n <= 0) return;
     dm_vibration_update updates[DM_PLAYERS * 2];
     uint32_t used = 0; int unrouted = 0;
     for (int i = 0; i < n; i++) {
-        int m = 0; uint32_t targets = vib_targets(handles[i], &m);
+        int m = 0; uint32_t all = vib_valid(handles[i], &m) & dm_haptics_available(), targets = vib_pick(all);
+        if (all != targets) {
+            int to = __builtin_ctz(targets), was = atomic_exchange(&g_vib_merged, to);
+            if (was >= 0 && was != to && all >> was & 1) dm_haptics_clear(was);
+        }
         if (!targets) unrouted++;
         for (int p = 0; p < DM_PLAYERS; p++) if (targets >> p & 1) {
             int k = p * 2 + m;
@@ -1205,17 +1248,25 @@ static void vib_send(const uint32_t *handles, const dm_vibration *values, int n)
 }
 HLE_FORCE("_ZN2nn3hid20IsVibrationPermittedEv", "vibration permission: enabled and an output available", unsigned, h_hid_VibPermit, void) { return dm_haptics_available() != 0; }
 // Games can cache handles once at startup, before GameController routes the pad's haptics (Unicorn Overlord kept an empty answer and sent every value to handle 0).
-// On Horizon handles are computed from npad id and style (libnx _hidGetVibrationDeviceHandles); vib_send checks for an output at each send. With rumble off they are handed out too,
-// as on a Switch whose vibration setting is off (IsVibrationPermitted answers false and nothing is felt), so turning it on while the game runs works in a game that asked only once.
-HLE_FORCE("_ZN2nn3hid25GetVibrationDeviceHandlesEPNS0_21VibrationDeviceHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE", "vibration devices of the connected controller",
+// On Horizon handles are computed from npad id and style (libnx _hidGetVibrationDeviceHandles); vib_send checks for an output at each send.
+// The SDK computes them from the requested npad ID and style, whatever is connected and whether rumble is on (a console whose vibration setting is off hands them out too;
+// IsVibrationPermitted answers false): Trails into Reverie caches them for all eight full-key npads at boot, before most have a controller. Mounting and sending resolve a
+// handle against the controller and output of that moment (vib_valid, vib_targets). A caller passing a mask of styles gets the connected style in that mask (upstream
+// nxnative dc75d1fc8)
+HLE_FORCE("_ZN2nn3hid25GetVibrationDeviceHandlesEPNS0_21VibrationDeviceHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE", "vibration handles for an npad ID and style",
           int, h_hid_VibHandles, uint32_t *h, int n, const uint32_t *id, uint32_t style) {
-    if (!h || !id || n <= 0 || !(style & style_of(*id)) || !dm_haptics_has_output()) {
-        if (getenv("DM_RUMBLE_LOG") && id) LOG("rumble: game asked for vibration handles of npad %u style %#x: none (connected style %#x, %s)", *id, style, style_of(*id), dm_haptics_has_output() ? "output ready" : "no output yet");
+    uint32_t st = style;
+    if (id && (style & (style - 1))) st &= style_of(*id);
+    const uint32_t supported = STYLE_FULLKEY | STYLE_HANDHELD | STYLE_JOYDUAL | STYLE_JOYLEFT | STYLE_JOYRIGHT;
+    if (!h || !id || n <= 0 || !id_bit(*id) || !(st & supported)) {
+        if (getenv("DM_RUMBLE_LOG") && id) LOG("rumble: game asked for vibration handles of npad %u style %#x: none (connected style %#x)", *id, style, style_of(*id));
         return 0;
     }
-    uint32_t st = style_of(*id), base = (*id << 8) | (3u + (uint32_t)__builtin_ctz(st));
-    int single = single_joy(st), count = single ? 1 : n < 2 ? n : 2;
-    for (int i = 0; i < count; i++) h[i] = base | (uint32_t)(single ? st == STYLE_JOYRIGHT : i) << 16;
+    uint32_t type = st & STYLE_JOYDUAL ? 5u : st & STYLE_JOYLEFT ? 6u : st & STYLE_JOYRIGHT ? 7u : st & STYLE_HANDHELD ? 4u : 3u;
+    uint32_t base = (*id << 8) | type;
+    if (type == 7) base |= 1u << 16;   // a right Joy-Con's one device is its right side
+    int count = type >= 6 || n == 1 ? 1 : 2;
+    for (int i = 0; i < count; i++) h[i] = base | (uint32_t)i << 16;
     if (getenv("DM_RUMBLE_LOG")) LOG("rumble: game asked for vibration handles of npad %u style %#x: %d, first %#x", *id, style, count, h[0]);
     return count;
 }
@@ -1350,7 +1401,9 @@ HLE_FORCE("_ZN2nn3hid34ResetSixAxisSensorFusionParametersERKNS0_19SixAxisSensorH
 HLE_FORCE("_ZN2nn3hid41IsFirmwareUpdateAvailableForSixAxisSensorERKNS0_19SixAxisSensorHandleE", "six-axis sensor firmware update: none", unsigned, h_hid_SixFw, const uint32_t *h) { (void)h; return 0; }
 // GetActual returns the sanitized guest value accepted by the host, before output-device adaptation.
 HLE_FORCE("_ZN2nn3hid22GetVibrationDeviceInfoEPNS0_19VibrationDeviceInfoERKNS0_21VibrationDeviceHandleE", "vibration: linear resonant actuator, left or right", void, h_hid_VibInfo, uint32_t *info, const uint32_t *h) {
-    int m = 0, on = h && vib_valid(*h, &m) != 0; info[0] = on ? 1 : 0; info[1] = on ? 1 + m : 0;
+    int m = 0, valid = h && vib_handle_channel(*h, &m);   // the handle's own device, mounted or not yet (upstream nxnative dc75d1fc8)
+    info[0] = valid ? 1 : 0; info[1] = valid ? 1 + m : 0;
+    if (getenv("DM_RUMBLE_LOG")) { static _Atomic unsigned n; if (atomic_fetch_add(&n, 1) < 8) LOG("rumble: GetVibrationDeviceInfo %#x -> type %u, position %u", h ? *h : 0, info[0], info[1]); }
 }
 // The SDK's own call reaches the hid service (a null read in hid::detail::IsVibrationDeviceMounted; Super Mario Odyssey asks for each handle of a controller).
 // On Horizon a device is mounted when the npad's connected controller has that style and an actuator on that side: here, when the handle names a channel of the npad's controller (vib_valid), routed or not

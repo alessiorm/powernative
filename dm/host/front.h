@@ -96,7 +96,10 @@ void dm_web_message(const char *msg, size_t n);
 void dm_web_ended(uint32_t reason, const char *url);
 void dm_web_failed(const char *why);
 
-// The program an oe::ExecuteProgram recorded starts at the app's next start (the iOS app, DM_EXEC_OUT, hle_oe.c): called on the guest thread after the record is written and before the graceful exit. index = the
-// program, name = its profile's name. The iOS front end names it on screen for about 1.5 s and schedules a local notification that opens the app again, when the player allowed notifications; it returns when the
-// notification is scheduled. The default (hle_oe.c, weak) returns at once
+// A program hands over to another (oe::ExecuteProgram, RequestToRelaunchApplication; hle_oe.c): called on the guest thread after the program's index and parameters are written to DM_EXEC_OUT and
+// before the graceful exit; index = the program that starts, name = its profile's name (NULL: not known). dm_oe_handoff gives the program the next one names as its previous (-1 for a
+// relaunch) and the host's note (NULL, or why this program could not run: the front end tells the player). The Android launcher starts the game's screen again with that program
+// (dm/host/plat/front_android.c, nxhost_program_callback); the iPhone's names it on screen and schedules a notification that opens the app again. It returns when the front end has
+// what it needs. The default (hle_oe.c, weak) returns at once
 void front_program_handoff(int index, const char *name);
+void dm_oe_handoff(int *prev, const char **note);

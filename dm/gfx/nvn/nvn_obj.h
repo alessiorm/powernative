@@ -58,17 +58,26 @@ _Static_assert(__builtin_offsetof(samp_t, p) == 8 && sizeof(samp_par) == 40, "sa
 // The per-stage shader keys are not kept in prog_t: the game's real NVNprogram may be smaller than the header's 0xC0 (growing prog_t corrupted the adjacent object in Mario); see prog_keys in hle_nvn.c
 typedef struct { uint32_t magic, nstage; NVNshaderData sd[6]; uint64_t serial; } prog_t;     FITS(prog_t, NVNprogram);   // serial: table key for the replay layer's resolved result
 
-typedef struct { uint32_t magic, fenced; uint64_t fence; } sync_t;   /* fenced 1: physical, 2: acquire, 3: owned logical receipt */                           FITS(sync_t, NVNsync);
+typedef struct { uint32_t magic, fenced; uint64_t fence; } sync_t;   /* fenced 1: physical, 2: acquire, 3: owned logical receipt (nvn_queue.inc); 4: a deferred acquire wait, fence = its id (nvn_acq.h; not made in this tree) */ FITS(sync_t, NVNsync);
+// A GPU wait on a sync WindowAcquireTexture handed out (fenced 4; hle_nvn.c): the fence it stands for, and the present of the texture still to wait for (0: none)
+void nvn_acq_gpu_wait(const sync_t *s, uint64_t *fence, uint64_t *ticket);
 typedef struct { const pool_t *pool; int64_t off; } ev_builder_t;                             FITS(ev_builder_t, NVNeventBuilder);
 typedef struct { uint32_t magic; volatile uint32_t *val; const pool_t *pool; int64_t off; } ev_t; FITS(ev_t, NVNevent);   // pool / off: EventGetMemoryPool / Offset
 
-typedef struct { NVNdevice *dev; void *native; int32_t ntex, interval; NVNtexture *tex[4]; } win_builder_t;
+typedef struct { NVNdevice *dev; void *native; int32_t ntex, interval; NVNtexture *tex[4]; uint64_t acq_timeout; } win_builder_t;   // acq_timeout: NVN2's acquire timeout (ns), kept and read back (hle_nvn.c)
 FITS(win_builder_t, NVNwindowBuilder);
 // avail[i]: time at which swapchain image i can be acquired again (ns, monotonic clock) = its display time + one present period; pace: target time of this window's present pacer
-typedef struct { uint32_t magic; void *native; int32_t ntex, interval, next, crop[4]; NVNtexture *tex[4]; uint64_t presents, avail[4], pace, ticket[4], pfence[4]; } win_t;   // ticket[i]: ticket of the most recent present of image i; pfence[i]: the last fence reserved when it was presented
+typedef struct {
+    uint32_t magic; void *native; int32_t ntex, interval, next, crop[4], offscreen; NVNtexture *tex[4];
+    uint64_t presents, avail[4], pace, ticket[4], pfence[4], acq_timeout, acq;
+#ifdef __ANDROID__
+    uint64_t successor[4], successor_fence[4];
+#endif
+} win_t;   // ticket[i]: ticket of the most recent present of image i; pfence[i]: the last fence reserved when it was presented; acq: its deferred acquire wait not waited for yet (nvn_acq.h id, 0: none); offscreen: virtual native window whose frames are dropped
 FITS(win_t, NVNwindow);
 
-// Command buffer: commands are written into the command memory given by the game (AddCommandMemory), handle = segment start address; when it runs out, the game is called back for more memory
+// Command buffer: commands are written into the command memory given by the game (AddCommandMemory), and the list that strings a recording's pieces together into its control memory
+// (AddControlMemory), as in NVN; the handle is the address of that list (ctl_e below). When either runs out, the game is called back for more memory
 typedef struct {
     uint32_t magic, recording;
     uint8_t *cur;                        // Write pointer of the current command memory segment
@@ -76,13 +85,22 @@ typedef struct {
                                          // +0x10 is left to the game: its inlined NVN header code writes byte 1 here after AddCommandMemory and before BeginRecording / CallCommands (an internal flag of real NVN; main+0x4da5c, main+0xb8dec etc.).
                                          // This used to be the low byte of end: rewritten to 01 it cut the segment end by up to 254 bytes, and SMBW's material setup handles (512-byte blocks at minimum) kept overflowing into host segments at the iPhone's addresses
     uint8_t *end;                        // End of the current command memory segment
-    uint8_t *begin;                      // First record of this recording (its handle); recording 2 = not written yet
+    uint8_t *begin;                      // First record of this recording; recording 2 = not written yet
     PFNNVNCOMMANDBUFFERMEMORYCALLBACKPROC cb; void *cb_data;
     NVNdevice *dev;
-    uint64_t used;                       // Bytes written since the game last added command memory, across recordings and host segments, including segment-switch JUMPs (returned by GetCommandMemoryUsed)
+    uint64_t used;                       // Record bytes written since the game last added command memory, across recordings and host segments (returned by GetCommandMemoryUsed)
     int32_t tex_base, samp_base;         // Host-table bases of the texture / sampler pool this command buffer last bound (hle_nvn.c dpool_add; 0 = the first pool of its kind)
-    size_t ctl_size;                     // Bytes in the last control memory block supplied by the game (the host records no control commands)
-    int64_t copy_row, copy_image;        // SetCopyRowStride / SetCopyImageStride: state of the command buffer, written into each buffer <-> texture copy (p_copy_strides), not recorded
+    uint8_t *ctl_mem;                   // The control memory block the game last added (aligned to 8), or a host-lent one when the game gave none (hle_nvn.c ctl_put)
+    uint32_t ctl_size, ctl_used;         // Its bytes, and the bytes of control entries written into it (GetControlMemorySize / Used, which also count the entries in ctl_q)
+    uint64_t ctl_q[2];                   // The recording's control entries not written yet (0 = none): the last waits for the next one or the END (CTL_LAST); a piece closed by AddCommandMemory waits
+                                         // for the next record, so that the game's control-memory callback never runs inside its own command-memory callback (hle_nvn.c ctl_push)
+    uint8_t *ctl_list;                   // The recording's first control entry once written: its handle (NULL before)
+    uint8_t *chunk;                      // Start of the recording's piece of records in the current segment not yet in a CTL_CHUNK entry (NULL = none open)
+    int64_t copy_row, copy_image;        // SetCopyRowStride / SetCopyImageStride: state of the command buffer, written into each buffer <-> texture copy (p_copy_strides), not recorded;
+                                         // copy_keep reads them for the layout of the bytes it keeps
+    uint32_t rec_id;                     // The current or last recording's serial (hle_nvn.c BeginRecording): its own host-lent segments are not freed by its own writes (hostseg_written)
+    uint32_t own_back;                   // end - the recording's first byte in the current segment: its first record there, or the write position where a record did not fit (0 = none yet);
+                                         // a segment the host lends hangs off [that byte, write position) (hle_nvn.c cmd_own, hostseg_take)
 } cmd_t;                                                                                   FITS(cmd_t, NVNcommandBuffer);
 
 // ---------- State objects (defaults follow the NVN / GL defaults) ----------
@@ -103,6 +121,55 @@ typedef struct { uint32_t stride, divisor; } vs_st;                             
 
 // ---------- Command records: {op, size (including header, aligned to 8)} + payload ----------
 typedef struct { uint32_t op, size; } op_hdr;
+// A recording's control list (NVN's control memory, hle_nvn.c EndRecording): 8-byte entries, the handle is the first. Command memory holds only the records, as the driver's holds
+// only GPU commands: the end of a recording and the link to its next piece when command memory ran out take no command memory, so they take none of what GetCommandMemoryUsed
+// reports and games size their command memory by (docs/reference/memory.md, "Model heaps sized by the host's command record sizes"). CallCommands copies the called list's
+// pieces into the caller's list, as the driver copies a command set's GPU FIFO entries: the called recording's control memory may be given out again once the call is recorded,
+// its command memory not before the caller has run (Donkey Kong Bananza resets the arena of its control memory twice per arena of command memory).
+//   bits 63-62 kind: CTL_CHUNK records at addr, len bytes; CTL_LINK the list goes on at addr (its control memory ran out). Kinds 0 and 2 are never written.
+//   bit 61 CTL_LAST: the list ends after this entry (not on a LINK). bits 60-45 len / 8 (CTL_CHUNK: at most CTL_CHUNK_MAX bytes; CTL_ONE = one record, as long as its header says).
+//   bits 44-0 addr / 8 (every address is 8-aligned, below 2^48). Upstream keeps 17 bits of length and addresses below 2^47, as macOS gives no user address above that; an
+//   Android kernel with 48-bit user addresses maps the host's own blocks (the segments it lends, hle_nvn.c hostseg_take / ctlseg_take) up to 2^48, so a bit moves to the address
+enum { CTL_CHUNK = 1, CTL_LINK = 3 };
+#define CTL_LAST (UINT64_C(1) << 61)
+#define CTL_ONE (((UINT64_C(1) << 16) - 1) * 8)
+#define CTL_CHUNK_MAX (CTL_ONE - 8)
+#define CTL_ADDR_LIMIT (UINT64_C(1) << 48)
+static inline uint64_t ctl_e(unsigned kind, const void *addr, uint64_t len) { return (uint64_t)kind << 62 | (len >> 3) << 45 | (uint64_t)(uintptr_t)addr >> 3; }
+static inline unsigned ctl_kind(uint64_t e) { return (unsigned)(e >> 62); }
+static inline const uint8_t *ctl_addr(uint64_t e) { return (const uint8_t *)(uintptr_t)((e & ((UINT64_C(1) << 45) - 1)) << 3); }
+static inline uint64_t ctl_len(uint64_t e) { return (e >> 45 & ((UINT64_C(1) << 16) - 1)) << 3; }
+static inline size_t ctl_chunk_bytes(uint64_t e) { uint64_t n = ctl_len(e); if (n == CTL_ONE) { op_hdr h; memcpy(&h, ctl_addr(e), sizeof h); n = h.size; } return (size_t)n; }
+// Compact records: forms only command memory holds, as small as the driver's command for the same call or close to it where the 8-byte header allows (docs/reference/memory.md,
+// "Model heaps sized by the host's command record sizes"). The queue's flatten expands each into the canonical records (hle_nvn.c rec_expand), so replay and capture never see them.
+// Header: op = OPC_* in the low 8 bits (canonical ops are below 64) and small arguments in the upper 24; payload below.
+enum {
+    OPC_BASE = 0x80,
+    OPC_DRAW = OPC_BASE,   // prim | first, count (i32)                                  → OP_DRAW, one instance
+    OPC_DRAW_INST,         // prim | first, count, base instance, instances              → OP_DRAW
+    OPC_DRAW_IND,          // prim | ind (u64)                                           → OP_DRAW, indirect
+    OPC_DRAW_IDX,          // prim, index type << 8 | count, base vertex, ibuf (u64)     → OP_DRAW_IDX, one instance
+    OPC_DRAW_IDX_INST,     // prim, index type << 8 | count, base vertex, base instance, instances, ibuf
+    OPC_DRAW_IDX_IND,      // prim, index type << 8 | ibuf, ind (u64)                    → OP_DRAW_IDX, indirect
+    OPC_VIEWPORTS,         // first | n << 8 | (origin + 1) << 16; n × {x, y, w, h} (f32) → OP_VIEWPORTS
+    OPC_STENCIL,           // face, which << 2, value << 4 (20 bits) | none              → OP_STENCIL
+    OPC_HANDLES,           // op, stage << 6, first << 9, n << 17 | n × handle (u32)     → op (OP_BIND_TEX / _SAMP / _IMG), handles already moved to the bound pools
+    OPC_BUFS,              // op, stage << 6, first << 9, n << 17 | n × {addr (u64), size (u32)} → n records of op (OP_BIND_UBO_SMALL / OP_BIND_SSBO)
+    OPC_VBUFS,             // first, n << 8 | n × {addr (u64), size (u32)}               → OP_BIND_VBUF
+    OPC_VATTR,             // n | n × attribute state (u32)                              → OP_BIND_VATTR, from 0
+    OPC_VSTREAM,           // n | n × stream state (8 bytes)                             → OP_BIND_VSTREAM, from 0
+    OPC_UBO,               // stage, first << 3, n << 7 | n × (addr >> 8 | size << 40)   → n OP_BIND_UBO_SMALL (addresses 256-aligned, sizes below 2^18)
+    OPC_STATE,             // kind, value << 3 (21 bits) | none                          → OP_BIND_STATE of a 4-byte state
+    OPC_STATE8,            // kind | the 8-byte state                                    → OP_BIND_STATE
+    OPC_BARRIER,           // bits (24) | none                                           → OP_BARRIER
+    OPC_PRIM_RESTART,      // on, all-ones index << 1, index << 2 (22 bits) | none       → OP_PRIM_RESTART
+    OPC_SCISSOR,           // none | x, y, w, h (u16)                                    → OP_SCISSOR
+    OPC_END_
+};
+#define REC_EXPAND_MAX 4096   // the most canonical bytes one compact record expands to
+static inline int rec_compact(uint32_t op) { return (op & 0xff) >= OPC_BASE; }
+// A recording's records in order, as one block ending in OP_END (malloc'd; hle_nvn.c): for tests that replay a handle with mtl_exec, and diagnostics
+uint8_t *nvn_rec_linear(uint64_t handle, size_t *len);
 enum {
     OP_END, OP_JUMP, OP_BEGIN, OP_CALL,                                             // OP_BEGIN is no longer recorded (hle_nvn.c BeginRecording)
     OP_SIGNAL_EVENT, OP_REPORT_COUNTER, OP_COPY_B2B, OP_UPDATE_UB,                 // CPU-visible side effects
@@ -204,13 +271,10 @@ typedef struct { uint64_t src; const tex_t *tex; view_t view; uint8_t has_view; 
 // A host-only bit in flags: DM_COPY_RESOLVE = this is a Downsample (multisample resolve), recorded as a texture copy so everything else treats it as one (reads the source, writes the destination)
 #define DM_COPY_RESOLVE 0x40000000
 // A host-only bit in a buffer-to-texture copy's flags: DM_COPY_KEPT = the recording kept the source bytes (hle_nvn.c copy_keep), described by a p_copy_kept after the texture
-// snapshot. src stays the guest address, so a replay that does not know the bit (the Metal one) reads the guest memory as before. The bytes are laid out with the row and image
+// snapshot and the copy strides (copy_kept below; the strides are always there in such a record). src stays the guest address, so a replay that does not know the bit (the Metal one) reads the guest memory as before. The bytes are laid out with the row and image
 // strides of the record, not the replay's copy stride state; they live until the game gives out the command memory the record is in again
 #define DM_COPY_KEPT 0x20000000
 typedef struct { const uint8_t *data; uint64_t n; int64_t row, img; } p_copy_kept;   // row / img: 0 = tightly packed, as without SetCopyRowStride / SetCopyImageStride
-static inline const p_copy_kept *copy_kept(const p_copy_b2t *c) {
-    return c->flags & DM_COPY_KEPT ? (const p_copy_kept *)((const uint8_t *)c + ((sizeof(p_copy_b2t) + 7) & ~(size_t)7) + sizeof(tex_t)) : NULL;
-}
 typedef struct { const tex_t *src, *dst; view_t sv, dv; uint8_t has_sv, has_dv; NVNcopyRegion sr, dr; int32_t flags; } p_copy_t2t;   // Reused for T2B: src stores the destination buffer address
 // FSR 3.1's inputs for one DLSS evaluation (vka_exec.c dlss_eval, mode 4 -> vka_fsr3.c): the colour and output rectangles as a copy's, then depth, motion vectors, jitter, their scale, the reset
 typedef struct { p_copy_t2t c; const tex_t *depth, *motion; float jitter[2], mv[2]; uint32_t reset; } p_dlss_t2t;
@@ -225,9 +289,42 @@ typedef struct { int64_t row, image; } p_copy_strides;
 static inline const p_copy_strides *copy_strides(const void *a, uint32_t size) {
     return size >= 8 && size - 8 >= COPY_STRIDES_OFF + sizeof(p_copy_strides) ? (const p_copy_strides *)((const uint8_t *)a + COPY_STRIDES_OFF) : NULL;
 }
+static inline const p_copy_kept *copy_kept(const p_copy_b2t *c) {   // (DM_COPY_KEPT above; hle_nvn.c rec_copy)
+    return c->flags & DM_COPY_KEPT ? (const p_copy_kept *)((const uint8_t *)c + COPY_STRIDES_OFF + sizeof(p_copy_strides)) : NULL;
+}
 // NVN2's DLSS evaluation: the parameters at the time of the call, each texture snapped after the record (hle_nvn.c "NVN2's DLSS", nvn_mtl.m dlss_eval)
 enum { DLSS_COLOR, DLSS_DEPTH, DLSS_MOTION, DLSS_OUTPUT, DLSS_BIAS, DLSS_EXPOSURE, DLSS_TEXTURES };
 typedef struct { const tex_t *tex[DLSS_TEXTURES]; uint64_t net; int32_t iw, ih, ow, oh, base[DLSS_TEXTURES][2]; float mv[2], jitter[2], pre_exposure; uint32_t flags, reset; } p_dlss;
+// A record with texture snapshots (hle_nvn.c tex_snap: SET_RT, COPY_B2T / T2B, COPY_T2T, CLEAR_TEX, DLSS) names each texture by a pointer to its snapshot, inside the record
+// where it was recorded. A copy of the record (CopyCommands) must name its own snapshots, as the game may record over the source as soon as it is copied:
+// nvn_snap_relocate moves each pointer into the source record [src, src + size) to the same byte of base (the copy); a pointer elsewhere (an object that was not valid to
+// snap, kept by its address) stays. size: the whole record, header included. Returns how many pointers moved
+static inline int nvn_snap_fields(uint8_t *rec, uint32_t size, uint8_t **f, int max) {   // the record's snapshot pointer fields (at most 8 + 1)
+    op_hdr h; memcpy(&h, rec, sizeof h); uint8_t *a = rec + 8; uint32_t plen = size >= 8 ? size - 8 : 0; int n = 0;
+    #define NVN_SNAP_F(T, fl) do { if (offsetof(T, fl) + 8 <= plen && n < max) f[n++] = a + offsetof(T, fl); } while (0)
+    switch (h.op) {
+    case OP_SET_RT: {
+        if (plen < sizeof(int32_t)) break;
+        int32_t k; memcpy(&k, a, 4); if (k < 0 || k > 8) break;
+        for (int i = 0; i < k; i++) NVN_SNAP_F(p_set_rt, color[i]);
+        NVN_SNAP_F(p_set_rt, depth); break; }
+    case OP_COPY_B2T: case OP_COPY_T2B: NVN_SNAP_F(p_copy_b2t, tex); break;
+    case OP_COPY_T2T: NVN_SNAP_F(p_copy_t2t, src); NVN_SNAP_F(p_copy_t2t, dst); break;
+    case OP_CLEAR_TEX: NVN_SNAP_F(p_clear_tex, tex); break;
+    case OP_DLSS: for (int k = 0; k < DLSS_TEXTURES; k++) NVN_SNAP_F(p_dlss, tex[k]); break;
+    default: break;
+    }
+    #undef NVN_SNAP_F
+    return n;
+}
+static inline int nvn_snap_relocate(uint8_t *copy, const uint8_t *src, uint32_t size, uint64_t base) {
+    uint8_t *f[9]; int n = nvn_snap_fields(copy, size, f, 9), moved = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t v; memcpy(&v, f[i], 8);
+        if (v >= (uint64_t)(uintptr_t)src && v - (uint64_t)(uintptr_t)src + sizeof(tex_t) <= size) { v = base + (v - (uint64_t)(uintptr_t)src); memcpy(f[i], &v, 8); moved++; }
+    }
+    return moved;
+}
 typedef struct { uint64_t addr, size; uint32_t value, _pad; } p_clear_buf;   // buffer filled with a 32-bit value (ClearBuffer)
 typedef struct { float rgba[4]; } p_blend_color;
 typedef struct { float ref; } p_alpha_ref;
@@ -255,6 +352,7 @@ void mtl_ab_gpu(uint64_t f, double gpu_ms, double frame_ms);   // DM_AB phases (
 void mtl_sub_index(const uint64_t *h, int n);   // Start of submission: build the store lookahead index in replay order (nvn_mtl.m)
 void xv_test_counts(int *dc, int *viol);
 int mtl_gpu_span(uint64_t f, uint64_t *t0, uint64_t *t1);   // The frame's earliest GPUStart / latest GPUEnd (mach absolute time, ns); returns 0 if not all complete or there is no GPU time
+int mtl_gpu_done(uint64_t f, uint64_t *t1);   // 1 when all of frame f's GPU work completed (its latest end on the now_ns clock in *t1, 0 if not known), 0 while running, -1 if no record
 void mtl_stats(uint64_t *passes, uint64_t *draws);
 void mtl_args_stats(uint64_t *enc, uint64_t *reuse);
 void mtl_use_stats(uint64_t *call, uint64_t *skip);
@@ -268,12 +366,14 @@ int mtl_warm_wait(int timeout_ms);
 int mtl_link_active(void);
 int mtl_link_wait_tick(int vsyncs, uint64_t timeout_ns);   // vsyncs = the game's present interval
 int mtl_link_wait_ticks(int ticks, uint64_t timeout_ns);   // the same in the display link's own ticks
+int mtl_link_ready_tick(int vsyncs);   // whether mtl_link_wait_tick would return at once (no wait, no tick taken: a zero-timeout nvnSyncWait on an acquire sync)
+int mtl_link_ready_ticks(int ticks);   // the same in the display link's own ticks
 int mtl_link_rate(void);   // the display link's rate: 120, 60 or 30 Hz
 void mtl_link_mode_set(int mode);   // the display link's pacing mode (DM_PRESENT_LINK's values), applied at the next present
 double mtl_presented_time(uint64_t n);
 int mtl_link_tick(uint64_t n, double *target, double *lead_ms, int *ticks, double *gap_ms);   // the display-link tick that took the n-th present (0 = none: no display link, or not taken yet)
 int mtl_link_stalled(void);   // the display link is silent (background, occluded window, a stall) and queued frames are dropped instead of shown
-int mtl_snap_on(void); uint64_t mtl_snap_acquire_wait(void);   // present snapshots (DM_PRESENT_SNAP): on, and acquire's wait for ring capacity (returns ns spent pacing)
+int mtl_snap_on(void); uint64_t mtl_snap_acquire_wait(void); int mtl_snap_acquire_ready(void);   // present snapshots (DM_PRESENT_SNAP): on, acquire's wait for ring capacity (returns ns spent pacing), and whether it would return at once
    // Actual presentation time (seconds) of the n-th present (counted from 1); 0 = not ready, −1 = dropped
 // Texture release (at Finalize)
 void mtl_tex_init(const tex_t *t);      // TextureInitialize: the serial belongs to a live texture object until mtl_tex_release

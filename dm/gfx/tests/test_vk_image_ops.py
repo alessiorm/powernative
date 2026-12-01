@@ -158,6 +158,43 @@ class TxqComponents(unittest.TestCase):
             self.assertEqual(spv.txq_extra_components(spv.Module(m.data())), 0)
 
 
+@unittest.skipUnless(shutil.which('spirv-as') and shutil.which('spirv-val'), 'needs SPIRV-Tools')
+class ImageQueryLoads(unittest.TestCase):
+    def test_image_only_descriptor_array(self):
+        combined = TXQ.replace('%sz 2', '%sz 1')
+        separate = combined.replace('%psi = OpTypePointer UniformConstant %si', '''
+       %one = OpConstant %int 1
+       %arr = OpTypeArray %img %one
+      %parr = OpTypePointer UniformConstant %arr
+      %pimg = OpTypePointer UniformConstant %img''')
+        separate = separate.replace('%t2 = OpVariable %psi', '%t2 = OpVariable %parr')
+        separate = separate.replace('%s = OpLoad %si %t2', '''
+        %ptr = OpAccessChain %pimg %t2 %c0
+          %s = OpLoad %si %ptr''')
+        with tempfile.TemporaryDirectory() as d:
+            asm, bin_ = Path(d) / 'query.spvasm', Path(d) / 'query.spv'
+            for source, expected in ((combined, 0), (separate, 1)):
+                with self.subTest(rewrites=expected):
+                    asm.write_text(source)
+                    subprocess.run(['spirv-as', '--target-env', 'vulkan1.3', asm, '-o', bin_], check=True)
+                    before = bin_.read_bytes()
+                    validator = ['spirv-val', '--target-env', 'vulkan1.3', bin_]
+                    initial = subprocess.run(validator, capture_output=True, text=True)
+                    if expected:
+                        self.assertIn('OpLoad Result Type', initial.stderr)
+                    else:
+                        self.assertEqual(initial.returncode, 0, initial.stderr)
+                    module = spv.Module(before)
+                    self.assertEqual(spv.normalize_image_query_loads(module), expected)
+                    after = module.data()
+                    if not expected:
+                        self.assertEqual(after, before)
+                    bin_.write_bytes(after)
+                    result = subprocess.run(validator, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(spv.normalize_image_query_loads(module), 0)
+
+
 PROMOTE = '''
                OpCapability Shader
                OpCapability ImageBuffer

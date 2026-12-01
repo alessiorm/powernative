@@ -2,6 +2,8 @@
 
 Update 1.0.10 (v458752) over the base game, with its 43 DLC (8 with content, the rest licences only). SDK 10.4.1. Koei Tecmo's KTGL engine on NVN. Modules `main`, `subsdk0` (the movie library, NintendoSDK_movie: the MP4 logo, opening and event movies) and `sdk`. Plays on the Mac; 30 fps, as on the Switch. Not run on the iPhone yet. Started from the NSP script's provisional profile, which needed no change: the game booted to its strategy map on the first run.
 
+**Android (current): ported from upstream nxnative `4f47d211c`; not run on Android.** The profile and the notes below are upstream's (seedds/nxnative, commits `4f47d211c`): their status, measurements and open items are from the Mac, and from the iPhone where they say so. No readiness rows, so the launcher does not list the game as supported on Android. Links to reference entries and notes this tree does not have go to upstream.
+
 ## What it needs
 
 | Setting | Where | Why |
@@ -36,7 +38,7 @@ No rewriter cuts, host rows or run-time keys.
 
 General host changes first needed here; each applies to every game:
 
-- **A deferred-release drain reading entries it had handed back** (`defer_drain`, a crash in `class_conformsToProtocol` from a completion handler in the main menu): [A deferred-release drain read entries it had handed back to the queue](../../../docs/reference/nvn-objects.md#a-deferred-release-drain-read-entries-it-had-handed-back-to-the-queue).
+- **A deferred-release drain reading entries it had handed back** (`defer_drain`, a crash in `class_conformsToProtocol` from a completion handler in the main menu): [A deferred-release drain read entries it had handed back to the queue](https://github.com/seedds/nxnative/blob/4f47d211cc2c87df1aacf6dee98cf3e42943cc65/docs/reference/nvn-objects.md#a-deferred-release-drain-read-entries-it-had-handed-back-to-the-queue).
 
 ## Open
 

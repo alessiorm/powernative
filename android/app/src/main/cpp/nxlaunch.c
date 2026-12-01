@@ -12,6 +12,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,6 +54,8 @@ void nxhost_motion_sens(float factor);
 #pragma weak nxhost_paused
 #pragma weak nxhost_audio_interrupt
 #pragma weak nxhost_audio_route_changed
+#pragma weak nxhost_audio_volume
+void nxhost_audio_volume(float gain);
 #pragma weak nxhost_fps
 #pragma weak nxhost_overlay_set
 #pragma weak nxhost_overlay_state
@@ -78,6 +81,8 @@ void nxhost_fps_hold60_set(int on);   // hle_fpslock.c: a steps framework held a
 #pragma weak nxhost_ctrl_callback
 #pragma weak nxhost_ctrl_state
 #pragma weak nxhost_ctrl_button
+#pragma weak nxhost_program_callback
+#pragma weak nxhost_program_open_users
 
 // ---- Log: the host's stdout and stderr go straight into the log file (nothing is lost when the process dies), and a thread copies new lines to logcat ----
 // At the end of the file the thread sleeps until the file is written (inotify IN_MODIFY), not on a 20 ms timer: the timer woke it 50 times a second for the whole game,
@@ -245,9 +250,24 @@ static void *user_select_thread(void *p) {
     user_req *q = p; JNIEnv *env = NULL; q->pick = -1;
     JavaVMAttachArgs a = {JNI_VERSION_1_6, "nxusers", NULL};
     if ((*g_vm)->AttachCurrentThread(g_vm, &env, &a) != JNI_OK) { fprintf(stderr, "[RED] [nxlaunch] user selector: cannot attach to the VM: cancel\n"); return NULL; }
-    size_t len = 0; for (int i = 0; i < q->n; i++) len += strlen(q->names[i]) + 1;
-    char *all = calloc(1, len + 1);
-    if (all) { for (int i = 0; i < q->n; i++) { strcat(all, q->names[i]); strcat(all, "\n"); } }
+    size_t len = 0;
+    int ok_len = 1;
+    for (int i = 0; i < q->n; i++) {
+        size_t sl = strlen(q->names[i]);
+        if (sl >= SIZE_MAX - len - 1) { ok_len = 0; break; }
+        len += sl + 1;
+    }
+    char *all = ok_len ? calloc(1, len + 1) : NULL;
+    if (all) {
+        size_t pos = 0;
+        for (int i = 0; i < q->n; i++) {
+            size_t sl = strlen(q->names[i]);
+            memcpy(all + pos, q->names[i], sl);
+            pos += sl;
+            all[pos++] = '\n';
+        }
+        all[pos] = '\0';
+    }
     jbyteArray nm = jbytes(env, all ? all : ""); free(all);
     jintArray of = (*env)->NewIntArray(env, q->n);
     if (of) (*env)->SetIntArrayRegion(env, of, 0, q->n, (const jint *)q->offered);
@@ -303,6 +323,35 @@ JNIEXPORT jbyteArray JNICALL Java_dev_nxnative_android_Native_ctrlState(JNIEnv *
 }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_ctrlButton(JNIEnv *env, jclass cls, jint what) { (void)env; (void)cls; if (nxhost_ctrl_button) nxhost_ctrl_button(what); }
 
+// ---- A program switch (nxhost_program_callback; oe::ExecuteProgram, RequestToRelaunchApplication): ProgramSwitch.handoff writes the request and starts Home, which starts the
+// game's screen again with that program once this process is gone; called the way the input box is (a thread of this shim attached for the call while the guest thread waits).
+// The host ends when this returns ----
+static jclass g_ps_class; static jmethodID g_ps_handoff;
+typedef struct { int index, prev; unsigned users; const char *note; } prog_req;
+static void *program_thread(void *p) {
+    prog_req *q = p; JNIEnv *env = NULL; JavaVMAttachArgs a = {JNI_VERSION_1_6, "nxprogram", NULL};
+    if ((*g_vm)->AttachCurrentThread(g_vm, &env, &a) != JNI_OK) { fprintf(stderr, "[RED] [nxlaunch] program switch: cannot attach to the VM\n"); return NULL; }
+    jbyteArray note = q->note ? jbytes(env, q->note) : NULL;
+    (*env)->CallStaticVoidMethod(env, g_ps_class, g_ps_handoff, (jint)q->index, (jint)q->prev, (jint)q->users, note);
+    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionDescribe(env); (*env)->ExceptionClear(env); fprintf(stderr, "[RED] [nxlaunch] program switch: ProgramSwitch.handoff threw\n"); }
+    (*g_vm)->DetachCurrentThread(g_vm);
+    return NULL;
+}
+static void program_handoff(void *ctx, int index, int prev, const char *note) {
+    (void)ctx; prog_req q = {index, prev, nxhost_program_open_users ? nxhost_program_open_users() : 0, note}; pthread_t t;
+    int e = pthread_create(&t, NULL, program_thread, &q);
+    if (e) { fprintf(stderr, "[RED] [nxlaunch] program switch: cannot start its thread: %s\n", strerror(e)); return; }
+    pthread_join(t, NULL);
+}
+static void program_setup(JNIEnv *env) {
+    if (!nxhost_program_callback) { fprintf(stderr, "[nxlaunch] program switch: not in this host (a switch ends the game)\n"); return; }
+    jclass k = (*env)->FindClass(env, "dev/nxnative/android/ProgramSwitch");
+    jmethodID m = k ? (*env)->GetStaticMethodID(env, k, "handoff", "(III[B)V") : NULL;
+    if (!m || (!g_vm && (*env)->GetJavaVM(env, &g_vm) != JNI_OK)) { (*env)->ExceptionClear(env); fprintf(stderr, "[RED] [nxlaunch] program switch: no ProgramSwitch.handoff: a switch ends the game\n"); return; }
+    g_ps_class = (*env)->NewGlobalRef(env, k); g_ps_handoff = m;
+    nxhost_program_callback(program_handoff, NULL);
+}
+
 // A surface can arrive while the readiness dialog is still up, before Native.start opens the log file and applies env.txt / env-<id>.txt (DM_VK_DRIVER, DM_VK_GPL,
 // DM_VK_MESH, DM_VK_VALIDATE, ...). Hold the window here and hand it to nxhost_set_window only once Native.start has set the environment
 static ANativeWindow *g_window;
@@ -343,6 +392,7 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_start(JNIEnv *env, jclas
     text_input_setup(env);
     user_select_setup(env);
     ctrl_setup(env);
+    program_setup(env);
     pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, HOST_STACK);
     pthread_t t; int r = pthread_create(&t, &a, host_thread, NULL); pthread_attr_destroy(&a);
     if (r) { fprintf(stderr, "[nxlaunch] cannot start the host thread: %s\n", strerror(r)); return -3; }
@@ -422,6 +472,7 @@ JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_lifecycle(JNIEnv *env, j
 JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_paused(JNIEnv *env, jclass cls) { (void)env; (void)cls; return nxhost_paused ? nxhost_paused() : -1; }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_audioInterrupt(JNIEnv *env, jclass cls, jboolean on) { (void)env; (void)cls; if (nxhost_audio_interrupt) nxhost_audio_interrupt(on); }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_audioRouteChanged(JNIEnv *env, jclass cls) { (void)env; (void)cls; if (nxhost_audio_route_changed) nxhost_audio_route_changed(); }
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_audioVolume(JNIEnv *env, jclass cls, jfloat gain) { (void)env; (void)cls; if (nxhost_audio_volume) nxhost_audio_volume(gain); }
 
 // The overlay's frame rate (nxhost_fps): fills out (base fps, output fps, frame time ms, frame generation state, images per game frame, GPU ms a frame or -1); false = stale or not in this host
 JNIEXPORT jboolean JNICALL Java_dev_nxnative_android_Native_fps(JNIEnv *env, jclass cls, jfloatArray out) {
@@ -683,3 +734,14 @@ JNIEXPORT jstring JNICALL Java_dev_nxnative_android_Native_skipStatus(JNIEnv *en
     if (nxhost_skip_status) nxhost_skip_status(buf, sizeof buf);
     return (*env)->NewStringUTF(env, buf);
 }
+// The compiling-shaders screen (PrepareScreen): "<taken> <total> <seconds left or -1>" while the host's boot hold runs (DM_VK_PREPARE), else ""; skip ends the hold
+#pragma weak nxhost_pso_prepare_status
+#pragma weak nxhost_pso_prepare_skip
+void nxhost_pso_prepare_status(char *buf, size_t n);   // vka_pso.c
+void nxhost_pso_prepare_skip(void);
+JNIEXPORT jstring JNICALL Java_dev_nxnative_android_Native_prepareStatus(JNIEnv *env, jclass cls) {
+    (void)cls; char buf[64] = "";
+    if (nxhost_pso_prepare_status) nxhost_pso_prepare_status(buf, sizeof buf);
+    return (*env)->NewStringUTF(env, buf);
+}
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_prepareSkip(JNIEnv *env, jclass cls) { (void)env; (void)cls; if (nxhost_pso_prepare_skip) nxhost_pso_prepare_skip(); }

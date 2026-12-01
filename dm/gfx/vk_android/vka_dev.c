@@ -233,6 +233,7 @@ static int init_once(void) {
     V.imageless = f12.imagelessFramebuffer;   // (enabled with the rest of f12)
     V.draw_count = f12.drawIndirectCount;
     V.minmax = f12.samplerFilterMinmax;   // (enabled with the rest of f12)
+    V.int64 = f2.features.shaderInt64;   // (enabled with the rest of f2)
     V.bda = f12.bufferDeviceAddress; V.uab = f12.descriptorBindingSampledImageUpdateAfterBind && f12.descriptorBindingPartiallyBound && f12.runtimeDescriptorArray;
     V.placed = placed && fmp.memoryMapPlaced; V.placed_range = placed && fmp.memoryMapRangePlaced; V.unmap_reserve = placed && fmp.memoryUnmapReserve;
     V.img_comp = x_ic && fic.imageCompressionControl;
@@ -702,6 +703,19 @@ static after_rec *g_after;
 static uint64_t g_fence, g_submitted, g_done;
 static pthread_mutex_t g_fmu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_fcv = PTHREAD_COND_INITIALIZER, g_scv = PTHREAD_COND_INITIALIZER;
+// When each fence was seen reached on the host clock (now_ns): the completion thread's wait for the timeline returned (or the fence was done on the CPU). The device has no
+// GPU end on the host clock (vka_exec.c mtl_gpu_span), so this is the nearest one: the GPU's end plus the driver's report and the thread's wake-up. Read by the layer's frame
+// history (vka_exec.c mtl_gpu_done, hle_vi.c): 0 when not known (not reached yet, or more than DONE_AT fences ago)
+enum { DONE_AT = 256 };
+static _Atomic uint64_t g_done_at_v[DONE_AT], g_done_at_t[DONE_AT];
+static void done_at(uint64_t from, uint64_t to, uint64_t t) {   // fences from + 1 to to, reached at t
+    if (to > from + DONE_AT) from = to - DONE_AT;
+    for (uint64_t f = from + 1; f <= to; f++) { unsigned k = f % DONE_AT; atomic_store(&g_done_at_v[k], 0); atomic_store(&g_done_at_t[k], t); atomic_store(&g_done_at_v[k], f); }
+}
+uint64_t vka_done_at(uint64_t fence) {
+    unsigned k = fence % DONE_AT; uint64_t v = atomic_load(&g_done_at_v[k]), t = atomic_load(&g_done_at_t[k]);
+    return v == fence && atomic_load(&g_done_at_v[k]) == fence ? t : 0;
+}
 
 uint64_t vka_fence_last(void) { return __atomic_load_n(&g_fence, __ATOMIC_RELAXED); }
 uint64_t vka_fence_next(void) { pthread_mutex_lock(&g_fmu); uint64_t f = g_fence + 1; __atomic_store_n(&g_fence, f, __ATOMIC_RELAXED); pthread_mutex_unlock(&g_fmu); return f; }
@@ -726,7 +740,7 @@ void vka_fence_cpu(uint64_t fence, void *ops, int n, void (*run)(void *, int)) {
         if (pend && atomic_fetch_add(&k, 1) < 8) VRED("fence %llu done on the CPU while %llu earlier fences' effects are pending (done %llu, submitted %llu)", (unsigned long long)fence, (unsigned long long)pend, (unsigned long long)g_done, (unsigned long long)g_submitted);
     }
     if (fence > g_submitted) g_submitted = fence;
-    if (fence > g_done) __atomic_store_n(&g_done, fence, __ATOMIC_RELEASE);
+    if (fence > g_done) { done_at(g_done, fence, now_ns()); __atomic_store_n(&g_done, fence, __ATOMIC_RELEASE); }
     pthread_cond_broadcast(&g_fcv); pthread_mutex_unlock(&g_fmu);
 }
 uint64_t vka_done(void) { return __atomic_load_n(&g_done, __ATOMIC_ACQUIRE); }
@@ -1011,14 +1025,14 @@ static void *completion_main(void *arg) {
         // held every earlier fence back until all work queued at that moment had run: Donkey Kong Bananza waits for its previous frame's last fence after queueing two
         // submissions of the next frame, so its wait ended only when those were done too. DM_VK_DONE_LAST=1 (live) waits for the last one, as before, for A/B runs
         uint64_t sub = g_submitted, done = g_done, want = VKA_ENV("DM_VK_DONE_LAST", 0) ? sub : done + 1; pthread_mutex_unlock(&g_fmu);
-        uint64_t v = 0;
+        uint64_t v = 0, v_at = 0;
         if (!vka_hung()) {
             // The counter is read only for DM_VK_DONE_LAST: a wait that returned has reached want, and on a driver whose zero-timeout queries wait for the GPU ("Host-signalled
             // timelines") the read waited for every submission handed to the queue, holding the timeline's lock, so the replay's next submission waited for them too
             VkResult r = vka_tl_wait(V.tl, want, 500000000ull);
             if (want == sub && VKA_ENV("DM_VK_DONE_LAST", 0)) vk.vkGetSemaphoreCounterValue(V.dev, V.tl, &v);
             else v = r ? done : want;
-            uint64_t t = now_ns();
+            uint64_t t = now_ns(); v_at = t;
             if (r == VK_TIMEOUT && v <= done) {   // no progress in this wait
                 if (!stall_t0 || stall_at != done) { stall_t0 = t - 500000000ull; stall_at = done; stall_logged = 0; }
                 double st = (t - stall_t0) / 1e9;
@@ -1032,6 +1046,7 @@ static void *completion_main(void *arg) {
         }
         if (vka_hung()) v = sub;   // every fence submitted so far is taken as done: its CPU-side effects run, the guest's waits return
         if (v > sub) v = sub;
+        if (v > done) done_at(done, v, v_at ? v_at : now_ns());   // (before g_done publishes them: mtl_gpu_done finds the time of a fence it sees done)
         for (uint64_t f = done + 1; f <= v; f++) {
             post_rec *p = &g_post[f % POST_RING];
             if (p->fence == f) {
@@ -1270,8 +1285,8 @@ void vka_up_stats(uint64_t *batches, uint64_t *waits, double *wait_ms) { if (bat
 #endif
 
 #if defined(__ANDROID__)
-// DM_VK_GPU_FLOOR=s (live; default 100): the queue's GPU clock floor through VK_QCOM_queue_perf_hint, s % of the highest clock (100: the highest; 0: the driver's default
-// governor). The GPU's governor follows its busy time, and the replay keeps the GPU idle while it records the start of a frame, so it clocks down: the same replayed level
+// DM_VK_GPU_FLOOR=s (live; unset: floor_def, 100 or 0): the queue's GPU clock floor through VK_QCOM_queue_perf_hint, s % of the highest clock (100: the highest; 0: the
+// driver's default governor). The GPU's governor follows its busy time, and the replay keeps the GPU idle while it records the start of a frame, so it clocks down: the same replayed level
 // frame took 21-28 ms of GPU time with the clock up and 93-99 ms after two seconds of idle GPU (Adreno 840), and in the live level the GPU finished 23-33 ms after the
 // recording at the default governor, 6-10 ms with the floor at 100 (with DM_VK_CHUNK_PASS). The game's frame-rate controller measures frame start to GPU end, so that tail
 // decides between its 20 and 30 fps: in one live session (CPU capped at 2.23 GHz) 85 % of the frames at 30 fps with the floor at 100, 0-16 % at 70 or with the
@@ -1466,6 +1481,7 @@ void vka_kgsl_before(int has_ext) {   // (not with the queue hint's extension: i
     kg_filter();
     kg_scan(0); g_kg_wasn = g_kg_nfd; memcpy(g_kg_wasfd, g_kg_fd, sizeof g_kg_fd); memcpy(g_kg_was, g_kg_own, sizeof g_kg_own);
 }
+static int floor_def(void);   // (below)
 void vka_kgsl_after(int has_hint) {
     if (has_hint) return;   // the queue hint does it
     if (!g_kg_tried) { VLOG("GPU clock floor through KGSL: off (DM_VK_GPU_FLOOR_KGSL=0, or the queue hint's extension without its feature)"); return; }
@@ -1481,7 +1497,8 @@ void vka_kgsl_after(int has_hint) {
     }
     char b[96]; size_t o = 0; b[0] = 0; for (int k = 0; k < g_kg_n && o < sizeof b; k++) o += (size_t)snprintf(b + o, sizeof b - o, "%s%u", k ? "," : "", g_kg[k].id);
     if (g_kg_n) VLOG("GPU clock floor through KGSL: the queue's kernel context%s %s (%d descriptor%s on /dev/kgsl-3d0; %s), DM_VK_GPU_FLOOR (DM_VK_GPU_FLOOR_KGSL)",
-                     g_kg_n > 1 ? "s" : "", b, g_kg_nfd, g_kg_nfd == 1 ? "" : "s", g_kg_host ? "host DCVS: highest clock only" : "GMU DCVS: floor in % of the highest clock");
+                     g_kg_n > 1 ? "s" : "", b, g_kg_nfd, g_kg_nfd == 1 ? "" : "s", g_kg_host ? (floor_def() ? "host DCVS: highest clock only; on with Keep GPU clock up" : "host DCVS: highest clock only, so off unless Keep GPU clock up (DM_VK_ADPF_SPAN_ANY) or DM_VK_GPU_FLOOR is set")
+                               : "GMU DCVS: floor in % of the highest clock");
     else VLOG("GPU clock floor through KGSL: %s", g_kg_nfd ? "no kernel context of the device's own (the ADPF floor)" : "no /dev/kgsl-3d0 descriptor (not an Adreno with KGSL; the ADPF floor)");
     if (g_kg_n && g_kf_nmark >= 0)
         VLOG("GPU clock floor through KGSL: the driver's ioctl through the host in %d librar%s; %u kernel context%s created, KGSL_CONTEXT_PWR_CONSTRAINT added to %u (DM_VK_KGSL_FILTER)",
@@ -1529,7 +1546,14 @@ static void floor_set_(int s, int tail, int again) {   // again: send it even if
 // completion, so the two always pair: before 2026-11-03 every completed submission with draws took one off, also those committed before a live switch to mode 2 or whose
 // end failed, and the floor could drop with a counted submission still on the GPU
 static int floor_mode(void) { return V.perf_hint || g_kg_n ? VKA_ENV("DM_VK_GPU_FLOOR_AUTO", 0) : -1; }
-static int floor_top(void) { int s = VKA_ENV("DM_VK_GPU_FLOOR", 100); return s < 0 ? 0 : s > 100 ? 100 : s; }
+// The floor when DM_VK_GPU_FLOOR is unset: 100, but 0 (the governor) where the floor is the KGSL constraint on a host-DCVS kernel, unless Keep GPU clock up is on
+// (DM_VK_ADPF_SPAN_ANY=1, Game settings; a profile's recommend rows can turn it on for a game). There the kernel takes only "highest" (kg_apply), so any floor above 0,
+// and every step of DM_VK_GPU_FLOOR_AUTO=1 but 0, is the highest clock the system allows, in every game and whatever the load: 832 MHz in Xenoblade X at a 30 fps cap on
+// an Adreno 830 (Turnip V39), where the governor holds the same 30 fps at 342-443 MHz (2026-11-26). Before 2026-11-17 that floor never applied there (Turnip's context
+// lacked KGSL_CONTEXT_PWR_CONSTRAINT, DM_VK_KGSL_FILTER), so the governor was what those phones had. The queue hint (Qualcomm's drivers) and the KGSL floor on a GMU-DCVS
+// kernel (the Adreno 840, where Donkey Kong Bananza needs it) keep 100. Not cached with its default: Keep GPU clock up and the kernel's form are read each time
+static int floor_def(void) { return g_kg_n && g_kg_host && !VKA_ENV("DM_VK_ADPF_SPAN_ANY", 0) ? 0 : 100; }
+static int floor_top(void) { int s = VKA_ENV("DM_VK_GPU_FLOOR", -1); if (s < 0) s = floor_def(); return s > 100 ? 100 : s; }
 // The floor without VK_QCOM_queue_perf_hint and without the KGSL constraint above (a driver that is not on KGSL, or DM_VK_GPU_FLOOR_KGSL=0): the ADPF session (vka_perf.c) reports each frame's span (recording start to the GPU end of
 // its last submission) with its GPU time against the shortest period, so the system raises the clocks the frame's work runs on when the frame takes longer than the period
 // the game could run at. Before 2026-11-05 there was no floor at all there: on Turnip DKB stayed at 20 fps with 33-36 ms of GPU time a frame, as the system driver did with
@@ -1545,7 +1569,7 @@ void vka_floor_done(int counted) {     // the completion thread, that submission
 }
 void vka_gpu_floor(void) {
     int mode = floor_mode(); if (mode < 0 || mode == 2) return;
-    int s = VKA_ENV("DM_VK_GPU_FLOOR", 100); if (s < 0) s = 0; if (s > 100) s = 100;
+    int s = floor_top();
     uint64_t vka_frame(void);
     uint64_t f = vka_frame();
     if (mode == 1) s = floor_auto(s, f);

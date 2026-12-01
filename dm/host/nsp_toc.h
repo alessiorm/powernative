@@ -165,7 +165,7 @@ static int nsp_toc_build(int fd, uint64_t fsize, uint8_t **toc, uint64_t *toc_si
             const uint8_t *r = c + 0x20 + exs + 0x38ull * j; uint8_t want = typ == 0x80 ? 1 : 2; char nm[40];
             if (r[0x36] != want) continue;   // a game's Program NCA, a DLC's Data NCA; the control NCA and the rest hold nothing the host reads
             for (int q = 0; q < 16; q++) snprintf(nm + 2 * q, 3, "%02x", r[0x20 + q]);
-            strcat(nm, ".nca");
+            memcpy(nm + 32, ".nca", sizeof ".nca");
             nsp_ent *n = NULL; for (uint32_t q = 0; q < ne; q++) if (!strcmp(ents[q].name, nm)) n = &ents[q];
             if (!n) { free(c); snprintf(why, wn, "content %s is not in the NSP", nm); goto done; }
             nsp_sec s2[4]; int n2; uint8_t t2; uint64_t tid2;

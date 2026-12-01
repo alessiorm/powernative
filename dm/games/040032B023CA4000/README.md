@@ -26,6 +26,7 @@ Orbitals cannot be played alone: Play Local waits for a second player to join, a
 
 ## Shaders
 
+- **Open: decoded Unreal archives and the first-copy split (2026-11-17, [upstream issue #2924](https://github.com/seedds/nxnative/issues/2924#issuecomment-6943096981)).** The archives decoded with `main` are filed under each key's first copy now; upstream's packing reported 20,461 rows on each side that differ, which a comparison joined by key and a check of the duplicates' bytes in the decoded archives must sort out before the map changes. The map is unchanged; until then the phone's targeted split may fall back to a full scan. [Main's copies of a shader taken last, unchecked](../../../docs/reference/packing.md#mains-copies-of-a-shader-taken-last-unchecked).
 - 23,432 unique in [`shader_map.tsv`](shader_map.tsv) (3,556 vertex, 16,459 pixel, 3,415 compute, 2 geometry) from the container's two IoStore shader libraries (global 4,515, game 36,480 shaders), split in 57 s: Unreal Engine 5.6 IoStore shader libraries for the Switch 2. All build: a full Mac build took 19 minutes on the M6 the first time, 6 minutes on chain `73b94575300e` with the Metal compile cache warm.
 - Resolved: 5 global compute shaders (`3ea35c5a0f1ea749`, `45389d82b79dbf0c`, `50c768e8620cf18e`, `868f60d0648f0110`, `c2f9e9baad57e2d0`) stopped at `Ampere instruction 394 … is not implemented`: Unreal's ShaderPrint counter, an image atomic whose handle is in a register (Ampere forms with a handle in a register).
 
@@ -59,13 +60,15 @@ On a first start the language, gamma and terms screens come before the title: `A
 - Unreal Engine 5.6 IoStore shader libraries for the Switch 2: the split stopped at `shader 0 is not an LSLG record`.
 - [The SDK's address-region node area](../../../docs/reference/memory.md#the-sdks-address-region-node-area): the engine region started past a 1 GB node area and did not fit an iPhone's address space; the SDK-wide rule now has this SDK 21.4 build's constructor.
 - Ampere forms with a handle in a register: 5 compute shaders stopped at `Ampere instruction 394`.
-- A frame the Mac dropped stays queued in the frame history: after both players readied up, the load stopped presenting, and Unreal aborted with `GameThread timed out waiting for …`.
+- [A frame the Mac dropped stays queued in the frame history](../../../docs/reference/services.md#layer-frame-history): after both players readied up, the load stopped presenting, and Unreal aborted with `GameThread timed out waiting for …`.
 - [A second controller on a player the game does not read](../../../docs/reference/services.md#a-second-controller-on-a-player-the-game-does-not-read): on Android an Xbox controller paired during play ended up on player 3, which this two-player game never reads, and Play Local's controller applet was canceled at every try.
 - [The controller applet as a join screen](../../../docs/reference/services.md#the-controller-applet-as-a-join-screen): Play Local's controller screen (two players) shows on Android, where the second player joins by L + R.
 - [Float storage images bound to integer textures on the Vulkan replay](../../../docs/reference/shaders.md#float-storage-images-bound-to-integer-textures-on-the-vulkan-replay): on Android the GPU timed out about 20 s into the first area; Niagara's draw-argument compute `742f0130cd7af9e4` read particle counts through a float image over an R32_UINT texel buffer and wrote instance counts of about 924 million.
 - [A draw skipped for a background pipeline left a kept texture empty](../../../docs/reference/rendering.md#a-draw-skipped-for-a-background-pipeline-left-a-kept-texture-empty-android): on Android, the colour grading table's one draw skipped on a first start; the main menu's backgrounds stayed black.
 
 ## Open
+- [A present copy that waited for its frame's timeline value came after the next frame's work (Android)](../../../docs/reference/frame-rate.md#a-present-copy-that-waited-for-its-frames-timeline-value-came-after-the-next-frames-work-android): from the last submission to the screen p50 96-102 ms, 50-54 after.
+- [Frame generation's pacing fed on its own present backlog (Android)](../../../docs/reference/frame-rate.md#frame-generations-pacing-fed-on-its-own-present-backlog-android): with frame generation the latency grew from 83 to 163 ms and the game fell from 19 to 15 fps within a minute; 55-57 ms and steady after.
 
 - 60 fps, later chapters (and the engine region's room on an iPhone there: [Memory](#memory)), online play (Gameshare, Play Online), the sound (Wwise opens with no red line; not listened to).
 - An IPA (none built yet) and an iPhone or iPad run.

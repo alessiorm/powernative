@@ -85,11 +85,15 @@ final class Ondevice {
      * with no question, once per app process (a failed job, or one paused by anything but the player, is resumed once). The game card then shows it, and Play stays on
      * when that library is playable (Pack.playableLibrary); otherwise Play waits for it as before. When the game plays meanwhile only a small delta starts by itself
      * (Pack.deltaAutomatic, ShaderLibs.autoDelta): a larger one is an offer on the game's page, like an update with no manifest. Only the card's own pack is updated (card = true): never the pack Folders.packFor would pick
-     * (a game added with another pack, e.g. the play app's beside the dump), never a whole job, never a job for another pack folder
+     * (a game added with another pack, e.g. the play app's beside the dump), never a whole job, never a job for another pack folder. Nothing starts, not even the quick
+     * check, when Settings › System › Update shaders automatically is off (Prefs.autoShaderUpdate): the card says "Ready · update", the game's page updates them
      */
-    static void autoUpdate(MainActivity a, File dump, File packDir, String titleId) {
+    static void autoUpdate(MainActivity a, File dump, File packDir, String titleId) { autoUpdate(a, dump, packDir, titleId, isDump(dump)); }
+    /** isDump: whether dump is a dump Prepare can start from (isDump), worked out by the caller off the main thread (a .nup is opened to say: Home's check) */
+    static void autoUpdate(MainActivity a, File dump, File packDir, String titleId, boolean isDump) {
+        if (!Prefs.autoShaderUpdate(a)) return;
         if (panel == null || panel.a != a || panel.alive()) return;
-        if (sampledKeep(a, dump, packDir, titleId)) return;   // the quick check first (below): the older library may stand as this version's; a difference goes on to the update as before
+        if (sampledKeep(a, dump, packDir, titleId, isDump)) return;   // the quick check first (below): the older library may stand as this version's; a difference goes on to the update as before
         if (!Pack.deltaAutomatic(packDir, titleId) || !autoTried.add(dump.getPath())) return;
         // the update is optional when the layer builds what the older library lacks (Pack.shaderUpdateOptional): the game's page offers it, nothing starts by itself
         if (Pack.shaderUpdateOptional(packDir, titleId, Prefs.layerEnv(a, titleId))) return;
@@ -174,9 +178,10 @@ final class Ondevice {
      * runs, only while the phone is calm and not in the app's first seconds; Play never waits for it. → true while the pack's check runs or waits (the other update waits for its
      * verdict), false when there is none to make (done, skipped, or given up)
      */
-    static boolean sampledKeep(Context c, File dump, File packDir, String titleId) {
+    static boolean sampledKeep(Context c, File dump, File packDir, String titleId) { return sampledKeep(c, dump, packDir, titleId, isDump(dump)); }
+    static boolean sampledKeep(Context c, File dump, File packDir, String titleId, boolean isDump) {
         Profile p = Profile.of(titleId);
-        if (p == null || !isDump(dump)) return false;
+        if (p == null || !isDump) return false;
         if (new File(packDir, "shaders/" + ShaderLibs.KNOWN_DIR + BuildConfig.NX_DMSH_VK_CHAIN).isDirectory())   // a known-transition move a crash left half done: finished, or put back
             android.util.Log.i("nxnative", "sampled keep: known transition: " + (ShaderLibs.knownRecover(packDir, BuildConfig.NX_DMSH_VK_CHAIN, System.currentTimeMillis()) ? "a move left by a stop is finished" : ShaderLibs.knownWhy));
         File old = Pack.sampledKeepCandidate(packDir, titleId, Prefs.layerEnv(c, titleId));
@@ -327,6 +332,7 @@ final class Ondevice {
      */
     static void playTakesLead(Context c) {
         sampleCtx = c.getApplicationContext();
+        PackService.pauseForGame(sampleCtx);
         String key = SAMPLES.playTakesLead();
         sampleNotBefore = SystemClock.elapsedRealtime() + SAMPLE_PLAY_HOLD_MS;
         if (key != null) stopSample(sampleCtx, key);
@@ -386,8 +392,8 @@ final class Ondevice {
         }
     }
 
-    /** Whether a game runs now (the :game process): the background code update waits for it, as the pack's code must not change under a running game */
-    private static boolean gameRunning(Context c) {
+    /** Whether a game runs now (the :game process): Prepare pauses and the background code update waits for it */
+    static boolean gameRunning(Context c) {
         android.app.ActivityManager am = (android.app.ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
         List<android.app.ActivityManager.RunningAppProcessInfo> ps = am == null ? null : am.getRunningAppProcesses();
         if (ps != null) for (android.app.ActivityManager.RunningAppProcessInfo p : ps) if (p.processName.endsWith(":game")) return true;
@@ -530,6 +536,7 @@ final class Ondevice {
         Job job;
         private String placedFor;   // which job (dump and pack) the list was last built for
         private String metaLine;   // the game's version and publisher from its .nup, shown before the state
+        private long gamePausedResumedAt = -1;
         boolean jobAlive;   // the service said its worker runs this job
 
         Panel(MainActivity a) {
@@ -641,7 +648,20 @@ final class Ondevice {
             if (!resumed) return;
             if (service == null || !jobAlive) load();
             show();
+            maybeResumeAfterGame();
             h.postDelayed(this::tick, 1000);
+        }
+
+        private void maybeResumeAfterGame() {
+            if (!resumed || job == null) return;
+            if (!"paused".equals(job.state()) || !"game".equals(job.reason())) { gamePausedResumedAt = -1; return; }
+            if (alive() || gameRunning(a) || Profile.missing(job.titleId(), job.name()) != null) return;
+            if (!android.os.Environment.isExternalStorageManager() && !CopyPlan.inApp(AppStorage.root(a), job.dump().getPath())) return;
+            long u = job.updated();
+            if (u == gamePausedResumedAt) return;
+            gamePausedResumedAt = u;
+            userAsked = false;
+            startService(job);
         }
 
         void load() {
@@ -751,7 +771,7 @@ final class Ondevice {
             bar.setVisibility(notIncluded != null ? View.GONE : View.VISIBLE);
             detail.setVisibility(notIncluded != null ? View.GONE : View.VISIBLE);
             why.set(failed || notIncluded != null ? job.errorDetail() : "");
-            boolean running = alive && ("running".equals(st) || "paused".equals(st) && !"user".equals(job.reason()) && !"timeout".equals(job.reason()));
+            boolean running = alive && ("running".equals(st) || "paused".equals(st) && !"user".equals(job.reason()) && !"timeout".equals(job.reason()) && !"game".equals(job.reason()));
             boolean noFix = notIncluded != null || failed && PrepareText.FIX_NONE.equals(job.fix());   // nothing in this app can make it work: no Retry that cannot succeed
             boolean broken = failed && !alive && job.brokenApk(Job.installed(a));   // this app build cannot do it: no Retry until another install; an older pack may still play
             go.setText(running ? Tx.s(R.string.prepare_pause) : "done".equals(st) && !job.apkChanged() ? Tx.s(R.string.common_prepare_again) : failed ? Tx.s(R.string.prepare_retry) : "pending".equals(st) ? Tx.s(R.string.prepare_start) : Tx.s(R.string.prepare_resume));
@@ -1182,7 +1202,7 @@ final class Ondevice {
         void manage() {
             if (job == null) return;
             Job j = job;
-            boolean running = alive() && ("running".equals(j.state()) || "paused".equals(j.state()) && !"user".equals(j.reason()) && !"timeout".equals(j.reason()));
+            boolean running = alive() && ("running".equals(j.state()) || "paused".equals(j.state()) && !"user".equals(j.reason()) && !"timeout".equals(j.reason()) && !"game".equals(j.reason()));
             LinearLayout box = new LinearLayout(a);
             box.setOrientation(LinearLayout.VERTICAL);
             TextView info = Ui.small(a, j.statusText(alive()) + "\n\nDump: " + j.dump() + "\nWorking files: " + j.dir() + "\nPack: " + j.pack() + "\nLogs: " + new File(j.dir(), "logs"));

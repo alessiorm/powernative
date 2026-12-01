@@ -54,6 +54,10 @@ class Body(unittest.TestCase):
         self.assertIn('clip.mp4 (5.0 MB) u2', out)
         self.assertIn('-- graphics', out)
 
+    def test_refuses_non_http_url(self):
+        with self.assertRaises(ValueError):
+            I.get('file:///etc/passwd', raw=True)
+
 
 if __name__ == '__main__':
     unittest.main()

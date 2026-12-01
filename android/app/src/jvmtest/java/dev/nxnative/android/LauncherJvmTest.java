@@ -100,6 +100,8 @@ public final class LauncherJvmTest {
         check(sc.resolutionEnv("2560x1440").equals(List.of("DM_GRAPHICS_SCALE=0", "DM_OPMODE=0")), "a size without a row: the largest row that fits (1080p): " + sc.resolutionEnv("2560x1440"));
         check(sc.resolutionEnv("960x540").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0")) && sc.resolutionEnv("848x480").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0")),
                 "a size below every row: the smallest row (720p): " + sc.resolutionEnv("848x480"));
+        check(win.resolutionEnv("1600x900").equals(List.of("DM_WINDOW_SIZE=1600x900")) && sc.resolutionEnv("1600x900").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0")),
+                "Phone 900p: the window size, or the largest row that fits (720p): " + sc.resolutionEnv("1600x900"));
         Profile sc4 = Profile.parse("0400486024DEC000\tO\t0\tx\t\t\t\t\t\tscale:original=1/console,2560x1440=1/console,1920x1080=0/handheld,1280x720=2/handheld").get(0);
         check(sc4.resolutionEnv("2560x1440").equals(List.of("DM_GRAPHICS_SCALE=1", "DM_OPMODE=1")) && sc4.resolutionEnv("original").equals(List.of("DM_GRAPHICS_SCALE=1", "DM_OPMODE=1"))
                 && sc4.resolutionEnv("960x540").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0")), "four rows: " + sc4.resolutionEnv("960x540"));
@@ -565,16 +567,19 @@ public final class LauncherJvmTest {
         write(new File(SaveStore.device(old5), "dev.bin"), "device five");
         before = snapshot(old5.getParentFile());
         new File(app5, "stuck").mkdirs();
-        check(app5.setWritable(false), "set up: a folder that cannot be cleared");   // the move of the main save fails after the device save went in
-        r = SaveMigrate.migrate(old5, app5);
-        app5.setWritable(true);
-        check(r.state == SaveMigrate.State.FAILED, "the failed move is reported: " + r);
-        check(SaveStore.hasFiles(SaveStore.device(app5)), "set up: the failure came after the device save went in");
-        check(!SaveStore.hasFiles(app5) && SaveMigrate.needed(old5, app5), "no main save in the app: the old folder is played, and the copy is needed still");
-        check(!SaveMigrate.staging(app5).exists() && snapshot(old5.getParentFile()).equals(before), "no staging left; the old folder untouched");
-        r = SaveMigrate.migrate(old5, app5);
-        check(r.state == SaveMigrate.State.COPIED && SaveStore.scanParts(SaveStore.parts(app5)).diff(SaveStore.scanParts(SaveStore.parts(old5))) == null,
-                "the next start copies it whole (the device save left in the app was the old one's copy): " + r);
+        // the move of the main save fails after the device save went in: a folder that cannot be cleared (a POSIX permission; Java on Windows cannot make a
+        // folder unwritable, so a Windows host cannot set this up: not checked there)
+        if (app5.setWritable(false)) {
+            r = SaveMigrate.migrate(old5, app5);
+            app5.setWritable(true);
+            check(r.state == SaveMigrate.State.FAILED, "the failed move is reported: " + r);
+            check(SaveStore.hasFiles(SaveStore.device(app5)), "set up: the failure came after the device save went in");
+            check(!SaveStore.hasFiles(app5) && SaveMigrate.needed(old5, app5), "no main save in the app: the old folder is played, and the copy is needed still");
+            check(!SaveMigrate.staging(app5).exists() && snapshot(old5.getParentFile()).equals(before), "no staging left; the old folder untouched");
+            r = SaveMigrate.migrate(old5, app5);
+            check(r.state == SaveMigrate.State.COPIED && SaveStore.scanParts(SaveStore.parts(app5)).diff(SaveStore.scanParts(SaveStore.parts(old5))) == null,
+                    "the next start copies it whole (the device save left in the app was the old one's copy): " + r);
+        } else System.err.println("a failed move: not checked, this host cannot make a folder unwritable");
         // a device save in the app that is not the old one's copy: not played as half a save
         File t6 = new File(t, "foreigndevice"), old6 = save(new File(t6, "Switch2"), "six"), app6 = new File(t6, "appdata/saves/040074A01BF12000");
         write(new File(SaveStore.device(old6), "dev.bin"), "device six");

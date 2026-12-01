@@ -136,7 +136,11 @@ static void web_return(void *rv) {   // the ended page's result into the return 
     msg_clear(); g_web_state = 0; g_web_real = 0; hle_clear_system_event(g_ev_web);
     pthread_mutex_unlock(&g_web_mu);
 }
-static void web_wait_end(void) { pthread_mutex_lock(&g_web_mu); while ((g_web_state == 1 || g_web_state == 2)) pthread_cond_wait(&g_web_cv, &g_web_mu); pthread_mutex_unlock(&g_web_mu); }
+static void web_wait_end(void) {   // (the guest core is given up meanwhile: upstream 849c41da)
+    pthread_mutex_lock(&g_web_mu);
+    if (g_web_state == 1 || g_web_state == 2) { dm_thread_native_wait(1); while (g_web_state == 1 || g_web_state == 2) pthread_cond_wait(&g_web_cv, &g_web_mu); dm_thread_native_wait(0); }
+    pthread_mutex_unlock(&g_web_mu);
+}
 
 // The page as a session the game drives while it runs (Super Mario 3D All-Stars' Sunshine: its launcher pause menu, launcher_pause_menu.htdocs, started hidden at boot and shown with
 // Appear when the player suspends; Super Mario 64 imports the same). The SDK's own Start creates a library applet (null read in applet::StartLibraryAppletImmediately)

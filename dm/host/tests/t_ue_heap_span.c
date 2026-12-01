@@ -1,17 +1,19 @@
-// Wwise finds its span header by masking an interior pointer returned from Unreal's heap (#996).
+// Wwise finds its span header by masking an interior pointer returned from Unreal's heap (hle_uemalloc.c align_of; Princess Peach: Showtime!, nxnative #996). Runs on the host's
+// own heap through the platform layer: Apple's malloc zone on the Mac, Scudo on Android (build it with plat_android.c and run it on the phone, docs/agents/06-dev-loop.md)
 #include "../hle_uemalloc.c"
 #include <assert.h>
 
 module_t *g_mod;
 int g_nmod;
 int dm_guest_as_contains(uintptr_t address) { (void)address; return 0; }
+int dm_map_source_overlap(uint64_t addr, uint64_t size, uint64_t *s, uint64_t *n) { (void)addr; (void)size; (void)s; (void)n; return 0; }
 int gate_obs_present(int id) { (void)id; return 0; }
 void gate_obs_set(int id, void (*callback)(uint64_t *, int)) { (void)id; (void)callback; }
 
 int main(void) {
     enum { span = 65536, count = 16 };
     uint8_t *blocks[count];
-    g_zone = malloc_create_zone(0, 0);
+    g_zone = plat_zone_create("t_ue_heap_span");
     assert(g_zone);
     for (unsigned i = 0; i < count; ++i) {
         blocks[i] = m_Malloc(NULL, span + (i % 2) * 4096, (i % 4 < 2) ? 4096 : 0);
@@ -45,11 +47,16 @@ int main(void) {
         large[kept - 1] = 0x77;
         uint8_t *less = m_Realloc(NULL, large, kept, alignment);
         assert(((uintptr_t)less & (span - 1)) == 0 && less[kept - 1] == 0x77);
-        assert(malloc_size(less) < big);
+        assert(plat_malloc_size(less) < big);
         m_Free(NULL, less);
     }
+    // Blocks under 64 KiB keep the alignment they ask for, and no more is promised
+    for (unsigned i = 0; i < count; ++i) {
+        uint8_t *p = m_Malloc(NULL, 4096 + i * 64, i % 2 ? 4096 : 0);
+        assert(((uintptr_t)p & ((i % 2 ? 4096 : 16) - 1)) == 0);
+        m_Free(NULL, p);
+    }
     assert(atomic_load(&g_used) == 0);
-    malloc_destroy_zone(g_zone);
     puts("Unreal virtual-span alignment and realloc contents passed");
     return 0;
 }

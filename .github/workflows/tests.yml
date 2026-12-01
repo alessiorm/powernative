@@ -190,6 +190,11 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: brew install spirv-tools
+      - name: Build the mesh-test translator from source
+        run: |
+          project=dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj
+          dotnet restore "$project" --source https://api.nuget.org/v3/index.json
+          dotnet publish "$project" -c Release --no-restore -o "$RUNNER_TEMP/mesh-test-translator"
       - name: Run the test files
         env:
           DM_GAME: ${{ env.GAME }}   # test_tbdr_budget runs a tool that needs a profile
@@ -199,7 +204,11 @@ jobs:
           failed=0
           for f in dm/tools/tests/test_*.py dm/ios/tests/test_*.py dm/gfx/tests/test_*.py; do
             echo "::group::$f"
-            python -m unittest -v "$f" 2>&1 | tee "logs/$(basename "$f").log" || { echo "::error::$f failed"; failed=1; }
+            xlate="$DMSH_TEST_XLATE"
+            if [ "$f" = dm/gfx/tests/test_dmsh_ampere_mesh.py ]; then
+              xlate="$RUNNER_TEMP/mesh-test-translator/dmsh_xlate"
+            fi
+            DMSH_TEST_XLATE="$xlate" python -m unittest -v "$f" 2>&1 | tee "logs/$(basename "$f").log" || { echo "::error::$f failed"; failed=1; }
             echo "::endgroup::"
           done
           exit $failed
@@ -218,6 +227,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Prepare and compile online dependency sources
+        run: |
+          python3 scripts/fetch_online_deps.py
+          make -C dm/host -f online_deps.mk -j3 online-deps
       - name: Install the selected Xcode's Metal toolchain
         run: xcodebuild -downloadComponent MetalToolchain
       - name: Toolchain (Xcode and the Metal compiler of dmsh_chain.lock)

@@ -29,6 +29,12 @@ final class PickedPath {
         return s.toString();
     }
 
+    /**
+     * The key of a games folder's directory read through the provider (its tree URI and the directory's document ID): the game files of one directory share one
+     * stand-in folder, picked/&lt;this key&gt;/, so the files beside a game are beside its stand-in too (GamesFolders)
+     */
+    static String dirKey(String treeUri, String dirDocumentId) { return key(treeUri + "#" + dirDocumentId); }
+
     /** &lt;app storage&gt;/picked/&lt;key&gt;/&lt;name&gt; */
     static File standIn(File appRoot, String key, String name) { return new File(new File(root(appRoot), key), name); }
 
@@ -47,9 +53,10 @@ final class PickedPath {
     static String nameProblem(String name) {
         if (name == null) return "The file picker gave no name for that file. Pick it from the phone's storage.";
         if (CopyPlan.safeName(name) == null) return "That file's name cannot be used (" + name + ").";
-        if (Nup.extOf(name) == null && Nup.extOf(name.toLowerCase(Locale.ROOT)) != null) return name + ": rename it so that its name ends in \".nup\" or \".nsp\" (lower case), then pick it again.";
-        if (Nup.extOf(name) == null) return name + " is not a .nup or .nsp file. Pick a .nup (or an NSP Box .nsp), or copy a dump folder into the app.";
-        if (name.contains(".nup:") || name.contains(".nsp:")) return name + ": a name with \".nup:\" or \".nsp:\" inside it cannot be told from a package name. Rename it.";
+        if (Nup.extOf(name) == null && Nup.extOf(name.toLowerCase(Locale.ROOT)) != null)
+            return name + ": rename it so that its name ends in \"" + Nup.rightExt(name) + "\" (lower case), then pick it again.";
+        if (Nup.extOf(name) == null) return name + " is not a .nup, .nsp or .nx file. Pick a .nup or an .nx (or an NSP Box .nsp), or copy a dump folder into the app.";
+        if (name.contains(".nup:") || name.contains(".nsp:") || name.contains(".nx:")) return name + ": a name with \".nup:\", \".nsp:\" or \".nx:\" inside it cannot be told from a package name. Rename it.";
         return null;
     }
 

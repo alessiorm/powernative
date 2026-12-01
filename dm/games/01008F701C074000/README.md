@@ -2,6 +2,8 @@
 
 Update 1.1.8 (v327680) over the base game, SDK 16.2.0, NVN. Modules `main`, `subsdk0` (NintendoSDK_movie, unused in play: the USM movies go through CRI Mana's own decoder) and `sdk`, the build Sea of Stars and Super Mario Bros. Wonder 1.0.0 / 1.0.1 ship ([Sea of Stars](../01008C0016544000/README.md)). SEGA and Arzest's 2023 game on Unity 2021.3.25f1 IL2CPP, with CRIWARE (ADX2 sound, USM movies) and FMOD. The standard host and rewriter run this build with no game-specific cut or host change. The profile is the NSP script's provisional one with its names, its category and `stdalloc_cap` ([What it needs](#what-it-needs)). Only the update is registered.
 
+**Android (current): ported from upstream nxnative `b2d46b86d`; not run on Android.** The profile and the notes below are upstream's (seedds/nxnative, commits `b2d46b86d`): their status, measurements and open items are from the Mac, and from the iPhone where they say so. No readiness rows, so the launcher does not list the game as supported on Android. Links to reference entries and notes this tree does not have go to upstream.
+
 On the Mac (2026-11-07, M4 Pro): the logos and the intro movie, the title, save creation, the DLC notices (all nine add-ons are found), Story Mode's character choice and its opening movie, then Bridge Island Act 1 with Sonic: running, jumping, rings, enemies and the stage's scene changes, with sound. It runs at the game's 60 fps (frame time p50 16.7 ms) with no `[RED]` line, no missing shader and about 2.3 GB resident (0.5 GB of Metal allocations). The save loads again in a later run. The IPA is not built.
 
 ## What it needs

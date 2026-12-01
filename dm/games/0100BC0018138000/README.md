@@ -2,6 +2,8 @@
 
 Update 1.0.1 (v65536) over the base game, SDK 14.3.1. Unity 2021.3.15f1 IL2CPP with CRIWARE on NVN. Modules `main`, `subsdk0` (the SDK's movie library) and `sdk`. Plays on the Mac from a fresh save: the opening movie, the title, a new game with its opening cutscene, the first corridor of Bowser's Keep and the first Terrapin battle. That is a short test: the battle was not finished, and the route ran on the provisional profile, which has the same shaders; the registered profile ran a 60 s boot from a fresh save into the opening movie. No game-specific rewriter cut and no host change of its own. iPhone and iPad validation remains open.
 
+**Android (current): ported from upstream nxnative `cc60a0c1d`; not run on Android.** The profile and the notes below are upstream's (seedds/nxnative, commits `cc60a0c1d`, `230fe532f`, `7313ae48a`, `e1285d95f`): their status, measurements and open items are from the Mac, and from the iPhone where they say so. No readiness rows, so the launcher does not list the game as supported on Android. Links to reference entries and notes this tree does not have go to upstream.
+
 ## What it needs
 
 | Setting | Where | Why |
@@ -36,13 +38,13 @@ Update 1.0.1 (v65536) over the base game, SDK 14.3.1. Unity 2021.3.15f1 IL2CPP w
 
 ## Found on this game
 
-- Mushroom Way's battle ground and lower foliage were nearly black, Mario and the UI lit: the baked shadowmask is RGBA4, and its channels read reversed: [RGBA4 textures in Metal's channel order](../../../docs/reference/rendering.md#rgba4-textures-in-metals-channel-order). Checked from a copied save at Mushroom Way: a Goomba battle dark on the host before the fix, lit after it, with an attack played, windowless and muted.
+- Mushroom Way's battle ground and lower foliage were nearly black, Mario and the UI lit: the baked shadowmask is RGBA4, and its channels read reversed: [RGBA4 textures in Metal's channel order](https://github.com/seedds/nxnative/blob/cc60a0c1d749dadfdf6fb052db1b48194f2b95af/docs/reference/rendering.md#rgba4-textures-in-metals-channel-order). Checked from a copied save at Mushroom Way: a Goomba battle dark on the host before the fix, lit after it, with an attack played, windowless and muted.
 - The first NSP script run prebuilt its pipeline archive at the default depth mode: [Offline pipeline archive and profile depth disagree](../../../docs/reference/shaders.md#offline-pipeline-archive-and-profile-depth-disagree). The check boots now set the key.
 - Calls `nvnCommandBufferSetSubpixelPrecisionBias` and `nvnCommandBufferSetConservativeRasterDilate` repeatedly (thousands of times in six minutes) without turning conservative rasterization on, on the route tested: see [Conservative rasterization remains unimplemented](../../../docs/reference/rendering.md#conservative-rasterization-remains-unimplemented).
 
 ## Open
 
-- **Current (2026-11-05):** the translator deletes 20 bindless accesses in 4 shaders (4 pixel; texture2D 20), whose results read 0: `0918eb68f1a71924` `220a6f463d1b1588` `768ad53b637e9686` `8027369dadd26a36`. The cause is not traced, and whether a route reaches them is not known. [Losses a shader build reports](../../../docs/reference/shaders.md#losses-a-shader-build-reports).
+- **Current (2026-11-05):** the translator deletes 20 bindless accesses in 4 shaders (4 pixel; texture2D 20), whose results read 0: `0918eb68f1a71924` `220a6f463d1b1588` `768ad53b637e9686` `8027369dadd26a36`. The cause is not traced, and whether a route reaches them is not known. [Losses a shader build reports](https://github.com/seedds/nxnative/blob/cc60a0c1d749dadfdf6fb052db1b48194f2b95af/docs/reference/shaders.md#losses-a-shader-build-reports).
 - Everything past the first battle's first attack: the rest of the game, party members, a save and its load. This was a short test on purpose.
 - Nobody has watched it in motion or listened to it: the checks are single frames and the log. Sound is checked only in the log (one AudioOut with 6 channels; a few underruns of 5 ms, under the load above). Input has gone only through `DM_CTL`, not a controller or the keyboard.
 - iPhone and iPad runtime validation; no IPA has been built. Memory there is the first thing to watch.

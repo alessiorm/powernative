@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -44,6 +45,24 @@ final class Profile {
     boolean linkPlay;   // game.tsv link_play 1: offer the opt-in phone-to-PC join settings (LinkPlay); absent means no row.
     String cameraAspects = "";   // game.tsv aspect rows (build.gradle aspectsOf): "21:9,4:3", ',' between them; picture shapes the host's own 3D camera patch follows, with no module variant (Game settings › Aspect ratio)
     String variants = "";   // game.tsv variant rows (build.gradle variantsOf): "<name>=<label>", ',' between them; a native 4:3 mod is "43=4:3" (Game settings › Aspect ratio)
+    String variantMods = "";   // the modules each variant row rewrites (build.gradle variantModsOf): "<name>=<module> <module>", ';' between them; "43=main" (VariantState)
+
+    /** The modules the profile's variant of that name rewrites (game.tsv variant row, its second cell), from this APK; empty when the profile has no such variant */
+    List<String> variantModules(String name) {
+        List<String> out = new ArrayList<>();
+        for (String v : variantMods.split(";")) {
+            int eq = v.indexOf('=');
+            if (eq > 0 && v.substring(0, eq).equals(name)) for (String m : v.substring(eq + 1).split(" +")) if (!m.isEmpty()) out.add(m);
+        }
+        return out;
+    }
+
+    /** Whether the host's own camera patch follows a picture of this shape without the module variant (game.tsv aspect rows: the shape itself, or "screen": any shape the host follows),
+     *  so the picture can be shown at that shape when the variant's modules are not in the pack */
+    boolean cameraFollows(String shape) {
+        List<String> rows = Arrays.asList(cameraAspects.split(","));
+        return shape != null && (rows.contains(shape) || rows.contains("screen"));   // "screen": the game.tsv aspect row for any shape (ScreenShape.CHOICE; not named here, the JVM tests build Profile alone)
+    }
 
     /** The variant whose label is w:h (a native aspect mod: "43" for "4:3"), or null when the profile has none */
     String aspectVariant(String label) {
@@ -59,7 +78,7 @@ final class Profile {
     boolean hasResolution() { return resolution.equals("window") || resolution.startsWith("scale:"); }
 
     /**
-     * The host's environment lines for a Game resolution choice (Prefs.WINDOWS: "original", "2560x1440", "1920x1080", "1280x720", "960x540", "848x480"): DM_WINDOW_SIZE=&lt;choice&gt; for a game with
+     * The host's environment lines for a Game resolution choice (Prefs.WINDOWS: "original", "2560x1440", "1920x1080", "1600x900", "1280x720", "960x540", "848x480"): DM_WINDOW_SIZE=&lt;choice&gt; for a game with
      * window_fn rows (its window size) or res_levels rows (a cap on its dynamic resolution); DM_GRAPHICS_SCALE and DM_OPMODE from the choice's graphics_scale row for a game that sizes its scenes by the graphics scale. Such a
      * game has only the few sizes its scales give, so a size choice without a row of its own takes the row of the largest size that fits in it, or the smallest row when none fits (Phone 540p on a game whose
      * smallest is 1280x720); Original without a row sets nothing (the game's own). A row whose scale and mode a larger row also has is a size the scales do not give: it adds
@@ -338,7 +357,7 @@ final class Profile {
     // configurations, hle_render.c; build.gradle resolutionOf: "render:<min output height>:<original WxH>:<render_cfg max_render WxH>:<the game's own pool MiB>:<MiB=WxH>/…:<out_h>",
     // the last three from its rt_pool row, empty without one). Three rows in Game settings and the in-game panel instead of Game resolution ----
 
-    /** The launcher's sizes (Prefs.WINDOWS without Original, here because the JVM test has no Prefs), largest first */
+    /** The launcher's sizes (Prefs.WINDOWS without Original and Phone 900p, here because the JVM test has no Prefs), largest first: a render_cfg game's Resolution rows */
     static final String[] SIZES = {"2560x1440", "1920x1080", "1280x720", "960x540", "848x480"};
     /** The upscaling choices, best first: the render size in percent of the output (DM_RENDER_PCT); 100 is the output itself (the upscaler only anti-aliases) */
     static final int[] RENDER_PCTS = {100, 67, 59, 50, 33};
@@ -522,6 +541,7 @@ final class Profile {
             p.timeOfDay = c.length > 29 && c[29].equals("1");
             p.cheats = c.length > 30 && c[30].equals("1");
             p.mods = c.length > 31 && c[31].equals("1");
+            p.variantMods = c.length > 32 ? c[32] : "";
             out.add(p);
         }
         return Collections.unmodifiableList(out);

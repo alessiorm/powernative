@@ -131,7 +131,7 @@ final class SidePanel extends FrameLayout {
         setVisibility(VISIBLE);
         sheet.setTranslationX(sheet.getLayoutParams().width);
         sheet.animate().translationX(0).setDuration(180).start();
-        post(() -> { if (open && !isInTouchMode()) focusFirst(); });
+        post(() -> { if (open && !touchNav()) focusFirst(); });
         removeCallbacks(tick);
         refresh();
     }
@@ -151,11 +151,12 @@ final class SidePanel extends FrameLayout {
     boolean padKey(KeyEvent e) {
         int k = e.getKeyCode();
         if (k == KeyEvent.KEYCODE_BACK) return false;   // the activity's Back closes the panel
+        padUse();
         boolean press = e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0, up = e.getAction() == KeyEvent.ACTION_UP;
         int dir = PadPanel.ofKey(k);
         if (dir != PadPanel.NONE) { if (press) press(dir); else if (up) release(dir); return true; }
         if (!press) return true;
-        boolean lost = findFocus() == null || isInTouchMode();
+        boolean lost = findFocus() == null || touchNav();
         if (k == back) close();
         else if (k == KeyEvent.KEYCODE_BUTTON_L1 || k == KeyEvent.KEYCODE_BUTTON_R1) { if (lost) ensureFocus(); showTab(PadPanel.tab(tab, k == KeyEvent.KEYCODE_BUTTON_L1 ? -1 : 1, TAB_NAMES.length)); }
         else if (k == confirm || k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) { if (lost) ensureFocus(); else activate(); }   // the first press only shows where the focus is
@@ -165,6 +166,7 @@ final class SidePanel extends FrameLayout {
     /** A controller's sticks and hat while the panel is open: the hat or the left stick as a direction (PadPanel.stick), held like a D-pad key. The game gets none */
     boolean padMotion(MotionEvent e) {
         if (e.getAction() != MotionEvent.ACTION_MOVE) return true;
+        padUse();
         int d = PadPanel.stick(e.getAxisValue(MotionEvent.AXIS_HAT_X), e.getAxisValue(MotionEvent.AXIS_HAT_Y), stickHeld);
         if (d == PadPanel.NONE) d = PadPanel.stick(e.getAxisValue(MotionEvent.AXIS_X), e.getAxisValue(MotionEvent.AXIS_Y), stickHeld);
         if (d != stickHeld) {
@@ -193,7 +195,7 @@ final class SidePanel extends FrameLayout {
     /** One step: left / right on a slider or a radio group change it, otherwise the focus moves to the nearest row that way (the ScrollView keeps it in sight) */
     private void move(int dir) {
         View f = findFocus();
-        if (f == null || isInTouchMode()) { ensureFocus(); return; }
+        if (f == null || touchNav()) { ensureFocus(); return; }
         if (dir == PadPanel.LEFT || dir == PadPanel.RIGHT) {
             int code = dir == PadPanel.LEFT ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT;
             if (f instanceof SeekBar) { f.onKeyDown(code, new KeyEvent(KeyEvent.ACTION_DOWN, code)); return; }   // its own step, as the user's change (keyProgressIncrement)
@@ -201,7 +203,7 @@ final class SidePanel extends FrameLayout {
         }
         int fd = dir == PadPanel.UP ? View.FOCUS_UP : dir == PadPanel.DOWN ? View.FOCUS_DOWN : dir == PadPanel.LEFT ? View.FOCUS_LEFT : View.FOCUS_RIGHT;
         View n = f.focusSearch(fd);
-        if (n != null && inside(n)) n.requestFocus();
+        if (n != null && inside(n)) focusOn(n);
         else if (fd == View.FOCUS_UP || fd == View.FOCUS_DOWN) scroll.smoothScrollBy(0, (fd == View.FOCUS_UP ? -1 : 1) * scroll.getHeight() / 3);   // the notes past the last row
     }
 
@@ -234,7 +236,7 @@ final class SidePanel extends FrameLayout {
     private void ensureFocus() {
         if (!open) return;
         View f = findFocus();
-        if (f != null && !isInTouchMode()) return;
+        if (f != null && !touchNav()) return;
         View t = tabs.getChildAt(tab);
         if (t == null && tabs.getChildCount() > 0) t = tabs.getChildAt(0);
         if (t != null) t.requestFocusFromTouch();
@@ -243,13 +245,39 @@ final class SidePanel extends FrameLayout {
     private void focusFirst() {
         java.util.ArrayList<View> l = box.getFocusables(View.FOCUS_FORWARD);
         View f = l.isEmpty() ? (tabs.getChildCount() > 0 ? tabs.getChildAt(0) : null) : l.get(0);
-        if (f != null) f.requestFocus();
+        if (f != null) focusOn(f);
+    }
+    private void focusOn(View v) { v.requestFocus(); }
+
+    // A controller is in use in the panel (padNav, touchNav): set by its keys and its sticks and hat (padUse), cleared by a touch. Android's touch mode alone does
+    // not say it: only keys end touch mode, and stick or hat motion (the left stick; the AYN Thor's controller's D-pad hat) leaves the window in it, where
+    // requestFocusFromTouch cannot end it either (Android 13: the window manager refuses the change). The panel took every such move for a touch user's and
+    // put the focus back on the section's first row, and a row that is not focusable in touch mode refused the focus. So while a controller is in use, the
+    // section's focusable rows are made focusable in touch mode too (padRows), and a touch puts them back before it reaches them, so a tap still clicks at once
+    private boolean padNav;
+    private final java.util.ArrayList<View> padMade = new java.util.ArrayList<>();
+    private boolean touchNav() { return isInTouchMode() && !padNav; }
+    private void padUse() {
+        padNav = true;
+        if (isInTouchMode()) padRows(box);   // (each time: a section adds rows as its choices change; one already made is passed over)
+    }
+    private void padRows(View v) {
+        if (v.isFocusable() && !v.isFocusableInTouchMode()) { v.setFocusableInTouchMode(true); padMade.add(v); }
+        if (v instanceof android.view.ViewGroup) { android.view.ViewGroup g = (android.view.ViewGroup) v; for (int i = 0; i < g.getChildCount(); i++) padRows(g.getChildAt(i)); }
+    }
+    private void padRowsOff() {
+        for (View v : padMade) v.setFocusableInTouchMode(false);
+        padMade.clear();
+    }
+    @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN && padNav) { padNav = false; padRowsOff(); }
+        return super.dispatchTouchEvent(e);
     }
 
     /** The focus frame: a cyan outline on the focused row of the panel (not in touch mode, where nothing has the focus) */
     private void focusMoved(View old, View now) {
         if (lit != null) { lit.setForeground(null); lit = null; }
-        if (now == null || !inside(now) || isInTouchMode()) return;
+        if (now == null || !inside(now) || touchNav()) return;
         float dp = getResources().getDisplayMetrics().density;
         now.setForeground(Switch2PanelStyle.focusFrame(dp));
         lit = now;
@@ -270,7 +298,7 @@ final class SidePanel extends FrameLayout {
             return true;
         });
         Button no = d.getButton(AlertDialog.BUTTON_NEGATIVE);
-        if (no != null && !isInTouchMode()) no.requestFocus();
+        if (no != null && !touchNav()) focusOn(no);
         return d;
     }
 
@@ -289,7 +317,7 @@ final class SidePanel extends FrameLayout {
         look();
         Switch2PanelStyle.polishBox(box, getResources().getDisplayMetrics().density);
         scroll.scrollTo(0, 0);
-        if (!isInTouchMode()) focusFirst();
+        if (!touchNav()) focusFirst();
         refresh();
     }
 
@@ -441,7 +469,7 @@ final class SidePanel extends FrameLayout {
             box.addView(DrsSlider.view(act, Prefs.drs(act, game()), drsHead::setText, i -> { Prefs.drs(act, game(), i); Native.drsSet(Prefs.DRS[i][0], Prefs.DRS[i][1]); }));
         } else resolutionRows();   // every other game: the same place, its overlay steps or a note that it has none
 
-        lsfgNow = Lsfg.rows(act, box, "", () -> { Lsfg.push(act); refresh(); });
+        lsfgNow = Lsfg.rows(act, box, "", () -> { Lsfg.push(act, game()); refresh(); }, game());   // the running game's own setting from now on (Settings' stays the default of the others)
 
         Profile prof = Profile.of(game());
         if (prof != null) {
@@ -565,7 +593,7 @@ final class SidePanel extends FrameLayout {
         note("Some games change their resolution or controls when docked.");
 
         head(Tx.s(R.string.settings_overlay));
-        Overlay.rows(act, box, null);
+        Overlay.rows(act, box, null, game());   // the running game's own overlay from now on
     }
 
     /** Controls: Player 1, the on-screen controls, rumble, the phone's Motion sensitivity and the Button mapping shortcut */
@@ -628,15 +656,16 @@ final class SidePanel extends FrameLayout {
         head(Tx.s(R.string.game_shaders));
         layerNow = note(((GameActivity) act).layerLine());
         note(Tx.s(R.string.game_shaders_the_game_lacks_are_3));
-        Button lab = row(ID_LABEL, Tx.s(R.string.game_building_shaders_label), Overlay.labelChoices()[Prefs.layerLabel(act)]);   // Off / the count / the words: takes effect at the label's next update
+        Button lab = row(ID_LABEL, Tx.s(R.string.game_building_shaders_label), Overlay.labelChoices()[Prefs.layerLabel(act, game())]);   // Off / the count / the words: takes effect at the label's next update
         lab.setOnClickListener(v -> padDialog(new AlertDialog.Builder(act).setTitle(Tx.s(R.string.game_building_shaders_label))
-                .setSingleChoiceItems(Overlay.labelChoices(), Prefs.layerLabel(act), (d, w) -> { Prefs.layerLabel(act, w); d.dismiss(); restyle(ID_LABEL); })
+                .setSingleChoiceItems(Overlay.labelChoices(), Prefs.layerLabel(act, game()), (d, w) -> { Prefs.layerLabel(act, game(), w); d.dismiss(); restyle(ID_LABEL); })   // the running game's own label from now on
                 .setNegativeButton(Tx.s(R.string.common_cancel), null).show()));
     }
 
-    /** General: the panel's own look, Pause, Stop and Back to the game */
+    /** General: volume, the panel's own look, Pause, Stop and Back to the game */
     private void general() {
         note(Tx.s(R.string.game_the_game_runs_on_behind));
+        volumeRow();
         panelRows();
         cheatRows();
         shaderRows();
@@ -840,6 +869,15 @@ final class SidePanel extends FrameLayout {
         note(live ? Tx.s(R.string.game_fit_keeps_shape_note)
                 : Tx.s(R.string.game_applies_at_the_next_start));
         rows.position(box);
+    }
+
+    /** App-wide output gain (Prefs.volume -> Native.audioVolume), live and saved for this game. */
+    private void volumeRow() {
+        String label = Tx.s(R.string.common_volume);
+        TextView volHead = head(label);
+        box.addView(StepSlider.view(act, label, AppVolume.names(), AppVolume.stepOf(Prefs.volume(act, game())),
+                AppVolume.label(AppVolume.MIN), AppVolume.label(AppVolume.MAX), volHead::setText,
+                i -> { int pct = AppVolume.pctOfStep(i); Prefs.volume(act, game(), pct); Native.audioVolume(AppVolume.gain(pct)); }));
     }
 
     /** The panel itself: its size (width, row height) and its text size, for every game, applied at once */

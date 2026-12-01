@@ -64,8 +64,8 @@ To enroll a cut for any game's own module:
 ### Function-matched ordinary stubs
 
 - **Symptom:** a local timing correction needs extra instructions, but declaring a frame-step state page would also change the host's pacing for a game with a native engine frame-rate setting.
-- **Fix:** `MATCH_STUBS = {module: [rule, ...]}` in a profile's `patches.py` uses the same complete-function or import-anchored matching as `MATCH_FRAME_STEP`, with `ctx.base`, `others` and `found`, and the ordinary `STUBS` emit/site/put/address operations. It allocates no frame-step state page. `ctx.address(adrp, low=None)` derives a data address from the original instructions, accepting an explicit low-instruction offset for interleaved ADRP/load pairs and checking their register relationship. Missing or ambiguous matches install no stub. A rule's optional `fps_required=True` keeps native engine frame targets disabled unless the stub sets `ctx.fps_ready=True` after installing its complete correction: fixups record `NATIVE_FPS_BLOCKED`, and `hle_fpslock.c` leaves the game's own limits. This also applies when a required companion function cannot be found.
-- **Found on:** Xenoblade Chronicles X: Definitive Edition (`0100453019AA8000`, no profile in this tree): its camera's per-update angular gain must use elapsed time before its native interval can safely select 60 fps.
+- **Fix:** `MATCH_STUBS = {module: [rule, ...]}` in a profile's `patches.py` uses the same complete-function (with optional `called_by` for a short ambiguous callee) or import-anchored matching as `MATCH_FRAME_STEP`, with `ctx.base`, `others` and `found`, and the ordinary `STUBS` emit/site/put/address operations. It allocates no frame-step state page. `ctx.address(adrp, low=None)` derives a data address from the original instructions, accepting an explicit low-instruction offset for interleaved ADRP/load pairs and checking their register relationship. Missing or ambiguous matches install no stub. A rule's optional `fps_required=True` keeps native engine frame targets disabled unless the stub sets `ctx.fps_ready=True` after installing its complete correction: fixups record `NATIVE_FPS_BLOCKED`, and `hle_fpslock.c` leaves the game's own limits. This also applies when a required companion function cannot be found.
+- **Found on:** Xenoblade Chronicles X: Definitive Edition (`0100453019AA8000`, no profile in this tree): its camera's per-update angular gain must use elapsed time before its native interval can safely select 60 fps; `called_by` on [FINAL FANTASY TACTICS - The Ivalice Chronicles](../../dm/games/010038B015560000/README.md): its job pool's 8-byte signal wrapper is found through its one caller (upstream nxnative 5e098c8c2).
 - **Check:** patch registry/site checks, interleaved address decoding, the native frame-limit block test, and the game's matched base/update rewrites.
 
 ### A frame step state page where the patch area starts
@@ -569,6 +569,13 @@ To enroll a cut for any game's own module:
 
 ## Relocations and module layout
 
+### Gate tables grow with the loaded modules
+
+- **Symptom:** `FATAL gate overflow` while loading rewritten modules, before the game starts.
+- **Cause:** the host used one fixed 32,768-slot hash table for every NSO and preloaded NRO, and stopped once their combined gate count exceeded 8,192. A module can fit by itself while the collection does not. The limit is in the host's dispatch index, not the rewriter's patch area.
+- **Fix:** `hle.c` grows and rehashes the index during `load_modules`, keeping its load factor at most one quarter. All NRO gates are registered during preload too; runtime NRO load/unload only relocates the already mapped modules. Guest dispatch reads the completed table without locks or allocations. Duplicate-address and unknown-gate checks remain in place.
+- **Found on:** [Assassin's Creed III Remastered startup report, issue #3118](https://github.com/seedds/nxnative/issues/3118). The capacity failure is reproduced with synthetic gates; the game's boot and rendering remain unvalidated.
+
 ### Packed relative relocations (DT_RELR)
 
 - **Symptom:** every pointer in `.data` / the GOT is a module offset, crashes everywhere.
@@ -592,6 +599,14 @@ To enroll a cut for any game's own module:
 - **Fix:** `patch_nso.py` scans code ranges in 1 MB pieces and distributes spin candidates across forked workers. Each pool inherits the image and analysis state at that pass; workers return addresses, and the parent rebuilds accepted spin regions in address order before emitting patches. SIGTERM exits through Python's cleanup so the pool terminates and joins its children. `DM_REWRITE_J` must be a positive integer (`1` runs serially), checked before loading modules; the NSP script honours an explicit value and otherwise chooses its budget from the core and module counts. These changes apply to every NSO and NRO; patch selection and runtime semantics stay the same.
 - **Found on:** [Breath of the Wild](../../dm/games/01007EF00011E000/README.md#found-on-this-game).
 - **Check:** synthetic tests cover SIGTERM during active pool jobs, invalid counts and explicit worker limits through the packing script. The original speed measurements and module comparisons are in [PR #761](https://github.com/seedds/nxnative/pull/761); their timings are contributor measurements, not local regression results. Local game validation is recorded in Breath of the Wild's note; other games and NROs have no new local runtime validation here.
+
+### Spin-wait search memory bounded
+
+- **Symptom:** the rewrite step's memory keeps growing in `find_spin_regions` and the rewrite does not finish. EA SPORTS FC 27 1.8e's `main` (185 MB of text) passed 24 GB with `DM_REWRITE_J=1` (upstream, reported in [nxnative PR #3234](https://github.com/seedds/nxnative/pull/3234)); on a phone, capstone ran out of memory (`CS_ERR_MEM`) on Mario Kart World's `main`.
+- **Cause:** `spin_ins` kept every decoded instruction (0.5–2.6 KB each with capstone details) in `spin_dec` for the whole search, per forked worker, although `find_spin_regions` strides heads by `8 * WORKERS`, so heads hardly share decodes. `spin_region` also called `spin_lock(T)` (decoding 6 instructions) before the `DATA_BLOCKS` and `spin_quick(T, hi)` checks refused a head (44% of 931,397 heads on FC 27 1.8d `main`), and `spin_lock(a)` decoded 6 instructions before checking `a`'s mnemonic.
+- **Fix:** `spin_region` checks `DATA_BLOCKS` and `spin_quick(T, hi)` before decoding anything, `spin_lock(a)` decodes the following instructions only when `a`'s mnemonic can start a lock or test sequence, and `spin_dec` is emptied for each head (Banana Native already emptied it at each head's start; it is now also emptied in a `finally` after the head, so a refused head leaves nothing). The cache holds at most the ~135 instructions in `[T - 4, hi + 20]` of the head being analysed; returned regions keep the instruction objects they need and `spin_emit` decodes nothing. `find_spin_regions` drops a head whose region comes back empty. This holds for every NSO and NRO; the rewrite output is unchanged.
+- **Found on:** [EA SPORTS FC 27](../../dm/games/0100C49025D3E000/README.md#found-on-this-game) 1.8e.50bc (upstream).
+- **Check:** `test_spin_waits.py` (the cache empty after found and refused heads, no decodes for a head `spin_quick` refuses, no lookahead for an instruction that cannot start a lock). Upstream: on a 1/64 worker slice of FC 27 1.8d `main` (14,554 heads) decodes dropped 39% and time 30% with the same spin regions, and a full rewrite of that `main` peaked at 2.20 GiB. Here: Orbitals' `main`, `subsdk0` and `sdk` (`--target android`) rewritten byte-identically with the rewriter before and after the change (every output file but `build_src.sha256`).
 
 ### A pool's shutdown hangs on a worker that has just started
 

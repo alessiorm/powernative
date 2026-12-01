@@ -27,12 +27,13 @@
 // ---- Object file conventions ----
 // The tables are ELF sections; the linker bounds each by __start_<name> / __stop_<name>. Weak: an image without the section has none
 #define TABLE(n) extern const char __start_##n[] __attribute__((weak, visibility("hidden"))), __stop_##n[] __attribute__((weak, visibility("hidden")));
-TABLE(swhle) TABLE(swforce) TABLE(swnvn)
+TABLE(swhle) TABLE(swforce) TABLE(swnvn) TABLE(swsf)
 const void *plat_table(const char *name, unsigned long *size) {
     const char *b = NULL, *e = NULL;
     if (!strcmp(name, "swhle")) { b = __start_swhle; e = __stop_swhle; }
     else if (!strcmp(name, "swforce")) { b = __start_swforce; e = __stop_swforce; }
     else if (!strcmp(name, "swnvn")) { b = __start_swnvn; e = __stop_swnvn; }
+    else if (!strcmp(name, "swsf")) { b = __start_swsf; e = __stop_swsf; }
     *size = b && e > b ? (unsigned long)(e - b) : 0;
     return *size ? b : NULL;
 }
@@ -245,6 +246,24 @@ void plat_thread_stack(uint64_t *top, uint64_t *size) {
     if (!pthread_getattr_np(pthread_self(), &a)) { pthread_attr_getstack(&a, &lo, &n); pthread_attr_getguardsize(&a, &g); pthread_attr_destroy(&a); }
     if (g < n) { lo = (char *)lo + g; n -= g; }
     *top = (uint64_t)(uintptr_t)lo + n; *size = n;
+}
+
+// The end of the user address space: arm64 Linux gives a process 39 or 48 bits (the kernel's VA_BITS), and Bionic exports no constant for it. The stack and the
+// top-down mmap area sit just under that end, so the smallest power of two above the highest mapping in /proc/self/maps is the limit. Read once
+uint64_t plat_va_limit(void) {
+    static _Atomic uint64_t lim;
+    uint64_t v = atomic_load_explicit(&lim, memory_order_relaxed);
+    if (v) return v;
+    uint64_t top = 0; char line[512];
+    FILE *f = fopen("/proc/self/maps", "re");
+    if (f) {
+        while (fgets(line, sizeof line, f)) { unsigned long long lo, hi; if (sscanf(line, "%llx-%llx", &lo, &hi) == 2 && hi > top) top = hi; }
+        fclose(f);
+    }
+    v = top > (1ull << 39) ? 1ull << 48 : 1ull << 39;   // (nothing read: the smaller one, which every arm64 kernel has)
+    while (v < top && v < (1ull << 52)) v <<= 1;
+    atomic_store_explicit(&lim, v, memory_order_relaxed);
+    return v;
 }
 
 // Suspension without ptrace: a real-time signal stops the thread in its handler, which saves the registers from its ucontext and waits on a futex until the resume. One thread at a time
@@ -472,6 +491,19 @@ int plat_clone_tree(const char *from, const char *to) {
 }
 static int swap_rm_cb(const char *p, const struct stat *st, int f, struct FTW *w) { (void)st; (void)f; (void)w; return remove(p); }
 static int swap_rm_tree(const char *p) { return nftw(p, swap_rm_cb, 16, FTW_DEPTH | FTW_PHYS); }
+// Every file and folder of a tree on the storage (fsync). plat_clone_tree's copy leaves its data in the page cache, so a swap, or the journal marker
+// that rolls it forward, could reach the storage before the files it brings in: a phone that rebooted seconds after a save came back with that save's files empty
+// or zeroed, and the game started over (found in Peanuts Native). A save commit has synced its new version already (hle_fs.c sync_tree), so this finds
+// its files clean; the save cloud's pull (save_sync.c), which unpacks into a folder and swaps it in, had no sync. An error is returned, not skipped: the caller
+// then leaves b as it is
+static int swap_sync_cb(const char *p, const struct stat *st, int f, struct FTW *w) {
+    (void)st; (void)w; if (f != FTW_F && f != FTW_D && f != FTW_DP) return 0;
+    int fd = open(p, O_RDONLY | O_CLOEXEC | (f == FTW_F ? 0 : O_DIRECTORY)); if (fd < 0) return -1;
+    int r = fsync(fd), e = errno; close(fd);
+    if (r && (e == EINVAL || e == EROFS || e == ENOSYS || e == ENOTSUP)) r = 0;   // a filesystem without fsync for this kind of file (nothing more can be done there)
+    errno = e; return r;
+}
+static int swap_sync_tree(const char *p) { return nftw(p, swap_sync_cb, 16, FTW_DEPTH | FTW_PHYS); }
 // RENAME_EXCHANGE where the filesystem has it (app-private ext4/f2fs). Shared storage (/sdcard, a FUSE mount) answers EINVAL, and renaming a DIRECTORY there costs
 // about 1.2 s each (measured on the phone; a file rename is 10 ms), so three directory renames made a commit take 4 s. There b is brought to a's content by FILE
 // operations under a roll-forward journal instead: marker b.pend1 (holds a's path) is written once a is complete; stage 1 deletes what b has and a lacks; b.pend2
@@ -511,7 +543,7 @@ static int swap_marker(const char *m, const char *a) {
 }
 // The folder holding b synced: a marker's unlink is on the storage before the stage it guards runs
 static void swap_dir_sync(const char *b) {
-    char d[4200]; snprintf(d, sizeof d, "%s", b); char *s = strrchr(d, '/'); if (s) { if (s == d) s[1] = 0; else *s = 0; } else strcpy(d, ".");
+    char d[4200]; snprintf(d, sizeof d, "%s", b); char *s = strrchr(d, '/'); if (s) { if (s == d) s[1] = 0; else *s = 0; } else memcpy(d, ".", 2);
     int fd = open(d, O_RDONLY | O_DIRECTORY | O_CLOEXEC); if (fd >= 0) { fsync(fd); close(fd); }
 }
 // Whether a folder holds a file anywhere below it (folders alone do not count): stage 2 leaves a as empty folders
@@ -536,10 +568,12 @@ static int swap_apply(const char *a, const char *b, int stage1) {
     } else if (unlink(m1) && errno != ENOENT) return -1;   // recovery from .pend2: a .pend1 beside it (a stop between writing .pend2 and unlinking .pend1) goes first
     swap_dir_sync(b);
     if (swap_stage2(a, b)) return -1;
-    unlink(m2); return 0;
+    swap_sync_tree(b);   // stage 2's renames on the storage before .pend2 goes; b is the new version already, so a failure here is not the swap's
+    unlink(m2); swap_dir_sync(b); return 0;   // and .pend2's unlink
 }
 int plat_rename_swap(const char *a, const char *b) {
-    if (!syscall(SYS_renameat2, AT_FDCWD, a, AT_FDCWD, b, 2 /* RENAME_EXCHANGE */)) return 0;
+    if (swap_sync_tree(a)) return -1;   // a's files on the storage before anything points at them
+    if (!syscall(SYS_renameat2, AT_FDCWD, a, AT_FDCWD, b, 2 /* RENAME_EXCHANGE */)) { swap_dir_sync(b); return 0; }   // the exchange too
     if (errno != EINVAL && errno != ENOSYS && errno != EXDEV && errno != ENOTSUP) return -1;
     char m1[4200]; if (snprintf(m1, sizeof m1, "%s.pend1", b) >= (int)sizeof m1) { errno = ENAMETOOLONG; return -1; }
     if (swap_marker(m1, a)) return -1;                                  // from here on the commit is rolled forward, also after a crash
@@ -556,8 +590,8 @@ static int swap_marker_ok(const char *a, const char *b) {
     char pa[4096], pb[4096], ra[PATH_MAX], rb[PATH_MAX];
     snprintf(pa, sizeof pa, "%.*s", sa ? (int)(sa - a) : 1, sa ? a : ".");
     snprintf(pb, sizeof pb, "%.*s", sb ? (int)(sb - b) : 1, sb ? b : ".");
-    if (!pa[0]) strcpy(pa, "/");
-    if (!pb[0]) strcpy(pb, "/");
+    if (!pa[0]) memcpy(pa, "/", 2);
+    if (!pb[0]) memcpy(pb, "/", 2);
     return realpath(pa, ra) && realpath(pb, rb) && !strcmp(ra, rb);
 }
 // At mount, before the save folder b is used: finishes a swap a crash interrupted. The rules match SaveStore.recover (the launcher's side of the same journal): an empty marker

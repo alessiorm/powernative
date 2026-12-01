@@ -78,7 +78,7 @@ class GameNotes(unittest.TestCase):
         self.assertTrue(profiles)
         for g in profiles:
             self.assertTrue((games / g / 'README.md').is_file(), f'dm/games/{g} has no README.md (its game note)')
-            if re.search(r'^program_of\t', (games / g / 'game.tsv').read_text(), re.M): continue   # a program of a game of several programs: packed with its first program, whose row it is
+            if re.search(r'^program_of\t', (games / g / 'game.tsv').read_text(encoding='utf-8'), re.M): continue   # a program of a game of several programs: packed with its first program, whose row it is
             self.assertIn((g, g), rows, f'dm/games/{g} has no row in the games table of dm/games/README.md')
         for g, _ in rows:
             self.assertIn(g, profiles, f'the games table lists {g}, which has no profile')
@@ -92,6 +92,10 @@ class SymptomIndex(unittest.TestCase):
 class PatchIndex(unittest.TestCase):
     def test_index_is_current(self):
         self.assertEqual(docs_patches.OUT.read_text(), docs_patches.page(), 'docs/agents/game-patches.md is out of date: run dm/tools/docs_patches.py')
+
+    def test_switches_cover_header_and_header_one(self):
+        keys = {k for k, _, _ in docs_patches.switches(docs_patches.games())}
+        self.assertLessEqual({'op_mode', 'fps_target', 'tex_flush_upload', 'tex_copy_staging'}, keys)
 
 
 class Gallery(unittest.TestCase):

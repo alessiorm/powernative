@@ -2,6 +2,8 @@
 
 Base game 1.0.0 (v0), SDK 4.5.0, NVN (126 shaders, BNSH files). Modules `main`, `subsdk0` (the SDK's movie library) and `sdk`. Capcom's 2017 remaster of the PS2 game, with CRIWARE sound (ADX2 `.acf` / `.afs2`) and CRI USM movies. The standard host and rewriter run this build with no game-specific fix: no shader overrides, rewriter cuts or host changes. The profile is the NSP script's provisional one, unchanged apart from its names and `pad_layout` ([What it needs](#what-it-needs)). Only the base game is registered.
 
+**Android (current): ported from upstream nxnative `248bb9596`; not run on Android.** The profile and the notes below are upstream's (seedds/nxnative, commits `248bb9596`, `b4318c7a4`): their status, measurements and open items are from the Mac, and from the iPhone where they say so. No readiness rows, so the launcher does not list the game as supported on Android. Links to reference entries and notes this tree does not have go to upstream.
+
 On the Mac (2026-11-06, M4 Pro): the logos, the Joy-Con notice, the intro movie, the attract demo, the title, save creation, New Game, the whole prologue scroll and its in-engine cutscenes (Kamiki, Nagi and Orochi, Sakuya and Issun), then first control of Amaterasu at the Konohana shrine, with movement, the camera and sound. It ran at the game's own 30 fps (frame time p50 33.33 ms, GPU p50 7 ms at 1080p) with no `[RED]` line, no missing shader and a footprint of about 1.7 GB. A 10-minute and a 21-minute run ended at their time limit or when the window closed, with no crash. The IPA is not built.
 
 ## What it needs
@@ -32,7 +34,9 @@ On the Mac (2026-11-06, M4 Pro): the logos, the Joy-Con notice, the intro movie,
 
 ## Found on this game
 
-Nothing new: it runs on mechanisms found on other games, SDK 4.5.0's NVN, movie library and services included ([DARK SOULS: REMASTERED](../01004AB00A260000/README.md) and [SteamWorld Heist: Ultimate Edition](../010016100A186000/README.md) share the SDK).
+It runs on mechanisms found on other games, SDK 4.5.0's NVN, movie library and services included ([DARK SOULS: REMASTERED](../01004AB00A260000/README.md) and [SteamWorld Heist: Ultimate Edition](../010016100A186000/README.md) share the SDK).
+
+- **Pipeline archive keys name a library by its bytes** (resolved): which vertex library its prewarm took varied between starts, so 2 to 8 bases were compiled again at some starts; `a7537d4f1786cfda` and `b555f7058434e1fa` are one library: [rendering.md](https://github.com/seedds/nxnative/blob/248bb9596daea3b2ac461b14ac21006f8dce51bc/docs/reference/rendering.md#bases-of-byte-identical-libraries-compiled-again-at-every-start).
 
 ## Open
 

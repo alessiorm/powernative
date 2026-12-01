@@ -38,7 +38,7 @@ sys_resource	0x1e00000
 # 60 fps (30 on the Switch): the host writes rhi.SyncInterval 1 and GEngine->FixedFrameRate 60 (dm/tools/ue_fixed_rate.py), which the engine steps the battles by; see the note's Frame rate
 fps_target	60
 # 120 on the Mac when chosen: under test (the note's Frame rate)
-fps_max	120
+# fps_max 120 (upstream: the Mac's 120 fps option) is left out: this tree has no such key and offers no 120 fps on Android
 
 # ---- Input ----
 # a 3D arena whose camera follows the fight, many buttons (D-pad, both sticks)

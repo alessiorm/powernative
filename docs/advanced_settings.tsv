@@ -1,6 +1,7 @@
 # One row for each row of docs/env_switches.tsv (dm/tools/advanced_switches.py writes and checks it; the columns are described there). The launcher shows the
 # friendly and advanced rows in Settings > Advanced and on each game's page; developer rows are behind "Show developer options"; internal rows are never shown.
 name	tier	area	label	try_if	type	choices	default	scope	warn	owner	profile_key	games	fixes	reason	live
+DMSH_VK_ABSENT_FILE	developer	Diagnostics			text			both							
 DMSH_VK_BATCH	developer	Packing			text			both							
 DMSH_VK_DELTA_FROM	developer	Diagnostics			text			both							
 DMSH_VK_KEEP	developer	Packing			text			both							
@@ -11,6 +12,7 @@ DMSH_VK_REQUIRE_ALL	developer	Packing			text			both
 DMSH_VK_RESULTS	developer	Diagnostics			text			both							
 DMSH_VK_XLATE_J	developer	Packing			text			both							
 DM_AB	developer	Diagnostics			text			both							
+DM_ALBUM_DIR	internal	Game			text			both						set by the launcher	
 DM_ALIAS_SIZE	internal	Diagnostics			text			both						Mac or iOS only	
 DM_ALIAS_WINDOWS	developer	Diagnostics			text			both							
 DM_ALLOW_OTHER_METAL	internal	Game			text			both						Mac or iOS only	
@@ -25,11 +27,11 @@ DM_AUDIO_FEED	developer	Audio			text			both
 DM_AUDIO_MUTE	internal	Audio			text			both						Mac or iOS only	
 DM_AUDIO_STALL_MS	developer	Diagnostics			text			both							
 DM_AUDREN_TRACE	developer	Diagnostics			text			both							
-DM_AUDREN_WAIT	developer	Audio			text			both							
 DM_AV1_DAV1D	developer	Diagnostics			text			both							
 DM_AV1_DAV1D_FP	developer	Game			text			both							
 DM_AV1_MC_FAIL	developer	Diagnostics			text			both							
 DM_AV1_RGBA_EARLY	developer	Game			text			both							
+DM_BCAT_DIR	developer	Diagnostics			text			both							
 DM_BOOTPROF	internal	Diagnostics			text			both						Mac or iOS only	
 DM_BUILD_COMMIT	developer	Diagnostics			text			both							
 DM_BUNDLE_ID	internal	Game			text			both						Mac or iOS only	
@@ -71,7 +73,7 @@ DM_ENTITLEMENTS	developer	Diagnostics			text			both
 DM_ENV_FILE	developer	Diagnostics			text			both							
 DM_ENV_FILE_KEYS	internal	Input			text			both						Mac or iOS only	
 DM_ENV_LAUNCH_KEYS	internal	Input			text			both						Mac or iOS only	
-DM_EXEC_OUT	internal	Diagnostics			text			both						Mac or iOS only	
+DM_EXEC_OUT	internal	Game			text			both						set by the launcher for a program switch	
 DM_FASTBOOT	developer	Game			text			both							
 DM_FD_LOG	developer	Diagnostics			text			both							
 DM_FIXED_TIME	developer	Game			text			both							
@@ -144,7 +146,7 @@ DM_KBD_PLAYER	internal	Game			text			both						Mac or iOS only
 DM_KEYS	developer	Input			text			both							
 DM_LANG	advanced	Game	Game language		toggle			game		Game settings > Game language					
 DM_LAUNCHER	internal	Game			text			both						Mac or iOS only	
-DM_LAUNCH_PARAM	developer	Diagnostics			text			both							
+DM_LAUNCH_PARAM	internal	Game			text			both						set by the launcher for a program switch	
 DM_LINK_VTICK	internal	Game			text			both						Mac or iOS only	
 DM_LOADHASH	developer	Diagnostics			text			both							
 DM_LONGFRAME	developer	Diagnostics			text			both							
@@ -340,6 +342,9 @@ DM_NVN_ZBLOCK	developer	Diagnostics			text			both
 DM_NVN_ZSKIP	developer	Graphics			text			both							
 DM_OE_SCRIPT	developer	Diagnostics			text			both							
 DM_ONLINE	developer	Game			text			both							
+DM_ONLINE_DIR	developer	Diagnostics			text			both							
+DM_ONLINE_HOSTS	developer	Game			text			both							
+DM_ONLINE_HTTP	developer	Diagnostics			text			both							
 DM_OODLE_ADB	developer	Packing			text			both							
 DM_OODLE_ADB_DIR	developer	Packing			text			both							
 DM_OODLE_ADB_FORWARD	developer	Packing			text			both							
@@ -400,7 +405,7 @@ DM_PRESENT_LATENCY	developer	Performance			text			both
 DM_PRESENT_LINK	developer	Performance			text			both							
 DM_PRESENT_SNAP	developer	Performance			text			both							
 DM_PRESENT_UPSCALE	internal	Performance			text			both						Mac or iOS only	
-DM_PREV_PROGRAM	developer	Memory			text			both							
+DM_PREV_PROGRAM	internal	Game			text			both						set by the launcher for a program switch	
 DM_PROBE	internal	Diagnostics			text			both						Mac or iOS only	
 DM_PROBE_ALL	developer	Diagnostics			text			both							
 DM_PROBE_DUMP	developer	Diagnostics			text			both							
@@ -416,8 +421,8 @@ DM_PROBE_LIVE	developer	Diagnostics			text			both
 DM_PROBE_POLL	developer	Diagnostics			text			both							
 DM_PROBE_WATCH	developer	Diagnostics			text			both							
 DM_PROBE_X2	developer	Diagnostics			text			both							
-DM_PROGRAM	developer	Memory			text			both							
 DM_PROGRAMS	internal	Diagnostics			text			both						Mac or iOS only	
+DM_PROGRAM	internal	Game			text			both						set by the launcher for a program switch	
 DM_PROGRAM_ID	developer	Memory			text			both							
 DM_PSO_ARCHIVE	internal	Diagnostics			text			both						Mac or iOS only	
 DM_PSO_BUNDLE	internal	Diagnostics			text			both						Mac or iOS only	
@@ -440,6 +445,7 @@ DM_QOS_EDGES	developer	Game			text			both
 DM_QOS_MAP	developer	Game			text			both							
 DM_REC	developer	Diagnostics			text			both							
 DM_REGIONS	developer	Diagnostics			text			both							
+DM_RELAUNCH	internal	Game			text			both						set by the launcher for a program switch	
 DM_RENDER_PCT	friendly	Graphics	Render size	the picture is too soft (raise it) or the game is too slow (lower it)	choice	33 %=33;50 %=50;59 %=59;67 %=67;100 %=100	50 %	game			render_cfg	04007EF01F8AE000			
 DM_RENDER_SCALE	developer	Graphics			text			both							
 DM_RENDER_UNCAPPED	developer	Diagnostics			text			both							
@@ -504,6 +510,7 @@ DM_SPV_GMCACHE	developer	Memory			text			both
 DM_SPV_GMPAGE	developer	Diagnostics			text			both							
 DM_SVC	developer	Diagnostics			text			both							
 DM_SYMCHECK	developer	Diagnostics			text			both							
+DM_SYSTEM_DIR	developer	Diagnostics			text			both							
 DM_TBUF_ALIGN	internal	Diagnostics			text			both						Mac or iOS only	
 DM_TEAM_ID	developer	Game			text			both							
 DM_TELEPORT	developer	Diagnostics			text			both							
@@ -619,6 +626,7 @@ DM_VK_EVENT_PARK_MS	developer	Diagnostics			text			both
 DM_VK_EVENT_WAIT	developer	Graphics			text			both							
 DM_VK_FB_SNAP	developer	Graphics			text			both							
 DM_VK_FB_SNAP_KEYS	developer	Input			text			both							
+DM_VK_FB_PIN	developer	Diagnostics			text			both							
 DM_VK_FD_ALIAS	developer	Graphics			text			both							
 DM_VK_FG	developer	Graphics			text			both							
 DM_VK_FG_OWNFMT	developer	Diagnostics			text			both							
@@ -678,6 +686,11 @@ DM_VK_GS_FILL	developer	Graphics			text		1 with Qualcomm's driver, 0 with others
 DM_VK_GS_LINK	developer	Graphics			text			both							
 DM_VK_GS_SPV	internal	Diagnostics			text			both						test harness	
 DM_VK_GW_FAST	developer	Graphics			text			both							
+DM_VK_GUEST_CAPTURE	developer	Diagnostics			text			both							
+DM_VK_GUEST_FPCR	developer	Diagnostics			text			both							
+DM_VK_GUEST_KEEP	developer	Diagnostics			text			both							
+DM_VK_GUEST_LOG	developer	Diagnostics			text			both							
+DM_VK_GUEST_SPLIT	developer	Diagnostics			text			both							
 DM_VK_GW_SORT_KEEP	developer	Graphics			text			both							
 DM_VK_HANG_EXIT	developer	Graphics			text			both							
 DM_VK_HANG_S	developer	Graphics			text			both							
@@ -752,6 +765,7 @@ DM_VK_ONE_LANE	developer	Graphics			text		The game profile's one-lane shaders wi
 DM_VK_ONE_LANE_BASE	developer	Graphics			text			both							
 DM_VK_OQ_CONST	developer	Diagnostics			text			both							
 DM_VK_OQ_IMMEDIATE	developer	Diagnostics			text			both							
+DM_VK_OQ_SPLIT_EVERY	developer	Diagnostics			text			both							
 DM_VK_OQ_SPLIT_PASS	developer	Diagnostics			text		1 with Qualcomm's driver when the game profile asks for it, 0 otherwise	both							
 DM_VK_OVERLAY	developer	Graphics			text			both							
 DM_VK_PACE_LOG	developer	Diagnostics			text			both							
@@ -783,6 +797,10 @@ DM_VK_PRECISE_DEPTH	developer	Graphics			text			both
 DM_VK_PREFAULT	developer	Diagnostics			text			both							
 DM_VK_PREPASS_CUT	developer	Graphics			text			both							
 DM_VK_PREP_BAR	developer	Graphics			text			both							
+DM_VK_PREPARE	developer	Graphics			text		1: the game waits at its start until the pipelines of earlier runs are made	both							
+DM_VK_PREPARE_MAX_S	developer	Graphics			text		300 s	both							
+DM_VK_PREPARE_SHOW_MS	developer	Graphics			text		1000 ms	both							
+DM_VK_PREPARE_SLOTS	developer	Graphics			text		4 compiles at once while the game waits (Turnip: its own 1 unless set)	both							
 DM_VK_PRESENT_GATE_WAIT	developer	Performance			text		30 ms with Turnip, 0 (off) with other drivers	both							
 DM_VK_PRESENT_NEAREST	developer	Performance			text			both							
 DM_VK_PRESENT_OWNFMT	developer	Diagnostics			text			both							
@@ -792,10 +810,12 @@ DM_VK_PRESENT_UNLOCK	developer	Performance			text			both
 DM_VK_PRETRANSFORM	developer	Graphics			text			both							
 DM_VK_PREWARM	developer	Graphics			text		4 threads; 0 (off) with Qualcomm's driver before 512.800	both							
 DM_VK_PREWARM_FILE	developer	Diagnostics			text			both							
+DM_VK_PREWARM_HEAVY_LANES	developer	Graphics			text			both							
 DM_VK_PREWARM_HEAVY_MS	developer	Graphics			text			both							
 DM_VK_PREWARM_KEEP	developer	Graphics			text			both							
 DM_VK_PREWARM_MAX	developer	Graphics			text			both							
 DM_VK_PREWARM_MEM_MB	developer	Memory			text			both							
+DM_VK_PREWARM_ORDER	developer	Graphics			text			both							
 DM_VK_PREWARM_OVERLAP	developer	Graphics			text			both							
 DM_VK_PREWARM_SEED	developer	Graphics			text			both							
 DM_VK_PREWARM_WHY	developer	Diagnostics			text			both							
@@ -805,6 +825,8 @@ DM_VK_PSO_ASYNC	advanced	Performance	Background pipelines		toggle			game		Game s
 DM_VK_PSO_FAIR_MS	developer	Performance			text			both							
 DM_VK_PSO_ORDER	developer	Performance			text			both							
 DM_VK_PSO_SLOTS	developer	Performance			text		1 with Turnip, 4 with other drivers	both							
+DM_VK_PSO_WAIT_FRAME_MS	developer	Performance			text			both							
+DM_VK_PSO_WAIT_MS	developer	Performance			text			both							
 DM_VK_PUSH_DEDUP	developer	Graphics			text			both							
 DM_VK_PUSH_DELTA	developer	Diagnostics			text			both							
 DM_VK_QS_TRACE	developer	Diagnostics			text			both							
@@ -889,7 +911,7 @@ DM_VK_TEX_TRACK	developer	Diagnostics			text			both
 DM_VK_TFBC	developer	Graphics			text			both							
 DM_VK_TFBC_LOG	developer	Diagnostics			text			both							
 DM_VK_TILE_MEM	developer	Graphics			text			both							
-DM_VK_TILED_WB	developer	Graphics			text			both							
+DM_VK_TILED_WB	developer	Diagnostics			text			both							
 DM_VK_TL_HOST	developer	Graphics			text			both							
 DM_VK_TL_POLL	developer	Diagnostics			text			both							
 DM_VK_TSCAL	developer	Diagnostics			text			both							

@@ -15,7 +15,7 @@ static int read_line(const char *path, char *out, size_t n) {
 // Only the product names are asked for (plat_device_model): the board's from DMI or the device tree
 int __system_property_get(const char *name, char *value) {
     value[0] = 0;
-    if (!strcmp(name, "ro.product.manufacturer")) { if (!read_line("/sys/class/dmi/id/sys_vendor", value, PROP_VALUE_MAX)) strcpy(value, "Linux"); }
+    if (!strcmp(name, "ro.product.manufacturer")) { if (!read_line("/sys/class/dmi/id/sys_vendor", value, PROP_VALUE_MAX)) snprintf(value, PROP_VALUE_MAX, "Linux"); }
     else if (!strcmp(name, "ro.product.model")) { if (!read_line("/sys/class/dmi/id/product_name", value, PROP_VALUE_MAX)) read_line("/proc/device-tree/model", value, PROP_VALUE_MAX); }
     return (int)strlen(value);
 }

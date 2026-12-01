@@ -26,8 +26,9 @@ class Wiring(unittest.TestCase):
     def test_screen_shape_and_rotation_wiring(self):
         a = (JAVA / 'GameActivity.java').read_text()
         self.assertIn('ScreenShape.CHOICE.equals(aspect)', a)   # Aspect ratio > Screen shape passes the window's shape
-        self.assertIn('ScreenShape.ratio(', a)
-        self.assertIn('Prefs.rotationAuto(this, titleId())', a)   # Settings > Screen rotation: Automatic drops the orientation request
+        self.assertIn('AspectHint.screenShape(', a)   # ScreenShape.ratio through AspectHint, the rule the Aspect ratio hint shares
+        self.assertIn('ScreenShape.ratio(', (JAVA / 'AspectHint.java').read_text())
+        self.assertIn('Prefs.rotationAuto(a, titleId)', a)   # Settings > Screen rotation: Automatic drops the orientation request
         gs = (JAVA / 'GameSettings.java').read_text()
         self.assertIn('ScreenShape.CHOICE', gs)
         self.assertIn('Screen shape', gs)
