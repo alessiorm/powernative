@@ -28,4 +28,4 @@ The Thor booted the exact Switch 2 Edition snapshot at about 60 fps on the syste
 
 ## Found on this game
 
-No general Android fixes were required for this startup check.
+- [A large shader split exhausts Android's memory mappings](../../../docs/reference/packing.md#a-large-shader-split-exhausts-androids-memory-mappings) occurred during a cold scan of the Switch 2 Edition on the Thor. The process had 63,157 mappings against a limit of 65,530 while system RAM was still available.
