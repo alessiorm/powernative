@@ -816,7 +816,22 @@ static void t_joy_styles(void) {
     dm_input_set(0, 0, 0, 0, 0); dm_pad_set(0, 0, 0, 0, 0); dm_pad_set_player(1, 0, 0, 0, 0, 0); dm_pad_players(1);
 }
 
+static void t_sideways_joy(void) {
+    int32_t axes[4] = {12000, -9000, 0, 0};
+    h_hid_HoldType(JOY_HOLD_HORIZONTAL);
+    CHECK(h_hid_GetHold() == JOY_HOLD_HORIZONTAL, "Joy-Con hold type is readable");
+    single_joy_fold(STYLE_JOYLEFT, 0, axes);
+    CHECK(axes[0] == -9000 && axes[1] == -12000 && !axes[2] && !axes[3], "sideways left Joy-Con receives the inverse stick rotation");
+    axes[0] = 12000; axes[1] = -9000;
+    single_joy_fold(STYLE_JOYRIGHT, 0, axes);
+    CHECK(!axes[0] && !axes[1] && axes[2] == 9000 && axes[3] == 12000, "sideways right Joy-Con receives the inverse stick rotation");
+    h_hid_HoldType(0);
+    single_joy_fold(STYLE_JOYLEFT, 0, axes);
+    CHECK(axes[0] == 9000 && axes[1] == 12000 && !axes[2] && !axes[3], "vertical Joy-Con keeps the original directions");
+}
+
 int main(void) {
+    t_sideways_joy();
     CHECK(setenv("DM_RUMBLE_LOG", "1", 1) == 0, "enable rumble diagnostics");
     t_slots();
     t_npads();
