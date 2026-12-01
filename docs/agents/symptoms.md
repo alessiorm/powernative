@@ -353,6 +353,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - a Pro Controller's buttons work on the Mac, but its gyro pointer never moves; `GCMotion` callbacks arrive with acceleration and rotation all zero. → [Switch Pro Controller advertises motion but sends zeroes](../reference/services.md#switch-pro-controller-advertises-motion-but-sends-zeroes)
 - SDK 20 calls that reach a service; `nfp`'s `AttachActivateEvent` / `AttachDeactivateEvent` crashed in the SDK at `sdk+0x3f2a78`. → [SDK 20 six-axis sensor and amiibo (`nfp`) calls](../reference/services.md#sdk-20-six-axis-sensor-and-amiibo-nfp-calls)
 - selecting amiibo initializes `nfp`, then the game connects to the unserved `nfc:user` service and aborts in `nn::nfc::Initialize`. → [NFC initialization beside the amiibo library](../reference/services.md#nfc-initialization-beside-the-amiibo-library)
+- A game looking for an amiibo never sees a tag. → [Add the shared virtual amiibo reader](../reference/services.md#add-the-shared-virtual-amiibo-reader)
 - `game called nn::diag abort: Result 0, call site sdk+0x13ce58` in the middle of play, from `nn::os::TryWaitSystemEvent` on an event that was never set up (backtrace `main+0x1fb9920` in Tears of the Kingdom 1.4.3). → [The amiibo library's state before Initialize](../reference/services.md#the-amiibo-librarys-state-before-initialize)
 - abort in `nn::sm::Initialize` under `nn::hid::VibrationNode::Update`. → [Vibration values flushed by the SDK's vibration graph](../reference/services.md#vibration-values-flushed-by-the-sdks-vibration-graph)
 - at boot, `[RED] sf: the game connects to service hid itself`, then `CRASH sig=11 addr=0` in `hid::detail::EndPermitVibrationSession` (`sdk+0x3526bc` in SDK 9.4), under `hid::EndForcedVibrationSession`. → [Forced vibration sessions](../reference/services.md#forced-vibration-sessions)
@@ -485,7 +486,6 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - crash or abort at the first gameplay transition when sending an asynchronous play report (`nn::prepo::PlayReport::Send`). → [An asynchronous play report opens prepo:u](../reference/services.md#an-asynchronous-play-report-opens-prepou)
 - `[RED] fs::MountRom(romo, program index 1): DM_ROMFS_PROGRAM_1 is unset`, and the game runs on without the files of that mount. → [MountRom with the program's own index](../reference/services.md#mountrom-with-the-programs-own-index)
 - `nn::jit::Initialize` crashes reaching for the jit service (`sdk+0x2e5414` in Super Mario 64 1.1.4). → [`nn::jit` taken over by the host](../reference/services.md#nnjit-taken-over-by-the-host)
-- A game looking for an amiibo never sees a tag. → [Add the shared virtual amiibo reader](../reference/services.md#add-the-shared-virtual-amiibo-reader)
 
 ## Movies
 

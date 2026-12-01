@@ -570,6 +570,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Open:** `nfp` answers as a console with NFC on and no amiibo ([SDK 20 six-axis sensor and amiibo (`nfp`) calls](#sdk-20-six-axis-sensor-and-amiibo-nfp-calls)), so a game that asks both libraries gets two different consoles, and the game's message points to a System Settings switch the host does not have. Answering `IsNfcEnabled` true would match `nfp`, but the game's amiibo path after it has not been run.
 - **Found on:** [Hyrule Warriors: Definitive Edition](../../dm/games/0100AE00096EA000/README.md) 1.0.1 (SDK 3.5.1), entering amiibo from the title screen (GitHub issue #708). With the fix, the message opens, closes and opens again.
 
+### Add the shared virtual amiibo reader
+
+- **Symptom:** A game looking for an amiibo never sees a tag.
+- **Cause:** The virtual NFC device had no tag data to report.
+- **Fix:** Load a dump through DM_AMIIBO, signal detection and removal, and persist the application area.
+- **Found on:** Upstream nxnative. [`5c8e97bee`](https://github.com/seedds/nxnative/commit/5c8e97bee) [`729bf9435`](https://github.com/seedds/nxnative/commit/729bf9435)
+
 ### The amiibo library's state before Initialize
 
 - **Symptom:** `game called nn::diag abort: Result 0, call site sdk+0x13ce58` in the middle of play, from `nn::os::TryWaitSystemEvent` on an event that was never set up (backtrace `main+0x1fb9920` in Tears of the Kingdom 1.4.3).
@@ -1569,10 +1576,3 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Cause:** on Horizon the jit service loads the game's JIT plugin (an NRO the game reads from its own files) into a process of its own, maps the game's code memory read-write there and read + execute in the game, and runs the plugin's `nnjitpluginGenerateCode` / `nnjitpluginControl` for each request. The host has no service process.
 - **Fix:** `dm/host/hle_jit.c` (upstream's, without its capture and served image) takes over `Initialize`, `CreateJitEnvironment`, `GenerateCode`, `Control`, `GetJitEnvironmentInfo`, `DestroyJitEnvironment` and `Finalize`. `CreateJitEnvironment` finds the plugin among the rewritten NROs by SHA-256 (`nro_collect.py` collects it through the game's NRR), loads it alone (`loader.c` `nro_load_alone`: relocated against itself, left out of the game's symbol lookups; `nro_reset_data` starts every load from the data as rewritten and refuses a second load of a live module) and runs it as the service does. The code memory is one mapping for the plugin's writes and the game's calls: `MAP_JIT` on the Mac (writable only while the plugin runs on that thread), an anonymous read + write + execute mapping on Android (the game runs code it made earlier while the plugin writes more, so the memory cannot turn read + execute between requests). `GenerateCode` invalidates the instruction cache over the range returned. `DM_JIT_LOG=1` logs every request.
 - **Found on:** Super Mario 3D All-Stars' Super Mario 64 (`010049900F546001`): command 3 at boot turns 4,235 precompiled MIPS blocks into 14.2 MB of code (upstream's measurement on the Mac).
-
-### Add the shared virtual amiibo reader
-
-- **Symptom:** A game looking for an amiibo never sees a tag.
-- **Cause:** The virtual NFC device had no tag data to report.
-- **Fix:** Load a dump through DM_AMIIBO, signal detection and removal, and persist the application area.
-- **Found on:** Upstream nxnative. [`5c8e97bee`](https://github.com/seedds/nxnative/commit/5c8e97bee) [`729bf9435`](https://github.com/seedds/nxnative/commit/729bf9435)
