@@ -5102,7 +5102,7 @@ class ScanCache:
             with open(dg) as f: old = f.read().strip()
         if old != digest:
             for f in os.listdir(d): _remove(os.path.join(d, f))
-            self._write('digest', digest.encode())
+            self._write('digest', lambda f: f.write(digest.encode()))
             return
         for f in os.listdir(d):
             stem, ext = os.path.splitext(f)
@@ -5123,11 +5123,27 @@ class ScanCache:
         print(f'[RED] the split cannot keep its results in {self.d} ({e}): it goes on, but a stop will start it over', flush=True)
         self.d, self.new = None, {}
 
-    def _write(self, name, data):
-        tmp = os.path.join(self.d, name + '.tmp')
-        with open(tmp, 'wb') as f:
-            f.write(data); f.flush(); os.fsync(f.fileno())
-        os.replace(tmp, os.path.join(self.d, name))
+    def _write(self, name, write):
+        dst = os.path.join(self.d, name)
+        tmp = dst + '.tmp'
+        try:
+            with open(tmp, 'w+b') as f:
+                write(f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, dst)
+        finally:
+            try: os.unlink(tmp)
+            except OSError: pass
+
+    def _checkpoint(self, f):
+        # Stream records directly to the file while the scanner retains the
+        # originals. A checkpoint of large archive jobs can exceed a gigabyte.
+        pickle.dump(self.new, f, pickle.HIGHEST_PROTOCOL)
+        if not self.checked:
+            f.seek(0)
+            ResultUnpickler(f).load()
+            self.checked = True
 
     def add(self, first, results):   # the results of jobs first, first + 1, ...
         if not self.d: return
@@ -5138,12 +5154,8 @@ class ScanCache:
 
     def flush(self):
         if self.d and self.new:
-            data = pickle.dumps(self.new, pickle.HIGHEST_PROTOCOL)
-            if not self.checked:   # the first write: a result type the allow-list refuses would make every kept file useless on reading; say which, keep nothing
-                try: ResultUnpickler(__import__('io').BytesIO(data)).load()
-                except Refused as e: self._off(f'{e}: ResultUnpickler.ALLOWED must take it'); return
-                self.checked = True
-            try: self._write(f'{self.seq}.pkl', data)
+            try: self._write(f'{self.seq}.pkl', self._checkpoint)
+            except Refused as e: self._off(f'{e}: ResultUnpickler.ALLOWED must take it'); return
             except OSError as e: self._off(e); return
             self.have.update(self.new); self.new, self.seq = {}, self.seq + 1
         self.last = time.monotonic()
@@ -5620,7 +5632,8 @@ def split_tables(results, big, files, dumps, J, common, zdicts, cache, targeted=
     # First pass: every file; Unity bundles carry type trees, and the Shader trees are collected on the way. Second pass: Unity serialized files without type trees are scanned again with the borrowed trees
     with pool(J, common, {}, zdicts) as ex:
         n = len(big) + len(files)
-        results += pooled(ex, big, n, cache=cache) + pooled(ex, files, n, len(big), chunk=16, cache=cache, reuse=reuse)
+        chunk = 1 if isinstance(ex, InProcess) else 16
+        results += pooled(ex, big, n, cache=cache) + pooled(ex, files, n, len(big), chunk=chunk, cache=cache, reuse=reuse)
     stage('sorting the shaders found')
     trees, defer = {}, []
     for rel, uniq, pr, extra in results:
