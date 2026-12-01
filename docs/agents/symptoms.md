@@ -336,6 +336,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - the game never reads the controller (the title's "Press L+R" never sees a press; no `GetNpadState` call at all). → [Npad style set update event](../reference/services.md#npad-style-set-update-event)
 - a game's heap layout differs from the console's from start-up on: Pokemon Sword's root heap objects lay 0x50 to 0xF0 bytes off where the console has them. → [No npad style before `SetSupportedNpadStyleSet`](../reference/services.md#no-npad-style-before-setsupportednpadstyleset)
 - after switching between handheld and docked while the game runs, the game no longer reads player 1's controller (Link's Awakening). → [The Handheld npad's style event and a change of operation mode](../reference/services.md#the-handheld-npads-style-event-and-a-change-of-operation-mode)
+- A whole controller shown as a sideways Joy-Con sends the stick in the wrong direction. → [Rotate sideways single Joy-Con fallback axes](../reference/services.md#rotate-sideways-single-joy-con-fallback-axes)
 - docked (and for players 2 to 8), the game ignores the controller and the keyboard: it opens the controller applet again and again, or waits at its title. → [A game that takes no full-key controller](../reference/services.md#a-game-that-takes-no-full-key-controller)
 - motion moves never happen; shaking does nothing (Super Mario Odyssey: cap throws by shaking). → [Six-axis sensors](../reference/services.md#six-axis-sensors)
 - motion controls do nothing with a controller that has a gyroscope (Breath of the Wild: aiming with its Motion Controls option on); the six-axis sensor always lies flat. → [Live controller motion](../reference/services.md#live-controller-motion)
@@ -485,7 +486,6 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - crash or abort at the first gameplay transition when sending an asynchronous play report (`nn::prepo::PlayReport::Send`). → [An asynchronous play report opens prepo:u](../reference/services.md#an-asynchronous-play-report-opens-prepou)
 - `[RED] fs::MountRom(romo, program index 1): DM_ROMFS_PROGRAM_1 is unset`, and the game runs on without the files of that mount. → [MountRom with the program's own index](../reference/services.md#mountrom-with-the-programs-own-index)
 - `nn::jit::Initialize` crashes reaching for the jit service (`sdk+0x2e5414` in Super Mario 64 1.1.4). → [`nn::jit` taken over by the host](../reference/services.md#nnjit-taken-over-by-the-host)
-- A whole controller shown as a sideways Joy-Con sends the stick in the wrong direction. → [Rotate sideways single Joy-Con fallback axes](../reference/services.md#rotate-sideways-single-joy-con-fallback-axes)
 
 ## Movies
 
