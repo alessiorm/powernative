@@ -114,7 +114,7 @@ int nvn_deswizzle_tile(const nvn_texdesc *d, unsigned level, uint32_t tx, uint32
     if (pitch < w) return -1;
     const uint8_t *s = tile; uint8_t *o = dst;
     for (uint32_t y = 0; y < h; y++)
-        for (uint32_t x = 0; x < w; x += 16) memcpy(o + (size_t)y * pitch + x, s + nvn_bl_offset(x, y, 0, trb, trows, th, 0), w - x < 16 ? w - x : 16);
+        for (uint32_t x = 0; x < w; x += 16) memcpy(o + (size_t)y * pitch + x, s + nvn_bl_offset(x, y, 0, trb, trows, th, 0, nvn_gob_order(d)), w - x < 16 ? w - x : 16);
     *wb = w; *nrows = h;
     return 0;
 }
