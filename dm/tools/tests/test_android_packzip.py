@@ -12,6 +12,7 @@ REPO = Path(__file__).resolve().parents[3]
 WORDS = REPO / 'android/app/src/main/java/dev/nxnative/android/Words.java'   # the pure classes' text (Words), compiled with them
 SRC = REPO / 'android/app/src/main/java/dev/nxnative/android'
 TEST = REPO / 'android/app/src/jvmtest/java/dev/nxnative/android/PackZipJvmTest.java'
+BCAT_TEST = TEST.with_name('BcatImportJvmTest.java')
 STUB = '''package dev.nxnative.android;
 public final class BuildConfig {
     public static final String NX_PROFILES = "040074A01BF12000\\tDonkey Kong Bananza\\t22852\\tabcdef012345\\t458752 main=aa\\n0400C3F00006E000\\tMario Kart World\\t0\\tunknown\\t";
@@ -24,16 +25,22 @@ public final class BuildConfig {
 @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'no JDK')
 class PackZipJvm(unittest.TestCase):
     def test_export_import(self):
+        self.run_case(TEST)
+
+    def test_bcat_import(self):
+        self.run_case(BCAT_TEST)
+
+    def run_case(self, test):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             (d / 'stub').mkdir()
             (d / 'stub/BuildConfig.java').write_text(STUB)
-            srcs = [SRC / f'{n}.java' for n in ('PackZip', 'Pack', 'DumpLayout', 'BuildCheck', 'RomfsCheck', 'Nup', 'Nsp', 'Nx', 'Zstd', 'Profile', 'ShaderLibs', 'SaveStore', 'Streams')]
-            r = subprocess.run(['javac', '-Xlint:all,-try', '-Werror', '-d', str(d / 'classes'), str(WORDS), *map(str, srcs), str(TEST), str(d / 'stub/BuildConfig.java')],
+            srcs = [SRC / f'{n}.java' for n in ('PackZip', 'BcatImport', 'Pack', 'DumpLayout', 'BuildCheck', 'RomfsCheck', 'Nup', 'Nsp', 'Nx', 'Zstd', 'Profile', 'ShaderLibs', 'SaveStore', 'Streams')]
+            r = subprocess.run(['javac', '-Xlint:all,-try', '-Werror', '-d', str(d / 'classes'), str(WORDS), *map(str, srcs), str(test), str(d / 'stub/BuildConfig.java')],
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             (d / 'run').mkdir()
-            r = subprocess.run(['java', '-cp', str(d / 'classes'), 'dev.nxnative.android.PackZipJvmTest', str(d / 'run')], capture_output=True, text=True)
+            r = subprocess.run(['java', '-cp', str(d / 'classes'), 'dev.nxnative.android.' + test.stem, str(d / 'run')], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertTrue(r.stdout.startswith('ok '), r.stdout)
 

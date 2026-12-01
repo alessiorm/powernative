@@ -18,6 +18,7 @@ depth_mode	zero
 
 # ---- Versions ----
 build	v262144	1.1.1	main=aee8f150dda1b5a838806e1a5ea6827a	subsdk1=4dd097b435891c5e0e15a65dbe47124f	sdk=b39add63421be525d352e576dab438d3
+local_bcat	aee8f150dda1b5a838806e1a5ea6827a	normal	distribution_internet	712	t-e047112f-lp1.lp1.t.npln.srv.nintendo.net
 package	v262144
 shader_versions	v262144
 

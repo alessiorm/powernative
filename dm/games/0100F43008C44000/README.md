@@ -120,3 +120,11 @@ General host changes first needed here; each applies to every game:
 - `c85de3713170e519` ORs bit fields into output 0 and has not been seen with an integer attachment (no row).
 - The development notes list "the render condition the host does not evaluate" among the Mac route's red lines; `render_cond` changes nothing here and stays off.
 - `game.tsv`'s header says "Plays on the Mac"; AGENTS.md and the development notes say it is playable on the iPhone.
+
+## Local Mystery Gift
+
+**Verified on Android with Turnip.** Update 2.0.2 imports the [local BCAT delivery cache](../../../docs/reference/services.md#local-bcat-delivery-cache) APIs. [Switch Gift Data Manager](https://github.com/Manu098vm/Switch-Gift-Data-Manager) identifies `normal/distribution_internet` as the BCAT file containing concatenated 712-byte Z-A wonder cards. The Android importer accepts loose `.wa9` cards and builds that file.
+
+The main build `b1f12fd919eae86ab8a978317677e64b` runs a publisher login before requesting BCAT. With that file present, the Android host takes the existing completed-login branch at `main+0x191f39c` after setting the login request's state to 2. The local account and host clock answer the checks along the gift flow. The account check accepts live user handles issued for the selected user. When it only accepted the legacy handle, the game returned from Get via Internet before requesting the cache.
+
+On the AYN Thor, Get via Internet listed imported gifts and delivered Greninja on a copied save using Turnip. The system Vulkan driver aborted while opening the in-game menu, before reaching Mystery Gift.
