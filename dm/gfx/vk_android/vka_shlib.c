@@ -169,7 +169,7 @@ static uint8_t *ov_read(const char *path, size_t *n) {
 static uint32_t *spv_override(uint32_t *w, size_t *nb) {   // DM_VK_SPV_OVERRIDE=<orig>:<patched>[,<orig>:<patched>...] (up to 4 pairs)
     static int ready, n; static uint8_t *orig[4], *patched[4]; static size_t no[4], np[4];
     if (!ready) { ready = 1; const char *e = getenv("DM_VK_SPV_OVERRIDE"); char a[2048];
-        if (e && strlen(e) < sizeof a) { strcpy(a, e); char *save = NULL;
+        if (e && strlen(e) < sizeof a) { snprintf(a, sizeof a, "%s", e); char *save = NULL;
             for (char *t = strtok_r(a, ",", &save); t && n < 4; t = strtok_r(NULL, ",", &save)) { char *c = strchr(t, ':'); if (!c) continue; *c = 0;
                 orig[n] = ov_read(t, &no[n]); patched[n] = ov_read(c + 1, &np[n]);
                 if (orig[n] && patched[n]) fprintf(stderr, "[dm] spv override %d: on (original %zu bytes, patched %zu bytes)\n", n, no[n], np[n]); else fprintf(stderr, "[dm] [RED] spv override %d: files not read (original %zu bytes, patched %zu bytes)\n", n, no[n], np[n]); n++; } } }

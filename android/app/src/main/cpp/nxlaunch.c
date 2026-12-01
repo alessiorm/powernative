@@ -12,6 +12,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -245,9 +246,24 @@ static void *user_select_thread(void *p) {
     user_req *q = p; JNIEnv *env = NULL; q->pick = -1;
     JavaVMAttachArgs a = {JNI_VERSION_1_6, "nxusers", NULL};
     if ((*g_vm)->AttachCurrentThread(g_vm, &env, &a) != JNI_OK) { fprintf(stderr, "[RED] [nxlaunch] user selector: cannot attach to the VM: cancel\n"); return NULL; }
-    size_t len = 0; for (int i = 0; i < q->n; i++) len += strlen(q->names[i]) + 1;
-    char *all = calloc(1, len + 1);
-    if (all) { for (int i = 0; i < q->n; i++) { strcat(all, q->names[i]); strcat(all, "\n"); } }
+    size_t len = 0;
+    int ok_len = 1;
+    for (int i = 0; i < q->n; i++) {
+        size_t sl = strlen(q->names[i]);
+        if (sl >= SIZE_MAX - len - 1) { ok_len = 0; break; }
+        len += sl + 1;
+    }
+    char *all = ok_len ? calloc(1, len + 1) : NULL;
+    if (all) {
+        size_t pos = 0;
+        for (int i = 0; i < q->n; i++) {
+            size_t sl = strlen(q->names[i]);
+            memcpy(all + pos, q->names[i], sl);
+            pos += sl;
+            all[pos++] = '\n';
+        }
+        all[pos] = '\0';
+    }
     jbyteArray nm = jbytes(env, all ? all : ""); free(all);
     jintArray of = (*env)->NewIntArray(env, q->n);
     if (of) (*env)->SetIntArrayRegion(env, of, 0, q->n, (const jint *)q->offered);

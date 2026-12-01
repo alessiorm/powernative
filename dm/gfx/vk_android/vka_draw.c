@@ -1092,25 +1092,36 @@ void vka_rw_point(VkCommandBuffer cb, char kind, uint64_t key, uint64_t a, uint6
     g_rwc->ev[g_rwc->n].kind = kind; g_rwc->ev[g_rwc->n].key = key; g_rwc->ev[g_rwc->n].a = a; g_rwc->ev[g_rwc->n].b = b;
     vka_barrier(cb); rw_copy(cb, g_rwc, addr); g_rwc->n++;
 }
-static void rw_hex(const uint8_t *p, int n, char *o) { for (int i = 0; i < n; i += 4) { uint32_t v; memcpy(&v, p + i, 4); o += sprintf(o, "%s%08x", i ? " " : "", v); } }
+static void rw_hex(const uint8_t *p, int n, char *o, size_t cap) {
+    if (!cap) return;
+    size_t pos = 0;
+    o[0] = '\0';
+    for (int i = 0; i + 4 <= n && pos + 1 < cap; i += 4) {
+        uint32_t v;
+        memcpy(&v, p + i, 4);
+        int wrote = snprintf(o + pos, cap - pos, "%s%08x", i ? " " : "", v);
+        if (wrote < 0 || (size_t)wrote >= cap - pos) { o[cap - 1] = '\0'; break; }
+        pos += (size_t)wrote;
+    }
+}
 static void rw_done(void *arg) {   // a submission whose bytes no step changed, which the CPU reads as the GPU left them and as it read them when recorded, is not logged
     rw_sub *w = arg; uint64_t addr; int len; rw_range(&addr, &len);
     char h[64 * 9 + 8], h2[64 * 9 + 8], fl[160]; uint8_t now[64];
     int any = 0; for (int i = 1; i < w->n && !any; i++) any = memcmp(w->s.ptr + (size_t)i * 64, w->s.ptr + (size_t)(i - 1) * 64, (size_t)w->len) != 0;
     int rd = cpu_read(addr, now, (size_t)w->len), last = w->n - 1;
     if (!any && rd && !memcmp(now, w->s.ptr + (size_t)last * 64, (size_t)w->len) && !memcmp(now, w->rec, (size_t)w->len)) { __atomic_store_n(&w->busy, 0, __ATOMIC_RELEASE); return; }
-    if (atomic_fetch_add(&g_rw_lines, 1) < VKA_ENV("DM_VK_RANGE_WATCH_LINES", 400)) { rw_hex(w->rec, w->len, h); rw_hex(w->s.ptr, w->len, h2);
+    if (atomic_fetch_add(&g_rw_lines, 1) < VKA_ENV("DM_VK_RANGE_WATCH_LINES", 400)) { rw_hex(w->rec, w->len, h, sizeof h); rw_hex(w->s.ptr, w->len, h2, sizeof h2);
         VLOG("range watch: frame %llu fence %llu: %d steps; at recording the CPU read %s, the GPU before the first step %s", (unsigned long long)w->frame, (unsigned long long)w->fence, w->n - 1, h, h2); }
     for (int i = 1; i < w->n; i++) {
         const uint8_t *p = w->s.ptr + (size_t)i * 64, *q = p - 64;
         if (!memcmp(p, q, (size_t)w->len) || atomic_fetch_add(&g_rw_lines, 1) >= VKA_ENV("DM_VK_RANGE_WATCH_LINES", 400)) continue;
-        rw_hex(p, w->len, h); fl[0] = 0; for (int j = 0; j < w->len / 4 && j < 8; j++) { float x; memcpy(&x, p + 4 * j, 4); snprintf(fl + strlen(fl), sizeof fl - strlen(fl), "%s%g", j ? " " : "", x); }
+        rw_hex(p, w->len, h, sizeof h); fl[0] = 0; for (int j = 0; j < w->len / 4 && j < 8; j++) { float x; memcpy(&x, p + 4 * j, 4); snprintf(fl + strlen(fl), sizeof fl - strlen(fl), "%s%g", j ? " " : "", x); }
         if (w->ev[i].kind == 'd') VLOG("range watch: frame %llu step %d dispatch of %016llx wrote %s (%s)", (unsigned long long)w->frame, i, (unsigned long long)w->ev[i].key, h, fl);
         else if (w->ev[i].kind == 'e') VLOG("range watch: frame %llu step %d the submission's end (draws since the last step) wrote %s (%s)", (unsigned long long)w->frame, i, h, fl);
         else VLOG("range watch: frame %llu step %d %s %#llx -> %#llx wrote %s (%s)", (unsigned long long)w->frame, i, w->ev[i].kind == 'c' ? "copy" : w->ev[i].kind == 'f' ? "fill" : w->ev[i].kind == 'u' ? "inline data" : "texture to buffer",
                   (unsigned long long)w->ev[i].a, (unsigned long long)w->ev[i].b, h, fl);
     }
-    if (rd && atomic_fetch_add(&g_rw_lines, 1) < VKA_ENV("DM_VK_RANGE_WATCH_LINES", 400)) { rw_hex(now, w->len, h);
+    if (rd && atomic_fetch_add(&g_rw_lines, 1) < VKA_ENV("DM_VK_RANGE_WATCH_LINES", 400)) { rw_hex(now, w->len, h, sizeof h);
         VLOG("range watch: frame %llu fence %llu done: the CPU reads %s", (unsigned long long)w->frame, (unsigned long long)w->fence, h); }
     __atomic_store_n(&w->busy, 0, __ATOMIC_RELEASE);
 }

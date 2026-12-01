@@ -177,7 +177,7 @@ static double pane_stretch(void) {
 }
 static int pane_name(uint64_t pane, char name[25]) {   // printable ASCII, '?' for anything else
     if (plat_mem_read(pane + P_NAME, name, 24)) {
-        strcpy(name, "?");
+        memcpy(name, "?", 2);
         return -1;
     }
     name[24] = 0;

@@ -109,7 +109,7 @@ typedef struct { vkmb_hent e[VKMB_HCAP]; long lines, dropped; uint64_t bytes; } 
 static inline void vkmb_hist_reset(vkmb_hist *h) { memset(h, 0, sizeof *h); }
 // A name with its digit runs folded to one '#', cut to VKMB_NAME - 1 bytes; "(anonymous)" for an empty one
 static inline void vkmb_norm(const char *s, size_t n, char out[VKMB_NAME]) {
-    if (!n) { strcpy(out, "(anonymous)"); return; }
+    if (!n) { snprintf(out, VKMB_NAME, "(anonymous)"); return; }
     size_t o = 0;
     for (size_t i = 0; i < n && o < VKMB_NAME - 1; i++) {
         if (s[i] >= '0' && s[i] <= '9') { if (!o || out[o - 1] != '#') out[o++] = '#'; }
@@ -130,7 +130,7 @@ static inline void vkmb_hist_add(vkmb_hist *h, const char *ln, size_t len) {
     h->lines++; h->bytes += sz;
     for (int k = 0; k < VKMB_HCAP; k++) {
         vkmb_hent *e = &h->e[(x + (uint32_t)k) % VKMB_HCAP];
-        if (!e->used) { e->used = 1; strcpy(e->name, key); memcpy(e->perms, perms, 5); e->bucket = (uint8_t)b; }
+        if (!e->used) { e->used = 1; snprintf(e->name, sizeof e->name, "%s", key); memcpy(e->perms, perms, 5); e->bucket = (uint8_t)b; }
         else if (e->bucket != b || memcmp(e->perms, perms, 4) || strcmp(e->name, key)) continue;
         e->n++; e->bytes += sz; return;
     }

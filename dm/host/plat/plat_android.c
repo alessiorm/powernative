@@ -543,7 +543,7 @@ static int swap_marker(const char *m, const char *a) {
 }
 // The folder holding b synced: a marker's unlink is on the storage before the stage it guards runs
 static void swap_dir_sync(const char *b) {
-    char d[4200]; snprintf(d, sizeof d, "%s", b); char *s = strrchr(d, '/'); if (s) { if (s == d) s[1] = 0; else *s = 0; } else strcpy(d, ".");
+    char d[4200]; snprintf(d, sizeof d, "%s", b); char *s = strrchr(d, '/'); if (s) { if (s == d) s[1] = 0; else *s = 0; } else memcpy(d, ".", 2);
     int fd = open(d, O_RDONLY | O_DIRECTORY | O_CLOEXEC); if (fd >= 0) { fsync(fd); close(fd); }
 }
 // Whether a folder holds a file anywhere below it (folders alone do not count): stage 2 leaves a as empty folders
@@ -590,8 +590,8 @@ static int swap_marker_ok(const char *a, const char *b) {
     char pa[4096], pb[4096], ra[PATH_MAX], rb[PATH_MAX];
     snprintf(pa, sizeof pa, "%.*s", sa ? (int)(sa - a) : 1, sa ? a : ".");
     snprintf(pb, sizeof pb, "%.*s", sb ? (int)(sb - b) : 1, sb ? b : ".");
-    if (!pa[0]) strcpy(pa, "/");
-    if (!pb[0]) strcpy(pb, "/");
+    if (!pa[0]) memcpy(pa, "/", 2);
+    if (!pb[0]) memcpy(pb, "/", 2);
     return realpath(pa, ra) && realpath(pb, rb) && !strcmp(ra, rb);
 }
 // At mount, before the save folder b is used: finishes a swap a crash interrupted. The rules match SaveStore.recover (the launcher's side of the same journal): an empty marker

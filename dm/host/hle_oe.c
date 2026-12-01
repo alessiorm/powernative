@@ -448,7 +448,7 @@ static void dm_lang(char out[8]) {
     const char *e = getenv("DM_LANG");
     char asked[8];
     int ok = 1;
-    if (!e || !*e) { memset(out, 0, 8); strcpy(out, "en-US"); }
+    if (!e || !*e) { memset(out, 0, 8); memcpy(out, "en-US", sizeof "en-US"); }
     else ok = dm_lang_code(e, out);
     memcpy(asked, out, 8);
     int limited = dm_lang_limit(DM_GAME_LANGUAGES, out);
