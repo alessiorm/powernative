@@ -458,7 +458,10 @@ if (nxPackEngine == 'native') {
             include 'dm/games/*/patches.py'   // every profile's rewriter patches: patch_nso.py lists them all in build_src.sha256, as on the Mac
             include 'dm/gfx/tools/*.py', 'dm/gfx/tools/*.lock', 'dm/gfx/tools/*.metal', 'dm/gfx/tools/*.tsv', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/gfx/tools/dmsh_xlate/*.csproj'
             // the other files DMSH_CHAIN hashes (dmsh_chain.py FILES): vk_android_build.py recomputes the version on the phone
-            include 'dm/ios/tools/ios_metal.py', 'dm/third_party/ryujinx/src/**/*.cs', 'dm/third_party/ryujinx/src/**/*.csproj'
+            include 'dm/ios/tools/ios_metal.py'
+            // Match the source inputs hashed by dmsh_chain.xlate_source_files().
+            include 'dm/third_party/ryujinx/**/*.cs', 'dm/third_party/ryujinx/**/*.csproj',
+                    'dm/third_party/ryujinx/**/*.glsl', 'dm/third_party/ryujinx/**/*.props'
             // and the translator library's own sources: xlate_tree.py checks libdmsh_xlate.so was built from this tree
             include 'dm/gfx/tools/dmsh_xlate_android/*.cs', 'dm/gfx/tools/dmsh_xlate_android/*.csproj'
             exclude '**/bin/**', '**/obj/**'
@@ -469,8 +472,20 @@ if (nxPackEngine == 'native') {
         preserveFileTimestamps = false
         reproducibleFileOrder = true
     }
+    // Prepare recomputes the translator digests from tools.zip, after unpacking it on the phone.
+    def toolsCheck = tasks.register('nxPackToolsCheck') {
+        dependsOn toolsZip, xlateCheck
+        doLast {
+            def archive = toolsZip.get().archiveFile.get().asFile
+            def tool = new File(repo, 'dm/gfx/tools/xlate_tree.py')
+            def p = new ProcessBuilder('python3', tool.path, '--check-archive', archive.path).redirectErrorStream(true).start()
+            def out = p.inputStream.text.trim()
+            if (p.waitFor() != 0) throw new GradleException("The bundled shader translator tools do not match the checked translator:\n$out")
+            logger.lifecycle(out)
+        }
+    }
     def assets = tasks.register('nxPackAssets') {
-        dependsOn pyZip, toolsZip
+        dependsOn pyZip, toolsCheck
         def zips = nxPack.map { it.dir('zips') }
         def out = nxPack.map { it.dir('assets/pack') }
         inputs.files(pyZip, toolsZip)
