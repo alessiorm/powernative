@@ -46,8 +46,7 @@ import java.util.regex.Pattern;
  * <li>Pause (the notification or the launcher): the tool is interrupted (the translation stops after the shader in hand), the job is written paused, the service
  *     stops and leaves a notification with Resume.</li>
  * <li>Battery below 20 % and not charging (PackPolicy): the tool is interrupted, the job waits (paused, wake lock released) and goes on by itself when charging. Each pause and
- *     each going on is a line in the step's log with the thermal status, the thermal headroom and the battery. Heat does not pause the job: a step that starts at thermal status
- *     SEVERE or worse uses one worker (PackPolicy.workers); a step already running keeps the workers it started with.</li>
+ *     each going on is a line in the step's log with the thermal status, the thermal headroom and the battery. CRITICAL heat also pauses the job. At SEVERE, a running job uses one worker for the next step.</li>
  * <li>Android 14+'s 6 hours a day for dataSync services (onTimeout): paused like Pause, reason "timeout"; the launcher's Resume, once the app is open, goes on.</li>
  * </ul>
  * The launcher binds with a Messenger (MSG_REGISTER with replyTo) and gets MSG_STATE messages, data "job" = job.json's text, as the job changes.
@@ -143,7 +142,7 @@ public final class PackService extends Service {
         if (ACTION_GO_ON.equals(action)) {
             String from = intent.getStringExtra(EXTRA_FROM);
             boolean running = worker != null && worker.isAlive();
-            if (running && !heatOverride) {
+            if (running && !heatOverride && PackPolicy.canOverride(autoReason, thermal)) {
                 heatOverride = true;
                 stepLog(job, "going on anyway: the heat pause is lifted (from " + (from != null ? from : "an intent without \"from\"") + "; " + readings() + ")");
                 policy();
@@ -185,8 +184,9 @@ public final class PackService extends Service {
         } catch (IOException e) {
             Log.w(TAG, "job: " + e.getMessage());
         }
-        // A sticky restart (no intent: the process was killed) resumes only a job that was running; a start resumes one that is not done
-        boolean go = j != null && (intent == null ? "running".equals(j.state()) : !"done".equals(j.state()) || j.apkChanged());
+        // A sticky restart also resumes an automatic wait if Android ended the app while it was waiting for power or cooling.
+        boolean go = j != null && (intent == null ? "running".equals(j.state()) || ("paused".equals(j.state()) &&
+                ("battery".equals(j.reason()) || "thermal".equals(j.reason()))) : !"done".equals(j.state()) || j.apkChanged());
         if (!go && (worker == null || !worker.isAlive())) {
             // startForegroundService must be answered by startForeground even when there is nothing to do
             if (intent != null) startForeground(j);
@@ -230,6 +230,8 @@ public final class PackService extends Service {
         }
         stopReason = null;
         heatOverride = false;   // asked again for each run of the job
+        if ("paused".equals(j.state()) && "thermal".equals(j.reason())) autoReason = "thermal";
+        policy();
         if (intent != null) j.endedAll();   // the user's Start / Resume / Retry: earlier deaths in a step count no more (only sticky restarts add up)
         Job.remember(this, j.file);
         worker = new Thread(this::work, "nxpack-job");
@@ -331,7 +333,7 @@ public final class PackService extends Service {
 
     private String readings() { return PackPolicy.readings(batteryPct, charging, thermal, headroom()); }
 
-    /** The automatic pause (PackPolicy): below 20 % on battery. Heat does not pause: a step started hot uses one worker */
+    /** The automatic pause (PackPolicy): low battery or critical heat. */
     private void policy() {
         String r = PackPolicy.reason(batteryPct, charging, thermal, autoReason, heatOverride);
         String was = autoReason;

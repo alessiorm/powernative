@@ -89,6 +89,25 @@ class Progress(unittest.TestCase):
             f.write_bytes(b'NOPE' + bytes(0x40))
             self.assertEqual(pack_android.nso_text_size(f), 0)
 
+    def test_in_process_rewrite_retries_with_requested_front_size(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            tools = root / 'dm' / 'tools'
+            tools.mkdir(parents=True)
+            (tools / 'patch_nso.py').write_text(
+                'import os, sys\n'
+                'front = os.environ.get("DM_PATCH_FRONT")\n'
+                'print(front or "first pass")\n'
+                'if front is None: sys.exit(("DM_PATCH_FRONT", 0x50000))\n'
+                'if front != "0x50000": sys.exit(1)\n', encoding='utf-8')
+            log = root / 'rewrite.log'
+            with patch.object(pack_android, 'REPO', root):
+                self.assertEqual(pack_android.rewrite_in_process([], {}, log), 0)
+            self.assertEqual(log.read_text().splitlines(), ['first pass', '0x50000'])
+            self.assertNotIn('DM_REWRITE_IN_PROCESS', os.environ)
+            self.assertNotIn('DM_PATCH_FRONT', os.environ)
+
 
 if __name__ == '__main__':
     unittest.main()

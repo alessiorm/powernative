@@ -7,10 +7,8 @@ import java.util.Locale;
  * <ul>
  * <li>a game is running (:game process): Prepare pauses so the packer stops competing for CPU and memory; the launcher resumes it when the player returns;</li>
  * <li>battery below 20 % and not charging: the job waits (the card says battery, never heat);</li>
- * <li>heat never pauses it: from thermal status SEVERE (3) the next step starts with ONE worker ({@link #workers}), never none. At critical status Android itself may close the
- *     app; the next start goes on from the step's kept results.</li>
+ * <li>from SEVERE the next step uses one worker. At CRITICAL the job waits until the phone has cooled to MODERATE or lower.</li>
  * </ul>
- * Jobs an older app paused for heat ("thermal") go on by themselves: {@link #reason} no longer returns it.
  */
 final class PackPolicy {
     private PackPolicy() {}
@@ -19,19 +17,20 @@ final class PackPolicy {
     static final int NONE = 0, LIGHT = 1, MODERATE = 2, SEVERE = 3, CRITICAL = 4, EMERGENCY = 5, SHUTDOWN = 6;
     static final int BATTERY_MIN = 20;
 
-    /** Why the job waits ("game" or "battery"), null when it may run. Heat is not a reason */
+    /** Why the job waits, or null when it may run. */
     static String reason(int batteryPct, boolean charging, int thermal, String was, boolean heatOverride) {
         return reason(batteryPct, charging, thermal, was, heatOverride, false);
     }
 
-    /** Why the job waits ("game" when a game runs, else "battery"), null when it may run. The other arguments are kept for the callers and the tests: heat is not a reason */
+    /** A critical thermal hold continues at severe status, where an unpaused job can still use one worker. */
     static String reason(int batteryPct, boolean charging, int thermal, String was, boolean heatOverride, boolean gameRunning) {
         if (gameRunning) return "game";
+        if (thermal >= CRITICAL || (thermal >= SEVERE && "thermal".equals(was) && !heatOverride)) return "thermal";
         return batteryPct < BATTERY_MIN && !charging ? "battery" : null;
     }
 
-    /** Whether Go on anyway applies: never, there is no heat pause to lift */
-    static boolean canOverride(String reason, int thermal) { return false; }
+    /** Go on anyway can lift the remaining severe hold once critical status has cleared. */
+    static boolean canOverride(String reason, int thermal) { return "thermal".equals(reason) && thermal < CRITICAL; }
 
     /** The workers a step uses: what it would (wanted), one from SEVERE heat, never fewer than one */
     static int workers(int wanted, int thermal) { return thermal >= SEVERE ? 1 : Math.max(1, wanted); }
