@@ -87,7 +87,7 @@ static size_t ar_service_work_size(const uint8_t *p) {
 HLE_FORCE("_ZN2nn5audio30GetAudioRendererWorkBufferSizeERKNS0_22AudioRendererParameterE", "renderer work buffer: DSP service budget, with extra local CPU backend storage supplied by the host",
           size_t, h_ar_WorkSize, const uint8_t *param) {
     static size_t (*orig)(const uint8_t *); if (!orig) orig = gsym("_ZN2nn5audio30GetAudioRendererWorkBufferSizeERKNS0_22AudioRendererParameterE");
-    if (ar_manual(param)) return orig(param);   // the game's own CPU + manual renderer: the SDK's contract, unchanged (ar_open)
+    if (dm_audren_served() || ar_manual(param)) return orig(param);   // the game's own CPU + manual renderer: the SDK's contract, unchanged (ar_open)
     uint8_t p[P_SIZE]; cpu_manual(p, param); size_t n = orig(p);
     size_t service = *(int32_t *)(param + P_DEVICE) == 0 ? ar_service_work_size(p) : 0;
     size_t guest_n = service ? service : n;
@@ -242,6 +242,7 @@ static Result ar_open(void **handle, void *ev, const uint8_t *param, void *work,
     if (!orig_ev) orig_ev = gsym("_ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleEPNS_2os11SystemEventERKNS0_22AudioRendererParameterEPvm");
     if (!orig) orig = gsym("_ZN2nn5audio17OpenAudioRendererEPNS0_19AudioRendererHandleERKNS0_22AudioRendererParameterEPvm");
     if (t_in_open) return orig(handle, param, work, sz);
+    if (dm_audren_served()) return ev ? orig_ev(handle, ev, param, work, sz) : orig(handle, param, work, sz);
     // The game's own CPU + manual renderer (ar_manual) opens with the game's parameter as it is; every other one with the host's CPU / manual copy
     int manual = ar_manual(param);
     uint8_t p[P_SIZE]; cpu_manual(p, param);

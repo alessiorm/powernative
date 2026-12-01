@@ -172,6 +172,13 @@ Guest threads, their synchronization and how the host schedules them. Each entry
 - **Fix:** `GameActivity` has `taskAffinity="${applicationId}.game"` and `autoRemoveFromRecents="true"`: always its own task, never torn down by the icon (`GameReturn` brings it back), and the card goes when the screen finishes. A screen that goes for good (`RunGuard.endsProcess`: finishing, not a configuration change) ends the process as Stop does (`GameActivity.endProcess`, `state=stopped` in the exit record); Stop and `end()` finish the screen and its task (`finishAndRemoveTask`) first. A screen created for another title while a host runs shows the running game and the "stop it first" dialog (`RunGuard.otherRunning`). Home's task is left out of Recents while the game's screen shows (`GameReturn.homeInRecents`), so one card shows. Tests: `dm/tools/tests/test_android_gametask.py`.
 - **Found on:** every game (player reports; seen on the test phone with `dumpsys activity`).
 
+### Two threads of one core in a font engine
+
+- **Symptom:** Tomodachi Life: Living the Dream sometimes crashes during boot in the SDK's font metrics or glyph lookup.
+- **Cause:** NintendoWare keeps one scalable font engine per Horizon core. Two guest threads pinned to the same core can use it concurrently on the host. One can clear the font while the other reads it.
+- **Fix:** Serialize calls into the same engine and retain ownership between calls for same-core threads of equal or lower priority. The owner releases it when it blocks. The SDK still initializes and finalizes the engine, including the host work-buffer lifecycle.
+- **Found on:** [Tomodachi Life: Living the Dream](../../dm/games/010051F0207B2000/README.md).
+
 ## Synchronization and address arbitration
 
 ### `SignalToAddress` type 2 with count ≤ 0

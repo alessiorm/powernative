@@ -399,3 +399,10 @@ A decoder hands out as many outputs as it has slots, and while every slot is tak
 - **Cause:** Four video inputs fill before the demuxer can reach the audio. The SDK CPU AVC port has ten slots.
 - **Fix:** Give CPU-mode AVC ten input slots, including ownership and flush bookkeeping, and keep four slots in other modes.
 - **Found on:** Upstream nxnative. [`5ddd359fe`](https://github.com/seedds/nxnative/commit/5ddd359fe)
+
+### SDK 1.3.1's movie::Buffer getters without const
+
+- **Symptom:** The opening movie stops at a missing SDK symbol.
+- **Cause:** The early movie SDK exports Data, Capacity and Size without the const qualifier. Later SDKs use the const forms.
+- **Fix:** Resolve the const signature first, then the matching older symbol.
+- **Found on:** [LEGO CITY UNDERCOVER](../../dm/games/010085500130A000/README.md).

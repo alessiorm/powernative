@@ -56,6 +56,16 @@ int main(void) {
         assert(((uintptr_t)p & ((i % 2 ? 4096 : 16) - 1)) == 0);
         m_Free(NULL, p);
     }
+    for (size_t size = 1; size < 16; size++) {
+        assert(malloc16_size(size) == 16);
+        uint8_t *p = m_Malloc(NULL, size, 16);
+        assert(p && !((uintptr_t)p & 15));
+        *p = 0x7f;
+        p = m_Realloc(NULL, p, size + 1, 16);
+        assert(p && !((uintptr_t)p & 15) && *p == 0x7f);
+        m_Free(NULL, p);
+    }
+    assert(malloc16_size(17) == 17);
     assert(atomic_load(&g_used) == 0);
     puts("Unreal virtual-span alignment and realloc contents passed");
     return 0;
