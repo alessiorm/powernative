@@ -35,6 +35,21 @@ Back to the [guides](README.md).
 - **Known problems:** the frame rate; little tested beyond that. A white scene was seen on the system driver.
 - Details for contributors: [its game note](../../dm/games/0400380020056000/README.md).
 
+## Orbitals (`040032B023CA4000`)
+
+- **Driver:** Turnip ([GPU drivers](gpu-drivers.md)). On Qualcomm's own driver before 512.800 the game page recommends Turnip: tap
+  **Recommended** at the top of its ⋯ page. On the tested phone driver 512.676 corrupted memory and stopped the game in every run.
+- **Version:** update 327680 (1.1.2.0) is tested, from a `.nup`. The Deluxe Edition's add-on is a licence with no content.
+- **State:** plays, for two players on one screen: **Play Local** waits for a second controller. On the author's phone (AYN Thor,
+  Snapdragon 8 Gen 2, 16 GB, a Turnip driver) the title runs at 30 fps and split-screen play at about 20 fps with the profile's defaults.
+- **Game options:** the game's page trades picture for frame rate. Resolution floor 83 %, 67 % or 50 %, Temporal upscaling, Lighter
+  shading and Simpler characters switch live from the in-game panel; Coarser distant objects, Shorter light distance and Particle light
+  volume off take effect at the next start. With the 67 % floor, Temporal upscaling, Lighter shading and Simpler characters split-screen
+  play ran at about 24-25 fps.
+- **Known problems:** the frame rate in split screen. Online play (Gameshare, Play Online) is not tested, and the sound has not been
+  checked by ear.
+- Details for contributors: [its game note](../../dm/games/040032B023CA4000/README.md).
+
 ## How to help
 
 - **Play and report.** Open an issue ([Troubleshooting](troubleshooting.md#opening-an-issue)) with the log (**Share
