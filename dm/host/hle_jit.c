@@ -77,7 +77,7 @@ HLE_FORCE("_ZN2nn3jit20CreateJitEnvironmentEPNS0_9JitHandleERKNS0_27JitEnvironme
 #if PLAT_IOS
     die("jit::CreateJitEnvironment: iOS runs no code generated at run time");
 #endif
-#if PLAT_APPLE
+#if PLAT_MAC
     uint8_t *rx = mmap(NULL, rx_size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
 #else
     uint8_t *rx = mmap(NULL, rx_size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -129,11 +129,11 @@ HLE_FORCE("_ZN2nn3jit7ControlENS0_9JitHandleEmPKvmPvm", "the plugin's nnjitplugi
     if (!e->ctl) die("jit::Control: the plugin has no nnjitpluginControl");
     int ret = -1;
     pthread_mutex_lock(&e->mu);
-#if PLAT_APPLE
+#if PLAT_MAC
     pthread_jit_write_protect_np(0);   // (Control(0) hands the plugin code it may write)
 #endif
     uint64_t w = e->ctl(&ret, &e->cfg, cmd, in, in_size, out, out_size);
-#if PLAT_APPLE
+#if PLAT_MAC
     pthread_jit_write_protect_np(1);
 #endif
     pthread_mutex_unlock(&e->mu);
@@ -153,11 +153,11 @@ HLE_FORCE("_ZN2nn3jit12GenerateCodeEPNS0_9CodeRangeES2_NS0_9JitHandleEmPKvmRKS1_
     int ret = -1;
     uint64_t t0 = now_ns();
     pthread_mutex_lock(&e->mu);
-#if PLAT_APPLE
+#if PLAT_MAC
     pthread_jit_write_protect_np(0);
 #endif
     uint64_t w = e->gen(&ret, &o0, &o1, &e->cfg, cmd, in, in_size, c0_in, c1_in, d32, data_size, out, out_size);
-#if PLAT_APPLE
+#if PLAT_MAC
     pthread_jit_write_protect_np(1);
 #endif
     if (!w && !ret && o0.size) {

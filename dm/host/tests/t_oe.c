@@ -11,6 +11,7 @@ uint64_t now_ns(void) { return 0; }
 void dm_audio_suspend(int on) { (void)on; }   // stubs for the bg item of DM_OE_SCRIPT (hle_audio.c / hle_os.c / hle_nvn.c)
 void guest_clock_freeze_for(int reason, int on) { (void)reason; (void)on; }
 void dm_gfx_suspend(int on) { (void)on; }
+unsigned dm_account_pushed_users(void) { return 0; }   // this test does not open account sessions
 void dm_host_shutdown(const char *why) { (void)why; fflush(stdout); _exit(42); }   // oe::ExecuteProgram's graceful exit: the child that called it ends with 42
 __asm__(".text\n.p2align 2\n.globl " PLAT_ASM_SYM(dm_bigstack_enter) "\n" PLAT_ASM_SYM(dm_bigstack_enter) ":\n    br x16\n");   // the big host stack (hle_bigstack.c): the call runs on this one
 #ifdef DM_GAME_MULTI

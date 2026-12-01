@@ -1,17 +1,9 @@
 // Offline service takeovers are looked up by their SDK names in the real swforce registrations. A missing or misspelled name would let the SDK call its own service client.
-#define DM_LOG_IMPL
 #include "../hle_offline.c"
 #include <mach-o/getsect.h>
-#include <stdarg.h>
+#include <unistd.h>
 
 static int unexpected, checks, failed, enters, leaves;
-static char message[256];
-void dm_log(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(message, sizeof message, fmt, ap);
-    va_end(ap);
-}
 void hle_bind_system_event(void *ev, int autoclear) { (void)ev; (void)autoclear; unexpected++; }
 void dm_applet_enter(const char *name) { if (strcmp(name, "error")) unexpected++; enters++; }
 void dm_applet_leave(void) { leaves++; }
@@ -93,9 +85,22 @@ static void check_friend_ids(void) {
 static void check_network_error(void) {
     void (*show)(Result) = hook("_ZN2nn3err23ShowNetworkServiceErrorENS_6ResultE");
     if (show) {
-        show(0x8ad23u); // Result with module 291 and description 1110
-        CHECK(strstr(message, "module 291") && strstr(message, "description 1110"), "Result error logs its module and description");
-        CHECK(enters == 1 && leaves == 1, "error applet notification enters and leaves once");
+        FILE *log = tmpfile();
+        int saved = dup(STDERR_FILENO);
+        int redirected = log && saved >= 0 && dup2(fileno(log), STDERR_FILENO) >= 0;
+        CHECK(redirected, "redirect stderr for the error applet log");
+        if (redirected) {
+            show(0x8ad23u); // Result with module 291 and description 1110
+            fflush(stderr);
+            CHECK(dup2(saved, STDERR_FILENO) >= 0, "restore stderr after the error applet");
+            rewind(log);
+            char message[256] = {0};
+            CHECK(fgets(message, sizeof message, log) && strstr(message, "module 291") && strstr(message, "description 1110"),
+                  "Result error logs its module and description");
+            CHECK(enters == 1 && leaves == 1, "error applet notification enters and leaves once");
+        }
+        if (saved >= 0) close(saved);
+        if (log) fclose(log);
     }
 }
 
