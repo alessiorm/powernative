@@ -5,21 +5,23 @@ Update 1.1.4 (v393216). One game of four programs, packed as one, as on the cart
 | Program | What it is | Android |
 |---|---|---|
 | 0, the launcher (this profile) | the menu and the soundtrack player: sead / agl / gsys with NintendoWare layouts on NVN, SDK 10.8.1, H.264 movies through the SDK's movie library | see [Status](#status) |
-| 1, [Super Mario 64](../010049900F546001/README.md) | Nintendo's N64 layer: the MIPS code recompiled in an NRO, the rest through a JIT plugin under `nn::jit`, on Vulkan | packed; refused at its start by a host without guest Vulkan, back to the launcher; with the guest-Vulkan backend (separate pull request) it plays at 30 fps on both drivers |
-| 2, [Super Mario Sunshine](../010049900F546002/README.md) | NERD's Hagi GameCube layer: the PowerPC code recompiled in an LZ4-packed NRO, on Vulkan with shaders generated at run time | packed; refused at its start by a host without guest Vulkan, back to the launcher; with the guest-Vulkan backend (separate pull request) it plays at 30 fps on both drivers |
+| 1, [Super Mario 64](../010049900F546001/README.md) | Nintendo's N64 layer: the MIPS code recompiled in an NRO, the rest through a JIT plugin under `nn::jit`, on Vulkan | packed; the guest Vulkan and JIT backend merged in #728. The backend bring-up reached gameplay at 30 fps on both drivers |
+| 2, [Super Mario Sunshine](../010049900F546002/README.md) | NERD's Hagi GameCube layer: the PowerPC code recompiled in an LZ4-packed NRO, on Vulkan with shaders generated at run time | packed; the guest Vulkan backend merged in #728. The Android launcher hands off to Sunshine with a complete pack |
 | 3, Super Mario Galaxy | the Wii game, built for **32-bit ARM** (its NPDM's 64-bit flag clear) | cannot run: the host runs a game's own code on an arm64 CPU. Its tile, artwork and soundtrack stay in the menu. [Super Mario Galaxy](../010099C022B96000/README.md), the later 64-bit release, has its own profile |
 
-The profiles come from upstream nxnative, where the launcher, Super Mario 64 and Sunshine play on the Mac (Super Mario 64 and Sunshine through its Vulkan layer on Metal, `dm/gfx/vk/hle_vk.m`, and Super Mario 64's `nn::jit` plugin through its host's `hle_jit.c`; this tree's Android host has neither).
+The profiles come from upstream nxnative, where the launcher, Super Mario 64 and Sunshine play on the Mac (Super Mario 64 and Sunshine through its Vulkan layer on Metal, `dm/gfx/vk/hle_vk.m`, and Super Mario 64's `nn::jit` plugin through its host's `hle_jit.c`. Android gained both paths in #728).
 
 ## Status
 
-- **Current (2026-11-24, AYN Thor, [Tested on the phone](#tested-on-the-phone)):** the launcher program plays at 60 fps on Qualcomm's driver and on Turnip: the opening movie, the title, the menu with its movies and the soundtrack. Super Mario 64 and Sunshine are refused at their start with the reason by this branch's host, and the launcher program comes back (with the guest-Vulkan backend, a separate pull request, both reach gameplay at 30 fps on both drivers: their notes); Galaxy's tile starts the launcher program again.
+- **Current on Android.** On the Thor, the Android packer rewrote both subprograms and the launcher handed off to them from the All-Stars menu. Sunshine (program 2) rendered through guest Vulkan on Turnip v27.0.0-R3 and Super Mario 64 (program 1) presented frames on Qualcomm's system driver. Both wrote guest Vulkan shader captures. Earlier runs with the desktop-prepared pack reached the Sunshine opening on both drivers. The collection ships as experimental.
+
+- **Before #728 (2026-11-24, AYN Thor, [Tested on the phone](#tested-on-the-phone)):** the launcher program plays at 60 fps on Qualcomm's driver and on Turnip: the opening movie, the title, the menu with its movies and the soundtrack. Super Mario 64 and Sunshine are refused at their start with the reason by the host then in use, and the launcher program comes back; Galaxy's tile starts the launcher program again.
 
 ## How it is one game
 
 - **Profiles.** The key `programs` of this profile lists the others (`1=010049900F546001 2=010049900F546002`); each of those says `program_of` and has its own modules, memory layout and tables, and no row in the games table.
 - **One host.** The host built for this profile (`libnxhost_010049900F546000.so`) holds a table of the three (`game.py` `header_multi`): the macros every program has with the same value stay constants, the others read the running program's entry, which `DM_PROGRAM` picks at start (`main.c` `dm_game_cur`).
-- **Packing.** `pack_android.py` packs program 0 into the pack folder and each program of `programs` with `--program n` into `<pack>/p<n>/`, with its work folder `<work>/p<n>/`; program 0's `pack.tsv` lists them (`program_pack`). Super Mario 64 and Sunshine have no NVN shaders, so their packs have no shader library.
+- **Packing.** `pack_android.py` packs program 0 into the pack folder and each program of `programs` with `--program n` into `<pack>/p<n>/`, with its work folder `<work>/p<n>/`; program 0's `pack.tsv` lists them (`program_pack`). Super Mario 64 and Sunshine have no NVN shaders, so their packs have no shader library. Android Prepare builds the launcher shader library and packs both guest Vulkan subprograms in-process. The dump must contain those programs. Guest Vulkan shaders are made during play. Set `DM_VK_GUEST_CAPTURE=1` to capture them to the app's `captures/<program ID>/guest-vulkan` folder.
 - **Switching.** [Multi-program applications: `oe::ExecuteProgram`](../../../docs/reference/services.md#multi-program-applications-oeexecuteprogram). The host records the next program for the launcher and ends; the launcher starts the game's screen again with that program ([Programs of one game](../../../android/README.md#programs-of-one-game)).
 - **Launch parameters.** The launcher hands each game 16 bytes: its language code and two volumes, which differ by game (Super Mario 64 1.12 and 2.24, Sunshine 0.5 and 1, Galaxy 0.35 and 0.7). A game's `launch_param` gives the same when it is run alone.
 - **Saves.** One save folder, the application's, as on Horizon; each program keeps its own files in it.
@@ -58,5 +60,5 @@ General host changes first needed here; each applies to every game:
 
 ## Open
 
-- Super Mario 64 and Sunshine on Android need a guest Vulkan layer and, for Super Mario 64, `nn::jit` (code made at run time): both are in the guest-Vulkan pull request (branch `guest-vulkan-android`), with which they reach gameplay at 30 fps on Qualcomm's driver and on Turnip; see their notes.
+- The guest Vulkan layer and `nn::jit` merged in #728. The launcher can start Sunshine from a complete pack, and the backend bring-up also reached gameplay in Super Mario 64. See the program notes.
 - The offline HTML pages each game's pause menu opens (upstream's `hle_web.c`) are not in this tree: `web::ShowOfflineHtmlPage` stays cut.

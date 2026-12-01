@@ -5148,6 +5148,17 @@ class ScanCache:
             self.have.update(self.new); self.new, self.seq = {}, self.seq + 1
         self.last = time.monotonic()
 
+    def carry_from(self, source, source_jobs, jobs):
+        """Reuse first-pass results for identical jobs, preserving full-scan order and checkpoints."""
+        done = {repr(job): result[0] for i, job in enumerate(source_jobs)
+                if (result := source.cached(i, 1)) is not None}
+        count = 0
+        for i, job in enumerate(jobs):
+            if i not in self.have and (result := done.get(repr(job))) is not None:
+                self.have[i] = result
+                count += 1
+        return count
+
     def cached(self, first, n):   # the results of jobs first .. first + n - 1 when all of them are kept, else None
         if not all(first + i in self.have for i in range(n)): return None
         results = [self.have[first + i] for i in range(n)]
@@ -5189,7 +5200,7 @@ def scan_digest(argv, jobs, sources=None):
     h = hashlib.sha256()
     h.update(repr((argv, [os.environ.get(k) for k in ('DM_GAME', 'DM_GLSLC_CAPTURE', 'DM_UE_SHADERS', 'DM_PACKER_COMMIT', 'DM_NRO_DIR')])).encode())
     for j in jobs:
-        try: st = os.stat(j[0]); t = (st.st_size, st.st_mtime_ns)
+        try: st = os.stat(j[0]); t = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
         except OSError: t = None
         h.update(repr((j, t)).encode())
     if KEEP is not None: h.update(('\0keep\0' + ','.join(sorted(KEEP))).encode())   # DM_SPLIT_SELECTED: which shaders' code the results hold
@@ -5232,6 +5243,8 @@ class SplitReuse:
             resolved = nup.resolve(path)
             if not resolved: return None
             package, node = resolved
+            # Virtual .nx members have no physical file record or stored content hash.
+            if not isinstance(node, int): return None
             if getattr(package, 'synthetic', False) or package.is_dir(node): return None
             size, _, _, sha, _ = package.record(node)
             if not any(sha): return None
@@ -5281,7 +5294,7 @@ def pooled(ex, jobs, total, start=0, chunk=1, cache=None, reuse=None):
             if start + i not in cache.have and (result := reuse.load(entry, jobs[i][1])) is not None:
                 cache.have[start + i] = result
     batches = [(start + i, jobs[i:i + chunk]) for i in range(0, len(jobs), chunk)]
-    if entries is not None:
+    if cache.have:
         # Keep runs of hits and misses separate inside each batch.
         batches = []
         for i, job in enumerate(jobs):
@@ -5396,9 +5409,10 @@ def main():
     J = int(os.environ.get('J', '8'))
     rd = os.environ.get('DM_SPLIT_RESUME')   # the phone's split (PackService): kept results from a stopped run
     inputs = sys.argv[1:3] + sys.argv[8:] + dump_aoc   # the inputs only (RomFS, main and DLC; not the output paths), and main's size and time with the jobs: main gives Unity's common strings to every scan
+    inputs += [(did, hashlib.sha256(data).hexdigest()) for did, data in sorted(zdicts.items())]
     mains = [(m, 'main') for m in main_v]
     targeted = os.environ.get('DM_SPLIT_TARGETED') == '1'
-    out = None
+    out, target_cache, target_jobs = None, None, ()
     if targeted:
         want, why = profile_files(files, main_v)
         if rd:   # the targeted and the full scan keep their results apart, so a full scan the targeted one fell back to resumes as the full scan
@@ -5407,14 +5421,16 @@ def main():
                 if f not in ('targeted', 'full', 'targeted.failed'): _remove(os.path.join(rd, f))   # an older split's results, kept in the folder itself
         if want is not None:
             big, todo = scan_jobs(files, want, main_v, nros)
-            dg = scan_digest(inputs, big + todo + mains)
+            target_jobs = big + todo
+            dg = scan_digest(inputs, target_jobs + mains)
+            target_cache = ScanCache(os.path.join(rd, 'targeted') if rd else None, dg)
             failed = os.path.join(rd, 'targeted.failed') if rd else None
             if failed and os.path.isfile(failed) and open(failed).read().strip() == dg: why = 'an earlier run on these inputs found the targeted scan\'s tables differ from the profile\'s'
             else:
                 print(f'targeted split: {len(want):,} of {len(files):,} RomFS files hold the shaders of the profile\'s shader_map.tsv (main build {", ".join(build_id(m) for m in main_v)}); only these are scanned', flush=True)
                 stage(f'reading the {len(want):,} files that hold shaders')
                 try:
-                    out = split_tables(list(results), big, todo, dumps, J, common, zdicts, ScanCache(os.path.join(rd, 'targeted'), dg) if rd else None, targeted=True)
+                    out = split_tables(list(results), big, todo, dumps, J, common, zdicts, target_cache, targeted=True)
                     stage('comparing the shaders found with the app\'s list')
                     why = profile_differs(out, pairsout, psopairsout)
                 except Fallback as e: why = str(e)
@@ -5430,7 +5446,12 @@ def main():
         big, todo = scan_jobs(files, mains=main_v, nros=nros)
         stage(f'reading every file of the game ({len(files):,})')
         cd = (os.path.join(rd, 'full') if targeted else rd) if rd else None
-        out = split_tables(list(results), big, todo, dumps, J, common, zdicts, ScanCache(cd, scan_digest(inputs, big + todo + mains)) if cd else None)
+        jobs = big + todo
+        cache = ScanCache(cd, scan_digest(inputs, jobs + mains)) if cd else None
+        if cache and target_cache and (n := cache.carry_from(target_cache, target_jobs, jobs)):
+            print(f'full split: reusing {n:,} file scan(s) from the targeted split', flush=True)
+        target_cache = None
+        out = split_tables(list(results), big, todo, dumps, J, common, zdicts, cache)
     stage('writing the shaders found')
     write_outputs(out, pkg, mapout, factsout, pairsout, psopairsout)
 
