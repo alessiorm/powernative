@@ -374,6 +374,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Check:** `t_mii_sysdata` (host tests): every part of every texture file has a texture whose data inflates to its size, no more than its texels (one check fails without the change). The crash itself needs a second player, which a scripted run cannot be: a player's 11-minute session with the blank texture (2026-11-12), two-player skate among it (the practice zone, then leaving it), did not crash ([the game note](../../dm/games/04008E001F098000/README.md#miis)).
 - **Found on:** [Nintendo Switch Sports Resort](../../dm/games/04008E001F098000/README.md).
 
+### Publish a consistent committed save snapshot
+
+- **Symptom:** Cloud sync can upload a mixed account and device save or replace a bundle it cannot verify.
+- **Cause:** The sender copied directories under separate locks and treated failed verification as permission to replace.
+- **Fix:** Snapshot both directories under one lock acquisition, preserve unverifiable and foreign-title bundles, and honor the offline setting. Capacity records still require the DMSYNC1 entry extension.
+- **Found on:** Upstream nxnative. [`d58ddb4f2`](https://github.com/seedds/nxnative/commit/d58ddb4f2) [`064329b91`](https://github.com/seedds/nxnative/commit/064329b91) [`faa911ca6`](https://github.com/seedds/nxnative/commit/faa911ca6) [`24f217717`](https://github.com/seedds/nxnative/commit/24f217717)
+
 ### Save-sync metadata errors close the temporary file
 
 - **Symptom:** a failed write of `<DM_SAVE>.sync.tmp` leaks its stream, and the diagnostic can report a cleanup error instead of the write error.

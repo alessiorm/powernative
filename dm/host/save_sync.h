@@ -55,5 +55,6 @@ int save_sync_after_exit(const char *save, const char *title);   // the Mac laun
 int front_save_sync_fetch(const char *cloud, const char *local);
 // Puts a local file at the cloud path, replacing the file there as a whole. 1 = done
 int front_save_sync_store(const char *local, const char *cloud);
-// Clones the committed save folder `dir` to `to` while no Commit can swap it (hle_fs.c takes its lock; the default, with no host running, does not need one). 0 on success
-int dm_fs_clone_committed(const char *dir, const char *to);
+// Snapshot both committed save directories under the host's save locks.
+int dm_fs_snapshot_committed(const char *save, const char *snap);
+int ss_snapshot_committed_unlocked(const char *save, const char *snap);

@@ -1066,9 +1066,9 @@ HLE_FORCE("_ZN2nn2fs22GetSaveDataRestoreFlagEPbPKc", "fsp-srv; save data restore
 static _Atomic uint64_t g_save_commits;   // number of successful commits (used by the front end when going to background to wait for "the game's current save has been committed")
 uint64_t dm_fs_commit_count(void) { return atomic_load(&g_save_commits); }
 // The cloud sender's copy of a committed save (save_sync.c): a Commit holds both locks for its clone and swap, so the clone taken under them is one whole committed version
-int dm_fs_clone_committed(const char *dir, const char *to) {
+int dm_fs_snapshot_committed(const char *save, const char *snap) {
     PATH_LOCK(); pthread_mutex_lock(&g_lock);
-    int r = plat_clone_tree(dir, to), e = errno;
+    int r = ss_snapshot_committed_unlocked(save, snap), e = errno;
     pthread_mutex_unlock(&g_lock);
     errno = e; return r;
 }
@@ -1168,7 +1168,7 @@ static Result commit_mount_locked(int i, int *notify_error) {
     static int n; if (r == RES_OK) { commit_err_clear(neu); uint64_t tc2 = plat_clock_ns(CLOCK_MONOTONIC);
         LOG("save commit #%d: %s swapped atomically into %s (%d save writes so far) (clone + swap %llu us, since this transaction's first write %llu us)", ++n, g_mnt[i].dir, g_mnt[i].commit, atomic_load(&g_save_writes),
             (unsigned long long)((tc2 - tc1) / 1000), (unsigned long long)(tw0 ? (tc2 - tw0) / 1000 : 0)); atomic_fetch_add(&g_save_commits, 1);
-        save_sync_committed();   // wakes the cloud sender, which clones the committed save through dm_fs_clone_committed above (save_sync.h)
+        save_sync_committed();   // wakes the cloud sender, which clones the committed save through dm_fs_snapshot_committed above (save_sync.h)
     }
     return r;
 }

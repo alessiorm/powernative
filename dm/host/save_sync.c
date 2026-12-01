@@ -407,22 +407,34 @@ static int pull(const char *save, const char *bundle, ss_meta *r, char *kept, si
 
 // What this device committed goes to the cloud, unless the cloud already has it. A cloud save changed since this device's last sync (another device sent it) is kept first.
 // 1 = in step with the cloud, 0 = not: the cloud cannot be read or written now (the next Commit, a flush or the Mac launcher tries again)
+static int save_sync_offline(void) {
+    const char *choice = getenv("DM_SAVE_SYNC_CHOICE");
+    return choice && !strcmp(choice, "offline");
+}
+
 static int send_save(const char *save, const char *title, const char *cloud) {
+    if (save_sync_offline()) return 0;
     char tmp[PATH_MAX], snap[PATH_MAX], packed[PATH_MAX], theirs[PATH_MAX], base[SS_HASH + 1], dir[PATH_MAX], kept[PATH_MAX], t[32];
     ss_meta mine, other; int ok = 0, got;
     snprintf(tmp, sizeof tmp, "%s.sync-tmp/out", save); snprintf(snap, sizeof snap, "%s/s", tmp);
     snprintf(packed, sizeof packed, "%s/save.dmsync", tmp); snprintf(theirs, sizeof theirs, "%s/cloud.dmsync", tmp);
     if (rm_tree(tmp) || mkdirs(tmp)) { SRED("cannot make %s (errno=%d)", tmp, errno); goto done; }
-    // A clone of the committed folders, taken while no Commit can swap them: the game may commit again while this packs
-    for (int i = 0; i < 2; i++) {
-        char from[PATH_MAX], to[PATH_MAX]; folder_path(save, i, from, sizeof from); folder_path(snap, i, to, sizeof to);
-        if (has_entries(from) && dm_fs_clone_committed(from, to)) { SRED("cloning %s failed (errno=%d)", from, errno); goto done; }
+    if (dm_fs_snapshot_committed(save, snap)) {
+        SRED("snapshotting %s failed (errno=%d): not sent", save, errno);
+        goto done;
     }
     if (ss_pack(snap, title, packed, &mine)) { SRED("packing %s failed (errno=%d)", save, errno); goto done; }
     read_base(save, base);
     if (!mine.files || !strcmp(mine.hash, base)) { ok = 1; goto done; }   // no save yet, or the one already in step
     if ((got = fetch_timed(cloud, theirs, FETCH_MS)) < 0) { SLOG("the cloud's save %s cannot be read now; sending later", cloud); goto done; }
-    if (got && ss_read(theirs, NULL, &other)) SRED("the cloud's save %s is damaged; this device's replaces it", cloud);
+    if (got && ss_read(theirs, NULL, &other)) {
+        SRED("the cloud's save %s cannot be verified; leaving it in place", cloud);
+        goto done;
+    }
+    else if (got && strcasecmp(other.title, title)) {
+        SRED("not sent: the cloud's save %s is %s's, not %s's", cloud, other.title, title);
+        goto done;
+    }
     else if (got && !strcmp(other.hash, mine.hash)) { write_base(save, mine.hash); ok = 1; goto done; }
     else if (got && other.files && strcmp(other.hash, base)) {
         if (backup_dir(save, "cloud", kept, sizeof kept) || ss_read(theirs, kept, &other)) { SRED("cannot keep the cloud's save before replacing it (errno=%d); not sent", errno); goto done; }
@@ -585,6 +597,7 @@ static void *sender(void *arg) {
 }
 
 static void mount_once(const char *save, const char *title) {
+    if (save_sync_offline()) return;
     char cloud[PATH_MAX], tmp[PATH_MAX], theirs[PATH_MAX], base[SS_HASH + 1], kept[PATH_MAX], t[32];
     ss_meta mine, other; memset(&other, 0, sizeof other);
     if (!cloud_file(title, cloud, sizeof cloud)) return;
@@ -594,7 +607,7 @@ static void mount_once(const char *save, const char *title) {
     if (ss_scan(save, &mine)) { SRED("this device's save %s cannot be read (errno=%d): off", save, errno); return; }
     read_base(save, base);
     int got = fetch_timed(cloud, theirs, FETCH_MS), both = 0, failed = 0;
-    if (got > 0 && ss_read(theirs, NULL, &other)) { SRED("the cloud's save %s is damaged: playing on with this device's, which replaces it", cloud); got = 0; }
+    if (got > 0 && ss_read(theirs, NULL, &other)) { SRED("the cloud's save %s cannot be verified: playing on with this device's", cloud); got = -1; }
     else if (got > 0 && strcasecmp(other.title, title)) { SRED("the cloud's save %s is %s's, not %s's: not used", cloud, other.title, title); got = -1; }
     if (got < 0) { SLOG("playing on with this device's save; it is sent after the game saves, unless the cloud's has changed meanwhile (then that one is kept)"); failed = 1; }
     switch (got < 0 ? SS_KEEP : ss_decide(mine.hash, base, got ? other.hash : "", mine.saved, other.saved, &both)) {
@@ -640,6 +653,7 @@ void save_sync_committed(void) {
 }
 
 int save_sync_flush(int timeout_ms) {
+    if (save_sync_offline()) return 0;
     if (!atomic_load(&g_on)) return 1;
     struct timespec ts; deadline(timeout_ms, &ts);
     pthread_mutex_lock(&g_mu);
@@ -685,4 +699,27 @@ __attribute__((weak)) int front_save_sync_store(const char *local, const char *c
     return !r;
 }
 
-__attribute__((weak)) int dm_fs_clone_committed(const char *dir, const char *to) { return plat_clone_tree(dir, to); }
+int ss_snapshot_committed_unlocked(const char *save, const char *snap) {
+    for (int i = 0; i < 2; i++) {
+        char from[PATH_MAX], to[PATH_MAX];
+        int source = snprintf(from, sizeof from, i ? "%s_device" : "%s", save);
+        int target = snprintf(to, sizeof to, i ? "%s_device" : "%s", snap);
+        if (source < 0 || target < 0 || source >= (int)sizeof from || target >= (int)sizeof to) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        char **names;
+        size_t count;
+        if (names_of(from, &names, &count)) {
+            if (errno == ENOENT) continue;
+            return -1;
+        }
+        free_names(names, count);
+        if (count && plat_clone_tree(from, to)) return -1;
+    }
+    return 0;
+}
+
+__attribute__((weak)) int dm_fs_snapshot_committed(const char *save, const char *snap) {
+    return ss_snapshot_committed_unlocked(save, snap);
+}
