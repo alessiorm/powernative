@@ -1205,6 +1205,7 @@
     <string name="prepare_a_game">a game</string>
     <string name="prepare_simulated">" (simulated)"</string>
     <string name="prepare_starting">Starting…</string>
+    <string name="prepare_decoder_failed">The game’s decoder could not unpack some shader archives. Tap Retry for another attempt. Details has the decoder error.</string>
     <string name="prepare_name_is_ready_title">%1$s is ready to play</string>
     <string name="prepare_open_and_tap_play">Open Banana Native and tap Play.</string>
     <string name="prepare_waiting_name">Waiting: %1$s</string>
