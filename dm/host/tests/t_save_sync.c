@@ -88,6 +88,21 @@ static void store_lock_test(const char *save) {
     assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+static void committed_snapshot(const char *root) {
+    char base[1200], snap[1200], p[1280];
+    snprintf(base, sizeof base, "%s/atomic-save", root);
+    snprintf(snap, sizeof snap, "%s/atomic-snapshot", root);
+    snprintf(p, sizeof p, "%s", base); mkd(p);
+    snprintf(p, sizeof p, "%s/progress", base); put(p, "account");
+    snprintf(p, sizeof p, "%s_device", base); mkd(p);
+    snprintf(p, sizeof p, "%s_device/progress", base); put(p, "device");
+    CHECK(!dm_fs_snapshot_committed(base, snap), "snapshot the two committed directories together");
+    snprintf(p, sizeof p, "%s/progress", snap);
+    CHECK(same(p, "account"), "snapshot preserves committed account progress");
+    snprintf(p, sizeof p, "%s_device/progress", snap);
+    CHECK(same(p, "device"), "snapshot preserves committed device progress");
+}
+
 int main(void) {
     char root[1024]; const char *sp = getenv("TMPDIR"); snprintf(root, sizeof root, "%s/t_save_sync.XXXXXX", sp ? sp : "/private/tmp");
     if (!mkdtemp(root)) { perror("mkdtemp"); return 1; }
@@ -96,6 +111,7 @@ int main(void) {
     store_lock_test(lock_save);
     snprintf(lock_file, sizeof lock_file, "%s.lock", lock_save);
     assert(!unlink(lock_file));
+    committed_snapshot(root);
     char p[1400], q[1400], u[1400], bundle[1400];
     ss_meta m, m2;
 
