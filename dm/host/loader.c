@@ -147,35 +147,58 @@ int dm_game_imports(const char *prefix) {
     return 0;
 }
 
-// SDK major version, from the version string the SDK's libraries keep in the sdk module's read-only data ("NintendoSDK_nnSdk-10_4_0"; SDK 12 spells it NintendoSdk_;
+// Modules that may hold Nintendo's SDK: sdk first, then subsdk0, subsdk1, ... in numerical order.
+// Most games ship an sdk module; some (such as 30XX) ship only subsdk modules with the SDK in subsdk0.
+static int subsdk_index(const char *name) {
+    if (strncmp(name, "subsdk", 6) || !name[6]) return -1;
+    for (const char *p = name + 6; *p; p++) if (*p < '0' || *p > '9') return -1;
+    return atoi(name + 6);
+}
+int dm_sdk_modules(module_t **out, int max) {
+    int n = 0;
+    for (int i = 0; i < g_nmod && n < max; i++) if (!strcmp(g_mod[i].name, "sdk")) out[n++] = &g_mod[i];
+    int first_sub = n;
+    for (int i = 0; i < g_nmod && n < max; i++) {
+        int idx = subsdk_index(g_mod[i].name);
+        if (idx < 0) continue;
+        int pos = n++;
+        while (pos > first_sub && subsdk_index(out[pos - 1]->name) > idx) { out[pos] = out[pos - 1]; pos--; }
+        out[pos] = &g_mod[i];
+    }
+    return n;
+}
+
+// SDK major version, from the version string the SDK's libraries keep in the SDK modules' read-only data ("NintendoSDK_nnSdk-10_4_0"; SDK 12 spells it NintendoSdk_;
 // Switch 2 SDKs name a variant first: "NintendoSdk_nnSdk-Generic_20_5_19", Donkey Kong Bananza).
-// Behaviour that follows the SDK version is decided by it (the NVN API version, the shared-font layout), not by the game profile. 0 = no sdk module or no version string
+// Behaviour that follows the SDK version is decided by it (the NVN API version, the shared-font layout), not by the game profile. 0 = no SDK module or no version string
 int dm_sdk_major(void) {
     static int major = -1;
     if (major >= 0) return major;
     major = 0;
-    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "sdk")) {
-        const char *b = (const char *)g_mod[i].base + g_mod[i].ro_off, *e = (const char *)g_mod[i].base + g_mod[i].key_page_off;   // read-only data, data and bss
+    module_t *ms[16]; int nms = dm_sdk_modules(ms, 16);
+    for (int i = 0; i < nms && !major; i++) {
+        const char *b = (const char *)ms[i]->base + ms[i]->ro_off, *e = (const char *)ms[i]->base + ms[i]->key_page_off;   // read-only data, data and bss
         for (const char *p = b; (p = memmem(p, (size_t)(e - p), "_nnSdk-", 7)); p += 7) {
             if (p - b < 11 || strncasecmp(p - 11, "NintendoSDK", 11)) continue;
             const char *v = p + 7;
             while (v < e && ((*v >= 'A' && *v <= 'Z') || (*v >= 'a' && *v <= 'z'))) v++;   // a variant name ("Generic") and its '_'
             if (v > p + 7 && v < e && *v == '_') v++;
-            if (v < e && *v >= '0' && *v <= '9') { major = atoi(v); LOG("sdk: NintendoSDK nnSdk-%.20s (major %d)", p + 7, major); break; }
+            if (v < e && *v >= '0' && *v <= '9') { major = atoi(v); LOG("sdk: NintendoSDK nnSdk-%.20s (major %d, in %s)", p + 7, major, ms[i]->name); break; }
         }
     }
-    if (!major) LOG("[RED] sdk: no SDK version string in the sdk module; SDK-dependent behaviour takes the newer SDKs' side");
+    if (!major) LOG("[RED] sdk: no SDK version string in the SDK modules; SDK-dependent behaviour takes the newer SDKs' side");
     return major;
 }
 
-// Whether the sdk module was built for the Switch 2 ("Ounce"): its file system access log line names the build spec ("FS_ACCESS: { sdk_version: 20.5.19, spec: Ounce }";
+// Whether an SDK module was built for the Switch 2 ("Ounce"): its file system access log line names the build spec ("FS_ACCESS: { sdk_version: 20.5.19, spec: Ounce }";
 // Switch 1 SDKs say "spec: NX"). The Switch 2's NVN (NVN2) reports another API version (hle_nvn.c nvn_api)
 int dm_sdk_ounce(void) {
     static int ounce = -1;
     if (ounce >= 0) return ounce;
     ounce = 0;
-    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "sdk")) {
-        const char *b = (const char *)g_mod[i].base + g_mod[i].ro_off, *e = (const char *)g_mod[i].base + g_mod[i].key_page_off;
+    module_t *ms[16]; int nms = dm_sdk_modules(ms, 16);
+    for (int i = 0; i < nms && !ounce; i++) {
+        const char *b = (const char *)ms[i]->base + ms[i]->ro_off, *e = (const char *)ms[i]->base + ms[i]->key_page_off;
         if (memmem(b, (size_t)(e - b), "spec: Ounce", 11)) ounce = 1;
     }
     if (ounce) LOG("sdk: built for the Switch 2 (spec: Ounce)");
@@ -185,8 +208,9 @@ int dm_sdk_ounce(void) {
 // NVN 53's device-info switch in SDK 5.4.0 uses signed word offsets from its table. Case 0 returns the 53 set before the dispatch; case 1 sets the minor and branches to the same epilogue.
 // Read both cases from the mapped SDK without calling its driver. Fall back when the compiler laid the switch out differently.
 int dm_sdk_nvn1_minor(void) {
-    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "sdk")) {
-        const module_t *m = &g_mod[i];
+    module_t *ms[16]; int nms = dm_sdk_modules(ms, 16);
+    for (int i = 0; i < nms; i++) {
+        const module_t *m = ms[i];
         const uint32_t *text = (const uint32_t *)m->base;
         int minor = -1;
         for (size_t p = 0; p + 5 < m->text_end / 4; p++) {
@@ -213,7 +237,7 @@ int dm_sdk_nvn1_minor(void) {
             if (minor >= 0) return -1;
             minor = (int)((b[0] >> 5) & 0xffff);
         }
-        return minor;
+        if (minor >= 0) return minor;
     }
     return -1;
 }
@@ -228,8 +252,9 @@ static pthread_once_t g_nvn2_once = PTHREAD_ONCE_INIT;
 static void nvn2_find_switch(void) {
     const uint8_t *table = NULL; const uint32_t *cases = NULL; unsigned last = 0; int found = 0;
     {
-        for (int i = 0; i < g_nmod && !found; i++) if (!strcmp(g_mod[i].name, "sdk")) {
-            const uint32_t *t = (const uint32_t *)g_mod[i].base; size_t n = g_mod[i].ro_off / 4;
+        module_t *ms[16]; int nms = dm_sdk_modules(ms, 16);
+        for (int i = 0; i < nms && !found; i++) {
+            const uint32_t *t = (const uint32_t *)ms[i]->base; size_t n = ms[i]->text_end / 4;
             for (size_t p = 8; p + 9 < n && !found; p++) if (t[p] == 0x52801CE0) {   // mov w0, #231
                 const uint8_t *tb = NULL; const uint32_t *adr = NULL; int lim = -1, ldrb = 0, br = 0;
                 for (size_t q = p - 8; q <= p + 8; q++) {
@@ -245,7 +270,7 @@ static void nvn2_find_switch(void) {
                     else if ((w & 0xFFFFFC1F) == 0xD61F0000) br = 1;       // br
                 }
                 if (!tb || !adr || lim <= 1 || !ldrb || !br) continue;
-                const char *ro = (const char *)g_mod[i].base + g_mod[i].ro_off, *ro_end = (const char *)g_mod[i].base + g_mod[i].key_page_off;
+                const char *ro = (const char *)ms[i]->base + ms[i]->ro_off, *ro_end = (const char *)ms[i]->base + ms[i]->key_page_off;
                 if ((const char *)tb < ro || (const char *)tb + lim >= ro_end) continue;
                 table = tb; cases = adr; last = (unsigned)lim; found = 1;
             }
@@ -261,6 +286,64 @@ int dm_sdk_nvn2_item(unsigned item, int *out) {
     if ((c[0] & 0xFFE0001F) != 0x52800000 || (c[1] & 0xFC000000) != 0x14000000) return 0;   // mov w0, #imm16; b
     *out = (int)((c[0] >> 5) & 0xFFFF);
     return 1;
+}
+
+// Decode ShowKeyboardArg.workBuf's byte offset from one of the SDK's initial-text helpers (SetInitialText / SetInitialTextUtf8).
+// Both functions write initialStringOffset (+0x3c0) and initialStringLength (+0x3c4) through the same ShowKeyboardArg* register,
+// then load workBuf with a 64-bit unsigned-offset LDR from that register at an offset >= 0x3c8 (verified across 162 SDK binaries,
+// SDK 1.3.1–22.2.8: +0x3e0 on SDK 1, +0x400 on SDK 3–5, +0x4d0 on SDK 6–16, +0x518 on SDK 18–22). Returns 0 if ambiguous or unrecognized.
+static size_t swkbd_fn_workbuf_offset(const module_t *m, const Elf64_Sym *s) {
+    if (!s || !s->st_shndx || (s->st_value & 3) || s->st_size < 16 || s->st_size > 0x1000 ||
+        s->st_value > m->text_end || s->st_size > m->text_end - s->st_value) return 0;
+    size_t n = (size_t)(s->st_size / 4);
+    int reg_off = -1, reg_len = -1;
+    for (size_t i = 0; i < n; i++) {
+        uint32_t w; memcpy(&w, m->base + s->st_value + i * 4, sizeof w);
+        if ((w & 0xFFC00000u) != 0xB9000000u) continue;   // str wRt, [xRn, #imm]
+        int rn = (int)((w >> 5) & 31u);
+        if (rn == 31) continue;
+        size_t imm = (size_t)((w >> 10) & 0xFFFu) * 4;
+        if (imm == 0x3c0) { if (reg_off >= 0 && reg_off != rn) return 0; reg_off = rn; }
+        else if (imm == 0x3c4) { if (reg_len >= 0 && reg_len != rn) return 0; reg_len = rn; }
+    }
+    if (reg_off < 0 || reg_off != reg_len) return 0;
+    size_t work_off = 0;
+    for (size_t i = 0; i < n; i++) {
+        uint32_t w; memcpy(&w, m->base + s->st_value + i * 4, sizeof w);
+        if ((w & 0xFFC00000u) != 0xF9400000u) continue;   // ldr xRt, [xRn, #imm]
+        if ((int)((w >> 5) & 31u) != reg_off) continue;
+        size_t imm = (size_t)((w >> 10) & 0xFFFu) * 8;
+        if (imm < 0x3c8 || imm > 0x1000) continue;
+        if (work_off && work_off != imm) return 0;
+        work_off = imm;
+    }
+    return work_off;
+}
+
+static const Elf64_Sym *swkbd_sdk_export(const module_t *m, const char *name) {
+    for (size_t i = 1; i < m->nsym; i++) {
+        const Elf64_Sym *s = &m->symtab[i];
+        if (s->st_shndx && ELF64_ST_BIND(s->st_info) != 0 && !strcmp(m->strtab + s->st_name, name)) return s;
+    }
+    return NULL;
+}
+
+size_t dm_sdk_swkbd_workbuf_offset(void) {
+    static const char k_set_u16[] = "_ZN2nn5swkbd14SetInitialTextEPNS0_15ShowKeyboardArgEPKDs";
+    static const char k_set_u8[] = "_ZN2nn5swkbd18SetInitialTextUtf8EPNS0_15ShowKeyboardArgEPKc";
+    module_t *ms[16]; int nms = dm_sdk_modules(ms, 16);
+    for (int i = 0; i < nms; i++) {
+        module_t *m = ms[i];
+        if (!m->base || !m->symtab || !m->strtab || m->nsym < 2 || !m->text_end) continue;
+        const Elf64_Sym *s16 = swkbd_sdk_export(m, k_set_u16);
+        const Elf64_Sym *s8 = swkbd_sdk_export(m, k_set_u8);
+        if (!s16 && !s8) continue;
+        size_t o16 = s16 ? swkbd_fn_workbuf_offset(m, s16) : 0;
+        size_t o8 = s8 ? swkbd_fn_workbuf_offset(m, s8) : 0;
+        if (s16 && s8) return o16 && o16 == o8 ? o16 : 0;
+        return o16 ? o16 : o8;
+    }
+    return 0;
 }
 
 // Cross-module symbol resolution: first look for a definition in the loaded modules, and only if not found hand over to HLE / stubs

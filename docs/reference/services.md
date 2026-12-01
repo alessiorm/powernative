@@ -798,6 +798,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Found on:** [Octopath Traveler 0](../../dm/games/01005270232F2000/README.md).
 - **Check:** on the Mac `DM_KBD=<text> DM_TEST_SWKBD_HOLD_MS=8000` holds the keyboard up: frozen, 8.8 fps and 7,936 wakeups a second in that window; running, 30 fps and 1,788.
 
+### Find SDK modules and resolve keyboard prefill layouts
+
+- **Symptom:** SDK metadata or keyboard prefill is missing on some builds.
+- **Cause:** The loader looked only for sdk and the keyboard used an older fixed offset.
+- **Fix:** Search numbered SDK modules, decode offsets from SDK exports and use a verified offset table when needed.
+- **Found on:** Upstream nxnative. [`7744f7429`](https://github.com/seedds/nxnative/commit/7744f7429) [`6802c2935`](https://github.com/seedds/nxnative/commit/6802c2935)
+
 ### The inline keyboard as a resident library applet
 
 - **Symptom:** null read in `applet::CreateLibraryApplet` under `swkbd::InlineKeyboard::Initialize` (3D World, entering the save select after the character select).
