@@ -625,7 +625,7 @@ def profile_folder(args, home, app):
     return new
 
 
-def write_profile(pdir, app, f):
+def write_profile(pdir, app, f, hooks=None):
     """A provisional game.tsv (+ the empty tables) from the survey, in pdir (outside the repository). An existing game.tsv is kept, so it can be edited by hand; delete it to regenerate.
     The keys the game files decide come from dm/games/profile_guess.py (each written under its reason): the modules to load, the memory partition, engine presets; the rest keeps game.py's
     defaults until the heap check (below) or a developer sets it. What the files show at every build is not written: the graphics API and the shader sources (shader_sources), the shared-font
@@ -634,7 +634,8 @@ def write_profile(pdir, app, f):
     if (pdir / 'game.tsv').exists():
         say(f'reusing the provisional profile: {pdir / "game.tsv"} (delete it to regenerate from the survey)')
         return
-    F = f['F']; G, R = pg.guess(F), F['romfs']
+    import profile_guess
+    F = f['F']; G, R = profile_guess.guess(F, hooks), F['romfs']
     groups, seen = [], {'main', 'other'}
     for d, _ in R['dirs'].most_common(24):   # shader package groups by RomFS top-level folder (this only names the package files; anything else goes to "other")
         g = re.sub(r'[^a-z0-9]', '', d.lower())[:16] or 'g'
