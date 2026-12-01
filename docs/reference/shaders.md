@@ -16,7 +16,7 @@
 - **Cause:** the Vulkan lowering recognized the legacy 11-parameter helper. Later translators append hints for Metal before the final output pointer.
 - **Fix:** accept the validated 18- and 20-parameter helper shapes when their bodies do not reference the hints. Preserve the first ten inputs and final output pointer when lowering each call. Late MOVM lowering also runs without an instruction-decoding context. It takes the subgroup width explicitly so a 64-lane subgroup keeps each transpose within its own 32-lane warp.
 - **Check:** the synthetic Ampere LDSM, MOVM and dependent HMMA fixture translates to two calls. Android lowering removes both, and the resulting module passes `spirv-val`.
-- **Found on:** the [upstream NDSR HMMA change](https://github.com/seedds/nxnative/commit/b51e9cb42).
+- **Found on:** the [upstream NDSR HMMA change](https://github.com/seedds/nxnative/commit/b51e9cb42), and [Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) on Android.
 
 ### Archive formats and tessellation used by Switch games (Android)
 
