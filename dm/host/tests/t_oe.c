@@ -79,6 +79,9 @@ static int child_burst(int kind) {
     return WIFEXITED(st) && WEXITSTATUS(st) == 0;
 }
 int main(void) {
+    unsigned char capture_work[16] = { [0] = 0xab, [15] = 0xcd };
+    h_oe_EnableGameplayRec(capture_work, sizeof capture_work);
+    CHECK(capture_work[0] == 0xab && capture_work[15] == 0xcd, "gameplay recording leaves the guest work buffer alone");
     unsetenv("DM_OE_SCRIPT"); reset();
     CHECK(h_oe_InactivityMode() == 0 && !h_oe_InactivityExtQ(), "inactivity extension starts disabled");
     h_oe_InactivityExtSafe(1);
