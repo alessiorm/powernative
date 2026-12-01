@@ -225,6 +225,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** `dirh_t` keeps a borrowed `const romfs_img *` and a `(first, count, pos)` cursor for image directories; `OpenDirectory` allocates only `dirh_t` (returning `err_res` on allocation failure instead of calling `die`), `ReadDirectory` expands and zeroes only the requested filtered batch directly from `img->e`, and `GetDirectoryEntryCount` returns `img_count` in O(1) when both types are selected or counts matching `img_ent` entries without moving the cursor. The separate merged-overlay snapshot (`dir_snapshot` → `h->snap`) is kept. Measured upstream on an Apple M4 Pro for a synthetic 38,000-entry image directory: first open 0.033 ms (5.908 ms before), one `dirh_t` per handle (28.4 MiB before), warm open + 1-entry read + close 0.1 µs. `t_fs` and `t_fs_directory` check batched filtered reads, zeroed padding, cursor-preserving `GetDirectoryEntryCount`, single-`dirh_t` allocation, OOM handling, and merged-overlay isolation.
 - **Found on:** a code audit's synthetic measurement (2026-11-25), motivated by [Fire Emblem Engage](../../dm/games/0100A6301214E000/README.md)'s 38,000-file RomFS directories; no live-game OOM or boot trace on `RomFS.img` was recorded.
 
+### Stream packed RomFS directories with overlays
+
+- **Symptom:** Opening a large overlaid packed directory allocates one snapshot entry per packed child.
+- **Cause:** The snapshot materialized both the overlay names and the whole packed child run.
+- **Fix:** Normalize paths, retain only physical overlay entries, and stream packed children by cursor. Reject a null path and bound read-only write logs.
+- **Found on:** Upstream nxnative. [`54463ed83`](https://github.com/seedds/nxnative/commit/54463ed83) [`b7c479391`](https://github.com/seedds/nxnative/commit/b7c479391) [`6f8acd18c`](https://github.com/seedds/nxnative/commit/6f8acd18c) [`17cd080f4`](https://github.com/seedds/nxnative/commit/17cd080f4) [`2a8ad3469`](https://github.com/seedds/nxnative/commit/2a8ad3469)
+
 ### ReadFile into write-protected texture pool pages
 
 - **Symptom:** `[RED] fs ReadFile into … failed at +0 (EFAULT): VM region … protection 1`, now and then.
