@@ -329,6 +329,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - abort in `fs::detail::GetFileSystemProxyServiceObject` under `fs::QueryMountSystemDataCacheSize` (`main+0x8f23bc`). → [System data stand-in for the MiiModel archive](../reference/services.md#system-data-stand-in-for-the-miimodel-archive)
 - at boot `[RED] fs mount system data MiiResource: the host has no 0400000000000849`; the game goes on, and minutes later, where it first builds a Mii model, a guest crash reading address 0xc (`[dm] CRASH sig=11 addr=0xc`). Nintendo Switch Sports Resort: `pc=main+0x1cdcfb4`, `lr=main+0x1cd2e68`, 3.7 minutes into a session, in two-player Avioneta. → [The Switch 2's Mii model archive](../reference/services.md#the-switch-2s-mii-model-archive)
 - a crash in an NVN texture call with a null texture where the game builds or draws a Mii model: `[dm] CRASH sig=11 addr=0xc pc=h_nvnTextureGetFlags+0`, `x0=0`. Nintendo Switch Sports Resort: two-player skate, on leaving the practice zone (a player's session, 2026-11-12, 193 s in), guest backtrace `main+0x49c58 main+0x3fbc9b0 main+0x3fbbb24 main+0x3fbb474`. → [A Mii part the stand-in leaves out](../reference/services.md#a-mii-part-the-stand-in-leaves-out)
+- Cloud sync can upload a mixed account and device save or replace a bundle it cannot verify. → [Publish a consistent committed save snapshot](../reference/services.md#publish-a-consistent-committed-save-snapshot)
 - a failed write of `<DM_SAVE>.sync.tmp` leaks its stream, and the diagnostic can report a cleanup error instead of the write error. → [Save-sync metadata errors close the temporary file](../reference/services.md#save-sync-metadata-errors-close-the-temporary-file)
 - DLC the player owns is not unlocked. → [Add-on content from `DM_AOC_DIR`](../reference/services.md#add-on-content-from-dm_aoc_dir)
 - some owned DLC is missing, and `aoc: reporting` stops at 64 add-on contents. → [Owned add-on content lists beyond 64 entries](../reference/services.md#owned-add-on-content-lists-beyond-64-entries)
@@ -499,7 +500,6 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - crash or abort at the first gameplay transition when sending an asynchronous play report (`nn::prepo::PlayReport::Send`). → [An asynchronous play report opens prepo:u](../reference/services.md#an-asynchronous-play-report-opens-prepou)
 - `[RED] fs::MountRom(romo, program index 1): DM_ROMFS_PROGRAM_1 is unset`, and the game runs on without the files of that mount. → [MountRom with the program's own index](../reference/services.md#mountrom-with-the-programs-own-index)
 - `nn::jit::Initialize` crashes reaching for the jit service (`sdk+0x2e5414` in Super Mario 64 1.1.4). → [`nn::jit` taken over by the host](../reference/services.md#nnjit-taken-over-by-the-host)
-- Cloud sync can upload a mixed account and device save or replace a bundle it cannot verify. → [Publish a consistent committed save snapshot](../reference/services.md#publish-a-consistent-committed-save-snapshot)
 
 ## Movies
 
