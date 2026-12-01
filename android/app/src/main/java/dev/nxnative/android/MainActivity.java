@@ -1901,6 +1901,9 @@ public final class MainActivity extends Activity {
             saves.addView(new Ui.Setting(this, "💾", Tx.s(R.string.home_back_up_saves), v -> SaveUi.backup(this, g)).value(SaveUi.backupLine(this, g)).chevron(this).view);
             saves.addView(new Ui.Setting(this, "♻️", Tx.s(R.string.home_restore_saves), v -> SaveUi.restoreList(this, g)).value(Tx.s(R.string.home_from_a_backup_the_current)).chevron(this).view);
             saves.addView(new Ui.Setting(this, "📥", Tx.s(R.string.home_import_save), v -> SaveUi.importPick(this, g)).value(Tx.s(R.string.home_a_zip_or_a_save)).chevron(this).view);
+            if (noProfile == null)
+                saves.addView(new Ui.Setting(this, "📦", Tx.s(R.string.bcat_import), v -> BcatUi.pick(this, g))
+                        .value(Tx.s(R.string.bcat_next_launch)).chevron(this).view);
             File save = Folders.userSave(this, g);   // the save of the user games start with (Back up / Restore / Import act on it)
             TextView where = Ui.add(content, Ui.small(this, Tx.s(R.string.home_the_save_at, save != null ? save.getPath() : Tx.s(R.string.home_not_set))), 6);
             where.setTextSize(12);
@@ -2190,6 +2193,7 @@ public final class MainActivity extends Activity {
         if (GameCopy.activityResult(this, request, data)) return;
         if (PackUi.documentResult(this, request, data.getData())) return;
         if (SaveUi.documentResult(this, request, data.getData())) return;
+        if (BcatUi.documentResult(this, request, data.getData())) return;
         if (CheatsUi.documentResult(this, request, data.getData())) return;
         if (ModsUi.documentResult(this, request, data.getData())) return;
         if (request == PICK_NUP_HERE) { nupHere(data.getData()); return; }
@@ -2524,6 +2528,7 @@ public final class MainActivity extends Activity {
         if (why != null) { error(why); return; }
         if (SaveUi.busy(g.titleId)) { error(Tx.s(R.string.err_save_busy, g.name)); return; }
         if (PackUi.busy(g.titleId)) { error(Tx.s(R.string.err_pack_busy, g.name)); return; }
+        if (BcatUi.busy(g.titleId)) { error(Tx.s(R.string.bcat_busy, g.name)); return; }
         File gd = new File(g.gameDir);
         boolean dump = Ondevice.isDump(gd);
         Runnable pickPack = () -> { pendingGame = gd; pendingId = g.titleId; pickFolder(PICK_PACK, Tx.s(R.string.common_pick_the_pack_folder_the)); };

@@ -919,6 +919,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private Map<String, String> rFacts;
     private List<Readiness.Check> rChecks;
+    private static SaveStore.Lock bcatLock;  // released with the game process, like the save lock
 
     /** Make a package's raw control data available to the native save services, when supplied. */
     private File packedControl(File game, Pack pack, File temp) throws IOException {
@@ -1010,6 +1011,12 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             int dropped = runLayer ? LayerGuard.dropCovered(layerRoot, hostLib, progId) : 0;   // (layer off: no watcher and no build, the old requests are left as they are and no line claims them dropped)
             if (dropped > 0) unknownNotes.add("[nxlaunch] shader layer: " + dropped + " requests the shader library already has are dropped");
             env.add(0, "NX_BUILD_TAG=" + Prefs.buildTag(this) + " \u00b7 signer " + Prefs.signerId(this));   // nxlaunch.c writes it as the log's first line; the signer says which key signed the APK (Signer)
+            File bcat = AppStorage.bcat(this, id);
+            if (bcatLock == null) bcatLock = SaveStore.tryLock(bcat);
+            if (bcatLock == null) throw new IOException(Tx.s(R.string.bcat_launch_busy));
+            PackZip.recover(bcat);
+            if (bcat.isDirectory()) env.add("DM_BCAT_DIR=" + bcat);
+
             // a program pack (a Switch 2 Edition's program 1): each program index's RomFS for the indexed MountRom (hle_fs.c DM_ROMFS_PROGRAM_<i>; 0 is the game's, "conorig")
             for (Map.Entry<Integer, String> e : pack.romfsProgramPaths(game).entrySet())
                 env.add("DM_ROMFS_PROGRAM_" + e.getKey() + "=" + e.getValue());

@@ -54,6 +54,7 @@ static void dm_onl_start(void);
 int dm_onl_on(void) { static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, dm_onl_start); return g_onl_on; }
 static void dm_onl_start(void) {
     const char *e = getenv("DM_ONLINE_HOSTS");
+    if (!e || !*e) e = dm_bcat_online_host();
     if (!e || !*e) return;
     static char names[1024]; snprintf(names, sizeof names, "%s", e);
     int n = 0;
@@ -64,7 +65,7 @@ static void dm_onl_start(void) {
     if (d && *d) snprintf(dir, sizeof dir, "%s", d); else snprintf(dir, sizeof dir, "%s/online", tmp && *tmp ? tmp : ".");
     mkdir(dir, 0700);
     if (online_start(dir, g_hosts, onl_log)) { LOG("[RED] online services: not started (DM_ONLINE_HOSTS=%s); the game stays offline", e); return; }
-    LOG("[online] services inside the host for %d names (DM_ONLINE_HOSTS=%s): their connections end in this process, nothing is sent; state in %s", n, e, dir);
+    LOG("[online] services inside the host for %d names (%s): their connections end in this process, nothing is sent; state in %s", n, e, dir);
     const char *table = getenv("DM_ONLINE_HTTP"); if (table && *table) http_table(table);
     g_onl_on = 1;
 }

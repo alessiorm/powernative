@@ -148,9 +148,10 @@ HLE_FORCE("_ZN2nn4time16LoadTimeZoneRuleEPNS0_12TimeZoneRuleERKNS0_12LocationNam
 HLE_FORCE("_ZN2nn4time14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAdditionalInfoERKNS0_9PosixTimeERKNS0_12TimeZoneRuleE", "conversion with an explicit time zone rule; same as the device zone (host localtime_r)",
           Result, h_time_ToCalendarTimeRule, CalendarTime *ct, CalendarAdditionalInfo *ai, const int64_t *pt, const void *rule) { (void)rule; return h_time_ToCalendarTime(ct, ai, pt); }
 // The network clock: unavailable offline; with DM_ONLINE=1 it reads the user clock (DM_TIME moves both, so a game that prefers the network date sees one date) and is accurate
-HLE_FORCE("_ZN2nn4time26StandardNetworkSystemClock14GetCurrentTimeEPNS0_9PosixTimeE", "network clock (offline, unavailable; the user clock with DM_ONLINE=1)", Result, h_time_NetNow, int64_t *out) {
-    NET_TRACE("time::StandardNetworkSystemClock::GetCurrentTime -> %s", dm_online() ? "user clock" : "fail");
-    if (!dm_online()) return RES_FAIL;
+HLE_FORCE("_ZN2nn4time26StandardNetworkSystemClock14GetCurrentTimeEPNS0_9PosixTimeE", "host clock for local Mystery Gift and in-host online services", Result, h_time_NetNow, int64_t *out) {
+    int available = dm_bcat_local_gifts() || dm_online();
+    NET_TRACE("time::StandardNetworkSystemClock::GetCurrentTime -> %s", available ? "user clock" : "fail");
+    if (!available) return RES_FAIL;
     int64_t ft = fixed_time(); *out = ft >= 0 ? ft : user_now(); return RES_OK;
 }
 HLE_FORCE("_ZN2nn4time26StandardNetworkSystemClock20IsAccuracySufficientEv", "network clock accuracy (time service): offline, never sufficient (always with DM_ONLINE=1)", unsigned, h_time_NetAccurate, void) { NET_TRACE("time::StandardNetworkSystemClock::IsAccuracySufficient -> %d", dm_online()); return dm_online(); }
