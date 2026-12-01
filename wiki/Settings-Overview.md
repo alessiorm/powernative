@@ -9,7 +9,7 @@ Banana Native has settings in three places: the **Settings** page on the home sc
 | Place | How to open it | What it holds | When a change applies |
 |---|---|---|---|
 | **Settings** (home screen) | the settings button on Home | defaults for every game, plus app-wide items (GPU driver, folders, users, help) | at the next game start |
-| **Game page** | the **...** on a game's card, or a long press on it | that one game's values. Tabs: **Performance**, **Game**, **Saves**, **Storage** | at the next game start (a few rows are marked as live) |
+| **Game page** | the **...** on a game's card, or a long press on it | that one game's values. Tabs: **Performance**, **Game** (mods, cheats, **Import BCAT...**, amiibo), **Saves**, **Storage** | at the next game start (a few rows are marked as live) |
 | **In-game panel** | swipe in from the right edge, the phone's Back, a long press on the on-screen controls' show / hide button, or a controller (Home, or hold - and +) | the settings that can change while the game runs | at once, and kept for the next start |
 
 Details: [Settings: Performance](Settings-Performance) · [Settings: Game](Settings-Game) · [Settings: Controls](Settings-Controls) · [Settings: Advanced](Settings-Advanced) · [The in-game panel](Side-Panel-In-Game) · [Cheats](Cheats).
@@ -46,12 +46,12 @@ Which games recommend what is on each game's page in [Games](Games).
 | Updates | **Update channel** | **Stable** (weekly releases and critical fixes, the default), **Hotfix** (also the small fixes between the weekly ones) or **Preview** (also early builds of bigger changes, for testers); see [Updates](Updates#update-channels-stable-and-hotfix) |
 | Updates | **Back up saves before updating** | on (default): before an in-app update installs, every changed save is copied to `save-backups/<title ID>/` next to your games, outside the app's storage; see [Updates](Updates#back-up-saves-before-updating) |
 | Updates | **Player wiki** | opens this wiki in the browser; the same button is in Home's header, left of Settings |
-| Appearance | **Language** (the app's own language: Spanish, Turkish, Chinese (Simplified and Traditional), French, Arabic, Polish, Korean, Ukrainian, German, Italian; machine translated, not yet reviewed; "System default" follows the phone), **Theme** (light, dark or the phone's), **Background**, **Home layout** (sideways tiles, a grid with names, or a list), **UI sounds**, **My sound** | the launcher's look: bananas, your own picture, a tick when the focus moves |
+| Appearance | **Language** (the app's own language: Spanish, Turkish, Chinese (Simplified and Traditional), French, Arabic, Polish, Korean, Ukrainian, German, Italian, Portuguese (Brazil); machine translated, not yet reviewed; "System default" follows the phone), **Theme** (light, dark or the phone's), **Background**, **Home layout** (sideways tiles, a grid with names, or a list), **UI sounds**, **Volume** (app output level, 0-100 % in 5 % steps; also per game and in the in-game panel), **My sound** | the launcher's look: bananas, your own picture, a tick when the focus moves, master volume |
 | Display | **Overlay** | the text over the game: [Settings: Performance](Settings-Performance#overlay) |
 | Display | **Show startup log** | on: the boot log shows over the black screen until the game draws its first frame; off: one "starting" line instead. Crashes still show either way, and the log is always saved ([Troubleshooting](Troubleshooting)). Default off |
 | Display | **Screen rotation** | [Settings: Controls](Settings-Controls) |
 | Controls | **On-screen controls**, **Show / hide button**, **Controller: in-game panel**, **Rumble**, **Xbox button label swap**, **Button mapping** | [Settings: Controls](Settings-Controls) |
-| Defaults for all games (closed group; tap to open; each game's page can override them) | **Resolution**, **Frame rate cap**, **Use fast cores**, **Upscaler**, **FSR sharpness**, **Dynamic resolution** | [Settings: Performance](Settings-Performance) |
+| Defaults for all games (closed group; tap to open; each game's page can override them) | **Resolution**, **Frame rate cap**, **Use fast cores**, **Upscaler**, **FSR sharpness**, **Dynamic resolution**, **Frame generation**, **Picture size**, **On-screen controls look**, **In-game panel look** | [Settings: Performance](Settings-Performance) |
 | Performance and picture | **Frame generation** | [Settings: Performance](Settings-Performance) |
 | System | **GPU driver** | [GPU drivers](GPU-Drivers) |
 | | **Time of day** | [Settings: Game](Settings-Game#time-of-day) |

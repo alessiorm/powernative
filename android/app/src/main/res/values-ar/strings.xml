@@ -832,6 +832,7 @@
     <string name="home_shaders_need_one_update">المُظلِّلات تحتاج إلى تحديث واحد</string>
     <string name="home_other_pack_has_shaders">حزمة أخرى تحتوي على المُظلِّلات</string>
     <string name="home_other_pack_has_shaders_message">الحزمة التي تستخدمها هذه البطاقة لا تحتوي على مُظلِّلات لهذا الإصدار من التطبيق. حزمة أخرى من %1$s تحتوي عليها. هل تريد استخدام تلك الحزمة لهذه البطاقة؟</string>
+    <string name="home_other_pack_details">الحزمة الحالية: %1$s\nالحزمة الأخرى: %2$s</string>
     <string name="home_use_that_pack">استخدام تلك الحزمة</string>
     <string name="home_nup">" (.nup)"</string>
     <string name="game_applies_from_the_next_frame">يسري من الإطار التالي ويُحفظ لهذه اللعبة (هو نفس إعداد إعدادات اللعبة › مكبّر الدقة).</string>
@@ -1486,4 +1487,32 @@
     <string name="games_folders_cannot_read">تتعذر قراءة %1$s الآن. ربما نُقل أو حُذف، أو سُحب إذنه. أزله من الإعدادات › المجلدات ثم أضفه مرة أخرى.</string>
     <string name="games_folders_dump_needs_access">%1$s مجلد تفريغ: يقرأه التطبيق عبر مساره، وهذا يتطلب الوصول إلى جميع الملفات.</string>
     <string name="games_folders_hint">ملف ‎.nup أو ‎.nsp أو ‎.nx هو لعبة، وكذلك مجلد التفريغ؛ والتحديث أو المحتوى الإضافي بجانب لعبته ينتمي إلى تلك اللعبة. يفحص التطبيق هذه المجلدات عند إضافة أحدها، وفي كل مرة يبدأ فيها، وعند البحث عن ألعاب جديدة، ويضيف الألعاب التي ليست لها بطاقة بعد (عند البدء الملفات الجديدة أو المعدلة فقط، لذا تبقى البطاقة التي أزلتها محذوفة). ولا يزيل أي بطاقة أبدًا.</string>
+    <string name="game_amiibo_scan">مسح amiibo…</string>
+    <string name="game_amiibo_remove">إزالة amiibo</string>
+    <string name="game_amiibo_picker_missing">لا يوجد منتقي ملفات متاح.</string>
+    <string name="game_amiibo_scanned">تم وضع amiibo على القارئ.</string>
+    <string name="game_amiibo_bad_file">الملف المحدد ليس نسخة amiibo صالحة للقراءة.</string>
+    <string name="game_amiibo_busy">أزل الـ amiibo النشط قبل مسح آخر.</string>
+    <string name="game_amiibo_not_ready">قارئ amiibo في اللعبة غير متاح.</string>
+    <string name="bcat_import">استيراد BCAT…</string>
+    <string name="bcat_next_launch">ذاكرة التسليم للتشغيل التالي</string>
+    <string name="bcat_busy">استيراد BCAT للعبة %1$s قيد التقدم.</string>
+    <string name="bcat_launch_busy">استيراد BCAT قيد التقدم. انتظر حتى ينتهي، ثم شغّل اللعبة مرة أخرى.</string>
+    <string name="bcat_stop">أوقف %1$s قبل استيراد BCAT.</string>
+    <string name="bcat_gift_file">ملف ZIP أو %1$s أو wonder card خام</string>
+    <string name="bcat_zip">ملف ZIP</string>
+    <string name="bcat_gift_folder">مجلد BCAT أو %1$s</string>
+    <string name="bcat_event_folder">مجلد BCAT أو %1$s أو EventsGallery</string>
+    <string name="bcat_folder">مجلد BCAT</string>
+    <string name="bcat_importing">جارٍ استيراد BCAT…</string>
+    <string name="bcat_imported">تم استيراد BCAT</string>
+    <string name="bcat_failed">فشل استيراد BCAT.\n\n%1$s</string>
+    <plurals name="bcat_import_count">
+        <item quantity="zero">%d ملف متاح في التشغيل التالي.</item>
+        <item quantity="one">ملف واحد (%d) متاح في التشغيل التالي.</item>
+        <item quantity="two">ملفان (%d) متاحان في التشغيل التالي.</item>
+        <item quantity="few">%d ملفات متاحة في التشغيل التالي.</item>
+        <item quantity="many">%d ملفًا متاحًا في التشغيل التالي.</item>
+        <item quantity="other">%d ملف متاح في التشغيل التالي.</item>
+    </plurals>
 </resources>

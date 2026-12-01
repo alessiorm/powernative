@@ -822,6 +822,7 @@
     <string name="home_shaders_need_one_update">Shadery wymagają aktualizacji</string>
     <string name="home_other_pack_has_shaders">Inny pakiet ma shadery</string>
     <string name="home_other_pack_has_shaders_message">Pakiet tej karty nie ma shaderów dla tej wersji aplikacji. Inny pakiet gry %1$s je ma. Użyć tego pakietu dla tej karty?</string>
+    <string name="home_other_pack_details">Obecna paczka: %1$s\nInna paczka: %2$s</string>
     <string name="home_use_that_pack">Użyj tego pakietu</string>
     <string name="home_nup">" (.nup)"</string>
     <string name="game_applies_from_the_next_frame">Działa od następnej klatki, zapamiętane dla tej gry (to samo ustawienie co Ustawienia gry › Skaler).</string>
@@ -1470,4 +1471,30 @@
     <string name="games_folders_cannot_read">Nie można teraz odczytać %1$s. Mógł zostać przeniesiony lub usunięty albo cofnięto jego uprawnienie. Usuń go w Ustawienia › Foldery i dodaj ponownie.</string>
     <string name="games_folders_dump_needs_access">%1$s to folder zrzutu: aplikacja czyta go po ścieżce, co wymaga dostępu do wszystkich plików.</string>
     <string name="games_folders_hint">Plik .nup, .nsp lub .nx to gra, podobnie jak folder zrzutu; aktualizacja lub DLC obok swojej gry należy do tej gry. Aplikacja przegląda te foldery, gdy jeden zostanie dodany, przy każdym uruchomieniu i po wybraniu Szukaj nowych gier, i dodaje gry, które nie mają jeszcze karty (przy uruchomieniu tylko nowe lub zmienione pliki, więc usunięta karta nie wraca). Nigdy nie usuwa karty.</string>
+    <string name="game_amiibo_scan">Skanuj amiibo…</string>
+    <string name="game_amiibo_remove">Usuń amiibo</string>
+    <string name="game_amiibo_picker_missing">Brak dostępnego selektora plików.</string>
+    <string name="game_amiibo_scanned">Amiibo umieszczono na czytniku.</string>
+    <string name="game_amiibo_bad_file">Wybrany plik nie jest czytelnym zrzutem amiibo.</string>
+    <string name="game_amiibo_busy">Usuń aktywne amiibo przed zeskanowaniem kolejnego.</string>
+    <string name="game_amiibo_not_ready">Czytnik amiibo gry jest niedostępny.</string>
+    <string name="bcat_import">Importuj BCAT…</string>
+    <string name="bcat_next_launch">Pamięć dostarczania na następne uruchomienie</string>
+    <string name="bcat_busy">Trwa import BCAT dla %1$s.</string>
+    <string name="bcat_launch_busy">Trwa import BCAT. Poczekaj na zakończenie i uruchom ponownie.</string>
+    <string name="bcat_stop">Zatrzymaj %1$s przed importem BCAT.</string>
+    <string name="bcat_gift_file">Plik ZIP, %1$s lub surowy plik wonder card</string>
+    <string name="bcat_zip">Plik ZIP</string>
+    <string name="bcat_gift_folder">Folder BCAT lub %1$s</string>
+    <string name="bcat_event_folder">Folder BCAT, %1$s lub EventsGallery</string>
+    <string name="bcat_folder">Folder BCAT</string>
+    <string name="bcat_importing">Importowanie BCAT…</string>
+    <string name="bcat_imported">Zaimportowano BCAT</string>
+    <string name="bcat_failed">Import BCAT nie powiódł się.\n\n%1$s</string>
+    <plurals name="bcat_import_count">
+        <item quantity="one">%d plik będzie dostępny przy następnym uruchomieniu.</item>
+        <item quantity="few">%d pliki będą dostępne przy następnym uruchomieniu.</item>
+        <item quantity="many">%d plików będzie dostępnych przy następnym uruchomieniu.</item>
+        <item quantity="other">%d pliku będzie dostępnego przy następnym uruchomieniu.</item>
+    </plurals>
 </resources>

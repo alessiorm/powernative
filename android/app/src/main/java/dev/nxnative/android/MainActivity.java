@@ -1836,7 +1836,7 @@ public final class MainActivity extends Activity {
                 }
                 if (other != null) {   // the player decides: a tap shows the pack and takes it for this card (Folders.usePack)
                     TextView n = Ui.warnChip(this, Tx.s(R.string.home_other_pack_has_shaders), Tx.s(R.string.home_other_pack_has_shaders), "");
-                    n.setOnClickListener(v -> Ui.explain(this, Tx.s(R.string.home_other_pack_has_shaders), Tx.s(R.string.home_other_pack_has_shaders_message, g.name), "Pack now: " + g.packDir + "\nOther pack: " + other)
+                    n.setOnClickListener(v -> Ui.explain(this, Tx.s(R.string.home_other_pack_has_shaders), Tx.s(R.string.home_other_pack_has_shaders_message, g.name), Tx.s(R.string.home_other_pack_details, g.packDir, other))
                             .setPositiveButton(Tx.s(R.string.home_use_that_pack), (d, w) -> new Thread(() -> { Folders.usePack(this, g, other); runOnUiThread(this::refresh); }, "nx-use-pack").start())
                             .setNegativeButton(Tx.s(R.string.common_cancel), null).show());
                     LinearLayout.LayoutParams wl = Ui.wrap();

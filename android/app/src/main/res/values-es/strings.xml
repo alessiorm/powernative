@@ -817,6 +817,7 @@
     <string name="home_shaders_need_one_update">Los shaders necesitan una actualización</string>
     <string name="home_other_pack_has_shaders">Otro paquete tiene los shaders</string>
     <string name="home_other_pack_has_shaders_message">El paquete que usa esta tarjeta no tiene shaders para esta versión de la app. Otro paquete de %1$s sí los tiene. ¿Usar ese paquete para esta tarjeta?</string>
+    <string name="home_other_pack_details">Paquete actual: %1$s\nOtro paquete: %2$s</string>
     <string name="home_use_that_pack">Usar ese paquete</string>
     <string name="home_nup">" (.nup)"</string>
     <string name="game_applies_from_the_next_frame">Se aplica desde el siguiente fotograma y se guarda para este juego (el mismo ajuste que Ajustes del juego › Escalador).</string>
@@ -1462,4 +1463,29 @@
     <string name="games_folders_cannot_read">%1$s no se puede leer ahora. Puede que se haya movido o borrado, o que se haya retirado el permiso. Quítala en Ajustes › Carpetas y vuelve a añadirla.</string>
     <string name="games_folders_dump_needs_access">%1$s es una carpeta de volcado: la app la lee por su ruta, lo que requiere acceso a todos los archivos.</string>
     <string name="games_folders_hint">Un archivo .nup, .nsp o .nx es un juego, igual que una carpeta de volcado; una actualización o un DLC junto a su juego pertenece a ese juego. La app revisa estas carpetas al añadir una, cada vez que se inicia y con Buscar juegos nuevos, y añade los juegos que aún no tienen tarjeta (al iniciar, solo los archivos nuevos o cambiados, así que una tarjeta que quitaste no vuelve). Nunca quita una tarjeta.</string>
+    <string name="game_amiibo_scan">Escanear amiibo…</string>
+    <string name="game_amiibo_remove">Quitar amiibo</string>
+    <string name="game_amiibo_picker_missing">No hay selector de archivos disponible.</string>
+    <string name="game_amiibo_scanned">Amiibo colocado en el lector.</string>
+    <string name="game_amiibo_bad_file">El archivo seleccionado no es un volcado de amiibo legible.</string>
+    <string name="game_amiibo_busy">Quita el amiibo activo antes de escanear otro.</string>
+    <string name="game_amiibo_not_ready">El lector de amiibo del juego no está disponible.</string>
+    <string name="bcat_import">Importar BCAT…</string>
+    <string name="bcat_next_launch">Caché de entrega para el próximo inicio</string>
+    <string name="bcat_busy">Hay una importación de BCAT para %1$s en curso.</string>
+    <string name="bcat_launch_busy">Hay una importación de BCAT en curso. Espera a que termine y vuelve a jugar.</string>
+    <string name="bcat_stop">Detén %1$s antes de importar BCAT.</string>
+    <string name="bcat_gift_file">Archivo ZIP, %1$s o wonder card sin procesar</string>
+    <string name="bcat_zip">Archivo ZIP</string>
+    <string name="bcat_gift_folder">Carpeta BCAT o %1$s</string>
+    <string name="bcat_event_folder">Carpeta BCAT, %1$s o EventsGallery</string>
+    <string name="bcat_folder">Carpeta BCAT</string>
+    <string name="bcat_importing">Importando BCAT…</string>
+    <string name="bcat_imported">BCAT importado</string>
+    <string name="bcat_failed">Error al importar BCAT.\n\n%1$s</string>
+    <plurals name="bcat_import_count">
+        <item quantity="one">%d archivo disponible en el próximo inicio.</item>
+        <item quantity="many">%d archivos disponibles en el próximo inicio.</item>
+        <item quantity="other">%d archivos disponibles en el próximo inicio.</item>
+    </plurals>
 </resources>

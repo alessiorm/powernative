@@ -807,6 +807,7 @@
     <string name="home_shaders_need_one_update">셰이더 업데이트 1회 필요</string>
     <string name="home_other_pack_has_shaders">다른 팩에 셰이더가 있음</string>
     <string name="home_other_pack_has_shaders_message">이 카드가 사용하는 팩에는 이 앱 버전의 셰이더가 없습니다. %1$s의 다른 팩에 셰이더가 있습니다. 이 카드에 그 팩을 사용할까요?</string>
+    <string name="home_other_pack_details">현재 팩: %1$s\n다른 팩: %2$s</string>
     <string name="home_use_that_pack">그 팩 사용</string>
     <string name="home_nup">" (.nup)"</string>
     <string name="game_applies_from_the_next_frame">다음 프레임부터 적용되며 이 게임에 유지돼요(게임 설정 › 업스케일러와 같은 설정).</string>
@@ -1446,4 +1447,27 @@
     <string name="games_folders_cannot_read">지금 %1$s을(를) 읽을 수 없습니다. 옮겨졌거나 삭제되었거나 권한이 회수되었을 수 있습니다. 설정 › 폴더에서 제거한 뒤 다시 추가하세요.</string>
     <string name="games_folders_dump_needs_access">%1$s은(는) 덤프 폴더입니다. 앱은 덤프 폴더를 경로로 읽으므로 모든 파일 접근 권한이 필요합니다.</string>
     <string name="games_folders_hint">.nup, .nsp, .nx 파일은 게임이며 덤프 폴더도 마찬가지입니다. 게임 옆에 있는 업데이트나 DLC는 그 게임의 것입니다. 앱은 폴더를 추가할 때, 앱을 시작할 때마다, 그리고 새 게임 찾기로 이 폴더들을 살펴보고 아직 카드가 없는 게임을 추가합니다 (시작할 때는 새로 생기거나 바뀐 파일만이므로 지운 카드는 다시 생기지 않습니다). 카드를 지우는 일은 없습니다.</string>
+    <string name="game_amiibo_scan">amiibo 스캔…</string>
+    <string name="game_amiibo_remove">amiibo 제거</string>
+    <string name="game_amiibo_picker_missing">파일 선택기를 사용할 수 없습니다.</string>
+    <string name="game_amiibo_scanned">리더에 amiibo를 올려놓았습니다.</string>
+    <string name="game_amiibo_bad_file">선택한 파일은 읽을 수 있는 amiibo 덤프가 아닙니다.</string>
+    <string name="game_amiibo_busy">다른 amiibo를 스캔하기 전에 활성 amiibo를 제거하세요.</string>
+    <string name="game_amiibo_not_ready">게임의 amiibo 리더를 사용할 수 없습니다.</string>
+    <string name="bcat_import">BCAT 가져오기…</string>
+    <string name="bcat_next_launch">다음 실행을 위한 전달 캐시</string>
+    <string name="bcat_busy">%1$s의 BCAT 가져오기가 진행 중입니다.</string>
+    <string name="bcat_launch_busy">BCAT 가져오기가 진행 중입니다. 완료될 때까지 기다린 후 다시 실행하세요.</string>
+    <string name="bcat_stop">BCAT를 가져오기 전에 %1$s을(를) 중지하세요.</string>
+    <string name="bcat_gift_file">ZIP, %1$s 또는 원본 wonder card 파일</string>
+    <string name="bcat_zip">ZIP 파일</string>
+    <string name="bcat_gift_folder">BCAT 또는 %1$s 폴더</string>
+    <string name="bcat_event_folder">BCAT, %1$s 또는 EventsGallery 폴더</string>
+    <string name="bcat_folder">BCAT 폴더</string>
+    <string name="bcat_importing">BCAT 가져오는 중…</string>
+    <string name="bcat_imported">BCAT 가져오기 완료</string>
+    <string name="bcat_failed">BCAT 가져오기 실패.\n\n%1$s</string>
+    <plurals name="bcat_import_count">
+        <item quantity="other">%d개의 파일을 다음 실행에서 사용할 수 있습니다.</item>
+    </plurals>
 </resources>
