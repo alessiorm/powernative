@@ -57,3 +57,7 @@ No code of the game is cut. The game asks for present interval 1, so it needs no
 
 - The SDK 16.2.0 instance of [the SDK's address-region node area](../../../docs/reference/memory.md#the-sdks-address-region-node-area).
 - [Size-class alignment doubles Unity's regions](../../../docs/reference/memory.md#size-class-alignment-doubles-unitys-regions).
+
+## Additional registered builds
+
+Registered 1.0.45861, 3.0.60151 using the public Peanuts profile. The profile includes the corresponding public Peanuts shader tables. The added builds await Banana Native Android playback checks. [Source profile](https://github.com/igawa6/peanuts-native/blob/eb40bc6/dm/games/01008C0016544000/game.tsv)

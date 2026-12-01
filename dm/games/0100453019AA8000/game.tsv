@@ -14,8 +14,9 @@ pad_layout	full
 
 # ---- Versions ----
 build	v65536	1.0.1	main=3f2425864cf226844511065f77aa3e36	subsdk0=99f9fc3860de320166ad07a6442a64f4	sdk=cff74470477c5fc65bb2538fd4a72441
+build	v131072	1.0.2	main=2a720c7ce5c84905c1c6847211f670fb	subsdk0=99f9fc3860de320166ad07a6442a64f4	sdk=cff74470477c5fc65bb2538fd4a72441
 package	v65536
-shader_versions	v65536
+shader_versions	v65536 v131072
 
 # ---- Files ----
 # every module main imports from
