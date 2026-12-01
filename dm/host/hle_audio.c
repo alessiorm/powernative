@@ -740,7 +740,7 @@ static void au_close(void *g, void *lr) {
     pthread_mutex_unlock(&g_aos_lock);
     if (have_report) stats_log(&report);
     if (a->au) au_dispose(a->au);
-    plat_sem_destroy(a->notify_sem);
+    if (a->notify_sem) plat_sem_destroy(a->notify_sem);
     if (a->rel_sem) plat_sem_destroy(a->rel_sem);
     pthread_mutex_destroy(&a->m); int ch = a->ch; free(a);
     au_info(g, ch, STATE_STOPPED);
