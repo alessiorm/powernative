@@ -91,6 +91,22 @@ class Resume(unittest.TestCase):
         self.assertEqual(restored.cached(0, 1), [fake_scan(self.jobs[0])])
         self.assertIsNone(restored.cached(1, 1))
 
+    def test_fallback_reuses_only_identical_successful_jobs(self):
+        selected = ('/rom/game.cpk', 'game.cpk', ('CPK', ['a']))
+        full = ('/rom/game.cpk', 'game.cpk', ('CPK', ['a', 'b']))
+        loose, unreadable = self.jobs[:2]
+        target = self.cache('D')
+        target.add(0, [fake_scan(selected), fake_scan(loose),
+                       ('f1', {}, set(), ('unreadable', 'decoder failed'))])
+        target.flush()
+
+        fallback = ss.ScanCache(None)
+        self.assertEqual(fallback.carry_from(self.cache('D'), [selected, loose, unreadable],
+                                             [loose, full, unreadable]), 1)
+        self.assertEqual(fallback.cached(0, 1), [fake_scan(loose)])
+        self.assertIsNone(fallback.cached(1, 1))
+        self.assertIsNone(fallback.cached(2, 1))
+
     def test_self_contained_package_member_reuses_by_content(self):
         path = self.tmp / 'program.bnsh'
         path.write_bytes(b'BNSHfixture')
@@ -109,6 +125,18 @@ class Resume(unittest.TestCase):
             package.record.return_value = (11, 0, 0, b'b' * 32, 0)
             self.assertEqual(ss.pooled(engine, [job], 1, reuse=ss.SplitReuse(self.tmp / 'reuse')), [result])
             self.assertEqual(scan.call_count, 2)
+
+    def test_virtual_nx_member_is_scanned_without_reuse(self):
+        job = (str(self.tmp / 'program.bnsh'), 'program.bnsh')
+        package = mock.Mock()
+        result = fake_scan(job)
+        with mock.patch.object(ss.nup, 'resolve', return_value=(package, ('v', 1))), \
+             mock.patch.object(ss, 'scan_digest', return_value='tools'), \
+             mock.patch.object(ss, 'scan_file', return_value=result) as scan:
+            engine = ss.InProcess(lambda: None, ())
+            self.assertEqual(ss.pooled(engine, [job], 1, reuse=ss.SplitReuse(self.tmp / 'reuse')), [result])
+            scan.assert_called_once_with(job)
+            package.record.assert_not_called()
 
     def test_digest_names_the_files(self):
         f = self.tmp / 'a.bin'; f.write_bytes(b'x')
