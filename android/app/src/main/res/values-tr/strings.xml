@@ -608,6 +608,9 @@
     <string name="game_details_also_in_readiness">Ayrıntılar Ayarlar › Hazırlık kontrolü\'nde de var.</string>
     <string name="game_name_starting">%1$s: başlatılıyor…</string>
     <string name="game_name_starting_log">%1$s: başlatılıyor. Günlük: %2$s</string>
+    <string name="game_kept_channel">Sen yokken oyun korunur</string>
+    <string name="game_kept_title">Oyun çalışıyor</string>
+    <string name="game_kept_text">Sen yokken bellekte tutuluyor</string>
     <string name="err_cannot_start_name">Başlatılamıyor: %1$s</string>
     <string name="err_name_is_running">%1$s çalışıyor</string>
     <string name="err_stop_it_first_then_start">Önce durdurun (oyun içi panel › Oyunu durdur), sonra %1$s oyununu başlatın. Aynı anda tek oyun çalışır.</string>

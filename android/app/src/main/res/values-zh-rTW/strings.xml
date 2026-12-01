@@ -604,6 +604,9 @@
     <string name="game_details_also_in_readiness">詳情也可在設定 › 就緒檢查中查看。</string>
     <string name="game_name_starting">%1$s：正在啟動…</string>
     <string name="game_name_starting_log">%1$s：正在啟動。記錄檔：%2$s</string>
+    <string name="game_kept_channel">離開時保留遊戲</string>
+    <string name="game_kept_title">遊戲執行中</string>
+    <string name="game_kept_text">離開期間保留在記憶體中</string>
     <string name="err_cannot_start_name">無法啟動 %1$s</string>
     <string name="err_name_is_running">%1$s 正在執行</string>
     <string name="err_stop_it_first_then_start">請先停止它（遊戲內面板 › 停止遊戲），然後再啟動 %1$s。同一時間只能執行一個遊戲。</string>

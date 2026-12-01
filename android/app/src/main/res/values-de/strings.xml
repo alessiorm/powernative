@@ -608,6 +608,9 @@
     <string name="game_details_also_in_readiness">Details stehen auch unter Einstellungen › Bereitschaftsprüfung.</string>
     <string name="game_name_starting">%1$s: wird gestartet…</string>
     <string name="game_name_starting_log">%1$s: wird gestartet. Log: %2$s</string>
+    <string name="game_kept_channel">Spiel bleibt im Hintergrund erhalten</string>
+    <string name="game_kept_title">Spiel läuft</string>
+    <string name="game_kept_text">Bleibt im Speicher, während du weg bist</string>
     <string name="err_cannot_start_name">%1$s kann nicht gestartet werden</string>
     <string name="err_name_is_running">%1$s läuft</string>
     <string name="err_stop_it_first_then_start">Beende es zuerst (Ingame-Panel › Spiel beenden) und starte dann %1$s. Es läuft immer nur ein Spiel.</string>

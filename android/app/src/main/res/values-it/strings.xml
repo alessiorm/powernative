@@ -611,6 +611,9 @@
     <string name="game_details_also_in_readiness">I dettagli sono anche in Impostazioni › Controllo di idoneità.</string>
     <string name="game_name_starting">%1$s: avvio in corso…</string>
     <string name="game_name_starting_log">%1$s: avvio. Log: %2$s</string>
+    <string name="game_kept_channel">Gioco conservato mentre sei via</string>
+    <string name="game_kept_title">Gioco in esecuzione</string>
+    <string name="game_kept_text">Tenuto in memoria mentre sei via</string>
     <string name="err_cannot_start_name">Impossibile avviare %1$s</string>
     <string name="err_name_is_running">%1$s è in esecuzione</string>
     <string name="err_stop_it_first_then_start">Fermalo prima (pannello di gioco › Ferma il gioco), poi avvia %1$s. Si esegue un solo gioco alla volta.</string>
