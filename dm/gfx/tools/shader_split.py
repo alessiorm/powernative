@@ -5181,12 +5181,98 @@ def scan_digest(argv, jobs, sources=None):
         with open(p, 'rb') as f: h.update(hashlib.sha256(f.read()).digest())
     return h.hexdigest()
 
-def pooled(ex, jobs, total, start=0, chunk=1, cache=None):
+class SplitReuse:
+    """Keep successful scans of self-contained shader files in hashed packages across builds."""
+
+    LIMIT = 128 << 20
+    MAGIC = {'.bnsh': b'BNSH', '.glslc': GLSLC_MAGIC}
+
+    def __init__(self, path):
+        from pathlib import Path
+        self.dir = Path(path)
+        self.digest = scan_digest((), ())
+        self.remaining = self.LIMIT
+        self.older = collections.deque()
+        files = sorted(((p.stat(), p) for p in self.dir.glob('*.pkl')), key=lambda row: row[0].st_mtime_ns)
+        for st, p in files:
+            self.remaining -= st.st_size
+            self.older.append((st.st_size, p))
+        self.trim(0)
+
+    def trim(self, needed):
+        """Make room by retiring entries from earlier runs, oldest first."""
+        while needed > self.remaining and self.older:
+            size, path = self.older.popleft()
+            path.unlink(missing_ok=True)
+            self.remaining += size
+
+    def entry(self, job):
+        if len(job) != 2: return None
+        path, rel = job
+        magic = self.MAGIC.get(os.path.splitext(rel)[1].lower())
+        if magic is None: return None
+        try:
+            resolved = nup.resolve(path)
+            if not resolved: return None
+            package, node = resolved
+            if getattr(package, 'synthetic', False) or package.is_dir(node): return None
+            size, _, _, sha, _ = package.record(node)
+            if not any(sha): return None
+            with open(path, 'rb') as f:
+                if f.read(len(magic)) != magic: return None
+        except (OSError, ValueError):
+            return None
+        key = hashlib.sha256(repr((self.digest, rel, size, sha)).encode()).hexdigest()
+        return self.dir / (key + '.pkl')
+
+    def load(self, entry, rel):
+        if entry is None: return None
+        try:
+            with entry.open('rb') as f: result = ResultUnpickler(f).load()
+            if (isinstance(result, tuple) and len(result) == 4 and result[0] == rel and result[3] == {}
+                    and isinstance(result[1], dict) and isinstance(result[2], set)):
+                return result
+        except (OSError, EOFError, ValueError, pickle.UnpicklingError): pass
+        return None
+
+    def save(self, entry, result):
+        if entry is None or not result[1] or result[3] != {}: return
+        import tempfile
+        from pathlib import Path
+        try:
+            data = pickle.dumps(result, pickle.HIGHEST_PROTOCOL)
+            if len(data) > self.LIMIT: return
+            self.trim(len(data))
+            if len(data) > self.remaining: return
+            self.dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix='scan-', dir=self.dir) as staging:
+                p = Path(staging) / entry.name
+                p.write_bytes(data)
+                os.replace(p, entry)
+            self.remaining -= len(data)
+        except OSError: pass
+
+
+def pooled(ex, jobs, total, start=0, chunk=1, cache=None, reuse=None):
     """scan_file over jobs in the pool, the results in job order, with a 'progress: <done>/<total>' line at most twice a second (the NSP script shows it as
     the stage's count). The count is of the jobs finished in any order: counted in order it would stall behind one slow archive range while the others finish.
     start is the index of the first job among all the split's jobs (the count's start and ScanCache's keys); batches the cache holds whole are not scanned again"""
     cache = cache or ScanCache(None)
+    entries = [reuse.entry(job) for job in jobs] if reuse else None
+    if entries is not None:
+        for i, entry in enumerate(entries):
+            if start + i not in cache.have and (result := reuse.load(entry, jobs[i][1])) is not None:
+                cache.have[start + i] = result
     batches = [(start + i, jobs[i:i + chunk]) for i in range(0, len(jobs), chunk)]
+    if entries is not None:
+        # Keep runs of hits and misses separate inside each batch.
+        batches = []
+        for i, job in enumerate(jobs):
+            at = start + i
+            hit = cache.cached(at, 1) is not None
+            if not batches or len(batches[-1][1]) == chunk or hit != last_hit: batches.append((at, []))
+            batches[-1][1].append(job)
+            last_hit = hit
     kept = {first: r for first, b in batches if (r := cache.cached(first, len(b))) is not None}
     done, shown = start + sum(len(r) for r in kept.values()), 0.0
     if kept: print(f'progress: {done}/{total}', flush=True); shown = time.monotonic()
@@ -5209,6 +5295,9 @@ def pooled(ex, jobs, total, start=0, chunk=1, cache=None):
     finally:
         AT = None
         cache.flush()   # also on an interrupt (KeyboardInterrupt): what finished is kept
+    if entries is not None:
+        for first, b in todo:
+            for i, result in enumerate(kept[first]): reuse.save(entries[first + i - start], result)
     return [r for first, _ in batches for r in kept[first]]
 
 
@@ -5478,10 +5567,14 @@ def split_tables(results, big, files, dumps, J, common, zdicts, cache, targeted=
     """Scans the jobs (results: main's, which come first) → the split's outputs, the tables as text: {'keys', 'order', 'rows', 'map', 'facts', 'pairs', 'pso', 'files', 'npairs', 'bad', 'summary'}.
     targeted: Fallback when a Unity serialized file wants a type tree, which a bundle the scan left out may lend"""
     keys = {}
+    reuse = None
+    if path := os.environ.get('DM_SPLIT_REUSE'):
+        try: reuse = SplitReuse(path)
+        except OSError as e: print(f'split reuse unavailable: {e}', flush=True)
     # First pass: every file; Unity bundles carry type trees, and the Shader trees are collected on the way. Second pass: Unity serialized files without type trees are scanned again with the borrowed trees
     with pool(J, common, {}, zdicts) as ex:
         n = len(big) + len(files)
-        results += pooled(ex, big, n, cache=cache) + pooled(ex, files, n, len(big), chunk=16, cache=cache)
+        results += pooled(ex, big, n, cache=cache) + pooled(ex, files, n, len(big), chunk=16, cache=cache, reuse=reuse)
     stage('sorting the shaders found')
     trees, defer = {}, []
     for rel, uniq, pr, extra in results:

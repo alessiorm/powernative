@@ -247,6 +247,13 @@
 
 ## Packing on the phone
 
+### A game update changes only part of its shader inputs
+
+- **Symptom:** Prepare spends time extracting shaders from package members whose bytes are unchanged since the last version.
+- **Cause:** The split's resumable cache uses the input job list and package modification time, so it only helps restart that exact split.
+- **Fix:** On the phone, keep successful scans of self-contained BNSH and GLSLC files in the app cache. The key uses the package member SHA-256, its size and its relative path, plus the shader tools and profile. Each game retains up to 128 MiB of entries.
+- **Check:** `test_split_resume.py` verifies that the same package member is reused and that a change to its hash causes another scan.
+
 ### The embedded rewriter needs a second pass for a larger patch area (Android)
 
 - **Symptom:** Prepare stops during a module rewrite after the rewriter says it needs a larger patch area.

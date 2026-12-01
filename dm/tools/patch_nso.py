@@ -1012,11 +1012,12 @@ if len(trinity) > 1: print(f'[RED] {NAME}: {len(trinity)} functions have the sha
 elif trinity:
     trinity_completer_barrier(IMG, trinity[0])
     stat('trinity_completer')
-md_lite = Cs(CS_ARCH_ARM64, CS_MODE_ARM)   # no details: the x18 scan reads only the operand text
 R18 = re.compile(r'\b[xw]18\b')
 def x18_words(lo, hi):
     """offsets in [lo, hi) of the instructions whose operands name x18 / w18 (as has18). Decoded 16 KB at a time without details, going on after a word capstone cannot decode:
     a third of the time of decoding one word at a time with details (Paper Mario: The Thousand-Year Door main, 437 sites in 300,000 words either way)"""
+    # Independent handles let the Windows scan call the native decoder concurrently.
+    md_lite = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
     out, a = set(), lo
     while a < hi:
         end = min(hi, a + 0x4000); last = a - 4
@@ -1077,6 +1078,13 @@ def find_x18_words():
         for lo in range(start, end, 0x100000):
             pieces.append((lo, min(lo + 0x100000, end)))
     words = set()
+    if os.name == 'nt' and WORKERS > 1 and len(pieces) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(WORKERS, len(pieces))) as pool:
+            for i, found in enumerate(pool.map(x18_words, (a for a, _ in pieces), (b for _, b in pieces)), 1):
+                words.update(found)
+                progress('x18', i, len(pieces))
+        return words
     for found in in_parallel(x18_words, pieces, 'x18'):
         words |= found
     return words
