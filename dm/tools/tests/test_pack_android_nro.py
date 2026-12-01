@@ -112,7 +112,7 @@ class Split(unittest.TestCase):
             if with_nros: (work / 'android-nro' / 'nro.tsv').write_text('# name\n'); (work / 'android-nro.key').write_text('k\n')
             seen = {}
             def run(argv, env=None, **kw): seen.update(env or {}); return mock.Mock(returncode=1)
-            a = mock.Mock(shader_python=None); g = mock.Mock(id='0400D4201C6EA000', dir=Path(d) / 'profile')
+            a = mock.Mock(shader_python=None, in_process=False, program_romfs=None); g = mock.Mock(id='0400D4201C6EA000', dir=Path(d) / 'profile')
             with mock.patch.object(pack_android, 'shader_python', return_value='py'), mock.patch.object(pack_android.subprocess, 'run', run), \
                  mock.patch.object(pack_android, 'ue_shaders', return_value=None), \
                  mock.patch.dict(pack_android.os.environ, {}, clear=False), self.assertRaises(pack_android.Error):

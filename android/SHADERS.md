@@ -16,6 +16,8 @@ The Android port runs the game's shaders as SPIR-V on Vulkan 1.3 (first device: 
 
 ## Build
 
+Prepare can split and translate a child program's NVN shaders using the embedded tools and a separate shader cache. The split reads that program's RomFS and main, and includes the parent RomFS and applicable add-ons. Guest Vulkan children such as Sunshine and Super Mario 64 need no NVN library.
+
 ```sh
 DM_GAME=040074A01BF12000 python3 dm/gfx/tools/vk_android_build.py --target vulkan <package dir> <output cache dir> [key...]
 python3 dm/gfx/tools/vk_android_build.py --check <output cache dir>/v-<V>/dmsh_vk.lib    # read it back, spirv-val every module
