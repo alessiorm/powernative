@@ -504,6 +504,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Found on:** [Super Mario Odyssey](../../dm/games/0100000000010000/README.md): it reads all 16 history entries per sensor and ignores the count, like its npad history ([History reads fill every requested entry](#history-reads-fill-every-requested-entry)).
 - **Note:** find a game's swing detector by probing the accelerometer value it reads (`DM_PROBE=main:626248@x8+10` in Odyssey 1.4.1).
 
+### Answer six-axis passthrough and absent controller bus calls
+
+- **Symptom:** A game cannot read back its six-axis setting or asks for an unavailable controller bus handle.
+- **Cause:** These public HID calls had no host answer.
+- **Fix:** Track the per-sensor setting and report that the external bus has no handle while preserving the output.
+- **Found on:** Upstream nxnative. [`1a636be90`](https://github.com/seedds/nxnative/commit/1a636be90) [`6499442b4`](https://github.com/seedds/nxnative/commit/6499442b4)
+
 ### Live controller motion
 
 - **Symptom:** motion controls do nothing with a controller that has a gyroscope (Breath of the Wild: aiming with its Motion Controls option on); the six-axis sensor always lies flat.
