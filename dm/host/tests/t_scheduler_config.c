@@ -9,6 +9,7 @@
 static __thread uint64_t tick = 1000000000ull;
 static uint64_t test_now_ns(void) { return tick; }
 static int test_nanosleep(const struct timespec *ts, struct timespec *rem) {
+    assert(ts->tv_sec >= 0 && ts->tv_nsec >= 0 && ts->tv_nsec < 1000000000L);
     (void)rem; tick += (uint64_t)ts->tv_sec * 1000000000ull + (uint64_t)ts->tv_nsec; return 0;
 }
 static int test_sched_yield(void) { tick += 500; return 0; }
@@ -74,9 +75,55 @@ static void *worker(void *arg) {
     return NULL;
 }
 
+static void closed_unstarted(void) {
+    int baseline = thr_limit_used();
+    for (int i = 0; i < 24; i++) {
+        uint64_t regs[32] = {0, 0x1000, 0, 0x2000, 44, 0};
+        assert(svc_thread(0x08, regs) && !regs[0]);
+        if (i & 1) sched_yield();
+        regs[0] = regs[1];
+        assert(svc_thread(0x16, regs) && !regs[0]);
+    }
+    for (int i = 0; i < 2000; i++) {
+        int handles, live, objects;
+        thr_counts(&handles, &live, &objects);
+        if (objects == 1 && thr_limit_used() == baseline) return;
+        usleep(1000);
+    }
+    assert(!"unstarted threads were not reclaimed");
+}
+
+static void backoff_settings(void) {
+    static const char *invalid[] = {"-1", "-0", "junk", "1junk", "5:", ":5", "1:2:3", "3:-1",
+                                    "9223372036854776", "5:9999999999999999999999999999999"};
+    for (size_t i = 0; i < sizeof invalid / sizeof *invalid; i++) {
+        assert(!setenv("DM_YIELD_BACKOFF", invalid[i], 1));
+        yield_spin_init();
+        assert(g_bo_cap == 250000 && g_bo_start == 2000000);
+    }
+    assert(!setenv("DM_YIELD_BACKOFF", " 1250000 : 25 ", 1));
+    yield_spin_init();
+    assert(g_bo_cap == 1250000000 && g_bo_start == 25000);
+    thr_t me = {0};
+    uint64_t before = tick;
+    yield_for(&me, 20000000000ull);
+    assert(me.nbackoff == 1 && tick - before == 1250000000);
+}
+
 int main(int argc, char **argv) {
     alarm(20);
     assert(argc == 2);
+    if (!strcmp(argv[1], "closed-unstarted")) {
+        svc_thread_main_init();
+        closed_unstarted();
+        puts("PASS: closing unstarted threads");
+        return 0;
+    }
+    if (!strcmp(argv[1], "backoff")) {
+        backoff_settings();
+        puts("PASS: validated and normalized yield back-off");
+        return 0;
+    }
     unsetenv("DM_YIELD_BACKOFF"); unsetenv("DM_SPIN"); unsetenv("DM_SPIN_POLL");
     want_short = 0; want_long = 250000; want_spin_mid = 0; want_spin_long = 1;
     if (!strcmp(argv[1], "custom")) {

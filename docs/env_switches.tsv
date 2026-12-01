@@ -878,6 +878,6 @@ DM_XBOX_LABELS	switch	`1` (Android, restart, off) the button prompts are drawn t
 DM_XCODE_DERIVED_DATA	path	Xcode derived data folder for `build_ipa.sh` (default `$W/build/ios/xcode-dd`); the NSP script points it into the game's build folder
 DM_XCODE_PROJECT_DIR	path	Folder of the per-game Xcode project that `build_ipa.sh --prepare-xcode` makes (default `$W/xcode`); the NSP script sets it
 DM_XV_FILE	path	File where the attachment validity ledger keeps the keys it disabled after a violation, read at the next launch
-DM_YIELD_BACKOFF	switch	`0` turns off the yield back-off; `=<cap µs>[:<start µs>]` sets its sleep cap and the run of yields after which it starts (default 250:2000)
+DM_YIELD_BACKOFF	switch	`0` turns off the yield back-off; `=<cap µs>[:<start µs>]` sets its sleep cap and the run of yields after which it starts (default 250:2000); invalid values use the full default
 DM_YAZ0_NATIVE	internal	`0` runs the Python Yaz0 decoder for verification; the on-device packer uses the bundled C decoder by default
 DM_ZBIC_LIB	path	`=<library>` the ZBIC decoder libzbicdec (`dm/third_party/zstd-zbic`) that `dm/tools/nso.py` loads through ctypes for the segments of system 22.0.0+ modules, in place of `libzbicdec.so` on Android and of the zbic package elsewhere; one that does not load is an Error (the tests set it to a build of their own)
