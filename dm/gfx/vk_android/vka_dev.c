@@ -354,7 +354,7 @@ static int init_once(void) {
     VLOG("subgroups: size %u, stages %#x (geometry %s, fragment %s, vertex %s), operations %#x, quad operations in all stages %s, required size stages %#x", p11.subgroupSize, p11.subgroupSupportedStages,
          p11.subgroupSupportedStages & VK_SHADER_STAGE_GEOMETRY_BIT ? "yes" : "NO", p11.subgroupSupportedStages & VK_SHADER_STAGE_FRAGMENT_BIT ? "yes" : "NO", p11.subgroupSupportedStages & VK_SHADER_STAGE_VERTEX_BIT ? "yes" : "NO",
          p11.subgroupSupportedOperations, p11.subgroupQuadOperationsInAllStages ? "yes" : "no", p13.requiredSubgroupSizeStages);
-    V.subgroup_stages = p11.subgroupSupportedStages;
+    V.subgroup_stages = p11.subgroupSupportedStages; V.subgroup_ops = p11.subgroupSupportedOperations;
     V.tb_align_u = (uint32_t)p13.uniformTexelBufferOffsetAlignmentBytes; V.tb_single_u = p13.uniformTexelBufferOffsetSingleTexelAlignment != 0;
     V.tb_align_s = (uint32_t)p13.storageTexelBufferOffsetAlignmentBytes; V.tb_single_s = p13.storageTexelBufferOffsetSingleTexelAlignment != 0;
     VLOG("texel buffer offsets: uniform %u bytes%s, storage %u bytes%s (minTexelBufferOffsetAlignment %llu)", V.tb_align_u, V.tb_single_u ? " or one texel" : "",

@@ -27,6 +27,22 @@ def header(rows):
     return r.returncode, (r.stderr + r.stdout).strip()
 
 
+class OcclusionStop(unittest.TestCase):   # occlusion_stop (vka_exec.c oq_report, DM_VK_OQ_STOP's default): on / off, 0 when unset
+    def test_rows(self):
+        for rows, want in (('', '0'), ('occlusion_stop\toff\n', '0'), ('occlusion_stop\ton\n', '1')):
+            with tempfile.TemporaryDirectory() as d:
+                Path(d, ID).mkdir()
+                (Path(d, ID) / 'game.tsv').write_text(TSV + rows)
+                r = subprocess.run([sys.executable, str(GAME), 'header', ID, str(Path(d, ID) / 'game.h')], env={**os.environ, 'DM_GAMES_DIR': d}, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn('#define DM_GAME_OCCLUSION_STOP ' + want + '\n', (Path(d, ID) / 'game.h').read_text())
+
+    def test_rejected(self):
+        rc, out = header('occlusion_stop\t1\n')
+        self.assertNotEqual(rc, 0)
+        self.assertIn('occlusion_stop must be on or off', out)
+
+
 class PsoGPU(unittest.TestCase):
     def test_valid_tokens(self):
         for rows in ('', 'pso_mtl4\ton\npso_gpu\tg18p\n', 'pso_mtl4\ton\npso_gpu\tapplegpu_g19p\n',   # without the key: the header is made as before, no message
