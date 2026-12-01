@@ -419,3 +419,10 @@ For a replaced DSP renderer the size query keeps the service's work-buffer contr
 
 - **Control:** `DM_AUDIO_VOLUME=<0..100>` sets the initial host master output gain at start (percent, default `100`), and `nxhost_audio_volume(float gain)` updates it live from Android (`Prefs.volume` in Settings, Game settings, and the in-game panel's General tab).
 - **Path:** applied alongside per-stream `SetAudioOutVolume` scaling in `hle_audio.c` (`pull_x`), affecting game `AudioOut` streams, `AudioRenderer`, and decoded movie audio uniformly while leaving `GetAudioOutVolume` untouched. `0` zeroes the pulled PCM frames while preserving guest buffer release pacing.
+
+### Bound in-flight AudioOut buffers and start release workers on demand
+
+- **Symptom:** AudioOut can accept buffers it cannot later return.
+- **Cause:** Admission counted only pending buffers, and polling outputs started a release worker without an event.
+- **Fix:** Count accepted buffers until reclaim and start a worker only when a guest provides an event.
+- **Found on:** Upstream nxnative. [`cb08cd2dd`](https://github.com/seedds/nxnative/commit/cb08cd2dd) [`cf43fe450`](https://github.com/seedds/nxnative/commit/cf43fe450)

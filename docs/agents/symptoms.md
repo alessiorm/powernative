@@ -583,6 +583,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - (Android) the sound drags and crackles under load; the log's `audren: render time mean … / max … ms … catch-up renders so far N` (a count logged until 2026-11-24) climbs (Fire Emblem: Three Houses: 550 catch-up frames per 2,000), and a recording shows many 5 ms blocks that are exact copies of the block 20 ms before. → [Sound that drags and crackles: frames rendered in the output's bursts (Android)](../reference/audio.md#sound-that-drags-and-crackles-frames-rendered-in-the-outputs-bursts-android)
 - the sound stops and a cutscene that runs by the audio clock freezes (Metroid Dread, at the game's 45,692nd render); the thread dump's `audren:` line shows the render count stopped while the updates go on. → [The audio renderer stops for good: a wait for the render lock counted as running](../reference/audio.md#the-audio-renderer-stops-for-good-a-wait-for-the-render-lock-counted-as-running)
 - abort at boot in SDK 22's audio input subsystem when listing virtual audio input devices. → [No virtual audio input devices (SDK 22)](../reference/audio.md#no-virtual-audio-input-devices-sdk-22)
+- AudioOut can accept buffers it cannot later return. → [Bound in-flight AudioOut buffers and start release workers on demand](../reference/audio.md#bound-in-flight-audioout-buffers-and-start-release-workers-on-demand)
 
 ## Frame rate
 
