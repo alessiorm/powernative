@@ -15,13 +15,15 @@
 #define SF_H0 0xd0000u   // session handles: outside the kernel handle table (0x1000 + slot, 4096 slots, hle_thread.c)
 #define SF_MAX 64
 // Shared owner for a host service session: duplicate handles and active requests share one owner, destroyed outside g_sf_mu on the last release.
-typedef struct {
+enum { SF_DOMAIN_CHILDREN = 16 };
+typedef struct sf_obj {
     char name[16];
     sf_answer answer;
     void *ctx;
     void (*close)(void *);
     unsigned seen;
     unsigned refs;
+    struct sf_obj *child[SF_DOMAIN_CHILDREN];   // shared by duplicates of this domain
 } sf_obj;
 // Handle table: each slot keeps handle-specific flags (domain) and a reference to its shared owner.
 static struct { int used, domain; sf_obj *obj; } g_sf[SF_MAX];
@@ -57,7 +59,9 @@ static uint32_t sf_alloc_locked(int domain, sf_obj *o) {
     g_sf[i].used = 1; g_sf[i].domain = domain; g_sf[i].obj = o;
     return SF_H0 + i;
 }
+static void sf_obj_put(sf_obj *o);
 static void sf_obj_destroy(sf_obj *o) {
+    for (unsigned j = 0; j < SF_DOMAIN_CHILDREN; j++) if (o->child[j]) sf_obj_put(o->child[j]);
     if (o->close) o->close(o->ctx);
     free(o);
 }
@@ -77,6 +81,25 @@ static uint32_t sf_new(const char *name, int domain, sf_answer answer, void *ctx
     return h;
 }
 uint32_t sf_session(const char *name, sf_answer answer, void *ctx, void (*close)(void *)) { return sf_new(name, 0, answer, ctx, close); }
+
+// Transfer the moved handle's owner reference to a free object ID in the domain.
+static unsigned sf_domain_adopt(sf_obj *root, uint32_t h) {
+    pthread_mutex_lock(&g_sf_mu);
+    int slot = sf_slot_locked(h);
+    unsigned id = 0;
+    if (slot >= 0 && !g_sf[slot].domain && g_sf[slot].obj != root) {
+        for (unsigned j = 0; j < SF_DOMAIN_CHILDREN; j++) {
+            if (root->child[j]) continue;
+            root->child[j] = g_sf[slot].obj;
+            g_sf[slot].used = 0;
+            g_sf[slot].obj = NULL;
+            id = j + 2;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_sf_mu);
+    return id;
+}
 
 // A host session the host hands out itself, not through sm: answered like the served services
 uint32_t dm_sf_host_session(const char *name) { uint32_t h = sf_new(name, 0, NULL, NULL, NULL); LOG("sf: %s → host session %#x (every request succeeds with zeroed output)", name, h); return h; }
@@ -185,13 +208,18 @@ HLE_FORCE("_ZN2nn2sf4hipc15SendSyncRequestENS_3svc6HandleEPvm", "send a request 
     Result ret = RES_OK;
     uint8_t *base = (uint8_t *)m;
     unsigned type = m[0] & 0xffff, nx = m[0] >> 16 & 15, na = m[0] >> 20 & 15, nb = m[0] >> 24 & 15, nw = m[0] >> 28 & 15, ndw = m[1] & 0x3ff;
+    sf_obj *target = o;
     sf_req q; memset(&q, 0, sizeof q);
     uint32_t *p = m + 2;
     if (m[1] >> 31) {   // special header: process ID, copied and moved handles
-        uint32_t sh = *p++; if (sh & 1) p += 2;
+        uint32_t sh = *p++;
+        unsigned count = (sh & 1 ? 2 : 0) + (sh >> 1 & 15) + (sh >> 5 & 15);
+        if ((uint64_t)(p - m + count) * 4 > size) { ret = 0xe401u; goto out; }
+        if (sh & 1) p += 2;
         for (unsigned k = 0; k < (sh >> 1 & 15); k++, p++) if (q.ncopy < 4) q.copy[q.ncopy++] = *p;
         for (unsigned k = 0; k < (sh >> 5 & 15); k++, p++) if (q.nmove < 4) q.move[q.nmove++] = *p;
     }
+    if ((uint64_t)(p - m + 2 * nx + 3 * (na + nb + nw)) * 4 > size) { ret = 0xe401u; goto out; }
     for (unsigned k = 0; k < nx; k++, p += 2)
         if (q.nx < 4) { q.x[q.nx].p = (uint8_t *)(uintptr_t)sf_desc_addr(p[1], p[0] >> 12 & 15, p[0] >> 6 & 63); q.x[q.nx++].size = p[0] >> 16; }
     for (unsigned k = 0; k < na + nb + nw; k++, p += 3) {
@@ -204,6 +232,16 @@ HLE_FORCE("_ZN2nn2sf4hipc15SendSyncRequestENS_3svc6HandleEPvm", "send a request 
     size_t hin = cm + (dom ? 16 : 0);
     if (hin + 16 > size || data + ndw * 4 > size) { LOG("[RED] sf: %s: request of %u data words does not fit %llu bytes", o->name, ndw, (unsigned long long)size); ret = 0xe401u; goto out; }
     unsigned dtype = dom ? base[cm] : 1, obj = dom ? *(uint32_t *)(base + cm + 4) : 0;
+    unsigned receive = m[1] >> 10 & 15;
+    size_t recv_at = data + ndw * 4;
+    if (receive >= 3) {
+        unsigned count = receive - 2;
+        if (recv_at + (size_t)count * 8 > size) { ret = 0xe401u; goto out; }
+        const uint32_t *c = (const uint32_t *)(base + recv_at);
+        for (unsigned k = 0; k < count && k < 4; k++)
+            q.c[q.nc++] = (sf_buf){(uint8_t *)(uintptr_t)(c[2*k] | (uint64_t)(c[2*k+1] & 0xffff) << 32), c[2*k+1] >> 16};
+    }
+
     uint32_t magic = *(uint32_t *)(base + hin), ver = *(uint32_t *)(base + hin + 4), cmd = *(uint32_t *)(base + hin + 8);
     static _Atomic int trace_flag = -1;
     int trace = atomic_load(&trace_flag);
@@ -211,14 +249,28 @@ HLE_FORCE("_ZN2nn2sf4hipc15SendSyncRequestENS_3svc6HandleEPvm", "send a request 
     if (trace) { char hx[3 * 0x80 + 1] = ""; for (unsigned k = 0; k < 0x80 && k < size; k++) snprintf(hx + 3 * k, 4, "%02x ", base[k]); LOG("sf: %s request: %s", o->name, hx); }
     if (type == 2) { ret = 0xf601u; goto out; }   // HIPC Close: the session ends, and the kernel answers the closed-session result (SDK 21's client sends one for a session it is done with: Star Fox's camera session)
     if (type != 4 && type != 6) { LOG("[RED] sf: %s: HIPC message type %u not served", o->name, type); ret = 0xe401u; goto out; }
-    if (dtype == 2) { memset(base, 0, 16); ret = RES_OK; goto out; }   // a domain object closed: nothing to answer
+    if (dom && obj >= 2 && obj - 2 < SF_DOMAIN_CHILDREN) {
+        pthread_mutex_lock(&g_sf_mu);
+        target = o->child[obj - 2];
+        if (dtype == 2) o->child[obj - 2] = NULL;
+        else if (target) target->refs++;
+        pthread_mutex_unlock(&g_sf_mu);
+    }
+    if (dtype == 2) { memset(base, 0, 16); goto out; }
+    if (!target || (dom && obj >= SF_DOMAIN_CHILDREN + 2)) { ret = 0xe401u; goto out; }
     if (magic != 0x49434653) { LOG("[RED] sf: %s: request without SFCI (%#x)", o->name, magic); ret = 0xe401u; goto out; }
     size_t end_in = data + ndw * 4;
-    q.cmd = cmd & 0xffff; q.object = obj; q.in = base + hin + 16; q.in_len = end_in > hin + 16 ? end_in - hin - 16 : 0; q.ctx = o->ctx;
+    q.cmd = cmd & 0xffff; q.object = obj; q.in = base + hin + 16; q.in_len = end_in > hin + 16 ? end_in - hin - 16 : 0; q.ctx = target->ctx;
     unsigned key = (obj & 0xff) << 16 | (cmd & 0xffff);   // log each object / command once
     pthread_mutex_lock(&g_sf_mu); int first = o->seen != key; o->seen = key; pthread_mutex_unlock(&g_sf_mu);
-    Result res = o->answer ? o->answer(&q) : RES_OK;
-    if (q.out_move && dom) { LOG("[RED] sf: %s: command %u returns an object in a domain, which the host does not serve", o->name, q.cmd); q.out_move = 0; res = 0xe401u; }
+    Result res = target->answer ? target->answer(&q) : RES_OK;
+    unsigned child = 0;
+    if (q.out_move && dom) {
+        if (!res && q.out_len <= sizeof q.out && 0x40 + ((q.out_len + 3) & ~(size_t)3) <= size)
+            child = sf_domain_adopt(o, q.out_move);
+        if (!child) { h_sf_Close(q.out_move); res = 0xe401u; }
+        q.out_move = 0;
+    }
     if (first || trace) LOG("sf: %s object %u command %u (%u data words in): %s%s%s", o->name, obj, cmd, ndw, res ? "fails" : o->answer ? "success" : "success, zeroed output",
                             q.out_copy ? ", a copied handle" : "", q.out_move ? ", a moved session" : "");
     // The response: no descriptors. The special header (its handle counts) and the handles come right after the HIPC header, when there are any; the CMIF part starts at the next
@@ -231,7 +283,13 @@ HLE_FORCE("_ZN2nn2sf4hipc15SendSyncRequestENS_3svc6HandleEPvm", "send a request 
     size_t out = ((dw + 15) & ~(size_t)15) + (dom ? 16 : 0);
     uint32_t *reply = (uint32_t *)(base + out); reply[0] = 0x4f434653; reply[1] = ver; reply[2] = res; reply[3] = 0;   // "SFCO"; a domain's out-object count before it stays 0
     if (!res && q.out_len) memcpy(base + out + 16, q.out, q.out_len <= sizeof q.out && out + 16 + q.out_len <= end ? q.out_len : 0);
+    if (child) {
+        *(uint32_t *)(base + out - 16) = 1;
+        size_t at = out + 16 + ((q.out_len + 3) & ~(size_t)3);
+        memcpy(base + at, &child, sizeof child);
+    }
 out:
+    if (target && target != o) sf_obj_put(target);
     sf_obj_put(o);
     return ret;
 }

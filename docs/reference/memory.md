@@ -346,6 +346,13 @@ The guest address space, heaps, pools, virtual address memory and the allocators
 - **Fix:** the profile key `alloc_big_align` aligns allocations of 64 KB or more to 64 KB ([dm/games/README.md](../../dm/games/README.md)); the game then plays from the title screen into its opening story scene.
 - **Found on:** [Unicorn Overlord](../../dm/games/010069401ADB8000/README.md) (SDK 16.2.4, Vanillaware's engine as in [13 Sentinels: Aegis Rim](../../dm/games/01003FC01670C000/README.md); one boot).
 
+### Small Unreal allocations only 8-byte aligned by the phone's malloc (Android)
+
+- **Symptom:** Tetris Effect: Connected 2.0.2.2 can crash at startup in PhysX after its allocator rejects an 8-byte-aligned pointer.
+- **Cause:** Unreal promises 16-byte alignment, but a small request can use an 8-byte-aligned malloc size class on Android.
+- **Fix:** Request at least 16 bytes from malloc and realloc on the host's default-alignment path. Larger alignments still use the existing aligned allocation path.
+- **Found on:** [Tetris Effect: Connected](../../dm/games/0100DE501433A000/README.md).
+
 ## Mapping SVCs
 
 ### `svcQueryMemory` must report each module's real layout

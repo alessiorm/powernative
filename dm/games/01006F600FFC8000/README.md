@@ -22,7 +22,7 @@ The app builds 1.0.1 only (`android_builds v65536`).
 ## Files and shaders
 
 - RomFS: `GAME.DAT`, `GAME0.DAT`, `GAME1.DAT` (5.8 GB together) and the update's `PATCH.DAT`; no loose files.
-- The shaders are single-stage BNSH files in the DAT archives' `.nnx_shaders` resources, read as for LEGO CITY UNDERCOVER ([BNSH files in TT Games' DAT archives](https://github.com/igawa6/peanuts-native/blob/eb40bc6bc7dee0d39e093cb05f63b41ee5393c5a/docs/reference/shaders.md#bnsh-files-in-tt-games-dat-archives)). `shader_split.py` on the update's RomFS and `main`, `J=8`: 10,787 shaders (pixel 9,166, vertex 1,621), 10,456 from the DATs and 331 from `main`'s GLSLC outputs; no variation pairs (each BNSH holds one stage), no `[RED]` line.
+- The shaders are single-stage BNSH files in the DAT archives' `.nnx_shaders` resources, read as for LEGO CITY UNDERCOVER ([BNSH files in TT Games' DAT archives](../../../docs/reference/shaders.md#archive-formats-and-tessellation-used-by-switch-games-android)). `shader_split.py` on the update's RomFS and `main`, `J=8`: 10,787 shaders (pixel 9,166, vertex 1,621), 10,456 from the DATs and 331 from `main`'s GLSLC outputs; no variation pairs (each BNSH holds one stage), no `[RED]` line.
 - As in LEGO CITY UNDERCOVER, the engine can compile a shader its caches lack at run time through `subsdk0`'s GLSLC; such a key would be missing from the shader map.
 
 ## Frame rate <!-- PEANUTS -->

@@ -376,6 +376,13 @@ The replay on Metal (`dm/gfx/nvn/nvn_mtl.m`) and the Vulkan and OpenGL layers. E
 - **Open:** only a parent made before the child is found; a pass drawing into a child while sampling its parent is not seen as sampling its own target (the check compares images); neither is remade with storage use (a `[RED]` line says so).
 - **Found on:** Mario Tennis Fever (`0400D4201C6EA000`, profile in pull request #268), Odin 3 (Adreno 830), 2026-11-13: its shadow map's level 1 is now written. The game's cut far shadows have another cause (a geometry shader's viewport-mask broadcast, not translated), so they stay cut.
 
+### Texture and sampler handles resolved against the executing pools (Android)
+
+- **Symptom:** With multiple full NVN texture pools, a draw can bind a different sampler or miss its texture.
+- **Cause:** Adding the host pool base to the recorded 20-bit texture field can spill into the sampler field. Commands can also execute with a pool selected outside the recording.
+- **Fix:** Record pool-local handles and add each executing pool's base after extracting its own field. Direct descriptor lookups use sparse CPU pages for IDs outside the GPU descriptor array. Vulkan captures include the handle layout so replay can reject older captures that stored based handles.
+- **Found on:** [Trails in the Sky 1st Chapter](../../dm/games/01002C9022770000/README.md) and [Trails in the Sky 2nd Chapter](../../dm/games/01007A2027548000/README.md).
+
 ## Render targets, passes and clears
 
 ## Render targets, passes and clears
@@ -998,6 +1005,13 @@ The replay on Metal (`dm/gfx/nvn/nvn_mtl.m`) and the Vulkan and OpenGL layers. E
 - **Cause:** the draw path sets a dynamic state only when it differs from what it set last (`vka_draw.c` `DY_SET`, `DM_VK_DYN_FILTER`), and keeps what it set across pipeline binds: every graphics pipeline of the draws has the same dynamic states, and Vulkan keeps dynamic state across a bind of a pipeline that has it dynamic too. Qualcomm's driver does not keep the depth state there. The pass that hung (a 4096x2048 D32 shadow map, two cascades) draws alpha-tested meshes and then depth-only meshes of a pipeline without a fragment shader (vertex shader `0be225002f414d82`); those draws took the depth state the filter had skipped as unchanged. What decided it, run by run on the system driver: every run as built hung (20 runs); `DM_VK_BISECT` dropping that vertex shader's draws, or `DM_VK_DYN_FILTER=0`, ran on at 59.8 fps; keeping one of its 60 draws in the pass still hung, so it is not one draw's data; setting the depth state again after each pipeline bind ran on in 5 of 5 runs (all of it: test, write, compare, bounds, stencil, bias; or bounds, stencil and bias), while bounds, stencil, bias enable or bias values alone hung, and so did test, write and compare together. Ruled out on the way: texel buffers left unbound at offsets the driver's 64-byte alignment refuses (bound at the offset aligned down, it still hung), zero-shared images (`DM_VK_ZSHARE=0`), the depth image's first clear in the upload batch (`DM_VK_DS_FIRST_HERE=0`), Adreno's LRZ (`DM_VK_LRZ_TOUCH=1`), kept game barriers (`DM_VK_BAR_KEEP=0`), classic render passes, vertex fetches past the bound buffers. Which of the states the driver drops, and at which binds, is not known (open); the driver's side is inferred.
 - **Fix** (`vka_draw.c` `dy_forget_ds`): after each graphics pipeline bind the depth, stencil, depth bounds and depth bias states are set again at the draw, on every driver, as the vertex input state already was (`vin_bind`). A few calls a pipeline change.
 - **Found on:** Princess Peach: Showtime! (`01007A3009184000`, its profile in the pull request branch `uemalloc-wwise-align`), on the AYN Thor (Adreno 740) with the system driver, entering the theatre hub about 10 s after boot.
+
+### Cached dynamic state dropped within a pass on older Qualcomm drivers
+
+- **Symptom:** OCTOPATH TRAVELER draws diagonal blocks and speckles on Qualcomm 512.762.41, including with state reset at each render-pass start.
+- **Cause:** Driver state is lost across pipeline binds within the pass. Which state the driver drops is open.
+- **Fix:** Workaround for Qualcomm drivers before 512.800. Default `DM_VK_DYN_FILTER` to 0 so every draw sets the state again. An explicit setting still overrides the default.
+- **Found on:** [OCTOPATH TRAVELER](../../dm/games/010057D006492000/README.md).
 
 ### CPU reads after a drain wait only for later writes
 

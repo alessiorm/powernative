@@ -24,6 +24,8 @@ System driver: with 1.0.7 the stock Qualcomm driver starts the game and draws th
 
 ## Found on this game
 
+- [Executing descriptor pools](../../../docs/reference/rendering.md#texture-and-sampler-handles-resolved-against-the-executing-pools-android). Ported from Peanuts Native. Banana Native gameplay verification is open.
+
 <!-- PEANUTS: #822 (segment GPU timestamps for the dynamic resolution) -->
 
 - [GPU timestamps per submission segment](../../../docs/reference/frame-rate.md#gpu-timestamps-per-submission-segment): the dynamic resolution reads the GPU time between the frame's timestamp reports, which span submissions; with one time per submission it held the scene at 800x450 of the 1600x900 targets, which the game upscaled into a blurred picture with dark smears around foliage and painted-looking rock faces (Eden on the same Thor drew them sharp). `gpu_timestamps segment` in the profile: 1600x900, GPU p50 8.3 ms / p95 17.9 ms, frame time p95 17.7 ms, 60 fps held in the field on the Thor with Turnip T30 (resolved, 2026-11-24). Found by dumping the scene's targets (the scene filled their top-left quarter), after the textures' mip levels and samplers were ruled out.

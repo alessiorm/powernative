@@ -114,6 +114,13 @@ For a replaced DSP renderer the size query keeps the service's work-buffer contr
 - **Found on:** [Hyrule Warriors: Age of Calamity](../../dm/games/01002B00111A2000/README.md).
 - **Check:** `make -C dm/host/tests GAME=<id> audren-work` checks independently obtained Horizon sizing fixtures, both public parameter layouts, uninitialized padding, unsupported revisions, nested opens, undersized buffers, failure cleanup, caller-owned storage and close lifetime. The sizing implementation also matched 360 seeded parameter sets executed through Horizon's original machine code across REV1–REV15. The game note records the original-heap reproduction and audio check.
 
+### An SDK with no renderer of its own
+
+- **Symptom:** LEGO CITY UNDERCOVER aborts in GetAudioRendererWorkBufferSize at boot.
+- **Cause:** SDK 1.3.1 sends REV2 requests to `audren:u`. It has no local CPU renderer for the host to select.
+- **Fix:** Preserve the SDK's client and answer its requests in the host. The service mixes PCM16 and DSP-ADPCM voices to the existing PCM output. Sessions and domain children own their render threads and events. Effects and splitters are open.
+- **Found on:** [LEGO CITY UNDERCOVER](../../dm/games/010085500130A000/README.md).
+
 ## Command lists by SDK
 
 ### Incomplete startup lists must not select the command layout

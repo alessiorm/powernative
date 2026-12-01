@@ -31,23 +31,16 @@ static unsigned ubo_elem(const dmsh_vk_bind *b, unsigned k) { return b->count > 
 // VolumetricColorGrading and MeteorAreaRatePreCalculate: the slot's neighbours hold ordinary handles). It binds nothing, as a handle of 0 does; before, it read as unbound
 // behind a [RED] line for a texture ID no pool registers (vka_draw.c), which named a fault where there was none. The reads are the same: zeros
 #define HANDLE_NONE 0xffffffffu
-static int slot_tid(uint64_t h) { return (uint32_t)h == HANDLE_NONE ? 0 : (int)(h & 0xfffff); }   // a texture slot's or c2 handle's texture ID
 static int ubo_tex_id(const vka_bstate *s, uint32_t h) { int t = (int)(h & 0xfffff); return t && h != HANDLE_NONE ? t + s->tex_base : 0; }
 // A handle's sampler of pool slot 0 (VKA_SID_POOL_ZERO): the driver fills slot 0 of every sampler pool itself (linear, no mipmaps, clamp to edge), so a handle that names a texture
 // and sampler 0 samples with that, not with the empty slot's sampler (vka_samp_default, nearest). The Witcher 3 samples its glyph atlas that way; with the nearest sampler thin
 // strokes of the text dropped out. A handle of 0 is no binding. After upstream nxnative (#3049)
 static int ubo_samp_id(const vka_bstate *s, uint32_t h) { if (h == HANDLE_NONE) return 0; int x = (int)(h >> 20); return x ? x + s->samp_base : h ? VKA_SID_POOL_ZERO : 0; }
-static int bound_sid(uint64_t h) { if ((uint32_t)h == HANDLE_NONE) return 0; int x = (int)(h >> 20 & 0x3fff); return x || !h ? x : VKA_SID_POOL_ZERO; }
-
-// A bound handle's sampler ID with its pool's base (hle_nvn.c bind_handles): 14 bits, the size of the sampler table (vka_tex.c mtl_reg_samp, 4 pools of 4096). Cut to
-// the 12 bits of a pool's own IDs, a sampler of a second pool became the first pool's entry of the same number: Fire Emblem: Three Houses draws its interface with a
-// second pool's samplers, and its window frames, which run their edge textures past 1 under a clamp sampler (4356), were sampled with the first pool's 260 (repeat) and tiled
-#define SID_OF(h) ((int)((h) >> 20 & 0x3fff))
 // The sampler half of a combined image sampler (skind, sreg, soff); element k of an array
 static int samp_of(const vka_bstate *s, int st, const dmsh_vk_bind *b, unsigned k, vka_read_fn rd, void *ctx) {
     switch (b->skind) {
-    case DMSH_VK_KIND_SAMP_TEX: return b->sreg >= 0 && b->sreg < VKA_NTEX ? bound_sid(s->tex[st][b->sreg]) : 0;
-    case DMSH_VK_KIND_SAMP: return b->sreg >= 0 && b->sreg < 128 ? SID_OF(s->samp[st][b->sreg]) : 0;
+    case DMSH_VK_KIND_SAMP_TEX: return b->sreg >= 0 && b->sreg < VKA_NTEX ? ubo_samp_id(s, (uint32_t)s->tex[st][b->sreg]) : 0;
+    case DMSH_VK_KIND_SAMP: return b->sreg >= 0 && b->sreg < 128 ? ubo_samp_id(s, (uint32_t)s->samp[st][b->sreg]) : 0;
     case DMSH_VK_KIND_SAMP_ID: return b->sreg > 0 ? b->sreg : 0;   // a constant of the shader (nvn_mtl.m NVN_RB_SAMPI): taken as it is
     case DMSH_VK_KIND_SAMP_UBO: {
         uint32_t word = (uint32_t)ubo_word(s, st, b->sreg, b->soff + ubo_elem(b, k), 4, rd, ctx);
@@ -60,7 +53,7 @@ static int samp_of(const vka_bstate *s, int st, const dmsh_vk_bind *b, unsigned 
     }
     case DMSH_VK_KIND_SAMP_C2A: {   // the handle at c2 byte off + 8 k, ORed with the separate sampler word at soff (nvn_mtl.m NVN_RB_SAMPA)
         uint64_t sw = b->soff != 0xFFFF ? vka_c2_handle(s, st, b->soff) : 0;
-        return bound_sid(vka_c2_handle(s, st, b->off + 8u * k) | sw); }
+        return ubo_samp_id(s, (uint32_t)(vka_c2_handle(s, st, b->off + 8u * k) | sw)); }
     default: return 0;
     }
 }
@@ -101,8 +94,8 @@ int vka_walk(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_
                 break; }
             case DMSH_VK_KIND_TEX: case DMSH_VK_KIND_TEX_UBO: case DMSH_VK_KIND_TEX_C2A: {
                 int tid = b->kind == DMSH_VK_KIND_TEX_UBO ? (noslot ? 0 : ubo_tex_id(s, (uint32_t)ubo_word(s, st, reg, b->off + ubo_elem(b, k), 4, rd, ctx)))
-                        : b->kind == DMSH_VK_KIND_TEX_C2A ? slot_tid(vka_c2_handle(s, st, b->off + 8u * k))
-                        : noslot ? 0 : slot_tid(vka_tex_slot(s, st, (unsigned)reg));
+                        : b->kind == DMSH_VK_KIND_TEX_C2A ? ubo_tex_id(s, (uint32_t)vka_c2_handle(s, st, b->off + 8u * k))
+                        : noslot ? 0 : ubo_tex_id(s, (uint32_t)vka_tex_slot(s, st, (unsigned)reg));
                 int sid = b->skind ? samp_of(s, st, b, k, rd, ctx) : 0;
                 // Two uniform words ORed into one handle (TEX_UBO with SAMP_UBO): the shader does not say which word carries the texture ID and which the sampler ID, and
                 // the translator names the first operand the texture. A game that keeps its sampler words first (The Duskbloods Network Test's final blend: sampler IDs in
@@ -114,11 +107,11 @@ int vka_walk(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_
                 if (tid) { r.what = VKA_R_TEX; r.tid = tid; r.sid = sid; }
                 break; }
             case DMSH_VK_KIND_TBUF: {
-                int tid = noslot ? 0 : slot_tid(vka_tex_slot(s, st, (unsigned)reg));
+                int tid = noslot ? 0 : ubo_tex_id(s, (uint32_t)vka_tex_slot(s, st, (unsigned)reg));
                 if (tid) { r.what = VKA_R_TBUF; r.tid = tid; }
                 break; }
             case DMSH_VK_KIND_IMG: {
-                int tid = noslot || reg >= 32 ? 0 : slot_tid(s->img[st][reg]);
+                int tid = noslot || reg >= 32 ? 0 : ubo_tex_id(s, (uint32_t)s->img[st][reg]);
                 if (tid) { r.what = VKA_R_IMG; r.tid = tid; }
                 break; }
             case DMSH_VK_KIND_TBUF_UBO: {   // a buffer texture's handle in the game's uniform buffer, read as a texel buffer (vk_android_spv.py row_fetch_buffers; vka_tbuf.c)
@@ -193,18 +186,14 @@ void vka_drv_fill(const vka_bstate *s, int st, int bank, int pool, uint8_t *d) {
         }
     } else if (bank == 2) {
         // A shader that reads the pools indexes them with the IDs it reads, which are the bound pool's own: its c2 holds the handles as the game bound them, without the bases
-        int tb = pool ? s->tex_base : 0, sb = pool ? s->samp_base : 0;
-        // (the sampler's base is taken off its whole ID, SID_OF, and the pool's own 12 bits kept)
-#define C2_LOCAL(h) ((uint32_t)((((h) & 0xfffff) ? ((h) & 0xfffff) - (uint64_t)tb : 0) | (SID_OF(h) ? (((uint64_t)SID_OF(h) - (uint64_t)sb) & 0xfff) << 20 : 0)))
         const uint64_t *tx = s->tex[st], *im = s->img[st];
         for (int r = 0; r < DMSH_C2_IMG_SLOTS; r++) { uint32_t ih = (uint32_t)im[r]; memcpy(d + DMSH_C2_IMG + DMSH_C2_ROW * r, &ih, 4); }
         for (int r = 0; r < DMSH_C2_TEX_SLOTS; r++) {   // a combined slot past 31 is written when it is bound and the image slot it shares is not
             if (r >= 32 && (!tx[r] || (r - 32 < DMSH_C2_IMG_SLOTS && im[r - 32]))) continue;
-            uint32_t v = C2_LOCAL(tx[r]); memcpy(d + DMSH_C2_TEX + DMSH_C2_ROW * r, &v, 4);
+            uint32_t v = (uint32_t)tx[r]; memcpy(d + DMSH_C2_TEX + DMSH_C2_ROW * r, &v, 4);
         }
-        for (int r = 0; r < DMSH_C2_SEP_SLOTS; r++) { uint64_t h = tx[DMSH_SEPTEX_SLOT0 + r]; uint32_t v = C2_LOCAL(h); memcpy(d + DMSH_C2_SEPTEX + DMSH_C2_ROW * r, &v, 4); }
-        for (int r = 0; r < DMSH_C2_SEP_SLOTS; r++) { uint64_t h = s->samp[st][r]; uint32_t v = C2_LOCAL(h); memcpy(d + DMSH_C2_SAMP + DMSH_C2_ROW * r, &v, 4); }
-#undef C2_LOCAL
+        for (int r = 0; r < DMSH_C2_SEP_SLOTS; r++) { uint64_t h = tx[DMSH_SEPTEX_SLOT0 + r]; uint32_t v = (uint32_t)h; memcpy(d + DMSH_C2_SEPTEX + DMSH_C2_ROW * r, &v, 4); }
+        for (int r = 0; r < DMSH_C2_SEP_SLOTS; r++) { uint64_t h = s->samp[st][r]; uint32_t v = (uint32_t)h; memcpy(d + DMSH_C2_SAMP + DMSH_C2_ROW * r, &v, 4); }
     }
 }
 
