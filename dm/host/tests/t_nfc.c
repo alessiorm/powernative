@@ -26,6 +26,9 @@ int hle_signal_system_event_binding(uint64_t binding) {
     atomic_store(&last_signalled, binding); atomic_fetch_add(&signal_count, 1); return 1;
 }
 uint32_t hle_hid_connected_npad(void) { return 0; }
+#if PLAT_ANDROID
+const char *dm_bcat_online_host(void) { return NULL; }
+#endif
 void dm_host_helper_qos(plat_qos_t q) { (void)q; }
 
 typedef struct { const char *path; NfpDeviceHandle h; _Atomic int stop; } nfc_race_ctx;
