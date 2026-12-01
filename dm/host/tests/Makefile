@@ -392,6 +392,8 @@ scheduler-config: $(B)/t_scheduler_config
 	$(B)/t_scheduler_config custom
 	$(B)/t_scheduler_config off
 	$(B)/t_scheduler_config empty
+	$(B)/t_scheduler_config closed-unstarted
+	$(B)/t_scheduler_config backoff
 scheduler-config-tsan:
 	$(MAKE) B=$(B)/scheduler-tsan SAN="$(TSAN_FLAGS)" scheduler-config
 run: scheduler-config
