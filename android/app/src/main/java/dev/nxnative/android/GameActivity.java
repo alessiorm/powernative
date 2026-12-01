@@ -448,7 +448,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     /** The library the game plays when a sample kept it (ShaderLibs.kept): the layer verifies what is played against it (LayerWatch.keep), null otherwise */
     private static java.io.File runKept;
     /** The game file and version a first start with no shader library seeds the layer from (the starter set, shader_first.tsv): null when nothing is to be seeded */
-    private static String seedDump, seedVersion;
+    private static String seedDump, seedVersion, seedPack;
     private void layerStart() {
         if (layer != null) { layer.stop(); layer = null; }
         if (!runLayer) return;   // Shaders while playing was off at the start (Game settings): the host has DM_VK_LAYER=0, nothing is requested; the in-game panel's switch is for the next start
@@ -456,7 +456,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         layer = new LayerWatch(this, titleId(), root, this::layerShow);
         layer.keep(runKept, titleId());
         layer.start();
-        if (seedDump != null) layer.seed(seedDump, seedVersion);   // a first start with no library: the starter set is built while the title loads
+        if (seedDump != null) layer.seed(seedDump, seedVersion, seedPack);   // a first start with no library: the starter set is built while the title loads
     }
     private void layerShow(String text) {
         if (rootView == null) return;
@@ -1016,7 +1016,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             File hostLib = ShaderLibs.hostLibrary(packDir, progId, BuildConfig.NX_DMSH_VK_CHAIN, BuildConfig.NX_DMSH_VK_ABI, BuildConfig.NX_DMSH_VK_ABI_COMPAT);
             runLibrary = hostLib != null;
             runKept = hostLib != null && ShaderLibs.kept(hostLib) ? hostLib : null;
-            seedDump = runLayer && !runLibrary ? game.getPath() : null; seedVersion = pack.version;
+            seedDump = runLayer && !runLibrary ? game.getPath() : null; seedVersion = pack.version; seedPack = packDir.getPath();
             int dropped = runLayer ? LayerGuard.dropCovered(layerRoot, hostLib, progId) : 0;   // (layer off: no watcher and no build, the old requests are left as they are and no line claims them dropped)
             if (dropped > 0) unknownNotes.add("[nxlaunch] shader layer: " + dropped + " requests the shader library already has are dropped");
             env.add(0, "NX_BUILD_TAG=" + Prefs.buildTag(this) + " \u00b7 signer " + Prefs.signerId(this));   // nxlaunch.c writes it as the log's first line; the signer says which key signed the APK (Signer)

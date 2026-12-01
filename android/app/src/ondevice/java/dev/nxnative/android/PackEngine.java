@@ -28,6 +28,10 @@ interface PackEngine {
     /** PackNative.packRun's contract (see there) */
     int run(String tool, String[] argv, String logPath);
 
+    default int runWithDecoder(Context context, String title, File modules, String tool, String[] argv, File log) {
+        return run(tool, argv, log.getPath());
+    }
+
     /** PackNative.packInterrupt's contract (see there) */
     void interrupt();
 
@@ -44,7 +48,23 @@ interface PackEngine {
         if ("fake".equals(BuildConfig.NX_PACK_ENGINE)) return new FakeEngine();
         PackNative.context(c);
         return new PackEngine() {
-            public int run(String tool, String[] argv, String logPath) { return PackNative.packRun(tool, argv, logPath); }
+            public int run(String tool, String[] argv, String logPath) { return PackNative.packRun(tool, argv, logPath, Map.of()); }
+            public int runWithDecoder(Context context, String title, File modules, String tool, String[] argv, File log) {
+                File decoderLog = new File(log.getParentFile(), "decoder.log");
+                PackDecoderService.Session decoder;
+                try {
+                    Files.deleteIfExists(decoderLog.toPath());
+                    decoder = PackDecoderService.Session.open(context, title, modules, decoderLog);
+                } catch (IOException e) {
+                    // Report an unavailable decoder if the scanner actually needs it.
+                    return PackNative.packRun(tool, argv, log.getPath(), Map.of("DM_OODLE_ANDROID_ERROR", e.toString()));
+                }
+                try (decoder) {
+                    return PackNative.packRun(tool, argv, log.getPath(), Map.of(
+                            "DM_OODLE_ANDROID_FD", Integer.toString(decoder.fd()),
+                            "DM_OODLE_ANDROID_LOG", decoderLog.getPath()));
+                }
+            }
             public void interrupt() { PackNative.packInterrupt(); }
             public boolean simulated() { return false; }
         };
@@ -96,7 +116,7 @@ final class PackNative {
 
     static native int interrupt0();
 
-    static int packRun(String tool, String[] argv, String logPath) {
+    static int packRun(String tool, String[] argv, String logPath, Map<String, String> overrides) {
         File r;
         try {
             r = start();
@@ -105,10 +125,12 @@ final class PackNative {
             log(logPath, "[RED] the packer did not start: " + e + "\n");
             return 1;
         }
-        String[] env;
+        Map<String, String> runEnv;
         synchronized (PackEngine.ENV) {
-            env = PackEngine.ENV.entrySet().stream().map(x -> x.getKey() + "=" + x.getValue()).toArray(String[]::new);
+            runEnv = new LinkedHashMap<>(PackEngine.ENV);
         }
+        runEnv.putAll(overrides);
+        String[] env = runEnv.entrySet().stream().map(x -> x.getKey() + "=" + x.getValue()).toArray(String[]::new);
         return run0(new File(new File(r, "repo"), tool).getPath(), argv, env, logPath);
     }
 

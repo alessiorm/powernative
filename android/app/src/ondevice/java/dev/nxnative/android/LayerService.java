@@ -64,6 +64,7 @@ public final class LayerService extends Service {
         working = true;
         sampleStop = false;
         final String seedDump = intent.getStringExtra(LayerWatch.EXTRA_SEED_DUMP), seedVersion = intent.getStringExtra(LayerWatch.EXTRA_SEED_VERSION);
+        final String seedPack = intent.getStringExtra(LayerWatch.EXTRA_SEED_PACK);
         final String keptDir = intent.getStringExtra(LayerWatch.EXTRA_KEPT), sampleOld = intent.getStringExtra(EXTRA_SAMPLE_OLD);
         final boolean verify = intent.getBooleanExtra(LayerWatch.EXTRA_VERIFY, false);
         final String samplePack = intent.getStringExtra(EXTRA_SAMPLE_PACK), sampleDump = intent.getStringExtra(EXTRA_SAMPLE_DUMP), sampleVersion = intent.getStringExtra(EXTRA_SAMPLE_VERSION);
@@ -93,7 +94,7 @@ public final class LayerService extends Service {
                     try { sample(game, dir, new File(samplePack), new File(sampleDump), sampleVersion, sampleOld, sampleN, sampleFirst, procs); } finally { if (wl != null && wl.isHeld()) wl.release(); }
                     return;
                 }
-                if (seedDump != null) { try { seed(game, dir, new File(seedDump), seedVersion, procs); } catch (java.io.IOException | RuntimeException e) { Log.w(TAG, "starter set not seeded", e); } }   // (the build below goes on without it)
+                if (seedDump != null && seedPack != null) { try { seed(game, dir, new File(seedDump), seedVersion, new File(seedPack)); } catch (java.io.IOException | RuntimeException e) { Log.w(TAG, "starter set not seeded", e); } }   // (the build below goes on without it)
                 build(game, dir, maxBytes, procs, keptDir, verify);
             } catch (RuntimeException | java.io.IOException e) { Log.e(TAG, "layer build failed", e); }
             finally {
@@ -157,7 +158,7 @@ public final class LayerService extends Service {
      * and a tools version (the marker .seeded-&lt;DMSH_VK_CHAIN&gt;), so the build below starts on them while the title loads. A game with no list, no readable file or a failing tool
      * is just not seeded: its requests then come from play as before
      */
-    private void seed(String game, File root, File dump, String gameVersion, int procs) throws java.io.IOException {
+    private void seed(String game, File root, File dump, String gameVersion, File pack) throws java.io.IOException {
         PackEngine engine = PackEngine.create(this);   // (first: it sets PackNative's context, which repo() needs)
         if (engine.simulated()) return;
         File list = new File(PackNative.repo(), "dm/games/" + game + "/shader_first.tsv"), done = new File(root, ".seeded-" + BuildConfig.NX_DMSH_VK_CHAIN);
@@ -177,8 +178,8 @@ public final class LayerService extends Service {
         PackEngine.setenv("DM_PACKER_COMMIT", BuildConfig.NX_COMMIT);
         root.mkdirs();
         long t0 = System.currentTimeMillis();
-        int code = engine.run("dm/gfx/tools/shader_seed.py", new String[] {"--game", game, "--root", root.getPath(), "--first", list.getPath(),
-                "--romfs", DumpCheck.versionPath(dump, version, "romfs"), "--main", DumpCheck.versionPath(dump, version, "exefs/main")}, new File(root, "seed.log").getPath());
+        int code = engine.runWithDecoder(this, game, pack, "dm/gfx/tools/shader_seed.py", new String[] {"--game", game, "--root", root.getPath(), "--first", list.getPath(),
+                "--romfs", DumpCheck.versionPath(dump, version, "romfs"), "--main", DumpCheck.versionPath(dump, version, "exefs/main")}, new File(root, "seed.log"));
         Log.i(TAG, "shader_seed.py: exit " + code + " in " + (System.currentTimeMillis() - t0) / 1000 + " s (log " + new File(root, "seed.log") + ")");
         if (code == 0) { try { done.createNewFile(); } catch (java.io.IOException e) { /* seeded again next start: the requests that exist are skipped */ } }
     }
@@ -213,9 +214,9 @@ public final class LayerService extends Service {
         sampleEngine = engine;
         int code;
         try {
-            code = engine.run("dm/gfx/tools/shader_sample.py", new String[] {"--game", game, "--pack", pack.getPath(), "--old", old, "--abi", BuildConfig.NX_DMSH_VK_ABI, "--same-abis", BuildConfig.NX_DMSH_VK_ABI_SAME, "--inputs", prof.shaderInputs,
+            code = engine.runWithDecoder(this, game, pack, "dm/gfx/tools/shader_sample.py", new String[] {"--game", game, "--pack", pack.getPath(), "--old", old, "--abi", BuildConfig.NX_DMSH_VK_ABI, "--same-abis", BuildConfig.NX_DMSH_VK_ABI_SAME, "--inputs", prof.shaderInputs,
                 "--work", work.getPath(), "--romfs", DumpCheck.versionPath(dump, version, "romfs"), "--main", DumpCheck.versionPath(dump, version, "exefs/main"), "--n", Integer.toString(n), "--first", Integer.toString(first)},
-                new File(work, "sample.log").getPath());
+                new File(work, "sample.log"));
         } finally { sampleEngine = null; }
         Log.i(TAG, "shader_sample.py: exit " + code + " in " + (System.currentTimeMillis() - t0) / 1000 + " s (" + (code == 0 ? "accepted" : code == 10 ? "differences, not accepted" : code == 12 || code == PackEngine.INTERRUPTED ? "stopped, no verdict" : "not kept") + ")");
         String line = LayerPending.lastLineWith(new File(work, "sample.log"), "sampled keep: ");

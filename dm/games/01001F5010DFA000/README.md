@@ -53,7 +53,7 @@ Open: the cause; the crash is worked around ([GitHub issue #712](https://github.
 
 ## Found on this game
 
-
+- **Resolved:** Android Prepare needs the game's Oodle decoder for 678 GFPAK archives. [The Android decoder service](../../../docs/reference/packing.md#prepare-can-open-an-archive-but-needs-the-games-decoder-android).
 - **Resolved:** Android Prepare used to repeat completed jobs during [fallback to the full scan](../../../docs/reference/packing.md#prepare-reads-every-romfs-file-to-find-the-shaders). With the old profile on the Thor, reusing 1,543 jobs cut that run from 247 to 211 seconds with identical outputs.
 
 General changes first needed here; each applies to every game:
