@@ -2030,6 +2030,7 @@ public final class MainActivity extends Activity {
     void addGame() {
         if (!Environment.isExternalStorageManager()) { addWithoutAccess(); return; }
         new PadFocus.Builder(this).setTitle(Tx.s(R.string.home_add_game_your_dump_is))
+                .setItems(new String[] {Tx.s(R.string.home_a_games_folder), Tx.s(R.string.home_a_nup_file_or_an), "Switch files (.nsp / .xci, with update and DLC)"}, (d, w) -> {
                     if (w == 0) pickGamesFolder();
                     else if (w == 1) pickNup();
                     else pickNsp();
