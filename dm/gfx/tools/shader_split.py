@@ -79,7 +79,7 @@
 # Memory: the shaders are deduplicated by key as they are found (Shaders), and a large compressed container is inflated into a temporary file rather than memory (idrk_shaders); a file of
 #   RomFS over LARGE bytes prints 'progress: <done>/<total> <n>%' as it is read, when the scan runs in this process (J=1)
 # Pair table: (vertex key, pixel key) of every BNSH variation (every Unity program); dmsh_build uses it to give vertex shaders the outputs their pixel shaders read but they do not write (see dmsh_build.py vs_pad)
-import base64, collections, concurrent.futures as cf, functools, glob, hashlib, json, os, pickle, posixpath, re, struct, subprocess, sys, time, zlib
+import base64, collections, concurrent.futures as cf, ctypes, functools, glob, hashlib, json, os, pickle, posixpath, re, struct, subprocess, sys, time, zlib
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../../tools'))
 from typing import NoReturn
 from romfs import os, open, is_image
@@ -3524,10 +3524,29 @@ def ungzip(d, label):
     return out
 
 
+@functools.cache
+def yaz0_native():
+    """Use the decoder built into the APK, or fall back on desktop and older packers."""
+    try:
+        decode = ctypes.CDLL('libnxpack.so').dm_yaz0
+    except (OSError, AttributeError):
+        return None
+    decode.restype = ctypes.c_int
+    decode.argtypes = (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t)
+    return decode
+
+
 def yaz0(s, label='Yaz0'):
-    """Yaz0 decompression (Super Mario 3D World + Bowser's Fury: almost all of RomFS is .szs = SARC wrapped in Yaz0). Pure Python runs at about 20–45 MB/s per core, under a minute for the whole 4.7 GB RomFS in parallel, and needs no extra dependency.
+    """Yaz0 decompression (Super Mario 3D World + Bowser's Fury: almost all of RomFS is .szs = SARC wrapped in Yaz0). Android can use the native decoder. The Python decoder gives the same output and reports malformed input.
     Group header bits: 1 = one literal byte; 0 = back-reference, 2 bytes {length high nibble, 12-bit distance} (distance + 1); length 0 reads one more byte + 0x12, else + 2. Overlapping copies are expanded by their period"""
-    n = int.from_bytes(s[4:8], 'big'); out = bytearray(); si = 16
+    n = int.from_bytes(s[4:8], 'big')
+    # The longest copy is 273 bytes from three encoded bytes. Bound allocation before using C.
+    if n and n <= 91 * (len(s) - 16) and os.environ.get('DM_YAZ0_NATIVE') != '0' and (decode := yaz0_native()):
+        out = bytearray(n)
+        view = ctypes.c_char.from_buffer(out)
+        if not decode(s if isinstance(s, bytes) else bytes(s), len(s), ctypes.byref(view), n):
+            return bytes(out)
+    out = bytearray(); si = 16
     try:
         while len(out) < n:
             h = s[si]; si += 1
