@@ -247,6 +247,13 @@
 
 ## Packing on the phone
 
+### The embedded rewriter needs a second pass for a larger patch area (Android)
+
+- **Symptom:** Prepare stops during a module rewrite after the rewriter says it needs a larger patch area.
+- **Cause:** `patch_nso.py` could relaunch the desktop interpreter with the new size. Android runs the same tool inside the packer and has no separate Python interpreter to launch.
+- **Fix:** Return the requested size to the embedded caller. The caller runs the same staged module or variant again with that size, appends to the first pass's log, and publishes output after the existing completeness checks. Desktop rewrite failures also stop and reap the remaining child processes.
+- **Check:** `test_pack_android.py` exercises a staged second pass, its combined log, and restoration of the caller's environment.
+
 ### Prepare is not offered for a game whose supported build is its base game
 
 - **Symptom:** on Android, **Add game** on a dump folder with `base/exefs` and `base/romfs` but no `updates/` (or a `.nup` with a base package only) does not offer Prepare: it asks to "Pick the pack folder", the game card has no Prepare, and ⋯ has no Prepare again. Only a pack made on a Mac works.
@@ -327,7 +334,7 @@
 
 - **Symptom:** Prepare shows `Paused: the phone is too hot. it goes on when it has cooled. Checking the dump.` at 1 % and never goes on, although the device reads about 45 °C; no step log is written, since the job waits before its first step.
 - **Cause:** `PackService` pauses the job while the thermal status (`PowerManager.getCurrentThermalStatus`) is `SEVERE` or worse and goes on at `MODERATE` or better, as documented (ONDEVICE.md). The rule held; what is open is the handheld's thermal HAL, which by all signs reported `SEVERE` (or a status stuck there) while the device was cool (its `dumpsys thermalservice` was asked for). The pause gave neither the status nor the headroom it decided on, and offered no way past it.
-- **Resolved 2026-11-16:** heat never pauses a job now; from `SEVERE` a step starts with one worker (`PackPolicy.workers`), and only a battery under 20 % that is not charging pauses it. What follows is the earlier fix, kept for the log lines.
+- **Current:** a job at `SEVERE` starts its next step with one worker. At `CRITICAL` it pauses and resumes from the completed work after cooling to `MODERATE`. If Android restarts the service during a thermal or low-battery wait, the persisted reason is restored. The earlier heat policy below documents the log format.
 - **Fix:** the decision is `PackPolicy` (pure Java, `PackPolicyJvmTest`). Every pause and every going on is a line in the step's log and logcat (`[pack] <time> pausing: thermal: thermal status severe (…); thermal status 3 (severe), headroom 0.62, battery 80 %`), and the card and the notification show the readings. A heat pause below `CRITICAL` offers **Go on anyway** (the card's button, the notification's action, `PackService.ACTION_GO_ON`, adb `--ez ondevice_go_on true`), which lifts the heat pause until the job stops in that service; `CRITICAL` or worse still pauses. The battery pause has no override. Tests: `dm/tools/tests/test_android_packpolicy.py`.
 - **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#found-on-this-game) on an Ayaneo Pocket DS (Snapdragon G3x Gen 2, Android 13; GitHub issue #38). The cause on that device is open (the HAL's readings); the pause rule applies to every game.
 
