@@ -1071,6 +1071,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - `an indirect draw of quads or a line loop is not on Vulkan yet: skipped` in Android logs, leaving geometry drawn with non-indexed `nvnCommandBufferDrawArraysIndirect` (`NVN_DRAW_PRIMITIVE_QUADS`) missing. → [Non-indexed indirect quad draws skipped on the Vulkan replay (Android)](../reference/rendering.md#non-indexed-indirect-quad-draws-skipped-on-the-vulkan-replay-android)
 - (Android, Turnip) pond water appears black while the surrounding terrain, floating plants and reflections still draw. → [Precision of fragment depth used by an equal-depth lighting pass](../reference/rendering.md#precision-of-fragment-depth-used-by-an-equal-depth-lighting-pass)
 - handheld output shows scrambled tiles after an NVN downsample. → [Multisample resolve into a smaller Vulkan image](../reference/rendering.md#multisample-resolve-into-a-smaller-vulkan-image)
+- A render pass, standalone clear or inline uniform update can cause the Vulkan queue to wait on unrelated work. → [Full barriers around replay writes on Android](../reference/rendering.md#full-barriers-around-replay-writes-on-android)
 
 ## Shaders
 

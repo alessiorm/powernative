@@ -80,6 +80,8 @@ The work folder's `run/drive.sh <name> <secs> "<sec> <control line>"…` boots i
 
 ## Found on this game
 
+- [Full barriers around replay writes on Android](../../../docs/reference/rendering.md#full-barriers-around-replay-writes-on-android).
+
 - [Absent vertex attributes lose W on the Vulkan replay (Android)](../../../docs/reference/rendering.md#absent-vertex-attributes-lose-w-on-the-vulkan-replay-android): the Slosher's airborne ink, invisible while its depth pass read zero opacity ([Rendering](#rendering)); fixed in code, phone check open.
 - [A control section's words read as a BAHS entry](../../../docs/reference/shaders.md#a-control-sections-words-read-as-a-bahs-entry): payload outside the binary record slots (upstream PR #2943). Two vertex keys of `Lib/agl/agl_resource.Nin_Ounce_NVN2.debug.sarc.zs` lie in a record's payload and pair a control section with the vertex code at the start of the code region: `22fff9012db5acaa` (`agl_common.sharcb#BAHS@0x27ea4`) and `16d1e80284e796bd` (`agl_technique_pfx.sharcb#BAHS@0x10eda4`, the same false entry as Wonder's add-on). The fixed split drops both, and a profile that listed them would stop every pack with "the dump's shaders lack ...". Checked on 2026-11-19 by running the reader before and after the fix on every BAHS file of update 65536's RomFS (22 files, read in place from an `.nx`): 7,128 keys before, 7,126 after, only these two lost, and the variation pairs unchanged. The map is the same less those rows (renumbered); the facts and pairs never named them. `vk_delta.tsv` still has their rows; with the profile inputs moved (`061982ba7482` → `1a287167d853`) it is of other inputs and the libraries need a rebuild (current: not built or run).
 

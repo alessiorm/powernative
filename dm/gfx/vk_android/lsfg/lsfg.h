@@ -28,7 +28,7 @@ const char *lsfg_status_name(int status);
 typedef struct {
     double last_frame, stable_until, probe_until, next_probe, deficit_since;   // seconds (CLOCK_MONOTONIC); 0 = unset
     float smoothed_interval, output_credit, probe_base_rate, unloaded_base_rate;
-    size_t issued, probe_previous_limit, limit; uint32_t probe_failures;
+    size_t issued, probe_previous_limit, limit; uint32_t probe_failures, burst_streak;
     double below_since;   // decoupled: since when the base has been under min_base while generating (0 = not)
     float min_base;   // set by the caller with decoupled: the floor (DM_LSFG_MIN_FPS, default 30; 0 = none)
     int decoupled;   // set by the caller: the game's speed follows its measured rate (the host's frame limiter), so a slower base does not slow the game down
@@ -36,6 +36,7 @@ typedef struct {
 typedef struct { size_t generations; int warm; } lsfg_plan;
 // multiplier 2..4 (images per game frame with target_rate 0), target_rate 0 or the output rate to hold (the multiplier then follows it)
 lsfg_plan lsfg_pacer_plan(lsfg_pacer *p, size_t capacity, int multiplier, int target_rate, double now);
+lsfg_plan lsfg_pacer_plan_paced(lsfg_pacer *p, size_t capacity, int multiplier, int target_rate, double now, float sample_interval);
 void lsfg_pacer_reset(lsfg_pacer *p);
 float lsfg_pacer_floor(const lsfg_pacer *p);   // decoupled: the base rate generation must not push the game under (min_base, or 3/4 of the game's own rate when lower)
 

@@ -2067,3 +2067,10 @@ The slot is freed by the waiter when the compile finished in time, else by the c
 - **Cause:** replay issued a Vulkan resolve with the full source extent even when the destination mip was smaller.
 - **Fix:** use the intersection of the two requested extents and their mip bounds. Reject a negative offset or an empty region before recording a resolve.
 - **Found on:** Digimon Story Time Stranger in [Peanuts Native](https://github.com/igawa6/peanuts-native/commit/157bdc5ca2ecbe0b392a9a0bfed6540aa8384e00).
+
+### Full barriers around replay writes on Android
+
+- **Symptom:** A render pass, standalone clear or inline uniform update can cause the Vulkan queue to wait on unrelated work.
+- **Cause:** Replay used full memory barriers at those boundaries and copied each inline uniform update outside a pass individually.
+- **Fix:** Scope dependencies to the stages that performed the writes. Keep the game-barrier tracker conservative when an earlier write could be outside the scoped source. Batch inline uniform updates outside a pass, flushing before GPU work or a submission boundary. Use `DM_VK_BAR_SCOPED=0` for full barriers and `DM_VK_UB_DEFER_OUTSIDE=0` for immediate copies.
+- **Found on:** [Splatoon Raiders](../../dm/games/0400380020056000/README.md).
