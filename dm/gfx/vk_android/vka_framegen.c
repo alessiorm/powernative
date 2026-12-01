@@ -8,6 +8,7 @@
 // nxhost_framegen_set (the launcher's in-game settings); DM_LSFG_QUALITY=1 the quality shader set instead of performance (nxhost_framegen_quality)
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_fg_pace.h"
 #include "vk_android.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,8 +56,8 @@ int nxhost_framegen_status(char *buf, int n) {
 }
 
 #ifndef NX_LSFG
-int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence, int format, vka_img **gen, double *hold, double *out_period, double game_t) {
-    (void)serial; (void)crop; (void)period; (void)fence; (void)format; (void)gen; (void)game_t;
+int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence, int format, vka_img **gen, double *hold, double *out_period, double game_t, double acquire_wait, double game_wait) {
+    (void)serial; (void)crop; (void)period; (void)fence; (void)format; (void)gen; (void)game_t; (void)acquire_wait; (void)game_wait;
     settings_init(); *hold = 0; *out_period = 0;
     if (atomic_load(&g_on) > 0) { atomic_store(&g_state, -1); reason("%s", "not in this build (built without NX_LSFG)"); vka_fps_fg(-1, 1); }
     return 0;
@@ -70,7 +71,7 @@ static struct {
     vka_img *out[LSFG_MAX_GENERATIONS]; VkImageView out_view[LSFG_MAX_GENERATIONS];
     VkCommandPool pool; struct { VkCommandBuffer cb; VkFence fence; vka_img *held; int timed, serial, flow, probed; size_t ng; uint64_t probe_count; unsigned cgen; } fr[NFG]; unsigned fi;
     unsigned cgen, still_frames;   // cgen: the chain made (counted; the GPU time's average starts again); still_frames: game frames not generated for a still picture
-    lsfg_pacer pacer; uint64_t count; uint32_t warm_streak;
+    lsfg_pacer pacer; uint64_t count; uint32_t warm_streak; size_t prev_ng;
     double out_period, longer_since;   // the output period the window's frame rate is set for, and since when a longer one is wanted
     // The still-picture check (still_*): the probe image of each submission copied to the host, the last one read, and how many game frames in a row matched
     VkBuffer probe_buf; VkDeviceMemory probe_mem; uint8_t *probe_map, *probe_last; VkDeviceSize probe_stride; VkExtent2D probe_ext; uint64_t probe_last_count; uint32_t still;
@@ -121,7 +122,7 @@ static void teardown(void) {
         if (F.out[i]) vka_tex_drop(F.out[i]);   // the last reference: destroyed by vka_tex.c (with the views the present made of it)
         F.out[i] = NULL;
     }
-    lsfg_pacer_reset(&F.pacer); F.count = 0; F.warm_streak = 0; F.out_period = 0; F.longer_since = 0;
+    lsfg_pacer_reset(&F.pacer); F.count = 0; F.warm_streak = 0; F.prev_ng = 0; F.out_period = 0; F.longer_since = 0;
     if (F.probe_buf) vk.vkDestroyBuffer(V.dev, F.probe_buf, NULL);
     if (F.probe_mem) vk.vkFreeMemory(V.dev, F.probe_mem, NULL);
     free(F.probe_last);
@@ -324,7 +325,7 @@ static void fg_dump(unsigned k, uint64_t count, size_t ng) {
     if (mem) vk.vkFreeMemory(V.dev, mem, NULL);
 }
 
-int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence, int format, vka_img **gen, double *hold, double *out_period, double game_t) {
+int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence, int format, vka_img **gen, double *hold, double *out_period, double game_t, double acquire_wait, double game_wait) {
     settings_init();
     *hold = 0; *out_period = 0;
     // After a GPU hang (vka_dev.c) nothing more goes to the queue, as in the present: the fence of a submission behind the hang is never signalled, and the wait for it
@@ -414,7 +415,13 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     F.pacer.min_base = (float)VKA_ENV("DM_LSFG_MIN_FPS", 30);   // its floor (live)
     // The game frame's interval from the game's side (DM_LSFG_PACE_GAME, live, on): measured here, on the present thread, a present backlog lengthened it, the holds with
     // it, and the backlog kept itself up (Orbitals at 20 fps: the latency grew from 70 to 160 ms and the game fell from 19 to 15 fps within a minute)
-    lsfg_plan plan = lsfg_pacer_plan(&F.pacer, F.gens, mult, target, game_t > 0 && VKA_ENV("DM_LSFG_PACE_GAME", 1) ? game_t : mono_s());
+    uint64_t rns = VKA_ENV("DM_VK_FG_REFRESH_CAP", 1) ? vka_refresh_ns() : 0;
+    int use_game_time = game_t > 0 && VKA_ENV("DM_LSFG_PACE_GAME", 1);
+    double pace_time = use_game_time ? game_t : tnow;
+    int throttled;
+    float sample = vka_fg_sample(&F.pacer, period, rns, pace_time, F.prev_ng,
+                                 use_game_time ? acquire_wait : 0, game_wait, &throttled);
+    lsfg_plan plan = lsfg_pacer_plan_paced(&F.pacer, F.gens, mult, target, pace_time, sample);
     uint64_t count = F.count++;
     int warm = plan.warm && count + 1 >= 2;
     F.warm_streak = warm ? F.warm_streak + 1 : 0;
@@ -428,7 +435,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     // 60 Hz with the request for 120, and x2 held Donkey Kong Bananza's 60 fps menus at 30 fps (its level was reached 18 s later, int-792f6e4d t1). Generated frames only
     // as many as the refreshes in the game's own period leave room for (its requested period, not the measured interval, which a throttled game would lengthen)
     // DM_VK_FG_REFRESH_CAP=0: no cap (a driver whose display timing reports a refresh the panel does not run at)
-    uint64_t rns = VKA_ENV("DM_VK_FG_REFRESH_CAP", 1) ? vka_refresh_ns() : 0; int capped = 0;
+    int capped = 0;
     if (ng && rns && period > 0) {
         // The game's frame period: the present's (at least the frame limit's, above), or the measured one when longer. With DM_PRESENT_INTERVAL=display (Donkey Kong
         // Bananza's uncapped mode) every present declares the host's tick (8.3 ms at 120 Hz) whatever the game's own rate, which left no refresh for a generated frame and
@@ -515,10 +522,8 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     for (size_t g = 0; g < ng; g++) gen[g] = F.out[g];
     double interval = F.pacer.smoothed_interval > 0 ? F.pacer.smoothed_interval : period;
     if (interval < period) interval = period;
-    if (ng) *hold = interval / (double)(ng + 1);
-    // A hold within 0.15 refresh of a whole number of refreshes is that number: the measured interval runs a little long (34 ms at a 30 fps frame step), and a hold of 17 ms on a
-    // 16.7 ms panel let each image's desired time (vka_present.c, the previous one's plus the hold) drift across a refresh every few dozen frames, two images in one refresh
-    if (ng && rns) { double r = *hold * 1e9 / (double)rns, w = floor(r + 0.5); if (w >= 1 && fabs(r - w) <= 0.15) *hold = w * (double)rns / 1e9; }
+    *hold = vka_fg_hold(interval, ng, rns);
+    F.prev_ng = ng;
     int st2 = ng ? 1 : 2;
     static int was_capped, was_still;
     // Why nothing is generated, in the status the launcher shows ("waiting for a steady frame rate" covered every case before, also a game held under its floor for good)

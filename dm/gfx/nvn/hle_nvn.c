@@ -13,6 +13,7 @@
 #include "nvn_count.h"
 #include "nvn_tex.h"
 #include "nvn_dpool.h"
+#include "nvn_cmdarena.h"
 #include "../tex/nvn_deswizzle.h"
 #include "nvn_mtl.h"
 #include "nvn_pace.h"
@@ -1326,12 +1327,8 @@ static void cmd_new_segment(cmd_t *o, uint8_t *mem, size_t n) {
 //   before it writes anything; the next recording given that block does the same, so only its attempt shows that the block was given out again (with writes alone, 4,096 segments).
 // - The range is in the one segment the recording ran short in: a recording whose callback added memory elsewhere does not own the memory between its first segment and that one.
 // The segment pool grows on demand (SMBW opening course: many small command buffers each overflow once per frame, and the old fixed 64 segments × 1 MB ran out within 8 frames); abort only beyond HOSTSEG_CAP in total.
-// A segment is HOSTSEG_SZ, with two exceptions (hostseg_size): an empty pool with a length of at most HOSTSEG_SMALL outside a recording gets that much rounded up to HOSTSEG_SMALL
-// (Super Mario Odyssey hands out many such 512-byte grants before recording; at 256 KB each, and with no recording to reclaim them by, they reached the cap entering the Wooded
-// Kingdom), and a record larger than HOSTSEG_SZ gets a segment that holds it. A free segment is taken again only for a request of its own size; the cap counts every segment's bytes.
-// An empty-pool grant outside a recording means the game's own allocator for command memory came back empty. On hardware a null pool cannot be written to, so a game only gets here
-// when the host's records outgrew what it measured for them (Odyssey's "DisplayList" heap: docs/reference/memory.md, "Model heaps sized by the host's command record sizes").
-// Those segments have no guest range to be reclaimed by, so they are not reclaimed; the cap's abort names the state, and the fix belongs in the record sizes
+// A small grant from an empty pool outside recording takes a room in a host chunk. At EndRecording the lane can reclaim the unused tail.
+// Larger overflow segments retain their guest origin and stay in g_hostseg. Chunks and overflow segments share the allocation cap.
 #define HOSTSEG_SZ (256u << 10)
 #define HOSTSEG_SMALL (4u << 10)
 #define HOSTSEG_CAP (1u << 30)
@@ -1350,9 +1347,24 @@ static hostseg_t *g_hostseg; static size_t g_nhostseg, g_caphostseg; static uint
 static _Atomic int g_hostseg_held;   // busy segments with a guest range: 0 lets hostseg_written return without the lock (no game seen so far lends one from its own pool)
 static _Atomic uint32_t g_rec_serial;   // BeginRecording's serials (cmd_t rec_id; one that wraps around to a recording whose segment is still lent only keeps that segment lent)
 static pthread_mutex_t g_hostseg_mu = PTHREAD_MUTEX_INITIALIZER;
-static size_t hostseg_size(const cmd_t *o, int empty_pool, size_t want) {
-    if (empty_pool) return want && want <= HOSTSEG_SMALL && !o->recording ? HOSTSEG_SMALL : HOSTSEG_SZ;
+static size_t hostseg_size(size_t want) {
     return want > HOSTSEG_SZ ? (want + 0xfff) & ~(size_t)0xfff : HOSTSEG_SZ;
+}
+
+static _Thread_local nvn_cmdarena t_cmdarena;
+static uint8_t *cmdarena_grant(void) {
+    int lane = nvn_cmdarena_lane_pick(&t_cmdarena);
+    uint8_t *room = nvn_cmdarena_take(&t_cmdarena, lane, HOSTSEG_SMALL);
+    if (room) return room;
+    pthread_mutex_lock(&g_hostseg_mu);
+    uint8_t *chunk = g_hostseg_bytes + HOSTSEG_SZ <= HOSTSEG_CAP ? malloc(HOSTSEG_SZ) : NULL;
+    if (chunk) g_hostseg_bytes += HOSTSEG_SZ;
+    uint64_t bytes = g_hostseg_bytes;
+    pthread_mutex_unlock(&g_hostseg_mu);
+    if (!chunk) die("NVN command memory: host command room allocation reached %llu MB or failed", (unsigned long long)(bytes >> 20));
+    if ((uintptr_t)chunk + HOSTSEG_SZ > CTL_ADDR_LIMIT) die("NVN command memory: host chunk at %p exceeds the control entry address limit", (void *)chunk);
+    nvn_cmdarena_add(&t_cmdarena, lane, chunk, HOSTSEG_SZ);
+    return nvn_cmdarena_take(&t_cmdarena, lane, HOSTSEG_SMALL);
 }
 // Take a segment of n bytes: origin = the current recording's guest bytes in the segment it ran short in, [own, write position), at least the byte at own; if the write pointer is already
 // in a host segment (overflowing again), keep that segment's origin. A recording that owns no byte there (it starts at the very end of the game's memory, and the game's callback added
@@ -1438,7 +1450,17 @@ NVN(nvnCommandBufferAddCommandMemory, void, NVNcommandBuffer *c, const NVNmemory
     // Real grants may be only 40/56 bytes (Borderlands 3). Keep their guest storage, so a recording that overflows has a guest origin, and another recording that writes over it
     // reclaims its segment (hostseg_written). The floor is a record header: the links between a recording's pieces are in control memory, nothing but records goes into this
     // memory, and cmd_alloc checks whether each full record fits
-    if (!pl || n < sizeof(op_hdr)) { if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.hostseg++; pthread_mutex_unlock(&g_cs_mu); } size_t sz = hostseg_size(CB(c), !pl, n); cmd_new_segment(CB(c), hostseg_take(CB(c), sz), sz); return; }
+    if (!pl || n < sizeof(op_hdr)) {
+        cmd_t *o = CB(c);
+        if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.hostseg++; pthread_mutex_unlock(&g_cs_mu); }
+        if (!pl && n && n <= HOSTSEG_SMALL && !o->recording) {
+            cmd_new_segment(o, cmdarena_grant(), HOSTSEG_SMALL);
+        } else {
+            size_t sz = hostseg_size(pl ? n : HOSTSEG_SZ);
+            cmd_new_segment(o, hostseg_take(o, sz), sz);
+        }
+        return;
+    }
     if (!pl->mem) { LOG("[RED] AddCommandMemory: pool has no CPU storage"); return; }
     dm_guest_write_prepare(pl->mem + off, n);
     if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.grants++; g_cs.grant_bytes += n; if (!g_cs.grant_min || n < g_cs.grant_min) g_cs.grant_min = n; if (n > g_cs.grant_max) g_cs.grant_max = n; pthread_mutex_unlock(&g_cs_mu); }
@@ -1498,7 +1520,12 @@ static uint8_t *cmd_alloc(cmd_t *o, uint32_t size) {
         // The game's callback cannot supply enough (newer-SDK games hand out small chunks sized for real-device commands, or disable the callback and manage memory themselves): continue recording in a host segment instead of aborting
         if (!o->cb || tries == 2) {
             static int once; if (!once++) LOG("[nvn] command memory: the game's callback did not add enough (cb=%p, need %u bytes), using a host-lent segment", (void *)o->cb, size);
-            size_t sz = hostseg_size(o, 0, size); cmd_new_segment(o, hostseg_take(o, sz), sz); break;
+            if (o->recording == 2 && size <= HOSTSEG_SMALL && o->cur && o->cur == o->end) {
+                int lane = nvn_cmdarena_lane_at(&t_cmdarena, o->end);
+                uint8_t *room = lane >= 0 ? nvn_cmdarena_take(&t_cmdarena, lane, HOSTSEG_SMALL) : NULL;
+                if (room) { cmd_new_segment(o, room, HOSTSEG_SMALL); break; }
+            }
+            size_t sz = hostseg_size(size); cmd_new_segment(o, hostseg_take(o, sz), sz); break;
         }
         if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.cbs++; pthread_mutex_unlock(&g_cs_mu); }
         { static int cblog = -1; if (cblog < 0) cblog = getenv("DM_NVN_CBLOG") != NULL; static uint64_t ncb;
@@ -1534,6 +1561,7 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
     if (!o->ctl_q[0]) o->ctl_q[0] = ctl_e(CTL_CHUNK, NULL, 0);
     ctl_flush(o); ctl_put(o, o->ctl_q[0] | CTL_LAST); o->ctl_q[0] = 0;
     uint8_t *h = o->ctl_list; o->ctl_list = NULL; o->recording = 0;
+    if (nvn_cmdarena_end(&t_cmdarena, o->cur, o->end)) { o->end = o->cur; o->own_back = 0; }
     return (NVNcommandHandle)h;
 }
 NVN(nvnCommandBufferIsRecording, NVNboolean, const NVNcommandBuffer *c) { return ((const cmd_t *)c)->recording != 0; }

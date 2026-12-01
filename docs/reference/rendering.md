@@ -30,6 +30,13 @@ The replay on Metal (`dm/gfx/nvn/nvn_mtl.m`) and the Vulkan and OpenGL layers. E
 
 ## Textures and formats
 
+### A first-sampled NVN1 texture already holds CPU data
+
+- **Symptom:** A target ring or indicator draws transparent despite its pool holding the filled image.
+- **Cause:** The coherent NVN2 first-sample rule did not apply to NVN1 and a compressible texture could miss the CPU upload path.
+- **Fix:** A first-sampled NVN1 texture in CPU-accessible storage takes nonzero storage contents unless replay already has GPU writes for that texture. Existing rules cover virtual, linear, compressed and storage-image textures.
+- **Found on:** [FINAL FANTASY XII THE ZODIAC AGE](../../dm/games/0100EB100AB42000/README.md).
+
 ### Null textures in diagnostic logs
 
 - **Symptom:** clang reports null dereferences in `nvnWindowInitialize` and `clear_tex`; clearing a null texture crashes with `DM_NVN_PASSDUMP=1`.
@@ -2060,3 +2067,10 @@ The slot is freed by the waiter when the compile finished in time, else by the c
 - **Cause:** replay issued a Vulkan resolve with the full source extent even when the destination mip was smaller.
 - **Fix:** use the intersection of the two requested extents and their mip bounds. Reject a negative offset or an empty region before recording a resolve.
 - **Found on:** Digimon Story Time Stranger in [Peanuts Native](https://github.com/igawa6/peanuts-native/commit/157bdc5ca2ecbe0b392a9a0bfed6540aa8384e00).
+
+### Full barriers around replay writes on Android
+
+- **Symptom:** A render pass, standalone clear or inline uniform update can cause the Vulkan queue to wait on unrelated work.
+- **Cause:** Replay used full memory barriers at those boundaries and copied each inline uniform update outside a pass individually.
+- **Fix:** Scope dependencies to the stages that performed the writes. Keep the game-barrier tracker conservative when an earlier write could be outside the scoped source. Batch inline uniform updates outside a pass, flushing before GPU work or a submission boundary. Use `DM_VK_BAR_SCOPED=0` for full barriers and `DM_VK_UB_DEFER_OUTSIDE=0` for immediate copies.
+- **Found on:** [Splatoon Raiders](../../dm/games/0400380020056000/README.md).
