@@ -400,7 +400,11 @@ One row per profile; the notes are each profile's `README.md`.
   | `keep_gpu` | `on`, `off` (every game) | Keep GPU clock up |
   | `option.<ENV>` | `on`, `off` (a profile `option` row) | the option's row |
 
-### Readiness rows
+#### Android delivery cache and online stand-in
+
+`online_hosts` supplies the profile's comma-separated host list for the in-host online stand-in. Prepare copies the profile's `online_http.tsv` to the pack and the launcher activates both together. `bcat_seed <RomFS path>=<directory/file>` copies a delivery-cache file from the game's own RomFS into the pack. At launch it fills missing files in the local delivery cache under its existing lock. Imported files take precedence.
+
+## Readiness rows
 
 `readiness.tsv` (optional, Android): what the game needs of a phone, for the launcher's [readiness check](../../android/README.md#readiness-check). A table of its own rather than `game.tsv` keys: the launcher's own rows stay apart from the host's. (A pack's rewrite key, `pack_android.py` `rewrite_key`, hashes only `game.tsv`'s `build` rows, so other rows no longer make packs stale.) Tab-separated, `#` comments; `build.gradle` hands the rows to the launcher (`BuildConfig.NX_PROFILES`, `Profile.reqs` / `status`).
 

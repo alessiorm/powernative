@@ -1032,6 +1032,22 @@ def place_cheats(g, out):
     if files: print(f'cheats: {", ".join(f.name for f in files)} into {d}')
 
 
+def place_online(g, romfs, out):
+    hosts = g.get('online_hosts', '')
+    if hosts:
+        shutil.copyfile(g.dir / 'online_http.tsv', out / 'online_http.tsv')
+        write_lf(out / 'online_hosts.txt', hosts + '\n')
+    if not g.get('bcat_seed', ''): return
+    for src, dst in g.pairs('bcat_seed'):
+        source, target = romfs / src, out / 'bcat' / dst
+        if not source.is_file(): raise Error(f'{source}: missing BCAT seed from the dump')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + '.partial')
+        with source.open('rb') as f, tmp.open('wb') as out_file:
+            shutil.copyfileobj(f, out_file)
+        os.replace(tmp, target)
+
+
 def pack_programs(a, folder, out, work, g):
     """The other programs of a game of several programs (the profile's programs row: Super Mario 3D All-Stars' Super Mario 64 and Sunshine beside its launcher), each packed
     by this script with --program n into <pack>/p<n>/, its work folder <work>/p<n>/ (its NROs, its shader split and library cache). One pack then holds every program the
@@ -1159,6 +1175,7 @@ def main():
             upgrade_keys(srcs | {n: coll / f'{n}.nro' for n in pack_nros(out) if coll and (coll / f'{n}.nro').is_file()}, out, g)   # before the copy below replaces the game.tsv an earlier key was made with (a rewrite run did it in rewrite)
         shutil.copyfile(g.dir / 'game.tsv', out / 'game.tsv')
         place_cheats(g, out)
+        place_online(g, romfs, out)
         # A child can keep shaders in its own RomFS, the parent RomFS it mounts as conorig, or the application's add-ons.
         a.program_romfs = romfs if a.program else None
         # The add-ons go by the program's ID, not by --program: a dump whose base/ is program 1 itself (its exefs, program 0's RomFS beside it) splits them too
