@@ -455,6 +455,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Found on:** [Super Mario Odyssey](../../dm/games/0100000000010000/README.md): it reads all 16 history entries per sensor and ignores the count, like its npad history ([History reads fill every requested entry](#history-reads-fill-every-requested-entry)).
 - **Note:** find a game's swing detector by probing the accelerometer value it reads (`DM_PROBE=main:626248@x8+10` in Odyssey 1.4.1).
 
+### Answer six-axis passthrough and absent controller bus calls
+
+- **Symptom:** A game cannot read back its six-axis setting or asks for an unavailable controller bus handle.
+- **Cause:** These public HID calls had no host answer.
+- **Fix:** Track the per-sensor setting and report that the external bus has no handle while preserving the output.
+- **Found on:** Upstream nxnative. [`1a636be90`](https://github.com/seedds/nxnative/commit/1a636be90) [`6499442b4`](https://github.com/seedds/nxnative/commit/6499442b4)
+
 ### Live controller motion
 
 - **Symptom:** motion controls do nothing with a controller that has a gyroscope (Breath of the Wild: aiming with its Motion Controls option on); the six-axis sensor always lies flat.
@@ -1569,10 +1576,3 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Cause:** on Horizon the jit service loads the game's JIT plugin (an NRO the game reads from its own files) into a process of its own, maps the game's code memory read-write there and read + execute in the game, and runs the plugin's `nnjitpluginGenerateCode` / `nnjitpluginControl` for each request. The host has no service process.
 - **Fix:** `dm/host/hle_jit.c` (upstream's, without its capture and served image) takes over `Initialize`, `CreateJitEnvironment`, `GenerateCode`, `Control`, `GetJitEnvironmentInfo`, `DestroyJitEnvironment` and `Finalize`. `CreateJitEnvironment` finds the plugin among the rewritten NROs by SHA-256 (`nro_collect.py` collects it through the game's NRR), loads it alone (`loader.c` `nro_load_alone`: relocated against itself, left out of the game's symbol lookups; `nro_reset_data` starts every load from the data as rewritten and refuses a second load of a live module) and runs it as the service does. The code memory is one mapping for the plugin's writes and the game's calls: `MAP_JIT` on the Mac (writable only while the plugin runs on that thread), an anonymous read + write + execute mapping on Android (the game runs code it made earlier while the plugin writes more, so the memory cannot turn read + execute between requests). `GenerateCode` invalidates the instruction cache over the range returned. `DM_JIT_LOG=1` logs every request.
 - **Found on:** Super Mario 3D All-Stars' Super Mario 64 (`010049900F546001`): command 3 at boot turns 4,235 precompiled MIPS blocks into 14.2 MB of code (upstream's measurement on the Mac).
-
-### Answer six-axis passthrough and absent controller bus calls
-
-- **Symptom:** A game cannot read back its six-axis setting or asks for an unavailable controller bus handle.
-- **Cause:** These public HID calls had no host answer.
-- **Fix:** Track the per-sensor setting and report that the external bus has no handle while preserving the output.
-- **Found on:** Upstream nxnative. [`1a636be90`](https://github.com/seedds/nxnative/commit/1a636be90) [`6499442b4`](https://github.com/seedds/nxnative/commit/6499442b4)
