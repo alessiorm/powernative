@@ -412,6 +412,51 @@ final class Ondevice {
 
     /** Whether a folder or .nup is a dump Prepare can start from: an update, or a base game with its code and RomFS (Pack.isDump; DumpCheck checks it fully) */
     static boolean isDump(File dir) { return Pack.isDump(dir); }
+    static void survey(MainActivity a, Game game) {
+        survey(a, new File(game.gameDir), game.titleId, game.name);
+    }
+
+    static void survey(MainActivity a, File dump, String title, String name) {
+        class SurveyConnection implements ServiceConnection {
+            private boolean bound;
+
+            void start() {
+                bound = a.bindService(new Intent(a, PackService.class), this, Context.BIND_AUTO_CREATE);
+                if (!bound) done(false, Tx.s(R.string.prepare_survey_busy));
+                else android.widget.Toast.makeText(a, Tx.s(R.string.prepare_survey_running), android.widget.Toast.LENGTH_SHORT).show();
+            }
+
+            private void done(boolean success, String detail) {
+                if (bound) { bound = false; a.unbindService(this); }
+                if (a.isFinishing() || a.isDestroyed()) return;
+                Ui.explain(a, Tx.s(success ? R.string.prepare_survey_done : R.string.prepare_survey_failed),
+                        success ? Tx.s(R.string.prepare_survey_profile_build) : "", detail)
+                        .setPositiveButton(android.R.string.ok, null).show();
+            }
+
+            @Override public void onServiceConnected(ComponentName service, IBinder binder) {
+                Message request = Message.obtain(null, PackService.MSG_SURVEY);
+                request.replyTo = new Messenger(new Handler(Looper.getMainLooper(), response -> {
+                    if (response.what != PackService.MSG_SURVEY) return false;
+                    Bundle result = response.getData();
+                    done(result.getBoolean("success"), result.getString("detail"));
+                    return true;
+                }));
+                Bundle args = new Bundle();
+                args.putString("dump", dump.getPath());
+                args.putString("title", title);
+                args.putString("name", name);
+                request.setData(args);
+                try { new Messenger(binder).send(request); }
+                catch (RemoteException e) { done(false, e.getMessage()); }
+            }
+
+            @Override public void onServiceDisconnected(ComponentName name) { done(false, Tx.s(R.string.prepare_survey_busy)); }
+            @Override public void onBindingDied(ComponentName name) { onServiceDisconnected(name); }
+            @Override public void onNullBinding(ComponentName name) { onServiceDisconnected(name); }
+        }
+        new SurveyConnection().start();
+    }
     static void resume(MainActivity a) { if (panel != null && panel.a == a) panel.resume(); }
 
     static void pause(MainActivity a) { if (panel != null && panel.a == a) panel.pause(); }
