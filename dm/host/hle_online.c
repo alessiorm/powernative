@@ -2,8 +2,7 @@
 // client end of an online_conn (dm/host/online), the server end living in this process. No host socket is made and nothing is sent anywhere.
 // A game that needs its publisher's servers to start (The Duskbloods Network Test: "Online connection is required", also for play alone) gets the answers of a
 // first sign-in; matchmaking and play with others are not served. Sockets of any other kind, and connections to any other address, keep the offline answers.
-#undef NX_ONLINE
-#define NX_ONLINE 1   // this file is the services' side: the declarations, not the stubs of a build without them
+#if defined(NX_ONLINE) && NX_ONLINE
 #include "hle.h"
 #include "hle_online.h"
 #include "online/online.h"
@@ -221,3 +220,4 @@ int dm_onl_freeaddrinfo(void *ai) {
     if (i < AI_MAX) free(ai);
     return i < AI_MAX;
 }
+#endif
