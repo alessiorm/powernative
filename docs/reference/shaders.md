@@ -1,7 +1,5 @@
 # Shaders
 
-Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_build.py`, `dmsh_xlate`, `Program.cs`) and their pipelines. Each entry: symptom, cause, fix, the games it was found on. The [symptom index](../agents/symptoms.md) lists every symptom.
-
 ## Containers by engine
 
 ### Super Evil Megacorp PAK2 shader resources
@@ -11,6 +9,23 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Fix:** the splitter recognizes the archive by its magic and version, checks its index and entry ranges, and reads the resource headers. It checks the two decoded lengths and passes each whole GLSLC output to the existing stage reader, which retains the original keys and program pairs.
 - **Check:** synthetic archive tests cover both compression layers, stored entries, stage pairing and malformed lengths and ranges. Upstream recovered 165 missing keys from the opening scene; Android gameplay is unverified.
 - **Found on:** [Teenage Mutant Ninja Turtles: Splintered Fate](https://github.com/seedds/nxnative/commit/5dbc6f045).
+
+### UnityFS bundles with a short prefix
+
+- **Symptom:** The game reaches the title screen, but the host reports `shader … is not in the shader map` and `program has no vertex shader`. The split has already read the player's Unity assets and the ordinary Addressables bundles.
+- **Cause:** Some loose assets contain a complete UnityFS bundle after a short prefix. The splitter only recognized the magic at byte zero, so it never decoded those bundles' Shader objects.
+- **Fix:** `unityfs.bundle_payload` looks for the magic within the first 256 bytes. It checks the format version and block-info lengths and requires the declared bundle to reach the end of the file, allowing up to three zero padding bytes. The splitter sends that payload through the ordinary Unity reader, including its second pass for borrowed type trees.
+- **Found on:** [PARANORMASIGHT: The Mermaid's Curse](https://github.com/seedds/nxnative/commit/25322e115).
+- **Check:** `test_unity_text_glslc.py` checks shader extraction from a prefixed bundle with trailing padding and rejects incidental or truncated headers.
+
+### Archive formats and tessellation used by Switch games (Android)
+
+- **Symptom:** A shader split finds no programs in a contributing archive, or the Vulkan replay skips a draw whose primitive is a tessellation patch.
+- **Cause:** Some games store NVN programs inside engine-specific containers. A tessellated draw needs the NVN patch size and the control section's domain modes. A type-2 sampler word supplies a raw sampler ID.
+- **Fix:** The split recognizes TT Games DAT, RedEngine RDHS/FZLC, Level-5 VFS3 and NNDXDHSC, and Pokémon Snap DRPF. DRPF uses the configured Oodle decoder. Vulkan carries patch sizes through the recorded state and pipeline key, and the shader builder sets matching domain modes. Decode type-2 sampler IDs using the active sampler pool base.
+- **Found on:** [The Witcher 3](../../dm/games/01003D100E9C6000/README.md), [LEGO CITY UNDERCOVER](../../dm/games/010085500130A000/README.md), and [New Pokémon Snap](../../dm/games/0100F4300BF2C000/README.md).
+
+Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_build.py`, `dmsh_xlate`, `Program.cs`) and their pipelines. Each entry: symptom, cause, fix, the games it was found on. The [symptom index](../agents/symptoms.md) lists every symptom.
 
 ### One scrambled archive indexed by the NRO
 
@@ -440,14 +455,6 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - Read with no change: Hollow Knight: Silksong's 2,068 Addressables bundles carry their type trees (they report the engine version `0.0.0`, Unity's stripped version string), so no layout had to be written out.
 - BALL x PIT keeps most of its shaders in the player's loose serialized files (`resources.assets`, `sharedassets1.assets`, the built-in resources), which have no type trees; they borrow the `Shader` tree its 10 shader bundles carry (`shader_split.py` defers a file that raises `NoTree` to a second pass), so it needed no layout either.
 - **Found on:** [Hollow Knight: Silksong](../../dm/games/010013C00E930000/README.md) (Unity 6000.0.50f1): 2,450 stage shaders: 1,189 vertex, 1,193 pixel, 67 compute and one geometry shader, which does not build; 11 of them are the player's own in `main`. [BALL x PIT](../../dm/games/010086A022444000/README.md) (6000.0.62f1): 38,099 shaders, most of them in the loose files. [Silver Pines](../../dm/games/0100D5B026844000/README.md) (6000.3.15f1): 56,386 stage shaders in its Addressables bundles, read with no change.
-
-### UnityFS bundles with a short prefix
-
-- **Symptom:** The game reaches the title screen, but the host reports `shader … is not in the shader map` and `program has no vertex shader`. The split has already read the player's Unity assets and the ordinary Addressables bundles.
-- **Cause:** Some loose assets contain a complete UnityFS bundle after a short prefix. The splitter only recognized the magic at byte zero, so it never decoded those bundles' Shader objects.
-- **Fix:** `unityfs.bundle_payload` looks for the magic within the first 256 bytes. It checks the format version and block-info lengths and requires the declared bundle to reach the end of the file, allowing up to three zero padding bytes. The splitter sends that payload through the ordinary Unity reader, including its second pass for borrowed type trees.
-- **Found on:** [PARANORMASIGHT: The Mermaid's Curse](https://github.com/seedds/nxnative/commit/25322e115).
-- **Check:** `test_unity_text_glslc.py` checks shader extraction from a prefixed bundle with trailing padding and rejects incidental or truncated headers.
 
 ### Unity ComputeShader objects
 

@@ -433,13 +433,13 @@ class ProgressTee:
     def isatty(self): return False
 
 
-def run_in_process(script, args, env, log, progress=None):
+def run_in_process(script, args, env, log, progress=None, *, append=False):
     """script run as `python3 script args` would run it, in this process: its sys.argv, env added to os.environ, stdout and stderr to the file log;
     everything put back after it (the modules it imported from outside the standard library are dropped, so the next run starts afresh). → its exit code.
     progress: (base, width) to pass the tool's progress lines on to this script's output (ProgressTee)"""
     saved = (sys.argv, list(sys.path), dict(os.environ), set(sys.modules), sys.stdout, sys.stderr, os.getcwd())
     code = 0
-    with open(log, 'w', buffering=1, encoding='utf-8', errors='backslashreplace') as f:
+    with open(log, 'a' if append else 'w', buffering=1, encoding='utf-8', errors='backslashreplace') as f:
         sys.stdout = sys.stderr = ProgressTee(f, saved[4], *progress) if progress else f
         try:
             os.environ.update(env); sys.argv = [str(script)] + [str(a) for a in args]; sys.path.insert(0, str(Path(script).parent))
@@ -447,6 +447,8 @@ def run_in_process(script, args, env, log, progress=None):
         except SystemExit as e:
             if e.code is None: code = 0
             elif isinstance(e.code, int): code = e.code
+            elif env.get('DM_REWRITE_IN_PROCESS') == '1' and isinstance(e.code, tuple) and len(e.code) == 2 and e.code[0] == 'DM_PATCH_FRONT':
+                code = e.code
             else: print(e.code, file=f); code = 1
         except BaseException:
             import traceback; traceback.print_exc(); code = 1
@@ -458,6 +460,16 @@ def run_in_process(script, args, env, log, progress=None):
             for m in set(sys.modules) - mods:
                 if not os.path.realpath(getattr(sys.modules.get(m), '__file__', None) or '').startswith(std): sys.modules.pop(m, None)
     return code
+
+
+def rewrite_in_process(args, env, log, progress=None):
+    script = REPO / 'dm/tools/patch_nso.py'
+    env = dict(env, DM_REWRITE_IN_PROCESS='1')
+    result = run_in_process(script, args, env, log, progress)
+    if isinstance(result, tuple):
+        _, front = result
+        result = run_in_process(script, args, dict(env, DM_PATCH_FRONT=hex(front)), log, progress, append=True)
+    return result
 
 
 def staging(out, m):   # where a module is rewritten before it goes into the pack (inside it: same file system, so the swap is renames)
@@ -517,7 +529,7 @@ def rewrite(py, srcs, out, jobs, g, in_process=False):
             print(f'  {m}: rewriting {src} (in process)', flush=True)
             t0 = time.monotonic()
             width = 1000 * size[m] // total
-            rc = run_in_process(REPO / 'dm/tools/patch_nso.py', [str(files[m]), staging(out, m), m, '--target', 'android'], {'DM_GAME': g.id, 'DM_REWRITE_J': '1'}, out / f'rewrite_{m}.log', (base, width))
+            rc = rewrite_in_process([str(files[m]), staging(out, m), m, '--target', 'android'], {'DM_GAME': g.id, 'DM_REWRITE_J': '1'}, out / f'rewrite_{m}.log', (base, width))
             if rc:
                 tail = (out / f'rewrite_{m}.log').read_text(errors='replace').splitlines()[-20:]
                 raise Error(f'patch_nso.py exit code {rc} on {m}:\n' + '\n'.join(tail))
@@ -533,22 +545,36 @@ def rewrite(py, srcs, out, jobs, g, in_process=False):
             while pending and len(procs) < jobs:
                 m = pending.pop(0); kf = out / f'{m}.android.key'; kf.unlink(missing_ok=True); shutil.rmtree(staging(out, m), ignore_errors=True)
                 print(f'  {m}: rewriting {todo[m][0]}', flush=True)
-                log = open(out / f'rewrite_{m}.log', 'w')
-                procs[m] = (subprocess.Popen([py, str(REPO / 'dm/tools/patch_nso.py'), str(rewriter_src(todo[m][0], out, m)), str(staging(out, m)), m, '--target', 'android'], env=env, stdout=log, stderr=subprocess.STDOUT), log)
+                with open(out / f'rewrite_{m}.log', 'w') as log:
+                    procs[m] = subprocess.Popen([py, str(REPO / 'dm/tools/patch_nso.py'), str(rewriter_src(todo[m][0], out, m)), str(staging(out, m)), m, '--target', 'android'],
+                                                env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=not WINDOWS)
             for m in list(procs):
-                p, log = procs[m]
+                p = procs[m]
                 if p.poll() is None: continue
-                log.close(); del procs[m]
                 if p.returncode:
                     tail = (out / f'rewrite_{m}.log').read_text(errors='replace').splitlines()[-20:]
                     raise Error(f'patch_nso.py exit code {p.returncode} on {m}:\n' + '\n'.join(tail))
+                del procs[m]
                 swap_in(out, m, todo[m][1])
                 print(f'  {m}: done', flush=True)
             if procs: time.sleep(0.2)
     finally:
-        for p, log in procs.values():
-            if p.poll() is None: p.terminate(); p.wait()
-            log.close()
+        # Stop the desktop rewrites together. On POSIX a rewrite's multiprocessing pool lives in the same process group.
+        if not WINDOWS:
+            for p in procs.values():
+                try: os.killpg(p.pid, signal.SIGTERM)
+                except ProcessLookupError: pass
+        else:
+            for p in procs.values():
+                if p.poll() is None: p.terminate()
+        for p in procs.values():
+            try: p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                if WINDOWS: p.kill()
+                else:
+                    try: os.killpg(p.pid, signal.SIGKILL)
+                    except ProcessLookupError: pass
+                p.wait()
 
 
 def variants(g):
@@ -618,7 +644,7 @@ def rewrite_variants(py, srcs, out, g, in_process=False):
             print(f'  {m} ({v}): rewriting', flush=True)
             t0, src, log = time.monotonic(), rewriter_src(srcs[m], out, m), vout / f'rewrite_{m}.log'
             args = [str(src), str(staging(vout, m)), m, '--target', 'android']
-            if in_process: rc = run_in_process(REPO / 'dm/tools/patch_nso.py', args, {'DM_GAME': g.id, 'DM_REWRITE_J': '1', 'DM_PATCH_VARIANT': v}, log)
+            if in_process: rc = rewrite_in_process(args, {'DM_GAME': g.id, 'DM_REWRITE_J': '1', 'DM_PATCH_VARIANT': v}, log)
             else:
                 with open(log, 'w') as f:
                     rc = subprocess.call([py, str(REPO / 'dm/tools/patch_nso.py'), *args], env=child_env(DM_GAME=g.id, DM_PATCH_VARIANT=v), stdout=f, stderr=subprocess.STDOUT)
@@ -835,6 +861,16 @@ def shader_work(a, work):
     return a.shader_cache.resolve().parent / 'work' if a.shader_cache else work / 'android-shaders' / 'work'
 
 
+def shader_package_digest(package):
+    """Identity of the split files, independent of the directory they live in."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in package.rglob('*') if p.is_file()):
+        digest.update(path.relative_to(package).as_posix().encode() + b'\0')
+        with path.open('rb') as src:
+            digest.update(hashlib.file_digest(src, 'sha256').digest())
+    return digest.hexdigest()
+
+
 def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
     """shaders/v-<V>/ in the pack: an up-to-date library from the cache (built there first when it is missing or stale, from the shader package, split from the dump
     first when there is none and --shader-pkg names none). → the library path in the pack, or None"""
@@ -844,14 +880,22 @@ def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
     v = vk_chain(); name = VK_PREFIX + v
     cache = (a.shader_cache or work / 'android-shaders' / 'lib').resolve(); lib = cache / name
     dst = out / 'shaders' / name
+    pkg = (a.shader_pkg or work / 'android-shaders' / 'pkg').resolve()
+    stamp = lib.with_name(lib.name + '.package')
     stage('checking the shader library')
-    if not library_current(lib, g):
+    current = library_current(lib, g)
+    digest = shader_package_digest(pkg) if pkg.is_dir() else None
+    if current and digest is not None:
+        current = stamp.is_file() and stamp.read_text(encoding='ascii').strip() == digest
+    if not current:
         if a.optional_shaders:   # a code-only pack (the phone's Prepare for a game the shader layer covers): the game builds its shaders while it runs (android/SHADERS.md "Prepare without shaders")
             print(f'shaders: no current library in {cache} (--optional-shaders): the pack is made without one; the game builds its shaders at run time, or the shaders step makes the whole set')
             return None
         if a.in_process: raise Error(f'no current shader library {lib}: --in-process does not build one yet (vk_android_build.py starts the translator and spirv-val as programs); --no-shaders packs without')
-        pkg = (a.shader_pkg or work / 'android-shaders' / 'pkg').resolve()
-        if not pkg.is_dir(): split_shaders(a, g, vdir, pkg, parts, aoc, collected_nros(work))   # also into a --shader-pkg folder that is not there yet
+        if digest is None:
+            split_shaders(a, g, vdir, pkg, parts, aoc, collected_nros(work))
+            digest = shader_package_digest(pkg)
+        stamp.unlink(missing_ok=True)
         py = shader_python(a.shader_python)
         print(f'shaders: building the Vulkan library {lib} from {pkg} with {py} (J={a.J}; about 10 minutes on DKB)', flush=True)
         swork = shader_work(a, work); swork.mkdir(parents=True, exist_ok=True)   # beside a --shader-cache folder (shader_work)
@@ -881,6 +925,11 @@ def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
             r = subprocess.run([py, str(VK_BUILD_WIN if WINDOWS or sys.platform.startswith('linux') else VK_BUILD), '--target', 'vulkan', str(pkg), str(cache), *args], env=env)   # on Linux too, for the translator's start (the repository's apphost is the Mac's; vk_android_win.py starts the dlls with dotnet)
         if r.returncode: raise Error(f'vk_android_build.py exit code {r.returncode} (a package that lacks the profile\'s shaders stops it: delete {pkg} and the split runs again)')
         if not library_current(lib, g): raise Error(f'vk_android_build.py finished but {lib} is not a full library of {g.id} with the current inputs')
+        if shader_package_digest(pkg) != digest: raise Error('the split shader package changed during the library build')
+        with tempfile.TemporaryDirectory(prefix='package-stamp-', dir=cache) as state:
+            pending = Path(state) / stamp.name
+            write_lf(pending, digest + '\n')
+            os.replace(pending, stamp)
     else: print(f'shaders: {lib} is current (game {g.id}, inputs {dmsh_chain.inputs(g)})')
     dst.mkdir(parents=True, exist_ok=True)
     if not (lib / dmsh_chain.STAMP).is_file():   # a library copied without its stamp: written from its header (library_current took it from there)
@@ -888,7 +937,7 @@ def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
         if WINDOWS: write_lf(lib / dmsh_chain.STAMP, (lib / dmsh_chain.STAMP).read_text(encoding='utf-8'))   # written in text mode: CR LF there
     for f in (VK_LIB, dmsh_chain.STAMP):
         s_, d_ = lib / f, dst / f
-        if same_copy(s_, d_): continue   # by size, not by time: exFAT cannot keep a modification time
+        if current and same_copy(s_, d_): continue   # by size, not by time: exFAT cannot keep a modification time
         tmp = d_.with_name(f + '.partial')
         if f == VK_LIB: copy_counted(s_, tmp, 'copying the shader library into the pack')
         else: copy_file(s_, tmp)
