@@ -1,6 +1,6 @@
 // Ocarina of Time effects off at the source (android/oot_mobilefx.c): nothing changes while DM_OOT_MOBILE_FX is unset, 0 or invalid; bits 1, 2, 4 set their create_<feature> value
 // in the scene config to 0 (and only that one; bit 8, the env cube map, is retired and ignored); repeated builds do not lose the game's value; an unset bit gives it back; another main build does nothing.
-// Bit 16 sets an environment palette's VolumeFogIsEnabled to 0 and its set flag to 1, nothing else; without it, or with an invalid mask, the palette stays.
+// Bit 32 sets create_dof to 0. Bit 16 sets an environment palette's VolumeFogIsEnabled to 0 and its set flag to 1, nothing else; without it, or with an invalid mask, the palette stays.
 #include "../android/oot_mobilefx.c"
 #include <assert.h>
 #include <stdio.h>
@@ -61,6 +61,12 @@ static void cases(void) {
     // Bit 8 alone: nothing changes
     mask("8"); gate(); assert(!memcmp(before, g_cfg, sizeof g_cfg));
 
+    // Bit 32: only create_dof (feature 33, +0xe00) is 0, given back when unset; 64 is invalid
+    mask("32"); gate(); gate();
+    for (unsigned i = 0; i < sizeof g_cfg; i++) assert(g_cfg[i] == (i == 0xe00 ? 0 : before[i]));
+    mask(NULL); gate(); assert(!memcmp(before, g_cfg, sizeof g_cfg));
+    mask("64"); gate(); assert(!memcmp(before, g_cfg, sizeof g_cfg));
+
     // All (hex), repeated: the three 0, the cube map kept; then 5 (SSAO + bloom): occluded effect back
     mask("0xf");
     for (int i = 0; i < 5; i++) gate();
@@ -119,7 +125,7 @@ static void other_build(void) {
     strcpy(g_mod[0].build_id, OOT_MFX_BUILD);
     g_mod[0].build_id[0] = '0';
     make();
-    mask("31");
+    mask("63");
     gate();
     for (int b = 0; b < 4; b++) assert(g_cfg[k_off[b]] == 1);
     g_pal[0x24c] = 1;

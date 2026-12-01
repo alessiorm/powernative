@@ -23,6 +23,10 @@
 // (OBS_OOT_VOLFOG) on that visitor's epilogue (main+0x3434138, `ldp x20,x19,[sp,#0x90]`, every path; x20 the palette) sets value 0 and flag 1 after the game's data
 // has filled them, on every palette the visitor fills. Open: the runtime reader of the field was not found on the PC (registry access by type), so that this stops the
 // froxel computes and their composite is unproven; the host-level fallback is DM_VK_DISPATCH_SKIP_KEY on the two keys. Unset again: the game's value at the next load.
+// Bit 32 turns depth of field off (create_dof, feature 33; built with bloom by the post effects creator main+0xce3050, which tests its value at main+0xce3100 as it
+// does bloom's at main+0xce3078). Why: the zoomed-in camera (actor parameters with SwithchDofDist beside ModelAlphaZeroDistFromCamera, main+0x2763af8) costs +20..30 ms in
+// two passes that exist only then: a 569x320 pass and a 284x160 pair (the near objects with the trivial PS 00ce4088af2c8e12, then Link's full material at half size with
+// no depth test). That they are depth of field's near layer is the lead, not proven; the off path is the one bloom takes (not phone-checked either).
 // A per-game rule: the host sees only passes and dispatches, not which feature they belong to; the offsets and the gate are this build's.
 #include "hle.h"
 #include "dm.h"
@@ -33,9 +37,9 @@
 #include <string.h>
 
 #define OOT_MFX_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
-enum { PIPE_CONFIG = 0x168, CREATE_VALUE = 0x9e0, MFX_BITS = 3, MFX_RETIRED = 8, MFX_NSEEN = 8, MFX_VOLFOG = 16, PAL_FOG = 0x24c, PAL_FOG_SET = 0x264 };
-static const struct { int index; const char *name; } k_fx[MFX_BITS] = {   // index in the feature table
-    {15, "ssocclusion"}, {36, "occluded_effect"}, {35, "bloom"}};
+enum { PIPE_CONFIG = 0x168, CREATE_VALUE = 0x9e0, MFX_BITS = 4, MFX_RETIRED = 8, MFX_NSEEN = 8, MFX_VOLFOG = 16, MFX_DOF = 32, MFX_MAX = 63, PAL_FOG = 0x24c, PAL_FOG_SET = 0x264 };
+static const struct { int index; const char *name; } k_fx[MFX_BITS] = {   // index in the feature table; switch bits 1, 2, 4, 32 (8 retired, 16 the palette gate's)
+    {15, "ssocclusion"}, {36, "occluded_effect"}, {35, "bloom"}, {33, "dof"}};
 
 typedef struct { uint64_t cfg; unsigned cleared; uint8_t orig[MFX_BITS]; } mfx_seen_t;   // configs whose values we set to 0, and the game's
 static mfx_seen_t g_seen[MFX_NSEEN];
@@ -43,15 +47,15 @@ static unsigned g_seen_next, g_logged, g_fog_logged;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_build_ok = -1;   // under g_lock
 
-// The mask: 0 unset or empty; decimal or 0x hex up to 31; anything else 0, logged. Bits 1, 2, 4 and 16 (8 retired)
+// The mask: 0 unset or empty; decimal or 0x hex up to 63; anything else 0, logged. Bits 1, 2, 4, 16 and 32 (8 retired)
 static unsigned mfx_mask(void) {
     const char *e = getenv("DM_OOT_MOBILE_FX");
     if (!e || !*e) return 0;
     char *end;
     unsigned long v = strtoul(e, &end, 0);
-    if (*end || v > 31 || e[0] == '-') { LOG("[RED] oot mobile fx: DM_OOT_MOBILE_FX=%s is not 0..31; the game's effects", e); return 0; }
+    if (*end || v > MFX_MAX || e[0] == '-') { LOG("[RED] oot mobile fx: DM_OOT_MOBILE_FX=%s is not 0..63; the game's effects", e); return 0; }
     if (v & MFX_RETIRED) LOG("[RED] oot mobile fx: bit 8 (env cube map) is retired (the game crashes without the cube map); ignored");
-    return (unsigned)v & (((1u << MFX_BITS) - 1) | MFX_VOLFOG);
+    return (unsigned)v & (7u | MFX_VOLFOG | MFX_DOF);
 }
 
 static mfx_seen_t *seen(uint64_t cfg, int add) {
@@ -77,7 +81,7 @@ static void oot_mobilefx_gate(uint64_t *r, int param) {
         unsigned mask = mfx_mask();
         mfx_seen_t *s = seen(cfg, mask != 0);
         char line[160] = "";
-        mask &= (1u << MFX_BITS) - 1;   // (bit 16 is the palette gate's)
+        mask = (mask & 7u) | (mask & MFX_DOF ? 8u : 0);   // k_fx's order (bit 16 is the palette gate's)
         for (int b = 0; b < MFX_BITS; b++) {
             uint8_t *v = (uint8_t *)(uintptr_t)(cfg + CREATE_VALUE + 0x20 * k_fx[b].index);
             if (mask >> b & 1) {
@@ -101,7 +105,7 @@ static void oot_volfog_gate(uint64_t *r, int param) {
     const char *e = getenv("DM_OOT_MOBILE_FX");   // (quietly: the scene config's gate logs a bad value)
     char *end;
     unsigned long m = e && *e && e[0] != '-' ? strtoul(e, &end, 0) : 0;
-    if (reg > 28 || !e || !*e || *end || m > 31 || !(m & MFX_VOLFOG)) return;
+    if (reg > 28 || !e || !*e || *end || m > MFX_MAX || !(m & MFX_VOLFOG)) return;
     pthread_mutex_lock(&g_lock);
     if (g_build_ok < 0) {
         g_build_ok = !strcmp(dm_main_build(), OOT_MFX_BUILD);
