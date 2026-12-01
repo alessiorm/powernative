@@ -312,6 +312,11 @@ final class SidePanel extends FrameLayout {
         }
         String[] names = Tx.arr(R.array.arr_panel_tabs);
         for (int i = 0; i < TAB_NAMES.length; i++) { int k = i; menuRow(TAB_ICONS[i], names[i], k, () -> showPage(k)); }
+        if (ga != null) {
+            int amiibo = Native.amiiboState();
+            if (amiibo > 0) menuRow(R.drawable.ic_add, Tx.s(R.string.game_amiibo_scan), -1, () -> { close(); ga.pickAmiibo(); });
+            if (amiibo > 1) menuRow(R.drawable.ic_exit, Tx.s(R.string.game_amiibo_remove), -1, () -> { close(); Native.amiiboRemove(); });
+        }
         menuRow(R.drawable.ic_exit, Tx.s(R.string.game_stop_the_game), -1, this::stopDialog);
         paintMenu();
     }

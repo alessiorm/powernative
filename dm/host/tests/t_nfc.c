@@ -120,6 +120,9 @@ int main(void) {
         snprintf(path, sizeof path, "%s/Link.bin", root);
         FILE *f = fopen(path, "wb"); fwrite(dump, 1, sizeof dump, f); fclose(f);
         snprintf(bad, sizeof bad, "%s/short.bin", root); f = fopen(bad, "wb"); fwrite(dump, 1, 100, f); fclose(f);
+        CHECK(dm_amiibo_scan_data(dump, 100) == 0, "the picker rejects a short byte array");
+        CHECK(dm_amiibo_scan_data(dump, sizeof dump) == 1, "the picker can stage bounded raw bytes");
+        dm_amiibo_remove();
         CHECK(dm_amiibo_scan(bad) == 0 && !dm_amiibo_name(name, sizeof name) && !name[0], "a file that is no amiibo dump is refused");
         nfp_init();
         NfpDeviceHandle h = {NFP_DEVICE_ID, {0}}; uint8_t out[0x100], ev_on[0x30] = {0}, ev_off[0x30] = {0};

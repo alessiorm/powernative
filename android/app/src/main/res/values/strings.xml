@@ -1538,4 +1538,11 @@
     <string name="games_folders_cannot_read">%1$s cannot be read now. It may have been moved or deleted, or its permission taken back. Remove it in Settings › Folders and add it again.</string>
     <string name="games_folders_dump_needs_access">%1$s is a dump folder: the app reads one by its path, which needs All files access.</string>
     <string name="games_folders_hint">A .nup, .nsp or .nx file is a game, and so is a dump folder; an update or DLC beside its game belongs to that game. The app looks through these folders when one is added, each time the app starts and with Look for new games, and adds the games that have no card yet (at a start only files that are new or changed, so a card you removed stays removed). It never removes a card.</string>
+    <string name="game_amiibo_scan">Scan amiibo…</string>
+    <string name="game_amiibo_remove">Remove amiibo</string>
+    <string name="game_amiibo_picker_missing">No file picker is available.</string>
+    <string name="game_amiibo_scanned">Amiibo placed on the reader.</string>
+    <string name="game_amiibo_bad_file">The selected file is not a readable amiibo dump.</string>
+    <string name="game_amiibo_busy">Remove the active amiibo before scanning another one.</string>
+    <string name="game_amiibo_not_ready">The game’s amiibo reader is unavailable.</string>
 </resources>

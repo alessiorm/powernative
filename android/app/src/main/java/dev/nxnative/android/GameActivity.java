@@ -1649,6 +1649,46 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (hasFocus) getWindow().getDecorView().requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_JOYSTICK);
     }
 
+    private static final int PICK_AMIIBO = 401;
+
+    void pickAmiibo() {
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .setType("*/*");
+        try {
+            startActivityForResult(picker, PICK_AMIIBO);
+        } catch (android.content.ActivityNotFoundException ex) {
+            Toast.makeText(this, Tx.s(R.string.game_amiibo_picker_missing), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != PICK_AMIIBO || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        android.net.Uri uri = data.getData();
+        new Thread(() -> {
+            int message = R.string.game_amiibo_bad_file;
+            try (java.io.InputStream input = getContentResolver().openInputStream(uri)) {
+                if (input != null) {
+                    byte[] tag = input.readNBytes(4097);
+                    if (tag.length <= 4096) {
+                        int result = Native.amiiboScan(tag);
+                        if (result > 0) message = R.string.game_amiibo_scanned;
+                        else if (result == -1) message = R.string.game_amiibo_busy;
+                        else if (result == -2) message = R.string.game_amiibo_not_ready;
+                    }
+                }
+            } catch (IOException | SecurityException ex) {
+                message = R.string.game_amiibo_bad_file;
+            }
+            int text = message;
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) Toast.makeText(this, Tx.s(text), Toast.LENGTH_LONG).show();
+            });
+        }, "amiibo-picker").start();
+    }
+
     @Override protected void onStart() {
         super.onStart();
         if (!started) return;

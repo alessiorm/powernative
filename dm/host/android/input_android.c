@@ -591,6 +591,9 @@ void nxhost_audio_interrupt(bool on) {
 }
 void nxhost_audio_route_changed(void) { LOG("audio: the output device changed; opening the streams again"); dm_audio_reset(); }
 void nxhost_audio_volume(float gain) { dm_audio_set_volume(gain); }
+int nxhost_amiibo_state(void) { return dm_amiibo_ready() ? 1 + dm_amiibo_name(NULL, 0) : 0; }
+int nxhost_amiibo_scan(const uint8_t *data, size_t size) { return dm_amiibo_ready() ? dm_amiibo_scan_data(data, size) : -2; }
+void nxhost_amiibo_remove(void) { dm_amiibo_remove(); }
 static void input_release(void) {   // what is held when the app leaves the screen is let go: the game must not see a button stuck down
     pthread_mutex_lock(&g_mu);
     for (int p = 0; p < DM_PLAYERS; p++) if (g_slots.owner[p]) { memset(&g_pad[p], 0, sizeof g_pad[p]); g_pad[p].map = pad_map(); dm_pad_set_player(p, 0, 0, 0, 0, 0); }

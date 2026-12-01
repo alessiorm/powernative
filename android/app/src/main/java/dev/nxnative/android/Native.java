@@ -89,6 +89,9 @@ final class Native {
 
     static native void audioRouteChanged();
 
+    static native int amiiboState();
+    static native int amiiboScan(byte[] tag);
+    static native void amiiboRemove();
     /** App-wide output gain (0.0 muted .. 1.0 full; input_android.h nxhost_audio_volume). */
     static native void audioVolume(float gain);
 

@@ -452,12 +452,8 @@ static int nfp_area_save(void) {
     g_tag.area_dirty = 0; return 0;
 }
 
-int dm_amiibo_scan(const char *path) {
-    if (!path || !*path) return 0;
-    uint8_t raw[0x60]; FILE *f = fopen(path, "rb");
-    size_t n = f ? fread(raw, 1, sizeof raw, f) : 0; long size = 0;
-    if (f) { fseek(f, 0, SEEK_END); size = ftell(f); fclose(f); }
-    if (n != sizeof raw || size < 520 || size > 4096 || raw[0x0C] != 0xF1 || raw[0x0D] != 0x10 || raw[0x0E] != 0xFF || raw[0x0F] != 0xEE || raw[0x5B] != 0x02) {
+static int nfp_scan_bytes(const uint8_t *raw, size_t n, long size, const char *path) {
+    if (n < sizeof g_tag.dump || size < 520 || size > 4096 || raw[0x0C] != 0xF1 || raw[0x0D] != 0x10 || raw[0x0E] != 0xFF || raw[0x0F] != 0xEE || raw[0x5B] != 0x02) {
         LOG("[RED] nfp: %s is not an amiibo dump (a raw NTAG215 image of 520 to 572 bytes)", path); return 0;
     }
     uint64_t ev = 0;
@@ -466,7 +462,7 @@ int dm_amiibo_scan(const char *path) {
         LOG("nfp: %s ignored: %s is still active on the reader (remove it or wait for the game to finish)", path, g_tag.name);
         pthread_mutex_unlock(&g_nfp_mu); return -1;
     }
-    memcpy(g_tag.dump, raw, sizeof raw); g_tag.present = 1;
+    memcpy(g_tag.dump, raw, sizeof g_tag.dump); g_tag.present = 1;
     const char *base = strrchr(path, '/'); snprintf(g_tag.name, sizeof g_tag.name, "%s", base ? base + 1 : path);
     char *dot = strrchr(g_tag.name, '.'); if (dot) *dot = 0;
     nfp_area_load();
@@ -480,6 +476,19 @@ int dm_amiibo_scan(const char *path) {
     if (ev) hle_signal_system_event_binding(ev);
     return 1;
 }
+int dm_amiibo_scan_data(const uint8_t *data, size_t size) {
+    if (!data || size > 4096) return 0;
+    return nfp_scan_bytes(data, size, (long)size, "amiibo");
+}
+
+int dm_amiibo_scan(const char *path) {
+    if (!path || !*path) return 0;
+    uint8_t raw[0x60]; FILE *f = fopen(path, "rb");
+    size_t n = f ? fread(raw, 1, sizeof raw, f) : 0; long size = 0;
+    if (f) { if (!fseek(f, 0, SEEK_END)) size = ftell(f); fclose(f); }
+    return nfp_scan_bytes(raw, n, size, path);
+}
+
 void dm_amiibo_remove(void) {
     uint64_t ev = 0;
     pthread_mutex_lock(&g_nfp_mu);
@@ -491,6 +500,8 @@ void dm_amiibo_remove(void) {
     pthread_mutex_unlock(&g_nfp_mu);
     if (ev) hle_signal_system_event_binding(ev);
 }
+int dm_amiibo_ready(void) { return atomic_load(&g_nfp_lib); }
+
 int dm_amiibo_name(char *out, size_t cap) {
     pthread_mutex_lock(&g_nfp_mu);
     int have = g_tag.present;

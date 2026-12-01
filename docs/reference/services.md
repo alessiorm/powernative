@@ -574,7 +574,7 @@ Most service calls can be found before they crash, before the first boot or the 
 
 - **Symptom:** A game looking for an amiibo never sees a tag.
 - **Cause:** The virtual NFC device had no tag data to report.
-- **Fix:** Load a dump through DM_AMIIBO, signal detection and removal, and persist the application area.
+- **Fix:** Load a dump through the in-game Android picker or `DM_AMIIBO`, signal detection and removal, and persist the application area. The picker appears after the game initializes the NFC library and passes bounded bytes directly to the host.
 - **Found on:** Upstream nxnative. [`5c8e97bee`](https://github.com/seedds/nxnative/commit/5c8e97bee) [`729bf9435`](https://github.com/seedds/nxnative/commit/729bf9435)
 
 ### The amiibo library's state before Initialize

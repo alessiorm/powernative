@@ -53,6 +53,9 @@ void nxhost_motion_sens(float factor);
 #pragma weak nxhost_paused
 #pragma weak nxhost_audio_interrupt
 #pragma weak nxhost_audio_route_changed
+#pragma weak nxhost_amiibo_state
+#pragma weak nxhost_amiibo_scan
+#pragma weak nxhost_amiibo_remove
 #pragma weak nxhost_audio_volume
 void nxhost_audio_volume(float gain);
 #pragma weak nxhost_fps
@@ -468,6 +471,24 @@ JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_lifecycle(JNIEnv *env, j
 JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_paused(JNIEnv *env, jclass cls) { (void)env; (void)cls; return nxhost_paused ? nxhost_paused() : -1; }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_audioInterrupt(JNIEnv *env, jclass cls, jboolean on) { (void)env; (void)cls; if (nxhost_audio_interrupt) nxhost_audio_interrupt(on); }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_audioRouteChanged(JNIEnv *env, jclass cls) { (void)env; (void)cls; if (nxhost_audio_route_changed) nxhost_audio_route_changed(); }
+JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_amiiboState(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return nxhost_amiibo_state ? nxhost_amiibo_state() : 0;
+}
+JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_amiiboScan(JNIEnv *env, jclass cls, jbyteArray tag) {
+    (void)cls;
+    if (!nxhost_amiibo_scan || !tag) return -2;
+    uint8_t data[4096];
+    jsize n = (*env)->GetArrayLength(env, tag);
+    if (n > (jsize)sizeof data) return 0;
+    (*env)->GetByteArrayRegion(env, tag, 0, n, (jbyte *)data);
+    if ((*env)->ExceptionCheck(env)) return 0;
+    return nxhost_amiibo_scan(data, (size_t)n);
+}
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_amiiboRemove(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    if (nxhost_amiibo_remove) nxhost_amiibo_remove();
+}
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_audioVolume(JNIEnv *env, jclass cls, jfloat gain) { (void)env; (void)cls; if (nxhost_audio_volume) nxhost_audio_volume(gain); }
 
 // The overlay's frame rate (nxhost_fps): fills out (base fps, output fps, frame time ms, frame generation state, images per game frame, GPU ms a frame or -1); false = stale or not in this host
