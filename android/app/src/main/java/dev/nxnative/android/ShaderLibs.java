@@ -129,7 +129,11 @@ final class ShaderLibs {
      * (DM_VK_LAYER=0)
      */
     static boolean layerCovers(String titleId, String gameEnv) {
-        if (titleId == null || !titleId.startsWith("0400")) return false;
+        if (titleId == null) return false;
+        if (!titleId.startsWith("0400")) {   // a Vulkan game (Super Mario Galaxy): its profile has no NVN shaders, so there is no library to wait for; its SPIR-V goes to the driver (vka_guestvk.c)
+            Profile p = Profile.of(titleId);
+            if (p == null || p.shaderTotal != 0) return false;
+        }
         return gameEnv == null || !java.util.regex.Pattern.compile("(^|[\\s;,])DM_VK_LAYER\\s*=\\s*0\\s*($|[\\s;,])").matcher(gameEnv).find();
     }
 
