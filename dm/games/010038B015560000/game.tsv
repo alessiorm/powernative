@@ -16,8 +16,9 @@ pad_layout	full
 
 # ---- Versions ----
 build	v393216	1.4.0	main=3cfd457814dd647f4cd0f0ae9f9454d2	sdk=d83a56a5558798414c78ec722867a7da
+build	v262144	1.2.0	main=aaaa1ed3b0a458d66ab322e166622286	sdk=d83a56a5558798414c78ec722867a7da
 package	v393216
-shader_versions	v393216
+shader_versions	v393216 v262144
 
 # ---- Files ----
 # load order as on Horizon: main, sdk; not loaded, main takes nothing from it the host does not supply: subsdk0 (NintendoSDK_OpenGL)
