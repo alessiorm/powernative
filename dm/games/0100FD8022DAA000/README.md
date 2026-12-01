@@ -54,6 +54,14 @@ Mac repro of both: `DM_OE_SCRIPT=bg=1@20,bg=0@25`. The game froze after switchin
 
 - From a fresh save, `DM_KEYS="f1600:A,f2000:T0.268x0.579,f2400:T0.641x0.778,f2800:T0.128x0.426,f3200:T0.641x0.778,f3600:T0.659x0.366,f4000:T0.8125x0.889,f4500:A*6/300,f6000:LRight+A~1.2*200/100,f6050:Y*200/100"` creates file 1 (Mario icon, Regular Mode), plays the opening and walks the first storybook stage to the spin tutorial and on (about frame 11,000). `DM_KEYS` runs its steps one after another, so a hold blocks the steps after it: walking and jumping go in one step (`LRight+A`).
 
+## Android
+
+Bring-up (`readiness.tsv`). The game draws with Vulkan through NERD's Hagi layer, which the [guest Vulkan pass-through](../../../docs/reference/rendering.md#guest-vulkan-passed-through-to-the-devices-driver-android) hands to the phone's driver; it has no NVN shader library to prepare. The `build v131072 1.2.0` row is the 1.2.0 update (display version read from its control data): its `sdk` and `subsdk0` are the same builds as `v327680`'s, only `main` differs, and no row of this profile is keyed on `main`.
+
+Checked 2026-11-27 on an AYN Odin 3 (Adreno 830, 16 GB) with the pass-through and this update:
+- Turnip Gen8 V39 (driver ID 18): the file select at 60 fps, drawn right. With the earlier build of the same layer, gameplay, saves, sound and the controller were checked by a player.
+- Qualcomm's driver 512.800.72 (driver ID 8): 60 fps; Mario's head and the planets on the file select are partly see-through, the same kind of fault as Super Mario Sunshine's on that driver (the pass-through's reference entry). Turnip is the driver to use until that is found.
+
 ## Found on this game
 
 General host changes first needed here; each applies to every game:
