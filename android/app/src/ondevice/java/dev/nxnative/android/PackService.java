@@ -896,7 +896,8 @@ public final class PackService extends Service {
         inTool = true;
         try {
             if (autoReason != null || stopReason != null) return "interrupted";
-            code = engine.run(tool, argv, log.getPath());
+            code = s.equals("split") ? engine.runWithDecoder(this, j.titleId(), pack, tool, argv, log)
+                    : engine.run(tool, argv, log.getPath());
         } finally {
             inTool = false;
             removeHold(hold);
@@ -978,6 +979,13 @@ public final class PackService extends Service {
         if (mem != null) {
             failure = new PrepareText.Failure("The phone ran out of memory while finding the shaders. Close other apps, then tap Retry.", "Left out: " + mem + "\n" + log, PrepareText.FIX_RETRY);
             return "the phone ran out of memory while finding the shaders in " + mem.replaceFirst(":.*", "") + " (its shaders were left out). Close other apps, then Retry";
+        }
+        for (String skippedFile : skipped) {
+            if (skippedFile.contains("Android game decoder unavailable:") || skippedFile.contains("the game's decoder failed on")) {
+                failure = new PrepareText.Failure("The game’s decoder could not unpack some shader archives. Tap Retry. Details has the decoder error.",
+                        skippedFile + "\n" + log, PrepareText.FIX_RETRY);
+                return "the game's shader archive decoder failed: " + skippedFile;
+            }
         }
         if (!skipped.isEmpty()) {
             failure = new PrepareText.Failure("The app could not read " + skipped.size() + (skipped.size() == 1 ? " file" : " files") + " of your dump. The file may be damaged: "

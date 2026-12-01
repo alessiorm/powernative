@@ -51,6 +51,9 @@ Open: the cause; the crash is worked around ([GitHub issue #712](https://github.
 
 ## Found on this game
 
+- **Resolved:** Android Prepare needs the game's Oodle decoder for 678 GFPAK archives. [The Android decoder service](../../../docs/reference/packing.md#prepare-can-open-an-archive-but-needs-the-games-decoder-android).
+
+
 General changes first needed here; each applies to every game:
 
 - **Function-matched cuts take branches inside the matched function, and read the trap word `0xe7ffdefe`** (`nso_match.py`): [Function-matched cuts](../../../docs/reference/rewriter.md#function-matched-cuts-for-unregistered-builds).

@@ -3143,30 +3143,45 @@ def smash_arc_shaders(path, rel, ents, out):
 _OODLE = None
 def oodle_ask(comp, n):
     """The game's own decoder: OodleLZ_Decompress (Trinity's packs are Oodle Mermaid, Pokémon Legends: Arceus's GFPAK entries Oodle Kraken, and Oodle is linked into main), or LZ5_decompress_safe (DRAGON QUEST XI S's legacy Unreal paks):
-    one Mac host per worker process in its tool mode (dm/host/hle_oodle.c, DM_OODLE_SERVE), fed over a pipe. DM_OODLE_HOST = the host, DM_OODLE_MODULES = the rewritten modules it loads
-    (the NSP script sets both for a game with Trinity packs, Oodle PKZ or GFPAK entries, Anvil / Scimitar forges, or legacy Unreal paks, profile_guess.py shader_sources). → (the decoded bytes or None, the host is gone)"""
+    The desktop starts a host in tool mode (DM_OODLE_HOST and DM_OODLE_MODULES). Android Prepare passes an open socket to its bound decoder service.
+    Both transports use the streaming protocol in dm/host/hle_oodle.c. Returns (decoded bytes or None, host is gone)."""
     global _OODLE
     if _OODLE is None:
-        import tempfile
-        host, mods = os.environ.get('DM_OODLE_HOST'), os.environ.get('DM_OODLE_MODULES')
-        if not host or not mods: red('Oodle- or LZ5-compressed game files: set DM_OODLE_HOST (the Mac host, make -C dm/host GAME=<id> dmhost) and DM_OODLE_MODULES (the rewritten modules) to decode them with the game\'s own decoder')
-        err = tempfile.TemporaryFile()
-        _OODLE = (subprocess.Popen([host, mods], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=dict(os.environ, DM_OODLE_SERVE='1')), err)
-    p, err = _OODLE
+        if fd := os.environ.get('DM_OODLE_ANDROID_FD'):
+            fd = int(fd)
+            _OODLE = (os.fdopen(fd, 'wb', closefd=False), os.fdopen(fd, 'rb', closefd=False),
+                      os.environ['DM_OODLE_ANDROID_LOG'], None)
+        else:
+            if why := os.environ.get('DM_OODLE_ANDROID_ERROR'):
+                red(f'Android game decoder unavailable: {why}')
+            import tempfile
+            host, mods = os.environ.get('DM_OODLE_HOST'), os.environ.get('DM_OODLE_MODULES')
+            if not host or not mods: red('Oodle- or LZ5-compressed game files: set DM_OODLE_HOST (the Mac host, make -C dm/host GAME=<id> dmhost) and DM_OODLE_MODULES (the rewritten modules) to decode them with the game\'s own decoder')
+            err = tempfile.TemporaryFile()
+            p = subprocess.Popen([host, mods], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=dict(os.environ, DM_OODLE_SERVE='1'))
+            _OODLE = (p.stdin, p.stdout, err, p)
+    request, response, _, _ = _OODLE
     try:
-        p.stdin.write(struct.pack('<QQ', len(comp), n)); p.stdin.write(comp); p.stdin.flush()
-        got = struct.unpack('<Q', p.stdout.read(8))[0]
-    except (BrokenPipeError, struct.error): got = None
-    if got == n: return p.stdout.read(n), False
+        request.write(struct.pack('<QQ', len(comp), n)); request.write(comp); request.flush()
+        got = struct.unpack('<Q', response.read(8))[0]
+        if got == n:
+            data = response.read(n)
+            return (data, False) if len(data) == n else (None, True)
+    except (OSError, struct.error): got = None
     return None, got != 0   # 0: the decoder refused the stream, and the host goes on
 
 def oodle_said():   # what the host wrote so far
     assert _OODLE
-    _OODLE[1].seek(0)
-    return _OODLE[1].read().decode(errors='replace')
+    err = _OODLE[2]
+    if isinstance(err, str):
+        try:
+            with open(err, 'rb') as f: return f.read().decode(errors='replace')
+        except OSError as e: return f'Android decoder did not write a log: {e}'
+    err.seek(0)
+    return err.read().decode(errors='replace')
 
 def oodle_red(comp, n) -> NoReturn:
-    red(f'the game\'s decoder in the Mac host failed on a {len(comp)} → {n} byte stream; ---- host output ----\n' + oodle_said()[-3000:])
+    red(f'the game\'s decoder failed on a {len(comp)} → {n} byte stream; ---- host output ----\n' + oodle_said()[-3000:])
 
 def oodle(comp, n):
     s, _ = oodle_ask(comp, n)
@@ -3755,7 +3770,7 @@ def unzs_dict(d, did, where):
     return zstd.decompress(d, zstd_dict=_ZD[did])
 
 import shutil
-_ZSTD_CMD = shutil.which('zstd')
+_ZSTD_CMD = None if sys.platform == 'android' else shutil.which('zstd')
 
 def unzs(path):
     """A zstd file decompressed: frames without a dictionary through the zstd command as before (fed the bytes: inside a RomFS image the path is not a file the command can open),
@@ -4467,16 +4482,18 @@ def glslc_module(exefs):   # a module of the profile's that defines glslcCompile
         if m != 'main' and os.path.exists(p) and any(s == 'glslcCompile' and defined for s, defined, _ in nso_syms.dynsyms(nso_image(p))): return m
     return None
 
-def ue_shaders(d, label):
-    """An Unreal Engine shader code archive with every shader decoded (Octopath Traveler 0: the two .ushaderbytecode files of its pak, whose shaders are Oodle-compressed; the NSP script decodes them
-    on the Mac with the game's own Oodle, uepak.py): each shader is an LSLG record holding one stage's code area and control section (uepak.lslg); the stage is the record's tag (SV vertex,
+def ue_shaders(d, label, decode=None):
+    """An Unreal Engine shader code archive: each shader is an LSLG record holding one stage's code area and control section (uepak.lslg); the stage is the record's tag (SV vertex,
     SP pixel, SC compute), checked against the archive entry's frequency. The engine combines vertex and pixel shaders per draw, so they are paired as single-stage programs (separable_pairs).
     Unreal Engine 5.6 for the Switch 2 (Orbitals: SF_GLSL_SWITCH2 / SP_GLSL_SWITCH2) keeps NVN2 records with no LSLG in the archives, as 5.4's cooked packages do (uepak.sage_record): the stage is
     then the record's own (nvn2_stage), checked against the frequency in Unreal Engine 5's numbering, where 1 and 2 are mesh and amplification (task) instead of hull and domain"""
     a, out = uepak.archive(d), []
     for i, (off, size, raw, fr) in enumerate(a['shaders']):
-        if size != raw: red(f'{label}: shader {i} is still compressed (an archive the NSP script has not decoded)')
         s = d[a['code'] + off:a['code'] + off + size]
+        if size != raw:
+            if decode is None: red(f'{label}: shader {i} is still compressed (an archive the NSP script has not decoded)')
+            try: s = uepak.lz4_record(s, raw)
+            except uepak.NotLz4: s = decode(s, raw)
         rec = uepak.lslg(s)
         if not rec:
             sage = uepak.sage_record(s)
@@ -5360,8 +5377,16 @@ def main():
         ued = os.environ.get('DM_UE_SHADERS') or os.path.join(os.path.dirname(os.path.abspath(romfs)), 'ue_shaders')
         names = sorted(f for f in os.listdir(ued) if f.endswith('.ushaderbytecode') and not f.startswith('._')) if os.path.isdir(ued) else []   # AppleDouble metadata, not decoded shader archives
         # the archives themselves: a pak of movies or other assets needs none, and IoStore can hold a shader library beside such a pak (uepak.io_shader_tocs)
-        if not names and (uepak.unreal_paks(romfs, inline=False, mains=[mainnso]) or uepak.io_shader_tocs(romfs)): red(f'the RomFS has Unreal shader archives, but there are no decoded shader code archives in {ued} (the NSP script writes them)')
-        for nm in names: found += ue_shaders(open(os.path.join(ued, nm), 'rb').read(), f'/ue_shaders/{nm}')
+        if names:
+            for nm in names:
+                with open(os.path.join(ued, nm), 'rb') as f: found += ue_shaders(f.read(), f'/ue_shaders/{nm}')
+        elif sys.platform == 'android':
+            for nm, _, _, data, _ in uepak.shader_archives(romfs, mainnso, decode=oodle):
+                stage(f'reading Unreal shader archive {nm}')
+                found += ue_shaders(data, f'/ue_shaders/{nm}', decode=oodle)
+                del data
+        elif uepak.unreal_paks(romfs, inline=False, mains=[mainnso]) or uepak.io_shader_tocs(romfs):
+            red(f'the RomFS has Unreal shader archives, but there are no decoded shader code archives in {ued} (the NSP script writes them)')
         results.append(('main', main_entries(found, registered_sources() or {}), var_pairs(found), {}))
     for romfs in dlc_v:
         name = os.path.basename(os.path.normpath(romfs))

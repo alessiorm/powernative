@@ -247,6 +247,14 @@
 
 ## Packing on the phone
 
+### Prepare can open an archive but needs the game's decoder (Android)
+
+- **Symptom:** Finding shaders reports unreadable GFPAK, PKZ, Trinity or Unreal archive members that need Oodle or LZ5. Pokémon Legends: Arceus 1.1.1 had 678 such GFPAKs.
+- **Cause:** The desktop scanner launched the game's decoder as a subprocess. Prepare runs the scanner inside the app's embedded Python, where that launch path is unavailable.
+- **Fix:** Prepare, starter shader seeding and shader-library sampling pass a socket to a bound decoder service. Its own process loads the profile's Android host when the scanner sends its first request and uses the same streaming protocol as `nxoodle`. Closing the request stream ends that decoder. Decoder errors have their own message in Prepare.
+- **Unreal shader libraries:** The Android split reads shader archives directly from Pak and IoStore when no decoded archives are present. It tries the archive's LZ4 format first and sends Oodle records and IoStore groups to the same decoder service.
+- **Found on:** [Pokémon Legends: Arceus](../../dm/games/01001F5010DFA000/README.md#files-and-shaders).
+
 ### A game update changes only part of its shader inputs
 
 - **Symptom:** Prepare spends time extracting shaders from package members whose bytes are unchanged since the last version.

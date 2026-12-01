@@ -470,18 +470,20 @@ def lz4_raw(b, k, where):
 # LZ4 shaders are decoded one at a time (lz4_records); a block that is not LZ4 raises NotLz4, and the archive goes to the Oodle job instead
 class NotLz4(ValueError): pass
 
-def lz4_records(b, a):
+def lz4_record(c, raw):
     import lz4.block
+
+    if raw > LZ4_RATIO * len(c): raise NotLz4()
+    try: d = lz4.block.decompress(c, uncompressed_size=raw)
+    except lz4.block.LZ4BlockError as e: raise NotLz4() from e
+    if len(d) != raw or (d[:4] != b'LSLG' and not sage_record(d)): raise NotLz4()
+    return d
+
+
+def lz4_records(b, a):
     for off, size, raw, _ in a['shaders']:
         c = b[a['code'] + off:a['code'] + off + size]
-        if size == raw:
-            yield c
-            continue
-        if raw > LZ4_RATIO * len(c): raise NotLz4()
-        try: d = lz4.block.decompress(c, uncompressed_size=raw)
-        except lz4.block.LZ4BlockError as e: raise NotLz4() from e
-        if len(d) != raw or d[:4] != b'LSLG': raise NotLz4()
-        yield d
+        yield c if size == raw else lz4_record(c, raw)
 
 def lz4_shaders(b, a):
     try: return list(lz4_records(b, a))
@@ -690,12 +692,9 @@ def unreal_paks(romfs, inline=None, mains=()):
         if inline is None or inl == inline: out.append(p)
     return out
 
-def job(romfs, main_nso, work, decode=None):
-    """The shader code archives of every pak under the RomFS into <work>/archives, and one Oodle job (<work>/oodle.job) of every compressed shader in them; <work>/job.json lists them.
-    The shader libraries of IoStore containers (Unreal Engine 5.6, FINAL FANTASY RESONANCE: no archive in the pak) go there already decoded: their container blocks and shader groups are
-    Oodle-compressed, two layers, so they need decode (OodleHost: the game's decoder over a pipe) rather than the job"""
-    os.makedirs(os.path.join(work, 'archives'), exist_ok=True)
-    keys = Keys([main_nso]); listing, recs = [], []
+def shader_archives(romfs, main_nso, decode=None):
+    """Yield (archive name, container path, entry path, bytes, decoded IoStore flag) in mount order."""
+    keys = Keys([main_nso])
     tocs = io_tocs(romfs)
     libs = [t for t in tocs if t.of_type(IO_SHADER_LIBRARY)]
     if libs and not decode: raise ValueError(f'{libs[0].path}: IoStore shader libraries need the game\'s decoder (decode)')
@@ -709,16 +708,30 @@ def job(romfs, main_nso, work, decode=None):
         for i in t.of_type(IO_SHADER_LIBRARY):
             if t.ids[i] in seen: continue   # a library the patch container replaces: its chunk ID is the same, and its tables are the current ones
             seen.add(t.ids[i])
-            name = io_library_name(t, i, names) + '.ushaderbytecode'; b = io_archive(t, i, decode, chunk.get)
-            open(os.path.join(work, 'archives', name), 'wb').write(b)
-            listing.append(dict(name=name, pak=os.path.relpath(t.path, romfs), path=f'chunk {t.ids[i].hex()}', shaders=len(archive(b)['shaders']), compressed=0, compression='IoStore, decoded'))
+            yield (io_library_name(t, i, names) + '.ushaderbytecode', t.path, f'chunk {t.ids[i].hex()}',
+                   io_archive(t, i, decode, chunk.get), True)
     for pak in unreal_paks(romfs, inline=False, mains=[main_nso]):
         p = Pak(pak, keys(pak))
-        for path in sorted(x for x in p.files if x.endswith('.ushaderbytecode')):
-            b = p.read(path); a = archive(b, f'{pak}: {path}'); name = os.path.basename(path)
-            comp = [i for i, (_, size, raw, _) in enumerate(a['shaders']) if size != raw]
-            # the work file is the job's own until finish: a block that is not LZ4 replaces the partly written decode with the archive as it is
-            target = os.path.join(work, 'archives', name)
+        try:
+            for path in sorted(x for x in p.files if x.endswith('.ushaderbytecode')):
+                yield os.path.basename(path), pak, path, p.read(path, decode=decode), False
+        finally:
+            p.f.close()
+
+
+def job(romfs, main_nso, work, decode=None):
+    """Write the archives and the desktop Oodle job. IoStore libraries are already decoded."""
+    os.makedirs(os.path.join(work, 'archives'), exist_ok=True)
+    listing, recs = [], []
+    for name, pak, path, b, iostore in shader_archives(romfs, main_nso, decode):
+        a = archive(b, f'{pak}: {path}')
+        target = os.path.join(work, 'archives', name)
+        comp = [i for i, (_, size, raw, _) in enumerate(a['shaders']) if size != raw]
+        if iostore:
+            with open(target, 'wb') as f: f.write(b)
+            how = 'IoStore, decoded'
+        else:
+            # A block that is not LZ4 replaces the partial decode with the original archive.
             how = 'Oodle' if comp else ''
             if comp:
                 try:
@@ -727,9 +740,9 @@ def job(romfs, main_nso, work, decode=None):
                 except NotLz4: pass
             if how != 'LZ4':
                 with open(target, 'wb') as f: f.write(b)
-            for i in comp:
-                off, size, raw, _ = a['shaders'][i]; recs.append((name, i, b[a['code'] + off:a['code'] + off + size], raw))
-            listing.append(dict(name=name, pak=os.path.relpath(pak, romfs), path=path, shaders=len(a['shaders']), compressed=len(comp), compression=how))
+        for i in comp:
+            off, size, raw, _ = a['shaders'][i]; recs.append((name, i, b[a['code'] + off:a['code'] + off + size], raw))
+        listing.append(dict(name=name, pak=os.path.relpath(pak, romfs), path=path, shaders=len(a['shaders']), compressed=len(comp), compression=how))
     with open(os.path.join(work, 'oodle.job'), 'wb') as f:
         f.write(struct.pack('<II', JOB_MAGIC, len(recs)))
         for _, _, c, raw in recs: f.write(struct.pack('<II', len(c), raw)); f.write(c)
