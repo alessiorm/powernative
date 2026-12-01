@@ -5045,7 +5045,9 @@ class ScanCache:
 
     def add(self, first, results):   # the results of jobs first, first + 1, ...
         if not self.d: return
-        for i, r in enumerate(results): self.new[first + i] = r
+        for i, result in enumerate(results):
+            if not (isinstance(result[3], tuple) and result[3][:1] == ('unreadable',)):
+                self.new[first + i] = result
         if time.monotonic() - self.last >= self.EVERY: self.flush()
 
     def flush(self):
@@ -5062,7 +5064,9 @@ class ScanCache:
 
     def cached(self, first, n):   # the results of jobs first .. first + n - 1 when all of them are kept, else None
         if not all(first + i in self.have for i in range(n)): return None
-        return [self.have[first + i] for i in range(n)]
+        results = [self.have[first + i] for i in range(n)]
+        if any(isinstance(result[3], tuple) and result[3][:1] == ('unreadable',) for result in results): return None
+        return results
 
 def _remove(p):   # a file, or a folder with what is in it
     if os.path.isdir(p) and not os.path.islink(p): __import__('shutil').rmtree(p)

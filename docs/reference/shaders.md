@@ -1,6 +1,8 @@
 # Shaders
 
-## Archive formats and tessellation used by Switch games (Android)
+## Containers by engine
+
+### Archive formats and tessellation used by Switch games (Android)
 
 - **Symptom:** A shader split finds no programs in a contributing archive, or the Vulkan replay skips a draw whose primitive is a tessellation patch.
 - **Cause:** Some games store NVN programs inside engine-specific containers. A tessellated draw needs the NVN patch size and the control section's domain modes. A type-2 sampler word supplies a raw sampler ID.
@@ -8,8 +10,6 @@
 - **Found on:** [The Witcher 3](../../dm/games/01003D100E9C6000/README.md), [LEGO CITY UNDERCOVER](../../dm/games/010085500130A000/README.md), and [New Pokémon Snap](../../dm/games/0100F4300BF2C000/README.md).
 
 Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_build.py`, `dmsh_xlate`, `Program.cs`) and their pipelines. Each entry: symptom, cause, fix, the games it was found on. The [symptom index](../agents/symptoms.md) lists every symptom.
-
-## Containers by engine
 
 ### One scrambled archive indexed by the NRO
 

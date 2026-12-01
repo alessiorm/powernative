@@ -52,6 +52,7 @@ static int samp_of(const vka_bstate *s, int st, const dmsh_vk_bind *b, unsigned 
     case DMSH_VK_KIND_SAMP_UBO: {
         uint32_t word = (uint32_t)ubo_word(s, st, b->sreg, b->soff + ubo_elem(b, k), 4, rd, ctx);
         if (b->flags & DMSH_VK_BF_SAMP_RAW) {
+            if (word == HANDLE_NONE) return 0;
             unsigned id = word & 0xfff;
             return id ? (int)id + s->samp_base : 0;
         }

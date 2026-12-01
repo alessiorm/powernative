@@ -1,12 +1,5 @@
 # Packing
 
-## The cached shader library belongs to another split package (Android)
-
-- **Symptom:** Preparing a changed shader package copies a cached library built from the previous package.
-- **Cause:** The cache checked the shader-chain version and profile inputs. The split package can change independently of those inputs, for example when it gains a shader captured at run time.
-- **Fix:** A cached library accompanied by a split package must match its content digest. Rebuilding validates the digest before publishing the replacement stamp. A failed scan or decode remains eligible for retry, and changing the bytes of a shader invalidates reuse even when its size stays the same.
-- **Check:** `test_pack_android.py` exercises package identity with unchanged, moved, added, and same-size changed inputs.
-
 ## Build tools
 
 ### Homebrew .NET is on PATH but apphosts cannot find the runtime
@@ -260,6 +253,13 @@
 - **Cause:** `patch_nso.py` could relaunch the desktop interpreter with the new size. Android runs the same tool inside the packer and has no separate Python interpreter to launch.
 - **Fix:** Return the requested size to the embedded caller. The caller runs the same staged module or variant again with that size, appends to the first pass's log, and publishes output after the existing completeness checks. Desktop rewrite failures also stop and reap the remaining child processes.
 - **Check:** `test_pack_android.py` exercises a staged second pass, its combined log, and restoration of the caller's environment.
+
+### The cached shader library belongs to another split package (Android)
+
+- **Symptom:** Preparing a changed shader package copies a cached library built from the previous package.
+- **Cause:** The cache checked the shader-chain version and profile inputs. The split package can change independently of those inputs, for example when it gains a shader captured at run time.
+- **Fix:** A cached library accompanied by a split package must match its content digest. Rebuilding validates the digest before publishing the replacement stamp. A failed scan or decode remains eligible for retry, and changing the bytes of a shader invalidates reuse even when its size stays the same.
+- **Check:** `test_pack_android.py` exercises package identity with unchanged, moved, added, and same-size changed inputs.
 
 ### Prepare is not offered for a game whose supported build is its base game
 
