@@ -757,7 +757,7 @@ def glslc_program(d, h, size, label):
 
 GLSLC_MAGIC = b'\x91\x68\x86\x19'
 
-def glslc_shaders(d, label, need=True, skip=(), sink=None):
+def glslc_shaders(d, label, need=True, skip=(), sink=None, offsets=None):
     """GLSLC compiler outputs (838 in 13 Sentinels' main read-only segment, one stage each): from the magic 0x19866891, +0x44 = the whole output's length; an output of one stage holds exactly one control section with the code area right after it (control +0x20 = control length),
     one of several stages is read by its section headers (glslc_program).
     The magic is only 4 bytes, so only outputs that pass the triple check are kept. Every game's main is searched: Unity's player has 11 of its own (Fire Emblem Engage, Ace Attorney Investigations
@@ -766,12 +766,14 @@ def glslc_shaders(d, label, need=True, skip=(), sink=None):
     SDK 6's GLSLC (output version 0x1d.2, Fire Emblem: Three Houses) writes 0x848- and 0x850-byte control sections (ctl_len's lower range) and compute code with no 0x12345679 header: the instructions
     start at code +0 (the first word is a scheduling word), and the stage then comes from the control's thread group (+0x748), which only compute sections fill. Its few version-0x1d.0 outputs keep
     something else at control +0x20 (odd values such as 0x136b), so a length that is not a multiple of 4 is not a control length.
+    offsets: known output offsets, or search for the magic when omitted.
     sink: append to it (a Shaders) instead of a new list, which is returned"""
     out = [] if sink is None else sink
-    for m in re.finditer(b'\x91\x68\x86\x19', d):
-        if any(a <= m.start() < b for a, b in skip): continue
-        if m.start() + 0x48 > len(d): continue
-        h = m.start(); size, _, first, _ = glslc_layout(d, h)
+    if offsets is None: offsets = (m.start() for m in re.finditer(GLSLC_MAGIC, d))
+    for h in offsets:
+        if any(a <= h < b for a, b in skip): continue
+        if h < 0 or h + 0x48 > len(d) or d[h:h + 4] != GLSLC_MAGIC: continue
+        size, _, first, _ = glslc_layout(d, h)
         if first == 0xa8:   # NVN2: its section headers say everything; its control sections are too short for the rule below
             if not 0 < size <= len(d) - h: continue
             secs = glslc_section(d, h, size) or []
@@ -3967,6 +3969,64 @@ def vfs2_shaders(d, label):
     return found
 
 
+PAK2 = b'PAK2'
+PAK2_ENTRY = struct.Struct('<Q4IQ')
+PAK2_SHADER_MAX = 16 << 20
+
+def pak2_inflate(d, start, size, decoded, label):
+    stream = zlib.decompressobj()
+    try: body = stream.decompress(d[start:start + size], decoded + 1)
+    except zlib.error as e: red(f'{label}: invalid zlib stream ({e})')
+    if len(body) != decoded or not stream.eof or stream.unused_data:
+        red(f'{label}: zlib stream does not match its stored and decoded lengths')
+    return body
+
+def pak2_resource_head(d, offset, size, compressed, label):
+    end = offset + size
+    if not compressed: return d[offset:min(end, offset + 0x24)]
+    stream, head = zlib.decompressobj(), b''
+    try:
+        for pos in range(offset, end, 256):
+            head += stream.decompress(d[pos:min(pos + 256, end)], 0x24 - len(head))
+            if len(head) == 0x24 or stream.eof: break
+    except zlib.error as e: red(f'{label}: invalid zlib entry ({e})')
+    return head
+
+def pak2_shaders(d, label):
+    """Super Evil Megacorp PAK2 v1.1: a tail index has 32-byte rows with a hash, offset, stored/aligned/decoded sizes and a compression tag (high byte).
+    Shader entries are RSC0 resources: stored and decoded payload sizes at +4/+8, zlib flag at +0xc, payload at +0x20. Each decoded shader is one whole GLSLC output.
+    Splintered Fate's overhead.pak2 compresses both the entry and its RSC0 payload. Read only the resource header for unrelated assets."""
+    if len(d) < 0x28: red(f'{label}: truncated PAK2 header')
+    major, minor, count, index = struct.unpack_from('<HHI4xQ', d, 4)
+    if (major, minor) != (1, 1): red(f'{label}: unsupported PAK2 version {major}.{minor}')
+    if not 0x28 <= index <= len(d) or len(d) - index != count * PAK2_ENTRY.size:
+        red(f'{label}: PAK2 index does not fit the archive')
+    found, previous_end = [], 0x28
+    for row in range(count):
+        _, off, stored, padded, decoded, mode = PAK2_ENTRY.unpack_from(d, index + row * PAK2_ENTRY.size)
+        where = f'{label}#RSC0@{off:#x}'
+        if off < previous_end or padded != ((stored + 15) & ~15) or off + padded > index:
+            red(f'{where}: invalid PAK2 entry range')
+        previous_end = off + padded
+        if mode not in (0, 1 << 56) or (not mode and stored != decoded):
+            red(f'{where}: invalid PAK2 entry encoding {mode:#x}')
+        head = pak2_resource_head(d, off, stored, bool(mode), where)
+        if head[:4] != b'RSC0': continue
+        stored_body, decoded_body, flags = field(head, '<III', 4, where)
+        compressed_body = bool(flags & 1)
+        if not compressed_body and head[0x20:] != GLSLC_MAGIC: continue
+        if decoded != 0x20 + stored_body or (not compressed_body and stored_body != decoded_body):
+            red(f'{where}: RSC0 payload does not fit its entry')
+        if max(stored, decoded, decoded_body) > PAK2_SHADER_MAX:
+            red(f'{where}: shader resource exceeds {PAK2_SHADER_MAX:#x} bytes')
+        resource = pak2_inflate(d, off, stored, decoded, where) if mode else d[off:off + stored]
+        body = pak2_inflate(resource, 0x20, stored_body, decoded_body, where) if compressed_body else resource[0x20:]
+        if body[:4] != GLSLC_MAGIC: continue
+        if len(body) < 0x48 or glslc_layout(body, 0)[0] != len(body):
+            red(f'{where}: GLSLC output does not fill the RSC0 payload')
+        found.extend(glslc_shaders(body, where, offsets=(0,)))
+    return found
+
 def scan_blob(d, label, out, depth=0, left=None):
     if depth > NEST: red(f'{label}: archives nested more than {NEST} deep')
     if d[:4] == VFS2: out.extend(vfs2_shaders(d, label)); return
@@ -4561,6 +4621,11 @@ def scan_file_in(args):
         return rel, uniq_keys(found), var_pairs(found), trees
     if head[:4] == b'BERG':   # Snowdrop's SDF data slices: shader objects in individual compressed records
         with open(path, 'rb') as f: found += snowdrop_shaders(f.read(), '/' + rel)
+        return rel, uniq_keys(found), var_pairs(found), trees
+    if head[:4] == PAK2:
+        from romfs import mmap
+        with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:
+            found += pak2_shaders(d, '/' + rel)
         return rel, uniq_keys(found), var_pairs(found), trees
     if head[:4] == MTARC:   # an MT Framework archive (mtarc_members): its shader package
         mtarc_shaders(open(path, 'rb').read(), '/' + rel, found)
