@@ -25,7 +25,11 @@ The Thor booted the exact Switch 2 Edition snapshot at about 60 fps on the syste
   shader requests.
 - **Open:** Coverage after the opening sequence needs a full library and testing
   in gameplay.
+- **Clean split:** The rebuilt embedded Android packer read all 121 targeted
+  archives of the Switch 2 Edition on the Thor. The output tables matched the
+  profile byte for byte. An on-device sample translated and validated 111
+  shaders, including every compute and geometry shader in the profile.
 
 ## Found on this game
 
-- [A large shader split exhausts Android's memory mappings](../../../docs/reference/packing.md#a-large-shader-split-exhausts-androids-memory-mappings) occurred during a cold scan of the Switch 2 Edition on the Thor. The process had 63,157 mappings against a limit of 65,530 while system RAM was still available.
+- [A large shader split exhausts Android's memory mappings](../../../docs/reference/packing.md#a-large-shader-split-exhausts-androids-memory-mappings) occurred during a cold scan of the Switch 2 Edition on the Thor. The process had 63,157 mappings against a limit of 65,530 while system RAM was still available. With the allocator change, the complete extraction used about 342 mappings during the scan.
