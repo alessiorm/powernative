@@ -43,3 +43,6 @@ mem_reserve	0x548000000
 # heap check: 2026-11-21, the heap request did not fit; set mem_reserve
 
 # address regions: 2026-11-21, no address regions (rewrite ed00ced1108d)
+
+online_hosts	npln.srv.nintendo.net,npln.nintendo.net,n.n.srv.nintendo.net,p.srv.nintendo.net,fromsoftware-game.net
+bcat_seed	regulation_nt.bin=Regulation/regulation_nt_0_900.bin

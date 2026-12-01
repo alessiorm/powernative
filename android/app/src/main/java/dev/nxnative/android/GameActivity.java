@@ -1024,7 +1024,18 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             if (bcatLock == null) bcatLock = SaveStore.tryLock(bcat);
             if (bcatLock == null) throw new IOException(Tx.s(R.string.bcat_launch_busy));
             PackZip.recover(bcat);
+            File bundledBcat = new File(packDir, "bcat");
+            addPackBcat(bundledBcat, bcat);
             if (bcat.isDirectory()) env.add("DM_BCAT_DIR=" + bcat);
+            File hosts = new File(packDir, "online_hosts.txt");
+            File replies = new File(packDir, "online_http.tsv");
+            if (hosts.isFile() && hosts.length() <= 1024 && replies.isFile()) {
+                String names = new String(Files.readAllBytes(hosts.toPath()), StandardCharsets.US_ASCII).trim();
+                if (names.matches("[A-Za-z0-9.-]+(,[A-Za-z0-9.-]+)*")) {
+                    env.add("DM_ONLINE_HOSTS=" + names);
+                    env.add("DM_ONLINE_HTTP=" + replies.getPath());
+                }
+            }
 
             // a program pack (a Switch 2 Edition's program 1): each program index's RomFS for the indexed MountRom (hle_fs.c DM_ROMFS_PROGRAM_<i>; 0 is the game's, "conorig")
             for (Map.Entry<Integer, String> e : pack.romfsProgramPaths(game).entrySet())
@@ -1412,6 +1423,27 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (saveLock != null) saveLock.close();
         saveLock = l;
         saveLocked = save;
+    }
+
+    private static void addPackBcat(File source, File destination) throws IOException {
+        File[] entries = source.listFiles();
+        if (entries == null) return;
+        Files.createDirectories(destination.toPath());
+        for (File entry : entries) {
+            File target = new File(destination, entry.getName());
+            if (Files.isSymbolicLink(entry.toPath()) || Files.isSymbolicLink(target.toPath())) continue;
+            if (entry.isDirectory()) {
+                if (!target.exists() || target.isDirectory()) addPackBcat(entry, target);
+            } else if (entry.isFile() && !target.exists()) {
+                File temp = File.createTempFile("bcat-seed-", ".tmp", destination);
+                try {
+                    Files.copy(entry.toPath(), temp.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    Files.move(temp.toPath(), target.toPath());
+                } finally {
+                    Files.deleteIfExists(temp.toPath());
+                }
+            }
+        }
     }
 
     /** Environment keys only the launcher sets: a line of env.txt, env-<id>.txt or the game's own lines that names one is refused (DM_SAVE: see allowSave) */
