@@ -178,5 +178,18 @@ class Ue3OodlePackages(unittest.TestCase):
         self.assertFalse(pg.ue3_oodle_package(wide[:28]))
 
 
+class HeaderReads(unittest.TestCase):
+    def test_short_reads_and_eof(self):
+        class ShortStream:
+            def __init__(self, data): self._d = data; self._i = 0
+            def read(self, n):
+                chunk = self._d[self._i:self._i + min(n, 3)]
+                self._i += len(chunk)
+                return chunk
+        self.assertEqual(pg._read_exact(ShortStream(b'0123456789abcdef'), 10), b'0123456789')
+        self.assertEqual(pg._read_exact(ShortStream(b'short'), 32), b'short')
+        self.assertEqual(pg._read_exact(ShortStream(b''), 32), b'')
+
+
 if __name__ == '__main__':
     unittest.main()
