@@ -53,6 +53,19 @@ def kind(m):   # a short name for what a module is: its NintendoSDK component, G
     return areas.most_common(1)[0][0] if areas else '?'
 
 
+def _read_exact(f, n):
+    """Read up to n bytes from an unbuffered binary stream, looping on short reads."""
+    if n <= 0: return b''
+    first = f.read(n)
+    if not first or len(first) == n: return first
+    out = bytearray(first)
+    while len(out) < n:
+        chunk = f.read(n - len(out))
+        if not chunk: break
+        out += chunk
+    return bytes(out)
+
+
 def romfs_files(romfs):   # (path, size, first 32 bytes) of every RomFS file: from the survey's manifest, or read from a RomFS folder
     romfs = Path(romfs)
     if romfs.is_file() and not is_image(romfs):
@@ -64,7 +77,7 @@ def romfs_files(romfs):   # (path, size, first 32 bytes) of every RomFS file: fr
         for n in names:
             if os.fsencode(n) in ARTIFACTS: continue
             p = Path(d) / n
-            with open(p, 'rb') as f: head = f.read(32)
+            with open(p, 'rb', buffering=0) as f: head = _read_exact(f, 32)
             yield '/' + p.relative_to(romfs).as_posix(), p.stat().st_size, head   # RomFS paths have '/', on Windows too
 
 
@@ -320,35 +333,35 @@ def build_sources(exefs, romfs, modules):
     for d, _, names in os.walk(romfs):
         for n in names:
             if n.endswith('.trpfs'):
-                with open(os.path.join(d, n), 'rb') as f: trinity += f.read(8) == b'ONEPACK\0'
+                with open(os.path.join(d, n), 'rb', buffering=0) as f: trinity += _read_exact(f, 8) == b'ONEPACK\0'
     gl_files = sum(1 for _, _, names in os.walk(romfs) for n in names if n.lower().endswith(GL_FILES)) if 'eglCreateWindowSurface' in imports else 0
     oodle_pkz = 0   # PlatinumGames PKZ archives whose name table (after the 0x20-byte entries) names Oodle Kraken: their entries are decoded with the game's own decoder
     for d, _, names in os.walk(romfs):
         for n in names:
             if n.endswith('.pkz'):
-                with open(os.path.join(d, n), 'rb') as f:
-                    h = f.read(0x20)
+                with open(os.path.join(d, n), 'rb', buffering=0) as f:
+                    h = _read_exact(f, 0x20)
                     if h[:4] == b'pkzl':
-                        cnt, eo, nl = struct.unpack_from('<III', h, 0x10); f.seek(eo + 0x20 * cnt); oodle_pkz += b'OodleKraken\0' in f.read(nl)
+                        cnt, eo, nl = struct.unpack_from('<III', h, 0x10); f.seek(eo + 0x20 * cnt); oodle_pkz += b'OodleKraken\0' in _read_exact(f, nl)
     oodle_gfpak = 0   # Game Freak GFPAK archives with an Oodle Kraken entry (compression 3: Pokémon Legends: Arceus; Pokémon Sword's are LZ4): decoded with the game's own decoder
     for d, _, names in os.walk(romfs):
         for n in names:
             if n.endswith('.gfpak'):
-                with open(os.path.join(d, n), 'rb') as f:
-                    h = f.read(0x20)
+                with open(os.path.join(d, n), 'rb', buffering=0) as f:
+                    h = _read_exact(f, 0x20)
                     if h[:8] == b'GFLXPACK':
-                        cnt, _, tab = struct.unpack_from('<IIQ', h, 0x10); f.seek(tab); t = f.read(0x18 * cnt)   # the file table: 0x18 bytes per file, u16 compression at +2 (shader_split.py gfpak_members)
+                        cnt, _, tab = struct.unpack_from('<IIQ', h, 0x10); f.seek(tab); t = _read_exact(f, 0x18 * cnt)   # the file table: 0x18 bytes per file, u16 compression at +2 (shader_split.py gfpak_members)
                         oodle_gfpak += any(struct.unpack_from('<H', t, 0x18 * i + 2)[0] == 3 for i in range(len(t) // 0x18))
     oodle_ue3 = 0   # Unreal Engine 3 packages (shader_split.py ue3_package) whose first compressed block, found within the first 4 KB, is an Oodle one (8C; Batman: Arkham Knight): decoded with the game's own decoder
     for d, _, names in os.walk(romfs):
         for n in names:
-            with open(os.path.join(d, n), 'rb') as f: oodle_ue3 += ue3_oodle_package(f.read(0x1000))
+            with open(os.path.join(d, n), 'rb', buffering=0) as f: oodle_ue3 += ue3_oodle_package(_read_exact(f, 0x1000))
     import forge
     anvil_forges = 0   # Ubisoft Anvil / Scimitar forges ('scimitar\0'): the Oodle versions (25, 28, 31) are decoded with the game's own decoder (shader_split.py forge_jobs); the v27 reader decodes LZO1X itself
     for d, _, names in os.walk(romfs):
         for n in names:
             if n.endswith('.forge'):
-                with open(os.path.join(d, n), 'rb') as f: head = f.read(13)
+                with open(os.path.join(d, n), 'rb', buffering=0) as f: head = _read_exact(f, 13)
                 if len(head) == 13 and forge.is_forge(head):
                     version = forge.version(head)
                     anvil_forges += version in forge.KNOWN_VERSIONS and version != forge.SCIMITAR_LZO_VERSION
@@ -356,7 +369,7 @@ def build_sources(exefs, romfs, modules):
     for d, _, names in os.walk(romfs):
         for n in names:
             if n.endswith('.dcx'):
-                with open(os.path.join(d, n), 'rb') as f: h = f.read(0x2c)
+                with open(os.path.join(d, n), 'rb', buffering=0) as f: h = _read_exact(f, 0x2c)
                 oodle_dcx += h[:4] == b'DCX\0' and h[0x28:0x2c] == b'KRAK'
     import frostbite   # Frostbite's superbundles (EA SPORTS FC 27): every item of the cas files is Oodle Leviathan, decoded with the game's own decoder
     # a shader library may be in an IoStore container with no shader archive in the pak beside it.
