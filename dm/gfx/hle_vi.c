@@ -148,12 +148,31 @@ HLE_FORCE("_ZN2nn2vi16ListFrameHistoryEPNS0_9FrameInfoEiPKNS0_5LayerE", "the lay
 HLE_FORCE("_ZN2nn2vi32GetDefaultDisplayPanelIdentifierEPNS0_15PanelIdentifierE", "built-in panel identity; the host has no panel: all zero", Result, h_vi_PanelId, void *out) {
     memset(out, 0, 0x18); return RES_OK;
 }
+// Preserve the title's render configuration, then use the selected console tier or the existing 4K default.
+#ifndef DM_TEST_VI_RENDER
+__attribute__((weak)) int dm_render_max_res(void) { return -1; }
+#endif
+static const uint32_t vi_tiers[][2] = {{1280, 720}, {1920, 1080}, {2560, 1440}, {3840, 2160}};
+static uint32_t vi_max_tier(void) {
+    int tier = dm_render_max_res();
+    if (tier >= 0 && (unsigned)tier < sizeof vi_tiers / sizeof vi_tiers[0]) return (uint32_t)tier;
+    if (dm_opmode() != 1) return 1;
+    const char *e = getenv("DM_DISPLAY_RES");
+    if (!e || !*e || !strcmp(e, "auto")) return 3;
+    static const char *const names[] = {"720", "1080", "1440", "2160"};
+    for (uint32_t i = 0; i < sizeof names / sizeof names[0]; i++) if (!strcmp(e, names[i])) return i;
+    static atomic_int warned;
+    if (!atomic_exchange(&warned, 1)) LOG("[RED] DM_DISPLAY_RES: expected auto, 720, 1080, 1440 or 2160; using 2160p");
+    return 3;
+}
+
 // The Great Ace Attorney Chronicles (SDK 10) lists up to 10 displays before opening the default one (main+0x808f08) and does not read the list. DisplayInfo is 0x60 bytes:
 //   name[0x40], bool has a layer limit at +0x40, then u64 layer count limit, largest layer width and height. One display, "Default", as Horizon lists for an application
 HLE_FORCE("_ZN2nn2vi12ListDisplaysEPNS0_11DisplayInfoEi", "list displays; the host has one, \"Default\"", int, h_vi_ListDisp, void *out, int n) {
     if (n <= 0 || !out) return 0;
     uint8_t *p = out; memset(p, 0, 0x60); memcpy(p, "Default", sizeof "Default");
-    p[0x40] = 1; uint64_t lim[3] = {1, 1920, 1080}; memcpy(p + 0x48, lim, sizeof lim);
+    uint32_t tier = dm_sdk_ounce() ? vi_max_tier() : 1;
+    p[0x40] = 1; uint64_t lim[3] = {1, vi_tiers[tier][0], vi_tiers[tier][1]}; memcpy(p + 0x48, lim, sizeof lim);
     return 1;
 }
 HLE_FORCE("_ZN2nn2vi12DestroyLayerEPNS0_5LayerE", "destroy layer; host static object", void, h_vi_DestroyLayer, void *layer) { (void)layer; }
@@ -172,9 +191,8 @@ HLE_FORCE("_ZN2nn2vi25QueryDisplayHdrPaperWhiteEPtPKNS0_7DisplayE", "display HDR
 // The largest buffer the display takes: BufferMaxResolution 0 is 1280x720, 1 1920x1080, 2 2560x1440, 3 3840x2160 (Fire Emblem Fortune's Weave's tables, main+0x1abc2c0 and +0x1abc050). The SDK's version
 // reads the service the host does not serve and left 0, so the game chose 720p output, its DLSS input 640x360, even docked. A Switch 2 drives a 4K TV docked and has a 1080p screen
 // A game with a render_cfg row (dm/host/hle_render.c): the level that holds the player's output, at least the graphics quality's minimum. Weak default for builds without it
-__attribute__((weak)) int dm_render_max_res(void) { return -1; }
-HLE_FORCE("_ZN2nn2vi31QueryDisplayBufferMaxResolutionEPNS0_19BufferMaxResolutionEPKNS0_7DisplayE", "the display's largest buffer: 4K in console mode, the 1080p screen in handheld mode (render_cfg: the output's)", Result, h_vi_MaxRes, uint32_t *res, const void *disp) {
-    (void)disp; int r = dm_render_max_res(); if (res) *res = r >= 0 ? (uint32_t)r : dm_opmode() == 1 ? 3 : 1; return RES_OK; }
+HLE_FORCE("_ZN2nn2vi31QueryDisplayBufferMaxResolutionEPNS0_19BufferMaxResolutionEPKNS0_7DisplayE", "the display's largest buffer: render_cfg, the handheld screen or the console's DM_DISPLAY_RES tier", Result, h_vi_MaxRes, uint32_t *res, const void *disp) {
+    (void)disp; if (res) *res = vi_max_tier(); return RES_OK; }
 HLE_FORCE("_ZN2nn2vi24QueryDisplayVrrSupportedEPbPKNS0_7DisplayE", "display VRR: not supported (fixed refresh rate)", Result, h_vi_VrrSupported, uint8_t *on, const void *disp) {
     (void)disp; if (on) *on = 0; return RES_OK; }
 HLE_FORCE("_ZN2nn2vi23SetDisplayVrrCapabilityEPNS0_7DisplayEb", "display VRR capability: the host has no VRR", Result, h_vi_SetVrr, void *disp, unsigned on) {

@@ -4,6 +4,8 @@
 // drawable, Android's display timing, which reports a frame a few presents late), a frame with a pacer grid is shown at the vsync a display would give it (the first grid tick at or
 // after its present and its GPU work's end, latched once reached), not at the time it was first read. After upstream nxnative (bb593d1ce, d24d92068), with the ticket bound at the
 // present (hle_nvn.c: mtl_present reserves it on the game's thread, so dm_vi_frame_ticket comes before dm_vi_frame_queued; the other order is kept too)
+#define DM_TEST_VI_RENDER
+int dm_render_max_res(void);
 #include "../../gfx/hle_vi.c"
 #include <assert.h>
 
@@ -17,8 +19,40 @@ int mtl_gpu_done(uint64_t f, uint64_t *t1) { if (f >= 64) return -1; *t1 = g_gde
 void mtl_present_layer(uint32_t w, uint32_t h) { (void)w; (void)h; }
 uint64_t guest_ns(void) { return g_gns; }
 uint64_t now_ns(void) { return g_hns; }
-int dm_sdk_ounce(void) { return 0; }
-int dm_opmode(void) { return 0; }
+static int ounce, docked, render_tier = -1;
+int dm_render_max_res(void) { return render_tier; }
+int dm_sdk_ounce(void) { return ounce; }
+int dm_opmode(void) { return docked; }
+
+static void display_tiers(void) {
+    uint8_t display[0x60];
+    uint64_t limits[3];
+    uint32_t result;
+    const char *const values[] = {"720", "1080", "1440", "2160", "auto", "1080p"};
+    const unsigned expected[] = {0, 1, 2, 3, 3, 3};
+    docked = ounce = 1;
+    for (unsigned i = 0; i < sizeof values / sizeof values[0]; i++) {
+        assert(!setenv("DM_DISPLAY_RES", values[i], 1));
+        assert(h_vi_MaxRes(&result, NULL) == RES_OK && result == expected[i]);
+        assert(h_vi_ListDisp(display, 1) == 1);
+        memcpy(limits, display + 0x48, sizeof limits);
+        assert(limits[1] == vi_tiers[result][0] && limits[2] == vi_tiers[result][1]);
+    }
+    render_tier = 2;
+    assert(!setenv("DM_DISPLAY_RES", "720", 1));
+    assert(h_vi_MaxRes(&result, NULL) == RES_OK && result == 2);
+    assert(h_vi_ListDisp(display, 1) == 1);
+    memcpy(limits, display + 0x48, sizeof limits);
+    assert(limits[1] == 2560 && limits[2] == 1440);
+    render_tier = -1;
+    ounce = 0;
+    assert(h_vi_ListDisp(display, 1) == 1);
+    memcpy(limits, display + 0x48, sizeof limits);
+    assert(limits[1] == 1920 && limits[2] == 1080);
+    docked = 0;
+    assert(h_vi_MaxRes(&result, NULL) == RES_OK && result == 1);
+    unsetenv("DM_DISPLAY_RES");
+}
 
 static void present(void) { g_in++; g_count++; dm_vi_frame_ticket(g_count, g_in); dm_vi_frame_queued(g_count, 0, 0, 0); }   // as hle_nvn.c: the ticket, then the entry; no pacer grid (DM_DETCLOCK, the Mac's display link, unpaced): first-seen stays
 static uint64_t g_at, g_grid;   // the present time and the pacer grid a paced present is queued with
@@ -26,6 +60,7 @@ static void ppresent(void) { g_in++; g_count++; g_done = g_in; g_pt[g_count] = 0
 static uint64_t ticks(uint64_t ns) { return ns * 12 / 625; }
 
 int main(void) {
+    display_tiers();
     uint64_t fi[10][5];
     for (int i = 0; i < 64; i++) g_gd[i] = -1;   // no GPU record until a case sets one
     assert(h_vi_FrameHist(NULL, 0, NULL) == 8 && h_vi_FrameHist(fi, 0, NULL) == 8);   // the SDK's count query
