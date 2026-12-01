@@ -122,6 +122,9 @@ typedef struct {
     // never (restart). cs_groups: maxComputeWorkGroupCount[0]
     int memu; uint32_t cs_groups;
     int cache_ctl;                                  // pipelineCreationCacheControl (core 1.3): a pipeline may be asked for with FAIL_ON_PIPELINE_COMPILE_REQUIRED (vka_pso.c cs_obtain's cache-only try)
+    // DM_VK_VRS=1 (restart) and the device's pipeline fragment shading rate (VK_KHR_fragment_shading_rate): the game's pipelines take the rate as dynamic state and each pass
+    // sets it (vka_draw.c vrs_pass); vrs_max: the largest side of a fragment (maxFragmentSize)
+    int vrs; uint32_t vrs_max; PFN_vkCmdSetFragmentShadingRateKHR cmd_fsr;
     int gpl;                                        // graphics pipeline libraries with fast linking (VK_EXT_graphics_pipeline_library): a pipeline the cache lacks is linked from stage libraries at once, the optimized one made in the background (vka_pso.c)
     uint32_t max_push, max_vin_bindings, subgroup_size, subgroup_min, subgroup_max, subgroup_stages;   // subgroup_stages: VkShaderStageFlags with subgroup operations
     uint32_t subgroup_req_stages;                   // VkShaderStageFlags a pipeline may pin the subgroup size in (requiredSubgroupSizeStages; 0 without subgroupSizeControl)
@@ -139,6 +142,9 @@ typedef struct {
     int tl_host;                                    // the GPU signals no timeline: submissions get fences and the host signals their values (vka_dev.c "Host-signalled timelines")
 } vka_dev;
 extern vka_dev V;
+#ifndef DM_GAME_VRS_PASSES
+#define DM_GAME_VRS_PASSES ""   // the game profile's vrs_passes (vka_draw.c vrs_pass): none in a header made before the key
+#endif
 // Custom GPU drivers (vka_driver.c): DM_VK_DRIVER=<folder with meta.json, or a .so> loads that driver through libadrenotools (restart only); unset, empty or "system" = the
 // system libvulkan.so. vka_driver_open returns the libvulkan handle (NULL = use the system one); vka_driver_tag is a file-name-safe name of the custom driver in use, NULL for the system's
 void *vka_driver_open(void);
