@@ -1167,6 +1167,7 @@
     <string name="prepare_save_default_earlier">" (Standard: dein Spielstand aus einer früheren Version, neben dem Spiel. Der nächste Start des Spiels kopiert ihn in den Speicher der App, %1$s, und spielt ihn von dort; dieser Ordner wird nie verändert)"</string>
     <string name="prepare_save_default_in_app_copied">" (Standard: im Speicher der App; kopiert aus %1$s, das unverändert bleibt)."</string>
     <string name="prepare_save_default_in_app">" (Standard: im Speicher der App)."</string>
+    <string name="prepare_save_default_shared">" (Standard: gemeinsamer Speicherordner)."</string>
     <string name="prepare_backup_makes_zip">„Spielstände sichern“ erstellt eine .zip-Datei an einem Ort deiner Wahl, sodass sie beim Deinstallieren der App erhalten bleibt.</string>
     <string name="prepare_backup_puts_copies">„Spielstände sichern“ legt Kopien in %1$s auf dem gemeinsamen Speicher ab: Sie bleiben beim Deinstallieren der App erhalten.</string>
     <string name="prepare_picked_paren">" (ausgewählt)"</string>
@@ -1478,5 +1479,30 @@
     <plurals name="bcat_import_count">
         <item quantity="one">%d Datei ist beim nächsten Start verfügbar.</item>
         <item quantity="other">%d Dateien sind beim nächsten Start verfügbar.</item>
+    </plurals>
+    <string name="saves_root_title">Speicherordner</string>
+    <string name="saves_root_hint">Standardordner, in dem alle Spiele ihre Spielstände ablegen (nach Titel-ID). Ein pro Spiel gewählter Ordner hat weiterhin Vorrang.</string>
+    <string name="saves_root_pick">Einen gemeinsamen Ordner für Spielstände wählen.</string>
+    <string name="saves_root_shared_paren">" (geteilt)"</string>
+    <string name="saves_root_summary_item">Spielstände: %1$s</string>
+    <string name="saves_root_gone">Der gemeinsame Speicherordner %1$s ist nicht mehr vorhanden. App-Spielstände verwenden oder Ordner erneut wählen.</string>
+    <string name="saves_root_use_app_saves">App-Spielstände verwenden</string>
+    <string name="saves_root_checking">Vorhandene Spielstände werden geprüft…</string>
+    <string name="saves_root_copy_title">Vorhandene Spielstände kopieren?</string>
+    <string name="saves_root_copy_and_use">Kopieren und verwenden</string>
+    <string name="saves_root_use_without_copy">Ohne Kopieren verwenden</string>
+    <string name="saves_root_copying">Spielstände werden kopiert…</string>
+    <string name="saves_root_set">Gemeinsamer Speicherordner festgelegt auf %1$s.</string>
+    <string name="saves_root_default_set">Es wird der Speicherordner der App verwendet.</string>
+    <string name="saves_root_err_not_writable">Der Ordner %1$s ist nicht beschreibbar. Wähle einen anderen Ordner oder prüfe den Zugriff auf alle Dateien.</string>
+    <string name="saves_root_err_in_app">Der Ordner %1$s liegt in den Paketen, Spielen oder temporären Ordnern der App. Wähle einen Ordner außerhalb.</string>
+    <string name="saves_root_err_in_game">Der Ordner %1$s liegt in einem Spieleordner. Wähle einen eigenen Ordner.</string>
+    <plurals name="saves_root_copy_question">
+        <item quantity="one">%1$d vorhandener Spielstand noch nicht in %2$s gefunden. Jetzt kopieren, ohne dortige Dateien zu überschreiben? Vorhandene Ordner bleiben unverändert.</item>
+        <item quantity="other">%1$d vorhandene Spielstände noch nicht in %2$s gefunden. Jetzt kopieren, ohne dortige Dateien zu überschreiben? Vorhandene Ordner bleiben unverändert.</item>
+    </plurals>
+    <plurals name="saves_root_copied_files">
+        <item quantity="one">%1$d Datei kopiert.</item>
+        <item quantity="other">%1$d Dateien kopiert.</item>
     </plurals>
 </resources>

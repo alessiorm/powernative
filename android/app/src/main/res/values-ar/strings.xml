@@ -1199,6 +1199,7 @@
     <string name="prepare_save_default_earlier">" (افتراضي: حفظك من إصدار سابق، بجانب اللعبة. عند البدء التالي تنسخه اللعبة إلى مساحة التطبيق، %1$s، وتلعب منها؛ ولا يتغير هذا المجلد أبدًا)"</string>
     <string name="prepare_save_default_in_app_copied">" (افتراضي: في مساحة التطبيق؛ نُسخ من %1$s الذي يبقى كما كان)."</string>
     <string name="prepare_save_default_in_app">" (افتراضي: في مساحة التطبيق)."</string>
+    <string name="prepare_save_default_shared">" (الافتراضي: مجلد الحفظ المشترك)."</string>
     <string name="prepare_backup_makes_zip">«نسخ احتياطي للحفظ» يصنع ملف .zip في مكان تختاره، فيبقى عند إزالة التطبيق.</string>
     <string name="prepare_backup_puts_copies">«نسخ احتياطي للحفظ» يضع نسخًا في %1$s على التخزين المشترك: تبقى عند إزالة التطبيق.</string>
     <string name="prepare_picked_paren">" (مختار)"</string>
@@ -1514,5 +1515,38 @@
         <item quantity="few">%d ملفات متاحة في التشغيل التالي.</item>
         <item quantity="many">%d ملفًا متاحًا في التشغيل التالي.</item>
         <item quantity="other">%d ملف متاح في التشغيل التالي.</item>
+    </plurals>
+    <string name="saves_root_title">مجلد الحفظ</string>
+    <string name="saves_root_hint">المجلد الافتراضي الذي تحفظ فيه جميع الألعاب ملفاتها (حسب معرّف اللعبة). يظل مجلد الحفظ المحدد للعبة واحدة هو الأعلى أولوية.</string>
+    <string name="saves_root_pick">اختر مجلدًا مشتركًا لملفات الحفظ.</string>
+    <string name="saves_root_shared_paren">" (مشترك)"</string>
+    <string name="saves_root_summary_item">الحفظ: %1$s</string>
+    <string name="saves_root_gone">المجلد المشترك للحفظ %1$s غير موجود. استخدم حفظ التطبيق أو اختر المجلد مرة أخرى.</string>
+    <string name="saves_root_use_app_saves">استخدام حفظ التطبيق</string>
+    <string name="saves_root_checking">جارٍ فحص ملفات الحفظ الحالية…</string>
+    <string name="saves_root_copy_title">نسخ ملفات الحفظ الحالية؟</string>
+    <string name="saves_root_copy_and_use">نسخ واستخدام</string>
+    <string name="saves_root_use_without_copy">الاستخدام دون نسخ</string>
+    <string name="saves_root_copying">جارٍ نسخ ملفات الحفظ…</string>
+    <string name="saves_root_set">تم تعيين مجلد الحفظ المشترك إلى %1$s.</string>
+    <string name="saves_root_default_set">يتم الآن استخدام مجلد حفظ التطبيق.</string>
+    <string name="saves_root_err_not_writable">لا يمكن الكتابة في المجلد %1$s. اختر مجلدًا آخر أو تحقق من إذن الوصول إلى جميع الملفات.</string>
+    <string name="saves_root_err_in_app">المجلد %1$s موجود داخل حزم التطبيق أو ألعابه أو مجلداته المؤقتة. اختر مجلدًا خارجها.</string>
+    <string name="saves_root_err_in_game">المجلد %1$s موجود داخل مجلد لعبة. اختر مجلدًا منفصلًا.</string>
+    <plurals name="saves_root_copy_question">
+        <item quantity="zero">تم العثور على %1$d ملف حفظ غير موجود بعد في %2$s. هل تريد النسخ الآن دون الكتابة فوق الملفات هناك؟ تبقى المجلدات الحالية كما هي.</item>
+        <item quantity="one">تم العثور على %1$d ملف حفظ حالي غير موجود بعد في %2$s. هل تريد نسخه الآن دون الكتابة فوق الملفات هناك؟ تبقى المجلدات الحالية كما هي.</item>
+        <item quantity="two">تم العثور على %1$d ملفَي حفظ حاليين غير موجودين بعد في %2$s. هل تريد نسخهما الآن دون الكتابة فوق الملفات هناك؟ تبقى المجلدات الحالية كما هي.</item>
+        <item quantity="few">تم العثور على %1$d ملفات حفظ حالية غير موجودة بعد في %2$s. هل تريد نسخها الآن دون الكتابة فوق الملفات هناك؟ تبقى المجلدات الحالية كما هي.</item>
+        <item quantity="many">تم العثور على %1$d ملف حفظ حاليًا غير موجود بعد في %2$s. هل تريد نسخها الآن دون الكتابة فوق الملفات هناك؟ تبقى المجلدات الحالية كما هي.</item>
+        <item quantity="other">تم العثور على %1$d من ملفات الحفظ الحالية غير الموجودة بعد في %2$s. هل تريد نسخها الآن دون الكتابة فوق الملفات هناك؟ تبقى المجلدات الحالية كما هي.</item>
+    </plurals>
+    <plurals name="saves_root_copied_files">
+        <item quantity="zero">تم نسخ %1$d ملف.</item>
+        <item quantity="one">تم نسخ %1$d ملف.</item>
+        <item quantity="two">تم نسخ %1$d ملفين.</item>
+        <item quantity="few">تم نسخ %1$d ملفات.</item>
+        <item quantity="many">تم نسخ %1$d ملفًا.</item>
+        <item quantity="other">تم نسخ %1$d ملف.</item>
     </plurals>
 </resources>

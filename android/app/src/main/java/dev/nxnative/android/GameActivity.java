@@ -540,9 +540,16 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private File saveDir(File files, File game, String id) throws IOException {
         File priv = new File(files, "save/" + id);
         String chosen = Prefs.folder(this, "save_" + id);   // the user's pick (Folders…): used as it is, never migrated into or seeded (the launcher asked about copying)
-        File dir = testSave != null ? new File(testSave) : chosen != null ? new File(chosen) : defaultSave(game, id);
-        // A picked save folder that is gone is never made again here: that would start a new empty save in its place (the launcher asks: the app's save, or pick it again)
+        String sharedRoot = Prefs.savesRoot(this);
+        File dir = testSave != null ? new File(testSave) : chosen != null ? new File(chosen)
+                : sharedRoot != null ? SavesRoot.saveDir(new File(sharedRoot), id) : defaultSave(game, id);
+        // A picked save folder or shared saves folder that is gone is never made again here: that would start a new empty save in its place
         if (testSave == null && chosen != null && !dir.isDirectory()) throw new IOException(GameFile.saveGoneText(dir.getName()));
+        if (testSave == null && chosen == null && sharedRoot != null) {
+            File rootDir = new File(sharedRoot);
+            if (!rootDir.isDirectory()) throw new IOException(SavesRoot.rootGoneText(rootDir.getName()));
+            if (GameFile.saveLocked(true, rootDir.list() != null, rootDir.canWrite())) throw new IOException(GameFile.saveLockedText(rootDir.getPath()));
+        }
         // The save's lock first (kept while the game runs), then a restore (Restore saves…) or swap stopped part way is finished (SaveStore's journal, the host's
         // rules); one that cannot be finished stops the start: never a half save
         holdLock(dir);
@@ -565,6 +572,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             if (GameFile.saveLocked(dir.isDirectory(), dir.list() != null, dir.canWrite())) throw new SaveLocked(GameFile.saveLockedText(dir.getPath()));
             if (!dir.isDirectory() && !dir.mkdirs() || !dir.canWrite()) throw new IOException("cannot create " + dir);
             if (chosen != null) { saveHow = isEmpty(dir) ? "chosen, new" : "chosen"; return dir; }
+            if (sharedRoot != null) { saveHow = isEmpty(dir) ? "shared, new" : "shared"; return dir; }
             if (!isEmpty(dir)) { saveHow = "existing"; return dir; }
             if (!isEmpty(priv)) { copyTree(priv, dir); saveHow = "migrated"; return dir; }
             File seed = new File(root, "save-seed/" + id);
@@ -572,6 +580,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             return dir;
         } catch (IOException | RuntimeException e) {
             if (e instanceof SaveLocked) throw (SaveLocked) e;
+            if (chosen == null && sharedRoot != null) throw new IOException(GameFile.saveLockedText(dir.getPath()), e);
             saveNote = "save folder " + dir + " unusable (" + e.getMessage() + "), using the app's private folder";
             saveHow = isEmpty(priv) ? "new" : "existing";
             return mkdirs(priv);

@@ -1159,6 +1159,7 @@
     <string name="prepare_save_default_earlier">（默认：你早期版本的存档，位于游戏旁边。游戏下次启动时会把它复制到应用存储 %1$s 中，并从那里游玩；此文件夹不会被更改）</string>
     <string name="prepare_save_default_in_app_copied">（默认：在应用存储中；从 %1$s 复制而来，原文件夹保持不变）。</string>
     <string name="prepare_save_default_in_app">（默认：在应用存储中）。</string>
+    <string name="prepare_save_default_shared">" （默认：共享存档文件夹）。"</string>
     <string name="prepare_backup_makes_zip">“备份存档”会在你选择的位置生成 .zip，因此卸载应用后仍会保留。</string>
     <string name="prepare_backup_puts_copies">“备份存档”会把副本放到共享存储的 %1$s 中：卸载应用后仍会保留。</string>
     <string name="prepare_picked_paren">（已选）</string>
@@ -1469,5 +1470,28 @@
     <string name="bcat_failed">BCAT 导入失败。\n\n%1$s</string>
     <plurals name="bcat_import_count">
         <item quantity="other">下次启动时将有 %d 个文件可用。</item>
+    </plurals>
+    <string name="saves_root_title">存档文件夹</string>
+    <string name="saves_root_hint">所有游戏存放存档的默认文件夹（按游戏 ID）。为单个游戏单独指定的存档文件夹仍优先使用。</string>
+    <string name="saves_root_pick">请选择共享存档文件夹。</string>
+    <string name="saves_root_shared_paren">" （共享）"</string>
+    <string name="saves_root_summary_item">存档：%1$s</string>
+    <string name="saves_root_gone">共享存档文件夹 %1$s 不存在。请改用应用存档，或重新选择该文件夹。</string>
+    <string name="saves_root_use_app_saves">使用应用存档</string>
+    <string name="saves_root_checking">正在检查现有存档…</string>
+    <string name="saves_root_copy_title">复制现有存档？</string>
+    <string name="saves_root_copy_and_use">复制并使用</string>
+    <string name="saves_root_use_without_copy">不复制直接使用</string>
+    <string name="saves_root_copying">正在复制存档…</string>
+    <string name="saves_root_set">已将共享存档文件夹设为 %1$s。</string>
+    <string name="saves_root_default_set">已恢复使用应用的存档文件夹。</string>
+    <string name="saves_root_err_not_writable">无法写入文件夹 %1$s。请选择其他文件夹，或检查“所有文件访问权限”。</string>
+    <string name="saves_root_err_in_app">文件夹 %1$s 位于应用的包、游戏或临时文件夹内部。请选择其外部的文件夹。</string>
+    <string name="saves_root_err_in_game">文件夹 %1$s 位于游戏文件夹内部。请选择单独的文件夹。</string>
+    <plurals name="saves_root_copy_question">
+        <item quantity="other">发现 %1$d 个尚未存在于 %2$s 的现有存档。是否立即复制且不覆盖目标中已有文件？原文件夹保持不变。</item>
+    </plurals>
+    <plurals name="saves_root_copied_files">
+        <item quantity="other">已复制 %1$d 个文件。</item>
     </plurals>
 </resources>

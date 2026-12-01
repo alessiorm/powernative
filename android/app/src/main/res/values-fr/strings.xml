@@ -1175,6 +1175,7 @@
     <string name="prepare_save_default_earlier">" (par défaut : votre sauvegarde de jeu d'une version antérieure, à côté du jeu. Le prochain démarrage du jeu la copie dans le stockage de l'app, %1$s, et la joue à partir de là ; ce dossier n'est jamais modifié)"</string>
     <string name="prepare_save_default_in_app_copied">" (par défaut : dans le stockage de l'app ; copiée depuis %1$s, qui reste telle quelle)."</string>
     <string name="prepare_save_default_in_app">" (par défaut : dans le stockage de l'app)."</string>
+    <string name="prepare_save_default_shared">" (par défaut : dossier de sauvegardes partagé)."</string>
     <string name="prepare_backup_makes_zip">Sauvegarder les parties crée un .zip à un endroit de votre choix, il reste donc quand l\'app est désinstallée.</string>
     <string name="prepare_backup_puts_copies">Sauvegarder les parties met des copies dans %1$s, sur le stockage partagé : elles restent quand l\'app est désinstallée.</string>
     <string name="prepare_picked_paren">" (choisi)"</string>
@@ -1487,5 +1488,32 @@
         <item quantity="one">%d fichier est disponible au prochain lancement.</item>
         <item quantity="many">%d fichiers sont disponibles au prochain lancement.</item>
         <item quantity="other">%d fichiers sont disponibles au prochain lancement.</item>
+    </plurals>
+    <string name="saves_root_title">Dossier des sauvegardes</string>
+    <string name="saves_root_hint">Dossier par défaut où tous les jeux conservent leurs sauvegardes (par ID de titre). Un dossier choisi pour un jeu reste prioritaire.</string>
+    <string name="saves_root_pick">Choisissez un dossier partagé pour les sauvegardes.</string>
+    <string name="saves_root_shared_paren">" (partagé)"</string>
+    <string name="saves_root_summary_item">Sauvegardes : %1$s</string>
+    <string name="saves_root_gone">Le dossier de sauvegardes partagé %1$s a disparu. Utilisez les sauvegardes de l\'application ou choisissez à nouveau le dossier.</string>
+    <string name="saves_root_use_app_saves">Utiliser les sauvegardes de l\'app</string>
+    <string name="saves_root_checking">Vérification des sauvegardes existantes…</string>
+    <string name="saves_root_copy_title">Copier les sauvegardes existantes ?</string>
+    <string name="saves_root_copy_and_use">Copier et utiliser</string>
+    <string name="saves_root_use_without_copy">Utiliser sans copier</string>
+    <string name="saves_root_copying">Copie des sauvegardes…</string>
+    <string name="saves_root_set">Dossier de sauvegardes partagé défini sur %1$s.</string>
+    <string name="saves_root_default_set">Utilisation du dossier de sauvegardes de l\'application.</string>
+    <string name="saves_root_err_not_writable">Impossible d\'écrire dans le dossier %1$s. Choisissez un autre dossier ou vérifiez l\'accès à tous les fichiers.</string>
+    <string name="saves_root_err_in_app">Le dossier %1$s se trouve dans les packs, jeux ou dossiers temporaires de l\'application. Choisissez un dossier à l\'extérieur.</string>
+    <string name="saves_root_err_in_game">Le dossier %1$s se trouve dans un dossier de jeu. Choisissez un dossier séparé.</string>
+    <plurals name="saves_root_copy_question">
+        <item quantity="one">%1$d sauvegarde existante trouvée pas encore dans %2$s. La copier maintenant sans écraser les fichiers présents ? Les dossiers actuels restent intacts.</item>
+        <item quantity="many">%1$d sauvegardes existantes trouvées pas encore dans %2$s. Les copier maintenant sans écraser les fichiers présents ? Les dossiers actuels restent intacts.</item>
+        <item quantity="other">%1$d sauvegardes existantes trouvées pas encore dans %2$s. Les copier maintenant sans écraser les fichiers présents ? Les dossiers actuels restent intacts.</item>
+    </plurals>
+    <plurals name="saves_root_copied_files">
+        <item quantity="one">%1$d fichier copié.</item>
+        <item quantity="many">%1$d fichiers copiés.</item>
+        <item quantity="other">%1$d fichiers copiés.</item>
     </plurals>
 </resources>

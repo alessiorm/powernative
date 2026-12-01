@@ -24,8 +24,11 @@ final class AppStorage {
         return f != null ? f : c.getFilesDir();
     }
 
+    /** The folder that holds the app's own saves (saves/&lt;title ID&gt;) */
+    static File saves(Context c) { return new File(root(c), "saves"); }
+
     /** A game's save in app storage (the default save folder) */
-    static File save(Context c, String titleId) { return new File(root(c), "saves/" + titleId); }
+    static File save(Context c, String titleId) { return new File(saves(c), titleId); }
 
     static File bcat(Context c, String titleId) { return new File(c.getFilesDir(), "bcat/" + titleId); }
 

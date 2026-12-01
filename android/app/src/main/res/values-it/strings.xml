@@ -1175,6 +1175,7 @@
     <string name="prepare_save_default_earlier">" (predefinito: il tuo salvataggio di una versione precedente, accanto al gioco. Il prossimo avvio del gioco lo copia nell'archiviazione dell'app, %1$s, e lo usa da lì; questa cartella non viene mai modificata)"</string>
     <string name="prepare_save_default_in_app_copied">" (predefinito: nell'archiviazione dell'app; copiato da %1$s, che resta com'era)."</string>
     <string name="prepare_save_default_in_app">" (predefinito: nell'archiviazione dell'app)."</string>
+    <string name="prepare_save_default_shared">" (predefinita: cartella condivisa dei salvataggi)."</string>
     <string name="prepare_backup_makes_zip">«Esegui backup dei salvataggi» crea un .zip in un posto a tua scelta, così resta anche se l\'app viene disinstallata.</string>
     <string name="prepare_backup_puts_copies">«Esegui backup dei salvataggi» mette copie in %1$s, nell\'archiviazione condivisa: restano anche se l\'app viene disinstallata.</string>
     <string name="prepare_picked_paren">" (scelta)"</string>
@@ -1487,5 +1488,32 @@
         <item quantity="one">%d file disponibile al prossimo avvio.</item>
         <item quantity="many">%d file disponibili al prossimo avvio.</item>
         <item quantity="other">%d file disponibili al prossimo avvio.</item>
+    </plurals>
+    <string name="saves_root_title">Cartella dei salvataggi</string>
+    <string name="saves_root_hint">Cartella predefinita in cui tutti i giochi conservano i salvataggi (per ID titolo). Una cartella scelta per un singolo gioco ha comunque precedenza.</string>
+    <string name="saves_root_pick">Scegli una cartella condivisa per i salvataggi.</string>
+    <string name="saves_root_shared_paren">" (condivisa)"</string>
+    <string name="saves_root_summary_item">Salvataggi: %1$s</string>
+    <string name="saves_root_gone">La cartella condivisa dei salvataggi %1$s non esiste più. Usa i salvataggi dell\'app o scegli di nuovo la cartella.</string>
+    <string name="saves_root_use_app_saves">Usa i salvataggi dell\'app</string>
+    <string name="saves_root_checking">Controllo dei salvataggi esistenti…</string>
+    <string name="saves_root_copy_title">Copiare i salvataggi esistenti?</string>
+    <string name="saves_root_copy_and_use">Copia e usa</string>
+    <string name="saves_root_use_without_copy">Usa senza copiare</string>
+    <string name="saves_root_copying">Copia dei salvataggi…</string>
+    <string name="saves_root_set">Cartella condivisa dei salvataggi impostata su %1$s.</string>
+    <string name="saves_root_default_set">Uso della cartella dei salvataggi dell\'app.</string>
+    <string name="saves_root_err_not_writable">Impossibile scrivere nella cartella %1$s. Scegli un\'altra cartella o controlla l\'accesso a tutti i file.</string>
+    <string name="saves_root_err_in_app">La cartella %1$s si trova nei pacchetti, giochi o cartelle temporanee dell\'app. Scegli una cartella esterna.</string>
+    <string name="saves_root_err_in_game">La cartella %1$s si trova nella cartella di un gioco. Scegli una cartella separata.</string>
+    <plurals name="saves_root_copy_question">
+        <item quantity="one">Trovato %1$d salvataggio esistente non ancora in %2$s. Copiarlo ora senza sovrascrivere i file presenti? Le cartelle attuali restano intatte.</item>
+        <item quantity="many">Trovati %1$d salvataggi esistenti non ancora in %2$s. Copiarli ora senza sovrascrivere i file presenti? Le cartelle attuali restano intatte.</item>
+        <item quantity="other">Trovati %1$d salvataggi esistenti non ancora in %2$s. Copiarli ora senza sovrascrivere i file presenti? Le cartelle attuali restano intatte.</item>
+    </plurals>
+    <plurals name="saves_root_copied_files">
+        <item quantity="one">Copiato %1$d file.</item>
+        <item quantity="many">Copiati %1$d file.</item>
+        <item quantity="other">Copiati %1$d file.</item>
     </plurals>
 </resources>

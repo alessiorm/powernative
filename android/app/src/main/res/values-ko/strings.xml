@@ -1159,6 +1159,7 @@
     <string name="prepare_save_default_earlier">" (기본값: 이전 버전에서 쓰던 게임 옆의 세이브. 다음 게임 시작 때 앱 저장 공간(%1$s)으로 복사해서 거기서 플레이하며, 이 폴더는 절대 바뀌지 않아요)"</string>
     <string name="prepare_save_default_in_app_copied">" (기본값: 앱 저장 공간. %1$s에서 복사했으며 원본은 그대로 유지돼요)."</string>
     <string name="prepare_save_default_in_app">" (기본값: 앱 저장 공간)."</string>
+    <string name="prepare_save_default_shared">" (기본값: 공유 저장 폴더)."</string>
     <string name="prepare_backup_makes_zip">세이브 백업은 선택한 위치에 .zip을 만들어서 앱을 삭제해도 남아요.</string>
     <string name="prepare_backup_puts_copies">세이브 백업은 공유 저장 공간인 %1$s에 복사본을 만들어서 앱을 삭제해도 남아요.</string>
     <string name="prepare_picked_paren">" (선택함)"</string>
@@ -1469,5 +1470,28 @@
     <string name="bcat_failed">BCAT 가져오기 실패.\n\n%1$s</string>
     <plurals name="bcat_import_count">
         <item quantity="other">%d개의 파일을 다음 실행에서 사용할 수 있습니다.</item>
+    </plurals>
+    <string name="saves_root_title">저장 폴더</string>
+    <string name="saves_root_hint">모든 게임이 저장 데이터를 보관하는 기본 폴더입니다(타이틀 ID별). 개별 게임에서 선택한 저장 폴더가 있으면 그 폴더가 우선합니다.</string>
+    <string name="saves_root_pick">저장 데이터용 공유 폴더를 선택하십시오.</string>
+    <string name="saves_root_shared_paren">" (공유)"</string>
+    <string name="saves_root_summary_item">저장: %1$s</string>
+    <string name="saves_root_gone">공유 저장 폴더 %1$s이(가) 없습니다. 앱의 저장 데이터를 사용하거나 폴더를 다시 선택하십시오.</string>
+    <string name="saves_root_use_app_saves">앱 저장 데이터 사용</string>
+    <string name="saves_root_checking">기존 저장 데이터 확인 중…</string>
+    <string name="saves_root_copy_title">기존 저장 데이터를 복사하시겠습니까?</string>
+    <string name="saves_root_copy_and_use">복사 후 사용</string>
+    <string name="saves_root_use_without_copy">복사 없이 사용</string>
+    <string name="saves_root_copying">저장 데이터 복사 중…</string>
+    <string name="saves_root_set">공유 저장 폴더를 %1$s(으)로 설정했습니다.</string>
+    <string name="saves_root_default_set">앱의 저장 폴더를 사용합니다.</string>
+    <string name="saves_root_err_not_writable">폴더 %1$s에 쓸 수 없습니다. 다른 폴더를 선택하거나 모든 파일 접근 권한을 확인하십시오.</string>
+    <string name="saves_root_err_in_app">폴더 %1$s이(가) 앱의 팩, 게임 또는 임시 폴더 안에 있습니다. 그 바깥의 폴더를 선택하십시오.</string>
+    <string name="saves_root_err_in_game">폴더 %1$s이(가) 게임 폴더 안에 있습니다. 별도의 폴더를 선택하십시오.</string>
+    <plurals name="saves_root_copy_question">
+        <item quantity="other">%2$s에 아직 없는 기존 저장 데이터 %1$d개를 찾았습니다. 기존 파일을 덮어쓰지 않고 지금 복사하시겠습니까? 원래 폴더는 그대로 유지됩니다.</item>
+    </plurals>
+    <plurals name="saves_root_copied_files">
+        <item quantity="other">파일 %1$d개를 복사했습니다.</item>
     </plurals>
 </resources>

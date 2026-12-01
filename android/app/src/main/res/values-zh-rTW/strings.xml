@@ -1158,6 +1158,7 @@
     <string name="prepare_save_default_earlier">（預設：你早期版本的存檔，位於遊戲旁邊。遊戲下次啟動時會把它複製到應用程式儲存 %1$s 中，並從那裡遊玩；此資料夾不會被更改）</string>
     <string name="prepare_save_default_in_app_copied">（預設：在應用程式儲存中；從 %1$s 複製而來，原資料夾保持不變）。</string>
     <string name="prepare_save_default_in_app">（預設：在應用程式儲存中）。</string>
+    <string name="prepare_save_default_shared">" （預設：共用存檔資料夾）。"</string>
     <string name="prepare_backup_makes_zip">“備份存檔”會在你選擇的位置生成 .zip，因此解除安裝應用程式後仍會保留。</string>
     <string name="prepare_backup_puts_copies">“備份存檔”會把副本放到共享儲存的 %1$s 中：解除安裝應用程式後仍會保留。</string>
     <string name="prepare_picked_paren">（已選）</string>
@@ -1469,5 +1470,28 @@
     <string name="bcat_failed">BCAT 匯入失敗。\n\n%1$s</string>
     <plurals name="bcat_import_count">
         <item quantity="other">下次啟動時將有 %d 個檔案可用。</item>
+    </plurals>
+    <string name="saves_root_title">存檔資料夾</string>
+    <string name="saves_root_hint">所有遊戲存放存檔的預設資料夾（依遊戲 ID）。為單一遊戲個別指定的存檔資料夾仍會優先使用。</string>
+    <string name="saves_root_pick">請選擇共用存檔資料夾。</string>
+    <string name="saves_root_shared_paren">" （共用）"</string>
+    <string name="saves_root_summary_item">存檔：%1$s</string>
+    <string name="saves_root_gone">共用存檔資料夾 %1$s 已不存在。請改用應用程式存檔，或重新選擇該資料夾。</string>
+    <string name="saves_root_use_app_saves">使用應用程式存檔</string>
+    <string name="saves_root_checking">正在檢查現有存檔…</string>
+    <string name="saves_root_copy_title">複製現有存檔？</string>
+    <string name="saves_root_copy_and_use">複製並使用</string>
+    <string name="saves_root_use_without_copy">不複製直接使用</string>
+    <string name="saves_root_copying">正在複製存檔…</string>
+    <string name="saves_root_set">已將共用存檔資料夾設為 %1$s。</string>
+    <string name="saves_root_default_set">已恢復使用應用程式的存檔資料夾。</string>
+    <string name="saves_root_err_not_writable">無法寫入資料夾 %1$s。請選擇其他資料夾，或檢查「所有檔案存取權」。</string>
+    <string name="saves_root_err_in_app">資料夾 %1$s 位於應用程式的套件、遊戲或暫存資料夾內。請選擇外部資料夾。</string>
+    <string name="saves_root_err_in_game">資料夾 %1$s 位於遊戲資料夾內。請選擇獨立資料夾。</string>
+    <plurals name="saves_root_copy_question">
+        <item quantity="other">找到 %1$d 個尚未在 %2$s 中的現有存檔。要立即複製且不覆寫該處既有檔案嗎？原資料夾會維持不變。</item>
+    </plurals>
+    <plurals name="saves_root_copied_files">
+        <item quantity="other">已複製 %1$d 個檔案。</item>
     </plurals>
 </resources>

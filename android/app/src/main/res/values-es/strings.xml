@@ -1175,6 +1175,7 @@
     <string name="prepare_save_default_earlier">" (predeterminada: tu partida de una versión anterior, junto al juego. El próximo inicio del juego la copia al almacenamiento de la app, %1$s, y la juega desde allí; esta carpeta nunca se modifica)"</string>
     <string name="prepare_save_default_in_app_copied">" (predeterminada: en el almacenamiento de la app; copiada de %1$s, que se conserva tal como estaba)."</string>
     <string name="prepare_save_default_in_app">" (predeterminada: en el almacenamiento de la app)."</string>
+    <string name="prepare_save_default_shared">" (predeterminado: carpeta compartida de guardados)."</string>
     <string name="prepare_backup_makes_zip">Copia de seguridad de partidas crea un .zip en un lugar que elijas, así que se conserva al desinstalar la app.</string>
     <string name="prepare_backup_puts_copies">Copia de seguridad de partidas pone copias en %1$s, en almacenamiento compartido: se conservan al desinstalar la app.</string>
     <string name="prepare_picked_paren">" (elegida)"</string>
@@ -1487,5 +1488,32 @@
         <item quantity="one">%d archivo disponible en el próximo inicio.</item>
         <item quantity="many">%d archivos disponibles en el próximo inicio.</item>
         <item quantity="other">%d archivos disponibles en el próximo inicio.</item>
+    </plurals>
+    <string name="saves_root_title">Carpeta de guardados</string>
+    <string name="saves_root_hint">Carpeta predeterminada donde todos los juegos guardan sus partidas (por ID de título). Una carpeta elegida para un juego sigue teniendo prioridad.</string>
+    <string name="saves_root_pick">Elige una carpeta compartida para los guardados.</string>
+    <string name="saves_root_shared_paren">" (compartida)"</string>
+    <string name="saves_root_summary_item">Guardados: %1$s</string>
+    <string name="saves_root_gone">La carpeta compartida de guardados %1$s ya no existe. Usa los guardados de la aplicación o elige la carpeta de nuevo.</string>
+    <string name="saves_root_use_app_saves">Usar guardados de la app</string>
+    <string name="saves_root_checking">Comprobando guardados existentes…</string>
+    <string name="saves_root_copy_title">¿Copiar los guardados existentes?</string>
+    <string name="saves_root_copy_and_use">Copiar y usar</string>
+    <string name="saves_root_use_without_copy">Usar sin copiar</string>
+    <string name="saves_root_copying">Copiando guardados…</string>
+    <string name="saves_root_set">Carpeta compartida de guardados establecida en %1$s.</string>
+    <string name="saves_root_default_set">Usando la carpeta de guardados de la aplicación.</string>
+    <string name="saves_root_err_not_writable">No se puede escribir en la carpeta %1$s. Elige otra carpeta o revisa el acceso a todos los archivos.</string>
+    <string name="saves_root_err_in_app">La carpeta %1$s está dentro de los paquetes, juegos o carpetas temporales de la aplicación. Elige una carpeta fuera de ellos.</string>
+    <string name="saves_root_err_in_game">La carpeta %1$s está dentro de una carpeta de juego. Elige una carpeta aparte.</string>
+    <plurals name="saves_root_copy_question">
+        <item quantity="one">Se encontró %1$d guardado existente que aún no está en %2$s. ¿Copiarlo ahora sin sobrescribir los archivos allí? Las carpetas actuales quedan intactas.</item>
+        <item quantity="many">Se encontraron %1$d guardados existentes que aún no están en %2$s. ¿Copiarlos ahora sin sobrescribir los archivos allí? Las carpetas actuales quedan intactas.</item>
+        <item quantity="other">Se encontraron %1$d guardados existentes que aún no están en %2$s. ¿Copiarlos ahora sin sobrescribir los archivos allí? Las carpetas actuales quedan intactas.</item>
+    </plurals>
+    <plurals name="saves_root_copied_files">
+        <item quantity="one">Se copió %1$d archivo.</item>
+        <item quantity="many">Se copiaron %1$d archivos.</item>
+        <item quantity="other">Se copiaron %1$d archivos.</item>
     </plurals>
 </resources>

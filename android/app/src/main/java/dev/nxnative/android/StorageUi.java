@@ -54,6 +54,8 @@ final class StorageUi {
             if (picked != null) r.save(new File(picked));
             r.save(AppStorage.save(c, id));
         }
+        String sharedRoot = Prefs.savesRoot(c);
+        if (sharedRoot != null) r.save(new File(sharedRoot));
         return r;
     }
 
