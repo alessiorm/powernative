@@ -2,7 +2,9 @@
 
 Update 4.0.0a (v393216) over the base game, SDK 4.4.1. HAL Laboratory's own engine on NintendoWare (G3d, Font, Ui2d, Vfx) with `nn::atk` sound. Modules `main`, `subsdk0` (NintendoSDK_movie 4.4.1) and `sdk`. Upstream, it plays on the Mac: the opening movie, the title, the update notices, the movie after the first file start, the World of Peace map and the first part of Green Gardens, with a copy ability prompt and a friend made with a Friend Heart. iOS is untested.
 
-**Status: ported from upstream nxnative `c398ff35b`; not run on Android.** The profile, its shader tables and this note come from upstream (commits `a4d7bb7ba`, the port; `79741184a`, the movie packets as Annex B; `c398ff35b`, integer colour outputs by the pipeline's targets), with the links to entries this repository lacks pointing to upstream. Neither this game's shader library nor its pack has been built here.
+**Status: ported from upstream nxnative `c398ff35b`.** The profile, its shader tables and this note come from upstream (commits `a4d7bb7ba`, the port; `79741184a`, the movie packets as Annex B; `c398ff35b`, integer colour outputs by the pipeline's targets), with the links to entries this repository lacks pointing to upstream. Neither this game's shader library nor its pack has been built here.
+
+**Android (current).** Update v393216 rendered the opening at about 60 fps in fresh-save Thor tests on the Qualcomm system driver and Turnip v27.0.0-R3, using a compatible older Vulkan library. This profile ships in Android bring-up while gameplay routes need checking.
 
 ## Android
 

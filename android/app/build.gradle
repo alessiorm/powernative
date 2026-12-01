@@ -7,7 +7,9 @@ plugins {
 // The games this APK runs: -PnxGames=<title ID>,<title ID>,... (default: gradle.properties' nxGames, every game supported on Android). Each has its profile (dm/games/<title ID>) compiled into a host of its
 // own, libnxhost_<title ID>.so with its libnxlaunch_<title ID>.so (src/main/cpp/CMakeLists.txt): the host has its profile compiled in, as dm/host/Makefile's GAME, so a game
 // runs only in an APK built with its profile. The first is the default (the graphics self-test loads its host)
-def nxGames = (providers.gradleProperty('nxGames').getOrElse('') ?: providers.gradleProperty('nxGame').getOrElse('')).split(',').collect { it.trim() }.findAll { it }.unique()
+def gameIds = { String ids -> ids.split(',').collect { it.trim() }.findAll { it } }
+def nxExperimentalGames = gameIds(providers.gradleProperty('nxExperimentalGames').getOrElse(''))
+def nxGames = (gameIds(providers.gradleProperty('nxGames').getOrElse('') ?: providers.gradleProperty('nxGame').getOrElse('')) + nxExperimentalGames).unique()
 if (!nxGames) throw new GradleException('nxGames: no game (gradle.properties names every supported one; -PnxGames=<title ID>,... builds fewer)')
 nxGames.each { g ->
     if (!(g ==~ /[0-9A-F]{16}/)) throw new GradleException("nxGames: each game must be a title ID (16 upper-case hex digits), not $g")
@@ -86,6 +88,10 @@ def shaderKeysOf = { String game ->
     ['shader_pairs.tsv', 'pso_pairs.tsv'].each { t -> def pf = new File(repo, "dm/games/$game/$t"); if (pf.isFile()) pf.eachLine { l -> if (l.trim() && !l.startsWith('#')) { def c = l.trim().split(/\s+/); if (c.size() == 2 && c[0] in sel && c[1] in map) keys << c[1] } } }
     keys
 }
+nxExperimentalGames.each { g ->
+    if (!buildsOf(g) || !new File(repo, "dm/games/$g/shader_map.tsv").isFile())
+        throw new GradleException("nxExperimentalGames: $g needs a build row and shader_map.tsv")
+}
 def shaderTotalOf = { String game -> shaderKeysOf(game).size() }
 def programProfiles = { String game -> tsvRows(game, 'programs').collectMany { it.drop(1).join(' ').tokenize() }.collect { it.split('=', 2)[1] } }
 def packProfiles = (nxGames + nxGames.collectMany(programProfiles)).unique()
@@ -100,7 +106,7 @@ def shaderInputsOf = { String game -> try { def r = providers.exec { commandLine
 def readinessRows = { String game -> def t = new File(repo, "dm/games/$game/readiness.tsv"); t.isFile() ? t.readLines().findAll { it.trim() && !it.startsWith('#') }.collect { it.split('\t') } : [] }
 def reqText = { String s -> s.replaceAll(/[\t\n\\"]/, ' ').replaceAll(/[;|]/, ',').trim() }
 def reqsOf = { String game -> readinessRows(game).findAll { it.size() >= 4 && it[0] in ['required', 'degraded'] }.collect { c -> (c.take(3) + [c.drop(3).join(' ')]).collect { reqText(it) }.join('|') }.join(';') }
-def statusOf = { String game -> readinessRows(game).find { it.size() >= 2 && it[0] == 'status' }?.getAt(1)?.trim() ?: '' }
+def statusOf = { String game -> readinessRows(game).find { it.size() >= 2 && it[0] == 'status' }?.getAt(1)?.trim() ?: 'bring-up' }
 // and last the shader delta rows (the profile's vk_delta.tsv "from" rows when its version is this tree's: "version=shaders to translate", ',' between them; Prepare's
 // estimate for an update, ShaderLibs.toTranslate)
 // Both only when the manifest is of this tree's version and holds exactly the keys Prepare builds (shaderKeysOf): a profile whose selected set changed since the manifest

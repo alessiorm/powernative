@@ -32,6 +32,9 @@ The default APK also includes experimental profiles for the 87 Switch titles fro
 | Super Mario Bros. Wonder - Nintendo Switch 2 Edition (`040015100B514001`) | update 327680 (1.2.1), program 1 | Experimental | reached a first course at 30 fps on Turnip on one phone; the system driver is not tested; needs a dump with the edition's own program |
 | Splatoon Raiders (`0400380020056000`) | update 65536 | Experimental | boots and runs, but not playable yet (very low frame rate) |
 | Orbitals (`040032B023CA4000`) | update 327680 (1.1.2.0) | Experimental | two players in split screen (Play Local waits for a second controller); about 20 fps in split-screen play on Turnip on the tested 16 GB handheld, more with its game options; Turnip is recommended over Qualcomm's drivers before 512.800 |
+| Nintendo Switch 2 Welcome Tour (`040057C02159A000`) | update 262144 | Experimental | reached the tour on Turnip with RAM saver. See the [game note](../dm/games/040057C02159A000/README.md) for memory and mouse-control limits |
+| Kirby Air Riders (`040077201BE50000`) | update 458752 | Experimental | the opening race rendered slowly on the tested phone. See the [game note](../dm/games/040077201BE50000/README.md) |
+| Yoshi and the Mysterious Book (`0400245021D2C000`) | update 131072 | Experimental | reached the title on the system driver and Turnip. See the [game note](../dm/games/0400245021D2C000/README.md) |
 
 The app tells you if your dump is another version. Splatoon Raiders is not playable yet: it boots and runs at a very low
 frame rate, and ships so that people can test it and help. Ocarina of Time: only version 2.0 is
