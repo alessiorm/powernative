@@ -3632,6 +3632,7 @@ static struct { int valid; VkPipeline pipe; VkViewport vp; VkRect2D sc; uint32_t
 // DM_VK_DYN_FILTER=0, it did not hang (docs/reference/rendering.md "Dynamic depth state lost at a pipeline bind on Qualcomm's driver"). Which of the states the driver
 // drops is not known (each alone was not enough), so all of them; a few calls a pipeline change, on every driver
 static void dy_forget_ds(void) {
+    if (!VKA_ENV("DM_VK_DY_FORGET", V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY)) return;   // live; default only on Qualcomm's driver, where the loss was seen (not on PowerVR)
     DY.dt = DY.dw = DY.dc = DY.dbt = DY.stt = DY.dbe = ~0u;
     memset(DY.sop, 0xff, sizeof DY.sop); memset(DY.smask, 0xff, sizeof DY.smask); memset(DY.db, 0xff, sizeof DY.db); memset(DY.dbb, 0xff, sizeof DY.dbb);
 }
