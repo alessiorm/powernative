@@ -12,8 +12,7 @@ typedef struct { uint64_t v[2]; } Uid;                 // nn::account::Uid, 16 b
 typedef struct { uint64_t v[3]; } UserHandle;          // nn::account::UserHandle, 24 bytes
 _Static_assert(sizeof(Uid) == 16, "Uid");
 static const Uid k_uid = {{0x78626c0000000001ull, 0x53574e4154495645ull}};   // Non-zero means valid
-// The handle's third word is the SDK's session object; the host has no sessions and writes this marker, which helps reading a dump but which nothing checks:
-// games also pass handles they built themselves (see GetUserId)
+// A host-issued handle has a session token in the third word. GetUserId also accepts handles made by a game.
 #define HANDLE_MAGIC 0x55534552484e444cull                                    // "USERHNDL"
 #define USERS_MAX 8                                                           // the console's limit
 #define RES_ACC_CANCELLED ((Result)(124 | (1 << 9)))                          // account module 124, description 1: the user selector was cancelled (2124-0001)
@@ -114,23 +113,79 @@ HLE_FORCE("_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSetti
     LOG("account: user selector: %s (%d of %d offered)", g_users[pick].name, nof, g_nusers);
     *out = g_users[pick].uid; return RES_OK;
 }
-// Take the users the system opened on the application's behalf (Mario 1.2.1 asks this first and falls back to TryOpenPreselectedUser on 0; the game only reads the count, not the return value):
-// the host has no such users and returns 0, so the game opens the preselected user itself, as in v0
-HLE_FORCE("_ZN2nn7account12PopOpenUsersEPiPNS0_10UserHandleEi", "users opened by the system: none (the game falls back to the preselected user)", void, h_acc_PopOpen, int *n, UserHandle *out, int max) { (void)out; (void)max; *n = 0; }
-// Hand the open users to the next program of a multi-program application (Octopath Traveler 0 imports it with oe::ExecuteProgram): the host runs one program, so there is nothing to hand over
-HLE_FORCE("_ZN2nn7account13PushOpenUsersEv", "hand the open users to the next program: the host runs only this one", void, h_acc_PushOpen, void) {}
+typedef struct account_session {
+    uint64_t token;
+    unsigned user;
+    struct account_session *next;
+} account_session;
+static pthread_mutex_t g_account_mu = PTHREAD_MUTEX_INITIALIZER;
+static account_session *g_accounts;
+static uint64_t g_account_token = HANDLE_MAGIC;
+static unsigned g_pushed_users;
+static int g_open_popped;
+
+static void open_user_handle(UserHandle *h, const Uid *uid) {
+    int user = user_index(uid);
+    *h = (UserHandle){{uid->v[0], uid->v[1], HANDLE_MAGIC}};
+    if (user < 0) return;   // retain the ABI for a handle the game constructed itself
+    account_session *session = malloc(sizeof *session);
+    if (!session) die("account: out of memory opening a user");
+    pthread_mutex_lock(&g_account_mu);
+    h->v[2] = ++g_account_token;
+    *session = (account_session){h->v[2], (unsigned)user, g_accounts};
+    g_accounts = session;
+    pthread_mutex_unlock(&g_account_mu);
+}
+
+static unsigned open_users_mask(const char *text) {
+    unsigned mask = 0;
+    for (const char *p = text; p && *p; p++) {
+        int digit = hexv(*p);
+        if (digit < 0) return 0;
+        mask = (mask << 4) | (unsigned)digit;
+        if (mask >= (1u << USERS_MAX)) return 0;
+    }
+    return mask;
+}
+
+unsigned dm_account_pushed_users(void) {
+    pthread_mutex_lock(&g_account_mu);
+    unsigned mask = g_pushed_users;
+    pthread_mutex_unlock(&g_account_mu);
+    return mask;
+}
+
+HLE_FORCE("_ZN2nn7account12PopOpenUsersEPiPNS0_10UserHandleEi", "consume users handed over by the previous program", void, h_acc_PopOpen, int *n, UserHandle *out, int max) {
+    users();
+    pthread_mutex_lock(&g_account_mu);
+    unsigned mask = g_open_popped ? 0 : open_users_mask(getenv("DM_OPEN_USERS"));
+    g_open_popped = 1;
+    pthread_mutex_unlock(&g_account_mu);
+    int count = 0;
+    for (int i = 0; out && i < g_nusers && count < max; i++)
+        if (mask & (1u << i)) open_user_handle(out + count++, &g_users[i].uid);
+    if (n) *n = count;
+}
+
+HLE_FORCE("_ZN2nn7account13PushOpenUsersEv", "snapshot current open users for the next program", void, h_acc_PushOpen, void) {
+    pthread_mutex_lock(&g_account_mu);
+    g_pushed_users = 0;
+    for (account_session *session = g_accounts; session; session = session->next)
+        g_pushed_users |= 1u << session->user;
+    pthread_mutex_unlock(&g_account_mu);
+}
 HLE_FORCE("_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE", "user preselected at launch: DM_USER (returns bool)", unsigned, h_acc_TryOpenPre, UserHandle *h) {
-    users(); h->v[0] = g_users[g_def].uid.v[0]; h->v[1] = g_users[g_def].uid.v[1]; h->v[2] = HANDLE_MAGIC; return 1;
+    users(); open_user_handle(h, &g_users[g_def].uid); return 1;
 }
 // The aborting form (Super Mario Odyssey, SDK 7): without the hook the SDK's IPC call fails and aborts with no message. In SDK 6 the same symbol returns a Result, and Fire Emblem: Three Houses
 // skips its save mount when it is non-zero (main+0x53b7e0); returning void left the handle pointer in w0, so the game never mounted "save" and its loading screen waited forever for save:/system.
 // It returns 0 now, which SDK 7+ callers ignore
 HLE_FORCE("_ZN2nn7account19OpenPreselectedUserEPNS0_10UserHandleE", "user preselected at launch: DM_USER (returns a Result in SDK 6, later versions abort on failure)", Result, h_acc_OpenPre, UserHandle *h) {
-    users(); h->v[0] = g_users[g_def].uid.v[0]; h->v[1] = g_users[g_def].uid.v[1]; h->v[2] = HANDLE_MAGIC; return RES_OK;
+    users(); open_user_handle(h, &g_users[g_def].uid); return RES_OK;
 }
 HLE_FORCE("_ZN2nn7account17GetLastOpenedUserEPNS0_3UidE", "last opened user: the preselected user (Super Mario Odyssey)", Result, h_acc_LastOpened, Uid *out) { users(); *out = g_users[g_def].uid; return RES_OK; }
 HLE_FORCE("_ZN2nn7account8OpenUserEPNS0_10UserHandleERKNS0_3UidE", "open user; the handle holds the Uid itself", Result, h_acc_OpenUser, UserHandle *h, const Uid *uid) {
-    h->v[0] = uid->v[0]; h->v[1] = uid->v[1]; h->v[2] = HANDLE_MAGIC; return RES_OK;
+    open_user_handle(h, uid); return RES_OK;
 }
 HLE_FORCE("_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE", "gets the Uid from the handle", Result, h_acc_GetUserId, Uid *out, const UserHandle *h) {
     // The SDK's accessor copies the Uid, the handle's first 16 bytes, and returns 0; it never reads the third word (FC 27: nn::account::GetUserId sdk+0x1c0040 calls
@@ -225,7 +280,16 @@ HLE_FORCE("_ZN2nn7account27StoreSaveDataThumbnailImageERKNS0_3UidEPKvm", "save-d
 }
 HLE_FORCE("_ZN2nn7account28DeleteSaveDataThumbnailImageERKNS0_3UidE", "save-data thumbnail; the host keeps none", Result, h_acc_DeleteThumb, const Uid *uid) { (void)uid; return RES_OK; }
 HLE_FORCE("_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE", "network service account, out of scope; always unavailable", Result, h_acc_NsaAvail, uint8_t *out, const UserHandle *h) { (void)h; *out = 0; return RES_OK; }
-HLE_FORCE("_ZN2nn7account9CloseUserERKNS0_10UserHandleE", "close user; the handle holds no session", void, h_acc_CloseUser, const UserHandle *h) { (void)h; }
+HLE_FORCE("_ZN2nn7account9CloseUserERKNS0_10UserHandleE", "close an opened user", void, h_acc_CloseUser, const UserHandle *h) {
+    if (!h) return;
+    pthread_mutex_lock(&g_account_mu);
+    account_session **link = &g_accounts;
+    while (*link && (*link)->token != h->v[2]) link = &(*link)->next;
+    account_session *session = *link;
+    if (session) *link = session->next;
+    pthread_mutex_unlock(&g_account_mu);
+    free(session);
+}
 HLE_FORCE("_ZN2nn7account12AsyncContext6CancelEv", "async context cancel; no request", Result, h_acc_AcCancel, void *self) { (void)self; return RES_OK; }
 HLE_FORCE("_ZN2nn7account12AsyncContext7HasDoneEPb", "async context: always done", Result, h_acc_AcHasDone, void *self, uint8_t *done) { (void)self; *done = 1; return RES_OK; }
 HLE_FORCE("_ZN2nn7account12AsyncContextD1Ev", "async context destructor; no session to close", void, h_acc_AcDtor, void *self) { (void)self; }
