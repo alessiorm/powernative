@@ -377,6 +377,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - null read in `sdk` under `nn::applet::CreateLibraryApplet` (Engage: title menu → DLC → `nn::ec::ShowShopAddOnContentList`); `Show…` overloads found in the imports before they were met. → [System applets opened by `Show…` calls](../reference/services.md#system-applets-opened-by-show-calls)
 - entering 2P stops the game on its 2P screen: the same frame repeats, the music plays, no controller does anything, until the window loses and regains focus (Mario Kart 8 Deluxe, every launch). With one controller, once that was fixed: the 2P character select ignores input while the log shows the controller applet opened again every few frames. → [Library applets take the application's focus](../reference/services.md#library-applets-take-the-applications-focus)
 - the sound stutters and the input box lags while the player types a name (Octopath Traveler 0 on an iPhone: one 4.7 s frame, 5,035 wakeups a second instead of about 1,800, and no audio underruns). → [The software keyboard blocks only its caller](../reference/services.md#the-software-keyboard-blocks-only-its-caller)
+- SDK metadata or keyboard prefill is missing on some builds. → [Find SDK modules and resolve keyboard prefill layouts](../reference/services.md#find-sdk-modules-and-resolve-keyboard-prefill-layouts)
 - null read in `applet::CreateLibraryApplet` under `swkbd::InlineKeyboard::Initialize` (3D World, entering the save select after the character select). → [The inline keyboard as a resident library applet](../reference/services.md#the-inline-keyboard-as-a-resident-library-applet)
 - texture creation returns null right after the inline keyboard's `Initialize`, then a null read at `main+0x7713044`. → [Inline keyboard window size, setters and callbacks](../reference/services.md#inline-keyboard-window-size-setters-and-callbacks)
 - the hunter's name box stays empty, then stays open with the name in it (Monster Hunter Rise, character creation). → [Inline keyboard text callbacks and `Calc` states](../reference/services.md#inline-keyboard-text-callbacks-and-calc-states)
@@ -485,7 +486,6 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - crash or abort at the first gameplay transition when sending an asynchronous play report (`nn::prepo::PlayReport::Send`). → [An asynchronous play report opens prepo:u](../reference/services.md#an-asynchronous-play-report-opens-prepou)
 - `[RED] fs::MountRom(romo, program index 1): DM_ROMFS_PROGRAM_1 is unset`, and the game runs on without the files of that mount. → [MountRom with the program's own index](../reference/services.md#mountrom-with-the-programs-own-index)
 - `nn::jit::Initialize` crashes reaching for the jit service (`sdk+0x2e5414` in Super Mario 64 1.1.4). → [`nn::jit` taken over by the host](../reference/services.md#nnjit-taken-over-by-the-host)
-- SDK metadata or keyboard prefill is missing on some builds. → [Find SDK modules and resolve keyboard prefill layouts](../reference/services.md#find-sdk-modules-and-resolve-keyboard-prefill-layouts)
 
 ## Movies
 
