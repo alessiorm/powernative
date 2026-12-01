@@ -23,6 +23,7 @@
 
 #define RES_PATH_NOT_FOUND 0x202u      // fs module 2, description 1
 #define RES_PATH_EXISTS    0x402u      // fs module 2, description 2
+#define RES_RENAME_OTHER_FS 0x2F2402u    // fs module 2, description 6034
 #define RES_TARGET_NOT_FOUND 0x7D402u   // fs module 2, description 1002
 #define RES_INVALID_SIZE 0x2F5C02u
 #define RES_EXT_SIZE_TOO_LARGE 0x2F6402u
@@ -1779,6 +1780,13 @@ HLE_FORCE("_ZN2nn2fs15DeleteDirectoryEPKc", "fsp-srv → rmdir(2) (the directory
     HP(path); RW(); return rmdir(hp) ? err_res("rmdir", hp) : RES_OK;
 }
 static Result rename_entry(const char *from, const char *to) {
+    // Horizon compares guest mount names even when two mounts share a host directory.
+    const char *from_sep = strchr(from, ':'), *to_sep = strchr(to, ':');
+    if (from_sep && from_sep != from && to_sep && to_sep != to) {
+        size_t from_len = (size_t)(from_sep - from), to_len = (size_t)(to_sep - to);
+        if (from_len != to_len || memcmp(from, to, from_len)) return RES_RENAME_OTHER_FS;
+    }
+
     HP(from); RW(); char hp2[1024];
     if (!host_path_ex(to, hp2, sizeof hp2, NULL, 1)) return err_res("rename path", to);
     if (!access(hp2, F_OK)) return RES_PATH_EXISTS;

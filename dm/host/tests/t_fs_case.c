@@ -117,6 +117,19 @@ int main(void) {
     CHECK(h_fs_CreateFile("savedata:/slot", 0) == RES_OK && write_text("savedata:/slot", "saved") && h_fs_Commit("savedata") == RES_OK,
           "write and commit a slot through the remounted name");
     CHECK(h_fs_MountSave("alias", uid) == RES_OK && write_text("alias:/slot", "pending"), "a second writable name shares the transaction");
+    CHECK(mount("testro", root, 1) == RES_OK && mount("testrw", root, 0) == RES_OK, "mount read-only and writable destinations");
+    CHECK(h_fs_RenameFile("savedata:/slot", "testro:/cross-file") == RES_RENAME_OTHER_FS &&
+          content("savedata:/slot", "pending") && h_fs_GetEntryType(&type, "testro:/cross-file") == RES_PATH_NOT_FOUND,
+          "rename to a read-only mount fails and leaves both paths alone");
+    CHECK(h_fs_CreateDirectory("savedata:/cross-dir") == RES_OK &&
+          h_fs_RenameDir("savedata:/cross-dir", "testrw:/cross-dir") == RES_RENAME_OTHER_FS &&
+          h_fs_GetEntryType(&type, "savedata:/cross-dir") == RES_OK && h_fs_GetEntryType(&type, "testrw:/cross-dir") == RES_PATH_NOT_FOUND,
+          "directory rename to another writable mount fails and leaves both paths alone");
+    CHECK(h_fs_RenameFile("alias:/slot", "savedata:/cross-file") == RES_RENAME_OTHER_FS &&
+          content("alias:/slot", "pending") && h_fs_GetEntryType(&type, "savedata:/cross-file") == RES_PATH_NOT_FOUND,
+          "two guest mount names sharing one save transaction still reject rename");
+    h_fs_Unmount("testro");
+    h_fs_Unmount("testrw");
     h_fs_Unmount("savedata");
     CHECK(!h_fs_IsMounted("savedata") && content("alias:/slot", "pending"), "unmount one name and keep the other name's pending writes");
     CHECK(h_fs_MountSaveRO("savedata", 0, uid) == RES_OK && content("savedata:/slot", "saved"), "read-only remount reads the committed slot");
