@@ -239,6 +239,7 @@ static struct {
     int bar_pending;                                     // a game barrier came inside the pass and was taken there (vka_rp_game_barrier): the draws after it are checked (bar_hazard)
     int rt_cont, dread;                                  // SET_RT continued the pass; a draw of the pass sampled its depth attachment
     struct { vka_img *im, *sh; uint32_t lv, l0, nl, bw, bh; } bc[8]; int nbc;   // block-compressed targets drawn through their shadows (bcrt_attach), copied back at the pass end
+    uint32_t tm_pend, tm_seen; uint64_t tm_nd[9];   // DM_VK_TILE_MEM: stores dropped for a discard still to come; discards met in the pass and the draw count then (bit / index i colour i, 8 depth)
 } R;
 // Inline uniform updates (OP_UPDATE_UB) that came with a render pass open (DM_VK_UB_DEFER, default 1): Vulkan forbids vkCmdCopyBuffer inside a rendering pass, and ending the
 // pass for each update split Splatoon Raiders' 6400x6400 ink-map occlusion-query pass 150-1,550 times a frame (7 inline updates per query). While R.on is open, the updates are
@@ -1186,6 +1187,7 @@ static void def_pass_begin(void) {
         if (def_meets(&s, g_def.w, g_def.nw, g_def.ow) || def_meets(&s, g_def.r, g_def.nr, g_def.orr)) { def_flush(); return; } }
     g_def.kept++;
 }
+static void tm_pass_end(void);   // (DM_VK_TILE_MEM, "Tile memory" below)
 void vka_rp_end_at(const char *file, int line) {
     if (PC.n) pc_flush();
     if (!R.on) return;
@@ -1194,6 +1196,7 @@ void vka_rp_end_at(const char *file, int line) {
     if (g_zlog_pass && zlog_room()) VLOG("zlog pass %llu end", (unsigned long long)vka_n_rp);
     g_zlog_pass = 0;
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
+    if (R.tm_pend || R.tm_seen) tm_pass_end();   // DM_VK_TILE_MEM
     if (R.classic) vk.vkCmdEndRenderPass(g_cb); else vk.vkCmdEndRendering(g_cb);
     g_rp_open = 0;
     if (vka_gp_active && VKA_ENV("DM_VK_GPUPROF_PASS", 0)) vka_gp_mark(g_cb, "pass end", 0);   // DM_VK_GPUPROF_PASS: each render pass its own step (no barrier, a timestamp)
@@ -1601,6 +1604,63 @@ static void pass_redrawn(vka_img *const *im, int n) {
     for (int i = 0; i < n && ok; i++) ok = im[i] && im[i]->wr_prev && f - im[i]->wr_prev <= 2;
     vka_pso_redrawn = ok;
 }
+// ---------- Tile memory (DM_VK_TILE_MEM, live, default 0) ----------
+// Every pass opened LOAD / STORE but for clears and the first-draw cover (DM_VK_LOAD_DONT_CARE); on a tiler each is a full pass of the target through memory. Bit 1: the
+// game's own hints. nvnCommandBufferDiscardColor / DiscardDepthStencil (recorded as OP_DISCARD only with this bit, hle_nvn.c) say a target's content is no longer needed: the
+// pass that is open over it when the game discards it stores it DONT_CARE (the look-ahead vka_exec_discard_ahead finds the discard before the pass ends and no draw or clear
+// over the target after it), and the next pass over that level and those layers loads it DONT_CARE when nothing wrote the image since (vka_img wr_n). Bit 2: the line
+// "tile mem: loads X -> Y MiB, stores X -> Y MiB a frame" every 600 frames (X as without this switch, Y as begun; attachments' level size x layers x samples x bytes per
+// block), with the game's discard calls a frame (counted with or without bit 1). A pass that ends before the discard it dropped its store for (the look-ahead missed a pass
+// end) is counted "mispredicted", logged [RED] and turns bit 1 off for 600 frames: that pass's draws after its end may have read undefined content.
+// shortcut: depth stores of targets nothing reads (DM_VK_STORE_DC=5's tracker, measured on Ocarina 23.11.: 6 % of depth passes, no gain) and passes over the same targets
+// kept together (pass merge) are not part of this; the load cover is DM_VK_LOAD_DONT_CARE's
+static uint64_t g_tm_nd, g_tm_off_until, g_tm_f0, g_tm_d0[2], g_tm_bad;
+static double g_tm_ld, g_tm_ld_saved, g_tm_st, g_tm_st_saved;
+extern _Atomic uint64_t nvn_discard_calls[2] __attribute__((weak));   // (hle_nvn.c; absent in the graphics unit tests)
+static int tm_bits(void) { int b = VKA_ENV("DM_VK_TILE_MEM", 0); if ((b & 1) && vka_frame() < g_tm_off_until) b &= ~1; return b; }
+static int tm_marked(const vka_img *im, uint32_t lv, uint32_t l0, uint32_t nl) { return im && im->tm_wn && im->tm_wn == im->wr_n + 1 && im->tm_lv == lv && im->tm_l0 == l0 && im->tm_nl == nl; }
+// OP_DISCARD over the bound targets rt (index -1: the depth / stencil target)
+void vka_tm_discard(const p_set_rt *rt, int32_t index) {
+    if (!(tm_bits() & 1) || index >= 8 || (index >= 0 && (index >= rt->n || !rt->color[index])) || (index < 0 && !rt->depth)) return;
+    const tex_t *t = index < 0 ? rt->depth : rt->color[index];
+    vka_img *im = vka_tex_get(t, g_cb); if (!im) return;
+    uint32_t lv, l0, nl; rt_range(im, index < 0 ? &rt->dview : &rt->cview[index], index < 0 ? rt->has_dview : rt->has_cview[index], &lv, &l0, &nl);
+    im->tm_wn = im->wr_n + 1; im->tm_lv = lv; im->tm_l0 = l0; im->tm_nl = nl;
+    int bit = index < 0 ? 8 : index;
+    if (R.on && rt_same(rt, 1, &R.rt, R.has_rt)) { R.tm_pend &= ~(1u << bit); R.tm_seen |= 1u << bit; R.tm_nd[bit] = g_tm_nd; }
+}
+static void tm_pass_end(void) {   // (vka_rp_end_at, the pass about to end)
+    if (R.tm_pend) {
+        g_tm_bad++; g_tm_off_until = vka_frame() + 600;
+        VRED_ONCE("tile mem: a pass ended before the discard its store was dropped for (mask %#x): DM_VK_TILE_MEM bit 1 off for 600 frames", R.tm_pend);
+    }
+    for (int b = 0; b < 9; b++) if ((R.tm_seen >> b & 1) && g_tm_nd != R.tm_nd[b]) {   // drawn into after the discard: the content is needed again
+        const tex_t *t = !R.has_rt ? NULL : b == 8 ? R.rt.depth : b < R.rt.n ? R.rt.color[b] : NULL;
+        vka_img *im = t ? vka_tex_get(t, g_cb) : NULL; if (im) im->tm_wn = 0;
+    }
+    R.tm_pend = R.tm_seen = 0;
+}
+static void tm_count(int tm, int n, const VkRenderingAttachmentInfo *ca, const VkRenderingAttachmentInfo *dp, const VkRenderingAttachmentInfo *sp, vka_img *const s_im[9],
+                     uint32_t ld_tm, uint32_t st_tm) {
+    if (!(tm & 2)) return;
+    for (int i = 0; i < 9; i++) {
+        const VkRenderingAttachmentInfo *a = i < 8 ? (i < n && ca[i].imageView ? &ca[i] : NULL) : dp ? dp : sp;
+        if (!a || !s_im[i]) continue;
+        VkExtent2D e = i < 8 ? R.cext[i] : R.dext; uint32_t nl = i < 8 ? R.cnl[i] : R.dnl;
+        double mb = (double)e.width * e.height * nl * R.samples * (s_im[i]->f.bpb ? s_im[i]->f.bpb : 4) / 1048576.0;
+        if (a->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) g_tm_ld += mb; else if (ld_tm >> i & 1) g_tm_ld_saved += mb;
+        int st = a->storeOp == VK_ATTACHMENT_STORE_OP_STORE || (i == 8 && dp && sp && sp->storeOp == VK_ATTACHMENT_STORE_OP_STORE);
+        if (st) g_tm_st += mb; else if (st_tm >> i & 1) g_tm_st_saved += mb;
+    }
+    uint64_t f = vka_frame();
+    if (!g_tm_f0) g_tm_f0 = f;
+    if (f - g_tm_f0 >= 600) {
+        double fr = (double)(f - g_tm_f0); uint64_t dc = &nvn_discard_calls ? nvn_discard_calls[0] : 0, dd = &nvn_discard_calls ? nvn_discard_calls[1] : 0;
+        VLOG("tile mem: loads %.1f -> %.1f MiB, stores %.1f -> %.1f MiB a frame (DM_VK_TILE_MEM=%d); the game's discards a frame: colour %.1f, depth / stencil %.1f; %llu mispredicted",
+             (g_tm_ld + g_tm_ld_saved) / fr, g_tm_ld / fr, (g_tm_st + g_tm_st_saved) / fr, g_tm_st / fr, tm, (double)(dc - g_tm_d0[0]) / fr, (double)(dd - g_tm_d0[1]) / fr, (unsigned long long)g_tm_bad);
+        g_tm_ld = g_tm_ld_saved = g_tm_st = g_tm_st_saved = 0; g_tm_f0 = f; g_tm_d0[0] = dc; g_tm_d0[1] = dd;
+    }
+}
 // Opens the pass over the bound targets: 0 = it cannot (no target can be an attachment), logged
 static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const vka_dstate *d) {
     if (R.on) { if (!g_pass_keep || (rt_same(rt, has_rt, &R.rt, R.has_rt) && rp_area_fits(sc, has_sc, d, rt, has_rt))) return 1; vka_rp_end(); }   // a new SET_RT of other targets ends the pass at its first draw (exec does not)   // a new SET_RT of other targets ends the pass at its first draw (exec does not)
@@ -1617,6 +1677,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
     }
     g_end_f = NULL;
     VkRenderingAttachmentInfo ca[8], da = {0}, sa; uint32_t w = UINT32_MAX, h = UINT32_MAX, layers = UINT32_MAX, samples = 0;
+    int tm = tm_bits(); uint32_t tm_ld = 0;   // DM_VK_TILE_MEM: attachments the game discarded since their last write (load DONT_CARE)
     vka_img *fb_im[9]; uint32_t fb_lv[9]; int nfb = 0;   // the attachments' images and levels (vka_tex_feedback)
     vka_img *s_im[9] = {0}; uint32_t s_lv[9] = {0}, s_nl[9] = {0};   // per colour slot and the depth / stencil target (8): for a classic pass's framebuffer
     memset(&R, 0, sizeof R);
@@ -1652,6 +1713,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
         uint32_t lw = im->w >> lv ? im->w >> lv : 1, lh = im->h >> lv ? im->h >> lv : 1;
         R.cnl[i] = nl; R.cext[i] = (VkExtent2D){lw, lh};
         if (lw < w) w = lw; if (lh < h) h = lh; if (nl < layers) layers = nl;
+        if ((tm & 1) && tm_marked(im, lv, l0, nl)) tm_ld |= 1u << i;
         vka_img_color_written(im, lv);   // (the level: a block-linear texture's rendered mips are written back into its storage with DM_VK_TILED_WB, vka_tex.c)
     }
     R.ncolor = (uint32_t)n;
@@ -1671,6 +1733,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
                 R.dnl = nl; R.dext = (VkExtent2D){lw, lh};
                 rt_peek("depth", 0, rt->depth, im, lv, l0, nl);
                 if (lw < w) w = lw; if (lh < h) h = lh; if (nl < layers) layers = nl;
+                if ((tm & 1) && tm_marked(im, lv, l0, nl)) tm_ld |= 1u << 8;
                 vka_img_written(im);
             }
         } else if (im) VRED_ONCE("depth target (format %#x) cannot be a Vulkan depth attachment: drawn without depth", rt->depth->d.format);
@@ -1733,6 +1796,18 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
     vka_tex_feedback(fb_im, fb_lv, nfb);
     uint64_t dc_cf = vka_frame();
     for (int fi = 0; fi < nfb; fi++) if (fb_im[fi] && fb_im[fi]->dc_seen_frame != dc_cf) { fb_im[fi]->dc_seen_frame = dc_cf; if (fb_im[fi]->dc_frames < 255) fb_im[fi]->dc_frames++; }
+    uint32_t tm_ldd = 0, tm_st = 0;   // DM_VK_TILE_MEM bit 1: loads and stores dropped for the game's discards
+    if (tm & 1) {
+        if (R.nbc) tm_ld &= ~0xffu;   // (a block-compressed target's shadow is copied back: kept)
+        for (int i = 0; i < n; i++) if ((tm_ld >> i & 1) && ca[i].imageView && ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) { ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; tm_ldd |= 1u << i; }
+        if ((tm_ld >> 8 & 1) && (dp || sp) && da.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD && (!sp || sa.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD)) {
+            da.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; if (sp) sa.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; tm_ldd |= 1u << 8; }
+        tm_st = has_rt ? vka_exec_discard_ahead(rt) : 0;
+        if (R.nbc) tm_st &= ~0xffu;
+        for (int i = 0; i < n; i++) if ((tm_st >> i & 1) && ca[i].imageView) ca[i].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; else tm_st &= ~(1u << i);
+        if ((tm_st >> 8 & 1) && (dp || sp)) { da.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; if (sp) sa.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; } else tm_st &= ~(1u << 8);
+        R.tm_pend = tm_st;
+    }
     int dc_mode = VKA_ENV("DM_VK_STORE_DC", 0), dc_sel = dc_mode ? 0 : VKA_ENV("DM_VK_STORE_DC_SEL", 0);
     uint32_t dc_mask = dc_mode >= 5 ? dc_liveness_mask(dc_cf, dc_mode, n, ca, dp, sp, s_im, rt, has_rt, nlate, R.area_cut, R.nbc, 0x3ffu) : vka_exec_store_dc(rt, has_rt, w, h);
     int dc_cls[10]; if (dc_sel) dc_mask = dc_sel_mask(dc_sel, dc_cf, n, ca, dp, sp, s_im, rt, has_rt, nlate, w, h, R.samples, dc_cls);
@@ -1746,6 +1821,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
         if (sp && (dc_mask >> 9 & 1)) { sa.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; if (!(dp && (dc_mask >> 8 & 1))) g_sdc_depth++; }
     }
     if (vka_meminv_on) vka_meminv_pass(w, h, layers, R.samples, n, ca, R.cf, s_im, dp ? dp : sp, R.df ? R.df : R.sf);   // DM_VK_MEM_INVENTORY
+    tm_count(tm, n, ca, dp, sp, s_im, tm_ldd, tm_st);
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = R.area, .layerCount = layers, .colorAttachmentCount = (uint32_t)n, .pColorAttachments = ca,
                           .pDepthAttachment = dp, .pStencilAttachment = sp};
     if (vka_gp_active) {   // DM_VK_GPUPROF: what the pass is, for the step it ends
@@ -4301,6 +4377,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     { const char *sk = VKA_GETENV("DM_VK_DRAW_SKIP_KEY");
       if (sk && sk[0] && sh[1]) { char hex[17]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)sh[1]->key); if (strstr(sk, hex)) { g_skipped++; return; } } }
     if (pe_skip(rt, has_rt, sh[1] ? sh[1]->key : 0)) { g_skipped++; return; }   // DM_VK_PASS_EVERY_KEY (above the classic render passes)
+    g_tm_nd++;   // (DM_VK_TILE_MEM: a draw after a discard in the same pass)
     // DM_VK_MIN_VERTS=<n> (live, default 0 = off): a direct, depth-tested vertex draw of n vertices or fewer (count × instances) is not drawn. PowerVR pays ~11 us of GPU a
     // draw whatever its size (Ocarina of Time, Hyrule Field, 2026-11-23); UI, text and post effects (no depth test) and indirect / mesh draws are never touched. An object's
     // depth prepass and colour draw have the same count, so both go together. shortcut: drops near small parts too; the clean form is "small and far" in the game's culling
@@ -5636,7 +5713,7 @@ void vka_pm_op(uint32_t op) {
     switch (op) {
     case OP_DRAW: case OP_DRAW_IDX: case OP_DISPATCH: case OP_SET_RT: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_SCISSOR: case OP_VIEWPORTS: case OP_DEPTH_RANGE:
     case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF: case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_SAMP:
-    case OP_STENCIL: case OP_POLY_OFFSET: case OP_END: case OP_JUMP: case OP_CALL: return;
+    case OP_STENCIL: case OP_POLY_OFFSET: case OP_END: case OP_JUMP: case OP_CALL: case OP_DISCARD: return;
     case OP_BARRIER: if (VKA_ENV("DM_VK_PM_DISPATCH", 0) & 4) return; break;
     default: break;
     }

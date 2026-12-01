@@ -888,6 +888,7 @@ DM_VK_TEX_STATS_TABLE	developer	Diagnostics			text			both
 DM_VK_TEX_TRACK	developer	Diagnostics			text			both							
 DM_VK_TFBC	developer	Graphics			text			both							
 DM_VK_TFBC_LOG	developer	Diagnostics			text			both							
+DM_VK_TILE_MEM	developer	Graphics			text			both							
 DM_VK_TILED_WB	developer	Graphics			text			both							
 DM_VK_TL_HOST	developer	Graphics			text			both							
 DM_VK_TL_POLL	developer	Diagnostics			text			both							

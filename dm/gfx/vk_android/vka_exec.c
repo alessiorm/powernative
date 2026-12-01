@@ -2031,7 +2031,7 @@ static int memu_allowed(uint32_t op) {
     case OP_REPORT_COUNTER: case OP_RESET_COUNTER: case OP_FENCE_SYNC: case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR:
     case OP_BIND_VSTREAM: case OP_BIND_VBUF: case OP_BIND_VBUF1: case OP_BIND_UBO: case OP_BIND_UBO_SMALL: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_TEX1: case OP_BIND_SAMP:
     case OP_BIND_IMG: case OP_STENCIL: case OP_POLY_OFFSET: case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_BLEND_COLOR: case OP_DEPTH_CLAMP: case OP_TF_BIND: case OP_TF_STATE:
-    case OP_DEPTH_BOUNDS: case OP_RAST_DISCARD: case OP_VP_SWIZZLE: case OP_PRIM_RESTART: case OP_ALPHA_REF: case OP_PUSH_CONST: return 1;
+    case OP_DEPTH_BOUNDS: case OP_RAST_DISCARD: case OP_VP_SWIZZLE: case OP_PRIM_RESTART: case OP_ALPHA_REF: case OP_PUSH_CONST: case OP_DISCARD: return 1;
     default: return 0;
     }
 }
@@ -2096,6 +2096,37 @@ static int dc_rt_same(const p_set_rt *a, const p_set_rt *b) {
 }
 static int dc_full_scissor(int has_sc, const p_scissor *sc, uint32_t w, uint32_t h) {
     return !has_sc || (sc->x <= 0 && sc->y <= 0 && (int64_t)sc->x + sc->w >= (int64_t)w && (int64_t)sc->y + sc->h >= (int64_t)h);
+}
+// DM_VK_TILE_MEM bit 1 (vka_draw.c "Tile memory"): the attachments of the pass being opened over rt that the game discards before the pass ends, with no draw or clear over
+// them after the discard (bit i colour i, bit 8 depth and stencil). The look-ahead follows the list as the replay will: the pass ends at targets that are not rt, a dispatch,
+// copy, buffer or texture clear, inline update, wait, render condition or DLSS; anything it cannot follow (a split for DM_VK_CHUNK_PASS, the list's end) gives nothing
+uint32_t vka_exec_discard_ahead(const p_set_rt *rt) {
+    if (!g_exec_p || !rt) return 0;
+    int cp = VKA_ENV("DM_VK_CHUNK_PASS", 450);
+    uint64_t cur_in = g_stat_draws > g_chunk_d0 ? g_stat_draws - g_chunk_d0 : 0, draws = 0;
+    int chunk_watch = g_cb && g_nx < NCHUNK && (cp > 0 || g_chunk_draws > 0);
+    const uint8_t *p = g_exec_p, *ret[17]; int nret = g_nxret; if (nret > 17) nret = 17; if (nret) memcpy(ret, g_xret, sizeof(ret[0]) * (size_t)nret);
+    uint32_t disc = 0;
+    for (int guard = 0; guard < 4096; guard++) {
+        op_hdr h; memcpy(&h, p, sizeof h); const void *a = p + 8;
+        if (h.op == OP_END) { if (!nret) return 0; p = ret[--nret]; continue; }
+        if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
+        if (h.op == OP_CALL) { if (nret == 17) return 0; ret[nret++] = p + h.size; memcpy(&p, a, 8); continue; }
+        if (h.size < 8) return 0;
+        if (h.op == OP_DRAW || h.op == OP_DRAW_IDX || h.op == OP_MULTI_DRAW || h.op == OP_DRAW_TEX) {
+            draws++;
+            if (chunk_watch && ((cp > 0 && cur_in + draws >= (uint64_t)cp) || (g_chunk_draws > 0 && cur_in + draws >= (uint64_t)g_chunk_draws))) return 0;
+            disc = 0;   // drawn into again: needed
+        } else if (h.op == OP_CLEAR_COLOR) { const p_clear_color *c = a; if (c->index >= 0 && c->index < 8) disc &= ~(1u << c->index); }
+        else if (h.op == OP_CLEAR_DS) disc &= ~(1u << 8);
+        else if (h.op == OP_DISCARD) { int32_t i = ((const p_discard *)a)->index; disc |= i < 0 ? 1u << 8 : i < 8 ? 1u << i : 0; }
+        else if (h.op == OP_SET_RT) { if (!dc_rt_same(a, rt)) return disc; }
+        else if (h.op == OP_BARRIER) { if (!VKA_ENV("DM_VK_BAR_KEEP", 1)) return disc; }
+        else if (h.op == OP_DISPATCH || h.op == OP_COPY_B2T || h.op == OP_COPY_T2B || h.op == OP_COPY_T2T || h.op == OP_CLEAR_TEX || h.op == OP_DLSS || h.op == OP_WAIT_EVENT ||
+                 h.op == OP_WAIT_SYNC || h.op == OP_RENDER_COND || h.op == OP_UPDATE_UB || h.op == OP_COPY_B2B || h.op == OP_CLEAR_BUF) return disc;
+        p += h.size;
+    }
+    return 0;
 }
 uint32_t vka_exec_store_dc(const p_set_rt *rt, int has_rt, uint32_t pw, uint32_t ph) {
     int mode = VKA_ENV("DM_VK_STORE_DC", 0);
@@ -2236,6 +2267,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
                          if (vka_memu_on()) { vka_memu_bar_met(bar_kept); if (!bar_kept) g_memu_cover = 0; }   // (the batch's entries past a barrier not taken in the pass go: vka_memu_draw.inc)
                          break;
         case OP_CLEAR_COLOR: case OP_CLEAR_DS: break;   // the pass is ended by the next draw over other targets, or the clear (vka_rp_clear)
+        case OP_DISCARD: break;   // no GPU work: the pass goes on (vka_draw.c "Tile memory")
         case OP_DISPATCH: if (g_cb && vka_rp_on() && !S.rc_skip && vka_pm_dispatch(&S.d, a)) { pm_kept = 1; break; }
                           __attribute__((fallthrough));   // (as before: the pass ends)
         default: if (g_cb && !vka_state_op(&S.d, h.op, a) && (vka_rp_on() || !VKA_ENV("DM_VK_TBDR_PC", 1) || (h.op != OP_CLEAR_BUF && h.op != OP_COPY_B2B))) vka_rp_end_at("op", (int)h.op); else if (!g_cb) vka_state_op(&S.d, h.op, a); break;
@@ -2309,6 +2341,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         case OP_COPY_STRIDE: { const p_copy_stride *cs = a; if (cs->image) S.copy_img_stride = cs->stride; else S.copy_stride = cs->stride; break; }
         case OP_CLEAR_COLOR: if (!S.rc_skip && g_cb) clear_color(a); break;
         case OP_CLEAR_DS: if (!S.rc_skip && g_cb) clear_ds(a); break;
+        case OP_DISCARD: if (g_cb && S.has_rt) vka_tm_discard(&S.rt, ((const p_discard *)a)->index); break;
         case OP_CLEAR_TEX: if (!S.rc_skip && g_cb) clear_tex(a); break;
         case OP_COPY_B2T: if (g_cb) copy_bt(a, 1, h.size); break;
         case OP_COPY_T2B: mdx_write(); qdx_write(); if (VKA_ENV("DM_VK_SYNC_DIAG", 0)) atomic_fetch_add_explicit(&g_sdiag.t2b_n, 1, memory_order_relaxed); if (g_cb) { vka_rw_pre(g_cb); copy_bt(a, 0, h.size); vka_rw_point(g_cb, 't', 0, 0, 0); } break;

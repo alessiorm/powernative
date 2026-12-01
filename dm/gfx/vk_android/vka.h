@@ -310,6 +310,8 @@ typedef struct vka_img {
     uint64_t vchk; uint32_t vstride; int vin;   // vka_tex_prepare: whether its storage lies in a video pool (stride vstride), as of the pools' generation vchk
     uint64_t last_frame;
     uint64_t wr_frame, wr_prev;   // the frame of its last GPU write, and the frame of the write before that frame (vka_img_written): vka_draw.c pass_redrawn
+    uint32_t wr_n;                // GPU writes counted (vka_img_written)
+    uint32_t tm_wn, tm_lv, tm_l0, tm_nl;   // DM_VK_TILE_MEM: the game discarded level tm_lv, layers tm_l0 + tm_nl while wr_n was tm_wn - 1 (0: none; vka_draw.c "Tile memory")
     uint64_t pool_frame;     // the last prune that found a live texture pool slot naming it (vka_tex_prune_locked): shaders may read it through the pool, so it is in use
     uint64_t last_fence;
     int no_storage;          // remaking it with storage use was refused (img_storage_upgrade): not tried again
@@ -641,6 +643,8 @@ void vka_rp_note_ts(void);                 // a timestamp recorded (inside the o
 int vka_rp_game_barrier(uint32_t bits);                // a game barrier (OP_BARRIER): 1 = taken inside the open pass (DM_VK_BAR_KEEP), 0 = the caller ends the pass and records a full barrier
 void vka_rp_bar_stats(char *b, size_t n, double frames);
 uint32_t vka_exec_store_dc(const p_set_rt *rt, int has_rt, uint32_t w, uint32_t h);
+uint32_t vka_exec_discard_ahead(const p_set_rt *rt);    // DM_VK_TILE_MEM bit 1: the pass's attachments the game discards before it ends (vka_exec.c)
+void vka_tm_discard(const p_set_rt *rt, int32_t index);   // OP_DISCARD (vka_draw.c "Tile memory")
 void vka_dc_note_read(vka_img *im, VkImageAspectFlags asp);
 void vka_dc_note_clear(vka_img *im, VkImageAspectFlags asp, int whole);
 void vka_dc_pfb_hit(vka_img *im, uint64_t frame);

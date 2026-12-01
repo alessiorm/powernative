@@ -3649,8 +3649,18 @@ NVN(nvnCommandBufferSetSampleMask, void, NVNcommandBuffer *c, int m) { (void)c; 
 NVN(nvnCommandBufferSetConservativeRasterEnable, void, NVNcommandBuffer *c, uint32_t en) { (void)c; if (en & 0xff) ONCE_LOG("SetConservativeRasterEnable on: ignored by the host for now"); }
 NVN(nvnCommandBufferSetTiledCacheAction, void, NVNcommandBuffer *c, NVNtiledCacheAction a) { (void)c; (void)a; }        // Tegra tiled cache hint, no Metal equivalent
 // A bound target's contents may be discarded: they are undefined afterwards, so keeping them is correct (The Great Ace Attorney Chronicles discards colour target 0)
-NVN(nvnCommandBufferDiscardColor, void, NVNcommandBuffer *c, int i) { (void)c; (void)i; }
-NVN(nvnCommandBufferDiscardDepthStencil, void, NVNcommandBuffer *c) { (void)c; }
+// The game's hint that a target's content is no longer needed (its tiled cache need not write it back). Counted always (Android's "tile mem:" line); recorded as OP_DISCARD only
+// with DM_VK_TILE_MEM bit 1 (live), so without it the command lists stay as before. Android drops the store of the pass it ends or the load of the next pass over it (vka_draw.c)
+_Atomic uint64_t nvn_discard_calls[2];   // DiscardColor, DiscardDepthStencil
+static int discard_rec(void) { const char *e = getenv("DM_VK_TILE_MEM"); return e && (strtol(e, NULL, 0) & 1); }
+NVN(nvnCommandBufferDiscardColor, void, NVNcommandBuffer *c, int i) {
+    atomic_fetch_add_explicit(&nvn_discard_calls[0], 1, memory_order_relaxed);
+    if (discard_rec() && i >= 0 && i < 8) REC(c, OP_DISCARD, p_discard)->index = i;
+}
+NVN(nvnCommandBufferDiscardDepthStencil, void, NVNcommandBuffer *c) {
+    atomic_fetch_add_explicit(&nvn_discard_calls[1], 1, memory_order_relaxed);
+    if (discard_rec()) REC(c, OP_DISCARD, p_discard)->index = -1;
+}
 NVN(nvnCommandBufferSetTiledCacheTileSize, void, NVNcommandBuffer *c, int w, int h) { (void)c; (void)w; (void)h; }
 NVN_NOPROTO(nvnCommandBufferSetColorReductionEnable, void, NVNcommandBuffer *c, uint32_t en) { (void)c; (void)en; }   // color compression hints
 NVN_NOPROTO(nvnCommandBufferSetColorReductionThresholds, void, NVNcommandBuffer *c, int cls, const int *t) { (void)c; (void)cls; (void)t; }
