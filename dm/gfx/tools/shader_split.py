@@ -52,6 +52,9 @@
 #   · NXSD (TETRIS THE GRAND MASTER 4): descriptor-referenced NVN control sections and code areas, one stage per entry; see nxsd_shaders
 #   · VFS2 (Cornfox & Bros., Oceanhorn: Monster of Uncharted Seas): indexed archives (directory table, file table, optional name table) holding GLSLC outputs stored raw, bitwise-inverted, or length-prefixed zlib; see vfs2_shaders
 #   · SHADERS\0 (DrinkBox Studios, Guacamelee! STCE / Guacamelee! 2): indexed whole-file shader container (shaders.dat.nx) with string table, uniform descriptors, per-shader {header, uniforms, code area, control section} blobs and trailing 29-byte entry table; see dbx_shaders
+#   · MVGL / NXSH (Media.Vision, Digimon Story Time Stranger): MDB1 archives (wide 64-bit LZ4 or legacy 32-bit doboz, mvgl.py) whose .shad entries and embedded main records are NXVS / NXFS / NXCS containers with control and code spans; see mvgl_jobs and nxsh_shader
+#   · Anvil / Scimitar forges (Ubisoft, forge.py): version 28 (Immortals Fenyx Rising, 'GPUCODEONLY' records in Oodle containers and loose ShaderDataNVN.bin), versions 25 / 31 (Assassin's
+#     Creed: The Ezio Collection, control sections followed by code areas in Oodle blocks), and version 27 (Assassin's Creed III Remastered, BNSH in LZO1X blocks), see forge_jobs and forge_shaders
 # Code area: 0x30 header + (graphics) 0x50 SPH + instructions; header magic 0x12345678 for graphics, 0x12345679 for compute. The control section starts with 0x98761234, +0x704 = code area length,
 #   +0x700 = start of the c1 constant segment within the code area; for compute +0x748 thread group xyz (u32 ×3), +0x754 shared memory bytes (checked one by one against PC reflection on D2R's 22 compute shaders).
 # Stage: BNSH uses the stage slot; BAHS uses bits 10..13 of SPH word 0 (1 vertex 2 hull 3 domain 4 geometry 5 pixel), and a compute header means compute.
@@ -59,7 +62,7 @@
 #   (SecredUber's 16600 stage shaders have only 3079 distinct control sections, with 6367 cases of same control, different code), so hashing the control alone picks the wrong library.
 # Output: <package dir>/<stage>_<source group>.bin, each record = 'BTCDBTCD' + header (+0x28 control length, +0x2c code length) padded to 0x38 + code area + control section, one copy per key;
 #   map rows have the same columns as D2R's shader_map.tsv (column 5 records where the key first appeared); the answer table has one row per compute shader {"local", "shared"} (shared memory rounded up to 16 bytes, as D2R did).
-# Usage: shader_split.py <RomFS dir> <ExeFS main> <output package dir> <output map> <output answer table> [<output pair table> [<output pipeline pair table (pso_pairs.tsv)> [<DLC RomFS dirs, comma-separated>]]]   Environment J=concurrency (default 8)
+# Usage: shader_split.py <RomFS dir> <ExeFS main> <output package dir> <output map> <output answer table> [<output pair table> (geo_pairs.tsv is written beside it) [<output pipeline pair table (pso_pairs.tsv)> [<DLC RomFS dirs, comma-separated>]]]   Environment J=concurrency (default 8)
 #   With an update: give RomFS and main as comma-separated lists (base game first, e.g. data/v0/RomFS,data/v327680/RomFS); the output is the union of both versions (see main())
 #   Unity type trees need Unity's common string table, which is taken from the first main
 #   A RomFS or main may be in a NUP file (android/NUP.md): `game.nup:update/458752/romfs` and `game.nup:update/458752/exefs/main`, read in place through romfs.py; a RomFS given
@@ -380,6 +383,48 @@ def nxsd_shaders(d, label):
         why = check(entry, st, ctl, code)
         if why: red(f'{entry}: {why}')
         out.append((f'{label}#NXSD@{i}', st, ctl, code))
+    return out
+
+
+NXSH_STAGES = {b'NXVS': 'vs', b'NXFS': 'ps', b'NXCS': 'cs', b'NXGS': 'gs', b'NXHS': 'hs', b'NXDS': 'ds'}
+NXSH_RE = re.compile(rb'NX[VFCGHD]S')
+
+def nxsh_shader(d, base, label, strict=True):
+    """Media.Vision's NXVS / NXFS / NXCS shader container (Digimon Story Time Stranger .shad files and main):
+    magic, u32 total size, u32 reserved (0), u32 control offset, u32 control length, u32 code offset, u32 code length."""
+    where = f'{label} {d[base:base + 4].decode("latin1")}@{base:#x}'
+    fail = (lambda msg: red(f'{where}: {msg}')) if strict else (lambda _: None)
+    if base + 0x1c > len(d): return fail('truncated header')
+    magic = bytes(d[base:base + 4])
+    if magic not in NXSH_STAGES: return fail('unknown shader magic')
+    total, reserved, coff, clen, koff, klen = struct.unpack_from('<6I', d, base + 4)
+    if strict:
+        if total != len(d) - base: return fail(f'size {total:#x} does not match {len(d) - base:#x} bytes')
+    elif reserved or total < 0x1c or base + total > len(d):
+        return None
+    if coff < 0x1c or clen < 0x24 or coff + clen > total: return fail('control section lies outside container')
+    if koff < 0x1c or not klen or koff + klen > total: return fail('code area lies outside container')
+    if not (coff + clen <= koff or koff + klen <= coff): return fail('control section and code area overlap')
+    ctl, code = d[base + coff:base + coff + clen], d[base + koff:base + koff + klen]
+    if not strict and ctl[:4] != CTL_MAGIC: return None
+    st = glslc_stage(ctl, code)
+    if st != NXSH_STAGES[magic]: return fail(f'stage {st!r} does not match {magic.decode()}')
+    if len(code) < (0x30 if st == 'cs' else 0x80): return fail('truncated code header or SPH')
+    why = check(where, st, ctl, code)
+    if why: return fail(why)
+    return (f'{label}#NXSH@{base:#x}', st, ctl, code)
+
+def nxsh_embedded(d, label):
+    """Embedded Media.Vision NXVS / NXFS / NXCS shader containers (Digimon Story Time Stranger's main holds its post-processing, present and compute shaders in this form)."""
+    if CTL_MAGIC not in d: return []
+    out, end = [], 0
+    for m in NXSH_RE.finditer(d):
+        at = m.start()
+        if at < end: continue
+        hit = nxsh_shader(d, at, label, strict=False)
+        if hit is not None:
+            out.append(hit)
+            end = at + struct.unpack_from('<I', d, at + 4)[0]
     return out
 
 def bahs_shaders(d, label):
@@ -1281,6 +1326,41 @@ def cpk_shaders(path, rel, ents, out, trees):
             continue
         out.extend(member)
     return pairs, deferred
+
+MDB1 = b'MDB1'   # job tag: Media.Vision's MVGL archives (mvgl.py)
+def mvgl_jobs(files, parts=64):
+    """The .shad entries of every Media.Vision MVGL archive (MDB1, wide LZ4 or legacy doboz, mvgl.py), in balanced batches. Non-shader entries are skipped so multi-GB geometry/texture archives are not decompressed.
+    A file is one when its first four bytes are MDB1 (read here, as cra_jobs reads its magic)"""
+    import mvgl
+    found, consumed, errors = [], set(), []
+    for path, rel in files:
+        with open(path, 'rb') as f:
+            if f.read(4) != MDB1: continue
+        try:
+            with mvgl.Archive(path) as a:
+                entries = [(nm, off, n, cn) for nm, (off, n, cn) in sorted(a.files.items()) if nm.lower().endswith('.shad')]
+                wide = a.wide
+        except (ValueError, OSError, struct.error, UnicodeDecodeError) as e:
+            errors.append((path, rel, (MDB1, None, f'/{rel}: the MVGL cannot be read ({e})'))); consumed.add(path); continue
+        consumed.add(path)
+        if entries: found.append((path, rel, wide, entries))
+    jobs, step = errors, max(sum(e[2] for _, _, _, es in found for e in es) // parts, 1)
+    for path, rel, wide, entries in found:
+        batch, size = [], 0
+        for e in entries:
+            batch.append(e); size += e[2]
+            if size >= step: jobs.append((path, rel, (MDB1, wide, tuple(batch)))); batch, size = [], 0
+        if batch: jobs.append((path, rel, (MDB1, wide, tuple(batch))))
+    return jobs, consumed
+
+def mvgl_shaders(path, rel, wide, entries, out):
+    """A batch of MVGL .shad entries (mvgl_jobs), each decoded and scanned as a shader container"""
+    import mvgl
+    with open(path, 'rb') as f:
+        for nm, off, n, cn in entries:
+            try: d = mvgl.read_entry(f, off, n, cn, wide)
+            except (ValueError, OSError) as e: red(f'/{rel}/{nm}: {e}')
+            scan_blob(d, f'/{rel}/{nm}', out)
 
 def runtime_nros(romfs, mainnso):
     """[(name, bytes)] the NROs the game runs that no RomFS file holds, read like main: DM_NRO_DIR's *.nro when it is set (the desktop packer's collection, the NSP script's
@@ -2740,6 +2820,104 @@ def frostbite_shaders(path, rel, ents, out):
             if why: print(f'[RED] {label}: {why}; left out', flush=True); continue
             out.append((label, st, ctl, code))
 
+FORGE, FORGE_DATA, ANVIL_CODE = b'scimitar\0', bytes.fromhex('33aafb5799fa0410'), b'GPUCODEONLY\0'
+ANVIL_FORGE = 'Anvil forge'
+
+def forge_entries(f, label):
+    """The entries of a Ubisoft Anvil / Scimitar forge (forge.py)."""
+    import forge
+    f.seek(0)
+    try: return forge.entries(f.read(), label)
+    except ValueError as e: red(str(e))
+
+def forge_jobs(files, parts=64):
+    """Ubisoft Anvil / Scimitar forges (forge.py), split into jobs in index order (offset order for v28).
+    → ([(forge path, rel, (ANVIL_FORGE, version, entries)), …] in about equal stored sizes, plus error jobs for unknown-version / damaged forges; the forges taken)"""
+    import forge
+    from romfs import mmap
+    jobs, taken, ents = [], set(), []
+    for p, r in files:
+        if not p.endswith('.forge'): continue
+        with open(p, 'rb') as f:
+            h = f.read(13)
+            if not forge.is_forge(h): continue
+            taken.add(p)
+            try:
+                ver = forge.version(h, '/' + r)
+                with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:
+                    es = forge.entries(d, '/' + r)
+            except ValueError as e:
+                jobs.append((p, r, (ANVIL_FORGE, None, str(e))))
+                continue
+            if ver in forge.ANVIL_VERSIONS: es = sorted(es)
+            ents.append((p, r, ver, es))
+    if not ents: return jobs, taken
+    step = sum(s for _, _, _, e in ents for _, s, _ in e) / parts
+    for p, r, ver, e in ents:
+        cur, size = [], 0
+        for x in e:
+            cur.append(x); size += x[1]
+            if size >= step: jobs.append((p, r, (ANVIL_FORGE, ver, tuple(cur)))); cur, size = [], 0
+        if cur: jobs.append((p, r, (ANVIL_FORGE, ver, tuple(cur))))
+    return jobs, taken
+
+def anvil_shaders(d, label):
+    """Anvil's shader records (Immortals Fenyx Rising), in its material, UI and entity resources and in the loose ShaderDataNVN.bin: 'GPUCODEONLY\\0', u32 code area length, the code area,
+    u32 control section length, the control section. Labels: <label>#GPUCODEONLY@<offset>"""
+    out = []
+    for m in re.finditer(re.escape(ANVIL_CODE), d):
+        o = m.start(); where = f'{label}#GPUCODEONLY@{o:x}'
+        n = field(d, '<I', o + 12, where)[0]; code = span(d, o + 16, n, where)
+        k = field(d, '<I', o + 16 + n, where)[0]; ctl = span(d, o + 20 + n, k, where)
+        if ctl[:4] != CTL_MAGIC: red(f'{where}: no control section after the {n:#x}-byte code area')
+        st = glslc_stage(ctl, code)
+        why = check(where, st, ctl, code) if st else 'no stage in the code area header'
+        if why: red(f'{where}: {why}')
+        out.append((where, st, ctl, code))
+    return out
+
+def forge_shaders(path, rel, ver, ents, out):
+    """Decode a range of Anvil / Scimitar forge entries. V27 stores BNSH in LZO1X blocks. V28 stores GPUCODEONLY records and v25/v31 store adjacent control / code pairs, using Oodle."""
+    import forge
+    from romfs import mmap
+    with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:
+        if ver in forge.ANVIL_VERSIONS:
+            for off, size, fid in ents:
+                label = f'/{rel}#{fid:x}'
+                try: blobs = forge.read(d, off, size, oodle, label, version=ver)
+                except ValueError as e: red(str(e))
+                for b in blobs:
+                    if ANVIL_CODE in b: out += anvil_shaders(b, label)
+        elif ver == forge.SCIMITAR_LZO_VERSION:
+            for off, size, name in ents:
+                label = f'/{rel}#SCIMITAR:{off:x}:{name}'
+                try: blobs = forge.read(d, off, size, None, label, version=ver)
+                except ValueError as e: red(str(e))
+                for i, blob in enumerate(blobs):
+                    if b'BNSH\0\0\0\0' not in blob: continue
+                    found = []
+                    scan_blob(blob, f'{label}/block{i}', found)
+                    counts = collections.Counter(where for where, _, _, _ in found)
+                    for where, stage, ctl, code in found:
+                        # AC III and Liberation store one stage per BNSH. Only genuine multi-stage variations supply their own pairs.
+                        if '#BNSH@' in where and counts[where] == 1:
+                            source, variation = where.rsplit('#var', 1)
+                            where = f'{source}#stage{variation}'
+                        out.append((where, stage, ctl, code))
+        else:
+            for off, size, name in ents:
+                label = f'/{rel}#SCIMITAR:{name}'
+                try: blobs = forge.read(d, off, size, oodle, label, version=ver)
+                except ValueError as e: red(str(e))
+                for b in blobs:
+                    found, bad = forge.nvn_shaders(b)
+                    for c, why in bad: print(f'[RED] {label}@{c:#x}: {why}; left out', flush=True)
+                    for c, ctl, code in found:
+                        st = glslc_stage(ctl, code)
+                        why = check(label, st, ctl, code) if st else 'no stage in the code area header'
+                        if why: print(f'[RED] {label}@{c:#x}: {why}; left out', flush=True); continue
+                        out.append((f'{label}@{c:#x}', st, ctl, code))
+
 def smash_arc_jobs(files, parts=128):
     """Super Smash Bros. Ultimate's data.arc (17.6 GB, smash_arc.py): the game's current files, in ranges of about equal stored size. → ([(path, rel, entries), …], the paths taken)"""
     import smash_arc
@@ -2774,7 +2952,7 @@ _OODLE = None
 def oodle_ask(comp, n):
     """The game's own decoder: OodleLZ_Decompress (Trinity's packs are Oodle Mermaid, Pokémon Legends: Arceus's GFPAK entries Oodle Kraken, and Oodle is linked into main), or LZ5_decompress_safe (DRAGON QUEST XI S's legacy Unreal paks):
     one Mac host per worker process in its tool mode (dm/host/hle_oodle.c, DM_OODLE_SERVE), fed over a pipe. DM_OODLE_HOST = the host, DM_OODLE_MODULES = the rewritten modules it loads
-    (the NSP script sets both for a game with Trinity packs, Oodle PKZ or GFPAK entries, or legacy Unreal paks, profile_guess.py shader_sources). → (the decoded bytes or None, the host is gone)"""
+    (the NSP script sets both for a game with Trinity packs, Oodle PKZ or GFPAK entries, Anvil / Scimitar forges, or legacy Unreal paks, profile_guess.py shader_sources). → (the decoded bytes or None, the host is gone)"""
     global _OODLE
     if _OODLE is None:
         import tempfile
@@ -3249,6 +3427,9 @@ def slct_shaders(d, base, label):
 def monolith_shaders(d, label, out):
     """Scan decoded archive entries and their XBC1 streams without relying on
     extensions: model streams and map data embed HCPS alongside other assets."""
+    # An NDSR pack (the upscaler's networks): Xenoblade Chronicles 2's Switch 2 Edition keeps /monolib/shader/ndsr.pck as an XBC1 member of bf2.ard, whose decoded
+    # payload comes back here; without this its 9 shaders the title screen draws with were left out (Xenoblade DE's Switch 2 Edition ships the same pack loose)
+    if d[:4] == b'NDSR': out.extend(ndsr_shaders(d, label)); return
     pos = 0; compressed = []
     # Separate literal scans use Python's fast substring search. Alternation's
     # character-set search is costly across the archive's decoded texture data.
@@ -3715,12 +3896,14 @@ def scan_blob(d, label, out, depth=0, left=None):
     if depth > NEST: red(f'{label}: archives nested more than {NEST} deep')
     if d[:4] == VFS2: out.extend(vfs2_shaders(d, label)); return
     if d[:4] == b'SHN!': out.extend(shn_shaders(d, label)); return
+    if d[:12] == ANVIL_CODE: out.extend(anvil_shaders(d, label)); return   # Anvil's ShaderDataNVN.bin: shader records from its first byte
+    if bytes(d[:4]) in NXSH_STAGES: out.append(nxsh_shader(d, 0, label, strict=True)); return
     if d[:8] == SUMO_MUX:
         members = list(sumo_members(d, label))
         if left is None: n = NEST * sum(len(member) for _, member in members); left = ([n], [n])
         for nm, member in members: scan_blob(member, label + nm, out, depth + 1, left)
         return
-    if d[:4] in (b'HCPS', b'xbc1', b'DRSM') or d[:8] == b'cmp\0zlib':
+    if d[:4] in (b'HCPS', b'xbc1', b'DRSM', b'DMPA') or d[:8] == b'cmp\0zlib':
         monolith_shaders(d, label, out)
         return
     if d[:8] == PACX4:   # LZ4 chunks: as with Yaz0, the budget counts decoded bytes
@@ -3782,6 +3965,7 @@ def scan_blob(d, label, out, depth=0, left=None):
     if MGFX in d: out.extend(mgfx_shaders(d, label))
     if NEEDLE in d: out.extend(needle_shaders(d, label))
     if SUMO_NX in d or NVNSH in d: out.extend(sumo_shaders(d, label))
+    if CTL_MAGIC in d and NXSH_RE.search(d): out.extend(nxsh_embedded(d, label))
 
 def may_hold_shaders(d):
     """Whether scan_blob can find a shader in a loose file's bytes, so that the others are not searched at all. Every shader has a control section, so the file holds its
@@ -3812,11 +3996,12 @@ def pixel_input_cover(shaders):
         k = min(ins, key=lambda k: (-len(ins[k] & left), k)); cover.append(k); left -= ins[k]
     return cover
 
-SINGLE_STAGE = ('#GLSLC@', '#VIPER', '#UE', '#MTSPK@', '#MGFX@', '#NLG', '#PGSO', '#RAW@', '#TFXO@', '#NEEDLE@', '#SNOWDROP@', '#PHYRE@', '#SUMO@', '#NVNSH@', '#NXSD@', '#SHDR#')   # sources whose every shader is a program of one stage: GLSLC outputs, Unreal's shader records, MT Framework's shader package (BNSH variations, Unity programs, MSHD and SDF pair theirs);
+SINGLE_STAGE = ('#GLSLC@', '#VIPER', '#UE', '#MTSPK@', '#MGFX@', '#NLG', '#PGSO', '#RAW@', '#TFXO@', '#NEEDLE@', '#SNOWDROP@', '#PHYRE@', '#SUMO@', '#NVNSH@', '#NXSD@', '#SHDR#', '#NXSH@', '#SCIMITAR:')   # sources whose every shader is a program of one stage: GLSLC outputs, Unreal's shader records, MT Framework's shader package (BNSH variations, Unity programs, MSHD and SDF pair theirs);
 # Unreal Engine 3's shader caches (ue3_shaders, '#UE3@'); MonoGame's effects, whose passes may name no vertex shader and keep the one bound (Celeste: 10 of its 13 effects draw through SpriteBatch's vertex shader, which is in main); Next Level Games'
 # archives (Luigi's Mansion 3 makes 5,317 programs of one stage each at boot); PlatinumGames' shader objects (Bayonetta 3: one stage each, pg_shader); control sections loose in main
 # (Advance Wars 1+2: Re-Boot Camp's Bink shaders, raw_shaders), which no file pairs; YEBIS's effect file (tfxo_shaders); and Sumo's Ninty_NX descriptors and NVNsh records, one stage
-# each (Team Sonic Racing: 2,116 vertex and 2,399 pixel programs, sumo_shaders)
+# each (Team Sonic Racing: 2,116 vertex and 2,399 pixel programs, sumo_shaders); and Scimitar's material templates (forge_shaders v25/v27/v31): Assassin's Creed II binds its vertex and pixel
+# programs apart (BindProgram stage bits) and pairs them at draw time, so without the cover 8 pairs failed to link, the Ubisoft logo movie's among them (a black screen with its sound)
 def separable_pairs(keys):
     """Single-stage programs (13 Sentinels: each GLSLC output becomes a program with one stage, and BindProgram's stage bits combine vertex and pixel programs per draw; Unreal combines its shaders per draw
     from the pipeline state) have their real pairs only at draw time. vs_pad uses only the union of the locations the paired pixel shaders read, so every single-stage vertex shader is paired with
@@ -4060,13 +4245,18 @@ def mesh_facts(key, st, ctl, code, keys, mesh_pairs):
 
 def var_pairs(found):
     """(vertex key, pixel key) within the same BNSH variation; (vertex key, pixel key, 'prog') within the same BAHS program variation (bahs_variations).
-    The tables stay separate; dmsh_build.py pads against both, as the pipeline prebuild uses both. found: a list of (where, stage, control, code), or a Shaders"""
+    The tables stay separate; dmsh_build.py pads against both, as the pipeline prebuild uses both. found: a list of (where, stage, control, code), or a Shaders.
+    (vertex key, geometry key, 'geo') within the same variation: geo_pairs.tsv (BNSH variations and other archives that hold whole programs; bahs_variations maps only
+    vertex and pixel binaries, so a BAHS geometry shader still needs a hand row in geo_mesh.tsv), the pairs dmsh_build.py builds a Metal mesh library for when the geometry shader
+    is a lean passthrough (dmsh_chain.mesh_pairs). Before, only geo_mesh.tsv's pairs got one, so each other variation a game reached was drawn through the slow compute path on the Mac
+    (Donkey Kong Bananza's SilverStarMaterial var18 and var28 with kernel 5d537f7630ec3671, Sublayer 1200)"""
     var = collections.defaultdict(dict)
     for where, st, key in (found.seen if isinstance(found, Shaders) else ((w, s, skey(c, k)) for w, s, c, k in found)):
         g = where if '#var' in where else BAHS_VAR.get(where)
         if g: var[g][st] = key
     out = {(v['vs'], v['ps']) + (('prog',) if '#BAHS#prog' in g else ()) for g, v in var.items() if 'vs' in v and 'ps' in v}
     out |= {(v['ms'], v['ps'], 'mesh') for v in var.values() if 'ms' in v and 'ps' in v}   # NVN2 mesh -> pixel, task -> mesh (kept out of the vertex tables: mesh_facts)
+    out |= {(v['vs'], v['gs'], 'geo') for v in var.values() if 'vs' in v and 'gs' in v}   # vertex -> geometry: geo_pairs.tsv, for mesh libraries (see the docstring)
     return out | {(v['ts'], v['ms'], 'task') for v in var.values() if 'ts' in v and 'ms' in v}
 
 def unreadable_why(e, name):
@@ -4213,11 +4403,19 @@ def scan_file_in(args):
     if len(args) > 2 and args[2][0] == FB_CAS:   # CompiledBytecode resources of a Frostbite cas file (frostbite_jobs)
         frostbite_shaders(path, rel, args[2][1], found)
         return rel, uniq_keys(found), var_pairs(found), trees
+    if len(args) > 2 and args[2][0] == ANVIL_FORGE:   # files of a Ubisoft Anvil / Scimitar forge (forge_jobs)
+        if args[2][1] is None: red(args[2][2])
+        forge_shaders(path, rel, args[2][1], args[2][2], found)
+        return rel, uniq_keys(found), var_pairs(found), trees
     if len(args) > 2 and head[:4] == PKZL:   # entries of a PlatinumGames PKZ (pkz_jobs)
         pkz_shaders(path, rel, args[2], found)
         return rel, uniq_keys(found), var_pairs(found), trees
     if len(args) > 2 and head[:4] == CRA:   # files of Camelot's archive (cra_jobs)
         cra_shaders(path, rel, args[2], found)
+        return rel, uniq_keys(found), var_pairs(found), trees
+    if len(args) > 2 and args[2][0] == MDB1:   # .shad entries of a Media.Vision MVGL archive (mvgl_jobs)
+        if args[2][1] is None: red(args[2][2])
+        mvgl_shaders(path, rel, args[2][1], args[2][2], found)
         return rel, uniq_keys(found), var_pairs(found), trees
     if len(args) > 2 and head[:4] == CPK:   # entries of a CRI CPK (cpk_jobs)
         pairs, deferred = cpk_shaders(path, rel, args[2], found, trees if not TREES else dict(TREES))
@@ -4334,8 +4532,11 @@ def scan_whole(path, rel, head, found, trees):   # scan_file_in for a file no ar
             return rel, uniq_keys(found), var_pairs(found), trees
     # Monolith also ships these containers loose, without an ARH/ARD archive
     # (Xenoblade DE). The generic prefilter below otherwise drops even HCPS.
-    # DRSM model streams contain several embedded XBC1 resources.
-    if d[:4] in (b'HCPS', b'xbc1', b'DRSM') or d[:8] in (b'cmp\0zlib', DBX):
+    # DRSM model streams contain several embedded XBC1 resources; DMPA model
+    # packages (.wimdo) keep plain HCPS programs beside the model (18 of
+    # Xenoblade DE's, the only copy of 14 shaders its Switch 2 Edition's
+    # prologue draws with).
+    if d[:4] in (b'HCPS', b'xbc1', b'DRSM', b'DMPA') or d[:8] in (b'cmp\0zlib', DBX):
         scan_blob(d, '/' + rel, found)
         return rel, uniq_keys(found), var_pairs(found), trees
     if d[:4] == b'RYHP' or d[8:12] == GFX_MAGIC:
@@ -4854,6 +5055,7 @@ def scan_jobs(files, want=None, mains=(), nros=()):
     zp_jobs, zips = zip_jobs(by_head)
     ah_jobs, arhs = arh_jobs(files)   # Monolith's ARH1/ARD archives and embedded XBC1/HCPS programs
     fb_jobs, fbs = frostbite_jobs(files)   # EA SPORTS FC 27's Frostbite bundles, Oodle Leviathan decoded by the game's own decoder in the Mac host
+    fg_jobs, forges = forge_jobs(files)   # Ubisoft Anvil / Scimitar forges (Immortals Fenyx Rising v28, The Ezio Collection v25/v31), Oodle decoded by the game's own decoder in the Mac host
     pd_jobs, pdats = pdat_jobs(by_head)
     falcom_archives = []
     for path, rel in by_head:
@@ -4862,8 +5064,9 @@ def scan_jobs(files, want=None, mains=(), nros=()):
             if f.read(4) == FALCOM_PKA: falcom_archives.append((path, rel))
     falcom_jobs, falcom_paths = falcom_pka_jobs(falcom_archives)
     big += falcom_jobs
-    big += pak_jobs + tr_jobs + ue_jobs + bd_jobs + arc_jobs + pz_jobs + ck_jobs + cr_jobs + zp_jobs + ah_jobs + fb_jobs + pd_jobs
-    files = [(p, r) for p, r in files if not linkdata_jobs(p, r) and p not in paks and p not in trp and p not in uep and p not in bdts and p not in arcs and p not in pkzs and p not in cpks and p not in cras and p not in zips and p not in arhs and p not in fbs and p not in pdats and p not in falcom_paths]
+    mv_jobs, mvgls = mvgl_jobs(by_head)   # Media.Vision's MVGL archives (Digimon Story Time Stranger's wide MDB1; Cyber Sleuth's legacy MDB1)
+    big += pak_jobs + tr_jobs + ue_jobs + bd_jobs + arc_jobs + pz_jobs + ck_jobs + mv_jobs + cr_jobs + zp_jobs + ah_jobs + fb_jobs + fg_jobs + pd_jobs
+    files = [(p, r) for p, r in files if not linkdata_jobs(p, r) and p not in paks and p not in trp and p not in uep and p not in bdts and p not in arcs and p not in pkzs and p not in cpks and p not in mvgls and p not in cras and p not in zips and p not in arhs and p not in fbs and p not in forges and p not in pdats and p not in falcom_paths]
     if want is not None: big, files = [j for j in big if j[1] in want], [f for f in files if f[1] in want]
     return big, files
 
@@ -4903,6 +5106,7 @@ def split_tables(results, big, files, dumps, J, common, zdicts, cache, targeted=
     holding = list(dict.fromkeys(rel for rel, uniq, pr, _ in results if (uniq or pr) and rel in scanned))   # the files any shader was found in (DM_SPLIT_FILES), in scan order
     merged, pairs, per_src = merge_results(results, registered_sources()); keys.update(merged)
     del results
+    geo = {(a, b) for a, b, *t in pairs if t == ['geo']}; pairs -= {(a, b, 'geo') for a, b in geo}
     mesh_pairs = {x for x in pairs if x[2:] in (('mesh',), ('task',))}; pairs -= mesh_pairs
     prog = {(a, b) for a, b, *t in pairs if t} - pairs; pairs = {x for x in pairs if len(x) == 2}
     sp, cover = separable_pairs(keys); pairs |= sp
@@ -4944,11 +5148,13 @@ def split_tables(results, big, files, dumps, J, common, zdicts, cache, targeted=
               + ''.join(f'{a}\t{b}\n' for a, b in sorted(pairs)))
     tpso = ('# kind: evidence  supplemental vertex / pixel shader pairs (BAHS program variations and legacy Unity pass-input covers) for vertex output padding and the pipeline prebuild (generated by dm/gfx/tools/shader_split.py, do not edit): vertex key <TAB> pixel key\n'
             + ''.join(f'{a}\t{b}\n' for a, b in sorted(prog - pairs)))
+    tgeo = ('# kind: evidence  vertex / geometry shader pairs within shader variations, for mesh libraries (generated by dm/gfx/tools/shader_split.py, do not edit): vertex key <TAB> geometry key\n'
+            + ''.join(f'{a}\t{b}\n' for a, b in sorted(geo)))
     summary = (f'shaders: {len(rows)} (' + ', '.join(f'{STAGE_NAME[s]} {n}' for s, n in sorted(stat.items())) + '); sources ' + ', '.join(f'{g} {n}' for g, n in per_src.most_common())
                + f'; compute shader answers {len(facts)} rows')
     tfiles = ('# kind: evidence  the RomFS files the split found shaders in, first appearances or not (generated by dm/gfx/tools/shader_split.py with DM_SPLIT_FILES, do not edit): '
               'the targeted split reads these and the files shader_map.tsv names\n' + ''.join(r + '\n' for r in holding))
-    return {'keys': keys, 'order': order, 'rows': rows, 'map': tmap, 'facts': tfacts, 'pairs': tpairs, 'pso': tpso, 'files': tfiles, 'npairs': len(pairs), 'bad': bad, 'summary': summary}
+    return {'keys': keys, 'order': order, 'rows': rows, 'map': tmap, 'facts': tfacts, 'pairs': tpairs, 'pso': tpso, 'geo': tgeo, 'files': tfiles, 'npairs': len(pairs), 'bad': bad, 'summary': summary}
 
 def write_outputs(t, pkg, mapout, factsout, pairsout, psopairsout):
     """The package (each record written as it is made: the package is never in memory whole) and the tables of split_tables"""
@@ -4972,7 +5178,9 @@ def write_outputs(t, pkg, mapout, factsout, pairsout, psopairsout):
         with open(sel, 'w', encoding='utf-8', newline='\n') as f: f.write(''.join(k + '\n' for k in sorted(KEEP)))
     elif os.path.exists(sel): os.unlink(sel)
     if KEEP is not None: print(f'package: the code of {kept:,} of {len(t["rows"]):,} shaders (DM_SPLIT_SELECTED: the profile\'s shader_seen.tsv and their pixel shaders); the others are empty records', flush=True)
-    for path, text in ((mapout, t['map']), (factsout, t['facts']), (pairsout, t['pairs']), (psopairsout, t['pso']), (os.environ.get('DM_SPLIT_FILES'), t['files'])):
+    # beside the pair table: geo_pairs.tsv, every vertex / geometry pair (var_pairs); kept beside the package as pso_pairs.tsv is, a profile does not commit it
+    geoout = os.path.join(os.path.dirname(os.path.abspath(pairsout)), 'geo_pairs.tsv') if pairsout else None
+    for path, text in ((mapout, t['map']), (factsout, t['facts']), (pairsout, t['pairs']), (psopairsout, t['pso']), (geoout, t['geo']), (os.environ.get('DM_SPLIT_FILES'), t['files'])):
         if path:
             with open(path, 'w', encoding='utf-8', newline='\n') as f: f.write(text)   # the same bytes on every system (Windows: no CR LF, no cp1252)
     print(t['summary'] + (f'; variation pairs {t["npairs"]}' if pairsout else ''))

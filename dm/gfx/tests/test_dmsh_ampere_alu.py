@@ -10,6 +10,11 @@ from test_dmsh_ampere_mem import EXIT, Translated, inst
 STORE = (0x000fe8000000c800, 0x0000080609008388)   # STS.U32 [R9 * 16 + 8], R6 (Mario Kart World f94552a2a2bff505): the sink, R9 the thread index
 
 
+# The 64-bit address of storage buffer 0 in R8:R9, as agl's analysis shaders and Bananza's muck normal pass take theirs
+ULDC_SB0 = (0x000fe20000000a00, 0x0000040000047ab9)   # ULDC.64 UR4, c[0][0x10]: storage entry 0 of an NVN2 compute c0 with one storage slot
+MOV_R8_UR4, MOV_R9_UR5 = (0x000fe20008000000, 0x0000000400087c02), (0x000fe20008000000, 0x0000000500097c02)
+
+
 def waiting(i): return (i[0] | 0x3f << 52, i[1])   # the instruction waits on every scoreboard (control bits 116..121): it reads what an S2R before it wrote
 def s2r_tid(rd): return (0x000e260000002100, 0x0000000000007919 | rd << 16)   # S2R Rd, SR_TID.X (Mario Kart World's encoding, write barrier 0)
 
@@ -79,6 +84,26 @@ class HalfFmaAlias(Alu):
                 self.assertNotIn('fma(half(', msl)
 
 
+class HalfRed(Translated):
+    """RED.E.ADD.F16x2.FTZ.RN (0x98e, type 4 at bits 73..75): Donkey Kong Bananza's muck normal pass (be71d8f78b52e62f, e5f7ed151822e560) adds each face normal into its vertices'
+    half4 normal, two halves per word. Dropped with a log line, the normals stayed the zeros the mesh pass writes, and normalizing them made NaN: black blots in the scene.
+    A compare-and-swap loop on the word (InstEmitMemory.cs EmitAtomicAddF16x2). Upstream's GPU checks of the sums (metal_kernel.py) need its Mac compile flags, which this
+    tree's dmsh_chain.py does not have, so they are not taken"""
+    RED = (0x000fe20000000000 | 4 << 9, 0x0000000608ff098e)   # RED.F16x2.FTZ.RN [R8], R6: (control and type, opcode and registers)
+    RED_E_PT = (RED[0] | 1 << 8, RED[1] | 7 << 12)   # RED.E.F16x2.FTZ.RN [R8.64], R6, unpredicated (PT)
+    LDG_R6 = (0x000fe2200c1e1900, 0x0000043f08067981)   # LDG.E R6, [R8.64 + 4]: the value from the word after the sum, so it is not folded
+
+    def test_adds_in_a_loop(self):
+        msl = self.translate(b''.join(inst(*waiting(i)) for i in (s2r_tid(6), s2r_tid(8), s2r_tid(9), self.RED)) + inst(*EXIT))
+        self.assertIn('atomic_compare_exchange_weak_explicit', msl)
+
+    def test_storage_add_is_a_swap_loop(self):   # on storage buffer 0 through its 64-bit address, as the game adds
+        code = b''.join(inst(*i) for i in (ULDC_SB0, MOV_R8_UR4, MOV_R9_UR5, self.LDG_R6)) + inst(*waiting(self.RED_E_PT)) + inst(*EXIT)
+        msl = self.translate(code, nvn2_cs=[0, 1, 0, 0x20, 0])
+        self.assertIn('atomic_compare_exchange_weak_explicit', msl)
+        self.assertNotIn('if (false)', msl)
+
+
 class Vote(Alu):
     """VOTEU (0x886) writes the uniform predicate UPd and leaves the lane predicate of that number alone; VOTE (0x806) writes the lane predicate. nvdisasm reads 0x886 as
     VOTEU.ANY UP0, P0 (CuAssembler's sm_86 records) and NAK encodes it with a uniform destination at 81..84. Yoshi and the Mysterious Book's cbd80cb96ad38a61 votes P0 into
@@ -101,6 +126,35 @@ class Vote(Alu):
 
     def test_vote_writes_the_lane_predicate(self):
         self.assertIn('simd_any', self.kept(self.FSETP, self.VOTE, self.MOV_P0, srcs=(6, 19, 20)))
+
+
+class ImadWideCarry(Alu):
+    """The carry out of IMAD.WIDE's 64-bit addition (Pd at 81..84): UIMAD.WIDE (0x0a5) writes the uniform predicate UPd, as it reads its carry in from one, and leaves the lane
+    predicate of that number alone; IMAD.WIDE (0x025) writes the lane predicate. Like VOTEU (class Vote), the uniform form wrote the lane predicate: UPd stayed unwritten and
+    read false. No game met so far uses the uniform form's carry (Hyrule Warriors: Age of Imprisonment and Ocarina of Time have UIMAD.WIDE only with PT there), so the encodings
+    are built from the fields the translator decodes: form 1 (0x2a5 / 0x225), a 24, b 32, c 64 (the pair c, c + 1), carry in off (bit 74 clear, !PT at 87..90). Upstream
+    seedds/nxnative 48c1154d9 (PR #1548)"""
+    R2UR_4 = (0x000fe200000e0000, 0x00000000130473c2)    # R2UR UR4, R19: uniform sources the translator cannot fold
+    R2UR_5 = (0x000fe200000e0000, 0x00000000140573c2)    # R2UR UR5, R20
+    UIMAD = (0x000fe20007800004, 0x00000005040672a5)     # UIMAD.WIDE.U32 UR6, UP0, UR4, UR5, UR4 (c = UR5:UR4)
+    IMAD = (0x000fe20007800013, 0x00000014130a7225)      # IMAD.WIDE.U32 R10, P0, R19, R20, R19 (c = R20:R19)
+    FSETP = Vote.FSETP                                   # P0 from R19 and R20
+    MOV_P0 = Vote.MOV_P0                                 # @P0 MOV R6, R19: a lane guard
+    UR8_0 = (0x000fe20000000000, 0x0000003f00087c82)     # UMOV UR8, URZ
+    UR8_UP0 = (0x000fe20000000000, 0x0000123400080882)   # @UP0 UMOV UR8, 0x1234: a uniform guard
+    MOV_UR8 = (0x000fe20000000f00, 0x0000000800067c02)   # MOV R6, UR8
+    HIGH = 'mulhi('                                      # the high word of the multiply, which only the carry needs here
+
+    def test_uimad_wide_writes_the_uniform_predicate(self):
+        msl = self.kept(self.R2UR_4, self.R2UR_5, self.UIMAD, self.UR8_0, self.UR8_UP0, self.MOV_UR8, srcs=(19, 20))
+        self.assertIn(self.HIGH, msl)
+        self.assertNotIn('if (false)', msl)   # an unwritten predicate reads false, so the uniform guard never held
+
+    def test_uimad_wide_leaves_the_lane_predicate(self):   # nothing reads UP0: the guard reads the comparison, and the multiply is dead
+        self.assertNotIn(self.HIGH, self.kept(self.FSETP, self.R2UR_4, self.R2UR_5, self.UIMAD, self.MOV_P0, srcs=(6, 19, 20)))
+
+    def test_imad_wide_writes_the_lane_predicate(self):
+        self.assertIn(self.HIGH, self.kept(self.FSETP, self.IMAD, self.MOV_P0, srcs=(6, 19, 20)))
 
 
 if __name__ == '__main__':
