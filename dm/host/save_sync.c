@@ -413,10 +413,9 @@ static int send_save(const char *save, const char *title, const char *cloud) {
     snprintf(tmp, sizeof tmp, "%s.sync-tmp/out", save); snprintf(snap, sizeof snap, "%s/s", tmp);
     snprintf(packed, sizeof packed, "%s/save.dmsync", tmp); snprintf(theirs, sizeof theirs, "%s/cloud.dmsync", tmp);
     if (rm_tree(tmp) || mkdirs(tmp)) { SRED("cannot make %s (errno=%d)", tmp, errno); goto done; }
-    // A clone of the committed folders, taken while no Commit can swap them: the game may commit again while this packs
-    for (int i = 0; i < 2; i++) {
-        char from[PATH_MAX], to[PATH_MAX]; folder_path(save, i, from, sizeof from); folder_path(snap, i, to, sizeof to);
-        if (has_entries(from) && dm_fs_clone_committed(from, to)) { SRED("cloning %s failed (errno=%d)", from, errno); goto done; }
+    if (dm_fs_snapshot_committed(save, snap)) {
+        SRED("snapshotting %s failed (errno=%d): not sent", save, errno);
+        goto done;
     }
     if (ss_pack(snap, title, packed, &mine)) { SRED("packing %s failed (errno=%d)", save, errno); goto done; }
     read_base(save, base);
@@ -692,4 +691,27 @@ __attribute__((weak)) int front_save_sync_store(const char *local, const char *c
     return !r;
 }
 
-__attribute__((weak)) int dm_fs_clone_committed(const char *dir, const char *to) { return plat_clone_tree(dir, to); }
+int ss_snapshot_committed_unlocked(const char *save, const char *snap) {
+    for (int i = 0; i < 2; i++) {
+        char from[PATH_MAX], to[PATH_MAX];
+        int source = snprintf(from, sizeof from, i ? "%s_device" : "%s", save);
+        int target = snprintf(to, sizeof to, i ? "%s_device" : "%s", snap);
+        if (source < 0 || target < 0 || source >= (int)sizeof from || target >= (int)sizeof to) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        char **names;
+        size_t count;
+        if (names_of(from, &names, &count)) {
+            if (errno == ENOENT) continue;
+            return -1;
+        }
+        free_names(names, count);
+        if (count && plat_clone_tree(from, to)) return -1;
+    }
+    return 0;
+}
+
+__attribute__((weak)) int dm_fs_snapshot_committed(const char *save, const char *snap) {
+    return ss_snapshot_committed_unlocked(save, snap);
+}
