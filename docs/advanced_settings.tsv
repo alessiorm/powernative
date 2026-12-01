@@ -60,6 +60,7 @@ DM_DIRTY_BLOCK_AT	developer	Game			text			both
 DM_DIRTY_BLOCK_KB	developer	Game			text			both							
 DM_DIRTY_FAULT_RUN_KB	developer	Game			text			both							
 DM_DISPLAY_NAME	internal	Game			text			both						Mac or iOS only	
+DM_DISPLAY_RES	advanced	Graphics	Docked display tier	A docked Switch 2 title renders at too high a resolution	choice	720p=720;1080p=1080;1440p=1440;2160p=2160	2160	game							
 DM_DKB_PANES	developer	Diagnostics			text			both							
 DM_DRS	developer	Graphics			text			both							
 DM_DRS_BACKOFF	developer	Graphics			text			both							
