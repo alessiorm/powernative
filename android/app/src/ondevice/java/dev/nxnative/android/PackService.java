@@ -1177,9 +1177,13 @@ public final class PackService extends Service {
             Files.createDirectories(dir.toPath());
             File log = new File(dir, "survey.log");
             Files.deleteIfExists(log.toPath());
+            String hooks;
+            try (java.io.InputStream input = getAssets().open("pack/provisional_host_hooks.txt")) {
+                hooks = new String(Streams.readAll(input), StandardCharsets.UTF_8);
+            }
             int rc = PackNative.packRun("scripts/survey_android.py",
                     new String[] {dump.getPath(), "--name=" + args.getString("name", id), "--out", dir.getPath(), "--title", id},
-                    log.getPath(), Map.of("DM_NUP_FD", PickedNup.toolsFd(this, dump, held)));
+                    log.getPath(), Map.of("DM_NUP_FD", PickedNup.toolsFd(this, dump, held), "NX_SURVEY_HOST_HOOKS", hooks));
             replySurvey(reply, rc == 0, new File(dir, rc == 0 ? "survey.md" : "survey.log").getPath());
         } catch (IOException | RuntimeException e) {
             replySurvey(reply, false, e.getMessage());

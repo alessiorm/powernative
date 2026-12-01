@@ -450,7 +450,8 @@ if (nxPackEngine == 'native') {
         preserveFileTimestamps = false
         reproducibleFileOrder = true
     }
-    def hookTable = nxPack.map { it.file('provisional_host_hooks.txt') }
+    def hookRoot = nxPack.map { it.dir('survey-assets') }
+    def hookTable = hookRoot.map { it.file('pack/provisional_host_hooks.txt') }
     def surveyHooks = tasks.register('nxSurveyHooks') {
         def symbols = new File(repo, 'dm/tools/nso_syms.py')
         inputs.file(symbols)
@@ -465,9 +466,9 @@ if (nxPackEngine == 'native') {
             }.result.get().assertNormalExitValue()
         }
     }
+    android.sourceSets.main.assets.srcDir(hookRoot)
+    tasks.named('preBuild') { dependsOn surveyHooks }
     def toolsZip = tasks.register('nxPackTools', Zip) {
-        dependsOn surveyHooks
-        from(hookTable) { into 'dm/tools' }
         from(repo) {
             include 'scripts/*.py', 'dm/tools/*.py', 'dm/games/*.py', 'dm/gfx/nvn/*.h'
             include 'dm/tools/rewriter_equiv/*'   // earlier rewriter files of identical output: their pack keys still count (pack_android.py EQUIV, RewriteKey)

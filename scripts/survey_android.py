@@ -2,6 +2,7 @@
 """Generate a provisional profile from an existing dump without building a host."""
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -30,10 +31,10 @@ def survey(dump, name, work=None, expected_title=None):
     name = re.sub(r'\s+', ' ', name or dump.stem).strip() or title
     work.mkdir(parents=True, exist_ok=True)
     report = work / 'survey.md'
-    hooks = REPO / 'dm/tools/provisional_host_hooks.txt'
+    hooks = os.environ.get('NX_SURVEY_HOST_HOOKS')
     write_profile(work / 'profile' / title, app, {
         'F': facts, 'name': name, 'version': str(version), 'display': '?', 'survey': report.name,
-    }, set(hooks.read_text(encoding='utf-8').splitlines()) if hooks.is_file() else None)
+    }, set(hooks.splitlines()) if hooks is not None else None)
     mods = facts['mods']
     lines = [f'# {name} ({title})', '', f'- Version {version}', f'- DLC packages {len(dlc)}',
              f'- RomFS files {facts["romfs"]["n"]}', '', '| Module | Build ID | Role |', '|---|---|---|']

@@ -1206,7 +1206,7 @@
     <string name="prepare_simulated">" (simulated)"</string>
     <string name="prepare_starting">Starting…</string>
     <string name="prepare_decoder_failed">The game’s decoder could not unpack some shader archives. Tap Retry for another attempt. Details has the decoder error.</string>
-    <string name="prepare_survey">Generate bring-up survey</string>
+    <string name="prepare_survey">Bring-up survey</string>
     <string name="prepare_survey_detail">Write a provisional profile beside the game files.</string>
     <string name="prepare_survey_running">Reading the game files…</string>
     <string name="prepare_survey_done">Bring-up survey ready</string>
