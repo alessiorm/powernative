@@ -1,5 +1,6 @@
 // Ocarina of Time effects off at the source (android/oot_mobilefx.c): nothing changes while DM_OOT_MOBILE_FX is unset, 0 or invalid; bits 1, 2, 4 set their create_<feature> value
 // in the scene config to 0 (and only that one; bit 8, the env cube map, is retired and ignored); repeated builds do not lose the game's value; an unset bit gives it back; another main build does nothing.
+// Bit 16 sets an environment palette's VolumeFogIsEnabled to 0 and its set flag to 1, nothing else; without it, or with an invalid mask, the palette stays.
 #include "../android/oot_mobilefx.c"
 #include <assert.h>
 #include <stdio.h>
@@ -89,15 +90,43 @@ static void cases(void) {
     assert(!memcmp(before, g_cfg, sizeof g_cfg));
 }
 
+static _Alignas(16) unsigned char g_pal[0x300];
+
+static void volfog(void) {
+    g_nmod = 1;
+    strcpy(g_mod[0].name, "main");
+    strcpy(g_mod[0].build_id, OOT_MFX_BUILD);
+    for (unsigned i = 0; i < sizeof g_pal; i++) g_pal[i] = (unsigned char)(i * 3 + 1);
+    g_pal[0x24c] = 1; g_pal[0x264] = 0;
+    unsigned char before[sizeof g_pal];
+    memcpy(before, g_pal, sizeof g_pal);
+    uint64_t r[31] = {0};
+    r[20] = (uintptr_t)g_pal;
+    static const char *own[] = {NULL, "", "0", "7", "15", "32", "0x10x", "-16"};
+    for (unsigned k = 0; k < sizeof own / sizeof *own; k++) { mask(own[k]); callbacks[OBS_OOT_VOLFOG](r, 20); assert(!memcmp(before, g_pal, sizeof g_pal)); }
+    mask("0x17");
+    callbacks[OBS_OOT_VOLFOG](r, 20); callbacks[OBS_OOT_VOLFOG](r, 20);
+    for (unsigned i = 0; i < sizeof g_pal; i++) assert(g_pal[i] == (i == 0x24c ? 0 : i == 0x264 ? 1 : before[i]));
+    memcpy(g_pal, before, sizeof g_pal);
+    r[20] = (uintptr_t)g_pal + 4; callbacks[OBS_OOT_VOLFOG](r, 20);   // unaligned, no register: nothing
+    r[20] = (uintptr_t)g_pal; callbacks[OBS_OOT_VOLFOG](r, 31);
+    assert(!memcmp(before, g_pal, sizeof g_pal));
+}
+
 static void other_build(void) {
     g_nmod = 1;
     strcpy(g_mod[0].name, "main");
     strcpy(g_mod[0].build_id, OOT_MFX_BUILD);
     g_mod[0].build_id[0] = '0';
     make();
-    mask("15");
+    mask("31");
     gate();
     for (int b = 0; b < 4; b++) assert(g_cfg[k_off[b]] == 1);
+    g_pal[0x24c] = 1;
+    uint64_t r[31] = {0};
+    r[20] = (uintptr_t)g_pal;
+    callbacks[OBS_OOT_VOLFOG](r, 20);
+    assert(g_pal[0x24c] == 1);
 }
 
 static int in_child(void (*fn)(void)) {
@@ -109,8 +138,9 @@ static int in_child(void (*fn)(void)) {
 }
 
 int main(void) {
-    assert(callbacks[OBS_OOT_MOBILEFX]);
+    assert(callbacks[OBS_OOT_MOBILEFX] && callbacks[OBS_OOT_VOLFOG]);
     assert(in_child(cases));
+    assert(in_child(volfog));
     assert(in_child(other_build));
     printf("t_oot_mobilefx: ok\n");
     return 0;

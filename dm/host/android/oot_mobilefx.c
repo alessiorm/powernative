@@ -17,6 +17,12 @@
 // Bit 8 (create_env_cube_map) is retired: logged and ignored. Without it the cube map object at pipeline+0x30f0 (pipeline+0x2f00 is main+0x9aa980's x0, main+0xc5ce88;
 // main+0xc3e630 stores at +0x1f0) stays null, and 23 of its 55 readers in the game's code use it unchecked: the phone crashed in the scene build at main+0xdbdbb8
 // (`ldr w21,[x8,#0x2c8]`, x8 = [pipeline+0x30f0] + 0x848 or 0 from main+0xdbaf18). Its cost is throttled on the host instead (DM_VK_PASS_EVERY_KEY on the capture passes).
+// Bit 16 turns the volume fog off (the froxel computes 9ed48d1011f1b48b and 5b2bb0924ecc403b, ~1 ms a frame by the 25.11. skip run). It is a field of the environment palette
+// (game::wm::ResEnvPalette), not a create_<feature>: the palette's field visitor main+0x3432160 (x0 the palette, x1 the visitor; one call per field with its name) names
+// VolumeFogIsEnabled with its value byte at +0x24c and its set flag at +0x264 (a getter takes the value when the flag is set, else asks the parent palette). A second gate
+// (OBS_OOT_VOLFOG) on that visitor's epilogue (main+0x3434138, `ldp x20,x19,[sp,#0x90]`, every path; x20 the palette) sets value 0 and flag 1 after the game's data
+// has filled them, on every palette the visitor fills. Open: the runtime reader of the field was not found on the PC (registry access by type), so that this stops the
+// froxel computes and their composite is unproven; the host-level fallback is DM_VK_DISPATCH_SKIP_KEY on the two keys. Unset again: the game's value at the next load.
 // A per-game rule: the host sees only passes and dispatches, not which feature they belong to; the offsets and the gate are this build's.
 #include "hle.h"
 #include "dm.h"
@@ -27,25 +33,25 @@
 #include <string.h>
 
 #define OOT_MFX_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
-enum { PIPE_CONFIG = 0x168, CREATE_VALUE = 0x9e0, MFX_BITS = 3, MFX_RETIRED = 8, MFX_NSEEN = 8 };
+enum { PIPE_CONFIG = 0x168, CREATE_VALUE = 0x9e0, MFX_BITS = 3, MFX_RETIRED = 8, MFX_NSEEN = 8, MFX_VOLFOG = 16, PAL_FOG = 0x24c, PAL_FOG_SET = 0x264 };
 static const struct { int index; const char *name; } k_fx[MFX_BITS] = {   // index in the feature table
     {15, "ssocclusion"}, {36, "occluded_effect"}, {35, "bloom"}};
 
 typedef struct { uint64_t cfg; unsigned cleared; uint8_t orig[MFX_BITS]; } mfx_seen_t;   // configs whose values we set to 0, and the game's
 static mfx_seen_t g_seen[MFX_NSEEN];
-static unsigned g_seen_next, g_logged;
+static unsigned g_seen_next, g_logged, g_fog_logged;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_build_ok = -1;   // under g_lock
 
-// The mask: 0 unset or empty; decimal or 0x hex up to 15; anything else 0, logged
+// The mask: 0 unset or empty; decimal or 0x hex up to 31; anything else 0, logged. Bits 1, 2, 4 and 16 (8 retired)
 static unsigned mfx_mask(void) {
     const char *e = getenv("DM_OOT_MOBILE_FX");
     if (!e || !*e) return 0;
     char *end;
     unsigned long v = strtoul(e, &end, 0);
-    if (*end || v > 15 || e[0] == '-') { LOG("[RED] oot mobile fx: DM_OOT_MOBILE_FX=%s is not 0..15; the game's effects", e); return 0; }
+    if (*end || v > 31 || e[0] == '-') { LOG("[RED] oot mobile fx: DM_OOT_MOBILE_FX=%s is not 0..31; the game's effects", e); return 0; }
     if (v & MFX_RETIRED) LOG("[RED] oot mobile fx: bit 8 (env cube map) is retired (the game crashes without the cube map); ignored");
-    return (unsigned)v & ((1u << MFX_BITS) - 1);
+    return (unsigned)v & (((1u << MFX_BITS) - 1) | MFX_VOLFOG);
 }
 
 static mfx_seen_t *seen(uint64_t cfg, int add) {
@@ -71,6 +77,7 @@ static void oot_mobilefx_gate(uint64_t *r, int param) {
         unsigned mask = mfx_mask();
         mfx_seen_t *s = seen(cfg, mask != 0);
         char line[160] = "";
+        mask &= (1u << MFX_BITS) - 1;   // (bit 16 is the palette gate's)
         for (int b = 0; b < MFX_BITS; b++) {
             uint8_t *v = (uint8_t *)(uintptr_t)(cfg + CREATE_VALUE + 0x20 * k_fx[b].index);
             if (mask >> b & 1) {
@@ -88,4 +95,26 @@ static void oot_mobilefx_gate(uint64_t *r, int param) {
     pthread_mutex_unlock(&g_lock);
 }
 
-__attribute__((constructor)) static void oot_mobilefx_attach(void) { gate_obs_set(OBS_OOT_MOBILEFX, oot_mobilefx_gate); }
+// Bit 16: an environment palette's fields are filled (main+0x3434138; the palette in the register of the parameter)
+static void oot_volfog_gate(uint64_t *r, int param) {
+    int reg = param & 31;
+    const char *e = getenv("DM_OOT_MOBILE_FX");   // (quietly: the scene config's gate logs a bad value)
+    char *end;
+    unsigned long m = e && *e && e[0] != '-' ? strtoul(e, &end, 0) : 0;
+    if (reg > 28 || !e || !*e || *end || m > 31 || !(m & MFX_VOLFOG)) return;
+    pthread_mutex_lock(&g_lock);
+    if (g_build_ok < 0) {
+        g_build_ok = !strcmp(dm_main_build(), OOT_MFX_BUILD);
+        if (!g_build_ok) LOG("[RED] oot mobile fx: the gate ran outside main %s; the game's effects", OOT_MFX_BUILD);
+    }
+    uint64_t pal = r[reg];
+    if (g_build_ok && pal && !(pal & 7)) {
+        uint8_t *v = (uint8_t *)(uintptr_t)(pal + PAL_FOG), *set = (uint8_t *)(uintptr_t)(pal + PAL_FOG_SET);
+        if (g_fog_logged < 4) { g_fog_logged++; LOG("oot mobile fx: DM_OOT_MOBILE_FX bit 16, env palette volume fog %d (set %d) -> 0", *v, *set); }
+        *v = 0;
+        *set = 1;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+__attribute__((constructor)) static void oot_mobilefx_attach(void) { gate_obs_set(OBS_OOT_MOBILEFX, oot_mobilefx_gate); gate_obs_set(OBS_OOT_VOLFOG, oot_volfog_gate); }

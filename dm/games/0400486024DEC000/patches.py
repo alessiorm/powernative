@@ -82,6 +82,13 @@ _OOT_LINKFADE = 43   # OBS_OOT_LINKFADE in dm/host/dm.h
 OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
     (0x2d769c0, _OOT_LINKFADE | 20 << 8, 'a9484ff4', 'camera parameters field visitor epilogue (ldp x20,x19,[sp,#0x80]); x20 the parameter object'))
 
+# v131072 main: the volume fog off at the source (DM_OOT_MOBILE_FX bit 16; dm/host/android/oot_mobilefx.c, MIT). One observation gate on the epilogue of the environment
+# palette's field visitor (main+0x3432160, every path passes main+0x3434138), after the game's data has filled VolumeFogIsEnabled (+0x24c, set flag +0x264); x20 the palette.
+# The callback sets the value to 0 and the flag to 1 and does nothing while bit 16 is unset
+_OOT_VOLFOG = 44   # OBS_OOT_VOLFOG in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
+    (0x3434138, _OOT_VOLFOG | 20 << 8, 'a9494ff4', 'env palette field visitor epilogue (ldp x20,x19,[sp,#0x90]); x20 the palette'))
+
 from nso_asm import ADRP, B
 
 # The game's frame ratio. Once a frame the function at main+0x6e6be0 (v131072) divides its base rate (60.0, or 30.0 while bit 0 of [x21+0x24f] is set) by the int frame rate at
