@@ -481,6 +481,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Found on:** [The Legend of Zelda: Link's Awakening](../../dm/games/01006BB00C6F0000/README.md).
 - **Check:** `t_hid` (a change of operation mode signals No1's and Handheld's events).
 
+### Rotate sideways single Joy-Con fallback axes
+
+- **Symptom:** A whole controller shown as a sideways Joy-Con sends the stick in the wrong direction.
+- **Cause:** The hold orientation was recorded without converting the axes to the Joy-Con frame.
+- **Fix:** Apply the inverse rotation for each side so the game’s rotation restores the intended direction.
+- **Found on:** Upstream nxnative. [`145a51ae5`](https://github.com/seedds/nxnative/commit/145a51ae5)
+
 ### A game that takes no full-key controller
 
 - **Symptom:** docked (and for players 2 to 8), the game ignores the controller and the keyboard: it opens the controller applet again and again, or waits at its title.
