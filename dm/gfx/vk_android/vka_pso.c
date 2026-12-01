@@ -12,7 +12,7 @@
 #include "vka_pworder.h"
 #include "vka_psogate.h"
 #include "vka_pwbusy.h"
-#include "vk_prewarm_seed.h"   // the profile's seed list (dm/games/<id>/vk_prewarm.bin; dm/games/game.py seed): dm_vk_prewarm_seed, dm_vk_prewarm_seed_len (0: none)
+#include "vk_prewarm_seed.h"   // captured Vulkan pipelines and imported compute keys (dm/games/game.py seed)
 #include "../nvn/nvn_mtl.h"
 #include <stdlib.h>
 #include <string.h>
@@ -1205,10 +1205,21 @@ static void pw_load(void) {
         if (seed < 0) VRED("prewarm seed of the profile (vk_prewarm.bin, %u bytes): %s, not used: dm/tools/vk_prewarm.py makes it again from a run of this host", (unsigned)dm_vk_prewarm_seed_len, sw);
         else { g_pw_seed_n = (uint32_t)seed; if (seed) g_pw_dirty = 1; }   // (kept in this device's list from now on: the next save writes them)
     }
+    if (dm_vk_prewarm_compute_count && VKA_ENV("DM_VK_PREWARM_SEED", 1)) {
+        uint32_t took = 0, missing = 0;
+        for (size_t i = 0; i < dm_vk_prewarm_compute_count; i++) {
+            uint64_t key = dm_vk_prewarm_compute[i];
+            if (!vka_shader_lib_has(key)) { missing++; continue; }
+            pwrec r = {.kind = VKA_PW_CS, .key = {key}};
+            if (pw_set_add(vka_pw_hash(&r, ""))) { pw_append(&r, ""); took++; }
+        }
+        if (took) { g_pw_seed_n += took; g_pw_dirty = 1; }
+        VLOG("prewarm compute seed: %u added, %u absent from the Vulkan shader library", took, missing);
+    }
     g_pw_load = malloc(g_pw_len ? g_pw_len : 1); if (g_pw_load) { memcpy(g_pw_load, g_pw_buf, g_pw_len); g_pw_load_len = g_pw_len; g_pw_load_n = g_pw_n; }
     pthread_mutex_unlock(&g_pw_mu);
-    VLOG("prewarm list %s: %u pipeline keys (%d of earlier runs on this device, %d more from the profile's seed list%s)", g_pw_path, g_pw_load_n, own > 0 ? own : 0, seed > 0 ? seed : 0,
-         !dm_vk_prewarm_seed_len ? ": the profile has none" : seed < 0 ? ": not used" : "");
+    VLOG("prewarm list %s: %u pipeline keys (%d of earlier runs on this device, %u more from the profile's seed lists%s)", g_pw_path, g_pw_load_n, own > 0 ? own : 0, g_pw_seed_n,
+         !(dm_vk_prewarm_seed_len || dm_vk_prewarm_compute_count) ? ": the profile has none" : !g_pw_seed_n && seed < 0 ? ": none added" : "");
 }
 static int pw_save(void) {   // the saver thread or a forced save: the list when it changed; -1 = not written
     if (!g_pw_path[0]) return 0;
@@ -1302,7 +1313,7 @@ static void pw_run_record(size_t off, int order, int me) {
     vka_shader *sh[VKA_NSTAGE]; memset(sh, 0, sizeof sh); int bad = !vka_pw_rec_ok(&r, kb);
     if (bad) {}
     else if (!V.memu && pw_memu_rec(&r)) return;   // (mesh draws native here: a run through compute's compute forms and vertex pipelines are not made, the record kept)
-    else if (r.kind == VKA_PW_CS) { if (!(sh[5] = vka_shader_by_key(r.key[0]))) bad = 1; }
+    else if (r.kind == VKA_PW_CS) { sh[5] = vka_shader_by_key(r.key[0]); if (!sh[5] || sh[5]->e->stage != DMSH_VK_STAGE_CS) bad = 1; }
     else if (r.kind == VKA_PW_MESH && V.memu) return;   // (mesh draws through compute: no mesh pipeline, the record kept; their compute forms and vertex pipelines have records of their own)
     else if (r.kind == VKA_PW_MESH) {   // the frame path's stages of a mesh draw (vka_draw.c): task 6, mesh 7, fragment 1
         if (!(sh[7] = vka_shader_by_key(r.key[0])) || !(sh[1] = vka_shader_by_key(r.key[1])) || (r.key[2] && !(sh[6] = vka_shader_by_key(r.key[2])))) bad = 1;
