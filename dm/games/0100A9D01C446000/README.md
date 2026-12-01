@@ -89,3 +89,7 @@ General host changes first needed here; each applies to every game:
 - 60 fps on the iPhone: held for 3 minutes in an iPhone log of 2026-10-23 (GPU 13–15 ms mid-session, compile hitches up to 0.66 s). The same log had red lines for 7 point-light geometry shaders (missing shadows) and 1 texture type mismatch.
 - 62 of the 63 geometry shaders do not build, so point light shadows are not drawn.
 - `ue_texture_pool` on the iPhone: whether 1000 MB (or a smaller pool that still keeps the detail) fits its memory.
+
+## Additional registered builds
+
+Registered 1.0.0, 1.1.0 using the public Peanuts profile. These are build registrations. The existing shader tables cover 1.2.0; shader coverage for the earlier updates remains open. [Source profile](https://github.com/igawa6/peanuts-native/blob/eb40bc6/dm/games/0100A9D01C446000/game.tsv)

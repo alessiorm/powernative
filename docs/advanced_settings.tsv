@@ -694,6 +694,7 @@ DM_VK_ONE_LANE	developer	Graphics			text		The game profile's one-lane shaders wi
 DM_VK_ONE_LANE_BASE	developer	Graphics			text			both							
 DM_VK_OQ_SPLIT_EVERY	developer	Diagnostics			text			both							
 DM_VK_OQ_SPLIT_PASS	developer	Diagnostics			text		1 with Qualcomm's driver when the game profile asks for it, 0 otherwise	both							
+DM_VK_OQ_STOP	developer	Graphics			text		1 when the game profile asks for it (occlusion_stop), 0 otherwise	both							
 DM_VK_OVERLAY	developer	Graphics			text			both							
 DM_VK_PACE_LOG	developer	Diagnostics			text			both							
 DM_VK_PACE_PROF	developer	Diagnostics			text			both							
@@ -758,6 +759,7 @@ DM_VK_PUSH_DELTA	developer	Diagnostics			text			both
 DM_VK_QS_TRACE	developer	Diagnostics			text			both							
 DM_VK_QS_TRACE_DUMP	developer	Diagnostics			text			both							
 DM_VK_QUAD_IND	developer	Graphics			text			both							
+DM_VK_QUAD_SHUFFLE	developer	Graphics			text			both							
 DM_VK_RAM_SAVER	developer	Memory			text			both							
 DM_VK_RANGE_WATCH	developer	Diagnostics			text			both							
 DM_VK_RANGE_WATCH_FRAMES	developer	Diagnostics			text			both							

@@ -18,6 +18,22 @@
 - **Found on:** [PARANORMASIGHT: The Mermaid's Curse](https://github.com/seedds/nxnative/commit/25322e115).
 - **Check:** `test_unity_text_glslc.py` checks shader extraction from a prefixed bundle with trailing padding and rejects incidental or truncated headers.
 
+### Maxwell multiply-zero and branch elimination
+
+- **Symptom:** Maxwell FMUL or FFMA with `.FMZ` can propagate NaN from zero times infinity. A branch that skips an assignment can lose its condition when the target merges different values.
+- **Cause:** the translator did not emit Maxwell's zero-factor path and could treat the two branch paths as interchangeable before lowering their phi values.
+- **Fix:** retain the `.FMZ` zero-factor selection with its flush-to-zero behavior. Preserve branches whose paths supply different inputs to a phi.
+- **Check:** the SPIR-V fixtures cover nine multiply/FMA forms and three branch layouts in normal and debug modes.
+- **Found on:** upstream [FMZ](https://github.com/seedds/nxnative/commit/a167b5ecb) and [branch](https://github.com/seedds/nxnative/commit/b1c871552) regressions.
+
+### Vulkan lowering of HMMA with translator hints
+
+- **Symptom:** a translator update can leave the generic HMMA helper active in the Android Vulkan library, increasing scratch traffic.
+- **Cause:** the Vulkan lowering recognized the legacy 11-parameter helper. Later translators append hints for Metal before the final output pointer.
+- **Fix:** accept the validated 18- and 20-parameter helper shapes when their bodies do not reference the hints. Preserve the first ten inputs and final output pointer when lowering each call. Late MOVM lowering also runs without an instruction-decoding context. It takes the subgroup width explicitly so a 64-lane subgroup keeps each transpose within its own 32-lane warp.
+- **Check:** the synthetic Ampere LDSM, MOVM and dependent HMMA fixture translates to two calls. Android lowering removes both, and the resulting module passes `spirv-val`.
+- **Found on:** the [upstream NDSR HMMA change](https://github.com/seedds/nxnative/commit/b51e9cb42), and [Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) on Android.
+
 ### Archive formats and tessellation used by Switch games (Android)
 
 - **Symptom:** A shader split finds no programs in a contributing archive, or the Vulkan replay skips a draw whose primitive is a tessellation patch.
@@ -1635,6 +1651,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Cause:** the Vulkan shader library is built for 64-lane subgroups (ballots and shuffles split into 32-lane halves: right on 32 or 64 lanes). Mesa Turnip on the Adreno 840 reports a subgroup size of 128 (64-128) with subgroup operations in every stage, and runs the modules at up to 128 lanes unless a pipeline pins the size; Qualcomm's driver reports 64 (64-64) and has subgroup operations only in fragment and compute shaders. Pinning alone is not enough on Turnip: T30 (PurpleVK, Mesa 26.3) lets every stage pin, and with the geometry stage pinned to 64 the walls stayed black (DKB's terrain culling geometry shader `5d537f7630ec3671` uses subgroup operations); pinned in all stages but geometry they are right. Eden also leaves the geometry stage out of Turnip's subgroup stages.
 - **Fix:** general, in the replay (`sg_plan` in `dm/gfx/vk_android/vka_shader.c`, `vka_pso.c`): per stage, for the shaders that use subgroup operations: no subgroup operations in the stage on this device, or a subgroup size that is wrong for the library or varies and cannot be pinned, = the module rewritten as one-invocation subgroups (`vka_spv_subgroup_single`, as for Qualcomm's vertex and geometry stages); a varying size the stage may pin (`subgroupSizeControl`, `requiredSubgroupSizeStages`) = `VkPipelineShaderStageRequiredSubgroupSizeCreateInfo` with the library's size (64, else 32) on its graphics and compute pipelines; the device's fixed size, right for the library = as built. On `VK_DRIVER_ID_MESA_TURNIP` the geometry stage counts as one without subgroup operations (a driver rule: `DM_VK_SUBGROUP_GS=1` restores the device's answer). `DM_VK_SUBGROUP_PIN` (restart): 0 = no pinning, 1 = every stage the device lets pin (default), otherwise a `VkShaderStageFlags` mask. The log line `[vk] subgroup shaders (built for 64 lanes; the device's 128, 64-128, pinnable in 0x30, pinned in 0x30): vertex one lane, ..., fragment pinned 64, compute pinned 64` says what each stage got. Qualcomm's driver is unchanged (fragment and compute as built).
 - **Found on:** [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md) on the Honor PNM-N49 with Mainline Turnip v32 and T30 (android/README.md "Custom GPU drivers").
+
+### A pixel shader's derivative shuffles without its helper invocations (Android)
+
+- **Symptom:** (Android, Turnip) one pixel of each 2x2 quad along every triangle edge comes out wrong, as dotted lines that draw a mesh's triangles over its surface (Orbitals: its pipes and rocks "showing their polygons", white dots in the G-buffer's base colour). Mip level, filtering and the textures' content change nothing; the normals are clean.
+- **Cause:** Maxwell takes a pixel shader's derivatives by exchanging values within the 2x2 quad (`SHFL.BFLY` by 1 and 2), and the translator emits that as `OpGroupNonUniformShuffle` at index lane ^ 1 / lane ^ 2 (through its shuffle helper). Vulkan has helper invocations (the quad's pixels outside the primitive) take part in quad operations, not in the other subgroup operations: Turnip leaves them out of a shuffle, so a pixel whose partner is a helper reads an undefined value. In a quad the triangle covers whole, every partner is real, hence only the edges.
+- **Fix:** general, in the replay: a pixel shader's scalar shuffles read their value through `OpGroupNonUniformQuadBroadcast` when the index lies in the reader's quad ((index ^ lane) < 4; quad index index & 3), and keep the shuffle for any other index (`vka_spv_quad_shuffle` in `dm/gfx/vk_android/vka_spvpatch.c`, applied at module creation by `vka_shader.c` `quad_shuffle` where the device has quad operations in the fragment stage; test `t_android_spvpatch.c`). No library rebuild. `DM_VK_QUAD_SHUFFLE=0` (restart) leaves the modules as built.
+- **Check:** Orbitals on the AYN Thor (Turnip T30): in the replay of a capture of its first room, the dots in the pipes' base colour 4,576 → 0 (the same shuffles turned into quad swaps by hand removed them first, before the general rewrite); in the game, the ceiling pipes at the start of play clean, frame time as before (53-57 ms).
+- **Found on:** [Orbitals](../../dm/games/040032B023CA4000/README.md#found-on-this-game).
 
 ### Warp gathers of the Ampere tensor instructions in a 64-lane subgroup
 

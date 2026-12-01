@@ -68,3 +68,7 @@ General changes first needed here; each applies to every game:
 - Past the tutorial's first steps: the rest of the tutorial, the episodes, other stages and characters, the add-on characters.
 - Speed at 60 and 120 judged by eye in the tutorial battle only; not compared over the same inputs at both rates.
 - No IPA built, nothing run on an iPhone.
+
+## Additional registered builds
+
+Registered 1.0.0 using the public Peanuts profile. The profile includes the corresponding public Peanuts shader tables. The added builds await Banana Native Android playback checks. [Source profile](https://github.com/igawa6/peanuts-native/blob/eb40bc6/dm/games/010035F022078000/game.tsv)

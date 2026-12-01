@@ -72,3 +72,7 @@ General changes first needed here; each applies to every game on the same path:
 - **iPhone:** 1.8e.50bc ran on an iPhone 17 Pro (A19 Pro) on 2026-11-21 for 4 minutes (contributor report, upstream [PR #3234](https://github.com/seedds/nxnative/pull/3234)), with Increased Memory Limit but not the extended-virtual-addressing entitlement, MetalFX upscaling and no `[RED]` lines: frame time p50 16.7 ms and p95 about 30 ms (56–58 fps); resident 3.6 GB, GPU allocated 2.2 GB; the application pool 3.21 GB and the alias region mapped up to +4.00 GB of its 5.25 GB, so the 7 GB block fit. Open: the frames at about 30 ms; a whole match, and memory over one, are untested on the phone.
 - **Gameplay:** a whole match, its result screens, other modes (Career, Ultimate Team offline parts, Tournaments), other stadiums and weather, local multiplayer and other languages are untested.
 - Online play needs EA's servers: offline only.
+
+## Additional registered builds
+
+Registered 1.8d.6523, 1.8d.f570 using the public Peanuts profile. The profile includes the corresponding public Peanuts shader tables. The added builds await Banana Native Android playback checks. [Source profile](https://github.com/igawa6/peanuts-native/blob/eb40bc6/dm/games/0100C49025D3E000/game.tsv)

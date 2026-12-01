@@ -4,6 +4,8 @@ fragments, spirv-val of the result, a helper of another shape left alone, and on
 body on four dependent calls, and against the CPU reference of PTX mma.m16n8k16 (test_dmsh_hmma.py's runner) on one."""
 from pathlib import Path
 import shutil
+import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -198,6 +200,44 @@ class HmmaLdsOnGpu(unittest.TestCase):
             r = subprocess.run([str(self.tool(d, 'run', test_dmsh_hmma.RUNNER)), str(self.metallib(d, 'lds', m.data()))], capture_output=True, text=True)
             if r.returncode == 2: self.skipTest(r.stdout.strip())
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+
+
+
+@unittest.skipUnless(os.environ.get('DMSH_TEST_XLATE'), 'set DMSH_TEST_XLATE to the offline translator')
+class TranslatorHmma(unittest.TestCase):
+    def test_gathered_tensor_arguments_preserve_android_lowering(self):
+        from test_dmsh_maxwell_fmz import translate
+
+        # Lane-varying LDSM row addresses feed two dependent HMMA operations.
+        instructions = (
+            (0x000e260000002100, 0x0000000000097919),  # S2R R9, SR_TID.X
+            (0x000fe200078e02ff, 0x0000000909027224),  # IMAD R2, R9, R9, RZ
+            (0x000fe200078e02ff, 0x0000001002027824),  # IMAD R2, R2, 16, RZ
+            (0x000e220000000200, 0x000000000224783b),  # LDSM.16.M88.4 R36, [R2]
+            (0x0000000000000000, 0x000000002404723a),  # MOVM.16.MT88 R4, R36
+            (0x0000000000000000, 0x000000002505723a),  # MOVM.16.MT88 R5, R37
+            (0x041ff000000008ff, 0x00000004242e723c),  # HMMA R46, R36, R4, RZ
+            (0x000fe2000000082e, 0x00000006242e723c),  # HMMA R46, R36, R6, R46
+            (0x000fe8000000c800, 0x0000082e09008388),  # STS R46
+            (0x000fe8000000c800, 0x00000c2f09008388),  # STS R47
+        )
+        binary = b''.join(struct.pack('<QQ', lo, hi | 0x3f << 52) for hi, lo in instructions)
+        binary += struct.pack('<QQ', 0x000000000000794d, 0x000fea0003800000)
+        data = translate(self, binary, arch='sm86', nvn2_cs=[0, 0, 3, 0x40, 0], subgroup_size=64)
+        module = spv.Module(data)
+        helper = spv.functions_named(module)[spv.HMMA_NAME]
+        calls = [x for x in module.ins if x[0] & 0xffff == spv.OP_FUNCTION_CALL and x[3] == helper]
+        self.assertEqual([len(x) - 4 for x in calls], [20, 20])
+        self.assertEqual(spv.hmma_lds(module), 2)
+        self.assertNotIn(spv.HMMA_NAME, spv.functions_named(module))
+        if validator := shutil.which('spirv-val'):
+            with tempfile.TemporaryDirectory() as temporary:
+                path = Path(temporary) / 'hmma.spv'
+                path.write_bytes(module.data())
+                result = subprocess.run([validator, '--target-env', 'vulkan1.2', str(path)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == '__main__':

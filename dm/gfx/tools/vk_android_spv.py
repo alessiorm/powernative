@@ -2207,7 +2207,7 @@ def promote_locals(m):
 
 
 def hmma_helper(m):
-    """The translator's HMMA.16816 helper (HelperFunctionManager.GenerateHmma16816F16) when it has the translator's shape: 11 pointer arguments, one block, 8 + 64 accesses
+    """The translator's HMMA.16816 helper (HelperFunctionManager.GenerateHmma16816F16) when it has the translator's shape: 11, 18 or 20 pointer arguments, one block, 8 + 64 accesses
     of one Workgroup array of u32 used by nothing else, two subgroup barriers → {fid, i32, u32, scratch, barrier}, else None"""
     fid = functions_named(m).get(HMMA_NAME)
     if fid is None: return None
@@ -2215,8 +2215,12 @@ def hmma_helper(m):
     i32 = m.ins[a][1]
     if m.int_type(i32) != (32, 1): return None
     params = [x for x in m.ins[a + 1:e] if x[0] & 0xffff == OP_FUNCTION_PARAMETER]
-    if len(params) != 11 or any(m.types.get(p[1], [0, 0, 0, 0])[2:4] != [SC_FUNCTION, i32] for p in params): return None
+    if len(params) not in (11, 18, 20) or any(m.types.get(p[1], [0, 0, 0, 0])[2:4] != [SC_FUNCTION, i32] for p in params): return None
     body = m.ins[a + 1 + len(params):e]
+    # The extra inputs carry Metal rewrite hints. They can only be discarded
+    # when the SPIR-V helper body never references them.
+    hints = {p[2] for p in params[10:-1]}
+    if hints and any(hints.intersection(x[1:]) for x in body): return None
     if sum(1 for x in body if x[0] & 0xffff == OP_LABEL) != 1: return None
     chains = [x for x in body if x[0] & 0xffff in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN)]
     if len(chains) != 8 + 64 or len({x[3] for x in chains}) != 1: return None
@@ -2269,7 +2273,7 @@ def hmma_lds(m, keep=None):
     CU = {v: m.add_const(u32, v) for v in (0, 1)}
     m.index()
     calls = 0
-    def tile_keys(x, V):   # [OpFunctionCall, i32, result, fid, lane, base, a0..a3, b0, b1, c0, c1, d1 (out)] → its A and B tiles' keys
+    def tile_keys(x, V):   # [OpFunctionCall, i32, result, fid, lane, base, a0..a3, b0, b1, c0, c1, optional hints, d1 (out)] → its A and B tiles' keys
         key = [V.key_of_var(p) for p in x[4:14]]
         return ('A', *key[:6]), ('B', *key[:2], *key[6:8])
     for f in [x[2] for x in m.ins if x[0] & 0xffff == OP_FUNCTION and x[2] != fid]:
@@ -2277,7 +2281,7 @@ def hmma_lds(m, keep=None):
         seq = []; V = BlockValues(m)   # the tiles of each call in order (the value numbers as the lowering below sees them: its D1 store is a new value)
         for x in m.ins[a:e + 1]:
             if x[0] & 0xffff == OP_FUNCTION_CALL and x[3] == fid:
-                seq.append(tile_keys(x, V)); V.see([3 << 16 | OP_STORE, x[14], ('d1', len(seq))])
+                seq.append(tile_keys(x, V)); V.see([3 << 16 | OP_STORE, x[-1], ('d1', len(seq))])
             else: V.see(x)
         uses = {}   # tile → the call numbers (in this function's order) that take it; a block's tiles never match another block's (BlockValues)
         for i, ks in enumerate(seq):
@@ -2294,7 +2298,7 @@ def hmma_lds(m, keep=None):
             op = x[0] & 0xffff
             if op == OP_LABEL: cache = {}
             if not (op == OP_FUNCTION_CALL and x[3] == fid): V.see(x); out.append(x); continue
-            args = x[4:15]
+            args = [*x[4:14], x[-1]]
             kA, kB = seq[ci]
             need = [q for q in (kA, kB) if q not in cache]
             if need:
