@@ -52,7 +52,7 @@ final class BcatUi {
                     } else {
                         a.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_DIR);
                     }
-                }).setNegativeButton("Cancel", null).show();
+                }).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
     }
 
     static boolean documentResult(MainActivity a, int request, Uri doc) {

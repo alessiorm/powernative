@@ -822,6 +822,7 @@
     <string name="home_shaders_need_one_update">Шейдерам потрібне разове оновлення</string>
     <string name="home_other_pack_has_shaders">Інший пак має шейдери</string>
     <string name="home_other_pack_has_shaders_message">Пак цієї картки не має шейдерів для цієї версії застосунку. Інший пак %1$s їх має. Використати той пак для цієї картки?</string>
+    <string name="home_other_pack_details">Поточний пакет: %1$s\nІнший пакет: %2$s</string>
     <string name="home_use_that_pack">Використати той пак</string>
     <string name="home_nup">" (.nup)"</string>
     <string name="game_applies_from_the_next_frame">Застосовується з наступного кадру, зберігається для цієї гри (той самий параметр, що й Налаштування гри › Апскейлер).</string>
@@ -1470,4 +1471,30 @@
     <string name="games_folders_cannot_read">Зараз не вдається прочитати %1$s. Можливо, її переміщено чи видалено, або дозвіл відкликано. Вилучіть її в Налаштування › Папки й додайте знову.</string>
     <string name="games_folders_dump_needs_access">%1$s — тека дампу: застосунок читає її за шляхом, а для цього потрібен доступ до всіх файлів.</string>
     <string name="games_folders_hint">Файл .nup, .nsp або .nx — це гра, як і тека дампу; оновлення або DLC поруч зі своєю грою належить до цієї гри. Застосунок переглядає ці теки, коли додано нову, під час кожного запуску та за командою «Шукати нові ігри» й додає ігри, які ще не мають картки (під час запуску лише нові або змінені файли, тож вилучена картка не повертається). Він ніколи не вилучає картку.</string>
+    <string name="game_amiibo_scan">Сканувати amiibo…</string>
+    <string name="game_amiibo_remove">Вилучити amiibo</string>
+    <string name="game_amiibo_picker_missing">Немає доступного вибору файлів.</string>
+    <string name="game_amiibo_scanned">Amiibo розміщено на зчитувачі.</string>
+    <string name="game_amiibo_bad_file">Вибраний файл не є придатним дампом amiibo.</string>
+    <string name="game_amiibo_busy">Вилучіть активний amiibo перед скануванням іншого.</string>
+    <string name="game_amiibo_not_ready">Зчитувач amiibo у грі недоступний.</string>
+    <string name="bcat_import">Імпортувати BCAT…</string>
+    <string name="bcat_next_launch">Кеш доставки для наступного запуску</string>
+    <string name="bcat_busy">Триває імпорт BCAT для %1$s.</string>
+    <string name="bcat_launch_busy">Триває імпорт BCAT. Дочекайтеся завершення і запустіть знову.</string>
+    <string name="bcat_stop">Зупиніть %1$s перед імпортом BCAT.</string>
+    <string name="bcat_gift_file">Файл ZIP, %1$s або необроблений wonder card</string>
+    <string name="bcat_zip">Файл ZIP</string>
+    <string name="bcat_gift_folder">Тека BCAT або %1$s</string>
+    <string name="bcat_event_folder">Тека BCAT, %1$s або EventsGallery</string>
+    <string name="bcat_folder">Тека BCAT</string>
+    <string name="bcat_importing">Імпортування BCAT…</string>
+    <string name="bcat_imported">BCAT імпортовано</string>
+    <string name="bcat_failed">Не вдалося імпортувати BCAT.\n\n%1$s</string>
+    <plurals name="bcat_import_count">
+        <item quantity="one">%d файл буде доступний під час наступного запуску.</item>
+        <item quantity="few">%d файли будуть доступні під час наступного запуску.</item>
+        <item quantity="many">%d файлів будуть доступні під час наступного запуску.</item>
+        <item quantity="other">%d файлу буде доступно під час наступного запуску.</item>
+    </plurals>
 </resources>

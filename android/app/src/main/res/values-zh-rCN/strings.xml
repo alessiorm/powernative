@@ -807,6 +807,7 @@
     <string name="home_shaders_need_one_update">着色器需要更新一次</string>
     <string name="home_other_pack_has_shaders">另一个游戏包有着色器</string>
     <string name="home_other_pack_has_shaders_message">此卡片使用的游戏包没有适用于此版本应用的着色器。%1$s 的另一个游戏包有。为此卡片使用那个游戏包？</string>
+    <string name="home_other_pack_details">当前资源包：%1$s\n另一个资源包：%2$s</string>
     <string name="home_use_that_pack">使用那个游戏包</string>
     <string name="home_nup">" (.nup)"</string>
     <string name="game_applies_from_the_next_frame">从下一帧起生效，并为此游戏保留（与游戏设置 › 放大器相同的设置）。</string>
@@ -1446,4 +1447,27 @@
     <string name="games_folders_cannot_read">现在无法读取 %1$s。它可能已被移动或删除，或者权限已被收回。请在 设置 › 文件夹 中移除它，然后重新添加。</string>
     <string name="games_folders_dump_needs_access">%1$s 是一个转储文件夹：应用按路径读取它，这需要“所有文件访问权限”。</string>
     <string name="games_folders_hint">.nup、.nsp 或 .nx 文件就是一个游戏，转储文件夹也是；放在游戏旁边的更新或 DLC 属于该游戏。应用会在添加文件夹时、每次启动时以及“查找新游戏”时浏览这些文件夹，并添加还没有卡片的游戏（启动时只看新增或改动的文件，因此你移除的卡片不会再回来）。它从不移除卡片。</string>
+    <string name="game_amiibo_scan">扫描 amiibo…</string>
+    <string name="game_amiibo_remove">移除 amiibo</string>
+    <string name="game_amiibo_picker_missing">没有可用的文件选择器。</string>
+    <string name="game_amiibo_scanned">已将 amiibo 放在读取器上。</string>
+    <string name="game_amiibo_bad_file">所选文件不是可读的 amiibo 转储。</string>
+    <string name="game_amiibo_busy">请先移除当前的 amiibo，再扫描另一个。</string>
+    <string name="game_amiibo_not_ready">游戏的 amiibo 读取器不可用。</string>
+    <string name="bcat_import">导入 BCAT…</string>
+    <string name="bcat_next_launch">下次启动的配信缓存</string>
+    <string name="bcat_busy">%1$s 的 BCAT 导入正在进行中。</string>
+    <string name="bcat_launch_busy">BCAT 导入正在进行中。请等待完成后再试。</string>
+    <string name="bcat_stop">请先停止 %1$s，再导入 BCAT。</string>
+    <string name="bcat_gift_file">ZIP、%1$s 或原始神秘卡片文件</string>
+    <string name="bcat_zip">ZIP 文件</string>
+    <string name="bcat_gift_folder">BCAT 或 %1$s 文件夹</string>
+    <string name="bcat_event_folder">BCAT、%1$s 或 EventsGallery 文件夹</string>
+    <string name="bcat_folder">BCAT 文件夹</string>
+    <string name="bcat_importing">正在导入 BCAT…</string>
+    <string name="bcat_imported">已导入 BCAT</string>
+    <string name="bcat_failed">BCAT 导入失败。\n\n%1$s</string>
+    <plurals name="bcat_import_count">
+        <item quantity="other">下次启动时将有 %d 个文件可用。</item>
+    </plurals>
 </resources>

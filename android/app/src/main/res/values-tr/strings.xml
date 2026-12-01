@@ -812,6 +812,7 @@
     <string name="home_shaders_need_one_update">Gölgelendiricilerin bir güncellemeye ihtiyacı var</string>
     <string name="home_other_pack_has_shaders">Başka bir pakette gölgelendiriciler var</string>
     <string name="home_other_pack_has_shaders_message">Bu kartın kullandığı pakette uygulamanın bu sürümü için gölgelendirici yok. %1$s için başka bir pakette var. Bu kart için o paket kullanılsın mı?</string>
+    <string name="home_other_pack_details">Şu anki paket: %1$s\nDiğer paket: %2$s</string>
     <string name="home_use_that_pack">O paketi kullan</string>
     <string name="home_nup">" (.nup)"</string>
     <string name="game_applies_from_the_next_frame">Bir sonraki kareden itibaren uygulanır, bu oyun için saklanır (Oyun ayarları › Yükseltici ile aynı ayar).</string>
@@ -1454,4 +1455,28 @@
     <string name="games_folders_cannot_read">%1$s şu anda okunamıyor. Taşınmış ya da silinmiş veya izni geri alınmış olabilir. Ayarlar › Klasörler\'nden kaldırıp yeniden ekle.</string>
     <string name="games_folders_dump_needs_access">%1$s bir döküm klasörü: uygulama bunu yolundan okur, bu da tüm dosyalara erişim izni gerektirir.</string>
     <string name="games_folders_hint">Bir .nup, .nsp veya .nx dosyası bir oyundur, döküm klasörü de öyle; oyununun yanındaki bir güncelleme veya DLC o oyuna aittir. Uygulama bu klasörlere biri eklendiğinde, her başladığında ve Yeni oyunları ara ile bakar ve henüz kartı olmayan oyunları ekler (başlarken yalnızca yeni veya değişen dosyalar, yani kaldırdığın bir kart geri gelmez). Hiçbir kartı kaldırmaz.</string>
+    <string name="game_amiibo_scan">amiibo tara…</string>
+    <string name="game_amiibo_remove">amiibo kaldır</string>
+    <string name="game_amiibo_picker_missing">Kullanılabilir dosya seçici yok.</string>
+    <string name="game_amiibo_scanned">Amiibo okuyucuya yerleştirildi.</string>
+    <string name="game_amiibo_bad_file">Seçilen dosya okunabilir bir amiibo dökümü değil.</string>
+    <string name="game_amiibo_busy">Başka bir tane taramadan önce etkin amiibo\'yu kaldırın.</string>
+    <string name="game_amiibo_not_ready">Oyunun amiibo okuyucusu kullanılamıyor.</string>
+    <string name="bcat_import">BCAT içe aktar…</string>
+    <string name="bcat_next_launch">Sonraki başlatma için teslimat önbelleği</string>
+    <string name="bcat_busy">%1$s için bir BCAT içe aktarımı sürüyor.</string>
+    <string name="bcat_launch_busy">Bir BCAT içe aktarımı sürüyor. Bitmesini bekleyin ve tekrar oynayın.</string>
+    <string name="bcat_stop">BCAT içe aktarmadan önce %1$s oyununu durdurun.</string>
+    <string name="bcat_gift_file">ZIP, %1$s veya ham wonder card dosyası</string>
+    <string name="bcat_zip">ZIP dosyası</string>
+    <string name="bcat_gift_folder">BCAT veya %1$s klasörü</string>
+    <string name="bcat_event_folder">BCAT, %1$s veya EventsGallery klasörü</string>
+    <string name="bcat_folder">BCAT klasörü</string>
+    <string name="bcat_importing">BCAT içe aktarılıyor…</string>
+    <string name="bcat_imported">BCAT içe aktarıldı</string>
+    <string name="bcat_failed">BCAT içe aktarma başarısız.\n\n%1$s</string>
+    <plurals name="bcat_import_count">
+        <item quantity="one">Sonraki başlatmada %d dosya kullanılabilir.</item>
+        <item quantity="other">Sonraki başlatmada %d dosya kullanılabilir.</item>
+    </plurals>
 </resources>
