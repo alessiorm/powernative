@@ -1205,7 +1205,10 @@ static void pw_load(void) {
         if (seed < 0) VRED("prewarm seed of the profile (vk_prewarm.bin, %u bytes): %s, not used: dm/tools/vk_prewarm.py makes it again from a run of this host", (unsigned)dm_vk_prewarm_seed_len, sw);
         else { g_pw_seed_n = (uint32_t)seed; if (seed) g_pw_dirty = 1; }   // (kept in this device's list from now on: the next save writes them)
     }
-    if (dm_vk_prewarm_compute_count && VKA_ENV("DM_VK_PREWARM_SEED", 1)) {
+    // Imported keys identify shaders, but carry no Android pipeline costs or first-use order.
+    // Compiling them in the boot hold stalled a cold Qualcomm run, so profile imports are opt-in.
+    if (dm_vk_prewarm_compute_count && VKA_ENV("DM_VK_PREWARM_SEED", 1) &&
+        VKA_ENV("DM_VK_PREWARM_COMPUTE_SEED", 0)) {
         uint32_t took = 0, missing = 0;
         for (size_t i = 0; i < dm_vk_prewarm_compute_count; i++) {
             uint64_t key = dm_vk_prewarm_compute[i];
