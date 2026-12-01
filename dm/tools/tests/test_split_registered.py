@@ -1,4 +1,4 @@
-"""A key found in more than one place keeps the copy at the place the profile's shader_map.tsv names (shader_split.py registered_sources, merge_results, and main's copies in last_entries):
+"""A key found in more than one place keeps the copy at the place the profile's shader_map.tsv names (shader_split.py registered_sources, merge_results, and main's copies in main_entries):
 the game's copy still takes an add-on's place first, a registered add-on copy never displaces the game's, the stage must match, a saved or captured copy never takes a
 key, and every copy is checked against the first. After upstream nxnative f41613f78 (#3130, Fast Fusion). Synthetic entries only."""
 import contextlib
@@ -68,25 +68,25 @@ class MergeResults(unittest.TestCase):
 
 
 class MainCopies(unittest.TestCase):
-    """main's copies (last_entries): the last copy, unless the map names another place of the key with the same stage"""
+    """Prefer the first checked main copy unless the map names another copy of the same stage."""
     CTL, CODE = b'\x00' * 0x40, b'\x01' * 0x40
 
     def found(self, *wheres, st='vs'):
         return [(w, st, self.CTL, self.CODE) for w in wheres]
 
-    def test_last_copy_without_a_map(self):
-        got = ss.last_entries(self.found('main#BNSH@0x0#var0', 'main#BNSH@0x0#var2'))
-        self.assertEqual([v[0] for v in got.values()], ['main#BNSH@0x0#var2'])
+    def test_first_copy_without_a_map(self):
+        got = ss.main_entries(self.found('main#BNSH@0x0#var0', 'main#BNSH@0x0#var2'), {})
+        self.assertEqual([v[0] for v in got.values()], ['main#BNSH@0x0#var0'])
 
     def test_registered_variation(self):
         key = ss.skey(self.CTL, self.CODE)
-        got = ss.last_entries(self.found('main#BNSH@0x0#var0', 'main#BNSH@0x0#var1', 'main#BNSH@0x0#var2'), {(key, 'vertex'): 'main#BNSH@0x0#var1'})
+        got = ss.main_entries(self.found('main#BNSH@0x0#var0', 'main#BNSH@0x0#var1', 'main#BNSH@0x0#var2'), {(key, 'vertex'): 'main#BNSH@0x0#var1'})
         self.assertEqual(got[key][0], 'main#BNSH@0x0#var1')
 
     def test_registered_place_of_another_stage_is_ignored(self):
         key = ss.skey(self.CTL, self.CODE)
-        got = ss.last_entries(self.found('main#a', 'main#b'), {(key, 'pixel'): 'main#a'})
-        self.assertEqual(got[key][0], 'main#b')
+        got = ss.main_entries(self.found('main#a', 'main#b'), {(key, 'pixel'): 'main#b'})
+        self.assertEqual(got[key][0], 'main#a')
 
 
 if __name__ == '__main__':
