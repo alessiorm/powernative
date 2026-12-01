@@ -15,7 +15,7 @@ ipa	StoryOfSeasonsGrandBazaar.ipa
 app_category	public.app-category.games
 
 # ---- Versions ----
-build	v655360	?	main=2ef3bb19eac3b0a5697768f8a453953f	subsdk0=6b29d0c7a23a7c0bf7fb98699cc8bcb7	sdk=6075151627016eef437c1312f2e3ed56
+build	v655360	1.5.0	main=2ef3bb19eac3b0a5697768f8a453953f	subsdk0=6b29d0c7a23a7c0bf7fb98699cc8bcb7	sdk=6075151627016eef437c1312f2e3ed56
 package	v655360
 shader_versions	v655360
 
