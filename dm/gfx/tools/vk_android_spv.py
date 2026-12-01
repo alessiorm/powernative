@@ -14,6 +14,7 @@ OP_COMPOSITE_EXTRACT, OP_COMPOSITE_INSERT, OP_COPY_OBJECT, OP_BITCAST, OP_FADD, 
 OP_EMIT_VERTEX, OP_EMIT_STREAM_VERTEX, OP_LABEL, OP_RETURN, OP_RETURN_VALUE, OP_IMAGE_TEXEL_POINTER = 218, 220, 248, 253, 254, 60
 OP_SPEC_CONSTANT_FALSE, OP_SELECT, OP_IMAGE_READ, OP_IMAGE_WRITE = 49, 169, 98, 99
 OP_SAMPLED_IMAGE = 86
+OP_IMAGE = 100
 # decorations, storage classes, builtins
 DEC_SPEC_ID, DEC_BLOCK, DEC_BUFFER_BLOCK, DEC_BUILTIN, DEC_LOCATION, DEC_BINDING, DEC_SET = 1, 2, 3, 11, 30, 33, 34
 SC_UNIFORM_CONSTANT, SC_INPUT, SC_UNIFORM, SC_OUTPUT, SC_FUNCTION, SC_PUSH_CONSTANT, SC_STORAGE_BUFFER = 0, 1, 2, 3, 7, 9, 12
@@ -477,6 +478,54 @@ def maybe_ids(x):
     mask_at = {87: 5, 88: 5, 91: 5, 92: 5, 95: 5, 98: 5, 89: 6, 90: 6, 93: 6, 94: 6, 96: 6, 97: 6, 99: 4}.get(op)   # image sample / fetch / gather / read / write: the image operands mask
     if mask_at is not None and len(x) > mask_at: return x[1:mask_at] + x[mask_at + 1:]
     return x[1:]
+
+
+def normalize_image_query_loads(m):
+    """Load an image-only descriptor as its declared type when Ryujinx emits a sampled-image load followed by OpImage.
+
+    A texture query needs no sampler. The sampled-image helper nevertheless assumes a combined descriptor when
+    the query has no sampler binding. Preserve both result IDs and their decorations, and leave combined
+    descriptors or loads used for actual sampling alone.
+    """
+    sampled = {i: x[2] for i, x in m.types.items() if m.op(i) == OP_TYPE_SAMPLED_IMAGE}
+    images = set(sampled.values())
+    pointers = {i: x[3] for i, x in m.types.items()
+                if m.op(i) == OP_TYPE_POINTER and x[2] == SC_UNIFORM_CONSTANT and x[3] in images}
+    if not pointers: return 0
+
+    pointees = {i: pointers[t] for i, (t, _) in m.vars.items() if t in pointers}
+    loads = {}
+    for x in m.ins:
+        op = x[0] & 0xffff
+        if op in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) and x[1] in pointers:
+            pointees[x[2]] = pointers[x[1]]
+        elif op == OP_LOAD and (image := pointees.get(x[3])) is not None and sampled.get(x[1]) == image:
+            loads[x[2]] = (x, image)
+    if not loads: return 0
+
+    extracts = collections.defaultdict(list)
+    other_uses = set()
+    body = False
+    for x in m.ins:
+        op = x[0] & 0xffff
+        if op == OP_FUNCTION: body = True
+        if op == OP_FUNCTION_END: body = False
+        if not body: continue
+        for ident in set(maybe_ids(x)) & loads.keys():
+            load, image = loads[ident]
+            if x is load: continue
+            if op == OP_IMAGE and x[1] == image and x[3] == ident:
+                extracts[ident].append(x)
+            else:
+                other_uses.add(ident)
+
+    count = 0
+    for ident in extracts.keys() - other_uses:
+        load, image = loads[ident]
+        load[1] = image
+        for x in extracts[ident]: x[0] = 4 << 16 | OP_COPY_OBJECT
+        count += 1
+    return count
 
 
 SC_PRIVATE = 6
