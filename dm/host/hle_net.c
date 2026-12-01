@@ -219,12 +219,15 @@ int dm_sk_poll(void *fds, uint64_t n, int ms) {   // also hle_offline.c's plain 
         static int once; if (!once++) LOG("socket: Poll of %llu descriptors with one the host never made (fd %d, events %#x; %d ms): nothing ready at the timeout", (unsigned long long)n, p[i].fd, p[i].events, ms);
     }
     if (!any) { pthread_mutex_unlock(&g_efd_mu); for (uint64_t i = 0; i < n; i++) p[i].revents = 0; return sk_idle(ms); }
-    int ready;
+    // A timeout over 100 ms is waited out in full, slice after slice, as a console's poll does (and sk_idle): ending at the first quiet slice returned 0 after 100 ms of a 2000 ms
+    // poll and missed a write that came later. -1 is still one quiet 100 ms slice, as sk_idle
+    int ready; struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
     for (int64_t left = ms;;) {
         ready = 0;
         for (uint64_t i = 0; i < n; i++) { int k = p[i].fd >= 0 ? efd_slot(p[i].fd) : -1; p[i].revents = (int16_t)(k >= 0 ? efd_ready(k, p[i].events) : 0); ready += p[i].revents != 0; }
-        if (ready || !left || !efd_wait(left)) break;   // ready, a zero timeout, or a slice passed with no change
-        if (left > 0) left = left > 100 ? left - 100 : 0;
+        if (ready || !left) break;   // ready, or the time is up
+        if (!efd_wait(left) && left < 0) break;   // -1: a slice passed with no change
+        if (left > 0) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); int64_t spent = (t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000; left = spent < ms ? ms - spent : 0; }
     }
     pthread_mutex_unlock(&g_efd_mu);
     return ready;
