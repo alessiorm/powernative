@@ -4,6 +4,13 @@ The replay on Metal (`dm/gfx/nvn/nvn_mtl.m`) and the Vulkan and OpenGL layers. E
 
 ## Driver loading
 
+### Detecting a dynamically loaded Vulkan renderer with an EGL fallback
+
+- **Symptom:** the provisional profile selects OpenGL for a Vulkan game that imports EGL.
+- **Cause:** the main module imports only Vulkan's instance loader and resolves the render commands by name.
+- **Fix:** look for instance and device creation, graphics pipeline creation and a core draw command before treating an EGL-linked loader as Vulkan evidence. An unused SDL loader does not have this combination.
+- **Found on:** [MARVEL Cosmic Invasion](https://github.com/seedds/nxnative/commit/f720fd833). Balatro is the negative control.
+
 ### A Qualcomm custom driver silently falls back on Android 15 and 13
 
 - **Symptom:** the launcher selects Qualcomm 891.14, but Vulkan reports the system driver's version and features. Logcat's `hook_impl` says `cannot locate symbol "AIBinder_Class_setTransactionCodeToFunctionNameMap"` and `falling back`. The custom-driver tag describes the requested loader, not proof that its ICD loaded.

@@ -828,6 +828,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 
 ## Rendering
 
+- the provisional profile selects OpenGL for a Vulkan game that imports EGL. → [Detecting a dynamically loaded Vulkan renderer with an EGL fallback](../reference/rendering.md#detecting-a-dynamically-loaded-vulkan-renderer-with-an-egl-fallback)
 - the launcher selects Qualcomm 891.14, but Vulkan reports the system driver's version and features. Logcat's `hook_impl` says `cannot locate symbol "AIBinder_Class_setTransactionCodeToFunctionNameMap"` and `falling back`. The custom-driver tag describes the requested loader, not proof that its ICD loaded. → [A Qualcomm custom driver silently falls back on Android 15 and 13](../reference/rendering.md#a-qualcomm-custom-driver-silently-falls-back-on-android-15-and-13)
 - a frame's GPU time is 10-15 % longer under Turnip's default than with `TU_DEBUG=sysmem`; `DM_VK_GPUPROF_LIST` puts the whole difference on the depth-only passes with many vertices, every other pass the same in both modes. → [A vertex-heavy depth prepass in GMEM on Turnip (Android)](../reference/rendering.md#a-vertex-heavy-depth-prepass-in-gmem-on-turnip-android)
 - clang reports null dereferences in `nvnWindowInitialize` and `clear_tex`; clearing a null texture crashes with `DM_NVN_PASSDUMP=1`. → [Null textures in diagnostic logs](../reference/rendering.md#null-textures-in-diagnostic-logs)
@@ -1072,6 +1073,8 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 
 ## Shaders
 
+- the intro and HUD draw. The 3D scene is black, and the host reports `shader … is not in the shader map` when it starts drawing the world. The split finds only shaders in `main`. → [Super Evil Megacorp PAK2 shader resources](../reference/shaders.md#super-evil-megacorp-pak2-shader-resources)
+- The game reaches the title screen, but the host reports `shader … is not in the shader map` and `program has no vertex shader`. The split has already read the player's Unity assets and the ordinary Addressables bundles. → [UnityFS bundles with a short prefix](../reference/shaders.md#unityfs-bundles-with-a-short-prefix)
 - Maxwell FMUL or FFMA with `.FMZ` can propagate NaN from zero times infinity. A branch that skips an assignment can lose its condition when the target merges different values. → [Maxwell multiply-zero and branch elimination](../reference/shaders.md#maxwell-multiply-zero-and-branch-elimination)
 - a translator update can leave the generic HMMA helper active in the Android Vulkan library, increasing scratch traffic. → [Vulkan lowering of HMMA with translator hints](../reference/shaders.md#vulkan-lowering-of-hmma-with-translator-hints)
 - A shader split finds no programs in a contributing archive, or the Vulkan replay skips a draw whose primitive is a tessellation patch. → [Archive formats and tessellation used by Switch games (Android)](../reference/shaders.md#archive-formats-and-tessellation-used-by-switch-games-android)

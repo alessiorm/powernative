@@ -2,6 +2,22 @@
 
 ## Containers by engine
 
+### Super Evil Megacorp PAK2 shader resources
+
+- **Symptom:** the intro and HUD draw. The 3D scene is black, and the host reports `shader … is not in the shader map` when it starts drawing the world. The split finds only shaders in `main`.
+- **Cause:** PAK2 v1.1 has a trailing index of stored and zlib-compressed entries. The shaders are `RSC0` resources whose payload is a whole GLSLC output, compressed again with zlib. Each compression layer hides its shader data from a scan of the stored archive.
+- **Fix:** the splitter recognizes the archive by its magic and version, checks its index and entry ranges, and reads the resource headers. It checks the two decoded lengths and passes each whole GLSLC output to the existing stage reader, which retains the original keys and program pairs.
+- **Check:** synthetic archive tests cover both compression layers, stored entries, stage pairing and malformed lengths and ranges. Upstream recovered 165 missing keys from the opening scene; Android gameplay is unverified.
+- **Found on:** [Teenage Mutant Ninja Turtles: Splintered Fate](https://github.com/seedds/nxnative/commit/5dbc6f045).
+
+### UnityFS bundles with a short prefix
+
+- **Symptom:** The game reaches the title screen, but the host reports `shader … is not in the shader map` and `program has no vertex shader`. The split has already read the player's Unity assets and the ordinary Addressables bundles.
+- **Cause:** Some loose assets contain a complete UnityFS bundle after a short prefix. The splitter only recognized the magic at byte zero, so it never decoded those bundles' Shader objects.
+- **Fix:** `unityfs.bundle_payload` looks for the magic within the first 256 bytes. It checks the format version and block-info lengths and requires the declared bundle to reach the end of the file, allowing up to three zero padding bytes. The splitter sends that payload through the ordinary Unity reader, including its second pass for borrowed type trees.
+- **Found on:** [PARANORMASIGHT: The Mermaid's Curse](https://github.com/seedds/nxnative/commit/25322e115).
+- **Check:** `test_unity_text_glslc.py` checks shader extraction from a prefixed bundle with trailing padding and rejects incidental or truncated headers.
+
 ### Maxwell multiply-zero and branch elimination
 
 - **Symptom:** Maxwell FMUL or FFMA with `.FMZ` can propagate NaN from zero times infinity. A branch that skips an assignment can lose its condition when the target merges different values.
