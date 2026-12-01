@@ -17,6 +17,13 @@ SDK calls and system services the host answers (`dm/host/hle_*.c`). Each entry: 
 - SDK 3.6.0 booted to its frame loop with the provisional profile as generated and no host change: the services, the NVN API version (53, as for every SDK up to 10), the audio output and the heap all answered as for SDK 4.
 - **Found on:** [Bayonetta 2](../../dm/games/01007960049A0000/README.md) (PlatinumGames' engine in its Wii U form): what it needed was graphics ([Clears of attachments larger than the render pass](rendering.md#clears-of-attachments-larger-than-the-render-pass), [`Downsample` of a single-sample texture](rendering.md#downsample-of-a-single-sample-texture)) and a reader for its CRI CPK archives ([BNSH files in PlatinumGames DAT archives inside CRI CPK archives](shaders.md#bnsh-files-in-platinumgames-dat-archives-inside-cri-cpk-archives)); [Bayonetta](../../dm/games/010076F0049A2000/README.md), on the same `sdk` and `subsdk0` builds, then needed no change at all (its profile is Bayonetta 2's with its own build row and tables, and the route from the boot to the first fight logged no red line). [OCTOPATH TRAVELER](../../dm/games/010057D006492000/README.md)'s SDK 3.5.1 answered as SDK 4 as well (NVN 53.313); its audio renderer needed the update lock found without `SdkMutexType` ([No `SdkMutexType` in SDK 3](audio.md#no-sdkmutextype-in-sdk-3)).
 
+### Fix GetInfo and runtime linker behavior needed by NBA 2K26
+
+- **Symptom:** NBA 2K26 1.10 fails during startup upstream.
+- **Cause:** Invalid GetInfo types reported success, and the loader lacked the SDK manual lookup slot and next-module export lookup.
+- **Fix:** Return the invalid-enum result with x1 preserved. Initialize the slot and resolve later definitions in load order.
+- **Found on:** Upstream nxnative. [`499ae2e3b`](https://github.com/seedds/nxnative/commit/499ae2e3b) [`0ac71d129`](https://github.com/seedds/nxnative/commit/0ac71d129)
+
 ### Listing a game's unhooked imports before they are met
 
 Most service calls can be found before they crash, before the first boot or the next one: the calls that would abort in `sm::Initialize` (or read a null service object) are in the import list.
@@ -1569,10 +1576,3 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Cause:** on Horizon the jit service loads the game's JIT plugin (an NRO the game reads from its own files) into a process of its own, maps the game's code memory read-write there and read + execute in the game, and runs the plugin's `nnjitpluginGenerateCode` / `nnjitpluginControl` for each request. The host has no service process.
 - **Fix:** `dm/host/hle_jit.c` (upstream's, without its capture and served image) takes over `Initialize`, `CreateJitEnvironment`, `GenerateCode`, `Control`, `GetJitEnvironmentInfo`, `DestroyJitEnvironment` and `Finalize`. `CreateJitEnvironment` finds the plugin among the rewritten NROs by SHA-256 (`nro_collect.py` collects it through the game's NRR), loads it alone (`loader.c` `nro_load_alone`: relocated against itself, left out of the game's symbol lookups; `nro_reset_data` starts every load from the data as rewritten and refuses a second load of a live module) and runs it as the service does. The code memory is one mapping for the plugin's writes and the game's calls: `MAP_JIT` on the Mac (writable only while the plugin runs on that thread), an anonymous read + write + execute mapping on Android (the game runs code it made earlier while the plugin writes more, so the memory cannot turn read + execute between requests). `GenerateCode` invalidates the instruction cache over the range returned. `DM_JIT_LOG=1` logs every request.
 - **Found on:** Super Mario 3D All-Stars' Super Mario 64 (`010049900F546001`): command 3 at boot turns 4,235 precompiled MIPS blocks into 14.2 MB of code (upstream's measurement on the Mac).
-
-### Fix GetInfo and runtime linker behavior needed by NBA 2K26
-
-- **Symptom:** NBA 2K26 1.10 fails during startup upstream.
-- **Cause:** Invalid GetInfo types reported success, and the loader lacked the SDK manual lookup slot and next-module export lookup.
-- **Fix:** Return the invalid-enum result with x1 preserved. Initialize the slot and resolve later definitions in load order.
-- **Found on:** Upstream nxnative. [`499ae2e3b`](https://github.com/seedds/nxnative/commit/499ae2e3b) [`0ac71d129`](https://github.com/seedds/nxnative/commit/0ac71d129)
