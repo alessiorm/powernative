@@ -87,6 +87,8 @@ def shaderKeysOf = { String game ->
     keys
 }
 def shaderTotalOf = { String game -> shaderKeysOf(game).size() }
+def programProfiles = { String game -> tsvRows(game, 'programs').collectMany { it.drop(1).join(' ').tokenize() }.collect { it.split('=', 2)[1] } }
+def packProfiles = (nxGames + nxGames.collectMany(programProfiles)).unique()
 def nxRewriter = { def m = (new File(repo, 'scripts/pack_android.py').text =~ /(?m)^REWRITER = \(([^)]*)\)/); if (!m.find()) throw new GradleException('scripts/pack_android.py has no REWRITER tuple'); (m.group(1) =~ /'([^']+)'/).collect { it[1] }.join(' ') }()
 def shaderInputsOf = { String game -> try { def r = providers.exec { commandLine('python3', new File(repo, 'dm/gfx/tools/dmsh_chain.py').path, '--inputs'); environment('DM_GAME', game); ignoreExitValue = true }.standardOutput.asText.get().trim(); r ==~ /[0-9a-f]{12}/ ? r : 'unknown' } catch (Exception e) { 'unknown' } }
 // The games' profiles as the launcher reads them (Profile.java): one line per game, tab-separated: title ID, name, the shader count Prepare translates (shaderTotalOf:
@@ -454,11 +456,14 @@ if (nxPackEngine == 'native') {
         from(repo) {
             include 'scripts/*.py', 'dm/tools/*.py', 'dm/games/*.py', 'dm/gfx/nvn/*.h'
             include 'dm/tools/rewriter_equiv/*'   // earlier rewriter files of identical output: their pack keys still count (pack_android.py EQUIV, RewriteKey)
-            nxGames.each { include "dm/games/$it/**" }   // the profile of each game the APK runs
+            packProfiles.each { include "dm/games/$it/**" }
             include 'dm/games/*/patches.py'   // every profile's rewriter patches: patch_nso.py lists them all in build_src.sha256, as on the Mac
             include 'dm/gfx/tools/*.py', 'dm/gfx/tools/*.lock', 'dm/gfx/tools/*.metal', 'dm/gfx/tools/*.tsv', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/gfx/tools/dmsh_xlate/*.csproj'
             // the other files DMSH_CHAIN hashes (dmsh_chain.py FILES): vk_android_build.py recomputes the version on the phone
-            include 'dm/ios/tools/ios_metal.py', 'dm/third_party/ryujinx/src/**/*.cs', 'dm/third_party/ryujinx/src/**/*.csproj'
+            include 'dm/ios/tools/ios_metal.py'
+            // Match the source inputs hashed by dmsh_chain.xlate_source_files().
+            include 'dm/third_party/ryujinx/**/*.cs', 'dm/third_party/ryujinx/**/*.csproj',
+                    'dm/third_party/ryujinx/**/*.glsl', 'dm/third_party/ryujinx/**/*.props'
             // and the translator library's own sources: xlate_tree.py checks libdmsh_xlate.so was built from this tree
             include 'dm/gfx/tools/dmsh_xlate_android/*.cs', 'dm/gfx/tools/dmsh_xlate_android/*.csproj'
             exclude '**/bin/**', '**/obj/**'
@@ -469,8 +474,20 @@ if (nxPackEngine == 'native') {
         preserveFileTimestamps = false
         reproducibleFileOrder = true
     }
+    // Prepare recomputes the translator digests from tools.zip, after unpacking it on the phone.
+    def toolsCheck = tasks.register('nxPackToolsCheck') {
+        dependsOn toolsZip, xlateCheck
+        doLast {
+            def archive = toolsZip.get().archiveFile.get().asFile
+            def tool = new File(repo, 'dm/gfx/tools/xlate_tree.py')
+            def p = new ProcessBuilder('python3', tool.path, '--check-archive', archive.path).redirectErrorStream(true).start()
+            def out = p.inputStream.text.trim()
+            if (p.waitFor() != 0) throw new GradleException("The bundled shader translator tools do not match the checked translator:\n$out")
+            logger.lifecycle(out)
+        }
+    }
     def assets = tasks.register('nxPackAssets') {
-        dependsOn pyZip, toolsZip
+        dependsOn pyZip, toolsCheck
         def zips = nxPack.map { it.dir('zips') }
         def out = nxPack.map { it.dir('assets/pack') }
         inputs.files(pyZip, toolsZip)
