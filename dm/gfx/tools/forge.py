@@ -130,12 +130,89 @@ def lzo1x_decoder():
 
 
 def lzo1x(comp, size):
+    if sys.platform == 'android':
+        return lzo1x_block(comp, size)
     dst = ctypes.create_string_buffer(size)
     actual = ctypes.c_size_t(size)
     rc = lzo1x_decoder()(comp, len(comp), dst, ctypes.byref(actual), None)
     if rc or actual.value != size:
         raise ValueError(f'LZO1X returned {rc} and {actual.value:#x} bytes, expected {size:#x}')
     return dst.raw
+
+
+def lzo1x_block(data, size):
+    """Decode an unversioned LZO1X block, as used in Scimitar v27.
+
+    Instruction layout: https://docs.kernel.org/staging/lzo.html
+    """
+    out = bytearray()
+    pos = 0
+
+    def byte():
+        nonlocal pos
+        if pos == len(data):
+            raise ValueError('truncated LZO1X block')
+        value = data[pos]
+        pos += 1
+        return value
+
+    def literals(n):
+        nonlocal pos
+        if n > len(data) - pos or n > size - len(out):
+            raise ValueError('LZO1X literal run exceeds the block')
+        out.extend(data[pos:pos + n])
+        pos += n
+
+    def length(code, mask):
+        value = code & mask
+        if value:
+            return value
+        value = mask
+        while (part := byte()) == 0:
+            value += 255
+        return value + part
+
+    state = 0
+    if data and data[0] > 17:
+        literals(byte() - 17)
+        state = min(len(out), 4)
+    while True:
+        op = byte()
+        if op < 16 and state == 0:
+            literals(length(op, 15) + 3)
+            state = 4
+            continue
+        if op >= 64:
+            count, state = (op >> 5) + 1, op & 3
+            distance = 1 + ((op >> 2) & 7) + (byte() << 3)
+        elif op >= 32:
+            count = length(op, 31) + 2
+            offset = byte() | (byte() << 8)
+            state, distance = offset & 3, 1 + (offset >> 2)
+        elif op >= 16:
+            count = length(op, 7) + 2
+            offset = byte() | (byte() << 8)
+            state = offset & 3
+            distance = 0x4000 + ((op & 8) << 11) + (offset >> 2)
+            if distance == 0x4000:
+                if count != 3 or pos != len(data) or len(out) != size:
+                    raise ValueError('invalid LZO1X end of block')
+                return bytes(out)
+        else:
+            count = 3 if state == 4 else 2
+            distance = (2049 if state == 4 else 1) + (op >> 2) + (byte() << 2)
+            state = op & 3
+        if distance > len(out) or count > size - len(out):
+            raise ValueError('LZO1X match exceeds the block')
+        start = len(out) - distance
+        pattern = out[start:start + min(count, distance)]
+        if count > distance:
+            whole, tail = divmod(count, distance)
+            out.extend(pattern * whole)
+            out.extend(pattern[:tail])
+        else:
+            out.extend(pattern)
+        literals(state)
 
 
 def read(d, off, size, decode, what='entry', version=31):
