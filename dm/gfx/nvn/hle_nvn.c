@@ -2309,6 +2309,7 @@ NVN(nvnWindowBuilderSetTextures, void, NVNwindowBuilder *b, int n, NVNtexture *c
     WB(b)->ntex = n; for (int i = 0; i < n; i++) WB(b)->tex[i] = t[i];
 }
 NVN(nvnWindowBuilderSetPresentInterval, void, NVNwindowBuilder *b, int v) { WB(b)->interval = v; }
+NVN(nvnWindowBuilderGetPresentInterval, int, const NVNwindowBuilder *b) { return ((const win_builder_t *)b)->interval; }   // Unreal Engine 5.4 and 5.6 read it back (nxnative 9507c221; Orbitals)
 // NVN2's acquire timeout (Ocarina of Time looks these four up). nvn.h has no prototypes for them (names.txt, nvn_protos.h "without a prototype"): the timeout is taken as a 64-bit
 // count of nanoseconds, the form NVN's other timeouts have (nvnSyncWait); a 32-bit argument would read the same in its low half. The value is kept and read back, not applied:
 // nvnWindowAcquireTexture here waits only for its texture's present slot (at most one present interval behind, pacing) and for a present still in flight, and NVN's result for an
