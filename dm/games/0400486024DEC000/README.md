@@ -255,6 +255,7 @@ For a run past the opening, copy the committed save folder to the new run's `DM_
 
 ## Found on this game
 
+- [Vulkan lowering of HMMA with translator hints](../../../docs/reference/shaders.md#vulkan-lowering-of-hmma-with-translator-hints): resolved in the translator port on Android. Four NDSR compute shaders in the update 1.1.1 sample exposed an invalid late MOVM shuffle context. The fixed build translated all 24 sampled shaders and lowered 1,002 HMMA calls in those four compute shaders. GPU timing was outside the sample check.
 - [Draws that later passes read were skipped while their pipelines were made](../../../docs/reference/rendering.md#draws-that-later-passes-read-were-skipped-while-their-pipelines-were-made-android): a fresh cache played slower than warm after its compile burst; on v0.3.50 a white veil for 20-30 s.
 - [Extensions fetched by name and called unchecked](../../../docs/reference/nvn-objects.md#extensions-fetched-by-name-and-called-unchecked): the game looks up NVN2's four window acquire timeout functions at start; they are names the host now has (kept and read back), so the four `[RED] NVN address lookup of an unknown name` lines are gone.
 - [Late frames with an idle GPU stepped the hold up, and a hold the GPU does not explain was never probed](../../../docs/reference/frame-rate.md#late-frames-with-an-idle-gpu-stepped-the-hold-up-and-a-hold-the-gpu-does-not-explain-was-never-probed): upstream nxnative on a Mac and an iPhone (hold 3, about 18 fps, with 12.5 ms of GPU work); not measured on Android.

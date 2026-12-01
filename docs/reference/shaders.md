@@ -2,6 +2,22 @@
 
 ## Containers by engine
 
+### Maxwell multiply-zero and branch elimination
+
+- **Symptom:** Maxwell FMUL or FFMA with `.FMZ` can propagate NaN from zero times infinity. A branch that skips an assignment can lose its condition when the target merges different values.
+- **Cause:** the translator did not emit Maxwell's zero-factor path and could treat the two branch paths as interchangeable before lowering their phi values.
+- **Fix:** retain the `.FMZ` zero-factor selection with its flush-to-zero behavior. Preserve branches whose paths supply different inputs to a phi.
+- **Check:** the SPIR-V fixtures cover nine multiply/FMA forms and three branch layouts in normal and debug modes.
+- **Found on:** upstream [FMZ](https://github.com/seedds/nxnative/commit/a167b5ecb) and [branch](https://github.com/seedds/nxnative/commit/b1c871552) regressions.
+
+### Vulkan lowering of HMMA with translator hints
+
+- **Symptom:** a translator update can leave the generic HMMA helper active in the Android Vulkan library, increasing scratch traffic.
+- **Cause:** the Vulkan lowering recognized the legacy 11-parameter helper. Later translators append hints for Metal before the final output pointer.
+- **Fix:** accept the validated 18- and 20-parameter helper shapes when their bodies do not reference the hints. Preserve the first ten inputs and final output pointer when lowering each call. Late MOVM lowering also runs without an instruction-decoding context. It takes the subgroup width explicitly so a 64-lane subgroup keeps each transpose within its own 32-lane warp.
+- **Check:** the synthetic Ampere LDSM, MOVM and dependent HMMA fixture translates to two calls. Android lowering removes both, and the resulting module passes `spirv-val`.
+- **Found on:** the [upstream NDSR HMMA change](https://github.com/seedds/nxnative/commit/b51e9cb42), and [Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) on Android.
+
 ### Archive formats and tessellation used by Switch games (Android)
 
 - **Symptom:** A shader split finds no programs in a contributing archive, or the Vulkan replay skips a draw whose primitive is a tessellation patch.

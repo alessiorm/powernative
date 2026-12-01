@@ -2,6 +2,13 @@
 
 Three projects from Ryujinx 1.3.2: `Ryujinx.Graphics.Shader`, `Ryujinx.Common` and `Spv.Generator`, with these local changes:
 
+- Maxwell `FMUL` and `FFMA` emit the `.FMZ` zero-factor selection with flush-to-zero. [nxnative a167b5ecb](https://github.com/seedds/nxnative/commit/a167b5ecb).
+- `BranchElimination` preserves branches whose edges supply distinct phi inputs. [nxnative b1c871552](https://github.com/seedds/nxnative/commit/b1c871552).
+- `TensorPass` tracks additional operand reuse and gather hints for NDSR HMMA. Android's Vulkan lowering uses the original operands and the final output pointer. [nxnative b51e9cb42](https://github.com/seedds/nxnative/commit/b51e9cb42).
+
+See [the translation and Vulkan validation notes](../../../docs/reference/shaders.md#maxwell-multiply-zero-and-branch-elimination) for these changes.
+
+
 - `Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs`, `GenerateTextureSample`:
   - Texel offsets that are not constants (Maxwell AOFFI / TLD4.PTP offsets read from a register) are built with `OpCompositeConstruct` and passed as `Offset`. A four-offset gather becomes four one-offset gathers, each giving component w. Upstream wrote them as an `OpConstantComposite` with `ConstOffset(s)`, which is invalid SPIR-V; SPIRV-Cross threw `nullptr` and the shader never built (2026-10-18: 8 shaders in Wonder, Link's Awakening, Tears of the Kingdom and Age of Calamity). Marked `nxnative:` in the code.
   - Texture coordinates that are NaN are replaced by 0 (the `nfZero` select). This came with the first import.
