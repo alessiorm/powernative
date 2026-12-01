@@ -346,6 +346,13 @@
 - **Check:** x86_64, 12 cores (2026-11-18). Pokopia's whole pack 5 min 28 s (941 % CPU) instead of 33 min 18 s; Mario Kart World's library (11,603) 69 s; The Legend of Zelda: Ocarina of Time's pack (42,848 shaders) 13 min 48 s. The libraries are byte-identical to the program's: Pokopia's and Mario Kart World's whole, and 1,208 of Ocarina of Time's shaders built both ways. An AYN Odin 2 (aarch64, 8 cores, Ubuntu-based): `lib` built the linux-arm64 library in 41 s; Mario Kart World's library 141 s instead of 585 s, byte-identical.
 - **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#found-on-this-game) packed on Linux; applies to every game packed on Linux.
 
+### Shader package writers stayed open across source groups
+
+- **Symptom:** Preparing a shader package with many source groups keeps all package files open until the split finishes.
+- **Cause:** The writer registry lived for the entire package pass.
+- **Fix:** Close each group of writers before opening the next group. Keep record bytes, offsets and empty slots for unselected shaders.
+- **Found on:** Android host and tool checks.
+
 ### The phone's shaders step slows down as its result files pile up (Android)
 
 - **Symptom:** (Android) Prepare's "Translating shaders" starts at hundreds of shaders a minute and keeps slowing down, with the cores mostly idle and the packer's threads waiting on I/O. Mario Tennis Fever's 35,045 shaders took 2 h 13 min or more on an Odin 3, falling from about 770 a minute to about 130 (118 % user and 193 % system of 800 % CPU); listing the results folder took over two minutes.

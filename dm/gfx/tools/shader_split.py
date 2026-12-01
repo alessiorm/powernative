@@ -5243,23 +5243,33 @@ def split_tables(results, big, files, dumps, J, common, zdicts, cache, targeted=
               'the targeted split reads these and the files shader_map.tsv names\n' + ''.join(r + '\n' for r in holding))
     return {'keys': keys, 'order': order, 'rows': rows, 'map': tmap, 'facts': tfacts, 'pairs': tpairs, 'pso': tpso, 'geo': tgeo, 'files': tfiles, 'npairs': len(pairs), 'bad': bad, 'summary': summary}
 
+def write_package_records(pkg, keys, rows, order):
+    """Write the sorted records and close all writers before the next source group."""
+    from contextlib import ExitStack
+    from itertools import groupby
+
+    os.makedirs(pkg, exist_ok=True)
+    for name in os.listdir(pkg):
+        if name.endswith('.bin'): os.unlink(os.path.join(pkg, name))
+    kept = 0
+    for _, records in groupby(zip(rows, order), key=lambda item: group(item[0][4])):
+        with ExitStack() as stack:
+            writers = {}
+            for (name, _, _, _, _), key in records:
+                _, _, ctl, code, (_, _, whole) = keys[key]
+                if name not in writers:
+                    writers[name] = stack.enter_context(open(os.path.join(pkg, name), 'wb'))
+                writers[name].write(package_record(ctl, code) if whole else EMPTY_RECORD)
+                kept += whole
+    return kept
+
+
 def write_outputs(t, pkg, mapout, factsout, pairsout, psopairsout):
     """The package (each record written as it is made: the package is never in memory whole) and the tables of split_tables"""
     bad = t['bad']
     if bad: print(f'[RED] {len(bad)} file(s) could not be read, their shaders are left out (first: {bad[0]})', flush=True)   # build_ipa_from_nsp.py reads this line
     for why in bad: print(f'unreadable: {why}', flush=True)   # each one, also those a resumed split kept: the phone's shaders step says why the map differs (PackService.splitMatchesProfile)
-    keys = t['keys']
-    os.makedirs(pkg, exist_ok=True)
-    for f in os.listdir(pkg):
-        if f.endswith('.bin'): os.unlink(os.path.join(pkg, f))
-    outs = {}; kept = 0
-    try:
-        for (name, *_), key in zip(t['rows'], t['order']):
-            _, _, ctl, code, (_, _, whole) = keys[key]
-            if name not in outs: outs[name] = open(os.path.join(pkg, name), 'wb')
-            outs[name].write(package_record(ctl, code) if whole else EMPTY_RECORD); kept += whole
-    finally:
-        for f in outs.values(): f.close()
+    kept = write_package_records(pkg, t['keys'], t['rows'], t['order'])
     sel = os.path.join(pkg, 'selected.txt')   # the keys whose code the package holds (DM_SPLIT_SELECTED): the phone's shaders step splits again when its selection needs others
     if KEEP is not None:
         with open(sel, 'w', encoding='utf-8', newline='\n') as f: f.write(''.join(k + '\n' for k in sorted(KEEP)))
