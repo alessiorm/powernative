@@ -136,7 +136,7 @@
     <string name="home_pick_pack_folder">Pick pack folder</string>
     <string name="home_pick_the_pack_folder_android">Pick the pack folder (android-pack, with pack.tsv)</string>
     <string name="home_pick_your_dump_folder_with">Pick your dump folder (with base/, and updates/ if any)</string>
-    <string name="home_pick_your_game_s_nup">Pick your game\'s .nup or .nsp file</string>
+    <string name="home_pick_your_game_s_nup">Pick your game\'s .nup, .nsp or .nx file</string>
     <string name="home_play_anyway">Play anyway</string>
     <string name="home_ported_from_eden_gpl_3">Ported from Eden (GPL-3.0-or-later). Lossless.dll is yours; it is never part of the app.</string>
     <string name="home_reading_the_game_files">Reading the game files…</string>
@@ -484,8 +484,8 @@
     <string name="settings_pick_another_sound">Pick another sound</string>
     <string name="settings_use_the_built_in_sounds">Use the built-in sounds</string>
     <string name="home_a_folder_with_base_and">A folder (with base/, and updates/ if any)</string>
-    <string name="home_a_nup_file_or_an">A .nup file, or an NSP Box .nsp file</string>
-    <string name="home_a_nup_or_nsp_file">A .nup or .nsp file (used where it is)</string>
+    <string name="home_a_nup_file_or_an">A .nup or .nx file, or an NSP Box .nsp file</string>
+    <string name="home_a_nup_or_nsp_file">A .nup, .nsp or .nx file (used where it is)</string>
     <string name="home_allow_all_files_access">Allow All files access</string>
     <string name="prepare_a_zip_file_made_by">A .zip file (made by Export pack…)</string>
     <string name="prepare_a_pack_folder_with_pack">A pack folder (with pack.tsv and shaders/)</string>
@@ -514,6 +514,7 @@
     <string name="settings_turn_on">Turn on</string>
     <string name="home_cannot_use_this_file">Cannot use this file</string>
     <string name="home_cannot_use_this_nsp">Cannot use this NSP</string>
+    <string name="home_cannot_use_this_nx">Cannot use this .nx file</string>
     <string name="common_remove">Remove</string>
     <string name="home_no_pack_for_the_switch">No pack for the Switch 2 Edition yet</string>
     <string name="home_game_file_gone">Game file gone</string>
@@ -596,7 +597,7 @@
     <string name="settings_adb_control_warning">While it is on, adb, and any other app on this phone, can add games, start Prepare and install or pick a GPU driver through Banana Native\'s launcher, without asking you. A GPU driver is code that runs inside the game. Turn it on only while you use adb, then off again.</string>
     <string name="home_pick_dump_folder_again">Pick the dump folder of %1$s again</string>
     <string name="err_no_game_in_folder">%1$s has no main.npdm (base/exefs/, updates/&lt;version&gt;/exefs/ or exefs/), no .nup file and no game folder in it. Pick the game\'s own folder, its .nup file, or the folder that holds your games.</string>
-    <string name="err_nup_rename">%1$s: rename it so that its name ends in ".nup" or ".nsp" (lower case); the game and the tools read only that name.</string>
+    <string name="err_nup_rename">%1$s: rename it so that its name ends in ".nup", ".nsp" or ".nx" (lower case); the game and the tools read only that name.</string>
     <string name="err_cannot_be_read">%1$s cannot be read. Check that All files access is on.</string>
     <string name="home_no_pack_found_for_this">No pack found for this %1$s, and it is not a dump Prepare can start from.</string>
     <string name="home_no_pack_for_this_what">No pack for this %1$s</string>
@@ -1332,10 +1333,12 @@
     <string name="ready_is_not_a_folder_this">" is not a folder this app can read."</string>
     <string name="ready_cannot_be_used">" cannot be used: "</string>
     <string name="ready_a_nup_that_reads_and">: a .nup that reads and checks (</string>
+    <string name="ready_an_nx_that_reads_and">: an .nx that reads and checks (</string>
     <string name="ready_its_card_s_button_picks">; its card\'s button picks it.)</string>
     <string name="ready_its_card_s_button_picks_2">" (its card's button picks it.)"</string>
     <string name="ready_packages_its_table_of_contents">" packages, its table of contents checked). It needs no All files access."</string>
     <string name="ready_a_nup_used_where_it">": a .nup used where it is (picked with the file picker; "</string>
+    <string name="ready_an_nx_used_where_it">": an .nx used where it is (picked with the file picker; "</string>
     <string name="ready_with_less_here">" with less here."</string>
     <string name="ready_what_it_needs">" what it needs"</string>
     <string name="ready_the_check_before_the_game">. The check before the game starts uses the game\'s driver, and its result can differ from this one.</string>
@@ -1348,7 +1351,7 @@
     <string name="err_no_game_with_title_id">"No game with title ID "</string>
     <string name="err_cannot_be_read_check_that">" cannot be read. Check that All files access is on."</string>
     <string name="err_is_not_there_the_frontend">" is not there (the frontend sent "</string>
-    <string name="err_rename_it_so_that_its">: rename it so that its name ends in \".nup\" or \".nsp\" (lower case); the game and the tools read only that name.</string>
+    <string name="err_rename_it_so_that_its">: rename it so that its name ends in \".nup\", \".nsp\" or \".nx\" (lower case); the game and the tools read only that name.</string>
     <string name="err_the_frontend_sent_no_game">The frontend sent no game: send the .nup (or the game folder) as the intent\'s data, or the extra \"game\" with its path.</string>
     <string name="err_which_is_not_a_file">, which is not a file on this phone\'s storage by a path the app can read. Set the frontend to send the file\'s path, or its storage (SAF) URI from the phone\'s own storage.</string>
     <string name="err_the_frontend_sent">"The frontend sent "</string>
@@ -1519,4 +1522,20 @@
     <string name="settings_touch_look">On-screen controls look</string>
     <string name="settings_panel_look">In-game panel look</string>
     <string name="settings_player_one_away">The chosen controller (not connected)</string>
+    <!-- Games folders (GamesFolders, GamesFolder: Add game › A games folder, Settings › Games folders) -->
+    <string name="home_a_games_folder">A games folder (adds every game in it, and new ones later)</string>
+    <string name="games_folders_pick">Pick the folder that holds your games.</string>
+    <string name="games_folders_title">Games folders</string>
+    <string name="games_folders_value">Folders the app looks through for new games</string>
+    <string name="games_folders_none">No games folder yet.</string>
+    <string name="games_folders_add">Add a games folder</string>
+    <string name="games_folders_look">Look for new games</string>
+    <string name="games_folders_removed">%1$s is no longer a games folder. Its games stay on Home.</string>
+    <string name="games_folders_looking">Looking for new games…</string>
+    <string name="games_folders_nothing_new">No new games in the games folders.</string>
+    <string name="games_folders_no_game">No game was found in %1$s. It stays a games folder: games you put there later are added when the app starts.</string>
+    <string name="games_folders_cannot_keep">That folder does not let the app keep reading it after a restart. Pick a folder on the phone\'s storage or an SD card.</string>
+    <string name="games_folders_cannot_read">%1$s cannot be read now. It may have been moved or deleted, or its permission taken back. Remove it in Settings › Folders and add it again.</string>
+    <string name="games_folders_dump_needs_access">%1$s is a dump folder: the app reads one by its path, which needs All files access.</string>
+    <string name="games_folders_hint">A .nup, .nsp or .nx file is a game, and so is a dump folder; an update or DLC beside its game belongs to that game. The app looks through these folders when one is added, each time the app starts and with Look for new games, and adds the games that have no card yet (at a start only files that are new or changed, so a card you removed stays removed). It never removes a card.</string>
 </resources>

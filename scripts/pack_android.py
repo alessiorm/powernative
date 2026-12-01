@@ -16,6 +16,7 @@
 # The RomFS is not in the pack (the app gives the host <game folder>/<romfs> as DM_ROMFS) and neither is anything else of the dump but the rewritten code.
 # The game may be a NUP file instead of a folder (android/NUP.md): its packages are read in place (pack_dump.scan, dm/tools/nup.py), the modules and the RomFS are
 # named `<name>.nup:update/<version>/...` (or `:base/...`), the DLC `<name>.nup:addon/<title ID>/romfs`, and pack.tsv's paths are relative to the folder holding the file.
+# An NX archive (.nx, android/NX.md) is taken the same way (`<name>.nx:update/<version>/romfs`), and its snapshots' program<n>/ give --program.
 # Writes <game folder>/../<title ID>-work/android-pack/ unless --out names another folder. A repeat run keeps modules whose inputs are unchanged.
 # Needs Python with Capstone 5 and lz4 (pyproject.toml, dependency group android-pack). Packs are for the user's own phone: never commit or share one.
 # The shader library: <work>/android-shaders/lib/v-<V>/ is reused when its inputs.tsv names this game and its profile's current inputs (a full build writes it last);
@@ -30,7 +31,7 @@
 # unfinished: the launcher refuses it, the next run rewrites it). Libraries of other versions in the pack's shaders/ are kept.
 # --no-shaders makes a pack without a library, a valid one (no pack.tsv shaders row); --optional-shaders takes a current library from the cache when there is one and packs without
 # otherwise. --code-only rewrites the modules and stops (pack.tsv, game.tsv and the shaders untouched); --keep-code packs without rewriting (the phone's two steps).
-# Usage: pack_android.py <game folder | .nup file> [--version N] [--out DIR] [-j N] [--shader-cache DIR] [--shader-pkg DIR] [--shader-python PY] [-J N] [--no-shaders | --optional-shaders] [--code-only | --keep-code] [--in-process]   (exit 1 on error)
+# Usage: pack_android.py <game folder | .nup or .nx file> [--version N] [--out DIR] [-j N] [--shader-cache DIR] [--shader-pkg DIR] [--shader-python PY] [-J N] [--no-shaders | --optional-shaders] [--code-only | --keep-code] [--in-process]   (exit 1 on error)
 import argparse, hashlib, os, runpy, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
@@ -467,7 +468,7 @@ def rewriter_src(src, out, m):
     """The file patch_nso.py reads for module m: src itself, or for a module in a NUP package (`game.nup:update/<v>/exefs/main`) a copy in the pack's
     .nup-src/<module>/ under the module's own name. The rewriter then reads a plain file, so its files (REWRITER, rewrite_key) are the same for a NUP
     file and a folder, and a pack made from either keeps the other's rewritten modules"""
-    if '.nup:' not in str(src) and '.nsp:' not in str(src): return src
+    if not pack_dump.in_nup(str(src)): return src   # a module of a .nup, a plaintext .nsp or an .nx (pack_dump.in_nup) is copied out
     d = out / '.nup-src' / m; d.mkdir(parents=True, exist_ok=True)
     f = d / src.name; f.write_bytes(src.read_bytes()); return f
 
@@ -748,6 +749,29 @@ def require_shaders(g):
                     f'--no-shaders packs the code alone')
 
 
+UEPAK = REPO / 'dm/gfx/tools/uepak.py'
+
+
+def ue_shaders(py, rd, ed, pkg):
+    """The decoded Unreal Engine shader code archives for the split (DM_UE_SHADERS), or None to leave it to the split. The NSP script decodes them into <version dir>/ue_shaders,
+    beside the RomFS, where the split looks; a .nup or .nx has no folder beside its RomFS, and a dump folder may have none. Then uepak.py decodes them into <work>/android-shaders/
+    ue_shaders when no host is needed (stored or LZ4 shaders, Princess Peach: Showtime!); shaders that need the game's Oodle (Octopath Traveler 0, IoStore shader libraries)
+    stop the pack with what to do. A game without Unreal paks takes nothing (uepak.py says so)"""
+    if os.environ.get('DM_UE_SHADERS'): return None   # given: the split reads it
+    if not pack_dump.nup.split(str(rd)) and (Path(rd).parent / 'ue_shaders').is_dir(): return None   # the NSP script's, beside the RomFS
+    try: unreal = any(f.endswith(('.pak', '.utoc')) for _, _, fs in rfs().os.walk(str(rd)) for f in fs)
+    except OSError: unreal = False
+    if not unreal: return None   # no pak or IoStore container: not an Unreal game
+    out = pkg.parent / 'ue_shaders'
+    r = subprocess.run([py, str(UEPAK), 'decode', str(rd), str(ed / 'main'), str(out)], env=child_env(), capture_output=True, text=True, errors='replace')
+    if r.returncode == 3:
+        raise Error(f'the game\'s Unreal Engine shaders need the game\'s own Oodle decoder, which only the Mac host runs ({r.stdout.strip().removeprefix("[RED] ")}): decode them there with '
+                    f'scripts/build_ipa_from_nsp.py (it writes <version dir>/ue_shaders) and name that folder in DM_UE_SHADERS, or pack with --no-shaders')
+    if r.returncode: raise Error(f'uepak.py decode exit code {r.returncode}: {(r.stderr or r.stdout).strip()[-800:]}')
+    if r.stdout.startswith('decoded:'): print(f'shaders: Unreal shader code archives {r.stdout.strip().removeprefix("decoded: ")}', flush=True); return out
+    return None
+
+
 def split_shaders(a, g, vdir, pkg, parts=None, aoc=(), nros=None):   # parts: the version's (romfs, exefs) when they are not vdir's own (pack_dump.version_part); aoc: add-on RomFS roots to split too; nros: collected_nros
     """The Switch shader package from the dump, as the phone's split step makes it (the version's romfs and main, android/app PackService "split"): shader_split.py into
     <pkg> (written beside it, then renamed, so a stopped split leaves no half package). Its tables go beside the package. The library is the profile's (its shader_map.tsv
@@ -757,8 +781,10 @@ def split_shaders(a, g, vdir, pkg, parts=None, aoc=(), nros=None):   # parts: th
     py = shader_python(a.shader_python, split=True)
     tmp = pkg.with_name(pkg.name + '.tmp'); shutil.rmtree(tmp, ignore_errors=True); tmp.mkdir(parents=True)
     print(f'shaders: splitting the shaders out of {rd} into {pkg} with {py} (a few minutes)', flush=True)
+    ue = ue_shaders(py, rd, ed, pkg)
     env = child_env(DM_GAME=g.id, DM_SPLIT_TARGETED='1',
                     **({'J': str(a.J)} if getattr(a, 'J', None) is not None else {}),
+                    **({'DM_UE_SHADERS': str(ue)} if ue else {}),
                     **({'DM_NRO_DIR': str(nros)} if nros else {}))   # as the phone: only the files the profile's map names, when the build is the profile's and the tables come out the same
     # a program n > 0 keeps its shaders in the application's add-ons (pack_dump.split_addons): a Switch 2 Edition's NVN2 archives are in its add-on (Wonder's 010015100B515001)
     r = subprocess.run([py, str(SPLIT), str(rd), str(ed / 'main'), str(tmp / 'pkg'),
@@ -944,7 +970,7 @@ def main():
         a.dlc_count = len(dlc)   # for split_shaders' message (lacking_shaders): a dump without add-on content whose missing shaders come from files it does not have
         app0, conorig = app, None
         if a.program:   # program n > 0: its package program/<n> stands where a version folder would; program 0's newest RomFS is its "conorig"
-            if pack_dump.nup.is_nup(folder): raise Error(f'--program {a.program}: {folder} is a .nup, which holds program 0 only; pack from the dump folder (updates/<version>/program/{a.program}/)')
+            if pack_dump.nup.is_nup(folder) and not pack_dump.is_nx(pack_dump.nup.open_nup(folder)): raise Error(f'--program {a.program}: {folder} is a .nup, which holds program 0 only; pack from the dump folder (updates/<version>/program/{a.program}/)')
             found = pack_dump.program_dir(folder, a.program)
             if found is None: raise Error(f'{folder}: no program/{a.program}/exefs/main.npdm in updates/<version>/ or base/ (the console\'s layout, docs/agents/01-extract.md)')
             ver, vdir = found
