@@ -43,6 +43,8 @@ Open: the cause; the crash is worked around ([GitHub issue #712](https://github.
 - RomFS 6.0 GB, 19,101 files: effects (`bin/effect`, 2.5 GB), 678 GFPAK archives under `bin/archive` (1.6 GB, every entry Oodle Kraken: [Oodle entries of GFPAK archives](../../../docs/reference/shaders.md#oodle-entries-of-gfpak-archives)), Wwise banks (`bin/sound/NX64/wwise/bank/Default.pck` is the `romfs_marker`), message tables, compiled scripts (`bin/haxe`, `.blua`), and Trinity-style model files (`.trmdl`, `.trmsh`, `.trmtr`). The game probes `arc/data.trpfd` and `arc/data.trfmd` (Trinity's pack index), which it does not ship.
 - Shaders: 12,851, by where each first appears: 11,352 in the effects' particle files (`.ptcl`), 1,386 in the loose BNSH files of `system_resource/gfx2/shader` (materials, terrain, water, grass, lighting, shadows, post effects), 73 in the GFPAKs, 40 in `main`. 6,156 pixel shaders, 5,474 of them write exactly colours 0 and 1.
 
+- **Resolved on Android.** Update 1.1.1 needed [the complete shader archive list](shader_files.tsv) to include files that supply new pairs for shaders found elsewhere. On an AYN Thor, the old targeted pass fell back to the full scan and took 247 seconds. The complete targeted scan read 1,874 of 19,095 files in 73 seconds and produced identical tables and packages for all 12,851 shaders. Peak packer RSS dropped from 3,525 MB to 1,641 MB.
+
 ## Mac routes
 
 - The work folder's `run/boot.sh <log> [secs] VAR=value…` runs `build/plahost` (a renamed copy of the host) on the NSP script's build, RomFS image and shader libraries; `run/ctl.sh` and `run/step.sh <shot> [wait] <presses…>` are Sword's (presses through `DM_CTL`, screenshots of the next frame). Run headless.
@@ -52,7 +54,7 @@ Open: the cause; the crash is worked around ([GitHub issue #712](https://github.
 ## Found on this game
 
 - **Resolved:** Android Prepare needs the game's Oodle decoder for 678 GFPAK archives. [The Android decoder service](../../../docs/reference/packing.md#prepare-can-open-an-archive-but-needs-the-games-decoder-android).
-
+- **Resolved:** Android Prepare used to repeat completed jobs during [fallback to the full scan](../../../docs/reference/packing.md#prepare-reads-every-romfs-file-to-find-the-shaders). With the old profile on the Thor, reusing 1,543 jobs cut that run from 247 to 211 seconds with identical outputs.
 
 General changes first needed here; each applies to every game:
 

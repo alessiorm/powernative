@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from zipfile import ZipFile
 
 REPO = Path(__file__).resolve().parents[3]
 TOOLS = REPO / 'dm/gfx/tools'
@@ -88,11 +89,36 @@ class Wiring(unittest.TestCase):
         self.assertIn("new ProcessBuilder('python3', tool.path, '--check-lib', lib.path)", g)
         jni = g[g.index("tasks.register('nxPackJni', Sync)"):]
         self.assertIn('dependsOn xlateCheck', jni[:jni.index('}')], 'the library is checked before it is packed')
+        self.assertIn('dependsOn pyZip, toolsCheck', g)
 
     def test_stage_build_checks_what_it_copies(self):
         sh = (REPO / 'android/ondevice/build.sh').read_text(encoding='utf-8')
         cp = sh.index('cp $W/xlate/lib/libdmsh_xlate.so')
         self.assertIn('xlate_tree.py --check-lib $S/lib/libdmsh_xlate.so || exit 1', sh[cp:])
+
+
+class CheckArchive(unittest.TestCase):
+    def test_find_missing_translator_inputs_and_stale_lock(self):
+        names = set(xlate_tree.files()) | {p.relative_to(REPO).as_posix() for p in dmsh_chain.xlate_source_files()}
+        tools = 'dm/gfx/tools/'
+        lock = tools + 'dmsh_chain.lock'
+        names.update(tools + f for f in ('dmsh_chain.py', 'xlate_tree.py', 'vk_android_build.py', 'dmsh_chain.lock'))
+        missing = {name for name in names if name.endswith(('.glsl', '.props'))}
+        self.assertTrue(missing)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'tools.zip'
+            with ZipFile(path, 'w') as archive:
+                for name in names:
+                    archive.write(REPO / name, name)
+            self.assertEqual(xlate_tree.check_archive(path), [])
+            with ZipFile(path, 'w') as archive:
+                for name in names - missing - {lock}:
+                    archive.write(REPO / name, name)
+                archive.writestr(lock, b'xlate_source\t0000000000000000\n')
+            self.assertEqual(xlate_tree.check_archive(path), [
+                *(f'missing translator input: {name}' for name in sorted(missing)),
+                f'translator input differs from checkout: {lock}',
+            ])
 
 
 if __name__ == '__main__':

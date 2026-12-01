@@ -32,7 +32,7 @@
 # --no-shaders makes a pack without a library, a valid one (no pack.tsv shaders row); --optional-shaders takes a current library from the cache when there is one and packs without
 # otherwise. --code-only rewrites the modules and stops (pack.tsv, game.tsv and the shaders untouched); --keep-code packs without rewriting (the phone's two steps).
 # Usage: pack_android.py <game folder | .nup or .nx file> [--version N] [--out DIR] [-j N] [--shader-cache DIR] [--shader-pkg DIR] [--shader-python PY] [-J N] [--no-shaders | --optional-shaders] [--code-only | --keep-code] [--in-process]   (exit 1 on error)
-import argparse, hashlib, os, runpy, shutil, signal, subprocess, sys, tempfile, time
+import argparse, collections, hashlib, os, runpy, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'scripts')); sys.path.insert(0, str(REPO / 'dm/games'))
@@ -301,6 +301,7 @@ def collect_nros(exe, romfs, work, in_process=False):
         if in_process: rc = run_in_process(REPO / 'dm/tools/nro_collect.py', args, {'DM_NRO_COLLECT_J': '1'}, log)
         else:
             with open(log, 'w') as f: rc = subprocess.run([sys.executable, str(REPO / 'dm/tools/nro_collect.py'), *args], env=child_env(), stdout=f, stderr=subprocess.STDOUT).returncode
+        if rc == 130: raise SystemExit(rc)
         if rc:
             tail = log.read_text(errors='replace').splitlines()[-20:]
             raise Error(f'nro_collect.py exit code {rc} (full output: {log}):\n' + '\n'.join(tail))
@@ -450,6 +451,8 @@ def run_in_process(script, args, env, log, progress=None, *, append=False):
             elif env.get('DM_REWRITE_IN_PROCESS') == '1' and isinstance(e.code, tuple) and len(e.code) == 2 and e.code[0] == 'DM_PATCH_FRONT':
                 code = e.code
             else: print(e.code, file=f); code = 1
+        except KeyboardInterrupt:
+            code = 130
         except BaseException:
             import traceback; traceback.print_exc(); code = 1
         finally:
@@ -818,18 +821,33 @@ def split_shaders(a, g, vdir, pkg, parts=None, aoc=(), nros=None):   # parts: th
     decides what is built, and vk_android_build.py finds each of its shaders in the package by key), so the split must hold every shader of the profile's map: one that
     lacks any (a dump of another version, or incomplete) stops here"""
     rd, ed = parts or (vdir / 'romfs', vdir / 'exefs')
-    py = shader_python(a.shader_python, split=True)
+    embedded = getattr(a, 'in_process', False)
+    py = sys.executable if embedded else shader_python(a.shader_python, split=True)
     tmp = pkg.with_name(pkg.name + '.tmp'); shutil.rmtree(tmp, ignore_errors=True); tmp.mkdir(parents=True)
     print(f'shaders: splitting the shaders out of {rd} into {pkg} with {py} (a few minutes)', flush=True)
-    ue = ue_shaders(py, rd, ed, pkg)
+    ue = None if embedded else ue_shaders(py, rd, ed, pkg)
     env = child_env(DM_GAME=g.id, DM_SPLIT_TARGETED='1',
                     **({'J': str(a.J)} if getattr(a, 'J', None) is not None else {}),
                     **({'DM_UE_SHADERS': str(ue)} if ue else {}),
                     **({'DM_NRO_DIR': str(nros)} if nros else {}))   # as the phone: only the files the profile's map names, when the build is the profile's and the tables come out the same
     # a program n > 0 keeps its shaders in the application's add-ons (pack_dump.split_addons): a Switch 2 Edition's NVN2 archives are in its add-on (Wonder's 010015100B515001)
-    r = subprocess.run([py, str(SPLIT), str(rd), str(ed / 'main'), str(tmp / 'pkg'),
-                        *[str(tmp / f) for f in ('shader_map.tsv', 'shader_facts.tsv', 'shader_pairs.tsv', 'pso_pairs.tsv')], *([LIST_SEP.join(map(str, aoc))] if aoc else [])], env=env)   # LIST_SEP: shader_split.py's path_list (a path may hold a comma)
-    if r.returncode: raise Error(f'shader_split.py exit code {r.returncode}')
+    roots = [str(rd)]
+    program_romfs = getattr(a, 'program_romfs', None)
+    if program_romfs and str(program_romfs) != roots[0]: roots.append(str(program_romfs))
+    args = [LIST_SEP.join(roots), LIST_SEP.join([str(ed / 'main')] * len(roots)), str(tmp / 'pkg'),
+            *[str(tmp / f) for f in ('shader_map.tsv', 'shader_facts.tsv', 'shader_pairs.tsv', 'pso_pairs.tsv')],
+            *([LIST_SEP.join(map(str, aoc))] if aoc else [])]
+    if embedded:
+        env.update(J='1', DM_SPLIT_DUMP='', DM_SPLIT_REUSE='', DM_SPLIT_SELECTED='0',
+                   DM_SPLIT_RESUME=str(pkg.with_name('split-scan')), DM_NRO_DIR=str(nros or ''))
+        if root := os.environ.get('NX_GLSLC_ROOT'):
+            capture = Path(root) / g.id / nso_build_id(ed / 'main')
+            if any(capture.glob('*.glslc')): env['DM_GLSLC_CAPTURE'] = str(capture)
+        rc = run_in_process(SPLIT, args, env, pkg.with_name('split.log'))
+        if rc == 130: raise SystemExit(rc)
+    else:
+        rc = subprocess.run([py, str(SPLIT), *args], env=env).returncode
+    if rc: raise Error(f'shader_split.py exit code {rc}')
     if not map_keys(tmp / 'shader_map.tsv') and not no_nvn_shaders(g): raise Error(empty_split(g, rd, tmp))   # no shader read is a failure, not an empty library
     if (g.dir / 'shader_map.tsv').is_file():
         want, have = map_keys(g.dir / 'shader_map.tsv'), map_keys(tmp / 'shader_map.tsv')
@@ -891,12 +909,15 @@ def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
         if a.optional_shaders:   # a code-only pack (the phone's Prepare for a game the shader layer covers): the game builds its shaders while it runs (android/SHADERS.md "Prepare without shaders")
             print(f'shaders: no current library in {cache} (--optional-shaders): the pack is made without one; the game builds its shaders at run time, or the shaders step makes the whole set')
             return None
-        if a.in_process: raise Error(f'no current shader library {lib}: --in-process does not build one yet (vk_android_build.py starts the translator and spirv-val as programs); --no-shaders packs without')
+        if a.in_process and not getattr(a, 'program', 0):
+            raise Error(f'no current shader library {lib}: run the shaders step first; --no-shaders packs without')
+        if a.in_process and not all(os.environ.get(k, '').endswith(('.so', '.dylib')) for k in ('XLATE', 'SPIRV_VAL')):
+            raise Error('an in-process shader build needs the translator and validator shared libraries')
         if digest is None:
             split_shaders(a, g, vdir, pkg, parts, aoc, collected_nros(work))
             digest = shader_package_digest(pkg)
         stamp.unlink(missing_ok=True)
-        py = shader_python(a.shader_python)
+        py = sys.executable if a.in_process else shader_python(a.shader_python)
         print(f'shaders: building the Vulkan library {lib} from {pkg} with {py} (J={a.J}; about 10 minutes on DKB)', flush=True)
         swork = shader_work(a, work); swork.mkdir(parents=True, exist_ok=True)   # beside a --shader-cache folder (shader_work)
         env = child_env(DM_GAME=g.id, J=str(a.J), WORK=str(swork))
@@ -922,8 +943,16 @@ def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
                 if WINDOWS:
                     kf = Path(selection_dir) / 'keys.txt'; write_lf(kf, ''.join(k + '\n' for k in keys)); args = ['@' + str(kf)]
                 else: args = keys
-            r = subprocess.run([py, str(VK_BUILD_WIN if WINDOWS or sys.platform.startswith('linux') else VK_BUILD), '--target', 'vulkan', str(pkg), str(cache), *args], env=env)   # on Linux too, for the translator's start (the repository's apphost is the Mac's; vk_android_win.py starts the dlls with dotnet)
-        if r.returncode: raise Error(f'vk_android_build.py exit code {r.returncode} (a package that lacks the profile\'s shaders stops it: delete {pkg} and the split runs again)')
+            build_args = ['--target', 'vulkan', str(pkg), str(cache)]
+            if a.in_process:
+                env.update(DMSH_VK_ABSENT_FILE=str(excluded) if absent else '',
+                           DMSH_VK_RESULTS=str(swork / 'results'), DMSH_VK_DELTA_FROM=str(dst.parent))
+                rc = run_in_process(VK_BUILD, build_args + (keys or []), env, swork / 'shaders.log')
+                if rc == 130: raise SystemExit(rc)
+            else:
+                tool = VK_BUILD_WIN if WINDOWS or sys.platform.startswith('linux') else VK_BUILD
+                rc = subprocess.run([py, str(tool), *build_args, *args], env=env).returncode
+        if rc: raise Error(f'vk_android_build.py exit code {rc} (a package that lacks the profile\'s shaders stops it: delete {pkg} and the split runs again)')
         if not library_current(lib, g): raise Error(f'vk_android_build.py finished but {lib} is not a full library of {g.id} with the current inputs')
         if shader_package_digest(pkg) != digest: raise Error('the split shader package changed during the library build')
         with tempfile.TemporaryDirectory(prefix='package-stamp-', dir=cache) as state:
@@ -1007,11 +1036,9 @@ def pack_programs(a, folder, out, work, g):
     """The other programs of a game of several programs (the profile's programs row: Super Mario 3D All-Stars' Super Mario 64 and Sunshine beside its launcher), each packed
     by this script with --program n into <pack>/p<n>/, its work folder <work>/p<n>/ (its NROs, its shader split and library cache). One pack then holds every program the
     launcher may start (GameActivity, ProgramSwitch: the game's own oe::ExecuteProgram). A program the dump does not have (a .nup holds program 0 only) is left out with a red
-    line: the game plays its first program, and a switch to the missing one starts the first again (hle_oe.c). The phone's packer (--in-process, which starts no program)
-    packs program 0 alone. → [(n, its folder in the pack)]"""
+    line: the game plays its first program, and a switch to the missing one starts the first again (hle_oe.c). In-process children reuse the embedded rewriter.
+    → [(n, its folder in the pack)]"""
     progs = sorted(int(n) for n, _ in g.pairs('programs')) if g.get('programs', '') else []
-    if progs and (a.in_process or a.code_only or a.keep_code):
-        print(f'[RED] programs {" ".join(map(str, progs))} of {g.id} are packed by a full run on a computer only: this pack holds program 0', flush=True); return []
     done = []
     for n in progs:
         try: found = pack_dump.program_dir(folder, n)
@@ -1020,12 +1047,22 @@ def pack_programs(a, folder, out, work, g):
             print(f'[RED] program {n} of {g.id} is not in {folder} (program/{n}/exefs/main.npdm in a version folder; a .nup holds program 0 only): the pack is made without it', flush=True)
             continue
         stage(f'packing program {n}')
-        cmd = [sys.executable, str(Path(__file__).resolve()), str(folder), '--program', str(n), '--out', str(out / f'p{n}'), '--work-dir', str(work / f'p{n}'),
+        child_work = Path(os.environ.get('NX_PACK_WORK') or work) if a.in_process else work
+        cmd = [sys.executable, str(Path(__file__).resolve()), str(folder), '--program', str(n), '--out', str(out / f'p{n}'), '--work-dir', str(child_work / f'p{n}'),
                '-j', str(a.j), '-J', str(a.J), *(['--shader-python', a.shader_python] if a.shader_python else []), *(['--no-shaders'] if a.no_shaders else []),
                *(['--optional-shaders'] if a.optional_shaders else []), *(['--made-by', a.made_by] if a.made_by else [])]
         print(f'program {n}: {" ".join(cmd[1:])}', flush=True)
-        r = subprocess.run(cmd, env=child_env())
-        if r.returncode: raise Error(f'program {n}: pack_android.py --program {n} exit code {r.returncode}')
+        if a.in_process:
+            log = out / f'program-{n}.log'
+            rc = run_in_process(Path(__file__).resolve(), cmd[2:] + ['--in-process'], {}, log)
+            if rc == 130: raise SystemExit(rc)
+            if rc:
+                with log.open(encoding='utf-8') as f:
+                    print(''.join(collections.deque(f, maxlen=15)), end='', flush=True)
+                raise Error(f'program {n}: pack failed (exit {rc}, {log})')
+        else:
+            rc = subprocess.run(cmd, env=child_env()).returncode
+            if rc: raise Error(f'program {n}: pack_android.py --program {n} exit code {rc}')
         done.append((n, f'p{n}'))
     return done
 
@@ -1047,7 +1084,7 @@ def main():
     ap.add_argument('--code-only', action='store_true', help='only rewrite the modules (the phone\'s rewrite step): pack.tsv, game.tsv and the shaders stay as they are')
     ap.add_argument('--keep-code', action='store_true', help='do not rewrite: the pack\'s modules must be there with their key files (the phone\'s pack step)')
     ap.add_argument('--made-by', help='who makes this pack, written as its made_by row (the phone\'s pack step: "app <version>"; the launcher then updates the pack\'s code by itself when only the tools changed)')
-    ap.add_argument('--in-process', action='store_true', help='run the rewriter in this process, no subprocesses (the phone\'s packer); the shader library must be current or left out')
+    ap.add_argument('--in-process', action='store_true', help='run tools in this process (the phone\'s packer); the main program\'s shader library is built by Prepare')
     ap.add_argument('--work-dir', type=Path, help='the work folder (NROs, shader split and library cache; default: the <title ID>-work beside or holding the pack folder): a program packed with its game (pack_programs) gets <work>/p<n>')
     a = ap.parse_args()
     if WINDOWS:
@@ -1122,7 +1159,8 @@ def main():
             upgrade_keys(srcs | {n: coll / f'{n}.nro' for n in pack_nros(out) if coll and (coll / f'{n}.nro').is_file()}, out, g)   # before the copy below replaces the game.tsv an earlier key was made with (a rewrite run did it in rewrite)
         shutil.copyfile(g.dir / 'game.tsv', out / 'game.tsv')
         place_cheats(g, out)
-        # a program n > 0 splits program 0's RomFS (its conorig) and the add-ons with its own main: its own RomFS holds no shaders (Wonder's program 1: one text file).
+        # A child can keep shaders in its own RomFS, the parent RomFS it mounts as conorig, or the application's add-ons.
+        a.program_romfs = romfs if a.program else None
         # The add-ons go by the program's ID, not by --program: a dump whose base/ is program 1 itself (its exefs, program 0's RomFS beside it) splits them too
         shaders = None if a.no_shaders else pack_shaders(a, g, work, out, vdir, (conorig, exe) if a.program else (romfs, exe), pack_dump.split_addons(app, dlc))
         scenes = scene_overlays(g, romfs, out)
