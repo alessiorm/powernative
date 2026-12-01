@@ -5,7 +5,7 @@
 > [!IMPORTANT]
 > **Updates are moving to a new lead maintainer.** Banana Native is now led by **Wick3dPhant0m** ([MAINTAINERS.md](MAINTAINERS.md)). The next release is built and signed by the new maintainer from now on; it installs once as a new app and receives updates from there, so [back up your saves first](wiki/Updates.md#project-hand-over). Previous versions keep working.
 
-Banana Native runs Switch 2 games from your own dumps on Android phones. Like Wine, it emulates no hardware: the
+Banana Native runs Switch and Switch 2 games from your own dumps on Android phones. Like Wine, it emulates no hardware: the
 game's own ARM64 code runs on the phone's CPU, Banana Native supplies the system services it calls and translates its
 graphics to Vulkan. It is an Android port of [nxnative](https://github.com/seedds/nxnative) by seedds.
 
@@ -15,6 +15,8 @@ graphics to Vulkan. It is an Android port of [nxnative](https://github.com/seedd
 > code was written with an AI coding assistant (Claude) and tested by hand. [More](docs/players/about.md).
 
 ## Games
+
+The default APK also includes experimental profiles for the 87 Switch titles from Peanuts Native 0.1.9. See the [game profiles and build versions](dm/games/README.md#games). These profiles still need testing on Banana Native.
 
 | Game | Version | Status | Notes |
 |---|---|---|---|
