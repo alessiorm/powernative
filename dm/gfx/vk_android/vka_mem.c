@@ -1693,7 +1693,71 @@ static int fb_runs(uintptr_t lo, uintptr_t hi, prun *pr, int *npr, vkfb_run *rr,
     for (int i = 0; i < *npr; i++) if (pr[i].prot & PROT_READ) rr[(*nrr)++] = (vkfb_run){pr[i].lo, pr[i].hi};
     return 1;
 }
+// Texture pools only under memory pressure (DM_MEM_FILEBACK_AVAIL_MB=<MiB>, read once, default 0 = at nvnMemoryPoolInitialize as above): a texture-kind pool is noted when it is
+// made and stays anonymous memory; a watcher thread reads MemAvailable every 2 s and, while it is under that many MiB, moves the largest noted pool to the file (one at a time,
+// 0.5 s apart, by the same swap as at initialize, which copies the pages that already hold data and skips a pool placed or file-backed meanwhile). A pool finalized or
+// released before is dropped from the list. Why: the texture kind keeps what the game streams into its pools out of zram, but writes every area load to flash; this way a
+// run with memory to spare writes nothing, and one that runs short (draw distance 300 on a 16 GB phone: zram full, the kernel's compression at 350-540 % CPU) moves the
+// coldest, largest data first. Logged: each pool noted (the first 4), each move with MemAvailable (the first 16, then every 16th)
+enum { FBD_N = 512 };
+static pthread_mutex_t g_fbdmu = PTHREAD_MUTEX_INITIALIZER;
+static struct { uintptr_t lo; uint64_t size; } g_fbd[FBD_N];
+static int g_fbd_n; static uint64_t g_fbd_noted, g_fbd_moved;
+static void fb_move(const void *mem, uint64_t size, int kind);
+static void fb_start(void);
+static int64_t fb_avail_mb(void) { static int64_t v = -1; if (v < 0) { const char *e = getenv("DM_MEM_FILEBACK_AVAIL_MB"); v = e && *e ? atoll(e) : 0; if (v < 0) v = 0; } return v; }
+static int64_t fb_mem_available_mb(void) {
+    FILE *f = fopen("/proc/meminfo", "re"); if (!f) return -1;
+    char ln[128]; long long kb = -1; while (fgets(ln, sizeof ln, f)) if (sscanf(ln, "MemAvailable: %lld", &kb) == 1) break;
+    fclose(f); return kb < 0 ? -1 : kb / 1024;
+}
+static void *fb_watch(void *arg) {
+    (void)arg;
+    for (;;) {
+        int64_t av = fb_mem_available_mb(), lim = fb_avail_mb();
+        if (av < 0 || av >= lim) { usleep(2000000); continue; }
+        pthread_mutex_lock(&g_fbdmu);
+        int b = -1; for (int i = 0; i < g_fbd_n; i++) if (b < 0 || g_fbd[i].size > g_fbd[b].size) b = i;
+        uintptr_t lo = 0; uint64_t size = 0; int left = 0;
+        if (b >= 0) { lo = g_fbd[b].lo; size = g_fbd[b].size; g_fbd[b] = g_fbd[--g_fbd_n]; left = g_fbd_n; g_fbd_moved++; }
+        uint64_t k = g_fbd_moved;
+        pthread_mutex_unlock(&g_fbdmu);
+        if (b < 0) { usleep(2000000); continue; }
+        if (k <= 16 || !(k & 15)) VLOG("file-backed pools: MemAvailable %lld MiB under %lld (DM_MEM_FILEBACK_AVAIL_MB): moving texture pool %#lx+%.1f MiB to the file, %d noted pools left",
+                                       (long long)av, (long long)lim, (unsigned long)lo, size / 1048576.0, left);
+        fb_move((const void *)lo, size, 2);
+        usleep(500000);
+    }
+    return NULL;
+}
+static void fb_defer_drop(uintptr_t lo, uintptr_t hi) {   // [lo, hi) finalized or released: its noted pools go from the list
+    pthread_mutex_lock(&g_fbdmu);
+    for (int i = 0; i < g_fbd_n;) if (g_fbd[i].lo < hi && lo < g_fbd[i].lo + g_fbd[i].size) g_fbd[i] = g_fbd[--g_fbd_n]; else i++;
+    pthread_mutex_unlock(&g_fbdmu);
+}
 void dm_gfx_pool_fileback(const void *mem, uint64_t size, int kind) {   // hle_nvn.c nvnMemoryPoolInitialize, after mtl_pool_add; kind 1 shader code, 2 other
+    int k = fb_kinds(); if (!(k & kind) || !size) return;
+    if (kind == 2 && fb_avail_mb() > 0) {
+        { static int64_t mb = -1; if (mb < 0) { const char *e = getenv("DM_MEM_FILEBACK_MB"); mb = e && *e ? atoll(e) : 64; } if (size < (uint64_t)mb << 20) return; }
+        static pthread_once_t once = PTHREAD_ONCE_INIT;
+        pthread_mutex_lock(&g_fbdmu);
+        int full = g_fbd_n == FBD_N; if (!full) { g_fbd[g_fbd_n].lo = (uintptr_t)mem; g_fbd[g_fbd_n].size = size; g_fbd_n++; } uint64_t nn = ++g_fbd_noted; int n = g_fbd_n;
+        pthread_mutex_unlock(&g_fbdmu);
+        pthread_once(&once, fb_start);
+        if (full) { static _Atomic int w; if (atomic_fetch_add(&w, 1) < 4) VRED("file-backed pools: %d texture pools noted already: pool %#lx+%.1f MiB stays anonymous memory", FBD_N, (unsigned long)(uintptr_t)mem, size / 1048576.0); }
+        else if (nn <= 4) VLOG("file-backed pools: texture pool %#lx+%.1f MiB noted, moved to the file only while MemAvailable is under %lld MiB (DM_MEM_FILEBACK_AVAIL_MB; %d noted)",
+                               (unsigned long)(uintptr_t)mem, size / 1048576.0, (long long)fb_avail_mb(), n);
+        return;
+    }
+    fb_move(mem, size, kind);
+}
+static void fb_start(void) {   // (pthread_once) the watcher
+    pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&t, &a, fb_watch, NULL)) VRED("file-backed pools: no watcher thread: noted texture pools stay anonymous memory");
+    else pthread_setname_np(t, "dm-fileback");
+    pthread_attr_destroy(&a);
+}
+static void fb_move(const void *mem, uint64_t size, int kind) {   // the move itself (at initialize, or by the watcher)
     int k = fb_kinds(); if (!(k & kind) || !size) return;
     if (kind == 2) { static int64_t mb = -1; if (mb < 0) { const char *e = getenv("DM_MEM_FILEBACK_MB"); mb = e && *e ? atoll(e) : 64; } if (size < (uint64_t)mb << 20) return; }
     uintptr_t lo = (uintptr_t)mem, hi = lo + size; const char *what = kind == 1 ? "shader code" : "texture";
@@ -1764,6 +1828,7 @@ static void fb_placed(uintptr_t lo, uintptr_t hi) {
 }
 // [lo, hi) finalized (back: its pieces go back to anonymous memory, with their bytes) or released by the host (back 0: dropped, the host maps fresh pages there)
 static void fb_gone(uintptr_t lo, uintptr_t hi, int back) {
+    if (fb_avail_mb() > 0) fb_defer_drop(lo, hi);   // (DM_MEM_FILEBACK_AVAIL_MB: noted pools there are gone)
     if (!atomic_load_explicit(&g_fb_n, memory_order_relaxed) || hi <= lo) return;
     uint64_t t0 = mono_ns();
     if (back) pthread_mutex_lock(&g_pl);   // (no placement over it meanwhile; a release runs with the range going away)
