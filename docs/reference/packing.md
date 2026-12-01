@@ -222,6 +222,13 @@
 - **Check:** Well Dweller's `main` decodes to 85,370,056 bytes with segments `0x39680d0 / 0x9f7e74 / 0x9b1930`, every SHA-256 matching; `dm/tools/tests/test_nso.py` checks that a flag-bit-7 module whose segments are not ZBIC is an Error naming ZBIC, that ZBIC segments decode to the LZ4 module's image with each decoder there is, that libzbicdec decodes a committed ZBIC stream of synthetic text (`zbic_synthetic.zbic`, with low-probability counts) and refuses it damaged, that it agrees with the zbic package, and that with neither the Error names both.
 - **Found on:** [Well Dweller](../../dm/games/0100217023F6C000/README.md) (SDK 22.2.0); [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) (the Android packer).
 
+### Yaz0 decoding takes a substantial share of Prepare
+
+- **Symptom:** Prepare spends CPU time expanding Yaz0 archives before extracting their shaders.
+- **Cause:** The splitter expanded each literal and back-reference in Python.
+- **Fix:** Use the bounds-checked C decoder bundled in `libnxpack.so`. The existing Python decoder serves desktop builds, older packers and diagnostic replay of invalid streams.
+- **Found on:** Android host and tool checks.
+
 ### The NRO scan fills the disk with temporary copies of a file inside an `.nx`
 
 - **Symptom:** `pack_android.py` of an `.nx` stops at "finding the NROs": `[RED] nro_collect.py exit code 1`, `OSError: [Errno 28] No space left on device` in `nx.py` `fileno`. The drive of `TEMP` (or `DM_TEMP`) fills by tens of GB within a minute.

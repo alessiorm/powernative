@@ -443,3 +443,12 @@ t_logic: t_logic.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_logic.m $(MTL_T_SRC) $(FW)
 check_t_logic: t_logic
 	@set -e; work=$$(mktemp -d); trap 'rm -rf "$$work"' EXIT; python3 test_dmsh_logic.py --fixture "$$work"; MTL_DEBUG_LAYER=1 ./t_logic "$$work"
+
+# Standalone Yaz0 decoder (the Android packer's libnxpack.so).
+t_yaz0: t_yaz0.c ../tools/yaz0.c
+	clang -O2 -g -Wall -Wextra -o $@ $^
+t_yaz0_asan: t_yaz0.c ../tools/yaz0.c
+	clang -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-omit-frame-pointer -o $@ $^
+.PHONY: yaz0-asan
+yaz0-asan: t_yaz0_asan
+	ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ./t_yaz0_asan

@@ -841,4 +841,5 @@ DM_XCODE_DERIVED_DATA	developer	Diagnostics			text			both
 DM_XCODE_PROJECT_DIR	developer	Diagnostics			text			both							
 DM_XV_FILE	developer	Diagnostics			text			both							
 DM_YIELD_BACKOFF	developer	Game			text			both							
+DM_YAZ0_NATIVE	internal	Game			text			both						packer verification	
 DM_ZBIC_LIB	developer	Diagnostics			text			both							
