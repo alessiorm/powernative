@@ -26,7 +26,9 @@
 // Bit 32 turns depth of field off (create_dof, feature 33; built with bloom by the post effects creator main+0xce3050, which tests its value at main+0xce3100 as it
 // does bloom's at main+0xce3078). Why: the zoomed-in camera (actor parameters with SwithchDofDist beside ModelAlphaZeroDistFromCamera, main+0x2763af8) costs +20..30 ms in
 // two passes that exist only then: a 569x320 pass and a 284x160 pair (the near objects with the trivial PS 00ce4088af2c8e12, then Link's full material at half size with
-// no depth test). That they are depth of field's near layer is the lead, not proven; the off path is the one bloom takes (not phone-checked either).
+// no depth test). That they are depth of field's near layer is the lead, not proven.
+// Bit 32 is retired: logged and ignored. Without create_dof the scene build (main+0xdbb130) calls main+0xdbe9e0, which reads the object at [pipeline+0x1a58] unchecked and
+// stores into it (`str w10,[x8,#0x12c8]` at main+0xdbea1c): the phone crashed there (sig 11, addr 0x12c8, 2026-12-01). Its cost needs a runtime lever instead.
 // A per-game rule: the host sees only passes and dispatches, not which feature they belong to; the offsets and the gate are this build's.
 #include "hle.h"
 #include "dm.h"
@@ -55,7 +57,8 @@ static unsigned mfx_mask(void) {
     unsigned long v = strtoul(e, &end, 0);
     if (*end || v > MFX_MAX || e[0] == '-') { LOG("[RED] oot mobile fx: DM_OOT_MOBILE_FX=%s is not 0..63; the game's effects", e); return 0; }
     if (v & MFX_RETIRED) LOG("[RED] oot mobile fx: bit 8 (env cube map) is retired (the game crashes without the cube map); ignored");
-    return (unsigned)v & (7u | MFX_VOLFOG | MFX_DOF);
+    if (v & MFX_DOF) LOG("[RED] oot mobile fx: bit 32 (depth of field) is retired (the game crashes without the depth of field object); ignored");
+    return (unsigned)v & (7u | MFX_VOLFOG);
 }
 
 static mfx_seen_t *seen(uint64_t cfg, int add) {
