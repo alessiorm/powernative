@@ -254,6 +254,13 @@
 - **Fix:** Return the requested size to the embedded caller. The caller runs the same staged module or variant again with that size, appends to the first pass's log, and publishes output after the existing completeness checks. Desktop rewrite failures also stop and reap the remaining child processes.
 - **Check:** `test_pack_android.py` exercises a staged second pass, its combined log, and restoration of the caller's environment.
 
+### The cached shader library belongs to another split package (Android)
+
+- **Symptom:** Preparing a changed shader package copies a cached library built from the previous package.
+- **Cause:** The cache checked the shader-chain version and profile inputs. The split package can change independently of those inputs, for example when it gains a shader captured at run time.
+- **Fix:** A cached library accompanied by a split package must match its content digest. Rebuilding validates the digest before publishing the replacement stamp. A failed scan or decode remains eligible for retry, and changing the bytes of a shader invalidates reuse even when its size stays the same.
+- **Check:** `test_pack_android.py` exercises package identity with unchanged, moved, added, and same-size changed inputs.
+
 ### Prepare is not offered for a game whose supported build is its base game
 
 - **Symptom:** on Android, **Add game** on a dump folder with `base/exefs` and `base/romfs` but no `updates/` (or a `.nup` with a base package only) does not offer Prepare: it asks to "Pick the pack folder", the game card has no Prepare, and ⋯ has no Prepare again. Only a pack made on a Mac works.

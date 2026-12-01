@@ -2029,3 +2029,10 @@ The slot is freed by the waiter when the compile finished in time, else by the c
 - **Cause:** A fragment shader writes a material class into a 16-bit depth buffer. The lighting pass accepts an exact depth match. Reassociating the classifier's fused multiply-add and the following add can put the result on the other side of a D16 rounding boundary. [TOTKDroid's matching diagnosis](https://github.com/mamcjr/TOTKDroid/commit/1ff1c7b4b2)
 - **Fix:** general, `vka_spvpatch.c` `vka_spv_precise_depth`, called from `vka_shader.c` `prep_words` for every pixel shader: the Vulkan replay adds SPIR-V `NoContraction` to the scalar arithmetic feeding a direct `FragDepth` store when it prepares the shader module. An explicit fused multiply-add stays fused. The fix applies when loading existing Android shader packs.
 - **Found on:** [Tears of the Kingdom](../../dm/games/0100F2C0115B6000/README.md#found-on-this-game), Great Sky Island, AYN Thor with Turnip v26.2.0 R5 (Peanuts Native).
+
+### Multisample resolve into a smaller Vulkan image
+
+- **Symptom:** handheld output shows scrambled tiles after an NVN downsample.
+- **Cause:** replay issued a Vulkan resolve with the full source extent even when the destination mip was smaller.
+- **Fix:** use the intersection of the two requested extents and their mip bounds. Reject a negative offset or an empty region before recording a resolve.
+- **Found on:** Digimon Story Time Stranger in [Peanuts Native](https://github.com/igawa6/peanuts-native/commit/157bdc5ca2ecbe0b392a9a0bfed6540aa8384e00).

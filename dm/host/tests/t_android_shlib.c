@@ -204,6 +204,14 @@ static void test_walk(void) {
         CHECK(r[12].what == VKA_R_SUPPORT, "support");
         CHECK(pool, "a pool record marks the draw as using set 1");
     }
+    {
+        uint32_t sampler = 19; memcpy(g_mem + 0x18, &sampler, 4);
+        dmsh_vk_bind raw = {.kind = DMSH_VK_KIND_TEX_UBO, .desc = 1, .binding = 256, .count = 1, .reg = 0, .off = 0x10,
+                            .skind = DMSH_VK_KIND_SAMP_UBO, .sreg = 0, .soff = 0x18, .dim = 1, .flags = DMSH_VK_BF_SAMP_RAW};
+        dmsh_vk_entry one = {.stage = DMSH_VK_STAGE_FS, .bind_count = 1};
+        int nr = vka_walk(&s, 1, &one, &raw, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
+        CHECK(nr == 1 && r[0].tid == 105 && r[0].sid == 219, "type-2 sampler word: %d, %d/%d", nr, r[0].tid, r[0].sid);
+    }
     // An array of handles in a uniform buffer (BindlessToArray, Fire Emblem Fortune's Weave's c[14][8 i + 0x340] cube maps): element k is the handle at the base + 8k, its sampler from the same word
     {
         uint32_t hs[3] = {21 | 31u << 20, 22 | 32u << 20, 23 | 33u << 20};

@@ -83,6 +83,14 @@ class Resume(unittest.TestCase):
         self.assertEqual(c.have, {}); self.assertEqual(sorted(os.listdir(self.d)), ['digest'])
         self.assertEqual(self.run_pooled(c)[2], 100)
 
+    def test_unreadable_scan_result_is_retried(self):
+        c = self.cache('D')
+        c.add(0, [fake_scan(self.jobs[0]), ('f1', {}, set(), ('unreadable', 'out of memory'))])
+        c.flush()
+        restored = self.cache('D')
+        self.assertEqual(restored.cached(0, 1), [fake_scan(self.jobs[0])])
+        self.assertIsNone(restored.cached(1, 1))
+
     def test_digest_names_the_files(self):
         f = self.tmp / 'a.bin'; f.write_bytes(b'x')
         a = ss.scan_digest(['x'], [(str(f), 'a.bin')])
@@ -117,7 +125,7 @@ class Resume(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.d)), ['digest'])
         reds = [l for l in said.getvalue().splitlines() if l.startswith('[RED] ')]   # a refused class is named, never silent
         self.assertEqual(len(reds), 2, said.getvalue())
-        self.assertTrue(any('posix.system' in l or 'os.system' in l for l in reds), reds); self.assertTrue(any('collections.Counter' in l for l in reds), reds)
+        self.assertTrue(any(f'{os.system.__module__}.system' in l for l in reds), reds); self.assertTrue(any('collections.Counter' in l for l in reds), reds)
         with self.assertRaises(pickle.UnpicklingError): ss.ResultUnpickler(io.BytesIO(pickle.dumps(os.system))).load()
 
     def test_a_result_type_the_allow_list_lacks_turns_the_cache_off(self):   # checked on the first write: named, nothing kept, the split goes on

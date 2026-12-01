@@ -861,6 +861,16 @@ def shader_work(a, work):
     return a.shader_cache.resolve().parent / 'work' if a.shader_cache else work / 'android-shaders' / 'work'
 
 
+def shader_package_digest(package):
+    """Identity of the split files, independent of the directory they live in."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in package.rglob('*') if p.is_file()):
+        digest.update(path.relative_to(package).as_posix().encode() + b'\0')
+        with path.open('rb') as src:
+            digest.update(hashlib.file_digest(src, 'sha256').digest())
+    return digest.hexdigest()
+
+
 def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
     """shaders/v-<V>/ in the pack: an up-to-date library from the cache (built there first when it is missing or stale, from the shader package, split from the dump
     first when there is none and --shader-pkg names none). → the library path in the pack, or None"""
@@ -870,14 +880,22 @@ def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
     v = vk_chain(); name = VK_PREFIX + v
     cache = (a.shader_cache or work / 'android-shaders' / 'lib').resolve(); lib = cache / name
     dst = out / 'shaders' / name
+    pkg = (a.shader_pkg or work / 'android-shaders' / 'pkg').resolve()
+    stamp = lib.with_name(lib.name + '.package')
     stage('checking the shader library')
-    if not library_current(lib, g):
+    current = library_current(lib, g)
+    digest = shader_package_digest(pkg) if pkg.is_dir() else None
+    if current and digest is not None:
+        current = stamp.is_file() and stamp.read_text(encoding='ascii').strip() == digest
+    if not current:
         if a.optional_shaders:   # a code-only pack (the phone's Prepare for a game the shader layer covers): the game builds its shaders while it runs (android/SHADERS.md "Prepare without shaders")
             print(f'shaders: no current library in {cache} (--optional-shaders): the pack is made without one; the game builds its shaders at run time, or the shaders step makes the whole set')
             return None
         if a.in_process: raise Error(f'no current shader library {lib}: --in-process does not build one yet (vk_android_build.py starts the translator and spirv-val as programs); --no-shaders packs without')
-        pkg = (a.shader_pkg or work / 'android-shaders' / 'pkg').resolve()
-        if not pkg.is_dir(): split_shaders(a, g, vdir, pkg, parts, aoc, collected_nros(work))   # also into a --shader-pkg folder that is not there yet
+        if digest is None:
+            split_shaders(a, g, vdir, pkg, parts, aoc, collected_nros(work))
+            digest = shader_package_digest(pkg)
+        stamp.unlink(missing_ok=True)
         py = shader_python(a.shader_python)
         print(f'shaders: building the Vulkan library {lib} from {pkg} with {py} (J={a.J}; about 10 minutes on DKB)', flush=True)
         swork = shader_work(a, work); swork.mkdir(parents=True, exist_ok=True)   # beside a --shader-cache folder (shader_work)
@@ -907,6 +925,11 @@ def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
             r = subprocess.run([py, str(VK_BUILD_WIN if WINDOWS or sys.platform.startswith('linux') else VK_BUILD), '--target', 'vulkan', str(pkg), str(cache), *args], env=env)   # on Linux too, for the translator's start (the repository's apphost is the Mac's; vk_android_win.py starts the dlls with dotnet)
         if r.returncode: raise Error(f'vk_android_build.py exit code {r.returncode} (a package that lacks the profile\'s shaders stops it: delete {pkg} and the split runs again)')
         if not library_current(lib, g): raise Error(f'vk_android_build.py finished but {lib} is not a full library of {g.id} with the current inputs')
+        if shader_package_digest(pkg) != digest: raise Error('the split shader package changed during the library build')
+        with tempfile.TemporaryDirectory(prefix='package-stamp-', dir=cache) as state:
+            pending = Path(state) / stamp.name
+            write_lf(pending, digest + '\n')
+            os.replace(pending, stamp)
     else: print(f'shaders: {lib} is current (game {g.id}, inputs {dmsh_chain.inputs(g)})')
     dst.mkdir(parents=True, exist_ok=True)
     if not (lib / dmsh_chain.STAMP).is_file():   # a library copied without its stamp: written from its header (library_current took it from there)
@@ -914,7 +937,7 @@ def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
         if WINDOWS: write_lf(lib / dmsh_chain.STAMP, (lib / dmsh_chain.STAMP).read_text(encoding='utf-8'))   # written in text mode: CR LF there
     for f in (VK_LIB, dmsh_chain.STAMP):
         s_, d_ = lib / f, dst / f
-        if same_copy(s_, d_): continue   # by size, not by time: exFAT cannot keep a modification time
+        if current and same_copy(s_, d_): continue   # by size, not by time: exFAT cannot keep a modification time
         tmp = d_.with_name(f + '.partial')
         if f == VK_LIB: copy_counted(s_, tmp, 'copying the shader library into the pack')
         else: copy_file(s_, tmp)
