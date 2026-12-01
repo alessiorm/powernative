@@ -1,7 +1,7 @@
 # Pokémon Violet 1.0.0, Game Freak's Trinity engine, SDK 13.3.5.
 # Pokémon Scarlet's twin (0100A3D008C5C000): the same sdk and subsdk0 builds, only main is its own.
 # Made from Scarlet's profile with Violet's title, name, IPA name, build row and shader tables.
-# The committed shader tables cover 1.0.0. The 4.0.0 build row also identifies its local BCAT layout.
+# The shader tables cover 1.0.0 and update 4.0.0.
 
 # ---- Identity ----
 title_id	01008F6008C5E000
@@ -20,8 +20,8 @@ build	v786432	4.0.0	main=709bfd66115298640155fcc4979dba15	sdk=bb560bdfa85b4a9778
 local_bcat	709bfd66115298640155fcc4979dba15	raid	raid_priority_array_3_0_0	4	t-50e39f8f-lp1.lp1.t.npln.srv.nintendo.net
 local_bcat	709bfd66115298640155fcc4979dba15	normal	distribution_internet	712	t-50e39f8f-lp1.lp1.t.npln.srv.nintendo.net
 local_bcat	959ed651bf1ae0cccafe8c3f4c64bfd2	raid	raid_priority_array	4	t-50e39f8f-lp1.lp1.t.npln.srv.nintendo.net
-package	v0
-shader_versions	v0
+package	v786432
+shader_versions	v0 v786432
 
 # The game calls nvnDeviceSetDepthMode(near=0); prepare the same main0_z bases
 # offline so the first run can use them instead of repeating the full prebuild.
