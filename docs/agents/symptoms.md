@@ -1059,6 +1059,8 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 
 ## Shaders
 
+- Maxwell FMUL or FFMA with `.FMZ` can propagate NaN from zero times infinity. A branch that skips an assignment can lose its condition when the target merges different values. → [Maxwell multiply-zero and branch elimination](../reference/shaders.md#maxwell-multiply-zero-and-branch-elimination)
+- a translator update can leave the generic HMMA helper active in the Android Vulkan library, increasing scratch traffic. → [Vulkan lowering of HMMA with translator hints](../reference/shaders.md#vulkan-lowering-of-hmma-with-translator-hints)
 - the split finds no shaders (on macOS also `OSError: [Errno 22]`, a single read of the whole file over 2 GiB), and the RomFS is one huge file with a short name (`42`) whose bytes look random past a table at its start (magic `CRA.`). Or the split stops with `[RED] /42: a CRA archive, and none of the game's … NROs … holds its file table`: the NRO reads a layout the split did not ask for. → [One scrambled archive indexed by the NRO](../reference/shaders.md#one-scrambled-archive-indexed-by-the-nro)
 - the split finds no shaders in `main` or RomFS, while reporting control sections in `main` with no code area. The game has `.sp4` resources and loose `.nvnbin` files rather than BNSH archives or whole GLSLC outputs. → [Sumo Ninty_NX shaders and MuxFDMR streams](../reference/shaders.md#sumo-ninty_nx-shaders-and-muxfdmr-streams)
 - the shader split finds no game programs despite loose `.fx.phyre` effects and multi-GB `.vbf` archives. → [Phyre NVN effects in Virtuos VBF archives](../reference/shaders.md#phyre-nvn-effects-in-virtuos-vbf-archives)
