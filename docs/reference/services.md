@@ -784,6 +784,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** the filter now gets a host vtable (`ngc_vtable` in `hle_misc.c`): each slot of the SDK's `_ZTVN2nn3ngc15ProfanityFilterE` is matched by address with the class's methods, and slots the loader already bound to forced take-overs keep them. The `unsigned short` and `char16_t` overloads are taken over by name too, as are the `char` overload, `SetMaskMode` and `Finalize` (`hle_misc.c`). Nothing is masked or reported.
 - **Found on:** [Monster Hunter Rise](../../dm/games/0100B04011742000/README.md) (the vtable); [DARK SOULS: REMASTERED](../../dm/games/01004AB00A260000/README.md) (SDK 4.5.0; one boot: the UTF-16 overload by name); [The Great Ace Attorney Chronicles](../../dm/games/010036E00FB20000/README.md) (SDK 10.4.1: the `char` overload, `SetMaskMode`, `Finalize`).
 
+### Report a valid offline profanity-content version
+
+- **Symptom:** Story of Seasons Grand Bazaar rejects player and farm names after initializing the filter.
+- **Cause:** The offline filter reported zero as its content version.
+- **Fix:** Return a valid version from both the direct hook and the host vtable.
+- **Found on:** Upstream nxnative. [`ecc1ecbcc`](https://github.com/seedds/nxnative/commit/ecc1ecbcc)
+
 ### `nn::ngc` China-region profanity check and mask
 
 - **Symptom:** `[RED] sf: the game connects to service ngct:u itself, which the host does not serve`, then `Break#1 reason=0 Result=0xe15` from the SDK when the player name is entered after a race (Cruis'n Blast).
@@ -1569,10 +1576,3 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Cause:** on Horizon the jit service loads the game's JIT plugin (an NRO the game reads from its own files) into a process of its own, maps the game's code memory read-write there and read + execute in the game, and runs the plugin's `nnjitpluginGenerateCode` / `nnjitpluginControl` for each request. The host has no service process.
 - **Fix:** `dm/host/hle_jit.c` (upstream's, without its capture and served image) takes over `Initialize`, `CreateJitEnvironment`, `GenerateCode`, `Control`, `GetJitEnvironmentInfo`, `DestroyJitEnvironment` and `Finalize`. `CreateJitEnvironment` finds the plugin among the rewritten NROs by SHA-256 (`nro_collect.py` collects it through the game's NRR), loads it alone (`loader.c` `nro_load_alone`: relocated against itself, left out of the game's symbol lookups; `nro_reset_data` starts every load from the data as rewritten and refuses a second load of a live module) and runs it as the service does. The code memory is one mapping for the plugin's writes and the game's calls: `MAP_JIT` on the Mac (writable only while the plugin runs on that thread), an anonymous read + write + execute mapping on Android (the game runs code it made earlier while the plugin writes more, so the memory cannot turn read + execute between requests). `GenerateCode` invalidates the instruction cache over the range returned. `DM_JIT_LOG=1` logs every request.
 - **Found on:** Super Mario 3D All-Stars' Super Mario 64 (`010049900F546001`): command 3 at boot turns 4,235 precompiled MIPS blocks into 14.2 MB of code (upstream's measurement on the Mac).
-
-### Report a valid offline profanity-content version
-
-- **Symptom:** Story of Seasons Grand Bazaar rejects player and farm names after initializing the filter.
-- **Cause:** The offline filter reported zero as its content version.
-- **Fix:** Return a valid version from both the direct hook and the host vtable.
-- **Found on:** Upstream nxnative. [`ecc1ecbcc`](https://github.com/seedds/nxnative/commit/ecc1ecbcc)
