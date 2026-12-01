@@ -314,6 +314,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - Android: after an app update every game starts with no save (Forgejo #428, Donkey Kong Bananza and others, v0.3.43), or after the game hung on a load and the phone was forced off, the game no longer sees its save, also after the player copied a backup into `Android/data/<app>/files/saves` by hand (#451, Ocarina of Time). Neither report has a log. → [Saves that look deleted after an update or a forced restart (Android, open)](../reference/services.md#saves-that-look-deleted-after-an-update-or-a-forced-restart-android-open)
 - Android, save on `/sdcard` (`/storage/emulated/0/Switch2/saves/<id>`): the first commit succeeds, then `fs mkdir name …/<id>.work/0 failed errno=95` and the game's saving icon spins forever while play goes on. Only a save that does not yet have the folder (a new game) hits it. → [New save folders on Android shared storage](../reference/services.md#new-save-folders-on-android-shared-storage)
 - SIGSEGV at address 0 in `nn::fs::GetSaveDataSizeMax`, about 13 minutes into a new game. → [Save data size queries](../reference/services.md#save-data-size-queries)
+- A save name cannot be remounted writable, or a call with application ID zero cannot find the caller’s save. → [Release save mount names and resolve caller application ID](../reference/services.md#release-save-mount-names-and-resolve-caller-application-id)
 - each aborted in `sm::Initialize` or read a null applet proxy, one per boot. → [Cache storage and other titles' save data](../reference/services.md#cache-storage-and-other-titles-save-data)
 - the island lives in device save data, which the host did not mount. → [Device save data on the account save's directory](../reference/services.md#device-save-data-on-the-account-saves-directory)
 - every boot asks to pick a Mii again (`DM_FS=1`: `UserSave:/userdata.dat` not found although the host save has it). → [Device and account save data as two saves](../reference/services.md#device-and-account-save-data-as-two-saves)
@@ -485,7 +486,6 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - crash or abort at the first gameplay transition when sending an asynchronous play report (`nn::prepo::PlayReport::Send`). → [An asynchronous play report opens prepo:u](../reference/services.md#an-asynchronous-play-report-opens-prepou)
 - `[RED] fs::MountRom(romo, program index 1): DM_ROMFS_PROGRAM_1 is unset`, and the game runs on without the files of that mount. → [MountRom with the program's own index](../reference/services.md#mountrom-with-the-programs-own-index)
 - `nn::jit::Initialize` crashes reaching for the jit service (`sdk+0x2e5414` in Super Mario 64 1.1.4). → [`nn::jit` taken over by the host](../reference/services.md#nnjit-taken-over-by-the-host)
-- A save name cannot be remounted writable, or a call with application ID zero cannot find the caller’s save. → [Release save mount names and resolve caller application ID](../reference/services.md#release-save-mount-names-and-resolve-caller-application-id)
 
 ## Movies
 
