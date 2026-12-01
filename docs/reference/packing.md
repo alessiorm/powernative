@@ -572,3 +572,10 @@
 - **Cause:** `read_text` kept fixed byte windows before `redact` matched key lines. The first window could end partway through a value, below the matcher’s 32-hex-digit threshold; the last could start after the key name. Neither fragment was recognized as a key line. Whitespace before a detached value can also keep it inside the bundle’s final byte cap.
 - **Fix:** keep only complete lines at the two read boundaries before redaction, using the byte before the tail to distinguish a complete first line from a fragment. The omitted-byte count includes the discarded fragments; reading stays bounded. Files within the limit and a complete final line without a newline are unchanged.
 - **Found on:** synthetic logs in `dm/tools/tests/test_bug_report.py`, including a key value surviving in the final zip on the old code. No game files or real keys are needed; this is a diagnostic collector finding, not a game-runtime failure.
+
+### Incomplete rewritten modules were reused
+
+- **Symptom:** An Android pack retains a rewrite key and code but has no fixups or gate table.
+- **Cause:** The packer checked the code and key without checking the module tables.
+- **Fix:** Require code, fixups and gates before keeping or publishing a rewrite. Apply the same rule to the base modules and rewritten NROs when using `--keep-code`, and to variants with cuts.
+- **Found on:** Android host and tool checks.

@@ -316,10 +316,21 @@ def place_nros(coll, out):   # the collection's nro.tsv into the pack (after the
     tmp = Path(out) / 'nro.tsv.partial'; shutil.copyfile(Path(coll) / 'nro.tsv', tmp); os.replace(tmp, t)
 
 
-def unfinished_nros(out):   # the pack's NROs whose rewrite did not finish: '<name> (<files> missing)'
-    out = Path(out)
-    return [f'{n} ({" and ".join(f for f in (f"{n}.patched.bin", f"{n}.android.key") if not (out / f).is_file())} missing)'
-            for n in pack_nros(out) if not (out / f'{n}.patched.bin').is_file() or not (out / f'{n}.android.key').is_file()]
+REWRITE_OUTPUTS = ('patched.bin', 'fixups.tsv', 'gates.tsv')
+
+
+def missing_rewrite_outputs(out, name, *, keyed=False):
+    required = (*REWRITE_OUTPUTS, 'android.key') if keyed else REWRITE_OUTPUTS
+    return [f'{name}.{ext}' for ext in required if not (out / f'{name}.{ext}').is_file()]
+
+
+def unfinished_modules(out, names):
+    return [f'{name} ({" and ".join(missing)} missing)' for name in names
+            if (missing := missing_rewrite_outputs(out, name, keyed=True))]
+
+
+def unfinished_nros(out):
+    return unfinished_modules(Path(out), pack_nros(out))
 
 
 def nso_build_id(path):   # the module's build ID (NSO header +0x40), as the profile's build rows name it
@@ -458,6 +469,9 @@ def swap_in(out, m, key):
     before the rewrite started, so a pack stopped at any point has either the old module with no key, a mix with no key, or the new module with its key:
     a module without its key is one the launcher refuses (PackCheck) and the next run rewrites"""
     st = staging(out, m)
+    missing = missing_rewrite_outputs(st, m)
+    if missing:
+        raise Error(f'patch_nso.py finished without expected outputs: {", ".join(missing)}')
     for f in sorted(st.iterdir()):
         if f.exists() or f.is_symlink(): os.replace(f, out / f.name)   # an AppleDouble ._<name> on an exFAT/FAT drive goes with its file (split_shaders)
     st.rmdir()
@@ -481,7 +495,7 @@ def rewrite(py, srcs, out, jobs, g, in_process=False):
     todo = {}
     for m, src in srcs.items():
         keys = rewrite_keys(src, g, out); key = keys[0]; kf = out / f'{m}.android.key'
-        if (out / f'{m}.patched.bin').is_file() and kf.is_file() and (have := kf.read_text().strip()) in keys:   # the current rewriter's key, an equivalent one's (EQUIV), an earlier formula's
+        if not missing_rewrite_outputs(out, m, keyed=True) and (have := kf.read_text().strip()) in keys:   # the current rewriter's key, an equivalent one's (EQUIV), an earlier formula's
             if have != key: tmp = out / f'{m}.android.key.tmp'; write_lf(tmp, key + '\n'); os.replace(tmp, kf)   # the same rewrite: its key as rewrite_key's (upgrade_keys)
             print(f'  {m}: unchanged, kept'); continue
         todo[m] = (src, key)
@@ -596,7 +610,7 @@ def rewrite_variants(py, srcs, out, g, in_process=False):
                 tmp = vout / f'{m}.android.key.tmp'; write_lf(tmp, none_keys[0] + '\n'); os.replace(tmp, kf)
                 print(f'  {m} ({v}): no {v} cuts for build {bid}: the variant is not made (its key only; the game runs as it is)', flush=True)
                 continue
-            if (vout / f'{m}.patched.bin').is_file() and have in keys:
+            if not missing_rewrite_outputs(vout, m) and have in keys:
                 if have != keys[0]: tmp = vout / f'{m}.android.key.tmp'; write_lf(tmp, keys[0] + '\n'); os.replace(tmp, kf)
                 print(f'  {m} ({v}): unchanged, kept'); continue
             key = keys[0]
@@ -1042,8 +1056,7 @@ def main():
         if a.keep_code:
             stage('checking the rewritten code')
             # each module needs its rewritten code and, written last by the rewrite, its key: a module without the key is a rewrite that did not finish (or one from before keys)
-            gaps = [f'{m} ({" and ".join(f for f in (f"{m}.patched.bin", f"{m}.android.key") if not (out / f).is_file())} missing)'
-                    for m in mods if not (out / f'{m}.patched.bin').is_file() or not (out / f'{m}.android.key').is_file()]
+            gaps = unfinished_modules(out, mods)
             gaps += unfinished_nros(out)
             if gaps: raise Error(f'--keep-code: the rewrite step has not finished for {", ".join(gaps)} in {out}: run the rewrite step again')
             print('  modules kept as they are (--keep-code)')
