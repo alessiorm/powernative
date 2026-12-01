@@ -591,6 +591,15 @@ run: $(B)/t_android_t2tpath
 $(B)/t_nvn_levelof: t_nvn_levelof.c ../../gfx/nvn/nvn_tex.c ../../gfx/nvn/nvn_tex.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I.. -o $@ t_nvn_levelof.c ../../gfx/nvn/nvn_tex.c
 run: $(B)/t_nvn_levelof
+run: nvn-replay-storage
+.PHONY: nvn-replay-storage
+nvn-replay-storage: $(B)/t_nvn_cmdarena $(B)/t_android_texcontent
+	$(B)/t_nvn_cmdarena
+	$(B)/t_android_texcontent
+$(B)/t_nvn_cmdarena: t_nvn_cmdarena.c ../../gfx/nvn/nvn_cmdarena.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -o $@ $<
+$(B)/t_android_texcontent: t_android_texcontent.c $(VKA)/vka_texcontent.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -o $@ $<
 # The background pipeline compiles' gate: slots by MemAvailable and the maps' headroom, the frame's compiles before prewarm's and the optimizer's (vka_psogate.h; vka_pso.c gate_enter)
 # A tracked texture the GPU wrote follows the CPU's writes again once its copy-back into the storage has run (vka_wbfollow.h; vka_tex.c, the prepare's scan)
 $(B)/t_android_wbfollow: t_android_wbfollow.c $(VKA)/vka_wbfollow.h | $(B)

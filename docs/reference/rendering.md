@@ -30,6 +30,13 @@ The replay on Metal (`dm/gfx/nvn/nvn_mtl.m`) and the Vulkan and OpenGL layers. E
 
 ## Textures and formats
 
+### A first-sampled NVN1 texture already holds CPU data
+
+- **Symptom:** A target ring or indicator draws transparent despite its pool holding the filled image.
+- **Cause:** The coherent NVN2 first-sample rule did not apply to NVN1 and a compressible texture could miss the CPU upload path.
+- **Fix:** A first-sampled NVN1 texture in CPU-accessible storage takes nonzero storage contents unless replay already has GPU writes for that texture. Existing rules cover virtual, linear, compressed and storage-image textures.
+- **Found on:** [FINAL FANTASY XII THE ZODIAC AGE](../../dm/games/0100EB100AB42000/README.md).
+
 ### Null textures in diagnostic logs
 
 - **Symptom:** clang reports null dereferences in `nvnWindowInitialize` and `clear_tex`; clearing a null texture crashes with `DM_NVN_PASSDUMP=1`.
