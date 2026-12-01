@@ -335,6 +335,7 @@ public final class PackService extends Service {
 
     /** The automatic pause (PackPolicy): low battery or critical heat. */
     private void policy() {
+        if (thermal >= PackPolicy.CRITICAL) heatOverride = false;
         String r = PackPolicy.reason(batteryPct, charging, thermal, autoReason, heatOverride);
         String was = autoReason;
         autoReason = r;
@@ -349,8 +350,8 @@ public final class PackService extends Service {
         if (r == null && was != null) {
             if (working) stepLog(j, "going on after the " + was + " pause: " + readings());
             else Log.i(TAG, "going on: " + readings());
-            synchronized (lock) { lock.notifyAll(); }
         }
+        if (r != null || was != null) synchronized (lock) { lock.notifyAll(); }
     }
 
     // ---- The job ----
@@ -495,13 +496,16 @@ public final class PackService extends Service {
         if (autoReason == null) return stopReason == null;
         if (wake.isHeld()) wake.release();
         String shown = null;
+        boolean shownOverride = false;
         synchronized (lock) {
             String r;
             while ((r = autoReason) != null && stopReason == null) {
-                if (!r.equals(shown)) {   // the card and the notification: why, the readings, and whether Go on anyway applies
+                boolean canOverride = PackPolicy.canOverride(r, thermal);
+                if (!r.equals(shown) || canOverride != shownOverride) {
                     shown = r;
+                    shownOverride = canOverride;
                     j.state("paused", r, null);
-                    j.reasonDetail(readings(), PackPolicy.canOverride(r, thermal));
+                    j.reasonDetail(readings(), canOverride);
                     save(j, true);
                 }
                 lock.wait(30_000);
