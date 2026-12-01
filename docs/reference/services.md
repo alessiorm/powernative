@@ -626,6 +626,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Open:** `nfp` answers as a console with NFC on and no amiibo ([SDK 20 six-axis sensor and amiibo (`nfp`) calls](#sdk-20-six-axis-sensor-and-amiibo-nfp-calls)), so a game that asks both libraries gets two different consoles, and the game's message points to a System Settings switch the host does not have. Answering `IsNfcEnabled` true would match `nfp`, but the game's amiibo path after it has not been run.
 - **Found on:** [Hyrule Warriors: Definitive Edition](../../dm/games/0100AE00096EA000/README.md) 1.0.1 (SDK 3.5.1), entering amiibo from the title screen (GitHub issue #708). With the fix, the message opens, closes and opens again.
 
+### Add the shared virtual amiibo reader
+
+- **Symptom:** A game looking for an amiibo never sees a tag.
+- **Cause:** The virtual NFC device had no tag data to report.
+- **Fix:** Load a dump through the in-game Android picker or `DM_AMIIBO`, signal detection and removal, and persist the application area. The picker appears after the game initializes the NFC library and passes bounded bytes directly to the host.
+- **Found on:** Upstream nxnative. [`5c8e97bee`](https://github.com/seedds/nxnative/commit/5c8e97bee) [`729bf9435`](https://github.com/seedds/nxnative/commit/729bf9435)
+
 ### The amiibo library's state before Initialize
 
 - **Symptom:** `game called nn::diag abort: Result 0, call site sdk+0x13ce58` in the middle of play, from `nn::os::TryWaitSystemEvent` on an event that was never set up (backtrace `main+0x1fb9920` in Tears of the Kingdom 1.4.3).

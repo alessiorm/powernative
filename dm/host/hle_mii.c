@@ -50,6 +50,7 @@ static void mii_default(mii_charinfo *c, int gender, int index) {
     c->glass_color = 8; c->glass_scale = 4; c->glass_y = 10;
     c->mole_scale = 4; c->mole_x = 2; c->mole_y = 20;
 }
+void dm_mii_default_charinfo(void *out) { mii_default(out, 0, 0); }   // an amiibo's owner (hle_sdk16.c)
 
 // The database the service answers from: the Miis made in the host's stand-in for the editor (AppendMii), up to MII_DB_MAX, as many as a console's database holds
 enum { MII_DB_MAX = 100 };

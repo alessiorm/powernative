@@ -3,6 +3,7 @@
 // device: Android's InputDevice id. The host gives each device a player (pad_slots.h: player 1 first, a device that comes back gets its player back).
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
 #include <stdbool.h>
 #include "input_map.h"
 #define NXHOST_API __attribute__((visibility("default")))
@@ -103,6 +104,9 @@ NXHOST_API void nxhost_audio_interrupt(bool on);
 NXHOST_API void nxhost_audio_route_changed(void);
 // App-wide output gain (0.0 muted .. 1.0 full), applied in pull_x() (hle_audio.c dm_audio_set_volume)
 NXHOST_API void nxhost_audio_volume(float gain);
+NXHOST_API int nxhost_amiibo_state(void);          // 0 unavailable, 1 reader ready, 2 tag present
+NXHOST_API int nxhost_amiibo_scan(const uint8_t *data, size_t size);
+NXHOST_API void nxhost_amiibo_remove(void);
 // ---- Frame rate cap (the in-game panel) ----
 // fps: 0 = the game's own frame rate, else 15, 20, 30, 40, 45 or 60, applied while the game runs (hle_fpslock.c dm_fps_target_set); DM_FPS_TARGET sets it at start.
 // The status fills buf with "<cap> <rates> <the game's frame rate now>": the cap in effect, the caps this game's limiters hold (a bit each for 15, 20, 30, 40, 45, 60;
