@@ -611,6 +611,9 @@
     <string name="game_details_also_in_readiness">Les détails sont aussi dans Paramètres › Test de compatibilité.</string>
     <string name="game_name_starting">%1$s : démarrage…</string>
     <string name="game_name_starting_log">%1$s : démarrage. Journal : %2$s</string>
+    <string name="game_kept_channel">Jeu conservé pendant votre absence</string>
+    <string name="game_kept_title">Jeu en cours</string>
+    <string name="game_kept_text">Gardé en mémoire pendant votre absence</string>
     <string name="err_cannot_start_name">Impossible de lancer %1$s</string>
     <string name="err_name_is_running">%1$s est en cours d\'exécution</string>
     <string name="err_stop_it_first_then_start">Arrêtez-le d\'abord (le panneau du jeu › Arrêter le jeu), puis lancez %1$s. Un seul jeu tourne à la fois.</string>

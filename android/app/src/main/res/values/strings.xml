@@ -647,6 +647,9 @@
     <string name="game_details_also_in_readiness">Details are also in Settings › Readiness check.</string>
     <string name="game_name_starting">%1$s: starting…</string>
     <string name="game_name_starting_log">%1$s: starting. Log: %2$s</string>
+    <string name="game_kept_channel">Game kept while away</string>
+    <string name="game_kept_title">Game running</string>
+    <string name="game_kept_text">Kept in memory while you are away</string>
     <string name="err_cannot_start_name">Cannot start %1$s</string>
     <string name="err_name_is_running">%1$s is running</string>
     <string name="err_stop_it_first_then_start">Stop it first (the in-game panel › Stop the game), then start %1$s. One game runs at a time.</string>

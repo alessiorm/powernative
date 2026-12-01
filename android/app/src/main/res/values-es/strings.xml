@@ -611,6 +611,9 @@
     <string name="game_details_also_in_readiness">Los detalles también están en Ajustes › Comprobación de aptitud.</string>
     <string name="game_name_starting">%1$s: iniciando…</string>
     <string name="game_name_starting_log">%1$s: iniciando. Registro: %2$s</string>
+    <string name="game_kept_channel">Juego conservado mientras no estás</string>
+    <string name="game_kept_title">Juego en ejecución</string>
+    <string name="game_kept_text">Se mantiene en memoria mientras no estás</string>
     <string name="err_cannot_start_name">No se puede iniciar %1$s</string>
     <string name="err_name_is_running">%1$s se está ejecutando</string>
     <string name="err_stop_it_first_then_start">Deténlo primero (el panel del juego › Detener el juego) y luego inicia %1$s. Solo se ejecuta un juego a la vez.</string>

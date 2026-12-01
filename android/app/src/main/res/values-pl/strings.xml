@@ -614,6 +614,9 @@
     <string name="game_details_also_in_readiness">Szczegóły są też w Ustawienia › Kontrola gotowości.</string>
     <string name="game_name_starting">%1$s: uruchamianie…</string>
     <string name="game_name_starting_log">%1$s: uruchamianie. Log: %2$s</string>
+    <string name="game_kept_channel">Gra zachowana podczas nieobecności</string>
+    <string name="game_kept_title">Gra działa</string>
+    <string name="game_kept_text">Zachowana w pamięci podczas Twojej nieobecności</string>
     <string name="err_cannot_start_name">Nie można uruchomić: %1$s</string>
     <string name="err_name_is_running">%1$s działa</string>
     <string name="err_stop_it_first_then_start">Najpierw ją zatrzymaj (panel w grze › Zatrzymaj grę), potem uruchom %1$s. Naraz działa jedna gra.</string>

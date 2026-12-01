@@ -620,6 +620,9 @@
     <string name="game_details_also_in_readiness">التفاصيل متوفرة أيضًا في الإعدادات › فحص الجاهزية.</string>
     <string name="game_name_starting">%1$s: جارٍ البدء…</string>
     <string name="game_name_starting_log">%1$s: جارٍ البدء. السجل: %2$s</string>
+    <string name="game_kept_channel">اللعبة محفوظة أثناء غيابك</string>
+    <string name="game_kept_title">اللعبة قيد التشغيل</string>
+    <string name="game_kept_text">محفوظة في الذاكرة أثناء غيابك</string>
     <string name="err_cannot_start_name">تعذّر تشغيل %1$s</string>
     <string name="err_name_is_running">%1$s قيد التشغيل</string>
     <string name="err_stop_it_first_then_start">أوقفها أولًا (لوحة اللعبة › إيقاف اللعبة)، ثم شغّل %1$s. تعمل لعبة واحدة في كل مرة.</string>
