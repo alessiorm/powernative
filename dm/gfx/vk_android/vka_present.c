@@ -764,7 +764,17 @@ static void window_take(void) {   // g_pmu held
 }
 
 // ---------- The present queue ----------
-typedef struct { tex_t t; double period; int crop[4], has_crop; uint64_t ticket, fence; vka_img *src; double hold; int fit_w, fit_h, first, own; } pq_item;   // src, hold: a generated frame (vka_framegen.c); fit_w, fit_h: the size it is placed by (its game frame's crop), 0 = its own; first: a game frame's first image; own: src is a guest Vulkan swapchain image the item holds a reference to (vka_present_guest)
+typedef struct {
+    tex_t t;
+    double period;
+    int crop[4], has_crop;
+    uint64_t ticket, fence;
+    vka_img *src;          // generated image or owned guest Vulkan swapchain image
+    double hold;
+    int fit_w, fit_h;      // game frame's crop size for a generated image, zero uses the image's own size
+    int first, own;        // first image of the game frame, and whether src holds a guest image reference
+    int origin_ll;
+} pq_item;
 static pq_item g_pq[PQ];
 static uint64_t g_pq_in, g_pq_read, g_pq_done, g_pq_fill;   // tickets: reserved, taken by the present thread, shown; filled (a ticket is reserved by the game's present, filled when the replay reaches it: vka_worker.c)
 
@@ -886,7 +896,7 @@ static int present_one(const pq_item *it) {
     { static int rw = -1; int w = rot_wanted(); if (rw >= 0 && w != rw) { VLOG("DM_VK_PRETRANSFORM=%d: new swapchain", w); g_recreate = 1; } rw = w; }
     if (!g_swap || g_recreate) { if (g_swap) { swap_destroy(0); } if (!swap_create()) return 0; }
     vka_img *im = it->src ? vka_tex_ref(it->src) : vka_tex_acquire(it->t.serial);
-    g_present_ll = it->own ? 0 : vka_origin_ll();
+    g_present_ll = it->origin_ll;
     g_pfmt = present_fmt(it, im); int ownfmt = im && g_pfmt != raw_unorm_twin(im->f.vk);   // a view in the window texture's format: sampled, never blitted (a blit reads the image's format)
     unsigned k = g_fi++ % NFRAME;
     if (!g_fr[k].cb) {
@@ -1127,13 +1137,13 @@ uint64_t vka_present_reserve(void) {
     pthread_mutex_unlock(&g_pmu);
     return tk;
 }
-void vka_present_fill(uint64_t tk, const tex_t *t, double period_s, const int crop[4]) {
+void vka_present_fill(uint64_t tk, const tex_t *t, double period_s, const int crop[4], int origin_ll) {
     vka_layer_poll();   // (a layer the packer made while the game runs: vka_shader.c)
     vka_perf_frame(period_s);
     pthread_mutex_lock(&g_pmu);
     if (!g_thread_up || tk <= g_pq_fill) { pthread_mutex_unlock(&g_pmu); return; }
     pq_item *it = &g_pq[(tk - 1) % PQ];
-    it->t = *t; it->period = period_s; it->has_crop = crop != NULL; if (crop) memcpy(it->crop, crop, sizeof it->crop);
+    it->t = *t; it->period = period_s; it->origin_ll = origin_ll; it->has_crop = crop != NULL; if (crop) memcpy(it->crop, crop, sizeof it->crop);
     // The last submission handed to the queue, not the last fence reserved: a submission another thread is still recording (its fence taken at the top of mtl_sub_commit) would
     // be queued after this copy, which then waits for it forever (a wait-before-signal on one queue). On the Adreno 840 phone that froze the queue while the first level loaded
     // (fence N+2 never reached at N, android-perf c1ff15fa, three runs), and the compositor waiting on the frame restarted the system server
@@ -1147,7 +1157,7 @@ void vka_present_fill(uint64_t tk, const tex_t *t, double period_s, const int cr
     pthread_cond_broadcast(&g_pcv);
     pthread_mutex_unlock(&g_pmu);
 }
-uint64_t vka_present_inline(const tex_t *t, double period_s, const int crop[4]) { uint64_t tk = vka_present_reserve(); vka_present_fill(tk, t, period_s, crop); return tk; }
+uint64_t vka_present_inline(const tex_t *t, double period_s, const int crop[4], int origin_ll) { uint64_t tk = vka_present_reserve(); vka_present_fill(tk, t, period_s, crop, origin_ll); return tk; }
 // A guest Vulkan swapchain image (vka_guest.c vkQueuePresentKHR): shown as the window texture is, once the replay's timeline reaches fence (the submission that handed
 // the image over, already queued); crop as in vka_present_fill. The item holds a reference to the image until the present thread has taken its own. Returns the ticket
 // (mtl_present_wait), on the game's thread
@@ -1158,7 +1168,7 @@ uint64_t vka_present_guest(vka_img *im, double period_s, const int crop[4], uint
     if (!g_thread_up || tk <= g_pq_fill) { pthread_mutex_unlock(&g_pmu); return tk; }
     pq_item *it = &g_pq[(tk - 1) % PQ];
     memset(&it->t, 0, sizeof it->t); it->period = period_s; it->has_crop = crop != NULL; if (crop) memcpy(it->crop, crop, sizeof it->crop);
-    it->ticket = tk; it->fence = fence; it->src = vka_tex_ref(im); it->own = 1; it->hold = 0; it->fit_w = it->fit_h = 0;
+    it->ticket = tk; it->fence = fence; it->src = vka_tex_ref(im); it->own = 1; it->origin_ll = 0; it->hold = 0; it->fit_w = it->fit_h = 0;
     g_pq_fill = tk;
     pthread_cond_broadcast(&g_pcv);
     pthread_mutex_unlock(&g_pmu);

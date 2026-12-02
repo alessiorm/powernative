@@ -185,7 +185,7 @@ int nxhost_vk_selftest(ANativeWindow *w, int frames) {
             VLOG("selftest: kept staging upload: texel (10,10) %08x (want %08x, the kept bytes; %08x would be the reused guest bytes)", k_, kept_px, reused_px);
             bad += k_ != kept_px;
         }
-        uint64_t tk = mtl_present(&t, 1 / 60.0, NULL);
+        uint64_t tk = mtl_present(&t, 1 / 60.0, NULL, vka_origin_ll());
         if (last) mtl_present_wait(last);   // at most two presents in flight, as a double-buffered game
         last = tk;
     }
