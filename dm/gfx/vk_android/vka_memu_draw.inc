@@ -21,6 +21,17 @@ enum { MEMU_MAX = VKA_MEMU_ORDER_MAX };
 typedef struct { int ok, rec, indexed, points; vka_shader *vs, *ts, *ms, *tcs, *mcs; vka_layout tl, ml; VkPipeline tp, mp; } memu_ent;
 static struct { int live, ntask, bars; vka_memu_order o; memu_ent e[MEMU_MAX]; uint16_t bar[MEMU_MAX]; vka_span rec; VkBuffer arena, ctl; uint32_t cap; int fresh; } MB;
 static memu_ent *g_memu_cur;
+static int vegetation_cut(const vka_dstate *d, vka_shader *const *sh);
+// A mesh draw draw_body skips before it looks for its entry (vegetation_cut, DM_VK_MESH_SKIP, DM_VK_MESH_EMU_MODEL_ONLY): the look-ahead gives it no compute work.
+// Before, its task / mesh dispatches and arena ran for nothing (Ocarina of Time: the reviewed foliage pairs of mesh_vegetation_cut)
+static int memu_dropped(const vka_dstate *d, vka_shader *ts, vka_shader *ms) {
+    vka_shader *sh[VKA_NSTAGE] = {0}; unsigned bad = 0; sh[6] = ts; sh[7] = ms;
+    if (!resolve(d->bst[1], 1, &sh[1], &bad) || bad) return 0;
+    if (vegetation_cut(d, sh)) return 1;
+    const char *sk = VKA_GETENV("DM_VK_MESH_SKIP"); char hex[17]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)ms->key);
+    if (sk && *sk && strstr(sk, hex)) return 1;
+    vka_memu_sh *mi = vka_memu_of(ms); return mi && vka_memu_model_only(&mi->L);
+}
 uint64_t vka_memu_n_cross, vka_memu_n_dropped, vka_memu_n_nbar;   // entries made past a game barrier, entries dropped at a barrier not taken in the pass, the batches' own barriers
 // A task or mesh shader whose compute may run before draws that came before a game barrier in the pass: it writes no memory (those draws may read what it overwrites)
 // and samples no texture or image (one may be what they draw into). Reads of buffers are fine: those draws write none (a draw that writes memory makes the next game
@@ -79,7 +90,7 @@ static void memu_helper(int dist) {
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, dist ? pd : ps);
     vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 3, w);
     g_pd[1].n = 0;   // (another layout's push: the replay's last compute push is forgotten)
-    uint32_t pc[4] = {0, (uint32_t)MB.o.n, MB.cap, 0};
+    uint32_t pc[4] = {0, (uint32_t)MB.o.n, MB.cap - (vka_memu_spv_safe ? 1u : 0u), 0};   // (SAFE: the last word is where clamped accesses land, never handed out)
     vk.vkCmdPushConstants(g_cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, pc);
     vk.vkCmdDispatch(g_cb, dist ? (uint32_t)MB.o.n : ((uint32_t)MB.o.n + 63) / 64, 1, 1);
 }
@@ -118,6 +129,7 @@ int vka_memu_batch(int phase, const vka_dstate *d, const p_draw *dw, const uint8
         { vka_shader *m = NULL; unsigned b2 = 0; if (d->bst[1] && d->bst[1] != mp && resolve(d->bst[1], 7, &m, &b2) && (m || (b2 & 1u << 7))) mp = d->bst[1]; }
         int res = resolve(mp, 6, &ts, &bad) && resolve(mp, 7, &ms, &bad) && !bad && ms;
         if (bars > 0 && (!res || !memu_hoistable(ts) || !memu_hoistable(ms))) return 0;
+        if (res && memu_dropped(d, ts, ms)) return 1;   // (draw_body skips it: no compute work, no arena)
         if (!MB.live) {
             MB.live = -1;
             int sa = V.sb_align > 64 ? (int)V.sb_align : 64;

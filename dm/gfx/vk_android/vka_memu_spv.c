@@ -46,6 +46,12 @@ enum { XMOutputVertices = 26, XMOutputPoints = 27, XMLocalSize = 17, XMOutputLin
 enum { CapShader = 1, CapMeshShading = 5283 };
 
 #define FAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
+enum { OpArrayLength = 68 };
+// DM_VK_MESH_EMU_SAFE (vka_dev.c sets it before the first module): every arena store of a compute form and every arena load of a vertex shader is clamped to the
+// arena's last word, which the helper passes never hand out (vka_memu_draw.inc memu_helper: the cap one word short). The device runs without robustBufferAccess, so an
+// address past the arena (a wrong index, a count that wrapped) is a write or read outside the buffer: on PowerVR the suspect of the GPU hangs of 29.11. / 02.12.
+// It also clamps a task workgroup's mesh workgroup count to 65535 (Lichii f88912be1), so the distribution's prefix sum of up to 65535 tasks stays within 32 bits
+int vka_memu_spv_safe;
 
 // ---------- Words out ----------
 typedef struct { uint32_t *w; size_t n, cap; int oom; } sb_t;
@@ -292,6 +298,12 @@ typedef struct { bld_t *B; sb_t *F; } fn_t;
 static uint32_t op2(fn_t *f, uint32_t op, uint32_t t, uint32_t a, uint32_t b) { uint32_t id = f->B->next++; INS(f->F, op, t, id, a, b); return id; }
 static uint32_t op1(fn_t *f, uint32_t op, uint32_t t, uint32_t a) { uint32_t id = f->B->next++; INS(f->F, op, t, id, a); return id; }
 static uint32_t sel(fn_t *f, uint32_t t, uint32_t c, uint32_t a, uint32_t b) { uint32_t id = f->B->next++; INS(f->F, OpSelect, t, id, c, a, b); return id; }
+// a, or the arena's last word when a is at or past it (branchless: the block stays whole, OpPhi parents keep their labels)
+static uint32_t arena_clamp(fn_t *f, uint32_t t_u32, uint32_t t_bool, uint32_t arena, uint32_t c1, uint32_t a) {
+    uint32_t len = f->B->next++; INS(f->F, OpArrayLength, t_u32, len, arena, 0);
+    uint32_t last = op2(f, OpISub, t_u32, len, c1);
+    return sel(f, t_u32, op2(f, OpULessThan, t_bool, a, last), a, last);
+}
 static uint32_t ld(fn_t *f, uint32_t t, uint32_t p) { return op1(f, OpLoad, t, p); }
 static uint32_t ext(fn_t *f, uint32_t t, uint32_t v, uint32_t k) { return op2(f, OpCompositeExtract, t, v, k); }
 static uint32_t chain2(fn_t *f, uint32_t pt, uint32_t base, uint32_t i0, uint32_t i1) { uint32_t id = f->B->next++; INS(f->F, OpAccessChain, pt, id, base, i0, i1); return id; }
@@ -481,6 +493,7 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
                 uint32_t u = sk == 'u' ? v : sk == 'b' ? sel(&f, B.t_u32, v, c1, c0) : op1(&f, OpBitcast, B.t_u32, v);
                 if (bias) u = op2(&f, OpIAdd, B.t_u32, u, bias);
                 uint32_t aj = j ? op2(&f, OpIAdd, B.t_u32, a, cu(&B, j)) : a;
+                if (vka_memu_spv_safe) aj = arena_clamp(&f, B.t_u32, B.t_bool, arena, c1, aj);
                 INS(&O, OpStore, chain2(&f, p_sb_u32, arena, c0, aj), u);
             }
             (void)vt;
@@ -563,8 +576,9 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
                 if (mg2) fn_endif(&f, mg2);
             }
         }
-        uint32_t mg = fn_if(&f, op2(&f, OpIEqual, B.t_bool, lid, c0));
-        INS(&O, OpStore, AREA(&f, op2(&f, OpIAdd, B.t_u32, ld(&f, B.t_u32, RECW(&f, rb, VKA_MEMU_R_COUNTS)), ts)), cnt);
+        uint32_t mg = fn_if(&f, op2(&f, OpIEqual, B.t_bool, lid, c0)), cw = cnt;
+        if (vka_memu_spv_safe) { uint32_t cmax = cu(&B, 65535); cw = sel(&f, B.t_u32, op2(&f, OpULessThan, B.t_bool, cnt, cmax), cnt, cmax); }
+        INS(&O, OpStore, AREA(&f, op2(&f, OpIAdd, B.t_u32, ld(&f, B.t_u32, RECW(&f, rb, VKA_MEMU_R_COUNTS)), ts)), cw);
         fn_endif(&f, mg);
         INS(&O, OpReturn); INS(&O, OpFunctionEnd);
     }
@@ -605,7 +619,8 @@ uint32_t *vka_memu_vs(const vka_memu_layout *L, size_t *out_nw, char *err, size_
     uint32_t f2 = cf(&B, 2.0f), f1 = cf(&B, 1.0f), fh = cf(&B, 0.5f);
     fn_t f = {&B, &F};
     INS(&F, OpFunction, B.t_void, main_, 0, t_fnv); label(&f);
-    #define WORD(a) ld(&f, B.t_u32, chain2(&f, p_sb_u32, arena, c0, (a)))
+    uint32_t c1v = cu(&B, 1);
+    #define WORD(a) ld(&f, B.t_u32, chain2(&f, p_sb_u32, arena, c0, vka_memu_spv_safe ? arena_clamp(&f, B.t_u32, B.t_bool, arena, c1v, (a)) : (a)))
     #define FWORD(a) op1(&f, OpBitcast, B.t_f32, WORD(a))
     uint32_t n = op1(&f, OpBitcast, B.t_u32, ld(&f, t_i32, vid));
     uint32_t vb, pb = 0, culled = 0;
