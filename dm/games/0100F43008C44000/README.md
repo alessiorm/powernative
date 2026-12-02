@@ -128,3 +128,19 @@ General host changes first needed here; each applies to every game:
 The main build `b1f12fd919eae86ab8a978317677e64b` runs a publisher login before requesting BCAT. With that file present, the Android host takes the existing completed-login branch at `main+0x191f39c` after setting the login request's state to 2. The local account and host clock answer the checks along the gift flow. The account check accepts live user handles issued for the selected user. When it only accepted the legacy handle, the game returned from Get via Internet before requesting the cache.
 
 On the AYN Thor, Get via Internet listed imported gifts and delivered Greninja on a copied save using Turnip. The system Vulkan driver aborted while opening the in-game menu, before reaching Mystery Gift.
+
+## Android shader extraction
+
+For this registered build, the targeted Trinity split checks the packs named by
+the profile and other packs of the same resource types for shader pairs. The
+split compares its tables against the profile before it accepts the result.
+The 2.0.2 split read 2,472 of 13,181 packs and reproduced all 28,603 profile
+keys. Every key built and validated for Vulkan 1.3. The pack selection is
+based on [the Peanuts Native change by igawa6](https://github.com/igawa6/peanuts-native/commit/8ad21ba220b4817b016ae22a03e3ac2699d2c461).
+
+- **Current:** Android startup loaded the full library on Turnip v27.0.0 R3,
+  reached 30 fps and reported no missing shaders.
+- **Open:** Qualcomm's system driver (`driver.id=8`, `driver.version=0x802a4035`)
+  loaded the same library and presented frames, then aborted during
+  `vkResetCommandBuffer`. Scudo reported a misaligned pointer during
+  deallocation in the driver. The cause of the invalid pointer is open.
