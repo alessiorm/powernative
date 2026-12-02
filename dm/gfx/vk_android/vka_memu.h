@@ -16,9 +16,13 @@ typedef struct vka_memu_sh {
     dmsh_vk_entry ce, ve;            // the entries of its compute form (the stage compute) and of its vertex shader (no binding)
     struct vka_shader *cs[2], *vs;
 } vka_memu_sh;
-#define VKA_MEMU_KEY_CS 0x4d454d555f43535full   // a compute form's key: the shader's key XOR this (XOR VKA_MEMU_KEY_GL for GL depth): no library key
+// The derived shaders' keys: the shader's key XOR these (XOR VKA_MEMU_KEY_GL for GL depth): no library key. vka_memu_key_salt (DM_VK_MESH_EMU_SAFE: guarded modules) keeps
+// the guarded modules' pipelines apart from the unguarded ones of an earlier run
+extern uint64_t vka_memu_key_salt; extern int vka_memu_spv_safe;
+#define VKA_MEMU_KEY_CS (0x4d454d555f43535full ^ vka_memu_key_salt)
 #define VKA_MEMU_KEY_GL 0x00000000474c3130ull
-#define VKA_MEMU_KEY_VS 0x4d454d555f56535full
+#define VKA_MEMU_KEY_VS (0x4d454d555f56535full ^ vka_memu_key_salt)
+int vka_memu_model_only(const vka_memu_layout *L);   // DM_VK_MESH_EMU_MODEL_ONLY: 1 = a layout this run does not draw through compute
 vka_memu_sh *vka_memu_of(struct vka_shader *s);                 // NULL: s cannot be drawn through compute (logged)
 struct vka_shader *vka_memu_cs_of(struct vka_shader *s, int gl); // its compute form, NULL = not made (logged)
 struct vka_shader *vka_memu_vs_of(struct vka_shader *s);         // its vertex shader (a mesh shader's), NULL = not made

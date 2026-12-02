@@ -1066,7 +1066,7 @@ int vka_shader_lib_has(uint64_t key) { int ok = lib_ready(); return ok && vka_sh
 int vka_shader_memu_key(uint64_t key) {
     int ok = lib_ready();
     if (!ok || vka_shlib_find(&g_lib, key)) return 0;
-    static const uint64_t tag[3] = {VKA_MEMU_KEY_CS, VKA_MEMU_KEY_CS ^ VKA_MEMU_KEY_GL, VKA_MEMU_KEY_VS};
+    const uint64_t tag[3] = {VKA_MEMU_KEY_CS, VKA_MEMU_KEY_CS ^ VKA_MEMU_KEY_GL, VKA_MEMU_KEY_VS};
     for (int i = 0; i < 3; i++) {
         const dmsh_vk_entry *e = vka_shlib_find(&g_lib, key ^ tag[i]);
         if (e && (e->stage == DMSH_VK_STAGE_TS || e->stage == DMSH_VK_STAGE_MS)) return 1;

@@ -18,6 +18,13 @@
 #include <string.h>
 
 uint64_t vka_memu_n_batches, vka_memu_n_draws, vka_memu_n_splits, vka_memu_n_skip;
+uint64_t vka_memu_key_salt;   // vka_dev.c, with vka_memu_spv_safe
+// DM_VK_MESH_EMU_MODEL_ONLY=1 (restart; default 0): only the model meshlets go through compute (32 invocations, 64 vertices, 126 triangles: Ocarina of Time's 387
+// Model mesh shaders, none of its Foliage or AglShader ones: bcdec/meshwelt/inventur.tsv); the other mesh draws are skipped before the look-ahead gives them compute work
+int vka_memu_model_only(const vka_memu_layout *L) {
+    static int on = -1; if (on < 0) on = VKA_ENV("DM_VK_MESH_EMU_MODEL_ONLY", 0) != 0;
+    return on && !(L->max_v == 64 && L->max_p == 126 && L->threads == 32);
+}
 extern uint64_t vka_memu_n_cross, vka_memu_n_dropped, vka_memu_n_nbar;   // vka_memu_draw.inc
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static const char *stage_name(int st) { return st == DMSH_VK_STAGE_TS ? "task" : "mesh"; }
@@ -98,7 +105,7 @@ vka_shader *vka_memu_vs_of(vka_shader *s) {
     return v;
 }
 vka_shader *vka_memu_by_key(uint64_t key) {
-    static const uint64_t tag[3] = {VKA_MEMU_KEY_CS, VKA_MEMU_KEY_CS ^ VKA_MEMU_KEY_GL, VKA_MEMU_KEY_VS};
+    const uint64_t tag[3] = {VKA_MEMU_KEY_CS, VKA_MEMU_KEY_CS ^ VKA_MEMU_KEY_GL, VKA_MEMU_KEY_VS};
     for (int i = 0; i < 3; i++) {
         uint64_t k = key ^ tag[i];
         if (!vka_shader_lib_has(k)) continue;
