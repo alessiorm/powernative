@@ -960,6 +960,56 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         return null;
     }
 
+    private boolean modShadersChecked;
+    private AlertDialog modShadersDialog;
+    private String modShaderOverlay, modShaderLibrary;
+
+    private boolean prepareModShaders(String id, File packDir) {
+        if (modShadersChecked || !"native".equals(BuildConfig.NX_PACK_ENGINE)) return false;
+        if (modShadersDialog != null) return true;
+        String overlay = ModsUi.overlay(this, id);
+        if (overlay.isEmpty()) return false;
+        File base = ShaderLibs.hostLibrary(packDir, id, BuildConfig.NX_DMSH_VK_CHAIN,
+                BuildConfig.NX_DMSH_VK_ABI, BuildConfig.NX_DMSH_VK_ABI_COMPAT);
+        if (base == null) return false;
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(R.string.game_mod_shaders_preparing)
+                .setMessage(R.string.game_mod_shaders_preparing_note)
+                .setNegativeButton(R.string.game_mod_shaders_play_without, (d, w) -> continueWithModShaders(null))
+                .setOnCancelListener(d -> continueWithModShaders(null)).create();
+        modShadersDialog = dialog;
+        dialog.show();
+        android.os.ResultReceiver reply = new android.os.ResultReceiver(ui) {
+            @Override protected void onReceiveResult(int code, Bundle data) {
+                if (modShadersDialog != dialog || isDestroyed() || isFinishing()) return;
+                if (code != 0) android.widget.Toast.makeText(GameActivity.this, R.string.game_mod_shaders_unavailable, android.widget.Toast.LENGTH_LONG).show();
+                modShaderOverlay = overlay;
+                continueWithModShaders(code == 0 && data != null ? data.getString(LayerService.MOD_LIBRARY) : null);
+            }
+        };
+        try {
+            startService(new Intent(this, LayerService.class)
+                    .putExtra(LayerService.EXTRA_GAME, id)
+                    .putExtra(LayerService.EXTRA_ROOT, LayerService.modCache(this, id).getPath())
+                    .putExtra(LayerService.EXTRA_MOD_BASE, base.getPath())
+                    .putExtra(LayerService.EXTRA_MOD_OVERLAYS, overlay.split(":"))
+                    .putExtra(LayerService.EXTRA_MOD_REPLY, reply));
+        } catch (IllegalStateException | SecurityException e) {
+            android.util.Log.w("nxnative", "Could not start mod shader preparation", e);
+            ui.post(() -> { if (modShadersDialog == dialog) continueWithModShaders(null); });
+        }
+        return true;
+    }
+
+    private void continueWithModShaders(String library) {
+        if (modShadersDialog == null) return;
+        modShadersDialog.dismiss();
+        modShadersDialog = null;
+        modShadersChecked = true;
+        modShaderLibrary = library;
+        if (!isDestroyed() && !isFinishing()) start();
+    }
+
     private void start() {
         String id = getIntent().getStringExtra("title_id"), name = getIntent().getStringExtra("name");
         bootName = name != null && !name.isEmpty() ? name : String.valueOf(id);
@@ -975,6 +1025,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             String romfs = pack.romfsPath(game);   // a folder's RomFS folder, or <file>.nup:<selector>/romfs (NUP.md)
             if (romfs == null) throw new IOException(Nup.isNup(game) ? game.getName() + " has no " + pack.romfsSelector() + " with a RomFS" : "no RomFS in " + game);
             if (readinessHold(id)) return;   // after the pack's own checks (a missing pack says so first), before the save is locked or anything is written
+            if (program == 0 && prepareModShaders(id, packDir)) return;
             // A .nup used where it is (PickedNup): the host gets a descriptor of it, fd:<n>/<name>, wherever it would get the file's path (DM_ROMFS, the add-on links);
             // it stays open for this process's life, and the host duplicates it for each image it opens (nup_image.h)
             // A games folder's file read through the provider: its update or DLC may be a file beside it (Nup.companions), which gets a descriptor of its own
@@ -1081,7 +1132,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 if (argLine != null) env.add(argLine);
                 sceneNote = SceneRes.note(scenes, sceneName, ov);
             }
-            Mods.addTo(env, ModsUi.overlay(this, id));   // the player's mods (Game settings › Mods), after the Resolution choice's overlay; a DM_ROMFS_OVERLAY line of the user's comes later and wins
+            String mods = ModsUi.overlay(this, id);
+            Mods.addTo(env, mods);   // the player's mods (Game settings › Mods), after the Resolution choice's overlay; a DM_ROMFS_OVERLAY line of the user's comes later and wins
             String resNote = resPresets.isEmpty() ? null   // the choice in force, for the log: which preset (or Advanced), and the window and scene it gave
                     : "[nxlaunch] resolution " + Prefs.resolutionChoice(this, id) + (Prefs.resPreset(this, id).isEmpty() ? " (nothing chosen: the earlier settings' match or the default)" : "")
                     + ": window " + Prefs.startWindow(this, id) + ", scene " + (sceneName.isEmpty() ? "the game's own palette" : sceneName);
@@ -1098,6 +1150,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                     user.set(i, "DM_VK_GUEST_CAPTURE=" + capture.getPath());
                 }
             }
+            if (modShaderLibrary != null && mods.equals(modShaderOverlay) &&
+                    user.stream().noneMatch(kv -> kv.startsWith("DM_ROMFS_OVERLAY=")))
+                env.add("DM_VK_MOD_SHLIB=" + modShaderLibrary);
             env.addAll(user);
             for (String k : Readiness.unknownSwitches(user, KNOWN_SWITCHES)) unknownNotes.add(Readiness.unknownLine(k, switchFrom(k, files, id), KNOWN_SWITCHES));
             boolean stretch = false;
@@ -1389,6 +1444,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private Runnable lsfgFollow;   // stops Lsfg.follow (frame generation's choices following the screen while the game runs)
 
     @Override protected void onDestroy() {
+        if (modShadersDialog != null) { modShadersDialog.dismiss(); modShadersDialog = null; }
         stopFollowingMotionRotation();
         if (lsfgFollow != null) { lsfgFollow.run(); lsfgFollow = null; }
         if (layer != null) { layer.stop(); layer = null; }

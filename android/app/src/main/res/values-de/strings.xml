@@ -1413,7 +1413,7 @@
     <string name="game_mods_none">Keine</string>
     <string name="game_mods_on_of">%1$d von %2$d an</string>
     <string name="game_mods_on">An</string>
-    <string name="game_mods_note">Ersatzdateien, die beim nächsten Start über die Daten des Spiels gelegt werden, etwa als Text- oder Textur-Mod oder als Übersetzung. Der Dump des Spiels wird nicht verändert. Ein Mod, der Shader-Dateien ersetzt, wird noch nicht unterstützt.</string>
+    <string name="game_mods_note">Ersatzdateien, die beim nächsten Start über die Daten des Spiels gelegt werden, etwa als Text- oder Textur-Mod oder als Übersetzung. Der Dump des Spiels wird nicht verändert.</string>
     <string name="game_mods_title">Mods · %1$s</string>
     <string name="game_mods_import">Mod importieren (.zip)…</string>
     <string name="game_mods_files">%1$d Dateien</string>

@@ -1429,7 +1429,7 @@
     <string name="game_mods_none">Brak</string>
     <string name="game_mods_on_of">Włączone: %1$d z %2$d</string>
     <string name="game_mods_on">Włączony</string>
-    <string name="game_mods_note">Pliki zastępcze nakładane na dane gry przy następnym uruchomieniu, np. mod tekstu lub tekstur albo tłumaczenie. Zrzut gry nie jest zmieniany. Mod zastępujący pliki shaderów nie jest jeszcze obsługiwany.</string>
+    <string name="game_mods_note">Pliki zastępcze nakładane na dane gry przy następnym uruchomieniu, np. mod tekstu lub tekstur albo tłumaczenie. Zrzut gry nie jest zmieniany.</string>
     <string name="game_mods_title">Mody · %1$s</string>
     <string name="game_mods_import">Importuj mod (.zip)…</string>
     <string name="game_mods_files">Pliki: %1$d</string>

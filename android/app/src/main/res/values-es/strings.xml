@@ -1421,7 +1421,7 @@
     <string name="game_mods_none">Ninguno</string>
     <string name="game_mods_on_of">%1$d de %2$d activados</string>
     <string name="game_mods_on">Activado</string>
-    <string name="game_mods_note">Archivos de reemplazo sobre los datos del juego en el próximo inicio, como un mod de texto o texturas o una traducción. El volcado del juego no se modifica. Aún no se admite un mod que reemplace archivos de shaders.</string>
+    <string name="game_mods_note">Archivos de reemplazo sobre los datos del juego en el próximo inicio, como un mod de texto o texturas o una traducción. El volcado del juego no se modifica.</string>
     <string name="game_mods_title">Mods · %1$s</string>
     <string name="game_mods_import">Importar mod (.zip)…</string>
     <string name="game_mods_files">%1$d archivos</string>

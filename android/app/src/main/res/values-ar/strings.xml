@@ -1445,7 +1445,7 @@
     <string name="game_mods_none">لا شيء</string>
     <string name="game_mods_on_of">%1$d من %2$d مفعّل</string>
     <string name="game_mods_on">مفعّل</string>
-    <string name="game_mods_note">ملفات بديلة توضع فوق بيانات اللعبة عند التشغيل التالي، مثل تعديل نصوص أو خامات أو ترجمة. لا يتغير تفريغ اللعبة. التعديل الذي يستبدل ملفات التظليل غير مدعوم بعد.</string>
+    <string name="game_mods_note">ملفات بديلة توضع فوق بيانات اللعبة عند التشغيل التالي، مثل تعديل نصوص أو خامات أو ترجمة. لا يتغير تفريغ اللعبة.</string>
     <string name="game_mods_title">التعديلات · %1$s</string>
     <string name="game_mods_import">استيراد تعديل (.zip)…</string>
     <string name="game_mods_files">%1$d ملفات</string>

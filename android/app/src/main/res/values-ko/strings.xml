@@ -1405,7 +1405,7 @@
     <string name="game_mods_none">없음</string>
     <string name="game_mods_on_of">%2$d개 중 %1$d개 켬</string>
     <string name="game_mods_on">켬</string>
-    <string name="game_mods_note">텍스트나 텍스처 모드, 번역처럼 다음 실행 때 게임 데이터 위에 덮어씌우는 교체 파일이에요. 게임 덤프는 바뀌지 않아요. 셰이더 파일을 교체하는 모드는 아직 지원하지 않아요.</string>
+    <string name="game_mods_note">텍스트나 텍스처 모드, 번역처럼 다음 실행 때 게임 데이터 위에 덮어씌우는 교체 파일이에요. 게임 덤프는 바뀌지 않아요.</string>
     <string name="game_mods_title">모드 · %1$s</string>
     <string name="game_mods_import">모드 가져오기(.zip)…</string>
     <string name="game_mods_files">파일 %1$d개</string>

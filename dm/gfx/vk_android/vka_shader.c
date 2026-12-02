@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 #include <time.h>
 
+static vka_shlib g_mod_lib;
 static vka_shlib g_lib; static int g_lib_state;   // 0 not tried, 1 loaded, -1 none
 static int g_lib_empty; static dmsh_vk_header g_lib_empty_h;   // no library in the pack: an empty one played, every shader from the run-time layer (lib_load)
 static const char *layer_root(void); static void layer_map(const char *root);
@@ -118,6 +119,28 @@ VkShaderModule vka_shader_cs_module(vka_shader *s) {
 const char *vka_shader_lib_path(void) { return g_lib_path; }
 unsigned vka_shader_lib_differs(void) { return g_lib_state > 0 ? g_lib.differs : 0; }
 
+// A prepared RomFS mod library uses the same translator answers as the game.
+static void mod_lib_load(void) {
+    const char *path = getenv("DM_VK_MOD_SHLIB");
+    if (!path || !*path) return;
+    char err[256] = "";
+    if (!vka_shlib_open(&g_mod_lib, path, DMSH_CHAIN, DMSH_VK_CHAIN, DM_GAME_ID, DMSH_VK_ABI, err, sizeof err)) {
+        VRED("mod shader library refused: %s", err);
+        return;
+    }
+    if (g_mod_lib.differs != g_lib.differs || g_mod_lib.h->subgroup_size != g_lib.h->subgroup_size ||
+        g_mod_lib.h->ssbo_align != g_lib.h->ssbo_align) {
+        VRED("mod shader library refused: translator options or ABI differ from the game's");
+        vka_shlib_close(&g_mod_lib);
+        return;
+    }
+    VLOG("mod shader library: %u shaders, searched after the game library", g_mod_lib.h->entry_count);
+}
+
+static const dmsh_vk_entry *mod_find(uint64_t key) {
+    return g_mod_lib.h ? vka_shlib_find(&g_mod_lib, key) : NULL;
+}
+
 static int lib_load(void) {
     if (g_lib_state) return g_lib_state > 0;
     g_lib_state = -1;
@@ -185,6 +208,7 @@ static int lib_load(void) {
     char inputs[17]; vka_shlib_str(g_lib.h->inputs, inputs);
     VLOG("shader library %s: %u shaders, %u modules, %.1f MB (chain %s, Vulkan chain %s, inputs %s; %u-lane subgroups, storage buffers at %u)", g_lib_empty ? "(none: empty, the shader layer only)" : path,
          g_lib.h->entry_count, g_lib.h->mod_count, g_lib.size / 1e6, DMSH_CHAIN, DMSH_VK_CHAIN, inputs, sg, sa ? sa : 1);
+    mod_lib_load();
     g_lib_state = 1;
     if (g_lib_empty) layer_map(layer_root());   // an earlier run's layer at once, not at the first present's poll (the prewarm threads take their shaders from it: vka_shader_by_key)
     const char *ck = getenv("DM_VK_SHLIB_CHECK");
@@ -209,6 +233,7 @@ uint64_t vka_shader_lib_id(void) {
     uint64_t h = 0;
     if (lib_load()) {
         h = fnv(g_lib.h, sizeof *g_lib.h, 1469598103934665603ull);
+        if (g_mod_lib.h) h = fnv(g_mod_lib.h, sizeof *g_mod_lib.h, h);
         vka_lyh *LH = g_lib_empty ? vka_ly_get(&g_ly) : NULL;
         if (LH) { const vka_shlib *LY = LH->obj; h = fnv("layer", 5, h); h = fnv(LY->h, sizeof *LY->h, h); }
         vka_ly_put(&g_ly, LH);
@@ -851,7 +876,10 @@ int vka_shader_variant_key(uint64_t key) {
 }
 vka_shader *vka_shader_by_key(uint64_t key) {
     int ok = lib_ready();
-    if (ok && V.memu && !vka_shlib_find(&g_lib, key)) { vka_shader *d = vka_memu_by_key(key); if (d) return d; }   // a task / mesh shader's compute or vertex form (the prewarm list's)
+    if (ok && !vka_shlib_find(&g_lib, key)) {
+        if (mod_find(key)) return vka_shader_make(&g_mod_lib, key);
+        if (V.memu) { vka_shader *d = vka_memu_by_key(key); if (d) return d; }
+    }   // a task / mesh shader's compute or vertex form (the prewarm list's)
     if (ok && g_lib_empty) {   // no library: the layer's shader, as every stage of every program comes from it (vka_prog_shaders); NULL while the layer lacks it
         vka_lyh *LH = vka_ly_get(&g_ly);
         vka_shader *s = LH ? layer_make(LH->obj, key) : NULL;
@@ -860,7 +888,7 @@ vka_shader *vka_shader_by_key(uint64_t key) {
     }
     return ok ? vka_shader_make(&g_lib, key) : NULL;
 }
-int vka_shader_lib_has(uint64_t key) { int ok = lib_ready(); return ok && vka_shlib_find(&g_lib, key) != NULL; }
+int vka_shader_lib_has(uint64_t key) { int ok = lib_ready(); return ok && (vka_shlib_find(&g_lib, key) || mod_find(key)); }
 int vka_shader_memu_key(uint64_t key) {
     int ok = lib_ready();
     if (!ok || vka_shlib_find(&g_lib, key)) return 0;
@@ -877,7 +905,10 @@ int vka_shader_memu_key(uint64_t key) {
 uint64_t vka_shader_content(uint64_t key) {
     int ok = lib_ready();
     const dmsh_vk_entry *e = ok ? vka_shlib_find(&g_lib, key) : NULL;
-    if (e || !ok || !g_lib_empty) return e ? vka_shlib_entry_hash(&g_lib, e) : 0;
+    if (!ok) return 0;
+    if (e) return vka_shlib_entry_hash(&g_lib, e);
+    if ((e = mod_find(key))) return vka_shlib_entry_hash(&g_mod_lib, e);
+    if (!g_lib_empty) return 0;
     vka_lyh *LH = vka_ly_get(&g_ly); const vka_shlib *LY = LH ? LH->obj : NULL;
     e = LY ? vka_shlib_find(LY, key) : NULL;
     uint64_t h = e ? vka_shlib_entry_hash(LY, e) : 0;
@@ -1159,13 +1190,14 @@ int vka_prog_shaders(const prog_t *p, vka_progsh *out) {
     // A kept library (g_kept): every program takes the layer's entry of a stage when the layer has one, and asks for the stages it lacks, so the launcher's verify step translates the
     // shaders played, in the background, and compares them with the kept entries; a differing one is then the layer's. Once for a program (cached below), not per draw
     vka_lyh *LH = vka_ly_get(&g_ly); const vka_shlib *LY = LH ? LH->obj : NULL; int ly = g_kept && (LY || layer_root()) ? 1 : 0, missing = 0;
-    for (unsigned i = 0; i < p->nstage && i < 6; i++) { uint8_t md[8]; if (prog_key(p, i, md) && !main_find(vka_shlib_key(md))) ly = 1; }
+    for (unsigned i = 0; i < p->nstage && i < 6; i++) { uint8_t md[8]; if (prog_key(p, i, md)) { uint64_t k = vka_shlib_key(md); if (!main_find(k) && !mod_find(k)) ly = 1; } }
     for (unsigned i = 0; i < p->nstage && i < 6; i++) {   // (a program has at most 6 shaders: hle_nvn.c nvnProgramSetShaders)
         uint8_t md[8];
         if (!prog_key(p, i, md)) continue;
         uint64_t key = vka_shlib_key(md);
         const dmsh_vk_entry *en = ly && LY ? vka_shlib_find(LY, key) : NULL; const vka_shlib *L = LY;
         if (!en) { en = main_find(key); L = &g_lib; }
+        if (!en) { en = mod_find(key); L = &g_mod_lib; }
         if (!en) {
             out->bad |= VKA_BAD_MISSING; missing = 1;
             miss_note(p, i, key);
@@ -1219,7 +1251,12 @@ unsigned vka_prog_stage_mask(const prog_t *p) {
         for (int st = 0; st < VKA_NSTAGE; st++) if (ps.sh[st] || (ps.bad >> st & 1)) m |= 1u << st;   // (a refused shader still names its stage)
     } else if (lib_ready()) {
         for (unsigned i = 0; i < p->nstage && i < 6; i++) {
-            uint8_t md[8]; const dmsh_vk_entry *en = prog_key(p, i, md) ? main_find(vka_shlib_key(md)) : NULL;
+            uint8_t md[8]; const dmsh_vk_entry *en = NULL;
+            if (prog_key(p, i, md)) {
+                uint64_t key = vka_shlib_key(md);
+                en = main_find(key);
+                if (!en) en = mod_find(key);
+            }
             int st = en ? vka_nvn_stage(en->stage) : -1;
             m |= st >= 0 ? 1u << st : VKA_STAGE_UNKNOWN;
         }

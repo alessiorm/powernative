@@ -370,12 +370,12 @@ def save_state(vdir, game_in, layer_in, partners):
     tmp = vdir / (STATE + '.tmp'); tmp.write_text(json.dumps({'game': game_in, 'layer': layer_in, 'vs': partners})); os.replace(tmp, vdir / STATE)
 
 
-def run_build(pkg, lib, env):
+def run_build(pkg, lib, env, keys=()):
     """vk_android_build.py in this process (the phone's app may not start programs: android/ONDEVICE.md, No subprocesses), as `python3 vk_android_build.py --target vulkan pkg lib` with env
     added to the environment; the environment and sys.argv are put back"""
     tool = str(HERE / 'vk_android_build.py')
     saved = {k: os.environ.get(k) for k in env}; argv0 = sys.argv
-    os.environ.update(env); sys.argv = [tool, '--target', 'vulkan', pkg, lib]
+    os.environ.update(env); sys.argv = [tool, '--target', 'vulkan', pkg, lib, *keys]
     try:
         runpy.run_path(tool, run_name='__main__'); return 0
     except SystemExit as e:

@@ -2275,3 +2275,11 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Fix:** general (`vka_shader.c`, `hle_nvn.c`, `shader_layer.py`, `LayerWatch`, `LayerService`). `DM_VK_LAYER` (default on): the host copies each stage's control section at `nvnProgramSetShaders` (+1.3 KB a program) and, for a program with a missing shader, writes the stages as requests under `$DM_TEMP/shader_layer/req/`; the packer's process builds them with the same chain into a layer library the host maps when it appears and resolves the skipped programs again. The prepared library is never changed and its entries win; no chain version, profile input or player cache changes, so old libraries stay usable. `DM_VK_LAYER=0` returns to skipped draws. Details: [Shaders the library lacks](../../android/SHADERS.md#shaders-the-library-lacks).
 - **Open:** the watcher stops asking after 5 runs that settle nothing (a packer killed under battery or RAM-saver limits) and clears its label; build time on the phone while a game runs, frame pacing and heat during it; a Maxwell control section is not copied (list only).
 - **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) (faked misses with `DM_VK_LAYER_DROP`).
+
+
+### A RomFS mod adds shaders absent from the game library
+
+- **Symptom:** A file mod's models or effects are missing and the log says the shader is not in the shader library.
+- **Cause:** A RomFS overlay can add new shader code. The prepared game library was built from the unmodified dump.
+- **Fix:** Scan the enabled overlay files in load order before Android starts the game. Translate the keys the prepared game library lacks into a separate cached library. The replay searches that library for missing keys.
+- **Found on:** Custom tracks for [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md) in [Peanuts Native](https://github.com/igawa6/peanuts-native/commit/195ecba0b).

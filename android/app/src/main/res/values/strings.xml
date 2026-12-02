@@ -1504,7 +1504,11 @@
     <string name="game_mods_none">None</string>
     <string name="game_mods_on_of">%1$d of %2$d on</string>
     <string name="game_mods_on">On</string>
-    <string name="game_mods_note">Replacement files laid over the game\'s data at the next start, as a text or texture mod or a translation. The game\'s dump is not changed. A mod that replaces shader files is not supported yet.</string>
+    <string name="game_mod_shaders_preparing">Preparing mod shaders</string>
+    <string name="game_mod_shaders_preparing_note">Building shaders from enabled mods before the game starts.</string>
+    <string name="game_mod_shaders_play_without">Play without mod shaders</string>
+    <string name="game_mod_shaders_unavailable">Mod shaders could not be prepared. The game will start with the shaders it has.</string>
+    <string name="game_mods_note">Replacement files laid over the game\'s data at the next start, as a text or texture mod or a translation. The game\'s dump is not changed. Mods can add shaders, which are prepared when you start the game.</string>
     <string name="game_mods_title">Mods · %1$s</string>
     <string name="game_mods_import">Import mod (.zip)…</string>
     <string name="game_mods_files">%1$d files</string>

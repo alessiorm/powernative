@@ -1413,7 +1413,7 @@
     <string name="game_mods_none">Yok</string>
     <string name="game_mods_on_of">%1$d / %2$d açık</string>
     <string name="game_mods_on">Açık</string>
-    <string name="game_mods_note">Bir sonraki başlatmada oyunun verilerinin üzerine konan yedek dosyalar; metin veya doku modu ya da çeviri gibi. Oyunun dökümü değişmez. Gölgelendirici dosyalarını değiştiren mod henüz desteklenmiyor.</string>
+    <string name="game_mods_note">Bir sonraki başlatmada oyunun verilerinin üzerine konan yedek dosyalar; metin veya doku modu ya da çeviri gibi. Oyunun dökümü değişmez.</string>
     <string name="game_mods_title">Modlar · %1$s</string>
     <string name="game_mods_import">Mod içe aktar (.zip)…</string>
     <string name="game_mods_files">%1$d dosya</string>

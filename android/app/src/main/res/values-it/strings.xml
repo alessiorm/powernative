@@ -1421,7 +1421,7 @@
     <string name="game_mods_none">Nessuna</string>
     <string name="game_mods_on_of">%1$d di %2$d attive</string>
     <string name="game_mods_on">Attiva</string>
-    <string name="game_mods_note">File sostitutivi sovrapposti ai dati del gioco al prossimo avvio, come una mod di testo o di texture o una traduzione. Il dump del gioco non viene modificato. Una mod che sostituisce file di shader non è ancora supportata.</string>
+    <string name="game_mods_note">File sostitutivi sovrapposti ai dati del gioco al prossimo avvio, come una mod di testo o di texture o una traduzione. Il dump del gioco non viene modificato.</string>
     <string name="game_mods_title">Mod · %1$s</string>
     <string name="game_mods_import">Importa mod (.zip)…</string>
     <string name="game_mods_files">%1$d file</string>

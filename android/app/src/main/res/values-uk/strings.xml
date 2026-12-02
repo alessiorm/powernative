@@ -1429,7 +1429,7 @@
     <string name="game_mods_none">Немає</string>
     <string name="game_mods_on_of">Увімкнено %1$d з %2$d</string>
     <string name="game_mods_on">Увімк.</string>
-    <string name="game_mods_note">Файли заміни, що накладаються поверх даних гри під час наступного запуску (текстові моди, текстури або переклади). Дамп гри при цьому не змінюється. Моди, які замінюють файли шейдерів, поки не підтримуються.</string>
+    <string name="game_mods_note">Файли заміни, що накладаються поверх даних гри під час наступного запуску (текстові моди, текстури або переклади). Дамп гри при цьому не змінюється.</string>
     <string name="game_mods_title">Моди · %1$s</string>
     <string name="game_mods_import">Імпортувати мод (.zip)…</string>
     <string name="game_mods_files">%1$d файлів</string>
