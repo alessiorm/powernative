@@ -31,7 +31,7 @@ public final class ModsJvmTest {
     public static void main(String[] args) throws Exception {
         File tmp = Files.createTempDirectory("mods").toFile();
         File root = Mods.root(tmp, "0400A3A01EE4C000");
-        check(root.getPath().endsWith("mods/0400A3A01EE4C000"), "root path");
+        check(root.getName().equals("0400A3A01EE4C000") && root.getParentFile().getName().equals("mods"), "root path");
         check(Mods.list(root).isEmpty(), "no mods yet");
 
         check(Mods.safeName("My Mod v1.zip").equals("My Mod v1"), "name keeps spaces, drops .zip");

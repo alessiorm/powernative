@@ -1,7 +1,10 @@
 package dev.nxnative.android;
 
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
+import android.os.Bundle;
+import android.os.ResultReceiver;
 import android.os.IBinder;
 import android.util.Log;
 
@@ -33,6 +36,19 @@ public final class LayerService extends Service {
     static final String EXTRA_STOP = "sample_stop";
     /** A file in the check's work folder that says why the service did not run a check it was asked for: "busy" (a Prepare job or another build holds the packer), "calm" (the battery is low), else "other". The launcher reads it: a refusal is no try ({@link SampleQueue}) */
     static final String REFUSED = "refused.txt";
+    static final String EXTRA_MOD_BASE = "mod_base", EXTRA_MOD_OVERLAYS = "mod_overlays", EXTRA_MOD_REPLY = "mod_reply";
+    static final String MOD_LIBRARY = "mod_library";
+
+    static File modCache(Context context, String game) {
+        return new File(context.getCacheDir(), "mod-shaders/" + game);
+    }
+
+    @SuppressWarnings("deprecation")  // the extras belong to this app's non-exported service
+    private static void replyMod(Intent intent, Bundle result) {
+        ResultReceiver reply = intent.getParcelableExtra(EXTRA_MOD_REPLY);
+        if (reply != null) reply.send(result == null ? 1 : 0, result);
+    }
+
     private static final String TAG = "nxlayer";
     private static volatile PackEngine sampleEngine;
     private static volatile boolean sampleStop;
@@ -51,14 +67,19 @@ public final class LayerService extends Service {
             if (!working) stopSelf(startId);   // (nothing runs: the service this intent created ends)
             return START_NOT_STICKY;
         }
+        boolean isMod = intent != null && intent.hasExtra(EXTRA_MOD_OVERLAYS);
         boolean isSample = intent != null && intent.getStringExtra(EXTRA_SAMPLE_OLD) != null;
         // startForegroundService must be answered by startForeground, whatever follows; refused (the app went to the background meanwhile): the check does not run, as a busy packer
         if (isSample && !foreground()) { refused(intent, intent.getStringExtra(EXTRA_ROOT), "other"); end(startId); return START_NOT_STICKY; }
         String game = intent == null ? null : intent.getStringExtra(EXTRA_GAME), root = intent == null ? null : intent.getStringExtra(EXTRA_ROOT);
-        if (game == null || root == null || !game.matches("[0-9A-F]{16}")) { end(startId); return START_NOT_STICKY; }
+        if (game == null || root == null || !game.matches("[0-9A-F]{16}")) {
+            if (isMod) replyMod(intent, null);
+            end(startId);
+            return START_NOT_STICKY;
+        }
         // a sampled check runs with no game in front: the background rule (LayerWatch.backgroundCalm: only a low battery holds it). With the watcher's warm rule
         // (uptime 0: a game in front) a severe phone refused every check the launcher's line had let start (phone test 2026-11-16, status 3: "layer build waits: phone is hot")
-        String paused = isSample ? LayerWatch.backgroundPause(this) : LayerWatch.pauseReason(this, intent.getBooleanExtra(LayerWatch.EXTRA_WARM_OK, false));
+        String paused = isSample || isMod ? LayerWatch.backgroundPause(this) : LayerWatch.pauseReason(this, intent.getBooleanExtra(LayerWatch.EXTRA_WARM_OK, false));
         if (paused != null) { refused(intent, root, "calm"); Log.i(TAG, "layer build waits: " + paused); end(startId); return START_NOT_STICKY; }
         if (!PackLock.tryLayer()) { refused(intent, root, "busy"); Log.i(TAG, "layer build waits: " + (PackLock.jobRunning() ? "a Prepare job runs" : "a build runs")); end(startId); return START_NOT_STICKY; }
         working = true;
@@ -84,6 +105,12 @@ public final class LayerService extends Service {
                 }, "nxlayer-beat");
                 beat.setDaemon(true);
                 beat.start();
+                if (isMod) {
+                    Bundle result = null;
+                    try { result = modShaders(game, intent, procs); }
+                    finally { replyMod(intent, result); }
+                    return;
+                }
                 if (sampleOld != null && samplePack != null && sampleDump != null) {
                     // the quick check runs with no game in front: the CPU stays awake for it (a stopped screen froze the process at its first minute, 2026-11-16 phone test)
                     android.os.PowerManager.WakeLock wl = null;
@@ -143,6 +170,7 @@ public final class LayerService extends Service {
 
     /** A sampled-keep request this service did not run: the reason goes into the work folder for the launcher ({@link #REFUSED}) */
     private static void refused(Intent intent, String root, String why) {
+        if (intent.hasExtra(EXTRA_MOD_OVERLAYS)) replyMod(intent, null);
         if (intent.getStringExtra(EXTRA_SAMPLE_OLD) == null) return;
         try {
             File d = new File(root);
@@ -231,6 +259,37 @@ public final class LayerService extends Service {
         File[] l = f.listFiles();
         if (l != null) for (File x : l) deleteTree(x);
         f.delete();
+    }
+
+    private Bundle modShaders(String game, Intent intent, int procs) throws java.io.IOException {
+        PackEngine engine = PackEngine.create(this);
+        String[] overlays = intent.getStringArrayExtra(EXTRA_MOD_OVERLAYS);
+        String base = intent.getStringExtra(EXTRA_MOD_BASE);
+        if (engine.simulated() || overlays == null || overlays.length == 0 || base == null || PackLock.layerStopAsked()) return null;
+
+        File root = ModsUi.root(this, game).getCanonicalFile();
+        File out = modCache(this, game);
+        java.util.List<String> args = new java.util.ArrayList<>(java.util.Arrays.asList(
+                "--game", game, "--base", base, "--out", out.getPath(), "--"));
+        for (String path : overlays) {
+            File mod = new File(path).getCanonicalFile();
+            if (!root.equals(mod.getParentFile()) || !mod.isDirectory()) return null;
+            args.add(mod.getPath());
+        }
+        PackEngine.setenv("DM_GAME", game);
+        PackEngine.setenv("J", "1");
+        PackEngine.setenv("XLATE", "libdmsh_xlate.so");
+        PackEngine.setenv("SPIRV_VAL", "libSPIRV-Tools-shared.so");
+        PackEngine.setenv("DMSH_VK_XLATE_J", Integer.toString(procs));
+        PackEngine.setenv("DMSH_VK_PROCS", Integer.toString(procs));
+        PackEngine.setenv("TMPDIR", getCacheDir().getPath());
+        PackEngine.setenv("DM_PACKER_COMMIT", BuildConfig.NX_COMMIT);
+        if (engine.run("dm/gfx/tools/mod_shaders.py", args.toArray(new String[0]), new File(out, "build.log").getPath()) != 0)
+            return null;
+        Bundle result = new Bundle();
+        File lib = new File(out, "dmsh_vk.lib");
+        if (lib.isFile()) result.putString(MOD_LIBRARY, lib.getPath());
+        return result;
     }
 
     private void build(String game, File root, long maxBytes, int procs, String keptDir, boolean verify) throws java.io.IOException {

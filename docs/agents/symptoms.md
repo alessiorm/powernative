@@ -1352,6 +1352,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - `vkCreateComputePipelines` returns `-13` on a module that passes `spirv-val --target-env vulkan1.3`. The compute dispatch cannot run. → [Valid compute SPIR-V rejected by Qualcomm's pipeline compiler](../reference/shaders.md#valid-compute-spir-v-rejected-by-qualcomms-pipeline-compiler)
 - (Android, a driver that reports `shaderInt64` 0, such as Qualcomm's on the Adreno 740) many draws are missing; the log has `[RED] vk: graphics pipeline (vertex <key> fragment <key>, …): -13; its draws are skipped` for every pipeline whose shaders read memory through a raw address. The same library on Turnip draws them. → [Buffer addresses through 64-bit integers on a driver without shaderInt64 (Android)](../reference/shaders.md#buffer-addresses-through-64-bit-integers-on-a-driver-without-shaderint64-android)
 - (Android) draws of one program stay missing for the whole run; the log has `[RED] vk: shader <key> (program stage N) is not in the shader library` and `[shaders-missing] <key><TAB><stage>`, and `missing_shaders.tsv` in the game's temp folder lists the key. → [A game asked for a shader its library lacks (Android)](../reference/shaders.md#a-game-asked-for-a-shader-its-library-lacks-android)
+- A file mod's models or effects are missing and the log says the shader is not in the shader library. → [A RomFS mod adds shaders absent from the game library](../reference/shaders.md#a-romfs-mod-adds-shaders-absent-from-the-game-library)
 
 ## Cheats on a Switch
 
