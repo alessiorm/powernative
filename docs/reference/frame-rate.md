@@ -539,6 +539,13 @@ Frame pacing: the host's frame step, engine frame limiters, present intervals an
 - **Fix:** `vka_present.c` `present_order`: when every submission of the frame is already on the queue (its fence at most `V.tl_queued`), the copy waits for it by the queue's order alone, with a barrier (`vka_barrier`) making its writes visible, and no timeline wait; frame generation's work (`vka_fg_frame`) gets no fence either, so its submission no longer holds the queue lock until the frame ends. `DM_VK_PRESENT_ORDER=0` (live) waits as before.
 - **Found on:** [Orbitals](../../dm/games/040032B023CA4000/README.md#found-on-this-game) on the AYN Thor (Turnip, Mesa main), split-screen gameplay, Docked 1080p, both cameras turning, 2026-11-17: p50 96-102 → 50-54 ms, the frame rate unchanged.
 
+### Generated frames flash black bands on Turnip
+
+- **Symptom:** With frame generation and host-signalled timelines enabled, black bands flash across generated images on Turnip.
+- **Cause:** The generated image reached presentation without the game frame's fence. Turnip could hold the copy while Android was already showing the swapchain image.
+- **Fix:** Carry the game frame's fence into generated presents and keep its timeline wait even when ordinary presents use queue ordering alone. `DM_LSFG_GEN_PREWAIT=0` restores the old behavior for A/B runs.
+- **Found on:** [Animal Crossing: New Horizons](../../dm/games/01006F8002326000/README.md) on an AYN Thor with Stable Turnip v2 and Turnip T30 in [Peanuts Native](https://github.com/igawa6/peanuts-native/commit/5dfc7878e00f12929746f96d48ff1c3d090d6843).
+
 ### Frame generation's pacing fed on its own present backlog (Android)
 
 - **Symptom:** (Android) with frame generation on, a game near 20 fps slows down within a minute (Orbitals 19 → 15 fps) while the `present latency:` line grows from 83 to 163 ms.

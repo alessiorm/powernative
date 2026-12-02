@@ -916,7 +916,8 @@ static int present_one(const pq_item *it) {
     // a barrier making their writes visible, instead of a wait for its timeline value. That wait (on the CPU first, DM_VK_PRESENT_PREWAIT) let the next frame's work
     // reach the queue ahead of the copy, so each frame waited for the next one's GPU work before it was shown
     uint64_t fence = it->fence;
-    if (fence && present_order(fence)) { fence = 0; vka_barrier(cb); }
+    // Keep the explicit wait for generated images. On Turnip with host-signalled timelines the driver can hold their copy while Android shows the image.
+    if (fence && (!it->src || it->own) && present_order(fence)) { fence = 0; vka_barrier(cb); }
     int cx = 0, cy = 0, cw = im ? (int)im->w : 1, ch = im ? (int)im->h : 1;
     if (it->has_crop && it->crop[2] > 0 && it->crop[3] > 0) { cx = it->crop[0]; cy = it->crop[1]; cw = it->crop[2]; ch = it->crop[3]; }
     int ew = (int)(rot_quarter(g_pre) ? g_ext.height : g_ext.width), eh = (int)(rot_quarter(g_pre) ? g_ext.width : g_ext.height);   // the display, as the user sees it
@@ -1087,7 +1088,15 @@ static void *present_main(void *arg) {
         double game_period = it.period;
         g_fg_on = out_period > 0;
         if (out_period > 0) it.period = out_period;
-        for (int g = 0; g < ng; g++) { pq_item gi = it; gi.src = gen[g]; gi.fit_w = it.has_crop && it.crop[2] > 0 && it.crop[3] > 0 ? it.crop[2] : (int)it.t.d.width; gi.fit_h = it.has_crop && it.crop[2] > 0 && it.crop[3] > 0 ? it.crop[3] : (int)it.t.d.height; gi.has_crop = 0; gi.ticket = 0; gi.fence = 0; gi.hold = hold; gi.first = !g; gi.own = 0; vka_fps_note(present_one(&gi), 1); }
+        uint64_t gen_fence = ng && VKA_ENV("DM_LSFG_GEN_PREWAIT", 1) ? it.fence : 0;
+        for (int g = 0; g < ng; g++) {
+            pq_item gi = it;
+            gi.src = gen[g];
+            gi.fit_w = it.has_crop && it.crop[2] > 0 && it.crop[3] > 0 ? it.crop[2] : (int)it.t.d.width;
+            gi.fit_h = it.has_crop && it.crop[2] > 0 && it.crop[3] > 0 ? it.crop[3] : (int)it.t.d.height;
+            gi.has_crop = 0; gi.ticket = 0; gi.fence = gen_fence; gi.hold = hold; gi.first = !g;
+            vka_fps_note(present_one(&gi), 1);
+        }
         it.first = !ng;
         it.hold = ng ? hold : game_period;
         int shown = present_one(&it);
