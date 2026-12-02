@@ -569,11 +569,18 @@ static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_
     // of its cluster's list (vka_spv_light_cap; Ocarina: word 452 of the uniform block, fp_c6 in TerrainGround). Which lights go depends on the game's list order. The
     // "oot lights:" line (vka_draw.c) shows the game's limit per frame
     int lc = e->stage == DMSH_VK_STAGE_FS ? VKA_ENV("DM_OOT_LIGHT_CAP", 0) : 0;
+    // DM_OOT_SUN_ONLY=1 (M34, read when a module is made; default 0): the costliest lit model pixel shaders (Model.Product.110, gprof 01.12.) light only with the sun
+    // (cap 1, the loop folded away); torches, Navi and lanterns go on them. Only these keys, so no recompile storm like DM_OOT_LIGHT_CAP. Link (7d5f72d617cb0dc7) stays lit
+    if (!lc && e->stage == DMSH_VK_STAGE_FS && VKA_ENV("DM_OOT_SUN_ONLY", 0)) {
+        static const uint64_t sun[] = { 0xe49b1d302b2d7664, 0x1e4d2630d24846d0, 0xa53be6d5a5584838, 0x08bb124dec302ceb, 0x7c40f6d5009d6b8a,
+                                        0xf2ea38def967e793, 0x15a2acad05b5b9d2, 0xf14f0f8863871723 };
+        for (size_t i = 0; i < sizeof sun / sizeof *sun; i++) if (key == sun[i]) lc = 1;
+    }
     if (lc > 0 && lc < 99) {
         size_t n = 0; uint32_t lb; uint32_t *t = vka_spv_light_cap(*w, *nb / sizeof **w, lc, &n, &lb);
         if (t) { free(*w); *w = t; *nb = n * sizeof **w;
             static _Atomic uint64_t c; uint64_t k = atomic_fetch_add(&c, 1) + 1;
-            if (k <= 4 || k == 50 || k == 200 || k == 1000) VLOG("light cap: %016llx held to %d lights a pixel (DM_OOT_LIGHT_CAP), %llu modules rewritten", (unsigned long long)key, lc, (unsigned long long)k); }
+            if (k <= 4 || k == 50 || k == 200 || k == 1000) VLOG("light cap: %016llx held to %d lights a pixel (DM_OOT_LIGHT_CAP / DM_OOT_SUN_ONLY), %llu modules rewritten", (unsigned long long)key, lc, (unsigned long long)k); }
     }
     if (e->flags & DMSH_VK_F_SUBGROUP) single_lane(key, e->stage, w, nb);
     fsum_fit(key, e->stage, w, nb);

@@ -2157,6 +2157,9 @@ uint32_t *vka_spv_light_cap(const uint32_t *w, size_t nw, int cap, size_t *out_n
     for (uint32_t s = 0; s < nsite; s++) {
         memcpy(o + p, w + from, (site[s] - from) * 4); p += site[s] - from;
         const uint32_t *a = w + site[s] + 1;   // %new = SMin(word, cap - 1) in front, then the game's SMin reads %new
+        // cap 1 (DM_OOT_SUN_ONLY, M34): the game's SMin becomes the constant 0 itself. SMin(count, SMin(word, 0)) stays dynamic for the compiler, the constant folds the
+        // whole loop to its first light (the sun): PowerVR 26.1 pbcap, 5 model pixel shaders 127-145 -> 82-97 temps, code -38..-47% (bcdec/ANALYSE-TUNNEL-...-2026-12-02.md)
+        if (cap == 1) { o[p++] = 4u << 16 | OpCopyObject; o[p++] = itype; o[p++] = a[1]; o[p++] = cid; from = site[s] + 7; continue; }
         o[p++] = 7u << 16 | OpExtInst; o[p++] = itype; o[p++] = nid; o[p++] = glsl; o[p++] = GlslSMin; o[p++] = a[5]; o[p++] = cid;
         memcpy(o + p, w + site[s], 7 * 4); o[p + 6] = nid++; p += 7; from = site[s] + 7;
     }
