@@ -545,7 +545,7 @@ static struct { uint32_t nd, nt, nw, op[8], flips, naw, ns, nb, nrd, ncl, npb, n
 static int g_zdir, g_zlog_pass; static uint32_t g_zlog_n, g_zpart_d;
 // DM_VK_RT_LOG=<w>x<h> (diagnostic, live): every render pass whose render area is that size logs its begin (`rt log pass`: targets, load ops, clear values) and each
 // draw in it (`rt log draw`: shaders, primitive, counts, indirect, raster / depth / stencil state, colour masks, blend, alpha test, viewport, scissor); draws a render
-// condition skips into targets of that size (`rt log draw â¦ skipped by a render condition`, vka_exec.c) and draws that end early (empty scissor, both faces culled). To
+// condition skips into targets of that size (`rt log draw … skipped by a render condition`, vka_exec.c) and draws that end early (empty scissor, both faces culled). To
 // see why a small pass (Ocarina of Time's 213x120 light-volume tiles) leaves its target as cleared. DM_VK_RT_LOG_LINES (live, default 400): lines in a run, only logged ones count
 static uint32_t g_rtl_gen = UINT32_MAX, g_rtl_w, g_rtl_h, g_rtl_d; static int g_rtl_pass; static _Atomic int g_rtl_lines;
 static int rtl_size(uint32_t w, uint32_t h) {
@@ -2105,7 +2105,7 @@ static blend_st adv_blend(blend_st b) {
     b.eq_rgb = b.eq_a = NVN_BLEND_EQUATION_ADD;
     return b;
 }
-// NVN primitive â Vulkan topology; *expand: 1 quads, 2 line loop (indices made on the CPU), 0 none; -1 = not drawable
+// NVN primitive → Vulkan topology; *expand: 1 quads, 2 line loop (indices made on the CPU), 0 none; -1 = not drawable
 static VkPrimitiveTopology topology(int prim, int *expand) {
     *expand = 0;
     switch (prim) {
@@ -2317,7 +2317,7 @@ static void eow_exposure(uint64_t addr, VkDescriptorBufferInfo *bi) {
     memcpy(&v, s.ptr, 4); v *= g; memcpy(s.ptr, &v, 4);
     *bi = (VkDescriptorBufferInfo){s.buf, s.off, bi->range};
 }
-// DM_VK_SB_PEEK=<hex key>[,â¦] (diagnostic): the storage buffers those shaders may write, as the CPU sees them when the draw or dispatch is recorded and again once its
+// DM_VK_SB_PEEK=<hex key>[,…] (diagnostic): the storage buffers those shaders may write, as the CPU sees them when the draw or dispatch is recorded and again once its
 // submission has completed (vka_draw_peek_commit), to follow sums a shader leaves for the CPU (agl's scene analysis). The first DM_VK_SB_PEEK_LINES (default 200) lines from frame DM_VK_SB_PEEK_FROM (default 0) are logged
 typedef struct sb_peek { struct sb_peek *next; uint64_t key, addr, size, frame, fence; int st, binding, flags, n; uint32_t w[64]; } sb_peek;
 static sb_peek *g_peek;   // this submission's, handed to the completion at its commit
@@ -2327,7 +2327,7 @@ static int peek_room(void) {   // counts a line only while below the limit, so a
     while (n < lim) if (atomic_compare_exchange_weak(&g_peek_lines, &n, n + 1)) return 1;
     return 0;
 }
-// DM_VK_SB_PEEK_AT / DM_VK_UB_PEEK_AT=<word>[,<word>â¦] (live): the first word of each window logged, one line per window (at most 8; default 0)
+// DM_VK_SB_PEEK_AT / DM_VK_UB_PEEK_AT=<word>[,<word>…] (live): the first word of each window logged, one line per window (at most 8; default 0)
 static int peek_ats(const char *key, int *at) {
     char b[128]; int n = 0;
     if (vka_env_str(key, b, sizeof b)) for (const char *q = b; *q && n < 8;) { char *e; long v = strtol(q, &e, 10); if (e == q) break; at[n++] = v < 0 ? 0 : (int)v; q = *e == ',' ? e + 1 : e; }
@@ -2503,7 +2503,7 @@ static void sb_peek_note(uint64_t key, int st, const vka_res *r) {
     if (peek_room()) { peek_line(p, "recorded", 0); gmem_reach(key, p); }
     p->next = g_peek; g_peek = p;
 }
-// DM_VK_UB_PEEK=<hex key>[,â¦] (diagnostic): the uniform buffers (constant buffers) those shaders' draws and dispatches bind from guest memory, as the CPU sees them when
+// DM_VK_UB_PEEK=<hex key>[,…] (diagnostic): the uniform buffers (constant buffers) those shaders' draws and dispatches bind from guest memory, as the CPU sees them when
 // recorded: 16 words from word DM_VK_UB_PEEK_AT (default 0) as hex and float, to check a pass's parameters (a tone map's curve, a colour matrix). Shares DM_VK_SB_PEEK_FROM / _LINES
 static void ub_peek_note(uint64_t key, int st, const vka_res *r) {
     static uint64_t keys[64]; static int nk = -1;
@@ -2524,7 +2524,7 @@ static void ub_peek_note(uint64_t key, int st, const vka_res *r) {
              f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11], f[12], f[13], f[14], f[15]);
     }
 }
-// DM_VK_TEX_PEEK=<hex key>[,â¦] or `all` (diagnostic): each texture and image binding of those shaders' draws and dispatches (texture ID, what it stands for, its storage and its
+// DM_VK_TEX_PEEK=<hex key>[,…] or `all` (diagnostic): each texture and image binding of those shaders' draws and dispatches (texture ID, what it stands for, its storage and its
 // image, the view made or none), and the render targets of every pass that opens (rt_peek), to follow which textures share an image (a cube probe's faces and the lighting
 // that samples it). The first DM_VK_TEX_PEEK_LINES (default 400) lines from frame DM_VK_TEX_PEEK_FROM (default 0)
 static _Atomic int g_tpeek_lines;
@@ -4033,7 +4033,7 @@ static int skip_fs(uint64_t fs) {
     for (int i = 0; i < nk; i++) if (keys[i] == fs) return 1;
     return 0;
 }
-// DM_VK_BIND_LOG=<hex key>[,â¦] (live): whether a or b (0: none) is one of its keys. The keys are parsed when a switch changes (vka_env_gen, as skip_fs), not read
+// DM_VK_BIND_LOG=<hex key>[,…] (live): whether a or b (0: none) is one of its keys. The keys are parsed when a switch changes (vka_env_gen, as skip_fs), not read
 // with getenv at every draw and dispatch: that walk of the environment was 5.6 % of the replay thread's CPU in a game of ~4,000 draws a frame with the switch unset
 static int bind_log_hit(uint64_t a, uint64_t b) {
     static uint32_t gen = ~0u; static uint64_t keys[64]; static int nk;
@@ -5283,7 +5283,7 @@ static int movie_blit(vka_shader *cs) {
     }
     vka_img *dst = largest_storage(), *src = g_mov_tid ? vka_tex_id_img(g_mov_tid, g_cb) : NULL;
     if (!dst || !src || src == dst) { VRED_ONCE("movie blit: no picture image (%s): the movie stays black", src ? "same as the target" : "the first program wrote none"); return 0; }
-    static int told; if (!told++) VLOG("movie blit: picture %ux%u VkFormat %d â target %ux%u VkFormat %d (linear blit in place of the movie network)", src->w, src->h, (int)src->f.vk, dst->w, dst->h, (int)dst->f.vk);
+    static int told; if (!told++) VLOG("movie blit: picture %ux%u VkFormat %d → target %ux%u VkFormat %d (linear blit in place of the movie network)", src->w, src->h, (int)src->f.vk, dst->w, dst->h, (int)dst->f.vk);
     VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)src->w, (int32_t)src->h, 1}},
                      {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)dst->w, (int32_t)dst->h, 1}}};
     vka_barrier(g_cb);
@@ -5352,7 +5352,7 @@ static void ndsr_bypass(void) {
     if (!dst) return;   // an intermediate (smaller or integer): nothing reads it once the networks are skipped
     out_tid = dtid; g_ndsr_bp_n++; g_ndsr_seen = 1;
     int same = dst->f.vk == src->f.vk && dst->w == src->w && dst->h == src->h;
-    static int told; if (told++ < 4) VLOG("NDSR bypass: scene tid %u %ux%u VkFormat %d â output tid %u %ux%u VkFormat %d (%s)", src_tid, src->w, src->h, (int)src->f.vk, dtid, dst->w, dst->h, (int)dst->f.vk, same ? "copy" : "blit");
+    static int told; if (told++ < 4) VLOG("NDSR bypass: scene tid %u %ux%u VkFormat %d → output tid %u %ux%u VkFormat %d (%s)", src_tid, src->w, src->h, (int)src->f.vk, dtid, dst->w, dst->h, (int)dst->f.vk, same ? "copy" : "blit");
     // DM_VK_BLIT_DRAW=1 (live, default 0): the copy / blit as NDSR FSR's compute pass (kernel 2 nearest = the copy, 1 bilinear = the linear blit) instead of a transfer
     // job (PowerVR: its own job, synced hard between fragment jobs). Only B10G11R11 outputs (ndsr_fsr's store); others and a refusal stay transfers
     static uint64_t bd_f0, bd_n, bd_t; int bd = VKA_ENV("DM_VK_BLIT_DRAW", 0) != 0; bd_t++;
@@ -5650,7 +5650,7 @@ void vka_disp_census(uint64_t frame) {
 // ---------- Dispatch objects (DM_VK_DISP_OBJ, diagnostic) ----------
 // PokÃ©mon Pokopia's compute dispatches grow over a session (dm/games/0400A3A01EE4C000/README.md "Android"): one small chain a frame for every object of its effect system,
 // and the number of objects grows. Whether the game keeps objects it should have retired (waiting for something the host answers) or simply has more of them shows in their
-// lives: DM_VK_DISP_OBJ=<hex key>[,â¦] (or 1: every compute shader; restart) takes each dispatch of those shaders as one object's, known by the guest addresses of the
+// lives: DM_VK_DISP_OBJ=<hex key>[,…] (or 1: every compute shader; restart) takes each dispatch of those shaders as one object's, known by the guest addresses of the
 // storage buffers it binds (and, as a second reading, of storage and uniform buffers: a uniform buffer from a ring changes every frame, one of the object's own does not),
 // and every DM_VK_DISP_OBJ_EVERY frames (default 600, live) logs per shader (`dispatch objects`) how many objects ran, how many appeared and how many stopped running since
 // the last line, their ages, and what the first 8 words of the object's first storage buffer held when its last dispatch was recorded (the CPU's view, which is what the
@@ -5907,7 +5907,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (!p) { g_skipped++; if (vks_pipeline_counts(vka_pso_wait)) g_skip_dev[VKS_PIPELINE]++; return; }
     if (g_do_nk || g_do_all) dobj_note(sh[5]->key, g_wk.r[5], g_wk.n[5]);   // DM_VK_DISP_OBJ (g_do_nk -1: not read yet)
     ind_note_dispatch(sh[5]->key, g_wk.r[5], g_wk.n[5]);   // DM_VK_IND_PEEK=4: who may write indirect arguments
-    {   // DM_VK_BIND_LOG=<hex key>[,â¦]: the binding records of those compute shaders' dispatches (the first 12 in all) (what each binding is bound to), to follow a pass's inputs and outputs
+    {   // DM_VK_BIND_LOG=<hex key>[,…]: the binding records of those compute shaders' dispatches (the first 12 in all) (what each binding is bound to), to follow a pass's inputs and outputs
         static _Atomic int nb; int hit = bind_log_hit(sh[5]->key, 0);
         if (hit && atomic_fetch_add(&nb, 1) < 12)
             for (int i = 0; i < g_wk.n[5]; i++) { const vka_res *x = &g_wk.r[5][i]; char why[320] = "";
