@@ -574,6 +574,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** each motion source keeps its last 64 samples with their times (`live_motion.hist`), and entry i of a read is the sample that was current i × 5 ms ago (`motion_live_hist`: the source chosen as `motion_live` chooses it; a time before the oldest kept sample gives that one). One state read is the newest sample, as before. The first read logs `hid: the game reads N six-axis states at a time`. `t_hid` checks the history. From Peanuts Native (igawa6/peanuts-native 9ae221f87ffc); not yet confirmed by play here.
 - **Found on:** [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md) on an AYN Thor (Peanuts Native).
 
+### Gyro aiming inverts after turning the phone between landscape sides
+
+- **Symptom:** Phone motion aims in the opposite direction after a half turn between landscape orientations.
+- **Cause:** Both rotations can have the same Android configuration, so the activity's configuration callback may never tell the host to remap the motion axes.
+- **Fix:** While the game activity is resumed, listen for changes on its display and forward actual rotation changes to the host. Read the current rotation again when it resumes.
+- **Found on:** Android phone motion. Ported from [Peanuts Native](https://github.com/igawa6/peanuts-native/commit/e4f467d72911e1dfe9bd12b5eab5658d27ca1fc5).
+
 ### The phone's gyroscope reached the game five times a second (Android)
 
 - **Symptom:** aiming by the phone's gyroscope trails the hand and moves in steps while the sticks turn the camera smoothly ([issue #421](https://git.eden-emu.dev/moceure/BananaNative/issues/421) is the likely report). The log's `input: phone gyroscope:` line (10 s after the start, then once a minute) shows samples arriving about 200 ms after they were measured.
