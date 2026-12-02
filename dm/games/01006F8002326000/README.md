@@ -64,6 +64,8 @@ Checked on a Mac (M1, macOS 27, headless, an island save) against 16:9: the 3D v
 
 ## Found on this game
 
+- [Generated frames flash black bands on Turnip](../../../docs/reference/frame-rate.md#generated-frames-flash-black-bands-on-turnip).
+
 General host changes first needed here; each applies to every game:
 
 - [A key's copy moved from the place the profile's map names](../../../docs/reference/packing.md#a-keys-copy-moved-from-the-place-the-profiles-map-names): 22 keys whose copies are other BNSH variations in `main` than an older map names; the split now keeps the map's place (checked on 3.0.3).
