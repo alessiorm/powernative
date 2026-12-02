@@ -1712,6 +1712,10 @@ static gval *gfx_obtain(const gkey_full *fk, uint64_t h, size_t len, vka_shader 
     int async = !prewarm && !sh[7] && as_threads() > 0, kept = async && !vka_pso_redrawn;
     if (kept) async = 0;   // a pass into a target the game keeps: its draws must not be skipped (vka_draw.c pass_redrawn)
     int wms = async && wait_why ? VKA_ENV("DM_VK_PSO_WAIT_MS", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 0 : 200) : 0;   // 0 on PowerVR: a stalled draw would add to the hitches when turning (merge 01.12., unmeasured there)
+    // M41 DM_VK_PSO_WAIT_SCENE_MS (live, default 150; 0 = only DM_VK_PSO_WAIT_MS): a draw that writes the opaque scene (several colour targets = the G-buffer, depth/stencil,
+    // opaque colour) waits at least this long, within the frame budget (DM_VK_PSO_WAIT_FRAME_MS): skipped, it leaves a hole in the ground showing sky or fog until its
+    // pipeline is made (Ocarina M40 02.12.: G-buffer pipelines d9fa65f9/876321da/aef871df not made in 30 ms, 250 draws skipped; holes that come and go). A one-off wait beats a hole
+    if (async && (wait_why == VKPG_WAIT_MRT || wait_why == VKPG_WAIT_DS || wait_why == VKPG_WAIT_OPAQUE)) { int sw = VKA_ENV("DM_VK_PSO_WAIT_SCENE_MS", 150); if (sw > wms) wms = sw; }
     pthread_mutex_lock(&g_mu);
     gval *g = km_get(&g_gfx, fk, h);
     if (g && g->released) {   // (vka_pso_release_unused) prewarm leaves it; a draw makes it again here, on the frame path: the pipeline cache holds it, a fraction of a millisecond
