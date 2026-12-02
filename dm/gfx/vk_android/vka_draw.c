@@ -545,7 +545,7 @@ static struct { uint32_t nd, nt, nw, op[8], flips, naw, ns, nb, nrd, ncl, npb, n
 static int g_zdir, g_zlog_pass; static uint32_t g_zlog_n, g_zpart_d;
 // DM_VK_RT_LOG=<w>x<h> (diagnostic, live): every render pass whose render area is that size logs its begin (`rt log pass`: targets, load ops, clear values) and each
 // draw in it (`rt log draw`: shaders, primitive, counts, indirect, raster / depth / stencil state, colour masks, blend, alpha test, viewport, scissor); draws a render
-// condition skips into targets of that size (`rt log draw … skipped by a render condition`, vka_exec.c) and draws that end early (empty scissor, both faces culled). To
+// condition skips into targets of that size (`rt log draw â¦ skipped by a render condition`, vka_exec.c) and draws that end early (empty scissor, both faces culled). To
 // see why a small pass (Ocarina of Time's 213x120 light-volume tiles) leaves its target as cleared. DM_VK_RT_LOG_LINES (live, default 400): lines in a run, only logged ones count
 static uint32_t g_rtl_gen = UINT32_MAX, g_rtl_w, g_rtl_h, g_rtl_d; static int g_rtl_pass; static _Atomic int g_rtl_lines;
 static int rtl_size(uint32_t w, uint32_t h) {
@@ -699,6 +699,7 @@ static uint64_t g_ub_snaps, g_ub_snap_hits, g_ub_snap_xhits, g_ub_snap_bytes, g_
 static uint64_t snap_hash(const uint8_t *p, uint64_t n) { uint64_t h = 1469598103934665603ull, v, i = 0; for (; i + 8 <= n; i += 8) { memcpy(&v, p + i, 8); h = (h ^ v) * 1099511628211ull; } for (; i < n; i++) h = (h ^ p[i]) * 1099511628211ull; return h | 1; }   // (never 0: no hash)
 static uint64_t g_vb_snaps, g_vb_snap_hits, g_vb_snap_bytes, g_vb_snap_big, g_vb_snap_gpu;   // DM_VK_VB_SNAP: copies, reused, bytes copied, too large, GPU write pending (in place)
 static uint64_t g_sb_snaps, g_sb_snap_bytes, g_sb_snap_big, g_sb_snap_gpu;   // DM_VK_SB_SNAP: copies, bytes copied, too large, GPU write pending (in place)
+static uint64_t g_oot_sb_allocs, g_oot_sb_bytes, g_oot_sb_hits, g_oot_sb_miss;   // DM_OOT_OVERLAP: double-buffered GPU shadow SSBO stats
 static uint64_t g_ct_n[13], g_ct_seen[13];   // barriers made before each kind of command, and those commands (vka_rp_bar_stats)
 // ---------- Depth fog (DM_VK_DEPTH_FOG, live) ----------
 // A short draw distance (Ocarina of Time's DM_OOT_DRAW_DISTANCE) ends in a hard edge, and the game's own fogs do not hide it: its ground and model shaders ignore the adhoc
@@ -1949,6 +1950,7 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
                                            gr / frames, gr ? (double)gn / (double)gr : 0.0, gh / frames, gr ? 100.0 * (double)gs / (double)gr : 0.0, VKA_ENV("DM_VK_GW_FAST", 0) != 0);
                                       g_ub_snaps = g_ub_snap_hits = g_ub_snap_xhits = g_ub_snap_bytes = g_ub_snap_ns = 0; } }
     if (frames > 0 && (g_sb_snaps || g_sb_snap_big || g_sb_snap_gpu)) { VLOG("read-only storage snapshots per frame (DM_VK_SB_SNAP): %.1f copied (%.0f KB), %.1f too large, %.1f GPU-written: in place", g_sb_snaps / frames, g_sb_snap_bytes / frames / 1024, g_sb_snap_big / frames, g_sb_snap_gpu / frames); g_sb_snaps = g_sb_snap_bytes = g_sb_snap_big = g_sb_snap_gpu = 0; }
+    if (frames > 0 && (g_oot_sb_allocs || g_oot_sb_hits || g_oot_sb_miss)) { VLOG("oot shadow ssbo per frame (DM_OOT_OVERLAP): %.1f allocs (%.0f KB), %.1f reader hits, %.1f misses/full", g_oot_sb_allocs / frames, g_oot_sb_bytes / 1024.0 / frames, g_oot_sb_hits / frames, g_oot_sb_miss / frames); g_oot_sb_allocs = g_oot_sb_bytes = g_oot_sb_hits = g_oot_sb_miss = 0; }
     if (frames > 0 && (g_vb_snaps || g_vb_snap_big)) { VLOG("vertex/index snapshots per frame (DM_VK_VB_SNAP): %.1f copied (%.0f KB), %.1f reused, %.1f too large, %.1f GPU-written: in place", g_vb_snaps / frames, g_vb_snap_bytes / frames / 1024, g_vb_snap_hits / frames, g_vb_snap_big / frames, g_vb_snap_gpu / frames);
     if (frames > 0 && g_ind_snaps) { VLOG("indirect argument copies per frame (DM_NVN_WB_COPY): %.1f", g_ind_snaps / frames); g_ind_snaps = 0; }
                                                       g_vb_snaps = g_vb_snap_hits = g_vb_snap_bytes = g_vb_snap_big = g_vb_snap_gpu = 0; }
@@ -2103,7 +2105,7 @@ static blend_st adv_blend(blend_st b) {
     b.eq_rgb = b.eq_a = NVN_BLEND_EQUATION_ADD;
     return b;
 }
-// NVN primitive → Vulkan topology; *expand: 1 quads, 2 line loop (indices made on the CPU), 0 none; -1 = not drawable
+// NVN primitive â Vulkan topology; *expand: 1 quads, 2 line loop (indices made on the CPU), 0 none; -1 = not drawable
 static VkPrimitiveTopology topology(int prim, int *expand) {
     *expand = 0;
     switch (prim) {
@@ -2257,7 +2259,8 @@ static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi, in
     // DM_VK_UB_SNAP=1 (live, default 1 for TotK, else 0): the buffer binds a scratch copy of its bytes as the GPU will read them here (vka_tex_gw_read), so the game may rewrite it while
     // the GPU still runs the frame (DM_NVN_SYNC_EARLY lets it work one frame ahead: TotK's ground and shadows flickered, 2026-11-19). A range with an opaque GPU write
     // pending binds in place. =2: no reuse (a copy per binding, the first build); =3: invalidate all cached copies on any GPU write (f7462e1b)
-    int snap = run ? VKA_ENV("DM_VK_UB_SNAP", DM_GAME_PROGRAM_ID == UINT64_C(0x0100F2C0115B6000)) : 0, wc = 0;
+    int ov = VKA_ENV("DM_OOT_OVERLAP", 0);
+    int snap = run ? VKA_ENV("DM_VK_UB_SNAP", ov || DM_GAME_PROGRAM_ID == UINT64_C(0x0100F2C0115B6000)) : 0, wc = 0;
     if (!snap && run && wb_copy(addr, run < size ? run : size)) snap = wc = 1;   // DM_NVN_WB_COPY
     if (snap) {
         uint64_t vka_tex_gw_seq(void), vka_sub_n(void), now_ns(void);
@@ -2314,7 +2317,7 @@ static void eow_exposure(uint64_t addr, VkDescriptorBufferInfo *bi) {
     memcpy(&v, s.ptr, 4); v *= g; memcpy(s.ptr, &v, 4);
     *bi = (VkDescriptorBufferInfo){s.buf, s.off, bi->range};
 }
-// DM_VK_SB_PEEK=<hex key>[,…] (diagnostic): the storage buffers those shaders may write, as the CPU sees them when the draw or dispatch is recorded and again once its
+// DM_VK_SB_PEEK=<hex key>[,â¦] (diagnostic): the storage buffers those shaders may write, as the CPU sees them when the draw or dispatch is recorded and again once its
 // submission has completed (vka_draw_peek_commit), to follow sums a shader leaves for the CPU (agl's scene analysis). The first DM_VK_SB_PEEK_LINES (default 200) lines from frame DM_VK_SB_PEEK_FROM (default 0) are logged
 typedef struct sb_peek { struct sb_peek *next; uint64_t key, addr, size, frame, fence; int st, binding, flags, n; uint32_t w[64]; } sb_peek;
 static sb_peek *g_peek;   // this submission's, handed to the completion at its commit
@@ -2324,7 +2327,7 @@ static int peek_room(void) {   // counts a line only while below the limit, so a
     while (n < lim) if (atomic_compare_exchange_weak(&g_peek_lines, &n, n + 1)) return 1;
     return 0;
 }
-// DM_VK_SB_PEEK_AT / DM_VK_UB_PEEK_AT=<word>[,<word>…] (live): the first word of each window logged, one line per window (at most 8; default 0)
+// DM_VK_SB_PEEK_AT / DM_VK_UB_PEEK_AT=<word>[,<word>â¦] (live): the first word of each window logged, one line per window (at most 8; default 0)
 static int peek_ats(const char *key, int *at) {
     char b[128]; int n = 0;
     if (vka_env_str(key, b, sizeof b)) for (const char *q = b; *q && n < 8;) { char *e; long v = strtol(q, &e, 10); if (e == q) break; at[n++] = v < 0 ? 0 : (int)v; q = *e == ',' ? e + 1 : e; }
@@ -2500,7 +2503,7 @@ static void sb_peek_note(uint64_t key, int st, const vka_res *r) {
     if (peek_room()) { peek_line(p, "recorded", 0); gmem_reach(key, p); }
     p->next = g_peek; g_peek = p;
 }
-// DM_VK_UB_PEEK=<hex key>[,…] (diagnostic): the uniform buffers (constant buffers) those shaders' draws and dispatches bind from guest memory, as the CPU sees them when
+// DM_VK_UB_PEEK=<hex key>[,â¦] (diagnostic): the uniform buffers (constant buffers) those shaders' draws and dispatches bind from guest memory, as the CPU sees them when
 // recorded: 16 words from word DM_VK_UB_PEEK_AT (default 0) as hex and float, to check a pass's parameters (a tone map's curve, a colour matrix). Shares DM_VK_SB_PEEK_FROM / _LINES
 static void ub_peek_note(uint64_t key, int st, const vka_res *r) {
     static uint64_t keys[64]; static int nk = -1;
@@ -2521,7 +2524,7 @@ static void ub_peek_note(uint64_t key, int st, const vka_res *r) {
              f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11], f[12], f[13], f[14], f[15]);
     }
 }
-// DM_VK_TEX_PEEK=<hex key>[,…] or `all` (diagnostic): each texture and image binding of those shaders' draws and dispatches (texture ID, what it stands for, its storage and its
+// DM_VK_TEX_PEEK=<hex key>[,â¦] or `all` (diagnostic): each texture and image binding of those shaders' draws and dispatches (texture ID, what it stands for, its storage and its
 // image, the view made or none), and the render targets of every pass that opens (rt_peek), to follow which textures share an image (a cube probe's faces and the lighting
 // that samples it). The first DM_VK_TEX_PEEK_LINES (default 400) lines from frame DM_VK_TEX_PEEK_FROM (default 0)
 static _Atomic int g_tpeek_lines;
@@ -2884,6 +2887,87 @@ void vka_race_check(uint64_t done) {
     }
     memset(top, 0, sizeof top); memset(by_kind, 0, sizeof by_kind); memset(by_pos, 0, sizeof by_pos); memset(by_kind_gw, 0, sizeof by_kind_gw); subs = ranges = changed = blk_all = blk_chg = 0; t0 = t;
 }
+// DM_OOT_OVERLAP=1 (live, default 0): double-buffered DEVICE_LOCAL shadow buffer for compute storage-rw outputs (<= 256 KB) read by later vertex/compute shaders in the same frame,
+// isolating frame N-1's GPU reads/writes from frame N's CPU ring-buffer rewrites under DM_NVN_SYNC_EARLY without write-barrier stalls.
+#define OOT_SB_SLOTS 2
+#define OOT_SB_POOL_SZ (8u << 20)
+#define OOT_SB_MAX_RANGE 262144u
+#define OOT_SB_ENT 512
+static struct {
+    int failed;
+    VkBuffer buf[OOT_SB_SLOTS];
+    VkDeviceMemory mem[OOT_SB_SLOTS];
+    uint64_t frame[OOT_SB_SLOTS];
+    VkDeviceSize used[OOT_SB_SLOTS];
+    uint32_t n[OOT_SB_SLOTS];
+    struct { uint64_t addr, sz; VkDeviceSize off; } ent[OOT_SB_SLOTS][OOT_SB_ENT];
+} g_oot_sb;
+
+static int oot_shadow_init(int slot) {
+    if (g_oot_sb.buf[slot]) return 1;
+    if (g_oot_sb.failed || !V.dev) return 0;
+    VkBufferCreateInfo ci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = OOT_SB_POOL_SZ, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    if (vk.vkCreateBuffer(V.dev, &ci, NULL, &g_oot_sb.buf[slot]) != VK_SUCCESS) { g_oot_sb.failed = 1; return 0; }
+    VkMemoryRequirements mr = {0};
+    vk.vkGetBufferMemoryRequirements(V.dev, g_oot_sb.buf[slot], &mr);
+    uint32_t mt = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+    if (mt == UINT32_MAX) { vk.vkDestroyBuffer(V.dev, g_oot_sb.buf[slot], NULL); g_oot_sb.buf[slot] = VK_NULL_HANDLE; g_oot_sb.failed = 1; return 0; }
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = mt};
+    if (vk.vkAllocateMemory(V.dev, &ai, NULL, &g_oot_sb.mem[slot]) != VK_SUCCESS ||
+        vk.vkBindBufferMemory(V.dev, g_oot_sb.buf[slot], g_oot_sb.mem[slot], 0) != VK_SUCCESS) {
+        if (g_oot_sb.mem[slot]) vk.vkFreeMemory(V.dev, g_oot_sb.mem[slot], NULL);
+        vk.vkDestroyBuffer(V.dev, g_oot_sb.buf[slot], NULL);
+        g_oot_sb.mem[slot] = VK_NULL_HANDLE; g_oot_sb.buf[slot] = VK_NULL_HANDLE; g_oot_sb.failed = 1; return 0;
+    }
+    VLOG("oot shadow ssbo: slot %d allocated %u MiB DEVICE_LOCAL (DM_OOT_OVERLAP)", slot, OOT_SB_POOL_SZ >> 20);
+    return 1;
+}
+
+static int oot_shadow_ssbo(int st, int rw, uint64_t addr, VkDescriptorBufferInfo *bi, int *in_place) {
+    if (!VKA_ENV("DM_OOT_OVERLAP", 0) || bi->range < 4) return 0;
+    uint64_t f = vka_frame();
+    int slot = (int)(f & 1u);
+    if (g_oot_sb.frame[slot] != f) { g_oot_sb.frame[slot] = f; g_oot_sb.used[slot] = 0; g_oot_sb.n[slot] = 0; }
+    if (st == 5 && rw) {
+        if (bi->range > OOT_SB_MAX_RANGE) { g_oot_sb_miss++; return 0; }
+        if (!oot_shadow_init(slot)) return 0;
+        for (uint32_t j = 0; j < g_oot_sb.n[slot]; j++) {
+            if (g_oot_sb.ent[slot][j].addr == addr && g_oot_sb.ent[slot][j].sz == bi->range) {
+                *bi = (VkDescriptorBufferInfo){g_oot_sb.buf[slot], g_oot_sb.ent[slot][j].off, bi->range};
+                *in_place = 0;
+                return 1;
+            }
+        }
+        VkDeviceSize align = V.sb_align > 16 ? V.sb_align : 16;
+        VkDeviceSize off = (g_oot_sb.used[slot] + align - 1) & ~(align - 1);
+        if (off + bi->range > OOT_SB_POOL_SZ || g_oot_sb.n[slot] >= OOT_SB_ENT) { g_oot_sb_miss++; return 0; }
+        if (!g_rp_open && bi->buffer && bi->buffer != g_oot_sb.buf[slot]) {
+            VkBufferCopy cp = {bi->offset, off, bi->range};
+            vk.vkCmdCopyBuffer(g_cb, bi->buffer, g_oot_sb.buf[slot], 1, &cp);
+            vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        }
+        g_oot_sb.used[slot] = off + bi->range;
+        g_oot_sb.ent[slot][g_oot_sb.n[slot]++] = (typeof(g_oot_sb.ent[0][0])){addr, bi->range, off};
+        g_oot_sb_allocs++; g_oot_sb_bytes += bi->range;
+        *bi = (VkDescriptorBufferInfo){g_oot_sb.buf[slot], off, bi->range};
+        *in_place = 0;
+        return 1;
+    }
+    if (!rw && g_oot_sb.buf[slot]) {
+        for (uint32_t j = 0; j < g_oot_sb.n[slot]; j++) {
+            uint64_t a = g_oot_sb.ent[slot][j].addr, sz = g_oot_sb.ent[slot][j].sz;
+            if (addr >= a && addr + bi->range <= a + sz) {
+                *bi = (VkDescriptorBufferInfo){g_oot_sb.buf[slot], g_oot_sb.ent[slot][j].off + (addr - a), bi->range};
+                *in_place = 0;
+                g_oot_sb_hits++;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static vka_res g_res[512];   // the NaN scan's own walk (DM_VK_NANSCAN_FS)
 static struct { int tid; vka_img *src, *im; } g_fbs[8]; static int g_nfbs;   // this draw's texture IDs sampled from a feedback snapshot (fb_snap)
 // One stage's results as descriptor writes. 0 = the draw cannot run (logged)
@@ -2901,7 +2985,14 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             switch (r[i].what) {
             case VKA_R_BUF: { int in_place = 0;
                 ok = storage ? ssbo_desc(r[i].addr, r[i].size, bi, &in_place) : ubo_desc(r[i].addr, r[i].size, bi, &in_place);
-                if (ok) { hot_copy(sh->key, st, &r[i], bi, storage, &in_place); if (storage && !(r[i].flags & DMSH_VK_BF_RW)) sb_snap(r[i].addr, bi, &in_place); race_note(sh->key, st, &r[i], bi, storage); }   // DM_VK_UB_HOT, DM_VK_SB_SNAP, DM_VK_RACE
+                if (ok) {
+                    int shadow = storage && oot_shadow_ssbo(st, (r[i].flags & DMSH_VK_BF_RW) != 0, r[i].addr, bi, &in_place);
+                    if (!shadow) {
+                        hot_copy(sh->key, st, &r[i], bi, storage, &in_place);
+                        if (storage && !(r[i].flags & DMSH_VK_BF_RW)) sb_snap(r[i].addr, bi, &in_place);
+                    }
+                    race_note(sh->key, st, &r[i], bi, storage);
+                }   // DM_OOT_OVERLAP, DM_VK_UB_HOT, DM_VK_SB_SNAP, DM_VK_RACE
                 if (ok && nvn_dirty_wb_active() && !(storage && (r[i].flags & DMSH_VK_BF_RW))) {   // DM_NVN_WB: bound in place, read by this submission
                     if (VKA_ENV("DM_VK_GW_FAST", 0)) {
                         if (in_place) nvn_dirty_wb_read_k((const void *)(uintptr_t)r[i].addr, (size_t)bi->range, vka_sub_n(), storage ? WBK_STORAGE : WBK_UNIFORM);
@@ -3942,7 +4033,7 @@ static int skip_fs(uint64_t fs) {
     for (int i = 0; i < nk; i++) if (keys[i] == fs) return 1;
     return 0;
 }
-// DM_VK_BIND_LOG=<hex key>[,…] (live): whether a or b (0: none) is one of its keys. The keys are parsed when a switch changes (vka_env_gen, as skip_fs), not read
+// DM_VK_BIND_LOG=<hex key>[,â¦] (live): whether a or b (0: none) is one of its keys. The keys are parsed when a switch changes (vka_env_gen, as skip_fs), not read
 // with getenv at every draw and dispatch: that walk of the environment was 5.6 % of the replay thread's CPU in a game of ~4,000 draws a frame with the switch unset
 static int bind_log_hit(uint64_t a, uint64_t b) {
     static uint32_t gen = ~0u; static uint64_t keys[64]; static int nk;
@@ -4419,14 +4510,14 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
       if (sk && sk[0] && sh[1]) { char hex[17]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)sh[1]->key); if (strstr(sk, hex)) { g_skipped++; return; } } }
     if (pe_skip(rt, has_rt, sh[1] ? sh[1]->key : 0)) { g_skipped++; return; }   // DM_VK_PASS_EVERY_KEY (above the classic render passes)
     g_tm_nd++;   // (DM_VK_TILE_MEM: a draw after a discard in the same pass)
-    // DM_VK_MIN_VERTS=<n> (live, default 0 = off): a direct, depth-tested vertex draw of n vertices or fewer (count × instances) is not drawn. PowerVR pays ~11 us of GPU a
+    // DM_VK_MIN_VERTS=<n> (live, default 0 = off): a direct, depth-tested vertex draw of n vertices or fewer (count Ã instances) is not drawn. PowerVR pays ~11 us of GPU a
     // draw whatever its size (Ocarina of Time, Hyrule Field, 2026-11-23); UI, text and post effects (no depth test) and indirect / mesh draws are never touched. An object's
     // depth prepass and colour draw have the same count, so both go together. shortcut: drops near small parts too; the clean form is "small and far" in the game's culling
     { int mv = (int)VKA_ENV("DM_VK_MIN_VERTS", 0);
       if (mv > 0 && !mesh && d->ds.dt) { int ind = dw ? dw->ind : di->ind; long long nv = (long long)(dw ? dw->count : di->count) * (dw ? dw->instances : di->instances);
           if (!ind && nv > 0 && nv <= mv) { g_skipped++; return; } } }
     // DM_VK_MIN_VERTS_SCENE=<n> (live, default 0 = off): as DM_VK_MIN_VERTS, only in the scene pass (g_mvs_scene), so shadow, probe, post and UI passes keep their small
-    // draws (Link's shadow; the global form took it, 2026-11-29). Indexed draws count indices � instances
+    // draws (Link's shadow; the global form took it, 2026-11-29). Indexed draws count indices × instances
     if (g_mvs_scene && !mesh && d->ds.dt) { int mv = (int)VKA_ENV("DM_VK_MIN_VERTS_SCENE", 0); uint64_t ind = dw ? dw->ind : di->ind; int in = dw ? dw->instances : di->instances;
         long long nv = (long long)(dw ? dw->count : di->count) * (in > 0 ? in : 1);
         if (mv > 0 && !ind && nv > 0 && nv <= mv) { g_mvs_skip++; g_skipped++; return; } }
@@ -5192,7 +5283,7 @@ static int movie_blit(vka_shader *cs) {
     }
     vka_img *dst = largest_storage(), *src = g_mov_tid ? vka_tex_id_img(g_mov_tid, g_cb) : NULL;
     if (!dst || !src || src == dst) { VRED_ONCE("movie blit: no picture image (%s): the movie stays black", src ? "same as the target" : "the first program wrote none"); return 0; }
-    static int told; if (!told++) VLOG("movie blit: picture %ux%u VkFormat %d → target %ux%u VkFormat %d (linear blit in place of the movie network)", src->w, src->h, (int)src->f.vk, dst->w, dst->h, (int)dst->f.vk);
+    static int told; if (!told++) VLOG("movie blit: picture %ux%u VkFormat %d â target %ux%u VkFormat %d (linear blit in place of the movie network)", src->w, src->h, (int)src->f.vk, dst->w, dst->h, (int)dst->f.vk);
     VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)src->w, (int32_t)src->h, 1}},
                      {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)dst->w, (int32_t)dst->h, 1}}};
     vka_barrier(g_cb);
@@ -5261,7 +5352,7 @@ static void ndsr_bypass(void) {
     if (!dst) return;   // an intermediate (smaller or integer): nothing reads it once the networks are skipped
     out_tid = dtid; g_ndsr_bp_n++; g_ndsr_seen = 1;
     int same = dst->f.vk == src->f.vk && dst->w == src->w && dst->h == src->h;
-    static int told; if (told++ < 4) VLOG("NDSR bypass: scene tid %u %ux%u VkFormat %d → output tid %u %ux%u VkFormat %d (%s)", src_tid, src->w, src->h, (int)src->f.vk, dtid, dst->w, dst->h, (int)dst->f.vk, same ? "copy" : "blit");
+    static int told; if (told++ < 4) VLOG("NDSR bypass: scene tid %u %ux%u VkFormat %d â output tid %u %ux%u VkFormat %d (%s)", src_tid, src->w, src->h, (int)src->f.vk, dtid, dst->w, dst->h, (int)dst->f.vk, same ? "copy" : "blit");
     // DM_VK_BLIT_DRAW=1 (live, default 0): the copy / blit as NDSR FSR's compute pass (kernel 2 nearest = the copy, 1 bilinear = the linear blit) instead of a transfer
     // job (PowerVR: its own job, synced hard between fragment jobs). Only B10G11R11 outputs (ndsr_fsr's store); others and a refusal stay transfers
     static uint64_t bd_f0, bd_n, bd_t; int bd = VKA_ENV("DM_VK_BLIT_DRAW", 0) != 0; bd_t++;
@@ -5501,7 +5592,7 @@ static int ndsr_sgsr(int tin, int tout, vka_img *a, vka_img *b, VkFormat fb, int
 // ---------- Dispatch order ----------
 // NVN orders a dispatch against the work after it only through the game's barriers (nvnCommandBufferBarrier: ORDER_PRIMITIVES, the invalidations), which the replay
 // records as full barriers (vka_exec.c OP_BARRIER), or narrower between dispatches (vka_gbar.c). The replay used to record a full barrier after every dispatch as well: consecutive dispatches never overlapped, and
-// each paid a barrier of its own on top of the game's. Pokémon Pokopia's dispatches grow over a session (11 a frame at the start, about 1,000 after an hour, with 1.8 full
+// each paid a barrier of its own on top of the game's. PokÃ©mon Pokopia's dispatches grow over a session (11 a frame at the start, about 1,000 after an hour, with 1.8 full
 // barriers each), and on an Adreno 750 with Turnip its GPU time a frame went from 5 ms to 22 ms with the draws the same (docs/reference/rendering.md "A full barrier after
 // every dispatch"). So the barrier after a dispatch is left pending and recorded only before other GPU work in the same command buffer (draws, clears, copies, inline
 // updates, counters, the submission's end: vka_disp_settle), which the host's own steps may have needed it for; a full barrier recorded meanwhile, the game's included,
@@ -5557,9 +5648,9 @@ void vka_disp_census(uint64_t frame) {
     memset(g_dc, 0, sizeof g_dc); g_dc_drop = 0; g_dc_frame = frame; g_disp_settled = g_disp_saved = vka_disp_cleared = 0;
 }
 // ---------- Dispatch objects (DM_VK_DISP_OBJ, diagnostic) ----------
-// Pokémon Pokopia's compute dispatches grow over a session (dm/games/0400A3A01EE4C000/README.md "Android"): one small chain a frame for every object of its effect system,
+// PokÃ©mon Pokopia's compute dispatches grow over a session (dm/games/0400A3A01EE4C000/README.md "Android"): one small chain a frame for every object of its effect system,
 // and the number of objects grows. Whether the game keeps objects it should have retired (waiting for something the host answers) or simply has more of them shows in their
-// lives: DM_VK_DISP_OBJ=<hex key>[,…] (or 1: every compute shader; restart) takes each dispatch of those shaders as one object's, known by the guest addresses of the
+// lives: DM_VK_DISP_OBJ=<hex key>[,â¦] (or 1: every compute shader; restart) takes each dispatch of those shaders as one object's, known by the guest addresses of the
 // storage buffers it binds (and, as a second reading, of storage and uniform buffers: a uniform buffer from a ring changes every frame, one of the object's own does not),
 // and every DM_VK_DISP_OBJ_EVERY frames (default 600, live) logs per shader (`dispatch objects`) how many objects ran, how many appeared and how many stopped running since
 // the last line, their ages, and what the first 8 words of the object's first storage buffer held when its last dispatch was recorded (the CPU's view, which is what the
@@ -5816,7 +5907,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (!p) { g_skipped++; if (vks_pipeline_counts(vka_pso_wait)) g_skip_dev[VKS_PIPELINE]++; return; }
     if (g_do_nk || g_do_all) dobj_note(sh[5]->key, g_wk.r[5], g_wk.n[5]);   // DM_VK_DISP_OBJ (g_do_nk -1: not read yet)
     ind_note_dispatch(sh[5]->key, g_wk.r[5], g_wk.n[5]);   // DM_VK_IND_PEEK=4: who may write indirect arguments
-    {   // DM_VK_BIND_LOG=<hex key>[,…]: the binding records of those compute shaders' dispatches (the first 12 in all) (what each binding is bound to), to follow a pass's inputs and outputs
+    {   // DM_VK_BIND_LOG=<hex key>[,â¦]: the binding records of those compute shaders' dispatches (the first 12 in all) (what each binding is bound to), to follow a pass's inputs and outputs
         static _Atomic int nb; int hit = bind_log_hit(sh[5]->key, 0);
         if (hit && atomic_fetch_add(&nb, 1) < 12)
             for (int i = 0; i < g_wk.n[5]; i++) { const vka_res *x = &g_wk.r[5][i]; char why[320] = "";
