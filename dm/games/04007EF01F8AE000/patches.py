@@ -1102,7 +1102,8 @@ _UI_V38 = [
 
 # Screen shape (Game settings › Aspect ratio › Screen shape): every value above that depends on the 4:3 shape is read from one of seven words instead of being part of an
 # instruction, so the host can lay the UI out for any shape from 1:1 to 16:9 by writing those words at load (game.tsv shape_table, loader.c shape_apply). The words hold the
-# 4:3 values, so the variant is the 4:3 mod as before when nothing writes them (4:3 itself, or a host without shape_apply). Each site's fmov / mov becomes an `ldr` of its
+# 4:3 values, so the variant is the 4:3 mod as before when nothing writes them (4:3 itself, or a host without shape_apply). The 21:9 variant below reads the same words with
+# their 21:9 values (game.tsv's second shape_table row: 16:9 to 4:1). Each site's fmov / mov becomes an `ldr` of its
 # word (one instruction, any value); the words are zero padding after a ret, out of the rule chains. Checked on a PC emulator at 1:1, 5:4 (generated only), 4:3, 7:5, 3:2
 # and 16:10: title, world map, World Map menu, tutorials, a map battle's forecast and combat (1:1) lay out against the picture's edges as the 4:3 mod does.
 #   cam      0xb52094  the 3D camera's height / width (0xb51e38; 4:3 0.75)
@@ -1202,7 +1203,8 @@ _UI_V39 = [
 #             N_Command 0x4ddfe8): b.eq WX (the World Map overlay's exits, N_Pin and the rest, place by map spot and stay as v38 has them)
 #   0x162fb18 / 0x1633fb0 / 0x9b19e4 / 0x9b2fac   b WB / WH1 / WH2 / WH3: the battle map's unit info and hold icon and two more world points,
 #             where the game makes a layout x (x - 960) from the helper's pixel (these words are added to the 4:3 list, not swapped)
-# The rules (_WIDE_CAVES, zero padding after a ret; made from a symbolic listing by devlog genwide.py):
+# The rules (_WIDE_CAVES and _WIDE_ENTRY, zero padding after a ret): generated from the symbolic listing wide.prog by genwide.py, both in this folder;
+# `genwide.py <main> --check` regenerates them from the game's main and compares every word and entry point with this file, --write puts them here:
 #   SIDE      a pane 240 or more from the centre at 16:9 moves by the shape word shift ((1080 x shape - 1920) / 2: 300 at 21:9) to its side.
 #             Before that: the unit details' left column (Battle_UnitInfoDetail Left: a 30 x 30 group whose first child is a part laid out
 #             3400 x 1625) moves left by the shift as one block; the World Map's pin layer (a pane holding N_Pin, i.e. Gmap_UI_MapInfo_Pin's

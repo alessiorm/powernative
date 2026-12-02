@@ -47,7 +47,25 @@ static const uint8_t vp9[] = {
     0xff,0xff,0xff,0xf2,0x2a,0xc0,0x00,
 };
 
+// The movie letterbox / pillarbox factors (hle_movie.c md_box_init) are asked for by every decoder thread at its first picture: all of them, at once, get the final
+// values for the launch's shape, never a provisional 1 (a 21:9 launch gave some threads 1 and others 0.761905 while the first was still reading the settings)
+static atomic_int g_box_go;
+static void *box_ask(void *out) {
+    while (!atomic_load(&g_box_go)) {}
+    ((float *)out)[0] = md_pb_factor(); ((float *)out)[1] = md_lb_factor();
+    return NULL;
+}
+static void box_factors_threads(void) {
+    setenv("DM_PATCH_VARIANT", "219", 1); setenv("DM_VK_PICTURE_ASPECT", "21:9", 1); unsetenv("DM_MOVIE_LETTERBOX");
+    enum { N = 8 }; pthread_t t[N]; float got[N][2];
+    for (int i = 0; i < N; i++) assert(!pthread_create(&t[i], NULL, box_ask, got[i]));
+    atomic_store(&g_box_go, 1);
+    for (int i = 0; i < N; i++) { assert(!pthread_join(t[i], NULL)); assert(got[i][0] == (float)(16.0 / 9.0 / (21.0 / 9.0)) && got[i][1] == 1); }
+    unsetenv("DM_PATCH_VARIANT"); unsetenv("DM_VK_PICTURE_ASPECT");   // read once: the pictures below (16x16, 64x64) are not 16:9 and take no bars either way
+}
+
 int main(void) {
+    box_factors_threads();
     _Alignas(16) static uint8_t dec[0x400], pool[3][0x40], spt[0x80], mem[16 * 16 * 4];
     uint64_t size, align, id; uint32_t idx; cv_sync sync; uint16_t w, h, cw, ch; int64_t ts; bool eos;
     setenv("DM_CODEC_THREAD", "0", 1);   // the protocol below on the submitting thread, where a picture is in its buffer when Submit returns; the decode thread at the end

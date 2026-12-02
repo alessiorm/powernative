@@ -1,0 +1,258 @@
+; side rule for a pane under the screen's centre (from 0x58f004). First the unit details' left column (Battle_UnitInfoDetail: the 30 x 30 group
+; Left, holding L_UnitInfo (a part laid out 3400 x 1625) and L_IconStatus: the only 30 x 30 pane whose first child is that part; its x is animated
+; from -16, so it is found by size and child, not place), which moves to the left edge as one block
+SIDE:
+  ldr x12, [x0, #0x50]
+  mov x10, #0x41f00000
+  movk x10, #0x41f0, lsl #48
+  cmp x12, x10
+  b.ne S_band
+  ldr x10, [x0, #0x28]
+  add x11, x0, #0x20
+  cmp x10, x11
+  b.eq S_band
+  ldr x12, [x10, #0x48]
+  mov x11, #0x8000
+  movk x11, #0x4554, lsl #16
+  movk x11, #0x2000, lsl #32
+  movk x11, #0x44cb, lsl #48
+  cmp x12, x11
+  b.ne S_band
+  ldr s17, =SHIFT
+  fsub s0, s0, s17
+  b S_done
+; the World Map's pin layer (Gmap_UI_MapInfo_Pin: N_Body holds N_Pin, N_UnitAll, N_Status, N_Impassable, N_Cursor, N_CursorSelect, N_Ripples,
+; and those hold the pins, units, statuses and cursors). The game places N_Body on the map (300 right of the centre on the World Map) and each
+; part on its spot, so a pane that holds N_Pin (N_Body) or whose parent's parent does (a part) keeps the place the game gives it. No other
+; layout has an N_Pin; Common_Schedule's N_Body at x -886 still moves to the edge. Names are compared up to their end: the bytes after a
+; name's terminating zero are not zero
+; the map picture (a part laid out 1474 x 1066: the World Map's L_Img at x 220, the Deliver window's at 458) right of the centre goes to the
+; right edge with the shift, as at 16:9, where it ends at the screen's right edge (the World Map's pin layer and roads follow it: the game
+; places them from it)
+S_band:
+  ldr x12, [x0, #0x50]
+  mov x10, #0x4000
+  movk x10, #0x44b8, lsl #16
+  movk x10, #0x4000, lsl #32
+  movk x10, #0x4485, lsl #48
+  cmp x12, x10
+  b.ne S_pins
+  fcmp s0, #0.0
+  b.le S_pins
+  ldr s17, =SHIFT
+  fadd s0, s0, s17
+  b S_done
+S_pins:
+  stp x11, x13, [sp, #-0x20]!
+  stp x14, x15, [sp, #0x10]
+  mov x12, #0x5f4e
+  movk x12, #0x6950, lsl #16
+  movk x12, #0x6e, lsl #32
+  mov x14, x0
+  mov x15, #2
+S_try:
+  add x13, x14, #0x20
+  ldr x10, [x14, #0x20]
+S_kid:
+  cmp x10, x13
+  b.eq S_next
+  ldr x11, [x10, #0xa8]
+  and x11, x11, #0xffffffffffff
+  cmp x11, x12
+  b.eq S_pin
+  ldr x10, [x10]
+  b S_kid
+S_next:
+  subs x15, x15, #1
+  b.eq S_nopin
+  ldr x14, [x0, #0x18]
+  cbz x14, S_nopin
+  ldr x14, [x14, #0x18]
+  cbz x14, S_nopin
+  b S_try
+S_pin:
+  ldp x14, x15, [sp, #0x10]
+  ldp x11, x13, [sp], #0x20
+  b S_done
+S_nopin:
+  ldp x14, x15, [sp, #0x10]
+  ldp x11, x13, [sp], #0x20
+S_side:
+  fabs s17, s0
+  ldr s18, =BAND
+  fcmp s17, s18
+  b.lt S_done
+  ldr s17, =SHIFT
+  fneg s19, s17
+  fcmp s0, #0.0
+  fcsel s17, s17, s19, gt
+  fadd s0, s0, s17
+S_done:
+  fadd s16, s16, s2
+  b @0x58f008
+; full-width leaf under the centre, under 960 tall, not the Fade (from 0x5caa70 / 0x5caa78)
+ROOTLEAF:
+  ldr x10, [x0, #0x28]
+  add x11, x0, #0x20
+  cmp x10, x11
+  b.ne @0x58faac
+  ldr s18, =STRETCH
+  fmul s4, s4, s18
+  fmul s0, s0, s18
+  b @0x58e474
+; parent off the centre's y (from 0x586354): s17 parent x, x9 parent
+PY:
+  ldr d18, [x9, #0x50]
+  fmov x10, d18
+  cbnz x10, PY_top
+  fcmp s17, #0.0
+  b.ne PY_top
+  ldr s18, [x0, #0x50]
+  ldr s19, =FULL
+  fcmp s18, s19
+  b.lt PY_top
+  ldr x10, [x0, #0x28]
+  add x11, x0, #0x20
+  cmp x10, x11
+  b.ne PY_top
+  ldr s18, =STRETCH
+  fmul s4, s4, s18
+  fmul s0, s0, s18
+  b @0x58e474
+PY_top:
+  ldr x10, [x9, #0x18]
+  cbz x10, ROOTCHK
+  ldr x11, [x10, #0x18]
+  cbnz x11, @0x5c03c4
+  b OTHER
+; parent on the centre's y but off its x (from 0x570988)
+PX:
+  ldr x10, [x9, #0x18]
+  cbz x10, @0x56ce04
+  ldr x11, [x10, #0x18]
+  cbnz x11, @0x56ce04
+  b OTHER
+; a pane whose parent is right under the root: moved by the difference between its own side and its parent's (at 16:9)
+OTHER:
+  ldr s16, [x9, #0x30]
+  fabs s17, s16
+  ldr s18, =BAND
+  fcmp s17, s18
+  fmov s17, wzr
+  b.lt O_p
+  ldr s17, =SHIFT
+  fneg s19, s17
+  fcmp s16, #0.0
+  fcsel s17, s17, s19, gt
+O_p:
+  fadd s16, s16, s0
+  fabs s19, s16
+  fcmp s19, s18
+  fmov s19, wzr
+  b.lt O_c
+  ldr s19, =SHIFT
+  fcmp s16, #0.0
+  b.gt O_c
+  fneg s19, s19
+O_c:
+  fmul s18, s17, s19
+  fcmp s18, #0.0
+  b.ge @0x58e474
+  fsub s19, s19, s17
+  fadd s0, s0, s19
+  b @0x58e474
+; a pane right under a layout's root that the game places itself (no parent): the battle minimap's N_Map (Common_MiniMap) moves to its side by its place
+ROOTCHK:
+  and x12, x11, #0xffffffffffff
+  mov x10, #0x5f4e
+  movk x10, #0x614d, lsl #16
+  movk x10, #0x70, lsl #32
+  cmp x12, x10
+  b.ne @0x5c03c4
+  fadd s18, s17, s0
+  fabs s19, s18
+  ldr s16, =BAND
+  fcmp s19, s16
+  b.lt @0x58e474
+  ldr s16, =SHIFT
+  fneg s19, s16
+  fcmp s18, #0.0
+  fcsel s16, s16, s19, gt
+  fadd s0, s0, s16
+  b @0x58e474
+; the engine's 2D sprite pass (the World Map's roads and road spots, drawn in 1920 x 1080 pixels; from 0x19ce450, its viewport): the viewport is
+; squeezed on x about the centre as the UI projection is, so the roads lie on the map. Only batches drawn in 1920 x 1080 pixels (+0x6c 3) with
+; +0x20 0, as ProcGmapMap's are: the load fades come through the same pass (+0x20 set) and must keep the full viewport
+VP:
+  ldp w3, w4, [x8]
+  ldr w16, [x24, #0x6c]
+  cmp w16, #3
+  b.ne VP_out
+  ldr w16, [x24, #0x20]
+  cmp w16, #0
+  b.ne VP_out
+  scvtf s16, w3
+  ldr s17, =SQUEEZE
+  fmul s17, s16, s17
+  fsub s16, s16, s17
+  fmov s18, #0.5
+  fmul s16, s16, s18
+  fcvtzs w1, s16
+  fcvtzs w3, s17
+VP_out:
+  b @0x19ce454
+; UI the game places on a world point from the 16:9 world-to-screen pixels (v38's containers: travel map spot names N_Spot, Dagsion name tags
+; N_AccessPoint, army markers N_Unit, army command menu N_Command): the wide layout is 1080 x shape wide and squeezed into the frame, so the
+; pixel's x (its layout x) goes out by the shape word stretch (shape x 9/16) to sit on its point again; no further rule (as v38's exit)
+WX:
+  ldr s17, =STRETCH
+  fmul s0, s0, s17
+  b @0x58e474
+; the battle map's unit info on a unit (game::map unit info, Battle_UnitInfoOnMap, placed from the 16:9 world-to-screen pixel: x - 960 at
+; 0x162fb18): the layout x goes out by the shape word stretch onto the unit (that pane takes no layout rule, so it is done here)
+WB:
+  fadd s0, s3, s0
+  ldr s16, =STRETCH
+  fmul s0, s0, s16
+  b @0x162fb1c
+; a world point's layout x (x - 960 from the 16:9 world-to-screen pixel, at 0x1633fb0) out by the shape word stretch, as WB
+WH1:
+  fadd s1, s0, s1
+  ldr s16, =STRETCH
+  fmul s1, s1, s16
+  b @0x1633fb4
+; a world point's layout x (x - 960 from the 16:9 world-to-screen pixel, at 0x9b19e4) out by the shape word stretch, as WB
+WH2:
+  fadd s1, s0, s1
+  ldr s16, =STRETCH
+  fmul s1, s1, s16
+  b @0x9b19e8
+; a world point's layout x (x - 960 from the 16:9 world-to-screen pixel, at 0x9b2fac) out by the shape word stretch, as WB
+WH3:
+  fadd s1, s0, s1
+  ldr s16, =STRETCH
+  fmul s1, s1, s16
+  b @0x9b2fb0
+; the travel map camera's bounds (game::gmap::Camera, 0x133dbb0): the camera target stays within the spots' box less an inset (a table value by zoom,
+; about half the view); the wide view is the stretch word k wider, so the inset on x is (3k - 2) times as large: the map's slanted outer edge
+; stays out of the picture also in its corners (k, then 2k - 1, left a sliver of the edge in the south corners on the phone)
+WC:
+  ldr s16, =STRETCH
+  fmov s17, #3.0
+  fmul s16, s16, s17
+  fmov s17, #2.0
+  fsub s16, s16, s17
+  fmul s16, s9, s16
+  fsub s0, s0, s16
+  fadd s4, s16, s4
+  b @0x133dbb8
+; the same inset on the map's depth (0x133dbd8): near the map's south and north ends the wider view's corners reached past the slanted edge
+WZ:
+  ldr s16, =STRETCH
+  fadd s16, s16, s16
+  fmov s17, #1.0
+  fsub s16, s16, s17
+  fmul s16, s9, s16
+  fsub s2, s2, s16
+  fadd s5, s16, s5
+  b @0x133dbe0

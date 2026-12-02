@@ -1043,34 +1043,26 @@ static int md_rendered(mdec_t *d, int i) {
 // to the picture's 16:9 share of the height (shape x 9/16; 3/4 at 4:3), centred, black above and below, so the movie keeps its 16:9 shape with bars. The rows are picked
 // (nearest), a shrink the present's own filtering follows. DM_MOVIE_LETTERBOX=0 turns it off; without a variant or with a 16:9-or-wider picture nothing changes.
 // Also used by nn::codec's image pools (hle_codec_video.c pool_native_write: Fortune's Weave's movies)
-float md_lb_factor(void) {
-    static float f = -1;
-    if (f >= 0) return f;
-    f = 1;
+// Both factors are worked out once, together, under pthread_once: a static that said "not yet" (-1) was set to 1 before the shape was read, so a second decoder
+// thread asking meanwhile got 1 (no bars) while the first went on to 0.761905 for the same 21:9 launch. pthread_once publishes the final values to every caller
+static float g_md_lb = 1, g_md_pb = 1;
+static pthread_once_t g_md_box_once = PTHREAD_ONCE_INIT;
+static void md_box_init(void) {
     const char *v = getenv("DM_PATCH_VARIANT"), *e = getenv("DM_VK_PICTURE_ASPECT"), *off = getenv("DM_MOVIE_LETTERBOX");
-    unsigned aw, ah; char x;
+    unsigned aw, ah; char x; float lb = 1, pb = 1;
     if (v && *v && e && sscanf(e, "%u:%u%c", &aw, &ah, &x) == 2 && aw && ah && !(off && *off == '0')) {
         double a = (double)aw / ah;
-        if (a < 16.0 / 9.0 - 0.02) f = (float)(a * 9.0 / 16.0);
+        if (a < 16.0 / 9.0 - 0.02) lb = (float)(a * 9.0 / 16.0);
+        if (a > 16.0 / 9.0 + 0.02) pb = (float)(16.0 / 9.0 / a);
     }
-    if (f < 1) LOG("[movie] letterboxed to %.4f of the frame height for DM_PATCH_VARIANT=%s at %s (DM_MOVIE_LETTERBOX=0: off)", f, v, e);
-    return f;
+    if (lb < 1) LOG("[movie] letterboxed to %.4f of the frame height for DM_PATCH_VARIANT=%s at %s (DM_MOVIE_LETTERBOX=0: off)", lb, v, e);
+    if (pb < 1) LOG("[movie] pillarboxed to %.4f of the frame width for DM_PATCH_VARIANT=%s at %s (DM_MOVIE_LETTERBOX=0: off)", pb, v, e);
+    g_md_lb = lb; g_md_pb = pb;
 }
+float md_lb_factor(void) { pthread_once(&g_md_box_once, md_box_init); return g_md_lb; }
 // The same for a native-aspect variant laid out WIDER than 16:9 (Fortune's Weave's 21:9: its full-screen stretch works on x): the movie's share of the frame WIDTH, a
 // pillarbox ((16/9) / shape: 16/21 at 21:9); 1 when there is none (no variant, a shape up to 16:9, DM_MOVIE_LETTERBOX=0)
-float md_pb_factor(void) {
-    static float f = -1;
-    if (f >= 0) return f;
-    f = 1;
-    const char *v = getenv("DM_PATCH_VARIANT"), *e = getenv("DM_VK_PICTURE_ASPECT"), *off = getenv("DM_MOVIE_LETTERBOX");
-    unsigned aw, ah; char x;
-    if (v && *v && e && sscanf(e, "%u:%u%c", &aw, &ah, &x) == 2 && aw && ah && !(off && *off == '0')) {
-        double a = (double)aw / ah;
-        if (a > 16.0 / 9.0 + 0.02) f = (float)(16.0 / 9.0 / a);
-    }
-    if (f < 1) LOG("[movie] pillarboxed to %.4f of the frame width for DM_PATCH_VARIANT=%s at %s (DM_MOVIE_LETTERBOX=0: off)", f, v, e);
-    return f;
-}
+float md_pb_factor(void) { pthread_once(&g_md_box_once, md_box_init); return g_md_pb; }
 // rows of rowb bytes each, src -> dst letterboxed by f; fill(dst row) paints a bar row
 static void md_lb_rows(uint8_t *dst, const uint8_t *src, int rows, size_t rowb, float f, void (*fill)(uint8_t *, size_t)) {
     int hc = (int)(rows * f + 0.5f), top = (rows - hc) / 2;
