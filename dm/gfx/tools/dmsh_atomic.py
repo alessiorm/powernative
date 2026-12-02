@@ -50,10 +50,15 @@ def cross_args(xc, spv):
 
 
 _EMULATED = re.compile(r'\bspvImage2DAtomicCoord\b|device\s+atomic_u?int\s*\*\s*\w+_atomic\b')
+_WIDE_MARKER = re.compile(r'\b\w+_rg32ui\.atomic_')
 
 
 def check_msl(source):
     """Fail closed on SPIRV-Cross's pointer emulation of image atomics; return the source unchanged"""
     if _EMULATED.search(source):
         raise ValueError('image atomics emulated through a raw pointer; they must be native texture atomics (MSL 3.1)')
+    # The translator marks a 64-bit max or min with two 32-bit atomics on an RG32Uint image.
+    # This Metal host binds only 32-bit atomic textures and cannot execute the pair.
+    if _WIDE_MARKER.search(source):
+        raise ValueError('64-bit Metal image atomics are unsupported by this host')
     return source

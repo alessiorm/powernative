@@ -108,7 +108,7 @@ def check_coordinate_guard(ops, expected):
     defs, blocks, predecessors, branches, pointers = {}, {}, {}, [], []
     current = None
     for op, args in ops:
-        if op in (43, 80, 124, 61, 104, 176, 155, 60): defs[args[1]] = (op, args)
+        if op in (43, 80, 124, 61, 104, 128, 169, 176, 155, 60): defs[args[1]] = (op, args)
         if op == 248:
             current = args[0]; blocks[current] = []; predecessors.setdefault(current, set())
         if current is not None: blocks[current].append((op, args))
@@ -122,6 +122,16 @@ def check_coordinate_guard(ops, expected):
     coord_id = pointer[3]
     op, coord = defs[coord_id]
     if len(expected) == 1:  # Native texture-buffer indexing keeps a scalar coordinate.
+        if op == 124:
+            op, select = defs[coord[2]]
+            assert op == 169
+            op, unadjusted = defs[select[3]]
+            assert op == 124
+            op, add = defs[select[4]]
+            assert op == 128 and add[2] == select[3]
+            op, wrap = defs[select[2]]
+            assert op == 176 and wrap[2:] == [select[4], add[3]]
+            op, coord = defs[unadjusted[2]]
         assert op == 43 and coord[2] == (expected[0] & 0xffffffff)
     else:
         assert op == 80
@@ -390,7 +400,12 @@ class Compiler(unittest.TestCase):
                         msl = work / (key + '.metal')
                         cross(spv, msl)
                         self.compile_metal(msl, work, key)
-                    else:  # U64, S64, descriptor-sized64, float and half2.
+                    elif size == 2 and not reduction:  # U64 max without a result is emitted as a pair of markers.
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(sum(op == 239 for op, _ in instructions(spv)), 2)
+                        with self.assertRaisesRegex(ValueError, '64-bit Metal image atomics are unsupported'):
+                            cross(spv, work / (key + '.metal'))
+                    else:  # Other 64-bit forms, float and half2.
                         self.assertNotEqual(result.returncode, 0, key)
                         self.assertIn('require a 32-bit integer source size', result.stderr)
                         self.assertFalse(spv.exists())
