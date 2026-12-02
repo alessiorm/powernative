@@ -1347,7 +1347,7 @@ static void *grow_pool_table(void *table, size_t *cap, size_t elem_size, size_t 
 }
 typedef struct { uint8_t *mem; size_t n; uint64_t frame; int busy; uintptr_t org_lo, org_hi; uint32_t rec_id; } hostseg_t;   // org: the guest range of the recording it hangs off (0 = unknown, never reclaimed); rec_id: the recording that took it
 static hostseg_t *g_hostseg; static size_t g_nhostseg, g_caphostseg; static uint64_t g_hostseg_bytes;
-static _Atomic int g_hostseg_held;   // busy segments with a guest range: 0 lets hostseg_written return without the lock (no game seen so far lends one from its own pool)
+static _Atomic int g_hostseg_held;   // busy segments with a guest range: 0 lets hostseg_written skip the loan scan when no staging sources remain
 static _Atomic uint32_t g_rec_serial;   // BeginRecording's serials (cmd_t rec_id; one that wraps around to a recording whose segment is still lent only keeps that segment lent)
 static pthread_mutex_t g_hostseg_mu = PTHREAD_MUTEX_INITIALIZER;
 static size_t hostseg_size(size_t want) {
@@ -1390,6 +1390,7 @@ static uint8_t *hostseg_take(cmd_t *o, size_t n) {
         if (g_nhostseg == g_caphostseg) g_hostseg = grow_pool_table(g_hostseg, &g_caphostseg, sizeof *g_hostseg, 64, "host command segment");
         g_hostseg[g_nhostseg++] = (hostseg_t){ m, n, f, 1, lo, hi, o ? o->rec_id : 0 }; g_hostseg_bytes += n;
     }
+    if (m && hi > lo) atomic_fetch_add_explicit(&g_hostseg_held, 1, memory_order_relaxed);
     unsigned t = ++total; size_t ns = g_nhostseg; uint64_t bytes = g_hostseg_bytes;
     pthread_mutex_unlock(&g_hostseg_mu);
     if (!m) die("NVN command memory: the game's pool is empty and host-lent segments reached %u MB without being reclaimed by the game's blocks", HOSTSEG_CAP >> 20);
@@ -1404,13 +1405,14 @@ static uint8_t *hostseg_take(cmd_t *o, size_t n) {
 #define KEEP_CAP (256u << 20)
 #define KEEP_GRACE 3
 typedef struct { uint8_t *mem; size_t n; uintptr_t lo, hi; uint64_t dead; uint32_t rec_id; } keep_t;   // dead: the frame it was released in + 1 (0 = live); rec_id: the recording the record is in (its own writes do not end it)
-static keep_t *g_keep; static size_t g_nkeep, g_capkeep; static uint64_t g_keep_bytes; static _Atomic int g_keep_live;   // g_keep_live: blocks taken (hostseg_written's fast path)
+static keep_t *g_keep; static size_t g_nkeep, g_capkeep; static uint64_t g_keep_bytes; static _Atomic int g_keep_live;   // g_keep_live: retained staging blocks remain (hostseg_written's fast path)
 static void keep_sweep(uint64_t f) {   // caller holds g_hostseg_mu
     size_t k = 0;
     for (size_t i = 0; i < g_nkeep; i++) {
         if (g_keep[i].dead && f >= g_keep[i].dead + KEEP_GRACE) { free(g_keep[i].mem); g_keep_bytes -= g_keep[i].n; continue; }
         g_keep[k++] = g_keep[i];
     }
+    if (g_nkeep && !k) atomic_store_explicit(&g_keep_live, 0, memory_order_relaxed);
     g_nkeep = k;
 }
 // The guest range a record at [p, p + n) hangs off: its own bytes in the game's command memory, or the origin of the host segment it is in

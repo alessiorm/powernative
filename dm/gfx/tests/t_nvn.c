@@ -1069,20 +1069,20 @@ int main(void) {
         EXPECT("compact records are smaller in most cases", 1, smaller >= 35);
         P(nvnCommandBufferFinalize)(&ce); P(nvnMemoryPoolFinalize)(&mp);
     }
-    // 5b''. Host segment sizes (hostseg_size), as Super Mario Odyssey grants 512 bytes from an empty pool before recording: such a grant gets a HOSTSEG_SMALL segment; a recording
-    //       that outgrows it with no callback goes on in a full one, as a second piece of its control list, and replays whole through its handle; a record larger than HOSTSEG_SZ gets a segment that holds it;
-    //       a free small segment is not taken for a full one, and the cap counts every segment's bytes
+    // A small grant from an empty pool uses an arena room. A recording that outgrows it goes on in a lent segment and replays both pieces.
+    // Check that an ordinary full loan and the arena chunk both count toward the cap.
     {
         NVNcommandBuffer c4, c5; P(nvnCommandBufferInitialize)(&c4, &dev); P(nvnCommandBufferInitialize)(&c5, &dev);
-        EXPECT("empty pool, 512 bytes, outside a recording: a small segment", HOSTSEG_SMALL, hostseg_size(CB(&c4), 1, 512));
-        EXPECT("empty pool, 0 bytes: a full segment", HOSTSEG_SZ, hostseg_size(CB(&c4), 1, 0));
-        EXPECT("empty pool, more than HOSTSEG_SMALL: a full segment", HOSTSEG_SZ, hostseg_size(CB(&c4), 1, HOSTSEG_SMALL + 1));
-        EXPECT("a record larger than HOSTSEG_SZ: a segment that holds it", 1, hostseg_size(CB(&c4), 0, HOSTSEG_SZ + 64) >= HOSTSEG_SZ + 64);
+        uint64_t bytes_before = g_hostseg_bytes;
+        size_t segments_before = g_nhostseg;
+        EXPECT("a record larger than HOSTSEG_SZ gets enough bytes", 1, hostseg_size(HOSTSEG_SZ + 64) >= HOSTSEG_SZ + 64);
         P(nvnCommandBufferAddCommandMemory)(&c4, NULL, 0, 512);
         uint8_t *small = CB(&c4)->cur;
-        EXPECT("the grant lends HOSTSEG_SMALL bytes", HOSTSEG_SMALL, CB(&c4)->end - small);
+        EXPECT("the grant lends a small arena room", HOSTSEG_SMALL, CB(&c4)->end - small);
+        uint64_t arena_bytes = g_hostseg_bytes - bytes_before;
+        EXPECT("the arena chunk is charged to the cap", HOSTSEG_SZ, arena_bytes);
+        EXPECT("the room does not add a host segment", segments_before, g_nhostseg);
         P(nvnCommandBufferBeginRecording)(&c4);
-        EXPECT("empty pool, 512 bytes, inside a recording: a full segment", HOSTSEG_SZ, hostseg_size(CB(&c4), 1, 512));
         static uint8_t dst[8192] __attribute__((aligned(4096))), d1[32], d2[HOSTSEG_SMALL + 256];
         memset(dst, 0, sizeof dst); memset(d1, 0x35, sizeof d1); memset(d2, 0x6A, sizeof d2);
         NVNmemoryPoolBuilder db; NVNmemoryPool dp; P(nvnMemoryPoolBuilderSetDefaults)(&db); P(nvnMemoryPoolBuilderSetStorage)(&db, dst, sizeof dst); P(nvnMemoryPoolInitialize)(&dp, &db);
@@ -1099,13 +1099,22 @@ int main(void) {
         uint8_t *big = cmd_alloc(CB(&c4), HOSTSEG_SZ + 64);
         EXPECT("a record larger than HOSTSEG_SZ fits its segment", 1, CB(&c4)->end - big >= HOSTSEG_SZ + 64);
         P(nvnCommandBufferEndRecording)(&c4);
-        pthread_mutex_lock(&g_hostseg_mu); int si = -1; for (int i = 0; i < g_nhostseg; i++) if (g_hostseg[i].mem == small) si = i; if (si >= 0) g_hostseg[si].busy = 0; pthread_mutex_unlock(&g_hostseg_mu);
         P(nvnCommandBufferAddCommandMemory)(&c5, NULL, 0, 0);
-        EXPECT("a free small segment is not taken for a full one", 1, si >= 0 && CB(&c5)->cur != small && CB(&c5)->end - CB(&c5)->cur == HOSTSEG_SZ);
+        EXPECT("a zero-byte grant gets a full segment", HOSTSEG_SZ, CB(&c5)->end - CB(&c5)->cur);
+        P(nvnCommandBufferAddCommandMemory)(&c5, NULL, 0, HOSTSEG_SMALL + 1);
+        EXPECT("a larger grant gets a full segment", HOSTSEG_SZ, CB(&c5)->end - CB(&c5)->cur);
+        P(nvnCommandBufferBeginRecording)(&c5);
         P(nvnCommandBufferAddCommandMemory)(&c5, NULL, 0, 512);
-        EXPECT("but is taken again for a small one", 1, CB(&c5)->cur == small);
-        uint64_t sum = 0; for (int i = 0; i < g_nhostseg; i++) sum += g_hostseg[i].n;
-        EXPECT("the cap counts every segment's bytes", sum, g_hostseg_bytes);
+        EXPECT("a small grant during recording gets a full segment", HOSTSEG_SZ, CB(&c5)->end - CB(&c5)->cur);
+        P(nvnCommandBufferEndRecording)(&c5);
+        uint64_t sum = 0;
+        int reclaimable = 0;
+        for (size_t i = 0; i < g_nhostseg; i++) {
+            sum += g_hostseg[i].n;
+            reclaimable += g_hostseg[i].busy && g_hostseg[i].org_hi > g_hostseg[i].org_lo;
+        }
+        EXPECT("the cap counts both lent segments and the arena chunk", sum + arena_bytes, g_hostseg_bytes);
+        EXPECT("only busy loans with guest ranges count toward reclaim", reclaimable, atomic_load(&g_hostseg_held));
         P(nvnCommandBufferFinalize)(&c4); P(nvnCommandBufferFinalize)(&c5); P(nvnMemoryPoolFinalize)(&dp);
     }
 
