@@ -44,6 +44,14 @@ final class AspectHint {
         return tallOnly(p) ? ScreenShape.tall(shape) : shape;
     }
 
+    /** Screen shape on a window wider than 16:9 for a game whose Screen shape variant lays out tall shapes only and that has a variant for wider shapes (game.tsv label "21:9",
+     *  Profile.wideVariant): {variant, the window's w:h}, which that variant is laid out for (loader.c shape_apply); null otherwise */
+    static String[] wideShape(Profile p, int widthPx, int heightPx, boolean landscapeLocked) {
+        if (p.aspectVariant(ScreenShape.CHOICE) == null) return null;
+        String wv = p.wideVariant(), shape = ScreenShape.wide(ScreenShape.ratio(widthPx, heightPx, landscapeLocked));
+        return wv == null || shape == null ? null : new String[] {wv, shape};
+    }
+
     /**
      * What suits a window of widthPx x heightPx: the native variant of the window's own shape when the pack has it (or will), else Screen shape when the game follows the window's
      * shape (the host's camera, or the pack's Screen shape variant), else the game as shipped. {@code state}: the pack's state of a variant by name (VariantState.of)
@@ -60,6 +68,8 @@ final class AspectHint {
             // NONE: the game build has no such variant, so Screen shape is all there is
         }
         String shape = screenShape(p, widthPx, heightPx, landscapeLocked);
+        String[] wide = shape == null ? wideShape(p, widthPx, heightPx, landscapeLocked) : null;
+        if (wide != null) return new Result(state.apply(wide[0]) == VariantState.State.READY ? Kind.SCREEN : Kind.SHIPPED, null);   // as GameActivity.settingsEnv: the wide variant, when the pack has it
         if (shape == null) return new Result(Kind.SHIPPED, null);
         String sv = p.aspectVariant(ScreenShape.CHOICE);
         boolean follows = sv == null ? !p.cameraAspects.isEmpty() : state.apply(sv) == VariantState.State.READY || p.cameraFollows(shape);   // as GameActivity.settingsEnv: the variant, else the host's camera

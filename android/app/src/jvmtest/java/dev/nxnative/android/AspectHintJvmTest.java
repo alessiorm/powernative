@@ -13,7 +13,7 @@ public final class AspectHintJvmTest {
 
     // name, width, height, landscape locked (the phone's Landscape rotation setting turns a portrait window)
     static final Object[][] WINDOWS = {
-        {"4:3", 1280, 960, true}, {"3:2", 1200, 800, true}, {"4:3 a little off", 1280, 934, true}, {"16:9", 1920, 1080, true}, {"20:9", 2400, 1080, true},
+        {"4:3", 1280, 960, true}, {"3:2", 1200, 800, true}, {"4:3 a little off", 1280, 934, true}, {"16:9", 1920, 1080, true}, {"20:9", 2400, 1080, true}, {"21:9", 2520, 1080, true},
         {"1:1", 1000, 1000, true}, {"portrait locked", 1080, 2400, true}, {"portrait free", 1080, 2400, false}, {"unknown", 0, 0, true},
     };
 
@@ -44,11 +44,16 @@ public final class AspectHintJvmTest {
             check(AspectHint.screenShape(p, 1920, 1080, true) == null, "16:9 passes nothing");
             check("3:2".equals(AspectHint.screenShape(p, 1200, 800, true)), "3:2 window gives 3:2");
             check(AspectHint.tallOnly(p) == (AspectHint.screenShape(p, 2400, 1080, true) == null), "a 20:9 window keeps 16:9 exactly for a tall-only game");
+            String[] wide = AspectHint.wideShape(p, 2400, 1080, true);
+            check(wide == null ? p.wideVariant() == null || p.aspectVariant(ScreenShape.CHOICE) == null : wide[0].equals(p.wideVariant()) && "20:9".equals(wide[1]), "a 20:9 window: the wide variant at 20:9 when the game has one");
+            check(AspectHint.wideShape(p, 1920, 1080, true) == null && AspectHint.wideShape(p, 1280, 960, true) == null, "no wide variant for 16:9 or taller");
         }
         check(ScreenShape.near(1280, 960, true, "4:3") && ScreenShape.near(960, 1280, true, "4:3"), "4:3 window, turned by the lock");
         check(!ScreenShape.near(960, 1280, false, "4:3"), "a portrait window is not 4:3 without the lock");
         check(!ScreenShape.near(1200, 800, true, "4:3") && !ScreenShape.near(1920, 1080, true, "4:3"), "3:2 and 16:9 are not 4:3");
         check(!ScreenShape.near(1280, 960, true, "screen") && !ScreenShape.near(0, 0, true, "4:3") && !ScreenShape.near(1280, 960, true, null), "not a w:h, no window");
+        check(Profile.wideLabel("21:9"), "21:9 labels a wide variant");
+        check(!Profile.wideLabel("4:3") && !Profile.wideLabel("16:9") && !Profile.wideLabel("screen") && !Profile.wideLabel(null), "4:3, 16:9, screen: not wide labels");
         System.out.println("done");
     }
 }

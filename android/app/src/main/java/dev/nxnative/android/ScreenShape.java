@@ -54,5 +54,13 @@ final class ScreenShape {
         return a < 1 ? "1:1" : shape;
     }
 
+    /** For a native-aspect variant laid out for shapes wider than 16:9 (loader.c shape_apply: 16:9 to 4:1): the shape itself, null for 16:9 or narrower or none */
+    static String wide(String shape) {
+        if (shape == null) return null;
+        int c = shape.indexOf(':');
+        double a = Double.parseDouble(shape.substring(0, c)) / Double.parseDouble(shape.substring(c + 1));
+        return a > 16.0 / 9.0 ? shape : null;
+    }
+
     private static int gcd(int a, int b) { return b == 0 ? a : gcd(b, a % b); }
 }

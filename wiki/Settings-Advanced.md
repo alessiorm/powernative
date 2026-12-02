@@ -92,7 +92,7 @@ Behind **Show developer options**; raw names.
 | `DM_SHADER_SAMPLE_SEED` | diagnostic: the seed of that check's random draw, to repeat a run |
 | `DM_VK_TS_TICK` | `0` keeps the driver's GPU timestamp period; by default a period that is more than 2 % off the measured one is replaced (community change #345 by nevercholt, for Turnip T30 on an Adreno 740) |
 | `DM_VK_TSCAL` | diagnostic: logs host and GPU times for the next n submissions |
-| `DM_MOVIE_LETTERBOX` | `0` turns off the movie letterbox of the Fire Emblem 4:3 variant |
+| `DM_MOVIE_LETTERBOX` | `0` turns off the movie bars of the Fire Emblem 4:3 and 21:9 variants (above and below at 4:3, left and right at 21:9) |
 | `DM_OOT_FOG_AT_CUT` and the Ocarina of Time distance switches | the rows described above |
 
 ## Limits

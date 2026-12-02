@@ -30,6 +30,13 @@ public final class ScreenShapeJvmTest {
         eq(ScreenShape.ratio(1080, -1, false), null, "no height");
         // A coprime size is passed as it is
         eq(ScreenShape.ratio(2411, 1080, true), "2411:1080", "coprime");
+        // A native variant that lays out tall shapes (tall) and one that lays out wide shapes (wide, a variant labelled wider than 16:9)
+        eq(ScreenShape.tall("4:3"), "4:3", "tall keeps 4:3");
+        eq(ScreenShape.tall("20:9"), null, "tall: 20:9 is not tall");
+        eq(ScreenShape.wide("20:9"), "20:9", "wide keeps 20:9");
+        eq(ScreenShape.wide("399:100"), "399:100", "wide keeps the clamped 3.99:1");
+        eq(ScreenShape.wide("4:3"), null, "wide: 4:3 is not wide");
+        eq(ScreenShape.wide(null), null, "wide: no shape");
         // The rotation setting: Automatic never fixes the orientation, Landscape is the old rule
         check(!GameOrientation.fixedLandscape(1080, 2448, 2.8f, true), "automatic on a phone: no request");
         check(!GameOrientation.fixedLandscape(1600, 2560, 2.0f, true), "automatic on a tablet: no request");

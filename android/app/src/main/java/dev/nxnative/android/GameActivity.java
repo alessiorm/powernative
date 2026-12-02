@@ -740,6 +740,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (variant != null && ScreenShape.CHOICE.equals(aspect)) {   // Screen shape on a native-aspect variant that follows the shape (game.tsv variant label "screen", loader.c shape_apply): the window's shape, 1:1 to 16:9
             android.graphics.Rect b = getWindowManager().getCurrentWindowMetrics().getBounds();
             String shape = AspectHint.screenShape(Profile.of(id), b.width(), b.height(), orientationFixed());   // tall shapes only for a variant that follows the shape (AspectHint.tallOnly)
+            String[] wide = shape == null ? AspectHint.wideShape(Profile.of(id), b.width(), b.height(), orientationFixed()) : null;
+            if (wide != null) { variant = wide[0]; shape = wide[1]; }   // a window wider than 16:9: the profile's wide variant (label "21:9"), laid out for that shape
             // the variant only when the pack holds it (VariantState: its keys and modules, the APK's profile's module list); a pack without it shows the picture at the shape when the
             // host's own camera follows it, else as shipped: never a variant the loader would silently leave out, which the picture shape alone then squeezes
             VariantState.State vs = VariantState.of(packDir, variant, Profile.of(id).variantModules(variant));
