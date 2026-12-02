@@ -2356,6 +2356,7 @@ NVN(nvnWindowInitialize, NVNboolean, NVNwindow *w, const NVNwindowBuilder *b) {
     const win_builder_t *s = (const win_builder_t *)b; win_t *o = (win_t *)w;
     memset(o, 0, sizeof *o); o->magic = MAGIC('W', 'I', 'N', 'D'); o->native = s->native; o->ntex = s->ntex; o->interval = s->interval; o->acq_timeout = s->acq_timeout;
     o->offscreen = dm_native_window_offscreen(s->native);
+    o->origin_ll = !s->dev || ((const dev_t_ *)s->dev)->origin == NVN_WINDOW_ORIGIN_MODE_LOWER_LEFT;
     memcpy(o->tex, s->tex, sizeof o->tex);
     for (int i = 0; i < o->ntex; i++) if (o->tex[i]) mtl_xv_window_tex(CTX(o->tex[i])->serial);
     LOG("[nvn] WindowInitialize %sswap chain %d textures, interval %d, first %dx%d format %#x", o->offscreen ? "off-screen " : "", o->ntex, o->interval,
@@ -3124,8 +3125,8 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     void dm_vi_frame_queued(uint64_t, uint64_t, uint64_t, uint64_t); void dm_vi_frame_ticket(uint64_t, uint64_t);   // hle_vi.c
     if (idx >= 0 && idx < o->ntex && idx < 4) {   // enqueue only, return immediately
         const tex_t *t = CTX(o->tex[idx]); int lc[4]; const int *crop = present_crop(o->crop, (int)t->d.width, (int)t->d.height, lc);
-        nvn_cap_present(t, crop);   // DM_NVN_CAPTURE (nvn_capture.inc)
-        uint64_t tk = mtl_present(t, present_period(o) / 1e9, crop), pf = mtl_last_fence();
+        nvn_cap_present(t, crop, o->origin_ll);   // DM_NVN_CAPTURE (nvn_capture.inc)
+        uint64_t tk = mtl_present(t, present_period(o) / 1e9, crop, o->origin_ll), pf = mtl_last_fence();
         pthread_mutex_lock(&g_acq.mu);
 #ifdef __ANDROID__
         for (int i = 0; i < 4; i++) {

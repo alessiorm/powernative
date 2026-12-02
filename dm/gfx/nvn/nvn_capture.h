@@ -36,6 +36,7 @@ enum {
     CAP_SEGM = CAP_TAG('S', 'E', 'G', 'M'),   // one command segment of submit k: {u32 index, u32 length, bytes}
     CAP_SUBM = CAP_TAG('S', 'U', 'B', 'M'),   // submit k: {u32 n, u32 segment[n]}
     CAP_PRES = CAP_TAG('P', 'R', 'E', 'S'),   // the present: cap_pres
+    CAP_PORG = CAP_TAG('P', 'O', 'R', 'G'),   // optional uint8_t: the presented window's lower-left origin flag
     CAP_PHSH = CAP_TAG('P', 'H', 'S', 'H'),   // after the frame: every region's 4 KiB block hashes as the live run left them ({u32 region, u32 blocks, u64 hash[blocks]}...), for the replayer to compare
     CAP_LPIX = CAP_TAG('L', 'P', 'I', 'X'),   // the presented frame's pixels as the live run read them (level 0, rows packed, the format and size of cap_pres), for a pixel comparison; optional
     CAP_END_ = CAP_TAG('E', 'N', 'D', ' '),
@@ -107,4 +108,4 @@ static inline void cap_buf_free(cap_buf *b) { free(b->p); b->p = NULL; b->n = b-
 
 // Host hooks (nvn_capture.inc, in nvn_mtl.m): hle_nvn.c calls them at each submit (under the submit lock, before the replay) and each present (before it is queued)
 void nvn_cap_submit(int n, const uint64_t *handles);
-void nvn_cap_present(const tex_t *t, const int crop[4]);
+void nvn_cap_present(const tex_t *t, const int crop[4], int origin_ll);

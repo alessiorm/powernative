@@ -41,7 +41,7 @@ static uint64_t thread_cpu_ns(void) { struct timespec t; clock_gettime(CLOCK_THR
 enum { J_SUB = 1, J_PRESENT, J_FORGET, J_WAIT, J_PROG_FORGET, J_PWAIT };
 typedef struct {
     int kind;
-    uint64_t serial, fence, frame; int origin_ll;   // J_SUB: the queue, its window origin, the fence reserved for it, the game's frame when it submitted; J_WAIT: the queue, the fence it waits for
+    uint64_t serial, fence, frame; int origin_ll;   // J_SUB: the queue's raster origin; J_PRESENT: the window's present origin
     const uint8_t **h; int nh;                   // J_SUB: the command handles, in order
     void *blk;                                   // J_SUB: the host block of canonical records the handles point into (hle_nvn.c rec_linear; freed once replayed)
     qs_wsnap *ws; int nws;                       // J_SUB: what the syncs of its WAIT_SYNC records held when it was submitted
@@ -338,7 +338,7 @@ static void *worker_main(void *arg) {
             // is released first, so the frame holds the work the game submitted before the present
             if (qon) { qs_force_all(&g_qs, QS_WHY_PRESENT); qs_publish(); }
             vka_qtrace(QT_PRESENT, 0, 0, j.ticket, 0, 0, 0, 0, NULL);
-            vka_present_fill(j.ticket, &j.t, j.period, j.has_crop ? j.crop : NULL);
+            vka_present_fill(j.ticket, &j.t, j.period, j.has_crop ? j.crop : NULL, j.origin_ll);
         } else if (j.kind == J_PWAIT) {
             mtl_present_wait(j.ticket);
         } else if (j.kind == J_FORGET) {
@@ -451,9 +451,9 @@ int mtl_queue_wait_present(uint64_t serial, uint64_t ticket) {
 // nvnEventSignal wrote an event word on the CPU: a queue parked on it looks again
 // (a gate on the word opens now, from this thread)
 void mtl_event_cpu_signal(void) { if (g_up <= 0) return; vka_gate_poll(); pthread_mutex_lock(&g_mu); g_kick = 1; pthread_cond_broadcast(&g_cv); pthread_mutex_unlock(&g_mu); }
-uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
-    if (!up()) { uint64_t f = vka_fp_host(NULL), r = vka_present_inline(t, period_s, crop); vka_fp_back(f); return r; }
-    job_t j = {J_PRESENT}; j.ticket = vka_present_reserve(); j.t = *t; j.period = period_s; j.has_crop = crop != NULL; if (crop) memcpy(j.crop, crop, sizeof j.crop);
+uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4], int origin_ll) {
+    if (!up()) { uint64_t f = vka_fp_host(NULL), r = vka_present_inline(t, period_s, crop, origin_ll); vka_fp_back(f); return r; }
+    job_t j = {J_PRESENT}; j.ticket = vka_present_reserve(); j.t = *t; j.period = period_s; j.origin_ll = origin_ll; j.has_crop = crop != NULL; if (crop) memcpy(j.crop, crop, sizeof j.crop);
     push(&j);
     return j.ticket;
 }

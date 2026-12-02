@@ -468,7 +468,8 @@ static int cap_digest(const tex_t *t, uint8_t md[32], uint64_t *bytes, uint32_t 
 static void cap_hex(const uint8_t *md, char out[65]) { for (int i = 0; i < 32; i++) snprintf(out + 2 * i, 3, "%02x", md[i]); }
 
 // Hook: nvnQueuePresentTexture, before the present is queued
-void nvn_cap_present(const tex_t *t, const int crop[4]) {
+void nvn_cap_present(const tex_t *t, const int crop[4], int origin_ll) {
+    (void)origin_ll;
     if (!nvn_cap_enabled()) return;
     g_cap_presents++;
     if (!g_cap_active || g_cap_presents != (uint64_t)g_cap_frame) {
