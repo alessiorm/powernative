@@ -86,7 +86,7 @@ class Wiring(unittest.TestCase):
     def test_gradle_checks_before_packing(self):
         g = (REPO / 'android/app/build.gradle').read_text(encoding='utf-8')
         self.assertIn("tasks.register('nxPackXlateCheck')", g)
-        self.assertIn("new ProcessBuilder('python3', tool.path, '--check-lib', lib.path)", g)
+        self.assertIn("new ProcessBuilder(nxPython, tool.path, '--check-lib', lib.path)", g)
         jni = g[g.index("tasks.register('nxPackJni', Sync)"):]
         self.assertIn('dependsOn xlateCheck', jni[:jni.index('}')], 'the library is checked before it is packed')
         self.assertIn('dependsOn pyZip, toolsCheck', g)

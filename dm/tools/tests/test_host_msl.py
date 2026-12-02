@@ -24,12 +24,13 @@ def script(name):
     return mod
 
 
+@unittest.skipUnless(os.name == 'posix' and shutil.which('make'), 'requires POSIX make and an executable compiler fixture')
 class HostMSL(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        for name in ('dm/host/Makefile', 'dm/mac/min_os.mk', 'dm/gfx/tests/Makefile', 'dm/gfx/tools/host_msl.py', f'dm/games/{GAME}/game.tsv'):
+        for name in ('dm/host/Makefile', 'dm/host/online_deps.mk', 'dm/mac/min_os.mk', 'dm/gfx/tests/Makefile', 'dm/gfx/tools/host_msl.py', f'dm/games/{GAME}/game.tsv'):
             dst = self.root / name
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REPO / name, dst)
@@ -123,6 +124,7 @@ class HostMSL(unittest.TestCase):
         self.make('MACOS_MIN=26.7')
         self.assertEqual(len(self.compiles()), 5)
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires the macOS regression harness')
     def test_regress_cache_refreshes_shaders_before_reusing_a_host(self):
         regress = script('regress')
         self.host_dirs(regress.HOST_DIRS)

@@ -500,7 +500,7 @@ public final class PackService extends Service {
     }
 
     private void failStalled(Job j) {
-        j.fail(new PrepareText.Failure("The Prepare tool stopped making progress.", "See the step log for details.", PrepareText.FIX_RETRY));
+        j.fail(new PrepareText.Failure(Tx.s(R.string.prepare_tool_stalled), Tx.s(R.string.prepare_step_log_detail), PrepareText.FIX_RETRY));
     }
 
     // ---- The job ----
@@ -988,7 +988,7 @@ public final class PackService extends Service {
             if (skippedFile.contains("Android game decoder unavailable:") || skippedFile.contains("the game's decoder failed on")) {
                 failure = new PrepareText.Failure(Tx.s(R.string.prepare_decoder_failed),
                         skippedFile + "\n" + log, PrepareText.FIX_RETRY);
-                return "the game's shader archive decoder failed: " + skippedFile;
+                return "the game's shader archive decoder failed:" + ' ' + skippedFile;
             }
         }
         if (!skipped.isEmpty()) {

@@ -1516,4 +1516,19 @@
         <item quantity="many">Se copiaron %1$d archivos.</item>
         <item quantity="other">Se copiaron %1$d archivos.</item>
     </plurals>
+    <string name="game_mod_shaders_play_without">Jugar sin sombreadores de mods</string>
+    <string name="game_mod_shaders_preparing">Preparando sombreadores de mods</string>
+    <string name="game_mod_shaders_preparing_note">Se crean los sombreadores de los mods activados antes de iniciar el juego.</string>
+    <string name="game_mod_shaders_unavailable">No se pudieron preparar los sombreadores de los mods. El juego se iniciará con los que tiene.</string>
+    <string name="prepare_added_to_queue">Se añadió a la cola de preparación.</string>
+    <string name="prepare_decoder_failed">El decodificador del juego no pudo extraer algunos archivos de sombreadores. Toca Reintentar. El error del decodificador aparece en Detalles.</string>
+    <string name="prepare_survey">Análisis de compatibilidad</string>
+    <string name="prepare_survey_busy">Cierra el juego en ejecución o espera a que termine la preparación y vuelve a intentarlo.</string>
+    <string name="prepare_survey_detail">Guarda un perfil provisional junto a los archivos del juego.</string>
+    <string name="prepare_survey_done">Análisis de compatibilidad completado</string>
+    <string name="prepare_survey_failed">Análisis de compatibilidad detenido</string>
+    <string name="prepare_survey_profile_build">Antes de iniciar el juego, hay que compilar y probar un host con este perfil provisional.</string>
+    <string name="prepare_survey_running">Leyendo los archivos del juego…</string>
+    <string name="prepare_tool_stalled">La herramienta de preparación dejó de avanzar.</string>
+    <string name="prepare_step_log_detail">Consulta el registro del paso para ver los detalles.</string>
 </resources>

@@ -177,7 +177,7 @@ class BugReport(unittest.TestCase):
                     suffix = '\n' + 'x' * (half - len(value) - len('\nTAIL\n') - 1) + '\nTAIL\n'
                     text = 'HEAD\n' + 'x' * br.FILE_CAP + '\ntitle_key =' + value + suffix
                 path = self.home / f'Library/Logs/nxnative/{TID}.log'
-                path.write_text(text)
+                path.write_text(text, encoding='utf-8', newline='\n')
                 code, out = self.run_main(TID)
                 self.assertEqual(code, 0)
                 with zipfile.ZipFile(out) as z:

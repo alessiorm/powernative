@@ -1549,4 +1549,19 @@
         <item quantity="many">تم نسخ %1$d ملفًا.</item>
         <item quantity="other">تم نسخ %1$d ملف.</item>
     </plurals>
+    <string name="game_mod_shaders_play_without">العب من دون مظللات التعديلات</string>
+    <string name="game_mod_shaders_preparing">جارٍ تحضير مظللات التعديلات</string>
+    <string name="game_mod_shaders_preparing_note">يجري إنشاء مظللات التعديلات المفعّلة قبل بدء اللعبة.</string>
+    <string name="game_mod_shaders_unavailable">تعذّر تحضير مظللات التعديلات. ستبدأ اللعبة بالمظللات المتاحة.</string>
+    <string name="prepare_added_to_queue">أضيفت إلى قائمة انتظار التحضير.</string>
+    <string name="prepare_decoder_failed">تعذّر على وحدة فك الترميز في اللعبة فك بعض أرشيفات المظللات. اضغط على إعادة المحاولة. يظهر خطأ فك الترميز في التفاصيل.</string>
+    <string name="prepare_survey">فحص التوافق الأولي</string>
+    <string name="prepare_survey_busy">أغلق اللعبة قيد التشغيل أو انتظر انتهاء التحضير ثم أعد المحاولة.</string>
+    <string name="prepare_survey_detail">احفظ ملف تعريف مؤقتًا بجانب ملفات اللعبة.</string>
+    <string name="prepare_survey_done">اكتمل فحص التوافق الأولي</string>
+    <string name="prepare_survey_failed">توقف فحص التوافق الأولي</string>
+    <string name="prepare_survey_profile_build">يجب بناء المضيف واختباره باستخدام ملف التعريف المؤقت قبل تشغيل اللعبة.</string>
+    <string name="prepare_survey_running">جارٍ قراءة ملفات اللعبة…</string>
+    <string name="prepare_tool_stalled">توقفت أداة التحضير عن إحراز تقدم.</string>
+    <string name="prepare_step_log_detail">راجع سجل الخطوة للتفاصيل.</string>
 </resources>

@@ -141,6 +141,10 @@ ondevice/java/dev/nxnative/android/PackService.java	), so its shaders are not th
 ondevice/java/dev/nxnative/android/PackService.java	. The file may be damaged: dump the game again, then Retry
 ondevice/java/dev/nxnative/android/PackService.java	 differs from the app's dm/games/
 ondevice/java/dev/nxnative/android/PackService.java	the dump's shaders are not the ones this app knows for 
+# Prepare diagnostic log lines and a command-line option
+ondevice/java/dev/nxnative/android/PackService.java	stopping: the Prepare tool made no progress for five minutes
+ondevice/java/dev/nxnative/android/PackService.java	the game's shader archive decoder failed:
+ondevice/java/dev/nxnative/android/PackService.java	--name=
 ondevice/java/dev/nxnative/android/PackService.java	 differs). The dump may be incomplete or modified: dump the game again, then Retry
 
 # English source arrays of pickers: the UI shows the R.array.arr_* resources (Tx.arr); the constants stay for the tests, logs and the stored index order

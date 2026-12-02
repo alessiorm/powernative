@@ -17,7 +17,7 @@ def tracked():
     return [Path(p) for p in out if p]
 
 
-@unittest.skipUnless(INT.is_dir() and (REPO / '.git').exists(), 'no internal/ folder (public repository)')
+@unittest.skipUnless((REPO / '.git').exists() and tracked(), 'no tracked internal notes (public repository)')
 class Layout(unittest.TestCase):
     def test_places(self):
         for p in tracked():
@@ -25,7 +25,7 @@ class Layout(unittest.TestCase):
             top = rel.parts[0]
             if len(rel.parts) == 1: self.assertEqual(rel.name, 'README.md', f'{p}: only README.md sits in internal/; use topics/, tools/ or history/')
             else: self.assertIn(top, ('topics', 'tools', 'history', 'issues'), f'{p}: not in topics/, tools/, issues/ or history/')
-            if top == 'issues': self.assertRegex(str(rel), r'^issues/(archive/)?\d+\.md$', f'{p}: issues/ holds <N>.md notes and archive/<N>.md only')
+            if top == 'issues': self.assertRegex(rel.as_posix(), r'^issues/(archive/)?\d+\.md$', f'{p}: issues/ holds <N>.md notes and archive/<N>.md only')
 
     def test_no_dates_outside_history(self):
         for p in tracked():

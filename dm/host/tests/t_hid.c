@@ -41,6 +41,9 @@ int hle_signal_bound_system_event(void *g) { g_signalled = g; g_signals++; retur
 void dm_gfx_texlist(int target) { (void)target; }
 void dm_gfx_texraw(uint64_t serial, const char *path) { (void)serial; (void)path; }
 void dm_ctl_peek(uint64_t a, int n) { (void)a; (void)n; }
+void dm_ctl_poke(const char *where, const char *value) { (void)where; (void)value; }
+int dm_amiibo_scan(const char *path) { (void)path; return 0; }
+void dm_amiibo_remove(void) {}
 void crash_dump_now(const char *why) { (void)why; }
 void dm_ctl_memdump(uint64_t a, uint64_t n, const char *path) { (void)a; (void)n; (void)path; }
 void dm_ctl_cvar_i32(uint64_t off, int32_t v) { (void)off; (void)v; }

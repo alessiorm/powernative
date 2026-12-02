@@ -5,8 +5,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 J = REPO / 'android/app/src'
-ONDEVICE = (J / 'ondevice/java/dev/nxnative/android/Ondevice.java').read_text()
-MAIN = (J / 'main/java/dev/nxnative/android/MainActivity.java').read_text()
+ONDEVICE = (J / 'ondevice/java/dev/nxnative/android/Ondevice.java').read_text(encoding='utf-8')
+MAIN = (J / 'main/java/dev/nxnative/android/MainActivity.java').read_text(encoding='utf-8')
 
 
 class PrepareSheet(unittest.TestCase):

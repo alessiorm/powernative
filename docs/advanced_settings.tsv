@@ -55,6 +55,19 @@ DM_CRA_LIB	developer	Diagnostics			text			both
 DM_CTL	internal	Diagnostics			text			both						Mac or iOS only	
 DM_DAV1D_FRAME_DELAY	developer	Diagnostics			text			both							
 DM_DAV1D_THREADS	developer	Diagnostics			text			both							
+DM_DBFZ_ASPECT	developer	Diagnostics			text			both							
+DM_DBFZ_AXIS	developer	Diagnostics			text			both							
+DM_DBFZ_CAM_LOG	developer	Diagnostics			text			both							
+DM_DBFZ_COVER	developer	Diagnostics			text			both							
+DM_DBFZ_CS_BACK	developer	Diagnostics			text			both							
+DM_DBFZ_CS_D1	developer	Diagnostics			text			both							
+DM_DBFZ_CS_D2	developer	Diagnostics			text			both							
+DM_DBFZ_CS_SHIFT	developer	Diagnostics			text			both							
+DM_DBFZ_HEIGHT	developer	Diagnostics			text			both							
+DM_DBFZ_UI	developer	Diagnostics			text			both							
+DM_DBFZ_UI_LOG	developer	Diagnostics			text			both							
+DM_DBFZ_UI_VS	developer	Diagnostics			text			both							
+DM_DBFZ_VSCAM	developer	Diagnostics			text			both							
 DM_DBG	developer	Diagnostics			text			both							
 DM_DBG_AU_FRAMES	internal	Diagnostics			text			both						Mac or iOS only	
 DM_DETCLOCK	developer	Game			text			both							
@@ -316,6 +329,9 @@ DM_OODLE_ADB_NET	developer	Packing			text			both
 DM_OODLE_ADB_SERIAL	developer	Packing			text			both							
 DM_OODLE_ADB_TIMEOUT	developer	Packing			text			both							
 DM_OODLE_ADB_TRACE	developer	Packing			text			both							
+DM_OODLE_ANDROID_ERROR	internal	Diagnostics			text			both						set by the packer	
+DM_OODLE_ANDROID_FD	internal	Diagnostics			text			both						set by the packer	
+DM_OODLE_ANDROID_LOG	internal	Diagnostics			text			both						set by the packer	
 DM_OODLE_HOST	internal	Diagnostics			text			both						Mac or iOS only	
 DM_OODLE_JOB	developer	Diagnostics			text			both							
 DM_OODLE_MODULES	internal	Diagnostics			text			both						Mac or iOS only	
@@ -417,6 +433,8 @@ DM_RESOURCE_SHADERS	internal	Diagnostics			text			both						Mac or iOS only
 DM_RESOURCE_TITLE	developer	Game			text			both							
 DM_RESOURCE_VERSION	developer	Game			text			both							
 DM_RES_CHECK	developer	Diagnostics			text			both							
+DM_REWRITE_HOLD	internal	Diagnostics			text			both						set by the packer	
+DM_REWRITE_IN_PROCESS	internal	Diagnostics			text			both						set by the packer	
 DM_REWRITE_J	developer	Game			text			both							
 DM_ROMFS	internal	Diagnostics			text			both						Mac or iOS only	
 DM_ROMFS_OVERLAY	developer	Diagnostics			text			both							
@@ -453,6 +471,7 @@ DM_SPLIT_DUMP	developer	Diagnostics			text			both
 DM_SPLIT_FILES	developer	Diagnostics			text			both							
 DM_SPLIT_LARGE	developer	Diagnostics			text			both							
 DM_SPLIT_RESUME	internal	Diagnostics			text			both						Mac or iOS only	
+DM_SPLIT_REUSE	internal	Diagnostics			text			both						set by the packer	
 DM_SPLIT_SELECTED	developer	Packing			text			both							
 DM_SPLIT_SPILL	developer	Diagnostics			text			both							
 DM_SPLIT_TARGETED	developer	Packing			text			both							
@@ -517,6 +536,7 @@ DM_VK_AFF_REPLAY	developer	Diagnostics			text			both
 DM_VK_BANDS	developer	Graphics			text			both							
 DM_VK_BAR_KEEP	developer	Diagnostics			text			both							
 DM_VK_BAR_NARROW	developer	Graphics			text			both							
+DM_VK_BAR_SCOPED	developer	Graphics			text			both							
 DM_VK_BC_RT	developer	Graphics			text			both							
 DM_VK_BIGIMG_MB	developer	Diagnostics			text			both							
 DM_VK_BIND_LOG	developer	Diagnostics			text			both							
@@ -551,7 +571,7 @@ DM_VK_DRIVER	advanced	Graphics	GPU driver		toggle			game		Settings > GPU driver
 DM_VK_DRV_MEMO	developer	Memory			text			both							
 DM_VK_DRV_STAMP	developer	Graphics			text			both							
 DM_VK_DS_FIRST_HERE	developer	Graphics			text			both							
-DM_VK_DYN_FILTER	developer	Diagnostics			text		0 on Qualcomm drivers before 512.800, 1 elsewhere	both
+DM_VK_DYN_FILTER	developer	Diagnostics			text		0 on Qualcomm drivers before 512.800, 1 elsewhere	both							
 DM_VK_EAGER_TEX	developer	Diagnostics			text			both							
 DM_VK_ENC	developer	Graphics			text			both							
 DM_VK_ENC_BATCH	developer	Graphics			text			both							
@@ -582,6 +602,7 @@ DM_VK_FSR3_SHARP	developer	Graphics			text			both
 DM_VK_FSR3_WAVE	developer	Diagnostics			text		1 (quad shuffles) with Turnip, 0 with other drivers	both							
 DM_VK_FSR_SHARP	developer	Graphics			text			both							
 DM_VK_GATE_EVENT	developer	Graphics			text			both							
+DM_VK_GIVEBACK_ASYNC	developer	Graphics			text			both							
 DM_VK_GMEM_REACH	developer	Diagnostics			text			both							
 DM_VK_GPL	developer	Graphics			text			both							
 DM_VK_GPL_GIVEUP	developer	Graphics			text			both							
@@ -740,6 +761,7 @@ DM_VK_PRESENT_PREWAIT	developer	Diagnostics			text			both
 DM_VK_PRESENT_SCALE	developer	Performance			text			both							
 DM_VK_PRETRANSFORM	developer	Graphics			text			both							
 DM_VK_PREWARM	developer	Graphics			text		4 threads; 0 (off) with Qualcomm's driver before 512.800	both							
+DM_VK_PREWARM_COMPUTE_SEED	developer	Graphics			text			both							
 DM_VK_PREWARM_FILE	developer	Diagnostics			text			both							
 DM_VK_PREWARM_HEAVY_LANES	developer	Graphics			text			both							
 DM_VK_PREWARM_HEAVY_MS	developer	Graphics			text			both							
@@ -774,6 +796,7 @@ DM_VK_RANGE_WATCH_LINES	developer	Diagnostics			text			both
 DM_VK_RC_LOG	developer	Diagnostics			text			both							
 DM_VK_RC_LOG_FROM	developer	Diagnostics			text			both							
 DM_VK_RC_QUERY_MEM	developer	Diagnostics			text			both							
+DM_VK_RD_GW	developer	Graphics			text			both							
 DM_VK_RD_SPLIT	developer	Graphics			text			both							
 DM_VK_RD_TOUCH	developer	Graphics			text			both							
 DM_VK_READTEXELS	developer	Graphics			text			both							
@@ -842,6 +865,7 @@ DM_VK_TS_TICK	developer	Graphics			text			both
 DM_VK_TU_UBWC_HINT	developer	Graphics			text			both							
 DM_VK_UBWC	developer	Graphics			text			both							
 DM_VK_UB_DEFER	developer	Graphics			text			both							
+DM_VK_UB_DEFER_OUTSIDE	developer	Graphics			text			both							
 DM_VK_UB_PEEK	developer	Diagnostics			text			both							
 DM_VK_UB_PEEK_AT	developer	Diagnostics			text			both							
 DM_VK_UNPLACE_REMAP	developer	Diagnostics			text			both							
@@ -887,6 +911,6 @@ DM_XBOX_LABELS	developer	Input			text			both
 DM_XCODE_DERIVED_DATA	developer	Diagnostics			text			both							
 DM_XCODE_PROJECT_DIR	developer	Diagnostics			text			both							
 DM_XV_FILE	developer	Diagnostics			text			both							
-DM_YIELD_BACKOFF	developer	Game			text			both							
 DM_YAZ0_NATIVE	internal	Game			text			both						packer verification	
+DM_YIELD_BACKOFF	developer	Game			text			both							
 DM_ZBIC_LIB	developer	Diagnostics			text			both							

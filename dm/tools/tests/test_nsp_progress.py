@@ -196,7 +196,7 @@ class Cli(unittest.TestCase):
         self.assertEqual((r.returncode, r.stderr), (1, ''))
         es = [json.loads(l) for l in r.stdout.splitlines()]
         self.assertTrue(es and all(e['ev'] == 'say' for e in es))
-        self.assertIn('[RED] not a folder:', es[-1]['msg'])
+        self.assertIn('[RED] not a dump folder, a .nup file or a .nx file:', es[-1]['msg'])
 
 class HumanModes(unittest.TestCase):
     def test_lines(self):

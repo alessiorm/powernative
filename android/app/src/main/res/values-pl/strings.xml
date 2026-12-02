@@ -1527,4 +1527,19 @@
         <item quantity="many">Skopiowano %1$d plików.</item>
         <item quantity="other">Skopiowano %1$d plików.</item>
     </plurals>
+    <string name="game_mod_shaders_play_without">Graj bez shaderów modów</string>
+    <string name="game_mod_shaders_preparing">Przygotowywanie shaderów modów</string>
+    <string name="game_mod_shaders_preparing_note">Przed uruchomieniem gry kompilowane są shadery włączonych modów.</string>
+    <string name="game_mod_shaders_unavailable">Nie udało się przygotować shaderów modów. Gra uruchomi się z dostępnymi shaderami.</string>
+    <string name="prepare_added_to_queue">Dodano do kolejki przygotowania.</string>
+    <string name="prepare_decoder_failed">Dekoder gry nie rozpakował części archiwów shaderów. Dotknij Spróbuj ponownie. Błąd dekodera znajdziesz w szczegółach.</string>
+    <string name="prepare_survey">Analiza zgodności</string>
+    <string name="prepare_survey_busy">Zamknij uruchomioną grę lub poczekaj na zakończenie przygotowania, a następnie spróbuj ponownie.</string>
+    <string name="prepare_survey_detail">Zapisz wstępny profil obok plików gry.</string>
+    <string name="prepare_survey_done">Analiza zgodności zakończona</string>
+    <string name="prepare_survey_failed">Analiza zgodności przerwana</string>
+    <string name="prepare_survey_profile_build">Przed uruchomieniem gry trzeba skompilować i przetestować hosta z tym wstępnym profilem.</string>
+    <string name="prepare_survey_running">Odczytywanie plików gry…</string>
+    <string name="prepare_tool_stalled">Narzędzie przygotowania przestało pracować.</string>
+    <string name="prepare_step_log_detail">Szczegóły znajdują się w dzienniku tego etapu.</string>
 </resources>

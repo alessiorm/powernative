@@ -1206,6 +1206,8 @@
     <string name="prepare_simulated">" (simulated)"</string>
     <string name="prepare_starting">Starting…</string>
     <string name="prepare_decoder_failed">The game’s decoder could not unpack some shader archives. Tap Retry for another attempt. Details has the decoder error.</string>
+    <string name="prepare_tool_stalled">The Prepare tool stopped making progress.</string>
+    <string name="prepare_step_log_detail">See the step log for details.</string>
     <string name="prepare_survey">Bring-up survey</string>
     <string name="prepare_survey_detail">Write a provisional profile beside the game files.</string>
     <string name="prepare_survey_running">Reading the game files…</string>
@@ -1533,7 +1535,7 @@
     <string name="game_own_follows_settings">This game follows Settings (%1$s). A change here becomes this game\'s own.</string>
     <string name="game_own_settings_note">These are this game\'s own settings. Use Settings\' default to follow Settings again.</string>
     <string name="game_use_settings_default">Use Settings\' default</string>
-    <string name="settings_touch_look">On-screen controls look</string>
+    <string name="settings_touch_look">Touch controls style</string>
     <string name="settings_panel_look">In-game panel look</string>
     <string name="settings_player_one_away">The chosen controller (not connected)</string>
     <!-- Games folders (GamesFolders, GamesFolder: Add game › A games folder, Settings › Games folders) -->

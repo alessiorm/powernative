@@ -13,9 +13,10 @@ KINDS = {'api', 'key', 'present', 'shader', 'nvn', 'hle', 'svc', '*'}
 
 class Usage(unittest.TestCase):
     def test_map_names_files_and_kinds(self):
-        files = [str(p.relative_to(REPO)) for p in REPO.rglob('*') if p.is_file() and '.git' not in p.parts]
+        listing = subprocess.check_output(['git', 'ls-files', '-z'], cwd=REPO)
+        files = listing.decode('utf-8').split('\0')
         for glob, frx, pat, why in usage.load_map():
-            self.assertTrue(any(fnmatch.fnmatch(f, glob) for f in files), f'impact_map.tsv: {glob} matches no file')
+            self.assertTrue(any(fnmatch.fnmatchcase(f, glob) for f in files), f'impact_map.tsv: {glob} matches no file')
             self.assertTrue(why, f'impact_map.tsv: {glob} gives no reason')
             if pat not in ('-', 'profile'): self.assertIn(pat.partition(':')[0], KINDS, f'impact_map.tsv: {glob}: unknown kind in {pat}')
             if frx is not None and glob.endswith('dmsh_build.py'):   # a function rule of the shader build names a function it has

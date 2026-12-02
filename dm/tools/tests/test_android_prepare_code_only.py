@@ -18,7 +18,7 @@ MAIN = REPO / 'android/app/src/main/java/dev/nxnative/android'
 
 class OptionalShaders(unittest.TestCase):
     def args(self, d, **kw):
-        return argparse.Namespace(shader_cache=Path(d), no_shaders=False, optional_shaders=True, in_process=True, **kw)
+        return argparse.Namespace(shader_cache=Path(d), shader_pkg=None, no_shaders=False, optional_shaders=True, in_process=True, **kw)
 
     def test_no_library_is_no_error(self):
         g = game.load('040074A01BF12000')

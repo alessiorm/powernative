@@ -24,11 +24,17 @@ REPO = Path(__file__).resolve().parents[3]
 TOOLS = REPO / 'dm/gfx/tools'
 sys.path.insert(0, str(TOOLS))
 import dmsh_chain  # noqa: E402
-import dmsh_mtlcache  # noqa: E402
+if os.name == 'posix':
+    import dmsh_mtlcache  # noqa: E402
 
 spec = importlib.util.spec_from_file_location('nsp_toolchain_cache', REPO / 'scripts/build_ipa_from_nsp.py')
 assert spec and spec.loader
 nsp = importlib.util.module_from_spec(spec); spec.loader.exec_module(nsp)
+
+
+def setUpModule():
+    if os.name != 'posix':
+        raise unittest.SkipTest('requires POSIX filesystem locking for the Metal cache')
 
 
 class ShaderCache(unittest.TestCase):

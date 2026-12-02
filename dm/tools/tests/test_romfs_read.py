@@ -120,6 +120,7 @@ class ReadImage(unittest.TestCase):
         romfs_image.pack(self.src, self.image)
         self.assertEqual(shader_split.unzs(str(self.virtual / 'data/table.byml.zs')), self.data)
 
+    @unittest.skipUnless(os.name == 'posix', 'requires the POSIX IPA packer')
     def test_ipa_packer_keeps_image_as_one_file_and_reuses_it(self):
         out = self.root / 'game.ipa'
         cmd = [sys.executable, str(REPO / 'dm/ios/tools/pack_ipa.py'), str(out), f'Payload/Game.app/romfs.img={self.image}']

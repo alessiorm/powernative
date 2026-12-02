@@ -22,9 +22,9 @@ AGENTS_WORDS, GUIDE_WORDS = 1500, 6000
 
 
 def md_files():
-    # tracked and new (not ignored) Markdown files; without git, a walk of the tree
+    # Check repository documentation and omit local scratch files from the checkout.
     try:
-        out = subprocess.run(['git', 'ls-files', '-co', '--exclude-standard', '*.md'], cwd=REPO, capture_output=True, text=True, check=True).stdout.split('\n')
+        out = subprocess.run(['git', 'ls-files', '-z', '*.md'], cwd=REPO, capture_output=True, check=True).stdout.decode('utf-8').split('\0')
         files = [REPO / p for p in out if p]
     except (OSError, subprocess.CalledProcessError):
         files = [p for p in REPO.rglob('*.md') if '.git' not in p.relative_to(REPO).parts]
@@ -37,7 +37,7 @@ ANCHORS = {}
 def anchors(path):   # the anchors GitHub gives the headings of a Markdown file (repeated headings get -1, -2, …)
     if path not in ANCHORS:
         seen, out, fence = {}, set(), False
-        for line in path.read_text(errors='replace').split('\n'):
+        for line in path.read_text(encoding='utf-8', errors='replace').split('\n'):
             if line.startswith('```'): fence = not fence
             if fence: continue
             m = re.match(r'#{1,6}\s+(.*?)\s*#*$', line)
@@ -49,7 +49,7 @@ def anchors(path):   # the anchors GitHub gives the headings of a Markdown file 
 
 
 def links(path):   # (line number, target) of every inline link outside code
-    text = re.sub(r'```.*?```', lambda m: '\n' * m.group(0).count('\n'), path.read_text(errors='replace'), flags=re.S)
+    text = re.sub(r'```.*?```', lambda m: '\n' * m.group(0).count('\n'), path.read_text(encoding='utf-8', errors='replace'), flags=re.S)
     for n, line in enumerate(text.split('\n'), 1):
         line = re.sub(r'`[^`]*`', '', line)
         for m in re.finditer(r'\]\(([^)\s]+)(?:\s+"[^"]*")?\)', line):
@@ -74,7 +74,7 @@ class GameNotes(unittest.TestCase):
     def test_every_profile_has_a_note_and_a_row(self):
         games = REPO / 'dm/games'
         profiles = sorted(d.name for d in games.iterdir() if (d / 'game.tsv').is_file())
-        rows = set(re.findall(r'^\| \[[^\]]+\]\(([0-9A-F]{16})/README\.md\) \| `([0-9A-F]{16})`', (games / 'README.md').read_text(), re.M))
+        rows = set(re.findall(r'^\| \[[^\]]+\]\(([0-9A-F]{16})/README\.md\) \| `([0-9A-F]{16})`', (games / 'README.md').read_text(encoding='utf-8'), re.M))
         self.assertTrue(profiles)
         for g in profiles:
             self.assertTrue((games / g / 'README.md').is_file(), f'dm/games/{g} has no README.md (its game note)')
@@ -86,12 +86,12 @@ class GameNotes(unittest.TestCase):
 
 class SymptomIndex(unittest.TestCase):
     def test_index_is_current(self):
-        self.assertEqual(docs_symptoms.OUT.read_text(), docs_symptoms.index(), 'docs/agents/symptoms.md is out of date: run dm/tools/docs_symptoms.py')
+        self.assertEqual(docs_symptoms.OUT.read_text(encoding='utf-8'), docs_symptoms.index(), 'docs/agents/symptoms.md is out of date: run dm/tools/docs_symptoms.py')
 
 
 class PatchIndex(unittest.TestCase):
     def test_index_is_current(self):
-        self.assertEqual(docs_patches.OUT.read_text(), docs_patches.page(), 'docs/agents/game-patches.md is out of date: run dm/tools/docs_patches.py')
+        self.assertEqual(docs_patches.OUT.read_text(encoding='utf-8'), docs_patches.page(), 'docs/agents/game-patches.md is out of date: run dm/tools/docs_patches.py')
 
     def test_switches_cover_header_and_header_one(self):
         keys = {k for k, _, _ in docs_patches.switches(docs_patches.games())}

@@ -51,7 +51,7 @@ Which games recommend what is on each game's page in [Games](Games).
 | Display | **Show startup log** | on: the boot log shows over the black screen until the game draws its first frame; off: one "starting" line instead. Crashes still show either way, and the log is always saved ([Troubleshooting](Troubleshooting)). Default off |
 | Display | **Screen rotation** | [Settings: Controls](Settings-Controls) |
 | Controls | **On-screen controls**, **Show / hide button**, **Controller: in-game panel**, **Rumble**, **Xbox button label swap**, **Button mapping** | [Settings: Controls](Settings-Controls) |
-| Defaults for all games (closed group; tap to open; each game's page can override them) | **Resolution**, **Frame rate cap**, **Use fast cores**, **Upscaler**, **FSR sharpness**, **Dynamic resolution**, **Frame generation**, **Picture size**, **On-screen controls look**, **In-game panel look** | [Settings: Performance](Settings-Performance) |
+| Defaults for all games (closed group; tap to open; each game's page can override them) | **Resolution**, **Frame rate cap**, **Use fast cores**, **Upscaler**, **FSR sharpness**, **Dynamic resolution**, **Frame generation**, **Picture size**, **Touch controls style**, **In-game panel look** | [Settings: Performance](Settings-Performance) |
 | Performance and picture | **Frame generation** | [Settings: Performance](Settings-Performance) |
 | System | **GPU driver** | [GPU drivers](GPU-Drivers) |
 | | **Time of day** | [Settings: Game](Settings-Game#time-of-day) |

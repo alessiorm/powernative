@@ -7,6 +7,7 @@ import shlex
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -16,6 +17,7 @@ assert spec is not None and spec.loader is not None
 image = importlib.util.module_from_spec(spec); spec.loader.exec_module(image)
 
 
+@unittest.skipUnless(shutil.which('cc'), 'C compiler required')
 class Images(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -24,8 +26,11 @@ class Images(unittest.TestCase):
         root = Path(cls.tools.name)
         source = root / 'validate.c'
         source.write_text('#include "romfs_image.h"\nint main(int argc, char **argv) {\n'
-                          'if (argc != 2) return 2; romfs_img *m = romfs_image_open(argv[1]);\n'
-                          'if (!m) return 1; romfs_image_close(m); return 0; }\n')
+                          '    if (argc != 2) return 2;\n'
+                          '    romfs_img *m = romfs_image_open(argv[1]);\n'
+                          '    if (!m) return 1;\n'
+                          '    romfs_image_close(m);\n'
+                          '    return 0;\n}\n')
         cls.validator = root / 'validate'
         subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I', str(REPO / 'dm/host'),
                         str(source), '-o', str(cls.validator)], check=True)
@@ -64,8 +69,13 @@ class Images(unittest.TestCase):
         self.assertEqual(image.file_identity(self.dst), identity)
         # Same length and a restored mtime: ctime still invalidates the cached image.
         times = (self.src / 'a').stat()
-        (self.src / 'a').write_bytes(b'new')
-        os.utime(self.src / 'a', ns=(times.st_atime_ns, times.st_mtime_ns))
+        deadline = time.monotonic() + 2
+        while True:
+            (self.src / 'a').write_bytes(b'new')
+            os.utime(self.src / 'a', ns=(times.st_atime_ns, times.st_mtime_ns))
+            if (self.src / 'a').stat().st_ctime_ns != times.st_ctime_ns: break
+            self.assertLess(time.monotonic(), deadline, 'the fixture filesystem did not advance ctime')
+            time.sleep(0.01)
         image.pack(self.src, self.dst, reuse=True)
         self.assertEqual(self.content('a'), b'new')
         (self.src / 'added').write_bytes(b'added')
@@ -218,6 +228,7 @@ class Images(unittest.TestCase):
                 self.dst.write_bytes(raw); self.assertFalse(self.valid())
 
 
+@unittest.skipUnless(os.name == 'posix', 'requires the POSIX adb fixture')
 class DlcTransfers(unittest.TestCase):
     """Run the push helper against devicectl's directory merge/replacement semantics."""
 

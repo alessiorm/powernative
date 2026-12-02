@@ -1527,4 +1527,19 @@
         <item quantity="many">Скопійовано %1$d файлів.</item>
         <item quantity="other">Скопійовано %1$d файлів.</item>
     </plurals>
+    <string name="game_mod_shaders_play_without">Грати без шейдерів модів</string>
+    <string name="game_mod_shaders_preparing">Підготовка шейдерів модів</string>
+    <string name="game_mod_shaders_preparing_note">Шейдери ввімкнених модів збираються перед запуском гри.</string>
+    <string name="game_mod_shaders_unavailable">Не вдалося підготувати шейдери модів. Гра запуститься з наявними шейдерами.</string>
+    <string name="prepare_added_to_queue">Додано до черги підготовки.</string>
+    <string name="prepare_decoder_failed">Декодер гри не зміг розпакувати деякі архіви шейдерів. Натисніть Повторити. Помилка декодера є в подробицях.</string>
+    <string name="prepare_survey">Аналіз сумісності</string>
+    <string name="prepare_survey_busy">Закрийте запущену гру або зачекайте завершення підготовки й повторіть спробу.</string>
+    <string name="prepare_survey_detail">Збережіть попередній профіль поруч із файлами гри.</string>
+    <string name="prepare_survey_done">Аналіз сумісності завершено</string>
+    <string name="prepare_survey_failed">Аналіз сумісності зупинено</string>
+    <string name="prepare_survey_profile_build">Щоб запустити гру, потрібно зібрати й перевірити хост із цим попереднім профілем.</string>
+    <string name="prepare_survey_running">Читання файлів гри…</string>
+    <string name="prepare_tool_stalled">Інструмент підготовки перестав просуватися.</string>
+    <string name="prepare_step_log_detail">Подробиці дивіться в журналі етапу.</string>
 </resources>
