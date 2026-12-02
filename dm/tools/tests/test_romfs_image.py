@@ -95,7 +95,61 @@ class Images(unittest.TestCase):
         with patch.object(image, 'entries', side_effect=changed), self.assertRaisesRegex(RuntimeError, 'changed while packing'):
             image.pack(self.src, self.dst)
         self.assertEqual(self.dst.read_bytes(), original)
-        self.assertFalse(Path(str(self.dst) + '.part').exists())
+        self.assertEqual(list(self.root.glob('.romfs.img-*')), [])
+
+    def test_failed_or_interrupted_read_removes_partial_image(self):
+        (self.src / 'a').write_bytes(b'old')
+        image.pack(self.src, self.dst)
+        stamp = Path(str(self.dst) + '.inputs.json')
+        original_image, original_stamp = self.dst.read_bytes(), stamp.read_bytes()
+        for error in (OSError('read failed'), KeyboardInterrupt()):
+            with self.subTest(error=type(error).__name__):
+                with patch.object(image, '_open', side_effect=error), self.assertRaises(type(error)):
+                    image.pack(self.src, self.dst)
+                self.assertEqual(self.dst.read_bytes(), original_image)
+                self.assertEqual(stamp.read_bytes(), original_stamp)
+                self.assertEqual(list(self.root.glob('.romfs.img-*')), [])
+
+    def test_failed_stamp_rename_removes_partial_stamp(self):
+        stamp = Path(str(self.dst) + '.inputs.json')
+        replace = os.replace
+
+        def publish(src, dst):
+            if Path(dst) == stamp:
+                raise OSError('stamp rename failed')
+            replace(src, dst)
+
+        with patch.object(image.os, 'replace', side_effect=publish), self.assertRaisesRegex(OSError, 'stamp rename failed'):
+            image.pack(self.src, self.dst)
+        self.assertTrue(self.valid())
+        self.assertEqual(list(self.root.glob('.romfs.img-*')), [])
+        self.assertEqual(image.pack(self.src, self.dst, reuse=True), 1)
+        self.assertTrue(stamp.is_file())
+
+    def test_concurrent_publication_cannot_stamp_another_pack(self):
+        (self.src / 'a').write_bytes(b'first')
+        other = self.root / 'other'
+        other.mkdir()
+        (other / 'a').write_bytes(b'second')
+        replace = os.replace
+        interleaved = False
+
+        def publish(src, dst):
+            nonlocal interleaved
+            replace(src, dst)
+            if Path(dst) == self.dst and not interleaved:
+                interleaved = True
+                image.pack(other, self.dst)
+
+        with patch.object(image.os, 'replace', side_effect=publish):
+            image.pack(self.src, self.dst)
+        self.assertEqual(self.content('a'), b'second')
+        identity = image.file_identity(self.dst)
+        image.pack(other, self.dst, reuse=True)
+        self.assertEqual(image.file_identity(self.dst), identity)
+        image.pack(self.src, self.dst, reuse=True)
+        self.assertEqual(self.content('a'), b'first')
+        self.assertEqual(list(self.root.glob('.romfs.img-*')), [])
 
     def test_push_helper_refreshes_cache_and_propagates_copy_failure(self):
         resources = self.root / 'resources.env'
