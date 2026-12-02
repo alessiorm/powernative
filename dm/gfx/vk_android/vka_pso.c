@@ -20,6 +20,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/resource.h>
+#include <malloc.h>
 #include <errno.h>
 #include <time.h>
 
@@ -157,6 +158,7 @@ static uint64_t g_pc_lib;   // the library this run's cache file is stamped with
 static vka_pck_stamp g_pck;   // the shaders the file was read with that this library has the same, and the stale estimate (the stamp's; written again with this run's)
 static uint64_t pck_hash_of(void *ctx, uint64_t key) { (void)ctx; return vka_shader_content(key); }
 static VkPipelineCache g_pc; static char g_pc_path[1024], g_pw_path[1100], g_pw_shared[1100]; static uint64_t g_made, g_saved_at, g_save_ns; static double g_create_ms;
+static uint64_t g_rel_pipes, g_rel_back;   // vka_pso_release_unused: pipelines destroyed, made again by a draw (under g_mu)
 static uint64_t g_ngfx, g_ncs, g_nfail, g_ncs_over, g_create_ns, g_frame_made;   // all pipelines made (frame path, background and prewarm); g_frame_made / g_create_ns: on the frame path only
 static uint64_t g_probe_hit, g_probe_miss, g_probe_miss_ns;          // GPL: the cache-only try before a link (VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT)
 static _Atomic uint64_t g_save_ns_total, g_hy_draws, g_pw_wait_ns;
@@ -364,7 +366,8 @@ void vka_pso_waits(uint64_t *save_ns, uint64_t *pw_wait_ns) { if (save_ns) *save
 // ---------- Graphics pipelines ----------
 // The map's value: the pipeline (VK_NULL_HANDLE = failed, its draws skipped), whether it is a fast-linked one, and whether a thread is still making it (busy: the frame path
 // waits for that thread instead of making it a second time). p and linked change in place when the optimized pipeline replaces the linked one
-typedef struct gval { VkPipeline p; uint8_t linked, busy, pw, waited; pid_t tid; } gval;   // pw, tid: a prewarm thread is making it (busy), that thread (busy_wait); waited: a draw already waited for it
+typedef struct gval { VkPipeline p; uint8_t linked, busy, pw, waited, used, released; pid_t tid; } gval;   // pw, tid: a prewarm thread is making it (busy), that thread (busy_wait); waited: a draw already waited for it
+// used: a draw obtained it (gfx_obtain without prewarm); released: vka_pso_release_unused destroyed its pipeline (never bound), the next draw makes it again from the cache
 typedef struct { vka_shader *sh[VKA_NSTAGE]; VkPipelineLayout layout; vka_gkey k; } gkey_full;   // (sh[5], compute, stays NULL)
 static kmap g_gfx = {.klen = sizeof(gkey_full)};
 static pthread_cond_t g_busy_cv = PTHREAD_COND_INITIALIZER;
@@ -1437,6 +1440,13 @@ static void *pw_main(void *a) {
              (unsigned)(atomic_load(&g_pw_made) + atomic_load(&g_pw_had) + atomic_load(&g_pw_bad)), n, (now_ns() - g_pw_t0) / 1e9, g_pw_threads, (unsigned)atomic_load(&g_pw_made),
              (unsigned)atomic_load(&g_pw_had), (unsigned)atomic_load(&g_pw_bad), atomic_load(&g_pw_wait_ns) / 1e6, atomic_load(&g_pw_memwait_ns) / 1e9,
              atomic_load(&g_pw_heavywait_ns) / 1e9, (unsigned)atomic_load(&g_pw_unf));
+        { int ok = 0;   // the compiler's freed heap back to the system (scudo keeps it otherwise; ~100 MiB on the PowerVR after a cold prewarm, 02.12.)
+#if defined(M_PURGE_ALL)
+          ok = mallopt(M_PURGE_ALL, 0);
+#elif defined(M_PURGE)
+          ok = mallopt(M_PURGE, 0);
+#endif
+          VLOG("prewarm: freed heap given back to the system (mallopt purge): %s", ok ? "done" : "not available"); }
         vka_pso_save(1);   // at once: a run stopped soon after a long prewarm (a cold cache took 97 s on the PowerVR) otherwise kept only the last 20 s save, and the next start compiled again
     }
     return NULL;
@@ -1704,6 +1714,15 @@ static gval *gfx_obtain(const gkey_full *fk, uint64_t h, size_t len, vka_shader 
     int wms = async && wait_why ? VKA_ENV("DM_VK_PSO_WAIT_MS", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 0 : 200) : 0;   // 0 on PowerVR: a stalled draw would add to the hitches when turning (merge 01.12., unmeasured there)
     pthread_mutex_lock(&g_mu);
     gval *g = km_get(&g_gfx, fk, h);
+    if (g && g->released) {   // (vka_pso_release_unused) prewarm leaves it; a draw makes it again here, on the frame path: the pipeline cache holds it, a fraction of a millisecond
+        if (prewarm) { pthread_mutex_unlock(&g_mu); return NULL; }
+        g->released = 0; g->used = 1; g->busy = 1; g->pw = 0; g->tid = 0; g_rel_back++;
+        pthread_mutex_unlock(&g_mu);
+        gfx_build(g, len, sh, lay, k, 0, 0, now_ns());
+        *made = 1;
+        return g;
+    }
+    if (g && !prewarm) g->used = 1;
     if (g) {
         if (g->busy && prewarm) { pthread_mutex_unlock(&g_mu); return NULL; }
         if (g->busy && kept) atomic_fetch_add(&g_as_kept, 1);
@@ -1733,7 +1752,7 @@ static gval *gfx_obtain(const gkey_full *fk, uint64_t h, size_t len, vka_shader 
         pthread_mutex_unlock(&g_mu);
         return g;
     }
-    g = calloc(1, sizeof *g); g->busy = 1; g->pw = (uint8_t)(prewarm != 0); g->waited = (uint8_t)(wms > 0); g->tid = prewarm ? gettid() : 0; km_put(&g_gfx, fk, h, g);
+    g = calloc(1, sizeof *g); g->busy = 1; g->used = (uint8_t)(prewarm == 0); g->pw = (uint8_t)(prewarm != 0); g->waited = (uint8_t)(wms > 0); g->tid = prewarm ? gettid() : 0; km_put(&g_gfx, fk, h, g);
     pthread_mutex_unlock(&g_mu);
     uint64_t t_make = now_ns();
     if (async) {
@@ -1869,6 +1888,29 @@ VkPipeline vka_gfx_pipeline_wait(vka_shader *const sh[VKA_NSTAGE], const vka_lay
     return gval_use(g);
 }
 VkPipeline vka_gfx_pipeline(vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k) { return vka_gfx_pipeline_wait(sh, lay, k, 0); }
+
+// DM_VK_PIPE_RELEASE (live, default 1; 0 off): under memory pressure (vka_mem.c fb_watch, DM_MEM_FILEBACK_AVAIL_MB) graphics pipelines that prewarm made and no draw has
+// obtained are destroyed, at most max at a time; their map entries stay (released) and a draw that needs one later makes it again from the pipeline cache (gfx_obtain).
+// Never bound, so no command buffer refers to them. Why: Ocarina of Time on the PowerVR (merge build, 02.12.) kept ~3100 pipelines and ~1.5 GB in the driver's heap, half
+// of it in zram, while the game's own memory (what turning the camera reads) was swapped out. After NX2navi's pipe_release (docs/releases/v0.10.0.md)
+int vka_pso_release_unused(int max) {
+    if (!VKA_ENV("DM_VK_PIPE_RELEASE", 1) || max <= 0) return 0;
+    VkPipeline *dead = malloc((size_t)max * sizeof *dead); if (!dead) return 0;
+    int n = 0;
+    pthread_mutex_lock(&g_mu);
+    for (size_t i = 0; i < g_gfx.cap && n < max; i++) {
+        gval *g = g_gfx.e[i].key ? g_gfx.e[i].val : NULL;
+        if (!g || g->used || g->busy || g->linked || g->released || !g->p) continue;
+        dead[n++] = g->p; g->p = VK_NULL_HANDLE; g->released = 1;
+    }
+    g_ngfx -= (uint64_t)n; g_rel_pipes += (uint64_t)n;
+    uint64_t tot = g_rel_pipes, back = g_rel_back;
+    pthread_mutex_unlock(&g_mu);
+    for (int i = 0; i < n; i++) vk.vkDestroyPipeline(V.dev, dead[i], NULL);
+    free(dead);
+    if (n) { static _Atomic int nl; int c = atomic_fetch_add(&nl, 1); if (c < 16 || !(c & 15)) VLOG("pipe release: %d unused prewarmed pipelines destroyed (%llu in all, %llu made again by a draw since; DM_VK_PIPE_RELEASE=0 off)", n, (unsigned long long)tot, (unsigned long long)back); }
+    return n;
+}
 
 // ---------- Compute pipelines ----------
 typedef struct { vka_shader *cs; VkPipelineLayout layout; uint64_t umask, smask; } ckey;   // masks: storage images retyped for integer textures (vka_shader_img_module)

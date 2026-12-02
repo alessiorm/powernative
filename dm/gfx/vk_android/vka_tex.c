@@ -1969,6 +1969,21 @@ static int first_mode(const tex_t *t, const vka_fmt *f, int cpu) {
     free(c);
     return mode;
 }
+// Guest copy release, probe (DM_TEX_RELEASE_PROBE, default 1; 0 off; logs only, changes nothing): Ocarina's profile asks for tex_release 2 (nxnative family, Metal only:
+// nvn_mtl.m rel_mode gives the guest pages of a texture uploaded once back to the system, kid-with-sword-remake Kokiri 7.07 -> 5.2 GB). Before porting it to the replay this
+// counts what it could give back here: whole pages of textures uploaded once (ST_FILL), by pool kind (CPU_NO_ACCESS: level 1; CPU-visible: level 2). Logged every 512th
+static _Atomic uint64_t g_relp_n, g_relp_b[2];
+static void rel_probe(const tex_t *t) {
+    static int on = -1; if (on < 0) on = VKA_ENV("DM_TEX_RELEASE_PROBE", 1) != 0;
+    if (!on || !t->mem || !t->pool || !t->L.size || t->d.samples > 1) return;
+    unsigned pf = 0; int sp = 0; if (!nvn_pool_live(t->pool, &pf, &sp) || sp || (pf & NVN_MEMORY_POOL_FLAGS_VIRTUAL)) return;
+    uintptr_t pg = (uintptr_t)getpagesize(), lo = ((uintptr_t)t->mem + pg - 1) & ~(pg - 1), hi = ((uintptr_t)t->mem + t->L.size) & ~(pg - 1);
+    if (hi <= lo) return;
+    int na = (pf & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) != 0;
+    uint64_t b = atomic_fetch_add(&g_relp_b[na], hi - lo) + (hi - lo), n = atomic_fetch_add(&g_relp_n, 1) + 1;
+    if (n <= 2 || !(n & 511)) VLOG("tex release probe: %llu textures uploaded once, %.1f MiB of whole pages in CPU_NO_ACCESS pools (level 1) and %.1f MiB in CPU-visible ones (level 2) could be given back (DM_TEX_RELEASE_PROBE=0 off)",
+                                   (unsigned long long)n, (na ? b : atomic_load(&g_relp_b[1])) / 1048576.0, (na ? atomic_load(&g_relp_b[0]) : b) / 1048576.0);
+}
 static void img_first_use(vka_img *im, const tex_t *t, VkCommandBuffer cb, int mode) {
     vka_img_barrier(cb, im->img, im->aspect, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
     im->inited = 1;
@@ -1978,7 +1993,7 @@ static void img_first_use(vka_img *im, const tex_t *t, VkCommandBuffer cb, int m
     // (an upload into the upload batch may send it and go on in the next one: vka_up_cur is where it ended; NULL: none could be begun after a GPU hang)
     if (mode == ST_TRACK) { im->track = 1; im->span = nvn_dirty_span(t->mem, t->L.size); upload_tracked(im, t, cb); g_st_up[mode]++; if ((cb = vka_up_cur(cb))) vka_barrier(cb); return; }
     if (mode == ST_SPARSE) { im->vtrack = 1; upload_sparse(im, cb, 1); g_st_up[mode]++; if ((cb = vka_up_cur(cb))) vka_barrier(cb); return; }
-    if (mode == ST_FILL) { upload_fill(im, t, cb); g_st_up[mode]++; if ((cb = vka_up_cur(cb))) vka_barrier(cb); return; }   // the copy before the draw or copy that reads it
+    if (mode == ST_FILL) { upload_fill(im, t, cb); rel_probe(t); g_st_up[mode]++; if ((cb = vka_up_cur(cb))) vka_barrier(cb); return; }   // the copy before the draw or copy that reads it
     g_st_up[ST_ZERO]++;
     VkImageSubresourceRange rg = {im->aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
     if (im->f.kind >= 3) { VkClearDepthStencilValue z = {0, 0}; vk.vkCmdClearDepthStencilImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &rg); }

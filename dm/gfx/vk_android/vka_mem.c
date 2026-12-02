@@ -1716,6 +1716,7 @@ static void *fb_watch(void *arg) {
     for (;;) {
         int64_t av = fb_mem_available_mb(), lim = fb_avail_mb();
         if (av < 0 || av >= lim) { usleep(2000000); continue; }
+        if (vka_pso_release_unused(256) > 0) { usleep(1000000); continue; }   // first what nothing needs (pipelines no draw used, DM_VK_PIPE_RELEASE), then the texture pools
         pthread_mutex_lock(&g_fbdmu);
         int b = -1; for (int i = 0; i < g_fbd_n; i++) if (b < 0 || g_fbd[i].size > g_fbd[b].size) b = i;
         uintptr_t lo = 0; uint64_t size = 0; int left = 0;
