@@ -400,7 +400,7 @@ class Default(unittest.TestCase):
 
     def test_nsp_defaults_follow_the_same_profile_gate(self):
         # Run the NSP script's actual choice block without extracting or building a game.
-        script = (REPO / 'scripts/build_ipa_from_nsp.py').read_text()
+        script = (REPO / 'scripts/build_ipa_from_nsp.py').read_text(encoding='utf-8')
         start = script.index("    gpus = (args.gpu or PSO_GPUS).strip()")
         end = script.index("    ipa_env['DM_PSO_GPUS'] = gpus", start)
         block = '\n'.join(line[4:] for line in script[start:end].splitlines())
