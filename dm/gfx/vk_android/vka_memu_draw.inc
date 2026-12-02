@@ -90,7 +90,7 @@ static void memu_helper(int dist) {
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, dist ? pd : ps);
     vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 3, w);
     g_pd[1].n = 0;   // (another layout's push: the replay's last compute push is forgotten)
-    uint32_t pc[4] = {0, (uint32_t)MB.o.n, MB.cap - (vka_memu_spv_safe ? 1u : 0u), 0};   // (SAFE: the last word is where clamped accesses land, never handed out)
+    uint32_t pc[4] = {0, (uint32_t)MB.o.n, MB.cap - (vka_memu_spv_safe ? 1u : 0u), (uint32_t)vka_memu_spv_safe};   // (SAFE: the last word is where clamped accesses land, never handed out)
     vk.vkCmdPushConstants(g_cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, pc);
     vk.vkCmdDispatch(g_cb, dist ? (uint32_t)MB.o.n : ((uint32_t)MB.o.n + 63) / 64, 1, 1);
 }
@@ -117,6 +117,7 @@ static void memu_bar(int last) {
 static void memu_restart(void) {
     if (MB.fresh || !VKA_ENV("DM_VK_MESH_EMU_RESET", 1)) return;   // (a fresh arena's control words were cleared when it was taken)
     vk.vkCmdFillBuffer(g_cb, MB.ctl, (VkDeviceSize)VKA_MEMU_CTL_COUNTER * 4, 4, 0);
+    vk.vkCmdFillBuffer(g_cb, MB.ctl, (VkDeviceSize)VKA_MEMU_CTL_FOLIAGE * 4, 4, 0);   // (the batch's foliage budget starts whole)
 }
 enum { MEMU_BEGIN, MEMU_ADD, MEMU_SETUP, MEMU_TASK, MEMU_DIST, MEMU_MESH, MEMU_END };
 // Phase MEMU_ADD returns 0 when the look-ahead stops before this draw (bars: the game barriers the look-ahead crossed before it; its shaders are not hoistable), else 1
@@ -153,6 +154,7 @@ int vka_memu_batch(int phase, const vka_dstate *d, const p_draw *dw, const uint8
         c5[5] = E->mcs; if (!vka_layout_of(c5, 1, &E->ml) || !(E->mp = vka_cs_pipeline(E->mcs, &E->ml))) return 1;
         if (ts) { c5[5] = E->tcs; if (!vka_layout_of(c5, 1, &E->tl) || !(E->tp = vka_cs_pipeline(E->tcs, &E->tl))) return 1; }
         vka_memu_rec_mesh(&mi->L, r);
+        r[VKA_MEMU_R_FOLW] = vka_memu_foliage_words(&mi->L, MB.cap);
         r[VKA_MEMU_R_FLAGS] |= ts ? VKA_MEMU_F_TASK : 0; r[VKA_MEMU_R_WT] = ts ? ti->L.payload_words : 0;
         r[VKA_MEMU_R_MAXG] = V.cs_groups < 65535 ? V.cs_groups : 65535;
         if (dw->ind) {   // {count, first}, as the GPU holds it now

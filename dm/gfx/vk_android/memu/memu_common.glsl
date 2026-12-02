@@ -6,11 +6,21 @@
 layout(std430, binding = 0) buffer Rec { uint r[]; };
 layout(std430, binding = 1) buffer Ctl { uint ctl[]; };
 layout(std430, binding = 2) buffer Arena { uint a[]; };
-layout(push_constant) uniform P { uint first, n, cap, pad; } pc;   // the batch's first record, its records, the arena's words
+layout(push_constant) uniform P { uint first, n, cap, safe; } pc;   // the batch's first record, its records, the arena's words, DM_VK_MESH_EMU_SAFE
 
 // words arena words aligned to align, or ~0 when the arena has no room (the counter keeps growing past it: the host reads how much the submission wanted)
 uint alloc(uint words, uint align) {
     uint want = words + align - 1u;
+    if (pc.safe != 0u) {   // SAFE: the counter only grows by what fits (compare and swap, at most 64 tries): it never wraps past 32 bits; the asked room saturates
+        uint b = ctl[VKA_MEMU_CTL_COUNTER];
+        for (int k = 0; k < 64; k++) {
+            if (b > pc.cap || want > pc.cap - b) { atomicMax(ctl[VKA_MEMU_CTL_ASKED], b > 0xffffffffu - want ? 0xffffffffu : b + want); return 0xffffffffu; }
+            uint o = atomicCompSwap(ctl[VKA_MEMU_CTL_COUNTER], b, b + want);
+            if (o == b) { atomicMax(ctl[VKA_MEMU_CTL_ASKED], b + want); return (b + align - 1u) / align * align; }
+            b = o;
+        }
+        return 0xffffffffu;
+    }
     uint b = atomicAdd(ctl[VKA_MEMU_CTL_COUNTER], want);
     atomicMax(ctl[VKA_MEMU_CTL_ASKED], b + want);
     uint o = (b + align - 1u) / align * align;
@@ -22,6 +32,12 @@ void place(uint R, uint want) {
     r[R + VKA_MEMU_R_WANT] = want;
     uint per = (flags & VKA_MEMU_F_INTERLEAVED) != 0u ? vs : vs + ps;
     uint total = min(want, pc.cap / max(per, 1u)), vb = 0u, pb = 0u;   // (total x words stays within 32 bits)
+    uint fw = r[R + VKA_MEMU_R_FOLW];
+    if (fw != 0u && total != 0u) {   // the batch's foliage budget: what is left of it, never past it (taken before the arena, so foliage leaves the rest of the arena alone)
+        uint use = total * max(per, 1u), b = ctl[VKA_MEMU_CTL_FOLIAGE];
+        if (b < fw) b = atomicAdd(ctl[VKA_MEMU_CTL_FOLIAGE], use);
+        total = b >= fw ? 0u : min(total, (fw - b) / max(per, 1u));
+    }
     if ((flags & VKA_MEMU_F_INTERLEAVED) != 0u) {
         vb = total != 0u ? alloc(total * vs, vs) : 0u;
         pb = vb + r[R + VKA_MEMU_R_MAXV] * vw;

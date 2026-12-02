@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Compiles the mesh emulation's helper passes (memu_setup.comp, memu_dist.comp: GLSL written for vka_memu_abi.h, not game code) to SPIR-V 1.3 with glslangValidator and
 # writes them as word arrays into ../vka_memu_helpers_spv.h, which vka_memu.c includes. Run it after changing a pass or vka_memu_abi.h; needs glslangValidator and spirv-val
-import os, struct, subprocess, sys, tempfile
+import os, shutil, struct, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SHADERS = [("memu_setup.comp", "SPV_MEMU_SETUP"), ("memu_dist.comp", "SPV_MEMU_DIST")]
@@ -12,8 +12,11 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         for src, name in SHADERS:
             spv = os.path.join(tmp, src + ".spv")
-            subprocess.run(["glslangValidator", "-V", "--target-env", "vulkan1.1", "-g0", "-o", spv, os.path.join(HERE, src)], check=True, stdout=subprocess.DEVNULL)
-            subprocess.run(["spirv-val", "--target-env", "vulkan1.1", spv], check=True)
+            if shutil.which("glslangValidator"):
+                subprocess.run(["glslangValidator", "-V", "--target-env", "vulkan1.1", "-g0", "-o", spv, os.path.join(HERE, src)], check=True, stdout=subprocess.DEVNULL)
+            else:   # (the NDK's glslc: GLSLC=<path> or on PATH)
+                subprocess.run([os.environ.get("GLSLC", "glslc"), "--target-env=vulkan1.1", "-o", spv, os.path.join(HERE, src)], check=True)
+            subprocess.run([os.environ.get("SPIRV_VAL", "spirv-val"), "--target-env", "vulkan1.1", spv], check=True)
             data = open(spv, "rb").read()
             words = struct.unpack("<%dI" % (len(data) // 4), data)
             out.append("static const uint32_t %s[%d] = {" % (name, len(words)))

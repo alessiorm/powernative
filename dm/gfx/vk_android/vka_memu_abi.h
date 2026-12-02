@@ -40,6 +40,7 @@
 #define VKA_MEMU_R_VBASE 25       // out: arena word of the vertex region (a multiple of VW; of VSTRIDE for an interleaved draw)
 #define VKA_MEMU_R_PBASE 26       // out: arena word of the primitive region (an indexed draw's index buffer: firstIndex)
 #define VKA_MEMU_R_WANT 27        // out: mesh workgroups asked for, before the arena's room cut them
+#define VKA_MEMU_R_FOLW 28        // in: the batch's foliage budget in arena words, shared by every record that has it (0: none; DM_VK_MESH_EMU_FOLIAGE_MB)
 
 #define VKA_MEMU_F_TASK 1         // a task program runs first (its mesh workgroups found by the distribution pass)
 #define VKA_MEMU_F_INDEXED 2      // indexed triangles: the vertex and index regions apart, the indices the arena's vertex numbers (VBASE / VW + workgroup x MAXV + v)
@@ -47,6 +48,7 @@
 
 #define VKA_MEMU_CTL_COUNTER 0    // control buffer words: the arena words handed out in this batch (cleared before each batch; DM_VK_MESH_EMU_RESET=0: in this submission)
 #define VKA_MEMU_CTL_ASKED 1      // the most the counter would have reached in this submission (the room asked for)
+#define VKA_MEMU_CTL_FOLIAGE 2    // arena words the batch's foliage records took (cleared with the counter; VKA_MEMU_R_FOLW)
 
 // Set 0 bindings of the converted modules and of the generated vertex shaders: past every stage range the library uses (compute takes range 0, task 1, mesh 0)
 #define VKA_MEMU_ARENA_BINDING 382

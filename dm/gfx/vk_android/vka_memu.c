@@ -25,6 +25,14 @@ int vka_memu_model_only(const vka_memu_layout *L) {
     static int on = -1; if (on < 0) on = VKA_ENV("DM_VK_MESH_EMU_MODEL_ONLY", 0) != 0;
     return on && !(L->max_v == 64 && L->max_p == 126 && L->threads == 32);
 }
+// DM_VK_MESH_EMU_FOLIAGE_MB=<MiB> (live; default 0: none): the most arena one batch's foliage mesh draws take, together (every mesh layout but the model meshlets of
+// vka_memu_model_only: Ocarina of Time's Foliage and AglShader mesh shaders). A draw past it gets what is left, then none (memu_common.glsl place): grass thins out
+// instead of taking the arena from the rest. At most the arena less one word. 0 = no limit, as before
+uint32_t vka_memu_foliage_words(const vka_memu_layout *L, uint32_t cap) {
+    if (L->max_v == 64 && L->max_p == 126 && L->threads == 32) return 0;
+    uint64_t w = (uint64_t)VKA_ENV("DM_VK_MESH_EMU_FOLIAGE_MB", 0) << 18;
+    return !w ? 0 : w < cap ? (uint32_t)w : cap > 1 ? cap - 1 : 1;
+}
 extern uint64_t vka_memu_n_cross, vka_memu_n_dropped, vka_memu_n_nbar;   // vka_memu_draw.inc
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static const char *stage_name(int st) { return st == DMSH_VK_STAGE_TS ? "task" : "mesh"; }

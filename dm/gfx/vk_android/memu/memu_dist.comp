@@ -17,7 +17,7 @@ void main() {
         s[l] = c; barrier();
         for (uint o = 1u; o < 64u; o <<= 1) { uint v = l >= o ? s[l - o] : 0u; barrier(); s[l] += v; barrier(); }
         if (i < nt) a[cb + i] = run + s[l] - c;
-        run += s[63]; barrier();
+        run = pc.safe != 0u && run > 0xffffffffu - s[63] ? 0xffffffffu : run + s[63]; barrier();   // (SAFE: saturates, Lichii dfe2324cf)
     }
     if (l == 0u) place(R, run);
 }

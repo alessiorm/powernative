@@ -50,7 +50,8 @@ enum { OpArrayLength = 68 };
 // DM_VK_MESH_EMU_SAFE (vka_dev.c sets it before the first module): every arena store of a compute form and every arena load of a vertex shader is clamped to the
 // arena's last word, which the helper passes never hand out (vka_memu_draw.inc memu_helper: the cap one word short). The device runs without robustBufferAccess, so an
 // address past the arena (a wrong index, a count that wrapped) is a write or read outside the buffer: on PowerVR the suspect of the GPU hangs of 29.11. / 02.12.
-// It also clamps a task workgroup's mesh workgroup count to 65535 (Lichii f88912be1), so the distribution's prefix sum of up to 65535 tasks stays within 32 bits
+// It also clamps a task workgroup's mesh workgroup count to 65535 (Lichii f88912be1), so the distribution's prefix sum of up to 65535 tasks stays within 32 bits; the
+// helper passes saturate their counters under it too (memu_common.glsl alloc, memu_dist.comp: the push constant's safe word)
 int vka_memu_spv_safe;
 
 // ---------- Words out ----------
@@ -503,7 +504,7 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
     }
     // The record word k of this draw: its pointer
     #define RECW(f, rb, k) chain2((f), p_sb_u32, recs, c0, op2((f), OpIAdd, B.t_u32, (rb), cu(&B, (k))))
-    #define AREA(f, a) chain2((f), p_sb_u32, arena, c0, (a))
+    #define AREA(f, a) chain2((f), p_sb_u32, arena, c0, vka_memu_spv_safe ? arena_clamp((f), B.t_u32, B.t_bool, arena, c1, (a)) : (a))   // (SAFE: the task payloads, counts, offsets)
     {   // The entry point: which workgroup of the draw this is, its record; past the draw's count it returns
         fn_t f = {&B, &O};
         INS(&O, OpFunction, B.t_void, emu_main, 0, t_fnv); label(&f);
