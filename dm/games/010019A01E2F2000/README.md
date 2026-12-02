@@ -35,4 +35,5 @@ The Thor booted the exact Switch 2 Edition snapshot at about 60 fps on the syste
 
 ## Found on this game
 
+- [Range reads for RFRM packs in packed dumps](../../../docs/reference/memory.md#trinity-shader-scans-materialized-the-entire-archive-android).
 - [A large shader split exhausts Android's memory mappings](../../../docs/reference/packing.md#a-large-shader-split-exhausts-androids-memory-mappings) occurred during a cold scan of the Switch 2 Edition on the Thor. The process had 63,157 mappings against a limit of 65,530 while system RAM was still available. With the allocator change, the complete extraction used about 342 mappings during the scan.

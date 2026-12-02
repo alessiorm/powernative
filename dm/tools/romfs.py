@@ -7,6 +7,7 @@ android/NUP.md). Ordinary paths retain their normal behavior, including writes t
 generated outputs.
 """
 import builtins
+import contextlib
 import errno
 import fnmatch
 import functools
@@ -17,6 +18,8 @@ from pathlib import Path as _Path
 import stat as _stat
 import struct
 import sys
+import shutil
+import tempfile
 from types import SimpleNamespace
 sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import nup as _nup
@@ -301,7 +304,29 @@ class _OS:
 os = _OS()
 
 
-class _Map:
+class _ByteSearch:
+    def __contains__(self, value): return self.find(value) >= 0
+
+    def startswith(self, value, start=0, end=None):
+        length = len(self)
+        if start > length: return False
+        start, end, _ = slice(start, end).indices(length)
+        if isinstance(value, tuple): return any(self.startswith(prefix, start, end) for prefix in value)
+        return end - start >= len(value) and self[start:start + len(value)] == value
+
+    def endswith(self, value, start=0, end=None):
+        length = len(self)
+        if start > length: return False
+        start, end, _ = slice(start, end).indices(length)
+        if isinstance(value, tuple): return any(self.endswith(suffix, start, end) for suffix in value)
+        return end - start >= len(value) and self[end - len(value):end] == value
+
+
+class _WholeMap(_ByteSearch, _mmap.mmap):
+    """A native buffer with bytes-style searches, including on Python before PEP 688."""
+
+
+class _Map(_ByteSearch):
     """mmap-compatible bounded buffer. Python 3.12's buffer protocol keeps archive parsing zero-copy."""
     def __init__(self, fd, start, length):
         self.length, self.pos = length, 0
@@ -313,7 +338,6 @@ class _Map:
     def __getitem__(self, key):
         value = self.view[key]
         return value.tobytes() if isinstance(key, slice) else value
-    def __contains__(self, value): return self.find(value) >= 0
     def find(self, value, start=0, end=None):
         a, b, _ = slice(start, end).indices(self.length)
         found = self.mapping.find(value, self.delta + a, self.delta + b)
@@ -351,6 +375,131 @@ class _Mmap:
         return _Map(fd, start + offset, length or size - offset)
     def __getattr__(self, name): return getattr(_mmap, name)
 mmap = _Mmap()
+
+
+class ArchiveReader:
+    """Random reads of clip-relative bytes from a seekable archive stream."""
+    def __init__(self, stream):
+        self.stream = stream
+        self.length = stream.seek(0, 2)
+
+    def __len__(self): return self.length
+
+    def read(self, offset, size):
+        if offset < 0 or size < 0 or offset + size > self.length:
+            raise struct.error(f'archive range at {offset:#x} ({size} bytes) exceeds the file')
+        self.stream.seek(offset)
+        data = self.stream.read(size)
+        if len(data) != size: raise struct.error(f'archive cut off at {offset:#x} (expected {size} bytes)')
+        return data
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            start, end, step = index.indices(self.length)
+            if step != 1: raise ValueError('archive slices must be contiguous')
+            return self.read(start, max(0, end - start))
+        if index < 0: index += self.length
+        if not 0 <= index < self.length: raise IndexError(index)
+        return self.read(index, 1)[0]
+
+    def find(self, needle, start=0, end=None):
+        start, end, _ = slice(start, end).indices(self.length)
+        while start < end:
+            chunk = self.read(start, min((1 << 20) + len(needle) - 1, end - start))
+            found = chunk.find(needle)
+            if found >= 0: return start + found
+            start += 1 << 20
+        return -1
+
+    def search(self, pattern, width, start, end):
+        """Return the absolute start of the first match of a bounded-width pattern."""
+        end = min(end, self.length)
+        chunk_size = 64 << 10
+        while start < end:
+            data = self.read(start, min(chunk_size + width - 1, end - start))
+            if match := pattern.search(data): return start + match.start()
+            start += chunk_size
+        return -1
+
+
+def unpack_from(fmt, data, offset=0):
+    if isinstance(data, ArchiveReader):
+        parser = fmt if isinstance(fmt, struct.Struct) else struct.Struct(fmt)
+        return parser.unpack(data.read(offset, parser.size))
+    if isinstance(fmt, struct.Struct): return fmt.unpack_from(data, offset)
+    return struct.unpack_from(fmt, data, offset)
+
+
+_archive_scope = None
+
+
+@contextlib.contextmanager
+def archive_reads():
+    """Keep the one active sequentially compressed archive open between its batches."""
+    global _archive_scope
+    old, _archive_scope = _archive_scope, {}
+    try:
+        yield
+    finally:
+        try:
+            for stream in _archive_scope.values(): stream.close()
+        finally:
+            _archive_scope = old
+
+
+def sequential_archive(path):
+    resolved = _resolve(path)
+    if resolved is None: return False
+    view, rel = resolved
+    if not isinstance(view, _NupView) or not isinstance(view.nup, _nup.Nup): return False
+    length, _, _, _, codec = view.nup.record(view.find(rel))
+    return codec == _nup.ZSTD and length > _nup.SMALL
+
+
+@contextlib.contextmanager
+def archive_reader(path):
+    """Read ranges directly. Spool a large single-frame NUP entry once for consecutive jobs."""
+    if not sequential_archive(path):
+        with open(path, 'rb') as stream:
+            yield ArchiveReader(stream)
+        return
+    stream = _archive_scope.get(path) if _archive_scope is not None else None
+    if stream is None:
+        if _archive_scope:
+            _archive_scope.popitem()[1].close()
+        stream = open(path, 'rb')
+        try:
+            stream.fileno()   # subsequent reads use the raw stream's unlinked temporary file
+            if _archive_scope is not None: _archive_scope[path] = stream
+        except BaseException:
+            stream.close()
+            raise
+    try:
+        yield ArchiveReader(stream)
+    finally:
+        if _archive_scope is None: stream.close()
+
+
+@contextlib.contextmanager
+def mapped_blob(stream):
+    """Provide a bytes-like search buffer for readers that need regexes over the full input."""
+    size = stream.seek(0, 2)
+    if not size:
+        yield b''
+        return
+    fd = stream.fileno()
+    start, length = _fd_ranges.get(fd, (0, size))
+    if not start:
+        with _WholeMap(fd, length, access=_mmap.ACCESS_READ) as data: yield data
+    elif sys.version_info >= (3, 12):
+        with _Map(fd, start, length) as data: yield data
+    else:
+        # A nonzero archive offset needs a bounded buffer view, unavailable before Python 3.12.
+        with tempfile.TemporaryFile() as copy:
+            stream.seek(0)
+            shutil.copyfileobj(stream, copy, 1 << 20)
+            copy.flush()
+            with _WholeMap(copy.fileno(), length, access=_mmap.ACCESS_READ) as data: yield data
 
 
 if __name__ == '__main__':

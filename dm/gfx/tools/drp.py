@@ -20,6 +20,7 @@ worker (dm/third_party/ooz's unoodle, DM_OODLE_OOZ), so this file carries no Ood
 Usage: the shader split takes entries() (its shaders); no other tool reads the format yet.
 PEANUTS(upstream-candidate): a Peanuts Native reader (Banana Native has none for this title)."""
 import struct, sys, zlib
+from romfs import unpack_from
 
 MAGIC = 0x7F0E5359           # Crc32("DRPF")
 CHECK_MAGIC = 0xC65753E8     # Crc32("fhdr"): a header whose content-handling word is this is not encrypted
@@ -78,8 +79,8 @@ def entries(d, label, oodle):
     as they are), a few hundred kilobytes at a time however big the file is"""
     def bad(why): sys.exit(f'[RED] {label}: {why}')
     if len(d) & 3 or len(d) < 0x94: bad(f'{len(d):#x} bytes: not whole words, or short of the {0x94:#x} bytes a DRPF header takes')
-    if (magic := struct.unpack_from('<I', d, 0)[0]) != MAGIC: bad(f'magic {magic:08x}, not DRPF ({MAGIC:08x})')
-    seed = struct.unpack_from('<I', d, 4)[0]
+    if (magic := unpack_from('<I', d, 0)[0]) != MAGIC: bad(f'magic {magic:08x}, not DRPF ({MAGIC:08x})')
+    seed = unpack_from('<I', d, 4)[0]
     table = bytes(d[0x14:0x94])
     head = bytearray(d[:0x94])
     enc = struct.unpack_from('<I', head, 8)[0] != CHECK_MAGIC
@@ -92,7 +93,7 @@ def entries(d, label, oodle):
     at = 0x94
     for i in range(count):
         if at + 0x20 > len(d): bad(f'entry {i} at {at:#x} has no room for its header (the archive is {len(d):#x} bytes)')
-        cseed = struct.unpack_from('<I', d, at)[0]
+        cseed = unpack_from('<I', d, at)[0]
         c = bytearray(d[at:at + 0x400])   # the chunk header and the name it carries (the body's length is inside the encryption); the body is appended once the header says where it ends
         st = rng_state(cseed, table)
         cv = memoryview(c).cast('I')
