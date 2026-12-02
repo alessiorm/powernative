@@ -49,6 +49,14 @@ Open: the cause; the crash is worked around ([GitHub issue #712](https://github.
 - From a fresh save (`DM_KBD=<name>` answers the name): A at the language screen (about 70 s after start with the archive opening and the first shaders), A presses through Arceus's questions and the name, the fall through the rift, waking on the beach, Professor Laventon and the three Pokémon, then the player walks (`LUp`, `LRight`).
 - The route checked on the Mac: language, name, the opening, the beach with Laventon, Cyndaquil, Rowlet and Oshawott, and a walk through the grass toward the first marker. The game had not saved yet, so there is no reference save.
 
+## Android character rendering
+
+- **Resolved by the Vulkan transform feedback port (1.1.1, AYN Thor):** the player model was absent in the Galaxy Team quarters with all 12,851 shader modules loaded. In the same room and with the same save and shader library, Turnip v27.0.0-R3 and Qualcomm’s system driver each captured four draws of vertex shader `3374449f919e50db` into buffers with strides 12, 4 and 4 bytes, and the player model appeared at 30 fps on both drivers. See [Transform feedback captured by a vertex entry point](../../../docs/reference/rendering.md#transform-feedback-captured-by-a-vertex-entry-point).
+
+## Android command memory
+
+- **Resolved on Android (1.1.1, AYN Thor):** the Galaxy Team quarters reached the 1 GiB command-memory cap after 4,096 loans in about 57 seconds. With command-memory reclaim restored, the same room stayed at 132 segments (33 MiB) after the old crash point on Turnip v27.0.0-R3 and Qualcomm’s system driver. See [A recording that runs short before it writes into the game’s memory](../../../docs/reference/nvn-objects.md#a-recording-that-runs-short-before-it-writes-into-the-games-memory).
+
 ## Found on this game
 
 General changes first needed here; each applies to every game:
