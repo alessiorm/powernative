@@ -16,7 +16,7 @@ import java.util.Random;
  * and Pack's DM_ROMFS and DM_AOC_DIR links for a .nup game and a folder game. Compiled with Nup.java, Zstd.java, Pack.java, Profile.java and a stub BuildConfig
  * (NX_PROFILES, NX_DMSH_VK_CHAIN). The fixtures are made by dm/tools/nup_pack.py, a second implementation written from the spec:
  * <ul>
- * <li>{@code <repo> <scratch folder> [<python with zstandard>]}: makes a small dump folder in the scratch folder, packs it raw (python3 -I nup_pack.py --raw; -Dnx.test.python=&lt;python&gt; names another)
+ * <li>{@code <repo> <scratch folder> [<python with zstandard>]}: makes a small dump folder in the scratch folder, packs it raw (python3 nup_pack.py --raw; -Dnx.test.python=&lt;python&gt; names another)
  *     and, given that python, with zstd too, then every case; prints "ok <n>" and exits 0, or the first failure and exits 1</li>
  * <li>{@code real <file.nup> <dump folder>}: reads a real .nup made from that dump folder (read only): its packages, each exefs file of each package whole
  *     (checked against the folder's file and its SHA-256) and the first files of each RomFS</li>
@@ -98,7 +98,7 @@ public final class NupJvmTest {
     }
 
     static File pack(File repo, File dumpDir, File out, String python, boolean raw, String... more) throws IOException, InterruptedException {
-        List<String> cmd = new ArrayList<>(List.of(python, "-I", new File(repo, "dm/tools/nup_pack.py").getPath(), dumpDir.getPath(), out.getPath()));
+        List<String> cmd = new ArrayList<>(List.of(python, "-E", "-P", new File(repo, "dm/tools/nup_pack.py").getPath(), dumpDir.getPath(), out.getPath()));
         if (raw) cmd.add("--raw");
         cmd.addAll(List.of(more));
         Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();

@@ -311,7 +311,7 @@ def host_rows(builds):   # {build ID: [(file, line, what)]}: rows and checks of 
     out = {}
     for p in host_files():
         table = None
-        for n, line in enumerate(p.read_text(errors='replace').split('\n'), 1):
+        for n, line in enumerate(p.read_text(encoding='utf-8', errors='replace').split('\n'), 1):
             m = re.search(r'\b(k_\w+)\s*\[\]\s*=', line)
             if m: table = m.group(1)
             if line.lstrip().startswith('}'): table = None
@@ -329,7 +329,7 @@ def host_rows(builds):   # {build ID: [(file, line, what)]}: rows and checks of 
 def shader_rules():   # (file, line, comment) of translator rules keyed by a shader's code hash (64-hex literals in the C# tools)
     out = []
     for p in sorted((REPO / 'dm/gfx/tools').rglob('*.cs')):
-        lines = p.read_text(errors='replace').split('\n')
+        lines = p.read_text(encoding='utf-8', errors='replace').split('\n')
         for n, line in enumerate(lines, 1):
             if not re.search(r'"[0-9A-Fa-f]{64}"', line): continue
             k = n - 1
@@ -373,7 +373,7 @@ def page():
     gs.sort(key=lambda g: name(g).casefold()); builds = build_rows(gs); host = host_rows(builds)
     files = {p.parent.name: p for p in sorted((REPO / 'dm/games').glob('*/patches.py'))}
     mods = {gid: load(p, n) for n, (gid, p) in enumerate(files.items())}
-    sdk = load(SDK, 'sdk'); sdk_text = SDK.read_text()
+    sdk = load(SDK, 'sdk'); sdk_text = SDK.read_text(encoding='utf-8')
     host_games = {}
     for bid, rows in host.items():
         for g, _, _ in builds.get(bid, []): host_games.setdefault(g.id, set()).add(bid)
@@ -394,7 +394,7 @@ def page():
     for g in gs:
         m = mods.get(g.id)
         if not m and g.id not in host_games: continue
-        text = files[g.id].read_text() if m else ''
+        text = files[g.id].read_text(encoding='utf-8') if m else ''
         cuts, obs, fs, st, mc, mfs, mst, caps = (getattr(m, k, {}) for k in ('CUTS', 'OBS', 'FRAME_STEP', 'STUBS', 'MATCH_CUTS', 'MATCH_FRAME_STEP', 'MATCH_STUBS', 'CAPABILITIES'))
         bids = list(dict.fromkeys([*cuts, *obs, *fs, *st, *caps, *sorted(host_games.get(g.id, ()))]))
         n_fs = 0; lines = [f'### {name(g)}', '', f'{note(g)}, `{g.id}`' + (f', {link(files[g.id])}' if m else '') + '.', '']
@@ -560,8 +560,8 @@ def slug(h):
 if __name__ == '__main__':
     text = page()
     if '--check' in sys.argv[1:]:
-        if OUT.read_text() != text: sys.exit(f'{rel(OUT)} is out of date: run dm/tools/docs_patches.py')
+        if OUT.read_bytes() != text.encode('utf-8'): sys.exit(f'{rel(OUT)} is out of date: run dm/tools/docs_patches.py')
         print(f'{rel(OUT)} is current')
     else:
-        OUT.write_text(text)
+        OUT.write_bytes(text.encode('utf-8'))
         print(f'{rel(OUT)}: {text.count("### ")} games')

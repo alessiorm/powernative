@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 # scripts/regress.py: the parts that need no game, GPU or git revision: the MSL interface reader (GitHub issue #283), the [RED] normalization, the routes, and the comparisons
-import importlib.util, json, tempfile, unittest
+import importlib.util, json, sys, tempfile, unittest
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[3]
-spec = importlib.util.spec_from_file_location('regress', REPO / 'scripts/regress.py')
-assert spec is not None and spec.loader is not None
-regress = importlib.util.module_from_spec(spec); spec.loader.exec_module(regress)
+if sys.platform == 'darwin':
+    spec = importlib.util.spec_from_file_location('regress', REPO / 'scripts/regress.py')
+    assert spec is not None and spec.loader is not None
+    regress = importlib.util.module_from_spec(spec); spec.loader.exec_module(regress)
+
+
+def setUpModule():
+    if sys.platform != 'darwin':
+        raise unittest.SkipTest('requires the macOS regression harness')
 
 VS = '''struct main0_out
 {

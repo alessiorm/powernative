@@ -1800,7 +1800,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             int message = R.string.game_amiibo_bad_file;
             try (java.io.InputStream input = getContentResolver().openInputStream(uri)) {
                 if (input != null) {
-                    byte[] tag = input.readNBytes(4097);
+                    byte[] tag = Streams.readUpTo(input, 4097);
                     if (tag.length <= 4096) {
                         int result = Native.amiiboScan(tag);
                         if (result > 0) message = R.string.game_amiibo_scanned;

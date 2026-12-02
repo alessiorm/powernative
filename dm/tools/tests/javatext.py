@@ -47,6 +47,13 @@ def _read(self, *a, **k):
     return text
 
 
+def build_config(directory):
+    """Write the profile constant that Gradle supplies to the launcher."""
+    config = directory / 'BuildConfig.java'
+    config.write_text('package dev.nxnative.android;\nfinal class BuildConfig { static final String NX_PROFILES = ""; }\n', encoding='utf-8')
+    return config
+
+
 def install():
     """Makes Path.read_text show the English of the launcher's Java source; a test module calls it in setUpModule and uninstall() in tearDownModule,
     so tests that read the raw source (ui_strings, the pad panel's R.array check) do not depend on the order the modules run in"""

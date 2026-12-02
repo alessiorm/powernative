@@ -1516,4 +1516,19 @@
         <item quantity="many">%1$d arquivos copiados.</item>
         <item quantity="other">%1$d arquivos copiados.</item>
     </plurals>
+    <string name="game_mod_shaders_play_without">Jogar sem os shaders dos mods</string>
+    <string name="game_mod_shaders_preparing">Preparando shaders dos mods</string>
+    <string name="game_mod_shaders_preparing_note">Os shaders dos mods ativados são compilados antes de iniciar o jogo.</string>
+    <string name="game_mod_shaders_unavailable">Não foi possível preparar os shaders dos mods. O jogo iniciará com os shaders disponíveis.</string>
+    <string name="prepare_added_to_queue">Adicionado à fila de preparação.</string>
+    <string name="prepare_decoder_failed">O decodificador do jogo não conseguiu extrair alguns arquivos de shaders. Toque em Tentar novamente. Veja o erro do decodificador em Detalhes.</string>
+    <string name="prepare_survey">Análise de compatibilidade</string>
+    <string name="prepare_survey_busy">Feche o jogo em execução ou aguarde o fim da preparação e tente novamente.</string>
+    <string name="prepare_survey_detail">Salve um perfil provisório junto aos arquivos do jogo.</string>
+    <string name="prepare_survey_done">Análise de compatibilidade concluída</string>
+    <string name="prepare_survey_failed">Análise de compatibilidade interrompida</string>
+    <string name="prepare_survey_profile_build">Antes de iniciar o jogo, é preciso compilar e testar um host com este perfil provisório.</string>
+    <string name="prepare_survey_running">Lendo os arquivos do jogo…</string>
+    <string name="prepare_tool_stalled">A ferramenta de preparação parou de progredir.</string>
+    <string name="prepare_step_log_detail">Consulte o log da etapa para ver os detalhes.</string>
 </resources>

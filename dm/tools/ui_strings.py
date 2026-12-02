@@ -186,7 +186,7 @@ def inventory():
         for p in sorted(root.rglob('*.java')):
             hits = scan(p)
             if hits:
-                res[str(p.relative_to(REPO / 'android/app/src'))] = hits
+                res[p.relative_to(REPO / 'android/app/src').as_posix()] = hits
     return res
 
 

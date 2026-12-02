@@ -21,6 +21,7 @@ spec = importlib.util.spec_from_file_location('build_ipa_from_nsp', REPO / 'scri
 nsp = importlib.util.module_from_spec(spec); spec.loader.exec_module(nsp)
 
 
+@unittest.skipUnless(sys.platform == 'darwin', 'requires macOS APFS detection and clone support')
 class PackIpa(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory(); self.addCleanup(self.tmpdir.cleanup)

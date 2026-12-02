@@ -202,7 +202,8 @@ class Build(unittest.TestCase):
                 self.assertEqual(len(self.calls), before, 'chain-only move must not invoke metal-tt')
                 self.assertEqual((archive.stat().st_ino, archive.stat().st_mtime_ns, archive.read_bytes()), identity)
                 self.assertEqual((self.out / 'prebuilt.tsv').read_text(), po.stamp(chain, True, (self.prof / 'shader_pairs.tsv').read_bytes()))
-                self.assertIn(str(moved), (self.work / 'bases.mtl4-json').read_text())
+                config = json.loads((self.work / 'bases.mtl4-json').read_text())
+                self.assertEqual({Path(lib['path']).parent for lib in config['libraries']}, {moved.resolve()})
 
     def test_metadata_only_changes_reuse_but_refresh_runtime_lists(self):
         self.main()
@@ -302,7 +303,7 @@ class Build(unittest.TestCase):
         self.assertEqual(len(self.calls), before)
         self.assertEqual(list(self.out.glob('*.mtl4a')), [])
         self.assertEqual((self.out / 'rest_pairs.tsv').read_text(), 'v\tc\n')
-        self.assertEqual((self.out / 'prebuilt.tsv').read_text(), po.stamp(CHAIN, True, b'v\tc\n'))
+        self.assertEqual((self.out / 'prebuilt.tsv').read_text(), po.stamp(CHAIN, True, (self.prof / 'shader_pairs.tsv').read_bytes()))
         self.assertIn('bases\t0\n', (self.out / 'archive.tsv').read_text())
 
     def test_no_pairs_builds_nothing(self):   # GitHub issue #338: a header-only shader_pairs.tsv is nothing to build, not an error
@@ -376,6 +377,7 @@ class Default(unittest.TestCase):
                     ((gid, subprocess.run(['bash', '-c', self.lines() + '\necho "$P4 $GPUS"'], env=dict(e, GAME=gid),
                                           capture_output=True, text=True)) for gid in profile)}
 
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('bash'), 'requires the POSIX iOS packaging shell')
     def test_by_profile(self):
         games = {'0100000000F0F000': 'title_id\t0100000000F0F000\npso_mtl4\ton\n',
                  '0100000000F0F001': 'title_id\t0100000000F0F001\n',
@@ -398,7 +400,7 @@ class Default(unittest.TestCase):
 
     def test_nsp_defaults_follow_the_same_profile_gate(self):
         # Run the NSP script's actual choice block without extracting or building a game.
-        script = (REPO / 'scripts/build_ipa_from_nsp.py').read_text()
+        script = (REPO / 'scripts/build_ipa_from_nsp.py').read_text(encoding='utf-8')
         start = script.index("    gpus = (args.gpu or PSO_GPUS).strip()")
         end = script.index("    ipa_env['DM_PSO_GPUS'] = gpus", start)
         block = '\n'.join(line[4:] for line in script[start:end].splitlines())

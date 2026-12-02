@@ -338,7 +338,7 @@ final class BcatImport {
         boolean exists = bundle.isFile();
         if (exists) {
             try (InputStream in = Files.newInputStream(bundle.toPath())) {
-                for (byte[] data; (data = in.readNBytes(format.size)).length != 0; ) {
+                for (byte[] data; (data = Streams.readUpTo(in, format.size)).length != 0; ) {
                     if (!format.matches(data)) throw new IOException("Invalid Z-A wonder card in " + format.bundle);
                     cards.remove(ByteBuffer.wrap(data));
                 }
@@ -363,7 +363,7 @@ final class BcatImport {
         for (File card : cards) {
             if (card.length() == 0) throw new IOException("Empty wonder card file " + card.getName());
             try (InputStream in = Files.newInputStream(card.toPath())) {
-                for (byte[] data; (data = in.readNBytes(format.size)).length != 0; ) {
+                for (byte[] data; (data = Streams.readUpTo(in, format.size)).length != 0; ) {
                     if (!format.matches(data)) throw new IOException("Invalid " + format.extension + " wonder card in " + card.getName());
                     if (!payloads.add(ByteBuffer.wrap(data))) continue;
                     if (format == GiftFormat.LGPE && payloads.size() > 1)

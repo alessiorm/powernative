@@ -49,11 +49,20 @@ class EncoderWait(unittest.TestCase):
         #include <time.h>
         #include <unistd.h>
         typedef void *VkCommandBuffer;
-        enum { E_WRAP = 0, E_CALL = 1 };
+        enum { E_WRAP = 0, E_CALL = 1, E_N };
         #define VRED(...) do { fprintf(stderr, __VA_ARGS__); abort(); } while (0)
         static void vka_perf_thread(int nice) { (void)nice; }
+        static void vka_fp_host(const char *thread) { (void)thread; }
+        static void dm_fault_explain_register(void (*callback)(void *)) { (void)callback; }
+        static void crash_note(void *addr) { (void)addr; }
         '''
         driver = r'''
+        static _Atomic int g_enc_tid;
+        static _Atomic uint32_t g_tail_every = 16384;
+        static const hdr *_Atomic g_cur;
+        static uint64_t g_kn[E_N], g_kt[E_N], g_ktn[E_N];
+        static uint64_t enc_cnt(void) { return mono_ns(); }
+        #define KADD(a, i, v) __atomic_store_n(&(a)[i], (a)[i] + (v), __ATOMIC_RELAXED)
         static uint64_t expected;
         static void run(const hdr *r) {
             const uint64_t *p = (const uint64_t *)(r + 1);

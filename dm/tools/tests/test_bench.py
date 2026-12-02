@@ -42,6 +42,7 @@ class Bench(unittest.TestCase):
             row = bench.table({'base': order}, ['fps', 'gpu_p50', 'game_speed', 'missing']).splitlines()[-1]
             self.assertEqual(row, '| base | 3 | 60 (58–62) | 8 (7–9) | 1 | – |')
 
+    @unittest.skipUnless(os.name == 'posix', 'uses a POSIX executable script as the mock Mac host')
     def test_cli_relative_paths(self):
         with mock.patch.dict(os.environ), tempfile.TemporaryDirectory() as d:
             os.environ.pop('DM_PSO_BUNDLE', None)   # exercise the default regardless of the caller's archive override

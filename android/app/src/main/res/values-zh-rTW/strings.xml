@@ -1494,4 +1494,19 @@
     <plurals name="saves_root_copied_files">
         <item quantity="other">已複製 %1$d 個檔案。</item>
     </plurals>
+    <string name="game_mod_shaders_play_without">不使用模組著色器遊玩</string>
+    <string name="game_mod_shaders_preparing">正在準備模組著色器</string>
+    <string name="game_mod_shaders_preparing_note">遊戲啟動前會編譯已啟用模組的著色器。</string>
+    <string name="game_mod_shaders_unavailable">無法準備模組著色器。遊戲將使用現有著色器啟動。</string>
+    <string name="prepare_added_to_queue">已加入準備佇列。</string>
+    <string name="prepare_decoder_failed">遊戲的解碼器無法解開部分著色器封存檔。請點選重試。解碼器錯誤請見詳細資料。</string>
+    <string name="prepare_survey">相容性初步分析</string>
+    <string name="prepare_survey_busy">關閉執行中的遊戲，或等待準備完成後再試。</string>
+    <string name="prepare_survey_detail">在遊戲檔案旁儲存暫用設定檔。</string>
+    <string name="prepare_survey_done">相容性初步分析已完成</string>
+    <string name="prepare_survey_failed">相容性初步分析已停止</string>
+    <string name="prepare_survey_profile_build">啟動遊戲前，須以此暫用設定檔建置並測試主機程式。</string>
+    <string name="prepare_survey_running">正在讀取遊戲檔案…</string>
+    <string name="prepare_tool_stalled">準備工具已停止推進。</string>
+    <string name="prepare_step_log_detail">詳細資料請參閱該步驟的記錄。</string>
 </resources>

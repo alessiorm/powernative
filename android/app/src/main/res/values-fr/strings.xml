@@ -1516,4 +1516,19 @@
         <item quantity="many">%1$d fichiers copiés.</item>
         <item quantity="other">%1$d fichiers copiés.</item>
     </plurals>
+    <string name="game_mod_shaders_play_without">Jouer sans les shaders des mods</string>
+    <string name="game_mod_shaders_preparing">Préparation des shaders des mods</string>
+    <string name="game_mod_shaders_preparing_note">Les shaders des mods activés sont générés avant le lancement du jeu.</string>
+    <string name="game_mod_shaders_unavailable">Impossible de préparer les shaders des mods. Le jeu démarrera avec les shaders disponibles.</string>
+    <string name="prepare_added_to_queue">Ajouté à la file de préparation.</string>
+    <string name="prepare_decoder_failed">Le décodeur du jeu n’a pas pu décompresser certaines archives de shaders. Appuyez sur Réessayer. L’erreur figure dans les détails.</string>
+    <string name="prepare_survey">Analyse de compatibilité</string>
+    <string name="prepare_survey_busy">Fermez le jeu en cours ou attendez la fin de la préparation, puis réessayez.</string>
+    <string name="prepare_survey_detail">Enregistrez un profil provisoire à côté des fichiers du jeu.</string>
+    <string name="prepare_survey_done">Analyse de compatibilité terminée</string>
+    <string name="prepare_survey_failed">Analyse de compatibilité interrompue</string>
+    <string name="prepare_survey_profile_build">Il faut compiler et tester un hôte avec ce profil provisoire avant de lancer le jeu.</string>
+    <string name="prepare_survey_running">Lecture des fichiers du jeu…</string>
+    <string name="prepare_tool_stalled">L’outil de préparation ne progresse plus.</string>
+    <string name="prepare_step_log_detail">Consultez le journal de l’étape pour plus de détails.</string>
 </resources>

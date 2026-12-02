@@ -79,7 +79,7 @@ final class BcatUi {
                             String extension = BcatImport.giftExtension(g.titleId);
                             String name = extension == null ? "" : displayName(cr, doc);
                             in.mark(4);
-                            byte[] prefix = in.readNBytes(4);
+                            byte[] prefix = Streams.readUpTo(in, 4);
                             in.reset();
                             boolean zip = prefix.length == 4 && prefix[0] == 'P' && prefix[1] == 'K'
                                     && (prefix[2] == 3 && prefix[3] == 4 || prefix[2] == 5 && prefix[3] == 6);

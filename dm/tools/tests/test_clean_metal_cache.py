@@ -21,6 +21,7 @@ def folder(root, name, changed, inner=None):   # a gpuarchiver-* folder, last ch
 
 
 class CleanTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'posix', 'requires POSIX allocated block counts')
     def test_idle_and_older_than_every_host(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -36,6 +37,7 @@ class CleanTest(unittest.TestCase):
             self.assertFalse(old.exists())
             for p in (recent, deep, host, other, link): self.assertTrue(p.exists(), p)
 
+    @unittest.skipUnless(os.name == 'posix', 'requires POSIX allocated block counts')
     def test_dry_run_and_no_hosts(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td); d = folder(root, 'gpuarchiver-aaaaaa', NOW - 2 * 3600)

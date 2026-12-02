@@ -28,7 +28,7 @@ class GameOrderJvm(unittest.TestCase):
 
 
 class GameOrderSource(unittest.TestCase):
-    main = (SRC / 'MainActivity.java').read_text()
+    main = (SRC / 'MainActivity.java').read_text(encoding='utf-8')
 
     def test_long_press_opens_the_menu(self):
         card = self.main[self.main.index('private View gameCard(Game g)'):]
@@ -68,7 +68,7 @@ class GameOrderSource(unittest.TestCase):
 
     def test_home_sorts_by_stored_order(self):
         self.assertRegex(self.main, r'GameOrder\.sort\(games, Prefs\.gameOrder\(this\)')
-        prefs = (SRC / 'Prefs.java').read_text()
+        prefs = (SRC / 'Prefs.java').read_text(encoding='utf-8')
         self.assertIn('static List<String> gameOrder(Context c)', prefs.replace('java.util.List', 'List'))
 
 

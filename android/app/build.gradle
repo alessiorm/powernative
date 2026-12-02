@@ -4,6 +4,9 @@ plugins {
     id 'com.android.application' version '8.13.2'
 }
 
+def nxPython = providers.gradleProperty('nxPython').getOrElse(
+    System.getProperty('os.name').startsWith('Windows') ? 'python' : 'python3')
+
 // The games this APK runs: -PnxGames=<title ID>,<title ID>,... (default: gradle.properties' nxGames, every game supported on Android). Each has its profile (dm/games/<title ID>) compiled into a host of its
 // own, libnxhost_<title ID>.so with its libnxlaunch_<title ID>.so (src/main/cpp/CMakeLists.txt): the host has its profile compiled in, as dm/host/Makefile's GAME, so a game
 // runs only in an APK built with its profile. The first is the default (the graphics self-test loads its host)
@@ -96,7 +99,7 @@ def shaderTotalOf = { String game -> shaderKeysOf(game).size() }
 def programProfiles = { String game -> tsvRows(game, 'programs').collectMany { it.drop(1).join(' ').tokenize() }.collect { it.split('=', 2)[1] } }
 def packProfiles = (nxGames + nxGames.collectMany(programProfiles)).unique()
 def nxRewriter = { def m = (new File(repo, 'scripts/pack_android.py').text =~ /(?m)^REWRITER = \(([^)]*)\)/); if (!m.find()) throw new GradleException('scripts/pack_android.py has no REWRITER tuple'); (m.group(1) =~ /'([^']+)'/).collect { it[1] }.join(' ') }()
-def shaderInputsOf = { String game -> try { def r = providers.exec { commandLine('python3', new File(repo, 'dm/gfx/tools/dmsh_chain.py').path, '--inputs'); environment('DM_GAME', game); ignoreExitValue = true }.standardOutput.asText.get().trim(); r ==~ /[0-9a-f]{12}/ ? r : 'unknown' } catch (Exception e) { 'unknown' } }
+def shaderInputsOf = { String game -> try { def r = providers.exec { commandLine(nxPython, new File(repo, 'dm/gfx/tools/dmsh_chain.py').path, '--inputs'); environment('DM_GAME', game); ignoreExitValue = true }.standardOutput.asText.get().trim(); r ==~ /[0-9a-f]{12}/ ? r : 'unknown' } catch (Exception e) { 'unknown' } }
 // The games' profiles as the launcher reads them (Profile.java): one line per game, tab-separated: title ID, name, the shader count Prepare translates (shaderTotalOf:
 // vk_android_build.py's total), the shader inputs digest (dmsh_chain.py --inputs: a pack's library is current only when its stamp
 // shaders/v-<V>/inputs.tsv names it, as pack_android.py's library_current asks; "unknown" without a Python 3 at build time: the launcher then checks the library's path
@@ -384,14 +387,15 @@ def nxFont = tasks.register('nxExtFont') {
     def letters = providers.gradleProperty('nxLetterFont').getOrElse(new File(repo, 'dm/third_party/fonts/NotoSans-Regular-subset.ttf').path)
     inputs.file(tool)
     inputs.file(letters)
+    inputs.property('python', nxPython)
     outputs.dir(nxFontOut)
     outputs.upToDateWhen { nxFontOut.get().file('nintendo_ext.ttf').asFile.isFile() }   // one not made (no fontTools then) is tried again at the next build
     doLast {
         def out = nxFontOut.get().file('nintendo_ext.ttf').asFile
         out.parentFile.mkdirs()
-        def cmd = ['python3', tool.path, out.path, letters]
+        def cmd = [nxPython, tool.path, out.path, letters]
         def p
-        try { p = new ProcessBuilder(cmd).redirectErrorStream(true).start() } catch (IOException e) { p = null; logger.warn("[RED] nintendo_ext.ttf not made (python3: $e.message): button icons in game text will be drawn as '?'") }
+        try { p = new ProcessBuilder(cmd).redirectErrorStream(true).start() } catch (IOException e) { p = null; logger.warn("[RED] nintendo_ext.ttf not made ($nxPython: $e.message): button icons in game text will be drawn as '?'") }
         if (p != null) {
             def text = p.inputStream.text
             if (p.waitFor() != 0 || !out.isFile()) {
@@ -436,8 +440,8 @@ if (nxPackEngine == 'native') {
         def lib = new File(stage, 'lib/libdmsh_xlate.so'), tool = new File(repo, 'dm/gfx/tools/xlate_tree.py')
         doLast {
             def p
-            try { p = new ProcessBuilder('python3', tool.path, '--check-lib', lib.path).redirectErrorStream(true).start() }
-            catch (IOException e) { throw new GradleException("python3 is needed to check $lib against this tree (dm/gfx/tools/xlate_tree.py --check-lib): $e.message") }
+            try { p = new ProcessBuilder(nxPython, tool.path, '--check-lib', lib.path).redirectErrorStream(true).start() }
+            catch (IOException e) { throw new GradleException("$nxPython is needed to check $lib against this tree (dm/gfx/tools/xlate_tree.py --check-lib): $e.message") }
             def out = p.inputStream.text.trim()
             if (p.waitFor() != 0) throw new GradleException("The stage's translator was not built from this tree; the APK would fail every Prepare at the shaders step:\n$out")
             logger.lifecycle(out)
@@ -470,7 +474,7 @@ if (nxPackEngine == 'native') {
             out.parentFile.mkdirs()
             providers.exec {
                 workingDir repo
-                commandLine 'python3', symbols.path, '--write-host-hooks', 'dm/host', out.path
+                commandLine nxPython, symbols.path, '--write-host-hooks', 'dm/host', out.path
             }.result.get().assertNormalExitValue()
         }
     }
@@ -504,7 +508,7 @@ if (nxPackEngine == 'native') {
         doLast {
             def archive = toolsZip.get().archiveFile.get().asFile
             def tool = new File(repo, 'dm/gfx/tools/xlate_tree.py')
-            def p = new ProcessBuilder('python3', tool.path, '--check-archive', archive.path).redirectErrorStream(true).start()
+            def p = new ProcessBuilder(nxPython, tool.path, '--check-archive', archive.path).redirectErrorStream(true).start()
             def out = p.inputStream.text.trim()
             if (p.waitFor() != 0) throw new GradleException("The bundled shader translator tools do not match the checked translator:\n$out")
             logger.lifecycle(out)

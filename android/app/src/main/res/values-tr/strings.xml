@@ -1505,4 +1505,19 @@
         <item quantity="one">%1$d dosya kopyalandı.</item>
         <item quantity="other">%1$d dosya kopyalandı.</item>
     </plurals>
+    <string name="game_mod_shaders_play_without">Mod gölgelendiricileri olmadan oyna</string>
+    <string name="game_mod_shaders_preparing">Mod gölgelendiricileri hazırlanıyor</string>
+    <string name="game_mod_shaders_preparing_note">Oyun başlamadan önce etkin modların gölgelendiricileri derleniyor.</string>
+    <string name="game_mod_shaders_unavailable">Mod gölgelendiricileri hazırlanamadı. Oyun mevcut gölgelendiricilerle başlayacak.</string>
+    <string name="prepare_added_to_queue">Hazırlama kuyruğuna eklendi.</string>
+    <string name="prepare_decoder_failed">Oyunun kod çözücüsü bazı gölgelendirici arşivlerini açamadı. Yeniden dene’ye dokun. Kod çözücü hatası Ayrıntılar’da yer alır.</string>
+    <string name="prepare_survey">Uyumluluk incelemesi</string>
+    <string name="prepare_survey_busy">Çalışan oyunu kapat veya hazırlamanın bitmesini bekle, ardından yeniden dene.</string>
+    <string name="prepare_survey_detail">Oyun dosyalarının yanına geçici bir profil kaydet.</string>
+    <string name="prepare_survey_done">Uyumluluk incelemesi tamamlandı</string>
+    <string name="prepare_survey_failed">Uyumluluk incelemesi durdu</string>
+    <string name="prepare_survey_profile_build">Oyunu başlatmadan önce bu geçici profille bir ana uygulama derlenmeli ve sınanmalıdır.</string>
+    <string name="prepare_survey_running">Oyun dosyaları okunuyor…</string>
+    <string name="prepare_tool_stalled">Hazırlama aracı ilerlemeyi durdurdu.</string>
+    <string name="prepare_step_log_detail">Ayrıntılar için adım günlüğüne bak.</string>
 </resources>

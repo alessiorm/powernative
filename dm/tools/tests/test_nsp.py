@@ -337,7 +337,7 @@ class InPlace(Base):
         with self.assertRaises(nup.Error): nup.open_nup(self.write('bad.nsp', bytes(raw)))
 
 
-@unittest.skipUnless(shutil.which('clang') and shutil.which('make'), 'no C compiler')
+@unittest.skipUnless(sys.platform == 'darwin' and shutil.which('clang') and shutil.which('make'), 'requires the macOS host test build')
 class Host(Base):
     """The C host's reader (dm/host/nsp_toc.h through nup_image.h) mounts an NSP's RomFS as the folder nsp_extract.py unpacks it to: dm/host/tests t_nup_dump reads every
     file through hle_fs.c and compares it with the folder's (a second reader of the NSP, written separately)"""

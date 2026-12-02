@@ -137,6 +137,7 @@ class CopyOnExfat(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.TemporaryDirectory(); self.addCleanup(self.d.cleanup)
         self.src = Path(self.d.name) / 'src.bin'; self.src.write_bytes(os.urandom(300_000))
+        os.utime(self.src, (1_600_000_000, 1_600_000_000))
         self.dst = Path(self.d.name) / 'dst.bin.partial'
         import shutil
         def deny(*a, **k): raise PermissionError(1, 'Operation not permitted')

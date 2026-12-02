@@ -1505,4 +1505,19 @@
         <item quantity="one">%1$d Datei kopiert.</item>
         <item quantity="other">%1$d Dateien kopiert.</item>
     </plurals>
+    <string name="game_mod_shaders_play_without">Ohne Mod-Shader spielen</string>
+    <string name="game_mod_shaders_preparing">Mod-Shader werden vorbereitet</string>
+    <string name="game_mod_shaders_preparing_note">Die Shader der aktivierten Mods werden vor dem Spielstart erstellt.</string>
+    <string name="game_mod_shaders_unavailable">Die Mod-Shader konnten nicht vorbereitet werden. Das Spiel startet mit den verfügbaren Shadern.</string>
+    <string name="prepare_added_to_queue">Zur Warteschlange für die Vorbereitung hinzugefügt.</string>
+    <string name="prepare_decoder_failed">Der Decoder des Spiels konnte einige Shader-Archive nicht entpacken. Tippe auf Erneut versuchen. In den Details steht der Decoderfehler.</string>
+    <string name="prepare_survey">Kompatibilitätsanalyse</string>
+    <string name="prepare_survey_busy">Schließe das laufende Spiel oder warte, bis die Vorbereitung abgeschlossen ist. Versuche es dann erneut.</string>
+    <string name="prepare_survey_detail">Speichere ein vorläufiges Profil neben den Spieldateien.</string>
+    <string name="prepare_survey_done">Kompatibilitätsanalyse abgeschlossen</string>
+    <string name="prepare_survey_failed">Kompatibilitätsanalyse gestoppt</string>
+    <string name="prepare_survey_profile_build">Vor dem Spielstart muss ein Host mit diesem vorläufigen Profil gebaut und getestet werden.</string>
+    <string name="prepare_survey_running">Spieldateien werden gelesen…</string>
+    <string name="prepare_tool_stalled">Die Vorbereitung macht keine Fortschritte mehr.</string>
+    <string name="prepare_step_log_detail">Details stehen im Protokoll des Schritts.</string>
 </resources>

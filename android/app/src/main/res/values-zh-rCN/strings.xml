@@ -1494,4 +1494,19 @@
     <plurals name="saves_root_copied_files">
         <item quantity="other">已复制 %1$d 个文件。</item>
     </plurals>
+    <string name="game_mod_shaders_play_without">不使用模组着色器游玩</string>
+    <string name="game_mod_shaders_preparing">正在准备模组着色器</string>
+    <string name="game_mod_shaders_preparing_note">游戏启动前会编译已启用模组的着色器。</string>
+    <string name="game_mod_shaders_unavailable">无法准备模组着色器。游戏将使用现有着色器启动。</string>
+    <string name="prepare_added_to_queue">已加入准备队列。</string>
+    <string name="prepare_decoder_failed">游戏的解码器无法解包部分着色器归档。请点按重试。解码器错误见详情。</string>
+    <string name="prepare_survey">兼容性初步分析</string>
+    <string name="prepare_survey_busy">关闭正在运行的游戏，或等待准备完成后重试。</string>
+    <string name="prepare_survey_detail">在游戏文件旁保存临时配置。</string>
+    <string name="prepare_survey_done">兼容性初步分析已完成</string>
+    <string name="prepare_survey_failed">兼容性初步分析已停止</string>
+    <string name="prepare_survey_profile_build">启动游戏前，须用此临时配置构建并测试主机程序。</string>
+    <string name="prepare_survey_running">正在读取游戏文件…</string>
+    <string name="prepare_tool_stalled">准备工具已停止推进。</string>
+    <string name="prepare_step_log_detail">详情请参阅该步骤的日志。</string>
 </resources>
