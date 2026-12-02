@@ -1164,7 +1164,7 @@ int nvn_sync_wait(const sync_t *s,uint64_t timeout) {
     pthread_mutex_unlock(&nq_mu); uint64_t elapsed=now_ns()-start;
     // DM_NVN_SYNC_EARLY=1 (live; default on for TotK, with DM_VK_UB_SNAP: cave 33-34 -> 41-43 fps, no flicker. DKB: off, its dot-dither fade flickers black, UB_SNAP, UB_HOT and DM_NVN_WB did not fix it, 2026-11-19): a wait on the frame before's fence waits for the one before it instead, so the game's next frame overlaps
     // the GPU by one frame. DKB waits ~15 ms a frame for the frame it just submitted, the GPU idle during its ~13 ms CPU: 23-25 -> 30 fps, picture checked (2026-11-19)
-    { static _Atomic uint64_t prev; const char *e=getenv("DM_NVN_SYNC_EARLY"), *ov=getenv("DM_OOT_OVERLAP"); int ov_on = ov && *ov=='1';
+    { static _Atomic uint64_t prev; const char *e=getenv("DM_NVN_SYNC_EARLY"), *ov=getenv("DM_OOT_OVERLAP"); int ov_on = ov && (*ov=='1' || *ov=='2');
       // DM_NVN_WB_AUTO=1 (live, default 0): DKB's recipe without switching by hand (2026-11-23: 21.5 -> 26.3-27.5 fps, DK and plants clean). With DM_NVN_SYNC_EARLY (which it turns on
       // unless that is set), the first 10 s after it is on learn the hot blocks (DM_NVN_WB=1, DM_NVN_WB_PROBE=1), then only GPU-written blocks hold writes and hot blocks bind
       // copies (DM_NVN_WB=4, DM_NVN_WB_COPY=1), a log line at each step. A set DM_NVN_WB wins; turned off or overridden, the next time it is on learns again.

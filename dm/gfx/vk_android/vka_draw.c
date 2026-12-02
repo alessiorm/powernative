@@ -2887,16 +2887,20 @@ void vka_race_check(uint64_t done) {
     }
     memset(top, 0, sizeof top); memset(by_kind, 0, sizeof by_kind); memset(by_pos, 0, sizeof by_pos); memset(by_kind_gw, 0, sizeof by_kind_gw); subs = ranges = changed = blk_all = blk_chg = 0; t0 = t;
 }
-// DM_OOT_OVERLAP=1 (live, default 0): double-buffered DEVICE_LOCAL shadow buffer for compute storage-rw outputs (<= 256 KB) read by later vertex/compute shaders in the same frame,
-// isolating frame N-1's GPU reads/writes from frame N's CPU ring-buffer rewrites under DM_NVN_SYNC_EARLY without write-barrier stalls.
-#define OOT_SB_SLOTS 2
-#define OOT_SB_POOL_SZ (8u << 20)
+// DM_OOT_OVERLAP=1 (live, default 0): Ocarina's ring writers (compute 50d3050c / 3d0d6d61, binding 7, 0xa000 a frame) store into a shadow slice instead of guest RAM, and
+// later vertex/compute readers bind that slice. The game rewrites the ring for frame N+1 (write-barrier faults at +0x9610, 2026-11-22) while the GPU still runs frame N under
+// DM_NVN_SYNC_EARLY; the slice holds the CPU's bytes as recorded (memcpy here: no transfer job, no barrier, works inside an open pass) and the GPU's results, isolated from that.
+// Only rotating ring ranges: fixed-address rw buffers (0x413eb9d000, 0x4040518600, ...) may carry state from frame to frame and stay in place. =2: every compute rw <= 256 KB (diagnostic).
+// Nothing copies back: no vertex/index stream ever read a GPU-written range (race check 2026-11-22: vertex 0, index 0), CPU reads of the ring are not seen (see M38-UEBERLAPPUNG).
+#define OOT_SB_SLOTS 3   // frame f's slice is rewritten at f+3; the game has waited for f's fence by f+2 even with SYNC_EARLY
+#define OOT_SB_POOL_SZ (2u << 20)   // ~0.4 MB a frame in the start view
 #define OOT_SB_MAX_RANGE 262144u
-#define OOT_SB_ENT 512
+#define OOT_SB_ENT 256
 static struct {
     int failed;
     VkBuffer buf[OOT_SB_SLOTS];
     VkDeviceMemory mem[OOT_SB_SLOTS];
+    uint8_t *ptr[OOT_SB_SLOTS];
     uint64_t frame[OOT_SB_SLOTS];
     VkDeviceSize used[OOT_SB_SLOTS];
     uint32_t n[OOT_SB_SLOTS];
@@ -2906,47 +2910,48 @@ static struct {
 static int oot_shadow_init(int slot) {
     if (g_oot_sb.buf[slot]) return 1;
     if (g_oot_sb.failed || !V.dev) return 0;
-    VkBufferCreateInfo ci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = OOT_SB_POOL_SZ, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    VkBufferCreateInfo ci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = OOT_SB_POOL_SZ, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
     if (vk.vkCreateBuffer(V.dev, &ci, NULL, &g_oot_sb.buf[slot]) != VK_SUCCESS) { g_oot_sb.failed = 1; return 0; }
     VkMemoryRequirements mr = {0};
     vk.vkGetBufferMemoryRequirements(V.dev, g_oot_sb.buf[slot], &mr);
-    uint32_t mt = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
-    if (mt == UINT32_MAX) { vk.vkDestroyBuffer(V.dev, g_oot_sb.buf[slot], NULL); g_oot_sb.buf[slot] = VK_NULL_HANDLE; g_oot_sb.failed = 1; return 0; }
+    uint32_t mt = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = mt};
-    if (vk.vkAllocateMemory(V.dev, &ai, NULL, &g_oot_sb.mem[slot]) != VK_SUCCESS ||
-        vk.vkBindBufferMemory(V.dev, g_oot_sb.buf[slot], g_oot_sb.mem[slot], 0) != VK_SUCCESS) {
+    void *p = NULL;
+    if (mt == UINT32_MAX || vk.vkAllocateMemory(V.dev, &ai, NULL, &g_oot_sb.mem[slot]) != VK_SUCCESS ||
+        vk.vkBindBufferMemory(V.dev, g_oot_sb.buf[slot], g_oot_sb.mem[slot], 0) != VK_SUCCESS ||
+        vk.vkMapMemory(V.dev, g_oot_sb.mem[slot], 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS) {
         if (g_oot_sb.mem[slot]) vk.vkFreeMemory(V.dev, g_oot_sb.mem[slot], NULL);
         vk.vkDestroyBuffer(V.dev, g_oot_sb.buf[slot], NULL);
-        g_oot_sb.mem[slot] = VK_NULL_HANDLE; g_oot_sb.buf[slot] = VK_NULL_HANDLE; g_oot_sb.failed = 1; return 0;
+        g_oot_sb.mem[slot] = VK_NULL_HANDLE; g_oot_sb.buf[slot] = VK_NULL_HANDLE; g_oot_sb.failed = 1;
+        VRED_ONCE("oot shadow ssbo: no host-visible pool, DM_OOT_OVERLAP binds in place");
+        return 0;
     }
-    VLOG("oot shadow ssbo: slot %d allocated %u MiB DEVICE_LOCAL (DM_OOT_OVERLAP)", slot, OOT_SB_POOL_SZ >> 20);
+    g_oot_sb.ptr[slot] = p;
+    VLOG("oot shadow ssbo: slot %d, %u MiB host-visible (DM_OOT_OVERLAP)", slot, OOT_SB_POOL_SZ >> 20);
     return 1;
 }
-
-static int oot_shadow_ssbo(int st, int rw, uint64_t addr, VkDescriptorBufferInfo *bi, int *in_place) {
-    if (!VKA_ENV("DM_OOT_OVERLAP", 0) || bi->range < 4) return 0;
+// a reader's range inside a shadowed range of slot s: 1 and *bi rebound
+static int oot_shadow_find(int s, uint64_t addr, VkDescriptorBufferInfo *bi) {
+    for (uint32_t j = 0; j < g_oot_sb.n[s]; j++) {
+        uint64_t a = g_oot_sb.ent[s][j].addr, sz = g_oot_sb.ent[s][j].sz;
+        if (addr >= a && addr + bi->range <= a + sz) { *bi = (VkDescriptorBufferInfo){g_oot_sb.buf[s], g_oot_sb.ent[s][j].off + (addr - a), bi->range}; return 1; }
+    }
+    return 0;
+}
+static int oot_shadow_ssbo(uint64_t key, int st, int rw, uint64_t addr, VkDescriptorBufferInfo *bi, int *in_place) {
+    int ov = VKA_ENV("DM_OOT_OVERLAP", 0);
+    if (!ov || bi->range < 4) return 0;
     uint64_t f = vka_frame();
-    int slot = (int)(f & 1u);
+    int slot = (int)(f % OOT_SB_SLOTS), ps = (int)((f + OOT_SB_SLOTS - 1) % OOT_SB_SLOTS);
     if (g_oot_sb.frame[slot] != f) { g_oot_sb.frame[slot] = f; g_oot_sb.used[slot] = 0; g_oot_sb.n[slot] = 0; }
     if (st == 5 && rw) {
-        if (bi->range > OOT_SB_MAX_RANGE) { g_oot_sb_miss++; return 0; }
+        if (ov == 1 && key != UINT64_C(0x50d3050cfa7cded5) && key != UINT64_C(0x3d0d6d61bb9076e7)) return 0;
         if (!oot_shadow_init(slot)) return 0;
-        for (uint32_t j = 0; j < g_oot_sb.n[slot]; j++) {
-            if (g_oot_sb.ent[slot][j].addr == addr && g_oot_sb.ent[slot][j].sz == bi->range) {
-                *bi = (VkDescriptorBufferInfo){g_oot_sb.buf[slot], g_oot_sb.ent[slot][j].off, bi->range};
-                *in_place = 0;
-                return 1;
-            }
-        }
+        if (oot_shadow_find(slot, addr, bi)) { *in_place = 0; return 1; }   // written or read earlier this frame: the same bytes
         VkDeviceSize align = V.sb_align > 16 ? V.sb_align : 16;
         VkDeviceSize off = (g_oot_sb.used[slot] + align - 1) & ~(align - 1);
-        if (off + bi->range > OOT_SB_POOL_SZ || g_oot_sb.n[slot] >= OOT_SB_ENT) { g_oot_sb_miss++; return 0; }
-        if (!g_rp_open && bi->buffer && bi->buffer != g_oot_sb.buf[slot]) {
-            VkBufferCopy cp = {bi->offset, off, bi->range};
-            vk.vkCmdCopyBuffer(g_cb, bi->buffer, g_oot_sb.buf[slot], 1, &cp);
-            vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-        }
+        if (bi->range > OOT_SB_MAX_RANGE || off + bi->range > OOT_SB_POOL_SZ || g_oot_sb.n[slot] >= OOT_SB_ENT || !vka_addr(addr, bi->range, NULL, NULL, NULL)) { g_oot_sb_miss++; return 0; }
+        memcpy(g_oot_sb.ptr[slot] + off, (const void *)(uintptr_t)addr, bi->range);   // the game's bytes for this frame, as recorded
         g_oot_sb.used[slot] = off + bi->range;
         g_oot_sb.ent[slot][g_oot_sb.n[slot]++] = (typeof(g_oot_sb.ent[0][0])){addr, bi->range, off};
         g_oot_sb_allocs++; g_oot_sb_bytes += bi->range;
@@ -2954,17 +2959,9 @@ static int oot_shadow_ssbo(int st, int rw, uint64_t addr, VkDescriptorBufferInfo
         *in_place = 0;
         return 1;
     }
-    if (!rw && g_oot_sb.buf[slot]) {
-        for (uint32_t j = 0; j < g_oot_sb.n[slot]; j++) {
-            uint64_t a = g_oot_sb.ent[slot][j].addr, sz = g_oot_sb.ent[slot][j].sz;
-            if (addr >= a && addr + bi->range <= a + sz) {
-                *bi = (VkDescriptorBufferInfo){g_oot_sb.buf[slot], g_oot_sb.ent[slot][j].off + (addr - a), bi->range};
-                *in_place = 0;
-                g_oot_sb_hits++;
-                return 1;
-            }
-        }
-    }
+    if (rw) return 0;
+    // a reader: this frame's slice, else the frame before's (a range written in frame N-1 and read in N)
+    if ((g_oot_sb.buf[slot] && oot_shadow_find(slot, addr, bi)) || (g_oot_sb.buf[ps] && g_oot_sb.frame[ps] + 1 == f && oot_shadow_find(ps, addr, bi))) { *in_place = 0; g_oot_sb_hits++; return 1; }
     return 0;
 }
 
@@ -2983,10 +2980,10 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
         case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: {
             int storage = r[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             switch (r[i].what) {
-            case VKA_R_BUF: { int in_place = 0;
+            case VKA_R_BUF: { int in_place = 0, shadow = 0;
                 ok = storage ? ssbo_desc(r[i].addr, r[i].size, bi, &in_place) : ubo_desc(r[i].addr, r[i].size, bi, &in_place);
                 if (ok) {
-                    int shadow = storage && oot_shadow_ssbo(st, (r[i].flags & DMSH_VK_BF_RW) != 0, r[i].addr, bi, &in_place);
+                    shadow = storage && oot_shadow_ssbo(sh->key, st, (r[i].flags & DMSH_VK_BF_RW) != 0, r[i].addr, bi, &in_place);
                     if (!shadow) {
                         hot_copy(sh->key, st, &r[i], bi, storage, &in_place);
                         if (storage && !(r[i].flags & DMSH_VK_BF_RW)) sb_snap(r[i].addr, bi, &in_place);
@@ -3001,7 +2998,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                         if (vka_addr_run(r[i].addr, 1, &wb, &wo) && wb == bi->buffer && wo == bi->offset) nvn_dirty_wb_read_k((const void *)(uintptr_t)r[i].addr, (size_t)bi->range, vka_sub_n(), storage ? WBK_STORAGE : WBK_UNIFORM);
                     }
                 }
-                if (ok && storage && (r[i].flags & DMSH_VK_BF_RW)) { extern _Thread_local uint64_t vka_gw_key; vka_gw_key = sh->key; vka_tex_gw_opaque(r[i].addr, bi->range); }   // the shader may store into it
+                if (ok && storage && (r[i].flags & DMSH_VK_BF_RW) && !shadow) { extern _Thread_local uint64_t vka_gw_key; vka_gw_key = sh->key; vka_tex_gw_opaque(r[i].addr, bi->range); }   // the shader may store into it
                 if (ok && storage) sb_peek_note(sh->key, st, &r[i]);
                 if (ok && !storage) ub_peek_note(sh->key, st, &r[i]);
                 if (ok && !storage && r[i].binding == 260 && sh->key == UINT64_C(0xcff57133b9f0eaa6) && DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000)) eow_exposure(r[i].addr, bi);
