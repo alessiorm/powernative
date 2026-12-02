@@ -312,7 +312,7 @@ static inline void im_unhold_locked(vka_img *im) {
 // again (g_tver / g_sver, per ID) and no texture mapping was dropped or image let go since (g_tgen). It saves the table lock and the lookups 3-4 times a texture binding
 static vka_img *g_big[64]; static int g_nbig;   // large images (DM_VK_BIGIMG_MB), for the storage overlap check (big_note)
 static vka_img *g_lrz_prev;   // the depth image of the last pass that had one (vka_lrz_touch), under g_tmu
-// Parked images (DM_VK_IMG_PARK=<frames>, live, default 0 = off): an image whose last texture object was finalized waits that many frames, unmapped but live, before it
+// Parked images (DM_VK_IMG_PARK=<frames>, live): an image whose last texture object was finalized waits that many frames, unmapped but live, before it
 // goes, and a texture object made over the same storage and shape in that time takes it again (vka_tex_get's live_first walk) instead of a new image. Ocarina of Time
 // finalizes and makes again its half- and quarter-resolution targets' texture objects: one 960x540 target was made 118 times in 30 s, and 1.5-3 GiB of images were made
 // per 30 s, most of them made before. Only the Finalize path parks (g_park_ok); an eviction, a pool's drop or the expiry lets the image go at once
@@ -320,14 +320,21 @@ enum { PARK_N = 256 };
 static struct { vka_img *im; uint64_t frame; } g_park[PARK_N];
 static int g_npark, g_park_ok; static uint64_t g_park_n, g_park_revived, g_park_expired;   // (under g_tmu)
 static uint64_t g_sup_n, g_sup_ev;   // DM_VK_IMG_SUPERSEDE: GPU-written images marked superseded, and evicted so (under g_tmu)
-static int park_frames(void) { int n = VKA_ENV("DM_VK_IMG_PARK", 0); return n > 0 ? n : 0; }
-static int park_add(vka_img *im) { if (g_npark >= PARK_N) return 0; g_park[g_npark].im = im; g_park[g_npark].frame = vka_frame(); g_npark++; g_park_n++; return 1; }
+static int park_frames(const vka_img *im, int configured) {
+    // The guest pool keeps its bytes after Finalize. Keep GPU-written images briefly so a new object for the same storage can still sample them.
+    return configured >= 0 ? configured : im->gpu_owned && im->mem ? 2 : 0;
+}
+static int park_add(vka_img *im) {
+    int configured = VKA_ENV("DM_VK_IMG_PARK", -1);
+    if (!park_frames(im, configured) || g_npark >= (configured < 0 ? 32 : PARK_N)) return 0;
+    im->refs = 1;   // the parking list owns this reference until it expires or a new texture takes it
+    g_park[g_npark].im = im; g_park[g_npark].frame = vka_frame(); g_npark++; g_park_n++; return 1;
+}
 static int park_del(vka_img *im) { for (int i = 0; i < g_npark; i++) if (g_park[i].im == im) { g_park[i] = g_park[--g_npark]; return 1; } return 0; }
 static void unref_locked(vka_img *im) {
     atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release);
     if (--im->refs) return;
-    if (g_park_ok && !im->par && !im->nkids && !im->holds && !im->is_video && park_frames() && park_add(im)) { map_del_im(im); return; }   // (parked: refs 0, still live)
-    park_del(im);   // (a parked image let go for good: evicted, its pool dropped, or expired)
+    if (g_park_ok && !im->par && !im->nkids && !im->holds && !im->is_video && park_add(im)) { map_del_im(im); return; }
     if (g_lrz_prev == im) g_lrz_prev = NULL;   // (vka_lrz_touch)
     map_del_im(im);
     if (im->par) {   // a level child: destroyed after its last use, then its reference on the parent let go (the parent's image outlives the child's views' use)
@@ -343,10 +350,10 @@ static void unref_locked(vka_img *im) {
     vka_after(f, img_destroy, im);
 }
 static void park_expire(uint64_t cur) {   // caller holds g_tmu: parked images past DM_VK_IMG_PARK frames (all of them once it is 0) go
-    int pf = park_frames();
+    int configured = VKA_ENV("DM_VK_IMG_PARK", -1);
     for (int i = 0; i < g_npark; ) {
         vka_img *im = g_park[i].im;
-        if (!pf || cur - g_park[i].frame >= (uint64_t)pf) { g_park[i] = g_park[--g_npark]; g_park_expired++; im->refs = 1; unref_locked(im); }
+        if (cur - g_park[i].frame >= (uint64_t)park_frames(im, configured)) { g_park[i] = g_park[--g_npark]; g_park_expired++; unref_locked(im); }
         else i++;
     }
 }
@@ -1687,7 +1694,7 @@ void vka_tex_kind_log(void) {
              ik_name[img_kind(im)], ir_name[img_keep_reason(im, cur, done, ws_kept(cur, im->last_frame))], im->last_frame ? (long long)(cur - im->last_frame) : -1LL, im->holds, im->nsamp,
              im->soft ? ", soft" : "", im->is_video ? ", video" : "");
     }
-    VLOG("ctl: parked images (DM_VK_IMG_PARK %d frames): %d now, %llu parked, %llu taken again by a new texture object, %llu let go; superseded GPU-written images (DM_VK_IMG_SUPERSEDE %d): %llu marked, %llu evicted", park_frames(), g_npark,
+    VLOG("ctl: parked images (DM_VK_IMG_PARK %d, -1 keeps GPU-written storage for two frames): %d now, %llu parked, %llu taken again by a new texture object, %llu let go; superseded GPU-written images (DM_VK_IMG_SUPERSEDE %d): %llu marked, %llu evicted", VKA_ENV("DM_VK_IMG_PARK", -1), g_npark,
          (unsigned long long)g_park_n, (unsigned long long)g_park_revived, (unsigned long long)g_park_expired, VKA_ENV("DM_VK_IMG_SUPERSEDE", 0), (unsigned long long)g_sup_n, (unsigned long long)g_sup_ev);
     pthread_mutex_unlock(&g_tmu);
     made_log();
@@ -1789,7 +1796,7 @@ static void img_evict_locked(vka_img *im) {
     if (!im) return;
     redirty_ids(im);
     map_del_im(im);
-    im->refs = 1;
+    if (!park_del(im)) im->refs = 1;
     unref_locked(im);
 }
 // The texture cache's limit (vka_texlimit.h): measured from the device every 60 frames (15 under memory pressure), or DM_VK_IMG_LIMIT_MB. Images over it are evicted least recently
@@ -2140,8 +2147,9 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
         // and its pages were never protected for that image, so its tracking would not see the CPU's writes there and it kept the old pool's texels (tiles of the scene
         // before; docs/reference/nvn-objects.md "An image of a finalized pool taken over with its old content")
         int lk; for (vka_img *o = t->mem ? live_first(t->mem, &lk) : NULL; o && !im; o = live_next(o, t->mem, &lk)) if (same_shape(o, t, &f, 1) && !(o->base && sparse_gpu(t, &f)) && (!img_pool_dead(o) || o->gpu_owned)) {
-            im = o; im->refs++;
-            if (im->refs == 1 && park_del(im)) g_park_revived++;   // (a parked image taken again)
+            im = o;
+            if (park_del(im)) g_park_revived++;   // the parking reference becomes the new texture's reference
+            else im->refs++;
             int revived = im->pdead;
             if (revived) {
                 im->pdead = 0; im->track = (im->mode == ST_TRACK);
@@ -2225,12 +2233,10 @@ void vka_tex_drop_pool(const void *pool) {
     for (int i = 0; i < g_nlive; ) {
         vka_img *im = g_live[i];
         if (im->pool != pool) { i++; continue; }
-        // The references given back here: the serial map's, and the copy-back and alias sync queues' (their entries go with the pool's memory); a parked image (no
-        // reference, unmapped) goes at once
+        // Give back the references from the serial map, the copy-back and alias sync queues, and the parking list.
         int n = vksm_del_im(&g_smap, im);
         if (n) atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release);
-        n += wb_cancel_locked(im) + bc_cancel_locked(im);
-        if (!im->refs) { im->refs = 1; n = 1; }
+        n += wb_cancel_locked(im) + bc_cancel_locked(im) + park_del(im);
         if (!n) { i++; continue; }
         ndrop++;
         int last = im->refs <= n;

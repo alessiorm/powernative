@@ -51,6 +51,11 @@ Open: the cause; the crash is worked around ([GitHub issue #712](https://github.
 - From a fresh save (`DM_KBD=<name>` answers the name): A at the language screen (about 70 s after start with the archive opening and the first shaders), A presses through Arceus's questions and the name, the fall through the rift, waking on the beach, Professor Laventon and the three Pokémon, then the player walks (`LUp`, `LRight`).
 - The route checked on the Mac: language, name, the opening, the beach with Laventon, Cyndaquil, Rowlet and Oshawott, and a walk through the grass toward the first marker. The game had not saved yet, so there is no reference save.
 
+## Android character rendering
+
+- **Resolved by the Vulkan transform feedback port (1.1.1, AYN Thor):** the player model was absent in the Galaxy Team quarters with all 12,851 shader modules loaded. In the same room and with the same save and shader library, Turnip v27.0.0-R3 and Qualcomm’s system driver each captured four draws of vertex shader `3374449f919e50db` into buffers with strides 12, 4 and 4 bytes, and the player model appeared at 30 fps on both drivers. See [Transform feedback captured by a vertex entry point](../../../docs/reference/rendering.md#transform-feedback-captured-by-a-vertex-entry-point).
+- **Open on Android:** a baseline run in those quarters aborted after about 57 seconds, when 4,096 loans of 256 KiB reached the 1 GiB command-memory cap. The game drew the room for about 1,585 frames before stopping. Both transform feedback test runs still reached 3,072 loans in under 40 seconds.
+
 ## Found on this game
 
 - **Resolved:** Android Prepare needs the game's Oodle decoder for 678 GFPAK archives. [The Android decoder service](../../../docs/reference/packing.md#prepare-can-open-an-archive-but-needs-the-games-decoder-android).
