@@ -420,6 +420,13 @@
 - **Check:** `dm/tools/tests/test_split_targeted.py` (a synthetic RomFS: targeted equals full, a copy that pairs anew takes the full scan or is taken through `shader_files.tsv`, another build, a missing file, no map, resume after a fall back); `PrepareTextJvmTest`. On the Mac, the targeted split's package files and four tables are byte for byte the full split's of the same dump: Donkey Kong Bananza, Pokémon Pokopia and Splatoon Raiders (also the profile's tables), Mario Kart World 1.8.0 and Ocarina of Time (against a full split of the same dump: their profile tables were older than the current split, so the phone fell back to the full scan for them; Ocarina of Time's tables were made again on 2026-11-08 and its targeted split now gives the profile's tables byte for byte). Times on an Apple M5 Mac that was also running another session's split, with a VM holding 7.5 GB and swap nearly full, so the wall times are rough. Full split at J=8 against targeted at J=1, in the app's way (in one process): Donkey Kong Bananza 367 s (402 s of CPU) against 74 s (53 s CPU, 1.1 GB peak RSS); Ocarina of Time 652 s (837 s CPU) against 142 s (85 s CPU, 1.6 GB); Mario Kart World 1,155 s (1,118 s CPU) against 112 s (34 s CPU, 0.7 GB); Splatoon Raiders 387 s (502 s CPU) against 35 s at J=6 (34 s CPU). A full split at J=1 was too slow to finish on the loaded Mac: Donkey Kong Bananza's had read 1,808 of 77,342 files after 266 s. Pokémon Pokopia at J=1 with its selected set: 123 s full, 104 s targeted, about 3.1 GB peak RSS for both.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game), [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md#found-on-this-game) [Splatoon Raiders](../../dm/games/0400380020056000/README.md#found-on-this-game) and [Pokémon Legends: Arceus](../../dm/games/01001F5010DFA000/README.md#found-on-this-game); applies to every game prepared on the phone.
 
+### An interrupted folder pack leaves a partial RomFS image
+
+- **Symptom:** A failed or interrupted folder pack leaves a large `.part` file next to the RomFS image.
+- **Cause:** The writer only removed the partial image when it detected a change to the source files.
+- **Fix:** Stage the image and reuse stamp in a directory owned by each pack, then remove that directory when the write exits. Publish by rename after checking the source again, and stamp only the image that this pack wrote.
+- **Found on:** The folder image packer. Ported from [nxnative](https://github.com/seedds/nxnative/commit/599ad45d6d71e534124203c425cb2a4dc31f0796).
+
 ### RomFS header scans read past the header
 
 - **Symptom:** A profile survey scans thousands of RomFS file headers while reading far more bytes than it uses.

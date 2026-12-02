@@ -13,9 +13,9 @@
 # The index comes last, so a copy cut off partway has no valid index (the header points past the end of the file) and the host refuses it.
 # Names are the guest names: a host name chosen on a case collision (.dm-case-N) is replaced by the one in its xattr, as hle_fs.c's guest_name does.
 # The folder may be a NUP package's RomFS (`game.nup:update/458752/romfs`, android/NUP.md), read through romfs.py.
-# Usage: romfs_image.py [--reuse] <RomFS folder> <out image>   (written to <out>.part, renamed at the end)
+# Usage: romfs_image.py [--reuse] <RomFS folder> <out image>   (staged beside the output, renamed at the end)
 # --reuse checks the source tree's names and file metadata, the packer's version and the image's identity before keeping a previous image.
-import argparse, hashlib, json, os, struct, subprocess, sys
+import argparse, hashlib, json, os, struct, subprocess, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import romfs
@@ -91,31 +91,38 @@ def pack(src, dst, reuse=False):
             cached = json.loads(Path(stamp).read_text())
             if cached == {'source': digest, 'image': file_identity(dst)}: return len(ents)
         except (OSError, ValueError): pass
-    part = dst + '.part'
-    with open(part, 'wb') as out:
-        out.write(b'\0' * HEAD.size)
-        off = HEAD.size
-        for e in ents:
-            if e[2]: continue
-            with _open(e[1]) as f:
-                n = 0
-                while True:
-                    b = f.read(8 << 20)
-                    if not b: break
-                    out.write(b); n += len(b)
-            e[3], e[4] = off, n; off += n
-        pool, idx = bytearray(), bytearray()
-        for name, _, isdir, a, b in ents:
-            idx += ENT.pack(a, b, len(pool), len(name), 0 if isdir else 1, 0); pool += name
-        out.write(idx); out.write(pool)
-        out.seek(0); out.write(HEAD.pack(MAGIC, off, len(idx) + len(pool), len(ents)))
-    # A changing source must not publish a mixed image or a reuse stamp for stale data.
-    if source_digest(src, entries(src)) != digest:
-        os.unlink(part)
-        raise RuntimeError('RomFS changed while packing; run the packer again when its files are stable')
-    os.replace(part, dst)
-    Path(stamp + '.part').write_text(json.dumps({'source': digest, 'image': file_identity(dst)}))
-    os.replace(stamp + '.part', stamp)
+    target = Path(dst)
+    with tempfile.TemporaryDirectory(prefix=f'.{target.name}-', dir=target.parent, ignore_cleanup_errors=True) as pending:
+        part = Path(pending, 'image.part')
+        stamp_part = Path(pending, 'inputs.part')
+        with open(part, 'wb') as out:
+            out.write(b'\0' * HEAD.size)
+            off = HEAD.size
+            for e in ents:
+                if e[2]: continue
+                with _open(e[1]) as f:
+                    n = 0
+                    while True:
+                        b = f.read(8 << 20)
+                        if not b: break
+                        out.write(b); n += len(b)
+                e[3], e[4] = off, n; off += n
+            pool, idx = bytearray(), bytearray()
+            for name, _, isdir, a, b in ents:
+                idx += ENT.pack(a, b, len(pool), len(name), 0 if isdir else 1, 0); pool += name
+            out.write(idx); out.write(pool)
+            out.seek(0); out.write(HEAD.pack(MAGIC, off, len(idx) + len(pool), len(ents)))
+        # A changing source must not publish a mixed image or a reuse stamp for stale data.
+        if source_digest(src, entries(src)) != digest:
+            raise RuntimeError('RomFS changed while packing; run the packer again when its files are stable')
+        # Rename may change ctime. The other fields identify this writer's file
+        # even if a concurrent pack replaces the destination before stat returns.
+        written = file_identity(part)[:4]
+        os.replace(part, dst)
+        published = file_identity(dst)
+        if published[:4] == written:
+            stamp_part.write_text(json.dumps({'source': digest, 'image': published}))
+            os.replace(stamp_part, stamp)
     return len(ents)
 
 
