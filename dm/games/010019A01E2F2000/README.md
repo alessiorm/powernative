@@ -28,7 +28,10 @@ The Thor booted the exact Switch 2 Edition snapshot at about 60 fps on the syste
 - **Clean split:** The rebuilt embedded Android packer read all 121 targeted
   archives of the Switch 2 Edition on the Thor. The output tables matched the
   profile byte for byte. An on-device sample translated and validated 111
-  shaders, including every compute and geometry shader in the profile.
+  shaders, including every compute and geometry shader in the profile. The
+  launcher also finished Finding shaders and started full translation with
+  streamed checkpoints. The Prepare process used about 2,500 mappings during
+  that split and stayed alive through the transition.
 
 ## Found on this game
 
