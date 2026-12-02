@@ -228,7 +228,7 @@ static struct {
     int bar_pending;                                     // a game barrier came inside the pass and was taken there (vka_rp_game_barrier): the draws after it are checked (bar_hazard)
     int rt_cont, dread;                                  // SET_RT continued the pass; the planes of its depth / stencil attachment draws of the pass sampled (vka_dsplanes.h)
     int zwrote, swrote;                                  // a draw of the pass wrote depth; one wrote stencil (an operation that changes it: vkds_stencil_writes)
-    struct { vka_img *im, *sh; uint32_t lv, l0, nl, bw, bh; } bc[8]; int nbc;   // block-compressed targets drawn through their shadows (bcrt_attach), copied back at the pass end
+    struct { vka_img *im, *sh; uint32_t lv, l0, nl, bw, bh; vka_span tail; } bc[8]; int nbc;   // block-compressed targets drawn through their shadows (bcrt_attach), copied back at the pass end
 } R;
 // Inline uniform updates (OP_UPDATE_UB) that came with a render pass open (DM_VK_UB_DEFER, default 1): Vulkan forbids vkCmdCopyBuffer inside a rendering pass, and ending the
 // pass for each update split Splatoon Raiders' 6400x6400 ink-map occlusion-query pass 150-1,550 times a frame (7 inline updates per query). While R.on is open, the updates are
@@ -529,8 +529,8 @@ static void rt_range(const vka_img *im, const view_t *v, int has_v, uint32_t *lv
 // a BC texture through a view in an uncompressed format of the block's size (RGBA16UI for BC4's 8-byte blocks), one texel per 4x4 block: on the Switch the view's texels are
 // the texture's blocks. Vulkan attaches no compressed image, so such a pass draws into an uncompressed shadow of blocks x blocks in the view's format (a texture of the
 // replay's own, one per format, size and layer count), filled from the texture's level (or its layers, or a 3D texture's depth planes) by a copy before the pass and copied
-// back after it (vkCmdCopyImage between size-compatible formats: a texel of one is a block of the other). Only levels whose size is a whole number of blocks; others are
-// not drawn into, as before, logged. DM_VK_BC_RT=0: none (the earlier behaviour)
+// back after it (a texel of one is a block of the other). Partial edge blocks transfer through scratch storage so the compressed image region stays inside its mip.
+// DM_VK_BC_RT=0: none (the earlier behaviour)
 static int bc_fmt(const vka_fmt *f) { return f->bw > 1 || f->bh > 1; }   // (vka_tex.c compressed)
 static struct { int fmt; uint32_t w, h, nl; uint16_t go; tex_t t; } g_bcsh[16]; static int g_nbcsh;   // (the recording thread only)
 // go: the GOB order of the texture drawn through it (nvn_texdesc.gob_order): the shadow stands for that texture's blocks, so it takes its order
@@ -551,8 +551,24 @@ static VkImageCopy bcrt_region(const vka_img *im, uint32_t lv, uint32_t l0, uint
     VkImageSubresourceLayers bc = {VK_IMAGE_ASPECT_COLOR_BIT, lv, is3d ? 0 : l0, is3d ? 1 : nl}, sh = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, nl};
     VkOffset3D bo = {0, 0, is3d ? (int32_t)l0 : 0}, so = {0, 0, 0};
     // The extent is in the source's texels: the compressed level's size copying in, the shadow's blocks copying back; a 3D texture's depth planes are the shadow's layers
-    VkExtent3D ex = back ? (VkExtent3D){bw, bh, is3d ? nl : 1} : (VkExtent3D){bw * 4, bh * 4, is3d ? nl : 1};
+    VkExtent3D ex = back ? (VkExtent3D){bw, bh, is3d ? nl : 1} : (VkExtent3D){bw * im->f.bw, bh * im->f.bh, is3d ? nl : 1};
     return back ? (VkImageCopy){sh, so, bc, bo, ex} : (VkImageCopy){bc, bo, sh, so, ex};
+}
+static void bcrt_copy(vka_img *im, vka_img *shadow, uint32_t lv, uint32_t l0, uint32_t nl,
+                      uint32_t bw, uint32_t bh, vka_span tail, int back) {
+    VkImageCopy rc = bcrt_region(im, lv, l0, nl, bw, bh, back);
+    if (!tail.buf) {
+        vk.vkCmdCopyImage(g_cb, back ? shadow->img : im->img, VK_IMAGE_LAYOUT_GENERAL,
+                          back ? im->img : shadow->img, VK_IMAGE_LAYOUT_GENERAL, 1, &rc);
+        return;
+    }
+    VkImageCopy forward = bcrt_region(im, lv, l0, nl, bw, bh, 0);
+    VkBufferImageCopy bc = {.bufferOffset = tail.off, .imageSubresource = forward.srcSubresource,
+        .imageOffset = forward.srcOffset, .imageExtent = {im->w >> lv ? im->w >> lv : 1, im->h >> lv ? im->h >> lv : 1, forward.extent.depth}};
+    VkBufferImageCopy sh = {.bufferOffset = tail.off, .imageSubresource = forward.dstSubresource, .imageExtent = {bw, bh, 1}};
+    vk.vkCmdCopyImageToBuffer(g_cb, back ? shadow->img : im->img, VK_IMAGE_LAYOUT_GENERAL, tail.buf, 1, back ? &sh : &bc);
+    vka_barrier(g_cb);
+    vk.vkCmdCopyBufferToImage(g_cb, tail.buf, back ? im->img : shadow->img, VK_IMAGE_LAYOUT_GENERAL, 1, back ? &bc : &sh);
 }
 // The shadow's view for colour target i of a pass, or VK_NULL_HANDLE (not this case, or it cannot: logged); *f the view's format, *shp the shadow
 static VkImageView bcrt_attach(const p_set_rt *rt, int i, vka_img *im, const vka_fmt *f, uint32_t *w, uint32_t *h, uint32_t *nlo, vka_img **shp) {
@@ -560,16 +576,21 @@ static VkImageView bcrt_attach(const p_set_rt *rt, int i, vka_img *im, const vka
     uint32_t lv, l0, nl; rt_range(im, &rt->cview[i], rt->has_cview[i], &lv, &l0, &nl);
     if (lv >= im->levels || !nl || R.nbc == 8) return VK_NULL_HANDLE;
     uint32_t mw = im->w >> lv ? im->w >> lv : 1, mh = im->h >> lv ? im->h >> lv : 1;
-    if (mw % im->f.bw || mh % im->f.bh) { VRED_ONCE("block-compressed render target %ux%u (level %u) is not a whole number of blocks: not drawn into", mw, mh, lv); return VK_NULL_HANDLE; }
-    uint32_t bw = mw / im->f.bw, bh = mh / im->f.bh;
+    uint32_t bw = (mw + im->f.bw - 1) / im->f.bw, bh = (mh + im->f.bh - 1) / im->f.bh;
+    vka_span tail = {0};
+    if ((mw % im->f.bw || mh % im->f.bh) && !vka_scratch((VkDeviceSize)bw * bh * nl * im->f.bpb, im->f.bpb, &tail)) {
+        VRED_ONCE("block-compressed render target: no scratch storage for the partial blocks at level %u", lv);
+        return VK_NULL_HANDLE;
+    }
     vka_img *sh = bcrt_shadow(rt->cview[i].format, bw, bh, nl, im->d.gob_order);
     if (!sh || !(sh->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) { VRED_ONCE("block-compressed render target: no shadow image of NVN format %#x: not drawn into", rt->cview[i].format); return VK_NULL_HANDLE; }
     vka_tex_own(im, g_cb); vka_tex_own(sh, g_cb);
     VkImageView v = vka_view(sh, f->view, nl > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, nl, NULL);
     if (!v) return VK_NULL_HANDLE;
-    VkImageCopy rc = bcrt_region(im, lv, l0, nl, bw, bh, 0);   // what the texture holds, for a pass that loads it or covers only part of it
-    vka_barrier(g_cb); vk.vkCmdCopyImage(g_cb, im->img, VK_IMAGE_LAYOUT_GENERAL, sh->img, VK_IMAGE_LAYOUT_GENERAL, 1, &rc); vka_barrier(g_cb);
-    R.bc[R.nbc].im = im; R.bc[R.nbc].sh = sh; R.bc[R.nbc].lv = lv; R.bc[R.nbc].l0 = l0; R.bc[R.nbc].nl = nl; R.bc[R.nbc].bw = bw; R.bc[R.nbc++].bh = bh;
+    vka_barrier(g_cb);
+    bcrt_copy(im, sh, lv, l0, nl, bw, bh, tail, 0);   // what the texture holds, for a pass that loads it or covers only part of it
+    vka_barrier(g_cb);
+    R.bc[R.nbc++] = (typeof(R.bc[0])){im, sh, lv, l0, nl, bw, bh, tail};
     static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VLOG("block-compressed render target: texture serial %llu (NVN format %#x, %ux%u level %u, layers or planes %u+%u) drawn through a %ux%u shadow in NVN format %#x",
         (unsigned long long)im->serial, im->d.format, mw, mh, lv, l0, nl, bw, bh, rt->cview[i].format);
     *w = bw; *h = bh; *nlo = nl; *shp = sh;
@@ -578,8 +599,8 @@ static VkImageView bcrt_attach(const p_set_rt *rt, int i, vka_img *im, const vka
 static void bcrt_flush(void) {   // the shadows' blocks into their textures (after the pass's barrier)
     if (!R.nbc) return;
     for (int k = 0; k < R.nbc; k++) {
-        VkImageCopy rc = bcrt_region(R.bc[k].im, R.bc[k].lv, R.bc[k].l0, R.bc[k].nl, R.bc[k].bw, R.bc[k].bh, 1);
-        vk.vkCmdCopyImage(g_cb, R.bc[k].sh->img, VK_IMAGE_LAYOUT_GENERAL, R.bc[k].im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &rc);
+        const typeof(R.bc[0]) *a = &R.bc[k];
+        bcrt_copy(a->im, a->sh, a->lv, a->l0, a->nl, a->bw, a->bh, a->tail, 1);
         vka_img_written(R.bc[k].im);
     }
     R.nbc = 0; vka_barrier(g_cb);

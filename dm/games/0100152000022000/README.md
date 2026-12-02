@@ -40,6 +40,7 @@ The game builds Mii heads from the console's MiiModel system data, starting at b
 
 ## Rendering
 
+- **Resolved (Android, 4.0.1):** the 3D scene in the menus and in a 50cc Grand Prix at Mario Kart Stadium intermittently went dark while the race and HUD continued. Window-image readbacks showed the flicker before presentation. The 30 fps cap left the defect visible on Turnip, with 187 nearly black scene frames in a 30-second gameplay window at 30 fps and 320 at 60 fps. The November 19 Android host (9c98a63b1) also reproduced the flicker on Turnip, with 313 nearly black scene frames in 20 seconds. Retaining GPU-written images across texture finalization restored the scene on Turnip and Qualcomm's system driver, with no nearly black scene frames in either 20-second capture. Disabling retention reproduced it with the same APK. See [A recreated texture loses the scene written by the GPU on Android](../../../docs/reference/rendering.md#a-recreated-texture-loses-the-scene-written-by-the-gpu-on-android).
 - **Resolved: a 2D array in a cube slot.** As a race loads, the game binds a one-layer 2D array (format 0x44) at slot 10 of two pixel shaders that declare a cube there, and it was bound as is (`texture type mismatch … declares slot 10 as Metal type 5, texture … is type 3`). The zero cube is now bound for a 2D array of fewer than six layers in a cube slot (`tex_fit`).
 - The race records conditional rendering as a course loads; `render_cond on` evaluates it at replay.
 
