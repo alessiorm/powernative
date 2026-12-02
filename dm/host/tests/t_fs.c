@@ -632,7 +632,7 @@ int main(void) {
         {   // DM_FSLOG names a file read from the image by the path it was opened with (it printed "?"), and starts at the first open even when that is an image entry
             char lp[1100], line[256]; snprintf(lp, sizeof lp, "%s/fslog.tsv", root);
             if (g_fslog) fclose(g_fslog);
-            g_fslog = NULL; g_fslog_ready = 0; setenv("DM_FSLOG", lp, 1);
+            g_fslog = NULL; g_fslog_once = (pthread_once_t)PTHREAD_ONCE_INIT; setenv("DM_FSLOG", lp, 1);
             CHECK(read_fs("rom:/data/c", got, sizeof got) && read_fs("rom:/data/a", got, sizeof got) && read_fs("rom:\\data\\c", got, sizeof got), "three image reads with DM_FSLOG");
             if (g_fslog) fclose(g_fslog);
             g_fslog = NULL; unsetenv("DM_FSLOG");
