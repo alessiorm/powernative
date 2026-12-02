@@ -63,6 +63,8 @@ The game builds Mii heads from the console's MiiModel system data, starting at b
 
 ## Found on this game
 
+- [A library applet overflows the guest thread's stack](../../../docs/reference/services.md#a-library-applet-overflows-the-guest-threads-stack).
+
 - **Resolved:** Prepare stopped during Finding shaders on the Android 4.0.1 pack. [Virtual archive members and the shader scan cache](../../../docs/reference/packing.md#finding-shaders-stops-when-a-virtual-archive-member-has-no-file-record).
 
 - [Other versions' pixel shaders return during Android translation](../../../docs/reference/shaders.md#other-versions-pixel-shaders-return-during-android-translation): Prepare stopped at 18 % on a one-version dump.

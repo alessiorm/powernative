@@ -234,7 +234,7 @@ int dm_mii_standin(const char *dir) {
 // The Mii editor (MiiEdit library applet). AppendMii opens it to make a new Mii: the host answers as a player who saves the editor's starting Mii, the system's default one (male,
 // "no name") with a create ID of its own, added to the database and kept in the host's file (mii_host_save); *index is its place in the database. Mario Golf: Super Rush's Golf
 // Adventure asks for one when the database holds none, and went back to its save slots at a cancel (upstream nxnative issue #2361). A full database cancels, as the editor cannot add one then
-HLE_FORCE("_ZN2nn3mii9AppendMiiEPi", "MiiEdit applet; the default Mii is made and added", Result, h_mii_Append, int *index) {
+HLE_FORCE_BIG("_ZN2nn3mii9AppendMiiEPi", "MiiEdit applet; the default Mii is made and added", Result, h_mii_Append, int *index) {
     DM_APPLET("Mii editor"); mii_db_once();
     pthread_mutex_lock(&g_mii_mu);
     if (g_mii_n >= MII_DB_MAX) { pthread_mutex_unlock(&g_mii_mu); LOG("mii: AppendMii: the database is full (cancelled)"); return MII_RES_CANCELED; }
@@ -245,10 +245,10 @@ HLE_FORCE("_ZN2nn3mii9AppendMiiEPi", "MiiEdit applet; the default Mii is made an
     LOG("mii: AppendMii: the default Mii is added as database entry %d%s", i, kept ? "" : " (this run only)");
     return RES_OK;
 }
-HLE_FORCE("_ZN2nn3mii11ShowMiiEditEv", "MiiEdit applet; closed at once", Result, h_mii_Edit, void) { DM_APPLET("Mii editor"); LOG("mii: ShowMiiEdit (the host has no Mii editor)"); return RES_OK; }
+HLE_FORCE_BIG("_ZN2nn3mii11ShowMiiEditEv", "MiiEdit applet; closed at once", Result, h_mii_Edit, void) { DM_APPLET("Mii editor"); LOG("mii: ShowMiiEdit (the host has no Mii editor)"); return RES_OK; }
 // EditAndUpdateMii opens the editor on a Mii and writes the edited one to *out. Unhooked, the SDK's StartImpl reached nn::applet::CreateLibraryApplet with no applet service and crashed
 // (sig 11, addr 0, sdk+0x1e3684; Nintendo Switch Sports Resort v65536 right after AppendMii). The host answers as the editor closed with no change: *out is the Mii as given
-HLE_FORCE("_ZN2nn3mii16EditAndUpdateMiiEPNS0_8CharInfoERKS1_", "MiiEdit applet; closed with no change", Result, h_mii_EditUpdate, mii_charinfo *out, const mii_charinfo *in) {
+HLE_FORCE_BIG("_ZN2nn3mii16EditAndUpdateMiiEPNS0_8CharInfoERKS1_", "MiiEdit applet; closed with no change", Result, h_mii_EditUpdate, mii_charinfo *out, const mii_charinfo *in) {
     DM_APPLET("Mii editor");
     if (out && in && out != in) memcpy(out, in, sizeof *out);
     LOG("mii: EditAndUpdateMii (the host has no Mii editor: the Mii is kept as it was)"); return RES_OK;
