@@ -1132,6 +1132,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 if (argLine != null) env.add(argLine);
                 sceneNote = SceneRes.note(scenes, sceneName, ov);
             }
+            // The UI at the picture's shape (pack_android.py ui_overlay): the game's widgets re-anchored for a shape other than 16:9, a RomFS overlay made from the player's files
+            String uiOverlay = Pack.uiOverlay(pack, packDir, env);
+            if (uiOverlay != null) Mods.addTo(env, uiOverlay);
             String mods = ModsUi.overlay(this, id);
             Mods.addTo(env, mods);   // the player's mods (Game settings › Mods), after the Resolution choice's overlay; a DM_ROMFS_OVERLAY line of the user's comes later and wins
             String resNote = resPresets.isEmpty() ? null   // the choice in force, for the log: which preset (or Advanced), and the window and scene it gave

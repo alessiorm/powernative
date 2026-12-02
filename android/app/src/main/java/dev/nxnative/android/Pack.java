@@ -25,6 +25,7 @@ final class Pack {
     final List<String> builds;   // "main=<build ID>" rows: the NSO builds the code was rewritten from (PackCheck.build)
     final String packer;   // the commit of the tools that made it ("" when not recorded)
     final String madeBy;   // its made_by row: "app <version>" when this app's pack step made it, "" for a pack from other tools (or from before the row)
+    final String uiShape;   // its ui_shape row: the RomFS overlay folder with the game's widgets re-anchored for another picture shape (pack_android.py ui_overlay), "-" when its pack step could not make it, "" when none
     final Map<String, String> scenes = new LinkedHashMap<>();   // its scene_res rows: Scene resolution preset → its RomFS overlay folder in the pack (SceneRes; none from older packs)
     // A pack of program n > 0 of a dump folder (pack_android.py --program; a Switch 2 Edition's program 1, updates/<v>/program/1/): which program, its application (the save and the add-ons
     // are the application's) and each program index's RomFS (the host's DM_ROMFS_PROGRAM_<i>: 0 is the game's, the edition mounts it as "conorig"). 0 / "" / empty otherwise
@@ -56,6 +57,8 @@ final class Pack {
         packer = pk == null || pk.isEmpty() ? "" : pk.get(0);
         List<String> mb = rows.get("made_by");
         madeBy = mb == null || mb.isEmpty() ? "" : mb.get(0);
+        List<String> us = rows.get("ui_shape");
+        uiShape = us == null || us.isEmpty() ? "" : us.get(0).trim();
         for (String v : rows.getOrDefault("scene_res", List.of())) {
             String[] c = v.split("\t", 2);
             if (c.length == 2) scenes.put(c[0], c[1]);
@@ -67,6 +70,19 @@ final class Pack {
             String[] c = v.split("\t", 2);
             if (c.length == 2) romfsProgram.put(Integer.parseInt(c[0]), c[1]);
         }
+    }
+
+    /** The pack's UI overlay folder for this start (its ui_shape row), when the env passes a picture shape other than 16:9 (DM_VK_PICTURE_ASPECT) and the folder is there; else null */
+    static String uiOverlay(Pack pack, File packDir, List<String> env) {
+        if (pack == null || pack.uiShape.isEmpty() || pack.uiShape.equals("-")) return null;
+        boolean other = false;
+        for (String kv : env) {
+            if (!kv.startsWith("DM_VK_PICTURE_ASPECT=")) continue;
+            String[] wh = kv.substring("DM_VK_PICTURE_ASPECT=".length()).split(":");
+            try { other = wh.length == 2 && Math.abs(Double.parseDouble(wh[0]) / Double.parseDouble(wh[1]) - 16.0 / 9.0) > 0.01; } catch (NumberFormatException e) { other = false; }
+        }
+        File d = new File(packDir, pack.uiShape);
+        return other && d.isDirectory() ? d.getPath() : null;
     }
 
     /** A program pack's code: "program/&lt;n&gt;" (BuildCheck.module reads it from DumpLayout.programDir), null for the game's own (program 0) */

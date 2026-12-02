@@ -62,10 +62,10 @@ DM_DBFZ_CS_D1	diagnostic	`=<depth>` (live) DRAGON BALL FighterZ: the depth of th
 DM_DBFZ_CS_D2	diagnostic	`=<depth>` (live) DRAGON BALL FighterZ: the depth of the character select's backdrop the dolly makes cover the window (default 3650)
 DM_DBFZ_CS_SHIFT	diagnostic	`=<ndc>` (live) DRAGON BALL FighterZ: the character select's off-centre shift up (default: what the dolly cannot cover)
 DM_DBFZ_HEIGHT	diagnostic	`=<rows>` (at start) DRAGON BALL FighterZ docked at a taller shape: the rows it renders (default 1440: 1920x1440 at 4:3; 1080 the game's own)
-DM_DBFZ_UI	diagnostic	`=0` (live) DRAGON BALL FighterZ at another shape: leave the UI as the game draws it (the bottom HUD in the centred 16:9 band, backgrounds at 16:9)
-DM_DBFZ_UI_LOG	diagnostic	`=<n>` (live) DRAGON BALL FighterZ: logs the next n Slate elements' boxes and what the UI hook did with each (`dbfz ui el …`)
-DM_DBFZ_UI_MATCH	diagnostic	`=0` (live) DRAGON BALL FighterZ: find the bottom HUD's members by their rows only, as before the box match (kept to compare)
+DM_DBFZ_UI	diagnostic	`=0` (live) DRAGON BALL FighterZ at another shape: leave full-screen 16:9 pictures (title art, menu backgrounds) at 16:9 instead of scaling them to cover the window, and the game's own 2D layer (help bar, loading icon) stretched as the game draws it (the layout itself is the pack's RomFS overlay, `dm/tools/ue_ui_aspect.py`)
+DM_DBFZ_UI_LOG	diagnostic	`=<n>` (live) DRAGON BALL FighterZ: logs the next n Slate elements' boxes and whether the UI hook scaled each as a 16:9 picture (`dbfz ui el …`), the native 2D layer's draws it scales (`dbfz ui native …`) and other vertex layouts' draw boxes (`dbfz ui other …`)
 DM_DBFZ_UI_VS	diagnostic	`=<key>[,<key>…]` (at start) DRAGON BALL FighterZ: more vertex shader keys (hex) the UI hook takes as Slate's
+DM_DBFZ_VSCAM	diagnostic	`=0` (live) DRAGON BALL FighterZ: the VS screen keeps its 16:9 framing (bands above and below at a taller shape) instead of covering the window
 DM_DBG	diagnostic	When set, prints the guest's `svcOutputDebugString` text to stderr as `[guest]` lines
 DM_DBG_AU_FRAMES	diagnostic	`=<frames>` asks the Mac's Core Audio output for that many frames per callback instead of about 5 ms (1024 reproduces the iOS default that caused crackling)
 DM_DETCLOCK	switch	`=<step ns>`: from the first present on, the guest clock advances a fixed step per present instead of following the wall clock, and the random source becomes a fixed-seed stream (replay and test runs)

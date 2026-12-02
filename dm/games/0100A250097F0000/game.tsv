@@ -47,10 +47,47 @@ shader_note	DRAGON BALL FighterZ shaders
 # ---- Aspect ratio ----
 # Game settings > Aspect ratio (dm/games/README.md "Aspect ratio without a variant"): the game renders at the picture's shape (dm/host/android/dbfz_aspect.c, patches.py OBS_DBFZ_RES):
 # Unreal's r.SetRes width becomes the shape times the height (1920x1440 docked at a taller shape, 2520x1080 at 21:9), so the render targets and the HUD's anchors follow
-# the screen. Taller: the cameras keep their horizontal reach and the battle's bottom HUD moves to the bottom edge. Wider: the cameras keep their 16:9 height of view
-# (more of the stage at the sides; the walls are the game's own) and the bottom HUD moves out to the side edges; menus keep their centred 16:9 layout, as the other
-# wide games here. The character select's camera dollies so its backdrop covers any shape. Any row adds Screen shape (the window's own shape). 16:9 stays the default
+# the screen. Taller: the cameras keep their horizontal reach and the UI follows the window's top and bottom (the ue_ui rows below). Wider: the cameras keep their
+# 16:9 height of view (more of the stage at the sides; the walls are the game's own), the battle HUD's own anchors reach the sides, menus keep their centred 16:9
+# layout, as the other wide games here. The character select's camera dollies so its backdrop covers any shape. Any row adds Screen shape (the window's own shape). 16:9 stays the default
 aspect	21:9
 aspect	4:3
 aspect	10:9
 aspect	1:1
+
+# ---- UI at the picture's shape ----
+# Every screen is laid out on a fixed 3840x2160 frame in the middle of the window, so a taller window showed it as a 16:9 band. The pack step re-anchors the game's own
+# widget packages (dm/tools/ue_ui_aspect.py) into a patch pak, a RomFS overlay the launcher passes at any shape but 16:9: frames over the window's height, pieces at
+# the edge they belong to. The rows below are the exceptions the rules cannot see
+ue_ui_layout	RED/Content/Paks/pakchunk0-Switch.pak	RED/Content/UI/	zzBNUiShape_P.pak
+# the character select places its cursors on the roster's icons from their positions in other widgets: its screens move only as whole frames, the cursors' frame with the icons'
+ue_ui_rigid	CharaSelect_S3/BP_CharaSelect_Main
+ue_ui_rigid	CharaSelect_S3/BP_CharaSelect_IconList
+ue_ui_rigid	CharaSelect_S3/BP_CharaSelect_StageSelect
+ue_ui_rigid	CharaSelect_S3/BP_SelectIcon
+ue_ui_rigid	Cmn_CharaSelect/Cmn_CharaSelect
+ue_ui_link	CharaSelect_S3/BP_CharaSelect_Main	CS_Cursor	CS_Icon
+# the battle HUD's script places only the off-screen player icons (in their own frame): its meters follow the rules
+ue_ui_script_ok	battle/BP_BattleHudBottom
+# the help bar the game draws (Please select your characters..., the buttons) sits at 0.855 of the window's height at any shape: pieces ending above 0.9 of the
+# frame at 16:9 (the character select's roster; Story › Character Info's roster, whose box ends at 0.884) are anchored on that line, not on the bottom edge
+ue_ui_bottom_line	0.855	0.9
+# the Arcade course select's script puts its cursor on the course list from top-left offsets: its frame keeps the 16:9 layout, set against the window's top
+ue_ui_top	arcade_mode/arcade_CourseSelect	TopCanvas
+# the results' score column runs down from the top: RESULTS, the bonus list, the total score, the rank. The total score is a zero-sized point whose content sits
+# in a frame-sized panel, so the rules saw only its point in the middle and left it there (at 4:3 the rank, anchored at the top, then lay over it)
+ue_ui_zone	Result_ALLSET_C	Result_TotalScoreZennyGroup	0
+# the loading icon (Now Loading, bottom right) is a widget outside the UI folder: laid out by the rules as well. The game draws a second one itself while some
+# screens load (its own 2D layer, kept at the same fraction of the height): the widget's centre is set at that fraction (1904 / 2160), so both show in one place
+ue_ui_also	RED/Content/Shared/StaticResource/DB_load
+ue_ui_zone	DB_load_C	SizeBox_0	0.8815
+# the title's logo: the game draws its Play online / offline menu (its own 2D layer) at the middle of the window, over the logo's lower half; set against the
+# top (its 16:9 distance from it), the logo and the ink splash behind it clear the menu at a taller shape
+ue_ui_zone	Products_Title_C	E3_Title_Rogo	0
+ue_ui_zone	Products_Title_C	E3_Title_Rogo_EFF01	0
+ue_ui_zone	Products_Title_C	E3_Title_Rogo_EFF02	0
+ue_ui_zone	Products_Title_C	CeneterFude_L	0
+# its copyright lines and the PRESS ANY BUTTON band above them: on the help line (the game draws the title menu's help bar there), so they keep their 16:9
+# place against it and each other
+ue_ui_zone	Products_Title_C	RightsExpression	0.855
+ue_ui_zone	Products_Title_C	TXT_01	0.855
