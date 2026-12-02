@@ -833,6 +833,13 @@ Most service calls can be found before they crash, before the first boot or the 
 
 ## Software keyboard and applets
 
+### A library applet overflows the guest thread's stack
+
+- **Symptom:** Mario Kart 8 Deluxe can crash in `AppendMii` when the game opens the Mii editor.
+- **Cause:** The applet stand-in logs on entry. The guest thread can have only a small committed stack for the host logging and applet work.
+- **Fix:** Library applet hooks that call `DM_APPLET` use the existing `HLE_FORCE_BIG` wrapper to run on the host stack.
+- **Found on:** [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md) in [Peanuts Native](https://github.com/igawa6/peanuts-native/commit/2ccb91712).
+
 ### System applets opened by `Show…` calls
 
 - **Symptom:** null read in `sdk` under `nn::applet::CreateLibraryApplet` (Engage: title menu → DLC → `nn::ec::ShowShopAddOnContentList`); `Show…` overloads found in the imports before they were met.
