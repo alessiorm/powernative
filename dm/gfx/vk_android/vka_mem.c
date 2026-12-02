@@ -1710,7 +1710,11 @@ static void fb_start(void);
 // FB_CHUNK_GAP_US (about 1.5 frames at 30 FPS), and checks MemAvailable before each, so it stops once memory is back. Each piece keeps the dirty tracker's protections
 // (nvn_dirty_hold_keep): the bytes only move, the textures over them keep their uploads. Why: one 2.4 GB pool moved at once held g_pl and the tracker for 7.0-8.4 s and
 // then 239-243 textures (405 MB) uploaded again under 330k-405k major faults (Ocarina, 02.12., bcdec/T2-LADEHAENGER-OCARINA-2026-12-02.md)
-static int64_t fb_chunk_mb(void) { static int64_t v = -1; if (v < 0) { const char *e = getenv("DM_MEM_FILEBACK_CHUNK_MB"); v = e && *e ? atoll(e) : 64; if (v < 0) v = 0; } return v; }
+// M41: default 16 (was 64: pieces took 130-180 ms, one 950 ms, each a hitch in the game; M40 ov-aus.log 02.12.). DM_MEM_FILEBACK_CHUNK_MS (default 30, 0 = fixed size):
+// the piece size adapts, halved down to 2 MiB while a piece takes longer than this, doubled back up to DM_MEM_FILEBACK_CHUNK_MB while one takes under a third of it.
+static int64_t fb_chunk_mb(void) { static int64_t v = -1; if (v < 0) { const char *e = getenv("DM_MEM_FILEBACK_CHUNK_MB"); v = e && *e ? atoll(e) : 16; if (v < 0) v = 0; } return v; }
+static int64_t fb_chunk_ms(void) { static int64_t v = -1; if (v < 0) { const char *e = getenv("DM_MEM_FILEBACK_CHUNK_MS"); v = e && *e ? atoll(e) : 30; if (v < 0) v = 0; } return v; }
+static int64_t g_fb_ch;   // (watcher thread only) the current piece size in bytes
 enum { FB_CHUNK_GAP_US = 50000, FB_CHUNK_RUNS = 8192 };
 static struct { uint64_t n, bytes, ns, worst_ns, reup0, logged; } g_fbc;   // (watcher thread only)
 void mtl_pkg_stats(uint64_t *uploads, uint64_t *reuploads);   // vka_tex.c
@@ -1729,6 +1733,7 @@ static void *fb_watch(void *arg) {
         pthread_mutex_lock(&g_fbdmu);
         int b = -1; for (int i = 0; i < g_fbd_n; i++) if (b < 0 || g_fbd[i].size > g_fbd[b].size) b = i;
         uintptr_t lo = 0; uint64_t size = 0; int left = 0; int64_t ch = fb_chunk_mb() << 20;
+        if (ch && fb_chunk_ms()) { if (!g_fb_ch || g_fb_ch > ch) g_fb_ch = ch; ch = g_fb_ch; }
         if (b >= 0 && ch && g_fbd[b].size > (uint64_t)ch) { lo = g_fbd[b].lo; size = (uint64_t)ch; g_fbd[b].lo += size; g_fbd[b].size -= size; left = g_fbd_n; }   // M37: the front piece; the rest stays noted (a finalize or release drops it)
         else if (b >= 0) { lo = g_fbd[b].lo; size = g_fbd[b].size; g_fbd[b] = g_fbd[--g_fbd_n]; left = g_fbd_n; g_fbd_moved++; }
         uint64_t k = g_fbd_moved;
@@ -1738,10 +1743,15 @@ static void *fb_watch(void *arg) {
             if (!g_fbc.n) { uint64_t up = 0; mtl_pkg_stats(&up, &g_fbc.reup0); }
             uint64_t t0 = mono_ns(); int ok = fb_move_((const void *)lo, size, 2, 1) == 0; uint64_t dt = mono_ns() - t0;
             g_fbc.n++; g_fbc.ns += dt; if (dt > g_fbc.worst_ns) g_fbc.worst_ns = dt; if (ok) g_fbc.bytes += size;
+            if (fb_chunk_ms()) {   // M41: adapt the next piece
+                uint64_t lim = (uint64_t)fb_chunk_ms() * 1000000ull;
+                if (dt > lim && g_fb_ch > (2 << 20)) g_fb_ch >>= 1;
+                else if (dt < lim / 3 && g_fb_ch < fb_chunk_mb() << 20) g_fb_ch <<= 1;
+            }
             if (!(g_fbc.n & 15) || k != g_fbc.logged) {   // (k moved: this was a pool's last piece)
                 uint64_t up = 0, re = 0; mtl_pkg_stats(&up, &re); g_fbc.logged = k;
-                VLOG("file-backed pools (DM_MEM_FILEBACK_CHUNK_MB=%lld): %llu pieces, %.1f MiB moved, %.1f ms in all, the longest %.1f ms; MemAvailable %lld MiB under %lld; %llu texture re-uploads since the first piece; %d noted pools left",
-                     (long long)fb_chunk_mb(), (unsigned long long)g_fbc.n, g_fbc.bytes / 1048576.0, g_fbc.ns / 1e6, g_fbc.worst_ns / 1e6, (long long)av, (long long)lim, (unsigned long long)(re - g_fbc.reup0), left);
+                VLOG("file-backed pools (DM_MEM_FILEBACK_CHUNK_MB=%lld, piece now %.1f MiB): %llu pieces, %.1f MiB moved, %.1f ms in all, the longest %.1f ms; MemAvailable %lld MiB under %lld; %llu texture re-uploads since the first piece; %d noted pools left",
+                     (long long)fb_chunk_mb(), g_fb_ch / 1048576.0, (unsigned long long)g_fbc.n, g_fbc.bytes / 1048576.0, g_fbc.ns / 1e6, g_fbc.worst_ns / 1e6, (long long)av, (long long)lim, (unsigned long long)(re - g_fbc.reup0), left);
             }
             usleep(FB_CHUNK_GAP_US);
             continue;
