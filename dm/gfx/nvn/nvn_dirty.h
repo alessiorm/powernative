@@ -8,6 +8,8 @@ void nvn_dirty_stat(int *live, int *peak, int *cap);                // number of
 void nvn_dirty_remove_range(const void *mem);                     // Pool destruction: restore protected pages to writable and mark invalid
 void nvn_dirty_hold(const void *addr, size_t len);                 // Make the covered pages writable (counted as written) and hold off protection until nvn_dirty_unhold: around making a zero-copy buffer the GPU writes through
 void nvn_dirty_unhold(void);
+void nvn_dirty_hold_keep(void);                                       // M37: as nvn_dirty_hold, the protections kept (no page stamped): around a swap that only moves the bytes
+void nvn_dirty_unhold_keep(const void *addr, size_t len);              // M37: every NONE page of the range writable again, then unhold
 int nvn_dirty_tracked(const void *addr, size_t len);
 void nvn_dirty_protect(const void *addr, size_t len);              // Set the covered pages read-only
 void nvn_dirty_protect_sparse(const void *addr, size_t len);       // The same, for the pages behind a placement sparse tile: a later write to one moves nvn_dirty_sparse_writes

@@ -840,6 +840,27 @@ void nvn_dirty_hold(const void *addr, size_t len) {
     if (g_pg) prep_write((void *)addr, len);   // nothing tracked before the first range
 }
 void nvn_dirty_unhold(void) { pthread_mutex_unlock(&g_slot_mu); }
+// M37 (vka_mem.c fb_move, DM_MEM_FILEBACK_CHUNK_MB): the same hold, but the protected pages stay protected and unstamped, so the textures over a range whose bytes only
+// move (anonymous -> file) keep their uploads (nvn_dirty_hold stamped every protected page: 239-243 textures, 405 MB uploaded again after one 2.4 GB move, 02.12.). The
+// caller reads the protections only inside its swap (faults and host writes wait in the swap's hooks, which run before this module's) and puts them back as read.
+// A fault that passed the swap's hook just before it began may have made a page writable (state NONE) after that read: the swap then left it read-only, so
+// nvn_dirty_unhold_keep makes every NONE page of the range writable again (the invariant: NONE is always writable) before it lets go
+void nvn_dirty_hold_keep(void) { pthread_mutex_lock(&g_slot_mu); }
+void nvn_dirty_unhold_keep(const void *addr, size_t len) {
+    uintptr_t a = (uintptr_t)addr, e = a + len; int n = atomic_load(&g_nr);
+    for (int i = 0; len && g_pg && i < n; i++) {
+        range_t *r = rg(i);
+        if (!live_at(i) || e <= r->base || a >= r->end) continue;
+        uintptr_t lo = a > r->base ? a : r->base, hi = e < r->end ? e : r->end;
+        uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift, run = 0; int open = 0;
+        for (uintptr_t k = p; k <= q + 1; k++) {
+            int none = k <= q && atomic_load(&r->state[k]) == PG_NONE && atomic_load(&r->gen[k]) != 0;   // (gen 0: never protected, the swap left it as it was)
+            if (none && !open) { run = k; open = 1; }
+            if (!none && open) { mp(r->base + (run << g_shift), (k - run) << g_shift, PROT_READ | PROT_WRITE); open = 0; }
+        }
+    }
+    pthread_mutex_unlock(&g_slot_mu);
+}
 int nvn_dirty_tracked(const void *addr, size_t len) {
     return find_span((uintptr_t)addr, len) != NULL;
 }

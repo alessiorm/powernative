@@ -1704,7 +1704,16 @@ static pthread_mutex_t g_fbdmu = PTHREAD_MUTEX_INITIALIZER;
 static struct { uintptr_t lo; uint64_t size; } g_fbd[FBD_N];
 static int g_fbd_n; static uint64_t g_fbd_noted, g_fbd_moved;
 static void fb_move(const void *mem, uint64_t size, int kind);
+static int fb_move_(const void *mem, uint64_t size, int kind, int chunk);
 static void fb_start(void);
+// M37 DM_MEM_FILEBACK_CHUNK_MB=<MiB> (start switch, default 64; 0 = the whole pool at once as before, the way back): the watcher moves a noted pool in pieces of this size, one piece every
+// FB_CHUNK_GAP_US (about 1.5 frames at 30 FPS), and checks MemAvailable before each, so it stops once memory is back. Each piece keeps the dirty tracker's protections
+// (nvn_dirty_hold_keep): the bytes only move, the textures over them keep their uploads. Why: one 2.4 GB pool moved at once held g_pl and the tracker for 7.0-8.4 s and
+// then 239-243 textures (405 MB) uploaded again under 330k-405k major faults (Ocarina, 02.12., bcdec/T2-LADEHAENGER-OCARINA-2026-12-02.md)
+static int64_t fb_chunk_mb(void) { static int64_t v = -1; if (v < 0) { const char *e = getenv("DM_MEM_FILEBACK_CHUNK_MB"); v = e && *e ? atoll(e) : 64; if (v < 0) v = 0; } return v; }
+enum { FB_CHUNK_GAP_US = 50000, FB_CHUNK_RUNS = 8192 };
+static struct { uint64_t n, bytes, ns, worst_ns, reup0, logged; } g_fbc;   // (watcher thread only)
+void mtl_pkg_stats(uint64_t *uploads, uint64_t *reuploads);   // vka_tex.c
 static int64_t fb_avail_mb(void) { static int64_t v = -1; if (v < 0) { const char *e = getenv("DM_MEM_FILEBACK_AVAIL_MB"); v = e && *e ? atoll(e) : 0; if (v < 0) v = 0; } return v; }
 static int64_t fb_mem_available_mb(void) {
     FILE *f = fopen("/proc/meminfo", "re"); if (!f) return -1;
@@ -1719,11 +1728,24 @@ static void *fb_watch(void *arg) {
         if (vka_pso_release_unused(256) > 0) { usleep(1000000); continue; }   // first what nothing needs (pipelines no draw used, DM_VK_PIPE_RELEASE), then the texture pools
         pthread_mutex_lock(&g_fbdmu);
         int b = -1; for (int i = 0; i < g_fbd_n; i++) if (b < 0 || g_fbd[i].size > g_fbd[b].size) b = i;
-        uintptr_t lo = 0; uint64_t size = 0; int left = 0;
-        if (b >= 0) { lo = g_fbd[b].lo; size = g_fbd[b].size; g_fbd[b] = g_fbd[--g_fbd_n]; left = g_fbd_n; g_fbd_moved++; }
+        uintptr_t lo = 0; uint64_t size = 0; int left = 0; int64_t ch = fb_chunk_mb() << 20;
+        if (b >= 0 && ch && g_fbd[b].size > (uint64_t)ch) { lo = g_fbd[b].lo; size = (uint64_t)ch; g_fbd[b].lo += size; g_fbd[b].size -= size; left = g_fbd_n; }   // M37: the front piece; the rest stays noted (a finalize or release drops it)
+        else if (b >= 0) { lo = g_fbd[b].lo; size = g_fbd[b].size; g_fbd[b] = g_fbd[--g_fbd_n]; left = g_fbd_n; g_fbd_moved++; }
         uint64_t k = g_fbd_moved;
         pthread_mutex_unlock(&g_fbdmu);
         if (b < 0) { usleep(2000000); continue; }
+        if (ch) {   // M37: one piece, timed; the line every 16 pieces and at a pool's last piece
+            if (!g_fbc.n) { uint64_t up = 0; mtl_pkg_stats(&up, &g_fbc.reup0); }
+            uint64_t t0 = mono_ns(); int ok = fb_move_((const void *)lo, size, 2, 1) == 0; uint64_t dt = mono_ns() - t0;
+            g_fbc.n++; g_fbc.ns += dt; if (dt > g_fbc.worst_ns) g_fbc.worst_ns = dt; if (ok) g_fbc.bytes += size;
+            if (!(g_fbc.n & 15) || k != g_fbc.logged) {   // (k moved: this was a pool's last piece)
+                uint64_t up = 0, re = 0; mtl_pkg_stats(&up, &re); g_fbc.logged = k;
+                VLOG("file-backed pools (DM_MEM_FILEBACK_CHUNK_MB=%lld): %llu pieces, %.1f MiB moved, %.1f ms in all, the longest %.1f ms; MemAvailable %lld MiB under %lld; %llu texture re-uploads since the first piece; %d noted pools left",
+                     (long long)fb_chunk_mb(), (unsigned long long)g_fbc.n, g_fbc.bytes / 1048576.0, g_fbc.ns / 1e6, g_fbc.worst_ns / 1e6, (long long)av, (long long)lim, (unsigned long long)(re - g_fbc.reup0), left);
+            }
+            usleep(FB_CHUNK_GAP_US);
+            continue;
+        }
         if (k <= 16 || !(k & 15)) VLOG("file-backed pools: MemAvailable %lld MiB under %lld (DM_MEM_FILEBACK_AVAIL_MB): moving texture pool %#lx+%.1f MiB to the file, %d noted pools left",
                                        (long long)av, (long long)lim, (unsigned long)lo, size / 1048576.0, left);
         fb_move((const void *)lo, size, 2);
@@ -1758,11 +1780,14 @@ static void fb_start(void) {   // (pthread_once) the watcher
     else pthread_setname_np(t, "dm-fileback");
     pthread_attr_destroy(&a);
 }
-static void fb_move(const void *mem, uint64_t size, int kind) {   // the move itself (at initialize, or by the watcher)
-    int k = fb_kinds(); if (!(k & kind) || !size) return;
-    if (kind == 2) { static int64_t mb = -1; if (mb < 0) { const char *e = getenv("DM_MEM_FILEBACK_MB"); mb = e && *e ? atoll(e) : 64; } if (size < (uint64_t)mb << 20) return; }
+static void fb_move(const void *mem, uint64_t size, int kind) { (void)fb_move_(mem, size, kind, 0); }
+// The move itself (at initialize, or by the watcher). chunk (M37, a watcher's piece): no size floor, the tracker held with its protections kept (nvn_dirty_hold_keep), the
+// protections read inside the swap, up to FB_CHUNK_RUNS runs of them, no per-pool line (the watcher logs the pieces). 0 = moved
+static int fb_move_(const void *mem, uint64_t size, int kind, int chunk) {
+    int k = fb_kinds(); if (!(k & kind) || !size) return -EINVAL;
+    if (kind == 2 && !chunk) { static int64_t mb = -1; if (mb < 0) { const char *e = getenv("DM_MEM_FILEBACK_MB"); mb = e && *e ? atoll(e) : 64; } if (size < (uint64_t)mb << 20) return -EINVAL; }
     uintptr_t lo = (uintptr_t)mem, hi = lo + size; const char *what = kind == 1 ? "shader code" : "texture";
-    if ((lo | size) & (VKFB_PG - 1)) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VLOG("file-backed pools: pool %#lx+%#llx is not page aligned: stays anonymous", (unsigned long)lo, (unsigned long long)size); return; }
+    if ((lo | size) & (VKFB_PG - 1)) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VLOG("file-backed pools: pool %#lx+%#llx is not page aligned: stays anonymous", (unsigned long)lo, (unsigned long long)size); return -EINVAL; }
     uint64_t t0 = mono_ns();
     pthread_mutex_lock(&g_pl);   // no placement over it meanwhile
     int si = sg_find(hi - 1), placed = si >= 0 && g_sg[si].hi > lo;   // (the last segment starting below hi: segments are disjoint and sorted)
@@ -1781,13 +1806,24 @@ static void fb_move(const void *mem, uint64_t size, int kind) {   // the move it
         if (g_fb_fd >= 0 && (placed || over)) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("file-backed pools: pool %#lx+%#llx (%s) %s: stays as it is", (unsigned long)lo, (unsigned long long)size, what,
                                                                                      placed ? "is placed memory already" : "overlaps a file-backed piece"); }
         else if (g_fb_fd >= 0) { g_fbs.fails++; static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("file-backed pools: pool %#lx+%#llx (%s): the file did not grow (%s): stays anonymous memory", (unsigned long)lo, (unsigned long long)size, what, strerror((int)-off)); }
-        return;
+        return -EBUSY;
     }
-    nvn_dirty_hold(mem, size);   // (as place: the tracker's protections must not change under the swap)
-    prun pr[MAXRUN]; vkfb_run rr[MAXRUN]; int npr, nrr, r = -EFAULT, lost = 0; uint64_t copied = 0;
-    int known = fb_runs(lo, hi, pr, &npr, rr, &nrr), exact = known;
-    if (known) {
+    prun pr_[MAXRUN]; vkfb_run rr_[MAXRUN]; int npr, nrr, r = -EFAULT, lost = 0, known; uint64_t copied = 0;
+    prun *pr = pr_; vkfb_run *rr = rr_;
+    if (chunk) {   // M37: inside the swap the tracker cannot change a protection (its fault and host-write hooks wait in the swap's), so they are read there and put back as read
+        static prun cpr[FB_CHUNK_RUNS]; static vkfb_run crr[FB_CHUNK_RUNS]; pr = cpr; rr = crr;   // (the watcher thread only)
+        nvn_dirty_hold_keep();
         swap_begin(lo, hi);
+        npr = prot_runs(lo, hi, pr, FB_CHUNK_RUNS); nrr = 0; known = prot_known(pr, &npr, lo, hi);
+        for (int i = 0; known && i < npr; i++) if (pr[i].prot & PROT_READ) rr[nrr++] = (vkfb_run){pr[i].lo, pr[i].hi};
+        if (!known) { swap_end_ok(1); swap_end(); }   // (nothing changed)
+    } else {
+        nvn_dirty_hold(mem, size);   // (as place: the tracker's protections must not change under the swap)
+        known = fb_runs(lo, hi, pr, &npr, rr, &nrr);
+        if (known) swap_begin(lo, hi);
+    }
+    int exact = known;
+    if (known) {
         prot_readonly(pr, npr);   // writers wait in the fault hook from here
         r = vkfb_to_file(g_fb_fd, (uint64_t)off, lo, size, rr, nrr, g_fb_pm, &copied, &lost);
         if (lost) plat_mem_name_guest((void *)lo, size);   // (mapped again as anonymous memory from the copy)
@@ -1796,12 +1832,12 @@ static void fb_move(const void *mem, uint64_t size, int kind) {   // the move it
         swap_end_ok(exact && !lost);
         swap_end();
     }
-    nvn_dirty_unhold();
+    if (chunk) nvn_dirty_unhold_keep(mem, size); else nvn_dirty_unhold();
     pthread_mutex_unlock(&g_pl);
     char st[400];
     pthread_mutex_lock(&g_fbmu);
     if (!r && !vkfb_tab_add(&g_fb, lo, hi, (uint64_t)off)) r = -ENOMEM;   // (not in the table: it would never go back; a table that cannot grow is a failure, the pool is moved back below)
-    int nlog = 0; if (!r) { g_fbs.pools++; g_fbs.moved += copied; atomic_store(&g_fb_n, g_fb.n); nlog = g_fbs.pools <= 8 || !(g_fbs.pools & 63); } else g_fbs.fails++;
+    int nlog = 0; if (!r) { g_fbs.pools++; g_fbs.moved += copied; atomic_store(&g_fb_n, g_fb.n); nlog = !chunk && (g_fbs.pools <= 8 || !(g_fbs.pools & 63)); } else g_fbs.fails++;
     if (r && r != -ENOMEM) vkfb_punch(g_fb_fd, (uint64_t)off, size);
     fb_line(st, sizeof st);
     pthread_mutex_unlock(&g_fbmu);
@@ -1815,6 +1851,7 @@ static void fb_move(const void *mem, uint64_t size, int kind) {   // the move it
              known ? strerror(-r) : "its protections were not read or a page of it is not mapped", lost ? " (the range was taken down by the failed mremap and mapped again from the copy)" : "", st); }
     else if (nlog) VLOG("file-backed pools: pool %#lx+%.1f MiB (%s): %.1f MiB of data moved to the file (%.1f ms); %s", (unsigned long)lo, size / 1048576.0, what, copied / 1048576.0, (mono_ns() - t0) / 1e6, st);
     if (!r) sync_file_range(g_fb_fd, off, (off64_t)size, SYNC_FILE_RANGE_WRITE);   // its dirty pages start to go to flash now (no wait), so they are clean, and droppable, sooner
+    return r;
 }
 // A placement replaced [lo, hi) (caller holds g_pl): file-backed pieces there are no longer mapped; their file ranges are punched (the bytes went into the placed memory)
 static void fb_placed(uintptr_t lo, uintptr_t hi) {
