@@ -1623,7 +1623,7 @@ public final class MainActivity extends Activity {
         c.setOnLongClickListener(v -> { optionsMenu(g); return true; });   // the game's options (workTile puts the job's sheet back on the tile being prepared)
         TextView tile = (TextView) c.getChildAt(0);
         boolean ownCover = Covers.show(tile, g);   // the player's own cover wins over the game's icon
-        GameMeta.loadControl(new File(g.gameDir), Edition.tag(this, g), () -> Edition.control(this, g), m -> {
+        GameMeta.load(this, g, m -> {
             if (m.icon != null && !ownCover) Ui.tileIcon(tile, m.icon);
             TileInfo ti = (TileInfo) c.getTag();
             ti.version = m.version;

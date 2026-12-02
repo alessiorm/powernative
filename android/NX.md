@@ -140,8 +140,8 @@ layers they refuse: a patch (an update's RomFS over its base) and compressed sto
   table), and a mismatch is a read error with a `[RED]` line naming the file and block, not wrong bytes handed to the game. The launcher checks
   the slices of what it reads. The Python tools do not check reads (`nx.CHECK_READS`: Python has only a slow table CRC-32C), as they do not for a
   `.nup`; their `verify` checks every slice and every file's SHA-256.
-- **Metadata.** The title, publisher and icon on the game cards come from the Catalog (the application's `default_title`, `publisher`,
-  `default_icon_media_index`, the localized entries), the NPDM and build IDs from the files themselves (`exefs/main.npdm`, the NSO headers).
+- **Metadata.** The game cards use the Catalog icon for the selected program, from the application's metadata snapshot or that program's Snapshot Metadata
+  History records. The selected program's Control icon is the fallback. The NPDM and build IDs come from the files themselves (`exefs/main.npdm`, the NSO headers).
 
 ## Readers
 

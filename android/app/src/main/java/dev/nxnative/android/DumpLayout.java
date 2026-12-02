@@ -217,6 +217,23 @@ final class DumpLayout {
         return null;
     }
 
+    /** Control data from the newest snapshot that provides it for this edition, including flattened program folders. */
+    static String nxControl(Nup archive, int program) {
+        List<Nup.Pkg> packages = new ArrayList<>(archive.packages);
+        packages.sort((a, b) -> Long.compare(b.version, a.version));
+        for (Nup.Pkg p : packages) {
+            if (p.program != program || p.kind != Nup.BASE && p.kind != Nup.UPDATE) continue;
+            String control = nxControl(Nup.spec(archive.file, p.selector(), ""));
+            if (control != null) return control;
+        }
+        if (program != 0) for (Nup.Pkg p : packages) {
+            if (p.program != 0 || p.kind != Nup.BASE && p.kind != Nup.UPDATE) continue;
+            String control = nxControl(Nup.spec(archive.file, p.selector(), "program" + program));
+            if (control != null) return control;
+        }
+        return null;
+    }
+
     /** A file under a full .nx / .nup name (spec + "/" + sub), read whole and checked; IOException when it is not there */
     static byte[] read(String spec, String sub) throws IOException {
         Nup.At a = Nup.at(spec + "/" + sub);

@@ -143,6 +143,7 @@ public final class NxJvmTest {
         slots(auto, d, t);
         refusals(d, new File(t, "refused"));
         meta(new File(t, "meta"));
+        editionIcons(new File(t, "edition-icons"));
         packRows(auto, t);
         layout(auto, d, t);
         beside(t);
@@ -771,6 +772,37 @@ public final class NxJvmTest {
         check(none.title == null && none.icon == null && none.version == null, "no metadata in the Catalog: none");
     }
 
+    static void editionIcons(File t) throws IOException {
+        File control = new File(t, "control");
+        control(control);
+        byte[] nacp = bytes(new File(control, "control.nacp"));
+        byte[] base = ICON.clone(), catalog = ICON.clone(), history = ICON.clone();
+        base[4] = 12; catalog[4] = 13; history[4] = 14;
+        W w = new W();
+        w.edition = w.app | 1;
+        w.icon = catalog;
+        w.snap(0, 0, 0, Map.of("exefs/main.npdm", npdm(w.app), "data/control.nacp", nacp, "data/icon_AmericanEnglish.dat", base), "1.0.0");
+        w.snap(3, 327680, 0, Map.of("exefs/main.npdm", npdm(w.edition), "data/control/control.nacp", nacp, "data/control/icon_AmericanEnglish.dat", ICON), "1.2.0", 1);
+        File eligible = w.write(new File(t, "primary-edition.nx"));
+        Nup n = Nup.open(eligible);
+        check(Arrays.equals(NxGameMeta.read(n, 1, "en-US").icon, catalog), "program 1 uses its Catalog icon before its control icon");
+        check(Arrays.equals(NxGameMeta.read(n, 0, "en-US").icon, base), "program 0 falls back to its own control icon");
+        byte[] damaged = bytes(eligible);
+        damaged[(int) u64(damaged, 40) + 96 + 10] ^= 1;
+        File bad = new File(t, "bad-icon.nx");
+        write(bad, damaged);
+        check(Arrays.equals(NxGameMeta.read(Nup.open(bad), 1, "en-US").icon, ICON), "a damaged Catalog icon falls back to program 1's control icon");
+        w.historyIcon = history;
+        n = Nup.open(w.write(new File(t, "history.nx")));
+        check(Arrays.equals(NxGameMeta.read(n, 0, "en-US").icon, history), "program 0 uses its Catalog history icon before its control icon");
+        check(Arrays.equals(NxGameMeta.read(n, 1, "en-US").icon, catalog), "program 1 keeps its Catalog icon with history present");
+        w.historyIcon = null;
+        w.icon = null;
+        n = Nup.open(w.write(new File(t, "control.nx")));
+        check(Arrays.equals(NxGameMeta.read(n, 1, "en-US").icon, ICON), "program 1 falls back to its own control icon");
+        check(Arrays.equals(NxGameMeta.read(n, 0, "en-US").icon, base), "program 0 keeps its own control icon");
+    }
+
     // ---- Pack: DM_ROMFS and the add-on links ----
 
     static File packDir(File t, String name, String romfs, String aoc) throws IOException {
@@ -900,12 +932,14 @@ public final class NxJvmTest {
 
     static final class W {
         String title, publisher;
-        byte[] icon, locIcon;
+        byte[] icon, locIcon, historyIcon;
         String[][] localized;
         final long app = Long.parseUnsignedLong(TID, 16);
-        final List<Object[]> snaps = new ArrayList<>();   // {type, version, add-on title ID, files, display version}
+        long edition;
+        final List<Object[]> snaps = new ArrayList<>();   // {type, version, add-on title ID, files, display version, program}
 
-        void snap(int type, long version, long tid, Map<String, byte[]> files, String display) { snaps.add(new Object[] {type, version, tid, files, display}); }
+        void snap(int type, long version, long tid, Map<String, byte[]> files, String display) { snap(type, version, tid, files, display, 0); }
+        void snap(int type, long version, long tid, Map<String, byte[]> files, String display, int program) { snaps.add(new Object[] {type, version, tid, files, display, program}); }
 
         private static final class Dir { final TreeMap<String, Object> kids = new TreeMap<>(); int id; }
 
@@ -990,43 +1024,56 @@ public final class NxJvmTest {
             int ns = snaps.size(), nl = localized == null ? 0 : localized.length;
             int prog = 0;
             for (Object[] s : snaps) if ((int) s[0] != 2) prog = 1;
+            if (edition != 0) prog++;
             boolean hasBase = false, hasDlc = false;
             for (Object[] s : snaps) { hasBase |= (int) s[0] == 0; hasDlc |= (int) s[0] == 2; }
             List<byte[]> media = new ArrayList<>();
             if (icon != null) media.add(icon);
             if (locIcon != null) media.add(locIcon);
-            long cApp = 128, cProg = align(cApp + 80, 8), cSnap = prog == 1 ? align(cProg + 64, 8) : cProg, cLoc = align(cSnap + 120L * ns, 8);
-            long cPool = nl == 0 ? cLoc : align(cLoc + 24L * nl, 8);
+            int locMedia = locIcon == null ? -1 : media.size() - 1;
+            if (historyIcon != null) media.add(historyIcon);
+            long cApp = 128, cProg = align(cApp + 80, 8), cSnap = cProg + 64L * prog, cLoc = align(cSnap + 120L * ns, 8);
+            long cExt = align(cLoc + 24L * nl, 8), cPool = cExt + (historyIcon == null ? 0 : 32);
             long[][] snapStr = new long[ns][];
             for (int i = 0; i < ns; i++) snapStr[i] = str.apply((String) snaps.get(i)[4]);
             long[] tS = str.apply(title), pS = str.apply(publisher);
             long[][] locS = new long[nl][];
             if (nl > 0) for (int i = 0; i < nl; i++) locS[i] = new long[] {str.apply(localized[i][0])[0], str.apply(localized[i][0])[1], str.apply(localized[i][1])[0], str.apply(localized[i][1])[1]};
             byte[] spb = sp.toByteArray();
-            long cSize = align(cPool + spb.length, 8) == cPool + spb.length ? cPool + spb.length : cPool + spb.length;
+            long hOff = align(cPool + spb.length, 8), cSize = historyIcon == null ? cPool + spb.length : hOff + 72;
             ByteBuffer c = le((int) cSize);
-            c.put("NXCT".getBytes(StandardCharsets.US_ASCII)).putShort((short) 1).putShort((short) 128).putLong(cSize).putInt(0).putInt(1).putInt(prog).putInt(ns).putInt(nl).putInt(0).putInt(0).putInt(0)
-                    .putLong(cApp).putLong(prog == 1 ? cProg : 0).putLong(cSnap).putLong(nl == 0 ? 0 : cLoc).putLong(0).putLong(0).putLong(cPool).putLong(spb.length);
+            c.put("NXCT".getBytes(StandardCharsets.US_ASCII)).putShort((short) 1).putShort((short) 128).putLong(cSize).putInt(0).putInt(1).putInt(prog).putInt(ns).putInt(nl).putInt(0).putInt(historyIcon == null ? 0 : 1).putInt(0)
+                    .putLong(cApp).putLong(prog == 0 ? 0 : cProg).putLong(cSnap).putLong(nl == 0 ? 0 : cLoc).putLong(0).putLong(historyIcon == null ? 0 : cExt).putLong(cPool).putLong(spb.length);
             boolean anyMeta = title != null || publisher != null || icon != null || nl > 0;
             int metaSnap = -1;
             for (int i = 0; i < ns; i++) if ((int) snaps.get(i)[0] != 2) metaSnap = i;
-            c.position((int) cApp).putLong(app).put((byte) 2).put((byte) ((hasBase ? 1 : 0) | (hasDlc ? 2 : 0))).putShort((short) 0).putInt(prog == 1 ? 0 : -1).putInt(prog).putInt(0).putInt(ns)
+            c.position((int) cApp).putLong(app).put((byte) 2).put((byte) ((hasBase ? 1 : 0) | (hasDlc ? 2 : 0))).putShort((short) 0).putInt(prog == 0 ? -1 : 0).putInt(prog).putInt(0).putInt(ns)
                     .putInt((int) tS[0]).putInt((int) tS[1]).putInt((int) pS[0]).putInt((int) pS[1]).putInt(icon != null ? 0 : -1).putInt(0).putInt(nl).putInt(-1).putInt(0).putInt(0)
                     .putInt(anyMeta && metaSnap >= 0 ? metaSnap : -1);
-            int progSnaps = 0;
-            for (Object[] s : snaps) if ((int) s[0] != 2) progSnaps++;
-            if (prog == 1) c.position((int) cProg).putLong(app).putInt(0).put((byte) 0).put((byte) 0).putShort((short) 0).position((int) cProg + 32).putInt(0).putInt(progSnaps).putInt(-1);
+            int first = 0;
+            for (int p = 0; p < prog; p++) {
+                int count = 0;
+                for (Object[] s : snaps) if ((int) s[0] != 2 && (int) s[5] == p) count++;
+                int at = (int) cProg + 64 * p;
+                c.position(at).putLong(p == 0 ? app : edition).position(at + 32).putInt(first).putInt(count).putInt(-1);
+                first += count;
+            }
             for (int i = 0; i < ns; i++) {
                 Object[] s = snaps.get(i);
                 int type = (int) s[0];
-                c.position((int) (cSnap + 120L * i)).putInt(type == 2 ? -1 : 0).put((byte) type).put((byte) (type == 2 ? 2 : 0)).putShort((short) 0).putInt((int) (long) (Long) s[1]).putInt(roots[i])
+                c.position((int) (cSnap + 120L * i)).putInt(type == 2 ? -1 : (int) s[5]).put((byte) type).put((byte) (type == 2 ? 2 : 0)).putShort((short) 0).putInt((int) (long) (Long) s[1]).putInt(roots[i])
                         .putLong(0).putInt((int) snapStr[i][0]).putInt((int) snapStr[i][1]);
                 if (type == 2) c.putLong((Long) s[2]);
                 c.position((int) (cSnap + 120L * i + 48)).putInt(0).putInt(0);
             }
             for (int i = 0; i < nl; i++)
-                c.position((int) (cLoc + 24L * i)).putInt((int) locS[i][0]).putInt((int) locS[i][1]).putInt((int) locS[i][2]).putInt((int) locS[i][3]).putInt(locIcon != null ? media.size() - 1 : -1).putInt(0);
+                c.position((int) (cLoc + 24L * i)).putInt((int) locS[i][0]).putInt((int) locS[i][1]).putInt((int) locS[i][2]).putInt((int) locS[i][3]).putInt(locMedia).putInt(0);
             c.position((int) cPool).put(spb);
+            if (historyIcon != null) {
+                c.position((int) cExt).putInt(0x00010004).putInt(1).putShort((short) 1).putShort((short) 0).putInt(0).putLong(hOff).putLong(72);
+                c.position((int) hOff).put("NXSM".getBytes(StandardCharsets.US_ASCII)).putShort((short) 1).putShort((short) 24).putInt(1).putInt(0).putInt(0).putInt(0);
+                c.putInt(0).putInt(-1).putInt(0).putInt(-1).putInt(0).putInt(media.size() - 1).putInt(-1);
+            }
             // the Media region
             byte[] md = null;
             if (!media.isEmpty()) {

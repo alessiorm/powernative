@@ -804,10 +804,12 @@ final class Nup {
      * The game's details as the cards show them. The icon, title and publisher come from the base package (or the first package if there's no base, as the spec
      * says), the version from the newest update (or the base). If one package lacks something, the other one is used.
      */
-    Meta gameMeta() throws IOException {
-        if (nx != null) {   // an .nx: the Catalog's title, publisher and icon (NX.md "Metadata")
+    Meta gameMeta() throws IOException { return gameMeta(0); }
+
+    Meta gameMeta(int program) throws IOException {
+        if (nx != null) {
             try (Source r = source(file)) {
-                return nx.meta(r);
+                return nx.meta(r, program);
             }
         }
         Pkg app = null, upd = null;
