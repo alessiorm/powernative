@@ -2316,6 +2316,31 @@ static vka_img *level_child(const tex_t *t, const vka_fmt *f) {
     return NULL;
 }
 
+// M37 DM_VK_UPLOAD_BUDGET_MS=<ms> (live, default 0 = off): a frame's time for making sampled asset textures (image + first upload). Once a frame has spent it, a new
+// texture first used by a sample (g_first_sampled) whose content comes from its storage (ST_FILL / ST_TRACK) and that is no render target, depth, storage image, video,
+// linear, sparse or multisampled texture is not made in that frame: vka_tex_get answers NULL, the binding reads 0 (the null view, as a texture of a finalized pool), and
+// the next binding or pool read asks again. The first texture of a frame always goes, so every one is made within a few frames. Why: Ocarina's world entry made
+// 1,345-1,447 images (565-589 MB) in 3-4 frames, single frames 0.9-1.1 s (bcdec/T2-LADEHAENGER-OCARINA-2026-12-02.md, event A). Risk: textures pop in a few frames
+// late after a scene change (dark or missing meanwhile). Logged every 2 s while it defers: deferred, made, the most a frame spent
+static uint64_t g_bud_frame, g_bud_ns, g_bud_def, g_bud_made, g_bud_worst, g_bud_log;   // (under g_tmu)
+static int budget_defer_locked(const tex_t *t, const vka_fmt *f, int mode, int *counted) {
+    *counted = 0;
+    int ms = VKA_ENV("DM_VK_UPLOAD_BUDGET_MS", 0);
+    if (ms <= 0 || !g_first_sampled || (mode != ST_FILL && mode != ST_TRACK) || f->kind >= 3 || t->d.samples > 1 ||
+        (t->d.flags & (NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE | NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_LINEAR |
+                       NVN_TEXTURE_FLAGS_SPARSE | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET))) return 0;
+    uint64_t fr = vka_frame(), now = now_ns();
+    if (fr != g_bud_frame) { if (g_bud_ns > g_bud_worst) g_bud_worst = g_bud_ns; g_bud_frame = fr; g_bud_ns = 0; }
+    if (g_bud_def && now - g_bud_log >= 2000000000ull) {
+        VLOG("upload budget (DM_VK_UPLOAD_BUDGET_MS=%d): %llu texture uses deferred, %llu textures made under it, the most a frame spent %.1f ms (2 s)", ms,
+             (unsigned long long)g_bud_def, (unsigned long long)g_bud_made, g_bud_worst / 1e6);
+        g_bud_def = g_bud_made = g_bud_worst = 0;
+    }
+    if (now - g_bud_log >= 2000000000ull) g_bud_log = now;
+    if (g_bud_ns >= (uint64_t)ms * 1000000ull) { g_bud_def++; return 1; }
+    *counted = 1; g_bud_made++;
+    return 0;
+}
 vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
     if (!t || !t->serial || !vka_ok()) return NULL;
     pthread_mutex_lock(&g_tmu);
@@ -2370,12 +2395,14 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
         if (im && !im->par) big_share(im, t);   // (another texture object of the same storage and shape: DM_VK_BIGIMG_MB diagnostic)
         uint32_t vmin = 0, base = sparse_sampled(t, &f) ? sparse_base(t->pool, t->mem, &t->d, &t->L, &vmin) : 0;
         int mode = 0;
-        int soft = 0;
+        int soft = 0, bud = 0;
         uint64_t t_new = 0;
         if (!im) {
             t_new = now_ns();
             vka_tex_prune_locked();
-            mode = first_mode(t, &f, cpuw_take(t->serial, 0));
+            int cw = cpuw_take(t->serial, 0);
+            mode = first_mode(t, &f, cw);
+            if (budget_defer_locked(t, &f, mode, &bud)) { if (cw) cpuw_take(t->serial, 1); pthread_mutex_unlock(&g_tmu); return NULL; }   // (M37: not made in this frame, its CPU-write mark kept; no entry, so the next use asks again)
             soft = !base && soft_want(t, &f, mode);
             g_zwant = mode == ST_ZERO && !(t->d.flags & NVN_TEXTURE_FLAGS_IMAGE);   // (size: vkz_candidate)
             im = img_create(t, &f, soft ? soft_levels(d_levels_of(t)) : base);
@@ -2404,7 +2431,7 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
             if (ucb) { vka_up_point(vka_up_cur(ucb)); vka_up_end(); }   // (an upload of many pieces, upload_mt, checks the batch budget only here)
             throttle = ucb != VK_NULL_HANDLE;
         }
-        if (t_new) { atomic_fetch_add_explicit(&g_new_ns, now_ns() - t_new, memory_order_relaxed); atomic_fetch_add_explicit(&g_new_n, 1, memory_order_relaxed); }
+        if (t_new) { uint64_t dt = now_ns() - t_new; atomic_fetch_add_explicit(&g_new_ns, dt, memory_order_relaxed); atomic_fetch_add_explicit(&g_new_n, 1, memory_order_relaxed); if (bud) g_bud_ns += dt; }
     }
     if (im) { im->last_frame = vka_frame(); im->last_fence = vka_fence_last(); }
     map_put(t->serial, im);
