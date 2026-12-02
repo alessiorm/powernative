@@ -312,6 +312,7 @@ static void cam_check(int which) {   // 0 DM_OOT_PANO unset, 1 on, 2 on with a c
     g_want_full = 1; wrf(a + P_ASPECT, (float)K169);
     callbacks[OBS_OOT_WIDE](r, 20);
     assert(rdf(a + P_FAR) == 1000.0f && g_cam_full && g_cam[15] == 1000.0f);
+    assert(dm_oot_cut_target() == 100.0f);   // the cut the settings ask for stays known at full view (where the panorama's land starts, DM_OOT_PANO=2)
     gate(a, 0); assert(rdf(a + P_FAR) == 1000.0f);
     g_want_full = 0; wrf(a + P_ASPECT, (float)K169);
     callbacks[OBS_OOT_WIDE](r, 20);

@@ -63,8 +63,7 @@ static ws_seen_t g_far_seen;   // projections whose far plane we wrote, and the 
 static ws_seen_t g_far_own;    // the same projections' own far plane (in the tangent field)
 static _Atomic unsigned g_far_logged;
 static _Atomic int g_full_cycle;   // DM_OOT_PANO: this camera update (from the param-20 gate to the next) draws with the game's own far plane, for one panorama picture
-static double far_distance(void) {
-    if (atomic_load_explicit(&g_full_cycle, memory_order_relaxed)) return 0;
+static double far_target(void) {   // the cut the settings ask for (0: none), whether or not this update is a full-view one
     uint32_t db = atomic_load_explicit(&g_dyn_dist_bits, memory_order_relaxed);
     if (db) {
         float dv; memcpy(&dv, &db, 4);
@@ -77,6 +76,8 @@ static double far_distance(void) {
     if (*end || !(v >= 10 && v <= 20000)) return 0;   // not a number, or below what a scene needs (the player's own feet are inside 10)
     return v;
 }
+static double far_distance(void) { return atomic_load_explicit(&g_full_cycle, memory_order_relaxed) ? 0 : far_target(); }
+float dm_oot_cut_target(void) { return (float)far_target(); }   // vka_pano.h: where the panorama's land starts while every frame is a full-view one (DM_OOT_PANO=2)
 static void far_fix(uint64_t proj) {
     double d = far_distance();
     float nr = rdf(proj + P_NEAR), fr = rdf(proj + P_FAR);

@@ -717,8 +717,10 @@ uint64_t vka_frame(void);
 double mtl_gpu_ms(uint64_t f);
 #if DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000)
 void dm_oot_dyn_dist(float d);
+float dm_oot_cut_target(void);
 #else
 static inline void dm_oot_dyn_dist(float d) { (void)d; }
+static inline float dm_oot_cut_target(void) { return 0.0f; }
 #endif
 static struct { vka_img *d; uint32_t dlv, w, h; uint64_t frame; } g_dfog;   // the depth being drawn with, held only inside dfog_ndsr_apply (replay thread)
 // This frame's passes that qualify (one B10G11R11 colour + D32 depth, >= 256 wide), by serials: several do in Ocarina, and the last of them was not always the scene's

@@ -24,6 +24,12 @@
 // pano-fix (30.11.): the picture is taken from an origin (the camera of its first picture, in the file's head, version 2) and holds each land texel's distance from it; the
 // fog reprojects from the camera now. Before, the land (mostly 64..300 m away) was drawn as if seen from anywhere in the 100 m cell: far hills up to ~20 deg off, the edge
 // band in sky colour where the picture had none, trees in the sky ("tree + white", look test 30.11.). A cell whose origin is more than 1.5 cells away starts empty.
+// pano-rundum (02.12.): DM_OOT_PANO=2 fills a cell all round before the cut applies. Live test 02.12. took 14 of 72 strips and showed haze: the one picture came while
+// no cut was set (land from 0.85 x 25000 m: sky only, yet its strips counted as taken) and the camera stood still (a picture needs >= 3 new strips in view). Now the land
+// starts at 0.85 x the cut the settings ask for (oot_wide.c dm_oot_cut_target; none: 150 m, never past the cut now), and with 2, while the cell has strips left (by day, sky
+// in view, at most DM_OOT_PANO_FILL_S seconds after entering it, default 30) every camera update draws at full view and a picture is taken every 0.25 s whose view holds
+// a new strip (level, < 60 deg/s, < 2.5 m/s): one slow turn on the spot fills the cell; the log shows "picture n ... k of 72", then "cell ... round". Saves at most every
+// 2 s while filling. File version 3: version 2 files may hold strips taken without land and are retaken. 1: the single pictures as before (with the new land start).
 // shortcut: cells by position only, no scene id (none known in this build): two areas with the same coordinates share a cell file; teleport detection clears on a jump
 #include <dirent.h>
 #include <sys/stat.h>
@@ -65,6 +71,7 @@ static struct {
     float cut_f;                                   // the far plane of the last frame without a full view: the usual cut
     uint64_t full_vf[8]; unsigned nfull;           // replay frames drawn at full view (the regulator skips them)
     uint32_t caps, drops, hits, news, saves, lost, jumps, logn; uint64_t lframe;
+    int filling, mode_was, round_logged; uint64_t fill_ns, save_ns;   // DM_OOT_PANO=2: every update at full view until the cell is round; when the cell was entered; last save
 } g_pano;
 static _Atomic int g_pano_slot[2];   // save slot busy (copy queued, file not yet taken)
 static _Atomic int g_pano_files = -1; static _Atomic long g_pano_fbytes;
@@ -76,7 +83,7 @@ static pano_pend *g_pano_pend;
 static int pano_defer(void (*fn)(void *), void *arg) { pano_pend *p = malloc(sizeof *p); if (!p) return 0; *p = (pano_pend){g_pano_pend, fn, arg}; g_pano_pend = p; return 1; }
 static void pano_commit(uint64_t fence) { for (pano_pend *p = g_pano_pend, *nx; p; p = nx) { nx = p->next; vka_after(fence, p->fn, p->arg); free(p); } g_pano_pend = NULL; }
 
-static int pano_on(void) { return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_OOT_PANO", 0) > 0; }
+static int pano_on(void) { return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_OOT_PANO", 0) > 0; }   // 1: single pictures, 2: fill a cell all round first
 static int pano_full_frame(uint64_t f) { for (unsigned i = 0; i < 8; i++) if (g_pano.full_vf[i] == f && f) return 1; return 0; }
 static float pano_half(uint16_t h) {
     uint32_t s = (uint32_t)(h >> 15) << 31, e = h >> 10 & 31, m = h & 1023, b;
@@ -123,7 +130,7 @@ static void pano_saved(void *q) { pthread_t th; if (pthread_create(&th, NULL, pa
 static void *pano_read_main(void *q) {
     pano_load *l = q; char p[800]; pano_path(p, sizeof p, (int)l->h.size, l->h.cx, l->h.cy, l->h.cz);
     FILE *f = fopen(p, "rb"); pano_head h;
-    if (f && fread(&h, 1, sizeof h, f) == sizeof h && !memcmp(h.magic, "PNOC", 4) && h.ver == 2 && h.w == PANO_W && h.h == PANO_H && h.size == l->h.size && h.cx == l->h.cx &&
+    if (f && fread(&h, 1, sizeof h, f) == sizeof h && !memcmp(h.magic, "PNOC", 4) && h.ver == 3 && h.w == PANO_W && h.h == PANO_H && h.size == l->h.size && h.cx == l->h.cx &&
         h.cy == l->h.cy && h.cz == l->h.cz && (l->data = malloc(PANO_BYTES)) && fread(l->data, 1, PANO_BYTES, f) == PANO_BYTES) { l->h = h; l->ok = 1; }
     else if (l->data) { free(l->data); l->data = NULL; }
     if (f) fclose(f);
@@ -177,7 +184,7 @@ static int pano_init(void) {
     return 1;
 }
 static void pano_head_now(pano_head *h) {
-    memset(h, 0, sizeof *h); memcpy(h->magic, "PNOC", 4); h->ver = 2; h->w = PANO_W; h->h = PANO_H; h->size = (uint32_t)g_pano.csize; h->cx = g_pano.cx; h->cy = g_pano.cy; h->cz = g_pano.cz;
+    memset(h, 0, sizeof *h); memcpy(h->magic, "PNOC", 4); h->ver = 3; h->w = PANO_W; h->h = PANO_H; h->size = (uint32_t)g_pano.csize; h->cx = g_pano.cx; h->cy = g_pano.cy; h->cz = g_pano.cz;
     h->cov[0] = g_pano.cov[0]; h->cov[1] = g_pano.cov[1]; memcpy(h->sky, g_pano.csky, sizeof h->sky); h->nsky = g_pano.nsky;
     memcpy(h->org, g_pano.org, sizeof h->org);
 }
@@ -197,8 +204,7 @@ static void pano_gpu_pre(void) {
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
                       VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     if (g_pano.save_old) { pano_save_now(&g_pano.old); g_pano.save_old = 0; }
-    else if (g_pano.dirty) { pano_head h; pano_head_now(&h); pano_save_now(&h); }
-    g_pano.dirty = 0;
+    else if (g_pano.dirty && (!g_pano.filling || now_ns() - g_pano.save_ns >= 2000000000ull)) { pano_head h; pano_head_now(&h); pano_save_now(&h); g_pano.dirty = 0; g_pano.save_ns = now_ns(); }
     if (g_pano.clear || g_pano.up) {
         vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, 0);   // the save copy has read it
         VkImageSubresourceRange sr = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -292,6 +298,7 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
         if (g_pano.have && g_pano.dirty) { pano_head_now(&g_pano.old); g_pano.save_old = 1; g_pano.dirty = 0; }   // the old cell's picture, saved before it changes (pano_gpu_pre)
         float od = sqrtf((P[0] - g_pano.org[0]) * (P[0] - g_pano.org[0]) + (P[1] - g_pano.org[1]) * (P[1] - g_pano.org[1]) + (P[2] - g_pano.org[2]) * (P[2] - g_pano.org[2]));
         if (!g_pano.have || jump || !g_pano.org_ok || od > 1.5f * size) { g_pano.clear = 1; g_pano.org_ok = 0; }   // a new area or a far origin: empty; a neighbour cell keeps the picture (and its origin) as a start
+        g_pano.fill_ns = now; g_pano.round_logged = 0;
         g_pano.have = 1; g_pano.cx = cx; g_pano.cy = cy; g_pano.cz = cz; g_pano.csize = size; g_pano.cov[0] = g_pano.cov[1] = 0; g_pano.nsky = 0;
         free(g_pano.up); g_pano.up = NULL;
         pano_load_start(now);
@@ -300,35 +307,49 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
     float tn = e.c[12], asp = e.c[13], half = atanf(tn * asp) - 0.0524f, yaw = atan2f(F[2], F[0]);
     float sky_now[3] = {g_pano.sky[4] > 0.03f ? g_pano.sky[4] : 0.03f, g_pano.sky[5] > 0.03f ? g_pano.sky[5] : 0.03f, g_pano.sky[6] > 0.03f ? g_pano.sky[6] : 0.03f};
     float day_f = pano_smooth(0.12f, 0.45f, g_pano.sky[3]);   // as the fog shader's day share
-    int cap = 0;
+    int mode = (int)VKA_ENV("DM_OOT_PANO", 0), left = pano_gaps(0.0f, 3.2f, 0), cap = 0;
+    if (mode >= 2 && g_pano.mode_was < 2) g_pano.fill_ns = now;   // switched on live: the cell we are in fills from now
+    g_pano.mode_was = mode;
+    float fill_s = VKA_ENVF("DM_OOT_PANO_FILL_S", 30.0);
+    g_pano.filling = mode >= 2 && left > 0 && day_f > 0.35f && g_pano.sky[7] >= 0.08f && !g_pano.loading && cut > 0 && (double)(now - g_pano.fill_ns) < fill_s * 1e9;
+    if (g_pano.filling) atomic_store_explicit(&g_pano_full_until, vka_present_reserved() + 3, memory_order_relaxed);   // every camera update at full view until the cell is round
+    if (mode >= 2 && !left && !g_pano.round_logged && (g_pano.round_logged = 1))
+        VLOG("oot pano: cell %d %d %d round after %.1f s (%u pictures so far): the cut applies", cx, cy, cz, (now - g_pano.fill_ns) * 1e-9, g_pano.caps);
+    pano_cam pe;
     if (g_pano.req) {
-        pano_cam pe;
-        if (e.full && pano_cam_at(tk - 1, &pe) && pe.full && !g_pano.loading) {   // this frame and the one before at full view: the picture
-            cap = 1; g_pano.req = 0; g_pano.cap_ns = now; g_pano.caps++;
-            if (!g_pano.org_ok) { memcpy(g_pano.org, P, sizeof g_pano.org); g_pano.org_ok = 1; }   // the cell's first picture: its camera is the origin
-            pano_gaps(yaw, half, 1);
-            float k = 1.0f / (float)(g_pano.nsky < 8 ? g_pano.nsky + 1 : 8);
-            for (int i = 0; i < 3; i++) g_pano.csky[i] = g_pano.nsky ? g_pano.csky[i] + (sky_now[i] - g_pano.csky[i]) * k : sky_now[i];
-            g_pano.nsky++; g_pano.dirty = 1;
-            if (g_pano.caps <= 200) VLOG("oot pano: picture %u, cell %d %d %d (%d m), yaw %.0f deg, %d of 72 strips taken, far %.0f, cut %.0f", g_pano.caps, cx, cy, cz, size, yaw * 57.29578f,
-                                         72 - pano_gaps(0.0f, 3.2f, 0), e.c[15], cut);
-        } else if (vka_present_reserved() > g_pano.req_tk + 6) { g_pano.req = 0; g_pano.cap_ns = now; g_pano.drops++; }
+        if (e.full && pano_cam_at(tk - 1, &pe) && pe.full && !g_pano.loading) cap = 1;   // this frame and the one before at full view: the picture
+        else if (vka_present_reserved() > g_pano.req_tk + 6) { g_pano.req = 0; g_pano.cap_ns = now; g_pano.drops++; }
+    } else if (g_pano.filling) {
+        cap = e.full && pano_cam_at(tk - 1, &pe) && pe.full && fabsf(F[1]) < 0.4226f && g_pano.rate < 1.0472f && g_pano.speed < 2.5f && now - g_pano.cap_ns >= 250000000ull &&
+              pano_gaps(yaw, half, 0) > 0;
     } else if (day_f > 0.35f && g_pano.sky[7] >= 0.08f && fabsf(F[1]) < 0.4226f && g_pano.rate < 0.1396f && g_pano.speed < 2.5f && now - g_pano.cap_ns >= 2000000000ull &&
                !g_pano.loading && cut > 0 && pano_gaps(yaw, half < 0.6109f ? half : 0.6109f, 0) >= 3) {
         g_pano.req = 1; g_pano.req_tk = vka_present_reserved();
         atomic_store_explicit(&g_pano_full_until, g_pano.req_tk + 2, memory_order_relaxed);
     }
+    // land from 0.85 of the cut the settings ask for (none: 150 m), never past the cut now; nearer land keeps the texel (before: 0.85 x the cut now, 25000 m at full view)
+    float tgt = dm_oot_cut_target(), from = 0.85f * fminf(tgt > 0 ? e.c[14] + tgt : 150.0f, cut);
+    if (cap) {
+        g_pano.req = 0; g_pano.cap_ns = now; g_pano.caps++;
+        if (!g_pano.org_ok) { memcpy(g_pano.org, P, sizeof g_pano.org); g_pano.org_ok = 1; }   // the cell's first picture: its camera is the origin
+        pano_gaps(yaw, half, 1);
+        float k = 1.0f / (float)(g_pano.nsky < 8 ? g_pano.nsky + 1 : 8);
+        for (int i = 0; i < 3; i++) g_pano.csky[i] = g_pano.nsky ? g_pano.csky[i] + (sky_now[i] - g_pano.csky[i]) * k : sky_now[i];
+        g_pano.nsky++; g_pano.dirty = 1;
+        if (g_pano.caps <= 1000) VLOG("oot pano: picture %u%s, cell %d %d %d (%d m), yaw %.0f deg, %d of 72 strips taken, far %.0f, cut %.0f, land from %.0f", g_pano.caps,
+                                      g_pano.filling ? " (filling)" : "", cx, cy, cz, size, yaw * 57.29578f, 72 - pano_gaps(0.0f, 3.2f, 0), e.c[15], cut, from);
+    }
     float sk[3]; for (int i = 0; i < 3; i++) sk[i] = g_pano.nsky ? g_pano.csky[i] : sky_now[i];
     float o[3] = {P[0] - g_pano.org[0], P[1] - g_pano.org[1], P[2] - g_pano.org[2]};   // (no origin yet: the picture is empty)
     float u[20] = {R[0], R[1], R[2], tn, U[0], U[1], U[2], asp, F[0], F[1], F[2], 1.0f, *fdec, o[0], o[1], o[2], sk[0], sk[1], sk[2], 0};
     memcpy(ub, u, sizeof u);
-    if (cap) { float c[20] = {R[0], R[1], R[2], tn, U[0], U[1], U[2], asp, F[0], F[1], F[2], 0, *n, *fdec, vka_depth_zero() ? 0.0f : 1.0f, 0.85f * cut, o[0], o[1], o[2], 0}; memcpy(pc, c, sizeof c); }
+    if (cap) { float c[20] = {R[0], R[1], R[2], tn, U[0], U[1], U[2], asp, F[0], F[1], F[2], 0, *n, *fdec, vka_depth_zero() ? 0.0f : 1.0f, from, o[0], o[1], o[2], 0}; memcpy(pc, c, sizeof c); }
     if (vf >= g_pano.lframe + 600) {
         g_pano.lframe = vf;
         int nf = atomic_load(&g_pano_files);
-        VLOG("oot pano: %u pictures (%u not answered), cells %u from file / %u new, %u jumps, cell %d %d %d %d of 72 strips, %u saves (%u lost), files %d (%.1f MB), sky share %.2f day %.2f, turn %.1f deg/s move %.1f m/s",
+        VLOG("oot pano: %u pictures (%u not answered), cells %u from file / %u new, %u jumps, cell %d %d %d %d of 72 strips, %u saves (%u lost), files %d (%.1f MB), sky share %.2f day %.2f, turn %.1f deg/s move %.1f m/s%s",
              g_pano.caps, g_pano.drops, g_pano.hits, g_pano.news, g_pano.jumps, cx, cy, cz, 72 - pano_gaps(0.0f, 3.2f, 0), g_pano.saves, g_pano.lost, nf, atomic_load(&g_pano_fbytes) / 1e6,
-             g_pano.sky[7], day_f, g_pano.rate * 57.29578f, g_pano.speed);
+             g_pano.sky[7], day_f, g_pano.rate * 57.29578f, g_pano.speed, g_pano.filling ? ", filling (full view)" : "");
     }
     return cap ? 2 : 1;
 }
