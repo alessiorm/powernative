@@ -32,6 +32,8 @@ ENTRY_HEAD = 0x1b8   # v25/v31 entry FILEDATA header, which the index's size lea
 CTL_MAGIC, GFX_MAGIC, CS_MAGIC = bytes.fromhex('34127698'), bytes.fromhex('78563412'), bytes.fromhex('79563412')
 
 
+from romfs import unpack_from
+
 def is_forge(head): return head[:len(MAGIC)] == MAGIC
 
 
@@ -39,7 +41,7 @@ def version(d, what='forge'):
     """The u32 forge format version after the 'scimitar\\0' magic."""
     if not is_forge(d[:len(MAGIC)]): raise ValueError(f'{what}: not a Scimitar/Anvil forge (magic {bytes(d[:9]).hex()})')
     if len(d) < 13: raise ValueError(f'{what}: the header runs past the end')
-    return struct.unpack_from('<I', d, 9)[0]
+    return unpack_from('<I', d, 9)[0]
 
 
 def entries(d, what='forge'):
@@ -54,18 +56,18 @@ def entries(d, what='forge'):
             tab_off, row, name_stride, entry_head = 0x24, struct.Struct('<QQI'), 0xc0, 0
         else:
             tab_off, row, name_stride, entry_head = 0x20, struct.Struct('<qII'), NAME_REC, ENTRY_HEAD
-        hdr = struct.unpack_from('<q', d, 13)[0]
+        hdr = unpack_from('<q', d, 13)[0]
         if not 0x15 <= hdr <= len(d) - tab_off - 8: raise ValueError(f'{what}: the file data header at {hdr:#x} is outside the file')
-        count, tab = struct.unpack_from('<I', d, hdr)[0], struct.unpack_from('<q', d, hdr + tab_off)[0]
+        count, tab = unpack_from('<I', d, hdr)[0], unpack_from('<q', d, hdr + tab_off)[0]
         out, seen = [], set()
         while tab != -1:
             if tab in seen or not 0 <= tab <= len(d) - 0x30: raise ValueError(f'{what}: a table at {tab:#x} is outside the file or read twice')
             seen.add(tab)
-            n, _, idx, nxt, _, _, names, _ = struct.unpack_from('<IIqqIIqq', d, tab)
+            n, _, idx, nxt, _, _, names, _ = unpack_from('<IIqqIIqq', d, tab)
             if not (0 <= idx and idx + row.size * n <= len(d) and 0 <= names and names + name_stride * n <= len(d)):
                 raise ValueError(f'{what}: the {n} entries of the table at {tab:#x} run past the end')
             for i in range(n):
-                off, _, size = row.unpack_from(d, idx + row.size * i); size += entry_head
+                off, _, size = unpack_from(row, d, idx + row.size * i); size += entry_head
                 if not 0 <= off <= len(d) - size: raise ValueError(f'{what}: entry {len(out)} ({off:#x}, {size:#x} bytes) is outside the file')
                 rec = d[names + name_stride * i:names + name_stride * (i + 1)]
                 out.append((off, size, bytes(rec[NAME_AT:]).split(b'\0')[0].decode('latin1')))
@@ -73,17 +75,17 @@ def entries(d, what='forge'):
         if len(out) != count: raise ValueError(f'{what}: {len(out)} entries in the tables, the header counts {count}')
         return out
     if ver in ANVIL_VERSIONS:
-        hdr = struct.unpack_from('<Q', d, 13)[0]
+        hdr = unpack_from('<Q', d, 13)[0]
         if not 0x15 <= hdr <= len(d) - 0x2c: raise ValueError(f'{what}: the data header at {hdr:#x} is outside the file')
-        count, ih = struct.unpack_from('<I', d, hdr)[0], struct.unpack_from('<Q', d, hdr + 0x24)[0]
+        count, ih = unpack_from('<I', d, hdr)[0], unpack_from('<Q', d, hdr + 0x24)[0]
         out, seen = [], set()
         while ih != 0xffffffffffffffff:
             if ih in seen or not 0 <= ih <= len(d) - 0x18: raise ValueError(f'{what}: index header {ih:#x} is outside the file or chained twice')
             seen.add(ih)
-            cnt, _, tab, nxt = struct.unpack_from('<IIQQ', d, ih)
+            cnt, _, tab, nxt = unpack_from('<IIQQ', d, ih)
             if not (0 <= tab and tab + 20 * cnt <= len(d)): raise ValueError(f'{what}: index table at {tab:#x} runs past the end')
             for i in range(cnt):
-                off, fid, size = struct.unpack_from('<QQI', d, tab + 20 * i)
+                off, fid, size = unpack_from('<QQI', d, tab + 20 * i)
                 if not (0 <= off and size <= len(d) - off): raise ValueError(f'{what}: entry {len(out)} ({off:#x}, {size:#x} bytes) is outside the file')
                 out.append((off, size, fid))
             ih = nxt
@@ -99,13 +101,13 @@ def blocks(d, off, size, what='entry', version=31):
     p, end, out = off, off + size, []
     while (p := d.find(BLOCK, p, end)) >= 0:
         if p + 17 > end: raise ValueError(f'{what}: a block header at {p - off:#x} runs past the entry')
-        ver, typ, _, _, n = struct.unpack_from('<HBHHH', d, p + 8)
+        ver, typ, _, _, n = unpack_from('<HBHHH', d, p + 8)
         if ver != 1 or typ not in types: raise ValueError(f'{what}: a block at {p - off:#x} of version {ver}, type {typ} (known: version 1, types {sorted(types)})')
         q = p + 17 + 4 * n
         if q > end: raise ValueError(f'{what}: the chunk table of the block at {p - off:#x} runs past the entry')
         chunks = []
         for i in range(n):
-            raw, stored = struct.unpack_from('<HH', d, p + 17 + 4 * i)
+            raw, stored = unpack_from('<HH', d, p + 17 + 4 * i)
             if q + 4 + stored > end: raise ValueError(f'{what}: chunk {i} of the block at {p - off:#x} runs past the entry')
             chunks.append((raw, stored, q + 4)); q += 4 + stored
         out.append((typ, chunks)); p = q
@@ -222,12 +224,12 @@ def read(d, off, size, decode, what='entry', version=31):
         p, end, out = off, off + size, []
         while p < end and d[p:p + 8] == BLOCK:
             if p + 19 > end: raise ValueError(f'{what}: a data container header at {p - off:#x} runs past the entry')
-            n = struct.unpack_from('<I', d, p + 15)[0]
+            n = unpack_from('<I', d, p + 15)[0]
             q = p + 19 + 8 * n
             if q > end: raise ValueError(f'{what}: the chunk table of the container at {p - off:#x} runs past the entry')
             b = bytearray()
             for i in range(n):
-                raw, stored = struct.unpack_from('<II', d, p + 19 + 8 * i)
+                raw, stored = unpack_from('<II', d, p + 19 + 8 * i)
                 if q + 4 + stored > end: raise ValueError(f'{what}: chunk {i} of the container at {p - off:#x} runs past the entry')
                 c = bytes(d[q + 4:q + 4 + stored]); q += 4 + stored
                 got = c if raw == stored else decode(c, raw)
@@ -258,8 +260,8 @@ def nvn_shaders(b):
     (+0x20) is no control section's (0x760..0x880, shader_split.py ctl_len) is other data and passed over"""
     out, bad, c = [], [], b.find(CTL_MAGIC)
     while c >= 0:
-        if c + 0x708 <= len(b) and 0x760 <= (nctl := struct.unpack_from('<I', b, c + 0x20)[0]) <= 0x880:
-            n, k = struct.unpack_from('<I', b, c + 0x704)[0], c + nctl
+        if c + 0x708 <= len(b) and 0x760 <= (nctl := unpack_from('<I', b, c + 0x20)[0]) <= 0x880:
+            n, k = unpack_from('<I', b, c + 0x704)[0], c + nctl
             if k <= len(b) and b[k:k + 4] in (GFX_MAGIC, CS_MAGIC) and k + n <= len(b):
                 out.append((c, b[c:k], b[k:k + n])); c = b.find(CTL_MAGIC, k + n); continue
             bad.append((c, f'no code area of {n:#x} bytes right after its {nctl:#x}-byte control section'))

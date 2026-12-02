@@ -42,6 +42,7 @@ With a save past the first play, the lobby is taken over and the ninja door, the
 
 ## Found on this game
 
+- [Shader extraction retained whole source files in memory](../../../docs/reference/memory.md#shader-extraction-retained-whole-source-files-in-memory).
 - [Wwise loses the span header in a virtual block from Unreal's heap](../../../docs/reference/memory.md#wwise-loses-the-span-header-in-a-virtual-block-from-unreals-heap): 10 of 16 boots crashed in `AK::MemoryMgr::Init` before the fix upstream, on the Mac ([nxnative #996](https://github.com/seedds/nxnative/issues/996)). Ported with the profile; Android's heap (Scudo) gives no 64 KiB boundary either, which `t_ue_heap_span` checks on the phone; the game has not been run on Android.
 - [A size query on a 3D texture gets a 2D slot](https://github.com/seedds/nxnative/blob/cc60a0c1d749dadfdf6fb052db1b48194f2b95af/docs/reference/shaders.md#a-size-query-on-a-3d-texture-gets-a-2d-slot): resolved. Up to 19 red lines per run before the fix, `declares slot 128 as Metal type 2, texture ID … is type 7`, formats 0x9a and 0x9c, all from a shader's size query on a volume it also samples.
 - [Long frames a test run makes itself](https://github.com/seedds/nxnative/blob/cc60a0c1d749dadfdf6fb052db1b48194f2b95af/docs/reference/frame-rate.md#long-frames-a-test-run-makes-itself): the bursts every 60 s and the frames of about 60 ms that looked like CPU hitches.

@@ -54,6 +54,15 @@ class GzipSources(unittest.TestCase):
         compressed = gzip.compress(raw[:cut]) + gzip.compress(raw[cut:])
         self.assertEqual(self.scan(compressed), self.scan(raw))
 
+    @unittest.skipIf(sys.version_info < (3, 12), 'file-backed buffer requires Python 3.12')
+    def test_large_raw_and_compressed_inputs_keep_exact_results(self):
+        raw = archive()
+        expected = self.scan(raw)
+        with mock.patch.object(ss, 'SPOOL', 16), mock.patch.object(ss, 'LARGE_FILE', 16):
+            self.assertEqual(self.scan(raw), expected)
+            self.assertEqual(self.scan(gzip.compress(raw)), expected)
+            self.assertEqual(self.scan(ss.zstd_mod().compress(raw)), expected)
+
     def test_damaged_members_are_named_without_partial_shaders(self):
         raw = archive(); packed = gzip.compress(raw); bad_crc = bytearray(packed); bad_crc[-8] ^= 1
         for label, data in [('CRC', bytes(bad_crc)), ('footer', packed[:-4]), ('later member', packed + bytes(bad_crc)), ('trailing garbage', packed + b'garbage')]:
