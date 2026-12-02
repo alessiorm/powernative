@@ -739,9 +739,7 @@ class RequireAll(unittest.TestCase):
         self.assertEqual(delta.not_built_there(None, ['00000000000000bb']), set(), 'no manifest of this version: every shader must build')
 
     def test_manifest_of_a_game_with_unbuilt_shaders_is_of_the_current_chain(self):
-        """Mario Kart World's compute 078997bf631992c5 does not build (Ampere 0x481). A manifest of an older version excuses nothing (load_manifest: not of this version), so
-        the phone's step stopped at 96 % with "1 of 11603 shaders did not build" once the chain moved (0.3.25, Forgejo #339). A game whose manifest has a "-" row needs one
-        of the current chain; it may hold nothing but those rows (the entries a phone can reuse need a full Mac build)"""
+        """A manifest of an older chain cannot excuse failed translations. Prepare needs current results for profiles such as Fast Fusion that have known unbuilt shaders."""
         chain = re.search(r'DMSH_VK_CHAIN "([0-9a-f]{12})"', (REPO / 'dm/gfx/nvn/dmsh_chain_vk.h').read_text()).group(1)
         for f in sorted((REPO / 'dm/games').glob('*/vk_delta.tsv')):
             m = delta.parse_manifest(f.read_text())
@@ -768,10 +766,13 @@ class RequireAll(unittest.TestCase):
         self.assertNotIn('want', req, 'REQUIRE_ALL holds for a key list (a selected set) too: Pokopia\'s card said Ready with 3,384 failed shaders')
         self.assertIn('if not entry_as_manifest(', (REPO / 'dm/gfx/tools/vk_android_delta.py').read_text(), 'the delta check takes a "-" shader not built as the manifest has it')
 
-    def test_mkw_manifest(self):
-        """Mario Kart World's manifest: its one shader that builds nowhere is "-", so a phone build of that version is complete without it"""
-        m = delta.parse_manifest((REPO / 'dm/games/0400C3F00006E000/vk_delta.tsv').read_text())
-        self.assertEqual(sorted(k for k, h in m['hashes'].items() if h == '-'), ['078997bf631992c5'])
+    def test_mkw_false_bahs_entry_needs_no_exception(self):
+        profile = REPO / 'dm/games/0400C3F00006E000'
+        false_entry = '078997bf631992c5'
+        self.assertNotIn(false_entry, (profile / 'shader_map.tsv').read_text(encoding='utf-8'))
+        manifest = profile / 'vk_delta.tsv'
+        if manifest.is_file():
+            self.assertNotIn(false_entry, delta.parse_manifest(manifest.read_text(encoding='utf-8'))['hashes'])
 
 
 if __name__ == '__main__':
