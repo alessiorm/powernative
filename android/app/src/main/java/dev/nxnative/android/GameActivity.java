@@ -8,6 +8,7 @@ import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.hardware.display.DisplayManager;
 import android.hardware.input.InputManager;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceCallback;
@@ -77,6 +78,16 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private final Runnable comboHeld = () -> { if (panel != null && combo.fire(android.os.SystemClock.uptimeMillis())) panel.padToggle(); };
     private File log;
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private DisplayManager motionDisplays;
+    private int motionRotation = -1;
+    private final DisplayManager.DisplayListener motionDisplayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayChanged(int id) {
+            Display display = getDisplay();
+            if (motionDisplays != null && display != null && display.getDisplayId() == id) syncMotionRotation(display);
+        }
+        @Override public void onDisplayAdded(int id) {}
+        @Override public void onDisplayRemoved(int id) {}
+    };
     private PadMotion padMotion;   // a gamepad's own gyroscope and accelerometer as its player's six-axis sensor (PadMotion), the phone's own sensors stay the host's
     private volatile Rumble rumble;   // the game's vibration on the controller's or the phone's vibrator
     private boolean input, started;
@@ -1378,6 +1389,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private Runnable lsfgFollow;   // stops Lsfg.follow (frame generation's choices following the screen while the game runs)
 
     @Override protected void onDestroy() {
+        stopFollowingMotionRotation();
         if (lsfgFollow != null) { lsfgFollow.run(); lsfgFollow = null; }
         if (layer != null) { layer.stop(); layer = null; }
         TextInput.gone(this);
@@ -1564,7 +1576,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         java.util.List<PadOrder.Pad> now = new java.util.ArrayList<>();
         for (int id : inputManager.getInputDeviceIds()) { InputDevice d = InputDevice.getDevice(id); if (gamepadLike(d)) now.add(pad(d)); }
         order.start(now);   // best first: an external controller is player 1 before a phone's own gamepad-like device (PadOrder)
-        Native.motionRotation(getDisplay().getRotation());
+        if (resumedNow) followMotionRotation();
+        else syncMotionRotation(getDisplay());
         if (resumedNow && !paused) { Native.motionStart(); padMotion.resume(); }   // the screen was resumed before the game started (onResume then did nothing): the sensors start here
         audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -1761,18 +1774,44 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         }
         Native.lifecycle(2);
     }
+    private void syncMotionRotation(Display display) {
+        if (display == null) return;
+        int rotation = display.getRotation();
+        if (rotation == motionRotation) return;
+        motionRotation = rotation;
+        Native.motionRotation(rotation);
+    }
+
+    private void followMotionRotation() {
+        // A half turn between landscape sides can leave Configuration unchanged.
+        if (motionDisplays == null) {
+            motionDisplays = getSystemService(DisplayManager.class);
+            if (motionDisplays != null) motionDisplays.registerDisplayListener(motionDisplayListener, ui);
+        }
+        syncMotionRotation(getDisplay());
+    }
+
+    private void stopFollowingMotionRotation() {
+        if (motionDisplays != null) {
+            motionDisplays.unregisterDisplayListener(motionDisplayListener);
+            motionDisplays = null;
+        }
+        motionRotation = -1;
+    }
+
     @Override protected void onResume() {
         super.onResume();
         GameReturn.homeInRecents(this, false);   // one card in Recents while the game shows: the game's (Home puts its own back when it shows)
         resumedNow = true;   // also before the start: start() can come after the first onResume (the readiness check), and hostSetup() then starts the sensors
         if (!started) return;
         Native.lifecycle(3);
-        Native.motionRotation(getDisplay().getRotation());
+        followMotionRotation();
         if (!paused) { Native.motionStart(); if (padMotion != null) padMotion.resume(); }   // paused: the sensors stay off (they would wake the host at their rate for a frozen game); unpause starts them
     }
     private boolean resumedNow;
     @Override protected void onPause() {
         resumedNow = false;
+        stopFollowingMotionRotation();
         if (started) { Native.motionStop(); if (padMotion != null) padMotion.pause(); Native.lifecycle(0); }
         super.onPause();
     }
@@ -1783,7 +1822,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override public void onConfigurationChanged(Configuration c) {
         super.onConfigurationChanged(c);
         fitOrientation();   // a fold or an unfold changes the display: the other screen may want the other answer
-        if (started) Native.motionRotation(getDisplay().getRotation());
+        if (started) syncMotionRotation(getDisplay());
     }
 
     @Override public void surfaceCreated(SurfaceHolder h) { Native.setSurface(h.getSurface()); }
