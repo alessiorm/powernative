@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: MIT
+// The Legend of Zelda: Ocarina of Time (Switch 2), main v131072 (build ID e0f3ccfaf50065ae4ea01eb5aeb13b1a): small far models cut per view (M37).
+//
+// gsys::ModelUnit::calcView (main+0x7bb80) tests every model against every view (the main camera, shadow cascades, ...) and stores the model's visibility word ([x23+0x10])
+// into the view's result (`str w8,[res,#0x58]`), right before `cbz w8` skips the model's work in that view. For a model outside the frustum the game itself stores the word
+// with bits 0-1 cleared (main+0x7dfcc..0x7dfd8). PGO inlined three of the 36 specializations, each with an AABB and a sphere path: six stores, six gates (patches.py,
+// OBS_OOT_CULL, the site in the parameter); a seventh only counts the colder specializations (main+0x7c11c, before their `blr x8`).
+// At the gate (read in the binary, 02.12.): x23 the view state, view = [x23], cfg = [x23+8], the view's frustum = [view + 0x18 + 8 * cfg[0x22]]; the frustum's view-space z
+// row at +0xc8..+0xd4 (z = dot(row, centre) + w, negative in front: the game's own sphere path, main+0x863e4) and its projection scale at +0x1e0. The bounds: sphere sites
+// 1 and 5 x25, site 3 x22 (centre, radius at +0xc); AABB sites 0 and 4 x20, min at +0x74, max at +0x80; site 2's bounds register is not known (counted, never cut).
+// The main camera = slot 0 with a perspective scale (0.1 .. 20): an orthographic shadow cascade has none (unverified: the log counts views per slot and kind).
+//
+// Switches (live, read four times a second; all default 0 = off; only on main e0f3ccfa…):
+//   DM_OOT_CULL_LOG=<seconds>: one line per period: calls per site, views (main / other), and for visible main-camera models a histogram radius x distance. Reads only.
+//   DM_OOT_SMALL_DIST=<m> with DM_OOT_SMALL_R=<m>: a visible main-camera model farther than SMALL_DIST whose radius is below SMALL_R is stored as the game stores one outside
+//     the frustum (bits 0-1 cleared). Shadow views keep it. Both must be set.
+// Why: draw distance 300 -> 200 saved 9.3 ms GPU (41.0 -> 31.7 ms) but cut the castle and town walls (bcdec/LOD-OCARINA-2026-12-02.md); this cuts only small models.
+#include "hle.h"
+#include "dm.h"
+#include <math.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define OOT_MAIN_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+enum { N_SITE = 7, N_R = 6, N_D = 7 };
+static const float R_EDGE[N_R - 1] = {1, 2, 5, 10, 25}, D_EDGE[N_D - 1] = {50, 100, 150, 200, 250, 300};
+
+static struct { _Atomic uint64_t site[N_SITE], main, other, nobounds, hidden_in, hist[N_R][N_D], cut; } g;
+static _Atomic uint64_t g_next_ns, g_period_ns, g_start_ns;
+static _Atomic uint32_t g_dist_bits, g_r_bits;
+static _Atomic int g_on;   // 1 log, 2 cut
+
+static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+static double env_num(const char *k, double def) { const char *e = getenv(k); char *end; double v = e && *e ? strtod(e, &end) : def; return e && *e && *end ? def : v; }
+static uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static float bitsf(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+static float ld(uint64_t a) { float f; memcpy(&f, (const void *)(uintptr_t)a, 4); return f; }
+static uint64_t ldq(uint64_t a) { uint64_t v; memcpy(&v, (const void *)(uintptr_t)a, 8); return v; }
+static int bin(float v, const float *edge, int n) { int i = 0; while (i < n - 1 && !(v < edge[i])) i++; return i; }
+static int ptr_ok(uint64_t p) { return p >= 0x1000 && !(p & 7); }
+#define INC(x) atomic_fetch_add_explicit(&(x), 1, memory_order_relaxed)
+#define TAKE(x) atomic_exchange_explicit(&(x), 0, memory_order_relaxed)
+
+static void report(uint64_t now) {
+    double s = (now - atomic_exchange(&g_start_ns, now)) / 1e9;
+    uint64_t st[N_SITE]; for (int i = 0; i < N_SITE; i++) st[i] = TAKE(g.site[i]);
+    char h[1400]; size_t o = 0;
+    for (int r = 0; r < N_R && o < sizeof h; r++) {
+        o += (size_t)snprintf(h + o, sizeof h - o, "%sr%s%.0f:", r ? " | " : "", r < N_R - 1 ? "<" : ">=", r < N_R - 1 ? R_EDGE[r] : R_EDGE[N_R - 2]);
+        for (int d = 0; d < N_D && o < sizeof h; d++) o += (size_t)snprintf(h + o, sizeof h - o, "%s%llu", d ? "/" : "", (unsigned long long)TAKE(g.hist[r][d]));
+    }
+    LOG("oot cull: %.1f s; calls per site (1 AABB/1 sphere/2 AABB/2 sphere/3 AABB/3 sphere/colder) %llu/%llu/%llu/%llu/%llu/%llu/%llu; main camera %llu, other views %llu, bounds unknown %llu, "
+        "already outside %llu; visible main-camera models by radius (m) and distance <50/<100/<150/<200/<250/<300/more: %s; cut (DM_OOT_SMALL_DIST %.0f, DM_OOT_SMALL_R %.1f) %llu",
+        s, (unsigned long long)st[0], (unsigned long long)st[1], (unsigned long long)st[2], (unsigned long long)st[3], (unsigned long long)st[4], (unsigned long long)st[5], (unsigned long long)st[6],
+        (unsigned long long)TAKE(g.main), (unsigned long long)TAKE(g.other), (unsigned long long)TAKE(g.nobounds), (unsigned long long)TAKE(g.hidden_in), h,
+        bitsf(atomic_load(&g_dist_bits)), bitsf(atomic_load(&g_r_bits)), (unsigned long long)TAKE(g.cut));
+}
+
+static void refresh(uint64_t now) {
+    int ours = !strcmp(dm_main_build(), OOT_MAIN_BUILD);
+    double p = ours ? env_num("DM_OOT_CULL_LOG", 0) : 0, dist = ours ? env_num("DM_OOT_SMALL_DIST", 0) : 0, r = ours ? env_num("DM_OOT_SMALL_R", 0) : 0;
+    uint64_t pn = p > 0 && p <= 3600 ? (uint64_t)(p * 1e9) : 0, old = atomic_exchange(&g_period_ns, pn);
+    if (pn && !old) atomic_store(&g_start_ns, now);
+    int cut = dist > 0 && r > 0;
+    atomic_store(&g_dist_bits, fbits(cut ? (float)dist : 0)); atomic_store(&g_r_bits, fbits(cut ? (float)r : 0));
+    int on = (pn ? 1 : 0) | (cut ? 2 : 0), was = atomic_exchange(&g_on, on);
+    if (on != was) LOG("oot cull: log %s, cut %s", on & 1 ? "on" : "off", on & 2 ? "on" : "off");
+    if (pn && now - atomic_load(&g_start_ns) >= pn) report(now);
+}
+
+static void oot_cull_gate(uint64_t *x, int param) {
+    uint64_t now = mono_ns(), next = atomic_load_explicit(&g_next_ns, memory_order_relaxed);
+    if (now >= next && atomic_compare_exchange_strong(&g_next_ns, &next, now + 250000000ull)) refresh(now);
+    int on = atomic_load_explicit(&g_on, memory_order_relaxed);
+    if (!on) return;
+    int site = param & 0xff; if (site >= N_SITE) return;
+    if (on & 1) INC(g.site[site]);
+    if (site == 6) return;
+    unsigned vis = (unsigned)x[8];
+    if (!(vis & 3)) { if (on & 1) INC(g.hidden_in); return; }
+    uint64_t st = x[23]; if (!ptr_ok(st)) return;
+    uint64_t view = ldq(st), cfg = ldq(st + 8); if (!ptr_ok(view) || !ptr_ok(cfg)) return;
+    unsigned slot = *(const uint8_t *)(uintptr_t)(cfg + 0x22);
+    uint64_t fr = ldq(view + 0x18 + 8ull * slot); if (!ptr_ok(fr)) return;
+    float ps = ld(fr + 0x1e0);
+    int main_cam = slot == 0 && ps > 0.1f && ps < 20.0f;
+    if (!main_cam) { if (on & 1) INC(g.other); return; }
+    if (on & 1) INC(g.main);
+    float c[3], rad;
+    if (site == 1 || site == 3 || site == 5) {
+        uint64_t sp = x[site == 3 ? 22 : 25]; if (!ptr_ok(sp & ~7ull) || (sp & 3)) { if (on & 1) INC(g.nobounds); return; }
+        c[0] = ld(sp); c[1] = ld(sp + 4); c[2] = ld(sp + 8); rad = ld(sp + 12);
+    } else if (site == 0 || site == 4) {
+        uint64_t b = x[20]; if (!ptr_ok(b & ~7ull) || (b & 3)) { if (on & 1) INC(g.nobounds); return; }
+        float mn[3] = {ld(b + 0x74), ld(b + 0x78), ld(b + 0x7c)}, mx[3] = {ld(b + 0x80), ld(b + 0x84), ld(b + 0x88)}, e2 = 0;
+        for (int i = 0; i < 3; i++) { c[i] = 0.5f * (mn[i] + mx[i]); float e = 0.5f * (mx[i] - mn[i]); e2 += e * e; }
+        rad = sqrtf(e2);
+    } else { if (on & 1) INC(g.nobounds); return; }
+    float z = ld(fr + 0xc8) * c[0] + ld(fr + 0xcc) * c[1] + ld(fr + 0xd0) * c[2] + ld(fr + 0xd4), d = -z;
+    if (!isfinite(d) || !isfinite(rad) || rad < 0) { if (on & 1) INC(g.nobounds); return; }
+    if (on & 1) INC(g.hist[bin(rad, R_EDGE, N_R)][bin(d, D_EDGE, N_D)]);
+    if (on & 2) {
+        float dist = bitsf(atomic_load_explicit(&g_dist_bits, memory_order_relaxed)), rmax = bitsf(atomic_load_explicit(&g_r_bits, memory_order_relaxed));
+        if (d > dist && rad < rmax) { x[8] &= ~3ull; INC(g.cut); }   // stored as the game stores a model outside the frustum (the gate sits before `str w8,[res,#0x58]`)
+    }
+}
+
+__attribute__((constructor)) static void oot_cull_attach(void) { gate_obs_set(OBS_OOT_CULL, oot_cull_gate); }

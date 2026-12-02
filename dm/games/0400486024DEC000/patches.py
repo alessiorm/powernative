@@ -96,6 +96,22 @@ _OOT_DOFNEAR = 45   # OBS_OOT_DOFNEAR in dm/host/dm.h
 OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
     (0x478844, _OOT_DOFNEAR | 22 << 8, 'f94d2ec8', 'scene view update loading the depth of field object (ldr x8,[x22,#0x1a58]); x22 the pipeline'))
 
+# v131072 main: small far models cut per view (M37; DM_OOT_CULL_LOG, DM_OOT_SMALL_DIST, DM_OOT_SMALL_R; dm/host/android/oot_cull.c, MIT). gsys::ModelUnit::calcView (main+0x7bb80)
+# tests each model against each view and stores its visibility word ([x23+0x10]) into the view's result (str w8,[res,#0x58]); a word without bits 0-1 is what the game itself
+# stores for a model outside the frustum (main+0x7dfcc; cbz w8 right after skips the model's work in that view once the whole word is 0). The gates sit on those stores, in the three specializations PGO
+# inlined (AABB and sphere each); the site (bits 8-15) tells oot_cull.c where the bounds are. Site 6 only counts the calls of the colder specializations (main+0x7c120 blr x8, one
+# instruction later; a blr cannot carry a gate). All seven read only, unless DM_OOT_SMALL_DIST and DM_OOT_SMALL_R are set
+_OOT_CULL = 46   # OBS_OOT_CULL in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'] += [
+    (0x7de64, _OOT_CULL | 0 << 8, 'b9005b48', 'calcView specialization 1, AABB: str w8,[x26,#0x58] (w8 the visibility word; x20 the bounds, max at +0x80; x23 the view state)'),
+    (0x7dfe8, _OOT_CULL | 1 << 8, 'b9005b48', 'calcView specialization 1, sphere: str w8,[x26,#0x58] (x25 the sphere: centre, radius at +0xc)'),
+    (0x840d0, _OOT_CULL | 2 << 8, 'b9005b88', 'calcView specialization 2, AABB: str w8,[x28,#0x58] (bounds register not known: counted only)'),
+    (0x843a8, _OOT_CULL | 3 << 8, 'b9005b88', 'calcView specialization 2, sphere: str w8,[x28,#0x58] (x22 the sphere)'),
+    (0x86390, _OOT_CULL | 4 << 8, 'b9005b48', 'calcView specialization 3, AABB: str w8,[x26,#0x58] (x20 the bounds)'),
+    (0x86508, _OOT_CULL | 5 << 8, 'b9005b48', 'calcView specialization 3, sphere: str w8,[x26,#0x58] (x25 the sphere)'),
+    (0x7c11c, _OOT_CULL | 6 << 8, 'f90003e9', 'calcView, before a colder specialization is called (str x9,[sp]; blr x8 follows): counted only'),
+]
+
 from nso_asm import ADRP, B
 
 # The game's frame ratio. Once a frame the function at main+0x6e6be0 (v131072) divides its base rate (60.0, or 30.0 while bit 0 of [x21+0x24f] is set) by the int frame rate at
