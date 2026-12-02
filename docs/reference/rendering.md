@@ -758,6 +758,13 @@ The replay on Metal (`dm/gfx/nvn/nvn_mtl.m`) and the Vulkan and OpenGL layers. E
 
 ## Vertex input and draws
 
+### Primitive restart left enabled for Vulkan list draws
+
+- **Symptom:** An indexed triangle-list draw logs `[RED] vk: primitive restart index … is not the all-ones index Vulkan restarts at` when a game leaves the restart state enabled.
+- **Cause:** The Vulkan replay applied the NVN restart state to list draws even though it enables neither the list-restart feature nor the patch-list-restart feature.
+- **Fix:** Set Vulkan's dynamic primitive-restart state only for indexed strip and fan topologies, including strips with adjacency.
+- **Found on:** DOOM (2016) 1.4.1 in [Peanuts Native](https://github.com/igawa6/peanuts-native/commit/9c7526fa3fe8cdaed6ac291ec193b6f380cd0b68).
+
 ### Integer vertex inputs
 
 - **Symptom:** characters (skinned models) invisible or stretched into streaks while the level renders; `vertex attribute format … does not match shader input type …` for a remaining mismatch.
