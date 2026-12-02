@@ -10,6 +10,8 @@
 #                a boot stub's main), collected into <work>/android-nro/ and rewritten like the modules; the host maps what nro.tsv lists (loader.c preload_nros). Not in pack.tsv's
 #                modules row: the launcher checks those against the dump's own files, and an NRO is not one
 #   build_src.sha256, rewrite_<module>.log
+#   ue_ui/<RomFS path of the patch pak>, ue_ui_aspect.tsv   for a profile with a ue_ui_layout row: the game's widget packages re-anchored for another picture shape
+#                (dm/tools/ue_ui_aspect.py), which the launcher passes as DM_ROMFS_OVERLAY at any shape but 16:9; made from the dump's own RomFS
 #   scene_res/<preset>/<RomFS path>, scene_res.tsv   for a profile with scene_scale_palette rows: the game's dynamic resolution palette rewritten, one RomFS overlay folder per
 #                scene_scale row and per res_preset row with a floor or fixed scene (dm/tools/scene_res.py), which the launcher's Resolution passes as DM_ROMFS_OVERLAY; made from the dump's own RomFS
 #   cheats/<build>.txt   the profile's Atmosphère-format cheat files (game.tsv cheats rows; place_cheats), for the launcher's Game settings › Cheats; not in the rewrite key
@@ -1002,6 +1004,29 @@ def scene_overlays(g, romfs, out):
     return [(m[0], f'scene_res/{m[0]}') for m in made]
 
 
+def ui_overlay(g, romfs, out):
+    """The UI at the picture's shape (dm/tools/ue_ui_aspect.py) of a profile with a ue_ui_layout row, from this RomFS into <out>/ue_ui/: the folder in the pack
+    (its pack.tsv ui_shape row), None for a profile without the row. The launcher passes it as a RomFS overlay at any picture shape but 16:9. A failure is a [RED] line
+    and the row "-": the pack is made all the same (the UI then keeps the game's centred 16:9 layout at another shape), and the launcher's pack check does not ask for
+    another Prepare because of it (PackCheck.codeNow)"""
+    d = out / 'ue_ui'
+    shutil.rmtree(d, ignore_errors=True)
+    if not g.values('ue_ui_layout'): return None
+    stage('writing the UI layout for other shapes')
+    sys.path.insert(0, str(REPO / 'dm/tools'))
+    import ue_ui_aspect
+    try:
+        p, e, n = ue_ui_aspect.make(str(romfs), d, g)
+        print(f'  {p} widget packages, {e} slots re-anchored, {n} animations mapped', flush=True)
+    except (ue_ui_aspect.Error, OSError) as e:
+        print(f'[RED] UI layout for other shapes not made: {e}', flush=True)
+        shutil.rmtree(d, ignore_errors=True); return '-'
+    except Exception as e:   # the option is optional, the pack is made all the same (ue_ui_aspect turns what it knows into Error; this is the last guard)
+        print(f'[RED] UI layout for other shapes not made: {type(e).__name__}: {e}', flush=True)
+        shutil.rmtree(d, ignore_errors=True); return '-'
+    return 'ue_ui'
+
+
 def work_dir(out, app):
     """The work folder the shader split and library cache go to (android-shaders/): the pack's own <title ID>-work, so a pack folder picked elsewhere (--out) takes
     the extracted shaders with it instead of leaving them beside the game. The default pack, <game folder>/../<title ID>-work/android-pack, gives the same folder as before"""
@@ -1182,6 +1207,7 @@ def main():
         shaders = None if a.no_shaders else pack_shaders(a, g, work, out, vdir, (conorig, exe) if a.program else (romfs, exe), pack_dump.split_addons(app, dlc))
         scenes = scene_overlays(g, romfs, out)
         progs = [] if a.program else pack_programs(a, folder, out, work, g)   # a game of several programs: the others into <pack>/p<n>/, before this pack.tsv (written last)
+        ui = ui_overlay(g, romfs, out)
         top = folder.parent if pack_dump.nup.is_nup(folder) else folder   # a NUP file's paths are `<name>.nup:<package>/...`, relative to its folder
         rel = lambda p: p.relative_to(top).as_posix()
         rows = [('format', str(FORMAT)), ('title_id', f'{app:016X}'), ('name', g.get('name', '')), ('version', str(ver)), ('target', 'android'),
@@ -1189,7 +1215,7 @@ def main():
                 *[('aoc', f'{pack_dump.dlc_index(tid, app)}\t{rel(p)}') for tid, p in sorted(dlc.items())],
                 # program n > 0: which program it is, the application (its save and add-ons), and each program index's RomFS (DM_ROMFS_PROGRAM_<i>: 0 is the game's, "conorig")
                 *([('program', str(a.program)), ('application', f'{app0:016X}'), ('romfs_program', f'0\t{rel(conorig)}'), ('romfs_program', f'{a.program}\t{rel(romfs)}')] if a.program else []),
-                *([('shaders', shaders.relative_to(out).as_posix())] if shaders else []), *[('scene_res', f'{n}\t{p}') for n, p in scenes], *[('program_pack', f'{n}\t{d}') for n, d in progs], ('packer', commit()), *([('made_by', a.made_by)] if a.made_by else [])]
+                *([('shaders', shaders.relative_to(out).as_posix())] if shaders else []), *[('scene_res', f'{n}\t{p}') for n, p in scenes], *([('ui_shape', ui)] if ui else []), *[('program_pack', f'{n}\t{d}') for n, d in progs], ('packer', commit()), *([('made_by', a.made_by)] if a.made_by else [])]
         stage('writing the pack\'s list of files')
         tmp = out / 'pack.tsv.partial'
         write_lf(tmp, ''.join(f'{k}\t{v}\n' for k, v in rows)); os.replace(tmp, out / 'pack.tsv')
