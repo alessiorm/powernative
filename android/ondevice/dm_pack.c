@@ -86,11 +86,22 @@ static const char RUNNER[] =
 int dm_pack_init(const char *home) {
     pthread_mutex_lock(&lock);
     if (started) { pthread_mutex_unlock(&lock); return 0; }
-    PyConfig c; PyStatus st;
+    PyStatus st = PyStatus_Ok();
+#ifdef WITH_MIMALLOC
+    // Large shader splits keep tens of thousands of buffers live. Android's
+    // Scudo uses separate mappings for large allocations and can exhaust the
+    // process's mapping slots while there is still RAM. Mimalloc suballocates
+    // Python buffers from larger regions.
+    PyPreConfig pre;
+    PyPreConfig_InitIsolatedConfig(&pre);
+    pre.allocator = PYMEM_ALLOCATOR_MIMALLOC;
+    st = Py_PreInitialize(&pre);
+#endif
+    PyConfig c;
     PyConfig_InitIsolatedConfig(&c);   // no PYTHON* variables, no user site, no current folder on sys.path
     c.install_signal_handlers = 0;     // the app's runtime owns the signals
     c.site_import = 1;                 // site-packages (capstone, lz4)
-    st = PyConfig_SetBytesString(&c, &c.home, home);
+    if (!PyStatus_Exception(st)) st = PyConfig_SetBytesString(&c, &c.home, home);
     if (!PyStatus_Exception(st)) st = PyConfig_SetBytesString(&c, &c.program_name, "python3");
     if (!PyStatus_Exception(st)) st = Py_InitializeFromConfig(&c);
     PyConfig_Clear(&c);

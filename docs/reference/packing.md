@@ -255,6 +255,13 @@
 - **Unreal shader libraries:** The Android split reads shader archives directly from Pak and IoStore when no decoded archives are present. It tries the archive's LZ4 format first and sends Oodle records and IoStore groups to the same decoder service.
 - **Found on:** [Pokémon Legends: Arceus](../../dm/games/01001F5010DFA000/README.md#files-and-shaders).
 
+### A large shader split exhausts Android's memory mappings
+
+- **Symptom:** Finding shaders aborts with `Scudo ERROR: internal map failure (NO MEMORY)` or reports `MemoryError` on late archives while system RAM is still available. Android can also restart the Prepare service during a large checkpoint with exit reason `LOW_MEMORY`.
+- **Cause:** Python retains shader buffers and checkpoint data together. Scudo puts large allocations into separate mappings, and a large split can reach Android's per-process map limit.
+- **Fix:** Initialize embedded CPython with its bundled mimalloc allocator, which suballocates the Python buffers from larger regions. Stream the split checkpoint to disk without constructing a second copy of its serialized data in memory. In-process scanning feeds individual file results into the checkpoint.
+- **Found on:** [Metroid Prime 4: Beyond](../../dm/games/010019A01E2F2000/README.md#found-on-this-game).
+
 ### A game update changes only part of its shader inputs
 
 - **Symptom:** Prepare spends time extracting shaders from package members whose bytes are unchanged since the last version.

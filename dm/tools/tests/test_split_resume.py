@@ -91,6 +91,14 @@ class Resume(unittest.TestCase):
         self.assertEqual(restored.cached(0, 1), [fake_scan(self.jobs[0])])
         self.assertIsNone(restored.cached(1, 1))
 
+    def test_checkpoint_streams_to_disk(self):
+        cache = self.cache('D')
+        result = fake_scan(self.jobs[0])
+        cache.add(0, [result])
+        with mock.patch.object(ss.pickle, 'dumps', side_effect=AssertionError('built a full pickle in memory')):
+            cache.flush()
+        self.assertEqual(self.cache('D').cached(0, 1), [result])
+
     def test_fallback_reuses_only_identical_successful_jobs(self):
         selected = ('/rom/game.cpk', 'game.cpk', ('CPK', ['a']))
         full = ('/rom/game.cpk', 'game.cpk', ('CPK', ['a', 'b']))
