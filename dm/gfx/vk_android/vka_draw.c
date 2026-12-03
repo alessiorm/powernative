@@ -942,6 +942,7 @@ static VkPipeline dfog_pipeline(void) {
     return g_dfog_pipe;
 }
 #include "vka_pano.h"
+#include "vka_grass.h"
 // A percent switch as a fraction: def when unset or outside 0..100
 static float dfog_pct(const char *name, int def) {
     const char *e = getenv(name); char *x;
@@ -1068,6 +1069,8 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
              g_dfog_st.pchg, g_dfog_st.pblip, g_dfog_st.bn, g_dfog_st.bf, g_dfog_st.pheld, atomic_exchange_explicit(&g_dfog_pwr, 0, memory_order_relaxed), g_dfog_st.nondsr, g_dfog_st.samefr);
         uint32_t lg = g_dfog_st.logged; memset(&g_dfog_st, 0, sizeof g_dfog_st); g_dfog_st.logged = lg;
     }
+    if (vka_grass_on() && d && src && src->w == g_dfog.w && src->h == g_dfog.h && vka_tex_id_vkfmt(src_tid) == VK_FORMAT_B10G11R11_UFLOAT_PACK32)
+        vka_grass_draw(src, d, g_dfog.dlv);
     if (op <= 0 || op > 100 || !d || age > (uint64_t)hold) { if (op > 0 && op <= 100) g_dfog_st.old++; dfog_drop(); return; }
     if (vka_classic_rp()) { VRED_ONCE("depth fog: classic render pass not supported: off (also DM_VK_NEBEL haze, DM_OOT_PANO picture, DM_OOT_DYNAMIC_FOG edge): switch Game settings > Classic render passes (DM_VK_CLASSIC_RP) off"); dfog_drop(); return; }
     if (!src || src->f.vk != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || !(src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) ||
@@ -1220,7 +1223,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
 // At a pass's end: the scene pass's D32 depth is held via vka_tex_ref for ndsr_bypass()
 static void dfog_pass_end(void) {
     int op = dfog_opacity();
-    if (op <= 0 || op > 100) return;
+    if ((op <= 0 || op > 100) && !vka_grass_on()) return;
     if (R.ncolor != 1 || R.nci != 1 || !R.cim[0] || !R.dim || R.cf[0] != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || R.df != VK_FORMAT_D32_SFLOAT || R.samples > 1) return;
     vka_img *c = R.cim[0], *d = R.dim; uint32_t w = c->w >> R.clv[0], h = c->h >> R.clv[0], dlv = 0;
     if (!(d->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) { VRED_ONCE("depth fog: the scene's D32 depth is not sampled (format features): no fog"); return; }
@@ -6118,6 +6121,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
             else if (r->what == VKA_R_BUF) on += (size_t)snprintf(o + on, sizeof o - on, " %c%u:%#llx+%#llx", r->desc == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ? 'B' : 'U', r->binding, (unsigned long long)r->addr, (unsigned long long)r->size); }
         VLOG("dispatch %llu images:%s", di, o);
     }
+    if (sh[5]->key == UINT64_C(0x47f9b38490dcf9a2)) vka_grass_capture_dispatch(sh[5]->key, g_wk.r[5], g_wk.n[5]);
     if (skip) { vka_barrier(g_cb); g_dispatches++; return; }
     if (vka_gp_active) vka_gp_note('c', sh[5]->key, 0, dp->ind ? 0 : (uint64_t)(dp->x > 0 ? dp->x : 0) * (uint64_t)(dp->y > 0 ? dp->y : 0) * (uint64_t)(dp->z > 0 ? dp->z : 0));
     vka_rw_pre(g_cb);   // DM_VK_RANGE_WATCH
