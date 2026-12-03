@@ -2,7 +2,7 @@
 // The depth fog's 1x1 horizon average (texel 0), the pure sky (texel 1, DM_OOT_PANO) and, for DM_VK_NEBEL, the sun's (by night the moon's) world direction (texel 2):
 // the brightest sky pixel of six rows, taken when it stands well above the sky around it (a glare, not a cloud), turned into a world direction with the frame's
 // camera and smoothed; a = confidence (rises while seen, fades slowly while not; < 0 never seen). Texels 0 and 1 as before (A8.2, A9).
-// Texel 3 (sprint 2, DM_VK_NEBEL): the ground the haze lies on, in world height: land seen 0.2..1.05 D away (eight rows of the lower screen), mean - 0.85 x its spread
+// Texel 3 (sprint 2, DM_VK_NEBEL): the ground the haze lies on, in world height: land seen 0.2..1.05 D away (eight rows of the lower screen), mean - 0.6 x its spread
 // (about the hollows' level), smoothed over ~5 s so the layer stays on the world instead of following Link; x that height, y the mean, z the spread, a > 0 once known.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(set = 0, binding = 0) uniform sampler2D src_tex;
@@ -110,7 +110,7 @@ void main() {
             vec4 p3 = imageLoad(avg_img, ivec2(3, 0));
             if (sg[0].z >= 24.0) {
                 float m = sg[0].x / sg[0].z, sd = sqrt(max(sg[0].y / sg[0].z - m * m, 0.0));
-                vec4 c3 = vec4(p.cp.y + m - 0.85 * sd, p.cp.y + m, sd, 1.0);
+                vec4 c3 = vec4(p.cp.y + m - 0.6 * sd, p.cp.y + m, sd, 1.0);
                 imageStore(avg_img, ivec2(3, 0), p3.a <= 0.0 || abs(c3.x - p3.x) > 60.0 ? c3 : mix(p3, c3, 0.007));   // a new area: at once; else ~5 s at 30 FPS
             }
         }
