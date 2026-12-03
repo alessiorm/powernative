@@ -412,6 +412,16 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
     if (k->alpha_func && k->alpha_func != 8) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("pipeline with the NVN alpha test on: function %d (DM_VK_ALPHA_STRIP drops it)", (int)k->alpha_func); }
     P->afunc = k->alpha_func; P->ae = (VkSpecializationMapEntry){DMSH_VK_SPEC_ALPHA_FUNC, 0, sizeof(uint32_t)};   // the alpha test's function on an F_ALPHA_TEST pixel shader
     P->aspec = (VkSpecializationInfo){1, &P->ae, sizeof P->afunc, &P->afunc};
+    // DM_VK_VARY_TRIM (restart, default 0): a plain vertex + pixel pipeline takes the pair's modules with the varyings cut (vka_shader_vary_pair). Only library shaders
+    // (no remap / derived key), no vertex retype, no texture retype, no pool-feedback twin, base pixel variant: each stage then uses exactly the base module the cut replaces
+    VkShaderModule vary_vs = VK_NULL_HANDLE, vary_fs = VK_NULL_HANDLE;
+    if (!mesh && sh[0] && sh[1] && !sh[2] && !sh[3] && !sh[4] && k->fs_variant == DMSH_VK_MOD_BASE && !(k->vin_u | k->vin_s) && VKA_ENV("DM_VK_VARY_TRIM", 0)
+        && sh[0]->key == sh[0]->e->key && sh[1]->key == sh[1]->e->key) {
+        int ok = 1;
+        for (int st = 0; st < 2; st++) { int rg = vka_shader_tex_range(sh[st]); if (rg >= 0 && rg < 5 && (k->tex_u[rg] | k->tex_s[rg])) ok = 0; }
+        VkShaderModule fb = ok ? vka_shader_module(sh[1], DMSH_VK_MOD_BASE) : VK_NULL_HANDLE;
+        if (fb && vka_shader_pfb_pick(fb, k->a2c, k->alpha_func) == fb) vka_shader_vary_pair(sh[0], sh[1], &vary_vs, &vary_fs);
+    }
     for (int i = 0; i < nord; i++) {
         vka_shader *s = sh[order[i]]; if (!s) continue;
         int fs = order[i] == 1, gl = k->gl_depth && order[i] == last_pre && (s->e->flags & DMSH_VK_F_GL_DEPTH);
@@ -420,6 +430,8 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
                            : fs && k->fs_variant == VKA_FS_FLAT ? vka_shader_flat_module(s)   // DM_VK_FLAT_FS
                            : fs && k->fs_variant == VKA_FS_RETYPE ? (fu | fsm ? vka_shader_fout_module(s, fu, fsm) : vka_shader_module(s, DMSH_VK_MOD_BASE))
                            : vka_shader_module(s, fs ? k->fs_variant : DMSH_VK_MOD_BASE);
+        if (mod && order[i] == 0 && vary_vs) mod = vary_vs;   // DM_VK_VARY_TRIM
+        if (mod && fs && vary_fs) mod = vary_fs;
         if (!mod && order[i] == 2 && k->gs_fx) mod = vka_shader_module(s, DMSH_VK_MOD_BASE);   // no module with the claim (logged): the shader as it is
         if (mod && order[i] == 2 && sh[1]) {   // the pixel shader's inputs the geometry shader does not write, added (vka_shader_gs_link_module); none: the module above
             VkShaderModule lm = vka_shader_gs_link_module(s, sh[0], sh[1], k->gs_fx && mod == vka_shader_gs_module(s));

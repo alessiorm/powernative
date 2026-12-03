@@ -2289,3 +2289,154 @@ int vka_spv_declares_int64(const uint32_t *w, size_t nw) {   // 1 = OpCapability
     return 0;
 }
 
+
+// DM_VK_VARY_TRIM: varyings cut to the components the pixel shader reads (vka_spvpatch.h). Ocarina's lit pass: its vertex shaders write 31.7 components a vertex, its pixel
+// shaders read 19.1, always a prefix of each vec4 (bcdec/LICHT-DRAWS-2026-12-03.md). A vecN at a location, cut to vecK, as Vulkan's interface matching allows (an input may
+// have fewer components than the output it reads). want[loc]: K (0 keep). Loads widen back (shuffle / construct), stores narrow, access chains past K and their stores go
+static uint32_t *vary_cut(const uint32_t *w, size_t nw, uint32_t sc, const uint8_t want_in[32], uint32_t *cut, size_t *out_nw, char *err, size_t errn) {
+    spvmod_t M; vec_t o = {0}; uint8_t want[32]; memcpy(want, want_in, 32); *cut = 0; err[0] = 0;
+    uint32_t *var = NULL; uint8_t *ac = NULL;   // var[id]: loc+1 of a candidate variable; ac[id]: 1 + component of an access chain into a candidate (+ 0x80 its var dead)
+    uint32_t *acv = NULL;   // acv[id]: the access chain's variable
+    if (!smod_open(&M, w, nw)) { snprintf(err, errn, "not SPIR-V"); smod_close(&M); return NULL; }
+    uint32_t B = M.bound, nb = B;
+    var = calloc(B, 4); ac = calloc(B, 1); acv = calloc(B, 4);
+    uint32_t loc_of[32] = {0}, vec_n[32] = {0}, comp_t[32] = {0}, bad_loc = 0;   // per location: the variable, its components, its scalar type
+    size_t body = nw;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (op == OpFunction) { body = i; break; }
+        if (op == OpDecorate && len >= 4 && w[i + 1] < B && w[i + 2] == DecLocation && M.op[w[i + 1]] == OpVariable && M.a2[w[i + 1]] == sc) { uint32_t L = w[i + 3]; if (L < 32) { if (loc_of[L]) bad_loc |= 1u << L; loc_of[L] = w[i + 1]; } }
+        if (op == OpDecorate && len >= 3 && w[i + 1] < B && (w[i + 2] == DecComponentL || w[i + 2] == DecBuiltIn)) var[w[i + 1]] = ~0u;   // never cut
+        i += len;
+    }
+    if (!var || !ac || !acv) { snprintf(err, errn, "out of memory"); goto fail; }
+    for (uint32_t L = 0; L < 32; L++) {
+        uint32_t v = loc_of[L]; if (!v || !want[L] || (bad_loc >> L & 1) || var[v] == ~0u) { want[L] = 0; continue; }
+        if (M.op[v] != OpVariable || M.a2[v] != sc || M.a3[v]) { want[L] = 0; continue; }   // (an initializer: left)
+        uint32_t pt = M.a1[v], s = pt < B && M.op[pt] == OpTypePointer ? smod_sig(&M, M.a2[pt]) : 0, n = s & 0xf;
+        if (!s || n < 2 || want[L] >= n) { want[L] = 0; continue; }
+        vec_n[L] = n; comp_t[L] = M.a1[M.a2[pt]]; var[v] = L + 1;
+    }
+    // Every use of a candidate: OpLoad / OpStore of it, or a one-constant-index access chain whose result is only loaded or stored; anything else leaves it whole
+    for (size_t i = body; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16; if (!len || i + len > nw) { snprintf(err, errn, "bad instruction"); goto fail; }
+        uint32_t ok_at = 0;   // the operand word allowed to name a candidate or access chain
+        if (op == OpLoad && len >= 4) ok_at = 3; else if (op == OpStore && len >= 3) ok_at = 1;
+        else if ((op == OpAccessChain || op == OpInBoundsAccessChain) && len == 5 && w[i + 3] < B && var[w[i + 3]] && var[w[i + 3]] != ~0u) {
+            uint32_t v = w[i + 3], L = var[v] - 1, c = w[i + 4] < B && M.op[w[i + 4]] == OpConstant ? M.a2[w[i + 4]] : ~0u;
+            if (c >= vec_n[L]) want[L] = 0; else if (w[i + 2] < B) { ac[w[i + 2]] = (uint8_t)(1 + c); acv[w[i + 2]] = v; }
+            i += len; continue;
+        }
+        for (uint32_t k = 1; k < len; k++) {
+            uint32_t x = w[i + k]; if (k == ok_at || x >= B) continue;
+            if (var[x] && var[x] != ~0u) want[var[x] - 1] = 0;
+            if (ac[x]) want[var[acv[x]] - 1] = 0;
+        }
+        if (ok_at && w[i + ok_at] < B && ac[w[i + ok_at]] && op == OpLoad) {   // a component past K read: keep it whole (a pixel shader's want never does this)
+            uint32_t v = acv[w[i + ok_at]], L = var[v] - 1; if (ac[w[i + ok_at]] - 1u >= want[L]) want[L] = 0; }
+        i += len;
+    }
+    for (uint32_t L = 0; L < 32; L++) if (want[L] == 1 && vec_n[L]) for (uint32_t x = 0; x < B; x++) if (ac[x] && acv[x] == loc_of[L]) { want[L] = 2 < vec_n[L] ? 2 : 0; break; }   // (a chain into a scalar: none)
+    uint32_t any = 0; for (uint32_t L = 0; L < 32; L++) if (want[L] && vec_n[L]) any |= 1u << L;
+    if (!any) goto fail;   // nothing to cut: err empty
+    // The narrow types: an existing one anywhere before the first function, else made here; the narrowed variables move to the end of that section, after every type
+    uint32_t tv[32] = {0}, tp[32] = {0};   // per location: vecK (or the scalar) and its pointer
+    uint32_t made[32][2] = {{0}};   // per location: 1 when its vecK / pointer is made here (the first location of that shape makes it)
+    for (uint32_t L = 0; L < 32; L++) {
+        if (!(any >> L & 1)) continue;
+        uint32_t K = want[L], ct = comp_t[L], t = K == 1 ? ct : 0, p = 0;
+        for (size_t j = 5; j < body && !t;) { uint32_t o2 = w[j] & 0xffff, l2 = w[j] >> 16; if (o2 == OpTypeVector && w[j + 2] == ct && w[j + 3] == K) t = w[j + 1]; j += l2; }
+        for (uint32_t L2 = 0; L2 < L && !t; L2++) if ((any >> L2 & 1) && comp_t[L2] == ct && want[L2] == K) t = tv[L2];
+        if (!t) { t = nb++; made[L][0] = 1; }
+        for (size_t j = 5; j < body && !p;) { uint32_t o2 = w[j] & 0xffff, l2 = w[j] >> 16; if (o2 == OpTypePointer && w[j + 2] == sc && w[j + 3] == t) p = w[j + 1]; j += l2; }
+        for (uint32_t L2 = 0; L2 < L && !p; L2++) if ((any >> L2 & 1) && tv[L2] == t) p = tp[L2];
+        if (!p) { p = nb++; made[L][1] = 1; }
+        tv[L] = t; tp[L] = p;
+    }
+    // Emit
+    if (!put_n(&o, w, 5)) goto oom;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (i < body && op == OpVariable && w[i + 2] < B && var[w[i + 2]] && var[w[i + 2]] != ~0u && (any >> (var[w[i + 2]] - 1) & 1)) { i += len; continue; }   // (moved below)
+        if (i == body) for (uint32_t L = 0; L < 32; L++) if (any >> L & 1) {
+            if (made[L][0]) { uint32_t y[] = {4u << 16 | OpTypeVector, tv[L], comp_t[L], want[L]}; if (!put_n(&o, y, 4)) goto oom; }
+            if (made[L][1]) { uint32_t y[] = {4u << 16 | OpTypePointer, tp[L], sc, tv[L]}; if (!put_n(&o, y, 4)) goto oom; }
+            uint32_t y[] = {4u << 16 | OpVariable, tp[L], loc_of[L], sc}; if (!put_n(&o, y, 4)) goto oom;
+            *cut |= 1u << L; }
+        if (i >= body) {
+            uint32_t v = 0, L = 0;
+            if (op == OpLoad && len >= 4 && w[i + 3] < B && var[w[i + 3]] && var[w[i + 3]] != ~0u && (any >> (var[w[i + 3]] - 1) & 1)) { v = w[i + 3]; L = var[v] - 1;
+                uint32_t K = want[L], n = vec_n[L], t = nb++, y[16]; uint32_t k = 0;
+                y[k++] = len << 16 | OpLoad; y[k++] = tv[L]; y[k++] = t; for (uint32_t j = 3; j < len; j++) y[k++] = w[i + j];
+                if (!put_n(&o, y, k)) goto oom; k = 0;
+                if (K == 1) { y[k++] = (3 + n) << 16 | OpCompositeConstruct; y[k++] = w[i + 1]; y[k++] = w[i + 2]; for (uint32_t j = 0; j < n; j++) y[k++] = t; }
+                else { y[k++] = (5 + n) << 16 | 79; y[k++] = w[i + 1]; y[k++] = w[i + 2]; y[k++] = t; y[k++] = t; for (uint32_t j = 0; j < n; j++) y[k++] = j < K ? j : 0xffffffffu; }
+                if (!put_n(&o, y, k)) goto oom; i += len; continue; }
+            if (op == OpStore && len >= 3 && w[i + 1] < B && var[w[i + 1]] && var[w[i + 1]] != ~0u && (any >> (var[w[i + 1]] - 1) & 1)) { v = w[i + 1]; L = var[v] - 1;
+                uint32_t K = want[L], t = nb++, y[16]; uint32_t k = 0;
+                if (K == 1) { y[k++] = 5u << 16 | 81; y[k++] = tv[L]; y[k++] = t; y[k++] = w[i + 2]; y[k++] = 0; }
+                else { y[k++] = (5 + K) << 16 | 79; y[k++] = tv[L]; y[k++] = t; y[k++] = w[i + 2]; y[k++] = w[i + 2]; for (uint32_t j = 0; j < K; j++) y[k++] = j; }
+                y[k++] = len << 16 | OpStore; y[k++] = w[i + 1]; y[k++] = t; for (uint32_t j = 3; j < len; j++) y[k++] = w[i + j];
+                if (!put_n(&o, y, k)) goto oom; i += len; continue; }
+            if ((op == OpAccessChain || op == OpInBoundsAccessChain) && len == 5 && w[i + 2] < B && ac[w[i + 2]] && (any >> (var[acv[w[i + 2]]] - 1) & 1)
+                && ac[w[i + 2]] - 1u >= want[var[acv[w[i + 2]]] - 1]) { i += len; continue; }   // a component cut away: the chain goes
+            if (op == OpStore && len >= 3 && w[i + 1] < B && ac[w[i + 1]] && (any >> (var[acv[w[i + 1]]] - 1) & 1)
+                && ac[w[i + 1]] - 1u >= want[var[acv[w[i + 1]]] - 1]) { i += len; continue; }   // and its stores
+        }
+        if (!put_n(&o, w + i, len)) goto oom;
+        i += len;
+    }
+    o.w[3] = nb; *out_nw = o.n;
+    free(var); free(ac); free(acv); smod_close(&M);
+    return o.w;
+oom: snprintf(err, errn, "out of memory");
+fail: free(o.w); free(var); free(ac); free(acv); smod_close(&M); *cut = 0;
+    return NULL;
+}
+// How far a pixel shader reads each user input: 1 + its highest component read (whole loads followed through extracts and shuffles), per location; 0 not read or not a vector
+static void fs_read_extent(const uint32_t *w, size_t nw, uint8_t ext[32]) {
+    memset(ext, 0, 32);
+    spvmod_t M; if (!smod_open(&M, w, nw)) { smod_close(&M); return; }
+    uint32_t B = M.bound; uint8_t *lv = calloc(B, 1), *ld = calloc(B, 1); uint32_t loc_of_var_n[32] = {0};
+    if (!lv || !ld) goto out;
+    size_t body = nw;
+    for (size_t i = 5; i < nw;) { uint32_t op = w[i] & 0xffff, len = w[i] >> 16; if (!len) goto out; if (op == OpFunction) { body = i; break; }
+        if (op == OpDecorate && len >= 4 && w[i + 1] < B && w[i + 2] == DecLocation && w[i + 3] < 32) lv[w[i + 1]] = (uint8_t)(w[i + 3] + 1);
+        i += len; }
+    for (uint32_t v = 0; v < B; v++) if (lv[v]) { uint32_t pt = M.a1[v], s = M.op[v] == OpVariable && M.a2[v] == SCInput && pt < B && M.op[pt] == OpTypePointer ? smod_sig(&M, M.a2[pt]) : 0;
+        if (s && (s & 0xf) >= 2) loc_of_var_n[lv[v] - 1] = s & 0xf; else lv[v] = 0; }
+    for (size_t i = body; i < nw;) { uint32_t op = w[i] & 0xffff, len = w[i] >> 16; if (!len || i + len > nw) goto out;
+        if (op == OpLoad && len >= 4 && w[i + 3] < B && w[i + 2] < B && lv[w[i + 3]]) { ld[w[i + 2]] = lv[w[i + 3]]; i += len; continue; }
+        if ((op == OpAccessChain || op == OpInBoundsAccessChain) && len >= 4 && w[i + 3] < B && lv[w[i + 3]]) {
+            uint32_t L = lv[w[i + 3]] - 1, c = len == 5 && w[i + 4] < B && M.op[w[i + 4]] == OpConstant ? M.a2[w[i + 4]] : 99;
+            uint32_t e = c < loc_of_var_n[L] ? c + 1 : loc_of_var_n[L]; if (e > ext[L]) ext[L] = (uint8_t)e; i += len; continue; }
+        if (op == 81 && len >= 5 && w[i + 3] < B && ld[w[i + 3]]) { uint32_t L = ld[w[i + 3]] - 1, e = w[i + 4] < loc_of_var_n[L] ? w[i + 4] + 1 : loc_of_var_n[L]; if (e > ext[L]) ext[L] = (uint8_t)e;
+            for (uint32_t k = 1; k < len; k++) if (k != 3 && w[i + k] < B && ld[w[i + k]]) { uint32_t L2 = ld[w[i + k]] - 1; ext[L2] = (uint8_t)loc_of_var_n[L2]; }
+            i += len; continue; }
+        if (op == 79 && len >= 5) {   // shuffle: components of vector 1 (na wide when it is a loaded input) then vector 2
+            uint32_t a = w[i + 3], b = w[i + 4], na = a < B && ld[a] ? loc_of_var_n[ld[a] - 1] : 0;
+            for (uint32_t k = 5; k < len; k++) { uint32_t c = w[i + k];
+                if (c == 0xffffffffu) continue;
+                if (na && c < na) { uint32_t L = ld[a] - 1; if (c + 1 > ext[L]) ext[L] = (uint8_t)(c + 1); }
+                if (na && b == a && c >= na && c - na < na) { uint32_t L = ld[a] - 1; if (c - na + 1 > ext[L]) ext[L] = (uint8_t)(c - na + 1); } }
+            if (b != a && b < B && ld[b]) { uint32_t L = ld[b] - 1;
+                if (na) { for (uint32_t k = 5; k < len; k++) { uint32_t c = w[i + k]; if (c != 0xffffffffu && c >= na && c - na + 1 > ext[L]) ext[L] = (uint8_t)(c - na + 1); } }
+                else ext[L] = (uint8_t)loc_of_var_n[L]; }   // (vector 1's width not tracked: whole)
+            i += len; continue; }
+        for (uint32_t k = 1; k < len; k++) if (w[i + k] < B && ld[w[i + k]]) { uint32_t L = ld[w[i + k]] - 1; ext[L] = (uint8_t)loc_of_var_n[L]; }   // any other use: whole
+        i += len; }
+out:
+    free(lv); free(ld); smod_close(&M);
+}
+uint32_t *vka_spv_vary_fs(const uint32_t *w, size_t nw, uint32_t *cut, size_t *out_nw, char *err, size_t errn) {
+    uint8_t ext[32]; fs_read_extent(w, nw, ext);
+    return vary_cut(w, nw, SCInput, ext, cut, out_nw, err, errn);
+}
+uint32_t *vka_spv_vary_vs(const uint32_t *vw, size_t vn, const uint32_t *fw, size_t fn, uint32_t *cut, size_t *out_nw, char *err, size_t errn) {
+    uint8_t want[32] = {0}, fsig[32], vsig[32]; spvmod_t F, Vm;
+    *cut = 0; err[0] = 0;
+    if (!smod_open(&F, fw, fn) || !smod_open(&Vm, vw, vn)) { smod_close(&F); smod_close(&Vm); snprintf(err, errn, "not SPIR-V"); return NULL; }
+    smod_io(&F, SCInput, fsig); smod_io(&Vm, SCOutput, vsig); smod_close(&F); smod_close(&Vm);
+    for (int L = 0; L < 32; L++) if (fsig[L] && fsig[L] != 0xff && vsig[L] && vsig[L] != 0xff && (fsig[L] >> 4) == (vsig[L] >> 4) && (fsig[L] & 0xf) < (vsig[L] & 0xf)) want[L] = fsig[L] & 0xf;
+    return vary_cut(vw, vn, SCOutput, want, cut, out_nw, err, errn);
+}

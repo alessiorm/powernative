@@ -822,6 +822,43 @@ VkShaderModule vka_shader_gs_link_module(vka_shader *gs, vka_shader *vs, vka_sha
     pthread_mutex_unlock(&g_mu);
     return mod;
 }
+// DM_VK_VARY_TRIM=1 (restart, default 0): a vertex / pixel pair's modules with the varyings cut to the components the pixel shader reads (vka_spv_vary_fs / _vs:
+// Ocarina's lit pass writes 31.7 components a vertex and reads 19.1, bcdec/LICHT-DRAWS-2026-12-03.md). Both made from the base words, once per pair, kept for the process.
+// *vm / *fm VK_NULL_HANDLE: that stage keeps its base module (a cut pixel module is valid behind an uncut vertex module, never the reverse: vm only comes with fm)
+struct vka_varypair { struct vka_varypair *next; uint64_t vs, fs; VkShaderModule vm, fm; };
+static struct vka_varypair *g_vary; static pthread_mutex_t g_varymu = PTHREAD_MUTEX_INITIALIZER;
+void vka_shader_vary_pair(vka_shader *vs, vka_shader *fs, VkShaderModule *vm, VkShaderModule *fm) {
+    *vm = *fm = VK_NULL_HANDLE;
+    pthread_mutex_lock(&g_varymu);
+    for (struct vka_varypair *p = g_vary; p; p = p->next) if (p->vs == vs->key && p->fs == fs->key) { *vm = p->vm; *fm = p->fm; pthread_mutex_unlock(&g_varymu); return; }
+    pthread_mutex_unlock(&g_varymu);
+    char err[256] = ""; size_t vn = 0, fn = 0, fon = 0, von = 0; uint32_t fcut = 0, vcut = 0, *vo = NULL;
+    uint32_t *v = base_words(vs, &vn, err, sizeof err), *f = v ? base_words(fs, &fn, err, sizeof err) : NULL;
+    if (v) prep_words(vs->e, vs->key, &v, &vn);
+    if (f) prep_words(fs->e, fs->key, &f, &fn);
+    uint32_t *fo = f ? vka_spv_vary_fs(f, fn / 4, &fcut, &fon, err, sizeof err) : NULL;
+    if (fo) vo = vka_spv_vary_vs(v, vn / 4, fo, fon, &vcut, &von, err, sizeof err);
+    VkShaderModule a = VK_NULL_HANDLE, b = VK_NULL_HANDLE;
+    if (fo) { VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = fon * 4, .pCode = fo}; if (mod_create(&ci, &b)) b = VK_NULL_HANDLE; }
+    if (vo && b) { VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = von * 4, .pCode = vo}; if (mod_create(&ci, &a)) a = VK_NULL_HANDLE; }
+    free(v); free(f); free(fo); free(vo);
+    static _Atomic uint64_t npair, ncomp; uint64_t c = b ? atomic_fetch_add(&npair, 1) + 1 : 0;
+    if (a) atomic_fetch_add(&ncomp, (uint64_t)__builtin_popcount(vcut));
+    if (c && (c <= 8 || c == 50 || c == 200 || c % 500 == 0))
+        VLOG("varyings cut (DM_VK_VARY_TRIM): pixel %016llx inputs %#x narrowed, vertex %016llx outputs %#x; %llu pairs, %llu vertex outputs narrowed",
+             (unsigned long long)fs->key, fcut, (unsigned long long)vs->key, vcut, (unsigned long long)c, (unsigned long long)atomic_load(&ncomp));
+    else if (!b && err[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("varyings of %016llx / %016llx not cut: %s", (unsigned long long)vs->key, (unsigned long long)fs->key, err); }
+    pthread_mutex_lock(&g_varymu);
+    for (struct vka_varypair *p = g_vary; p; p = p->next) if (p->vs == vs->key && p->fs == fs->key) {   // another thread made it first: its modules win (ours never left here)
+        *vm = p->vm; *fm = p->fm; pthread_mutex_unlock(&g_varymu);
+        if (a) vk.vkDestroyShaderModule(V.dev, a, NULL);
+        if (b) vk.vkDestroyShaderModule(V.dev, b, NULL);
+        return; }
+    struct vka_varypair *p = malloc(sizeof *p);
+    if (p) { *p = (struct vka_varypair){g_vary, vs->key, fs->key, a, b}; g_vary = p; }
+    pthread_mutex_unlock(&g_varymu);
+    *vm = a; *fm = b;
+}
 // The base vertex module with the inputs of umask / smask retyped (vka_spvpatch.c): made once per pair of masks, kept for the process like the base module
 struct vka_vinmod { struct vka_vinmod *next; uint32_t u, s; VkShaderModule mod; };
 VkShaderModule vka_shader_vin_module(vka_shader *s, uint32_t umask, uint32_t smask) {

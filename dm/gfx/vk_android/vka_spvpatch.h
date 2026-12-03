@@ -82,3 +82,8 @@ uint32_t *vka_spv_light_cap(const uint32_t *w, size_t nw, int cap, size_t *out_n
 // OpBitcast from the vector to the pointer). NULL with *changed 0: nothing to do or not this case (the module as it is)
 uint32_t *vka_spv_no_int64(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);
 int vka_spv_declares_int64(const uint32_t *w, size_t nw);   // 1 = the module declares the Int64 capability
+// DM_VK_VARY_TRIM (restart, default 0): varyings cut to what the pixel shader reads (vka_spvpatch.c vary_cut). vka_spv_vary_fs: a pixel shader's vector inputs narrowed to
+// 1 + the highest component it reads (valid with any earlier stage: an input may have fewer components than the output). vka_spv_vary_vs: a vertex shader's outputs narrowed to
+// the widths of the pixel shader fw's inputs at the same locations (for that pair only). malloc'd (*out_nw words; *cut the locations narrowed); NULL with err empty: nothing to cut
+uint32_t *vka_spv_vary_fs(const uint32_t *w, size_t nw, uint32_t *cut, size_t *out_nw, char *err, size_t errn);
+uint32_t *vka_spv_vary_vs(const uint32_t *vw, size_t vn, const uint32_t *fw, size_t fn, uint32_t *cut, size_t *out_nw, char *err, size_t errn);

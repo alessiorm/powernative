@@ -585,6 +585,7 @@ VkShaderModule vka_shader_img_module(vka_shader *s, uint64_t umask, uint64_t sma
 VkShaderModule vka_shader_inst_module(vka_shader *s, uint32_t binding, uint32_t loc);   // an instanced variant of the base module (vka_spv_instance), made each call
 VkShaderModule vka_shader_gs_module(vka_shader *s);   // a geometry shader's module with its memory writes made once per primitive (vka_spv_gs_claim)
 VkShaderModule vka_shader_gs_link_module(vka_shader *gs, vka_shader *vs, vka_shader *fs, int claim);   // with the pixel inputs it does not write added (VK_NULL_HANDLE: none to add)
+void vka_shader_vary_pair(vka_shader *vs, vka_shader *fs, VkShaderModule *vm, VkShaderModule *fm);   // DM_VK_VARY_TRIM: the pair's modules with the varyings cut (VK_NULL_HANDLE: the base one)
 #define VKA_GS_CLAIM_BINDING (DMSH_VK_STAGE_GS * DMSH_VK_STAGE_BINDINGS + DMSH_VK_STAGE_BINDINGS - 1)   // set 0: the claim words of such a shader (the stage's last binding)
 VkShaderModule vka_shader_fout_module(vka_shader *s, uint32_t umask, uint32_t smask);
 VkShaderModule vka_shader_flat_module(vka_shader *s);   // DM_VK_FLAT_FS: a flat pixel module reading all the inputs (spv_flatfs.h), made once; VK_NULL_HANDLE when refused
