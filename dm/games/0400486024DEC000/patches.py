@@ -112,6 +112,16 @@ OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'] += [
     (0x7c11c, _OOT_CULL | 6 << 8, 'f90003e9', 'calcView, before a colder specialization is called (str x9,[sp]; blr x8 follows): counted only'),
 ]
 
+# v131072 main: small far objects culled in the game's frustum tests (M43 "Weg B"; DM_OOT_LOD_DIST, DM_OOT_LOD_R; dm/host/android/oot_lod.c, MIT). Two leaf functions test a box
+# (x1 min, x2 max) against a frustum (x0; planes (n, d) at +0x1f0, n pointing out; its own box at +0x250 / +0x25c): main+0x354d390 (6 planes, 8 callers) and main+0x354d490
+# (5 planes, 36 callers, the cell cullers among them). The gate sits on the first instruction of each; the callback may point x1 and x2 at a box outside every frustum, which
+# fails the test's first comparison (return 0). x1 / x2 are caller-saved and no caller reads them after the bl (all 44 checked)
+_OOT_LOD = 47   # OBS_OOT_LOD in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'] += [
+    (0x354d390, _OOT_LOD | 0 << 8, '91097008', 'frustum box test, 6 planes: add x8,x0,#0x25c (x0 the frustum, x1 / x2 the box min / max)'),
+    (0x354d490, _OOT_LOD | 1 << 8, '91097008', 'frustum box test, 5 planes: add x8,x0,#0x25c (x0 the frustum, x1 / x2 the box min / max)'),
+]
+
 from nso_asm import ADRP, B
 
 # The game's frame ratio. Once a frame the function at main+0x6e6be0 (v131072) divides its base rate (60.0, or 30.0 while bit 0 of [x21+0x24f] is set) by the int frame rate at

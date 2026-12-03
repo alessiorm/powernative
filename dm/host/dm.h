@@ -148,7 +148,8 @@ enum { OBS_UE_MALLOC = 21,                                       // Unreal's FMa
        OBS_OOT_VOLFOG = 44,                                             // Ocarina of Time (main v131072): an environment palette's field visitor returning (register in the parameter bits 0-4), its volume fog off (android/oot_mobilefx.c, DM_OOT_MOBILE_FX bit 16)
        OBS_OOT_DOFNEAR = 45,                                            // Ocarina of Time (main v131072): the scene manager's view update about to load the depth of field object (register in the parameter bits 0-4), its near layer off (android/oot_mobilefx.c, DM_OOT_MOBILE_FX bit 64)
        OBS_OOT_CULL = 46,                                               // Ocarina of Time (main v131072): gsys::ModelUnit::calcView's store of a model's visibility per view (site in the parameter bits 8-15), small far models cut (android/oot_cull.c)
-       OBS_MAX = 47 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
+       OBS_OOT_LOD = 47,                                                // Ocarina of Time (main v131072): the two frustum-against-box tests' first instruction, small far boxes pointed outside (android/oot_lod.c)
+       OBS_MAX = 48 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
 // A gate number's bits from 8 up are a parameter for its callback (OBS_REGION_GOT: the register that holds the address). Callbacks read the registers; a write to x0–x29 takes
 // effect when the gate returns (entry.S restores them from the frame), which OBS_STDALLOC_INIT and OBS_UE_REGION do
 void gate_obs_set(int id, void (*fn)(uint64_t *regs, int param));
