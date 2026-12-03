@@ -1128,6 +1128,9 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     if (pmode) { float pn = VKA_ENVF("DM_OOT_PANO_NIGHT", 0.0) / 100.0f; pub[20] = pn > 0 ? (pn < 1 ? pn : 1) : 0; }
     float pcam[20] = {0};   // the average's camera for the sun (vka_depthfog_avg2_comp): right tan, up aspect, forward known
     if (nebel && !nebel_fill(pub, pcam, pmode, n, f)) { nebel = 0; memset(pub + 24, 0, 24 * sizeof *pub); }
+    // DM_OOT_GRASS=3 (vka_grass.h): blades from this frame's depth and a half-size copy of its colour, in the haze's pass; only with the haze (its camera block)
+    int gscr = vka_grass_scr_on() && nebel, gcopy = 0;
+    if (gscr && !(src->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) { VRED_ONCE("oot grass screen: src image not a transfer source (no colour copy): off"); gscr = 0; }
     vka_span ubs;
     if (!vka_scratch(sizeof pub, V.ub_align, &ubs)) { VRED_ONCE("depth fog: no staging for its camera block: not drawn"); dfog_drop(); return; }
     memcpy(ubs.ptr, pub, sizeof pub);
@@ -1194,19 +1197,20 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
         vk.vkCmdDispatch(g_cb, 1, 1, 1);
         if (pmode) pano_gpu_post(cwr, pmode == 2 ? ppc : NULL, w, h);   // the picture (from the same src and depth), the average's readback
     }
-    if (wind && dfog_wind_img((w + 1) / 2, (h + 1) / 2)) {
+    if ((wind || gscr) && dfog_wind_img((w + 1) / 2, (h + 1) / 2)) {
         // scene colour written (and last frame's fog draw done reading the copy) before the blit; the barrier below makes the copy visible to the fog draw
-        vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | (gscr ? VK_PIPELINE_STAGE_VERTEX_SHADER_BIT : 0),
                           VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
         VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)w, (int32_t)h, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)g_dfog_w.w, (int32_t)g_dfog_w.h, 1}}};
         vk.vkCmdBlitImage(g_cb, src->img, VK_IMAGE_LAYOUT_GENERAL, g_dfog_w.img, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
-        pf[17] = 1.0f;
-        if (!g_dfog_w.logged) { g_dfog_w.logged = 1; VLOG("depth fog wind: veil on (copy %ux%u)", g_dfog_w.w, g_dfog_w.h); }
+        gcopy = 1;
+        if (wind) pf[17] = 1.0f;   // (the grass alone: the haze does not read the copy)
+        if (wind && !g_dfog_w.logged) { g_dfog_w.logged = 1; VLOG("depth fog wind: veil on (copy %ux%u)", g_dfog_w.w, g_dfog_w.h); }
     }
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | (day ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : 0) |
-                      (pf[17] > 0.5f ? VK_PIPELINE_STAGE_TRANSFER_BIT : 0),
-                      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | (day ? VK_ACCESS_SHADER_WRITE_BIT : 0) | (pf[17] > 0.5f ? VK_ACCESS_TRANSFER_WRITE_BIT : 0),
-                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                      (gcopy ? VK_PIPELINE_STAGE_TRANSFER_BIT : 0),
+                      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | (day ? VK_ACCESS_SHADER_WRITE_BIT : 0) | (gcopy ? VK_ACCESS_TRANSFER_WRITE_BIT : 0),
+                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | (gscr ? VK_PIPELINE_STAGE_VERTEX_SHADER_BIT : 0),
                       VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
     VkRect2D area = {{0, 0}, {w, h}}; VkViewport v = {0, 0, (float)w, (float)h, 0, 1};
     VkRenderingAttachmentInfo a = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = cv, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
@@ -1222,6 +1226,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 4, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &ubi},
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 5, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[4]}};
     vk.vkCmdBeginRendering(g_cb, &ri);
+    if (gscr) vka_grass_scr_draw(dv, g_dfog_smp, gcopy ? g_dfog_w.v : VK_NULL_HANDLE, g_dfog_nsmp, &ubi, n, pf[13], w, h);   // before the haze: it lies over the blades
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, nebel ? g_nebel_pipe : p);
     vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dfog_lay, 0, 6, wr);
     vk.vkCmdPushConstants(g_cb, g_dfog_lay, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pv, pv);

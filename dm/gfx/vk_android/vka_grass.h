@@ -37,6 +37,91 @@ static int vka_grass_on(void) {
 static int vka_grass_mesh_on(void) {
     return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_OOT_GRASS", 0) == 2;
 }
+static int vka_grass_scr_on(void) {
+    return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_OOT_GRASS", 0) == 3;
+}
+
+// DM_OOT_GRASS=3 (live, default 0): grass placed from the frame itself, without the game's list (Alessio 03.12.: "dass das Gras wenigstens erscheint"). Drawn inside
+// DM_VK_NEBEL's own pass (no render pass of its own), before the haze, so the haze lies over it: one instanced vkCmdDraw, 3 vertices a blade, one instance a cell of a
+// world-fixed 0.35 m grid within 18 m of the camera (~10.6k cells). glsl/vka_grass_scr.vert finds the ground on the cell's vertical line in the scene depth and grows a
+// blade only where it is visible and the half-size scene copy is grass green; the fragment shader hides it where the scene is nearer (alpha, no discard).
+// shortcut: blades found are not counted (the GPU decides; a counter needs vertex stores), the log gives cells and frames; count them if the review needs density numbers
+#define GSCR_CELL 0.35f
+#define GSCR_RADIUS 18.0f
+static struct { int tried; VkPipeline pipe; VkPipelineLayout lay; VkDescriptorSetLayout dsl; uint64_t t0, log_frame; uint32_t drawn, nocopy, frames; } g_gscr;
+static VkPipeline vka_grass_scr_pipeline(void) {
+    if (g_gscr.tried) return g_gscr.pipe;
+    g_gscr.tried = 1;
+    VkDescriptorSetLayoutBinding b[3] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
+                                         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT, NULL},
+                                         {2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, NULL}};
+    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 3, .pBindings = b};
+    VkPushConstantRange pc = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 6 * sizeof(float)};
+    VkShaderModuleCreateInfo mv = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_grass_scr_vert_spv, .pCode = vka_grass_scr_vert_spv};
+    VkShaderModuleCreateInfo mf = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_grass_scr_frag_spv, .pCode = vka_grass_scr_frag_spv};
+    VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
+    VkResult r = vk.vkCreateDescriptorSetLayout(V.dev, &dl, NULL, &g_gscr.dsl);
+    if (!r) { VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_gscr.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pc};
+              r = vk.vkCreatePipelineLayout(V.dev, &li, NULL, &g_gscr.lay); }
+    if (!r) r = vk.vkCreateShaderModule(V.dev, &mv, NULL, &vs);
+    if (!r) r = vk.vkCreateShaderModule(V.dev, &mf, NULL, &fs);
+    if (!r) {
+        VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vs, .pName = "main"},
+                                                 {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs, .pName = "main"}};
+        VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+        VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
+        VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .polygonMode = VK_POLYGON_MODE_FILL, .cullMode = VK_CULL_MODE_NONE,
+                                                     .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, .lineWidth = 1.0f};
+        VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+        VkPipelineDepthStencilStateCreateInfo dss = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        VkPipelineColorBlendAttachmentState ba = {.blendEnable = VK_TRUE, .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA, .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                                                  .colorBlendOp = VK_BLEND_OP_ADD, .srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE, .alphaBlendOp = VK_BLEND_OP_ADD,
+                                                  .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT};
+        VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1, .pAttachments = &ba};
+        VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2, .pDynamicStates = dyn};
+        VkFormat cf = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+        VkPipelineRenderingCreateInfo rci = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 1, .pColorAttachmentFormats = &cf};   // the haze's pass: colour only
+        VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rci, .stageCount = 2, .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
+                                           .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &dss, .pColorBlendState = &cb,
+                                           .pDynamicState = &ds, .layout = g_gscr.lay};
+        r = vk.vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &gi, NULL, &g_gscr.pipe);
+    }
+    if (vs) vk.vkDestroyShaderModule(V.dev, vs, NULL);
+    if (fs) vk.vkDestroyShaderModule(V.dev, fs, NULL);
+    if (r) { VRED("oot grass screen: pipeline creation failed (%d): off", r); g_gscr.pipe = VK_NULL_HANDLE; }
+    else VLOG("oot grass screen: on (cells %.2f m within %.0f m, from the frame's depth and colour)", GSCR_CELL, GSCR_RADIUS);
+    return g_gscr.pipe;
+}
+// Inside the haze's open pass (colour only, viewport w x h), before its own draw: depth and copy views with their samplers, the haze's camera block, its planes.
+// copy 0: no scene copy this frame (counted, nothing drawn)
+static void vka_grass_scr_draw(VkImageView dv, VkSampler dsmp, VkImageView copy, VkSampler csmp, const VkDescriptorBufferInfo *ubi, float n, float gl, uint32_t w, uint32_t h) {
+    uint64_t vf = vka_frame();
+    g_gscr.frames++;
+    uint32_t side = (uint32_t)ceilf(2.0f * GSCR_RADIUS / GSCR_CELL);
+    if (vf >= g_gscr.log_frame + 600) {
+        if (g_gscr.log_frame) VLOG("oot grass screen: up to %u blades (cells %u x %u of %.2f m, radius %.0f m) drawn in %u of %u haze frames, %u without the scene copy",
+                                   side * side, side, side, GSCR_CELL, GSCR_RADIUS, g_gscr.drawn, g_gscr.frames, g_gscr.nocopy);
+        g_gscr.log_frame = vf; g_gscr.drawn = g_gscr.nocopy = g_gscr.frames = 0;
+    }
+    if (!copy) { g_gscr.nocopy++; return; }
+    VkPipeline pipe = vka_grass_scr_pipeline();
+    if (!pipe) return;
+    uint64_t t_now = now_ns(); if (!g_gscr.t0) g_gscr.t0 = t_now;
+    float pc[6] = {n, gl, (float)fmod((double)(t_now - g_gscr.t0) * 1e-9, 4096.0), GSCR_CELL, GSCR_RADIUS, (float)side};
+    VkDescriptorImageInfo ii[2] = {{dsmp, dv, VK_IMAGE_LAYOUT_GENERAL}, {csmp, copy, VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet wr[3] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[0]},
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[1]},
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 2, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = ubi}};
+    VkRect2D area = {{0, 0}, {w, h}}; VkViewport v = {0, 0, (float)w, (float)h, 0, 1};
+    vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_gscr.lay, 0, 3, wr);
+    vk.vkCmdPushConstants(g_cb, g_gscr.lay, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);
+    vk.vkCmdSetViewport(g_cb, 0, 1, &v); vk.vkCmdSetScissor(g_cb, 0, 1, &area);
+    vk.vkCmdDraw(g_cb, 3, side * side, 0, 0);
+    g_gscr.drawn++;
+}
 
 // DM_OOT_GRASS=2 (default 0, log only, nothing drawn): the foliage mesh draws that a device without mesh shaders skips, with the inputs task 47f9b384 reads
 // (SPIR-V 03.12.): cp_c0 = the task stage's cbuf 0 (ubo[6][0]), rows 103 / 104 / 105 hold the guest addresses of cp_s1 / cp_s0 / cp_s3; cp_s0 = a list, u32 per
