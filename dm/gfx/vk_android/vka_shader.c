@@ -1436,6 +1436,8 @@ int vka_prog_rw_ssbo_mask(const prog_t *p, uint16_t rw_mask[8]) {
 // The NVN stages a program has shaders for, without making a module (vka_draw.c's program bind asks at every bind): from the program's resolved shaders when it has been
 // drawn with, else from the prepared library's entries. A stage whose shader the library lacks sets VKA_STAGE_UNKNOWN (its stage is not known here); a mask with it is not
 // kept, so the program is asked again once the layer may have the shader. Kept per thread by serial (a new serial at every nvnProgramSetShaders)
+// The library key of a program's i-th shader (0: none), without making a module (vka_draw.c's mesh-skip counter)
+uint64_t vka_prog_key_at(const prog_t *p, unsigned i) { uint8_t md[8]; return p && i < p->nstage && i < 6 && prog_key(p, i, md) ? vka_shlib_key(md) : 0; }
 unsigned vka_prog_stage_mask(const prog_t *p) {
     if (!p || !p->serial) return p ? VKA_STAGE_UNKNOWN : 0;
     static __thread struct { uint64_t serial; unsigned mask; } cache[256];

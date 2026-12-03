@@ -3636,6 +3636,32 @@ static void fb_snap(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const
 // A program's shaders by its serial (a program that gets new shaders gets a new serial, hle_nvn.c), remembered for the draws after: the shader table's lock and lookup
 // were taken once per stage of every draw
 static struct { uint64_t serial; unsigned gen; vka_progsh ps; } g_pm[64];   // gen: vka_layer_gen when made (a program missing a shader is resolved again when the layer grows)
+// Ocarina of Time's mesh draws by source (Model / Foliage / AglShader, vka_oot_mesh_cls.h from shader_map.tsv), seen and drawn, per frame: one log line every 5 s
+// ("oot mesh draws"), always on for that game, no switch: counting only. Ground holes that come and go with the Model count are skipped mesh draws, else streaming (03.12.)
+#include "vka_oot_mesh_cls.h"
+static struct { uint64_t serial; int cls; } g_mcls[64];
+static uint64_t g_mtally[2][4], g_mt_f0, g_mt_ns;
+static void mesh_tally(const prog_t *mp, int drawn) {
+    if (DM_GAME_PROGRAM_ID != UINT64_C(0x0400486024DEC000) || !mp) return;
+    uint64_t sr = mp->serial; int h = (int)((sr ^ sr >> 6) & 63), c = 3;
+    if (sr && g_mcls[h].serial == sr) c = g_mcls[h].cls;
+    else {
+        for (unsigned i = 0; i < 6 && c == 3; i++) {
+            uint64_t k = vka_prog_key_at(mp, i); int lo = 0, hi = (int)(sizeof vka_oot_mesh_cls / sizeof *vka_oot_mesh_cls) - 1;
+            while (k && lo <= hi) { int m = (lo + hi) / 2; if (vka_oot_mesh_cls[m].key == k) { c = vka_oot_mesh_cls[m].cls; break; } if (vka_oot_mesh_cls[m].key < k) lo = m + 1; else hi = m - 1; }
+        }
+        if (sr) { g_mcls[h].serial = sr; g_mcls[h].cls = c; }
+    }
+    g_mtally[drawn][c]++;
+    uint64_t f = vka_frame();
+    if (!g_mt_ns) { g_mt_ns = now_ns(); g_mt_f0 = f; }
+    else if (f != g_mt_f0 && (f & 15) == 0 && now_ns() - g_mt_ns >= 5000000000ull) {
+        double nf = (double)(f - g_mt_f0); const char *nm[4] = {"model", "foliage", "agl", "other"}; char b[256]; int o = 0;
+        for (int k = 0; k < 4; k++) o += snprintf(b + o, sizeof b - o, "%s%s %.1f/%.1f skipped %.1f", k ? ", " : "", nm[k], g_mtally[0][k] / nf, g_mtally[1][k] / nf, (g_mtally[0][k] - g_mtally[1][k]) / nf);
+        VLOG("oot mesh draws per frame (seen/drawn): %s", b);
+        memset(g_mtally, 0, sizeof g_mtally); g_mt_ns = now_ns(); g_mt_f0 = f;
+    }
+}
 static int resolve(const prog_t *p, int st, vka_shader **out, unsigned *bad) {
     *out = NULL; if (!p) return 1;
     vka_progsh ps;
@@ -4512,6 +4538,8 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     memu_ent *memu_e = NULL;   // a mesh draw through compute (vka_memu_draw.inc): drawn as a vertex draw of the arena
     int eq_relax = 0;   // mesh_cut: EQUAL drawn as LEQUAL
     uint32_t vpc_df = 0;   // vtx_cut: EQUAL drawn as this func, with depth writes
+    const prog_t *mtp = mesh ? (d->bst[7] ? d->bst[7] : d->bst[1]) : NULL;   // the counter's program (the mesh program, else the pixel stage's: it holds the mesh shader then)
+    if (mesh) mesh_tally(mtp, 0);
     if (mesh) {
         if (!V.mesh && !V.memu) SKIPD(VKS_MESH, "mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
         // The program whose task and mesh shaders run: the fragment stage's when it has a mesh shader (a program's stages are bound together), else the one bound at the
@@ -4557,6 +4585,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             }
             sh[0] = memu_e->vs; sh[6] = sh[7] = NULL; mesh = 0;
         }
+        mesh_tally(mtp, 1);   // past every skip of the mesh path
     } else {
         for (int st = 0; st < 5; st++) if (!resolve(d->bst[st], st, &sh[st], &bad)) SKIP("draw skipped: no shader library");
         if (bad) { g_skipped++; SKIP_COUNT(bad); return; }   // a refused or missing shader (logged when it was made; a missing one is not the device's: vka_skipwarn.h)
