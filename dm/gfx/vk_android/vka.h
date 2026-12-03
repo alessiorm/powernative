@@ -244,6 +244,15 @@ VkCommandBuffer vka_up_cur(VkCommandBuffer cb);
 void vka_up_flush(void);
 void vka_up_throttle(void);                         // waits while more than DM_VK_UPLOAD_INFLIGHT_MB of batch staging is in flight (no lock held)
 void vka_up_stats(uint64_t *batches, uint64_t *waits, double *wait_ms);
+// DM_VK_ASYNC_BC (vka_dev.c "Async BC6H/BC7 first uploads"): vka_abc_begin = the open async batch (NULL: none, upload as before), its scratch on this thread until
+// vka_abc_end; vka_abc_add names an image it fills; vka_abc_pump ends it and queues the decoded ones (all with force). All under vka_tex.c's table lock
+extern _Atomic int vka_abc_live;
+int vka_abc_on(void);
+VkCommandBuffer vka_abc_begin(void);
+void vka_abc_end(void);
+void vka_abc_add(void *im);
+int vka_abc_pump(int force, void (*done)(void **ims, int n, int forced));
+void vka_tex_abc_frame(void);   // vka_tex.c: at every frame start (mtl_set_frame)
 VkCommandBuffer vka_rp_cb(void);                    // the replay's command buffer being recorded (vka_exec.c; NULL: none)
 // One "memory" line each time the replay's own memory (placed pools, images, scratch) has taken DM_VK_MEMLOG MiB more (allocations counted, frees not) (default 512, 0: none) since the last one: where the memory
 // went in a game that the system stops before its first frame (Mario Kart World 1.8.0 on a 16 GB phone). Values read without the owners' locks (a log line, called under them)
@@ -310,6 +319,7 @@ typedef struct vka_img {
     uint32_t w, h, depth, layers, levels, samples; uint64_t bytes;
     VkImageCreateFlags cflags; uint32_t nvf; VkFormat vf[6];   // as created: flags and the view format list (none: nvf 0), for imageless framebuffers (DM_VK_CLASSIC_RP)
     int refs, inited, gpu_owned, cpu_dirty;
+    int abc;                 // DM_VK_ASYNC_BC: grey until its async batch goes to the queue (vka_dev.c "Async BC6H/BC7 first uploads")
     int is_video;
     uint64_t vchk; uint32_t vstride; int vin;   // vka_tex_prepare: whether its storage lies in a video pool (stride vstride), as of the pools' generation vchk
     uint64_t last_frame;
