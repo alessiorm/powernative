@@ -3924,6 +3924,26 @@ static int inst_same_draw(const isnap *s, VkBuffer ib, VkDeviceSize io, VkIndexT
     for (int st = 0; st < 16; st++) if (VI.used >> st & 1 && (s->va[st] != d->vbuf[st].address || s->vs[st] != d->vbuf[st].size)) return 0;
     return 1;
 }
+// DM_VK_INSTANCE=2 also counts multi-draw candidates (g_mdi_nb): another mesh than snapshot s, drawable from the same bindings by index and vertex offsets alone,
+// that is the same index buffer and type at a multiple of the index size, the same vertex input layout, and every stream moved by the same whole number of vertices
+// (guest addresses: one VkBuffer assumed, as the placed guest memory is coalesced)
+static uint64_t g_mdi_nb;
+static int inst_mdi_draw(const isnap *s, VkBuffer ib, VkDeviceSize io, VkIndexType it, const p_draw_idx *di, const vka_dstate *d) {
+    if (!s->valid || s->ib != ib || s->it != it) return 0;
+    VkDeviceSize isz = it == VK_INDEX_TYPE_UINT8 ? 1 : it == VK_INDEX_TYPE_UINT16 ? 2 : 4;
+    if ((io > s->io ? io - s->io : s->io - io) % isz) return 0;
+    if (s->nb != VI.nb || s->na != VI.na || s->used != VI.used || s->zb != VI.zb || s->zero != VI.zero) return 0;
+    if (memcmp(s->b, VI.b, VI.nb * sizeof *VI.b) || memcmp(s->a, VI.a, VI.na * sizeof *VI.a)) return 0;
+    int have = 0; int64_t vd = 0;
+    for (int st = 0; st < 16; st++) if (VI.used >> st & 1) {
+        int64_t dl = (int64_t)(d->vbuf[st].address - s->va[st]); uint32_t sd = d->stream[st].stride;
+        if (!sd) { if (dl) return 0; continue; }
+        if (dl % (int64_t)sd) return 0;
+        if (have && dl / (int64_t)sd != vd) return 0;
+        vd = dl / (int64_t)sd; have = 1;
+    }
+    return 1;
+}
 // g_w against snapshot s: 2 = the same but for one vertex uniform write and one pixel uniform write moved by the same amount (*wv, *wp, *delta); 0 = otherwise.
 // With want_v / want_p given (a run's moved writes) only those may differ
 static int inst_cmp(const isnap *s, uint32_t *wv, uint32_t *wp, int64_t *delta, int fixed) {
@@ -4030,7 +4050,9 @@ void vka_draw_prof(char *b, size_t n, double draws) {
     if (g_inst_on == 2 && draws > 0) {   // the counting mode's result: draw calls a run would save (a chain of N draws: the first alone, then one indirect draw)
         VLOG("instanced runs (count only): %llu draws in %llu chains could be runs, %.1f%% of %.0f draws; %.1f%% fewer draw calls", (unsigned long long)(g_inst_joined + 2 * g_inst_runs),
              (unsigned long long)g_inst_runs, 100.0 * (double)(g_inst_joined + 2 * g_inst_runs) / draws, draws, 100.0 * (double)g_inst_joined / draws);
-        g_inst_runs = g_inst_joined = 0;
+        VLOG("multi-draw candidates (count only): %llu draws (%.1f%% of %.0f) could join the draw before as another mesh: the same pipeline and descriptors but the moved "
+             "object block, index and vertex offsets alone", (unsigned long long)g_mdi_nb, 100.0 * (double)g_mdi_nb / draws, draws);
+        g_inst_runs = g_inst_joined = 0; g_mdi_nb = 0;
     }
     static dprof last; dprof d; dprof_take(&last, &d);
     if (!g_prof_all || draws <= 0 || !d.n) { if (n) b[0] = 0; return; }
@@ -5102,7 +5124,11 @@ eo_after_tex_masks:;
             // DM_VK_INSTANCE=2 counts instead: no variant and no instanced pipeline (=1 crashed PowerVR's driver in VertexInputCompileState::CompileUF with the table at location 30 / binding 31, past its limits of 16: now g_iloc / g_ibind), every draw drawn
             // alone. A draw that could start a run from the last one counts as joining it; the chain goes on while the block moves forward (compared with the last draw,
             // not the run's first, and without the 64 KB window or a dynamic state set later: an upper bound on what =1 joins)
-            if (g_inst_on == 2) { if (istart && i_d >= 0 && !(i_d & 15)) { g_cnt_join = 1; if (g_cnt_prev) g_inst_joined++; else g_inst_runs++; } istart = 0; }
+            if (g_inst_on == 2) { if (istart && i_d >= 0 && !(i_d & 15)) { g_cnt_join = 1; if (g_cnt_prev) g_inst_joined++; else g_inst_runs++; }
+                                  else if (!g_dry_pool && p == g_ia.p && DY.pipe == p && vka_enc_total() == g_ia.mark && !inst_same_draw(&g_ia, i_ib, i_io, i_it, di, d) && inst_mdi_draw(&g_ia, i_ib, i_io, i_it, di, d)) {
+                                      uint32_t a = UINT32_MAX, b = UINT32_MAX; int64_t dd;
+                                      if (inst_cmp(&g_ia, &a, &b, &dd, 0) == 2 || (a = b = UINT32_MAX, inst_cmp(&g_ia, &a, &b, &dd, 1) == 2)) g_mdi_nb++; }
+                                  istart = 0; }
             vka_shader *vv = istart ? inst_variant(sh[0], g_w.w[i_wv].dstBinding) : NULL, *vp = vv ? inst_variant(sh[1], g_w.w[i_wp].dstBinding) : NULL;
             VkPipeline ip = VK_NULL_HANDLE; VkDeviceSize wv = 0, wp = 0;
             if (vp) { vka_shader *ishv[VKA_NSTAGE]; memcpy(ishv, sh, sizeof ishv); ishv[0] = vv; ishv[1] = vp; ip = vka_gfx_pipeline(ishv, &lay, &k); }
