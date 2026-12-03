@@ -46,8 +46,10 @@ static int vka_grass_scr_on(void) {
 // world-fixed 0.35 m grid within 18 m of the camera (~10.6k cells). glsl/vka_grass_scr.vert finds the ground on the cell's vertical line in the scene depth and grows a
 // blade only where it is visible and the half-size scene copy is grass green; the fragment shader hides it where the scene is nearer (alpha, no discard).
 // shortcut: blades found are not counted (the GPU decides; a counter needs vertex stores), the log gives cells and frames; count them if the review needs density numbers
-#define GSCR_CELL 0.35f
-#define GSCR_RADIUS 18.0f
+// DM_OOT_GRASS_CELL=<m> (live, default 0.35, 0.12..1) cell size: half the size = four times the blades (Alessio 03.12.: "zu undicht"); DM_OOT_GRASS_RADIUS=<m> (live, default 18, 6..40)
+static float gscr_clamp(double v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : (float)v; }
+#define GSCR_CELL gscr_clamp(VKA_ENVF("DM_OOT_GRASS_CELL", 0.35), 0.12f, 1.0f)
+#define GSCR_RADIUS gscr_clamp(VKA_ENVF("DM_OOT_GRASS_RADIUS", 18.0), 6.0f, 40.0f)
 static struct { int tried; VkPipeline pipe; VkPipelineLayout lay; VkDescriptorSetLayout dsl; uint64_t t0, log_frame; uint32_t drawn, nocopy, frames; } g_gscr;
 static VkPipeline vka_grass_scr_pipeline(void) {
     if (g_gscr.tried) return g_gscr.pipe;
