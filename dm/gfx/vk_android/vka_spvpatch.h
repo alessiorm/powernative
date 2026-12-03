@@ -87,3 +87,6 @@ int vka_spv_declares_int64(const uint32_t *w, size_t nw);   // 1 = the module de
 // the widths of the pixel shader fw's inputs at the same locations (for that pair only). malloc'd (*out_nw words; *cut the locations narrowed); NULL with err empty: nothing to cut
 uint32_t *vka_spv_vary_fs(const uint32_t *w, size_t nw, uint32_t *cut, size_t *out_nw, char *err, size_t errn);
 uint32_t *vka_spv_vary_vs(const uint32_t *vw, size_t vn, const uint32_t *fw, size_t fn, uint32_t *cut, size_t *out_nw, char *err, size_t errn);
+// DM_VK_VARY_TRIM=2: a pair's (cut) varyings packed into fewer locations, the same plan in both modules (vka_spvpatch.c). 1 with *vo / *fo malloc'd and *before / *after the pixel
+// inputs' locations; 0 when nothing is saved or the pair has a form it leaves
+int vka_spv_vary_pack(const uint32_t *vw, size_t vn, const uint32_t *fw, size_t fn, uint32_t **vo, size_t *von, uint32_t **fo, size_t *fon, uint32_t *before, uint32_t *after);

@@ -2440,3 +2440,67 @@ uint32_t *vka_spv_vary_vs(const uint32_t *vw, size_t vn, const uint32_t *fw, siz
     for (int L = 0; L < 32; L++) if (fsig[L] && fsig[L] != 0xff && vsig[L] && vsig[L] != 0xff && (fsig[L] >> 4) == (vsig[L] >> 4) && (fsig[L] & 0xf) < (vsig[L] & 0xf)) want[L] = fsig[L] & 0xf;
     return vary_cut(vw, vn, SCOutput, want, cut, out_nw, err, errn);
 }
+
+// DM_VK_VARY_TRIM=2: the cut varyings packed into fewer locations (Component decorations), the same plan for the vertex outputs and the pixel inputs of one pair.
+// A location's variables share a vec4 only with the same scalar kind and the same interpolation decorations (Flat, NoPerspective, Centroid, Sample); a pixel input whose
+// vertex output has another width or kind keeps a location of its own; vertex outputs the pixel shader does not read move behind the packed ones
+enum { DecNoPerspective = 13, DecCentroid = 16, DecSample = 17, DecComponent = 31 };   // (DecFlat 14 above)
+typedef struct { uint32_t id[32]; uint8_t width[32], kind[32], interp[32], comp[32]; uint32_t mask, bad; } vary_io;
+static int vary_io_list(const uint32_t *w, size_t nw, uint32_t sc, vary_io *o) {
+    memset(o, 0, sizeof *o);
+    spvmod_t M; if (!smod_open(&M, w, nw)) { smod_close(&M); return 0; }
+    uint8_t *fl = calloc(M.bound, 1); uint32_t *loc = malloc(M.bound * 4); if (!fl || !loc) { free(fl); free(loc); smod_close(&M); return 0; }
+    for (uint32_t i = 0; i < M.bound; i++) loc[i] = ~0u;
+    for (size_t i = 5; i < nw;) { uint32_t op = w[i] & 0xffff, len = w[i] >> 16; if (!len) break; if (op == OpFunction) break;
+        if (op == OpDecorate && len >= 3 && w[i + 1] < M.bound) { uint32_t d = w[i + 2], v = w[i + 1];
+            if (d == DecLocation && len >= 4) loc[v] = w[i + 3];
+            else if (d == DecFlat) fl[v] |= 1; else if (d == DecNoPerspective) fl[v] |= 2; else if (d == DecCentroid) fl[v] |= 4; else if (d == DecSample) fl[v] |= 8;
+            else if (d == DecComponent) fl[v] |= 0x80; else if (d == DecBuiltIn) fl[v] |= 0x40; }
+        i += len; }
+    for (uint32_t v = 0; v < M.bound; v++) {
+        if (M.op[v] != OpVariable || M.a2[v] != sc || loc[v] == ~0u || (fl[v] & 0x40)) continue;
+        uint32_t L = loc[v]; if (L >= 32) { o->bad = 1; continue; }
+        if (o->mask >> L & 1) { o->bad = 1; continue; }   // two variables at one location (components already): left as they are
+        uint32_t pt = M.a1[v], s = pt < M.bound && M.op[pt] == OpTypePointer ? smod_sig(&M, M.a2[pt]) : 0;
+        o->mask |= 1u << L; o->id[L] = v; o->width[L] = (uint8_t)(s & 0xf); o->kind[L] = (uint8_t)(s >> 4); o->interp[L] = fl[v] & 0xf; o->comp[L] = (fl[v] & 0x80) != 0;
+    }
+    free(fl); free(loc); smod_close(&M); return 1;
+}
+// Rewrite: each variable's Location by map (newloc << 2 | component), a Component decoration added after it when the component is not 0
+static uint32_t *vary_relocate(const uint32_t *w, size_t nw, const vary_io *io, const uint8_t newloc[32], const uint8_t newcomp[32], size_t *out_nw) {
+    vec_t o = {0};
+    if (!put_n(&o, w, 5)) return NULL;
+    for (size_t i = 5; i < nw;) { uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (op == OpDecorate && len == 4 && w[i + 2] == DecLocation && w[i + 3] < 32 && (io->mask >> w[i + 3] & 1) && io->id[w[i + 3]] == w[i + 1]) {
+            uint32_t L = w[i + 3], y[] = {4u << 16 | OpDecorate, w[i + 1], DecLocation, newloc[L], 4u << 16 | OpDecorate, w[i + 1], DecComponent, newcomp[L]};
+            if (!put_n(&o, y, newcomp[L] ? 8 : 4)) { free(o.w); return NULL; }
+        } else if (!put_n(&o, w + i, len)) { free(o.w); return NULL; }
+        i += len; }
+    *out_nw = o.n; return o.w;
+}
+int vka_spv_vary_pack(const uint32_t *vw, size_t vn, const uint32_t *fw, size_t fn, uint32_t **vo, size_t *von, uint32_t **fo, size_t *fon, uint32_t *before, uint32_t *after) {
+    vary_io V, F; *vo = *fo = NULL; *before = *after = 0;
+    if (!vary_io_list(vw, vn, SCOutput, &V) || !vary_io_list(fw, fn, SCInput, &F) || V.bad || F.bad) return 0;
+    uint8_t nl[32], nc[32], vnl[32], vnc[32], sk[32], si[32], su[32]; uint32_t ns = 0, order[32], n = 0;
+    for (uint32_t L = 0; L < 32; L++) if (F.mask >> L & 1) order[n++] = L;
+    *before = n;
+    for (uint32_t a = 0; a < n; a++) for (uint32_t b = a + 1; b < n; b++) if (F.width[order[b]] > F.width[order[a]]) { uint32_t t = order[a]; order[a] = order[b]; order[b] = t; }   // widest first
+    for (uint32_t j = 0; j < n; j++) {
+        uint32_t L = order[j], k = F.width[L];
+        int ok = k >= 1 && k <= 4 && F.kind[L] && !F.comp[L] && (!(V.mask >> L & 1) || (V.width[L] == k && V.kind[L] == F.kind[L] && !V.comp[L]));
+        uint32_t s = ns;
+        if (ok) for (s = 0; s < ns; s++) if (sk[s] == F.kind[L] && si[s] == F.interp[L] && su[s] + k <= 4) break;
+        if (s == ns) { if (ns == 32) return 0; sk[ns] = F.kind[L]; si[ns] = F.interp[L]; su[ns] = ok ? 0 : 4; ns++; }
+        nl[L] = (uint8_t)s; nc[L] = ok ? su[s] : 0; if (ok) su[s] += (uint8_t)k;
+    }
+    if (ns >= n) return 0;   // nothing saved
+    uint32_t next = ns;
+    for (uint32_t L = 0; L < 32; L++) if (V.mask >> L & 1) {
+        if (F.mask >> L & 1) { vnl[L] = nl[L]; vnc[L] = nc[L]; }
+        else { if (next >= 32) return 0; vnl[L] = (uint8_t)next++; vnc[L] = 0; }   // read by no pixel input: behind the packed ones
+    }
+    *fo = vary_relocate(fw, fn, &F, nl, nc, fon);
+    *vo = *fo ? vary_relocate(vw, vn, &V, vnl, vnc, von) : NULL;
+    if (!*vo) { free(*fo); *fo = NULL; return 0; }
+    *after = ns; return 1;
+}

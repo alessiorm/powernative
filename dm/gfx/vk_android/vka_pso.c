@@ -415,12 +415,12 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
     // DM_VK_VARY_TRIM (live, default 0; vka_draw.c sets the key's VKA_FS_VARY): a plain vertex + pixel pipeline takes the pair's modules with the varyings cut (vka_shader_vary_pair). Only library shaders
     // (no remap / derived key), no vertex retype, no texture retype, no pool-feedback twin, base pixel variant: each stage then uses exactly the base module the cut replaces
     VkShaderModule vary_vs = VK_NULL_HANDLE, vary_fs = VK_NULL_HANDLE;
-    if (!mesh && sh[0] && sh[1] && !sh[2] && !sh[3] && !sh[4] && k->fs_variant == VKA_FS_VARY && !(k->vin_u | k->vin_s)
+    if (!mesh && sh[0] && sh[1] && !sh[2] && !sh[3] && !sh[4] && (k->fs_variant == VKA_FS_VARY || k->fs_variant == VKA_FS_VARYPK) && !(k->vin_u | k->vin_s)
         && sh[0]->key == sh[0]->e->key && sh[1]->key == sh[1]->e->key) {
         int ok = 1;
         for (int st = 0; st < 2; st++) { int rg = vka_shader_tex_range(sh[st]); if (rg >= 0 && rg < 5 && (k->tex_u[rg] | k->tex_s[rg])) ok = 0; }
         VkShaderModule fb = ok ? vka_shader_module(sh[1], DMSH_VK_MOD_BASE) : VK_NULL_HANDLE;
-        if (fb && vka_shader_pfb_pick(fb, k->a2c, k->alpha_func) == fb) vka_shader_vary_pair(sh[0], sh[1], &vary_vs, &vary_fs);
+        if (fb && vka_shader_pfb_pick(fb, k->a2c, k->alpha_func) == fb) vka_shader_vary_pair(sh[0], sh[1], k->fs_variant == VKA_FS_VARYPK, &vary_vs, &vary_fs);
     }
     for (int i = 0; i < nord; i++) {
         vka_shader *s = sh[order[i]]; if (!s) continue;
@@ -428,7 +428,7 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
         uint32_t fu = 0, fsm = 0; if (fs && k->fs_variant == VKA_FS_RETYPE) fout_masks(s, k, &fu, &fsm);
         VkShaderModule mod = order[i] == 0 && (k->vin_u | k->vin_s) ? vka_shader_vin_module(s, k->vin_u, k->vin_s) : order[i] == 2 && k->gs_fx ? vka_shader_gs_module(s)
                            : fs && k->fs_variant == VKA_FS_FLAT ? vka_shader_flat_module(s)   // DM_VK_FLAT_FS
-                           : fs && k->fs_variant == VKA_FS_VARY ? vka_shader_module(s, DMSH_VK_MOD_BASE)   // DM_VK_VARY_TRIM (the pair's below)
+                           : fs && (k->fs_variant == VKA_FS_VARY || k->fs_variant == VKA_FS_VARYPK) ? vka_shader_module(s, DMSH_VK_MOD_BASE)   // DM_VK_VARY_TRIM (the pair's below)
                            : fs && k->fs_variant == VKA_FS_RETYPE ? (fu | fsm ? vka_shader_fout_module(s, fu, fsm) : vka_shader_module(s, DMSH_VK_MOD_BASE))
                            : vka_shader_module(s, fs ? k->fs_variant : DMSH_VK_MOD_BASE);
         if (mod && order[i] == 0 && vary_vs) mod = vary_vs;   // DM_VK_VARY_TRIM
@@ -445,7 +445,7 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
         // Float textures and images bound to integer texture views (vka_draw.c tex_masks): the module above with them retyped (vka_shader_tex_module); not with the geometry claim
         int rg = vka_shader_tex_range(s);
         if (rg >= 0 && rg < 5 && (k->tex_u[rg] | k->tex_s[rg]) && !(fs && k->fs_variant == VKA_FS_FLAT)) {   // (the flat stand-in samples nothing)
-            vka_texmod_key tk = {fs ? (k->fs_variant == VKA_FS_RETYPE || k->fs_variant == VKA_FS_VARY ? DMSH_VK_MOD_BASE : k->fs_variant) : DMSH_VK_MOD_BASE, order[i] == 0 ? k->vin_u : 0, order[i] == 0 ? k->vin_s : 0,
+            vka_texmod_key tk = {fs ? (k->fs_variant == VKA_FS_RETYPE || k->fs_variant >= VKA_FS_VARY ? DMSH_VK_MOD_BASE : k->fs_variant) : DMSH_VK_MOD_BASE, order[i] == 0 ? k->vin_u : 0, order[i] == 0 ? k->vin_s : 0,
                                  fu, fsm, frz ? gl : -1, k->tex_u[rg], k->tex_s[rg]};
             VkShaderModule t = order[i] == 2 && k->gs_fx ? VK_NULL_HANDLE : vka_shader_tex_module(s, &tk);
             if (t) mod = t;
