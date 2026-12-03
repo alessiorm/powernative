@@ -1756,6 +1756,30 @@ static int fb_runs(uintptr_t lo, uintptr_t hi, prun *pr, int *npr, vkfb_run *rr,
     for (int i = 0; i < *npr; i++) if (pr[i].prot & PROT_READ) rr[(*nrr)++] = (vkfb_run){pr[i].lo, pr[i].hi};
     return 1;
 }
+// A moved pool's dirty pages are started on their way to flash (sync_file_range SYNC_FILE_RANGE_WRITE, no wait) by this thread, not by the game's thread that made the
+// pool: the call submits the requests in its caller, which waits for request slots while the flash queue is full (MKW race 4, 2 Dec 2026: a 62 MB move kept gear::gf
+// in blk_mq_get_tag; vka_fileback.h vkfb_to_file). The kernel's own writeback would take up to dirty_expire_centisecs (30 s on the Thor). A full queue: done in place
+static struct { pthread_mutex_t mu; pthread_cond_t cv; struct { int fd; int64_t off, len; } q[32]; unsigned h, t; int up; } g_fbw = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER};
+static void *fbw_main(void *arg) {
+    (void)arg; pthread_setname_np(pthread_self(), "vk-fbwrite");
+    pthread_mutex_lock(&g_fbw.mu);
+    for (;;) {
+        while (g_fbw.h == g_fbw.t) pthread_cond_wait(&g_fbw.cv, &g_fbw.mu);
+        typeof(g_fbw.q[0]) j = g_fbw.q[g_fbw.h++ & 31];
+        pthread_mutex_unlock(&g_fbw.mu);
+        sync_file_range(j.fd, (off64_t)j.off, (off64_t)j.len, SYNC_FILE_RANGE_WRITE);   // (a range punched meanwhile has nothing to write)
+        pthread_mutex_lock(&g_fbw.mu);
+    }
+    return NULL;
+}
+static void fbw_start(int fd, int64_t off, int64_t len) {
+    pthread_mutex_lock(&g_fbw.mu);
+    if (!g_fbw.up) { pthread_t th; g_fbw.up = pthread_create(&th, NULL, fbw_main, NULL) ? -1 : 1; if (g_fbw.up > 0) pthread_detach(th); else VRED("file-backed pools: the write-back thread did not start: moves start their write-back themselves"); }
+    int ok = g_fbw.up > 0 && g_fbw.t - g_fbw.h < 32;
+    if (ok) { g_fbw.q[g_fbw.t & 31].fd = fd; g_fbw.q[g_fbw.t & 31].off = off; g_fbw.q[g_fbw.t & 31].len = len; g_fbw.t++; pthread_cond_signal(&g_fbw.cv); }
+    pthread_mutex_unlock(&g_fbw.mu);
+    if (!ok) sync_file_range(fd, (off64_t)off, (off64_t)len, SYNC_FILE_RANGE_WRITE);
+}
 void dm_gfx_pool_fileback(const void *mem, uint64_t size, int kind) {   // hle_nvn.c nvnMemoryPoolInitialize, after mtl_pool_add; kind 1 shader code, 2 other
     int k = fb_kinds(); if (!(k & kind) || !size) return;
     if (kind == 2) { static int64_t mb = -1; if (mb < 0) { const char *e = getenv("DM_MEM_FILEBACK_MB"); mb = e && *e ? atoll(e) : 64; } if (size < (uint64_t)mb << 20) return; }
@@ -1812,7 +1836,7 @@ void dm_gfx_pool_fileback(const void *mem, uint64_t size, int kind) {   // hle_n
         VRED("file-backed pools: pool %#lx+%#llx (%s) not moved: %s%s; it stays anonymous memory with its bytes. %s", (unsigned long)lo, (unsigned long long)size, what,
              known ? strerror(-r) : "its protections were not read or a page of it is not mapped", lost ? " (the range was taken down by the failed mremap and mapped again from the copy)" : "", st); }
     else if (nlog) VLOG("file-backed pools: pool %#lx+%.1f MiB (%s): %.1f MiB of data moved to the file (%.1f ms); %s", (unsigned long)lo, size / 1048576.0, what, copied / 1048576.0, (mono_ns() - t0) / 1e6, st);
-    if (!r) sync_file_range(g_fb_fd, off, (off64_t)size, SYNC_FILE_RANGE_WRITE);   // its dirty pages start to go to flash now (no wait), so they are clean, and droppable, sooner
+    if (!r) fbw_start(g_fb_fd, off, (int64_t)size);   // its dirty pages start to go to flash now (no wait, on the write-back thread), so they are clean, and droppable, sooner
 }
 // A placement replaced [lo, hi) (caller holds g_pl): file-backed pieces there are no longer mapped; their file ranges are punched (the bytes went into the placed memory)
 static void fb_placed(uintptr_t lo, uintptr_t hi) {
