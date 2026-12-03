@@ -65,7 +65,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private Overlay.Block tagBlock, fpsBlock;   // the build tag and the items as pixels for the host's present (fpsTick)
     private String fpsShown;   // the text the top-right view has (Overlay.key): set again only when it changes
     private static Boolean overlayEnv;   // DM_OVERLAY in env.txt: overrides the setting for this run (static: a screen created again keeps it)
-    private static boolean secondScreen = true;   // DM_SECOND_SCREEN=0 in env.txt or the game's lines: the other screen stays the system's (SecondScreenActivity)
+    private static boolean secondScreenOn = true;   // DM_SECOND_SCREEN=0 in env.txt or the game's lines: the other screen stays the system's (SecondScreenActivity)
     private TouchControls controls;
     private SidePanel panel;
     private View handle;   // the panel's strip along the right edge (clean mode hides it too; Back still opens the menu, and the panel from it)
@@ -1170,7 +1170,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             for (String kv : env) {   // the last line wins, as for the host
                 if (kv.startsWith("DM_VK_DRIVER=")) runDriverLine = kv;
                 if (kv.startsWith("DM_OVERLAY=")) overlayEnv = !kv.substring(11).trim().equals("0");
-                if (kv.startsWith("DM_SECOND_SCREEN=")) secondScreen = !kv.substring(17).trim().equals("0");
+                if (kv.startsWith("DM_SECOND_SCREEN=")) secondScreenOn = !kv.substring(17).trim().equals("0");
                 if (kv.startsWith("DM_VK_STRETCH=")) stretch = envOn(kv.substring(14));
                 if (kv.startsWith("DM_VK_PICTURE_SIZE=")) picSize = PictureFit.size((int) envNum(kv.substring(19)));
                 if (kv.startsWith("DM_VK_PICTURE_ASPECT=")) {   // w:h, as the present reads it
@@ -1637,7 +1637,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     // ---- The host's side of the Activity: input devices, audio focus and route, motion, lifecycle ----
     private void hostSetup() {
         if (lsfgFollow == null) lsfgFollow = Lsfg.follow(this, ui, titleId());   // the screen's refresh set higher or lower while the game runs: frame generation's choices follow
-        if (secondScreen) { String n = SecondScreenActivity.open(this); if (n != null) Native.note(n); }   // a two-screen phone: the other screen is the game's too (SecondScreenActivity)
+        if (secondScreenOn) { String n = SecondScreenActivity.open(this); if (n != null) Native.note(n); }   // a two-screen phone: the other screen is the game's too (SecondScreenActivity)
         inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         inputManager.registerInputDeviceListener(this, ui);
         padMotion = new PadMotion();
@@ -1842,7 +1842,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override protected void onStart() {
         super.onStart();
         if (!started) return;
-        if (secondScreen) { String n = SecondScreenActivity.open(this); if (n != null) Native.note(n); }   // back from the background: the other screen is the game's again
+        if (secondScreenOn) { String n = SecondScreenActivity.open(this); if (n != null) Native.note(n); }   // back from the background: the other screen is the game's again
         // back from the background: stays suspended (4 before 2, so the host never lets it run in between) until the tap
         if (stopped && !paused && Prefs.pauseOnReturn(this, titleId()) && !getIntent().getBooleanExtra("no_pause", false)) {
             paused = true; Native.lifecycle(4);
