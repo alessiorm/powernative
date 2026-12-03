@@ -83,9 +83,10 @@ HOST_BINDING = [
     ('', '', '39adb54619956c8e93d3a37777f32ece', {'what': 'DRAGON BALL FighterZ window, camera and UI picture-shape callback in main 1.33', 'now': 'build', 'goal': 'engine', 'purpose': 'rendering',
      'why': "the callback writes the width r.SetRes's sink just parsed and the view info's aspect fields at fixed offsets, and its two gates sit at fixed addresses of this build; the UI part keys on Slate's vertex shaders, not on the build",
      'blocked': "one build on hand; the sink and CalculateProjectionMatrixGivenView are plain Unreal Engine 4 code a function fingerprint could find in other Unreal Engine 4 games"}),
-    ('', '', 'd00e4f399e411d0613aa8d26b1c02fef', {'what': 'Mario Kart World camera and 2D layer aspect callback in main 1.8.0', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
-     'why': "the callback reads sead's PerspectiveProjection fields and nn::ui2d's DrawInfo matrix, the same in every title of this engine, but its five gates (two camera aspect stores, two projection getter calls and one rows read) are fixed addresses of this build",
-     'blocked': 'one build on hand; the aspect stores and the getter calls could be found by function fingerprint'}),
+    *[('', '', build, {'what': f'Mario Kart World camera and 2D layer aspect callback in main {version}', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
+       'why': "the callback reads sead's PerspectiveProjection fields and nn::ui2d's DrawInfo matrix through five gates at verified addresses in each build",
+       'blocked': 'the aspect stores and the projection getter calls could be found by function fingerprint'})
+      for build, version in (('d00e4f399e411d0613aa8d26b1c02fef', '1.8.0'), ('f5d2aabbe31e639e38132f8d23aa5e3d', '1.9.0'))],
     ('', '', '76a489f3bd3642fa5e18bd83d32c98ba', {'what': 'Pokopia camera aspect hooks in main v2.0.1', 'now': 'build',
      'goal': 'game', 'purpose': 'rendering',
      'checked': 'main 76a489f3bd3642fa5e18bd83d32c98ba (Fold 7 observation, 2026-11-11)',
