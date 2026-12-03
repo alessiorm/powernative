@@ -29,6 +29,7 @@ static const _Alignas(16) float k_out[4] = {1e9f, 1e9f, 1e9f, 1e9f};   // a box 
 static _Atomic uint32_t g_dist_bits, g_r_bits;                       // the switches as float bits (0: off)
 static _Atomic uint64_t g_calls, g_persp, g_cut, g_next_ns;
 static _Atomic int g_build_ok = -1;
+static _Atomic int g_sites = 2;                                       // DM_OOT_LOD_SITES: bit 0 the 6-plane test may cut, bit 1 the 5-plane test (default 2)
 
 static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static float env_f(const char *k) { const char *e = getenv(k); char *end; double v = e && *e ? strtod(e, &end) : 0; return e && *e && !*end && v > 0 && v < 1e6 ? (float)v : 0.0f; }
@@ -69,11 +70,11 @@ static int camera_of(const float pl[6][4], float e[3]) {
 static _Thread_local struct { uint64_t fr; float pl[6][4]; int persp; float e[3]; } t_cam;   // the last frustum this thread tested against
 
 static void oot_lod_gate(uint64_t *r, int param) {
-    (void)param;
     uint64_t n = atomic_fetch_add_explicit(&g_calls, 1, memory_order_relaxed);
     if (!(n & 4095)) {
         atomic_store_explicit(&g_dist_bits, fbits(env_f("DM_OOT_LOD_DIST")), memory_order_relaxed);
         atomic_store_explicit(&g_r_bits, fbits(env_f("DM_OOT_LOD_R")), memory_order_relaxed);
+        { const char *e = getenv("DM_OOT_LOD_SITES"); atomic_store_explicit(&g_sites, e && *e ? atoi(e) & 3 : 2, memory_order_relaxed); }
         uint64_t now = mono_ns(), due = atomic_load_explicit(&g_next_ns, memory_order_relaxed);
         if (now >= due && atomic_compare_exchange_strong(&g_next_ns, &due, now + 5000000000ull) && due && atomic_load_explicit(&g_dist_bits, memory_order_relaxed))
             LOG("oot lod: %llu frustum tests, %llu against a perspective view, %llu small far objects cut (DM_OOT_LOD_DIST %.0f, DM_OOT_LOD_R %.1f)",
@@ -82,6 +83,9 @@ static void oot_lod_gate(uint64_t *r, int param) {
     }
     float dist = bitsf(atomic_load_explicit(&g_dist_bits, memory_order_relaxed)), rmax = bitsf(atomic_load_explicit(&g_r_bits, memory_order_relaxed));
     if (!(dist > 0) || !(rmax > 0)) return;
+    // Only the 5-plane test (site 1, main+0x354d490: its 36 callers are the model scene's queue callbacks and calcView). The 6-plane test (site 0) also serves
+    // QueryAABBInScreen (main+0x296b2d4), a gameplay query whose answer must stay the game's own; DM_OOT_LOD_SITES=3 cuts in both (M43b)
+    if (!((param == 1 ? 2 : 1) & (int)atomic_load_explicit(&g_sites, memory_order_relaxed))) return;
     int ok = g_build_ok;
     if (ok < 0) {
         ok = !strcmp(dm_main_build(), OOT_LOD_BUILD);
