@@ -1637,9 +1637,12 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         java.util.List<PadOrder.Pad> now = new java.util.ArrayList<>();
         for (int id : inputManager.getInputDeviceIds()) { InputDevice d = InputDevice.getDevice(id); if (gamepadLike(d)) now.add(pad(d)); }
         order.start(now);   // best first: an external controller is player 1 before a phone's own gamepad-like device (PadOrder)
-        if (resumedNow) followMotionRotation();
-        else syncMotionRotation(getDisplay());
-        if (resumedNow && !paused) { Native.motionStart(); padMotion.resume(); }   // the screen was resumed before the game started (onResume then did nothing): the sensors start here
+        if (resumedNow) {
+            // onResume ran before the host started. Continue uses this state to restore InFocus.
+            Native.lifecycle(3);
+            followMotionRotation();
+            if (!paused) { Native.motionStart(); padMotion.resume(); }
+        } else syncMotionRotation(getDisplay());
         audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_UNKNOWN).build())

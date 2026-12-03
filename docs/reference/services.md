@@ -1061,6 +1061,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Found on:** [Super Mario Galaxy 2](../../dm/games/0100FD8022DAA000/README.md) (one of two causes of the freeze; the other is [Guest clock reads wait while the app is in the background](#guest-clock-reads-wait-while-the-app-is-in-the-background)).
 - **Note:** modes seen: 1 Monster Hunter Rise; 2 Wonder, Breath of the Wild, Tears of the Kingdom, Link's Awakening, Cuphead; 3 Galaxy, Galaxy 2, 3D World, Odyssey.
 
+### Android Continue can leave the game out of focus
+
+- **Symptom:** after using the launcher's Pause and Continue, the picture can stay frozen while audio and controls respond. The host logs `graphics resumed` and `oe focus state → 2` without a subsequent `oe focus state → 1`.
+- **Cause:** `GameActivity.onResume()` can run before the host starts. The early return leaves the host's activity state inactive. On Continue, the host reopens graphics and restores `OutOfFocus`, then uses its recorded activity state to decide whether to restore `InFocus`.
+- **Fix:** `hostSetup()` sends the resume event when the activity is already resumed. Ported from Peanuts Native #1245.
+- **Found on:** [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md).
+
 ### Album calls fail with no album
 
 - **Symptom:** abort in `sm::Initialize` under `capsrv::InitializeForApplication` (`album::Initialize`); calls that reach the album service, found in the imports before they were met.

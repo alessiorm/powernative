@@ -15,6 +15,13 @@ ACTIVITY = REPO / 'android/app/src/main/java/dev/nxnative/android/GameActivity.j
 
 
 class Wiring(unittest.TestCase):
+    def test_late_host_start_records_activity_resume(self):
+        t = ACTIVITY.read_text(encoding='utf-8')
+        resume = t[t.index('protected void onResume()'):t.index('protected void onPause()')]
+        self.assertLess(resume.index('resumedNow = true'), resume.index('if (!started) return'))
+        setup = t.split('private void hostSetup() {', 1)[1].split('\n    }', 1)[0]
+        self.assertRegex(setup, r'if \(resumedNow\) \{\s*(?://[^\n]*\n\s*)?Native\.lifecycle\(3\);')
+
     def test_activity_uses_it(self):
         t = ACTIVITY.read_text(encoding='utf-8')
         self.assertIn('setOnAudioFocusChangeListener(this::focusChanged, ui)', t)

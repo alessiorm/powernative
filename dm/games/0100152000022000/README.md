@@ -65,6 +65,8 @@ The game builds Mii heads from the console's MiiModel system data, starting at b
 
 ## Found on this game
 
+- **Resolved (Android, 4.0.1):** using the launcher's Pause and Continue at Mario Kart Stadium left three successive captures of the race identical while the FPS overlay still showed 60 fps. With the launcher fix, the host returned to `InFocus` and the race picture advanced on both Turnip T30 and the system Qualcomm driver on AYN Thor. See [Android Continue can leave the game out of focus](../../../docs/reference/services.md#android-continue-can-leave-the-game-out-of-focus).
+
 - [A library applet overflows the guest thread's stack](../../../docs/reference/services.md#a-library-applet-overflows-the-guest-threads-stack).
 - [A RomFS mod adds shaders absent from the game library](../../../docs/reference/shaders.md#a-romfs-mod-adds-shaders-absent-from-the-game-library).
 
