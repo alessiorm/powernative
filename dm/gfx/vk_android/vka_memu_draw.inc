@@ -30,6 +30,7 @@ static int memu_dropped(const vka_dstate *d, vka_shader *ts, vka_shader *ms) {
     if (vegetation_cut(d, sh)) return 1;
     const char *sk = VKA_GETENV("DM_VK_MESH_SKIP"); char hex[17]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)ms->key);
     if (sk && *sk && strstr(sk, hex)) return 1;
+    if (memu_foliage_only_drop(ms)) return 1;   // (DM_VK_MESH_EMU_FOLIAGE_ONLY)
     vka_memu_sh *mi = vka_memu_of(ms); return mi && vka_memu_model_only(&mi->L);
 }
 uint64_t vka_memu_n_cross, vka_memu_n_dropped, vka_memu_n_nbar;   // entries made past a game barrier, entries dropped at a barrier not taken in the pass, the batches' own barriers

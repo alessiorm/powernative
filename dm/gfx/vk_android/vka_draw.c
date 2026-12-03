@@ -3691,6 +3691,16 @@ static void mesh_tally(const prog_t *mp, int drawn) {
         memset(g_mtally, 0, sizeof g_mtally); g_mt_ns = now_ns(); g_mt_f0 = f;
     }
 }
+// DM_VK_MESH_EMU_FOLIAGE_ONLY=1 (restart; default 0; only with DM_VK_MESH_EMU=1): Ocarina of Time's Foliage mesh draws (class 1 of vka_oot_mesh_cls, by mesh shader) go
+// through compute, its Model and AglShader ones stay skipped as without a mesh path. The Model task a5288d0a holds the depth-grid loop behind the 03.12. GPU hang
+// (bcdec/MESH-HAENGER-SPUR-2026-12-03.md), the Foliage task 47f9b384 not. The foliage computes run then (DM_VK_FOLIAGE_SKIP defaults to 0 with a mesh path)
+static int memu_foliage_only_drop(const vka_shader *ms) {
+    static int on = -1; if (on < 0) on = DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_MESH_EMU_FOLIAGE_ONLY", 0) != 0;
+    if (!on || !ms) return 0;
+    int lo = 0, hi = (int)(sizeof vka_oot_mesh_cls / sizeof *vka_oot_mesh_cls) - 1;
+    while (lo <= hi) { int m = (lo + hi) / 2; if (vka_oot_mesh_cls[m].key == ms->key) return vka_oot_mesh_cls[m].cls != 1; if (vka_oot_mesh_cls[m].key < ms->key) lo = m + 1; else hi = m - 1; }
+    return 1;   // not in the table: not foliage
+}
 static int resolve(const prog_t *p, int st, vka_shader **out, unsigned *bad) {
     *out = NULL; if (!p) return 1;
     vka_progsh ps;
@@ -4592,7 +4602,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                      dw->ind ? "indirect" : "direct", dw->count, (sh[7]->e->flags & DMSH_VK_F_MESH_PRIM) ? ", per-primitive outputs" : ""); } }
         { const char *sk = VKA_GETENV("DM_VK_MESH_SKIP"); char hex[17]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)sh[7]->key);
           if (sk && *sk && strstr(sk, hex)) { g_skipped++; return; } }
-        if (V.memu) { vka_memu_sh *mi = vka_memu_of(sh[7]); if (mi && vka_memu_model_only(&mi->L)) { g_skipped++; return; } }   // (DM_VK_MESH_EMU_MODEL_ONLY)
+        if (V.memu) { vka_memu_sh *mi = vka_memu_of(sh[7]); if ((mi && vka_memu_model_only(&mi->L)) || memu_foliage_only_drop(sh[7])) { g_skipped++; return; } }   // (DM_VK_MESH_EMU_MODEL_ONLY / _FOLIAGE_ONLY)
         { int c = mesh_cut(d, rt, has_rt, sh[7]->key, dw->ind, sh[1]);   // profile mesh_prepass_cut (a workaround)
           if (c < 0) { prepass_side(d, rt, has_rt, sc, has_sc, dw, sh); g_skipped++; return; }
           eq_relax = c == 1 || (c >= 2 && !prepass_draw(d, rt, has_rt, sc, has_sc, dw, c - 2)); }

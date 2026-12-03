@@ -45,7 +45,7 @@ void main() {
     vec2 xz = (vec2(ci) + vec2(h01(h, 1u), h01(h, 2u))) * p.cell;
     vec2 rel = xz - pq.np.xz;
     float dist = length(rel);
-    if (dist > p.radius || dist < 0.3) return;
+    if (dist > p.radius || dist < 1.0) return;   // (nearer: blades as tall as the screen)
     // the vertical line through the point, from above the camera down: its ends in view space
     vec3 vt = to_view(vec3(xz.x, pq.np.y + 4.0, xz.y)), vb = to_view(vec3(xz.x, pq.np.y - 14.0, xz.y));
     float zmin = p.n * 1.05;
@@ -65,15 +65,16 @@ void main() {
         t0 = t;
     }
     if (t1 < 0.0) return;   // no crossing: hidden behind something nearer, or no ground in range
-    vec3 g = vec3(0.0); vec2 gu = ut;
+    vec3 g = vec3(0.0); vec2 gu = ut, gr = ut;
     for (int i = 0; i < 5; i++) {
         float t = 0.5 * (t0 + t1);
-        gu = clamp(mix(ut, ub, t), vec2(0.0), vec2(1.0));
+        gr = mix(ut, ub, t); gu = clamp(gr, vec2(0.0), vec2(1.0));
         g = world_at(gu, ok);
         float s = ok > 0.5 ? dot(g.xz - pq.np.xz, dir) - dist : 1e5;
         if (s < 0.0) t1 = t; else t0 = t;
     }
     float tol = 0.25 + dist * 0.03;   // a depth texel's footprint grows with distance
+    if (any(notEqual(gr, gu))) return;   // the ground off screen: the clamped edge texel is another place (the turquoise spikes at the bottom, nebel7 03.12.)
     if (ok < 0.5 || length(g.xz - xz) > tol) return;   // an edge (a trunk, a wall) between two samples, not ground
     vec3 c = textureLod(scene, gu, 0.0).rgb;
     float green = (c.g - max(c.r, c.b)) / max(c.g, 1e-4);
