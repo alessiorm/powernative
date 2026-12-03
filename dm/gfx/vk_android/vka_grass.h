@@ -1,6 +1,10 @@
 // PowerVR-conformant instanced grass renderer for Ocarina of Time (DM_OOT_GRASS=1, live, default 0):
 // 1 instanced vkCmdDraw (4 vertices per blade, 2 opaque triangles, no compute shader, no discard) fed from cp_s2 (binding=69)
 // captured at compute dispatch 47f9b38490dcf9a2. Included by vka_draw.c right after vka_pano.h.
+// Review 03.12. (now Claude's): drawn only in the frame whose dispatch filled cp_s2 (older entries were ghost blades), only while the depth fog's pass runs anyway
+// (no extra graphics / compute switch with the fog off), never from an offset off minStorageBufferOffsetAlignment; dispatch hits per frame and the buffer's valid
+// entries are logged. The blades write depth and the pass stores it: the haze after it reads that depth (and later game passes may too).
+// shortcut: the count is the buffer's size / 32 (no counter of the game's is known); the vertex shader drops NaN / zero entries; take the game's count once the dump shows it
 #include "vka_grass_spv.h"
 
 static int cpu_read(uint64_t addr, void *out, size_t n);
@@ -21,6 +25,7 @@ static struct {
     float dyn_scale;
     uint64_t dyn_frame;
     uint64_t t0;
+    uint64_t hit_frame; uint32_t hits_now, hits_max, multi_frames, frames, stale; uint64_t log_frame;   // dispatch hits per frame (several grass fields overwriting?)
 } g_grass = { .dyn_scale = 1.0f };
 
 static int vka_grass_on(void) {
@@ -29,6 +34,17 @@ static int vka_grass_on(void) {
 
 static void vka_grass_capture_dispatch(uint64_t key, const vka_res *res, int nres) {
     if (key != UINT64_C(0x47f9b38490dcf9a2) || !vka_grass_on()) return;
+    uint64_t vf = vka_frame();
+    if (g_grass.hit_frame != vf) {
+        if (g_grass.hit_frame) { g_grass.frames++; if (g_grass.hits_now > 1) g_grass.multi_frames++; if (g_grass.hits_now > g_grass.hits_max) g_grass.hits_max = g_grass.hits_now; }
+        g_grass.hit_frame = vf; g_grass.hits_now = 0;
+        if (vf >= g_grass.log_frame + 600) {
+            if (g_grass.log_frame) VLOG("oot grass: dispatch 47f9b384 in %u frames, %u of them more than once (at most %u a frame); %u draws skipped (no dispatch that frame)",
+                                        g_grass.frames, g_grass.multi_frames, g_grass.hits_max, g_grass.stale);
+            g_grass.log_frame = vf; g_grass.frames = g_grass.multi_frames = g_grass.hits_max = g_grass.stale = 0;
+        }
+    }
+    g_grass.hits_now++;
     for (int i = 0; i < nres; i++) {
         const vka_res *r = &res[i];
         if (r->what != VKA_R_BUF || !r->addr) continue;
@@ -85,6 +101,18 @@ static void vka_grass_capture_dispatch(uint64_t key, const vka_res *res, int nre
                          u[i * 8 + 0], u[i * 8 + 1], u[i * 8 + 2], u[i * 8 + 3],
                          u[i * 8 + 4], u[i * 8 + 5], u[i * 8 + 6], u[i * 8 + 7]);
                 }
+                // the whole buffer: how many entries hold a position (not NaN / zero), and the last ones (is there a live count, or old blades behind it?)
+                uint64_t nb = g_grass.s2_size ? g_grass.s2_size : 0; if (nb > (4u << 20)) nb = 4u << 20;
+                uint32_t *all = nb >= 32 ? malloc((size_t)nb) : NULL;
+                if (all && cpu_read(g_grass.s2_addr, all, (size_t)nb)) {
+                    uint32_t ne = (uint32_t)(nb / 32), valid = 0, last_valid = 0;
+                    for (uint32_t i = 0; i < ne; i++) { float p[3]; memcpy(p, &all[i * 8], sizeof p);
+                        if (isfinite(p[0]) && isfinite(p[1]) && isfinite(p[2]) && p[0] * p[0] + p[1] * p[1] + p[2] * p[2] >= 1e-6f) { valid++; last_valid = i; } }
+                    VLOG("oot grass: cp_s2 holds %u entries, %u with a position, the last at %u", ne, valid, last_valid);
+                    for (uint32_t i = ne > 4 ? ne - 4 : 0; i < ne; i++)
+                        VLOG("oot grass cp_s2[%u] (end): u=(%08x %08x %08x %08x | %08x %08x %08x %08x)", i, all[i * 8], all[i * 8 + 1], all[i * 8 + 2], all[i * 8 + 3], all[i * 8 + 4], all[i * 8 + 5], all[i * 8 + 6], all[i * 8 + 7]);
+                }
+                free(all);
             } else if (g_grass.dump_tries == 4) {
                 VLOG("oot grass: cp_s2 at %#llx not CPU-readable after 4 tries (bound on GPU only)",
                      (unsigned long long)g_grass.s2_addr);
@@ -190,7 +218,8 @@ static void vka_grass_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     if ((d->w >> dlv) != src->w || (d->h >> dlv) != src->h) return;
 
     uint64_t vf = vka_frame();
-    if (!g_grass.s2_addr || vf < g_grass.s2_frame || vf - g_grass.s2_frame > 4) return;
+    if (!g_grass.s2_addr) return;
+    if (g_grass.s2_frame != vf) { g_grass.stale++; return; }   // only this frame's blades (up to 4 frames old ones were ghosts, review 03.12.)
 
     int env_max = (int)VKA_ENV("DM_OOT_GRASS_MAX", 16000);
     if (env_max <= 0) return;
@@ -213,6 +242,7 @@ static void vka_grass_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     VkDescriptorBufferInfo s2_bi = {0};
     int in_place = 0;
     if (!ssbo_desc(g_grass.s2_addr, g_grass.s2_size, &s2_bi, &in_place)) return;
+    if (s2_bi.offset & (V.sb_align - 1)) { VRED_ONCE("oot grass: cp_s2 at offset %#llx is not %llu-byte aligned (minStorageBufferOffsetAlignment): not drawn", (unsigned long long)s2_bi.offset, (unsigned long long)V.sb_align); return; }
     uint64_t avail_bytes = g_grass.s2_size && g_grass.s2_size < s2_bi.range ? g_grass.s2_size : s2_bi.range;
     uint32_t raw_count = (uint32_t)(avail_bytes / 32);
     if (!raw_count) return;

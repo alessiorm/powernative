@@ -1,4 +1,4 @@
-# Makes ../vka_nebel_spv.h and ../vka_pano_spv.h, and the vka_depthfog_frag array of ../vka_depthfog_spv.h, from the GLSL here (glslc and spirv-val of the NDK's
+# Makes ../vka_nebel_spv.h, ../vka_pano_spv.h and ../vka_grass_spv.h, and the vka_depthfog_frag array of ../vka_depthfog_spv.h, from the GLSL here (glslc and spirv-val of the NDK's
 # shader-tools): python -I mk_spv_h.py <ndk dir>
 import glob, os, re, struct, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
@@ -31,6 +31,11 @@ pano = ['// SPIR-V of the panorama picture compute shader (vka_pano_cap_comp) fo
         '// (glslc -O --target-env=vulkan1.1, spirv-val clean): one thread per texel of the 2048x384 picture gathers from the scene. Edit the GLSL, not this file.',
         '#pragma once', '#include <stdint.h>'] + arr('vka_pano_cap_comp', spv_words('vka_pano_cap.comp'))
 open(os.path.join(here, '..', 'vka_pano_spv.h'), 'w', newline=NL).write(NL.join(pano) + NL)
+
+grass = ['// SPIR-V of the instanced grass (vka_grass.h, DM_OOT_GRASS): vka_grass_vert_spv and vka_grass_frag_spv, made by glsl/mk_spv_h.py from glsl/vka_grass.vert',
+         '// and glsl/vka_grass.frag (glslc -O --target-env=vulkan1.1, spirv-val clean). Edit the GLSL, not this file.',
+         '#pragma once', '#include <stdint.h>'] + arr('vka_grass_vert_spv', spv_words('vka_grass.vert')) + arr('vka_grass_frag_spv', spv_words('vka_grass.frag'))
+open(os.path.join(here, '..', 'vka_grass_spv.h'), 'w', newline=NL).write(NL.join(grass) + NL)
 
 # The old depth fog: only its fragment shader's array (its source stands in the header's comment too, and as vka_depthfog.frag here)
 dfp = os.path.join(here, '..', 'vka_depthfog_spv.h')

@@ -1069,7 +1069,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
              g_dfog_st.pchg, g_dfog_st.pblip, g_dfog_st.bn, g_dfog_st.bf, g_dfog_st.pheld, atomic_exchange_explicit(&g_dfog_pwr, 0, memory_order_relaxed), g_dfog_st.nondsr, g_dfog_st.samefr);
         uint32_t lg = g_dfog_st.logged; memset(&g_dfog_st, 0, sizeof g_dfog_st); g_dfog_st.logged = lg;
     }
-    if (vka_grass_on() && d && src && src->w == g_dfog.w && src->h == g_dfog.h && vka_tex_id_vkfmt(src_tid) == VK_FORMAT_B10G11R11_UFLOAT_PACK32)
+    if (vka_grass_on() && op > 0 && op <= 100 && age <= (uint64_t)hold && d && src && src->w == g_dfog.w && src->h == g_dfog.h && vka_tex_id_vkfmt(src_tid) == VK_FORMAT_B10G11R11_UFLOAT_PACK32)
         vka_grass_draw(src, d, g_dfog.dlv);
     if (op <= 0 || op > 100 || !d || age > (uint64_t)hold) { if (op > 0 && op <= 100) g_dfog_st.old++; dfog_drop(); return; }
     if (vka_classic_rp()) { VRED_ONCE("depth fog: classic render pass not supported: off (also DM_VK_NEBEL haze, DM_OOT_PANO picture, DM_OOT_DYNAMIC_FOG edge): switch Game settings > Classic render passes (DM_VK_CLASSIC_RP) off"); dfog_drop(); return; }
@@ -1223,7 +1223,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
 // At a pass's end: the scene pass's D32 depth is held via vka_tex_ref for ndsr_bypass()
 static void dfog_pass_end(void) {
     int op = dfog_opacity();
-    if ((op <= 0 || op > 100) && !vka_grass_on()) return;
+    if (op <= 0 || op > 100) return;   // (the grass draws only while the fog runs: review 03.12.)
     if (R.ncolor != 1 || R.nci != 1 || !R.cim[0] || !R.dim || R.cf[0] != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || R.df != VK_FORMAT_D32_SFLOAT || R.samples > 1) return;
     vka_img *c = R.cim[0], *d = R.dim; uint32_t w = c->w >> R.clv[0], h = c->h >> R.clv[0], dlv = 0;
     if (!(d->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) { VRED_ONCE("depth fog: the scene's D32 depth is not sampled (format features): no fog"); return; }
