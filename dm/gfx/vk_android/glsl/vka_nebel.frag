@@ -67,6 +67,16 @@ vec4 pano_bil(vec2 fq, out float cov) {   // fq: texel units - 0.5; bilinear ove
     }
     return vec4(cov > 0.001 ? acc / cov : vec3(0.0), dc);
 }
+vec4 pano_near(vec3 v, out float cov) {   // one texel, for the walk to the stored land (only its distance counts there)
+    float pv = (0.7853982 - asin(clamp(v.y, -1.0, 1.0))) / 1.1344640;
+    cov = 0.0;
+    if (pv < 0.0 || pv > 1.0) return vec4(0.0);
+    ivec2 ps = textureSize(pano, 0);
+    vec4 t = texelFetch(pano, ivec2(int((atan(v.z, v.x) * 0.1591549 + 0.5) * float(ps.x)) & (ps.x - 1), clamp(int(pv * float(ps.y)), 0, ps.y - 1)), 0);
+    if (t.a <= 0.0) return vec4(0.0);
+    cov = 1.0;
+    return vec4(t.rgb, 16.0 * exp((t.a * 255.0 - 1.0) / 254.0 * 7.6009025));
+}
 vec4 pano_tex(vec3 v, out float cov, bool soft) {
     cov = 0.0;
     float pv = (0.7853982 - asin(clamp(v.y, -1.0, 1.0))) / 1.1344640;
@@ -100,7 +110,7 @@ vec4 pano_at(vec3 ray, float z, vec3 sky_now, float lo) {   // z > 0: known view
         float tr = 1.5 * p.f, b = dot(org, r);
         x = org + r * tr;
         for (int k = 0; k < 3; k++) {
-            t = pano_tex(normalize(x), cov, false);
+            t = pano_near(normalize(x), cov);
             float q = b * b - dot(org, org) + t.a * t.a;
             if (cov <= 0.0 || q < 0.0) break;
             tr = max(sqrt(q) - b, p.f);
@@ -163,8 +173,8 @@ void main() {
     vec2 xw = cam.xz + rd.xz * tl;
     const vec2 WD = vec2(0.8, 0.6);
     float along = dot(xw - pq.nw.xy, WD), across = dot(xw, vec2(-WD.y, WD.x));
-    float hy = cam.y + rd.y * tl - hb;                                // the point's height over the ground: shallow rays meet the haze in layers, not columns
-    vec2 q1 = vec2(along * (1.0 / 700.0), across * (1.0 / 170.0) + hy * (1.0 / 24.0));   // cells ~90 m along, ~20 m across, ~3 m high
+    float hy = max(cam.y + rd.y * tl - hb - 2.0, 0.0);              // over the layer only: shallow rays meet the haze in layers, not columns; in hollows no contour rings
+    vec2 q1 = vec2(along * (1.0 / 700.0), across * (1.0 / 170.0) + hy * (1.0 / 60.0));   // cells ~90 m along, ~20 m across, ~7 m high
     float w1 = fbm3(q1);
     float w2 = fbm3(q1 * vec2(2.7, 3.1) + vec2(0.37 - ts * 0.003, 0.11) + w1 * 0.25);
     float wisp = mix(0.15, 1.9, smoothstep(0.30, 0.80, w1 * 0.6 + w2 * 0.4));
@@ -174,7 +184,7 @@ void main() {
     float h_start = cam.y + rd.y * s0;
     float kd = k * rd.y * Lg;
     float shape = abs(kd) > 1e-3 ? (1.0 - exp(-kd)) / kd : 1.0 - 0.5 * kd;
-    float tau_g = 2.0 * pq.nw.w / D * exp(min(-k * (h_start - hb), 3.0)) * Lg * shape * wisp;
+    float tau_g = 4.0 * pq.nw.w / D * exp(min(-k * (h_start - hb), 3.0)) * Lg * shape * wisp;
     float fog_g = min(1.0 - exp(-tau_g), mix(pq.nk.z, 0.88, day_f));
     // air haze: thin, toward the edge, gives the far land its colour (cap nk.y by day, half the night cap by night)
     float tau_a = 0.35 * max(Lend - 0.15 * De, 0.0) / D * mix(0.85, 1.15, w1);
@@ -186,10 +196,10 @@ void main() {
     float lobe = pow(mu, mix(9.0, 2.6, low)) * s_on * pq.nh.z * mix(0.45, 1.0, day_f);
     fogc = mix(fogc, sunc, clamp(lobe * (0.5 + 0.5 * low), 0.0, 0.92));
     // ground fog by day: lit cream under a high sun, gold under a low one, glowing toward it (back light); by night cool blue-white, brighter than the land
-    float gold = s_on * mix(0.3, 1.0, low);
-    vec3 g_day = mix(vec3(1.0, 0.95, 0.86), vec3(1.0, 0.80, 0.55), gold) * hl * mix(0.92, 1.12, mu);
+    float gold = mix(0.35, 1.0, low * s_on);                         // milky cream-gold even under a high sun (review 03.12.), gold when it is low
+    vec3 g_day = mix(vec3(1.0, 0.94, 0.82), vec3(1.0, 0.80, 0.55), gold) * hl * mix(1.05, 1.25, mu);
     g_day += sunc * pow(mu, mix(6.0, 2.2, low)) * 0.55 * s_on * pq.nh.z;
-    vec3 g_night = vec3(0.70, 0.80, 1.0) * max(hl * 2.4, 0.04) + sunc * pow(mu, 8.0) * 0.35 * s_on;
+    vec3 g_night = vec3(0.72, 0.82, 1.0) * max(hl * 3.4, 0.055) + sunc * pow(mu, 8.0) * 0.35 * s_on;
     vec3 gc = mix(g_night, g_day, day_f);
 
     // beyond the edge: the world's picture, else the sky's colour at that height; the same fog over it as over the sky
@@ -197,7 +207,7 @@ void main() {
     // (2.5 px around) fade too: a soft, irregular outline instead of the stairs (nebel-ohne-pano.png)
     float np_ = pq.cn.y > 0.5 ? 0.0 : 1.0;
     float edge = skyp ? 0.0 : smoothstep(mix(0.86, 0.58, np_) * De, mix(1.0, 0.84, np_) * De, L);
-    if (!skyp && L > 0.45 * De) {
+    if (!skyp && np_ > 0.5 && L > 0.45 * De) {   // with the picture its land covers the stairs
         vec2 px = 2.5 / vec2(textureSize(depth, 0));
         float ns = 0.0;
         for (int i = 0; i < 4; i++) {

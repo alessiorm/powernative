@@ -111,7 +111,13 @@ void main() {
             if (sg[0].z >= 24.0) {
                 float m = sg[0].x / sg[0].z, sd = sqrt(max(sg[0].y / sg[0].z - m * m, 0.0));
                 vec4 c3 = vec4(p.cp.y + m - 0.6 * sd, p.cp.y + m, sd, 1.0);
-                imageStore(avg_img, ivec2(3, 0), p3.a <= 0.0 || abs(c3.x - p3.x) > 60.0 ? c3 : mix(p3, c3, 0.007));   // a new area: at once; else ~5 s at 30 FPS
+                vec4 nx3 = c3;
+                if (p3.a > 0.0 && abs(c3.x - p3.x) <= 60.0) {   // else a new area: at once
+                    // ~5 s at 30 FPS; each step at least one half-float step of the height (rel. 2^-10), or a 0.7 % step rounds away and the ground freezes
+                    float d = c3.x - p3.x, st = min(abs(d), max(abs(d) * 0.007, abs(p3.x) * 0.0011 + 0.002));
+                    nx3 = vec4(p3.x + sign(d) * st, mix(p3.yz, c3.yz, 0.05), 1.0);
+                }
+                imageStore(avg_img, ivec2(3, 0), nx3);
             }
         }
     }
