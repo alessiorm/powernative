@@ -715,11 +715,11 @@ static uint64_t g_ct_n[13], g_ct_seen[13];   // barriers made before each kind o
 #include "vka_depthfog_spv.h"
 #include "vka_nebel_spv.h"
 // ---- DM_VK_NEBEL (plan PANORAMA-NEBEL 03.12., Ocarina of Time only; live, default 0): the depth fog's draw with another shader (glsl/vka_nebel.frag) and premultiplied blending:
-// exponential height fog following Link's height, wisps drifting with the wind, an irregular edge at D (DM_VK_NEBEL_EDGE percent of the cut) stuck to the world, beyond
+// ground fog on the world's ground (sprint 2: the average's texel 3, the hollows' level of the land in view) with streaky wisps drifting with the wind, a thin air haze, an irregular edge at D (DM_VK_NEBEL_EDGE percent of the cut) stuck to the world, beyond
 // it the world's picture (DM_OOT_PANO) or the sky's colour, sun haze and light shafts toward the sun the average's compute finds in the sky (texel 2, world direction);
 // by night the same as a thin moon haze. Implies the day layer's average (DM_VK_DEPTH_FOG_DAY) and, with shafts, the half-size scene copy (DM_VK_DEPTH_FOG_WIND).
-// Look switches, all live: DM_VK_NEBEL_RAYS (shaft strength, default 0.9), _DAY / _NIGHT (opacity cap, percent, 35 / 42; 62 before: all turquoise, look test 03.12.), _EDGE_NOISE (percent of D, 18), _FALLOFF (1/m,
-// 0.025), _START (percent of D, 40), _SUN (haze toward the sun, 1.0), _SUN_I (sun intensity, 1.0), _DENS (1.0), _H0 (fog base below the camera, m, 4), _WIND (m/s, 2.5).
+// Look switches, all live: DM_VK_NEBEL_RAYS (shaft strength, default 0.9), _DAY (air haze cap, percent, 35; 62 before: all turquoise, look test 03.12.) / _NIGHT (cap by night, 42), _EDGE_NOISE (percent of D, 18), _FALLOFF (1/m,
+// 0.14), _START (percent of D, 40), _SUN (haze toward the sun, 1.0), _SUN_I (sun intensity, 1.0), _DENS (1.0), _H0 (fog base below the camera, m, 4), _WIND (m/s, 2.5).
 static VkPipeline g_nebel_pipe;
 static int nebel_on(void) { return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_NEBEL", 0) > 0; }
 uint64_t vka_frame(void);
@@ -850,7 +850,7 @@ static VkPipeline dfog_pipeline(void) {
                                             {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
                                             {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
     VkDescriptorSetLayoutCreateInfo cdl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 3, .pBindings = cb_b};
-    VkPushConstantRange cpc = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 16 * sizeof(float)};   // alpha n f gl + the camera for the sun (vka_depthfog_avg2_comp)
+    VkPushConstantRange cpc = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 20 * sizeof(float)};   // alpha n f gl + the camera for the sun and the haze's ground (vka_depthfog_avg2_comp)
     VkShaderModuleCreateInfo mv = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_rot_vert, .pCode = vka_rot_vert};
     VkShaderModuleCreateInfo mf = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_depthfog_frag, .pCode = vka_depthfog_frag};
     VkShaderModuleCreateInfo mc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_depthfog_avg2_comp, .pCode = vka_depthfog_avg2_comp};
@@ -860,8 +860,8 @@ static VkPipeline dfog_pipeline(void) {
                                .addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT, .addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT};
     VkImageCreateInfo nci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R8G8_UNORM, .extent = {64, 64, 1}, .mipLevels = 1, .arrayLayers = 1,
                              .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
-    // texel 0 the average, texel 1 the pure sky's colour and share (DM_OOT_PANO; read back for its decisions), texel 2 the sun's world direction (DM_VK_NEBEL)
-    VkImageCreateInfo aci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R16G16B16A16_SFLOAT, .extent = {3, 1, 1}, .mipLevels = 1, .arrayLayers = 1,
+    // texel 0 the average, texel 1 the pure sky's colour and share (DM_OOT_PANO; read back for its decisions), texel 2 the sun's world direction, texel 3 the haze's ground (DM_VK_NEBEL)
+    VkImageCreateInfo aci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R16G16B16A16_SFLOAT, .extent = {4, 1, 1}, .mipLevels = 1, .arrayLayers = 1,
                              .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT};
     VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE, cs = VK_NULL_HANDLE; VkResult r;
     if (!(r = vk.vkCreateDescriptorSetLayout(V.dev, &dl, NULL, &g_dfog_dsl))) {
@@ -1016,8 +1016,8 @@ static int nebel_fill(float *ub, float *pc, int pmode, float n, float f) {
     static uint64_t last; static float h0, wx, wz;
     uint64_t now = now_ns(); float dt = last && now > last ? (float)((now - last) * 1e-9) : 0.0f; last = now;
     if (dt > 0.5f) dt = 0.5f;
-    float hb = P[1] - (float)VKA_ENVF("DM_VK_NEBEL_H0", 4.0);
-    h0 = dt > 0 && fabsf(hb - h0) < 200.0f ? h0 + (hb - h0) * (dt / 3.0f > 1 ? 1 : dt / 3.0f) : hb;   // follows Link's height over ~3 s (a valley stays clear under a hill)
+    float hb = P[1] - (float)VKA_ENVF("DM_VK_NEBEL_H0", 4.0);   // only until the average knows the ground (texel 3: the haze lies on the world, sprint 2)
+    h0 = dt > 0 && fabsf(hb - h0) < 200.0f ? h0 + (hb - h0) * (dt / 3.0f > 1 ? 1 : dt / 3.0f) : hb;
     float ws = (float)VKA_ENVF("DM_VK_NEBEL_WIND", 2.5); wx = fmodf(wx + ws * 0.8f * dt, 1.0e4f); wz = fmodf(wz + ws * 0.6f * dt, 1.0e4f);
     float cut = f - n, D = (float)VKA_ENVF("DM_VK_NEBEL_EDGE", 82.0) / 100.0f * (g_dfog_dyn.on && g_dfog_dyn.dist + 5.0f < cut ? g_dfog_dyn.dist + 5.0f : cut);   // the regulator's distance moves smoothly, its cut in 10 m steps
     if (D > 1500.0f) D = 1500.0f;   // no draw distance set: haze over the first 1.5 km, the rest as it is
@@ -1025,9 +1025,10 @@ static int nebel_fill(float *ub, float *pc, int pmode, float n, float f) {
     float v[24] = {P[0], P[1], P[2], D,
                    wx, wz, h0, (float)VKA_ENVF("DM_VK_NEBEL_DENS", 1.0),
                    (float)VKA_ENVF("DM_VK_NEBEL_RAYS", 0.9), (float)VKA_ENVF("DM_VK_NEBEL_DAY", 35.0) / 100.0f, (float)VKA_ENVF("DM_VK_NEBEL_NIGHT", 42.0) / 100.0f, en,
-                   (float)VKA_ENVF("DM_VK_NEBEL_FALLOFF", 0.025), (float)VKA_ENVF("DM_VK_NEBEL_START", 40.0) / 100.0f, (float)VKA_ENVF("DM_VK_NEBEL_SUN", 1.0), (float)VKA_ENVF("DM_VK_NEBEL_SUN_I", 1.0)};
+                   (float)VKA_ENVF("DM_VK_NEBEL_FALLOFF", 0.14), (float)VKA_ENVF("DM_VK_NEBEL_START", 40.0) / 100.0f, (float)VKA_ENVF("DM_VK_NEBEL_SUN", 1.0), (float)VKA_ENVF("DM_VK_NEBEL_SUN_I", 1.0)};
     if (v[10] > 0.45f) v[10] = 0.45f;   // night: the world always shows through (Alessio, 03.12.)
     memcpy(ub + 24, v, 16 * sizeof *v);
+    pc[16] = P[0]; pc[17] = P[1]; pc[18] = P[2]; pc[19] = D;   // the average's camera position and edge: the haze's ground (texel 3)
     static int logged; if (!logged && (logged = 1)) VLOG("nebel: on (edge %.0f m of the cut %.0f, picture %d, shafts %.2f)", D, cut, pmode, v[8]);
     return 1;
 }
@@ -1102,7 +1103,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     float pub[48] = {0}, ppc[20], fdec = f; int pmode = day && pano_on() && (!g_pano.tried || g_pano.ok) ? pano_frame(&n, &f, &fdec, pub, ppc) : 0;
     // DM_OOT_PANO_NIGHT=<1..100> (live; unset/0: off, the picture by day only) at night the picture stays behind the fog, which covers it at most this many percent (cn.x)
     if (pmode) { float pn = VKA_ENVF("DM_OOT_PANO_NIGHT", 0.0) / 100.0f; pub[20] = pn > 0 ? (pn < 1 ? pn : 1) : 0; }
-    float pcam[16] = {0};   // the average's camera for the sun (vka_depthfog_avg2_comp): right tan, up aspect, forward known
+    float pcam[20] = {0};   // the average's camera for the sun (vka_depthfog_avg2_comp): right tan, up aspect, forward known
     if (nebel && !nebel_fill(pub, pcam, pmode, n, f)) { nebel = 0; memset(pub + 24, 0, 24 * sizeof *pub); }
     vka_span ubs;
     if (!vka_scratch(sizeof pub, V.ub_align, &ubs)) { VRED_ONCE("depth fog: no staging for its camera block: not drawn"); dfog_drop(); return; }
@@ -1161,8 +1162,8 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
         VkWriteDescriptorSet cwr[3] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &cii[0]},
                                        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &cii[1]},
                                        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 2, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &cii[2]}};
-        float pc_avg[16] = {day_alpha, n, pmode ? fdec : f, vka_depth_zero() ? 0.0f : 1.0f};
-        memcpy(pc_avg + 4, pcam + 4, 12 * sizeof *pc_avg);
+        float pc_avg[20] = {day_alpha, n, pmode ? fdec : f, vka_depth_zero() ? 0.0f : 1.0f};
+        memcpy(pc_avg + 4, pcam + 4, 16 * sizeof *pc_avg);
         // Like nf_pass: vka_dyn_invalidate() at end of this pass clears g_pd[1].n = 0; subsequent game compute dispatches re-bind their own pipeline.
         vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_dfog_cpipe);
         vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_dfog_clay, 0, 3, cwr);

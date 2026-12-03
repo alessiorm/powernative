@@ -1,14 +1,17 @@
 #version 450
 // DM_VK_NEBEL (vka_draw.c): haze over Ocarina of Time's scene, drawn where the depth fog is (after the scene, before its effects and the HUD; rule R3).
 // Premultiplied output (blend ONE, ONE_MINUS_SRC_ALPHA): rgb is added light + covering colour, a how much of the scene stays hidden.
-//   - Exponential height fog (Unreal's analytic integral along the view ray), base height following Link's, density 1/D: the haze follows the draw distance.
-//   - Wisps: world-space noise drifting with the wind; the edge D_eff = D * (1 + amp * noise(world xz / 40 m)): stuck to the world, never a line.
+//   - Ground fog (sprint 2, Alessio's target pictures ziel-alessio-tag/-nacht): an exponential layer (Unreal's analytic integral along the view ray) on the world's
+//     ground (avg texel 3: the hollows' level of the land in view, smoothed over seconds), falloff nh.x per metre: it fills hollows, crests, trees and houses stand
+//     out, the near ground (nh.y of D) stays free; streaky wisps lying in the layer, drifting with the wind. Over it a thin air haze toward the edge (cap nk.y).
+//   - The edge D_eff = D * (1 + amp * noise(world xz / 40 m)): stuck to the world, never a line.
 //   - Beyond D_eff the land is replaced by the world's picture (DM_OOT_PANO) or the sky's colour at that height, under the same fog as the sky: no wall.
 //   - Sun haze: inscatter toward the sun (stronger and wider when it is low); light shafts: depth-masked radial march toward the sun on the half-size scene copy.
 //   - Night: the same pass, opacity at most nk.z (0.45), moon blue; the picture stays behind.
 layout(set = 0, binding = 0) uniform sampler2D depth;
 layout(set = 0, binding = 1) uniform sampler2D noise;     // 64x64 RG value noise, 8-texel cells, repeat
-layout(set = 0, binding = 2) uniform sampler2D avg_tex;   // texel 0 horizon average (a = lum), 1 pure sky (a = share), 2 sun/moon world direction (a = confidence, < 0 unknown)
+layout(set = 0, binding = 2) uniform sampler2D avg_tex;   // texel 0 horizon average (a = lum), 1 pure sky (a = share), 2 sun/moon world direction (a = confidence, < 0 unknown),
+                                                          // 3 the ground's world height (x; a > 0 known)
 layout(set = 0, binding = 3) uniform sampler2D scene;     // half-size copy of the scene before this draw (the noise when there is none: wind < 0.5)
 layout(set = 0, binding = 4) uniform U {
     vec4 cr;   // camera right, w tan(fovy / 2)
@@ -147,30 +150,47 @@ void main() {
     float edge_n = fbm3(xz * (1.0 / 320.0));                         // 40 m cells
     float De = D * (1.0 + pq.nk.w * (edge_n - 0.5) * 2.0);
 
-    // wisps: two layers, sheared by the wind, slow; thick in hollows, thin over ridges
+    // the ground the fog lies on (world height; before the average knows it: below Link, from the C side)
+    vec4 g3 = texelFetch(avg_tex, ivec2(3, 0), 0);
+    float hb = g3.a > 0.0 ? g3.x : pq.nw.z;
+    float s0 = pq.nh.y * De;                                         // the near ground stays free
+    float Lend = min(L, De);
+    float Lg = max(Lend - s0, 0.0);
+
+    // wisps: streaks lying in the layer (2 m over the ground level where the ray goes down through it), long along the wind, slow
     float ts = p.time_s;
-    vec2 wq = (xz - pq.nw.xy) * (1.0 / 220.0);
-    float w1 = fbm3(wq * vec2(1.0, 0.55) + vec2(0.0, wp.y * 0.002));
-    float w2 = fbm3(wq * 2.3 + vec2(0.31 - ts * 0.004, 0.77) + w1 * 0.35);
-    float wisp = mix(0.30, 1.75, smoothstep(0.28, 0.78, w1 * 0.65 + w2 * 0.35));
+    float tl = rd.y < -0.01 ? clamp((hb + 2.0 - cam.y) / rd.y, s0, max(Lend, s0)) : Lend;
+    vec2 xw = cam.xz + rd.xz * tl;
+    const vec2 WD = vec2(0.8, 0.6);
+    float along = dot(xw - pq.nw.xy, WD), across = dot(xw, vec2(-WD.y, WD.x));
+    float hy = cam.y + rd.y * tl - hb;                                // the point's height over the ground: shallow rays meet the haze in layers, not columns
+    vec2 q1 = vec2(along * (1.0 / 700.0), across * (1.0 / 170.0) + hy * (1.0 / 24.0));   // cells ~90 m along, ~20 m across, ~3 m high
+    float w1 = fbm3(q1);
+    float w2 = fbm3(q1 * vec2(2.7, 3.1) + vec2(0.37 - ts * 0.003, 0.11) + w1 * 0.25);
+    float wisp = mix(0.15, 1.9, smoothstep(0.30, 0.80, w1 * 0.6 + w2 * 0.4));
 
-    // exponential height fog: integral of dens * exp(-k (h - h0)) along the ray from its start s0 to min(L, De)
+    // ground layer: integral of G exp(-k (h - hb)) along the ray from s0 to the end (below the ground level at most e^3 thicker)
     float k = max(pq.nh.x, 1e-4);
-    float s0 = pq.nh.y * De;
-    float Lf = max(min(L, De) - s0, 0.0);
     float h_start = cam.y + rd.y * s0;
-    float dh = rd.y * Lf;
-    float kd = k * dh;
+    float kd = k * rd.y * Lg;
     float shape = abs(kd) > 1e-3 ? (1.0 - exp(-kd)) / kd : 1.0 - 0.5 * kd;
-    float dens = pq.nw.w / D * exp(-k * (h_start - pq.nw.z));
-    float fog = 1.0 - exp(-dens * Lf * shape * wisp);
-    fog = min(fog, mix(pq.nk.z, pq.nk.y, day_f));
+    float tau_g = 2.0 * pq.nw.w / D * exp(min(-k * (h_start - hb), 3.0)) * Lg * shape * wisp;
+    float fog_g = min(1.0 - exp(-tau_g), mix(pq.nk.z, 0.88, day_f));
+    // air haze: thin, toward the edge, gives the far land its colour (cap nk.y by day, half the night cap by night)
+    float tau_a = 0.35 * max(Lend - 0.15 * De, 0.0) / D * mix(0.85, 1.15, w1);
+    float fog_a = min(1.0 - exp(-tau_a), mix(pq.nk.z * 0.5, pq.nk.y, day_f));
 
-    // fog colour: horizon below, sky above, sun haze toward the sun (wider when it is low), moon blue by night
+    // colours. Air: horizon below, sky above, toward the sun its haze (wider when it is low); moon blue by night
     vec3 fogc = mix(hor * 0.97, mix(hor, skyc, 0.45), smoothstep(-0.05, 0.35, rd.y));
     fogc = mix(moon_c, fogc, day_f);
     float lobe = pow(mu, mix(9.0, 2.6, low)) * s_on * pq.nh.z * mix(0.45, 1.0, day_f);
     fogc = mix(fogc, sunc, clamp(lobe * (0.5 + 0.5 * low), 0.0, 0.92));
+    // ground fog by day: lit cream under a high sun, gold under a low one, glowing toward it (back light); by night cool blue-white, brighter than the land
+    float gold = s_on * mix(0.3, 1.0, low);
+    vec3 g_day = mix(vec3(1.0, 0.95, 0.86), vec3(1.0, 0.80, 0.55), gold) * hl * mix(0.92, 1.12, mu);
+    g_day += sunc * pow(mu, mix(6.0, 2.2, low)) * 0.55 * s_on * pq.nh.z;
+    vec3 g_night = vec3(0.70, 0.80, 1.0) * max(hl * 2.4, 0.04) + sunc * pow(mu, 8.0) * 0.35 * s_on;
+    vec3 gc = mix(g_night, g_day, day_f);
 
     // beyond the edge: the world's picture, else the sky's colour at that height; the same fog over it as over the sky
     // sprint 2: without the picture the land fades out earlier (its tiles end in steps before the cut: a stair line against the sky), and land pixels next to the sky
@@ -191,7 +211,7 @@ void main() {
     if (pq.cn.y > 0.5 && (skyp || L > 0.8 * De)) {
         vec4 pz = pano_at(ray, skyp ? 0.0 : z, max(skt.rgb, vec3(0.02)), mix(0.06, 0.35, day_f));
         if (pz.a > 0.0) {
-            vec3 land = mix(pz.rgb, back, 0.25);
+            vec3 land = mix(pz.rgb, back, 0.15);   // (0.25 before sprint 2: far silhouettes stay readable, the air haze over them does the rest)
             if (skyp) { edge = pz.a * smoothstep(0.03, 0.08, skt.a); back = land; }
             else back = mix(back, land, pz.a);
         }
@@ -221,8 +241,9 @@ void main() {
         shaft = sunc * a * sh_k;
     }
 
-    // premultiplied: scene * (1 - edge) * (1 - fog) + back * edge * (1 - fog) + fogc * fog + shafts
-    float a_out = 1.0 - (1.0 - edge) * (1.0 - fog);
-    vec3 rgb = back * edge * (1.0 - fog) + fogc * fog + shaft;
+    // premultiplied: (scene or what lies behind the edge) under the ground fog under the air haze, plus the shafts
+    float tr = (1.0 - fog_g) * (1.0 - fog_a);
+    float a_out = 1.0 - (1.0 - edge) * tr;
+    vec3 rgb = back * edge * tr + gc * fog_g * (1.0 - fog_a) + fogc * fog_a + shaft;
     o = vec4(rgb, a_out);
 }
