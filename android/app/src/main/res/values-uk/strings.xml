@@ -614,6 +614,9 @@
     <string name="game_details_also_in_readiness">Подробиці також є в Налаштування › Перевірка готовності.</string>
     <string name="game_name_starting">%1$s: запуск…</string>
     <string name="game_name_starting_log">%1$s: запуск. Лог: %2$s</string>
+    <string name="game_kept_channel">Гру збережено, поки вас немає</string>
+    <string name="game_kept_title">Гра запущена</string>
+    <string name="game_kept_text">Зберігається в пам’яті, поки вас немає</string>
     <string name="err_cannot_start_name">Не вдається запустити %1$s</string>
     <string name="err_name_is_running">%1$s уже запущено</string>
     <string name="err_stop_it_first_then_start">Спершу зупиніть її (внутрішньоігрова панель › Зупинити гру), а потім запустіть %1$s. Одночасно може працювати лише одна гра.</string>
