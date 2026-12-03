@@ -174,17 +174,18 @@ void main() {
     const vec2 WD = vec2(0.8, 0.6);
     float along = dot(xw - pq.nw.xy, WD), across = dot(xw, vec2(-WD.y, WD.x));
     float hy = max(cam.y + rd.y * tl - hb - 2.0, 0.0);              // over the layer only: shallow rays meet the haze in layers, not columns; in hollows no contour rings
-    vec2 q1 = vec2(along * (1.0 / 700.0), across * (1.0 / 170.0) + hy * (1.0 / 60.0));   // cells ~90 m along, ~20 m across, ~7 m high
+    vec2 q1 = vec2(along * (1.0 / 480.0), across * (1.0 / 135.0) + hy * (1.0 / 75.0));   // silky valley streaks along the wind
     float w1 = fbm3(q1);
-    float w2 = fbm3(q1 * vec2(2.7, 3.1) + vec2(0.37 - ts * 0.003, 0.11) + w1 * 0.25);
-    float wisp = mix(0.15, 1.9, smoothstep(0.30, 0.80, w1 * 0.6 + w2 * 0.4));
+    float w2 = fbm3(q1 * vec2(2.3, 3.4) + vec2(0.37 - ts * 0.004, 0.11) + vec2(w1 * 0.35, -w1 * 0.18));
+    float ribbon = smoothstep(0.28, 0.74, w1 * 0.45 + w2 * 0.55);
+    float wisp = mix(0.22, 2.25, ribbon) * mix(0.75, 1.25, w1);
 
     // ground layer: integral of G exp(-k (h - hb)) along the ray from s0 to the end (below the ground level at most e^3 thicker)
     float k = max(pq.nh.x, 1e-4);
     float h_start = cam.y + rd.y * s0;
     float kd = k * rd.y * Lg;
     float shape = abs(kd) > 1e-3 ? (1.0 - exp(-kd)) / kd : 1.0 - 0.5 * kd;
-    float tau_g = 4.0 * pq.nw.w / D * exp(min(-k * (h_start - hb), 3.0)) * Lg * shape * wisp;
+    float tau_g = 4.6 * pq.nw.w / D * exp(min(-k * (h_start - hb), 3.0)) * Lg * shape * wisp;
     float fog_g = min(1.0 - exp(-tau_g), mix(pq.nk.z, 0.88, day_f));
     // air haze: thin, toward the edge, gives the far land its colour (cap nk.y by day, half the night cap by night)
     float tau_a = 0.35 * max(Lend - 0.15 * De, 0.0) / D * mix(0.85, 1.15, w1);
@@ -195,11 +196,11 @@ void main() {
     fogc = mix(moon_c, fogc, day_f);
     float lobe = pow(mu, mix(9.0, 2.6, low)) * s_on * pq.nh.z * mix(0.45, 1.0, day_f);
     fogc = mix(fogc, sunc, clamp(lobe * (0.5 + 0.5 * low), 0.0, 0.92));
-    // ground fog by day: lit cream under a high sun, gold under a low one, glowing toward it (back light); by night cool blue-white, brighter than the land
-    float gold = mix(0.35, 1.0, low * s_on);                         // milky cream-gold even under a high sun (review 03.12.), gold when it is low
-    vec3 g_day = mix(vec3(1.0, 0.94, 0.82), vec3(1.0, 0.80, 0.55), gold) * hl * mix(1.05, 1.25, mu);
-    g_day += sunc * pow(mu, mix(6.0, 2.2, low)) * 0.55 * s_on * pq.nh.z;
-    vec3 g_night = vec3(0.72, 0.82, 1.0) * max(hl * 3.4, 0.055) + sunc * pow(mu, 8.0) * 0.35 * s_on;
+    // ground fog by day: lit cream under a high sun, gold under a low one, glowing toward it (back light); by night cool silver-blue, brighter than the land
+    float gold = mix(0.40, 1.0, low * s_on);
+    vec3 g_day = mix(vec3(1.0, 0.94, 0.80), vec3(1.0, 0.82, 0.48), gold) * max(hl * 1.32, 0.20) * mix(1.0, 1.35, mu);
+    g_day += sunc * pow(mu, mix(5.0, 2.0, low)) * 0.72 * s_on * pq.nh.z;
+    vec3 g_night = vec3(0.68, 0.84, 1.08) * max(hl * 4.8, 0.105) + sunc * pow(mu, 6.0) * 0.50 * s_on;
     vec3 gc = mix(g_night, g_day, day_f);
 
     // beyond the edge: the world's picture, else the sky's colour at that height; the same fog over it as over the sky
