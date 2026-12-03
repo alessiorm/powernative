@@ -173,7 +173,26 @@ static void lod_fix(uint64_t mgr) {
 // view looking down -z as sead's GL-style projection), the position -R^T t. Pushed with the planes the update leaves (after fix) and whether it was a full-view one.
 void dm_view_cam(const float *c, int full);   // vka_draw.c: right[3] up[3] forward[3] pos[3] tan aspect near far
 int dm_pano_full_now(void);                   // vka_draw.c: 1 = the panorama wants this camera update drawn with the game's own far plane
-static int pano_on(void) { const char *e = getenv("DM_OOT_PANO"); return e && atoi(e) > 0; }
+int dm_pano_spin(float *yaw, float *near);    // vka_draw.c (DM_OOT_PANO=3): 1 = this update looks level along yaw (atan2(fz, fx)) with the near plane moved out
+// the haze (DM_VK_NEBEL, vka_draw.c) wants the camera too
+static int pano_on(void) { const char *e = getenv("DM_OOT_PANO"), *h = getenv("DM_VK_NEBEL"); return (e && atoi(e) > 0) || (h && atoi(h) > 0); }
+// DM_OOT_PANO=3: the view matrix is rebuilt from the look-at camera every update before the gate (main+0x4c5000..0x4c5064) and only copied for the renderer after it
+// (main+0x4c53a4, then main+0x4c5fc0), so a level view along another yaw written here is what the frame draws and culls with; the next update writes the game's own again
+static void spin_apply(uint64_t cam, uint64_t prj, const float *m) {
+    float yaw, nr;
+    if (!dm_pano_spin(&yaw, &nr)) return;
+    float P[3], o[12];
+    for (int i = 0; i < 3; i++) P[i] = -(m[i] * m[3] + m[4 + i] * m[7] + m[8 + i] * m[11]);   // -R^T t
+    float fx = cosf(yaw), fz = sinf(yaw);
+    // rows right / up / back (back = -forward; cam_read takes forward = up x right)
+    const float rows[3][3] = {{-fz, 0, fx}, {0, 1, 0}, {-fx, 0, -fz}};
+    for (int k = 0; k < 3; k++) {
+        for (int i = 0; i < 3; i++) o[4 * k + i] = rows[k][i];
+        o[4 * k + 3] = -(rows[k][0] * P[0] + rows[k][1] * P[1] + rows[k][2] * P[2]);
+    }
+    memcpy((void *)(cam + 0x08), o, sizeof o);
+    if (nr > 0.0f && nr < rdf(prj + P_FAR) * 0.5f) wrf(prj + P_NEAR, nr);   // the game writes its own near every update (main+0x4c52e4)
+}
 static void cam_read(const uint64_t *r) {
     uint64_t view, prj, cam;
     if (!r[19] || (r[19] & 7) || !r[20]) return;
@@ -187,6 +206,7 @@ static void cam_read(const uint64_t *r) {
     for (int i = 0; i < 3; i++) { const float *v = m + 4 * i; float l = v[0] * v[0] + v[1] * v[1] + v[2] * v[2]; if (!(l > 0.96f && l < 1.04f)) return; }
     float det = R[0] * (U[1] * B[2] - U[2] * B[1]) - R[1] * (U[0] * B[2] - U[2] * B[0]) + R[2] * (U[0] * B[1] - U[1] * B[0]);
     if (!(det > 0.95f && det < 1.05f)) return;
+    if (atomic_load_explicit(&g_full_cycle, memory_order_relaxed)) { spin_apply(cam, prj, m); memcpy(m, (void *)(cam + 0x08), sizeof m); }   // (R, U, B point into m)
     for (int i = 0; i < 3; i++) { c[i] = R[i]; c[3 + i] = U[i]; c[9 + i] = -(R[i] * m[3] + U[i] * m[7] + B[i] * m[11]); }
     c[6] = U[1] * R[2] - U[2] * R[1]; c[7] = U[2] * R[0] - U[0] * R[2]; c[8] = U[0] * R[1] - U[1] * R[0];
     c[12] = rdf(r[20] + P_TAN); c[13] = rdf(r[20] + P_ASPECT); c[14] = rdf(r[20] + P_NEAR); c[15] = rdf(r[20] + P_FAR);

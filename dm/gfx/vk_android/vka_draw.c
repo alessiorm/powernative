@@ -713,6 +713,15 @@ static uint64_t g_ct_n[13], g_ct_seen[13];   // barriers made before each kind o
 // DM_VK_DEPTH_FOG_SKY=0 leaves the sky (depth at the far plane) unfogged. All read at each fog, live
 #include "vka_present_rot.h"
 #include "vka_depthfog_spv.h"
+#include "vka_nebel_spv.h"
+// ---- DM_VK_NEBEL (plan PANORAMA-NEBEL 03.12., Ocarina of Time only; live, default 0): the depth fog's draw with another shader (glsl/vka_nebel.frag) and premultiplied blending:
+// exponential height fog following Link's height, wisps drifting with the wind, an irregular edge at D (DM_VK_NEBEL_EDGE percent of the cut) stuck to the world, beyond
+// it the world's picture (DM_OOT_PANO) or the sky's colour, sun haze and light shafts toward the sun the average's compute finds in the sky (texel 2, world direction);
+// by night the same as a thin moon haze. Implies the day layer's average (DM_VK_DEPTH_FOG_DAY) and, with shafts, the half-size scene copy (DM_VK_DEPTH_FOG_WIND).
+// Look switches, all live: DM_VK_NEBEL_RAYS (shaft strength, default 0.9), _DAY / _NIGHT (opacity cap, percent, 62 / 42), _EDGE_NOISE (percent of D, 18), _FALLOFF (1/m,
+// 0.025), _START (percent of D, 20), _SUN (haze toward the sun, 1.0), _SUN_I (sun intensity, 1.0), _DENS (1.6), _H0 (fog base below the camera, m, 4), _WIND (m/s, 2.5).
+static VkPipeline g_nebel_pipe;
+static int nebel_on(void) { return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_NEBEL", 0) > 0; }
 uint64_t vka_frame(void);
 double mtl_gpu_ms(uint64_t f);
 #if DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000)
@@ -734,6 +743,7 @@ static void dfog_drop(void) { if (g_dfog.d) { vka_tex_drop(g_dfog.d); g_dfog.d =
 static int dfog_opacity(void) {
     int op = (int)VKA_ENV("DM_VK_DEPTH_FOG", 0);
     if (op > 0 && op <= 100) return op;
+    if (nebel_on()) return 100;
     return (DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_OOT_DYNAMIC_FOG", 0)) ? 100 : 0;
 }
 static _Atomic uint64_t g_dfog_planes;   // the main camera's near and far planes, two floats (dm_view_planes)
@@ -840,18 +850,18 @@ static VkPipeline dfog_pipeline(void) {
                                             {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
                                             {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
     VkDescriptorSetLayoutCreateInfo cdl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 3, .pBindings = cb_b};
-    VkPushConstantRange cpc = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * sizeof(float)};
+    VkPushConstantRange cpc = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 16 * sizeof(float)};   // alpha n f gl + the camera for the sun (vka_depthfog_avg2_comp)
     VkShaderModuleCreateInfo mv = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_rot_vert, .pCode = vka_rot_vert};
     VkShaderModuleCreateInfo mf = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_depthfog_frag, .pCode = vka_depthfog_frag};
-    VkShaderModuleCreateInfo mc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_depthfog_avg_comp, .pCode = vka_depthfog_avg_comp};
+    VkShaderModuleCreateInfo mc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_depthfog_avg2_comp, .pCode = vka_depthfog_avg2_comp};
     VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                               .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
     VkSamplerCreateInfo nsi = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_LINEAR, .minFilter = VK_FILTER_LINEAR, .addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
                                .addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT, .addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT};
     VkImageCreateInfo nci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R8G8_UNORM, .extent = {64, 64, 1}, .mipLevels = 1, .arrayLayers = 1,
                              .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
-    // texel 0 the average, texel 1 the pure sky's colour and share (DM_OOT_PANO; read back for its decisions)
-    VkImageCreateInfo aci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R16G16B16A16_SFLOAT, .extent = {2, 1, 1}, .mipLevels = 1, .arrayLayers = 1,
+    // texel 0 the average, texel 1 the pure sky's colour and share (DM_OOT_PANO; read back for its decisions), texel 2 the sun's world direction (DM_VK_NEBEL)
+    VkImageCreateInfo aci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R16G16B16A16_SFLOAT, .extent = {3, 1, 1}, .mipLevels = 1, .arrayLayers = 1,
                              .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT};
     VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE, cs = VK_NULL_HANDLE; VkResult r;
     if (!(r = vk.vkCreateDescriptorSetLayout(V.dev, &dl, NULL, &g_dfog_dsl))) {
@@ -915,6 +925,15 @@ static VkPipeline dfog_pipeline(void) {
         VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rci, .stageCount = 2, .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
             .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &dss, .pColorBlendState = &cb, .pDynamicState = &ds, .layout = g_dfog_lay};
         r = vk.vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &gi, NULL, &g_dfog_pipe);
+        // DM_VK_NEBEL: the same state with its own shader and premultiplied blending (it adds light); a failure leaves the depth fog as it is
+        VkShaderModuleCreateInfo mn = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_nebel_frag, .pCode = vka_nebel_frag};
+        VkShaderModule ns = VK_NULL_HANDLE; VkResult rn = r ? r : vk.vkCreateShaderModule(V.dev, &mn, NULL, &ns);
+        if (!rn) {
+            st[1].module = ns; ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            rn = vk.vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &gi, NULL, &g_nebel_pipe);
+            vk.vkDestroyShaderModule(V.dev, ns, NULL);
+        }
+        if (rn && !r) { VRED("nebel: pipeline %d: off (the depth fog stays)", rn); g_nebel_pipe = VK_NULL_HANDLE; }
     }
     if (vs) vk.vkDestroyShaderModule(V.dev, vs, NULL);
     if (fs) vk.vkDestroyShaderModule(V.dev, fs, NULL);
@@ -930,17 +949,29 @@ static float dfog_pct(const char *name, int def) {
     long v = strtol(e, &x, 10);
     return *x || v < 0 || v > 100 ? def / 100.0f : v / 100.0f;
 }
-// DM_OOT_DYNAMIC_FOG=1 (live, default 0): regulates DM_OOT_DRAW_DISTANCE + fog start/end smoothly with hysteresis (45..150 m) toward 27..29 ms GPU time
+// DM_OOT_DYNAMIC_FOG=1 (live, default 0): regulates DM_OOT_DRAW_DISTANCE + fog start/end smoothly with hysteresis toward the GPU time band. Plan PANORAMA-NEBEL (03.12.):
+// DM_OOT_DYN_MIN / _MAX=<m> (default 120 / 300; 45 / 150 before: 45 m was too near), DM_OOT_DYN_MS_LO / _HI (default 29 / 31 ms GPU): above the band the distance shrinks,
+// below it grows, inside it stays; at most DM_OOT_DYN_RATE m/s (default 5: 10 m per 2 s), slower near the band. The far-plane cut follows in steps of 10 m, never below
+// DM_OOT_DYN_CUT_MIN (default 90) and never below the distance; the haze's edge (DM_VK_NEBEL) is a fraction of the cut, so one sees more or less haze, never the edge
 static void dfog_dyn_update(void) {
     if (DM_GAME_PROGRAM_ID != UINT64_C(0x0400486024DEC000) || !VKA_ENV("DM_OOT_DYNAMIC_FOG", 0)) {
         if (g_dfog_dyn.on) { g_dfog_dyn.on = 0; dm_oot_dyn_dist(0.0f); }
         return;
     }
+    float dmin = (float)VKA_ENVF("DM_OOT_DYN_MIN", 120.0), dmax = (float)VKA_ENVF("DM_OOT_DYN_MAX", 300.0);
+    if (!(dmin >= 20.0f)) dmin = 20.0f;
+    if (!(dmax > dmin)) dmax = dmin + 10.0f;
+    float lo = (float)VKA_ENVF("DM_OOT_DYN_MS_LO", 29.0), hi = (float)VKA_ENVF("DM_OOT_DYN_MS_HI", 31.0), rate = (float)VKA_ENVF("DM_OOT_DYN_RATE", 5.0);
+    if (!(hi > lo)) hi = lo + 1.0f;
+    static uint64_t last_ns;
+    uint64_t now = now_ns();
     if (!g_dfog_dyn.on) {
-        g_dfog_dyn.on = 1;
-        double init_d = VKA_ENVF("DM_OOT_DRAW_DISTANCE", 150.0);
-        g_dfog_dyn.dist = (float)(init_d < 45.0 ? 45.0 : init_d > 150.0 ? 150.0 : init_d);
+        g_dfog_dyn.on = 1; last_ns = now;
+        double init_d = VKA_ENVF("DM_OOT_DRAW_DISTANCE", dmax);
+        g_dfog_dyn.dist = (float)(init_d < dmin ? dmin : init_d > dmax ? dmax : init_d);
     }
+    float dt = (float)((now - last_ns) * 1e-9); last_ns = now;
+    if (dt > 0.25f) dt = 0.25f;   // a menu or a load is no reason to jump
     uint64_t f = vka_frame();
     for (uint64_t off = 2; off <= 13 && f >= off; off++) {
         uint64_t g = f - off;
@@ -948,31 +979,57 @@ static void dfog_dyn_update(void) {
         if (pano_full_frame(g)) { if (mtl_gpu_ms(g) > 0.0) { g_dfog_dyn.last_g = g; break; } continue; }   // a panorama picture's full-view frame is no load sample
         double gms = mtl_gpu_ms(g);
         if (gms > 0.0) {
-            g_dfog_dyn.ema_ms = g_dfog_dyn.ema_ms > 0.0f ? g_dfog_dyn.ema_ms * 0.85f + (float)gms * 0.15f : (float)gms;
+            g_dfog_dyn.ema_ms = g_dfog_dyn.ema_ms > 0.0f ? g_dfog_dyn.ema_ms * 0.9f + (float)gms * 0.1f : (float)gms;
             g_dfog_dyn.last_g = g;
-            if (g_dfog_dyn.ema_ms > 29.0f) {
-                float step = (g_dfog_dyn.ema_ms - 29.0f) * 0.5f;
-                g_dfog_dyn.dist -= step > 2.0f ? 2.0f : step < 0.25f ? 0.25f : step;
-            } else if (g_dfog_dyn.ema_ms < 27.0f) {
-                float step = (27.0f - g_dfog_dyn.ema_ms) * 0.35f;
-                g_dfog_dyn.dist += step > 1.0f ? 1.0f : step < 0.15f ? 0.15f : step;
-            }
-            if (g_dfog_dyn.dist < 45.0f) g_dfog_dyn.dist = 45.0f;
-            if (g_dfog_dyn.dist > 150.0f) g_dfog_dyn.dist = 150.0f;
             break;
         }
     }
+    if (g_dfog_dyn.ema_ms > 0.0f) {
+        float over = g_dfog_dyn.ema_ms > hi ? g_dfog_dyn.ema_ms - hi : g_dfog_dyn.ema_ms < lo ? g_dfog_dyn.ema_ms - lo : 0.0f;   // ms outside the band
+        float v = over * 2.0f;   // m/s per ms off
+        v = v > rate ? rate : v < -rate ? -rate : v;
+        g_dfog_dyn.dist -= v * dt;
+        if (g_dfog_dyn.dist < dmin) g_dfog_dyn.dist = dmin;
+        if (g_dfog_dyn.dist > dmax) g_dfog_dyn.dist = dmax;
+    }
     // The far-plane cut (what the game culls by) is not the fog: at 45 m whole ground pieces near Link went missing (Kokiri, 29.11., the game culls them by bounds past the far
-    // plane). It stays at DM_OOT_DYN_CUT_MIN or more and moves only in steps of 10 m, always at or beyond the fog's distance; the fog ends before it (dfog_ndsr_apply)
+    // plane). It moves only in steps of 10 m, always at or beyond the fog's distance
     float cmin = (float)VKA_ENVF("DM_OOT_DYN_CUT_MIN", 90.0), want = g_dfog_dyn.dist > cmin ? g_dfog_dyn.dist : cmin;
-    if (want > 150.0f) want = 150.0f;
-    if (want > g_dfog_dyn.cut || want < g_dfog_dyn.cut - 10.0f) g_dfog_dyn.cut = want + 5.0f > 150.0f ? 150.0f : want + 5.0f;
+    if (want > dmax) want = dmax;
+    if (want > g_dfog_dyn.cut - 5.0f || want < g_dfog_dyn.cut - 15.0f) { float c = ceilf((want + 5.0f) / 10.0f) * 10.0f; g_dfog_dyn.cut = c > dmax ? dmax : c; }
     dm_oot_dyn_dist(g_dfog_dyn.cut);
 }
 // A 6-hex-digit RGB switch, or def when unset or invalid
 static long dfog_rgb(const char *name, long def) {
     const char *s = getenv(name); char *x = NULL; long v = s && strlen(s) == 6 ? strtol(s, &x, 16) : -1;
     return v < 0 || (x && *x) ? def : v;
+}
+// DM_VK_NEBEL's block (binding 4 from float 24: np, nw, nk, nh; vka_nebel.frag) and, without the panorama, the frame's camera in its first floats; pc: the average's camera.
+// 0: no camera for this frame (the depth fog is drawn instead)
+static int nebel_fill(float *ub, float *pc, int pmode, float n, float f) {
+    pano_cam e;
+    if (!pano_cam_at(vka_present_last_fill(), &e)) return 0;
+    const float *R = e.c, *U = e.c + 3, *F = e.c + 6, *P = e.c + 9;
+    if (!pmode) { float u[13] = {R[0], R[1], R[2], e.c[12], U[0], U[1], U[2], e.c[13], F[0], F[1], F[2], 1.0f, f}; memcpy(ub, u, sizeof u); }
+    float c[12] = {R[0], R[1], R[2], e.c[12], U[0], U[1], U[2], e.c[13], F[0], F[1], F[2], 1.0f}; memcpy(pc + 4, c, sizeof c);
+    ub[21] = pmode ? 1.0f : 0.0f;   // cn.y: the picture is usable (cn.z, black, from pano_frame)
+    static uint64_t last; static float h0, wx, wz;
+    uint64_t now = now_ns(); float dt = last && now > last ? (float)((now - last) * 1e-9) : 0.0f; last = now;
+    if (dt > 0.5f) dt = 0.5f;
+    float hb = P[1] - (float)VKA_ENVF("DM_VK_NEBEL_H0", 4.0);
+    h0 = dt > 0 && fabsf(hb - h0) < 200.0f ? h0 + (hb - h0) * (dt / 3.0f > 1 ? 1 : dt / 3.0f) : hb;   // follows Link's height over ~3 s (a valley stays clear under a hill)
+    float ws = (float)VKA_ENVF("DM_VK_NEBEL_WIND", 2.5); wx = fmodf(wx + ws * 0.8f * dt, 1.0e4f); wz = fmodf(wz + ws * 0.6f * dt, 1.0e4f);
+    float cut = f - n, D = (float)VKA_ENVF("DM_VK_NEBEL_EDGE", 82.0) / 100.0f * (g_dfog_dyn.on && g_dfog_dyn.dist + 5.0f < cut ? g_dfog_dyn.dist + 5.0f : cut);   // the regulator's distance moves smoothly, its cut in 10 m steps
+    if (D > 1500.0f) D = 1500.0f;   // no draw distance set: haze over the first 1.5 km, the rest as it is
+    float en = (float)VKA_ENVF("DM_VK_NEBEL_EDGE_NOISE", 18.0) / 100.0f; en = en < 0 ? 0 : en > 0.25f ? 0.25f : en;
+    float v[24] = {P[0], P[1], P[2], D,
+                   wx, wz, h0, (float)VKA_ENVF("DM_VK_NEBEL_DENS", 1.6),
+                   (float)VKA_ENVF("DM_VK_NEBEL_RAYS", 0.9), (float)VKA_ENVF("DM_VK_NEBEL_DAY", 62.0) / 100.0f, (float)VKA_ENVF("DM_VK_NEBEL_NIGHT", 42.0) / 100.0f, en,
+                   (float)VKA_ENVF("DM_VK_NEBEL_FALLOFF", 0.025), (float)VKA_ENVF("DM_VK_NEBEL_START", 20.0) / 100.0f, (float)VKA_ENVF("DM_VK_NEBEL_SUN", 1.0), (float)VKA_ENVF("DM_VK_NEBEL_SUN_I", 1.0)};
+    if (v[10] > 0.45f) v[10] = 0.45f;   // night: the world always shows through (Alessio, 03.12.)
+    memcpy(ub + 24, v, 16 * sizeof *v);
+    static int logged; if (!logged && (logged = 1)) VLOG("nebel: on (edge %.0f m of the cut %.0f, picture %d, shafts %.2f)", D, cut, pmode, v[8]);
+    return 1;
 }
 static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     int op = dfog_opacity();
@@ -1036,19 +1093,23 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     long rgb = dfog_rgb("DM_VK_DEPTH_FOG_RGB", 0xa0a8b0), hrgb = dfog_rgb("DM_VK_DEPTH_FOG_HORIZON_RGB", 0xc8d8e8);
     int style = VKA_ENV("DM_VK_DEPTH_FOG_STYLE", 0) != 0;
     int anim = VKA_ENVF("DM_VK_DEPTH_FOG_ANIM", 0.0) >= 0.5;
-    int day = VKA_ENVF("DM_VK_DEPTH_FOG_DAY", 0.0) >= 0.5;
-    if (day && !(src->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) { VRED_ONCE("depth fog day: src image not sampled: day haze off"); day = 0; }
-    int wind = day && VKA_ENVF("DM_VK_DEPTH_FOG_WIND", 0.0) >= 0.5;
+    int nebel = nebel_on() && g_nebel_pipe, day = nebel || VKA_ENVF("DM_VK_DEPTH_FOG_DAY", 0.0) >= 0.5;
+    if (day && !(src->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) { VRED_ONCE("depth fog day: src image not sampled: day haze off"); day = nebel = 0; }
+    float rays = nebel ? (float)VKA_ENVF("DM_VK_NEBEL_RAYS", 0.9) : 0.0f;
+    int wind = day && (VKA_ENVF("DM_VK_DEPTH_FOG_WIND", 0.0) >= 0.5 || rays > 0.0f);   // the shafts read the scene copy too
     if (wind && !(src->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) { VRED_ONCE("depth fog wind: src image not a transfer source: wind off"); wind = 0; }
     // DM_OOT_PANO (vka_pano.h), by day: the frame's own camera and planes (a picture frame decodes its depth with the full far plane fdec); binding 4 holds zeros without it
-    float pub[24] = {0}, ppc[20], fdec = f; int pmode = day && pano_on() && (!g_pano.tried || g_pano.ok) ? pano_frame(&n, &f, &fdec, pub, ppc) : 0;
+    float pub[48] = {0}, ppc[20], fdec = f; int pmode = day && pano_on() && (!g_pano.tried || g_pano.ok) ? pano_frame(&n, &f, &fdec, pub, ppc) : 0;
     // DM_OOT_PANO_NIGHT=<1..100> (live; unset/0: off, the picture by day only) at night the picture stays behind the fog, which covers it at most this many percent (cn.x)
     if (pmode) { float pn = VKA_ENVF("DM_OOT_PANO_NIGHT", 0.0) / 100.0f; pub[20] = pn > 0 ? (pn < 1 ? pn : 1) : 0; }
+    float pcam[16] = {0};   // the average's camera for the sun (vka_depthfog_avg2_comp): right tan, up aspect, forward known
+    if (nebel && !nebel_fill(pub, pcam, pmode, n, f)) { nebel = 0; memset(pub + 24, 0, 24 * sizeof *pub); }
     vka_span ubs;
     if (!vka_scratch(sizeof pub, V.ub_align, &ubs)) { VRED_ONCE("depth fog: no staging for its camera block: not drawn"); dfog_drop(); return; }
     memcpy(ubs.ptr, pub, sizeof pub);
     float anim_amt = 0.0f, anim_t = 0.0f, day_alpha = 0.06f;
     uint64_t t_now = (anim || day) ? now_ns() : 0;
+    if (nebel) { if (!g_dfog_t0) g_dfog_t0 = t_now; anim_t = (float)fmod((double)(t_now - g_dfog_t0) * 1e-9, 4096.0); }   // the wisps' time
     if (anim) {
         anim_amt = (float)VKA_ENVF("DM_VK_DEPTH_FOG_ANIM_AMT", 0.7);
         if (!(anim_amt > 0.0f)) anim_amt = 0.0f;
@@ -1071,7 +1132,8 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     }
     float in = VKA_ENVF("DM_VK_DEPTH_FOG_I", 1.0), s = dfog_pct("DM_VK_DEPTH_FOG_START", 50), e = dfog_pct("DM_VK_DEPTH_FOG_END", 95);
     if (g_dfog_dyn.on) {
-        float t = (g_dfog_dyn.dist - 45.0f) / (150.0f - 45.0f);
+        float dmin = (float)VKA_ENVF("DM_OOT_DYN_MIN", 120.0), dmax = (float)VKA_ENVF("DM_OOT_DYN_MAX", 300.0);
+        float t = dmax > dmin ? (g_dfog_dyn.dist - dmin) / (dmax - dmin) : 1.0f; t = t < 0 ? 0 : t > 1 ? 1 : t;
         float s_lo = s * 0.5f, e_lo = e < 0.88f ? e : 0.88f;
         s = s_lo + t * (s - s_lo);
         e = e_lo + t * (e - e_lo);
@@ -1099,7 +1161,8 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
         VkWriteDescriptorSet cwr[3] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &cii[0]},
                                        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &cii[1]},
                                        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 2, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &cii[2]}};
-        float pc_avg[4] = {day_alpha, n, pmode ? fdec : f, vka_depth_zero() ? 0.0f : 1.0f};
+        float pc_avg[16] = {day_alpha, n, pmode ? fdec : f, vka_depth_zero() ? 0.0f : 1.0f};
+        memcpy(pc_avg + 4, pcam + 4, 12 * sizeof *pc_avg);
         // Like nf_pass: vka_dyn_invalidate() at end of this pass clears g_pd[1].n = 0; subsequent game compute dispatches re-bind their own pipeline.
         vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_dfog_cpipe);
         vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_dfog_clay, 0, 3, cwr);
@@ -1135,7 +1198,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 4, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &ubi},
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 5, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[4]}};
     vk.vkCmdBeginRendering(g_cb, &ri);
-    vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, nebel ? g_nebel_pipe : p);
     vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_dfog_lay, 0, 6, wr);
     vk.vkCmdPushConstants(g_cb, g_dfog_lay, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pv, pv);
     vk.vkCmdPushConstants(g_cb, g_dfog_lay, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof pf, pf);

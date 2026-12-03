@@ -30,6 +30,12 @@
 // in view, at most DM_OOT_PANO_FILL_S seconds after entering it, default 30) every camera update draws at full view and a picture is taken every 0.25 s whose view holds
 // a new strip (level, < 60 deg/s, < 2.5 m/s): one slow turn on the spot fills the cell; the log shows "picture n ... k of 72", then "cell ... round". Saves at most every
 // 2 s while filling. File version 3: version 2 files may hold strips taken without land and are retaken. 1: the single pictures as before (with the new land start).
+// pano-spin (03.12., plan PANORAMA-NEBEL): DM_OOT_PANO=3 takes the cell's picture at once when a new area is entered (a jump of 40 m, or the first camera) by day, under a
+// black screen: the fog draw paints the frame black (cn.z) from the jump on; after DM_OOT_PANO_SPIN_WAIT ms (default 450: the area's uploads settle) the next
+// DM_OOT_PANO_SPIN_STEPS camera updates (default 6, 4..12) look level along yaw + k * 360 / steps with the game's own far plane and the near plane at where the land
+// starts (oot_wide.c spin_apply writes the view matrix at the camera gate, RE: the matrix is rebuilt before the gate every update and copied for the renderer after it),
+// each full frame after a full one is a picture; then the view comes back. Black for at most 2.5 s; by night no turn (the black ends at once). Modes 1/2 as before.
+// shortcut: game logic that reads the camera matrix after the gate (stick direction?) sees the turned view for those frames, under black; take it out if Link walks off
 // shortcut: cells by position only, no scene id (none known in this build): two areas with the same coordinates share a cell file; teleport detection clears on a jump
 #include <dirent.h>
 #include <sys/stat.h>
@@ -47,6 +53,15 @@ typedef struct { uint64_t tag; float c[16]; int full, n; } pano_cam;
 static float pano_smooth(float a, float b, float x) { float t = (x - a) / (b - a); t = t < 0 ? 0 : t > 1 ? 1 : t; return t * t * (3 - 2 * t); }
 static pano_cam g_pcam[16]; static pthread_mutex_t g_pcam_mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t g_pano_full_until;
+static _Atomic uint64_t g_spin_tk, g_spin_end; static _Atomic uint32_t g_spin_yaw, g_spin_near, g_spin_steps;   // DM_OOT_PANO=3: the turn's tickets, start yaw, near, steps
+int dm_pano_spin(float *yaw, float *near) {   // the game's thread, at a full camera update
+    uint64_t t = vka_present_reserved(), a = atomic_load_explicit(&g_spin_tk, memory_order_relaxed), b = atomic_load_explicit(&g_spin_end, memory_order_relaxed);
+    if (!a || t < a || t >= b) return 0;
+    uint32_t y = atomic_load_explicit(&g_spin_yaw, memory_order_relaxed), n = atomic_load_explicit(&g_spin_near, memory_order_relaxed), k = atomic_load_explicit(&g_spin_steps, memory_order_relaxed);
+    float y0, n0; memcpy(&y0, &y, 4); memcpy(&n0, &n, 4);
+    *yaw = y0 + (float)(t - a) * 6.2831853f / (float)(k ? k : 6); *near = n0;
+    return 1;
+}
 void dm_view_cam(const float *c, int full) {
     uint64_t tag = vka_present_reserved();
     pthread_mutex_lock(&g_pcam_mu);
@@ -72,6 +87,7 @@ static struct {
     uint64_t full_vf[8]; unsigned nfull;           // replay frames drawn at full view (the regulator skips them)
     uint32_t caps, drops, hits, news, saves, lost, jumps, logn; uint64_t lframe;
     int filling, mode_was, round_logged; uint64_t fill_ns, save_ns;   // DM_OOT_PANO=2: every update at full view until the cell is round; when the cell was entered; last save
+    uint64_t black_ns, spin_end; int spin; uint32_t spins;            // DM_OOT_PANO=3: black since (0: none), the turn's last ticket, 1 armed / 2 turning; turns done
 } g_pano;
 static _Atomic int g_pano_slot[2];   // save slot busy (copy queued, file not yet taken)
 static _Atomic int g_pano_files = -1; static _Atomic long g_pano_fbytes;
@@ -292,7 +308,7 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
     int size = (int)VKA_ENVF("DM_OOT_PANO_CELL", 100.0); size = size < 20 ? 20 : size > 500 ? 500 : size;
     int cx = (int)floorf(P[0] / size), cy = (int)floorf(P[1] / size), cz = (int)floorf(P[2] / size);
     if (jump) { g_pano.jumps++; g_pano.cap_ns = now; g_pano.req = 0; }
-    int out = 0; const int cc[3] = {g_pano.cx, g_pano.cy, g_pano.cz};
+    int out = 0, first = !g_pano.have; const int cc[3] = {g_pano.cx, g_pano.cy, g_pano.cz};
     for (int i = 0; i < 3; i++) if (P[i] < cc[i] * (float)size - 3.0f || P[i] > (cc[i] + 1) * (float)size + 3.0f) out = 1;   // 3 m past the border: no loads while standing on it
     if (!g_pano.have || jump || size != g_pano.csize || out) {
         if (g_pano.have && g_pano.dirty) { pano_head_now(&g_pano.old); g_pano.save_old = 1; g_pano.dirty = 0; }   // the old cell's picture, saved before it changes (pano_gpu_pre)
@@ -315,8 +331,35 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
     if (g_pano.filling) atomic_store_explicit(&g_pano_full_until, vka_present_reserved() + 3, memory_order_relaxed);   // every camera update at full view until the cell is round
     if (mode >= 2 && !left && !g_pano.round_logged && (g_pano.round_logged = 1))
         VLOG("oot pano: cell %d %d %d round after %.1f s (%u pictures so far): the cut applies", cx, cy, cz, (now - g_pano.fill_ns) * 1e-9, g_pano.caps);
+    // land from 0.85 of the cut the settings ask for (none: 150 m), never past the cut now; nearer land keeps the texel (before: 0.85 x the cut now, 25000 m at full view)
+    float tgt = dm_oot_cut_target(), from = 0.85f * fminf(tgt > 0 ? e.c[14] + tgt : 150.0f, cut);
+    // DM_OOT_PANO=3: the turn under black after entering an area (see pano-spin above)
+    if (mode == 3) {
+        if ((jump || first) && !g_pano.spin && nebel_on() && g_nebel_pipe) { g_pano.spin = 1; g_pano.black_ns = now; }   // the black is the haze's (vka_nebel.frag)
+        float wait = VKA_ENVF("DM_OOT_PANO_SPIN_WAIT", 450.0);
+        if (g_pano.spin == 1 && (double)(now - g_pano.black_ns) >= wait * 1e6 && !g_pano.loading) {
+            if (day_f > 0.35f && cut > 0 && left > 0) {
+                int steps = (int)VKA_ENV("DM_OOT_PANO_SPIN_STEPS", 6); steps = steps < 4 ? 4 : steps > 12 ? 12 : steps;
+                uint64_t a = vka_present_reserved() + 1; float nr = 0.97f * from; uint32_t yb, nb; memcpy(&yb, &yaw, 4); memcpy(&nb, &nr, 4);
+                atomic_store(&g_spin_yaw, yb); atomic_store(&g_spin_near, nb); atomic_store(&g_spin_steps, (uint32_t)steps);
+                atomic_store(&g_spin_end, a + steps); atomic_store(&g_spin_tk, a);
+                atomic_store_explicit(&g_pano_full_until, a + steps - 1, memory_order_relaxed);
+                g_pano.spin = 2; g_pano.spin_end = a + steps;
+            } else { g_pano.spin = 0; g_pano.black_ns = 0; }   // night, no cut, or the cell's file was round already
+        }
+        if (g_pano.spin == 2 && tk >= g_pano.spin_end) {
+            g_pano.spin = 0; g_pano.spins++;
+            if (g_pano.spins <= 100) VLOG("oot pano: turn %u done after %.2f s black, cell %d %d %d %d of 72 strips", g_pano.spins, (now - g_pano.black_ns) * 1e-9, cx, cy, cz, 72 - pano_gaps(0.0f, 3.2f, 0));
+            g_pano.black_ns = 0;
+        }
+    }
+    if (g_pano.black_ns && (mode != 3 || now - g_pano.black_ns > 2500000000ull)) { g_pano.spin = 0; g_pano.black_ns = 0; atomic_store(&g_spin_end, 0); }   // never longer
+    ub[22] = g_pano.black_ns ? 1.0f : 0.0f;
     pano_cam pe;
-    if (g_pano.req) {
+    if (g_pano.spin == 2) {
+        cap = e.full && pano_cam_at(tk - 1, &pe) && pe.full && pano_gaps(yaw, half, 0) > 0;
+    } else if (g_pano.spin) {
+    } else if (g_pano.req) {
         if (e.full && pano_cam_at(tk - 1, &pe) && pe.full && !g_pano.loading) cap = 1;   // this frame and the one before at full view: the picture
         else if (vka_present_reserved() > g_pano.req_tk + 6) { g_pano.req = 0; g_pano.cap_ns = now; g_pano.drops++; }
     } else if (g_pano.filling) {
@@ -327,8 +370,6 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
         g_pano.req = 1; g_pano.req_tk = vka_present_reserved();
         atomic_store_explicit(&g_pano_full_until, g_pano.req_tk + 2, memory_order_relaxed);
     }
-    // land from 0.85 of the cut the settings ask for (none: 150 m), never past the cut now; nearer land keeps the texel (before: 0.85 x the cut now, 25000 m at full view)
-    float tgt = dm_oot_cut_target(), from = 0.85f * fminf(tgt > 0 ? e.c[14] + tgt : 150.0f, cut);
     if (cap) {
         g_pano.req = 0; g_pano.cap_ns = now; g_pano.caps++;
         if (!g_pano.org_ok) { memcpy(g_pano.org, P, sizeof g_pano.org); g_pano.org_ok = 1; }   // the cell's first picture: its camera is the origin

@@ -15,6 +15,8 @@ void dm_view_planes(float n, float f) { g_planes[0] = n; g_planes[1] = f; }   //
 static float g_cam[16]; static int g_cam_n, g_cam_full, g_want_full;
 void dm_view_cam(const float *c, int full) { memcpy(g_cam, c, sizeof g_cam); g_cam_n++; g_cam_full = full; }   // (vka_draw.c, DM_OOT_PANO)
 int dm_pano_full_now(void) { return g_want_full; }
+static int g_spin; static float g_spin_yaw, g_spin_near;
+int dm_pano_spin(float *yaw, float *near) { *yaw = g_spin_yaw; *near = g_spin_near; return g_spin; }   // (vka_draw.c, DM_OOT_PANO=3)
 void gate_obs_set(int id, void (*fn)(uint64_t *, int)) {
     assert(id > 0 && id < OBS_MAX);
     callbacks[id] = fn;
@@ -314,6 +316,14 @@ static void cam_check(int which) {   // 0 DM_OOT_PANO unset, 1 on, 2 on with a c
     assert(rdf(a + P_FAR) == 1000.0f && g_cam_full && g_cam[15] == 1000.0f);
     assert(dm_oot_cut_target() == 100.0f);   // the cut the settings ask for stays known at full view (where the panorama's land starts, DM_OOT_PANO=2)
     gate(a, 0); assert(rdf(a + P_FAR) == 1000.0f);
+    // DM_OOT_PANO=3 turn: a full update looks level along the yaw asked for from the same place, near moved out; the frame's camera says so
+    g_spin = 1; g_spin_yaw = (float)M_PI; g_spin_near = 40.0f; wrf(a + P_ASPECT, (float)K169); wrf(a + P_NEAR, 0.5f);
+    callbacks[OBS_OOT_WIDE](r, 20);
+    assert(rdf(a + P_NEAR) == 40.0f && g_cam[14] == 40.0f && g_cam_full);
+    assert(fabsf(g_cam[6] + 1) < 1e-5f && fabsf(g_cam[7]) < 1e-5f && fabsf(g_cam[8]) < 1e-5f);   // forward (-1, 0, 0)
+    assert(fabsf(g_cam[0]) < 1e-5f && fabsf(g_cam[2] + 1) < 1e-5f && g_cam[4] == 1.0f);           // right (0, 0, -1), up (0, 1, 0)
+    assert(fabsf(g_cam[9] - 10) < 1e-4f && fabsf(g_cam[10] - 2) < 1e-4f && fabsf(g_cam[11] + 30) < 1e-4f);
+    g_spin = 0; memcpy(cam + 0x08, m, sizeof m); wrf(a + P_NEAR, 0.5f);
     g_want_full = 0; wrf(a + P_ASPECT, (float)K169);
     callbacks[OBS_OOT_WIDE](r, 20);
     assert(rdf(a + P_FAR) == 100.5f && !g_cam_full);
