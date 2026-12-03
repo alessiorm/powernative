@@ -28,8 +28,91 @@ static struct {
     uint64_t hit_frame; uint32_t hits_now, hits_max, multi_frames, frames, stale; uint64_t log_frame;   // dispatch hits per frame (several grass fields overwriting?)
 } g_grass = { .dyn_scale = 1.0f };
 
+// RE 03.12. (Claude): 47f9b384 is the TASK shader of the foliage mesh draws (shader_map.tsv: Foliage.Product.110 ts), never a compute dispatch, so the capture below
+// never ran on a device without mesh shaders; and its cp_s2 (binding 69) is the translator's guest-address -> device-address table (function %60: binary search over
+// 8192 x 32-byte ranges, then OpConvertUToPtr), not blades. DM_OOT_GRASS=2 logs the real chain instead (vka_grass_mesh_note below).
 static int vka_grass_on(void) {
-    return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_OOT_GRASS", 0) > 0;
+    return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_OOT_GRASS", 0) == 1;
+}
+static int vka_grass_mesh_on(void) {
+    return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_OOT_GRASS", 0) == 2;
+}
+
+// DM_OOT_GRASS=2 (default 0, log only, nothing drawn): the foliage mesh draws that a device without mesh shaders skips (task 47f9b384), with the inputs its task shader reads
+// (SPIR-V 03.12.): cp_c0 (65) rows 103 / 104 / 105 hold the guest addresses of cp_s1 / cp_s0 / cp_s3; cp_s0 = a list, u32 per workgroup at +64 + 4 * WorkgroupId;
+// cp_s1's first 8 bytes = a 64-bit pointer P; the task reads the u32 at P + 4 * (list entry + 8) through raw global memory and splits it (>> 8, & 0xff); cp_s3 +160 / +180;
+// cp_c3 (66) rows 157, 161-163 (a 3x4 matrix). One summary line every 600 frames, two dumps of the chain (first draw, then >= 1800 frames later: does the list change?).
+// Words are read as the CPU sees them at record time: what the GPU writes this frame (the FoliageShader compute, dropped by DM_VK_FOLIAGE_SKIP) is not in them yet
+static int rd_cb(void *ctx, uint64_t addr, void *out, size_t n);
+static struct { uint64_t frame, log_frame, dump_frame; uint32_t draws, direct_wg, ind, frames, draws_tot, max_draws; int dumps; } g_gmesh;
+static uint32_t gm_hash(const uint32_t *w, int n) { uint32_t h = 2166136261u; for (int i = 0; i < n; i++) h = (h ^ w[i]) * 16777619u; return h; }
+static int gm_c0(const vka_res *r, int n, int row, uint32_t out[4]) {   // a row of the cbuf at binding 65
+    for (int i = 0; i < n; i++)
+        if (r[i].what == VKA_R_BUF && r[i].binding == 65 && r[i].desc == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && (!r[i].size || r[i].size >= (uint64_t)(row + 1) * 16))
+            return cpu_read(r[i].addr + (uint64_t)row * 16, out, 16);
+    return 0;
+}
+static void vka_grass_mesh_note(const vka_dstate *d, const p_draw *dw, vka_shader *t) {
+    if (t->key != UINT64_C(0x47f9b38490dcf9a2)) return;
+    uint64_t vf = vka_frame();
+    if (g_gmesh.frame != vf) {
+        if (g_gmesh.frame) { g_gmesh.frames++; g_gmesh.draws_tot += g_gmesh.draws; if (g_gmesh.draws > g_gmesh.max_draws) g_gmesh.max_draws = g_gmesh.draws; }
+        g_gmesh.frame = vf; g_gmesh.draws = 0;
+    }
+    g_gmesh.draws++;
+    if (dw->ind) g_gmesh.ind++; else if (dw->count > 0) g_gmesh.direct_wg += (uint32_t)dw->count;
+    int dump = g_gmesh.dumps == 0 || (g_gmesh.dumps == 1 && vf >= g_gmesh.dump_frame + 1800);
+    int sum = vf >= g_gmesh.log_frame + 600 && g_gmesh.frames;
+    if (!dump && !sum) return;
+
+    static vka_res r[512]; int pool = 0; char why[200] = "";
+    int n = vka_walk(&d->b, 6, t->e, t->b, t->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, r, 512, &pool, why, sizeof why);
+    if (n < 0) { VRED_ONCE("oot grass mesh: task 47f9b384 bindings not walked: %s", why); return; }
+    uint32_t c103[4] = {0}, c104[4] = {0}, c105[4] = {0}, s0[16 + 32] = {0};
+    int ok103 = gm_c0(r, n, 103, c103), ok104 = gm_c0(r, n, 104, c104), ok105 = gm_c0(r, n, 105, c105);
+    int ok_s0 = ok104 && cpu_read(c104[0] | (uint64_t)c104[1] << 32, s0, sizeof s0);   // header + the first 32 list entries
+    if (sum) {
+        VLOG("oot grass mesh: task 47f9b384 %.1f draws a frame (at most %u), %u direct workgroups, %u indirect draws in %u frames; list %s hash %08x (FOLIAGE_SKIP %d)",
+             (double)g_gmesh.draws_tot / g_gmesh.frames, g_gmesh.max_draws, g_gmesh.direct_wg, g_gmesh.ind, g_gmesh.frames, ok_s0 ? "read" : "NOT readable", ok_s0 ? gm_hash(s0, 48) : 0,
+             (int)VKA_ENV("DM_VK_FOLIAGE_SKIP", !V.mesh && !V.memu && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY));
+        g_gmesh.log_frame = vf; g_gmesh.frames = g_gmesh.draws_tot = g_gmesh.max_draws = g_gmesh.direct_wg = g_gmesh.ind = 0;
+    }
+    if (!dump) return;
+    g_gmesh.dumps++; g_gmesh.dump_frame = vf;
+    uint32_t ia[3] = {0}; int ok_ia = dw->ind && cpu_read(dw->ind, ia, sizeof ia);
+    VLOG("oot grass mesh dump %d (frame %llu): %s %d workgroups%s (indirect %u,%u,%u), %d bindings, pool %d",
+         g_gmesh.dumps, (unsigned long long)vf, dw->ind ? "indirect" : "direct", dw->count, ok_ia || !dw->ind ? "" : " (indirect args not readable)", ia[0], ia[1], ia[2], n, pool);
+    for (int i = 0; i < n; i++)
+        VLOG("oot grass mesh   res %d: what %u desc %u binding %u addr %#llx size %#llx", i, r[i].what, r[i].desc, r[i].binding, (unsigned long long)r[i].addr, (unsigned long long)r[i].size);
+    VLOG("oot grass mesh   c0[103] %s %08x %08x %08x %08x  c0[104] %s %08x %08x %08x %08x  c0[105] %s %08x %08x %08x %08x", ok103 ? "" : "(unread)", c103[0], c103[1], c103[2], c103[3],
+         ok104 ? "" : "(unread)", c104[0], c104[1], c104[2], c104[3], ok105 ? "" : "(unread)", c105[0], c105[1], c105[2], c105[3]);
+    if (ok_s0)
+        for (int i = 0; i < 48; i += 8)
+            VLOG("oot grass mesh   s0 +%3d: %08x %08x %08x %08x %08x %08x %08x %08x", i * 4, s0[i], s0[i + 1], s0[i + 2], s0[i + 3], s0[i + 4], s0[i + 5], s0[i + 6], s0[i + 7]);
+    uint32_t pp[2] = {0};
+    if (ok103 && cpu_read(c103[0] | (uint64_t)c103[1] << 32, pp, sizeof pp)) {
+        uint64_t P = pp[0] | (uint64_t)pp[1] << 32; uint32_t h[16];
+        VLOG("oot grass mesh   s1 pointer P %#llx", (unsigned long long)P);
+        if (P && cpu_read(P, h, sizeof h))
+            VLOG("oot grass mesh   P +0: %08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x %08x %08x %08x %08x",
+                 h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9], h[10], h[11], h[12], h[13], h[14], h[15]);
+        // the word the task reads for each of the first list entries (only entries the draw's workgroups reach, at most the 32 read)
+        uint32_t nwg = dw->ind ? (ok_ia ? ia[0] : 0) : (dw->count > 0 ? (uint32_t)dw->count : 0);
+        for (uint32_t w = 0; ok_s0 && P && w < 8 && w < nwg; w++) {
+            uint32_t e = s0[16 + w], v = 0;
+            if (cpu_read(P + 4 * ((uint64_t)e + 8), &v, 4)) VLOG("oot grass mesh   wg %u: list %u -> word %08x (hi24 %u, lo8 %u)", w, e, v, v >> 8, v & 0xff);
+            else VLOG("oot grass mesh   wg %u: list %u -> P + 4 * %u not readable", w, e, e + 8);
+        }
+    }
+    if (ok105) { uint32_t s3[8]; if (cpu_read((c105[0] | (uint64_t)c105[1] << 32) + 160, s3, sizeof s3))
+        VLOG("oot grass mesh   s3 +160: %08x %08x %08x %08x %08x %08x %08x %08x", s3[0], s3[1], s3[2], s3[3], s3[4], s3[5], s3[6], s3[7]); }
+    for (int i = 0; i < n; i++)
+        if (r[i].what == VKA_R_BUF && r[i].binding == 66 && r[i].desc == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER && (!r[i].size || r[i].size >= 164 * 16)) {
+            float m[16]; if (cpu_read(r[i].addr + 157 * 16, m, 16) && cpu_read(r[i].addr + 161 * 16, m + 4, 48))
+                VLOG("oot grass mesh   c3[157] %.3f %.3f %.3f %.3f  c3[161..163] [%.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f | %.3f %.3f %.3f %.3f]",
+                     m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]);
+            break;
+        }
 }
 
 static void vka_grass_capture_dispatch(uint64_t key, const vka_res *res, int nres) {
