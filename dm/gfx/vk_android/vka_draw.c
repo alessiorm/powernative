@@ -5012,6 +5012,9 @@ eo_after_tex_masks:;
     // the driver drops unread ones) and computes nothing else: an A/B/A shows the light pass's pixel shader cost (spv_flatfs.h, vka_shader_flat_module)
     if (fs && !g_fs_sub && variant == DMSH_VK_MOD_BASE && VKA_ENV("DM_VK_FLAT_FS", 0) && d->ds.dt && !d->ds.dw && d->ds.df == NVN_DEPTH_FUNC_EQUAL && (d->chmask.mask & 0xf)
         && !(d->color.blend_en & 1) && vka_shader_flat_module((vka_shader *)fs)) variant = VKA_FS_FLAT;
+    // DM_VK_VARY_TRIM=1 (live, default 0): a base pixel variant takes its own pipeline key, whose vertex / pixel pair has the varyings cut to what the pixel shader reads
+    // (vka_pso.c pstate_fill, vka_shader_vary_pair); a pair that cannot be cut keeps its base modules there. Such draws never join DM_VK_INSTANCE runs (default off)
+    if (fs && !g_fs_sub && variant == DMSH_VK_MOD_BASE && VKA_ENV("DM_VK_VARY_TRIM", 0)) variant = VKA_FS_VARY;
     k.fs_variant = (uint8_t)variant; k.gs_fx = g_claim_words != 0;
     int src1_used = 0;
     for (uint32_t i = 0; i < R.ncolor; i++) {
