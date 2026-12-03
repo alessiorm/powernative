@@ -5,8 +5,8 @@
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 layout(set = 0, binding = 0) uniform sampler2D src_tex;
 layout(set = 0, binding = 1) uniform sampler2D depth_tex;
-layout(set = 0, binding = 2, rgba8) uniform writeonly image2D pano;
-layout(push_constant) uniform P { vec4 cr, cu, cf, pl, po; } p;   // right (w: tan of the half fovy), up (w: aspect), forward; near, far, GL depth, land from; camera - origin
+layout(set = 0, binding = 2, rgba8) uniform image2D pano;
+layout(push_constant) uniform P { vec4 cr, cu, cf, pl, po; } p;   // right (w: tan of the half fovy), up (w: aspect), forward; near, far, GL depth, land from; camera - origin, w exposure to the cell's sky
 
 void main() {
     ivec2 t = ivec2(gl_GlobalInvocationID.xy);
@@ -26,13 +26,17 @@ void main() {
         : p.pl.x * p.pl.y / (p.pl.y - w * (p.pl.y - p.pl.x));
     // sky: the clear depth, or anything at the far plane's last tenth (a sky dome); not w >= 0.9999, which far land at the full far plane reaches
     bool sky = w >= 1.0 || z > 0.9 * p.pl.y;
-    // sprint 3: clouds drawn with depth were stored as land, a hard white patch in the evening sky (gras-an.png): high and far counts as sky
-    // shortcut: by elevation (> 11 deg) and distance (> 1500 m) only; a mountain that high and far shows the live sky instead, upgrade with a cloud pass id if it does
-    sky = sky || (v.y > 0.2 && z > 1500.0);
+    // sprint 3/3b: clouds and the far backdrop drawn with depth were stored as land: blocks of day sky and clouds over the live sky (gras-an.png, nebel-an.png)
+    // shortcut: by distance (> 4 km) and elevation (> 8 deg beyond 1 km) only; land that far or that high shows the live sky instead, upgrade with a cloud pass id if it does
+    sky = sky || z > 4000.0 || (v.y > 0.14 && z > 1000.0);
     if (!sky && z < p.pl.w) return;   // nearer land hides what is behind it: the texel keeps what it had
     if (sky) { imageStore(pano, t, vec4(0.0)); return; }   // the live sky shows there
     vec3 ray = p.cf.xyz + p.cr.xyz * ((uv.x * 2.0 - 1.0) * p.cr.w * p.cu.w) + p.cu.xyz * ((1.0 - 2.0 * uv.y) * p.cr.w);   // 1 along forward
     vec3 x = p.po.xyz + ray * z;
-    vec3 c = max(textureLod(src_tex, uv, 0.0).rgb, vec3(0.0));
-    imageStore(pano, t, vec4(c / (1.0 + c), (1.0 + 254.0 * clamp(log(length(x) / 16.0) / 7.6009025, 0.0, 1.0)) / 255.0));
+    vec3 c = max(textureLod(src_tex, uv, 0.0).rgb, vec3(0.0)) * (p.po.w > 0.0 ? p.po.w : 1.0);
+    vec4 nw = vec4(c / (1.0 + c), (1.0 + 254.0 * clamp(log(length(x) / 16.0) / 7.6009025, 0.0, 1.0)) / 255.0);
+    // sprint 3b: toward the picture's sides blend into land a picture before left (hard vertical edges between strips of different pictures)
+    vec4 od = imageLoad(pano, t);
+    float wb = smoothstep(0.02, 0.22, uv.x) * smoothstep(0.98, 0.78, uv.x);
+    imageStore(pano, t, od.a > 0.0 ? vec4(mix(od.rgb, nw.rgb, wb), wb >= 0.5 ? nw.a : od.a) : nw);
 }

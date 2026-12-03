@@ -147,7 +147,9 @@ void main() {
     vec4 skt = texelFetch(avg_tex, ivec2(1, 0), 0);
     vec4 sun = texelFetch(avg_tex, ivec2(2, 0), 0);
     vec3 hor = max(env.rgb, vec3(0.02));
-    float day_f = smoothstep(0.12, 0.45, env.a);
+    vec4 dk = texelFetch(avg_tex, ivec2(4, 0), 0);                  // sprint 3b: the day share from the pure sky, held while looking down
+    float day_f = dk.a > 0.0 ? dk.x : smoothstep(0.12, 0.45, env.a);
+    float dusk = dk.a > 0.0 ? smoothstep(1.1, 2.0, dk.z) * day_f : 0.0;   // a red sky: dusk, the picture darker and warmer
     vec3 skyc = mix(hor, max(skt.rgb, vec3(0.02)), smoothstep(0.03, 0.08, skt.a));
     float hl = dot(hor, LUM);
     vec3 moon_c = vec3(0.42, 0.50, 0.68) * max(hl * 1.4, 0.015);
@@ -228,7 +230,7 @@ void main() {
     vec3 back = mix(hor, skyc, smoothstep(0.0, 0.3, rd.y));
     back = mix(back, sunc, clamp(pow(mu, 6.0) * s_on * 0.5, 0.0, 0.6));
     if (pq.cn.y > 0.5 && (skyp || L > 0.8 * De)) {
-        vec4 pz = pano_at(ray, skyp ? 0.0 : z, max(skt.rgb, vec3(0.02)), mix(0.08, 1.0, day_f));
+        vec4 pz = pano_at(ray, skyp ? 0.0 : z, max(skt.rgb, vec3(0.02)), mix(0.08, 1.0, day_f) * mix(1.0, 0.45, dusk));   // (nacht.png: day-bright at dusk)
         if (!skyp) edge *= mix(0.4, 1.0, pz.a);   // sprint 3: no stored land behind (a tree newer than the picture): it stays, under the haze, not sky-coloured (dunst-25.png)
         if (pz.a > 0.0) {
             vec3 land = mix(pz.rgb, back, 0.15);   // (0.25 before sprint 2: far silhouettes stay readable, the air haze over them does the rest)

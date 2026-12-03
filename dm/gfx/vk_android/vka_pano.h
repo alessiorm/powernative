@@ -52,7 +52,7 @@
 #include "vka_pano_spv.h"
 uint64_t vka_present_reserved(void);
 uint64_t vka_present_last_fill(void);
-enum { PANO_W = 2048, PANO_H = 384, PANO_BYTES = PANO_W * PANO_H * 4, PANO_MAXF = 64 };
+enum { PANO_W = 2048, PANO_H = 384, PANO_BYTES = PANO_W * PANO_H * 4, PANO_MAXF = 64, PANO_HDR = 256 };   // host buffer: 4 readback slots of 5 RGBA16F texels, then 2 save slots
 typedef struct { char magic[4]; uint32_t ver, w, h, size; int32_t cx, cy, cz; uint64_t cov[2]; float sky[3]; uint32_t nsky; float org[3]; uint32_t pad; } pano_head;   // 80 bytes
 _Static_assert(sizeof(pano_head) == 80, "pano head");
 
@@ -97,7 +97,7 @@ static int pano_cam_hold(uint64_t tag, pano_cam *out, int *held) {
 static struct {
     int tried, ok, gl_logged; VkImage img; VkDeviceMemory mem; VkImageView v; VkPipeline pipe; VkPipelineLayout lay;
     VkBuffer hb; VkDeviceMemory hm; uint8_t *hp;   // host: 4 x 16 B average readback, then 2 save slots of PANO_BYTES
-    float sky[8];                                  // the average's two texels as last read back (rgb lum, rgb sky share)
+    float sky[20];                                 // the average's texels 0, 1 and (sprint 3b) 4 as last read back: rgb lum, rgb sky share, .., day share, sky lum, warmth, known
     int have, cx, cy, cz, csize; uint64_t cov[2]; float csky[3]; uint32_t nsky; float org[3]; int org_ok;   // org: where the picture is taken from (world)
     int clear, dirty, loading; uint8_t *up;        // GPU work for the next frame: clear, save, upload (a loaded file)
     pano_head old; int save_old; uint64_t load_ns; // the cell just left, to save before the picture changes; when its load began
@@ -106,7 +106,7 @@ static struct {
     uint64_t full_vf[8]; unsigned nfull;           // replay frames drawn at full view (the regulator skips them)
     uint32_t caps, drops, hits, news, saves, lost, jumps, logn; uint64_t lframe;
     int filling, mode_was, round_logged; uint64_t fill_ns, save_ns;   // DM_OOT_PANO=2: every update at full view until the cell is round; when the cell was entered; last save
-    uint64_t black_ns, spin_end; int spin; uint32_t spins;            // DM_OOT_PANO=3: black since (0: none), the turn's last ticket, 1 armed / 2 turning; turns done
+    uint64_t black_ns, spin_end; int spin; uint32_t spins, steady;            // DM_OOT_PANO=3: black since (0: none), the turn's last ticket, 1 armed / 2 turning; turns done
 } g_pano;
 static _Atomic int g_pano_slot[2];   // save slot busy (copy queued, file not yet taken)
 static _Atomic int g_pano_files = -1; static _Atomic long g_pano_fbytes;
@@ -148,7 +148,7 @@ static void pano_scan(int keep) {
 typedef struct { pano_head h; int slot; } pano_save;
 static void *pano_write_main(void *q) {
     pano_save *s = q; uint8_t *buf = malloc(sizeof s->h + PANO_BYTES);
-    if (buf) { memcpy(buf, &s->h, sizeof s->h); memcpy(buf + sizeof s->h, g_pano.hp + 64 + (size_t)s->slot * PANO_BYTES, PANO_BYTES); }
+    if (buf) { memcpy(buf, &s->h, sizeof s->h); memcpy(buf + sizeof s->h, g_pano.hp + PANO_HDR + (size_t)s->slot * PANO_BYTES, PANO_BYTES); }
     atomic_store(&g_pano_slot[s->slot], 0);
     if (buf) {
         char d[512], p[800], t[810]; pano_dir(d, sizeof d);
@@ -165,7 +165,7 @@ static void pano_saved(void *q) { pthread_t th; if (pthread_create(&th, NULL, pa
 static void *pano_read_main(void *q) {
     pano_load *l = q; char p[800]; pano_path(p, sizeof p, (int)l->h.size, l->h.cx, l->h.cy, l->h.cz);
     FILE *f = fopen(p, "rb"); pano_head h;
-    if (f && fread(&h, 1, sizeof h, f) == sizeof h && !memcmp(h.magic, "PNOC", 4) && h.ver == 5 && h.w == PANO_W && h.h == PANO_H && h.size == l->h.size && h.cx == l->h.cx &&
+    if (f && fread(&h, 1, sizeof h, f) == sizeof h && !memcmp(h.magic, "PNOC", 4) && h.ver == 6 && h.w == PANO_W && h.h == PANO_H && h.size == l->h.size && h.cx == l->h.cx &&
         h.cy == l->h.cy && h.cz == l->h.cz && (l->data = malloc(PANO_BYTES)) && fread(l->data, 1, PANO_BYTES, f) == PANO_BYTES) { l->h = h; l->ok = 1; }
     else if (l->data) { free(l->data); l->data = NULL; }
     if (f) fclose(f);
@@ -175,8 +175,8 @@ static void *pano_read_main(void *q) {
 }
 static uint32_t g_pano_avg_n;   // readbacks so far: 0 = day or night not known yet
 static void pano_avg_read(void *q) {   // the average's two RGBA16F texels, once their frame is done
-    const uint16_t *h = (const uint16_t *)(g_pano.hp + (uintptr_t)q * 16);
-    for (int i = 0; i < 8; i++) g_pano.sky[i] = pano_half(h[i]);
+    const uint16_t *h = (const uint16_t *)(g_pano.hp + (uintptr_t)q * 40);
+    for (int i = 0; i < 20; i++) g_pano.sky[i] = pano_half(h[i]);
     g_pano_avg_n++;
 }
 static int pano_init(void) {
@@ -193,7 +193,7 @@ static int pano_init(void) {
     VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_pano.img, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM,
                                 .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
     if (!r) r = vk.vkCreateImageView(V.dev, &vi, NULL, &g_pano.v);
-    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 64 + 2 * (VkDeviceSize)PANO_BYTES, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = PANO_HDR + 2 * (VkDeviceSize)PANO_BYTES, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
     if (!r) r = vk.vkCreateBuffer(V.dev, &bi, NULL, &g_pano.hb);
     if (!r) {
         vk.vkGetBufferMemoryRequirements(V.dev, g_pano.hb, &mr);
@@ -221,7 +221,7 @@ static int pano_init(void) {
     return 1;
 }
 static void pano_head_now(pano_head *h) {
-    memset(h, 0, sizeof *h); memcpy(h->magic, "PNOC", 4); h->ver = 5; h->w = PANO_W; h->h = PANO_H; h->size = (uint32_t)g_pano.csize; h->cx = g_pano.cx; h->cy = g_pano.cy; h->cz = g_pano.cz;
+    memset(h, 0, sizeof *h); memcpy(h->magic, "PNOC", 4); h->ver = 6; h->w = PANO_W; h->h = PANO_H; h->size = (uint32_t)g_pano.csize; h->cx = g_pano.cx; h->cy = g_pano.cy; h->cz = g_pano.cz;
     h->cov[0] = g_pano.cov[0]; h->cov[1] = g_pano.cov[1]; memcpy(h->sky, g_pano.csky, sizeof h->sky); h->nsky = g_pano.nsky;
     memcpy(h->org, g_pano.org, sizeof h->org);
 }
@@ -231,7 +231,7 @@ static void pano_save_now(const pano_head *h) {
     pano_save *s = slot >= 0 ? calloc(1, sizeof *s) : NULL;
     if (!s) { g_pano.lost++; return; }
     atomic_store(&g_pano_slot[slot], 1); s->slot = slot; s->h = *h;
-    VkBufferImageCopy bc = {.bufferOffset = 64 + (VkDeviceSize)slot * PANO_BYTES, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {PANO_W, PANO_H, 1}};
+    VkBufferImageCopy bc = {.bufferOffset = PANO_HDR + (VkDeviceSize)slot * PANO_BYTES, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {PANO_W, PANO_H, 1}};
     vk.vkCmdCopyImageToBuffer(g_cb, g_pano.img, VK_IMAGE_LAYOUT_GENERAL, g_pano.hb, 1, &bc);
     if (!pano_defer(pano_saved, s)) { atomic_store(&g_pano_slot[slot], 0); free(s); g_pano.lost++; return; }
     g_pano.saves++;
@@ -271,7 +271,7 @@ static void pano_gpu_post(const VkWriteDescriptorSet *cwr, const float *pc, uint
     }
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     uintptr_t slot = (uintptr_t)(vka_frame() & 3);
-    VkBufferImageCopy bc = {.bufferOffset = slot * 16, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {2, 1, 1}};
+    VkBufferImageCopy bc = {.bufferOffset = slot * 40, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {5, 1, 1}};
     vk.vkCmdCopyImageToBuffer(g_cb, g_dfog_avg, VK_IMAGE_LAYOUT_GENERAL, g_pano.hb, 1, &bc);
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
     pano_defer(pano_avg_read, (void *)slot);
@@ -313,6 +313,7 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
         jump = dist > 40.0f;
         if (dt > 0.0005f) { g_pano.rate += (acosf(cs > 1 ? 1 : cs < -1 ? -1 : cs) / dt - g_pano.rate) * k; g_pano.speed += ((jump ? 0 : dist / dt) - g_pano.speed) * k; }
     }
+    g_pano.steady = g_pano.lns && now - g_pano.lns < 70000000ull ? g_pano.steady + 1 : 0;   // frames in a row under 70 ms apart: the area has settled (sprint 3b: the turn waits for 8)
     memcpy(g_pano.lp, P, sizeof g_pano.lp); memcpy(g_pano.lf, F, sizeof g_pano.lf); g_pano.lns = now;
     // a loaded file for the cell we are in
     pano_load *l = atomic_exchange(&g_pano_ld, NULL);
@@ -344,7 +345,8 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
     // the picture
     float tn = e.c[12], asp = e.c[13], half = atanf(tn * asp) - 0.0524f, yaw = atan2f(F[2], F[0]);
     float sky_now[3] = {g_pano.sky[4] > 0.03f ? g_pano.sky[4] : 0.03f, g_pano.sky[5] > 0.03f ? g_pano.sky[5] : 0.03f, g_pano.sky[6] > 0.03f ? g_pano.sky[6] : 0.03f};
-    float day_f = pano_smooth(0.12f, 0.45f, g_pano.sky[3]);   // as the fog shader's day share
+    // as the fog shader's day share: sprint 3b from the pure sky only, held while little sky is seen (texel 4); the horizon average said 1 at dusk and 0 looking down
+    float day_f = g_pano.sky[19] > 0.0f ? g_pano.sky[16] : pano_smooth(0.12f, 0.45f, g_pano.sky[3]);
     int mode = (int)VKA_ENV("DM_OOT_PANO", 0), left = pano_gaps(0.0f, 3.2f, 0), cap = 0;
     if (mode >= 2 && g_pano.mode_was < 2) g_pano.fill_ns = now;   // switched on live: the cell we are in fills from now
     g_pano.mode_was = mode;
@@ -362,10 +364,10 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
         if ((jump || first) && !g_pano.spin && nebel_on() && g_nebel_pipe) { g_pano.spin = 1; g_pano.black_ns = now; }   // the black is the haze's (vka_nebel.frag)
         float wait = VKA_ENVF("DM_OOT_PANO_SPIN_WAIT", 450.0);
         // sprint 3: and the average read back a few times; at the first camera it had not, day 0 counted as night and the first area's turn never came (26 of 72 strips)
-        if (g_pano.spin == 1 && (double)(now - g_pano.black_ns) >= wait * 1e6 && !g_pano.loading && g_pano_avg_n >= 3) {
+        if (g_pano.spin == 1 && (double)(now - g_pano.black_ns) >= wait * 1e6 && !g_pano.loading && g_pano_avg_n >= 3 && g_pano.steady >= 8) {
             if (day_f > 0.35f && cut > 0 && left > 0) {
                 int steps = (int)VKA_ENV("DM_OOT_PANO_SPIN_STEPS", 6); steps = steps < 4 ? 4 : steps > 12 ? 12 : steps;
-                uint64_t a = vka_present_reserved() + 1; float nr = 0.97f * from; uint32_t yb, nb; memcpy(&yb, &yaw, 4); memcpy(&nb, &nr, 4);
+                uint64_t a = vka_present_reserved() + 1; float nr = 0.0f; uint32_t yb, nb;   // sprint 3b: the near plane stays the game's: the projection used that frame was the old one ("planes 0.100..25000"), the depth decoded with the moved near stored land ~20 km off (blocks in the sky) memcpy(&yb, &yaw, 4); memcpy(&nb, &nr, 4);
                 atomic_store(&g_spin_yaw, yb); atomic_store(&g_spin_near, nb); atomic_store(&g_spin_steps, (uint32_t)steps);
                 atomic_store(&g_spin_end, a + steps); atomic_store(&g_spin_tk, a);
                 atomic_store_explicit(&g_pano_full_until, a + steps - 1, memory_order_relaxed);
@@ -378,9 +380,10 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
             g_pano.black_ns = 0;
         }
     }
-    if (g_pano.black_ns && (mode != 3 || now - g_pano.black_ns > 2500000000ull)) {
-        if (mode == 3) VLOG("oot pano: turn not finished after %.2f s black (step %d, loading %d, average read %u times, day %.2f, %d of 72 strips)", (now - g_pano.black_ns) * 1e-9,
-                            g_pano.spin, g_pano.loading, g_pano_avg_n, day_f, 72 - pano_gaps(0.0f, 3.2f, 0));
+    // black at most DM_OOT_PANO_SPIN_MAX_MS (default 4000; 2500 before sprint 3b: the first area's turn at load time ran out of frames)
+    if (g_pano.black_ns && (mode != 3 || (double)(now - g_pano.black_ns) > VKA_ENVF("DM_OOT_PANO_SPIN_MAX_MS", 4000.0) * 1e6)) {
+        if (mode == 3) VLOG("oot pano: turn not finished after %.2f s black (step %d, loading %d, average read %u times, steady frames %u, day %.2f, %d of 72 strips)", (now - g_pano.black_ns) * 1e-9,
+                            g_pano.spin, g_pano.loading, g_pano_avg_n, g_pano.steady, day_f, 72 - pano_gaps(0.0f, 3.2f, 0));
         g_pano.spin = 0; g_pano.black_ns = 0; atomic_store(&g_spin_end, 0); }   // never longer
     ub[22] = g_pano.black_ns ? 1.0f : 0.0f;
     pano_cam pe;
@@ -412,7 +415,10 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
     float o[3] = {P[0] - g_pano.org[0], P[1] - g_pano.org[1], P[2] - g_pano.org[2]};   // (no origin yet: the picture is empty)
     float u[20] = {R[0], R[1], R[2], tn, U[0], U[1], U[2], asp, F[0], F[1], F[2], 1.0f, *fdec, o[0], o[1], o[2], sk[0], sk[1], sk[2], 0};
     memcpy(ub, u, sizeof u);
-    if (cap) { float c[20] = {R[0], R[1], R[2], tn, U[0], U[1], U[2], asp, F[0], F[1], F[2], 0, *n, *fdec, vka_depth_zero() ? 0.0f : 1.0f, from, o[0], o[1], o[2], 0}; memcpy(pc, c, sizeof c); }
+    // sprint 3b: each picture scaled to the cell's sky brightness (pictures taken toward the sun and away from it had their own exposure: blocks with hard edges)
+    float lsk = 0.2126f * sk[0] + 0.7152f * sk[1] + 0.0722f * sk[2], lnow = 0.2126f * sky_now[0] + 0.7152f * sky_now[1] + 0.0722f * sky_now[2], ex = lsk / (lnow > 0.03f ? lnow : 0.03f);
+    ex = ex < 0.5f ? 0.5f : ex > 2.0f ? 2.0f : ex;
+    if (cap) { float c[20] = {R[0], R[1], R[2], tn, U[0], U[1], U[2], asp, F[0], F[1], F[2], 0, *n, *fdec, vka_depth_zero() ? 0.0f : 1.0f, from, o[0], o[1], o[2], ex}; memcpy(pc, c, sizeof c); }
     if (vf >= g_pano.lframe + 600) {
         g_pano.lframe = vf;
         int nf = atomic_load(&g_pano_files);

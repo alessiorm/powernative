@@ -4,6 +4,8 @@
 // camera and smoothed; a = confidence (rises while seen, fades slowly while not; < 0 never seen). Texels 0 and 1 as before (A8.2, A9).
 // Texel 3 (sprint 2, DM_VK_NEBEL): the ground the haze lies on, in world height: land seen 0.2..1.05 D away (eight rows of the lower screen), mean - 0.6 x its spread
 // (about the hollows' level), smoothed over ~5 s so the layer stays on the world instead of following Link; x that height, y the mean, z the spread, a > 0 once known.
+// Texel 4 (sprint 3b): the day share from the pure sky only (x, its luminance y, warmth red / blue z, a > 0 once known), held while fewer than 12 of the 128 upper samples
+// are sky: the horizon average's day said 1 at dusk and 0 looking down (sky share 0.14), and the night ground flickered with it.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(set = 0, binding = 0) uniform sampler2D src_tex;
 layout(set = 0, binding = 1) uniform sampler2D depth_tex;
@@ -95,6 +97,13 @@ void main() {
         vec4 p1 = imageLoad(avg_img, ivec2(1, 0));
         vec4 c1 = vec4(sk[0].a > 0.5 ? sk[0].rgb / sk[0].a : p1.rgb, sk[0].a / 128.0);
         imageStore(avg_img, ivec2(1, 0), p1.a < 0.0 ? c1 : mix(p1, c1, p.alpha));
+        if (sk[0].a >= 12.0) {
+            vec3 sc = sk[0].rgb / sk[0].a;
+            float sl = dot(sc, vec3(0.2126, 0.7152, 0.0722));
+            vec4 c4 = vec4(smoothstep(0.06, 0.30, sl), sl, clamp(sc.r / max(sc.b, 0.01), 0.0, 4.0), 1.0);
+            vec4 p4 = imageLoad(avg_img, ivec2(4, 0));
+            imageStore(avg_img, ivec2(4, 0), p4.a <= 0.0 ? c4 : mix(p4, c4, p.alpha * 0.3));   // ~2 s
+        }
         if (p.cf.w > 0.5) {
             vec4 p2 = imageLoad(avg_img, ivec2(2, 0));
             float mean = sm[0].w / max(sn[0], 1.0);
