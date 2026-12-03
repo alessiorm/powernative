@@ -62,6 +62,13 @@ The game builds Mii heads from the console's MiiModel system data, starting at b
 
 ## Found on this game
 
+- **Resolved (Android, 4.0.1):** using the launcher's Pause and Continue at Mario Kart Stadium left three successive captures of the race identical while the FPS overlay still showed 60 fps. With the launcher fix, the host returned to `InFocus` and the race picture advanced on both Turnip T30 and the system Qualcomm driver on AYN Thor. See [Android Continue can leave the game out of focus](../../../docs/reference/services.md#android-continue-can-leave-the-game-out-of-focus).
+
+- [A library applet overflows the guest thread's stack](../../../docs/reference/services.md#a-library-applet-overflows-the-guest-threads-stack).
+- [A RomFS mod adds shaders absent from the game library](../../../docs/reference/shaders.md#a-romfs-mod-adds-shaders-absent-from-the-game-library).
+
+- **Resolved:** Prepare stopped during Finding shaders on the Android 4.0.1 pack. [Virtual archive members and the shader scan cache](../../../docs/reference/packing.md#finding-shaders-stops-when-a-virtual-archive-member-has-no-file-record).
+
 - [Other versions' pixel shaders return during Android translation](../../../docs/reference/shaders.md#other-versions-pixel-shaders-return-during-android-translation): Prepare stopped at 18 % on a one-version dump.
 - **Display sleep during controller play on the Mac (resolved, player-confirmed):** [Mac display sleep during controller play](../../../docs/reference/services.md#mac-display-sleep-during-controller-play).
 - **Resolved in the sanitizer audit:** [Unaligned command headers during layout probing](../../../docs/reference/audio.md#unaligned-command-headers-during-layout-probing), reproduced with the SDK 4 command-list fixture.
