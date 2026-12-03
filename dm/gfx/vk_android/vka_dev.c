@@ -1305,7 +1305,16 @@ int vka_abc_on(void) {
         g_abc_init = 1;
         g_bc_kick = (pfn_bc_kick)vk.vkGetDeviceProcAddr(V.dev, "vkPvrplacedBcKickDM");
         g_bc_busy = (pfn_bc_busy)vk.vkGetDeviceProcAddr(V.dev, "vkPvrplacedBcBusyDM");
-        if (VKA_ENV("DM_VK_ASYNC_BC", 0) > 0) VLOG("async bc: %s", g_bc_kick && g_bc_busy ? "the shim decodes in the background (pvrplaced v47)" : "off, the driver has no vkPvrplacedBcKickDM (pvrplaced v47)");
+        const char *how = "vkGetDeviceProcAddr";
+        // libvulkan.so may answer names outside its vk.xml with NULL before the driver sees them: pvrplaced v48 also leaves the two addresses in PVRPLACED_BC_OPS,
+        // "<pid>:<kick>:<busy>" (hex), taken only when the pid is this process's (the environment is inherited by child processes)
+        const char *ops = getenv("PVRPLACED_BC_OPS"); unsigned pid = 0; unsigned long long k = 0, b = 0;
+        if ((!g_bc_kick || !g_bc_busy) && ops && sscanf(ops, "%x:%llx:%llx", &pid, &k, &b) == 3 && pid == (unsigned)getpid() && k && b) {
+            g_bc_kick = (pfn_bc_kick)(uintptr_t)k; g_bc_busy = (pfn_bc_busy)(uintptr_t)b; how = "PVRPLACED_BC_OPS"; }
+        if (VKA_ENV("DM_VK_ASYNC_BC", 0) > 0) {
+            if (g_bc_kick && g_bc_busy) VLOG("async bc: the shim decodes in the background (pvrplaced, found through %s)", how);
+            else VLOG("async bc: off, the driver has no vkPvrplacedBcKickDM (vkGetDeviceProcAddr NULL; PVRPLACED_BC_OPS %s: needs pvrplaced v48)", !ops ? "not set" : pid && pid != (unsigned)getpid() ? "of another process" : "unreadable");
+        }
     }
     return g_bc_kick && g_bc_busy && VKA_ENV("DM_VK_ASYNC_BC", 0) > 0 && !vka_hung();
 }
