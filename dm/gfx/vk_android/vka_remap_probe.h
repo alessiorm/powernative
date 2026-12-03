@@ -6,15 +6,20 @@
 #include <sys/mman.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <unistd.h>
 
-// Gives back the address reservation [res, res + len) of a test map. When the driver placed memory at [at, at + n) inside it, its unmap (without
-// VK_MEMORY_UNMAP_RESERVE_BIT_EXT) or vkFreeMemory took that part down, and another thread's mmap(NULL) may have been given the hole since: only the parts around it
-// are ours to unmap. n = 0: nothing was placed, the whole reservation is unmapped
+// Gives back the address reservation [res, res + len) of a test map. [at, at + n) is the span handed to the driver as the placed address: from the vkMapMemory2KHR call
+// on it is not the probe's, whatever the call returned. After a placed map the driver's unmap (without VK_MEMORY_UNMAP_RESERVE_BIT_EXT) or vkFreeMemory takes it down; a
+// failed map can have taken it down already (the kernel can drop the old mapping before a MAP_FIXED that then fails). Either way another thread's mmap(NULL) may have been
+// given the hole since, so only the parts of the reservation around the span (rounded out to pages) are unmapped. n = 0: nothing was handed to the driver, the whole
+// reservation is unmapped. (When the driver never touched the span, its PROT_NONE pages stay reserved: one test map's size, once.)
 static inline void vka_probe_unreserve(void *res, size_t len, uintptr_t at, size_t n) {
     uintptr_t lo = (uintptr_t)res, hi = lo + len;
-    if (!n || at < lo || at + n > hi) { munmap(res, len); return; }
-    if (at > lo) munmap(res, at - lo);
-    if (at + n < hi) munmap((void *)(at + n), hi - at - n);
+    if (!n || at >= hi || at + n <= lo) { munmap(res, len); return; }
+    long ps = sysconf(_SC_PAGESIZE); uintptr_t pg = ps > 0 ? (uintptr_t)ps : 4096;
+    uintptr_t s = at & ~(pg - 1), e = (at + n + pg - 1) & ~(pg - 1);
+    if (s > lo) munmap(res, s - lo);
+    if (e < hi) munmap((void *)e, hi - e);
 }
 
 // 1 when a buffer with the guest usage, in memory type type, keeps its bytes through an ordinary map, a placed remap at an aligned reserved address, the placed unmap
@@ -43,10 +48,10 @@ static int vka_guest_remap_probe(vka_fns *f, VkDevice dev, uint32_t type, int bd
     uintptr_t a = (uintptr_t)reservation; at = a + (align - a % align) % align;
     VkMemoryMapPlacedInfoEXT pi = {VK_STRUCTURE_TYPE_MEMORY_MAP_PLACED_INFO_EXT, .pPlacedAddress = (void *)at};
     VkMemoryMapInfoKHR mi = {VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR, .pNext = &pi, .flags = VK_MEMORY_MAP_PLACED_BIT_EXT, .memory = mem, .size = VK_WHOLE_SIZE};
+    given = (size_t)mr.size;   // (handed to the driver: not the probe's from the call on, whether it succeeds or fails)
     phase = "placed remap"; if ((r = f->vkMapMemory2KHR(dev, &mi, &mapped))) goto done;
     placed = 1;
     phase = "exact address"; if (mapped != (void *)at) goto done;
-    given = (size_t)mr.size;   // (the driver's from here on: its unmap takes the range down)
     w = mapped;
     phase = "preserved bytes"; if (w[0] != 0x5eed1234 || w[last] != 0xc0ffee00) goto done;
     w[0] = 0xc0ffee00; w[last] = 0x5eed1234;
