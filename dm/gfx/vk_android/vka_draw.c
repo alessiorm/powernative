@@ -33,14 +33,23 @@ uint64_t vka_frame(void);
 static int g_prof_all, g_prof_every;   // DM_VK_PROF: every draw timed; the pace line's sample (DM_VK_PACE_PROF): one draw in g_prof_every
 static int g_vin_skip = 1;             // DM_VK_VIN_SKIP (vin_build_kept)
 static int g_inst_on;   // DM_VK_INSTANCE (the instanced runs below)
-// The instanced runs' per-instance table is vertex input location INST_LOC at binding INST_BIND (below): valid only on a device whose maxVertexInputAttributes and
+// The instanced runs' per-instance table is vertex input location 30 at binding 31 (below): valid only on a device whose maxVertexInputAttributes and
 // maxVertexInputBindings are above them (Vulkan guarantees 16; Turnip and Qualcomm's driver report 32). Past a limit the driver's behaviour is undefined: DM_VK_INSTANCE
 // on a Mali (PanVK) and a PowerVR phone stopped the game with SIGSEGV at the first instanced draw (#59, #228, #321: sig=11 addr=0x40c, the same place in each)
+// A device below 31 / 32 (PowerVR, driver 26.1: 16 and 16) takes the table at its last location and binding instead (g_iloc / g_ibind, DM_VK_INST_LOW, read once;
+// default on there): a shader that already uses that location is refused by vka_spv_instance, a draw whose streams use that binding starts no run.
+// The counting mode (=2) records nothing new and runs on every device
+static uint32_t g_iloc = 30, g_ibind = 31;
 static int inst_device_ok(void) {
     static int v = -1;
     if (v < 0) {
-        v = V.props.limits.maxVertexInputAttributes > 30 && V.max_vin_bindings > 31;
-        if (!v && VKA_ENV("DM_VK_INSTANCE", 0)) VRED("instanced draws are off: the device allows %u vertex input attributes and %u bindings, the runs need 31 and 32 (DM_VK_INSTANCE)", V.props.limits.maxVertexInputAttributes, V.max_vin_bindings);
+        uint32_t ma = V.props.limits.maxVertexInputAttributes, mb = V.max_vin_bindings;
+        v = ma > 30 && mb > 31;
+        if (!v && ma >= 16 && mb >= 16 && VKA_ENV("DM_VK_INST_LOW", 1)) { g_iloc = ma - 1 < 30 ? ma - 1 : 30; g_ibind = mb - 1 < 31 ? mb - 1 : 31; v = 1; }
+        if (VKA_ENV("DM_VK_INSTANCE", 0)) {
+            if (v) VLOG("instanced runs: the table at vertex input location %u, binding %u (device: %u attributes, %u bindings)", g_iloc, g_ibind, ma, mb);
+            else VRED("instanced draws are off: the device allows %u vertex input attributes and %u bindings, the runs need 31 and 32 (DM_VK_INSTANCE)", ma, mb);
+        }
     }
     return v;
 }
@@ -201,7 +210,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     rp_miss_reset();
     { void vka_mem_rec_thread(void); vka_mem_rec_thread(); }   // the address lookups' cache outside TLS for the recording thread (vka_mem.c)
     drv_memo_reset();   // the last submission's scratch spans go with its fence
-    g_prof_all = VKA_ENV("DM_VK_PROF", 0) != 0; g_prof = g_prof_all; g_prof_every = VKA_ENV("DM_VK_PACE_LOG", 5000) > 0 ? VKA_ENV("DM_VK_PACE_PROF", 16) : 0; g_dyn_filter = VKA_ENV("DM_VK_DYN_FILTER", 1); g_pass_keep = VKA_ENV("DM_VK_PASS_KEEP", 1); g_vb_filter = VKA_ENV("DM_VK_VB_FILTER", 1); g_inst_on = inst_device_ok() ? VKA_ENV("DM_VK_INSTANCE", 0) : 0;   // live: from this submission (2: count runs only, see below)
+    g_prof_all = VKA_ENV("DM_VK_PROF", 0) != 0; g_prof = g_prof_all; g_prof_every = VKA_ENV("DM_VK_PACE_LOG", 5000) > 0 ? VKA_ENV("DM_VK_PACE_PROF", 16) : 0; g_dyn_filter = VKA_ENV("DM_VK_DYN_FILTER", 1); g_pass_keep = VKA_ENV("DM_VK_PASS_KEEP", 1); g_vb_filter = VKA_ENV("DM_VK_VB_FILTER", 1); g_inst_on = VKA_ENV("DM_VK_INSTANCE", 0) == 2 ? 2 : inst_device_ok() ? VKA_ENV("DM_VK_INSTANCE", 0) : 0;   // live: from this submission (2: count runs only, see below)
     g_early_out = VKA_ENV("DM_VK_WK_EARLYOUT", 1) != 0;
     g_vin_skip = VKA_ENV("DM_VK_VIN_SKIP", 1);
     g_vattr_clear = VKA_ENV("DM_VK_VATTR_CLEAR", 1);
@@ -3715,6 +3724,7 @@ static int resolve(const prog_t *p, int st, vka_shader **out, unsigned *bad) {
 // default buffer (vka_vdef.h, at binding VI.zb with stride 0): (0, 0, 0, 1.0) as raw words when the attribute is absent, zeros when its format is not mapped.
 // With VK_EXT_vertex_input_dynamic_state the descriptions are set per draw, else they go into the pipeline key
 static struct { VkVertexInputBindingDescription2EXT b[33]; VkVertexInputAttributeDescription2EXT a[32]; uint32_t nb, na, used, zb; int zero; } VI;
+static int vi_has_loc(uint32_t loc) { for (uint32_t i = 0; i < VI.na; i++) if (VI.a[i].location == loc) return 1; return 0; }
 static uint32_t g_vi_ser;   // raised at each vin_build: VI may have changed
 static void vin_build(const vka_dstate *d, const vka_shader *vs, vka_gkey *k) {
     VI.nb = VI.na = VI.used = 0; VI.zero = 0; g_vi_ser++;
@@ -3775,7 +3785,8 @@ static int vb_snap(uint64_t addr, uint64_t sz, VkBuffer *b, VkDeviceSize *o) {
     g_vb_snaps++; g_vb_snap_bytes += sz; cache[h].addr = addr; cache[h].sz = sz; cache[h].seq = seq; cache[h].sub = sub; cache[h].s = s;
     *b = s.buf; *o = s.off; return 1;
 }
-static struct { int valid, vin_stale; VkBuffer b[33]; VkDeviceSize o[33], sz[33]; uint32_t vnb, vna; VkVertexInputBindingDescription2EXT vb[33]; VkVertexInputAttributeDescription2EXT va[32]; } VB;
+static uint64_t g_vin_set, g_vin_set_rb, g_ib_binds, g_ib_same;   // vertex input sets (of them only for a pipeline bind), index buffer binds of direct draws (of them into the bound buffer)
+static struct { int valid, vin_stale, vin_lost; VkBuffer b[33]; VkDeviceSize o[33], sz[33]; uint32_t vnb, vna; VkVertexInputBindingDescription2EXT vb[33]; VkVertexInputAttributeDescription2EXT va[32]; } VB;
 static void vb_set(uint32_t slot, VkBuffer b, VkDeviceSize o, VkDeviceSize sz, uint32_t *n0, uint32_t *nn, VkBuffer *rb, VkDeviceSize *ro, VkDeviceSize *rs) {
     if (slot >= 33) return;
     if (VB.valid && g_vb_filter && VB.b[slot] == b && VB.o[slot] == o && VB.sz[slot] == sz) return;
@@ -3788,10 +3799,14 @@ static void vin_bind(const vka_dstate *d) {
     if (!VB.valid) memset(&VB, 0, sizeof VB);
     // The vertex input state too only when it changed (it was set every draw: up to 65 descriptions copied into the encoder's ring and the driver), and again after
     // every pipeline bind: Vulkan keeps dynamic vertex input across vkCmdBindPipeline, but drivers have lost it there before (hardening; the buffers stay filtered)
+    // DM_VK_VIN_REBIND=0 (live; default 1): Vulkan's rule instead, an unchanged state is not set again after a pipeline bind (all graphics pipelines here have vertex
+    // input dynamic); after a mesh pipeline (no vertex input state at all) it is set again either way. Counted either way: g_vin_set, g_vin_set_rb (the pace line)
     if (V.vin_dyn) {
-        int same = VB.valid && !VB.vin_stale && g_vb_filter && VB.vnb == VI.nb && VB.vna == VI.na && !memcmp(VB.vb, VI.b, VI.nb * sizeof *VI.b) && !memcmp(VB.va, VI.a, VI.na * sizeof *VI.a);
-        if (!same) { vk.vkCmdSetVertexInputEXT(g_cb, VI.nb, VI.b, VI.na, VI.a); VB.vnb = VI.nb; VB.vna = VI.na; memcpy(VB.vb, VI.b, VI.nb * sizeof *VI.b); memcpy(VB.va, VI.a, VI.na * sizeof *VI.a); }
-        VB.vin_stale = 0;
+        int eq = VB.valid && g_vb_filter && VB.vnb == VI.nb && VB.vna == VI.na && !memcmp(VB.vb, VI.b, VI.nb * sizeof *VI.b) && !memcmp(VB.va, VI.a, VI.na * sizeof *VI.a);
+        int same = eq && (!VB.vin_stale || (!VKA_ENV("DM_VK_VIN_REBIND", 1) && !VB.vin_lost));
+        if (!same) { vk.vkCmdSetVertexInputEXT(g_cb, VI.nb, VI.b, VI.na, VI.a); VB.vnb = VI.nb; VB.vna = VI.na; memcpy(VB.vb, VI.b, VI.nb * sizeof *VI.b); memcpy(VB.va, VI.a, VI.na * sizeof *VI.a);
+                     g_vin_set++; if (eq) g_vin_set_rb++; }
+        VB.vin_stale = 0; VB.vin_lost = 0;
     }
     VkBuffer rb[33]; VkDeviceSize ro[33], rs[33]; uint32_t n0 = 0, nn = 0;
     for (uint32_t st = 0; st < 16; st++) if (VI.used >> st & 1) {   // each stream at its address, as far as it is bound and placed
@@ -3824,7 +3839,7 @@ static void vin_build_kept(const vka_dstate *d, const vka_shader *vs, vka_gkey *
 }
 static void vin_bind_kept(const vka_dstate *d) {
     uint64_t mg = vka_mem_gen();
-    if (g_vin_skip && V.vin_dyn && g_vb_filter && VB.valid && !VB.vin_stale && VBC.valid && VBC.ser == g_vi_ser && VBC.s_vbuf == d->s_vbuf && VBC.mg == mg) { g_vb_kept++; return; }
+    if (g_vin_skip && V.vin_dyn && g_vb_filter && VB.valid && (!VB.vin_stale || (!VKA_ENV("DM_VK_VIN_REBIND", 1) && !VB.vin_lost)) && VBC.valid && VBC.ser == g_vi_ser && VBC.s_vbuf == d->s_vbuf && VBC.mg == mg) { g_vb_kept++; return; }
     vin_bind(d); g_vb_bound++;
     VBC.valid = 1; VBC.ser = g_vi_ser; VBC.s_vbuf = d->s_vbuf; VBC.mg = mg;
 }
@@ -3873,8 +3888,7 @@ void vka_dyn_invalidate(void) { DY.valid = 0; VB.valid = 0; VBC.valid = 0; IB.va
 // submission. A draw joins only when nothing was recorded since the run's last one (the encoder's call count): anything else closes the run and the draw is drawn alone.
 // Variants are rewritten from the library's SPIR-V when a run first asks for them; a pair without both is never instanced. DM_VK_INSTANCE=1 turns the runs on (live; off by default)
 uint64_t vka_enc_total(void); int vka_enc_on(void);
-enum { INST_LOC = 30, INST_BIND = 31, INST_CAP = 256 };
-_Static_assert(INST_LOC == 30 && INST_BIND == 31, "inst_device_ok checks the device limits against these");
+enum { INST_CAP = 256 };   // (the table's location and binding: g_iloc / g_ibind, inst_device_ok)
 typedef struct { uint32_t binding, type; uint64_t a, b, c; } ikw;   // a write as compared: buffer, offset, range / sampler, view, layout
 typedef struct {
     int valid; VkPipeline p; VkBuffer ib; VkDeviceSize io; VkIndexType it; uint32_t cnt; int32_t bv; uint64_t mark;
@@ -3947,7 +3961,7 @@ static vka_shader *inst_variant_make(vka_shader *s, uint32_t binding) {
     if (ncache == 128) return NULL;
     vka_shader *v = NULL;
     {   // made from the library's SPIR-V (vka_spv_instance)
-        VkShaderModule m = vka_shader_inst_module(s, binding, 30);
+        VkShaderModule m = vka_shader_inst_module(s, binding, g_iloc);
         if (m && (v = calloc(1, sizeof *v))) {
             *v = *s; memset(v->mods, 0, sizeof v->mods); v->mods[DMSH_VK_MOD_BASE] = m; v->vin = v->fout = NULL; v->gs_claim = VK_NULL_HANDLE; v->key = s->key ^ VKA_INST_KEY_XOR; v->inst_bind = binding + 1;
             static _Atomic int nm; if (atomic_fetch_add(&nm, 1) < 32) VLOG("instanced runs: variant of %016llx (binding %u) made", (unsigned long long)s->key, binding);
@@ -4114,6 +4128,9 @@ void vka_draw_pace(char *b, size_t n, double *draw_us) {
     }
     if (o < n) o += (size_t)snprintf(b + o, n - o, "%svertex input kept %.0f %% (DM_VK_VIN_SKIP), vertex buffers kept %.0f %%, driver segments %.0f %% by their inputs (DM_VK_DRV_STAMP) of %.0f %% bound again",
                                       o ? "; " : "", vk + vb ? 100.0 * vk / (double)(vk + vb) : 0.0, bk + bb ? 100.0 * bk / (double)(bk + bb) : 0.0, dh ? 100.0 * ds / (double)dh : 0.0, dh + dm ? 100.0 * dh / (double)(dh + dm) : 0.0);
+    { static uint64_t s0, r0, i0, j0; uint64_t vs = g_vin_set - s0, vr = g_vin_set_rb - r0, ib_ = g_ib_binds - i0, is = g_ib_same - j0; s0 = g_vin_set; r0 = g_vin_set_rb; i0 = g_ib_binds; j0 = g_ib_same;
+      if (vk + vb && o < n) o += (size_t)snprintf(b + o, n - o, "; vertex input set at %.0f %% of the draws, %.0f %% only for a pipeline bind (DM_VK_VIN_REBIND=%d); index buffer bound at %.0f %%, %.0f %% into the bound buffer (DM_VK_IB_FIRST=%d)",
+                                                  100.0 * vs / (double)(vk + vb), 100.0 * vr / (double)(vk + vb), VKA_ENV("DM_VK_VIN_REBIND", 1), 100.0 * ib_ / (double)(vk + vb), 100.0 * is / (double)(vk + vb), VKA_ENV("DM_VK_IB_FIRST", 0)); }
     if ((eoh || eom) && o < n)
         o += (size_t)snprintf(b + o, n - o, "; early-out %.1f%% (%llu/%llu)", 100.0 * (double)eoh / (double)(eoh + eom), (unsigned long long)eoh, (unsigned long long)(eoh + eom));
         { static uint64_t h0, m0; uint64_t h = g_wc_hit - h0, m = g_wc_miss - m0; h0 = g_wc_hit; m0 = g_wc_miss;
@@ -5062,7 +5079,7 @@ eo_after_tex_masks:;
     int ijoin = icand && RUN.open && p == RUN.base.p && DY.valid && DY.pipe == RUN.ipipe && vka_enc_total() == RUN.mark && inst_same_draw(&RUN.base, i_ib, i_io, i_it, di, d);
     if (!ijoin) {
         if (RUN.open) inst_close();
-        if (!DY.valid || !g_dyn_filter || DY.pipe != p) { vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); DY.pipe = p; VB.vin_stale = 1; dy_forget_ds(); }
+        if (!DY.valid || !g_dyn_filter || DY.pipe != p) { vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); DY.pipe = p; VB.vin_stale = 1; if (mesh) VB.vin_lost = 1; dy_forget_ds(); }
     }
     if (vka_nan_on()) vka_nan_draw(mesh ? sh[7]->key : sh[0]->key, fs ? fs->key : 0);
     PT(5);
@@ -5081,8 +5098,8 @@ eo_after_tex_masks:;
             }
         } else {   // a run from the last draw drawn alone: the same draw with the object block moved
             istart = !g_dry_pool && p == g_ia.p && DY.pipe == p && vka_enc_total() == g_ia.mark && inst_same_draw(&g_ia, i_ib, i_io, i_it, di, d)
-                     && inst_cmp(&g_ia, &i_wv, &i_wp, &i_d, 0) == 2 && !(VI.zero && VI.zb == INST_BIND) && VI.nb < 33 && VI.na < 32;
-            // DM_VK_INSTANCE=2 counts instead: no variant and no instanced pipeline (=1 crashes PowerVR's driver in VertexInputCompileState::CompileUF), every draw drawn
+                     && inst_cmp(&g_ia, &i_wv, &i_wp, &i_d, 0) == 2 && !(VI.zero && VI.zb == g_ibind) && !(g_ibind < 16 && (VI.used >> g_ibind & 1)) && !vi_has_loc(g_iloc) && VI.nb < 33 && VI.na < 32;
+            // DM_VK_INSTANCE=2 counts instead: no variant and no instanced pipeline (=1 crashed PowerVR's driver in VertexInputCompileState::CompileUF with the table at location 30 / binding 31, past its limits of 16: now g_iloc / g_ibind), every draw drawn
             // alone. A draw that could start a run from the last one counts as joining it; the chain goes on while the block moves forward (compared with the last draw,
             // not the run's first, and without the 64 KB window or a dynamic state set later: an upper bound on what =1 joins)
             if (g_inst_on == 2) { if (istart && i_d >= 0 && !(i_d & 15)) { g_cnt_join = 1; if (g_cnt_prev) g_inst_joined++; else g_inst_runs++; } istart = 0; }
@@ -5124,12 +5141,12 @@ eo_after_tex_masks:;
     }
     PT(6);
     if (!mesh && !ijoin) {
-        if (istart) {   // the run's table as an instance-rate input at INST_LOC
-            VI.b[VI.nb++] = (VkVertexInputBindingDescription2EXT){VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT, NULL, INST_BIND, 4, VK_VERTEX_INPUT_RATE_INSTANCE, 1};
-            VI.a[VI.na++] = (VkVertexInputAttributeDescription2EXT){VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT, NULL, INST_LOC, INST_BIND, VK_FORMAT_R32_UINT, 0};
+        if (istart) {   // the run's table as an instance-rate input at g_iloc
+            VI.b[VI.nb++] = (VkVertexInputBindingDescription2EXT){VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT, NULL, g_ibind, 4, VK_VERTEX_INPUT_RATE_INSTANCE, 1};
+            VI.a[VI.na++] = (VkVertexInputAttributeDescription2EXT){VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT, NULL, g_iloc, g_ibind, VK_FORMAT_R32_UINT, 0};
             vin_bind(d); VBC.valid = 0;
             VI.nb--; VI.na--;
-            VkDeviceSize tsz = 4 * INST_CAP; vk.vkCmdBindVertexBuffers2(g_cb, INST_BIND, 1, &i_ta.buf, &i_ta.off, &tsz, NULL);
+            VkDeviceSize tsz = 4 * INST_CAP; vk.vkCmdBindVertexBuffers2(g_cb, g_ibind, 1, &i_ta.buf, &i_ta.off, &tsz, NULL);
         } else vin_bind_kept(d);
     }
 
@@ -5335,7 +5352,13 @@ eo_after_tex_masks:;
                 g_draws++; PT(8); return;
             }
         }
-        ib_bind(ib, io, it);
+        // DM_VK_IB_FIRST=1 (live; default 0): a direct draw whose indices lie in the bound index buffer past its offset, at a multiple of the index size, keeps the binding
+        // and starts at firstIndex instead of binding the buffer again at its own offset. How often that would apply is counted either way (the pace line)
+        uint32_t fidx = 0;
+        int ib_in = !ind && !istart && IB.valid && g_vb_filter && IB.b == ib && IB.t == it && io >= IB.o && (io - IB.o) % isz == 0 && (io - IB.o) / isz < 0x40000000u;
+        if (!ind && !istart && !(IB.valid && g_vb_filter && IB.b == ib && IB.o == io && IB.t == it)) { g_ib_binds++; g_ib_same += ib_in; }
+        if (ib_in && VKA_ENV("DM_VK_IB_FIRST", 0)) fidx = (uint32_t)((io - IB.o) / isz);
+        else ib_bind(ib, io, it);
         if (ind) { VkBuffer b, cb; VkDeviceSize o, co; if (ind_peek(sh, ind, mdi, mdi_n, mdi_st, 1)) { g_skipped++; return; }
                    if (mdi_n) { if (mdi_ranges(ind, mdi, mdi_n, mdi_st, 20, &b, &o, &cb, &co)) { ind_snap(ind, (uint64_t)(mdi_n - 1) * mdi_st + 20, &b, &o); ind_snap(mdi, 4, &cb, &co); vk.vkCmdDrawIndexedIndirectCount(g_cb, b, o, cb, co, mdi_n, mdi_st); } else mdi_cpu(1, ind, mdi, mdi_n, mdi_st); }
                    else { if (!vka_addr(ind, 20, &b, &o, NULL) || (o & 3)) SKIPD(VKS_GUESTMEM, "indirect draw arguments at %#llx are not in placed guest RAM: skipped", (unsigned long long)ind);
@@ -5344,7 +5367,7 @@ eo_after_tex_masks:;
             RUN.args[0] = (uint32_t)di->count; RUN.args[1] = 1; RUN.args[2] = 0; RUN.args[3] = (uint32_t)di->base_vertex; RUN.args[4] = 0;
             vk.vkCmdDrawIndexedIndirect(g_cb, i_aa.buf, i_aa.off, 1, 20); RUN.mark = vka_enc_total(); g_inst_runs++;
             inst_fast_arm(d, rt, has_rt, sc, has_sc, di, 1);
-        } else vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, 0, di->base_vertex, binst);
+        } else vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, fidx, di->base_vertex, binst);
     }
     g_draws++; g_cnt_prev = g_cnt_join; g_cnt_join = 0;
     if (icand && !istart && !RUN.open) { if (inst_snap(&g_ia, p, i_ib, i_io, i_it, di, d)) g_ia.mark = vka_enc_total(); } else g_ia.valid = 0;   // a run may start from this draw
