@@ -235,6 +235,7 @@ static void sdiag_tick(uint64_t f) {
 }
 void mtl_set_frame(uint64_t f) {
     g_frame = f; vka_ctl_frame(f);
+    if (atomic_load_explicit(&vka_abc_live, memory_order_relaxed)) vka_tex_abc_frame();   // DM_VK_ASYNC_BC: swap only here
     sdiag_tick(f);
     { if (atomic_load_explicit(&vka_synclog_n, memory_order_relaxed) > 0) VLOG("sync frame %llu begins at %.2f ms", (unsigned long long)f, (now_ns() % 1000000000000ull) / 1e6); }
     skipwarn_frame(f);

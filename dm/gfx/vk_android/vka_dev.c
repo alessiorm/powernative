@@ -1074,7 +1074,7 @@ static void *completion_main(void *arg) {
 // open upload batch (class 1, while vka_scr_up is set on the calling thread: the blocks retire at the batch's value on the upload timeline, vka_up_flush). A block goes
 // back to use once that value is reached
 typedef struct sblk { struct sblk *next; VkBuffer buf; VkDeviceMemory mem; uint8_t *ptr; VkDeviceSize size, used; uint64_t fence, t, gen; int up; } sblk;   // t: when it was last retired; gen: this use (from 1, unique)
-static sblk *g_open[2], *g_busy; static uint64_t g_sgen;
+static sblk *g_open[3], *g_busy; static uint64_t g_sgen;   // g_open[2]: the open async BC batch (DM_VK_ASYNC_BC, below)
 static _Atomic uint64_t g_scratch_bytes; static _Atomic uint32_t g_scratch_n;
 static pthread_mutex_t g_smu = PTHREAD_MUTEX_INITIALIZER;
 _Thread_local int vka_scr_up;
@@ -1128,7 +1128,7 @@ static void sblk_trim(uint64_t done, uint64_t udone) {
 }
 int vka_scratch(VkDeviceSize n, VkDeviceSize align, vka_span *out) {
     if (!align) align = 16;
-    int c = vka_scr_up ? 1 : 0;
+    int c = vka_scr_up == 2 ? 2 : vka_scr_up ? 1 : 0;
     pthread_mutex_lock(&g_smu);
     sblk *b = g_open[c];
     VkDeviceSize o = b ? (b->used + align - 1) / align * align : 0;
@@ -1143,7 +1143,7 @@ int vka_scratch(VkDeviceSize n, VkDeviceSize align, vka_span *out) {
         b->used = 0; b->up = c; b->gen = ++g_sgen; b->next = g_open[c]; g_open[c] = b; o = 0;
     }
     b->used = o + n; *out = (vka_span){b->buf, b->ptr + o, o, b->gen};
-    if (c) g_ubytes += n;
+    if (c == 1) g_ubytes += n;
     pthread_mutex_unlock(&g_smu);
     return 1;
 }
@@ -1284,6 +1284,100 @@ void vka_up_throttle(void) {
     }
 }
 void vka_up_stats(uint64_t *batches, uint64_t *waits, double *wait_ms) { if (batches) *batches = g_n_ubatch; if (waits) *waits = g_n_uwait; if (wait_ms) *wait_ms = g_uwait_ns / 1e6; }
+
+// ---------- Async BC6H/BC7 first uploads (DM_VK_ASYNC_BC) ----------
+// With the PowerVR placed-memory shim (bcdec/pvrplaced v47) BC6H/BC7 images are RGBA images, and the shim decodes each copy into them on the CPU inside vkQueueSubmit
+// (my_submit -> BcPool::decode, waiting for its threads): the upload batch's submission (vka_up_flush) is on the replay thread, so a scene change's new BC textures
+// held the recording for the whole decode (Ocarina's village entry, 03.12.: replay recording 109-196 ms, the shim's pool threads 49-104 ms each in those frames).
+// DM_VK_ASYNC_BC=1 (live, default 0 = as before): vka_tex.c records a large BC texture's first content into a batch of its own (scratch class 2) and clears the image
+// grey in the upload batch meanwhile. At the next frame start (vka_abc_pump) the batch is ended and handed to the shim's decode thread (vkPvrplacedBcKickDM); at a
+// later frame start, once the shim says it is decoded (vkPvrplacedBcBusyDM) or after DM_VK_ASYNC_BC_MS (live, default 250), it goes to the queue, oldest first. Its
+// submission comes after the frame's earlier ones and begins with a full barrier: a frame sees all grey or all content. No free slot, no shim: the upload as before
+typedef int (VKAPI_PTR *pfn_bc_kick)(VkCommandBuffer, int);
+typedef int (VKAPI_PTR *pfn_bc_busy)(VkCommandBuffer);
+static pfn_bc_kick g_bc_kick; static pfn_bc_busy g_bc_busy; static int g_abc_init;
+enum { NABC = 6 };
+static struct { VkCommandBuffer cb; VkFence fence; int state; uint64_t t, seq; sblk *blocks; void **ims; int n, cap; } g_ab[NABC];   // state 0 free, 1 open, 2 decoding, 3 queued
+static VkCommandPool g_apool; static int g_ao = -1; static uint64_t g_aseq;
+_Atomic int vka_abc_live;   // batches not free (the frame start pumps only then)
+int vka_abc_on(void) {
+    if (!g_abc_init) {
+        g_abc_init = 1;
+        g_bc_kick = (pfn_bc_kick)vk.vkGetDeviceProcAddr(V.dev, "vkPvrplacedBcKickDM");
+        g_bc_busy = (pfn_bc_busy)vk.vkGetDeviceProcAddr(V.dev, "vkPvrplacedBcBusyDM");
+        if (VKA_ENV("DM_VK_ASYNC_BC", 0) > 0) VLOG("async bc: %s", g_bc_kick && g_bc_busy ? "the shim decodes in the background (pvrplaced v47)" : "off, the driver has no vkPvrplacedBcKickDM (pvrplaced v47)");
+    }
+    return g_bc_kick && g_bc_busy && VKA_ENV("DM_VK_ASYNC_BC", 0) > 0 && !vka_hung();
+}
+static void ab_free(int k) {   // its staging back to the idle blocks (the GPU is done with it, or it never went)
+    pthread_mutex_lock(&g_smu);
+    uint64_t t = now_ns();
+    while (g_ab[k].blocks) { sblk *b = g_ab[k].blocks; g_ab[k].blocks = b->next; b->up = 0; b->fence = 0; b->t = t; b->next = g_busy; g_busy = b; }
+    pthread_mutex_unlock(&g_smu);
+    g_ab[k].state = 0; g_ab[k].n = 0; atomic_fetch_sub(&vka_abc_live, 1);
+}
+VkCommandBuffer vka_abc_begin(void) {   // the open async batch (begun when none); NULL = none free: upload as before. Caller holds g_tmu
+    if (g_ao >= 0) { vka_scr_up = 2; return g_ab[g_ao].cb; }
+    if (!g_apool) {
+        static int failed; if (failed) return VK_NULL_HANDLE;
+        VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = V.qf};
+        VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+        VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        VkCommandPool p = VK_NULL_HANDLE; int ok = !vk.vkCreateCommandPool(V.dev, &pi, NULL, &p);
+        for (int i = 0; ok && i < NABC; i++) { ai.commandPool = p; ok = !vk.vkAllocateCommandBuffers(V.dev, &ai, &g_ab[i].cb) && !vk.vkCreateFence(V.dev, &fi, NULL, &g_ab[i].fence); }
+        if (!ok) { failed = 1; VRED_ONCE("async bc: batches not set up, uploads as before"); return VK_NULL_HANDLE; }
+        g_apool = p;
+    }
+    int k = -1;
+    for (int i = 0; i < NABC; i++) {
+        if (g_ab[i].state == 3 && vk.vkGetFenceStatus(V.dev, g_ab[i].fence) == VK_SUCCESS) ab_free(i);
+        if (g_ab[i].state == 0 && k < 0) k = i;
+    }
+    if (k < 0) return VK_NULL_HANDLE;
+    VkCommandBuffer cb = g_ab[k].cb;
+    vk.vkResetCommandBuffer(cb, vka_cb_reset_flags());
+    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    if (vk.vkBeginCommandBuffer(cb, &bi)) return VK_NULL_HANDLE;
+    vka_barrier(cb);   // after everything before it on the queue: the grey clear, and the draws that sampled the grey image
+    g_ab[k].state = 1; g_ab[k].n = 0; g_ao = k; atomic_fetch_add(&vka_abc_live, 1);
+    vka_scr_up = 2;
+    return cb;
+}
+void vka_abc_end(void) { vka_scr_up = 0; }
+void vka_abc_add(void *im) {   // an image whose content the open batch holds (handed back to vka_abc_pump's done)
+    int k = g_ao; if (k < 0) return;
+    if (g_ab[k].n == g_ab[k].cap) { int c = g_ab[k].cap ? g_ab[k].cap * 2 : 64; void **n = realloc(g_ab[k].ims, c * sizeof *n); if (!n) return; g_ab[k].ims = n; g_ab[k].cap = c; }
+    g_ab[k].ims[g_ab[k].n++] = im;
+}
+// Caller holds g_tmu. force: every batch to the queue now (the shim then waits in its submit for what is not decoded yet). Returns the batches queued
+int vka_abc_pump(int force, void (*done)(void **ims, int n, int forced)) {
+    if (g_ao >= 0) {   // the open batch: ended and handed to the shim's decode thread
+        int k = g_ao; g_ao = -1; VkCommandBuffer cb = g_ab[k].cb;
+        vka_barrier(cb);   // its copies, for every later submission
+        VkResult r = vk.vkEndCommandBuffer(cb);
+        pthread_mutex_lock(&g_smu); while (g_open[2]) { sblk *b = g_open[2]; g_open[2] = b->next; b->next = g_ab[k].blocks; g_ab[k].blocks = b; } pthread_mutex_unlock(&g_smu);
+        if (r || !g_ab[k].n) { if (done && g_ab[k].n) done(g_ab[k].ims, g_ab[k].n, 1); ab_free(k); }   // (an ended batch that failed: its images keep the grey)
+        else { g_ab[k].state = 2; g_ab[k].t = now_ns(); g_ab[k].seq = ++g_aseq; g_bc_kick(cb, VKA_ENV("DM_VK_ASYNC_BC_LITTLE", 0) > 0); }
+    }
+    double ms = VKA_ENVF("DM_VK_ASYNC_BC_MS", 250.0); int nq = 0;
+    for (;;) {
+        int k = -1; for (int i = 0; i < NABC; i++) if (g_ab[i].state == 2 && (k < 0 || g_ab[i].seq < g_ab[k].seq)) k = i;   // oldest first
+        if (k < 0) break;
+        int late = (now_ns() - g_ab[k].t) / 1e6 >= ms;
+        if (!force && !late && g_bc_busy(g_ab[k].cb)) break;
+        VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &g_ab[k].cb};
+        vk.vkResetFences(V.dev, 1, &g_ab[k].fence);
+        vka_submit_drain();   // (DM_VK_SUBMIT_THREAD) after the frame's submissions queued before it
+        pthread_mutex_lock(&V.qmu);
+        VkResult r = vka_hung() ? VK_ERROR_DEVICE_LOST : vk.vkQueueSubmit(V.q, 1, &si, g_ab[k].fence);
+        pthread_mutex_unlock(&V.qmu);
+        if (done) done(g_ab[k].ims, g_ab[k].n, force || late);
+        if (r) { VRED("async bc batch: %d (its images keep the grey)", r); if (r == VK_ERROR_DEVICE_LOST) vka_device_lost("an async bc batch's submission"); ab_free(k); continue; }
+        g_ab[k].state = 3; g_ab[k].n = 0; nq++;
+    }
+    for (int i = 0; i < NABC; i++) if (g_ab[i].state == 3 && vk.vkGetFenceStatus(V.dev, g_ab[i].fence) == VK_SUCCESS) ab_free(i);
+    return nq;
+}
 #endif
 
 #if defined(__ANDROID__)

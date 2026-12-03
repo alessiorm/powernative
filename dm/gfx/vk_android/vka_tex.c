@@ -401,9 +401,11 @@ static uint64_t g_sup_n, g_sup_ev;   // DM_VK_IMG_SUPERSEDE: GPU-written images 
 static int park_frames(void) { int n = VKA_ENV("DM_VK_IMG_PARK", 0); return n > 0 ? n : 0; }
 static int park_add(vka_img *im) { if (g_npark >= PARK_N) return 0; g_park[g_npark].im = im; g_park[g_npark].frame = vka_frame(); g_npark++; g_park_n++; return 1; }
 static int park_del(vka_img *im) { for (int i = 0; i < g_npark; i++) if (g_park[i].im == im) { g_park[i] = g_park[--g_npark]; return 1; } return 0; }
+static void abc_settle_locked(void);
 static void unref_locked(vka_img *im) {
     atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release); tex_epoch_bump();
     if (--im->refs) return;
+    if (im->abc) { abc_settle_locked(); im->last_fence = vka_fence_last() + 1; }   // DM_VK_ASYNC_BC: its batch to the queue before the image goes
     if (g_park_ok && !im->par && !im->nkids && !im->holds && !im->is_video && park_frames() && park_add(im)) { map_del_im(im); return; }   // (parked: refs 0, still live)
     park_del(im);   // (a parked image let go for good: evicted, its pool dropped, or expired)
     if (g_lrz_prev == im) g_lrz_prev = NULL;   // (vka_lrz_touch)
@@ -2341,13 +2343,56 @@ static int budget_defer_locked(const tex_t *t, const vka_fmt *f, int mode, int *
     *counted = 1; g_bud_made++;
     return 0;
 }
+// DM_VK_ASYNC_BC (vka_dev.c "Async BC6H/BC7 first uploads"): a new BC6H/BC7 texture of at least DM_VK_ASYNC_BC_KB (live, default 256) whose content comes from its
+// storage untracked (ST_FILL), only sampled (no render target, depth, storage image, video, linear, sparse, soft, zero-shared, level child, multisampled) and alone on
+// its storage, is cleared grey (0.5, alpha 0) in the upload batch and filled through the async batch: the shim decodes it on its own thread, the frame does not wait.
+// Any other upload into it, or its release, queues the batch first (abc_settle_locked: the shim then finishes the decode in that submit, as before)
+static uint64_t g_abc_q, g_abc_qb, g_abc_prom, g_abc_forced, g_abc_binds, g_abc_settles, g_abc_log;   // (under g_tmu)
+static int abc_fmt(VkFormat f) { return f == VK_FORMAT_BC6H_UFLOAT_BLOCK || f == VK_FORMAT_BC6H_SFLOAT_BLOCK || f == VK_FORMAT_BC7_UNORM_BLOCK || f == VK_FORMAT_BC7_SRGB_BLOCK; }
+static int abc_want(const vka_img *im, const tex_t *t, int mode, uint32_t base, int soft) {
+    if (mode != ST_FILL || base || soft || !g_first_sampled || !abc_fmt(im->f.vk) || im->f.kind >= 3 || im->samples > 1 || im->is_video || im->rs || im->par || im->m.z || im->vpool ||
+        (t->d.flags & (NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE | NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_COMPRESSIBLE | NVN_TEXTURE_FLAGS_LINEAR |
+                       NVN_TEXTURE_FLAGS_SPARSE | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) || im->bytes < (uint64_t)VKA_ENV("DM_VK_ASYNC_BC_KB", 256) * 1024 || !vka_abc_on()) return 0;
+    int lk; for (vka_img *o = im->mem ? live_first(im->mem, &lk) : NULL; o; o = live_next(o, im->mem, &lk)) if (o != im) return 0;   // (alone on its storage)
+    return 1;
+}
+static void abc_first_use(vka_img *im, const tex_t *t, VkCommandBuffer ucb) {
+    VkCommandBuffer acb = vka_abc_begin();
+    vka_scr_up = 1;   // (vka_abc_begin took this thread's scratch: the upload batch's until the copies below)
+    vka_img_barrier(ucb, im->img, im->aspect, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+    im->inited = 1; im->from_mem = 1; im->mode = ST_FILL;
+    if (!acb) { upload_fill(im, t, ucb); rel_probe(t); g_st_up[ST_FILL]++; if ((ucb = vka_up_cur(ucb))) vka_barrier(ucb); return; }   // (no free batch: as img_first_use)
+    // The shim made it an RGBA image (R8G8B8A8 for BC7, R16G16B16A16_SFLOAT for BC6H), which can be cleared
+    VkClearColorValue grey = {.float32 = {0.5f, 0.5f, 0.5f, 0.0f}};
+    VkImageSubresourceRange rg = {im->aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+    vk.vkCmdClearColorImage(ucb, im->img, VK_IMAGE_LAYOUT_GENERAL, &grey, 1, &rg);
+    vka_barrier(ucb);
+    vka_scr_up = 2;
+    upload_fill(im, t, acb); rel_probe(t); g_st_up[ST_FILL]++;
+    vka_abc_end(); vka_scr_up = 1;   // (back to the upload batch, as the caller left it)
+    im->abc = 1; vka_abc_add(im); g_abc_q++; g_abc_qb += im->bytes;
+}
+static void abc_done(void **ims, int n, int forced) { for (int i = 0; i < n; i++) ((vka_img *)ims[i])->abc = 0; g_abc_prom += n; if (forced) g_abc_forced += n; }
+static void abc_settle_locked(void) { g_abc_settles++; vka_abc_pump(1, abc_done); }
+void vka_tex_abc_frame(void) {
+    pthread_mutex_lock(&g_tmu);
+    vka_abc_pump(!vka_abc_on(), abc_done);   // (switched off live: what is left goes now)
+    uint64_t now = now_ns();
+    if (g_abc_q + g_abc_prom && now - g_abc_log >= 2000000000ull) {
+        g_abc_log = now;
+        VLOG("async bc: queued %llu (%.1f MB), promoted %llu (%llu forced: DM_VK_ASYNC_BC_MS or settles %llu), placeholder binds %llu (2 s)", (unsigned long long)g_abc_q, g_abc_qb / 1e6,
+             (unsigned long long)g_abc_prom, (unsigned long long)g_abc_forced, (unsigned long long)g_abc_settles, (unsigned long long)g_abc_binds);
+        g_abc_q = g_abc_qb = g_abc_prom = g_abc_forced = g_abc_binds = g_abc_settles = 0;
+    }
+    pthread_mutex_unlock(&g_tmu);
+}
 vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
     if (!t || !t->serial || !vka_ok()) return NULL;
     pthread_mutex_lock(&g_tmu);
     smap_ent *e = map_get(t->serial);
     if (e) {
         vka_img *im = e->im;
-        if (im) { im->last_frame = vka_frame(); im->last_fence = vka_fence_last(); }
+        if (im) { im->last_frame = vka_frame(); im->last_fence = vka_fence_last(); if (im->abc) g_abc_binds++; }
         uint64_t vep = im && !im->is_video && im->mem ? dm_codec_video_epoch() : 0;
         if (vep && im->vep != vep) {   // (checked again only after a video pool came or went: "Live images" above)
             uint32_t vs = 0; im->vep = vep;
@@ -2427,7 +2472,8 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
             }
             // Its first content through the upload batch when cb is the replay's (vka_dev.c "Upload batches"): staging that retires on the batch's own completion
             VkCommandBuffer ucb = !ds_here(im, cb) && cb && cb == vka_rp_cb() && vka_up_on() ? vka_up_begin() : VK_NULL_HANDLE;
-            img_first_use(im, t, ucb ? ucb : cb, mode);
+            if (ucb && abc_want(im, t, mode, base, soft)) abc_first_use(im, t, ucb);   // DM_VK_ASYNC_BC: grey now, its content through the async batch
+            else img_first_use(im, t, ucb ? ucb : cb, mode);
             if (ucb) { vka_up_point(vka_up_cur(ucb)); vka_up_end(); }   // (an upload of many pieces, upload_mt, checks the batch budget only here)
             throttle = ucb != VK_NULL_HANDLE;
         }
@@ -2627,7 +2673,9 @@ cut:;
     return 1;
 }
 static int img_own(vka_img *im, VkCommandBuffer cb);
+static void abc_settle_locked(void);
 static void upload(vka_img *im, const tex_t *t, VkCommandBuffer cb) {   // (callers hold g_tmu)
+    if (im->abc && vka_scr_up != 2) abc_settle_locked();   // DM_VK_ASYNC_BC: its first content to the queue before this one
     if (im->m.z) img_own(im, cb);   // a CPU write into a zero-shared image's storage (vka_tex_prepare): memory of its own before the upload
     uint64_t t0 = now_ns(), nb = 0; upload_(im, t, cb, &nb);
     atomic_fetch_add_explicit(&g_up_ns, now_ns() - t0, memory_order_relaxed); atomic_fetch_add_explicit(&g_up_bytes, nb, memory_order_relaxed);
