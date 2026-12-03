@@ -4565,10 +4565,9 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     const prog_t *mtp = mesh ? (d->bst[7] ? d->bst[7] : d->bst[1]) : NULL;   // the counter's program (the mesh program, else the pixel stage's: it holds the mesh shader then)
     if (mesh) mesh_tally(mtp, 0);
     if (mesh) {
-        if (!V.mesh && !V.memu && vka_grass_mesh_on()) {   // DM_OOT_GRASS=2: the skipped foliage draw's task inputs, logged (vka_grass.h)
-            const prog_t *gp = d->bst[7]; vka_shader *gm = NULL, *gt = NULL; unsigned gb = 0;
-            if (d->bst[1] && d->bst[1] != gp && resolve(d->bst[1], 7, &gm, &gb) && (gm || (gb & 1u << 7))) gp = d->bst[1];
-            gb = 0; if (resolve(gp, 6, &gt, &gb) && gt) vka_grass_mesh_note(d, dw, gt);
+        if (!V.mesh && !V.memu && vka_grass_mesh_on()) {   // DM_OOT_GRASS=2: the skipped foliage draw's task inputs, logged (vka_grass.h); class as mesh_tally just cached it
+            uint64_t sr = mtp ? mtp->serial : 0; int h = (int)((sr ^ sr >> 6) & 63);
+            vka_grass_mesh_note(d, dw, sr && g_mcls[h].serial == sr && g_mcls[h].cls == 1);
         }
         if (!V.mesh && !V.memu) SKIPD(VKS_MESH, "mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
         // The program whose task and mesh shaders run: the fragment stage's when it has a mesh shader (a program's stages are bound together), else the one bound at the
