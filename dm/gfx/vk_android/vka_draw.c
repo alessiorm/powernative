@@ -718,8 +718,8 @@ static uint64_t g_ct_n[13], g_ct_seen[13];   // barriers made before each kind o
 // exponential height fog following Link's height, wisps drifting with the wind, an irregular edge at D (DM_VK_NEBEL_EDGE percent of the cut) stuck to the world, beyond
 // it the world's picture (DM_OOT_PANO) or the sky's colour, sun haze and light shafts toward the sun the average's compute finds in the sky (texel 2, world direction);
 // by night the same as a thin moon haze. Implies the day layer's average (DM_VK_DEPTH_FOG_DAY) and, with shafts, the half-size scene copy (DM_VK_DEPTH_FOG_WIND).
-// Look switches, all live: DM_VK_NEBEL_RAYS (shaft strength, default 0.9), _DAY / _NIGHT (opacity cap, percent, 62 / 42), _EDGE_NOISE (percent of D, 18), _FALLOFF (1/m,
-// 0.025), _START (percent of D, 20), _SUN (haze toward the sun, 1.0), _SUN_I (sun intensity, 1.0), _DENS (1.6), _H0 (fog base below the camera, m, 4), _WIND (m/s, 2.5).
+// Look switches, all live: DM_VK_NEBEL_RAYS (shaft strength, default 0.9), _DAY / _NIGHT (opacity cap, percent, 35 / 42; 62 before: all turquoise, look test 03.12.), _EDGE_NOISE (percent of D, 18), _FALLOFF (1/m,
+// 0.025), _START (percent of D, 40), _SUN (haze toward the sun, 1.0), _SUN_I (sun intensity, 1.0), _DENS (1.0), _H0 (fog base below the camera, m, 4), _WIND (m/s, 2.5).
 static VkPipeline g_nebel_pipe;
 static int nebel_on(void) { return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_NEBEL", 0) > 0; }
 uint64_t vka_frame(void);
@@ -950,7 +950,7 @@ static float dfog_pct(const char *name, int def) {
     return *x || v < 0 || v > 100 ? def / 100.0f : v / 100.0f;
 }
 // DM_OOT_DYNAMIC_FOG=1 (live, default 0): regulates DM_OOT_DRAW_DISTANCE + fog start/end smoothly with hysteresis toward the GPU time band. Plan PANORAMA-NEBEL (03.12.):
-// DM_OOT_DYN_MIN / _MAX=<m> (default 120 / 300; 45 / 150 before: 45 m was too near), DM_OOT_DYN_MS_LO / _HI (default 29 / 31 ms GPU): above the band the distance shrinks,
+// DM_OOT_DYN_MIN / _MAX=<m> (default 120 / 300; 45 / 150 before: 45 m was too near), DM_OOT_DYN_MS_LO / _HI (default 27 / 29 ms GPU; 29 / 31 before: 30 FPS needs ~27 ms): above the band the distance shrinks,
 // below it grows, inside it stays; at most DM_OOT_DYN_RATE m/s (default 5: 10 m per 2 s), slower near the band. The far-plane cut follows in steps of 10 m, never below
 // DM_OOT_DYN_CUT_MIN (default 90) and never below the distance; the haze's edge (DM_VK_NEBEL) is a fraction of the cut, so one sees more or less haze, never the edge
 static void dfog_dyn_update(void) {
@@ -961,7 +961,7 @@ static void dfog_dyn_update(void) {
     float dmin = (float)VKA_ENVF("DM_OOT_DYN_MIN", 120.0), dmax = (float)VKA_ENVF("DM_OOT_DYN_MAX", 300.0);
     if (!(dmin >= 20.0f)) dmin = 20.0f;
     if (!(dmax > dmin)) dmax = dmin + 10.0f;
-    float lo = (float)VKA_ENVF("DM_OOT_DYN_MS_LO", 29.0), hi = (float)VKA_ENVF("DM_OOT_DYN_MS_HI", 31.0), rate = (float)VKA_ENVF("DM_OOT_DYN_RATE", 5.0);
+    float lo = (float)VKA_ENVF("DM_OOT_DYN_MS_LO", 27.0), hi = (float)VKA_ENVF("DM_OOT_DYN_MS_HI", 29.0), rate = (float)VKA_ENVF("DM_OOT_DYN_RATE", 5.0);
     if (!(hi > lo)) hi = lo + 1.0f;
     static uint64_t last_ns;
     uint64_t now = now_ns();
@@ -1023,9 +1023,9 @@ static int nebel_fill(float *ub, float *pc, int pmode, float n, float f) {
     if (D > 1500.0f) D = 1500.0f;   // no draw distance set: haze over the first 1.5 km, the rest as it is
     float en = (float)VKA_ENVF("DM_VK_NEBEL_EDGE_NOISE", 18.0) / 100.0f; en = en < 0 ? 0 : en > 0.25f ? 0.25f : en;
     float v[24] = {P[0], P[1], P[2], D,
-                   wx, wz, h0, (float)VKA_ENVF("DM_VK_NEBEL_DENS", 1.6),
-                   (float)VKA_ENVF("DM_VK_NEBEL_RAYS", 0.9), (float)VKA_ENVF("DM_VK_NEBEL_DAY", 62.0) / 100.0f, (float)VKA_ENVF("DM_VK_NEBEL_NIGHT", 42.0) / 100.0f, en,
-                   (float)VKA_ENVF("DM_VK_NEBEL_FALLOFF", 0.025), (float)VKA_ENVF("DM_VK_NEBEL_START", 20.0) / 100.0f, (float)VKA_ENVF("DM_VK_NEBEL_SUN", 1.0), (float)VKA_ENVF("DM_VK_NEBEL_SUN_I", 1.0)};
+                   wx, wz, h0, (float)VKA_ENVF("DM_VK_NEBEL_DENS", 1.0),
+                   (float)VKA_ENVF("DM_VK_NEBEL_RAYS", 0.9), (float)VKA_ENVF("DM_VK_NEBEL_DAY", 35.0) / 100.0f, (float)VKA_ENVF("DM_VK_NEBEL_NIGHT", 42.0) / 100.0f, en,
+                   (float)VKA_ENVF("DM_VK_NEBEL_FALLOFF", 0.025), (float)VKA_ENVF("DM_VK_NEBEL_START", 40.0) / 100.0f, (float)VKA_ENVF("DM_VK_NEBEL_SUN", 1.0), (float)VKA_ENVF("DM_VK_NEBEL_SUN_I", 1.0)};
     if (v[10] > 0.45f) v[10] = 0.45f;   // night: the world always shows through (Alessio, 03.12.)
     memcpy(ub + 24, v, 16 * sizeof *v);
     static int logged; if (!logged && (logged = 1)) VLOG("nebel: on (edge %.0f m of the cut %.0f, picture %d, shafts %.2f)", D, cut, pmode, v[8]);
@@ -1068,7 +1068,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
         uint32_t lg = g_dfog_st.logged; memset(&g_dfog_st, 0, sizeof g_dfog_st); g_dfog_st.logged = lg;
     }
     if (op <= 0 || op > 100 || !d || age > (uint64_t)hold) { if (op > 0 && op <= 100) g_dfog_st.old++; dfog_drop(); return; }
-    if (vka_classic_rp()) { VRED_ONCE("depth fog: classic render pass not supported: off"); dfog_drop(); return; }
+    if (vka_classic_rp()) { VRED_ONCE("depth fog: classic render pass not supported: off (also DM_VK_NEBEL haze, DM_OOT_PANO picture, DM_OOT_DYNAMIC_FOG edge): switch Game settings > Classic render passes (DM_VK_CLASSIC_RP) off"); dfog_drop(); return; }
     if (!src || src->f.vk != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || !(src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) ||
         vka_tex_id_vkfmt(src_tid) != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || src->w != g_dfog.w || src->h != g_dfog.h) { g_dfog_st.size++; dfog_drop(); return; }
     VkPipeline p = dfog_pipeline();

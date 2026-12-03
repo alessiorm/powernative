@@ -12,7 +12,7 @@
 // a = 1); nearer land leaves the texel as it was. The fog draw of that frame decodes its depth with the full far plane and draws what lies beyond the usual cut as sky
 // (vka_depthfog_frag), so the frame looks like the others; the draw-distance regulator skips those frames. A request no frame answered within 4 presents is dropped.
 // Cache: one file per cell (DM_OOT_PANO_CELL=<20..500> m, default 100, of the world position in x, y and z) at <files>/pano/0400486024DEC000/c<size>_<x>_<y>_<z>.bin:
-// a 64-byte head (PNOC, version, size, cell, strip mask, sky colour at the pictures) and 1024x192 RGBA8 (768 KiB); at most 64 files (48 MiB), the oldest by mtime goes.
+// a 64-byte head (PNOC, version, size, cell, strip mask, sky colour at the pictures) and 2048x384 RGBA8 (3 MiB; 1024x192 before sprint 2); at most 64 files (192 MiB), the oldest by mtime goes.
 // Saved a frame after a picture (GPU copy, written by a thread once the fence is past), loaded by a thread when a cell is entered; a cell without a file keeps the picture
 // it had (its strips counted as not taken), a jump of more than 40 m in one frame (a new area, a door) clears it. A cell is left 3 m past its border (no loads while
 // standing on it); a load another cell's overtook is asked again, never taken as no file. Host reads wait for the submission's own fence (pano_commit).
@@ -36,6 +36,11 @@
 // starts (oot_wide.c spin_apply writes the view matrix at the camera gate, RE: the matrix is rebuilt before the gate every update and copied for the renderer after it),
 // each full frame after a full one is a picture; then the view comes back. Black for at most 2.5 s; by night no turn (the black ends at once). Modes 1/2 as before.
 // shortcut: game logic that reads the camera matrix after the gate (stick direction?) sees the turned view for those frames, under black; take it out if Link walks off
+// sprint 2 (03.12.): 2048x384 (3 MiB a file, 64 files 192 MiB; file version 4, older files are retaken), the compute gathers per texel (bilinear from the scene) instead of
+// scattering 2x2 scene pixels (holes and races at 7x on screen: blocks, "floating" bits); land starts at 0.85 x DM_OOT_DYN_MIN with the regulator on (it starts at 0.85 x
+// the cut of the moment before: taken at 300 / from 255, shown at a cut of 130, the land between was missing).
+// shortcut: the gather looks each texel's direction up from the camera, not the origin: exact for DM_OOT_PANO=3 (turn on the spot, origin = camera); modes 1/2 pictures
+// taken away from the origin land up to atan(offset / distance) off; scatter back for those if it shows
 // shortcut: cells by position only, no scene id (none known in this build): two areas with the same coordinates share a cell file; teleport detection clears on a jump
 #include <dirent.h>
 #include <sys/stat.h>
@@ -45,7 +50,7 @@
 #include "vka_pano_spv.h"
 uint64_t vka_present_reserved(void);
 uint64_t vka_present_last_fill(void);
-enum { PANO_W = 1024, PANO_H = 192, PANO_BYTES = PANO_W * PANO_H * 4, PANO_MAXF = 64 };
+enum { PANO_W = 2048, PANO_H = 384, PANO_BYTES = PANO_W * PANO_H * 4, PANO_MAXF = 64 };
 typedef struct { char magic[4]; uint32_t ver, w, h, size; int32_t cx, cy, cz; uint64_t cov[2]; float sky[3]; uint32_t nsky; float org[3]; uint32_t pad; } pano_head;   // 80 bytes
 _Static_assert(sizeof(pano_head) == 80, "pano head");
 
@@ -146,7 +151,7 @@ static void pano_saved(void *q) { pthread_t th; if (pthread_create(&th, NULL, pa
 static void *pano_read_main(void *q) {
     pano_load *l = q; char p[800]; pano_path(p, sizeof p, (int)l->h.size, l->h.cx, l->h.cy, l->h.cz);
     FILE *f = fopen(p, "rb"); pano_head h;
-    if (f && fread(&h, 1, sizeof h, f) == sizeof h && !memcmp(h.magic, "PNOC", 4) && h.ver == 3 && h.w == PANO_W && h.h == PANO_H && h.size == l->h.size && h.cx == l->h.cx &&
+    if (f && fread(&h, 1, sizeof h, f) == sizeof h && !memcmp(h.magic, "PNOC", 4) && h.ver == 4 && h.w == PANO_W && h.h == PANO_H && h.size == l->h.size && h.cx == l->h.cx &&
         h.cy == l->h.cy && h.cz == l->h.cz && (l->data = malloc(PANO_BYTES)) && fread(l->data, 1, PANO_BYTES, f) == PANO_BYTES) { l->h = h; l->ok = 1; }
     else if (l->data) { free(l->data); l->data = NULL; }
     if (f) fclose(f);
@@ -200,7 +205,7 @@ static int pano_init(void) {
     return 1;
 }
 static void pano_head_now(pano_head *h) {
-    memset(h, 0, sizeof *h); memcpy(h->magic, "PNOC", 4); h->ver = 3; h->w = PANO_W; h->h = PANO_H; h->size = (uint32_t)g_pano.csize; h->cx = g_pano.cx; h->cy = g_pano.cy; h->cz = g_pano.cz;
+    memset(h, 0, sizeof *h); memcpy(h->magic, "PNOC", 4); h->ver = 4; h->w = PANO_W; h->h = PANO_H; h->size = (uint32_t)g_pano.csize; h->cx = g_pano.cx; h->cy = g_pano.cy; h->cz = g_pano.cz;
     h->cov[0] = g_pano.cov[0]; h->cov[1] = g_pano.cov[1]; memcpy(h->sky, g_pano.csky, sizeof h->sky); h->nsky = g_pano.nsky;
     memcpy(h->org, g_pano.org, sizeof h->org);
 }
@@ -246,7 +251,7 @@ static void pano_gpu_post(const VkWriteDescriptorSet *cwr, const float *pc, uint
         vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_pano.pipe);
         vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_pano.lay, 0, 3, w);
         vk.vkCmdPushConstants(g_cb, g_pano.lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, 20 * sizeof(float), pc);
-        vk.vkCmdDispatch(g_cb, (sw / 2 + 15) / 16, (sh / 2 + 15) / 16, 1);   // a thread per 2x2 scene pixels
+        (void)sw; (void)sh; vk.vkCmdDispatch(g_cb, PANO_W / 16, PANO_H / 16, 1);   // a thread per panorama texel, gathering from the scene (sprint 2: no holes)
     }
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     uintptr_t slot = (uintptr_t)(vka_frame() & 3);
@@ -333,6 +338,8 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
         VLOG("oot pano: cell %d %d %d round after %.1f s (%u pictures so far): the cut applies", cx, cy, cz, (now - g_pano.fill_ns) * 1e-9, g_pano.caps);
     // land from 0.85 of the cut the settings ask for (none: 150 m), never past the cut now; nearer land keeps the texel (before: 0.85 x the cut now, 25000 m at full view)
     float tgt = dm_oot_cut_target(), from = 0.85f * fminf(tgt > 0 ? e.c[14] + tgt : 150.0f, cut);
+    // sprint 2: with the regulator the cut can fall to DM_OOT_DYN_MIN; land the picture lacks between that and its start showed as sky, far land floating (welt-1.png)
+    if (VKA_ENV("DM_OOT_DYNAMIC_FOG", 0)) from = fminf(from, 0.85f * (e.c[14] + (float)VKA_ENVF("DM_OOT_DYN_MIN", 120.0)));
     // DM_OOT_PANO=3: the turn under black after entering an area (see pano-spin above)
     if (mode == 3) {
         if ((jump || first) && !g_pano.spin && nebel_on() && g_nebel_pipe) { g_pano.spin = 1; g_pano.black_ns = now; }   // the black is the haze's (vka_nebel.frag)

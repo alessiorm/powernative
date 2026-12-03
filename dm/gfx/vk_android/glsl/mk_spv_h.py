@@ -1,18 +1,44 @@
-# Makes ../vka_nebel_spv.h from the GLSL here (glslc and spirv-val of the NDK's shader-tools): python -I mk_spv_h.py <ndk dir>
-import glob, os, struct, subprocess, sys
+# Makes ../vka_nebel_spv.h and ../vka_pano_spv.h, and the vka_depthfog_frag array of ../vka_depthfog_spv.h, from the GLSL here (glslc and spirv-val of the NDK's
+# shader-tools): python -I mk_spv_h.py <ndk dir>
+import glob, os, re, struct, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
 tools = os.path.dirname(glob.glob(os.path.join(sys.argv[1], 'shader-tools', '*', 'glslc*'))[0])
+NL = '\n'
+
+
+def spv_words(src):
+    spv = os.path.join(here, src + '.spv')
+    subprocess.check_call([os.path.join(tools, 'glslc'), '-O', '--target-env=vulkan1.1', '-o', spv, os.path.join(here, src)])
+    subprocess.check_call([os.path.join(tools, 'spirv-val'), '--target-env', 'vulkan1.1', spv])
+    b = open(spv, 'rb').read()
+    os.remove(spv)
+    return struct.unpack('<%dI' % (len(b) // 4), b)
+
+
+def arr(name, w):
+    return (['static const uint32_t %s[%d] = {' % (name, len(w))]
+            + ['    ' + ', '.join('0x%08x' % x for x in w[i:i + 8]) + ',' for i in range(0, len(w), 8)] + ['};'])
+
+
 out = ['// SPIR-V of DM_VK_NEBEL\'s fragment shader (vka_nebel_frag) and the depth fog\'s average compute with the sun direction (vka_depthfog_avg2_comp), made by',
        '// glsl/mk_spv_h.py from glsl/vka_nebel.frag and glsl/vka_depthfog_avg.comp (glslc -O --target-env=vulkan1.1, spirv-val clean). Edit the GLSL, not this file.',
        '#pragma once', '#include <stdint.h>']
 for src, name in (('vka_nebel.frag', 'vka_nebel_frag'), ('vka_depthfog_avg.comp', 'vka_depthfog_avg2_comp')):
-    spv = os.path.join(here, src + '.spv')
-    subprocess.check_call([os.path.join(tools, 'glslc'), '-O', '--target-env=vulkan1.1', '-o', spv, os.path.join(here, src)])
-    subprocess.check_call([os.path.join(tools, 'spirv-val'), '--target-env', 'vulkan1.1', spv])
-    b = open(spv, 'rb').read(); os.remove(spv)
-    w = struct.unpack('<%dI' % (len(b) // 4), b)
-    out.append('static const uint32_t %s[%d] = {' % (name, len(w)))
-    out += ['    ' + ', '.join('0x%08x' % x for x in w[i:i + 8]) + ',' for i in range(0, len(w), 8)]
-    out.append('};')
-open(os.path.join(here, '..', 'vka_nebel_spv.h'), 'w', newline='\n').write('\n'.join(out) + '\n')
+    out += arr(name, spv_words(src))
+open(os.path.join(here, '..', 'vka_nebel_spv.h'), 'w', newline=NL).write(NL.join(out) + NL)
+
+pano = ['// SPIR-V of the panorama picture compute shader (vka_pano_cap_comp) for vka_pano.h (DM_OOT_PANO), made by glsl/mk_spv_h.py from glsl/vka_pano_cap.comp',
+        '// (glslc -O --target-env=vulkan1.1, spirv-val clean): one thread per texel of the 2048x384 picture gathers from the scene. Edit the GLSL, not this file.',
+        '#pragma once', '#include <stdint.h>'] + arr('vka_pano_cap_comp', spv_words('vka_pano_cap.comp'))
+open(os.path.join(here, '..', 'vka_pano_spv.h'), 'w', newline=NL).write(NL.join(pano) + NL)
+
+# The old depth fog: only its fragment shader's array (its source stands in the header's comment too, and as vka_depthfog.frag here)
+dfp = os.path.join(here, '..', 'vka_depthfog_spv.h')
+t = open(dfp, encoding='utf-8').read()
+m = re.search(r'static const uint32_t vka_depthfog_frag\[\d+\] = \{.*?\};', t, re.S)
+t = t[:m.start()] + NL.join(arr('vka_depthfog_frag', spv_words('vka_depthfog.frag'))) + t[m.end():]
+for a, b in (('* 1024.0, pv * 192.0', '* 2048.0, pv * 384.0'), ('& 1023, clamp(i0.y + o.y, 0, 191)', '& 2047, clamp(i0.y + o.y, 0, 383)'),
+             ('pano;   // 1024x192 equirect', 'pano;   // 2048x384 equirect (sprint 2)')):
+    t = t.replace(a, b)
+open(dfp, 'w', encoding='utf-8', newline=NL).write(t)
 print('ok')

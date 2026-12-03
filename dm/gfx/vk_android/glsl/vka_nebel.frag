@@ -22,7 +22,7 @@ layout(set = 0, binding = 4) uniform U {
     vec4 nk;   // x shaft strength, y day opacity cap, z night opacity cap, w edge noise amount (0..0.25)
     vec4 nh;   // x height falloff (1/m), y fog start (fraction of D), z sun haze amount, w sun intensity
 } pq;
-layout(set = 0, binding = 5) uniform sampler2D pano;      // 1024x192 equirect, rgb Reinhard, a = log distance (0: none)
+layout(set = 0, binding = 5) uniform sampler2D pano;      // 2048x384 equirect (sprint 2; 1024x192 before), rgb Reinhard, a = log distance (0: none)
 layout(push_constant) uniform P {
     layout(offset = 32) vec4 col;
     vec4 hcol;
@@ -48,40 +48,63 @@ vec3 cam_ray(vec2 t) {   // 1 along forward
     return pq.cf.xyz + pq.cr.xyz * ((t.x * 2.0 - 1.0) * pq.cr.w * pq.cu.w) + pq.cu.xyz * ((1.0 - 2.0 * t.y) * pq.cr.w);
 }
 
-// ---- the world's picture (as vka_depthfog_frag, A9 + pano-fix) ----
-vec4 pano_tex(vec3 v, out float cov) {
+// ---- the world's picture (as vka_depthfog_frag, A9 + pano-fix; sprint 2: 2048x384, the colour blurred over 4 bilinear taps) ----
+vec4 pano_bil(vec2 fq, out float cov) {   // fq: texel units - 0.5; bilinear over the texels with land only; a = log distance code of the heaviest
     cov = 0.0;
-    float pv = (0.7853982 - asin(clamp(v.y, -1.0, 1.0))) / 1.1344640;
-    if (pv < 0.0 || pv > 1.0) return vec4(0.0);
-    vec2 fq = vec2((atan(v.z, v.x) * 0.1591549 + 0.5) * 1024.0, pv * 192.0) - 0.5;
+    ivec2 ps = textureSize(pano, 0);
     ivec2 i0 = ivec2(floor(fq));
     vec2 fr = fq - vec2(i0);
     vec3 acc = vec3(0.0);
     float best = 0.0, dc = 0.0;
     for (int k = 0; k < 4; k++) {
         ivec2 of = ivec2(k & 1, k >> 1);
-        vec4 t = texelFetch(pano, ivec2((i0.x + of.x) & 1023, clamp(i0.y + of.y, 0, 191)), 0);
+        vec4 t = texelFetch(pano, ivec2((i0.x + of.x) & (ps.x - 1), clamp(i0.y + of.y, 0, ps.y - 1)), 0);
         float wk = (of.x == 1 ? fr.x : 1.0 - fr.x) * (of.y == 1 ? fr.y : 1.0 - fr.y);
         if (t.a > 0.0) { acc += t.rgb * wk; cov += wk; if (wk > best) { best = wk; dc = t.a; } }
     }
+    return vec4(cov > 0.001 ? acc / cov : vec3(0.0), dc);
+}
+vec4 pano_tex(vec3 v, out float cov, bool soft) {
+    cov = 0.0;
+    float pv = (0.7853982 - asin(clamp(v.y, -1.0, 1.0))) / 1.1344640;
+    if (pv < 0.0 || pv > 1.0) return vec4(0.0);
+    vec2 fq = vec2((atan(v.z, v.x) * 0.1591549 + 0.5), pv) * vec2(textureSize(pano, 0)) - 0.5;
+    vec4 t;
+    if (!soft) t = pano_bil(fq, cov);
+    else {   // a soft 2x2 of bilinear taps 0.9 texel off the point: no blocks at ~3.5 screen pixels a texel
+        vec3 acc = vec3(0.0);
+        float best = 0.0;
+        t = vec4(0.0);
+        for (int k = 0; k < 4; k++) {
+            float c;
+            vec4 q = pano_bil(fq + vec2((k & 1) == 1 ? 0.9 : -0.9, k > 1 ? 0.9 : -0.9), c);
+            acc += q.rgb * c; cov += c;
+            if (c > best) { best = c; t.a = q.a; }
+        }
+        cov *= 0.25;
+        t.rgb = acc / max(cov * 4.0, 1e-3);
+    }
     if (cov < 0.001) return vec4(0.0);
-    return vec4(acc / cov, 16.0 * exp((dc * 255.0 - 1.0) / 254.0 * 7.6009025));
+    return vec4(t.rgb, 16.0 * exp((t.a * 255.0 - 1.0) / 254.0 * 7.6009025));
 }
 vec4 pano_at(vec3 ray, float z, vec3 sky_now, float lo) {   // z > 0: known view depth, else walk the ray to the stored land; a = coverage
     vec3 org = pq.cs.yzw;
     float cov;
     vec4 t;
-    if (z > 0.0) t = pano_tex(normalize(org + ray * z), cov);
-    else {
+    vec3 x = org + ray * z;
+    if (z <= 0.0) {
         vec3 r = normalize(ray);
         float tr = 1.5 * p.f, b = dot(org, r);
+        x = org + r * tr;
         for (int k = 0; k < 3; k++) {
-            t = pano_tex(normalize(org + r * tr), cov);
+            t = pano_tex(normalize(x), cov, false);
             float q = b * b - dot(org, org) + t.a * t.a;
             if (cov <= 0.0 || q < 0.0) break;
             tr = max(sqrt(q) - b, p.f);
+            x = org + r * tr;
         }
     }
+    t = pano_tex(normalize(x), cov, true);
     if (cov <= 0.0) return vec4(0.0);
     vec3 c = t.rgb / max(1.0 - t.rgb, vec3(0.04));
     c *= clamp(sky_now / max(pq.ck.rgb, vec3(0.05)), vec3(lo), vec3(2.2));
@@ -150,7 +173,19 @@ void main() {
     fogc = mix(fogc, sunc, clamp(lobe * (0.5 + 0.5 * low), 0.0, 0.92));
 
     // beyond the edge: the world's picture, else the sky's colour at that height; the same fog over it as over the sky
-    float edge = skyp ? 0.0 : smoothstep(0.86 * De, De, L);
+    // sprint 2: without the picture the land fades out earlier (its tiles end in steps before the cut: a stair line against the sky), and land pixels next to the sky
+    // (2.5 px around) fade too: a soft, irregular outline instead of the stairs (nebel-ohne-pano.png)
+    float np_ = pq.cn.y > 0.5 ? 0.0 : 1.0;
+    float edge = skyp ? 0.0 : smoothstep(mix(0.86, 0.58, np_) * De, mix(1.0, 0.84, np_) * De, L);
+    if (!skyp && L > 0.45 * De) {
+        vec2 px = 2.5 / vec2(textureSize(depth, 0));
+        float ns = 0.0;
+        for (int i = 0; i < 4; i++) {
+            vec2 off = vec2(i == 0 ? px.x : i == 1 ? -px.x : 0.0, i == 2 ? px.y : i == 3 ? -px.y : 0.0);
+            ns += textureLod(depth, uv + off, 0.0).r >= 1.0 ? 0.25 : 0.0;
+        }
+        edge = max(edge, ns * smoothstep(0.45 * De, 0.8 * De, L) * (0.75 + 0.5 * edge_n));
+    }
     vec3 back = mix(hor, skyc, smoothstep(0.0, 0.3, rd.y));
     back = mix(back, sunc, clamp(pow(mu, 6.0) * s_on * 0.5, 0.0, 0.6));
     if (pq.cn.y > 0.5 && (skyp || L > 0.8 * De)) {

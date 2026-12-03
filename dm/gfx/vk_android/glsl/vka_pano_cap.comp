@@ -1,0 +1,35 @@
+#version 450
+// The panorama picture (vka_pano.h, DM_OOT_PANO): one thread per texel of the equirect picture (yaw by atan(z, x), elevation +45..-20 deg) looks its direction up in the
+// scene from the camera (gather; sprint 2: the scatter of 2x2 scene pixels left holes and races at 2048 wide) and writes the sky (clear depth or the far plane's last tenth,
+// a = 0) or land beyond 0.85 of the usual cut (Reinhard rgb, a = 1..255: log distance from the picture's origin, 16 m..32 km); nearer land and texels out of view keep theirs.
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform sampler2D src_tex;
+layout(set = 0, binding = 1) uniform sampler2D depth_tex;
+layout(set = 0, binding = 2, rgba8) uniform writeonly image2D pano;
+layout(push_constant) uniform P { vec4 cr, cu, cf, pl, po; } p;   // right (w: tan of the half fovy), up (w: aspect), forward; near, far, GL depth, land from; camera - origin
+
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    vec2 sz = vec2(imageSize(pano));
+    if (t.x >= int(sz.x) || t.y >= int(sz.y)) return;
+    float yaw = ((float(t.x) + 0.5) / sz.x - 0.5) * 6.2831853;
+    float el = 0.7853982 - (float(t.y) + 0.5) / sz.y * 1.1344640;
+    vec3 v = vec3(cos(el) * cos(yaw), sin(el), cos(el) * sin(yaw));
+    float cz = dot(v, p.cf.xyz);
+    if (cz < 0.05) return;
+    vec2 uv = vec2(dot(v, p.cr.xyz) / (cz * p.cr.w * p.cu.w) * 0.5 + 0.5, 0.5 - dot(v, p.cu.xyz) / (cz * p.cr.w) * 0.5);
+    if (any(lessThan(uv, vec2(0.02))) || any(greaterThan(uv, vec2(0.98)))) return;
+    ivec2 ds = textureSize(depth_tex, 0);
+    float w = texelFetch(depth_tex, clamp(ivec2(uv * vec2(ds)), ivec2(0), ds - 1), 0).r;
+    float z = p.pl.z > 0.5
+        ? 2.0 * p.pl.x * p.pl.y / (p.pl.y + p.pl.x - (2.0 * w - 1.0) * (p.pl.y - p.pl.x))
+        : p.pl.x * p.pl.y / (p.pl.y - w * (p.pl.y - p.pl.x));
+    // sky: the clear depth, or anything at the far plane's last tenth (a sky dome); not w >= 0.9999, which far land at the full far plane reaches
+    bool sky = w >= 1.0 || z > 0.9 * p.pl.y;
+    if (!sky && z < p.pl.w) return;   // nearer land hides what is behind it: the texel keeps what it had
+    if (sky) { imageStore(pano, t, vec4(0.0)); return; }   // the live sky shows there
+    vec3 ray = p.cf.xyz + p.cr.xyz * ((uv.x * 2.0 - 1.0) * p.cr.w * p.cu.w) + p.cu.xyz * ((1.0 - 2.0 * uv.y) * p.cr.w);   // 1 along forward
+    vec3 x = p.po.xyz + ray * z;
+    vec3 c = max(textureLod(src_tex, uv, 0.0).rgb, vec3(0.0));
+    imageStore(pano, t, vec4(c / (1.0 + c), (1.0 + 254.0 * clamp(log(length(x) / 16.0) / 7.6009025, 0.0, 1.0)) / 255.0));
+}
