@@ -1719,6 +1719,7 @@ static pthread_mutex_t g_fbmu = PTHREAD_MUTEX_INITIALIZER;   // the table and th
 static vkfb_tab g_fb; static _Atomic int g_fb_n;            // pieces still mapped from the file (g_fb_n: their count, read without the lock)
 static int g_fb_fd = -2, g_fb_pm = -2, g_fb_err; static uint64_t g_fb_next;
 static struct { uint64_t pools, moved, back, cut, fails, back_fails, gone; int64_t wb0; } g_fbs;
+static _Atomic uint64_t g_fbw_np, g_fbw_ns, g_fbw_max, g_fbw_here;   // punches on the write-back thread (fbw_main): count, ns in all, longest; done in place (queue full)
 static int fb_kinds(void) {   // bit 1 shader, bit 2 texture; 0 off
     static int v = -1;
     if (v >= 0) return v;
@@ -1742,6 +1743,8 @@ static void fb_line(char *b, size_t n) {   // (caller holds g_fbmu) the state fo
     snprintf(b, n, "%d pieces, %.1f MiB file-backed; moved %.1f MiB in %llu pools, read back %.1f MiB, %.1f MiB cut by placements or releases; file blocks %.1f MiB (reserved at each move, written or not); process write_bytes %.1f MiB since the first; %llu failures",
              g_fb.n, vkfb_tab_bytes(&g_fb) / 1048576.0, g_fbs.moved / 1048576.0, (unsigned long long)g_fbs.pools, g_fbs.back / 1048576.0, g_fbs.cut / 1048576.0, d >= 0 ? d / 1048576.0 : -1.0,
              wb >= 0 && g_fbs.wb0 >= 0 ? (wb - g_fbs.wb0) / 1048576.0 : -1.0, (unsigned long long)(g_fbs.fails + g_fbs.back_fails));
+    size_t l = strlen(b); if (l < n) snprintf(b + l, n - l, "; punches on the write-back thread %llu (%.1f ms in all, longest %.1f ms), in place %llu", (unsigned long long)g_fbw_np,
+                                          g_fbw_ns / 1e6, g_fbw_max / 1e6, (unsigned long long)g_fbw_here);
 }
 int dm_gfx_fileback_line(char *b, size_t n) {   // hle_nvn.c shp_report: the totals line (0: no pool was moved and none failed)
     pthread_mutex_lock(&g_fbmu);
@@ -1756,30 +1759,45 @@ static int fb_runs(uintptr_t lo, uintptr_t hi, prun *pr, int *npr, vkfb_run *rr,
     for (int i = 0; i < *npr; i++) if (pr[i].prot & PROT_READ) rr[(*nrr)++] = (vkfb_run){pr[i].lo, pr[i].hi};
     return 1;
 }
-// A moved pool's dirty pages are started on their way to flash (sync_file_range SYNC_FILE_RANGE_WRITE, no wait) by this thread, not by the game's thread that made the
-// pool: the call submits the requests in its caller, which waits for request slots while the flash queue is full (MKW race 4, 2 Dec 2026: a 62 MB move kept gear::gf
-// in blk_mq_get_tag; vka_fileback.h vkfb_to_file). The kernel's own writeback would take up to dirty_expire_centisecs (30 s on the Thor). A full queue: done in place
-static struct { pthread_mutex_t mu; pthread_cond_t cv; struct { int fd; int64_t off, len; } q[32]; unsigned h, t; int up; } g_fbw = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER};
+// The file's slow calls run on this thread, not on the one that moved, finalized, released or placed over a pool (often the game's own):
+// - A moved pool's dirty pages are started on their way to flash (sync_file_range SYNC_FILE_RANGE_WRITE, no wait): the call submits the requests in its caller, which
+//   waits for request slots while the flash queue is full (MKW race 4, 2 Dec 2026: a 62 MB move kept gear::gf in blk_mq_get_tag; vka_fileback.h vkfb_to_file). The
+//   kernel's own writeback would take up to dirty_expire_centisecs (30 s on the Thor).
+// - A range that left the file is punched (vkfb_punch). On ext4 a punch writes the range's dirty pages and waits for them first (ext4_punch_hole: a dirty 32 MiB
+//   range wrote all 32 MiB in the call, review of #818), and a small move keeps its pages dirty (no drop), so a pool finalized, released or placed over soon after its
+//   move waited for flash in place. f2fs (the Thor's /data) drops them instead. File offsets are never handed out twice (vkfb_alloc only grows the file), so a punch
+//   that runs later cannot meet another pool's bytes; it only gives the disk space back later.
+// In order, one at a time. A full queue: done in place (counted)
+static struct { pthread_mutex_t mu; pthread_cond_t cv; struct { int fd, punch; int64_t off, len; } q[256]; unsigned h, t; int up; } g_fbw = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER};
 static void *fbw_main(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk-fbwrite");
     pthread_mutex_lock(&g_fbw.mu);
     for (;;) {
         while (g_fbw.h == g_fbw.t) pthread_cond_wait(&g_fbw.cv, &g_fbw.mu);
-        typeof(g_fbw.q[0]) j = g_fbw.q[g_fbw.h++ & 31];
+        typeof(g_fbw.q[0]) j = g_fbw.q[g_fbw.h++ & 255];
         pthread_mutex_unlock(&g_fbw.mu);
-        sync_file_range(j.fd, (off64_t)j.off, (off64_t)j.len, SYNC_FILE_RANGE_WRITE);   // (a range punched meanwhile has nothing to write)
+        if (!j.punch) sync_file_range(j.fd, (off64_t)j.off, (off64_t)j.len, SYNC_FILE_RANGE_WRITE);   // (a range punched meanwhile has nothing to write)
+        else {
+            uint64_t t0 = mono_ns(); vkfb_punch(j.fd, (uint64_t)j.off, (uint64_t)j.len); uint64_t d = mono_ns() - t0;
+            atomic_fetch_add(&g_fbw_np, 1); atomic_fetch_add(&g_fbw_ns, d);
+            for (uint64_t m = atomic_load(&g_fbw_max); d > m && !atomic_compare_exchange_weak(&g_fbw_max, &m, d);) {}
+        }
         pthread_mutex_lock(&g_fbw.mu);
     }
     return NULL;
 }
-static void fbw_start(int fd, int64_t off, int64_t len) {
+static void fbw_queue(int fd, int64_t off, int64_t len, int punch) {
     pthread_mutex_lock(&g_fbw.mu);
-    if (!g_fbw.up) { pthread_t th; g_fbw.up = pthread_create(&th, NULL, fbw_main, NULL) ? -1 : 1; if (g_fbw.up > 0) pthread_detach(th); else VRED("file-backed pools: the write-back thread did not start: moves start their write-back themselves"); }
-    int ok = g_fbw.up > 0 && g_fbw.t - g_fbw.h < 32;
-    if (ok) { g_fbw.q[g_fbw.t & 31].fd = fd; g_fbw.q[g_fbw.t & 31].off = off; g_fbw.q[g_fbw.t & 31].len = len; g_fbw.t++; pthread_cond_signal(&g_fbw.cv); }
+    if (!g_fbw.up) { pthread_t th; g_fbw.up = pthread_create(&th, NULL, fbw_main, NULL) ? -1 : 1; if (g_fbw.up > 0) pthread_detach(th); else VRED("file-backed pools: the write-back thread did not start: write-back starts and punches run on the caller's thread"); }
+    int ok = g_fbw.up > 0 && g_fbw.t - g_fbw.h < 256;
+    if (ok) { typeof(g_fbw.q[0]) *q = &g_fbw.q[g_fbw.t & 255]; q->fd = fd; q->punch = punch; q->off = off; q->len = len; g_fbw.t++; pthread_cond_signal(&g_fbw.cv); }
     pthread_mutex_unlock(&g_fbw.mu);
-    if (!ok) sync_file_range(fd, (off64_t)off, (off64_t)len, SYNC_FILE_RANGE_WRITE);
+    if (ok) return;
+    if (!punch) sync_file_range(fd, (off64_t)off, (off64_t)len, SYNC_FILE_RANGE_WRITE);
+    else { vkfb_punch(fd, (uint64_t)off, (uint64_t)len); atomic_fetch_add(&g_fbw_here, 1); }
 }
+static void fbw_start(int fd, int64_t off, int64_t len) { fbw_queue(fd, off, len, 0); }   // a moved pool's write-back
+static void fbw_punch(int fd, uint64_t off, uint64_t len) { fbw_queue(fd, (int64_t)off, (int64_t)len, 1); }   // a range out of the file (callers may hold g_fbmu and g_pl: the thread takes neither)
 void dm_gfx_pool_fileback(const void *mem, uint64_t size, int kind) {   // hle_nvn.c nvnMemoryPoolInitialize, after mtl_pool_add; kind 1 shader code, 2 other
     int k = fb_kinds(); if (!(k & kind) || !size) return;
     if (kind == 2) { static int64_t mb = -1; if (mb < 0) { const char *e = getenv("DM_MEM_FILEBACK_MB"); mb = e && *e ? atoll(e) : 64; } if (size < (uint64_t)mb << 20) return; }
@@ -1824,13 +1842,13 @@ void dm_gfx_pool_fileback(const void *mem, uint64_t size, int kind) {   // hle_n
     pthread_mutex_lock(&g_fbmu);
     if (!r && !vkfb_tab_add(&g_fb, lo, hi, (uint64_t)off)) r = -ENOMEM;   // (not in the table: it would never go back; a table that cannot grow is a failure, the pool is moved back below)
     int nlog = 0; if (!r) { g_fbs.pools++; g_fbs.moved += copied; atomic_store(&g_fb_n, g_fb.n); nlog = g_fbs.pools <= 8 || !(g_fbs.pools & 63); } else g_fbs.fails++;
-    if (r && r != -ENOMEM) vkfb_punch(g_fb_fd, (uint64_t)off, size);
+    if (r && r != -ENOMEM) fbw_punch(g_fb_fd, (uint64_t)off, size);
     fb_line(st, sizeof st);
     pthread_mutex_unlock(&g_fbmu);
     if (r == -ENOMEM && known) {   // moved, but not recorded: back to anonymous memory now
         pthread_mutex_lock(&g_pl); swap_begin(lo, hi); prot_readonly(pr, npr); uint64_t c2; int l2;
         int r2 = vkfb_to_anon(g_fb_fd, (uint64_t)off, lo, size, rr, nrr, &c2, &l2); if (!r2 || l2) plat_mem_name_guest((void *)lo, size); prot_apply(pr, npr); swap_end_ok(0); swap_end(); pthread_mutex_unlock(&g_pl);
-        if (!r2 || l2) { pthread_mutex_lock(&g_fbmu); vkfb_punch(g_fb_fd, (uint64_t)off, size); pthread_mutex_unlock(&g_fbmu); }
+        if (!r2 || l2) fbw_punch(g_fb_fd, (uint64_t)off, size);
         VRED("file-backed pools: pool %#lx+%#llx (%s): no room in the table: %s", (unsigned long)lo, (unsigned long long)size, what, !r2 || l2 ? "moved back to anonymous memory" : "STAYS FILE-BACKED, not in the table");
     } else if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8)
         VRED("file-backed pools: pool %#lx+%#llx (%s) not moved: %s%s; it stays anonymous memory with its bytes. %s", (unsigned long)lo, (unsigned long long)size, what,
@@ -1843,7 +1861,7 @@ static void fb_placed(uintptr_t lo, uintptr_t hi) {
     if (!atomic_load_explicit(&g_fb_n, memory_order_relaxed)) return;
     pthread_mutex_lock(&g_fbmu);
     vkfb_piece cut[16]; int k = vkfb_cut(&g_fb, lo, hi, cut, 16);
-    for (int i = 0; i < k && i < 16; i++) { vkfb_punch(g_fb_fd, cut[i].off, cut[i].hi - cut[i].lo); g_fbs.cut += cut[i].hi - cut[i].lo; }
+    for (int i = 0; i < k && i < 16; i++) { fbw_punch(g_fb_fd, cut[i].off, cut[i].hi - cut[i].lo); g_fbs.cut += cut[i].hi - cut[i].lo; }
     int bad = k < 0 || k > 16; atomic_store(&g_fb_n, g_fb.n);
     pthread_mutex_unlock(&g_fbmu);
     if (bad) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("file-backed pools: placement %#lx-%#lx over %d pieces (or the table could not grow): some file ranges are not punched (disk space only)", (unsigned long)lo, (unsigned long)hi, k); }
@@ -1858,7 +1876,7 @@ static void fb_gone(uintptr_t lo, uintptr_t hi, int back) {
     int cap = g_fb.n + 1; vkfb_piece *cut = malloc((size_t)cap * sizeof *cut);
     int k = cut ? vkfb_cut(&g_fb, lo, hi, cut, cap) : 0;
     if (k > cap) k = cap;
-    if (!back) for (int i = 0; i < k; i++) { vkfb_punch(g_fb_fd, cut[i].off, cut[i].hi - cut[i].lo); g_fbs.cut += cut[i].hi - cut[i].lo; }
+    if (!back) for (int i = 0; i < k; i++) { fbw_punch(g_fb_fd, cut[i].off, cut[i].hi - cut[i].lo); g_fbs.cut += cut[i].hi - cut[i].lo; }
     atomic_store(&g_fb_n, g_fb.n);
     pthread_mutex_unlock(&g_fbmu);
     uint64_t rb = 0; int failed = 0, lostn = 0;
@@ -1873,7 +1891,7 @@ static void fb_gone(uintptr_t lo, uintptr_t hi, int back) {
             swap_end_ok(!r && !l); swap_end();
         }
         pthread_mutex_lock(&g_fbmu);
-        if (!r || l) { vkfb_punch(g_fb_fd, cut[i].off, e - a); rb += c; lostn += l; }
+        if (!r || l) { fbw_punch(g_fb_fd, cut[i].off, e - a); rb += c; lostn += l; }
         else { failed++; vkfb_tab_add(&g_fb, a, e, cut[i].off); atomic_store(&g_fb_n, g_fb.n); }   // still the file's: kept in the table (a later release or this range's next pool finds it)
         pthread_mutex_unlock(&g_fbmu);
     }
