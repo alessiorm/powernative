@@ -455,6 +455,7 @@ DM_SAVE_SYNC	internal	Game			text			both						Mac or iOS only
 DM_SAVE_SYNC_CHOICE	developer	Game			text			both							
 DM_SCHEME_NAME	developer	Game			text			both							
 DM_SCREEN_MATCH	internal	Game			text			both						Mac or iOS only	
+DM_SECOND_SCREEN	developer	Game			text			both							
 DM_SF_TRACE	developer	Diagnostics			text			both							
 DM_SHADER_SAMPLE	developer	Packing			number	0..5000	300	both							
 DM_SHADER_SAMPLE_FIRST	developer	Packing			number	0..5000	200	both							
