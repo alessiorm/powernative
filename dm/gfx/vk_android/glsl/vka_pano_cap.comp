@@ -26,6 +26,9 @@ void main() {
         : p.pl.x * p.pl.y / (p.pl.y - w * (p.pl.y - p.pl.x));
     // sky: the clear depth, or anything at the far plane's last tenth (a sky dome); not w >= 0.9999, which far land at the full far plane reaches
     bool sky = w >= 1.0 || z > 0.9 * p.pl.y;
+    // sprint 3: clouds drawn with depth were stored as land, a hard white patch in the evening sky (gras-an.png): high and far counts as sky
+    // shortcut: by elevation (> 11 deg) and distance (> 1500 m) only; a mountain that high and far shows the live sky instead, upgrade with a cloud pass id if it does
+    sky = sky || (v.y > 0.2 && z > 1500.0);
     if (!sky && z < p.pl.w) return;   // nearer land hides what is behind it: the texel keeps what it had
     if (sky) { imageStore(pano, t, vec4(0.0)); return; }   // the live sky shows there
     vec3 ray = p.cf.xyz + p.cr.xyz * ((uv.x * 2.0 - 1.0) * p.cr.w * p.cu.w) + p.cu.xyz * ((1.0 - 2.0 * uv.y) * p.cr.w);   // 1 along forward

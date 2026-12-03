@@ -39,6 +39,8 @@
 // sprint 2 (03.12.): 2048x384 (3 MiB a file, 64 files 192 MiB; file version 4, older files are retaken), the compute gathers per texel (bilinear from the scene) instead of
 // scattering 2x2 scene pixels (holes and races at 7x on screen: blocks, "floating" bits); land starts at 0.85 x DM_OOT_DYN_MIN with the regulator on (it starts at 0.85 x
 // the cut of the moment before: taken at 300 / from 255, shown at a cut of 130, the land between was missing).
+// sprint 3 (03.12., review src-nebel4): file version 5 (clouds high and far count as sky: no white patch), the turn waits for the average (the first area's turn was
+// taken as night: 26 of 72 strips), a frame without its own camera holds the one before (pano_cam_hold: the blink), by night the picture darkens with the sky (vka_nebel.frag)
 // shortcut: the gather looks each texel's direction up from the camera, not the origin: exact for DM_OOT_PANO=3 (turn on the spot, origin = camera); modes 1/2 pictures
 // taken away from the origin land up to atan(offset / distance) off; scatter back for those if it shows
 // shortcut: cells by position only, no scene id (none known in this build): two areas with the same coordinates share a cell file; teleport detection clears on a jump
@@ -78,6 +80,18 @@ void dm_view_cam(const float *c, int full) {
 int dm_pano_full_now(void) { uint64_t u = atomic_load_explicit(&g_pano_full_until, memory_order_relaxed); return u && vka_present_reserved() <= u; }
 static int pano_cam_at(uint64_t tag, pano_cam *out) {   // exactly that frame's camera
     pthread_mutex_lock(&g_pcam_mu); int ok = g_pcam[tag % 16].n && g_pcam[tag % 16].tag == tag; if (ok) *out = g_pcam[tag % 16]; pthread_mutex_unlock(&g_pcam_mu); return ok;
+}
+// That frame's camera, else the newest of the 4 before it (*held = 1). Sprint 3: a present without its own camera update (two presents of one game frame) drew the old depth
+// fog without the haze and the picture for that frame: the blink in the background (review 03.12.; "haze camera held" in the depth fog line counts them)
+static int pano_cam_hold(uint64_t tag, pano_cam *out, int *held) {
+    *held = 0;
+    if (pano_cam_at(tag, out)) return 1;
+    pthread_mutex_lock(&g_pcam_mu);
+    int b = -1;
+    for (int i = 0; i < 16; i++) if (g_pcam[i].n && g_pcam[i].tag < tag && tag - g_pcam[i].tag <= 4 && (b < 0 || g_pcam[i].tag > g_pcam[b].tag)) b = i;
+    if (b >= 0) *out = g_pcam[b];
+    pthread_mutex_unlock(&g_pcam_mu);
+    *held = b >= 0; return b >= 0;
 }
 
 static struct {
@@ -151,7 +165,7 @@ static void pano_saved(void *q) { pthread_t th; if (pthread_create(&th, NULL, pa
 static void *pano_read_main(void *q) {
     pano_load *l = q; char p[800]; pano_path(p, sizeof p, (int)l->h.size, l->h.cx, l->h.cy, l->h.cz);
     FILE *f = fopen(p, "rb"); pano_head h;
-    if (f && fread(&h, 1, sizeof h, f) == sizeof h && !memcmp(h.magic, "PNOC", 4) && h.ver == 4 && h.w == PANO_W && h.h == PANO_H && h.size == l->h.size && h.cx == l->h.cx &&
+    if (f && fread(&h, 1, sizeof h, f) == sizeof h && !memcmp(h.magic, "PNOC", 4) && h.ver == 5 && h.w == PANO_W && h.h == PANO_H && h.size == l->h.size && h.cx == l->h.cx &&
         h.cy == l->h.cy && h.cz == l->h.cz && (l->data = malloc(PANO_BYTES)) && fread(l->data, 1, PANO_BYTES, f) == PANO_BYTES) { l->h = h; l->ok = 1; }
     else if (l->data) { free(l->data); l->data = NULL; }
     if (f) fclose(f);
@@ -159,9 +173,11 @@ static void *pano_read_main(void *q) {
     pano_load *old = atomic_exchange(&g_pano_ld, l); if (old) { free(old->data); free(old); }
     return NULL;
 }
+static uint32_t g_pano_avg_n;   // readbacks so far: 0 = day or night not known yet
 static void pano_avg_read(void *q) {   // the average's two RGBA16F texels, once their frame is done
     const uint16_t *h = (const uint16_t *)(g_pano.hp + (uintptr_t)q * 16);
     for (int i = 0; i < 8; i++) g_pano.sky[i] = pano_half(h[i]);
+    g_pano_avg_n++;
 }
 static int pano_init(void) {
     if (g_pano.tried) return g_pano.ok;
@@ -205,7 +221,7 @@ static int pano_init(void) {
     return 1;
 }
 static void pano_head_now(pano_head *h) {
-    memset(h, 0, sizeof *h); memcpy(h->magic, "PNOC", 4); h->ver = 4; h->w = PANO_W; h->h = PANO_H; h->size = (uint32_t)g_pano.csize; h->cx = g_pano.cx; h->cy = g_pano.cy; h->cz = g_pano.cz;
+    memset(h, 0, sizeof *h); memcpy(h->magic, "PNOC", 4); h->ver = 5; h->w = PANO_W; h->h = PANO_H; h->size = (uint32_t)g_pano.csize; h->cx = g_pano.cx; h->cy = g_pano.cy; h->cz = g_pano.cz;
     h->cov[0] = g_pano.cov[0]; h->cov[1] = g_pano.cov[1]; memcpy(h->sky, g_pano.csky, sizeof h->sky); h->nsky = g_pano.nsky;
     memcpy(h->org, g_pano.org, sizeof h->org);
 }
@@ -278,13 +294,14 @@ static void pano_load_start(uint64_t now) {   // the file of the cell we are in,
 }
 // The frame's camera and planes for the fog (ub: binding 4). 0: no camera, the fog as without the panorama; 2: this frame is a picture (pc: the compute's 20 constants)
 static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
-    pano_cam e; uint64_t tk = vka_present_last_fill();
-    if (!pano_cam_at(tk, &e)) return 0;
+    pano_cam e; uint64_t tk = vka_present_last_fill(); int held;
+    if (!pano_cam_hold(tk, &e, &held)) return 0;
+    if (held) e.full = 0;   // another frame's camera: never a picture, and its far plane is the usual cut only if it was not full
+    else if (!e.full) g_pano.cut_f = e.c[15];
     uint64_t now = now_ns(), vf = vka_frame();
     const float *R = e.c, *U = e.c + 3, *F = e.c + 6, *P = e.c + 9;
     if (!g_pano.gl_logged && (g_pano.gl_logged = 1)) VLOG("oot pano: first camera pos %.1f %.1f %.1f forward %.2f %.2f %.2f up %.2f %.2f %.2f tan %.3f aspect %.3f planes %.2f..%.0f", P[0], P[1], P[2], F[0], F[1], F[2],
                                   U[0], U[1], U[2], e.c[12], e.c[13], e.c[14], e.c[15]);
-    if (!e.full) g_pano.cut_f = e.c[15];
     float cut = g_pano.cut_f > e.c[14] ? g_pano.cut_f : *f;
     *n = e.c[14]; *fdec = e.c[15]; *f = e.full ? cut : e.c[15];
     if (e.full) { g_pano.full_vf[g_pano.nfull++ & 7] = vf; }
@@ -344,7 +361,8 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
     if (mode == 3) {
         if ((jump || first) && !g_pano.spin && nebel_on() && g_nebel_pipe) { g_pano.spin = 1; g_pano.black_ns = now; }   // the black is the haze's (vka_nebel.frag)
         float wait = VKA_ENVF("DM_OOT_PANO_SPIN_WAIT", 450.0);
-        if (g_pano.spin == 1 && (double)(now - g_pano.black_ns) >= wait * 1e6 && !g_pano.loading) {
+        // sprint 3: and the average read back a few times; at the first camera it had not, day 0 counted as night and the first area's turn never came (26 of 72 strips)
+        if (g_pano.spin == 1 && (double)(now - g_pano.black_ns) >= wait * 1e6 && !g_pano.loading && g_pano_avg_n >= 3) {
             if (day_f > 0.35f && cut > 0 && left > 0) {
                 int steps = (int)VKA_ENV("DM_OOT_PANO_SPIN_STEPS", 6); steps = steps < 4 ? 4 : steps > 12 ? 12 : steps;
                 uint64_t a = vka_present_reserved() + 1; float nr = 0.97f * from; uint32_t yb, nb; memcpy(&yb, &yaw, 4); memcpy(&nb, &nr, 4);
@@ -360,7 +378,10 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
             g_pano.black_ns = 0;
         }
     }
-    if (g_pano.black_ns && (mode != 3 || now - g_pano.black_ns > 2500000000ull)) { g_pano.spin = 0; g_pano.black_ns = 0; atomic_store(&g_spin_end, 0); }   // never longer
+    if (g_pano.black_ns && (mode != 3 || now - g_pano.black_ns > 2500000000ull)) {
+        if (mode == 3) VLOG("oot pano: turn not finished after %.2f s black (step %d, loading %d, average read %u times, day %.2f, %d of 72 strips)", (now - g_pano.black_ns) * 1e-9,
+                            g_pano.spin, g_pano.loading, g_pano_avg_n, day_f, 72 - pano_gaps(0.0f, 3.2f, 0));
+        g_pano.spin = 0; g_pano.black_ns = 0; atomic_store(&g_spin_end, 0); }   // never longer
     ub[22] = g_pano.black_ns ? 1.0f : 0.0f;
     pano_cam pe;
     if (g_pano.spin == 2) {

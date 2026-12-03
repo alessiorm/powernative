@@ -718,7 +718,7 @@ static uint64_t g_ct_n[13], g_ct_seen[13];   // barriers made before each kind o
 // ground fog on the world's ground (sprint 2: the average's texel 3, the hollows' level of the land in view) with streaky wisps drifting with the wind, a thin air haze, an irregular edge at D (DM_VK_NEBEL_EDGE percent of the cut) stuck to the world, beyond
 // it the world's picture (DM_OOT_PANO) or the sky's colour, sun haze and light shafts toward the sun the average's compute finds in the sky (texel 2, world direction);
 // by night the same as a thin moon haze. Implies the day layer's average (DM_VK_DEPTH_FOG_DAY) and, with shafts, the half-size scene copy (DM_VK_DEPTH_FOG_WIND).
-// Look switches, all live: DM_VK_NEBEL_RAYS (shaft strength, default 0.9), _DAY (air haze cap, percent, 35; 62 before: all turquoise, look test 03.12.) / _NIGHT (cap by night, 42), _EDGE_NOISE (percent of D, 18), _FALLOFF (1/m,
+// Look switches, all live: DM_VK_NEBEL_RAYS (shaft strength, default 0 since sprint 3: 24 fetches a pixel and the scene copy; 0.9 before), _DAY (air haze cap, percent, 35; 62 before: all turquoise, look test 03.12.) / _NIGHT (cap by night, 42), _EDGE_NOISE (percent of D, 18), _FALLOFF (1/m,
 // 0.14), _START (percent of D, 40), _SUN (haze toward the sun, 1.0), _SUN_I (sun intensity, 1.0), _DENS (1.0), _H0 (fog base below the camera, m, 4), _WIND (m/s, 2.5).
 static VkPipeline g_nebel_pipe;
 static int nebel_on(void) { return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_NEBEL", 0) > 0; }
@@ -737,7 +737,7 @@ static struct { vka_img *d; uint32_t dlv, w, h; uint64_t frame; } g_dfog;   // t
 static struct { uint64_t cser, dser; const vka_img *dp; uint32_t dlv, w, h; } g_dfog_c[8]; static uint64_t g_dfog_cfr; static int g_dfog_nc, g_dfog_lastc;
 static struct { uint64_t serial, frame; const vka_img *p; uint32_t dlv, w, h; } g_dfog_last;   // the last scene depth drawn with, by serial only: no reference outlives the frame (a pool finalize destroys the image whatever its references)
 static struct { float dist, ema_ms, cut; uint64_t last_g; int on; } g_dfog_dyn = {150.0f, 0.0f, 0.0f, 0, 0};
-static struct { uint32_t fresh, held, old, size, planes, other, redepth, logged, swap, pchg, pblip, pheld, nondsr, samefr; float bn, bf; } g_dfog_st;   // frames drawn with this frame's depth / a held one, and missed by reason (the "depth fog frames" line)
+static struct { uint32_t fresh, held, old, size, planes, other, redepth, logged, swap, pchg, pblip, pheld, nondsr, samefr, camheld; float bn, bf; } g_dfog_st;   // frames drawn with this frame's depth / a held one, and missed by reason (the "depth fog frames" line)
 static uint64_t dfog_root(const vka_img *m) { return m->par ? m->par->serial : m->serial; }
 static void dfog_drop(void) { if (g_dfog.d) { vka_tex_drop(g_dfog.d); g_dfog.d = NULL; } }
 static int dfog_opacity(void) {
@@ -1008,8 +1008,9 @@ static long dfog_rgb(const char *name, long def) {
 // DM_VK_NEBEL's block (binding 4 from float 24: np, nw, nk, nh; vka_nebel.frag) and, without the panorama, the frame's camera in its first floats; pc: the average's camera.
 // 0: no camera for this frame (the depth fog is drawn instead)
 static int nebel_fill(float *ub, float *pc, int pmode, float n, float f) {
-    pano_cam e;
-    if (!pano_cam_at(vka_present_last_fill(), &e)) return 0;
+    pano_cam e; int held;
+    if (!pano_cam_hold(vka_present_last_fill(), &e, &held)) return 0;
+    g_dfog_st.camheld += (uint32_t)held;
     const float *R = e.c, *U = e.c + 3, *F = e.c + 6, *P = e.c + 9;
     if (!pmode) { float u[13] = {R[0], R[1], R[2], e.c[12], U[0], U[1], U[2], e.c[13], F[0], F[1], F[2], 1.0f, f}; memcpy(ub, u, sizeof u); }
     float c[12] = {R[0], R[1], R[2], e.c[12], U[0], U[1], U[2], e.c[13], F[0], F[1], F[2], 1.0f}; memcpy(pc + 4, c, sizeof c);
@@ -1024,9 +1025,9 @@ static int nebel_fill(float *ub, float *pc, int pmode, float n, float f) {
     if (D > 1500.0f) D = 1500.0f;   // no draw distance set: haze over the first 1.5 km, the rest as it is
     float en = (float)VKA_ENVF("DM_VK_NEBEL_EDGE_NOISE", 18.0) / 100.0f; en = en < 0 ? 0 : en > 0.25f ? 0.25f : en;
     float v[24] = {P[0], P[1], P[2], D,
-                   wx, wz, h0, (float)VKA_ENVF("DM_VK_NEBEL_DENS", 1.0),
-                   (float)VKA_ENVF("DM_VK_NEBEL_RAYS", 0.9), (float)VKA_ENVF("DM_VK_NEBEL_DAY", 35.0) / 100.0f, (float)VKA_ENVF("DM_VK_NEBEL_NIGHT", 42.0) / 100.0f, en,
-                   (float)VKA_ENVF("DM_VK_NEBEL_FALLOFF", 0.14), (float)VKA_ENVF("DM_VK_NEBEL_START", 40.0) / 100.0f, (float)VKA_ENVF("DM_VK_NEBEL_SUN", 1.0), (float)VKA_ENVF("DM_VK_NEBEL_SUN_I", 1.0)};
+                   wx, wz, h0, (float)VKA_ENVF("DM_VK_NEBEL_DENS", 0.7),
+                   (float)VKA_ENVF("DM_VK_NEBEL_RAYS", 0.0), (float)VKA_ENVF("DM_VK_NEBEL_DAY", 25.0) / 100.0f, (float)VKA_ENVF("DM_VK_NEBEL_NIGHT", 42.0) / 100.0f, en,
+                   (float)VKA_ENVF("DM_VK_NEBEL_FALLOFF", 0.14), (float)VKA_ENVF("DM_VK_NEBEL_START", 40.0) / 100.0f, (float)VKA_ENVF("DM_VK_NEBEL_SUN", 0.4), (float)VKA_ENVF("DM_VK_NEBEL_SUN_I", 0.5)};   // sprint 3 defaults: the live look of the review (dunst-25.png)
     if (v[10] > 0.45f) v[10] = 0.45f;   // night: the world always shows through (Alessio, 03.12.)
     memcpy(ub + 24, v, 16 * sizeof *v);
     pc[16] = P[0]; pc[17] = P[1]; pc[18] = P[2]; pc[19] = D;   // the average's camera position and edge: the haze's ground (texel 3)
@@ -1064,9 +1065,9 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     }
     if (g_dfog_st.fresh + g_dfog_st.held + g_dfog_st.old + g_dfog_st.size + g_dfog_st.planes >= 600) {
         VLOG("depth fog frames: %u fresh, %u held, missed %u (no depth within %d frames) %u (size) %u (planes); mismatch %u (other pass), %u (second depth on the colour), depth changed %u; cut %.0f m, fog %.0f m; "
-             "planes changed %u, one-frame %u (last %.3f..%.1f), held %u, game writes %u; frames without NDSR dispatch %u, game frames sharing a frame number %u",
+             "planes changed %u, one-frame %u (last %.3f..%.1f), held %u, game writes %u; frames without NDSR dispatch %u, game frames sharing a frame number %u; haze camera held %u",
              g_dfog_st.fresh, g_dfog_st.held, g_dfog_st.old, hold, g_dfog_st.size, g_dfog_st.planes, g_dfog_st.other, g_dfog_st.redepth, g_dfog_st.swap, g_dfog_dyn.cut, g_dfog_dyn.dist,
-             g_dfog_st.pchg, g_dfog_st.pblip, g_dfog_st.bn, g_dfog_st.bf, g_dfog_st.pheld, atomic_exchange_explicit(&g_dfog_pwr, 0, memory_order_relaxed), g_dfog_st.nondsr, g_dfog_st.samefr);
+             g_dfog_st.pchg, g_dfog_st.pblip, g_dfog_st.bn, g_dfog_st.bf, g_dfog_st.pheld, atomic_exchange_explicit(&g_dfog_pwr, 0, memory_order_relaxed), g_dfog_st.nondsr, g_dfog_st.samefr, g_dfog_st.camheld);
         uint32_t lg = g_dfog_st.logged; memset(&g_dfog_st, 0, sizeof g_dfog_st); g_dfog_st.logged = lg;
     }
     if (vka_grass_on() && op > 0 && op <= 100 && age <= (uint64_t)hold && d && src && src->w == g_dfog.w && src->h == g_dfog.h && vka_tex_id_vkfmt(src_tid) == VK_FORMAT_B10G11R11_UFLOAT_PACK32)
@@ -1099,7 +1100,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     int anim = VKA_ENVF("DM_VK_DEPTH_FOG_ANIM", 0.0) >= 0.5;
     int nebel = nebel_on() && g_nebel_pipe, day = nebel || VKA_ENVF("DM_VK_DEPTH_FOG_DAY", 0.0) >= 0.5;
     if (day && !(src->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) { VRED_ONCE("depth fog day: src image not sampled: day haze off"); day = nebel = 0; }
-    float rays = nebel ? (float)VKA_ENVF("DM_VK_NEBEL_RAYS", 0.9) : 0.0f;
+    float rays = nebel ? (float)VKA_ENVF("DM_VK_NEBEL_RAYS", 0.0) : 0.0f;
     int wind = day && (VKA_ENVF("DM_VK_DEPTH_FOG_WIND", 0.0) >= 0.5 || rays > 0.0f);   // the shafts read the scene copy too
     if (wind && !(src->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) { VRED_ONCE("depth fog wind: src image not a transfer source: wind off"); wind = 0; }
     // DM_OOT_PANO (vka_pano.h), by day: the frame's own camera and planes (a picture frame decodes its depth with the full far plane fdec); binding 4 holds zeros without it

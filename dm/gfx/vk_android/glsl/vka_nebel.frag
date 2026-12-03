@@ -84,23 +84,23 @@ vec4 pano_tex(vec3 v, out float cov, bool soft) {
     vec2 fq = vec2((atan(v.z, v.x) * 0.1591549 + 0.5), pv) * vec2(textureSize(pano, 0)) - 0.5;
     vec4 t;
     if (!soft) t = pano_bil(fq, cov);
-    else {   // a soft 2x2 of bilinear taps 0.9 texel off the point: no blocks at ~3.5 screen pixels a texel
+    else {   // two bilinear taps 0.9 texel off the point, diagonally: no blocks at ~3.5 screen pixels a texel (sprint 3: 2 instead of 4, 8 fetches)
         vec3 acc = vec3(0.0);
         float best = 0.0;
         t = vec4(0.0);
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < 2; k++) {
             float c;
-            vec4 q = pano_bil(fq + vec2((k & 1) == 1 ? 0.9 : -0.9, k > 1 ? 0.9 : -0.9), c);
+            vec4 q = pano_bil(fq + (k == 0 ? vec2(-0.9, -0.9) : vec2(0.9, 0.9)), c);
             acc += q.rgb * c; cov += c;
             if (c > best) { best = c; t.a = q.a; }
         }
-        cov *= 0.25;
-        t.rgb = acc / max(cov * 4.0, 1e-3);
+        cov *= 0.5;
+        t.rgb = acc / max(cov * 2.0, 1e-3);
     }
     if (cov < 0.001) return vec4(0.0);
     return vec4(t.rgb, 16.0 * exp((t.a * 255.0 - 1.0) / 254.0 * 7.6009025));
 }
-vec4 pano_at(vec3 ray, float z, vec3 sky_now, float lo) {   // z > 0: known view depth, else walk the ray to the stored land; a = coverage
+vec4 pano_at(vec3 ray, float z, vec3 sky_now, float dark) {   // z > 0: known view depth, else walk the ray to the stored land; a = coverage; dark: night darkening
     vec3 org = pq.cs.yzw;
     float cov;
     vec4 t;
@@ -109,7 +109,7 @@ vec4 pano_at(vec3 ray, float z, vec3 sky_now, float lo) {   // z > 0: known view
         vec3 r = normalize(ray);
         float tr = 1.5 * p.f, b = dot(org, r);
         x = org + r * tr;
-        for (int k = 0; k < 3; k++) {
+        for (int k = 0; k < 2; k++) {
             t = pano_near(normalize(x), cov);
             float q = b * b - dot(org, org) + t.a * t.a;
             if (cov <= 0.0 || q < 0.0) break;
@@ -120,7 +120,11 @@ vec4 pano_at(vec3 ray, float z, vec3 sky_now, float lo) {   // z > 0: known view
     t = pano_tex(normalize(x), cov, true);
     if (cov <= 0.0) return vec4(0.0);
     vec3 c = t.rgb / max(1.0 - t.rgb, vec3(0.04));
-    c *= clamp(sky_now / max(pq.ck.rgb, vec3(0.05)), vec3(lo), vec3(2.2));
+    // sprint 3: brightness by the sky's luminance now / at the picture (dusk already darker), the colour only a little toward the sky's tint (per channel it turned
+    // evening rocks pink), and by night nearly black under the moon haze (nacht-pano60.png: the day picture stayed bright)
+    float ln = dot(sky_now, LUM), lp = max(dot(pq.ck.rgb, LUM), 0.05);
+    vec3 tint = clamp((sky_now / max(ln, 1e-3)) / (max(pq.ck.rgb, vec3(0.02)) / lp), vec3(0.8), vec3(1.25));
+    c *= clamp(ln / lp, 0.02, 1.8) * mix(vec3(1.0), tint, 0.5) * dark;
     return vec4(c, clamp(cov, 0.0, 1.0));
 }
 
@@ -135,6 +139,8 @@ void main() {
     vec3 cam = pq.np.xyz;
     float D = max(pq.np.w, 10.0);
     float L = skyp ? 1e7 : z * rl;                                   // metres along the ray
+    // sprint 3 (cost): before the fog's start, less the edge noise, nothing is drawn without shafts: no air haze, no ground fog, no edge there
+    if (!skyp && pq.nk.x <= 0.0 && L < pq.nh.y * D * (1.0 - pq.nk.w)) { o = vec4(0.0); return; }
 
     // light of the moment: horizon, pure sky, day share
     vec4 env = texelFetch(avg_tex, ivec2(0, 0), 0);
@@ -186,11 +192,11 @@ void main() {
     float kd = k * rd.y * Lg;
     float shape = abs(kd) > 1e-3 ? (1.0 - exp(-kd)) / kd : 1.0 - 0.5 * kd;
     float near_fade = smoothstep(0.0, 0.22 * De, Lg);
-    float far_boost = mix(1.0, 1.65, smoothstep(0.55 * De, 0.95 * De, Lend));
+    float far_boost = mix(1.0, 1.35, smoothstep(0.55 * De, 0.95 * De, Lend));
     float tau_g = 4.8 * pq.nw.w / D * exp(min(-k * (h_start - hb), 3.0)) * Lg * shape * wisp * near_fade * far_boost;
-    float fog_g = min(1.0 - exp(-tau_g), mix(pq.nk.z, 0.88, day_f));
-    // air haze: thin, toward the edge, gives the far land its colour (cap nk.y by day, half the night cap by night)
-    float tau_a = 0.35 * max(Lend - 0.15 * De, 0.0) / D * mix(0.85, 1.15, w1);
+    float fog_g = min(1.0 - exp(-tau_g), mix(pq.nk.z, 0.70, day_f));   // (0.88 in sprint 2: a gold-white wall, blitz-1.png)
+    // air haze: thin, from the fog's start (sprint 3; 0.15 De before) toward the edge, gives the far land its colour (cap nk.y by day, half the night cap by night)
+    float tau_a = 0.35 * max(Lend - s0, 0.0) / D * mix(0.85, 1.15, w1);
     float fog_a = min(1.0 - exp(-tau_a), mix(pq.nk.z * 0.5, pq.nk.y, day_f));
 
     // colours. Air: horizon below, sky above, toward the sun its haze (wider when it is low); moon blue by night
@@ -200,7 +206,7 @@ void main() {
     fogc = mix(fogc, sunc, clamp(lobe * (0.5 + 0.5 * low), 0.0, 0.92));
     // ground fog by day: lit cream under a high sun, gold under a low one, glowing toward it (back light); by night cool silver-blue, brighter than the land
     float gold = mix(0.40, 1.0, low * s_on);
-    vec3 g_day = mix(vec3(1.0, 0.96, 0.86), vec3(1.0, 0.85, 0.54), gold) * max(hl * 1.28, 0.20) * mix(1.0, 1.32, mu);
+    vec3 g_day = mix(vec3(1.0, 0.96, 0.86), vec3(1.0, 0.85, 0.54), gold) * max(hl * 1.15, 0.12) * mix(1.0, 1.25, mu);
     g_day += sunc * pow(mu, mix(5.0, 2.0, low)) * 0.65 * s_on * pq.nh.z;
     vec3 g_night = vec3(0.64, 0.82, 1.12) * max(hl * 5.2, 0.12) + sunc * pow(mu, 6.0) * 0.48 * s_on;
     vec3 gc = mix(g_night, g_day, day_f);
@@ -222,7 +228,8 @@ void main() {
     vec3 back = mix(hor, skyc, smoothstep(0.0, 0.3, rd.y));
     back = mix(back, sunc, clamp(pow(mu, 6.0) * s_on * 0.5, 0.0, 0.6));
     if (pq.cn.y > 0.5 && (skyp || L > 0.8 * De)) {
-        vec4 pz = pano_at(ray, skyp ? 0.0 : z, max(skt.rgb, vec3(0.02)), mix(0.06, 0.35, day_f));
+        vec4 pz = pano_at(ray, skyp ? 0.0 : z, max(skt.rgb, vec3(0.02)), mix(0.08, 1.0, day_f));
+        if (!skyp) edge *= mix(0.4, 1.0, pz.a);   // sprint 3: no stored land behind (a tree newer than the picture): it stays, under the haze, not sky-coloured (dunst-25.png)
         if (pz.a > 0.0) {
             vec3 land = mix(pz.rgb, back, 0.15);   // (0.25 before sprint 2: far silhouettes stay readable, the air haze over them does the rest)
             if (skyp) { edge = pz.a * smoothstep(0.03, 0.08, skt.a); back = land; }
