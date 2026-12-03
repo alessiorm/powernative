@@ -59,6 +59,8 @@ static uint8_t *main_base(void) { return ws_main_base(); }
 void dm_view_planes(float n, float f);   // vka_draw.c
 static _Atomic uint32_t g_dyn_dist_bits;   // DM_OOT_DYNAMIC_FOG: draw distance pushed once a frame by vka_draw.c (0 = inactive)
 void dm_oot_dyn_dist(float d) { uint32_t b; memcpy(&b, &d, 4); atomic_store_explicit(&g_dyn_dist_bits, b, memory_order_relaxed); }
+static _Atomic uint32_t g_dyn_lod_bits;    // DM_OOT_DYN_LOD (sprint 4a): the regulator's LOD scale, pushed by vka_draw.c (0 = inactive); lod_scale() takes the lower of it and DM_OOT_LOD_SCALE
+void dm_oot_dyn_lod(float k) { uint32_t b; memcpy(&b, &k, 4); atomic_store_explicit(&g_dyn_lod_bits, b, memory_order_relaxed); }
 static ws_seen_t g_far_seen;   // projections whose far plane we wrote, and the value
 static ws_seen_t g_far_own;    // the same projections' own far plane (in the tangent field)
 static _Atomic unsigned g_far_logged;
@@ -122,11 +124,14 @@ static pthread_mutex_t g_lod_lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned g_lod_logged;   // under g_lod_lock, with the scale last logged
 static double g_lod_k;
 static double lod_scale(void) {
+    uint32_t db = atomic_load_explicit(&g_dyn_lod_bits, memory_order_relaxed); float dk; memcpy(&dk, &db, 4);
+    double dyn = dk >= 0.1f && dk < 1.0f ? dk : 1;   // DM_OOT_DYN_LOD's step (vka_draw.c), 1 when off
     const char *e = getenv("DM_OOT_LOD_SCALE");
-    if (!e || !*e) return 1;
+    if (!e || !*e) return dyn;
     char *end;
     double v = strtod(e, &end);
-    return *end || !(v >= 0.1 && v <= 1) ? 1 : v;   // not a number or outside 0.1..1: the game's own
+    v = *end || !(v >= 0.1 && v <= 1) ? 1 : v;   // not a number or outside 0.1..1: the game's own
+    return v < dyn ? v : dyn;
 }
 // One float field: the game's value is what we find unless it is the value we wrote; it gets the game's value times k
 static void lod_field(uint64_t at, double k) {

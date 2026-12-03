@@ -378,6 +378,12 @@ int main(void) {
         }
     }
     puts("oot wide: 10 HUD, movie and save picture cases passed");
+    // DM_OOT_DYN_LOD (sprint 4a): the regulator's step and DM_OOT_LOD_SCALE, the lower counts; 0 = the regulator off
+    unsetenv("DM_OOT_LOD_SCALE"); dm_oot_dyn_lod(0.6f); assert(fabs(lod_scale() - 0.6) < 1e-6);
+    setenv("DM_OOT_LOD_SCALE", "0.3", 1); assert(fabs(lod_scale() - 0.3) < 1e-6);
+    setenv("DM_OOT_LOD_SCALE", "0.8", 1); assert(fabs(lod_scale() - 0.6) < 1e-6);
+    dm_oot_dyn_lod(0.0f); assert(fabs(lod_scale() - 0.8) < 1e-6);
+    unsetenv("DM_OOT_LOD_SCALE"); assert(lod_scale() == 1);
     for (int i = 0; i < 21; i++) {
         pid_t child = fork();
         assert(child >= 0);

@@ -726,9 +726,11 @@ uint64_t vka_frame(void);
 double mtl_gpu_ms(uint64_t f);
 #if DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000)
 void dm_oot_dyn_dist(float d);
+void dm_oot_dyn_lod(float k);
 float dm_oot_cut_target(void);
 #else
 static inline void dm_oot_dyn_dist(float d) { (void)d; }
+static inline void dm_oot_dyn_lod(float k) { (void)k; }
 static inline float dm_oot_cut_target(void) { return 0.0f; }
 #endif
 static struct { vka_img *d; uint32_t dlv, w, h; uint64_t frame; } g_dfog;   // the depth being drawn with, held only inside dfog_ndsr_apply (replay thread)
@@ -956,7 +958,7 @@ static float dfog_pct(const char *name, int def) {
 // DM_OOT_DYN_CUT_MIN (default 90) and never below the distance; the haze's edge (DM_VK_NEBEL) is a fraction of the cut, so one sees more or less haze, never the edge
 static void dfog_dyn_update(void) {
     if (DM_GAME_PROGRAM_ID != UINT64_C(0x0400486024DEC000) || !VKA_ENV("DM_OOT_DYNAMIC_FOG", 0)) {
-        if (g_dfog_dyn.on) { g_dfog_dyn.on = 0; dm_oot_dyn_dist(0.0f); }
+        if (g_dfog_dyn.on) { g_dfog_dyn.on = 0; dm_oot_dyn_dist(0.0f); dm_oot_dyn_lod(0.0f); }
         return;
     }
     float dmin = (float)VKA_ENVF("DM_OOT_DYN_MIN", 120.0), dmax = (float)VKA_ENVF("DM_OOT_DYN_MAX", 300.0);
@@ -985,8 +987,25 @@ static void dfog_dyn_update(void) {
             break;
         }
     }
-    if (g_dfog_dyn.ema_ms > 0.0f) {
+    // DM_OOT_DYN_LOD=1 (live, default 0; sprint 4a, U1): over the band the models' LOD steps down first (DM_OOT_LOD_SCALE 1.0 -> 0.6 -> 0.3, at most one step every
+    // DM_OOT_DYN_LOD_HOLD_S, default 2), only then the distance falls; under it the distance comes back first, the LOD steps up once the distance is at its most and the
+    // GPU stays DM_OOT_DYN_LOD_UP_MS (default 3) under the band (a step is worth some ms: no ping-pong). Village 03.12.: the distance did nothing at 60 m, LOD 0.3 by
+    // hand 40 -> 34.8 ms (mixed with other switches). A step may make pipelines for the coarser meshes once (the first time only; "pipelines up to frame" counts them)
+    static const float lod_k[3] = {1.0f, 0.6f, 0.3f}; static int lod_i; static uint64_t lod_ns; static float lod_pushed = -1.0f;
+    int dyn_lod = VKA_ENV("DM_OOT_DYN_LOD", 0) != 0, lod_moved = 0;
+    float lod_hold = (float)VKA_ENVF("DM_OOT_DYN_LOD_HOLD_S", 2.0), lod_up = (float)VKA_ENVF("DM_OOT_DYN_LOD_UP_MS", 3.0);
+    if (!dyn_lod) lod_i = 0;
+    else if (g_dfog_dyn.ema_ms > 0.0f && (double)(now - lod_ns) >= lod_hold * 1e9) {
+        const char *why = NULL;
+        if (g_dfog_dyn.ema_ms > hi && lod_i < 2) { lod_i++; why = "over"; }
+        else if (g_dfog_dyn.ema_ms < lo - lod_up && lod_i > 0 && g_dfog_dyn.dist >= dmax) { lod_i--; why = "under"; }
+        if (why) { lod_ns = now; lod_moved = 1;
+                   VLOG("oot dyn lod: step %d (LOD scale %.1f), GPU %.1f ms %s the band %.0f..%.0f, distance %.0f m", lod_i, lod_k[lod_i], g_dfog_dyn.ema_ms, why, lo, hi, g_dfog_dyn.dist); }
+    }
+    if (dyn_lod || lod_pushed >= 0.0f) { dm_oot_dyn_lod(dyn_lod ? lod_k[lod_i] : 0.0f); lod_pushed = dyn_lod ? lod_k[lod_i] : -1.0f; }
+    if (g_dfog_dyn.ema_ms > 0.0f && !lod_moved) {
         float over = g_dfog_dyn.ema_ms > hi ? g_dfog_dyn.ema_ms - hi : g_dfog_dyn.ema_ms < lo ? g_dfog_dyn.ema_ms - lo : 0.0f;   // ms outside the band
+        if (dyn_lod && over > 0.0f && lod_i < 2) over = 0.0f;   // over the band the LOD goes first
         float v = over * 2.0f;   // m/s per ms off
         v = v > rate ? rate : v < -rate ? -rate : v;
         g_dfog_dyn.dist -= v * dt;
