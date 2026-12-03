@@ -1,5 +1,5 @@
 #version 450
-// The panorama picture (vka_pano.h, DM_OOT_PANO): one thread per texel of the equirect picture (yaw by atan(z, x), elevation +45..-20 deg) looks its direction up in the
+// The panorama picture (vka_pano.h, DM_OOT_PANO): one thread per texel of the equirect picture (yaw by atan(z, x), elevation +45..-20 deg, from the origin) looks its direction up in the
 // scene from the camera (gather; sprint 2: the scatter of 2x2 scene pixels left holes and races at 2048 wide) and writes the sky (clear depth or the far plane's last tenth,
 // a = 0) or land beyond 0.85 of the usual cut (Reinhard rgb, a = 1..255: log distance from the picture's origin, 16 m..32 km); nearer land and texels out of view keep theirs.
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
@@ -8,35 +8,50 @@ layout(set = 0, binding = 1) uniform sampler2D depth_tex;
 layout(set = 0, binding = 2, rgba8) uniform image2D pano;
 layout(push_constant) uniform P { vec4 cr, cu, cf, pl, po; } p;   // right (w: tan of the half fovy), up (w: aspect), forward; near, far, GL depth, land from; camera - origin, w exposure to the cell's sky
 
+float zdec(float w) {
+    return p.pl.z > 0.5 ? 2.0 * p.pl.x * p.pl.y / (p.pl.y + p.pl.x - (2.0 * w - 1.0) * (p.pl.y - p.pl.x)) : p.pl.x * p.pl.y / (p.pl.y - w * (p.pl.y - p.pl.x));
+}
+bool to_uv(vec3 x, out vec2 uv) {   // x relative to the camera
+    float cz = dot(x, p.cf.xyz);
+    if (cz < 0.05 * length(x)) return false;
+    uv = vec2(dot(x, p.cr.xyz) / (cz * p.cr.w * p.cu.w) * 0.5 + 0.5, 0.5 - dot(x, p.cu.xyz) / (cz * p.cr.w) * 0.5);
+    return all(greaterThanEqual(uv, vec2(0.02))) && all(lessThanEqual(uv, vec2(0.98)));
+}
+
 void main() {
     ivec2 t = ivec2(gl_GlobalInvocationID.xy);
     vec2 sz = vec2(imageSize(pano));
     if (t.x >= int(sz.x) || t.y >= int(sz.y)) return;
     float yaw = ((float(t.x) + 0.5) / sz.x - 0.5) * 6.2831853;
     float el = 0.7853982 - (float(t.y) + 0.5) / sz.y * 1.1344640;
-    vec3 v = vec3(cos(el) * cos(yaw), sin(el), cos(el) * sin(yaw));
-    float cz = dot(v, p.cf.xyz);
-    if (cz < 0.05) return;
-    vec2 uv = vec2(dot(v, p.cr.xyz) / (cz * p.cr.w * p.cu.w) * 0.5 + 0.5, 0.5 - dot(v, p.cu.xyz) / (cz * p.cr.w) * 0.5);
-    if (any(lessThan(uv, vec2(0.02))) || any(greaterThan(uv, vec2(0.98)))) return;
-    ivec2 ds = textureSize(depth_tex, 0);
-    float w = texelFetch(depth_tex, clamp(ivec2(uv * vec2(ds)), ivec2(0), ds - 1), 0).r;
-    float z = p.pl.z > 0.5
-        ? 2.0 * p.pl.x * p.pl.y / (p.pl.y + p.pl.x - (2.0 * w - 1.0) * (p.pl.y - p.pl.x))
-        : p.pl.x * p.pl.y / (p.pl.y - w * (p.pl.y - p.pl.x));
+    vec3 v = vec3(cos(el) * cos(yaw), sin(el), cos(el) * sin(yaw));   // the texel's direction from the picture's origin
+    vec4 od = imageLoad(pano, t);
+    // sprint 3b: the land along v from the origin, also when the camera stands elsewhere (pictures while walking): from a guess of its distance (the texel's own, else
+    // 1.5 x where land starts) to the scene point the camera sees there, twice; kept only when that point lies on v (0.6 deg). The camera at the origin: as before
+    vec3 cam = p.po.xyz;
+    float d = od.a > 0.0 ? 16.0 * exp((od.a * 255.0 - 1.0) / 254.0 * 7.6009025) : 1.5 * p.pl.w;
+    vec2 uv; float w, z; vec3 y;
+    for (int k = 0; k < 2; k++) {
+        if (!to_uv(v * d - cam, uv)) return;
+        ivec2 ds = textureSize(depth_tex, 0);
+        w = texelFetch(depth_tex, clamp(ivec2(uv * vec2(ds)), ivec2(0), ds - 1), 0).r;
+        z = zdec(w);
+        if (w >= 1.0 || z > 0.9 * p.pl.y) break;   // sky there
+        vec3 ray = p.cf.xyz + p.cr.xyz * ((uv.x * 2.0 - 1.0) * p.cr.w * p.cu.w) + p.cu.xyz * ((1.0 - 2.0 * uv.y) * p.cr.w);   // 1 along forward
+        y = cam + ray * z;
+        d = max(dot(y, v), 1.0);
+    }
     // sky: the clear depth, or anything at the far plane's last tenth (a sky dome); not w >= 0.9999, which far land at the full far plane reaches
     bool sky = w >= 1.0 || z > 0.9 * p.pl.y;
     // sprint 3/3b: clouds and the far backdrop drawn with depth were stored as land: blocks of day sky and clouds over the live sky (gras-an.png, nebel-an.png)
     // shortcut: by distance (> 4 km) and elevation (> 8 deg beyond 1 km) only; land that far or that high shows the live sky instead, upgrade with a cloud pass id if it does
     sky = sky || z > 4000.0 || (v.y > 0.14 && z > 1000.0);
-    if (!sky && z < p.pl.w) return;   // nearer land hides what is behind it: the texel keeps what it had
-    if (sky) { imageStore(pano, t, vec4(0.0)); return; }   // the live sky shows there
-    vec3 ray = p.cf.xyz + p.cr.xyz * ((uv.x * 2.0 - 1.0) * p.cr.w * p.cu.w) + p.cu.xyz * ((1.0 - 2.0 * uv.y) * p.cr.w);   // 1 along forward
-    vec3 x = p.po.xyz + ray * z;
+    if (sky) { if (od.a <= 0.0 || length(cam) < 20.0) imageStore(pano, t, vec4(0.0)); return; }   // the live sky shows there (away from the origin stored land stays)
+    if (z < p.pl.w) return;   // nearer land hides what is behind it: the texel keeps what it had
+    if (length(cross(normalize(y), v)) > 0.0105) return;          // seen past something else, not along v
     vec3 c = max(textureLod(src_tex, uv, 0.0).rgb, vec3(0.0)) * (p.po.w > 0.0 ? p.po.w : 1.0);
-    vec4 nw = vec4(c / (1.0 + c), (1.0 + 254.0 * clamp(log(length(x) / 16.0) / 7.6009025, 0.0, 1.0)) / 255.0);
+    vec4 nw = vec4(c / (1.0 + c), (1.0 + 254.0 * clamp(log(length(y) / 16.0) / 7.6009025, 0.0, 1.0)) / 255.0);
     // sprint 3b: toward the picture's sides blend into land a picture before left (hard vertical edges between strips of different pictures)
-    vec4 od = imageLoad(pano, t);
     float wb = smoothstep(0.02, 0.22, uv.x) * smoothstep(0.98, 0.78, uv.x);
     imageStore(pano, t, od.a > 0.0 ? vec4(mix(od.rgb, nw.rgb, wb), wb >= 0.5 ? nw.a : od.a) : nw);
 }

@@ -41,8 +41,10 @@
 // the cut of the moment before: taken at 300 / from 255, shown at a cut of 130, the land between was missing).
 // sprint 3 (03.12., review src-nebel4): file version 5 (clouds high and far count as sky: no white patch), the turn waits for the average (the first area's turn was
 // taken as night: 26 of 72 strips), a frame without its own camera holds the one before (pano_cam_hold: the blink), by night the picture darkens with the sky (vka_nebel.frag)
-// shortcut: the gather looks each texel's direction up from the camera, not the origin: exact for DM_OOT_PANO=3 (turn on the spot, origin = camera); modes 1/2 pictures
-// taken away from the origin land up to atan(offset / distance) off; scatter back for those if it shows
+// sprint 3b (village walk, gesamt-133702.log: 85 new cells, 77 jumps, 6 pictures): a jump counts once the next frame stands there too (a frame alone: odd, ignored);
+// a new cell keeps the picture and its origin up to 4 cells off; the gather looks each texel up from the origin (two steps, kept if the point lies on its direction),
+// so single pictures are taken walking up to 12 m/s; filling (every frame at full view) only standing.
+// shortcut: each picture while walking costs 2-3 frames at full view every 2 s; count them in the log if walking stutters
 // shortcut: cells by position only, no scene id (none known in this build): two areas with the same coordinates share a cell file; teleport detection clears on a jump
 #include <dirent.h>
 #include <sys/stat.h>
@@ -106,7 +108,7 @@ static struct {
     uint64_t full_vf[8]; unsigned nfull;           // replay frames drawn at full view (the regulator skips them)
     uint32_t caps, drops, hits, news, saves, lost, jumps, logn; uint64_t lframe;
     int filling, mode_was, round_logged; uint64_t fill_ns, save_ns;   // DM_OOT_PANO=2: every update at full view until the cell is round; when the cell was entered; last save
-    uint64_t black_ns, spin_end; int spin; uint32_t spins, steady;            // DM_OOT_PANO=3: black since (0: none), the turn's last ticket, 1 armed / 2 turning; turns done
+    uint64_t black_ns, spin_end; int spin; uint32_t spins, steady, odd; float jp[3]; int jp_ok;   // odd: frames whose camera jumped alone; jp: where            // DM_OOT_PANO=3: black since (0: none), the turn's last ticket, 1 armed / 2 turning; turns done
 } g_pano;
 static _Atomic int g_pano_slot[2];   // save slot busy (copy queued, file not yet taken)
 static _Atomic int g_pano_files = -1; static _Atomic long g_pano_fbytes;
@@ -305,16 +307,22 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
     float cut = g_pano.cut_f > e.c[14] ? g_pano.cut_f : *f;
     *n = e.c[14]; *fdec = e.c[15]; *f = e.full ? cut : e.c[15];
     if (e.full) { g_pano.full_vf[g_pano.nfull++ & 7] = vf; }
-    // motion over ~0.3 s; a jump of 40 m is a new area
-    int jump = 0;
+    // motion over ~0.3 s; a jump of 40 m is a new area once the next frame stands there too (sprint 3b: on the way to the village 77 "jumps" without moving, a second
+    // camera now and then; each cleared the picture and its origin: 85 empty cells). A frame that jumped alone is odd: no cell change, no picture, motion kept
+    int jump = 0, odd = 0;
     if (g_pano.lns && now > g_pano.lns) {
         float dt = (float)((now - g_pano.lns) * 1e-9), dx = P[0] - g_pano.lp[0], dy = P[1] - g_pano.lp[1], dz = P[2] - g_pano.lp[2], dist = sqrtf(dx * dx + dy * dy + dz * dz);
         float cs = F[0] * g_pano.lf[0] + F[1] * g_pano.lf[1] + F[2] * g_pano.lf[2], k = dt / 0.3f > 1 ? 1 : dt / 0.3f;
-        jump = dist > 40.0f;
-        if (dt > 0.0005f) { g_pano.rate += (acosf(cs > 1 ? 1 : cs < -1 ? -1 : cs) / dt - g_pano.rate) * k; g_pano.speed += ((jump ? 0 : dist / dt) - g_pano.speed) * k; }
+        if (dist > 40.0f) {
+            float jx = P[0] - g_pano.jp[0], jy = P[1] - g_pano.jp[1], jz = P[2] - g_pano.jp[2];
+            if (g_pano.jp_ok && jx * jx + jy * jy + jz * jz < 25.0f) jump = 1;
+            else { memcpy(g_pano.jp, P, sizeof g_pano.jp); g_pano.jp_ok = 1; odd = 1; g_pano.odd++; }
+        } else g_pano.jp_ok = 0;
+        if (jump) g_pano.jp_ok = 0;
+        if (!odd && dt > 0.0005f) { g_pano.rate += (acosf(cs > 1 ? 1 : cs < -1 ? -1 : cs) / dt - g_pano.rate) * k; g_pano.speed += ((jump ? 0 : dist / dt) - g_pano.speed) * k; }
     }
     g_pano.steady = g_pano.lns && now - g_pano.lns < 70000000ull ? g_pano.steady + 1 : 0;   // frames in a row under 70 ms apart: the area has settled (sprint 3b: the turn waits for 8)
-    memcpy(g_pano.lp, P, sizeof g_pano.lp); memcpy(g_pano.lf, F, sizeof g_pano.lf); g_pano.lns = now;
+    if (!odd) { memcpy(g_pano.lp, P, sizeof g_pano.lp); memcpy(g_pano.lf, F, sizeof g_pano.lf); g_pano.lns = now; }
     // a loaded file for the cell we are in
     pano_load *l = atomic_exchange(&g_pano_ld, NULL);
     if (l) {
@@ -333,10 +341,12 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
     if (jump) { g_pano.jumps++; g_pano.cap_ns = now; g_pano.req = 0; }
     int out = 0, first = !g_pano.have; const int cc[3] = {g_pano.cx, g_pano.cy, g_pano.cz};
     for (int i = 0; i < 3; i++) if (P[i] < cc[i] * (float)size - 3.0f || P[i] > (cc[i] + 1) * (float)size + 3.0f) out = 1;   // 3 m past the border: no loads while standing on it
-    if (!g_pano.have || jump || size != g_pano.csize || out) {
+    if (!odd && (!g_pano.have || jump || size != g_pano.csize || out)) {
         if (g_pano.have && g_pano.dirty) { pano_head_now(&g_pano.old); g_pano.save_old = 1; g_pano.dirty = 0; }   // the old cell's picture, saved before it changes (pano_gpu_pre)
         float od = sqrtf((P[0] - g_pano.org[0]) * (P[0] - g_pano.org[0]) + (P[1] - g_pano.org[1]) * (P[1] - g_pano.org[1]) + (P[2] - g_pano.org[2]) * (P[2] - g_pano.org[2]));
-        if (!g_pano.have || jump || !g_pano.org_ok || od > 1.5f * size) { g_pano.clear = 1; g_pano.org_ok = 0; }   // a new area or a far origin: empty; a neighbour cell keeps the picture (and its origin) as a start
+        // a new area or an origin 4 cells off: empty; else the new cell keeps the picture and its origin until its file or its own strips come (sprint 3b: 1.5 cells
+        // before, walking left every new cell empty; the picture holds world points, so it stays right from anywhere, only less complete)
+        if (!g_pano.have || jump || !g_pano.org_ok || od > 4.0f * size) { g_pano.clear = 1; g_pano.org_ok = 0; }
         g_pano.fill_ns = now; g_pano.round_logged = 0;
         g_pano.have = 1; g_pano.cx = cx; g_pano.cy = cy; g_pano.cz = cz; g_pano.csize = size; g_pano.cov[0] = g_pano.cov[1] = 0; g_pano.nsky = 0;
         free(g_pano.up); g_pano.up = NULL;
@@ -351,7 +361,7 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
     if (mode >= 2 && g_pano.mode_was < 2) g_pano.fill_ns = now;   // switched on live: the cell we are in fills from now
     g_pano.mode_was = mode;
     float fill_s = VKA_ENVF("DM_OOT_PANO_FILL_S", 30.0);
-    g_pano.filling = mode >= 2 && left > 0 && day_f > 0.35f && g_pano.sky[7] >= 0.08f && !g_pano.loading && cut > 0 && (double)(now - g_pano.fill_ns) < fill_s * 1e9;
+    g_pano.filling = mode >= 2 && left > 0 && g_pano.speed < 2.5f && day_f > 0.35f && g_pano.sky[7] >= 0.08f && !g_pano.loading && cut > 0 && (double)(now - g_pano.fill_ns) < fill_s * 1e9;
     if (g_pano.filling) atomic_store_explicit(&g_pano_full_until, vka_present_reserved() + 3, memory_order_relaxed);   // every camera update at full view until the cell is round
     if (mode >= 2 && !left && !g_pano.round_logged && (g_pano.round_logged = 1))
         VLOG("oot pano: cell %d %d %d round after %.1f s (%u pictures so far): the cut applies", cx, cy, cz, (now - g_pano.fill_ns) * 1e-9, g_pano.caps);
@@ -396,11 +406,12 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
     } else if (g_pano.filling) {
         cap = e.full && pano_cam_at(tk - 1, &pe) && pe.full && fabsf(F[1]) < 0.4226f && g_pano.rate < 1.0472f && g_pano.speed < 2.5f && now - g_pano.cap_ns >= 250000000ull &&
               pano_gaps(yaw, half, 0) > 0;
-    } else if (day_f > 0.35f && g_pano.sky[7] >= 0.08f && fabsf(F[1]) < 0.4226f && g_pano.rate < 0.1396f && g_pano.speed < 2.5f && now - g_pano.cap_ns >= 2000000000ull &&
+    } else if (day_f > 0.35f && g_pano.sky[7] >= 0.08f && fabsf(F[1]) < 0.4226f && g_pano.rate < 0.1396f && g_pano.speed < 12.0f && now - g_pano.cap_ns >= 2000000000ull && !odd &&
                !g_pano.loading && cut > 0 && pano_gaps(yaw, half < 0.6109f ? half : 0.6109f, 0) >= 3) {
         g_pano.req = 1; g_pano.req_tk = vka_present_reserved();
         atomic_store_explicit(&g_pano_full_until, g_pano.req_tk + 2, memory_order_relaxed);
     }
+    cap = cap && !odd;
     if (cap) {
         g_pano.req = 0; g_pano.cap_ns = now; g_pano.caps++;
         if (!g_pano.org_ok) { memcpy(g_pano.org, P, sizeof g_pano.org); g_pano.org_ok = 1; }   // the cell's first picture: its camera is the origin
@@ -422,8 +433,8 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
     if (vf >= g_pano.lframe + 600) {
         g_pano.lframe = vf;
         int nf = atomic_load(&g_pano_files);
-        VLOG("oot pano: %u pictures (%u not answered), cells %u from file / %u new, %u jumps, cell %d %d %d %d of 72 strips, %u saves (%u lost), files %d (%.1f MB), sky share %.2f day %.2f, turn %.1f deg/s move %.1f m/s%s",
-             g_pano.caps, g_pano.drops, g_pano.hits, g_pano.news, g_pano.jumps, cx, cy, cz, 72 - pano_gaps(0.0f, 3.2f, 0), g_pano.saves, g_pano.lost, nf, atomic_load(&g_pano_fbytes) / 1e6,
+        VLOG("oot pano: %u pictures (%u not answered), cells %u from file / %u new, %u jumps (%u odd frames), cell %d %d %d %d of 72 strips, %u saves (%u lost), files %d (%.1f MB), sky share %.2f day %.2f, turn %.1f deg/s move %.1f m/s%s",
+             g_pano.caps, g_pano.drops, g_pano.hits, g_pano.news, g_pano.jumps, g_pano.odd, cx, cy, cz, 72 - pano_gaps(0.0f, 3.2f, 0), g_pano.saves, g_pano.lost, nf, atomic_load(&g_pano_fbytes) / 1e6,
              g_pano.sky[7], day_f, g_pano.rate * 57.29578f, g_pano.speed, g_pano.filling ? ", filling (full view)" : "");
     }
     return cap ? 2 : 1;
