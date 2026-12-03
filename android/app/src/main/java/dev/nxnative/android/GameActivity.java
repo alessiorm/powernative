@@ -1477,6 +1477,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
      * game is the top resumed activity. A start of this activity on its own display brings its task forward; onNewIntent sees no title_id and does nothing
      */
     void takeFocus() {
+        if (!resumedNow) return;   // paused or stopped: Home pauses the game at once and stops it about 0.5 s later, so a start here would bring it forward again
         Display d = getDisplay();
         if (d == null) return;
         try {
@@ -1687,6 +1688,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     // ---- Paused: the game suspended while its screen shows (nxhost_lifecycle 4 / 5); on its return from the background with pause-on-return on (the game's setting, on by
     // default), and by the in-game panel's Pause. The host keeps it suspended (clock, graphics, guest threads, audio, focus Background) until unpause() ----
     private boolean paused, stopped;
+    private boolean onScreen;   // between onStart and onStop (any start, the game's or not): the other screen (SecondScreenActivity) opens only then, and gives the focus back only while resumed (resumedNow)
+    boolean onScreen() { return onScreen; }
     private TextView pausedView;
 
     private String titleId() { return String.valueOf(getIntent().getStringExtra("title_id")); }
@@ -1841,6 +1844,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     @Override protected void onStart() {
         super.onStart();
+        onScreen = true;
         if (!started) return;
         if (secondScreenMode > 0) { String n = SecondScreenActivity.open(this, secondScreenMode); if (n != null) Native.note(n); }   // back from the background: the other screen is the game's again
         // back from the background: stays suspended (4 before 2, so the host never lets it run in between) until the tap
@@ -1900,6 +1904,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         super.onPause();
     }
     @Override protected void onStop() {
+        onScreen = false;
         if (started) { stopped = true; if (!isChangingConfigurations()) hostInBackground = true; Native.lifecycle(1); }
         if (!isChangingConfigurations()) SecondScreenActivity.close();   // the game in the background (Home, the screen off): the other screen shows its home again
         super.onStop();

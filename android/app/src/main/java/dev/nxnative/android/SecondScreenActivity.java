@@ -31,6 +31,8 @@ import java.lang.ref.WeakReference;
 public final class SecondScreenActivity extends Activity {
     private static WeakReference<GameActivity> game = new WeakReference<>(null);
     private static SecondScreenActivity shown;   // main thread only
+    private static boolean wanted;   // main thread only: set by open() while the game's screen is started, cleared by close(), so a launch still on its way when the game
+                                     // goes to the background (Home before onCreate, when close() has nothing to finish) finishes itself instead of taking the game forward
     private static boolean leftNoted;   // the line about a display left to the system: once a run
 
     /** Display.getType() (hidden in Android 13, @UnsupportedAppUsage, read by reflection): Display.TYPE_INTERNAL is 1, a monitor on HDMI or USB-C 2. -1 = not read */
@@ -43,7 +45,7 @@ public final class SecondScreenActivity extends Activity {
      * line, or null. mode 1 (the default): only a built-in display next to the game's built-in one; 2: any other display (DM_SECOND_SCREEN=2)
      */
     static String open(GameActivity g, int mode) {
-        game = new WeakReference<>(g);
+        game = new WeakReference<>(g); wanted = true;
         if (shown != null && !shown.isFinishing()) return null;
         Display mine = g.getDisplay();
         if (mine == null) return null;
@@ -70,11 +72,22 @@ public final class SecondScreenActivity extends Activity {
         leftNoted = true; return left;
     }
 
-    /** The game ends (Stop) or goes to the background: this screen goes, and the other display's home comes back */
-    static void close() { if (shown != null) shown.finish(); }
+    /** The game ends (Stop) or goes to the background: this screen goes, and the other display's home comes back. A launch not yet created is dropped too (wanted) */
+    static void close() { wanted = false; if (shown != null) shown.finish(); }
+
+    /** The game this screen belongs to: still wanted (no close() since the open()) and its screen started, not finishing or destroyed; else null */
+    private static GameActivity startedGame() {
+        GameActivity g = game.get();
+        return wanted && g != null && !g.isFinishing() && !g.isDestroyed() && g.onScreen() ? g : null;
+    }
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        if (startedGame() == null) {   // the game went to the background (or ended) after the launch request: no black screen, the home stays, the game stays behind
+            // the log line only where a game opened this screen (its host is loaded); Android can also recreate this activity alone in a new :game process
+            if (game.get() != null) Native.note("second screen: a launch that arrived after the game's screen stopped is dropped");
+            finish(); return;
+        }
         shown = this;
         View v = new View(this);
         v.setBackgroundColor(Color.BLACK);
@@ -97,9 +110,9 @@ public final class SecondScreenActivity extends Activity {
     @Override public void onTopResumedActivityChanged(boolean top) {
         super.onTopResumedActivityChanged(top);
         if (!top) return;
-        GameActivity g = game.get();
-        if (g == null || g.isFinishing() || g.isDestroyed()) { finish(); return; }   // no game left (its screen went without close): the home comes back
-        g.takeFocus();
+        GameActivity g = startedGame();
+        if (g == null) { finish(); return; }   // no started game left (its screen stopped or went): the home comes back, and the game is not brought forward
+        g.takeFocus();   // only while the game is resumed: after Home it is paused at once, before its stop's close() finishes this screen
     }
 
     private static boolean pad(int source) {
