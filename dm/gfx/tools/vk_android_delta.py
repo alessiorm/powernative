@@ -41,6 +41,12 @@ def mod_off(off, off_hi): return off_hi << 32 | off   # a module record's offset
 def c1_off(entry): return struct.unpack_from('<I', entry, 56)[0] << 32 | struct.unpack_from('<I', entry, 44)[0]   # an entry's c1 offset in the blob
 assert HEAD.size == VK['HEADER_SIZE'] and ENTRY.size == VK['ENTRY_SIZE'] and MOD.size == VK['MOD_SIZE']
 HASH_LEN = 16   # hex digits of an entry hash in the manifest: 64 bits, against at most tens of thousands of entries a game
+SPLIT_BLOB = 1 << 63   # runtime layer only: blob_off encodes the companion blob's generation
+RESULT_ID_SIZE = 16
+
+
+def blob_path(path, generation):
+    return f'{path}.blob-{generation:016x}'
 
 
 def field(b): return bytes(b).rstrip(b'\0').decode('ascii', 'replace')
@@ -91,11 +97,32 @@ class Library:
             self.size = os.fstat(f.fileno()).st_size
             if self.size < HEAD.size: raise ValueError(f'{path}: shorter than the header')
             self.m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        self.payload = self.m
+        try:
+            self._read_header()
+        except BaseException:
+            self.close()
+            raise
+
+    def _read_header(self):
+        path = self.path
         (magic, version, chain, vkc, game, inputs, self.ne, self.eo, self.nb, self.bo, self.nm, self.mo, self.blob_off, self.blob_size, self.sg, self.sa,
          abi) = HEAD.unpack_from(self.m, 0)
         if magic != VK['LIB_MAGIC'] or version != VK['LIB_VERSION']: raise ValueError(f'{path}: magic {magic:#x} version {version}, not a library this tool reads')
-        if self.eo + self.ne * ENTRY.size > self.size or self.bo + self.nb * VK['BIND_SIZE'] > self.size or self.mo + self.nm * MOD.size > self.size \
-                or self.blob_off + self.blob_size > self.size: raise ValueError(f'{path}: a table out of the file')
+        mod_end = self.mo + self.nm * MOD.size
+        if self.eo + self.ne * ENTRY.size > self.size or self.bo + self.nb * VK['BIND_SIZE'] > self.size or mod_end > self.size:
+            raise ValueError(f'{path}: a table out of the file')
+        self.generation = self.blob_off & (SPLIT_BLOB - 1) if self.blob_off & SPLIT_BLOB else 0
+        if self.blob_off & SPLIT_BLOB:
+            self.result_ids = (mod_end + 15) & ~15
+            if not self.generation or self.result_ids + self.ne * RESULT_ID_SIZE != self.size:
+                raise ValueError(f'{path}: invalid layer index')
+            self.blob_off = 0
+            with open(blob_path(path, self.generation), 'rb') as f:
+                if self.blob_size > os.fstat(f.fileno()).st_size: raise ValueError(f'{path}: layer payload is cut short')
+                self.payload = mmap.mmap(f.fileno(), self.blob_size, access=mmap.ACCESS_READ) if self.blob_size else b''
+        elif self.blob_off + self.blob_size > self.size:
+            raise ValueError(f'{path}: blob out of the file')
         self.chain, self.version, self.game, self.inputs = field(chain), field(vkc), field(game), field(inputs)
         self.abi = field(abi) if abi.strip(b'\0') and all(48 <= c < 58 or 97 <= c < 103 for c in abi) else ''
         self.index = {f'{struct.unpack_from("<Q", self.m, self.eo + ENTRY.size * i)[0]:016x}': i for i in range(self.ne)}
@@ -107,13 +134,13 @@ class Library:
         c1o, c1_len = c1_off(e), struct.unpack_from('<I', e, 48)[0]
         if m0 + mc > self.nm or b0 + bc > self.nb or c1o + c1_len > self.blob_size: raise ValueError(f'{self.path}: entry {key:016x} out of range')
         binds = bytes(self.m[self.bo + VK['BIND_SIZE'] * b0:self.bo + VK['BIND_SIZE'] * (b0 + bc)])
-        c1 = bytes(self.m[self.blob_off + c1o:self.blob_off + c1o + c1_len])
+        c1 = bytes(self.payload[self.blob_off + c1o:self.blob_off + c1o + c1_len])
         mods = []
         for j in range(m0, m0 + mc):
             off, size, stored, variant, codec, off_hi = MOD.unpack_from(self.m, self.mo + MOD.size * j)
             off = mod_off(off, off_hi)
             if off + stored > self.blob_size: raise ValueError(f'{self.path}: entry {key:016x}: a module out of the blob')
-            mods.append((variant, size, self.m[self.blob_off + off:self.blob_off + off + stored], codec))
+            mods.append((variant, size, self.payload[self.blob_off + off:self.blob_off + off + stored], codec))
         return f'{key:016x}', e, binds, c1, mods
 
     def hash_of(self, i, zstd):
@@ -124,7 +151,29 @@ class Library:
             if len(s) != size: raise ValueError(f'{self.path}: entry {k}: module {v} is {len(s)} bytes, its record says {size}')
         return k, entry_hash(e, b, c1, sp), (k, e, b, c1, mods)
 
-    def close(self): self.m.close()
+    def result_offsets(self, key, result_id):
+        """Positions of a published result without reading its payload."""
+        i = self.index.get(key)
+        if not self.generation or i is None or not any(result_id): return None
+        at = self.result_ids + i * RESULT_ID_SIZE
+        if self.m[at:at + RESULT_ID_SIZE] != result_id: return None
+        at = self.eo + i * ENTRY.size
+        e = self.m[at:at + ENTRY.size]
+        m0 = struct.unpack_from('<I', e, 20)[0]
+        if m0 + e[17] > self.nm: raise ValueError(f'{self.path}: invalid layer module table')
+        offsets = []
+        for j in range(m0, m0 + e[17]):
+            off, _, stored, _, _, hi = MOD.unpack_from(self.m, self.mo + j * MOD.size)
+            pos = mod_off(off, hi)
+            if pos + stored > self.blob_size: raise ValueError(f'{self.path}: invalid layer module')
+            offsets.append(pos)
+        c1 = c1_off(e)
+        if c1 + struct.unpack_from('<I', e, 48)[0] > self.blob_size: raise ValueError(f'{self.path}: invalid layer constants')
+        return c1, offsets
+
+    def close(self):
+        if self.payload is not self.m and isinstance(self.payload, mmap.mmap): self.payload.close()
+        self.m.close()
 
 
 def library_hashes(path, zstd, nj=8):

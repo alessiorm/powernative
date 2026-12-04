@@ -5147,8 +5147,10 @@ class InProcess:
     def map(self, fn, it): return map(fn, it)
 
 def pool(J, common, trees, zdicts):
-    """The scan's workers: J processes sharing one lock for the large files read whole (LARGE_LOCK), or this process when J is 1 (InProcess)"""
-    if J <= 1: return InProcess(_pool_init, (common, trees, zdicts))
+    """Use process workers on desktop and a single in-process worker on Android."""
+    # Android's embedded Python has no multiprocessing synchronization module.
+    # All callers, including standalone seed and sample runs, share this pool.
+    if J <= 1 or sys.platform == 'android': return InProcess(_pool_init, (common, trees, zdicts))
     import multiprocessing
     return cf.ProcessPoolExecutor(J, initializer=_pool_init, initargs=(common, trees, zdicts, multiprocessing.Lock()))
 

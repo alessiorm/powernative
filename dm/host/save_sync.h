@@ -32,7 +32,7 @@ typedef enum { SS_KEEP, SS_PULL, SS_PUSH } ss_way;
 ss_way ss_decide(const char *local, const char *base, const char *remote, int64_t local_saved, int64_t remote_saved, int *both);
 
 // ---- the host ----
-// Process-level save store ownership (nonblocking OS-released flock on <base>.lock):
+// Process-level save store ownership (nonblocking OS-released lock on <base>.lock):
 // Prevents competing processes (two host runs, or a host and the Mac launcher's post-exit upload) from racing
 // on recovery, backup staging cleanup, transactional .work/.new trees, or capacity records.
 // SS_LOCK_OK (0): store owned by this process; SS_LOCK_BUSY (1): another process holds it; SS_LOCK_ERR (-1): I/O or path error (errno set).

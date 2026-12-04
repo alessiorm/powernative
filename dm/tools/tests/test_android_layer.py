@@ -106,6 +106,23 @@ class Pending(unittest.TestCase):
             self.assertEqual(self.java('built', d, 'aaaaaaaaaaaa'), '1'); self.assertEqual(self.java('built', d, 'bbbbbbbbbbbb'), '2')
         finally: shutil.rmtree(d, ignore_errors=True)
 
+    def test_pending_when_built_shaders_gain_a_pair(self):
+        with tempfile.TemporaryDirectory(prefix='layerpair_') as path:
+            root = Path(path)
+            req = root / 'req'; req.mkdir()
+            version = 'aaaaaaaaaaaa'
+            built = root / 'lib' / ('v-' + version); built.mkdir(parents=True)
+            vs, ps = '1' * 16, '2' * 16
+            for key in (vs, ps):
+                (req / f'{key}.ctl').touch()
+                (req / f'{key}.code').touch()
+            (built / 'built.tsv').write_text(f'{vs}\tok\t{version}\n{ps}\tok\t{version}\n')
+            pair = f'{vs}\t{ps}\n'
+            (req / 'pairs.tsv').write_text(pair)
+            self.assertEqual(self.java('pending', root, version), f'1 {vs}')
+            (built / 'built_pairs.tsv').write_text(pair)
+            self.assertEqual(self.java('pending', root, version), '0 ')
+
     def test_layer_folder_in_pack(self):
         d = Path(tempfile.mkdtemp(prefix='layerdir_'))
         try:

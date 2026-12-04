@@ -291,6 +291,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** Hold an OS-backed lock across the primary account and device store, with independent locks for secondary users.
 - **Found on:** Upstream nxnative. [`26d1d9fd4`](https://github.com/seedds/nxnative/commit/26d1d9fd4)
 
+### A save on removable Android storage aborted at mount
+
+- **Symptom:** A game opening a save on the Thor's removable card logged `save store: cannot acquire save ownership (errno=38)` and received a failing filesystem result.
+- **Cause:** The Android launcher acquired a POSIX record lock with `FileChannel.tryLock`. The native host then tried BSD `flock`, which the removable storage's FUSE mount reported as unimplemented.
+- **Fix:** Native Android callers use POSIX record locks. The launcher passes the primary lock's path and owning process to the host. The host recognizes that inode without opening a second descriptor, because closing any descriptor of that inode would release the process's record lock. Other native callers keep one descriptor per lock inode and close it under the ownership mutex.
+- **Check:** The Android lock probe reproduced `ENOSYS` on removable storage and verified POSIX contention, launcher ownership reuse, and release after the last temporary owner. Pokopia mounted a copied save on the removable card and continued rendering frames. The native save-sync suite passed all 58 checks on the Thor's internal filesystem.
+- **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#found-on-this-game).
+
 ### A save folder that cannot clone directories
 
 - **Symptom:** `[RED] save transaction: cloning the work directory failed (…, errno=45)` when the save folder (`DM_SAVE`) is on an external drive, then a read-only save mount and every save write failing (South Park: `profile.sys`); now the line reads `the save folder's filesystem cannot clone directories (save transactions need APFS …)`.

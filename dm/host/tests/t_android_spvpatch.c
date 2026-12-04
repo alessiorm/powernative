@@ -697,6 +697,35 @@ int main(void) {
             free(x);
         }
     }
+    {   // Reuse the pool-read shader with a set-0 binding and remove the compiler's NonUniform declarations.
+        uint32_t src[sizeof SPV_PFB_FRAG / 4];
+        memcpy(src, SPV_PFB_FRAG, 5 * sizeof *src);
+        size_t used = 5;
+        for (size_t i = 5; i < sizeof src / 4;) {
+            unsigned len = SPV_PFB_FRAG[i] >> 16, op = SPV_PFB_FRAG[i] & 0xffff;
+            const uint32_t *ins = SPV_PFB_FRAG + i;
+            i += len;
+            if ((op == 17 && (ins[1] == 5301 || ins[1] == 5307)) || op == 10 ||
+                (op == 71 && ins[2] == 5300)) continue;
+            memcpy(src + used, ins, len * sizeof *src);
+            if (op == 71 && ins[1] == 0x23 && ins[2] == 34) src[used + 3] = 0;
+            if (op == 71 && ins[1] == 0x23 && ins[2] == 33) src[used + 3] = 8;
+            used += len;
+        }
+        uint32_t *x = vka_spv_sampled_nonuniform(src, used, 1u << 7, &on);
+        CHECK(!x, "only the selected set-0 image binding is rewritten");
+        free(x);
+        x = vka_spv_sampled_nonuniform(src, used, 1u << 8, &on);
+        CHECK(x && count_op(x, on, 71) > count_op(src, used, 71), "array access and texture operands marked NonUniform");
+        if (x) {
+            if (val) CHECK(validate(x, on, "non-uniform sampled descriptor array"), "valid SPIR-V");
+            size_t again = 0;
+            uint32_t *y = vka_spv_sampled_nonuniform(x, on, 1u << 8, &again);
+            CHECK(!y && !again, "already decorated array operands are unchanged");
+            free(y);
+        }
+        free(x);
+    }
     printf("t_android_spvpatch: %s%s\n", g_fail ? "FAILED" : "ok", val ? "" : " (no spirv-val: structure only)");
     return g_fail != 0;
 }

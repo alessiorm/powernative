@@ -451,11 +451,10 @@ done:
     return ok;
 }
 
-// ---------- process-level save store ownership (nonblocking OS-released flock) ----------
-// Each save store has one stable sibling lock file (<base>.lock), opened with O_CLOEXEC and never unlinked so
-// concurrent openers always synchronize on the same inode. Because BSD flock is per open file description,
-// same-process aliases reuse the held descriptor by (st_dev, st_ino); fork() drops inherited descriptors in the
-// child so parent exit releases ownership for the child immediately.
+// ---------- process-level save store ownership ----------
+// Each save store has one stable sibling lock file (<base>.lock), opened with O_CLOEXEC and never unlinked.
+// Same-process aliases reuse ownership by inode. Android's FUSE can refuse flock, so Android uses
+// POSIX record locks, the same protocol as the launcher's FileChannel.
 typedef struct {
     dev_t dev;
     ino_t ino;
@@ -481,6 +480,29 @@ static void store_lock_init(void) {
     pthread_atfork(store_lock_atfork_prepare, store_lock_atfork_parent, store_lock_atfork_child);
 }
 
+static int store_lock_reuse(const struct stat *st, int persistent, uint64_t *token_out) {
+    for (size_t i = 0; i < g_store_lock_n; i++) {
+        store_lock_t *lock = &g_store_locks[i];
+        if (lock->dev != st->st_dev || lock->ino != st->st_ino) continue;
+        if (persistent) lock->persistent = 1;
+        else {
+            lock->temp_refs++;
+            if (token_out) *token_out = lock->id;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static int store_lock_try(int fd) {
+#ifdef __ANDROID__
+    struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
+    return fcntl(fd, F_SETLK, &lock);
+#else
+    return flock(fd, LOCK_EX | LOCK_NB);
+#endif
+}
+
 static int store_lock_acquire_impl(const char *base, int persistent, uint64_t *token_out) {
     if (token_out) *token_out = 0;
     if (!base || !*base) { errno = EINVAL; return SS_LOCK_ERR; }
@@ -490,38 +512,57 @@ static int store_lock_acquire_impl(const char *base, int persistent, uint64_t *t
     int w = snprintf(lp, sizeof lp, "%.*s.lock", (int)len, base);
     if (w < 0 || (size_t)w >= sizeof lp) { errno = ENAMETOOLONG; return SS_LOCK_ERR; }
     pthread_once(&g_store_lock_once, store_lock_init);
-    int fd = open(lp, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
-    if (fd < 0) return SS_LOCK_ERR;
     struct stat st;
-    if (fstat(fd, &st)) { int e = errno; close(fd); errno = e; return SS_LOCK_ERR; }
-    if (!S_ISREG(st.st_mode)) { close(fd); errno = EINVAL; return SS_LOCK_ERR; }
     pthread_mutex_lock(&g_store_lock_mu);
-    for (size_t i = 0; i < g_store_lock_n; i++) {
-        if (g_store_locks[i].dev == st.st_dev && g_store_locks[i].ino == st.st_ino) {
-            close(fd);
-            if (persistent) g_store_locks[i].persistent = 1;
-            else {
-                g_store_locks[i].temp_refs++;
-                if (token_out) *token_out = g_store_locks[i].id;
-            }
+    if (!lstat(lp, &st) && S_ISREG(st.st_mode)) {
+#ifdef __ANDROID__
+        // The game activity already holds its selected save for this process.
+        // Closing even a second descriptor of this inode would drop that lock.
+        const char *held = getenv("NX_HELD_SAVE_LOCK");
+        char *path = NULL;
+        struct stat launch;
+        if (held && strtol(held, &path, 10) == getpid() && *path == ':' &&
+            !lstat(path + 1, &launch) && launch.st_dev == st.st_dev && launch.st_ino == st.st_ino) {
+            pthread_mutex_unlock(&g_store_lock_mu);
+            return SS_LOCK_OK;
+        }
+#endif
+        if (store_lock_reuse(&st, persistent, token_out)) {
             pthread_mutex_unlock(&g_store_lock_mu);
             return SS_LOCK_OK;
         }
     }
-    while (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+    int fd = open(lp, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
+    if (fd < 0) {
+        pthread_mutex_unlock(&g_store_lock_mu);
+        return SS_LOCK_ERR;
+    }
+    int error = 0;
+    if (fstat(fd, &st)) error = errno;
+    else if (!S_ISREG(st.st_mode)) error = EINVAL;
+    if (error) {
+        close(fd);
+        pthread_mutex_unlock(&g_store_lock_mu);
+        errno = error;
+        return SS_LOCK_ERR;
+    }
+    while (store_lock_try(fd) < 0) {
         if (errno == EINTR) continue;
         int e = errno;
-        pthread_mutex_unlock(&g_store_lock_mu);
         close(fd);
+        pthread_mutex_unlock(&g_store_lock_mu);
         errno = e;
+#ifdef __ANDROID__
+        if (e == EACCES) return SS_LOCK_BUSY;
+#endif
         return (e == EWOULDBLOCK || e == EAGAIN) ? SS_LOCK_BUSY : SS_LOCK_ERR;
     }
     if (g_store_lock_n == g_store_lock_cap) {
         size_t ncap = g_store_lock_cap ? g_store_lock_cap * 2 : 16;
         store_lock_t *grown = realloc(g_store_locks, ncap * sizeof *grown);
         if (!grown) {
-            pthread_mutex_unlock(&g_store_lock_mu);
             close(fd);
+            pthread_mutex_unlock(&g_store_lock_mu);
             errno = ENOMEM;
             return SS_LOCK_ERR;
         }
@@ -551,19 +592,17 @@ int save_store_acquire_temp(const char *base, uint64_t *token_out) {
 
 void save_store_release(uint64_t token) {
     if (!token) return;
-    int close_fd = -1;
     pthread_mutex_lock(&g_store_lock_mu);
     for (size_t i = 0; i < g_store_lock_n; i++) {
         if (g_store_locks[i].id != token) continue;
         if (g_store_locks[i].temp_refs > 0) g_store_locks[i].temp_refs--;
         if (!g_store_locks[i].persistent && g_store_locks[i].temp_refs == 0) {
-            close_fd = g_store_locks[i].fd;
+            close(g_store_locks[i].fd);
             g_store_locks[i] = g_store_locks[--g_store_lock_n];
         }
         break;
     }
     pthread_mutex_unlock(&g_store_lock_mu);
-    if (close_fd >= 0) close(close_fd);
 }
 
 // ---------- the host: the first mount, the sender, flushes ----------

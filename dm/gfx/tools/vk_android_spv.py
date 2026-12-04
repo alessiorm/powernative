@@ -2146,9 +2146,16 @@ def promote_locals(m):
     lower_image_offsets(m)
     simplify_helpers(m)
     def _promote():
-        for f in [x[2] for x in m.ins if x[0] & 0xffff == OP_FUNCTION]:
+        functions = []
+        for i, x in enumerate(m.ins):
+            op = x[0] & 0xffff
+            if op == OP_FUNCTION: start = i
+            elif op == OP_FUNCTION_END: functions.append((start, i))
+        removed = set()
+        # A function can only use its own locals. Editing backwards keeps the
+        # earlier ranges valid, and module-scope debug records can be removed once.
+        for a, e in reversed(functions):
             while True:
-                a, e = m.function_range(f)
                 body = m.ins[a:e + 1]
                 blks = [x[1] for x in body if x[0] & 0xffff == OP_LABEL]
                 fvars = {x[2] for x in body if x[0] & 0xffff == OP_VARIABLE and len(x) == 4 and x[3] == SC_FUNCTION and x[2] not in m.decos}
@@ -2199,7 +2206,10 @@ def promote_locals(m):
                     if remap: _remap_operands(x, remap)
                     out.append(x)
                 m.ins[a:e + 1] = out
-                m.ins = [y for y in m.ins if not (y[0] & 0xffff in (OP_NAME, OP_DECORATE) and y[1] in good)]
+                e = a + len(out) - 1
+                removed.update(good)
+        if removed:
+            m.ins = [y for y in m.ins if not (y[0] & 0xffff in (OP_NAME, OP_DECORATE) and y[1] in removed)]
         m.index()
     _promote()
     simplify_helpers(m)

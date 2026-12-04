@@ -86,6 +86,54 @@ def write_lib(path, version, game=GAME, abi='', shaders=(), codec=1, inputs='5dd
     Path(path).write_bytes(data)
 
 
+@unittest.skipIf(os.name == 'nt', 'split layer publication requires POSIX file mappings')
+class LayerPublication(unittest.TestCase):
+    def test_append_and_compact(self):
+        source = (REPO / 'dm/gfx/tools/vk_android_build.py').read_text(encoding='utf-8')
+        names = {'_write_library', 'stored_bytes', 'key_int', 'Stored'}
+        nodes = [n for n in ast.parse(source).body if getattr(n, 'name', '') in names]
+        ns = dict(delta=delta, re=re, os=os, sys=sys, struct=struct, VK=VK, GAME=type('Game', (), {'id': GAME})(),
+                  CHAIN='a139922bad5c', VKV='111111111111', INPUTS='5dd843bed8d1', ABI='0123456789ab', BLOB_MAX=1 << 48,
+                  ANSWERS=dict(subgroup_size=64, ssbo_align=64), stage=lambda *args: None, sync_layer_directory=lambda path: None,
+                  entry_parts=lambda k, refl, n: (entry(k, nb=1, c1=b'1234'), bind(0), b'1234'))
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), 'vk_android_build.py', 'exec'), ns)
+        write = ns['_write_library']
+        with tempfile.TemporaryDirectory() as d:
+            path = str(Path(d) / 'dmsh_vk.lib')
+            a, b = '0' * 15 + 'a', '0' * 15 + 'b'
+            ma, mb = spirv(12, 1), spirv(15, 2)
+
+            def result(key, uid, payload):
+                return key, 'ok', '', ({'_layer_id': uid * 32}, [(0, len(payload), payload, VK['CODEC_RAW'], None)])
+
+            r1, r2 = result(a, '1', ma), result(b, '2', mb)
+            write([r1], path, True, None)
+            old = delta.Library(path)
+            payload = Path(delta.blob_path(path, old.generation))
+            before = payload.read_bytes()
+            old.close()
+            with payload.open('ab') as f: f.write(b'bytes from an unpublished batch' * 100)
+            old = delta.Library(path)
+            self.assertEqual(old.entry(0)[-1][0][2], ma)
+            # A reused shader has no readable input payload, so rewriting it fails this test.
+            r1_reused = result(a, '1', ma)
+            r1_reused[3][1][0] = (0, len(ma), ns['Stored']('must not read', 0, len(ma)), VK['CODEC_RAW'], None)
+            try: write([r1_reused, r2], path, True, old)
+            finally: old.close()
+            lib = delta.Library(path)
+            self.assertEqual(delta.blob_path(path, lib.generation), str(payload))
+            self.assertTrue(payload.read_bytes().startswith(before))
+            self.assertLess(payload.stat().st_size, len(before) + 128)
+            self.assertEqual(lib.entry(lib.index[b])[-1][0][2], mb)
+            write([r2], path, True, None)   # a compacted generation, published before the old file is unlinked
+            self.assertEqual(lib.entry(lib.index[a])[-1][0][2], ma)
+            lib.close()
+            compact = delta.Library(path)
+            self.assertEqual(list(compact.index), [b])
+            self.assertEqual(compact.entry(0)[-1][0][2], mb)
+            compact.close()
+
+
 @unittest.skipIf(zstd is None, 'no zstd in this Python')
 class EntryHash(unittest.TestCase):
     def setUp(self): self.tmp = Path(tempfile.mkdtemp(prefix='vkdelta_'))
@@ -764,7 +812,7 @@ class RequireAll(unittest.TestCase):
         self.assertIn("_excuse = MANIFEST or load_manifest()[0]", src, 'a key list\'s build takes them from the manifest too')
         self.assertIn("MANIFEST, _why = (None, 'DMSH_VK_RAW') if RAW else load_manifest()", src, 'a key list uses the manifest (no "a key list" exception)')
         self.assertIn('delta.check(MANIFEST, keys, _hashes)', src)
-        self.assertIn('delta.reuse_candidates(MANIFEST, keys, heads)', src)
+        self.assertIn('delta.reuse_candidates(MANIFEST, ORDER, heads)', src)
         req = next(l for l in src.splitlines() if "os.environ.get('DMSH_VK_REQUIRE_ALL') == '1'" in l and l.startswith('if '))
         self.assertNotIn('want', req, 'REQUIRE_ALL holds for a key list (a selected set) too: Pokopia\'s card said Ready with 3,384 failed shaders')
         self.assertIn('if not entry_as_manifest(', (REPO / 'dm/gfx/tools/vk_android_delta.py').read_text(), 'the delta check takes a "-" shader not built as the manifest has it')

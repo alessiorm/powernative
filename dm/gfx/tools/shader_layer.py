@@ -40,6 +40,7 @@ import dmsh_chain          # noqa: E402
 LONG = {'vs': 'vertex', 'hs': 'hull', 'ds': 'domain', 'gs': 'geometry', 'ps': 'pixel', 'cs': 'compute', 'ts': 'task', 'ms': 'mesh'}
 OWN = ('shader_map.tsv', 'shader_pairs.tsv', 'shader_seen.tsv', 'vk_delta.tsv')   # the tables the layer's profile makes itself (the manifest is the game's full build's)
 STATE = 'layer_state.json'   # in lib/v-<V>/: the inputs digests and vertex pairs of the last run, saved as it starts (carry_results)
+BUILT_PAIRS = 'built_pairs.tsv'   # pairs in the published library, updated only after a successful build
 BUILT = 'built.tsv'          # in lib/v-<V>/: what that version built (write_built); <layer folder>/built.tsv is the older place, read for its rows of that version
 GRACE_S = 60                 # a request pair younger than this that does not read back may still be being written by the host: left for the next run
 VERIFY_BATCH = 32            # new shaders a verify run translates at most (a kept library's played shaders, a few at a time, in the background)
@@ -54,7 +55,7 @@ def chain_version():
 
 
 def read_requests(req, game, now=None, grace=GRACE_S):
-    """({key: (control, code, stage)} in the order the game asked for them (the .ctl file's time, then the key), [problems], [(vertex key, pixel key)]) of a request folder.
+    """({key: (control, code path, stage)} in request order, [problems], [(vertex key, pixel key)]) of a request folder.
     A pair of files whose bytes do not hash to the name (a control file cut short when the game's process was stopped, a code file gone) is a problem; when it is older than
     grace seconds its files are removed, so the host writes the request again when the game next asks for the program (it skips a key whose .ctl exists); a younger one may be
     being written and is left for the next run"""
@@ -71,9 +72,10 @@ def read_requests(req, game, now=None, grace=GRACE_S):
             if not code_p.is_file(): why = 'no .code'
             else:
                 ctl, code = c.read_bytes(), code_p.read_bytes()
-                if S.skey(ctl, code) != key: why = f'its bytes hash to {S.skey(ctl, code)}'
+                actual = S.skey(ctl, code)
+                if actual != key: why = f'its bytes hash to {actual}'
                 elif not (st := S.glslc_stage(ctl, code)): why = 'no stage'
-                else: out[key] = (ctl, code, st)
+                else: out[key] = (ctl, code_p, st)
         except Exception as e: why = f'{type(e).__name__}: {e}'   # (a file cut short can fail any of the readers: struct.error, IndexError, ...)
         if why is None: continue
         if now - mt >= grace:
@@ -159,11 +161,14 @@ def make_inputs(game, reqs, pairs, work):
     pkg, prof = work / 'pkg', work / 'profile' / game.id
     pkg.mkdir(parents=True); prof.mkdir(parents=True)
     rows, by = [], {}
-    for k, (ctl, code, st) in sorted(reqs.items()): by.setdefault(st, []).append((k, S.package_record(ctl, code)))
+    for k, (_, _, st) in sorted(reqs.items()): by.setdefault(st, []).append(k)
     for st, recs in sorted(by.items()):
         name = f'{st}_req.bin'
-        (pkg / name).write_bytes(b''.join(bytes(r) for _, r in recs))
-        rows += [f'{name}\t{i}\t{LONG[st]}\t{k}\trequested at run time' for i, (k, _) in enumerate(recs)]
+        with (pkg / name).open('wb') as f:
+            for i, k in enumerate(recs):
+                ctl, code, _ = reqs[k]
+                f.write(S.package_record(ctl, code.read_bytes()))
+                rows.append(f'{name}\t{i}\t{LONG[st]}\t{k}\trequested at run time')
     for f in game.dir.iterdir():
         if f.name not in OWN: (prof / f.name).symlink_to(f)
     (prof / 'shader_map.tsv').write_text('package\tindex\tstage\tdm_ctl_sha16\tsource\n' + '\n'.join(rows) + '\n')
@@ -329,17 +334,23 @@ def main(argv=None):
         pairs = [(v, p) for v, p in pairs if v in reqs and p in reqs]
         if not reqs: print('shader_layer: no requests'); return 0
     keys = pick(reqs, pairs, built, version, a.batch)
+    key_set = set(keys)
+    run_pairs = [(v, p) for v, p in pairs if v in key_set and p in key_set]
+    vdir = root / 'lib' / f'v-{version}'
+    published = vdir / BUILT_PAIRS
+    try: published_pairs = set(published.read_text().splitlines())
+    except FileNotFoundError: published_pairs = set()
     todo = [k for k in keys if built.get(k, ('',))[0] != 'ok']
-    if not todo: print(f'shader_layer: {len(reqs)} requests, every one settled'); return 0
-    run = {k: reqs[k] for k in keys}; run_pairs = [(v, p) for v, p in pairs if v in run and p in run]
+    new_pairs = sum(f'{v}\t{p}' not in published_pairs for v, p in run_pairs)
+    if not todo and not new_pairs: print(f'shader_layer: {len(reqs)} requests, every one settled'); return 0
+    run = {k: reqs[k] for k in keys}
     work = Path(a.work) if a.work else Path(tempfile.gettempdir()) / f'shader_layer_{game.id}'   # (not under root: the phone's shared storage takes no symlinks; TMPDIR is the app's cache)
     pkg, profs = make_inputs(game, run, run_pairs, work)
-    print(f'shader_layer: {len(run)} shaders ({len(todo)} new of the {len(reqs) - (len(run) - len(todo))} not built yet, in the order asked), {len(run_pairs)} pairs, package {pkg}')
+    print(f'shader_layer: {len(run)} shaders ({len(todo)} new of the {len(reqs) - (len(run) - len(todo))} not built yet, in the order asked), {len(run_pairs)} pairs ({new_pairs} new), package {pkg}')
     if not a.build: return 0
     game_in, layer_in = dmsh_chain.inputs(game), dmsh_chain.inputs(G.Game(profs / game.id))
     partners = vs_partners(profs / game.id, run)
     lib = root / 'lib'; lib.mkdir(exist_ok=True)
-    vdir = lib / f'v-{version}'
     try: state = json.loads((vdir / STATE).read_text())
     except (OSError, ValueError): state = None
     c, r = carry_results(vdir / 'results', state, game_in, layer_in, partners)
@@ -347,13 +358,18 @@ def main(argv=None):
     # The state of this run, before it starts: every result it writes has this digest and, for a vertex shader, these pairs, so a run killed half way (lmkd, a Prepare that
     # stopped it) leaves results the next run carries over; saved after the carry, which made the results of the last state this one's
     save_state(vdir, game_in, layer_in, partners)
-    env = {'DM_GAME': game.id, 'DM_GAMES_DIR': str(profs), 'DM_GAMES_FIRST': '1', 'DMSH_VK_KEEP': '1', 'DMSH_VK_DELTA_FROM': '', 'DMSH_VK_REQUIRE_ALL': '', 'DMSH_VK_RESULTS': ''}   # (a failed shader is left out of the layer, not a stop for the others)
+    env = {'DM_GAME': game.id, 'DM_GAMES_DIR': str(profs), 'DM_GAMES_FIRST': '1', 'DMSH_VK_KEEP': '1', 'DMSH_VK_DELTA_FROM': '', 'DMSH_VK_REQUIRE_ALL': '',
+           'DMSH_VK_RESULTS': '', 'DMSH_VK_LAYER_BUILD': '1'}   # no release manifest or reflection export for this layer
     clock = PhaseClock(clock=time.time); clock.t0 = T0   # (the run's start: argument parsing, the request list and the package are "setup")
     mem0 = clock.meminfo(); out0 = sys.stdout; sys.stdout = _Tee(out0, clock)
     try: rc = run_build(str(pkg), str(lib), env)
     finally: sys.stdout = out0
     shutil.rmtree(work, ignore_errors=True)
-    if rc == 0: write_built(root, keys, version)
+    if rc == 0:
+        write_built(root, keys, version)
+        tmp = published.with_suffix('.tmp')
+        tmp.write_text(''.join(f'{v}\t{p}\n' for v, p in sorted(run_pairs)), encoding='ascii')
+        tmp.replace(published)
     if rc == 0 and kept_lib is not None:
         try:
             import shader_sample

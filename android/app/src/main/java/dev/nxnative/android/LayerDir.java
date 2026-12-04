@@ -77,7 +77,7 @@ final class LayerDir {
         }
         if (!others.isEmpty()) {
             long mine = LayerGuard.usage(layer, current), total = LayerGuard.usage(layer, null);
-            long q = LayerGuard.quota(mine, usable >= 0 ? usable : layer.getUsableSpace(), new File(new File(lib, "v-" + current), "dmsh_vk.lib").length());
+            long q = LayerGuard.quota(mine, usable >= 0 ? usable : layer.getUsableSpace(), LayerGuard.libraryBytes(new File(lib, "v-" + current)));
             for (File v : others) {
                 if (total <= q) break;
                 total -= LayerGuard.usage(v);

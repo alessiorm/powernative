@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / 'dm/gfx/tools')); sys.path.insert(0, str(REPO / 'dm/games'))
@@ -180,6 +181,32 @@ class Layer(unittest.TestCase):
 
     def test_chain_version(self):
         self.assertRegex(L.chain_version(), r'^[0-9a-f]{12}$')
+
+    def test_new_pair_between_built_shaders_is_published_after_success(self):
+        vs, ps = self.put(0, 7), self.put(4, 8)
+        version = L.chain_version()
+        vdir = self.d / 'lib' / f'v-{version}'
+        vdir.mkdir(parents=True)
+        L.built_path(self.d, version).write_text(f'{vs}\tok\t{version}\n{ps}\tok\t{version}\n')
+        pair = f'{vs}\t{ps}\n'
+        (self.req / 'pairs.tsv').write_text(pair)
+        args = ['--game', GAME, '--root', str(self.d), '--build', '--work', str(self.d / 'w')]
+        pair_file = vdir / L.BUILT_PAIRS
+
+        def finish(pkg, lib, env):
+            profile = Path(env['DM_GAMES_DIR']) / GAME
+            self.assertIn(pair, (profile / 'shader_pairs.tsv').read_text())
+            (vdir / '_vk_build.json').write_text(json.dumps([{'key': k, 'st': 'ok'} for k in (vs, ps)]))
+            return 0
+
+        with patch.object(L, 'run_build', return_value=137):
+            self.assertEqual(L.main(args), 137)
+        self.assertFalse(pair_file.exists())
+        with patch.object(L, 'run_build', side_effect=finish) as run:
+            self.assertEqual(L.main(args), 0)
+            self.assertEqual(pair_file.read_text(), pair)
+            self.assertEqual(L.main(args), 0)
+            run.assert_called_once()
 
     def test_run_build_runs_the_tool_in_process(self):
         tool = L.HERE / 'vk_android_build.py'

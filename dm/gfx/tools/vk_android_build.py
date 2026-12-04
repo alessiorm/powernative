@@ -33,7 +33,7 @@
 #   and a key the package does not hold stops the build before any translation (locate)
 # Output: dmsh_vk.lib (the library), index.json (the same reflection as JSON, for tools), inputs.tsv (game and profile inputs, as the Apple libraries' stamp),
 #   _vk_build.json (each key's status), and a summary on stdout: counts, failure reasons, what the device must support
-import ast, collections, concurrent.futures as cf, ctypes, hashlib, json, mmap, os, re, shutil, struct, subprocess, sys, tempfile, threading, time
+import ast, collections, concurrent.futures as cf, ctypes, errno, hashlib, json, mmap, os, re, shutil, struct, subprocess, sys, tempfile, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__)); GFX = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import dmsh_chain, dmsh_abi as abi, dmsh_ampere, tool_lock, vk_android_spv as spv, vk_android_delta as delta
@@ -725,7 +725,7 @@ def finish(key, w, job, c1):
     if not hmma: spv.cache_raw_loads(m, {e['id'] for e in binds if e['kind'] == abi.KIND_GMEM_MAP})   # the raw load helpers' runs read at once from the pool entry kept last (vk_android_spv.py cache_raw_loads)
     pad = []
     if stage == 'vs':
-        want_in = set().union(*[PS_INPUTS.get(p, set()) for p in PAIRS.get(key, ())]) if PAIRS.get(key) else set()
+        want_in = {location for p in padding_partners(key) for location in PS_INPUTS.get(p, ())}
         pad = spv.init_outputs(m, want_in)
     elif stage == 'ps': PS_INPUTS[key] = set(m.io(spv.SC_INPUT))
     prim = spv.per_primitive_inputs(m, MESH_PRIM[key]) if stage == 'ps' and key in MESH_PRIM else []
@@ -812,49 +812,121 @@ def stored_bytes(s): return s.read() if isinstance(s, Stored) else s
 
 BLOB_MAX = 1 << 48   # module offsets have 48 bits (off, off_hi), c1 offsets 64 (dmsh_abi_vk.h)
 
+def sync_layer_directory(folder):
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try: os.fsync(fd)
+        except OSError as e:
+            if e.errno not in (errno.EINVAL, errno.ENOTSUP): raise
+    finally: os.close(fd)
 
-def write_library(results):
-    """dmsh_vk.lib: header, entries sorted by key, binding records, module records, blob (dmsh_abi_vk.h). The tables are made first, with each blob piece's place; then
-    the pieces are written one at a time, so the blob is never in memory as a whole. Offsets past 4 GiB keep their high bits in c1_off_hi / off_hi, which are 0 in a
-    smaller library: that one is written as before"""
+
+def write_library(results, layer=False):
+    path = os.path.join(out, VK['LIB_FILE'])
+    if not layer or os.name == 'nt': return _write_library(results, path, False, None)
+    import fcntl
+    with open(path + '.lock', 'ab') as lock:
+        # Android's emulated external storage supports POSIX record locks.
+        fcntl.lockf(lock, fcntl.LOCK_EX)
+        try: old = delta.Library(path)
+        except (ValueError, OSError): old = None
+        try: return _write_library(results, path, True, old if old and old.generation else None)
+        finally:
+            if old: old.close()
+
+
+def _write_library(results, path, layer, old):
+    """Write a full pack library or publish a runtime layer index and its append-only payload."""
     ok = sorted(((k, r) for k, st, _, r in results if st == 'ok'), key=lambda x: key_int(x[0]))
-    entries, binds, mods = bytearray(), bytearray(), bytearray(); pieces = []; blen = 0
+    # Compact into a new generation when dead payload substantially exceeds live data.
+    if old:
+        live = sum(len(refl.get('lib', refl).get('c1', '')) // 2 + 15 + sum(len(m[2]) + 15 for m in modules)
+                   for _, (refl, modules) in ok)
+        if old.blob_size > 2 * live + (32 << 20): old = None
+    generation = 0
+    if layer: generation = old.generation if old else ((int.from_bytes(os.urandom(8), 'little') >> 1) or 1)
+    start = old.blob_size if old else 0
+    entries, binds, mods, ids = bytearray(), bytearray(), bytearray(), bytearray()
+    pieces, blen = [], start
     nb = nm = 0
-    def put(b):
+
+    def put(data):
         nonlocal blen
-        blen += -blen % 16; off = blen; pieces.append((off, b)); blen += len(b)
-        if blen > BLOB_MAX: sys.exit(f'[RED] the library blob passes {BLOB_MAX >> 40} TiB, the most a module record addresses')
-        return off
+        blen += -blen % 16
+        offset = blen
+        pieces.append((offset, data))
+        blen += len(data)
+        if blen >= BLOB_MAX: sys.exit(f'[RED] the library blob reaches {BLOB_MAX >> 40} TiB, past the module address range')
+        return offset
+
     for key, (refl, modules) in ok:
         entry, bb, c1 = entry_parts(key, refl, len(modules))
-        c1_off = put(c1) if c1 else 0
+        reused = None
+        if layer:
+            result_id = bytes.fromhex(refl.get('_layer_id', '')) or bytes(delta.RESULT_ID_SIZE)
+            if len(result_id) != delta.RESULT_ID_SIZE: raise ValueError(f'{key}: invalid layer result ID')
+            ids += result_id
+            if old: reused = old.result_offsets(key, result_id)
+        c1_off = reused[0] if reused else put(c1) if c1 else 0
         b0, m0 = nb, nm
-        for variant, size, stored, codec, _ in modules:
-            off = put(stored)
-            mods += struct.pack('<IIIBBH', off & 0xFFFFFFFF, size, len(stored), variant, codec, off >> 32); nm += 1
-        binds += bb; nb += len(bb) // VK['BIND_SIZE']
+        for i, (variant, size, stored, codec, _) in enumerate(modules):
+            off = reused[1][i] if reused else put(stored)
+            mods += delta.MOD.pack(off & 0xFFFFFFFF, size, len(stored), variant, codec, off >> 32)
+            nm += 1
+        binds += bb
+        nb += len(bb) // VK['BIND_SIZE']
         e = bytearray(entry)
         for o, v in zip(delta.POS, (m0, b0, c1_off & 0xFFFFFFFF, c1_off >> 32)): struct.pack_into('<I', e, o, v)
         entries += e
-    hs = VK['HEADER_SIZE']; eo = hs; bo = eo + len(entries); mo = bo + len(binds); blob_off = (mo + len(mods) + 15) // 16 * 16
-    pad = lambda s: s.encode()[:16].ljust(16, b'\0')   # NUL padded; a 16-character value (a title ID) has no terminator
+
+    hs = VK['HEADER_SIZE']; eo = hs; bo = eo + len(entries); mo = bo + len(binds)
+    aligned = (mo + len(mods) + 15) & ~15
+    blob_off = delta.SPLIT_BLOB | generation if layer else aligned
+    pad = lambda s: s.encode()[:16].ljust(16, b'\0')
     head = delta.HEAD.pack(VK['LIB_MAGIC'], VK['LIB_VERSION'], pad(CHAIN), pad(VKV), pad(GAME.id), pad(INPUTS),
                            len(ok), eo, nb, bo, nm, mo, blob_off, blen, ANSWERS['subgroup_size'], ANSWERS['ssbo_align'], ABI.encode())
     assert len(head) == hs and len(entries) == len(ok) * VK['ENTRY_SIZE'] and len(binds) == nb * VK['BIND_SIZE'] and len(mods) == nm * VK['MOD_SIZE']
-    data = head + entries + binds + mods; data += b'\0' * (blob_off - len(data))
-    path = os.path.join(out, VK['LIB_FILE']); tmp = path + '.tmp'
+    data = head + entries + binds + mods
+    data += b'\0' * (aligned - len(data))
+
+    def write_payload(f):
+        pos = start
+        stage(f'writing shader payload: 0 of {(blen - start) >> 20:,} MB')
+        for off, stored in pieces:
+            stored = stored_bytes(stored)
+            f.write(b'\0' * (off - pos))
+            f.write(stored)
+            pos = off + len(stored)
+            stage(f'writing shader payload: {(pos - start) >> 20:,} MB', 0.5)
+        assert pos == blen
+
+    folder, name = os.path.split(path)
+    if layer:
+        payload = delta.blob_path(path, generation)
+        with open(payload, 'r+b' if old else 'xb') as f:
+            f.seek(start)
+            write_payload(f)
+            f.truncate()   # discard only bytes beyond the last published extent
+            f.flush()
+            os.fsync(f.fileno())
+        if not old: sync_layer_directory(folder)
+        stage(f'publishing shader index: {len(ok):,} entries, {blen - start:,} payload bytes appended')
+    tmp = path + '.tmp'
     with open(tmp, 'wb') as f:
-        f.write(data); pos = 0
-        stage(f'writing the shader library: 0 of {blen >> 20:,} MB')
-        for off, b in pieces:
-            b = stored_bytes(b)
-            f.write(b'\0' * (off - pos)); f.write(b); pos = off + len(b)
-            stage(f'writing the shader library: {pos >> 20:,} of {blen >> 20:,} MB', 0.5)
-        stage('saving the shader library to storage')
-        assert pos == blen and f.tell() == blob_off + blen
-        f.flush(); os.fsync(f.fileno())   # whole on storage before it takes the library's name (write_result)
+        f.write(data)
+        if layer: f.write(ids)
+        else: write_payload(f)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
-    return path, blob_off + blen
+    if layer:
+        sync_layer_directory(folder)
+        for leaf in os.listdir(folder):
+            candidate = os.path.join(folder, leaf)
+            if re.fullmatch(re.escape(name) + r'\.blob-[0-9a-f]{16}', leaf) and candidate != payload:
+                try: os.unlink(candidate)
+                except OSError: pass
+    return path, aligned + len(ids) + blen
 
 
 # ---- the build
@@ -878,6 +950,7 @@ if absent_file := os.environ.get('DMSH_VK_ABSENT_FILE'):
     with open(absent_file, encoding='utf-8') as f:
         absent = set(f.read().splitlines())
 keys = delta.package_keys(want, loc, PAIRS, absent, NS['build_keys'])
+PADDING_KEYS = set(keys).difference(WORKER['missing'] if WORKER else ())
 NJ = int(os.environ.get('J', '8')); BATCH = max(1, int(os.environ.get('DMSH_VK_BATCH', '64')))
 STAGE_OF = {k: loc[k][0][:2] for k in keys}   # the package file's name gives the stage (dmsh_build.py job_for)
 ORDER = [k for k in keys if STAGE_OF[k] != 'vs'] + [k for k in keys if STAGE_OF[k] == 'vs']   # pixel shaders first: their inputs pad their vertex shaders' outputs
@@ -887,6 +960,10 @@ RESULT_MAGIC = b'DMVKRES1'
 
 
 def result_path(key): return os.path.join(RES, key + '.r')
+
+def padding_partners(key):
+    """The fragment shaders available to this build whose inputs can affect this vertex shader."""
+    return sorted(p for p in PAIRS.get(key, ()) if p in PADDING_KEYS)
 
 
 class ResultCut(Exception):
@@ -906,7 +983,12 @@ def result_file(path):
         h = json.loads(j)
         if 12 + n + sum(m[2] for m in h['modules']) != size: return None, True
     except (OSError, ValueError, KeyError, TypeError, IndexError): return None, False
-    return (h if (h.get('vk'), h.get('inputs'), h.get('raw'), h.get('val'), h.get('key')) == (TOOLS, INPUTS, RAW, VAL_ID, os.path.basename(path)[:-2]) else None), False
+    key = os.path.basename(path)[:-2]
+    if (h.get('vk'), h.get('inputs'), h.get('raw'), h.get('val'), h.get('key')) != (TOOLS, INPUTS, RAW, VAL_ID, key):
+        return None, False
+    if STAGE_OF.get(key) == 'vs' and h.get('padding_partners') != padding_partners(key):
+        return None, False
+    return h, False
 
 
 def result_head(path):
@@ -923,6 +1005,8 @@ def write_result(key, st, err, r, ps_in, sync=True):
     h = {'vk': TOOLS, 'inputs': INPUTS, 'raw': RAW, 'val': VAL_ID, 'key': key, 'stage': STAGE_OF[key], 'st': st, 'err': err, 'ps_inputs': sorted(ps_in) if ps_in is not None else None,
          'refl': refl, 'modules': [[variant, size, len(stored), codec] for variant, size, stored, codec, _ in modules]}
     if refl and refl.get('reused'): h['reused'] = refl['reused']
+    if refl and os.environ.get('DMSH_VK_LAYER_BUILD') == '1': h['layer_id'] = os.urandom(16).hex()
+    if STAGE_OF[key] == 'vs': h['padding_partners'] = padding_partners(key)
     j = json.dumps(h, separators=(',', ':')).encode()
     tmp = result_path(key) + f'.{os.getpid()}.tmp'
     with open(tmp, 'wb') as f:
@@ -962,6 +1046,7 @@ def read_result(key):
                 mods.append((variant, size, stored, codec, zstd.decompress(stored) if codec == VK['CODEC_ZSTD'] else stored))
             else: mods.append((variant, size, Stored(p, o, ln), codec, None))
             o += ln
+    if h.get('layer_id'): h['refl']['_layer_id'] = h['layer_id']
     return key, h['st'], h['err'], (h['refl'], mods)
 
 
@@ -1017,7 +1102,8 @@ def open_packs(ks):
                  '(split the dump again: pack_android.py does it when the package is missing). ' + '; '.join(_bad[:5]))
     if _bad:
         _gone = {k for k in ks if k not in _found}
-        MISSING.update(_gone); ORDER[:] = [k for k in ORDER if k not in MISSING]; TOTAL[0] -= len(_gone)
+        MISSING.update(_gone); PADDING_KEYS.difference_update(_gone)
+        ORDER[:] = [k for k in ORDER if k not in MISSING]; TOTAL[0] -= len(_gone)
         print(f'[RED] {len(_gone)} of the {len(ks)} shaders to build are not in the package {dm_dir} (a game version the profile\'s shader_map.tsv was not made from): '
               'the library is written without them (DMSH_VK_REQUIRE_ALL=0). ' + '; '.join(_bad[:5]), flush=True)
     _moved = sum(1 for k in _found if _found[k] != loc[k])
@@ -1194,8 +1280,14 @@ for _n in os.listdir(RES):   # what a killed or stopped build left: unfinished r
     if _n.endswith('.tmp') and (not want or _tmp_owner_gone(_n)):
         try: os.unlink(os.path.join(RES, _n))
         except OSError: pass
+# In permissive builds the package may lack even a cached key. Resolve the actual
+# coverage before choosing results or reusing a vertex shader's interface.
+_preflight = os.environ.get('DMSH_VK_REQUIRE_ALL') == '0'
+if _preflight:
+    try: open_packs(keys)
+    finally: close_packs()
 heads, _cut = {}, []
-for k in keys:
+for k in ORDER:
     h, c = result_file(result_path(k))
     if h: heads[k] = h
     elif c: _cut.append(k)
@@ -1208,7 +1300,9 @@ if MANIFEST and _out_m:   # a manifest of another key set: only the keys it has 
 if MANIFEST and want and len(_in_m) < len(MANIFEST['hashes']):
     print(f'delta: the manifest has {len(MANIFEST["hashes"]) - len(_in_m)} shaders this key list does not build', flush=True)
 if MANIFEST:
-    _cand = delta.reuse_candidates(MANIFEST, keys, heads)
+    _cand = [k for k in delta.reuse_candidates(MANIFEST, ORDER, heads)
+             if STAGE_OF[k] != 'vs' or all(p in PADDING_KEYS and p in MANIFEST['hashes']
+                                           for p in PAIRS.get(k, ()) if p in loc)]
     if _cand: stage('looking for shaders the older library already has')
     _libs = older_libraries() if _cand else []
     def _reuse(k):
@@ -1289,7 +1383,7 @@ class Pool:
             env, argv, path = json.dumps(dict(os.environ)), json.dumps(sys.argv), json.dumps(sys.path)
             for i in range(n):
                 it = ci.create(); self.interps.append(it)
-                it.prepare_main(argv=argv, path=path, env=env, script=os.path.abspath(__file__), cfg=json.dumps({'id': i, 'w': w, 'threads': t}),
+                it.prepare_main(argv=argv, path=path, env=env, script=os.path.abspath(__file__), cfg=json.dumps({'id': i, 'w': w, 'threads': t, 'missing': sorted(MISSING)}),
                                 gate=self.gate, jobs=self.jobs, results=self.results, stop=self.stop)
                 it.exec(WORKER_SETUP)   # one at a time: the environment is the process's
             for it in self.interps:
@@ -1378,9 +1472,9 @@ def translate_keys(ks, count=True):
     for _phase in ([k for k in ks if STAGE_OF[k] != 'vs'], [k for k in ks if STAGE_OF[k] == 'vs']):
         if _phase and STAGE_OF[_phase[0]] == 'vs':   # the pixel shaders' inputs, from their results (this run's and earlier runs')
             stage('reading what the pixel shaders take from the vertex shaders')
-            _need = set().union(*[PAIRS.get(k, ()) for k in _phase])
-            for k in keys:
-                if STAGE_OF[k] != 'vs' and k not in PS_INPUTS:
+            _need = {p for k in _phase for p in padding_partners(k)}
+            for k in sorted(_need):
+                if k not in PS_INPUTS:
                     h = result_head(result_path(k))
                     if h and h['ps_inputs'] is not None: PS_INPUTS[k] = set(h['ps_inputs'])
                     elif h and h.get('reused') and k in _need:   # kept from an older library: the inputs its base module reads, as finish() takes them
@@ -1414,7 +1508,9 @@ def read_all():
 
 
 try:   # the package descriptors are closed however the translation ends (the phone runs this in a long-lived interpreter)
-    if todo: translate_keys(open_packs(todo))
+    if todo:
+        if _preflight: index_packs()   # records and their locations were verified before choosing cached results
+        translate_keys(todo if _preflight else open_packs(todo))
     results, _cut = read_all()
     if _cut:   # a result file cut after the check at the start (#82): translated again, not a stop
         print(f'[RED] {len(_cut)} result files are cut short (from {_cut[0]}): translated again', flush=True)
@@ -1439,28 +1535,34 @@ if _bad and os.environ.get('DMSH_VK_REQUIRE_ALL') == '1':   # the phone's job: a
 if not want:
     for n in os.listdir(out):
         if n == 'spv': shutil.rmtree(os.path.join(out, n))
-lib, size = write_library(results)
+layer_build = os.environ.get('DMSH_VK_LAYER_BUILD') == '1' and MANIFEST is None
+lib, size = write_library(results, layer_build)
 if os.environ.get('DMSH_VK_LOOSE') == '1':
     os.makedirs(os.path.join(out, 'spv'), exist_ok=True)
     for key, st, _, r in results:
         if st == 'ok':
             for variant, _, _, _, data in r[1]: open(os.path.join(out, 'spv', key + (f'_{variant}' if variant else '') + '.spv'), 'wb').write(data)
 stage('writing the shader library\'s index')
-index = {k: r[0] for k, st, _, r in results if st == 'ok'}   # a shader kept from an older library has its stage and that library's version here, not its whole reflection
-for v in index.values():
-    for b in v.get('bindings', ()): b['kind_num'] = KIND_NUM[b['kind']]
-json.dump({'chain': CHAIN, 'vk_chain': VKV, 'game': GAME.id, 'inputs': INPUTS, 'shaders': index}, open(os.path.join(out, 'index.json'), 'w'), separators=(',', ':'))
-json.dump([{'key': k, 'st': st, 'err': e} for k, st, e, _ in results], open(os.path.join(out, '_vk_build.json'), 'w'))
+if not layer_build:
+    index = {k: r[0] for k, st, _, r in results if st == 'ok'}
+    for v in index.values():
+        for b in v.get('bindings', ()): b['kind_num'] = KIND_NUM[b['kind']]
+    with open(os.path.join(out, 'index.json'), 'w') as f:
+        json.dump({'chain': CHAIN, 'vk_chain': VKV, 'game': GAME.id, 'inputs': INPUTS, 'shaders': index}, f, separators=(',', ':'))
+with open(os.path.join(out, '_vk_build.json'), 'w') as f:
+    json.dump([{'key': k, 'st': st, 'err': e} for k, st, e, _ in results], f)
 # The new library read back and every entry hashed: vk_delta.tsv beside it (what a Mac build gives the profile: vk_android_build.py --publish-delta), and with a manifest of this
 # version, each entry checked against it: a mismatch or a shader the manifest has and the library lacks is a [RED] line naming the key (the library is kept: it is what this
 # machine's tools made). A full build with a manifest checks the same, so a phone's full build is compared with the Mac's too
-progress('check')
-stage(f'checking the shader library ({len(results):,} shaders)')
-_lib, _hashes = delta.library_hashes(lib, zstd, NJ); _lib.close()
-_status = {k: st for k, st, _, _ in results}
-open(os.path.join(out, delta.MANIFEST + '.tmp'), 'w').write(delta.format_manifest(VKV, GAME.id, INPUTS, {k: _hashes.get(k, '-') for k in keys}))
-os.replace(os.path.join(out, delta.MANIFEST + '.tmp'), os.path.join(out, delta.MANIFEST))
+if not layer_build:
+    progress('check')
+    stage(f'checking the shader library ({len(results):,} shaders)')
+    _lib, _hashes = delta.library_hashes(lib, zstd, NJ); _lib.close()
+    with open(os.path.join(out, delta.MANIFEST + '.tmp'), 'w') as f:
+        f.write(delta.format_manifest(VKV, GAME.id, INPUTS, {k: _hashes.get(k, '-') for k in keys}))
+    os.replace(os.path.join(out, delta.MANIFEST + '.tmp'), os.path.join(out, delta.MANIFEST))
 if MANIFEST:
+    _status = {k: st for k, st, _, _ in results}
     _, _, _diff = delta.check(MANIFEST, keys, _hashes)
     for k, want_h, got_h in _diff:
         if k in MISSING: continue   # not in the package: counted once below (open_packs said so)
