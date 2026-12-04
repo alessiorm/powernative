@@ -92,6 +92,7 @@ def check_interfaces(base, mod, work, new):
         if not table.is_file():
             continue
         for line in table.read_text(encoding='utf-8').splitlines():
+            line = line.removeprefix('# cover: ')
             if line and not line.startswith('#'):
                 parts = line.split()
                 if len(parts) == 2 and parts[0] not in new and parts[1] in new:

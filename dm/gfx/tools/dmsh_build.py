@@ -874,6 +874,7 @@ def load_pairs(game, package):
         if table == 'pso_pairs.tsv' and not os.path.isfile(path): continue
         with open(path) as f:
             for ln in f:
+                ln = ln.removeprefix('# cover: ')
                 if ln.strip() and not ln.startswith('#'): v, p = ln.split(); pairs[v].add(p)
     return pairs
 
