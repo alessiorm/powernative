@@ -2504,3 +2504,122 @@ int vka_spv_vary_pack(const uint32_t *vw, size_t vn, const uint32_t *fw, size_t 
     if (!*vo) { free(*fo); *fo = NULL; return 0; }
     *after = ns; return 1;
 }
+// DM_VK_TAN_DERIV (vka_spvpatch.h): the pixel shader builds its tangent frame from screen derivatives of its world position and first texture coordinate (the
+// "cotangent frame" of Schüler, ShaderX5 / 2013) instead of reading the vertex shader's tangent. Ocarina's Model.Product lit pass (bcdec/DIAGNOSE-13US-2026-12-04.md):
+// the cost is vertices x components the pixel shader reads (~1.25 us a component per 1,500-vertex draw on the DXT-48), its shaders' slots
+// (bcdec backward slice of VS 9355b103 / 9b1e86f3): 2 world normal (attr 1), 3 world position (attr 0), 4.x the tangent's sign (attr 2.w), 5 world tangent (attr 2.xyz),
+// 6 uv0 (attr 8). Locations 4 and 5 become Private variables stored at the entry with the derived tangent and its sign: 4 of 19 (e49b1d30) / 14 (1e4d2630) components fewer,
+// the vertex outputs left unread go in the pipeline's link. flip: the sign negated (the bitangent convention is not read from the shader). Per 2x2 quad the frame is flat.
+enum { OpVectorShuffleT = 79, OpCompositeExtractT = 81, OpFAddT = 129, OpVectorTimesScalarT = 142, OpDotT = 148, OpFOrdLessThanT = 184, OpDPdxT = 207, OpDPdyT = 208,
+       OpExtInstImportT = 11, GlslCross = 68, GlslFMax = 40, GlslInverseSqrt = 32, OpLineT = 8, OpNoLineT = 317 };
+uint32_t *vka_spv_tan_deriv(const uint32_t *w, size_t nw, int flip, size_t *out_nw, char *err, size_t errn) {
+#define TFAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
+    spvmod_t M; vec_t o = {0}; err[0] = 0;
+    uint8_t *kill = NULL;   // kill[id]: 1 the tangent variables (4 / 5), 2 an access chain into them
+    if (!smod_open(&M, w, nw)) TFAIL("not SPIR-V");
+    uint32_t B = M.bound, nb = B, loc[32] = {0}, glsl = 0, ep = 0, t_f = 0, t_v2 = 0, t_v3 = 0, t_v4 = 0, t_b = 0, p_pv4 = 0, p_pf = 0;
+    size_t body = nw;
+    if (!(kill = calloc(B, 1))) TFAIL("out of memory");
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (op == OpFunction) { body = i; break; }
+        if (op == OpDecorate && len >= 4 && w[i + 1] < B && w[i + 2] == DecLocation && w[i + 3] < 32 && M.op[w[i + 1]] == OpVariable && M.a2[w[i + 1]] == SCInput) loc[w[i + 3]] = w[i + 1];
+        if (op == OpDecorate && len >= 3 && w[i + 1] < B && w[i + 2] == DecComponent) kill[w[i + 1]] = 3;   // (checked below on the five inputs)
+        if (op == OpExtInstImportT && len >= 6 && !memcmp(w + i + 2, "GLSL.std.450", 13)) glsl = w[i + 1];
+        if (op == OpEntryPoint && len >= 3) { if (ep || w[i + 1] != 4) TFAIL("not one fragment entry point"); ep = w[i + 2]; }
+        if (op == OpTypeFloat && w[i + 2] == 32) t_f = w[i + 1];
+        if (op == OpTypeBool) t_b = w[i + 1];
+        i += len;
+    }
+    if (!glsl || !ep || !t_f) TFAIL("no GLSL.std.450, entry point or float");
+    for (size_t i = 5; i < body;) {   // the float vectors and the Private pointers that already exist (SPIR-V allows one of each)
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (op == OpTypeVector && w[i + 2] == t_f) { if (w[i + 3] == 2) t_v2 = w[i + 1]; if (w[i + 3] == 3) t_v3 = w[i + 1]; if (w[i + 3] == 4) t_v4 = w[i + 1]; }
+        i += len;
+    }
+    if (!t_v4) TFAIL("no vec4");
+    for (size_t i = 5; i < body;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (op == OpTypePointer && w[i + 2] == SCPrivate) { if (w[i + 3] == t_v4) p_pv4 = w[i + 1]; if (w[i + 3] == t_f) p_pf = w[i + 1]; }
+        i += len;
+    }
+    static const uint32_t need[] = {2, 3, 4, 5, 6};   // normal, position, tangent sign, tangent, uv0
+    for (int k = 0; k < 5; k++) { uint32_t v = loc[need[k]];
+        if (!v || M.a1[v] >= B || M.op[M.a1[v]] != OpTypePointer || M.a2[M.a1[v]] != t_v4) TFAIL("input %u missing or not a vec4", need[k]); }
+    uint32_t vN = loc[2], vP = loc[3], vS = loc[4], vT = loc[5], vU = loc[6];
+    if (kill[vN] | kill[vP] | kill[vS] | kill[vT] | kill[vU]) TFAIL("Component decorations on the inputs");
+    memset(kill, 0, B);
+    kill[vS] = kill[vT] = 1;
+    // New ids
+    int mk_v2 = !t_v2, mk_v3 = !t_v3, mk_b = !t_b, mk_pv4 = !p_pv4, mk_pf = !p_pf;
+    if (mk_v2) t_v2 = nb++; if (mk_v3) t_v3 = nb++; if (mk_b) t_b = nb++; if (mk_pv4) p_pv4 = nb++; if (mk_pf) p_pf = nb++;
+    uint32_t c0 = nb++, c1 = nb++, cm1 = nb++, ceps = nb++;
+    if (!put_n(&o, w, 5)) TFAIL("out of memory");
+    int in_ep = 0, label = 0, done = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > nw) TFAIL("bad instruction");
+        if (i < body) {
+            if (op == OpEntryPoint) {   // the interface without locations 4 and 5 (SPIR-V 1.3 lists Input / Output only; the module's is 1.3)
+                size_t s = i + 3; while (s < i + len) { uint32_t x = w[s++]; if (!(x & 0xff) || !(x & 0xff00) || !(x & 0xff0000) || !(x & 0xff000000u)) break; }   // past the name
+                vec_t e = {0}; if (!put_n(&e, w + i, s - i)) TFAIL("out of memory");
+                for (size_t k = s; k < i + len; k++) if (!(w[k] < B && kill[w[k]] == 1)) put(&e, w[k]);
+                e.w[0] = (uint32_t)e.n << 16 | OpEntryPoint; if (!put_n(&o, e.w, e.n)) { free(e.w); TFAIL("out of memory"); } free(e.w); i += len; continue; }
+            if ((op == OpDecorate || op == OpName) && len >= 2 && w[i + 1] < B && kill[w[i + 1]] == 1) { i += len; continue; }   // their decorations go
+            if (op == OpVariable && len >= 4 && w[i + 2] < B && kill[w[i + 2]] == 1) { i += len; continue; }   // made again below
+        }
+        if (i == body) {   // the new types, constants and the two Private variables, after every global
+            uint32_t y[64]; int k = 0;
+            if (mk_v2) { y[k++] = 4u << 16 | OpTypeVector; y[k++] = t_v2; y[k++] = t_f; y[k++] = 2; }
+            if (mk_v3) { y[k++] = 4u << 16 | OpTypeVector; y[k++] = t_v3; y[k++] = t_f; y[k++] = 3; }
+            if (mk_b) { y[k++] = 2u << 16 | OpTypeBool; y[k++] = t_b; }
+            if (mk_pv4) { y[k++] = 4u << 16 | OpTypePointer; y[k++] = p_pv4; y[k++] = SCPrivate; y[k++] = t_v4; }
+            if (mk_pf) { y[k++] = 4u << 16 | OpTypePointer; y[k++] = p_pf; y[k++] = SCPrivate; y[k++] = t_f; }
+            uint32_t cs[4][2] = {{c0, 0}, {c1, 0x3f800000u}, {cm1, 0xbf800000u}, {ceps, 0x1e3ce508u}};   // 0, 1, -1, 1e-20
+            for (int j = 0; j < 4; j++) { y[k++] = 4u << 16 | OpConstant; y[k++] = t_f; y[k++] = cs[j][0]; y[k++] = cs[j][1]; }
+            y[k++] = 4u << 16 | OpVariable; y[k++] = p_pv4; y[k++] = vS; y[k++] = SCPrivate;
+            y[k++] = 4u << 16 | OpVariable; y[k++] = p_pv4; y[k++] = vT; y[k++] = SCPrivate;
+            if (!put_n(&o, y, k)) TFAIL("out of memory");
+        }
+        if (i >= body) {
+            if (op == OpFunction) in_ep = w[i + 2] == ep;
+            if (op == OpLabel && in_ep && !label) { label = 1; if (!put_n(&o, w + i, len)) TFAIL("out of memory"); i += len; continue; }
+            if (label && !done && op != OpVariable && op != OpLineT && op != OpNoLineT) {   // the frame, after the entry block's variables
+                done = 1;
+                uint32_t lN = nb++, N = nb++, lP = nb++, P = nb++, lU = nb++, U = nb++, dp1 = nb++, dp2 = nb++, du1 = nb++, du2 = nb++, a = nb++, b = nb++,
+                         u1x = nb++, u2x = nb++, u1y = nb++, u2y = nb++, t1 = nb++, t2 = nb++, T = nb++, b1 = nb++, b2 = nb++, Bv = nb++, tt = nb++, mx = nb++, is = nb++,
+                         Tn = nb++, cr = nb++, d = nb++, lt = nb++, s = nb++, tv = nb++, sv = nb++;
+                uint32_t y[] = {
+                    4u << 16 | OpLoad, t_v4, lN, vN, 8u << 16 | OpVectorShuffleT, t_v3, N, lN, lN, 0, 1, 2,
+                    4u << 16 | OpLoad, t_v4, lP, vP, 8u << 16 | OpVectorShuffleT, t_v3, P, lP, lP, 0, 1, 2,
+                    4u << 16 | OpLoad, t_v4, lU, vU, 7u << 16 | OpVectorShuffleT, t_v2, U, lU, lU, 0, 1,
+                    4u << 16 | OpDPdxT, t_v3, dp1, P, 4u << 16 | OpDPdyT, t_v3, dp2, P, 4u << 16 | OpDPdxT, t_v2, du1, U, 4u << 16 | OpDPdyT, t_v2, du2, U,
+                    7u << 16 | OpExtInst, t_v3, a, glsl, GlslCross, dp2, N, 7u << 16 | OpExtInst, t_v3, b, glsl, GlslCross, N, dp1,   // dp2 x N, N x dp1
+                    5u << 16 | OpCompositeExtractT, t_f, u1x, du1, 0, 5u << 16 | OpCompositeExtractT, t_f, u2x, du2, 0,
+                    5u << 16 | OpCompositeExtractT, t_f, u1y, du1, 1, 5u << 16 | OpCompositeExtractT, t_f, u2y, du2, 1,
+                    5u << 16 | OpVectorTimesScalarT, t_v3, t1, a, u1x, 5u << 16 | OpVectorTimesScalarT, t_v3, t2, b, u2x, 5u << 16 | OpFAddT, t_v3, T, t1, t2,
+                    5u << 16 | OpVectorTimesScalarT, t_v3, b1, a, u1y, 5u << 16 | OpVectorTimesScalarT, t_v3, b2, b, u2y, 5u << 16 | OpFAddT, t_v3, Bv, b1, b2,
+                    5u << 16 | OpDotT, t_f, tt, T, T, 7u << 16 | OpExtInst, t_f, mx, glsl, GlslFMax, tt, ceps, 6u << 16 | OpExtInst, t_f, is, glsl, GlslInverseSqrt, mx,
+                    5u << 16 | OpVectorTimesScalarT, t_v3, Tn, T, is,
+                    7u << 16 | OpExtInst, t_v3, cr, glsl, GlslCross, N, Tn, 5u << 16 | OpDotT, t_f, d, cr, Bv, 5u << 16 | OpFOrdLessThanT, t_b, lt, d, c0,
+                    6u << 16 | OpSelect, t_f, s, lt, flip ? c1 : cm1, flip ? cm1 : c1,
+                    5u << 16 | OpCompositeConstruct, t_v4, tv, Tn, c0, 7u << 16 | OpCompositeConstruct, t_v4, sv, s, c0, c0, c0,
+                    3u << 16 | OpStore, vT, tv, 3u << 16 | OpStore, vS, sv };
+                if (!put_n(&o, y, sizeof y / 4)) TFAIL("out of memory");
+            }
+            if ((op == OpAccessChain || op == OpInBoundsAccessChain) && len >= 4 && w[i + 3] < B && kill[w[i + 3]] == 1) {   // a chain into them: a Private float
+                if (len != 5) TFAIL("access chain with %u indices", len - 4);
+                uint32_t y[5] = {w[i], p_pf, w[i + 2], w[i + 3], w[i + 4]}; if (!put_n(&o, y, 5)) TFAIL("out of memory"); i += len; continue; }
+        }
+        if (!put_n(&o, w + i, len)) TFAIL("out of memory");
+        i += len;
+    }
+    if (!done) TFAIL("no entry block");
+    o.w[3] = nb; *out_nw = o.n;
+    free(kill); smod_close(&M);
+    return o.w;
+fail:
+    free(o.w); free(kill); smod_close(&M);
+    return NULL;
+#undef TFAIL
+}

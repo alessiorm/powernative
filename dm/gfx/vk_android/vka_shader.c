@@ -827,16 +827,25 @@ VkShaderModule vka_shader_gs_link_module(vka_shader *gs, vka_shader *vs, vka_sha
 // *vm / *fm VK_NULL_HANDLE: that stage keeps its base module (a cut pixel module is valid behind an uncut vertex module, never the reverse: vm only comes with fm)
 struct vka_varypair { struct vka_varypair *next; uint64_t vs, fs; int pack; VkShaderModule vm, fm; };
 static struct vka_varypair *g_vary; static pthread_mutex_t g_varymu = PTHREAD_MUTEX_INITIALIZER;
-void vka_shader_vary_pair(vka_shader *vs, vka_shader *fs, int pack, VkShaderModule *vm, VkShaderModule *fm) {
+// mode: bit 0 pack (DM_VK_VARY_TRIM=2), bit 1 the tangent frame from derivatives first (DM_VK_TAN_DERIV, vka_spv_tan_deriv), bit 2 its sign negated
+void vka_shader_vary_pair(vka_shader *vs, vka_shader *fs, int mode, VkShaderModule *vm, VkShaderModule *fm) {
+    int pack = mode & 1;
     *vm = *fm = VK_NULL_HANDLE;
     pthread_mutex_lock(&g_varymu);
-    for (struct vka_varypair *p = g_vary; p; p = p->next) if (p->vs == vs->key && p->fs == fs->key && p->pack == pack) { *vm = p->vm; *fm = p->fm; pthread_mutex_unlock(&g_varymu); return; }
+    for (struct vka_varypair *p = g_vary; p; p = p->next) if (p->vs == vs->key && p->fs == fs->key && p->pack == mode) { *vm = p->vm; *fm = p->fm; pthread_mutex_unlock(&g_varymu); return; }
     pthread_mutex_unlock(&g_varymu);
     char err[256] = ""; size_t vn = 0, fn = 0, fon = 0, von = 0; uint32_t fcut = 0, vcut = 0, *vo = NULL;
     uint32_t *v = base_words(vs, &vn, err, sizeof err), *f = v ? base_words(fs, &fn, err, sizeof err) : NULL;
     if (v) prep_words(vs->e, vs->key, &v, &vn);
     if (f) prep_words(fs->e, fs->key, &f, &fn);
+    int tan = 0;
+    if (f && (mode & 2)) { size_t tn = 0; char terr[160] = ""; uint32_t *t = vka_spv_tan_deriv(f, fn / 4, (mode & 4) != 0, &tn, terr, sizeof terr);
+        static _Atomic uint64_t ntan, nno;
+        if (t) { free(f); f = t; fn = tn * 4; tan = 1; uint64_t c = atomic_fetch_add(&ntan, 1) + 1;
+                 if (c <= 8 || c % 100 == 0) VLOG("tangent from derivatives (DM_VK_TAN_DERIV=%d): pixel %016llx reads locations 4 and 5 no more; %llu pixel shaders", mode & 4 ? 2 : 1, (unsigned long long)fs->key, (unsigned long long)c); }
+        else if (atomic_fetch_add(&nno, 1) < 8) VLOG("tangent from derivatives: pixel %016llx kept: %s", (unsigned long long)fs->key, terr); }
     uint32_t *fo = f ? vka_spv_vary_fs(f, fn / 4, &fcut, &fon, err, sizeof err) : NULL;
+    if (!fo && tan) { fo = f; fon = fn / 4; f = NULL; err[0] = 0; }   // nothing to cut: the derived-tangent module as it is
     if (fo) vo = vka_spv_vary_vs(v, vn / 4, fo, fon, &vcut, &von, err, sizeof err);
     uint32_t lb = 0, la = 0;   // DM_VK_VARY_TRIM=2: the pixel inputs' locations before / after packing
     if (fo && pack) { uint32_t *pv = NULL, *pf = NULL; size_t pvn = 0, pfn = 0;
@@ -854,13 +863,13 @@ void vka_shader_vary_pair(vka_shader *vs, vka_shader *fs, int pack, VkShaderModu
              pack ? 2 : 1, (unsigned long long)fs->key, fcut, (unsigned long long)vs->key, vcut, lb, la ? la : lb, (unsigned long long)c, (unsigned long long)atomic_load(&ncomp), (unsigned long long)atomic_load(&nloc));
     else if (!b && err[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("varyings of %016llx / %016llx not cut: %s", (unsigned long long)vs->key, (unsigned long long)fs->key, err); }
     pthread_mutex_lock(&g_varymu);
-    for (struct vka_varypair *p = g_vary; p; p = p->next) if (p->vs == vs->key && p->fs == fs->key && p->pack == pack) {   // another thread made it first: its modules win (ours never left here)
+    for (struct vka_varypair *p = g_vary; p; p = p->next) if (p->vs == vs->key && p->fs == fs->key && p->pack == mode) {   // another thread made it first: its modules win (ours never left here)
         *vm = p->vm; *fm = p->fm; pthread_mutex_unlock(&g_varymu);
         if (a) vk.vkDestroyShaderModule(V.dev, a, NULL);
         if (b) vk.vkDestroyShaderModule(V.dev, b, NULL);
         return; }
     struct vka_varypair *p = malloc(sizeof *p);
-    if (p) { *p = (struct vka_varypair){g_vary, vs->key, fs->key, pack, a, b}; g_vary = p; }
+    if (p) { *p = (struct vka_varypair){g_vary, vs->key, fs->key, mode, a, b}; g_vary = p; }
     pthread_mutex_unlock(&g_varymu);
     *vm = a; *fm = b;
 }

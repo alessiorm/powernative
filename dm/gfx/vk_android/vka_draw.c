@@ -385,7 +385,7 @@ static int rt_same(const p_set_rt *a, int ha, const p_set_rt *b, int hb) {
     return 1;
 }
 // ---------- Time-sliced passes (DM_VK_PASS_EVERY_KEY) ----------
-// DM_VK_PASS_EVERY_KEY=<hex pixel shader key>:<n>[:<phase>][,...] (live, default empty): a render pass whose first draw uses that pixel shader is left out whole (its waiting
+// DM_VK_PASS_EVERY_KEY=<hex pixel shader key>:<n>[:<phase>][@<w>x<h>][,...] (live, default empty; @: only passes of that target size, for a key also drawn elsewhere): a render pass whose first draw uses that pixel shader is left out whole (its waiting
 // clears, load / store, draws) unless the key runs this frame; its targets keep what they last held, untouched, so their layouts and barriers stay as tracked. As
 // DM_VK_DISPATCH_EVERY_KEY for draws: slowly changing side results (environment cube and its mip chain, probes). One decision per key a frame, so a chain of passes with one
 // key runs or rests together. Without a phase it runs when it last ran n or more frames ago (a pass the game itself draws only every few frames, Ocarina's cube chain one
@@ -423,7 +423,12 @@ static int pe_id_same(const pe_id *a, const pe_id *b) {
     return 1;
 }
 static struct { int on, ki; p_set_rt rt; uint64_t fr; } PE;   // the pass being left out (this frame only: rt's pointers stay valid within the frame)
-static struct { uint64_t key, dfr, last; int run, any, dirty; pe_id rt0; unsigned ran, frames, passes, draws, fresh, f_first, f_dirty, f_other; } PEK[PE_N];   // rt0: its first pass's targets when it last ran
+// Each key keeps up to PE_S target sets of its first pass, each with its own last run (2026-12-04: Ocarina's 128x128 probe and its mip chain change targets every frame,
+// ping-pong or rotating, so one remembered set made every frame "other targets": ran 300 of 300, skipped 0, nebel12 C-passevery.log). n now counts per set: a set runs
+// when it last ran n or more frames ago, so a pair used in turn needs n 4 to run each every 4th frame (half as often as the game). Log adds "sets k"
+enum { PE_S = 8 };
+typedef struct { pe_id id; uint64_t last; int dirty; } pe_set;
+static struct { uint64_t key, dfr; int run, ns, rr; pe_set s[PE_S]; unsigned ran, frames, passes, draws, fresh, f_first, f_dirty, f_other; } PEK[PE_N];
 static int pe_skip(const p_set_rt *rt, int has_rt, uint64_t key) {   // 1 = this draw is not drawn (its pass is left out)
     uint64_t f = vka_frame();
     if (PE.on && (PE.fr != f || !rt_same(rt, has_rt, &PE.rt, 1))) PE.on = 0;
@@ -431,11 +436,14 @@ static int pe_skip(const p_set_rt *rt, int has_rt, uint64_t key) {   // 1 = this
     const char *s = VKA_GETENV("DM_VK_PASS_EVERY_KEY");
     if (!s || !*s || !has_rt || !key || (R.on && rt_same(rt, has_rt, &R.rt, R.has_rt))) return 0;   // only the first draw of a pass decides
     pe_id id; pe_id_of(&id, rt);
-    for (int j = 0; j < PE_N && PEK[j].key; j++) if (PEK[j].key != key && PEK[j].any && (pe_id_same(&id, &PEK[j].rt0) || pe_overlap(&id, &PEK[j].rt0))) PEK[j].dirty = 1;   // another pass writes its targets
+    for (int j = 0; j < PE_N && PEK[j].key; j++) if (PEK[j].key != key)
+        for (int t = 0; t < PEK[j].ns; t++) if (pe_id_same(&id, &PEK[j].s[t].id) || pe_overlap(&id, &PEK[j].s[t].id)) PEK[j].s[t].dirty = 1;   // another pass writes those targets
     unsigned long n = 0; long ph = -1;
     for (const char *p = s; p && *p;) { char *e; unsigned long long k = strtoull(p, &e, 16); if (e == p) break; unsigned long m = *e == ':' ? strtoul(e + 1, &e, 10) : 2;
         long q = *e == ':' ? strtol(e + 1, &e, 10) : -1;
-        if (k == key) { n = m; ph = q; break; } p = *e == ',' ? e + 1 : e; }
+        unsigned long sw = 0, sh = 0; if (*e == '@') { sw = strtoul(e + 1, &e, 10); if (*e == 'x') sh = strtoul(e + 1, &e, 10); }   // @WxH: only passes of that size (the first colour target's, else depth's)
+        const tex_t *t0 = rt->n && rt->color[0] ? rt->color[0] : rt->depth;
+        if (k == key && (!sw || (t0 && t0->d.width == sw && t0->d.height == sh))) { n = m; ph = q; break; } p = *e == ',' ? e + 1 : e; }
     if (n < 2) return 0;
     int i = 0;
     while (i < PE_N && PEK[i].key && PEK[i].key != key) i++;
@@ -443,9 +451,12 @@ static int pe_skip(const p_set_rt *rt, int has_rt, uint64_t key) {   // 1 = this
     if (PEK[i].key != key) { memset(&PEK[i], 0, sizeof PEK[i]); PEK[i].key = key; PEK[i].dfr = ~0ull; }
     if (PEK[i].dfr != f) {   // one decision a frame (pe_stats clearing the counts mid-frame does not decide again)
         PEK[i].dfr = f; PEK[i].frames++;
-        int first = !PEK[i].any, dirty = !first && PEK[i].dirty, other = !first && !dirty && !pe_id_same(&id, &PEK[i].rt0), fresh = first || dirty || other;
-        PEK[i].run = fresh || (ph < 0 ? f - PEK[i].last >= n : (long)(f % n) == ph % (long)n || f - PEK[i].last >= 2 * n);
-        if (PEK[i].run) { PEK[i].last = f; PEK[i].any = 1; PEK[i].dirty = 0; PEK[i].rt0 = id; PEK[i].ran++; PEK[i].fresh += fresh;
+        int t = 0; while (t < PEK[i].ns && !pe_id_same(&id, &PEK[i].s[t].id)) t++;
+        int first = !PEK[i].ns, other = !first && t == PEK[i].ns, dirty = t < PEK[i].ns && PEK[i].s[t].dirty, fresh = first || dirty || other;
+        if (t == PEK[i].ns) { if (PEK[i].ns < PE_S) PEK[i].ns++; else t = PEK[i].rr++ % PE_S; PEK[i].s[t].id = id; }   // a new set (the oldest slot in turn when full)
+        pe_set *st = &PEK[i].s[t];
+        PEK[i].run = fresh || (ph < 0 ? f - st->last >= n : (long)(f % n) == ph % (long)n || f - st->last >= 2 * n);
+        if (PEK[i].run) { st->last = f; st->dirty = 0; PEK[i].ran++; PEK[i].fresh += fresh;
                           PEK[i].f_first += first; PEK[i].f_dirty += dirty; PEK[i].f_other += other; }
     }
     if (PEK[i].run) return 0;
@@ -456,8 +467,8 @@ static int pe_skip(const p_set_rt *rt, int has_rt, uint64_t key) {   // 1 = this
 }
 static void pe_stats(void) {
     for (int i = 0; i < PE_N && PEK[i].key; i++) {
-        if (PEK[i].frames) VLOG("pass every: %016llx ran %u of %u frames, skipped %u passes (%u draws), %u runs for new or overwritten targets (first %u, overwritten %u, other targets %u)",
-                                (unsigned long long)PEK[i].key, PEK[i].ran, PEK[i].frames, PEK[i].passes, PEK[i].draws, PEK[i].fresh, PEK[i].f_first, PEK[i].f_dirty, PEK[i].f_other);
+        if (PEK[i].frames) VLOG("pass every: %016llx ran %u of %u frames, skipped %u passes (%u draws), %u runs for new or overwritten targets (first %u, overwritten %u, new target sets %u), sets %d",
+                                (unsigned long long)PEK[i].key, PEK[i].ran, PEK[i].frames, PEK[i].passes, PEK[i].draws, PEK[i].fresh, PEK[i].f_first, PEK[i].f_dirty, PEK[i].f_other, PEK[i].ns);
         PEK[i].ran = PEK[i].frames = PEK[i].passes = PEK[i].draws = PEK[i].fresh = PEK[i].f_first = PEK[i].f_dirty = PEK[i].f_other = 0;
     }
 }
@@ -5110,6 +5121,9 @@ eo_after_tex_masks:;
     // DM_VK_VARY_TRIM=1 (live, default 0): a base pixel variant takes its own pipeline key, whose vertex / pixel pair has the varyings cut to what the pixel shader reads
     // (vka_pso.c pstate_fill, vka_shader_vary_pair); a pair that cannot be cut keeps its base modules there. Such draws never join DM_VK_INSTANCE runs (default off)
     if (fs && !g_fs_sub && variant == DMSH_VK_MOD_BASE && VKA_ENV("DM_VK_VARY_TRIM", 0)) variant = VKA_ENV("DM_VK_VARY_TRIM", 0) >= 2 ? VKA_FS_VARYPK : VKA_FS_VARY;   // 2: also packed
+    // DM_VK_TAN_DERIV=1 (live, default 0; 2: the sign negated): as DM_VK_VARY_TRIM=1, and a lit-pass pixel shader with a tangent at location 5 builds its tangent frame from
+    // screen derivatives instead (vka_spv_tan_deriv: 4 components a vertex fewer, bcdec/DIAGNOSE-13US-2026-12-04.md); other pairs as DM_VK_VARY_TRIM=1
+    if (fs && !g_fs_sub && (variant == DMSH_VK_MOD_BASE || variant == VKA_FS_VARY) && VKA_ENV("DM_VK_TAN_DERIV", 0)) variant = VKA_ENV("DM_VK_TAN_DERIV", 0) >= 2 ? VKA_FS_TANF : VKA_FS_TAN;
     k.fs_variant = (uint8_t)variant; k.gs_fx = g_claim_words != 0;
     int src1_used = 0;
     for (uint32_t i = 0; i < R.ncolor; i++) {

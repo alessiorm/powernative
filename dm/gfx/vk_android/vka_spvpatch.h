@@ -90,3 +90,6 @@ uint32_t *vka_spv_vary_vs(const uint32_t *vw, size_t vn, const uint32_t *fw, siz
 // DM_VK_VARY_TRIM=2: a pair's (cut) varyings packed into fewer locations, the same plan in both modules (vka_spvpatch.c). 1 with *vo / *fo malloc'd and *before / *after the pixel
 // inputs' locations; 0 when nothing is saved or the pair has a form it leaves
 int vka_spv_vary_pack(const uint32_t *vw, size_t vn, const uint32_t *fw, size_t fn, uint32_t **vo, size_t *von, uint32_t **fo, size_t *fon, uint32_t *before, uint32_t *after);
+// DM_VK_TAN_DERIV (live, default 0; vka_spvpatch.c): a pixel shader of Ocarina's lit pass layout (vec4 inputs 2 normal, 3 position, 4.x tangent sign, 5 tangent, 6 uv0) with its
+// tangent frame built from screen derivatives, locations 4 and 5 no longer read. NULL (err says why) for any other layout. flip: the sign negated
+uint32_t *vka_spv_tan_deriv(const uint32_t *w, size_t nw, int flip, size_t *out_nw, char *err, size_t errn);
