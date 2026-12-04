@@ -85,7 +85,7 @@ static const char *head_get(const char *head, size_t n, const char *key, char *o
 // The live run's DM_* settings, so the replay takes the same paths; a setting given to the replayer wins. The app's own folders, input and watchdogs stay out
 static void apply_env(const char *head, size_t n) {
     static const char *const skip[] = {"DM_NVN_SHOT", "DM_NVN_TSV", "DM_KEYS", "DM_CTL", "DM_WINDOW", "DM_TEMP", "DM_SAVE", "DM_ROOT", "DM_ROMFS", "DM_AOC_DIR", "DM_WATCH",
-                                       "DM_VK_PCACHE", "DM_VK_SHLIB", "DM_BUILD_COMMIT", "DM_REC", "DM_OVERLAY", "DM_VK_FG", "DM_LSFG"};
+                                       "DM_VK_PCACHE", "DM_VK_SHLIB", "DM_BUILD_COMMIT", "DM_REC", "DM_OVERLAY", "DM_SECOND_SCREEN", "DM_VK_FG", "DM_LSFG"};
     for (size_t i = 0; i < n;) {
         const char *e = memchr(head + i, '\n', n - i); size_t ln = e ? (size_t)(e - head - i) : n - i;
         if (ln > 4 && !memcmp(head + i, "env\t", 4)) {
