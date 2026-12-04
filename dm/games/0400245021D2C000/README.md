@@ -2,7 +2,9 @@
 
 A Switch 2 game: update v131072 (Ver. 1.0.2 on its title screen), SDK 20.5.15 built for the Switch 2 (`Ounce`). Unreal Engine 5.4.4 (`SDK MW+EpicGames+UnrealEngine-5_4_4` in `main`; project `PJ045`, platform `Sage`) with its deferred renderer on NVN2. Modules `main`, `subsdk2` (NintendoSDK_movie) and `sdk`; `sdk` and the movie module are the builds Hyrule Warriors: Age of Imprisonment runs. **Plays on the Mac** at 60 fps from a new save: the opening movie, Mr. E's dialogue, Chapter 1's page, the first habitat, walking, jumping and the flower friend, ending an exploration, a save, and a reload of that save. No IPA has been built.
 
-**Android (current).** Update v131072 reached the rendered title with a fresh test save on an AYN Thor using the Qualcomm system driver and Turnip v27.0.0-R3. These runs used a compatible older Vulkan library. Gameplay beyond the title still needs coverage.
+**Android (current).** Update v131072 is in bring-up. On an AYN Thor (Adreno 740, Android 13), Turnip v27.0.0-R3 rendered the opening dialogue and Chapter 1. Yoshi could walk, jump and discover the flower in the first habitat. Ending the exploration wrote a save, and reloading showed the discovery on the book page. The book page ran at about 15–18 fps on the first run and roaming in the habitat at about 55–60 fps. A GPU fence wait timed out during the transition into the habitat and the game recovered. The run used a compatible older Vulkan library and built the missing pixel shader `7411a52ffdcb517b` in the shader layer. The selected shader set now includes that key.
+
+**Open on Android.** On the same device, the Qualcomm system driver (512.676.53, Vulkan 1.3.128) intermittently crashed during title playback. Faults included `main+0x10e063c` reading a null vtable and `main+0x10935c0` trying to decrement a reference count through an invalid pointer. A diagnostic run with draws and dispatches disabled passed the title crash point. A later run at default settings passed the title, then showed a white screen after the opening movie and crashed at `main+0x18ae540`. Its log reports buffer texture offsets rejected by the driver's 64-byte alignment requirement. The writer of the invalid pointers and any connection between the texture errors and the crashes are unknown.
 
 ## What it needs
 
@@ -62,6 +64,7 @@ From `save_ref`: at 72 s `A`, 8 s later `A`, 14 s later the book is open at Chap
 
 ## Found on this game
 
+- [Atomics at an unaligned address](../../../docs/reference/rewriter.md#atomics-at-an-unaligned-address-on-a-core-without-feat_lse2-android) also exposed a second fault in the host's crash handler during diagnosis of the Android title crash.
 - Unreal Engine 5.4 shaders for the Switch 2: `shaders: 0` from the split.
 - [The SDK's address-region node area](../../../docs/reference/memory.md#the-sdks-address-region-node-area): `nninitStartup` exits. The rule for this `sdk` also matches those of Mario Kart World and Donkey Kong Bananza.
 - More than 16 vertex attributes: every bind refused.

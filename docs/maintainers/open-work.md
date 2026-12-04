@@ -32,7 +32,7 @@ Pokopia past the language screen (no save to test with), Mario Tennis Fever Prep
 ## Games and drivers
 
 - Pokopia online events flip only some events (the OFFLINE label's check is not found): run with `DM_ONLINE=1 DM_NET_TRACE=1` and read the `[net]` lines; DLC needs a player's log. Notes: [Pokopia](../../dm/games/README.md#games), [services](../reference/services.md).
-- Yoshi and the Mysterious Book (`0400245021D2C000`): boots, 3D goes black from the first dialogue on both drivers; parked, notes on the `yoshi-android` branch if it was handed over.
+- Yoshi and the Mysterious Book (`0400245021D2C000`): see the [game note](../../dm/games/0400245021D2C000/README.md) for the current Android results and open issues.
 - Android 12 groundwork is in (`-PnxMinSdk=31`), not announced or supported.
 
 ## Parked work
