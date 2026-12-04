@@ -37,6 +37,8 @@ static int g_fail;
 
 static uint8_t *g_page; static _Atomic int g_armed, g_go, g_b_done;
 static int g_publish_armed, g_observed_clean;
+static _Atomic int g_release_race, g_released;
+static void *g_shared_page;
 static uint8_t *g_publish_page;
 static const volatile void *g_publish_gen;
 static size_t g_publish_len;
@@ -50,6 +52,10 @@ static void t_before_store(const volatile void *object) {
 static void *thread_b(void *arg) { (void)arg; while (!atomic_load(&g_go)) usleep(200); prep_write(g_page, 16); atomic_store(&g_b_done, 1); return NULL; }
 int t_mprotect(void *a, size_t n, int prot) {
     if (prot == PROT_READ && atomic_exchange(&g_armed, 0)) { atomic_store(&g_go, 1); usleep(100000); }   // Before A's mprotect lands: let B in and wait until it runs to the end or gets stuck waiting
+    if (prot == (PROT_READ | PROT_WRITE) && a == g_shared_page && atomic_exchange(&g_release_race, 0)) {
+        atomic_store(&g_released, 1);
+        for (int i = 0; i < 2000 && !(atomic_load(&g_shared_protect) & 1); i++) usleep(100);
+    }
     return mprotect(a, n, prot);
 }
 
@@ -115,6 +121,36 @@ static void generation_publish(size_t pg, int batch) {
     nvn_dirty_remove_range(page); munmap(page, len);
 }
 
+static void *protect_during_release(void *arg) {
+    for (int i = 0; i < 2000 && !atomic_load(&g_released); i++) usleep(100);
+    nvn_dirty_protect(arg, 16);
+    return NULL;
+}
+
+static void shared_release_race(size_t pg, int host_write) {
+    uint8_t *m = mmap(NULL, 3 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (m == MAP_FAILED) { g_fail++; return; }
+    void *hole = m + 2 * pg, *later = m + pg / 2;
+    nvn_dirty_add_range(hole, pg);
+    nvn_dirty_add_range(later, pg);
+    nvn_dirty_remove_range(hole);
+    nvn_dirty_protect(later, 16);
+    nvn_dirty_add_range(m, pg / 2);   // lower slot has no protection yet
+    uint64_t stamp = nvn_dirty_now();
+    g_shared_page = m;
+    atomic_store(&g_released, 0); atomic_store(&g_release_race, 1);
+    pthread_t protector;
+    if (pthread_create(&protector, NULL, protect_during_release, m)) exit(2);
+    if (host_write) prep_write(later, 16); else EXPECT("fault claims the shared page", 1, on_fault(later, 1, NULL));
+    pthread_join(protector, NULL);
+    g_shared_page = NULL;
+    EXPECT("shared release and protection overlapped", 1, atomic_load(&g_released));
+    EXPECT("earlier range protected during the scan was stamped", 1, nvn_dirty_since(m, 16, stamp));
+    range_t *r = find_span((uintptr_t)m, 16);
+    EXPECT("earlier range is writable after the rescan", PG_NONE, atomic_load(&r->state[0]));
+    nvn_dirty_remove_range(m); nvn_dirty_remove_range(later); munmap(m, 3 * pg);
+}
+
 int main(void) {
     crash_install();
     size_t pg = (size_t)getpagesize();
@@ -140,5 +176,7 @@ int main(void) {
     stamp_order(pg);
     generation_publish(pg, 0);
     generation_publish(pg, 1);
+    shared_release_race(pg, 0);
+    shared_release_race(pg, 1);
     printf("t_dirty_race: %s\n", g_fail ? "FAILED" : "all passed"); return g_fail != 0;
 }
