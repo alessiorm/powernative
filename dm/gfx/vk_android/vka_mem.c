@@ -1739,7 +1739,9 @@ static int64_t proc_write_bytes(void) {   // /proc/self/io write_bytes, -1 unkno
     char ln[128]; long long v = -1; while (fgets(ln, sizeof ln, f)) if (sscanf(ln, "write_bytes: %lld", &v) == 1) break;
     fclose(f); return v;
 }
-static void fb_line(char *b, size_t n) {   // (caller holds g_fbmu) the state for the log lines
+// (caller holds g_fbmu) the state for the log lines. It reads the blocks of every pool's file (an fstat each), so a move or release builds it only for a line it logs:
+// built at every move, it took Bananza's level-load moves from 0.10 to 0.47 ms outside the copy as its files went from 50 to 300 (Thor, 3 Dec)
+static void fb_line(char *b, size_t n) {
     int64_t d = 0, wb = proc_write_bytes(); for (int i = 0; i < g_fbf.n; i++) { int64_t x = vkfb_disk(g_fbf.fd[i]); if (x > 0) d += x; }
     snprintf(b, n, "%d pieces, %.1f MiB file-backed; moved %.1f MiB in %llu pools, read back %.1f MiB, %.1f MiB cut by placements or releases; file blocks %.1f MiB in %d files (reserved at each move); process write_bytes %.1f MiB since the first; %llu failures",
              g_fb.n, vkfb_tab_bytes(&g_fb) / 1048576.0, g_fbs.moved / 1048576.0, (unsigned long long)g_fbs.pools, g_fbs.back / 1048576.0, g_fbs.cut / 1048576.0, d / 1048576.0, g_fbf.n,
@@ -1890,7 +1892,7 @@ void dm_gfx_pool_fileback(const void *mem, uint64_t size, int kind) {   // hle_n
                                            // under g_fbmu: a release or placement over the pool from here queues the file's punch or close after it
     } else g_fbs.fails++;
     if (r && r != -ENOMEM) fbw_close(fd);   // not moved: its file goes, with the blocks reserved for it
-    fb_line(st, sizeof st);
+    if (r || nlog) fb_line(st, sizeof st); else st[0] = 0;
     pthread_mutex_unlock(&g_fbmu);
     if (r == -ENOMEM && known) {   // moved, but not recorded: back to anonymous memory now
         pthread_mutex_lock(&g_pl); swap_begin(lo, hi); prot_readonly(pr, npr); uint64_t c2; int l2;
@@ -1949,9 +1951,10 @@ static void fb_gone(uintptr_t lo, uintptr_t hi, int back) {
     if (back) pthread_mutex_unlock(&g_pl);
     free(cut);
     if (!k) return;
-    char st[512]; pthread_mutex_lock(&g_fbmu); g_fbs.back += rb; g_fbs.back_fails += (uint64_t)failed; g_fbs.gone++; uint64_t ng = g_fbs.gone; fb_line(st, sizeof st); pthread_mutex_unlock(&g_fbmu);
+    char st[512]; pthread_mutex_lock(&g_fbmu); g_fbs.back += rb; g_fbs.back_fails += (uint64_t)failed; g_fbs.gone++; uint64_t ng = g_fbs.gone;
+    int say = failed || ng <= 8 || !(ng & 63) || lostn; if (say) fb_line(st, sizeof st); pthread_mutex_unlock(&g_fbmu);
     if (failed) VRED("file-backed pools: %#lx-%#lx: %d of %d pieces did not go back to anonymous memory (a mapping or the protections failed): they stay file-backed with their bytes. %s", (unsigned long)lo, (unsigned long)hi, failed, k, st);
-    else if (ng <= 8 || !(ng & 63) || lostn) VLOG("file-backed pools: %#lx-%#lx %s: %d piece%s, %.1f MiB read back (%.1f ms)%s; %s", (unsigned long)lo, (unsigned long)hi, back ? "finalized, back to anonymous memory" : "released (dropped)",
-                                                  k, k == 1 ? "" : "s", rb / 1048576.0, (mono_ns() - t0) / 1e6, lostn ? " (a failed mremap took a range down: mapped again from the copy)" : "", st);
+    else if (say) VLOG("file-backed pools: %#lx-%#lx %s: %d piece%s, %.1f MiB read back (%.1f ms)%s; %s", (unsigned long)lo, (unsigned long)hi, back ? "finalized, back to anonymous memory" : "released (dropped)",
+                       k, k == 1 ? "" : "s", rb / 1048576.0, (mono_ns() - t0) / 1e6, lostn ? " (a failed mremap took a range down: mapped again from the copy)" : "", st);
 }
 #endif
