@@ -1721,3 +1721,10 @@ The same fallback maps the sideways face-button positions into upright Joy-Con p
 - **Cause:** The two queries used separate hardcoded values.
 - **Fix:** Use the same tier for both Switch 2 queries and allow `DM_DISPLAY_RES` to select the docked limit. A title’s `render_cfg` remains authoritative and Switch 1 enumeration remains 1080p.
 - **Found on:** Android host and tool checks.
+
+### Local wireless public Scan uses the automatic communication ID
+
+- **Symptom:** an LDN guest can advertise or scan for the sentinel `-1`, or public Scan can miss a room when its BSSID filter bit is set.
+- **Cause:** the co-op adapter passed the guest structure unchanged. The portable co-op module resolves an automatic ID only after being given a program ID. Its scan filter also matches BSSID when asked.
+- **Fix:** substitute the running program ID in copies of the guest's create and scan structs. Clear the BSSID bit for public Scan. The pinned co-op module already preserves pre-create advertisement and policy.
+- **Found on:** Animal Crossing: New Horizons upstream. Android validation checks the public filter and the optional co-op host using the pinned dependency on loopback.

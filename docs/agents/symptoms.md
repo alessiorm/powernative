@@ -539,6 +539,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - `[RED] fs::MountRom(romo, program index 1): DM_ROMFS_PROGRAM_1 is unset`, and the game runs on without the files of that mount. → [MountRom with the program's own index](../reference/services.md#mountrom-with-the-programs-own-index)
 - `nn::jit::Initialize` crashes reaching for the jit service (`sdk+0x2e5414` in Super Mario 64 1.1.4). → [`nn::jit` taken over by the host](../reference/services.md#nnjit-taken-over-by-the-host)
 - A docked game sees a 1080p layer limit from `ListDisplays` and a higher buffer limit from `QueryDisplayBufferMaxResolution`. → [Switch 2 docked VI replies reported different display limits](../reference/services.md#switch-2-docked-vi-replies-reported-different-display-limits)
+- an LDN guest can advertise or scan for the sentinel `-1`, or public Scan can miss a room when its BSSID filter bit is set. → [Local wireless public Scan uses the automatic communication ID](../reference/services.md#local-wireless-public-scan-uses-the-automatic-communication-id)
 
 ## Movies
 

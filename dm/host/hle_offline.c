@@ -40,11 +40,44 @@ HLE_FORCE("_ZN2nn3ldn15OpenAccessPointEv", "local wireless: the co-op module's, 
 HLE_FORCE("_ZN2nn3ldn16CloseAccessPointEv", "local wireless: the co-op module's, else cut", Result, h_ldn_CloseAp, void) { LDN_N; int64_t r_ = cn ? (int64_t)coop_ldn_close_ap(cn) : (int64_t)(RES_FAIL); dm_coop_trace(__func__, r_); return r_; }
 HLE_FORCE("_ZN2nn3ldn10DisconnectEv", "local wireless: the co-op module's, else cut", Result, h_ldn_Disc, void) { LDN_N; int64_t r_ = cn ? (int64_t)coop_ldn_disconnect(cn) : (int64_t)(RES_FAIL); dm_coop_trace(__func__, r_); return r_; }
 HLE_FORCE("_ZN2nn3ldn14DestroyNetworkEv", "local wireless: the co-op module's, else cut", Result, h_ldn_Destroy, void) { LDN_N; int64_t r_ = cn ? (int64_t)coop_ldn_destroy_network(cn) : (int64_t)(RES_FAIL); dm_coop_trace(__func__, r_); return r_; }
+// The pinned co-op module matches the raw LDN identifiers by default. Resolve
+// the SDK's AutoLocalCommunicationId at the guest boundary without editing the
+// caller's input. Retail public Scan also ignores the BSSID filter bit.
+static void ldn_resolve_id(void *intent) {
+    uint64_t id;
+    memcpy(&id, intent, sizeof id);
+    if (id == UINT64_MAX) {
+        id = DM_GAME_PROGRAM_ID;
+        memcpy(intent, &id, sizeof id);
+    }
+}
+static void ldn_public_filter(uint8_t dst[0x60], const void *filter) {
+    memcpy(dst, filter, 0x60);
+    ldn_resolve_id(dst);
+    dst[0x5c] &= (uint8_t)~8u;
+}
 HLE_FORCE("_ZN2nn3ldn4ScanEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", "local wireless scan: the co-op module's, else cut: 0 found", Result, h_ldn_Scan, void *out, int *n, int max, const void *f, int ch) {
-    LDN_N; dm_coop_trace(__func__, cn ? 1 : 0); if (cn) return coop_ldn_scan(cn, out, n, max, f, ch); if (n) *n = 0; return RES_FAIL; }
+    LDN_N; dm_coop_trace(__func__, cn ? 1 : 0);
+    if (cn) {
+        uint8_t filter[0x60];
+        if (f) { ldn_public_filter(filter, f); f = filter; }
+        return coop_ldn_scan(cn, out, n, max, f, ch);
+    }
+    if (n) *n = 0;
+    return RES_FAIL;
+}
 HLE_FORCE("_ZN2nn3ldn11ScanPrivateEPNS0_11NetworkInfoEPiiRKNS0_10ScanFilterEi", "local wireless scan (cut): 0 found", Result, h_ldn_ScanP, void *out, int *n, int max, const void *f, int ch) { (void)out; (void)max; (void)f; (void)ch; if (n) *n = 0; return RES_FAIL; }
 HLE_FORCE("_ZN2nn3ldn13CreateNetworkERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_10UserConfigE", "local wireless: the co-op module's, else cut", Result, h_ldn_Create,
-          const void *a, const void *b, const void *c) { LDN_N; int64_t r_ = cn ? (int64_t)coop_ldn_create_network(cn, a, b, c) : (int64_t)(RES_FAIL); dm_coop_trace(__func__, r_); return r_; }
+          const void *a, const void *b, const void *c) {
+    LDN_N;
+    if (!cn || !a) { dm_coop_trace(__func__, RES_FAIL); return RES_FAIL; }
+    uint8_t config[0x20];
+    memcpy(config, a, sizeof config);
+    ldn_resolve_id(config);
+    Result result = coop_ldn_create_network(cn, config, b, c);
+    dm_coop_trace(__func__, result);
+    return result;
+}
 HLE_FORCE("_ZN2nn3ldn20CreateNetworkPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiPKNS0_12AddressEntryE", "local wireless (cut)",
           Result, h_ldn_CreateP, const void *a, const void *b, const void *c, const void *d, int n, const void *e) { (void)a; (void)b; (void)c; (void)d; (void)n; (void)e; return RES_FAIL; }
 HLE_FORCE("_ZN2nn3ldn7ConnectERKNS0_11NetworkInfoERKNS0_14SecurityConfigERKNS0_10UserConfigEiNS0_13ConnectOptionE", "local wireless: the co-op module's, else cut", Result, h_ldn_Connect,

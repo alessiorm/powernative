@@ -37,6 +37,14 @@ static void bit(uint64_t *s, int fd) { s[fd >> 6] |= 1ull << (fd & 63); }
 static int has(const uint64_t *s, int fd) { return !!(s[fd >> 6] & (1ull << (fd & 63))); }
 
 int main(int argc, char **argv) {
+    uint8_t original[0x60] = {0}, filtered[0x60];
+    memset(original, 0xff, 8);
+    original[0x5c] = 9;
+    ldn_public_filter(filtered, original);
+    uint64_t actual;
+    memcpy(&actual, filtered, sizeof actual);
+    CHECK(actual == DM_GAME_PROGRAM_ID && filtered[0x5c] == 1, "public Scan resolves AutoLocalCommunicationId and ignores BSSID");
+    CHECK(original[0] == 0xff && original[0x5c] == 9, "public Scan leaves the caller's filter alone");
     const char *mode = argc > 1 ? argv[1] : "enabled";
     int enabled = !strcmp(mode, "enabled") || !strcmp(mode, "select-race");
     unsetenv("DM_UID"); unsetenv("DM_COOP_JOIN"); unsetenv("DM_COOP_ROOM"); unsetenv("DM_COOP_RELAY");
