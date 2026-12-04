@@ -300,3 +300,12 @@ BINDING = [
 _OOT_LIGHTHALF = 48   # OBS_OOT_LIGHTHALF in dm/host/dm.h
 OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
     (0xc5bd2c, _OOT_LIGHTHALF | 20 << 8, 'aa0203fa', 'model scene pipeline build (mov x26,x2), after ldr x20,[x0,#0x168]; x20 the run-time scene config'))
+
+# v131072 main: water at half resolution by the game's own switch, with a one-line dump of the scene config's create_/water/reduced values (DM_OOT_WATER_HALF;
+# dm/host/android/oot_water.c, MIT), and the dynamic shadow maps' size (DM_OOT_SHADOW_SIZE; dm/host/android/oot_shadowsize.c, MIT). Gates in the model scene pipeline
+# build (main+0xc5bd00) after ldr x20,[x0,#0x168]; x20 the run-time scene config. REA/Ghidra 2026-12-04 (bcdec/REA-WASSER-POSTFX-2026-12-04.md, REA-SCHATTEN-2026-12-04.md)
+_OOT_WATER = 49        # OBS_OOT_WATER in dm/host/dm.h
+_OOT_SHADOWSIZE = 50   # OBS_OOT_SHADOWSIZE in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
+    (0xc5bd30, _OOT_SHADOWSIZE | 20 << 8, 'aa0103f9', 'model scene pipeline build (mov x25,x1), after ldr x20,[x0,#0x168]; x20 the run-time scene config'),
+    (0xc5bd38, _OOT_WATER | 20 << 8, 'aa0003f3', 'model scene pipeline build (mov x19,x0), after ldr x20,[x0,#0x168]; x20 the run-time scene config')])
