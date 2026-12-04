@@ -540,6 +540,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - `nn::jit::Initialize` crashes reaching for the jit service (`sdk+0x2e5414` in Super Mario 64 1.1.4). → [`nn::jit` taken over by the host](../reference/services.md#nnjit-taken-over-by-the-host)
 - A docked game sees a 1080p layer limit from `ListDisplays` and a higher buffer limit from `QueryDisplayBufferMaxResolution`. → [Switch 2 docked VI replies reported different display limits](../reference/services.md#switch-2-docked-vi-replies-reported-different-display-limits)
 - an LDN guest can advertise or scan for the sentinel `-1`, or public Scan can miss a room when its BSSID filter bit is set. → [Local wireless public Scan uses the automatic communication ID](../reference/services.md#local-wireless-public-scan-uses-the-automatic-communication-id)
+- an outdated Switch 2 upgrade add-on can bring up an error without its Horizon code, and application errors can omit the publisher's error category in the Android log. → [Upgrade and application error codes in the Android log](../reference/services.md#upgrade-and-application-error-codes-in-the-android-log)
 
 ## Movies
 
