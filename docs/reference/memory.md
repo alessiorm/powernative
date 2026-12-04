@@ -944,3 +944,10 @@ The guest address space, heaps, pools, virtual address memory and the allocators
 - **Measured:** the same Odin 3, Ocarina of Time suspended at the Castle Town gate, Super Mario Galaxy started beside it: the game process stayed for the 50 s Galaxy ran (Android moved about 1.1 GB of it to swap; MemAvailable 0.8 GB), then returned in place, paused until a tap, as before. Without the service: ended within seconds, and on 2026-11-30 a player's session (25 hours, suspended in between) was ended about a minute after going to the background.
 - **Open:** hours in the background with other heavy apps, and phones with 12 GB, are not measured; when memory is short for everything the killer still ends it. No setting turns it off yet.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) on an AYN Odin 3 (Adreno 830, 16 GB).
+
+### Overlapping pool ranges miss writes to a shared host page
+
+- **Symptom:** a texture with a kept dirty-tracking range can miss a write to its first or last page after another pool shares that host page.
+- **Cause:** the kernel changes the protection of a host page once, but the tracker stored protection and generations per pool. Only the first matching range took protection, and a release racing a later protection could leave a sibling marked read-only while the page was writable.
+- **Fix:** take all overlapping descriptors before protecting the span. Release checks revisit earlier ranges when shared protection raced the scan. Ordinary pools keep batched protection, and placed-map swaps still hold the update mutex.
+- **Found on:** synthetic overlap, pool retirement, page-fault and host-write races on Android. The upstream report was found in the shared NVN page tracker.
