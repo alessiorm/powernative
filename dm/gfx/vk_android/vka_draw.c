@@ -696,6 +696,24 @@ enum { NDEF = 256 };
 static struct { dsub w[NDEF], r[NDEF]; int nw, nr, ow, orr, allow, w_pool; VkPipelineStageFlags src; VkAccessFlags srcA; uint64_t made, kept; } g_def;
 // DM_VK_MIN_VERTS_SCENE (vka_draw): set at each pass begin, 1 in the scene pass (one B10G11R11 colour + D32 depth of the same size, at least 256 wide, as dfog_pass_end)
 static int g_mvs_scene; static long long g_mvs_skip, g_mvs_passes; static uint64_t g_mvs_frame;
+// DM_VK_MIN_VERTS_SCENE's dropped draws by shader pair, for the log (the pairs to keep with DM_VK_MIN_VERTS_KEEP: Ocarina's far trees went with n=150, 2026-12-04)
+typedef struct { uint64_t vs, fs; long long n, nv; } mvs_pair;
+static mvs_pair g_mvs_pr[48]; static int g_mvs_npr;
+static void mvs_note(uint64_t vs, uint64_t fs, long long nv) {
+    for (int i = 0; i < g_mvs_npr; i++) if (g_mvs_pr[i].vs == vs && g_mvs_pr[i].fs == fs) { g_mvs_pr[i].n++; g_mvs_pr[i].nv += nv; return; }
+    if (g_mvs_npr < 48) g_mvs_pr[g_mvs_npr++] = (mvs_pair){vs, fs, 1, nv};
+}
+static void mvs_log(void) {
+    char b[900]; size_t bn = 0;
+    for (int t = 0; t < 10 && g_mvs_npr; t++) {
+        int m = 0; for (int i = 1; i < g_mvs_npr; i++) if (g_mvs_pr[i].n > g_mvs_pr[m].n) m = i;
+        if (!g_mvs_pr[m].n) break;
+        bn += (size_t)snprintf(b + bn, sizeof b - bn, " vs %016llx fs %016llx: %lld (~%lld verts);", (unsigned long long)g_mvs_pr[m].vs, (unsigned long long)g_mvs_pr[m].fs, g_mvs_pr[m].n, g_mvs_pr[m].nv / g_mvs_pr[m].n);
+        g_mvs_pr[m].n = 0; if (bn >= sizeof b - 80) break;
+    }
+    if (bn) VLOG("min verts scene: most dropped pairs (DM_VK_MIN_VERTS_KEEP=<vs or fs key>,... keeps them):%s", b);
+    g_mvs_npr = 0;
+}
 static int g_rp_open;   // between the draw path's vkCmdBeginRendering / BeginRenderPass and its end: no barrier may be made there
 static int def_on(void) { return g_def.nw || g_def.nr || g_def.ow || g_def.orr; }
 static int pb_now(void) { return VKA_ENV("DM_VK_PASS_BAR", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 2 : 1); }
@@ -2027,7 +2045,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
           g_mvs_scene = cw >= 256 && (dd->w >> dlv) == cw && (dd->h >> dlv) == ch;
           if (g_mvs_scene) {
               g_mvs_passes++; uint64_t f = vka_frame();
-              if (f - g_mvs_frame >= 300) { VLOG("min verts scene: n=%d, skipped %lld draws in %lld scene passes", mv, g_mvs_skip, g_mvs_passes); g_mvs_frame = f; g_mvs_skip = g_mvs_passes = 0; }
+              if (f - g_mvs_frame >= 300) { VLOG("min verts scene: n=%d, skipped %lld draws in %lld scene passes", mv, g_mvs_skip, g_mvs_passes); mvs_log(); g_mvs_frame = f; g_mvs_skip = g_mvs_passes = 0; }
           }
       } }
     if (g_rtl_pass && rtl_room()) {   // DM_VK_RT_LOG: the pass's targets
@@ -4725,7 +4743,14 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     // draws (Link's shadow; the global form took it, 2026-11-29). Indexed draws count indices × instances
     if (g_mvs_scene && !mesh && d->ds.dt) { int mv = (int)VKA_ENV("DM_VK_MIN_VERTS_SCENE", 0); uint64_t ind = dw ? dw->ind : di->ind; int in = dw ? dw->instances : di->instances;
         long long nv = (long long)(dw ? dw->count : di->count) * (in > 0 ? in : 1);
-        if (mv > 0 && !ind && nv > 0 && nv <= mv) { g_mvs_skip++; g_skipped++; return; } }
+        // DM_VK_MIN_VERTS_SCENE_INST=0 (live): instanced draws (in > 1) are kept. DM_VK_MIN_VERTS_KEEP=<vs or fs key>,... (live): those draws are kept (far trees)
+        if (mv > 0 && !ind && nv > 0 && nv <= mv && (in <= 1 || VKA_ENV("DM_VK_MIN_VERTS_SCENE_INST", 1))) {
+            uint64_t kv = sh[0] ? sh[0]->key : 0, kf = sh[1] ? sh[1]->key : 0; const char *kk = VKA_GETENV("DM_VK_MIN_VERTS_KEEP");
+            if (kk && kk[0]) { char hv[17], hf[17]; snprintf(hv, sizeof hv, "%016llx", (unsigned long long)kv); snprintf(hf, sizeof hf, "%016llx", (unsigned long long)kf);
+                if ((kv && strstr(kk, hv)) || (kf && strstr(kk, hf))) goto mvs_keep; }
+            mvs_note(kv, kf, nv); g_mvs_skip++; g_skipped++; return;
+        }
+      mvs_keep:; }
     if (d->poly.cull == NVN_FACE_FRONT_AND_BACK && !d->rast_discard) { vka_rtlog_skip(rt, has_rt, d, "not drawn: both faces culled"); return; }
     if (!g_pp_side) rd_run(d);   // rasterizer-discard runs (above draw_body)
     int prim = dw ? dw->prim : di->prim, expand = 0;
