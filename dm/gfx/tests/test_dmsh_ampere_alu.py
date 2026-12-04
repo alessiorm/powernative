@@ -2,7 +2,7 @@
 """Ampere ALU instructions through the offline translator (dmsh_xlate, arch sm86), on registers the translator cannot fold, their result stored to shared memory so
 that it is kept: BREV, and HADD2 / HMUL2 with an immediate (test_dmsh_ampere_mem.py's Pokopia class has those two on constants, a negative immediate's sign, F2FP.MERGE_C,
 F2I from a half, UP2UR, MEMBAR and ERRBAR). Needs DMSH_TEST_XLATE (the translator) like the other translator tests."""
-import sys, unittest
+import re, sys, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_dmsh_ampere_mem import EXIT, Translated, inst
@@ -155,6 +155,161 @@ class ImadWideCarry(Alu):
 
     def test_imad_wide_writes_the_lane_predicate(self):
         self.assertIn(self.HIGH, self.kept(self.FSETP, self.IMAD, self.MOV_P0, srcs=(6, 19, 20)))
+
+
+class Plop3Sign(Alu):
+    """PLOP3.LUT on register sign bits (0x21f): rejects non-register forms and unverified modifier, Pd1, and lut1 fields."""
+    # PLOP3.LUT P0, PT, R19.SIGN, R20.SIGN, R21.SIGN, 0x2, 0x0
+    BASE_HI = 0x000fe20000700215
+    BASE_LO = 0x000000141300721f
+    SEL_P0 = (0x000fc200040000ff, 0x00000001ff067807)
+
+    def test_unverified_fields_are_rejected(self):
+        cases = (
+            ('bits_16_23', (self.BASE_HI, self.BASE_LO | (0x40 << 16))),
+            ('bit_40', (self.BASE_HI, self.BASE_LO | (1 << 40))),
+            ('bit_63', (self.BASE_HI, self.BASE_LO | (1 << 63))),
+            ('bit_80', (self.BASE_HI | (1 << 16), self.BASE_LO)),
+            ('pd1_p1', ((self.BASE_HI & ~(7 << 20)) | (1 << 20), self.BASE_LO)),
+            ('bits_87_90', (self.BASE_HI | (1 << 23), self.BASE_LO)),
+            ('pd0_pt_with_lut1', (self.BASE_HI | (7 << 17), self.BASE_LO | (0x02 << 16))),
+        )
+        for name, op in cases:
+            with self.subTest(case=name):
+                with self.assertRaises(AssertionError) as ctx:
+                    self.kept(op, self.SEL_P0, srcs=(19, 20, 21))
+                self.assertIn('PLOP3.SIGN with fields', str(ctx.exception))
+
+    def test_non_register_forms_are_rejected(self):
+        for form in (0, 2, 3, 4, 5, 6, 7):
+            with self.subTest(form=form):
+                lo = (self.BASE_LO & ~(7 << 9)) | (form << 9)
+                with self.assertRaises(AssertionError) as ctx:
+                    self.kept((self.BASE_HI, lo), self.SEL_P0, srcs=(19, 20, 21))
+                self.assertIn('is not implemented', str(ctx.exception))
+
+class Hmnmx2Modifiers(Alu):
+    """HMNMX2.NAN / .BF16_V2 modifier guards: unsupported .F32 / .XORSIGN, bf16 .FTZ, bf16 .F32 source swizzles,
+    and HFMA2.BF16_V2 stay refused while form-4 bf16 immediates with bits 60..61 == 1 and plain f16 HMNMX2 translate."""
+    # HMNMX2 R6, R19, R20, PT
+    BASE_HI = 0x000fe20003800000
+    BASE_LO = 0x0000001413067240
+    BF16 = 1 << 21  # bit 85
+
+    def test_unsupported_hmnmx2_modifiers_are_rejected(self):
+        cases = (
+            ('f16_f32_dst', (self.BASE_HI | (1 << 14), self.BASE_LO), 'HMNMX2 .F32 / .XORSIGN'),
+            ('f16_xorsign', (self.BASE_HI | (1 << 18), self.BASE_LO), 'HMNMX2 .F32 / .XORSIGN'),
+            ('bf16_f32_dst', (self.BASE_HI | self.BF16 | (1 << 14), self.BASE_LO), 'HMNMX2 .F32 / .XORSIGN'),
+            ('bf16_xorsign', (self.BASE_HI | self.BF16 | (1 << 18), self.BASE_LO), 'HMNMX2 .F32 / .XORSIGN'),
+            ('bf16_ftz', (self.BASE_HI | self.BF16 | (1 << 16), self.BASE_LO), 'HMNMX2 .BF16 .FTZ'),
+            ('bf16_swizzle_a_f32', (self.BASE_HI | self.BF16 | (1 << 10), self.BASE_LO), 'BF16 .F32 source swizzle'),
+            ('bf16_swizzle_b_f32', (self.BASE_HI | self.BF16, self.BASE_LO | (1 << 60)), 'BF16 .F32 source swizzle'),
+        )
+        for name, op, expected in cases:
+            with self.subTest(case=name):
+                with self.assertRaises(AssertionError) as ctx:
+                    self.kept(op, srcs=(19, 20))
+                self.assertIn(expected, str(ctx.exception))
+
+    def test_bf16_immediate_bits_60_61_are_not_rejected(self):
+        # Form 4 immediate 0x1f800001 has bits 60..61 == 1 and must translate as a bf16 pair (0x00010000 / 0x1f800000), not .F32 swizzle.
+        lo = (self.BASE_LO & ~(7 << 9) & ~(0xffffffff << 32)) | (4 << 9) | (0x1f800001 << 32)
+        msl = self.kept((self.BASE_HI | self.BF16, lo), srcs=(19,))
+        self.assertIn('65536', msl)
+        self.assertIn('528482304', msl)
+
+    def test_hfma2_bf16_stays_rejected(self):
+        op = (0x000fe20000200006, 0x0000001413067231)  # HFMA2.BF16_V2 R6, R19, R20, R6
+        with self.assertRaises(AssertionError) as ctx:
+            self.kept(op, srcs=(19, 20, 6))
+        self.assertIn('BF16 half pair', str(ctx.exception))
+
+    def test_plain_f16_hmnmx2_emits_no_nan_override(self):
+        msl = self.kept((self.BASE_HI, self.BASE_LO), srcs=(19, 20))
+        self.assertNotIn('isnan(', msl)
+        self.assertNotIn('32767', msl)
+
+class Imma(Alu):
+    """IMMA (0x237): rejects unsupported shapes, 4-bit sources, sparse/layout/reserved fields (even with Rd = RZ), and non-register forms."""
+    # IMMA.16832.S8.S8 R6, R8.ROW, R12.COL, R16
+    BASE_HI = 0x000fe20000405c10
+    BASE_LO = 0x0000000c08067237
+
+    def test_unsupported_shapes_and_4bit_sources_are_rejected(self):
+        cases = []
+        for size in (1, 2, 3, 6, 7):
+            hi = (self.BASE_HI & ~((1 << (75 - 64)) | (3 << (85 - 64)))) | ((size & 1) << (75 - 64)) | ((size >> 1) << (85 - 64))
+            cases.append((f'size_{size}', (hi, self.BASE_LO)))
+        cases.append(('a_4bit', (self.BASE_HI | (1 << (83 - 64)), self.BASE_LO)))
+        cases.append(('b_4bit', (self.BASE_HI | (1 << (84 - 64)), self.BASE_LO)))
+        for name, op in cases:
+            with self.subTest(case=name):
+                with self.assertRaises(AssertionError) as ctx:
+                    self.kept(op, srcs=(8, 9, 10, 11, 12, 13, 16, 17, 18, 19))
+                self.assertIn('IMMA size', str(ctx.exception))
+
+    def test_unverified_fields_are_rejected(self):
+        cases = (
+            ('bits_40_63', (self.BASE_HI, self.BASE_LO | (0x08 << 40))),
+            ('sparse_bit_72', (self.BASE_HI | (1 << (72 - 64)), self.BASE_LO)),
+            ('a_col_bit_73', (self.BASE_HI | (1 << (73 - 64)), self.BASE_LO)),
+            ('b_row_bit_74_clear', (self.BASE_HI & ~(1 << (74 - 64)), self.BASE_LO)),
+            ('bit_77', (self.BASE_HI | (1 << (77 - 64)), self.BASE_LO)),
+            ('bit_79', (self.BASE_HI | (1 << (79 - 64)), self.BASE_LO)),
+            ('bit_80', (self.BASE_HI | (1 << (80 - 64)), self.BASE_LO)),
+            ('bit_81', (self.BASE_HI | (1 << (81 - 64)), self.BASE_LO)),
+            ('bit_87', (self.BASE_HI | (1 << (87 - 64)), self.BASE_LO)),
+            ('bit_91', (self.BASE_HI | (1 << (91 - 64)), self.BASE_LO)),
+            ('rd_rz_with_sparse', (self.BASE_HI | (1 << (72 - 64)), (self.BASE_LO & ~(0xff << 16)) | (255 << 16))),
+        )
+        for name, op in cases:
+            with self.subTest(case=name):
+                with self.assertRaises(AssertionError) as ctx:
+                    self.kept(op, srcs=(8, 9, 10, 11, 12, 13, 16, 17, 18, 19))
+                self.assertIn('IMMA with fields', str(ctx.exception))
+
+    def test_non_register_forms_are_rejected(self):
+        for form in (0, 2, 3, 4, 5, 6, 7):
+            with self.subTest(form=form):
+                lo = (self.BASE_LO & ~(7 << 9)) | (form << 9)
+                with self.assertRaises(AssertionError) as ctx:
+                    self.kept((self.BASE_HI, lo), srcs=(8, 9, 10, 11, 12, 13, 16, 17, 18, 19))
+                self.assertIn('is not implemented', str(ctx.exception))
+
+
+class I2iSat(Alu):
+    """I2I.<dst>.S32.SAT (0x038): rejects non-B-slot forms and unrecognized modifier fields; allows form-4 negative immediates."""
+    CTRL = 0x000fe20000000000
+
+    def test_unsupported_forms_are_rejected(self):
+        for form in (0, 2, 3, 7):
+            with self.subTest(form=form):
+                op = (self.CTRL | (1 << 12), 0x0000001300067038 | (form << 9))
+                with self.assertRaises(AssertionError) as ctx:
+                    self.kept(op, srcs=(19,))
+                self.assertIn(f'I2I form {form}', str(ctx.exception))
+
+    def test_nonzero_modifier_fields_are_rejected(self):
+        cases = (
+            ('bits_72_75', (self.CTRL | (1 << 8) | (1 << 12), 0x0000001300067238)),
+            ('bits_78_90', (self.CTRL | (1 << 14) | (1 << 12), 0x0000001300067238)),
+            ('reg_bit_62', (self.CTRL | (1 << 12), 0x4000001300067238)),
+            ('reg_bit_63', (self.CTRL | (1 << 12), 0x8000001300067238)),
+            ('cbuf_bit_63', (self.CTRL | (1 << 12), 0x8000000000067a38 | (3 << 54) | (20 << 38))),
+            ('ureg_bit_60', (self.CTRL | (1 << 12), 0x1000000400067c38)),
+        )
+        for name, op in cases:
+            with self.subTest(case=name):
+                with self.assertRaises(AssertionError) as ctx:
+                    self.kept(op, srcs=(19,))
+                self.assertIn('I2I with fields', str(ctx.exception))
+
+    def test_negative_immediate_top_bits_are_not_rejected(self):
+        # I2I.S8.S32.SAT R6, -1000 (0xfffffc18): bits 60..63 are 0xf and must clamp to -128 (0xffffff80 = 4294967168u).
+        op = (self.CTRL | (1 << 12), 0xfffffc1800067838)
+        m = re.findall(r'\] = (\w+);', self.kept(op))
+        self.assertEqual(m[-1] if m else None, '4294967168u')
 
 
 if __name__ == '__main__':

@@ -2313,3 +2313,9 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Cause:** A RomFS overlay can add new shader code. The prepared game library was built from the unmodified dump.
 - **Fix:** Scan the enabled overlay files in load order before Android starts the game. Translate the keys the prepared game library lacks into a separate cached library. The replay searches that library for missing keys.
 - **Found on:** Custom tracks for [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md) in [Peanuts Native](https://github.com/igawa6/peanuts-native/commit/195ecba0b).
+
+### Ampere integer matrices, sign predicates, saturation, and half rounding
+
+The Ryujinx translator handles the register-sign form of `PLOP3`, supported 8-bit `IMMA` shapes, `HMNMX2` NaN and BF16 modes, and saturating `I2I` narrowing. Per-thread half accumulators round at the same blocks of eight as the compute lowering. Unverified encodings continue to report unsupported instructions.
+
+The opcode fixtures exercise these forms and check the emitted SPIR-V.

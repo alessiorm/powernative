@@ -8,6 +8,7 @@ Three projects from Ryujinx 1.3.2: `Ryujinx.Graphics.Shader`, `Ryujinx.Common` a
 
 See [the translation and Vulkan validation notes](../../../docs/reference/shaders.md#maxwell-multiply-zero-and-branch-elimination) for these changes.
 
+- Ampere register-sign predicates, 8-bit integer matrices, half min/max NaN and BF16 modes, saturating integer narrowing, and per-thread half-accumulator rounding. [PLOP3](https://github.com/seedds/nxnative/commit/47ffe938f) · [IMMA](https://github.com/seedds/nxnative/commit/5210eb71b) · [HMNMX2](https://github.com/seedds/nxnative/commit/cdbefc99c) · [I2I](https://github.com/seedds/nxnative/commit/607952860) · [HMMA](https://github.com/seedds/nxnative/commit/a863179c4) · [translation notes](../../../docs/reference/shaders.md#ampere-integer-matrices-sign-predicates-saturation-and-half-rounding).
 
 - `Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs`, `GenerateTextureSample`:
   - Texel offsets that are not constants (Maxwell AOFFI / TLD4.PTP offsets read from a register) are built with `OpCompositeConstruct` and passed as `Offset`. A four-offset gather becomes four one-offset gathers, each giving component w. Upstream wrote them as an `OpConstantComposite` with `ConstOffset(s)`, which is invalid SPIR-V; SPIRV-Cross threw `nullptr` and the shader never built (2026-10-18: 8 shaders in Wonder, Link's Awakening, Tears of the Kingdom and Age of Calamity). Marked `nxnative:` in the code.
