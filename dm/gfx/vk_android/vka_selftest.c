@@ -102,6 +102,11 @@ int nxhost_vk_selftest(ANativeWindow *w, int frames) {
     static const float tri[3][2] = {{-0.7f, -0.6f}, {0.7f, -0.6f}, {0.0f, 0.8f}};
     for (int i = 0; i < 3; i++) { float v[4] = {tri[i][0], tri[i][1], tri[i][0] * 0.5f + 0.8125f, tri[i][1] * 0.5f + 0.8125f}; memcpy(vbuf + 16 * i, v, 16); }
 
+    // A restart drops the incomplete run before the real triangle.
+    uint8_t *ibuf = vbuf + 64;
+    const uint16_t restart_indices[] = {0, UINT16_MAX, 0, 1, 2};
+    memcpy(ibuf, restart_indices, sizeof restart_indices);
+
     // The library (kept for the process: the shaders made from it point into it) and its program objects
     static uint8_t *limg; static size_t lsz; static vka_shlib L; static int lib_ok = -1; char err[200] = "";
     if (lib_ok < 0) { limg = lib_make(&lsz); lib_ok = vka_shlib_check(&L, limg, lsz, DMSH_CHAIN, DMSH_VK_CHAIN, NULL, NULL, err, sizeof err); }
@@ -158,7 +163,15 @@ int nxhost_vk_selftest(ANativeWindow *w, int frames) {
         p = rec(p, OP_SET_RT, &rt, sizeof rt); p = rec(p, OP_SCISSOR, &all, sizeof all); p = rec(p, OP_CLEAR_COLOR, &cc, sizeof cc);
         p = rec(p, OP_SCISSOR, &sq, sizeof sq); p = rec(p, OP_CLEAR_COLOR, &cw, sizeof cw); p = rec(p, OP_SCISSOR, &all, sizeof all);
         p = rec(p, OP_BIND_PROGRAM, &bp, sizeof bp); p = rec(p, OP_BIND_VATTR, &va, sizeof va); p = rec(p, OP_BIND_VSTREAM, &vs, sizeof vs); p = rec(p, OP_BIND_VBUF, &vb, sizeof vb);
-        p = rec(p, OP_BIND_STATE, &cs_, 4 + sizeof col); p = rec(p, OP_ALPHA_REF, &ar, sizeof ar); p = rec(p, OP_BIND_UBO, &ub, sizeof ub); p = rec(p, OP_BIND_TEX, &th, sizeof th); p = rec(p, OP_VIEWPORTS, &vp, sizeof vp); p = rec(p, OP_DRAW, &dr, sizeof dr);
+        p = rec(p, OP_BIND_STATE, &cs_, 4 + sizeof col); p = rec(p, OP_ALPHA_REF, &ar, sizeof ar); p = rec(p, OP_BIND_UBO, &ub, sizeof ub); p = rec(p, OP_BIND_TEX, &th, sizeof th); p = rec(p, OP_VIEWPORTS, &vp, sizeof vp); if (f == 0) {
+            p_prim_restart restart = {1, UINT16_MAX};
+            p_draw_idx indexed = {.prim = NVN_DRAW_PRIMITIVE_TRIANGLES, .itype = 1,
+                .count = sizeof restart_indices / sizeof *restart_indices, .instances = 1, .ibuf = (uintptr_t)ibuf};
+            p = rec(p, OP_PRIM_RESTART, &restart, sizeof restart);
+            p = rec(p, OP_DRAW_IDX, &indexed, sizeof indexed);
+            restart.on = 0;
+            p = rec(p, OP_PRIM_RESTART, &restart, sizeof restart);
+        } else p = rec(p, OP_DRAW, &dr, sizeof dr);
         if (f == 0) {
             p = rec(p, OP_BIND_PROGRAM, &bc, sizeof bc); p = rec(p, OP_BIND_SSBO, &sb, sizeof sb); p = rec(p, OP_DISPATCH, &dp, sizeof dp);
             p = rec(p, OP_COPY_T2B, &r1, sizeof r1); p = rec(p, OP_COPY_T2B, &r2, sizeof r2); p = rec(p, OP_COPY_T2B, &r3, sizeof r3); p = rec(p, OP_COPY_T2B, &r4, sizeof r4);
