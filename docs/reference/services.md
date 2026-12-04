@@ -518,6 +518,8 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** Apply the inverse rotation for each side so the game’s rotation restores the intended direction.
 - **Found on:** Upstream nxnative. [`145a51ae5`](https://github.com/seedds/nxnative/commit/145a51ae5)
 
+The same fallback maps the sideways face-button positions into upright Joy-Con positions and publishes the whole controller’s L/R buttons as that side’s SL/SR.
+
 ### A game that takes no full-key controller
 
 - **Symptom:** docked (and for players 2 to 8), the game ignores the controller and the keyboard: it opens the controller applet again and again, or waits at its title.

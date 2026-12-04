@@ -337,3 +337,10 @@ The yield back-off (`DM_YIELD_BACKOFF`) and the rewriter's spin waits (`patch_ns
 - **Cause:** The TLS region held a kernel thread ID and arbitration could wait on a lock with no owner.
 - **Fix:** Store the thread handle at +0x110 and reject missing mutex owners before parking a caller.
 - **Found on:** Upstream nxnative. [`99f66edee`](https://github.com/seedds/nxnative/commit/99f66edee) [`ac06047e6`](https://github.com/seedds/nxnative/commit/ac06047e6)
+
+### A stack spill clears an exclusive exchange's reservation
+
+- **Symptom:** Pokémon Legends: Arceus 1.1.1 can stop loading after the Arceus dialogue, with a guest thread retrying an exclusive store indefinitely.
+- **Cause:** the compiler spills the loaded register to its stack between the exclusive load and store. An intervening store in the same reservation granule clears the reservation on affected CPUs.
+- **Fix:** rewrite that four-instruction loop to an acquire-release swap, the original spill, a zero status and a no-op. Leave a candidate alone if another direct branch can enter its interior. On Android the loader verifies LSE support when the rewriter emits a swap.
+- **Found on:** [Pokémon Legends: Arceus](../../dm/games/01001F5010DFA000/README.md), upstream on iOS. The Android rewriter fixtures cover the observed instructions.
