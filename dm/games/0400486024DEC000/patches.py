@@ -318,3 +318,9 @@ _OOT_TURFLOD = 52   # OBS_OOT_TURFLOD in dm/host/dm.h
 OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
     (0x2be9d7c, _OOT_TURF | 20 << 8, '1a9f17f5', 'ResFoliageScene field visitor epilogue (csinc w21,wzr,wzr,ne); x20 the object'),
     (0x2bed694, _OOT_TURFLOD | 20 << 8, '1a9f17f5', 'ResLodSetting field visitor epilogue (csinc w21,wzr,wzr,ne); x20 the object')])
+
+# v131072 main: the environment cube map's capture pace by the game's own mode byte (DM_OOT_CUBE_FACES; dm/host/android/oot_cubetakt.c, MIT). One observation gate in the
+# cube map manager's per-frame plan (main+0x33d6a0) before it reads the faces a frame (ldrb w9,[x19,#0xb] at main+0x33d734); x19 the manager. REA/Ghidra 2026-12-05
+_OOT_CUBETAKT = 53   # OBS_OOT_CUBETAKT in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
+    (0x33d730, _OOT_CUBETAKT | 19 << 8, 'b9426a6a', 'cube map plan (ldr w10,[x19,#0x268]), before ldrb w9,[x19,#0xb]; x19 the cube map manager'))
