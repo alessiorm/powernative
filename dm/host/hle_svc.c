@@ -42,10 +42,12 @@ static uint8_t *g_stack; static size_t g_stack_cap;
 int dm_guest_as_contains(uintptr_t a) { uintptr_t b = (uintptr_t)g_as; return g_as && a >= b && a - b < g_reserve; }
 
 // Guest RAM the graphics layer may back with GPU memory (dm/gfx/vk_android, placed Vulkan memory at the guest addresses): the regions whose pages are opened and given back here,
-// each page range before it is opened, and the give-back (1 = done there). No-ops on the Apple builds
+// each page range before it is opened, the give-back (1 = done there), and its end (ok: the fresh mapping is over the range): the layer closes the files it had mapped
+// there only then, so their last reference does not go with this thread's mmap (vka_mem.c fb_drop). No-ops on the Apple builds
 __attribute__((weak)) void dm_gfx_guest_region(void *base, size_t size, const char *name) { (void)base; (void)size; (void)name; }
 __attribute__((weak)) void dm_gfx_guest_open(void *lo, size_t n) { (void)lo; (void)n; }
 __attribute__((weak)) int dm_gfx_guest_release(uintptr_t lo, uintptr_t hi) { (void)lo; (void)hi; return 0; }
+__attribute__((weak)) void dm_gfx_guest_released(uintptr_t lo, uintptr_t hi, int ok) { (void)lo; (void)hi; (void)ok; }
 static void *alias_windows_thread(void *arg);
 static void *regions_thread(void *arg);
 static void mem_init_once(void) {
@@ -450,7 +452,7 @@ static void maps_red(const char *what, uintptr_t a, size_t n, int err) {
     if (c >= 0) LOG("[RED] %s %#lx+%#zx: ENOMEM with %d memory maps in the process (vm.max_map_count %d)%s", what, (unsigned long)a, n, c, mx,
                     c >= mx - 64 ? ": at the limit, a change that splits a mapping fails" : "");
 }
-static int guest_release(uintptr_t lo, uintptr_t hi) {
+static int guest_give_back(uintptr_t lo, uintptr_t hi) {
     if (dm_gfx_guest_release(lo, hi)) return 1;
     // The block's flags and name (plat_guestmap.h): it merges with its neighbours again (without MAP_NORESERVE it stayed a mapping of its own for the process's life)
     if (mmap((void *)lo, hi - lo, PROT_NONE, PLAT_GUEST_MAP | MAP_FIXED, -1, 0) != MAP_FAILED) { plat_mem_name_guest((void *)lo, hi - lo); return 1; }
@@ -460,6 +462,7 @@ static int guest_release(uintptr_t lo, uintptr_t hi) {
     if (mprotect((void *)lo, hi - lo, PROT_NONE)) { err = errno; maps_red("guest_release mprotect", lo, hi - lo, err); die("guest_release mprotect %#lx+%#lx errno=%d", (unsigned long)lo, (unsigned long)(hi - lo), err); }
     return 0;
 }
+static int guest_release(uintptr_t lo, uintptr_t hi) { int ok = guest_give_back(lo, hi); dm_gfx_guest_released(lo, hi, ok); return ok; }
 // UnmapMemory moves a MapMemory's contents back to the source and leaves the destination (a thread's stack in the stack region) mapped, readable and resident: a game that
 // starts and ends threads kept every ended thread's stack in RAM (docs/reference/memory.md "Unmapped guest memory stays resident"). The whole host pages inside the range
 // go back to the kernel and read zero (Horizon makes the range inaccessible and a later MapMemory copies the source over the whole of it). The pages at its edges are left:
