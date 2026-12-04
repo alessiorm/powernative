@@ -65,7 +65,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private Overlay.Block tagBlock, fpsBlock;   // the build tag and the items as pixels for the host's present (fpsTick)
     private String fpsShown;   // the text the top-right view has (Overlay.key): set again only when it changes
     private static Boolean overlayEnv;   // DM_OVERLAY in env.txt: overrides the setting for this run (static: a screen created again keeps it)
-    private static int secondScreenMode = 1;   // DM_SECOND_SCREEN in env.txt or the game's lines: 0 the other screen stays the system's, 1 a two-screen phone's own panel only, 2 any display (SecondScreenActivity)
+    private static int secondScreenMode = 0;   // DM_SECOND_SCREEN in env.txt or the game's lines (Settings > Advanced, Game holds the other screen): 0 (the default) the other screen stays the system's, 1 a two-screen phone's own panel only, 2 any display (SecondScreenActivity)
     private TouchControls controls;
     private SidePanel panel;
     private View handle;   // the panel's strip along the right edge (clean mode hides it too; Back still opens the menu, and the panel from it)
@@ -1170,7 +1170,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             for (String kv : env) {   // the last line wins, as for the host
                 if (kv.startsWith("DM_VK_DRIVER=")) runDriverLine = kv;
                 if (kv.startsWith("DM_OVERLAY=")) overlayEnv = !kv.substring(11).trim().equals("0");
-                if (kv.startsWith("DM_SECOND_SCREEN=")) { String m = kv.substring(17).trim(); secondScreenMode = m.equals("0") ? 0 : m.equals("2") ? 2 : 1; }
+                if (kv.startsWith("DM_SECOND_SCREEN=")) { String m = kv.substring(17).trim(); secondScreenMode = m.equals("1") ? 1 : m.equals("2") ? 2 : 0; }
                 if (kv.startsWith("DM_VK_STRETCH=")) stretch = envOn(kv.substring(14));
                 if (kv.startsWith("DM_VK_PICTURE_SIZE=")) picSize = PictureFit.size((int) envNum(kv.substring(19)));
                 if (kv.startsWith("DM_VK_PICTURE_ASPECT=")) {   // w:h, as the present reads it

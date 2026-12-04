@@ -25,8 +25,9 @@ import java.lang.ref.WeakReference;
  * that screen the same sweep left the game running for the whole cup). A touch on that screen moved the focus there the same way. With this activity both screens'
  * top activities are the game's process, so it stays at adj 0 whichever has the focus, and nothing on the other screen is left to be killed and restarted.
  * It hands the focus back to the game whenever it gets it (its start, a touch), and passes a controller's keys and sticks to the game meanwhile.
- * It opens by itself only on a built-in screen next to the game's built-in screen (Display.getType() TYPE_INTERNAL for both: the Thor's two panels), never on a
- * monitor on HDMI or USB-C. DM_SECOND_SCREEN=2 takes any other display; DM_SECOND_SCREEN=0 (env.txt or the game's lines) leaves the other screen to the system.
+ * Opt-in: DM_SECOND_SCREEN=1 (env.txt or the game's lines; Settings > Advanced, Game holds the other screen) opens it, only on a built-in screen next to the game's
+ * built-in screen (Display.getType() TYPE_INTERNAL for both: the Thor's two panels), never on a monitor on HDMI or USB-C; DM_SECOND_SCREEN=2 takes any other display.
+ * Unset or 0 leaves the other screen to the system: the handoff between this screen and the other display's home at Home is checked on the AYN Thor only.
  */
 public final class SecondScreenActivity extends Activity {
     private static WeakReference<GameActivity> game = new WeakReference<>(null);
@@ -42,7 +43,7 @@ public final class SecondScreenActivity extends Activity {
 
     /**
      * Opens this screen on another display than the game's while the game's screen is started (a game screen created again only takes it over); returns the log
-     * line, or null. mode 1 (the default): only a built-in display next to the game's built-in one; 2: any other display (DM_SECOND_SCREEN=2)
+     * line, or null. mode 1 (DM_SECOND_SCREEN=1): only a built-in display next to the game's built-in one; 2: any other display (DM_SECOND_SCREEN=2)
      */
     static String open(GameActivity g, int mode) {
         game = new WeakReference<>(g); wanted = true;
@@ -66,7 +67,7 @@ public final class SecondScreenActivity extends Activity {
                 return "[RED] second screen: display " + d.getDisplayId() + " (" + d.getName() + ") refused the game's screen: " + e;
             }
             return "second screen: display " + d.getDisplayId() + " (" + d.getName() + ") shows the game's own black screen, so its launcher home cannot be killed, "
-                    + "restarted and take the focus from the game (DM_SECOND_SCREEN=0 leaves it to the system)";
+                    + "restarted and take the focus from the game (DM_SECOND_SCREEN=" + mode + "; unset or 0 leaves it to the system)";
         }
         if (left == null || leftNoted) return null;
         leftNoted = true; return left;
