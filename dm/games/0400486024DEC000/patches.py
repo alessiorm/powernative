@@ -295,9 +295,8 @@ BINDING = [
      'why': 'the game update derives a fractional step from its integer frame rate', 'blocked': 'one full build ID and update hook verified'},
 ]
 
-# v131072 main: the light pre-pass at half size by the game's own switch (DM_OOT_LIGHT_HALF; dm/host/android/oot_lighthalf.c, MIT). Two observation gates on the light
-# pre-pass buffers' loads of gsys ModelSceneConfigParam's LightPrepassTextureHalf (+0x62d), one per buffer; x19 the config. Found with REA/Ghidra 2026-12-04
+# v131072 main: the light pre-pass at half size by the game's own switch (DM_OOT_LIGHT_HALF; dm/host/android/oot_lighthalf.c, MIT). One observation gate in the model
+# scene pipeline build (main+0xc5bd00) after it loads the run-time scene config (x20); the callback sets light_prepass_texture_half (+0x1768). Found with REA/Ghidra 2026-12-04
 _OOT_LIGHTHALF = 48   # OBS_OOT_LIGHTHALF in dm/host/dm.h
-OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
-    (0x3541710, _OOT_LIGHTHALF | 19 << 8, '3958b66a', 'light pre-pass buffer (ldrb w10,[x19,#0x62d], LightPrepassTextureHalf); x19 the scene config'),
-    (0x3541798, _OOT_LIGHTHALF | 19 << 8, '3958b66a', 'light pre-pass buffer, second (ldrb w10,[x19,#0x62d], LightPrepassTextureHalf); x19 the scene config')])
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
+    (0xc5bd2c, _OOT_LIGHTHALF | 20 << 8, 'aa0203fa', 'model scene pipeline build (mov x26,x2), after ldr x20,[x0,#0x168]; x20 the run-time scene config'))
