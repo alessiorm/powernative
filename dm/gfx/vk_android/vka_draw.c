@@ -395,10 +395,10 @@ static int rt_same(const p_set_rt *a, int ha, const p_set_rt *b, int hb) {
 // Across frames the targets are compared by value (pe_id: each texture's storage address, size and format, else its serial, and its view), never by the p_set_rt's
 // pointers: those name snapshots inside the game's command record (nvn_obj.h nvn_snap_fields), which the game records over every frame. Before 2026-12-04 rt0 kept those
 // pointers, so every frame compared stale memory and every key ran every frame ("ran 300 of 300 frames, skipped 0 passes, 300 runs for new or overwritten targets",
-// kennzahlen/logs/0400486024DEC000-20261130-142359.log, all four Ocarina keys): the switch never left anything out. shortcut: aliasing at another offset of the same storage
-// and writes by compute or copies are not seen (only another key's render pass over the same targets marks them overwritten)
+// kennzahlen/logs/0400486024DEC000-20261130-142359.log, all four Ocarina keys): the switch never left anything out. A render pass of another key whose targets' storage
+// overlaps the key's targets' storage (a transient target aliased by another texture, any size) marks them overwritten. shortcut: writes by compute, copies and passes without a draw are not seen
 enum { PE_N = 8 };
-typedef struct { int n; uint64_t c[8], d; uint8_t hc[8], hd; view_t cv[8], dv; } pe_id;   // targets by value (kept across frames)
+typedef struct { int n; uint64_t c[8], d; uint8_t hc[8], hd; view_t cv[8], dv; uint64_t lo[9], hi[9]; } pe_id;   // targets by value (kept across frames); lo..hi: storage
 static uint64_t pe_tex_id(const tex_t *t) {   // storage, size and format; the serial when the storage is not known; 0 = no texture
     if (!t) return 0;
     if (!t->mem) return t->serial ? t->serial ^ UINT64_C(0x8000000000000000) : 1;
@@ -410,6 +410,12 @@ static void pe_id_of(pe_id *o, const p_set_rt *rt) {
     memset(o, 0, sizeof *o); o->n = rt->n < 8 ? rt->n : 8;
     for (int i = 0; i < o->n; i++) { o->c[i] = pe_tex_id(rt->color[i]); o->hc[i] = rt->color[i] && rt->has_cview[i]; if (o->hc[i]) o->cv[i] = rt->cview[i]; }
     o->d = pe_tex_id(rt->depth); o->hd = rt->depth && rt->has_dview; if (o->hd) o->dv = rt->dview;
+    for (int i = 0; i < 9; i++) { const tex_t *t = i < 8 ? (i < o->n ? rt->color[i] : NULL) : rt->depth;
+        if (t && t->mem) { o->lo[i] = (uint64_t)(uintptr_t)t->mem; o->hi[i] = o->lo[i] + (t->L.size ? t->L.size : 1); } }
+}
+static int pe_overlap(const pe_id *a, const pe_id *b) {   // some target storage of a overlaps some of b
+    for (int i = 0; i < 9; i++) for (int j = 0; a->hi[i] && j < 9; j++) if (b->hi[j] && a->lo[i] < b->hi[j] && b->lo[j] < a->hi[i]) return 1;
+    return 0;
 }
 static int pe_id_same(const pe_id *a, const pe_id *b) {
     if (a->n != b->n || a->d != b->d || a->hd != b->hd || (a->hd && !view_same(&a->dv, &b->dv))) return 0;
@@ -425,7 +431,7 @@ static int pe_skip(const p_set_rt *rt, int has_rt, uint64_t key) {   // 1 = this
     const char *s = VKA_GETENV("DM_VK_PASS_EVERY_KEY");
     if (!s || !*s || !has_rt || !key || (R.on && rt_same(rt, has_rt, &R.rt, R.has_rt))) return 0;   // only the first draw of a pass decides
     pe_id id; pe_id_of(&id, rt);
-    for (int j = 0; j < PE_N && PEK[j].key; j++) if (PEK[j].key != key && PEK[j].any && pe_id_same(&id, &PEK[j].rt0)) PEK[j].dirty = 1;   // another pass writes its targets
+    for (int j = 0; j < PE_N && PEK[j].key; j++) if (PEK[j].key != key && PEK[j].any && (pe_id_same(&id, &PEK[j].rt0) || pe_overlap(&id, &PEK[j].rt0))) PEK[j].dirty = 1;   // another pass writes its targets
     unsigned long n = 0; long ph = -1;
     for (const char *p = s; p && *p;) { char *e; unsigned long long k = strtoull(p, &e, 16); if (e == p) break; unsigned long m = *e == ':' ? strtoul(e + 1, &e, 10) : 2;
         long q = *e == ':' ? strtol(e + 1, &e, 10) : -1;
@@ -434,8 +440,8 @@ static int pe_skip(const p_set_rt *rt, int has_rt, uint64_t key) {   // 1 = this
     int i = 0;
     while (i < PE_N && PEK[i].key && PEK[i].key != key) i++;
     if (i == PE_N) return 0;
-    if (PEK[i].key != key) { memset(&PEK[i], 0, sizeof PEK[i]); PEK[i].key = key; }
-    if (PEK[i].dfr != f || !PEK[i].frames) {
+    if (PEK[i].key != key) { memset(&PEK[i], 0, sizeof PEK[i]); PEK[i].key = key; PEK[i].dfr = ~0ull; }
+    if (PEK[i].dfr != f) {   // one decision a frame (pe_stats clearing the counts mid-frame does not decide again)
         PEK[i].dfr = f; PEK[i].frames++;
         int first = !PEK[i].any, dirty = !first && PEK[i].dirty, other = !first && !dirty && !pe_id_same(&id, &PEK[i].rt0), fresh = first || dirty || other;
         PEK[i].run = fresh || (ph < 0 ? f - PEK[i].last >= n : (long)(f % n) == ph % (long)n || f - PEK[i].last >= 2 * n);
