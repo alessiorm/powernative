@@ -117,7 +117,7 @@ static void far_fix(uint64_t proj) {
 // `nxctl.sh env` changes it live; unset, invalid or 1 puts back the game's values (they are remembered; a fresh value the game writes is taken as its own). The param object is
 // only written when it is ModelLodParam (its vtable) and has no parent param (the game would read the parent's value). A per-game rule like the draw distance: the host sees no LOD.
 #define OOT_LOD_PARAM_VT 0x4b87a88   // ModelLodParam's vtable, main-relative (its constructor main+0xf7e7d0)
-enum { M_LOD_PARAM = 0xd50, M_LOD_START = 0xd90, LP_PARENT = 0x10, LP_MAXLEVEL = 0x50, LP_MAXLEVEL_OWN = 0x5d };
+enum { M_LOD_PARAM = 0xd50, M_LOD_START = 0xd90, M_LOD_OFFSET = 0xd8c, LP_PARENT = 0x10, LP_MAXLEVEL = 0x50, LP_MAXLEVEL_OWN = 0x5d };
 typedef struct { uint64_t at; float orig, wrote; } lod_kept_t;
 static lod_kept_t g_lod_kept[8];   // fields we scaled: where, the game's value, the value we wrote
 static pthread_mutex_t g_lod_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -162,6 +162,18 @@ static void lod_fix(uint64_t mgr) {
     float s0 = rdf(mgr + M_LOD_START), m0 = param ? rdf(p + LP_MAXLEVEL) : 0;
     lod_field(mgr + M_LOD_START, k);
     if (param) lod_field(p + LP_MAXLEVEL, k);
+    // DM_OOT_LOD_OFFSET=<m> (2026-12-04, bcdec/PAESSE-HEBEL-2026-12-04.md): the game stores its LOD distance offset +0xd8c each frame just before this gate (main+0x4753c4),
+    // so adding <m> here moves every model's LOD threshold <m> nearer, also for start distances of 100 and more where DM_OOT_LOD_SCALE does not reach. 0..200, unset 0
+    {
+        const char *e = getenv("DM_OOT_LOD_OFFSET");
+        double off = e && *e ? strtod(e, NULL) : 0;
+        if (off > 0 && off <= 200) {
+            float o0 = rdf(mgr + M_LOD_OFFSET);
+            wrf(mgr + M_LOD_OFFSET, (float)(o0 + off));
+            static double off_logged = -1;
+            if (off != off_logged && g_lod_logged < 16) { g_lod_logged++; off_logged = off; LOG("oot lod: DM_OOT_LOD_OFFSET=%.1f, LOD distance offset %.2f -> %.2f", off, o0, rdf(mgr + M_LOD_OFFSET)); }
+        }
+    }
     if (g_lod_logged < 16 && (!g_lod_logged || k != g_lod_k)) {   // the first sighting and every change of the scale
         g_lod_logged++;
         g_lod_k = k;

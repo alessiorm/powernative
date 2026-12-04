@@ -13,8 +13,10 @@
 #include <string.h>
 
 #define OOT_SS_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
-enum { SS_W = 0x1b58, SS_H = 0x1b78, SS_NSEEN = 8 };
-typedef struct { uint64_t cfg; uint32_t w, h; } ss_seen_t;
+enum { SS_W = 0x1b58, SS_H = 0x1b78, SS_CASC = 0x1d98, SS_NSEEN = 8 };
+// DM_OOT_SHADOW_CASCADES=<1..3> (2026-12-04): depth_shadow_cascade_num_0 at +0x1d98 (u32, data 3), read in the pipeline build main+0x9adbb4 / +0x9add84 and clamped there to
+// [1, slices] (REA-SCHATTEN-2026-12-04.md); fewer cascades = fewer shadow passes and draws, the far bound 3000 stays on the last one. Unset gives the game's value back.
+typedef struct { uint64_t cfg; uint32_t w, h, c; } ss_seen_t;
 static ss_seen_t g_seen[SS_NSEEN];
 static unsigned g_seen_next, g_logged;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -28,6 +30,13 @@ static uint32_t ss_size(void) {   // 0: off
     return (uint32_t)v & ~7u;
 }
 
+static uint32_t ss_casc(void) {   // 0: off
+    const char *e = getenv("DM_OOT_SHADOW_CASCADES");
+    if (!e || !*e) return 0;
+    long v = strtol(e, NULL, 0);
+    return v >= 1 && v <= 3 ? (uint32_t)v : 0;
+}
+
 static void oot_shadowsize_gate(uint64_t *r, int param) {
     int reg = param & 31;
     if (reg > 28) return;
@@ -38,14 +47,16 @@ static void oot_shadowsize_gate(uint64_t *r, int param) {
     }
     uint64_t cfg = r[reg];
     if (g_build_ok && cfg && !(cfg & 7)) {
-        uint32_t *w = (uint32_t *)(uintptr_t)(cfg + SS_W), *h = (uint32_t *)(uintptr_t)(cfg + SS_H), n = ss_size();
+        uint32_t *w = (uint32_t *)(uintptr_t)(cfg + SS_W), *h = (uint32_t *)(uintptr_t)(cfg + SS_H), *c = (uint32_t *)(uintptr_t)(cfg + SS_CASC), n = ss_size(), nc = ss_casc();
         ss_seen_t *s = NULL;
         for (unsigned i = 0; i < SS_NSEEN; i++) if (g_seen[i].cfg == cfg) s = &g_seen[i];
-        if (n) {
-            if (!s) { s = &g_seen[g_seen_next++ % SS_NSEEN]; s->cfg = cfg; s->w = *w; s->h = *h; }
-            *w = n; if (*h != 0xffffffffu) *h = n;   // -1 stays: the game takes the width
-        } else if (s) { *w = s->w; *h = s->h; s->cfg = 0; }
-        if (g_logged < 6) { g_logged++; LOG("oot shadow size: DM_OOT_SHADOW_SIZE=%u, depth_shadow_tex %ux%d (game's %ux%d)", n, *w, (int)*h, s ? s->w : *w, s ? (int)s->h : (int)*h); }
+        if (n || nc) {
+            if (!s) { s = &g_seen[g_seen_next++ % SS_NSEEN]; s->cfg = cfg; s->w = *w; s->h = *h; s->c = *c; }
+            if (n) { *w = n; if (*h != 0xffffffffu) *h = n; } else { *w = s->w; *h = s->h; }   // -1 stays: the game takes the width
+            *c = nc && nc < s->c ? nc : s->c;   // only fewer than the game's
+        } else if (s) { *w = s->w; *h = s->h; *c = s->c; s->cfg = 0; }
+        if (g_logged < 6) { g_logged++; LOG("oot shadow size: DM_OOT_SHADOW_SIZE=%u, depth_shadow_tex %ux%d (game's %ux%d); DM_OOT_SHADOW_CASCADES=%u, cascades %u (game's %u)", n, *w, (int)*h,
+                                             s ? s->w : *w, s ? (int)s->h : (int)*h, nc, *c, s ? s->c : *c); }
     }
     pthread_mutex_unlock(&g_lock);
 }
