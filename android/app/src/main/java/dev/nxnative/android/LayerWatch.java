@@ -184,6 +184,7 @@ final class LayerWatch {
         quotaAt = now; measuring = true;
         new Thread(() -> {
             try {
+                LayerDir.recoverPublication(new File(new File(root, "lib"), "v-" + version));
                 long u = LayerGuard.usage(root, version), q = LayerGuard.quota(root, version, u);
                 used = u; quota = q;
                 LayerGuard.noteFull(root, u, q);

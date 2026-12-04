@@ -40,6 +40,8 @@ The game builds Mii heads from the console's MiiModel system data, starting at b
 
 ## Rendering
 
+- [Completed occlusion queries fill the Vulkan query ring](../../../docs/reference/rendering.md#completed-occlusion-queries-fill-the-vulkan-query-ring). On the AYN Thor, a 300-frame window during the Mario Kart Stadium route averaged 100.1 draws per frame counted as one sample on the system driver and 55.9 on Turnip T30 because the ring was full. After the fix, the same route recorded zero such draws on both drivers, with peaks of 893 and 903 queries in flight, respectively. The patched runs drove into the first lap. Both drivers still logged occasional unbound 2D post-processing targets. No consistent visual defect was identified in the captures.
+
 - **Resolved (Android, 4.0.1):** the 3D scene in the menus and in a 50cc Grand Prix at Mario Kart Stadium intermittently went dark while the race and HUD continued. Window-image readbacks showed the flicker before presentation. The 30 fps cap left the defect visible on Turnip, with 187 nearly black scene frames in a 30-second gameplay window at 30 fps and 320 at 60 fps. The November 19 Android host (9c98a63b1) also reproduced the flicker on Turnip, with 313 nearly black scene frames in 20 seconds. Retaining GPU-written images across texture finalization restored the scene on Turnip and Qualcomm's system driver, with no nearly black scene frames in either 20-second capture. Disabling retention reproduced it with the same APK. See [A recreated texture loses the scene written by the GPU on Android](../../../docs/reference/rendering.md#a-recreated-texture-loses-the-scene-written-by-the-gpu-on-android).
 - **Resolved: a 2D array in a cube slot.** As a race loads, the game binds a one-layer 2D array (format 0x44) at slot 10 of two pixel shaders that declare a cube there, and it was bound as is (`texture type mismatch … declares slot 10 as Metal type 5, texture … is type 3`). The zero cube is now bound for a 2D array of fewer than six layers in a cube slot (`tex_fit`).
 - The race records conditional rendering as a course loads; `render_cond on` evaluates it at replay.
@@ -64,6 +66,8 @@ The game builds Mii heads from the console's MiiModel system data, starting at b
 - 2P: from a save past the Mii pick, L+R at the title, Down, A (2P), A (Grand Prix), A (50cc) opens the controller applet; 1.5–4 s between presses, or the menu fades drop them. Headless runs report one player; two players need a second controller.
 
 ## Found on this game
+
+- [A descriptor update used a destroyed image view](../../../docs/reference/rendering.md#a-descriptor-update-used-a-destroyed-image-view-android): stock-driver validation during menu and race transitions.
 
 - **Resolved (Android, 4.0.1):** using the launcher's Pause and Continue at Mario Kart Stadium left three successive captures of the race identical while the FPS overlay still showed 60 fps. With the launcher fix, the host returned to `InFocus` and the race picture advanced on both Turnip T30 and the system Qualcomm driver on AYN Thor. See [Android Continue can leave the game out of focus](../../../docs/reference/services.md#android-continue-can-leave-the-game-out-of-focus).
 

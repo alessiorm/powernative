@@ -1064,6 +1064,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             ExitWatch.log(log);
             List<String> env = new ArrayList<>(List.of(
                     "DM_ROMFS=" + romfs, "DM_SAVE=" + save, "DM_TEMP=" + temp, "DM_ROOT=" + root, "DM_AOC_DIR=" + aoc, "DM_ALBUM_DIR=" + album,
+                    "NX_HELD_SAVE_LOCK=" + android.os.Process.myPid() + ":" + SaveStore.lockFile(save),
                     "HOME=" + files, "TMPDIR=" + getCacheDir(), "DM_BUILD_COMMIT=" + BuildConfig.NX_COMMIT,
                     "DM_CTL=" + new File(files, "ctl.txt"), "NX_EXIT_RECORD=" + ExitWatch.record(this)));   // live control lines (android/TESTING.md "Live control", android/tools/nxctl.sh); DM_CTL= in env.txt turns it off
             if (control != null) env.add("DM_CONTROL_NACP=" + control);
@@ -1520,7 +1521,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
 
     /** Environment keys only the launcher sets: a line of env.txt, env-<id>.txt or the game's own lines that names one is refused (DM_SAVE: see allowSave) */
-    static final java.util.Set<String> PROTECTED = new java.util.HashSet<>(java.util.Arrays.asList("DM_SAVE", "DM_ROMFS", "DM_CONTROL_NACP", "DM_TEMP", "DM_ROOT", "DM_AOC_DIR", "DM_ALBUM_DIR", "DM_VK_LAYER_DIR", "HOME"));
+    static final java.util.Set<String> PROTECTED = new java.util.HashSet<>(java.util.Arrays.asList("DM_SAVE", "DM_ROMFS", "DM_CONTROL_NACP", "DM_TEMP", "DM_ROOT", "DM_AOC_DIR", "DM_ALBUM_DIR", "DM_VK_LAYER_DIR", "NX_HELD_SAVE_LOCK", "HOME"));
     private final List<String> refused = new ArrayList<>();
     private String testSave;   // DM_SAVE from env-<id>.txt in the test app: a test run's own save folder (a copied seed), never the user's
 

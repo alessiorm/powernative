@@ -106,6 +106,23 @@ class Pending(unittest.TestCase):
             self.assertEqual(self.java('built', d, 'aaaaaaaaaaaa'), '1'); self.assertEqual(self.java('built', d, 'bbbbbbbbbbbb'), '2')
         finally: shutil.rmtree(d, ignore_errors=True)
 
+    def test_pending_when_built_shaders_gain_a_pair(self):
+        with tempfile.TemporaryDirectory(prefix='layerpair_') as path:
+            root = Path(path)
+            req = root / 'req'; req.mkdir()
+            version = 'aaaaaaaaaaaa'
+            built = root / 'lib' / ('v-' + version); built.mkdir(parents=True)
+            vs, ps = '1' * 16, '2' * 16
+            for key in (vs, ps):
+                (req / f'{key}.ctl').touch()
+                (req / f'{key}.code').touch()
+            (built / 'built.tsv').write_text(f'{vs}\tok\t{version}\n{ps}\tok\t{version}\n')
+            pair = f'{vs}\t{ps}\n'
+            (req / 'pairs.tsv').write_text(pair)
+            self.assertEqual(self.java('pending', root, version), f'1 {vs}')
+            (built / 'built_pairs.tsv').write_text(pair)
+            self.assertEqual(self.java('pending', root, version), '0 ')
+
     def test_layer_folder_in_pack(self):
         d = Path(tempfile.mkdtemp(prefix='layerdir_'))
         try:
@@ -436,6 +453,24 @@ class Pending(unittest.TestCase):
             self.java('tidy', d, 'aaaaaaaaaaaa')
             self.assertFalse((d / 'lib/v-aaaaaaaaaaaa/dmsh_vk.lib.tmp').exists())
         finally: shutil.rmtree(d, ignore_errors=True)
+
+    def test_tidy_recovers_split_payload(self):
+        import struct
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            v = d / 'lib/v-aaaaaaaaaaaa'
+            v.mkdir(parents=True)
+            header = bytearray(128)
+            struct.pack_into('<II', header, 0, 0x4B56534D, 1)
+            struct.pack_into('<QQ', header, 96, (1 << 63) | 1, 4)
+            (v / 'dmsh_vk.lib').write_bytes(header)
+            current = v / 'dmsh_vk.lib.blob-0000000000000001'
+            current.write_bytes(b'liveabandoned')
+            abandoned = v / 'dmsh_vk.lib.blob-0000000000000002'
+            abandoned.write_bytes(b'abandoned')
+            self.java('tidy', d, 'aaaaaaaaaaaa')
+            self.assertEqual(current.read_bytes(), b'live')
+            self.assertFalse(abandoned.exists())
 
 
 def setUpModule():

@@ -161,6 +161,51 @@ static void test_extract(void) {
     free(I.p);
 }
 
+static void test_split(void) {
+    char dir[512], path[560], blob[600], err[256] = "";
+    snprintf(dir, sizeof dir, "%s/vka-split-XXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+    if (!mkdtemp(dir)) { CHECK(0, "could not create split library test directory"); return; }
+    snprintf(path, sizeof path, "%s/dmsh_vk.lib", dir);
+    snprintf(blob, sizeof blob, "%s.blob-0000000000000001", path);
+    img_t I = make_lib();
+    dmsh_vk_header *h = (dmsh_vk_header *)I.p;
+    size_t index = (size_t)h->blob_off;
+    FILE *f = fopen(blob, "wb");
+    if (!f) { CHECK(0, "could not write layer payload"); goto done; }
+    CHECK(fwrite(I.p + index, 1, (size_t)h->blob_size, f) == h->blob_size, "could not write payload");
+    fclose(f);
+    f = fopen(path, "wb");
+    if (!f) { CHECK(0, "could not write layer index"); goto done; }
+    h->blob_off = (UINT64_C(1) << 63) | 1;
+    CHECK(fwrite(I.p, 1, index, f) == index, "could not write index");
+    const uint8_t ids[32] = {0};
+    CHECK(fwrite(ids, 1, sizeof ids, f) == sizeof ids, "could not write IDs");
+    fclose(f);
+    vka_shlib L;
+    if (!vka_shlib_open(&L, path, NULL, NULL, NULL, NULL, err, sizeof err)) {
+        CHECK(0, "split library refused: %s", err);
+        goto done;
+    }
+    vka_shlib X;
+    uint64_t hash = vka_shlib_entry_hash(&L, &L.ent[1]);
+    int ok = vka_shlib_extract(&X, &L, &L.ent[1], err, sizeof err);
+    vka_shlib_close(&L);
+    unlink(blob);
+    CHECK(ok, "split entry was not extracted: %s", err);
+    if (ok) {
+        CHECK(X.h->blob_size > 16 && !X.blob_map_size, "the extracted entry owns its module bytes");
+        CHECK(vka_shlib_entry_hash(&X, X.ent) == hash, "split entry hash changed after extraction");
+        size_t bytes = 0;
+        uint32_t *words = vka_shlib_spirv(&X, X.mod, &bytes, err, sizeof err);
+        CHECK(words && bytes == 256 && words[5] == 0, "module from unlinked payload: %s", err);
+        free(words);
+        vka_shlib_close(&X);
+    }
+    CHECK(!vka_shlib_open(&L, path, NULL, NULL, NULL, NULL, err, sizeof err), "accepted index with missing payload");
+done:
+    unlink(path); unlink(blob); rmdir(dir); free(I.p);
+}
+
 // ---------- The walker ----------
 static uint8_t g_mem[4096];   // "guest memory" at address 0x10000 for the read callback
 static int rd(void *ctx, uint64_t a, void *out, size_t n) { (void)ctx; if (a < 0x10000 || a + n > 0x10000 + sizeof g_mem) return 0; memcpy(out, g_mem + (a - 0x10000), n); return 1; }
@@ -515,7 +560,7 @@ static void test_later_pool(void) {
 
 int main(void) {
     test_made();
-    test_entry_hash(); test_extract();
+    test_entry_hash(); test_extract(); test_split();
     test_compat();
     test_gml();
     test_walk();

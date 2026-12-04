@@ -198,6 +198,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
         g_ndp[g_slot] = 1;
     }
     g_cur_dp[g_slot] = 0;
+    vka_pso_trim();
     vka_pso_save(0);
     static int ph; VkImageView placeholder(uint8_t dim, int storage);
     if (!ph && statics()) {   // the placeholders are made here, outside any pass (their first use records a clear): for a device without null descriptors, and for sets (set_no_nulls)
@@ -1649,6 +1650,17 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
     for (int st = 0; st < VKA_NSTAGE; st++) {
         vka_shader *s = sh[st]; g_wk.n[st] = 0; g_wk.pool[st] = 0; if (!s) continue;
         g_wk.n[st] = vka_walk(&d->b, st, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], 512, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st]);
+        // A c2 array is a typed view of the full, mixed handle table. Other dimensions have no element in this view.
+        // Keep their array indices and fill them with the usual null/zero descriptor, without preparing their images.
+        for (int i = 0; i < g_wk.n[st]; i++) {
+            vka_res *r = &g_wk.r[st][i];
+            if (r->kind == DMSH_VK_KIND_TEX_C2A && r->what == VKA_R_TEX && r->tid &&
+                (r->desc == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER || r->desc == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) &&
+                vka_tex_id_3d_mismatch(r->tid, r->dim)) {
+                r->what = VKA_R_NULL;
+                r->tid = 0;
+            }
+        }
     }
     if (g_prof) g_ps[0] += cntvct() - t0_;
 }
@@ -1896,13 +1908,13 @@ static int ub_hazard(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], int 
 // ---------- Draws ----------
 // A program's shaders by its serial (a program that gets new shaders gets a new serial, hle_nvn.c), remembered for the draws after: the shader table's lock and lookup
 // were taken once per stage of every draw
-static struct { uint64_t serial; unsigned gen; vka_progsh ps; } g_pm[64];   // gen: vka_layer_gen when made (a program missing a shader is resolved again when the layer grows)
+static struct { uint64_t serial; unsigned gen; vka_progsh ps; } g_pm[64];
 static int resolve(const prog_t *p, int st, vka_shader **out, unsigned *bad) {
     *out = NULL; if (!p) return 1;
     vka_progsh ps;
     uint64_t sr = p->serial; typeof(g_pm[0]) *m = &g_pm[(sr ^ sr >> 6) & 63];
     unsigned gen = vka_layer_gen();
-    if (sr && m->serial == sr && (m->gen == gen || !(m->ps.bad & VKA_BAD_MISSING))) ps = m->ps;
+    if (sr && m->serial == sr && (m->gen == gen || (!m->ps.uses_layer && !(m->ps.bad & VKA_BAD_MISSING)))) ps = m->ps;
     else { if (!vka_prog_shaders(p, &ps)) return 0; if (sr) { m->serial = sr; m->gen = gen; m->ps = ps; } }
     if (ps.bad & (1u << st | VKA_BAD_MISSING)) { *bad |= 1u << st | (ps.bad & VKA_BAD_MISSING); return 1; }   // (VKA_BAD_MISSING kept: not the device's cause)
     *out = ps.sh[st]; return 1;

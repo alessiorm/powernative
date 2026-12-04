@@ -27,6 +27,21 @@ except ImportError:
 # section uses (loc, packs, PS_INPUTS, PAIRS, STAGE_OF, run_batch, stopped, progress, ...) and takes that section from the tool's source
 FIXTURE = textwrap.dedent('''
     import ast, json, os, signal, sys, threading, time
+    if not hasattr(os, 'pread'):
+        import msvcrt
+        read_lock = threading.Lock()
+
+        def pread(fd, size, offset):
+            with read_lock:
+                msvcrt.setmode(fd, os.O_BINARY)
+                previous = os.lseek(fd, 0, os.SEEK_CUR)
+                try:
+                    os.lseek(fd, offset, os.SEEK_SET)
+                    return os.read(fd, size)
+                finally:
+                    os.lseek(fd, previous, os.SEEK_SET)
+
+        os.pread = pread
     E = os.environ
     TOOL, dm_dir, RES, w = E['FIX_TOOL'], E['FIX_PKG'], E['FIX_RES'], E['FIX_W']
     WORKER = globals().get('VK_BUILD_WORKER')
@@ -37,6 +52,7 @@ FIXTURE = textwrap.dedent('''
     STAGE_OF = {k: v[0][:2] for k, v in MAP.items()}
     PAIRS = json.loads(E['FIX_PAIRS'])
     PS_INPUTS = {}
+    MISSING = set()
     XLATE_GATE = threading.Semaphore(XLATE_J)
     packs = {}
 
@@ -184,6 +200,7 @@ class Workers(unittest.TestCase):
         self.assertNotIn('shader workers', r.stdout)
         self.assertEqual(self.results(), self.expected(ps, vs, 6, 3))
 
+    @unittest.skipIf(os.name == 'nt', 'sending SIGINT to the child requires POSIX')
     def test_stop_ends_after_the_shader_in_hand(self):
         m, pairs, ps, vs = self.package(60, 0)
         p = subprocess.Popen([sys.executable, str(self.tmp / 'fixture_build.py')], env=self.env(m, pairs, FIX_DELAY=0.2, FIX_BATCH=10), stdout=subprocess.PIPE,

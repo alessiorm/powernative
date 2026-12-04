@@ -697,6 +697,61 @@ int main(void) {
             free(x);
         }
     }
+    {   // Reuse the pool-read shader with a set-0 binding and remove the compiler's NonUniform declarations.
+        uint32_t src[sizeof SPV_PFB_FRAG / 4];
+        memcpy(src, SPV_PFB_FRAG, 5 * sizeof *src);
+        size_t used = 5;
+        for (size_t i = 5; i < sizeof src / 4;) {
+            unsigned len = SPV_PFB_FRAG[i] >> 16, op = SPV_PFB_FRAG[i] & 0xffff;
+            const uint32_t *ins = SPV_PFB_FRAG + i;
+            i += len;
+            if ((op == 17 && (ins[1] == 5301 || ins[1] == 5307)) || op == 10 ||
+                (op == 71 && ins[2] == 5300)) continue;
+            memcpy(src + used, ins, len * sizeof *src);
+            if (op == 71 && ins[1] == 0x23 && ins[2] == 34) src[used + 3] = 0;
+            if (op == 71 && ins[1] == 0x23 && ins[2] == 33) src[used + 3] = 8;
+            used += len;
+        }
+        uint32_t *x = vka_spv_sampled_nonuniform(src, used, 1u << 7, &on);
+        CHECK(!x, "only the selected set-0 image binding is rewritten");
+        free(x);
+        x = vka_spv_sampled_nonuniform(src, used, 1u << 8, &on);
+        CHECK(x && count_op(x, on, 71) > count_op(src, used, 71), "array access and texture operands marked NonUniform");
+        if (x) {
+            if (val) CHECK(validate(x, on, "non-uniform sampled descriptor array"), "valid SPIR-V");
+            size_t again = 0;
+            uint32_t *y = vka_spv_sampled_nonuniform(x, on, 1u << 8, &again);
+            CHECK(!y && !again, "already decorated array operands are unchanged");
+            free(y);
+        }
+        free(x);
+    }
+    {   // The same descriptor access with a push-constant index or an invocation-dependent index.
+        uint32_t src[] = {
+            0x07230203, 0x00010300, 0, 20, 0,
+            2u << 16 | 17, 1,                          // OpCapability Shader
+            4u << 16 | 71, 3, 34, 0,                    // OpDecorate DescriptorSet
+            4u << 16 | 71, 3, 33, 2,                    // OpDecorate Binding
+            4u << 16 | 43, 1, 4, 0,                     // OpConstant
+            4u << 16 | 59, 2, 3, 0,                     // OpVariable UniformConstant
+            4u << 16 | 59, 5, 6, 9,                     // OpVariable PushConstant
+            4u << 16 | 59, 7, 8, 1,                     // OpVariable Input
+            5u << 16 | 65, 9, 10, 6, 4,                 // push-constant member pointer
+            4u << 16 | 61, 1, 11, 10,                   // load that member
+            4u << 16 | 61, 1, 12, 8,                    // load an invocation input
+            5u << 16 | 128, 1, 13, 11, 4,               // OpIAdd
+            5u << 16 | 65, 2, 14, 3, 13,               // descriptor array access
+            4u << 16 | 61, 15, 16, 14,                  // load the descriptor
+        };
+        size_t used = sizeof src / sizeof *src;
+        uint32_t *x = vka_spv_sampled_nonuniform(src, used, 1u << 2, &on);
+        CHECK(!x && !on, "push-constant indexing needs no NonUniform capability");
+        free(x);
+        src[used - 5] = 12;   // the invocation-dependent load becomes the descriptor index
+        x = vka_spv_sampled_nonuniform(src, used, 1u << 2, &on);
+        CHECK(x && on > used, "an invocation-dependent index needs NonUniform");
+        free(x);
+    }
     printf("t_android_spvpatch: %s%s\n", g_fail ? "FAILED" : "ok", val ? "" : " (no spirv-val: structure only)");
     return g_fail != 0;
 }

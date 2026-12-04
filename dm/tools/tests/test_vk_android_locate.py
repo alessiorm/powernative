@@ -122,7 +122,7 @@ class OpenPacks(unittest.TestCase):
         ns = vk_functions('borrow_key', 'record_key', 'locate', 'open_packs')
         recs = {'ps_x.bin': [EMPTY, self.r[b'b'][0], self.r[b'a'][0]]}   # a selected split of another build: c is not in it
         ns.update(packs={'ps_x.bin': (None, list(range(4)))}, index_packs=lambda: None, close_packs=lambda: None, _rec=lambda n, j: recs[n][j],
-                  GAME={}, dm_dir='pkg', MISSING=set(), TOTAL=[3], ORDER=[self.k[b'a'], self.k[b'b'], self.k[b'c']],
+                  GAME={}, dm_dir='pkg', MISSING=set(), PADDING_KEYS=set(self.k.values()), TOTAL=[3], ORDER=[self.k[b'a'], self.k[b'b'], self.k[b'c']],
                   loc={self.k[b'a']: ('ps_x.bin', 0), self.k[b'b']: ('ps_x.bin', 1), self.k[b'c']: ('ps_x.bin', 2)})
         self.ns = ns
         self.env = os.environ.get('DMSH_VK_REQUIRE_ALL')
@@ -143,6 +143,7 @@ class OpenPacks(unittest.TestCase):
         a, b, c = self.k[b'a'], self.k[b'b'], self.k[b'c']
         self.assertEqual(self.ns['open_packs']([a, b, c]), [a, b])
         self.assertEqual((self.ns['MISSING'], self.ns['ORDER'], self.ns['TOTAL']), ({c}, [a, b], [2]))
+        self.assertEqual(self.ns['PADDING_KEYS'], {a, b})
         self.assertEqual((self.ns['loc'][a], self.ns['loc'][b]), (('ps_x.bin', 2), ('ps_x.bin', 1)))
 
     def test_real_package_files_and_windows_wrapper(self):

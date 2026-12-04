@@ -1602,6 +1602,92 @@ uint32_t *vka_spv_no_int64(const uint32_t *w, size_t nw, size_t *out_nw, int *ch
     if (!good) { free(o.w); snprintf(err, errn, "out of memory"); return NULL; }
     *changed = 1; *out_nw = o.n; return o.w;
 }
+// NVN's indexed texture handles can differ across lanes. Mark the resource operands, including an OpImage or a sampled image
+// made from them, so the Vulkan compiler keeps that distinction. Constant and provably uniform indices need no decoration.
+uint32_t *vka_spv_sampled_nonuniform(const uint32_t *w, size_t nw, uint64_t binding_bits, size_t *out_nw) {
+    enum { OpExtension = 10, OpCapability = 17, CapShaderNonUniform = 5301, CapSampledNonUniform = 5307, DecNonUniform = 5300 };
+    enum { Set0 = 1, Binding = 2, Constant = 4, Array = 8, Varying = 16, Decorated = 32, UniformPtr = 64, UniformValue = 128, UniformBlock = 256 };
+    enum { SCUniform = 2, SCPushConstant = 9, DecBlock = 2, OpCompositeExtract = 81,
+           OpIAdd = 128, OpISub = 130, OpIMul = 132, OpShiftRightLogical = 194, OpBitwiseAnd = 199 };
+    *out_nw = 0;
+    if (!binding_bits || nw < 5 || w[0] != 0x07230203 || w[3] > nw * 4) return NULL;
+    uint32_t bound = w[3];
+    uint16_t *ids = calloc(bound, sizeof *ids);
+    if (!ids) return NULL;
+    vec_t out = {0};
+    size_t after_caps = 5, first_annotation = nw;
+    int shader_cap = 0, sampled_cap = 0, extension = 0, changed = 0;
+    const char ext[] = "SPV_EXT_descriptor_indexing";
+    for (size_t i = 5; i < nw;) {
+        unsigned op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || len > nw - i) goto done;
+        const uint32_t *x = w + i;
+        if (op == OpCapability && len == 2) {
+            after_caps = i + len;
+            shader_cap |= x[1] == CapShaderNonUniform;
+            sampled_cap |= x[1] == CapSampledNonUniform;
+        } else if (op == OpExtension && (len - 1) * 4 >= sizeof ext && !memcmp(x + 1, ext, sizeof ext)) {
+            extension = 1;
+        } else if (op == OpDecorate || op == OpMemberDecorate) {
+            if (first_annotation == nw) first_annotation = i;
+            if (op == OpDecorate && len >= 3 && x[1] < bound) {
+                if (x[2] == DecNonUniform) ids[x[1]] |= Decorated;
+                if (x[2] == DecBlock) ids[x[1]] |= UniformBlock;
+                if (len == 4 && x[2] == DecDescriptorSet && x[3] == 0) ids[x[1]] |= Set0;
+                if (len == 4 && x[2] == DecBinding && x[3] < 64 && (binding_bits >> x[3] & 1)) ids[x[1]] |= Binding;
+            }
+        } else if ((op == OpConstant || op == OpConstantNull || op == OpSpecConstant) && len >= 3 && x[2] < bound) {
+            ids[x[2]] |= Constant;
+        } else if (op == OpTypePointer && len == 4 && x[1] < bound && x[3] < bound) {
+            // Uniform with BufferBlock is legacy storage-buffer syntax and can be written.
+            if (x[2] == SCUniform && (ids[x[3]] & UniformBlock)) ids[x[1]] |= UniformPtr;
+        } else if (op == OpVariable && len >= 4 && x[2] < bound) {
+            if (x[3] == SCPushConstant || (x[3] == SCUniform && x[1] < bound && (ids[x[1]] & UniformPtr))) ids[x[2]] |= UniformPtr;
+            if (x[3] == 0 && (ids[x[2]] & (Set0 | Binding)) == (Set0 | Binding)) ids[x[2]] |= Array;
+        } else if (len >= 4 && x[2] < bound && x[3] < bound) {
+            if (op == OpAccessChain || op == OpInBoundsAccessChain) {
+                if (len == 5 && (ids[x[3]] & Array) && x[4] < bound && !(ids[x[4]] & (Constant | UniformValue)))
+                    ids[x[2]] |= Varying;
+                if (ids[x[3]] & UniformPtr) {
+                    unsigned index = 4;
+                    while (index < len && x[index] < bound && (ids[x[index]] & (Constant | UniformValue))) index++;
+                    if (index == len) ids[x[2]] |= UniformPtr;
+                }
+            } else if ((op == OpLoad || op == OpImage || op == OpCopyObject || op == OpSampledImage) &&
+                     ((ids[x[3]] & Varying) || (op == OpSampledImage && len == 5 && x[4] < bound && (ids[x[4]] & Varying)))) ids[x[2]] |= Varying;
+            if (op == OpLoad && (ids[x[3]] & UniformPtr)) ids[x[2]] |= UniformValue;
+            if (op == OpCopyObject) ids[x[2]] |= ids[x[3]] & (Constant | UniformPtr | UniformValue);
+            if ((op == OpBitcast || op == OpCompositeExtract) && (ids[x[3]] & (Constant | UniformValue))) ids[x[2]] |= UniformValue;
+            if (len == 5 && (op == OpIAdd || op == OpISub || op == OpIMul ||
+                             (op >= OpShiftRightLogical && op <= OpBitwiseAnd)) &&
+                x[4] < bound && (ids[x[3]] & (Constant | UniformValue)) && (ids[x[4]] & (Constant | UniformValue)))
+                ids[x[2]] |= UniformValue;
+            if ((ids[x[2]] & (Varying | Decorated)) == Varying) changed = 1;
+        }
+        i += len;
+    }
+    if (!changed || first_annotation == nw || !put_n(&out, w, after_caps)) goto done;
+    if (!shader_cap && (!put(&out, 2u << 16 | OpCapability) || !put(&out, CapShaderNonUniform))) goto done;
+    if (!sampled_cap && (!put(&out, 2u << 16 | OpCapability) || !put(&out, CapSampledNonUniform))) goto done;
+    if (!extension && w[1] < 0x00010500) {
+        uint32_t x[1 + (sizeof ext + 3) / 4] = {0};
+        x[0] = (uint32_t)(sizeof x / 4) << 16 | OpExtension;
+        memcpy(x + 1, ext, sizeof ext);
+        if (!put_n(&out, x, sizeof x / 4)) goto done;
+    }
+    if (!put_n(&out, w + after_caps, first_annotation - after_caps)) goto done;
+    for (uint32_t id = 1; id < bound; ++id) if ((ids[id] & (Varying | Decorated)) == Varying) {
+        uint32_t x[] = {3u << 16 | OpDecorate, id, DecNonUniform};
+        if (!put_n(&out, x, 3)) goto done;
+    }
+    if (!put_n(&out, w + first_annotation, nw - first_annotation)) goto done;
+    *out_nw = out.n;
+done:
+    free(ids);
+    if (!*out_nw) { free(out.w); return NULL; }
+    return out.w;
+}
+
 int vka_spv_declares_int64(const uint32_t *w, size_t nw) {   // 1 = OpCapability Int64
     if (nw < 5 || w[0] != 0x07230203) return 0;
     for (size_t i = 5; i < nw;) { uint32_t op = w[i] & 0xffff, len = w[i] >> 16; if (!len) return 0; if (op == 17 && len >= 2 && w[i + 1] == 11) return 1; if (op == 54) return 0; i += len; }   // (capabilities come first; stops at the first function)

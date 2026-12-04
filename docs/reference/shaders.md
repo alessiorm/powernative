@@ -1295,6 +1295,13 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Found on:** Yoshi and the Mysterious Book (`0400245021D2C000`): 38 of the vertex shaders of the 1,519 its playtests asked for lacked layer entries. The first habitat's picture does not change, and it logged no `has no layer entry points` before or after. Found by [PR 1261](https://github.com/seedds/nxnative/pull/1261).
 - **Check:** `python3 dm/gfx/tests/test_dmsh_geometry.py PointSize`.
 
+### NVN2 compute descriptor arrays can vary by invocation
+
+- **Symptom:** Android reports a 3D texture as unbound in a 2D array binding during a compute dispatch. A shader that selects a texture separately for each invocation can also sample a different element from the one it asked for.
+- **Cause:** the translator presents the entire mixed NVN handle table as a Vulkan descriptor array of one shape. The replay tried to prepare the unrelated 3D entries for a 2D shader view. The emitted SPIR-V also omitted `NonUniform` on resource operands derived from a computed array index, even when the index depended on per-invocation values.
+- **Fix:** when the replay walks a sampled c2 array, it leaves incompatible 3D and non-3D entries empty before image preparation. It preserves the indices and fills those entries through the normal null or zero descriptor path. The compute shader loader marks potentially varying sampled resources and their derived image operands as `NonUniform`. Uniform-buffer and push-constant loads through uniform pointers retain dynamically uniform indexing, including simple integer expressions the rewrite can trace. This applies to existing libraries. [Vulkan shader interfaces](https://docs.vulkan.org/spec/latest/chapters/interfaces.html#interfaces-resources-desc-array).
+- **Found on:** [Fast Fusion](../../dm/games/040041E0212AE000/README.md#found-on-this-game).
+
 ### NVN2 compute's separate handles in c[0]
 
 - **Symptom:** `reflection conversion failed: B binding cp_t_cb196610_10280074Smplr has no resolved slot number` at load, then `the dispatched program has no compute shader`; the shader's image has no slot either (`cp_i_tcb_AA_`).
@@ -1960,6 +1967,28 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Fix:** `pso_key_norm` in `nvn_pso_skey.h` clears blend factors when blending is disabled and, for normal passes, the blend-enable bit and write-mask nibble of every target without a format. Merged passes retain their logical blend-enable and mask state because `lmap` maps physical attachments to logical targets; a missing physical format does not imply the same logical target is unused. `pso_key_fill` normalizes live keys, `pso_skey_parse` normalizes historical prewarm rows, and `warm_worker` deduplicates the parsed keys across all input lists before compiling. Depth and stencil formats remain in the key because the `MTLDevice` path needs them, even though Metal 4 bases omit them.
 - **Found on:** [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md#files-and-shaders) (disabled blend factors), [The Legend of Zelda: Tears of the Kingdom](../../dm/games/0100F2C0115B6000/README.md#files-and-shaders) (absent-target state, reported by MacNativeGames).
 - **Check:** `t_pso_skey` covers normalized round trips, historical rows differing only in unused state, and preservation of merged-pass logical masks and blend bits; `t_pso_archive` checks disabled blend factors with all targets present. `make -C dm/gfx/tests GAME=<id> check_t_pso_warm` loads two synthetic manifests through `warm_worker`, checks compilation counts and draw-time cache hits, and compares GPU pixels with the original descriptors through both MTLDevice and Metal 4. It includes a merged pass whose physical attachment 0 uses logical target 7's blend and mask state.
+
+### Changed fragment partners left old vertex outputs on Android
+
+- **Symptom:** A program can draw with missing vertex outputs after a partial shader build or after the runtime layer sees a new vertex/fragment pair. Both shader keys can already be present.
+- **Cause:** Vertex padding uses the inputs of available fragment partners. Results used to accept the same vertex key across different package selections. The runtime layer treated two built keys as settled even when their pair was new, and cached programs kept old layer entries after a replacement.
+- **Fix:** Stamp vertex results with their available partner keys. Publish processed runtime pairs after a successful library build. Schedule unpublished pairs and refresh layer-dependent resolutions on library replacement or failed request delivery.
+- **Reproduced by:** The synthetic subset result and pair-only publication cases in [test_vk_android_results.py](../../dm/tools/tests/test_vk_android_results.py) and [test_shader_layer.py](../../dm/tools/tests/test_shader_layer.py).
+
+### Runtime layer updates repeatedly wrote the same shader payload
+
+- **Symptom:** Each runtime layer update rewrote all stored modules. An interrupted update can consume enough space to block later builds, and a reader can open an index just before compaction removes its payload.
+- **Cause:** Writing the index and modules together required rewriting the full library. With separate files, an interrupted writer can leave unpublished payload bytes on disk, and an index reader can race a replacement.
+- **Fix:** On Android, append new or changed module and constant bytes and sync the payload before publishing its index by rename. Compact when unused bytes build up. Before measuring quota, use the publication lock to remove abandoned generations and truncate the unpublished tail. When an old index names a payload that just disappeared, reopen the current index. Extracted shaders own their compressed module bytes, so their cache entries do not pin retired payload files.
+- **Check:** Publication tests interrupt the open between the index and payload, and quota tests cover abandoned bytes. The native reader test reads extracted modules after the mapping closes and the payload name is unlinked.
+- **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md#found-on-this-game) on the AYN Thor. The second build reused 14 results and appended 19,357 bytes for four new shaders.
+
+### Shader seeding failed when Android requested process workers
+
+- **Symptom:** The shader scanner failed to start with `ModuleNotFoundError: No module named '_multiprocessing'` when invoked with more than one worker in embedded Android Python.
+- **Cause:** The scanner's pool selected process workers based only on the requested count. Android's embedded Python lacks the semaphore module those workers require, and the launcher packer must run the scan in its own process.
+- **Fix:** Select the in-process scanner on Android for all callers. Desktop callers can still use process workers.
+- **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md#found-on-this-game) seeding on the AYN Thor.
 
 ### Shader cache key covering the pairs
 

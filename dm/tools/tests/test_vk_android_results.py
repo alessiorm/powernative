@@ -15,7 +15,7 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[3]
 TOOLS = REPO / 'dm/gfx/tools'
-NAMES = ('ResultCut', 'Stored', 'stored_bytes', 'result_path', 'result_file', 'result_head', 'write_result', 'read_result', 'sync_results', '_tmp_owner_gone')
+NAMES = ('ResultCut', 'Stored', 'stored_bytes', 'result_path', 'padding_partners', 'result_file', 'result_head', 'write_result', 'read_result', 'sync_results', '_tmp_owner_gone')
 
 
 def vk_functions(res):
@@ -23,7 +23,7 @@ def vk_functions(res):
     keep = [n for n in ast.parse(src).body if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in NAMES
             or isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'RESULT_MAGIC' for t in n.targets)]
     ns = {'os': os, 'sys': sys, 'json': json, 'struct': struct, 'RES': str(res), 'TOOLS': 'vk0', 'INPUTS': 'in0', 'RAW': False, 'VAL_ID': 'val0',
-          'STAGE_OF': {}, 'VK': {'CODEC_ZSTD': 1}, 'zstd': None}
+          'STAGE_OF': {}, 'PAIRS': {}, 'PADDING_KEYS': set(), 'VK': {'CODEC_ZSTD': 1}, 'zstd': None}
     exec(compile(ast.Module(body=keep, type_ignores=[]), 'vk_android_build.py', 'exec'), ns)
     return ns
 
@@ -82,6 +82,22 @@ class Results(unittest.TestCase):
         (self.res / '0000000000000011.r').write_bytes(b'not a result')
         self.assertEqual(self.ns['result_file'](str(self.res / '0000000000000011.r')), (None, False))
         self.assertEqual(self.ns['result_file'](str(self.res / 'missing.r')), (None, False))
+
+    def test_vertex_result_depends_on_available_pixel_partners(self):
+        vs, a, b = ('00000000000000a' + n for n in '123')
+        ns = self.ns
+        ns['STAGE_OF'][vs] = 'vs'
+        ns['PAIRS'][vs] = {a, b}
+        ns['PADDING_KEYS'].add(a)
+        path = str(self.res / f'{vs}.r')
+        ns['write_result'](vs, 'ok', '', ({'stage': 'vs'}, []), None)
+        self.assertEqual(ns['result_head'](path)['padding_partners'], [a])
+        ns['PADDING_KEYS'].add(b)
+        self.assertEqual(ns['result_file'](path), (None, False))
+        ns['write_result'](vs, 'ok', '', ({'stage': 'vs'}, []), None)
+        self.assertEqual(ns['result_head'](path)['padding_partners'], [a, b])
+        ns['PADDING_KEYS'].remove(b)
+        self.assertEqual(ns['result_file'](path), (None, False))
 
     def test_kept_shaders_one_sync(self):   # a delta's kept shaders: written unflushed and unnamed, then one os.sync for all of them before they take their names
         keys = [f'{i:016x}' for i in range(1, 6)]; tmps = []

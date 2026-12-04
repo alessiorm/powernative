@@ -74,8 +74,10 @@ static int session(const char *save, const char *cloud, const char *file, const 
 }
 
 static void store_lock_test(const char *save) {
-    uint64_t token;
+    uint64_t token, again;
     assert(save_store_acquire_temp(save, &token) == SS_LOCK_OK);
+    assert(save_store_acquire_temp(save, &again) == SS_LOCK_OK && again == token);
+    save_store_release(again);
     pid_t child = fork();
     assert(child >= 0);
     if (!child) _exit(save_store_acquire(save) == SS_LOCK_BUSY ? 0 : 1);
