@@ -455,6 +455,7 @@ DM_SAVE_SYNC	internal	Game			text			both						Mac or iOS only
 DM_SAVE_SYNC_CHOICE	developer	Game			text			both							
 DM_SCHEME_NAME	developer	Game			text			both							
 DM_SCREEN_MATCH	internal	Game			text			both						Mac or iOS only	
+DM_SECOND_SCREEN	advanced	Game	Game holds the other screen	on a two-screen phone the game is closed while you play, with a launcher on the other screen	choice	Built-in screens=1;Any display=2	Off: the other screen stays the system's	both	Checked on the AYN Thor only.				lmk-kill;killed		
 DM_SF_TRACE	developer	Diagnostics			text			both							
 DM_SHADER_SAMPLE	developer	Packing			number	0..5000	300	both							
 DM_SHADER_SAMPLE_FIRST	developer	Packing			number	0..5000	200	both							
