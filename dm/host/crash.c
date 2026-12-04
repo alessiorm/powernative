@@ -251,10 +251,15 @@ static void on_crash(int sig, siginfo_t *si, void *uc_) {
     // one access (lse_unaligned.h; issue #343). Done again here, atomically, and the game goes on after it
     if (sig == SIGBUS && si->si_code == BUS_ADRALN) {
         uint32_t insn = 0;
-        if (!plat_mem_read(PLAT_UC_PC(uc), &insn, sizeof insn)) {
+        uint64_t addr = (uint64_t)(uintptr_t)si->si_addr, operand;
+        lse_insn decoded;
+        // An unmapped address can fault for alignment first. Use a kernel read
+        // to reject unreadable operands before emulating the instruction.
+        if (!plat_mem_read(PLAT_UC_PC(uc), &insn, sizeof insn) &&
+            lse_decode(insn, &decoded) && !plat_mem_read(addr, &operand, decoded.bytes)) {
             lse_regs r; for (int i = 0; i < 31; i++) r.x[i] = PLAT_UC_X(uc, i);
             r.x[31] = 0; r.sp = PLAT_UC_SP(uc);
-            if (lse_emulate(insn, &r, (uint64_t)(uintptr_t)si->si_addr)) {
+            if (lse_emulate(insn, &r, addr)) {
                 for (int i = 0; i < 31; i++) PLAT_UC_X(uc, i) = r.x[i];
                 PLAT_UC_PC(uc) += 4;
                 static _Atomic unsigned n_lse; unsigned n = atomic_fetch_add(&n_lse, 1);
