@@ -152,7 +152,9 @@ enum { OBS_UE_MALLOC = 21,                                       // Unreal's FMa
        OBS_OOT_LIGHTHALF = 48,                                          // Ocarina of Time (main v131072): the model scene pipeline build after it loaded its config (register in the parameter bits 0-4), the light pre-pass at half size by the game's own switch (android/oot_lighthalf.c)
        OBS_OOT_WATER = 49,                                              // Ocarina of Time (main v131072): the model scene pipeline build after it loaded its config (register in the parameter bits 0-4), water at half size by the game's own switch (android/oot_water.c)
        OBS_OOT_SHADOWSIZE = 50,                                         // Ocarina of Time (main v131072): the same build, the dynamic shadow maps' size (android/oot_shadowsize.c)
-       OBS_MAX = 51 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
+       OBS_OOT_TURF = 51,                                               // Ocarina of Time (main v131072): ResFoliageScene's field visitor epilogue (register in the parameter bits 0-4), the turf parameters set (android/oot_turf.c)
+       OBS_OOT_TURFLOD = 52,                                            // Ocarina of Time (main v131072): ResLodSetting's field visitor epilogue, Turf_1PolyLen set (android/oot_turf.c)
+       OBS_MAX = 53 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
 // A gate number's bits from 8 up are a parameter for its callback (OBS_REGION_GOT: the register that holds the address). Callbacks read the registers; a write to x0–x29 takes
 // effect when the gate returns (entry.S restores them from the frame), which OBS_STDALLOC_INIT and OBS_UE_REGION do
 void gate_obs_set(int id, void (*fn)(uint64_t *regs, int param));

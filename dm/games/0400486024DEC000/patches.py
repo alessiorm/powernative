@@ -309,3 +309,12 @@ _OOT_SHADOWSIZE = 50   # OBS_OOT_SHADOWSIZE in dm/host/dm.h
 OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
     (0xc5bd30, _OOT_SHADOWSIZE | 20 << 8, 'aa0103f9', 'model scene pipeline build (mov x25,x1), after ldr x20,[x0,#0x168]; x20 the run-time scene config'),
     (0xc5bd38, _OOT_WATER | 20 << 8, 'aa0003f3', 'model scene pipeline build (mov x19,x0), after ldr x20,[x0,#0x168]; x20 the run-time scene config')])
+
+# v131072 main: the grass cost by the game's own foliage parameters (DM_OOT_TURF_DENSITY, DM_OOT_TURF_MIN_BLADES, DM_OOT_HANDHELD_AGGRESSIVE, DM_OOT_TURF_POLYLEN;
+# dm/host/android/oot_turf.c, MIT). Gates on the field visitors' every-exit epilogue (csinc w21,wzr,wzr,ne), x20 the object (mov x20,x0 at main+0x2be9220 / 0x2bed330).
+# REA/Ghidra 2026-12-04 (bcdec/REA-LAUB-2026-12-04.md, REA-SCHATTEN-2026-12-04.md section 4)
+_OOT_TURF = 51      # OBS_OOT_TURF in dm/host/dm.h
+_OOT_TURFLOD = 52   # OBS_OOT_TURFLOD in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
+    (0x2be9d7c, _OOT_TURF | 20 << 8, '1a9f17f5', 'ResFoliageScene field visitor epilogue (csinc w21,wzr,wzr,ne); x20 the object'),
+    (0x2bed694, _OOT_TURFLOD | 20 << 8, '1a9f17f5', 'ResLodSetting field visitor epilogue (csinc w21,wzr,wzr,ne); x20 the object')])
