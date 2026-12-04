@@ -3185,15 +3185,29 @@ def oodle_ask(comp, n):
             err = tempfile.TemporaryFile()
             p = subprocess.Popen([host, mods], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=dict(os.environ, DM_OODLE_SERVE='1'))
             _OODLE = (p.stdin, p.stdout, err, p)
-    request, response, _, _ = _OODLE
+    request, response, err, p = _OODLE
+    if request is None: return None, True   # preserve the failed worker's output for oodle_said()
     try:
         request.write(struct.pack('<QQ', len(comp), n)); request.write(comp); request.flush()
         got = struct.unpack('<Q', response.read(8))[0]
+        if got == 0: return None, False   # the decoder refused the stream and can keep serving
         if got == n:
             data = response.read(n)
-            return (data, False) if len(data) == n else (None, True)
-    except (OSError, struct.error): got = None
-    return None, got != 0   # 0: the decoder refused the stream, and the host goes on
+            if len(data) == n: return data, False
+    except (OSError, struct.error):
+        pass
+    # A broken pipe can leave a buffered request pending; close it here so interpreter
+    # shutdown does not try to flush it again. The Android service owns its socket.
+    _OODLE = (None, None, err, None)
+    for stream in (request, response):
+        try: stream.close()
+        except OSError: pass
+    if p is not None:
+        try: p.terminate()
+        except ProcessLookupError: pass
+        try: p.wait(timeout=2)
+        except subprocess.TimeoutExpired: p.kill(); p.wait()
+    return None, True
 
 def oodle_said():   # what the host wrote so far
     assert _OODLE
@@ -3352,7 +3366,7 @@ def ue3_shared_cache(d, path, rel):
     for name in (f'GlobalShaderCache-{platform}.bin', f'RefShaderCache-{platform}.upk'):
         cache = os.path.join(os.path.dirname(path), name)
         if not os.path.isfile(cache): continue
-        label = '/' + os.path.join(os.path.dirname(rel), name)
+        label = '/' + '/'.join(filter(None, (rel.rpartition('/')[0], name)))
         with open(cache, 'rb') as f: data = f.read()
         body = ue3_body(data, label) if ue3_package(data) else data
         out.extend(ue3_shared_shaders(body, label, controls, codes))
@@ -3499,6 +3513,20 @@ def ue_inline_shaders(d, label, out):
         why = check(label, st, ctl, code) if st else 'no stage'
         if why: red(f'{label}: shader at {at:#x} ({st}): {why}')
         out.append((f'{label}#UE{at:x}', st, bytes(ctl), bytes(code)))
+
+    # Some UE4 packages frame Oodle shaders individually (Dispatch and Borderlands 3).
+    # A plausible header only nominates a candidate. Skip known table records and
+    # reject short raw sizes before involving a game decoder.
+    if _OODLE is not None or os.environ.get('DM_OODLE_ANDROID_FD') or (os.environ.get('DM_OODLE_HOST') and os.environ.get('DM_OODLE_MODULES')):
+        known = {loc for loc, _, _, _ in out}
+        for match in uepak.OODLE_BLOCK.finditer(d):
+            at = match.start()
+            if at < 12 or f'{label}#UE{at:x}' in known: continue
+            raw, stored = struct.unpack_from('<QI', d, at - 12)
+            if not uepak.LSLG_MIN_SIZE <= raw <= 1 << 26 or not 8 <= stored < raw or stored > len(d) - at: continue
+            decoded = oodle_supposed(d[at:at + stored], raw)
+            if decoded is not None and uepak.lslg(decoded): take(decoded, at)
+
 
 def arh_entries(d):
     """Monolith ARH1/ARH2 index → (path, ARD offset, stored size). The ARH1 XOR trie

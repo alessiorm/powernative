@@ -84,6 +84,42 @@ class IoStore(unittest.TestCase):
                     p.write_bytes(index + filename)
                     self.assertIs(uepak.inline_shaders(str(p)), expected)
 
+    def test_inline_probe_reads_adjacent_toc_only(self):
+        path = self.romfs / 'content.pak'
+        adjacent = container(self.romfs, 'Base.utoc', [(chunk_id(1, uepak.IO_EXPORT_BUNDLE), b'export')])
+        container(self.romfs, 'Nested/Other.utoc', [(LIB, b'shader library')])
+        with patch.object(uepak, 'Toc', wraps=uepak.Toc) as read:
+            self.assertTrue(uepak.inline_in_containers(str(path)))
+        read.assert_called_once_with(str(adjacent))
+
+    def test_oodle_dead_worker_is_reaped_without_losing_log(self):
+        import shader_split as split
+        from io import BytesIO
+        from unittest.mock import Mock
+        request = Mock()
+        request.flush.side_effect = BrokenPipeError()
+        request.close.side_effect = BrokenPipeError()
+        response = Mock()
+        err = BytesIO(b'decoder stopped')
+        worker = Mock()
+        worker.poll.return_value = 1
+        with patch.object(split, '_OODLE', (request, response, err, worker)):
+            self.assertEqual(split.oodle_ask(b'data', 10), (None, True))
+            self.assertEqual(split.oodle_said(), 'decoder stopped')
+            self.assertEqual(split.oodle_ask(b'data', 10), (None, True))
+        request.close.assert_called_once()
+        response.close.assert_called_once()
+        worker.wait.assert_called_once_with(timeout=2)
+
+    def test_framed_oodle_minimum_is_checked_before_decode(self):
+        import shader_split as split
+        stream = b'\x8c\x06' + bytes(8)
+        short = struct.pack('<QI', 217, len(stream)) + stream
+        plausible = struct.pack('<QI', uepak.LSLG_MIN_SIZE, len(stream)) + stream
+        with patch.object(split, '_OODLE', object()), patch.object(split, 'oodle_supposed', return_value=None) as decode:
+            split.ue_inline_shaders(short + plausible, 'fixture', [])
+        decode.assert_called_once_with(stream, uepak.LSLG_MIN_SIZE)
+
     def test_single_container_and_finish(self):
         raw = b'LSLG-single-container'
         container(self.romfs, 'Game.utoc', [(LIB, library([(GROUP, raw, raw)])), (GROUP, raw)])

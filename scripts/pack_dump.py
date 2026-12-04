@@ -189,6 +189,19 @@ def version_part(dump, vers, ver, part):   # a version's exefs or romfs: its own
     except (OSError, nup.Error): return own
 
 
+def selected_program(dump, app, vers, ver):
+    """Resolve the selected version before loading a profile, preserving DLC ownership."""
+    src = version_dir(dump, vers, ver)
+    exe = version_part(dump, vers, ver, 'exefs')
+    rom = version_part(dump, vers, ver, 'romfs')
+    pid = program_id(exe / 'main.npdm')
+    if pid != app:
+        own_rom = src / 'romfs'
+        if app >> 56 != 1 or pid != app + (3 << 56) or exe != src / 'exefs' or rom != own_rom or not own_rom.is_dir() or not any(own_rom.iterdir()):
+            raise Error(f'{src}: program ID {pid:016X} does not match {app:016X} or a complete Switch 2 update')
+    return pid, exe, rom
+
+
 def scan(dump):
     """What a dump folder (or a NUP file) holds: (title ID, {update version: its folder}, {DLC title ID: its RomFS folder})"""
     if nup.is_nup(dump): return nup_scan(dump)
@@ -308,11 +321,12 @@ def main():
         ver = a.version if a.version is not None else max(vers, default=0)
         if ver and ver not in vers: raise Error(f'no updates/{ver} (have: {", ".join(map(str, sorted(vers))) or "none"})')
         src = version_dir(dump, vers, ver)
-        work = (a.work_dir or (dump.parent if nup.is_nup(dump) else dump) / f'{app:016X}_build').resolve()
+        pid, _, _ = selected_program(dump, app, vers, ver)
+        work = (a.work_dir or (dump.parent if nup.is_nup(dump) else dump) / f'{pid:016X}_build').resolve()
         out = work / 'extract' / f'v{ver}'
-        print(f'{app:016X} version {ver}: {src}', flush=True)
+        print(f'{pid:016X} version {ver}: {src}', flush=True)
         say = lambda s: print(s, flush=True)
-        pack_version(src, app, out, say)
+        pack_version(src, pid, out, say)
         pack_dlc(app, dlc, work / 'aoc', say)
     except Error as e: sys.exit(f'[RED] {e}')
     print(f'done: {out}' + (f', {len(dlc)} DLC in {work / "aoc"}' if dlc else ''))

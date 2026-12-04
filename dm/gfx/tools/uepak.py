@@ -671,7 +671,11 @@ def inline_in_containers(path):
     """Whether the containers in a pak's folder hold its cooked packages with their shaders inline: export bundles, the only part shader_split.py ue_legacy_jobs reads and only from this folder, and
     no shader libraries, which every Unreal Engine 5 container with shared shader code has beside its export bundles (FINAL FANTASY RESONANCE)"""
     folder = os.path.dirname(os.path.abspath(path))
-    tocs = [t for t in io_tocs(folder) if os.path.dirname(t.path) == folder]
+    tocs = []
+    for name in next(os.walk(folder), (None, (), ()))[2]:
+        if not name.endswith('.utoc'): continue
+        try: tocs.append(Toc(os.path.join(folder, name)))
+        except (OSError, ValueError, struct.error): pass
     return any(t.export_bundles() for t in tocs) and not any(t.of_type(IO_SHADER_LIBRARY) for t in tocs)
 
 def inline_shaders(path, key=None):
@@ -857,6 +861,8 @@ def decode(romfs, main_nso, out):
         return names
     finally: shutil.rmtree(work, ignore_errors=True)
 
+
+LSLG_MIN_SIZE = 8 + 0x708   # length words plus the control section through its code-size field
 
 def lslg(s):
     """A decoded Switch shader (LSLG): 'LSLG', a stage tag (SV vertex, SP pixel, SC compute, ...), a header with the shader's source name, then u32 code length, the code area,

@@ -228,6 +228,21 @@ class RawOnly(Fixture):
         self.assertEqual({nup.FILE.unpack_from(n.toc, n.o_file + nup.FILE.size * i)[6] for i in range(n.nf)}, {nup.RAW})
 
 
+class UpgradeAddon(unittest.TestCase):
+    def test_nacp_less_switch_2_nup_accepts_matching_switch_1_addon(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td) / 'dump'
+            dump(folder)
+            original = DLC - (3 << 56)
+            (folder / f'dlc/{DLC:016x}').rename(folder / f'dlc/{original:016x}')
+            container = write_nup(folder, Path(td) / 'Game.nup', '--raw')
+            app, _, addons = pack_dump.scan(container)
+            self.assertEqual(app, TID)
+            self.assertEqual(list(addons), [DLC])
+            self.assertEqual(pack_dump.dlc_index(DLC, app), 1)
+            self.assertEqual((addons[DLC] / 'dlcfile').read_text(), 'dlc ' * 10)
+
+
 class Damaged(Fixture):
     def bad(self, data, name):
         p = self.root / name; p.write_bytes(data); self.addCleanup(p.unlink)
