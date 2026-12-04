@@ -69,7 +69,7 @@ static struct {
     lsfg_modules mods;
     lsfg_chain *chain; VkExtent2D ext; int flow, quality; size_t gens;   // gens: the generated frames a game frame can have in this chain; quality: its shader set
     vka_img *out[LSFG_MAX_GENERATIONS]; VkImageView out_view[LSFG_MAX_GENERATIONS];
-    VkCommandPool pool; struct { VkCommandBuffer cb; VkFence fence; vka_img *held; int timed, serial, flow, probed; size_t ng; uint64_t probe_count; unsigned cgen; } fr[NFG]; unsigned fi;
+    VkCommandPool pool; struct { VkCommandBuffer cb; VkFence fence; vka_img *held, *raw; int timed, serial, flow, probed; size_t ng; uint64_t probe_count; unsigned cgen; } fr[NFG]; unsigned fi;
     unsigned cgen, still_frames;   // cgen: the chain made (counted; the GPU time's average starts again); still_frames: game frames not generated for a still picture
     lsfg_pacer pacer; uint64_t count; uint32_t warm_streak; size_t prev_ng;
     double out_period, longer_since;   // the output period the window's frame rate is set for, and since when a longer one is wanted
@@ -114,7 +114,10 @@ static int load(void) {
 static void teardown(void) {
     if (!F.chain && !F.out[0]) return;
     vka_queue_idle();   // (a CPU wait: a gate holding the queue opens, vka_dev.c)
-    for (int i = 0; i < NFG; i++) if (F.fr[i].held) { vka_tex_drop(F.fr[i].held); F.fr[i].held = NULL; }
+    for (int i = 0; i < NFG; i++) {
+        if (F.fr[i].held) { vka_tex_drop(F.fr[i].held); F.fr[i].held = NULL; }
+        if (F.fr[i].raw) { vka_tex_drop(F.fr[i].raw); F.fr[i].raw = NULL; }
+    }
     lsfg_chain_free(F.chain); F.chain = NULL;
     for (int i = 0; i < LSFG_MAX_GENERATIONS; i++) {
         if (F.out_view[i]) vk.vkDestroyImageView(V.dev, F.out_view[i], NULL);
@@ -168,13 +171,13 @@ static void probe_poll(void) {   // every finished submission's probe, oldest fi
 }
 
 // An output as a vka_img, so the present shows it as it shows the window texture (blit or the rotated copy) and keeps it alive while it reads it
-static vka_img *out_new(VkExtent2D e, int i, VkImageView *view) {
+static vka_img *fg_image(VkExtent2D e, VkFormat format, VkImageUsageFlags usage, int i, VkImageView *view) {
     vka_img *im = calloc(1, sizeof *im);
     if (!im) return NULL;
     im->serial = 0xF6000000ull + (uint64_t)i; im->refs = 1; im->inited = 1; im->gpu_owned = 1;
-    im->f = (vka_fmt){VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, 0, 0, 4, 1, 1};
+    im->f = (vka_fmt){format, format, 0, 0, 4, 1, 1};
     im->d.target = NVN_TEXTURE_TARGET_2D; im->d.width = e.width; im->d.height = e.height; im->d.gob_order = vka_gob_order();
-    im->usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    im->usage = usage;
     im->aspect = VK_IMAGE_ASPECT_COLOR_BIT; im->w = e.width; im->h = e.height; im->depth = im->layers = im->levels = im->samples = 1;
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = im->f.vk, .extent = {e.width, e.height, 1}, .mipLevels = 1, .arrayLayers = 1,
         .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = im->usage};
@@ -185,9 +188,26 @@ static vka_img *out_new(VkExtent2D e, int i, VkImageView *view) {
     if (!r) r = vk.vkAllocateMemory(V.dev, &ai, NULL, &im->m.dm);   // its own allocation (vka_imem with no block; size 0: not in the image memory stats)
     if (!r) r = vk.vkBindImageMemory(V.dev, im->img, im->m.dm, 0);
     VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = im->img, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = im->f.vk, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-    if (!r) r = vk.vkCreateImageView(V.dev, &vi, NULL, view);
-    if (r) { VRED("frame generation: output image %ux%u: %d", e.width, e.height, r); vka_tex_drop(im); return NULL; }
+    if (!r && view) r = vk.vkCreateImageView(V.dev, &vi, NULL, view);
+    if (r) { VRED("frame generation: image %ux%u: %d", e.width, e.height, r); vka_tex_drop(im); return NULL; }
     return im;
+}
+
+static vka_img *out_new(VkExtent2D e, int i, VkImageView *view) {
+    return fg_image(e, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, i, view);
+}
+
+static void fg_copy_unorm(VkCommandBuffer cb, VkImage source, VkImage dst, int cx, int cy, int cw, int ch, int init_raw) {
+    if (init_raw) {
+        VkImageMemoryBarrier init = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = dst, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &init);
+    }
+    VkImageCopy copy = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {cx, cy, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)cw, (uint32_t)ch, 1}};
+    vk.vkCmdCopyImage(cb, source, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
 }
 
 static VkFormat raw_unorm_twin(VkFormat f) {   // as vka_present.c's
@@ -368,6 +388,21 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
                   (unsigned long long)serial, format, wv, im->f.vk, (unsigned long long)im->serial);
         vka_tex_drop(im); F.warm_streak = 0; atomic_store(&g_state, 2); vka_fps_fg(2, 1); return 0;
     }
+    // A Vulkan blit out of an sRGB image decodes its colors. Present samples
+    // the encoded bytes through an UNORM view, so first copy into an image of
+    // that UNORM layout, then let the ordinary blit handle scaling and swizzles.
+    VkFormat raw_fmt = !wv ? raw_unorm_twin(im->f.vk) : im->f.vk;
+    int normalize = raw_fmt != im->f.vk;
+    if (normalize) {
+        VkFormatProperties unorm = {0};
+        vk.vkGetPhysicalDeviceFormatProperties(V.pd, raw_fmt, &unorm);
+        VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT;
+        if (!(im->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || (unorm.optimalTilingFeatures & needed) != needed) {
+            VRED_ONCE("frame generation: cannot normalize sRGB window format %d", im->f.vk);
+            vka_tex_drop(im); F.warm_streak = 0; atomic_store(&g_state, 2); vka_fps_fg(2, 1); return 0;
+        }
+        fp = unorm;
+    }
     if (wv) { static int told; if (!told++) VLOG("frame generation: window texture serial %llu (NVN format %#x, VkFormat %d) shares an image of VkFormat %d (owner serial %llu): copied in its own format",
                                                 (unsigned long long)serial, format, wv, im->f.vk, (unsigned long long)im->serial); }
     VkExtent2D e = {(uint32_t)cw, (uint32_t)ch};
@@ -467,6 +502,20 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     if (vka_hung()) { vka_tex_drop(im); return 0; }
     gputime_take(k); probe_poll();
     if (F.fr[k].held) { vka_tex_drop(F.fr[k].held); F.fr[k].held = NULL; }
+    int direct_raw = normalize && raw_fmt == VK_FORMAT_R8G8B8A8_UNORM && !fit;
+    int init_raw = 0;
+    if (normalize && !direct_raw) {
+        vka_img *raw = F.fr[k].raw;
+        if (raw && (raw->w != (uint32_t)cw || raw->h != (uint32_t)ch || raw->f.vk != raw_fmt)) {
+            vka_tex_drop(raw); F.fr[k].raw = raw = NULL;
+        }
+        if (!raw) {
+            F.fr[k].raw = fg_image((VkExtent2D){(uint32_t)cw, (uint32_t)ch}, raw_fmt,
+                                   VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, LSFG_MAX_GENERATIONS + k, NULL);
+            if (!F.fr[k].raw) { vka_tex_drop(im); return 0; }
+            init_raw = 1;
+        }
+    }
     vk.vkResetFences(V.dev, 1, &F.fr[k].fence);
     VkCommandBuffer cb = F.fr[k].cb; vk.vkResetCommandBuffer(cb, 0);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
@@ -476,12 +525,18 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     if (timed) T.reset(cb, T.qp, 2 * k, 2);
     vka_barrier(cb);   // the replay's writes to the window texture, and the presents still reading the outputs (earlier submissions)
     if (timed) T.write(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, T.qp, 2 * k);
-    if (wv) {   // the same rectangle as the blit (1:1, no flip), without the read in the image's format
-        VkImageCopy c = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {cx, cy, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {(uint32_t)cw, (uint32_t)ch, 1}};
-        vk.vkCmdCopyImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, lsfg_chain_input(F.chain, count), VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    if (wv || direct_raw) {   // same format layout and no scaling: one copy preserves the encoded bytes
+        fg_copy_unorm(cb, im->img, lsfg_chain_input(F.chain, count), cx, cy, cw, ch, 0);
     } else {
+        VkImage src = im->img;
+        if (normalize) {
+            src = F.fr[k].raw->img;
+            fg_copy_unorm(cb, im->img, src, cx, cy, cw, ch, init_raw);
+            vka_barrier(cb);
+            cx = cy = 0;
+        }
         VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)e.width, (int32_t)e.height, 1}}};
-        vk.vkCmdBlitImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, lsfg_chain_input(F.chain, count), VK_IMAGE_LAYOUT_GENERAL, 1, &b, fit ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        vk.vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, lsfg_chain_input(F.chain, count), VK_IMAGE_LAYOUT_GENERAL, 1, &b, fit ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     }
     if (warm) lsfg_chain_shared(F.chain, cb, count);
     if (ng) lsfg_chain_generate(F.chain, cb, count, ng, in_order);
