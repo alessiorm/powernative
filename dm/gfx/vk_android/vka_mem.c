@@ -1707,7 +1707,8 @@ int vka_mod_off(uint64_t addr, const char **name, uint64_t *off) {
 // byte in RAM; as clean file pages the kernel drops it and reads it back from flash when touched. Only pools the GPU has not been given: one placed later (mtl_pool_need)
 // has its pages replaced by the placed map as any pool's (the bytes copied first), and that part of the file is punched out (fb_placed). At nvnMemoryPoolFinalize
 // (mtl_pool_del) what is still the file's goes back to anonymous memory with its bytes (the file's data extents) and the file range is punched; a release of guest memory
-// under it (vka_mem_release) drops it (the host maps fresh pages there next). A file with no piece left is closed instead of punched (fb_drop). Kinds: shader = NVN_MEMORY_POOL_FLAGS_SHADER_CODE; texture = any other pool of
+// under it (vka_mem_release) drops it (the host maps fresh pages there next). A file with no piece left is closed instead of punched (fb_drop); after a release, only
+// once the host's fresh mapping is over the range (dm_gfx_guest_released). Kinds: shader = NVN_MEMORY_POOL_FLAGS_SHADER_CODE; texture = any other pool of
 // DM_MEM_FILEBACK_MB (64) MiB or more that is neither virtual, physical nor compressible (a game's large texture pools: each area load writes what it streams into them to
 // flash, so only when chosen). The shader kind needs a shader-code pool that stays unplaced: hle_nvn.c "Shader-code pools" (DM_VK_PLACE_SHADER_POOLS=0, the default)
 // places one only for a command that hands the GPU data in it, not for the program addresses the game takes; with DM_VK_PLACE_SHADER_POOLS=1 its address places it and
@@ -1769,7 +1770,8 @@ static int fb_runs(uintptr_t lo, uintptr_t hi, prun *pr, int *npr, vkfb_run *rr,
 // - A range that left the file is punched (vkfb_punch). On ext4 a punch writes the range's dirty pages and waits for them first (ext4_punch_hole: a dirty 32 MiB
 //   range wrote all 32 MiB in the call, review of #818), and a small move keeps its pages dirty (no drop), so a pool finalized, released or placed over soon after its
 //   move waited for flash in place. f2fs (the Thor's /data) drops them instead.
-// - A pool's file with no piece left is closed: the last close of an unlinked file frees its blocks, so the whole range needs no punch.
+// - A pool's file with no piece left is closed: the last close of an unlinked file frees its blocks, so the whole range needs no punch. A mapping holds the file
+//   as a descriptor does, so the close is queued only once nothing maps the file (after a release: once the host has mapped over it, fb_drop).
 // Each pool has its own file, made and given its blocks by dm_gfx_pool_fileback before it takes g_pl or g_fbmu, so this thread never punches or writes back the file
 // a move is filling. With one file for every pool, a punch held that file's inode and invalidate locks (f2fs_fallocate, review of #818), and the next pool's
 // reservation and the page faults of its copy, both under g_pl, could wait for it: a 48 MiB pool released and the next one moved at once took 59.7 ms (median of 8 on
@@ -1819,14 +1821,24 @@ static void fb_file_del(int fd) { for (int i = 0; i < g_fbf.n; i++) if (g_fbf.fd
 // (g_fbmu) pieces a finalize has cut out of the table and not yet moved back (fb_gone drops g_fbmu between them; it holds g_pl, so one at a time): their files
 // stay open, as vkfb_to_anon still reads them, so a release over another piece of such a file meanwhile punches it instead of closing the file
 static const vkfb_piece *g_fbfly; static int g_fbfly_i, g_fbfly_k;
+// (g_fbmu) the files a release has emptied, each with the thread that released it: closed only once that thread's give-back has mapped over the range
+// (hle_svc.c guest_release, then dm_gfx_guest_released). The range's MAP_SHARED mapping holds the unlinked file too, and whichever of the two goes last frees the
+// file's blocks and page cache: with the descriptor closed first, the host's mmap over the range did it, in place, on the releasing thread (review of #818: on WSL
+// ext4, closing the only descriptor of a mapped 128 MiB file freed nothing, the unmap freed all of it; the Thor's f2fs: devices bench818close.c)
+static struct { struct { int fd; pthread_t th; } *e; int n, cap; } g_fbrel; static _Atomic int g_fbrel_n;
+static int fb_rel_add(int fd) {   // (caller holds g_fbmu) 0: no room, the caller closes the file at once
+    if (g_fbrel.n == g_fbrel.cap) { int c = g_fbrel.cap ? 2 * g_fbrel.cap : 16; typeof(g_fbrel.e) q = realloc(g_fbrel.e, (size_t)c * sizeof *q); if (!q) return 0; g_fbrel.e = q; g_fbrel.cap = c; }
+    g_fbrel.e[g_fbrel.n].fd = fd; g_fbrel.e[g_fbrel.n++].th = pthread_self(); atomic_store(&g_fbrel_n, g_fbrel.n); return 1;
+}
 // (caller holds g_fbmu) cut[i] is out of the table: its file range is punched while its file has other pieces (in the table, later in cut, which the caller still
-// works through, or in a finalize's g_fbfly); a file with none left is closed instead, which frees all of its blocks. Both on the write-back thread
-static void fb_drop(const vkfb_piece *cut, int i, int k) {
+// works through, or in a finalize's g_fbfly); a file with none left is closed instead, which frees all of its blocks. Both on the write-back thread. rel: a release,
+// whose range still maps the file until the host maps over it: the close waits for that (g_fbrel). A placement or a finalize has replaced the range already
+static void fb_drop(const vkfb_piece *cut, int i, int k, int rel) {
     int fd = cut[i].fd, later = 0;
     for (int j = i + 1; j < k && !later; j++) later = cut[j].fd == fd;
     for (int j = g_fbfly_i; g_fbfly && j < g_fbfly_k && !later; j++) later = g_fbfly[j].fd == fd;
     if (later || vkfb_tab_uses(&g_fb, fd)) fbw_punch(fd, cut[i].off, cut[i].hi - cut[i].lo);
-    else { fb_file_del(fd); fbw_close(fd); }
+    else if (!rel || !fb_rel_add(fd)) { fb_file_del(fd); fbw_close(fd); }
 }
 // (caller holds g_pl and g_fbmu) why a pool stays as it is: 1 placed memory already, 2 a file-backed piece there; 0 it can move
 static int fb_stays(uintptr_t lo, uintptr_t hi) {
@@ -1911,7 +1923,7 @@ static void fb_placed(uintptr_t lo, uintptr_t hi) {
     pthread_mutex_lock(&g_fbmu);
     vkfb_piece st[16], *cut = g_fb.n >= 16 ? malloc((size_t)(g_fb.n + 1) * sizeof *cut) : NULL; int cap = cut ? g_fb.n + 1 : 16; if (!cut) cut = st;   // (n + 1: every piece)
     int k = vkfb_cut(&g_fb, lo, hi, cut, cap), m = k < 0 ? 0 : k < cap ? k : cap;
-    for (int i = 0; i < m; i++) { fb_drop(cut, i, m); g_fbs.cut += cut[i].hi - cut[i].lo; }
+    for (int i = 0; i < m; i++) { fb_drop(cut, i, m, 0); g_fbs.cut += cut[i].hi - cut[i].lo; }
     int bad = k < 0 || k > cap; atomic_store(&g_fb_n, g_fb.n);
     pthread_mutex_unlock(&g_fbmu);
     if (cut != st) free(cut);
@@ -1927,7 +1939,7 @@ static void fb_gone(uintptr_t lo, uintptr_t hi, int back) {
     int cap = g_fb.n + 1; vkfb_piece *cut = malloc((size_t)cap * sizeof *cut);
     int k = cut ? vkfb_cut(&g_fb, lo, hi, cut, cap) : 0;
     if (k > cap) k = cap;
-    if (!back) for (int i = 0; i < k; i++) { fb_drop(cut, i, k); g_fbs.cut += cut[i].hi - cut[i].lo; }
+    if (!back) for (int i = 0; i < k; i++) { fb_drop(cut, i, k, 1); g_fbs.cut += cut[i].hi - cut[i].lo; }
     else if (k > 0) { g_fbfly = cut; g_fbfly_i = 0; g_fbfly_k = k; }   // (in flight until each goes back, below)
     atomic_store(&g_fb_n, g_fb.n);
     pthread_mutex_unlock(&g_fbmu);
@@ -1944,7 +1956,7 @@ static void fb_gone(uintptr_t lo, uintptr_t hi, int back) {
         }
         pthread_mutex_lock(&g_fbmu);
         g_fbfly_i = i + 1; if (g_fbfly_i >= k) g_fbfly = NULL;   // (this piece no longer in flight: back, or in the table again)
-        if (!r || l) { fb_drop(cut, i, k); rb += c; lostn += l; }
+        if (!r || l) { fb_drop(cut, i, k, 0); rb += c; lostn += l; }
         else { failed++; vkfb_tab_add(&g_fb, a, e, cut[i].off, cut[i].fd); atomic_store(&g_fb_n, g_fb.n); }   // still the file's: kept in the table (a later release or this range's next pool finds it)
         pthread_mutex_unlock(&g_fbmu);
     }
@@ -1956,5 +1968,19 @@ static void fb_gone(uintptr_t lo, uintptr_t hi, int back) {
     if (failed) VRED("file-backed pools: %#lx-%#lx: %d of %d pieces did not go back to anonymous memory (a mapping or the protections failed): they stay file-backed with their bytes. %s", (unsigned long)lo, (unsigned long)hi, failed, k, st);
     else if (say) VLOG("file-backed pools: %#lx-%#lx %s: %d piece%s, %.1f MiB read back (%.1f ms)%s; %s", (unsigned long)lo, (unsigned long)hi, back ? "finalized, back to anonymous memory" : "released (dropped)",
                        k, k == 1 ? "" : "s", rb / 1048576.0, (mono_ns() - t0) / 1e6, lostn ? " (a failed mremap took a range down: mapped again from the copy)" : "", st);
+}
+// hle_svc.c guest_release, after its give-back of [lo, hi) (ok: the fresh mapping is over the range; 0: that failed and the range keeps its old mappings, inaccessible):
+// the files this thread's release emptied (fb_drop, g_fbrel) go to the write-back thread to be closed. On a failure too: the range's mapping then holds the file until
+// a later map over it, which frees the blocks where it runs (a descriptor kept for it would keep them for the process's life)
+void dm_gfx_guest_released(uintptr_t lo, uintptr_t hi, int ok) {
+    (void)lo; (void)hi; (void)ok;
+    if (!atomic_load_explicit(&g_fbrel_n, memory_order_relaxed)) return;
+    pthread_t me = pthread_self();
+    pthread_mutex_lock(&g_fbmu);
+    for (int i = 0; i < g_fbrel.n;)
+        if (pthread_equal(g_fbrel.e[i].th, me)) { int fd = g_fbrel.e[i].fd; g_fbrel.e[i] = g_fbrel.e[--g_fbrel.n]; fb_file_del(fd); fbw_close(fd); }
+        else i++;
+    atomic_store(&g_fbrel_n, g_fbrel.n);
+    pthread_mutex_unlock(&g_fbmu);
 }
 #endif
