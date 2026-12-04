@@ -196,6 +196,7 @@ def read_pairs(prof, keys):
         f = Path(prof) / t
         if not f.is_file(): continue
         for ln in f.read_text(errors='replace').splitlines():
+            ln = ln.removeprefix('# cover: ')
             c = ln.split()
             if len(c) < 2 or ln.startswith('#'): continue
             if c[0] in keys: out.setdefault(c[0], set()).add(c[1])

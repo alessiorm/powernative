@@ -90,6 +90,12 @@ class Pairing(unittest.TestCase):
         self.assertEqual(src.count('float4 v0 [[user(locn0)]];'), 1)
         self.assertEqual(self.ns['vs_pad']('v', src), (src, []))
 
+    def test_padding_only_pair_is_omitted_from_pipeline_prebuild(self):
+        table = self.g.table('shader_pairs.tsv')
+        table.write_text('v\tf0\n# cover: v\tf2\n')
+        self.assertIn('f2', self.ns['load_pairs'](self.g, self.package)['v'])
+        self.assertEqual(pso_offline.read_pairs(table.read_bytes()), [('v', 'f0')])
+
     def test_profile_table_wins_and_optional_table(self):
         self.g.table('pso_pairs.tsv').write_text('v\tf6\n')
         self.assertEqual(self.ns['load_pairs'](self.g, self.package), {'v': {'f0', 'f6'}})
@@ -172,6 +178,20 @@ class Pairing(unittest.TestCase):
 
 
 class VariationPairs(unittest.TestCase):
+    def test_bnsh_cover_keeps_real_and_depth_only_variations_separate(self):
+        from unittest.mock import patch
+        import shader_split as split
+        keys = {'v1': ('m#BNSH@0#var0', 'vs', b'', b'v1'),
+                'v2': ('m#BNSH@0#var1', 'vs', b'', b'v2'),
+                'p1': ('m#BNSH@0#var0', 'ps', b'', b'p1')}
+        p2 = ('solo#BNSH@0#var0', 'ps', b'', b'p2')
+        with patch.object(split, 'ps_inputs', side_effect=lambda code: {int(chr(code[-1]))}):
+            self.assertEqual(split.bnsh_cover_pairs(keys, {('v1', 'p1')}, set()), set())
+            keys['p2'] = p2
+            self.assertEqual(split.bnsh_cover_pairs(keys, {('v1', 'p1')}, set()), {('v2', 'p2')})
+            self.assertEqual(split.bnsh_cover_pairs(keys, {('v1', 'p1')}, {('m1', 'p2', 'mesh')}), set())
+            self.assertEqual(split.bnsh_cover_pairs({'v2': keys['v2'], 'p2': p2}, set(), set()), {('v2', 'p2')})
+
     def test_geometry_pairs(self):   # a variation with a vertex and a geometry shader: (vertex, geometry, 'geo'), for geo_pairs.tsv and its mesh library
         import shader_split as split
         sh = lambda tag: (bytes([tag]) * 0x40, bytes([tag]) * 0x40)

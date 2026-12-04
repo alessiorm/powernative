@@ -173,7 +173,7 @@ def make_inputs(game, reqs, pairs, work):
     for f in game.dir.iterdir():
         if f.name not in OWN: (prof / f.name).symlink_to(f)
     (prof / 'shader_map.tsv').write_text('package\tindex\tstage\tdm_ctl_sha16\tsource\n' + '\n'.join(rows) + '\n')
-    old = game.table('shader_pairs.tsv'); keep = [ln for ln in old.read_text().splitlines() if ln.strip() and not ln.startswith('#')] if old.is_file() else []
+    old = game.table('shader_pairs.tsv'); keep = [ln for ln in old.read_text().splitlines() if ln.strip() and (not ln.startswith('#') or ln.startswith('# cover: '))] if old.is_file() else []
     (prof / 'shader_pairs.tsv').write_text('# the game\'s pairs and the requested programs\' (shader_layer.py)\n' + '\n'.join(keep + [f'{v}\t{p}' for v, p in pairs]) + '\n')
     return pkg, prof.parent
 
@@ -186,6 +186,7 @@ def vs_partners(prof, keys):
         f = Path(prof) / t
         if not f.is_file(): continue
         for ln in f.read_text().splitlines():
+            ln = ln.removeprefix('# cover: ')
             c = ln.split()
             if len(c) >= 2 and not ln.startswith('#') and c[0] in keys and c[1] in keys: out.setdefault(c[0], set()).add(c[1])
     return {v: sorted(p) for v, p in out.items()}
