@@ -1299,7 +1299,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 
 - **Symptom:** Android reports a 3D texture as unbound in a 2D array binding during a compute dispatch. A shader that selects a texture separately for each invocation can also sample a different element from the one it asked for.
 - **Cause:** the translator presents the entire mixed NVN handle table as a Vulkan descriptor array of one shape. The replay tried to prepare the unrelated 3D entries for a 2D shader view. The emitted SPIR-V also omitted `NonUniform` on resource operands derived from a computed array index, even when the index depended on per-invocation values.
-- **Fix:** when the replay walks a sampled c2 array, it leaves incompatible 3D and non-3D entries empty before image preparation. It preserves the indices and fills those entries through the normal null or zero descriptor path. The compute shader loader marks the dynamically indexed sampled resources and the image operands derived from them as `NonUniform` on devices that support `shaderSampledImageArrayNonUniformIndexing`. This applies to existing libraries. [Vulkan shader interfaces](https://docs.vulkan.org/spec/latest/chapters/interfaces.html#interfaces-resources-desc-array).
+- **Fix:** when the replay walks a sampled c2 array, it leaves incompatible 3D and non-3D entries empty before image preparation. It preserves the indices and fills those entries through the normal null or zero descriptor path. The compute shader loader marks potentially varying sampled resources and their derived image operands as `NonUniform`. Uniform-buffer and push-constant loads through uniform pointers retain dynamically uniform indexing, including simple integer expressions the rewrite can trace. This applies to existing libraries. [Vulkan shader interfaces](https://docs.vulkan.org/spec/latest/chapters/interfaces.html#interfaces-resources-desc-array).
 - **Found on:** [Fast Fusion](../../dm/games/040041E0212AE000/README.md#found-on-this-game).
 
 ### NVN2 compute's separate handles in c[0]
@@ -1977,10 +1977,10 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 
 ### Runtime layer updates repeatedly wrote the same shader payload
 
-- **Symptom:** Each runtime layer update rewrote all stored modules. Replay also copied the compressed bytes of each layer shader it used into the heap.
-- **Cause:** The index and module payload shared one atomically replaced file. Shader objects needed their module bytes to outlive its mapping.
-- **Fix:** On Android, append new or changed module and constant bytes to a payload file and publish the index with a rename. Sync the payload before publishing its index. Compact into a fresh payload when unused bytes build up. Replay keeps an open payload descriptor for a shader it has extracted, so a compiler can still read its bytes after a compaction unlinks that generation.
-- **Check:** The publication test covers an interrupted append and an open reader during compaction. The native reader test covers raw and zstd modules after their index closes and the payload name is unlinked.
+- **Symptom:** Each runtime layer update rewrote all stored modules. An interrupted update can consume enough space to block later builds, and a reader can open an index just before compaction removes its payload.
+- **Cause:** Writing the index and modules together required rewriting the full library. With separate files, an interrupted writer can leave unpublished payload bytes on disk, and an index reader can race a replacement.
+- **Fix:** On Android, append new or changed module and constant bytes and sync the payload before publishing its index by rename. Compact when unused bytes build up. Before measuring quota, use the publication lock to remove abandoned generations and truncate the unpublished tail. When an old index names a payload that just disappeared, reopen the current index. Extracted shaders own their compressed module bytes, so their cache entries do not pin retired payload files.
+- **Check:** Publication tests interrupt the open between the index and payload, and quota tests cover abandoned bytes. The native reader test reads extracted modules after the mapping closes and the payload name is unlinked.
 - **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md#found-on-this-game) on the AYN Thor. The second build reused 14 results and appended 19,357 bytes for four new shaders.
 
 ### Shader seeding failed when Android requested process workers

@@ -454,6 +454,24 @@ class Pending(unittest.TestCase):
             self.assertFalse((d / 'lib/v-aaaaaaaaaaaa/dmsh_vk.lib.tmp').exists())
         finally: shutil.rmtree(d, ignore_errors=True)
 
+    def test_tidy_recovers_split_payload(self):
+        import struct
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            v = d / 'lib/v-aaaaaaaaaaaa'
+            v.mkdir(parents=True)
+            header = bytearray(128)
+            struct.pack_into('<II', header, 0, 0x4B56534D, 1)
+            struct.pack_into('<QQ', header, 96, (1 << 63) | 1, 4)
+            (v / 'dmsh_vk.lib').write_bytes(header)
+            current = v / 'dmsh_vk.lib.blob-0000000000000001'
+            current.write_bytes(b'liveabandoned')
+            abandoned = v / 'dmsh_vk.lib.blob-0000000000000002'
+            abandoned.write_bytes(b'abandoned')
+            self.java('tidy', d, 'aaaaaaaaaaaa')
+            self.assertEqual(current.read_bytes(), b'live')
+            self.assertFalse(abandoned.exists())
+
 
 def setUpModule():
     javatext.install()   # the launcher text is in strings.xml: this module reads the Java source with its English

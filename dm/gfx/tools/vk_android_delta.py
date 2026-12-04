@@ -93,16 +93,22 @@ class Library:
     {key: entry number}; entry(i) → (key, entry bytes, binding records, c1 bytes, [(variant, size, stored bytes, codec)])"""
     def __init__(self, path):
         self.path = path
-        with open(path, 'rb') as f:
-            self.size = os.fstat(f.fileno()).st_size
-            if self.size < HEAD.size: raise ValueError(f'{path}: shorter than the header')
-            self.m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-        self.payload = self.m
-        try:
-            self._read_header()
-        except BaseException:
-            self.close()
-            raise
+        for attempt in range(3):
+            with open(path, 'rb') as f:
+                opened = os.fstat(f.fileno())
+                self.size = opened.st_size
+                if self.size < HEAD.size: raise ValueError(f'{path}: shorter than the header')
+                self.m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+            self.payload = self.m
+            try:
+                self._read_header()
+                return
+            except FileNotFoundError:
+                self.close()
+                if attempt == 2 or os.path.samestat(opened, os.stat(path)): raise
+            except BaseException:
+                self.close()
+                raise
 
     def _read_header(self):
         path = self.path

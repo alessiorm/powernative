@@ -4,7 +4,6 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <stdarg.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,7 +12,6 @@
 #include <unistd.h>
 
 #define SPLIT_BLOB (UINT64_C(1) << 63)   // vk_android_delta.py, runtime layer index only
-struct vka_shlib_payload { atomic_uint refs; int fd; };
 
 // zstd's decompressor (dm/third_party/zstd/zstddeclib.c, linked beside this file): the two calls used
 size_t ZSTD_decompress(void *dst, size_t dst_cap, const void *src, size_t src_size);
@@ -82,8 +80,7 @@ int vka_shlib_check(vka_shlib *L, const void *base, size_t size, const char *cha
     return shlib_check(L, base, size, NULL, 0, chain, vk_chain, game, abi, err, errn);
 }
 
-int vka_shlib_open(vka_shlib *L, const char *path, const char *chain, const char *vk_chain, const char *game, const char *abi, char *err, size_t errn) {
-    memset(L, 0, sizeof *L);
+static int shlib_open(vka_shlib *L, const char *path, const char *chain, const char *vk_chain, const char *game, const char *abi, char *err, size_t errn) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return fail(err, errn, "cannot open %s", path);
     struct stat st;
@@ -94,7 +91,6 @@ int vka_shlib_open(vka_shlib *L, const char *path, const char *chain, const char
     const dmsh_vk_header *h = p;
     size_t mapped = 0;
     void *payload = NULL;
-    struct vka_shlib_payload *source = NULL;
     if (h->blob_off & SPLIT_BLOB) {
         char name[1400];
         uint64_t generation = h->blob_off & ~SPLIT_BLOB;
@@ -104,31 +100,38 @@ int vka_shlib_open(vka_shlib *L, const char *path, const char *chain, const char
         }
         struct stat bs;
         int bf = open(name, O_RDONLY | O_CLOEXEC);
+        if (bf < 0 && errno == ENOENT && !stat(path, &bs) && (bs.st_dev != st.st_dev || bs.st_ino != st.st_ino)) {
+            munmap(p, (size_t)st.st_size);
+            return -1;   // a compaction published another index before this payload could be opened
+        }
         if (bf >= 0) {
             if (!fstat(bf, &bs) && bs.st_size >= 0 && (uint64_t)bs.st_size >= h->blob_size) {
                 mapped = (size_t)h->blob_size;
                 payload = mapped ? mmap(NULL, mapped, PROT_READ, MAP_SHARED, bf, 0) : p;
             }
-            if (payload && payload != MAP_FAILED) source = malloc(sizeof *source);
-            if (source) { atomic_init(&source->refs, 1); source->fd = bf; }
-            else close(bf);
+            close(bf);
         }
-        if (!source) {
-            if (payload && payload != MAP_FAILED && mapped) munmap(payload, mapped);
+        if (!payload || payload == MAP_FAILED) {
             munmap(p, (size_t)st.st_size);
             return fail(err, errn, "%s: missing, truncated or unmappable layer payload", path);
         }
     }
     if (!shlib_check(L, p, (size_t)st.st_size, payload, mapped, chain, vk_chain, game, abi, err, errn)) {
-        if (source) { close(source->fd); free(source); }
         if (mapped) munmap(payload, mapped);
         munmap(p, (size_t)st.st_size);
         return 0;
     }
     L->blob_map_size = mapped;
-    L->payload = source;
     L->mapped = 1;
     return 1;
+}
+int vka_shlib_open(vka_shlib *L, const char *path, const char *chain, const char *vk_chain, const char *game, const char *abi, char *err, size_t errn) {
+    memset(L, 0, sizeof *L);
+    for (int attempt = 0; attempt < 3; attempt++) {
+        int opened = shlib_open(L, path, chain, vk_chain, game, abi, err, errn);
+        if (opened >= 0) return opened;
+    }
+    return fail(err, errn, "%s: layer changed while opening", path);
 }
 int vka_shlib_empty(vka_shlib *L, dmsh_vk_header *h, const char *chain, const char *vk_chain, const char *game, const char *abi, uint16_t sg, uint16_t sa, char *err, size_t errn) {
     memset(L, 0, sizeof *L); memset(h, 0, sizeof *h);
@@ -145,7 +148,7 @@ int vka_shlib_extract(vka_shlib *out, const vka_shlib *L, const dmsh_vk_entry *e
     // Layout: header, the entry, its bindings, its module records (each table 8-aligned: the records are 64, 24 and 16 bytes), then the blob (16-aligned): c1 bytes, modules
     size_t eo = sizeof(dmsh_vk_header), bo = eo + sizeof(dmsh_vk_entry), mo = bo + (size_t)e->bind_count * sizeof(dmsh_vk_bind), blo = (mo + (size_t)e->mod_count * sizeof(dmsh_vk_module) + 15) & ~(size_t)15;
     uint64_t blob = e->c1_len ? ((uint64_t)e->c1_len + 15) & ~15ull : 0;
-    if (!L->payload) for (unsigned i = 0; i < e->mod_count; i++) blob += ((uint64_t)L->mod[e->mod + i].stored + 15) & ~15ull;
+    for (unsigned i = 0; i < e->mod_count; i++) blob += ((uint64_t)L->mod[e->mod + i].stored + 15) & ~15ull;
     if (blob > (1ull << 31)) return fail(err, errn, "entry %016llx: %llu blob bytes", (unsigned long long)e->key, (unsigned long long)blob);
     uint8_t *b = calloc(1, blo + (size_t)blob);
     if (!b) return fail(err, errn, "entry %016llx: %zu bytes not allocated", (unsigned long long)e->key, blo + (size_t)blob);
@@ -157,16 +160,6 @@ int vka_shlib_extract(vka_shlib *out, const vka_shlib *L, const dmsh_vk_entry *e
     uint64_t o = 0;
     if (e->c1_len) { memcpy(b + blo, vka_shlib_c1(L, e), e->c1_len); o = ((uint64_t)e->c1_len + 15) & ~15ull; }
     dmsh_vk_module *nm = (dmsh_vk_module *)(b + mo);
-    if (L->payload) {
-        // Keep only the entry tables and its small constants. Module bytes are
-        // immutable in the open payload even if a compaction unlinks its name.
-        memcpy(nm, L->mod + e->mod, e->mod_count * sizeof *nm);
-        atomic_fetch_add_explicit(&L->payload->refs, 1, memory_order_relaxed);
-        *out = (vka_shlib){.base = b, .size = blo + (size_t)blob, .h = h, .ent = ne, .bind = (const dmsh_vk_bind *)(b + bo),
-                          .mod = nm, .blob = b + blo, .payload = L->payload, .extracted_hash = vka_shlib_entry_hash(L, e),
-                          .mapped = 2, .by_abi = L->by_abi, .differs = L->differs};
-        return 1;
-    }
     for (unsigned i = 0; i < e->mod_count; i++) {
         const dmsh_vk_module *m = &L->mod[e->mod + i];
         nm[i] = *m; nm[i].off = (uint32_t)o; nm[i].off_hi = (uint16_t)(o >> 32);
@@ -181,10 +174,6 @@ void vka_shlib_close(vka_shlib *L) {
     if (L->blob_map_size) munmap((void *)L->blob, L->blob_map_size);
     if (L->mapped == 2 && L->base) free((void *)L->base);
     else if (L->mapped && L->base) munmap((void *)L->base, L->size);
-    if (L->payload && atomic_fetch_sub_explicit(&L->payload->refs, 1, memory_order_acq_rel) == 1) {
-        close(L->payload->fd);
-        free(L->payload);
-    }
     memset(L, 0, sizeof *L);
 }
 
@@ -207,7 +196,6 @@ static uint64_t eh_mix(const void *p, size_t n, uint64_t h) {   // 8 bytes a ste
     return h;
 }
 uint64_t vka_shlib_entry_hash(const vka_shlib *L, const dmsh_vk_entry *e) {
-    if (L->extracted_hash) return L->extracted_hash;
     dmsh_vk_entry z = *e; z.mod = 0; z.bind = 0; z.c1_off = 0; z.c1_off_hi = 0;
     uint64_t h = eh_mix("DMVKPC1", 8, 1469598103934665603ull);
     h = eh_mix(&z, sizeof z, h);
@@ -252,37 +240,13 @@ static uint32_t *spv_override(uint32_t *w, size_t *nb) {   // DM_VK_SPV_OVERRIDE
     return w;
 }
 
-static int read_payload(int fd, void *dst_, size_t n, uint64_t off) {
-    uint8_t *dst = dst_;
-    while (n) {
-        ssize_t got = pread(fd, dst, n, (off_t)off);
-        if (got < 0 && errno == EINTR) continue;
-        if (got <= 0) return 0;
-        dst += got; off += (size_t)got; n -= (size_t)got;
-    }
-    return 1;
-}
-
 uint32_t *vka_shlib_spirv(const vka_shlib *L, const dmsh_vk_module *m, size_t *nbytes, char *err, size_t errn) {
     uint32_t *w = malloc(m->size);
     if (!w) { fail(err, errn, "%u bytes for a module", m->size); return NULL; }
-    uint64_t off = vka_shlib_mod_off(m);
-    int from_file = L->payload && L->extracted_hash;
-    void *stored = NULL;
-    const void *src;
-    if (from_file) {
-        if (m->codec == DMSH_VK_CODEC_ZSTD) stored = malloc(m->stored);
-        void *dst = m->codec == DMSH_VK_CODEC_RAW ? w : stored;
-        if (!dst || !read_payload(L->payload->fd, dst, m->stored, off)) {
-            fail(err, errn, "could not read %u bytes of layer module", m->stored);
-            free(stored); free(w); return NULL;
-        }
-        src = dst;
-    } else src = L->blob + off;
-    if (m->codec == DMSH_VK_CODEC_RAW) { if (!from_file) memcpy(w, src, m->size); }
+    const void *src = L->blob + vka_shlib_mod_off(m);
+    if (m->codec == DMSH_VK_CODEC_RAW) memcpy(w, src, m->size);
     else {
         size_t r = ZSTD_decompress(w, m->size, src, m->stored);
-        free(stored);
         if (ZSTD_isError(r) || r != m->size) { fail(err, errn, "zstd: %s (%zu of %u bytes)", ZSTD_isError(r) ? ZSTD_getErrorName(r) : "short frame", ZSTD_isError(r) ? 0 : r, m->size); free(w); return NULL; }
     }
     if (w[0] != 0x07230203u) { fail(err, errn, "not SPIR-V (first word %#x)", w[0]); free(w); return NULL; }

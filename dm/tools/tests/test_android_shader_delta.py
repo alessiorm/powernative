@@ -15,6 +15,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[3]
 WORDS = REPO / 'android/app/src/main/java/dev/nxnative/android/Words.java'   # the pure classes' text (Words), compiled with them
@@ -125,10 +126,21 @@ class LayerPublication(unittest.TestCase):
             self.assertTrue(payload.read_bytes().startswith(before))
             self.assertLess(payload.stat().st_size, len(before) + 128)
             self.assertEqual(lib.entry(lib.index[b])[-1][0][2], mb)
-            write([r2], path, True, None)   # a compacted generation, published before the old file is unlinked
+            real_open = open
+            compacted = False
+
+            def open_during_compaction(name, *args, **kwargs):
+                nonlocal compacted
+                if name == str(payload) and not compacted:
+                    compacted = True
+                    write([r2], path, True, None)
+                return real_open(name, *args, **kwargs)
+
+            with patch.object(delta, 'open', open_during_compaction, create=True):
+                compact = delta.Library(path)   # the old index opened before the old payload was unlinked
+            self.assertTrue(compacted)
             self.assertEqual(lib.entry(lib.index[a])[-1][0][2], ma)
             lib.close()
-            compact = delta.Library(path)
             self.assertEqual(list(compact.index), [b])
             self.assertEqual(compact.entry(0)[-1][0][2], mb)
             compact.close()

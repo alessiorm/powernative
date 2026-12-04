@@ -726,6 +726,32 @@ int main(void) {
         }
         free(x);
     }
+    {   // The same descriptor access with a push-constant index or an invocation-dependent index.
+        uint32_t src[] = {
+            0x07230203, 0x00010300, 0, 20, 0,
+            2u << 16 | 17, 1,                          // OpCapability Shader
+            4u << 16 | 71, 3, 34, 0,                    // OpDecorate DescriptorSet
+            4u << 16 | 71, 3, 33, 2,                    // OpDecorate Binding
+            4u << 16 | 43, 1, 4, 0,                     // OpConstant
+            4u << 16 | 59, 2, 3, 0,                     // OpVariable UniformConstant
+            4u << 16 | 59, 5, 6, 9,                     // OpVariable PushConstant
+            4u << 16 | 59, 7, 8, 1,                     // OpVariable Input
+            5u << 16 | 65, 9, 10, 6, 4,                 // push-constant member pointer
+            4u << 16 | 61, 1, 11, 10,                   // load that member
+            4u << 16 | 61, 1, 12, 8,                    // load an invocation input
+            5u << 16 | 128, 1, 13, 11, 4,               // OpIAdd
+            5u << 16 | 65, 2, 14, 3, 13,               // descriptor array access
+            4u << 16 | 61, 15, 16, 14,                  // load the descriptor
+        };
+        size_t used = sizeof src / sizeof *src;
+        uint32_t *x = vka_spv_sampled_nonuniform(src, used, 1u << 2, &on);
+        CHECK(!x && !on, "push-constant indexing needs no NonUniform capability");
+        free(x);
+        src[used - 5] = 12;   // the invocation-dependent load becomes the descriptor index
+        x = vka_spv_sampled_nonuniform(src, used, 1u << 2, &on);
+        CHECK(x && on > used, "an invocation-dependent index needs NonUniform");
+        free(x);
+    }
     printf("t_android_spvpatch: %s%s\n", g_fail ? "FAILED" : "ok", val ? "" : " (no spirv-val: structure only)");
     return g_fail != 0;
 }

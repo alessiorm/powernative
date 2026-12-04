@@ -193,7 +193,7 @@ static void test_split(void) {
     unlink(blob);
     CHECK(ok, "split entry was not extracted: %s", err);
     if (ok) {
-        CHECK(X.h->blob_size == 16 && X.payload, "the extracted entry retains only constants and a payload reference");
+        CHECK(X.h->blob_size > 16 && !X.blob_map_size, "the extracted entry owns its module bytes");
         CHECK(vka_shlib_entry_hash(&X, X.ent) == hash, "split entry hash changed after extraction");
         size_t bytes = 0;
         uint32_t *words = vka_shlib_spirv(&X, X.mod, &bytes, err, sizeof err);

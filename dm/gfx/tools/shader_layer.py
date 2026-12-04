@@ -24,6 +24,7 @@ import os
 import re
 import runpy
 import shutil
+import struct
 import sys
 import tempfile
 import time
@@ -229,6 +230,36 @@ def layer_bytes(root, version=None):
     return n
 
 
+def recover_payloads(version_dir):
+    """Reclaim unpublished payload bytes under the writer's publication lock."""
+    if os.name == 'nt' or not version_dir.is_dir(): return
+    import fcntl
+    import vk_android_delta as delta
+
+    index = version_dir / 'dmsh_vk.lib'
+    if not any(version_dir.glob(index.name + '.blob-*')): return
+    try:
+        with index.with_suffix('.lib.lock').open('ab') as lock:
+            fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            current, size = None, 0
+            try:
+                with index.open('rb') as f: header = delta.HEAD.unpack(f.read(delta.HEAD.size))
+            except FileNotFoundError:
+                pass
+            else:
+                if header[:2] != (delta.VK['LIB_MAGIC'], delta.VK['LIB_VERSION']): return
+                offset, size = header[12:14]
+                if offset & delta.SPLIT_BLOB:
+                    current = Path(delta.blob_path(str(index), offset & (delta.SPLIT_BLOB - 1)))
+            for path in version_dir.glob(index.name + '.blob-*'):
+                if not re.fullmatch(r'dmsh_vk\.lib\.blob-[0-9a-f]{16}', path.name): continue
+                if path != current: path.unlink(missing_ok=True)
+                elif path.stat().st_size > size:
+                    with path.open('r+b') as f: f.truncate(size)
+    except (OSError, struct.error):
+        return
+
+
 class PhaseClock:
     """Where a run's time goes, cheaply and without touching the chain's tools: stdout is passed through as it is and the lines the build prints (`progress <done> <total> <phase>`:
     translate, library, check, done) are timestamped, with the process's CPU times (os.times: the translator runs in this process, so a CPU time far under the wall time means
@@ -315,6 +346,7 @@ def main(argv=None):
     game = G.load(a.game)
     root = Path(a.root)
     version = chain_version() or ''
+    if a.max_bytes: recover_payloads(root / 'lib' / f'v-{version}')
     if a.max_bytes and (used := layer_bytes(root, version)) > a.max_bytes:
         print(f'[RED] shader_layer: the layer folder holds {used >> 20} MB, past its quota of {a.max_bytes >> 20} MB: nothing is built'); return 3
     reqs, bad, pairs = read_requests(root / 'req', game)
