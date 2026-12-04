@@ -7,6 +7,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <limits.h>
+#if PLAT_ANDROID
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#endif
 #include "hle.h"
 
 module_t *g_mod;
@@ -430,6 +434,10 @@ static void read_layout(module_t *m, const char *dir) {
             snprintf(m->ue_cvar[m->n_ue_cvar].name, sizeof m->ue_cvar[0].name, "%s", key + 8); m->ue_cvar[m->n_ue_cvar++].off = v;
         }
         else if (!strcmp(key, "BUILD_ID")) sscanf(line, "# %*s %32s", m->build_id);
+#if PLAT_ANDROID
+        else if (!strcmp(key, "REQUIRES_LSE") && v && !(getauxval(AT_HWCAP) & HWCAP_ATOMICS))
+            die("%s: this rewritten module requires ARM LSE atomics", path);
+#endif
         else if (!strcmp(key, "TARGET_ANDROID")) android = v != 0;   // patch_nso.py --target android: the slot base the rewritten code reads (plat.h "Guest thread slots")
         else for (int k = 0; k < KEY_N; k++) {
             size_t n = strlen(kn[k]);

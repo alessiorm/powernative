@@ -493,6 +493,12 @@ class Function:
                 root = ('e', k, dst[0], dst[1]); self.detach(st, root, dst[0])   # a number as well: an index loaded from a byte table (ldrb w10,[x9,x10]; cmp w10,#0xa) is bounded by its guard
                 if not TABLE_LOADS[m][1]: st.cons[root] = _mk(0, (1 << 8 * size) - 1, FULL, 0, M32)
                 return self.put(st, k, dst, ('s', root, ()))
+        if m in ('ldrb', 'ldrh', 'ldurb', 'ldurh') and not p.p.writeback:
+            # Like a table load, an ordinary unsigned byte/halfword load zero-extends.
+            hi = 0xff if m.endswith('b') else 0xffff
+            value = self.fresh(st, k, dst[0], dst[1])
+            st.cons[value[1]] = _mk(0, hi, FULL, 0, hi)
+            return self.put(st, k, dst, value)
         if m == 'add' and len(ops) == 3 and dst[1] == 64 and (ra := _reg(p, ops[1])) not in (None, 'zr') and (rb := _reg(p, ops[2])) not in (None, 'zr') \
            and ra[1] == 64 and rb[1] == 64 and ops[2].ext in (ARM64_EXT_INVALID, ARM64_EXT_UXTX, ARM64_EXT_SXTX) and ops[2].shift.type in (0, ARM64_SFT_LSL):
             va, vb, sh = st.regs[ra[0]], st.regs[rb[0]], ops[2].shift.value

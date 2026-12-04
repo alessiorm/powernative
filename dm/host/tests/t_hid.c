@@ -839,8 +839,11 @@ static void t_sideways_joy(void) {
     axes[0] = 12000; axes[1] = -9000;
     single_joy_fold(STYLE_JOYRIGHT, 0, axes);
     CHECK(!axes[0] && !axes[1] && axes[2] == 9000 && axes[3] == 12000, "sideways right Joy-Con receives the inverse stick rotation");
+    CHECK(single_joy_fold(STYLE_JOYLEFT, DM_BTN_A | DM_BTN_L, axes) == (DM_BTN_DOWN | (1u << 24)), "sideways left Joy-Con maps face position and SL");
+    CHECK(single_joy_fold(STYLE_JOYRIGHT, DM_BTN_LEFT | DM_BTN_R, axes) == (DM_BTN_B | (1u << 27)), "sideways right Joy-Con maps face position and SR");
     h_hid_HoldType(0);
-    single_joy_fold(STYLE_JOYLEFT, 0, axes);
+    axes[0] = 0; axes[1] = 0; axes[2] = 9000; axes[3] = 12000;
+    CHECK(single_joy_fold(STYLE_JOYLEFT, DM_BTN_A | DM_BTN_L, axes) == (DM_BTN_RIGHT | DM_BTN_L), "vertical fallback keeps the original button positions");
     CHECK(axes[0] == 9000 && axes[1] == 12000 && !axes[2] && !axes[3], "vertical Joy-Con keeps the original directions");
 }
 

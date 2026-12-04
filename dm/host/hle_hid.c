@@ -536,14 +536,33 @@ static uint64_t single_joy_fold(uint32_t style, uint64_t b, int32_t a[4]) {
         {DM_BTN_LS, DM_BTN_RS}, {DM_BTN_L, DM_BTN_R}, {DM_BTN_ZL, DM_BTN_ZR}, {DM_BTN_MINUS, DM_BTN_PLUS},
     };
     int side = style == STYLE_JOYRIGHT;
+    int horizontal = atomic_load_explicit(&g_hold_type, memory_order_relaxed) == JOY_HOLD_HORIZONTAL;
     uint64_t f = 0;
-    for (size_t i = 0; i < sizeof pairs / sizeof pairs[0]; i++) if (b & (pairs[i][0] | pairs[i][1])) f |= pairs[i][side];
+    if (horizontal) {
+        // Invert the guest's sideways rotation and use the rail buttons for shoulders.
+        static const struct { uint32_t src, out[2]; } buttons[] = {
+            {DM_BTN_A | DM_BTN_RIGHT, {DM_BTN_DOWN, DM_BTN_X}},
+            {DM_BTN_B | DM_BTN_DOWN, {DM_BTN_LEFT, DM_BTN_A}},
+            {DM_BTN_X | DM_BTN_UP, {DM_BTN_RIGHT, DM_BTN_Y}},
+            {DM_BTN_Y | DM_BTN_LEFT, {DM_BTN_UP, DM_BTN_B}},
+            {DM_BTN_LS | DM_BTN_RS, {DM_BTN_LS, DM_BTN_RS}},
+            {DM_BTN_L, {1u << 24, 1u << 26}}, // Left SL, Right SL
+            {DM_BTN_R, {1u << 25, 1u << 27}}, // Left SR, Right SR
+            {DM_BTN_ZL | DM_BTN_ZR, {DM_BTN_ZL, DM_BTN_ZR}},
+            {DM_BTN_MINUS | DM_BTN_PLUS, {DM_BTN_MINUS, DM_BTN_PLUS}},
+        };
+        for (size_t i = 0; i < sizeof buttons / sizeof buttons[0]; i++)
+            if (b & buttons[i].src) f |= buttons[i].out[side];
+    } else {
+        for (size_t i = 0; i < sizeof pairs / sizeof pairs[0]; i++)
+            if (b & (pairs[i][0] | pairs[i][1])) f |= pairs[i][side];
+    }
     int64_t l = (int64_t)a[0] * a[0] + (int64_t)a[1] * a[1], r = (int64_t)a[2] * a[2] + (int64_t)a[3] * a[3];   // ax() gives 16-bit values: the squares' sum fits
     int from = r > l ? 2 : 0;
     int32_t x = a[from], y = a[from + 1];
     a[0] = a[1] = a[2] = a[3] = 0;
     // The guest rotates a sideways Joy-Con from its physical upright axes.
-    if (atomic_load_explicit(&g_hold_type, memory_order_relaxed) == JOY_HOLD_HORIZONTAL) {
+    if (horizontal) {
         a[2 * side] = side ? -y : y;
         a[2 * side + 1] = side ? x : -x;
     } else {
