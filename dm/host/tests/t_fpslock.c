@@ -5,6 +5,10 @@
 // A draw-every-other-step flag row of the tests' own (hle_fpslock.c fps_half_draw rows; the profile's are DM_GAME_FPS_HALF_DRAW): bit 0 of the byte at nro0+0x1235
 #define DM_FPS_HALF_ROWS {{"nro0", "4a1f4a1f4a1f4a1f4a1f4a1f4a1f4a1f", 0x1235, 0x01}}
 #define DM_FPS_NHALF_ROWS 1
+// A frame interval with a mode row of the tests' own (hle_fpslock.c fps_vmode rows; the profile's are DM_GAME_FPS_VMODE): the interval at [main+0x100000]+0x10, the mode byte at
+// [main+0x100100]+0x301
+#define DM_FPS_VMODE_ROWS {{"7e57e57e57e57e57e57e57e57e57e57e", 0x100000, 0x10, 0x100100, 0x301}}
+#define DM_FPS_NVMODE_ROWS 1
 #define DM_TEST_PIN 1   // sead_pin runs on the Mac here, so the start-up path of the pin is tested, not only sead_pin_wanted
 #include "../hle_fpslock.c"
 #include <assert.h>
@@ -18,10 +22,10 @@ module_t *g_mod = test_modules;
 int g_nmod;
 static int writes;
 void dm_guest_write_prepare(void *p, size_t n) { (void)p; assert(n == 1 || n == 4 || n == 8); writes++; }
-static void (*g_sead_gate)(uint64_t *, int);
-void gate_obs_set(int id, void (*fn)(uint64_t *, int)) { if (id == OBS_SEAD_RATE) g_sead_gate = fn; }
-static int g_gate_present;
-int gate_obs_present(int id) { (void)id; return g_gate_present; }
+static void (*g_sead_gate)(uint64_t *, int), (*g_vmode_gate)(uint64_t *, int);
+void gate_obs_set(int id, void (*fn)(uint64_t *, int)) { if (id == OBS_SEAD_RATE) g_sead_gate = fn; if (id == OBS_FPS_VMODE) g_vmode_gate = fn; }
+static int g_gate_present, g_vmode_present;   // the sead rate gate; the mode pair's setter gates
+int gate_obs_present(int id) { return id == OBS_FPS_VMODE ? g_vmode_present : g_gate_present; }
 
 // adrp / add of a module offset into register r, at word i of the text (module offsets: the text at 0)
 static void cvar(const char *name, uint64_t off) { strcpy(g_mod[0].ue_cvar[g_mod[0].n_ue_cvar].name, name); g_mod[0].ue_cvar[g_mod[0].n_ue_cvar++].off = off; }
@@ -424,29 +428,69 @@ static void half_check(int which) {
 // A frame interval with a 60 fps mode byte (VMODE_I32, vmode_tick; a row of the test's own, [main+0x1000]+0x10 and the byte at [main+0x2000]+0x301): at a cap of 30
 // the interval 2 and the mode off, written again when the game sets its own pair; 60 gives the game's own pair back once; no cap leaves the game's own 30 fps form; a pair
 // not set yet is left alone
-static void vmode_check(void) {
-    size_t len = 0x10000; uint8_t *mem = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); assert(mem != MAP_FAILED);
-    uint8_t *iv_obj = mem + 0x4000, *mode_obj = mem + 0x8000; int32_t *iv = (int32_t *)(iv_obj + 0x10); uint8_t *mode = mode_obj + 0x301;
-    base = mem; *(uintptr_t *)(mem + 0x1000) = (uintptr_t)iv_obj; *(uintptr_t *)(mem + 0x2000) = (uintptr_t)mode_obj;
-    const lock_t L = { "", "test frame interval and 60 fps mode", 0x1000, 0x10, VMODE_I32, 1, 0x2000, 0, {0x301}, 0 };
-    assert(vsync_kind(VMODE_I32) && follows_game(VMODE_I32));   // whole vsyncs only; the game keeps setting its present interval
-    writes = 0;
-    *iv = 0; *mode = 1; vmode_tick(&L, 0, 30, "test"); assert(*iv == 0 && *mode == 1 && writes == 0);   // not set yet
-    *iv = 1; vmode_tick(&L, 0, 30, "test"); assert(*iv == 2 && *mode == 0 && writes == 2);   // 30: the game's own 30 fps form
-    vmode_tick(&L, 0, 30, "test"); assert(writes == 2);   // held: nothing to write
-    *iv = 1; *mode = 1; vmode_tick(&L, 0, 30, "test"); assert(*iv == 2 && *mode == 0 && writes == 4);   // the game set its own pair again (a scene's setup): written again
-    vmode_tick(&L, 0, 60, "test"); assert(*iv == 1 && *mode == 1 && writes == 6);   // 60: the game's own pair back
-    vmode_tick(&L, 0, 60, "test"); assert(writes == 6);   // once
-    *iv = 2; *mode = 0; vmode_tick(&L, 0, 0, "test"); assert(*iv == 2 && *mode == 0 && writes == 6);   // no cap: the game's own 30 fps stretch is left as it is
-    *iv = 1; *mode = 1; vmode_tick(&L, 0, 0, "test"); assert(*iv == 1 && *mode == 1 && writes == 6);   // and its 60 too
-    munmap(mem, len); base = NULL;
+// A frame interval with a mode (vmode_tick) through dm_fps_lock_tick: the frame rate cap and the frame limit (DM_FPS_LIMIT at start, the in-game panel's limit live) hold the
+// game's own 30 fps form, the limiter does not wait as well, and the pair given back is the one the game set last through its setters (their gate), also one equal to the host's
+static int32_t *g_vm_iv; static uint8_t *g_vm_mode;
+static void game_sets(int32_t iv, int mode) {   // the game's two setters: the gate on each store (the interval in w0, the mode bit in w9), then the store
+    uint64_t r[29] = {0};
+    r[0] = (uint32_t)iv; if (g_vmode_present) g_vmode_gate(r, 0); *g_vm_iv = iv;
+    r[9] = (uint32_t)mode; if (g_vmode_present) g_vmode_gate(r, 9 | 32); *g_vm_mode = (uint8_t)mode;
+}
+static void vmode_check(int which) {
+    size_t len = 0x200000; uint8_t *mbase = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); assert(mbase != MAP_FAILED);
+    g_nmod = 1; strcpy(g_mod[0].name, "main"); g_mod[0].base = mbase; strcpy(g_mod[0].build_id, "7e57e57e57e57e57e57e57e57e57e57e");
+    static uint8_t iv_obj[0x20], mode_obj[0x400]; g_vm_iv = (int32_t *)(iv_obj + 0x10); g_vm_mode = mode_obj + 0x301;
+    *(uintptr_t *)(mbase + 0x100000) = (uintptr_t)iv_obj; *(uintptr_t *)(mbase + 0x100100) = (uintptr_t)mode_obj;
+    assert(g_vmode_gate && vsync_kind(VMODE_I32) && follows_game(VMODE_I32));   // the gate's callback attached; whole vsyncs only; the game keeps setting its present interval
+    g_vmode_present = which != 3; writes = 0;
+    if (which == 0) {   // the frame limit, at start and live
+        setenv("DM_FPS_TARGET", "0", 1); setenv("DM_FPS_LIMIT", "30", 1);
+        dm_fps_lock_tick(); assert(writes == 0);   // the pair not set yet
+        game_sets(1, 1);   // play
+        assert(dm_fps_lock_floor() && !dm_fps_lock_engine() && dm_fps_lock_rates() == (4 | 32));   // 30 and 60; the game keeps its present interval
+        dm_fps_lock_tick(); assert(*g_vm_iv == 2 && *g_vm_mode == 0 && writes == 2);   // a frame limit of 30 (the half-speed case): the game's own 30 fps form
+        assert(dm_fps_limit_step() == 30 && nxhost_fps_limit_get() == 30 && dm_fps_cap_get() == 30);   // the form holds the limit: the limiter does not wait as well
+        dm_fps_lock_tick(); assert(writes == 2);   // held: nothing to write
+        game_sets(1, 1); dm_fps_lock_tick(); assert(*g_vm_iv == 2 && *g_vm_mode == 0 && writes == 4);   // the game back in play while the limit holds: the form again
+        nxhost_fps_limit_set(0); dm_fps_lock_tick(); assert(*g_vm_iv == 1 && *g_vm_mode == 1 && writes == 6);   // no limit: the game's own pair back
+        dm_fps_lock_tick(); assert(writes == 6);   // once
+        nxhost_fps_limit_set(45); assert(dm_fps_limit_step() == 30); dm_fps_lock_tick(); assert(*g_vm_iv == 2 && *g_vm_mode == 0);   // 45: the whole-vsync rate below it, 30
+        nxhost_fps_limit_set(60); assert(dm_fps_limit_step() == 60); dm_fps_lock_tick(); assert(*g_vm_iv == 1 && *g_vm_mode == 1);   // 60: the game's own
+        // The game picks its own 30 fps form while the limit holds (a menu: the host's pair), then the limit goes: that form stays until the game sets its next
+        nxhost_fps_limit_set(30); dm_fps_lock_tick(); assert(*g_vm_iv == 2 && *g_vm_mode == 0);
+        game_sets(2, 0); int w = writes;
+        nxhost_fps_limit_set(0); dm_fps_lock_tick(); assert(*g_vm_iv == 2 && *g_vm_mode == 0 && writes == w);   // nothing to write: the game's own is in
+        game_sets(1, 1); dm_fps_lock_tick(); assert(*g_vm_iv == 1 && *g_vm_mode == 1 && writes == w);   // no limit: left as the game sets it
+        // Below 30: the 30 fps form, and the limiter waits as well (slower than real time: no form of the game's runs below 30)
+        nxhost_fps_limit_set(20); assert(dm_fps_limit_step() == 0 && nxhost_fps_limit_get() == 20); dm_fps_lock_tick(); assert(*g_vm_iv == 2 && *g_vm_mode == 0);
+        nxhost_fps_limit_set(0); dm_fps_lock_tick(); assert(*g_vm_iv == 1 && *g_vm_mode == 1);
+    } else if (which == 1) {   // the frame rate cap, and the lower of the cap and the limit
+        setenv("DM_FPS_TARGET", "30", 1); unsetenv("DM_FPS_LIMIT");
+        game_sets(1, 1); dm_fps_lock_tick(); assert(*g_vm_iv == 2 && *g_vm_mode == 0 && writes == 2);   // a cap of 30 at start
+        assert(dm_fps_limit_step() == 0 && dm_fps_cap_get() == 30);   // no limit: the cap alone
+        game_sets(2, 0); dm_fps_target_set(0, "test"); dm_fps_lock_tick(); assert(*g_vm_iv == 2 && *g_vm_mode == 0 && writes == 2);   // the game's own 30 fps form, set while capped: kept
+        game_sets(1, 1); dm_fps_target_set(60, "test"); dm_fps_lock_tick(); assert(*g_vm_iv == 1 && *g_vm_mode == 1 && writes == 2);   // 60: the game's own, nothing to write
+        nxhost_fps_limit_set(30); dm_fps_lock_tick(); assert(*g_vm_iv == 2 && *g_vm_mode == 0);   // a cap of 60 and a limit of 30: the lower
+        dm_fps_target_set(30, "test"); nxhost_fps_limit_set(60); dm_fps_lock_tick(); assert(*g_vm_iv == 2 && *g_vm_mode == 0);   // a cap of 30 and a limit of 60: the lower
+        dm_fps_target_set(45, "test"); nxhost_fps_limit_set(0); dm_fps_lock_tick(); assert(*g_vm_iv == 1 && *g_vm_mode == 1);   // a cap it cannot hold: the game's own
+    } else if (which == 2) {   // the game sets the interval alone (one of Xenoblade X's six calls): its mode stays the one it set before
+        setenv("DM_FPS_TARGET", "30", 1); unsetenv("DM_FPS_LIMIT");
+        game_sets(1, 1); dm_fps_lock_tick(); assert(*g_vm_iv == 2 && *g_vm_mode == 0);
+        uint64_t r[29] = {0}; r[0] = 2; g_vmode_gate(r, 0); *g_vm_iv = 2;
+        dm_fps_target_set(0, "test"); dm_fps_lock_tick(); assert(*g_vm_iv == 2 && *g_vm_mode == 1);
+    } else {   // a pack without the setters' gate: the row is not used, the cap and the limit stay the game's own (a red line)
+        setenv("DM_FPS_TARGET", "30", 1); setenv("DM_FPS_LIMIT", "30", 1);
+        game_sets(1, 1); dm_fps_lock_tick(); dm_fps_lock_tick();
+        assert(*g_vm_iv == 1 && *g_vm_mode == 1 && writes == 0 && !dm_fps_lock_floor() && dm_fps_limit_step() == 0);
+    }
+    munmap(mbase, len);
 }
 
 int main(void) {
     for (int i = 0; i < 3; i++) { pid_t p = fork(); assert(p >= 0); if (!p) { half_check(i); _exit(0); } int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0); }
     for (int i = 0; i < 3; i++) { pid_t p = fork(); assert(p >= 0); if (!p) { steps_check(i); _exit(0); } int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0); }
     sead_rate_check();
-    { pid_t p = fork(); assert(p >= 0); if (!p) { vmode_check(); _exit(0); } int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0); }
+    for (int i = 0; i < 4; i++) { pid_t p = fork(); assert(p >= 0); if (!p) { vmode_check(i); _exit(0); } int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0); }
     { pid_t p = fork(); assert(p >= 0); if (!p) { step_check(); _exit(0); } int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0); }
     // Each process starts the production one-time initialization with a fresh build and target.
     for (int i = 0; i < 38; i++) {
@@ -454,5 +498,5 @@ int main(void) {
         if (!p) { check(i); _exit(0); }
         int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
-    puts("Frame limits: integer/float FPS, milliseconds, vsync copies, floors behind pointers and under the controller's maximum, caps set while running, build gates and overrides, sead's controller at the measured rate (on and off live), the engine's draw-every-other-step flag in an NRO, framework step counts, Unreal's fixed frame rate, Unity's frame rate and Monolith's interval found in any build passed");
+    puts("Frame limits: integer/float FPS, milliseconds, vsync copies, floors behind pointers and under the controller's maximum, caps set while running, build gates and overrides, sead's controller at the measured rate (on and off live), the engine's draw-every-other-step flag in an NRO, framework step counts, a frame interval and mode pair (the frame limit folded in, the game's own pair from its setters' gate), Unreal's fixed frame rate, Unity's frame rate and Monolith's interval found in any build passed");
 }

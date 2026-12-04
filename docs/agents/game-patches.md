@@ -366,7 +366,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - gate 24608 at `+0x850d3c`: nn::ui2d::Layout::Build main+0x850680, its build done (mov w0,#1); x19 the layout, the root pane at +0x18
   - gate 24608 at `+0x13cb50`: the game's own layout class's build main+0x13c94c, done (ldp x20,x19,[sp,#0x1e0]: x19 is still the layout); the root pane at +0x18
   - host [dkb_wide.c:47](../../dm/host/android/dkb_wide.c#L47): build check
-  - host [hle_fpslock.c:59](../../dm/host/hle_fpslock.c#L59): engine frame limit set to fps_target: sead frame-rate controller minimum interval
+  - host [hle_fpslock.c:58](../../dm/host/hle_fpslock.c#L58): engine frame limit set to fps_target: sead frame-rate controller minimum interval
 
 ### DRAGON BALL FighterZ
 
@@ -490,7 +490,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `engine`**, frame rate, blocked: one game on that engine here, judgement: Next Level Games' frame limiter target at a fixed address. The studio's engine, which its other games ship
 
 - **1.4.0 `main`** `79e5950f…`
-  - host [hle_fpslock.c:111](../../dm/host/hle_fpslock.c#L111): engine frame limit set to fps_target: NLG frame limiter target
+  - host [hle_fpslock.c:110](../../dm/host/hle_fpslock.c#L110): engine frame limit set to fps_target: NLG frame limiter target
 
 ### Mario + Rabbids® Sparks of Hope
 
@@ -566,7 +566,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `engine`**, frame rate, blocked: one RE Engine game here, judgement: RE Engine's frame limit at a fixed pointer. Engine code other RE Engine games ship
 
 - **16.0.2 `main`** `c9a3dd77…`
-  - host [hle_fpslock.c:107](../../dm/host/hle_fpslock.c#L107): engine frame limit set to fps_target: RE Engine frame limit
+  - host [hle_fpslock.c:106](../../dm/host/hle_fpslock.c#L106): engine frame limit set to fps_target: RE Engine frame limit
 
 ### Need For Speed™ Hot Pursuit Remastered
 
@@ -577,11 +577,11 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 - **1.0.3 `main`** `799d1061…` ([patches.py:7](../../dm/games/010029B0118E8000/patches.py#L7))
   - cut `+0x4835a4`: frame limiter spin: b.gt main+0x483588 → nop (the host paces the frames)
-  - host [hle_fpslock.c:116](../../dm/host/hle_fpslock.c#L116): engine frame limit set to fps_target: Criterion 60 fps mode
-  - host [hle_fpslock.c:117](../../dm/host/hle_fpslock.c#L117): engine frame limit set to fps_target: Criterion frame ticks
-  - host [hle_fpslock.c:118](../../dm/host/hle_fpslock.c#L118): engine frame limit set to fps_target: Criterion frame ticks / 10
-  - host [hle_fpslock.c:119](../../dm/host/hle_fpslock.c#L119): engine frame limit set to fps_target: Criterion 2D game step
-  - host [hle_fpslock.c:120](../../dm/host/hle_fpslock.c#L120): engine frame limit set to fps_target: Criterion 3D game step
+  - host [hle_fpslock.c:115](../../dm/host/hle_fpslock.c#L115): engine frame limit set to fps_target: Criterion 60 fps mode
+  - host [hle_fpslock.c:116](../../dm/host/hle_fpslock.c#L116): engine frame limit set to fps_target: Criterion frame ticks
+  - host [hle_fpslock.c:117](../../dm/host/hle_fpslock.c#L117): engine frame limit set to fps_target: Criterion frame ticks / 10
+  - host [hle_fpslock.c:118](../../dm/host/hle_fpslock.c#L118): engine frame limit set to fps_target: Criterion 2D game step
+  - host [hle_fpslock.c:119](../../dm/host/hle_fpslock.c#L119): engine frame limit set to fps_target: Criterion 3D game step
 
 ### NieR:Automata The End of YoRHa Edition (010056B015FE8000)
 
@@ -600,7 +600,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - cut `+0x9bf4d4`: dynamic resolution: optimal frame cost 32.01 -> 16.005 ms at 60 fps (second load)
   - cut `+0x9bf4f8`: dynamic resolution: good frame cost 30 -> 15 ms at 60 fps
   - launcher capabilities: DYNAMIC_RESOLUTION
-  - host [hle_fpslock.c:183](../../dm/host/hle_fpslock.c#L183): frame interval and dynamic-resolution floor
+  - host [hle_fpslock.c:193](../../dm/host/hle_fpslock.c#L193): frame interval and dynamic-resolution floor
 
 ### NieR:Automata The End of YoRHa Edition (0100B8E016F76000)
 
@@ -619,7 +619,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - cut `+0x9c08e8`: dynamic resolution lower bound follows the selected preset
   - cut `+0x9c08f4`: dynamic resolution lower bound follows the selected preset
   - launcher capabilities: DYNAMIC_RESOLUTION
-  - host [hle_fpslock.c:184](../../dm/host/hle_fpslock.c#L184): frame interval and dynamic-resolution floor
+  - host [hle_fpslock.c:194](../../dm/host/hle_fpslock.c#L194): frame interval and dynamic-resolution floor
 
 ### Ori and the Will of the Wisps
 
@@ -656,7 +656,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `game`**, frame rate, blocked: one build on hand, and the function that builds the chain is not located yet, checked: main d4b150b29a931cd3 (1.0.2): the chain is that of a community cheat for this build, its first pointer lies in bss; the code that makes the chain was not found: Persona 5 Royal's present interval at the end of a fixed pointer chain. The game's own display object behind a global of main, at offsets of this build
 
 - **1.0.2 `main`** `d4b150b2…`
-  - host [hle_fpslock.c:88](../../dm/host/hle_fpslock.c#L88): engine frame limit set to fps_target: Persona 5 Royal present interval
+  - host [hle_fpslock.c:87](../../dm/host/hle_fpslock.c#L87): engine frame limit set to fps_target: Persona 5 Royal present interval
 
 ### Pikmin 4
 
@@ -694,7 +694,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `engine`**, frame rate, gap, judgement: Unity's Application.targetFrameRate at a fixed address. An IL2CPP player registers the setter by its icall name, so the field can be found in any Unity game; whether to raise it stays the profile's
 
 - **1.3.0 `main`** `94ceae32…`
-  - host [hle_fpslock.c:99](../../dm/host/hle_fpslock.c#L99): engine frame limit set to fps_target: Unity targetFrameRate
+  - host [hle_fpslock.c:98](../../dm/host/hle_fpslock.c#L98): engine frame limit set to fps_target: Unity targetFrameRate
 
 ### Pokémon Legends: Arceus
 
@@ -864,7 +864,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - cut `+0xcab198`: dress-up slot (part index) empty: skip main+0x64f970 (cbz x0 → main+0xcab1b8 instead of main+0xcab1a8)
   - cut `+0xcab224`: dress-up slot (part index) empty: skip main+0x64f970 (cbz x0 → main+0xcab244 instead of main+0xcab234)
   - cut `+0xcab274`: dress-up slot (part index + 7) empty: skip main+0x64f970 (cbz x0 → main+0xcab294 instead of main+0xcab284)
-  - host [hle_fpslock.c:96](../../dm/host/hle_fpslock.c#L96): engine frame limit set to fps_target: Game Freak frame time of interval 2
+  - host [hle_fpslock.c:95](../../dm/host/hle_fpslock.c#L95): engine frame limit set to fps_target: Game Freak frame time of interval 2
 
 ### Pokémon Shining Pearl
 
@@ -873,7 +873,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `engine`**, frame rate, gap, judgement: Unity's Application.targetFrameRate at a fixed address. An IL2CPP player registers the setter by its icall name, so the field can be found in any Unity game; whether to raise it stays the profile's
 
 - **1.3.0 `main`** `38f59cbd…`
-  - host [hle_fpslock.c:102](../../dm/host/hle_fpslock.c#L102): engine frame limit set to fps_target: Unity targetFrameRate
+  - host [hle_fpslock.c:101](../../dm/host/hle_fpslock.c#L101): engine frame limit set to fps_target: Unity targetFrameRate
 
 ### Pokémon Sword
 
@@ -882,7 +882,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `game`**, frame rate, blocked: one version of each game on hand, checked: Sword main a3b75bcd3311385a and Shield main a16802625e7826bf (1.3.2): the same offset in both: Game Freak's frame time of present interval 2 at a fixed address (Pokémon Sword and Shield). The game's own table of frame times by present interval (16666667, 33333334, 50000000 ... ns as 64-bit words), which a search for those values could find in any build
 
 - **1.3.2 `main`** `a3b75bcd…`
-  - host [hle_fpslock.c:95](../../dm/host/hle_fpslock.c#L95): engine frame limit set to fps_target: Game Freak frame time of interval 2
+  - host [hle_fpslock.c:94](../../dm/host/hle_fpslock.c#L94): engine frame limit set to fps_target: Game Freak frame time of interval 2
 
 ### South Park: The Stick of Truth
 
@@ -992,7 +992,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `game`**, frame rate, blocked: one build on hand, checked: main 9f221e1afa65ba54 (1.1.0), where the row was found: Grezzo's frame governor enable and last-frame-slow bytes at a fixed address (Echoes of Wisdom). The game's own frame governor, rewritten since Link's Awakening (no least and most bytes): the game manager is a static object the frame task's code names, which a function fingerprint could find
 
 - **1.1.0 `main`** `9f221e1a…`
-  - host [hle_fpslock.c:80](../../dm/host/hle_fpslock.c#L80): engine frame limit set to fps_target: Grezzo frame governor enable
+  - host [hle_fpslock.c:79](../../dm/host/hle_fpslock.c#L79): engine frame limit set to fps_target: Grezzo frame governor enable
 
 ### The Legend of Zelda: Link's Awakening
 
@@ -1003,7 +1003,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 - **1.1.0 `main`** `909e904a…` ([patches.py:12](../../dm/games/01006BB00C6F0000/patches.py#L12))
   - cut `+0x10cd070`: physics completion task release (calls its own destructor): ldr x8,[x0] → ret (no longer destroyed; the step function rebuilds it in place every step)
-  - host [hle_fpslock.c:67](../../dm/host/hle_fpslock.c#L67): engine frame limit set to fps_target: Grezzo frame controller extra vsyncs
+  - host [hle_fpslock.c:66](../../dm/host/hle_fpslock.c#L66): engine frame limit set to fps_target: Grezzo frame controller extra vsyncs
 
 ### The Legend of Zelda: Ocarina of Time
 

@@ -37,10 +37,9 @@
 // world steps a frame; a late frame takes it there, a quick one back, no hysteresis). Target 60 writes 0, 0 (never 30: a late frame shows one vsync late instead), 30 writes 1, 1.
 // The game rewrites both itself (boost on and off, a level's own least), so the row is re-asserted at every present; the game keeps setting its present interval (follows_game)
 // And Monolith's interval: vsyncs per frame as an int32 whose 0 means the engine's native default of 2 (VSYNCS_DEFAULT2_I32)
-// And a frame interval with a mode: the game's frame interval in vsyncs (an int32 its limiter waits, its frame time multiplies and its present interval follows) beside a byte that
-// selects its 60 fps mode, whose readers halve what counts 30 fps frames; the game sets the pair itself (1 and on in play, 2 and off where it runs at 30). A cap of 30 writes 2 and
-// off, the game's own 30 fps form; 60 and no cap give the game's own pair back (vmode_tick). field = the interval, scale = the global that points to the mode byte's object,
-// deref[0] = the byte's offset in it
+// And a frame interval with a mode (the profile's fps_vmode rows, vmode_tick): the game's frame interval in vsyncs (an int32 its limiter waits, its frame time multiplies and its
+// present interval follows) beside a byte that selects its 60 fps mode, whose readers halve what counts 30 fps frames. ptr_off and field = the interval (the int32 at
+// [main + ptr_off] + field), scale = the global that points to the mode byte's object, deref[0] = the byte's offset in it
 enum { FPS_F32, VSYNCS_I32, MS_F32, FPS_I32, TICKS_U32, SECS_F32, MODE_U32, FPS_F64, MIN_VSYNCS_I32, STEPS_I32, EXTRA_VSYNCS_U8, VSYNCS_DEFAULT2_I32, VMODE_I32 };
 #define MS_MARGIN 0.5f
 static float ms_want(int fps) { return 1000.0f / (float)fps - (fps == 60 ? MS_MARGIN : 0); }
@@ -148,6 +147,17 @@ static const steps_row_t k_steps[] = DM_FPS_STEPS_ROWS;
 typedef struct { const char *module, *build; uint64_t off; uint8_t mask; } half_row_t;
 static const half_row_t k_half[] = DM_FPS_HALF_ROWS;
 #define NHALF DM_FPS_NHALF_ROWS
+// A frame interval with a mode, the profile's fps_vmode rows (dm/games/game.py; one per main build): the interval, an int32 at [main + its global] + its offset, and the mode byte
+// at [main + its global] + its offset, which the game sets only through two setters of its own, 1 and on in play and 2 and off where it runs at 30 (Xenoblade Chronicles X:
+// Definitive Edition's Switch 2 Edition). The store of each setter carries an observation gate (OBS_FPS_VMODE, the profile's patches.py OBS rows), so the host knows the pair
+// the game asked for last (vmode_gate); a row is used only where the pack has that gate. DM_FPS_VMODE_ROWS: the unit tests' own rows
+#ifndef DM_FPS_VMODE_ROWS
+#define DM_FPS_VMODE_ROWS DM_GAME_FPS_VMODE
+#define DM_FPS_NVMODE_ROWS DM_GAME_NFPS_VMODE
+#endif
+typedef struct { const char *build; uint64_t iv_ptr; uint32_t iv_off; uint32_t mode_ptr; uint16_t mode_off; } vmode_row_t;
+static const vmode_row_t k_vmode[] = DM_FPS_VMODE_ROWS;
+#define NVMODE DM_FPS_NVMODE_ROWS
 static struct { _Atomic(uint8_t *) p; uint8_t mask, ours; int nlog, refused; } g_half;
 static uint8_t *half_find(void) {
     uint8_t *p = atomic_load(&g_half.p);
@@ -491,8 +501,8 @@ static void unity_vsync_restore(const char *src) {
     uq.at = 0; uq.nlog = 0;
 }
 // The running main's engine limiters, found once: by the first present (dm_fps_lock_tick) or by the graphics layer's present cap, which may ask first (dm_fps_lock_engine, from the acquire)
-#define NROWS (NLOCKS + 8 + NSTEPS)   // target, Monolith, four Unreal rows, Unity targetFrameRate, Frostbite frame regulator, the steps rows
-static lock_t ue[4], target_lock, monolith_lock, unity_tfr, fb_reg_lock, steps[NSTEPS > 0 ? NSTEPS : 1]; static const lock_t *rows[NROWS]; static int nrow, nier, ue_missing; static uint8_t *base; static uint32_t display;
+#define NROWS (NLOCKS + 8 + NSTEPS + NVMODE)   // target, Monolith, four Unreal rows, Unity targetFrameRate, Frostbite frame regulator, the steps rows, the mode pair rows
+static lock_t ue[4], target_lock, monolith_lock, unity_tfr, fb_reg_lock, steps[NSTEPS > 0 ? NSTEPS : 1], vmodes[NVMODE > 0 ? NVMODE : 1]; static const lock_t *rows[NROWS]; static int nrow, nier, ue_missing; static uint8_t *base; static uint32_t display;
 static pthread_once_t g_found = PTHREAD_ONCE_INIT;
 static void lock_find(void) {
     for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) {
@@ -521,6 +531,15 @@ static void lock_find(void) {
             *L = (lock_t){ S->build, "framework step count", S->ptr_off, S->count, STEPS_I32, 1, S->mode, S->nderef, {S->deref[0], S->deref[1], S->deref[2]} };
             rows[nrow++] = L; base = g_mod[i].base;
         }
+        for (int k = 0; k < NVMODE; k++) if (k_vmode[k].build[0] && !strcmp(g_mod[i].build_id, k_vmode[k].build)) {   // a frame interval with a mode: only with its setters' gate
+            if (!gate_obs_present(OBS_FPS_VMODE)) {
+                LOG("[RED] main: frame interval and 60 fps mode: no gate on the game's setters in this pack (the profile's patches.py OBS rows, OBS_FPS_VMODE; Prepare again): the frame rate cap stays the game's own");
+                continue;
+            }
+            const vmode_row_t *V = &k_vmode[k]; lock_t *L = &vmodes[k];
+            *L = (lock_t){ V->build, "frame interval and 60 fps mode", V->iv_ptr, V->iv_off, VMODE_I32, 1, V->mode_ptr, 0, {V->mode_off} };
+            rows[nrow++] = L; base = g_mod[i].base;
+        }
     }
     fb_find();
     if (fb.reg_ptr) {
@@ -538,6 +557,7 @@ static int floor_only(void) { for (int r = 0; r < nrow; r++) if (!follows_game(r
 int dm_fps_lock_engine(void) { pthread_once(&g_found, lock_find); return (nrow || nier || fb.n || uq.base || sk.n || half_find()) && !floor_only(); }
 int dm_fps_lock_floor(void) { pthread_once(&g_found, lock_find); for (int r = 0; r < nrow; r++) if (follows_game(rows[r]->kind)) return 1; return half_find() != NULL; }   // the game picks its interval at or above a floor the host writes, or by the step count it writes
 static int steps_row(void) { pthread_once(&g_found, lock_find); for (int r = 0; r < nrow; r++) if (rows[r]->kind == STEPS_I32) return 1; return 0; }
+static int vmode_row(void) { pthread_once(&g_found, lock_find); for (int r = 0; r < nrow; r++) if (rows[r]->kind == VMODE_I32) return 1; return 0; }
 // The cap: DM_FPS_TARGET or the profile's fps_target at start, then whatever the front end sets while the game runs (dm_fps_target_set: the Android launcher's in-game panel,
 // DM_CTL "fps <n>"). 0 = the game's own; else 15, 20, 30, 40, 45 or 60, each applied by the limiters that can hold it (rate_ok)
 static int target_ok(int t) { return t == 0 || t == 15 || t == 20 || t == 30 || t == 40 || t == 45 || t == 60; }
@@ -799,7 +819,13 @@ static int limit_raw(void) { int l = atomic_load(&g_fps_limit); if (l < 0) l = f
 // before (a step of 4 vsyncs is not one the games' own logic uses). 0 = no limit, or no frame step. A framework's step count (a profile's fps_steps row, steps_tick) holds the limit the
 // same way: its steps a frame and its present interval are the limit's vsyncs
 static int limit_step(int l) { return l >= 60 ? 60 : l >= 30 ? 30 : l >= 20 ? 20 : 0; }
-int dm_fps_limit_step(void) { return dm_fps_state || steps_row() ? limit_step(limit_raw()) : 0; }
+// A frame interval with a mode (vmode_tick) holds a limit of 30 to 59 in the game's own 30 fps form and 60 in its own pair, so the limiter does not wait as well there; below 30
+// the form stays 30 fps and the limiter waits (0)
+int dm_fps_limit_step(void) {
+    int l = limit_raw();
+    if (dm_fps_state || steps_row()) return limit_step(l);
+    return vmode_row() && l >= 30 ? (l >= 60 ? 60 : 30) : 0;
+}
 // The frame step's cap in the state page (+0, float; 0 = the stubs run the game's own logic): the frame rate cap (fps_target, the in-game panel's cap) and the frame limit's
 // step, whichever is lower. The stubs know 30 and 60 (several compare with 30.0): a 20 fps limit writes 30 there, and hle_nvn.c fps_step_cap takes the 20 from dm_fps_limit_step
 void dm_fps_step_fold(void) {
@@ -901,25 +927,50 @@ static void half_tick(void) {
     } else if (!(cur & m)) g_half.ours = 0;   // the game cleared it itself
 }
 
-// A frame interval with a mode (VMODE_I32, above): at a cap of 30 the interval 2 and the mode off, written whenever the game set its own pair since; at 60 or no cap the pair
-// the game last set itself, given back once. A pair the game sets equal to the host's while the cap holds is not seen as its own: a cap lifted then gives back the one before
-// it, until the game sets the next (open)
-static struct { int32_t game_iv; uint8_t game_mode, ours; int nlog; } g_vm[NROWS];
+// A frame interval with a mode (VMODE_I32, above). The cap it holds is the lower of the frame rate cap and the frame limit (DM_FPS_LIMIT, the in-game panel's limit): a cap of
+// 30, or a limit below 60 (45 and 40 run at 30, as on a frame step), writes interval 2 and the mode off, the game's own 30 fps form, whenever the pair differs (the game sets its
+// own at each change of state); a cap of 60 or none gives back, once, the pair the game asked for last. That pair comes from the game's setters (vmode_gate), so one it sets
+// while the cap holds counts even when it equals the host's: a cap lifted in a menu or an event, where the game runs its own 30 fps form, leaves that form. Before the game has
+// set one, the pair in memory with no write of the host's in it is its own. A limit below 30 keeps the 30 fps form and the frame limiter waits on top (dm_fps_limit_step 0): the
+// game then runs slower than real time, as no form of its own runs below 30. Before 2026-12-04 the frame limit was not counted (the limiter alone ran the game at half speed at
+// 30) and the game's own pair was read from the values: one it set equal to the host's was not seen, and a cap lifted then gave back the pair before it
+static _Atomic int32_t g_vm_set_iv = -1; static _Atomic int g_vm_set_mode = -1; static _Atomic unsigned g_vm_sets;   // the game's last values through its setters; how many it set
+// OBS_FPS_VMODE, on the store of each setter (the game's thread, before the store): the stored register in the parameter's bits 0-4, bit 5 set for the mode byte (else the interval)
+static void vmode_gate(uint64_t *r, int param) {
+    int reg = param & 31; if (reg > 28) return;
+    int v = param & 32 ? (int)(r[reg] & 0xff) : (int)(int32_t)r[reg];
+    if (param & 32) atomic_store(&g_vm_set_mode, v); else atomic_store(&g_vm_set_iv, v);
+    if (atomic_fetch_add(&g_vm_sets, 1) < 16) LOG("main: the game sets its %s to %d (its setter, at present %llu)", param & 32 ? "60 fps mode" : "frame interval", v,
+                                                  (unsigned long long)atomic_load_explicit(&g_presents, memory_order_relaxed));
+}
+__attribute__((constructor)) static void vmode_attach(void) { gate_obs_set(OBS_FPS_VMODE, vmode_gate); }
+static int vmode_cap(int target) { int l = limit_raw(); return target == 30 || (l > 0 && l < 60) ? 30 : 0; }
+static struct { int32_t game_iv; uint8_t game_mode, ours; unsigned sets; int nlog; } g_vm[NROWS];
 static void vmode_tick(const lock_t *L, int r, int target, const char *src) {
     uint64_t iv = row_obj(L), mobj = 0; int32_t cur; uint8_t mode;
     if (!iv || !rd((uint64_t)(uintptr_t)(base + L->scale), &mobj, sizeof mobj) || !mobj || !rd(iv + L->field, &cur, sizeof cur) || !rd(mobj + L->deref[0], &mode, sizeof mode)) return;   // not made yet
     if (cur < 1 || cur > 2) return;   // not set yet
     int32_t *pi = (int32_t *)(uintptr_t)(iv + L->field); uint8_t *pm = (uint8_t *)(uintptr_t)(mobj + L->deref[0]);
-    if (g_vm[r].ours && (cur != 2 || mode)) g_vm[r].ours = 0;   // the game set its own since
-    if (!g_vm[r].ours) { g_vm[r].game_iv = cur; g_vm[r].game_mode = mode; }
-    if (target == 30) {
+    if (!g_vm[r].ours) { g_vm[r].game_iv = cur; g_vm[r].game_mode = mode; }   // no write of the host's in it: the game's own
+    unsigned sets = atomic_load(&g_vm_sets);
+    if (sets != g_vm[r].sets) {   // the game set its pair since (vmode_gate): that is its own, whatever the values
+        g_vm[r].sets = sets;
+        int32_t si = atomic_load(&g_vm_set_iv); int sm = atomic_load(&g_vm_set_mode);
+        if (si >= 1 && si <= 2) g_vm[r].game_iv = si;
+        if (sm >= 0) g_vm[r].game_mode = (uint8_t)sm;
+    }
+    if (vmode_cap(target) == 30) {
         if (cur != 2 || mode) {
             dm_guest_write_prepare(pi, sizeof *pi); __atomic_store_n(pi, 2, __ATOMIC_RELAXED); dm_guest_write_prepare(pm, 1); __atomic_store_n(pm, 0, __ATOMIC_RELAXED);
-            if (g_vm[r].nlog < 16) { g_vm[r].nlog++; LOG("main: %s: interval %d, mode %d → 2, 0: the game's own 30 fps form (%s)", L->what, cur, mode, src); }
+            if (g_vm[r].nlog < 16) { g_vm[r].nlog++; int l = limit_raw();
+                LOG("main: %s: interval %d, mode %d → 2, 0: the game's own 30 fps form (%s%s)", L->what, cur, mode, target == 30 ? src : "the frame limit",
+                    target != 30 && l < 30 ? "; below 30 the frame limiter waits as well: slower than real time" : ""); }
         }
         g_vm[r].ours = 1;
     } else if (g_vm[r].ours) {
-        dm_guest_write_prepare(pi, sizeof *pi); __atomic_store_n(pi, g_vm[r].game_iv, __ATOMIC_RELAXED); dm_guest_write_prepare(pm, 1); __atomic_store_n(pm, g_vm[r].game_mode, __ATOMIC_RELAXED);
+        if (cur != g_vm[r].game_iv || mode != g_vm[r].game_mode) {
+            dm_guest_write_prepare(pi, sizeof *pi); __atomic_store_n(pi, g_vm[r].game_iv, __ATOMIC_RELAXED); dm_guest_write_prepare(pm, 1); __atomic_store_n(pm, g_vm[r].game_mode, __ATOMIC_RELAXED);
+        }
         g_vm[r].ours = 0;
         if (g_vm[r].nlog < 16) { g_vm[r].nlog++; LOG("main: %s back to the game's own interval %d, mode %d (%s)", L->what, g_vm[r].game_iv, g_vm[r].game_mode, src); }
     }
@@ -969,7 +1020,7 @@ void dm_fps_lock_tick(void) {
     }
     for (int r = 0; r < nrow; r++) if (rows[r]->kind == STEPS_I32) steps_tick(rows[r], r, target, src);   // every frame: the frame limit counts too, without a cap
     if (sk.n) sk_tick(target, src);   // every frame: the frame limit counts too, and with no cap it gives the game its own type back
-    for (int r = 0; r < nrow; r++) if (rows[r]->kind == VMODE_I32) vmode_tick(rows[r], r, target, src);   // every frame: no cap gives the game's own pair back
+    for (int r = 0; r < nrow; r++) if (rows[r]->kind == VMODE_I32) vmode_tick(rows[r], r, target, src);   // every frame: the frame limit counts too, and with no cap it gives the game's own pair back
     if (!target) {   // no cap: the decoupling and the pin run in sead_rate, the controller's own gate
         // Without that gate in the pack (a pack the rewriter made before the profile opted in, or by a build that did not find the site) nothing else holds the pin, and the
         // controller flipped 1 <-> 2 under the host's tick: the 2x speed phases of #207 again. The floor row names the same controller, so the pin is held from here

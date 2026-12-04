@@ -371,6 +371,14 @@ if any(oid & 0xff == OBS_MTF_SKIP for _, oid, _, _ in PATCHES['OBS'].get(BUILD_I
     assert ['skip'] in profile_rows('fps_decouple'), f'{NAME} {BUILD_ID}: OBS rows for the draw flag (OBS_MTF_SKIP), but the profile has no fps_decouple skip'
     print(f'{NAME}: frame skip through the game\'s draw flag (the build\'s OBS rows, fps_decouple skip)')
 
+# ---- A frame interval with a mode (a build's OBS rows of kind OBS_FPS_VMODE in its profile's patches.py: the stores of the game's two setters) ----
+# The host takes the pair the game asks for from them (hle_fpslock.c vmode_gate) for the profile's fps_vmode row of this build: gates without that row are refused (a row without
+# the gates leaves the cap to the game, with a red line from the host)
+OBS_FPS_VMODE = 42   # dm/host/dm.h
+if any(oid & 0xff == OBS_FPS_VMODE for _, oid, _, _ in PATCHES['OBS'].get(BUILD_ID, [])):
+    assert any(r and r[0] == BUILD_ID for r in profile_rows('fps_vmode')), f'{NAME} {BUILD_ID}: OBS rows for the frame interval and mode setters (OBS_FPS_VMODE), but the profile has no fps_vmode row for this build'
+    print(f"{NAME}: the frame interval and 60 fps mode setters gated (the build's OBS rows, fps_vmode)")
+
 # ---- Unreal's NVN dynamic buffers (main: dm/tools/ue_ring.py finds the load of their copy count, without a build ID) ----
 # Each write lock moves to the next copy with no fence, and a ring of 3 can come round to a copy that queued draws still read: one more copy widens the margin (a workaround: GitHub issue #1040)
 import ue_ring

@@ -392,6 +392,14 @@ def header_one(g):
         if len(r) != 4 or not re.fullmatch(r'[a-z0-9_]+', r[0]) or not re.fullmatch(r'[0-9a-f]{32}', r[1]) or not re.fullmatch(r'0x[0-9a-fA-F]+', r[2]) or not re.fullmatch(r'0x[0-9a-fA-F]{1,2}', r[3]) or bin(int(r[3], 16)).count('1') != 1:
             sys.exit(f"{g.id}: fps_half_draw takes <module name> <build ID (32 hex)> <byte offset> <bit mask (one bit of the byte)>: {r}")
         fhd.append('{' + q(r[0]) + ', ' + q(r[1]) + f', {r[2]}, {r[3]}' + '}')
+    # fps_vmode: the game's frame interval in vsyncs and its 60 fps mode byte, which it sets itself through two setters whose stores carry observation gates (OBS_FPS_VMODE rows
+    # in the profile's patches.py); the frame rate cap and the frame limit hold 30 through the game's own 30 fps form (hle_fpslock.c vmode_tick). One row per main build:
+    # <main build ID> <interval global> <interval offset> <mode global> <mode byte offset>: the interval, an int32, at [main + global] + offset; the mode byte likewise
+    fvm = []
+    for r in g.values('fps_vmode') if g.get('fps_vmode', '') else []:
+        if len(r) != 5 or not re.fullmatch(r'[0-9a-f]{32}', r[0]) or not all(re.fullmatch(r'0x[0-9a-fA-F]+', x) for x in r[1:]) or int(r[3], 16) > 0xffffffff or int(r[4], 16) > 0xffff:
+            sys.exit(f"{g.id}: fps_vmode takes <main build ID (32 hex)> <interval global> <interval offset> <mode global> <mode byte offset>: {r}")
+        fvm.append('{' + q(r[0]) + f', {r[1]}, {r[2]}, {r[3]}, {r[4]}' + '}')
     drs = []   # the dynamic resolution controller's places, one row per main build: <main build ID> <params probe> <pick> <budget load> <preset flag> (probe.c drs_install)
     for r in g.values('drs_ctl') if g.get('drs_ctl', '') else []:
         if len(r) != 5 or not re.fullmatch(r'[0-9a-f]{32}', r[0]) or not all(re.fullmatch(r'0x[0-9a-fA-F]+', x) for x in r[1:]):
@@ -624,6 +632,7 @@ def header_one(g):
 
          '#define DM_GAME_FPS_STEPS {' + (', '.join(fst) or '{"", 0, 0, 0, 0, {0}}') + '}', f'#define DM_GAME_NFPS_STEPS {len(fst)}',
          '#define DM_GAME_FPS_HALF_DRAW {' + (', '.join(fhd) or '{"", "", 0, 0}') + '}', f'#define DM_GAME_NFPS_HALF_DRAW {len(fhd)}',
+         '#define DM_GAME_FPS_VMODE {' + (', '.join(fvm) or '{"", 0, 0, 0, 0}') + '}', f'#define DM_GAME_NFPS_VMODE {len(fvm)}',
          f'#define DM_GAME_DRS_CTL {{{", ".join(drs) or "{\"\", 0, 0, 0, 0}"}}}', f'#define DM_GAME_NDRS_CTL {len(drs)}',
          '#define DM_GAME_RENDER_CFG {' + (', '.join(rcf) or '{"", 0, 0, 0, 0, 0, {{0, 0, 0, 0}}, 0, 0, 0, 0, 0}') + '}', f'#define DM_GAME_NRENDER_CFG {len(rcf)}',
          '#define DM_GAME_RENDER_QUALITY {' + ', '.join(map(str, rq)) + '}', f'#define DM_GAME_RENDER_DEFAULT_OUT {q(aw or "1920x1080")}',

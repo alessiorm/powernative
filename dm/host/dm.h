@@ -145,7 +145,8 @@ enum { OBS_UE_MALLOC = 21,                                       // Unreal's FMa
        OBS_MTF_SKIP = 39,                                               // Mario Tennis Fever (nro0 1.1.1): the frame function's loads of its draw flag (parameter 0 the frame's start, 1 the submit; android/mtf_speed.c)
        OBS_MTF_GLYPH = 40,                                              // Mario Tennis Fever (nro0 1.1.1): the glyph upload's store that marks the dirty-rect ring consumed (android/mtf_glyph.c)
        OBS_DBFZ_RES = 41,                                               // DRAGON BALL FighterZ (main 1.33): Unreal's r.SetRes just parsed, the window size about to be compared (android/dbfz_aspect.c)
-       OBS_MAX = 42 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
+       OBS_FPS_VMODE = 42,                                              // a game's frame interval and 60 fps mode setters, at each one's store: the stored register in the parameter bits 0-4, bit 5 for the mode byte (hle_fpslock.c vmode_gate)
+       OBS_MAX = 43 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
 // A gate number's bits from 8 up are a parameter for its callback (OBS_REGION_GOT: the register that holds the address). Callbacks read the registers; a write to x0–x29 takes
 // effect when the gate returns (entry.S restores them from the frame), which OBS_STDALLOC_INIT and OBS_UE_REGION do
 void gate_obs_set(int id, void (*fn)(uint64_t *regs, int param));
