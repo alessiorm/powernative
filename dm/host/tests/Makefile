@@ -18,7 +18,9 @@ WEAK_HOST = -Wl,-U,_vka_swap_rb
 BIGSTACK = ../hle_bigstack.c t_bigstack_stub.c
 $(addprefix $(B)/,t_server_environment t_mii t_swkbd t_font_work t_shared_font t_nfc t_language t_account t_hid t_hid_tsan): $(BIGSTACK)
 
+run: $(B)/t_err_code
 run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture $(B)/t_oe $(B)/t_fs $(B)/t_fs_commit_list $(B)/t_thread_leak $(B)/t_fs_case $(B)/t_audio $(B)/t_output_stream $(B)/t_opus_hw $(B)/t_audio_spsc $(B)/t_swkbd $(B)/t_altstack $(B)/t_condvar $(B)/t_condvar_old $(B)/t_pollwait $(B)/t_pause $(B)/t_pctl $(B)/t_sf $(B)/t_time $(B)/t_shared_font $(B)/t_vorbis $(B)/t_vorbis_divides $(B)/t_hid $(B)/t_haptics $(B)/t_haptics_apple $(B)/t_cheats $(B)/t_pad_hid
+	$(B)/t_err_code
 	$(B)/t_language
 	$(B)/t_heap_size
 	$(B)/t_touch
@@ -815,3 +817,6 @@ $(B)/t_pkp_aspect: t_pkp_aspect.c ../android/pkp_aspect.c ../android/pkp_ui43.c 
 run: $(B)/t_android_pkp_ui43
 $(B)/t_android_pkp_ui43: t_android_pkp_ui43.c ../android/pkp_ui43.c ../android/pkp_ui43.h | $(B)
 	$(CLANG) -O1 -g -Wall -Wno-unused-function -o $@ t_android_pkp_ui43.c -lm
+
+$(B)/t_err_code: t_err_code.c ../err_code.h | $(B)
+	$(CLANG) -O1 -Wall -Werror -o $@ $<

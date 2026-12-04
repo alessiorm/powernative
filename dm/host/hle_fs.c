@@ -796,14 +796,14 @@ int dm_account_save_dir(const void *uid, const char *base, char *out, size_t cap
 #define SAVE_FALLBACK_SIZE    ((int64_t)(256 << 20))
 #define SAVE_FALLBACK_JOURNAL ((int64_t)(16 << 20))
 #define SAVE_EXT_UNIT         ((int64_t)(1 << 20))   // nn::fs::SaveDataExtensionUnitSize (1 MiB)
-static int read_control_sizes(off_t off, int64_t sizes[2]) {
+int dm_control_read(off_t off, void *data, size_t size) {
     const char *path = getenv("DM_CONTROL_NACP");
     if (path && *path) {
         int fd = open(path, O_RDONLY | O_CLOEXEC);
         if (fd < 0) return -1;
-        ssize_t n = pread(fd, sizes, 2 * sizeof *sizes, off);
+        ssize_t n = pread(fd, data, size, off);
         close(fd);
-        return n == 2 * sizeof *sizes ? 0 : -1;
+        return n >= 0 && (size_t)n == size ? 0 : -1;
     }
     const char *rom = getenv("DM_ROMFS");
     if (!rom || !*rom || nup_is_spec(rom)) return -1;
@@ -818,16 +818,16 @@ static int read_control_sizes(off_t off, int64_t sizes[2]) {
         snprintf(file, sizeof file, "%s%scontrol.nacp", dir, i ? "control/" : "");
         int fd = open(file, O_RDONLY | O_CLOEXEC);
         if (fd < 0) continue;
-        ssize_t n = pread(fd, sizes, 2 * sizeof *sizes, off);
+        ssize_t n = pread(fd, data, size, off);
         close(fd);
-        if (n == 2 * sizeof *sizes) return 0;
+        if (n >= 0 && (size_t)n == size) return 0;
     }
     return -1;
 }
 
 static int nacp_size_pair(off_t off, int64_t *size, int64_t *journal) {
     int64_t values[2];
-    if (read_control_sizes(off, values) || values[0] <= 0 || values[1] < 0) return -1;
+    if (dm_control_read(off, values, sizeof values) || values[0] <= 0 || values[1] < 0) return -1;
     *size = values[0];
     *journal = values[1];
     return 0;

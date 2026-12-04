@@ -10,6 +10,8 @@ typedef struct { const char *name; void *fn; } hle_ent;
     PLAT_TABLE(swhle) static const hle_ent hle_ent_##cname = {mangled, (void *)cname}; \
     static ret cname(__VA_ARGS__)
 
+int dm_control_read(off_t off, void *data, size_t size);   // Read a field of the active control.nacp
+
 typedef uint32_t Result;   // nn::Result: w0, 0 = success
 #define RES_OK 0u
 #define RES_FAIL 0x2A2u      // Generic failure (cut features such as networking uniformly return this)

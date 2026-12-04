@@ -1728,3 +1728,10 @@ The same fallback maps the sideways face-button positions into upright Joy-Con p
 - **Cause:** the co-op adapter passed the guest structure unchanged. The portable co-op module resolves an automatic ID only after being given a program ID. Its scan filter also matches BSSID when asked.
 - **Fix:** substitute the running program ID in copies of the guest's create and scan structs. Clear the BSSID bit for public Scan. The pinned co-op module already preserves pre-create advertisement and policy.
 - **Found on:** Animal Crossing: New Horizons upstream. Android validation checks the public filter and the optional co-op host using the pinned dependency on loopback.
+
+### Upgrade and application error codes in the Android log
+
+- **Symptom:** an outdated Switch 2 upgrade add-on can bring up an error without its Horizon code, and application errors can omit the publisher's error category in the Android log.
+- **Cause:** the error HLE had no upgrade-version overload, and its application error handler logged only the name of the SDK call.
+- **Fix:** register the upgrade-specific applet hook for 2162-0102. For valid version-2 application error arguments, read the code number and combine it with the printable category declared in the active control NACP. Otherwise log the number by itself when the argument layout is known.
+- **Found on:** [Super Mario Bros. Wonder: Nintendo Switch 2 Edition](../../dm/games/040015100B514001/README.md) for the upgrade error upstream. A synthetic formatter fixture checks the category boundaries.

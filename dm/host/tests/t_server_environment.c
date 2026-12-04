@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 static int unexpected, checks, failed, enters, leaves;
+int dm_control_read(off_t off, void *data, size_t size) { (void)off; (void)data; (void)size; return -1; }
 void hle_bind_system_event(void *ev, int autoclear) { (void)ev; (void)autoclear; unexpected++; }
 void dm_applet_enter(const char *name) { if (strcmp(name, "error")) unexpected++; enters++; }
 void dm_applet_leave(void) { leaves++; }
