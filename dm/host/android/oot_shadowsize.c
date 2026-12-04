@@ -13,10 +13,15 @@
 #include <string.h>
 
 #define OOT_SS_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
-enum { SS_W = 0x1b58, SS_H = 0x1b78, SS_CASC = 0x1d98, SS_NSEEN = 8 };
+enum { SS_W = 0x1b58, SS_H = 0x1b78, SS_CASC = 0x1d98, SS_CUBE_W = 0x2098, SS_CUBE_PAR = 0x20f8, SS_CUBE_SHP = 0x21b8, SS_NSEEN = 8 };
+// DM_OOT_CUBE_PARALLEL=<n>, DM_OOT_CUBE_SHAPES=<n> (2026-12-05, start switches, only fewer than the game's): cube_map_parallel_update_num (+0x20f8) and cubema_max_shae_num
+// (+0x21b8, the game's own spelling hash). One reader, the environment cube map manager's setup main+0xc3e630 (called by main+0x9aa980 from the pipeline build at main+0xc5d01c,
+// after this gate): its init main+0xc3e790 makes parallel * 6 face renderers (0x600 each) and parallel * 12 views, and shape lists of max_shape entries. The host cannot
+// leave the cube pass out (its 128x128 targets are transient and overwritten every frame: pass every 8c9918f14dc7b061 ran 32 of 32), so fewer cube maps a frame or fewer
+// shapes in them is the game's own way to the ~214 draws a frame it costs. Open: what the game does when more shapes come than the list holds (picture check).
 // DM_OOT_SHADOW_CASCADES=<1..3> (2026-12-04): depth_shadow_cascade_num_0 at +0x1d98 (u32, data 3), read in the pipeline build main+0x9adbb4 / +0x9add84 and clamped there to
 // [1, slices] (REA-SCHATTEN-2026-12-04.md); fewer cascades = fewer shadow passes and draws, the far bound 3000 stays on the last one. Unset gives the game's value back.
-typedef struct { uint64_t cfg; uint32_t w, h, c; } ss_seen_t;
+typedef struct { uint64_t cfg; uint32_t w, h, c, cp, cs; } ss_seen_t;
 static ss_seen_t g_seen[SS_NSEEN];
 static unsigned g_seen_next, g_logged;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -37,6 +42,8 @@ static uint32_t ss_casc(void) {   // 0: off
     return v >= 1 && v <= 3 ? (uint32_t)v : 0;
 }
 
+static uint32_t ss_u(const char *k) { const char *e = getenv(k); long v = e && *e ? strtol(e, NULL, 0) : 0; return v >= 1 && v <= 65535 ? (uint32_t)v : 0; }   // 0: off
+
 static void oot_shadowsize_gate(uint64_t *r, int param) {
     int reg = param & 31;
     if (reg > 28) return;
@@ -48,15 +55,18 @@ static void oot_shadowsize_gate(uint64_t *r, int param) {
     uint64_t cfg = r[reg];
     if (g_build_ok && cfg && !(cfg & 7)) {
         uint32_t *w = (uint32_t *)(uintptr_t)(cfg + SS_W), *h = (uint32_t *)(uintptr_t)(cfg + SS_H), *c = (uint32_t *)(uintptr_t)(cfg + SS_CASC), n = ss_size(), nc = ss_casc();
+        uint32_t *cp = (uint32_t *)(uintptr_t)(cfg + SS_CUBE_PAR), *cs = (uint32_t *)(uintptr_t)(cfg + SS_CUBE_SHP), np = ss_u("DM_OOT_CUBE_PARALLEL"), ns = ss_u("DM_OOT_CUBE_SHAPES");
         ss_seen_t *s = NULL;
         for (unsigned i = 0; i < SS_NSEEN; i++) if (g_seen[i].cfg == cfg) s = &g_seen[i];
-        if (n || nc) {
-            if (!s) { s = &g_seen[g_seen_next++ % SS_NSEEN]; s->cfg = cfg; s->w = *w; s->h = *h; s->c = *c; }
+        if (n || nc || np || ns) {
+            if (!s) { s = &g_seen[g_seen_next++ % SS_NSEEN]; s->cfg = cfg; s->w = *w; s->h = *h; s->c = *c; s->cp = *cp; s->cs = *cs; }
             if (n) { *w = n; if (*h != 0xffffffffu) *h = n; } else { *w = s->w; *h = s->h; }   // -1 stays: the game takes the width
             *c = nc && nc < s->c ? nc : s->c;   // only fewer than the game's
-        } else if (s) { *w = s->w; *h = s->h; *c = s->c; s->cfg = 0; }
-        if (g_logged < 6) { g_logged++; LOG("oot shadow size: DM_OOT_SHADOW_SIZE=%u, depth_shadow_tex %ux%d (game's %ux%d); DM_OOT_SHADOW_CASCADES=%u, cascades %u (game's %u)", n, *w, (int)*h,
-                                             s ? s->w : *w, s ? (int)s->h : (int)*h, nc, *c, s ? s->c : *c); }
+            *cp = np && np < s->cp ? np : s->cp; *cs = ns && ns < s->cs ? ns : s->cs;
+        } else if (s) { *w = s->w; *h = s->h; *c = s->c; *cp = s->cp; *cs = s->cs; s->cfg = 0; }
+        if (g_logged < 6) { g_logged++; LOG("oot shadow size: DM_OOT_SHADOW_SIZE=%u, depth_shadow_tex %ux%d (game's %ux%d); DM_OOT_SHADOW_CASCADES=%u, cascades %u (game's %u); cube maps: width %u, parallel %u (game's %u), shapes %u (game's %u)", n, *w, (int)*h,
+                                             s ? s->w : *w, s ? (int)s->h : (int)*h, nc, *c, s ? s->c : *c,
+                                             *(uint32_t *)(uintptr_t)(cfg + SS_CUBE_W), *cp, s ? s->cp : *cp, *cs, s ? s->cs : *cs); }
     }
     pthread_mutex_unlock(&g_lock);
 }
