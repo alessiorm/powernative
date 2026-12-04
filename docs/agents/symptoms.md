@@ -90,6 +90,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - An Android pack retains a rewrite key and code but has no fixups or gate table. → [Incomplete rewritten modules were reused](../reference/packing.md#incomplete-rewritten-modules-were-reused)
 - A second Prepare request can arrive while a different game is still preparing. An interrupted or unresponsive step can keep the next game waiting. → [Prepare requests arriving during another job](../reference/packing.md#prepare-requests-arriving-during-another-job)
 - If a phone reaches critical heat while Prepare rewrites code, a later cooldown can send the same module back to the start. → [Critical heat interrupted the code rewrite](../reference/packing.md#critical-heat-interrupted-the-code-rewrite)
+- Android desktop packing reports a program ID mismatch when a dump contains a Switch base and a complete Switch 2 update. → [A complete Switch 2 update is rejected against its Switch base](../reference/packing.md#a-complete-switch-2-update-is-rejected-against-its-switch-base)
 
 ## Rewriter
 

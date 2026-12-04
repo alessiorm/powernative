@@ -60,6 +60,20 @@ class Scan(Base):
     def test_layout(self):
         self.assertEqual(pack_dump.scan(self.dump), (TID, {VER: self.dump / f'updates/{VER}'}, {TID + 0x1001: self.dump / 'dlc/040074a01bf13001/0/romfs'}))
 
+    def test_complete_switch_2_update_selects_its_program(self):
+        base = 0x0100000012340000
+        edition = base + (3 << 56)
+        (self.dump / 'base/exefs/main.npdm').write_bytes(npdm(base))
+        update = self.dump / f'updates/{VER}'
+        (update / 'exefs/main.npdm').write_bytes(npdm(edition))
+        vers = {VER: update}
+        self.assertEqual(pack_dump.selected_program(self.dump, base, vers, VER),
+                         (edition, update / 'exefs', update / 'romfs'))
+        self.assertEqual(pack_dump.selected_program(self.dump, base, vers, 0)[0], base)
+        shutil.rmtree(update / 'romfs')
+        with self.assertRaisesRegex(pack_dump.Error, 'complete Switch 2 update'):
+            pack_dump.selected_program(self.dump, base, vers, VER)
+
     def test_base_alone(self):
         d = self.dump.parent / 'alone'; version(d / 'base')
         self.assertEqual(pack_dump.scan(d), (TID, {}, {}))

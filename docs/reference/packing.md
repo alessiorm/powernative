@@ -666,3 +666,10 @@ The APK build also runs `nxPackToolsCheck` on the generated `tools.zip` before s
 - **Cause:** The service interrupted the embedded Python interpreter on a thermal pause. A partially rewritten module cannot be resumed from disk.
 - **Fix:** The Android rewriter waits at a checkpoint and acknowledges the thermal hold. Prepare releases its wake lock after acknowledgement and resumes the same interpreter when the thermal policy clears. If the rewrite does not acknowledge the hold within 15 seconds, Prepare interrupts it and retries the step after cooldown.
 - **Found on:** [Peanuts Prepare thermal recovery](https://github.com/igawa6/peanuts-native/commit/6f030f5).
+
+### A complete Switch 2 update is rejected against its Switch base
+
+- **Symptom:** Android desktop packing reports a program ID mismatch when a dump contains a Switch base and a complete Switch 2 update.
+- **Cause:** the packer chose the base profile before reading the selected update's own NPDM. The program and its add-on content have separate identities.
+- **Fix:** read the selected program before loading its profile. Accept the Switch 2 counterpart when the update provides both code and RomFS. Keep the existing DLC indices and reject unrelated programs or incomplete cross-edition updates. IoStore shader probing opens only the adjacent TOCs, and the Oodle worker discards failed streams and preserves its diagnostics.
+- **Found on:** Red Dead Redemption: Nintendo Switch 2 Edition upstream. The Android selection and upgrade DLC are covered with synthetic fixtures.

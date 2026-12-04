@@ -161,7 +161,9 @@ class _File(io.RawIOBase):
         self.pos += len(data)
         return data
     def readinto(self, buffer):
+        self._checkClosed()
         size = min(len(buffer), max(0, self.length - self.pos))
+        if not size: return 0
         data = _nup.pread(self.fd, size, self.start + self.pos)
         buffer[:len(data)] = data; self.pos += len(data)
         return len(data)
