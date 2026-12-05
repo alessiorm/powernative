@@ -1593,14 +1593,18 @@ static int ctl_handle_ok(NVNcommandHandle h) {
 // submitted yet, so it returns (on the console too: Unity does not submit between events, and a wait that held would stop the game) and the block's 16-byte fence-only recording
 // became the head of a 504-byte SET_RT. The records that fit run and the piece ends at the first that does not, where the GPU would run part of it (docs/reference/nvn-objects.md,
 // "A called recording recorded over before its caller is submitted")
-static int nvn_piece_record(const void *list, uint64_t v, const uint8_t *p, const uint8_t *pe, op_hdr *h) {
-    if (p >= pe) return 0;
-    memcpy(h, p, sizeof *h);
-    if (h->size >= 8 && !(h->size & 7) && h->size <= (size_t)(pe - p)) return 1;
+__attribute__((noinline)) static void piece_misfit(const void *list, uint64_t v, const uint8_t *p, const uint8_t *pe, const op_hdr *h) {
     static _Atomic uint64_t n; uint64_t k = atomic_fetch_add(&n, 1) + 1;
     if (k <= 8 || k % 1000 == 0)
         LOG("[RED] NVN command list %p: record {op %u, size %u} at %p, %zu bytes into its piece of %zu at %p, does not fit: the piece was recorded over after it was called; the rest of the piece is skipped (%llu so far)",
             list, h->op, h->size, (const void *)p, (size_t)(p - ctl_addr(v)), (size_t)(pe - ctl_addr(v)), (const void *)ctl_addr(v), (unsigned long long)k);
+}
+// Inlined: the submit's rec_linear asks it once per record (the red line is out of line)
+static inline __attribute__((always_inline)) int nvn_piece_record(const void *list, uint64_t v, const uint8_t *p, const uint8_t *pe, op_hdr *h) {
+    if (p >= pe) return 0;
+    memcpy(h, p, sizeof *h);
+    if (h->size >= 8 && !(h->size & 7) && h->size <= (size_t)(pe - p)) return 1;
+    piece_misfit(list, v, p, pe, h);
     return 0;
 }
 // CallCommands: the called recording's pieces join the caller's list (its records run in place at submit: what its command memory holds then, nvn_piece_record; its control
@@ -1635,25 +1639,31 @@ NVN(nvnCommandBufferCopyCommands, void, NVNcommandBuffer *c, int n, const NVNcom
 static size_t rec_expand(const uint8_t *rec_, uint8_t *out);
 // A block of canonical records the host builds from control lists (rec_linear): grows by doubling
 typedef struct { uint8_t *buf; size_t n, cap; } rec_blk;
-static uint8_t *rec_room(rec_blk *b, size_t m) {
-    if (b->n + m > b->cap) {
-        size_t cap = b->cap ? b->cap : 4096; while (cap < b->n + m) cap *= 2;
-        uint8_t *nb = realloc(b->buf, cap); if (!nb) die("NVN command list: out of memory for a linear copy");
-        b->buf = nb; b->cap = cap;
-    }
-    uint8_t *p = b->buf + b->n; b->n += m; return p;
+__attribute__((noinline)) static void rec_grow(rec_blk *b, size_t m) {
+    size_t cap = b->cap ? b->cap : 4096; while (cap < b->n + m) cap *= 2;
+    uint8_t *nb = realloc(b->buf, cap); if (!nb) die("NVN command list: out of memory for a linear copy");
+    b->buf = nb; b->cap = cap;
 }
+// Room for m more bytes at the block's end: rec_room takes them, rec_free_room leaves them free
+static inline __attribute__((always_inline)) uint8_t *rec_free_room(rec_blk *b, size_t m) { if (b->n + m > b->cap) rec_grow(b, m); return b->buf + b->n; }
+static inline __attribute__((always_inline)) uint8_t *rec_room(rec_blk *b, size_t m) { uint8_t *p = rec_free_room(b, m); b->n += m; return p; }
 // A recording's records in order, appended to b and ending in OP_END: compact records expanded (rec_expand), the called lists' pieces already in the list (CallCommands).
 // The one place a control list becomes the canonical stream the replay, the capture and the replay walkers read (nvnQueueSubmitCommands). A piece runs what its command memory
-// holds at submit: the records that fit in it (nvn_piece_record)
+// holds at submit: the records that fit in it (nvn_piece_record).
+// The game's submitting thread runs this for every record it submits (Xenoblade Chronicles X: about 21,000 records, 12,700 of them compact, 500 KB of command memory, a frame),
+// so a record costs few steps: a run of records that stay as they are is copied with one memcpy, and a compact record expands straight into the block (0.52 ms of CPU a frame
+// there instead of 0.68 when each record went through a buffer; docs/reference/frame-rate.md, "Compact records expanded record by record on the game's thread at submit")
 static void rec_linear(rec_blk *b, uint64_t handle) {
     ctl_iter it = { (const uint8_t *)(uintptr_t)handle, 0 }; uint64_t v; op_hdr h;
     while (ctl_next(&it, &v)) {
-        size_t k = ctl_chunk_bytes(v);
-        for (const uint8_t *p = ctl_addr(v), *pe = p + k; nvn_piece_record((const void *)(uintptr_t)handle, v, p, pe, &h); ) {
-            uint8_t x[REC_EXPAND_MAX] __attribute__((aligned(8))); const uint8_t *src = p; size_t m = h.size;
-            if (rec_compact(h.op)) { m = rec_expand(p, x); src = x; }
-            memcpy(rec_room(b, m), src, m); p += h.size;
+        const uint8_t *p = ctl_addr(v), *pe = p + ctl_chunk_bytes(v), *run = p;   // [run, p): records not copied yet
+        for (;;) {
+            int ok = nvn_piece_record((const void *)(uintptr_t)handle, v, p, pe, &h);
+            if (ok && !rec_compact(h.op)) { p += h.size; continue; }
+            if (p > run) memcpy(rec_room(b, (size_t)(p - run)), run, (size_t)(p - run));
+            if (!ok) break;
+            b->n += rec_expand(p, rec_free_room(b, REC_EXPAND_MAX));
+            p += h.size; run = p;
         }
     }
     put_hdr(rec_room(b, 8), OP_END, 8);
@@ -2252,8 +2262,11 @@ void dm_gfx_suspend(int on) {
 // The game's handles are control lists (nvn_obj.h ctl_e) whose pieces hold compact records: each is walked once here, at submit, into one host block of canonical records (rec_linear),
 // and the replay, the capture and their look-aheads read those lists, each ending in OP_END, never a JUMP or a CALL. What the replay runs is what command memory holds at submit,
 // as upstream's queue snapshots it (nvn_queue.inc nq_flatten). The block is the backend's to free once it has replayed it (mtl_sub_keep: the Vulkan replay worker replays after the
-// game goes on); a backend that replays within mtl_sub_commit leaves it to be freed here
+// game goes on); a backend that replays within mtl_sub_commit leaves it to be freed here.
+// The block starts at the size recent submissions took (g_rec_hint: the largest, falling by a sixteenth per submission when they shrink), so a submission like the last one fills
+// it without growing it: grown from 4 KB by doubling, Xenoblade Chronicles X's 700 KB took 9 reallocs a frame
 __attribute__((weak)) int mtl_sub_keep(void *block) { (void)block; return 0; }
+static size_t g_rec_hint;   // (under g_sub_mu)
 NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h) {
     dm_host_mutex_lock(&g_sub_mu);
     dm_host_work++; mtl_prepare(); dm_host_work--;
@@ -2261,11 +2274,13 @@ NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h)
     uint64_t t0 = now_ns(), c0 = plat_clock_ns(CLOCK_THREAD_CPUTIME_ID), i0, y0, s0 = thr_sys_ns(); thr_counts(&i0, &y0);
     rec_blk blk = {0}; uint64_t lh_[16], *lh = n <= 16 ? lh_ : malloc(sizeof *lh * (size_t)n);
     if (!lh) die("NVN submit: out of memory for %d handles", n);
+    if (g_rec_hint && (blk.buf = malloc(g_rec_hint))) blk.cap = g_rec_hint;
     for (int i = 0; i < n; i++) {   // offsets first: the block moves while it grows
         if (!h[i]) { lh[i] = UINT64_MAX; continue; }
         if (h[i] & 7 || h[i] >= CTL_ADDR_LIMIT) { static int red; if (red++ < 8) LOG("[RED] QueueSubmitCommands: handle %#llx is no command list, not run", (unsigned long long)h[i]); lh[i] = UINT64_MAX; continue; }
         lh[i] = blk.n; rec_linear(&blk, h[i]);
     }
+    { size_t want = (blk.n + blk.n / 8 + 4095) & ~(size_t)4095; g_rec_hint = want > g_rec_hint ? want : g_rec_hint - g_rec_hint / 16; }
     for (int i = 0; i < n; i++) lh[i] = lh[i] == UINT64_MAX ? 0 : (uint64_t)(uintptr_t)(blk.buf + lh[i]);
     ((queue_t *)q)->submits++;
     mtl_queue_activate(((const queue_t *)q)->serial);
