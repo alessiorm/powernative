@@ -108,15 +108,21 @@ void vka_perf_thread(int nice) {
 // Since 2026-11-05 the period is the game's shortest (vka_dev.c vka_floor_period_ns: 16.7 ms unless the game asked for less, or DM_VK_GPU_FLOOR_PERIOD), not the current
 // one capped at 33.3 ms: at 30 fps a frame the controller could only take back to 60 fps once it fits in a vsync. Unset (-1), DM_VK_ADPF_SPAN is 100 when this session
 // is the GPU clock floor (vka_floor_adpf) and 0 otherwise: with the queue hint or KGSL the reports go against the present period with the frame's GPU time. With
-// DM_VK_ADPF_SPAN_ANY=1 (live, default 0; Game settings > Keep GPU clock up) it is 100 whenever any GPU clock floor is on (vka_floor_on: VK_QCOM_queue_perf_hint,
-// the KGSL constraint or this session), and 0 with DM_VK_GPU_FLOOR=0 either way (vkpace_span_pct, vka_pace.h). PR 472 made that the default on 2026-11-18; since 2026-11-21 it
+// DM_VK_ADPF_SPAN_ANY=1 (live, default 0; Game settings > Keep GPU clock up) it is 100 whenever a GPU clock floor is on (vka_floor_on: VK_QCOM_queue_perf_hint,
+// the KGSL constraint or this session) but the KGSL one on a host-DCVS kernel (below), and 0 with DM_VK_GPU_FLOOR=0 either way (vkpace_span_pct, vka_pace.h). PR 472 made that the default on 2026-11-18; since 2026-11-21 it
 // is opt-in again, because it keeps the GPU clock higher in menus and idle scenes for every game (572 -> 986 MHz in a menu on the Odin 3): more heat and power. On a host-DCVS Adreno (830, System Driver v800.72)
 // the system caps the GPU from userspace (kgsl-3d0 max_pwrlevel: level 5, 734 MHz, a few seconds after launch, with or without this session) and moves that cap with these
 // reports: 0.3 ms of GPU time against 16.7 ms in a menu walked it down to 389-525 MHz in 5 of 6 runs, and when the game's frames began there it took 39 ms of GPU time, the
 // controller went to 20 fps, and 39 against the new 50 ms target read as on target, so the cap never rose (OoT, 1 run of 6 stuck at 734 MHz for good). The floor itself
 // held: KGSL's "highest" is the cap. Against the shortest period the same frame reads 2-3 times over target (docs/reference/frame-rate.md "The GPU stays at a low clock
 // after a menu: the system's cap, moved by the ADPF reports")
-static int span_pct(void) { int vka_floor_on(void), vka_floor_adpf(void); return vkpace_span_pct(VKA_ENV("DM_VK_ADPF_SPAN", -1), VKA_ENV("DM_VK_ADPF_SPAN_ANY", 0), vka_floor_on(), vka_floor_adpf()); }
+// Not with the KGSL floor on a host-DCVS kernel (vka_floor_kgsl_host): there DM_VK_ADPF_SPAN_ANY=1 is the floor itself (vka_dev.c floor_def, off by default there),
+// and the reports stay the present period's. With the span reports as well the CPU side of a game near its period ran slower: the span (recording start to GPU end)
+// leaves out the game's own CPU work, so with the GPU at its highest clock it read under the target while the frames came late, and the session took that as slack.
+// Xenoblade Chronicles X's Switch 2 Edition without its cap (Adreno 830, Turnip V39, 832 MHz): 57.8 fps with the present period's reports, 51.5-51.9 with the span
+// reports (span p50 15.9-16.1 ms against 16.7), the replay's recording 8.7 -> 10.2-10.5 ms a frame at the same GPU time (docs/reference/frame-rate.md "A GPU clock
+// floor that holds the highest clock in every game")
+static int span_pct(void) { int vka_floor_on(void), vka_floor_adpf(void), vka_floor_kgsl_host(void); return vkpace_span_pct(VKA_ENV("DM_VK_ADPF_SPAN", -1), VKA_ENV("DM_VK_ADPF_SPAN_ANY", 0), vka_floor_on(), vka_floor_adpf(), vka_floor_kgsl_host()); }
 static int64_t span_target(double period_s, int pct) { (void)period_s; int64_t vka_floor_period_ns(void); return vka_floor_period_ns() * pct / 100; }
 uint64_t vka_floor_span_of(uint64_t f); uint64_t vka_frame_start_ns(uint64_t f); uint64_t now_ns(void);
 static void pace_tick(double period_s);
