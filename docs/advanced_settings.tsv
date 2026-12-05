@@ -643,6 +643,7 @@ DM_VK_GUEST_KEEP	developer	Diagnostics			text			both
 DM_VK_GUEST_LOG	developer	Diagnostics			text			both							
 DM_VK_GUEST_SPLIT	developer	Diagnostics			text			both							
 DM_VK_GW_SORT_KEEP	developer	Graphics			text			both							
+DM_VK_HALF_BCAST	developer	Graphics			text		1 (half-subgroup shuffles to broadcast+select) with Turnip, 0 with other drivers	both							
 DM_VK_HANG_EXIT	developer	Graphics			text			both							
 DM_VK_HANG_S	developer	Graphics			text			both							
 DM_VK_HOOKDIR	developer	Diagnostics			text			both							

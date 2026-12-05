@@ -65,6 +65,82 @@ static int validate(const uint32_t *w, size_t n, const char *tag) {
     return r == 0;
 }
 static int count_op(const uint32_t *w, size_t n, uint32_t op) { int k = 0; for (size_t i = 5; i < n; i += w[i] >> 16) { if (!(w[i] >> 16)) break; k += (w[i] & 0xffff) == op; } return k; }
+// A lockstep run of one subgroup of sg lanes, lanes 0 .. nact - 1 active, of a straight-line compute module made of the operations the half-subgroup fixtures and their
+// rewrites use: SubgroupLocalInvocationId reads as the lane, each store through an access chain into the storage buffer sets out[last index] (odef[] 1 when the value
+// stored is defined). A shuffle or a broadcast of an inactive lane, or of one past the subgroup, is undefined, as Vulkan has it; an OpSelect is undefined only when
+// the operand it picks is. → 0 on an operation it does not know
+static int hb_run(const uint32_t *w, size_t n, unsigned sg, unsigned nact, uint32_t *out, uint8_t *odef, unsigned nout) {
+    enum { L = 128 };
+    uint32_t bound = w[3];
+    uint32_t *v = calloc((size_t)bound * L, 4); uint8_t *d = calloc((size_t)bound * L, 1), *lanev = calloc(bound, 1);
+    int ok = v && d && lanev;
+    memset(odef, 0, nout);
+    size_t i = 5;
+    for (; ok && i < n && (w[i] & 0xffff) != 54 /*OpFunction*/; i += w[i] >> 16) {
+        uint32_t op = w[i] & 0xffff;
+        if (op == 71 /*OpDecorate*/ && w[i + 2] == 11 && w[i + 3] == 41 /*BuiltIn SubgroupLocalInvocationId*/) lanev[w[i + 1]] = 1;
+        if (op == 43 /*OpConstant*/) for (unsigned l = 0; l < L; l++) { v[w[i + 2] * L + l] = w[i + 3]; d[w[i + 2] * L + l] = 1; }
+    }
+    for (; ok && i < n; i += w[i] >> 16) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16, r = len > 2 ? w[i + 2] : 0;
+        if (op == 54 || op == 248 /*OpLabel*/ || op == 253 /*OpReturn*/ || op == 56 /*OpFunctionEnd*/) continue;
+        for (unsigned l = 0; l < nact && ok; l++) {
+#define HV(id) v[(size_t)(id) * L + l]
+#define HD(id) d[(size_t)(id) * L + l]
+            switch (op) {
+            case 61: /*OpLoad*/ ok = lanev[w[i + 3]]; HV(r) = l; HD(r) = 1; break;
+            case 62: /*OpStore*/ if (HD(w[i + 1]) && HV(w[i + 1]) < nout) { out[HV(w[i + 1])] = HV(w[i + 2]); odef[HV(w[i + 1])] = HD(w[i + 2]); } break;
+            case 65: /*OpAccessChain*/ HV(r) = HV(w[i + len - 1]); HD(r) = HD(w[i + len - 1]); break;
+            case 124: /*OpBitcast*/ HV(r) = HV(w[i + 3]); HD(r) = HD(w[i + 3]); break;
+            case 112: /*OpConvertUToF*/ { float f = (float)HV(w[i + 3]); memcpy(&HV(r), &f, 4); HD(r) = HD(w[i + 3]); break; }
+            case 128: case 132: case 194: case 197: case 198: case 199: case 170: case 176: {
+                uint32_t a = HV(w[i + 3]), b = HV(w[i + 4]);
+                HV(r) = op == 128 ? a + b : op == 132 ? a * b : op == 194 ? a >> b : op == 197 ? (a | b) : op == 198 ? (a ^ b) : op == 199 ? (a & b) : op == 170 ? a == b : a < b;
+                HD(r) = HD(w[i + 3]) && HD(w[i + 4]);
+                break;
+            }
+            case 169: /*OpSelect*/ { uint32_t pick = HV(w[i + 3]) ? w[i + 4] : w[i + 5]; HV(r) = HV(pick); HD(r) = HD(w[i + 3]) && HD(pick); break; }
+            case 345: case 337: { /*OpGroupNonUniformShuffle, OpGroupNonUniformBroadcast*/
+                uint32_t src = HV(w[i + 5]), val = w[i + 4];
+                HD(r) = HD(w[i + 5]) && src < sg && src < nact && d[(size_t)val * L + src];
+                HV(r) = HD(r) ? v[(size_t)val * L + src] : 0;
+                break;
+            }
+            default: ok = 0; printf("  hb_run: operation %u not known\n", op);
+            }
+#undef HV
+#undef HD
+        }
+    }
+    free(v); free(d); free(lanev);
+    return ok;
+}
+// out of the rewritten module against out of the original, for each active lane's five outputs: a value the original defines is the same in the rewrite
+static int hb_same(const uint32_t *a, size_t an, const uint32_t *b, size_t bn, unsigned sg, unsigned nact, int *compared) {
+    uint32_t oa[128 * 5], ob[128 * 5]; uint8_t da[128 * 5], db[128 * 5];
+    if (!hb_run(a, an, sg, nact, oa, da, 128 * 5) || !hb_run(b, bn, sg, nact, ob, db, 128 * 5)) return 0;
+    int same = 1;
+    for (unsigned j = 0; j < nact * 5; j++) if (da[j]) { (*compared)++; if (!db[j] || oa[j] != ob[j]) same = 0; }
+    return same;
+}
+// SPV_HALF_LANES with its SubgroupLocalInvocationId variable's pointer made to point at an int (two = 0), or with a second variable of it, decorated, after the first
+// (two = 1; not valid for Vulkan, which allows one per entry point: a structure check). Malloc'd, *on words
+static uint32_t *hb_variant(const uint32_t *w, size_t n, int two, size_t *on) {
+    uint32_t *o = malloc((n + 8) * 4), lanev = 0, t_int = 0; size_t k = 5;
+    memcpy(o, w, 20);
+    for (size_t i = 5; i < n; i += w[i] >> 16) if ((w[i] & 0xffff) == 71 && w[i + 2] == 11 && w[i + 3] == 41) lanev = w[i + 1];
+    for (size_t i = 5; i < n; i += w[i] >> 16) if ((w[i] & 0xffff) == 21 && w[i + 3] == 1) t_int = w[i + 1];
+    for (size_t i = 5; i < n; i += w[i] >> 16) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        memcpy(o + k, w + i, len * 4); k += len;
+        if (two && op == 71 && w[i + 1] == lanev) { memcpy(o + k, w + i, len * 4); o[k + 1] = w[3]; k += len; }
+        if (two && op == 59 && w[i + 2] == lanev) { memcpy(o + k, w + i, len * 4); o[k + 2] = w[3]; k += len; }
+        if (!two && op == 32 && w[i + 2] == 1) for (size_t j = 5; j < n; j += w[j] >> 16) if ((w[j] & 0xffff) == 59 && w[j + 2] == lanev && w[j + 1] == w[i + 1]) o[k - 1] = t_int;
+    }
+    if (two) o[3] = w[3] + 1;
+    *on = k;
+    return o;
+}
 // Texture pool reads (vka_spv_pool_fb), glslangValidator -V --target-env vulkan1.1 of two pixel shaders that read the pool (set 1 binding 0) at an index from a storage buffer:
 // SPV_PFB_FRAG  int t = int(rec.h[idx] & 0xFFFFFu); a = texture(sampler2D(pool[nonuniformEXT(t)], samp[0]), ...); a += the same ID with samp[1];
 //               for (i < idx) a += texture(sampler2D(pool[nonuniformEXT(t + i)], samp[0]), ...); c = idx > 3u ? a : a * 2.0   (3 reads)
@@ -181,6 +257,135 @@ static const uint32_t SPV_REMAP_FRAG[] = {
     0x000200f8, 0x00000016, 0x000100fc, 0x000200f8, 0x00000017, 0x0004003d, 0x00000007, 0x0000001c, 0x0000001b, 0x00050041, 0x0000000c, 0x0000001e,
     0x00000009, 0x0000001d, 0x0004003d, 0x00000006, 0x0000001f, 0x0000001e, 0x0005008e, 0x00000007, 0x00000020, 0x0000001c, 0x0000001f, 0x0003003e,
     0x0000001a, 0x00000020, 0x000100fd, 0x00010038};
+// Half-subgroup shuffles in the translator's shape (vka_spv_half_bcast), a compute shader (SPIR-V 1.6) with the SubgroupLocalInvocationId input as uint: two float
+// shuffles of a constant at index (lane & -32) and (lane & -32) | 5, reached through the translator's bitcasts (uint -> float -> int, and int -> uint), and one at the
+// dynamic index lane ^ 1, which the rewrite leaves alone
+static const uint32_t SPV_HALF_SHUF[] = {
+    0x07230203, 0x00010600, 0x00070000, 0x0000001a, 0x00000000, 0x00020011, 0x00000001, 0x00020011, 0x0000003d, 0x00020011, 0x00000041, 0x0003000e,
+    0x00000000, 0x00000001, 0x0006000f, 0x00000005, 0x00000001, 0x6e69616d, 0x00000000, 0x00000002, 0x00060010, 0x00000001, 0x00000011, 0x00000040,
+    0x00000001, 0x00000001, 0x00040047, 0x00000002, 0x0000000b, 0x00000029, 0x00020013, 0x00000003, 0x00030021, 0x00000004, 0x00000003, 0x00040015,
+    0x00000005, 0x00000020, 0x00000000, 0x00040015, 0x00000006, 0x00000020, 0x00000001, 0x00030016, 0x00000007, 0x00000020, 0x00040020, 0x00000008,
+    0x00000001, 0x00000005, 0x0004003b, 0x00000008, 0x00000002, 0x00000001, 0x0004002b, 0x00000005, 0x00000009, 0x00000003, 0x0004002b, 0x00000006,
+    0x0000000a, 0xffffffe0, 0x0004002b, 0x00000006, 0x0000000b, 0x00000005, 0x0004002b, 0x00000005, 0x0000000c, 0x00000001, 0x0004002b, 0x00000007,
+    0x0000000d, 0x40000000, 0x00050036, 0x00000003, 0x00000001, 0x00000000, 0x00000004, 0x000200f8, 0x0000000e, 0x0004003d, 0x00000005, 0x0000000f,
+    0x00000002, 0x0004007c, 0x00000007, 0x00000010, 0x0000000f, 0x0004007c, 0x00000006, 0x00000011, 0x00000010, 0x000500c7, 0x00000006, 0x00000012,
+    0x00000011, 0x0000000a, 0x0004007c, 0x00000005, 0x00000013, 0x00000012, 0x00060159, 0x00000007, 0x00000014, 0x00000009, 0x0000000d, 0x00000013,
+    0x000500c5, 0x00000006, 0x00000015, 0x00000012, 0x0000000b, 0x0004007c, 0x00000005, 0x00000016, 0x00000015, 0x00060159, 0x00000007, 0x00000017,
+    0x00000009, 0x0000000d, 0x00000016, 0x000500c6, 0x00000005, 0x00000018, 0x0000000f, 0x0000000c, 0x00060159, 0x00000007, 0x00000019, 0x00000009,
+    0x0000000d, 0x00000018, 0x000100fd, 0x00010038,
+};
+
+// The same shape with lane-tagged outputs: v = lane * 3 + 7, base = int(lane) & -32, and out[lane * 5 + j] = shuffle(v, base) (k = 0), shuffle(v, base | 31), the bits
+// of shuffle(float(v), 5 | (-32 & int(lane))), shuffle(v, lane ^ 1) (dynamic, kept), shuffle(v, base | 7). spirv-as --target-env vulkan1.3 of (SPIR-V 1.6):
+//   OpCapability Shader
+//   OpCapability GroupNonUniform
+//   OpCapability GroupNonUniformShuffle
+//   OpMemoryModel Logical GLSL450
+//   OpEntryPoint GLCompute %main "main" %lanev %buf
+//   OpExecutionMode %main LocalSize 128 1 1
+//   OpDecorate %lanev BuiltIn SubgroupLocalInvocationId
+//   OpDecorate %arr ArrayStride 4
+//   OpMemberDecorate %blk 0 Offset 0
+//   OpDecorate %blk Block
+//   OpDecorate %buf DescriptorSet 0
+//   OpDecorate %buf Binding 0
+//   %void = OpTypeVoid
+//   %fn = OpTypeFunction %void
+//   %uint = OpTypeInt 32 0
+//   %int = OpTypeInt 32 1
+//   %float = OpTypeFloat 32
+//   %p_uint = OpTypePointer Input %uint
+//   %lanev = OpVariable %p_uint Input
+//   %arr = OpTypeRuntimeArray %uint
+//   %blk = OpTypeStruct %arr
+//   %p_blk = OpTypePointer StorageBuffer %blk
+//   %buf = OpVariable %p_blk StorageBuffer
+//   %p_sbuint = OpTypePointer StorageBuffer %uint
+//   %scope = OpConstant %uint 3
+//   %m32 = OpConstant %int -32
+//   %i31 = OpConstant %int 31
+//   %i5 = OpConstant %int 5
+//   %i7 = OpConstant %int 7
+//   %u1 = OpConstant %uint 1
+//   %u3 = OpConstant %uint 3
+//   %u5 = OpConstant %uint 5
+//   %u7 = OpConstant %uint 7
+//   %c0 = OpConstant %int 0
+//   %c0u = OpConstant %uint 0
+//   %u2 = OpConstant %uint 2
+//   %u4 = OpConstant %uint 4
+//   %main = OpFunction %void None %fn
+//   %entry = OpLabel
+//   %lane = OpLoad %uint %lanev
+//   %l3 = OpIMul %uint %lane %u3
+//   %v = OpIAdd %uint %l3 %u7
+//   %fv = OpConvertUToF %float %v
+//   %slane = OpBitcast %int %lane
+//   %base = OpBitwiseAnd %int %slane %m32
+//   %ubase = OpBitcast %uint %base
+//   %s0 = OpGroupNonUniformShuffle %uint %scope %v %ubase
+//   %o31 = OpBitwiseOr %int %base %i31
+//   %uo31 = OpBitcast %uint %o31
+//   %s31 = OpGroupNonUniformShuffle %uint %scope %v %uo31
+//   %base2 = OpBitwiseAnd %int %m32 %slane
+//   %o5 = OpBitwiseOr %int %i5 %base2
+//   %uo5 = OpBitcast %uint %o5
+//   %sf = OpGroupNonUniformShuffle %float %scope %fv %uo5
+//   %sfu = OpBitcast %uint %sf
+//   %x1 = OpBitwiseXor %uint %lane %u1
+//   %sd = OpGroupNonUniformShuffle %uint %scope %v %x1
+//   %o7 = OpBitwiseOr %int %base %i7
+//   %uo7 = OpBitcast %uint %o7
+//   %sv7 = OpGroupNonUniformShuffle %uint %scope %v %uo7
+//   %ofs = OpIMul %uint %lane %u5
+//   %a0 = OpIAdd %uint %ofs %c0u
+//   %p0 = OpAccessChain %p_sbuint %buf %c0 %a0
+//   OpStore %p0 %s0
+//   %a1 = OpIAdd %uint %ofs %u1
+//   %p1 = OpAccessChain %p_sbuint %buf %c0 %a1
+//   OpStore %p1 %s31
+//   %a2 = OpIAdd %uint %ofs %u2
+//   %p2 = OpAccessChain %p_sbuint %buf %c0 %a2
+//   OpStore %p2 %sfu
+//   %a3 = OpIAdd %uint %ofs %u3
+//   %p3 = OpAccessChain %p_sbuint %buf %c0 %a3
+//   OpStore %p3 %sd
+//   %a4 = OpIAdd %uint %ofs %u4
+//   %p4 = OpAccessChain %p_sbuint %buf %c0 %a4
+//   OpStore %p4 %sv7
+//   OpReturn
+//   OpFunctionEnd
+static const uint32_t SPV_HALF_LANES[] = {
+    0x07230203, 0x00010600, 0x00070000, 0x0000003c, 0x00000000, 0x00020011, 0x00000001, 0x00020011, 0x0000003d, 0x00020011, 0x00000041, 0x0003000e,
+    0x00000000, 0x00000001, 0x0007000f, 0x00000005, 0x00000001, 0x6e69616d, 0x00000000, 0x00000002, 0x00000003, 0x00060010, 0x00000001, 0x00000011,
+    0x00000080, 0x00000001, 0x00000001, 0x00040047, 0x00000002, 0x0000000b, 0x00000029, 0x00040047, 0x00000004, 0x00000006, 0x00000004, 0x00050048,
+    0x00000005, 0x00000000, 0x00000023, 0x00000000, 0x00030047, 0x00000005, 0x00000002, 0x00040047, 0x00000003, 0x00000022, 0x00000000, 0x00040047,
+    0x00000003, 0x00000021, 0x00000000, 0x00020013, 0x00000006, 0x00030021, 0x00000007, 0x00000006, 0x00040015, 0x00000008, 0x00000020, 0x00000000,
+    0x00040015, 0x00000009, 0x00000020, 0x00000001, 0x00030016, 0x0000000a, 0x00000020, 0x00040020, 0x0000000b, 0x00000001, 0x00000008, 0x0004003b,
+    0x0000000b, 0x00000002, 0x00000001, 0x0003001d, 0x00000004, 0x00000008, 0x0003001e, 0x00000005, 0x00000004, 0x00040020, 0x0000000c, 0x0000000c,
+    0x00000005, 0x0004003b, 0x0000000c, 0x00000003, 0x0000000c, 0x00040020, 0x0000000d, 0x0000000c, 0x00000008, 0x0004002b, 0x00000008, 0x0000000e,
+    0x00000003, 0x0004002b, 0x00000009, 0x0000000f, 0xffffffe0, 0x0004002b, 0x00000009, 0x00000010, 0x0000001f, 0x0004002b, 0x00000009, 0x00000011,
+    0x00000005, 0x0004002b, 0x00000009, 0x00000012, 0x00000007, 0x0004002b, 0x00000008, 0x00000013, 0x00000001, 0x0004002b, 0x00000008, 0x00000014,
+    0x00000003, 0x0004002b, 0x00000008, 0x00000015, 0x00000005, 0x0004002b, 0x00000008, 0x00000016, 0x00000007, 0x0004002b, 0x00000009, 0x00000017,
+    0x00000000, 0x0004002b, 0x00000008, 0x00000018, 0x00000000, 0x0004002b, 0x00000008, 0x00000019, 0x00000002, 0x0004002b, 0x00000008, 0x0000001a,
+    0x00000004, 0x00050036, 0x00000006, 0x00000001, 0x00000000, 0x00000007, 0x000200f8, 0x0000001b, 0x0004003d, 0x00000008, 0x0000001c, 0x00000002,
+    0x00050084, 0x00000008, 0x0000001d, 0x0000001c, 0x00000014, 0x00050080, 0x00000008, 0x0000001e, 0x0000001d, 0x00000016, 0x00040070, 0x0000000a,
+    0x0000001f, 0x0000001e, 0x0004007c, 0x00000009, 0x00000020, 0x0000001c, 0x000500c7, 0x00000009, 0x00000021, 0x00000020, 0x0000000f, 0x0004007c,
+    0x00000008, 0x00000022, 0x00000021, 0x00060159, 0x00000008, 0x00000023, 0x0000000e, 0x0000001e, 0x00000022, 0x000500c5, 0x00000009, 0x00000024,
+    0x00000021, 0x00000010, 0x0004007c, 0x00000008, 0x00000025, 0x00000024, 0x00060159, 0x00000008, 0x00000026, 0x0000000e, 0x0000001e, 0x00000025,
+    0x000500c7, 0x00000009, 0x00000027, 0x0000000f, 0x00000020, 0x000500c5, 0x00000009, 0x00000028, 0x00000011, 0x00000027, 0x0004007c, 0x00000008,
+    0x00000029, 0x00000028, 0x00060159, 0x0000000a, 0x0000002a, 0x0000000e, 0x0000001f, 0x00000029, 0x0004007c, 0x00000008, 0x0000002b, 0x0000002a,
+    0x000500c6, 0x00000008, 0x0000002c, 0x0000001c, 0x00000013, 0x00060159, 0x00000008, 0x0000002d, 0x0000000e, 0x0000001e, 0x0000002c, 0x000500c5,
+    0x00000009, 0x0000002e, 0x00000021, 0x00000012, 0x0004007c, 0x00000008, 0x0000002f, 0x0000002e, 0x00060159, 0x00000008, 0x00000030, 0x0000000e,
+    0x0000001e, 0x0000002f, 0x00050084, 0x00000008, 0x00000031, 0x0000001c, 0x00000015, 0x00050080, 0x00000008, 0x00000032, 0x00000031, 0x00000018,
+    0x00060041, 0x0000000d, 0x00000033, 0x00000003, 0x00000017, 0x00000032, 0x0003003e, 0x00000033, 0x00000023, 0x00050080, 0x00000008, 0x00000034,
+    0x00000031, 0x00000013, 0x00060041, 0x0000000d, 0x00000035, 0x00000003, 0x00000017, 0x00000034, 0x0003003e, 0x00000035, 0x00000026, 0x00050080,
+    0x00000008, 0x00000036, 0x00000031, 0x00000019, 0x00060041, 0x0000000d, 0x00000037, 0x00000003, 0x00000017, 0x00000036, 0x0003003e, 0x00000037,
+    0x0000002b, 0x00050080, 0x00000008, 0x00000038, 0x00000031, 0x00000014, 0x00060041, 0x0000000d, 0x00000039, 0x00000003, 0x00000017, 0x00000038,
+    0x0003003e, 0x00000039, 0x0000002d, 0x00050080, 0x00000008, 0x0000003a, 0x00000031, 0x0000001a, 0x00060041, 0x0000000d, 0x0000003b, 0x00000003,
+    0x00000017, 0x0000003a, 0x0003003e, 0x0000003b, 0x00000030, 0x000100fd, 0x00010038,
+};
+
 // A buffer address made a pointer through a 64-bit integer (vka_spv_no_int64), assembled in the translator's shape (SPIR-V 1.3): a compute shader reads two 32-bit words
 // from a BufferBlock storage buffer, bitcasts them to a uint64 and that to a physical-storage-buffer pointer, loads through it, adds a constant whose value equals
 // the uint64 type's id (6) and stores the sum to the storage buffer. SPV_I64_BAD also adds the uint64 to itself before the pointer is made
@@ -751,6 +956,84 @@ int main(void) {
         x = vka_spv_sampled_nonuniform(src, used, 1u << 2, &on);
         CHECK(x && on > used, "an invocation-dependent index needs NonUniform");
         free(x);
+    }
+    {   // Half-subgroup shuffles ((lane & ~31) | k) -> constant-lane broadcast + select (vka_spv_half_bcast)
+        size_t hn = sizeof SPV_HALF_SHUF / 4;
+        CHECK(count_op(SPV_HALF_SHUF, hn, 345) == 3 && count_op(SPV_HALF_SHUF, hn, 337) == 0, "fixture has 3 shuffles and 0 broadcasts");
+        uint32_t sgs[3] = {32, 64, 128};
+        for (int si = 0; si < 3; si++) {
+            int nrw = 0; size_t xn = 0;
+            uint32_t *x = vka_spv_half_bcast(SPV_HALF_SHUF, hn, sgs[si], &xn, &nrw, err, sizeof err);
+            CHECK(x && nrw == 2, "half_bcast sg=%u rewrote 2 shuffles (got %d: %s)", sgs[si], nrw, err);
+            if (x) {
+                int exp_bcast = 2 * (int)(sgs[si] / 32);
+                CHECK(count_op(x, xn, 345) == 1 && count_op(x, xn, 337) == exp_bcast, "sg=%u: 1 dynamic shuffle left, %d broadcasts", sgs[si], exp_bcast);
+                if (val) CHECK(validate(x, xn, "half_bcast"), "sg=%u valid SPIR-V", sgs[si]);
+                free(x);
+            }
+        }
+        int nrw = 0; size_t xn = 0;
+        uint32_t *x = vka_spv_half_bcast(SPV_TRI_VERT, n, 64, &xn, &nrw, err, sizeof err);
+        CHECK(!x && !nrw && !err[0], "module without half shuffles: nothing to do");
+    }
+    {   // The rewrite against the original, lane by lane (SPV_HALF_LANES; hb_run): every 32-lane slice at subgroup sizes 32, 64 and 128, k = 0, 5, 7 and 31, the operands of
+        // the AND and the OR in either order, all lanes active and some not
+        size_t ln = sizeof SPV_HALF_LANES / 4;
+        CHECK(count_op(SPV_HALF_LANES, ln, 345) == 5 && count_op(SPV_HALF_LANES, ln, 337) == 0, "lane fixture has 5 shuffles and 0 broadcasts");
+        uint32_t sgs[3] = {32, 64, 128};
+        for (int si = 0; si < 3; si++) {
+            unsigned sg = sgs[si]; int nrw = 0; size_t xn = 0;
+            uint32_t *x = vka_spv_half_bcast(SPV_HALF_LANES, ln, sg, &xn, &nrw, err, sizeof err);
+            CHECK(x && nrw == 4, "lanes sg=%u: rewrote 4 shuffles (got %d: %s)", sg, nrw, err);
+            if (!x) continue;
+            CHECK(count_op(x, xn, 345) == 1 && count_op(x, xn, 337) == 4 * (int)(sg / 32), "lanes sg=%u: the dynamic shuffle left, %u broadcasts", sg, 4 * sg / 32);
+            if (val) CHECK(validate(x, xn, "half_bcast lanes"), "lanes sg=%u: valid SPIR-V", sg);
+            unsigned acts[3] = {sg, sg - 8, sg / 2 + 3};
+            for (int a = 0; a < 3; a++) {
+                int cmp = 0;
+                CHECK(hb_same(SPV_HALF_LANES, ln, x, xn, sg, acts[a], &cmp) && cmp >= (int)acts[a] * 3, "lanes sg=%u, %u active: the rewrite reads the original's lanes (%d compared)", sg, acts[a], cmp);
+            }
+            uint32_t o[128 * 5]; uint8_t od[128 * 5];
+            if (hb_run(x, xn, sg, sg, o, od, 128 * 5)) {
+                unsigned l = sg - 28, base = l & ~31u;   // a lane of the last slice: its slice's lanes 0 and 31 (v = lane * 3 + 7)
+                CHECK(od[l * 5] && o[l * 5] == base * 3 + 7 && od[l * 5 + 1] && o[l * 5 + 1] == (base + 31) * 3 + 7, "lanes sg=%u: lane %u reads lanes %u and %u", sg, l, base, base + 31);
+            }
+            free(x);
+        }
+        // Made for 64 lanes and run at 128, lanes 64-127 read the first two slices: why the size must be the one the pipeline runs at (vka_half_bcast_size)
+        int nrw = 0, cmp = 0; size_t xn = 0;
+        uint32_t *x = vka_spv_half_bcast(SPV_HALF_LANES, ln, 64, &xn, &nrw, err, sizeof err);
+        CHECK(x && !hb_same(SPV_HALF_LANES, ln, x, xn, 128, 128, &cmp), "made for 64, run at 128: other lanes than the original's");
+        free(x);
+        // SubgroupLocalInvocationId as an int (the selects load it as uint): left as it is
+        size_t vn = 0; uint32_t *var = hb_variant(SPV_HALF_LANES, ln, 0, &vn);
+        x = vka_spv_half_bcast(var, vn, 64, &xn, &nrw, err, sizeof err);
+        CHECK(!x && !nrw && !err[0], "an int SubgroupLocalInvocationId: nothing rewritten (%s)", err);
+        free(x); free(var);
+        // Two SubgroupLocalInvocationId variables, the index reading the first (the selects would load the last): the module left whole
+        var = hb_variant(SPV_HALF_LANES, ln, 1, &vn);
+        CHECK(count_op(var, vn, 59) == count_op(SPV_HALF_LANES, ln, 59) + 1, "the variant has a second lane variable");
+        x = vka_spv_half_bcast(var, vn, 64, &xn, &nrw, err, sizeof err);
+        CHECK(!x && !nrw && !err[0], "two SubgroupLocalInvocationId variables: nothing rewritten (%s)", err);
+        free(x); free(var);
+    }
+    {   // The size the rewrite is made for (vka_half_bcast_size): only one the pipeline is guaranteed to run at, and only with the ballot class in compute
+        const char *why = NULL;
+        enum { BASIC = 1, BALLOT = 8, SHUFFLE = 0x10, CS = 0x20, FS = 0x10 };
+        vka_half_bcast_in t = {.entry_subgroup = 1, .pin = 64, .size = 128, .min = 64, .max = 128, .ops = BASIC | BALLOT | SHUFFLE, .stages = CS | FS};   // Turnip on the Adreno 830
+        CHECK(vka_half_bcast_size(&t, &why) == 64, "a pinned compute stage and a form with subgroup operations: the pin (%s)", why);
+        t.entry_subgroup = 0;
+        CHECK(vka_half_bcast_size(&t, &why) == 0 && why[0], "a form whose pipeline is not pinned on a 64-128 device: none");
+        t.entry_subgroup = 1; t.pin = 0;
+        CHECK(vka_half_bcast_size(&t, &why) == 0 && why[0], "no pin on a 64-128 device: none");
+        t = (vka_half_bcast_in){.entry_subgroup = 0, .pin = 0, .size = 64, .min = 64, .max = 64, .ops = BASIC | BALLOT | SHUFFLE, .stages = CS};   // a fixed 64 (Qualcomm's driver)
+        CHECK(vka_half_bcast_size(&t, &why) == 64, "a fixed size: that size (%s)", why);
+        t.size = t.min = t.max = 16;
+        CHECK(vka_half_bcast_size(&t, &why) == 0 && why[0], "a fixed 16: none");
+        t = (vka_half_bcast_in){.entry_subgroup = 1, .pin = 64, .size = 128, .min = 64, .max = 128, .ops = BASIC | SHUFFLE, .stages = CS};
+        CHECK(vka_half_bcast_size(&t, &why) == 0 && strstr(why, "ballot"), "no ballot class: none, also pinned (%s)", why);
+        t.ops |= BALLOT; t.stages = FS;
+        CHECK(vka_half_bcast_size(&t, &why) == 0 && strstr(why, "compute"), "no subgroup operations in compute: none (%s)", why);
     }
     printf("t_android_spvpatch: %s%s\n", g_fail ? "FAILED" : "ok", val ? "" : " (no spirv-val: structure only)");
     return g_fail != 0;
