@@ -23,6 +23,7 @@
 #include "vka_zshare.h"
 #include "vka_gml.h"
 #include "vka_texlimit.h"
+#include "vka_prunebatch.h"
 #include "vka_lowram.h"
 #include "vka_spvpatch.h"
 #include "game_profile.h"
@@ -291,10 +292,11 @@ static void touch_fence_locked(vka_img *im) {
     if (im->last_fence < fence) im->last_fence = fence;
 }
 static _Atomic uint8_t *g_tisbuf;                   // per texture ID: registered as a buffer texture (vka_tex_id_is_buffer)
+static uint64_t g_tex_writes;   // (under g_tmu) every write to g_smap and of a registered ID's serial (treg): the prune's one registry pass checks that only the evicted images' own entries went (vka_prunebatch.h)
 static smap_ent *map_get(uint64_t s) { return vksm_get(&g_smap, s); }
-static void map_put(uint64_t s, vka_img *im) { vksm_put(&g_smap, s, im); }   // (no memory for a new key: the texture has no entry, so its next lookup makes its image again; the old image goes when its refs do)
-static void map_del(uint64_t s) { if (vksm_del(&g_smap, s)) atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release); }   // a tombstone (never a valid serial)
-static void map_del_im(vka_img *im) { if (im && vksm_del_im(&g_smap, im)) atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release); }
+static void map_put(uint64_t s, vka_img *im) { g_tex_writes++; vksm_put(&g_smap, s, im); }   // (no memory for a new key: the texture has no entry, so its next lookup makes its image again; the old image goes when its refs do)
+static void map_del(uint64_t s) { if (vksm_del(&g_smap, s)) { g_tex_writes++; atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release); } }   // a tombstone (never a valid serial)
+static void map_del_im(vka_img *im) { if (im && vksm_del_im(&g_smap, im)) { g_tex_writes++; atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release); } }
 static int cpuw_take(uint64_t s, int add) {   // add: insert; else: remove and say whether it was there
     if (add) { vksm_put(&g_cpuw, s, NULL); return 0; }
     return vksm_del(&g_cpuw, s);
@@ -1811,12 +1813,15 @@ static void img_first_use(vka_img *im, const tex_t *t, VkCommandBuffer cb, int m
     if (cb) vka_barrier(cb);
 }
 
+static void img_let_go_locked(vka_img *im) {   // an eviction after its map entries are gone: off the parking list or its references, then the image goes
+    if (!park_del(im)) im->refs = 1;
+    unref_locked(im);
+}
 static void img_evict_locked(vka_img *im) {
     if (!im) return;
     redirty_ids(im);
     map_del_im(im);
-    if (!park_del(im)) im->refs = 1;
-    unref_locked(im);
+    img_let_go_locked(im);
 }
 // The texture cache's limit (vka_texlimit.h): measured from the device every 60 frames (15 under memory pressure), or DM_VK_IMG_LIMIT_MB. Images over it are evicted least recently
 // used first, never one used in this frame or the last, and never one of the working set (the scene's own images, which evicting only makes the next frames upload again); a working
@@ -1996,6 +2001,25 @@ static void img_age_out(uint64_t cur_frame) {
     static _Atomic int n;
     if (atomic_fetch_add(&n, 1) < 128) VLOG("image cache age-out: evicted %d images unused for %d+ frames (%.1f MiB freed, %d live remaining, %.1f MiB; DM_VK_IMG_AGE)", nc, age, freed / 1048576.0, g_nlive, (g_img_bytes + vka_imem_zbytes()) / 1048576.0);
 }
+// DM_VK_PRUNE_BATCH_CHECK=1 (live, default 0; a debugging switch, it costs the per-image passes again): each prune made the batch way also finds, at each of its evictions, the
+// texture IDs the per-image way would write (the registry pass of redirty_ids on the map as it is then, without writing them), and compares the two sets: a [RED] line with
+// the first IDs that differ. Both sets come from the same evictions, so it compares the bookkeeping, not two runs that evicted other images
+typedef struct { int *v; int n, cap, bad; } prune_ids;
+static void prune_ids_add(prune_ids *l, int id) {
+    if (l->bad) return;
+    if (l->n == INT_MAX) { l->bad = 1; return; }   // (bounded by the registry's size; never reached)
+    if (!vkpb_room(l->cap, l->n + 1)) { int *q = vkpb_grow(l->v, &l->cap, l->n + 1, sizeof *l->v); if (!q) { l->bad = 1; return; } l->v = q; }
+    l->v[l->n++] = id;
+}
+static void prune_redirty(int id, void *ctx) { dirty(&g_tdirty, &g_ntd, &g_tdcap, &g_tdflag, TREG_GPU, id); if (ctx) prune_ids_add(ctx, id); }
+static void prune_check_ref(vka_img *im, prune_ids *ref) {   // the IDs redirty_ids(im) would write now (caller holds g_tmu)
+    for (int i = 0; i < g_ntreg; i++) {
+        const treg_ent *te = treg_at(i); int id = treg_id(i);
+        if (!te->t.serial || id >= TREG_GPU) continue;
+        smap_ent *e = map_get(te->t.serial);
+        if (e && e->im == im) prune_ids_add(ref, id);
+    }
+}
 static void vka_tex_prune_locked(void) {
     uint64_t cur_frame = vka_frame();
     if (!cur_frame) return;
@@ -2018,8 +2042,12 @@ static void vka_tex_prune_locked(void) {
         if (prune_ns >= budget_ns) return;
         t_prune = now_ns();
     }
+    uint64_t t_pass = now_ns();   // (this prune call's time, for its log line: candidates, their order, the pass, the evictions and the texture IDs; with DM_VK_PRUNE_MS one frame's slice)
     static prune_ent *c; static int ccap; int nc = 0;
-    if (ccap < g_nlive) { ccap = g_nlive + 256; c = realloc(c, (size_t)ccap * sizeof *c); }
+    if (!vkpb_room(ccap, g_nlive)) {   // (without memory, c and ccap as they were: only the first ccap live images are candidates this time; the old realloc lost c)
+        prune_ent *q = vkpb_grow(c, &ccap, g_nlive, sizeof *c);
+        if (q) c = q; else VRED_ONCE("image cache prune: no memory for %d candidates: only the first %d live images are candidates", g_nlive, ccap);
+    }
     uint64_t done_fence = vka_done(); int video = dm_movie_playing();
     // A texture a shader reads only through the pool (a bindless handle from a record in a storage buffer: Ocarina of Time's lightmaps) is never bound by a draw,
     // so its last_frame does not move: evicting it rewrote its slot (redirty_ids), write_tex made it again at the next submission, and the cache evicted and
@@ -2044,17 +2072,40 @@ static void vka_tex_prune_locked(void) {
         if (im->nkids) continue;   // (a level child's parent: its children see its image)
         if (vktl_skip_ws(&cfg, pinned, cur_frame, im->last_frame)) continue;
         int gpu = im->gpu_owned && !(im->superseded && cur_frame - im->last_frame >= 30);   // (DM_VK_IMG_SUPERSEDE: a superseded one goes like an uploadable image)
-        if (vktl_evictable(cur_frame, im->last_frame, im->holds, gpu, im->is_video && video, im->last_fence && done_fence < im->last_fence, g_psi_shrink))
-            c[nc++] = (prune_ent){im, im->last_frame, gpu};
+        if (vktl_evictable(cur_frame, im->last_frame, im->holds, gpu, im->is_video && video, im->last_fence && done_fence < im->last_fence, g_psi_shrink)) {
+            if (nc < ccap) c[nc++] = (prune_ent){im, im->last_frame, gpu}; }
         else if (im->gpu_owned) { gpu_kept += im->bytes; ngpu_kept++; }
     }
-    qsort(c, (size_t)nc, sizeof *c, prune_cmp);
+    if (nc > 1) qsort(c, (size_t)nc, sizeof *c, prune_cmp);
     uint64_t target = vktl_target(limit_bytes, g_img_ws, &cfg, pressed), bytes_freed = 0; int pruned = 0;
     // An eviction is whole images, so one of them can cross what the target respects: refused when what would be left is under what the policy keeps. A zero-shared image
     // (im->bytes 0, its bytes the shared allocation's, counted once in total_bytes and released with the last image of its create info) is not predicted here: it is never
     // in the working set either (that exclusion ran above), and the working set is what this guard protects. The prerequisite is vktl_sub's: a lone image is the whole cache
     uint64_t last_age = 0;
     int cut = 0;
+    // The evicted images' texture IDs are written again (redirty_ids), and finding them is a pass over the whole registry. One pass per evicted image (Mario Kart World: hundreds
+    // of images a prune, a registry of tens of thousands of IDs) made each prune cost images x registry. DM_VK_PRUNE_BATCH=1 (default, live): one pass before the evictions
+    // finds the IDs of every candidate, and those whose image went are written again after them (vka_prunebatch.h): the same IDs, at the same submission. 0: a pass per image.
+    // Why the sets are the same, and the check that falls back to a pass per image when a map write other than an evicted image's own removal happens: vka_prunebatch.h.
+    // All of it, from the registry pass to vkpb_finish, runs in this one hold of g_tmu, which the drain of g_tdirty (vka_tex_prepare) also takes
+    static vkpb pb; static prune_ids chk_ref, chk_got;
+    int want = VKA_ENV("DM_VK_PRUNE_BATCH", 1) != 0 && nc > 1 && total_bytes > target, batch = 0, nid = 0;
+    if (want && vkpb_begin(&pb, nc)) {
+        for (int k = 0; k < nc; k++) vkpb_cand(&pb, c[k].im);
+        vkpb_seal(&pb, g_tex_writes);   // (the count before the pass; checked after it)
+        for (int i = 0; i < g_ntreg && vkpb_ok(&pb); i++) {   // (the IDs redirty_ids visits: registered, below TREG_GPU)
+            const treg_ent *te = treg_at(i); int id = treg_id(i);
+            if (!te->t.serial || id >= TREG_GPU) continue;
+            smap_ent *e = map_get(te->t.serial);
+            if (e && e->im) vkpb_note(&pb, id, e->im);
+        }
+        batch = vkpb_ok(&pb) && pb.writes == g_tex_writes;
+    }
+    if (want && !batch)   // (a pass per image, as before; the first such prune is logged)
+        VRED_ONCE("image cache prune: %s: this prune finds its texture IDs per image (DM_VK_PRUNE_BATCH)",
+                  vkpb_ok(&pb) ? "the texture map or registry changed during the registry pass" : "no memory for the one registry pass");
+    int check = batch && VKA_ENV("DM_VK_PRUNE_BATCH_CHECK", 0);
+    if (check) { chk_ref.n = chk_got.n = 0; chk_ref.bad = chk_got.bad = 0; }
     for (int k = 0; k < nc && total_bytes > target; k++) {
         if (budget_ns && vktl_budget_spent(budget_ns, k, prune_ns + (now_ns() - t_prune))) { cut = 1; break; }
         if (vktl_guard_ws(&cfg, pinned, total_bytes, (uint64_t)c[k].im->bytes, g_img_ws)) continue;
@@ -2066,18 +2117,48 @@ static void vka_tex_prune_locked(void) {
                                                    (unsigned long long)c[k].im->serial, c[k].im->w, c[k].im->h, c[k].im->d.format);
         }
         if (c[k].im->superseded) g_sup_ev++;
-        img_evict_locked(c[k].im);
+        if (batch && vkpb_evict(&pb, c[k].im, g_tex_writes)) {   // (its texture IDs: vkpb_finish below)
+            if (check) prune_check_ref(c[k].im, &chk_ref);
+            map_del_im(c[k].im); vkpb_owned(&pb, g_tex_writes);   // (its own entries: the one map write the batch accounts for)
+            img_let_go_locked(c[k].im);
+        } else {
+            if (batch && pb.closed && pb.why) {   // (not expected: vka_prunebatch.h shows the eviction makes no other map write; the per-image way from here, logged)
+                static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8)
+                    VRED("image cache prune: %s before evicting serial %llu: it and the rest of this prune write their texture IDs per image (DM_VK_PRUNE_BATCH)",
+                         pb.why == VKPB_MAP_WRITE ? "the texture map or registry changed other than by the evicted images' own entries" : pb.why == VKPB_NOT_CAND ? "an image that is not a candidate"
+                                                                                                                                  : "no room left to note the eviction",
+                         (unsigned long long)c[k].im->serial);
+                pb.why = 0;
+            }
+            img_evict_locked(c[k].im);
+        }
         uint64_t after = g_img_bytes + vka_imem_zbytes(), b = before > after ? before - after : 0;
         pruned++; bytes_freed += b; total_bytes = after; last_age = cur_frame - c[k].last;   // (skipped candidates break the array's order: not c[pruned - 1])
     }
+    if (batch && !pb.closed && pb.writes != g_tex_writes) {   // (the last eviction's own drop wrote the map: the IDs are right, but say so)
+        static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("image cache prune: the texture map or registry changed other than by the evicted images' own entries during the last eviction (DM_VK_PRUNE_BATCH)");
+    }
+    if (batch) nid = vkpb_finish(&pb, prune_redirty, check ? &chk_got : NULL);
+    if (check) {
+        static _Atomic int nl;
+        int only_b = -1, only_p = -1, d = chk_ref.bad || chk_got.bad ? -1 : vkpb_set_diff(chk_got.v, chk_got.n, chk_ref.v, chk_ref.n, &only_b, &only_p);
+        if (d < 0) VRED_ONCE("image cache prune: no memory for DM_VK_PRUNE_BATCH_CHECK's lists: not compared");
+        else if (d) VRED("image cache prune: the one registry pass wrote other texture IDs than the per-image way for the same %d evictions: %d differ (first only in the pass: %d, first only per image: %d; DM_VK_PRUNE_BATCH_CHECK)",
+                         pb.ngone, d, only_b, only_p);
+        else if (atomic_fetch_add(&nl, 1) < 16) VLOG("image cache prune: the one registry pass wrote the same %d texture IDs as the per-image way for its %d evictions (DM_VK_PRUNE_BATCH_CHECK)", nid, pb.ngone);
+    }
+    double pass_ms = (now_ns() - t_pass) / 1e6;
     if (budget_ns) { prune_ns += now_ns() - t_prune; g_prune_more = cut; }
     g_img_evict_n += (uint64_t)pruned; g_img_evict_b += bytes_freed;
     if (pruned) {
         static _Atomic int n; static int was_cut;   // (a prune spread over frames is one line, its first)
         int quiet = was_cut; was_cut = cut;
+        char how[96];
+        if (batch) snprintf(how, sizeof how, "one registry pass, %d texture IDs written again%s", nid, pb.closed ? ", then a registry pass per image" : "");
+        else snprintf(how, sizeof how, "a registry pass per image");
         if (!quiet && atomic_fetch_add(&n, 1) < 128)
-            VLOG("image cache pruned: evicted %d images unused for %llu+ frames (%.1f MiB freed, %d live remaining, %.1f MiB, limit %.0f MiB)%s",
-                 pruned, (unsigned long long)last_age, bytes_freed / 1048576.0, g_nlive, total_bytes / 1048576.0, limit_bytes / 1048576.0,
+            VLOG("image cache pruned: evicted %d images unused for %llu+ frames (%.1f MiB freed, %d live remaining, %.1f MiB, limit %.0f MiB) in %.1f ms (%s; DM_VK_PRUNE_BATCH)%s",
+                 pruned, (unsigned long long)last_age, bytes_freed / 1048576.0, g_nlive, total_bytes / 1048576.0, limit_bytes / 1048576.0, pass_ms, how,
                  cut ? "; the frame's budget is spent, the rest in the next frames (DM_VK_PRUNE_MS)" : "");
     }
     if (total_bytes > limit_bytes && !cut) {   // what is left is in use: kept over the limit (logged when the excess first appears and each time it grows by 256 MiB)
@@ -2254,7 +2335,7 @@ void vka_tex_drop_pool(const void *pool) {
         if (im->pool != pool) { i++; continue; }
         // Give back the references from the serial map, the copy-back and alias sync queues, and the parking list.
         int n = vksm_del_im(&g_smap, im);
-        if (n) atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release);
+        if (n) { g_tex_writes++; atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release); }
         n += wb_cancel_locked(im) + bc_cancel_locked(im) + park_del(im);
         if (!n) { i++; continue; }
         ndrop++;
@@ -3003,6 +3084,7 @@ static void treg(int id, const tex_t *t, const view_t *v, int img) {
     treg_ent *e = treg_add(id);
     if (!e) { pthread_mutex_unlock(&g_tmu); VRED_ONCE("cannot allocate texture registration %d", id); return; }
     e->t = *t; e->has_v = v != NULL; if (v) e->v = *v; e->img = (uint8_t)img; e->pgen = nvn_pool_live(t->pool, NULL, NULL);
+    g_tex_writes++;   // (an ID's serial: the prune's one registry pass checks it, vka_prunebatch.h)
     if (id >= TREG_GPU) { pthread_mutex_unlock(&g_tmu); return; }
     if (g_gpu_end <= id) g_gpu_end = id + 1;
     dirty(&g_tdirty, &g_ntd, &g_tdcap, &g_tdflag, 1 << 20, id);
