@@ -164,7 +164,7 @@ void dm_guest_suspend(int on);         // The application suspended as Horizon s
 void dm_guest_suspend_wait(void);      // where a guest thread stops while suspended (not inside host work)
 int dm_guest_suspended(void);
 int dm_is_guest_thread(void);          // hle_thread.c: the calling thread has a guest thread record (host threads running guest code do not stop at the suspend gate)
-void crash_watch_hold(int on);         // crash.c: the watchdog counts no stall while the app is suspended (paused, background)
+void crash_watch_hold(int on);         // crash.c: the watchdog counts no stall while held (app paused or in the background, a join screen open); 1 holds, 0 lets go, nested
 void dm_guest_frame_tick(void);        // Called on every present (hle_nvn.c): when DM_DETCLOCK is on, advances the guest clock by one fixed step
 uint64_t dm_nvn_frame_count(void);
 uint64_t dm_nvn_sub_cpu_ns(void);     // Cumulative CPU nanoseconds of submit (excluding present)

@@ -711,7 +711,9 @@ HLE_FORCE("_ZN2nn3hid20StopLrAssignmentModeEv", "L/R assignment mode (Joy-Con pa
 // minimum: the host has nothing to wait for, so it answers as the player closing it. An OK with fewer players is an answer a Switch never gives: Mario Kart 8 Deluxe asks for two
 // in 2P and opened the applet again every few frames on it (GitHub issue #550)
 #define RES_CTRL_CANCELED (202u | 3101u << 9)
+#ifndef HID_TEST_FRONT   // t_hid.c brings a front end of its own
 __attribute__((weak)) int front_controller_support(const void *arg, int *count) { (void)arg; (void)count; return -2; }
+#endif
 static Result ctrl_support(int32_t *info, const int8_t *arg) {
     ctrl_arg a; ctrl_arg_parse(&a, (const uint8_t *)arg);
     // The applet a game opens right after the operation mode changed: the mode moves player 1's controller between No1 and Handheld, the game sees its controller go
@@ -736,7 +738,7 @@ static Result ctrl_support(int32_t *info, const int8_t *arg) {
           if (info) { info[0] = 1; info[1] = (int32_t)connected_id(); }
           return RES_OK;
       } }
-    int joined = 0, r = front_controller_support(&a, &joined);
+    int joined = 0, r = front_controller_support(&a, &joined);   // waits for the player inside DM_APPLET: the stall watchdog is held there (dm_applet_enter)
     if (r != -2) {
         LOG("hid controller applet: %d to %d players wanted%s%s: %s, %d player%s", a.min, a.single ? 1 : a.max, a.single ? ", single mode" : "", a.take_over ? "" : ", no take over",
             r == 1 ? "OK" : "canceled", joined, joined == 1 ? "" : "s");

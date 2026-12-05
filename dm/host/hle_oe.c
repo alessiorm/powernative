@@ -80,8 +80,11 @@ static void focus_sync(int applets) {   // applets: +1 an applet opens, -1 one c
     LOG("oe focus state → %d%s", s, applets > 0 ? " (library applet open)" : applets < 0 ? " (library applet closed)" : "");
     if (focus_notifies()) mq_push(MSG_FOCUS);
 }
-void dm_applet_enter(const char *name) { LOG("oe library applet: %s", name); focus_sync(1); }
-void dm_applet_leave(void) { focus_sync(-1); }
+// While an applet is open the game's thread waits in the stand-in (the controller join screen, the keyboard, the user picker wait for the player), so no frame is presented on
+// purpose: the stall watchdog of a test run (DM_WATCH_STALL) is held until it closes. It ended Mario Tennis Fever's run 25 s after Plus opened the join screen. The hold nests
+// (crash.c), so a pause while an applet is open does not let it go early
+void dm_applet_enter(const char *name) { LOG("oe library applet: %s", name); crash_watch_hold(1); focus_sync(1); }
+void dm_applet_leave(void) { focus_sync(-1); crash_watch_hold(0); }
 int dm_focus_now(void) { return atomic_load(&g_focus); }   // the front end's state, not an applet's: the display link follows the window
 uint64_t dm_focus_in_since(void) { return atomic_load(&g_focus_in_ns); }   // graphics layer display link watchdog: stalls are only computed while active, counted from activation (nvn_mtl.m mtl_present_wait)
 void dm_focus_set(int st) {

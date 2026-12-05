@@ -7,6 +7,7 @@ static int hid_clock_gettime(clockid_t clock, struct timespec *ts);
 static int hid_usleep(useconds_t usec);
 #define clock_gettime hid_clock_gettime
 #define usleep hid_usleep
+#define HID_TEST_FRONT 1
 #include "../hle_hid.c"
 #undef clock_gettime
 #undef usleep
@@ -45,13 +46,16 @@ void dm_ctl_poke(const char *where, const char *value) { (void)where; (void)valu
 int dm_amiibo_scan(const char *path) { (void)path; return 0; }
 void dm_amiibo_remove(void) {}
 void crash_dump_now(const char *why) { (void)why; }
+static int applet_depth_seen, test_front;   // a front end with a join screen when test_front is set; the applet depth it saw
+static int applet_depth;
+int front_controller_support(const void *arg, int *count) { (void)arg; if (!test_front) return -2; applet_depth_seen = applet_depth; *count = 2; return 1; }
 void dm_ctl_memdump(uint64_t a, uint64_t n, const char *path) { (void)a; (void)n; (void)path; }
 void dm_ctl_cvar_i32(uint64_t off, int32_t v) { (void)off; (void)v; }
 void dm_fps_target_set(int t, const char *src) { (void)t; (void)src; }
 void dm_ctl_cvar_f32(uint64_t off, float v) { (void)off; (void)v; }
 void dm_gfx_texdump_next(const char *path) { (void)path; }
 void dm_gfx_passdump_next(long n) { (void)n; }
-static int applet_depth, applet_opens, applet_closes_at_depth0;   // hle_oe.c: the applet stand-ins open and close their applet around the answer
+static int applet_opens, applet_closes_at_depth0;   // hle_oe.c: the applet stand-ins open and close their applet around the answer
 void dm_applet_enter(const char *name) { (void)name; applet_depth++; applet_opens++; }
 void dm_applet_leave(void) { applet_closes_at_depth0 += --applet_depth == 0; }
 
@@ -151,6 +155,10 @@ static void t_npads(void) {
     CHECK(h_hid_ShowCtrl0(arg) == RES_CTRL_CANCELED, "the overload without a result: canceled too");
     arg[0] = 2; CHECK(h_hid_ShowCtrl0(arg) == RES_OK, "the overload without a result: OK when the minimum is met");
     CHECK(applet_opens == 5 && applet_depth == 0, "every answer opened and closed its applet");
+    test_front = 1; arg[0] = 1; arg[1] = 4;
+    CHECK(h_hid_ShowCtrl(info, arg) == RES_OK && info[0] == 2, "a front end's join screen: its players");
+    CHECK(applet_depth_seen == 1 && applet_depth == 0, "the join screen waits for the player inside the open applet (the stall watchdog is held there: t_watch_hold)");
+    test_front = 0;
     arg[0] = 1;
     CHECK(six_connected(0x0100 | 0) && !six_connected(0x0200 | 0), "player 2 has a six-axis sensor, No3 none");
 
