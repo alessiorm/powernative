@@ -28,8 +28,22 @@ final class Native {
         loaded = titleId;
     }
 
-    /** Starts nxhost_main(args) on a thread with an 8 MB stack after setting env (KEY=VALUE) and sending stdout / stderr to logPath. 0 = started. */
+    /** Starts nxhost_main(args) on a thread with an 8 MB stack after setting env (KEY=VALUE) and sending stdout / stderr to logPath. 0 = started; else startError's codes (nothing is set
+     * for -4 to -6: every argument is read first) */
     static native int start(String[] args, String[] env, String logPath, String cwd);
+
+    /** What a non-zero start() result means, for the start error (": ..." or "") */
+    static String startError(int r) {
+        switch (r) {
+            case -1: return ": a start was already tried in this process";
+            case -2: return ": the log file could not be opened";
+            case -3: return ": the host thread could not be made";
+            case -4: return ": an argument was missing (the pack folder, a null environment line)";
+            case -5: return ": an argument could not be read";
+            case -6: return ": out of memory while reading the arguments";
+            default: return "";
+        }
+    }
 
     /** A launcher line in the host's log. */
     static native void note(String line);
