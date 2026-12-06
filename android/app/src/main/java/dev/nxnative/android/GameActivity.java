@@ -646,6 +646,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     /** The DM_ switches this build reads (BuildConfig.NX_ENV_SWITCHES, from docs/env_switches.tsv) */
     static final java.util.Set<String> KNOWN_SWITCHES = new java.util.HashSet<>(java.util.Arrays.asList(BuildConfig.NX_ENV_SWITCHES.split(" ")));
     private final List<String> unknownNotes = new ArrayList<>();
+    private String unknownToast;   // the first unknown switch's line with its name, for the toast only (the log has unknownLogLine)
     private List<String> advNotes = new ArrayList<>();   // the [adv] log lines: every override in effect and where it came from (AdvancedSettings.notes)
     private String shapeNote;   // Aspect ratio › Screen shape: the window it read and the shape passed, for the log
     private int readinessEnv;   // the lines the readiness check ran with (readinessHold), for the log
@@ -1045,8 +1046,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             user.addAll(extra);   // the game's own lines (its Game settings): after env.txt, so they win for this game
             List<String[]> fromFiles = new ArrayList<>();   // for the log's [adv] lines
             for (String l : envTxt) fromFiles.add(new String[] {l, "env.txt"});
-            for (String l : extra) fromFiles.add(new String[] {l, Tx.s(R.string.game_extra_environment)});
-            advNotes = AdvancedSettings.notes(this, id, PROTECTED, fromFiles);
+            for (String l : extra) fromFiles.add(new String[] {l, "Extra environment"});   // one fixed word for the log, not the translated page name
+            advNotes = AdvancedSettings.notes(this, id, PROTECTED, KNOWN_SWITCHES, fromFiles);
             user.addAll(guard(userEnv(new File(files, "env-" + id + ".txt")), "env-" + id + ".txt", testApp()));   // and env-<title ID>.txt (adb), the same for one game
             // the save is the application's: a program pack (a Switch 2 Edition's program 1, its pack.tsv's application row) keeps the game's save, as on the console;
             // its temp, logs and host are its own. So every start of it (the card's edition switch, a frontend, a shortcut) plays the same save
@@ -1160,8 +1161,15 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             if (modShaderLibrary != null && mods.equals(modShaderOverlay) &&
                     user.stream().noneMatch(kv -> kv.startsWith("DM_ROMFS_OVERLAY=")))
                 env.add("DM_VK_MOD_SHLIB=" + modShaderLibrary);
+            int userFrom = env.size();   // the player's lines, for the log's env echo (AdvancedSettings.envEcho)
             env.addAll(user);
-            for (String k : Readiness.unknownSwitches(user, KNOWN_SWITCHES)) unknownNotes.add(Readiness.unknownLine(k, switchFrom(k, files, id), KNOWN_SWITCHES));
+            int userTo = env.size();
+            List<String> unknown = Readiness.unknownSwitches(user, KNOWN_SWITCHES);
+            for (int u = 0; u < unknown.size(); u++) {   // the log gets no key text (unknownLogLine); the toast, on the player's own screen, names the key
+                String k = unknown.get(u), from = switchFrom(k, files, id);
+                if (unknownToast == null && unknownNotes.isEmpty()) unknownToast = Readiness.unknownLine(k, from, KNOWN_SWITCHES);
+                unknownNotes.add(Readiness.unknownLogLine(k, u + 1, from, KNOWN_SWITCHES));
+            }
             boolean stretch = false;
             String testCrash = null;
             int picSize = PictureFit.SIZE_MAX;
@@ -1185,7 +1193,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             controls.setAspect(picAspect);
             controls.setPicture(runStretch = stretch, runPictureSize = picSize);
             String[] args = {"nxhost", packDir.getPath()};
-            int r = Native.start(args, env.toArray(new String[0]), log.getPath(), files.getPath());
+            int r = Native.start(args, env.toArray(new String[0]), AdvancedSettings.envEcho(this, KNOWN_SWITCHES, env, userFrom, userTo), log.getPath(), files.getPath());
             if (r != 0) throw new IOException("the host did not start (" + r + Native.startError(r) + ")");
             AlbumExport.watch(this, album, bootName, id);   // pictures the game saves to the console album go to the gallery (Pictures/<app>/<game>)
             // Rumble (Game settings, Settings) once the host has its environment and the log (Native.start): its DM_RUMBLE / DM_RUMBLE_GAIN are read then, and the
@@ -1211,7 +1219,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             for (String n : aocProblems) Native.note(n);
             if (readinessEnv > 0) Native.note("[nxlaunch] readiness check: ran with the game's " + readinessEnv + " environment lines (all but the paths), set before the GPU driver's first device");
             for (String n : unknownNotes) Native.note(n);
-            if (!unknownNotes.isEmpty()) android.widget.Toast.makeText(this, unknownNotes.get(0).replace("[RED] ", ""), android.widget.Toast.LENGTH_LONG).show();
+            if (!unknownNotes.isEmpty()) android.widget.Toast.makeText(this, (unknownToast != null ? unknownToast : unknownNotes.get(0)).replace("[RED] ", ""), android.widget.Toast.LENGTH_LONG).show();
             if (!refused.isEmpty()) {
                 String msg = "not taken: " + String.join(", ", refused) + ": the launcher sets the game's paths (DM_SAVE, DM_ROMFS, DM_TEMP, DM_ROOT, DM_AOC_DIR, DM_ALBUM_DIR, DM_VK_LAYER_DIR, HOME)"
                         + (testApp() ? "; DM_SAVE is taken from env-<title ID>.txt only" : "");

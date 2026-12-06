@@ -28,9 +28,12 @@ final class Native {
         loaded = titleId;
     }
 
-    /** Starts nxhost_main(args) on a thread with an 8 MB stack after setting env (KEY=VALUE) and sending stdout / stderr to logPath. 0 = started; else startError's codes (nothing is set
-     * for -4 to -6: every argument is read first) */
-    static native int start(String[] args, String[] env, String logPath, String cwd);
+    /**
+     * Starts nxhost_main(args) on a thread with an 8 MB stack after setting env (KEY=VALUE) and sending stdout / stderr to logPath. 0 = started; else startError's codes (nothing is
+     * set for -4 to -6: every argument is read first). envLog: what the log says of env, one line each (AdvancedSettings.envEcho: values a shared log may show); the raw values
+     * never reach the log
+     */
+    static native int start(String[] args, String[] env, String[] envLog, String logPath, String cwd);
 
     /** What a non-zero start() result means, for the start error (": ..." or "") */
     static String startError(int r) {

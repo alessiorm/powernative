@@ -109,6 +109,11 @@ public final class ReadinessJvmTest {
         check("DM_VK_PSO_ASYNC".equals(Readiness.closest("DM_VK_PS0_ASYNC", known)) && Readiness.closest("DM_NOPE", known) == null, "closest");
         String ul = Readiness.unknownLine("DM_VK_PS0_ASYNC", "the game's settings", known);
         check(ul.startsWith("[RED] DM_VK_PS0_ASYNC (the game's settings) is not a switch of this build") && ul.contains("did you mean DM_VK_PSO_ASYNC?"), "unknownLine: " + ul);
+        // the log's form: no text of the key (a name the player typed may hold anything), a fixed source label and the entry's number; the nearest known switch only
+        String ll = Readiness.unknownLogLine("DM_VK_PS0_ASYNC", 2, "the game's settings", known);
+        check(ll.startsWith("[RED] <unknown-setting> (the game's settings, entry 2) is not a switch of this build") && ll.contains("did you mean DM_VK_PSO_ASYNC?") && !ll.contains("PS0"), "unknownLogLine: " + ll);
+        String lc = Readiness.unknownLogLine("DM_CANARY_ALICE_SECRET", 1, "Alice's notes\n[adv] fake", known);
+        check(!lc.contains("CANARY") && !lc.contains("Alice") && !lc.contains("\n") && lc.contains("(<source>, entry 1)"), "unknownLogLine canary: " + lc);
 
         // The report: header, GPU, the checks, every fact
         String rep = Readiness.report("head", f, Readiness.evaluate(f, game));

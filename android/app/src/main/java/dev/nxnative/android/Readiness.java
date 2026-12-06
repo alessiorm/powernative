@@ -235,6 +235,18 @@ final class Readiness {
         return "[RED] " + name + " (" + from + Words.s("ready_is_not_a_switch_of", ") is not a switch of this build: nothing reads it") + (near != null ? Words.s("ready_did_you_mean", "; did you mean ") + near + "?" : "") + Words.s("ready_docs_env_switches_tsv_lists", " (docs/env_switches.tsv lists the switches)");
     }
 
+    private static final java.util.regex.Pattern LOG_SOURCE = java.util.regex.Pattern.compile("env\\.txt|the game's settings|env-[0-9A-Fa-f]{16}\\.txt");
+
+    /**
+     * unknownLine for the log, which players share: the key's text never (a name the player typed may hold anything), the entry's number among the unknown names, the source as a
+     * fixed label (else <source>), and the nearest known switch, a name of this build. The toast keeps unknownLine
+     */
+    static String unknownLogLine(String name, int entry, String from, java.util.Set<String> known) {
+        String near = closest(name, known);
+        return "[RED] <unknown-setting> (" + (from != null && LOG_SOURCE.matcher(from).matches() ? from : "<source>") + ", entry " + entry + Words.s("ready_is_not_a_switch_of", ") is not a switch of this build: nothing reads it")
+                + (near != null ? Words.s("ready_did_you_mean", "; did you mean ") + near + "?" : "") + Words.s("ready_docs_env_switches_tsv_lists", " (docs/env_switches.tsv lists the switches)");
+    }
+
     static String[] driverEnv(List<String> env) {
         List<String> out = new ArrayList<>();
         for (String kv : env) if (kv.startsWith("DM_VK_DRIVER=") || kv.startsWith("DM_VK_HOOKDIR=")) out.add(kv);
