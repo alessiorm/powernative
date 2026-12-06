@@ -1610,6 +1610,18 @@ int main(void) {
         P(nvnMemoryPoolFinalize)(&sp[1]); P(nvnMemoryPoolFinalize)(&sp[2]);
         EXPECT("shader pools: none left", 0, atomic_load(&g_shp_n));
         g_shp_place = 1;
+    // 9. DM_SLOWFRAME parsing (slow_on): unset, empty, 0 and off keep it disabled; 1 and on enable it
+    {
+        const char *prev = getenv("DM_SLOWFRAME");
+        char saved[64]; int had = prev != NULL; if (had) strlcpy(saved, prev, sizeof saved);
+        unsetenv("DM_SLOWFRAME"); g_slow = -1; EXPECT("DM_SLOWFRAME unset is off", 0, slow_on());
+        setenv("DM_SLOWFRAME", "", 1); g_slow = -1; EXPECT("DM_SLOWFRAME empty is off", 0, slow_on());
+        setenv("DM_SLOWFRAME", "0", 1); g_slow = -1; EXPECT("DM_SLOWFRAME=0 is off", 0, slow_on());
+        setenv("DM_SLOWFRAME", "off", 1); g_slow = -1; EXPECT("DM_SLOWFRAME=off is off", 0, slow_on());
+        setenv("DM_SLOWFRAME", "1", 1); g_slow = -1; EXPECT("DM_SLOWFRAME=1 is on", 1, slow_on());
+        setenv("DM_SLOWFRAME", "on", 1); g_slow = -1; EXPECT("DM_SLOWFRAME=on is on", 1, slow_on());
+        if (had) setenv("DM_SLOWFRAME", saved, 1); else unsetenv("DM_SLOWFRAME");
+        g_slow = -1;
     }
 
     printf("== %d checks, %d failed ==\n", g_n, g_fail);
