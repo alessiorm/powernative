@@ -3,12 +3,27 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 void hle_signal_system_event(void *g) { (void)g; }
 void dm_applet_enter(const char *name) { (void)name; }
 void dm_applet_leave(void) {}
 
 int main(void) {
+    // A DM_USERS entry the host leaves out, and the user it starts with, are named in the log by place and length only: logs are shared, user names are the player's
+    setenv("DM_USERS", "78626c000000000153574e4154495645:Alice,SecretName,78626c000000000153574e4154495645:Bob", 1);
+    setenv("DM_USER", "00000000000000000000000000000abc", 1);
+    fflush(stderr); FILE *cap = tmpfile(); int saved = dup(2); dup2(fileno(cap), 2);
+    users();
+    fflush(stderr); dup2(saved, 2); close(saved);
+    char logbuf[4096] = {0}; rewind(cap); size_t got = fread(logbuf, 1, sizeof logbuf - 1, cap); fclose(cap); (void)got;
+    fputs(logbuf, stderr);
+    assert(g_nusers == 1 && !strcmp(g_users[0].name, "Alice"));
+    assert(!strstr(logbuf, "SecretName") && !strstr(logbuf, "Alice") && !strstr(logbuf, "Bob"));
+    assert(!strstr(logbuf, "78626c") && !strstr(logbuf, "0abc"));   // no uid: a stable identifier would link shared logs
+    assert(strstr(logbuf, "entry 3"));   // the duplicate, by its place
+    assert(strstr(logbuf, "entry 2") && strstr(logbuf, "10 bytes"));
     UserHandle h; Uid out;
     assert(h_acc_TryOpenPre(&h));
     assert(h_acc_GetUserId(&out, &h) == RES_OK);
@@ -32,6 +47,7 @@ int main(void) {
     }
     // The network service account check of a local account is the account applet's cancellation, ResultCancelledByUser (2124-0001)
     assert(h_acc_TryOpenPre(&h) && h_acc_EnsureNsa(&h) == 0x27c);
+    unsetenv("DM_USER");
     puts("t_account: OK");
     return 0;
 }
