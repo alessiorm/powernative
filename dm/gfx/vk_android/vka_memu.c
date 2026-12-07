@@ -20,7 +20,35 @@
 uint64_t vka_memu_n_batches, vka_memu_n_draws, vka_memu_n_splits, vka_memu_n_skip;
 extern uint64_t vka_memu_n_cross, vka_memu_n_dropped, vka_memu_n_nbar;   // vka_memu_draw.inc
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_half_bcast = -1; static pthread_once_t g_half_bcast_once = PTHREAD_ONCE_INIT;   // set once (vka_memu_cs_of runs on several pipeline threads)
 static const char *stage_name(int st) { return st == DMSH_VK_STAGE_TS ? "task" : "mesh"; }
+_Static_assert(VKA_HB_BALLOT_BIT == VK_SUBGROUP_FEATURE_BALLOT_BIT && VKA_HB_COMPUTE_BIT == VK_SHADER_STAGE_COMPUTE_BIT, "vka_half_bcast_in bits");
+// The subgroup size to rewrite compute form w (nw words, entry flags) for (vka_half_bcast_size): the size its pipeline is guaranteed to run at, 0 when there is none or
+// the device has no ballot class in compute (its shuffles are then kept, and the first form with shuffles of each reason says why)
+static uint32_t half_bcast_sg(uint16_t flags, const uint32_t *w, size_t nw) {
+    vka_half_bcast_in in = {.entry_subgroup = (flags & DMSH_VK_F_SUBGROUP) != 0, .pin = vka_shader_sg_pin(DMSH_VK_STAGE_CS), .size = V.subgroup_size, .min = V.subgroup_min,
+                            .max = V.subgroup_max, .ops = V.subgroup_ops, .stages = V.subgroup_stages};
+    const char *why = "";
+    uint32_t sg = vka_half_bcast_size(&in, &why);
+    int nshuf = 0;
+    if (!sg) for (size_t i = 5; i < nw && w[i] >> 16; i += w[i] >> 16) nshuf += (w[i] & 0xffff) == 345;   // OpGroupNonUniformShuffle
+    if (nshuf) {
+        static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static const char *said[4]; int fresh = 1;   // (one line for each reason: vka_half_bcast_size has four)
+        pthread_mutex_lock(&mu);
+        for (int i = 0; i < 4; i++) { if (said[i] == why) { fresh = 0; break; } if (!said[i]) { said[i] = why; break; } }
+        pthread_mutex_unlock(&mu);
+        if (fresh) VLOG("memu half-subgroup shuffles not rewritten: %s (SubgroupSize=%u, min=%u, max=%u, compute pin %u, the form %s DMSH_VK_F_SUBGROUP, operations %#x)", why,
+                        V.subgroup_size, V.subgroup_min, V.subgroup_max, in.pin, in.entry_subgroup ? "has" : "has no", V.subgroup_ops);
+    }
+    return sg;
+}
+static void half_bcast_plan(void) {
+    const char *ev = getenv("DM_VK_HALF_BCAST");
+    g_half_bcast = ev && *ev ? atoi(ev) != 0 : V.driver_id == VK_DRIVER_ID_MESA_TURNIP;
+    VLOG("memu half-subgroup shuffles: %s (SubgroupSize=%u, min=%u, max=%u)",
+         g_half_bcast ? "constant-lane broadcast + select (DM_VK_HALF_BCAST=0: shuffle)" : "the shuffle instruction (DM_VK_HALF_BCAST=1: broadcast + select)",
+         V.subgroup_size, V.subgroup_min, V.subgroup_max);
+}
 
 // ---------- Shaders ----------
 static VkShaderModule make_module(const uint32_t *w, size_t n) {
@@ -71,6 +99,20 @@ vka_shader *vka_memu_cs_of(vka_shader *s, int gl) {
     uint32_t *w = vka_shader_memu_words(s, &nb, err, sizeof err);
     uint32_t *fz = w ? vka_spv_spec_freeze(w, nb / 4, DMSH_VK_SPEC_GL_DEPTH, (uint32_t)gl, &fn) : NULL;   // (folded: Qualcomm's lanes read 0 in a compute module with a specialization constant)
     uint32_t *o = w ? vka_memu_cs(fz ? fz : w, fz ? fn : nb / 4, &on, err, sizeof err) : NULL;
+    pthread_once(&g_half_bcast_once, half_bcast_plan);
+    if (o && g_half_bcast) {
+        size_t hn = 0; int nrew = 0; char herr[160] = "";
+        uint32_t sg = half_bcast_sg(d->ce.flags, o, on);   // (the entry made below takes d->ce's flags: its pipeline pins the size when they have DMSH_VK_F_SUBGROUP)
+        uint32_t *h = sg ? vka_spv_half_bcast(o, on, sg, &hn, &nrew, herr, sizeof herr) : NULL;
+        if (h) {
+            free(o); o = h; on = hn;
+            VLOG("%s shader %016llx: rewrote %d half-subgroup shuffle%s to broadcast+select (sg=%u)",
+                 stage_name(s->e->stage), (unsigned long long)s->key, nrew, nrew == 1 ? "" : "s", sg);
+        } else if (herr[0]) {
+            VRED_ONCE("%s shader %016llx: half-subgroup broadcast rewrite failed (%s); keeping shuffle",
+                      stage_name(s->e->stage), (unsigned long long)s->key, herr);
+        }
+    }
     VkShaderModule mod = o ? make_module(o, on) : VK_NULL_HANDLE;
     free(w); free(fz); free(o);
     if (!mod) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) VRED("%s shader %016llx: its compute form not made (%s); its draws are skipped", stage_name(s->e->stage), (unsigned long long)s->key, err[0] ? err : "vkCreateShaderModule failed"); return NULL; }
