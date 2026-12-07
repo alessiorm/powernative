@@ -13,6 +13,8 @@
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
+#include <errno.h>
 #include <time.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -477,8 +479,60 @@ static void *ts_main(void *a) {
     }
     return NULL;
 }
+// DM_VK_GUEST_UCLAMP=<0..1024> (live; default 384 for Echoes of Wisdom on PowerVR, else 0): the game's busy threads (the ones DM_VK_ADPF_GUESTS takes) get this util clamp
+// minimum (sched_setattr, SCHED_FLAG_UTIL_CLAMP_MIN, policy and nice kept, as droidnative's DM_VK_UCLAMP_MIN) and stay out of the ADPF session, whose power HAL sets its
+// threads' clamp itself on every report. Echoes in the desert town on the Pixel 10 Pro XL (2026-12-07): its 60 fps blocks ran the middle cores at 2.1-2.2 GHz, its 50 fps
+// blocks at 1.1 (prime 0.9 of 3.78), GPU p90 14-15 ms either way; the ADPF session's reports never raised them (DM_VK_ADPF_SPAN 40/50, 2026-11-15/18). 384 of 1024 asks
+// a middle core for about the 60 fps blocks' clock without pulling the threads onto the one prime core. Threads under 2 % of the window, and all on 0, get 0 back
+enum { UC_MAX = 48 };
+static int32_t g_uc_tid[UC_MAX]; static int g_uc_n, g_uc_val;
+static int uc_set(int32_t tid, int v) {
+    struct { uint32_t size, policy; uint64_t flags; int32_t nice; uint32_t prio; uint64_t runtime, deadline, period; uint32_t util_min, util_max; } a;   // uapi sched_attr VER1
+    memset(&a, 0, sizeof a); a.size = sizeof a; a.flags = 0x08 | 0x10 | 0x20;   // SCHED_FLAG_KEEP_POLICY | SCHED_FLAG_KEEP_PARAMS | SCHED_FLAG_UTIL_CLAMP_MIN
+    errno = 0; int nv = getpriority(PRIO_PROCESS, (id_t)tid); a.nice = errno ? 0 : nv;   // (the permission check compares the nice given with the thread's)
+    a.util_min = (uint32_t)v; a.util_max = 1024;
+    return syscall(SYS_sched_setattr, tid, &a, 0) ? errno : 0;
+}
+static int guest_uclamp_val(void) {
+    int v = VKA_ENV("DM_VK_GUEST_UCLAMP", DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 384 : 0);
+    return v < 0 ? 0 : v > 1024 ? 1024 : v;
+}
+static void guest_uclamp(const tsnap *base, const tsnap *now) {
+    int v = guest_uclamp_val(); uint64_t win = now->t > base->t ? now->t - base->t : 0;
+    if (!win) return;
+    static int refused;
+    if (refused) return;
+    int n = 0;
+    for (int k = 0; k < g_uc_n; k++) {   // the clamped ones that idled (or all, on a change): back to 0
+        uint64_t d = 0;
+        for (int i = 0; i < now->n; i++) if (now->e[i].tid == g_uc_tid[k]) { uint64_t prev = 0; for (int j = 0; j < base->n; j++) if (base->e[j].tid == g_uc_tid[k]) { prev = base->e[j].ns; break; }
+            d = now->e[i].ns > prev ? now->e[i].ns - prev : 0; }
+        if (v && v == g_uc_val && d * 50 >= win) { g_uc_tid[n++] = g_uc_tid[k]; continue; }
+        uc_set(g_uc_tid[k], 0);   // (an exited one fails: nothing to give back)
+    }
+    if (g_uc_n && (!v || v != g_uc_val)) VLOG("guest threads: util clamp minimum %d -> %d (DM_VK_GUEST_UCLAMP)", g_uc_val, v);
+    g_uc_n = n; g_uc_val = v;
+    if (!v) return;
+    int pct = VKA_ENV("DM_VK_ADPF_GUEST_PCT", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 4 : 10); if (pct < 1) pct = 1;
+    for (int i = 0; i < now->n && g_uc_n < UC_MAX; i++) {
+        int32_t t = (int32_t)now->e[i].tid; int k = 0; while (k < g_uc_n && g_uc_tid[k] != t) k++;
+        if (k < g_uc_n) continue;
+        uint64_t prev = 0; for (int j = 0; j < base->n; j++) if (base->e[j].tid == t) { prev = base->e[j].ns; break; }
+        uint64_t d = now->e[i].ns > prev ? now->e[i].ns - prev : 0;
+        if (d * 100 < win * (uint64_t)pct) continue;
+        char path[64], nm[32] = ""; snprintf(path, sizeof path, "/proc/self/task/%d/comm", t);
+        FILE *f = fopen(path, "re"); if (f) { if (fgets(nm, sizeof nm, f)) nm[strcspn(nm, "\n")] = 0; fclose(f); }
+        if (strncmp(nm, "0x", 2)) continue;   // the game's threads only
+        int r = uc_set(t, v);
+        if (r) { refused = 1; VRED("guest threads: util clamp minimum %d for '%s' refused (errno %d): none set, the ADPF session takes them again (DM_VK_GUEST_UCLAMP)", v, nm, r); g_uc_val = 0; return; }
+        g_uc_tid[g_uc_n++] = t;
+        VLOG("guest threads: '%s' (%.0f %% of the last %.1f s) util clamp minimum %d, outside the ADPF session (DM_VK_GUEST_UCLAMP)", nm, 100.0 * d / win, win / 1e9, v);
+    }
+}
 static void adpf_guests(const tsnap *base, const tsnap *now) {
+    guest_uclamp(base, now);
     if (!VKA_ENV("DM_VK_ADPF_GUESTS", 1) || !avail() || now->t <= base->t) return;
+    int ucl = g_uc_val > 0;   // clamped game threads stay out of the session: its power HAL would set their clamp on every report
     uint64_t win = now->t - base->t;
     // The game's threads that ran under 2 % of the window leave again: Donkey Kong Bananza's loaders (al::Init, ARes Loader, Zstd, StageScene) filled the 16 places at the
     // level load and idled from then on (2026-11-12)
@@ -489,13 +543,13 @@ static void adpf_guests(const tsnap *base, const tsnap *now) {
         for (int i = 0; i < now->n && !seen; i++) if (now->e[i].tid == g_tid[k]) { seen = 1; uint64_t prev = 0;
             for (int j = 0; j < base->n; j++) if (base->e[j].tid == g_tid[k]) { prev = base->e[j].ns; break; }
             d = now->e[i].ns > prev ? now->e[i].ns - prev : 0; }
-        if (g_guest[k] && d * 50 < win) { gone++; continue; }   // (an exited one, unseen, goes too)
+        if (g_guest[k] && (d * 50 < win || ucl)) { gone++; continue; }   // (an exited one, unseen, goes too)
         g_tid[n] = g_tid[k]; g_guest[n++] = g_guest[k];
     }
     if (gone) { g_nt = n; g_dirty = 1; session_update(); }
     pthread_mutex_unlock(&g_mu);
-    if (gone) VLOG("ADPF: %d of the game's threads idle for %.1f s leave the session, now %d threads", gone, win / 1e9, n);
-    for (int i = 0; i < now->n; i++) {
+    if (gone) VLOG("ADPF: %d of the game's threads %s leave the session, now %d threads", gone, ucl ? "(util clamp, DM_VK_GUEST_UCLAMP)" : "idle", n);
+    for (int i = 0; i < now->n && !ucl; i++) {
         uint64_t prev = 0; for (int j = 0; j < base->n; j++) if (base->e[j].tid == now->e[i].tid) { prev = base->e[j].ns; break; }
         uint64_t d = now->e[i].ns > prev ? now->e[i].ns - prev : 0;
         // DM_VK_ADPF_GUEST_PCT=<n> (live; default 10, 4 on PowerVR): the share of the window a game thread must run to join. Donkey Kong Bananza's heavy area on the Pixel 10 Pro
