@@ -44,10 +44,16 @@ GPL-3.0-or-later parts:
   - Longshot                MagicBeanDev (git.magicbean.dev/MagicBeanDev/Longshot;
                             byte-exact write barrier, 682a6640 -> DM_NVN_WB_SPANS;
                             code-page warmer, d193d12d5 + 9a1f19b46 ->
-                            dm/host/android/code_warm.c, DM_CODE_WARM)
+                            dm/host/android/code_warm.c, DM_CODE_WARM;
+                            Ocarina neighbouring-map preload off, 0bf5fbef0 ->
+                            dm/host/android/oot_ocb.c, DM_OOT_OCB_PRELOAD)
   - Eden / lsfg-vk          frame generation (dm/gfx/vk_android/lsfg)
   - switch2mac / Eglantine  task and mesh shader lowering (dm/third_party/ryujinx)
   - Hokkaido                compute mesh emulation (dm/gfx/vk_android/vka_memu*)
+  - Lichii / Hokkaido       mesh fallback hardening: out-of-range primitives
+                            dropped, one writer per prologue element (Lichii
+                            014736987, 66faadeb3; Hokkaido 3ead2a403 ->
+                            DM_VK_MESH_EMU_SAFE)
   - Recompia, dkb-pc-recomp and the ultrawide patch lists: the optional wide
                             aspects under dm/host/android (see android/NOTICE.md)
 
