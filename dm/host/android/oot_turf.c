@@ -8,6 +8,10 @@
 // The gates (OBS_OOT_TURF, OBS_OOT_TURFLOD) sit on each visitor's every-exit epilogue (csinc w21 after cmp w0,#1): value and set byte written, so neither the
 // scene's data nor a parent overrides it. Absolute values, not scaled, so a visitor that runs twice on one object never compounds. Read at load: set before the start.
 // Found with REA/Ghidra on 2026-12-04 (bcdec/REA-LAUB-2026-12-04.md, REA-SCHATTEN-2026-12-04.md section 4).
+// Off switches (DM_OOT_TURF_OFF=1, DM_OOT_UNDERGROWTH_OFF=1): the scene's own IsEnableTurf u8 +0x8e (set +0x97) and IsEnableUndergrowth4/8 +0x8f/+0x90 (+0x94/+0x95)
+// cleared, as in every scene without grass (schema default 0). main+0xc422d8.. hands each flag to the loader of its foliage slot (Turf: slot +0xc10; the turf pass
+// runs only while that slot's byte is 1, main+0x2be3430; Undergrowth4/8: slots +0x880/+0x9b0 = foliage_mesh_leaf FOLIAGE_TYPE 0/1, main+0x86399c). Only "off" is
+// accepted: turning on a kind a scene has no data for is untested. bcdec/LAUB-SPIELREGLER-2026-12-08.md
 #include "hle.h"
 #include "dm.h"
 #include <stdatomic.h>
@@ -17,6 +21,7 @@
 
 #define OOT_TURF_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
 enum { S_DENSITY = 0x68, S_DENSITY_SET = 0x9c, S_MINBLADES = 0x70, S_MINBLADES_SET = 0x9d, S_HH_AGGR = 0x89, S_HH_AGGR_SET = 0xa9,
+       S_EN_TURF = 0x8e, S_EN_TURF_SET = 0x97, S_EN_UG4 = 0x8f, S_EN_UG4_SET = 0x94, S_EN_UG8 = 0x90, S_EN_UG8_SET = 0x95,
        L_POLYLEN = 0x58, L_POLYLEN_SET = 0x64 };
 static _Atomic int g_build_ok = -1;
 static _Atomic unsigned g_logged;
@@ -46,6 +51,16 @@ static uint8_t *turf_obj(uint64_t *r, int param) {
 static void oot_turf_gate(uint64_t *r, int param) {   // ResFoliageScene's visitor epilogue
     uint8_t *o = turf_obj(r, param); if (!o) return;
     double d, m, h; int hd = envnum("DM_OOT_TURF_DENSITY", 0.5, 200, &d), hm = envnum("DM_OOT_TURF_MIN_BLADES", 0, 16, &m), hh = envnum("DM_OOT_HANDHELD_AGGRESSIVE", 0, 1, &h);
+    double off;
+    int ht = envnum("DM_OOT_TURF_OFF", 1, 1, &off), hu = envnum("DM_OOT_UNDERGROWTH_OFF", 1, 1, &off);
+    if (ht || hu) {
+        uint8_t gt = o[S_EN_TURF], g4 = o[S_EN_UG4], g8 = o[S_EN_UG8];
+        if (ht) { o[S_EN_TURF] = 0; o[S_EN_TURF_SET] = 1; }
+        if (hu) { o[S_EN_UG4] = o[S_EN_UG8] = 0; o[S_EN_UG4_SET] = o[S_EN_UG8_SET] = 1; }
+        if (atomic_fetch_add(&g_logged, 1) < 8)
+            LOG("oot turf: ResFoliageScene %p IsEnableTurf %d Undergrowth4 %d Undergrowth8 %d (game's %d / %d / %d)",
+                (void *)o, o[S_EN_TURF], o[S_EN_UG4], o[S_EN_UG8], gt, g4, g8);
+    }
     if (!hd && !hm && !hh) return;
     float gd; int32_t gm; memcpy(&gd, o + S_DENSITY, 4); memcpy(&gm, o + S_MINBLADES, 4);
     uint8_t gh = o[S_HH_AGGR], gset = (uint8_t)(o[S_DENSITY_SET] | o[S_MINBLADES_SET] << 1 | o[S_HH_AGGR_SET] << 2);
