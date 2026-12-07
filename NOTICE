@@ -23,23 +23,28 @@ MIT-licensed parts (see LICENSES/MIT-upstream.txt):
   - Swap2-Native            Copyright (c) 2026 Swap2-Native contributors
   - Anka Native             Copyright (c) 2026 EddizEge (file-backed memory
                             pools, adb control gate, texture-pool feedback)
-  - BananaNative            moceure (git.eden-emu.dev/moceure/BananaNative),
+  - BananaNative            moceure; upstream now at
+                            git.eden-emu.dev/Wick3dPhant0m/BananaNative,
                             incl. DM_VK_TILED_WB and DM_VK_PRECISE_DEPTH (a15d676b)
                             and the driver-thread FPCR fix (c017e7b, idea from
                             Swap2-Native)
   - droidnative             enjoyerofslop (spv_gmcache 329d5ca0, Ocarina compute
                             6bbfcc20, format-converting copies 97fce01c)
   - Peanuts Native          igawa6 (DM_VK_RD_GW after 0ffe6b5)
-  - nx2android              Tung Pham (translator fixes; DM_VK_TS_GPUCLOCK
-                            after #510)
+  - nx2android              Tung Pham (github.com/shirai91/nx2android;
+                            translator fixes; DM_VK_TS_GPUCLOCK after #510;
+                            DM_VK_S2F_MASK after 0d7c28b, Echoes active-time
+                            clock 650b599, unbuffered touch 1cb6235)
   - kartnative, switch2mac (outside nx2_lower), mkw-recomp: findings and sites,
                             see android/NOTICE.md
 
 GPL-3.0-or-later parts:
   - Hookshot                NotRexed (drawn write-back, 06a892fc ->
                             dm/gfx/vk_android/vka_dwb.h, DM_VK_DRAWN_WB)
-  - Longshot                MagicBeanDev (byte-exact write barrier, 682a6640 ->
-                            DM_NVN_WB_SPANS)
+  - Longshot                MagicBeanDev (git.magicbean.dev/MagicBeanDev/Longshot;
+                            byte-exact write barrier, 682a6640 -> DM_NVN_WB_SPANS;
+                            code-page warmer, d193d12d5 + 9a1f19b46 ->
+                            dm/host/android/code_warm.c, DM_CODE_WARM)
   - Eden / lsfg-vk          frame generation (dm/gfx/vk_android/lsfg)
   - switch2mac / Eglantine  task and mesh shader lowering (dm/third_party/ryujinx)
   - Hokkaido                compute mesh emulation (dm/gfx/vk_android/vka_memu*)
