@@ -335,8 +335,8 @@ static int init_once(void) {
       // PowerVR line: off by default on PowerVR (fitted to upstream's translator, untested with our mesh modules, may cost GPU time); DM_VK_MESH_EMU=1 to measure
       V.memu = e && *e ? strcmp(e, "0") != 0 : !V.task && V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY;
       if (!V.memu && !V.task && !(e && *e)) VLOG("mesh draws through compute: off on PowerVR by default (DM_VK_MESH_EMU=1 turns them on; restart)");
-      if (V.memu && VKA_ENV("DM_VK_MESH_EMU_SAFE", 0)) { vka_memu_spv_safe = 1; vka_memu_key_salt = 0x0000534146450000ull;   // ("SAFE": guarded modules have keys of their own)
-          VLOG("mesh draws through compute: arena accesses clamped, task counts at most 65535 (DM_VK_MESH_EMU_SAFE)"); }
+      if (V.memu && VKA_ENV("DM_VK_MESH_EMU_SAFE", 0)) { vka_memu_spv_safe = 1; vka_memu_key_salt = 0x0000534146450001ull;   // ("SAFE": guarded modules have keys of their own; 1: since the index and prologue guards, 07.12.)
+          VLOG("mesh draws through compute: arena accesses clamped, task counts at most 65535, primitives with an index past the vertices dropped, payloads / counts / positions cleared first (DM_VK_MESH_EMU_SAFE)"); }
       if (V.memu) VLOG("mesh draws through compute (vka_memu.c): %s", e && *e ? "DM_VK_MESH_EMU=1" : V.mesh ? "the device has mesh shaders but no task shaders" : "the device has no mesh shaders (DM_VK_MESH_EMU=0: skipped instead)"); }
     VLOG("mesh shading (NVN2 task and mesh programs): %s", V.task ? "on" : V.mesh ? "mesh shaders only (no taskShader)" : !mesh_ext ? "not on this device" : !x_mesh ? (mesh_qcom ? "off on Qualcomm's driver: mesh draws through compute (its mesh pipelines draw foliage wrong; DM_VK_MESH=1 takes them)" : "off (DM_VK_MESH=0)") : "extension without the mesh stage");
     if (V.mesh) VLOG("mesh shading limits: workgroups mesh %u / task %u invocations, mesh output %u vertices / %u primitives / %u components / %u bytes, task payload %u bytes, mesh shared %u bytes",

@@ -28,8 +28,8 @@ enum {
     OpTypeRuntimeArray = 29, OpTypeStruct = 30, OpTypePointer = 32, OpTypeFunction = 33, OpConstantTrue = 41, OpConstantFalse = 42, OpConstant = 43,
     OpFunction = 54, OpFunctionParameter = 55, OpFunctionEnd = 56, OpFunctionCall = 57, OpVariable = 59, OpLoad = 61, OpStore = 62, OpCopyMemory = 63, OpCopyMemorySized = 64,
     OpAccessChain = 65, OpInBoundsAccessChain = 66, OpPtrAccessChain = 67, OpDecorate = 71, OpMemberDecorate = 72, OpCompositeConstruct = 80, OpCompositeExtract = 81,
-    OpImageWrite = 99, OpBitcast = 124, OpIAdd = 128, OpISub = 130, OpIMul = 132, OpUDiv = 134, OpUMod = 137, OpLogicalAnd = 167, OpSelect = 169, OpIEqual = 170,
-    OpINotEqual = 171, OpULessThan = 176, OpULessThanEqual = 178, OpShiftRightLogical = 194, OpBitwiseAnd = 199, OpControlBarrier = 224, OpMemoryBarrier = 225,
+    OpImageWrite = 99, OpBitcast = 124, OpIAdd = 128, OpISub = 130, OpIMul = 132, OpUDiv = 134, OpUMod = 137, OpLogicalOr = 166, OpLogicalAnd = 167, OpSelect = 169, OpIEqual = 170,
+    OpINotEqual = 171, OpUGreaterThanEqual = 174, OpULessThan = 176, OpULessThanEqual = 178, OpShiftRightLogical = 194, OpBitwiseAnd = 199, OpControlBarrier = 224, OpMemoryBarrier = 225,
     OpAtomicStore = 228, OpLoopMerge = 246, OpSelectionMerge = 247, OpLabel = 248, OpBranch = 249, OpBranchConditional = 250, OpSwitch = 251, OpKill = 252, OpReturn = 253,
     OpReturnValue = 254, OpUnreachable = 255, OpNoLine = 317, OpModuleProcessed = 330, OpExecutionModeId = 331, OpDecorateId = 332, OpTerminateInvocation = 4416,
     OpEmitMeshTasksEXT = 5294, OpSetMeshOutputsEXT = 5295, OpDemoteToHelperInvocation = 5380, OpDecorateString = 5632, OpMemberDecorateString = 5633,
@@ -51,7 +51,12 @@ enum { OpArrayLength = 68 };
 // arena's last word, which the helper passes never hand out (vka_memu_draw.inc memu_helper: the cap one word short). The device runs without robustBufferAccess, so an
 // address past the arena (a wrong index, a count that wrapped) is a write or read outside the buffer: on PowerVR the suspect of the GPU hangs of 29.11. / 02.12.
 // It also clamps a task workgroup's mesh workgroup count to 65535 (Lichii f88912be1), so the distribution's prefix sum of up to 65535 tasks stays within 32 bits; the
-// helper passes saturate their counters under it too (memu_common.glsl alloc, memu_dist.comp: the push constant's safe word)
+// helper passes saturate their counters under it too (memu_common.glsl alloc, memu_dist.comp: the push constant's safe word).
+// Since 07.12. SAFE also: (1) a primitive with a vertex index at or past OutputVertices is dropped, not drawn (Lichii 014736987, Hokkaido 3ead2a403): indexed
+// triangles get 0 0 0 (degenerate; a lone component store only its own index 0), the expanded form's vertex shader moves every corner of it outside the clip volume;
+// (2) a prologue with one writer per element (Lichii 66faadeb3): a task workgroup zeroes its payload and its count word first (a task that never reaches
+// OpEmitMeshTasksEXT, or payload words nobody writes, gave the distribution stale arena words), a mesh workgroup's vertex positions start as NaN (an index to a
+// vertex the program never wrote read another draw's stale arena words: stray, possibly huge triangles)
 int vka_memu_spv_safe;
 
 // ---------- Words out ----------
@@ -489,9 +494,20 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
             if (T_op(&m, t) == OpTypeVector) { nc = T_w(&m, t)[3]; ct = T_w(&m, t)[2]; }
             int sk = scalar_kind(&m, ct);
             if (!sk || nc > 4) FAIL("a store of type %u into an output", t);
+            uint32_t uj[4] = {0}, bad = 0, guard = vka_memu_spv_safe && o->kind == K_IDX && L.indexed;
+            #define UWORD(j) (nc > 1 ? ext(&f, ct, x[2], (j)) : x[2])
+            #define AS_U(v) (sk == 'u' ? (v) : sk == 'b' ? sel(&f, B.t_u32, (v), c1, c0) : op1(&f, OpBitcast, B.t_u32, (v)))
+            if (guard) {   // SAFE (1): an index past the vertices makes the whole stored triangle 0 0 0 (without SAFE the words below come out as before)
+                uint32_t cmax = cu(&B, L.max_v);
+                for (uint32_t j = 0; j < nc; j++) { uint32_t v = UWORD(j); uj[j] = AS_U(v); }
+                for (uint32_t j = 0; j < nc; j++) { uint32_t b = op2(&f, OpUGreaterThanEqual, B.t_bool, uj[j], cmax); bad = bad ? op2(&f, OpLogicalOr, B.t_bool, bad, b) : b; }
+            }
             for (uint32_t j = 0; j < nc; j++) {
-                uint32_t v = nc > 1 ? ext(&f, ct, x[2], j) : x[2];
-                uint32_t u = sk == 'u' ? v : sk == 'b' ? sel(&f, B.t_u32, v, c1, c0) : op1(&f, OpBitcast, B.t_u32, v);
+                uint32_t u;
+                if (guard) u = sel(&f, B.t_u32, bad, c0, uj[j]);
+                else { uint32_t v = UWORD(j); u = AS_U(v); }
+            #undef UWORD
+            #undef AS_U
                 if (bias) u = op2(&f, OpIAdd, B.t_u32, u, bias);
                 uint32_t aj = j ? op2(&f, OpIAdd, B.t_u32, a, cu(&B, j)) : a;
                 if (vka_memu_spv_safe) aj = arena_clamp(&f, B.t_u32, B.t_bool, arena, c1, aj);
@@ -518,6 +534,19 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
         if (L.task) {
             own = op2(&f, OpIAdd, B.t_u32, flat, first);
             INS(&O, OpStore, pv_c, flat);
+            if (vka_memu_spv_safe) {   // SAFE (2): the payload zeroed, each word by one invocation; the count word 0 until OpEmitMeshTasksEXT writes it (invocation 0 both)
+                uint32_t lid = ld(&f, B.t_u32, lidvar);
+                for (uint32_t k = 0; payload && k * L.threads < L.payload_words; k++) {
+                    uint32_t i = k ? op2(&f, OpIAdd, B.t_u32, lid, cu(&B, k * L.threads)) : lid, mg2 = 0;
+                    if ((k + 1) * L.threads > L.payload_words) mg2 = fn_if(&f, op2(&f, OpULessThan, B.t_bool, i, cu(&B, L.payload_words)));
+                    INS(&O, OpStore, chain1(&f, p_wg_u32, payload, i), c0);
+                    if (mg2) fn_endif(&f, mg2);
+                }
+                uint32_t mg2 = fn_if(&f, op2(&f, OpIEqual, B.t_bool, lid, c0));
+                INS(&O, OpStore, AREA(&f, op2(&f, OpIAdd, B.t_u32, ld(&f, B.t_u32, RECW(&f, rb, VKA_MEMU_R_COUNTS)), flat)), c0);
+                fn_endif(&f, mg2);
+                INS(&O, OpControlBarrier, cwg, cwg, csem);
+            }
         } else {
             // With a task: the task t whose first mesh workgroup is the last one not past this one (a branchless binary search of the offsets; a task without mesh
             // workgroups shares the next one's offset and loses to it), and this one's index among t's; t's payload into the workgroup's own
@@ -556,6 +585,17 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
             uint32_t pb = op2(&f, OpIAdd, B.t_u32, ld(&f, B.t_u32, RECW(&f, rb, VKA_MEMU_R_PBASE)), op2(&f, OpIMul, B.t_u32, flat, ld(&f, B.t_u32, RECW(&f, rb, VKA_MEMU_R_PSTRIDE))));
             INS(&O, OpStore, pv_a, vb); INS(&O, OpStore, pv_b, pb);
             INS(&O, OpStore, pv_c, op2(&f, OpUDiv, B.t_u32, vb, cu(&B, L.vw)));
+            if (vka_memu_spv_safe) {   // SAFE (2): every vertex position NaN first (the rasterizer drops what uses it), each word by one invocation; then the program's stores
+                uint32_t lid = ld(&f, B.t_u32, lidvar), nan = cu(&B, 0x7fc00000u);
+                for (uint32_t k = 0; k * L.threads < L.max_v; k++) {
+                    uint32_t v = k ? op2(&f, OpIAdd, B.t_u32, lid, cu(&B, k * L.threads)) : lid, mg2 = 0;
+                    if ((k + 1) * L.threads > L.max_v) mg2 = fn_if(&f, op2(&f, OpULessThan, B.t_bool, v, cu(&B, L.max_v)));
+                    uint32_t a = op2(&f, OpIAdd, B.t_u32, vb, op2(&f, OpIMul, B.t_u32, v, cu(&B, L.vw)));
+                    for (uint32_t c = 0; c < 4; c++) INS(&O, OpStore, AREA(&f, c ? op2(&f, OpIAdd, B.t_u32, a, cu(&B, c)) : a), nan);
+                    if (mg2) fn_endif(&f, mg2);
+                }
+                INS(&O, OpControlBarrier, cwg, cwg, cu(&B, 0x48));   // (AcquireRelease | UniformMemory: the arena)
+            }
         }
         if (new_wgvar) { uint32_t v = B.next++; INS(&O, OpCompositeConstruct, B.t_v3u, v, own, c0, c0); INS(&O, OpStore, new_wgvar, v); }
         uint32_t r = B.next++; INS(&O, OpFunctionCall, B.t_void, r, m.entry);
@@ -636,6 +676,13 @@ uint32_t *vka_memu_vs(const vka_memu_layout *L, size_t *out_nw, char *err, size_
         vi = sel(&f, B.t_u32, op2(&f, OpULessThan, B.t_bool, vi, lastv), vi, lastv);
         vb = op2(&f, OpIAdd, B.t_u32, sb, op2(&f, OpIMul, B.t_u32, vi, cu(&B, L->vw)));
         if (L->cull) culled = op2(&f, OpINotEqual, B.t_bool, WORD(op2(&f, OpIAdd, B.t_u32, pb, cu(&B, L->points ? 1 : 3))), c0);
+        if (vka_memu_spv_safe) {   // SAFE (1): a primitive with any index past the vertices is culled on every corner (clamping alone still drew a point)
+            uint32_t cmax = cu(&B, L->max_v);
+            for (uint32_t k = 0; k < vpp; k++) {
+                uint32_t b = op2(&f, OpUGreaterThanEqual, B.t_bool, WORD(k ? op2(&f, OpIAdd, B.t_u32, pb, cu(&B, k)) : pb), cmax);
+                culled = culled ? op2(&f, OpLogicalOr, B.t_bool, culled, b) : b;
+            }
+        }
     }
     uint32_t pc_[4];
     for (uint32_t c = 0; c < 4; c++) pc_[c] = FWORD(c ? op2(&f, OpIAdd, B.t_u32, vb, cu(&B, c)) : vb);
