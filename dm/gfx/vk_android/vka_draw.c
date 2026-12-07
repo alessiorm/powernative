@@ -1388,6 +1388,7 @@ void vka_rp_end_at(const char *file, int line) {
         for (int i = 0; i < R.nci; i++) if (R.cim[i]) { dsub s; dsub_of(&s, R.cim[i], R.clv[i], 1, R.cl0[i], R.layers ? R.layers : 1); def_add(g_def.w, &g_def.nw, &g_def.ow, &s); if (R.cim[i]->in_pool) g_def.w_pool = 1; }
         if (R.dim) { dsub s; dsub_of(&s, R.dim, 0, UINT32_MAX, 0, UINT32_MAX); def_add(g_def.w, &g_def.nw, &g_def.ow, &s); if (R.dim->in_pool) g_def.w_pool = 1; }
         if (R.nci + (R.dim != NULL) == 0) g_def.ow = 1;   // (targets not known: whatever comes next waits)
+        vka_gbar_pass_bar(-1);   // (DM_VK_GBAR_PASS: its writes are not synced yet)
         g_vtx_pend_src |= g_def.src; g_vtx_pend_acc |= g_def.srcA;   // vertex-stage reads: as for 2
         for (int i = 0; i < R.nci; i++) pend_im_add(R.cim[i]);
         pend_im_add(R.dim);
@@ -1408,13 +1409,20 @@ void vka_rp_end_at(const char *file, int line) {
             VkAccessFlags dstA = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
                                  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
                                  (pb == 3 || pb == 5 ? 0 : VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+            int gp = pb == 2 && vka_gbar_pass_on();   // DM_VK_GBAR_PASS: this barrier stands in for the game's full one, so shader stores into the targets after it wait too
+            if (gp) dstA |= VK_ACCESS_SHADER_WRITE_BIT;
+            vka_gbar_pass_bar(pb == 2);
             vka_stage_barrier(g_cb, src, srcA, dst, dstA);
+            vka_gbar_pass_bar(0);
+            if (pb != 2) vka_gbar_pass_bar(-1);   // (3 / 5: compute and transfer left out)
             if (pb == 5) { g_ct_src |= src; g_ct_acc |= srcA; }   // (vka_ct_hook)
             g_vtx_pend_src |= src; g_vtx_pend_acc |= srcA;   // (pb 4 defers this barrier instead: above)
             for (int i = 0; i < R.nci; i++) pend_im_add(R.cim[i]);
             pend_im_add(R.dim);
-        } else {
+        } else {   // (no attachments written: nothing to sync, g_po kept)
+            vka_gbar_pass_bar(1);
             vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, 0);
+            vka_gbar_pass_bar(0);
         }
     }
     vka_xp_ts(g_cb, 1);

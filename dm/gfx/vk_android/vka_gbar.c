@@ -11,6 +11,7 @@
 #include "vka.h"
 #include "vka_gbar.h"
 #include <stdio.h>
+#include <string.h>
 
 static _Atomic(VkCommandBuffer) g_tcb;   // the replay's command buffer being recorded (vka_gbar_cb); the state below is the replay thread's
 static vkgb G; static vkgb_stats GS, GS0;
@@ -31,8 +32,14 @@ static void rec(VkCommandBuffer cb, int b, int ind) {
     else { dst = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT; mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT; }   // VKGB_B_SETTLE
     N.vkCmdPipelineBarrier(cb, src, dst, 0, 1, &mb, 0, NULL, 0, NULL);
 }
+// DM_VK_GBAR_PASS (live, default 0): a game barrier outside a draw pass is dropped when, since the last full barrier of the command buffer, only draw passes were recorded,
+// each ended with the PASS_BAR=2 attachment barrier (vka_rp_end: attachment writes -> fragment, attachment, compute and transfer stages; vertex-stage texture reads of
+// those targets are caught up lazily through g_vtx_pend). The full barrier then only repeats that one: Ocarina ~12 a frame, ~0.85 ms of GPU steps with nothing recorded
+// (bcdec/inventur/woche1207-abnahme/gpuprof-rein.txt "vka_exec.c:2382"). g_po: 1 = only such passes since the last full barrier; any other work command clears it
+static int g_po, g_po_keep; static uint64_t g_po_n, g_po_drop, g_po_n0, g_po_drop0;
 static inline void pre(VkCommandBuffer cb, int kind) {
     if (!cb || cb != atomic_load_explicit(&g_tcb, memory_order_relaxed)) return;
+    if (kind == VKGB_C_FULL) g_po = 1; else if (kind != VKGB_C_STATE && !g_po_keep) g_po = 0;
     int ind, b = vkgb_cmd(&G, kind, &ind, &GS);
     if (b) rec(cb, b, ind);
 }
@@ -50,6 +57,7 @@ static void sub_vtx(VkCommandBuffer cb) {
     vka_sub_vtx_src = 0; vka_sub_vtx_made++;
 }
 #define WV(f, kind, params, ...) static void VKAPI_CALL g_##f params { sub_vtx(cb); pre(cb, kind); N.f(cb, __VA_ARGS__); }
+#define WP(f, kind, params, ...) static void VKAPI_CALL g_##f params { sub_vtx(cb); g_po_keep = 1; pre(cb, kind); g_po_keep = 0; N.f(cb, __VA_ARGS__); }   // a draw pass's begin: keeps g_po
 W(vkCmdCopyBuffer, VKGB_C_WORK, (VkCommandBuffer cb, VkBuffer s, VkBuffer d, uint32_t n, const VkBufferCopy *r), s, d, n, r)
 W(vkCmdUpdateBuffer, VKGB_C_WORK, (VkCommandBuffer cb, VkBuffer d, VkDeviceSize o, VkDeviceSize n, const void *p), d, o, n, p)
 W(vkCmdFillBuffer, VKGB_C_WORK, (VkCommandBuffer cb, VkBuffer d, VkDeviceSize o, VkDeviceSize n, uint32_t v), d, o, n, v)
@@ -60,8 +68,8 @@ W(vkCmdBlitImage, VKGB_C_WORK, (VkCommandBuffer cb, VkImage s, VkImageLayout sl,
 W(vkCmdResolveImage, VKGB_C_WORK, (VkCommandBuffer cb, VkImage s, VkImageLayout sl, VkImage d, VkImageLayout dl, uint32_t n, const VkImageResolve *r), s, sl, d, dl, n, r)
 W(vkCmdClearColorImage, VKGB_C_WORK, (VkCommandBuffer cb, VkImage im, VkImageLayout l, const VkClearColorValue *v, uint32_t n, const VkImageSubresourceRange *r), im, l, v, n, r)
 W(vkCmdClearDepthStencilImage, VKGB_C_WORK, (VkCommandBuffer cb, VkImage im, VkImageLayout l, const VkClearDepthStencilValue *v, uint32_t n, const VkImageSubresourceRange *r), im, l, v, n, r)
-WV(vkCmdBeginRendering, VKGB_C_WORK, (VkCommandBuffer cb, const VkRenderingInfo *ri), ri)
-WV(vkCmdBeginRenderPass, VKGB_C_WORK, (VkCommandBuffer cb, const VkRenderPassBeginInfo *rb, VkSubpassContents sc), rb, sc)
+WP(vkCmdBeginRendering, VKGB_C_WORK, (VkCommandBuffer cb, const VkRenderingInfo *ri), ri)
+WP(vkCmdBeginRenderPass, VKGB_C_WORK, (VkCommandBuffer cb, const VkRenderPassBeginInfo *rb, VkSubpassContents sc), rb, sc)
 W(vkCmdDispatch, VKGB_C_DISPATCH, (VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z), x, y, z)
 WV(vkCmdDispatchIndirect, VKGB_C_DISPATCH_IND, (VkCommandBuffer cb, VkBuffer b, VkDeviceSize o), b, o)
 W(vkCmdDispatchBase, VKGB_C_DISPATCH, (VkCommandBuffer cb, uint32_t bx, uint32_t by, uint32_t bz, uint32_t x, uint32_t y, uint32_t z), bx, by, bz, x, y, z)
@@ -82,7 +90,7 @@ void vka_gbar_install(void) {   // vka_dev.c, after vka_enc_install
     GB_FNS(GB_HOOK)
 }
 // The replay's command buffer: a submission's first, or the next part's (vka_exec.c). What came before it is not known until its first full barrier
-void vka_gbar_cb(VkCommandBuffer cb) { vkgb_reset(&G); atomic_store_explicit(&g_tcb, cb, memory_order_relaxed); }
+void vka_gbar_cb(VkCommandBuffer cb) { vkgb_reset(&G); g_po = 0; atomic_store_explicit(&g_tcb, cb, memory_order_relaxed); }
 void vka_gbar_known(VkCommandBuffer cb) { if (cb && cb == atomic_load_explicit(&g_tcb, memory_order_relaxed)) { int ind; vkgb_cmd(&G, VKGB_C_FULL, &ind, &GS); } }
 // Before the command buffer ends (a part of the submission goes to the queue): what is pending or owed, recorded (a barrier in one part covers the parts after it)
 void vka_gbar_settle(VkCommandBuffer cb) { pre(cb, VKGB_C_WORK); }
@@ -94,6 +102,17 @@ int vka_gbar_game(VkCommandBuffer cb, uint32_t bits) {
     { extern uint64_t vka_disp_cleared; VkCommandBuffer p = cb; if (atomic_compare_exchange_strong(&vka_disp_pend, &p, VK_NULL_HANDLE)) vka_disp_cleared++; }
     return 1;
 }
+// DM_VK_GBAR_PASS: vka_rp_end's own barrier keeps g_po (on = 1 around it); a pass end that leaves its writes unsynced (PASS_BAR=4/6) clears it (on = -1)
+void vka_gbar_pass_bar(int on) { if (on < 0) g_po = 0; else g_po_keep = on; }
+int vka_gbar_pass_on(void) { return VKA_ENV("DM_VK_GBAR_PASS", 0) != 0; }
+// vka_exec.c OP_BARRIER, after vka_gbar_game refused it: 1 = drop it (only synced draw passes since the last full barrier, switch on)
+int vka_gbar_pass_only(VkCommandBuffer cb) {
+    if (!g_po || !cb || cb != atomic_load_explicit(&g_tcb, memory_order_relaxed) || vka_rp_is_open()) return 0;
+    g_po_n++;
+    if (!vka_gbar_pass_on()) return 0;
+    g_po_drop++;
+    return 1;
+}
 // The replay statistics line (vka_exec.c, every 300 frames)
 void vka_gbar_stats(char *b, size_t n, double frames) {
     vkgb_stats d = {GS.full - GS0.full, GS.narrow - GS0.narrow, GS.merged - GS0.merged, GS.settled - GS0.settled, GS.owed - GS0.owed, GS.indirect - GS0.indirect};
@@ -101,5 +120,8 @@ void vka_gbar_stats(char *b, size_t n, double frames) {
     if (frames <= 0 || !(d.full + d.narrow + d.merged)) { if (n) b[0] = 0; return; }
     snprintf(b, n, "game barriers outside a draw pass per frame: %.1f full, %.1f compute-to-compute, %.1f merged; barriers before other work after them %.1f pending, %.1f owed, %.1f for indirect reads (DM_VK_BAR_NARROW)",
              d.full / frames, d.narrow / frames, d.merged / frames, d.settled / frames, d.owed / frames, d.indirect / frames);
+    size_t k = strlen(b);
+    if (k < n && g_po_n != g_po_n0) snprintf(b + k, n - k, "; %.1f of the full ones after synced draw passes only, %.1f dropped (DM_VK_GBAR_PASS)", (g_po_n - g_po_n0) / frames, (g_po_drop - g_po_drop0) / frames);
+    g_po_n0 = g_po_n; g_po_drop0 = g_po_drop;
 }
 #endif

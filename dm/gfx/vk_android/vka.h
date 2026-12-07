@@ -707,6 +707,9 @@ void vka_gbar_cb(VkCommandBuffer cb);       // the replay's command buffer (a su
 void vka_gbar_settle(VkCommandBuffer cb);   // before it ends: what is pending, recorded
 int vka_gbar_game(VkCommandBuffer cb, uint32_t bits);   // a game barrier outside a draw pass: 1 = taken, 0 = record the full barrier
 void vka_gbar_stats(char *b, size_t n, double frames);
+void vka_gbar_pass_bar(int on);             // DM_VK_GBAR_PASS: vka_rp_end's attachment barrier (1/0 around it), or its writes left unsynced (-1)
+int vka_gbar_pass_on(void);
+int vka_gbar_pass_only(VkCommandBuffer cb); // a game barrier outside a pass after synced draw passes only: 1 = dropped
 // DM_VK_SUB_BAR (vka_exec.c vka_rp_sub_begin): the submission's start barrier left the vertex stages out; the first pass begin or indirect dispatch recorded into the replay's
 // command buffer (vka_gbar.c) first records a barrier from these stages (0 = none owed) to the vertex / indirect stages. A full barrier recorded meanwhile clears it
 extern VkPipelineStageFlags vka_sub_vtx_src;
