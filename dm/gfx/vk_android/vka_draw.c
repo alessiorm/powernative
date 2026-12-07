@@ -5113,6 +5113,12 @@ eo_after_tex_masks:;
         }
     }
     if (fs && (fs->e->flags & DMSH_VK_F_ALPHA_TEST) && d->color.alpha_func != NVN_ALPHA_FUNC_ALWAYS) k.alpha_func = (uint8_t)d->color.alpha_func;
+    // DM_VK_POOL_FB_EARLY_NOWRITE_KEY=<pixel shader key>,... (live while set at start, default unset = off): a listed pixel shader with discards of its own, drawn without depth
+    // and stencil writes (the condition cur_dw uses), takes its module's early twin (vka_shader.c pfb_pick kind 4): a hidden fragment is no longer shaded (Ocarina's ground
+    // 35a02875 tests EQUAL against the prepass, BODEN-ANALYSE 2026-12-07). Unset: the bit is never set, no pipeline key changes
+    { const char *nk = VKA_GETENV("DM_VK_POOL_FB_EARLY_NOWRITE_KEY");
+      if (nk && nk[0] && fs && !k.a2c && !(R.df != VK_FORMAT_UNDEFINED && d->ds.dt && (d->ds.dw || vpc_df)) && !(R.sf != VK_FORMAT_UNDEFINED && d->ds.st && (d->st_wmask[0] || d->st_wmask[1]))) {
+          char hex[17]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)fs->key); if (strstr(nk, hex)) k.alpha_func |= VKA_AF_EARLY_NW; } }
     // A float output into an integer attachment: the base module with exactly the outputs at the pipeline's UINT / SINT attachments retyped as the integer vectors of their
     // bits (VKA_FS_RETYPE, vka_spv_fout_retype), which is what the hardware writes. DM_VK_FOUT_RETYPE=0: not written (test only)
     // Only a module that was rewritten is used (one the rewrite refuses falls back to the base module, whose float outputs those targets then do not take: written = 0 below).

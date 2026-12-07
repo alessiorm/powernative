@@ -409,8 +409,9 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
     int last_pre = -1;
     for (int i = 0; i < nord - 1; i++) if (sh[order[i]]) last_pre = order[i];
     P->gl_true = VK_TRUE; P->me = (VkSpecializationMapEntry){DMSH_VK_SPEC_GL_DEPTH, 0, sizeof(VkBool32)}; P->spec = (VkSpecializationInfo){1, &P->me, sizeof P->gl_true, &P->gl_true};
-    if (k->alpha_func && k->alpha_func != 8) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("pipeline with the NVN alpha test on: function %d (DM_VK_ALPHA_STRIP drops it)", (int)k->alpha_func); }
-    P->afunc = k->alpha_func; P->ae = (VkSpecializationMapEntry){DMSH_VK_SPEC_ALPHA_FUNC, 0, sizeof(uint32_t)};   // the alpha test's function on an F_ALPHA_TEST pixel shader
+    const int afn = k->alpha_func & VKA_AF_FUNC;   // (the bit above it: VKA_AF_EARLY_NW, vka_shader_pfb_pick)
+    if (afn && afn != 8) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("pipeline with the NVN alpha test on: function %d (DM_VK_ALPHA_STRIP drops it)", afn); }
+    P->afunc = (uint32_t)afn; P->ae = (VkSpecializationMapEntry){DMSH_VK_SPEC_ALPHA_FUNC, 0, sizeof(uint32_t)};   // the alpha test's function on an F_ALPHA_TEST pixel shader
     P->aspec = (VkSpecializationInfo){1, &P->ae, sizeof P->afunc, &P->afunc};
     // DM_VK_VARY_TRIM (live, default 0; vka_draw.c sets the key's VKA_FS_VARY): a plain vertex + pixel pipeline takes the pair's modules with the varyings cut (vka_shader_vary_pair). Only library shaders
     // (no remap / derived key), no vertex retype, no texture retype, no pool-feedback twin, base pixel variant: each stage then uses exactly the base module the cut replaces

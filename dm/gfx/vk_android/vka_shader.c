@@ -355,9 +355,10 @@ int vka_static(VkDeviceSize n, VkDeviceSize align, vka_span *out) {
 static PFN_vkCreateShaderModule g_csm_next; static PFN_vkDestroyShaderModule g_dsm_next;
 typedef struct { VkShaderModule early, late; int kind; } pfb_twin;
 static pfb_twin *g_tw; static size_t g_ntw, g_twcap; static pthread_mutex_t g_twmu = PTHREAD_MUTEX_INITIALIZER;
-static _Atomic uint64_t g_pfb_mods, g_pfb_sites, g_pfb_early, g_pfb_blind, g_pfb_ea_mods, g_pfb_ea_early, g_pfb_ea_late;
+static _Atomic uint64_t g_pfb_mods, g_pfb_sites, g_pfb_early, g_pfb_blind, g_pfb_ea_mods, g_pfb_ea_early, g_pfb_ea_late, g_pfb_nw_mods, g_pfb_nw_early, g_pfb_nw_late;
 static VkResult VKAPI_CALL csm_pfb(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *m) {
     unsigned fl = vka_tex_pfb_flags();
+    if (fl) { const char *nw = VKA_GETENV("DM_VK_POOL_FB_EARLY_NOWRITE_KEY"); if (nw && nw[0]) fl |= VKA_PFB_EARLY_NW; }   // (read when the module is made: a twin needs the list set at start)
     if (!fl || !ci || !ci->pCode || ci->codeSize < 20) return g_csm_next(d, ci, a, m);
     size_t on = 0; int sites = 0, kind = 0; char err[200] = "";
     uint32_t *o = vka_spv_pool_fb(ci->pCode, ci->codeSize / 4, DMSH_VK_SET_POOL, DMSH_VK_POOL_TEX_BINDING, VKA_POOL_FB_SET, VKA_POOL_FB_BINDING, fl, DMSH_VK_SPEC_ALPHA_FUNC, &on, &sites, &kind, err, sizeof err);
@@ -371,7 +372,7 @@ static VkResult VKAPI_CALL csm_pfb(VkDevice d, const VkShaderModuleCreateInfo *c
     if (r) return r;
     uint64_t nm = atomic_fetch_add(&g_pfb_mods, 1) + 1; atomic_fetch_add(&g_pfb_sites, (uint64_t)sites);
     if (kind) {   // the twin without EarlyFragmentTests
-        atomic_fetch_add(&g_pfb_early, 1); if (kind == 3) atomic_fetch_add(&g_pfb_ea_mods, 1);
+        atomic_fetch_add(&g_pfb_early, 1); if (kind == 3) atomic_fetch_add(&g_pfb_ea_mods, 1); if (kind == 4) atomic_fetch_add(&g_pfb_nw_mods, 1);
         size_t ln = 0; int ls = 0, lk = 0; uint32_t *l = vka_spv_pool_fb(ci->pCode, ci->codeSize / 4, DMSH_VK_SET_POOL, DMSH_VK_POOL_TEX_BINDING, VKA_POOL_FB_SET, VKA_POOL_FB_BINDING, fl & ~(unsigned)VKA_PFB_EARLY,
                                                             DMSH_VK_SPEC_ALPHA_FUNC, &ln, &ls, &lk, err, sizeof err);
         VkShaderModule lm = VK_NULL_HANDLE;
@@ -410,13 +411,22 @@ VkShaderModule vka_shader_pfb_pick(VkShaderModule m, int a2c, int alpha_func) {
     if (!m) return m;
     VkShaderModule r = m;
     pthread_mutex_lock(&g_twmu);
-    for (size_t i = 0; i < g_ntw; i++) if (g_tw[i].early == m) { if (a2c || (g_tw[i].kind >= 2 && alpha_func)) r = g_tw[i].late;
-                                                       if (g_tw[i].kind == 3) atomic_fetch_add(r == m ? &g_pfb_ea_early : &g_pfb_ea_late, 1); break; }
+    int af = alpha_func & VKA_AF_FUNC, nw = (alpha_func & VKA_AF_EARLY_NW) != 0, k4 = 0;
+    for (size_t i = 0; i < g_ntw; i++) if (g_tw[i].early == m) {
+        k4 = g_tw[i].kind == 4;
+        if (a2c || (g_tw[i].kind >= 2 && af) || (k4 && !nw)) r = g_tw[i].late;   // kind 4: early only for a listed key's draws without depth and stencil writes
+        if (g_tw[i].kind == 3) atomic_fetch_add(r == m ? &g_pfb_ea_early : &g_pfb_ea_late, 1);
+        break; }
     pthread_mutex_unlock(&g_twmu);
+    if (k4) { uint64_t n = atomic_fetch_add(r == m ? &g_pfb_nw_early : &g_pfb_nw_late, 1) + 1;
+              if (r == m && (n == 1 || !(n & (n - 1)))) vka_shader_pfb_stats(); }
     return r;
 }
 // DM_VK_POOL_FB_EARLY_ALPHA: the pixel modules of several alpha-test discards that got early tests, and their pipelines with them / with the late twin (alpha test on)
 void vka_shader_pfb_stats(void) {
+    if (atomic_load(&g_pfb_nw_mods))
+        VLOG("early depth tests for listed discard shaders (DM_VK_POOL_FB_EARLY_NOWRITE_KEY): %llu pixel modules with a twin; %llu pipelines early (listed, no depth/stencil writes), %llu late",
+             (unsigned long long)atomic_load(&g_pfb_nw_mods), (unsigned long long)atomic_load(&g_pfb_nw_early), (unsigned long long)atomic_load(&g_pfb_nw_late));
     if (!atomic_load(&g_pfb_ea_mods)) return;
     VLOG("early tests for alpha-test-only discards (DM_VK_POOL_FB_EARLY_ALPHA): %llu pixel modules with several; %llu pipelines early, %llu late (alpha test on)",
          (unsigned long long)atomic_load(&g_pfb_ea_mods), (unsigned long long)atomic_load(&g_pfb_ea_early), (unsigned long long)atomic_load(&g_pfb_ea_late));

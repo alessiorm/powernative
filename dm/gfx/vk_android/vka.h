@@ -578,6 +578,9 @@ vka_shader *vka_shader_remap(vka_shader *s, uint64_t map);   // a pixel shader w
 void vka_shader_pfb_hook(void);               // vka_dev.c, once the device's functions are loaded: modules made from then on report their pool reads (vka_tex_pfb_flags)
 void vka_shader_pfb_stats(void);              // vka_worker.c every 600 presents: the DM_VK_POOL_FB_EARLY_ALPHA counters (nothing while none)
 VkShaderModule vka_shader_pfb_pick(VkShaderModule m, int a2c, int alpha_func);   // a pixel module given early tests, or its twin without them for a pipeline that needs late ones
+// vka_gkey.alpha_func | VKA_AF_EARLY_NW: a listed pixel shader (DM_VK_POOL_FB_EARLY_NOWRITE_KEY) drawn without depth and stencil writes, which may take the early twin of a module
+// with discards of its own (kind 4). Set only while the list is set, so no other pipeline key changes; the function itself is alpha_func & VKA_AF_FUNC
+enum { VKA_AF_FUNC = 0x7f, VKA_AF_EARLY_NW = 0x80 };
 uint32_t vka_shader_sg_pin(int stage);              // DMSH_VK_STAGE_*: the subgroup size its subgroup shaders' pipelines require (vka_shader.c sg_plan), 0 = none
 VkShaderModule vka_shader_cs_module(vka_shader *s);  // a compute shader's module: its DMSH_VK_MOD_SHUFFLE_LDS one where the device takes it (vka_shader.c shuffle_plan) and the shader does not run as one-invocation subgroups, else the base
 VkShaderModule vka_shader_spec_module(vka_shader *s, int gl);   // a task / mesh module with its specialization constants folded (GL depth = gl), VK_NULL_HANDLE = not needed
