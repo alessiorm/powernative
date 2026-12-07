@@ -248,7 +248,7 @@ void mtl_set_frame(uint64_t f) {
         if (f0) VLOG("replay up to frame %llu: per frame %.0f draws, %.0f render passes, %.0f clears / copies (%.0f in a pass), %.0f full barriers, %.0f inline uniform updates, %.1f submissions (%.1f parts); recording %.2f ms a frame (%.2f us a draw)",
                      (unsigned long long)f, (g_stat_draws - d0) / n, (vka_n_rp - rp0) / n, (g_stat_ops - o0) / n, (g_n_pclear - pc0) / n, (vka_n_bar - b0) / n, (g_n_ub - ub0) / n, (g_n_sub - s0) / n, (g_n_sub - s0 + g_n_chunks - ch0) / n, (g_rec_ns - r0) / n / 1e6,
                      g_stat_draws > d0 ? (g_rec_ns - r0) / 1e3 / (double)(g_stat_draws - d0) : 0.0);
-        { char pb[900]; void vka_draw_prof(char *b, size_t n, double draws); vka_draw_prof(pb, sizeof pb, (double)(g_stat_draws - d0)); if (pb[0]) VLOG("draw path per draw (us): %s", pb);
+        { char pb[1600]; void vka_draw_prof(char *b, size_t n, double draws); vka_draw_prof(pb, sizeof pb, (double)(g_stat_draws - d0)); if (pb[0]) VLOG("draw path per draw (us): %s", pb);
           vka_enc_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
           { void vka_mem_lc_stats(char *o, size_t n, double frames); vka_mem_lc_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb); }
           vka_floor_stats(pb, sizeof pb); if (pb[0]) VLOG("%s", pb);
@@ -401,6 +401,27 @@ void vka_oq_draw(void) {   // vka_draw.c: a draw about to be recorded in the ope
 static int g_sp_run;                 // between a samples-passed reset and its report
 static uint64_t g_oqs_proxy;         // test draws left out (DM_VK_OQ_PROXY_SKIP)
 static int g_occ_reused; static uint64_t g_occ_rc, g_occ_rc_skip;   // DM_VK_OCC_REUSE: conditions answered from an earlier count, and of them the blocks skipped
+// Occlusion A/B without the queries' own cost (Alessio, 07.12.), all live, one game session, camera still (DM_VK_OCCLUSION=1 at start):
+//   DM_VK_OCC_PAUSE=1   no query begun, every samples-passed report writes the constant (as DM_VK_OCCLUSION=0)
+//   DM_VK_OCC_REC=1     each condition DM_VK_OCC_REUSE answers "hidden" puts its report address in a set (REC=0 keeps the set; DM_VK_OCC_REC=2 empties it)
+//   DM_VK_OCC_REPLAY=1  a condition on an address in the set skips its block, queries or not: exactly the draws the counts left out, without paying for the counts
+// The stats line gives the draws a render condition skipped per frame and the pixel-shader keys that lost the most (vka_prog_key_at of the fragment program's last shader).
+enum { OCC_SET = 1u << 14 };
+static uint64_t g_occ_set[OCC_SET]; static uint32_t g_occ_set_n; static uint64_t g_occ_rp, g_occ_dskip;
+static int occ_set_has(uint64_t a) { for (uint32_t i = (uint32_t)(a >> 4) & (OCC_SET - 1), k = 0; k < OCC_SET; k++, i = (i + 1) & (OCC_SET - 1)) { if (g_occ_set[i] == a) return 1; if (!g_occ_set[i]) return 0; } return 0; }
+static void occ_set_add(uint64_t a) {
+    if (!a || g_occ_set_n * 2 >= OCC_SET) return;
+    uint32_t i = (uint32_t)(a >> 4) & (OCC_SET - 1); while (g_occ_set[i] && g_occ_set[i] != a) i = (i + 1) & (OCC_SET - 1);
+    if (!g_occ_set[i]) { g_occ_set[i] = a; g_occ_set_n++; }
+}
+static struct { uint64_t key, n; } g_occ_keys[256];   // draws skipped by a render condition per pixel-shader key (open addressing; full: not counted)
+static void occ_key_note(const prog_t *p) {
+    uint64_t k = p && p->nstage ? vka_prog_key_at(p, p->nstage - 1) : 0;
+    for (uint32_t i = (uint32_t)(k * 0x9E3779B97F4A7C15ull >> 56), m = 0; m < 256; m++, i = (i + 1) & 255) {
+        if (g_occ_keys[i].key == k && g_occ_keys[i].n) { g_occ_keys[i].n++; return; }
+        if (!g_occ_keys[i].n) { g_occ_keys[i].key = k; g_occ_keys[i].n = 1; return; }
+    }
+}
 static int oq_proxy_skip(const vka_dstate *d) {
     if (!g_sp_run || atomic_load_explicit(&g_oq, memory_order_relaxed) != 0 || !VKA_ENV("DM_VK_OQ_PROXY_SKIP", 0)) return 0;
     if (d->bst[1] || d->bst[2] || d->bst[3] || d->bst[4] || d->tf_on) return 0;
@@ -412,7 +433,7 @@ static void oq_reset(void) {   // OP_RESET_COUNTER(SAMPLES_PASSED)
     if (!oq_on()) return;
     oq_close(); vka_draw_run_break();
     if (g_oq_head > g_oq_seg0 && g_cb) post((pop){6, 0, 0, 0, 0, g_oq_seg0, g_oq_head});   // the queries since the last report: no report reads them (after a hang they are not given back)
-    g_oq_seg0 = g_oq_head; g_oq_count = 1; g_oq_fresh = 1; g_oq_lost = 0;
+    g_oq_seg0 = g_oq_head; g_oq_count = !VKA_ENV("DM_VK_OCC_PAUSE", 0); g_oq_fresh = 1; g_oq_lost = 0;   // (paused: no query, the report writes the constant)
 }
 static int oq_report(uint64_t ad, uint32_t t) {   // OP_REPORT_COUNTER(SAMPLES_PASSED): 1 = counted (its segment goes to the completion thread), 0 = the constant 1
     g_oqs_rep++;
@@ -465,7 +486,7 @@ static void oq_done(const pop *o, uint64_t ticks) {   // post_run, after the fen
     pthread_mutex_unlock(&g_oq_mu);
 }
 static void oq_stats(char *b, size_t n, double frames) {   // every 300 frames with the replay statistics (no line while the game resets and reports none)
-    static uint64_t r0, p0, c0, q0, f0, s0, u0, z0, x0, o0, k0;
+    static uint64_t r0, p0, c0, q0, f0, s0, u0, z0, x0, o0, k0, d0, y0;
     uint64_t un = atomic_load(&g_oqs_unav), ze = atomic_load(&g_oqs_zero);
     b[0] = 0;
     if (frames > 0 && (g_oqs_reset != r0 || g_oqs_rep != p0)) {
@@ -476,7 +497,17 @@ static void oq_stats(char *b, size_t n, double frames) {   // every 300 frames w
                       "queries in flight up to %llu of %d; %.1f conditions answered from an earlier count, %.1f of them skipped (DM_VK_OCC_REUSE)",
                       OQ.precise ? "precise" : "not precise", (g_oqs_reset - r0) / frames, (g_oqs_rep - p0) / frames, (g_oqs_const - c0) / frames, (ze - z0) / frames, (g_oqs_q - q0) / frames,
                       (g_oqs_full - f0 + g_oqs_skip - s0) / frames, (g_oqs_full - f0) / frames, (g_oqs_skip - s0) / frames, (un - u0) / frames, (unsigned long long)g_oqs_fly, OQ_N, (g_occ_rc - o0) / frames, (g_occ_rc_skip - k0) / frames);
+        size_t l = strlen(b);   // Occlusion A/B: the draws a condition skipped, the replayed set, the pixel shaders that lost the most draws
+        l += (size_t)snprintf(b + l, l < n ? n - l : 0, "; %.1f draws skipped by a render condition, %.1f conditions skipped from the set of %u (DM_VK_OCC_REC/REPLAY), most by pixel shader:",
+                              (g_occ_dskip - d0) / frames, (g_occ_rp - y0) / frames, g_occ_set_n);
+        for (int t = 0; t < 8 && l < n; t++) {
+            int best = -1; for (int i = 0; i < 256; i++) if (g_occ_keys[i].n && (best < 0 || g_occ_keys[i].n > g_occ_keys[best].n)) best = i;
+            if (best < 0) break;
+            l += (size_t)snprintf(b + l, n - l, " %016llx x%.1f", (unsigned long long)g_occ_keys[best].key, g_occ_keys[best].n / frames); g_occ_keys[best].n = 0;
+        }
+        memset(g_occ_keys, 0, sizeof g_occ_keys);
     }
+    d0 = g_occ_dskip; y0 = g_occ_rp;
     r0 = g_oqs_reset; p0 = g_oqs_rep; c0 = g_oqs_const; q0 = g_oqs_q; f0 = g_oqs_full; s0 = g_oqs_skip; u0 = un; z0 = ze; x0 = g_oqs_proxy; o0 = g_occ_rc; k0 = g_occ_rc_skip; g_oqs_fly = 0;
 }
 uint64_t guest_ns(void);
@@ -2384,7 +2415,9 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         case OP_RENDER_COND: { const p_render_cond *rc = a;
             if (rc->mode >= 2) S.rc_skip = rc->mode == 3;
             else { uint64_t x, y; g_occ_reused = 0; int known = rc_known(rc->addr, &x) && rc_known(rc->addr + 16, &y); S.rc_skip = known && (rc->mode ? x == y : x != y);
-                   if (g_occ_reused) { g_occ_rc++; g_occ_rc_skip += S.rc_skip; } }
+                   if (g_occ_reused) { g_occ_rc++; g_occ_rc_skip += S.rc_skip; if (S.rc_skip && VKA_ENV("DM_VK_OCC_REC", 0) == 1) occ_set_add(rc->addr); }
+                   if (VKA_ENV("DM_VK_OCC_REC", 0) == 2 && g_occ_set_n) { memset(g_occ_set, 0, sizeof g_occ_set); g_occ_set_n = 0; }
+                   if (!S.rc_skip && VKA_ENV("DM_VK_OCC_REPLAY", 0) && occ_set_has(rc->addr)) { S.rc_skip = 1; g_occ_rp++; } }
             break; }
         case OP_RESET_COUNTER: { uint64_t t; memcpy(&t, a, 8); if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) oq_reset(); break; }
         case OP_CLEAR_BUF: mdx_write(); qdx_write(); if (g_cb) { const p_clear_buf *cb = a; vka_rw_pre(g_cb); buf_fill(cb->addr, cb->size, cb->value); clear_small(cb->addr, cb->size, cb->value); if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb); vka_rw_point(g_cb, 'f', 0, cb->value, cb->addr); } break;
@@ -2402,10 +2435,10 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         case OP_COPY_T2T: if (g_cb) copy_t2t(a); break;
         case OP_DLSS: if (!S.rc_skip && g_cb) dlss_eval(a); break;
         case OP_BARRIER: if (g_cb && !bar_kept) { int32_t bits; memcpy(&bits, a, 4); if (!vka_gbar_game(g_cb, (uint32_t)bits) && !vka_gbar_pass_only(g_cb)) { vka_barrier(g_cb); vka_rp_synced(); } } break;   // (vka_gbar.c: between dispatches, a compute-to-compute barrier at the next one)
-        case OP_DRAW: if (S.rc_skip) vka_rtlog_skip(&S.rt, S.has_rt, &S.d, "skipped by a render condition");
+        case OP_DRAW: if (S.rc_skip) { vka_rtlog_skip(&S.rt, S.has_rt, &S.d, "skipped by a render condition"); g_occ_dskip++; occ_key_note(S.d.bst[1]); }
                       if (!S.rc_skip && g_cb && !oq_proxy_skip(&S.d)) { p_draw t; const p_draw *d = draw_rec(a, h.size, &t); g_stat_draws++; mdx_before_draw(p, d); qdx_before_draw(p, d); memu_before_draw(p, d); uint64_t sk = 0; if (g_oq_count) vka_draw_stats(NULL, &sk, NULL, NULL);
                           g_exec_p = p; vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, d, NULL); g_exec_p = NULL; oq_lost(sk); } else if (!S.rc_skip && g_oq_count) g_oq_lost++; break;
-        case OP_DRAW_IDX: if (S.rc_skip) vka_rtlog_skip(&S.rt, S.has_rt, &S.d, "skipped by a render condition");
+        case OP_DRAW_IDX: if (S.rc_skip) { vka_rtlog_skip(&S.rt, S.has_rt, &S.d, "skipped by a render condition"); g_occ_dskip++; occ_key_note(S.d.bst[1]); }
                           if (!S.rc_skip && g_cb && !oq_proxy_skip(&S.d)) { p_draw_idx t; g_stat_draws++; mdx_before_draw(p, NULL); qdx_before_draw(p, NULL); memu_before_draw(p, NULL); uint64_t sk = 0; if (g_oq_count) vka_draw_stats(NULL, &sk, NULL, NULL);
                           g_exec_p = p; vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, NULL, draw_idx_rec(a, h.size, &t)); g_exec_p = NULL; oq_lost(sk); } else if (!S.rc_skip && g_oq_count) g_oq_lost++; break;
         case OP_DISPATCH: mdx_write(); qdx_write(); if (!S.rc_skip && g_cb && !pm_kept) vka_dispatch(&S.d, a); break;
