@@ -2825,3 +2825,41 @@ fail:
     return NULL;
 #undef UFAIL
 }
+// vka_spv_s2f_mask: each OpConvertSToF to the module's 32-bit float of an OpSelect between the integer constants -1 and 0 made an OpSelect between -1.0 and 0.0 (constants
+// added before the first function where missing). Port of shirai91/nx2android 0d7c28b (#695): PowerVR's compiler converts float(b ? -1 : 0) as +1.0 for true, so a shader
+// reading Maxwell's front-facing input that way took front faces for back faces (Animal Crossing: 338 two-sided materials lit from behind). → NULL when the module has none
+uint32_t *vka_spv_s2f_mask(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t *sites) {
+    if (nw < 5 || w[0] != 0x07230203) return NULL;
+    uint32_t bound = w[3], ftype = 0, fneg = 0, fzero = 0, n = 0; size_t first_fn = 0;
+    uint8_t *kind = calloc(bound, 1);   // 1: the constant -1, 2: the constant 0, 3: select(c, -1, 0), 4: select(c, 0, -1), 5: a conversion to rewrite
+    uint32_t *cond = calloc(bound, 4); vec_t o = {0};
+    if (!kind || !cond) goto none;
+    for (size_t i = 5; i < nw;) { uint32_t k = w[i] >> 16, op = w[i] & 0xffff; if (!k || i + k > nw) goto none;
+        if (op == 54 && !first_fn) first_fn = i;   // OpFunction
+        if (op == 22 && k == 3 && w[i + 2] == 32 && !first_fn) ftype = w[i + 1];   // OpTypeFloat 32
+        if (op == 43 && k == 4 && w[i + 2] < bound && (w[i + 3] == 0xFFFFFFFFu || !w[i + 3])) kind[w[i + 2]] = w[i + 3] ? 1 : 2;   // OpConstant (ints; floats 0 too, harmless)
+        if (op == 169 && k == 6 && w[i + 2] < bound && w[i + 4] < bound && w[i + 5] < bound) {   // OpSelect
+            uint8_t a = kind[w[i + 4]], b = kind[w[i + 5]];
+            if ((a == 1 && b == 2) || (a == 2 && b == 1)) { kind[w[i + 2]] = a == 1 ? 3 : 4; cond[w[i + 2]] = w[i + 3]; } }
+        if (op == 111 && k == 4 && ftype && w[i + 1] == ftype && w[i + 2] < bound && w[i + 3] < bound && (kind[w[i + 3]] == 3 || kind[w[i + 3]] == 4)) { kind[w[i + 2]] = 5; n++; }
+        i += k; }
+    if (!n || !first_fn) goto none;
+    for (size_t i = 5; i < first_fn; i += w[i] >> 16)   // the float constants the module has
+        if ((w[i] & 0xffff) == 43 && (w[i] >> 16) == 4 && w[i + 1] == ftype) { if (w[i + 3] == 0xBF800000u) fneg = w[i + 2]; else if (!w[i + 3]) fzero = w[i + 2]; }
+    uint32_t nb = bound, add_neg = !fneg, add_zero = !fzero;
+    if (add_neg) fneg = nb++;
+    if (add_zero) fzero = nb++;
+    if (!put_n(&o, w, 5)) goto none;
+    for (size_t i = 5; i < nw;) { uint32_t k = w[i] >> 16, op = w[i] & 0xffff;
+        if (i == first_fn) {
+            uint32_t c[8] = {4u << 16 | 43, ftype, fneg, 0xBF800000u, 4u << 16 | 43, ftype, fzero, 0};
+            if ((add_neg && !put_n(&o, c, 4)) || (add_zero && !put_n(&o, c + 4, 4))) goto none; }
+        if (op == 111 && k == 4 && w[i + 2] < bound && kind[w[i + 2]] == 5) {
+            uint32_t s = w[i + 3], t = kind[s] == 3, x[6] = {6u << 16 | 169, w[i + 1], w[i + 2], cond[s], t ? fneg : fzero, t ? fzero : fneg};
+            if (!put_n(&o, x, 6)) goto none;
+        } else if (!put_n(&o, w + i, k)) goto none;
+        i += k; }
+    o.w[3] = nb; *out_nw = o.n; *sites = n; free(kind); free(cond); return o.w;
+none:
+    free(kind); free(cond); free(o.w); return NULL;
+}

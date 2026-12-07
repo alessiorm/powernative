@@ -20,6 +20,8 @@ uint32_t *vka_spv_fout_retype(const uint32_t *w, size_t nw, uint32_t umask, uint
 uint32_t *vka_spv_fout_scale(const uint32_t *w, size_t nw, float k, size_t *out_nw, char *err, size_t errn);
 // gl_FrontFacing at every load negated (front 1) or true (front 2) (a malloc'd copy, *out_nw words); NULL when the module does not read it
 uint32_t *vka_spv_front_flip(const uint32_t *w, size_t nw, int front, size_t *out_nw);
+// float(select(b, -1, 0)) conversions made float selects of -1.0 / 0.0 (PowerVR converts them as +1): malloc'd (*out_nw words, *sites rewritten), NULL when none (vka_spvpatch.c)
+uint32_t *vka_spv_s2f_mask(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t *sites);
 // A pixel shader whose colour outputs are exactly locations 0 and 1 with output 1 moved to Location 0 Index 1, the second blend source of a pipeline whose target 0 blends with
 // a SRC1 factor (dual-source blending, DMSH_VK_MOD_DUAL): malloc'd (*out_nw words), NULL with the reason in err (vka_spvpatch.c)
 uint32_t *vka_spv_dual_source(const uint32_t *w, size_t nw, size_t *out_nw, char *err, size_t errn);

@@ -564,3 +564,6 @@ t_render_counter_overlap: t_render_counter_overlap.m $(MTL_T_DEP)
 check_t_render_counter_overlap: t_render_counter_overlap
 	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=0 ./$<
 	MTL_DEBUG_LAYER=1 DM_NVN_ENC_THREAD=1 ./$<
+
+t_vka_s2f: t_vka_s2f.c ../vk_android/vka_spvpatch.c
+	clang -O1 -Wall -Werror -o $@ t_vka_s2f.c ../vk_android/vka_spvpatch.c
