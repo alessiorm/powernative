@@ -6,6 +6,7 @@
 // tessellation's patch size, texel buffers, viewport swizzles other than a y flip
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_prim_restart.h"
 #include "vka_skipwarn.h"
 #include "vka_gmem.h"
 #include "../nvn/nvn_mtl.h"
@@ -1116,7 +1117,7 @@ static int nebel_fill(float *ub, float *pc, int pmode, float n, float f) {
                    wx, wz, h0, (float)VKA_ENVF("DM_VK_NEBEL_DENS", 0.7),
                    (float)VKA_ENVF("DM_VK_NEBEL_RAYS", 0.0), (float)VKA_ENVF("DM_VK_NEBEL_DAY", 25.0) / 100.0f, (float)VKA_ENVF("DM_VK_NEBEL_NIGHT", 42.0) / 100.0f, en,
                    (float)VKA_ENVF("DM_VK_NEBEL_FALLOFF", 0.14), (float)VKA_ENVF("DM_VK_NEBEL_START", 40.0) / 100.0f, (float)VKA_ENVF("DM_VK_NEBEL_SUN", 0.4), (float)VKA_ENVF("DM_VK_NEBEL_SUN_I", 0.5)};   // sprint 3 defaults: the live look of the review (dunst-25.png)
-    if (v[10] > 0.45f) v[10] = 0.45f;   // night: the world always shows through (Alessio, 03.12.)
+    if (v[10] > 0.45f) v[10] = 0.45f;   // night: the world always shows through (user test 03.12.)
     memcpy(ub + 24, v, 16 * sizeof *v);
     pc[16] = P[0]; pc[17] = P[1]; pc[18] = P[2]; pc[19] = D;   // the average's camera position and edge: the haze's ground (texel 3)
     static int logged; if (!logged && (logged = 1)) VLOG("nebel: on (edge %.0f m of the cut %.0f, picture %d, shafts %.2f)", D, cut, pmode, v[8]);
@@ -5171,7 +5172,12 @@ eo_after_tex_masks:;
     // DM_VK_INSTANCE: a direct indexed draw of one instance with only vertex and pixel shaders, their base modules and no retyped inputs may join the open run (its
     // instanced pipeline stays bound) or start one (decided at the sets, below)
     VkBuffer i_ib = VK_NULL_HANDLE; VkDeviceSize i_io = 0; VkIndexType i_it = VK_INDEX_TYPE_UINT16;
-    int icand = g_inst_on && !mesh && di && !di->ind && !expand && di->instances <= 1 && d->b.base_instance == 0 && sh[1] && !sh[2] && !sh[3] && !sh[4] && !d->rast_discard
+    // DM_VK_LIST_RESTART=1 (live, default 0: restart enabled for every topology as NVN sets it, a list one without primitiveTopologyListRestart, which the device does not
+    // enable): restart only on strips and fans (BananaNative 1a21b22f, Peanuts Native 9c7526fa3); a direct triangle list with restart on is drawn from a compacted copy
+    // of its indices (vka_prim_restart.h, BananaNative 404f41ad). 1a21b22f alone would draw a list's restart indices as vertices
+    int lr_on = VKA_ENV("DM_VK_LIST_RESTART", 0) == 1;
+    int list_restart = lr_on && !mesh && !memu_e && di && !di->ind && !expand && d->restart.on && topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    int icand = g_inst_on && !list_restart && !mesh && di && !di->ind && !expand && di->instances <= 1 && d->b.base_instance == 0 && sh[1] && !sh[2] && !sh[3] && !sh[4] && !d->rast_discard
                 && !(k.vin_u | k.vin_s) && k.fs_variant == DMSH_VK_MOD_BASE && lay.push && vka_enc_on() && inst_ib(di, &i_ib, &i_io, &i_it);
     int ijoin = icand && RUN.open && p == RUN.base.p && DY.valid && DY.pipe == RUN.ipipe && vka_enc_total() == RUN.mark && inst_same_draw(&RUN.base, i_ib, i_io, i_it, di, d);
     if (!ijoin) {
@@ -5314,7 +5320,8 @@ eo_after_tex_masks:;
     DY_SET1(rd, (uint32_t)(d->rast_discard != 0), vk.vkCmdSetRasterizerDiscardEnable(g_cb, DY.rd));
     DY_SET(bc, d->blend_color, vk.vkCmdSetBlendConstants(g_cb, d->blend_color));
     if (!DY.valid) vk.vkCmdSetLineWidth(g_cb, 1.0f);
-    int restart = di && d->restart.on;
+    int restart = di && d->restart.on && (!lr_on || topo == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP || topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP || topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN
+                                          || topo == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY || topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY);
     if (restart) { uint32_t all = di->itype == 0 ? 0xff : di->itype == 1 ? 0xffff : 0xffffffffu; if (d->restart.index != all) VRED_ONCE("primitive restart index %#x is not the all-ones index Vulkan restarts at", d->restart.index); }
     if (!mesh) DY_SET1(pr, (uint32_t)(restart), vk.vkCmdSetPrimitiveRestartEnable(g_cb, DY.pr));
     DY.valid = 1;
@@ -5419,6 +5426,17 @@ eo_after_tex_masks:;
                    else { if (!vka_addr(ind, 16, &b, &o, NULL) || (o & 3)) SKIPD(VKS_GUESTMEM, "indirect draw arguments at %#llx are not in placed guest RAM: skipped", (unsigned long long)ind);
                           ind_snap(ind, 16, &b, &o); vk.vkCmdDrawIndirect(g_cb, b, o, 1, 16); } }
         else vk.vkCmdDraw(g_cb, (uint32_t)dw->count, inst, (uint32_t)dw->first, binst);
+    } else if (list_restart) {   // DM_VK_LIST_RESTART (above): the list's complete triangles, restart indices taken out
+        if (di->count <= 0) return;
+        uint32_t count = (uint32_t)di->count, *src = read_indices(di->ibuf, di->itype, count); vka_span s;
+        if (!src) SKIPD(VKS_GUESTMEM, "triangle-list restart indices at %#llx are not readable: skipped", (unsigned long long)di->ibuf);
+        count = vka_tri_list_restart(src, count, d->restart.index);
+        if (count && vka_scratch(4 * (VkDeviceSize)count, 4, &s)) {
+            memcpy(s.ptr, src, 4 * (size_t)count);
+            ib_bind(s.buf, s.off, VK_INDEX_TYPE_UINT32);
+            vk.vkCmdDrawIndexed(g_cb, count, inst, 0, di->base_vertex, binst);
+        }
+        free(src);
     } else {
         VkBuffer ib; VkDeviceSize io; VkIndexType it = di->itype == 0 ? VK_INDEX_TYPE_UINT8 : di->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
         size_t isz = di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4;

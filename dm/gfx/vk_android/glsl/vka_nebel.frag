@@ -1,7 +1,7 @@
 #version 450
 // DM_VK_NEBEL (vka_draw.c): haze over Ocarina of Time's scene, drawn where the depth fog is (after the scene, before its effects and the HUD; rule R3).
 // Premultiplied output (blend ONE, ONE_MINUS_SRC_ALPHA): rgb is added light + covering colour, a how much of the scene stays hidden.
-//   - Ground fog (sprint 2, Alessio's target pictures ziel-alessio-tag/-nacht): an exponential layer (Unreal's analytic integral along the view ray) on the world's
+//   - Ground fog (sprint 2, the day/night target pictures): an exponential layer (Unreal's analytic integral along the view ray) on the world's
 //     ground (avg texel 3: the hollows' level of the land in view, smoothed over seconds), falloff nh.x per metre: it fills hollows, crests, trees and houses stand
 //     out, the near ground (nh.y of D) stays free; streaky wisps lying in the layer, drifting with the wind. Over it a thin air haze toward the edge (cap nk.y).
 //   - The edge D_eff = D * (1 + amp * noise(world xz / 40 m)): stuck to the world, never a line.

@@ -20,7 +20,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Games this APK was not built with, added later (ours, the test app: Alessio 2026-11-17, "Pro Spiel auf Abruf"). A game pack is what the APK would carry for one
+ * Games this APK was not built with, added later (ours, the test app: user request 2026-11-17, "Pro Spiel auf Abruf"). A game pack is what the APK would carry for one
  * more game, built from this very app commit by the build repo's game-pack workflow: its host pair (lib/libnxhost_&lt;id&gt;.so, lib/libnxlaunch_&lt;id&gt;.so), its
  * NX_PROFILES row (profile.tsv) and its profile folder (repo/dm/games/&lt;id&gt;/), in filesDir/gamepacks/&lt;NX_COMMIT&gt;/&lt;id&gt;/. Profile, Native, PackCheck
  * and PackEngine read it beside the APK's own. A pack of another app commit is never used (the host's interfaces are the app's), so an app update fetches it again.

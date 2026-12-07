@@ -1,6 +1,6 @@
 // SPIR-V of the depth fog fragment shader (vka_depthfog_frag) and 1x1 horizon-average compute shader (vka_depthfog_avg_comp) for vka_draw.c (DM_VK_DEPTH_FOG,
 // DM_VK_DEPTH_FOG_STYLE, DM_VK_DEPTH_FOG_ANIM, DM_VK_DEPTH_FOG_DAY, DM_VK_DEPTH_FOG_WIND). Vertex shader is rot.vert (vka_present_rot.h).
-// G2 (Look-Vorgabe Alessio 29.11.): night smoke = A7's strong domain warp and band density (4ea1946a) inside A8.1's rim window (u 0.45..0.99, nothing for u <= 0.45,
+// G2 (Look-Vorgabe Nutzer-Test 29.11.): night smoke = A7's strong domain warp and band density (4ea1946a) inside A8.1's rim window (u 0.45..0.99, nothing for u <= 0.45,
 // far cut sealed), scaled by (1 - day_f) so it only shows at night; no blue boost (A7's hcol * 1.15 flickered blue), no depth offset in the noise (pattern jumped at silhouettes).
 // G3 (day look step 1): with DAY the day layer replaces the fog by day_f (premultiplied mix): no base fog; aerial perspective (far geometry up to 22 % toward a
 // desaturated sky colour); a haze in sky colour only at the very end (d 0.93..1.0 of near..cut, G3b: u 0.88..0.97 made far hills a flat wall) hiding the

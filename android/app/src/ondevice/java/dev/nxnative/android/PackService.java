@@ -444,7 +444,7 @@ public final class PackService extends Service {
                     Log.w(TAG, "split: " + e.getMessage());   // the job is done all the same; a later split begins by deleting it again
                 }
                 Job.deleteTree(j.splitScan(this));
-                // ours (Alessio, 2026-11-18): the translation results stay (no_backup/xlate/<id>, one file per shader key, checked by its tools and inputs stamp):
+                // ours (user request 2026-11-18): the translation results stay (no_backup/xlate/<id>, one file per shader key, checked by its tools and inputs stamp):
                 // another update, a Retry or a repair of the same game translates only the shaders it has no result for. Manage › Delete working files still removes them
                 Job.deleteTree(new File(j.dir(), "lib"));
             } else if (stopReason != null) {
@@ -699,7 +699,7 @@ public final class PackService extends Service {
         PackEngine.setenv("DMSH_VK_DELTA_FROM", new File(pack, "shaders").getPath() + File.pathSeparator + new File(pack, "shaders/layer/lib").getPath());
         PackEngine.setenv("XLATE", "libdmsh_xlate.so");
         PackEngine.setenv("SPIRV_VAL", "libSPIRV-Tools-shared.so");
-        // Ours (Alessio, 2026-11-18: "just import, say at the end what was missing"): the library is always written, without the shaders that did not translate;
+        // Ours (user request 2026-11-18: "just import, say at the end what was missing"): the library is always written, without the shaders that did not translate;
         // the job's end says how many (shadersFailed below, Job.statusText)
         PackEngine.setenv("DMSH_VK_REQUIRE_ALL", "0");
         PackEngine.setenv("DMSH_VK_XLATE_J", "2");       // two translator calls at once: more threads of one process add little on the phone (android/ONDEVICE.md, The translator on the phone); the env file below can change it

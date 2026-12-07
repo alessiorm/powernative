@@ -2284,7 +2284,7 @@ public final class MainActivity extends Activity {
      */
     private File importGame;   // ours: the folder Add game › Switch files extracted: its Prepare starts with no question (added)
 
-    /** Ours (Alessio, 2026-11-18: pick the files, close the app, it is imported): an extracted game is added and prepared at once; with Home not in front, when it is */
+    /** Ours (user request 2026-11-18: pick the files, close the app, it is imported): an extracted game is added and prepared at once; with Home not in front, when it is */
     private void imported(File game) {
         if (!resumed) { NspExtract.later(this, game, null); return; }
         importGame = game;

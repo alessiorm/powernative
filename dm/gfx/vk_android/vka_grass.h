@@ -41,12 +41,12 @@ static int vka_grass_scr_on(void) {
     return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_OOT_GRASS", 0) == 3;
 }
 
-// DM_OOT_GRASS=3 (live, default 0): grass placed from the frame itself, without the game's list (Alessio 03.12.: "dass das Gras wenigstens erscheint"). Drawn inside
+// DM_OOT_GRASS=3 (live, default 0): grass placed from the frame itself, without the game's list (user test 03.12.: "dass das Gras wenigstens erscheint"). Drawn inside
 // DM_VK_NEBEL's own pass (no render pass of its own), before the haze, so the haze lies over it: one instanced vkCmdDraw, 3 vertices a blade, one instance a cell of a
 // world-fixed 0.35 m grid within 18 m of the camera (~10.6k cells). glsl/vka_grass_scr.vert finds the ground on the cell's vertical line in the scene depth and grows a
 // blade only where it is visible and the half-size scene copy is grass green; the fragment shader hides it where the scene is nearer (alpha, no discard).
 // shortcut: blades found are not counted (the GPU decides; a counter needs vertex stores), the log gives cells and frames; count them if the review needs density numbers
-// DM_OOT_GRASS_CELL=<m> (live, default 0.35, 0.12..1) cell size: half the size = four times the blades (Alessio 03.12.: "zu undicht"); DM_OOT_GRASS_RADIUS=<m> (live, default 18, 6..40)
+// DM_OOT_GRASS_CELL=<m> (live, default 0.35, 0.12..1) cell size: half the size = four times the blades (user test 03.12.: "zu undicht"); DM_OOT_GRASS_RADIUS=<m> (live, default 18, 6..40)
 static float gscr_clamp(double v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : (float)v; }
 #define GSCR_CELL gscr_clamp(VKA_ENVF("DM_OOT_GRASS_CELL", 0.35), 0.12f, 1.0f)
 #define GSCR_RADIUS gscr_clamp(VKA_ENVF("DM_OOT_GRASS_RADIUS", 18.0), 6.0f, 40.0f)
