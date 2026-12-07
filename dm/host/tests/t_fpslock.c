@@ -22,10 +22,14 @@ module_t *g_mod = test_modules;
 int g_nmod;
 static int writes;
 void dm_guest_write_prepare(void *p, size_t n) { (void)p; assert(n == 1 || n == 4 || n == 8); writes++; }
-static void (*g_sead_gate)(uint64_t *, int), (*g_vmode_gate)(uint64_t *, int);
-void gate_obs_set(int id, void (*fn)(uint64_t *, int)) { if (id == OBS_SEAD_RATE) g_sead_gate = fn; if (id == OBS_FPS_VMODE) g_vmode_gate = fn; }
-static int g_gate_present, g_vmode_present;   // the sead rate gate; the mode pair's setter gates
-int gate_obs_present(int id) { return id == OBS_FPS_VMODE ? g_vmode_present : g_gate_present; }
+static void (*g_sead_gate)(uint64_t *, int), (*g_vm_iv_gate)(uint64_t *, int), (*g_vm_mode_gate)(uint64_t *, int);
+void gate_obs_set(int id, void (*fn)(uint64_t *, int)) {
+    if (id == OBS_SEAD_RATE) g_sead_gate = fn;
+    if (id == OBS_FPS_VMODE_IV) g_vm_iv_gate = fn;
+    if (id == OBS_FPS_VMODE_MODE) g_vm_mode_gate = fn;
+}
+static int g_gate_present, g_vm_iv_present, g_vm_mode_present;   // the sead rate gate; the mode pair's two setter gates, each in the pack or not
+int gate_obs_present(int id) { return id == OBS_FPS_VMODE_IV ? g_vm_iv_present : id == OBS_FPS_VMODE_MODE ? g_vm_mode_present : g_gate_present; }
 
 // adrp / add of a module offset into register r, at word i of the text (module offsets: the text at 0)
 static void cvar(const char *name, uint64_t off) { strcpy(g_mod[0].ue_cvar[g_mod[0].n_ue_cvar].name, name); g_mod[0].ue_cvar[g_mod[0].n_ue_cvar++].off = off; }
@@ -431,18 +435,18 @@ static void half_check(int which) {
 // A frame interval with a mode (vmode_tick) through dm_fps_lock_tick: the frame rate cap and the frame limit (DM_FPS_LIMIT at start, the in-game panel's limit live) hold the
 // game's own 30 fps form, the limiter does not wait as well, and the pair given back is the one the game set last through its setters (their gate), also one equal to the host's
 static int32_t *g_vm_iv; static uint8_t *g_vm_mode;
-static void game_sets(int32_t iv, int mode) {   // the game's two setters: the gate on each store (the interval in w0, the mode bit in w9), then the store
+static void game_sets(int32_t iv, int mode) {   // the game's two setters: the gate on each store where the pack has it (the interval in w0, the mode bit in w9), then the store
     uint64_t r[29] = {0};
-    r[0] = (uint32_t)iv; if (g_vmode_present) g_vmode_gate(r, 0); *g_vm_iv = iv;
-    r[9] = (uint32_t)mode; if (g_vmode_present) g_vmode_gate(r, 9 | 32); *g_vm_mode = (uint8_t)mode;
+    r[0] = (uint32_t)iv; if (g_vm_iv_present) g_vm_iv_gate(r, 0); *g_vm_iv = iv;
+    r[9] = (uint32_t)mode; if (g_vm_mode_present) g_vm_mode_gate(r, 9); *g_vm_mode = (uint8_t)mode;
 }
 static void vmode_check(int which) {
     size_t len = 0x200000; uint8_t *mbase = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); assert(mbase != MAP_FAILED);
     g_nmod = 1; strcpy(g_mod[0].name, "main"); g_mod[0].base = mbase; strcpy(g_mod[0].build_id, "7e57e57e57e57e57e57e57e57e57e57e");
     static uint8_t iv_obj[0x20], mode_obj[0x400]; g_vm_iv = (int32_t *)(iv_obj + 0x10); g_vm_mode = mode_obj + 0x301;
     *(uintptr_t *)(mbase + 0x100000) = (uintptr_t)iv_obj; *(uintptr_t *)(mbase + 0x100100) = (uintptr_t)mode_obj;
-    assert(g_vmode_gate && vsync_kind(VMODE_I32) && follows_game(VMODE_I32));   // the gate's callback attached; whole vsyncs only; the game keeps setting its present interval
-    g_vmode_present = which != 3; writes = 0;
+    assert(g_vm_iv_gate && g_vm_mode_gate && vsync_kind(VMODE_I32) && follows_game(VMODE_I32));   // both gates' callbacks attached; whole vsyncs only; the game keeps setting its present interval
+    g_vm_iv_present = which != 3 && which != 5; g_vm_mode_present = which != 3 && which != 4; writes = 0;   // 3: no gates; 4: only the interval's; 5: only the mode's
     if (which == 0) {   // the frame limit, at start and live
         setenv("DM_FPS_TARGET", "0", 1); setenv("DM_FPS_LIMIT", "30", 1);
         dm_fps_lock_tick(); assert(writes == 0);   // the pair not set yet
@@ -476,12 +480,16 @@ static void vmode_check(int which) {
     } else if (which == 2) {   // the game sets the interval alone (one of Xenoblade X's six calls): its mode stays the one it set before
         setenv("DM_FPS_TARGET", "30", 1); unsetenv("DM_FPS_LIMIT");
         game_sets(1, 1); dm_fps_lock_tick(); assert(*g_vm_iv == 2 && *g_vm_mode == 0);
-        uint64_t r[29] = {0}; r[0] = 2; g_vmode_gate(r, 0); *g_vm_iv = 2;
+        uint64_t r[29] = {0}; r[0] = 2; g_vm_iv_gate(r, 0); *g_vm_iv = 2;
         dm_fps_target_set(0, "test"); dm_fps_lock_tick(); assert(*g_vm_iv == 2 && *g_vm_mode == 1);
-    } else {   // a pack without the setters' gate: the row is not used, the cap and the limit stay the game's own (a red line)
+    } else {   // a pack without both setters' gates (3: none; 4: only the interval's; 5: only the mode's): the row is not used, the cap and the limit stay the game's own (a red line).
+        // With one gate a value the game sets through the other setter while capped is not seen, and a cap lifted would give back the one before it: (2, 1) after the game asked for
+        // (2, 0) with only the interval's gate
         setenv("DM_FPS_TARGET", "30", 1); setenv("DM_FPS_LIMIT", "30", 1);
         game_sets(1, 1); dm_fps_lock_tick(); dm_fps_lock_tick();
-        assert(*g_vm_iv == 1 && *g_vm_mode == 1 && writes == 0 && !dm_fps_lock_floor() && dm_fps_limit_step() == 0);
+        assert(*g_vm_iv == 1 && *g_vm_mode == 1 && writes == 0 && !dm_fps_lock_floor() && dm_fps_limit_step() == 0 && dm_fps_lock_rates() == 0);
+        game_sets(2, 0); dm_fps_target_set(0, "test"); nxhost_fps_limit_set(0); dm_fps_lock_tick();
+        assert(*g_vm_iv == 2 && *g_vm_mode == 0 && writes == 0);   // the game's own 30 fps form, as it set it
     }
     munmap(mbase, len);
 }
@@ -490,7 +498,7 @@ int main(void) {
     for (int i = 0; i < 3; i++) { pid_t p = fork(); assert(p >= 0); if (!p) { half_check(i); _exit(0); } int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0); }
     for (int i = 0; i < 3; i++) { pid_t p = fork(); assert(p >= 0); if (!p) { steps_check(i); _exit(0); } int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0); }
     sead_rate_check();
-    for (int i = 0; i < 4; i++) { pid_t p = fork(); assert(p >= 0); if (!p) { vmode_check(i); _exit(0); } int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0); }
+    for (int i = 0; i < 6; i++) { pid_t p = fork(); assert(p >= 0); if (!p) { vmode_check(i); _exit(0); } int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0); }
     { pid_t p = fork(); assert(p >= 0); if (!p) { step_check(); _exit(0); } int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0); }
     // Each process starts the production one-time initialization with a fresh build and target.
     for (int i = 0; i < 38; i++) {

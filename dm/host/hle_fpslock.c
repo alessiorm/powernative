@@ -149,8 +149,8 @@ static const half_row_t k_half[] = DM_FPS_HALF_ROWS;
 #define NHALF DM_FPS_NHALF_ROWS
 // A frame interval with a mode, the profile's fps_vmode rows (dm/games/game.py; one per main build): the interval, an int32 at [main + its global] + its offset, and the mode byte
 // at [main + its global] + its offset, which the game sets only through two setters of its own, 1 and on in play and 2 and off where it runs at 30 (Xenoblade Chronicles X:
-// Definitive Edition's Switch 2 Edition). The store of each setter carries an observation gate (OBS_FPS_VMODE, the profile's patches.py OBS rows), so the host knows the pair
-// the game asked for last (vmode_gate); a row is used only where the pack has that gate. DM_FPS_VMODE_ROWS: the unit tests' own rows
+// Definitive Edition's Switch 2 Edition). The store of each setter carries an observation gate (OBS_FPS_VMODE_IV and OBS_FPS_VMODE_MODE, the profile's patches.py OBS rows),
+// so the host knows the pair the game asked for last (vmode_gate); a row is used only where the pack has both gates. DM_FPS_VMODE_ROWS: the unit tests' own rows
 #ifndef DM_FPS_VMODE_ROWS
 #define DM_FPS_VMODE_ROWS DM_GAME_FPS_VMODE
 #define DM_FPS_NVMODE_ROWS DM_GAME_NFPS_VMODE
@@ -532,8 +532,12 @@ static void lock_find(void) {
             rows[nrow++] = L; base = g_mod[i].base;
         }
         for (int k = 0; k < NVMODE; k++) if (k_vmode[k].build[0] && !strcmp(g_mod[i].build_id, k_vmode[k].build)) {   // a frame interval with a mode: only with its setters' gate
-            if (!gate_obs_present(OBS_FPS_VMODE)) {
-                LOG("[RED] main: frame interval and 60 fps mode: no gate on the game's setters in this pack (the profile's patches.py OBS rows, OBS_FPS_VMODE; Prepare again): the frame rate cap stays the game's own");
+            // Both setters' gates, or the row is not used: with one, a value the game sets through the other while capped is not seen, and a cap lifted then gives back the
+            // one before it (a pack with only the interval's gate gave back (2, 1) after the game asked for (2, 0))
+            int giv = gate_obs_present(OBS_FPS_VMODE_IV), gmode = gate_obs_present(OBS_FPS_VMODE_MODE);
+            if (!giv || !gmode) {
+                LOG("[RED] main: frame interval and 60 fps mode: %s in this pack (the profile's patches.py OBS rows, OBS_FPS_VMODE_IV and OBS_FPS_VMODE_MODE; Prepare again): the frame rate cap stays the game's own",
+                    !giv && !gmode ? "no gate on the game's setters" : !giv ? "no gate on the frame interval's setter" : "no gate on the 60 fps mode's setter");
                 continue;
             }
             const vmode_row_t *V = &k_vmode[k]; lock_t *L = &vmodes[k];
@@ -935,15 +939,17 @@ static void half_tick(void) {
 // game then runs slower than real time, as no form of its own runs below 30. Before 2026-12-04 the frame limit was not counted (the limiter alone ran the game at half speed at
 // 30) and the game's own pair was read from the values: one it set equal to the host's was not seen, and a cap lifted then gave back the pair before it
 static _Atomic int32_t g_vm_set_iv = -1; static _Atomic int g_vm_set_mode = -1; static _Atomic unsigned g_vm_sets;   // the game's last values through its setters; how many it set
-// OBS_FPS_VMODE, on the store of each setter (the game's thread, before the store): the stored register in the parameter's bits 0-4, bit 5 set for the mode byte (else the interval)
-static void vmode_gate(uint64_t *r, int param) {
+// OBS_FPS_VMODE_IV and OBS_FPS_VMODE_MODE, on the store of each setter (the game's thread, before the store): the stored register in the parameter's bits 0-4
+static void vmode_gate(uint64_t *r, int param, int mode_byte) {
     int reg = param & 31; if (reg > 28) return;
-    int v = param & 32 ? (int)(r[reg] & 0xff) : (int)(int32_t)r[reg];
-    if (param & 32) atomic_store(&g_vm_set_mode, v); else atomic_store(&g_vm_set_iv, v);
-    if (atomic_fetch_add(&g_vm_sets, 1) < 16) LOG("main: the game sets its %s to %d (its setter, at present %llu)", param & 32 ? "60 fps mode" : "frame interval", v,
+    int v = mode_byte ? (int)(r[reg] & 0xff) : (int)(int32_t)r[reg];
+    if (mode_byte) atomic_store(&g_vm_set_mode, v); else atomic_store(&g_vm_set_iv, v);
+    if (atomic_fetch_add(&g_vm_sets, 1) < 16) LOG("main: the game sets its %s to %d (its setter, at present %llu)", mode_byte ? "60 fps mode" : "frame interval", v,
                                                   (unsigned long long)atomic_load_explicit(&g_presents, memory_order_relaxed));
 }
-__attribute__((constructor)) static void vmode_attach(void) { gate_obs_set(OBS_FPS_VMODE, vmode_gate); }
+static void vmode_gate_iv(uint64_t *r, int param) { vmode_gate(r, param, 0); }
+static void vmode_gate_mode(uint64_t *r, int param) { vmode_gate(r, param, 1); }
+__attribute__((constructor)) static void vmode_attach(void) { gate_obs_set(OBS_FPS_VMODE_IV, vmode_gate_iv); gate_obs_set(OBS_FPS_VMODE_MODE, vmode_gate_mode); }
 static int vmode_cap(int target) { int l = limit_raw(); return target == 30 || (l > 0 && l < 60) ? 30 : 0; }
 static struct { int32_t game_iv; uint8_t game_mode, ours; unsigned sets; int nlog; } g_vm[NROWS];
 static void vmode_tick(const lock_t *L, int r, int target, const char *src) {

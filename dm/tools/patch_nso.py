@@ -371,12 +371,14 @@ if any(oid & 0xff == OBS_MTF_SKIP for _, oid, _, _ in PATCHES['OBS'].get(BUILD_I
     assert ['skip'] in profile_rows('fps_decouple'), f'{NAME} {BUILD_ID}: OBS rows for the draw flag (OBS_MTF_SKIP), but the profile has no fps_decouple skip'
     print(f'{NAME}: frame skip through the game\'s draw flag (the build\'s OBS rows, fps_decouple skip)')
 
-# ---- A frame interval with a mode (a build's OBS rows of kind OBS_FPS_VMODE in its profile's patches.py: the stores of the game's two setters) ----
-# The host takes the pair the game asks for from them (hle_fpslock.c vmode_gate) for the profile's fps_vmode row of this build: gates without that row are refused (a row without
-# the gates leaves the cap to the game, with a red line from the host)
-OBS_FPS_VMODE = 42   # dm/host/dm.h
-if any(oid & 0xff == OBS_FPS_VMODE for _, oid, _, _ in PATCHES['OBS'].get(BUILD_ID, [])):
-    assert any(r and r[0] == BUILD_ID for r in profile_rows('fps_vmode')), f'{NAME} {BUILD_ID}: OBS rows for the frame interval and mode setters (OBS_FPS_VMODE), but the profile has no fps_vmode row for this build'
+# ---- A frame interval with a mode (a build's OBS rows of kinds OBS_FPS_VMODE_IV and OBS_FPS_VMODE_MODE in its profile's patches.py: the stores of the game's two setters) ----
+# The host takes the pair the game asks for from them (hle_fpslock.c vmode_gate) for the profile's fps_vmode row of this build. Gates without that row are refused, and so is one
+# setter's gate without the other's: the host would not see what the game sets through the ungated one (a row without both gates leaves the cap to the game, with a red line)
+OBS_FPS_VMODE_IV, OBS_FPS_VMODE_MODE = 42, 43   # dm/host/dm.h
+_vm_kinds = {oid & 0xff for _, oid, _, _ in PATCHES['OBS'].get(BUILD_ID, [])} & {OBS_FPS_VMODE_IV, OBS_FPS_VMODE_MODE}
+if _vm_kinds:
+    assert any(r and r[0] == BUILD_ID for r in profile_rows('fps_vmode')), f'{NAME} {BUILD_ID}: OBS rows for the frame interval and mode setters (OBS_FPS_VMODE_IV / _MODE), but the profile has no fps_vmode row for this build'
+    assert _vm_kinds == {OBS_FPS_VMODE_IV, OBS_FPS_VMODE_MODE}, f'{NAME} {BUILD_ID}: OBS rows for only one of the frame interval and mode setters: both setters need a gate (OBS_FPS_VMODE_IV and OBS_FPS_VMODE_MODE)'
     print(f"{NAME}: the frame interval and 60 fps mode setters gated (the build's OBS rows, fps_vmode)")
 
 # ---- Unreal's NVN dynamic buffers (main: dm/tools/ue_ring.py finds the load of their copy count, without a build ID) ----
