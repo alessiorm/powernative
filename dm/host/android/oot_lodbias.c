@@ -12,7 +12,11 @@
 //
 // Switches (live, read four times a second; default 0 = off; only on main e0f3ccfa…):
 //   DM_OOT_LOD_BIAS=<1..4>: level = min(level + n, count - 1); a level below the result's +0x4c stays below it (the model keeps its shadow). Models with one level keep it.
-//   DM_OOT_LOD_BIAS_LOG=<seconds>: one `oot lod bias:` line per period: calls per site, models by level count (1/2/3/4+), levels raised and the sum of the steps. Reads only.
+//   DM_OOT_LOD_FAR=<m> with DM_OOT_LOD_FAR_BIAS=<1..4>: models at least <m> away get that bias (the higher of it and DM_OOT_LOD_BIAS), the same rules.
+//   DM_OOT_LOD_BIAS_LOG=<seconds>: one `oot lod bias:` line per period: calls per site, models by level count (1/2/3/4+), levels raised and the sum of the steps, and per
+//     distance band (<50/<100/<150/<200/<300/more m): calls, calls with 2+ levels, the game's levels summed, levels raised. Reads only.
+// The distance: the game stores the model's bounding-sphere centre in view space, z = dot(frustum z row, centre) + w, at res+0x60 before any view test (main+0x7def0,
+// 0x84144, 0x86410; negative in front), and its LOD distance path reads it from there (main+0x7f034). distance = -z.
 #include "hle.h"
 #include "dm.h"
 #include <stdatomic.h>
@@ -22,11 +26,13 @@
 #include <time.h>
 
 #define OOT_MAIN_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
-enum { N_SITE = 3, N_CNT = 4 };
+enum { N_SITE = 3, N_CNT = 4, N_D = 6 };
+static const float D_EDGE[N_D - 1] = {50, 100, 150, 200, 300};
 
-static struct { _Atomic uint64_t site[N_SITE], cnt[N_CNT], raised, steps, kept_shadow; } g;
+static struct { _Atomic uint64_t site[N_SITE], cnt[N_CNT], raised, steps, kept_shadow, d_calls[N_D], d_multi[N_D], d_lvl[N_D], d_raised[N_D]; } g;
 static _Atomic uint64_t g_next_ns, g_period_ns, g_start_ns;
-static _Atomic int g_bias, g_log;
+static _Atomic int g_bias, g_log, g_far_bias;
+static _Atomic uint32_t g_far_bits;
 
 static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static double env_num(const char *k, double def) { const char *e = getenv(k); char *end; double v = e && *e ? strtod(e, &end) : def; return e && *e && *end ? def : v; }
@@ -39,6 +45,12 @@ static void report(uint64_t now) {
     unsigned long long a = TAKE(g.site[0]), b = TAKE(g.site[1]), c = TAKE(g.site[2]), n1 = TAKE(g.cnt[0]), n2 = TAKE(g.cnt[1]), n3 = TAKE(g.cnt[2]), n4 = TAKE(g.cnt[3]);
     LOG("oot lod bias: %.1f s; calls per site (1/2/3) %llu/%llu/%llu; models by level count 1/2/3/4+ %llu/%llu/%llu/%llu; DM_OOT_LOD_BIAS %d raised %llu, %llu steps, "
         "held below the shadow level %llu", s, a, b, c, n1, n2, n3, n4, atomic_load(&g_bias), TAKE(g.raised), TAKE(g.steps), TAKE(g.kept_shadow));
+    char h[600]; size_t o = 0;
+    for (int d = 0; d < N_D && o < sizeof h; d++)
+        o += (size_t)snprintf(h + o, sizeof h - o, "%s%s%.0f: %llu/%llu/%llu/%llu", d ? " | " : "", d < N_D - 1 ? "<" : ">=", d < N_D - 1 ? D_EDGE[d] : D_EDGE[N_D - 2],
+                              TAKE(g.d_calls[d]), TAKE(g.d_multi[d]), TAKE(g.d_lvl[d]), TAKE(g.d_raised[d]));
+    float far; uint32_t fb = atomic_load(&g_far_bits); memcpy(&far, &fb, 4);
+    LOG("oot lod bias: by distance (m) calls/with 2+ levels/game levels summed/raised: %s; DM_OOT_LOD_FAR %.0f, DM_OOT_LOD_FAR_BIAS %d", h, far, atomic_load(&g_far_bias));
 }
 
 static void refresh(uint64_t now) {
@@ -46,32 +58,46 @@ static void refresh(uint64_t now) {
     double p = ours ? env_num("DM_OOT_LOD_BIAS_LOG", 0) : 0, bias = ours ? env_num("DM_OOT_LOD_BIAS", 0) : 0;
     uint64_t pn = p > 0 && p <= 3600 ? (uint64_t)(p * 1e9) : 0, old = atomic_exchange(&g_period_ns, pn);
     if (pn && !old) atomic_store(&g_start_ns, now);
-    int bi = bias >= 1 && bias <= 4 ? (int)bias : 0, was = atomic_exchange(&g_bias, bi), lw = atomic_exchange(&g_log, pn != 0);
-    if (bi != was || (pn != 0) != lw) LOG("oot lod bias: DM_OOT_LOD_BIAS %d, log %s", bi, pn ? "on" : "off");
+    double far = ours ? env_num("DM_OOT_LOD_FAR", 0) : 0, fbias = ours ? env_num("DM_OOT_LOD_FAR_BIAS", 0) : 0;
+    int fbi = far > 0 && fbias >= 1 && fbias <= 4 ? (int)fbias : 0; float ff = fbi ? (float)far : 0; uint32_t fu; memcpy(&fu, &ff, 4);
+    int bi = bias >= 1 && bias <= 4 ? (int)bias : 0, was = atomic_exchange(&g_bias, bi), lw = atomic_exchange(&g_log, pn != 0), fw = atomic_exchange(&g_far_bias, fbi);
+    uint32_t fuw = atomic_exchange(&g_far_bits, fu);
+    if (bi != was || (pn != 0) != lw || fbi != fw || fu != fuw) LOG("oot lod bias: DM_OOT_LOD_BIAS %d, DM_OOT_LOD_FAR %.0f with bias %d, log %s", bi, ff, fbi, pn ? "on" : "off");
     if (pn && now - atomic_load(&g_start_ns) >= pn) report(now);
 }
 
 static void oot_lodbias_gate(uint64_t *x, int param) {
     uint64_t now = mono_ns(), next = atomic_load_explicit(&g_next_ns, memory_order_relaxed);
     if (now >= next && atomic_compare_exchange_strong(&g_next_ns, &next, now + 250000000ull)) refresh(now);
-    int bias = atomic_load_explicit(&g_bias, memory_order_relaxed), log = atomic_load_explicit(&g_log, memory_order_relaxed);
-    if (!bias && !log) return;
+    int bias = atomic_load_explicit(&g_bias, memory_order_relaxed), log = atomic_load_explicit(&g_log, memory_order_relaxed),
+        fbias = atomic_load_explicit(&g_far_bias, memory_order_relaxed);
+    if (!bias && !log && !fbias) return;
     int site = param & 0xff; if (site >= N_SITE) return;
     uint64_t fp = x[29]; if (!ptr_ok(fp)) return;
     int32_t count; memcpy(&count, (const void *)(uintptr_t)(fp - 0x94), 4);
     if (count < 1 || count > 16) return;
-    if (log) { INC(g.site[site]); INC(g.cnt[count < N_CNT ? count - 1 : N_CNT - 1]); }
     uint32_t lvl = (uint32_t)x[8];
+    uint64_t res; memcpy(&res, (const void *)(uintptr_t)(fp - 0xc0), 8);
+    int d = -1;
+    if ((log || fbias) && ptr_ok(res)) {
+        float z; memcpy(&z, (const void *)(uintptr_t)(res + 0x60), 4);
+        if (z == z && z < 0) { float dist = -z, far; uint32_t fb = atomic_load_explicit(&g_far_bits, memory_order_relaxed); memcpy(&far, &fb, 4);
+            d = 0; while (d < N_D - 1 && !(dist < D_EDGE[d])) d++;
+            if (fbias > bias && dist >= far) bias = fbias; }
+    }
+    if (log) {
+        INC(g.site[site]); INC(g.cnt[count < N_CNT ? count - 1 : N_CNT - 1]);
+        if (d >= 0) { INC(g.d_calls[d]); if (count >= 2) INC(g.d_multi[d]); atomic_fetch_add_explicit(&g.d_lvl[d], lvl, memory_order_relaxed); }
+    }
     if (!bias || count < 2 || lvl >= (uint32_t)count - 1) return;
     uint32_t cap = (uint32_t)count - 1, want = lvl + (uint32_t)bias;
-    uint64_t res; memcpy(&res, (const void *)(uintptr_t)(fp - 0xc0), 8);
     if (ptr_ok(res)) {
         uint32_t sh = *(const uint8_t *)(uintptr_t)(res + 0x4c);   // levels at or past it drop the shadow cascades (main+0x7f6b0)
         if (lvl < sh && cap > sh - 1) { cap = sh - 1; if (want > cap && log) INC(g.kept_shadow); }
     }
     if (want > cap) want = cap;
     if (want <= lvl) return;
-    if (log) { INC(g.raised); atomic_fetch_add_explicit(&g.steps, want - lvl, memory_order_relaxed); }
+    if (log) { INC(g.raised); atomic_fetch_add_explicit(&g.steps, want - lvl, memory_order_relaxed); if (d >= 0) INC(g.d_raised[d]); }
     x[8] = want;   // w8: the level the game stores at [x21] and tests against +0x4c (the gate sits before `and w9,w8,#0xff`)
 }
 
