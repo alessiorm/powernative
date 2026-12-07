@@ -33,6 +33,7 @@ enum {
     OpAtomicStore = 228, OpLoopMerge = 246, OpSelectionMerge = 247, OpLabel = 248, OpBranch = 249, OpBranchConditional = 250, OpSwitch = 251, OpKill = 252, OpReturn = 253,
     OpReturnValue = 254, OpUnreachable = 255, OpNoLine = 317, OpModuleProcessed = 330, OpExecutionModeId = 331, OpDecorateId = 332, OpTerminateInvocation = 4416,
     OpEmitMeshTasksEXT = 5294, OpSetMeshOutputsEXT = 5295, OpDemoteToHelperInvocation = 5380, OpDecorateString = 5632, OpMemberDecorateString = 5633,
+    OpCopyObject = 83, OpShiftLeftLogical = 196, OpBitwiseOr = 197, OpNot = 200, OpAtomicAnd = 240, OpAtomicOr = 241, OpGroupNonUniformBallot = 339,
 };
 enum { SCUniformConstant = 0, SCInput = 1, SCOutput = 3, SCWorkgroup = 4, SCPrivate = 6, SCFunction = 7, SCPushConstant = 9, SCStorageBuffer = 12, SCTaskPayload = 5402 };
 enum { DecBlock = 2, DecArrayStride = 6, DecBuiltIn = 11, DecFlat = 14, DecInvariant = 18, DecNonWritable = 24, DecLocation = 30, DecBinding = 33, DecDescriptorSet = 34,
@@ -58,6 +59,9 @@ enum { OpArrayLength = 68 };
 // OpEmitMeshTasksEXT, or payload words nobody writes, gave the distribution stale arena words), a mesh workgroup's vertex positions start as NaN (an index to a
 // vertex the program never wrote read another draw's stale arena words: stray, possibly huge triangles)
 int vka_memu_spv_safe;
+// DM_VK_MESH_EMU_LDS_WARP (vka_dev.c sets it before the first module; default 0): the guest's 32-lane warp in workgroup memory (Longshot 9eabf8bc3 / 868f6be87, after
+// Mesa Intel's mesh_fallback_shared_warp), so a compute form answers the same whatever subgroup size the driver runs it at. See ldswarp_plan
+int vka_memu_spv_ldswarp;
 
 // ---------- Words out ----------
 typedef struct { uint32_t *w; size_t n, cap; int oom; } sb_t;
@@ -319,12 +323,99 @@ static uint32_t label(fn_t *f) { uint32_t id = f->B->next++; INS(f->F, OpLabel, 
 static uint32_t fn_if(fn_t *f, uint32_t c) { uint32_t t = f->B->next++, mg = f->B->next++; INS(f->F, OpSelectionMerge, mg, 0); INS(f->F, OpBranchConditional, c, t, mg); INS(f->F, OpLabel, t); return mg; }
 static void fn_endif(fn_t *f, uint32_t mg) { INS(f->F, OpBranch, mg); INS(f->F, OpLabel, mg); }
 
+// ---------- The warp in workgroup memory (DM_VK_MESH_EMU_LDS_WARP) ----------
+// NVN's programs are written for 32-lane warps; the compute form runs its workgroup (32 x k invocations) at whatever subgroup size the driver picks (PowerVR: pinned to
+// 64 by vka_shader_sg_pin, kept or not). With the switch the warp is the workgroup's 32-invocation tile: SubgroupLocalInvocationId reads LocalInvocationIndex & 31, the
+// Eq/Ge/Gt/Le/Lt masks are made from that lane's bit (words 1-3 zero), and OpGroupNonUniformBallot becomes three workgroup barriers around one word of workgroup memory a
+// tile (each lane clears its bit, sets it where the predicate holds, all read the word). Barriers need every invocation of the workgroup, so a module is taken only when
+// each ballot sits outside every if, switch and loop of its function, after no early return there, in a function only called from such places of the entry point (the
+// form's own entry calls it in workgroup-uniform flow). Longshot's planner refuses the same (sites in a loop or after an early return); it waits on arrival bits instead of
+// barriers, which we avoid (spin loops on PowerVR). Not taken (the module as without the switch, the reason in why): other subgroup instructions (shuffles, votes),
+// SubgroupSize / SubgroupId / NumSubgroups read, a subgroup-scope barrier, a ballot elsewhere, a workgroup not a multiple of 32.
+// sgk per id: 1 the lane id (variable or chain), 2..6 the Eq, Ge, Gt, Le, Lt masks; sgc: the mask word a chain picks (255: the whole vector). 1 = take it
+enum { SGK_LANE = 1, SGK_EQ, SGK_GE, SGK_GT, SGK_LE, SGK_LT };
+static int ldswarp_plan(const mod_t *m, uint32_t threads, uint8_t *sgk, uint8_t *sgc, char *why, size_t whyn) {
+    #define NOT(...) do { snprintf(why, whyn, __VA_ARGS__); goto no; } while (0)
+    uint8_t *bad = calloc(m->bound, 1), *uni = calloc(m->bound, 1);   // bad: a subgroup built-in this does not emulate; uni: a function every lane enters
+    typedef struct { uint32_t caller, callee; int ok; } call_t;
+    call_t *calls = NULL; int ncall = 0, ncap = 0, nsite = 0, any = 0;
+    uint32_t sites[64];   // the functions with ballots
+    if (!bad || !uni) NOT("out of memory");
+    if (!threads || threads % 32) NOT("a workgroup of %u invocations", threads);
+    for (uint32_t id = 0; id < m->bound; id++) {
+        int32_t b = m->bi[id];
+        if (b == 41) sgk[id] = SGK_LANE;
+        else if (b >= 4416 && b <= 4420) sgk[id] = (uint8_t)(SGK_EQ + (b - 4416));
+        else if (b == 36 || b == 38 || b == 40) bad[id] = 1;   // SubgroupSize, NumSubgroups, SubgroupId
+        sgc[id] = 255;
+    }
+    uint32_t fn = 0, st[64]; int sp = 0, exited = 0;
+    for (size_t i = m->first_fn; i < m->n;) {
+        uint32_t op = m->w[i] & 0xffff, len = m->w[i] >> 16; const uint32_t *x = m->w + i;
+        i += len;
+        if (op == OpFunction) { fn = x[2]; sp = 0; exited = 0; continue; }
+        if (op == OpSelectionMerge || op == OpLoopMerge) { if (sp == 64) NOT("constructs nested past 64"); st[sp++] = x[1]; continue; }
+        if (op == OpLabel) { while (sp && st[sp - 1] == x[1]) sp--; continue; }
+        if (op == OpReturn || op == OpReturnValue || op == OpKill || op == OpTerminateInvocation || op == OpUnreachable || op == OpDemoteToHelperInvocation) { if (sp) exited = 1; continue; }
+        if ((op == OpAccessChain || op == OpInBoundsAccessChain) && len >= 4 && x[3] < m->bound) {
+            if (bad[x[3]]) bad[x[2]] = 1;
+            if (sgk[x[3]]) {
+                if (sgk[x[3]] == SGK_LANE || len != 5 || !m->isc[x[4]] || m->cval[x[4]] > 3) NOT("a chain into a subgroup built-in");
+                sgk[x[2]] = sgk[x[3]]; sgc[x[2]] = (uint8_t)m->cval[x[4]];
+            }
+            continue;
+        }
+        if (op == OpLoad && len >= 4 && x[3] < m->bound) {
+            if (bad[x[3]]) NOT("a read of SubgroupSize, NumSubgroups or SubgroupId");
+            if (sgk[x[3]]) {
+                any = 1;
+                int vec = sgc[x[3]] == 255 && sgk[x[3]] != SGK_LANE;
+                if (vec ? T_op(m, x[1]) != OpTypeVector || T_w(m, x[1])[3] != 4 || scalar_kind(m, T_w(m, x[1])[2]) != 'u' : scalar_kind(m, x[1]) != 'u') NOT("a subgroup built-in read as type %u", x[1]);
+            }
+            continue;
+        }
+        if (op == OpControlBarrier && len >= 4 && m->isc[x[1]] && m->cval[x[1]] == 3) NOT("a subgroup barrier");
+        if (op >= 333 && op <= 366) {   // OpGroupNonUniform*: only a subgroup ballot, at a place every lane reaches
+            if (op != OpGroupNonUniformBallot) NOT("subgroup instruction %u", op);
+            if (len != 5 || !m->isc[x[3]] || m->cval[x[3]] != 3) NOT("a ballot not of subgroup scope");
+            if (T_op(m, x[1]) != OpTypeVector || T_w(m, x[1])[3] != 4 || scalar_kind(m, T_w(m, x[1])[2]) != 'u') NOT("a ballot of type %u", x[1]);
+            if (sp || exited) NOT("a ballot in an if, a loop or after an early return");
+            if (nsite == 64) NOT("ballots in more than 64 functions");
+            sites[nsite++] = fn; any = 1;
+            continue;
+        }
+        if (op == OpFunctionCall && len >= 4) {
+            if (ncall == ncap) { ncap = ncap ? 2 * ncap : 32; call_t *c = realloc(calls, (size_t)ncap * sizeof *c); if (!c) NOT("out of memory"); calls = c; }
+            calls[ncall++] = (call_t){fn, x[3], !sp && !exited};
+        }
+    }
+    if (!any) NOT("");   // nothing subgroup: the module as it is
+    // The functions every lane enters: the entry point, and one only called from such places of such functions (calls do not recurse in SPIR-V)
+    uni[m->entry] = 1;
+    for (int changed = 1; changed;) {
+        changed = 0;
+        for (int k = 0; k < ncall; k++) {
+            uint32_t f = calls[k].callee; if (uni[f]) continue;
+            int all = 1; for (int j = 0; j < ncall; j++) if (calls[j].callee == f && (!calls[j].ok || !uni[calls[j].caller])) all = 0;
+            if (all) { uni[f] = 1; changed = 1; }
+        }
+    }
+    for (int k = 0; k < nsite; k++) if (!uni[sites[k]]) NOT("a ballot in a function some lanes do not enter");
+    free(bad); free(uni); free(calls);
+    return 1;
+no:
+    #undef NOT
+    free(bad); free(uni); free(calls);
+    return 0;
+}
+
 // ---------- Task / mesh as compute ----------
 typedef struct { uint32_t var; uint32_t idx[6]; int n; } chain_t;
 uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, size_t errn) {
     mod_t m; bld_t B; memset(&B, 0, sizeof B); sb_t A = {0}, F = {0}, O = {0};
     chain_t *ch = NULL; uint32_t *oid = NULL;   // oid: per id, 1 + the output it is (an output variable or a chain into one), 0 none
     uint8_t *wgch = NULL;   // per id: a chain into the workgroup ID variable (retyped as Private)
+    uint8_t *sgk = NULL, *sgc = NULL; int lw = 0;   // DM_VK_MESH_EMU_LDS_WARP: ldswarp_plan's, and whether it takes the module
     outvar ov[64]; int nov = 0; vka_memu_layout L; uint32_t payload = 0, lidvar = 0, wgvar = 0;
     err[0] = 0;
     if (!mod_read(&m, w, nw, err, errn)) { mod_free(&m); return NULL; }
@@ -333,6 +424,11 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
     bld_base_types(&B);
     ch = calloc(m.bound, sizeof *ch); oid = calloc(m.bound, 4); wgch = calloc(m.bound, 1);
     if (!ch || !oid || !wgch) FAIL("out of memory");
+    if (vka_memu_spv_ldswarp) {   // (a module it does not take: as without the switch, why it did not in err for the caller's log)
+        sgk = calloc(m.bound, 1); sgc = calloc(m.bound, 1);
+        if (!sgk || !sgc) FAIL("out of memory");
+        lw = ldswarp_plan(&m, L.threads, sgk, sgc, err, errn);
+    }
     for (int i = 0; i < nov; i++) oid[ov[i].id] = (uint32_t)i + 1;
     // Position invariance (docs/reference/rendering.md "Mesh draws through compute: depth that differs between two programs"): the translator marks the mesh position
     // Invariant, as Maxwell evaluates the same arithmetic the same way in every program, and Ocarina of Time's foliage relies on it (a depth-only prepass, then an EQUAL
@@ -362,6 +458,7 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
     INS(&A, OpDecorate, in_wg, DecBuiltIn, BIWorkgroupId); INS(&A, OpDecorate, in_nwg, DecBuiltIn, BINumWorkgroups);
     if (!lidvar) { lidvar = gvar(&B, ptr(&B, SCInput, B.t_u32), SCInput); INS(&A, OpDecorate, lidvar, DecBuiltIn, BILocalInvocationIndex); }
     uint32_t p_priv_u32 = ptr(&B, SCPrivate, B.t_u32), p_priv_v3u = ptr(&B, SCPrivate, B.t_v3u), p_wg_u32 = ptr(&B, SCWorkgroup, B.t_u32);
+    uint32_t warp = lw ? gvar(&B, ptr(&B, SCWorkgroup, ty(&B, OpTypeArray, B.t_u32, cu(&B, L.threads / 32), 0, 2)), SCWorkgroup) : 0;   // (a word a 32-invocation tile)
     uint32_t pv_a = gvar(&B, p_priv_u32, SCPrivate), pv_b = gvar(&B, p_priv_u32, SCPrivate), pv_c = gvar(&B, p_priv_u32, SCPrivate);   // mesh: vertex base, primitive base, index bias; task: its slot
     uint32_t new_wgvar = wgvar;   // the program's WorkgroupId variable, re-declared Private (same id) after the new types
     // The chains into the old workgroup ID variable: their pointer types as Private (made before the functions are copied)
@@ -393,7 +490,7 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
             size_t sw = strlen((const char *)(x + 3)) / 4 + 1;
             uint32_t ifc[256]; uint32_t ni = 0;
             for (size_t k = 3 + sw; k < len; k++) if (!(x[k] < m.bound && oid[x[k]]) && x[k] != wgvar && ni < 240) ifc[ni++] = x[k];
-            uint32_t add[] = {arena, recs, pc, in_wg, in_nwg, pv_a, pv_b, pv_c, new_wgvar, lidvar};
+            uint32_t add[] = {arena, recs, pc, in_wg, in_nwg, pv_a, pv_b, pv_c, new_wgvar, lidvar, warp};
             for (size_t k = 0; k < sizeof add / 4; k++) if (add[k]) { int dup = 0; for (uint32_t j = 0; j < ni; j++) dup |= ifc[j] == add[k]; if (!dup) ifc[ni++] = add[k]; }
             uint32_t pre[2] = {EMGLCompute, emu_main};
             sb_str_ins(&O, OpEntryPoint, pre, 2, (const char *)(x + 3), ifc, ni);
@@ -434,6 +531,32 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
     for (size_t i = m.first_fn; i < m.n;) {
         uint32_t op = m.w[i] & 0xffff, len = m.w[i] >> 16; const uint32_t *x = m.w + i;
         i += len;
+        if (lw && op == OpLoad && len >= 4 && x[3] < m.bound && sgk[x[3]]) {   // LDS_WARP: the lane and its masks from LocalInvocationIndex
+            fn_t f = {&B, &O};
+            uint32_t lane = op2(&f, OpBitwiseAnd, B.t_u32, ld(&f, B.t_u32, lidvar), cu(&B, 31));
+            int k = sgk[x[3]], c = sgc[x[3]];
+            if (k == SGK_LANE) { INS(&O, OpCopyObject, x[1], x[2], lane); continue; }
+            uint32_t bit = op2(&f, OpShiftLeftLogical, B.t_u32, c1, lane), lt = op2(&f, OpISub, B.t_u32, bit, c1), v = bit;
+            if (k == SGK_LT) v = lt;
+            else if (k == SGK_GE) v = op1(&f, OpNot, B.t_u32, lt);
+            else if (k == SGK_LE || k == SGK_GT) { v = op2(&f, OpBitwiseOr, B.t_u32, lt, bit); if (k == SGK_GT) v = op1(&f, OpNot, B.t_u32, v); }
+            if (c == 255) INS(&O, OpCompositeConstruct, x[1], x[2], v, c0, c0, c0);
+            else INS(&O, OpCopyObject, x[1], x[2], c ? c0 : v);   // (words 1-3 of a 32-lane warp: none)
+            continue;
+        }
+        if (lw && op == OpGroupNonUniformBallot) {   // LDS_WARP: the tile's word, each lane clearing then setting its own bit between workgroup barriers
+            fn_t f = {&B, &O};
+            uint32_t lid = ld(&f, B.t_u32, lidvar), bit = op2(&f, OpShiftLeftLogical, B.t_u32, c1, op2(&f, OpBitwiseAnd, B.t_u32, lid, cu(&B, 31)));
+            uint32_t wp = chain1(&f, p_wg_u32, warp, L.threads > 32 ? op2(&f, OpShiftRightLogical, B.t_u32, lid, cu(&B, 5)) : c0);
+            uint32_t nbit = op1(&f, OpNot, B.t_u32, bit), set = sel(&f, B.t_u32, x[4], bit, c0);
+            INS(&O, OpControlBarrier, cwg, cwg, csem);   // (the tile's last reads of the word are done)
+            INS(&O, OpAtomicAnd, B.t_u32, B.next, wp, cwg, c0, nbit); B.next++;
+            INS(&O, OpControlBarrier, cwg, cwg, csem);
+            INS(&O, OpAtomicOr, B.t_u32, B.next, wp, cwg, c0, set); B.next++;
+            INS(&O, OpControlBarrier, cwg, cwg, csem);
+            INS(&O, OpCompositeConstruct, x[1], x[2], ld(&f, B.t_u32, wp), c0, c0, c0);
+            continue;
+        }
         if ((op == OpAccessChain || op == OpInBoundsAccessChain) && len >= 4) {
             uint32_t base = x[3], res = x[2];
             if (base < m.bound && oid[base]) {
@@ -631,11 +754,11 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
         uint32_t *o = malloc((O.n + B.T.n) * 4); if (!o) FAIL("out of memory");
         memcpy(o, O.w, tpos * 4); memcpy(o + tpos, B.T.w, B.T.n * 4); memcpy(o + tpos + B.T.n, O.w + tpos, (O.n - tpos) * 4);
         o[3] = B.next; *out_nw = O.n + B.T.n;
-        free(O.w); free(A.w); free(B.T.w); free(F.w); free(ch); free(oid); free(wgch); mod_free(&m);
+        free(O.w); free(A.w); free(B.T.w); free(F.w); free(ch); free(oid); free(wgch); free(sgk); free(sgc); mod_free(&m);
         return o;
     }
 fail:
-    free(O.w); free(A.w); free(B.T.w); free(F.w); free(ch); free(oid); free(wgch); mod_free(&m);
+    free(O.w); free(A.w); free(B.T.w); free(F.w); free(ch); free(oid); free(wgch); free(sgk); free(sgc); mod_free(&m);
     return NULL;
 }
 
