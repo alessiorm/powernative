@@ -1084,8 +1084,9 @@ static int present_one(const pq_item *it) {
                 want = now + period > g_last_desired + g_refresh_ns ? now + period : g_last_desired + g_refresh_ns;
             // With frame generation the chain of times sits on the panel's refreshes and at least one refresh ahead. Restarted from "now" (a new refresh after a resume:
             // the 60 Hz mode asked for in place of 120) it kept that phase; with the present's pre-wait the time sent (half a refresh before) fell within a few ms of a
-            // 60 Hz refresh, and the compositor took two images at one refresh and dropped one: 30 a second on screen for minutes, while 60 were presented
-            if (g_fg_on) {
+            // 60 Hz refresh, and the compositor took two images at one refresh and dropped one: 30 a second on screen for minutes, while 60 were presented.
+            // DM_VK_FG_GRID=0 (live): the time as before (no snap, no floor), to compare the latency the one-refresh floor adds
+            if (g_fg_on && VKA_ENV("DM_VK_FG_GRID", 1)) {
                 if (g_vsync_ns && want > g_vsync_ns) { uint64_t d = (want - g_vsync_ns) % g_refresh_ns; want = d < g_refresh_ns / 2 ? want - d : want + (g_refresh_ns - d); }
                 while (want < now + g_refresh_ns) want += g_refresh_ns;
             }

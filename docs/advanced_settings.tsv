@@ -585,6 +585,7 @@ DM_VK_EVENT_WAIT	developer	Graphics			text			both
 DM_VK_FB_PIN	developer	Diagnostics			text			both							
 DM_VK_FD_ALIAS	developer	Graphics			text			both							
 DM_VK_FG	developer	Graphics			text			both							
+DM_VK_FG_GRID	developer	Graphics			text			both							
 DM_VK_FG_KEEP_RATE	developer	Graphics			text			both							
 DM_VK_FG_OWNFMT	developer	Diagnostics			text			both							
 DM_VK_FG_REFRESH_CAP	developer	Graphics			text			both							
