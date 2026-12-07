@@ -50,12 +50,27 @@ int main(void) {
     for (int i = 0; i < VKP_N + 50; i++) vkpace_gpu(&p, 10, 10);
     CHECK(p.ng == VKP_N && p.ns == VKP_N, "bounded: %d %d", p.ng, p.ns);
 
-    // the ADPF reports' span share (vkpace_span_pct): off by default unless the session is the floor; DM_VK_ADPF_SPAN_ANY=1 with any floor; DM_VK_ADPF_SPAN wins, clamped
-    CHECK(vkpace_span_pct(-1, 0, 1, 0) == 0, "the KGSL or queue-hint floor alone: the old reports");
-    CHECK(vkpace_span_pct(-1, 0, 1, 1) == 100, "the session is the floor: the span");
-    CHECK(vkpace_span_pct(-1, 1, 1, 0) == 100 && vkpace_span_pct(-1, 1, 1, 1) == 100, "DM_VK_ADPF_SPAN_ANY=1: the span with any floor");
-    CHECK(vkpace_span_pct(-1, 1, 0, 0) == 0 && vkpace_span_pct(-1, 0, 0, 0) == 0, "no floor (DM_VK_GPU_FLOOR=0): the old reports either way");
-    CHECK(vkpace_span_pct(0, 1, 1, 1) == 0 && vkpace_span_pct(60, 0, 0, 0) == 60 && vkpace_span_pct(250, 0, 1, 0) == 100, "DM_VK_ADPF_SPAN wins, clamped");
+    // the ADPF reports' span share (vkpace_span_pct): off by default unless the session is the floor; DM_VK_ADPF_SPAN_ANY=1 with any floor but the KGSL one on a host-DCVS
+    // kernel, where that switch is the floor itself; DM_VK_ADPF_SPAN wins, clamped
+    CHECK(vkpace_span_pct(-1, 0, 1, 0, 0) == 0 && vkpace_span_pct(-1, 0, 1, 0, 1) == 0, "the KGSL or queue-hint floor alone: the old reports");
+    CHECK(vkpace_span_pct(-1, 0, 1, 1, 0) == 100, "the session is the floor: the span");
+    CHECK(vkpace_span_pct(-1, 1, 1, 0, 0) == 100 && vkpace_span_pct(-1, 1, 1, 1, 0) == 100, "DM_VK_ADPF_SPAN_ANY=1: the span with the queue hint, GMU-DCVS KGSL or ADPF floor");
+    CHECK(vkpace_span_pct(-1, 1, 1, 0, 1) == 0, "DM_VK_ADPF_SPAN_ANY=1 with the KGSL floor on a host-DCVS kernel: the floor only, the old reports");
+    CHECK(vkpace_span_pct(-1, 1, 0, 0, 0) == 0 && vkpace_span_pct(-1, 0, 0, 0, 0) == 0 && vkpace_span_pct(-1, 1, 0, 0, 1) == 0, "no floor (DM_VK_GPU_FLOOR=0): the old reports either way");
+    CHECK(vkpace_span_pct(0, 1, 1, 1, 0) == 0 && vkpace_span_pct(60, 0, 0, 0, 0) == 60 && vkpace_span_pct(250, 0, 1, 0, 0) == 100, "DM_VK_ADPF_SPAN wins, clamped");
+    CHECK(vkpace_span_pct(100, 1, 1, 0, 1) == 100 && vkpace_span_pct(100, 0, 1, 0, 1) == 100, "DM_VK_ADPF_SPAN=100 gives the span with the host-DCVS KGSL floor too");
+    // Keep GPU clock up (DM_VK_ADPF_SPAN_ANY=1) on each floor, DM_VK_GPU_FLOOR and DM_VK_ADPF_SPAN unset (vkpace_floor_def, then vkpace_span_pct on that floor): the KGSL
+    // constraint on a host-DCVS kernel is off by default and the switch turns it on, without the span reports; the queue hint and the GMU-DCVS KGSL floor are on either
+    // way and the switch adds the span reports; the ADPF floor reports the span either way
+    CHECK(vkpace_floor_def(1, 0) == 0 && vkpace_floor_def(1, 1) == 100, "host-DCVS KGSL: the governor by default, the floor with the switch");
+    CHECK(vkpace_floor_def(0, 0) == 100 && vkpace_floor_def(0, 1) == 100, "the queue hint, the GMU-DCVS KGSL and the ADPF floors: 100 either way");
+    for (int keep = 0; keep <= 1; keep++) {
+        int on = vkpace_floor_def(1, keep) > 0;
+        CHECK(on == keep && vkpace_span_pct(-1, keep, on, 0, 1) == 0, "host-DCVS KGSL, switch %d: floor %d, the present period's reports", keep, on);
+        on = vkpace_floor_def(0, keep) > 0;
+        CHECK(on && vkpace_span_pct(-1, keep, on, 0, 0) == (keep ? 100 : 0), "the queue hint or GMU-DCVS KGSL, switch %d: floor on, span %d", keep, vkpace_span_pct(-1, keep, on, 0, 0));
+        CHECK(vkpace_span_pct(-1, keep, on, 1, 0) == 100, "the ADPF floor, switch %d: the span", keep);
+    }
 
     if (fails) { printf("t_android_pace: %d failed\n", fails); return 1; }
     printf("t_android_pace: ok\n");

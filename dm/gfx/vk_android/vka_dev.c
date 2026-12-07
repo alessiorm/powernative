@@ -9,6 +9,7 @@
 #include <string.h>
 #include <time.h>
 #include "vka_fd_alias.h"
+#include "vka_pace.h"
 #include "vka_remap_probe.h"
 #include "vka_tlsig.h"
 #include "vka_auto.h"
@@ -1412,6 +1413,7 @@ void vka_kgsl_after(int has_hint) {
              g_kf_libs, g_kf_libs == 1 ? "y" : "ies", atomic_load(&g_kf_ctx), atomic_load(&g_kf_ctx) == 1 ? "" : "s", atomic_load(&g_kf_added));
 }
 int vka_floor_kgsl(void) { return !V.perf_hint && g_kg_n > 0; }
+int vka_floor_kgsl_host(void) { return !V.perf_hint && g_kg_n > 0 && g_kg_host; }   // the floor is the KGSL constraint on a host-DCVS kernel ("highest" only; vka_perf.c span_pct)
 static VkResult kg_apply(int s) {   // the floor s % (0: none) on the queue's contexts
     int bad = 0;
     for (int k = 0; k < g_kg_n; k++) {
@@ -1458,15 +1460,17 @@ static int floor_mode(void) { return V.perf_hint || g_kg_n ? VKA_ENV("DM_VK_GPU_
 // and every step of DM_VK_GPU_FLOOR_AUTO=1 but 0, is the highest clock the system allows, in every game and whatever the load: 832 MHz in Xenoblade X at a 30 fps cap on
 // an Adreno 830 (Turnip V39), where the governor holds the same 30 fps at 342-443 MHz (2026-11-26). Before 2026-11-17 that floor never applied there (Turnip's context
 // lacked KGSL_CONTEXT_PWR_CONSTRAINT, DM_VK_KGSL_FILTER), so the governor was what those phones had. The queue hint (Qualcomm's drivers) and the KGSL floor on a GMU-DCVS
-// kernel (the Adreno 840, where Donkey Kong Bananza needs it) keep 100. Not cached with its default: Keep GPU clock up and the kernel's form are read each time
-static int floor_def(void) { return g_kg_n && g_kg_host && !VKA_ENV("DM_VK_ADPF_SPAN_ANY", 0) ? 0 : 100; }
+// kernel (the Adreno 840, where Donkey Kong Bananza needs it) keep 100. Not cached with its default: Keep GPU clock up and the kernel's form are read each time.
+// There Keep GPU clock up is this floor only: the ADPF reports stay the present period's (vka_perf.c span_pct, vka_floor_kgsl_host), since the span reports as well
+// slowed the CPU side of a game near its period (Xenoblade X without its cap: 51.5-51.9 fps with them, 57.8-57.9 with the floor alone)
+static int floor_def(void) { return vkpace_floor_def(vka_floor_kgsl_host(), VKA_ENV("DM_VK_ADPF_SPAN_ANY", 0)); }
 static int floor_top(void) { int s = VKA_ENV("DM_VK_GPU_FLOOR", -1); if (s < 0) s = floor_def(); return s > 100 ? 100 : s; }
 // The floor without VK_QCOM_queue_perf_hint and without the KGSL constraint above (a driver that is not on KGSL, or DM_VK_GPU_FLOOR_KGSL=0): the ADPF session (vka_perf.c) reports each frame's span (recording start to the GPU end of
 // its last submission) with its GPU time against the shortest period, so the system raises the clocks the frame's work runs on when the frame takes longer than the period
 // the game could run at. Before 2026-11-05 there was no floor at all there: on Turnip DKB stayed at 20 fps with 33-36 ms of GPU time a frame, as the system driver did with
 // DM_VK_GPU_FLOOR=0. It has no level: DM_VK_GPU_FLOOR > 0 turns it on, 0 off, as does DM_VK_GPU_FLOOR_ADPF=0 (live); DM_VK_ADPF_SPAN set explicitly decides the reports. On the Adreno 840 with Turnip it did not raise the GPU clock (282-646 MHz, mean 380; 2026-11-05)
 int vka_floor_adpf(void) { return !V.perf_hint && !g_kg_n && floor_top() > 0 && VKA_ENV("DM_VK_GPU_FLOOR_ADPF", 1); }
-int vka_floor_on(void) { return floor_top() > 0 && (V.perf_hint || g_kg_n || vka_floor_adpf()); }   // any GPU clock floor (vka_perf.c: with DM_VK_ADPF_SPAN_ANY=1 the ADPF reports then aim at the shortest period)
+int vka_floor_on(void) { return floor_top() > 0 && (V.perf_hint || g_kg_n || vka_floor_adpf()); }   // any GPU clock floor (vka_perf.c: with DM_VK_ADPF_SPAN_ANY=1 the ADPF reports then aim at the shortest period, but not with the KGSL floor on a host-DCVS kernel)
 int vka_floor_tail_add(void) { if (floor_mode() != 2) return 0; atomic_fetch_add(&g_tail_n, 1); return 1; }   // vka_exec.c, a submission with draws: 1 = counted
 void vka_floor_commit(int counted) { if (counted) floor_set_(floor_top(), 1, 0); }   // before that submission is handed to the queue
 void vka_floor_done(int counted) {     // the completion thread, that submission done

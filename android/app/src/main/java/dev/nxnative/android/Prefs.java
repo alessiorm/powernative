@@ -657,8 +657,9 @@ final class Prefs {
      * Game settings › Speed › Keep GPU clock up (DM_VK_ADPF_SPAN_ANY=1): the performance hint session's reports measure each frame against the game's shortest
      * period whenever any GPU clock floor is on, so a system that caps the GPU from the reports (a host-DCVS Adreno) does not walk the cap down in a menu and keep it there.
      * Off by default: the GPU stays at a higher clock in menus for every game, so the phone runs warmer (docs/reference/frame-rate.md "The GPU stays at a low clock after a menu").
-     * On a host-DCVS Adreno with the KGSL floor (Turnip) it also turns the floor on, which is the highest clock there and off by default (vka_dev.c floor_def; frame-rate.md
-     * "A GPU clock floor that holds the highest clock in every game"). A profile can recommend it (game.tsv recommend keep_gpu=on, Recommend.KEEP_GPU)
+     * On a host-DCVS Adreno with the KGSL floor (Turnip) it turns the floor on instead, which is the highest clock there and off by default, and the reports stay as they are:
+     * with them as well the CPU side of a game near its period ran slower (vka_dev.c floor_def, vka_perf.c span_pct; frame-rate.md "A GPU clock floor that holds the
+     * highest clock in every game"). A profile can recommend it (game.tsv recommend keep_gpu=on, Recommend.KEEP_GPU)
      */
     static boolean keepGpuUp(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_adpf_span_any", titleId), Recommend.bool(rec(c, titleId, Recommend.KEEP_GPU), false)); }
     static void keepGpuUp(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("vk_adpf_span_any", titleId), on).commit(); }
