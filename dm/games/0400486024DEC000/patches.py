@@ -339,3 +339,11 @@ OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
 _OOT_OCB = 55   # OBS_OOT_OCB in dm/host/dm.h
 OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
     (0x3299da0, _OOT_OCB, '1e202020', 'neighbouring map preload update (fcmp s1,s0), after csel w21 (the unit); x19 the manager'))
+
+# v131072 main: two NVN memory pools the game never maps made CPU_NO_ACCESS (DM_OOT_POOL_NOCPU=1; dm/host/android/oot_pool.c, MIT, after Longshot 19f9da05e). The game's
+# `mov w1,#0x22` (descriptor pool, main+0x946570) and `mov w1,#0x12` (event pool, main+0xf4928c) set the flags, so each gate is the next instruction, before the blr
+# to nvnMemoryPoolBuilderSetFlags; nothing branches to either
+_OOT_POOL = 56   # OBS_OOT_POOL in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
+    (0x946574, _OOT_POOL | 0 << 8, 'f947f908', 'descriptor pool creator (ldr x8,[x8,#0xff0], the SetFlags pointer), after mov w1,#0x22; w1 the flags'),
+    (0xf49290, _OOT_POOL | 1 << 8, 'f947f908', 'event pool creator (ldr x8,[x8,#0xff0], the SetFlags pointer), after mov w1,#0x12; w1 the flags')])
