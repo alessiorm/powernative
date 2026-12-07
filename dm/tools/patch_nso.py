@@ -1052,7 +1052,17 @@ def in_parallel(fn, jobs, phase=None):
     try:
         with multiprocessing.get_context('fork').Pool(min(WORKERS, len(jobs)), initializer=worker_signals) as pool:
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)   # a SIGTERM that came meanwhile acts here, inside the with, which reaps the workers
-            try: results = pool.starmap(fn, jobs)
+            try:
+                # Pool replaces a dead worker but cannot recover the input that worker had already taken.
+                workers = tuple(pool._pool)
+                pending = pool.starmap_async(fn, jobs)
+                while True:
+                    try:
+                        results = pending.get(timeout=0.25)
+                        break
+                    except multiprocessing.TimeoutError:
+                        if dead := next((worker for worker in workers if worker.exitcode is not None), None):
+                            sys.exit(f'[RED] {NAME}: rewrite worker exited with code {dead.exitcode} during {phase or "the rewrite"}')
             finally: signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
             pool.close(); pool.join()   # finished: the workers leave by the pool's own sentinels, so a finished rewrite sends no SIGTERM
             return results
