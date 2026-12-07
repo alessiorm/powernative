@@ -156,7 +156,7 @@ A game's page (tap its tile) has **Back up saves**, **Restore saves** and **Impo
 
 ## Pause and background power
 
-Press Home with the game running, wait, open it again: the log has `[lifecycle] background: … since the last pause or resume …` and, coming back, `[lifecycle] foreground: … in <s>` with the threads' CPU over the whole background stay (it should be a few tens of milliseconds a minute; any thread named there with real time is a busy loop to look at), then `[lifecycle] foreground, paused: the game waits for a tap`. The screen shows "Paused"; a tap logs `[lifecycle] continued: …`. The in-game panel's **Pause the game** does the same without leaving. With `DM_WATCH_STALL` set, a long pause must not end in `[RED] watchdog`.
+Press Home with the game running, wait, open it again: the log has `[lifecycle] background: … since the last pause or resume …` and, coming back, `[lifecycle] foreground: … in <s>` with the threads' CPU over the whole background stay (it should be a few tens of milliseconds a minute; any thread named there with real time is a busy loop to look at), then `[lifecycle] foreground, paused: the game waits for a tap`. The screen shows "Paused"; a tap logs `[lifecycle] continued: …`. The in-game panel's **Pause the game** does the same without leaving. With `DM_WATCH_STALL` set, a long pause must not end in `[RED] watchdog`, and neither must a controller join screen left open ([A test's stall watchdog ends the run at the join screen](../docs/reference/services.md#a-tests-stall-watchdog-ends-the-run-at-the-join-screen)).
 
 ## Diagnostic switches
 

@@ -122,6 +122,7 @@ The work folder `0400D4201C6EA000-work` beside the dump has `run/boot.sh <log> <
 - [An engine's draw-every-other-step flag holds a 30 cap at full speed](../../../docs/reference/frame-rate.md#an-engines-draw-every-other-step-flag-holds-a-30-cap-at-full-speed).
 - A passthrough geometry shader that writes the layer: a blue wash over every 3D scene with atmosphere.
 - Null vertex buffers bound past stream 15.
+- [A test's stall watchdog ends the run at the join screen](../../../docs/reference/services.md#a-tests-stall-watchdog-ends-the-run-at-the-join-screen): Free Play with a second pad's press at the character screen.
 - [A game that counts frames plays at half speed at 30 fps](../../../docs/reference/frame-rate.md#a-game-that-counts-frames-plays-at-half-speed-at-30-fps).
 - [A KGSL GPU clock floor the driver never lets apply](../../../docs/reference/frame-rate.md#a-kgsl-gpu-clock-floor-the-driver-never-lets-apply): with custom drivers on the Odin 3 the game stayed at 30 fps after its cap went off.
 - [A GPU clock floor that holds the highest clock in every game](../../../docs/reference/frame-rate.md#a-gpu-clock-floor-that-holds-the-highest-clock-in-every-game-android): the floor is off by default with Turnip on a host-DCVS Adreno, so the profile recommends Keep GPU clock up (`recommend any keep_gpu=on`), which keeps it on for this game.
