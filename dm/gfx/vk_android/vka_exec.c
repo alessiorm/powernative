@@ -50,7 +50,8 @@ static double ms_now(void) { return (now_ns() % 1000000000000ull) / 1e6; }
 // samples-passed reports both read the constant 1 and a RENDER_IF_NOT_EQUAL block on an occlusion query was skipped, and a table of 64 timestamp reports dropped the rest
 // (nvn_mtl.m: Splatoon Raiders' 285 ink queries came before its conditional clears, and the clears wiped the lit scene)
 enum { RCK_TS = 1, RCK_CONST = 2, RCK_OQ = 3 };   // a timestamp report; a counter written as a constant; a counted samples-passed report
-typedef struct { uint64_t addr, sub; uint32_t kind; } rc_ent;
+typedef struct { uint64_t addr, sub; uint32_t kind, oq_old; } rc_ent;   // oq_old: an earlier counted samples-passed report here was done, memory holds a GPU count (DM_VK_OCC_REUSE)
+static int rc_sub_done(uint64_t s);
 enum { RCM_MAX = 1u << 20 };   // addresses kept at most (24 MB): a condition on a report at an address past it reads memory
 static rc_ent *g_rcm; static uint32_t g_rcm_cap, g_rcm_n;
 static uint64_t g_n_sub;   // (the submission count, below)
@@ -75,6 +76,7 @@ static void rc_note(uint64_t a, uint32_t kind) {   // a report recorded at a
         uint32_t i = (uint32_t)(a >> 4) & (g_rcm_cap - 1); while (g_rcm[i].addr) i = (i + 1) & (g_rcm_cap - 1);
         e = &g_rcm[i]; e->addr = a; g_rcm_n++;
     }
+    e->oq_old = kind == RCK_OQ && e->kind == RCK_OQ && (e->oq_old || rc_sub_done(e->sub));
     e->sub = g_n_sub; e->kind = kind;
 }
 // The fences of the latest submissions that copy a linear texture back into its storage (DM_NVN_EARLY_WB: nvn_sync_wait); one writer, sub_commit
@@ -398,6 +400,7 @@ void vka_oq_draw(void) {   // vka_draw.c: a draw about to be recorded in the ope
 // (capture oot_feld_20261124: 1,880 reset/1 draw/report runs; half write depth, its own pre-pass, and stay). The "occlusion queries per frame" line counts them.
 static int g_sp_run;                 // between a samples-passed reset and its report
 static uint64_t g_oqs_proxy;         // test draws left out (DM_VK_OQ_PROXY_SKIP)
+static int g_occ_reused; static uint64_t g_occ_rc, g_occ_rc_skip;   // DM_VK_OCC_REUSE: conditions answered from an earlier count, and of them the blocks skipped
 static int oq_proxy_skip(const vka_dstate *d) {
     if (!g_sp_run || atomic_load_explicit(&g_oq, memory_order_relaxed) != 0 || !VKA_ENV("DM_VK_OQ_PROXY_SKIP", 0)) return 0;
     if (d->bst[1] || d->bst[2] || d->bst[3] || d->bst[4] || d->tf_on) return 0;
@@ -462,7 +465,7 @@ static void oq_done(const pop *o, uint64_t ticks) {   // post_run, after the fen
     pthread_mutex_unlock(&g_oq_mu);
 }
 static void oq_stats(char *b, size_t n, double frames) {   // every 300 frames with the replay statistics (no line while the game resets and reports none)
-    static uint64_t r0, p0, c0, q0, f0, s0, u0, z0, x0;
+    static uint64_t r0, p0, c0, q0, f0, s0, u0, z0, x0, o0, k0;
     uint64_t un = atomic_load(&g_oqs_unav), ze = atomic_load(&g_oqs_zero);
     b[0] = 0;
     if (frames > 0 && (g_oqs_reset != r0 || g_oqs_rep != p0)) {
@@ -470,11 +473,11 @@ static void oq_stats(char *b, size_t n, double frames) {   // every 300 frames w
                                 (g_oqs_reset - r0) / frames, (g_oqs_rep - p0) / frames, (g_oqs_proxy - x0) / frames);
         else snprintf(b, n, "occlusion queries per frame (counted, %s): %.1f samples-passed resets, %.1f reports (%.1f written 1: before any reset or without the GPU; %.1f counted read 0 samples), "
                       "%.1f queries begun, %.1f draws counted 1 without a query (%.1f with the ring full, %.1f skipped by the replay), %.1f results not available after their fence (counted 1); "
-                      "queries in flight up to %llu of %d",
+                      "queries in flight up to %llu of %d; %.1f conditions answered from an earlier count, %.1f of them skipped (DM_VK_OCC_REUSE)",
                       OQ.precise ? "precise" : "not precise", (g_oqs_reset - r0) / frames, (g_oqs_rep - p0) / frames, (g_oqs_const - c0) / frames, (ze - z0) / frames, (g_oqs_q - q0) / frames,
-                      (g_oqs_full - f0 + g_oqs_skip - s0) / frames, (g_oqs_full - f0) / frames, (g_oqs_skip - s0) / frames, (un - u0) / frames, (unsigned long long)g_oqs_fly, OQ_N);
+                      (g_oqs_full - f0 + g_oqs_skip - s0) / frames, (g_oqs_full - f0) / frames, (g_oqs_skip - s0) / frames, (un - u0) / frames, (unsigned long long)g_oqs_fly, OQ_N, (g_occ_rc - o0) / frames, (g_occ_rc_skip - k0) / frames);
     }
-    r0 = g_oqs_reset; p0 = g_oqs_rep; c0 = g_oqs_const; q0 = g_oqs_q; f0 = g_oqs_full; s0 = g_oqs_skip; u0 = un; z0 = ze; x0 = g_oqs_proxy; g_oqs_fly = 0;
+    r0 = g_oqs_reset; p0 = g_oqs_rep; c0 = g_oqs_const; q0 = g_oqs_q; f0 = g_oqs_full; s0 = g_oqs_skip; u0 = un; z0 = ze; x0 = g_oqs_proxy; o0 = g_occ_rc; k0 = g_occ_rc_skip; g_oqs_fly = 0;
 }
 uint64_t guest_ns(void);
 static _Atomic uint64_t g_cal_post[NSLOT];   // one per submission slot (these tables had 8 after 3c4f7044 raised the slots to 32: slots 8-31 wrote past them into g_tk, DKB crashed in vktk_add); when a slot's submission had its completion processed (post_run): the tick's measure and DM_VK_TSCAL (below)
@@ -1760,7 +1763,12 @@ static int rc_known(uint64_t a, uint64_t *v) {   // a counter at a: 1 = known (*
     const rc_ent *e = rcm_find(a);
     if (e && (e->kind == RCK_TS || VKA_ENV("DM_VK_RC_QUERY_MEM", 0) == 0)) {   // DM_VK_RC_QUERY_MEM=1: other counters' records read from memory, as before a9f7d1ac (A/B only)
         if (e->kind == RCK_CONST) return 0;
-        if (!rc_sub_done(e->sub)) { if (e->kind != RCK_TS) return 0; *v = 0; return 1; }
+        if (!rc_sub_done(e->sub)) {
+            // DM_VK_OCC_REUSE=1 (live, default 0; needs DM_VK_OCCLUSION=1): a counted samples-passed report still on the GPU answers with the last count the GPU wrote at the same
+            // address (an earlier frame's), so the game's occlusion culling acts at record time instead of every condition drawing. An object coming into view shows a frame late.
+            if (e->kind == RCK_OQ && e->oq_old && VKA_ENV("DM_VK_OCC_REUSE", 0) && vka_addr(a, 8, NULL, NULL, NULL)) { g_occ_reused = 1; memcpy(v, (const void *)(uintptr_t)a, 8); return 1; }
+            if (e->kind != RCK_TS) return 0; *v = 0; return 1;
+        }
     }
     if (!vka_addr(a, 8, NULL, NULL, NULL)) return 0;
     memcpy(v, (const void *)(uintptr_t)a, 8); return 1;
@@ -2375,7 +2383,8 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         case OP_FENCE_SYNC: { sync_t *s; memcpy(&s, a, 8); s->fence = g_cur_fence ? g_cur_fence : vka_fence_last() + 1; s->fenced = 1; break; }   // the fence this submission commits with
         case OP_RENDER_COND: { const p_render_cond *rc = a;
             if (rc->mode >= 2) S.rc_skip = rc->mode == 3;
-            else { uint64_t x, y; int known = rc_known(rc->addr, &x) && rc_known(rc->addr + 16, &y); S.rc_skip = known && (rc->mode ? x == y : x != y); }
+            else { uint64_t x, y; g_occ_reused = 0; int known = rc_known(rc->addr, &x) && rc_known(rc->addr + 16, &y); S.rc_skip = known && (rc->mode ? x == y : x != y);
+                   if (g_occ_reused) { g_occ_rc++; g_occ_rc_skip += S.rc_skip; } }
             break; }
         case OP_RESET_COUNTER: { uint64_t t; memcpy(&t, a, 8); if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) oq_reset(); break; }
         case OP_CLEAR_BUF: mdx_write(); qdx_write(); if (g_cb) { const p_clear_buf *cb = a; vka_rw_pre(g_cb); buf_fill(cb->addr, cb->size, cb->value); clear_small(cb->addr, cb->size, cb->value); if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb); vka_rw_point(g_cb, 'f', 0, cb->value, cb->addr); } break;
