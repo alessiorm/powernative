@@ -357,3 +357,15 @@ OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
     (0x7e2bc, _OOT_LODBIAS | 0 << 8, '12001d09', 'calcView specialization 1, LOD level (and w9,w8,#0xff before strb w8,[x21]); x29 the frame: level count at -0x94, result at -0xc0'),
     (0x84fe0, _OOT_LODBIAS | 1 << 8, '12001d09', 'calcView specialization 2, LOD level (and w9,w8,#0xff before strb w8,[x21])'),
     (0x867dc, _OOT_LODBIAS | 2 << 8, '12001d09', 'calcView specialization 3, LOD level (and w9,w8,#0xff before strb w8,[x21])')])
+
+# v131072 main: no occlusion queries by the game's own options (DM_OOT_OCC_OFF=1; dm/host/android/oot_occoff.c, MIT). main+0x11ac790 copies the scene parameters into its
+# options; create_z_pre_pass_occlusion_query and create_samples_passed_query are each read with ldrb w8,[x0] at three places (first write, update compare, update store).
+# Gates on the next instruction set w8 to 0. Sites from cLohan's community "Occlusion Off" (zortos293/Lichii#641); words checked 2026-12-08 (bcdec/VERDECKUNG-ANALYSE-2026-12-08.md)
+_OOT_OCCOFF = 58   # OBS_OOT_OCCOFF in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
+    (0x11ace6c, _OOT_OCCOFF | 0 << 8, '390062c8', 'option copy, z-prepass occlusion query first write (strb w8,[x22,#0x18]) after ldrb w8,[x0]'),
+    (0x11b8290, _OOT_OCCOFF | 1 << 8, '394062c9', 'option copy, z-prepass occlusion query update compare (ldrb w9,[x22,#0x18]) after ldrb w8,[x0]'),
+    (0x11b82a8, _OOT_OCCOFF | 2 << 8, 'aa1603e0', 'option copy, z-prepass occlusion query update store (mov x0,x22) after ldrb w8,[x0]'),
+    (0x11acecc, _OOT_OCCOFF | 3 << 8, '390062c8', 'option copy, samples-passed query first write (strb w8,[x22,#0x18]) after ldrb w8,[x0]'),
+    (0x11b82e0, _OOT_OCCOFF | 4 << 8, '394062c9', 'option copy, samples-passed query update compare (ldrb w9,[x22,#0x18]) after ldrb w8,[x0]'),
+    (0x11b82f8, _OOT_OCCOFF | 5 << 8, 'aa1603e0', 'option copy, samples-passed query update store (mov x0,x22) after ldrb w8,[x0]')])
