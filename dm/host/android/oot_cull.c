@@ -14,6 +14,9 @@
 //   DM_OOT_CULL_LOG=<seconds>: one line per period: calls per site, views (main / other), and for visible main-camera models a histogram radius x distance. Reads only.
 //   DM_OOT_SMALL_DIST=<m> with DM_OOT_SMALL_R=<m>: a visible main-camera model farther than SMALL_DIST whose radius is below SMALL_R is stored as the game stores one outside
 //     the frustum (bits 0-1 cleared). Shadow views keep it. Both must be set.
+//   DM_OOT_PX_CUT=<px> (0..8; with DM_OOT_PX_CUT_DIST=<m>, default 150): a visible main-camera model at least PX_CUT_DIST away whose screen radius is under <px> pixels at
+//     448 lines (the game's projection scale x radius / distance x 224) is stored as one outside the frustum. Shadow views keep it. Every model passes these gates, also
+//     those with one LOD level, which DM_OOT_LOD_FAR cannot make coarser (Hyrule Field 07.12.: of 1,597 LOD calls at 150 m and more, a bias of 2 raised 270).
 // Why: draw distance 300 -> 200 saved 9.3 ms GPU (41.0 -> 31.7 ms) but cut the castle and town walls (bcdec/LOD-OCARINA-2026-12-02.md); this cuts only small models.
 #include "hle.h"
 #include "dm.h"
@@ -28,10 +31,10 @@
 enum { N_SITE = 7, N_R = 6, N_D = 7 };
 static const float R_EDGE[N_R - 1] = {1, 2, 5, 10, 25}, D_EDGE[N_D - 1] = {50, 100, 150, 200, 250, 300};
 
-static struct { _Atomic uint64_t site[N_SITE], main, other, nobounds, hidden_in, hist[N_R][N_D], cut; } g;
+static struct { _Atomic uint64_t site[N_SITE], main, other, nobounds, hidden_in, hist[N_R][N_D], cut, pxcut; } g;
 static _Atomic uint64_t g_next_ns, g_period_ns, g_start_ns;
-static _Atomic uint32_t g_dist_bits, g_r_bits;
-static _Atomic int g_on;   // 1 log, 2 cut
+static _Atomic uint32_t g_dist_bits, g_r_bits, g_px_bits, g_pxd_bits;
+static _Atomic int g_on;   // 1 log, 2 cut, 4 pixel cut
 
 static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static double env_num(const char *k, double def) { const char *e = getenv(k); char *end; double v = e && *e ? strtod(e, &end) : def; return e && *e && *end ? def : v; }
@@ -57,6 +60,7 @@ static void report(uint64_t now) {
         s, (unsigned long long)st[0], (unsigned long long)st[1], (unsigned long long)st[2], (unsigned long long)st[3], (unsigned long long)st[4], (unsigned long long)st[5], (unsigned long long)st[6],
         (unsigned long long)TAKE(g.main), (unsigned long long)TAKE(g.other), (unsigned long long)TAKE(g.nobounds), (unsigned long long)TAKE(g.hidden_in), h,
         bitsf(atomic_load(&g_dist_bits)), bitsf(atomic_load(&g_r_bits)), (unsigned long long)TAKE(g.cut));
+    LOG("oot cull: pixel cut (DM_OOT_PX_CUT %.2f px from %.0f m) %llu", bitsf(atomic_load(&g_px_bits)), bitsf(atomic_load(&g_pxd_bits)), (unsigned long long)TAKE(g.pxcut));
 }
 
 static void refresh(uint64_t now) {
@@ -66,8 +70,11 @@ static void refresh(uint64_t now) {
     if (pn && !old) atomic_store(&g_start_ns, now);
     int cut = dist > 0 && r > 0;
     atomic_store(&g_dist_bits, fbits(cut ? (float)dist : 0)); atomic_store(&g_r_bits, fbits(cut ? (float)r : 0));
-    int on = (pn ? 1 : 0) | (cut ? 2 : 0), was = atomic_exchange(&g_on, on);
-    if (on != was) LOG("oot cull: log %s, cut %s", on & 1 ? "on" : "off", on & 2 ? "on" : "off");
+    double px = ours ? env_num("DM_OOT_PX_CUT", 0) : 0, pxd = ours ? env_num("DM_OOT_PX_CUT_DIST", 150) : 150;
+    int pcut = px > 0 && px <= 8 && pxd >= 0;
+    atomic_store(&g_px_bits, fbits(pcut ? (float)px : 0)); atomic_store(&g_pxd_bits, fbits((float)pxd));
+    int on = (pn ? 1 : 0) | (cut ? 2 : 0) | (pcut ? 4 : 0), was = atomic_exchange(&g_on, on);
+    if (on != was) LOG("oot cull: log %s, cut %s, pixel cut %s (%.2f px from %.0f m)", on & 1 ? "on" : "off", on & 2 ? "on" : "off", on & 4 ? "on" : "off", pcut ? px : 0, pxd);
     if (pn && now - atomic_load(&g_start_ns) >= pn) report(now);
 }
 
@@ -105,6 +112,10 @@ static void oot_cull_gate(uint64_t *x, int param) {
     if (on & 2) {
         float dist = bitsf(atomic_load_explicit(&g_dist_bits, memory_order_relaxed)), rmax = bitsf(atomic_load_explicit(&g_r_bits, memory_order_relaxed));
         if (d > dist && rad < rmax) { x[8] &= ~3ull; INC(g.cut); }   // stored as the game stores a model outside the frustum (the gate sits before `str w8,[res,#0x58]`)
+    }
+    if ((on & 4) && (x[8] & 3) && d > 0) {
+        float pmax = bitsf(atomic_load_explicit(&g_px_bits, memory_order_relaxed)), pd = bitsf(atomic_load_explicit(&g_pxd_bits, memory_order_relaxed));
+        if (d >= pd && ps * rad / d * 224.0f < pmax) { x[8] &= ~3ull; INC(g.pxcut); }   // the same store; 224 = half of 448 lines (the projection scale is per half height)
     }
 }
 
