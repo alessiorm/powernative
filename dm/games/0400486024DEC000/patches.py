@@ -347,3 +347,13 @@ _OOT_POOL = 56   # OBS_OOT_POOL in dm/host/dm.h
 OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
     (0x946574, _OOT_POOL | 0 << 8, 'f947f908', 'descriptor pool creator (ldr x8,[x8,#0xff0], the SetFlags pointer), after mov w1,#0x22; w1 the flags'),
     (0xf49290, _OOT_POOL | 1 << 8, 'f947f908', 'event pool creator (ldr x8,[x8,#0xff0], the SetFlags pointer), after mov w1,#0x12; w1 the flags')])
+
+# v131072 main: every model's LOD level n steps coarser, also right at the camera (DM_OOT_LOD_BIAS=<1..4>, DM_OOT_LOD_BIAS_LOG; dm/host/android/oot_lodbias.c, MIT).
+# gsys::ModelUnit::calcView's three inlined specializations end their LOD choice alike: cmp w8,w22; csel w8,w8,w22,gt (the model's own lowest level); and w9,w8,#0xff;
+# strb w8,[x21]. The gate is the `and`, so the store and the shadow test against [x29-0xc0]+0x4c both see the new level; the level count is [x29-0x94]. Nothing branches
+# to the three (scan main+0x7bb80..0x88800), no x18, not PC-relative. REA 07.12., bcdec/OCARINA-GEOMETRIE-2026-12-07.md
+_OOT_LODBIAS = 57   # OBS_OOT_LODBIAS in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
+    (0x7e2bc, _OOT_LODBIAS | 0 << 8, '12001d09', 'calcView specialization 1, LOD level (and w9,w8,#0xff before strb w8,[x21]); x29 the frame: level count at -0x94, result at -0xc0'),
+    (0x84fe0, _OOT_LODBIAS | 1 << 8, '12001d09', 'calcView specialization 2, LOD level (and w9,w8,#0xff before strb w8,[x21])'),
+    (0x867dc, _OOT_LODBIAS | 2 << 8, '12001d09', 'calcView specialization 3, LOD level (and w9,w8,#0xff before strb w8,[x21])')])
