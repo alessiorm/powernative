@@ -1097,6 +1097,30 @@ static void rt_pool_apply(module_t *m) {
         g_rtp_raised ? g_rtp_w : cw, g_rtp_raised ? g_rtp_h : ch, g_rtp_raised ? " (rt_pool's)" : st ? " (render_cfg's: below rt_pool's sizes)" : " (render_cfg's)");
 }
 
+// The game's own job pool, sized by the host (profile key job_pool, DM_JOB_POOL). The Legend of Zelda: Echoes of Wisdom 1.1.0 hands each frame's update groups (dispatcher
+// main+0x357070) to one pool (main+0x34cb500, made once behind the guard main+0x34cb560 at main+0x357454, +0x276c8b8 or +0x2770278) of hardware_concurrency() - 1 workers:
+// 2 on the Switch's three application cores, priority 16, any core but 0; the main thread waits for their futures. On the Pixel 10 Pro XL in the desert town the main thread
+// waited 12-16 ms a frame for them (49-51 fps, 2026-12-07). Each bl hardware_concurrency (checked: a bl followed by sub w1, w0, #1) becomes movz w0, #workers + 1; the
+// workers' core pick (main+0x357580, i % (hardware_concurrency - 2) + 1) keeps the real count. DM_JOB_POOL=<workers 1..15> (at start) overrides the profile's, 0 the game's own
+static void job_pool_apply(module_t *m) {
+    static const struct { const char *build; int workers, n; uint64_t off[4]; } rows[] = DM_GAME_JOB_POOL;
+    if (strcmp(m->name, "main") || m->nro) return;
+    int r = -1;
+    for (int i = 0; i < DM_GAME_NJOB_POOL; i++) if (!strcmp(rows[i].build, m->build_id)) r = i;
+    if (r < 0) return;
+    const char *e = getenv("DM_JOB_POOL"); int w = e && *e ? atoi(e) : rows[r].workers;
+    if (w <= 0) { LOG("job pool: the game's own size (DM_JOB_POOL=0)"); return; }
+    if (w > 15) { LOG("[RED] job pool: DM_JOB_POOL=%s is not 0..15: the game's own size", e); return; }
+    for (int k = 0; k < rows[r].n; k++) {   // all checked first: the pool is sized at all its sites or none
+        uint32_t a, b;
+        if (rows[r].off[k] + 8 > m->text_end) { LOG("[RED] job pool: main+%#llx is outside main's text: the game's own size", (unsigned long long)rows[r].off[k]); return; }
+        memcpy(&a, m->base + rows[r].off[k], 4); memcpy(&b, m->base + rows[r].off[k] + 4, 4);
+        if (a >> 26 != 0x25 || b != 0x51000401u) { LOG("[RED] job pool: main+%#llx is %08x %08x, not bl; sub w1, w0, #1: the game's own size", (unsigned long long)rows[r].off[k], a, b); return; }
+    }
+    uint32_t mv = 0x52800000u | (uint32_t)(w + 1) << 5;   // movz w0, #(w + 1)
+    for (int k = 0; k < rows[r].n; k++) memcpy(m->base + rows[r].off[k], &mv, 4);
+    LOG("job pool: %d workers instead of hardware_concurrency - 1 (%s, %d sites)", w, e && *e ? "DM_JOB_POOL" : "the game's profile", rows[r].n);
+}
 // A native-aspect variant that follows the picture's shape (profile key shape_table; Fire Emblem Fortune's Weave's 4:3 mod, its patches.py _SHAPE_WORDS): the variant reads
 // every value that depends on the shape from seven float words of main's text, which hold the 4:3 values. With DM_PATCH_VARIANT=<the row's variant> and
 // DM_VK_PICTURE_ASPECT=<w>:<h> from 1:1 to 16:9 (the launcher's Aspect ratio › Screen shape, or a fixed shape), they are written here for that shape, while the text is still
@@ -1256,7 +1280,7 @@ static void map_image(module_t *m, const char *dir) {
         if (a == MAP_FAILED) die("%s mmap %#llx", m->name, (unsigned long long)(pre + m->size));
         m->base = a + pre;
         memcpy(m->base, raw, fl); memcpy(a, raw + fl, sz - bl - fl); if (bl) memcpy(m->base + m->back_off, raw + sz - bl, bl);
-        free(raw); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m);
+        free(raw); install_key_page(m); window_apply(m); shape_apply(m); job_pool_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m);
         if (bl && mprotect(m->base + m->back_off, bl, PROT_READ | PROT_EXEC)) die("%s mprotect back patch", m->name);
         uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
         if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
@@ -1267,7 +1291,7 @@ static void map_image(module_t *m, const char *dir) {
     m->size = (sz + 0x3FFF) & ~0x3FFFull;
     m->base = module_mmap(m->name, m->size, m->nro);   // the module arena (see above)
     if (m->base == MAP_FAILED) die("%s mmap", m->name);
-    memcpy(m->base, raw, sz); free(raw); install_key_page(m); window_apply(m); shape_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m);
+    memcpy(m->base, raw, sz); free(raw); install_key_page(m); window_apply(m); shape_apply(m); job_pool_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m);
     uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
     if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
     uint64_t po = m->patch_off & ~0x3FFFull;

@@ -142,6 +142,7 @@ DM_IMU_ACC_SIGN	switch	`=-1` negates the acceleration of the npad IMU samples th
 DM_IMU_GYRO_SIGN	switch	`=-1` negates the angular velocity of the npad IMU samples (`GetNpadImuSamples`), for a test
 DM_IMU_NOISE	switch	`=<deg/s>,<mG>` sets the per-tick noise of the npad IMU samples, a single number scales the default (0.1 deg/s, 0.05 mG; `0` none): the SDK's fusion never calibrates on samples that never change
 DM_JIT_LOG	diagnostic	`1` logs every `nn::jit` request (`hle_jit.c`: GenerateCode and Control with their ranges and times) ([services.md](reference/services.md#nnjit-taken-over-by-the-host))
+DM_JOB_POOL	switch	`=<workers 1..15>` (at start; default the profile's `job_pool` row, else untouched) sizes the game's own job pool, whose size the game takes from `hardware_concurrency() - 1` (2 on the Switch), at the profile's `bl hardware_concurrency` sites (`loader.c` job_pool_apply); `0` the game's own size. Echoes of Wisdom 1.1.0: 4 (update groups of main+0x357070, the main thread waits for them)
 DM_KBD	switch	`=<text>`: the system keyboard returns that text as OK without showing an input box; unset with no window, it returns cancel
 DM_KBD_PLAYER	switch	`own` makes the Mac keyboard player 1 on its own, with controllers from player 2 on (by default the first controller shares player 1 with the keyboard)
 DM_KEYS	switch	Scripted input: `<seconds or f<frame>>:<key>[+key][~hold or ~f<frames>][*count/interval],…` presses buttons, sticks, touches and `Shake` at those times; `=@<file>` reads the steps from the file

@@ -337,6 +337,12 @@ def header_one(g):
         if len(r) != 4 or not re.fullmatch(r'[0-9a-f]{32}', r[0]) or not all(re.fullmatch(r'0x[0-9a-fA-F]+', x) for x in r[1:]):
             sys.exit(f"{g.id}: dt_step takes <main build ID (32 hex)> <offset of the clamp's fcsel s0, s3, s0, gt> <offset of the float the game loads into s3> <offset of the frame timer's start stamp, u64 nanoseconds>: {r}")
         dts.append('{' + q(r[0]) + f', {r[1]}, {r[2]}, {r[3]}' + '}')
+    jpl = []   # the game's own job pool sized by the host, one row per main build: <main build ID> <workers> <offsets of each bl hardware_concurrency the pool's size comes from, comma-separated> (loader.c job_pool_apply)
+    for r in g.values('job_pool') if g.get('job_pool', '') else []:
+        offs = r[2].split(',') if len(r) == 3 else []
+        if len(r) != 3 or not re.fullmatch(r'[0-9a-f]{32}', r[0]) or not r[1].isdigit() or not 1 <= int(r[1]) <= 15 or not 1 <= len(offs) <= 4 or not all(re.fullmatch(r'0x[0-9a-fA-F]+', x) for x in offs):
+            sys.exit(f"{g.id}: job_pool takes <main build ID (32 hex)> <workers 1..15> <offsets of the bl hardware_concurrency before sub w1, w0, #1, comma-separated (at most 4)>: {r}")
+        jpl.append('{' + q(r[0]) + f', {r[1]}, {len(offs)}, {{{", ".join(offs)}}}' + '}')
     shp = []   # shape tables, one row per main build: <main build ID> <variant> <cam> <squeeze> <shift> <nshift> <fade> <top> <stretch> (word offsets; loader.c shape_apply writes them from DM_VK_PICTURE_ASPECT for the variant)
     for r in (g.values('shape_table') if g.get('shape_table', '') else []):
         if len(r) != 9 or not re.fullmatch(r'[0-9a-f]{32}', r[0]) or not r[1].isalnum() or not all(re.fullmatch(r'0x[0-9a-fA-F]+', x) for x in r[2:]):
@@ -596,6 +602,7 @@ def header_one(g):
          '#define DM_GAME_MESH_PREPASS_CUT {' + (', '.join(mpc) or '{0, 0, 0, 0}') + '}', f'#define DM_GAME_NMESH_PREPASS_CUT {len(mpc)}',
          f'#define DM_GAME_FPS_DECOUPLE {{{", ".join(fdc) or "{\"\", 0}"}}}', f'#define DM_GAME_NFPS_DECOUPLE {len(fdc)}',
          f'#define DM_GAME_DT_STEP {{{", ".join(dts) or "{\"\", 0, 0, 0}"}}}', f'#define DM_GAME_NDT_STEP {len(dts)}',
+         '#define DM_GAME_JOB_POOL {' + (', '.join(jpl) or '{"", 0, 0, {0}}') + '}', f'#define DM_GAME_NJOB_POOL {len(jpl)}',
 
          '#define DM_GAME_FPS_STEPS {' + (', '.join(fst) or '{"", 0, 0, 0, 0, {0}}') + '}', f'#define DM_GAME_NFPS_STEPS {len(fst)}',
          '#define DM_GAME_FPS_HALF_DRAW {' + (', '.join(fhd) or '{"", "", 0, 0}') + '}', f'#define DM_GAME_NFPS_HALF_DRAW {len(fhd)}',

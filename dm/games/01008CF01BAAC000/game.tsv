@@ -27,6 +27,11 @@ shader_versions	v196608
 # 23 fps) stuttered. 1.1.0 only
 dt_step	9f221e1afa65ba5443e955158ab97da8	0x35700c	0x34cad94	0x34cada8
 
+# ---- Job pool ----
+# Each frame's update groups go to the game's own pool (dispatcher main+0x357070, pool main+0x34cb500) of hardware_concurrency() - 1 workers, 2 on the Switch; the main
+# thread waits for them (desert town on the Pixel 10 Pro XL: 12-16 ms a frame, 49-51 fps, 2026-12-07). The host makes it 4 (loader.c job_pool_apply; DM_JOB_POOL=0 the game's own)
+job_pool	9f221e1afa65ba5443e955158ab97da8	4	0x357454,0x276c8b8,0x2770278
+
 # ---- Render size ----
 # The 3D scene is one of 21 steps of 64x36 (main+0x2948260: u32 widths 1920 down to 640, the height is the width × 0.5625), picked per operation mode from two lists of six steps
 # (handheld main+0x28daa4c: 10-15, 1280x720 to 960x540; console main+0x28daa64: 0 2 5 7 8 9) that the game's dynamic resolution walks (main+0x345f38), starting at the steps
