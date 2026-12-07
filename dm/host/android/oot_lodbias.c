@@ -15,6 +15,8 @@
 //   DM_OOT_LOD_FAR=<m> with DM_OOT_LOD_FAR_BIAS=<1..4>: models at least <m> away get that bias (the higher of it and DM_OOT_LOD_BIAS), the same rules.
 //   DM_OOT_LOD_BIAS_LOG=<seconds>: one `oot lod bias:` line per period: calls per site, models by level count (1/2/3/4+), levels raised and the sum of the steps, and per
 //     distance band (<50/<100/<150/<200/<300/more m): calls, calls with 2+ levels, the game's levels summed, levels raised. Reads only.
+//     For models at 150 m and more also: single-level and multi-level models by screen radius in pixels at 448 lines (<1/<2/<4/<8/more; res+0x5c, the game's
+//     projection scale x radius / distance, main+0x7df14), so a cut of sub-pixel single-level models (they gain nothing from a bias) can be sized first.
 // The distance: the game stores the model's bounding-sphere centre in view space, z = dot(frustum z row, centre) + w, at res+0x60 before any view test (main+0x7def0,
 // 0x84144, 0x86410; negative in front), and its LOD distance path reads it from there (main+0x7f034). distance = -z.
 #include "hle.h"
@@ -26,10 +28,11 @@
 #include <time.h>
 
 #define OOT_MAIN_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
-enum { N_SITE = 3, N_CNT = 4, N_D = 6 };
+enum { N_SITE = 3, N_CNT = 4, N_D = 6, N_PX = 5 };
+static const float PX_EDGE[N_PX - 1] = {1, 2, 4, 8};
 static const float D_EDGE[N_D - 1] = {50, 100, 150, 200, 300};
 
-static struct { _Atomic uint64_t site[N_SITE], cnt[N_CNT], raised, steps, kept_shadow, d_calls[N_D], d_multi[N_D], d_lvl[N_D], d_raised[N_D]; } g;
+static struct { _Atomic uint64_t site[N_SITE], cnt[N_CNT], raised, steps, kept_shadow, d_calls[N_D], d_multi[N_D], d_lvl[N_D], d_raised[N_D], far_px[2][N_PX]; } g;
 static _Atomic uint64_t g_next_ns, g_period_ns, g_start_ns;
 static _Atomic int g_bias, g_log, g_far_bias;
 static _Atomic uint32_t g_far_bits;
@@ -50,6 +53,9 @@ static void report(uint64_t now) {
         o += (size_t)snprintf(h + o, sizeof h - o, "%s%s%.0f: %llu/%llu/%llu/%llu", d ? " | " : "", d < N_D - 1 ? "<" : ">=", d < N_D - 1 ? D_EDGE[d] : D_EDGE[N_D - 2],
                               TAKE(g.d_calls[d]), TAKE(g.d_multi[d]), TAKE(g.d_lvl[d]), TAKE(g.d_raised[d]));
     float far; uint32_t fb = atomic_load(&g_far_bits); memcpy(&far, &fb, 4);
+    char q[2][120];
+    for (int k = 0; k < 2; k++) snprintf(q[k], sizeof q[k], "%llu/%llu/%llu/%llu/%llu", TAKE(g.far_px[k][0]), TAKE(g.far_px[k][1]), TAKE(g.far_px[k][2]), TAKE(g.far_px[k][3]), TAKE(g.far_px[k][4]));
+    LOG("oot lod bias: at 150 m and more by screen radius (px at 448 lines) <1/<2/<4/<8/more: one level %s, 2+ levels %s", q[0], q[1]);
     LOG("oot lod bias: by distance (m) calls/with 2+ levels/game levels summed/raised: %s; DM_OOT_LOD_FAR %.0f, DM_OOT_LOD_FAR_BIAS %d", h, far, atomic_load(&g_far_bias));
 }
 
@@ -83,7 +89,10 @@ static void oot_lodbias_gate(uint64_t *x, int param) {
         float z; memcpy(&z, (const void *)(uintptr_t)(res + 0x60), 4);
         if (z == z && z < 0) { float dist = -z, far; uint32_t fb = atomic_load_explicit(&g_far_bits, memory_order_relaxed); memcpy(&far, &fb, 4);
             d = 0; while (d < N_D - 1 && !(dist < D_EDGE[d])) d++;
-            if (fbias > bias && dist >= far) bias = fbias; }
+            if (fbias > bias && dist >= far) bias = fbias;
+            if (log && dist >= 150) { float r; memcpy(&r, (const void *)(uintptr_t)(res + 0x5c), 4); r *= 224;   // half of 448 lines
+                int b = 0; while (b < N_PX - 1 && !(r < PX_EDGE[b])) b++;
+                if (r == r && r >= 0) INC(g.far_px[count >= 2][b]); } }
     }
     if (log) {
         INC(g.site[site]); INC(g.cnt[count < N_CNT ? count - 1 : N_CNT - 1]);
