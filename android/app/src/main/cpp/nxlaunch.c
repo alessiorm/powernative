@@ -30,6 +30,7 @@ int nxhost_main(int argc, char **argv);
 // ---- The host's launcher interface: the headers are the host's own, so a signature change there fails here at compile time; every entry point is weak ----
 #include "input_android.h"
 #include "jni_strs.h"
+#include "launch_log.h"
 #include "vk_android.h"
 #pragma weak nxhost_env_changed
 void nxhost_env_changed(void);
@@ -360,33 +361,36 @@ static ANativeWindow *g_window;
 static pthread_mutex_t g_win_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_win_ready;
 
-// start(args, env, log path, cwd): args[0] is the program name (main.c reads args[1] as the pack folder), env is KEY=VALUE strings. 0 = started; the host runs on
-JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_start(JNIEnv *env, jclass cls, jobjectArray args, jobjectArray envs, jstring log, jstring cwd) {
+// start(args, env, envLog, log path, cwd): args[0] is the program name (main.c reads args[1] as the pack folder), env is KEY=VALUE strings. 0 = started; the host runs on
+JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_start(JNIEnv *env, jclass cls, jobjectArray args, jobjectArray envs, jobjectArray envLog, jstring log, jstring cwd) {
     (void)cls;
     if (atomic_exchange(&g_started, 1)) return -1;
     // every argument copied before anything is set: a missing one (args[1], the pack folder, is required), a null element, or a failed conversion or allocation refuses
     // the start, with no environment applied and no window handed over (-4 / -5 / -6: Native.startError); a JNI exception is cleared and becomes that code
-    jni_strs av, ev; char *lp = NULL, *wd = NULL;
+    jni_strs av, ev, lv = {0, NULL}; char *lp = NULL, *wd = NULL;
     int rc = jni_strs_get(env, args, &av);
     if (!rc) rc = jni_strs_get(env, envs, &ev); else ev = (jni_strs){0, NULL};
+    if (!rc) rc = jni_strs_get(env, envLog, &lv);
     if (!rc) rc = jni_str_dup(env, log, &lp);
     if (!rc) rc = jni_str_dup(env, cwd, &wd);
     if (!rc && (av.n < 2 || !av.v[1][0])) rc = JNI_STRS_NULL;
     if (rc) {
         if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
-        jni_strs_free(&av); jni_strs_free(&ev); free(lp); free(wd);
+        jni_strs_free(&av); jni_strs_free(&ev); jni_strs_free(&lv); free(lp); free(wd);
         atomic_store(&g_started, 0);   // nothing was started: a later call may try again
         return rc == JNI_STRS_NULL ? -4 : rc == JNI_STRS_NOMEM ? -6 : -5;
     }
     int lr = log_open(lp); free(lp);
-    if (lr) { jni_strs_free(&av); jni_strs_free(&ev); free(wd); return -2; }
-    for (int i = 0; i < ev.n; i++)   // the build first: every log says which build it came from
-        if (!strncmp(ev.v[i], "NX_BUILD_TAG=", 13)) fprintf(stderr, "[nxlaunch] build %s\n", ev.v[i] + 13);
+    if (lr) { jni_strs_free(&av); jni_strs_free(&ev); jni_strs_free(&lv); free(wd); return -2; }
+    // the log, which players share, gets the build first (every log says which build it came from), then the launcher's echo of env (envLog: AdvancedSettings.envEcho),
+    // never env's own values (addresses, names, paths): launch_log.h
+    launch_log_build(stderr, &ev);
     for (int i = 0; i < ev.n; i++) {
         char *kv = ev.v[i], *eq = strchr(kv, '=');
-        if (eq) { *eq = 0; setenv(kv, eq + 1, 1); fprintf(stderr, "[nxlaunch] env %s=%s\n", kv, eq + 1); }
+        if (eq) { *eq = 0; setenv(kv, eq + 1, 1); }
     }
-    jni_strs_free(&ev);
+    launch_log_env(stderr, &lv);
+    jni_strs_free(&ev); jni_strs_free(&lv);
     pthread_mutex_lock(&g_win_mu);
     g_win_ready = 1;
     if (g_window && nxhost_set_window) nxhost_set_window(g_window);
@@ -394,10 +398,10 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_start(JNIEnv *env, jclas
     exit_record_install(getenv("NX_EXIT_RECORD"));   // before the host thread: the host's crash handler (crash.c) takes this one as the handler before its own
     { const char *tc = getenv("DM_TEST_CRASH"); pthread_t ct; if (tc && !strcmp(tc, "native") && !pthread_create(&ct, NULL, test_crash_thread, NULL)) pthread_detach(ct); }
     if (nxhost_env_changed) nxhost_env_changed();   // the replay's cached switches read the environment again (some were read before it, with the window)
-    if (chdir(wd)) fprintf(stderr, "[nxlaunch] chdir %s: %s\n", wd, strerror(errno));
+    if (chdir(wd)) launch_log_chdir(stderr, wd, errno);
     free(wd);
     g_run.argc = av.n; g_run.argv = av.v;   // the host thread owns them from here
-    for (int i = 0; i < g_run.argc; i++) fprintf(stderr, "[nxlaunch] arg %d: %s\n", i, g_run.argv[i]);
+    launch_log_args(stderr, &av);
     fprintf(stderr, "[nxlaunch] hooks: window %s, input %s, lifecycle %s\n", nxhost_set_window ? "yes" : "not in this build", nxhost_input_key ? "yes" : "not in this build",
             nxhost_lifecycle ? "yes" : "not in this build");
     text_input_setup(env);

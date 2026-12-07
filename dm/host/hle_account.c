@@ -33,9 +33,10 @@ static int uid_parse(const char *s, Uid *out) {   // 32 hex digits → the Uid (
 static void uid_hex(const Uid *u, char out[33]) { snprintf(out, 33, "%016llx%016llx", (unsigned long long)u->v[0], (unsigned long long)u->v[1]); }
 static void users_load(void) {
     const char *e = getenv("DM_USERS");
+    int entry = 0;
     for (const char *p = e; p && *p && g_nusers < USERS_MAX; ) {
         const char *end = strchr(p, ','); size_t len = end ? (size_t)(end - p) : strlen(p);
-        user_t u; memset(&u, 0, sizeof u);
+        user_t u; memset(&u, 0, sizeof u); entry++;
         if (len > 33 && p[32] == ':' && uid_parse(p, &u.uid)) {
             size_t o = 0;
             for (size_t i = 33; i < len && o < 32; i++) {   // the name, percent-decoded (so a comma or a colon in it cannot end the entry)
@@ -43,8 +44,8 @@ static void users_load(void) {
                 else u.name[o++] = p[i];
             }
             int dup = 0; for (int k = 0; k < g_nusers; k++) dup |= uid_eq(&g_users[k].uid, &u.uid);
-            if (!dup) g_users[g_nusers++] = u; else LOG("[RED] account: DM_USERS names user %.32s twice: the second is left out", p);
-        } else LOG("[RED] account: DM_USERS entry \"%.*s\" is not <32 hex digits>:<name>: left out", (int)(len > 60 ? 60 : len), p);
+            if (!dup) g_users[g_nusers++] = u; else LOG("[RED] account: DM_USERS entry %d names the user of an earlier entry: left out", entry);   // by place: a uid is a stable identifier, logs are shared
+        } else LOG("[RED] account: DM_USERS entry %d (%zu bytes) is not <32 hex digits>:<name>: left out", entry, len);   // not its text: a name, logs are shared
         p = end ? end + 1 : p + len;
     }
     if (!g_nusers) {   // one local user, as before
@@ -55,11 +56,10 @@ static void users_load(void) {
     const char *d = getenv("DM_USER"); Uid du;
     if (d && *d && uid_parse(d, &du)) {
         for (int k = 0; k < g_nusers; k++) if (uid_eq(&g_users[k].uid, &du)) g_def = k;
-        if (!uid_eq(&g_users[g_def].uid, &du)) LOG("[RED] account: DM_USER %s is none of the %d users: the first starts", d, g_nusers);
+        if (!uid_eq(&g_users[g_def].uid, &du)) LOG("[RED] account: DM_USER is none of the %d users: the first starts", g_nusers);
     }
     if (g_nusers > 1 || e) {
-        char h[33]; uid_hex(&g_users[g_def].uid, h);
-        LOG("account: %d user(s), the game starts with %s (%s)", g_nusers, g_users[g_def].name, h);
+        LOG("account: %d user(s), the game starts with user %d", g_nusers, g_def + 1);   // by number: neither the name nor the uid reaches the shared log
     }
 }
 static void users(void) { pthread_once(&g_users_once, users_load); }
@@ -111,7 +111,7 @@ HLE_FORCE_BIG("_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionS
         if (pick == -2) pick = offered[g_def] ? g_def : last;   // no picker: the preselected user, else one the game offers
         if (pick < 0 || pick >= g_nusers || !offered[pick]) { LOG("account: user selector cancelled"); return RES_ACC_CANCELLED; }
     }
-    LOG("account: user selector: %s (%d of %d offered)", g_users[pick].name, nof, g_nusers);
+    LOG("account: user selector: user %d (%d of %d offered)", pick + 1, nof, g_nusers);
     *out = g_users[pick].uid; return RES_OK;
 }
 typedef struct account_session {
