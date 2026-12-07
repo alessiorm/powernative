@@ -369,3 +369,10 @@ OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
     (0x11acecc, _OOT_OCCOFF | 3 << 8, '390062c8', 'option copy, samples-passed query first write (strb w8,[x22,#0x18]) after ldrb w8,[x0]'),
     (0x11b82e0, _OOT_OCCOFF | 4 << 8, '394062c9', 'option copy, samples-passed query update compare (ldrb w9,[x22,#0x18]) after ldrb w8,[x0]'),
     (0x11b82f8, _OOT_OCCOFF | 5 << 8, 'aa1603e0', 'option copy, samples-passed query update store (mov x0,x22) after ldrb w8,[x0]')])
+
+# v131072 main: the dynamic resolution's GPU budget (DM_OOT_DRS_BUDGET_MS=<ms>; dm/host/android/oot_drs.c, MIT). The GPU load profiler (main+0x5a8f0) divides the frame's
+# GPU time by a 60 Hz frame, 16666.666 us at main+0x3e40ec8, loaded only here; x8 is the adrp page and is written again at main+0x5aa64 before any read. The callback
+# points x8 at a host float with the budget; nothing branches to the site. REA 08.12. (bcdec/REA-RENDERPIPELINE-SWITCH2-2026-12-08.md 1.3, bcdec/DRS-PORT-2026-12-08.md)
+_OOT_DRS = 59   # OBS_OOT_DRS in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
+    (0x5aa54, _OOT_DRS | 8 << 8, 'bd4ec902', 'GPU load profiler, the 60 Hz budget (ldr s2,[x8,#0xec8]); x8 the page, x21 / x22 the two reports in ns'))

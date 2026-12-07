@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MIT
+// The Legend of Zelda: Ocarina of Time (Switch 2), main v131072 (build ID e0f3ccfaf50065ae4ea01eb5aeb13b1a): the GPU budget of the game's own dynamic resolution
+// (DM_OOT_DRS_BUDGET_MS=<ms>, live).
+//
+// Where the game decides it. Its GPU load profiler (main+0x5a8f0, callers main+0x627c4 / 0x642d4) takes two NVN timestamp reports of a frame, turns them into ns
+// (x21 the later, x22 the earlier) and computes load % = us * 100 / 16666.666: the divisor is a 60 Hz frame, the constant at main+0x3e40ec8, loaded once in the
+// whole program, at main+0x5aa54 (`ldr s2,[x8,#0xec8]`; x8 the adrp page, written again at main+0x5aa64 before any read). The dynamic resolution controller
+// (main+0x805aa0; its read at main+0x805bc4 is the only reader of the load) lowers the scene while the load is over its threshold (LoadThreshold 95 minus 16 at graphics
+// scale 2: 79 %; a level is allowed while its predicted cost + 3 is under it). On the Pixel a frame takes 31-44 ms, 190-260 % of 16.67 ms, so the controller sits on
+// its lowest level. bcdec/REA-RENDERPIPELINE-SWITCH2-2026-12-08.md section 1.3, bcdec/DRS-PORT-2026-12-08.md.
+//
+// The gate (patches.py OBS row, OBS_OOT_DRS, the register in the parameter bits 0-4) sits on that load and points x8 at a host float holding <ms> * 1000, so the
+// divisor is the given budget; the read-only constant is not written. Unset or outside 10..100: the game's 16.67 ms. The controller then aims for about 76 % of the
+// budget: 44 holds a 33.3 ms GPU frame (30 fps), 33.3 aims for 25 ms. Every 900th call, set or not, a line `oot drs:` with the measured GPU span and its load
+#include "hle.h"
+#include "dm.h"
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define OOT_DRS_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+#define OOT_DRS_GAME_US 16666.666f
+
+static float g_budget_us = OOT_DRS_GAME_US;   // what the redirected `ldr s2,[x8,#0xec8]` reads
+
+static float drs_budget_ms(void) {   // 0: the game's own
+    const char *e = getenv("DM_OOT_DRS_BUDGET_MS");
+    if (!e || !*e) return 0;
+    char *end; float v = strtof(e, &end);
+    return *end || !(v >= 10.0f && v <= 100.0f) ? 0 : v;
+}
+
+static void oot_drs_gate(uint64_t *r, int param) {
+    static _Atomic int build_ok = -1, last_x10 = -1; static _Atomic unsigned calls;
+    int reg = param & 31, ok = atomic_load_explicit(&build_ok, memory_order_relaxed);
+    if (reg > 28) return;
+    if (ok < 0) { ok = !strcmp(dm_main_build(), OOT_DRS_BUILD); atomic_store(&build_ok, ok); if (!ok) LOG("[RED] oot drs: the gate ran outside main %s; the game's budget", OOT_DRS_BUILD); }
+    if (!ok) return;
+    float ms = drs_budget_ms(), us = ms > 0 ? ms * 1000.0f : OOT_DRS_GAME_US;
+    if (atomic_exchange_explicit(&last_x10, (int)(ms * 10.0f), memory_order_relaxed) != (int)(ms * 10.0f))
+        LOG("oot drs: DM_OOT_DRS_BUDGET_MS=%s, the dynamic resolution's GPU budget %.1f ms (the game's 16.7 ms); it aims for about 76 %% of it at graphics scale 2",
+            ms > 0 ? getenv("DM_OOT_DRS_BUDGET_MS") : "off", (double)us / 1000.0);
+    if (ms > 0) { g_budget_us = us; r[reg] = (uint64_t)(uintptr_t)&g_budget_us - 0xec8; }
+    if (atomic_fetch_add_explicit(&calls, 1, memory_order_relaxed) % 900 == 0) {
+        double span = (double)(int64_t)(r[21] - r[22]) / 1e6;   // the frame's two reports in ns (x21 the later; main+0x5aa34 subtracts them)
+        LOG("oot drs: GPU span %.2f ms, load %.0f %% of %.1f ms (of the game's 16.7 ms: %.0f %%)", span, span * 1e5 / (double)us, (double)us / 1000.0, span * 1e5 / (double)OOT_DRS_GAME_US);
+    }
+}
+
+__attribute__((constructor)) static void oot_drs_attach(void) { gate_obs_set(OBS_OOT_DRS, oot_drs_gate); }

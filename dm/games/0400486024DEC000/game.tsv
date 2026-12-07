@@ -26,8 +26,9 @@ romfs_substitute	Tex/CmnTex_Map_Soil_FairyFountain_Floor_D_Nrm.bntx.zs=Tex/Dummy
 # ---- Mobile build (Android, PowerVR port; main.c mobile_apply, DM_MOBIL=0 turns it off, env.txt wins per switch) ----
 # LOD_BIAS 2 (Alessio's standing value); TAN_DERIV 2 (tangent from derivatives, same image, -1.3 ms 2026-12-04); grass and undergrowth off by the scene's own flags (never drawn on
 # PowerVR: its mesh draws are skipped) and the rest of the foliage compute skipped (tree leaf, impostor, unified draw list: no consumer without mesh draws); probe analyze,
-# light-probe interpolation and SSAO blur every second frame (image check 2026-12-07 ok; never 6e28359a, the exposure: flicker); the game's occlusion queries off (we draw all anyway)
-mobile_env	DM_OOT_LOD_BIAS=2 DM_VK_TAN_DERIV=2 DM_OOT_TURF_OFF=1 DM_OOT_UNDERGROWTH_OFF=1 DM_VK_DISPATCH_SKIP_KEY=9bdbca01d3ee6022,83df46a0b1b379b4,88ad7608996cac4a,ef4bdc971d323ee0 DM_VK_DISPATCH_EVERY_KEY=1bba09ec4bc8ff67:2,dc9bb120d987a9de:2,66c383579c983d46:2 DM_OOT_OCC_OFF=1
+# light-probe interpolation and SSAO blur every second frame (image check 2026-12-07 ok; never 6e28359a, the exposure: flicker); the game's occlusion queries off (we draw all anyway);
+# the game's own dynamic resolution with its GPU budget set for this phone: its 60 Hz 16.7 ms kept it at the lowest level, 44 ms makes it aim at ~33 ms (30 fps; oot_drs.c)
+mobile_env	DM_OOT_LOD_BIAS=2 DM_VK_TAN_DERIV=2 DM_OOT_TURF_OFF=1 DM_OOT_UNDERGROWTH_OFF=1 DM_VK_DISPATCH_SKIP_KEY=9bdbca01d3ee6022,83df46a0b1b379b4,88ad7608996cac4a,ef4bdc971d323ee0 DM_VK_DISPATCH_EVERY_KEY=1bba09ec4bc8ff67:2,dc9bb120d987a9de:2,66c383579c983d46:2 DM_OOT_OCC_OFF=1 DM_DYNAMIC_RESOLUTION=1 DM_OOT_DRS_BUDGET_MS=44
 
 # ---- Cheats ----
 # Atmosphère-format cheat file of main build e0f3ccfa, named by the first 16 hex digits of the build ID as dmnt and the host's cheat engine pick it (hle_cheats.c): Prepare copies
