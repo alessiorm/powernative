@@ -93,3 +93,8 @@ int vka_spv_vary_pack(const uint32_t *vw, size_t vn, const uint32_t *fw, size_t 
 // DM_VK_TAN_DERIV (live, default 0; vka_spvpatch.c): a pixel shader of Ocarina's lit pass layout (vec4 inputs 2 normal, 3 position, 4.x tangent sign, 5 tangent, 6 uv0) with its
 // tangent frame built from screen derivatives, locations 4 and 5 no longer read. NULL (err says why) for any other layout. flip: the sign negated
 uint32_t *vka_spv_tan_deriv(const uint32_t *w, size_t nw, int flip, size_t *out_nw, char *err, size_t errn);
+// DM_VK_UV_PS (live, default 0; vka_spvpatch.c): a pixel shader that reads locations 7 and / or 8 (.xy) beside uv0 at location 6, behind a one-block vertex shader vw that
+// writes all three as matrix * attribute + offset (7 / 8 optionally times a float) from uniform blocks both stages bind (vbind[k] / fbind[k]: the same block's set 0 binding
+// in each stage, nbind <= 8; the caller knows the stages have the same range bound): 7 / 8 computed in the pixel shader from location 6, no longer inputs (*locs: their mask).
+// NULL (err says why) for anything else
+uint32_t *vka_spv_uv_ps(const uint32_t *vw, size_t vn, const uint32_t *fw, size_t fn, const uint32_t *vbind, const uint32_t *fbind, int nbind, uint32_t *locs, size_t *out_nw, char *err, size_t errn);

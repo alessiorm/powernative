@@ -324,3 +324,18 @@ OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
 _OOT_CUBETAKT = 53   # OBS_OOT_CUBETAKT in dm/host/dm.h
 OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
     (0x33d730, _OOT_CUBETAKT | 19 << 8, 'b9426a6a', 'cube map plan (ldr w10,[x19,#0x268]), before ldrb w9,[x19,#0xb]; x19 the cube map manager'))
+
+# v131072 main: the 2D fluid simulation (AglShader eularian_fluid_simulation, three compute steps a frame) every n-th frame with n times the time step, by the game's own
+# "not enabled" return of the simulator's update (DM_OOT_FLUID_EVERY; dm/host/android/oot_fluid.c, MIT). Site 0 the update's first instruction (x0 the simulator, x2 the
+# view), sites 1 and 2 its loads of the frame's time step and noise phase step (x24 the base, overwritten by the game before its next read). REA/Ghidra 2026-12-07
+_OOT_FLUID = 54   # OBS_OOT_FLUID in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
+    (0x46b8a0, _OOT_FLUID | 0 << 8, '3940c008', 'fluid simulator update, entry (ldrb w8,[x0,#0x30], the enable byte; cmp w8,#1; b.ne ret follow); x0 the simulator'),
+    (0x46bad8, _OOT_FLUID | 1 << 8, 'bd400309', 'fluid simulator update (ldr s9,[x24]), the frame time step'),
+    (0x46bba4, _OOT_FLUID | 2 << 8, 'bd400b01', 'fluid simulator update (ldr s1,[x24,#0x8]), the noise phase step')])
+
+# v131072 main: no neighbouring map preloaded during play (DM_OOT_OCB_PRELOAD=0; dm/host/android/oot_ocb.c, MIT, after Longshot 0bf5fbef0). The preload manager's
+# update main+0x3299880 tests its choice w21 at +0x548 (tbnz, PC-relative): the gate is the fcmp at +0x520, after the csel that sets w21, on every way to +0x548
+_OOT_OCB = 55   # OBS_OOT_OCB in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
+    (0x3299da0, _OOT_OCB, '1e202020', 'neighbouring map preload update (fcmp s1,s0), after csel w21 (the unit); x19 the manager'))

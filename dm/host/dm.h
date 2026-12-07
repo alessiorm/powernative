@@ -155,7 +155,9 @@ enum { OBS_UE_MALLOC = 21,                                       // Unreal's FMa
        OBS_OOT_TURF = 51,                                               // Ocarina of Time (main v131072): ResFoliageScene's field visitor epilogue (register in the parameter bits 0-4), the turf parameters set (android/oot_turf.c)
        OBS_OOT_TURFLOD = 52,                                            // Ocarina of Time (main v131072): ResLodSetting's field visitor epilogue, Turf_1PolyLen set (android/oot_turf.c)
        OBS_OOT_CUBETAKT = 53,                                           // Ocarina of Time (main v131072): the cube map manager's per-frame plan (main+0x33d730, x19 the manager), faces a frame (android/oot_cubetakt.c)
-       OBS_MAX = 54 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
+       OBS_OOT_FLUID = 54,                                              // Ocarina of Time (main v131072): the fluid simulator's per-frame update (site in the parameter: 0 its entry main+0x46b8a0, x0 the simulator; 1 and 2 its time step loads, x24 the base), a step every n frames (android/oot_fluid.c)
+       OBS_OOT_OCB = 55,                                                // Ocarina of Time (main v131072): the neighbouring map preload manager's per-frame choice (main+0x3299da0, x19 the manager, w21 the unit), none with DM_OOT_OCB_PRELOAD=0 (android/oot_ocb.c, after Longshot 0bf5fbef0)
+       OBS_MAX = 56 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
 // A gate number's bits from 8 up are a parameter for its callback (OBS_REGION_GOT: the register that holds the address). Callbacks read the registers; a write to x0–x29 takes
 // effect when the gate returns (entry.S restores them from the frame), which OBS_STDALLOC_INIT and OBS_UE_REGION do
 void gate_obs_set(int id, void (*fn)(uint64_t *regs, int param));

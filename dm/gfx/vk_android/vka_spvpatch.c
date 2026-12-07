@@ -2623,3 +2623,205 @@ fail:
     return NULL;
 #undef TFAIL
 }
+// DM_VK_UV_PS (vka_spvpatch.h): Ocarina's lit pass VS 9355b103 writes location 6 = M0 * a + T0 and locations 7 / 8 = (Mk * a + Tk) * s, a the uv attribute, M / T rows of
+// its material block and s a float of the block before it; both blocks are bound to the pixel stage too. An affine function of a is an affine function of location 6
+// (a = M0^-1 (uv0 - T0)), and an affine function of an interpolated value is that function interpolated: the pixel shader computes 7 / 8 itself, 4 components a vertex fewer.
+// The vertex shader's expressions are matched exactly (one block, each store followed back through its register variables); anything else is refused.
+// shortcut: no guard for a singular M0 (uv0 scale 0: the vertex shader's 7 / 8 stay finite, these do not), upgrade when a material with such a matrix shows
+enum { OpFSubU = 131, OpFDivU = 136, GlslFma = 50 };
+typedef struct { uint32_t var, row, comp; } uv_uni;             // a uniform float: the block's variable, its vec4 row, the component
+typedef struct { uint32_t attr; uv_uni p, q, t, s; } uv_form;   // attr.x * p + attr.y * q + t, times s when s.var
+typedef struct { const uint32_t *w; const spvmod_t *M; const uint32_t *def, *fwd; uint32_t glsl, t_f; } uv_vs;   // def[id]: its instruction's offset; fwd[load]: the value its variable held
+static const uint32_t *uv_def(const uv_vs *c, uint32_t id) {
+    while (id < c->M->bound && c->fwd[id]) id = c->fwd[id];
+    return id < c->M->bound && c->def[id] ? c->w + c->def[id] : NULL;
+}
+// id: a float loaded through a chain of n constant indices into a variable of storage class sc
+static int uv_load(const uv_vs *c, uint32_t id, uint32_t sc, uint32_t *var, uint32_t idx[3], uint32_t n) {
+    const uint32_t *l = uv_def(c, id); const spvmod_t *M = c->M;
+    if (!l || (l[0] & 0xffff) != OpLoad || l[1] != c->t_f || l[3] >= M->bound || !c->def[l[3]]) return 0;
+    const uint32_t *a = c->w + c->def[l[3]], op = a[0] & 0xffff;
+    if ((op != OpAccessChain && op != OpInBoundsAccessChain) || (a[0] >> 16) != 4 + n || a[3] >= M->bound || M->op[a[3]] != OpVariable || M->a2[a[3]] != sc) return 0;
+    for (uint32_t k = 0; k < n; k++) { if (a[4 + k] >= M->bound || M->op[a[4 + k]] != OpConstant) return 0; idx[k] = M->a2[a[4 + k]]; }
+    *var = a[3]; return 1;
+}
+static int uv_u(const uv_vs *c, uint32_t id, uv_uni *u) { uint32_t x[3]; if (!uv_load(c, id, SCUniform, &u->var, x, 3) || x[0] || x[2] > 3) return 0; u->row = x[1]; u->comp = x[2]; return 1; }
+static int uv_in(const uv_vs *c, uint32_t id, uint32_t k, uint32_t *attr) { uint32_t x[3], v; if (!uv_load(c, id, SCInput, &v, x, 1) || x[0] != k || (*attr && *attr != v)) return 0; *attr = v; return 1; }
+// [ U * ] ( Fma(in.x, U, in.y * U) + U ), the products and the sum in either order
+static int uv_match(const uv_vs *c, uint32_t id, uv_form *f) {
+    memset(f, 0, sizeof *f);
+    const uint32_t *d = uv_def(c, id); if (!d) return 0;
+    if ((d[0] & 0xffff) == OpFMul) { uint32_t x = d[3]; if (uv_u(c, x, &f->s)) x = d[4]; else if (!uv_u(c, d[4], &f->s)) return 0;
+        if (!(d = uv_def(c, x))) return 0; }
+    if ((d[0] & 0xffff) != OpFAddT) return 0;
+    uint32_t x = d[3]; if (uv_u(c, x, &f->t)) x = d[4]; else if (!uv_u(c, d[4], &f->t)) return 0;
+    if (!(d = uv_def(c, x)) || (d[0] & 0xffff) != OpExtInst || (d[0] >> 16) != 8 || d[3] != c->glsl || d[4] != GlslFma) return 0;
+    const uint32_t *m = uv_def(c, d[7]); if (!m || (m[0] & 0xffff) != OpFMul) return 0;
+    return ((uv_in(c, d[5], 0, &f->attr) && uv_u(c, d[6], &f->p)) || (uv_in(c, d[6], 0, &f->attr) && uv_u(c, d[5], &f->p)))
+        && ((uv_in(c, m[3], 1, &f->attr) && uv_u(c, m[4], &f->q)) || (uv_in(c, m[4], 1, &f->attr) && uv_u(c, m[3], &f->q)));
+}
+// The rows of a block variable shaped struct { vec4 [n] } (0: another shape)
+static uint32_t uv_rows(const spvmod_t *M, uint32_t var, uint32_t t_v4) {
+    uint32_t B = M->bound, p = var < B && M->op[var] == OpVariable ? M->a1[var] : 0, s = p && p < B && M->op[p] == OpTypePointer ? M->a2[p] : 0;
+    uint32_t a = s && s < B && M->op[s] == OpTypeStruct ? M->a1[s] : 0, n = a && a < B && M->op[a] == OpTypeArrayL && M->a1[a] == t_v4 ? M->a2[a] : 0;
+    return n && n < B && M->op[n] == OpConstant ? M->a2[n] : 0;
+}
+static uint32_t uv_op(vec_t *o, uint32_t *nb, int *bad, uint32_t op, uint32_t t, uint32_t a, uint32_t b) { uint32_t r = (*nb)++, y[5] = {5u << 16 | op, t, r, a, b}; if (!put_n(o, y, 5)) *bad = 1; return r; }
+uint32_t *vka_spv_uv_ps(const uint32_t *vw, size_t vn, const uint32_t *fw, size_t fn, const uint32_t *vbind, const uint32_t *fbind, int nbind, uint32_t *locs, size_t *out_nw, char *err, size_t errn) {
+#define UFAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
+    spvmod_t V, F; vec_t o = {0}; err[0] = 0; *locs = 0;
+    uint32_t *tab = NULL, *bnd = NULL; uint8_t *kill = NULL;
+    int vok = smod_open(&V, vw, vn), fok = smod_open(&F, fw, fn);
+    if (!vok || !fok || nbind < 1 || nbind > 8) UFAIL("not SPIR-V");
+    // The vertex shader: what it stores to locations 6, 7 and 8 (.x / .y)
+    uint32_t VB = V.bound, *def, *fwd, *cur, *oloc, *vb, out[3][2] = {{0}}, v_f = 0, v_v4 = 0, v_glsl = 0;
+    if (!(tab = calloc(VB, 5 * 4))) UFAIL("out of memory");
+    def = tab; fwd = tab + VB; cur = tab + 2 * VB; oloc = tab + 3 * VB; vb = tab + 4 * VB;   // oloc: an output's location + 1; vb: a set 0 variable's binding + 1
+    size_t vbody = vn; int labels = 0;
+    for (size_t i = 5; i < vn;) {
+        uint32_t op = vw[i] & 0xffff, len = vw[i] >> 16;
+        if (op == OpFunction) { vbody = i; break; }
+        if (op == OpDecorate && len >= 4 && vw[i + 1] < VB) { uint32_t v = vw[i + 1];
+            if (vw[i + 2] == DecLocation && V.op[v] == OpVariable && V.a2[v] == SCOutput) oloc[v] = vw[i + 3] + 1;
+            if (vw[i + 2] == DecBinding) vb[v] = vw[i + 3] + 1; }
+        if (op == OpExtInstImportT && len >= 6 && !memcmp(vw + i + 2, "GLSL.std.450", 13)) v_glsl = vw[i + 1];
+        if (op == OpTypeFloat && vw[i + 2] == 32) v_f = vw[i + 1];
+        if (op == OpTypeVector && vw[i + 2] == v_f && vw[i + 3] == 4) v_v4 = vw[i + 1];
+        i += len;
+    }
+    for (size_t i = 5; i < vbody; i += vw[i] >> 16) if ((vw[i] & 0xffff) == OpDecorate && (vw[i] >> 16) >= 4 && vw[i + 1] < VB && vw[i + 2] == DecDescriptorSet && vw[i + 3]) vb[vw[i + 1]] = 0;
+    if (!v_glsl || !v_f || !v_v4) UFAIL("vertex shader without GLSL.std.450, float or vec4");
+    for (size_t i = vbody; i < vn;) {
+        uint32_t op = vw[i] & 0xffff, len = vw[i] >> 16;
+        if (op == OpLabel && ++labels > 1) UFAIL("vertex shader branches");
+        if ((op == OpVariable || op == OpLoad || op == OpAccessChain || op == OpInBoundsAccessChain || op == OpFMul || op == OpFAddT || op == OpExtInst) && len >= 3 && vw[i + 2] < VB) def[vw[i + 2]] = (uint32_t)i;
+        if (op == OpLoad && len >= 4 && vw[i + 2] < VB && vw[i + 3] < VB && def[vw[i + 3]] && (vw[def[vw[i + 3]]] & 0xffff) == OpVariable) fwd[vw[i + 2]] = cur[vw[i + 3]];
+        if (op == OpStore && len >= 3 && vw[i + 1] < VB && vw[i + 2] < VB) { uint32_t p = vw[i + 1], L;
+            const uint32_t *a = def[p] ? vw + def[p] : NULL, aop = a ? a[0] & 0xffff : 0;
+            if (aop == OpVariable) cur[p] = vw[i + 2];
+            else if (oloc[p] >= 7 && oloc[p] <= 9) { if (out[oloc[p] - 7][0] | out[oloc[p] - 7][1]) UFAIL("vertex output %u stored whole after its components", oloc[p] - 1); }   // (the translator's initial zero)
+            else if ((aop == OpAccessChain || aop == OpInBoundsAccessChain) && a[3] < VB && (L = oloc[a[3]]) >= 7 && L <= 9) {
+                if ((a[0] >> 16) != 5 || a[4] >= VB || V.op[a[4]] != OpConstant) UFAIL("vertex output %u stored through another chain", L - 1);
+                uint32_t k = V.a2[a[4]];
+                if (k < 2) { if (out[L - 7][k]) UFAIL("vertex output %u stored twice", L - 1); out[L - 7][k] = vw[i + 2]; } } }
+        i += len;
+    }
+    uv_vs C = {vw, &V, def, fwd, v_glsl, v_f}; uv_form f6[2], ft[2][2];
+    for (int k = 0; k < 2; k++) if (!out[0][k] || !uv_match(&C, out[0][k], &f6[k]) || f6[k].s.var || f6[k].attr != f6[0].attr) UFAIL("vertex output 6 is not matrix * attribute + offset");
+    // The pixel shader
+    uint32_t B = F.bound, nb = B, loc[32] = {0}, ep = 0, t_f = 0, t_v4 = 0, t_i = 0, fvar[8] = {0};
+    size_t body = fn;
+    if (!(kill = calloc(B, 1)) || !(bnd = calloc(B, 4))) UFAIL("out of memory");   // kill[id]: 1 an input made Private; before that 2: decorated with more than its location
+    for (size_t i = 5; i < fn;) {
+        uint32_t op = fw[i] & 0xffff, len = fw[i] >> 16;
+        if (op == OpFunction) { body = i; break; }
+        if (op == OpDecorate && len >= 3 && fw[i + 1] < B) { uint32_t v = fw[i + 1];
+            if (fw[i + 2] == DecLocation && len >= 4) { if (fw[i + 3] < 32 && F.op[v] == OpVariable && F.a2[v] == SCInput) loc[fw[i + 3]] = v; }
+            else if (fw[i + 2] == DecBinding && len >= 4) bnd[v] |= fw[i + 3] + 1;
+            else if (fw[i + 2] == DecDescriptorSet && len >= 4) { if (fw[i + 3]) bnd[v] = 0x80000000u; }
+            else kill[v] = 2; }
+        if (op == OpEntryPoint && len >= 3) { if (ep || fw[i + 1] != 4) UFAIL("not one fragment entry point"); ep = fw[i + 2]; }
+        if (op == OpTypeFloat && fw[i + 2] == 32) t_f = fw[i + 1];
+        if (op == OpTypeInt && fw[i + 2] == 32 && !t_i) t_i = fw[i + 1];
+        if (op == OpTypeVector && fw[i + 2] == t_f && fw[i + 3] == 4) t_v4 = fw[i + 1];
+        i += len;
+    }
+    if (!ep || !t_f || !t_i || !t_v4) UFAIL("no entry point, float, int or vec4");
+    for (uint32_t v = 0; v < B; v++) for (int k = 0; k < nbind; k++) if (F.op[v] == OpVariable && F.a2[v] == SCUniform && bnd[v] == fbind[k] + 1) fvar[k] = v;
+    int nt = 0; uint32_t tl[2], vU = loc[6];   // tl: the locations computed here
+    for (uint32_t L = 6; L <= 8; L++) { uint32_t v = loc[L]; if (!v) continue;
+        if (F.a1[v] >= B || F.op[F.a1[v]] != OpTypePointer || F.a2[F.a1[v]] != t_v4) UFAIL("input %u is not a vec4", L);
+        if (kill[v]) UFAIL("input %u has decorations beyond its location", L);
+        if (L > 6) tl[nt++] = L; }
+    if (!vU || !nt) UFAIL("reads no location 7 / 8 beside 6");
+    memset(kill, 0, B);
+    for (int j = 0; j < 2 + 2 * nt; j++) {
+        uv_form *f = j < 2 ? &f6[j] : &ft[(j - 2) / 2][j & 1];
+        if (j >= 2 && (!out[tl[(j - 2) / 2] - 6][j & 1] || !uv_match(&C, out[tl[(j - 2) / 2] - 6][j & 1], f) || f->attr != f6[0].attr)) UFAIL("vertex output %u is not an affine function of output 6's attribute", tl[(j - 2) / 2]);
+        uv_uni *u[4] = {&f->p, &f->q, &f->t, &f->s};
+        for (int k = 0; k < 4; k++) { if (!u[k]->var) continue;
+            int s = 0; while (s < nbind && (!vb[u[k]->var] || vb[u[k]->var] != vbind[s] + 1)) s++;
+            if (s == nbind) UFAIL("a uniform block the stages do not share (vertex binding %u)", vb[u[k]->var] - 1);
+            if (!fvar[s]) UFAIL("the pixel shader does not bind block %u", fbind[s]);
+            if (uv_rows(&V, u[k]->var, v_v4) <= u[k]->row || uv_rows(&F, fvar[s], t_v4) <= u[k]->row) UFAIL("block %u is not a vec4 array with row %u", fbind[s], u[k]->row);
+            u[k]->var = fvar[s]; }
+    }
+    for (int j = 0; j < nt; j++) { kill[loc[tl[j]]] = 1; *locs |= 1u << tl[j]; }
+    for (size_t i = body; i < fn;) {   // the two inputs are read as .x / .y floats only
+        uint32_t op = fw[i] & 0xffff, len = fw[i] >> 16;
+        if (!len || i + len > fn) UFAIL("bad instruction");
+        if ((op == OpLoad && fw[i + 3] < B && kill[fw[i + 3]]) || (op == OpStore && fw[i + 1] < B && kill[fw[i + 1]])) UFAIL("location 7 / 8 loaded whole or stored");
+        if (op == OpFunctionCall) for (uint32_t k = 4; k < len; k++) if (fw[i + k] < B && kill[fw[i + k]]) UFAIL("location 7 / 8 passed to a function");
+        if ((op == OpAccessChain || op == OpInBoundsAccessChain) && fw[i + 3] < B && kill[fw[i + 3]]
+            && (len != 5 || fw[i + 4] >= B || F.op[fw[i + 4]] != OpConstant || F.a2[fw[i + 4]] > 1)) UFAIL("location 7 / 8 read beyond .xy");
+        i += len;
+    }
+    uint32_t p_uf = nb++, p_pv4 = nb++, p_pf = nb++, cf0 = nb++;   // (pointer types may repeat)
+    // int constants: one id per distinct row / component value
+    uint32_t cval[40], cid[40]; int nc = 0;
+#define UV_CONST(val, idp) do { int q_ = 0; while (q_ < nc && cval[q_] != (val)) q_++; if (q_ == nc) { cval[nc] = (val); cid[nc++] = nb++; } *(idp) = cid[q_]; } while (0)
+    uint32_t czero; UV_CONST(0, &czero);
+    if (!put_n(&o, fw, 5)) UFAIL("out of memory");
+    int in_ep = 0, label = 0, done = 0, bad = 0;
+    for (size_t i = 5; i < fn;) {
+        uint32_t op = fw[i] & 0xffff, len = fw[i] >> 16;
+        if (i < body) {
+            if (op == OpEntryPoint) {   // the interface without the two inputs
+                size_t s = i + 3; while (s < i + len) { uint32_t x = fw[s++]; if (!(x & 0xff) || !(x & 0xff00) || !(x & 0xff0000) || !(x & 0xff000000u)) break; }   // past the name
+                vec_t e = {0}; if (!put_n(&e, fw + i, s - i)) UFAIL("out of memory");
+                for (size_t k = s; k < i + len; k++) if (!(fw[k] < B && kill[fw[k]])) put(&e, fw[k]);
+                e.w[0] = (uint32_t)e.n << 16 | OpEntryPoint; if (!put_n(&o, e.w, e.n)) { free(e.w); UFAIL("out of memory"); } free(e.w); i += len; continue; }
+            if ((op == OpDecorate || op == OpName) && len >= 2 && fw[i + 1] < B && kill[fw[i + 1]]) { i += len; continue; }
+            if (op == OpVariable && len >= 4 && fw[i + 2] < B && kill[fw[i + 2]]) { i += len; continue; }   // made again below
+        }
+        if (i == body) {   // the new types, the constants and the Private variables after every global
+            uint32_t y[16] = {4u << 16 | OpTypePointer, p_uf, SCUniform, t_f, 4u << 16 | OpTypePointer, p_pv4, SCPrivate, t_v4, 4u << 16 | OpTypePointer, p_pf, SCPrivate, t_f,
+                              4u << 16 | OpConstant, t_f, cf0, 0};
+            if (!put_n(&o, y, 16)) UFAIL("out of memory");
+            // every row / component constant the forms need
+            for (int j = 0; j < 2 + 2 * nt; j++) { uv_form *f = j < 2 ? &f6[j] : &ft[(j - 2) / 2][j & 1]; uv_uni *u[4] = {&f->p, &f->q, &f->t, &f->s}; uint32_t t_;
+                for (int k = 0; k < 4; k++) if (u[k]->var) { if (nc > 36) UFAIL("too many constants"); UV_CONST(u[k]->row, &t_); UV_CONST(u[k]->comp, &t_); } }
+            for (int q = 0; q < nc; q++) { uint32_t z[4] = {4u << 16 | OpConstant, t_i, cid[q], cval[q]}; if (!put_n(&o, z, 4)) UFAIL("out of memory"); }
+            for (int j = 0; j < nt; j++) { uint32_t z[4] = {4u << 16 | OpVariable, p_pv4, loc[tl[j]], SCPrivate}; if (!put_n(&o, z, 4)) UFAIL("out of memory"); }
+        }
+        if (i >= body) {
+            if (op == OpFunction) in_ep = fw[i + 2] == ep;
+            if (op == OpLabel && in_ep && !label) { label = 1; if (!put_n(&o, fw + i, len)) UFAIL("out of memory"); i += len; continue; }
+            if (label && !done && op != OpVariable && op != OpLineT && op != OpNoLineT) {   // after the entry block's variables: a from uv0, then each output
+                done = 1;
+#define UV_U(u, dst) do { uint32_t r_, c_, a_ = nb++, l_ = nb++; UV_CONST((u).row, &r_); UV_CONST((u).comp, &c_); \
+                          uint32_t z_[11] = {7u << 16 | OpAccessChain, p_uf, a_, (u).var, czero, r_, c_, 4u << 16 | OpLoad, t_f, l_, a_}; if (!put_n(&o, z_, 11)) bad = 1; *(dst) = l_; } while (0)
+#define UV_B(op_, a_, b_) uv_op(&o, &nb, &bad, op_, t_f, a_, b_)
+                uint32_t lU = nb++, ux = nb++, uy = nb++, p0, q0, t0, p1, q1, t1;
+                uint32_t y[14] = {4u << 16 | OpLoad, t_v4, lU, vU, 5u << 16 | OpCompositeExtractT, t_f, ux, lU, 0, 5u << 16 | OpCompositeExtractT, t_f, uy, lU, 1};
+                if (!put_n(&o, y, 14)) bad = 1;
+                UV_U(f6[0].p, &p0); UV_U(f6[0].q, &q0); UV_U(f6[0].t, &t0); UV_U(f6[1].p, &p1); UV_U(f6[1].q, &q1); UV_U(f6[1].t, &t1);
+                uint32_t x = UV_B(OpFSubU, ux, t0), yy = UV_B(OpFSubU, uy, t1), det = UV_B(OpFSubU, UV_B(OpFMul, p0, q1), UV_B(OpFMul, q0, p1));
+                uint32_t ax = UV_B(OpFDivU, UV_B(OpFSubU, UV_B(OpFMul, x, q1), UV_B(OpFMul, q0, yy)), det), ay = UV_B(OpFDivU, UV_B(OpFSubU, UV_B(OpFMul, p0, yy), UV_B(OpFMul, p1, x)), det);
+                for (int j = 0; j < nt; j++) { uint32_t r[2];
+                    for (int k = 0; k < 2; k++) { uv_form *f = &ft[j][k]; uint32_t P, Q, T, S;
+                        UV_U(f->p, &P); UV_U(f->q, &Q); UV_U(f->t, &T);
+                        r[k] = UV_B(OpFAddT, UV_B(OpFAddT, UV_B(OpFMul, ax, P), UV_B(OpFMul, ay, Q)), T);
+                        if (f->s.var) { UV_U(f->s, &S); r[k] = UV_B(OpFMul, r[k], S); } }
+                    uint32_t cv = nb++, z[10] = {7u << 16 | OpCompositeConstruct, t_v4, cv, r[0], r[1], cf0, cf0, 3u << 16 | OpStore, loc[tl[j]], cv};
+                    if (!put_n(&o, z, 10)) bad = 1; }
+#undef UV_U
+#undef UV_B
+            }
+            if ((op == OpAccessChain || op == OpInBoundsAccessChain) && fw[i + 3] < B && kill[fw[i + 3]]) {   // a chain into them: a Private float
+                uint32_t y[5] = {fw[i], p_pf, fw[i + 2], fw[i + 3], fw[i + 4]}; if (!put_n(&o, y, 5)) UFAIL("out of memory"); i += len; continue; }
+        }
+        if (!put_n(&o, fw + i, len)) UFAIL("out of memory");
+        i += len;
+    }
+#undef UV_CONST
+    if (!done) UFAIL("no entry block");
+    if (bad) UFAIL("out of memory");
+    o.w[3] = nb; *out_nw = o.n;
+    free(tab); free(kill); free(bnd); smod_close(&V); smod_close(&F);
+    return o.w;
+fail:
+    free(o.w); free(tab); free(kill); free(bnd); smod_close(&V); smod_close(&F);
+    return NULL;
+#undef UFAIL
+}

@@ -593,6 +593,7 @@ typedef struct { int variant; uint32_t vin_u, vin_s, fout_u, fout_s; int frz; ui
 VkShaderModule vka_shader_tex_module(vka_shader *s, const vka_texmod_key *k);   // that stage module (vin / fout retypes, the fold) with its textures at tex_u / tex_s retyped; VK_NULL_HANDLE = refused (logged)
 int vka_shader_tex_range(const vka_shader *s);   // the stage's binding range (set 0 bindings range * DMSH_VK_STAGE_BINDINGS + n)
 int vka_shader_fout_retyped(vka_shader *s, uint32_t umask, uint32_t smask);   // 1 when that module is a rewritten one (not the base module it falls back to)   // the base pixel module with those float outputs as uint / int vectors of their bits (vka_spv_fout_retype), made once per masks
+#define VKA_FS_UV 10                     // vka_gkey.fs_variant 10 / 11 / 12: DM_VK_UV_PS=1 (live): as VKA_FS_VARY / VKA_FS_TAN / VKA_FS_TANF, and the pixel shader computes locations 7 / 8 from uv0 (vka_spv_uv_ps); the draw's stages have the same uniform ranges at slots 1 and 2
 #define VKA_FS_TANF 9                    // vka_gkey.fs_variant: DM_VK_TAN_DERIV=2: as VKA_FS_TAN, the derived tangent's sign negated
 #define VKA_FS_TAN 8                     // vka_gkey.fs_variant: DM_VK_TAN_DERIV=1 (live): as VKA_FS_VARY, the pixel shader's tangent frame from screen derivatives (vka_spv_tan_deriv); never prewarmed
 #define VKA_FS_VARYPK 7                  // vka_gkey.fs_variant: DM_VK_VARY_TRIM=2: as VKA_FS_VARY, the cut varyings also packed into fewer locations (vka_spv_vary_pack)

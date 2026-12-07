@@ -5124,6 +5124,11 @@ eo_after_tex_masks:;
     // DM_VK_TAN_DERIV=1 (live, default 0; 2: the sign negated): as DM_VK_VARY_TRIM=1, and a lit-pass pixel shader with a tangent at location 5 builds its tangent frame from
     // screen derivatives instead (vka_spv_tan_deriv: 4 components a vertex fewer, bcdec/DIAGNOSE-13US-2026-12-04.md); other pairs as DM_VK_VARY_TRIM=1
     if (fs && !g_fs_sub && (variant == DMSH_VK_MOD_BASE || variant == VKA_FS_VARY) && VKA_ENV("DM_VK_TAN_DERIV", 0)) variant = VKA_ENV("DM_VK_TAN_DERIV", 0) >= 2 ? VKA_FS_TANF : VKA_FS_TAN;
+    // DM_VK_UV_PS=1 (live, default 0): as DM_VK_VARY_TRIM=1 (with DM_VK_TAN_DERIV: as that), and a pixel shader that reads locations 7 / 8 behind a vertex shader that writes
+    // them as texture matrix * uv attribute computes them from uv0 itself (vka_spv_uv_ps: 4 components a vertex fewer on Ocarina's 9355b103 / e49b1d30). Only for a draw whose
+    // vertex and pixel stage have the same ranges at uniform slots 1 and 2 (c4, c5: the blocks the matrices are in), which the pipeline key then says
+    if (fs && !g_fs_sub && sh[0] && (variant == DMSH_VK_MOD_BASE || variant == VKA_FS_VARY || variant == VKA_FS_TAN || variant == VKA_FS_TANF) && VKA_ENV("DM_VK_UV_PS", 0)
+        && d->b.ubo[0][1].size && d->b.ubo[0][2].size && !memcmp(&d->b.ubo[0][1], &d->b.ubo[1][1], 2 * sizeof(vka_range))) variant = VKA_FS_UV + (variant == VKA_FS_TAN ? 1 : variant == VKA_FS_TANF ? 2 : 0);
     k.fs_variant = (uint8_t)variant; k.gs_fx = g_claim_words != 0;
     int src1_used = 0;
     for (uint32_t i = 0; i < R.ncolor; i++) {

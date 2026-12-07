@@ -23,7 +23,7 @@
 enum { NQ = 8192, DESC = 96 };   // NQ: room for DM_VK_GPUPROF_SPLIT=1 over a frame of ~4,000 draws
 enum { NK = 8 };   // key pairs kept per step: past them a step's draws are counted but not named ("+more")
 typedef struct { char k; uint64_t key, pkey; uint32_t n; uint64_t work; } gp_key;   // k: 'v' vertex draw, 'm' mesh draw, 'c' dispatch
-typedef struct { uint32_t nv, nm, nc, nk; uint64_t vsum; gp_key key[NK]; } gp_what;   // vsum: the vertices of all the step's vertex draws, past NK too (2026-12-04)
+typedef struct { uint32_t nv, nm, nc, nk, sw; uint64_t vsum, lk, lp; gp_key key[NK]; } gp_what;   // vsum: the vertices of all the step's vertex draws, past NK too (2026-12-04); sw: shader pair changes from draw to draw (lk/lp the last pair; 2026-12-07: pipeline changes or more vertices behind the 281-draw step?)
 typedef struct { const char *file; int line; int kind; uint64_t draws, passes, ops, cpu; char desc[DESC]; gp_what w; } gp_mark;   // cpu: host CLOCK_MONOTONIC ns when recorded   // kind: 0 barrier, 1 submission start, 2 part start, 3 commit
 static gp_mark g_m[NQ]; static int g_n;
 static VkQueryPool g_qp; static int g_ok = -1; static double g_tick_ns;
@@ -39,12 +39,14 @@ static gp_what g_w;                     // what the open step recorded so far
 void vka_gp_note(char k, uint64_t key, uint64_t pkey, uint64_t work) {
     if (!vka_gp_active) return;
     if (k == 'm') g_w.nm++; else if (k == 'c') g_w.nc++; else { g_w.nv++; g_w.vsum += work; }
+    if (g_w.nv + g_w.nm + g_w.nc > 1 && (key != g_w.lk || pkey != g_w.lp)) g_w.sw++;
+    g_w.lk = key; g_w.lp = pkey;
     uint32_t i = 0; while (i < g_w.nk && !(g_w.key[i].k == k && g_w.key[i].key == key && g_w.key[i].pkey == pkey)) i++;
     if (i == g_w.nk) { if (g_w.nk == NK) return; g_w.key[g_w.nk++] = (gp_key){k, key, pkey, 0, 0}; }
     g_w.key[i].n++; g_w.key[i].work += work;
 }
 static void what_str(const gp_what *w, char *o, size_t on) {
-    size_t n = (size_t)snprintf(o, on, "; %uv %um %uc (%llu vertices)", w->nv, w->nm, w->nc, (unsigned long long)w->vsum);
+    size_t n = (size_t)snprintf(o, on, "; %uv %um %uc (%llu vertices, %u pair changes)", w->nv, w->nm, w->nc, (unsigned long long)w->vsum, w->sw);
     gp_key k[NK]; memcpy(k, w->key, sizeof k);
     for (uint32_t a = 0; a < w->nk; a++) for (uint32_t b = a + 1; b < w->nk; b++) if (k[b].n > k[a].n) { gp_key t = k[a]; k[a] = k[b]; k[b] = t; }
     for (uint32_t a = 0; a < w->nk && a < 3 && n < on; a++)
