@@ -392,8 +392,20 @@ void vka_oq_draw(void) {   // vka_draw.c: a draw about to be recorded in the ope
     if (g_oq_head + 1 - (ready - OQ_N) > g_oqs_fly) g_oqs_fly = g_oq_head + 1 - (ready - OQ_N);
     oq_rec((uint32_t)(g_oq_head % OQ_N), 0); g_oq_head++; g_oq_open = 1; g_oqs_q++;
 }
+// DM_VK_OQ_PROXY_SKIP=1 (live, default 0): with the counts off (g_oq 0: DM_VK_OCCLUSION=0, the PowerVR default) every samples-passed report writes the
+// constant, so a draw between a samples-passed reset and its report that can change nothing but the count is work with no result: no fragment program,
+// no depth or stencil writes, no transform feedback, no geometry or tessellation stage. Ocarina draws ~1,050 such bounding-volume tests a frame in the field
+// (capture oot_feld_20261124: 1,880 reset/1 draw/report runs; half write depth, its own pre-pass, and stay). The "occlusion queries per frame" line counts them.
+static int g_sp_run;                 // between a samples-passed reset and its report
+static uint64_t g_oqs_proxy;         // test draws left out (DM_VK_OQ_PROXY_SKIP)
+static int oq_proxy_skip(const vka_dstate *d) {
+    if (!g_sp_run || atomic_load_explicit(&g_oq, memory_order_relaxed) != 0 || !VKA_ENV("DM_VK_OQ_PROXY_SKIP", 0)) return 0;
+    if (d->bst[1] || d->bst[2] || d->bst[3] || d->bst[4] || d->tf_on) return 0;
+    if ((d->ds.dt && d->ds.dw) || d->ds.st) return 0;
+    g_oqs_proxy++; return 1;
+}
 static void oq_reset(void) {   // OP_RESET_COUNTER(SAMPLES_PASSED)
-    g_oqs_reset++;
+    g_oqs_reset++; g_sp_run = 1;
     if (!oq_on()) return;
     oq_close(); vka_draw_run_break();
     if (g_oq_head > g_oq_seg0 && g_cb) post((pop){6, 0, 0, 0, 0, g_oq_seg0, g_oq_head});   // the queries since the last report: no report reads them (after a hang they are not given back)
@@ -450,19 +462,19 @@ static void oq_done(const pop *o, uint64_t ticks) {   // post_run, after the fen
     pthread_mutex_unlock(&g_oq_mu);
 }
 static void oq_stats(char *b, size_t n, double frames) {   // every 300 frames with the replay statistics (no line while the game resets and reports none)
-    static uint64_t r0, p0, c0, q0, f0, s0, u0, z0;
+    static uint64_t r0, p0, c0, q0, f0, s0, u0, z0, x0;
     uint64_t un = atomic_load(&g_oqs_unav), ze = atomic_load(&g_oqs_zero);
     b[0] = 0;
     if (frames > 0 && (g_oqs_reset != r0 || g_oqs_rep != p0)) {
-        if (g_oq != 1) snprintf(b, n, "occlusion queries per frame (not counted: %s): %.1f samples-passed resets, %.1f reports, each written 1", atomic_load_explicit(&g_oq, memory_order_relaxed) < 0 ? "not decided yet" : "DM_VK_OCCLUSION=0 or no query pool",
-                                (g_oqs_reset - r0) / frames, (g_oqs_rep - p0) / frames);
+        if (g_oq != 1) snprintf(b, n, "occlusion queries per frame (not counted: %s): %.1f samples-passed resets, %.1f reports, each written 1; %.1f test draws left out (DM_VK_OQ_PROXY_SKIP)", atomic_load_explicit(&g_oq, memory_order_relaxed) < 0 ? "not decided yet" : "DM_VK_OCCLUSION=0 or no query pool",
+                                (g_oqs_reset - r0) / frames, (g_oqs_rep - p0) / frames, (g_oqs_proxy - x0) / frames);
         else snprintf(b, n, "occlusion queries per frame (counted, %s): %.1f samples-passed resets, %.1f reports (%.1f written 1: before any reset or without the GPU; %.1f counted read 0 samples), "
                       "%.1f queries begun, %.1f draws counted 1 without a query (%.1f with the ring full, %.1f skipped by the replay), %.1f results not available after their fence (counted 1); "
                       "queries in flight up to %llu of %d",
                       OQ.precise ? "precise" : "not precise", (g_oqs_reset - r0) / frames, (g_oqs_rep - p0) / frames, (g_oqs_const - c0) / frames, (ze - z0) / frames, (g_oqs_q - q0) / frames,
                       (g_oqs_full - f0 + g_oqs_skip - s0) / frames, (g_oqs_full - f0) / frames, (g_oqs_skip - s0) / frames, (un - u0) / frames, (unsigned long long)g_oqs_fly, OQ_N);
     }
-    r0 = g_oqs_reset; p0 = g_oqs_rep; c0 = g_oqs_const; q0 = g_oqs_q; f0 = g_oqs_full; s0 = g_oqs_skip; u0 = un; z0 = ze; g_oqs_fly = 0;
+    r0 = g_oqs_reset; p0 = g_oqs_rep; c0 = g_oqs_const; q0 = g_oqs_q; f0 = g_oqs_full; s0 = g_oqs_skip; u0 = un; z0 = ze; x0 = g_oqs_proxy; g_oqs_fly = 0;
 }
 uint64_t guest_ns(void);
 static _Atomic uint64_t g_cal_post[NSLOT];   // one per submission slot (these tables had 8 after 3c4f7044 raised the slots to 32: slots 8-31 wrote past them into g_tk, DKB crashed in vktk_add); when a slot's submission had its completion processed (post_run): the tick's measure and DM_VK_TSCAL (below)
@@ -2331,6 +2343,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
                 vka_rp_note_ts();
             }
             int oq_imm = VKA_ENV("DM_VK_OQ_IMMEDIATE", 0);
+            if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) g_sp_run = 0;
             int counted = t == NVN_COUNTER_TYPE_SAMPLES_PASSED && oq_report(ad, (uint32_t)t);   // (Occlusion queries: its record is written by oq_done)
             if (VKA_ENV("DM_VK_SYNC_DIAG", 0)) {
                 if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) atomic_fetch_add_explicit(counted ? &g_sdiag.rc_sp_cnt : &g_sdiag.rc_sp_unc, 1, memory_order_relaxed);
@@ -2381,10 +2394,10 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         case OP_DLSS: if (!S.rc_skip && g_cb) dlss_eval(a); break;
         case OP_BARRIER: if (g_cb && !bar_kept) { int32_t bits; memcpy(&bits, a, 4); if (!vka_gbar_game(g_cb, (uint32_t)bits) && !vka_gbar_pass_only(g_cb)) { vka_barrier(g_cb); vka_rp_synced(); } } break;   // (vka_gbar.c: between dispatches, a compute-to-compute barrier at the next one)
         case OP_DRAW: if (S.rc_skip) vka_rtlog_skip(&S.rt, S.has_rt, &S.d, "skipped by a render condition");
-                      if (!S.rc_skip && g_cb) { p_draw t; const p_draw *d = draw_rec(a, h.size, &t); g_stat_draws++; mdx_before_draw(p, d); qdx_before_draw(p, d); memu_before_draw(p, d); uint64_t sk = 0; if (g_oq_count) vka_draw_stats(NULL, &sk, NULL, NULL);
+                      if (!S.rc_skip && g_cb && !oq_proxy_skip(&S.d)) { p_draw t; const p_draw *d = draw_rec(a, h.size, &t); g_stat_draws++; mdx_before_draw(p, d); qdx_before_draw(p, d); memu_before_draw(p, d); uint64_t sk = 0; if (g_oq_count) vka_draw_stats(NULL, &sk, NULL, NULL);
                           g_exec_p = p; vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, d, NULL); g_exec_p = NULL; oq_lost(sk); } else if (!S.rc_skip && g_oq_count) g_oq_lost++; break;
         case OP_DRAW_IDX: if (S.rc_skip) vka_rtlog_skip(&S.rt, S.has_rt, &S.d, "skipped by a render condition");
-                          if (!S.rc_skip && g_cb) { p_draw_idx t; g_stat_draws++; mdx_before_draw(p, NULL); qdx_before_draw(p, NULL); memu_before_draw(p, NULL); uint64_t sk = 0; if (g_oq_count) vka_draw_stats(NULL, &sk, NULL, NULL);
+                          if (!S.rc_skip && g_cb && !oq_proxy_skip(&S.d)) { p_draw_idx t; g_stat_draws++; mdx_before_draw(p, NULL); qdx_before_draw(p, NULL); memu_before_draw(p, NULL); uint64_t sk = 0; if (g_oq_count) vka_draw_stats(NULL, &sk, NULL, NULL);
                           g_exec_p = p; vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, NULL, draw_idx_rec(a, h.size, &t)); g_exec_p = NULL; oq_lost(sk); } else if (!S.rc_skip && g_oq_count) g_oq_lost++; break;
         case OP_DISPATCH: mdx_write(); qdx_write(); if (!S.rc_skip && g_cb && !pm_kept) vka_dispatch(&S.d, a); break;
         case OP_DRAW_TEX: not_yet(h.op); if (!S.rc_skip && g_oq_count) { g_oq_lost++; g_oqs_skip++; } break;
