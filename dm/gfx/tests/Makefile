@@ -567,3 +567,5 @@ check_t_render_counter_overlap: t_render_counter_overlap
 
 t_vka_s2f: t_vka_s2f.c ../vk_android/vka_spvpatch.c
 	clang -O1 -Wall -Werror -o $@ t_vka_s2f.c ../vk_android/vka_spvpatch.c
+t_vka_list_restart: t_vka_list_restart.c ../vk_android/vka_prim_restart.h
+	clang -O1 -Wall -Werror -o $@ $<
