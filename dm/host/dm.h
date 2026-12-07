@@ -161,7 +161,8 @@ enum { OBS_UE_MALLOC = 21,                                       // Unreal's FMa
        OBS_OOT_LODBIAS = 57,                                            // Ocarina of Time (main v131072): gsys::ModelUnit::calcView's LOD level before it is stored per view (site in the parameter: 0 main+0x7e2bc, 1 0x84fe0, 2 0x867dc; w8 the level), n levels coarser (android/oot_lodbias.c, DM_OOT_LOD_BIAS)
        OBS_OOT_OCCOFF = 58,                                             // Ocarina of Time (main v131072): the scene option copy's six loads of the occlusion query options (site in the parameter; w8 the byte), 0 with DM_OOT_OCC_OFF=1 (android/oot_occoff.c)
        OBS_OOT_DRS = 59,                                                // Ocarina of Time (main v131072): the GPU load profiler's load of its 60 Hz budget (main+0x5aa54, register in the parameter bits 0-4), the budget DM_OOT_DRS_BUDGET_MS (android/oot_drs.c)
-       OBS_MAX = 60 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
+       OBS_OOT_FAR = 60,                                                // Ocarina of Time (main v131072): the actor create / delete checks after their radius is scaled (entry register in the parameter bits 0-4; w0 the radius), far actors counted, near radii scaled (android/oot_far.c)
+       OBS_MAX = 61 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
 // A gate number's bits from 8 up are a parameter for its callback (OBS_REGION_GOT: the register that holds the address). Callbacks read the registers; a write to x0–x29 takes
 // effect when the gate returns (entry.S restores them from the frame), which OBS_STDALLOC_INIT and OBS_UE_REGION do
 void gate_obs_set(int id, void (*fn)(uint64_t *regs, int param));

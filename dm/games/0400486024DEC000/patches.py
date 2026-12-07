@@ -376,3 +376,13 @@ OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
 _OOT_DRS = 59   # OBS_OOT_DRS in dm/host/dm.h
 OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
     (0x5aa54, _OOT_DRS | 8 << 8, 'bd4ec902', 'GPU load profiler, the 60 Hz budget (ldr s2,[x8,#0xec8]); x8 the page, x21 / x22 the two reports in ns'))
+
+# v131072 main: the engine's far actors (HLOD) counted and the near actors' display radius scaled (DM_OOT_FAR_LOG=1, DM_OOT_NEAR_RADIUS=<0.2..1>; dm/host/android/oot_far.c, MIT).
+# The create checks main+0x9cd80 / main+0x1aaba0 (GameActorInfo.DisplayRadius) and the delete check main+0x9f7e0 (DisplayRadius + DeleteRadiusOffset) scale the radius by the
+# placement (main+0x34d9b0, w0 back); each gate is the first instruction after that call, the entry register in the parameter bits 0-4. Nothing branches to the three sites.
+# The scale only acts once a far actor (flags bit 17, GameActorInfo IsFarActor) was checked. REA 08.12. (bcdec/REA-FERNAKTEURE-2026-12-08.md)
+_OOT_FAR = 60   # OBS_OOT_FAR in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
+    (0x9ceec, _OOT_FAR | 22 << 8, '1e270000', 'actor create check A, after the placement scale (fmov s0,w0; w0 the display radius); x22 the entry'),
+    (0x1aac48, _OOT_FAR | 21 << 8, '79413aa8', 'actor create check B, after the placement scale (ldrh w8,[x21,#0x9c]; w0 the display radius); x21 the entry'),
+    (0x9fa90, _OOT_FAR | 21 << 8, '79413ab9', 'actor delete check, after the placement scale (ldrh w25,[x21,#0x9c]; w0 display radius + DeleteRadiusOffset); x21 the entry')])

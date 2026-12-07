@@ -2864,3 +2864,45 @@ uint32_t *vka_spv_s2f_mask(const uint32_t *w, size_t nw, size_t *out_nw, uint32_
 none:
     free(kind); free(cond); free(o.w); return NULL;
 }
+// vka_spv_txd_swap (DM_VK_TXD_SWAP): the translator hands TXD's derivative registers to Grad in register order, dPdx = (Rb, Rb+1) and dPdy = (Rb+2, Rb+3), but the
+// hardware interleaves them: dPdx.x, dPdy.x, dPdx.y, dPdy.y (yuzu emit_spirv_image.cpp; bcdec/TXD-GRADIENT-2026-12-08.md). Each explicit-lod sample whose Grad pair is two
+// 2-component float vectors gets dPdx' = shuffle(dPdx, dPdy, 0, 2) and dPdy' = shuffle(dPdx, dPdy, 1, 3) before it. Left as they are (counted in *left): scalar and
+// 3-component pairs (their order is unchecked: 3D, cube) and pairs whose second components are both the constant 0 (Maxwell's 1D-as-2D is already right; all-zero pairs).
+// → a malloc'd copy (*out_nw words, *fixed samples), NULL when none was fixed. Checked byte for byte against a Python reference (bcdec/TXD-SWAP-2026-12-08.md)
+uint32_t *vka_spv_txd_swap(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t *fixed, uint32_t *left) {
+    *fixed = *left = 0;
+    if (nw < 5 || w[0] != 0x07230203 || w[3] > (1u << 24)) return NULL;
+    uint32_t bound = w[3], nb = bound, *ty = calloc(bound, 4), *sec = calloc(bound, 4); size_t first_fn = 0;
+    uint8_t *fl = calloc(bound, 1);   // 1: the 32-bit float type, 2: a 2-vector of it, 4: a float constant 0
+    vec_t o = {0};
+    if (!ty || !sec || !fl) goto none;
+    for (size_t i = 5; i < nw;) { uint32_t len = w[i] >> 16, op = w[i] & 0xffff; if (!len || i + len > nw) goto none;
+        if (op == 54 && !first_fn) first_fn = i;   // OpFunction
+        if (op == 22 && len >= 3 && w[i + 1] < bound && w[i + 2] == 32) fl[w[i + 1]] |= 1;   // OpTypeFloat 32
+        if (op == 23 && len >= 4 && w[i + 1] < bound && w[i + 2] < bound && (fl[w[i + 2]] & 1) && w[i + 3] == 2) fl[w[i + 1]] |= 2;   // OpTypeVector float 2
+        if (op == 43 && len == 4 && w[i + 1] < bound && (fl[w[i + 1]] & 1) && w[i + 2] < bound && !(w[i + 3] & 0x7fffffffu)) fl[w[i + 2]] |= 4;   // OpConstant ±0.0
+        if (op == 46 && len >= 3 && w[i + 2] < bound) fl[w[i + 2]] |= 4;   // OpConstantNull
+        if ((op == 44 || op == 80) && len == 5 && w[i + 2] < bound) sec[w[i + 2]] = w[i + 4];   // OpConstantComposite / OpCompositeConstruct of two: the second
+        if (len >= 3 && w[i + 2] < bound && (first_fn ? !no_result(op) : op == 1 || (op >= 41 && op <= 52 && op != 45 && op != 47) || op == 59)) ty[w[i + 2]] = w[i + 1];
+        i += len; }
+    if (!put_n(&o, w, 5)) goto none;
+    for (size_t i = 5; i < nw;) { uint32_t len = w[i] >> 16, op = w[i] & 0xffff;
+        uint32_t mi = op == 88 || op == 92 || op == 306 || op == 310 ? 5 : op == 90 || op == 94 || op == 308 || op == 312 ? 6 : 0;   // Image(Sparse)Sample(Proj)(Dref)ExplicitLod: the mask
+        if (mi && len > mi + 2 && (w[i + mi] & 4)) {   // Grad, after Bias / Lod when set
+            uint32_t g = mi + 1 + (uint32_t)__builtin_popcount(w[i + mi] & 3), dx = g + 1 < len ? w[i + g] : 0, dy = g + 1 < len ? w[i + g + 1] : 0;
+            uint32_t t = dx < bound ? ty[dx] : 0;
+            if (t && t < bound && dy < bound && ty[dy] == t && (fl[t] & 2) && !(sec[dx] < bound && sec[dy] < bound && (fl[sec[dx]] & 4) && (fl[sec[dy]] & 4))) {
+                uint32_t a = nb++, b = nb++, x[14] = {7u << 16 | 79, t, a, dx, dy, 0, 2, 7u << 16 | 79, t, b, dx, dy, 1, 3};   // OpVectorShuffle
+                size_t at = o.n;
+                if (!put_n(&o, x, 14) || !put_n(&o, w + i, len)) goto none;
+                o.w[at + 14 + g] = a; o.w[at + 14 + g + 1] = b; ++*fixed; i += len; continue;
+            }
+            ++*left;
+        }
+        if (!put_n(&o, w + i, len)) goto none;
+        i += len; }
+    if (!*fixed) goto none;
+    o.w[3] = nb; *out_nw = o.n; free(ty); free(sec); free(fl); return o.w;
+none:
+    free(ty); free(sec); free(fl); free(o.w); return NULL;
+}

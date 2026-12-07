@@ -90,6 +90,14 @@ static uint32_t *spv_get(const vka_shlib *L, const dmsh_vk_module *m, size_t *nb
         if (o) { free(w); w = o; n = on * 4; static _Atomic uint64_t mods; uint64_t m = atomic_fetch_add(&mods, 1) + 1;
                  if (!(m & (m - 1))) VLOG("float(select(b, -1, 0)) rewritten as a float select in %llu modules (DM_VK_S2F_MASK; this one: %u)", (unsigned long long)m, sites); }
     }
+    // DM_VK_TXD_SWAP (restart; default 0): TXD's derivative registers are interleaved (dPdx.x, dPdy.x, dPdx.y, dPdy.y), the translator reads them in order; each 2D Grad pair
+    // de-interleaved (vka_spv_txd_swap, bcdec/TXD-GRADIENT-2026-12-08.md). Game modules only: the host's own shaders do not come through here
+    if (w && VKA_ENV("DM_VK_TXD_SWAP", 0)) {
+        size_t on = 0; uint32_t fx = 0, lf = 0, *o = vka_spv_txd_swap(w, n / 4, &on, &fx, &lf);
+        if (o) { free(w); w = o; n = on * 4; }
+        if (fx || lf) { static _Atomic uint64_t mods, fixd, lft; uint64_t m = atomic_fetch_add(&mods, 1) + 1, f = atomic_fetch_add(&fixd, fx) + fx, l = atomic_fetch_add(&lft, lf) + lf;
+                        if (!(m & (m - 1))) VLOG("TXD swap: %llu modules, %llu gradient samples fixed (2D), %llu left (1D/3D/cube) (DM_VK_TXD_SWAP)", (unsigned long long)m, (unsigned long long)f, (unsigned long long)l); }
+    }
     // DM_VK_FP16 (restart; experiment, default 0): 1 = pixel shaders' float operations RelaxedPrecision (the driver may run them at 16 bits), 2 = also compute shaders
     int f16 = w ? VKA_ENV("DM_VK_FP16", 0) : 0;
     if (f16 == 1 || f16 == 2) {
