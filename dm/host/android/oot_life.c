@@ -10,6 +10,7 @@
 // m + pad + UnloadRadiusOffset, so the game's own order create < delete and load < unload stays. Capped are only entries whose
 //   - ActorName (row+0x8) starts with DM_OOT_LIFE_CAP_PREFIX (default "Land_": static scenery; Obj_/NPC/enemy logic actors untouched),
 //   - name matches no entry of DM_OOT_LIFE_CAP_KEEP_NAMES (comma list of substrings, a leading '-' excludes; default below: silhouettes),
+//   - name matches an entry of DM_OOT_LIFE_IMPOSTOR (a type with a card in the atlas; any other is kept, counted as "name list": no card means it would just vanish),
 //   - model box (row ModelAabbMax - Min, largest edge x the placement scale) is in (0, DM_OOT_LIFE_CAP_SIZE) (default 20 m; no box: events, triggers, managers),
 //   - flags lack bit 17 (IsFarActor) and that have an ActorInfo row (none: radius -1, always present).
 // Scenery with UsePreActorRenderer (all small Land_ of the field, flags bit 15) is different (B, bcdec/LIFE-CAPPED0-2026-12-09.md): its create, delete and state checks above
@@ -51,7 +52,8 @@ static char g_prefix[32] = "Land_";
 static char g_names[512] = "Cliff,Mountain,Castle,Wall,Fence,Gate,Tower,OuterSet,Tree,Far,LonLon_FieldProp,-TreeDebris,-TreeRoot,-Farm,"
                          "-HrlField_Tree_A,-Tree_GenericBroadleaf_A,-Kokiri_Tree_A,-Kokiri_TreeStump_A,-Kokiri_OuterTree_B,-LakeHrl_FallenTree_A";   // trees with impostor cards (vka_impostor.h)
 static char g_imp[512] = "GerudoValley_Rock_A,Kokiri_Rock_A,LakeHrl_Rock_B,HrlField_Rock_C,Kokiri_Rock_B,HrlField_Rock_F,Kakariko_Rock_A,HrlField_Rock_A,"
-                         "HrlField_Tree_A,Tree_GenericBroadleaf_A,Kokiri_Tree_A,Kokiri_TreeStump_A,Kokiri_OuterTree_B,LakeHrl_FallenTree_A";   // = the atlas's types in its order (vka_impostor.h checks the type)
+                         "HrlField_Tree_A,Tree_GenericBroadleaf_A,Kokiri_Tree_A,Kokiri_TreeStump_A,Kokiri_OuterTree_B,LakeHrl_FallenTree_A,"
+                         "HrlField_Rock_B,Kokiri_RockMossy_A,HrlField_EponaObstacles_Rock_A,HrlField_Stone_C,HrlField_Rock_G,HrlField_Rock_H";   // = atlas v5's 20 types in its order (vka_impostor.h checks the type)
 static _Atomic uint32_t g_gen = 1;   // bumps when a list changes, empties the cache
 static struct { _Atomic uint64_t row; _Atomic uint32_t gen_v; } g_memo[4096];   // row -> (impostor type + 1) << 2 | why (0 cap, W_PREFIX, W_NAME), for generation gen
 
@@ -74,7 +76,9 @@ static uint32_t classify(uint64_t row) {   // bits 0-1: 0 or W_PREFIX / W_NAME, 
     if (atomic_load_explicit(&g_memo[h].row, memory_order_relaxed) == row && gv >> 16 == (gen & 0xffff)) return gv & 0xffff;
     const char *n = *(const char *const *)(uintptr_t)(row + R_NAME);
     uint32_t why = !n || strncmp(n, g_prefix, strlen(g_prefix)) ? W_PREFIX : list_scan(g_names, n, 0) ? W_NAME : 0;
-    uint32_t v = why | (why ? 0 : (uint32_t)(list_scan(g_imp, n, 1) + 1) << 2);
+    int imp = why ? -1 : list_scan(g_imp, n, 1);
+    if (!why && imp < 0) why = W_NAME;   // no card in the atlas: kept (Bild vor FPS, bcdec/IMPOSTOR-ATLAS-V5-2026-12-09.md)
+    uint32_t v = why | (why ? 0 : (uint32_t)(imp + 1) << 2);
     atomic_store_explicit(&g_memo[h].row, row, memory_order_relaxed); atomic_store_explicit(&g_memo[h].gen_v, (gen & 0xffff) << 16 | v, memory_order_relaxed);
     return v;
 }
