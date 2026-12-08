@@ -6,7 +6,7 @@ It is not an emulator: the game's own code runs directly on the Apple chip, with
 > [!IMPORTANT]
 > **Updates are moving to a new lead maintainer.** Banana Native is now led by **Wick3dPhant0m** ([MAINTAINERS.md](MAINTAINERS.md)). The next release is built and signed by the new maintainer from now on; it installs once as a new app and receives updates from there, so [back up your saves first](wiki/Updates.md#project-hand-over). Previous versions keep working.
 
-Banana Native runs Switch 2 games from your own dumps on Android phones. Like Wine, it emulates no hardware: the
+Banana Native runs Switch and Switch 2 games from your own dumps on Android phones. Like Wine, it emulates no hardware: the
 game's own ARM64 code runs on the phone's CPU, Banana Native supplies the system services it calls and translates its
 graphics to Vulkan. It is an Android port of [nxnative](https://github.com/seedds/nxnative) by seedds.
 
@@ -379,6 +379,8 @@ This project is built on other people's work ([licenses](dm/third_party/README.m
 ### License
 
 MIT ([LICENSE](LICENSE)). Third-party code keeps its own license ([dm/third_party](dm/third_party/README.md)).
+The default APK also includes experimental profiles for the 87 Switch titles from Peanuts Native 0.1.9. See the [game profiles and build versions](dm/games/README.md#games). These profiles still need testing on Banana Native.
+
 | Game | Version | Status | Notes |
 |---|---|---|---|
 | Donkey Kong Bananza (`040074A01BF12000`) | update 458752 | Supported | 30 fps |
@@ -392,6 +394,7 @@ MIT ([LICENSE](LICENSE)). Third-party code keeps its own license ([dm/third_part
 | Hyrule Warriors: Age of Imprisonment (`04003F40232DE000`) | update 196608 | Supported | 35-56 fps in field and battles (median 46 fps) on Turnip on the tested 16 GB handheld; the system driver is not tested yet |
 | Super Mario Bros. Wonder - Nintendo Switch 2 Edition (`040015100B514001`) | update 327680 (1.2.1), program 1 | Experimental | reached a first course at 30 fps on Turnip on one phone; the system driver is not tested; needs a dump with the edition's own program |
 | Splatoon Raiders (`0400380020056000`) | update 65536 | Experimental | boots and runs, but not playable yet (very low frame rate) |
+| Orbitals (`040032B023CA4000`) | update 327680 (1.1.2.0) | Experimental | two players in split screen (Play Local waits for a second controller); about 20 fps in split-screen play on Turnip on the tested 16 GB handheld, more with its game options; Turnip is recommended over Qualcomm's drivers before 512.800 |
 
 The app tells you if your dump is another version. Splatoon Raiders is not playable yet: it boots and runs at a very low
 frame rate, and ships so that people can test it and help. Ocarina of Time: only version 2.0 is

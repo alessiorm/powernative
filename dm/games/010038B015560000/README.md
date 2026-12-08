@@ -55,3 +55,7 @@ General host changes first needed here; each applies to every game:
 ## Open
 
 - No source gives an iPhone measurement (frame rate, footprint); development.md says only "playable on an iPhone".
+
+## Additional registered builds
+
+Registered 1.2.0 using the public Peanuts profile. The profile includes the corresponding public Peanuts shader tables. The added builds await Banana Native Android playback checks. [Source profile](https://github.com/igawa6/peanuts-native/blob/eb40bc6/dm/games/010038B015560000/game.tsv)

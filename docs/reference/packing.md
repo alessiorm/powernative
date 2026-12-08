@@ -492,6 +492,13 @@
 - **Fix:** `dm/tools/nx_extract/Program.cs` reads no sparse base HtmlDocument NCA on its own (`a sparse HtmlDocument NCA of the base game (… bytes): read only through the update's patch, not alone`), as Horizon mounts it only through its patch.
 - **Found on:** [Minecraft Dungeons II](../../dm/games/0100A7C01B792000/README.md), base v0 with update v131072: the update's patch (`accessible-urls`) and its full legal information NCA are read, the base's legal information NCA too.
 
+### Yaz0 decoding takes a substantial share of Prepare
+
+- **Symptom:** Prepare spends CPU time expanding Yaz0 archives before extracting their shaders.
+- **Cause:** The splitter expanded each literal and back-reference in Python.
+- **Fix:** Use the bounds-checked C decoder bundled in `libnxpack.so`. The existing Python decoder serves desktop builds, older packers and diagnostic replay of invalid streams.
+- **Found on:** Android host and tool checks.
+
 ### The NRO scan fills the disk with temporary copies of a file inside an `.nx`
 
 - **Symptom:** `pack_android.py` of an `.nx` stops at "finding the NROs": `[RED] nro_collect.py exit code 1`, `OSError: [Errno 28] No space left on device` in `nx.py` `fileno`. The drive of `TEMP` (or `DM_TEMP`) fills by tens of GB within a minute.
@@ -509,6 +516,49 @@
 - **Found on:** Princess Peach: Showtime! (01007A3009184000) 1.0.0, packed from an `.nx`. Applies to every Unreal Engine game with shader code archives packed from an `.nx` or `.nup`.
 
 ## Packing on the phone
+
+### Prepare can open an archive but needs the game's decoder (Android)
+
+- **Symptom:** Finding shaders reports unreadable GFPAK, PKZ, Trinity or Unreal archive members that need Oodle or LZ5. Pokémon Legends: Arceus 1.1.1 had 678 such GFPAKs.
+- **Cause:** The desktop scanner launched the game's decoder as a subprocess. Prepare runs the scanner inside the app's embedded Python, where that launch path is unavailable.
+- **Fix:** Prepare, starter shader seeding and shader-library sampling pass a socket to a bound decoder service. Its own process loads the profile's Android host when the scanner sends its first request and uses the same streaming protocol as `nxoodle`. Closing the request stream ends that decoder. Decoder errors have their own message in Prepare.
+- **Unreal shader libraries:** The Android split reads shader archives directly from Pak and IoStore when no decoded archives are present. It tries the archive's LZ4 format first and sends Oodle records and IoStore groups to the same decoder service.
+- **Found on:** [Pokémon Legends: Arceus](../../dm/games/01001F5010DFA000/README.md#files-and-shaders).
+
+### A large shader split exhausts Android's memory mappings
+
+- **Symptom:** Finding shaders aborts with `Scudo ERROR: internal map failure (NO MEMORY)` or reports `MemoryError` on late archives while system RAM is still available. Android can also restart the Prepare service during a large checkpoint with exit reason `LOW_MEMORY`.
+- **Cause:** Python retains shader buffers and checkpoint data together. Scudo puts large allocations into separate mappings, and a large split can reach Android's per-process map limit.
+- **Fix:** Initialize embedded CPython with its bundled mimalloc allocator, which suballocates the Python buffers from larger regions. Stream the split checkpoint to disk without constructing a second copy of its serialized data in memory. In-process scanning feeds individual file results into the checkpoint.
+- **Found on:** [Metroid Prime 4: Beyond](../../dm/games/010019A01E2F2000/README.md#found-on-this-game).
+
+### A game update changes only part of its shader inputs
+
+- **Symptom:** Prepare spends time extracting shaders from package members whose bytes are unchanged since the last version.
+- **Cause:** The split's resumable cache uses the input job list and package modification time, so it only helps restart that exact split.
+- **Fix:** On the phone, keep successful scans of self-contained BNSH and GLSLC files in the app cache. The key uses the package member SHA-256, its size and its relative path, plus the shader tools and profile. Each game retains up to 128 MiB of entries.
+- **Check:** `test_split_resume.py` verifies that the same package member is reused and that a change to its hash causes another scan.
+
+### Finding shaders stops when a virtual archive member has no file record
+
+- **Symptom:** Prepare stops at Finding shaders with `TypeError: unsupported operand type(s) for -: 'tuple' and 'int'` in `nx.py`'s `record`.
+- **Cause:** A virtual member of a preserved NCA snapshot has a tuple node ID and has no physical file record with a stored SHA-256 for the split cache.
+- **Fix:** Use the cross-version cache only for physical file nodes. The existing scanner reads virtual members directly.
+- **Found on:** [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md#found-on-this-game) 4.0.1.
+
+### The embedded rewriter needs a second pass for a larger patch area (Android)
+
+- **Symptom:** Prepare stops during a module rewrite after the rewriter says it needs a larger patch area.
+- **Cause:** `patch_nso.py` could relaunch the desktop interpreter with the new size. Android runs the same tool inside the packer and has no separate Python interpreter to launch.
+- **Fix:** Return the requested size to the embedded caller. The caller runs the same staged module or variant again with that size, appends to the first pass's log, and publishes output after the existing completeness checks. Desktop rewrite failures also stop and reap the remaining child processes.
+- **Check:** `test_pack_android.py` exercises a staged second pass, its combined log, and restoration of the caller's environment.
+
+### The cached shader library belongs to another split package (Android)
+
+- **Symptom:** Preparing a changed shader package copies a cached library built from the previous package.
+- **Cause:** The cache checked the shader-chain version and profile inputs. The split package can change independently of those inputs, for example when it gains a shader captured at run time.
+- **Fix:** A cached library accompanied by a split package must match its content digest. Rebuilding validates the digest before publishing the replacement stamp. A failed scan or decode remains eligible for retry, and changing the bytes of a shader invalidates reuse even when its size stays the same.
+- **Check:** `test_pack_android.py` exercises package identity with unchanged, moved, added, and same-size changed inputs.
 
 ### Prepare is not offered for a game whose supported build is its base game
 
@@ -590,7 +640,7 @@
 
 - **Symptom:** Prepare shows `Paused: the phone is too hot. it goes on when it has cooled. Checking the dump.` at 1 % and never goes on, although the device reads about 45 °C; no step log is written, since the job waits before its first step.
 - **Cause:** `PackService` pauses the job while the thermal status (`PowerManager.getCurrentThermalStatus`) is `SEVERE` or worse and goes on at `MODERATE` or better, as documented (ONDEVICE.md). The rule held; what is open is the handheld's thermal HAL, which by all signs reported `SEVERE` (or a status stuck there) while the device was cool (its `dumpsys thermalservice` was asked for). The pause gave neither the status nor the headroom it decided on, and offered no way past it.
-- **Resolved 2026-11-16:** heat never pauses a job now; from `SEVERE` a step starts with one worker (`PackPolicy.workers`), and only a battery under 20 % that is not charging pauses it. What follows is the earlier fix, kept for the log lines.
+- **Current:** a job at `SEVERE` starts its next step with one worker. At `CRITICAL` it pauses and resumes from the completed work after cooling to `MODERATE`. If Android restarts the service during a thermal or low-battery wait, the persisted reason is restored. The earlier heat policy below documents the log format.
 - **Fix:** the decision is `PackPolicy` (pure Java, `PackPolicyJvmTest`). Every pause and every going on is a line in the step's log and logcat (`[pack] <time> pausing: thermal: thermal status severe (…); thermal status 3 (severe), headroom 0.62, battery 80 %`), and the card and the notification show the readings. A heat pause below `CRITICAL` offers **Go on anyway** (the card's button, the notification's action, `PackService.ACTION_GO_ON`, adb `--ez ondevice_go_on true`), which lifts the heat pause until the job stops in that service; `CRITICAL` or worse still pauses. The battery pause has no override. Tests: `dm/tools/tests/test_android_packpolicy.py`.
 - **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#found-on-this-game) on an Ayaneo Pocket DS (Snapdragon G3x Gen 2, Android 13; GitHub issue #38). The cause on that device is open (the HAL's readings); the pause rule applies to every game.
 
@@ -608,6 +658,13 @@
 - **Fix:** `linux/tools/linux-pack.sh lib` builds the translator library for the machine (NativeAOT, the phone's project with the machine's runtime identifier, the pinned .NET SDK) in its environment, by the source tree's digest; a pack then takes it and SPIRV-Tools' `libSPIRV-Tools-shared.so`, with one worker per core (at most 12) and as many translator calls at once. Without them it keeps the program and one interpreter, and says so. The NuGet packages the library is built from are checked against `linux/tools/xlate-nuget.sha512` before use. SPIRV-Tools' library: Fedora `spirv-tools-libs`; Debian and Ubuntu package none, so a build of it is named in `SPIRV_VAL`. `vk_android_build.py` is unchanged, so `DMSH_VK_CHAIN` does not move.
 - **Check:** x86_64, 12 cores (2026-11-18). Pokopia's whole pack 5 min 28 s (941 % CPU) instead of 33 min 18 s; Mario Kart World's library (11,603) 69 s; The Legend of Zelda: Ocarina of Time's pack (42,848 shaders) 13 min 48 s. The libraries are byte-identical to the program's: Pokopia's and Mario Kart World's whole, and 1,208 of Ocarina of Time's shaders built both ways. An AYN Odin 2 (aarch64, 8 cores, Ubuntu-based): `lib` built the linux-arm64 library in 41 s; Mario Kart World's library 141 s instead of 585 s, byte-identical.
 - **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#found-on-this-game) packed on Linux; applies to every game packed on Linux.
+
+### Shader package writers stayed open across source groups
+
+- **Symptom:** Preparing a shader package with many source groups keeps all package files open until the split finishes.
+- **Cause:** The writer registry lived for the entire package pass.
+- **Fix:** Close each group of writers before opening the next group. Keep record bytes, offsets and empty slots for unselected shaders.
+- **Found on:** Android host and tool checks.
 
 ### The phone's shaders step slows down as its result files pile up (Android)
 
@@ -629,9 +686,23 @@
 
 - **Symptom:** Prepare's "Finding the shaders" step takes long on the phone, and its count reads like shaders but is files: The Legend of Zelda: Ocarina of Time showed "Finding the shaders 186,583" for a game with 42,898 shaders.
 - **Cause:** `shader_split.py` makes no use of file names: it reads every RomFS file, inflates it and looks for shader containers in it. The profile's `shader_map.tsv` already names where each of its shaders first appears, and those are few files: Ocarina of Time 1,124 of 186,583, Mario Kart World 1.8.0 44 of 206,326, Donkey Kong Bananza 853 of 77,342. The map alone is not quite enough. A file that holds only copies of shaders found earlier is named in no row, but its variations can pair them in new ways. Donkey Kong Bananza gets 42 of its 15,576 `shader_pairs.tsv` rows that way (2,492 files hold a shader), Splatoon Raiders 5 (571 files), Ocarina of Time 2 (1,442 files). The step's text printed the split's `progress: <files done>/<files>` as a bare count.
-- **Fix:** general, for every profile with a map ([Targeted split](../../android/SHADERS.md#targeted-split)). `PackService` and `pack_android.py` run the split with `DM_SPLIT_TARGETED=1`. When main's build is one of the profile's `build` rows, it scans only the RomFS files the map's sources name (a member's source reduced to its RomFS file) and the files of the profile's optional `shader_files.tsv` (every file a full split found a shader in, `DM_SPLIT_FILES`), in the full scan's order. It keeps that result only when its tables are the profile's byte for byte; otherwise it scans every file and logs why (`targeted split: not taken, …`). With `DM_SPLIT_RESUME` the two scans keep separate results, and a targeted scan that differed is not tried again on the same inputs. The card now reads "Finding the shaders: 1,203 of 1,890 files" (`PrepareText.stepCountText`). `shader_split.py` and the new table are in no library version, so no library moves. Donkey Kong Bananza, Splatoon Raiders and Ocarina of Time have a `shader_files.tsv`; the map is enough for Pokémon Pokopia and Mario Kart World. Pokémon Pokopia gains nothing: its RomFS has 36 files and the 5 that hold shaders are the large `.fdata` archives the split spends its time in.
+- **Fix:** general, for every profile with a map ([Targeted split](../../android/SHADERS.md#targeted-split)). `PackService` and `pack_android.py` run the split with `DM_SPLIT_TARGETED=1`. When main's build is one of the profile's `build` rows, it scans only the RomFS files the map's sources name (a member's source reduced to its RomFS file) and the files of the profile's optional `shader_files.tsv` (every file a full split found a shader in, `DM_SPLIT_FILES`), in the full scan's order. It keeps that result only when its tables are the profile's byte for byte; otherwise it scans every file and logs why (`targeted split: not taken, …`). With `DM_SPLIT_RESUME` the two scans keep separate checkpoints. The full pass reuses successful results for identical jobs from the targeted checkpoint, including when a retry skips a targeted pass that already differed on those inputs. The card now reads "Finding the shaders: 1,203 of 1,890 files" (`PrepareText.stepCountText`). `shader_split.py` and the new table are in no library version, so no library moves. Donkey Kong Bananza, Splatoon Raiders and Ocarina of Time have a `shader_files.tsv`; the map is enough for Pokémon Pokopia and Mario Kart World. Pokémon Pokopia gains nothing: its RomFS has 36 files and the 5 that hold shaders are the large `.fdata` archives the split spends its time in.
 - **Check:** `dm/tools/tests/test_split_targeted.py` (a synthetic RomFS: targeted equals full, a copy that pairs anew takes the full scan or is taken through `shader_files.tsv`, another build, a missing file, no map, resume after a fall back); `PrepareTextJvmTest`. On the Mac, the targeted split's package files and four tables are byte for byte the full split's of the same dump: Donkey Kong Bananza, Pokémon Pokopia and Splatoon Raiders (also the profile's tables), Mario Kart World 1.8.0 and Ocarina of Time (against a full split of the same dump: their profile tables were older than the current split, so the phone fell back to the full scan for them; Ocarina of Time's tables were made again on 2026-11-08 and its targeted split now gives the profile's tables byte for byte). Times on an Apple M5 Mac that was also running another session's split, with a VM holding 7.5 GB and swap nearly full, so the wall times are rough. Full split at J=8 against targeted at J=1, in the app's way (in one process): Donkey Kong Bananza 367 s (402 s of CPU) against 74 s (53 s CPU, 1.1 GB peak RSS); Ocarina of Time 652 s (837 s CPU) against 142 s (85 s CPU, 1.6 GB); Mario Kart World 1,155 s (1,118 s CPU) against 112 s (34 s CPU, 0.7 GB); Splatoon Raiders 387 s (502 s CPU) against 35 s at J=6 (34 s CPU). A full split at J=1 was too slow to finish on the loaded Mac: Donkey Kong Bananza's had read 1,808 of 77,342 files after 266 s. Pokémon Pokopia at J=1 with its selected set: 123 s full, 104 s targeted, about 3.1 GB peak RSS for both.
-- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game), [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md#found-on-this-game) and [Splatoon Raiders](../../dm/games/0400380020056000/README.md#found-on-this-game); applies to every game prepared on the phone.
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game), [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md#found-on-this-game) [Splatoon Raiders](../../dm/games/0400380020056000/README.md#found-on-this-game) and [Pokémon Legends: Arceus](../../dm/games/01001F5010DFA000/README.md#found-on-this-game); applies to every game prepared on the phone.
+
+### An interrupted folder pack leaves a partial RomFS image
+
+- **Symptom:** A failed or interrupted folder pack leaves a large `.part` file next to the RomFS image.
+- **Cause:** The writer only removed the partial image when it detected a change to the source files.
+- **Fix:** Stage the image and reuse stamp in a directory owned by each pack, then remove that directory when the write exits. Publish by rename after checking the source again, and stamp only the image that this pack wrote.
+- **Found on:** The folder image packer. Ported from [nxnative](https://github.com/seedds/nxnative/commit/599ad45d6d71e534124203c425cb2a4dc31f0796).
+
+### RomFS header scans read past the header
+
+- **Symptom:** A profile survey scans thousands of RomFS file headers while reading far more bytes than it uses.
+- **Cause:** The buffered reader filled its default buffer on each small read.
+- **Fix:** Read only the requested prefix, retry short reads, and keep the existing portable positional reader for Windows and Android.
+- **Found on:** Android host and tool checks.
 
 ### The targeted split misses Unity bundle members, Unity files without type trees and CPK entries (Android)
 
@@ -717,6 +788,8 @@
 - **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md#builds).
 
 ### Every Prepare stops at the shaders step: the translator does not match the lock file (Android)
+
+The APK build also runs `nxPackToolsCheck` on the generated `tools.zip` before staging it. A dev APK passed the stage check but omitted Ryujinx's GLSL helpers and project properties, so Prepare calculated a different source digest. The archive check verifies the shipped translator inputs and lock against the checkout and names missing or changed entries.
 
 - **Symptom:** on the phone, Prepare stops at "Translating shaders" on every Retry; `shaders.log` ends with `[RED] translator does not match the lock file: translator library: built from source tree 0295868e4589b4fa, this tree is e67cccd60c5f19ae (dmsh_xlate_android/build.sh builds it again)` (and a line `embedded source <X> / lock <Y> / in repo <Y>`). The card said "Tap Retry. If it stops again, Details has the log."
 - **Cause:** the APK itself was broken. Gradle packs `libdmsh_xlate.so` from the stage `-PnxPackStage` names (`android/ondevice/build.sh`), and nothing checked that the stage's translator was built from the tree the APK is built from: a test APK (2026-11-10) was built with a stage made for an earlier release, before a translator change, while its `tools.zip` came from the current tree. `vk_android_build.py check_translator` on the phone refuses such a library, rightly, so no Retry can succeed. The release script had its own check and its APK was right.
@@ -842,3 +915,31 @@
 - **Cause:** `read_text` kept fixed byte windows before `redact` matched key lines. The first window could end partway through a value, below the matcher’s 32-hex-digit threshold; the last could start after the key name. Neither fragment was recognized as a key line. Whitespace before a detached value can also keep it inside the bundle’s final byte cap.
 - **Fix:** keep only complete lines at the two read boundaries before redaction, using the byte before the tail to distinguish a complete first line from a fragment. The omitted-byte count includes the discarded fragments; reading stays bounded. Files within the limit and a complete final line without a newline are unchanged.
 - **Found on:** synthetic logs in `dm/tools/tests/test_bug_report.py`, including a key value surviving in the final zip on the old code. No game files or real keys are needed; this is a diagnostic collector finding, not a game-runtime failure.
+
+### Incomplete rewritten modules were reused
+
+- **Symptom:** An Android pack retains a rewrite key and code but has no fixups or gate table.
+- **Cause:** The packer checked the code and key without checking the module tables.
+- **Fix:** Require code, fixups and gates before keeping or publishing a rewrite. Apply the same rule to the base modules and rewritten NROs when using `--keep-code`, and to variants with cuts.
+- **Found on:** Android host and tool checks.
+
+### Prepare requests arriving during another job
+
+- **Symptom:** A second Prepare request can arrive while a different game is still preparing. An interrupted or unresponsive step can keep the next game waiting.
+- **Cause:** The service previously owned a single job path and discarded starts while its worker was active.
+- **Fix:** The service persists a FIFO of explicit requests, resumes its head after a sticky restart, and advances when the job finishes, fails or is paused by the user. Game and Android time-limit pauses keep the queue. The watchdog interrupts a tool after five minutes without log activity or measurable CPU work and records a retryable failure.
+- **Found on:** [Peanuts Prepare queue and watchdog](https://github.com/igawa6/peanuts-native/commit/61beb49).
+
+### Critical heat interrupted the code rewrite
+
+- **Symptom:** If a phone reaches critical heat while Prepare rewrites code, a later cooldown can send the same module back to the start.
+- **Cause:** The service interrupted the embedded Python interpreter on a thermal pause. A partially rewritten module cannot be resumed from disk.
+- **Fix:** The Android rewriter waits at a checkpoint and acknowledges the thermal hold. Prepare releases its wake lock after acknowledgement and resumes the same interpreter when the thermal policy clears. If the rewrite does not acknowledge the hold within 15 seconds, Prepare interrupts it and retries the step after cooldown.
+- **Found on:** [Peanuts Prepare thermal recovery](https://github.com/igawa6/peanuts-native/commit/6f030f5).
+
+### A complete Switch 2 update is rejected against its Switch base
+
+- **Symptom:** Android desktop packing reports a program ID mismatch when a dump contains a Switch base and a complete Switch 2 update.
+- **Cause:** the packer chose the base profile before reading the selected update's own NPDM. The program and its add-on content have separate identities.
+- **Fix:** read the selected program before loading its profile. Accept the Switch 2 counterpart when the update provides both code and RomFS. Keep the existing DLC indices and reject unrelated programs or incomplete cross-edition updates. IoStore shader probing opens only the adjacent TOCs, and the Oodle worker discards failed streams and preserves its diagnostics.
+- **Found on:** Red Dead Redemption: Nintendo Switch 2 Edition upstream. The Android selection and upgrade DLC are covered with synthetic fixtures.

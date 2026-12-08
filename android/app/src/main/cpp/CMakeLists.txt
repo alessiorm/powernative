@@ -19,3 +19,7 @@ foreach(g ${games})
   target_link_options(nxlaunch_${g} PRIVATE -Wl,--no-undefined)
   target_link_libraries(nxlaunch_${g} PRIVATE nxhost_${g} android log)
 endforeach()
+
+add_library(nxpack_decoder SHARED nxpack_decoder.c)
+target_compile_options(nxpack_decoder PRIVATE -Wall -Wextra)
+target_link_libraries(nxpack_decoder PRIVATE dl)

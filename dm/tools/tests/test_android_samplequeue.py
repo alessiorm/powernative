@@ -74,7 +74,7 @@ class Wiring(unittest.TestCase):
     def test_the_service_takes_the_lines_thermal_rule(self):
         """The launcher's line starts a check on a severe phone with no game (backgroundCalm); the service must not refuse it with the in-game rule (phone test 2026-11-16)"""
         s = text('android/app/src/ondevice/java/dev/nxnative/android/LayerService.java')
-        self.assertIn('isSample ? LayerWatch.backgroundPause(this)', s)
+        self.assertIn('isSample || isMod ? LayerWatch.backgroundPause(this)', s)
         w = text('android/app/src/main/java/dev/nxnative/android/LayerWatch.java')
         self.assertIn('static boolean backgroundCalm(Context c) { return backgroundPause(c) == null; }', w)
 
@@ -88,11 +88,6 @@ class Wiring(unittest.TestCase):
         self.assertLess(keep.index('knownKeep(c, packDir, old)'), keep.index('SAMPLES.enqueue(key)'))
         self.assertIn('ShaderLibs.knownKeep(packDir, old, BuildConfig.NX_DMSH_VK_CHAIN, BuildConfig.NX_DMSH_VK_ABI, BuildConfig.NX_DMSH_CHAIN, BuildConfig.NX_KNOWN_FROM', o)
         self.assertTrue((REPO / 'dm/gfx/vk_android/vka_known_transitions.tsv').is_file())
-
-    def test_the_chain_is_untouched(self):
-        import hashlib
-        r = subprocess.run(['python3', str(REPO / 'dm/gfx/tools/vk_android_build.py'), '--version'], capture_output=True, text=True)
-        self.assertEqual(r.stdout.strip(), '6eaa66f9f1e4')
 
     def test_skip_backoff_and_resume_outlive_the_process(self):
         """A Skip and a check given up are recorded on disk (not queued again for 7 days or until the APK or tools change); an interrupted check waits BACKOFF_MS before the

@@ -170,7 +170,7 @@ def run(check, data, skip=(), alarm=False):
 
 def replay(harness, check, data):
     """One corpus input, strictly (known findings fail too): raises Finding"""
-    run(check, data, alarm=True)
+    run(check, data, alarm=hasattr(signal, 'SIGALRM'))
 
 
 # ---- the random engine: blind mutations of the seeds (no coverage), for machines without atheris
@@ -237,6 +237,8 @@ def main(harness, check, seeds):
         import resource
         resource.setrlimit(resource.RLIMIT_AS, (4 << 30, resource.getrlimit(resource.RLIMIT_AS)[1]))
     if engine == 'random':
+        if not hasattr(signal, 'SIGALRM'):
+            ap.error('the random engine requires POSIX per-input timeouts')
         return random_engine(check, pool, args.time, args.findings, skip, args.seed if args.seed is not None else time.time_ns())
     atheris = importlib.import_module('atheris')
     work = tempfile.mkdtemp(prefix=f'nxfuzz-{harness}-')   # libFuzzer adds the inputs it finds to its first corpus folder: a scratch copy, never the repository

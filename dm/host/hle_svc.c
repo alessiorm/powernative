@@ -53,7 +53,8 @@ int dm_guest_as_contains(uintptr_t a) { uintptr_t b = (uintptr_t)g_as; return g_
 void dm_guest_as_range(uintptr_t *base, size_t *size) { *base = (uintptr_t)g_as; *size = g_as ? g_reserve : 0; }   // (nvn_cmdshadow.h: the command memory mirror)
 
 // Guest RAM the graphics layer may back with GPU memory (dm/gfx/vk_android, placed Vulkan memory at the guest addresses): the regions whose pages are opened and given back here,
-// each page range before it is opened, and the give-back (1 = done there). No-ops on the Apple builds
+// each page range before it is opened, the give-back (1 = done there), and its end (ok: the fresh mapping is over the range): the layer closes the files it had mapped
+// there only then, so their last reference does not go with this thread's mmap (vka_mem.c fb_drop). No-ops on the Apple builds
 __attribute__((weak)) void dm_gfx_guest_region(void *base, size_t size, const char *name) { (void)base; (void)size; (void)name; }
 __attribute__((weak)) void dm_gfx_guest_open(void *lo, size_t n) { (void)lo; (void)n; }
 __attribute__((weak)) int dm_gfx_guest_release(uintptr_t lo, uintptr_t hi) { (void)lo; (void)hi; return 0; }
@@ -204,6 +205,7 @@ static int g_gf_n;
 static void guest_file_init(void) {}
 #endif
 
+__attribute__((weak)) void dm_gfx_guest_released(uintptr_t lo, uintptr_t hi, int ok) { (void)lo; (void)hi; (void)ok; }
 static void *alias_windows_thread(void *arg);
 static void *regions_thread(void *arg);
 static void mem_init_once(void) {
@@ -623,7 +625,7 @@ static void maps_red(const char *what, uintptr_t a, size_t n, int err) {
 // With the guest in files (DM_GUEST_FILE), an anonymous mapping over the range would turn it into anonymous memory, which phys_footprint charges again as soon as the game maps
 // it back, so the files' range only goes PROT_NONE: its pages stay file pages, out of the footprint, which the kernel writes out when it needs the room;
 // they keep their old bytes, so the call returns 0 and alias_initialize zeroes them when they are mapped again
-static int guest_release(uintptr_t lo, uintptr_t hi) {
+static int guest_give_back(uintptr_t lo, uintptr_t hi) {
     if (dm_gfx_guest_release(lo, hi)) return 1;
     if (g_gf_n) {
         if (mprotect((void *)lo, hi - lo, PROT_NONE)) die("guest_release mprotect %#lx+%#lx errno=%d", (unsigned long)lo, (unsigned long)(hi - lo), errno);
@@ -650,6 +652,7 @@ static void alias_zero(uint64_t p, uint64_t q) {
     if (g_gf_n) guest_zero(g_alias + (p << 12), (q - p) << 12);
     else memset(g_alias + (p << 12), 0, (q - p) << 12);
 }
+static int guest_release(uintptr_t lo, uintptr_t hi) { int ok = guest_give_back(lo, hi); dm_gfx_guest_released(lo, hi, ok); return ok; }
 // UnmapMemory moves a MapMemory's contents back to the source and leaves the destination (a thread's stack in the stack region) mapped, readable and resident: a game that
 // starts and ends threads kept every ended thread's stack in RAM (docs/reference/memory.md "Unmapped guest memory stays resident"). The whole host pages inside the range
 // go back to the kernel and read zero (Horizon makes the range inaccessible and a later MapMemory copies the source over the whole of it). The pages at its edges are left:

@@ -84,7 +84,7 @@ class Jvm(unittest.TestCase):
     def test_the_real_profiles_have_what_the_rest_assumes(self):
         self.assertEqual(profile_line(OOT).split('\t')[1:], ['', '21:9,4:3,10:9,1:1', ''])
         self.assertEqual(profile_line(POKOPIA).split('\t')[1:], ['43=4:3', 'screen', '43=main'])
-        self.assertEqual(profile_line(FE).split('\t')[1:], ['43=4:3,43=screen', '', '43=main'])
+        self.assertEqual(profile_line(FE).split('\t')[1:], ['43=4:3,43=screen,219=21:9', '', '43=main;219=main'])
 
     def test_games_with_camera_shapes(self):
         # Ocarina of Time, Donkey Kong Bananza, Mario Kart World, Mario Tennis Fever: aspect rows 21:9, 4:3, 10:9, 1:1 and no native variant. Screen shape follows any window shape
@@ -118,14 +118,21 @@ class Jvm(unittest.TestCase):
             self.assertEqual(self.hint(FE, w, 'MISSING'), ('SHIPPED', None), w + ': Screen shape is the variant, which the pack lacks')
             self.assertEqual(self.hint(FE, w, 'NONE'), ('SHIPPED', None), w)
         for state in STATES:
-            for w in ('16:9', '20:9', 'portrait locked', 'unknown'):
+            for w in ('16:9', 'unknown'):
                 self.assertEqual(self.hint(FE, w, state), ('SHIPPED', None), (w, state))
+        # variant 219 labelled 21:9: its own shape is native; any other window wider than 16:9 is Screen shape on it (GameActivity.settingsEnv, AspectHint.wideShape)
+        self.assertEqual(self.hint(FE, '21:9', 'READY'), ('NATIVE', '21:9'))
+        self.assertEqual(self.hint(FE, '21:9', 'MISSING'), ('NATIVE_SOON', '21:9'))
+        for w in ('20:9', 'portrait locked'):   # the landscape lock turns a portrait 9:20 window to 20:9
+            self.assertEqual(self.hint(FE, w, 'READY'), ('SCREEN', None), w)
+            for state in ('MISSING', 'NONE'):
+                self.assertEqual(self.hint(FE, w, state), ('SHIPPED', None), w + ' ' + state + ': Screen shape on a wide window is the 21:9 variant, which the pack lacks')
 
     def test_report(self):
         """The expected hint per game and window (state ready), for the log"""
         names = {OOT: 'Ocarina of Time', DKB: 'Donkey Kong Bananza', MKW: 'Mario Kart World', TENNIS: 'Mario Tennis Fever', FE: 'Fire Emblem', POKOPIA: 'Pokopia'}
         for g, n in names.items():
-            print(f'  {n:22}', ' '.join(f'{w}={self.hint(g, w)[0]}{"(" + self.hint(g, w)[1] + ")" if self.hint(g, w)[1] else ""}' for w in ('4:3', '3:2', '16:9', '20:9', '1:1')))
+            print(f'  {n:22}', ' '.join(f'{w}={self.hint(g, w)[0]}{"(" + self.hint(g, w)[1] + ")" if self.hint(g, w)[1] else ""}' for w in ('4:3', '3:2', '16:9', '20:9', '21:9', '1:1')))
 
 
 if __name__ == '__main__':

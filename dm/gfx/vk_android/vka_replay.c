@@ -86,7 +86,7 @@ static const char *head_get(const char *head, size_t n, const char *key, char *o
 // The live run's DM_* settings, so the replay takes the same paths; a setting given to the replayer wins. The app's own folders, input and watchdogs stay out
 static void apply_env(const char *head, size_t n) {
     static const char *const skip[] = {"DM_NVN_SHOT", "DM_NVN_TSV", "DM_KEYS", "DM_CTL", "DM_WINDOW", "DM_TEMP", "DM_SAVE", "DM_ROOT", "DM_ROMFS", "DM_AOC_DIR", "DM_WATCH",
-                                       "DM_VK_PCACHE", "DM_VK_SHLIB", "DM_BUILD_COMMIT", "DM_REC", "DM_OVERLAY", "DM_VK_FG", "DM_LSFG"};
+                                       "DM_VK_PCACHE", "DM_VK_SHLIB", "DM_BUILD_COMMIT", "DM_REC", "DM_OVERLAY", "DM_SECOND_SCREEN", "DM_VK_FG", "DM_LSFG"};
     for (size_t i = 0; i < n;) {
         const char *e = memchr(head + i, '\n', n - i); size_t ln = e ? (size_t)(e - head - i) : n - i;
         if (ln > 4 && !memcmp(head + i, "env\t", 4)) {
@@ -261,8 +261,10 @@ __attribute__((visibility("default"))) int nxhost_replay(int argc, char **argv) 
         pos += c.stored;
     }
     char *head = NULL; size_t hn = 0; const char *lay = NULL; size_t ln = 0; const char *stat = ""; size_t sn = 0;
+    int captured_origin = -1;
     for (size_t i = 0; i < rp_nch; i++) { if (rp_ch[i].c.tag == CAP_HEAD) { head = (char *)rp_ch[i].d; hn = rp_ch[i].c.raw; } else if (rp_ch[i].c.tag == CAP_LAYT) { lay = (const char *)rp_ch[i].d; ln = rp_ch[i].c.raw; }
-        else if (rp_ch[i].c.tag == CAP_STAT) { stat = (const char *)rp_ch[i].d; sn = rp_ch[i].c.raw; } }
+        else if (rp_ch[i].c.tag == CAP_STAT) { stat = (const char *)rp_ch[i].d; sn = rp_ch[i].c.raw; }
+        else if (rp_ch[i].c.tag == CAP_PORG && rp_ch[i].c.raw == 1) captured_origin = rp_ch[i].d[0] != 0; }
     if (!head || !lay) RFAIL("%s: no header", path);
     char title[64] = "", chain[64] = "?", commit[128] = "?", frame[32] = "?", build[64] = "?", backend[32] = "metal", v[1024];
     head_get(head, hn, "title", title, sizeof title); head_get(head, hn, "chain", chain, sizeof chain); head_get(head, hn, "commit", commit, sizeof commit);
@@ -292,7 +294,7 @@ __attribute__((visibility("default"))) int nxhost_replay(int argc, char **argv) 
     if (head_get(stat, sn, "depth_zero", v, sizeof v)) mtl_set_depth_zero(atoi(v));
     if (head_get(stat, sn, "nvn2", v, sizeof v)) vka_set_nvn2(atoi(v));   // the replayer loads no sdk module, so dm_sdk_ounce() cannot tell
     int qll = head_get(stat, sn, "queue_origin_ll", v, sizeof v) ? atoi(v) : 1;
-    if (flip < 0) flip = origin_ll;
+    if (flip < 0) flip = captured_origin < 0 ? origin_ll : captured_origin;
     // regions first, then the object tables, sized before any is filled
     uint32_t nsub = 0; const cap_pres *pres = NULL;
 #define GROW(n, idx) do { if ((idx) >= (n)) n = (idx) + 1; } while (0)

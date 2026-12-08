@@ -54,6 +54,44 @@ static Result write_save(const char *path, const char *s) {           // open ->
 static int mnt_find(const char *name) { for (int i = 0; i < g_nmnt; i++) if (!strcmp(g_mnt[i].name, name)) return 1; return 0; }
 static int read_fs(const char *path, char *out, size_t n) { uint64_t h; size_t got = 0; if (h_fs_OpenFile(&h, path, MODE_READ)) return 0; Result r = h_fs_ReadFile(&got, h, 0, out, n - 1); h_fs_CloseFile(h); out[got] = 0; return !r; }
 
+static void bcat_test(const char *root) {
+    char cache[1024], normal[1100], file[1200];
+    snprintf(cache, sizeof cache, "%s/bcat", root);
+    snprintf(normal, sizeof normal, "%s/normal", cache);
+    snprintf(file, sizeof file, "%s/gift.bin", normal);
+    setenv("DM_BCAT_DIR", cache, 1);
+    Result progress;
+    h_bcat_ProgCtor(&progress);
+    CHECK(h_bcat_Mount() != RES_OK && h_bcat_Sync(&progress) == RES_OK &&
+          h_bcat_ProgResult(&progress) == RES_BCAT_DENIED, "BCAT without a cache keeps the offline result");
+    mkdir(cache, 0755);
+    mkdir(normal, 0755);
+    put(file, "abc");
+    CHECK(h_bcat_Mount() == RES_OK && h_bcat_Sync(&progress) == RES_OK &&
+          h_bcat_ProgStatus(&progress) == 9 && h_bcat_ProgResult(&progress) == RES_OK, "BCAT sync sees the installed cache");
+    int n;
+    char name[1][BCAT_NAME_SIZE];
+    CHECK(h_bcat_Enumerate(&n, name, 1) == RES_OK && n == 1 && !strcmp(name[0], "normal"), "BCAT enumerates delivery directories");
+    DIR *dir;
+    bcat_entry entry;
+    h_bcat_DirCtor(&dir);
+    static const uint8_t md5[] = {0x90, 0x01, 0x50, 0x98, 0x3c, 0xd2, 0x4f, 0xb0, 0xd6, 0x96, 0x3f, 0x7d, 0x28, 0xe1, 0x7f, 0x72};
+    CHECK(h_bcat_DirOpen(&dir, "normal") == RES_OK && h_bcat_DirCount(&dir) == 1 &&
+          h_bcat_DirRead(&dir, &n, &entry, 1) == RES_OK && n == 1 &&
+          !strcmp(entry.name, "gift.bin") && entry.size == 3 && !memcmp(entry.digest, md5, sizeof md5),
+          "BCAT reads the file name, size and MD5 without the count advancing the directory");
+    h_bcat_DirDtor(&dir);
+    int fd;
+    char buf[4] = {0};
+    size_t read;
+    h_bcat_FileCtor(&fd);
+    CHECK(h_bcat_FileOpen(&fd, "normal/gift.bin") == RES_OK && h_bcat_FileSize(&fd) == 3 &&
+          h_bcat_FileRead(&fd, &read, 1, buf, sizeof buf) == RES_OK && read == 2 && !strcmp(buf, "bc"), "BCAT opens and reads a delivery file slice");
+    CHECK(h_bcat_FileOpen(&fd, "normal/../gift.bin") != RES_OK, "BCAT rejects paths outside a delivery directory");
+    h_bcat_FileDtor(&fd);
+    unsetenv("DM_BCAT_DIR");
+}
+
 // ---------- NUP container (nup_image.h, android/NUP.md) ----------
 // A .nup written here from SPEC.md's layout, independently of dm/tools/nup_pack.py: four packages (base, two updates, an add-on), raw, empty and
 // zstd files, and one extent shared by two files (dedup)
@@ -518,6 +556,7 @@ int main(void) {
     char root[1024], save[1100], work[1200], p[1200];
     const char *sp = getenv("TMPDIR"); snprintf(root, sizeof root, "%s/t_fs.XXXXXX", sp ? sp : "/private/tmp");
     if (!mkdtemp(root)) { perror("mkdtemp"); return 1; }
+    bcat_test(root);
     {   // cache storage mounts: <DM_TEMP>_cache<index>
         char temp[1100], c[1200]; snprintf(temp, sizeof temp, "%s/temp2", root); setenv("DM_TEMP", temp, 1);
         {   // one mount name for the cache storages in turn, unmounted in between (Taiko no Tatsujin: Rhythm Festival mounts index 1, unmounts, mounts index 2, all as "MyIndexCache")
@@ -602,6 +641,21 @@ int main(void) {
         memcpy(img, "DMROMFS1", 8); memcpy(img + 8, hd, sizeof hd); memcpy(img + 32, "helloxy", 7); memcpy(img + 39, e, sizeof e); memcpy(img + 39 + sizeof e, "dataabc", 7);
         char ip[1100]; snprintf(ip, sizeof ip, "%s/rom.img", root); FILE *f = fopen(ip, "wb"); fwrite(img, 1, sizeof img, f); fclose(f);
         setenv("DM_ROMFS", ip, 1); unsetenv("DM_ROMFS_OVERLAY"); CHECK(h_fs_MountRom("rom", NULL, 0) == RES_OK, "mount the image");
+        {   // DM_FSLOG names a file read from the image by the path it was opened with (it printed "?"), and starts at the first open even when that is an image entry
+            char lp[1100], line[256]; snprintf(lp, sizeof lp, "%s/fslog.tsv", root);
+            if (g_fslog) fclose(g_fslog);
+            g_fslog = NULL; g_fslog_once = (pthread_once_t)PTHREAD_ONCE_INIT; setenv("DM_FSLOG", lp, 1);
+            CHECK(read_fs("rom:/data/c", got, sizeof got) && read_fs("rom:/data/a", got, sizeof got) && read_fs("rom:\\data\\c", got, sizeof got), "three image reads with DM_FSLOG");
+            if (g_fslog) fclose(g_fslog);
+            g_fslog = NULL; unsetenv("DM_FSLOG");
+            const char *want[] = {"\trom:/data/c\t0\t2\t", "\trom:/data/a\t0\t5\t", "\trom:\\data\\c\t0\t2\t"}; int lines = 0, ok = 1;
+            FILE *lf = fopen(lp, "r");
+            while (lf && fgets(line, sizeof line, lf)) { ok &= lines < 3 && strstr(line, want[lines]) != NULL; lines++; }
+            if (lf) fclose(lf);
+            CHECK(lf && lines == 3 && ok, "the log has the three reads, each under the path it was opened by (%d lines)", lines);
+            for (uint64_t k = 0; g_imgpath[0] && k < g_mnt[0].img->n; k++) free(g_imgpath[0][k]);
+            free(g_imgpath[0]); g_imgpath[0] = NULL;   // the tests reuse mount slot 0 for other images
+        }
         CHECK(read_fs("rom:/data/a", got, sizeof got) && !strcmp(got, "hello"), "reads a file"); CHECK(read_fs("rom:/data/../data/c", got, sizeof got) && !strcmp(got, "xy"), "reads the next file, through ..");
         uint64_t h; size_t n = 0; int64_t sz = 0; char b[16] = {0};
         CHECK(h_fs_OpenFile(&h, "rom:/data/a", MODE_READ) == RES_OK && h_fs_ReadFile(&n, h, 3, b, 10) == RES_OK && n == 2 && !memcmp(b, "lo", 2), "a read stops at the end of the file (got %zu)", n);
@@ -804,6 +858,22 @@ int main(void) {
         CHECK(h_fs_MountSave("save", NULL) == RES_OK && g_mnt[0].ro && g_nfail == nf1 + 1, "clonefile ENOTSUP: the committed save mounts read-only and the front end is told once");
         CHECK(read_fs("save:/a", got, sizeof got) && !strcmp(got, "ok3"), "the committed save still reads (a = %s)", got);
         CHECK(write_save("save:/a", "lost") != RES_OK, "a write is refused");
+        {   // Repeated writes to a read-only mount keep failing, while their log lines are capped at 8 + 1 suppression notice
+            char logp[1200], line[1024]; snprintf(logp, sizeof logp, "%s/ro_log.txt", root);
+            int saved_err = dup(STDERR_FILENO), logfd = open(logp, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+            int all_fail = 1, nlines = 0, nsup = 0;
+            atomic_store(&g_ro_write_logs, 0);
+            fflush(stderr); dup2(logfd, STDERR_FILENO); close(logfd);
+            for (int k = 0; k < 20; k++) if (write_save("save:/a", "lost") != RES_FAIL) all_fail = 0;
+            fflush(stderr); dup2(saved_err, STDERR_FILENO); close(saved_err);
+            FILE *lf = fopen(logp, "r");
+            while (lf && fgets(line, sizeof line, lf)) {
+                if (strstr(line, "fs write to a read-only mount:")) nlines++;
+                if (strstr(line, "(suppressing further messages)")) nsup++;
+            }
+            if (lf) fclose(lf);
+            CHECK(all_fail && nlines == 9 && nsup == 1, "20 read-only writes all fail and emit 8 lines + 1 suppression notice (got %d lines, %d notice)", nlines, nsup);
+        }
         snprintf(p, sizeof p, "%s/a", save); CHECK(same(p, "ok3"), "committed a is still ok3");
         g_clone_enotsup = 0; g_nmnt = 0;
         CHECK(h_fs_MountSave("save", NULL) == RES_OK && !g_mnt[0].ro, "with cloning back, the save mounts writable");
@@ -877,12 +947,12 @@ int main(void) {
         g_nmnt = 0;
     }
 
-    printf("⑨ Unmount: a no-op with one user; with more, a save's entry is freed and the next save mount takes it\n");
+    printf("⑨ Unmount: a save entry is released and the next mount takes it\n");
     {   extern int g_test_users; g_nmnt = 0;
         CHECK(h_fs_MountSave("save", NULL) == RES_OK && write_save("save:/a", "keep") == RES_OK, "one user: mount, write a=keep without committing");
+        CHECK(h_fs_Commit("save") == RES_OK, "commit a=keep before releasing the name");
         h_fs_Unmount("save");
-        CHECK(g_nmnt == 1 && !strcmp(g_mnt[0].name, "save") && read_fs("save:/a", got, sizeof got) && !strcmp(got, "keep"), "one user: Unmount leaves the mount and its uncommitted write (a = %s)", got);
-        CHECK(h_fs_Commit("save") == RES_OK, "commit a=keep");
+        CHECK(!h_fs_IsMounted("save") && h_fs_MountSave("save", NULL) == RES_OK, "one user: Unmount releases the name and it can be mounted again");
         g_test_users = 2; int i = 0;
         for (; i < MAX_MOUNT + 8; i++) { h_fs_Unmount("save"); if (h_fs_MountSave("save", NULL) != RES_OK) break; }
         CHECK(i == MAX_MOUNT + 8 && g_nmnt == 1 && g_mnt[0].txn_root == 0, "two users: %d Unmount + mount cycles keep one entry (table holds %d)", MAX_MOUNT + 8, g_nmnt);
@@ -902,7 +972,7 @@ int main(void) {
         h_fs_Unmount("cache"); CHECK(1, "Unmount with no SDK in the process is a no-op");
         t_guest_sym = sdk_sym; g_sdk_cache_mounted = 1;
         h_fs_Unmount("save");
-        CHECK(!g_sdk_asked && !g_sdk_unmounts && h_fs_IsMounted("save"), "a host mount stays and the SDK is not asked");
+        CHECK(!g_sdk_asked && !g_sdk_unmounts && !host_mounted("save"), "a host save is unmounted without asking the SDK");
         h_fs_Unmount("nowhere");
         CHECK(g_sdk_asked == 1 && !g_sdk_unmounts, "a name in neither table is a no-op (the SDK's Unmount would abort on it)");
         h_fs_Unmount(NULL);
@@ -914,6 +984,7 @@ int main(void) {
         g_sdk_cache_mounted = 1; g_sdk_no_is_mounted = 1; h_fs_Unmount("cache");
         CHECK(g_sdk_unmounts == 1 && g_sdk_cache_mounted, "an SDK without an IsMounted symbol: no blind Unmount");
         t_guest_sym = NULL;
+        CHECK(h_fs_MountSave("save", NULL) == RES_OK, "the host can mount the save again under the released name");
     }
 
     printf("⑩ repeated save commit failures are deduplicated per path with a count\n");

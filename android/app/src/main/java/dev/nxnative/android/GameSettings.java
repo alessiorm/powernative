@@ -169,7 +169,8 @@ final class GameSettings {
         one.addView(row.view);
     }
 
-    /** The shader row's choices: the Shaders while playing switch, Build all (a dump or .nup the phone can prepare) and Import a library */
+    /** The shader row's choices: the Shaders while playing switch, Build all (a dump or .nup the phone can prepare) and Import a library. A list only, with no message:
+     * an AlertDialog with a message shows the message in place of the items */
     private static void shadersDialog(MainActivity a, Game g, boolean dump, Runnable again) {
         boolean on = Prefs.layerBuild(a, g.titleId);
         Profile prof = Profile.of(g.titleId);
@@ -177,7 +178,7 @@ final class GameSettings {
         items.add(on ? Tx.s(R.string.game_shaders_while_playing_on_turn) : Tx.s(R.string.game_shaders_while_playing_off_turn));
         if (dump) items.add(PrepareText.buildAllLabel(ShaderLibs.minutes(prof != null ? prof.shaderTotal : 0)));
         items.add(Tx.s(R.string.game_import_a_library));
-        new PadFocus.Builder(a).setTitle(Tx.s(R.string.game_shaders)).setMessage(on ? Tx.s(R.string.game_shaders_the_game_lacks_are) : Tx.s(R.string.game_off_a_game_without_a))
+        new PadFocus.Builder(a).setTitle(Tx.s(R.string.game_shaders))
                 .setItems(items.toArray(new String[0]), (d, w) -> {
                     if (w == 0) { Prefs.layerBuild(a, g.titleId, !on); again.run(); }
                     else if (dump && w == 1) a.prepareShaders(g);
@@ -442,7 +443,7 @@ final class GameSettings {
             speed.add(track(recRows, Recommend.DRS, new Ui.Setting(a, "📏", Tx.s(R.string.common_dynamic_resolution), v -> drs(a, g, again)).value(drsValue(Prefs.drs(a, id))).chevron(a)));
         // The ADPF reports against the game's shortest period with any GPU clock floor (DM_VK_ADPF_SPAN_ANY): fixes a game stuck at a low frame rate after a menu on a phone whose
         // system caps the GPU from those reports, at the cost of a higher GPU clock in menus (heat), so off unless the player turns it on or the profile recommends it. On a
-        // host-DCVS Adreno with the KGSL floor it is also the floor itself (vka_dev.c floor_def)
+        // host-DCVS Adreno with the KGSL floor it is the floor itself instead, without those reports (vka_dev.c floor_def, vka_perf.c span_pct)
         speed.add(track(recRows, Recommend.KEEP_GPU, new Ui.Setting(a, "🌡️", Tx.s(R.string.game_keep_gpu_clock_up), null).toggle(a, Prefs.keepGpuUp(a, id), (b, on) -> { Prefs.keepGpuUp(a, id, on); refresh[0].run(); })
                 .says(Tx.s(R.string.game_keep_gpu_clock_up_on), Tx.s(R.string.game_keep_gpu_clock_up_off))));
         speed.add(track(recRows, Recommend.DRIVER, new Ui.Setting(a, "🎮", Tx.s(R.string.common_gpu_driver), v -> driver(a, g, again)).value(driverShort(a, id)).chevron(a)));
@@ -656,7 +657,7 @@ final class GameSettings {
         }
         outer.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(a, 48)));
         boolean ownCover = Covers.show(tile, g);   // the player's own cover wins over the game's icon
-        GameMeta.loadControl(new File(g.gameDir), Edition.tag(a, g), () -> Edition.control(a, g), m -> {
+        GameMeta.load(a, g, m -> {
             if (m.icon != null && !ownCover) Ui.tileIcon(tile, m.icon);
             String l = m.line();
             if (l != null) { meta.setText(l); meta.setVisibility(View.VISIBLE); }
@@ -1316,7 +1317,7 @@ final class GameSettings {
             // the game build has no such variant; Screen shape counts too when the variant is all it has (no host camera follows the shape: Fire Emblem Fortune's Weave), as at the start (GameActivity.settingsEnv)
             boolean none = v != null && (!ScreenShape.CHOICE.equals(as.get(k)) || prof.cameraAspects.isEmpty()) && VariantState.of(pack(g), v, prof.variantModules(v)) == VariantState.State.NONE;
             // short labels, one line each, the same words as the row's value (aspectLabel): a game that lays out tall shapes only says 16:9 is its limit
-            labels[k + 1] = (ScreenShape.CHOICE.equals(as.get(k)) ? Tx.s(AspectHint.tallOnly(prof) && !none ? R.string.game_aspect_screen_tall : R.string.game_aspect_screen_name)
+            labels[k + 1] = (ScreenShape.CHOICE.equals(as.get(k)) ? Tx.s(AspectHint.tallOnly(prof) && prof.wideVariant() == null && !none ? R.string.game_aspect_screen_tall : R.string.game_aspect_screen_name)
                     : as.get(k) + (none ? "" : v != null ? Tx.s(R.string.game_aspect_native) : Tx.s(R.string.game_aspect_3d_view))) + (none ? Tx.s(R.string.game_aspect_native_none) : "");
             if (hint.kind != AspectHint.Kind.NATIVE_SOON && as.get(k).equals(hint.choice())) labels[k + 1] += Tx.s(R.string.game_aspect_best_here);
         }

@@ -77,9 +77,14 @@ static inline void vkpace_reset(vkpace *p, uint64_t now, uint64_t f, uint64_t dr
 }
 // The share of the game's shortest period the ADPF reports aim at (vka_perf.c span_pct; 0 = the old reports, the present period against itself with the GPU time): set, the
 // DM_VK_ADPF_SPAN value (-1 unset) wins, clamped to 0..100; unset, 100 when the performance hint session is the GPU clock floor (floor_adpf), or with any_floor
-// (DM_VK_ADPF_SPAN_ANY=1, opt-in: more heat in menus) when any floor is on (floor_on: the queue hint, KGSL or ADPF), else 0
-static inline int vkpace_span_pct(int set, int any_floor, int floor_on, int floor_adpf) {
-    int p = set >= 0 ? set : (any_floor ? floor_on : floor_adpf) ? 100 : 0;
+// (DM_VK_ADPF_SPAN_ANY=1, Keep GPU clock up, opt-in: more heat in menus) when a floor is on (floor_on: the queue hint, KGSL or ADPF) that is not the KGSL constraint on a
+// host-DCVS kernel (floor_host): there the switch is the floor itself (vka_dev.c floor_def), and the span reports as well slowed the CPU side of a game near its period; else 0
+static inline int vkpace_span_pct(int set, int any_floor, int floor_on, int floor_adpf, int floor_host) {
+    int p = set >= 0 ? set : (any_floor ? floor_on && !floor_host : floor_adpf) ? 100 : 0;
     return p <= 0 ? 0 : p > 100 ? 100 : p;
 }
+// The GPU clock floor when DM_VK_GPU_FLOOR is unset (vka_dev.c floor_def): 100, but 0 (the driver's governor) where the floor is the KGSL constraint on a host-DCVS kernel
+// (floor_host: "highest" only, so any floor there is the highest clock the system allows) unless Keep GPU clock up is on (any_floor: DM_VK_ADPF_SPAN_ANY=1). With
+// vkpace_span_pct that switch is the floor there and the span reports where the floor is on already
+static inline int vkpace_floor_def(int floor_host, int any_floor) { return floor_host && !any_floor ? 0 : 100; }
 #endif

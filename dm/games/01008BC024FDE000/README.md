@@ -57,3 +57,7 @@ General host changes first needed here; each applies to every game:
 ## Open
 
 - 04 and `game.tsv` say the start-up code sets the render size to 1280x720 through the setter `main+0x389e90`; 05 describes the same setter as one "its start-up code calls with 0". Not reconciled.
+
+## Additional registered builds
+
+Registered 1.0.4 using the public Peanuts profile. The profile includes the corresponding public Peanuts shader tables. The added builds await Banana Native Android playback checks. [Source profile](https://github.com/igawa6/peanuts-native/blob/eb40bc6/dm/games/01008BC024FDE000/game.tsv)

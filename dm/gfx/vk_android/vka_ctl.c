@@ -5,6 +5,7 @@
 //                     switches read at use), then bumps vka_env_gen: every VKA_ENV call site reads its switch again on its next call. "env KEY=" clears an override
 //                     (the switch reads as unset). Switches that need a restart are named in the log line (g_restart)
 //   "capture <n>"     the next n frames, one log line each: draws, skipped draws, render passes, full barriers, clears / copies, submissions, recording ms, GPU ms
+//   "framecapture <path>"   the next frame written to a capture file for nxreplay, as DM_NVN_CAPTURE (vka_capture.c; once a run)
 //   "screenshot [p]"  the next presented game frame (the window texture, before the present's scaling) as a PNG, by default ctl-shot-<frame>.png beside the control file
 //   "nvncap"          with DM_NVN_CAPTURE=@<far>:1:<path> from launch: the next frame is captured (vka_capture_trigger)
 //   "stats"           log lines now: the last 60 frames' averages, the frame rate, placed memory, pipelines, the switches set live, and the images by content and by why they stay
@@ -64,7 +65,7 @@ double vka_env_slow(vka_envc *c, const char *key, double def) {
 static const char *const g_restart[] = {"DM_VK_VALIDATE", "DM_VK_HOSTMEM", "DM_VK_OBJCOUNT", "DM_VK_DRIVER", "DM_VK_HOOKDIR", "DM_VK_PLACED", "DM_VK_PREFAULT", "DM_VK_PCACHE", "DM_VK_HOST_FPCR", "DM_VK_GUEST_FPCR", "DM_VK_SHLIB", "DM_VK_SHLIB_CHECK", "DM_VK_GS_CLAIM", "DM_VK_GS_FILL", "DM_VK_SUBGROUP_PIN", "DM_VK_GPL", "DM_VK_MESH", "DM_VK_SUBGROUP_GS", "DM_VK_SHUFFLE_LDS", "DM_VK_ONE_LANE", "DM_VK_ONE_LANE_BASE", "DM_VK_ADPF", "DM_VK_ADPF_PIPELINE", "DM_VK_NANSCAN",
                                         "DM_VK_NANSCAN_STEP", "DM_VK_NANSCAN_DRAWS", "DM_VK_NANSCAN_SERIAL", "DM_VK_NANSCAN_FS", "DM_VK_WORKER",
                                         "DM_VK_WORKER_FRAMES", "DM_VK_TEST_HANG", "DM_LSFG_DLL", "DM_FPS", "NXHOST_VK_SELFTEST", "DM_CTL", "DM_VK_PREWARM", "DM_VK_PREWARM_MAX", "DM_VK_PREWARM_FILE", "DM_VK_PREWARM_ORDER", "DM_VK_PREWARM_HEAVY_LANES", "DM_VK_LC_GLOBAL",
-                                        "DM_VK_PSO_ASYNC", "DM_VK_SPV_OVERRIDE", "DM_VK_FS_SEES_VS", "DM_VK_TL_HOST", "DM_SPV_GMCACHE", "DM_SPV_FSUM", "DM_SPV_GMPAGE", "DM_VK_UNIFIED_LAYOUTS", NULL};
+                                        "DM_VK_PSO_ASYNC", "DM_VK_SPV_OVERRIDE", "DM_VK_FS_SEES_VS", "DM_VK_TL_HOST", "DM_SPV_GMCACHE", "DM_SPV_FSUM", "DM_SPV_GMPAGE", "DM_VK_UNIFIED_LAYOUTS", "DM_VK_VRS", "DM_VK_HALF_BCAST", "DM_VK_XFB", "DM_VK_KGSL_PERF", NULL};   // (merge 09.12.: upstream's restart switches added; upstream's g_live table stays out, as in 83b87b38: every other switch is live)
 static int in(const char *const *t, const char *k) { for (; *t; t++) if (!strcmp(*t, k)) return 1; return 0; }
 
 void dm_gfx_ctl_env(const char *key, const char *val) {   // the control thread
@@ -108,7 +109,7 @@ void vka_ctl_sub(void) {   // mtl_sub_begin: the submit lock is held, no submiss
 }
 
 // ---------- Frame statistics: capture and stats ----------
-extern uint64_t vka_n_rp, vka_n_bar;   // vka_draw.c, vka_tex.c
+extern uint64_t vka_n_rp, vka_n_bar, vka_n_sbar;   // vka_draw.c, vka_tex.c
 void vka_exec_counts(uint64_t *ops, uint64_t *subs, uint64_t *rec_ns);   // vka_exec.c
 double mtl_gpu_ms(uint64_t f);
 enum { NREC = 128 };
@@ -117,7 +118,7 @@ static frec g_rec[NREC];
 static _Atomic long g_capture; static uint64_t g_cap_from, g_cap_to; static _Atomic int g_stats;
 static void snap(frec *r, uint64_t f) {
     r->frame = f; r->t = now_ns(); uint64_t pipes; vka_draw_stats(&r->draws, &r->skipped, &r->disp, &pipes);
-    r->rp = vka_n_rp; r->bar = vka_n_bar; vka_exec_counts(&r->ops, &r->subs, &r->rec_ns);
+    r->rp = vka_n_rp; r->bar = vka_n_bar + vka_n_sbar; vka_exec_counts(&r->ops, &r->subs, &r->rec_ns);
 }
 static void cap_line(uint64_t f) {   // frame f, once its GPU time is in (8 frames on)
     const frec *a = &g_rec[f % NREC], *b = &g_rec[(f + 1) % NREC];
@@ -381,6 +382,10 @@ int dm_gfx_ctl(const char *line) {   // the control thread (hle_hid.c ctl_main):
         long n = line[7] ? atol(line + 8) : 60; if (n <= 0) n = 60; if (n > NREC - 16) n = NREC - 16;
         if (g_cap_from) { VLOG("ctl: capture: one is running (frames %llu-%llu)", (unsigned long long)g_cap_from, (unsigned long long)(g_cap_to - 1)); return 1; }
         atomic_store(&g_capture, n); VLOG("ctl: capture of the next %ld frames queued", n); return 1;
+    }
+    if (!strncmp(line, "framecapture ", 13)) {   // the next frame captured into the path (vka_capture.c vka_capture_arm; replayed by nxreplay)
+        int vka_capture_arm(const char *path); const char *p = line + 13; while (*p == ' ') p++;
+        if (!vka_capture_arm(p)) VLOG("ctl: framecapture: one was asked already this run, or no path"); return 1;
     }
     if (!strncmp(line, "screenshot", 10) && (!line[10] || line[10] == ' ')) {
         const char *p = line[10] ? line + 11 : ""; while (*p == ' ') p++;

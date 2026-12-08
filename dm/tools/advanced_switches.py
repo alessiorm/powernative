@@ -54,7 +54,7 @@ AREA_RULES = (   # first match wins, for a seeded row of class switch or player
 def read_env():
     """{name: (class, meaning)} from docs/env_switches.tsv"""
     out = {}
-    for l in ENV.read_text().split('\n')[1:]:
+    for l in ENV.read_text(encoding='utf-8').split('\n')[1:]:
         f = l.split('\t')
         if len(f) == 3 and f[0]: out[f[0]] = (f[1], f[2])
     return out
@@ -78,7 +78,7 @@ def load():
     rows = []
     if TABLE.exists():
         header = False
-        for l in TABLE.read_text().split('\n'):
+        for l in TABLE.read_text(encoding='utf-8').split('\n'):
             if not l or l.startswith('#'): continue
             f = l.split('\t')
             if not header: header = True; continue
@@ -101,7 +101,7 @@ def profile_keys():
     keys, ids = set(), set()
     for p in (REPO / 'dm/games').glob('*/game.tsv'):
         ids.add(p.parent.name)
-        for l in p.read_text().split('\n'):
+        for l in p.read_text(encoding='utf-8').split('\n'):
             if l and not l.startswith('#'): keys.add(l.split('\t')[0])
     return keys, ids
 
@@ -127,7 +127,7 @@ def java_strings():
     strings = _xml_strings()
     out = []
     for p in (REPO / 'android/app/src/main/java').rglob('*.java'):
-        src = p.read_text(errors='replace')
+        src = p.read_text(encoding='utf-8', errors='replace')
         if strings:
             src = re.sub(r'Tx\.s\((?:dev\.nxnative\.android\.)?R\.string\.(\w+)\)', lambda m: '"' + strings.get(m.group(1), m.group(1)) + '"', src)
             src = re.sub(r'Tx\.s\((?:dev\.nxnative\.android\.)?R\.string\.(\w+),', lambda m: 'Tx.s("' + strings.get(m.group(1), m.group(1)) + '",', src)
@@ -210,9 +210,9 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['--check']:
         keys, ids = profile_keys()
         wp = REPO / 'wiki/Settings-Advanced.md'
-        bad = problems(load(), env, keys, ids, java_strings(), wp.read_text() if wp.exists() else '')
-        if not TABLE.exists() or TABLE.read_text() != text(load()): bad.append('docs/advanced_settings.tsv is not in the canonical form (run dm/tools/advanced_switches.py)')
+        bad = problems(load(), env, keys, ids, java_strings(), wp.read_text(encoding='utf-8') if wp.exists() else '')
+        if not TABLE.exists() or TABLE.read_bytes() != text(load()).encode('utf-8'): bad.append('docs/advanced_settings.tsv is not in the canonical form (run dm/tools/advanced_switches.py)')
         print('\n'.join(bad))
         sys.exit(1 if bad else 0)
-    TABLE.write_text(text(rows))
+    TABLE.write_bytes(text(rows).encode('utf-8'))
     print(f'{TABLE.relative_to(REPO)}: {len(rows)} rows, ' + ', '.join(f'{t} {sum(1 for r in rows if r["tier"] == t)}' for t in TIERS))

@@ -8,6 +8,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <limits.h>
+#if PLAT_ANDROID
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#endif
 #include "hle.h"
 #if PLAT_IOS
 #include <mach/mach.h>
@@ -50,10 +54,10 @@ static void parse_dynamic(module_t *m) {
     build_symhash(m);
 }
 
-static void *module_sym_linear(module_t *m, const char *name) {
+static const Elf64_Sym *module_sym_linear(module_t *m, const char *name) {
     for (unsigned i = 1; i < m->nsym; i++) {
         const Elf64_Sym *s = &m->symtab[i];
-        if (s->st_shndx && !strcmp(m->strtab + s->st_name, name)) return m->base + s->st_value;
+        if (s->st_shndx && !strcmp(m->strtab + s->st_name, name)) return s;
     }
     return NULL;
 }
@@ -73,18 +77,29 @@ static void build_symhash(module_t *m) {
     }
 }
 static unsigned long g_symchk_n, g_symchk_bad;
-void *module_sym(module_t *m, const char *name) {
-    unsigned long nq; (void)nq;
+static const Elf64_Sym *module_find_sym(module_t *m, const char *name) {
     if (!m->symh) return module_sym_linear(m, name);
-    void *r = NULL;
+    const Elf64_Sym *r = NULL;
     for (unsigned j = sym_hash(name) & m->symh_mask; m->symh[j]; j = (j + 1) & m->symh_mask) {
         const Elf64_Sym *s = &m->symtab[m->symh[j]];
-        if (!strcmp(m->strtab + s->st_name, name)) { r = m->base + s->st_value; break; }
+        if (!strcmp(m->strtab + s->st_name, name)) { r = s; break; }
     }
     static int chk = -1; if (chk < 0) chk = getenv("DM_SYMCHECK") != NULL;
-    if (chk) { void *l = module_sym_linear(m, name); g_symchk_n++; nq = g_symchk_n;
-               if (l != r) { g_symchk_bad++; LOG("[RED] DM_SYMCHECK: %s in %s hash %p ≠ linear %p", name, m->name, r, l); } }
+    if (chk) { const Elf64_Sym *l = module_sym_linear(m, name); g_symchk_n++;
+               if (l != r) { g_symchk_bad++; LOG("[RED] DM_SYMCHECK: %s in %s hash %p ≠ linear %p", name, m->name, (const void *)r, (const void *)l); } }
     return r;
+}
+void *module_sym(module_t *m, const char *name) {
+    const Elf64_Sym *s = module_find_sym(m, name);
+    return s ? m->base + s->st_value : NULL;
+}
+static const Elf64_Sym *module_find_export(module_t *m, const char *name) {
+    const Elf64_Sym *s = module_find_sym(m, name);
+    if (!s || ELF64_ST_BIND(s->st_info) != STB_LOCAL) return s;
+    // The general index keeps the first definition. A local definition with the same name cannot hide a later export.
+    for (s++; s < m->symtab + m->nsym; s++)
+        if (s->st_shndx && ELF64_ST_BIND(s->st_info) != STB_LOCAL && !strcmp(m->strtab + s->st_name, name)) return s;
+    return NULL;
 }
 static void *loaded_sym(const char *name) {   // caller holds g_modules_mu, or is doing startup relocation before guest threads run
     for (int i = 0; i < g_nloaded; i++) { void *p = module_sym(g_loaded[i], name); if (p) return p; }
@@ -93,6 +108,21 @@ static void *loaded_sym(const char *name) {   // caller holds g_modules_mu, or i
 void *guest_sym(const char *name) {
     pthread_rwlock_rdlock(&g_modules_mu); void *p = loaded_sym(name); pthread_rwlock_unlock(&g_modules_mu);
     return p;
+}
+void *guest_next_sym(const void *caller, const char *name) {
+    void *symbol = NULL;
+    pthread_rwlock_rdlock(&g_modules_mu);
+    module_t *from = module_of(caller);
+    int i = 0;
+    while (i < g_nloaded && g_loaded[i] != from) i++;
+    // Horizon walks auto-loaded modules followed by manually loaded ones, starting after the caller's module.
+    for (int next = i + 1; next < g_nloaded; next++) {
+        module_t *m = g_loaded[next];
+        const Elf64_Sym *s = module_find_export(m, name);
+        if (s) { symbol = m->base + s->st_value; break; }
+    }
+    pthread_rwlock_unlock(&g_modules_mu);
+    return symbol;
 }
 void *guest_module_sym(uintptr_t base, const char *name) {
     void *symbol = NULL;
@@ -125,35 +155,58 @@ int dm_game_imports(const char *prefix) {
     return 0;
 }
 
-// SDK major version, from the version string the SDK's libraries keep in the sdk module's read-only data ("NintendoSDK_nnSdk-10_4_0"; SDK 12 spells it NintendoSdk_;
+// Modules that may hold Nintendo's SDK: sdk first, then subsdk0, subsdk1, ... in numerical order.
+// Most games ship an sdk module; some (such as 30XX) ship only subsdk modules with the SDK in subsdk0.
+static int subsdk_index(const char *name) {
+    if (strncmp(name, "subsdk", 6) || !name[6]) return -1;
+    for (const char *p = name + 6; *p; p++) if (*p < '0' || *p > '9') return -1;
+    return atoi(name + 6);
+}
+int dm_sdk_modules(module_t **out, int max) {
+    int n = 0;
+    for (int i = 0; i < g_nmod && n < max; i++) if (!strcmp(g_mod[i].name, "sdk")) out[n++] = &g_mod[i];
+    int first_sub = n;
+    for (int i = 0; i < g_nmod && n < max; i++) {
+        int idx = subsdk_index(g_mod[i].name);
+        if (idx < 0) continue;
+        int pos = n++;
+        while (pos > first_sub && subsdk_index(out[pos - 1]->name) > idx) { out[pos] = out[pos - 1]; pos--; }
+        out[pos] = &g_mod[i];
+    }
+    return n;
+}
+
+// SDK major version, from the version string the SDK's libraries keep in the SDK modules' read-only data ("NintendoSDK_nnSdk-10_4_0"; SDK 12 spells it NintendoSdk_;
 // Switch 2 SDKs name a variant first: "NintendoSdk_nnSdk-Generic_20_5_19", Donkey Kong Bananza).
-// Behaviour that follows the SDK version is decided by it (the NVN API version, the shared-font layout), not by the game profile. 0 = no sdk module or no version string
+// Behaviour that follows the SDK version is decided by it (the NVN API version, the shared-font layout), not by the game profile. 0 = no SDK module or no version string
 int dm_sdk_major(void) {
     static int major = -1;
     if (major >= 0) return major;
     major = 0;
-    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "sdk")) {
-        const char *b = (const char *)g_mod[i].base + g_mod[i].ro_off, *e = (const char *)g_mod[i].base + g_mod[i].key_page_off;   // read-only data, data and bss
+    module_t *ms[16]; int nms = dm_sdk_modules(ms, 16);
+    for (int i = 0; i < nms && !major; i++) {
+        const char *b = (const char *)ms[i]->base + ms[i]->ro_off, *e = (const char *)ms[i]->base + ms[i]->key_page_off;   // read-only data, data and bss
         for (const char *p = b; (p = memmem(p, (size_t)(e - p), "_nnSdk-", 7)); p += 7) {
             if (p - b < 11 || strncasecmp(p - 11, "NintendoSDK", 11)) continue;
             const char *v = p + 7;
             while (v < e && ((*v >= 'A' && *v <= 'Z') || (*v >= 'a' && *v <= 'z'))) v++;   // a variant name ("Generic") and its '_'
             if (v > p + 7 && v < e && *v == '_') v++;
-            if (v < e && *v >= '0' && *v <= '9') { major = atoi(v); LOG("sdk: NintendoSDK nnSdk-%.20s (major %d)", p + 7, major); break; }
+            if (v < e && *v >= '0' && *v <= '9') { major = atoi(v); LOG("sdk: NintendoSDK nnSdk-%.20s (major %d, in %s)", p + 7, major, ms[i]->name); break; }
         }
     }
-    if (!major) LOG("[RED] sdk: no SDK version string in the sdk module; SDK-dependent behaviour takes the newer SDKs' side");
+    if (!major) LOG("[RED] sdk: no SDK version string in the SDK modules; SDK-dependent behaviour takes the newer SDKs' side");
     return major;
 }
 
-// Whether the sdk module was built for the Switch 2 ("Ounce"): its file system access log line names the build spec ("FS_ACCESS: { sdk_version: 20.5.19, spec: Ounce }";
+// Whether an SDK module was built for the Switch 2 ("Ounce"): its file system access log line names the build spec ("FS_ACCESS: { sdk_version: 20.5.19, spec: Ounce }";
 // Switch 1 SDKs say "spec: NX"). The Switch 2's NVN (NVN2) reports another API version (hle_nvn.c nvn_api)
 int dm_sdk_ounce(void) {
     static int ounce = -1;
     if (ounce >= 0) return ounce;
     ounce = 0;
-    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "sdk")) {
-        const char *b = (const char *)g_mod[i].base + g_mod[i].ro_off, *e = (const char *)g_mod[i].base + g_mod[i].key_page_off;
+    module_t *ms[16]; int nms = dm_sdk_modules(ms, 16);
+    for (int i = 0; i < nms && !ounce; i++) {
+        const char *b = (const char *)ms[i]->base + ms[i]->ro_off, *e = (const char *)ms[i]->base + ms[i]->key_page_off;
         if (memmem(b, (size_t)(e - b), "spec: Ounce", 11)) ounce = 1;
     }
     if (ounce) LOG("sdk: built for the Switch 2 (spec: Ounce)");
@@ -163,8 +216,9 @@ int dm_sdk_ounce(void) {
 // NVN 53's device-info switch in SDK 5.4.0 uses signed word offsets from its table. Case 0 returns the 53 set before the dispatch; case 1 sets the minor and branches to the same epilogue.
 // Read both cases from the mapped SDK without calling its driver. Fall back when the compiler laid the switch out differently.
 int dm_sdk_nvn1_minor(void) {
-    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "sdk")) {
-        const module_t *m = &g_mod[i];
+    module_t *ms[16]; int nms = dm_sdk_modules(ms, 16);
+    for (int i = 0; i < nms; i++) {
+        const module_t *m = ms[i];
         const uint32_t *text = (const uint32_t *)m->base;
         int minor = -1;
         for (size_t p = 0; p + 5 < m->text_end / 4; p++) {
@@ -191,7 +245,7 @@ int dm_sdk_nvn1_minor(void) {
             if (minor >= 0) return -1;
             minor = (int)((b[0] >> 5) & 0xffff);
         }
-        return minor;
+        if (minor >= 0) return minor;
     }
     return -1;
 }
@@ -206,8 +260,9 @@ static pthread_once_t g_nvn2_once = PTHREAD_ONCE_INIT;
 static void nvn2_find_switch(void) {
     const uint8_t *table = NULL; const uint32_t *cases = NULL; unsigned last = 0; int found = 0;
     {
-        for (int i = 0; i < g_nmod && !found; i++) if (!strcmp(g_mod[i].name, "sdk")) {
-            const uint32_t *t = (const uint32_t *)g_mod[i].base; size_t n = g_mod[i].ro_off / 4;
+        module_t *ms[16]; int nms = dm_sdk_modules(ms, 16);
+        for (int i = 0; i < nms && !found; i++) {
+            const uint32_t *t = (const uint32_t *)ms[i]->base; size_t n = ms[i]->text_end / 4;
             for (size_t p = 8; p + 9 < n && !found; p++) if (t[p] == 0x52801CE0) {   // mov w0, #231
                 const uint8_t *tb = NULL; const uint32_t *adr = NULL; int lim = -1, ldrb = 0, br = 0;
                 for (size_t q = p - 8; q <= p + 8; q++) {
@@ -223,7 +278,7 @@ static void nvn2_find_switch(void) {
                     else if ((w & 0xFFFFFC1F) == 0xD61F0000) br = 1;       // br
                 }
                 if (!tb || !adr || lim <= 1 || !ldrb || !br) continue;
-                const char *ro = (const char *)g_mod[i].base + g_mod[i].ro_off, *ro_end = (const char *)g_mod[i].base + g_mod[i].key_page_off;
+                const char *ro = (const char *)ms[i]->base + ms[i]->ro_off, *ro_end = (const char *)ms[i]->base + ms[i]->key_page_off;
                 if ((const char *)tb < ro || (const char *)tb + lim >= ro_end) continue;
                 table = tb; cases = adr; last = (unsigned)lim; found = 1;
             }
@@ -239,6 +294,64 @@ int dm_sdk_nvn2_item(unsigned item, int *out) {
     if ((c[0] & 0xFFE0001F) != 0x52800000 || (c[1] & 0xFC000000) != 0x14000000) return 0;   // mov w0, #imm16; b
     *out = (int)((c[0] >> 5) & 0xFFFF);
     return 1;
+}
+
+// Decode ShowKeyboardArg.workBuf's byte offset from one of the SDK's initial-text helpers (SetInitialText / SetInitialTextUtf8).
+// Both functions write initialStringOffset (+0x3c0) and initialStringLength (+0x3c4) through the same ShowKeyboardArg* register,
+// then load workBuf with a 64-bit unsigned-offset LDR from that register at an offset >= 0x3c8 (verified across 162 SDK binaries,
+// SDK 1.3.1–22.2.8: +0x3e0 on SDK 1, +0x400 on SDK 3–5, +0x4d0 on SDK 6–16, +0x518 on SDK 18–22). Returns 0 if ambiguous or unrecognized.
+static size_t swkbd_fn_workbuf_offset(const module_t *m, const Elf64_Sym *s) {
+    if (!s || !s->st_shndx || (s->st_value & 3) || s->st_size < 16 || s->st_size > 0x1000 ||
+        s->st_value > m->text_end || s->st_size > m->text_end - s->st_value) return 0;
+    size_t n = (size_t)(s->st_size / 4);
+    int reg_off = -1, reg_len = -1;
+    for (size_t i = 0; i < n; i++) {
+        uint32_t w; memcpy(&w, m->base + s->st_value + i * 4, sizeof w);
+        if ((w & 0xFFC00000u) != 0xB9000000u) continue;   // str wRt, [xRn, #imm]
+        int rn = (int)((w >> 5) & 31u);
+        if (rn == 31) continue;
+        size_t imm = (size_t)((w >> 10) & 0xFFFu) * 4;
+        if (imm == 0x3c0) { if (reg_off >= 0 && reg_off != rn) return 0; reg_off = rn; }
+        else if (imm == 0x3c4) { if (reg_len >= 0 && reg_len != rn) return 0; reg_len = rn; }
+    }
+    if (reg_off < 0 || reg_off != reg_len) return 0;
+    size_t work_off = 0;
+    for (size_t i = 0; i < n; i++) {
+        uint32_t w; memcpy(&w, m->base + s->st_value + i * 4, sizeof w);
+        if ((w & 0xFFC00000u) != 0xF9400000u) continue;   // ldr xRt, [xRn, #imm]
+        if ((int)((w >> 5) & 31u) != reg_off) continue;
+        size_t imm = (size_t)((w >> 10) & 0xFFFu) * 8;
+        if (imm < 0x3c8 || imm > 0x1000) continue;
+        if (work_off && work_off != imm) return 0;
+        work_off = imm;
+    }
+    return work_off;
+}
+
+static const Elf64_Sym *swkbd_sdk_export(const module_t *m, const char *name) {
+    for (size_t i = 1; i < m->nsym; i++) {
+        const Elf64_Sym *s = &m->symtab[i];
+        if (s->st_shndx && ELF64_ST_BIND(s->st_info) != 0 && !strcmp(m->strtab + s->st_name, name)) return s;
+    }
+    return NULL;
+}
+
+size_t dm_sdk_swkbd_workbuf_offset(void) {
+    static const char k_set_u16[] = "_ZN2nn5swkbd14SetInitialTextEPNS0_15ShowKeyboardArgEPKDs";
+    static const char k_set_u8[] = "_ZN2nn5swkbd18SetInitialTextUtf8EPNS0_15ShowKeyboardArgEPKc";
+    module_t *ms[16]; int nms = dm_sdk_modules(ms, 16);
+    for (int i = 0; i < nms; i++) {
+        module_t *m = ms[i];
+        if (!m->base || !m->symtab || !m->strtab || m->nsym < 2 || !m->text_end) continue;
+        const Elf64_Sym *s16 = swkbd_sdk_export(m, k_set_u16);
+        const Elf64_Sym *s8 = swkbd_sdk_export(m, k_set_u8);
+        if (!s16 && !s8) continue;
+        size_t o16 = s16 ? swkbd_fn_workbuf_offset(m, s16) : 0;
+        size_t o8 = s8 ? swkbd_fn_workbuf_offset(m, s8) : 0;
+        if (s16 && s8) return o16 && o16 == o8 ? o16 : 0;
+        return o16 ? o16 : o8;
+    }
+    return 0;
 }
 
 // Cross-module symbol resolution: first look for a definition in the loaded modules, and only if not found hand over to HLE / stubs
@@ -325,6 +438,10 @@ static void read_layout(module_t *m, const char *dir) {
             snprintf(m->ue_cvar[m->n_ue_cvar].name, sizeof m->ue_cvar[0].name, "%s", key + 8); m->ue_cvar[m->n_ue_cvar++].off = v;
         }
         else if (!strcmp(key, "BUILD_ID")) sscanf(line, "# %*s %32s", m->build_id);
+#if PLAT_ANDROID
+        else if (!strcmp(key, "REQUIRES_LSE") && v && !(getauxval(AT_HWCAP) & HWCAP_ATOMICS))
+            die("%s: this rewritten module requires ARM LSE atomics", path);
+#endif
         else if (!strcmp(key, "TARGET_ANDROID")) android = v != 0;   // patch_nso.py --target android: the slot base the rewritten code reads (plat.h "Guest thread slots")
         else for (int k = 0; k < KEY_N; k++) {
             size_t n = strlen(kn[k]);
@@ -1122,34 +1239,52 @@ static void job_pool_apply(module_t *m) {
     LOG("job pool: %d workers instead of hardware_concurrency - 1 (%s, %d sites)", w, e && *e ? "DM_JOB_POOL" : "the game's profile", rows[r].n);
 }
 // A native-aspect variant that follows the picture's shape (profile key shape_table; Fire Emblem Fortune's Weave's 4:3 mod, its patches.py _SHAPE_WORDS): the variant reads
-// every value that depends on the shape from seven float words of main's text, which hold the 4:3 values. With DM_PATCH_VARIANT=<the row's variant> and
-// DM_VK_PICTURE_ASPECT=<w>:<h> from 1:1 to 16:9 (the launcher's Aspect ratio › Screen shape, or a fixed shape), they are written here for that shape, while the text is still
-// writable: cam = h / w (the 3D camera's height over width), squeeze = shape x 9/16 (the UI's y in the 16:9 frame), the UI height 1920 / shape, shift = (that - 1080) / 2
-// (the edge move), nshift = -shift, fade = 1 + shift / 360, top = half the UI height, stretch = the UI height / 1080. A word that does not hold its 4:3 value (another
-// pack's cut) leaves all seven as they are, and so does a shape outside 1:1..16:9: the variant is then the 4:3 mod.
+// every value that depends on the shape from seven float words of main's text. A tall variant's words hold the 4:3 values, a wide one's (laid out wider than 16:9:
+// the HUD in the middle 16:9, the squeeze and stretches on x) the 21:9 values; which one a row is follows from what its words hold. With DM_PATCH_VARIANT=<the row's
+// variant> and DM_VK_PICTURE_ASPECT=<w>:<h> (the launcher's Aspect ratio › Screen shape, or a fixed shape), they are written here for that shape, while the text is still
+// writable. Tall (1:1 to 16:9): cam = h / w (the 3D camera's height over width), squeeze = shape x 9/16 (the UI's y in the 16:9 frame), the UI height 1920 / shape,
+// shift = (that - 1080) / 2 (the edge move), nshift = -shift, fade = 1 + shift / 360, top = half the UI height, stretch = the UI height / 1080. Wide (16:9 to 4:1):
+// cam = h / w, squeeze = (16/9) / shape (the UI's x), shift = (1080 x shape - 1920) / 2 (the side move: the UI is laid out 1080 x shape wide), no y move
+// (nshift 0), fade = stretch = shape x 9/16 (the full-screen layers' x), top 540. Words that hold neither set
+// (another pack's cut) are left as they are, and so is a shape outside the row's range: the variant is then its 4:3 or 21:9 mod.
 static void shape_apply(module_t *m) {
     static const struct { const char *build, *variant; uint64_t off[7]; } rows[] = DM_GAME_SHAPE_TABLE;
     static const float four3[7] = {0.75f, 0.75f, 180.0f, -180.0f, 1.5f, 720.0f, 4.0f / 3.0f};
+    static const float wide21[7] = {(float)(9.0 / 21.0), (float)(16.0 / 21.0), 300.0f, 0.0f, (float)(21.0 / 16.0), 540.0f, (float)(21.0 / 16.0)};
     static const char *names[7] = {"cam", "squeeze", "shift", "nshift", "fade", "top", "stretch"};
     if (strcmp(m->name, "main") || m->nro) return;
     const char *v = getenv("DM_PATCH_VARIANT"), *e = getenv("DM_VK_PICTURE_ASPECT");
     int r = -1;
     for (int i = 0; i < DM_GAME_NSHAPE_TABLE; i++) if (!strcmp(rows[i].build, m->build_id) && v && !strcmp(rows[i].variant, v)) r = i;
     if (r < 0 || !e || !*e) return;
-    unsigned aw, ah; char x;
-    if (sscanf(e, "%u:%u%c", &aw, &ah, &x) != 2 || !aw || !ah) { LOG("[RED] shape_table: DM_VK_PICTURE_ASPECT=%s is not <w>:<h>; the variant stays 4:3", e); return; }
-    double a = (double)aw / ah;
-    if (a < 1.0 - 1e-6 || a > 16.0 / 9.0 + 1e-6) { LOG("[RED] shape_table: %s is outside 1:1..16:9; the variant stays 4:3", e); return; }
+    float cur[7];
+    int tall = 1, wide = 1;
     for (int i = 0; i < 7; i++) {
-        float f;
-        if (rows[r].off[i] + 4 > m->text_end) { LOG("[RED] shape_table: main+%#llx is outside main's text; the variant stays 4:3", (unsigned long long)rows[r].off[i]); return; }
-        memcpy(&f, m->base + rows[r].off[i], 4);
-        if (f != four3[i]) { LOG("[RED] shape_table: %s at main+%#llx is %g, not its 4:3 value %g (another cut of the variant); the variant stays 4:3", names[i], (unsigned long long)rows[r].off[i], f, four3[i]); return; }
+        if (rows[r].off[i] + 4 > m->text_end) { LOG("[RED] shape_table: main+%#llx is outside main's text; the variant stays as packed", (unsigned long long)rows[r].off[i]); return; }
+        memcpy(&cur[i], m->base + rows[r].off[i], 4);
+        if (cur[i] != four3[i]) tall = 0;
+        if (cur[i] != wide21[i]) wide = 0;
     }
-    double uh = 1920.0 / a, shift = (uh - 1080.0) / 2;
-    float val[7] = {(float)(1.0 / a), (float)(a * 9.0 / 16.0), (float)shift, (float)-shift, (float)(1.0 + shift / 360.0), (float)(uh / 2), (float)(uh / 1080.0)};
+    if (!tall && !wide) {
+        for (int i = 0; i < 7; i++) if (cur[i] != four3[i]) { LOG("[RED] shape_table: %s at main+%#llx is %g, neither its 4:3 value %g nor its 21:9 one %g (another cut of the variant); the variant stays as packed", names[i], (unsigned long long)rows[r].off[i], cur[i], four3[i], wide21[i]); break; }
+        return;
+    }
+    unsigned aw, ah; char x;
+    if (sscanf(e, "%u:%u%c", &aw, &ah, &x) != 2 || !aw || !ah) { LOG("[RED] shape_table: DM_VK_PICTURE_ASPECT=%s is not <w>:<h>; the variant stays %s", e, tall ? "4:3" : "21:9"); return; }
+    double a = (double)aw / ah;
+    if (tall && (a < 1.0 - 1e-6 || a > 16.0 / 9.0 + 1e-6)) { LOG("[RED] shape_table: %s is outside 1:1..16:9; the variant stays 4:3", e); return; }
+    if (wide && (a < 16.0 / 9.0 - 1e-6 || a > 4.0 + 1e-6)) { LOG("[RED] shape_table: %s is outside 16:9..4:1; the variant stays 21:9", e); return; }
+    float val[7];
+    if (tall) {
+        double uh = 1920.0 / a, shift = (uh - 1080.0) / 2;
+        float t[7] = {(float)(1.0 / a), (float)(a * 9.0 / 16.0), (float)shift, (float)-shift, (float)(1.0 + shift / 360.0), (float)(uh / 2), (float)(uh / 1080.0)};
+        memcpy(val, t, sizeof val);
+    } else {
+        float t[7] = {(float)(1.0 / a), (float)(16.0 / 9.0 / a), (float)((1080.0 * a - 1920.0) / 2), 0.0f, (float)(a * 9.0 / 16.0), 540.0f, (float)(a * 9.0 / 16.0)};
+        memcpy(val, t, sizeof val);
+    }
     for (int i = 0; i < 7; i++) memcpy(m->base + rows[r].off[i], &val[i], 4);
-    LOG("shape_table: variant %s laid out for %s (cam %.4f, squeeze %.4f, shift %.1f, fade %.3f, top %.1f, stretch %.4f)", v, e, val[0], val[1], val[2], val[4], val[5], val[6]);
+    LOG("shape_table: variant %s (%s) laid out for %s (cam %.4f, squeeze %.4f, shift %.1f, fade %.3f, top %.1f, stretch %.4f)", v, tall ? "tall" : "wide", e, val[0], val[1], val[2], val[4], val[5], val[6]);
 }
 
 // Switch 2 SDKs (Ounce) compile with APIBKey (pacibsp / autibsp / retab) and APGAKey (pacga), both process-wide on Linux arm64, except in
@@ -1281,6 +1416,9 @@ static void map_image(module_t *m, const char *dir) {
         m->base = a + pre;
         memcpy(m->base, raw, fl); memcpy(a, raw + fl, sz - bl - fl); if (bl) memcpy(m->base + m->back_off, raw + sz - bl, bl);
         free(raw); install_key_page(m); window_apply(m); shape_apply(m); job_pool_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m);
+#if PLAT_ANDROID
+        dm_bcat_prepare_local_gifts(m);
+#endif
         if (bl && mprotect(m->base + m->back_off, bl, PROT_READ | PROT_EXEC)) die("%s mprotect back patch", m->name);
         uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
         if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
@@ -1292,6 +1430,9 @@ static void map_image(module_t *m, const char *dir) {
     m->base = module_mmap(m->name, m->size, m->nro);   // the module arena (see above)
     if (m->base == MAP_FAILED) die("%s mmap", m->name);
     memcpy(m->base, raw, sz); free(raw); install_key_page(m); window_apply(m); shape_apply(m); job_pool_apply(m); fiber_pac_apply(m); pac_patch_text(m); rt_pool_apply(m);
+#if PLAT_ANDROID
+    dm_bcat_prepare_local_gifts(m);
+#endif
     uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
     if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
     uint64_t po = m->patch_off & ~0x3FFFull;
@@ -1316,6 +1457,16 @@ static const char *variant_dir(const char *dir, const char *name, char *buf, siz
     snprintf(buf, n, "%s/%s", dir, v);
     LOG("%s: variant %s (%s)", name, v, buf);
     return buf;
+}
+
+// The runtime linker gives each auto-loaded module the address of one shared callback slot.
+// nn::ro::InitializeForRuntime writes LookupGlobalManual through that pointer during SDK startup.
+static void init_rtld_manual_lookup(module_t *m) {
+    static void *lookup;
+    const Elf64_Sym *s = module_find_export(m, "_ZN2nn2ro6detail36g_pLookupGlobalManualFunctionPointerE");
+    if (s && s->st_value >= m->data_off &&
+        s->st_value < m->key_page_off && m->key_page_off - s->st_value >= sizeof(void *))
+        *(void ***)(m->base + s->st_value) = &lookup;
 }
 
 void load_modules(const char *dir, const char **names, int n) {
@@ -1354,7 +1505,12 @@ void load_modules(const char *dir, const char **names, int n) {
     g_arena = NULL;   // the arena holds the startup modules only: NROs (preload_nros) are mapped on their own, as the ro service maps them wherever there is room
 #endif
     force_init();
-    t = now_ns(); for (int i = 0; i < g_nmod; i++) relocate(&g_mod[i]); tr = now_ns() - t;
+    t = now_ns();
+    for (int i = 0; i < g_nmod; i++) {
+        relocate(&g_mod[i]);
+        init_rtld_manual_lookup(&g_mod[i]);
+    }
+    tr = now_ns() - t;
     force_check();
     preload_nros(dir, nros);   // mapped now, relocated when the game loads them (hle_ro.c)
     { void hlecount_seal(void); hlecount_seal(); }   // DM_HLECOUNT: relocation done, seal the counting stub pages as read-only executable

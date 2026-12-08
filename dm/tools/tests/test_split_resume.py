@@ -83,6 +83,69 @@ class Resume(unittest.TestCase):
         self.assertEqual(c.have, {}); self.assertEqual(sorted(os.listdir(self.d)), ['digest'])
         self.assertEqual(self.run_pooled(c)[2], 100)
 
+    def test_unreadable_scan_result_is_retried(self):
+        c = self.cache('D')
+        c.add(0, [fake_scan(self.jobs[0]), ('f1', {}, set(), ('unreadable', 'out of memory'))])
+        c.flush()
+        restored = self.cache('D')
+        self.assertEqual(restored.cached(0, 1), [fake_scan(self.jobs[0])])
+        self.assertIsNone(restored.cached(1, 1))
+
+    def test_checkpoint_streams_to_disk(self):
+        cache = self.cache('D')
+        result = fake_scan(self.jobs[0])
+        cache.add(0, [result])
+        with mock.patch.object(ss.pickle, 'dumps', side_effect=AssertionError('built a full pickle in memory')):
+            cache.flush()
+        self.assertEqual(self.cache('D').cached(0, 1), [result])
+
+    def test_fallback_reuses_only_identical_successful_jobs(self):
+        selected = ('/rom/game.cpk', 'game.cpk', ('CPK', ['a']))
+        full = ('/rom/game.cpk', 'game.cpk', ('CPK', ['a', 'b']))
+        loose, unreadable = self.jobs[:2]
+        target = self.cache('D')
+        target.add(0, [fake_scan(selected), fake_scan(loose),
+                       ('f1', {}, set(), ('unreadable', 'decoder failed'))])
+        target.flush()
+
+        fallback = ss.ScanCache(None)
+        self.assertEqual(fallback.carry_from(self.cache('D'), [selected, loose, unreadable],
+                                             [loose, full, unreadable]), 1)
+        self.assertEqual(fallback.cached(0, 1), [fake_scan(loose)])
+        self.assertIsNone(fallback.cached(1, 1))
+        self.assertIsNone(fallback.cached(2, 1))
+
+    def test_self_contained_package_member_reuses_by_content(self):
+        path = self.tmp / 'program.bnsh'
+        path.write_bytes(b'BNSHfixture')
+        job = (str(path), 'program.bnsh')
+        package = mock.Mock()
+        package.synthetic = False
+        package.is_dir.return_value = False
+        package.record.return_value = (11, 0, 0, b'a' * 32, 0)
+        result = fake_scan(job)
+        with mock.patch.object(ss.nup, 'resolve', return_value=(package, 1)), mock.patch.object(ss, 'scan_digest', return_value='tools'), \
+             mock.patch.object(ss, 'scan_file', return_value=result) as scan:
+            engine = ss.InProcess(lambda: None, ())
+            for _ in range(2):
+                self.assertEqual(ss.pooled(engine, [job], 1, reuse=ss.SplitReuse(self.tmp / 'reuse')), [result])
+            self.assertEqual(scan.call_count, 1)
+            package.record.return_value = (11, 0, 0, b'b' * 32, 0)
+            self.assertEqual(ss.pooled(engine, [job], 1, reuse=ss.SplitReuse(self.tmp / 'reuse')), [result])
+            self.assertEqual(scan.call_count, 2)
+
+    def test_virtual_nx_member_is_scanned_without_reuse(self):
+        job = (str(self.tmp / 'program.bnsh'), 'program.bnsh')
+        package = mock.Mock()
+        result = fake_scan(job)
+        with mock.patch.object(ss.nup, 'resolve', return_value=(package, ('v', 1))), \
+             mock.patch.object(ss, 'scan_digest', return_value='tools'), \
+             mock.patch.object(ss, 'scan_file', return_value=result) as scan:
+            engine = ss.InProcess(lambda: None, ())
+            self.assertEqual(ss.pooled(engine, [job], 1, reuse=ss.SplitReuse(self.tmp / 'reuse')), [result])
+            scan.assert_called_once_with(job)
+            package.record.assert_not_called()
+
     def test_digest_names_the_files(self):
         f = self.tmp / 'a.bin'; f.write_bytes(b'x')
         a = ss.scan_digest(['x'], [(str(f), 'a.bin')])
@@ -117,7 +180,7 @@ class Resume(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.d)), ['digest'])
         reds = [l for l in said.getvalue().splitlines() if l.startswith('[RED] ')]   # a refused class is named, never silent
         self.assertEqual(len(reds), 2, said.getvalue())
-        self.assertTrue(any('posix.system' in l or 'os.system' in l for l in reds), reds); self.assertTrue(any('collections.Counter' in l for l in reds), reds)
+        self.assertTrue(any(f'{os.system.__module__}.system' in l for l in reds), reds); self.assertTrue(any('collections.Counter' in l for l in reds), reds)
         with self.assertRaises(pickle.UnpicklingError): ss.ResultUnpickler(io.BytesIO(pickle.dumps(os.system))).load()
 
     def test_a_result_type_the_allow_list_lacks_turns_the_cache_off(self):   # checked on the first write: named, nothing kept, the split goes on

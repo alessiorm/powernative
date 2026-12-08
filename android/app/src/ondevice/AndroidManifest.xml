@@ -22,5 +22,9 @@
             android:exported="false"
             android:process=":pack"
             android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".PackDecoderService"
+            android:exported="false"
+            android:process=":pack_decoder" />
     </application>
 </manifest>

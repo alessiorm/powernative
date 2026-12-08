@@ -25,6 +25,10 @@ def shader(types, extra='', ids='', tf=False, gs=False):
 
 class PullingInputs(unittest.TestCase):
     def compiles(self, msl):
+        if sys.platform != 'darwin':
+            with self.subTest(check='Metal compile'):
+                self.skipTest('requires the Xcode Metal compiler')
+            return
         with tempfile.TemporaryDirectory(prefix='dmsh_pull_test_') as d:
             p = Path(d) / 'v.metal'; p.write_text(msl)
             for sdk in ('macosx', 'iphoneos'):

@@ -11,7 +11,7 @@ Experimental. It plays, and the foliage is drawn on every driver. The first star
 | Status | Experimental |
 | Version | 2.0 (only version 2.0 is tested; other versions get a warning, and you can try them) |
 | Frame rate | The game's own limit is 60 fps. About 30 fps in Kokiri Forest on Qualcomm's driver and about 50 indoors; Castle Town on Turnip is slow on its first visits |
-| Driver | System (Qualcomm) recommended when its version is 0x80320000 or newer; Turnip also works |
+| Driver | System (Qualcomm) recommended when its version is 0x80320000 or newer; Turnip also works (measured on the AYN Odin 3 Ultra (Snapdragon 8 Elite / Adreno 830) in Kokiri Forest, Banners-AIO v27.0.0-20261125 with `DM_VK_MESH_EMU=1` was 5.8 ms faster than Turnip v27.0.0-R3 compute and ~3 ms behind Qualcomm's driver; other devices and models may vary) |
 | Game-specific settings | Resolution presets, Draw distance, Fog at the cut, Shadow range, Foliage distance, Model detail distance, Full vegetation, Max resolution, Texture pool x2, Unlocked frame rate, Keep cave walls, Aspect ratio, Cheats |
 
 ## Slow first starts
@@ -20,7 +20,7 @@ The GPU driver builds its pipelines the first time it sees each shader. The firs
 
 ## Recommended settings
 
-Tap **Recommended** at the top of the game's page. On Qualcomm phones it selects the system driver (from driver version 0x80320000), the **Performance** resolution preset and **Full vegetation** off. Older Qualcomm drivers get no driver recommendation: two players with an AYN Thor (Adreno 740, driver 0x802a4035) crashed on the system driver and Turnip worked there.
+Tap **Recommended** at the top of the game's page. On Qualcomm phones it selects the system driver (from driver version 0x80320000), the **Performance** resolution preset and **Full vegetation** off. Older Qualcomm drivers get no driver recommendation: two players with an AYN Thor (Adreno 740, driver 0x802a4035) crashed on the system driver and Turnip worked there. Ocarina of Time driver speed comparisons were measured on the AYN Odin 3 Ultra (Snapdragon 8 Elite / Adreno 830) and an Adreno 840 phone; other devices and models may vary.
 
 ## Settings that matter for this game
 
@@ -52,7 +52,7 @@ The distance sliders (and Fog at the cut) are independent: each changes only its
 
 - **Cave walls, rocks and trees can vanish** on Qualcomm's driver (Death Mountain Trail, the Deku Tree, Hyrule Field). Turn on **Keep cave walls**.
 - **Castle Town** on Turnip is slow on its first visits (open in the notes).
-- **Frame rate** in Kokiri Forest on Qualcomm's driver is about 26-30 fps; on Turnip V39 Patched the same spot ran 18 fps (GPU 53 ms) in the same test. The notes call the game GPU-bound.
+- **Frame rate** in Kokiri Forest on Qualcomm's driver is about 26-30 fps on the tested Adreno 840 and AYN Odin 3 Ultra (Snapdragon 8 Elite / Adreno 830) phones; on Turnip V39 Patched the Adreno 840 spot ran 18 fps (GPU 53 ms), and on the AYN Odin 3 Ultra (Snapdragon 8 Elite / Adreno 830) Banners-AIO v27.0.0-20261125 with `DM_VK_MESH_EMU=1` ran ~23 fps (40.7 ms GPU) against ~20.4 fps on Turnip v27.0.0-R3 (46.4–46.5 ms) and ~24.5 fps (~38 ms) on Qualcomm's driver under the same Quality settings; other devices and models may vary. The notes call the game GPU-bound.
 - Other Qualcomm drivers: on 891.11 and 891.14 versions 16-49 % of draws were skipped in one test (foliage compute).
 - **Crash at the opening with a phone language the game lacks** (Thai; [#290](https://git.eden-emu.dev/moceure/BananaNative/issues/290)): in 0.3.40 the game is given only a language it ships. Not run on a phone yet.
 - **Crash with a bus error (SIGBUS) on a Snapdragon 888** ([#343](https://git.eden-emu.dev/moceure/BananaNative/issues/343)): the game does an atomic add on an odd address that older cores cannot do; 0.3.40 does it in software. Checked by a unit test only, not run on a Snapdragon 888.

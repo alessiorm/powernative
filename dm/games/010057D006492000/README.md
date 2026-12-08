@@ -55,6 +55,8 @@ The work folder `<NSP folder>/010057D006492000-work/run` has `host.sh` (builds t
 
 ## Found on this game
 
+- [Older Qualcomm dynamic state](../../../docs/reference/rendering.md#cached-dynamic-state-dropped-within-a-pass-on-older-qualcomm-drivers). Ported from Peanuts Native. Banana Native gameplay verification is open.
+
 General changes first needed here; each applies to every game:
 
 - **Rewriter:** a 64-bit bounds check of a jump table's index: [64-bit bounds check of the index](../../../docs/reference/rewriter.md#64-bit-bounds-check-of-the-index).

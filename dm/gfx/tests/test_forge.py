@@ -75,6 +75,17 @@ def bnsh(stages):
 
 
 class ForgeTests(unittest.TestCase):
+    def test_android_lzo_decodes_overlap_with_no_system_library(self):
+        compressed = b'\x12A\x40\x00\x11\x00\x00'
+        with mock.patch.object(forge.sys, 'platform', 'android'), \
+             mock.patch.object(forge, 'lzo1x_decoder') as desktop:
+            self.assertEqual(forge.lzo1x(compressed, 4), b'AAAA')
+            with self.assertRaises(ValueError):
+                forge.lzo1x(compressed, 3)
+            with self.assertRaises(ValueError):
+                forge.lzo1x(compressed[:-1], 4)
+            desktop.assert_not_called()
+
     def test_entries(self):
         for ver, typ in ((31, 6), (25, 4)):
             title = entry('TitleScreen', [block([(3, b'abc')], typ=typ)])

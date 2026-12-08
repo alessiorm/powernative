@@ -68,7 +68,7 @@ typedef struct { NVNdevice *dev; void *native; int32_t ntex, interval; NVNtextur
 FITS(win_builder_t, NVNwindowBuilder);
 // avail[i]: time at which swapchain image i can be acquired again (ns, monotonic clock) = its display time + one present period; pace: target time of this window's present pacer
 typedef struct {
-    uint32_t magic; void *native; int32_t ntex, interval, next, crop[4], offscreen; NVNtexture *tex[4];
+    uint32_t magic; int32_t origin_ll; void *native; int32_t ntex, interval, next, crop[4], offscreen; NVNtexture *tex[4];
     uint64_t presents, avail[4], pace, ticket[4], pfence[4], acq_timeout, acq;
 #ifdef __ANDROID__
     uint64_t successor[4], successor_fence[4];
@@ -180,6 +180,7 @@ enum {
     OP_SET_TEX_POOL, OP_SET_SAMP_POOL, OP_COPY_B2T, OP_COPY_STRIDE, OP_BLEND_COLOR, OP_COPY_T2B, OP_BIND_IMG, OP_COPY_T2T, OP_RESET_COUNTER, OP_CLEAR_TEX, OP_CLEAR_BUF, OP_DEPTH_CLAMP, OP_RENDER_COND, OP_FENCE_SYNC, OP_TF_BIND, OP_TF_STATE, OP_RAST_DISCARD, OP_VP_SWIZZLE, OP_BIND_TEX1, OP_PRIM_RESTART, OP_BIND_UBO_SMALL, OP_BIND_VBUF1, OP_DRAW_TEX, OP_ALPHA_REF, OP_PUSH_CONST, OP_DLSS, OP_MULTI_DRAW, OP_WAIT_EVENT, OP_WAIT_SYNC,
     OP_DEPTH_BOUNDS,   // SetDepthBounds (p_depth_bounds; nvn_dbnd.h; upstream v0.3.51 numbers it 57, after its own order)
     OP_DISCARD,        // DiscardColor / DiscardDepthStencil (p_discard): recorded only with DM_VK_TILE_MEM bit 1 (Android's vka_draw.c "Tile memory"); no GPU work
+    OP_PATCH_SIZE,     // SetPatchSize (p_patch_size; upstream numbers it 58, after its own order)
     OP_COUNT_
 };
 // Payload (immediately follows op_hdr)
@@ -205,6 +206,7 @@ typedef struct {
 typedef struct { int32_t x, y, w, h; } p_scissor;
 typedef struct { float n, f; } p_depth_range;
 typedef struct { uint32_t on, index; } p_prim_restart;
+typedef struct { int32_t size; } p_patch_size;
 typedef struct { int32_t on; float lo, hi; } p_depth_bounds;   // SetDepthBounds: the enable and the bounds as the game passed them (clamped and checked at replay, nvn_dbnd.h)
 typedef struct { int32_t on; } p_depth_clamp;   // SetDepthClamp: depth outside [near, far] is clamped instead of clipped (Metal's depth clip mode)
 typedef struct { int32_t first, n; uint8_t sw[16][4]; } p_vp_swizzle;   // SetViewportSwizzles: per viewport the source of clip x, y, z, w (NVNviewportSwizzle) XOR the identity (0, 2, 4, 6), so 0 = unchanged
@@ -338,7 +340,12 @@ void mtl_exec(const uint8_t *handle);
 void mtl_sub_fill(uint64_t dst, uint64_t n, uint32_t value);   // in-order buffer fill within the submission (OP_CLEAR_BUF)
 void mtl_exec_rest(const uint64_t *handles, int n);   // Tells which handles in this submission still follow the current handle (used by the pass lookahead across handles)
 // Present: draw the swapchain texture to the front-end CAMetalLayer (only counts when there is no window)
-uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]);   // Enqueue a present and return the ticket immediately; period_s: minimum time this image is displayed (= present period, 0 = unlimited)
+// Enqueue a present and return the ticket immediately. period_s is the image's minimum display time (0 = unlimited).
+#ifdef __ANDROID__
+uint64_t mtl_present_fenced(const tex_t *t, double period_s, const int crop[4], int origin_ll, uint64_t *render_fence);
+#else
+uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4], int origin_ll);
+#endif
 void mtl_present_wait(uint64_t ticket);                    // Wait until the present with this ticket has been processed (blit committed to the GPU queue)
 void mtl_present_flush(void);                              // Wait until all enqueued presents have been processed
 void mtl_present_test_stall(uint64_t ns);                  // Unit test: extra pause in ns before each present on the present thread

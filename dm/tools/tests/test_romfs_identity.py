@@ -2,6 +2,7 @@
 (match, another version, missing, cut off, unreadable identity, no identity). Synthetic images only."""
 import importlib.util
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -26,6 +27,7 @@ int main(int argc, char **argv) {
 '''
 
 
+@unittest.skipUnless(shutil.which('cc'), 'C compiler required')
 class Identity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

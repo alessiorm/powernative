@@ -1,0 +1,2 @@
+# Android: the game renders with Vulkan itself (NERD's Hagi layer); the guest Vulkan pass-through (docs/reference/rendering.md, "Guest Vulkan passed through to the device's driver") runs it on the phone's driver.
+status	bring-up

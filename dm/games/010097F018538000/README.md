@@ -1,8 +1,48 @@
+<!-- PEANUTS: Android profile and validation for DAVE THE DIVER. -->
 # DAVE THE DIVER (`010097F018538000`)
+
+**Banana Native Android status:** Experimental. This profile comes from Peanuts Native 0.1.9. The game observations below were made upstream and still need verification on Banana Native. [Peanuts Native profile and test notes](https://github.com/igawa6/peanuts-native/tree/eb40bc6bc7dee0d39e093cb05f63b41ee5393c5a/dm/games/010097F018538000).
+
+The Peanuts Android profile targets update 1.0.6.1267 (`v3080192`). Its main build ID is `f74b633e480e4e161f80a7c16a467f2a`. The update uses Unity 6000.0.52f1 IL2CPP, FMOD and Nintendo SDK 20.5.29 on NVN. The Android pack loads `main`, the Nintendo SDK movie module (`subsdk0`) and `sdk`.
+
+## PC build
+
+- The importer verified the base, update and six DLC in a single `.nup` containing 5,421 files.
+- The updated RomFS yielded 22,061 shader keys from Unity assets. The executable supplied 11 GLSLC shaders, for 22,072 total.
+- The Linux build produced a 353 MiB Android pack. All 27,803 SPIR-V modules passed `spirv-val --target-env vulkan1.3`.
+
+## Frame rate and shader startup
+
+- **Game owned** defaults to the original 30 fps. Game settings also offer 20, 30, 40, 45, 60, 90 and 120 fps caps. For the supported executable, `step_ticks_u32` sets Unity's fixed physics timestep to `141120000 / cap` ticks at `[main + 0xa5477e8] + 0x50`. [FPSLocker Warehouse timing patch](https://github.com/masagrator/FPSLocker-Warehouse/blob/master/SaltySD/plugins/FPSLocker/patches/010097F018538000/F74B633E480E4E16.yaml)
+- `vk_prewarm.bin` supplies 160 Vulkan pipeline keys recorded through the first dive on Thor. In the empty-cache Turnip test, Peanuts built 75 applicable pipelines in 0.8 seconds before guest entry. Startup prewarm defaults to off on Thor's Qualcomm 676.53 driver.
+
+## Android testing
+
+- **AYN Thor, Turnip v26.2.0 R5.** Started a new main-story save with all six add-ons enabled, reached the first dive and swam for 23 seconds without a crash. The underwater samples ran at about 30 fps.
+- **AYN Thor, Turnip v26.2.0 R5, 120 fps cap.** A copy of the boat checkpoint reached the first dive and responded to swim controls. Frame samples stabilized at about 118 fps underwater and about 89 fps on the boat.
+- **AYN Thor, Turnip v26.2.0 R5, 20 fps cap.** A warm restart loaded the saved Vulkan cache and reached the first dive from a separate checkpoint copy. The dive ran at about 20 fps and the in-game Performance panel could switch it live to the 120 fps cap.
+- **AYN Thor, Qualcomm system driver 676.53.** Loaded a copy of the boat checkpoint with all six add-ons enabled, entered the first dive and swam for 24 seconds without a crash. The underwater samples ran at about 30 fps.
+- **AYN Thor, Qualcomm system driver 676.53, 60 fps cap.** The first dive ran at about 60 fps after loading. The boat ran at about 25 fps with this driver.
+- Hold A at **Normal Start** and hold X at **Dive**. Short taps leave the prompts open.
+- Later chapters and the individual DLC routes remain untested.
+
+## Memory
+
+- The NPDM declares 16 MiB of system resource. The profile uses a 5 GiB guest reservation with 4.375 GiB for virtual address regions and the standard Switch application pool.
+- The shared SDK rewriter matches this build's `AddressRegionManager` constructor. The two edits at `sdk+0x145d0c` and `sdk+0x145d78` reduce the reserved node area from 1,022 MiB to 62 MiB.
+
+<!-- PEANUTS begin: picture shapes -->
+## Picture shapes (Android)
+
+**Untested.** Game settings › Display offers **Fill the screen** on 1.0.6.1267 through 14 `aspect_plan` rows that nobody has seen on a device (`aspect_plan_untested 1`, and the Fill choice says so). They are every place this build's main has the width,height pairs in data, from a scan of the code on 2026-11-21 with each expected word read on the pack; no community patch stands behind them. With Fill the 3D view may follow the screen, the HUD and menus may not, or the game may draw wrongly or not start. Fit and Stretch are unchanged. Open: every screen, at any shape.
+
+<!-- PEANUTS end -->
+
+## Mac bring-up (before the Android profile)
 
 Update 1.0.6.1267 (v3080192) over the base game, SDK 20.5.29. Unity 6000.0.52f1 IL2CPP with FMOD (one AudioOut) on NVN. Modules `main`, `subsdk0` (the SDK's movie library) and `sdk`. Plays on the Mac: the DLC notices, the title, a new game, the opening, the first dive with its tutorial (swimming, the knife, the harpoon, catching fish, the oxygen warning), the boat, and the sushi bar up to Cobra's first lines there; `Continue` after a restart loads the save. The play test stopped there at the user's request, so serving customers was not reached. No game-specific rewriter cut and no host change of its own. iPhone and iPad validation remains open.
 
-## What it needs
+### What it needs
 
 | Setting | Where | Why |
 |---|---|---|
@@ -12,23 +52,23 @@ Update 1.0.6.1267 (v3080192) over the base game, SDK 20.5.29. Unity 6000.0.52f1 
 | `shader_groups /Data/=data` | `game.tsv` | everything with shaders is under `Data/`: the player's serialized files and the `StreamingAssets` bundles |
 | No `pad_layout` (the 2D default) | `game.tsv` | see [Mac routes](#mac-routes) for the controls |
 
-## Frame rate
+### Frame rate
 
 - 30 fps, as the game asks: `present interval set by the game 2`, and frames stay at 33.3 ms from the title through the sushi bar. A windowless run's p99 frame interval is 33.5 to 38 ms. Running at 60 fps (`DM_PRESENT_INTERVAL=display`) was not tried.
 
-## Memory
+### Memory
 
 - **Current:** alias region high-water mark +2.51 GB of 4.38 GB with 1.51 GB mapped at the sushi bar. Peak resident 2.55 GB and 0.80 GB of GPU memory over the run from the title to the sushi bar. The hardware pool of 3.21 GB leaves room here, unlike Unity games whose allocator takes the whole pool at once ([Castlevania: Belmont's Curse](../0100BA4026E94000/README.md#memory)).
 - Later areas and days are not measured, nor is the In the Jungle DLC.
 
-## Files and shaders
+### Files and shaders
 
 - The merged RomFS has 4,004 files, 4.03 GB: 3,967 UnityFS bundles and two FMOD banks. Six DLC NSPs: indices 1, 5 and 6 are licences, and indices 2, 3 and 4 hold content. Three carry `[ERR]` in their file names, but extraction reports no damaged file. The host reports all six as owned, and the game announces them.
 - 22,072 shaders (10,843 vertex, 10,847 pixel, 329 compute, 26 hull, 26 domain, one geometry): 22,061 from `Data/` and the player's 11 GLSLC outputs in `main`. All built for the Mac with no failure. 1,669 of them are in `Data/resources.assets`, which needed [a fix to the split](../../../docs/reference/shaders.md#unity-compute-kernels-with-no-code).
 - The prebuild makes pipeline bases from 10,849 shader pairs on the Mac: none fail, 116 are left to the draws.
 - `pso_manifest.tsv` is empty: no run recorded one.
 
-## Mac routes
+### Mac routes
 
 - Build with `scripts/build_ipa_from_nsp.py <NSP folder> -k <prod.keys> --platform mac` and use its printed command.
 - **Many confirmations are held, not tapped.** `Normal Start` on the Select Starting Point dialog ignores a tap and a 0.5 s hold, and `A~3` starts the game, so a tap looks like a hang. A tap of X did nothing on `Skip to Jungle` either; a hold there was not tried. Hold X (`X~2`) to dive and to open the boat's destination menu, and hold A (`A~3`) to skip the opening credits. A tap of B leaves the dialog.
@@ -37,12 +77,12 @@ Update 1.0.6.1267 (v3080192) over the base game, SDK 20.5.29. Unity 6000.0.52f1 
 - To the sushi bar, after the dive's dialogue: `LLeft` for about 2.7 s to the arrow, `X~2`, `X`, `X~1.5`.
 - `Continue` resumes from the last autosave: a save made on the first boat restarts the boat dialogue.
 
-## Found on this game
+### Found on this game
 
 - [Unity compute kernels with no code](../../../docs/reference/shaders.md#unity-compute-kernels-with-no-code): 11 of 142 kernels in `Data/resources.assets` have none, which cost the split the whole file.
 - [Handles built under a guard the read's guard cannot be tied to](../../../docs/reference/shaders.md#handles-built-under-a-guard-the-reads-guard-cannot-be-tied-to): 364 of its 22,072 shaders change, 319 of them read a texture word with no sampler word (mostly `Jungle_Dave_Uber`). None drew in the sampled frames of a run from `save_d1boat`, so no picture was compared.
 
-## Open
+### Open
 
 - **Current (2026-11-05):** the translator deletes 32 bindless accesses in 2 shaders (2 pixel; texture2D 32), whose results read 0: `74cb82b3eb27955d` `dab363d965d1374a`. The cause is not traced, and whether a route reaches them is not known. `74cb82b3eb27955d` lost 17 before `84dea698`, the float comparisons that honour .FTZ, and 30 since; why is not traced. [Losses a shader build reports](../../../docs/reference/shaders.md#losses-a-shader-build-reports).
 - The five DLC notices return on every start, even with a save. Whether the Switch does the same, or something the game stores does not persist here, was not looked into.

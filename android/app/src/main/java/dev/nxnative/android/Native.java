@@ -29,8 +29,25 @@ final class Native {
         loaded = titleId;
     }
 
-    /** Starts nxhost_main(args) on a thread with an 8 MB stack after setting env (KEY=VALUE) and sending stdout / stderr to logPath. 0 = started. */
-    static native int start(String[] args, String[] env, String logPath, String cwd);
+    /**
+     * Starts nxhost_main(args) on a thread with an 8 MB stack after setting env (KEY=VALUE) and sending stdout / stderr to logPath. 0 = started; else startError's codes (nothing is
+     * set for -4 to -6: every argument is read first). envLog: what the log says of env, one line each (AdvancedSettings.envEcho: values a shared log may show); the raw values
+     * never reach the log
+     */
+    static native int start(String[] args, String[] env, String[] envLog, String logPath, String cwd);
+
+    /** What a non-zero start() result means, for the start error (": ..." or "") */
+    static String startError(int r) {
+        switch (r) {
+            case -1: return ": a start was already tried in this process";
+            case -2: return ": the log file could not be opened";
+            case -3: return ": the host thread could not be made";
+            case -4: return ": an argument was missing (the pack folder, a null environment line)";
+            case -5: return ": an argument could not be read";
+            case -6: return ": out of memory while reading the arguments";
+            default: return "";
+        }
+    }
 
     /** A launcher line in the host's log. */
     static native void note(String line);
@@ -93,12 +110,20 @@ final class Native {
 
     static native void audioRouteChanged();
 
+    static native int amiiboState();
+    static native int amiiboScan(byte[] tag);
+    static native void amiiboRemove();
     /** App-wide output gain (0.0 muted .. 1.0 full; input_android.h nxhost_audio_volume). */
     static native void audioVolume(float gain);
 
     /** The overlay's frame rate (nxhost_fps): out[0] game frames a second, out[1] images presented a second, out[2] the game's frame time in ms, out[3] frame generation
      *  (0 off, 1 generating, 2 on and not generating, -1 unavailable), out[4] images per game frame, out[5] GPU ms a game frame (-1: none). False when stale (no present for 2.5 s) or not in this host. */
     static native boolean fps(float[] out);
+    /** The display's rate (nxhost_display_rate): out[0] the frame rate the window asks for while frame generation runs (0: off), out[1] the swapchain's refresh in Hz.
+     *  False: nothing to keep (frame generation off, DM_VK_FG_KEEP_RATE=0, or a host without it) */
+    static native boolean displayRate(float[] out);
+    /** The window's frame rate asked for again at the next present (nxhost_display_revote): a retry when the panel did not follow */
+    static native void displayRevote();
 
     /** The overlay's block for the present to draw into the game's images (nxhost_overlay_set): slot 0 top left (the build tag), 1 top right (the frame rate and the other items);
      *  px a direct buffer with an ARGB_8888 bitmap's pixels (stride bytes a row), null to empty the slot. False: the present does not draw it, the launcher's views show it */

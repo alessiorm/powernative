@@ -1,11 +1,13 @@
 """Saved diagnostics are filtered only for the opt-in player IPA."""
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 
 class PlayerEnvironment(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('cc'), 'C compiler required')
     def test_overlays_and_player_options_survive(self):
         header = pathlib.Path(__file__).resolve().parents[2] / 'ios/Sources/player_env.h'
         source = r'''

@@ -16,7 +16,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 WORDS = REPO / 'android/app/src/main/java/dev/nxnative/android/Words.java'   # the pure classes' text (Words), compiled with them
 J = REPO / 'android/app/src'
-SRC = [J / f'main/java/dev/nxnative/android/{n}.java' for n in ('LayerPending', 'LayerDir', 'LayerGuard', 'LayerStatus', 'ShaderLibs', 'LayerKept')] + [J / 'ondevice/java/dev/nxnative/android/PackLock.java']
+SRC = [J / f'main/java/dev/nxnative/android/{n}.java' for n in ('LayerPending', 'LayerDir', 'LayerGuard', 'LayerStatus', 'ShaderLibs', 'LayerKept', 'Profile')] + [J / 'ondevice/java/dev/nxnative/android/PackLock.java']
 TEST = J / 'jvmtest/java/dev/nxnative/android/LayerPendingJvmTest.java'
 
 
@@ -53,7 +53,7 @@ class Wiring(unittest.TestCase):
         ga, svc = (main / 'GameActivity.java').read_text(encoding='utf-8'), (J / 'ondevice/java/dev/nxnative/android/LayerService.java').read_text(encoding='utf-8')
         self.assertIn('"DM_VK_LAYER=0"', ga)   # Shaders while playing off
         self.assertIn('if (!runLayer) return;', ga)   # no watcher then: the switch as the host got it at the start (the in-game panel's switch is for the next start)
-        self.assertIn('runLayer ? LayerGuard.dropCovered(layerRoot, hostLib, id) : 0', ga); self.assertIn('ShaderLibs.hostLibrary(', ga)
+        self.assertIn('runLayer ? LayerGuard.dropCovered(layerRoot, hostLib, progId) : 0', ga); self.assertIn('ShaderLibs.hostLibrary(', ga)
         sp = (main / 'SidePanel.java').read_text(encoding='utf-8')
         self.assertIn('Advanced › Shaders while playing', sp); self.assertNotIn('CheckBox', sp[sp.index('private void shaderRows'):sp.index('private void general')]); self.assertIn('layerShown()', sp)
         self.assertIn('new LayerWatch(this, titleId(), root,', ga)   # the layer folder itself (LayerWatch no longer adds shader_layer to it)
@@ -76,7 +76,8 @@ class Pending(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix='layerpending_'))
-        subprocess.run(['javac', '-Xlint:all', '-Werror', '-encoding', 'UTF-8', '-d', str(cls.tmp / 'classes'), str(WORDS), *map(str, SRC), str(TEST)], check=True, capture_output=True, text=True)
+        config = javatext.build_config(cls.tmp)
+        subprocess.run(['javac', '-Xlint:all', '-Werror', '-encoding', 'UTF-8', '-d', str(cls.tmp / 'classes'), str(WORDS), *map(str, SRC), str(config), str(TEST)], check=True)
 
     @classmethod
     def tearDownClass(cls): shutil.rmtree(cls.tmp, ignore_errors=True)
@@ -105,16 +106,33 @@ class Pending(unittest.TestCase):
             self.assertEqual(self.java('built', d, 'aaaaaaaaaaaa'), '1'); self.assertEqual(self.java('built', d, 'bbbbbbbbbbbb'), '2')
         finally: shutil.rmtree(d, ignore_errors=True)
 
+    def test_pending_when_built_shaders_gain_a_pair(self):
+        with tempfile.TemporaryDirectory(prefix='layerpair_') as path:
+            root = Path(path)
+            req = root / 'req'; req.mkdir()
+            version = 'aaaaaaaaaaaa'
+            built = root / 'lib' / ('v-' + version); built.mkdir(parents=True)
+            vs, ps = '1' * 16, '2' * 16
+            for key in (vs, ps):
+                (req / f'{key}.ctl').touch()
+                (req / f'{key}.code').touch()
+            (built / 'built.tsv').write_text(f'{vs}\tok\t{version}\n{ps}\tok\t{version}\n')
+            pair = f'{vs}\t{ps}\n'
+            (req / 'pairs.tsv').write_text(pair)
+            self.assertEqual(self.java('pending', root, version), f'1 {vs}')
+            (built / 'built_pairs.tsv').write_text(pair)
+            self.assertEqual(self.java('pending', root, version), '0 ')
+
     def test_layer_folder_in_pack(self):
         d = Path(tempfile.mkdtemp(prefix='layerdir_'))
         try:
             pack, temp = d / 'pack', d / 'temp'
             pack.mkdir(); temp.mkdir()
-            self.assertEqual(self.java('resolve', pack, temp), f'{pack}/shaders/layer in-pack')
+            self.assertEqual(self.java('resolve', pack, temp), f'{pack / "shaders/layer"} in-pack')
             self.assertTrue((pack / 'shaders/layer').is_dir())
             # an older layer folder in the game's temporary folder moves into an empty pack one
             (temp / 'shader_layer/req').mkdir(parents=True); (temp / 'shader_layer/req/1111111111111111.ctl').write_bytes(b'x')
-            self.assertEqual(self.java('resolve', pack, temp), f'{pack}/shaders/layer in-pack')
+            self.assertEqual(self.java('resolve', pack, temp), f'{pack / "shaders/layer"} in-pack')
             self.assertTrue((pack / 'shaders/layer/req/1111111111111111.ctl').is_file())
             self.assertFalse((temp / 'shader_layer').exists())
             # one the pack already has wins: the older one is left alone
@@ -127,7 +145,7 @@ class Pending(unittest.TestCase):
             ro = d / 'ro'; (ro / 'shaders').mkdir(parents=True); (ro / 'shaders').chmod(0o500)
             try:
                 if not os.access(ro / 'shaders', os.W_OK):
-                    self.assertEqual(self.java('resolve', ro, temp), f'{temp}/shader_layer temp')
+                    self.assertEqual(self.java('resolve', ro, temp), f'{temp / "shader_layer"} temp')
             finally: (ro / 'shaders').chmod(0o700)
         finally: shutil.rmtree(d, ignore_errors=True)
 
@@ -435,6 +453,24 @@ class Pending(unittest.TestCase):
             self.java('tidy', d, 'aaaaaaaaaaaa')
             self.assertFalse((d / 'lib/v-aaaaaaaaaaaa/dmsh_vk.lib.tmp').exists())
         finally: shutil.rmtree(d, ignore_errors=True)
+
+    def test_tidy_recovers_split_payload(self):
+        import struct
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            v = d / 'lib/v-aaaaaaaaaaaa'
+            v.mkdir(parents=True)
+            header = bytearray(128)
+            struct.pack_into('<II', header, 0, 0x4B56534D, 1)
+            struct.pack_into('<QQ', header, 96, (1 << 63) | 1, 4)
+            (v / 'dmsh_vk.lib').write_bytes(header)
+            current = v / 'dmsh_vk.lib.blob-0000000000000001'
+            current.write_bytes(b'liveabandoned')
+            abandoned = v / 'dmsh_vk.lib.blob-0000000000000002'
+            abandoned.write_bytes(b'abandoned')
+            self.java('tidy', d, 'aaaaaaaaaaaa')
+            self.assertEqual(current.read_bytes(), b'live')
+            self.assertFalse(abandoned.exists())
 
 
 def setUpModule():

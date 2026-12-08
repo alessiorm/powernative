@@ -866,6 +866,7 @@
     <string name="home_shaders_need_one_update">Shaders need one update</string>
     <string name="home_other_pack_has_shaders">Another pack has the shaders</string>
     <string name="home_other_pack_has_shaders_message">The pack this card uses has no shaders for this version of the app. Another pack of %1$s has them. Use that pack for this card?</string>
+    <string name="home_other_pack_details">Pack now: %1$s\nOther pack: %2$s</string>
     <string name="home_use_that_pack">Use that pack</string>
     <string name="home_nup">" (.nup)"</string>
     <string name="game_applies_from_the_next_frame">Applies from the next frame, kept for this game (the same setting as Game settings › Upscaler).</string>
@@ -1207,6 +1208,16 @@
     <string name="prepare_a_game">a game</string>
     <string name="prepare_simulated">" (simulated)"</string>
     <string name="prepare_starting">Starting…</string>
+    <string name="prepare_decoder_failed">The game’s decoder could not unpack some shader archives. Tap Retry for another attempt. Details has the decoder error.</string>
+    <string name="prepare_tool_stalled">The Prepare tool stopped making progress.</string>
+    <string name="prepare_step_log_detail">See the step log for details.</string>
+    <string name="prepare_survey">Bring-up survey</string>
+    <string name="prepare_survey_detail">Write a provisional profile beside the game files.</string>
+    <string name="prepare_survey_running">Reading the game files…</string>
+    <string name="prepare_survey_done">Bring-up survey ready</string>
+    <string name="prepare_survey_failed">Bring-up survey stopped</string>
+    <string name="prepare_survey_busy">Close the running game or wait for Prepare to finish, then try again.</string>
+    <string name="prepare_survey_profile_build">Building and testing a host with this provisional profile is required before the game can launch.</string>
     <string name="prepare_name_is_ready_title">%1$s is ready to play</string>
     <string name="prepare_open_and_tap_play">Open Banana Native and tap Play.</string>
     <string name="prepare_waiting_name">Waiting: %1$s</string>
@@ -1242,6 +1253,7 @@
     <string name="prepare_save_default_earlier">" (default: your save from an earlier version, beside the game. The game's next start copies it into the app's storage, %1$s, and plays it from there; this folder is never changed)"</string>
     <string name="prepare_save_default_in_app_copied">" (default: in the app's storage; copied from %1$s, which is kept as it was)."</string>
     <string name="prepare_save_default_in_app">" (default: in the app's storage)."</string>
+    <string name="prepare_save_default_shared">" (default: shared saves folder)."</string>
     <string name="prepare_backup_makes_zip">Back up saves makes a .zip in a place you pick, so it stays when the app is uninstalled.</string>
     <string name="prepare_backup_puts_copies">Back up saves puts copies in %1$s, on shared storage: they stay when the app is uninstalled.</string>
     <string name="prepare_picked_paren">" (picked)"</string>
@@ -1497,7 +1509,11 @@
     <string name="game_mods_none">None</string>
     <string name="game_mods_on_of">%1$d of %2$d on</string>
     <string name="game_mods_on">On</string>
-    <string name="game_mods_note">Replacement files laid over the game\'s data at the next start, as a text or texture mod or a translation. The game\'s dump is not changed. A mod that replaces shader files is not supported yet.</string>
+    <string name="game_mod_shaders_preparing">Preparing mod shaders</string>
+    <string name="game_mod_shaders_preparing_note">Building shaders from enabled mods before the game starts.</string>
+    <string name="game_mod_shaders_play_without">Play without mod shaders</string>
+    <string name="game_mod_shaders_unavailable">Mod shaders could not be prepared. The game will start with the shaders it has.</string>
+    <string name="game_mods_note">Replacement files laid over the game\'s data at the next start, as a text or texture mod or a translation. The game\'s dump is not changed. Mods can add shaders, which are prepared when you start the game.</string>
     <string name="game_mods_title">Mods · %1$s</string>
     <string name="game_mods_import">Import mod (.zip)…</string>
     <string name="game_mods_files">%1$d files</string>
@@ -1523,7 +1539,7 @@
     <string name="game_own_follows_settings">This game follows Settings (%1$s). A change here becomes this game\'s own.</string>
     <string name="game_own_settings_note">These are this game\'s own settings. Use Settings\' default to follow Settings again.</string>
     <string name="game_use_settings_default">Use Settings\' default</string>
-    <string name="settings_touch_look">On-screen controls look</string>
+    <string name="settings_touch_look">Touch controls style</string>
     <string name="settings_panel_look">In-game panel look</string>
     <string name="settings_player_one_away">The chosen controller (not connected)</string>
     <!-- Games folders (GamesFolders, GamesFolder: Add game › A games folder, Settings › Games folders) -->
@@ -1542,4 +1558,54 @@
     <string name="games_folders_cannot_read">%1$s cannot be read now. It may have been moved or deleted, or its permission taken back. Remove it in Settings › Folders and add it again.</string>
     <string name="games_folders_dump_needs_access">%1$s is a dump folder: the app reads one by its path, which needs All files access.</string>
     <string name="games_folders_hint">A .nup, .nsp or .nx file is a game, and so is a dump folder; an update or DLC beside its game belongs to that game. The app looks through these folders when one is added, each time the app starts and with Look for new games, and adds the games that have no card yet (at a start only files that are new or changed, so a card you removed stays removed). It never removes a card.</string>
+    <string name="game_amiibo_scan">Scan amiibo…</string>
+    <string name="game_amiibo_remove">Remove amiibo</string>
+    <string name="game_amiibo_picker_missing">No file picker is available.</string>
+    <string name="game_amiibo_scanned">Amiibo placed on the reader.</string>
+    <string name="game_amiibo_bad_file">The selected file is not a readable amiibo dump.</string>
+    <string name="game_amiibo_busy">Remove the active amiibo before scanning another one.</string>
+    <string name="game_amiibo_not_ready">The game’s amiibo reader is unavailable.</string>
+    <string name="bcat_import">Import BCAT…</string>
+    <string name="bcat_next_launch">Delivery cache for the next launch</string>
+    <string name="bcat_busy">A BCAT import for %1$s is in progress.</string>
+    <string name="bcat_launch_busy">A BCAT import is in progress. Wait for it to finish, then play again.</string>
+    <string name="bcat_stop">Stop %1$s before importing BCAT.</string>
+    <string name="bcat_gift_file">ZIP, %1$s or raw wonder card file</string>
+    <string name="bcat_zip">ZIP file</string>
+    <string name="bcat_gift_folder">BCAT or %1$s folder</string>
+    <string name="bcat_event_folder">BCAT, %1$s, or EventsGallery folder</string>
+    <string name="bcat_folder">BCAT folder</string>
+    <string name="bcat_importing">Importing BCAT…</string>
+    <string name="bcat_imported">BCAT imported</string>
+    <string name="bcat_failed">BCAT import failed.\n\n%1$s</string>
+    <plurals name="bcat_import_count">
+        <item quantity="one">%d file is available on the next launch.</item>
+        <item quantity="other">%d files are available on the next launch.</item>
+    </plurals>
+    <string name="saves_root_title">Saves folder</string>
+    <string name="saves_root_hint">Default folder where all games keep their saves (by title ID). A save folder picked for one game still wins.</string>
+    <string name="saves_root_pick">Pick a shared folder for saves.</string>
+    <string name="saves_root_shared_paren">" (shared)"</string>
+    <string name="saves_root_summary_item">Saves: %1$s</string>
+    <string name="saves_root_gone">The shared saves folder %1$s is gone. Use the app\'s saves, or pick the folder again.</string>
+    <string name="saves_root_use_app_saves">Use the app\'s saves</string>
+    <string name="saves_root_checking">Checking existing saves…</string>
+    <string name="saves_root_copy_title">Copy existing saves?</string>
+    <plurals name="saves_root_copy_question">
+        <item quantity="one">Found %1$d existing save not yet in %2$s. Copy it now without overwriting files there? Existing folders stay untouched.</item>
+        <item quantity="other">Found %1$d existing saves not yet in %2$s. Copy them now without overwriting files there? Existing folders stay untouched.</item>
+    </plurals>
+    <string name="saves_root_copy_and_use">Copy and use</string>
+    <string name="saves_root_use_without_copy">Use without copying</string>
+    <string name="saves_root_copying">Copying saves…</string>
+    <string name="saves_root_set">Shared saves folder set to %1$s.</string>
+    <string name="saves_root_default_set">Using the app\'s saves folder.</string>
+    <plurals name="saves_root_copied_files">
+        <item quantity="one">Copied %1$d file.</item>
+        <item quantity="other">Copied %1$d files.</item>
+    </plurals>
+    <string name="saves_root_err_not_writable">The folder %1$s cannot be written. Pick another folder or check All files access.</string>
+    <string name="saves_root_err_in_app">The folder %1$s is inside the app\'s packs, games, or temporary folders. Pick a folder outside them.</string>
+    <string name="saves_root_err_in_game">The folder %1$s is inside a game folder. Pick a separate folder.</string>
+    <string name="prepare_added_to_queue">Added to the Prepare queue.</string>
 </resources>

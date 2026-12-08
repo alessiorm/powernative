@@ -201,3 +201,7 @@ the opening scenes does not make Continue available on the next boot.
 
 - iPhone testing, combat and further story progression.
 - Later-area allocator occupancy and the optional complete pipeline prebuild.
+
+## Additional registered builds
+
+Registered 1.0.2 using the public Peanuts profile. The profile includes the corresponding public Peanuts shader tables. The added builds await Banana Native Android playback checks. [Source profile](https://github.com/igawa6/peanuts-native/blob/eb40bc6/dm/games/0100453019AA8000/game.tsv)

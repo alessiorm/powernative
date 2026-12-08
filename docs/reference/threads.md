@@ -64,6 +64,22 @@ Guest threads, their synchronization and how the host schedules them. Each entry
 - **Found on:** [Monster Train 2](../../dm/games/010051701FB46000/README.md) (Unity 2022.3.54f1 on SDK 18.3.5: `main+0x3e7288` starts a thread and waits for it to signal `main+0x539cf80`). With the fix the game creates 40 threads and reaches its title.
 - **Note:** of the 20 games extracted on this machine, only this `main` imports the function.
 
+### Validating yield back-off durations
+
+- **Symptom:** invalid `DM_YIELD_BACKOFF` values can disable back-off or overflow. A requested sleep of at least one second can fail with `EINVAL`.
+- **Cause:** the host multiplied unchecked `atoll` results and passed the full duration in `timespec.tv_nsec`.
+- **Fix:** accept a complete nonnegative microsecond cap and optional threshold within the nanosecond range. Fall back to the full `250:2000` default on errors and pass normalized seconds and nanoseconds to `nanosleep`.
+- **Check:** `t_scheduler_config backoff` covers invalid settings and a 1.25 s sleep.
+- **Found on:** an [upstream code audit](https://github.com/seedds/nxnative/commit/dbfe1d814).
+
+### A thread closed before it starts ends
+
+- **Symptom:** each `CreateThread` whose handle is closed without `StartThread` leaves a host pthread (1 MB stack) waiting for ever and lowers the free thread count for good.
+- **Cause:** `CreateThread` starts the pthread at once, and it waited only for `started`. `CloseHandle` marked the object closed but did not wake it, and the object is reclaimed only once exited, which it never was; [`thr_limit_used`](#free-thread-count-svcgetinfo-type-24) counted it as alive.
+- **Fix:** as on Horizon, where closing the last handle of a thread that never ran destroys it: `CloseHandle` of an unstarted thread wakes its pthread, which leaves through `thread_exit` without entering guest code; the object is freed with its slot. A `StartThread` before the close still runs the thread. A wait that already holds the object completes as for an exit.
+- **Check:** `t_scheduler_config closed-unstarted`: 24 real `CreateThread` / `CloseHandle` pairs return the object count and `thr_limit_used` to where they were; without the fix they stay 24 higher.
+- **Found on:** a code audit, with host unit tests; no game failure is known.
+
 ### Pausing threads and reading their context for garbage collectors
 
 - **Symptom:** in garbage-collected titles (Unity / IL2CPP), live objects freed, with their finalizers releasing native resources.
@@ -163,6 +179,13 @@ Guest threads, their synchronization and how the host schedules them. Each entry
 - **Fix:** `GameActivity` has `taskAffinity="${applicationId}.game"` and `autoRemoveFromRecents="true"`: always its own task, never torn down by the icon (`GameReturn` brings it back), and the card goes when the screen finishes. A screen that goes for good (`RunGuard.endsProcess`: finishing, not a configuration change) ends the process as Stop does (`GameActivity.endProcess`, `state=stopped` in the exit record); Stop and `end()` finish the screen and its task (`finishAndRemoveTask`) first. A screen created for another title while a host runs shows the running game and the "stop it first" dialog (`RunGuard.otherRunning`). Home's task is left out of Recents while the game's screen shows (`GameReturn.homeInRecents`), so one card shows. Tests: `dm/tools/tests/test_android_gametask.py`.
 - **Found on:** every game (player reports; seen on the test phone with `dumpsys activity`).
 
+### Two threads of one core in a font engine
+
+- **Symptom:** Tomodachi Life: Living the Dream sometimes crashes during boot in the SDK's font metrics or glyph lookup.
+- **Cause:** NintendoWare keeps one scalable font engine per Horizon core. Two guest threads pinned to the same core can use it concurrently on the host. One can clear the font while the other reads it.
+- **Fix:** Serialize calls into the same engine and retain ownership between calls for same-core threads of equal or lower priority. The owner releases it when it blocks. The SDK still initializes and finalizes the engine, including the host work-buffer lifecycle.
+- **Found on:** [Tomodachi Life: Living the Dream](../../dm/games/010051F0207B2000/README.md).
+
 ## Synchronization and address arbitration
 
 ### `SignalToAddress` type 2 with count ≤ 0
@@ -211,11 +234,11 @@ Guest threads, their synchronization and how the host schedules them. Each entry
 - **Check:** `dm/tools/check_thread_cuts.py` replays the original construction, release and `removeReference` instructions with a forced late release: the original faults at the recorded null-manager load; normal release-before-rebuild succeeds; the registered cut preserves the new task. This controlled replay has no host mutex or graphics implementation in its failure path.
 - **Found on:** [The Legend of Zelda: Link's Awakening](../../dm/games/01006BB00C6F0000/README.md). How it was found is in [05](../agents/05-debugging.md#racy-crashes-load-trace-gates).
 
-### The thread ID at ThreadLocalRegion+0x110 (SDK 22)
+### The thread handle at ThreadLocalRegion+0x110 (SDK 22)
 
 - **Symptom:** `game called nn::diag abort: Result 0, call site sdk+0x153c34` during `main`'s static initialisers, `bt: sdk+0x153c34 sdk+0x137eb4 sdk+0x13dc50 sdk+0x13fa90 sdk+0xa4d64 main+0x134 run_module_inits+0xa8 guest_main+0x15c main+0xfc start+0x1a20`, and no game code on the stack at all.
-- **Cause:** those frames are `pthread_mutex_lock+0xa4`, `nn::nlibsdk::heap::TlsHeapCentral::LockMutexSlow`, `nn::nlibsdk::heap::CentralHeap::MakeCache` and `nn::mem::StandardAllocator::Allocate`, called out of `__nnmusl_init_dso`: the first heap lock of the SDK's own allocator. `pthread_mutex_lock` takes a slow path when `InternalCriticalSection::IsLockedByCurrentThread` reports the mutex is the caller's, and that check is `mrs tpidrro_el0; ldr w8,[x8,#0x110]; ldr w9,[x0]; and w9,w9,#0xbfffffff; cmp w8,w9; cset w0,eq` — **the owner is the 32-bit thread id at `ThreadLocalRegion+0x110`**, which SDK 22's `InternalCriticalSection::Enter` (`sdk+0x14b560`) writes from there. The host wrote only +0x1F8 (the thread object pointer), which is what SDK 16's mutexes compared, so +0x110 stayed 0, which is the owner word of an unlocked mutex: every unlocked mutex read as the caller's, and the abort fired on the first one.
-- **Fix:** the host stores each thread's kernel ID, the one `svcGetThreadId` answers (`thr_t` id, from 0x51 up, never 0), at `ThreadLocalRegion+0x110` as well as the thread object at +0x1F8: `guest_thread_set_id` in `thread.c`, called by `hle_thread.c` when a guest thread starts and for the main thread before any guest code runs. SDK 22 still wants +0x1F8 for the current thread: `ThreadManager::CreateThread` (`sdk+0x149a78`) and its thread init (`sdk+0x149ff0`) both `str x0,[tpidrro_el0+0x1f8]`.
+- **Cause:** those frames are `pthread_mutex_lock+0xa4`, `nn::nlibsdk::heap::TlsHeapCentral::LockMutexSlow`, `nn::nlibsdk::heap::CentralHeap::MakeCache` and `nn::mem::StandardAllocator::Allocate`, called out of `__nnmusl_init_dso`: the first heap lock of the SDK's own allocator. `pthread_mutex_lock` takes a slow path when `InternalCriticalSection::IsLockedByCurrentThread` reports the mutex is the caller's, and that check is `mrs tpidrro_el0; ldr w8,[x8,#0x110]; ldr w9,[x0]; and w9,w9,#0xbfffffff; cmp w8,w9; cset w0,eq` — **the owner is the 32-bit thread handle at `ThreadLocalRegion+0x110`**, which SDK 22's `InternalCriticalSection::Enter` (`sdk+0x14b560`) writes from there. The host wrote only +0x1F8 (the thread object pointer), which is what SDK 16's mutexes compared, so +0x110 stayed 0, which is the owner word of an unlocked mutex: every unlocked mutex read as the caller's, and the abort fired on the first one.
+- **Fix:** the host stores each thread's kernel handle (`thr_t.handle`, never 0), at `ThreadLocalRegion+0x110` as well as the thread object at +0x1F8: `guest_thread_set_handle` in `thread.c`, called by `hle_thread.c` when a guest thread starts and for the main thread before any guest code runs. SDK 22 still wants +0x1F8 for the current thread: `ThreadManager::CreateThread` (`sdk+0x149a78`) and its thread init (`sdk+0x149ff0`) both `str x0,[tpidrro_el0+0x1f8]`.
 - **Check:** during the bring-up the thread's ThreadLocalRegion showed +0x110 at 0 with +0x1F8 set; with the fix the allocator's first lock takes the fast path and the boot reaches `nnMain`.
 - **Found on:** [Well Dweller](../../dm/games/0100217023F6C000/README.md) (SDK 22.2.0). Any SDK 22+ game that locks a mutex before `nnMain` would hit this; a game whose mutexes are all taken by a thread that already owns them would not notice.
 
@@ -321,3 +344,17 @@ The yield back-off (`DM_YIELD_BACKOFF`) and the rewriter's spin waits (`patch_ns
 - **Note:** on Horizon too this order comes from the time a request takes, not from a guarantee; the 200 µs is a model of that, so a starter stopped by the host for longer than that at this exact point would lose the race as before. Only file system calls are service requests here so far; another HLE that stands for a blocking request would call the same function when a game shows it needs that. Waking (not starting) a thread gets the release but no wait, so a reading thread woken for every request does not pay 200 µs each time.
 - **Check:** `make -C dm/host/tests GAME=<id> preempt` (`service_request_start`): with no request the starter is held to the worker's end and the flag stays set, as the game saw it; with one or two, in both scheduling modes, the worker sees the flag and clears it. On the game: a save, reopening the screen, loading and saving again, twelve overwrites in a row, a restart.
 - **Found on:** [Digimon Story Cyber Sleuth: Complete Edition](../../dm/games/010014E00DB56000/README.md#saves) ([issue #769](https://github.com/seedds/nxnative/issues/769)).
+
+### Fix SDK 22 thread handles and mutex arbitration
+
+- **Symptom:** SDK 22 mutexes hang or abort under contention.
+- **Cause:** The TLS region held a kernel thread ID and arbitration could wait on a lock with no owner.
+- **Fix:** Store the thread handle at +0x110 and reject missing mutex owners before parking a caller.
+- **Found on:** Upstream nxnative. [`99f66edee`](https://github.com/seedds/nxnative/commit/99f66edee) [`ac06047e6`](https://github.com/seedds/nxnative/commit/ac06047e6)
+
+### A stack spill clears an exclusive exchange's reservation
+
+- **Symptom:** Pokémon Legends: Arceus 1.1.1 can stop loading after the Arceus dialogue, with a guest thread retrying an exclusive store indefinitely.
+- **Cause:** the compiler spills the loaded register to its stack between the exclusive load and store. An intervening store in the same reservation granule clears the reservation on affected CPUs.
+- **Fix:** rewrite that four-instruction loop to an acquire-release swap, the original spill, a zero status and a no-op. Leave a candidate alone if another direct branch can enter its interior. On Android the loader verifies LSE support when the rewriter emits a swap.
+- **Found on:** [Pokémon Legends: Arceus](../../dm/games/01001F5010DFA000/README.md), upstream on iOS. The Android rewriter fixtures cover the observed instructions.

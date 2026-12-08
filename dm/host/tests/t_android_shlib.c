@@ -6,6 +6,8 @@
 #include "../../gfx/vk_android/vka_bind.h"
 #include "../../gfx/vk_android/vka_abi_compat.h"
 #include "../../gfx/vk_android/vka_gml.h"
+typedef unsigned treg_ent;   // a serial is enough to check registration identity
+#include "../../gfx/vk_android/vka_treg.h"
 #include "../../gfx/nvn/dmsh_chain.h"
 #include "../../gfx/nvn/dmsh_chain_vk.h"
 #include <stdio.h>
@@ -159,6 +161,51 @@ static void test_extract(void) {
     free(I.p);
 }
 
+static void test_split(void) {
+    char dir[512], path[560], blob[600], err[256] = "";
+    snprintf(dir, sizeof dir, "%s/vka-split-XXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+    if (!mkdtemp(dir)) { CHECK(0, "could not create split library test directory"); return; }
+    snprintf(path, sizeof path, "%s/dmsh_vk.lib", dir);
+    snprintf(blob, sizeof blob, "%s.blob-0000000000000001", path);
+    img_t I = make_lib();
+    dmsh_vk_header *h = (dmsh_vk_header *)I.p;
+    size_t index = (size_t)h->blob_off;
+    FILE *f = fopen(blob, "wb");
+    if (!f) { CHECK(0, "could not write layer payload"); goto done; }
+    CHECK(fwrite(I.p + index, 1, (size_t)h->blob_size, f) == h->blob_size, "could not write payload");
+    fclose(f);
+    f = fopen(path, "wb");
+    if (!f) { CHECK(0, "could not write layer index"); goto done; }
+    h->blob_off = (UINT64_C(1) << 63) | 1;
+    CHECK(fwrite(I.p, 1, index, f) == index, "could not write index");
+    const uint8_t ids[32] = {0};
+    CHECK(fwrite(ids, 1, sizeof ids, f) == sizeof ids, "could not write IDs");
+    fclose(f);
+    vka_shlib L;
+    if (!vka_shlib_open(&L, path, NULL, NULL, NULL, NULL, err, sizeof err)) {
+        CHECK(0, "split library refused: %s", err);
+        goto done;
+    }
+    vka_shlib X;
+    uint64_t hash = vka_shlib_entry_hash(&L, &L.ent[1]);
+    int ok = vka_shlib_extract(&X, &L, &L.ent[1], err, sizeof err);
+    vka_shlib_close(&L);
+    unlink(blob);
+    CHECK(ok, "split entry was not extracted: %s", err);
+    if (ok) {
+        CHECK(X.h->blob_size > 16 && !X.blob_map_size, "the extracted entry owns its module bytes");
+        CHECK(vka_shlib_entry_hash(&X, X.ent) == hash, "split entry hash changed after extraction");
+        size_t bytes = 0;
+        uint32_t *words = vka_shlib_spirv(&X, X.mod, &bytes, err, sizeof err);
+        CHECK(words && bytes == 256 && words[5] == 0, "module from unlinked payload: %s", err);
+        free(words);
+        vka_shlib_close(&X);
+    }
+    CHECK(!vka_shlib_open(&L, path, NULL, NULL, NULL, NULL, err, sizeof err), "accepted index with missing payload");
+done:
+    unlink(path); unlink(blob); rmdir(dir); free(I.p);
+}
+
 // ---------- The walker ----------
 static uint8_t g_mem[4096];   // "guest memory" at address 0x10000 for the read callback
 static int rd(void *ctx, uint64_t a, void *out, size_t n) { (void)ctx; if (a < 0x10000 || a + n > 0x10000 + sizeof g_mem) return 0; memcpy(out, g_mem + (a - 0x10000), n); return 1; }
@@ -192,17 +239,25 @@ static void test_walk(void) {
     if (n == 13) {
         CHECK(r[0].what == VKA_R_BUF && r[0].addr == 0x10100 && r[0].size == 64 && r[0].binding == 256, "cbuf 2");
         CHECK(r[1].what == VKA_R_NULL, "unbound cbuf reads null");
-        CHECK(r[2].what == VKA_R_TEX && r[2].tid == 7 && r[2].sid == 3, "combined slot 1: %d/%d", r[2].tid, r[2].sid);
-        CHECK(r[3].what == VKA_R_TEX && r[3].tid == 9 && r[3].sid == 11, "separate texture 2 + sampler 5: %d/%d", r[3].tid, r[3].sid);
+        CHECK(r[2].what == VKA_R_TEX && r[2].tid == 107 && r[2].sid == 203, "combined slot 1: %d/%d", r[2].tid, r[2].sid);
+        CHECK(r[3].what == VKA_R_TEX && r[3].tid == 109 && r[3].sid == 211, "separate texture 2 + sampler 5: %d/%d", r[3].tid, r[3].sid);
         CHECK(r[4].what == VKA_R_TEX && r[4].tid == 105 && r[4].sid == 206, "handle in a uniform buffer takes the pool bases: %d/%d", r[4].tid, r[4].sid);
         CHECK(r[5].what == VKA_R_BUF && r[5].addr == 0x20040 && r[5].size == 128, "storage buffer");
         CHECK(r[6].what == VKA_R_BUF && r[6].addr == 0x30000 && r[6].size == 0, "storage buffer address from a uniform buffer");
-        CHECK(r[7].what == VKA_R_IMG && r[7].tid == 13, "image slot 2");
+        CHECK(r[7].what == VKA_R_IMG && r[7].tid == 113, "image slot 2");
         CHECK(r[8].what == VKA_R_DRV && r[8].bank == 0, "c0");
-        CHECK(r[9].what == VKA_R_NULL && r[10].what == VKA_R_TEX && r[10].tid == 7 && r[10].sid == (3 | 11) && r[10].elem == 1 && r[11].what == VKA_R_NULL,
+        CHECK(r[9].what == VKA_R_NULL && r[10].what == VKA_R_TEX && r[10].tid == 107 && r[10].sid == 200 + (3 | 11) && r[10].elem == 1 && r[11].what == VKA_R_NULL,
               "c2 array: %d %d/%d %d", r[9].what, r[10].tid, r[10].sid, r[11].what);
         CHECK(r[12].what == VKA_R_SUPPORT, "support");
         CHECK(pool, "a pool record marks the draw as using set 1");
+    }
+    {
+        uint32_t sampler = 19; memcpy(g_mem + 0x18, &sampler, 4);
+        dmsh_vk_bind raw = {.kind = DMSH_VK_KIND_TEX_UBO, .desc = 1, .binding = 256, .count = 1, .reg = 0, .off = 0x10,
+                            .skind = DMSH_VK_KIND_SAMP_UBO, .sreg = 0, .soff = 0x18, .dim = 1, .flags = DMSH_VK_BF_SAMP_RAW};
+        dmsh_vk_entry one = {.stage = DMSH_VK_STAGE_FS, .bind_count = 1};
+        int nr = vka_walk(&s, 1, &one, &raw, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
+        CHECK(nr == 1 && r[0].tid == 105 && r[0].sid == 219, "type-2 sampler word: %d, %d/%d", nr, r[0].tid, r[0].sid);
     }
     // An array of handles in a uniform buffer (BindlessToArray, Fire Emblem Fortune's Weave's c[14][8 i + 0x340] cube maps): element k is the handle at the base + 8k, its sampler from the same word
     {
@@ -242,7 +297,7 @@ static void test_walk(void) {
         };
         dmsh_vk_entry ez = {.stage = DMSH_VK_STAGE_FS, .bind_count = 3};
         int nz = vka_walk(&zs, 1, &ez, zb, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
-        CHECK(nz == 3 && r[0].what == VKA_R_TEX && r[0].tid == 7 && r[0].sid == VKA_SID_POOL_ZERO && r[1].tid == 124 && r[1].sid == VKA_SID_POOL_ZERO && r[2].what == VKA_R_NULL,
+        CHECK(nz == 3 && r[0].what == VKA_R_TEX && r[0].tid == 107 && r[0].sid == VKA_SID_POOL_ZERO && r[1].tid == 124 && r[1].sid == VKA_SID_POOL_ZERO && r[2].what == VKA_R_NULL,
               "sampler 0 of a handle is the pool's slot 0: %d, %d/%d %d/%d %d", nz, r[0].tid, r[0].sid, r[1].tid, r[1].sid, r[2].what);
     }
     // An image whose handle the game keeps in its uniform buffer (DMSH_VK_KIND_IMG_UBO; Unreal Engine 5.6 on the Switch 2, Orbitals' compute shaders: c[3] word 2): a storage
@@ -256,6 +311,16 @@ static void test_walk(void) {
         int ni = vka_walk(&cs, 5, &ei, ib, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
         CHECK(ni == 2 && r[0].what == VKA_R_IMG && r[0].tid == 117 && (r[0].flags & DMSH_VK_BF_ATOMIC) && r[1].what == VKA_R_NULL,
               "image handle in a uniform buffer: %d, what %d tid %d, then %d (%s)", ni, ni > 0 ? r[0].what : -1, ni > 0 ? r[0].tid : -1, ni > 1 ? r[1].what : -1, why);
+    }
+    // Separate handles in a uniform buffer: the shader ORs a texture word and a sampler word, in either order (Orbitals' deferred light 7d5d50be3bfa00f7 has the sampler first)
+    {
+        uint32_t tw = 41, sw = 51u << 20; memcpy(g_mem + 0x60, &sw, 4); memcpy(g_mem + 0x64, &tw, 4);
+        dmsh_vk_bind sb[] = {{.kind = DMSH_VK_KIND_TEX_UBO, .desc = 1, .binding = 256, .count = 1, .reg = 0, .off = 0x60, .skind = DMSH_VK_KIND_SAMP_UBO, .sreg = 0, .soff = 0x64, .dim = 1},
+                             {.kind = DMSH_VK_KIND_TEX_UBO, .desc = 1, .binding = 257, .count = 1, .reg = 0, .off = 0x64, .skind = DMSH_VK_KIND_SAMP_UBO, .sreg = 0, .soff = 0x60, .dim = 1}};
+        dmsh_vk_entry es = {.stage = DMSH_VK_STAGE_FS, .bind_count = 2};
+        int ns = vka_walk(&s, 1, &es, sb, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why);
+        CHECK(ns == 2 && r[0].what == VKA_R_TEX && r[0].tid == 141 && r[0].sid == 251 && r[1].tid == 141 && r[1].sid == 251,
+              "separate handles, sampler word first and texture word first: %d, %d/%d %d/%d", ns, r[0].tid, r[0].sid, r[1].tid, r[1].sid);
     }
     // A storage buffer off the device's alignment is refused (SHADERS.md open problem 2)
     dmsh_vk_bind un = {.kind = DMSH_VK_KIND_SBUF, .desc = 7, .binding = 256, .count = 1, .reg = 4};
@@ -296,7 +361,6 @@ static void test_walk(void) {
     uint32_t w; memcpy(&w, d + DMSH_C2_TEX + 8, 4); CHECK(w == (7 | 3u << 20), "c2 combined slot 1");
     memcpy(&w, d + DMSH_C2_IMG + 16, 4); CHECK(w == 13, "c2 image slot 2");
     memcpy(&w, d + DMSH_C2_SAMP + 40, 4); CHECK(w == 11u << 20, "c2 sampler slot 5");
-    s.tex[1][1] = 107 | 203u << 20;
     vka_drv_fill(&s, 1, 2, 1, d); memcpy(&w, d + DMSH_C2_TEX + 8, 4); CHECK(w == (7 | 3u << 20), "c2 of a pool reader holds the game's own IDs: %#x", w);
     s.push[0][4] = 0x5a; vka_drv_fill(&s, 0, DMSH_PUSH_BANK, 0, d); CHECK(d[4] == 0x5a && vka_drv_size(DMSH_PUSH_BANK) == DMSH_PUSH_SIZE, "push block");
     static uint8_t sup[65536]; vka_support_fill(sup, sizeof sup); float one; memcpy(&one, sup + 192 + 16 * 72, 4); CHECK(one == 1.0f && sup[0] == 0, "support buffer");
@@ -468,12 +532,39 @@ static void test_gml(void) {
     CHECK(full && s.np == filled && filled <= 1 << VKA_GML_PAGES_LOG2, "the full page set: overflow %d, %d pages read, %d slots filled", full, s.np, filled);
 }
 
+// Two full texture pools can place a direct texture ID above the Vulkan descriptor array.
+static void test_later_pool(void) {
+    static vka_bstate state;
+    state.tex[1][1] = 7 | 3u << 20;
+    state.tex_base = 2 * TREG_GPU;
+    state.samp_base = 8192;
+    dmsh_vk_bind bind = {.kind = DMSH_VK_KIND_TEX, .desc = 1, .reg = 1, .skind = DMSH_VK_KIND_SAMP_TEX, .sreg = 1};
+    dmsh_vk_entry entry = {.bind_count = 1};
+    vka_res res = {0};
+    int n = vka_walk(&state, 1, &entry, &bind, 0, 0, NULL, NULL, &res, 1, NULL, NULL, 0);
+    CHECK(n == 1 && res.tid == 2 * TREG_GPU + 7 && res.sid == 8195,
+          "later texture pool does not alter the sampler field");
+    treg_ent *first = treg_add(7);
+    treg_ent *last = treg_add(res.tid);
+    CHECK(first && last && first != last && g_ntreg == 2 * TREG_PAGE, "the registry allocates two pages");
+    if (first && last) {
+        *first = 1;
+        *last = 2;
+        CHECK(*treg_lookup(7) == 1 && *treg_lookup(res.tid) == 2,
+              "both registrations remain addressable");
+        CHECK(*treg_lookup(TREG_GPU + 7) == 0, "an untouched pool has no registration");
+        CHECK(treg_id(TREG_PAGE + 7) == res.tid && treg_at(TREG_PAGE + 7) == last,
+              "capture ordinals preserve host texture IDs");
+    }
+}
+
 int main(void) {
     test_made();
-    test_entry_hash(); test_extract();
+    test_entry_hash(); test_extract(); test_split();
     test_compat();
     test_gml();
     test_walk();
+    test_later_pool();
     test_real();
     if (g_fail) { printf("t_android_shlib: %d failures\n", g_fail); return 1; }
     printf("t_android_shlib: ok\n");

@@ -144,6 +144,12 @@ static thr_t *cur(void) {
     if (!t) die("thread SVC called from a non-guest thread");
     return t;
 }
+// a resource the SDK leaves to Horizon's cores to keep apart (hle_fontll.c's font engines, docs/reference/threads.md "Two threads of one core in a
+//   font engine"): dm_core_excl_held says the calling thread holds one, dm_core_excl_release gives back what it holds. A thread blocks at its SVCs and in native HLE
+//   waits (thr_svc_enter, dm_thread_native_wait), and on Horizon its core then runs another thread
+__thread int dm_core_excl_held;
+void (*dm_core_excl_release)(void);
+uint64_t dm_thread_id_self(void) { thr_t *t = pthread_getspecific(g_keythr); return t ? t->id : 0; }
 // Horizon's per-core priority ordering: a woken higher-priority thread pinned to
 // the caller's core runs until it blocks before the signalling thread continues.
 // See docs/reference/threads.md, "Same-core wake handoffs", for the movie lifetime failure this prevents.
@@ -213,6 +219,7 @@ void dm_thread_service_request(void) {
 void dm_thread_native_wait(int entering) {
     thr_t *t = pthread_getspecific(g_keythr);
     if (!t) return;
+    if (entering && dm_core_excl_held && dm_core_excl_release) dm_core_excl_release();
     pthread_mutex_lock(&G);
     if (entering) { if (!t->native_wait++) t->gnat_t0 = now_ns(); hand_leave(t); }
     else { if (!t->native_wait) die("unbalanced native HLE wait"); if (!--t->native_wait) t->gnat_ns += now_ns() - t->gnat_t0; }
@@ -400,7 +407,7 @@ extern void dm_thread_enter(uint64_t entry, uint64_t arg, uint64_t sp);   // ent
 uint32_t (*dm_thread_tick_fn)(void);   // Gets the current game tick; registered when diag.c initializes (unit tests do not register it, the tick number is recorded as 0)
 void crash_thread_init(void);
 void guest_thread_init(void);   // thread.c: the single place that sets the per-thread TSD slots (x18, TLS, TLR)
-void guest_thread_set_id(uint64_t id);   // thread.c: writes the word at TLR[0x110]; Horizon/SDK 22+ keep CurrentThreadHandle there, so callers pass thr_t.handle (thr_t.id made every contended SDK 22 mutex fail ArbitrateLock with InvalidHandle)
+void guest_thread_set_handle(uint32_t handle);   // thread.c: CurrentThreadHandle at TLR[0x110] (Horizon/SDK 22+)
 void guest_gate_stack(int own_stack);   // thread.c: the thread's gate slot and the stack its SVCs run on
 // Switch priority → QoS class (DM_QOS_MAP=1; off by default until a phone A/B shows it saves power without dropping frames). Otherwise every guest thread runs at user-interactive
 // whatever its priority, and the performance controller keeps all of them on fast cores at high clocks. Bands: priority <= e1 (the main thread is 44) user-interactive, <= e2 user-initiated,
@@ -434,7 +441,7 @@ static void *thread_main(void *p) {
     t->mport = plat_thread_of(pthread_self()); t->host_work = &dm_host_work;
     pthread_mutex_unlock(&G);
     crash_thread_init();
-    guest_thread_init(); guest_thread_set_id(t->handle);
+    guest_thread_init(); guest_thread_set_handle(t->handle);
     guest_gate_stack(1);   // the guest runs on its own stack from dm_thread_enter on: this pthread's stack below this frame is where its SVCs run
     pthread_mutex_lock(&G);
     while (!t->started && !t->closed) pthread_cond_wait(&t->cv, &G);
@@ -514,6 +521,7 @@ static void on_pause_sig(int sig, siginfo_t *si, void *uc_) {
 // called by the gate on SVC entry / exit (gate_dispatch in hle.c)
 void thr_svc_enter(uint64_t *regs, uint64_t pc) {
     thr_t *t = pthread_getspecific(g_keythr); if (!t) return;
+    if (dm_core_excl_held && dm_core_excl_release) dm_core_excl_release();   // an SVC is where a thread blocks (dm_core_excl_held above)
     t->svc_pc = pc; t->svc_x18 = (uint64_t)(uintptr_t)dm_slot_get(18); atomic_store(&t->svc_regs, regs); atomic_fetch_or(&t->svc_state, 1);
     if (atomic_load_explicit(&t->qos_pending, memory_order_relaxed) && atomic_exchange(&t->qos_pending, 0)) {
         pthread_mutex_lock(&G); qos_apply(t); pthread_mutex_unlock(&G);
@@ -646,7 +654,7 @@ uint32_t svc_thread_main_init(void) {
     t->qos = (uint32_t)plat_qos_of(pthread_self());
     pthread_mutex_lock(&G); t->handle = h_new(O_THREAD, t); t->id = g_next_id++; t->all = g_all; g_all = t; pthread_mutex_unlock(&G);
     pthread_setspecific(g_keythr, t);
-    guest_thread_set_id(t->handle);   // main.c ran guest_thread_init before this, and no guest code has run yet
+    guest_thread_set_handle(t->handle);   // main.c ran guest_thread_init before this, and no guest code has run yet
     plat_thread_set_name("0x1001 main thread");
     LOG("main guest thread QoS %#x (priority %d)", t->qos, t->prio);
     return t->handle;
@@ -714,6 +722,28 @@ static const char *thr_name(thr_t *t, char *nb, size_t n) {   // SDK ThreadType+
     uint64_t np = 0;
     if (plat_mem_read(t->arg + 0x1a0, &np, 8) || !np || plat_mem_read(np, nb, n - 1)) return "?";
     nb[n - 1] = 0; return nb;
+}
+// for hle_fontll.c (dm_core_excl_held above). Whether the caller leaves such a resource to guest thread `owner` between two of its uses, as its core
+//   would on Horizon: both pinned to the same core, and owner alive, runnable and of the same or a higher priority (a core runs no lower-priority thread beside it,
+//   and one of the same priority only once it blocks). 0 for a host thread, an owner gone, or threads Horizon could put on different cores
+int dm_thread_core_excl_wait(uint64_t owner) {
+    thr_t *self = pthread_getspecific(g_keythr); if (!self || !owner) return 0;
+    int r = 0;
+    pthread_mutex_lock(&G);
+    for (thr_t *t = g_all; t; t = t->all) if (t->id == owner) {
+        r = t != self && t->started && !t->exited && thr_runnable(t) && t->mask == self->mask && !(self->mask & (self->mask - 1)) && t->prio <= self->prio;
+        break;
+    }
+    pthread_mutex_unlock(&G);
+    return r;
+}
+void dm_thread_describe(uint64_t id, char *buf, size_t n) {
+    snprintf(buf, n, "a host thread");
+    if (!id) return;
+    pthread_mutex_lock(&G);
+    for (thr_t *t = g_all; t; t = t->all) if (t->id == id) {
+        char nb[32]; snprintf(buf, n, "'%s' (priority %d, core %d, mask %#llx)", thr_name(t, nb, sizeof nb), t->prio, t->core, (unsigned long long)t->mask); break; }
+    pthread_mutex_unlock(&G);
 }
 // The calling thread's time in guest waits since its last call (hle_nvn.c's [longframe] attribution): in all, the longest one, its kind and the name of the thread
 // that ended it ("host" for a host thread's signal, "timeout" when none did); SleepThread's sleeps; native HLE waits (a service's blocking call). 0 = not a guest thread
@@ -1551,6 +1581,14 @@ uint32_t hle_new_event(uint32_t *write_end) {   // A new kernel event, as svcCre
     e->refs = write_end ? 2 : 1;
     pthread_mutex_lock(&G); uint32_t r = h_new(O_EVENT_R, e); if (write_end) *write_end = h_new(O_EVENT_W, e); pthread_mutex_unlock(&G);
     return r;
+}
+// a host service's event (hle_new_event's write end), signaled from a host thread (the audio renderer service's 5 ms event, hle_audren_svc.c); 0 once the handle is closed
+int hle_signal_event_handle(uint32_t write_end) {
+    pthread_mutex_lock(&G);
+    event_t *e = h_peek(write_end, O_EVENT_W);   // a closed handle is the service's normal end, not an error
+    if (e) { e->signaled = 1; wake_sync_waiters(e); }
+    pthread_mutex_unlock(&G);
+    return e != NULL;
 }
 uint64_t hle_system_event_binding(void *ev) {
     uint64_t id = 0;

@@ -92,6 +92,12 @@ class Pairing(unittest.TestCase):
         self.assertEqual(src.count('float4 v0 [[user(locn0)]];'), 1)
         self.assertEqual(self.ns['vs_pad']('v', src), (src, []))
 
+    def test_padding_only_pair_is_omitted_from_pipeline_prebuild(self):
+        table = self.g.table('shader_pairs.tsv')
+        table.write_text('v\tf0\n# cover: v\tf2\n')
+        self.assertIn('f2', self.ns['load_pairs'](self.g, self.package)['v'])
+        self.assertEqual(pso_offline.read_pairs(table.read_bytes()), [('v', 'f0')])
+
     def test_profile_table_wins_and_optional_table(self):
         self.g.table('pso_pairs.tsv').write_text('v\tf6\n')
         self.assertEqual(self.ns['load_pairs'](self.g, self.package), {'v': {'f0', 'f6'}})
@@ -106,6 +112,31 @@ class Pairing(unittest.TestCase):
         self.g.table('pso_pairs.tsv').write_text('v\tf1\n')
         self.assertNotEqual(missing, present)
         self.assertNotEqual(present, dmsh_chain.inputs(self.g))
+
+    def test_mesh_pairs_from_record_and_hand_table(self):
+        manifest = self.g.table('pso_manifest.tsv')
+        self.assertEqual(dmsh_chain.mesh_pairs(self.g), set())
+        before = dmsh_chain.inputs(self.g)
+        manifest.write_text('# prewarm list\nS\tv_b\t0\nR\t00ff\nM\t-\t00ff\n')   # no G rows: the digest stays, so recording other pipelines again rebuilds nothing
+        self.assertEqual(dmsh_chain.inputs(self.g), before)
+        manifest.write_text('S\tv_b\t0\nG\t1111111111111111\t2222222222222222\nG\t1111111111111111\t2222222222222222\n')
+        self.g.table('geo_mesh.tsv').write_text('# kind: evidence  hand rows\n3333333333333333\t2222222222222222\n')
+        self.assertEqual(dmsh_chain.mesh_pairs(self.g), {('1111111111111111', '2222222222222222'), ('3333333333333333', '2222222222222222')})
+        recorded = dmsh_chain.inputs(self.g)
+        self.assertNotEqual(recorded, before)
+        manifest.write_text('G\t1111111111111111\t2222222222222222\nS\tv_b\t0\nR\t00ff\n')   # order and other rows do not count
+        self.assertEqual(dmsh_chain.inputs(self.g), recorded)
+
+    def test_mesh_pairs_from_the_split_geometry_pairs(self):   # every vertex / geometry pair of a variation (geo_pairs.tsv): the profile's, else the split's copy beside the package
+        before = dmsh_chain.inputs(self.g)
+        split_copy = self.package.parent / 'geo_pairs.tsv'
+        split_copy.write_text('# kind: evidence  split\n4444444444444444\t2222222222222222\n')
+        self.assertEqual(dmsh_chain.mesh_pairs(self.g), set())   # no package named: the profile only
+        self.assertEqual(dmsh_chain.mesh_pairs(self.g, str(self.package)), {('4444444444444444', '2222222222222222')})
+        self.assertEqual(dmsh_chain.inputs(self.g), before)   # the split's copy is not a profile input, and a profile without the table keeps its digest
+        self.g.table('geo_pairs.tsv').write_text('5555555555555555\t2222222222222222\n')
+        self.assertEqual(dmsh_chain.mesh_pairs(self.g, str(self.package)), {('5555555555555555', '2222222222222222')})   # the profile's table wins
+        self.assertNotEqual(dmsh_chain.inputs(self.g), before)
 
     def test_vertex_cache_depends_on_extra_pairs_and_pixel_code(self):
         self.ns.update(FACTS={}, MAP_ROWS={}, MAP_CONFLICT_ROWS={}, TOOL_FP=b'tools', CODE_FP='code',
@@ -152,14 +183,37 @@ class Pairing(unittest.TestCase):
 
 
 class VariationPairs(unittest.TestCase):
-    def test_mesh_pairs_with_its_pixel_shader(self):   # NVN2: Ocarina of Time's foliage variations hold a mesh and a pixel shader, no vertex shader
+    def test_bnsh_cover_keeps_real_and_depth_only_variations_separate(self):
+        from unittest.mock import patch
+        import shader_split as split
+        keys = {'v1': ('m#BNSH@0#var0', 'vs', b'', b'v1'),
+                'v2': ('m#BNSH@0#var1', 'vs', b'', b'v2'),
+                'p1': ('m#BNSH@0#var0', 'ps', b'', b'p1')}
+        p2 = ('solo#BNSH@0#var0', 'ps', b'', b'p2')
+        with patch.object(split, 'ps_inputs', side_effect=lambda code: {int(chr(code[-1]))}):
+            self.assertEqual(split.bnsh_cover_pairs(keys, {('v1', 'p1')}, set()), set())
+            keys['p2'] = p2
+            self.assertEqual(split.bnsh_cover_pairs(keys, {('v1', 'p1')}, set()), {('v2', 'p2')})
+            self.assertEqual(split.bnsh_cover_pairs(keys, {('v1', 'p1')}, {('m1', 'p2', 'mesh')}), set())
+            self.assertEqual(split.bnsh_cover_pairs({'v2': keys['v2'], 'p2': p2}, set(), set()), {('v2', 'p2')})
+
+    def test_geometry_pairs(self):   # a variation with a vertex and a geometry shader: (vertex, geometry, 'geo'), for geo_pairs.tsv and its mesh library
+        import shader_split as split
+        sh = lambda tag: (bytes([tag]) * 0x40, bytes([tag]) * 0x40)
+        found = [('a.bfsha#BNSH@0x10#var28', 'vs', *sh(1)), ('a.bfsha#BNSH@0x10#var28', 'gs', *sh(2)), ('a.bfsha#BNSH@0x10#var28', 'ps', *sh(3)),
+                 ('a.bfsha#BNSH@0x10#var29', 'gs', *sh(4))]   # no vertex shader: no pair
+        k = lambda tag: split.skey(*sh(tag))
+        self.assertEqual(split.var_pairs(found), {(k(1), k(3)), (k(1), k(2), 'geo')})
+
+
+    def test_mesh_pairs_with_its_pixel_shader(self):   # NVN2: Ocarina of Time's foliage variations hold a mesh and a pixel shader, no vertex shader (as 'mesh' rows, kept out of the vertex tables)
         import shader_split as split
         sh = lambda tag: (bytes([tag]) * 0x40, bytes([tag]) * 0x40)
         found = [('a.bfsha#BNSH@0x10#var0', 'vs', *sh(1)), ('a.bfsha#BNSH@0x10#var0', 'ps', *sh(2)),
                  ('a.bfsha#BNSH@0x10#var1', 'ms', *sh(3)), ('a.bfsha#BNSH@0x10#var1', 'ps', *sh(4)),
                  ('a.bfsha#BNSH@0x10#var2', 'ms', *sh(5))]   # no pixel shader: no pair
         k = lambda tag: split.skey(*sh(tag))
-        self.assertEqual(split.var_pairs(found), {(k(1), k(2)), (k(3), k(4))})
+        self.assertEqual(split.var_pairs(found), {(k(1), k(2)), (k(3), k(4), 'mesh')})
 
 
 if __name__ == '__main__': unittest.main()

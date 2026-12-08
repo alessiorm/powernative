@@ -8,6 +8,7 @@ import struct
 import subprocess
 import tempfile
 from types import SimpleNamespace
+import time
 import unittest
 from unittest.mock import patch
 
@@ -17,6 +18,7 @@ assert spec is not None and spec.loader is not None
 image = importlib.util.module_from_spec(spec); spec.loader.exec_module(image)
 
 
+@unittest.skipUnless(shutil.which('cc'), 'C compiler required')
 class Images(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -25,8 +27,11 @@ class Images(unittest.TestCase):
         root = Path(cls.tools.name)
         source = root / 'validate.c'
         source.write_text('#include "romfs_image.h"\nint main(int argc, char **argv) {\n'
-                          'if (argc != 2) return 2; romfs_img *m = romfs_image_open(argv[1]);\n'
-                          'if (!m) return 1; romfs_image_close(m); return 0; }\n')
+                          '    if (argc != 2) return 2;\n'
+                          '    romfs_img *m = romfs_image_open(argv[1]);\n'
+                          '    if (!m) return 1;\n'
+                          '    romfs_image_close(m);\n'
+                          '    return 0;\n}\n')
         cls.validator = root / 'validate'
         subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I', str(REPO / 'dm/host'),
                         str(source), '-o', str(cls.validator)], check=True)
@@ -80,8 +85,13 @@ class Images(unittest.TestCase):
         self.assertEqual(image.file_identity(self.dst), identity)
         # Same length and a restored mtime: ctime still invalidates the cached image.
         times = (self.src / 'a').stat()
-        (self.src / 'a').write_bytes(b'new')
-        os.utime(self.src / 'a', ns=(times.st_atime_ns, times.st_mtime_ns))
+        deadline = time.monotonic() + 2
+        while True:
+            (self.src / 'a').write_bytes(b'new')
+            os.utime(self.src / 'a', ns=(times.st_atime_ns, times.st_mtime_ns))
+            if (self.src / 'a').stat().st_ctime_ns != times.st_ctime_ns: break
+            self.assertLess(time.monotonic(), deadline, 'the fixture filesystem did not advance ctime')
+            time.sleep(0.01)
         image.pack(self.src, self.dst, reuse=True)
         self.assertEqual(self.content('a'), b'new')
         (self.src / 'added').write_bytes(b'added')
@@ -124,7 +134,61 @@ class Images(unittest.TestCase):
         with patch.object(image, 'entries', side_effect=changed), self.assertRaisesRegex(RuntimeError, 'changed while packing'):
             image.pack(self.src, self.dst)
         self.assertEqual(self.dst.read_bytes(), original)
-        self.assertFalse(Path(str(self.dst) + '.part').exists())
+        self.assertEqual(list(self.root.glob('.romfs.img-*')), [])
+
+    def test_failed_or_interrupted_read_removes_partial_image(self):
+        (self.src / 'a').write_bytes(b'old')
+        image.pack(self.src, self.dst)
+        stamp = Path(str(self.dst) + '.inputs.json')
+        original_image, original_stamp = self.dst.read_bytes(), stamp.read_bytes()
+        for error in (OSError('read failed'), KeyboardInterrupt()):
+            with self.subTest(error=type(error).__name__):
+                with patch.object(image, '_open', side_effect=error), self.assertRaises(type(error)):
+                    image.pack(self.src, self.dst)
+                self.assertEqual(self.dst.read_bytes(), original_image)
+                self.assertEqual(stamp.read_bytes(), original_stamp)
+                self.assertEqual(list(self.root.glob('.romfs.img-*')), [])
+
+    def test_failed_stamp_rename_removes_partial_stamp(self):
+        stamp = Path(str(self.dst) + '.inputs.json')
+        replace = os.replace
+
+        def publish(src, dst):
+            if Path(dst) == stamp:
+                raise OSError('stamp rename failed')
+            replace(src, dst)
+
+        with patch.object(image.os, 'replace', side_effect=publish), self.assertRaisesRegex(OSError, 'stamp rename failed'):
+            image.pack(self.src, self.dst)
+        self.assertTrue(self.valid())
+        self.assertEqual(list(self.root.glob('.romfs.img-*')), [])
+        self.assertEqual(image.pack(self.src, self.dst, reuse=True), 1)
+        self.assertTrue(stamp.is_file())
+
+    def test_concurrent_publication_cannot_stamp_another_pack(self):
+        (self.src / 'a').write_bytes(b'first')
+        other = self.root / 'other'
+        other.mkdir()
+        (other / 'a').write_bytes(b'second')
+        replace = os.replace
+        interleaved = False
+
+        def publish(src, dst):
+            nonlocal interleaved
+            replace(src, dst)
+            if Path(dst) == self.dst and not interleaved:
+                interleaved = True
+                image.pack(other, self.dst)
+
+        with patch.object(image.os, 'replace', side_effect=publish):
+            image.pack(self.src, self.dst)
+        self.assertEqual(self.content('a'), b'second')
+        identity = image.file_identity(self.dst)
+        image.pack(other, self.dst, reuse=True)
+        self.assertEqual(image.file_identity(self.dst), identity)
+        image.pack(self.src, self.dst, reuse=True)
+        self.assertEqual(self.content('a'), b'first')
+        self.assertEqual(list(self.root.glob('.romfs.img-*')), [])
 
     def test_push_helper_refreshes_cache_and_propagates_copy_failure(self):
         resources = self.root / 'resources.env'
@@ -193,6 +257,7 @@ class Images(unittest.TestCase):
                 self.dst.write_bytes(raw); self.assertFalse(self.valid())
 
 
+@unittest.skipUnless(os.name == 'posix', 'requires the POSIX adb fixture')
 class DlcTransfers(unittest.TestCase):
     """Run the push helper against devicectl's directory merge/replacement semantics."""
 

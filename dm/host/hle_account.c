@@ -33,9 +33,10 @@ static int uid_parse(const char *s, Uid *out) {   // 32 hex digits → the Uid (
 static void uid_hex(const Uid *u, char out[33]) { snprintf(out, 33, "%016llx%016llx", (unsigned long long)u->v[0], (unsigned long long)u->v[1]); }
 static void users_load(void) {
     const char *e = getenv("DM_USERS");
+    int entry = 0;
     for (const char *p = e; p && *p && g_nusers < USERS_MAX; ) {
         const char *end = strchr(p, ','); size_t len = end ? (size_t)(end - p) : strlen(p);
-        user_t u; memset(&u, 0, sizeof u);
+        user_t u; memset(&u, 0, sizeof u); entry++;
         if (len > 33 && p[32] == ':' && uid_parse(p, &u.uid)) {
             size_t o = 0;
             for (size_t i = 33; i < len && o < 32; i++) {   // the name, percent-decoded (so a comma or a colon in it cannot end the entry)
@@ -43,8 +44,8 @@ static void users_load(void) {
                 else u.name[o++] = p[i];
             }
             int dup = 0; for (int k = 0; k < g_nusers; k++) dup |= uid_eq(&g_users[k].uid, &u.uid);
-            if (!dup) g_users[g_nusers++] = u; else LOG("[RED] account: DM_USERS names user %.32s twice: the second is left out", p);
-        } else LOG("[RED] account: DM_USERS entry \"%.*s\" is not <32 hex digits>:<name>: left out", (int)(len > 60 ? 60 : len), p);
+            if (!dup) g_users[g_nusers++] = u; else LOG("[RED] account: DM_USERS entry %d names the user of an earlier entry: left out", entry);   // by place: a uid is a stable identifier, logs are shared
+        } else LOG("[RED] account: DM_USERS entry %d (%zu bytes) is not <32 hex digits>:<name>: left out", entry, len);   // not its text: a name, logs are shared
         p = end ? end + 1 : p + len;
     }
     if (!g_nusers) {   // one local user, as before
@@ -55,11 +56,10 @@ static void users_load(void) {
     const char *d = getenv("DM_USER"); Uid du;
     if (d && *d && uid_parse(d, &du)) {
         for (int k = 0; k < g_nusers; k++) if (uid_eq(&g_users[k].uid, &du)) g_def = k;
-        if (!uid_eq(&g_users[g_def].uid, &du)) LOG("[RED] account: DM_USER %s is none of the %d users: the first starts", d, g_nusers);
+        if (!uid_eq(&g_users[g_def].uid, &du)) LOG("[RED] account: DM_USER is none of the %d users: the first starts", g_nusers);
     }
     if (g_nusers > 1 || e) {
-        char h[33]; uid_hex(&g_users[g_def].uid, h);
-        LOG("account: %d user(s), the game starts with %s (%s)", g_nusers, g_users[g_def].name, h);
+        LOG("account: %d user(s), the game starts with user %d", g_nusers, g_def + 1);   // by number: neither the name nor the uid reaches the shared log
     }
 }
 static void users(void) { pthread_once(&g_users_once, users_load); }
@@ -93,7 +93,7 @@ HLE_FORCE("_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi", "list of all users (DM_U
 }
 // UserSelectionSettings: the users not to offer (8 Uids at 0: a game lists the users that already have a save, for instance) and isSkipEnabled at 0x80 (with one user to
 // offer, the console takes it without showing the selector)
-HLE_FORCE("_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSettingsE", "user selection applet; the front end's picker (DM_USERS), else the preselected user", Result, h_acc_ShowSel, Uid *out, const void *settings) { DM_APPLET("user selector");
+HLE_FORCE_BIG("_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSettingsE", "user selection applet; the front end's picker (DM_USERS), else the preselected user", Result, h_acc_ShowSel, Uid *out, const void *settings) { DM_APPLET("user selector");
     users();
     const Uid *inv = settings; const uint8_t *s = settings;
     int offered[USERS_MAX], nof = 0, last = -1;
@@ -111,7 +111,7 @@ HLE_FORCE("_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSetti
         if (pick == -2) pick = offered[g_def] ? g_def : last;   // no picker: the preselected user, else one the game offers
         if (pick < 0 || pick >= g_nusers || !offered[pick]) { LOG("account: user selector cancelled"); return RES_ACC_CANCELLED; }
     }
-    LOG("account: user selector: %s (%d of %d offered)", g_users[pick].name, nof, g_nusers);
+    LOG("account: user selector: user %d (%d of %d offered)", pick + 1, nof, g_nusers);
     *out = g_users[pick].uid; return RES_OK;
 }
 typedef struct account_session {
@@ -136,6 +136,18 @@ static void open_user_handle(UserHandle *h, const Uid *uid) {
     *session = (account_session){h->v[2], (unsigned)user, g_accounts};
     g_accounts = session;
     pthread_mutex_unlock(&g_account_mu);
+}
+
+static int account_handle_open(const UserHandle *h) {
+    if (!h) return 0;
+    if (h->v[2] == HANDLE_MAGIC) return 1;   // fallback handle issued by open_user_handle
+    pthread_mutex_lock(&g_account_mu);
+    const account_session *session = g_accounts;
+    while (session && session->token != h->v[2]) session = session->next;
+    int open = session && g_users[session->user].uid.v[0] == h->v[0]
+                       && g_users[session->user].uid.v[1] == h->v[1];
+    pthread_mutex_unlock(&g_account_mu);
+    return open;
 }
 
 static unsigned open_users_mask(const char *text) {
@@ -200,13 +212,27 @@ HLE_FORCE("_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE", "user nickna
     return RES_OK;
 }
 
-// ---------- Online accounts: cut ----------
-// The host has only local accounts. Return the result of cancelling the SDK account applet,
-// ResultCancelledByUser (2124-0001). See "The network account check is cancelled offline" in docs/reference/services.md.
-HLE_FORCE("_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE", "offline network account check returns applet cancellation", Result, h_acc_EnsureNsa, const UserHandle *h) { (void)h; return dm_onl_on() ? RES_OK : RES_ACC_CANCELLED; }
-HLE_FORCE("_ZN2nn7account26GetNetworkServiceAccountIdEPNS0_23NetworkServiceAccountIdERKNS0_10UserHandleE", "network service account, out of scope; cut", Result, h_acc_GetNsaId, void *id, const UserHandle *h) { (void)h; if (!dm_onl_on()) return RES_FAIL; *(uint64_t *)id = 1; return RES_OK; }
+// Local Mystery Gift and the in-host services use the host's local account.
+// Otherwise the account check returns the SDK applet's cancellation result (2124-0001).
+static int local_gift_account(const UserHandle *h) { return dm_bcat_local_gifts() && account_handle_open(h); }
+HLE_FORCE("_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE", "check account availability for an in-host service",
+          Result, h_acc_EnsureNsa, const UserHandle *h) {
+    return (local_gift_account(h) || dm_onl_on()) ? RES_OK : RES_ACC_CANCELLED;
+}
+HLE_FORCE("_ZN2nn7account26GetNetworkServiceAccountIdEPNS0_23NetworkServiceAccountIdERKNS0_10UserHandleE", "account ID for an in-host service",
+          Result, h_acc_GetNsaId, uint64_t *id, const UserHandle *h) {
+    int gift = local_gift_account(h);
+    if (!gift && !dm_onl_on()) return RES_FAIL;
+    *id = gift ? h->v[0] : 1;
+    return RES_OK;
+}
 HLE_FORCE("_ZN2nn7account37LoadNetworkServiceAccountIdTokenCacheEPmPcmRKNS0_10UserHandleE", "network service account token, out of scope; cut", Result, h_acc_LoadTok, uint64_t *n, char *buf, uint64_t sz, const UserHandle *h) {
-    (void)h;
+    static const char local_token[] = "local-bcat";
+    if (local_gift_account(h) && buf && sz >= sizeof local_token) {
+        memcpy(buf, local_token, sizeof local_token);
+        if (n) *n = sizeof local_token - 1;
+        return RES_OK;
+    }
     // With the in-host services (hle_online.h): a token for their sign-in, which takes any. A JWT in form, algorithm "none", subject "1", no signature
     static const char tok[] = "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.";
     if (dm_onl_on() && buf && sz >= sizeof tok) { memcpy(buf, tok, sizeof tok); if (n) *n = sizeof tok - 1; return RES_OK; }
@@ -217,16 +243,23 @@ HLE_FORCE("_ZN2nn7account40ShowLicenseRequirementsForNetworkServiceERKNS0_10User
 HLE_FORCE("_ZN2nn7account29LoadCachedNintendoAccountInfoEPNS0_25CachedNintendoAccountInfoERKNS0_10UserHandleEPvm", "cached Nintendo Account info: none linked, fails", Result, h_acc_LoadNaInfo,
           void *info, const UserHandle *h, void *buf, uint64_t sz) { (void)info; (void)h; (void)buf; (void)sz; return RES_FAIL; }
 
-// AsyncContext / NintendoAccountAuthorizationRequestContext: no request is sent, the completion event fires immediately, and the result is always failure.
+// AsyncContext / NintendoAccountAuthorizationRequestContext: completion is immediate and local.
 // AsyncContext is built by the SDK's own constructor, which is not taken over: it writes the class's vtable and nulls the IPC object pointer at +0x18, and sends
 // nothing (SDK 19.3.11: sdk+0x1ad6c8). No interface below sets that pointer, so the SDK's destructor, reached through the vtable, finds no session to close.
 // The object is polymorphic: Pokémon Friends' C# binding deletes it from nn.account.AsyncContext's finalizer through the virtual deleting destructor, inlined
 // in main (main+0x5b64f0), which the D1Ev takeover below never sees. A host constructor that wrote no memory left the allocator's bytes in the vtable word,
 // and that call jumped through them (docs/reference/services.md, "An account AsyncContext needs its SDK constructor").
 // NintendoAccountAuthorizationRequestContext has no vtable: its constructor writes no memory, and its contents are read and written only by the interfaces below.
-HLE_FORCE("_ZN2nn7account44EnsureNetworkServiceAccountIdTokenCacheAsyncEPNS0_12AsyncContextERKNS0_10UserHandleE", "network service account token, out of scope; cut", Result, h_acc_EnsureTokAsync, void *ctx, const UserHandle *h) { (void)ctx; (void)h; return dm_onl_on() ? RES_OK : RES_FAIL; }   // the in-host services: the token is there at once (LoadNetworkServiceAccountIdTokenCache)
+HLE_FORCE("_ZN2nn7account44EnsureNetworkServiceAccountIdTokenCacheAsyncEPNS0_12AsyncContextERKNS0_10UserHandleE",
+          "the in-host account credential is available immediately", Result, h_acc_EnsureTokAsync, void *ctx, const UserHandle *h) {
+    (void)ctx;
+    return (local_gift_account(h) || dm_onl_on()) ? RES_OK : RES_FAIL;
+}
 HLE_FORCE("_ZN2nn7account12AsyncContext14GetSystemEventEPNS_2os11SystemEventE", "async completion event; fires immediately", Result, h_acc_AcGetEv, void *self, void *ev) { (void)self; hle_signal_system_event(ev); return RES_OK; }
-HLE_FORCE("_ZN2nn7account12AsyncContext9GetResultEv", "async result; networking is cut, always fails", Result, h_acc_AcGetRes, void *self) { (void)self; return dm_onl_on() ? RES_OK : RES_FAIL; }
+HLE_FORCE("_ZN2nn7account12AsyncContext9GetResultEv", "result of the local account request", Result, h_acc_AcGetRes, void *self) {
+    (void)self;
+    return (dm_bcat_local_gifts() || dm_onl_on()) ? RES_OK : RES_FAIL;
+}
 HLE_FORCE("_ZN2nn7account42NintendoAccountAuthorizationRequestContextC1Ev", "Nintendo Account authorization, out of scope; the constructor writes no memory", void, h_acc_NaCtor, void *self) { (void)self; }
 HLE_FORCE("_ZN2nn7account42NintendoAccountAuthorizationRequestContextD1Ev", "Nintendo Account authorization, out of scope", void, h_acc_NaDtor, void *self) { (void)self; }
 HLE_FORCE("_ZN2nn7account41CreateNintendoAccountAuthorizationRequestEPNS0_42NintendoAccountAuthorizationRequestContextERKNS0_10UserHandleERKNS0_45NintendoAccountAuthorizationRequestParametersEPvm",
@@ -253,7 +286,7 @@ HLE_FORCE("_ZN2nn7account18ListQualifiedUsersEPiPNS0_3UidEi", "list of qualified
 HLE_FORCE("_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE", "whether a user exists: one of DM_USERS", Result, h_acc_Exists, uint8_t *out, const Uid *uid) {
     *out = user_index(uid) >= 0; return RES_OK;
 }
-HLE_FORCE("_ZN2nn7account15ShowUserCreatorEv", "user creation applet; users are added in the launcher's settings", Result, h_acc_ShowCreator, void) { DM_APPLET("user creator"); return RES_OK; }
+HLE_FORCE_BIG("_ZN2nn7account15ShowUserCreatorEv", "user creation applet; users are added in the launcher's settings", Result, h_acc_ShowCreator, void) { DM_APPLET("user creator"); return RES_OK; }
 // Every user on a console has a profile image, a 256x256 JPEG, and games decode it without checking the Result: Burnout Paradise Remastered handed the empty buffer of a failed load to
 // nn::image::JpegDecoder, which asserted (GitHub issue #1118). Every host user's is the same plain 256x256 baseline JPEG (670 bytes); the size is the image's, the copy what the buffer holds
 static const char k_profile_jpeg[] =
@@ -284,7 +317,7 @@ HLE_FORCE("_ZN2nn7account27StoreSaveDataThumbnailImageERKNS0_3UidEPKvm", "save-d
     (void)uid; (void)img; (void)n; return RES_OK;
 }
 HLE_FORCE("_ZN2nn7account28DeleteSaveDataThumbnailImageERKNS0_3UidE", "save-data thumbnail; the host keeps none", Result, h_acc_DeleteThumb, const Uid *uid) { (void)uid; return RES_OK; }
-HLE_FORCE("_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE", "network service account availability for in-host online services", Result, h_acc_NsaAvail, uint8_t *out, const UserHandle *h) { (void)h; *out = (uint8_t)dm_onl_on(); return RES_OK; }
+HLE_FORCE("_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE", "network service account availability for local gifts and in-host services", Result, h_acc_NsaAvail, uint8_t *out, const UserHandle *h) { *out = (uint8_t)(local_gift_account(h) || dm_onl_on()); return RES_OK; }
 HLE_FORCE("_ZN2nn7account9CloseUserERKNS0_10UserHandleE", "close an opened user", void, h_acc_CloseUser, const UserHandle *h) {
     if (!h) return;
     pthread_mutex_lock(&g_account_mu);

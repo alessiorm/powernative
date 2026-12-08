@@ -141,6 +141,10 @@ ondevice/java/dev/nxnative/android/PackService.java	), so its shaders are not th
 ondevice/java/dev/nxnative/android/PackService.java	. The file may be damaged: dump the game again, then Retry
 ondevice/java/dev/nxnative/android/PackService.java	 differs from the app's dm/games/
 ondevice/java/dev/nxnative/android/PackService.java	the dump's shaders are not the ones this app knows for 
+# Prepare diagnostic log lines and a command-line option
+ondevice/java/dev/nxnative/android/PackService.java	stopping: the Prepare tool made no progress for five minutes
+ondevice/java/dev/nxnative/android/PackService.java	the game's shader archive decoder failed:
+ondevice/java/dev/nxnative/android/PackService.java	--name=
 ondevice/java/dev/nxnative/android/PackService.java	 differs). The dump may be incomplete or modified: dump the game again, then Retry
 
 # English source arrays of pickers: the UI shows the R.array.arr_* resources (Tx.arr); the constants stay for the tests, logs and the stored index order
@@ -210,6 +214,7 @@ main/java/dev/nxnative/android/TouchControls.java	 (the automatic one)
 
 # Host and launcher log lines, test-app notes, diagnostic labels before a path or a build ID ("Pack: ", "Save: ") shown under a dialog's Details, and the HUD's own short words
 main/java/dev/nxnative/android/Folders.java	 is gone; using 
+main/java/dev/nxnative/android/Folders.java	 has no shader library of this app; the player took 
 main/java/dev/nxnative/android/GameActivity.java	a save restore or swap that was stopped was finished first
 main/java/dev/nxnative/android/GameActivity.java	.txt (test app)
 main/java/dev/nxnative/android/GameActivity.java	), using the app's private folder
@@ -229,6 +234,20 @@ main/java/dev/nxnative/android/GameActivity.java	 (imported only: the pack has n
 main/java/dev/nxnative/android/GameActivity.java	 cheats for build 
 main/java/dev/nxnative/android/GameActivity.java	); this start runs without cheats
 main/java/dev/nxnative/android/GameActivity.java	no RomFS in 
+main/java/dev/nxnative/android/GameActivity.java	): prepare the game again
+main/java/dev/nxnative/android/GameActivity.java	 used where it is, descriptor 
+main/java/dev/nxnative/android/GameActivity.java	 (this game's own setting)
+main/java/dev/nxnative/android/GameActivity.java	 (the game started itself again)
+main/java/dev/nxnative/android/GameActivity.java	 started by program 
+main/java/dev/nxnative/android/GameActivity.java	 starts without parameters
+main/java/dev/nxnative/android/GameActivity.java	): the game ends
+main/java/dev/nxnative/android/GameActivity.java	 bytes of launch parameters
+main/java/dev/nxnative/android/GameActivity.java	; Home starts it once this process has ended
+main/java/dev/nxnative/android/GameActivity.java	 Hz, frame generation at 
+main/java/dev/nxnative/android/GameActivity.java	 fps has its refreshes
+main/java/dev/nxnative/android/GameActivity.java	 Hz under frame generation's 
+main/java/dev/nxnative/android/GameActivity.java	 fps: asked again (
+main/java/dev/nxnative/android/GameActivity.java	 tries; frame generation makes no frames at this refresh
 main/java/dev/nxnative/android/GameActivity.java	 requests the shader library already has are dropped
 main/java/dev/nxnative/android/GameActivity.java	): the host uses the phone's own fonts
 main/java/dev/nxnative/android/GameActivity.java	): button icons in game text draw as '?'
@@ -261,6 +280,7 @@ main/java/dev/nxnative/android/MainActivity.java	 by its build IDs
 main/java/dev/nxnative/android/MainActivity.java	Game: 
 main/java/dev/nxnative/android/MainActivity.java	\nPack: 
 main/java/dev/nxnative/android/MainActivity.java	Pack: 
+main/java/dev/nxnative/android/MainActivity.java	 (.nx)
 main/java/dev/nxnative/android/PackUi.java	Pack folder: 
 main/java/dev/nxnative/android/PackUi.java	Into: 
 main/java/dev/nxnative/android/PrepareText.java	translator does not match the lock file: 

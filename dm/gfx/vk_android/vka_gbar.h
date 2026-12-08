@@ -68,4 +68,12 @@ static inline int vkgb_cmd(vkgb *g, int kind, int *ind, vkgb_stats *s) {
     }
     }
 }
+// A compute-only barrier can clear the tracker only if earlier commands were all compute work.
+enum { VKGB_STAGE_COMPUTE = 0x800, VKGB_STAGE_ALL = 0x10000, VKGB_ACC_SHADER_WRITE = 0x40, VKGB_ACC_MEM_READ = 0x8000, VKGB_ACC_MEM_WRITE = 0x10000 };
+static inline int vkgb_host_full(int since, uint32_t src, uint32_t dst, uint32_t writes, uint32_t reads, int scoped) {
+    const uint32_t rw = VKGB_ACC_MEM_READ | VKGB_ACC_MEM_WRITE;
+    if (dst != VKGB_STAGE_ALL || (reads & rw) != rw) return 0;
+    if (src == VKGB_STAGE_ALL && (writes & VKGB_ACC_MEM_WRITE)) return 1;
+    return scoped && since != VKGB_OTHER && (src & VKGB_STAGE_COMPUTE) && (writes & VKGB_ACC_SHADER_WRITE);
+}
 #endif

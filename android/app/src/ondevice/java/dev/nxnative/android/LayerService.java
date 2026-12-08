@@ -1,7 +1,10 @@
 package dev.nxnative.android;
 
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
+import android.os.Bundle;
+import android.os.ResultReceiver;
 import android.os.IBinder;
 import android.util.Log;
 
@@ -33,6 +36,19 @@ public final class LayerService extends Service {
     static final String EXTRA_STOP = "sample_stop";
     /** A file in the check's work folder that says why the service did not run a check it was asked for: "busy" (a Prepare job or another build holds the packer), "calm" (the battery is low), else "other". The launcher reads it: a refusal is no try ({@link SampleQueue}) */
     static final String REFUSED = "refused.txt";
+    static final String EXTRA_MOD_BASE = "mod_base", EXTRA_MOD_OVERLAYS = "mod_overlays", EXTRA_MOD_REPLY = "mod_reply";
+    static final String MOD_LIBRARY = "mod_library";
+
+    static File modCache(Context context, String game) {
+        return new File(context.getCacheDir(), "mod-shaders/" + game);
+    }
+
+    @SuppressWarnings("deprecation")  // the extras belong to this app's non-exported service
+    private static void replyMod(Intent intent, Bundle result) {
+        ResultReceiver reply = intent.getParcelableExtra(EXTRA_MOD_REPLY);
+        if (reply != null) reply.send(result == null ? 1 : 0, result);
+    }
+
     private static final String TAG = "nxlayer";
     private static volatile PackEngine sampleEngine;
     private static volatile boolean sampleStop;
@@ -51,19 +67,25 @@ public final class LayerService extends Service {
             if (!working) stopSelf(startId);   // (nothing runs: the service this intent created ends)
             return START_NOT_STICKY;
         }
+        boolean isMod = intent != null && intent.hasExtra(EXTRA_MOD_OVERLAYS);
         boolean isSample = intent != null && intent.getStringExtra(EXTRA_SAMPLE_OLD) != null;
         // startForegroundService must be answered by startForeground, whatever follows; refused (the app went to the background meanwhile): the check does not run, as a busy packer
         if (isSample && !foreground()) { refused(intent, intent.getStringExtra(EXTRA_ROOT), "other"); end(startId); return START_NOT_STICKY; }
         String game = intent == null ? null : intent.getStringExtra(EXTRA_GAME), root = intent == null ? null : intent.getStringExtra(EXTRA_ROOT);
-        if (game == null || root == null || !game.matches("[0-9A-F]{16}")) { end(startId); return START_NOT_STICKY; }
+        if (game == null || root == null || !game.matches("[0-9A-F]{16}")) {
+            if (isMod) replyMod(intent, null);
+            end(startId);
+            return START_NOT_STICKY;
+        }
         // a sampled check runs with no game in front: the background rule (LayerWatch.backgroundCalm: only a low battery holds it). With the watcher's warm rule
         // (uptime 0: a game in front) a severe phone refused every check the launcher's line had let start (phone test 2026-11-16, status 3: "layer build waits: phone is hot")
-        String paused = isSample ? LayerWatch.backgroundPause(this) : LayerWatch.pauseReason(this, intent.getBooleanExtra(LayerWatch.EXTRA_WARM_OK, false));
+        String paused = isSample || isMod ? LayerWatch.backgroundPause(this) : LayerWatch.pauseReason(this, intent.getBooleanExtra(LayerWatch.EXTRA_WARM_OK, false));
         if (paused != null) { refused(intent, root, "calm"); Log.i(TAG, "layer build waits: " + paused); end(startId); return START_NOT_STICKY; }
         if (!PackLock.tryLayer()) { refused(intent, root, "busy"); Log.i(TAG, "layer build waits: " + (PackLock.jobRunning() ? "a Prepare job runs" : "a build runs")); end(startId); return START_NOT_STICKY; }
         working = true;
         sampleStop = false;
         final String seedDump = intent.getStringExtra(LayerWatch.EXTRA_SEED_DUMP), seedVersion = intent.getStringExtra(LayerWatch.EXTRA_SEED_VERSION);
+        final String seedPack = intent.getStringExtra(LayerWatch.EXTRA_SEED_PACK);
         final String keptDir = intent.getStringExtra(LayerWatch.EXTRA_KEPT), sampleOld = intent.getStringExtra(EXTRA_SAMPLE_OLD);
         final boolean verify = intent.getBooleanExtra(LayerWatch.EXTRA_VERIFY, false);
         final String samplePack = intent.getStringExtra(EXTRA_SAMPLE_PACK), sampleDump = intent.getStringExtra(EXTRA_SAMPLE_DUMP), sampleVersion = intent.getStringExtra(EXTRA_SAMPLE_VERSION);
@@ -83,6 +105,12 @@ public final class LayerService extends Service {
                 }, "nxlayer-beat");
                 beat.setDaemon(true);
                 beat.start();
+                if (isMod) {
+                    Bundle result = null;
+                    try { result = modShaders(game, intent, procs); }
+                    finally { replyMod(intent, result); }
+                    return;
+                }
                 if (sampleOld != null && samplePack != null && sampleDump != null) {
                     // the quick check runs with no game in front: the CPU stays awake for it (a stopped screen froze the process at its first minute, 2026-11-16 phone test)
                     android.os.PowerManager.WakeLock wl = null;
@@ -93,7 +121,7 @@ public final class LayerService extends Service {
                     try { sample(game, dir, new File(samplePack), new File(sampleDump), sampleVersion, sampleOld, sampleN, sampleFirst, procs); } finally { if (wl != null && wl.isHeld()) wl.release(); }
                     return;
                 }
-                if (seedDump != null) { try { seed(game, dir, new File(seedDump), seedVersion, procs); } catch (java.io.IOException | RuntimeException e) { Log.w(TAG, "starter set not seeded", e); } }   // (the build below goes on without it)
+                if (seedDump != null && seedPack != null) { try { seed(game, dir, new File(seedDump), seedVersion, new File(seedPack)); } catch (java.io.IOException | RuntimeException e) { Log.w(TAG, "starter set not seeded", e); } }   // (the build below goes on without it)
                 build(game, dir, maxBytes, procs, keptDir, verify);
             } catch (RuntimeException | java.io.IOException e) { Log.e(TAG, "layer build failed", e); }
             finally {
@@ -142,6 +170,7 @@ public final class LayerService extends Service {
 
     /** A sampled-keep request this service did not run: the reason goes into the work folder for the launcher ({@link #REFUSED}) */
     private static void refused(Intent intent, String root, String why) {
+        if (intent.hasExtra(EXTRA_MOD_OVERLAYS)) replyMod(intent, null);
         if (intent.getStringExtra(EXTRA_SAMPLE_OLD) == null) return;
         try {
             File d = new File(root);
@@ -157,7 +186,7 @@ public final class LayerService extends Service {
      * and a tools version (the marker .seeded-&lt;DMSH_VK_CHAIN&gt;), so the build below starts on them while the title loads. A game with no list, no readable file or a failing tool
      * is just not seeded: its requests then come from play as before
      */
-    private void seed(String game, File root, File dump, String gameVersion, int procs) throws java.io.IOException {
+    private void seed(String game, File root, File dump, String gameVersion, File pack) throws java.io.IOException {
         PackEngine engine = PackEngine.create(this);   // (first: it sets PackNative's context, which repo() needs)
         if (engine.simulated()) return;
         File list = new File(PackNative.repo(), "dm/games/" + game + "/shader_first.tsv"), done = new File(root, ".seeded-" + BuildConfig.NX_DMSH_VK_CHAIN);
@@ -177,8 +206,8 @@ public final class LayerService extends Service {
         PackEngine.setenv("DM_PACKER_COMMIT", BuildConfig.NX_COMMIT);
         root.mkdirs();
         long t0 = System.currentTimeMillis();
-        int code = engine.run("dm/gfx/tools/shader_seed.py", new String[] {"--game", game, "--root", root.getPath(), "--first", list.getPath(),
-                "--romfs", DumpCheck.versionPath(dump, version, "romfs"), "--main", DumpCheck.versionPath(dump, version, "exefs/main")}, new File(root, "seed.log").getPath());
+        int code = engine.runWithDecoder(this, game, pack, "dm/gfx/tools/shader_seed.py", new String[] {"--game", game, "--root", root.getPath(), "--first", list.getPath(),
+                "--romfs", DumpCheck.versionPath(dump, version, "romfs"), "--main", DumpCheck.versionPath(dump, version, "exefs/main")}, new File(root, "seed.log"));
         Log.i(TAG, "shader_seed.py: exit " + code + " in " + (System.currentTimeMillis() - t0) / 1000 + " s (log " + new File(root, "seed.log") + ")");
         if (code == 0) { try { done.createNewFile(); } catch (java.io.IOException e) { /* seeded again next start: the requests that exist are skipped */ } }
     }
@@ -213,9 +242,9 @@ public final class LayerService extends Service {
         sampleEngine = engine;
         int code;
         try {
-            code = engine.run("dm/gfx/tools/shader_sample.py", new String[] {"--game", game, "--pack", pack.getPath(), "--old", old, "--abi", BuildConfig.NX_DMSH_VK_ABI, "--same-abis", BuildConfig.NX_DMSH_VK_ABI_SAME, "--inputs", prof.shaderInputs,
+            code = engine.runWithDecoder(this, game, pack, "dm/gfx/tools/shader_sample.py", new String[] {"--game", game, "--pack", pack.getPath(), "--old", old, "--abi", BuildConfig.NX_DMSH_VK_ABI, "--same-abis", BuildConfig.NX_DMSH_VK_ABI_SAME, "--inputs", prof.shaderInputs,
                 "--work", work.getPath(), "--romfs", DumpCheck.versionPath(dump, version, "romfs"), "--main", DumpCheck.versionPath(dump, version, "exefs/main"), "--n", Integer.toString(n), "--first", Integer.toString(first)},
-                new File(work, "sample.log").getPath());
+                new File(work, "sample.log"));
         } finally { sampleEngine = null; }
         Log.i(TAG, "shader_sample.py: exit " + code + " in " + (System.currentTimeMillis() - t0) / 1000 + " s (" + (code == 0 ? "accepted" : code == 10 ? "differences, not accepted" : code == 12 || code == PackEngine.INTERRUPTED ? "stopped, no verdict" : "not kept") + ")");
         String line = LayerPending.lastLineWith(new File(work, "sample.log"), "sampled keep: ");
@@ -230,6 +259,37 @@ public final class LayerService extends Service {
         File[] l = f.listFiles();
         if (l != null) for (File x : l) deleteTree(x);
         f.delete();
+    }
+
+    private Bundle modShaders(String game, Intent intent, int procs) throws java.io.IOException {
+        PackEngine engine = PackEngine.create(this);
+        String[] overlays = intent.getStringArrayExtra(EXTRA_MOD_OVERLAYS);
+        String base = intent.getStringExtra(EXTRA_MOD_BASE);
+        if (engine.simulated() || overlays == null || overlays.length == 0 || base == null || PackLock.layerStopAsked()) return null;
+
+        File root = ModsUi.root(this, game).getCanonicalFile();
+        File out = modCache(this, game);
+        java.util.List<String> args = new java.util.ArrayList<>(java.util.Arrays.asList(
+                "--game", game, "--base", base, "--out", out.getPath(), "--"));
+        for (String path : overlays) {
+            File mod = new File(path).getCanonicalFile();
+            if (!root.equals(mod.getParentFile()) || !mod.isDirectory()) return null;
+            args.add(mod.getPath());
+        }
+        PackEngine.setenv("DM_GAME", game);
+        PackEngine.setenv("J", "1");
+        PackEngine.setenv("XLATE", "libdmsh_xlate.so");
+        PackEngine.setenv("SPIRV_VAL", "libSPIRV-Tools-shared.so");
+        PackEngine.setenv("DMSH_VK_XLATE_J", Integer.toString(procs));
+        PackEngine.setenv("DMSH_VK_PROCS", Integer.toString(procs));
+        PackEngine.setenv("TMPDIR", getCacheDir().getPath());
+        PackEngine.setenv("DM_PACKER_COMMIT", BuildConfig.NX_COMMIT);
+        if (engine.run("dm/gfx/tools/mod_shaders.py", args.toArray(new String[0]), new File(out, "build.log").getPath()) != 0)
+            return null;
+        Bundle result = new Bundle();
+        File lib = new File(out, "dmsh_vk.lib");
+        if (lib.isFile()) result.putString(MOD_LIBRARY, lib.getPath());
+        return result;
     }
 
     private void build(String game, File root, long maxBytes, int procs, String keptDir, boolean verify) throws java.io.IOException {

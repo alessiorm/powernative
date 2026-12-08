@@ -44,7 +44,7 @@ class RewriteVariants(unittest.TestCase):
         def fake_call(cmd, env=None, stdout=None, stderr=None):   # patch_nso.py: <src> <outdir> <module> --target android
             self.runs.append((env or {}).get('DM_PATCH_VARIANT'))
             out = Path(cmd[3]); out.mkdir(parents=True)
-            for n in ('main.patched.bin', 'main.fixups.tsv', 'main.cuts.tsv'): (out / n).write_text('x')
+            for n in ('main.patched.bin', 'main.fixups.tsv', 'main.cuts.tsv', 'main.gates.tsv'): (out / n).write_text('x')
             return 0
         pa.subprocess.call = fake_call
         self.addCleanup(setattr, pa.subprocess, 'call', real_call)
@@ -65,6 +65,9 @@ class RewriteVariants(unittest.TestCase):
         self.assertEqual((v / 'main.android.key').read_text().strip(), self.key(WITH, ' variant=43'))
         self.build(WITH)
         self.assertEqual(self.runs, ['43'], 'the next run keeps it')
+        (v / 'main.fixups.tsv').unlink()
+        self.build(WITH)
+        self.assertEqual(self.runs, ['43', '43'], 'a missing table forces the variant to be rewritten')
 
     def test_build_without_cuts_gets_the_none_key_only(self):
         v = self.build(WITHOUT)
@@ -76,7 +79,7 @@ class RewriteVariants(unittest.TestCase):
 
     def test_old_cut_free_copy_is_removed_and_the_key_comes_last(self):
         v = self.out / '43'; v.mkdir()
-        for n in ('main.patched.bin', 'main.fixups.tsv', 'main.cuts.tsv', 'rewrite_main.log'): (v / n).write_text('old')
+        for n in ('main.patched.bin', 'main.fixups.tsv', 'main.cuts.tsv', 'main.gates.tsv', 'rewrite_main.log'): (v / n).write_text('old')
         (v / 'main.android.key').write_text(self.key(WITHOUT, ' variant=43') + '\n')   # nso() is written by build(); the old key is any stale one
         self.build(WITHOUT)
         self.assertEqual(sorted(p.name for p in v.iterdir()), ['main.android.key', 'rewrite_main.log'], 'the module and its tables go, the log stays')

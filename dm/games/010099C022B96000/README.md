@@ -68,6 +68,14 @@ Update 1.3.1 (v327680) over the base game, SDK 18.3.5. The Wii game (codename Co
 - From a fresh save, `DM_KEYS="f1500:A,f1950:T0.373x0.70,f2300:A,f2700:A,f3200:A,f3600:LRight,f3800:A,f4200:T0.247x0.426,f4500:A,f4800:LRight,f5000:A,f5400:T0.659x0.366,f5800:A,f6200:LRight,f6400:A,f7000:A,f8000:A,f9000:A,f10000:A,f11000:A"` creates file 1 (Mario icon, Regular Mode) and plays the storybook prologue into the Star Festival (about frame 12,000).
 - Screenshots of the handheld picture need `DM_NVN_SHOT_OUT=1280x720` (the raw swapchain image is 1920x1080 with the picture in its top-left 1280x720).
 
+## Android
+
+Bring-up (`readiness.tsv`). The game draws with Vulkan through NERD's Hagi layer, which the [guest Vulkan pass-through](../../../docs/reference/rendering.md#guest-vulkan-passed-through-to-the-devices-driver-android) hands to the phone's driver; it has no NVN shader library to prepare. The `build v131072 1.2.0` row is the 1.2.0 update (display version read from its control data): its `sdk` and `subsdk0` are the same builds as `v327680`'s, only `main` differs, and no row of this profile is keyed on `main`.
+
+Checked 2026-11-27 on an AYN Odin 3 (Adreno 830, 16 GB) with the pass-through and this update:
+- Turnip Gen8 V39 (driver ID 18): the title screen and the Star Festival at 60 fps, Mario and the Toads drawn right. With the earlier build of the same layer, gameplay, saves, sound and the controller were checked by a player.
+- Qualcomm's driver 512.800.72 (driver ID 8): 60 fps; the Star Festival looked right, the same kind of fault as Super Mario Sunshine's on that driver (the pass-through's reference entry). Turnip is the driver to use until that is found.
+
 ## Found on this game
 
 General host changes first needed here; each applies to every game:

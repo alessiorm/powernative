@@ -79,12 +79,12 @@ int main(void) {
     CHECK(pread(fd, &b, 1, off + 21 * PG + 7) == 1 && b == 0x77, "and the write is in the file");
 
     // a placement over pages 20-29: new memory over the range (here anonymous) with the bytes, then the piece cut out and its file range punched
-    vkfb_tab tab = {0}; CHECK(vkfb_tab_add(&tab, (uintptr_t)g_lo, (uintptr_t)g_lo + NP * PG, (uint64_t)off), "table");
+    vkfb_tab tab = {0}; CHECK(vkfb_tab_add(&tab, (uintptr_t)g_lo, (uintptr_t)g_lo + NP * PG, (uint64_t)off, fd), "table");
     uint8_t *keep = malloc(10 * PG); memcpy(keep, g_lo + 20 * PG, 10 * PG);
     CHECK(mmap(g_lo + 20 * PG, 10 * PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == g_lo + 20 * PG, "placed stand-in");
     memcpy(g_lo + 20 * PG, keep, 10 * PG); free(keep);
     vkfb_piece cut[4]; int nc = vkfb_cut(&tab, (uintptr_t)g_lo + 20 * PG, (uintptr_t)g_lo + 30 * PG, cut, 4);
-    CHECK(nc == 1 && cut[0].off == (uint64_t)off + 20 * PG && cut[0].hi - cut[0].lo == 10 * PG, "cut: %d", nc);
+    CHECK(nc == 1 && cut[0].off == (uint64_t)off + 20 * PG && cut[0].hi - cut[0].lo == 10 * PG && cut[0].fd == fd, "cut: %d", nc);
     for (int i = 0; i < nc; i++) CHECK(vkfb_punch(fd, cut[i].off, cut[i].hi - cut[i].lo) == 0, "punch");
     CHECK(tab.n == 2 && tab.p[0].hi == (uintptr_t)g_lo + 20 * PG && tab.p[1].lo == (uintptr_t)g_lo + 30 * PG && tab.p[1].off == (uint64_t)off + 30 * PG, "two pieces left");
     CHECK(vkfb_tab_bytes(&tab) == (NP - 10) * PG, "pieces' bytes");
@@ -94,7 +94,7 @@ int main(void) {
     uint64_t back = 0;
     for (int i = 0; i < tab.n; i++) {
         vkfb_run rr = {tab.p[i].lo, tab.p[i].hi}; uint64_t c = 0; int l = 0;
-        int rb = vkfb_to_anon(fd, tab.p[i].off, tab.p[i].lo, tab.p[i].hi - tab.p[i].lo, &rr, 1, &c, &l);
+        int rb = vkfb_to_anon(tab.p[i].fd, tab.p[i].off, tab.p[i].lo, tab.p[i].hi - tab.p[i].lo, &rr, 1, &c, &l);
         CHECK(rb == 0 && !l, "to anonymous: %d", rb); back += c;
         CHECK(vkfb_punch(fd, tab.p[i].off, tab.p[i].hi - tab.p[i].lo) == 0, "punch after");
     }
@@ -112,12 +112,15 @@ int main(void) {
     CHECK(vkfb_move(t, (uintptr_t)g_lo + 1, PG, &l2) < 0 && !l2 && g_lo[0] == pat(0, 0), "failed move leaves the range");
 
     // the table's cut: an edge, the middle, a cut over two pieces, the whole
-    vkfb_tab u = {0}; vkfb_tab_add(&u, 0x10000, 0x20000, 0); vkfb_tab_add(&u, 0x30000, 0x40000, 0x100000);
+    // (two files, as vka_mem.c's one file per pool: 7 and 9; a piece and what is cut from it keep their file)
+    vkfb_tab u = {0}; vkfb_tab_add(&u, 0x10000, 0x20000, 0, 7); vkfb_tab_add(&u, 0x30000, 0x40000, 0x100000, 9);
     vkfb_piece o[4];
-    CHECK(vkfb_cut(&u, 0x18000, 0x34000, o, 4) == 2 && o[0].lo == 0x18000 && o[0].off == 0x8000 && o[1].lo == 0x30000 && o[1].hi == 0x34000 && o[1].off == 0x100000, "cut over two pieces");
-    CHECK(u.n == 2 && u.p[0].hi == 0x18000 && u.p[1].lo == 0x34000 && u.p[1].off == 0x104000, "their rests");
-    CHECK(vkfb_cut(&u, 0x12000, 0x13000, o, 4) == 1 && u.n == 3 && u.p[1].lo == 0x13000 && u.p[1].off == 0x3000, "a middle cut splits: n %d", u.n);
-    CHECK(vkfb_cut(&u, 0, 0x100000, o, 4) == 3 && u.n == 0, "everything");
+    CHECK(vkfb_cut(&u, 0x18000, 0x34000, o, 4) == 2 && o[0].lo == 0x18000 && o[0].off == 0x8000 && o[0].fd == 7 && o[1].lo == 0x30000 && o[1].hi == 0x34000 && o[1].off == 0x100000 && o[1].fd == 9, "cut over two pieces");
+    CHECK(u.n == 2 && u.p[0].hi == 0x18000 && u.p[1].lo == 0x34000 && u.p[1].off == 0x104000 && u.p[1].fd == 9, "their rests");
+    CHECK(vkfb_cut(&u, 0x12000, 0x13000, o, 4) == 1 && u.n == 3 && u.p[1].lo == 0x13000 && u.p[1].off == 0x3000 && u.p[0].fd == 7 && u.p[1].fd == 7, "a middle cut splits: n %d", u.n);
+    CHECK(vkfb_tab_uses(&u, 7) && vkfb_tab_uses(&u, 9) && !vkfb_tab_uses(&u, 8), "files in use");
+    CHECK(vkfb_cut(&u, 0x30000, 0x40000, o, 4) == 1 && o[0].fd == 9 && !vkfb_tab_uses(&u, 9) && vkfb_tab_uses(&u, 7), "file 9's last piece out: its file can close");
+    CHECK(vkfb_cut(&u, 0, 0x100000, o, 4) == 2 && u.n == 0 && !vkfb_tab_uses(&u, 7), "everything");
     free(u.p); free(tab.p);
     close(fd); if (pm >= 0) close(pm);
     printf("t_android_fileback: %s (%d failures)\n", fails ? "FAIL" : "ok", fails);

@@ -2,10 +2,13 @@
 
 Update 4.0.0a (v393216) over the base game, SDK 4.4.1. HAL Laboratory's own engine on NintendoWare (G3d, Font, Ui2d, Vfx) with `nn::atk` sound. Modules `main`, `subsdk0` (NintendoSDK_movie 4.4.1) and `sdk`. Upstream, it plays on the Mac: the opening movie, the title, the update notices, the movie after the first file start, the World of Peace map and the first part of Green Gardens, with a copy ability prompt and a friend made with a Friend Heart. iOS is untested.
 
-**Status: ported from upstream nxnative `c398ff35b`; not run on Android.** The profile, its shader tables and this note come from upstream (commits `a4d7bb7ba`, the port; `79741184a`, the movie packets as Annex B; `c398ff35b`, integer colour outputs by the pipeline's targets), with the links to entries this repository lacks pointing to upstream. Neither this game's shader library nor its pack has been built here.
+**Status: ported from upstream nxnative `c398ff35b`.** The profile, its shader tables and this note come from upstream (commits `a4d7bb7ba`, the port; `79741184a`, the movie packets as Annex B; `c398ff35b`, integer colour outputs by the pipeline's targets), with the links to entries this repository lacks pointing to upstream. Neither this game's shader library nor its pack has been built here.
+
+**Android (current).** Update v393216 rendered the opening at about 60 fps in fresh-save Thor tests on the Qualcomm system driver and Turnip v27.0.0-R3, using a compatible older Vulkan library. This profile ships in Android bring-up while gameplay routes need checking.
 
 ## Android
 
+- AYN Thor, Turnip v27.0.0-R3, 2026-12-04: a fresh isolated save passed the opening and update notices, committed three saves, and reached the World of Peace map. Walking on the map ran at about 30 fps, with a final 300-frame median of 33.16 ms and p95 of 33.54 ms. The Green Gardens entry was visible in the stage list. Gameplay inside the stage is still unverified. The log reported one unreadable uniform buffer while entering the map, with no established visual effect.
 - **Movies:** both movies need `nv12-colorspace` from the stream and H.264 read as Annex B ([`nv12-colorspace` picks the game's YUV matrix](../../../docs/reference/movies.md#nv12-colorspace-picks-the-games-yuv-matrix)); without the key the player selects an all-zero YUV matrix and they draw black.
 - **G-buffer:** its targets are RGBA16F, RGBA8 sRGB, RGBA8Uint and RG11B10F, and the integer material target stayed zero on the Mac until upstream's `a4d7bb7ba` and `c398ff35b`. On Android the replay retypes the base module's outputs into the pipeline's integer targets when it makes the pipeline (`vka_spv_fout_retype`), so the target is written; no library variant is needed for it. Both are read from the code, not run.
 - **Not known:** how much of its 3.14 GB guest heap ([Memory](#memory)) and its 1.13 GB of Metal pipeline archive translate to a phone; the frame rate on a phone; the Vulkan library's size.

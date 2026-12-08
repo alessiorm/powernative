@@ -40,10 +40,15 @@ The game builds Mii heads from the console's MiiModel system data, starting at b
 
 ## Rendering
 
+- [Completed occlusion queries fill the Vulkan query ring](../../../docs/reference/rendering.md#completed-occlusion-queries-fill-the-vulkan-query-ring). On the AYN Thor, a 300-frame window during the Mario Kart Stadium route averaged 100.1 draws per frame counted as one sample on the system driver and 55.9 on Turnip T30 because the ring was full. After the fix, the same route recorded zero such draws on both drivers, with peaks of 893 and 903 queries in flight, respectively. The patched runs drove into the first lap. Both drivers still logged occasional unbound 2D post-processing targets. No consistent visual defect was identified in the captures.
+
+- **Resolved (Android, 4.0.1):** the 3D scene in the menus and in a 50cc Grand Prix at Mario Kart Stadium intermittently went dark while the race and HUD continued. Window-image readbacks showed the flicker before presentation. The 30 fps cap left the defect visible on Turnip, with 187 nearly black scene frames in a 30-second gameplay window at 30 fps and 320 at 60 fps. The November 19 Android host (9c98a63b1) also reproduced the flicker on Turnip, with 313 nearly black scene frames in 20 seconds. Retaining GPU-written images across texture finalization restored the scene on Turnip and Qualcomm's system driver, with no nearly black scene frames in either 20-second capture. Disabling retention reproduced it with the same APK. See [A recreated texture loses the scene written by the GPU on Android](../../../docs/reference/rendering.md#a-recreated-texture-loses-the-scene-written-by-the-gpu-on-android).
 - **Resolved: a 2D array in a cube slot.** As a race loads, the game binds a one-layer 2D array (format 0x44) at slot 10 of two pixel shaders that declare a cube there, and it was bound as is (`texture type mismatch … declares slot 10 as Metal type 5, texture … is type 3`). The zero cube is now bound for a 2D array of fewer than six layers in a cube slot (`tex_fit`).
 - The race records conditional rendering as a course loads; `render_cond on` evaluates it at replay.
 
 ## Files and shaders
+
+- Android's [targeted split](../../../android/SHADERS.md#targeted-split) uses the [observed source list](shader_files.tsv) to include files that supply shader pairs even when they introduce no keys. The list comes from Peanuts Native's 4.0.0 scan of 1,359 shader-bearing files. The splitter checks the resulting tables against the active profile. With the combined profile, a 4.0.1-only dump takes the full scan because a version-tagged source in the map is absent at that path.
 
 - 29,785 shaders across 4.0.0 and 4.0.1 (12,579 vertex, 17,177 pixel, 28 compute, 1 geometry): BNSH in the courses' and objects' `.bfsha` / `.bfres` archives inside the `.szs` SARCs (courses, objects, karts, drivers), the effects' `.ptcl`, the layouts, agl's two BAHS sharcb and `main`; 19,012 variation pairs.
 - **One update alone (resolved):** 4.0.1 replaced `Common/Effect/common.ptcl`. 134 of the map's effect shaders are only in 4.0.0 and the 135 keys the map tags `/v1507328/` only in 4.0.1; there are no other differences. A dump with only the 4.0.1 update (and the Booster Course add-on) therefore stopped `pack_android.py` with `[RED] the dump's shaders lack 134 of the 29785`. `shader_optional.tsv` lists both sets ([A game with several registered builds](../../../docs/reference/packing.md#a-game-with-several-registered-builds-android)): checked on Windows with a 4.0.1-only dump, whose pack built 29,651 shaders and left out exactly those 134. A 4.0.0-only dump was not tried.
@@ -62,6 +67,8 @@ The game builds Mii heads from the console's MiiModel system data, starting at b
 
 ## Found on this game
 
+- [A descriptor update used a destroyed image view](../../../docs/reference/rendering.md#a-descriptor-update-used-a-destroyed-image-view-android): stock-driver validation during menu and race transitions.
+
 - **Resolved (Android, 4.0.1):** using the launcher's Pause and Continue at Mario Kart Stadium left three successive captures of the race identical while the FPS overlay still showed 60 fps. With the launcher fix, the host returned to `InFocus` and the race picture advanced on both Turnip T30 and the system Qualcomm driver on AYN Thor. See [Android Continue can leave the game out of focus](../../../docs/reference/services.md#android-continue-can-leave-the-game-out-of-focus).
 
 - [A library applet overflows the guest thread's stack](../../../docs/reference/services.md#a-library-applet-overflows-the-guest-threads-stack).
@@ -69,6 +76,7 @@ The game builds Mii heads from the console's MiiModel system data, starting at b
 
 - **Resolved:** Prepare stopped during Finding shaders on the Android 4.0.1 pack. [Virtual archive members and the shader scan cache](../../../docs/reference/packing.md#finding-shaders-stops-when-a-virtual-archive-member-has-no-file-record).
 
+- **Crash in `dlopen` at start on the Steam Frame (resolved):** [A test map's reservation unmapped over another thread's mapping](../../../docs/reference/memory.md#a-test-maps-reservation-unmapped-over-another-threads-mapping).
 - [Other versions' pixel shaders return during Android translation](../../../docs/reference/shaders.md#other-versions-pixel-shaders-return-during-android-translation): Prepare stopped at 18 % on a one-version dump.
 - **Display sleep during controller play on the Mac (resolved, player-confirmed):** [Mac display sleep during controller play](../../../docs/reference/services.md#mac-display-sleep-during-controller-play).
 - **Resolved in the sanitizer audit:** [Unaligned command headers during layout probing](../../../docs/reference/audio.md#unaligned-command-headers-during-layout-probing), reproduced with the SDK 4 command-list fixture.

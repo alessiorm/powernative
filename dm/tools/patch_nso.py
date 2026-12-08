@@ -9,6 +9,7 @@
 #   sub sp, sp, xN      → xN rounded up to 16 first (Apple's kernel faults on a misaligned sp, Horizon does not; site_sp_align)
 #   sub sp, sp, #imm … add sp, sp, #imm with imm not a multiple of 16 → both rounded up to 16, when nothing between them reaches past the frame (odd_sp_frames)
 #   ldxr* / ldxp → ldaxr* / ldaxp, stxr* / stxp → stlxr* / stlxp: every exclusive access gets acquire or release ordering (exclusive_order_sites; the games ran on the Switch's Cortex-A57 without it, Apple cores need it)
+#   ldaxr*; str/stur [sp|x29,#imm]; stlxr*; cbnz → swpal*; str/stur; mov Ws,wzr; nop: removes compiler stack spills from atomic-exchange loops (exclusive_swap_spill_sites; a spill in the same 64-byte ERG clears Apple Silicon's exclusive monitor)
 #   the completer of Trinity's per-frame rendezvous: dmb ish between its flag store and its load of the state word (trinity_completer_sites; exactly one such function in a module, or no change)
 #   spin wait loops     → a copy whose back-edges pass a spin gate (the host yields there; a busy poll costs nothing on the Switch, see "Spin waits")
 #   Registered cuts (CUTS of the patch files, restricted by NSO build ID, see "Registered patches"): before rewriting, the original bytes are asserted one by one and any mismatch aborts; results are listed in <name>.cuts.tsv
@@ -38,11 +39,31 @@ if WORKERS < 1: sys.exit('[RED] DM_REWRITE_J must be a positive integer')
 import time
 PHASES = {'load': (0, 30), 'x18': (30, 250), 'scan': (280, 80), 'functions': (360, 125), 'sites': (485, 15), 'spin': (500, 490), 'write': (990, 10)}
 _progress_at = [0.0, -1]
+_rewrite_hold = os.environ.get('DM_REWRITE_HOLD') if os.environ.get('DM_REWRITE_IN_PROCESS') == '1' else None
+
+
+def wait_if_held():
+    if not _rewrite_hold or not os.path.isfile(_rewrite_hold):
+        return
+    ack = _rewrite_hold + '.ack'
+    try:
+        with open(ack, 'w'):
+            pass
+        while os.path.isfile(_rewrite_hold):
+            time.sleep(0.2)
+    finally:
+        try:
+            os.unlink(ack)
+        except FileNotFoundError:
+            pass
+
+
 def progress(phase, done=0, total=1):
     start, width = PHASES[phase]
     v = start + width * min(done, total) // max(total, 1)
     now = time.monotonic()
     if v == _progress_at[1] or (done and now - _progress_at[0] < 1.0): return
+    wait_if_held()
     _progress_at[:] = [now, v]
     print(f'progress {v} 1000 {phase}', flush=True)
 progress('load')
@@ -279,7 +300,7 @@ if '[RED] ' in unity_why: print(f'[RED] {NAME}: {unity_why}: the host cannot wri
 # Its constructor reserves 37 GB of address space for its pools. Its calls are cut, and observation gate OBS_UE_MALLOC goes on each (below), where x0 holds the object: the host gives
 # the object its own allocator's vtable there (dm/host/hle_uemalloc.c), whose place and slot layout the fixups table names (UE_MALLOC_VT, UE_MALLOC_SLOT)
 import ue_malloc
-UE_CALLS, UE_VT, UE_SLOT, ue_why = ue_malloc.find(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF)
+UE_CALLS, UE_VT, UE_SLOT, UE_PUBLISH, ue_why = ue_malloc.find_with_publication(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF, len(MOD.image) + bss)
 for _c in UE_CALLS or ():
     cuts.append((_c, bytes(IMG[_c:_c + 4]).hex(), struct.pack('<I', NOP).hex(), f'{ue_why}: the constructor call → nop, gate OBS_UE_MALLOC on it (ue_malloc.py)'))
     struct.pack_into('<I', IMG, _c, NOP)
@@ -349,6 +370,16 @@ OBS_MTF_SKIP = 39   # dm/host/dm.h
 if any(oid & 0xff == OBS_MTF_SKIP for _, oid, _, _ in PATCHES['OBS'].get(BUILD_ID, [])):
     assert ['skip'] in profile_rows('fps_decouple'), f'{NAME} {BUILD_ID}: OBS rows for the draw flag (OBS_MTF_SKIP), but the profile has no fps_decouple skip'
     print(f'{NAME}: frame skip through the game\'s draw flag (the build\'s OBS rows, fps_decouple skip)')
+
+# ---- A frame interval with a mode (a build's OBS rows of kinds OBS_FPS_VMODE_IV and OBS_FPS_VMODE_MODE in its profile's patches.py: the stores of the game's two setters) ----
+# The host takes the pair the game asks for from them (hle_fpslock.c vmode_gate) for the profile's fps_vmode row of this build. Gates without that row are refused, and so is one
+# setter's gate without the other's: the host would not see what the game sets through the ungated one (a row without both gates leaves the cap to the game, with a red line)
+OBS_FPS_VMODE_IV, OBS_FPS_VMODE_MODE = 63, 64   # dm/host/dm.h
+_vm_kinds = {oid & 0xff for _, oid, _, _ in PATCHES['OBS'].get(BUILD_ID, [])} & {OBS_FPS_VMODE_IV, OBS_FPS_VMODE_MODE}
+if _vm_kinds:
+    assert any(r and r[0] == BUILD_ID for r in profile_rows('fps_vmode')), f'{NAME} {BUILD_ID}: OBS rows for the frame interval and mode setters (OBS_FPS_VMODE_IV / _MODE), but the profile has no fps_vmode row for this build'
+    assert _vm_kinds == {OBS_FPS_VMODE_IV, OBS_FPS_VMODE_MODE}, f'{NAME} {BUILD_ID}: OBS rows for only one of the frame interval and mode setters: both setters need a gate (OBS_FPS_VMODE_IV and OBS_FPS_VMODE_MODE)'
+    print(f"{NAME}: the frame interval and 60 fps mode setters gated (the build's OBS rows, fps_vmode)")
 
 # ---- Unreal's NVN dynamic buffers (main: dm/tools/ue_ring.py finds the load of their copy count, without a build ID) ----
 # Each write lock moves to the next copy with no fence, and a ring of 3 can come round to a copy that queued draws still read: one more copy widens the margin (a workaround: GitHub issue #1040)
@@ -695,10 +726,10 @@ def site_gate(ins, kind, arg):
     emit(BX(here(), ins.address + 4))
     return start
 
-def site_obs(off, oid, word):
+def site_obs(off, oid, word, replay=None):
     """Observation gate: original entry instruction → enter the host gate (arg = observation number) → restore x29/x30 → execute the original instruction → jump back to off+4.
         The first half of the gate block is word-for-word isomorphic with site_gate; dm_gate saves x0–x28 and the flags in its frame and restores them, so a register keeps its value unless the callback writes it
-        (OBS_STDALLOC_INIT's x2, OBS_UE_REGION's size). Any instruction that can be relocated takes one"""
+        (OBS_STDALLOC_INIT's x2, OBS_UE_REGION's size). A cut call can supply its own replay in place of its original instruction."""
     ins = dis(word, off)
     assert ins.mnemonic not in ('adr', 'adrp', 'b', 'bl', 'br', 'blr', 'ret', 'cbz', 'cbnz', 'tbz', 'tbnz') and not ins.mnemonic.startswith('b.') \
         and not (ins.mnemonic.startswith('ldr') and '[' not in ins.op_str) and not has18(ins), f'observation gate original instruction cannot be relocated {off:#x} {ins.mnemonic} {ins.op_str}'
@@ -708,14 +739,24 @@ def site_obs(off, oid, word):
     emit(BLR(30))
     ret = here()
     emit(LDP_POST(29, 30, 31, 16))
-    emit(word)
+    if replay is None: emit(word)
+    else: replay()
     emit(BX(here(), off + 4))
     gates.append((ret, 'obs', oid, off))
     return start
 
+def emit_ue_malloc_publication():
+    # The skipped BL may clobber x16/x17. Publish the host-initialized object in x0, then the address of its slot through the guest's relocated GOT entry.
+    allocator, got = UE_PUBLISH
+    emit(ADRP(16, here(), allocator)); emit(STRX(0, 16, (allocator & 0xfff) // 8))
+    emit(ADDI(16, 16, allocator & 0xfff))
+    emit(ADRP(17, here(), got)); emit(LDRX(17, 17, (got & 0xfff) // 8))
+    emit(STRX(16, 17))
+
 # ---- Exclusive windows ----
 EXCL_LD = ('ldxr', 'ldaxr', 'ldxp', 'ldaxp', 'ldxrb', 'ldaxrb', 'ldxrh', 'ldaxrh')
 EXCL_ST = ('stxr', 'stlxr', 'stxp', 'stlxp', 'stxrb', 'stlxrb', 'stxrh', 'stlxrh')
+
 def find_windows(insl):
     out = []
     for i, ins in enumerate(insl):
@@ -937,6 +978,51 @@ ORDERED = set(exclusive_order_sites(IMG, CODE_RANGES))   # changed_runs leaves t
 for o in ORDERED:
     struct.pack_into('<I', IMG, o, struct.unpack_from('<I', IMG, o)[0] | 0x8000)   # ldxr → ldaxr, stxr → stlxr, ldxp → ldaxp, stxp → stlxp
 if ORDERED: stats['exclusive_ordered'] = len(ORDERED)
+def exclusive_swap_spill_sites(img, ranges):
+    """(offset, swpal, store, mov_zero) of 4-instruction atomic-exchange loops with a frame-local stack spill between ldaxr* and stlxr*:
+      L: ldaxr[b|h] Rt, [Rn]
+         str/stur   Rt, [sp|x29, #imm]   (non-writeback spill of Rt)
+         stlxr[b|h] Ws, Rv, [Rn]         (same width and Rn)
+         cbnz       Ws/Xs, L
+    Armv8 forbids stores between Load-Exclusive and Store-Exclusive (B2.9.5). On Apple Silicon the exclusive reservation granule is 64 bytes: when [Rn] is a stack-local
+    atomic and the spill slot lies in the same 64-byte line, the spill clears the local monitor and stlxr fails forever (Pokémon Legends: Arceus 1.1.1 main+0x1e916b8,
+    sp+0xa0 vs sp+0xc8, permanent stall after the Arceus dialogue on iOS where sp % 64 == 0x30). Lowered in place to ARMv8.1-A LSE (swpal[b|h]; <spill>; mov Ws, wzr; nop).
+    Candidates whose interior words (+4, +8, +12) are targeted by a direct branch in ranges are left alone."""
+    cands = []
+    for s, e in ranges:
+        for m in re.finditer(rb'[\x08\x48\x88\xC8]', img[s:e]):
+            o = s + m.start() - 3
+            if o & 3 or o < s or o + 16 > e: continue
+            w0, w1, w2, w3 = struct.unpack_from('<4I', img, o)
+            if w0 & 0x3FFFFC00 != 0x085FFC00: continue                                     # ldaxr[b|h] Rt, [Rn]
+            sz, rn, rt = w0 >> 30 & 3, w0 >> 5 & 31, w0 & 31
+            if rt == 31 or rt == rn: continue
+            if w1 & 0x3FC00000 != 0x39000000 and w1 & 0x3FE00C00 != 0x38000000: continue   # str[b|h] unsigned imm or stur[b|h] unscaled (no writeback)
+            rb = w1 >> 5 & 31
+            if rb not in (29, 31) or rb == rt or (w1 & 31) != rt: continue                             # frame-local spill of Rt through x29 or sp
+            if w2 & 0x3FE0FC00 != 0x0800FC00 or (w2 >> 30 & 3) != sz: continue             # stlxr[b|h] Ws, Rv, [Rn] of the same width
+            ws, rn2, rv = w2 >> 16 & 31, w2 >> 5 & 31, w2 & 31
+            if rn2 != rn or ws == 31 or ws == rn or ws == rv or ws == rb or rv == rt: continue
+            if 18 in (rn, rt, rv, ws): continue                                            # Capstone 5 regs_access omits Rs/Rt on swpal
+            if w3 & 0x7FFFFFFF != (0x35FFFFA0 | ws): continue                              # cbnz Ws/Xs, #-12 (back to L)
+            swpal = sz << 30 | 0x38E08000 | rv << 16 | rn << 5 | rt                        # swpal[b|h] Rv, Rt, [Rn]
+            cands.append((o, swpal, w1, 0x2A1F03E0 | ws))                                  # mov Ws, wzr
+    if not cands: return []
+    mids = {o + k for o, _, _, _ in cands for k in (4, 8, 12)}
+    hit = set()
+    for s, e in ranges:
+        for at in range(s, e, 4):
+            w = struct.unpack_from('<I', img, at)[0]; t = w >> 24
+            if t == 0x54 and not w & 0x10 or t & 0x7E == 0x34: d = (w >> 5) & 0x7FFFF; d -= (d & 0x40000) << 1
+            elif t & 0x7E == 0x36: d = (w >> 5) & 0x3FFF; d -= (d & 0x2000) << 1
+            elif t & 0x7C == 0x14: d = w & 0x3FFFFFF; d -= (d & 0x2000000) << 1
+            else: continue
+            dest = at + 4 * d
+            if dest in mids: hit.add(dest)
+    return [c for c in cands if not any(c[0] + k in hit for k in (4, 8, 12))]
+for o, swpal, st, clr in exclusive_swap_spill_sites(IMG, CODE_RANGES):
+    struct.pack_into('<4I', IMG, o, swpal, st, clr, 0xD503201F)   # swpal[b|h]; <spill>; mov Ws, wzr; nop
+    stat('exclusive_swap_spill')
 def odd_sp_frames(img, ranges, md):
     """(sub offset, add offset, size) of stack frames whose size is not a multiple of 16: sub sp, sp, #imm, then within 64 instructions add sp, sp, #imm with the same imm. Horizon leaves stack
     alignment checking off for user code, Apple's kernel does not, so the first sp-based access in such a frame faults (SIGBUS, addr=0). Civilization VII's main has four hand-written blocks
@@ -1012,11 +1098,12 @@ if len(trinity) > 1: print(f'[RED] {NAME}: {len(trinity)} functions have the sha
 elif trinity:
     trinity_completer_barrier(IMG, trinity[0])
     stat('trinity_completer')
-md_lite = Cs(CS_ARCH_ARM64, CS_MODE_ARM)   # no details: the x18 scan reads only the operand text
 R18 = re.compile(r'\b[xw]18\b')
 def x18_words(lo, hi):
     """offsets in [lo, hi) of the instructions whose operands name x18 / w18 (as has18). Decoded 16 KB at a time without details, going on after a word capstone cannot decode:
     a third of the time of decoding one word at a time with details (Paper Mario: The Thousand-Year Door main, 437 sites in 300,000 words either way)"""
+    # Independent handles let the Windows scan call the native decoder concurrently.
+    md_lite = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
     out, a = set(), lo
     while a < hi:
         end = min(hi, a + 0x4000); last = a - 4
@@ -1077,6 +1164,13 @@ def find_x18_words():
         for lo in range(start, end, 0x100000):
             pieces.append((lo, min(lo + 0x100000, end)))
     words = set()
+    if os.name == 'nt' and WORKERS > 1 and len(pieces) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(WORKERS, len(pieces))) as pool:
+            for i, found in enumerate(pool.map(x18_words, (a for a, _ in pieces), (b for _, b in pieces)), 1):
+                words.update(found)
+                progress('x18', i, len(pieces))
+        return words
     for found in in_parallel(x18_words, pieces, 'x18'):
         words |= found
     return words
@@ -1361,6 +1455,40 @@ def half_pads(fa, fb, insl, at, base):
     tgt, _ = table_at(fa, fb, insl, at)
     if not tgt or any(t < base or (t - base) % 4 for t in tgt): return None
     return max(t - base for t in tgt) // 4 + 1
+def masked_table(insl, j, fa, fb):
+    """An offset table whose bound is checked on a masked copy of the index and whose index is masked again from the source (DRAGON BALL FighterZ main+0x252b78,
+    Unreal Engine 4 on SDK 4.5: and w18,w8,#0xffff; cmp w18,#0x10; b.hi L; and x18,x8,#0xffff; ldrsw x18,[x14,x18,lsl #2]; add x18,x18,x14; br x18). jump_solver
+    keeps the bound on w18 only, so the re-masked x18 reads as 65,536 entries. → the targets, or None: the same register and mask on both, the b.hi right after the
+    cmp, the table base an adrp + add in the 16 instructions before, every target an instruction of [fa, fb)"""
+    ctx = insl[max(0, j - 16):j]
+    if len(ctx) < 4: return None
+    ld, ad = ctx[-2], ctx[-1]
+    m = re.fullmatch(r'x18, \[(x\d+), x18, lsl #2\]', ld.op_str) if ld.mnemonic == 'ldrsw' else None
+    if not m or ad.mnemonic != 'add' or ad.op_str != f'x18, x18, {m[1]}': return None
+    tb_reg = m[1]
+    mk = next((p for p in reversed(ctx[:-2]) if p.mnemonic == 'and' and p.op_str.startswith('x18, x')), None)
+    mm = re.fullmatch(r'x18, x(\d+), #(0x[0-9a-f]+|\d+)', mk.op_str) if mk else None
+    if not mm: return None
+    src, mask = mm[1], int(mm[2], 0)
+    k = ctx.index(mk); n = None
+    for a, b, c in zip(ctx[:k], ctx[1:k], ctx[2:k]):
+        ma = re.fullmatch(r'(w\d+), w(\d+), #(0x[0-9a-f]+|\d+)', a.op_str) if a.mnemonic == 'and' else None
+        if not ma or ma[2] != src or int(ma[3], 0) != mask: continue
+        mc = re.fullmatch(rf'{ma[1]}, #(0x[0-9a-f]+|\d+)', b.op_str) if b.mnemonic == 'cmp' else None
+        if mc and c.mnemonic == 'b.hi': n = int(mc[1], 0) + 1
+    if not n or n > 4096: return None
+    page = lo = None
+    for p in reversed(ctx[:-2]):
+        if lo is None and p.mnemonic == 'add' and p.op_str.startswith(f'{tb_reg}, {tb_reg}, #'): lo = p.operands[2].imm
+        elif lo is not None and p.mnemonic == 'adrp' and p.op_str.startswith(f'{tb_reg}, '): page = p.operands[1].imm; break
+    if page is None: return None
+    tb = page + lo
+    if tb < 0 or tb + 4 * n > len(IMG): return None
+    tgt = [tb + struct.unpack_from('<i', IMG, tb + 4 * i)[0] for i in range(n)]
+    at = {p.address for p in insl}
+    if not all(fa <= t < fb and t in at for t in tgt): return None
+    print(f'jump table {insl[j].address:x}: {n} entries from a masked index (masked_table)')
+    return tgt
 selects = {}
 function_ends = dict(nso_code.fde_ranges(IMG))
 progress('functions')
@@ -1396,6 +1524,7 @@ for n_fn, (fa, fb) in enumerate(funcs):
             if not (base and width):
                 if (far := jump_bytes_far(insl, j, lambda b, fa=fa, fb=fb, insl=insl, at=ins.address: half_pads(fa, fb, insl, at, b))): jumps[ins.address] = far; continue   # a byte or halfword table keeps its pads wherever its add is
                 tgt, why = table_at(fa, fb, insl, ins.address)
+                if not tgt: tgt = masked_table(insl, j, fa, fb) or tgt
                 if not tgt and tail_call(insl, j): tailcalls.add(ins.address); continue
                 assert tgt, f'jump table {ins.address:x}: {why}'
                 tabjumps[ins.address] = tgt; continue
@@ -1576,7 +1705,14 @@ if UE_REGION is not None:
     if UE_REGION_X1 is not None:   # the request's size set again after the store (TRIANGLE STRATEGY): mov x1, xS, so it takes what the gate gave S
         assert UE_REGION_X1 not in kinds and not any(lo <= UE_REGION_X1 < hi for wseg in windows for lo, hi in [(wseg[0].address, wseg[-1].address + 4)]), f'engine region size conflicts with a rewrite site {UE_REGION_X1:#x}'
         struct.pack_into('<I', IMG, UE_REGION_X1, 0xAA0003E1 | UE_REGION_REG << 16)
-for off, oid, ow, why in region_obs: use_area(off); put_branch(off, site_obs(off, oid, int(ow, 16))); stat('obs')
+# sead's frame-rate controller (above): the gate on its sdiv, the dividend, the divisor and the controller's registers in the gate number's upper bits
+if SEAD_RATE is not None:
+    assert SEAD_RATE not in kinds and not any(lo <= SEAD_RATE < hi for wseg in windows for lo, hi in [(wseg[0].address, wseg[-1].address + 4)]), f'frame-rate controller gate conflicts with a rewrite site {SEAD_RATE:#x}'
+    region_obs.append((SEAD_RATE, OBS_SEAD_RATE | sead_param(SEAD_REGS) << 8, f'{struct.unpack_from("<I", IMG, SEAD_RATE)[0]:08x}',
+                       f'sead\'s frame-rate controller: 60 / interval (w{SEAD_REGS[0]} / w{SEAD_REGS[1]}, the controller in x{SEAD_REGS[2]}); the host makes it the measured rate (hle_fpslock.c sead_rate)'))
+for off, oid, ow, why in region_obs:
+    replay = emit_ue_malloc_publication if oid == OBS_UE_MALLOC and UE_PUBLISH else None
+    use_area(off); put_branch(off, site_obs(off, oid, int(ow, 16), replay)); stat('obs')
 obs += region_obs
 
 # ---- Frame step in whole vsyncs (the mains whose patch file has FRAME_STEP: The Legend of Zelda: Tears of the Kingdom 1.4.3, Breath of the Wild 1.9.0, Hyrule Warriors: Age of Calamity 1.3.0,
@@ -1637,7 +1773,11 @@ if FS_STATE_OFF:   # the build's stubs (FRAME_STEP of its patches.py), or those 
                                             state=FS_STATE_OFF, render_scale=0, step_max=0, base=FS_MATCH[1] if FS_MATCH else 0, others=FS_MATCH[2] if FS_MATCH else {},
                                             found=FS_MATCH[3] if FS_MATCH else None, capabilities=set(), address=lambda off, lo_off=None: stub_address(off, 'frame step', lo_off),
                                             counter=lambda reg, off: emit_registered_gate('cntpct', reg, off), build_id=MOD.build_id.hex(), oot_patches=0)
-    (FS_MATCH[0]['stub'] if FS_MATCH else FRAME_STEP[BUILD_ID])(fs); RENDER_SCALE = fs.render_scale; STEP_MAX = fs.step_max; FS_CAPABILITIES = fs.capabilities; OOT_PATCHES = fs.oot_patches
+    (FS_MATCH[0]['stub'] if FS_MATCH else FRAME_STEP[BUILD_ID])(fs)
+    if stats.get('frame_step'):
+        RENDER_SCALE = fs.render_scale; STEP_MAX = fs.step_max; FS_CAPABILITIES = fs.capabilities; OOT_PATCHES = fs.oot_patches
+    else:   # an all-or-nothing matched stub left everything out (a missing other): publish no state page, or the host would present at fps_target without stubs
+        FS_STATE_OFF = 0
 
 # ---- Stubs (the modules whose patch file has STUBS of their build) ----
 # A fix of the game's own code that needs more instructions than its sites hold: STUBS[build ID](ctx) in its patches.py assembles them into the patch area and branches there from
@@ -1974,7 +2114,13 @@ def spin_emit(g):
 spin_heads = sorted(spin_cand)
 
 def spin_heads_with_region(first, step):
-    return [T for T in spin_heads[first::step] if spin_region(T, spin_cand[T])]
+    found = []
+    for i, t in enumerate(spin_heads[first::step]):
+        if not i % 256:
+            wait_if_held()
+        if spin_region(t, spin_cand[t]):
+            found.append(t)
+    return found
 
 def find_spin_regions():
     """spin_region for every candidate head that has one, in address order. Each job takes every nth head, so the slow stretches
@@ -1984,7 +2130,13 @@ def find_spin_regions():
     heads = []
     for found in in_parallel(spin_heads_with_region, [(first, step) for first in range(step)], 'spin'):
         heads += found
-    return [g for T in sorted(heads) if (g := spin_region(T, spin_cand[T]))]
+    regions = []
+    for i, t in enumerate(sorted(heads)):
+        if not i % 256:
+            wait_if_held()
+        if g := spin_region(t, spin_cand[t]):
+            regions.append(g)
+    return regions
 
 progress('spin')
 spin_regions = find_spin_regions()   # all found on the unchanged image first: emitting patches back-edges
@@ -2002,6 +2154,9 @@ if FAR:   # patch area before the base: file = text + ro + data (padded to 16K) 
     if BIG_TEXT and len(patch) > FRONT - 0x4000 and 'DM_PATCH_FRONT' not in os.environ:
         need = (len(patch) + 0x4000 + 0xFFFF) & ~0xFFFF
         print(f'{NAME}: patch area of {len(patch):#x} bytes does not fit in {FRONT:#x} before the base; rewriting again with {need:#x}', flush=True)
+        if os.environ.get('DM_REWRITE_IN_PROCESS') == '1':
+            # The embedded Android packer cannot exec a Python interpreter. Ask its caller to rerun this script.
+            sys.exit(("DM_PATCH_FRONT", need))
         if os.name == 'nt':   # Windows has no exec: os.execve starts a new process and ends this one, and the caller would take this one's exit as the rewrite's
             import subprocess; sys.exit(subprocess.call([sys.executable] + sys.argv, env=dict(os.environ, DM_PATCH_FRONT=hex(need))))
         os.execve(sys.executable, [sys.executable] + sys.argv, dict(os.environ, DM_PATCH_FRONT=hex(need)))
@@ -2022,6 +2177,7 @@ with open(P('fixups.tsv'), 'w', encoding='utf-8', newline='\n') as f:
     if TWO: f.write(f'# BACK_OFF\t{BACK_OFF:#x}\n# BACK_LEN\t{BACK_LEN:#x}\n')   # the back patch area (TWO): its offset in the image, and its length, the last bytes of the file
     for k in KEY_INDEX: f.write(f'# KEY_{k}_IDX\t{KEY_INDEX[k]}\n')
     if TARGET == 'android': f.write('# TARGET_ANDROID\t1\n')   # the slot base of Targets above: an Apple host refuses this module, an Android host every other
+    if TARGET == 'android' and stats.get('exclusive_swap_spill'): f.write('# REQUIRES_LSE\t1\n')
     if FS_STATE_OFF: f.write(f'# FPS_STATE_OFF\t{FS_STATE_OFF:#x}\n')   # frame step state page (FRAME_STEP): the loader writes the target fps there
     if OOT_PATCHES: f.write('# OOT_PATCHES\t1\n')
     if UE_CALLS: f.write(f'# UE_MALLOC_VT\t{UE_VT:#x}\n# UE_MALLOC_SLOT\t{UE_SLOT:#x}\n')   # Unreal's FMallocBinned3 (ue_malloc.py): its vtable and the slot of its name getter, which names the slot layout

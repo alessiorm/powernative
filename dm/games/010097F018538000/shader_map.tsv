@@ -1,4 +1,4 @@
-# kind: evidence  DAVE THE DIVER shaders (Unity Shader / GLSLC in RomFS + main) → control section + code area keys (dm/gfx/tools/shader_split.py)
+# kind: evidence  DAVE THE DIVER 1.0.6.1267 shaders (Unity Shader / GLSLC in RomFS + main) → control section + code area keys (dm/gfx/tools/shader_split.py)
 # column 5 records where each key first appears; no PC shader pairing supplied
 package	index	stage	dm_ctl_sha16	source
 ps_data.bin	0	pixel	91bb220b587623af	/Data/Resources/unity default resources#GUI/Text Shader#var19.3

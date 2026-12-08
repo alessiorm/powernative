@@ -1,3 +1,4 @@
+#include <assert.h>
 // Cloud save sync unit test (takes seconds): dm/host/save_sync.c through hle_fs.c's own save mount and Commit, with a plain folder standing in for iCloud Drive.
 // Each device's game session runs in a child process (the host's sync state is once per process, as it is once per start of the app); the parent checks what each left
 // in its save, its backups and the cloud. All expected values are written by hand from the semantics in save_sync.h:
@@ -27,7 +28,7 @@
 #include <sys/time.h>
 
 struct dm_flags g_flag; uint64_t g_t0_ns;
-uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC); }
+uint64_t now_ns(void) { return plat_clock_ns(CLOCK_MONOTONIC); }
 void dm_guest_write_prepare(void *a, size_t n) { (void)a; (void)n; }
 
 static int fails, checks;
@@ -39,7 +40,7 @@ static int same(const char *p, const char *s) {
 }
 static void mkd(const char *p) { char c[1200]; snprintf(c, sizeof c, "%s", p); for (char *s = c + 1; *s; s++) if (*s == '/') { *s = 0; mkdir(c, 0755); *s = '/'; } mkdir(c, 0755); }
 static void set_mtime(const char *p, time_t t) { struct timeval tv[2] = {{t, 0}, {t, 0}}; utimes(p, tv); }
-static time_t mtime_of(const char *p) { struct stat st; return stat(p, &st) ? 0 : st.st_mtimespec.tv_sec; }
+static time_t mtime_of(const char *p) { struct stat st; return stat(p, &st) ? 0 : st.st_mtime; }
 static int exists(const char *p) { return !access(p, F_OK); }
 
 // The newest backup of a save whose name ends in " <side>", "" when there is none
@@ -103,9 +104,47 @@ static int backups(const char *save, const char *side) {   // how many backups o
     return k;
 }
 
+static void store_lock_test(const char *save) {
+    uint64_t token, again;
+    assert(save_store_acquire_temp(save, &token) == SS_LOCK_OK);
+    assert(save_store_acquire_temp(save, &again) == SS_LOCK_OK && again == token);
+    save_store_release(again);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) _exit(save_store_acquire(save) == SS_LOCK_BUSY ? 0 : 1);
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    save_store_release(token);
+    child = fork();
+    assert(child >= 0);
+    if (!child) _exit(save_store_acquire(save) == SS_LOCK_OK ? 0 : 1);
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+static void committed_snapshot(const char *root) {
+    char base[1200], snap[1200], p[1280];
+    snprintf(base, sizeof base, "%s/atomic-save", root);
+    snprintf(snap, sizeof snap, "%s/atomic-snapshot", root);
+    snprintf(p, sizeof p, "%s", base); mkd(p);
+    snprintf(p, sizeof p, "%s/progress", base); put(p, "account");
+    snprintf(p, sizeof p, "%s_device", base); mkd(p);
+    snprintf(p, sizeof p, "%s_device/progress", base); put(p, "device");
+    CHECK(!dm_fs_snapshot_committed(base, snap), "snapshot the two committed directories together");
+    snprintf(p, sizeof p, "%s/progress", snap);
+    CHECK(same(p, "account"), "snapshot preserves committed account progress");
+    snprintf(p, sizeof p, "%s_device/progress", snap);
+    CHECK(same(p, "device"), "snapshot preserves committed device progress");
+}
+
 int main(void) {
     char root[1024]; const char *sp = getenv("TMPDIR"); snprintf(root, sizeof root, "%s/t_save_sync.XXXXXX", sp ? sp : "/private/tmp");
     if (!mkdtemp(root)) { perror("mkdtemp"); return 1; }
+    char lock_save[1200], lock_file[1220];
+    snprintf(lock_save, sizeof lock_save, "%s/store", root);
+    store_lock_test(lock_save);
+    snprintf(lock_file, sizeof lock_file, "%s.lock", lock_save);
+    assert(!unlink(lock_file));
+    committed_snapshot(root);
     char p[1400], q[1400], u[1400], bundle[1400];
     ss_meta m, m2;
 
@@ -113,7 +152,7 @@ int main(void) {
     char P[1200]; snprintf(P, sizeof P, "%s/pack/save", root);
     snprintf(p, sizeof p, "%s/sub", P); mkd(p); snprintf(p, sizeof p, "%s/empty", P); mkd(p); snprintf(p, sizeof p, "%s_device", P); mkd(p);
     snprintf(p, sizeof p, "%s/a", P); put(p, "hello"); set_mtime(p, 1000000000);
-    snprintf(p, sizeof p, "%s/sub/b", P); put(p, "xy"); setxattr(p, FS_GUEST_NAME, "B", 1, 0, XATTR_NOFOLLOW); set_mtime(p, 1000000100);
+    snprintf(p, sizeof p, "%s/sub/b", P); put(p, "xy"); plat_setxattr(p, FS_GUEST_NAME, "B", 1); set_mtime(p, 1000000100);
     snprintf(p, sizeof p, "%s_device/d", P); put(p, "dev"); set_mtime(p, 1000000050);
     CHECK(!ss_scan(P, &m) && m.files == 3 && strlen(m.hash) == SS_HASH && m.saved == 1000000100, "scan: 3 files, a 32-digit hash, saved = the newest file's date (%d files, saved %lld)", m.files, (long long)m.saved);
     snprintf(bundle, sizeof bundle, "%s/pack/save.dmsync", root);
@@ -122,7 +161,7 @@ int main(void) {
     snprintf(u, sizeof u, "%s/pack/out", root); mkd(u);
     CHECK(!ss_read(bundle, u, &m2), "unpack");
     snprintf(p, sizeof p, "%s/save/a", u); snprintf(q, sizeof q, "%s/save/sub/b", u);
-    char g[8] = {0}; ssize_t gl = getxattr(q, FS_GUEST_NAME, g, sizeof g - 1, 0, XATTR_NOFOLLOW);
+    char g[8] = {0}; ssize_t gl = plat_getxattr(q, FS_GUEST_NAME, g, sizeof g - 1);
     CHECK(same(p, "hello") && same(q, "xy") && gl == 1 && g[0] == 'B', "files and the guest name (hle_fs.c's FS_GUEST_NAME) come back");
     CHECK(mtime_of(p) == 1000000000, "a file's date comes back (%lld)", (long long)mtime_of(p));
     snprintf(p, sizeof p, "%s/save/empty", u); snprintf(q, sizeof q, "%s/save_device/d", u);
@@ -314,7 +353,7 @@ int main(void) {
     backup_of(X, "cloud", back, sizeof back); snprintf(q, sizeof q, "%s/save/game.dat", back);
     CHECK(*back && same(q, "y3"), "and the iPhone's save it replaced is kept on the Mac (%s)", back);
 
+    if (!fails) CHECK(rm_tree(root) == 0, "remove the completed save-sync fixture");
     printf("== save sync: %d checks, %d failed ==\n", checks, fails);
-    if (!fails) { char c[1200]; snprintf(c, sizeof c, "rm -rf '%s'", root); system(c); }
     return fails != 0;
 }

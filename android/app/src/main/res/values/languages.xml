@@ -13,4 +13,5 @@
     <string name="lang_uk" translatable="false">Українська</string>
     <string name="lang_de" translatable="false">Deutsch</string>
     <string name="lang_it" translatable="false">Italiano</string>
+    <string name="lang_pt_br" translatable="false">Português (Brasil)</string>
 </resources>

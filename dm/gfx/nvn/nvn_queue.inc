@@ -19,8 +19,16 @@ typedef struct nq_node {
     uint8_t *bytes; size_t length, capacity;
     unsigned kind, mode, closed, waiting; volatile uint32_t *event; uint32_t value;
     uint64_t wait_fence, event_predecessor; unsigned wait_kind; const sync_t *sync_source; nq_receipt *receipt;
-    tex_t texture; double period; int crop[4];
+    tex_t texture; double period; int crop[4], origin_ll;
 } nq_node;
+// (merge 09.12., upstream #880) a present and the fence of the work queued before it, taken together (mtl_present_fenced on Android)
+static uint64_t nq_present_fenced(const tex_t *t,double period,const int crop[4],int origin_ll,uint64_t *pf) {
+#ifdef __ANDROID__
+    return mtl_present_fenced(t,period,crop,origin_ll,pf);
+#else
+    uint64_t r=mtl_present(t,period,crop,origin_ll); *pf=mtl_last_fence(); return r;
+#endif
+}
 typedef struct nq_owned { struct nq_owned *next; unsigned kind; uint64_t data[]; } nq_owned;
 typedef struct nq_job { struct nq_job *next; nq_node *first, *last; nq_receipt *receipt; nq_owned *owned; nvn_hmap objects; uint64_t frame, early_seq; int has_linear_rt; } nq_job;
 static void nq_job_free(nq_job *j) {
@@ -823,8 +831,8 @@ static void *nq_worker(void *unused) {
                 mtl_sub_begin(); nvn_ft_poll(); mtl_sub_index(&handle,1);
                 mtl_exec_rest(NULL,0); mtl_exec(n->bytes); fence=mtl_sub_commit();
             } else {
-                nvn_cap_present(&n->texture,n->crop);
-                present=mtl_present(&n->texture,n->period,n->crop); mtl_tex_unpin(n->texture.serial); nq_pcap_note(j->frame,mtl_last_fence());
+                nvn_cap_present(&n->texture,n->crop,n->origin_ll); uint64_t pf=0;
+                present=nq_present_fenced(&n->texture,n->period,n->crop,n->origin_ll,&pf); mtl_tex_unpin(n->texture.serial); nq_pcap_note(j->frame,pf);
             }
             nq_cost_end(cost); gfx_leave(); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
         }
@@ -1062,22 +1070,23 @@ static int nq_wb_probe_now(int s1, unsigned apn) {
 }
 // The window retains this logical receipt until it reacquires or finalizes that image.
 // Only replay turns it into a physical display ticket; present never waits on the guest thread.
-uint64_t nvn_queue_present(queue_t *q,const tex_t *t,double period,const int crop[4]) {
+uint64_t nvn_queue_present(queue_t *q,const tex_t *t,double period,const int crop[4],int origin_ll,uint64_t *pfence) {
+    if(pfence) *pfence=0;
     if(nq_bypass_on()) {
         dm_host_mutex_lock(&g_sub_mu); void *pool=objc_autoreleasePoolPush();
         dm_host_work++; mtl_prepare(); dm_host_work--;
         gfx_enter(); nq_cost cost=nq_cost_begin();
         mtl_set_frame(dm_nvn_frame_count());
         mtl_queue_activate(q->serial); mtl_set_queue_origin_lower_left(q->origin_ll);
-        nvn_cap_present(t,crop);
-        uint64_t present=mtl_present(t,period,crop);
+        nvn_cap_present(t,crop,origin_ll); uint64_t pf=0;
+        uint64_t present=nq_present_fenced(t,period,crop,origin_ll,&pf); if(pfence) *pfence=pf;
         nq_cost_end(cost); gfx_leave(); objc_autoreleasePoolPop(pool); pthread_mutex_unlock(&g_sub_mu);
         return present;
     }
     nvn_cap_queue(q->serial,0);
     pthread_once(&nq_once,nq_start); nq_job *j=calloc(1,sizeof *j); if(!j) die("queue present allocation failed");
     j->receipt=nq_new(); j->frame=dm_nvn_frame_count(); nq_node *n=nq_append(j,NQ_PRESENT);
-    n->texture=*t; mtl_tex_pin(t->serial); n->period=period; if(crop) memcpy(n->crop,crop,sizeof n->crop);
+    n->texture=*t; mtl_tex_pin(t->serial); n->period=period; n->origin_ll=origin_ll; if(crop) memcpy(n->crop,crop,sizeof n->crop);
     pthread_mutex_lock(&nq_mu); j->receipt->refs++; uint64_t ticket=(uintptr_t)j->receipt;
     nq_queue *qq=nq_get(q); nq_enqueue(qq,j); uint64_t wf=NQ_WAIT_RECORDED(qq,j->receipt,1); pthread_mutex_unlock(&nq_mu); NQ_WAIT_WORKER_REC(wf);
 #ifdef __ANDROID__

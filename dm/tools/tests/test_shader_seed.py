@@ -82,7 +82,8 @@ class Seed(unittest.TestCase):
         self.assertEqual(pairs, [(self.keys[0], self.keys[1]), (self.keys[2], self.keys[3])])
         self.assertEqual((req / 'pairs.tsv').read_text(), f'{self.keys[0]}\t{self.keys[1]}\n{self.keys[2]}\t{self.keys[3]}\n')
         import time
-        ages = [time.time() - (req / f'{k}.ctl').stat().st_mtime for k in self.keys[:5]]
+        now = time.time()
+        ages = [now - (req / f'{k}.ctl').stat().st_mtime for k in self.keys[:5]]
         self.assertTrue(all(a > L.GRACE_S for a in ages)); self.assertEqual(ages, sorted(ages, reverse=True))
         self.assertEqual(self.out[-1], 'seeded 5 requests (1 keys not found, 0 already requested), 2 pairs')
         self.assertIn('seed 5 5', self.out)

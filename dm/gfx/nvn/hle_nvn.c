@@ -13,6 +13,7 @@
 #include "nvn_count.h"
 #include "nvn_tex.h"
 #include "nvn_dpool.h"
+#include "nvn_cmdarena.h"
 #include "../tex/nvn_deswizzle.h"
 #include "nvn_mtl.h"
 #include "nvn_pace.h"
@@ -21,6 +22,7 @@
 #include "../../host/front.h"
 #include "nvn_dirty.h"
 #include "nvn_cmdshadow.h"
+#include "nvn_dlss_range.h"
 #if PLAT_APPLE
 #include <mach/mach.h>
 #include <mach/thread_policy.h>
@@ -1198,6 +1200,9 @@ static int keys_hash(const NVNshaderData *sd, int mapped, uint8_t out[8]) {
     plat_sha256_final(md, &hc); memcpy(out, md, 8);
     return 1;
 }
+// The Android replay notes what a shader's control section says it captures by transform feedback (vka_tf.c), where the shader's key is made in nvnProgramSetShaders:
+// the section is only guaranteed valid during that call (a key made later, in prog_key, notes nothing)
+__attribute__((weak)) void nvn_tf_ctl_note(const uint8_t key[8], const void *control) { (void)key; (void)control; }
 int prog_key(const prog_t *p, unsigned st, uint8_t key[8]) {
     if (st >= p->nstage) return 0;
     if (!p->serial) return keys_hash(&p->sd[st], 0, key), 1;   // not set by SetShaders (the game wrote the struct itself): no record to keep the key in
@@ -1220,7 +1225,7 @@ NVN(nvnProgramSetShaders, NVNboolean, NVNprogram *p, int n, const NVNshaderData 
     if (!trace_init) { trace = getenv("DM_NVN_PROGTRACE"); trace_init = 1; }
     prog_keys_t *k = pk_get(o->serial);   // a new serial: a new record
     for (int i = 0; i < n; i++) {
-        if (keys_hash(&sd[i], 1, k->key[i])) k->ok |= (uint8_t)(1u << i);
+        if (keys_hash(&sd[i], 1, k->key[i])) { k->ok |= (uint8_t)(1u << i); if (sd[i].control) nvn_tf_ctl_note(k->key[i], sd[i].control); }   // the capture layout (above)
         if (sd[i].control && nvn2_ctl(sd[i].control)) { memcpy(k->ctl[i], sd[i].control, PROG_CTL_LEN); k->ctl_ok |= (uint8_t)(1u << i); }   // (nvn_prog_ctl)
         // A stage keyed later (its code area is in no memory pool yet) is keyed from the host's copy of its control section's key bytes, as NVN lets the game free its own
         // once this call returns; DM_NVN_SHDUMP keeps a copy of every stage, for the replay layer to save shaders missing from the map (it writes the same bytes). The program
@@ -1409,12 +1414,8 @@ static void cmd_new_segment(cmd_t *o, uint8_t *mem, size_t n) {
 //   before it writes anything; the next recording given that block does the same, so only its attempt shows that the block was given out again (with writes alone, 4,096 segments).
 // - The range is in the one segment the recording ran short in: a recording whose callback added memory elsewhere does not own the memory between its first segment and that one.
 // The segment pool grows on demand (SMBW opening course: many small command buffers each overflow once per frame, and the old fixed 64 segments × 1 MB ran out within 8 frames); abort only beyond HOSTSEG_CAP in total.
-// A segment is HOSTSEG_SZ, with two exceptions (hostseg_size): an empty pool with a length of at most HOSTSEG_SMALL outside a recording gets that much rounded up to HOSTSEG_SMALL
-// (Super Mario Odyssey hands out many such 512-byte grants before recording; at 256 KB each, and with no recording to reclaim them by, they reached the cap entering the Wooded
-// Kingdom), and a record larger than HOSTSEG_SZ gets a segment that holds it. A free segment is taken again only for a request of its own size; the cap counts every segment's bytes.
-// An empty-pool grant outside a recording means the game's own allocator for command memory came back empty. On hardware a null pool cannot be written to, so a game only gets here
-// when the host's records outgrew what it measured for them (Odyssey's "DisplayList" heap: docs/reference/memory.md, "Model heaps sized by the host's command record sizes").
-// Those segments have no guest range to be reclaimed by, so they are not reclaimed; the cap's abort names the state, and the fix belongs in the record sizes
+// A small grant from an empty pool outside recording takes a room in a host chunk. At EndRecording the lane can reclaim the unused tail.
+// Larger overflow segments retain their guest origin and stay in g_hostseg. Chunks and overflow segments share the allocation cap.
 #define HOSTSEG_SZ (256u << 10)
 #define HOSTSEG_SMALL (4u << 10)
 #define HOSTSEG_CAP (1u << 30)
@@ -1433,9 +1434,24 @@ static hostseg_t *g_hostseg; static size_t g_nhostseg, g_caphostseg; static uint
 static _Atomic int g_hostseg_held;   // busy segments with a guest range: 0 lets hostseg_written skip the loan scan when no staging sources remain
 static _Atomic uint32_t g_rec_serial;   // BeginRecording's serials (cmd_t rec_id; one that wraps around to a recording whose segment is still lent only keeps that segment lent)
 static pthread_mutex_t g_hostseg_mu = PTHREAD_MUTEX_INITIALIZER;
-static size_t hostseg_size(const cmd_t *o, int empty_pool, size_t want) {
-    if (empty_pool) return want && want <= HOSTSEG_SMALL && !o->recording ? HOSTSEG_SMALL : HOSTSEG_SZ;
+static size_t hostseg_size(size_t want) {
     return want > HOSTSEG_SZ ? (want + 0xfff) & ~(size_t)0xfff : HOSTSEG_SZ;
+}
+
+static _Thread_local nvn_cmdarena t_cmdarena;
+static uint8_t *cmdarena_grant(void) {
+    int lane = nvn_cmdarena_lane_pick(&t_cmdarena);
+    uint8_t *room = nvn_cmdarena_take(&t_cmdarena, lane, HOSTSEG_SMALL);
+    if (room) return room;
+    pthread_mutex_lock(&g_hostseg_mu);
+    uint8_t *chunk = g_hostseg_bytes + HOSTSEG_SZ <= HOSTSEG_CAP ? malloc(HOSTSEG_SZ) : NULL;
+    if (chunk) g_hostseg_bytes += HOSTSEG_SZ;
+    uint64_t bytes = g_hostseg_bytes;
+    pthread_mutex_unlock(&g_hostseg_mu);
+    if (!chunk) die("NVN command memory: host command room allocation reached %llu MB or failed", (unsigned long long)(bytes >> 20));
+    if ((uintptr_t)chunk + HOSTSEG_SZ > CTL_ADDR_LIMIT) die("NVN command memory: host chunk at %p exceeds the control entry address limit", (void *)chunk);
+    nvn_cmdarena_add(&t_cmdarena, lane, chunk, HOSTSEG_SZ);
+    return nvn_cmdarena_take(&t_cmdarena, lane, HOSTSEG_SMALL);
 }
 // Take a segment of n bytes: origin = the current recording's guest bytes in the segment it ran short in, [own, write position), at least the byte at own; if the write pointer is already
 // in a host segment (overflowing again), keep that segment's origin. A recording that owns no byte there (it starts at the very end of the game's memory, and the game's callback added
@@ -1524,7 +1540,17 @@ NVN(nvnCommandBufferAddCommandMemory, void, NVNcommandBuffer *c, const NVNmemory
     // Real grants may be only 40/56 bytes (Borderlands 3). Keep their guest storage, so a recording that overflows has a guest origin, and another recording that writes over it
     // reclaims its segment (hostseg_written). The floor is a record header: the links between a recording's pieces are in control memory, nothing but records goes into this
     // memory, and cmd_alloc checks whether each full record fits
-    if (!pl || n < sizeof(op_hdr)) { if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.hostseg++; pthread_mutex_unlock(&g_cs_mu); } size_t sz = hostseg_size(CB(c), !pl, n); cmd_new_segment(CB(c), hostseg_take(CB(c), sz), sz); return; }
+    if (!pl || n < sizeof(op_hdr)) {
+        cmd_t *o = CB(c);
+        if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.hostseg++; pthread_mutex_unlock(&g_cs_mu); }
+        if (!pl && n && n <= HOSTSEG_SMALL && !o->recording) {
+            cmd_new_segment(o, cmdarena_grant(), HOSTSEG_SMALL);
+        } else {
+            size_t sz = hostseg_size(pl ? n : HOSTSEG_SZ);
+            cmd_new_segment(o, hostseg_take(o, sz), sz);
+        }
+        return;
+    }
     if (!pl->mem) { LOG("[RED] AddCommandMemory: pool has no CPU storage"); return; }
     cmd_shadow_init();
     if (!g_cmdsh_delta) dm_guest_write_prepare(pl->mem + off, n);   // (with the mirror the host never writes the guest's command memory; a grant frees no lent segment: hostseg_written)
@@ -1585,7 +1611,12 @@ static uint8_t *cmd_alloc(cmd_t *o, uint32_t size) {
         // The game's callback cannot supply enough (newer-SDK games hand out small chunks sized for real-device commands, or disable the callback and manage memory themselves): continue recording in a host segment instead of aborting
         if (!o->cb || tries == 2) {
             static int once; if (!once++) LOG("[nvn] command memory: the game's callback did not add enough (cb=%p, need %u bytes), using a host-lent segment", (void *)o->cb, size);
-            size_t sz = hostseg_size(o, 0, size); cmd_new_segment(o, hostseg_take(o, sz), sz); break;
+            if (o->recording == 2 && size <= HOSTSEG_SMALL && o->cur && o->cur == o->end) {
+                int lane = nvn_cmdarena_lane_at(&t_cmdarena, o->end);
+                uint8_t *room = lane >= 0 ? nvn_cmdarena_take(&t_cmdarena, lane, HOSTSEG_SMALL) : NULL;
+                if (room) { cmd_new_segment(o, room, HOSTSEG_SMALL); break; }
+            }
+            size_t sz = hostseg_size(size); cmd_new_segment(o, hostseg_take(o, sz), sz); break;
         }
         if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.cbs++; pthread_mutex_unlock(&g_cs_mu); }
         { static int cblog = -1; if (cblog < 0) cblog = getenv("DM_NVN_CBLOG") != NULL; static uint64_t ncb;
@@ -1621,6 +1652,7 @@ NVN(nvnCommandBufferEndRecording, NVNcommandHandle, NVNcommandBuffer *c) {
     if (!o->ctl_q[0]) o->ctl_q[0] = ctl_e(CTL_CHUNK, NULL, 0);
     ctl_flush(o); ctl_put(o, o->ctl_q[0] | CTL_LAST); o->ctl_q[0] = 0;
     uint8_t *h = o->ctl_list; o->ctl_list = NULL; o->recording = 0;
+    if (nvn_cmdarena_end(&t_cmdarena, o->cur, o->end)) { o->end = o->cur; o->own_back = 0; }
     return (NVNcommandHandle)h;
 }
 NVN(nvnCommandBufferIsRecording, NVNboolean, const NVNcommandBuffer *c) { return ((const cmd_t *)c)->recording != 0; }
@@ -1649,14 +1681,18 @@ static int ctl_handle_ok(NVNcommandHandle h) {
 // "A called recording recorded over before its caller is submitted")
 // A piece's bytes (nvn_obj.h ctl_chunk_bytes, with a CTL_ONE record's header read where DM_NVN_CMD_SHADOW put it)
 static size_t ctl_piece_bytes(uint64_t v) { uint64_t n = ctl_len(v); if (n == CTL_ONE) { op_hdr h; memcpy(&h, cmd_sh(ctl_addr(v)), sizeof h); n = h.size; } return (size_t)n; }
-static int nvn_piece_record(const void *list, uint64_t v, const uint8_t *p, const uint8_t *pe, op_hdr *h) {
-    if (p >= pe) return 0;
-    memcpy(h, cmd_sh(p), sizeof *h);   // (pieces keep guest addresses; DM_NVN_CMD_SHADOW: the bytes are in the mirror)
-    if (h->size >= 8 && !(h->size & 7) && h->size <= (size_t)(pe - p)) return 1;
+__attribute__((noinline)) static void piece_misfit(const void *list, uint64_t v, const uint8_t *p, const uint8_t *pe, const op_hdr *h) {
     static _Atomic uint64_t n; uint64_t k = atomic_fetch_add(&n, 1) + 1;
     if (k <= 8 || k % 1000 == 0)
         LOG("[RED] NVN command list %p: record {op %u, size %u} at %p, %zu bytes into its piece of %zu at %p, does not fit: the piece was recorded over after it was called; the rest of the piece is skipped (%llu so far)",
             list, h->op, h->size, (const void *)p, (size_t)(p - ctl_addr(v)), (size_t)(pe - ctl_addr(v)), (const void *)ctl_addr(v), (unsigned long long)k);
+}
+// Inlined: the submit's rec_linear asks it once per record (the red line is out of line)
+static inline __attribute__((always_inline)) int nvn_piece_record(const void *list, uint64_t v, const uint8_t *p, const uint8_t *pe, op_hdr *h) {
+    if (p >= pe) return 0;
+    memcpy(h, cmd_sh(p), sizeof *h);   // (pieces keep guest addresses; DM_NVN_CMD_SHADOW: the bytes are in the mirror)
+    if (h->size >= 8 && !(h->size & 7) && h->size <= (size_t)(pe - p)) return 1;
+    piece_misfit(list, v, p, pe, h);
     return 0;
 }
 // CallCommands: the called recording's pieces join the caller's list (its records run in place at submit: what its command memory holds then, nvn_piece_record; its control
@@ -1691,25 +1727,31 @@ NVN(nvnCommandBufferCopyCommands, void, NVNcommandBuffer *c, int n, const NVNcom
 static size_t rec_expand(const uint8_t *rec_, uint8_t *out);
 // A block of canonical records the host builds from control lists (rec_linear): grows by doubling
 typedef struct { uint8_t *buf; size_t n, cap; } rec_blk;
-static uint8_t *rec_room(rec_blk *b, size_t m) {
-    if (b->n + m > b->cap) {
-        size_t cap = b->cap ? b->cap : 4096; while (cap < b->n + m) cap *= 2;
-        uint8_t *nb = realloc(b->buf, cap); if (!nb) die("NVN command list: out of memory for a linear copy");
-        b->buf = nb; b->cap = cap;
-    }
-    uint8_t *p = b->buf + b->n; b->n += m; return p;
+__attribute__((noinline)) static void rec_grow(rec_blk *b, size_t m) {
+    size_t cap = b->cap ? b->cap : 4096; while (cap < b->n + m) cap *= 2;
+    uint8_t *nb = realloc(b->buf, cap); if (!nb) die("NVN command list: out of memory for a linear copy");
+    b->buf = nb; b->cap = cap;
 }
+// Room for m more bytes at the block's end: rec_room takes them, rec_free_room leaves them free
+static inline __attribute__((always_inline)) uint8_t *rec_free_room(rec_blk *b, size_t m) { if (b->n + m > b->cap) rec_grow(b, m); return b->buf + b->n; }
+static inline __attribute__((always_inline)) uint8_t *rec_room(rec_blk *b, size_t m) { uint8_t *p = rec_free_room(b, m); b->n += m; return p; }
 // A recording's records in order, appended to b and ending in OP_END: compact records expanded (rec_expand), the called lists' pieces already in the list (CallCommands).
 // The one place a control list becomes the canonical stream the replay, the capture and the replay walkers read (nvnQueueSubmitCommands). A piece runs what its command memory
-// holds at submit: the records that fit in it (nvn_piece_record)
+// holds at submit: the records that fit in it (nvn_piece_record).
+// The game's submitting thread runs this for every record it submits (Xenoblade Chronicles X: about 21,000 records, 12,700 of them compact, 500 KB of command memory, a frame),
+// so a record costs few steps: a run of records that stay as they are is copied with one memcpy, and a compact record expands straight into the block (0.52 ms of CPU a frame
+// there instead of 0.68 when each record went through a buffer; docs/reference/frame-rate.md, "Compact records expanded record by record on the game's thread at submit")
 static void rec_linear(rec_blk *b, uint64_t handle) {
     ctl_iter it = { (const uint8_t *)(uintptr_t)handle, 0 }; uint64_t v; op_hdr h;
     while (ctl_next(&it, &v)) {
-        size_t k = ctl_piece_bytes(v);
-        for (const uint8_t *p = ctl_addr(v), *pe = p + k; nvn_piece_record((const void *)(uintptr_t)handle, v, p, pe, &h); ) {
-            uint8_t x[REC_EXPAND_MAX] __attribute__((aligned(8))); const uint8_t *src = cmd_sh(p); size_t m = h.size;   // (DM_NVN_CMD_SHADOW: read from the cached mirror)
-            if (rec_compact(h.op)) { m = rec_expand(src, x); src = x; }
-            memcpy(rec_room(b, m), src, m); p += h.size;
+        const uint8_t *p = ctl_addr(v), *pe = p + ctl_piece_bytes(v), *run = p;   // [run, p): records not copied yet (guest addresses; the bytes through cmd_sh: DM_NVN_CMD_SHADOW)
+        for (;;) {
+            int ok = nvn_piece_record((const void *)(uintptr_t)handle, v, p, pe, &h);
+            if (ok && !rec_compact(h.op)) { p += h.size; continue; }
+            if (p > run) memcpy(rec_room(b, (size_t)(p - run)), cmd_sh(run), (size_t)(p - run));   // (a piece lies wholly in or out of the mirrored block: one offset)
+            if (!ok) break;
+            b->n += rec_expand(cmd_sh(p), rec_free_room(b, REC_EXPAND_MAX));
+            p += h.size; run = p;
         }
     }
     put_hdr(rec_room(b, 8), OP_END, 8);
@@ -2037,6 +2079,7 @@ static p_bind_handles *bind_handles_chunk(NVNcommandBuffer *c, int op, int st, i
     // The driver writes each handle into the c2 table as a 32-bit word (texture ID in bits 0-19, sampler ID in bits 20-31), so the GPU never sees the upper half of the 64-bit handle.
     // EA SPORTS FC 27 binds separate textures with bit 32 set (0x1000001d1): read whole, its sampler ID was 4096, beyond any pool, where the GPU reads sampler 0
     for (int i = 0; i < n; i++) r->h[i] = (uint32_t)h[i];
+#ifndef __ANDROID__
     {   // this command buffer may have bound a pool other than the first: move its IDs to that pool's part of the table (handle: texture ID in bits 0-19, sampler ID from bit 20)
         int tb = CB(c)->tex_base, sb = CB(c)->samp_base;
         for (int i = 0; i < n && (tb || sb); i++) {
@@ -2045,6 +2088,7 @@ static p_bind_handles *bind_handles_chunk(NVNcommandBuffer *c, int op, int st, i
             else { if (tid) tid += (uint64_t)tb; if (sid && op == OP_BIND_TEX) sid += (uint64_t)sb; r->h[i] = tid | sid << 20; }
         }
     }
+#endif
     if (r == &tmp) {
         uint8_t *q = crec(c, OPC_HANDLES, (uint32_t)op | (uint32_t)st << 6 | (uint32_t)first << 9 | (uint32_t)n << 17, 4 * (size_t)n);
         for (int i = 0; i < n; i++) put32(&q, (uint32_t)r->h[i]);
@@ -2336,17 +2380,22 @@ void dm_gfx_suspend(int on) {
 // at submit. nq_flatten copies the records into its job, so the block is freed when nvn_queue_submit returns; DM_NQ_BYPASS replays the block here instead, and then it is the
 // backend's to free once it has replayed it (mtl_sub_keep: the Vulkan replay worker replays after the game goes on); a backend that replays within mtl_sub_commit leaves it to be freed here.
 // With DM_NVN_CMD_SHADOW the walk reads the records from the cached mirror (cmd_sh), the one read of the game's command memory per submission
+// The block starts at the size recent submissions took (g_rec_hint: the largest, falling by a sixteenth per submission when they shrink), so a submission like the last one fills
+// it without growing it: grown from 4 KB by doubling, Xenoblade Chronicles X's 700 KB took 9 reallocs a frame
 __attribute__((weak)) int mtl_sub_keep(void *block) { (void)block; return 0; }
+static _Atomic size_t g_rec_hint;   // (merge: atomic; here the walk runs before the queue, not under g_sub_mu: concurrent submitters only race on a size hint)
 NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h) {
     ((queue_t *)q)->submits++;
     nq_cost cost = nq_cost_begin();
     rec_blk blk = {0}; uint64_t lh_[16], *lh = n <= 16 ? lh_ : malloc(sizeof *lh * (size_t)n);
     if (!lh) die("NVN submit: out of memory for %d handles", n);
+    if (g_rec_hint && (blk.buf = malloc(g_rec_hint))) blk.cap = g_rec_hint;
     for (int i = 0; i < n; i++) {   // offsets first: the block moves while it grows
         if (!h[i]) { lh[i] = UINT64_MAX; continue; }
         if (h[i] & 7 || h[i] >= CTL_ADDR_LIMIT) { static int red; if (red++ < 8) LOG("[RED] QueueSubmitCommands: handle %#llx is no command list, not run", (unsigned long long)h[i]); lh[i] = UINT64_MAX; continue; }
         lh[i] = blk.n; rec_linear(&blk, h[i]);
     }
+    { size_t want = (blk.n + blk.n / 8 + 4095) & ~(size_t)4095; g_rec_hint = want > g_rec_hint ? want : g_rec_hint - g_rec_hint / 16; }
     int m = 0; for (int i = 0; i < n; i++) if (lh[i] != UINT64_MAX) lh[m++] = (uint64_t)(uintptr_t)(blk.buf + lh[i]);   // (no empty handles left for the queue)
     nq_cost_end(cost);
     if (!nq_bypass_on()) {
@@ -2373,7 +2422,6 @@ NVN(nvnQueueSubmitCommands, void, NVNqueue *q, int n, const NVNcommandHandle *h)
 // Commands that only affect GPU state / only execute on the GPU: the null device only counts them (the thunk has already counted)
 static void nvn_nop(void) {}
 static const char *const g_nops[] = {
-    "nvnCommandBufferSetPatchSize",
     "nvnCommandBufferSetShaderScratchMemory",
     "nvnCommandBufferPushDebugGroupDynamic",
     "nvnCommandBufferPopDebugGroup",
@@ -2433,6 +2481,7 @@ NVN(nvnWindowInitialize, NVNboolean, NVNwindow *w, const NVNwindowBuilder *b) {
     const win_builder_t *s = (const win_builder_t *)b; win_t *o = (win_t *)w;
     memset(o, 0, sizeof *o); o->magic = MAGIC('W', 'I', 'N', 'D'); o->native = s->native; o->ntex = s->ntex; o->interval = s->interval; o->acq_timeout = s->acq_timeout;
     o->offscreen = dm_native_window_offscreen(s->native);
+    o->origin_ll = !s->dev || ((const dev_t_ *)s->dev)->origin == NVN_WINDOW_ORIGIN_MODE_LOWER_LEFT;
     memcpy(o->tex, s->tex, sizeof o->tex);
     for (int i = 0; i < o->ntex; i++) if (o->tex[i]) mtl_xv_window_tex(CTX(o->tex[i])->serial);
     LOG("[nvn] WindowInitialize %sswap chain %d textures, interval %d, first %dx%d format %#x", o->offscreen ? "off-screen " : "", o->ntex, o->interval,
@@ -2857,6 +2906,9 @@ __attribute__((weak)) void dm_fps_lock_tick_again(void) { dm_fps_lock_tick(); } 
 static int g_engine_stub = 1;   // the weak dm_fps_lock_engine's answer, for graphics unit tests (t_nvn sets it)
 __attribute__((weak)) int dm_fps_lock_engine(void) { return g_engine_stub; }   // hle_fpslock.c: the host writes fps_target into an engine limiter of this main
 __attribute__((weak)) void dm_ue_cvar_tick(void) {}   // hle_uecvar.c: Unreal's texture streaming pool (profile ue_texture_pool)
+__attribute__((weak)) void dm_ue_dynres_tick(void) {}   // hle_uecvar.c: the floor of Unreal's dynamic resolution (DM_UE_DYNRES_MIN)
+__attribute__((weak)) void dm_ue_lod_tick(void) {}   // hle_uecvar.c: Unreal's static mesh LOD distance scale (profile ue_lod_scale)
+__attribute__((weak)) void dm_ue_set_tick(void) {}   // hle_uecvar.c: the profile's ue_set rows (Unreal console variables held at a value)
 __attribute__((weak)) int dm_movie_hz(void) { return 0; }   // hle_movie.c: the picture rate of the movie playing, 0 when none; graphics unit tests have no movie decoder
 // Thermal cap (iOS): while the device is thermally serious or worse (NSProcessInfo thermalState >= 2) the frame step holds 30 fps, and it goes back to the cap after the device
 // has been fair or better for THERMAL_CALM_NS, so it does not flap. At "serious" iOS caps the GPU clock to about a third: Breath of the Wild's vistas (about 3,000 G-buffer draws)
@@ -3180,7 +3232,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     if (o->offscreen) return;   // dropped before the frame counters, the frame step and the graphics layer's present (nvnWindowInitialize): it never reaches a swapchain
     if (o->presents == 1 || o->presents == 60 || o->presents == 300) pc_log(o->presents);
     shp_report(o->presents);   // (DM_MEM_FILEBACK; the per-pool lines stop at 8, then every 64th)
-    dm_fps_lock_tick(); dm_ue_cvar_tick();
+    dm_fps_lock_tick(); dm_ue_cvar_tick(); dm_ue_dynres_tick(); dm_ue_lod_tick(); dm_ue_set_tick();
     if (fps_high()) high_cap_tick();
     int movie = dm_movie_hz();
     if (dm_fps_state) __atomic_store_n((uint32_t *)(dm_fps_state + 4), (uint32_t)(movie != 0), __ATOMIC_RELAXED);   // the stubs' copy of the movie state (hle.h)
@@ -3214,8 +3266,9 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     if (idx >= 0 && idx < o->ntex && idx < 4) {   // enqueue only, return immediately
         const tex_t *t = CTX(o->tex[idx]); int lc[4]; const int *crop = present_crop(o->crop, (int)t->d.width, (int)t->d.height, lc);
         nvn_queue_present_release(o->ticket[idx]);
-        o->ticket[idx] = nvn_queue_present((queue_t *)q,t,present_period(o) / 1e9,crop);   // (the capture and mtl_present run in the queue worker, nvn_queue.inc)
-        if (idx >= 0 && idx < 4) o->pfence[idx] = mtl_last_fence();
+        uint64_t pf = 0;   // (upstream #880) the render fence of the work before this present, when it ran at once (DM_NQ_BYPASS); queued, the receipt carries it
+        o->ticket[idx] = nvn_queue_present((queue_t *)q,t,present_period(o) / 1e9,crop,o->origin_ll,&pf);   // (the capture and the present run in the queue worker, nvn_queue.inc)
+        if (idx >= 0 && idx < 4) o->pfence[idx] = pf ? pf : mtl_last_fence();
         // The layer's frame history (hle_vi.c): the physical present ticket is only known once the queue worker presents, so the frame takes the presents queued by now, as before
         // upstream's per-frame tickets (its queue binds the ticket in the worker; this tree's nvn_queue.inc does not yet). Upstream's successor fences (6e3eefea) need mtl tickets: not taken
         { void mtl_present_progress(uint64_t *, uint64_t *); uint64_t pq, pd; mtl_present_progress(&pq, &pd); (void)pd; presented = 1; dm_vi_frame_ticket(g_frame + 1, pq); }
@@ -3865,7 +3918,6 @@ HLE_FORCE("_Z35nvnTextureInitializeFromNativeImageP10NVNtextureP14NVNnativeImage
 typedef struct { int32_t w, h, method, preset; uint32_t flags; } dlss_builder_t;
 typedef dlss_builder_t dlss_net_t;   // the network keeps what it was built with: the game gives it 0x800 bytes
 typedef struct { const NVNtexture *tex[DLSS_TEXTURES]; int32_t iw, ih, base[DLSS_TEXTURES][2]; float mv[2], jitter[2], pre_exposure; uint32_t reset; } dlss_params_t;
-static inline int dlss_ceil_div(int v, int d) { return (v + d - 1) / d; }
 // The output is this many times the input, by the builder's method (read from the game's choice at main+0x1913c24: output / input of 2 and under is 0, 3 is 1, 1 is 2)
 static int dlss_factor(int method) { return method == 1 ? 3 : method == 2 ? 1 : 2; }
 NVN_NOPROTO(nvnDlssNetworkBuilderSetDefaults, void, dlss_builder_t *b) { memset(b, 0, sizeof *b); }
@@ -3877,16 +3929,54 @@ NVN_NOPROTO(nvnDlssNetworkBuilderSetFlags, void, dlss_builder_t *b, uint32_t f) 
 NVN_NOPROTO(nvnDlssNetworkBuilderSetMaxEvaluationEntries, void, dlss_builder_t *b, int n) { (void)b; (void)n; }
 NVN_NOPROTO(nvnDlssNetworkBuilderSetTextureIDs, void, dlss_builder_t *b, const void *pool, const int *ids, int n) { (void)b; (void)pool; (void)ids; (void)n; }
 NVN_NOPROTO(nvnDlssNetworkBuilderSetStorage, void, dlss_builder_t *b, void *mem, size_t n) { (void)b; (void)mem; (void)n; }
-NVN_NOPROTO(nvnDlssNetworkBuilderGetStorageSize, size_t, const dlss_builder_t *b) { (void)b; return 0x1000; }   // the scaler keeps its memory on the Mac's side; a page, for a game that allocates what it is told
-// The argument order is NGX's NGX_DLSS_GET_OPTIMAL_SETTINGS: optimal, largest and smallest input, sharpness (the game stores them so at main+0x1913cfc). One input size per method: no dynamic range
-NVN_NOPROTO(nvnDlssNetworkBuilderGetOptimalSettings, NVNboolean, const dlss_builder_t *b, int *ow, int *oh, int *maxw, int *maxh, int *minw, int *minh, float *sharp) {
-    int f = dlss_factor(b->method), w = dlss_ceil_div(b->w, f), h = dlss_ceil_div(b->h, f);
-    if (ow) *ow = w;
-    if (oh) *oh = h;
-    if (maxw) *maxw = w;
-    if (maxh) *maxh = h;
-    if (minw) *minw = w;
-    if (minh) *minh = h;
+NVN_NOPROTO(nvnDlssNetworkBuilderGetStorageSize, size_t, const dlss_builder_t *b) { (void)b; return 0x1000; }   // the stand-in keeps its memory on the host's side; a page, for a game that allocates what it is told
+// The input sizes: optimal (the output over the method's factor), then the smallest and the largest input the game may render at, then sharpness. The order of the two bounds
+// is the one games read: Xenoblade Chronicles 3 stores positions 3/4 and 5/6 at its network object's +0x10 and +0x8 (main+0xfbea24..0xfbea38) and evaluates
+// only while 3/4 <= the input <= 5/6 (main+0xfbec70: no nvnCommandBufferEvaluateDlss otherwise), so 3/4 is the smallest, 5/6 the largest (NGX's call on a PC lists its
+// maximum first). One input size per method, the optimal one, unless the profile's dlss_input_range gives a range (nvn_dlss_range.h): a game whose render size is not
+// exactly the optimal one (Xenoblade Chronicles 3: 1024x576 into a 1536x864 network) is then evaluated at that size. DM_NVN_DLSS_LOWER_DIV replaces the profile's lower divisor
+#ifndef DM_GAME_DLSS_INPUT_LOWER_DIV
+#define DM_GAME_DLSS_INPUT_LOWER_DIV 0
+#define DM_GAME_DLSS_INPUT_UPPER_DIV 0
+#endif
+#define DLSS_STR_(x) #x
+#define DLSS_STR(x) DLSS_STR_(x)
+static int dlss_lower_div(void) {
+    static _Atomic int v = -1;
+    int d = atomic_load_explicit(&v, memory_order_relaxed);
+    if (d >= 0) return d;
+    d = DM_GAME_DLSS_INPUT_LOWER_DIV;
+    const char *e = getenv("DM_NVN_DLSS_LOWER_DIV");
+    if (d && e && *e) {
+        int x = atoi(e);
+        if (x >= DM_GAME_DLSS_INPUT_UPPER_DIV && x <= 16) { d = x; LOG("[nvn] DM_NVN_DLSS_LOWER_DIV=%d: the DLSS input range starts at the output / %d", x, x); }
+        else LOG("[nvn] DM_NVN_DLSS_LOWER_DIV=%s ignored: from the profile's upper divisor %d to 16", e, DM_GAME_DLSS_INPUT_UPPER_DIV);
+    }
+    atomic_store_explicit(&v, d, memory_order_relaxed);
+    return d;
+}
+static void dlss_range_log(const dlss_builder_t *b, const nvn_dlss_sizes *s) {   // once per network (output size and method)
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static int seen[16][3], n;
+    int k = 0, log;
+    pthread_mutex_lock(&mu);
+    while (k < n && !(seen[k][0] == b->w && seen[k][1] == b->h && seen[k][2] == b->method)) k++;
+    log = k == n && n < 16;
+    if (log) { seen[n][0] = b->w; seen[n][1] = b->h; seen[n][2] = b->method; n++; }
+    pthread_mutex_unlock(&mu);
+    if (log) LOG("[nvn] DLSS input range %dx%d..%dx%d (optimal %dx%d) for network %dx%d (method %d; the profile's dlss_input_range "
+                 DLSS_STR(DM_GAME_DLSS_INPUT_LOWER_DIV) " " DLSS_STR(DM_GAME_DLSS_INPUT_UPPER_DIV) ", lower divisor %d)",
+                 s->lo_w, s->lo_h, s->hi_w, s->hi_h, s->opt_w, s->opt_h, b->w, b->h, b->method, dlss_lower_div());
+}
+NVN_NOPROTO(nvnDlssNetworkBuilderGetOptimalSettings, NVNboolean, const dlss_builder_t *b, int *ow, int *oh, int *lo_w, int *lo_h, int *hi_w, int *hi_h, float *sharp) {
+    int lower = DM_GAME_DLSS_INPUT_LOWER_DIV ? dlss_lower_div() : 0;
+    nvn_dlss_sizes s = nvn_dlss_sizes_of(b->w, b->h, dlss_factor(b->method), lower, DM_GAME_DLSS_INPUT_UPPER_DIV);
+    if (lower) dlss_range_log(b, &s);
+    if (ow) *ow = s.opt_w;
+    if (oh) *oh = s.opt_h;
+    if (lo_w) *lo_w = s.lo_w;
+    if (lo_h) *lo_h = s.lo_h;
+    if (hi_w) *hi_w = s.hi_w;
+    if (hi_h) *hi_h = s.hi_h;
     if (sharp) *sharp = 0;
     return 1;
 }
@@ -3967,8 +4057,10 @@ NVN_NOPROTO(nvnProgramSetSampleShading, NVNboolean, NVNprogram *p, int mode) { (
 // Combined texture handle (texture id | sampler id << 20) is recorded into the texture slot as is: the replay layer takes the texture from the low 20 bits and the sampler from the high bits (nvn_mtl.m NVN_RB_SAMPT)
 // One combined handle: recorded as the hardware lays the command out, the handle 16 bytes in, where Luigi's Mansion 3 patches it after recording (nvn_obj.h p_bind_tex1)
 NVN(nvnCommandBufferBindTexture, void, NVNcommandBuffer *c, NVNshaderStage st, int i, NVNtextureHandle h) { st = st_host(st);
+#ifndef __ANDROID__
     int32_t tb = CB(c)->tex_base, sb = CB(c)->samp_base;
     if (tb || sb) { *REC(c, OP_BIND_TEX1, p_bind_tex1) = (p_bind_tex1){st, i, (uint64_t)h, tb, sb}; return; }
+#endif
     p_bind_tex1 *r = rec(c, OP_BIND_TEX1, offsetof(p_bind_tex1, tbase)); r->stage = st | BIND_TEX1_NOBASE; r->slot = i; r->h = (uint64_t)h;   // no bases: the record ends after h
 }
 _Static_assert(offsetof(p_bind_tex1, h) == 8, "a single texture bind keeps its handle 16 bytes into the record (8 of header)");
@@ -4206,6 +4298,7 @@ NVN(nvnCommandBufferSetViewportSwizzles, void, NVNcommandBuffer *c, int first, i
 NVN(nvnCommandBufferSetAlphaRef, void, NVNcommandBuffer *c, float r) { REC(c, OP_ALPHA_REF, p_alpha_ref)->ref = r; }
 NVN(nvnCommandBufferSetLineWidth, void, NVNcommandBuffer *c, float w) { (void)c; if (w != 1.0f) ONCE_LOG("SetLineWidth %.2f: Metal has only 1-pixel lines", w); }
 NVN(nvnCommandBufferSetPointSize, void, NVNcommandBuffer *c, float s) { (void)c; (void)s; ONCE_LOG("SetPointSize: the point size comes from the shader"); }
+NVN(nvnCommandBufferSetPatchSize, void, NVNcommandBuffer *c, int n) { REC(c, OP_PATCH_SIZE, p_patch_size)->size = n; }
 NVN(nvnCommandBufferSetPrimitiveRestart, void, NVNcommandBuffer *c, uint32_t en, int idx) {
     uint32_t on = (en & 0xff) != 0, ix = (uint32_t)idx;
     if (g_rec_compact && (ix == UINT32_MAX || ix < (1u << 22))) { crec(c, OPC_PRIM_RESTART, on | (ix == UINT32_MAX) << 1 | (ix == UINT32_MAX ? 0 : ix << 2), 0); return; }

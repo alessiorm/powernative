@@ -34,9 +34,14 @@ def scan():
     for p in tracked():
         path = REPO / p
         if not path.is_file(): continue
-        text = path.read_text(errors='replace')
+        text = path.read_text(encoding='utf-8', errors='replace')
         if p.endswith('.md'):
             for n in set(re.findall(r'`(' + NAME + r')', text)): docs.setdefault(n, set()).add(p)
+            continue
+        if p.endswith('/game.tsv'):   # a profile's ue_set rows name the switch that turns each one on: hle_uecvar.c reads it through the profile header (game.py DM_GAME_UE_SET)
+            for l in text.split('\n'):
+                c = [x.strip() for x in l.split('\t')]
+                if c[0] == 'ue_set' and len(c) > 3 and re.fullmatch(NAME, c[3]): reads.setdefault(c[3], set()).add(p)
             continue
         if not p.endswith(CODE) and not p.startswith('scripts/'): continue
         # names the code defines as preprocessor macros (the generated profile header's DM_GAME_*, host constants) are not switches, unless something also reads
@@ -58,7 +63,7 @@ def vendored():
     """{switch: module} from VENDORED; the module's own sources are checked when its directory exists"""
     out = {}
     if VENDORED.exists():
-        for l in VENDORED.read_text().split('\n'):
+        for l in VENDORED.read_text(encoding='utf-8').split('\n'):
             f = l.split('\t')
             if len(f) == 2 and f[0].startswith(('DM_', 'DMSH_VK_')): out[f[0]] = f[1]
     return out
@@ -71,7 +76,7 @@ def vendored_reads(reads):
         if d.is_dir():
             found = set()
             for f in d.rglob('*'):
-                if f.is_file() and f.suffix in CODE: found |= set(re.findall(READ, f.read_text(errors='replace')))
+                if f.is_file() and f.suffix in CODE: found |= set(re.findall(READ, f.read_text(encoding='utf-8', errors='replace')))
             if n not in found: continue
         reads.setdefault(n, set()).add('dm/third_party/' + mod)
 
@@ -87,10 +92,10 @@ def rows():
     """(table text, rows without a meaning or with an unknown class, names the docs quote that nothing reads)"""
     reads, docs = scan()
     vendored_reads(reads)
-    player = {l.split('\t')[0] for l in (REPO / 'dm/games/settings.tsv').read_text().split('\n') if l.startswith('DM_')}
+    player = {l.split('\t')[0] for l in (REPO / 'dm/games/settings.tsv').read_text(encoding='utf-8').split('\n') if l.startswith('DM_')}
     kept = {}
     if TABLE.exists():
-        for l in TABLE.read_text().split('\n'):
+        for l in TABLE.read_text(encoding='utf-8').split('\n'):
             f = l.split('\t')
             if len(f) == 3 and f[0].startswith(('DM_', 'DMSH_VK_')): kept[f[0]] = f[1:]
     out, bad = [], []
@@ -108,9 +113,9 @@ if __name__ == '__main__':
     if unread: print('quoted in the docs but read nowhere (check that each mention says it was removed): ' + ' '.join(unread))
     if sys.argv[1:] == ['--check']:
         problems = []
-        if not TABLE.exists() or TABLE.read_text() != text: problems.append('docs/env_switches.tsv does not list the switches the code reads: run dm/tools/env_switches.py, then write the new rows\' meanings')
+        if not TABLE.exists() or TABLE.read_bytes() != text.encode('utf-8'): problems.append('docs/env_switches.tsv does not list the switches the code reads: run dm/tools/env_switches.py, then write the new rows\' meanings')
         if bad: problems.append('switches without a meaning or a class (one of ' + ', '.join(CLASSES) + '): ' + ' '.join(bad))
         print('\n'.join(problems))
         sys.exit(1 if problems else 0)
-    TABLE.write_text(text)
+    TABLE.write_bytes(text.encode('utf-8'))
     print(f'{TABLE.relative_to(REPO)}: {text.count(chr(10)) - 1} switches, {len(bad)} without a meaning')

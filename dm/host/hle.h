@@ -10,9 +10,21 @@ typedef struct { const char *name; void *fn; } hle_ent;
     PLAT_TABLE(swhle) static const hle_ent hle_ent_##cname = {mangled, (void *)cname}; \
     static ret cname(__VA_ARGS__)
 
+int dm_control_read(off_t off, void *data, size_t size);   // Read a field of the active control.nacp
+
 typedef uint32_t Result;   // nn::Result: w0, 0 = success
 #define RES_OK 0u
 #define RES_FAIL 0x2A2u      // Generic failure (cut features such as networking uniformly return this)
+
+#if PLAT_ANDROID
+void dm_bcat_prepare_local_gifts(module_t *m);
+int dm_bcat_local_gifts(void);
+const char *dm_bcat_online_host(void);
+#else
+static inline int dm_bcat_local_gifts(void) { return 0; }
+static inline const char *dm_bcat_online_host(void) { return NULL; }
+#endif
+
 enum { DM_APPLET_RESOURCE_USER_ID = 0x80 };   // identity of the game's applet in the single-process host
 
 // Guest address → host object side table
@@ -22,6 +34,13 @@ void *objmap_del(const void *guest);
 uint64_t now_ns(void);
 // A blocking native HLE wait releases the guest core. With the condition mutex
 // held, enter with 1 before waiting and balance with 0 after reacquiring it.
+extern __thread int dm_core_excl_held;
+extern void (*dm_core_excl_release)(void);
+uint64_t dm_thread_id_self(void);
+int dm_thread_core_excl_wait(uint64_t owner);
+void dm_thread_describe(uint64_t id, char *buf, size_t n);
+extern void *(*dm_fontll_enter)(void *engine, const char *what);
+extern void (*dm_fontll_leave)(void *slot, int finalized);
 void dm_thread_native_wait(int entering);
 int dm_native_window_offscreen(const void *native);   // hle_misc.c: a native window no display shows (GameChat's virtual camera); hle_nvn.c drops the frames of its NVN windows
 void dm_thread_service_connect(void);   // an HLE call that stands for connecting to a service on Horizon: threads started so far get to run (hle_thread.c)
@@ -69,7 +88,7 @@ void dm_applet_leave(void);
 static inline int dm_online(void) {
     static int v = -1;
     if (v < 0) { const char *e = getenv("DM_ONLINE"), *h = getenv("DM_ONLINE_HOSTS"); v = (e && *e && strcmp(e, "0") != 0) || (h && *h); }   // DM_ONLINE_HOSTS: the in-host services (hle_online.h), which need the network reported too
-    return v;
+    return v || dm_bcat_online_host() != NULL;
 }
 // DM_NET_TRACE=1: logs each nifm / nsd / network clock / socket call the game makes with its result (first 400), to see what a game's online check asks. Read once per translation unit
 static inline int dm_net_trace(void) {
@@ -98,11 +117,12 @@ uint32_t dm_sf_host_session(const char *name);   // hle_sf.c: a session the host
 // Host service sessions (hle_sf.c): a request on a session the host serves, as its service sees it, and the answer it fills in. The input is the raw CMIF data after the "SFCI"
 // header; the buffers are the client's A (send), B (receive) and X (pointer) descriptors, read and written in place (one address space); the output is the raw data after "SFCO",
 // zeroed beforehand. A service may copy one kernel handle to the client (an event's read end) and move one (a new session: an out object outside a domain)
+typedef struct { uint8_t *p; uint64_t size; } sf_buf;
 typedef struct {
     unsigned cmd, object;                              // CMIF command; domain object (0 outside a domain)
     const uint8_t *in; size_t in_len;                  // raw input data
     uint32_t copy[4], move[4]; unsigned ncopy, nmove;  // handles the client sent
-    struct { uint8_t *p; uint64_t size; } a[4], b[4], x[4]; unsigned na, nb, nx;
+    sf_buf a[4], b[4], x[4], c[4]; unsigned na, nb, nx, nc;
     uint8_t out[0xc0]; size_t out_len;                 // raw output data (zeroed; out_len is how much of it the service wrote)
     uint32_t out_copy, out_move;                       // handles for the client (0: none)
     void *ctx;                                         // the session's own state (sf_session)
@@ -112,4 +132,6 @@ uint32_t sf_session(const char *name, sf_answer answer, void *ctx, void (*close)
 // A service the host serves in its own file: SF_SERVICE("name", answer) registers it (the swsf table, plat_table), and connecting to that name gives a session answered by it
 typedef struct { const char *name; sf_answer answer; } sf_service_ent;
 #define SF_SERVICE(svc, fn) PLAT_TABLE(swsf) static const sf_service_ent sf_service_##fn = {svc, fn}
+int dm_audren_served(void);
+int hle_signal_event_handle(uint32_t write_end);
 uint32_t hle_new_event(uint32_t *write_end);   // hle_thread.c: a new kernel event's read end (a service's handle copied to its client); its write end in *write_end, none when NULL (never signaled)

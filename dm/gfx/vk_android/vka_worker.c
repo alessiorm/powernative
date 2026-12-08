@@ -41,7 +41,7 @@ static uint64_t thread_cpu_ns(void) { struct timespec t; clock_gettime(CLOCK_THR
 enum { J_SUB = 1, J_PRESENT, J_FORGET, J_WAIT, J_PROG_FORGET, J_PWAIT };
 typedef struct {
     int kind;
-    uint64_t serial, fence, frame; int origin_ll;   // J_SUB: the queue, its window origin, the fence reserved for it, the game's frame when it submitted; J_WAIT: the queue, the fence it waits for
+    uint64_t serial, fence, frame; int origin_ll;   // J_SUB: the queue's raster origin; J_PRESENT: the window's present origin
     const uint8_t **h; int nh;                   // J_SUB: the command handles, in order
     void *blk;                                   // J_SUB: the host block of canonical records the handles point into (hle_nvn.c rec_linear; freed once replayed)
     qs_wsnap *ws; int nws;                       // J_SUB: what the syncs of its WAIT_SYNC records held when it was submitted
@@ -52,6 +52,7 @@ typedef struct {
 enum { NJOB = 256 };
 static job_t g_q[NJOB]; static uint64_t g_qin, g_qout, g_pres_in, g_pres_out;   // jobs queued / done; presents queued / done
 static _Atomic uint64_t g_rec_done;   // highest contiguous fence completely recorded by vk-replay (vka_worker_wait_recorded)
+static uint64_t g_submitted_fence;   // fence of the latest submission in the job FIFO, under g_mu
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
 static int g_on = -1, g_frames = 1; static _Atomic int g_up;
 // The submission being gathered on the game's thread (the host submits under its own lock: one at a time)
@@ -157,7 +158,7 @@ void vka_qtrace(int kind, uint64_t q, uint64_t fence, uint64_t x, uint32_t a, ui
     pthread_mutex_unlock(&g_qtmu);
 }
 static const char *qt_op(uint32_t mode) { return mode ? ">=" : "=="; }
-void vka_qtrace_dump(void) {
+void vka_qtrace_dump(int hang) {   // hang: from vka_exec_hang_report; 0: asked for (DM_VK_QS_TRACE_DUMP)
     if (!vka_qtrace_on()) return;
     pthread_mutex_lock(&g_qtmu);
     uint64_t n = g_qti < g_qtn ? g_qti : g_qtn, i0 = g_qti - n, now = wns();
@@ -165,7 +166,8 @@ void vka_qtrace_dump(void) {
     if (c) for (uint64_t i = 0; i < n; i++) c[i] = g_qt[(i0 + i) % g_qtn];
     pthread_mutex_unlock(&g_qtmu);
     if (!c) return;
-    VRED("GPU hang: the last %llu events of the GPU-wait trace (DM_VK_QS_TRACE), oldest first; times are before this line", (unsigned long long)n);
+    if (hang) VRED("GPU hang: the last %llu events of the GPU-wait trace (DM_VK_QS_TRACE), oldest first; times are before this line", (unsigned long long)n);
+    else VLOG("GPU-wait trace on request (DM_VK_QS_TRACE_DUMP): the last %llu events, oldest first; times are before this line", (unsigned long long)n);
     static const char *const src[] = {"?", "a signal queued this frame", "a signal queued in an earlier frame", "memory"};
     for (uint64_t i = 0; i < n; i++) {
         const qt_t *e = &c[i]; double ms = now > e->t ? (now - e->t) / 1e6 : 0;
@@ -421,7 +423,7 @@ static void *worker_main(void *arg) {
             { int vka_ndsr_present_note(void); static tex_t prev; static int have, logged;
               if (vka_ndsr_present_note() && have && VKA_ENV("DM_VK_NDSR_PRESENT_HOLD", 1)) { j.t = prev; if (!logged++) VLOG("NDSR bypass: a present without the NDSR dispatch shows the one before (DM_VK_NDSR_PRESENT_HOLD)"); }
               else { prev = j.t; have = 1; } }
-            vka_present_fill(j.ticket, &j.t, j.period, j.has_crop ? j.crop : NULL);
+            vka_present_fill(j.ticket, &j.t, j.period, j.has_crop ? j.crop : NULL, j.origin_ll);
         } else if (j.kind == J_PWAIT) {
             mtl_present_wait(j.ticket);
         } else if (j.kind == J_FORGET) {
@@ -480,14 +482,19 @@ int vka_worker_wait_recorded(uint64_t fence) {
     }
     return ok;
 }
-static void push(const job_t *j) {
+static uint64_t push(const job_t *j) {
     uint64_t t0 = wns();
     pthread_mutex_lock(&g_mu);
     while (g_qin - g_qout >= NJOB || (j->kind == J_PRESENT && g_pres_in - g_pres_out >= (uint64_t)g_frames)) pthread_cond_wait(&g_cv, &g_mu);
     { uint64_t w = wns() - t0; g_room_ns += w; atomic_fetch_add_explicit(&g_room_all, w, memory_order_relaxed); }
     g_q[g_qin % NJOB] = *j; g_qin++; if (j->kind == J_PRESENT) g_pres_in++;
+    if (j->kind == J_SUB) g_submitted_fence = j->fence;
+    // A present owns the submissions queued before it. Return their fence while
+    // the job lock still excludes a submission queued after the present.
+    uint64_t fence = g_submitted_fence;
     pthread_cond_broadcast(&g_cv);
     pthread_mutex_unlock(&g_mu);
+    return fence;
 }
 
 // Syncs fenced inside the submission's command lists (OP_FENCE_SYNC), given the submission's fence now: the lists are walked as exec walks them (jumps, calls). On the
@@ -561,10 +568,15 @@ int mtl_queue_wait_present(uint64_t serial, uint64_t ticket) {
 // nvnEventSignal wrote an event word on the CPU: a queue parked on it looks again
 // (a gate on the word opens now, from this thread)
 void mtl_event_cpu_signal(void) { if (g_up <= 0) return; vka_gate_poll(); pthread_mutex_lock(&g_mu); g_kick = 1; pthread_cond_broadcast(&g_cv); pthread_mutex_unlock(&g_mu); }
-uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
-    if (!up()) { uint64_t f = vka_fp_host(NULL), r = vka_present_inline(t, period_s, crop); vka_fp_back(f); return r; }
-    job_t j = {J_PRESENT}; j.ticket = vka_present_reserve(); j.t = *t; j.period = period_s; j.has_crop = crop != NULL; if (crop) memcpy(j.crop, crop, sizeof j.crop);
-    push(&j);
+uint64_t mtl_present_fenced(const tex_t *t, double period_s, const int crop[4], int origin_ll, uint64_t *render_fence) {
+    if (!up()) {
+        uint64_t fp = vka_fp_host(NULL), ticket = vka_present_reserve();
+        *render_fence = vka_present_fill(ticket, t, period_s, crop, origin_ll);
+        vka_fp_back(fp);
+        return ticket;
+    }
+    job_t j = {J_PRESENT}; j.ticket = vka_present_reserve(); j.t = *t; j.period = period_s; j.origin_ll = origin_ll; j.has_crop = crop != NULL; if (crop) memcpy(j.crop, crop, sizeof j.crop);
+    *render_fence = push(&j);
     return j.ticket;
 }
 #endif

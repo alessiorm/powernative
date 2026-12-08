@@ -60,9 +60,11 @@ static size_t align_of(size_t n, uint32_t a) {
     size_t minimum = n >= 0x10000 ? 0x10000 : 16;
     return a > minimum ? a : minimum;
 }
+// Unreal promises 16-byte alignment even when jemalloc uses an 8-byte size class.
+static size_t malloc16_size(size_t n) { return n < 16 ? 16 : n; }
 static void *alloc(size_t n, uint32_t a) {
     size_t alignment = align_of(n, a);
-    void *p = alignment == 16 ? plat_zone_malloc(g_zone, n ? n : 1) : plat_zone_memalign(g_zone, alignment, n ? n : 1);
+    void *p = alignment == 16 ? plat_zone_malloc(g_zone, malloc16_size(n)) : plat_zone_memalign(g_zone, alignment, n ? n : 1);
     if (p) used((int64_t)plat_malloc_size(p));
     return p;
 }
@@ -131,7 +133,7 @@ static void *realloc_aligned(void *p, size_t n, uint32_t a) {
     }
     // The zone's realloc first: it grows in place and gives back what a shrink leaves, and an in-place block keeps its boundary. Only a block it leaves off the boundary is
     // copied (realloc promises 16 bytes: Scudo moves a block that outgrows its slot, or shrinks by a page or more, to a new one at that alignment)
-    void *q = plat_zone_realloc(g_zone, p, n); if (!q) return NULL;
+    void *q = plat_zone_realloc(g_zone, p, malloc16_size(n)); if (!q) return NULL;
     used((int64_t)plat_malloc_size(q) - (int64_t)old);
     if (!((uintptr_t)q & (alignment - 1))) return q;
     void *r = alloc(n, a);
