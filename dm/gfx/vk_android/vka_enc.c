@@ -56,6 +56,8 @@ typedef struct enc {
     _Atomic uint64_t pwant;        // the tail the producer waits for
     _Atomic int running;           // the record the encoder thread is in (-1: none), for the stall line
     _Atomic uint64_t busy_ns;      // statistics (vka_enc_stats)
+    _Atomic uint64_t wake_t;       // when the replay thread woke the sleeping encoder (mono_ns), for its wake latency
+    uint64_t n_spin, n_sleep, spin_ns, wake_ns, n_woke, log_f;   // the encoder thread's own: spin phases, futex sleeps, time spun, wake latency (the line every 300 frames)
     int up;                        // 1 thread running, -1 failed
 } enc;
 static enc g_e[2] = {{.running = -1}, {.running = -1}};
@@ -140,7 +142,7 @@ static void wait_tail(uint64_t want) {
 static inline void publish(void) {
     atomic_store(&g_head, g_ph);
     atomic_thread_fence(memory_order_seq_cst);   // the head before the encoder's sleep flag is read
-    if (atomic_load(&g_csleep) && atomic_exchange(&g_csleep, 0)) { atomic_fetch_add(&g_cseq, 1); fwake(&g_cseq); }   // one wake a sleep (clearing a flag of the encoder's next sleep is safe: it read the sequence before setting it, and the bump follows)
+    if (atomic_load(&g_csleep) && atomic_exchange(&g_csleep, 0)) { atomic_store_explicit(&P->wake_t, mono_ns(), memory_order_relaxed); atomic_fetch_add(&g_cseq, 1); fwake(&g_cseq); }   // one wake a sleep (clearing a flag of the encoder's next sleep is safe: it read the sequence before setting it, and the bump follows)
 }
 // ---------- Draw runs for multi-draw indirect (DM_VK_MDI_STAT=<frames>, diagnostic, live, default 0) ----------
 // drawcost (bcdec/drawcost, 2026-11-24, PowerVR DXT-48 driver 26.1): each vkCmdDraw* with a vertex shader of Ocarina's size (23 KB SPIR-V) costs ~1.6 us of GPU time plus
@@ -580,18 +582,34 @@ static void *enc_main(void *arg) {
         uint64_t h = atomic_load_explicit(&g_head, memory_order_acquire);
         if (t == h) {
             // Empty: spin while the replay thread is recording (its next call comes within microseconds), then sleep until a call comes
-            for (uint64_t t0 = mono_ns();;) {
+            uint64_t t0 = mono_ns();
+            for (;;) {
                 h = atomic_load_explicit(&g_head, memory_order_acquire); if (h != t) break;
                 if (spin_over(t0)) break;
                 wait_change(&g_head, t);
             }
+            P->n_spin++; P->spin_ns += mono_ns() - t0;
             if (h == t) {
                 uint32_t s = atomic_load(&g_cseq);   // (an event count, as wait_tail's)
+                atomic_store_explicit(&P->wake_t, 0, memory_order_relaxed);
                 atomic_store(&g_csleep, 1);
                 atomic_thread_fence(memory_order_seq_cst);
-                if (atomic_load(&g_head) == t && fwait(&g_cseq, s) && errno == ETIMEDOUT && atomic_load(&g_head) != t) {
-                    static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("command encoder: woke by its timeout with calls waiting (head %llu, tail %llu, sleep flag %d)", (unsigned long long)atomic_load(&g_head), (unsigned long long)t, atomic_load(&g_csleep)); }
+                if (atomic_load(&g_head) == t) {
+                    P->n_sleep++;
+                    if (fwait(&g_cseq, s) && errno == ETIMEDOUT && atomic_load(&g_head) != t) {
+                        static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("command encoder: woke by its timeout with calls waiting (head %llu, tail %llu, sleep flag %d)", (unsigned long long)atomic_load(&g_head), (unsigned long long)t, atomic_load(&g_csleep)); }
+                    uint64_t w = atomic_load_explicit(&P->wake_t, memory_order_relaxed), now = mono_ns();
+                    if (w && now > w) { P->wake_ns += now - w; P->n_woke++; }
+                }
                 atomic_store(&g_csleep, 0);
+                uint64_t f = vka_frame();
+                if (f - P->log_f >= 300) {   // DM_VK_ENC_SPIN_US: what the spin and the sleeps cost, per frame
+                    double fr = P->log_f ? (double)(f - P->log_f) : 0;
+                    if (fr > 0) VLOG("command encoder%s spin %lld us: per frame %.0f spins (%.2f ms spun), %.0f sleeps; wake %.1f us mean (%llu wakes, %.0f frames)", ei ? " 2" : "",
+                                     (long long)(atomic_load_explicit(&g_spin_ns, memory_order_relaxed) / 1000), P->n_spin / fr, P->spin_ns / 1e6 / fr, P->n_sleep / fr,
+                                     P->n_woke ? P->wake_ns / 1e3 / (double)P->n_woke : 0.0, (unsigned long long)P->n_woke, fr);
+                    P->log_f = f; P->n_spin = P->n_sleep = P->spin_ns = P->wake_ns = P->n_woke = 0;
+                }
                 continue;
             }
         }
@@ -653,7 +671,8 @@ void vka_enc_start(VkCommandBuffer cb) {
     if (!VKA_ENV("DM_VK_ENC", 1) || vka_gp_active || vka_nan_on() || vka_texstats_on() || !up(0)) { atomic_store(&g_ecb, VK_NULL_HANDLE); return; }
     g_two = VKA_ENV("DM_VK_ENC2", 0) && up(1);   // live: from this submission
     { int bt = VKA_ENV("DM_VK_ENC_BATCH", 4096); g_batch = bt < 0 ? 0 : bt > (1 << 20) ? (1 << 20) : (uint32_t)bt; }   // live: from this submission
-    { int us = VKA_ENV("DM_VK_ENC_SPIN", 200); atomic_store_explicit(&g_spin_ns, (uint64_t)(us < 0 ? 0 : us > 100000 ? 100000 : us) * 1000, memory_order_relaxed); }   // live: from this submission
+    // DM_VK_ENC_SPIN_US (default 30): spin that long, then the futex; -1 = the old wait (DM_VK_ENC_SPIN, 200 us)
+    { int us = VKA_ENV("DM_VK_ENC_SPIN_US", 30); if (us < 0) us = VKA_ENV("DM_VK_ENC_SPIN", 200); atomic_store_explicit(&g_spin_ns, (uint64_t)(us < 0 ? 0 : us > 100000 ? 100000 : us) * 1000, memory_order_relaxed); }   // live: from this submission
     { int tb = VKA_ENV("DM_VK_ENC_TAIL", 16384); atomic_store_explicit(&g_tail_every, tb <= 0 ? 0 : tb > (1 << 20) ? (1u << 20) : (uint32_t)tb, memory_order_relaxed); }   // live: from this submission
     atomic_store(&g_ecb, cb);
 }
