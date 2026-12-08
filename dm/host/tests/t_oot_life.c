@@ -1,5 +1,6 @@
 // Ocarina LIFE_CAP gate (android/oot_life.c): off without DM_OOT_LIFE_CAP; small Land_ scenery capped per kind (create m, delete m + DeleteRadiusOffset, unload m + pad +
 // UnloadRadiusOffset); silhouettes, big boxes, far actors, unknown callers and short radii kept; impostor types get a slot, the delete check marks it alive.
+// The pre-actor display test (parameter 1, unscaled DisplayRadius in w8, distance type above it) gets the radius that the row's scale mode turns into the cap; reasons counted.
 #include "../android/oot_life.c"
 #include <assert.h>
 
@@ -18,7 +19,7 @@ static void place(const char *name, float box, float scale, int far) {
     memset(row, 0, sizeof row); memset(param, 0, sizeof param); memset(entry, 0, sizeof entry); memset(oot_life_slot, 0, sizeof oot_life_slot);
     *(const char **)(row + R_NAME) = name; atomic_fetch_add(&g_gen, 1);   // one row buffer for all: drop the cache
     for (int a = 0; a < 3; a++) { wf(row, R_AABB_MAX + 4 * a, box / 2); wf(row, R_AABB_MIN + 4 * a, -box / 2); wf(entry, E_SCALE + 4 * a, scale); }
-    wf(row, R_DEL_OFF, 10); wf(row, R_UNLOAD_OFF, 10);
+    wf(row, R_DEL_OFF, 10); wf(row, R_UNLOAD_OFF, 10); *(int32_t *)(row + R_MODE) = 1;   // x the largest scale, at most 10
     *(uint32_t *)(param + P_FLAGS) = far ? FAR_BIT : 0;
     *(uint64_t *)(param + P_ROW) = (uintptr_t)row;
     *(uint64_t *)(entry + E_PARAM) = (uintptr_t)param;
@@ -31,6 +32,16 @@ static float check(uint32_t site, float rad) {   // the radius the game goes on 
     frame[1] = (uintptr_t)text + site;
     callbacks[OBS_OOT_LIFE](r, 0);
     assert(r[8] >> 32 == 0);
+    float out; rb = (uint32_t)r[8]; memcpy(&out, &rb, 4);
+    return out;
+}
+
+static float show(float disp) {   // main+0x34ec18: the unscaled radius the game goes on with
+    uint64_t r[100] = {0};
+    uint32_t rb; memcpy(&rb, &disp, 4);
+    r[8] = (uint64_t)1 << 32 | rb; r[19] = (uintptr_t)entry;
+    callbacks[OBS_OOT_LIFE](r, 1);
+    assert(r[8] >> 32 == 1);   // the distance type stays
     float out; rb = (uint32_t)r[8]; memcpy(&out, &rb, 4);
     return out;
 }
@@ -64,6 +75,23 @@ int main(void) {
     place("Land_HrlField_Rock_A_01", 0, 1, 0);           assert(check(0x9ceec, 300) == 300);   // no box
     place("Land_HrlField_Rock_A_01", 5, 1, 1);           assert(check(0x9ceec, 300) == 300);   // far actor
     place("Obj_Pot_A_01", 1, 1, 0);                      assert(check(0x9ceec, 300) == 300);   // not static scenery
+    place("Land_HrlField_Stone_B_01", 5.2f, 2, 0);
+    assert(show(154) == 50);                              // 154 x 2 > 100: 50 x 2 = the cap
+    assert(atomic_load(&g_capped) && atomic_load(&g_cnt[K_SHOW]));
+    place("Land_HrlField_Stone_B_01", 5.2f, 1, 0);
+    atomic_store(&g_why[W_SHORT], 0); assert(show(80) == 80 && atomic_load(&g_why[W_SHORT]) == 1);   // already inside the cap
+    *(int32_t *)(row + R_MODE) = 8; assert(show(154) == 100);                   // mode 8: no scaling
+    *(int32_t *)(row + R_MODE) = 5; assert(show(154) == 99);                    // mode 5: + the largest scale
+    place("Land_HrlField_Stone_B_01", 5.2f, 1, 1);
+    atomic_store(&g_why[W_FAR], 0); assert(show(154) == 154 && atomic_load(&g_why[W_FAR]) == 1);
+    place("Obj_Pot_A_01", 1, 1, 0);
+    atomic_store(&g_why[W_PREFIX], 0); assert(show(154) == 154 && atomic_load(&g_why[W_PREFIX]) == 1);
+    place("Land_LakeHrl_Tree_B_01", 5, 1, 0);
+    atomic_store(&g_why[W_NAME], 0); assert(show(154) == 154 && atomic_load(&g_why[W_NAME]) == 1);
+    place("Land_HrlField_Rock_A_01", 5, 5, 0);
+    atomic_store(&g_why[W_SIZE], 0); assert(show(154) == 154 && atomic_load(&g_why[W_SIZE]) == 1);
+    place("Land_HrlField_Rock_A_01", 5, 1, 0); *(uint64_t *)(param + P_ROW) = 0;
+    atomic_store(&g_why[W_NOROW], 0); assert(show(154) == 154 && atomic_load(&g_why[W_NOROW]) == 1);
     puts("t_oot_life: ok");
     return 0;
 }

@@ -394,3 +394,7 @@ OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
 _OOT_LIFE = 61   # OBS_OOT_LIFE in dm/host/dm.h
 OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
     (0x34da04, _OOT_LIFE, 'aa008100', 'placement radius exit of main+0x34d9b0 (orr x0,x8,x0,lsl #32; w8 the scaled radius, x2 the entry, the guest x30 the caller)'))
+# The far display test of UsePreActorRenderer scenery is the checker's slot 9 main+0x34e940: it scales DisplayRadius inline, without main+0x34d9b0 (bcdec/LIFE-CAPPED0-2026-12-09.md).
+# main+0x34ec18 is no branch target (whole-binary scan); every path to it has x19 the entry, x22 its parameters.
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
+    (0x34ec18, _OOT_LIFE | 1 << 8, '1e270100', 'pre-actor display test in main+0x34e940 (fmov s0,w8; w8 the unscaled DisplayRadius, x8 high word its distance type, x19 the entry)'))
