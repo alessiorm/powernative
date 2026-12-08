@@ -34,6 +34,9 @@ final class Native {
      * set for -4 to -6: every argument is read first). envLog: what the log says of env, one line each (AdvancedSettings.envEcho: values a shared log may show); the raw values
      * never reach the log
      */
+    /** libnxearly.so (nxearly.c, loaded by NxApp, not a game's pair): chdir(path), 0 or its errno */
+    static native int chdirEarly(String path);
+
     static native int start(String[] args, String[] env, String[] envLog, String logPath, String cwd);
 
     /** What a non-zero start() result means, for the start error (": ..." or "") */

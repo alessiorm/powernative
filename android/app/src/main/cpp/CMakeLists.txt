@@ -23,3 +23,7 @@ endforeach()
 add_library(nxpack_decoder SHARED nxpack_decoder.c)
 target_compile_options(nxpack_decoder PRIVATE -Wall -Wextra)
 target_link_libraries(nxpack_decoder PRIVATE dl)
+
+# The game process's early working folder (NxApp: before any Vulkan instance, for the PowerVR driver's powervr.ini)
+add_library(nxearly SHARED nxearly.c)
+target_compile_options(nxearly PRIVATE -Wall -Wextra)
