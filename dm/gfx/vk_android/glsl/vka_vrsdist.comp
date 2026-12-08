@@ -1,0 +1,43 @@
+#version 450
+// DM_VK_VRS_DIST (vka_draw.c "Fragment shading rate by distance"): the shading-rate image of the material pass from the scene depth at the frame's end, one workgroup per
+// 8x8-pixel tile. The tile reads its 24x24 neighbourhood (one tile margin: a near object moving up to 8 pixels into a far tile next frame still finds it 1x1).
+// 2x2 (rate value 5) only when every non-sky pixel there is farther than dist metres and the nearest and farthest differ by at most the factor edge (0: no edge test);
+// sky pixels (depth at the far plane) do not count, a tile of sky only is 2x2. Coarse tiles are counted for the log line.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform sampler2D depth_tex;
+layout(set = 0, binding = 1, r8ui) uniform writeonly uimage2D rate_img;
+layout(set = 0, binding = 2) buffer C { uint coarse; } cnt;
+layout(push_constant) uniform P { float n, f, gl, dist, edge; int w, h, pad; } p;
+shared float smn[64], smx[64];
+
+float lin(float w) {   // view distance (as glsl/vka_depthfog_avg.comp)
+    return p.gl > 0.5 ? 2.0 * p.n * p.f / (p.f + p.n - (2.0 * w - 1.0) * (p.f - p.n)) : p.n * p.f / (p.f - w * (p.f - p.n));
+}
+
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    ivec2 t = ivec2(gl_WorkGroupID.xy);
+    ivec2 o = t * 8 - 8 + ivec2(gl_LocalInvocationID.xy) * 3;
+    float mn = 1e30, mx = 0.0;
+    for (int y = 0; y < 3; y++)
+        for (int x = 0; x < 3; x++) {
+            ivec2 q = o + ivec2(x, y);
+            if (q.x < 0 || q.y < 0 || q.x >= p.w || q.y >= p.h) continue;
+            float d = texelFetch(depth_tex, q, 0).r;
+            if (d >= 1.0) continue;   // sky
+            float z = lin(d);
+            mn = min(mn, z); mx = max(mx, z);
+        }
+    smn[i] = mn; smx[i] = mx;
+    barrier();
+    for (uint s = 32u; s > 0u; s >>= 1) {
+        if (i < s) { smn[i] = min(smn[i], smn[i + s]); smx[i] = max(smx[i], smx[i + s]); }
+        barrier();
+    }
+    if (i == 0u) {
+        mn = smn[0]; mx = smx[0];
+        bool coarse = mn >= 1e29 || (mn > p.dist && (p.edge <= 0.0 || mx <= mn * p.edge));
+        imageStore(rate_img, t, uvec4(coarse ? 5u : 0u));   // (log2 width << 2) | log2 height: 5 = 2x2
+        if (coarse) atomicAdd(cnt.coarse, 1u);
+    }
+}

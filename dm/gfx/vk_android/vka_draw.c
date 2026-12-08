@@ -1923,10 +1923,10 @@ static void tm_count(int tm, int n, const VkRenderingAttachmentInfo *ca, const V
 // DM_VK_VRS_PASSES (live, default the profile's vrs_passes; ',' or ';' between shapes written as the GPU profile prints them without the clears: "c0:97 d:130"
 // is colour slot 0 of VkFormat 97 with a depth target of VkFormat 130), one pixel for every other pass. A fragment of 2x2 pixels runs the fragment shader once for the four:
 // for passes whose picture varies slowly (lighting, translucency, blurs) at a quarter of their shading work
-typedef struct { VkCommandBuffer cb; uint32_t s; } vrs_arg;
+typedef struct { VkCommandBuffer cb; uint32_t s, att; } vrs_arg;   // att: the rate image replaces the pipeline's rate (DM_VK_VRS_DIST), else it is kept
 static void vrs_cmd(const void *a) {
     vrs_arg w; memcpy(&w, a, sizeof w);
-    VkExtent2D e = {w.s, w.s}; VkFragmentShadingRateCombinerOpKHR ops[2] = {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
+    VkExtent2D e = {w.s, w.s}; VkFragmentShadingRateCombinerOpKHR ops[2] = {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, w.att ? VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR : VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
     V.cmd_fsr(w.cb, &e, ops);
 }
 static uint64_t g_vrs_n, g_vrs_coarse;   // passes begun, those at a coarser rate (vka_vrs_stats)
@@ -1941,7 +1941,7 @@ static int vrs_listed(const char *list, const char *shape) {   // shape is one o
     }
     return 0;
 }
-static void vrs_pass(const VkRenderingAttachmentInfo *ca, int n, int depth) {
+static void vrs_pass(const VkRenderingAttachmentInfo *ca, int n, int depth, int att) {
     static uint32_t gen; static char list[512]; static int have;
     uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
     if (g != gen) { gen = g; if (!vka_env_str("DM_VK_VRS_PASSES", list, sizeof list)) snprintf(list, sizeof list, "%s", DM_GAME_VRS_PASSES); have = list[0] != 0; }
@@ -1953,12 +1953,187 @@ static void vrs_pass(const VkRenderingAttachmentInfo *ca, int n, int depth) {
         if (vrs_listed(list, shape)) { int r = VKA_ENV("DM_VK_VRS_RATE", 2); s = r >= 4 ? 4 : r >= 2 ? 2 : 1; if (s > V.vrs_max) s = V.vrs_max; }
     }
     g_vrs_n++; g_vrs_coarse += s > 1;
-    vrs_arg w = {g_cb, s}; if (!vka_enc_call(vrs_cmd, &w, sizeof w)) vrs_cmd(&w);
+    vrs_arg w = {g_cb, s, (uint32_t)att}; if (!vka_enc_call(vrs_cmd, &w, sizeof w)) vrs_cmd(&w);
 }
 void vka_vrs_stats(char *b, size_t n, double frames) {   // with the replay statistics: the passes a frame shaded at a coarser rate
     static uint64_t n0, c0; b[0] = 0;
     if (V.vrs && frames > 0) snprintf(b, n, "fragment shading rate (DM_VK_VRS): %.1f of %.1f passes a frame coarser (DM_VK_VRS_RATE)", (g_vrs_coarse - c0) / frames, (g_vrs_n - n0) / frames);
     n0 = g_vrs_n; c0 = g_vrs_coarse;
+}
+// ---------- Fragment shading rate by distance (DM_VK_VRS_DIST, Ocarina of Time) ----------
+// DM_VK_VRS_DIST=<m> (live; 0 = off; set at start at all, 0 included, it arms the attachment rate: vka_dev.c V.vrs_att, every game pipeline then carries
+// RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT): the material pass ("G-Buffer/Licht", the scene-shaped passes - one B10G11R11 colour over a D32 depth of its size, >= 256 wide -
+// after the frame's shadow mask, a scene-sized RGBA8 + D32 pass, up to the next pass of another shape) binds a rate image of 8x8-pixel tiles: 2x2 shading where the scene
+// was farther than <m> metres in every pixel of the tile and its neighbours, 1x1 elsewhere. The image comes from the previous frame's depth of that pass, made by one compute
+// (glsl/vka_vrsdist.comp) at the frame's end next to the depth fog (ndsr_bypass, no pass open: no compute inside the scene, R3), with the camera planes the depth fog uses
+// (dm_view_planes). Its draws with blending (the translucent ones of the first Xlu pass, same shape) and those whose viewport differs from the frame the image came from
+// (the dynamic resolution moved) keep the pipeline's rate. DM_VK_VRS_DIST_EDGE=<percent> (live, default 100): a tile whose farthest pixel lies more than this beyond its
+// nearest stays 1x1 (0: no such test). A line every 300 frames gives the share of 2x2 tiles
+#include "vka_vrsdist_spv.h"
+static struct {
+    uint64_t fr; int mask, open, closed, in, cur;          // this frame's material window; in: the open pass is a material one (2: with the image), cur: the combiner the draws now use (1 replace)
+    const vka_img *dp; uint64_t dser, dfr; uint32_t dlv, dw, dh; float vp[2], rvp[2];   // the material depth (by serial) and its draws' viewport; rvp: the image's
+    int valid; vka_img *hold;                              // the image holds the last frame-end compute's tiles; hold: that depth, until the next one
+    VkImage img; VkDeviceMemory mem; VkImageView v; uint32_t tw, th;
+    VkBuffer cbuf; VkDeviceMemory cmem; volatile uint32_t *cnt;
+    VkPipeline pipe; VkPipelineLayout lay; VkDescriptorSetLayout dsl; VkSampler smp; int tried;
+    uint64_t lfr, tiles, ndisp, nhit, nmiss, ndraw1; uint32_t c0;
+} g_vd;
+static int vrsd_init(void) {
+    if (g_vd.tried) return g_vd.pipe != VK_NULL_HANDLE;
+    g_vd.tried = 1;
+    VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, VK_FORMAT_R8_UINT, &fp);
+    if (!V.push_desc || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR) || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) {
+        VRED("DM_VK_VRS_DIST: push descriptors %d, R8_UINT rate attachment / storage %d / %d: off", V.push_desc,
+             !!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR), !!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT));
+        return 0;
+    }
+    VkPhysicalDeviceFragmentShadingRatePropertiesKHR pv = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_PROPERTIES_KHR};
+    VkPhysicalDeviceProperties2 pp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &pv}; vk.vkGetPhysicalDeviceProperties2(V.pd, &pp);
+    if (pv.minFragmentShadingRateAttachmentTexelSize.width > 8 || pv.minFragmentShadingRateAttachmentTexelSize.height > 8 ||
+        pv.maxFragmentShadingRateAttachmentTexelSize.width < 8 || pv.maxFragmentShadingRateAttachmentTexelSize.height < 8) {
+        VRED("DM_VK_VRS_DIST: the device's rate texels (%u..%u) take no 8x8: off", pv.minFragmentShadingRateAttachmentTexelSize.width, pv.maxFragmentShadingRateAttachmentTexelSize.width); return 0; }
+    VkDescriptorSetLayoutBinding b[3] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+                                         {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+                                         {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 3, .pBindings = b};
+    VkPushConstantRange pc = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 8 * 4};
+    VkShaderModuleCreateInfo mc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_vrsdist_comp, .pCode = vka_vrsdist_comp};
+    VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                              .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 64, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
+    VkShaderModule cs = VK_NULL_HANDLE; VkResult r = vk.vkCreateDescriptorSetLayout(V.dev, &dl, NULL, &g_vd.dsl);
+    if (!r) { VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_vd.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pc};
+              r = vk.vkCreatePipelineLayout(V.dev, &li, NULL, &g_vd.lay); }
+    if (!r) r = vk.vkCreateShaderModule(V.dev, &mc, NULL, &cs);
+    if (!r) r = vk.vkCreateSampler(V.dev, &si, NULL, &g_vd.smp);
+    if (!r) r = vk.vkCreateBuffer(V.dev, &bi, NULL, &g_vd.cbuf);
+    if (!r) {   // the coarse-tile counter, read by the log line (host-visible, coherent)
+        VkMemoryRequirements mr = {0}; vk.vkGetBufferMemoryRequirements(V.dev, g_vd.cbuf, &mr);
+        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size,
+                                   .memoryTypeIndex = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0)};
+        r = ai.memoryTypeIndex == UINT32_MAX ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vk.vkAllocateMemory(V.dev, &ai, NULL, &g_vd.cmem);
+    }
+    if (!r) r = vk.vkBindBufferMemory(V.dev, g_vd.cbuf, g_vd.cmem, 0);
+    void *m = NULL; if (!r) r = vk.vkMapMemory(V.dev, g_vd.cmem, 0, VK_WHOLE_SIZE, 0, &m);
+    if (!r) { g_vd.cnt = m; g_vd.cnt[0] = 0; }
+    if (!r) {
+        VkComputePipelineCreateInfo cpi = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+            .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = cs, .pName = "main"}, .layout = g_vd.lay};
+        r = vk.vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &cpi, NULL, &g_vd.pipe);
+    }
+    if (cs) vk.vkDestroyShaderModule(V.dev, cs, NULL);
+    if (r) { VRED("DM_VK_VRS_DIST: its compute not made (%d): off", r); g_vd.pipe = VK_NULL_HANDLE; return 0; }
+    VLOG("DM_VK_VRS_DIST: rate image of 8x8 tiles from the previous frame's depth, 2x2 beyond DM_VK_VRS_DIST metres in the material pass (live)");
+    return 1;
+}
+static void vrsd_img_free(void *q) { VkImage *a = q; vk.vkDestroyImageView(V.dev, (VkImageView)(uintptr_t)a[1], NULL); vk.vkDestroyImage(V.dev, a[0], NULL); vk.vkFreeMemory(V.dev, (VkDeviceMemory)(uintptr_t)a[2], NULL); free(q); }
+static int vrsd_img(uint32_t tw, uint32_t th) {   // the rate image, tw x th texels (made again when the depth's size changes; the old one freed after its last use)
+    if (g_vd.img && g_vd.tw == tw && g_vd.th == th) return 1;
+    if (g_vd.img) { VkImage *a = malloc(3 * sizeof *a); if (a) { a[0] = g_vd.img; a[1] = (VkImage)(uintptr_t)g_vd.v; a[2] = (VkImage)(uintptr_t)g_vd.mem; vka_after(vka_fence_last(), vrsd_img_free, a); } }
+    g_vd.img = VK_NULL_HANDLE; g_vd.v = VK_NULL_HANDLE; g_vd.mem = VK_NULL_HANDLE; g_vd.tw = g_vd.th = 0; g_vd.valid = 0;
+    VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R8_UINT, .extent = {tw, th, 1}, .mipLevels = 1, .arrayLayers = 1,
+                            .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR};
+    VkResult r = vk.vkCreateImage(V.dev, &ci, NULL, &g_vd.img);
+    VkMemoryRequirements mr = {0}; if (!r) vk.vkGetImageMemoryRequirements(V.dev, g_vd.img, &mr);
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0)};
+    if (!r) r = ai.memoryTypeIndex == UINT32_MAX ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vk.vkAllocateMemory(V.dev, &ai, NULL, &g_vd.mem);
+    if (!r) r = vk.vkBindImageMemory(V.dev, g_vd.img, g_vd.mem, 0);
+    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_vd.img, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_R8_UINT, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    if (!r) r = vk.vkCreateImageView(V.dev, &vi, NULL, &g_vd.v);
+    if (r) {
+        VRED_ONCE("DM_VK_VRS_DIST: rate image %ux%u not made (%d)", tw, th, r);
+        if (g_vd.v) vk.vkDestroyImageView(V.dev, g_vd.v, NULL);
+        if (g_vd.img) vk.vkDestroyImage(V.dev, g_vd.img, NULL);
+        if (g_vd.mem) vk.vkFreeMemory(V.dev, g_vd.mem, NULL);
+        g_vd.img = VK_NULL_HANDLE; g_vd.v = VK_NULL_HANDLE; g_vd.mem = VK_NULL_HANDLE; return 0;
+    }
+    vka_img_barrier(g_cb, g_vd.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);   // kept in GENERAL like every game image
+    g_vd.tw = tw; g_vd.th = th; return 1;
+}
+// At a pass's begin, before vkCmdBeginRendering: 1 = the material pass with a valid image (fsa filled, the draws then switch the combiner: vrsd_draw)
+static int vrsd_pass_begin(VkRenderingFragmentShadingRateAttachmentInfoKHR *fsa) {
+    g_vd.in = 0;
+    if (!V.vrs_att || VKA_ENV("DM_VK_VRS_DIST", 0) <= 0) return 0;
+    uint64_t f = vka_frame();
+    if (f != g_vd.fr) { g_vd.fr = f; g_vd.mask = g_vd.open = g_vd.closed = 0; }
+    int shape = 0; uint32_t dlv = 0;
+    if (R.ncolor == 1 && R.nci == 1 && R.cim[0] && R.dim && R.df == VK_FORMAT_D32_SFLOAT && R.samples <= 1 && R.layers == 1 &&
+        (R.cf[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || R.cf[0] == VK_FORMAT_R8G8B8A8_UNORM)) {   // (as the depth fog's scene pass, dfog_pass_end)
+        const vka_img *c = R.cim[0], *d = R.dim; uint32_t cw = c->w >> R.clv[0], ch = c->h >> R.clv[0];
+        while (dlv + 1 < d->levels && (d->w >> dlv) > cw) dlv++;
+        if (cw >= 256 && (d->w >> dlv) == cw && (d->h >> dlv) == ch) shape = R.cf[0] == VK_FORMAT_R8G8B8A8_UNORM ? 2 : 1;
+    }
+    if (shape == 2) { g_vd.mask = 1; return 0; }   // the shadow mask: the material pass comes next
+    if (shape != 1 || !g_vd.mask || g_vd.closed) { if (g_vd.open) g_vd.closed = 1; return 0; }
+    g_vd.open = 1;
+    vka_img *d = R.dim;
+    if (!(d->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) { VRED_ONCE("DM_VK_VRS_DIST: the material pass's D32 depth is not sampled: off"); return 0; }
+    g_vd.dp = d; g_vd.dser = d->serial; g_vd.dlv = dlv; g_vd.dw = d->w >> dlv; g_vd.dh = d->h >> dlv; g_vd.dfr = f;   // for this frame's end
+    g_vd.in = 1;   // (its draws give the viewport the next image is made for)
+    if (!g_vd.valid || !g_vd.v || g_vd.tw != (g_vd.dw + 7) / 8 || g_vd.th != (g_vd.dh + 7) / 8) { g_vd.nmiss++; return 0; }
+    *fsa = (VkRenderingFragmentShadingRateAttachmentInfoKHR){VK_STRUCTURE_TYPE_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR, NULL, g_vd.v, VK_IMAGE_LAYOUT_GENERAL, {8, 8}};
+    g_vd.in = 2; g_vd.cur = 1; g_vd.nhit++;
+    return 1;
+}
+// Each draw of such a pass: blended draws and draws over another viewport than the image's keep the pipeline's rate (1x1)
+static void vrsd_draw(const vka_dstate *d) {
+    float vw = fabsf(d->vp[0][2]), vh = fabsf(d->vp[0][3]);
+    int blend = d->color.blend_en & 1;
+    if (!blend) { g_vd.vp[0] = vw; g_vd.vp[1] = vh; }   // the opaque draws' viewport this frame (the next image's)
+    if (g_vd.in < 2) return;
+    int rep = !blend && fabsf(vw - g_vd.rvp[0]) < 0.5f && fabsf(vh - g_vd.rvp[1]) < 0.5f;
+    g_vd.ndraw1 += !rep;
+    if (rep == g_vd.cur) return;
+    g_vd.cur = rep;
+    vrs_arg w = {g_cb, 1, (uint32_t)rep}; if (!vka_enc_call(vrs_cmd, &w, sizeof w)) vrs_cmd(&w);
+}
+// At the frame's end (ndsr_bypass, no pass open): the next frame's rate image from this frame's material depth
+static void vrsd_frame_end(void) {
+    if (!V.vrs_att) return;
+    uint64_t f = vka_frame();
+    if (g_vd.cnt && f - g_vd.lfr >= 300) {
+        uint32_t c = g_vd.cnt[0];   // (the GPU's count, up to a frame behind)
+        if (g_vd.tiles) VLOG("VRS by distance (DM_VK_VRS_DIST=%d m, edge %d %%): %.1f %% of tiles 2x2 in %llu images; material passes with the image %llu, without %llu; draws kept 1x1 %llu",
+                             VKA_ENV("DM_VK_VRS_DIST", 0), VKA_ENV("DM_VK_VRS_DIST_EDGE", 100), 100.0 * (uint32_t)(c - g_vd.c0) / g_vd.tiles, (unsigned long long)g_vd.ndisp,
+                             (unsigned long long)g_vd.nhit, (unsigned long long)g_vd.nmiss, (unsigned long long)g_vd.ndraw1);
+        g_vd.c0 = c; g_vd.lfr = f; g_vd.tiles = g_vd.ndisp = g_vd.nhit = g_vd.nmiss = g_vd.ndraw1 = 0;
+    }
+    if (g_vd.hold) { vka_tex_drop(g_vd.hold); g_vd.hold = NULL; }
+    int dist = VKA_ENV("DM_VK_VRS_DIST", 0);
+    if (dist <= 0 || g_vd.dfr != f || !g_vd.dp) { g_vd.valid = 0; return; }
+    uint64_t pl = atomic_load_explicit(&g_dfog_planes, memory_order_relaxed);
+    uint32_t pa = (uint32_t)pl, pb = (uint32_t)(pl >> 32); float n, fa; memcpy(&n, &pa, 4); memcpy(&fa, &pb, 4);
+    if (!(n > 0 && fa > n)) { VRED_ONCE("DM_VK_VRS_DIST: no camera planes from the game (Ocarina of Time's camera hook): off"); g_vd.valid = 0; return; }
+    if (!vrsd_init() || !vrsd_img((g_vd.dw + 7) / 8, (g_vd.dh + 7) / 8)) { g_vd.valid = 0; return; }
+    vka_img *d = vka_tex_acquire_live(g_vd.dp, g_vd.dser);   // NULL once the image is gone
+    if (!d) { g_vd.valid = 0; return; }
+    VkImageView dv = vka_view(d, d->f.view ? d->f.view : d->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, g_vd.dlv, 1, 0, 1, NULL);
+    if (!dv) { vka_tex_drop(d); g_vd.valid = 0; return; }
+    d->sampled_read = 1; if (d->par) d->par->sampled_read = 1;
+    vka_dc_note_read(d, VK_IMAGE_ASPECT_DEPTH_BIT);   // the depth is read after its pass: its store is kept (DM_VK_STORE_DC)
+    vka_disp_settle(g_cb);
+    // the scene's depth written and the last material pass done reading the rate image, before the compute; after it, the image ready for the next material pass and
+    // the depth's next writes (the next frame's pre-pass) after this read
+    vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR,
+                      VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    VkDescriptorImageInfo ii[2] = {{g_vd.smp, dv, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, g_vd.v, VK_IMAGE_LAYOUT_GENERAL}};
+    VkDescriptorBufferInfo bi = {g_vd.cbuf, 0, 64};
+    VkWriteDescriptorSet wr[3] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[0]},
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &ii[1]},
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 2, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi}};
+    float edge = VKA_ENVF("DM_VK_VRS_DIST_EDGE", 100.0) / 100.0f;
+    struct { float n, f, gl, dist, edge; int32_t w, h, pad; } pc = {n, fa, vka_depth_zero() ? 0.0f : 1.0f, (float)dist, edge > 0 ? 1.0f + edge : 0.0f, (int32_t)g_vd.dw, (int32_t)g_vd.dh, 0};
+    vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vd.pipe);
+    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_vd.lay, 0, 3, wr);
+    vk.vkCmdPushConstants(g_cb, g_vd.lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+    vk.vkCmdDispatch(g_cb, g_vd.tw, g_vd.th, 1);
+    vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                      VK_ACCESS_FRAGMENT_SHADING_RATE_ATTACHMENT_READ_BIT_KHR | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    vka_dyn_invalidate();   // (the game's next dispatch binds its own pipeline and descriptors again)
+    g_vd.hold = d; g_vd.valid = 1; g_vd.rvp[0] = g_vd.vp[0]; g_vd.rvp[1] = g_vd.vp[1];
+    g_vd.tiles += (uint64_t)g_vd.tw * g_vd.th; g_vd.ndisp++;
 }
 // Opens the pass over the bound targets: 0 = it cannot (no target can be an attachment), logged
 static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const vka_dstate *d) {
@@ -2168,9 +2343,12 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
         if ((!(sel & 1) || cur != last) && (!(sel & 2) || dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) && (!(sel & 4) || lastw >= 8192)) vka_xp_ts(g_cb, 4);
         last = cur; lastw = w;
     }
+    VkRenderingFragmentShadingRateAttachmentInfoKHR fsa; int vatt = vrsd_pass_begin(&fsa);   // DM_VK_VRS_DIST: the material pass's rate image
+    if (vatt && R.classic) vatt = 0;
+    if (vatt) ri.pNext = &fsa;
     if (!R.classic) vk.vkCmdBeginRendering(g_cb, &ri);
     g_def.allow = 0; g_rp_open = 1;
-    if (V.vrs) vrs_pass(ca, n, dp || sp);   // the pass's fragment shading rate (DM_VK_VRS)
+    if (V.vrs) vrs_pass(ca, n, dp || sp, vatt);   // the pass's fragment shading rate (DM_VK_VRS; vatt: DM_VK_VRS_DIST's rate image bound)
     R.on = 1; vka_n_rp++;
     if (g_dyn_filter == 2) vka_dyn_invalidate();   // DM_VK_DYN_FILTER=2: reset every cached state at each pass (bisect)
     else if (V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY) dy_forget_ds();   // the driver can drop depth and stencil state when rendering begins
@@ -5512,6 +5690,7 @@ eo_after_tex_masks:;
     DY_SET1(dw, (uint32_t)(hd && d->ds.dt && (d->ds.dw || vpc_df)), vk.vkCmdSetDepthWriteEnable(g_cb, DY.dw));
     uint32_t dfv = vpc_df ? vpc_df : eq_relax && d->ds.df == NVN_DEPTH_FUNC_EQUAL ? NVN_DEPTH_FUNC_LEQUAL : d->ds.df;   // vtx_cut, mesh_cut
     DY_SET1(dc, (uint32_t)(dfv >= 1 && dfv <= 8 ? (VkCompareOp)(dfv - 1) : VK_COMPARE_OP_ALWAYS), vk.vkCmdSetDepthCompareOp(g_cb, DY.dc));
+    if (g_vd.in) vrsd_draw(d);   // DM_VK_VRS_DIST: the material pass's blended draws keep the pipeline's rate
     // The depth bounds test (SetDepthBounds): a fragment passes when the depth already stored at its sample lies in [lo, hi]. Bounds no stored depth can meet (min above max,
     // out of range, NaN) go to the GPU as (1, 0), which rejects every fragment as the Switch's GPU does, the pixel shader's side effects included; Vulkan takes bounds in
     // [0, 1] only (no VK_EXT_depth_range_unrestricted). Without a depth attachment there is no stored depth and no test. A device without depthBounds ignores the bounds, as before
@@ -5879,6 +6058,7 @@ static void ndsr_bypass(void) {
                 (!best || (uint64_t)m->w * m->h > (uint64_t)best->w * best->h)) { best = m; src_tid = r->tid; } }
         dfog_dyn_update();
         if (best) dfog_ndsr_apply(best, src_tid);
+        vrsd_frame_end();   // DM_VK_VRS_DIST: the next frame's rate image
     }
     vka_img *src = src_tid ? vka_tex_id_img(src_tid, g_cb) : NULL, *dst = NULL; uint32_t dtid = 0;
     if (!src) { VRED_ONCE("NDSR bypass: no float texture sampled by the first network dispatch: the picture stays as it is"); return; }

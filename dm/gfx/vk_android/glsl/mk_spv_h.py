@@ -46,6 +46,11 @@ impo = ['// SPIR-V of the impostor cards (vka_impostor.h, DM_OOT_IMPOSTOR), made
         '#pragma once', '#include <stdint.h>'] + arr('vka_impostor_vert_spv', spv_words('vka_impostor.vert')) + arr('vka_impostor_frag_spv', spv_words('vka_impostor.frag'))
 open(os.path.join(here, '..', 'vka_impostor_spv.h'), 'w', newline=NL).write(NL.join(impo) + NL)
 
+vrsd = ['// SPIR-V of DM_VK_VRS_DIST rate-image compute (vka_vrsdist_comp, vka_draw.c "Fragment shading rate by distance"), made by glsl/mk_spv_h.py from',
+        '// glsl/vka_vrsdist.comp (glslc -O --target-env=vulkan1.1, spirv-val clean). Edit the GLSL, not this file.',
+        '#pragma once', '#include <stdint.h>'] + arr('vka_vrsdist_comp', spv_words('vka_vrsdist.comp'))
+open(os.path.join(here, '..', 'vka_vrsdist_spv.h'), 'w', newline=NL).write(NL.join(vrsd) + NL)
+
 # The old depth fog: only its fragment shader's array (its source stands in the header's comment too, and as vka_depthfog.frag here)
 dfp = os.path.join(here, '..', 'vka_depthfog_spv.h')
 t = open(dfp, encoding='utf-8').read()

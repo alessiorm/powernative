@@ -241,9 +241,13 @@ static int init_once(void) {
     // Mesh shading: the task and mesh stages only (multiview, shading-rate and query support each need more of the device than the replay enables or uses)
     fmesh.multiviewMeshShader = VK_FALSE; fmesh.primitiveFragmentShadingRateMeshShader = VK_FALSE; fmesh.meshShaderQueries = VK_FALSE;
     if (x_mesh && !fmesh.meshShader) fmesh.taskShader = VK_FALSE;   // (task shading is of no use without mesh shading)
-    fvrs.primitiveFragmentShadingRate = fvrs.attachmentFragmentShadingRate = VK_FALSE;   // the pipeline's rate only (DM_VK_VRS)
+    // DM_VK_VRS_DIST present at start (restart; its value is live, 0 = off): also the attachment rate (vka_draw.c vrsd_*); otherwise the pipeline's rate only (DM_VK_VRS)
+    V.vrs_att = x_vrs && fvrs.attachmentFragmentShadingRate && VKA_ENV("DM_VK_VRS_DIST", -1) >= 0;
+    fvrs.primitiveFragmentShadingRate = VK_FALSE; fvrs.attachmentFragmentShadingRate = V.vrs_att ? VK_TRUE : VK_FALSE;
     V.vrs = x_vrs && fvrs.pipelineFragmentShadingRate;
     if (x_vrs && !V.vrs) { VRED("DM_VK_VRS: the device's fragment shading rate has no pipeline rate: every pass shades each pixel"); x_vrs = 0; }
+    if (!V.vrs) V.vrs_att = 0;
+    if (VKA_ENV("DM_VK_VRS_DIST", -1) >= 0 && !V.vrs_att) VRED("DM_VK_VRS_DIST: needs DM_VK_VRS=1 and the device's attachment fragment shading rate: off");
     V.push_desc = x_push; V.vin_dyn = x_vin && fvin.vertexInputDynamicState; V.null_desc = x_rob && frob.nullDescriptor; V.idx8 = x_i8 && fi8.indexTypeUint8;
     V.divisor = x_div && fdiv.vertexAttributeInstanceRateDivisor; V.logic_op = f2.features.logicOp; V.dual_src = f2.features.dualSrcBlend; V.geom = f2.features.geometryShader;
     V.tess = f2.features.tessellationShader; V.depth_clamp = f2.features.depthClamp; V.pexec = x_pexec && fpexec.pipelineExecutableInfo; V.fill_lines = f2.features.fillModeNonSolid; V.depth_bias_clamp = f2.features.depthBiasClamp;
