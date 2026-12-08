@@ -24,6 +24,7 @@ static const vka_abi_compat_row vka_abi_compat[] = {
     // dmsh_abi.h DMSH_KIND_IMG_UBO), which no library of that ABI holds; every other convention is this host's. Upstream's rows (228b73bd10f6, 674db0a4ff79) were checked
     // against upstream's headers (DMSH_POOL_HEAD 8), not this fork's, so they are not carried
     {"ffb038e6299c", 0},
+    // (merge 09.12.) upstream's rows 2059ca1e9d54 and 4fbeb79f5ab7 (checked against upstream's headers, VKA_ABI_COMPAT_FOR 7fc4672fdb74) are not carried, as above
 };
 enum { VKA_ABI_COMPAT_N = sizeof vka_abi_compat / sizeof vka_abi_compat[0] };
 

@@ -104,6 +104,7 @@ General host changes first needed here; each applies to every game:
 - **Offline pipeline archive reuse across chains:** [Offline pipeline archive rebuilt after a chain-only update](../../../docs/reference/shaders.md#offline-pipeline-archive-rebuilt-after-a-chain-only-update).
 - **The pool enforced as on Horizon** (`mem_map_limit`, `hle_svc.c`): [the profile keys](../README.md#keys), [Maps past the application pool fail as on Horizon](../../../docs/reference/memory.md#maps-past-the-application-pool-fail-as-on-horizon).
 - **Trinity packs decoded with the game's own Oodle** (`trpfs_jobs` / `trinity_shaders`, `hle_oodle.c`, `DM_OODLE_HOST` / `DM_OODLE_MODULES`, set by the NSP script for any game with `ONEPACK` files): [BNSH in Trinity packs](../../../docs/reference/shaders.md#bnsh-in-trinity-packs), [01, Compressed RomFS content](../../../docs/agents/01-extract.md#compressed-romfs-content).
+- **Trinity shader scans read archive ranges:** [Trinity shader scans materialized the entire archive](../../../docs/reference/memory.md#trinity-shader-scans-materialized-the-entire-archive-android).
 - **A record that does not fit claims its position for command memory reclaim** (`hle_nvn.c` `cmd_alloc`, `hostseg_take`): from 0d103787 every frame's lent command memory stayed lent, and the host stopped at the 1 GB cap after 77 s ([issue #2696](https://github.com/seedds/nxnative/issues/2696)): [A recording that runs short before it writes into the game's memory](../../../docs/reference/nvn-objects.md#a-recording-that-runs-short-before-it-writes-into-the-games-memory).
 - **SDK 19 calls:** csrng bytes, `GetAudioOutBufferCount` from the host queue, NVN state getters, `WaitForAddress` type 3, `OP_FENCE_SYNC`: [Cryptographically random bytes](../../../docs/reference/services.md#cryptographically-random-bytes), [AudioOut buffer count from the host queue](../../../docs/reference/audio.md#audioout-buffer-count-from-the-host-queue), [State read back through NVN getters](../../../docs/reference/nvn-objects.md#state-read-back-through-nvn-getters), [WaitForAddress type 3](../../../docs/reference/threads.md#waitforaddress-type-3-64-bit-wait-if-equal), [Fence syncs recorded in command buffers](../../../docs/reference/nvn-objects.md#fence-syncs-recorded-in-command-buffers).
 - **Transform feedback** (`tf_layout`, `vs_tf` / `main0_tf`, `TF_SLOT`, `OP_TF_BIND` / `OP_TF_STATE` / `OP_RAST_DISCARD`, `tf_draw`, `pend_add` kind 4), the **feedback encoder ending `g_blit`**, **layered pipelines** (`vs_layer`, `layer_out`), **function constants specialized** (`shader_load`), the **zero cube for a 2D texture** (`tex_fit`), **layered passes** (`g_rp_layered`, `g_pass.layered`), **stencil-mode views** (`tex_by_id`, `X32_Stencil8`; every depth-stencil texture with pixel-format-view usage, `tex_desc`, PR #106, `t_stencil_view`), **the base instance in the driver segment** (`encode_args`, `c0[0x644]`; `nvn_refl.m` treats any declared driver-segment binding as read), **reduction samplers** (`samp_by_id`) and **pool creation retries** (`mtl_pool_add`): [Transform feedback captured by a vertex entry point](../../../docs/reference/rendering.md#transform-feedback-captured-by-a-vertex-entry-point) and the other entries of [rendering.md](../../../docs/reference/rendering.md) that name this game.
@@ -120,3 +121,27 @@ General host changes first needed here; each applies to every game:
 - `c85de3713170e519` ORs bit fields into output 0 and has not been seen with an integer attachment (no row).
 - The development notes list "the render condition the host does not evaluate" among the Mac route's red lines; `render_cond` changes nothing here and stays off.
 - `game.tsv`'s header says "Plays on the Mac"; AGENTS.md and the development notes say it is playable on the iPhone.
+
+## Local Mystery Gift
+
+**Verified on Android with Turnip.** Update 2.0.2 imports the [local BCAT delivery cache](../../../docs/reference/services.md#local-bcat-delivery-cache) APIs. [Switch Gift Data Manager](https://github.com/Manu098vm/Switch-Gift-Data-Manager) identifies `normal/distribution_internet` as the BCAT file containing concatenated 712-byte Z-A wonder cards. The Android importer accepts loose `.wa9` cards and builds that file.
+
+The main build `b1f12fd919eae86ab8a978317677e64b` runs a publisher login before requesting BCAT. With that file present, the Android host takes the existing completed-login branch at `main+0x191f39c` after setting the login request's state to 2. The local account and host clock answer the checks along the gift flow. The account check accepts live user handles issued for the selected user. When it only accepted the legacy handle, the game returned from Get via Internet before requesting the cache.
+
+On the AYN Thor, Get via Internet listed imported gifts and delivered Greninja on a copied save using Turnip. The system Vulkan driver aborted while opening the in-game menu, before reaching Mystery Gift.
+
+## Android shader extraction
+
+For this registered build, the targeted Trinity split checks the packs named by
+the profile and other packs of the same resource types for shader pairs. The
+split compares its tables against the profile before it accepts the result.
+The 2.0.2 split read 2,472 of 13,181 packs and reproduced all 28,603 profile
+keys. Every key built and validated for Vulkan 1.3. The pack selection is
+based on [the Peanuts Native change by igawa6](https://github.com/igawa6/peanuts-native/commit/8ad21ba220b4817b016ae22a03e3ac2699d2c461).
+
+- **Current:** Android startup loaded the full library on Turnip v27.0.0 R3,
+  reached 30 fps and reported no missing shaders.
+- **Open:** Qualcomm's system driver (`driver.id=8`, `driver.version=0x802a4035`)
+  loaded the same library and presented frames, then aborted during
+  `vkResetCommandBuffer`. Scudo reported a misaligned pointer during
+  deallocation in the driver. The cause of the invalid pointer is open.

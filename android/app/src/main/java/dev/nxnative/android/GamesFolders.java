@@ -348,32 +348,19 @@ final class GamesFolders {
     static String summary(Context c) {
         List<String> names = new ArrayList<>();
         for (String t : folders(c)) names.add(name(t));
+        String saves = Prefs.savesRoot(c);
+        if (saves != null) names.add(Tx.s(R.string.saves_root_summary_item, new File(saves).getName()));
         return names.isEmpty() ? Tx.s(R.string.games_folders_value) : String.join(", ", names);
     }
 
-    /** Settings › Folders: each games folder with Remove, then Add a games folder and Look for new games, then a game's own game, pack and save folders (Folders.dialog) */
+    /** Settings › Folders: each games folder with Remove, shared saves folder, then a game's own game, pack and save folders (Folders.dialog) */
     static void sheet(MainActivity a) {
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
         android.app.AlertDialog[] d = new android.app.AlertDialog[1];
         List<String> l = folders(a);
         if (l.isEmpty()) Ui.add(box, Ui.small(a, Tx.s(R.string.games_folders_none)), 4);
-        for (String t : l) {
-            LinearLayout c = Ui.inner(a, R.color.bn_tint);
-            TextView v = Ui.text(a, name(t), 15, R.color.bn_text, 600);
-            v.setTextIsSelectable(true);
-            c.addView(v);
-            LinearLayout r = Ui.row(a);
-            r.addView(Ui.button(a, Tx.s(R.string.common_remove), Ui.Kind.QUIET, x -> {
-                d[0].dismiss();
-                remove(a, t);
-                android.widget.Toast.makeText(a, Tx.s(R.string.games_folders_removed, name(t)), android.widget.Toast.LENGTH_LONG).show();
-                a.refreshSettings();
-                sheet(a);
-            }));
-            Ui.add(c, r, 8);
-            Ui.add(box, c, 12);
-        }
+        for (String t : l) addGamesFolderCard(a, box, d, t);
         LinearLayout r = Ui.row(a);
         r.addView(Ui.button(a, Tx.s(R.string.games_folders_add), Ui.Kind.PRIMARY, x -> { d[0].dismiss(); a.pickGamesFolder(); }));
         if (!l.isEmpty()) {
@@ -383,7 +370,46 @@ final class GamesFolders {
         }
         Ui.add(box, r, 12);
         Ui.add(box, Ui.small(a, Tx.s(R.string.games_folders_hint)), 16);
+        addSavesRootCard(a, box, d);
         Ui.add(box, Ui.button(a, Tx.s(R.string.common_game_pack_and_save_folders), Ui.Kind.QUIET, x -> { d[0].dismiss(); Folders.dialog(a); }), 16);   // one Folders entry in Settings
         d[0] = Ui.sheet(a, Tx.s(R.string.common_folders), box).setPositiveButton(Tx.s(R.string.common_done), null).show();
+    }
+
+    private static void addGamesFolderCard(MainActivity a, LinearLayout box, android.app.AlertDialog[] d, String t) {
+        LinearLayout c = Ui.inner(a, R.color.bn_tint);
+        TextView v = Ui.text(a, name(t), 15, R.color.bn_text, 600);
+        v.setTextIsSelectable(true);
+        c.addView(v);
+        LinearLayout r = Ui.row(a);
+        r.addView(Ui.button(a, Tx.s(R.string.common_remove), Ui.Kind.QUIET, x -> {
+            d[0].dismiss();
+            remove(a, t);
+            android.widget.Toast.makeText(a, Tx.s(R.string.games_folders_removed, name(t)), android.widget.Toast.LENGTH_LONG).show();
+            a.refreshSettings();
+            sheet(a);
+        }));
+        Ui.add(c, r, 8);
+        Ui.add(box, c, 12);
+    }
+
+    private static void addSavesRootCard(MainActivity a, LinearLayout box, android.app.AlertDialog[] d) {
+        LinearLayout c = Ui.inner(a, R.color.bn_tint);
+        c.addView(Ui.text(a, Tx.s(R.string.saves_root_title), 16, R.color.bn_text, 700));
+        String shared = Prefs.savesRoot(a);
+        String shown = shared != null ? shared + Tx.s(R.string.saves_root_shared_paren)
+                : AppStorage.saves(a).getPath() + Tx.s(R.string.prepare_default_in_app_paren);
+        TextView v = Ui.small(a, shown);
+        v.setTextIsSelectable(true);
+        Ui.add(c, v, 4);
+        Ui.add(c, Ui.small(a, Tx.s(R.string.saves_root_hint)), 6);
+        LinearLayout r = Ui.row(a);
+        r.addView(Ui.button(a, Tx.s(R.string.prepare_pick), Ui.Kind.PRIMARY, x -> { d[0].dismiss(); Folders.pickSavesRoot(a); }));
+        if (shared != null) {
+            LinearLayout.LayoutParams lp = Ui.wrap();
+            lp.setMarginStart(Ui.dp(a, 10));
+            r.addView(Ui.button(a, Tx.s(R.string.home_default), Ui.Kind.QUIET, x -> { d[0].dismiss(); Folders.resetSavesRoot(a); }), lp);
+        }
+        Ui.add(c, r, 10);
+        Ui.add(box, c, 16);
     }
 }

@@ -7,7 +7,6 @@ static void work_free(void *ptr);
 #include "../hle_sdk16.c"
 #undef malloc
 #undef free
-#include <mach-o/getsect.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 
@@ -84,6 +83,9 @@ int g_nmod;
 uint64_t g_t0_ns;
 uint64_t now_ns(void) { return 0; }
 int dm_sdk_major(void) { return 20; }
+#if PLAT_ANDROID
+const char *dm_bcat_online_host(void) { return NULL; }
+#endif
 int dm_sdk_ounce(void) { return 0; }
 int dm_game_imports(const char *prefix) { (void)prefix; return 1; }
 module_t *module_of(const void *p) { (void)p; return NULL; }
@@ -93,13 +95,12 @@ void hle_signal_system_event(void *ev) { (void)ev; }
 uint64_t hle_system_event_binding(void *ev) { (void)ev; return 1; }
 int hle_signal_system_event_binding(uint64_t binding) { (void)binding; return 1; }
 uint32_t hle_hid_connected_npad(void) { return 0; }
-void dm_host_helper_qos(qos_class_t q) { (void)q; }
+void dm_host_helper_qos(plat_qos_t q) { (void)q; }
 void dm_applet_enter(const char *name) { (void)name; }
 void dm_applet_leave(void) {}
-extern const struct mach_header_64 _mh_execute_header;
 static void *forced(const char *name, void *original) {
     unsigned long bytes = 0; unsigned n = 0; void *fn = original;
-    const hle_force_ent *entries = (const hle_force_ent *)getsectiondata(&_mh_execute_header, "__DATA", "swforce", &bytes);
+    const hle_force_ent *entries = (const hle_force_ent *)plat_table("swforce", &bytes);
     for (size_t i = 0; entries && i < bytes / sizeof *entries; i++) if (!strcmp(entries[i].name, name)) {
         fn = entries[i].fn; n++;
     }

@@ -1,6 +1,12 @@
 package dev.nxnative.android;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
+import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * Where the run-time shader layer lives (android/SHADERS.md, "Shaders the library lacks"): the folder <code>&lt;pack&gt;/shaders/layer</code>, which the host gets as
@@ -63,7 +69,7 @@ final class LayerDir {
         if (all == null) return "";
         int tmps = 0;
         for (File v : all) {
-            if (new File(v, "dmsh_vk.lib.tmp").delete()) tmps++;
+            tmps += recoverPublication(v);
             File[] rt = new File(v, "results").listFiles((d, n) -> n.endsWith(".tmp"));
             if (rt != null) for (File f : rt) if (f.delete()) tmps++;
         }
@@ -77,7 +83,7 @@ final class LayerDir {
         }
         if (!others.isEmpty()) {
             long mine = LayerGuard.usage(layer, current), total = LayerGuard.usage(layer, null);
-            long q = LayerGuard.quota(mine, usable >= 0 ? usable : layer.getUsableSpace(), new File(new File(lib, "v-" + current), "dmsh_vk.lib").length());
+            long q = LayerGuard.quota(mine, usable >= 0 ? usable : layer.getUsableSpace(), LayerGuard.libraryBytes(new File(lib, "v-" + current)));
             for (File v : others) {
                 if (total <= q) break;
                 total -= LayerGuard.usage(v);
@@ -90,6 +96,38 @@ final class LayerDir {
         if (old > 0) r.append(r.length() > 0 ? "; " : "").append("removed ").append(old).append(" other version").append(old == 1 ? "'s" : "s'").append(" layer, unused for 30 days");
         if (full > 0) r.append(r.length() > 0 ? "; " : "").append("removed ").append(full).append(" other version").append(full == 1 ? "'s" : "s'").append(" layer: the folder was past its quota");
         return r.toString();
+    }
+
+    private static final Pattern PAYLOAD = Pattern.compile("dmsh_vk\\.lib\\.blob-[0-9a-f]{16}");
+
+    /** Reclaim unpublished files and the unpublished tail of the current payload. */
+    static synchronized int recoverPublication(File versionDir) {
+        File[] blobs = versionDir.listFiles((dir, name) -> PAYLOAD.matcher(name).matches());
+        File temporaryIndex = new File(versionDir, "dmsh_vk.lib.tmp");
+        if (blobs == null || (blobs.length == 0 && !temporaryIndex.isFile())) return 0;
+        try (RandomAccessFile file = new RandomAccessFile(new File(versionDir, "dmsh_vk.lib.lock"), "rw");
+             FileLock lease = file.getChannel().tryLock()) {
+            if (lease == null) return 0;
+            int repaired = temporaryIndex.delete() ? 1 : 0;
+            File index = new File(versionDir, "dmsh_vk.lib");
+            ShaderLibs.Header header = ShaderLibs.header(index);
+            if (header == null && index.exists()) return repaired;
+            boolean split = header != null && header.blobOff < 0;
+            String current = split ? String.format(Locale.ROOT, "dmsh_vk.lib.blob-%016x", header.blobOff & Long.MAX_VALUE) : "";
+            for (File blob : blobs) {
+                if (!blob.getName().equals(current)) {
+                    if (blob.delete()) repaired++;
+                } else if (header.blobSize >= 0 && blob.length() > header.blobSize) {
+                    try (RandomAccessFile payload = new RandomAccessFile(blob, "rw")) {
+                        payload.setLength(header.blobSize);
+                        repaired++;
+                    }
+                }
+            }
+            return repaired;
+        } catch (IOException | OverlappingFileLockException ignored) {
+            return 0;
+        }
     }
 
     /** When an app of a version last wrote in its folder: the newest of the folder and its library, build list and state (a build renames each into place) */

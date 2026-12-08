@@ -1,7 +1,7 @@
 # Invoked from dm/host. The Mac host also includes this file.
 include ../mac/min_os.mk
 ONLINE_DEPS_ROOT := $(shell python3 ../../scripts/fetch_online_deps.py --path 2>/dev/null)
-ifneq ($(filter dmhost online-deps,$(or $(MAKECMDGOALS),dmhost)),)
+ifneq ($(filter dmhost host_deps online-deps,$(or $(MAKECMDGOALS),dmhost)),)
 ifeq ($(strip $(ONLINE_DEPS_ROOT)),)
 $(error Run python3 scripts/fetch_online_deps.py from the repository root before building the host)
 endif

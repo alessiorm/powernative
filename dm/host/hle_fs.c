@@ -23,6 +23,7 @@
 
 #define RES_PATH_NOT_FOUND 0x202u      // fs module 2, description 1
 #define RES_PATH_EXISTS    0x402u      // fs module 2, description 2
+#define RES_RENAME_OTHER_FS 0x2F2402u    // fs module 2, description 6034
 #define RES_TARGET_NOT_FOUND 0x7D402u   // fs module 2, description 1002
 #define RES_INVALID_SIZE 0x2F5C02u
 #define RES_EXT_SIZE_TOO_LARGE 0x2F6402u
@@ -118,22 +119,25 @@ static int save_txn_from_path(const char *hp) {
 __attribute__((weak)) void front_save_failed(int err) { LOG("front_save_failed(errno=%d): no front end attached (default weak implementation)", err); }
 // DM_FSLOG=<file>: each ReadFile logs one TSV line "seconds since boot\tguest path\toffset\tlength\tguest buffer address" (which bytes boot read, for offline reverse lookup against the manifest)
 static FILE *g_fslog; static char *g_fdpath[4096]; static pthread_mutex_t g_fslog_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t g_fslog_once = PTHREAD_ONCE_INIT;
 // DM_FSLOG names files of an image mount (a .nup package, a RomFS image) too: their handles carry (mount, entry), not an fd, so the path each entry was opened by
-// is kept per mount while the log is on (it printed "?" for every read of a .nup game: a replay could not tell the files apart). Image mounts are never unmounted
-// (h_fs_Unmount frees save names only), so an entry's path stays valid for the run
+// is kept per mount while the log is on. Opens of different aliases share an image handle, so the latest spelling is used for that entry.
 static char **g_imgpath[MAX_MOUNT];
 static void fslog_img_open(int mi, int64_t k, const char *path) {
     if (!g_fslog || mi < 0 || mi >= MAX_MOUNT || k < 0 || !g_mnt[mi].img || (uint64_t)k >= g_mnt[mi].img->n) return;
     pthread_mutex_lock(&g_fslog_lock);
     if (!g_imgpath[mi]) g_imgpath[mi] = calloc(g_mnt[mi].img->n, sizeof(char *));
-    if (g_imgpath[mi] && !g_imgpath[mi][k]) g_imgpath[mi][k] = strdup(path);
+    if (g_imgpath[mi] && (!g_imgpath[mi][k] || strcmp(g_imgpath[mi][k], path))) {
+        char *copy = strdup(path);
+        if (copy) { free(g_imgpath[mi][k]); g_imgpath[mi][k] = copy; }
+    }
     pthread_mutex_unlock(&g_fslog_lock);
 }
 static const char *fslog_img_path(uint64_t h) {   // under g_fslog_lock
     int mi = IMG_M(h); uint64_t k = IMG_K(h);
     return mi < MAX_MOUNT && g_imgpath[mi] && g_mnt[mi].img && k < g_mnt[mi].img->n && g_imgpath[mi][k] ? g_imgpath[mi][k] : "?";
 }
-static void fslog_init(void) { static int done; if (done) return; done = 1; const char *e = getenv("DM_FSLOG"); if (e && !(g_fslog = fopen(e, "w"))) die("cannot open DM_FSLOG %s", e); if (g_fslog) setvbuf(g_fslog, NULL, _IOLBF, 0); }   // line-buffered: runs end at the time-limit alarm or a crash, which never flush stdio
+static void fslog_init(void) { const char *e = getenv("DM_FSLOG"); if (e && !(g_fslog = fopen(e, "w"))) die("cannot open DM_FSLOG %s", e); if (g_fslog) setvbuf(g_fslog, NULL, _IOLBF, 0); }   // line-buffered: runs end at the time-limit alarm or a crash, which never flush stdio
 
 static const char *envdir(const char *var, const char *rel, char *buf, size_t n) {
     const char *v = getenv(var);
@@ -237,6 +241,7 @@ static const char *fwd_slashes(const char *p, char *buf, size_t n) {
     buf[i] = 0; return buf;
 }
 static int norm_rest(const char *rest, char *out, size_t n);
+static const char *normalize_rest(const char *rest, char *out, size_t n);
 static int rom_overlay_path(const mount_t *m, const char *rest, char *out, size_t n);
 // A path on an image mount: returns 1 with the mount in *mi and the entry in *k (-1 with errno set when there is none); 0 for a path on any other mount, or one an overlay folder (DM_ROMFS_OVERLAY) has, which then opens as a host file
 static int img_path(const char *p, int *mi, int64_t *k) {
@@ -245,8 +250,8 @@ static int img_path(const char *p, int *mi, int64_t *k) {
     for (int i = 0; i < g_nmnt; i++) {
         if (!mnt_is(&g_mnt[i], p, ln)) continue;
         if (!g_mnt[i].img) return 0;
-        char normed[1024]; const char *rest = c + 1; *mi = i;
-        if (strstr(rest, "/.")) { if (!norm_rest(rest, normed, sizeof normed)) { *k = -1; return 1; } rest = normed; }
+        char normed[1024]; const char *rest = normalize_rest(c + 1, normed, sizeof normed); *mi = i;
+        if (!rest) { *k = -1; return 1; }
         char ov[1024]; if (g_mnt[i].overlay[0] && rom_overlay_path(&g_mnt[i], rest, ov, sizeof ov)) return 0;
         *k = img_find(g_mnt[i].img, rest); return 1;
     }
@@ -262,14 +267,11 @@ static Result mount_impl(const char *name, const char *dir, int ro, int txn, int
     for (int i = 0; i < g_nmnt; i++) {
         if (mnt_named(&g_mnt[i], name)) {
             // A releasable mount under a name in use: the same target again is harmless, another one is refused (MountNameAlreadyExists), as on Horizon
-            if (releasable) {
+            if (releasable || save) {
                 const char *backing = g_mnt[i].commit[0] ? g_mnt[i].commit : g_mnt[i].dir;
                 Result r = !strcmp(backing, dir) && g_mnt[i].ro == ro ? RES_OK : RES_PATH_EXISTS;
                 pthread_mutex_unlock(&g_lock); return r;
             }
-            // A save mounted under a name that already holds another user's save, with no Unmount between: on Horizon the mount fails (the name exists); here the name keeps
-            // the save it has, which the game then reads as the other user's
-            if (txn && g_mnt[i].save && g_mnt[i].commit[0] && strcmp(g_mnt[i].commit, dir)) LOG("[RED] fs mount %s: the name still holds the save %s, not %s (no Unmount before it)", name, g_mnt[i].commit, dir);
             pthread_mutex_unlock(&g_lock); return RES_OK;
         }
         if (releasable && !txn && g_mnt[i].released && g_mnt[i].releasable && g_mnt[i].ro == ro && !g_mnt[i].commit[0] && !strcmp(g_mnt[i].dir, dir)) back = i;
@@ -366,20 +368,31 @@ static Result mount(const char *name, const char *dir, int ro) { return mount_ex
 // Add-on content mounts soft: files that no longer open answer "target not found"
 static Result mount_releasable(const char *name, const char *dir, int ro, int soft) { return mount_impl(name, dir, ro, 0, soft, 0, 1); }
 // Unmount of a host mount, under one lock: 0 when the name is not in the host's table (h_fs_Unmount may then release an SDK-owned mount with no host lock held), else 1.
-// A releasable entry is released (the entry and any open image stay, so handles left open still read); with more than one user a save's name is freed (h_fs_Unmount)
+// A releasable entry is released (the entry and any open image stay, so handles left open still read); a save releases its name and invalidates write handles when its last alias closes
 int dm_account_users(void);   // hle_account.c (a weak single-user form below)
 static int host_unmount(const char *name) {
     char released[sizeof g_mnt[0].dir] = "";
-    int found = 0, users = dm_account_users();
+    int found = 0;
     PATH_LOCK(); pthread_mutex_lock(&g_lock);
     for (int i = 0; i < g_nmnt && !found; i++)
         if (mnt_named(&g_mnt[i], name)) {
             found = 1;
-            if (g_mnt[i].releasable) { g_mnt[i].released = 1; strlcpy(released, g_mnt[i].dir, sizeof released); }
+            mount_t *m = &g_mnt[i];
+            if (m->releasable) { m->released = 1; strlcpy(released, m->dir, sizeof released); }
+            if (m->save) {
+                strlcpy(released, m->commit[0] ? m->commit : m->dir, sizeof released);
+                m->name[0] = 0;
+                int txn = m->txn_root;
+                if (txn < 0) continue;
+                int j = 0;
+                while (j < g_nmnt && (!g_mnt[j].name[0] || g_mnt[j].txn_root != txn)) j++;
+                if (j == g_nmnt) {
+                    pthread_rwlock_wrlock(&g_txn_lock[txn]);
+                    atomic_store(&g_mnt[txn].work_gen, ++g_work_gen);
+                    pthread_rwlock_unlock(&g_txn_lock[txn]);
+                }
+            }
         }
-    if (found && !released[0] && users >= 2)
-        for (int i = 0; i < g_nmnt; i++)
-            if (g_mnt[i].save && mnt_named(&g_mnt[i], name)) { LOG("fs unmount %s (save %s)", name, g_mnt[i].commit[0] ? g_mnt[i].commit : g_mnt[i].dir); g_mnt[i].name[0] = 0; }
     pthread_mutex_unlock(&g_lock);
     if (released[0]) LOG("fs unmount %s: released (%s)", name, released);
     return found;
@@ -523,6 +536,12 @@ static int norm_rest(const char *rest, char *out, size_t n) {
     }
     return 1;
 }
+// Normalize a forward-slash guest path suffix after ':': returns rest unchanged when it has no dot components, out when normalized, or NULL with errno set on error.
+static const char *normalize_rest(const char *rest, char *out, size_t n) {
+    if (!strstr(rest, "/.") && strcmp(rest, ".") && strcmp(rest, "..") && strncmp(rest, "./", 2) && strncmp(rest, "../", 3))
+        return rest;
+    return norm_rest(rest, out, n) ? out : NULL;
+}
 // create only allows the last component to not exist yet; intermediate directories still need an exact match.
 static int host_path_ex(const char *p, char *out, size_t n, int *ro, int create) {
     char fwd[1024]; p = fwd_slashes(p, fwd, sizeof fwd); const char *c = strchr(p, ':');
@@ -531,8 +550,8 @@ static int host_path_ex(const char *p, char *out, size_t n, int *ro, int create)
     for (int i = 0; i < g_nmnt; i++) {
         if (!mnt_is(&g_mnt[i], p, ln)) continue;
         if (ro) *ro = g_mnt[i].ro;
-        char normed[1024]; const char *rest = c + 1;
-        if (strstr(rest, "/.")) { if (!norm_rest(rest, normed, sizeof normed)) return 0; rest = normed; }   // only paths with "." components are normalized; the rest walk component by component as before
+        char normed[1024]; const char *rest = normalize_rest(c + 1, normed, sizeof normed);
+        if (!rest) return 0;
         if (g_mnt[i].overlay[0] && !create) return rom_overlay_path(&g_mnt[i], rest, out, n);
         strlcpy(out, g_mnt[i].dir, n);
         while (*rest) {
@@ -613,12 +632,19 @@ static Result err_res(const char *op, const char *path) {
     if (errno == EEXIST) return RES_PATH_EXISTS;
     LOG("fs %s %s failed errno=%d", op, path, errno); return RES_FAIL;
 }
+// Cap repeated read-only write errors: a save manager retrying failed writes in a tight loop (e.g. after ENOSPC or non-APFS fallback) can otherwise flood the log
+static _Atomic uint64_t g_ro_write_logs;
+static void log_ro_write(const char *path) {
+    uint64_t k = atomic_fetch_add(&g_ro_write_logs, 1);
+    if (k < 8) LOG("fs write to a read-only mount: %s", path);
+    else if (k == 8) LOG("fs write to a read-only mount: %s (suppressing further messages)", path);
+}
 // Name resolution shares one lock with create/rename/enumerate, aliases and xattr are published to the guest together.
 #define HP_EX(path, create) PATH_LOCK(); char hp[1024]; int ro = 0; if (!host_path_ex(path, hp, sizeof hp, &ro, create)) return err_res("path", path)
 #define HP(path) HP_EX(path, 0)
-#define RW() if (ro) { LOG("fs write to a read-only mount: %s", hp); return RES_FAIL; }
+#define RW() if (ro) { log_ro_write(hp); return RES_FAIL; }
 // Create directory / create file: if the target exists, answer "already exists" as a writable mount would -- that is the only failure the game understands (the original save storage never fails to write); with a generic failure it carries on with a null handle
-#define RW_CREATE() if (ro) { if (!access(hp, F_OK)) return RES_PATH_EXISTS; LOG("fs write to a read-only mount: %s", hp); return RES_FAIL; }
+#define RW_CREATE() if (ro) { if (!access(hp, F_OK)) return RES_PATH_EXISTS; log_ro_write(hp); return RES_FAIL; }
 
 // ---------- Mount ----------
 HLE_FORCE("_ZN2nn2fs22QueryMountRomCacheSizeEPm", "fsp-srv; rom reads the host directory directly, the cache gets only the minimum size", Result, h_fs_QueryRomCache, size_t *out) { *out = 0x1000; return RES_OK; }
@@ -817,14 +843,14 @@ int dm_account_save_dir(const void *uid, const char *base, char *out, size_t cap
 #define SAVE_FALLBACK_SIZE    ((int64_t)(256 << 20))
 #define SAVE_FALLBACK_JOURNAL ((int64_t)(16 << 20))
 #define SAVE_EXT_UNIT         ((int64_t)(1 << 20))   // nn::fs::SaveDataExtensionUnitSize (1 MiB)
-static int read_control_sizes(off_t off, int64_t sizes[2]) {
+int dm_control_read(off_t off, void *data, size_t size) {
     const char *path = getenv("DM_CONTROL_NACP");
     if (path && *path) {
         int fd = open(path, O_RDONLY | O_CLOEXEC);
         if (fd < 0) return -1;
-        ssize_t n = pread(fd, sizes, 2 * sizeof *sizes, off);
+        ssize_t n = pread(fd, data, size, off);
         close(fd);
-        return n == 2 * sizeof *sizes ? 0 : -1;
+        return n >= 0 && (size_t)n == size ? 0 : -1;
     }
     const char *rom = getenv("DM_ROMFS");
     if (!rom || !*rom || nup_is_spec(rom)) return -1;
@@ -839,16 +865,16 @@ static int read_control_sizes(off_t off, int64_t sizes[2]) {
         snprintf(file, sizeof file, "%s%scontrol.nacp", dir, i ? "control/" : "");
         int fd = open(file, O_RDONLY | O_CLOEXEC);
         if (fd < 0) continue;
-        ssize_t n = pread(fd, sizes, 2 * sizeof *sizes, off);
+        ssize_t n = pread(fd, data, size, off);
         close(fd);
-        if (n == 2 * sizeof *sizes) return 0;
+        if (n >= 0 && (size_t)n == size) return 0;
     }
     return -1;
 }
 
 static int nacp_size_pair(off_t off, int64_t *size, int64_t *journal) {
     int64_t values[2];
-    if (read_control_sizes(off, values) || values[0] <= 0 || values[1] < 0) return -1;
+    if (dm_control_read(off, values, sizeof values) || values[0] <= 0 || values[1] < 0) return -1;
     *size = values[0];
     *journal = values[1];
     return 0;
@@ -939,6 +965,15 @@ static Result save_size_get(int64_t *size, int64_t *journal, int device, const v
 // checks NACP max bounds (ResultExtensionSizeTooLarge), grows monotonically per dimension
 // without shrinking (so e.g. journal=0 keeps the current journal), requires 1 MiB alignment on
 // each growing dimension (ResultExtensionSizeInvalid), and fails if persisting the record fails.
+// Horizon fs ResultTargetLocked (module 2, description 7) gives the caller a retryable result.
+static Result save_store_result(int status) {
+    if (status == SS_LOCK_BUSY) return 0xe02u;
+    LOG("[RED] save store: cannot acquire save ownership (errno=%d)", errno);
+    return RES_FAIL;
+}
+
+static void save_store_release_token(uint64_t *token) { save_store_release(*token); }
+
 static Result save_size_extend(int device, const void *uid, int64_t size, int64_t journal) {
     if (size < 0 || journal < 0) return RES_INVALID_SIZE;
     char p[1100];
@@ -952,6 +987,19 @@ static Result save_size_extend(int device, const void *uid, int64_t size, int64_
             device ? "device" : "account", (long long)size, (long long)journal, (long long)max_s, (long long)max_j);
         return RES_EXT_SIZE_TOO_LARGE;
     }
+    char store[1024];
+    if (device) {
+        const char *base = getenv("DM_SAVE");
+        if (!base || strlcpy(store, base, sizeof store) >= sizeof store) return RES_FAIL;
+    } else {
+        size_t len = strlen(p) - strlen(".size");
+        if (len >= sizeof store) return RES_FAIL;
+        memcpy(store, p, len);
+        store[len] = 0;
+    }
+    uint64_t token __attribute__((cleanup(save_store_release_token))) = 0;
+    int status = save_store_acquire_temp(store, &token);
+    if (status != SS_LOCK_OK) return save_store_result(status);
     pthread_mutex_lock(&g_lock);
     int64_t cur_s = 0, cur_j = 0;
     save_size_current_locked(p, device, &cur_s, &cur_j, NULL);
@@ -1024,11 +1072,13 @@ HLE_FORCE("_ZN2nn2fs14EnsureSaveDataERKNS_7account3UidE", "fsp-srv; the user's s
 }
 // Another application's save data (Tears of the Kingdom asks by application ID and would mount it read-only): the host keeps only this game's own saves, one per user
 HLE_FORCE("_ZN2nn2fs18IsSaveDataExistingENS_13ApplicationIdERKNS_7account3UidE", "fsp-srv; only this game's own save data exists, a user's once made", int, h_fs_SaveExisting, uint64_t app, const void *uid) {
+    if (!app) app = DM_GAME_PROGRAM_ID;
     int r = app == DM_GAME_PROGRAM_ID && user_save_exists(uid);
     LOG("fs asks whether save data exists: program %016llx → %s", (unsigned long long)app, app != DM_GAME_PROGRAM_ID ? "another program, no" : r ? "this game, yes" : "this game, not for this user yet");
     return r;
 }
 HLE_FORCE("_ZN2nn2fs21MountSaveDataReadOnlyEPKcNS_13ApplicationIdERKNS_7account3UidE", "fsp-srv; mount this program's committed save read-only", Result, h_fs_MountSaveRO, const char *name, uint64_t app, const void *uid) {
+    if (!app) app = DM_GAME_PROGRAM_ID;
     dm_thread_service_request();
     const char *base = getenv("DM_SAVE");
     if (app != DM_GAME_PROGRAM_ID || !base || !*base) return RES_TARGET_NOT_FOUND;
@@ -1040,9 +1090,9 @@ HLE_FORCE("_ZN2nn2fs21MountSaveDataReadOnlyEPKcNS_13ApplicationIdERKNS_7account3
 HLE_FORCE("_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE", "fsp-srv; save data → the user's host directory (DM_SAVE for the first user)", Result, h_fs_MountSave, const char *name, const void *uid) { dm_thread_service_request();
     // No default directory: silently landing on a directory with no characters distorts the "character select" measurement (this once caused a misjudgment). Runs always use a fresh copy of save_ref
     char dd[1024];
-    if (user_save_dir(uid, dd, sizeof dd))
-        save_sync_mount(dd, DM_GAME_ID);   // DM_SAVE_SYNC: the cloud's save comes in before the work directory is cloned from the committed one (save_sync.h)
-    else { static int once; if (!once++) LOG("fs save data of another user: %s (save sync, DM_SAVE_SYNC, covers the first user's save only)", dd); }
+    int primary = user_save_dir(uid, dd, sizeof dd);
+    int status = primary ? save_sync_mount(dd, DM_GAME_ID) : save_store_acquire(dd);
+    if (status != SS_LOCK_OK) return save_store_result(status);
     return mount_ex(name, dd, 0, 1, 0);
 }
 // Device save data: one save for the console instead of one per user. Animal Crossing: New Horizons keeps its island there (3.0.3's main mounts no account save data at all); the host
@@ -1055,7 +1105,8 @@ HLE_FORCE("_ZN2nn2fs19MountDeviceSaveDataEPKc", "fsp-srv; device save data → t
     const char *d = getenv("DM_SAVE");
     if (!d) die("DM_SAVE is not set: point it at a writable copy of a save directory");
     char dd[1024]; strlcpy(dd, d, sizeof dd); size_t L = strlen(dd); while (L > 1 && dd[L - 1] == '/') dd[--L] = 0;
-    save_sync_mount(dd, DM_GAME_ID);   // the cloud's save holds both, so it comes in at whichever of the two mounts first
+    int status = save_sync_mount(dd, DM_GAME_ID);
+    if (status != SS_LOCK_OK) return save_store_result(status);
     strlcat(dd, "_device", sizeof dd);
     return mount_ex(name, dd, 0, 1, 0);
 }
@@ -1066,9 +1117,9 @@ HLE_FORCE("_ZN2nn2fs22GetSaveDataRestoreFlagEPbPKc", "fsp-srv; save data restore
 static _Atomic uint64_t g_save_commits;   // number of successful commits (used by the front end when going to background to wait for "the game's current save has been committed")
 uint64_t dm_fs_commit_count(void) { return atomic_load(&g_save_commits); }
 // The cloud sender's copy of a committed save (save_sync.c): a Commit holds both locks for its clone and swap, so the clone taken under them is one whole committed version
-int dm_fs_clone_committed(const char *dir, const char *to) {
+int dm_fs_snapshot_committed(const char *save, const char *snap) {
     PATH_LOCK(); pthread_mutex_lock(&g_lock);
-    int r = plat_clone_tree(dir, to), e = errno;
+    int r = ss_snapshot_committed_unlocked(save, snap), e = errno;
     pthread_mutex_unlock(&g_lock);
     errno = e; return r;
 }
@@ -1168,7 +1219,7 @@ static Result commit_mount_locked(int i, int *notify_error) {
     static int n; if (r == RES_OK) { commit_err_clear(neu); uint64_t tc2 = plat_clock_ns(CLOCK_MONOTONIC);
         LOG("save commit #%d: %s swapped atomically into %s (%d save writes so far) (clone + swap %llu us, since this transaction's first write %llu us)", ++n, g_mnt[i].dir, g_mnt[i].commit, atomic_load(&g_save_writes),
             (unsigned long long)((tc2 - tc1) / 1000), (unsigned long long)(tw0 ? (tc2 - tw0) / 1000 : 0)); atomic_fetch_add(&g_save_commits, 1);
-        save_sync_committed();   // wakes the cloud sender, which clones the committed save through dm_fs_clone_committed above (save_sync.h)
+        save_sync_committed();   // wakes the cloud sender, which clones the committed save through dm_fs_snapshot_committed above (save_sync.h)
     }
     return r;
 }
@@ -1217,13 +1268,11 @@ HLE_FORCE("_ZN2nn2fs14CommitSaveDataEPKc", "fsp-srv; same as Commit (SDK 11's ol
 // is dropped, as on Horizon. An add-on content or cache storage mount's name is released (mount_releasable: a game may mount the next add-on or cache storage index under it),
 // with any number of users. Other host mounts (rom) stay: their table entries are permanent, as before. The freed entry is taken by the next save
 // mount (mount_impl), so a game that mounts and unmounts its save again and again does not fill the table.
-// Only with more than one user (dm_account_users): with one, every MountSaveData names the same save, so a kept name mounts the right one, and Unmount stays the no-op it
-// always was (a game that unmounts with writes not committed keeps them, as every earlier run did).
 // A mount call the host does not take over runs in the SDK and registers in the SDK's own table (nn::fs::MountRamDisk), and only the SDK can release it. Paper Mario: The
 // Thousand-Year Door unmounts its "cache" RAM disk, frees the buffer and mounts it again, which with the entry left behind failed with MountNameAlreadyExists and aborted
 // (main+0x303b74, GitHub issue #1012). The SDK's Unmount aborts on a name it does not hold, hence its IsMounted first; a name in neither table stays a no-op. No host lock is
 // held across the SDK's calls, which take the SDK's own locks and free guest memory
-HLE_FORCE("_ZN2nn2fs7UnmountEPKc", "fsp-srv; host mounts: an add-on content or cache storage mount releases its name, with more than one user a save's name is freed (its uncommitted writes dropped), others stay; a mount in the SDK's own table (RAM disk) is released there", void, h_fs_Unmount, const char *name) {
+HLE_FORCE("_ZN2nn2fs7UnmountEPKc", "fsp-srv; host mounts: an add-on content or cache storage mount releases its name, a save name is freed and its last alias drops uncommitted writes, others stay; a mount in the SDK's own table (RAM disk) is released there", void, h_fs_Unmount, const char *name) {
     if (!name || host_unmount(name)) return;
     int (*sdk_is_mounted)(const char *) = guest_sym("_ZN2nn2fs9IsMountedEPKc");
     void (*sdk_unmount)(const char *) = guest_sym("_ZN2nn2fs7UnmountEPKc");
@@ -1362,11 +1411,12 @@ static int64_t img_serve(mount_t *m, int64_t k, const char *path) {
 static int labels_open(const char *path, int mode);
 HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2)", Result, h_fs_OpenFile, uint64_t *out, const char *path, int mode) { dm_thread_service_request();
     int mi; int64_t k; uint64_t fst0 = now_ns();
+    pthread_once(&g_fslog_once, fslog_init);
     { int lf = labels_open(path, mode); if (lf >= 0) { g_fmode[lf] = (uint8_t)mode; *out = FH_OUT(lf); return RES_OK; } }
     if (img_path(path, &mi, &k)) {
         if (k < 0) return err_res("open", path);
         if (!g_mnt[mi].img->e[k].type) return RES_PATH_NOT_FOUND;
-        if (mode & (MODE_WRITE | MODE_APPEND)) { LOG("fs write to a read-only mount: %s", path); return RES_FAIL; }
+        if (mode & (MODE_WRITE | MODE_APPEND)) { log_ro_write(path); return RES_FAIL; }
         img_ent *ent = &g_mnt[mi].img->e[k];   // a damaged file is named once, at its first open
         if ((ent->flags & IMG_ENT_DAMAGED) && !(__atomic_fetch_or(&ent->flags, IMG_ENT_REPORTED, __ATOMIC_RELAXED) & IMG_ENT_REPORTED))
             LOG("[RED] fs %s is marked damaged in its image (it failed a hash check when the image was made); its bytes may be wrong", path);
@@ -1395,7 +1445,6 @@ HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2)", Re
       for (int i = 0; c && i < g_nmnt; i++) if (mnt_is(&g_mnt[i], path, ln) && g_mnt[i].txn_root >= 0) { token = (uint16_t)(g_mnt[i].txn_root + 1); break; }
       atomic_store(&g_fgen[fd], token ? atomic_load(&g_mnt[token - 1].work_gen) : 0);
       atomic_store(&g_ftxn[fd], token); }
-    fslog_init();
     if (g_fslog && fd < 4096) { pthread_mutex_lock(&g_fslog_lock); free(g_fdpath[fd]); g_fdpath[fd] = strdup(path); pthread_mutex_unlock(&g_fslog_lock); }
     fs_stat_note(0, fst0, 0);
     if (g_flag.fs) LOG("fs open [%.2fs] %s mode=%d → fd %d", (now_ns() - g_t0_ns) / 1e9, path, mode, fd);
@@ -1781,6 +1830,13 @@ HLE_FORCE("_ZN2nn2fs15DeleteDirectoryEPKc", "fsp-srv → rmdir(2) (the directory
     HP(path); RW(); return rmdir(hp) ? err_res("rmdir", hp) : RES_OK;
 }
 static Result rename_entry(const char *from, const char *to) {
+    // Horizon compares guest mount names even when two mounts share a host directory.
+    const char *from_sep = strchr(from, ':'), *to_sep = strchr(to, ':');
+    if (from_sep && from_sep != from && to_sep && to_sep != to) {
+        size_t from_len = (size_t)(from_sep - from), to_len = (size_t)(to_sep - to);
+        if (from_len != to_len || memcmp(from, to, from_len)) return RES_RENAME_OTHER_FS;
+    }
+
     HP(from); RW(); char hp2[1024];
     if (!host_path_ex(to, hp2, sizeof hp2, NULL, 1)) return err_res("rename path", to);
     if (!access(hp2, F_OK)) return RES_PATH_EXISTS;
@@ -1811,91 +1867,170 @@ typedef struct {
     DIR *d; char path[1024]; DIR *od; char opath[1024];
     const romfs_img *img; uint64_t img_first, img_count, img_pos;
     DirectoryEntry *snap; int64_t nsnap, psnap;
+    const char **snap_sorted;
     int mode;
 } dirh_t;
-static void dir_snapshot(dirh_t *h, const mount_t *m, const char *rest) {
-    char fwd[1024]; rest = fwd_slashes(rest, fwd, sizeof fwd);
+static int cstr_ptr_cmp(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+static int snap_has_name(const dirh_t *h, const char *s, size_t len) {
+    if (!h->snap_sorted) return 0;
+    size_t lo = 0, hi = (size_t)h->nsnap;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const char *m = h->snap_sorted[mid];
+        int c = strncmp(m, s, len);
+        if (!c) c = (m[len] != '\0');
+        if (!c) return 1;
+        if (c < 0) lo = mid + 1; else hi = mid;
+    }
+    return 0;
+}
+static int img_dir_has_name(const romfs_img *m, uint64_t first, uint64_t count, const char *name) {
+    size_t len = strlen(name);
+    uint64_t lo = first, hi = first + count;
+    while (lo < hi) {
+        uint64_t mid = lo + (hi - lo) / 2;
+        const img_ent *x = &m->e[mid];
+        int c = memcmp(m->names + x->name, name, x->nlen < len ? x->nlen : len);
+        if (!c) c = (x->nlen > len) - (x->nlen < len);
+        if (!c) return 1;
+        if (c < 0) lo = mid + 1; else hi = mid;
+    }
+    return 0;
+}
+typedef struct { const char *name; size_t at; } name_at;
+static int name_at_cmp(const void *a, const void *b) {
+    const name_at *x = a, *y = b; int c = strcmp(x->name, y->name);
+    return c ? c : (x->at > y->at) - (x->at < y->at);
+}
+// The first of each name in names[0..n), in the order they came (overlay folders, then the base); returns how many are left. One sort: a scan of the names so far
+// for each name was quadratic, 722 million comparisons and 3.6 s of OpenDirectory under the path lock for a folder of 38,000 entries (synthetic; Engage's voice bank folders are this size), with DM_ROMFS_OVERLAY set
+static size_t names_first(char (*names)[0x301], size_t n) {
+    name_at *by = malloc((n ? n : 1) * sizeof *by); uint8_t *again = calloc(n ? n : 1, 1);
+    if (!by || !again) die("rom overlay directory snapshot allocation failed");
+    for (size_t i = 0; i < n; i++) by[i] = (name_at){names[i], i};
+    qsort(by, n, sizeof *by, name_at_cmp);
+    for (size_t k = 1; k < n; k++) if (!strcmp(by[k].name, by[k - 1].name)) again[by[k].at] = 1;
+    size_t m = 0;
+    for (size_t i = 0; i < n; i++) if (!again[i]) { if (m != i) memcpy(names[m], names[i], sizeof names[0]); m++; }
+    free(again); free(by);
+    return m;
+}
+// 0, or -1 with errno set when a folder of the overlay cannot be read: nothing is kept. rest is already forward-slash and parent-normalized.
+// For an image base, only the physical overlay layers are materialized into h->snap; the sorted image child run is attached to h->img and streamed without copying or per-child lookups.
+static int dir_snapshot(dirh_t *h, const mount_t *m, const char *rest) {
     char *roots = strdup(m->overlay);
-    size_t cap = 2048; char (*names)[0x301] = malloc(cap * sizeof *names);
+    size_t cap = 64; char (*names)[0x301] = malloc(cap * sizeof *names);
     const char **all = calloc(65, sizeof *all);
     char *parent = malloc(1024), *guest = malloc(0x301), *rel = malloc(2048), *resolved = malloc(1024);
     if (!roots || !names || !all || !parent || !guest || !rel || !resolved) die("rom overlay directory snapshot allocation failed");
-    size_t nn = 0; int nr = 0;
-    all[nr++] = m->dir;
+    size_t nn = 0; int nr = 0, err = 0;
+    if (!m->img) all[nr++] = m->dir;
     char *save = NULL;
     for (char *root = strtok_r(roots, ":", &save); root && nr < 65; root = strtok_r(NULL, ":", &save)) all[nr++] = root;
     for (int ri = nr - 1; ri >= 0; ri--) {
         if (!root_path(all[ri], rest, parent, 1024)) continue;
-        DIR *x = opendir(parent); if (!x) continue;   // an image base is no folder: its names are added below
-        struct dirent *e;
-        while ((e = readdir(x))) {
+        DIR *x = opendir(parent);
+        if (!x) { if (errno == ENOENT || errno == ENOTDIR) continue; err = errno; break; }
+        for (;;) {
+            errno = 0;
+            struct dirent *e = readdir(x);
+            if (!e) { err = errno; break; }
             if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
             if (!guest_name(parent, e->d_name, guest, 0x301)) continue;
-            int dup = 0; for (size_t j = 0; j < nn; j++) if (!strcmp(names[j], guest)) { dup = 1; break; }
-            if (dup) continue;
             if (nn == cap && !(names = realloc(names, (cap *= 2) * sizeof *names))) die("rom overlay directory snapshot allocation failed");
             strlcpy(names[nn++], guest, sizeof names[0]);
         }
         closedir(x);
+        if (err) break;
     }
-    size_t nov = nn; int64_t dk = m->img ? img_find(m->img, rest) : -1;
-    if (dk >= 0 && !m->img->e[dk].type)   // the image's own entries of this directory, after the overlay folders' (only those can repeat a name)
-        for (uint64_t j = 0; j < m->img->e[dk].b; j++) {
-            const img_ent *c = &m->img->e[m->img->e[dk].a + j]; size_t l = c->nlen < 0x300 ? c->nlen : 0x300;
-            memcpy(guest, m->img->names + c->name, l); guest[l] = 0;
-            int dup = 0; for (size_t i = 0; i < nov; i++) if (!strcmp(names[i], guest)) { dup = 1; break; }
-            if (dup) continue;
-            if (nn == cap && !(names = realloc(names, (cap *= 2) * sizeof *names))) die("rom overlay directory snapshot allocation failed");
-            strlcpy(names[nn++], guest, sizeof names[0]);
+    if (!err && nn) {
+        nn = names_first(names, nn);
+        h->snap = calloc(nn, sizeof *h->snap); h->nsnap = (int64_t)nn;
+        if (!h->snap) die("rom overlay directory snapshot allocation failed");
+        for (size_t j = 0; j < nn; j++) {
+            strlcpy(h->snap[j].name, names[j], sizeof h->snap[j].name);
+            snprintf(rel, 2048, "%s/%s", rest, names[j]);
+            struct stat st;
+            if (rom_overlay_path(m, rel, resolved, 1024) && !stat(resolved, &st)) {
+                h->snap[j].type = S_ISDIR(st.st_mode) ? ENT_DIR : ENT_FILE;
+                h->snap[j].size = S_ISDIR(st.st_mode) ? 0 : st.st_size;
+            }
         }
-    h->snap = calloc(nn ? nn : 1, sizeof *h->snap); h->nsnap = (int64_t)nn;
-    if (!h->snap) die("rom overlay directory snapshot allocation failed");
-    for (size_t j = 0; j < nn; j++) {
-        strlcpy(h->snap[j].name, names[j], sizeof h->snap[j].name);
-        snprintf(rel, 2048, "%s/%s", rest, names[j]);
-        struct stat st; int64_t k;
-        if (rom_overlay_path(m, rel, resolved, 1024)) { if (!stat(resolved, &st)) { h->snap[j].type = S_ISDIR(st.st_mode) ? ENT_DIR : ENT_FILE; h->snap[j].size = S_ISDIR(st.st_mode) ? 0 : st.st_size; } }
-        else if (m->img && (k = img_find(m->img, rel)) >= 0) { h->snap[j].type = m->img->e[k].type ? ENT_FILE : ENT_DIR; h->snap[j].size = m->img->e[k].type ? (int64_t)m->img->e[k].b : 0; }
+    }
+    if (!err && m->img) {
+        int64_t dk = img_find(m->img, rest);
+        if (dk >= 0 && !m->img->e[dk].type) {
+            h->img = m->img; h->img_first = m->img->e[dk].a; h->img_count = m->img->e[dk].b; h->img_pos = 0;
+            if (nn) {
+                h->snap_sorted = malloc(nn * sizeof *h->snap_sorted);
+                if (!h->snap_sorted) die("rom overlay directory snapshot allocation failed");
+                for (size_t j = 0; j < nn; j++) h->snap_sorted[j] = h->snap[j].name;
+                qsort(h->snap_sorted, nn, sizeof *h->snap_sorted, cstr_ptr_cmp);
+            }
+        }
     }
     free(resolved); free(rel); free(guest); free(parent); free(all); free(names); free(roots);
+    if (err) { errno = err; return -1; }
+    return 0;
 }
 HLE_FORCE("_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci", "fsp-srv → opendir(3)", Result, h_fs_OpenDirectory, uint64_t *out, const char *path, int mode) { dm_thread_service_request();
+    if (!path) { errno = EINVAL; return RES_FAIL; }
+    char fwd[1024], normed[1024], norm_path[1024];
+    const char *p = fwd_slashes(path, fwd, sizeof fwd), *c = strchr(p, ':'), *rest = NULL, *open_path = p;
+    if (c) {
+        rest = normalize_rest(c + 1, normed, sizeof normed);
+        if (!rest) return err_res("opendir", path);
+        if (rest != c + 1) {
+            if (snprintf(norm_path, sizeof norm_path, "%.*s:%s", (int)(c - p), p, rest) >= (int)sizeof norm_path) {
+                errno = ENAMETOOLONG; return err_res("opendir", path);
+            }
+            open_path = norm_path;
+        }
+    }
     int mi; int64_t k;
-    if (img_path(path, &mi, &k)) {   // an image directory: its children are one immutable run in the image index, streamed by cursor without allocating a snapshot
+    if (img_path(open_path, &mi, &k)) {   // an image directory: its children are one immutable run in the image index, streamed by cursor without allocating a snapshot
         if (k >= 0 && g_mnt[mi].img->e[k].type) errno = ENOTDIR, k = -1;
         if (k < 0) return err_res("opendir", path);
         const romfs_img *m = g_mnt[mi].img; const img_ent *x = &m->e[k];
         dirh_t *h = calloc(1, sizeof *h);
         if (!h) return err_res("directory allocation", path);
-        h->img = m; h->img_first = x->a; h->img_count = x->b; h->mode = mode; strlcpy(h->path, path, sizeof h->path);
+        h->img = m; h->img_first = x->a; h->img_count = x->b; h->mode = mode; strlcpy(h->path, open_path, sizeof h->path);
         *out = (uint64_t)h; return RES_OK;
     }
-    HP(path); DIR *d = opendir(hp);
+    HP(open_path); DIR *d = opendir(hp);
     if (!d) return err_res("opendir", hp);
     dirh_t *h = calloc(1, sizeof *h);
     if (!h) { int e = errno; closedir(d); errno = e; return err_res("directory allocation", hp); }
     h->d = d; strlcpy(h->path, hp, sizeof h->path); h->mode = mode;
-    const char *c = strchr(path, ':');
-    if (c) for (int i = 0; i < g_nmnt; i++) if (g_mnt[i].overlay[0] && mnt_is(&g_mnt[i], path, (size_t)(c - path))) {
-        dir_snapshot(h, &g_mnt[i], c + 1); break;
+    if (c) for (int i = 0; i < g_nmnt; i++) if (g_mnt[i].overlay[0] && mnt_is(&g_mnt[i], p, (size_t)(c - p))) {
+        if (dir_snapshot(h, &g_mnt[i], rest)) { int err = errno; closedir(d); free(h); errno = err; return err_res("opendir", hp); }
+        closedir(d); h->d = NULL;
+        break;
     }
     *out = (uint64_t)h; return RES_OK;
 }
 HLE_FORCE("_ZN2nn2fs13ReadDirectoryEPlPNS0_14DirectoryEntryENS0_15DirectoryHandleEl", "fsp-srv → readdir(3)", Result, h_fs_ReadDirectory, int64_t *count, DirectoryEntry *ents, uint64_t hh, int64_t max) { dm_thread_service_request();
     if (!hh) { *count = 0; return RES_FAIL; }
     PATH_LOCK(); dirh_t *h = (dirh_t *)hh; int64_t n = 0; struct dirent *e;
-    if (h->img) {
-        while (n < max && h->img_pos < h->img_count) {
+    if (!h->d) {
+        while (n < max && h->psnap < h->nsnap) {
+            DirectoryEntry *src = &h->snap[h->psnap++];
+            if (!(h->mode & (src->type == ENT_DIR ? DIRMODE_DIR : DIRMODE_FILE))) continue;
+            ents[n++] = *src;
+        }
+        while (n < max && h->img && h->img_pos < h->img_count) {
             const img_ent *c = &h->img->e[h->img_first + h->img_pos++];
             if (!(h->mode & (c->type ? DIRMODE_FILE : DIRMODE_DIR))) continue;
+            size_t l = c->nlen < sizeof ents[0].name ? c->nlen : sizeof ents[0].name - 1;
+            if (snap_has_name(h, h->img->names + c->name, l)) continue;
             DirectoryEntry *o = &ents[n++]; memset(o, 0, sizeof *o);
-            size_t l = c->nlen < sizeof o->name ? c->nlen : sizeof o->name - 1;
             memcpy(o->name, h->img->names + c->name, l);
             o->type = c->type ? ENT_FILE : ENT_DIR; o->size = c->type ? (int64_t)c->b : 0;
         }
         *count = n; return RES_OK;
     }
-    if (h->snap) { while (n < max && h->psnap < h->nsnap) { DirectoryEntry *src = &h->snap[h->psnap++]; if (!(h->mode & (src->type == ENT_DIR ? DIRMODE_DIR : DIRMODE_FILE))) continue; ents[n++] = *src; } *count = n; return RES_OK; }
     int dfd = dirfd(h->d);
     while (n < max && (e = readdir(h->d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
@@ -1912,7 +2047,7 @@ HLE_FORCE("_ZN2nn2fs13ReadDirectoryEPlPNS0_14DirectoryEntryENS0_15DirectoryHandl
 }
 HLE_FORCE("_ZN2nn2fs14CloseDirectoryENS0_15DirectoryHandleE", "fsp-srv → closedir(3)", void, h_fs_CloseDirectory, uint64_t hh) { dm_thread_service_request();
     if (!hh) return;   // the game also closes after a failed open (handle 0): nothing to do in the original either
-    dirh_t *h = (dirh_t *)hh; if (h->d) closedir(h->d); if (h->od) closedir(h->od); free(h->snap); free(h);
+    dirh_t *h = (dirh_t *)hh; if (h->d) closedir(h->d); if (h->od) closedir(h->od); free(h->snap_sorted); free(h->snap); free(h);
 }
 
 // ---------- Overloads from newer SDKs (SDK 16: MountRom without a cache, ReadFile without the bytes-read output / with read options, directory entry count) ----------
@@ -1931,13 +2066,30 @@ HLE_FORCE("_ZN2nn2fs8ReadFileENS0_10FileHandleElPvmRKNS0_10ReadOptionE", "fsp-sr
           uint64_t h, int64_t off, void *buf, size_t sz, const void *opt) { (void)opt; return h_fs_ReadFileExact(h, off, buf, sz); }
 HLE_FORCE("_ZN2nn2fs22GetDirectoryEntryCountEPlNS0_15DirectoryHandleE", "fsp-srv; directory entry count (filtered by the mode given at open, read position untouched)", Result, h_fs_DirCount, int64_t *out, uint64_t hh) { dm_thread_service_request();
     PATH_LOCK(); dirh_t *h = (dirh_t *)hh; int64_t n = 0;
-    if (h->img) {
+    if (!h->d) {
         int want = h->mode & (DIRMODE_DIR | DIRMODE_FILE);
-        if (want == (DIRMODE_DIR | DIRMODE_FILE)) n = (int64_t)h->img_count;
-        else if (want) for (uint64_t i = 0; i < h->img_count; i++) if (want & (h->img->e[h->img_first + i].type ? DIRMODE_FILE : DIRMODE_DIR)) n++;
+        if (want) {
+            for (int64_t i = 0; i < h->nsnap; i++)
+                if (want & (h->snap[i].type == ENT_DIR ? DIRMODE_DIR : DIRMODE_FILE)) n++;
+            if (h->img) {
+                if (want == (DIRMODE_DIR | DIRMODE_FILE)) {
+                    int64_t dup = 0;
+                    for (int64_t i = 0; i < h->nsnap; i++)
+                        dup += img_dir_has_name(h->img, h->img_first, h->img_count, h->snap[i].name);
+                    n += (int64_t)h->img_count - dup;
+                } else {
+                    for (uint64_t i = 0; i < h->img_count; i++) {
+                        const img_ent *c = &h->img->e[h->img_first + i];
+                        if (!(want & (c->type ? DIRMODE_FILE : DIRMODE_DIR))) continue;
+                        size_t l = c->nlen < sizeof((DirectoryEntry *)0)->name ? c->nlen : sizeof((DirectoryEntry *)0)->name - 1;
+                        if (snap_has_name(h, h->img->names + c->name, l)) continue;
+                        n++;
+                    }
+                }
+            }
+        }
         *out = n; return RES_OK;
     }
-    if (h->snap) { for (int64_t i = 0; i < h->nsnap; i++) if (h->mode & (h->snap[i].type == ENT_DIR ? DIRMODE_DIR : DIRMODE_FILE)) n++; *out = n; return RES_OK; }
     DIR *d = opendir(h->path); if (!d) return err_res("opendir", h->path);
     struct dirent *e;
     while ((e = readdir(d))) {
@@ -1956,48 +2108,336 @@ HLE_FORCE("_ZN2nn2fs26SetPriorityOnCurrentThreadENS0_8PriorityE", "fsp-srv; file
 HLE_FORCE("_ZN2nn2fs6detail18IsEnabledAccessLogEj", "fsp-srv; access log always off (returns bool)", unsigned, h_fs_AccessLogMask, unsigned mask) { (void)mask; return 0; }
 HLE_FORCE("_ZN2nn2fs6detail18IsEnabledAccessLogEv", "fsp-srv; access log always off (returns bool)", unsigned, h_fs_AccessLog, void) { return 0; }
 
-// ---------- bcat: the delivery cache, data the publisher's server delivers to the console (nn::bcat). The host has no delivery: the cache is a host folder the user fills,
-// DM_BCAT_DIR (default <DM_ROOT>/bcat/<program ID>), holding <directory>/<file> as the game names them. With the folder a sync reports done and the files are read from it;
-// without it mounting fails ("nothing delivered", as before: Super Mario Odyssey skips its news) and a sync ends in bcat's "internet request denied" (2122-0008), the result
-// the SDK's own code gave on this host. The Duskbloods Network Test reads its parameter file from there (Regulation/regulation_nt_1_0.bin) and does not start an online
-// session without it ("Failed to retrieve latest calibrations") ----------
-#define BCAT_MOUNT "dmbcat"
-#define RES_BCAT_DENIED 0x107Au   // bcat module 122, description 8
-static const char *bcat_dir(char *b, size_t n) {
-    const char *v = getenv("DM_BCAT_DIR");
-    if (v && *v) return v;
-    snprintf(b, n, "%s%s/bcat/%016llX", getenv("DM_ROOT") ?: getenv("HOME"), getenv("DM_ROOT") ? "" : "/dm-work", (unsigned long long)DM_GAME_PROGRAM_ID); return b;
+// BCAT is a title's read-only delivery cache. The guest uses fixed-size directory and file names
+// and sees the imported payloads, independent of its account and device saves.
+#define BCAT_NAME_SIZE 32
+#define RES_BCAT_DENIED 0x107Au      // 2122-0008: internet request denied
+typedef struct { char name[BCAT_NAME_SIZE]; int64_t size; uint8_t digest[16]; } bcat_entry;
+_Static_assert(sizeof(bcat_entry) == 0x38, "BCAT directory entry ABI");
+
+static int bcat_root(void) {
+    const char *dir = getenv("DM_BCAT_DIR");
+    char path[PATH_MAX];
+    if (!dir || !*dir) {
+        const char *root = getenv("DM_ROOT"), *home = getenv("HOME");
+        if (!root && !home) return -1;
+        int n = snprintf(path, sizeof path, "%s%s/bcat/%016llX", root ? root : home,
+                         root ? "" : "/dm-work", (unsigned long long)DM_GAME_PROGRAM_ID);
+        if (n < 0 || (size_t)n >= sizeof path) return -1;
+        dir = path;
+    }
+    return open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 }
-static int bcat_have(void) { char b[1100]; struct stat st; return !stat(bcat_dir(b, sizeof b), &st) && S_ISDIR(st.st_mode); }
-HLE_FORCE("_ZN2nn4bcat25MountDeliveryCacheStorageEv", "mount the delivery cache → DM_BCAT_DIR (fails without the folder: nothing delivered)", Result, h_bcat_Mount, void) {
-    static atomic_int done; char b[1100];
-    if (!bcat_have()) return RES_FAIL;
-    if (atomic_exchange(&done, 1)) return RES_OK;
-    LOG("bcat: delivery cache → %s", bcat_dir(b, sizeof b));
-    return mount(BCAT_MOUNT, bcat_dir(b, sizeof b), 1);
+
+static int bcat_component(const char *name, size_t len, int directory) {
+    if (!len || len >= BCAT_NAME_SIZE || name[len - 1] == '.') return 0;
+    for (size_t i = 0; i < len; i++) {
+        char c = name[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '_' || c == '-' || (!directory && c == '.')) continue;
+        return 0;
+    }
+    return 1;
 }
-HLE_FORCE("_ZN2nn4bcat27UnmountDeliveryCacheStorageEv", "unmount the delivery cache (the host keeps its mount)", void, h_bcat_Unmount, void) {}
-// A sync: nothing to fetch, done at once. DeliveryCacheProgress is the SDK's object; the host keeps nothing in it
-HLE_FORCE("_ZN2nn4bcat24RequestSyncDeliveryCacheEPNS0_21DeliveryCacheProgressE", "delivery cache sync: done at once (the cache is DM_BCAT_DIR)", Result, h_bcat_Sync, void *progress) {
-    (void)progress; LOG("bcat: RequestSyncDeliveryCache: %s", bcat_have() ? "the delivery cache folder is there, done" : "no delivery cache folder, internet request denied"); return RES_OK; }
-HLE_FORCE("_ZN2nn4bcat21DeliveryCacheProgressC1Ev", "delivery cache progress (host: no state)", void, h_bcat_ProgCtor, void *self) { (void)self; }
-HLE_FORCE("_ZN2nn4bcat21DeliveryCacheProgressD1Ev", "delivery cache progress (host: no state)", void, h_bcat_ProgDtor, void *self) { (void)self; }
-HLE_FORCE("_ZN2nn4bcat21DeliveryCacheProgress6UpdateEv", "delivery cache progress (host: no state)", void, h_bcat_ProgUpdate, void *self) { (void)self; }
-HLE_FORCE("_ZNK2nn4bcat21DeliveryCacheProgress9GetStatusEv", "delivery cache progress: done (DeliveryCacheProgressStatus_Done)", int, h_bcat_ProgStatus, const void *self) { (void)self; return 9; }
-HLE_FORCE("_ZNK2nn4bcat21DeliveryCacheProgress9GetResultEv", "delivery cache progress: success with a delivery cache folder, else internet request denied", Result, h_bcat_ProgResult, const void *self) {
-    (void)self; return bcat_have() ? RES_OK : RES_BCAT_DENIED; }
-// DeliveryCacheFile: the host keeps the open file's handle in the object's first 8 bytes (the SDK's own members are not used: every method is taken over)
-HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFileC1Ev", "delivery cache file (host: its handle in the object)", void, h_bcat_FileCtor, uint64_t *self) { *self = 0; }
-HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFileD1Ev", "delivery cache file: closes an open file", void, h_bcat_FileDtor, uint64_t *self) { if (*self) { h_fs_CloseFile(*self); *self = 0; } }
-HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile4OpenEPKc", "delivery cache file <directory>/<file> → DM_BCAT_DIR", Result, h_bcat_FileOpen, uint64_t *self, const char *path) {
-    char p[1100]; uint64_t h = 0;
-    if (!path || strstr(path, "..")) return RES_PATH_NOT_FOUND;
-    snprintf(p, sizeof p, BCAT_MOUNT ":/%s", path);
-    Result r = h_fs_OpenFile(&h, p, MODE_READ);
-    LOG("bcat: DeliveryCacheFile::Open(%s) → %#x", path, r);
-    if (r == RES_OK) *self = h;
-    return r;
+
+static int bcat_open_dir(const char *name, size_t len) {
+    if (!bcat_component(name, len, 1)) return -1;
+    int root = bcat_root();
+    if (root < 0) return -1;
+    char part[BCAT_NAME_SIZE] = {0};
+    memcpy(part, name, len);
+    int fd = openat(root, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    close(root);
+    return fd;
 }
-HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile4ReadEPmlPvm", "delivery cache file read", Result, h_bcat_FileRead, uint64_t *self, size_t *out, int64_t off, void *buf, size_t sz) { return h_fs_ReadFile(out, *self, off, buf, sz); }
-HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile7GetSizeEv", "delivery cache file size", int64_t, h_bcat_FileSize, uint64_t *self) { int64_t n = 0; return h_fs_GetFileSize(&n, *self) == RES_OK ? n : 0; }
-HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile5CloseEv", "delivery cache file close", void, h_bcat_FileClose, uint64_t *self) { if (*self) { h_fs_CloseFile(*self); *self = 0; } }
+
+// BCAT uses the MD5 of the payload for its directory entries.
+static void bcat_md5_block(uint32_t hash[4], const uint8_t block[64]) {
+    static const uint32_t k[64] = {
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+    };
+    static const unsigned shifts[4][4] = {{7, 12, 17, 22}, {5, 9, 14, 20}, {4, 11, 16, 23}, {6, 10, 15, 21}};
+    uint32_t words[16];
+    memcpy(words, block, sizeof words);   // the host targets are little-endian
+    uint32_t a = hash[0], b = hash[1], c = hash[2], d = hash[3];
+    for (unsigned i = 0; i < 64; i++) {
+        uint32_t f;
+        unsigned j;
+        switch (i / 16) {
+        case 0: f = (b & c) | (~b & d); j = i; break;
+        case 1: f = (d & b) | (~d & c); j = 5 * i + 1; break;
+        case 2: f = b ^ c ^ d; j = 3 * i + 5; break;
+        default: f = c ^ (b | ~d); j = 7 * i; break;
+        }
+        uint32_t x = a + f + k[i] + words[j % 16];
+        unsigned s = shifts[i / 16][i % 4];
+        a = d; d = c; c = b; b += (x << s) | (x >> (32 - s));
+    }
+    hash[0] += a; hash[1] += b; hash[2] += c; hash[3] += d;
+}
+
+static int bcat_md5(int fd, uint8_t digest[16]) {
+    uint32_t hash[4] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476};
+    uint8_t buf[4096];
+    off_t off = 0;
+    size_t tail = 0;
+    for (;;) {
+        ssize_t n = pread(fd, buf + tail, sizeof buf - tail, off);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return -1;
+        if (!n) break;
+        off += n;
+        size_t used = tail + (size_t)n, full = used & ~(size_t)63;
+        for (size_t i = 0; i < full; i += 64) bcat_md5_block(hash, buf + i);
+        tail = used - full;
+        memmove(buf, buf + full, tail);
+    }
+    size_t padded = tail < 56 ? 64 : 128;
+    memset(buf + tail, 0, padded - tail);
+    buf[tail] = 0x80;
+    uint64_t bits = (uint64_t)off * 8;
+    memcpy(buf + padded - 8, &bits, 8);
+    for (size_t i = 0; i < padded; i += 64) bcat_md5_block(hash, buf + i);
+    memcpy(digest, hash, 16);
+    return 0;
+}
+
+HLE_FORCE("_ZN2nn4bcat10InitializeEv", "initialize local BCAT storage", void, h_bcat_Init, void) {}
+HLE_FORCE("_ZN2nn4bcat25MountDeliveryCacheStorageEv", "open the title's local delivery cache", Result, h_bcat_Mount, void) {
+    int fd = bcat_root();
+    if (fd < 0) return RES_FAIL;
+    close(fd);
+    return RES_OK;
+}
+HLE_FORCE("_ZN2nn4bcat27UnmountDeliveryCacheStorageEv", "release the local delivery cache", void, h_bcat_Unmount, void) {}
+HLE_FORCE("_ZN2nn4bcat21DeliveryCacheProgressC1Ev", "initialize BCAT sync progress", void, h_bcat_ProgCtor, Result *self) {
+    *self = RES_BCAT_DENIED;
+}
+HLE_FORCE("_ZN2nn4bcat21DeliveryCacheProgressD1Ev", "release BCAT sync progress", void, h_bcat_ProgDtor, Result *self) { (void)self; }
+HLE_FORCE("_ZN2nn4bcat24RequestSyncDeliveryCacheEPNS0_21DeliveryCacheProgressE", "resolve BCAT sync from the local cache", Result, h_bcat_Sync, Result *progress) {
+    *progress = h_bcat_Mount() == RES_OK ? RES_OK : RES_BCAT_DENIED;
+    return RES_OK;
+}
+HLE_FORCE("_ZN2nn4bcat24RequestSyncDeliveryCacheEPNS0_21DeliveryCacheProgressEPKc", "resolve BCAT directory sync from the local cache",
+          Result, h_bcat_SyncDir, Result *progress, const char *name) {
+    int fd = name ? bcat_open_dir(name, strnlen(name, BCAT_NAME_SIZE)) : -1;
+    *progress = fd < 0 ? RES_BCAT_DENIED : RES_OK;
+    if (fd >= 0) close(fd);
+    return RES_OK;
+}
+HLE_FORCE("_ZN2nn4bcat21DeliveryCacheProgress6UpdateEv", "local BCAT sync completes when requested", void, h_bcat_ProgUpdate, void *self) { (void)self; }
+HLE_FORCE("_ZNK2nn4bcat21DeliveryCacheProgress9GetStatusEv", "local BCAT sync status: Done", int, h_bcat_ProgStatus, const void *self) { (void)self; return 9; }
+HLE_FORCE("_ZNK2nn4bcat21DeliveryCacheProgress9GetResultEv", "local BCAT sync result", Result, h_bcat_ProgResult, const Result *self) { return *self; }
+HLE_FORCE("_ZNK2nn4bcat21DeliveryCacheProgress13GetWholeTotalEv", "bytes to download for local BCAT sync", int64_t, h_bcat_ProgTotal, const void *self) {
+    (void)self;
+    return 0;
+}
+HLE_FORCE("_ZNK2nn4bcat21DeliveryCacheProgress18GetWholeDownloadedEv", "bytes downloaded by local BCAT sync", int64_t, h_bcat_ProgDownloaded, const void *self) {
+    return h_bcat_ProgTotal(self);
+}
+
+HLE_FORCE("_ZN2nn4bcat31EnumerateDeliveryCacheDirectoryEPiPNS0_13DirectoryNameEi", "list the title's delivery directories",
+          Result, h_bcat_Enumerate, int *out, char (*names)[BCAT_NAME_SIZE], int capacity) {
+    *out = 0;
+    int fd = bcat_root();
+    if (fd < 0) return RES_PATH_NOT_FOUND;
+    DIR *dir = fdopendir(fd);
+    if (!dir) { close(fd); return RES_FAIL; }
+    struct dirent *e;
+    while (*out < capacity && (e = readdir(dir))) {
+        size_t n = strlen(e->d_name);
+        struct stat st;
+        if (!bcat_component(e->d_name, n, 1) ||
+            fstatat(fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) || !S_ISDIR(st.st_mode)) continue;
+        memset(names[*out], 0, BCAT_NAME_SIZE);
+        memcpy(names[(*out)++], e->d_name, n);
+    }
+    closedir(dir);
+    return RES_OK;
+}
+
+HLE_FORCE("_ZN2nn4bcat22DeliveryCacheDirectoryC1Ev", "initialize a local delivery directory", void, h_bcat_DirCtor, DIR **self) { *self = NULL; }
+HLE_FORCE("_ZN2nn4bcat22DeliveryCacheDirectory5CloseEv", "close a local delivery directory", void, h_bcat_DirClose, DIR **self) {
+    if (*self) { closedir(*self); *self = NULL; }
+}
+HLE_FORCE("_ZN2nn4bcat22DeliveryCacheDirectoryD1Ev", "release a local delivery directory", void, h_bcat_DirDtor, DIR **self) { h_bcat_DirClose(self); }
+HLE_FORCE("_ZN2nn4bcat22DeliveryCacheDirectory4OpenEPKc", "open a local delivery directory", Result, h_bcat_DirOpen, DIR **self, const char *name) {
+    int fd = name ? bcat_open_dir(name, strnlen(name, BCAT_NAME_SIZE)) : -1;
+    if (fd < 0) return RES_PATH_NOT_FOUND;
+    DIR *dir = fdopendir(fd);
+    if (!dir) { close(fd); return RES_FAIL; }
+    h_bcat_DirClose(self);
+    *self = dir;
+    return RES_OK;
+}
+HLE_FORCE("_ZN2nn4bcat22DeliveryCacheDirectory4OpenERKNS0_13DirectoryNameE", "open a local delivery directory by name",
+          Result, h_bcat_DirOpenName, DIR **self, const char *name) { return h_bcat_DirOpen(self, name); }
+HLE_FORCE("_ZN2nn4bcat22DeliveryCacheDirectory4ReadEPiPNS0_27DeliveryCacheDirectoryEntryEi", "read delivery file names, sizes and digests",
+          Result, h_bcat_DirRead, DIR **self, int *out, bcat_entry *entries, int capacity) {
+    *out = 0;
+    if (!*self) return RES_FAIL;
+    struct dirent *e;
+    while (*out < capacity && (e = readdir(*self))) {
+        size_t n = strlen(e->d_name);
+        if (!bcat_component(e->d_name, n, 0) || e->d_name[0] == '.') continue;
+        int fd = openat(dirfd(*self), e->d_name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        if (fd < 0) continue;
+        struct stat st;
+        bcat_entry entry = {0};
+        int valid = !fstat(fd, &st) && S_ISREG(st.st_mode) && !bcat_md5(fd, entry.digest);
+        close(fd);
+        if (!valid) continue;
+        memcpy(entry.name, e->d_name, n);
+        entry.size = st.st_size;
+        entries[(*out)++] = entry;
+    }
+    return RES_OK;
+}
+
+HLE_FORCE("_ZN2nn4bcat22DeliveryCacheDirectory8GetCountEv", "count files in a delivery directory",
+          int, h_bcat_DirCount, DIR **self) {
+    if (!*self) return 0;
+    int fd = openat(dirfd(*self), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    DIR *dir = fdopendir(fd);
+    if (!dir) { close(fd); return 0; }
+    int count = 0;
+    struct dirent *e;
+    while ((e = readdir(dir))) {
+        struct stat st;
+        if (e->d_name[0] != '.' && bcat_component(e->d_name, strlen(e->d_name), 0) &&
+            !fstatat(fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode)) count++;
+    }
+    closedir(dir);
+    return count;
+}
+
+HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFileC1Ev", "initialize a local delivery file", void, h_bcat_FileCtor, int *self) { *self = -1; }
+HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile5CloseEv", "close a local delivery file", void, h_bcat_FileClose, int *self) {
+    if (*self >= 0) { close(*self); *self = -1; }
+}
+HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFileD1Ev", "release a local delivery file", void, h_bcat_FileDtor, int *self) { h_bcat_FileClose(self); }
+
+static Result bcat_open_file(int *self, const char *dir, size_t dir_len, const char *file) {
+    if (!bcat_component(file, strnlen(file, BCAT_NAME_SIZE), 0)) return RES_PATH_NOT_FOUND;
+    int root = bcat_open_dir(dir, dir_len);
+    if (root < 0) return RES_PATH_NOT_FOUND;
+    int fd = openat(root, file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    close(root);
+    if (fd < 0) return RES_PATH_NOT_FOUND;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode)) { close(fd); return RES_PATH_NOT_FOUND; }
+    h_bcat_FileClose(self);
+    *self = fd;
+    return RES_OK;
+}
+
+HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile4OpenEPKc", "open a read-only delivery file by path",
+          Result, h_bcat_FileOpen, int *self, const char *path) {
+    if (!path) return RES_PATH_NOT_FOUND;
+    if (*path == '/') path++;
+    const char *sep = strchr(path, '/');
+    Result ret = sep ? bcat_open_file(self, path, (size_t)(sep - path), sep + 1) : RES_PATH_NOT_FOUND;
+    NET_TRACE("bcat::FileOpen %.63s -> %#x", path, ret);
+    return ret;
+}
+HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile4OpenERKNS0_13DirectoryNameERKNS0_8FileNameE", "open a read-only delivery file by name",
+          Result, h_bcat_FileOpenName, int *self, const char *dir, const char *file) {
+    Result ret = bcat_open_file(self, dir, strnlen(dir, BCAT_NAME_SIZE), file);
+    NET_TRACE("bcat::FileOpen %.31s/%.31s -> %#x", dir, file, ret);
+    return ret;
+}
+HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile7GetSizeEv", "size of a delivery file", int64_t, h_bcat_FileSize, int *self) {
+    struct stat st;
+    return fstat(*self, &st) ? 0 : st.st_size;
+}
+HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile4ReadEPmlPvm", "read bytes from a delivery file", Result, h_bcat_FileRead,
+          int *self, size_t *out, int64_t off, void *buf, size_t size) {
+    *out = 0;
+    ssize_t n;
+    do { n = pread(*self, buf, size, off); } while (n < 0 && errno == EINTR);
+    if (n < 0) return RES_FAIL;
+    *out = (size_t)n;
+    return RES_OK;
+}
+typedef struct { uint8_t bytes[16]; } bcat_digest;
+HLE_FORCE("_ZN2nn4bcat17DeliveryCacheFile9GetDigestEv", "MD5 digest of a delivery file", bcat_digest, h_bcat_FileDigest, int *self) {
+    bcat_digest digest = {0};
+    bcat_md5(*self, digest.bytes);
+    return digest;
+}
+
+#if PLAT_ANDROID
+static int g_bcat_local_gifts;
+static const char *g_bcat_online_host;
+int dm_bcat_local_gifts(void) { return g_bcat_local_gifts; }
+const char *dm_bcat_online_host(void) { return g_bcat_online_host; }
+
+static int bcat_has_bundle(const char *directory, const char *file, int record_size) {
+    if (!strcmp(file, "*")) {
+        DIR *dir = NULL;
+        if (h_bcat_DirOpen(&dir, directory) != RES_OK) return 0;
+        struct dirent *e;
+        int count = 0, valid = 0;
+        while ((e = readdir(dir))) {
+            struct stat st;
+            if (e->d_name[0] == '.' || !bcat_component(e->d_name, strlen(e->d_name), 0) ||
+                fstatat(dirfd(dir), e->d_name, &st, AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode)) continue;
+            count++;
+            valid = st.st_size == record_size;
+        }
+        h_bcat_DirClose(&dir);
+        return count == 1 && valid;
+    }
+    int fd = -1;
+    if (bcat_open_file(&fd, directory, strlen(directory), file) != RES_OK) return 0;
+    int64_t size = h_bcat_FileSize(&fd);
+    h_bcat_FileClose(&fd);
+    return size > 0 && size % record_size == 0;
+}
+
+void dm_bcat_prepare_local_gifts(module_t *m) {
+    if (m->nro || strcmp(m->name, "main")) return;
+#ifdef DM_GAME_LOCAL_BCAT
+    static const struct {
+        const char *build, *directory, *file;
+        int record_size;
+        const char *host;
+    } deliveries[] = DM_GAME_LOCAL_BCAT;
+    for (size_t i = 0; i < sizeof deliveries / sizeof deliveries[0]; i++) {
+        if (strcmp(m->build_id, deliveries[i].build) ||
+            !bcat_has_bundle(deliveries[i].directory, deliveries[i].file, deliveries[i].record_size)) continue;
+        g_bcat_local_gifts = 1;
+        g_bcat_online_host = deliveries[i].host;
+        LOG("BCAT: local delivery cache is available");
+        return;
+    }
+#endif
+
+    // Z-A 2.0.2's Mystery Gift request list reaches the publisher login before BCAT.
+    // With local gift data, set the login's state to complete and take its existing
+    // success callback. The account and clock shims below that path use host data.
+    const size_t offset = 0x191f2c4;
+    static const uint32_t expected[] = {0xb9405268, 0x71000d1f, 0x54000a00};
+    static const uint32_t completed[] = {0x52800048, 0xb9005268, 0x14000034};
+    if (DM_GAME_PROGRAM_ID != 0x0100F43008C44000ull ||
+        strcmp(m->build_id, "b1f12fd919eae86ab8a978317677e64b") ||
+        m->text_end < offset + sizeof expected || !bcat_has_bundle("normal", "distribution_internet", 0x2c8)) return;
+    uint8_t *code = m->base + offset;
+    if (memcmp(code, expected, sizeof expected)) {
+        LOG("[RED] BCAT: Z-A Mystery Gift login instructions differ from the registered build");
+        return;
+    }
+    memcpy(code, completed, sizeof completed);
+    __builtin___clear_cache((char *)code, (char *)code + sizeof completed);
+    g_bcat_local_gifts = 1;
+    LOG("BCAT: local Mystery Gift is available");
+}
+#endif

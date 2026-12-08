@@ -2284,6 +2284,92 @@ uint32_t *vka_spv_no_int64(const uint32_t *w, size_t nw, size_t *out_nw, int *ch
     if (!good) { free(o.w); snprintf(err, errn, "out of memory"); return NULL; }
     *changed = 1; *out_nw = o.n; return o.w;
 }
+// NVN's indexed texture handles can differ across lanes. Mark the resource operands, including an OpImage or a sampled image
+// made from them, so the Vulkan compiler keeps that distinction. Constant and provably uniform indices need no decoration.
+uint32_t *vka_spv_sampled_nonuniform(const uint32_t *w, size_t nw, uint64_t binding_bits, size_t *out_nw) {
+    enum { OpExtension = 10, OpCapability = 17, CapShaderNonUniform = 5301, CapSampledNonUniform = 5307, DecNonUniform = 5300 };
+    enum { Set0 = 1, Binding = 2, Constant = 4, Array = 8, Varying = 16, Decorated = 32, UniformPtr = 64, UniformValue = 128, UniformBlock = 256 };
+    enum { SCUniform = 2, SCPushConstant = 9, DecBlock = 2, OpCompositeExtract = 81,
+           OpIAdd = 128, OpISub = 130, OpIMul = 132, OpShiftRightLogical = 194, OpBitwiseAnd = 199 };
+    *out_nw = 0;
+    if (!binding_bits || nw < 5 || w[0] != 0x07230203 || w[3] > nw * 4) return NULL;
+    uint32_t bound = w[3];
+    uint16_t *ids = calloc(bound, sizeof *ids);
+    if (!ids) return NULL;
+    vec_t out = {0};
+    size_t after_caps = 5, first_annotation = nw;
+    int shader_cap = 0, sampled_cap = 0, extension = 0, changed = 0;
+    const char ext[] = "SPV_EXT_descriptor_indexing";
+    for (size_t i = 5; i < nw;) {
+        unsigned op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || len > nw - i) goto done;
+        const uint32_t *x = w + i;
+        if (op == OpCapability && len == 2) {
+            after_caps = i + len;
+            shader_cap |= x[1] == CapShaderNonUniform;
+            sampled_cap |= x[1] == CapSampledNonUniform;
+        } else if (op == OpExtension && (len - 1) * 4 >= sizeof ext && !memcmp(x + 1, ext, sizeof ext)) {
+            extension = 1;
+        } else if (op == OpDecorate || op == OpMemberDecorate) {
+            if (first_annotation == nw) first_annotation = i;
+            if (op == OpDecorate && len >= 3 && x[1] < bound) {
+                if (x[2] == DecNonUniform) ids[x[1]] |= Decorated;
+                if (x[2] == DecBlock) ids[x[1]] |= UniformBlock;
+                if (len == 4 && x[2] == DecDescriptorSet && x[3] == 0) ids[x[1]] |= Set0;
+                if (len == 4 && x[2] == DecBinding && x[3] < 64 && (binding_bits >> x[3] & 1)) ids[x[1]] |= Binding;
+            }
+        } else if ((op == OpConstant || op == OpConstantNull || op == OpSpecConstant) && len >= 3 && x[2] < bound) {
+            ids[x[2]] |= Constant;
+        } else if (op == OpTypePointer && len == 4 && x[1] < bound && x[3] < bound) {
+            // Uniform with BufferBlock is legacy storage-buffer syntax and can be written.
+            if (x[2] == SCUniform && (ids[x[3]] & UniformBlock)) ids[x[1]] |= UniformPtr;
+        } else if (op == OpVariable && len >= 4 && x[2] < bound) {
+            if (x[3] == SCPushConstant || (x[3] == SCUniform && x[1] < bound && (ids[x[1]] & UniformPtr))) ids[x[2]] |= UniformPtr;
+            if (x[3] == 0 && (ids[x[2]] & (Set0 | Binding)) == (Set0 | Binding)) ids[x[2]] |= Array;
+        } else if (len >= 4 && x[2] < bound && x[3] < bound) {
+            if (op == OpAccessChain || op == OpInBoundsAccessChain) {
+                if (len == 5 && (ids[x[3]] & Array) && x[4] < bound && !(ids[x[4]] & (Constant | UniformValue)))
+                    ids[x[2]] |= Varying;
+                if (ids[x[3]] & UniformPtr) {
+                    unsigned index = 4;
+                    while (index < len && x[index] < bound && (ids[x[index]] & (Constant | UniformValue))) index++;
+                    if (index == len) ids[x[2]] |= UniformPtr;
+                }
+            } else if ((op == OpLoad || op == OpImage || op == OpCopyObject || op == OpSampledImage) &&
+                     ((ids[x[3]] & Varying) || (op == OpSampledImage && len == 5 && x[4] < bound && (ids[x[4]] & Varying)))) ids[x[2]] |= Varying;
+            if (op == OpLoad && (ids[x[3]] & UniformPtr)) ids[x[2]] |= UniformValue;
+            if (op == OpCopyObject) ids[x[2]] |= ids[x[3]] & (Constant | UniformPtr | UniformValue);
+            if ((op == OpBitcast || op == OpCompositeExtract) && (ids[x[3]] & (Constant | UniformValue))) ids[x[2]] |= UniformValue;
+            if (len == 5 && (op == OpIAdd || op == OpISub || op == OpIMul ||
+                             (op >= OpShiftRightLogical && op <= OpBitwiseAnd)) &&
+                x[4] < bound && (ids[x[3]] & (Constant | UniformValue)) && (ids[x[4]] & (Constant | UniformValue)))
+                ids[x[2]] |= UniformValue;
+            if ((ids[x[2]] & (Varying | Decorated)) == Varying) changed = 1;
+        }
+        i += len;
+    }
+    if (!changed || first_annotation == nw || !put_n(&out, w, after_caps)) goto done;
+    if (!shader_cap && (!put(&out, 2u << 16 | OpCapability) || !put(&out, CapShaderNonUniform))) goto done;
+    if (!sampled_cap && (!put(&out, 2u << 16 | OpCapability) || !put(&out, CapSampledNonUniform))) goto done;
+    if (!extension && w[1] < 0x00010500) {
+        uint32_t x[1 + (sizeof ext + 3) / 4] = {0};
+        x[0] = (uint32_t)(sizeof x / 4) << 16 | OpExtension;
+        memcpy(x + 1, ext, sizeof ext);
+        if (!put_n(&out, x, sizeof x / 4)) goto done;
+    }
+    if (!put_n(&out, w + after_caps, first_annotation - after_caps)) goto done;
+    for (uint32_t id = 1; id < bound; ++id) if ((ids[id] & (Varying | Decorated)) == Varying) {
+        uint32_t x[] = {3u << 16 | OpDecorate, id, DecNonUniform};
+        if (!put_n(&out, x, 3)) goto done;
+    }
+    if (!put_n(&out, w + first_annotation, nw - first_annotation)) goto done;
+    *out_nw = out.n;
+done:
+    free(ids);
+    if (!*out_nw) { free(out.w); return NULL; }
+    return out.w;
+}
+
 int vka_spv_declares_int64(const uint32_t *w, size_t nw) {   // 1 = OpCapability Int64
     if (nw < 5 || w[0] != 0x07230203) return 0;
     for (size_t i = 5; i < nw;) { uint32_t op = w[i] & 0xffff, len = w[i] >> 16; if (!len) return 0; if (op == 17 && len >= 2 && w[i + 1] == 11) return 1; if (op == 54) return 0; i += len; }   // (capabilities come first; stops at the first function)
@@ -3012,4 +3098,290 @@ uint32_t *vka_spv_deriv_native(const uint32_t *w, size_t nw, size_t *out_nw, uin
     free(def); free(occ); free(sv); free(sb); free(cr); free(fl); free(c); return o.w;
 none:
     free(def); free(occ); free(sv); free(sb); free(cr); free(fl); free(c); free(o.w); return NULL;
+}
+
+// vka_spv_quad_shuffle: a pixel shader's subgroup shuffles within its own quad, read through quad operations. Maxwell takes a pixel shader's derivatives by exchanging values
+// within the 2x2 quad (SHFL.BFLY by 1 and 2), which the translator emits as OpGroupNonUniformShuffle at index lane ^ 1 / lane ^ 2. Vulkan has helper invocations (the
+// quad's pixels outside the primitive) take part in quad operations, not in the other subgroup operations: Turnip leaves them out of a shuffle, so a pixel whose partner is
+// a helper read an undefined value, one pixel in each quad along every triangle edge (Orbitals: white dots on its pipes' base colour, "the polygons showing"). Each scalar
+// shuffle whose index lies in the reader's quad ((index ^ lane) < 4) takes the value of OpGroupNonUniformQuadBroadcast at quad index index & 3 (a quad's index is its
+// lane & 3: Vulkan's quad layout); any other index keeps the shuffle. Needs the module's SubgroupLocalInvocationId input (the translator's shuffle helper loads it); without
+// it, or without a scalar 32-bit shuffle, NULL with *changed 0 and err empty
+enum { QS_Capability = 17, QS_BitwiseXor = 198, QS_BitwiseAnd = 199, QS_QuadBroadcast = 365, QS_CapQuad = 68 };
+uint32_t *vka_spv_quad_shuffle(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn) {
+#define FAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
+    uint8_t *scalar = NULL; vec_t o = {0}; *changed = 0; err[0] = 0;
+    if (nw < 5 || w[0] != 0x07230203) { snprintf(err, errn, "not SPIR-V"); return NULL; }
+    uint32_t bound = w[3], nb = bound;
+    if (!(scalar = calloc(bound, 1))) { snprintf(err, errn, "out of memory"); return NULL; }
+    uint32_t lane_bi = 0, lane_var = 0, lane_ptr = 0, lane_t = 0, t_u32 = 0, t_bool = 0; size_t first_fn = nw, after_caps = 5; int quad_cap = 0, any = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > nw) FAIL("bad instruction at word %zu", i);
+        if (op == QS_Capability) { after_caps = i + len; quad_cap |= len >= 2 && w[i + 1] == QS_CapQuad; }
+        else if (op == OpDecorate && len >= 4 && w[i + 2] == DecBuiltIn && w[i + 3] == BISubgroupLocalInvocationId) lane_bi = w[i + 1];
+        else if ((op == OpTypeInt || op == OpTypeFloat) && len >= 3 && w[i + 1] < bound && w[i + 2] == 32) { scalar[w[i + 1]] = 1; if (op == OpTypeInt && len >= 4 && !w[i + 3]) t_u32 = w[i + 1]; }
+        else if (op == OpTypeBool && len >= 2) t_bool = w[i + 1];
+        else if (op == OpVariable && len >= 4 && lane_bi && w[i + 2] == lane_bi) { lane_var = w[i + 2]; lane_ptr = w[i + 1]; }
+        else if (op == OpFunction && first_fn == nw) first_fn = i;
+        else if (op == OpGNUShuffle && len >= 6 && w[i + 1] < bound && scalar[w[i + 1]]) any = 1;
+        i += len;
+    }
+    for (size_t i = 5; i < first_fn && lane_ptr; i += w[i] >> 16) if ((w[i] & 0xffff) == OpTypePointer && (w[i] >> 16) >= 4 && w[i + 1] == lane_ptr) lane_t = w[i + 3];
+    if (!any || !lane_var || !lane_t || lane_t >= bound || !scalar[lane_t]) { free(scalar); return NULL; }   // nothing to do
+    uint32_t mk_bool = t_bool ? 0 : nb++, mk_u32 = t_u32 ? 0 : nb++; if (!t_bool) t_bool = mk_bool; if (!t_u32) t_u32 = mk_u32;
+    uint32_t c[4] = {nb, nb + 1, nb + 2, nb + 3}, cmask = nb + 4; nb += 5;   // uint 0..3, ~3
+    if (!put_n(&o, w, 5)) FAIL("out of memory");
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (i == after_caps && !quad_cap) { uint32_t x[2] = {2u << 16 | QS_Capability, QS_CapQuad}; if (!put_n(&o, x, 2)) FAIL("out of memory"); }
+        if (i == first_fn) {
+            if (mk_bool) { uint32_t x[2] = {2u << 16 | OpTypeBool, mk_bool}; if (!put_n(&o, x, 2)) FAIL("out of memory"); }
+            if (mk_u32) { uint32_t x[4] = {4u << 16 | OpTypeInt, mk_u32, 32, 0}; if (!put_n(&o, x, 4)) FAIL("out of memory"); }
+            for (int k = 0; k < 4; k++) { uint32_t x[4] = {4u << 16 | OpConstant, t_u32, c[k], (uint32_t)k}; if (!put_n(&o, x, 4)) FAIL("out of memory"); }
+            uint32_t x[4] = {4u << 16 | OpConstant, t_u32, cmask, ~3u}; if (!put_n(&o, x, 4)) FAIL("out of memory");
+        }
+        if (i > first_fn && op == OpGNUShuffle && len >= 6 && w[i + 1] < bound && scalar[w[i + 1]]) {
+            uint32_t rt = w[i + 1], r = w[i + 2], sc = w[i + 3], v = w[i + 4], ix = w[i + 5];
+            uint32_t l = nb++, x = nb++, hi = nb++, inq = nb++, q = nb++, b[4], e[4], s[4], sh = nb++;
+            for (int k = 0; k < 4; k++) { b[k] = nb++; e[k] = nb++; s[k] = nb++; }
+            uint32_t a[] = {4u << 16 | OpLoad, lane_t, l, lane_var, 5u << 16 | QS_BitwiseXor, t_u32, x, ix, l, 5u << 16 | QS_BitwiseAnd, t_u32, hi, x, cmask,
+                            5u << 16 | OpIEqual, t_bool, inq, hi, c[0], 5u << 16 | QS_BitwiseAnd, t_u32, q, ix, c[3]};
+            if (!put_n(&o, a, sizeof a / 4)) FAIL("out of memory");
+            for (int k = 0; k < 4; k++) { uint32_t y[6] = {6u << 16 | QS_QuadBroadcast, rt, b[k], sc, v, c[k]}; if (!put_n(&o, y, 6)) FAIL("out of memory"); }
+            s[0] = b[0];
+            for (int k = 1; k < 4; k++) { uint32_t y[11] = {5u << 16 | OpIEqual, t_bool, e[k], q, c[k], 6u << 16 | OpSelect, rt, s[k], e[k], b[k], s[k - 1]}; if (!put_n(&o, y, 11)) FAIL("out of memory"); }
+            uint32_t z[12] = {6u << 16 | OpGNUShuffle, rt, sh, sc, v, ix, 6u << 16 | OpSelect, rt, r, inq, s[3], sh};
+            if (!put_n(&o, z, 12)) FAIL("out of memory");
+            i += len; *changed = 1; continue;
+        }
+        if (!put_n(&o, w + i, len)) FAIL("out of memory");
+        i += len;
+    }
+    o.w[3] = nb;
+    free(scalar);
+    *out_nw = o.n; return o.w;
+fail:
+    free(scalar); free(o.w);
+    return NULL;
+#undef FAIL
+}
+
+// vka_spv_half_bcast: a shuffle that reads lane k of the reader's own 32-lane half, index (SubgroupLocalInvocationId & ~31) | k with a constant k < 32 (the translator's
+// form of a Maxwell warp shuffle of a constant lane, in a subgroup of 64 or 128), becomes OpGroupNonUniformBroadcast of the constant lanes k and 32 + k (and 64 + k,
+// 96 + k at 128) and an OpSelect on the reader's half. Turnip (ir3) has no shuffle instruction with a per-lane index: each such shuffle is a loop of rotates (Ocarina
+// of Time's foliage task and mesh forms have 32 each; ~1.86 ms a task dispatch), while a broadcast of a constant lane needs none. Same value for every active reader:
+// the broadcasts are not in a branch, and an inactive source lane is undefined in both forms. Only scalar results (int, float, bool) at exactly that index change, and
+// only when the module's SubgroupLocalInvocationId is one variable, a uint, and the index reads that variable (the selects load it again); every other shuffle is left
+// as it is, and a module with more than one such variable is left whole. sg_size must be the subgroup size the module runs at (vka_half_bcast_size): run at a larger one,
+// a reader in a slice past the ones the selects cover takes a lower slice's lane
+static uint32_t hb_unwrap_bitcast(const uint32_t *w, const uint32_t *def_off, uint32_t bound, uint32_t id) {
+    for (int d = 0; d < 8 && id < bound && def_off[id]; d++) {
+        size_t off = def_off[id];
+        if ((w[off] & 0xffff) != OpBitcast || (w[off] >> 16) < 4) break;
+        id = w[off + 3];
+    }
+    return id;
+}
+
+static int hb_const_u32(const uint32_t *w, const uint32_t *def_off, uint32_t bound, const uint8_t *is_i32, uint32_t id, uint32_t *val) {
+    if (id >= bound || !def_off[id]) return 0;
+    size_t off = def_off[id];
+    if ((w[off] & 0xffff) != OpConstant || (w[off] >> 16) < 4) return 0;
+    uint32_t ty = w[off + 1];
+    if (ty >= bound || !is_i32[ty]) return 0;
+    *val = w[off + 3];
+    return 1;
+}
+
+static int hb_match_idx(const uint32_t *w, const uint32_t *def_off, uint32_t bound, const uint8_t *is_i32, uint32_t sgl_var, uint32_t idx_id, uint32_t *k_out) {
+    enum { OpBitwiseOr = 197, OpBitwiseAnd = 199 };
+    uint32_t id = hb_unwrap_bitcast(w, def_off, bound, idx_id);
+    if (id >= bound || !def_off[id]) return 0;
+    size_t off = def_off[id];
+    uint32_t op = w[off] & 0xffff, len = w[off] >> 16;
+    uint32_t k = 0;
+    if (op == OpBitwiseOr && len >= 5) {
+        uint32_t a = w[off + 3], b = w[off + 4], kv = 0, next = 0;
+        if (hb_const_u32(w, def_off, bound, is_i32, a, &kv) && kv < 32) { k = kv; next = b; }
+        else if (hb_const_u32(w, def_off, bound, is_i32, b, &kv) && kv < 32) { k = kv; next = a; }
+        else return 0;
+        id = hb_unwrap_bitcast(w, def_off, bound, next);
+        if (id >= bound || !def_off[id]) return 0;
+        off = def_off[id]; op = w[off] & 0xffff; len = w[off] >> 16;
+    }
+    if (op != OpBitwiseAnd || len < 5) return 0;
+    uint32_t a = w[off + 3], b = w[off + 4], mask = 0, lane_id = 0;
+    if (hb_const_u32(w, def_off, bound, is_i32, a, &mask) && mask == 0xffffffe0u) lane_id = b;
+    else if (hb_const_u32(w, def_off, bound, is_i32, b, &mask) && mask == 0xffffffe0u) lane_id = a;
+    else return 0;
+    lane_id = hb_unwrap_bitcast(w, def_off, bound, lane_id);
+    if (lane_id >= bound || !def_off[lane_id]) return 0;
+    size_t loff = def_off[lane_id];
+    if ((w[loff] & 0xffff) != OpLoad || (w[loff] >> 16) < 4) return 0;
+    if (w[loff + 3] != sgl_var) return 0;   // the variable the selects load again (vka_spv_half_bcast checked it is the only one, and a uint)
+    *k_out = k;
+    return 1;
+}
+
+uint32_t *vka_spv_half_bcast(const uint32_t *w, size_t nw, uint32_t sg_size, size_t *out_nw, int *rewritten, char *err, size_t errn) {
+#define FAIL(...) do { if (err && errn) snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
+    enum { OpCapability = 17, CapGNUBallot = 64, OpULessThan = 176, OpShiftRightLogical = 194, OpBitwiseAnd = 199, ScopeSubgroup = 3 };
+    if (rewritten) *rewritten = 0;
+    if (err && errn) err[0] = 0;
+    if (sg_size != 32 && sg_size != 64 && sg_size != 128) return NULL;
+    uint32_t *def_off = NULL; uint8_t *is_i32 = NULL, *bi_sgl = NULL; vec_t o = {0};
+    if (nw < 5 || w[0] != 0x07230203) FAIL("not SPIR-V");
+    uint32_t bound = w[3], nb = bound;
+    def_off = calloc(bound, sizeof(uint32_t));
+    is_i32 = calloc(bound, 1); bi_sgl = calloc(bound, 1);
+    if (!def_off || !is_i32 || !bi_sgl) FAIL("out of memory");
+
+    uint32_t t_u32 = 0, t_bool = 0, sgl_var = 0, sgl_ptr = 0, u32_c[128] = {0};
+    int has_ballot_cap = 0, n_sgl = 0;
+    size_t last_cap = 0, first_fn = nw;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > nw) FAIL("bad instruction at word %zu", i);
+        if (op == OpCapability && len >= 2) {
+            last_cap = i + len;
+            if (w[i + 1] == CapGNUBallot) has_ballot_cap = 1;
+        } else if (op == OpDecorate && len >= 4 && w[i + 2] == DecBuiltIn && w[i + 3] == BISubgroupLocalInvocationId && w[i + 1] < bound) {
+            bi_sgl[w[i + 1]] = 1;
+        } else if (op == OpTypeBool && len >= 2) {
+            t_bool = w[i + 1];
+        } else if (op == OpTypeInt && len >= 4 && w[i + 2] == 32 && w[i + 1] < bound) {
+            is_i32[w[i + 1]] = 1;
+            if (w[i + 3] == 0) t_u32 = w[i + 1];
+        } else if (op == OpFunction && first_fn == nw) {
+            first_fn = i;
+        }
+        // Record result-defining instructions for index/type/constant matching
+        if (op == OpTypeInt || op == OpTypeFloat || op == OpTypeBool || op == 32 /*OpTypePointer*/) {
+            if (len >= 2 && w[i + 1] < bound) def_off[w[i + 1]] = (uint32_t)i;
+        } else if (op == OpConstant || op == OpVariable || op == OpLoad || op == OpBitcast || op == 197 /*OpBitwiseOr*/ || op == OpBitwiseAnd) {
+            if (len >= 3 && w[i + 2] < bound) def_off[w[i + 2]] = (uint32_t)i;
+            if (op == OpVariable && len >= 4 && w[i + 2] < bound && bi_sgl[w[i + 2]]) { sgl_var = w[i + 2]; sgl_ptr = w[i + 1]; n_sgl++; }
+            if (op == OpConstant && len >= 4 && t_u32 && w[i + 1] == t_u32 && w[i + 3] < 128) u32_c[w[i + 3]] = w[i + 2];
+        }
+        i += len;
+    }
+
+    // More than one SubgroupLocalInvocationId variable (Vulkan allows one per entry point; a module of several is not the converter's): left whole (review 2026-12-05)
+    if (n_sgl != 1) sgl_var = 0;
+    // The new loads read the variable as uint: a module that declares SubgroupLocalInvocationId with another type (int) is left as it is (review 2026-12-05)
+    if (sgl_var && (sgl_ptr >= bound || !def_off[sgl_ptr] || (w[def_off[sgl_ptr]] & 0xffff) != 32 || w[def_off[sgl_ptr] + 3] != t_u32)) sgl_var = 0;
+    if (!sgl_var || !t_u32) { free(def_off); free(is_i32); free(bi_sgl); return NULL; }
+
+    int matches = 0;
+    uint8_t need_c[128] = {0};
+    for (size_t i = first_fn; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (op == OpGNUShuffle && len >= 6) {
+            uint32_t rt = w[i + 1], scope = w[i + 3], idx = w[i + 5], sv = 0, k = 0;
+            uint32_t rtop = (rt < bound && def_off[rt]) ? (w[def_off[rt]] & 0xffff) : 0;
+            if ((rtop == OpTypeInt || rtop == OpTypeFloat || rtop == OpTypeBool)
+                && hb_const_u32(w, def_off, bound, is_i32, scope, &sv) && sv == ScopeSubgroup
+                && hb_match_idx(w, def_off, bound, is_i32, sgl_var, idx, &k)) {
+                matches++;
+                need_c[k] = 1;
+                if (sg_size >= 64) { need_c[32 + k] = 1; need_c[32] = 1; }
+                if (sg_size == 128) { need_c[64 + k] = 1; need_c[96 + k] = 1; need_c[0] = 1; need_c[1] = 1; need_c[2] = 1; need_c[5] = 1; }
+            }
+        }
+        i += len;
+    }
+    if (!matches) { free(def_off); free(is_i32); free(bi_sgl); return NULL; }
+
+    uint32_t mk_bool = (sg_size > 32 && !t_bool) ? nb++ : 0;
+    if (mk_bool) t_bool = mk_bool;
+    uint32_t mk_c[128] = {0};
+    for (int c = 0; c < 128; c++) if (need_c[c] && !u32_c[c]) u32_c[c] = mk_c[c] = nb++;
+
+    if (!put_n(&o, w, 5)) FAIL("out of memory");
+    int nrw = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!has_ballot_cap && i == last_cap && last_cap >= 5) {
+            uint32_t cap[2] = {2u << 16 | OpCapability, CapGNUBallot};
+            if (!put_n(&o, cap, 2)) FAIL("out of memory");
+            has_ballot_cap = 1;
+        }
+        if (i == first_fn) {
+            if (mk_bool) { uint32_t x[2] = {2u << 16 | OpTypeBool, mk_bool}; if (!put_n(&o, x, 2)) FAIL("out of memory"); }
+            for (int c = 0; c < 128; c++) if (mk_c[c]) {
+                uint32_t x[4] = {4u << 16 | OpConstant, t_u32, mk_c[c], (uint32_t)c};
+                if (!put_n(&o, x, 4)) FAIL("out of memory");
+            }
+        }
+        if (i >= first_fn && op == OpGNUShuffle && len >= 6) {
+            uint32_t rt = w[i + 1], r = w[i + 2], scope = w[i + 3], val = w[i + 4], idx = w[i + 5], sv = 0, k = 0;
+            uint32_t rtop = (rt < bound && def_off[rt]) ? (w[def_off[rt]] & 0xffff) : 0;
+            if ((rtop == OpTypeInt || rtop == OpTypeFloat || rtop == OpTypeBool)
+                && hb_const_u32(w, def_off, bound, is_i32, scope, &sv) && sv == ScopeSubgroup
+                && hb_match_idx(w, def_off, bound, is_i32, sgl_var, idx, &k)) {
+                if (sg_size == 32) {
+                    uint32_t x[6] = {6u << 16 | OpGNUBroadcast, rt, r, scope, val, u32_c[k]};
+                    if (!put_n(&o, x, 6)) FAIL("out of memory");
+                } else if (sg_size == 64) {
+                    uint32_t b0 = nb++, b1 = nb++, lane = nb++, cond = nb++;
+                    uint32_t x[] = {
+                        6u << 16 | OpGNUBroadcast, rt, b0, scope, val, u32_c[k],
+                        6u << 16 | OpGNUBroadcast, rt, b1, scope, val, u32_c[32 + k],
+                        4u << 16 | OpLoad, t_u32, lane, sgl_var,
+                        5u << 16 | OpULessThan, t_bool, cond, lane, u32_c[32],
+                        6u << 16 | OpSelect, rt, r, cond, b0, b1
+                    };
+                    if (!put_n(&o, x, sizeof x / 4)) FAIL("out of memory");
+                } else {
+                    uint32_t b0 = nb++, b1 = nb++, b2 = nb++, b3 = nb++;
+                    uint32_t lane = nb++, half = nb++, bit0 = nb++, is_even = nb++, lo = nb++, hi = nb++, is_first2 = nb++;
+                    uint32_t x[] = {
+                        6u << 16 | OpGNUBroadcast, rt, b0, scope, val, u32_c[k],
+                        6u << 16 | OpGNUBroadcast, rt, b1, scope, val, u32_c[32 + k],
+                        6u << 16 | OpGNUBroadcast, rt, b2, scope, val, u32_c[64 + k],
+                        6u << 16 | OpGNUBroadcast, rt, b3, scope, val, u32_c[96 + k],
+                        4u << 16 | OpLoad, t_u32, lane, sgl_var,
+                        5u << 16 | OpShiftRightLogical, t_u32, half, lane, u32_c[5],
+                        5u << 16 | OpBitwiseAnd, t_u32, bit0, half, u32_c[1],
+                        5u << 16 | OpIEqual, t_bool, is_even, bit0, u32_c[0],
+                        6u << 16 | OpSelect, rt, lo, is_even, b0, b1,
+                        6u << 16 | OpSelect, rt, hi, is_even, b2, b3,
+                        5u << 16 | OpULessThan, t_bool, is_first2, half, u32_c[2],
+                        6u << 16 | OpSelect, rt, r, is_first2, lo, hi
+                    };
+                    if (!put_n(&o, x, sizeof x / 4)) FAIL("out of memory");
+                }
+                nrw++;
+                i += len; continue;
+            }
+        }
+        if (!put_n(&o, w + i, len)) FAIL("out of memory");
+        i += len;
+    }
+    if (!has_ballot_cap) FAIL("no OpCapability section");
+    o.w[3] = nb;
+    free(def_off); free(is_i32); free(bi_sgl);
+    if (rewritten) *rewritten = nrw;
+    *out_nw = o.n;
+    return o.w;
+fail:
+    free(def_off); free(is_i32); free(bi_sgl); free(o.w);
+    return NULL;
+#undef FAIL
+}
+
+// Rewritten for size s, a module run at a larger size gives the readers past the slices the selects cover a lower slice's lane, so the size must be the one the pipeline
+// runs at: the compute stage's pin when the form's pipeline requires it (an entry with DMSH_VK_F_SUBGROUP, vka_pso.c cs_build), else the device's size when it cannot vary
+// (minSubgroupSize = maxSubgroupSize; a SPIR-V 1.6 compute module without a required size may run at any size in that range). And the broadcasts need the ballot class in
+// compute, also when DM_VK_HALF_BCAST=1 forces the rewrite on (review 2026-12-05)
+uint32_t vka_half_bcast_size(const vka_half_bcast_in *in, const char **why) {
+    const char *dummy; if (!why) why = &dummy;
+    *why = "";
+    if (!(in->stages & VKA_HB_COMPUTE_BIT)) { *why = "the device has no subgroup operations in compute"; return 0; }
+    if (!(in->ops & VKA_HB_BALLOT_BIT)) { *why = "the device has no subgroup ballot operations (OpGroupNonUniformBroadcast)"; return 0; }
+    uint32_t sg = in->entry_subgroup && in->pin ? in->pin : in->min == in->max ? in->size : 0;
+    if (!sg) { *why = "the compute subgroup size varies and this form's pipeline does not require one"; return 0; }
+    if (sg != 32 && sg != 64 && sg != 128) { *why = "the compute subgroup size is not 32, 64 or 128"; return 0; }
+    return sg;
 }

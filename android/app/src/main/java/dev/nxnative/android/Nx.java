@@ -61,8 +61,9 @@ final class Nx {
     static int manifestPermits(long size) { return (int) Math.max(1, Math.min(MANIFEST_BUDGET_MIB, (size + (1 << 20) - 1) >> 20)); }
     static final long BLOCKS_MAX = 1L << 26;
     static final long ICON_MAX = 8L << 20;
+    private static final long METADATA_HISTORY = 0x00010004L;
     private static final long NXSR = 0x00010008L;
-    private static final Set<Long> KNOWN_REQUIRED = new HashSet<>(Arrays.asList(0x00010001L, 0x00010002L, 0x00010003L, 0x00010004L, 0x00010005L, NXSR));
+    private static final Set<Long> KNOWN_REQUIRED = new HashSet<>(Arrays.asList(0x00010001L, 0x00010002L, 0x00010003L, METADATA_HISTORY, 0x00010005L, NXSR));
 
     /** A check of the format that failed: the archive is damaged (or not what it says), not unreadable */
     private static final class Bad extends IOException {
@@ -88,8 +89,10 @@ final class Nx {
     /** The package trees of NCA snapshots (NxNca), by the view number in their nodes' virtual IDs */
     final List<NxNca.View> views = new ArrayList<>();
     private final int app;   // the application whose packages these are (the game's, else the first with DLC), its Catalog index
+    private final Map<Long, Integer> programNumbers;
 
-    private Nx(String name, Slot s, byte[] cat, long catPool, long catPoolSize, Man m, List<Nup.Pkg> packages, Map<Integer, Integer> snapOf, int app) {
+    private Nx(String name, Slot s, byte[] cat, long catPool, long catPoolSize, Man m, List<Nup.Pkg> packages, Map<Integer, Integer> snapOf, int app,
+               Map<Long, Integer> programNumbers) {
         this.name = name;
         this.minor = s.minor;
         this.generation = s.generation;
@@ -112,6 +115,7 @@ final class Nx {
         this.packages = Collections.unmodifiableList(packages);
         this.snapOf.putAll(snapOf);
         this.app = app;
+        this.programNumbers = programNumbers;
     }
 
     /** Whether a file name is an .nx's (lower case, something before it) */
@@ -696,7 +700,7 @@ final class Nx {
             snapOf.put(out.size(), si);
             out.add(p);
         }
-        Nx nx = new Nx(name, s, b, c.pool, c.poolSize, m, out, snapOf, app);
+        Nx nx = new Nx(name, s, b, c.pool, c.poolSize, m, out, snapOf, app, progIndex);
         // NCA snapshots (NX.md "NCA snapshots"): their CNMT names the packages, one per program; a selector two snapshots give is ambiguous, except the same
         // tree given again (one NCA snapshot reached from two programs of the Catalog)
         Map<String, Long> ncaRoot = new LinkedHashMap<>();
@@ -923,17 +927,70 @@ final class Nx {
 
     private static final String[] PREFERRED = {"en-us", "en-gb", "en"};
 
-    /**
-     * The game card's details (Nup.Meta's shape): the application's default title, publisher and icon from the Catalog, else its localized entries' (English
-     * first); the version is the newest update's display version, else the base's
-     */
-    Nup.Meta meta(Nup.Source r) throws IOException {
+    /** Catalog details for the selected program. The version is the newest update's display version, else the base's. */
+    Nup.Meta meta(Nup.Source r, int program) throws IOException {
         Nup.Meta out = new Nup.Meta();
         int at = (int) (u64(cat, 48) + 80L * app);
-        out.title = str(u32(cat, at + 28), u32(cat, at + 32));
-        out.publisher = str(u32(cat, at + 36), u32(cat, at + 40));
-        out.icon = icon(r, u32(cat, at + 44));
-        long fl = u32(cat, at + 48), lc = u32(cat, at + 52), loc = u64(cat, 72);
+        if (snapshotOfProgram(u32(cat, at + 68), program)) {
+            out.title = str(u32(cat, at + 28), u32(cat, at + 32));
+            out.publisher = str(u32(cat, at + 36), u32(cat, at + 40));
+            out.icon = icon(r, u32(cat, at + 44));
+            localized(r, out, u32(cat, at + 48), u32(cat, at + 52), u64(cat, 72));
+        }
+        if (out.icon == null) historyIcon(r, out, program);
+        Nup.Pkg ver = null;
+        for (Nup.Pkg p : packages) if (p.kind == Nup.UPDATE && p.program == program && (ver == null || p.version > ver.version)) ver = p;
+        if (ver == null) for (Nup.Pkg p : packages) if (p.kind == Nup.BASE && p.program == program) ver = p;
+        out.version = ver == null ? null : displayVersion(ver);
+        if (out.title != null && out.title.trim().isEmpty()) out.title = null;
+        return out;
+    }
+
+    private boolean snapshotOfProgram(long snapshot, int program) {
+        if (snapshot >= u32(cat, 28)) return false;
+        int at = (int) (u64(cat, 64) + 120 * snapshot);
+        return u8(cat, at + 4) != 2 && programNumbers.getOrDefault(u32(cat, at), -1) == program;
+    }
+
+    /** Another snapshot of this edition may have a Catalog icon even when the application row has none for it. */
+    private void historyIcon(Nup.Source r, Nup.Meta out, int program) throws IOException {
+        for (int i = 0, n = (int) u32(cat, 40); i < n; i++) {
+            int ext = (int) u64(cat, 88) + 32 * i;
+            if (u32(cat, ext) != METADATA_HISTORY || u16(cat, ext + 8) != 1 || u32(cat, ext + 12) != app) continue;
+            int start = (int) u64(cat, ext + 16);
+            long size = u64(cat, ext + 24);
+            if (size < 24 || cat[start] != 'N' || cat[start + 1] != 'X' || cat[start + 2] != 'S' || cat[start + 3] != 'M'
+                    || u16(cat, start + 4) != 1 || u16(cat, start + 6) != 24 || u32(cat, start + 20) != 0) return;
+            long rows = u32(cat, start + 8), locs = u32(cat, start + 12), opaque = u32(cat, start + 16);
+            if (rows > u32(cat, 28) || locs > 16384 || 24 + 48 * rows + 24 * locs + 4 * opaque != size) return;
+            List<Integer> matches = new ArrayList<>();
+            for (int j = 0; j < rows; j++) {
+                int at = start + 24 + 48 * j;
+                if (snapshotOfProgram(u32(cat, at), program)) matches.add(at);
+            }
+            // Prefer the newest numeric version, then the later snapshot on a tie, as for the application row.
+            matches.sort((a, b) -> {
+                int v = Long.compare(snapshotVersion(u32(cat, b)), snapshotVersion(u32(cat, a)));
+                return v == 0 ? Long.compare(u32(cat, b), u32(cat, a)) : v;
+            });
+            for (int at : matches) {
+                out.icon = icon(r, u32(cat, at + 20));
+                long first = u32(cat, at + 28), count = u32(cat, at + 32);
+                if (out.icon == null && count > 0 && first + count <= locs) {
+                    Nup.Meta localized = new Nup.Meta();
+                    localized(r, localized, first, count, start + 24 + 48 * rows);
+                    out.icon = localized.icon;
+                }
+                if (out.icon != null) return;
+            }
+            return;
+        }
+    }
+
+    private long snapshotVersion(long snapshot) { return u32(cat, (int) (u64(cat, 64) + 120 * snapshot) + 8); }
+
+    /** Localized alternatives, English first. */
+    private void localized(Nup.Source r, Nup.Meta out, long fl, long lc, long loc) throws IOException {
         List<Integer> order = new ArrayList<>();
         for (String want : PREFERRED)
             for (long i = fl; i < fl + lc; i++) {
@@ -946,12 +1003,6 @@ final class Nx {
             if (out.title == null) out.title = str(u32(cat, l + 8), u32(cat, l + 12));
             if (out.icon == null) out.icon = icon(r, u32(cat, l + 16));
         }
-        Nup.Pkg ver = null;
-        for (Nup.Pkg p : packages) if (p.kind == Nup.UPDATE && p.program == 0 && (ver == null || p.version > ver.version)) ver = p;
-        if (ver == null) for (Nup.Pkg p : packages) if (p.kind == Nup.BASE && p.program == 0) ver = p;
-        out.version = ver == null ? null : displayVersion(ver);
-        if (out.title != null && out.title.trim().isEmpty()) out.title = null;
-        return out;
     }
 
     // ---- NCA snapshots (a nested class, so that every runner that compiles Nx.java gets it) ----

@@ -14,6 +14,7 @@ sys.path.insert(0, str(REPO / 'dm/tools'))
 import shader_lib
 
 
+@unittest.skipUnless(os.name == 'posix', 'requires the POSIX IPA packaging scripts')
 class ProfilePackTests(unittest.TestCase):
     def test_an_image_without_pulling_libraries_stops_an_app_that_needs_them(self):
         with tempfile.TemporaryDirectory() as temporary:

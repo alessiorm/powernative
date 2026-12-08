@@ -9,6 +9,13 @@ static int fails;
 
 int main(void) {
     enum { COLOR = 0, UINT = 1, DEPTH = 3, STENCIL = 4, DS = 5 };
+    CHECK(t2t_block_extent(0, 1020, 1020, 8) == 1020, "source copy extends past its right edge");
+    CHECK(t2t_block_extent(0, 1020, 1024, 8) == 1024, "destination copy misses the padded block");
+    CHECK(t2t_block_extent(0, 358, 358, 8) == 358 && t2t_block_extent(0, 358, 1024, 8) == 360,
+          "source and destination heights need different edge extents");
+    CHECK(t2t_block_extent(16, 7, 23, 8) == 7 && t2t_block_extent(16, 7, 40, 8) == 8,
+          "edge padding uses the space after the offset");
+    CHECK(!t2t_block_extent(4, 8, 24, 8) && !t2t_block_extent(16, 9, 24, 8), "illegal block offset or size accepted");
     CHECK(t2t_path(1, DEPTH, DEPTH, 0, 0, 0) == T2T_COPY, "a same-size depth copy was not a plain copy");
     CHECK(t2t_path(1, COLOR, COLOR, 0, 0, 1) == T2T_COPY, "a same-size colour copy was not a plain copy");
     CHECK(t2t_path(0, COLOR, COLOR, 0, 0, 1) == T2T_BLIT, "a scaled colour copy into a blit destination was not a blit");

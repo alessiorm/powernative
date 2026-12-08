@@ -158,6 +158,13 @@ A game may tell NVN objects apart by their bytes, without an NVN call. A host re
 - **Fix:** each texture entry of the serial map holds one reference (`mtl_tex_release` gives it back at the texture's Finalize); the drop removes the image's entries and gives back exactly one reference for each, and the references of its cancelled copy-back and alias sync entries (`wb_cancel_locked`, `bc_cancel_locked`), so the other holders keep theirs and the image goes with the last one. A parked image (`DM_VK_IMG_PARK`, no reference) goes at once.
 - **Found on:** [Orbitals](../../dm/games/040032B023CA4000/README.md) on Android (Turnip T30): no `malloc_debug` report over the route to the character select and four minutes more after the fix.
 
+### A finalized pool's images freed while other holders still had them (Vulkan replay)
+
+- **Symptom:** Android: crashes a minute or so into a game, each time elsewhere, in the host or in the game's own code, with values of other live allocations in the faulting objects (Orbitals: the host's completion-effect arrays read entries of no kind, `post_run` wrote a counter report through `0x1`; Unreal's RHI command list memory stack with a null top). Under `malloc_debug` `free_track` (the test app's process wrapped with `setprop wrap.<app>:game "LIBC_DEBUG_MALLOC_OPTIONS=free_track=16384 logwrapper"`): `ALLOCATION … USED AFTER FREE`, `allocation[232] = 0xee (expected 0xef)`, freed in `vka_tex_drop_pool` under `nvnMemoryPoolFinalize`.
+- **Cause:** `vka_tex_drop_pool` (`nvnMemoryPoolFinalize` → `mtl_alias_drop_pool`) evicted the pool's images by setting each one's reference count to 1 and dropping it, which freed images that other holders (the replay, its descriptors, pending uploads and writebacks) still referenced; their later `unref_locked` decremented `refs` in the freed block, by then another allocation of the process. On Android the game's Unreal heap and the host share Scudo's heap, so the write could land in either.
+- **Fix:** each texture entry of the serial map holds one reference (`mtl_tex_release` gives it back at the texture's Finalize); the drop removes the image's entries and gives back exactly one reference for each, and the references of its cancelled copy-back and alias sync entries (`wb_cancel_locked`, `bc_cancel_locked`), so the other holders keep theirs and the image goes with the last one. A parked image (`DM_VK_IMG_PARK`, no reference) goes at once.
+- **Found on:** [Orbitals](../../dm/games/040032B023CA4000/README.md) on Android (Turnip T30): no `malloc_debug` report over the route to the character select and four minutes more after the fix.
+
 ### An image of a finalized pool taken over with its old content (Vulkan replay)
 
 - **Symptom:** Android: after a scene is left and entered again (out of a cave and back), CPU-filled textures show what the scene before held at the same addresses: terrain tiles with another tile's surface, holes, or flat ground, and they stay that way while the CPU rewrites them. No red line; the log may show `its pool … was finalized: its image keeps its content` for the old textures.
@@ -313,6 +320,8 @@ A game may tell NVN objects apart by their bytes, without an NVN call. A host re
 - **Found on:** South Park: The Fractured But Whole 1.05, whose port is [PR #662](https://github.com/seedds/nxnative/pull/662) (not yet in the games table). With the getters implemented it reached the title, menu, a save and character customization on the Mac; with them returning 0 it also progressed, but submitted commands at a different rate.
 
 ### Host-lent command memory segments
+
+Small grants from an empty pool now reserve rooms in shared chunks. When a recording closes, the allocator can return any unwritten tail of its lane's most recent room. The control list retains the byte ranges of every recorded command. Peanuts reported this reduced Odyssey's command memory from 504 MB to 48 MB on its Wooded Kingdom route. This figure has not been replicated in Banana Native.
 
 - **Symptom:** `FATAL NVN command memory: the game's pool is empty…`.
 - **Cause:** our command records are larger than real NVN commands, so command buffers the game sizes for hardware overflow; when the game's out-of-memory callback declines to add memory, the host lends a segment. Many small command buffers each overflowing once per frame exhausted a fixed pool of 64 × 1 MB.
@@ -1092,3 +1101,10 @@ Games read this count as a position in their own command memory and size their h
 - **Cause:** `nvnMemoryPoolFinalize` on a game thread dropped the pool's textures from the CPU-written set (`cpu_tex_drop_pool`) before it marked the pool's texture IDs gone under `g_rmu` (`treg_drop_pool_views`). A pool walk on the submit thread holds `g_rmu` and visits every registered ID; one of that pool's IDs reached in between was not gone, its pool's magic was still set, and its texture was no longer CPU-written, so `tex_mtl_` skipped the packaged path and returned the texture table's entry as it was: the `NvPkg` wrapper of the upload, not an `MTLTexture`. `tex_by_id`'s first message to it threw.
 - **Fix:** general (`nvn_mtl.m` `mtl_alias_drop_pool`). The IDs are marked gone first: a walk holding `g_rmu` either finishes while the classification is still there or finds the ID gone and takes `tex_made`, which unwraps the `NvPkg`. `t_cpu_tex --metal` (`finalize_during_walk`) finalizes a pool on another thread while it holds `g_rmu`: with the old order the classification was gone and `tex_mtl` handed out the `NvPkg`.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md), from two players' reports on PR #1299 and PR #1420 (an M3 Max 412 s into Kokiri Forest after a save; an M4 Pro in the Deku Tree after about 40 minutes). PR #1420 found where the `NvPkg` escaped.
+
+### A direct triangle list contains restart markers
+
+- **Symptom:** an indexed triangle list containing restart markers can connect vertices across the end of one primitive run and the beginning of the next on Android Vulkan.
+- **Cause:** the Vulkan replay leaves primitive restart disabled on list topologies. Passing the NVN list unchanged treats the marker and incomplete runs as ordinary indices.
+- **Fix:** for direct triangle lists, compact complete triangles into a scratch index buffer and reset the grouping at each NVN restart index. Keep the draw's base vertex, base instance and instance count.
+- **Found on:** NVN restart-separated triangle lists, covered by a synthetic index stream with consecutive markers and incomplete runs. Upstream PR #2665 documents the Metal case.

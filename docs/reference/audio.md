@@ -114,6 +114,13 @@ For a replaced DSP renderer the size query keeps the service's work-buffer contr
 - **Found on:** [Hyrule Warriors: Age of Calamity](../../dm/games/01002B00111A2000/README.md).
 - **Check:** `make -C dm/host/tests GAME=<id> audren-work` checks independently obtained Horizon sizing fixtures, both public parameter layouts, uninitialized padding, unsupported revisions, nested opens, undersized buffers, failure cleanup, caller-owned storage and close lifetime. The sizing implementation also matched 360 seeded parameter sets executed through Horizon's original machine code across REV1–REV15. The game note records the original-heap reproduction and audio check.
 
+### An SDK with no renderer of its own
+
+- **Symptom:** LEGO CITY UNDERCOVER aborts in GetAudioRendererWorkBufferSize at boot.
+- **Cause:** SDK 1.3.1 sends REV2 requests to `audren:u`. It has no local CPU renderer for the host to select.
+- **Fix:** Preserve the SDK's client and answer its requests in the host. The service mixes PCM16 and DSP-ADPCM voices to the existing PCM output. Sessions and domain children own their render threads and events. Effects and splitters are open.
+- **Found on:** [LEGO CITY UNDERCOVER](../../dm/games/010085500130A000/README.md).
+
 ## Command lists by SDK
 
 ### Incomplete startup lists must not select the command layout
@@ -449,3 +456,10 @@ For a replaced DSP renderer the size query keeps the service's work-buffer contr
 
 - **Control:** `DM_AUDIO_VOLUME=<0..100>` sets the initial host master output gain at start (percent, default `100`), and `nxhost_audio_volume(float gain)` updates it live from Android (`Prefs.volume` in Settings, Game settings, and the in-game panel's General tab).
 - **Path:** applied alongside per-stream `SetAudioOutVolume` scaling in `hle_audio.c` (`pull_x`), affecting game `AudioOut` streams, `AudioRenderer`, and decoded movie audio uniformly while leaving `GetAudioOutVolume` untouched. `0` zeroes the pulled PCM frames while preserving guest buffer release pacing.
+
+### Bound in-flight AudioOut buffers and start release workers on demand
+
+- **Symptom:** AudioOut can accept buffers it cannot later return.
+- **Cause:** Admission counted only pending buffers, and polling outputs started a release worker without an event.
+- **Fix:** Count accepted buffers until reclaim and start a worker only when a guest provides an event.
+- **Found on:** Upstream nxnative. [`cb08cd2dd`](https://github.com/seedds/nxnative/commit/cb08cd2dd) [`cf43fe450`](https://github.com/seedds/nxnative/commit/cf43fe450)

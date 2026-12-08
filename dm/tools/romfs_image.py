@@ -13,9 +13,9 @@
 # The index comes last, so a copy cut off partway has no valid index (the header points past the end of the file) and the host refuses it.
 # Names are the guest names: a host name chosen on a case collision (.dm-case-N) is replaced by the one in its xattr, as hle_fs.c's guest_name does.
 # The folder may be a NUP package's RomFS (`game.nup:update/458752/romfs`, android/NUP.md), read through romfs.py.
-# Usage: romfs_image.py [--reuse] <RomFS folder> <out image>   (written to <out>.part, renamed at the end)
+# Usage: romfs_image.py [--reuse] <RomFS folder> <out image>   (staged beside the output, renamed at the end)
 # --reuse checks the source tree's names and file metadata, the packer's version and the image's identity before keeping a previous image.
-import argparse, hashlib, json, os, struct, subprocess, sys
+import argparse, hashlib, json, os, struct, subprocess, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import romfs
@@ -117,8 +117,12 @@ def stamp(dst, digest, image):   # the stamp reusable() checks: dst, with identi
 
 
 def publish(part, dst, digest):   # the written image in place, with its stamp
+    # Rename may change ctime. The other fields identify this writer's file
+    # even if a concurrent pack replaces the destination before stat returns.
+    written = file_identity(part)[:4]
     os.replace(part, dst)
-    stamp(dst, digest, file_identity(dst))
+    published = file_identity(dst)
+    if published[:4] == written: stamp(dst, digest, published)
 
 
 def copy_file(path, out):   # a NUP package's file through romfs.py (_open)
@@ -133,12 +137,14 @@ def pack(src, dst, reuse=False):
     ents = entries(src)
     digest = source_digest(src, ents)
     if reuse and reusable(dst, digest): return len(ents)
-    part = write(ents, dst, copy_file)
-    # A changing source must not publish a mixed image or a reuse stamp for stale data.
-    if source_digest(src, entries(src)) != digest:
-        os.unlink(part)
-        raise RuntimeError('RomFS changed while packing; run the packer again when its files are stable')
-    publish(part, dst, digest)
+    target = Path(dst)
+    # The part file goes in a private folder beside dst, so two packs of the same image cannot write into one part file
+    with tempfile.TemporaryDirectory(prefix=f'.{target.name}-', dir=target.parent, ignore_cleanup_errors=True) as pending:
+        part = write(ents, os.path.join(pending, 'image'), copy_file)
+        # A changing source must not publish a mixed image or a reuse stamp for stale data.
+        if source_digest(src, entries(src)) != digest:
+            raise RuntimeError('RomFS changed while packing; run the packer again when its files are stable')
+        publish(part, dst, digest)
     return len(ents)
 
 

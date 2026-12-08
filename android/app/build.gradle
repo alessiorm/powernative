@@ -4,10 +4,15 @@ plugins {
     id 'com.android.application' version '8.13.2'
 }
 
+def nxPython = providers.gradleProperty('nxPython').getOrElse(
+    System.getProperty('os.name').startsWith('Windows') ? 'python' : 'python3')
+
 // The games this APK runs: -PnxGames=<title ID>,<title ID>,... (default: gradle.properties' nxGames, every game supported on Android). Each has its profile (dm/games/<title ID>) compiled into a host of its
 // own, libnxhost_<title ID>.so with its libnxlaunch_<title ID>.so (src/main/cpp/CMakeLists.txt): the host has its profile compiled in, as dm/host/Makefile's GAME, so a game
 // runs only in an APK built with its profile. The first is the default (the graphics self-test loads its host)
-def nxGames = (providers.gradleProperty('nxGames').getOrElse('') ?: providers.gradleProperty('nxGame').getOrElse('')).split(',').collect { it.trim() }.findAll { it }.unique()
+def gameIds = { String ids -> ids.split(',').collect { it.trim() }.findAll { it } }
+def nxExperimentalGames = gameIds(providers.gradleProperty('nxExperimentalGames').getOrElse(''))
+def nxGames = (gameIds(providers.gradleProperty('nxGames').getOrElse('') ?: providers.gradleProperty('nxGame').getOrElse('')) + nxExperimentalGames).unique()
 if (!nxGames) throw new GradleException('nxGames: no game (gradle.properties names every supported one; -PnxGames=<title ID>,... builds fewer)')
 nxGames.each { g ->
     if (!(g ==~ /[0-9A-F]{16}/)) throw new GradleException("nxGames: each game must be a title ID (16 upper-case hex digits), not $g")
@@ -59,7 +64,18 @@ if (!(nxPackEngine in ['fake', 'native'])) throw new GradleException("nxPackEngi
 def repo = file('../..')
 nxGames.each { g -> if (!new File(repo, "dm/games/$g/game.tsv").isFile()) throw new GradleException("nxGames: $g has no profile (dm/games/$g/game.tsv)") }
 def tsvRows = { String game, String key -> def t = new File(repo, "dm/games/$game/game.tsv"); t.isFile() ? t.readLines().findAll { it.startsWith(key + '\t') }.collect { it.split('\t') } : [] }
-def buildsOf = { String game -> tsvRows(game, 'build').collect { c -> def m = (c[1] =~ /\d+/); (m.find() ? m.group() : c[1]) + (c.size() > 2 && c[2] ==~ /\d+(\.\d+)+/ ? ' @' + c[2] : '') + ' ' + c.drop(3).join(' ') }.join(';') }   // "<version> [@<display version>] <module>=<build ID> ..."
+def buildsOf = { String game ->
+    def builds = tsvRows(game, 'build')
+    def androidBuilds = tsvRows(game, 'android_builds').collectMany { it.drop(1).join(' ').tokenize() }
+    if (!builds.collect { it[1] }.containsAll(androidBuilds)) {
+        throw new GradleException("dm/games/$game/game.tsv: android_builds must name registered build rows")
+    }
+    builds.findAll { androidBuilds.isEmpty() || it[1] in androidBuilds }.collect { c ->
+        def version = (c[1] =~ /\d+/)
+        def display = c.size() > 2 && c[2] ==~ /\d+(\.\d+)+/ ? ' @' + c[2] : ''
+        (version.find() ? version.group() : c[1]) + display + ' ' + c.drop(3).join(' ')
+    }.join(';')
+}
 def nameOf = { String game -> tsvRows(game, 'name').collect { it[1] }.find() ?: game }
 def defineOf = { String path, String name -> def f = new File(repo, path); def m = f.isFile() ? (f.text =~ /#define\s+${name}\s+"([^"]*)"/) : null; (m != null && m.find()) ? m.group(1) : 'unknown' }
 // the older VK chains a library of this DMSH_VK_CHAIN is known to take over without a sampled check (dm/gfx/vk_android/vka_known_transitions.tsv, android/SHADERS.md Known transitions)
@@ -75,9 +91,15 @@ def shaderKeysOf = { String game ->
     ['shader_pairs.tsv', 'pso_pairs.tsv'].each { t -> def pf = new File(repo, "dm/games/$game/$t"); if (pf.isFile()) pf.eachLine { l -> if (l.trim() && !l.startsWith('#')) { def c = l.trim().split(/\s+/); if (c.size() == 2 && c[0] in sel && c[1] in map) keys << c[1] } } }
     keys
 }
+nxExperimentalGames.each { g ->
+    if (!buildsOf(g) || !new File(repo, "dm/games/$g/shader_map.tsv").isFile())
+        throw new GradleException("nxExperimentalGames: $g needs a build row and shader_map.tsv")
+}
 def shaderTotalOf = { String game -> shaderKeysOf(game).size() }
+def programProfiles = { String game -> tsvRows(game, 'programs').collectMany { it.drop(1).join(' ').tokenize() }.collect { it.split('=', 2)[1] } }
+def packProfiles = (nxGames + nxGames.collectMany(programProfiles)).unique()
 def nxRewriter = { def m = (new File(repo, 'scripts/pack_android.py').text =~ /(?m)^REWRITER = \(([^)]*)\)/); if (!m.find()) throw new GradleException('scripts/pack_android.py has no REWRITER tuple'); (m.group(1) =~ /'([^']+)'/).collect { it[1] }.join(' ') }()
-def shaderInputsOf = { String game -> try { def r = providers.exec { commandLine('python3', new File(repo, 'dm/gfx/tools/dmsh_chain.py').path, '--inputs'); environment('DM_GAME', game); ignoreExitValue = true }.standardOutput.asText.get().trim(); r ==~ /[0-9a-f]{12}/ ? r : 'unknown' } catch (Exception e) { 'unknown' } }
+def shaderInputsOf = { String game -> try { def r = providers.exec { commandLine(nxPython, new File(repo, 'dm/gfx/tools/dmsh_chain.py').path, '--inputs'); environment('DM_GAME', game); ignoreExitValue = true }.standardOutput.asText.get().trim(); r ==~ /[0-9a-f]{12}/ ? r : 'unknown' } catch (Exception e) { 'unknown' } }
 // The games' profiles as the launcher reads them (Profile.java): one line per game, tab-separated: title ID, name, the shader count Prepare translates (shaderTotalOf:
 // vk_android_build.py's total), the shader inputs digest (dmsh_chain.py --inputs: a pack's library is current only when its stamp
 // shaders/v-<V>/inputs.tsv names it, as pack_android.py's library_current asks; "unknown" without a Python 3 at build time: the launcher then checks the library's path
@@ -87,7 +109,7 @@ def shaderInputsOf = { String game -> try { def r = providers.exec { commandLine
 def readinessRows = { String game -> def t = new File(repo, "dm/games/$game/readiness.tsv"); t.isFile() ? t.readLines().findAll { it.trim() && !it.startsWith('#') }.collect { it.split('\t') } : [] }
 def reqText = { String s -> s.replaceAll(/[\t\n\\"]/, ' ').replaceAll(/[;|]/, ',').trim() }
 def reqsOf = { String game -> readinessRows(game).findAll { it.size() >= 4 && it[0] in ['required', 'degraded'] }.collect { c -> (c.take(3) + [c.drop(3).join(' ')]).collect { reqText(it) }.join('|') }.join(';') }
-def statusOf = { String game -> readinessRows(game).find { it.size() >= 2 && it[0] == 'status' }?.getAt(1)?.trim() ?: '' }
+def statusOf = { String game -> readinessRows(game).find { it.size() >= 2 && it[0] == 'status' }?.getAt(1)?.trim() ?: 'bring-up' }
 // and last the shader delta rows (the profile's vk_delta.tsv "from" rows when its version is this tree's: "version=shaders to translate", ',' between them; Prepare's
 // estimate for an update, ShaderLibs.toTranslate)
 // Both only when the manifest is of this tree's version and holds exactly the keys Prepare builds (shaderKeysOf): a profile whose selected set changed since the manifest
@@ -238,7 +260,7 @@ def aspectsOf = { String game -> tsvRows(game, 'aspect').findAll { it.size() > 1
 def cheatsOf = { String game -> tsvRows(game, 'cheats').isEmpty() ? '' : '1' }
 def timeOfDayOf = { String game -> tsvRows(game, 'time_of_day').any { it.size() > 1 && it[1].trim() == '1' } ? '1' : '' }   // the Game tab's Time of day row only for profiles whose day/night cycle follows the user clock
 def modsOf = { String game -> tsvRows(game, 'mods').any { it.size() > 1 && it[1].trim() == '1' } ? '1' : '' }   // Game settings › Mods (folders of replacement files over the RomFS; Mods.java)
-def nxProfiles = nxGames.collect { g -> [g, nameOf(g).replaceAll(/[\t\n\\"]/, ' '), shaderTotalOf(g), shaderInputsOf(g), buildsOf(g), reqsOf(g), statusOf(g), deltaOf(g), stampOf(g), resolutionOf(g), romfsChecksOf(g), gpuTsOf(g), windowOf(g), decoupleOf(g), drsOf(g), fpsLimitOf(g), dlssOf(g), presentOnlyOf(g), stepsOf(g), tsvRows(g, 'mesh_vegetation_cut').isEmpty() ? '' : '1', optionsOf(g), sceneOf(g), presetsOf(g), skipLayersOf(g), recommendOf(g), variantsOf(g), presetFromOf(g), linkPlayOf(g), aspectsOf(g), timeOfDayOf(g), cheatsOf(g), modsOf(g), variantModsOf(g)].join('\\t') }.join('\\n')
+def nxProfiles = nxGames.collect { g -> [g, nameOf(g).replaceAll(/[\t\n\\"]/, ' '), shaderTotalOf(g), shaderInputsOf(g), buildsOf(g), reqsOf(g), statusOf(g), deltaOf(g), stampOf(g), resolutionOf(g), romfsChecksOf(g), gpuTsOf(g), windowOf(g), decoupleOf(g), drsOf(g), fpsLimitOf(g), dlssOf(g), presentOnlyOf(g), stepsOf(g), tsvRows(g, 'mesh_vegetation_cut').isEmpty() ? '' : '1', optionsOf(g), sceneOf(g), presetsOf(g), skipLayersOf(g), recommendOf(g), variantsOf(g), presetFromOf(g), linkPlayOf(g), aspectsOf(g), timeOfDayOf(g), cheatsOf(g), modsOf(g), variantModsOf(g)].join('\\t') }
 def lockOf = { String key -> def f = new File(repo, 'dm/gfx/tools/dmsh_chain.lock'); f.isFile() ? (f.readLines().find { it.startsWith(key + '\t') }?.split('\t')?.getAt(1) ?: 'unknown') : 'unknown' }
 
 android {
@@ -255,7 +277,9 @@ android {
         versionName nxVersion
         ndk { abiFilters 'arm64-v8a' }
         // The games this APK runs, with what the launcher needs of their profiles (Profile.java)
-        buildConfigField 'String', 'NX_PROFILES', "\"$nxProfiles\""
+        // Join one Java string per title at runtime to stay below javac's per-constant UTF-8 limit.
+        def profileLiterals = nxProfiles.collect { "\"$it\"" }
+        buildConfigField 'String', 'NX_PROFILES', 'String.join("\\n", new String[] {' + profileLiterals.join(', ') + '})'
         buildConfigField 'String', 'NX_COMMIT', "\"${commit ?: 'unknown'}\""
         // ours: the game-pack download key (GamePacks; the build repo's secret GAME_PACK_TOKEN, a fine-grained token of that repo alone); empty: no downloads
         buildConfigField 'String', 'NX_PACK_TOKEN', "\"${providers.gradleProperty('nxPackToken').orElse(providers.environmentVariable('NX_PACK_TOKEN')).getOrElse('').replaceAll(/[^A-Za-z0-9_]/, '')}\""
@@ -291,7 +315,7 @@ android {
             cmake {
                 arguments "-DNX_GAMES=${nxGames.join(',')}", '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON', "-DNX_LSFG=${nxLsfg ? 'ON' : 'OFF'}"
                 // a host and its shim per game, then the custom GPU drivers' loader and hooks (DM_VK_DRIVER)
-                targets(*(nxGames.collectMany { ["nxhost_$it".toString(), "nxlaunch_$it".toString()] } + ['nxadreno', 'hook_impl', 'main_hook']))
+                targets(*(nxGames.collectMany { ["nxhost_$it".toString(), "nxlaunch_$it".toString()] } + ['nxadreno', 'hook_impl', 'main_hook', 'nxpack_decoder']))
             }
         }
     }
@@ -367,14 +391,15 @@ def nxFont = tasks.register('nxExtFont') {
     def letters = providers.gradleProperty('nxLetterFont').getOrElse(new File(repo, 'dm/third_party/fonts/NotoSans-Regular-subset.ttf').path)
     inputs.file(tool)
     inputs.file(letters)
+    inputs.property('python', nxPython)
     outputs.dir(nxFontOut)
     outputs.upToDateWhen { nxFontOut.get().file('nintendo_ext.ttf').asFile.isFile() }   // one not made (no fontTools then) is tried again at the next build
     doLast {
         def out = nxFontOut.get().file('nintendo_ext.ttf').asFile
         out.parentFile.mkdirs()
-        def cmd = ['python3', tool.path, out.path, letters]
+        def cmd = [nxPython, tool.path, out.path, letters]
         def p
-        try { p = new ProcessBuilder(cmd).redirectErrorStream(true).start() } catch (IOException e) { p = null; logger.warn("[RED] nintendo_ext.ttf not made (python3: $e.message): button icons in game text will be drawn as '?'") }
+        try { p = new ProcessBuilder(cmd).redirectErrorStream(true).start() } catch (IOException e) { p = null; logger.warn("[RED] nintendo_ext.ttf not made ($nxPython: $e.message): button icons in game text will be drawn as '?'") }
         if (p != null) {
             def text = p.inputStream.text
             if (p.waitFor() != 0 || !out.isFile()) {
@@ -424,8 +449,8 @@ if (nxPackEngine == 'native') {
         def lib = new File(stage, 'lib/libdmsh_xlate.so'), tool = new File(repo, 'dm/gfx/tools/xlate_tree.py')
         doLast {
             def p
-            try { p = new ProcessBuilder('python3', tool.path, '--check-lib', lib.path).redirectErrorStream(true).start() }
-            catch (IOException e) { throw new GradleException("python3 is needed to check $lib against this tree (dm/gfx/tools/xlate_tree.py --check-lib): $e.message") }
+            try { p = new ProcessBuilder(nxPython, tool.path, '--check-lib', lib.path).redirectErrorStream(true).start() }
+            catch (IOException e) { throw new GradleException("$nxPython is needed to check $lib against this tree (dm/gfx/tools/xlate_tree.py --check-lib): $e.message") }
             def out = p.inputStream.text.trim()
             if (p.waitFor() != 0) throw new GradleException("The stage's translator was not built from this tree; the APK would fail every Prepare at the shaders step:\n$out")
             logger.lifecycle(out)
@@ -446,15 +471,36 @@ if (nxPackEngine == 'native') {
         preserveFileTimestamps = false
         reproducibleFileOrder = true
     }
+    def hookRoot = nxPack.map { it.dir('survey-assets') }
+    def hookTable = hookRoot.map { it.file('pack/provisional_host_hooks.txt') }
+    def surveyHooks = tasks.register('nxSurveyHooks') {
+        def symbols = new File(repo, 'dm/tools/nso_syms.py')
+        inputs.file(symbols)
+        inputs.files(fileTree(repo) { include 'dm/host/*.c', 'dm/gfx/*.c', 'dm/gfx/nvn/*.c', 'dm/gfx/vk/*.m' })
+        outputs.file(hookTable)
+        doLast {
+            def out = hookTable.get().asFile
+            out.parentFile.mkdirs()
+            providers.exec {
+                workingDir repo
+                commandLine nxPython, symbols.path, '--write-host-hooks', 'dm/host', out.path
+            }.result.get().assertNormalExitValue()
+        }
+    }
+    android.sourceSets.main.assets.srcDir(hookRoot)
+    tasks.named('preBuild') { dependsOn surveyHooks }
     def toolsZip = tasks.register('nxPackTools', Zip) {
         from(repo) {
             include 'scripts/*.py', 'dm/tools/*.py', 'dm/games/*.py', 'dm/gfx/nvn/*.h'
             include 'dm/tools/rewriter_equiv/*'   // earlier rewriter files of identical output: their pack keys still count (pack_android.py EQUIV, RewriteKey)
-            nxGames.each { include "dm/games/$it/**" }   // the profile of each game the APK runs
+            packProfiles.each { include "dm/games/$it/**" }
             include 'dm/games/*/patches.py'   // every profile's rewriter patches: patch_nso.py lists them all in build_src.sha256, as on the Mac
             include 'dm/gfx/tools/*.py', 'dm/gfx/tools/*.lock', 'dm/gfx/tools/*.metal', 'dm/gfx/tools/*.tsv', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/gfx/tools/dmsh_xlate/*.csproj'
             // the other files DMSH_CHAIN hashes (dmsh_chain.py FILES): vk_android_build.py recomputes the version on the phone
-            include 'dm/ios/tools/ios_metal.py', 'dm/third_party/ryujinx/src/**/*.cs', 'dm/third_party/ryujinx/src/**/*.csproj'
+            include 'dm/ios/tools/ios_metal.py'
+            // Match the source inputs hashed by dmsh_chain.xlate_source_files().
+            include 'dm/third_party/ryujinx/**/*.cs', 'dm/third_party/ryujinx/**/*.csproj',
+                    'dm/third_party/ryujinx/**/*.glsl', 'dm/third_party/ryujinx/**/*.props'
             // and the translator library's own sources: xlate_tree.py checks libdmsh_xlate.so was built from this tree
             include 'dm/gfx/tools/dmsh_xlate_android/*.cs', 'dm/gfx/tools/dmsh_xlate_android/*.csproj'
             exclude '**/bin/**', '**/obj/**'
@@ -465,8 +511,20 @@ if (nxPackEngine == 'native') {
         preserveFileTimestamps = false
         reproducibleFileOrder = true
     }
+    // Prepare recomputes the translator digests from tools.zip, after unpacking it on the phone.
+    def toolsCheck = tasks.register('nxPackToolsCheck') {
+        dependsOn toolsZip, xlateCheck
+        doLast {
+            def archive = toolsZip.get().archiveFile.get().asFile
+            def tool = new File(repo, 'dm/gfx/tools/xlate_tree.py')
+            def p = new ProcessBuilder(nxPython, tool.path, '--check-archive', archive.path).redirectErrorStream(true).start()
+            def out = p.inputStream.text.trim()
+            if (p.waitFor() != 0) throw new GradleException("The bundled shader translator tools do not match the checked translator:\n$out")
+            logger.lifecycle(out)
+        }
+    }
     def assets = tasks.register('nxPackAssets') {
-        dependsOn pyZip, toolsZip
+        dependsOn pyZip, toolsCheck
         def zips = nxPack.map { it.dir('zips') }
         def out = nxPack.map { it.dir('assets/pack') }
         inputs.files(pyZip, toolsZip)

@@ -28,6 +28,31 @@ MARKERS = [(b'nvnBootstrapLoader', 'NVN'), (b'vkCreateInstance', 'Vulkan'), (b'e
 GLSLC_MAGIC = b'\x91\x68\x86\x19'   # GLSLC compiler outputs (shader_split.py glslc_shaders)
 GL_SRC = rb'\0#version [0-9]'      # a GLSL source string as dm/gfx/tools/gl_shaders.py takes it from main (Balatro's main has none, only glslang's messages that start with '#version:')
 GL_FILES = ('.mvgl', '.vert', '.frag')   # the RomFS files gl_shaders.py reads GLSL from
+RO_LOOKUP = '_ZN2nn2ro12LookupSymbolEPmPKc'
+VK_CREATE_NAMES = (b'\0vkCreateInstance\0', b'\0vkCreateDevice\0')
+VK_DRAW_CMDS = (b'\0vkCmdDraw\0', b'\0vkCmdDrawIndexed\0', b'\0vkCmdDrawIndirect\0', b'\0vkCmdDrawIndexedIndirect\0')
+
+
+def _vk_imports(imports):
+    return {s for s in imports if re.match(r'vk[A-Z]', s)}
+
+
+def named_vulkan(img, imports):
+    """Whether main resolves Vulkan by name rather than importing its commands statically.
+
+    Matches RenderDragon loading vkGetInstanceProcAddr through nn::ro::LookupSymbol (Minecraft), or a main that
+    imports only vkGetInstanceProcAddr and names instance/device creation, graphics pipeline creation, and a core
+    draw command (MARVEL Cosmic Invasion), while excluding unused SDL loaders (Balatro).
+    """
+    if not all(name in img for name in VK_CREATE_NAMES): return False
+    vk = _vk_imports(imports)
+    if RO_LOOKUP in imports and not vk:
+        return b'\0vkGetInstanceProcAddr\0' in img
+    return (vk == {'vkGetInstanceProcAddr'}
+            and b'\0vkCreateGraphicsPipelines\0' in img
+            and any(name in img for name in VK_DRAW_CMDS))
+
+
 APP_POOL = 0xCD500000               # the application memory pool of a 4 GB Switch (3285 MiB), what every profile but Engage's reports
 OUNCE_POOL = 0x240000000            # a Switch 2 game's (9 GB of 12 GB, not measured; Donkey Kong Bananza's heaps do not fit in a Switch 1 pool)
 MiB = 1 << 20
@@ -60,6 +85,19 @@ def kind(m):   # a short name for what a module is: its NintendoSDK component, G
     return areas.most_common(1)[0][0] if areas else '?'
 
 
+def _read_exact(f, n):
+    """Read up to n bytes from an unbuffered binary stream, looping on short reads."""
+    if n <= 0: return b''
+    first = f.read(n)
+    if not first or len(first) == n: return first
+    out = bytearray(first)
+    while len(out) < n:
+        chunk = f.read(n - len(out))
+        if not chunk: break
+        out += chunk
+    return bytes(out)
+
+
 def romfs_files(romfs):   # (path, size, first 32 bytes) of every RomFS file: from the survey's manifest, or read from a RomFS folder
     romfs = Path(romfs)
     if romfs.is_file() and not is_image(romfs):
@@ -71,7 +109,7 @@ def romfs_files(romfs):   # (path, size, first 32 bytes) of every RomFS file: fr
         for n in names:
             if os.fsencode(n) in ARTIFACTS: continue
             p = Path(d) / n
-            with open(p, 'rb') as f: head = f.read(32)
+            with open(p, 'rb', buffering=0) as f: head = _read_exact(f, 32)
             yield '/' + p.relative_to(romfs).as_posix(), p.stat().st_size, head   # RomFS paths have '/', on Windows too
 
 
@@ -260,7 +298,7 @@ def modules_supplying(exefs, want, modules, hooks=None):   # the modules left ou
 
 
 # ---- Shader sources: decided from the game files at every build, not kept in the profile (scripts/build_ipa_from_nsp.py; shader_split.py reads what those steps write) ----
-def shader_sources(imports, glsl_src, glslc_mods, spirv, unreal_paks, trinity_packs=0, legacy_paks=0, gl_names=0, gl_src=0, gl_files=0, oodle_pkz=0, nro_imports=frozenset(), oodle_gfpak=0, oodle_ue3=0, frostbite=False, romfs_glsl=0, anvil_forges=0, oodle_dcx=0):
+def shader_sources(imports, glsl_src, glslc_mods, spirv, unreal_paks, trinity_packs=0, legacy_paks=0, gl_names=0, gl_src=0, gl_files=0, oodle_pkz=0, nro_imports=frozenset(), oodle_gfpak=0, oodle_ue3=0, frostbite=False, romfs_glsl=0, anvil_forges=0, oodle_dcx=0, vk_named=False):
     """{name: (value, reason)}: graphics (vulkan when main imports Vulkan functions and not nvnBootstrapLoader; gl when it imports eglCreateWindowSurface and names glShaderSource, so it compiles
     GLSL through OpenGL (gl_names: how often main has that name; Absolum imports the same EGL functions for SDL3 but renders with NVN and names no GL function); else nvn; vkGetInstanceProcAddr
     alone is SDL's Vulkan loader, which Balatro's LÖVE links and never uses), vk_capture (a Vulkan game without SPIR-V files generates its shaders at run time), gl_capture (an OpenGL game with no
@@ -275,15 +313,22 @@ def shader_sources(imports, glsl_src, glslc_mods, spirv, unreal_paks, trinity_pa
     extracted; Hades and both Galaxies import 99 or 100 Vulkan functions, Balatro only vkGetInstanceProcAddr), Balatro alone composing its GLSL.
     nro_imports: what the NROs the game loads at run time import. Portal's main is SDL with its EGL backend (it names glShaderSource for SDL's GL renderer) and renders nothing: its Source engine
     NROs draw with NVN (materialsystem.nro and video_nx.nro import nvnBootstrapLoader) and call glslcCompile; the GLSLC outputs it ships (nxcontent/nvsb in game.zip) are read by the split"""
-    vk = sum(1 for s in imports if re.match(r'vk[A-Z]', s) and s != 'vkGetInstanceProcAddr'); vulkan = bool(vk) and 'nvnBootstrapLoader' not in imports
     nro_nvn = 'nvnBootstrapLoader' in nro_imports
+    vk_imports = _vk_imports(imports)
+    vk = len(vk_imports - {'vkGetInstanceProcAddr'})
+    vk_loader = 'vkGetInstanceProcAddr' in vk_imports and spirv and 'eglCreateWindowSurface' not in imports
+    vulkan = bool(vk or ((vk_named or vk_loader) and not nro_nvn)) and 'nvnBootstrapLoader' not in imports
     # A main that imports nvnBootstrapLoader and compiles its own GLSL with GLSLC draws with NVN even when it also imports EGL and names glShaderSource: Rayman 30th Anniversary
     # Edition (Digital Eclipse, SDK 20) links both paths, never calls EGL on the Mac, and compiles the GLSL in its .shader files with subsdk2's glslcCompile; taken for OpenGL, it
     # got no GLSLC capture and drew nothing (black screen, sound and input working)
     own_glslc = 'nvnBootstrapLoader' in imports and 'glslcCompile' in imports and bool(glsl_src) and bool(glslc_mods)
     gl = not vulkan and not nro_nvn and 'eglCreateWindowSurface' in imports and bool(gl_names) and not own_glslc
     nro_glslc = not vulkan and not gl and 'glslcCompile' in nro_imports and bool(glslc_mods)
-    return {'graphics': ('vulkan', f'main imports {vk} Vulkan functions and not nvnBootstrapLoader: the host\'s Vulkan layer (dm/gfx/vk/hle_vk.m)') if vulkan else
+    vk_reason = (f'main imports {vk} Vulkan functions' if vk else
+                 'main imports vkGetInstanceProcAddr and names Vulkan render commands' if vk_named and 'vkGetInstanceProcAddr' in vk_imports else
+                 'main looks up Vulkan through nn::ro::LookupSymbol' if vk_named else
+                 f'main imports vkGetInstanceProcAddr and the RomFS holds {spirv} SPIR-V files')
+    return {'graphics': ('vulkan', vk_reason) if vulkan else
                         ('gl', 'main imports EGL and names glShaderSource: it renders with OpenGL and compiles GLSL, the host\'s GL layer (dm/gfx/gl/hle_gl.m)') if gl else
                         ('nvn', 'the NROs the game loads import nvnBootstrapLoader' if nro_nvn and 'nvnBootstrapLoader' not in imports else
                                 'main imports nvnBootstrapLoader and compiles its GLSL with GLSLC; its EGL and glShaderSource are left unused (Rayman 30th Anniversary Edition)' if own_glslc and 'eglCreateWindowSurface' in imports and gl_names else
@@ -356,42 +401,43 @@ def build_sources(exefs, romfs, modules):
     if 'glslcCompile' in nro_imp:   # an NRO compiles (Portal's materialsystem.nro): the GLSLC module is one nro_modules adds to a provisional profile, so any of the ExeFS's counts
         glslc_mods = sorted({*glslc_mods, *(p.name for p in exefs.iterdir() if p.name.startswith('subsdk') and defines(p.name))}, key=load_order)
     spirv = 0
-    if any(re.match(r'vk[A-Z]', s) for s in imports):   # only a Vulkan game's RomFS is read
+    vk_named = named_vulkan(main, imports)
+    if 'nvnBootstrapLoader' not in imports and (vk_named or _vk_imports(imports)):
         spirv = sum(1 for _, _, head in romfs_files(romfs) if head.startswith(bytes.fromhex('03022307')))
     sys.path.insert(0, str(HERE.parent / 'gfx/tools')); import uepak
     trinity = 0
     for d, _, names in os.walk(romfs):
         for n in names:
             if n.endswith('.trpfs'):
-                with open(os.path.join(d, n), 'rb') as f: trinity += f.read(8) == b'ONEPACK\0'
+                with open(os.path.join(d, n), 'rb', buffering=0) as f: trinity += _read_exact(f, 8) == b'ONEPACK\0'
     gl_files = sum(1 for _, _, names in os.walk(romfs) for n in names if n.lower().endswith(GL_FILES)) if 'eglCreateWindowSurface' in imports else 0
     oodle_pkz = 0   # PlatinumGames PKZ archives whose name table (after the 0x20-byte entries) names Oodle Kraken: their entries are decoded with the game's own decoder
     for d, _, names in os.walk(romfs):
         for n in names:
             if n.endswith('.pkz'):
-                with open(os.path.join(d, n), 'rb') as f:
-                    h = f.read(0x20)
+                with open(os.path.join(d, n), 'rb', buffering=0) as f:
+                    h = _read_exact(f, 0x20)
                     if h[:4] == b'pkzl':
-                        cnt, eo, nl = struct.unpack_from('<III', h, 0x10); f.seek(eo + 0x20 * cnt); oodle_pkz += b'OodleKraken\0' in f.read(nl)
+                        cnt, eo, nl = struct.unpack_from('<III', h, 0x10); f.seek(eo + 0x20 * cnt); oodle_pkz += b'OodleKraken\0' in _read_exact(f, nl)
     oodle_gfpak = 0   # Game Freak GFPAK archives with an Oodle Kraken entry (compression 3: Pokémon Legends: Arceus; Pokémon Sword's are LZ4): decoded with the game's own decoder
     for d, _, names in os.walk(romfs):
         for n in names:
             if n.endswith('.gfpak'):
-                with open(os.path.join(d, n), 'rb') as f:
-                    h = f.read(0x20)
+                with open(os.path.join(d, n), 'rb', buffering=0) as f:
+                    h = _read_exact(f, 0x20)
                     if h[:8] == b'GFLXPACK':
-                        cnt, _, tab = struct.unpack_from('<IIQ', h, 0x10); f.seek(tab); t = f.read(0x18 * cnt)   # the file table: 0x18 bytes per file, u16 compression at +2 (shader_split.py gfpak_members)
+                        cnt, _, tab = struct.unpack_from('<IIQ', h, 0x10); f.seek(tab); t = _read_exact(f, 0x18 * cnt)   # the file table: 0x18 bytes per file, u16 compression at +2 (shader_split.py gfpak_members)
                         oodle_gfpak += any(struct.unpack_from('<H', t, 0x18 * i + 2)[0] == 3 for i in range(len(t) // 0x18))
     oodle_ue3 = 0   # Unreal Engine 3 packages (shader_split.py ue3_package) whose first compressed block, found within the first 4 KB, is an Oodle one (8C; Batman: Arkham Knight): decoded with the game's own decoder
     for d, _, names in os.walk(romfs):
         for n in names:
-            with open(os.path.join(d, n), 'rb') as f: oodle_ue3 += ue3_oodle_package(f.read(0x1000))
+            with open(os.path.join(d, n), 'rb', buffering=0) as f: oodle_ue3 += ue3_oodle_package(_read_exact(f, 0x1000))
     import forge
     anvil_forges = 0   # Ubisoft Anvil / Scimitar forges ('scimitar\0'): the Oodle versions (25, 28, 31) are decoded with the game's own decoder (shader_split.py forge_jobs); the v27 reader decodes LZO1X itself
     for d, _, names in os.walk(romfs):
         for n in names:
             if n.endswith('.forge'):
-                with open(os.path.join(d, n), 'rb') as f: head = f.read(13)
+                with open(os.path.join(d, n), 'rb', buffering=0) as f: head = _read_exact(f, 13)
                 if len(head) == 13 and forge.is_forge(head):
                     version = forge.version(head)
                     anvil_forges += version in forge.KNOWN_VERSIONS and version != forge.SCIMITAR_LZO_VERSION
@@ -399,13 +445,13 @@ def build_sources(exefs, romfs, modules):
     for d, _, names in os.walk(romfs):
         for n in names:
             if n.endswith('.dcx'):
-                with open(os.path.join(d, n), 'rb') as f: h = f.read(0x2c)
+                with open(os.path.join(d, n), 'rb', buffering=0) as f: h = _read_exact(f, 0x2c)
                 oodle_dcx += h[:4] == b'DCX\0' and h[0x28:0x2c] == b'KRAK'
     import frostbite   # Frostbite's superbundles (EA SPORTS FC 27): every item of the cas files is Oodle Leviathan, decoded with the game's own decoder
     # a shader library may be in an IoStore container with no shader archive in the pak beside it.
     ue_archives = uepak.unreal_paks(str(romfs), inline=False, mains=[exefs / 'main']) or uepak.io_shader_tocs(str(romfs))
     return shader_sources(imports, glsl_src, glslc_mods, spirv, len(ue_archives), trinity, len(uepak.unreal_paks(str(romfs), inline=True, mains=[exefs / 'main'])), gl_names, gl_src, gl_files, oodle_pkz, nro_imp,
-                          oodle_gfpak=oodle_gfpak, oodle_ue3=oodle_ue3, frostbite=frostbite.is_frostbite(str(romfs)), romfs_glsl=romfs_glsl, anvil_forges=anvil_forges, oodle_dcx=oodle_dcx)
+                          oodle_gfpak=oodle_gfpak, oodle_ue3=oodle_ue3, frostbite=frostbite.is_frostbite(str(romfs)), romfs_glsl=romfs_glsl, anvil_forges=anvil_forges, oodle_dcx=oodle_dcx, vk_named=vk_named)
 
 
 def va_heap(sysres, imports):   # virtual address memory (an NPDM system resource) and a heap: the alias / heap split is a starting point the heap check corrects (Wonder, Tears of the Kingdom; Engage's pool is its own measurement)

@@ -6,6 +6,7 @@ import java.io.FileReader;
 import java.io.IOException;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 
 /** What the shader layer still has to build, from its folder (LayerWatch; plain Java, tested on the JVM by dm/tools/tests/test_android_layer.py) */
 final class LayerPending {
@@ -26,6 +27,21 @@ final class LayerPending {
     /** Where a version's build list is: lib/v-&lt;version&gt;/built.tsv (shader_layer.py write_built), one per version, so two apps of other versions sharing a pack folder keep theirs */
     static File builtFile(File root, String version) { return new File(new File(new File(root, "lib"), "v-" + version), "built.tsv"); }
 
+    private static final Pattern PAIR = Pattern.compile("[0-9a-f]{16}\t[0-9a-f]{16}");
+
+    private static Set<String> pairs(File file) {
+        Set<String> out = new java.util.HashSet<>();
+        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
+            for (String line; (line = reader.readLine()) != null; )
+                if (PAIR.matcher(line).matches()) out.add(line);
+        } catch (IOException e) { /* the next tick reads it again */ }
+        return out;
+    }
+
+    private static Set<String> builtPairs(File root, String version) {
+        return pairs(new File(builtFile(root, version).getParentFile(), "built_pairs.tsv"));
+    }
+
     /**
      * The requested keys that this version's built.tsv does not settle (sorted); empty when there is no request folder. A row settles its key when the shader was built (ok), or
      * when it failed with this version of the tools (version: this APK's DMSH_VK_CHAIN). Each version has its own list ({@link #builtFile}), so a new version builds every
@@ -33,11 +49,21 @@ final class LayerPending {
      * built.tsv at the folder's top count (as shader_layer.py read_built). version null: the shared list, every row settles (the older rule)
      */
     static Set<String> pending(File root, String version) {
-        Set<String> req = new TreeSet<>();
-        File[] fs = new File(root, "req").listFiles((d, name) -> name.endsWith(".ctl") && name.length() == 20);
-        if (fs == null) return req;
-        for (File f : fs) req.add(f.getName().substring(0, 16));
-        forRows(root, version, (k, st, v) -> { if (version == null || "ok".equals(st) || version.equals(v)) req.remove(k); });
+        Set<String> req = requested(root);
+        if (req.isEmpty()) return req;
+        Set<String> built = new java.util.HashSet<>();
+        forRows(root, version, (k, st, v) -> {
+            if ("ok".equals(st) && req.contains(k)) built.add(k);
+            if (version == null || "ok".equals(st) || version.equals(v)) req.remove(k);
+        });
+        if (version != null && !built.isEmpty()) {
+            Set<String> unpublished = pairs(new File(new File(root, "req"), "pairs.tsv"));
+            unpublished.removeAll(builtPairs(root, version));
+            for (String pair : unpublished) {
+                String vertex = pair.substring(0, 16);
+                if (built.contains(vertex) && built.contains(pair.substring(17))) req.add(vertex);
+            }
+        }
         return req;
     }
 
@@ -69,7 +95,7 @@ final class LayerPending {
     static int settled(File root, String version) {
         int[] n = {0};
         forRows(root, version, (k, st, v) -> { if (version == null || "ok".equals(st) || version.equals(v)) n[0]++; });
-        return n[0];
+        return n[0] + (version == null ? 0 : builtPairs(root, version).size());
     }
 
     /** This app's package and the test for a live process of its own (/proc/&lt;pid&gt;), set by the game's start (LayerWatch.start); null package: the time rule alone */

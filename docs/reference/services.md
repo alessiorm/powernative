@@ -4,6 +4,14 @@ SDK calls and system services the host answers (`dm/host/hle_*.c`). Each entry: 
 
 ## Service connections
 
+### A rename between two mounts
+
+- **Symptom:** a rename from a writable save mount can move a file to another mount, including a read-only RomFS mount.
+- **Cause:** the host resolved the destination independently while checking writability only on the source mount.
+- **Fix:** compare the guest mount names before resolving the paths. Both file and directory renames return `0x2F2402` (module 2, description 6034) when the mount names differ, including two names backed by the same host directory.
+- **Check:** the filesystem fixture covers writable and read-only destinations, two names for one save, and successful same-mount renames.
+- **Found on:** an [upstream code audit](https://github.com/seedds/nxnative/commit/3084f7a20).
+
 ### SDK calls that open a system service through sm
 
 - **Symptom:** `sm::Initialize` aborts right after `ConnectToNamedPort` (SVC 0x1F) and `SendSyncRequest` (0x21); abort inside `nn::sm::Initialize`, the log showing `SVC 0x1f` (ConnectToNamedPort, port name `sm:`) and `SVC 0x21` answered by placeholders, then an `nn::diag` abort; abort with no message at start-up in a service call the host has no hook for (`Break` from `sdk+…` with an `nn::diag` backtrace).
@@ -12,10 +20,38 @@ SDK calls and system services the host answers (`dm/host/hle_*.c`). Each entry: 
 - **Found on:** [Super Mario Galaxy](../../dm/games/010099C022B96000/README.md) (SDK 18): `nn::hid::InitializeTouchScreen(int, int)`, the SDK 18 overload of the hooked `InitializeTouchScreen()`; [Super Mario Odyssey](../../dm/games/0100000000010000/README.md) (SDK 7): `account::OpenPreselectedUser`, then `bcat::Initialize`, then `audio::AcquireAudioDeviceSwitchNotification`, and a null read in `account::GetLastOpenedUser`.
 - **Note:** the same abort from other services: `ec::InitializeForShopServiceAccessors` ([Shop service accessors](#shop-service-accessors)), `pctl::IsFreeCommunicationAvailable` ([Parental controls and free communication](#parental-controls-and-free-communication)), `oe::FinishStartupLogo` ([The startup logo](#the-startup-logo)), `hid::VibrationNode::Update` ([Vibration values flushed by the SDK's vibration graph](#vibration-values-flushed-by-the-sdks-vibration-graph)), `audio::GetAudioDeviceOutputVolume` ([Audio device output volume and names](audio.md#audio-device-output-volume-and-names)), `capsrv::InitializeForApplication` ([Album calls fail with no album](#album-calls-fail-with-no-album)), `settings::LanguageCode` ([Language codes](#language-codes)), and the rest of this file.
 
+### Local BCAT delivery cache
+
+- **Symptom:** The BCAT mount fails and the game sees no delivered files.
+- **Cause:** BCAT uses a cache owned by the application. Its files are separate from RomFS and from account and device saves.
+- **Fix:** `hle_fs.c` serves `DM_BCAT_DIR` as a read-only directory of delivery directories. It supplies local sync results, file reads and directory entries with sizes and digests. On Android, [Importing BCAT](../../android/README.md#importing-bcat) installs the data for the next launch.
+- **Found on:** [Pokémon Legends: Z-A](../../dm/games/0100F43008C44000/README.md#local-mystery-gift) imports the delivery cache directory and file APIs.
+
+### Older SDK network request blocks local BCAT
+
+- **Symptom:** Get via internet returns to the menu before the game can read the imported card.
+- **Cause:** Older SDKs use `nifm::HandleNetworkRequestResult` before checking network availability, and read total and transferred byte counts during BCAT sync.
+- **Fix:** Return an evaluated network result for the local account on builds with a matching `local_bcat` row and gift bundle. A sync against the existing cache transfers zero bytes.
+- **Found on:** The older SDK BCAT path.
+
+### NPLN IssueToken returns an empty message
+
+- **Symptom:** Legends: Arceus aborts when opening **Get via Internet** after the in-process service answers `Auth/IssueToken`.
+- **Cause:** that RPC returns a `Token` in field 1. The service handled `IssuePrearrangedUserToken`, whose response places the user in field 1 and the token in field 2. The unhandled call gave the game an empty user resource name.
+- **Fix:** write the local token in field 1 for `Auth/IssueToken` and preserve the prearranged response. A profile with a local gift bundle can route its login hostname to this in-process service.
+- **Found on:** [Pokémon Legends: Arceus](../../dm/games/01001F5010DFA000/README.md) 1.1.1. See the [NPLN auth schema](https://github.com/kinnay/NintendoClients/wiki/Auth-Service#issuetoken).
+
 ### SDK 3.6.0 answered as SDK 4
 
 - SDK 3.6.0 booted to its frame loop with the provisional profile as generated and no host change: the services, the NVN API version (53, as for every SDK up to 10), the audio output and the heap all answered as for SDK 4.
 - **Found on:** [Bayonetta 2](../../dm/games/01007960049A0000/README.md) (PlatinumGames' engine in its Wii U form): what it needed was graphics ([Clears of attachments larger than the render pass](rendering.md#clears-of-attachments-larger-than-the-render-pass), [`Downsample` of a single-sample texture](rendering.md#downsample-of-a-single-sample-texture)) and a reader for its CRI CPK archives ([BNSH files in PlatinumGames DAT archives inside CRI CPK archives](shaders.md#bnsh-files-in-platinumgames-dat-archives-inside-cri-cpk-archives)); [Bayonetta](../../dm/games/010076F0049A2000/README.md), on the same `sdk` and `subsdk0` builds, then needed no change at all (its profile is Bayonetta 2's with its own build row and tables, and the route from the boot to the first fight logged no red line). [OCTOPATH TRAVELER](../../dm/games/010057D006492000/README.md)'s SDK 3.5.1 answered as SDK 4 as well (NVN 53.313); its audio renderer needed the update lock found without `SdkMutexType` ([No `SdkMutexType` in SDK 3](audio.md#no-sdkmutextype-in-sdk-3)).
+
+### Fix GetInfo and runtime linker behavior needed by NBA 2K26
+
+- **Symptom:** NBA 2K26 1.10 fails during startup upstream.
+- **Cause:** Invalid GetInfo types reported success, and the loader lacked the SDK manual lookup slot and next-module export lookup.
+- **Fix:** Return the invalid-enum result with x1 preserved. Initialize the slot and resolve later definitions in load order.
+- **Found on:** Upstream nxnative. [`499ae2e3b`](https://github.com/seedds/nxnative/commit/499ae2e3b) [`0ac71d129`](https://github.com/seedds/nxnative/commit/0ac71d129)
 
 ### Listing a game's unhooked imports before they are met
 
@@ -200,6 +236,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** `dirh_t` keeps a borrowed `const romfs_img *` and a `(first, count, pos)` cursor for image directories; `OpenDirectory` allocates only `dirh_t` (returning `err_res` on allocation failure instead of calling `die`), `ReadDirectory` expands and zeroes only the requested filtered batch directly from `img->e`, and `GetDirectoryEntryCount` returns `img_count` in O(1) when both types are selected or counts matching `img_ent` entries without moving the cursor. The separate merged-overlay snapshot (`dir_snapshot` → `h->snap`) is kept. Measured upstream on an Apple M4 Pro for a synthetic 38,000-entry image directory: first open 0.033 ms (5.908 ms before), one `dirh_t` per handle (28.4 MiB before), warm open + 1-entry read + close 0.1 µs. `t_fs` and `t_fs_directory` check batched filtered reads, zeroed padding, cursor-preserving `GetDirectoryEntryCount`, single-`dirh_t` allocation, OOM handling, and merged-overlay isolation.
 - **Found on:** a code audit's synthetic measurement (2026-11-25), motivated by [Fire Emblem Engage](../../dm/games/0100A6301214E000/README.md)'s 38,000-file RomFS directories; no live-game OOM or boot trace on `RomFS.img` was recorded.
 
+### Stream packed RomFS directories with overlays
+
+- **Symptom:** Opening a large overlaid packed directory allocates one snapshot entry per packed child.
+- **Cause:** The snapshot materialized both the overlay names and the whole packed child run.
+- **Fix:** Normalize paths, retain only physical overlay entries, and stream packed children by cursor. Reject a null path and bound read-only write logs.
+- **Found on:** Upstream nxnative. [`54463ed83`](https://github.com/seedds/nxnative/commit/54463ed83) [`b7c479391`](https://github.com/seedds/nxnative/commit/b7c479391) [`6f8acd18c`](https://github.com/seedds/nxnative/commit/6f8acd18c) [`17cd080f4`](https://github.com/seedds/nxnative/commit/17cd080f4) [`2a8ad3469`](https://github.com/seedds/nxnative/commit/2a8ad3469)
+
 ### ReadFile into write-protected texture pool pages
 
 - **Symptom:** `[RED] fs ReadFile into … failed at +0 (EFAULT): VM region … protection 1`, now and then.
@@ -244,6 +287,21 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Check:** `t_fs_commit_list` injects write failures after truncation in either of two independent saves, verifies that the other save commits its changes, and checks failure propagation through aliases, rename failure handling, and a failed recovery clone. It blocks writes and size changes through an alias while another save commits, then verifies that both Commit ABIs wait for the affected I/O and refuse its failure. `make -C dm/host/tests GAME=<title ID> fs-tsan` also checks concurrent first writes and failed file I/O concurrent with mounting another alias.
 - **Found on:** the [two-save host regression](../../dm/host/tests/t_fs_commit_list.c). [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md) uses independent device and account saves.
 
+### Prevent concurrent writers to the same save store
+
+- **Symptom:** Concurrent host processes can overwrite save staging and recovery paths.
+- **Cause:** Both processes could mutate one save store.
+- **Fix:** Hold an OS-backed lock across the primary account and device store, with independent locks for secondary users.
+- **Found on:** Upstream nxnative. [`26d1d9fd4`](https://github.com/seedds/nxnative/commit/26d1d9fd4)
+
+### A save on removable Android storage aborted at mount
+
+- **Symptom:** A game opening a save on the Thor's removable card logged `save store: cannot acquire save ownership (errno=38)` and received a failing filesystem result.
+- **Cause:** The Android launcher acquired a POSIX record lock with `FileChannel.tryLock`. The native host then tried BSD `flock`, which the removable storage's FUSE mount reported as unimplemented.
+- **Fix:** Native Android callers use POSIX record locks. The launcher passes the primary lock's path and owning process to the host. The host recognizes that inode without opening a second descriptor, because closing any descriptor of that inode would release the process's record lock. Other native callers keep one descriptor per lock inode and close it under the ownership mutex.
+- **Check:** The Android lock probe reproduced `ENOSYS` on removable storage and verified POSIX contention, launcher ownership reuse, and release after the last temporary owner. Pokopia mounted a copied save on the removable card and continued rendering frames. The native save-sync suite passed all 58 checks on the Thor's internal filesystem.
+- **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#found-on-this-game).
+
 ### A save folder that cannot clone directories
 
 - **Symptom:** `[RED] save transaction: cloning the work directory failed (…, errno=45)` when the save folder (`DM_SAVE`) is on an external drive, then a read-only save mount and every save write failing (South Park: `profile.sys`); now the line reads `the save folder's filesystem cannot clone directories (save transactions need APFS …)`.
@@ -273,6 +331,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Cause:** Unreal's save system asks before its first save; the SDK's version reads the fsp-srv object the host never made.
 - **Fix:** it reports 256 MB of data and journal, as `GetSaveDataSize` does (`hle_fs.c`). `fs::GetCacheStorageSize` and `fs::GetFreeSpaceSize` give the same answers. Also hooked: `fs::GetSaveDataSize` / `ExtendSaveData` and the one-argument `fs::MountCacheStorage`.
 - **Found on:** [Octopath Traveler 0](../../dm/games/01005270232F2000/README.md) (`GetSaveDataSizeMax`, `GetCacheStorageSize`, `GetFreeSpaceSize`, found by the import list); [Monster Hunter Rise](../../dm/games/0100B04011742000/README.md) (SDK 11: `GetSaveDataSize`, `ExtendSaveData`, `MountCacheStorage`).
+
+### Release save mount names and resolve caller application ID
+
+- **Symptom:** A save name cannot be remounted writable, or a call with application ID zero cannot find the caller’s save.
+- **Cause:** The single-user host kept save names after unmount and rejected zero as a foreign application.
+- **Fix:** Release names and invalidate old writable handles when the last alias closes. Resolve application ID zero to the caller.
+- **Found on:** Upstream nxnative. [`e26d42aec`](https://github.com/seedds/nxnative/commit/e26d42aec) [`40b4cbdb0`](https://github.com/seedds/nxnative/commit/40b4cbdb0)
 
 ### Cache storage and other titles' save data
 
@@ -327,6 +392,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** in `hle_mii.c`, for every game that uses the stand-in: every texture part is one shared blank texture, as the firmware's files have one for every part: 8x4 texels of format index 0 (nn::gfx `R8_Unorm`, the table at `main+0x42d2688`), one level, optimal tiling, 0x20 zero bytes stored as one zlib block (the mesh's), which the reader inflates into the texture's own storage (`main+0x1cdcbe8`, 512 bytes on NVN). Mii heads still draw nothing.
 - **Check:** `t_mii_sysdata` (host tests): every part of every texture file has a texture whose data inflates to its size, no more than its texels (one check fails without the change). The crash itself needs a second player, which a scripted run cannot be: a player's 11-minute session with the blank texture (2026-11-12), two-player skate among it (the practice zone, then leaving it), did not crash ([the game note](../../dm/games/04008E001F098000/README.md#miis)).
 - **Found on:** [Nintendo Switch Sports Resort](../../dm/games/04008E001F098000/README.md).
+
+### Publish a consistent committed save snapshot
+
+- **Symptom:** Cloud sync can upload a mixed account and device save or replace a bundle it cannot verify.
+- **Cause:** The sender copied directories under separate locks and treated failed verification as permission to replace.
+- **Fix:** Snapshot both directories under one lock acquisition, preserve unverifiable and foreign-title bundles, and honor the offline setting. Capacity records still require the DMSYNC1 entry extension.
+- **Found on:** Upstream nxnative. [`d58ddb4f2`](https://github.com/seedds/nxnative/commit/d58ddb4f2) [`064329b91`](https://github.com/seedds/nxnative/commit/064329b91) [`faa911ca6`](https://github.com/seedds/nxnative/commit/faa911ca6) [`24f217717`](https://github.com/seedds/nxnative/commit/24f217717)
 
 ### Save-sync metadata errors close the temporary file
 
@@ -442,6 +514,15 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Found on:** [The Legend of Zelda: Link's Awakening](../../dm/games/01006BB00C6F0000/README.md).
 - **Check:** `t_hid` (a change of operation mode signals No1's and Handheld's events).
 
+### Rotate sideways single Joy-Con fallback axes
+
+- **Symptom:** A whole controller shown as a sideways Joy-Con sends the stick in the wrong direction.
+- **Cause:** The hold orientation was recorded without converting the axes to the Joy-Con frame.
+- **Fix:** Apply the inverse rotation for each side so the game’s rotation restores the intended direction.
+- **Found on:** Upstream nxnative. [`145a51ae5`](https://github.com/seedds/nxnative/commit/145a51ae5)
+
+The same fallback maps the sideways face-button positions into upright Joy-Con positions and publishes the whole controller’s L/R buttons as that side’s SL/SR.
+
 ### A game that takes no full-key controller
 
 - **Symptom:** docked (and for players 2 to 8), the game ignores the controller and the keyboard: it opens the controller applet again and again, or waits at its title.
@@ -457,6 +538,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** it now reports one per connected controller: two for handheld or dual Joy-Cons, one otherwise, with the style, npad id and device in the handle. At rest the sensor lies flat: acceleration (0, 0, −1) G, no rotation, identity direction. Samples are 5 ms apart on the guest clock and numbered by time, so a history read returns the samples at those times. `DM_BTN_SHAKE` (`dm_input.h`: the iPhone shaken, Space on the Mac, `DM_KEYS` `Shake`) plays a side-to-side shake in whole cycles.
 - **Found on:** [Super Mario Odyssey](../../dm/games/0100000000010000/README.md): it reads all 16 history entries per sensor and ignores the count, like its npad history ([History reads fill every requested entry](#history-reads-fill-every-requested-entry)).
 - **Note:** find a game's swing detector by probing the accelerometer value it reads (`DM_PROBE=main:626248@x8+10` in Odyssey 1.4.1).
+
+### Answer six-axis passthrough and absent controller bus calls
+
+- **Symptom:** A game cannot read back its six-axis setting or asks for an unavailable controller bus handle.
+- **Cause:** These public HID calls had no host answer.
+- **Fix:** Track the per-sensor setting and report that the external bus has no handle while preserving the output.
+- **Found on:** Upstream nxnative. [`1a636be90`](https://github.com/seedds/nxnative/commit/1a636be90) [`6499442b4`](https://github.com/seedds/nxnative/commit/6499442b4)
 
 ### Live controller motion
 
@@ -537,6 +625,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Resolved** on Android by [The controller applet as a join screen](#the-controller-applet-as-a-join-screen): there the applet itself assigns the players, as on a console.
 - **Found on:** [Orbitals](../../dm/games/040032B023CA4000/README.md) on an AYN Thor (the built-in Odin Controller and an Xbox Wireless Controller over Bluetooth); the controller listed again also on [Super Mario Bros. Wonder - Nintendo Switch 2 Edition](../../dm/games/040015100B514001/README.md) (device 18 on player 2, device 19 on player 3: Wonder reads players 1 to 4, and asked for three players).
 
+### A controller a remapper lists again under its own name
+
+- **Symptom:** a controller connected while the game runs is never played: the log has `input: device 15 (GameSir-G7 Pro) is player 2`, `input: device 15 (player 2) removed`, then `input: device 16 (GameSir-G7 Pro (Wayfinder)) is player 3` and `hid: player 3's controller is not used: the game supports no npad 2`; closing the game and starting it again with the controller connected gives it player 2.
+- **Cause:** a remapper on the phone (the AYN Thor's Wayfinder) takes the controller over a moment after it connects and replaces its device with one of its own, named after it with a suffix. The player the controller left stays kept for that name (`pad_slots.h`, so a controller that reconnects gets its own player back), and the remapper's device, of another name, took the lowest player no controller had held yet.
+- **Fix:** `pad_slot_take` gives a free player to a device whose name is its last holder's followed by ` (` (or the other way round: the controller back from the remapper), after an exact name. A longer name without ` (` is another controller.
+- **Check:** `t_hid` `t_slots_remapper` (built with the NDK and run on the Thor).
+- **Found on:** [Orbitals](../../dm/games/040032B023CA4000/README.md) on an AYN Thor (Odin Controller and a GameSir-G7 Pro through Wayfinder).
+
 ### The game swaps or disconnects controllers
 
 - **Symptom:** after a second controller presses L + R at Super Mario Bros. Wonder's title, that controller does nothing, and only player 1's controller (or, on the next screen, neither) drives the game.
@@ -557,6 +653,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Cause:** the mode change moves player 1's controller between the No1 and the Handheld npad (`dm_hid_opmode_changed`), the game sees its controller go and calls `nn::hid::ShowControllerSupport` for one player. Since [The controller applet as a join screen](#the-controller-applet-as-a-join-screen) every call opens the screen, also when one player is wanted and one controller is there.
 - **Fix:** `hle_hid.c` `ctrl_support` answers at once, without the front end, in two cases: one player wanted and no device besides player 1's holds a player (the answer is player 1); and the first applet within 5 s of an operation mode change when the connected players are at least the minimum (the players as they are, capped at the maximum). A second connected controller outside that window, or a game that asks for more players than are connected, opens the join screen as before. From Peanuts Native (igawa6/peanuts-native e368e74c2ed2); `t_hid` cannot tell it apart (it has no front end, and the applet answers at once there anyway), and it has not been run on a device here.
 - **Found on:** [The Legend of Zelda: Link's Awakening](../../dm/games/01006BB00C6F0000/README.md) on an AYN Thor (Peanuts Native).
+
+### A test's stall watchdog ends the run at the join screen
+
+- **Symptom:** (Android, test runs only) with `DM_WATCH_STALL=<s>` in `env.txt`, the game dies `<s>` seconds after its controller join screen opens: the log has `controller applet: the join screen opens for …`, the stall dump, then `[RED] watchdog: no progress since second <s>, stuck at tick 0 / stage present frame`, and the process exits with no crash report.
+- **Cause:** the game's thread waits in `nn::hid::ShowControllerSupport` while the screen is open ([The controller applet as a join screen](#the-controller-applet-as-a-join-screen)), so no frame is presented, and the watchdog (`crash.c`) took that wait for a hang. It already counted no stall while the app is paused or in the background (`crash_watch_hold`), but not while a library applet waits for the player.
+- **Fix:** the watchdog is held while any library applet is open: `hle_oe.c` `dm_applet_enter` takes the hold and `dm_applet_leave` lets it go, so every stand-in that starts with `DM_APPLET` (`hle.h`) is covered: the controller join screen, the software keyboard and the user selector wait for the player there. The hold (`crash_watch_hold`) is a count rather than a flag, so a pause while an applet is open does not let it go early. `t_watch_hold` links the real `crash.c` and its watchdog thread (1 s threshold): a stall with no applet ends the run, one inside an open applet does not, a pause during the applet keeps the hold, and a closed applet lets it go. Players' runs are not affected: the watchdog runs only when a test sets `DM_WATCH` or `DM_WATCH_STALL`.
+- **Found on:** [Mario Tennis Fever](../../dm/games/0400D4201C6EA000/README.md) on an AYN Odin 3. In Free Play, a second pad's press at the character screen gave player 2 a device, so Plus opened the join screen ("1 to 1 players (no take over), 0 already joined"), and the 25 s watchdog ended the run before the match.
 
 ### The phone's motion in the picture's frame
 
@@ -611,6 +714,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** `hle_sdk16.c` takes over `nn::nfc::Initialize`, `Finalize`, `GetState` and `IsNfcEnabled`. Initialize and Finalize only track the library's state (no service session), and `IsNfcEnabled` answers false: a console with NFC switched off, so the game shows its own "NFC is disabled" message and returns to its menu. The `nfp` answers are unchanged. `dm/host/tests/t_nfc.c` checks the hooks. Of the games here, only Hyrule Warriors: Definitive Edition calls `nn::nfc` from its own code; the others have it only inside the `sdk` module.
 - **Open:** `nfp` answers as a console with NFC on and no amiibo ([SDK 20 six-axis sensor and amiibo (`nfp`) calls](#sdk-20-six-axis-sensor-and-amiibo-nfp-calls)), so a game that asks both libraries gets two different consoles, and the game's message points to a System Settings switch the host does not have. Answering `IsNfcEnabled` true would match `nfp`, but the game's amiibo path after it has not been run.
 - **Found on:** [Hyrule Warriors: Definitive Edition](../../dm/games/0100AE00096EA000/README.md) 1.0.1 (SDK 3.5.1), entering amiibo from the title screen (GitHub issue #708). With the fix, the message opens, closes and opens again.
+
+### Add the shared virtual amiibo reader
+
+- **Symptom:** A game looking for an amiibo never sees a tag.
+- **Cause:** The virtual NFC device had no tag data to report.
+- **Fix:** Load a dump through the in-game Android picker or `DM_AMIIBO`, signal detection and removal, and persist the application area. The picker appears after the game initializes the NFC library and passes bounded bytes directly to the host.
+- **Found on:** Upstream nxnative. [`5c8e97bee`](https://github.com/seedds/nxnative/commit/5c8e97bee) [`729bf9435`](https://github.com/seedds/nxnative/commit/729bf9435)
 
 ### The amiibo library's state before Initialize
 
@@ -785,6 +895,13 @@ Most service calls can be found before they crash, before the first boot or the 
 
 ## Software keyboard and applets
 
+### A library applet overflows the guest thread's stack
+
+- **Symptom:** Mario Kart 8 Deluxe can crash in `AppendMii` when the game opens the Mii editor.
+- **Cause:** The applet stand-in logs on entry. The guest thread can have only a small committed stack for the host logging and applet work.
+- **Fix:** Library applet hooks that call `DM_APPLET` use the existing `HLE_FORCE_BIG` wrapper to run on the host stack.
+- **Found on:** [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md) in [Peanuts Native](https://github.com/igawa6/peanuts-native/commit/2ccb91712).
+
 ### System applets opened by `Show…` calls
 
 - **Symptom:** null read in `sdk` under `nn::applet::CreateLibraryApplet` (Engage: title menu → DLC → `nn::ec::ShowShopAddOnContentList`); `Show…` overloads found in the imports before they were met.
@@ -815,6 +932,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** the host now does the same (`hle_swkbd.c`). The iOS input box froze the clock a second time around its own wait (`front_ios.m`), so the first fix changed nothing on the phone (4,977 ms and 2,577 ms frames, 5,181 wakeups a second): look for every caller of `guest_clock_freeze_for`, the front ends included. The inline keyboard keeps the freeze: its game (Monster Hunter Rise) does not block on hardware at all, and the host's input box blocks it.
 - **Found on:** [Octopath Traveler 0](../../dm/games/01005270232F2000/README.md).
 - **Check:** on the Mac `DM_KBD=<text> DM_TEST_SWKBD_HOLD_MS=8000` holds the keyboard up: frozen, 8.8 fps and 7,936 wakeups a second in that window; running, 30 fps and 1,788.
+
+### Find SDK modules and resolve keyboard prefill layouts
+
+- **Symptom:** SDK metadata or keyboard prefill is missing on some builds.
+- **Cause:** The loader looked only for sdk and the keyboard used an older fixed offset.
+- **Fix:** Search numbered SDK modules, decode offsets from SDK exports and use a verified offset table when needed.
+- **Found on:** Upstream nxnative. [`7744f7429`](https://github.com/seedds/nxnative/commit/7744f7429) [`6802c2935`](https://github.com/seedds/nxnative/commit/6802c2935)
 
 ### The inline keyboard as a resident library applet
 
@@ -850,6 +974,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Cause:** `nn::ngc::ProfanityFilter` is polymorphic and Monster Hunter Rise masks the name through its vtable (slot 8, `MaskProfanityWordsInText(int *, char16_t *, uint32_t)`). The constructor hook did nothing, so the object kept what the heap held. Other games call the methods by name: DARK SOULS: REMASTERED calls the UTF-16 overload (`EPiPtj`) by name, and the host had taken it over only in the filter's vtable, so the SDK's version ran on a filter whose word list the host never loaded; The Great Ace Attorney Chronicles calls `ngc::ProfanityFilter::MaskProfanityWordsInText(int *, char *, uint32_t)`, `SetMaskMode` and `Finalize` by name rather than through the vtable.
 - **Fix:** the filter now gets a host vtable (`ngc_vtable` in `hle_misc.c`): each slot of the SDK's `_ZTVN2nn3ngc15ProfanityFilterE` is matched by address with the class's methods, and slots the loader already bound to forced take-overs keep them. The `unsigned short` and `char16_t` overloads are taken over by name too, as are the `char` overload, `SetMaskMode` and `Finalize` (`hle_misc.c`). Nothing is masked or reported.
 - **Found on:** [Monster Hunter Rise](../../dm/games/0100B04011742000/README.md) (the vtable); [DARK SOULS: REMASTERED](../../dm/games/01004AB00A260000/README.md) (SDK 4.5.0; one boot: the UTF-16 overload by name); [The Great Ace Attorney Chronicles](../../dm/games/010036E00FB20000/README.md) (SDK 10.4.1: the `char` overload, `SetMaskMode`, `Finalize`).
+
+### Report a valid offline profanity-content version
+
+- **Symptom:** Story of Seasons Grand Bazaar rejects player and farm names after initializing the filter.
+- **Cause:** The offline filter reported zero as its content version.
+- **Fix:** Return a valid version from both the direct hook and the host vtable.
+- **Found on:** Upstream nxnative. [`ecc1ecbcc`](https://github.com/seedds/nxnative/commit/ecc1ecbcc)
 
 ### `nn::ngc` China-region profanity check and mask
 
@@ -933,6 +1064,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Inactivity extension:** `oe::GetUserInactivityDetectionTimeExtensionMode` also reads the absent SelfController (`sdk+0x3391f0`, after Xenoblade Chronicles 3's opening movie). The host retains the requested mode: 0 initially or when either setter receives false, 1 for `SetUserInactivityDetectionTimeExtended(true)`, 2 for its `Unsafe` form. The boolean query is mode != 0, matching SDK 12.3.9's implementation. This state does not make the host turn the screen off. `t_oe` checks both setters and both queries.
 - **Fix:** hooked (`hle_oe.c`): `oe::DisableAlbumImageTakenNotification`; `oe::IsInStoreDemoModeEnabled` (no); `oe::GetDefaultDisplayResolution` and its change event; `oe::SendServerMaintenanceOverlayNotification`; `oe::SetUserInactivityDetectionTimeExtendedUnsafe`; `oe::GetPerformanceConfiguration`; `oe::SetAlbumImageOrientation`; `oe::Begin` / `EndAutoSleepDisabledSection` and `IsAutoSleepDisabled` (counted); `oe::ExecuteProgram` ([Multi-program applications: `oe::ExecuteProgram`](#multi-program-applications-oeexecuteprogram)); `oe::SwitchLcdBacklightOn` / `SwitchLcdBacklightOff` (am's CommonStateGetter: no-ops, the host leaves its display on and does not reproduce a screen turned off). The ones with a symptom of their own follow: [The startup logo](#the-startup-logo), [Copyright frame buffer overlay](#copyright-frame-buffer-overlay), [Applet resource user ID, launch parameters and VR mode](#applet-resource-user-id-launch-parameters-and-vr-mode), [CPU overclock calls without an apm session](#cpu-overclock-calls-without-an-apm-session), [Focus handling mode decides whether focus changes are notified](#focus-handling-mode-decides-whether-focus-changes-are-notified).
 - **Found on:** [Monster Hunter Rise](../../dm/games/0100B04011742000/README.md) (SDK 11: `GetDefaultDisplayResolution`, `SendServerMaintenanceOverlayNotification`); [13 Sentinels: Aegis Rim](../../dm/games/01003FC01670C000/README.md) (SDK 11: `SetUserInactivityDetectionTimeExtendedUnsafe`); [Super Mario 3D World + Bowser's Fury](../../dm/games/010028600EBDA000/README.md) (SDK 10: `GetPerformanceConfiguration`, `SetAlbumImageOrientation`); [DRAGON QUEST XI S](../../dm/games/01006C300E9F0000/README.md) (SDK 7.3.2: the auto-sleep calls); [Octopath Traveler 0](../../dm/games/01005270232F2000/README.md) (`oe::ExecuteProgram`); [The Great Ace Attorney Chronicles](../../dm/games/010036E00FB20000/README.md) (SDK 10.4.1, Capcom's MT Framework: `DisableAlbumImageTakenNotification`, then `IsInStoreDemoModeEnabled` from the import list); [Donkey Kong Country: Tropical Freeze](../../dm/games/0100C1F0051B6000/README.md) (SDK 4.4.0: `GetUserInactivityDetectionTimeExtensionMode`, a null read at `sdk+0x15b73c` when the first level's cinematic camera starts, `CScreenDimmingUtil::DisableScreenDimming`); [Super Smash Bros. Ultimate](../../dm/games/01006A800016E000/README.md) (SDK 8.2.1, 13.0.5: `SwitchLcdBacklightOn` from the Sounds menu, issue #2224). After all of its fixes The Great Ace Attorney Chronicles runs its frame loop at 30 fps; the black screen it showed was its textures, never uploaded (CPU-written textures, the profile's `tex_flush_upload` and `tex_dirty_upload`: [Mapped-range flushes taken as uploads (`tex_flush_upload`)](nvn-objects.md#mapped-range-flushes-taken-as-uploads-tex_flush_upload), [CPU writes with no flush, caught by page protection (`tex_dirty_upload`)](nvn-objects.md#cpu-writes-with-no-flush-caught-by-page-protection-tex_dirty_upload)).
+
+### Handle the SDK gameplay-recording work buffer
+
+- **Symptom:** An older SDK game calls the gameplay-recording entry point with a work buffer.
+- **Cause:** The SDK entry point expects the system capture applet.
+- **Fix:** Handle the call and leave ownership and contents of the guest buffer with the caller.
+- **Found on:** Upstream nxnative. [`a383253ae`](https://github.com/seedds/nxnative/commit/a383253ae)
 
 ### Multi-program applications: `oe::ExecuteProgram`
 
@@ -1760,3 +1898,24 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Cause:** on Horizon the jit service loads the game's JIT plugin (an NRO the game reads from its own files) into a process of its own, maps the game's code memory read-write there and read + execute in the game, and runs the plugin's `nnjitpluginGenerateCode` / `nnjitpluginControl` for each request. The host has no service process.
 - **Fix:** `dm/host/hle_jit.c` (upstream's, without its capture and served image) takes over `Initialize`, `CreateJitEnvironment`, `GenerateCode`, `Control`, `GetJitEnvironmentInfo`, `DestroyJitEnvironment` and `Finalize`. `CreateJitEnvironment` finds the plugin among the rewritten NROs by SHA-256 (`nro_collect.py` collects it through the game's NRR), loads it alone (`loader.c` `nro_load_alone`: relocated against itself, left out of the game's symbol lookups; `nro_reset_data` starts every load from the data as rewritten and refuses a second load of a live module) and runs it as the service does. The code memory is one mapping for the plugin's writes and the game's calls: `MAP_JIT` on the Mac (writable only while the plugin runs on that thread), an anonymous read + write + execute mapping on Android (the game runs code it made earlier while the plugin writes more, so the memory cannot turn read + execute between requests). `GenerateCode` invalidates the instruction cache over the range returned. `DM_JIT_LOG=1` logs every request.
 - **Found on:** Super Mario 3D All-Stars' Super Mario 64 (`010049900F546001`): command 3 at boot turns 4,235 precompiled MIPS blocks into 14.2 MB of code (upstream's measurement on the Mac).
+
+### Switch 2 docked VI replies reported different display limits
+
+- **Symptom:** A docked game sees a 1080p layer limit from `ListDisplays` and a higher buffer limit from `QueryDisplayBufferMaxResolution`.
+- **Cause:** The two queries used separate hardcoded values.
+- **Fix:** Use the same tier for both Switch 2 queries and allow `DM_DISPLAY_RES` to select the docked limit. A title’s `render_cfg` remains authoritative and Switch 1 enumeration remains 1080p.
+- **Found on:** Android host and tool checks.
+
+### Local wireless public Scan uses the automatic communication ID
+
+- **Symptom:** an LDN guest can advertise or scan for the sentinel `-1`, or public Scan can miss a room when its BSSID filter bit is set.
+- **Cause:** the co-op adapter passed the guest structure unchanged. The portable co-op module resolves an automatic ID only after being given a program ID. Its scan filter also matches BSSID when asked.
+- **Fix:** substitute the running program ID in copies of the guest's create and scan structs. Clear the BSSID bit for public Scan. The pinned co-op module already preserves pre-create advertisement and policy.
+- **Found on:** Animal Crossing: New Horizons upstream. Android validation checks the public filter and the optional co-op host using the pinned dependency on loopback.
+
+### Upgrade and application error codes in the Android log
+
+- **Symptom:** an outdated Switch 2 upgrade add-on can bring up an error without its Horizon code, and application errors can omit the publisher's error category in the Android log.
+- **Cause:** the error HLE had no upgrade-version overload, and its application error handler logged only the name of the SDK call.
+- **Fix:** register the upgrade-specific applet hook for 2162-0102. For valid version-2 application error arguments, read the code number and combine it with the printable category declared in the active control NACP. Otherwise log the number by itself when the argument layout is known.
+- **Found on:** [Super Mario Bros. Wonder: Nintendo Switch 2 Edition](../../dm/games/040015100B514001/README.md) for the upgrade error upstream. A synthetic formatter fixture checks the category boundaries.

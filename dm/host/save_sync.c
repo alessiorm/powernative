@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -428,16 +429,21 @@ static int pull(const char *save, const char *bundle, ss_meta *r, char *kept, si
 // (<save>.sync), or a damaged file (kept first). A cloud save that changed since this device's last sync (another device sent it, or this device never synced) is
 // not replaced: the next start decides between the two (ss_decide: the newer one, or the player's choice when a front end asks).
 // 1 = in step with the cloud, 0 = not: the cloud cannot be read or written now (the next Commit, a flush or the Mac launcher tries again), or it waits for the next start
+static int save_sync_offline(void) {
+    const char *choice = getenv("DM_SAVE_SYNC_CHOICE");
+    return choice && !strcmp(choice, "offline");
+}
+
 static int send_save(const char *save, const char *title, const char *cloud) {
+    if (save_sync_offline()) return 0;
     char tmp[PATH_MAX], snap[PATH_MAX], packed[PATH_MAX], theirs[PATH_MAX], base[SS_HASH + 1], dir[PATH_MAX], kept[PATH_MAX], t[32];
     ss_meta mine, other; int ok = 0, got;
     snprintf(tmp, sizeof tmp, "%s.sync-tmp/out", save); snprintf(snap, sizeof snap, "%s/s", tmp);
     snprintf(packed, sizeof packed, "%s/save.dmsync", tmp); snprintf(theirs, sizeof theirs, "%s/cloud.dmsync", tmp);
     if (rm_tree(tmp) || mkdirs(tmp)) { SRED("cannot make %s (errno=%d)", tmp, errno); goto done; }
-    // A clone of the committed folders, taken while no Commit can swap them: the game may commit again while this packs
-    for (int i = 0; i < 2; i++) {
-        char from[PATH_MAX], to[PATH_MAX]; folder_path(save, i, from, sizeof from); folder_path(snap, i, to, sizeof to);
-        if (has_entries(from) && dm_fs_clone_committed(from, to)) { SRED("cloning %s failed (errno=%d)", from, errno); goto done; }
+    if (dm_fs_snapshot_committed(save, snap)) {
+        SRED("snapshotting %s failed (errno=%d): not sent", save, errno);
+        goto done;
     }
     if (ss_pack(snap, title, packed, &mine)) { SRED("packing %s failed (errno=%d)", save, errno); goto done; }
     read_base(save, base);
@@ -447,6 +453,10 @@ static int send_save(const char *save, const char *title, const char *cloud) {
         char raw[PATH_MAX + 16];
         if (backup_dir(save, "cloud", kept, sizeof kept) || snprintf(raw, sizeof raw, "%s/save.dmsync", kept) >= (int)sizeof raw || rename(theirs, raw)) { SRED("cannot keep the cloud's damaged save before replacing it (errno=%d); not sent", errno); goto done; }
         SRED("the cloud's save %s is damaged; this device's replaces it, and the damaged file is kept in %s", cloud, kept);
+    }
+    else if (got && strcasecmp(other.title, title)) {
+        SRED("not sent: the cloud's save %s is %s's, not %s's", cloud, other.title, title);
+        goto done;
     }
     else if (got && !strcmp(other.hash, mine.hash)) { write_base(save, mine.hash); ok = 1; goto done; }
     else if (got && other.files && strcmp(other.hash, base)) {
@@ -463,6 +473,160 @@ static int send_save(const char *save, const char *title, const char *cloud) {
 done:
     rm_tree(tmp); *strrchr(tmp, '/') = 0; rmdir(tmp);   // <save>.sync-tmp too, once nothing else is in it (a fetch that came too late may still be)
     return ok;
+}
+
+// ---------- process-level save store ownership ----------
+// Each save store has one stable sibling lock file (<base>.lock), opened with O_CLOEXEC and never unlinked.
+// Same-process aliases reuse ownership by inode. Android's FUSE can refuse flock, so Android uses
+// POSIX record locks, the same protocol as the launcher's FileChannel.
+typedef struct {
+    dev_t dev;
+    ino_t ino;
+    int fd;
+    int persistent;
+    int temp_refs;
+    uint64_t id;
+} store_lock_t;
+static pthread_mutex_t g_store_lock_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t g_store_lock_once = PTHREAD_ONCE_INIT;
+static store_lock_t *g_store_locks;
+static size_t g_store_lock_n, g_store_lock_cap;
+static uint64_t g_store_lock_next_id;
+
+static void store_lock_atfork_prepare(void) { pthread_mutex_lock(&g_store_lock_mu); }
+static void store_lock_atfork_parent(void) { pthread_mutex_unlock(&g_store_lock_mu); }
+static void store_lock_atfork_child(void) {
+    for (size_t i = 0; i < g_store_lock_n; i++) close(g_store_locks[i].fd);
+    g_store_lock_n = 0;
+    pthread_mutex_unlock(&g_store_lock_mu);
+}
+static void store_lock_init(void) {
+    pthread_atfork(store_lock_atfork_prepare, store_lock_atfork_parent, store_lock_atfork_child);
+}
+
+static int store_lock_reuse(const struct stat *st, int persistent, uint64_t *token_out) {
+    for (size_t i = 0; i < g_store_lock_n; i++) {
+        store_lock_t *lock = &g_store_locks[i];
+        if (lock->dev != st->st_dev || lock->ino != st->st_ino) continue;
+        if (persistent) lock->persistent = 1;
+        else {
+            lock->temp_refs++;
+            if (token_out) *token_out = lock->id;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static int store_lock_try(int fd) {
+#ifdef __ANDROID__
+    struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
+    return fcntl(fd, F_SETLK, &lock);
+#else
+    return flock(fd, LOCK_EX | LOCK_NB);
+#endif
+}
+
+static int store_lock_acquire_impl(const char *base, int persistent, uint64_t *token_out) {
+    if (token_out) *token_out = 0;
+    if (!base || !*base) { errno = EINVAL; return SS_LOCK_ERR; }
+    size_t len = strlen(base);
+    while (len > 1 && base[len - 1] == '/') len--;
+    char lp[PATH_MAX];
+    int w = snprintf(lp, sizeof lp, "%.*s.lock", (int)len, base);
+    if (w < 0 || (size_t)w >= sizeof lp) { errno = ENAMETOOLONG; return SS_LOCK_ERR; }
+    pthread_once(&g_store_lock_once, store_lock_init);
+    struct stat st;
+    pthread_mutex_lock(&g_store_lock_mu);
+    if (!lstat(lp, &st) && S_ISREG(st.st_mode)) {
+#ifdef __ANDROID__
+        // The game activity already holds its selected save for this process.
+        // Closing even a second descriptor of this inode would drop that lock.
+        const char *held = getenv("NX_HELD_SAVE_LOCK");
+        char *path = NULL;
+        struct stat launch;
+        if (held && strtol(held, &path, 10) == getpid() && *path == ':' &&
+            !lstat(path + 1, &launch) && launch.st_dev == st.st_dev && launch.st_ino == st.st_ino) {
+            pthread_mutex_unlock(&g_store_lock_mu);
+            return SS_LOCK_OK;
+        }
+#endif
+        if (store_lock_reuse(&st, persistent, token_out)) {
+            pthread_mutex_unlock(&g_store_lock_mu);
+            return SS_LOCK_OK;
+        }
+    }
+    int fd = open(lp, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
+    if (fd < 0) {
+        pthread_mutex_unlock(&g_store_lock_mu);
+        return SS_LOCK_ERR;
+    }
+    int error = 0;
+    if (fstat(fd, &st)) error = errno;
+    else if (!S_ISREG(st.st_mode)) error = EINVAL;
+    if (error) {
+        close(fd);
+        pthread_mutex_unlock(&g_store_lock_mu);
+        errno = error;
+        return SS_LOCK_ERR;
+    }
+    while (store_lock_try(fd) < 0) {
+        if (errno == EINTR) continue;
+        int e = errno;
+        close(fd);
+        pthread_mutex_unlock(&g_store_lock_mu);
+        errno = e;
+#ifdef __ANDROID__
+        if (e == EACCES) return SS_LOCK_BUSY;
+#endif
+        return (e == EWOULDBLOCK || e == EAGAIN) ? SS_LOCK_BUSY : SS_LOCK_ERR;
+    }
+    if (g_store_lock_n == g_store_lock_cap) {
+        size_t ncap = g_store_lock_cap ? g_store_lock_cap * 2 : 16;
+        store_lock_t *grown = realloc(g_store_locks, ncap * sizeof *grown);
+        if (!grown) {
+            close(fd);
+            pthread_mutex_unlock(&g_store_lock_mu);
+            errno = ENOMEM;
+            return SS_LOCK_ERR;
+        }
+        g_store_locks = grown;
+        g_store_lock_cap = ncap;
+    }
+    uint64_t id = ++g_store_lock_next_id;
+    g_store_locks[g_store_lock_n++] = (store_lock_t){
+        .dev = st.st_dev,
+        .ino = st.st_ino,
+        .fd = fd,
+        .persistent = persistent,
+        .temp_refs = persistent ? 0 : 1,
+        .id = id,
+    };
+    if (!persistent && token_out) *token_out = id;
+    pthread_mutex_unlock(&g_store_lock_mu);
+    return SS_LOCK_OK;
+}
+
+int save_store_acquire(const char *base) { return store_lock_acquire_impl(base, 1, NULL); }
+
+int save_store_acquire_temp(const char *base, uint64_t *token_out) {
+    if (!token_out) { errno = EINVAL; return SS_LOCK_ERR; }
+    return store_lock_acquire_impl(base, 0, token_out);
+}
+
+void save_store_release(uint64_t token) {
+    if (!token) return;
+    pthread_mutex_lock(&g_store_lock_mu);
+    for (size_t i = 0; i < g_store_lock_n; i++) {
+        if (g_store_locks[i].id != token) continue;
+        if (g_store_locks[i].temp_refs > 0) g_store_locks[i].temp_refs--;
+        if (!g_store_locks[i].persistent && g_store_locks[i].temp_refs == 0) {
+            close(g_store_locks[i].fd);
+            g_store_locks[i] = g_store_locks[--g_store_lock_n];
+        }
+        break;
+    }
+    pthread_mutex_unlock(&g_store_lock_mu);
 }
 
 // ---------- the host: the first mount, the sender, flushes ----------
@@ -496,6 +660,7 @@ static void *sender(void *arg) {
 }
 
 static void mount_once(const char *save, const char *title) {
+    if (save_sync_offline()) { SLOG("the player chose to play with this device's save without the cloud's"); return; }   // offline: no fetch, no sender this session
     char cloud[PATH_MAX], tmp[PATH_MAX], theirs[PATH_MAX], base[SS_HASH + 1], kept[PATH_MAX], t[32], t2[32], chosen[SS_HASH + 1];
     ss_meta mine, other; memset(&other, 0, sizeof other); kept[0] = 0;
     if (!cloud_file(title, cloud, sizeof cloud)) return;
@@ -555,10 +720,15 @@ static void mount_once(const char *save, const char *title) {
     atomic_store(&g_on, 1);
 }
 
-void save_sync_mount(const char *save, const char *title) {   // the first mount does it; a second one (the device save) waits for it
+int save_sync_mount(const char *save, const char *title) {
     pthread_mutex_lock(&g_mount_mu);
-    if (!g_mounted) { g_mounted = 1; mount_once(save, title); }
+    int status = save_store_acquire(save);
+    if (status == SS_LOCK_OK && !g_mounted) {
+        g_mounted = 1;
+        mount_once(save, title);
+    }
     pthread_mutex_unlock(&g_mount_mu);
+    return status;
 }
 
 void save_sync_committed(void) {
@@ -567,6 +737,7 @@ void save_sync_committed(void) {
 }
 
 int save_sync_flush(int timeout_ms) {
+    if (save_sync_offline()) return 0;
     if (!atomic_load(&g_on)) return 1;
     struct timespec ts; deadline(timeout_ms, &ts);
     pthread_mutex_lock(&g_mu);
@@ -581,7 +752,11 @@ int save_sync_after_exit(const char *save, const char *title) {   // save: DM_SA
     char cloud[PATH_MAX], dd[PATH_MAX];
     if (!save || !*save) return 1;
     snprintf(dd, sizeof dd, "%s", save); size_t L = strlen(dd); while (L > 1 && dd[L - 1] == '/') dd[--L] = 0;
-    return !cloud_file(title, cloud, sizeof cloud) || send_save(dd, title, cloud);
+    uint64_t token;
+    if (save_store_acquire_temp(dd, &token) != SS_LOCK_OK) return 0;
+    int ok = !cloud_file(title, cloud, sizeof cloud) || send_save(dd, title, cloud);
+    save_store_release(token);
+    return ok;
 }
 
 // ---------- the platform's parts: these defaults are plain file copies, which the Mac's iCloud Drive takes (it downloads a file a read asks for) ----------
@@ -608,4 +783,27 @@ __attribute__((weak)) int front_save_sync_store(const char *local, const char *c
     return !r;
 }
 
-__attribute__((weak)) int dm_fs_clone_committed(const char *dir, const char *to) { return plat_clone_tree(dir, to); }
+int ss_snapshot_committed_unlocked(const char *save, const char *snap) {
+    for (int i = 0; i < 2; i++) {
+        char from[PATH_MAX], to[PATH_MAX];
+        int source = snprintf(from, sizeof from, i ? "%s_device" : "%s", save);
+        int target = snprintf(to, sizeof to, i ? "%s_device" : "%s", snap);
+        if (source < 0 || target < 0 || source >= (int)sizeof from || target >= (int)sizeof to) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        char **names;
+        size_t count;
+        if (names_of(from, &names, &count)) {
+            if (errno == ENOENT) continue;
+            return -1;
+        }
+        free_names(names, count);
+        if (count && plat_clone_tree(from, to)) return -1;
+    }
+    return 0;
+}
+
+__attribute__((weak)) int dm_fs_snapshot_committed(const char *save, const char *snap) {
+    return ss_snapshot_committed_unlocked(save, snap);
+}

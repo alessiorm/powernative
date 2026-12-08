@@ -9,6 +9,7 @@ import android.widget.TextView;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -21,7 +22,7 @@ import java.util.List;
  * or moved.
  */
 final class Folders {
-    static final int PICK_PACK = 20, PICK_SAVE = 21;
+    static final int PICK_PACK = 20, PICK_SAVE = 21, PICK_SAVES_ROOT = 22;
 
     /** The game whose folders the dialog shows: the pickers' results (activityResult) are for it */
     private static Game current;
@@ -106,15 +107,36 @@ final class Folders {
         }
     }
 
-    /** A picked save folder that is gone (GameFile.saveGone), else null */
+    /** A picked save folder or shared saves folder that is gone, else null */
     static File goneSave(Context a, Game g) {
         String s = Prefs.folder(a, "save_" + g.titleId);
-        boolean readable = android.os.Environment.isExternalStorageManager() || (s != null && CopyPlan.inApp(AppStorage.root(a), s));
-        return GameFile.saveGone(s, s != null && new File(s).isDirectory(), readable) ? new File(s) : null;
+        if (s != null) {
+            boolean readable = android.os.Environment.isExternalStorageManager() || CopyPlan.inApp(AppStorage.root(a), s);
+            return GameFile.saveGone(s, new File(s).isDirectory(), readable) ? new File(s) : null;
+        }
+        String sr = Prefs.savesRoot(a);
+        boolean readable = android.os.Environment.isExternalStorageManager() || (sr != null && CopyPlan.inApp(AppStorage.root(a), sr));
+        return SavesRoot.isRootGone(sr, sr != null && new File(sr).isDirectory(), readable) ? new File(sr) : null;
     }
 
-    /** The picked save folder that is gone: the app's own save from now on (the picked one is forgotten), or the folder picker */
+    static String saveGoneText(Context a, Game g, File gone) {
+        if (Prefs.folder(a, "save_" + g.titleId) != null) return GameFile.saveGoneText(gone.getName());
+        return Tx.s(R.string.saves_root_gone, gone.getName());
+    }
+
+    /** The picked save folder or shared saves folder that is gone: reset to default or pick again */
     static void saveGoneDialog(MainActivity a, Game g, File gone) {
+        if (Prefs.folder(a, "save_" + g.titleId) == null && Prefs.savesRoot(a) != null) {
+            Ui.explain(a, Tx.s(R.string.prepare_save_folder_gone), Tx.s(R.string.saves_root_gone, gone.getName()), gone.getPath())
+                    .setPositiveButton(Tx.s(R.string.saves_root_use_app_saves), (x, w) -> {
+                        Prefs.savesRoot(a, null);
+                        a.refreshSettings();
+                        a.refresh();
+                    })
+                    .setNeutralButton(Tx.s(R.string.prepare_pick_the_folder), (x, w) -> pickSavesRoot(a))
+                    .setNegativeButton(Tx.s(R.string.common_cancel), null).show();
+            return;
+        }
         Ui.explain(a, Tx.s(R.string.prepare_save_folder_gone), GameFile.saveGoneText(gone.getName()), gone.getPath())
                 .setPositiveButton(Tx.s(R.string.prepare_use_the_app_s_save), (x, w) -> { Prefs.folder(a, "save_" + g.titleId, null); a.refresh(); })
                 .setNeutralButton(Tx.s(R.string.prepare_pick_the_folder), (x, w) -> { current = g; a.pickFolder(PICK_SAVE, Tx.s(R.string.prepare_pick_folder_for_save, g.name)); })
@@ -148,15 +170,13 @@ final class Folders {
     }
 
     /**
-     * The save folder the next start of the game uses (the host's DM_SAVE: GameActivity.saveDir): the picked one, else the app's saves/<id>, except while an older
-     * version's save beside the game waits to be copied in (SaveMigrate.needed): then that one, which the next start copies, and which Back up / Restore use until then
+     * The save folder the next start of the game uses (the host's DM_SAVE: GameActivity.saveDir): the picked one, else the shared saves folder when set,
+     * else the app's saves/<id> (or an older version's save beside the game waiting for SaveMigrate).
      */
     static File save(Context a, Game g) {
         if (g == null) return null;
-        String s = Prefs.folder(a, "save_" + g.titleId);
-        if (s != null) return new File(s);
-        File app = AppStorage.save(a, g.titleId), old = Prefs.oldSaveDefault(new File(g.gameDir), g.titleId);
-        return Prefs.migratedFrom(a, g.titleId) == null && SaveMigrate.needed(old, app) ? old : app;
+        return SavesRoot.resolve(Prefs.folder(a, "save_" + g.titleId), Prefs.savesRoot(a), g.titleId,
+                AppStorage.save(a, g.titleId), Prefs.oldSaveDefault(new File(g.gameDir), g.titleId), Prefs.migratedFrom(a, g.titleId));
     }
 
     /**
@@ -165,13 +185,17 @@ final class Folders {
      */
     static File userSave(Context a, Game g) { return Users.activeSave(a, save(a, g)); }
 
-    /** The default save folder's state in words: in app storage (and copied there from where), or still beside the game until the next start copies it */
+    /** The default save folder's state in words: shared saves folder, app storage, or still beside the game until the next start copies it */
     static String saveState(Context a, Game g, File save) {
+        String backup = SaveUi.exports(a, g) ? " " + Tx.s(R.string.prepare_backup_makes_zip)
+                : " " + Tx.s(R.string.prepare_backup_puts_copies, SaveUi.backups(g).toString());
+        if (SavesRoot.isUsingShared(Prefs.folder(a, "save_" + g.titleId), Prefs.savesRoot(a))) {
+            return Tx.s(R.string.prepare_save_default_shared) + backup;
+        }
         File app = AppStorage.save(a, g.titleId);
         if (!SaveStore.same(save, app)) return Tx.s(R.string.prepare_save_default_earlier, app.toString());
         String from = Prefs.migratedFrom(a, g.titleId);
-        return Tx.s(from != null ? R.string.prepare_save_default_in_app_copied : R.string.prepare_save_default_in_app, from) + (SaveUi.exports(a, g) ? " " + Tx.s(R.string.prepare_backup_makes_zip)
-                : " " + Tx.s(R.string.prepare_backup_puts_copies, SaveUi.backups(g).toString()));
+        return Tx.s(from != null ? R.string.prepare_save_default_in_app_copied : R.string.prepare_save_default_in_app, from) + backup;
     }
 
     /** Settings › Folders: the only game's folders, else the user picks the game first */
@@ -255,7 +279,109 @@ final class Folders {
     static boolean activityResult(MainActivity a, int request, File dir) {
         if (request == PICK_PACK) { packPicked(a, dir); return true; }
         if (request == PICK_SAVE) { savePicked(a, dir); return true; }
+        if (request == PICK_SAVES_ROOT) { savesRootPicked(a, dir); return true; }
         return false;
+    }
+
+    /** Pick a shared default folder holding per-game save folders (&lt;title ID&gt;/). */
+    static void pickSavesRoot(MainActivity a) {
+        String why = StorageUi.busy(a, Game.load(a));
+        if (why != null) { a.error(why); return; }
+        if (a.needAccess()) return;
+        current = null;
+        a.pickFolder(PICK_SAVES_ROOT, Tx.s(R.string.saves_root_pick));
+    }
+
+    /** Return the default saves folder to app storage (clearing folder_saves_root). */
+    static void resetSavesRoot(MainActivity a) {
+        String why = StorageUi.busy(a, Game.load(a));
+        if (why != null) { a.error(why); return; }
+        if (Prefs.savesRoot(a) == null) { GamesFolders.sheet(a); return; }
+        applySavesRoot(a, null, AppStorage.saves(a));
+    }
+
+    private static void savesRootPicked(MainActivity a, File dir) {
+        List<Game> games = Game.load(a);
+        String why = StorageUi.busy(a, games);
+        if (why != null) { a.error(why); return; }
+        List<String> gameDirs = new ArrayList<>();
+        for (int i = 0; i < games.size() && i < SavesRoot.MAX_GAMES; i++) gameDirs.add(games.get(i).gameDir);
+        SavesRoot.Validation v = SavesRoot.validateCandidate(dir, AppStorage.root(a), gameDirs);
+        if (v == SavesRoot.Validation.IS_APP_SAVES) { applySavesRoot(a, null, AppStorage.saves(a)); return; }
+        if (v != SavesRoot.Validation.OK) { a.error(validationError(v, dir)); return; }
+        String cur = Prefs.savesRoot(a);
+        if (cur != null && SaveStore.same(new File(cur), dir)) { GamesFolders.sheet(a); return; }
+        applySavesRoot(a, dir.getPath(), dir);
+    }
+
+    private static String validationError(SavesRoot.Validation v, File dir) {
+        if (v == SavesRoot.Validation.NOT_WRITABLE) return Tx.s(R.string.saves_root_err_not_writable, dir.getPath());
+        if (v == SavesRoot.Validation.INSIDE_APP_OTHER) return Tx.s(R.string.saves_root_err_in_app, dir.getPath());
+        if (v == SavesRoot.Validation.INSIDE_GAME) return Tx.s(R.string.saves_root_err_in_game, dir.getPath());
+        return Tx.s(R.string.err_folder_not_on_storage, dir.getPath());
+    }
+
+    private static void applySavesRoot(MainActivity a, String newPrefValue, File targetRoot) {
+        List<SavesRoot.GameEntry> entries = collectGameEntries(a);
+        List<String> uids = collectUserUids(a);
+        AlertDialog wait = new PadFocus.Builder(a).setMessage(Tx.s(R.string.saves_root_checking)).setCancelable(false).show();
+        new Thread(() -> {
+            List<SavesRoot.CopyEntry> plan = SavesRoot.planCopies(entries, uids, targetRoot);
+            a.runOnUiThread(() -> {
+                wait.dismiss();
+                if (a.isFinishing() || a.isDestroyed()) return;
+                confirmOrApplySavesRoot(a, newPrefValue, targetRoot, plan);
+            });
+        }, "nx-saves-root-plan").start();
+    }
+
+    private static List<SavesRoot.GameEntry> collectGameEntries(Context c) {
+        List<Game> games = Game.load(c);
+        List<SavesRoot.GameEntry> out = new ArrayList<>();
+        for (int i = 0; i < games.size() && i < SavesRoot.MAX_GAMES; i++) {
+            Game g = games.get(i);
+            out.add(new SavesRoot.GameEntry(g.titleId, save(c, g), Prefs.folder(c, "save_" + g.titleId) != null));
+        }
+        return out;
+    }
+
+    private static List<String> collectUserUids(Context c) {
+        List<Users.User> users = Users.list(c);
+        List<String> uids = new ArrayList<>();
+        for (int i = 0; i < users.size() && i < SavesRoot.MAX_USERS; i++) uids.add(users.get(i).uid);
+        return uids;
+    }
+
+    private static void confirmOrApplySavesRoot(MainActivity a, String newPrefValue, File targetRoot, List<SavesRoot.CopyEntry> plan) {
+        if (plan.isEmpty()) { finishSavesRootChange(a, newPrefValue, targetRoot, 0); return; }
+        new PadFocus.Builder(a).setTitle(Tx.s(R.string.saves_root_copy_title))
+                .setMessage(Tx.n(R.plurals.saves_root_copy_question, plan.size(), plan.size(), targetRoot.getPath()))
+                .setPositiveButton(Tx.s(R.string.saves_root_copy_and_use), (x, w) -> runSavesRootCopy(a, newPrefValue, targetRoot, plan))
+                .setNeutralButton(Tx.s(R.string.saves_root_use_without_copy), (x, w) -> finishSavesRootChange(a, newPrefValue, targetRoot, 0))
+                .setNegativeButton(Tx.s(R.string.common_cancel), null).show();
+    }
+
+    private static void runSavesRootCopy(MainActivity a, String newPrefValue, File targetRoot, List<SavesRoot.CopyEntry> plan) {
+        AlertDialog wait = new PadFocus.Builder(a).setMessage(Tx.s(R.string.saves_root_copying)).setCancelable(false).show();
+        new Thread(() -> {
+            SavesRoot.CopyResult res = SavesRoot.copyAll(plan);
+            a.runOnUiThread(() -> {
+                wait.dismiss();
+                if (a.isFinishing() || a.isDestroyed()) return;
+                if (!res.ok) { a.error(Tx.s(R.string.err_copy_failed_save_unchanged, res.error)); return; }
+                finishSavesRootChange(a, newPrefValue, targetRoot, res.filesCopied);
+            });
+        }, "nx-saves-root-copy").start();
+    }
+
+    private static void finishSavesRootChange(MainActivity a, String newPrefValue, File targetRoot, int copiedFiles) {
+        Prefs.savesRoot(a, newPrefValue);
+        a.refreshSettings();
+        a.refresh();
+        String msg = newPrefValue == null ? Tx.s(R.string.saves_root_default_set) : Tx.s(R.string.saves_root_set, targetRoot.getPath());
+        if (copiedFiles > 0) msg += " " + Tx.n(R.plurals.saves_root_copied_files, copiedFiles, copiedFiles);
+        android.widget.Toast.makeText(a, msg, android.widget.Toast.LENGTH_LONG).show();
+        GamesFolders.sheet(a);
     }
 
     private static void packPicked(MainActivity a, File dir) {

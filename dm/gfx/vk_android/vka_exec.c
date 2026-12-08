@@ -16,6 +16,7 @@
 #include "vka_skipwarn.h"
 #include "game_profile.h"
 #include <math.h>
+#include <sys/prctl.h>
 #include <stdlib.h>
 #include <string.h>
 #include "vka_tstick.h"
@@ -31,8 +32,10 @@ static unsigned g_slot_i;
 static int g_chunk_draws = -1, g_nx; static uint64_t g_chunk_d0;   // chunk(): draws a part, parts this submission, draws at its part's start
 static VkCommandPool g_pool, g_pool2;   // g_pool2: the parts the second encoder records (DM_VK_ENC2): a pool is used by one thread at a time
 static VkCommandBuffer g_cb;   // the submission being recorded (NULL without a device)
+static uint64_t g_cur_fence;   // the replay's reserved fence, or 0 when reserved at commit
 VkCommandBuffer vka_rp_cb(void) { return g_cb; }
-typedef struct { int kind; uint32_t mode, v, type; uint64_t addr, q0, q1; } pop;   // kind 1 event, 2 counter report, 8 a small clear repeated on the CPU (DM_VK_CLEAR_SMALL: addr, q0 bytes, v the value), 3 frame span, 4 report marker (DM_VK_RC_LOG), 5 counted samples-passed report, 6 occlusion queries given back unread (q0..q1: their sequence numbers), 7 completion time (the tick's measure, DM_VK_TSCAL; q0: the slot + 1)
+enum { POST_OQ_REPORT = 5, POST_OQ_DISCARD = 6, POST_OQ_ACCUMULATE = 8, POST_CLEAR_SMALL = 9 };
+typedef struct { int kind; uint32_t mode, v, type; uint64_t addr, q0, q1; } pop;   // kind 1 event, 2 counter report, 3 frame span, 4 report marker (DM_VK_RC_LOG), 7 completion time (DM_VK_TSCAL; q0: the slot + 1), 9 a small clear repeated on the CPU (DM_VK_CLEAR_SMALL: addr, q0 bytes, v the value); occlusion q0..q1 are query sequence numbers
 static pop *g_post; static int g_npost, g_postcap;
 static uint64_t g_frame, g_stat_ops, g_stat_draws, g_stat_skipped;
 static int g_origin_ll = 1, g_queue_origin_ll = 1, g_depth_zero;
@@ -115,7 +118,7 @@ void mtl_set_depth_zero(int on) { g_depth_zero = on != 0; }
 static void oq_stats(char *b, size_t n, double frames);   // (Occlusion queries)
 // Replay statistics every 300 frames (DM_VK_STATS=0: none): what a frame costs the GPU in passes and barriers (each pass loads and stores its attachments on a tiler), and the
 // CPU per draw (recording: mtl_sub_begin to vkEndCommandBuffer)
-extern uint64_t vka_n_rp, vka_n_bar; static uint64_t g_n_ub, g_n_sub, g_rec_ns, g_n_pclear, g_n_chunks;
+extern uint64_t vka_n_rp, vka_n_bar, vka_n_sbar; static uint64_t g_n_ub, g_n_sub, g_rec_ns, g_n_pclear, g_n_chunks;
 static _Atomic uint64_t g_fstart[64], g_fstart_f[64];   // when the replay began recording each frame's first submission (its number mod 64): the adaptive floor's spans
 static uint64_t g_job_frame; static int g_job_frame_set;   // the frame of the submission the worker replays (vka_exec_sub_frame)
 void vka_exec_sub_frame(uint64_t f) { g_job_frame = f; g_job_frame_set = 1; }
@@ -241,12 +244,13 @@ void mtl_set_frame(uint64_t f) {
     sdiag_tick(f);
     { if (atomic_load_explicit(&vka_synclog_n, memory_order_relaxed) > 0) VLOG("sync frame %llu begins at %.2f ms", (unsigned long long)f, (now_ns() % 1000000000000ull) / 1e6); }
     skipwarn_frame(f);
-    static uint64_t f0, d0, rp0, b0, ub0, s0, r0, o0, pc0, ch0;
+    { static int last; int v = VKA_ENV("DM_VK_QS_TRACE_DUMP", 0); if (v && v != last) vka_qtrace_dump(0); last = v; }   // diagnostic: the GPU-wait trace now, once per new value
+    static uint64_t f0, d0, rp0, b0, sb0, ub0, s0, r0, o0, pc0, ch0;
     int on = VKA_ENV("DM_VK_STATS", 1) != 0;
     if (on && f - f0 >= 300) {
         double n = (double)(f - f0);
-        if (f0) VLOG("replay up to frame %llu: per frame %.0f draws, %.0f render passes, %.0f clears / copies (%.0f in a pass), %.0f full barriers, %.0f inline uniform updates, %.1f submissions (%.1f parts); recording %.2f ms a frame (%.2f us a draw)",
-                     (unsigned long long)f, (g_stat_draws - d0) / n, (vka_n_rp - rp0) / n, (g_stat_ops - o0) / n, (g_n_pclear - pc0) / n, (vka_n_bar - b0) / n, (g_n_ub - ub0) / n, (g_n_sub - s0) / n, (g_n_sub - s0 + g_n_chunks - ch0) / n, (g_rec_ns - r0) / n / 1e6,
+        if (f0) VLOG("replay up to frame %llu: per frame %.0f draws, %.0f render passes, %.0f clears / copies (%.0f in a pass), %.0f full and %.0f scoped barriers, %.0f inline uniform updates, %.1f submissions (%.1f parts); recording %.2f ms a frame (%.2f us a draw)",
+                     (unsigned long long)f, (g_stat_draws - d0) / n, (vka_n_rp - rp0) / n, (g_stat_ops - o0) / n, (g_n_pclear - pc0) / n, (vka_n_bar - b0) / n, (vka_n_sbar - sb0) / n, (g_n_ub - ub0) / n, (g_n_sub - s0) / n, (g_n_sub - s0 + g_n_chunks - ch0) / n, (g_rec_ns - r0) / n / 1e6,
                      g_stat_draws > d0 ? (g_rec_ns - r0) / 1e3 / (double)(g_stat_draws - d0) : 0.0);
         { char pb[1600]; void vka_draw_prof(char *b, size_t n, double draws); vka_draw_prof(pb, sizeof pb, (double)(g_stat_draws - d0)); if (pb[0]) VLOG("draw path per draw (us): %s", pb);
           vka_enc_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
@@ -255,12 +259,13 @@ void mtl_set_frame(uint64_t f) {
           vka_rp_bar_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
           vka_gbar_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
           oq_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
+          { void vka_vrs_stats(char *b, size_t n, double frames); vka_vrs_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb); }
           { void vka_drv_memo_stats(char *b, size_t n); vka_drv_memo_stats(pb, sizeof pb); if (pb[0]) VLOG("%s", pb); }
           vka_memu_stats(pb, sizeof pb); if (pb[0]) VLOG("%s", pb);
           { void vka_memu_stop_stats(char *b, size_t n, double frames); vka_memu_stop_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb); } }
         { static uint64_t fc; if (f - fc >= 1800) { vka_disp_census(f); fc = f; } }   // (every 1,800 frames)
         vka_dobj_census(f);   // DM_VK_DISP_OBJ (its own interval)
-        f0 = f; d0 = g_stat_draws; rp0 = vka_n_rp; b0 = vka_n_bar; ub0 = g_n_ub; s0 = g_n_sub; r0 = g_rec_ns; o0 = g_stat_ops; pc0 = g_n_pclear; ch0 = g_n_chunks;
+        f0 = f; d0 = g_stat_draws; rp0 = vka_n_rp; b0 = vka_n_bar; sb0 = vka_n_sbar; ub0 = g_n_ub; s0 = g_n_sub; r0 = g_rec_ns; o0 = g_stat_ops; pc0 = g_n_pclear; ch0 = g_n_chunks;
     }
 }
 uint64_t vka_frame(void) { return g_frame; }
@@ -312,7 +317,7 @@ static void clear_small(uint64_t addr, uint64_t n, uint32_t value) {
     g_cs_n++;
     int hit = 0;
     for (uint64_t a = addr & ~(uint64_t)15; a < addr + n && !hit; a += 16) { const rc_ent *e = rcm_find(a); hit = e && !rc_sub_done(e->sub); }
-    if (hit) { g_cs_hit++; if (VKA_ENV("DM_VK_CLEAR_SMALL", 0)) post((pop){8, 0, value, 0, addr, n, 0}); }
+    if (hit) { g_cs_hit++; if (VKA_ENV("DM_VK_CLEAR_SMALL", 0)) post((pop){POST_CLEAR_SMALL, 0, value, 0, addr, n, 0}); }
     uint64_t t = now_ns(); if (!g_cs_t) g_cs_t = t;
     if (t - g_cs_t > 5000000000ull) { VLOG("small clears (DM_VK_CLEAR_SMALL=%d): %llu in 5 s, %llu over a report not yet in memory", VKA_ENV("DM_VK_CLEAR_SMALL", 0), (unsigned long long)g_cs_n, (unsigned long long)g_cs_hit); g_cs_n = g_cs_hit = 0; g_cs_t = t; }
 }
@@ -323,8 +328,8 @@ static void clear_small(uint64_t addr, uint64_t n, uint32_t value) {
 // first's samples too). Clears add nothing. nvn_mtl.m counts them through visibility result buffers. On Vulkan a query cannot outlive its render pass, so after a reset the
 // first draw of a pass begins an occlusion query (PRECISE when the device has occlusionQueryPrecise, which vka_dev.c enables with its other features), recorded through the
 // encoder in order with the draws; it ends at the pass end (vka_rp_end), before a clear inside the pass, at a report and at a reset. The queries since the last report (or
-// reset) are the next report's segment, handed to the completion thread with that report's fence: post_run adds their results to the running count (from 0 after a reset),
-// writes it into guest memory with the completion time, and gives the queries back to the ring (vkResetQueryPool: hostQueryReset, a Vulkan 1.2 feature vka_dev.c enables).
+// reset) are the next report's segment. The completion thread adds its results to the running count (from 0 after a reset), writes it to guest memory with the completion
+// time, and returns the queries to the ring (hostQueryReset). Long stretches without a report accumulate completed batches at submission fences so the ring stays reusable.
 // Nothing waits for the GPU: a result not available after its fence counts 1 sample, and so does a draw made while counting that got no query (the ring was full) or that
 // the replay skipped (no pipeline, no shader, DrawTexture, a GPU hang): what is not known reads as visible. A draw skipped by a render condition counts nothing, as on the
 // GPU. The queries are a ring of OQ_N by sequence number: the replay thread takes them in order and the completion thread gives them back in the same order. One count serves
@@ -341,6 +346,14 @@ static uint64_t g_oq_head, g_oq_seg0;           // the next query's sequence num
 static _Atomic uint64_t g_oq_ready;             // queries below it are reset and may begin (the completion thread moves it on)
 static uint64_t g_oq_acc; static pthread_mutex_t g_oq_mu = PTHREAD_MUTEX_INITIALIZER;   // the running count (post_run; vka_fence_cpu may run a submission's effects on another thread)
 static uint64_t g_oqs_reset, g_oqs_rep, g_oqs_const, g_oqs_q, g_oqs_full, g_oqs_skip, g_oqs_fly; static _Atomic uint64_t g_oqs_unav, g_oqs_zero;   // statistics (oq_stats)
+#ifndef DM_GAME_OCCLUSION_STOP
+#define DM_GAME_OCCLUSION_STOP 0   // (a game_profile.h made before the key)
+#endif
+// Counting stops at a report until the next reset (the profile's occlusion_stop, Orbitals; DM_VK_OQ_STOP overrides, live): a game that resets before each queried group of draws and reports after it (Orbitals,
+// Ocarina of Time) never reads what the draws between a report and the next reset add, yet every pass among them began a query (Orbitals: ~240 a frame, the rest of the frame
+// after its occlusion pass). While held, the draws are only counted; a report that comes before a reset (a game that reads a running count) counts them 1 sample each, as
+// visible, and from then on counting goes on after a report, as before 2026-11-16. After nxnative 0de2ac2e (Metal), which looks ahead in the submission for a later report
+static int g_oq_held, g_oq_nostop; static uint32_t g_oq_held_draws; static uint64_t g_oqs_held, g_oqs_heldlost;
 static int oq_on(void) {
     int cur = atomic_load_explicit(&g_oq, memory_order_acquire);
     if (cur >= 0) return cur;
@@ -389,6 +402,7 @@ static void oq_close(void) { if (g_oq_open) { g_oq_open = 0; oq_rec((uint32_t)((
 void vka_oq_pass_end(void) { oq_close(); }   // vka_draw.c: the pass ends, or a clear is recorded inside it
 void vka_oq_draw(void) {   // vka_draw.c: a draw about to be recorded in the open pass; while counting, the pass's first draw (or the first after a report or a clear) begins a query
     if (!g_oq_count || g_oq_open || !g_cb) return;
+    if (g_oq_held) { g_oq_held_draws++; g_oqs_held++; return; }   // counting stopped at a report: no query until the next reset (or a report before it)
     uint64_t ready = atomic_load_explicit(&g_oq_ready, memory_order_acquire);
     if (g_oq_head >= ready) { g_oq_lost++; g_oqs_full++; return; }   // the ring is full: this draw counts 1
     if (g_oq_head + 1 - (ready - OQ_N) > g_oqs_fly) g_oqs_fly = g_oq_head + 1 - (ready - OQ_N);
@@ -466,14 +480,24 @@ static void oq_reset(void) {   // OP_RESET_COUNTER(SAMPLES_PASSED)
     g_oqs_reset++; g_sp_run = 1;
     if (!oq_on()) return;
     oq_close(); vka_draw_run_break();
-    if (g_oq_head > g_oq_seg0 && g_cb) post((pop){6, 0, 0, 0, 0, g_oq_seg0, g_oq_head});   // the queries since the last report: no report reads them (after a hang they are not given back)
-    g_oq_seg0 = g_oq_head; g_oq_count = !VKA_ENV("DM_VK_OCC_PAUSE", 0); g_oq_fresh = 1; g_oq_lost = 0;   // (paused: no query, the report writes the constant)
+    if (g_oq_head > g_oq_seg0 && g_cb) post((pop){POST_OQ_DISCARD, 0, 0, 0, 0, g_oq_seg0, g_oq_head});   // no report reads these queries
+    g_oq_seg0 = g_oq_head; g_oq_count = !VKA_ENV("DM_VK_OCC_PAUSE", 0); g_oq_fresh = 1; g_oq_lost = 0; g_oq_held = 0; g_oq_held_draws = 0;   // (paused: no query, the report writes the constant)
+}
+static void oq_post_count(int kind, uint64_t ad, uint32_t type) {
+    post((pop){kind, (uint32_t)g_oq_fresh, g_oq_lost, type, ad, g_oq_seg0, g_oq_head});
+    g_oq_seg0 = g_oq_head; g_oq_fresh = 0; g_oq_lost = 0;
 }
 static int oq_report(uint64_t ad, uint32_t t) {   // OP_REPORT_COUNTER(SAMPLES_PASSED): 1 = counted (its segment goes to the completion thread), 0 = the constant 1
     g_oqs_rep++;
     if (!oq_on() || !g_oq_count) { g_oqs_const++; return 0; }
     // No command buffer (a GPU hang: its effects run at once on the CPU, vka_fence_cpu): the constant 1, not an empty segment's 0; the segment stays open for the next counted report
     if (!g_cb) { g_oqs_const++; return 0; }
+    if (g_oq_held) {   // a report with no reset since the last one: the draws between were not counted (counting had stopped): 1 sample each, and it no longer stops
+        g_oq_lost += g_oq_held_draws; g_oqs_heldlost += g_oq_held_draws;
+        if (!g_oq_nostop) { g_oq_nostop = 1; VLOG("occlusion queries: a samples-passed report came after another with no reset between: the %u draws since counted 1 sample each; "
+                                                  "from now on counting goes on after a report (as with DM_VK_OQ_STOP=0)", g_oq_held_draws); }
+        g_oq_held = 0; g_oq_held_draws = 0;
+    }
     // On Qualcomm 891.14, closing the depth pass after a counted query keeps Ocarina of Time's cave geometry stable.
     // Store and reload the attachments through vka_rp_end. The reported count and its completion fence still use the regular query path.
     int split = g_oq_open && vka_rp_depth(NULL, NULL) &&
@@ -487,8 +511,8 @@ static int oq_report(uint64_t ad, uint32_t t) {   // OP_REPORT_COUNTER(SAMPLES_P
         if (every > 1 && ++s_oq_since_split < (uint32_t)every) split = 0; else s_oq_since_split = 0;
     }
     oq_close(); vka_draw_run_break();   // (draws after it begin a new query; an instanced run is not extended across the report, even with no query open)
-    post((pop){5, (uint32_t)g_oq_fresh, g_oq_lost, t, ad, g_oq_seg0, g_oq_head});
-    g_oq_seg0 = g_oq_head; g_oq_fresh = 0; g_oq_lost = 0;
+    oq_post_count(POST_OQ_REPORT, ad, t);
+    if (!g_oq_nostop && VKA_ENV("DM_VK_OQ_STOP", DM_GAME_OCCLUSION_STOP)) g_oq_held = 1;   // until the next reset (or a report before it)
     if (split) vka_rp_end();
     return 1;
 }
@@ -499,7 +523,7 @@ static void oq_lost(uint64_t skipped0) {   // after a draw while counting: one t
 }
 static void oq_done(const pop *o, uint64_t ticks) {   // post_run, after the fence of the submission that recorded o
     pthread_mutex_lock(&g_oq_mu);
-    if (o->kind == 5) {
+    if (o->kind != POST_OQ_DISCARD) {
         uint64_t sum = o->v, r[2 * OQ_RB];   // (the draws that count 1)
         for (uint64_t q = o->q0; q < o->q1;) {
             uint32_t s = (uint32_t)(q % OQ_N), k = (uint32_t)(o->q1 - q < OQ_N - s ? o->q1 - q : OQ_N - s); if (k > OQ_RB) k = OQ_RB;
@@ -510,8 +534,10 @@ static void oq_done(const pop *o, uint64_t ticks) {   // post_run, after the fen
         }
         if (o->mode) g_oq_acc = 0;
         g_oq_acc += sum;
-        if (!g_oq_acc) atomic_fetch_add_explicit(&g_oqs_zero, 1, memory_order_relaxed);
-        uint64_t rec[2] = {g_oq_acc, ticks}; memcpy((void *)(uintptr_t)o->addr, rec, sizeof rec);
+        if (o->kind == POST_OQ_REPORT) {
+            if (!g_oq_acc) atomic_fetch_add_explicit(&g_oqs_zero, 1, memory_order_relaxed);
+            uint64_t rec[2] = {g_oq_acc, ticks}; memcpy((void *)(uintptr_t)o->addr, rec, sizeof rec);
+        }
     }
     if (o->q1 > o->q0) {   // given back, in order
         for (uint64_t q = o->q0; q < o->q1;) { uint32_t s = (uint32_t)(q % OQ_N), k = (uint32_t)(o->q1 - q < OQ_N - s ? o->q1 - q : OQ_N - s); OQ.hreset(V.dev, OQ.pool, s, k); q += k; }
@@ -520,7 +546,7 @@ static void oq_done(const pop *o, uint64_t ticks) {   // post_run, after the fen
     pthread_mutex_unlock(&g_oq_mu);
 }
 static void oq_stats(char *b, size_t n, double frames) {   // every 300 frames with the replay statistics (no line while the game resets and reports none)
-    static uint64_t r0, p0, c0, q0, f0, s0, u0, z0, x0, o0, k0, d0, y0;
+    static uint64_t r0, p0, c0, q0, f0, s0, u0, z0, x0, o0, k0, d0, y0, h0, l0;
     uint64_t un = atomic_load(&g_oqs_unav), ze = atomic_load(&g_oqs_zero);
     b[0] = 0;
     if (frames > 0 && (g_oqs_reset != r0 || g_oqs_rep != p0)) {
@@ -528,9 +554,10 @@ static void oq_stats(char *b, size_t n, double frames) {   // every 300 frames w
                                 (g_oqs_reset - r0) / frames, (g_oqs_rep - p0) / frames, (g_oqs_proxy - x0) / frames);
         else snprintf(b, n, "occlusion queries per frame (counted, %s): %.1f samples-passed resets, %.1f reports (%.1f written 1: before any reset or without the GPU; %.1f counted read 0 samples), "
                       "%.1f queries begun, %.1f draws counted 1 without a query (%.1f with the ring full, %.1f skipped by the replay), %.1f results not available after their fence (counted 1); "
-                      "queries in flight up to %llu of %d; %.1f conditions answered from an earlier count, %.1f of them skipped (DM_VK_OCC_REUSE)",
+                      "queries in flight up to %llu of %d; %.1f conditions answered from an earlier count, %.1f of them skipped (DM_VK_OCC_REUSE); %.1f draws not counted after a report until the next reset (DM_VK_OQ_STOP%s), %.1f of them counted 1 by a report before it",
                       OQ.precise ? "precise" : "not precise", (g_oqs_reset - r0) / frames, (g_oqs_rep - p0) / frames, (g_oqs_const - c0) / frames, (ze - z0) / frames, (g_oqs_q - q0) / frames,
-                      (g_oqs_full - f0 + g_oqs_skip - s0) / frames, (g_oqs_full - f0) / frames, (g_oqs_skip - s0) / frames, (un - u0) / frames, (unsigned long long)g_oqs_fly, OQ_N, (g_occ_rc - o0) / frames, (g_occ_rc_skip - k0) / frames);
+                      (g_oqs_full - f0 + g_oqs_skip - s0) / frames, (g_oqs_full - f0) / frames, (g_oqs_skip - s0) / frames, (un - u0) / frames, (unsigned long long)g_oqs_fly, OQ_N, (g_occ_rc - o0) / frames, (g_occ_rc_skip - k0) / frames,
+                      (g_oqs_held - h0) / frames, g_oq_nostop ? "; off since a report came before a reset" : "", (g_oqs_heldlost - l0) / frames);
         size_t l = strlen(b);   // Occlusion A/B: the draws a condition skipped, the replayed set, the pixel shaders that lost the most draws
         l += (size_t)snprintf(b + l, l < n ? n - l : 0, "; %.1f draws skipped by a render condition, %.1f conditions skipped from the set of %u (DM_VK_OCC_REC/REPLAY), most by pixel shader:",
                               (g_occ_dskip - d0) / frames, (g_occ_rp - y0) / frames, g_occ_set_n);
@@ -542,7 +569,7 @@ static void oq_stats(char *b, size_t n, double frames) {   // every 300 frames w
         memset(g_occ_keys, 0, sizeof g_occ_keys);
     }
     d0 = g_occ_dskip; y0 = g_occ_rp;
-    r0 = g_oqs_reset; p0 = g_oqs_rep; c0 = g_oqs_const; q0 = g_oqs_q; f0 = g_oqs_full; s0 = g_oqs_skip; u0 = un; z0 = ze; x0 = g_oqs_proxy; o0 = g_occ_rc; k0 = g_occ_rc_skip; g_oqs_fly = 0;
+    r0 = g_oqs_reset; p0 = g_oqs_rep; c0 = g_oqs_const; q0 = g_oqs_q; f0 = g_oqs_full; s0 = g_oqs_skip; u0 = un; z0 = ze; x0 = g_oqs_proxy; o0 = g_occ_rc; k0 = g_occ_rc_skip; h0 = g_oqs_held; l0 = g_oqs_heldlost; g_oqs_fly = 0;
 }
 uint64_t guest_ns(void);
 static _Atomic uint64_t g_cal_post[NSLOT];   // one per submission slot (these tables had 8 after 3c4f7044 raised the slots to 32: slots 8-31 wrote past them into g_tk, DKB crashed in vktk_add); when a slot's submission had its completion processed (post_run): the tick's measure and DM_VK_TSCAL (below)
@@ -578,7 +605,7 @@ static uint64_t report_ns(void) {
 }
 static void post_run(void *ops_, int n) {   // the completion thread, in submission order, before the fence reads as done
     pop *ops = ops_;
-    for (int i = 0; i < n; i++) if (ops[i].kind < 1 || ops[i].kind > 8) {   // (diagnostic: an op array that is not one, see vka_dev.c's checks of the post records)
+    for (int i = 0; i < n; i++) if (ops[i].kind < 1 || ops[i].kind > POST_CLEAR_SMALL) {   // (diagnostic: an op array that is not one, see vka_dev.c's checks of the post records)
         static _Atomic int k; if (atomic_fetch_add(&k, 1) < 8) VRED("completion effects: op %d of %d has kind %d (address %#llx): not an op array (freed or overwritten); its effects are dropped (not freed)",
                                                                    i, n, ops[i].kind, (unsigned long long)ops[i].addr);
         return;
@@ -613,8 +640,8 @@ static void post_run(void *ops_, int n) {   // the completion thread, in submiss
     if (gclock) { uint64_t e = (uint64_t)((double)tmax * g_sq_ns); if (!g_tso_set || g_tso + e > g || g - (g_tso + e) > 100000000ull) { g_tso = g - e; g_tso_set = 1; } ticks = nvn_timestamp_from_ns(g_tso + e); }
     for (int i = 0, q = 0; i < n; i++) {
         if (ops[i].kind == 4) { atomic_store(&g_rc_done, ops[i].addr); continue; }   // DM_VK_RC_LOG: this submission's reports up to here are written
-        if (ops[i].kind == 5 || ops[i].kind == 6) { if (ops[i].kind == 5 && VKA_ENV("DM_VK_SYNC_DIAG", 0)) atomic_fetch_add_explicit(&g_sdiag.post_oq, 1, memory_order_relaxed); oq_done(&ops[i], ticks); continue; }   // a counted samples-passed report, queries given back (Occlusion queries)
-        if (ops[i].kind == 8) { if (vka_addr(ops[i].addr, ops[i].q0, NULL, NULL, NULL)) for (uint64_t k = 0; k + 4 <= ops[i].q0; k += 4) *(volatile uint32_t *)(uintptr_t)(ops[i].addr + k) = ops[i].v; continue; }   // DM_VK_CLEAR_SMALL
+        if (ops[i].kind == POST_OQ_REPORT || ops[i].kind == POST_OQ_DISCARD || ops[i].kind == POST_OQ_ACCUMULATE) { if (ops[i].kind == POST_OQ_REPORT && VKA_ENV("DM_VK_SYNC_DIAG", 0)) atomic_fetch_add_explicit(&g_sdiag.post_oq, 1, memory_order_relaxed); oq_done(&ops[i], ticks); continue; }   // a counted samples-passed report, queries given back or accumulated (Occlusion queries)
+        if (ops[i].kind == POST_CLEAR_SMALL) { if (vka_addr(ops[i].addr, ops[i].q0, NULL, NULL, NULL)) for (uint64_t k = 0; k + 4 <= ops[i].q0; k += 4) *(volatile uint32_t *)(uintptr_t)(ops[i].addr + k) = ops[i].v; continue; }   // DM_VK_CLEAR_SMALL
         if (ops[i].kind == 7) { atomic_store(&g_cal_post[(ops[i].q0 - 1) % NSLOT], now_ns()); continue; }   // this slot's submission had its completion processed now
         if (ops[i].kind == 3) {   // the frame's span to here (the adaptive GPU clock floor)
             uint64_t f = ops[i].addr; unsigned k = f % 64;
@@ -777,6 +804,11 @@ static void gpu_slot_done(unsigned slot) {   // the slot's fence is done: its tw
         // A part's GPU time is what a driver's long-command watchdog sees (the kernel ends a submission that runs too long and the device is lost): the longest ones logged
         double pms = pmax * g_ts_ns / 1e6; static double logged = 200;
         if (pms >= logged) { logged = pms * 1.25; VLOG("GPU time: a part ran %.1f ms (part %u of %u of a submission of frame %llu; the longest so far)", pms, imax + 1, np, (unsigned long long)f); }
+        if (np > 1 && VKA_ENV("DM_VK_PARTLOG", 0)) {   // each part's top and bottom from the first part's top: a gap between a bottom and the next top is the GPU waiting for that part
+            char b[600]; size_t o = 0;
+            for (uint32_t i = 0; i < np && o < sizeof b; i++) o += (size_t)snprintf(b + o, sizeof b - o, " %.1f-%.1f", (t[2 * i] - t[0]) * g_ts_ns / 1e6, (t[2 * i + 1] - t[0]) * g_ts_ns / 1e6);
+            VLOG("GPU parts of a submission of frame %llu (ms from its first top):%s; busy %.1f", (unsigned long long)f, b, busy * g_ts_ns / 1e6);
+        }
         uint64_t s0 = (uint64_t)(t[0] * g_ts_ns), s1 = (uint64_t)(t[2 * np - 1] * g_ts_ns);
         atomic_fetch_add(&g_gpu[k].ns, (uint64_t)(busy * g_ts_ns)); atomic_fetch_add(&g_gpu[k].span, s1 - s0);
         if (s0 < atomic_load(&g_gpu[k].t0)) atomic_store(&g_gpu[k].t0, s0);
@@ -867,7 +899,7 @@ void vka_exec_hang_report(uint64_t fence) {
     unsigned k = (g_slot_i - 1) % NSLOT;
     if (g_slot_ts[k]) VRED("GPU hang: the submission being recorded (frame %llu) had handed %u parts to the queue, %u of them seen finished", (unsigned long long)g_slot_frame[k],
                            g_slot_parts[k] - 1, g_part_seen);
-    vka_qtrace_dump();   // the scheduler's and the submissions' last events (vka_worker.c, DM_VK_QS_TRACE)
+    vka_qtrace_dump(1);   // the scheduler's and the submissions' last events (vka_worker.c, DM_VK_QS_TRACE)
     void vka_crumbs_dump(void); vka_crumbs_dump();   // how far the GPU got (DM_VK_CRUMBS)
 }
 
@@ -997,7 +1029,7 @@ void vka_rp_sub_begin(void) {
         } }
     vka_crumb(g_cb, CR_PART_BEGIN, 0);
     if (sb != 2) vka_rp_synced();
-    if (!cont) { uint64_t tp0 = now_ns(); int up = vka_tex_prepare(g_cb); g_t_prep += now_ns() - tp0;
+    if (!cont) { uint64_t tp0 = now_ns(); int up = vka_tex_prepare(g_cb, g_cur_fence ? g_cur_fence : vka_fence_last() + 1); g_t_prep += now_ns() - tp0;
                  if (up || !VKA_ENV("DM_VK_PREP_BAR", 1)) {
                      if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb);
                      else { vka_barrier(g_cb); vka_rp_synced(); }
@@ -1055,7 +1087,6 @@ static void parts_peek(unsigned k) {
         g_part_seen++;
     }
 }
-static uint64_t g_cur_fence;   // (below)
 // ---------- GPU breadcrumbs ----------
 // Mario Kart World 1.8.0 on Turnip V39 lost the device loading into the race with GPU waits on; the driver has no VK_EXT_device_fault, and the GPU-wait trace shows the
 // scheduler right to the end, so which command faulted was not known. DM_VK_CRUMBS (restart; default 0 = off): at every part's start and end of a submission (1), and
@@ -1127,6 +1158,7 @@ static void chunk(void) {
         VLOG("part %u of the submission of frame %llu ended at %.3f s: %llu draws%s", part, (unsigned long long)g_frame, now_ns() / 1e9, (unsigned long long)(g_stat_draws - g_chunk_d0), zb); }
     { extern int vka_gp_active; void vka_gp_mark(VkCommandBuffer, const char *, int);   // DM_VK_GPUPROF: the part's last step ends here; without this mark the work after its last
       if (vka_gp_active) vka_gp_mark(g_cb, "vka_exec.c", __LINE__); }                   // barrier showed as idle "submitted, not started" (Ocarina: ~9-10 ms a frame, 2026-11-23)
+    vka_ub_flush();
     vka_gbar_settle(g_cb);   // a game barrier left pending (vka_gbar.c), in this part: it covers the parts after it
     vka_crumb(g_cb, CR_PART_END, 0);
     vka_up_flush(); vka_up_throttle();   // the upload batch goes first: the part may use what it made (vka_dev.c "Upload batches")
@@ -1169,7 +1201,6 @@ static inline void chunk_check(void) {
         vka_rp_end(); chunk();
     }
 }
-static uint64_t g_cur_fence;   // the fence of the submission being replayed, reserved before it (vka_worker.c); 0 = reserved at its commit
 // Commits without a signal (vka_qsched.h qs_commit: a part cut at a wait, or a submission replayed while a lower fence is parked): their completion effects wait here, in
 // the order they were recorded, and go with the first signal that covers their fence, so they land only after their GPU work
 typedef struct { uint64_t fence; pop *ops; int n; } carry_t;
@@ -1231,6 +1262,8 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     int tail = 0;   // counted for the tail floor (DM_VK_GPU_FLOOR_AUTO=2): given back by the span op when it completes
     if (g_cb && g_stat_draws > g_sub_draws0) { int vka_floor_tail_add(void); tail = vka_floor_tail_add(); post((pop){3, 0, (uint32_t)tail, 0, g_job_frame_set ? g_job_frame : g_frame}); }   // the frame's span at the end of this submission with draws (post_run)
     if (g_cb) {   // when its completion is processed: for the tick's measure (tick_sample) and DM_VK_TSCAL
+        // The pass closes before submission. The completion effect can then retire the queries, even if the game has issued no report.
+        if (g_oq_head - g_oq_seg0 >= OQ_RB) oq_post_count(POST_OQ_ACCUMULATE, 0, 0);
         unsigned kc = (g_slot_i - 1) % NSLOT; post((pop){7, 0, 0, 0, 0, kc + 1});
         if (tscal()) { g_cal_on[kc] = 1; g_cal_draws[kc] = (uint32_t)(g_stat_draws - g_sub_draws0); g_cal_sig[kc] = signal; }
     }
@@ -1241,6 +1274,7 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     vka_rp_end();
     vka_ub_carry_flush();   // DM_VK_UB_CARRY: uniform updates carried past the last pass, into guest RAM before the submission ends
     if (VKA_ENV("DM_VK_PARTLOG", 0) && g_nx) { char zb[400]; vka_rp_zstats(zb, sizeof zb); VLOG("last part of the submission of frame %llu: %llu draws%s", (unsigned long long)g_frame, (unsigned long long)(g_stat_draws - g_chunk_d0), zb); }
+    vka_ub_flush();
     vka_disp_settle(g_cb);   // the submission's last dispatches before the steps below and the next submission's (vka_draw.c "Dispatch order")
     vka_rw_point(g_cb, 'e', 0, 0, 0); vka_rw_commit(fence);   // DM_VK_RANGE_WATCH: the bytes at the submission's end, logged once it is done
     if (vka_tex_writeback(g_cb)) wbf_note(fence);   // textures the GPU wrote (linear ones, and the rendered mips of block-linear ones), back into their storage for the CPU, before the host barrier
@@ -1303,8 +1337,9 @@ static int synclog(void) { static int last; int v = VKA_ENV("DM_VK_SYNCLOG", 0);
 int mtl_wait(uint64_t fence, uint64_t timeout_ns) {
     if (timeout_ns && vka_done() < fence && synclog()) {
         double t0 = ms_now(); int r = vka_wait_done(fence, timeout_ns);
-        if (atomic_fetch_sub(&g_synclog, 1) > 0) VLOG("sync wait: frame %llu fence %llu (last reserved %llu, queued %llu, done %s): %.2f-%.2f ms, %.2f ms", (unsigned long long)g_frame, (unsigned long long)fence,
-                                                (unsigned long long)vka_fence_last(), (unsigned long long)vka_fence_queued(), r ? "yes" : "timeout", t0, ms_now(), ms_now() - t0);
+        char tn[20] = "?"; prctl(PR_GET_NAME, tn);   // the waiting thread (a game thread's name: which of them the GPU holds)
+        if (atomic_fetch_sub(&g_synclog, 1) > 0) VLOG("sync wait: frame %llu fence %llu (last reserved %llu, queued %llu, done %s): %.2f-%.2f ms, %.2f ms, thread '%s'", (unsigned long long)g_frame, (unsigned long long)fence,
+                                                (unsigned long long)vka_fence_last(), (unsigned long long)vka_fence_queued(), r ? "yes" : "timeout", t0, ms_now(), ms_now() - t0, tn);
         return r;
     }
     return vka_wait_done(fence, timeout_ns);
@@ -1321,7 +1356,7 @@ static void buf_copy(uint64_t src, uint64_t dst, uint64_t n) {
     if (nvn_dirty_wb_active()) nvn_dirty_wb_read_k((const void *)(uintptr_t)src, (size_t)n, vka_sub_n(), WBK_COPYSRC);   // DM_NVN_WB: the source is read in place when the copy runs
     while (n) {
         VkBuffer sb, db; VkDeviceSize so, dof;
-        uint64_t a = vka_addr_run(src, n, &sb, &so), b = vka_addr_run(dst, n, &db, &dof), k = a < b ? a : b;
+        uint64_t a = vka_addr_run_need(src, n, &sb, &so, "a buffer copy's source"), b = vka_addr_run_need(dst, n, &db, &dof, "a buffer copy's destination"), k = a < b ? a : b;
         if (!k) { static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("buffer copy %#llx → %#llx (%llu bytes): %s is not in placed guest RAM", (unsigned long long)src, (unsigned long long)dst, (unsigned long long)n, a ? "the destination" : "the source"); return; }
         VkBufferCopy c = {so, dof, k}; vk.vkCmdCopyBuffer(g_cb, sb, db, 1, &c);
         src += k; dst += k; n -= k;
@@ -1331,7 +1366,7 @@ static void buf_fill(uint64_t dst, uint64_t n, uint32_t value) {
     vka_tex_gw_fill(dst, n, value);
     if ((dst | n) & 3) { VRED_ONCE("buffer fill at %#llx of %llu bytes is not 4-byte aligned", (unsigned long long)dst, (unsigned long long)n); return; }
     while (n) {
-        VkBuffer b; VkDeviceSize o; uint64_t k = vka_addr_run(dst, n, &b, &o);
+        VkBuffer b; VkDeviceSize o; uint64_t k = vka_addr_run_need(dst, n, &b, &o, "a buffer fill");
         if (!k) { VRED_ONCE("buffer fill at %#llx is not in placed guest RAM", (unsigned long long)dst); return; }
         vk.vkCmdFillBuffer(g_cb, b, o, k & ~3ull, value); dst += k; n -= k;
     }
@@ -1341,7 +1376,7 @@ static void buf_update(const void *data, uint64_t dst, uint64_t n) {   // inline
     vka_span s; if (!n || !vka_scratch(n, 16, &s)) return;
     memcpy(s.ptr, data, n);
     for (uint64_t done = 0; done < n;) {
-        VkBuffer b; VkDeviceSize o; uint64_t k = vka_addr_run(dst + done, n - done, &b, &o);
+        VkBuffer b; VkDeviceSize o; uint64_t k = vka_addr_run_need(dst + done, n - done, &b, &o, "an inline buffer update");
         if (!k) { VRED_ONCE("inline buffer update at %#llx is not in placed guest RAM", (unsigned long long)(dst + done)); return; }
         VkBufferCopy c = {s.off + done, o, k}; vk.vkCmdCopyBuffer(g_cb, s.buf, b, 1, &c); done += k;
     }
@@ -1403,9 +1438,11 @@ static int clear_in_pass(const vka_pclear *c) {
 }
 void vka_clear_outside(const vka_pclear *c) {
     vka_img *im = c->im; VkClearValue val = c->out; int xfer = 0;
+    int transfer = c->whole;
     if (c->ci >= 0) {
         int is3d = im->d.target == NVN_TEXTURE_TARGET_3D, some = is3d && (c->l0 || c->nl < vka_img_slices(im, c->lv));   // some of a 3D texture's slices: through a 2D-array view of them
-        if (c->whole && c->fmt == im->f.vk && !some) {
+        transfer = transfer && c->fmt == im->f.vk && !some;
+        if (transfer) {
             VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, c->lv, 1, is3d ? 0 : c->l0, is3d ? 1 : c->nl};
             vk.vkCmdClearColorImage(g_cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &val.color, 1, &rg); xfer = 1;
         } else clear_rect(im, c->fmt, VK_IMAGE_ASPECT_COLOR_BIT, c->lv, c->l0, c->nl, c->rc, &val);
@@ -1413,7 +1450,14 @@ void vka_clear_outside(const vka_pclear *c) {
         if (c->whole) { VkImageSubresourceRange rg = {c->asp, c->lv, 1, c->l0, c->nl}; vk.vkCmdClearDepthStencilImage(g_cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &val.depthStencil, 1, &rg); xfer = 1; }
         else clear_rect(im, im->f.vk, c->asp, c->lv, c->l0, c->nl, c->rc, &val);
     }
-    if (xfer && VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb);
+    if (xfer && VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb);   // (PowerVR default: the transfer-only barrier)
+    else {
+        VkPipelineStageFlags stage = transfer ? VK_PIPELINE_STAGE_TRANSFER_BIT : c->ci >= 0 ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                    : VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        VkAccessFlags access = transfer ? VK_ACCESS_TRANSFER_WRITE_BIT : c->ci >= 0 ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                    : VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        vka_barrier_stages(g_cb, stage, access, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+    }
     vka_dc_note_clear(im, c->ci >= 0 ? VK_IMAGE_ASPECT_COLOR_BIT : c->asp, c->whole);
 }
 static void clear_color(const p_clear_color *c) {
@@ -1588,7 +1632,7 @@ static void copy_bt(const p_copy_b2t *c, int to_tex, uint32_t size) {
         if (!vka_scratch(wb * rows * (size_t)nz, al * 16, &s)) return;
         for (int z = 0; z < nz; z++) for (size_t y = 0; y < rows; y++) memcpy(s.ptr + (z * rows + y) * wb, k->data + z * ki + y * kr, wb);
         b = s.buf; o = s.off; row = wb; img = wb * rows;
-    } else if (!vka_addr(c->src, span, &b, &o, NULL)) { static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("%s at %#llx (%llu bytes) is not in placed guest RAM", to_tex ? "buffer → texture copy source" : "texture → buffer copy destination", (unsigned long long)c->src, (unsigned long long)span); return; }
+    } else if (!vka_addr(c->src, span, &b, &o, NULL) && (mtl_pool_need((const void *)(uintptr_t)c->src, span, to_tex ? "a buffer → texture copy's source" : "a texture → buffer copy's destination"), !vka_addr(c->src, span, &b, &o, NULL))) { static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("%s at %#llx (%llu bytes) is not in placed guest RAM", to_tex ? "buffer → texture copy source" : "texture → buffer copy destination", (unsigned long long)c->src, (unsigned long long)span); return; }
     int bounce = o % al != 0 || (img % row) != 0;   // Vulkan wants block-aligned offsets and layers a whole number of rows apart
     if (bounce) {
         size_t wb = (size_t)((c->r.width + f->bw - 1) / f->bw) * f->bpb;
@@ -1602,7 +1646,7 @@ static void copy_bt(const p_copy_b2t *c, int to_tex, uint32_t size) {
         rg[n++] = (VkBufferImageCopy){(bounce ? s.off : o) + (is3d ? 0 : z * img), (uint32_t)(row / f->bpb * f->bw), (uint32_t)(img / row * f->bh),
             {asp, lv, is3d ? 0 : l0 + (uint32_t)c->r.zoffset + (uint32_t)z, 1}, {c->r.xoffset, c->r.yoffset, is3d ? c->r.zoffset : 0}, {(uint32_t)c->r.width, (uint32_t)c->r.height, is3d ? (uint32_t)nz : 1}};
     if (to_tex) { if (!k && nvn_dirty_wb_active()) nvn_dirty_wb_read_k((const void *)(uintptr_t)c->src, (size_t)span, vka_sub_n(), WBK_COPYSRC);   // DM_NVN_WB: a staging upload read in place
-                  vk.vkCmdCopyBufferToImage(g_cb, bounce ? s.buf : b, im->img, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)n, rg); vka_img_written(im); }
+                  vk.vkCmdCopyBufferToImage(g_cb, bounce ? s.buf : b, im->img, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)n, rg); vka_img_written_lv(im, lv < 32 ? 1u << lv : ~0u); }
     else {
         { extern _Thread_local uint64_t vka_gw_key; vka_gw_key = 0xC0B2000000000000ull | c->tex->serial; }   // DM_NVN_WB=2/3: a texture -> buffer copy (tag C0B2, its serial)
         vka_tex_gw_opaque(c->src, span);
@@ -1696,6 +1740,44 @@ static int t2t_depth_draw(vka_img *s, vka_img *d, VkImageSubresourceLayers ss, V
                                                             (unsigned long long)s->serial, ss.mipLevel, (unsigned long long)d->serial, ds.mipLevel, dr.extent.width, dr.extent.height);
     return 1;
 }
+static int copy_t2t_blocks(vka_img *s, vka_img *d, const VkImageCopy *r) {
+    uint32_t bw = s->f.bw, bh = s->f.bh;
+    uint32_t sw, sh, dw, dh;
+    level_size(s, r->srcSubresource.mipLevel, &sw, &sh);
+    level_size(d, r->dstSubresource.mipLevel, &dw, &dh);
+    VkExtent3D se = {t2t_block_extent(r->srcOffset.x, r->extent.width, sw, bw),
+                     t2t_block_extent(r->srcOffset.y, r->extent.height, sh, bh), r->extent.depth};
+    VkExtent3D de = {t2t_block_extent(r->dstOffset.x, r->extent.width, dw, bw),
+                     t2t_block_extent(r->dstOffset.y, r->extent.height, dh, bh), r->extent.depth};
+    if (!se.width || !se.height || !de.width || !de.height) {
+        VRED_ONCE("compressed texture copy has invalid block offsets or extends past a mip level");
+        return 0;
+    }
+    if (se.width == de.width && se.height == de.height) {
+        VkImageCopy copy = *r;
+        copy.extent = se;
+        vk.vkCmdCopyImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+        return 1;
+    }
+    if (s->samples != 1 || r->srcSubresource.layerCount != r->dstSubresource.layerCount) {
+        VRED_ONCE("compressed texture copy needs equal layer counts and single-sample images for staging");
+        return 0;
+    }
+    VkDeviceSize cols = (se.width + bw - 1) / bw, rows = (se.height + bh - 1) / bh;
+    VkDeviceSize bytes = cols * rows * se.depth * r->srcSubresource.layerCount * s->f.bpb;
+    vka_span scratch;
+    if (!vka_scratch(bytes, s->f.bpb * 4, &scratch)) return 0;
+    VkBufferImageCopy in = {scratch.off, 0, 0, r->srcSubresource, r->srcOffset, se};
+    VkBufferImageCopy out = {scratch.off, 0, 0, r->dstSubresource, r->dstOffset, de};
+    vk.vkCmdCopyImageToBuffer(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, scratch.buf, 1, &in);
+    vka_barrier(g_cb);
+    vk.vkCmdCopyBufferToImage(g_cb, scratch.buf, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &out);
+    static _Atomic unsigned logged;
+    if (atomic_fetch_add(&logged, 1) < 8)
+        VLOG("compressed texture copy staged %ux%u → %ux%u texels as %llu blocks", se.width, se.height, de.width, de.height, (unsigned long long)(cols * rows));
+    return 1;
+}
+
 static void copy_t2t(const p_copy_t2t *c) {
     if (!c->src || !c->dst) return;
     vka_img *s = vka_tex_get(c->src, g_cb), *d = vka_tex_get(c->dst, g_cb);
@@ -1714,7 +1796,22 @@ static void copy_t2t(const p_copy_t2t *c) {
     VkImageSubresourceLayers ss = {sa, sl, s3 ? 0 : sz0 + (uint32_t)c->sr.zoffset, s3 ? 1 : (uint32_t)nz}, ds = {sa, dl, d3 ? 0 : dz0 + (uint32_t)c->dr.zoffset, d3 ? 1 : (uint32_t)nz};
     if (ss.baseArrayLayer + ss.layerCount > s->layers || ds.baseArrayLayer + ds.layerCount > d->layers) { VRED_ONCE("texture copy layers out of range"); return; }
     if (c->flags & DM_COPY_RESOLVE && s->samples > 1 && d->samples == 1) {
-        VkImageResolve r = {ss, {c->sr.xoffset, c->sr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
+        // Downsample resolves the part both textures have: the extent is the smaller of the two rectangles, kept inside both images' levels. The recording names
+        // each whole texture (rec_downsample), and a game may resolve a larger multisample target into a smaller texture: Digimon Story Time Stranger keeps its 4x
+        // 1920x1080 scene target in handheld mode, draws a 1280x720 viewport into it and downsamples into 1280x720 textures. Resolved with the source's 1920x1080 extent,
+        // the region ran past the destination (invalid in Vulkan), and Adreno wrote the overflow into the image's own tiles: the left half of the picture in 16-pixel
+        // tiles (issue #552)
+        uint32_t sw, sh, dw, dh; level_size(s, sl, &sw, &sh); level_size(d, dl, &dw, &dh);
+        int64_t rw = c->sr.width < c->dr.width ? c->sr.width : c->dr.width, rh = c->sr.height < c->dr.height ? c->sr.height : c->dr.height;
+        if (rw > (int64_t)sw - c->sr.xoffset) rw = (int64_t)sw - c->sr.xoffset;
+        if (rw > (int64_t)dw - c->dr.xoffset) rw = (int64_t)dw - c->dr.xoffset;
+        if (rh > (int64_t)sh - c->sr.yoffset) rh = (int64_t)sh - c->sr.yoffset;
+        if (rh > (int64_t)dh - c->dr.yoffset) rh = (int64_t)dh - c->dr.yoffset;
+        if (rw <= 0 || rh <= 0 || c->sr.xoffset < 0 || c->sr.yoffset < 0 || c->dr.xoffset < 0 || c->dr.yoffset < 0) { VRED_ONCE("multisample resolve with no region inside both textures: not done"); return; }
+        if ((rw != c->sr.width || rh != c->sr.height)) { static _Atomic int n; if (!atomic_exchange(&n, 1))
+            VLOG("multisample resolve of %dx%d (serial %llu, %u samples) into %dx%d (serial %llu): the %lldx%lld both have", c->sr.width, c->sr.height, (unsigned long long)s->serial, s->samples,
+                 c->dr.width, c->dr.height, (unsigned long long)d->serial, (long long)rw, (long long)rh); }
+        VkImageResolve r = {ss, {c->sr.xoffset, c->sr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)rw, (uint32_t)rh, 1}};
         if (sa == VK_IMAGE_ASPECT_COLOR_BIT) vk.vkCmdResolveImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
         else VRED_ONCE("depth resolve is not on Vulkan yet");
     } else if (c->sr.width == c->dr.width && c->sr.height == c->dr.height && !(c->flags & (NVN_COPY_FLAGS_MIRROR_X_BIT | NVN_COPY_FLAGS_MIRROR_Y_BIT | NVN_COPY_FLAGS_MIRROR_Z_BIT))
@@ -1722,7 +1819,9 @@ static void copy_t2t(const p_copy_t2t *c) {
                && (s->f.vk == d->f.vk || s->f.kind || d->f.kind || s->f.bw > 1 || !VKA_ENV("DM_VK_COPY_CONVERT", 1))) {
         // two different float / unorm formats convert (NVN's copy does; droidnative 97fce01c: Link's Awakening's R11G11B10F frame into RGBA8 came as raw bits); integer, depth, compressed stay raw
         VkImageCopy r = {ss, {c->sr.xoffset, c->sr.yoffset, s3 ? c->sr.zoffset : 0}, ds, {c->dr.xoffset, c->dr.yoffset, d3 ? c->dr.zoffset : 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, s3 ? (uint32_t)nz : 1}};
-        vk.vkCmdCopyImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+        if (s->f.bw > 1 || s->f.bh > 1) {
+            if (!copy_t2t_blocks(s, d, &r)) return;
+        } else vk.vkCmdCopyImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
     } else {   // a scaled, mirrored or format-changing copy: a blit (filtered with LINEAR_FILTER), or a draw into a depth format that is no blit destination (vka_t2tpath.h)
         VkFormatProperties dp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, d->f.vk, &dp);
         int path = t2t_path(0, s->f.kind, d->f.kind, s->f.bw > 1 || d->f.bw > 1, s->samples > 1 || d->samples > 1, (dp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0);
@@ -1733,14 +1832,15 @@ static void copy_t2t(const p_copy_t2t *c) {
         if (c->flags & NVN_COPY_FLAGS_MIRROR_Y_BIT) { t = y0; y0 = y1; y1 = t; }
         if (path == T2T_DEPTH_DRAW) {
             if (!t2t_depth_draw(s, d, ss, ds, x0, y0, x1, y1, (VkRect2D){{c->dr.xoffset, c->dr.yoffset}, {(uint32_t)c->dr.width, (uint32_t)c->dr.height}})) return;
-            vka_img_written(d); g_stat_ops++; vka_barrier(g_cb); return;
+            vka_img_written_lv(d, dl < 32 ? 1u << dl : ~0u); g_stat_ops++; vka_barrier(g_cb); return;
         }
         VkImageBlit r = {ss, {{x0, y0, 0}, {x1, y1, 1}}, ds, {{c->dr.xoffset, c->dr.yoffset, 0}, {c->dr.xoffset + c->dr.width, c->dr.yoffset + c->dr.height, 1}}};
         VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, s->f.vk, &fp);
         VkFilter fl = (c->flags & NVN_COPY_FLAGS_LINEAR_FILTER_BIT) && sa == VK_IMAGE_ASPECT_COLOR_BIT && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
         vk.vkCmdBlitImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r, fl);
     }
-    vka_img_written(d); g_stat_ops++;
+    vka_img_written_lv(d, dl < 32 ? 1u << dl : ~0u);   // (one level: the others may still be the storage's, wbf_cpu_levels)
+    g_stat_ops++;
     if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb);
 }
 
@@ -2148,7 +2248,7 @@ static int memu_allowed(uint32_t op) {
     case OP_REPORT_COUNTER: case OP_RESET_COUNTER: case OP_FENCE_SYNC: case OP_VIEWPORTS: case OP_DEPTH_RANGE: case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR:
     case OP_BIND_VSTREAM: case OP_BIND_VBUF: case OP_BIND_VBUF1: case OP_BIND_UBO: case OP_BIND_UBO_SMALL: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_TEX1: case OP_BIND_SAMP:
     case OP_BIND_IMG: case OP_STENCIL: case OP_POLY_OFFSET: case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: case OP_BLEND_COLOR: case OP_DEPTH_CLAMP: case OP_TF_BIND: case OP_TF_STATE:
-    case OP_DEPTH_BOUNDS: case OP_RAST_DISCARD: case OP_VP_SWIZZLE: case OP_PRIM_RESTART: case OP_ALPHA_REF: case OP_PUSH_CONST: case OP_DISCARD: return 1;
+    case OP_DEPTH_BOUNDS: case OP_RAST_DISCARD: case OP_VP_SWIZZLE: case OP_PRIM_RESTART: case OP_ALPHA_REF: case OP_PUSH_CONST: case OP_DISCARD: case OP_PATCH_SIZE: return 1;
     default: return 0;
     }
 }
@@ -2367,12 +2467,21 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         const void *a = p + 8;
         if ((h.op == OP_DRAW || h.op == OP_DRAW_IDX) && h.size >= 8 && mdi_rest(h.op, a, h.size)) { p += h.size; continue; }
         if (g_memu_cover && !memu_allowed(h.op) && !(h.op == OP_BARRIER && memu_cross())) g_memu_cover = 0;   // (mesh draws through compute: the look-ahead stopped here)
+        switch (h.op) {
+        case OP_DRAW: case OP_DRAW_IDX: case OP_DRAW_TEX: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_CLEAR_TEX:
+        case OP_CLEAR_BUF: case OP_COPY_B2B: case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_DISPATCH:
+        case OP_DLSS: case OP_BARRIER: case OP_WAIT_EVENT: case OP_WAIT_SYNC: case OP_TF_STATE:
+        case OP_REPORT_COUNTER: case OP_RESET_COUNTER:
+            vka_ub_flush();
+            break;
+        default: break;
+        }
         int bar_kept = 0;   // a game barrier taken inside the open pass (vka_rp_game_barrier): no pass end, no full barrier
         int pm_kept = 0;    // DM_VK_PM_DISPATCH: a dispatch the open pass goes on over (vka_pm_dispatch)
         if (g_cb) vka_pm_op(h.op);
         switch (h.op) {   // GPU work other than a dispatch: after the barrier the dispatches before it left pending (vka_draw.c "Dispatch order"), and before a part ends at a draw
         case OP_DRAW: case OP_DRAW_IDX: case OP_DRAW_TEX: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_CLEAR_TEX: case OP_CLEAR_BUF: case OP_COPY_B2B: case OP_COPY_B2T:
-        case OP_COPY_T2B: case OP_COPY_T2T: case OP_UPDATE_UB: case OP_REPORT_COUNTER: vka_disp_settle(g_cb); break;
+        case OP_COPY_T2B: case OP_COPY_T2T: case OP_REPORT_COUNTER: vka_disp_settle(g_cb); break;
         default: break;
         }
         if (h.op == OP_DRAW || h.op == OP_DRAW_IDX) chunk_check();   // before a draw that opens a new pass
@@ -2459,7 +2568,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         case OP_RESET_COUNTER: { uint64_t t; memcpy(&t, a, 8); if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) oq_reset(); break; }
         case OP_CLEAR_BUF: mdx_write(); qdx_write(); if (g_cb) { const p_clear_buf *cb = a; vka_rw_pre(g_cb); buf_fill(cb->addr, cb->size, cb->value); clear_small(cb->addr, cb->size, cb->value); if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb); vka_rw_point(g_cb, 'f', 0, cb->value, cb->addr); } break;
         case OP_COPY_B2B: mdx_write(); qdx_write(); if (g_cb) { uint64_t s_, d, n; memcpy(&s_, a, 8); memcpy(&d, (const uint8_t *)a + 8, 8); memcpy(&n, (const uint8_t *)a + 16, 8); if (VKA_ENV("DM_VK_SYNC_DIAG", 0)) { atomic_fetch_add_explicit(&g_sdiag.b2b_n, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_sdiag.b2b_bytes, n, memory_order_relaxed); if (vka_addr(d, n, NULL, NULL, NULL)) atomic_fetch_add_explicit(&g_sdiag.b2b_guest, 1, memory_order_relaxed); } vka_rw_pre(g_cb); buf_copy(s_, d, n); if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else vka_barrier(g_cb); vka_rw_point(g_cb, 'c', 0, s_, d); } break;
-        case OP_UPDATE_UB: mdx_write(); qdx_write(); g_n_ub++; if (g_cb) { uint64_t d, n; memcpy(&d, a, 8); memcpy(&n, (const uint8_t *)a + 8, 8); if (!vka_rp_ub_defer(d, n, (const uint8_t *)a + 16)) { if (vka_rp_on() || !VKA_ENV("DM_VK_TBDR_PC", 1)) vka_rp_end(); vka_ub_carry_flush(); vka_rw_pre(g_cb); buf_update((const uint8_t *)a + 16, d, n); if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else { vka_barrier(g_cb); vka_rp_synced(); } vka_rw_point(g_cb, 'u', 0, n, d); } } break;
+        case OP_UPDATE_UB: mdx_write(); qdx_write(); g_n_ub++; if (g_cb) { uint64_t d, n; memcpy(&d, a, 8); memcpy(&n, (const uint8_t *)a + 8, 8); if (!vka_rp_ub_defer(d, n, (const uint8_t *)a + 16)) { if (vka_rp_on() || !VKA_ENV("DM_VK_TBDR_PC", 1)) vka_rp_end(); vka_ub_carry_flush(); vka_ub_flush(); vka_disp_settle(g_cb); vka_rw_pre(g_cb); buf_update((const uint8_t *)a + 16, d, n); if (VKA_ENV("DM_VK_XFER_BAR", vka_xfer_bar_def())) vka_xfer_barrier(g_cb); else { vka_barrier(g_cb); vka_rp_synced(); } vka_rw_point(g_cb, 'u', 0, n, d); } } break;
         case OP_SET_RT: S.rt = *(const p_set_rt *)a; S.has_rt = 1; break;
         case OP_SCISSOR: S.sc = *(const p_scissor *)a; S.has_sc = 1; break;
         case OP_COPY_STRIDE: { const p_copy_stride *cs = a; if (cs->image) S.copy_img_stride = cs->stride; else S.copy_stride = cs->stride; break; }
@@ -2481,6 +2590,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
                           if (!rs && g_cb && !oq_proxy_skip(&S.d)) { p_draw_idx t; g_stat_draws++; mdx_before_draw(p, NULL); qdx_before_draw(p, NULL); memu_before_draw(p, NULL); uint64_t sk = 0; if (g_oq_count) vka_draw_stats(NULL, &sk, NULL, NULL);
                           g_exec_p = p; vka_draw(&S.d, &S.rt, S.has_rt, &S.sc, S.has_sc, NULL, draw_idx_rec(a, h.size, &t)); g_exec_p = NULL; oq_lost(sk); } else if (!rs && g_oq_count) g_oq_lost++; break; }
         case OP_DISPATCH: mdx_write(); qdx_write(); if (!S.rc_skip && g_cb && !pm_kept) vka_dispatch(&S.d, a); break;
+        case OP_TF_STATE: vka_tf_state(a, g_cb); break;   // transform feedback's byte counts, and what was captured copied out at End / Pause (vka_tf.c); the state itself: vka_state_op above
         case OP_DRAW_TEX: not_yet(h.op); if (!S.rc_skip && g_oq_count) { g_oq_lost++; g_oqs_skip++; } break;
         default: break;   // state: taken by vka_state_op above
         }

@@ -32,6 +32,7 @@ static long read_rec(const char *rec, int32_t *ix, uint8_t *buf, size_t cap) {  
     FILE *f = fopen(rec, "rb"); if (!f) return -1;
     long n = fread(ix, 4, 1, f) == 1 ? (long)fread(buf, 1, cap, f) : -1; fclose(f); return n;
 }
+void crash_watch_hold(int on) { (void)on; }   // crash.c; the hold itself is t_watch_hold's
 // The notification event (hle_thread.c binds a kernel event): the unit test only tracks whether it is signalled
 static int ev_bound, ev_sig, defres_sig;   // defres_sig: signals of any other event (the default display resolution change event)
 void hle_bind_system_event(void *g, int autoclear) { (void)autoclear; if (g == g_mq_ev) ev_bound = 1; }
@@ -79,6 +80,9 @@ static int child_burst(int kind) {
     return WIFEXITED(st) && WEXITSTATUS(st) == 0;
 }
 int main(void) {
+    unsigned char capture_work[16] = { [0] = 0xab, [15] = 0xcd };
+    h_oe_EnableGameplayRec(capture_work, sizeof capture_work);
+    CHECK(capture_work[0] == 0xab && capture_work[15] == 0xcd, "gameplay recording leaves the guest work buffer alone");
     unsetenv("DM_OE_SCRIPT"); reset();
     CHECK(h_oe_InactivityMode() == 0 && !h_oe_InactivityExtQ(), "inactivity extension starts disabled");
     h_oe_InactivityExtSafe(1);

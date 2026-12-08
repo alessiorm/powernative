@@ -14,8 +14,9 @@ pad_layout	full
 
 # ---- Versions ----
 build	v0	1.0.0	main=ca44e7dd62e61a2a4e8889b3319ae173	sdk=3644a6760469451cabc99f00c540acc2
+build	v786432	4.0.0	main=421c5411b487eb4d049dd065fec95477	sdk=bb560bdfa85b4a97786ae2c3b7995df6
 package	v0
-shader_versions	v0
+shader_versions	v0 v786432
 
 # The game calls nvnDeviceSetDepthMode(near=0); prepare the same main0_z bases
 # offline so the first run can use them instead of repeating the full prebuild.

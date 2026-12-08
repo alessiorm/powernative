@@ -28,11 +28,14 @@ class Pin(unittest.TestCase):
         m = re.search(r'^TAG=(\S+)', (BIN / 'build.sh').read_text(), re.M)
         assert m, 'build.sh pins no TAG'
         tag = m[1]
-        r = subprocess.run([str(BIN / 'spirv-cross'), '--revision'], capture_output=True, text=True)
-        self.assertIn(f'Git commit: {tag} ', r.stdout + r.stderr)
-        self.assertTrue(os.access(BIN / 'spirv-cross', os.X_OK))
         for f in ('LICENSE', 'LICENSES/Apache-2.0.txt', 'LICENSES/MIT.txt'): self.assertTrue((BIN / f).is_file(), f)
+        if sys.platform == 'darwin':
+            r = subprocess.run([str(BIN / 'spirv-cross'), '--revision'], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(f'Git commit: {tag} ', r.stdout + r.stderr)
+            self.assertTrue(os.access(BIN / 'spirv-cross', os.X_OK))
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires Xcode lipo for the macOS binary')
     def test_universal(self):   # an Intel Mac runs it too, as the translator's launcher
         r = subprocess.run(['lipo', '-archs', str(BIN / 'spirv-cross')], capture_output=True, text=True)
         self.assertEqual(sorted(r.stdout.split()), ['arm64', 'x86_64'])

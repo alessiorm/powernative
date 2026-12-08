@@ -4,8 +4,9 @@
 #   - the entry hash: one shader's library entry as the library stores it (the 64-byte entry with its positions in the file zeroed, its binding records, its c1 bytes, and each
 #     module's variant, SPIR-V size and SPIR-V words), without the header's version fields and without the modules' codec or stored bytes, so a zstd of another version
 #     (the phone's) gives the same hash;
-#   - the manifest (dm/games/<id>/vk_delta.tsv, in the APK's tools): a full Mac build's hash of every shader key, hashes only (no game bytes), checked by manifest_problems
-#     before it goes into the profile;
+#   - the manifest (dm/games/<id>/vk_delta.tsv, in the APK's tools): a full Mac build's hash of every shader key the phone builds (the profile's map, or for a profile with
+#     a selected set, shader_seen.tsv, that set and its paired pixel shaders: phone_keys), hashes only (no game bytes), checked by manifest_problems before it goes into
+#     the profile;
 #   - the ABI digest (DMSH_VK_ABI): what the replay reads of a library and its modules (dmsh_abi_vk.h and dmsh_abi.h without comments). A library whose header carries
 #     the host's ABI digest can be played while its update runs, whatever its versions (vka_shlib_check).
 # This file is one of DMSH_VK_CHAIN's files (vk_android_build.py VK_FILES): it decides which old entries a build reuses.
@@ -40,6 +41,12 @@ def mod_off(off, off_hi): return off_hi << 32 | off   # a module record's offset
 def c1_off(entry): return struct.unpack_from('<I', entry, 56)[0] << 32 | struct.unpack_from('<I', entry, 44)[0]   # an entry's c1 offset in the blob
 assert HEAD.size == VK['HEADER_SIZE'] and ENTRY.size == VK['ENTRY_SIZE'] and MOD.size == VK['MOD_SIZE']
 HASH_LEN = 16   # hex digits of an entry hash in the manifest: 64 bits, against at most tens of thousands of entries a game
+SPLIT_BLOB = 1 << 63   # runtime layer only: blob_off encodes the companion blob's generation
+RESULT_ID_SIZE = 16
+
+
+def blob_path(path, generation):
+    return f'{path}.blob-{generation:016x}'
 
 
 def field(b): return bytes(b).rstrip(b'\0').decode('ascii', 'replace')
@@ -86,15 +93,42 @@ class Library:
     {key: entry number}; entry(i) → (key, entry bytes, binding records, c1 bytes, [(variant, size, stored bytes, codec)])"""
     def __init__(self, path):
         self.path = path
-        with open(path, 'rb') as f:
-            self.size = os.fstat(f.fileno()).st_size
-            if self.size < HEAD.size: raise ValueError(f'{path}: shorter than the header')
-            self.m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        for attempt in range(3):
+            with open(path, 'rb') as f:
+                opened = os.fstat(f.fileno())
+                self.size = opened.st_size
+                if self.size < HEAD.size: raise ValueError(f'{path}: shorter than the header')
+                self.m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+            self.payload = self.m
+            try:
+                self._read_header()
+                return
+            except FileNotFoundError:
+                self.close()
+                if attempt == 2 or os.path.samestat(opened, os.stat(path)): raise
+            except BaseException:
+                self.close()
+                raise
+
+    def _read_header(self):
+        path = self.path
         (magic, version, chain, vkc, game, inputs, self.ne, self.eo, self.nb, self.bo, self.nm, self.mo, self.blob_off, self.blob_size, self.sg, self.sa,
          abi) = HEAD.unpack_from(self.m, 0)
         if magic != VK['LIB_MAGIC'] or version != VK['LIB_VERSION']: raise ValueError(f'{path}: magic {magic:#x} version {version}, not a library this tool reads')
-        if self.eo + self.ne * ENTRY.size > self.size or self.bo + self.nb * VK['BIND_SIZE'] > self.size or self.mo + self.nm * MOD.size > self.size \
-                or self.blob_off + self.blob_size > self.size: raise ValueError(f'{path}: a table out of the file')
+        mod_end = self.mo + self.nm * MOD.size
+        if self.eo + self.ne * ENTRY.size > self.size or self.bo + self.nb * VK['BIND_SIZE'] > self.size or mod_end > self.size:
+            raise ValueError(f'{path}: a table out of the file')
+        self.generation = self.blob_off & (SPLIT_BLOB - 1) if self.blob_off & SPLIT_BLOB else 0
+        if self.blob_off & SPLIT_BLOB:
+            self.result_ids = (mod_end + 15) & ~15
+            if not self.generation or self.result_ids + self.ne * RESULT_ID_SIZE != self.size:
+                raise ValueError(f'{path}: invalid layer index')
+            self.blob_off = 0
+            with open(blob_path(path, self.generation), 'rb') as f:
+                if self.blob_size > os.fstat(f.fileno()).st_size: raise ValueError(f'{path}: layer payload is cut short')
+                self.payload = mmap.mmap(f.fileno(), self.blob_size, access=mmap.ACCESS_READ) if self.blob_size else b''
+        elif self.blob_off + self.blob_size > self.size:
+            raise ValueError(f'{path}: blob out of the file')
         self.chain, self.version, self.game, self.inputs = field(chain), field(vkc), field(game), field(inputs)
         self.abi = field(abi) if abi.strip(b'\0') and all(48 <= c < 58 or 97 <= c < 103 for c in abi) else ''
         self.index = {f'{struct.unpack_from("<Q", self.m, self.eo + ENTRY.size * i)[0]:016x}': i for i in range(self.ne)}
@@ -106,13 +140,13 @@ class Library:
         c1o, c1_len = c1_off(e), struct.unpack_from('<I', e, 48)[0]
         if m0 + mc > self.nm or b0 + bc > self.nb or c1o + c1_len > self.blob_size: raise ValueError(f'{self.path}: entry {key:016x} out of range')
         binds = bytes(self.m[self.bo + VK['BIND_SIZE'] * b0:self.bo + VK['BIND_SIZE'] * (b0 + bc)])
-        c1 = bytes(self.m[self.blob_off + c1o:self.blob_off + c1o + c1_len])
+        c1 = bytes(self.payload[self.blob_off + c1o:self.blob_off + c1o + c1_len])
         mods = []
         for j in range(m0, m0 + mc):
             off, size, stored, variant, codec, off_hi = MOD.unpack_from(self.m, self.mo + MOD.size * j)
             off = mod_off(off, off_hi)
             if off + stored > self.blob_size: raise ValueError(f'{self.path}: entry {key:016x}: a module out of the blob')
-            mods.append((variant, size, self.m[self.blob_off + off:self.blob_off + off + stored], codec))
+            mods.append((variant, size, self.payload[self.blob_off + off:self.blob_off + off + stored], codec))
         return f'{key:016x}', e, binds, c1, mods
 
     def hash_of(self, i, zstd):
@@ -123,7 +157,29 @@ class Library:
             if len(s) != size: raise ValueError(f'{self.path}: entry {k}: module {v} is {len(s)} bytes, its record says {size}')
         return k, entry_hash(e, b, c1, sp), (k, e, b, c1, mods)
 
-    def close(self): self.m.close()
+    def result_offsets(self, key, result_id):
+        """Positions of a published result without reading its payload."""
+        i = self.index.get(key)
+        if not self.generation or i is None or not any(result_id): return None
+        at = self.result_ids + i * RESULT_ID_SIZE
+        if self.m[at:at + RESULT_ID_SIZE] != result_id: return None
+        at = self.eo + i * ENTRY.size
+        e = self.m[at:at + ENTRY.size]
+        m0 = struct.unpack_from('<I', e, 20)[0]
+        if m0 + e[17] > self.nm: raise ValueError(f'{self.path}: invalid layer module table')
+        offsets = []
+        for j in range(m0, m0 + e[17]):
+            off, _, stored, _, _, hi = MOD.unpack_from(self.m, self.mo + j * MOD.size)
+            pos = mod_off(off, hi)
+            if pos + stored > self.blob_size: raise ValueError(f'{self.path}: invalid layer module')
+            offsets.append(pos)
+        c1 = c1_off(e)
+        if c1 + struct.unpack_from('<I', e, 48)[0] > self.blob_size: raise ValueError(f'{self.path}: invalid layer constants')
+        return c1, offsets
+
+    def close(self):
+        if self.payload is not self.m and isinstance(self.payload, mmap.mmap): self.payload.close()
+        self.m.close()
 
 
 def library_hashes(path, zstd, nj=8):
@@ -222,6 +278,72 @@ def parse_manifest(text):
         elif c[0] == 'stamp' and len(c) == 4: out['stamp'][c[1]] = (c[2], c[3])
         elif len(c) == 2 and _KEY_ROW.fullmatch(l): out['hashes'][c[0]] = c[1]
     return out
+
+
+SELECTED = 'shader_seen.tsv'   # a profile's selected set (android/SHADERS.md "Selected shaders"): rows "key<TAB>stage"
+
+
+def selection(seen_text, map_keys):
+    """The keys of a profile's selected set (SELECTED's text) that its shader map has, sorted, each once: what the phone passes (ShaderLibs.selection) and the Mac's
+    selected build takes"""
+    return sorted({l[:16] for l in seen_text.split('\n') if re.match(r'[0-9a-f]{16}', l)} & set(map_keys))
+
+
+def phone_keys(map_keys, seen_text, pairs, build_keys):
+    """The keys a phone's shaders step builds, which a published manifest must hold exactly: every key of the map, or with a selected set (seen_text, None without one)
+    its keys with the pixel shaders paired with them (build_keys: dmsh_build.py's, as vk_android_build.py takes it). → set; ValueError for a set that names no key of the map
+    (the phone refuses that step)"""
+    if seen_text is None: return set(map_keys)
+    sel = selection(seen_text, map_keys)
+    if not sel: raise ValueError(f'the profile\'s {SELECTED} names none of the shaders of its shader_map.tsv')
+    return set(build_keys(sel, set(map_keys), pairs))
+
+
+# a one-version split of a multi-version profile can lack a paired pixel shader.
+def package_keys(want, locations, pairs, absent, build_keys):
+    """Expand the selection using only the dependencies allowed for this package."""
+    if not absent:
+        return build_keys(want, locations, pairs)
+    available = locations.keys() - absent
+    selected = want - absent
+    if not available or (want and not selected):
+        raise ValueError("the shader selection is empty after excluding the validated missing shaders")
+    return build_keys(selected, available, pairs)
+
+
+def coverage(manifest, keys):
+    """(the keys of a build that the manifest has, those it lacks), in the build's order. A manifest serves the keys it has whatever else it or the build holds: an entry is
+    the key's alone once the tools (the version) and the profile's inputs are fixed, so a manifest of another key set (the profile's selection as published against a build
+    of other keys, or a selection changed since) reuses and checks only the keys both have. The others are translated and not checked"""
+    h = manifest['hashes'] if manifest else {}
+    return [k for k in keys if k in h], [k for k in keys if k not in h]
+
+
+def reuse_candidates(manifest, keys, done):
+    """The keys of a build that a delta may take from an older library: those without a result yet (done) that the manifest has as built (a hash, not "-"). A key the
+    manifest lacks (a key list of another selection) is translated"""
+    h = manifest['hashes'] if manifest else {}
+    return [k for k in keys if k not in done and h.get(k, '-') != '-']
+
+
+def find_entry(manifest, key, libs, zstd):
+    """The entry of the newest library (libs: Library objects, newest first) whose entry for key has the manifest's hash → (Library, the entry as Library.entry gives it,
+    [why an entry could not be read]); (None, None, [...]) when none has it. An entry that cannot be read (damaged zstd, out of range) is passed over"""
+    errs = []
+    for L in libs:
+        i = L.index.get(key)
+        if i is None: continue
+        try: _, h, ent = L.hash_of(i, zstd)
+        except Exception as ex: errs.append(f'{L.version}: {type(ex).__name__}: {ex}'); continue
+        if h == manifest['hashes'][key]: return L, ent, errs
+    return None, None, errs
+
+
+def check(manifest, keys, hashes):
+    """The end of a build with a manifest: (the keys checked: the build's that the manifest has, the build's keys it lacks (not checked), [(key, the manifest's hash,
+    the library's or None)] of the checked keys whose entry is not as the manifest has it)"""
+    inm, outm = coverage(manifest, keys)
+    return inm, outm, [(k, manifest['hashes'][k], hashes.get(k)) for k in inm if not entry_as_manifest(manifest['hashes'][k], hashes.get(k))]
 
 
 def to_translate(old, new):

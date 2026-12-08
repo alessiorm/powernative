@@ -23,7 +23,7 @@ it); nothing here needs it.
   control section are NVN's own (compiled offline); 10,401 of them in FC 27 1.8d.310c, 7,084 graphics and 3,317 compute."""
 import os, struct, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../../tools'))
-from romfs import os, open, mmap
+from romfs import os, open, archive_reader, unpack_from
 
 TOC_MAGIC, TOC_BODY = bytes.fromhex('00d1ce01'), 0x22c
 BUNDLE_MAGIC = 0x9D798ED6
@@ -124,14 +124,14 @@ def cas_path(romfs, cid, chunks):
 
 def manifest(d, off):
     """A bundle manifest at off in a cas file → (manifest length, [(ebx name, size)], [(res name, size, type)], [(chunk GUID, logical offset, logical size)])"""
-    hl = struct.unpack_from('>I', d, off)[0]; magic, tot, ne, nr, nc, so = struct.unpack_from('<6I', d, off + 4)
+    hl = unpack_from('>I', d, off)[0]; magic, tot, ne, nr, nc, so = unpack_from('<6I', d, off + 4)
     if magic != BUNDLE_MAGIC: raise ValueError(f'no bundle manifest at {off:#x} (magic {magic:#x})')
     if ne + nr + nc != tot: raise ValueError(f'bundle manifest at {off:#x}: {ne} + {nr} + {nc} items, not the {tot} it counts')
     h = off + 4; p = h + 0x20 + 20 * tot
-    ebx = [struct.unpack_from('<II', d, p + 8 * i) for i in range(ne)]; p += 8 * ne
-    res = [struct.unpack_from('<II', d, p + 8 * i) for i in range(nr)]; p += 8 * nr
-    types = struct.unpack_from(f'<{nr}I', d, p); p += 4 * nr + 24 * nr
-    ch = [struct.unpack_from('<16sII', d, p + 24 * i) for i in range(nc)]
+    ebx = [unpack_from('<II', d, p + 8 * i) for i in range(ne)]; p += 8 * ne
+    res = [unpack_from('<II', d, p + 8 * i) for i in range(nr)]; p += 8 * nr
+    types = unpack_from(f'<{nr}I', d, p); p += 4 * nr + 24 * nr
+    ch = [unpack_from('<16sII', d, p + 24 * i) for i in range(nc)]
     def name(o):
         a = h + so + o; e = d.find(b'\0', a, h + hl)
         if e < 0: raise ValueError(f'bundle manifest at {off:#x}: a name at {a - off:#x} runs past the manifest')
@@ -142,22 +142,23 @@ def manifest(d, off):
 def resources(romfs, rtype):
     """Every res of type rtype (a name_hash) the bundles of every superbundle hold → {(cas path, offset, stored size): (size, name)}, each stored copy once. Data/ and Patch/ are read
     alike: a shader's key is its content, so a base copy the update replaced only adds a shader the game no longer uses"""
-    chunks, maps, out = install_chunks(romfs), {}, {}
-    def view(p):
-        if p not in maps:
-            with open(p, 'rb') as f: maps[p] = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-        return maps[p]
-    try:
-        for t in tocs(romfs):
-            for ents in toc_bundles(_read(t), t):
-                cid, off, size = ents[0]
-                mlen, ebx, res, ch = manifest(view(cas_path(romfs, cid, chunks)), off)
-                if mlen != size: raise ValueError(f'{t}: a bundle manifest of {mlen:#x} bytes, the toc says {size:#x}')
-                if len(ebx) + len(res) + len(ch) != len(ents) - 1: raise ValueError(f'{t}: a bundle of {len(ebx) + len(res) + len(ch)} items with {len(ents) - 1} entries')
-                for (nm, sz, ty), (c, o, s) in zip(res, ents[1 + len(ebx):]):
-                    if ty == rtype: out[(cas_path(romfs, c, chunks), o, s)] = (sz, nm)
-    finally:
-        for m in maps.values(): m.close()
+    chunks, out = install_chunks(romfs), {}
+    for t in tocs(romfs):
+        bundles, found = {}, []
+        for index, ents in enumerate(toc_bundles(_read(t), t)):
+            cid, _, _ = ents[0]
+            bundles.setdefault(cas_path(romfs, cid, chunks), []).append((index, ents))
+        for path, group in bundles.items():
+            with archive_reader(path) as source:
+                for index, ents in group:
+                    _, off, size = ents[0]
+                    mlen, ebx, res, ch = manifest(source.read(off, size), 0)
+                    if mlen != size: raise ValueError(f'{t}: a bundle manifest of {mlen:#x} bytes, the toc says {size:#x}')
+                    if len(ebx) + len(res) + len(ch) != len(ents) - 1: raise ValueError(f'{t}: a bundle of {len(ebx) + len(res) + len(ch)} items with {len(ents) - 1} entries')
+                    for (nm, sz, ty), (c, o, s) in zip(res, ents[1 + len(ebx):]):
+                        if ty == rtype: found.append((index, (cas_path(romfs, c, chunks), o, s), (sz, nm)))
+        # Preserve TOC order, including which bundle supplies a name for a repeated resource.
+        out.update((key, value) for _, key, value in sorted(found, key=lambda row: row[0]))
     return out
 
 
@@ -166,8 +167,9 @@ def read(d, off, stored, size, decode):
     o, end, out = off, off + stored, bytearray()
     while o < end:
         if o + 8 > end: raise ValueError(f'a block header at {o:#x} runs past the item')
-        n, codec, cs = struct.unpack_from('>IBB', d, o)[0] & 0xffffff, d[o + 4], d[o + 5]
-        c = (cs & 0xf) << 16 | struct.unpack_from('>H', d, o + 6)[0]
+        n, codec, cs, low = unpack_from('>IBBH', d, o)
+        n &= 0xffffff
+        c = (cs & 0xf) << 16 | low
         if cs & 0xf0 != 0x70 or o + 8 + c > end: raise ValueError(f'a damaged block at {o:#x} ({bytes(d[o:o + 8]).hex()})')
         blk = d[o + 8:o + 8 + c]
         if codec == 0: out += blk

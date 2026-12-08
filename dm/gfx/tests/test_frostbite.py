@@ -88,7 +88,7 @@ class FrostbiteTests(unittest.TestCase):
         res = fb.resources(self.root, fb.COMPILED_BYTECODE)
         self.assertEqual(list(res.values()), [(len(self.shader), 'shaders/bytecode/0001')])
         (cas, off, stored), = res
-        self.assertTrue(cas.endswith('installpackage_00/cas_01.cas'))
+        self.assertEqual(Path(cas).parts[-2:], ('installpackage_00', 'cas_01.cas'))
         self.assertEqual((off, stored), (len(self.man), len(self.items[0])))
 
     def test_read_and_nvn_shader(self):

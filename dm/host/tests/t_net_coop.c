@@ -28,6 +28,7 @@ module_t *g_mod;
 int g_nmod;
 static uint64_t current_binding = 1;
 static int signals, checks, failures;
+int dm_control_read(off_t off, void *data, size_t size) { (void)off; (void)data; (void)size; return -1; }
 void *guest_sym(const char *name) { (void)name; return NULL; }
 void dm_guest_sleep_ns(int64_t ns) { struct timespec t = {ns / 1000000000, ns % 1000000000}; nanosleep(&t, NULL); }
 uint64_t hle_system_event_binding(void *g) { return g ? current_binding : 0; }
@@ -37,6 +38,14 @@ static void bit(uint64_t *s, int fd) { s[fd >> 6] |= 1ull << (fd & 63); }
 static int has(const uint64_t *s, int fd) { return !!(s[fd >> 6] & (1ull << (fd & 63))); }
 
 int main(int argc, char **argv) {
+    uint8_t original[0x60] = {0}, filtered[0x60];
+    memset(original, 0xff, 8);
+    original[0x5c] = 9;
+    ldn_public_filter(filtered, original);
+    uint64_t actual;
+    memcpy(&actual, filtered, sizeof actual);
+    CHECK(actual == DM_GAME_PROGRAM_ID && filtered[0x5c] == 1, "public Scan resolves AutoLocalCommunicationId and ignores BSSID");
+    CHECK(original[0] == 0xff && original[0x5c] == 9, "public Scan leaves the caller's filter alone");
     const char *mode = argc > 1 ? argv[1] : "enabled";
     int enabled = !strcmp(mode, "enabled") || !strcmp(mode, "select-race");
     unsetenv("DM_UID"); unsetenv("DM_COOP_JOIN"); unsetenv("DM_COOP_ROOM"); unsetenv("DM_COOP_RELAY");

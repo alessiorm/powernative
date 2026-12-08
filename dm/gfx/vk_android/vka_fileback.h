@@ -102,24 +102,27 @@ static inline void vkfb_drop(int fd, uint64_t off, uint8_t *t, uint64_t a, uint6
 // Anonymous [lo, lo + n) to the file's [off, off + n): runs: the readable runs of the range (the caller's protection read). *copied: bytes written into the file.
 // 0 = the range is the file's now; else -errno and the range holds its bytes (anonymous, its old pages unless *lost_map)
 // The copies go to flash and out of RAM every VKFB_DROP bytes of the range (vkfb_drop): held until the move, they doubled the pool's RAM for the length of the copy, and a
-// 2.9 GB shader-code pool (Kirby and the Forgotten Land - Nintendo Switch 2 Edition) took the process from 5.7 GB to 7.4 GB, where Android's low-memory killer stopped it
+// 2.9 GB shader-code pool (Kirby and the Forgotten Land - Nintendo Switch 2 Edition) took the process from 5.7 GB to 7.4 GB, where Android's low-memory killer stopped it.
+// A move that copies less than VKFB_DROP in all keeps its copies in the page cache (at most VKFB_DROP more RAM, for as long as the copy takes); the caller starts their
+// write-back off the game's threads. The waited write-back here ran on the thread that made the pool: a 62 MB texture pool in Mario Kart World's race 4 stalled its
+// gear::gf thread with 637 synchronous writes and 96 ms in blk_mq_get_tag, part of a 284 ms frame (Perfetto on the Thor, 2 Dec 2026)
 static inline int vkfb_to_file(int fd, uint64_t off, uintptr_t lo, size_t n, const vkfb_run *runs, int nruns, int pm, uint64_t *copied, int *lost_map) {
     *copied = 0; *lost_map = 0;
     uint8_t *t = vkfb_mmap(NULL, n, MAP_SHARED, fd, off);
     if (t == MAP_FAILED) return -errno;
-    uint8_t tb[512]; uint64_t from = 0, at = 0, held = 0;   // [from, at): copied since the last drop; held: bytes copied in it
+    uint8_t tb[512]; uint64_t from = 0, at = 0, held = 0; int drops = 0;   // [from, at): copied since the last drop; held: bytes copied in it; drops: drops made
     for (int i = 0; i < nruns; i++) {
         uintptr_t a = runs[i].lo < lo ? lo : runs[i].lo, e = runs[i].hi > lo + n ? lo + n : runs[i].hi;
-        if (a < e && a - lo < from) { vkfb_drop(fd, off, t, from, at); from = at = a - lo; held = 0; }   // (runs out of order: what came before goes now)
+        if (a < e && a - lo < from) { vkfb_drop(fd, off, t, from, at); drops++; from = at = a - lo; held = 0; }   // (runs out of order: what came before goes now)
         for (; a < e;) {
             size_t k = (e - a) / VKFB_PG < 512 ? (e - a) / VKFB_PG : 512; if (!k) break;
             vkfb_touched(pm, a, k, tb);
             for (size_t j = 0; j < k; j++) { const uint8_t *s = (const uint8_t *)(a + j * VKFB_PG); if (tb[j] && !vkfb_zero_page(s)) { memcpy(t + (a - lo) + j * VKFB_PG, s, VKFB_PG); *copied += VKFB_PG; held += VKFB_PG; } }
             a += k * VKFB_PG; at = a - lo;
-            if (held >= VKFB_DROP) { vkfb_drop(fd, off, t, from, at); from = at; held = 0; }
+            if (held >= VKFB_DROP) { vkfb_drop(fd, off, t, from, at); drops++; from = at; held = 0; }
         }
     }
-    if (held) vkfb_drop(fd, off, t, from, at);
+    if (held && drops) vkfb_drop(fd, off, t, from, at);   // (a large move: its last part as the rest; a small one keeps its copies, above)
     return vkfb_move(t, lo, n, lost_map);
 }
 // The file's [off, off + n), mapped at [lo, lo + n), back to anonymous pages: the data extents' pages that are readable and not all zero. *copied: bytes copied.
@@ -143,28 +146,29 @@ static inline int vkfb_to_anon(int fd, uint64_t off, uintptr_t lo, size_t n, con
 }
 // Bytes the file holds on disk (its allocated blocks); -1 unknown
 static inline int64_t vkfb_disk(int fd) { struct stat s; return fstat(fd, &s) ? -1 : (int64_t)s.st_blocks * 512; }
-// The pieces still mapped from the file, kept sorted by lo and disjoint. vkfb_cut takes [lo, hi) out of them (a placement or a release over it), writing the
-// file ranges it frees to out (at most max; the count returned, -1 when the table could not grow)
-typedef struct { uintptr_t lo, hi; uint64_t off; } vkfb_piece;
+// The pieces still mapped from the files (vka_mem.c: one file per pool), kept sorted by lo and disjoint, each with its file's descriptor. vkfb_cut takes [lo, hi) out of
+// them (a placement or a release over it), writing the file ranges it frees to out (at most max; the count returned, -1 when the table could not grow)
+typedef struct { uintptr_t lo, hi; uint64_t off; int fd; } vkfb_piece;
 typedef struct { vkfb_piece *p; int n, cap; } vkfb_tab;
-static inline int vkfb_tab_add(vkfb_tab *t, uintptr_t lo, uintptr_t hi, uint64_t off) {
+static inline int vkfb_tab_add(vkfb_tab *t, uintptr_t lo, uintptr_t hi, uint64_t off, int fd) {
     if (t->n == t->cap) { int c = t->cap ? 2 * t->cap : 16; void *q = realloc(t->p, (size_t)c * sizeof *t->p); if (!q) return 0; t->p = q; t->cap = c; }
     int i = t->n; while (i > 0 && t->p[i - 1].lo > lo) { t->p[i] = t->p[i - 1]; i--; }
-    t->p[i] = (vkfb_piece){lo, hi, off}; t->n++; return 1;
+    t->p[i] = (vkfb_piece){lo, hi, off, fd}; t->n++; return 1;
 }
 static inline int vkfb_cut(vkfb_tab *t, uintptr_t lo, uintptr_t hi, vkfb_piece *out, int max) {
     int k = 0;
     for (int i = 0; i < t->n; i++) {
         vkfb_piece p = t->p[i]; if (p.hi <= lo || p.lo >= hi) continue;
         uintptr_t a = p.lo > lo ? p.lo : lo, b = p.hi < hi ? p.hi : hi;
-        if (k < max) out[k] = (vkfb_piece){a, b, p.off + (a - p.lo)}; k++;
+        if (k < max) out[k] = (vkfb_piece){a, b, p.off + (a - p.lo), p.fd}; k++;
         if (p.lo < a && p.hi > b) {   // a hole in the middle: two pieces
             t->p[i].hi = a;
-            if (!vkfb_tab_add(t, b, p.hi, p.off + (b - p.lo))) return -1;
+            if (!vkfb_tab_add(t, b, p.hi, p.off + (b - p.lo), p.fd)) return -1;
         } else if (p.lo < a) t->p[i].hi = a;
         else if (p.hi > b) { t->p[i].lo = b; t->p[i].off = p.off + (b - p.lo); }
         else { memmove(&t->p[i], &t->p[i + 1], (size_t)(t->n - i - 1) * sizeof *t->p); t->n--; i--; }
     }
     return k;
 }
+static inline int vkfb_tab_uses(const vkfb_tab *t, int fd) { for (int i = 0; i < t->n; i++) if (t->p[i].fd == fd) return 1; return 0; }   // a piece of file fd left
 static inline uint64_t vkfb_tab_bytes(const vkfb_tab *t) { uint64_t b = 0; for (int i = 0; i < t->n; i++) b += t->p[i].hi - t->p[i].lo; return b; }

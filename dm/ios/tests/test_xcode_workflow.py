@@ -127,6 +127,7 @@ class BuildEnvFileTests(unittest.TestCase):
             self.assertEqual(Path(build.build_env_file(work, str(mine), False)).read_text(), 'DM_MOTION_LOG=1\nDM_MOTION=0\n')
 
 
+@unittest.skipUnless(os.name == 'posix', 'requires the POSIX Xcode resource staging script')
 class ResourceStagingTests(unittest.TestCase):
     def test_nvn_vulkan_gl_and_incremental_cleanup(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -214,6 +215,7 @@ class ResourceStagingTests(unittest.TestCase):
             self.assertFalse((app / 'pso').exists())
 
 
+@unittest.skipUnless(os.name == 'posix', 'requires the POSIX Xcode resource staging script')
 class ImageStaging(unittest.TestCase):
     def test_prepared_tools_symlink_stages_image_without_expanding_it(self):
         import romfs_image

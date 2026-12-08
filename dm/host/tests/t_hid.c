@@ -7,6 +7,7 @@ static int hid_clock_gettime(clockid_t clock, struct timespec *ts);
 static int hid_usleep(useconds_t usec);
 #define clock_gettime hid_clock_gettime
 #define usleep hid_usleep
+#define HID_TEST_FRONT 1
 #include "../hle_hid.c"
 #undef clock_gettime
 #undef usleep
@@ -46,20 +47,37 @@ void dm_gfx_texlist(int target) { (void)target; }
 void dm_gfx_restop(void) {}
 void dm_gfx_texraw(uint64_t serial, const char *path) { (void)serial; (void)path; }
 void dm_ctl_peek(uint64_t a, int n) { (void)a; (void)n; }
+void dm_ctl_poke(const char *where, const char *value) { (void)where; (void)value; }
+int dm_amiibo_scan(const char *path) { (void)path; return 0; }
+void dm_amiibo_remove(void) {}
 void crash_dump_now(const char *why) { (void)why; }
+static int applet_depth_seen, test_front;   // a front end with a join screen when test_front is set; the applet depth it saw
+static int applet_depth;
+int front_controller_support(const void *arg, int *count) { (void)arg; if (!test_front) return -2; applet_depth_seen = applet_depth; *count = 2; return 1; }
 void dm_ctl_memdump(uint64_t a, uint64_t n, const char *path) { (void)a; (void)n; (void)path; }
 void dm_ctl_cvar_i32(uint64_t off, int32_t v) { (void)off; (void)v; }
 void dm_fps_target_set(int t, const char *src) { (void)t; (void)src; }
 void dm_ctl_cvar_f32(uint64_t off, float v) { (void)off; (void)v; }
 void dm_gfx_texdump_next(const char *path) { (void)path; }
 void dm_gfx_passdump_next(long n) { (void)n; }
-static int applet_depth, applet_opens, applet_closes_at_depth0;   // hle_oe.c: the applet stand-ins open and close their applet around the answer
+static int applet_opens, applet_closes_at_depth0;   // hle_oe.c: the applet stand-ins open and close their applet around the answer
 void dm_applet_enter(const char *name) { (void)name; applet_depth++; applet_opens++; }
 void dm_applet_leave(void) { applet_closes_at_depth0 += --applet_depth == 0; }
 
 static uint64_t buttons_of(uint32_t id, uint32_t style) { NpadState s; fill(&s, id, style); return s.attributes ? s.buttons & 0xffff : 0; }
 static int32_t lx_of(uint32_t id) { NpadState s; fill(&s, id, STYLE_FULLKEY); return s.lx; }
 static void ids(const uint32_t *v, uint64_t n) { h_hid_SetIds(v, n); }
+
+// A remapper's device of a controller (the AYN Thor's Wayfinder: "GameSir-G7 Pro" goes, "GameSir-G7 Pro (Wayfinder)" comes) takes the player the controller left, and the
+// controller back from it its own again; a longer name without " (" is another controller
+static void t_slots_remapper(void) {
+    pad_slots s; memset(&s, 0, sizeof s);
+    static char odin, g, w, g2, other;
+    CHECK(pad_slot_take(&s, &odin, "Odin Controller") == 0 && pad_slot_take(&s, &g, "GameSir-G7 Pro") == 1, "two controllers");
+    CHECK(pad_slot_free(&s, &g) == 1 && pad_slot_take(&s, &w, "GameSir-G7 Pro (Wayfinder)") == 1, "the remapper's device takes player 2");
+    CHECK(pad_slot_free(&s, &w) == 1 && pad_slot_take(&s, &g2, "GameSir-G7 Pro") == 1, "the controller back from the remapper takes player 2");
+    CHECK(pad_slot_free(&s, &g2) == 1 && pad_slot_take(&s, &other, "GameSir-G7 Pros") == 2, "a longer name without \" (\" is another controller");
+}
 
 static void t_slots(void) {
     pad_slots s; memset(&s, 0, sizeof s);
@@ -159,6 +177,10 @@ static void t_npads(void) {
     }
     CHECK(h_hid_Strap() == RES_OK && h_hid_StrapArg(arg) == RES_OK, "both strap guide overloads answer as the player closing the guide");
     CHECK(applet_opens == 12 && applet_depth == 0, "every answer opened and closed its applet");
+    test_front = 1; arg[0] = 1; arg[1] = 4;
+    CHECK(h_hid_ShowCtrl(info, arg) == RES_OK && info[0] == 2, "a front end's join screen: its players");
+    CHECK(applet_depth_seen == 1 && applet_depth == 0, "the join screen waits for the player inside the open applet (the stall watchdog is held there: t_watch_hold)");
+    test_front = 0;
     arg[0] = 1;
     CHECK(six_connected(0x0100 | 0) && !six_connected(0x0200 | 0), "player 2 has a six-axis sensor, No3 none");
 
@@ -840,9 +862,28 @@ static void t_joy_styles(void) {
     dm_input_set(0, 0, 0, 0, 0); dm_pad_set(0, 0, 0, 0, 0); dm_pad_set_player(1, 0, 0, 0, 0, 0); dm_pad_players(1);
 }
 
+static void t_sideways_joy(void) {
+    int32_t axes[4] = {12000, -9000, 0, 0};
+    h_hid_HoldType(JOY_HOLD_HORIZONTAL);
+    CHECK(h_hid_GetHold() == JOY_HOLD_HORIZONTAL, "Joy-Con hold type is readable");
+    single_joy_fold(STYLE_JOYLEFT, 0, axes);
+    CHECK(axes[0] == -9000 && axes[1] == -12000 && !axes[2] && !axes[3], "sideways left Joy-Con receives the inverse stick rotation");
+    axes[0] = 12000; axes[1] = -9000;
+    single_joy_fold(STYLE_JOYRIGHT, 0, axes);
+    CHECK(!axes[0] && !axes[1] && axes[2] == 9000 && axes[3] == 12000, "sideways right Joy-Con receives the inverse stick rotation");
+    CHECK(single_joy_fold(STYLE_JOYLEFT, DM_BTN_A | DM_BTN_L, axes) == (DM_BTN_DOWN | (1u << 24)), "sideways left Joy-Con maps face position and SL");
+    CHECK(single_joy_fold(STYLE_JOYRIGHT, DM_BTN_LEFT | DM_BTN_R, axes) == (DM_BTN_B | (1u << 27)), "sideways right Joy-Con maps face position and SR");
+    h_hid_HoldType(0);
+    axes[0] = 0; axes[1] = 0; axes[2] = 9000; axes[3] = 12000;
+    CHECK(single_joy_fold(STYLE_JOYLEFT, DM_BTN_A | DM_BTN_L, axes) == (DM_BTN_RIGHT | DM_BTN_L), "vertical fallback keeps the original button positions");
+    CHECK(axes[0] == 9000 && axes[1] == 12000 && !axes[2] && !axes[3], "vertical Joy-Con keeps the original directions");
+}
+
 int main(void) {
+    t_sideways_joy();
     CHECK(setenv("DM_RUMBLE_LOG", "1", 1) == 0, "enable rumble diagnostics");
     t_slots();
+    t_slots_remapper();
     t_npads();
     t_script();
     t_vibration();
@@ -879,6 +920,12 @@ int main(void) {
     t_join();
     t_assign();
     t_joy_styles();
+    {
+        const uint32_t id = NPAD_NO1;
+        uint64_t handle = UINT64_MAX;
+        CHECK(!h_hidbus_GetBusHandle(&handle, &id, 2), "an external controller bus handle is unavailable");
+        CHECK(handle == UINT64_MAX, "a failed bus lookup leaves the handle untouched");
+    }
     printf("hid players: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

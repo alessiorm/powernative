@@ -92,6 +92,17 @@
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="A suspended game kept in memory until the player returns to it" />
         </service>
+        <!-- The other screen of a two-screen phone while a game runs (SecondScreenActivity): in the game's process, a task of its own, kept out of Recents -->
+        <activity
+            android:name=".SecondScreenActivity"
+            android:exported="false"
+            android:process=":game"
+            android:launchMode="singleInstance"
+            android:taskAffinity="${applicationId}.secondscreen"
+            android:excludeFromRecents="true"
+            android:noHistory="false"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density" />
         <!-- The graphics selftest (nxhost_vk_selftest), in a process of its own so it never meets a running game's Vulkan device -->
         <activity
             android:name=".SelftestActivity"

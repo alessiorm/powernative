@@ -1650,7 +1650,7 @@ public final class MainActivity extends Activity {
         c.setOnLongClickListener(v -> { optionsMenu(g); return true; });   // the game's options (workTile puts the job's sheet back on the tile being prepared)
         TextView tile = (TextView) c.getChildAt(0);
         boolean ownCover = Covers.show(tile, g);   // the player's own cover wins over the game's icon
-        GameMeta.loadControl(new File(g.gameDir), Edition.tag(this, g), () -> Edition.control(this, g), m -> {
+        GameMeta.load(this, g, m -> {
             if (m.icon != null && !ownCover) Ui.tileIcon(tile, m.icon);
             TileInfo ti = (TileInfo) c.getTag();
             ti.version = m.version;
@@ -1728,7 +1728,7 @@ public final class MainActivity extends Activity {
         if (saveGone != null) {   // a picked save folder that is gone: the start would make a new empty save there, so it asks first
             Problem s = new Problem(Tx.s(R.string.prepare_save_folder_gone), false);
             s.saveGone = saveGone;
-            s.reason = GameFile.saveGoneText(saveGone.getName());
+            s.reason = Folders.saveGoneText(this, g, saveGone);
             s.detail = saveGone.getPath();
             return s;
         }
@@ -1863,7 +1863,7 @@ public final class MainActivity extends Activity {
                 }
                 if (other != null) {   // the player decides: a tap shows the pack and takes it for this card (Folders.usePack)
                     TextView n = Ui.warnChip(this, Tx.s(R.string.home_other_pack_has_shaders), Tx.s(R.string.home_other_pack_has_shaders), "");
-                    n.setOnClickListener(v -> Ui.explain(this, Tx.s(R.string.home_other_pack_has_shaders), Tx.s(R.string.home_other_pack_has_shaders_message, g.name), "Pack now: " + g.packDir + "\nOther pack: " + other)
+                    n.setOnClickListener(v -> Ui.explain(this, Tx.s(R.string.home_other_pack_has_shaders), Tx.s(R.string.home_other_pack_has_shaders_message, g.name), Tx.s(R.string.home_other_pack_details, g.packDir, other))
                             .setPositiveButton(Tx.s(R.string.home_use_that_pack), (d, w) -> new Thread(() -> { Folders.usePack(this, g, other); runOnUiThread(this::refresh); }, "nx-use-pack").start())
                             .setNegativeButton(Tx.s(R.string.common_cancel), null).show());
                     LinearLayout.LayoutParams wl = Ui.wrap();
@@ -1928,6 +1928,9 @@ public final class MainActivity extends Activity {
             saves.addView(new Ui.Setting(this, "💾", Tx.s(R.string.home_back_up_saves), v -> SaveUi.backup(this, g)).value(SaveUi.backupLine(this, g)).chevron(this).view);
             saves.addView(new Ui.Setting(this, "♻️", Tx.s(R.string.home_restore_saves), v -> SaveUi.restoreList(this, g)).value(Tx.s(R.string.home_from_a_backup_the_current)).chevron(this).view);
             saves.addView(new Ui.Setting(this, "📥", Tx.s(R.string.home_import_save), v -> SaveUi.importPick(this, g)).value(Tx.s(R.string.home_a_zip_or_a_save)).chevron(this).view);
+            if (noProfile == null)
+                saves.addView(new Ui.Setting(this, "📦", Tx.s(R.string.bcat_import), v -> BcatUi.pick(this, g))
+                        .value(Tx.s(R.string.bcat_next_launch)).chevron(this).view);
             File save = Folders.userSave(this, g);   // the save of the user games start with (Back up / Restore / Import act on it)
             TextView where = Ui.add(content, Ui.small(this, Tx.s(R.string.home_the_save_at, save != null ? save.getPath() : Tx.s(R.string.home_not_set))), 6);
             where.setTextSize(12);
@@ -1960,6 +1963,9 @@ public final class MainActivity extends Activity {
         LinearLayout pack = Ui.add(content, Ui.listCard(this), 6);
         if (Ondevice.isDump(new File(g.gameDir)) && noProfile == null)
             pack.addView(new Ui.Setting(this, "🔁", Tx.s(R.string.common_prepare_again), v -> { page(false); Ondevice.prepare(this, new File(g.gameDir), true); }).value(Tx.s(R.string.home_remakes_what_does_not_fit)).chevron(this).view);
+        if (noProfile != null && Ondevice.isDump(new File(g.gameDir)) && !"fake".equals(BuildConfig.NX_PACK_ENGINE))
+            pack.addView(new Ui.Setting(this, "📄", Tx.s(R.string.prepare_survey), v -> Ondevice.survey(this, g))
+                    .value(Tx.s(R.string.prepare_survey_detail)).chevron(this).view);
         if (Ondevice.shows(g))   // its card is the progress card: the job's own Manage (Forget, the deletes)
             pack.addView(new Ui.Setting(this, "⏳", Tx.s(R.string.common_preparing), v -> { page(false); Ondevice.manageJob(this); }).value(Tx.s(R.string.home_forget_the_job_or_delete)).chevron(this).view);
         pack.addView(new Ui.Setting(this, "📦", Tx.s(R.string.home_export_pack), v -> PackUi.exportPick(this, g)).value(Tx.s(R.string.home_one_zip_into_a_folder)).chevron(this).view);
@@ -2254,6 +2260,7 @@ public final class MainActivity extends Activity {
         if (GameCopy.activityResult(this, request, data)) return;
         if (PackUi.documentResult(this, request, data.getData())) return;
         if (SaveUi.documentResult(this, request, data.getData())) return;
+        if (BcatUi.documentResult(this, request, data.getData())) return;
         if (CheatsUi.documentResult(this, request, data.getData())) return;
         if (ModsUi.documentResult(this, request, data.getData())) return;
         if (request == PICK_NUP_HERE) { nupHere(data.getData()); return; }
@@ -2360,7 +2367,12 @@ public final class MainActivity extends Activity {
                     continue;
                 }
                 String why = Profile.missing(k.id, single ? null : g.getName());
-                if (why != null) { k.unsupported = true; k.error = why; continue; }
+                if (why != null) {
+                    k.unsupported = true;
+                    k.error = why;
+                    k.dump = single && Pack.isDump(g);
+                    continue;
+                }
                 k.name = Profile.of(k.id).name;
                 k.dump = Pack.isDump(g);
                 String pp = Folders.pickedPack(this, k.id);
@@ -2391,6 +2403,10 @@ public final class MainActivity extends Activity {
             if (k.error != null) {
                 if (k.plain != null) Ui.explain(this, Tx.s(Nx.isNx(k.game.getName()) ? R.string.home_cannot_use_this_nx : R.string.home_cannot_use_this_nsp), k.plain, k.error)
                         .setPositiveButton(android.R.string.ok, null).show();
+                else if (k.unsupported && k.dump && !"fake".equals(BuildConfig.NX_PACK_ENGINE))
+                    new PadFocus.Builder(this).setMessage(k.error)
+                            .setPositiveButton(Tx.s(R.string.prepare_survey), (d, w) -> Ondevice.survey(this, k.game, k.id, k.name))
+                            .setNegativeButton(android.R.string.cancel, null).show();
                 else error(k.error);
                 return;
             }
@@ -2611,6 +2627,7 @@ public final class MainActivity extends Activity {
         if (why != null) { error(why); return; }
         if (SaveUi.busy(g.titleId)) { error(Tx.s(R.string.err_save_busy, g.name)); return; }
         if (PackUi.busy(g.titleId)) { error(Tx.s(R.string.err_pack_busy, g.name)); return; }
+        if (BcatUi.busy(g.titleId)) { error(Tx.s(R.string.bcat_busy, g.name)); return; }
         File gd = new File(g.gameDir);
         boolean dump = Ondevice.isDump(gd);
         Runnable pickPack = () -> { pendingGame = gd; pendingId = g.titleId; pickFolder(PICK_PACK, Tx.s(R.string.common_pick_the_pack_folder_the)); };

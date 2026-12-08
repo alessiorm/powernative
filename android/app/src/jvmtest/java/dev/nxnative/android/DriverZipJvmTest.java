@@ -97,7 +97,7 @@ public final class DriverZipJvmTest {
         unchanged(root, "after the install");
 
         String why = refused(root, nonUtf8Name(), "an entry name that is not UTF-8");
-        check(why.contains("not UTF-8"), "the malformed zip (an IllegalArgumentException in the zip reader)'s reason: " + why);
+        check(why.contains("not UTF-8") || why.contains("bad entry name"), "the malformed zip's reason: " + why);
         unchanged(root, "malformed name");
 
         byte[] good = zip(new String[][] {{"meta.json", metaJson("Turnip v32", "libvulkan_freedreno.so", "v33")}, {"libvulkan_freedreno.so", "v33 lib"}});

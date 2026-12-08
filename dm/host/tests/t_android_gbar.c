@@ -111,6 +111,13 @@ int main(void) {
     vkgb_reset(&g); memset(&s, 0, sizeof s); CHECK(vkgb_game(&g, 0, 1, &s) == 0, "a barrier in a new command buffer before its first full barrier was taken");
     fresh(); cmd(VKGB_C_DISPATCH, &ind); CHECK(vkgb_game(&g, 0, 0, &s) == 0 && s.full == 1, "DM_VK_BAR_NARROW=0 took a barrier");
 
+    const uint32_t all = VKGB_STAGE_ALL, compute = VKGB_STAGE_COMPUTE;
+    const uint32_t rw = VKGB_ACC_MEM_READ | VKGB_ACC_MEM_WRITE;
+    CHECK(vkgb_host_full(VKGB_OTHER, all, all, VKGB_ACC_MEM_WRITE, rw, 0), "the full barrier is recognized with scoping off");
+    CHECK(vkgb_host_full(VKGB_COMPUTE, compute, all, VKGB_ACC_SHADER_WRITE, rw, 1), "compute settles compute work");
+    CHECK(!vkgb_host_full(VKGB_COMPUTE, compute, all, VKGB_ACC_SHADER_WRITE, rw, 0), "scoping off preserves full-only classification");
+    CHECK(!vkgb_host_full(VKGB_OTHER, compute, all, VKGB_ACC_SHADER_WRITE, rw, 1), "compute leaves earlier graphics work unordered");
+
     // Every sequence of up to 8 commands, with the switch on and off
     int seq[8], total = 0;
     for (int n = 1; n <= 8 && fails < 5; n++) {

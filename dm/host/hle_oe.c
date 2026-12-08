@@ -80,8 +80,11 @@ static void focus_sync(int applets) {   // applets: +1 an applet opens, -1 one c
     LOG("oe focus state → %d%s", s, applets > 0 ? " (library applet open)" : applets < 0 ? " (library applet closed)" : "");
     if (focus_notifies()) mq_push(MSG_FOCUS);
 }
-void dm_applet_enter(const char *name) { LOG("oe library applet: %s", name); focus_sync(1); }
-void dm_applet_leave(void) { focus_sync(-1); }
+// While an applet is open the game's thread waits in the stand-in (the controller join screen, the keyboard, the user picker wait for the player), so no frame is presented on
+// purpose: the stall watchdog of a test run (DM_WATCH_STALL) is held until it closes. It ended Mario Tennis Fever's run 25 s after Plus opened the join screen. The hold nests
+// (crash.c), so a pause while an applet is open does not let it go early
+void dm_applet_enter(const char *name) { LOG("oe library applet: %s", name); crash_watch_hold(1); focus_sync(1); }
+void dm_applet_leave(void) { focus_sync(-1); crash_watch_hold(0); }
 int dm_focus_now(void) { return atomic_load(&g_focus); }   // the front end's state, not an applet's: the display link follows the window
 uint64_t dm_focus_in_since(void) { return atomic_load(&g_focus_in_ns); }   // graphics layer display link watchdog: stalls are only computed while active, counted from activation (nvn_mtl.m mtl_present_wait)
 void dm_focus_set(int st) {
@@ -229,6 +232,8 @@ void dm_program_refuse(const char *why) {
 #endif
     die("%s", why);
 }
+// The SDK 3 entry point transfers a work buffer to the am capture applet. The host has no system recorder or application proxy, so leave the caller's buffer alone.
+HLE_FORCE("_ZN2nn2oe23EnableGamePlayRecordingEPvm", "start system video recording with a work buffer; the host has no system recording", void, h_oe_EnableGameplayRec, void *work, size_t size) { (void)work; (void)size; }
 HLE_FORCE("_ZN2nn2oe16DisableRecordingEv", "video recording switch; the host has no system recording", void, h_oe_DisableRec, void) {}
 // Silence the game's sound in system video captures (through am; FINAL FANTASY RESONANCE imports both): the host records nothing
 HLE_FORCE("_ZN2nn2oe13MuteRecordingEv", "mute the sound of system video recording; the host has no system recording", void, h_oe_MuteRec, void) {}

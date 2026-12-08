@@ -15,8 +15,9 @@ app_category	public.app-category.games
 
 # ---- Versions ----
 build	v327680	2.0.76	main=68edafd68c7bc1a1af50b82aac838018	subsdk0=c781dd63daf0ddcdb9975da50a198f93	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
+build	v0	1.0.0	main=764daf48e0d3500e369c1baffa5159d6	subsdk0=c781dd63daf0ddcdb9975da50a198f93	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
 package	v327680
-shader_versions	v327680
+shader_versions	v327680 v0
 
 # ---- Files ----
 # every module main imports from

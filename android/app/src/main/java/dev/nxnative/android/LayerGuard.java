@@ -50,7 +50,17 @@ final class LayerGuard {
 
     /** As above, with the layer's own library read from its folder */
     static long quota(File layer, String version, long used) {
-        return quota(used, layer.getUsableSpace(), new File(new File(new File(layer, "lib"), "v-" + version), "dmsh_vk.lib").length());
+        return quota(used, layer.getUsableSpace(), libraryBytes(new File(new File(layer, "lib"), "v-" + version)));
+    }
+
+    static long libraryBytes(File versionDir) {
+        File index = new File(versionDir, "dmsh_vk.lib");
+        long bytes = index.length();
+        ShaderLibs.Header h = ShaderLibs.header(index);
+        if (h == null || h.blobOff >= 0 || h.blobSize <= 0) return bytes;
+        String generation = String.format(java.util.Locale.ROOT, "%016x", h.blobOff & Long.MAX_VALUE);
+        File payload = new File(versionDir, "dmsh_vk.lib.blob-" + generation);
+        return bytes + Math.min(payload.length(), h.blobSize);
     }
 
     /**
@@ -90,7 +100,7 @@ final class LayerGuard {
         try {
             String[] c = new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.US_ASCII).trim().split("\t");
             long used = Long.parseLong(c[0]);
-            long q = quota(used, usable >= 0 ? usable : layer.getUsableSpace(), new File(new File(new File(layer, "lib"), "v-" + version), "dmsh_vk.lib").length());
+            long q = quota(used, usable >= 0 ? usable : layer.getUsableSpace(), libraryBytes(new File(new File(layer, "lib"), "v-" + version)));
             return used > q ? new long[] {used, q} : null;
         } catch (IOException | RuntimeException e) {
             return null;

@@ -692,6 +692,12 @@ final class SidePanel extends FrameLayout {
         ret.setChecked(Prefs.pauseOnReturn(act, game()));
         ret.setOnCheckedChangeListener((b, on) -> Prefs.pauseOnReturn(act, game(), on));
         box.addView(ret);
+        if (act instanceof GameActivity) {   // a virtual amiibo (upstream a99cc5cf): scan one while the game looks for a tag, remove the one it holds
+            GameActivity ga = (GameActivity) act;
+            int amiibo = Native.amiiboState();
+            if (amiibo > 0) { Button scan = new Button(act); scan.setText(Tx.s(R.string.game_amiibo_scan)); scan.setOnClickListener(v -> { close(); ga.pickAmiibo(); }); box.addView(scan); }
+            if (amiibo > 1) { Button rm = new Button(act); rm.setText(Tx.s(R.string.game_amiibo_remove)); rm.setOnClickListener(v -> { close(); Native.amiiboRemove(); }); box.addView(rm); }
+        }
         Button stop = new Button(act);
         stop.setText(Tx.s(R.string.game_stop_the_game));
         stop.setOnClickListener(v -> padDialog(new AlertDialog.Builder(act).setTitle(Tx.s(R.string.game_stop_the_game_2)).setMessage(Tx.s(R.string.game_the_game_ends_unsaved_progress))

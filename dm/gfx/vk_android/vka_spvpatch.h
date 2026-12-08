@@ -2,6 +2,9 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+
+// Mark dynamic reads of sampled-image/sampler arrays of set 0 selected by binding_bits.
+uint32_t *vka_spv_sampled_nonuniform(const uint32_t *w, size_t nw, uint64_t binding_bits, size_t *out_nw);
 // The vertex module w (nw words) with the vec4 float Input variables at the locations of umask retyped as uvec4 and those of smask as ivec4, every load of them bit-cast back
 // to float: the shader then sees the integer register bits Maxwell's fetch gives an integer format. A malloc'd copy (*out_nw words), or NULL with the reason in err
 uint32_t *vka_spv_vin_retype(const uint32_t *w, size_t nw, uint32_t umask, uint32_t smask, size_t *out_nw, char *err, size_t errn);
@@ -108,3 +111,24 @@ uint32_t *vka_spv_tan_deriv(const uint32_t *w, size_t nw, int flip, size_t *out_
 // in each stage, nbind <= 8; the caller knows the stages have the same range bound): 7 / 8 computed in the pixel shader from location 6, no longer inputs (*locs: their mask).
 // NULL (err says why) for anything else
 uint32_t *vka_spv_uv_ps(const uint32_t *vw, size_t vn, const uint32_t *fw, size_t fn, const uint32_t *vbind, const uint32_t *fbind, int nbind, uint32_t *locs, size_t *out_nw, char *err, size_t errn);
+
+// preserve the rounding of arithmetic feeding a translated FragDepth store. NULL if no decorations are needed.
+uint32_t *vka_spv_precise_depth(const uint32_t *words, size_t count, size_t *out_count);
+// A pixel shader's subgroup shuffles within the reader's quad read through quad operations, in which helper invocations take part (vka_spvpatch.c vka_spv_quad_shuffle):
+// a malloc'd copy (*out_nw words, *changed 1); NULL with err empty when there is nothing to do, NULL with the reason in err when it cannot be made
+uint32_t *vka_spv_quad_shuffle(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);
+
+// Shuffles of lane k of the reader's 32-lane half ((SubgroupLocalInvocationId & ~31) | k, k < 32) as constant-lane broadcasts and a select, for subgroup size
+// sg_size 32, 64 or 128 (vka_spvpatch.c vka_spv_half_bcast): a malloc'd copy (*out_nw words, *rewritten the shuffles rewritten); NULL with err empty when there is
+// nothing to do, NULL with the reason in err when it cannot be made
+uint32_t *vka_spv_half_bcast(const uint32_t *w, size_t nw, uint32_t sg_size, size_t *out_nw, int *rewritten, char *err, size_t errn);
+// The subgroup size vka_spv_half_bcast is to rewrite a compute module for, when the size its pipeline runs at is guaranteed (vka_spvpatch.c vka_half_bcast_size), from
+// plain values (no Vulkan header; vka_memu.c checks the bits against it): 0 with the reason in *why when it is not, or the device cannot run the broadcasts
+enum { VKA_HB_BALLOT_BIT = 0x8, VKA_HB_COMPUTE_BIT = 0x20 };   // VK_SUBGROUP_FEATURE_BALLOT_BIT (OpGroupNonUniformBroadcast is in that class), VK_SHADER_STAGE_COMPUTE_BIT
+typedef struct {
+    int entry_subgroup;       // the compute form's entry has DMSH_VK_F_SUBGROUP: its pipeline then requires the stage's pin (vka_pso.c cs_build)
+    uint32_t pin;             // the compute stage's pin, vka_shader_sg_pin(DMSH_VK_STAGE_CS), 0 = none
+    uint32_t size, min, max;  // the device's subgroupSize, minSubgroupSize, maxSubgroupSize (V.subgroup_size, subgroup_min, subgroup_max)
+    uint32_t ops, stages;     // subgroupSupportedOperations, subgroupSupportedStages (V.subgroup_ops, subgroup_stages)
+} vka_half_bcast_in;
+uint32_t vka_half_bcast_size(const vka_half_bcast_in *in, const char **why);

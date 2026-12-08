@@ -47,10 +47,12 @@ t_transform_feedback: t_transform_feedback.m $(MTL_T_DEP)
 .PHONY: check_t_transform_feedback
 check_t_transform_feedback: t_transform_feedback
 	DM_TEST_TRANSFORM_FEEDBACK="$(CURDIR)/t_transform_feedback" MTL_DEBUG_LAYER=1 python3 -m unittest test_transform_feedback.py
-t_gfx_suspend: t_gfx_suspend.c ../nvn/hle_nvn.c ../../host/crash.c ../../host/hle_bigstack.c t_host_stubs.c $(GFX) $(GFX_H)
-	clang $(CFLAGS) -fobjc-arc -o $@ t_gfx_suspend.c ../../host/crash.c ../../host/hle_bigstack.c t_host_stubs.c $(GFX) $(FW)
+t_gfx_suspend: t_gfx_suspend.c $(MTL_T_DEP)
+	clang $(CFLAGS) -fobjc-arc -o $@ t_gfx_suspend.c $(filter-out ../nvn/hle_nvn.c,$(MTL_T_SRC)) ../nvn/nvn_mtl.m $(FW)
 t_nvn: t_nvn.c ../nvn/hle_nvn.c ../../host/crash.c ../../host/hle_bigstack.c t_host_stubs.c $(GFX) $(GFX_H)
 	clang $(CFLAGS) -DDM_TEST_NVN_SDK -fobjc-arc -o $@ t_nvn.c ../../host/crash.c ../../host/hle_bigstack.c t_host_stubs.c $(GFX) $(FW)
+t_vka_list_restart: t_vka_list_restart.c ../vk_android/vka_prim_restart.h
+	clang $(CFLAGS) -o $@ $<
 t_dirty_slots: t_dirty_slots.c ../nvn/nvn_dirty.c ../../host/crash.c ../nvn/nvn_dirty.h $(GAME_H)
 	clang $(CFLAGS) -o $@ t_dirty_slots.c ../../host/crash.c ../nvn/nvn_dirty.c
 t_dirty_race: t_dirty_race.c ../nvn/nvn_dirty.c ../../host/crash.c ../nvn/nvn_dirty.h $(GAME_H)
@@ -567,5 +569,12 @@ check_t_render_counter_overlap: t_render_counter_overlap
 
 t_vka_s2f: t_vka_s2f.c ../vk_android/vka_spvpatch.c
 	clang -O1 -Wall -Werror -o $@ t_vka_s2f.c ../vk_android/vka_spvpatch.c
-t_vka_list_restart: t_vka_list_restart.c ../vk_android/vka_prim_restart.h
-	clang -O1 -Wall -Werror -o $@ $<
+
+# Standalone Yaz0 decoder (the Android packer's libnxpack.so).
+t_yaz0: t_yaz0.c ../tools/yaz0.c
+	clang -O2 -g -Wall -Wextra -o $@ $^
+t_yaz0_asan: t_yaz0.c ../tools/yaz0.c
+	clang -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-omit-frame-pointer -o $@ $^
+.PHONY: yaz0-asan
+yaz0-asan: t_yaz0_asan
+	ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ./t_yaz0_asan

@@ -81,6 +81,7 @@ class Equiv(Tree):
     def test_rewrite_keeps_an_equivalent_pack(self):
         out = self.t / 'pack'; out.mkdir()
         (out / 'main.patched.bin').write_bytes(b'code')
+        (out / 'main.fixups.tsv').touch(); (out / 'main.gates.tsv').touch()
         (out / 'main.android.key').write_text(key_with(self.tree, self.swap('patch_nso.py', b'old patch_nso'), self.mod, self.gdir) + '\n', newline='\n')
         pack_android.rewrite(sys.executable, {'main': self.mod}, out, 1, types.SimpleNamespace(dir=self.gdir, id=GAME))
         self.assertEqual((out / 'main.patched.bin').read_bytes(), b'code')   # kept: no rewrite ran
@@ -149,6 +150,7 @@ class Formula(Tree):
 
     def test_rewrite_keeps_and_upgrades(self):   # pack_android: the module is kept, its key brought to the current formula before the copy is replaced
         old = PROFILE.replace('segment', 'none')
+        (self.pack / 'main.fixups.tsv').touch(); (self.pack / 'main.gates.tsv').touch()
         (self.pack / 'main.patched.bin').write_bytes(b'code'); (self.pack / 'game.tsv').write_text(old, newline='\n')
         (self.pack / 'main.android.key').write_text(self.old_key(old) + '\n', newline='\n')
         g = types.SimpleNamespace(dir=self.gdir, id=GAME, values=lambda key: [])

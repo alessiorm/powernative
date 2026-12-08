@@ -91,7 +91,8 @@ class Manifest(unittest.TestCase):
             pack_android.place_nros(coll, out)
             self.assertEqual((out / 'nro.tsv').read_text(), (coll / 'nro.tsv').read_text())
             self.assertEqual(pack_android.pack_nros(out), ['nro0'], 'a refused row has no files')
-            self.assertEqual(pack_android.unfinished_nros(out), ['nro0 (nro0.patched.bin and nro0.android.key missing)'])
+            self.assertEqual(pack_android.unfinished_nros(out), ['nro0 (nro0.patched.bin and nro0.fixups.tsv and nro0.gates.tsv and nro0.android.key missing)'])
+            (out / 'nro0.fixups.tsv').touch(); (out / 'nro0.gates.tsv').touch()
             (out / 'nro0.patched.bin').write_bytes(b'x'); (out / 'nro0.android.key').write_text('k\n')
             self.assertEqual(pack_android.unfinished_nros(out), [])
             pack_android.place_nros(None, out)
@@ -111,7 +112,7 @@ class Split(unittest.TestCase):
             if with_nros: (work / 'android-nro' / 'nro.tsv').write_text('# name\n'); (work / 'android-nro.key').write_text('k\n')
             seen = {}
             def run(argv, env=None, **kw): seen.update(env or {}); return mock.Mock(returncode=1)
-            a = mock.Mock(shader_python=None); g = mock.Mock(id='0400D4201C6EA000', dir=Path(d) / 'profile')
+            a = mock.Mock(shader_python=None, in_process=False, program_romfs=None); g = mock.Mock(id='0400D4201C6EA000', dir=Path(d) / 'profile')
             with mock.patch.object(pack_android, 'shader_python', return_value='py'), mock.patch.object(pack_android.subprocess, 'run', run), \
                  mock.patch.object(pack_android, 'ue_shaders', return_value=None), \
                  mock.patch.dict(pack_android.os.environ, {}, clear=False), self.assertRaises(pack_android.Error):

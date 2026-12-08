@@ -1,5 +1,5 @@
-"""The on-device job's automatic pause (android/app/src/ondevice PackPolicy.java, used by PackService) on the JVM: battery below 20 % and not charging; thermal
-status SEVERE or worse, held until MODERATE or better; Go on anyway lifts the heat pause below CRITICAL (GitHub #38: a handheld that reports SEVERE while cool).
+"""The on-device job's automatic pause (android/app/src/ondevice PackPolicy.java, used by PackService) on the JVM: battery below 20% and not charging;
+CRITICAL heat held until MODERATE or lower, with a manual override available at SEVERE after the phone cools below CRITICAL.
 Also the readings each pause writes to the step's log. Skipped without a JDK."""
 import shutil
 import subprocess
@@ -32,10 +32,11 @@ class Policy(unittest.TestCase):
     def reasons(self, *lines):
         return [l.split('\t')[:2] for l in self.run_on(*lines)[:-1]]
 
-    def test_heat_never_pauses(self):   # heat only reduces the workers (to one from SEVERE); no thermal status, with or without Go on anyway, pauses the job
-        rows = [f'80 0 {th} {was} {ov}' for th in range(7) for was in ('-', 'thermal') for ov in (0, 1)]
-        self.assertEqual(set(r[0] for r in self.reasons(*rows)), {'-'})
-        self.assertEqual(set(r[1] for r in self.reasons(*rows)), {'false'})   # no heat pause, so nothing for Go on anyway to lift
+    def test_critical_heat_pauses_until_cool(self):
+        self.assertEqual(self.reasons('80 0 3 - 0', '80 0 4 - 0', '80 0 4 thermal 1',
+                                      '80 0 3 thermal 0', '80 0 3 thermal 1', '80 0 2 thermal 0'),
+                         [['-', 'false'], ['thermal', 'false'], ['thermal', 'false'],
+                          ['thermal', 'true'], ['-', 'false'], ['-', 'false']])
         self.assertEqual(self.run_on('workers 6 0', 'workers 6 2', 'workers 6 3', 'workers 6 4', 'workers 0 0', 'workers 6 6')[:6], ['6', '6', '1', '1', '1', '1'])
 
     def test_battery(self):   # below 20 % on battery pauses, and says battery, whatever the heat

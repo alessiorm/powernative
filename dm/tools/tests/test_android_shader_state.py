@@ -23,7 +23,7 @@ from test_android_shader_delta import spirv, write_lib   # noqa: E402
 
 J = REPO / 'android/app/src'
 MAIN = J / 'main/java/dev/nxnative/android'
-SRC = [MAIN / f'{n}.java' for n in ('ShaderState', 'ShaderLibs')]
+SRC = [MAIN / f'{n}.java' for n in ('ShaderState', 'ShaderLibs', 'Profile')]
 TEST = J / 'jvmtest/java/dev/nxnative/android/ShaderStateJvmTest.java'
 GAME = '040074A01BF12000'
 
@@ -102,13 +102,15 @@ class Jvm(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp())
-        subprocess.run(['javac', '-Xlint:all', '-Werror', '-encoding', 'UTF-8', '-d', str(cls.tmp / 'classes'), str(WORDS), *map(str, SRC), str(TEST)], check=True, capture_output=True, text=True)
+        config = javatext.build_config(cls.tmp)
+        subprocess.run(['javac', '-Xlint:all', '-Werror', '-encoding', 'UTF-8', '-d', str(cls.tmp / 'classes'), str(WORDS), *map(str, SRC), str(config), str(TEST)], check=True)
 
     @classmethod
     def tearDownClass(cls): shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def java(self, *a):
-        return subprocess.run(['java', '-cp', str(self.tmp / 'classes'), 'dev.nxnative.android.ShaderStateJvmTest', *map(str, a)], check=True, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(['java', '-Dstdout.encoding=UTF-8', '-cp', str(self.tmp / 'classes'), 'dev.nxnative.android.ShaderStateJvmTest', *map(str, a)],
+                              check=True, capture_output=True, encoding='utf-8').stdout.strip()
 
     def test_layer_off(self):
         self.assertEqual(self.java('off', GAME, 1, '-', 1), 'off NONE')
@@ -184,7 +186,7 @@ class Jvm(unittest.TestCase):
         pack.mkdir(parents=True)
         self.assertEqual(self.java('writable', pack, temp), 'writable true')
         self.assertFalse((pack / 'shaders').exists(), 'the check makes nothing')
-        if os.geteuid() != 0:
+        if os.name == 'posix' and os.geteuid() != 0:
             pack.chmod(0o555)
             try:
                 self.assertEqual(self.java('writable', pack, temp), 'writable true', 'the temporary folder takes it')

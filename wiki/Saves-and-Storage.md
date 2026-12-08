@@ -21,7 +21,9 @@ The app reads your game in one of three ways.
 
 ## Where saves are
 
-A game's save is in `Android/data/<app>/files/saves/<title ID>` (and its device save, `saves/<title ID>_device`), unless you picked another save folder in the game's ... button > **Folders**. Backups go to `save-backups/<title ID>/` next to the game folder, for example `Switch2/save-backups/040074A01BF12000/`; the app never deletes that folder.
+By default, a game's save is in `Android/data/<app>/files/saves/<title ID>` (and its device save, `saves/<title ID>_device`).
+
+You can set a shared **Saves folder** for all games in **Settings** > **Folders** > **Saves folder** (for example, on external storage for external sync or backup tools). When set, games without a per-game save folder keep their saves in `<Saves folder>/<title ID>`. When switching, you can copy existing saves without overwriting files already there. Picking a save folder for one game in the game's **...** button > **Folders** still overrides the shared folder. Backups go to `save-backups/<title ID>/` next to the game folder, for example `Switch2/save-backups/040074A01BF12000/`; the app never deletes that folder.
 
 **Stop the game first** (in-game panel > **Stop the game**): the app refuses to back up, restore or import while it runs.
 
@@ -41,7 +43,7 @@ A game's save is in `Android/data/<app>/files/saves/<title ID>` (and its device 
 
 ## What uninstalling deletes
 
-The app's data, `Android/data/<app>/files`, holds `saves/`, `packs/` and `games/` (copied games). On uninstall Android asks whether to keep it; if you don't, all of it is deleted. Kept either way: your dumps and `.nup` files, and save backups made with All files access in `save-backups/<title ID>/`. **Back up your saves before uninstalling.** Going back to an older version: [Going back to an older version](Going-Back-to-an-Older-Version).
+The app's data, `Android/data/<app>/files`, holds `saves/`, `packs/` and `games/` (copied games). On uninstall Android asks whether to keep it; if you don't, all of it is deleted. Kept either way: your dumps and `.nup` files, any shared **Saves folder** or per-game save folder outside app storage, and save backups made with All files access in `save-backups/<title ID>/`. **Back up your saves before uninstalling.** Going back to an older version: [Going back to an older version](Going-Back-to-an-Older-Version).
 
 ## Packs
 

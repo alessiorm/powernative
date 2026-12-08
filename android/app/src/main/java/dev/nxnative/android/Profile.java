@@ -69,6 +69,19 @@ final class Profile {
         for (String v : variants.split(",")) { int eq = v.indexOf('='); if (eq > 0 && v.substring(eq + 1).equals(label)) return v.substring(0, eq); }
         return null;
     }
+
+    /** The variant whose label is a shape wider than 16:9 ("219=21:9"): Screen shape plays a wider window with it (AspectHint.wideShape); null when there is none */
+    String wideVariant() {
+        for (String v : variants.split(",")) { int eq = v.indexOf('='); if (eq > 0 && wideLabel(v.substring(eq + 1))) return v.substring(0, eq); }
+        return null;
+    }
+
+    /** Whether a label of game.tsv's variant rows is a shape wider than 16:9 ("21:9"): that variant lays out wide shapes and takes Screen shape's wide windows */
+    static boolean wideLabel(String label) {
+        if (label == null || !label.matches("[0-9]+:[0-9]+")) return false;
+        int c = label.indexOf(':');
+        return Double.parseDouble(label.substring(0, c)) / Double.parseDouble(label.substring(c + 1)) > 16.0 / 9.0;
+    }
     boolean dlss;   // game.tsv has dlss_standin rows (build.gradle dlssOf): the game's DLSS runs on the host's GSR2 stand-in, with its Upscaler modes and sliders (Prefs.dlssGame)
     boolean decoupled;   // game.tsv has fps_decouple sead (build.gradle decoupleOf "1"): the game's speed follows its measured frame rate, so it gets a frame limit (Prefs.paced)
     boolean frameSkip;   // game.tsv has fps_decouple skip (decoupleOf "skip"): late frames skip their present through the game's own draw flag (Prefs.frameSkip)

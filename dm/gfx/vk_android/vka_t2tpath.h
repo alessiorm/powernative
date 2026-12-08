@@ -1,6 +1,18 @@
 // How a texture-to-texture copy is done on Vulkan (vka_exec.c copy_t2t)
 #ifndef VKA_T2TPATH_H
 #define VKA_T2TPATH_H
+#include <stdint.h>
+
+// A compressed copy moves whole encoded blocks, even when the last one
+// contains padding at an image edge. Each image supplies its own texel extent.
+static inline uint32_t t2t_block_extent(int32_t offset, uint32_t extent, uint32_t level, uint32_t block) {
+    if (offset < 0 || !extent || !block || (uint32_t)offset % block || (uint32_t)offset >= level) return 0;
+    uint32_t room = level - (uint32_t)offset;
+    if (extent > room) return 0;
+    uint32_t padding = (block - extent % block) % block;
+    return padding > room - extent ? room : extent + padding;
+}
+
 enum {
     T2T_COPY = 1,     // vkCmdCopyImage: same size, no mirror, same block size and sample count
     T2T_BLIT,         // vkCmdBlitImage: scaled or mirrored, between formats of one kind

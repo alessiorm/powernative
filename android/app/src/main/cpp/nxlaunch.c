@@ -29,6 +29,8 @@ int nxhost_main(int argc, char **argv);
 
 // ---- The host's launcher interface: the headers are the host's own, so a signature change there fails here at compile time; every entry point is weak ----
 #include "input_android.h"
+#include "jni_strs.h"
+#include "launch_log.h"
 #include "vk_android.h"
 #pragma weak nxhost_env_changed
 void nxhost_env_changed(void);
@@ -54,9 +56,14 @@ void nxhost_motion_sens(float factor);
 #pragma weak nxhost_paused
 #pragma weak nxhost_audio_interrupt
 #pragma weak nxhost_audio_route_changed
+#pragma weak nxhost_amiibo_state
+#pragma weak nxhost_amiibo_scan
+#pragma weak nxhost_amiibo_remove
 #pragma weak nxhost_audio_volume
 void nxhost_audio_volume(float gain);
 #pragma weak nxhost_fps
+#pragma weak nxhost_display_rate
+#pragma weak nxhost_display_revote
 #pragma weak nxhost_overlay_set
 #pragma weak nxhost_overlay_state
 #pragma weak nxhost_framegen_set
@@ -359,22 +366,36 @@ static pthread_mutex_t g_win_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_win_ready;
 static _Atomic int g_game_mode;
 
-// start(args, env, log path, cwd): args[0] is the program name (main.c reads args[1] as the pack folder), env is KEY=VALUE strings. 0 = started; the host runs on
-JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_start(JNIEnv *env, jclass cls, jobjectArray args, jobjectArray envs, jstring log, jstring cwd) {
+// start(args, env, envLog, log path, cwd): args[0] is the program name (main.c reads args[1] as the pack folder), env is KEY=VALUE strings. 0 = started; the host runs on
+JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_start(JNIEnv *env, jclass cls, jobjectArray args, jobjectArray envs, jobjectArray envLog, jstring log, jstring cwd) {
     (void)cls;
     if (atomic_exchange(&g_started, 1)) return -1;
-    char *lp = jstr(env, log); int lr = log_open(lp); free(lp);
-    if (lr) return -2;
-    for (jsize i = 0, n = (*env)->GetArrayLength(env, envs); i < n; i++) {   // the build first: every log says which build it came from
-        char *kv = jstr(env, (jstring)(*env)->GetObjectArrayElement(env, envs, i));
-        if (!strncmp(kv, "NX_BUILD_TAG=", 13)) fprintf(stderr, "[nxlaunch] build %s\n", kv + 13);
-        free(kv);
+    // every argument copied before anything is set: a missing one (args[1], the pack folder, is required), a null element, or a failed conversion or allocation refuses
+    // the start, with no environment applied and no window handed over (-4 / -5 / -6: Native.startError); a JNI exception is cleared and becomes that code
+    jni_strs av, ev, lv = {0, NULL}; char *lp = NULL, *wd = NULL;
+    int rc = jni_strs_get(env, args, &av);
+    if (!rc) rc = jni_strs_get(env, envs, &ev); else ev = (jni_strs){0, NULL};
+    if (!rc) rc = jni_strs_get(env, envLog, &lv);
+    if (!rc) rc = jni_str_dup(env, log, &lp);
+    if (!rc) rc = jni_str_dup(env, cwd, &wd);
+    if (!rc && (av.n < 2 || !av.v[1][0])) rc = JNI_STRS_NULL;
+    if (rc) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        jni_strs_free(&av); jni_strs_free(&ev); jni_strs_free(&lv); free(lp); free(wd);
+        atomic_store(&g_started, 0);   // nothing was started: a later call may try again
+        return rc == JNI_STRS_NULL ? -4 : rc == JNI_STRS_NOMEM ? -6 : -5;
     }
-    for (jsize i = 0, n = (*env)->GetArrayLength(env, envs); i < n; i++) {
-        char *kv = jstr(env, (jstring)(*env)->GetObjectArrayElement(env, envs, i)); char *eq = strchr(kv, '=');
-        if (eq) { *eq = 0; setenv(kv, eq + 1, 1); fprintf(stderr, "[nxlaunch] env %s=%s\n", kv, eq + 1); }
-        free(kv);
+    int lr = log_open(lp); free(lp);
+    if (lr) { jni_strs_free(&av); jni_strs_free(&ev); jni_strs_free(&lv); free(wd); return -2; }
+    // the log, which players share, gets the build first (every log says which build it came from), then the launcher's echo of env (envLog: AdvancedSettings.envEcho),
+    // never env's own values (addresses, names, paths): launch_log.h
+    launch_log_build(stderr, &ev);
+    for (int i = 0; i < ev.n; i++) {
+        char *kv = ev.v[i], *eq = strchr(kv, '=');
+        if (eq) { *eq = 0; setenv(kv, eq + 1, 1); }
     }
+    launch_log_env(stderr, &lv);
+    jni_strs_free(&ev); jni_strs_free(&lv);
     pthread_mutex_lock(&g_win_mu);
     g_win_ready = 1;
     if (g_window && nxhost_set_window) nxhost_set_window(g_window);
@@ -383,10 +404,10 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_start(JNIEnv *env, jclas
     { const char *tc = getenv("DM_TEST_CRASH"); pthread_t ct; if (tc && !strcmp(tc, "native") && !pthread_create(&ct, NULL, test_crash_thread, NULL)) pthread_detach(ct); }
     if (nxhost_env_changed) nxhost_env_changed();   // the replay's cached switches read the environment again (some were read before it, with the window)
     if (nxhost_game_mode) nxhost_game_mode(atomic_load(&g_game_mode));
-    char *wd = jstr(env, cwd); if (chdir(wd)) fprintf(stderr, "[nxlaunch] chdir %s: %s\n", wd, strerror(errno)); free(wd);
-    g_run.argc = (*env)->GetArrayLength(env, args);
-    g_run.argv = calloc((size_t)g_run.argc + 1, sizeof *g_run.argv);
-    for (int i = 0; i < g_run.argc; i++) { g_run.argv[i] = jstr(env, (jstring)(*env)->GetObjectArrayElement(env, args, i)); fprintf(stderr, "[nxlaunch] arg %d: %s\n", i, g_run.argv[i]); }
+    if (chdir(wd)) launch_log_chdir(stderr, wd, errno);
+    free(wd);
+    g_run.argc = av.n; g_run.argv = av.v;   // the host thread owns them from here
+    launch_log_args(stderr, &av);
     fprintf(stderr, "[nxlaunch] hooks: window %s, input %s, lifecycle %s\n", nxhost_set_window ? "yes" : "not in this build", nxhost_input_key ? "yes" : "not in this build",
             nxhost_lifecycle ? "yes" : "not in this build");
     text_input_setup(env);
@@ -472,6 +493,24 @@ JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_lifecycle(JNIEnv *env, j
 JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_paused(JNIEnv *env, jclass cls) { (void)env; (void)cls; return nxhost_paused ? nxhost_paused() : -1; }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_audioInterrupt(JNIEnv *env, jclass cls, jboolean on) { (void)env; (void)cls; if (nxhost_audio_interrupt) nxhost_audio_interrupt(on); }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_audioRouteChanged(JNIEnv *env, jclass cls) { (void)env; (void)cls; if (nxhost_audio_route_changed) nxhost_audio_route_changed(); }
+JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_amiiboState(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return nxhost_amiibo_state ? nxhost_amiibo_state() : 0;
+}
+JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_amiiboScan(JNIEnv *env, jclass cls, jbyteArray tag) {
+    (void)cls;
+    if (!nxhost_amiibo_scan || !tag) return -2;
+    uint8_t data[4096];
+    jsize n = (*env)->GetArrayLength(env, tag);
+    if (n > (jsize)sizeof data) return 0;
+    (*env)->GetByteArrayRegion(env, tag, 0, n, (jbyte *)data);
+    if ((*env)->ExceptionCheck(env)) return 0;
+    return nxhost_amiibo_scan(data, (size_t)n);
+}
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_amiiboRemove(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    if (nxhost_amiibo_remove) nxhost_amiibo_remove();
+}
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_audioVolume(JNIEnv *env, jclass cls, jfloat gain) { (void)env; (void)cls; if (nxhost_audio_volume) nxhost_audio_volume(gain); }
 
 // The overlay's frame rate (nxhost_fps): fills out (base fps, output fps, frame time ms, frame generation state, images per game frame, GPU ms a frame or -1); false = stale or not in this host
@@ -482,6 +521,16 @@ JNIEXPORT jboolean JNICALL Java_dev_nxnative_android_Native_fps(JNIEnv *env, jcl
     (*env)->SetFloatArrayRegion(env, out, 0, n, v);
     return r ? JNI_TRUE : JNI_FALSE;
 }
+
+// The display's rate for the refresh check (nxhost_display_rate): out[0] the window's frame rate while frame generation runs (0: off), out[1] the swapchain's refresh in Hz;
+// false = nothing to keep (or a host without it). displayRevote: the window's frame rate asked for again at the next present
+JNIEXPORT jboolean JNICALL Java_dev_nxnative_android_Native_displayRate(JNIEnv *env, jclass cls, jfloatArray out) {
+    (void)cls; if (!nxhost_display_rate || !out || (*env)->GetArrayLength(env, out) < 2) return JNI_FALSE;
+    float v[2] = {0, 0}; int r = nxhost_display_rate(v, 2);
+    (*env)->SetFloatArrayRegion(env, out, 0, 2, v);
+    return r ? JNI_TRUE : JNI_FALSE;
+}
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_displayRevote(JNIEnv *env, jclass cls) { (void)env; (void)cls; if (nxhost_display_revote) nxhost_display_revote(); }
 
 // The overlay's blocks for the present to draw into the game's images (nxhost_overlay_set): px a direct ByteBuffer of stride-byte rows (an ARGB_8888 bitmap's pixels), null
 // empties the slot; false = the present does not draw it (or a host without it): the launcher's views show it. The state: 1 drawn, 0 not yet, -1 not drawn by the present
