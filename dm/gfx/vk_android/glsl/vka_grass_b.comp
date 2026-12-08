@@ -7,7 +7,11 @@ layout(local_size_x = 64) in;
 #include "vka_grass_b.glsl"
 layout(set = 0, binding = 0) uniform sampler2D depth;   // the scene's depth (D32)
 layout(set = 0, binding = 1) uniform sampler2D scene;   // the scene's colour (R11G11B10F), lit and shadowed by the game
-layout(set = 0, binding = 4, std430) buffer Cmd { uint c[8]; } cmd;   // two VkDrawIndirectCommand: near {verts, count, 0, 0}, far {verts, count, 0, 0}
+layout(set = 0, binding = 4, std430) buffer Cmd { uint c[16]; } cmd;   // two VkDrawIndirectCommand: near {verts, count, 0, 0}, far {verts, count, 0, 0};
+// then the cells by why they end (R_*, c[8..14]) and the best green score a non-green cell had, (score + 1) * 1000 (c[15]): the log line's diagnosis
+const uint R_RANGE = 0u, R_VIEW = 1u, R_CROSS = 2u, R_EDGE = 3u, R_NORMAL = 4u, R_GREEN = 5u, R_SHORT = 6u, R_TUFT = 7u;
+shared uint wc[8];
+shared uint wg;
 
 float view_z(float w) { float n = p.cf.w, f = p.np.w; return n * f / (f - w * (f - n)); }   // (near-0 and GL store the same value: f (z - n) / (z (f - n)))
 vec2 to_uv(vec3 v) { return vec2(0.5 + 0.5 * v.x / (v.z * p.cr.w * p.cu.w), 0.5 - 0.5 * v.y / (v.z * p.cr.w)); }
@@ -18,24 +22,22 @@ vec3 world_at(vec2 uv, out float ok) {
     return p.np.xyz + ray * (ok > 0.5 ? view_z(w) : 1e5);
 }
 
-void main() {
-    uint id = gl_GlobalInvocationID.x;
-    if (id >= 4096u) return;
+uint cell(uint id) {
     ivec2 base = ivec2(floor(p.ctr.xy / p.prm.x)) - ivec2(32);
     ivec2 ci = base + ivec2(int(id & 63u), int(id >> 6));
     uint h = hash(uvec2(ci));
     vec2 xz = (vec2(ci) + vec2(h01(h, 1u), h01(h, 2u))) * p.prm.x;
-    if (length(xz - p.ctr.xy) > p.prm.y) return;
+    if (length(xz - p.ctr.xy) > p.prm.y) return R_RANGE;
     vec2 rel = xz - p.np.xz;
     float dist = length(rel);
-    if (dist < 1.5) return;   // (nearer: blades as tall as the screen)
+    if (dist < 1.5) return R_RANGE;   // (nearer: blades as tall as the screen)
     vec3 vt = to_view(vec3(xz.x, p.np.y + 4.0, xz.y)), vb = to_view(vec3(xz.x, p.np.y - 14.0, xz.y));
     float zmin = p.cf.w * 1.05;
-    if (vt.z < zmin && vb.z < zmin) return;
+    if (vt.z < zmin && vb.z < zmin) return R_VIEW;
     if (vt.z < zmin) vt = mix(vb, vt, (vb.z - zmin) / (vb.z - vt.z));
     if (vb.z < zmin) vb = mix(vt, vb, (vt.z - zmin) / (vt.z - vb.z));
     vec2 ut = to_uv(vt), ub = to_uv(vb);
-    if ((ut.x < 0.0 && ub.x < 0.0) || (ut.x > 1.0 && ub.x > 1.0) || (ut.y > 1.0 && ub.y > 1.0) || (ut.y < 0.0 && ub.y < 0.0)) return;   // outside the view
+    if ((ut.x < 0.0 && ub.x < 0.0) || (ut.x > 1.0 && ub.x > 1.0) || (ut.y > 1.0 && ub.y > 1.0) || (ut.y < 0.0 && ub.y < 0.0)) return R_VIEW;   // outside the view
     vec2 dir = rel / dist;
     float t0 = 0.0, t1 = -1.0, ok;
     for (int i = 1; i <= 8; i++) {   // where along the line the scene's point passes from beyond the cell to in front of it
@@ -45,7 +47,7 @@ void main() {
         if (s < 0.0) { t1 = t; break; }
         t0 = t;
     }
-    if (t1 < 0.0) return;
+    if (t1 < 0.0) return R_CROSS;
     vec3 g = vec3(0.0); vec2 gu = ut, gr = ut;
     for (int i = 0; i < 5; i++) {
         float t = 0.5 * (t0 + t1);
@@ -54,20 +56,32 @@ void main() {
         float s = ok > 0.5 ? dot(g.xz - p.np.xz, dir) - dist : 1e5;
         if (s < 0.0) t1 = t; else t0 = t;
     }
-    if (any(notEqual(gr, gu)) || ok < 0.5 || length(g.xz - xz) > 0.25 + dist * 0.03) return;   // off screen, sky, or an edge (trunk, wall) instead of ground
+    if (any(notEqual(gr, gu)) || ok < 0.5 || length(g.xz - xz) > 0.25 + dist * 0.03) return R_EDGE;   // off screen, sky, or an edge (trunk, wall) instead of ground
     vec2 px = 1.5 / vec2(textureSize(depth, 0));   // the ground's normal from two neighbours: only ground facing up
     float o1, o2;
     vec3 gx = world_at(gu + vec2(px.x, 0.0), o1), gy = world_at(gu + vec2(0.0, px.y), o2);
     vec3 nrm = normalize(cross(gy - g, gx - g));
-    if (o1 < 0.5 || o2 < 0.5 || abs(nrm.y) < 0.75) return;
+    if (o1 < 0.5 || o2 < 0.5 || abs(nrm.y) < 0.75) return R_NORMAL;
     vec3 c = textureLod(scene, gu, 0.0).rgb;
     float green = (c.g - max(c.r, c.b)) / max(c.g, 1e-4);
-    if (c.g < 0.005 || green < 0.08) return;   // grass green only: no rock, path, water, wood
+    if (c.g < 0.005 || green < p.gx.x) { atomicMax(wg, uint(clamp(green + 1.0, 0.0, 2.0) * 1000.0)); return R_GREEN; }   // grass green only: no rock, path, water, wood (gx.x: DM_VK_GRASS_B_GREEN)
     float fade = 1.0 - smoothstep(p.prm.y * 0.7, p.prm.y, length(xz - p.ctr.xy));
-    float ht = (0.28 + 0.30 * h01(h, 3u)) * fade * smoothstep(0.08, 0.2, green);
-    if (ht < 0.05) return;
+    float ht = (0.28 + 0.30 * h01(h, 3u)) * fade * smoothstep(p.gx.x, p.gx.x + 0.12, green);
+    if (ht < 0.05) return R_SHORT;
     uint far = dist > p.prm.z ? 1u : 0u;
     uint k = atomicAdd(cmd.c[far * 4u + 1u], 1u);
-    if (k >= 4096u) return;   // (cannot happen: one tuft a cell)
+    if (k >= 4096u) return R_TUFT;   // (cannot happen: one tuft a cell)
     tufts.t[far * 4096u + k] = Tuft(vec4(xz.x, g.y - 0.03, xz.y, ht), vec4(c, uintBitsToFloat(h & 0x7f7fffffu)));
+    return R_TUFT;
+}
+
+void main() {   // the reasons summed in the workgroup first: 8 + 1 global atomics a workgroup, not one a cell
+    uint l = gl_LocalInvocationID.x;
+    if (l < 8u) wc[l] = 0u;
+    if (l == 0u) wg = 0u;
+    barrier();
+    atomicAdd(wc[cell(gl_GlobalInvocationID.x)], 1u);   // (4096 cells = 64 full workgroups)
+    barrier();
+    if (l < 7u && wc[l] != 0u) atomicAdd(cmd.c[8u + l], wc[l]);
+    if (l == 7u && wg != 0u) atomicMax(cmd.c[15], wg);
 }
