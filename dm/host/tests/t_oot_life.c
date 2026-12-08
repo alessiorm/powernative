@@ -55,7 +55,8 @@ int main(void) {
     assert(check(0x123450, 300) == 300);  // unknown caller
     place("Land_HrlField_Stone_A_01", 3, 1, 0);
     assert(check(0x9ceec, 300) == 100 && !slot_of((uintptr_t)entry, mono_ns(), 0));   // capped, no impostor type: no slot
-    place("Land_HrlField_Tree_A_01", 5, 1, 0);           assert(check(0x9ceec, 300) == 300);   // silhouette list
+    place("Land_LakeHrl_Tree_B_01", 5, 1, 0);            assert(check(0x9ceec, 300) == 300);   // silhouette list
+    place("Land_HrlField_Tree_A_01", 5, 1, 0);           assert(check(0x9ceec, 300) == 100);   // tree with impostor cards: capped
     place("Land_LonLon_FieldProp_A_03", 5, 1, 0);        assert(check(0x9ceec, 300) == 300);
     place("Land_HrlField_TreeDebris_A_01", 2, 1, 0);     assert(check(0x9ceec, 300) == 100);   // '-' word wins
     place("Land_HrlField_Rock_A_01", 5, 5, 0);           assert(check(0x9ceec, 300) == 300);   // box x scale >= 20

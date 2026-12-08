@@ -44,7 +44,8 @@ static const struct { uint32_t lr; uint8_t kind; } SITES[] = {
 static _Atomic uint64_t g_cnt[K_N + 1], g_capped, g_full, g_next_ns, g_env_ns;
 static float g_cap, g_size = 20, g_pad = 50;
 static char g_prefix[32] = "Land_";
-static char g_names[512] = "Cliff,Mountain,Castle,Wall,Fence,Gate,Tower,OuterSet,Tree,Far,LonLon_FieldProp,-TreeDebris,-TreeRoot,-Farm";
+static char g_names[512] = "Cliff,Mountain,Castle,Wall,Fence,Gate,Tower,OuterSet,Tree,Far,LonLon_FieldProp,-TreeDebris,-TreeRoot,-Farm,"
+                         "-HrlField_Tree_A,-Tree_GenericBroadleaf_A,-Kokiri_Tree_A,-Kokiri_TreeStump_A,-Kokiri_OuterTree_B,-LakeHrl_FallenTree_A";   // trees with impostor cards (vka_impostor.h)
 static char g_imp[512] = "GerudoValley_Rock_A,Kokiri_Rock_A,Kokiri_Rock_B,LakeHrl_Rock_B,HrlField_Rock_A,HrlField_Rock_C,HrlField_Rock_E,HrlField_Rock_F,"
                          "Kakariko_Rock_A,SpikeRock_A,LakeHrl_HouseOutside_A,LonLon_Ruins_A";
 static _Atomic uint32_t g_gen = 1;   // bumps when a list changes, empties the cache
