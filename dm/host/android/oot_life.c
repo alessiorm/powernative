@@ -51,9 +51,11 @@ static float g_cap, g_size = 20, g_pad = 50;
 static char g_prefix[32] = "Land_";
 static char g_names[512] = "Cliff,Mountain,Castle,Wall,Fence,Gate,Tower,OuterSet,Tree,Far,LonLon_FieldProp,-TreeDebris,-TreeRoot,-Farm,"
                          "-HrlField_Tree_A,-Tree_GenericBroadleaf_A,-Kokiri_Tree_A,-Kokiri_TreeStump_A,-Kokiri_OuterTree_B,-LakeHrl_FallenTree_A";   // trees with impostor cards (vka_impostor.h)
-static char g_imp[512] = "GerudoValley_Rock_A,Kokiri_Rock_A,LakeHrl_Rock_B,HrlField_Rock_C,Kokiri_Rock_B,HrlField_Rock_F,Kakariko_Rock_A,HrlField_Rock_A,"
+static char g_imp[1024] = "GerudoValley_Rock_A,Kokiri_Rock_A,LakeHrl_Rock_B,HrlField_Rock_C,Kokiri_Rock_B,HrlField_Rock_F,Kakariko_Rock_A,HrlField_Rock_A,"
                          "HrlField_Tree_A,Tree_GenericBroadleaf_A,Kokiri_Tree_A,Kokiri_TreeStump_A,Kokiri_OuterTree_B,LakeHrl_FallenTree_A,"
-                         "HrlField_Rock_B,Kokiri_RockMossy_A,HrlField_EponaObstacles_Rock_A,HrlField_Stone_C,HrlField_Rock_G,HrlField_Rock_H";   // = atlas v5's 20 types in its order (vka_impostor.h checks the type)
+                         "HrlField_Rock_B,Kokiri_RockMossy_A,HrlField_EponaObstacles_Rock_A,HrlField_Stone_C,HrlField_Rock_G,HrlField_Rock_H,"
+                         "LakeHrl_LakeBottomRock_A,HrlField_Riverbank_A,HrlField_RockGround_B,HrlField_RockGround_A,LakeHrl_TreeDebris_A,HrlField_Stone_B,"
+                         "HrlField_Stone_A,Kokiri_Ground_B,Gerudo_RockGround_A,Kokiri_FieldProp_A,Deku_Ground_A,HrlField_Rock_D";   // = atlas v6's 32 types in its order (vka_impostor.h checks the type; 32 = the device's 2048 layers)
 static _Atomic uint32_t g_gen = 1;   // bumps when a list changes, empties the cache
 static struct { _Atomic uint64_t row; _Atomic uint32_t gen_v; } g_memo[4096];   // row -> (impostor type + 1) << 2 | why (0 cap, W_PREFIX, W_NAME), for generation gen
 

@@ -64,8 +64,12 @@ int main(void) {
     assert(check(0x34c1b0, 400) == 150);  // load: m + pad
     assert(check(0x9ceec, 80) == 80);     // already short
     assert(check(0x123450, 300) == 300);  // unknown caller
-    place("Land_HrlField_Stone_A_01", 3, 1, 0);
+    place("Land_HrlField_ShadowBoard_A_01", 3, 1, 0);
     assert(check(0x9ceec, 300) == 300 && !slot_of((uintptr_t)entry, mono_ns(), 0));   // no impostor card for this type: left standing (atlas v5 rule)
+    place("Land_HrlField_Stone_A_01", 3, 1, 0);          assert(check(0x9ceec, 300) == 100);   // card since atlas v6
+    { oot_life_slot_t *t = slot_of((uintptr_t)entry, mono_ns(), 0); assert(t && t->type == 26); }   // HrlField_Stone_A: atlas v6 type 26
+    place("Land_HrlField_Rock_D_01", 5, 1, 0);           assert(check(0x9ceec, 300) == 100);
+    { oot_life_slot_t *t = slot_of((uintptr_t)entry, mono_ns(), 0); assert(t && t->type == 31); }   // last of the 32 types
     place("Land_LakeHrl_Tree_B_01", 5, 1, 0);            assert(check(0x9ceec, 300) == 300);   // silhouette list
     place("Land_HrlField_Tree_A_01", 5, 1, 0);           assert(check(0x9ceec, 300) == 100);   // tree with impostor cards: capped
     { oot_life_slot_t *t = slot_of((uintptr_t)entry, mono_ns(), 0); assert(t && t->type == 8); }   // HrlField_Tree_A: atlas type 8
