@@ -12,6 +12,9 @@
 // cleared, as in every scene without grass (schema default 0). main+0xc422d8.. hands each flag to the loader of its foliage slot (Turf: slot +0xc10; the turf pass
 // runs only while that slot's byte is 1, main+0x2be3430; Undergrowth4/8: slots +0x880/+0x9b0 = foliage_mesh_leaf FOLIAGE_TYPE 0/1, main+0x86399c). Only "off" is
 // accepted: turning on a kind a scene has no data for is untested. bcdec/LAUB-SPIELREGLER-2026-12-08.md
+// Cost cap of the game's own grass through compute (DM_VK_MESH_EMU_FOLIAGE_ONLY=1, bcdec/MESH-FOLIAGE-HAENGERFREI-2026-12-08.md): a switch above left unset caps the
+// scene's value instead, never raising it: TurfDensity at most 75 and TurfMinBlades at most 8 where the scene sets them, Turf_1PolyLen at least 0.6 (the field scene
+// on 05.12.: 150 / 16 / 0.3 not set). A switch that is set wins.
 #include "hle.h"
 #include "dm.h"
 #include <stdatomic.h>
@@ -34,6 +37,7 @@ static int envnum(const char *name, double lo, double hi, double *out) {
     if (*end || !(v >= lo && v <= hi)) { LOG("[RED] oot turf: %s=%s is not %g..%g; the game's own", name, e, lo, hi); return 0; }
     *out = v; return 1;
 }
+static int foliage_cap(void) { const char *e = getenv("DM_VK_MESH_EMU_FOLIAGE_ONLY"); return e && *e && strcmp(e, "0"); }
 
 static uint8_t *turf_obj(uint64_t *r, int param) {
     int reg = param & 31;
@@ -61,8 +65,12 @@ static void oot_turf_gate(uint64_t *r, int param) {   // ResFoliageScene's visit
             LOG("oot turf: ResFoliageScene %p IsEnableTurf %d Undergrowth4 %d Undergrowth8 %d (game's %d / %d / %d)",
                 (void *)o, o[S_EN_TURF], o[S_EN_UG4], o[S_EN_UG8], gt, g4, g8);
     }
-    if (!hd && !hm && !hh) return;
     float gd; int32_t gm; memcpy(&gd, o + S_DENSITY, 4); memcpy(&gm, o + S_MINBLADES, 4);
+    if (foliage_cap()) {
+        if (!hd && o[S_DENSITY_SET] && gd > 75) { hd = 1; d = 75; }
+        if (!hm && o[S_MINBLADES_SET] && gm > 8) { hm = 1; m = 8; }
+    }
+    if (!hd && !hm && !hh) return;
     uint8_t gh = o[S_HH_AGGR], gset = (uint8_t)(o[S_DENSITY_SET] | o[S_MINBLADES_SET] << 1 | o[S_HH_AGGR_SET] << 2);
     if (hd) { float v = (float)d; memcpy(o + S_DENSITY, &v, 4); o[S_DENSITY_SET] = 1; }
     if (hm) { int32_t v = (int32_t)m; memcpy(o + S_MINBLADES, &v, 4); o[S_MINBLADES_SET] = 1; }
@@ -74,8 +82,8 @@ static void oot_turf_gate(uint64_t *r, int param) {   // ResFoliageScene's visit
 
 static void oot_turflod_gate(uint64_t *r, int param) {   // ResLodSetting's visitor epilogue
     uint8_t *o = turf_obj(r, param); if (!o) return;
-    double p; if (!envnum("DM_OOT_TURF_POLYLEN", 0.05, 5, &p)) return;
     float g; memcpy(&g, o + L_POLYLEN, 4);
+    double p; if (!envnum("DM_OOT_TURF_POLYLEN", 0.05, 5, &p)) { if (!foliage_cap() || g >= 0.6f) return; p = 0.6; }
     uint8_t gset = o[L_POLYLEN_SET];
     float v = (float)p; memcpy(o + L_POLYLEN, &v, 4); o[L_POLYLEN_SET] = 1;
     if (atomic_fetch_add(&g_logged, 1) < 8) LOG("oot turf: ResLodSetting %p Turf_1PolyLen %.3f (game's %.3f, set %d)", (void *)o, p, g, gset);

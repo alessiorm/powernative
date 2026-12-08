@@ -34,6 +34,7 @@ enum {
     OpReturnValue = 254, OpUnreachable = 255, OpNoLine = 317, OpModuleProcessed = 330, OpExecutionModeId = 331, OpDecorateId = 332, OpTerminateInvocation = 4416,
     OpEmitMeshTasksEXT = 5294, OpSetMeshOutputsEXT = 5295, OpDemoteToHelperInvocation = 5380, OpDecorateString = 5632, OpMemberDecorateString = 5633,
     OpCopyObject = 83, OpShiftLeftLogical = 196, OpBitwiseOr = 197, OpNot = 200, OpAtomicAnd = 240, OpAtomicOr = 241, OpGroupNonUniformBallot = 339,
+    OpConstantNull = 46, OpLogicalNot = 168, OpPhi = 245,
 };
 enum { SCUniformConstant = 0, SCInput = 1, SCOutput = 3, SCWorkgroup = 4, SCPrivate = 6, SCFunction = 7, SCPushConstant = 9, SCStorageBuffer = 12, SCTaskPayload = 5402 };
 enum { DecBlock = 2, DecArrayStride = 6, DecBuiltIn = 11, DecFlat = 14, DecInvariant = 18, DecNonWritable = 24, DecLocation = 30, DecBinding = 33, DecDescriptorSet = 34,
@@ -62,6 +63,13 @@ int vka_memu_spv_safe;
 // DM_VK_MESH_EMU_LDS_WARP (vka_dev.c sets it before the first module; default 0): the guest's 32-lane warp in workgroup memory (Longshot 9eabf8bc3 / 868f6be87, after
 // Mesa Intel's mesh_fallback_shared_warp), so a compute form answers the same whatever subgroup size the driver runs it at. See ldswarp_plan
 int vka_memu_spv_ldswarp;
+// DM_VK_MESH_EMU_LOOP_CAP=<n> (vka_dev.c sets it before the first module; default 0 = off): every loop of a task or mesh program ends after n turns a visit, by its own
+// back edge going to its merge block (no barrier, no new block, no other change of the flow). Why (bcdec/MESH-FOLIAGE-HAENGERFREI-2026-12-08.md): Ocarina of Time's
+// foliage task 47f9b384 runs its main loop (count - 1) >> 5 turns with the count the difference of two words it reads through the draw's address table; where a lookup
+// misses, the table's own path answers 0, the count is 0 and the loop turns 2^27 times (logical shift of -1): the GPU hang of 07.12. The game's own counts are at most
+// 256 (8 turns), its depth-grid loops at most 32 and 18. Each loop has its counter (a Private array, zero at the invocation's start, zero again at the loop's merge
+// block and before a return inside it). Modules with OpPhi are left as they are (the new edge would need phi operands; none of Ocarina's foliage modules has one)
+int vka_memu_spv_loopcap;
 
 // ---------- Words out ----------
 typedef struct { uint32_t *w; size_t n, cap; int oom; } sb_t;
@@ -458,6 +466,13 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
     INS(&A, OpDecorate, in_wg, DecBuiltIn, BIWorkgroupId); INS(&A, OpDecorate, in_nwg, DecBuiltIn, BINumWorkgroups);
     if (!lidvar) { lidvar = gvar(&B, ptr(&B, SCInput, B.t_u32), SCInput); INS(&A, OpDecorate, lidvar, DecBuiltIn, BILocalInvocationIndex); }
     uint32_t p_priv_u32 = ptr(&B, SCPrivate, B.t_u32), p_priv_v3u = ptr(&B, SCPrivate, B.t_v3u), p_wg_u32 = ptr(&B, SCWorkgroup, B.t_u32);
+    uint32_t nloop = 0, lcnt = 0, lcapped = 0, lfree = 0;   // LOOP_CAP: loops, their counters (a Private array), back edges capped / left
+    if (vka_memu_spv_loopcap) {
+        int phi = 0;
+        for (size_t i = m.first_fn; i < m.n; i += m.w[i] >> 16) { nloop += (m.w[i] & 0xffff) == OpLoopMerge; phi |= (m.w[i] & 0xffff) == OpPhi; }
+        if (phi && nloop) { snprintf(err, errn, "%u loops not capped (OpPhi in the module)", nloop); nloop = 0; }
+        if (nloop) { uint32_t at = ty(&B, OpTypeArray, B.t_u32, cu(&B, nloop), 0, 2), nul = B.next++; INS(&B.T, OpConstantNull, at, nul); lcnt = B.next++; INS(&B.T, OpVariable, ptr(&B, SCPrivate, at), lcnt, SCPrivate, nul); }
+    }
     uint32_t warp = lw ? gvar(&B, ptr(&B, SCWorkgroup, ty(&B, OpTypeArray, B.t_u32, cu(&B, L.threads / 32), 0, 2)), SCWorkgroup) : 0;   // (a word a 32-invocation tile)
     uint32_t pv_a = gvar(&B, p_priv_u32, SCPrivate), pv_b = gvar(&B, p_priv_u32, SCPrivate), pv_c = gvar(&B, p_priv_u32, SCPrivate);   // mesh: vertex base, primitive base, index bias; task: its slot
     uint32_t new_wgvar = wgvar;   // the program's WorkgroupId variable, re-declared Private (same id) after the new types
@@ -490,7 +505,7 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
             size_t sw = strlen((const char *)(x + 3)) / 4 + 1;
             uint32_t ifc[256]; uint32_t ni = 0;
             for (size_t k = 3 + sw; k < len; k++) if (!(x[k] < m.bound && oid[x[k]]) && x[k] != wgvar && ni < 240) ifc[ni++] = x[k];
-            uint32_t add[] = {arena, recs, pc, in_wg, in_nwg, pv_a, pv_b, pv_c, new_wgvar, lidvar, warp};
+            uint32_t add[] = {arena, recs, pc, in_wg, in_nwg, pv_a, pv_b, pv_c, new_wgvar, lidvar, warp, lcnt};
             for (size_t k = 0; k < sizeof add / 4; k++) if (add[k]) { int dup = 0; for (uint32_t j = 0; j < ni; j++) dup |= ifc[j] == add[k]; if (!dup) ifc[ni++] = add[k]; }
             uint32_t pre[2] = {EMGLCompute, emu_main};
             sb_str_ins(&O, OpEntryPoint, pre, 2, (const char *)(x + 3), ifc, ni);
@@ -528,9 +543,40 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
     size_t tpos = O.n;
 
     // The functions, with the outputs' stores turned into arena stores
+    // LOOP_CAP state: the loops open in this function (header, merge, counter), the merge instruction held back until its block's terminator (the counter's code goes
+    // before it: a merge instruction must stay second to last), the counters to zero at the start of the current block
+    uint32_t ohdr[64], omg[64], oix[64], rst[64], lnext = 0, cur = 0, pendlen = 0; int osp = 0, nrst = 0; const uint32_t *pend = NULL;
     for (size_t i = m.first_fn; i < m.n;) {
         uint32_t op = m.w[i] & 0xffff, len = m.w[i] >> 16; const uint32_t *x = m.w + i;
         i += len;
+        if (nloop) {
+            fn_t f = {&B, &O};
+            if (op == OpFunction) osp = 0;
+            if (nrst && op != OpLabel && op != OpLine && op != OpNoLine) { for (int j = 0; j < nrst; j++) INS(&O, OpStore, chain1(&f, p_priv_u32, lcnt, cu(&B, rst[j])), c0); nrst = 0; }
+            if (op == OpLabel) { cur = x[1]; for (int j = osp - 1; j >= 0; j--) if (omg[j] == cur) { if (nrst < 64) rst[nrst++] = oix[j]; osp = j; break; } }
+            if (op == OpLoopMerge || op == OpSelectionMerge) {
+                if (op == OpLoopMerge) { if (osp < 64) { ohdr[osp] = cur; omg[osp] = x[1]; oix[osp++] = lnext; } lnext++; }
+                pend = x; pendlen = len; continue;
+            }
+            if ((op == OpReturn || op == OpReturnValue) && osp) for (int j = 0; j < osp; j++) INS(&O, OpStore, chain1(&f, p_priv_u32, lcnt, cu(&B, oix[j])), c0);
+            int j = -1;
+            if (op == OpBranch || op == OpBranchConditional) {
+                uint32_t t1 = op == OpBranch ? x[1] : x[2], t2 = op == OpBranch ? x[1] : x[3];
+                for (j = osp - 1; j >= 0 && ohdr[j] != t1 && ohdr[j] != t2; j--) {}
+            }
+            if (j >= 0) {   // a back edge: one more turn while the counter is under the cap, else to the merge block
+                uint32_t p = chain1(&f, p_priv_u32, lcnt, cu(&B, oix[j])), n = op2(&f, OpIAdd, B.t_u32, ld(&f, B.t_u32, p), c1);
+                INS(&O, OpStore, p, n);
+                uint32_t ok = op2(&f, OpULessThan, B.t_bool, n, cu(&B, (uint32_t)vka_memu_spv_loopcap)), c = 0;
+                if (op == OpBranchConditional && x[2] == ohdr[j] && x[3] == omg[j]) c = op2(&f, OpLogicalAnd, B.t_bool, x[1], ok);
+                else if (op == OpBranchConditional && x[3] == ohdr[j] && x[2] == omg[j]) c = op2(&f, OpLogicalOr, B.t_bool, x[1], op1(&f, OpLogicalNot, B.t_bool, ok));
+                if (pend) { sb_raw(&O, pend, pendlen); pend = NULL; }
+                if (op == OpBranch) { INS(&O, OpBranchConditional, ok, x[1], omg[j]); lcapped++; continue; }
+                if (c) { sb_put(&O, (uint32_t)len << 16 | OpBranchConditional); sb_put(&O, c); sb_raw(&O, x + 2, len - 2); lcapped++; continue; }   // (branch weights kept)
+                lfree++;   // (its other target not the merge block: left as it is)
+            }
+            if (pend) { sb_raw(&O, pend, pendlen); pend = NULL; }
+        }
         if (lw && op == OpLoad && len >= 4 && x[3] < m.bound && sgk[x[3]]) {   // LDS_WARP: the lane and its masks from LocalInvocationIndex
             fn_t f = {&B, &O};
             uint32_t lane = op2(&f, OpBitwiseAnd, B.t_u32, ld(&f, B.t_u32, lidvar), cu(&B, 31));
@@ -748,6 +794,7 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
     }
     #undef RECW
     #undef AREA
+    if (nloop) { size_t k = strlen(err); snprintf(err + k, errn - k, "%sloops capped at %d turns: %u back edges, %u left as they are", k ? "; " : "", vka_memu_spv_loopcap, lcapped, lfree); }
     // The new declarations go before the functions
     if (B.T.oom || O.oom || A.oom) FAIL("out of memory");
     {
