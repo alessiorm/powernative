@@ -19,7 +19,7 @@
 static struct {
     int tried, ok; VkPipeline cpipe, gpipe; VkPipelineLayout lay; VkDescriptorSetLayout dsl; VkSampler smp;
     VkBuffer rb; VkDeviceMemory rm; uint32_t *rp;   // readback ring: 8 slots x 128 bytes (the three indirect commands, the reasons, the best green)
-    VkBuffer mb; VkDeviceMemory mm; void *mp;   // the cells' memory across frames (vka_grass_c.comp Mem): 2 x 9216 x 64 bytes, zeroed once
+    VkBuffer mb; VkDeviceMemory mm; void *mp; float lastp[3]; int haslast;   // the cells' memory across frames (vka_grass_c.comp Mem): 2 x 9216 x 64 bytes, zeroed once
     VkQueryPool qp; PFN_vkCmdResetQueryPool qreset; PFN_vkCmdWriteTimestamp qwrite; PFN_vkGetQueryPoolResults qget; double tick;
     uint8_t slot_used[8], slot_timed[8];
     uint64_t t0, log_frame; uint64_t far_blades; uint32_t frames, drawn, nocam, noplanes, cnt_n; uint64_t near_sum, far_sum, outer_sum, why[7]; uint32_t max_t, green_best; double ms_sum, ms_max; uint32_t ms_n;
@@ -96,7 +96,7 @@ static int vka_grass_c_init(void) {
     if (vs) vk.vkDestroyShaderModule(V.dev, vs, NULL);
     if (fs) vk.vkDestroyShaderModule(V.dev, fs, NULL);
     if (!r) r = gc_hostbuf(8 * 128, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &g_gc.rb, &g_gc.rm, (void **)&g_gc.rp);   // the readback ring (the GPU copies the counts into it)
-    if (!r) r = gc_hostbuf((2 * GC_CELLS + 1) * 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &g_gc.mb, &g_gc.mm, &g_gc.mp);
+    if (!r) r = gc_hostbuf((2 * GC_CELLS + 1) * 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &g_gc.mb, &g_gc.mm, &g_gc.mp);
     if (!r) memset(g_gc.mp, 0, (2 * GC_CELLS + 1) * 64);   // (key.w 0: no cell remembered yet)
     if (!r) {   // timestamps (optional: DM_VK_GRASS_C_TIME)
         PFN_vkCreateQueryPool create = (PFN_vkCreateQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCreateQueryPool");
@@ -190,6 +190,14 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     int timed = g_gc.qp && VKA_ENV("DM_VK_GRASS_C_TIME", 0) == 1;
     vka_disp_settle(g_cb);
     if (timed) { g_gc.qreset(g_cb, g_gc.qp, 2 * s, 2); g_gc.qwrite(g_cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_gc.qp, 2 * s); }
+    // a camera jump (> 20 m in a frame: a door, a warp, another area): the cells' memory and the white balance forgotten
+    float jx = P[0] - g_gc.lastp[0], jy = P[1] - g_gc.lastp[1], jz = P[2] - g_gc.lastp[2];
+    if (g_gc.haslast && jx * jx + jy * jy + jz * jz > 400.0f) {
+        vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        vk.vkCmdFillBuffer(g_cb, g_gc.mb, 0, VK_WHOLE_SIZE, 0);
+        vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    }
+    g_gc.lastp[0] = P[0]; g_gc.lastp[1] = P[1]; g_gc.lastp[2] = P[2]; g_gc.haslast = 1;
     // the scene's colour and depth written before the compute reads them
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,

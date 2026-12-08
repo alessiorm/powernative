@@ -1147,7 +1147,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     uint64_t age = d ? 0 : ~0ull;
     // DM_VK_DEPTH_FOG_HELD=0 (live, default 1): a frame without its own depth draws no fog instead of an older frame's depth (fog at the wrong place while the camera moves;
     // Kokiri 30.11.: ~8 depths a colour, 6-10 held frames per 600); counted under "missed (no depth)"
-    if (age && hold && op > 0 && op <= 100 && g_dfog_last.serial && vka_frame() - g_dfog_last.frame <= (uint64_t)hold && VKA_ENV("DM_VK_DEPTH_FOG_HELD", 1)) {
+    if (age && hold && ((op > 0 && op <= 100) || vka_grass_c_on()) && g_dfog_last.serial && vka_frame() - g_dfog_last.frame <= (uint64_t)hold && VKA_ENV("DM_VK_DEPTH_FOG_HELD", 1)) {
         dfog_drop();
         if ((d = g_dfog.d = vka_tex_acquire_live(g_dfog_last.p, g_dfog_last.serial))) {   // NULL once the image is gone: no fog this frame
             g_dfog.dlv = g_dfog_last.dlv; g_dfog.w = g_dfog_last.w; g_dfog.h = g_dfog_last.h; age = vka_frame() - g_dfog_last.frame;
@@ -1168,6 +1168,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     if (vka_grass_c_on() && age <= (uint64_t)hold && d && src && src->w == g_dfog.w && src->h == g_dfog.h && src->f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && (src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
         vka_tex_id_vkfmt(src_tid) == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !vka_classic_rp())
         vka_grass_c_draw(src, d, g_dfog.dlv);   // DM_VK_GRASS_C (vka_grass_c.h): as grass b, but also on the held depth (as the haze: no blink)
+    if (!(op > 0 && op <= 100) && !age && d) { g_dfog_last.serial = d->serial; g_dfog_last.p = d; g_dfog_last.frame = vka_frame(); g_dfog_last.dlv = g_dfog.dlv; g_dfog_last.w = g_dfog.w; g_dfog_last.h = g_dfog.h; }   // (fog off: grass c's held depth still needs the last one)
     if (op <= 0 || op > 100 || !d || age > (uint64_t)hold) { if (op > 0 && op <= 100) g_dfog_st.old++; dfog_drop(); return; }
     if (vka_classic_rp()) { VRED_ONCE("depth fog: classic render pass not supported: off (also DM_VK_NEBEL haze, DM_OOT_PANO picture, DM_OOT_DYNAMIC_FOG edge): switch Game settings > Classic render passes (DM_VK_CLASSIC_RP) off"); dfog_drop(); return; }
     if (!src || src->f.vk != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || !(src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) ||
