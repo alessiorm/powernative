@@ -1,0 +1,105 @@
+#version 450
+// DM_VK_GRASS_C (vka_grass_c.h): the dense meadow. One thread a cell (96 x 96 = 9216 cells of 0.4 m, 64 a workgroup). As grass b (vka_grass_b.comp): the cell's jittered
+// point found on its vertical line in the scene depth (8 steps, 5 bisections), kept on visible ground that faces up and is grass green after the white balance; then one
+// tuft into the near (< prm.z) or far list. Far cells thin out with distance (LOD), the green test is softer and reads 4 taps, and the tuft's colour is stylised here
+// (a fixed meadow green under the frame's light colour, at the ground's own brightness), so the blades match the game's day, evening, night and shadow.
+// Fixed bounds: one tuft a cell (far list 9216, near list 2048 > the 1257 cells within 8 m). No subgroup operations.
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 64) in;
+#include "vka_grass_c.glsl"
+layout(set = 0, binding = 0) uniform sampler2D depth;   // the scene's depth (D32)
+layout(set = 0, binding = 1) uniform sampler2D scene;   // the scene's colour (R11G11B10F), lit and shadowed by the game
+layout(set = 0, binding = 4, std430) buffer Cmd { uint c[16]; } cmd;   // near {verts, count, 0, 0}, far {verts, count, 0, 0}, why cells end c[8..14], best green c[15]
+const uint R_RANGE = 0u, R_VIEW = 1u, R_CROSS = 2u, R_EDGE = 3u, R_NORMAL = 4u, R_GREEN = 5u, R_SHORT = 6u, R_TUFT = 7u;
+const uint GC_N = 96u, GC_CELLS = 9216u, GC_NEAR = 2048u;
+const vec3 LUM = vec3(0.2126, 0.7152, 0.0722);
+shared uint wc[8];
+shared uint wg;
+shared vec3 wa[64];   // the white balance: 64 taps of the lower screen (mostly ground), their mean in wa[0]
+
+float view_z(float w) { float n = p.cf.w, f = p.np.w; return n * f / (f - w * (f - n)); }
+vec2 to_uv(vec3 v) { return vec2(0.5 + 0.5 * v.x / (v.z * p.cr.w * p.cu.w), 0.5 - 0.5 * v.y / (v.z * p.cr.w)); }
+vec3 world_at(vec2 uv, out float ok) {
+    float w = textureLod(depth, uv, 0.0).r;
+    ok = w < 1.0 ? 1.0 : 0.0;
+    vec3 ray = p.cf.xyz + p.cr.xyz * ((uv.x * 2.0 - 1.0) * p.cr.w * p.cu.w) + p.cu.xyz * ((1.0 - 2.0 * uv.y) * p.cr.w);
+    return p.np.xyz + ray * (ok > 0.5 ? view_z(w) : 1e5);
+}
+
+uint cell(uint id) {
+    ivec2 base = ivec2(floor(p.ctr.xy / p.prm.x)) - ivec2(int(GC_N / 2u));
+    ivec2 ci = base + ivec2(int(id % GC_N), int(id / GC_N));
+    uint h = hash(uvec2(ci));
+    vec2 xz = (vec2(ci) + vec2(h01(h, 1u), h01(h, 2u))) * p.prm.x;
+    if (length(xz - p.ctr.xy) > p.prm.y) return R_RANGE;
+    vec2 rel = xz - p.np.xz;
+    float dist = length(rel);
+    if (dist < 1.0) return R_RANGE;   // (nearer: blades as tall as the screen)
+    if (h01(h, 4u) < 0.55 * smoothstep(p.gx.y, p.gx.y + 8.0, dist)) return R_RANGE;   // LOD: far cells thin out, up to 55 % fewer at the edge
+    vec3 vt = to_view(vec3(xz.x, p.np.y + 4.0, xz.y)), vb = to_view(vec3(xz.x, p.np.y - 14.0, xz.y));
+    float zmin = p.cf.w * 1.05;
+    if (vt.z < zmin && vb.z < zmin) return R_VIEW;
+    if (vt.z < zmin) vt = mix(vb, vt, (vb.z - zmin) / (vb.z - vt.z));
+    if (vb.z < zmin) vb = mix(vt, vb, (vt.z - zmin) / (vt.z - vb.z));
+    vec2 ut = to_uv(vt), ub = to_uv(vb);
+    if ((ut.x < -0.03 && ub.x < -0.03) || (ut.x > 1.03 && ub.x > 1.03) || (ut.y > 1.03 && ub.y > 1.03) || (ut.y < 0.0 && ub.y < 0.0)) return R_VIEW;   // outside the view
+    vec2 dir = rel / dist;
+    float t0 = 0.0, t1 = -1.0, ok;
+    for (int i = 1; i <= 8; i++) {   // where along the line the scene's point passes from beyond the cell to in front of it
+        float t = float(i) / 8.0;
+        vec3 q = world_at(clamp(mix(ut, ub, t), vec2(0.0), vec2(1.0)), ok);
+        float s = ok > 0.5 ? dot(q.xz - p.np.xz, dir) - dist : 1e5;
+        if (s < 0.0) { t1 = t; break; }
+        t0 = t;
+    }
+    if (t1 < 0.0) return R_CROSS;
+    vec3 g = vec3(0.0); vec2 gu = ut, gr = ut;
+    for (int i = 0; i < 5; i++) {
+        float t = 0.5 * (t0 + t1);
+        gr = mix(ut, ub, t); gu = clamp(gr, vec2(0.0), vec2(1.0));
+        g = world_at(gu, ok);
+        float s = ok > 0.5 ? dot(g.xz - p.np.xz, dir) - dist : 1e5;
+        if (s < 0.0) t1 = t; else t0 = t;
+    }
+    // off screen by more than a blade's sway (the edge: blades up to the screen's border), sky, or an edge (trunk, wall) instead of ground
+    if (any(greaterThan(abs(gr - gu), vec2(0.03))) || ok < 0.5 || length(g.xz - xz) > 0.25 + dist * 0.03) return R_EDGE;
+    vec2 px = 1.5 / vec2(textureSize(depth, 0));   // the ground's normal from two neighbours: only ground facing up
+    float o1, o2;
+    vec3 gx = world_at(gu + vec2(px.x, 0.0), o1), gy = world_at(gu + vec2(0.0, px.y), o2);
+    vec3 nrm = normalize(cross(gy - g, gx - g));
+    if (o1 < 0.5 || o2 < 0.5 || abs(nrm.y) < 0.75) return R_NORMAL;
+    vec2 cp = 0.75 * px;   // 4 taps: one odd texel (a flower, a highlight) does not decide
+    vec3 c = 0.25 * (textureLod(scene, gu + vec2(cp.x, cp.y), 0.0).rgb + textureLod(scene, gu + vec2(-cp.x, cp.y), 0.0).rgb +
+                     textureLod(scene, gu + vec2(cp.x, -cp.y), 0.0).rgb + textureLod(scene, gu - cp, 0.0).rgb);
+    vec3 bal = c / wa[0];   // the light's colour divided out (evening gold, night blue)
+    float green = bal.b > 1.6 * bal.g ? -9.0 : bal.g / max(bal.r, 1e-4) - 1.0;   // (bluer than green: water, sky)
+    if (c.g < 0.002 || green < p.gx.x) { atomicMax(wg, uint(clamp(green + 1.0, 0.0, 2.0) * 1000.0)); return R_GREEN; }
+    float fade = 1.0 - smoothstep(p.prm.y * 0.75, p.prm.y, length(xz - p.ctr.xy));
+    float ht = (0.32 + 0.16 * h01(h, 3u)) * fade * (0.35 + 0.65 * smoothstep(p.gx.x, p.gx.x + 0.25, green));   // doubtful ground: shorter grass, not none
+    if (ht < 0.06) return R_SHORT;
+    // the stylised colour: a meadow green under the frame's light colour (brightest channel 1), at the ground's brightness here (its shadow, night), 40 % of the ground kept
+    vec3 lt = wa[0] / max(max(wa[0].r, wa[0].g), max(wa[0].b, 1e-4));
+    float L = dot(c, LUM);
+    vec3 sg = vec3(0.24, 0.62, 0.12) * lt, fl = vec3(1.0, 0.95, 0.78) * lt;
+    vec3 bcol = mix(c, sg * (L / max(dot(sg, LUM), 1e-4)), 0.6);
+    vec3 flw = fl * (1.9 * L / max(dot(fl, LUM), 1e-4));
+    uint far = dist > p.prm.z ? 1u : 0u;
+    uint k = atomicAdd(cmd.c[far * 4u + 1u], 1u);
+    if (k >= (far == 1u ? GC_CELLS : GC_NEAR)) return R_TUFT;   // (cannot happen: one tuft a cell, near cells fewer than 2048)
+    tufts.t[far * GC_NEAR + k] = Tuft(vec4(xz.x, g.y - 0.03, xz.y, ht), vec4(bcol, uintBitsToFloat(h & 0x7f7fffffu)), vec4(flw, 0.0));
+    return R_TUFT;
+}
+
+void main() {   // the reasons summed in the workgroup first: 8 + 1 global atomics a workgroup, not one a cell
+    uint l = gl_LocalInvocationID.x;
+    if (l < 8u) wc[l] = 0u;
+    if (l == 0u) wg = 0u;
+    wa[l] = textureLod(scene, vec2(0.06 + 0.88 * (float(l & 7u) + 0.5) / 8.0, 0.45 + 0.5 * (float(l >> 3) + 0.5) / 8.0), 0.0).rgb;
+    barrier();
+    if (l == 0u) { vec3 m = vec3(0.0); for (int i = 0; i < 64; i++) m += wa[i]; wa[0] = max(m / 64.0, vec3(1e-4)); }
+    barrier();
+    atomicAdd(wc[cell(gl_GlobalInvocationID.x)], 1u);   // (9216 cells = 144 full workgroups)
+    barrier();
+    if (l < 7u && wc[l] != 0u) atomicAdd(cmd.c[8u + l], wc[l]);
+    if (l == 7u && wg != 0u) atomicMax(cmd.c[15], wg);
+}

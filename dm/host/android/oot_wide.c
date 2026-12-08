@@ -191,8 +191,8 @@ static void lod_fix(uint64_t mgr) {
 void dm_view_cam(const float *c, int full);   // vka_draw.c: right[3] up[3] forward[3] pos[3] tan aspect near far
 int dm_pano_full_now(void);                   // vka_draw.c: 1 = the panorama wants this camera update drawn with the game's own far plane
 int dm_pano_spin(float *yaw, float *near);    // vka_draw.c (DM_OOT_PANO=3): 1 = this update looks level along yaw (atan2(fz, fx)) with the near plane moved out
-// the haze (DM_VK_NEBEL, vka_draw.c) and grass b (DM_VK_GRASS_B, vka_grass.h) want the camera too
-static int pano_on(void) { const char *e = getenv("DM_OOT_PANO"), *h = getenv("DM_VK_NEBEL"), *g = getenv("DM_VK_GRASS_B"); return (e && atoi(e) > 0) || (h && atoi(h) > 0) || (g && atoi(g) > 0); }
+// the haze (DM_VK_NEBEL, vka_draw.c) and grass b and c (DM_VK_GRASS_B, vka_grass.h; DM_VK_GRASS_C, vka_grass_c.h) want the camera too
+static int pano_on(void) { const char *e = getenv("DM_OOT_PANO"), *h = getenv("DM_VK_NEBEL"), *g = getenv("DM_VK_GRASS_B"), *gc = getenv("DM_VK_GRASS_C"); return (e && atoi(e) > 0) || (h && atoi(h) > 0) || (g && atoi(g) > 0) || (gc && atoi(gc) > 0); }
 // DM_OOT_PANO=3: the view matrix is rebuilt from the look-at camera every update before the gate (main+0x4c5000..0x4c5064) and only copied for the renderer after it
 // (main+0x4c53a4, then main+0x4c5fc0), so a level view along another yaw written here is what the frame draws and culls with; the next update writes the game's own again
 static void spin_apply(uint64_t cam, uint64_t prj, const float *m) {
