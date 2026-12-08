@@ -1,9 +1,10 @@
-// DM_VK_GRASS_C (vka_grass_c.h): shared by vka_grass_c.comp and vka_grass_c.vert. One tuft = one cell of a world-fixed 96 x 96 grid of 0.4 m in front of the camera.
-struct Tuft { vec4 pos_h; vec4 col_seed; vec4 flw; };   // ground point + tuft height; stylised blade colour (the game's light in it) + hash (bits); flower colour, w unused
+// DM_VK_GRASS_C (vka_grass_c.h): shared by vka_grass_c.comp and vka_grass_c.vert. One tuft = one cell of a world-fixed 96 x 96 grid in front of the camera: the fine one
+// (0.4 m, to 20 m: near and far list) or the outer one (1.2 m, 16 to 55 m: outer list), one dispatch each.
+struct Tuft { vec4 pos_h; vec4 col_seed; vec4 flw; };   // ground point + tuft height; stylised blade colour (the game's light in it) + hash (bits); flower colour, w 1 = a clump (bush)
 #ifndef TUFT_RO
 #define TUFT_RO
 #endif
-layout(set = 0, binding = 3, std430) TUFT_RO buffer Tufts { Tuft t[]; } tufts;   // near list at [0, 2048), far list at [2048, 2048 + 9216)
+layout(set = 0, binding = 3, std430) TUFT_RO buffer Tufts { Tuft t[]; } tufts;   // near list at [0, 2048), far list at [2048, 11264), outer list at [11264, 20480)
 layout(push_constant) uniform P {
     vec4 cr;    // camera right, w tan(fovy / 2)
     vec4 cu;    // camera up, w aspect
@@ -12,6 +13,7 @@ layout(push_constant) uniform P {
     vec4 prm;   // x cell (m), y radius (m), z near/far switch (m), w time (s)
     vec4 ctr;   // xz grid centre, z base instance of this draw (0 near, 2048 far), w blades a tuft
     vec4 gx;    // x the score g'/r' - 1 (white-balanced) a cell needs (DM_VK_GRASS_C_GREEN / 100), y where far cells start to thin out (m)
+    vec4 ex;    // x grid (0 fine, 1 outer), y the outer grid's inner radius (m, nearer cells are the fine grid's), z a tuft's spread (m), w blade width scale
 } p;
 vec3 to_view(vec3 q) { vec3 v = q - p.np.xyz; return vec3(dot(v, p.cr.xyz), dot(v, p.cu.xyz), dot(v, p.cf.xyz)); }
 uint hash(uvec2 c) { uint h = c.x * 0x8da6b343u ^ c.y * 0xd8163841u; h ^= h >> 13; h *= 0x5bd1e995u; return h ^ (h >> 15); }

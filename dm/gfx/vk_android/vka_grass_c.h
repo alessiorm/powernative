@@ -4,8 +4,8 @@
 //     out from 12 m (LOD); green test white-balanced as in b, 4 taps, default threshold -0.15 and doubtful ground gets shorter grass instead of none; the tuft's colour is
 //     stylised in the compute (a meadow green under the frame's light colour at the ground's own brightness) plus a flower colour
 //  2. its own LOAD/STORE pass, two vkCmdDrawIndirect: near (< 8 m) 12 leaf blades a tuft (8 broad short, 4 tall), far 5 (3 + 2, wider); 9 strip vertices a blade
-// Cost (V, model vertices x (2 + varying components) ns, 1 vec3 varying): ~250 near x 106 + ~1100 far x 43 vertices = ~74k x 5 ns = ~0.4 ms, raster ~0.3-0.6 ms, compute
-// and pass ~0.3 ms: ~1-1.4 ms, budget 2.5 ms. Hang safety as b: fixed loops, one tuft a cell, fixed vertex count. No subgroup operations, no discard, no blending.
+// Measured 08.12. (fine grid only): +0.4 ms, 7919 blades. With the outer ring (V): + ~1200 tufts x 70 vertices x 5 ns = ~0.4 ms + raster; compute
+// and pass ~0.3 ms: ~1-1.3 ms in all (V), budget 2.5 ms. Hang safety as b: fixed loops, one tuft a cell, fixed vertex count. No subgroup operations, no discard, no blending.
 // Log every 600 frames: "oot grass c: <blades> a frame (tufts near, far) ... cells a frame ending: ..." as b's line.
 // DM_VK_GRASS_C_FAR=<2..5> (live, default 5): far blades a tuft, 3 saves ~40 % of the far vertices.
 // DM_VK_GRASS_C_GREEN=<-100..100> (live, default -15): the white-balanced score g'/r' - 1 in percent a cell needs. DM_VK_GRASS_C_TIME=1: GPU timestamps (disturb the tiler).
@@ -15,10 +15,10 @@
 #define GC_TUFT 48u
 static struct {
     int tried, ok; VkPipeline cpipe, gpipe; VkPipelineLayout lay; VkDescriptorSetLayout dsl; VkSampler smp;
-    VkBuffer rb; VkDeviceMemory rm; uint32_t *rp;   // readback ring: 8 slots x 64 bytes (the two indirect commands, the reasons, the best green)
+    VkBuffer rb; VkDeviceMemory rm; uint32_t *rp;   // readback ring: 8 slots x 128 bytes (the three indirect commands, the reasons, the best green)
     VkQueryPool qp; PFN_vkCmdResetQueryPool qreset; PFN_vkCmdWriteTimestamp qwrite; PFN_vkGetQueryPoolResults qget; double tick;
     uint8_t slot_used[8], slot_timed[8];
-    uint64_t t0, log_frame; uint64_t far_blades; uint32_t frames, drawn, nocam, noplanes, cnt_n; uint64_t near_sum, far_sum, why[7]; uint32_t max_t, green_best; double ms_sum, ms_max; uint32_t ms_n;
+    uint64_t t0, log_frame; uint64_t far_blades; uint32_t frames, drawn, nocam, noplanes, cnt_n; uint64_t near_sum, far_sum, outer_sum, why[7]; uint32_t max_t, green_best; double ms_sum, ms_max; uint32_t ms_n;
 } g_gc;
 static int vka_grass_c_on(void) {
     return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_GRASS_C", 0) == 1;
@@ -33,7 +33,7 @@ static int vka_grass_c_init(void) {
                                          {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, all, NULL},
                                          {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
     VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 4, .pBindings = b};
-    VkPushConstantRange pc = {all, 0, 28 * sizeof(float)};
+    VkPushConstantRange pc = {all, 0, 32 * sizeof(float)};
     VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                               .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxLod = 0.0f};
     VkShaderModuleCreateInfo mc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_grass_c_comp_spv, .pCode = vka_grass_c_comp_spv};
@@ -78,7 +78,7 @@ static int vka_grass_c_init(void) {
     if (vs) vk.vkDestroyShaderModule(V.dev, vs, NULL);
     if (fs) vk.vkDestroyShaderModule(V.dev, fs, NULL);
     if (!r) {   // the readback ring (host visible, the counts copied into it by the GPU)
-        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 8 * 64, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 8 * 128, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
         r = vk.vkCreateBuffer(V.dev, &bi, NULL, &g_gc.rb);
         VkMemoryRequirements mr = {0};
         if (!r) vk.vkGetBufferMemoryRequirements(V.dev, g_gc.rb, &mr);
@@ -99,7 +99,7 @@ static int vka_grass_c_init(void) {
         if (!create || !g_gc.qreset || !g_gc.qwrite || !g_gc.qget || !(g_gc.tick > 0) || create(V.dev, &qi, NULL, &g_gc.qp)) g_gc.qp = VK_NULL_HANDLE;
     }
     if (r) { VRED("oot grass c: setup failed (%d): off", r); return 0; }
-    VLOG("oot grass c: on (96x96 cells of 0.4 m, near 12 / far 5 leaf blades a tuft, own pass before the upscaler%s)", g_gc.qp ? "" : "; no timestamps");
+    VLOG("oot grass c: on (96x96 cells of 0.4 m to 20 m: near 12 / far 5 leaf blades a tuft; 96x96 of 1.2 m 16-55 m: 8; own pass before the upscaler%s)", g_gc.qp ? "" : "; no timestamps");
     return g_gc.ok = 1;
 }
 static int gc_far(void) { int v = VKA_ENV("DM_VK_GRASS_C_FAR", 5); return v < 2 ? 2 : v > 5 ? 5 : v; }   // far blades a tuft (live, 2..5, default 5)
@@ -107,10 +107,11 @@ static float gc_green(void) { double v = VKA_ENVF("DM_VK_GRASS_C_GREEN", -15.0);
 static void vka_grass_c_log(uint64_t vf) {
     uint32_t s = (uint32_t)(vf & 7);
     if (g_gc.slot_used[s] && g_gc.rp) {   // this slot's counts are 8 frames old: done
-        const uint32_t *q = g_gc.rp + s * 16; uint32_t nn = q[1], nf = q[5];
-        if (nn <= GC_NEAR && nf <= GC_CELLS) { g_gc.near_sum += nn; g_gc.far_sum += nf; g_gc.far_blades += (uint64_t)nf * (q[4] + 2) / 9; g_gc.cnt_n++; if (nn + nf > g_gc.max_t) g_gc.max_t = nn + nf;
-            for (int i = 0; i < 7; i++) g_gc.why[i] += q[8 + i];
-            if (q[15] > g_gc.green_best) g_gc.green_best = q[15]; }
+        const uint32_t *q = g_gc.rp + s * 32; uint32_t nn = q[1], nf = q[5], no = q[9];
+        if (nn <= GC_NEAR && nf <= GC_CELLS && no <= GC_CELLS) { g_gc.near_sum += nn; g_gc.far_sum += nf; g_gc.outer_sum += no; g_gc.far_blades += (uint64_t)nf * (q[4] + 2) / 9;
+            g_gc.cnt_n++; if (nn + nf + no > g_gc.max_t) g_gc.max_t = nn + nf + no;
+            for (int i = 0; i < 7; i++) g_gc.why[i] += q[12 + i];
+            if (q[19] > g_gc.green_best) g_gc.green_best = q[19]; }
         g_gc.slot_used[s] = 0;
     }
     if (g_gc.slot_timed[s] && g_gc.qp) {
@@ -122,16 +123,16 @@ static void vka_grass_c_log(uint64_t vf) {
     g_gc.frames++;
     if (vf < g_gc.log_frame + 600) return;
     if (g_gc.log_frame) {
-        double cn = g_gc.cnt_n ? (double)g_gc.cnt_n : 1.0, tn = g_gc.near_sum / cn, tf = g_gc.far_sum / cn;
+        double cn = g_gc.cnt_n ? (double)g_gc.cnt_n : 1.0, tn = g_gc.near_sum / cn, tf = g_gc.far_sum / cn, to = g_gc.outer_sum / cn;
         char tm[96] = "";
         if (g_gc.ms_n) snprintf(tm, sizeof tm, "; GPU %.2f ms on average (%.2f at most, %u frames timed: rates of this run do not count)", g_gc.ms_sum / g_gc.ms_n, g_gc.ms_max, g_gc.ms_n);
-        VLOG("oot grass c: %.0f blades a frame (tufts %.0f near, %.0f far; at most %u tufts), drawn in %u of %u frames, skipped %u (no camera) %u (no planes)%s; "
+        VLOG("oot grass c: %.0f blades a frame (tufts %.0f near, %.0f far, %.0f outer; at most %u tufts), drawn in %u of %u frames, skipped %u (no camera) %u (no planes)%s; "
              "cells a frame ending: range/LOD %.0f, view %.0f, no crossing %.0f, edge/sky %.0f, normal %.0f, not green %.0f (best score %.2f, needs %.2f), short %.0f",
-             tn * 12 + g_gc.far_blades / cn, tn, tf, g_gc.max_t, g_gc.drawn, g_gc.frames, g_gc.nocam, g_gc.noplanes, tm, g_gc.why[0] / cn, g_gc.why[1] / cn, g_gc.why[2] / cn,
+             tn * 12 + g_gc.far_blades / cn + to * 8, tn, tf, to, g_gc.max_t, g_gc.drawn, g_gc.frames, g_gc.nocam, g_gc.noplanes, tm, g_gc.why[0] / cn, g_gc.why[1] / cn, g_gc.why[2] / cn,
              g_gc.why[3] / cn, g_gc.why[4] / cn, g_gc.why[5] / cn, g_gc.green_best ? g_gc.green_best / 1000.0 - 1.0 : -1.0, gc_green(), g_gc.why[6] / cn);
     }
     g_gc.log_frame = vf; g_gc.frames = g_gc.drawn = g_gc.nocam = g_gc.noplanes = g_gc.cnt_n = g_gc.max_t = g_gc.ms_n = 0;
-    g_gc.near_sum = g_gc.far_sum = g_gc.far_blades = 0; g_gc.ms_sum = g_gc.ms_max = 0; memset(g_gc.why, 0, sizeof g_gc.why); g_gc.green_best = 0;
+    g_gc.near_sum = g_gc.far_sum = g_gc.outer_sum = g_gc.far_blades = 0; g_gc.ms_sum = g_gc.ms_max = 0; memset(g_gc.why, 0, sizeof g_gc.why); g_gc.green_best = 0;
 }
 // No render pass open; src = the scene colour (R11G11B10F), d = its D32 depth at level dlv, same size (checked by the caller)
 static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
@@ -148,20 +149,21 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     VkImageView cv = vka_view(src, src->f.view ? src->f.view : src->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, NULL);
     VkImageView dv = vka_view(d, d->f.view ? d->f.view : d->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, dlv, 1, 0, 1, NULL);
     if (!cv || !dv || !(src->usage & VK_IMAGE_USAGE_SAMPLED_BIT) || !(d->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) { VRED_ONCE("oot grass c: scene colour or depth not sampled: off"); return; }
-    // this frame's tufts ((2048 + 9216) x 48 bytes) and the two indirect commands, in the frame's scratch (host written: nothing to clear on the GPU)
+    // this frame's tufts ((2048 + 2 x 9216) x 48 bytes) and the three indirect commands, in the frame's scratch (host written: nothing to clear on the GPU)
     vka_span ts, cs;
-    VkDeviceSize al = V.sb_align ? V.sb_align : 16, tsz = (VkDeviceSize)(GC_NEAR + GC_CELLS) * GC_TUFT;
-    if (!vka_scratch(tsz, al, &ts) || !vka_scratch(64, al, &cs)) return;
+    VkDeviceSize al = V.sb_align ? V.sb_align : 16, tsz = (VkDeviceSize)(GC_NEAR + 2 * GC_CELLS) * GC_TUFT;
+    if (!vka_scratch(tsz, al, &ts) || !vka_scratch(128, al, &cs)) return;
     int nfar = gc_far();
-    uint32_t c0[16] = {12 * 9 - 2, 0, 0, 0, (uint32_t)nfar * 9 - 2, 0, 0, 0};
+    uint32_t c0[32] = {12 * 9 - 2, 0, 0, 0, (uint32_t)nfar * 9 - 2, 0, 0, 0, 8 * 9 - 2, 0, 0, 0};
     memcpy(cs.ptr, c0, sizeof c0);
     uint64_t t_now = now_ns(); if (!g_gc.t0) g_gc.t0 = t_now;
     float fl = sqrtf(F[0] * F[0] + F[2] * F[2]); float fx = fl > 1e-3f ? F[0] / fl : 0, fz = fl > 1e-3f ? F[2] / fl : 0;
-    float pc[28] = {R[0], R[1], R[2], cam.c[12], U[0], U[1], U[2], cam.c[13], F[0], F[1], F[2], n, P[0], P[1], P[2], f,
-                    0.4f, 20.0f, 8.0f, (float)fmod((double)(t_now - g_gc.t0) * 1e-9, 4096.0), P[0] + fx * 13.0f, P[2] + fz * 13.0f, 0.0f, 12.0f, gc_green(), 12.0f, 0, 0};
+    float pc[32] = {R[0], R[1], R[2], cam.c[12], U[0], U[1], U[2], cam.c[13], F[0], F[1], F[2], n, P[0], P[1], P[2], f,
+                    0.4f, 20.0f, 8.0f, (float)fmod((double)(t_now - g_gc.t0) * 1e-9, 4096.0), P[0] + fx * 13.0f, P[2] + fz * 13.0f, 0.0f, 12.0f, gc_green(), 12.0f, 0, 0,
+                    0.0f, 16.0f, 0.26f, 1.0f};   // ex: fine grid; the outer one: cells of 1.2 m, centre 35 m ahead, circle 55 m, from 16 m on
     VkShaderStageFlags all = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
     VkDescriptorImageInfo ii[2] = {{g_gc.smp, dv, VK_IMAGE_LAYOUT_GENERAL}, {g_gc.smp, cv, VK_IMAGE_LAYOUT_GENERAL}};
-    VkDescriptorBufferInfo tb = {ts.buf, ts.off, tsz}, cb = {cs.buf, cs.off, 64};
+    VkDescriptorBufferInfo tb = {ts.buf, ts.off, tsz}, cb = {cs.buf, cs.off, 128};
     VkWriteDescriptorSet wr[4] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[0]},
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[1]},
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 3, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &tb},
@@ -178,13 +180,17 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_gc.lay, 0, 4, wr);
     vk.vkCmdPushConstants(g_cb, g_gc.lay, all, 0, sizeof pc, pc);
     vk.vkCmdDispatch(g_cb, GC_CELLS / 64, 1, 1);
+    float po[32]; memcpy(po, pc, sizeof po);   // the outer grid: its own tufts and counter, so no barrier between the two
+    po[16] = 1.2f; po[17] = 55.0f; po[20] = P[0] + fx * 35.0f; po[21] = P[2] + fz * 35.0f; po[28] = 1.0f;
+    vk.vkCmdPushConstants(g_cb, g_gc.lay, all, 0, sizeof po, po);
+    vk.vkCmdDispatch(g_cb, GC_CELLS / 64, 1, 1);
     // the tufts and counts written before the indirect draws, the vertex shader and the readback copy read them; the compute's reads done before the pass writes
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                       VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                       VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                       VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-    VkBufferCopy bc = {cs.off, (VkDeviceSize)s * 64, 64};
+    VkBufferCopy bc = {cs.off, (VkDeviceSize)s * 128, 128};
     vk.vkCmdCopyBuffer(g_cb, cs.buf, g_gc.rb, 1, &bc);
     g_gc.slot_used[s] = 1;
     uint32_t w = src->w, h = src->h;
@@ -198,9 +204,12 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     vk.vkCmdSetViewport(g_cb, 0, 1, &v); vk.vkCmdSetScissor(g_cb, 0, 1, &area);
     vk.vkCmdPushConstants(g_cb, g_gc.lay, all, 0, sizeof pc, pc);
     vk.vkCmdDrawIndirect(g_cb, cs.buf, cs.off, 1, 16);   // near: 12 blades a tuft
-    pc[22] = (float)GC_NEAR; pc[23] = (float)nfar;
+    pc[22] = (float)GC_NEAR; pc[23] = (float)nfar; pc[31] = 1.35f;
     vk.vkCmdPushConstants(g_cb, g_gc.lay, all, 0, sizeof pc, pc);
     vk.vkCmdDrawIndirect(g_cb, cs.buf, cs.off + 16, 1, 16);   // far: DM_VK_GRASS_C_FAR blades a tuft (the last 2 tall)
+    pc[22] = (float)(GC_NEAR + GC_CELLS); pc[23] = 8.0f; pc[30] = 0.8f; pc[31] = 2.2f;
+    vk.vkCmdPushConstants(g_cb, g_gc.lay, all, 0, sizeof pc, pc);
+    vk.vkCmdDrawIndirect(g_cb, cs.buf, cs.off + 32, 1, 16);   // outer: 8 wide blades a tuft of 1.2 m
     vk.vkCmdEndRendering(g_cb);
     if (timed) { g_gc.qwrite(g_cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_gc.qp, 2 * s + 1); g_gc.slot_timed[s] = 1; }
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
