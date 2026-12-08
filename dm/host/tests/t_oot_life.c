@@ -1,0 +1,67 @@
+// Ocarina LIFE_CAP gate (android/oot_life.c): off without DM_OOT_LIFE_CAP; small Land_ scenery capped per kind (create m, delete m + DeleteRadiusOffset, unload m + pad +
+// UnloadRadiusOffset); silhouettes, big boxes, far actors, unknown callers and short radii kept; impostor types get a slot, the delete check marks it alive.
+#include "../android/oot_life.c"
+#include <assert.h>
+
+static module_t test_modules[1];
+module_t *g_mod = test_modules;
+int g_nmod;
+static void (*callbacks[OBS_MAX])(uint64_t *, int);
+void gate_obs_set(int id, void (*fn)(uint64_t *, int)) { assert(id > 0 && id < OBS_MAX); callbacks[id] = fn; }
+
+static _Alignas(16) uint8_t text[0x3000000];   // stands in for main: only its address range is used
+static _Alignas(16) uint8_t row[0x100], param[0x100], entry[0x100];
+static uint64_t frame[2];   // the gate block's push: guest x29, x30
+
+static void wf(uint8_t *p, int off, float v) { memcpy(p + off, &v, 4); }
+static void place(const char *name, float box, float scale, int far) {
+    memset(row, 0, sizeof row); memset(param, 0, sizeof param); memset(entry, 0, sizeof entry); memset(oot_life_slot, 0, sizeof oot_life_slot);
+    *(const char **)(row + R_NAME) = name; atomic_fetch_add(&g_gen, 1);   // one row buffer for all: drop the cache
+    for (int a = 0; a < 3; a++) { wf(row, R_AABB_MAX + 4 * a, box / 2); wf(row, R_AABB_MIN + 4 * a, -box / 2); wf(entry, E_SCALE + 4 * a, scale); }
+    wf(row, R_DEL_OFF, 10); wf(row, R_UNLOAD_OFF, 10);
+    *(uint32_t *)(param + P_FLAGS) = far ? FAR_BIT : 0;
+    *(uint64_t *)(param + P_ROW) = (uintptr_t)row;
+    *(uint64_t *)(entry + E_PARAM) = (uintptr_t)param;
+    wf(entry, E_POS, 1); wf(entry, E_POS + 4, 2); wf(entry, E_POS + 8, 3);
+}
+static float check(uint32_t site, float rad) {   // the radius the game goes on with
+    uint64_t r[100] = {0};
+    uint32_t rb; memcpy(&rb, &rad, 4);
+    r[8] = rb; r[2] = (uintptr_t)entry; r[99] = (uintptr_t)frame;
+    frame[1] = (uintptr_t)text + site;
+    callbacks[OBS_OOT_LIFE](r, 0);
+    assert(r[8] >> 32 == 0);
+    float out; rb = (uint32_t)r[8]; memcpy(&out, &rb, 4);
+    return out;
+}
+
+int main(void) {
+    g_nmod = 1;
+    strcpy(g_mod[0].name, "main"); strcpy(g_mod[0].build_id, OOT_LIFE_BUILD); g_mod[0].base = text;
+    assert(callbacks[OBS_OOT_LIFE]);
+    place("Land_HrlField_Rock_A_01", 5, 1, 0);
+    unsetenv("DM_OOT_LIFE_CAP");
+    assert(check(0x9ceec, 300) == 300);   // off
+    setenv("DM_OOT_LIFE_CAP", "100", 1);
+    atomic_store(&g_env_ns, 0);
+    assert(check(0x9ceec, 300) == 100);   // create
+    oot_life_slot_t *s = slot_of((uintptr_t)entry, mono_ns(), 0);
+    assert(s && s->type == 4 && s->pos[2] == 3 && s->created_ns && !s->alive_ns);
+    assert(check(0x9fa90, 310) == 110);   // delete: m + DeleteRadiusOffset; marks alive
+    assert(s->alive_ns >= s->created_ns);
+    assert(check(0x34d088, 400) == 160);  // unload: m + pad 50 + UnloadRadiusOffset
+    assert(check(0x34c1b0, 400) == 150);  // load: m + pad
+    assert(check(0x9ceec, 80) == 80);     // already short
+    assert(check(0x123450, 300) == 300);  // unknown caller
+    place("Land_HrlField_Stone_A_01", 3, 1, 0);
+    assert(check(0x9ceec, 300) == 100 && !slot_of((uintptr_t)entry, mono_ns(), 0));   // capped, no impostor type: no slot
+    place("Land_HrlField_Tree_A_01", 5, 1, 0);           assert(check(0x9ceec, 300) == 300);   // silhouette list
+    place("Land_LonLon_FieldProp_A_03", 5, 1, 0);        assert(check(0x9ceec, 300) == 300);
+    place("Land_HrlField_TreeDebris_A_01", 2, 1, 0);     assert(check(0x9ceec, 300) == 100);   // '-' word wins
+    place("Land_HrlField_Rock_A_01", 5, 5, 0);           assert(check(0x9ceec, 300) == 300);   // box x scale >= 20
+    place("Land_HrlField_Rock_A_01", 0, 1, 0);           assert(check(0x9ceec, 300) == 300);   // no box
+    place("Land_HrlField_Rock_A_01", 5, 1, 1);           assert(check(0x9ceec, 300) == 300);   // far actor
+    place("Obj_Pot_A_01", 1, 1, 0);                      assert(check(0x9ceec, 300) == 300);   // not static scenery
+    puts("t_oot_life: ok");
+    return 0;
+}

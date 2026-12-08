@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: MIT
+// The Legend of Zelda: Ocarina of Time (Switch 2), main v131072 (build ID e0f3ccfaf50065ae4ea01eb5aeb13b1a): LIFE_CAP, a shorter life radius for small static scenery.
+// bcdec/REA-LIFECONDITION-2026-12-08.md.
+//
+// Every placement radius check (actor create, delete, resource load, unload; 15 call sites, checker vtable main+0x4b26a68) gets its radius from RSDB/ActorInfo through
+// main+0x34d9b0, which scales it by the placement (mode at row+0x80, at most x10). That leaf function's one exit main+0x34da04 `orr x0,x8,x0,lsl #32` holds the scaled radius in w8,
+// the entry in x2, and the caller's return address in the guest x30 (the gate block pushed it: [regs[99] + 8], entry.S). The game then tests the distance as an XYZ sphere
+// (DistanceType EuclideanXYZ, table main+0x3ef0410, main+0x34d850) to observer 0 with r and to observers 1-5 with r + 40 m.
+// DM_OOT_LIFE_CAP=<m> (live; unset/0: off) caps that radius for small non-far scenery: create checks to m, delete to m + DeleteRadiusOffset, load to m + pad, unload to
+// m + pad + UnloadRadiusOffset, so the game's own order create < delete and load < unload stays. Capped are only entries whose
+//   - ActorName (row+0x8) starts with DM_OOT_LIFE_CAP_PREFIX (default "Land_": static scenery; Obj_/NPC/enemy logic actors untouched),
+//   - name matches no entry of DM_OOT_LIFE_CAP_KEEP_NAMES (comma list of substrings, a leading '-' excludes; default below: silhouettes),
+//   - model box (row ModelAabbMax - Min, largest edge x the placement scale) is in (0, DM_OOT_LIFE_CAP_SIZE) (default 20 m; no box: events, triggers, managers),
+//   - flags lack bit 17 (IsFarActor) and that have an ActorInfo row (none: radius -1, always present).
+// DM_OOT_LIFE_CAP_PAD (default 50), DM_OOT_LIFE_LOG=1 (a line every 10 s). Impostor types (DM_OOT_LIFE_IMPOSTOR, comma list of substrings, the index is the type) get a slot in
+// oot_life_slot[] (oot_life.h) at each create check LIFE_CAP turns down; the delete check marks it alive again.
+// shortcut: the caller table below is the 15 call sites of v131072; an unknown caller is left alone and counted.
+#include "hle.h"
+#include "dm.h"
+#include "oot_life.h"
+#include "wide_shape.h"
+#include <math.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+oot_life_slot_t oot_life_slot[OOT_LIFE_SLOTS];
+
+#define OOT_LIFE_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
+enum { E_POS = 0x18, E_SCALE = 0x48, E_PARAM = 0x58, P_FLAGS = 0xbc, P_ROW = 0xc8, FAR_BIT = 1u << 17,
+       R_NAME = 0x8, R_DEL_OFF = 0xa4, R_AABB_MAX = 0xbc, R_AABB_MIN = 0xc8, R_UNLOAD_OFF = 0xdc };
+enum { K_CREATE, K_DELETE, K_LOAD, K_UNLOAD, K_N };
+
+// return address (call site + 4) -> kind; B: callers of main+0x34d9b0 and the row fields each one reads before the call
+static const struct { uint32_t lr; uint8_t kind; } SITES[] = {
+    {0x9ceec, K_CREATE},  {0x1aac48, K_CREATE}, {0x34b560, K_CREATE}, {0x34b7d4, K_CREATE}, {0x2c2ef04, K_CREATE},
+    {0x9fa90, K_DELETE},  {0x9fcc4, K_DELETE},
+    {0x34c1b0, K_LOAD},   {0x34dba8, K_LOAD},   {0x34dbe8, K_LOAD},
+    {0x34d088, K_UNLOAD}, {0x34d3ac, K_UNLOAD}, {0x34e1e8, K_UNLOAD}, {0x2c2e5bc, K_UNLOAD}, {0x2c2ec4c, K_UNLOAD},
+};
+
+static _Atomic uint64_t g_cnt[K_N + 1], g_capped, g_full, g_next_ns, g_env_ns;
+static float g_cap, g_size = 20, g_pad = 50;
+static char g_prefix[32] = "Land_";
+static char g_names[512] = "Cliff,Mountain,Castle,Wall,Fence,Gate,Tower,OuterSet,Tree,Far,LonLon_FieldProp,-TreeDebris,-TreeRoot,-Farm";
+static char g_imp[512] = "GerudoValley_Rock_A,Kokiri_Rock_A,Kokiri_Rock_B,LakeHrl_Rock_B,HrlField_Rock_A,HrlField_Rock_C,HrlField_Rock_E,HrlField_Rock_F,"
+                         "Kakariko_Rock_A,SpikeRock_A,LakeHrl_HouseOutside_A,LonLon_Ruins_A";
+static _Atomic uint32_t g_gen = 1;   // bumps when a list changes, empties the cache
+static struct { _Atomic uint64_t row; _Atomic uint32_t gen_v; } g_memo[4096];   // row -> (impostor type + 1) << 1 | keep, for generation gen
+
+// keep_name: 1 when a word of the list is in n and no '-' word is; imp_type: the index of the first word in n, -1 none
+static int list_scan(const char *list, const char *n, int first) {
+    int hit = first ? -1 : 0;
+    for (int i = 0; *list; i++) {
+        const char *e = strchr(list, ','); size_t l = e ? (size_t)(e - list) : strlen(list);
+        int neg = *list == '-'; char w[64]; size_t wl = l - neg < sizeof w - 1 ? l - neg : sizeof w - 1;
+        memcpy(w, list + neg, wl); w[wl] = 0;
+        if (wl && strstr(n, w)) { if (first) return i; if (neg) return 0; hit = 1; }
+        if (!e) break;
+        list = e + 1;
+    }
+    return hit;
+}
+static uint32_t classify(uint64_t row) {   // bit 0 keep, bits 1+ impostor type + 1
+    size_t h = (size_t)((row >> 4) * 0x9e3779b97f4a7c15ull >> 52);
+    uint32_t gen = atomic_load_explicit(&g_gen, memory_order_relaxed), gv = atomic_load_explicit(&g_memo[h].gen_v, memory_order_relaxed);
+    if (atomic_load_explicit(&g_memo[h].row, memory_order_relaxed) == row && gv >> 16 == (gen & 0xffff)) return gv & 0xffff;
+    const char *n = *(const char *const *)(uintptr_t)(row + R_NAME);
+    uint32_t keep = !n || strncmp(n, g_prefix, strlen(g_prefix)) || list_scan(g_names, n, 0);
+    uint32_t v = keep | (keep ? 0 : (uint32_t)(list_scan(g_imp, n, 1) + 1) << 1);
+    atomic_store_explicit(&g_memo[h].row, row, memory_order_relaxed); atomic_store_explicit(&g_memo[h].gen_v, (gen & 0xffff) << 16 | v, memory_order_relaxed);
+    return v;
+}
+
+// slot of entry: open addressing; claim a free slot or one unseen for 2 s when add
+static oot_life_slot_t *slot_of(uint64_t entry, uint64_t now, int add) {
+    size_t h = (size_t)((entry >> 3) * 0x9e3779b97f4a7c15ull >> 53) & (OOT_LIFE_SLOTS - 1);
+    for (int i = 0; i < 32; i++) {
+        oot_life_slot_t *s = &oot_life_slot[(h + (size_t)i) & (OOT_LIFE_SLOTS - 1)];
+        uint64_t e = atomic_load_explicit(&s->entry, memory_order_acquire);
+        if (e == entry) return s;
+        if (!add) { if (!e) return NULL; continue; }
+        uint64_t seen = atomic_load_explicit(&s->created_ns, memory_order_relaxed), al = atomic_load_explicit(&s->alive_ns, memory_order_relaxed);
+        if (al > seen) seen = al;
+        if ((!e || now - seen > 2000000000ull) && atomic_compare_exchange_strong(&s->entry, &e, entry)) {
+            atomic_store_explicit(&s->alive_ns, 0, memory_order_relaxed);
+            return s;
+        }
+    }
+    if (add) atomic_fetch_add_explicit(&g_full, 1, memory_order_relaxed);
+    return NULL;
+}
+
+static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+static float env_f(const char *k, float def) { const char *e = getenv(k); char *end; double v = e && *e ? strtod(e, &end) : def; return e && *e && *end ? def : (float)v; }
+static float rdf(uint64_t a) { float f; memcpy(&f, (const void *)(uintptr_t)a, 4); return f; }
+static void env_list(const char *k, char *dst, size_t n) {   // shortcut: racy with a reader mid-list, only at a live switch
+    const char *v = getenv(k);
+    if (v && *v && strcmp(v, dst)) { strncpy(dst, v, n - 1); dst[n - 1] = 0; atomic_fetch_add(&g_gen, 1); }
+}
+
+static void oot_life_gate(uint64_t *r, int param) {
+    (void)param;
+    static int build_ok = -1;
+    if (build_ok < 0) build_ok = !strcmp(dm_main_build(), OOT_LIFE_BUILD);
+    if (!build_ok) return;
+    uint64_t now = mono_ns(), en = atomic_load_explicit(&g_env_ns, memory_order_relaxed);
+    if (now >= en && atomic_compare_exchange_strong(&g_env_ns, &en, now + 500000000ull)) {   // live, read twice a second
+        g_cap = env_f("DM_OOT_LIFE_CAP", 0);
+        g_pad = env_f("DM_OOT_LIFE_CAP_PAD", 50); g_size = env_f("DM_OOT_LIFE_CAP_SIZE", 20);
+        env_list("DM_OOT_LIFE_CAP_PREFIX", g_prefix, sizeof g_prefix);
+        env_list("DM_OOT_LIFE_CAP_KEEP_NAMES", g_names, sizeof g_names);
+        env_list("DM_OOT_LIFE_IMPOSTOR", g_imp, sizeof g_imp);
+        const char *lg = getenv("DM_OOT_LIFE_LOG"); uint64_t nx = atomic_load(&g_next_ns);
+        if (lg && lg[0] == '1' && now >= nx && atomic_compare_exchange_strong(&g_next_ns, &nx, now + 10000000000ull) && nx)
+            LOG("oot life: 10 s: checks create %llu delete %llu load %llu unload %llu, unknown caller %llu, capped %llu, slot table full %llu (cap %.0f m)",
+                (unsigned long long)atomic_exchange(&g_cnt[K_CREATE], 0), (unsigned long long)atomic_exchange(&g_cnt[K_DELETE], 0),
+                (unsigned long long)atomic_exchange(&g_cnt[K_LOAD], 0), (unsigned long long)atomic_exchange(&g_cnt[K_UNLOAD], 0),
+                (unsigned long long)atomic_exchange(&g_cnt[K_N], 0), (unsigned long long)atomic_exchange(&g_capped, 0),
+                (unsigned long long)atomic_exchange(&g_full, 0), g_cap);
+    }
+    if (!(g_cap > 0)) return;
+    uint64_t entry = r[2];
+    if (!entry || (entry & 7)) return;
+    uint64_t p = *(const uint64_t *)(uintptr_t)(entry + E_PARAM);
+    if (!p || (p & 7) || (*(const uint32_t *)(uintptr_t)(p + P_FLAGS) & FAR_BIT)) return;
+    uint64_t row = *(const uint64_t *)(uintptr_t)(p + P_ROW);
+    if (!row || (row & 3)) return;   // no ActorInfo row: the game keeps it always (radius -1), so do we
+    uint8_t *base = ws_main_base();
+    uint64_t lr = r[99] ? ((const uint64_t *)(uintptr_t)r[99])[1] : 0;   // the guest x30: 0x34d9b0 is a leaf, x30 is its caller's return address
+    int kind = K_N;
+    if (base && lr > (uint64_t)(uintptr_t)base)
+        for (size_t i = 0; i < sizeof SITES / sizeof *SITES; i++) if (SITES[i].lr == lr - (uint64_t)(uintptr_t)base) { kind = SITES[i].kind; break; }
+    atomic_fetch_add_explicit(&g_cnt[kind], 1, memory_order_relaxed);
+    if (kind == K_N) return;
+    uint32_t rb = (uint32_t)r[8]; float rad; memcpy(&rad, &rb, 4);
+    if (!(rad > 0)) return;   // negative: the game's "always present"; NaN left alone
+    uint32_t cls = classify(row);
+    if (cls & 1) return;
+    float ext = 0, sc = 0;
+    for (int a = 0; a < 3; a++) {
+        float e = rdf(row + R_AABB_MAX + 4 * a) - rdf(row + R_AABB_MIN + 4 * a), s = rdf(entry + E_SCALE + 4 * a);
+        if (e > ext) ext = e;
+        if (s > sc) sc = s;
+    }
+    if (!(sc > 0)) sc = 1;
+    if (!(ext * sc > 0) || ext * sc >= g_size) return;   // no model box (logic actor) or big (silhouette): keep
+    int imp = (int)(cls >> 1) - 1;
+    if (kind == K_DELETE && imp >= 0) {   // only alive actors get a delete check: the real model stands
+        oot_life_slot_t *s = slot_of(entry, now, 0);
+        if (s) atomic_store_explicit(&s->alive_ns, now, memory_order_release);
+    }
+    float cap = g_cap;
+    if (kind == K_DELETE) cap += rdf(row + R_DEL_OFF);
+    if (kind == K_LOAD) cap += g_pad;
+    if (kind == K_UNLOAD) cap += g_pad + rdf(row + R_UNLOAD_OFF);
+    if (!(rad > cap)) return;
+    if (kind == K_CREATE && imp >= 0) {   // B: entry+0x18 is the position the create checks test (caller main+0x96d58 passes x19+0x18)
+        oot_life_slot_t *s = slot_of(entry, now, 1);
+        if (s) {
+            memcpy(s->pos, (const void *)(uintptr_t)(entry + E_POS), 12);
+            s->rot_y = NAN; s->scale = sc; s->type = imp;
+            atomic_store_explicit(&s->created_ns, now, memory_order_release);
+        }
+    }
+    memcpy(&rb, &cap, 4);
+    r[8] = (r[8] & 0xffffffff00000000ull) | rb;   // x8's upper word is 0 here (fmov w8,s0); the orr puts the distance type from x0 on top
+    atomic_fetch_add_explicit(&g_capped, 1, memory_order_relaxed);
+}
+
+__attribute__((constructor)) static void oot_life_attach(void) { gate_obs_set(OBS_OOT_LIFE, oot_life_gate); }

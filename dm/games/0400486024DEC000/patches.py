@@ -387,3 +387,10 @@ OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
     (0x9ceec, _OOT_FAR | 22 << 8, '1e270000', 'actor create check A, after the placement scale (fmov s0,w0; w0 the display radius); x22 the entry'),
     (0x1aac48, _OOT_FAR | 21 << 8, '79413aa8', 'actor create check B, after the placement scale (ldrh w8,[x21,#0x9c]; w0 the display radius); x21 the entry'),
     (0x9fa90, _OOT_FAR | 21 << 8, '79413ab9', 'actor delete check, after the placement scale (ldrh w25,[x21,#0x9c]; w0 display radius + DeleteRadiusOffset); x21 the entry')])
+
+# v131072 main: LIFE_CAP, a shorter life radius for small static scenery (DM_OOT_LIFE_CAP=<m>, live; dm/host/android/oot_life.c, MIT). All 15 placement radius checks (create,
+# delete, load, unload) take their RSDB/ActorInfo radius through main+0x34d9b0 (scaled by the placement); its one exit main+0x34da04 holds it in w8, x2 the entry, x30 the caller.
+# main+0x34d9b0 is a leaf, nothing branches to 0x34da04. REA 08.12. (bcdec/REA-LIFECONDITION-2026-12-08.md)
+_OOT_LIFE = 61   # OBS_OOT_LIFE in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
+    (0x34da04, _OOT_LIFE, 'aa008100', 'placement radius exit of main+0x34d9b0 (orr x0,x8,x0,lsl #32; w8 the scaled radius, x2 the entry, the guest x30 the caller)'))
