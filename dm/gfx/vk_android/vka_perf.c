@@ -405,8 +405,10 @@ void vka_tex_new_stats(uint64_t *n, uint64_t *ns);   // vka_tex.c: new images an
 // took it). The line is printed 8 frames later (mtl_gpu_extra), by when the answer is in; the presenting thread never scans /proc itself. Names are /proc's comm: the guest
 // threads carry "<handle> <guest name>" (hle_thread.c), the replay's "vk-…". A loading hitch whose own thread is idle then says who ran: the game's loader, a vk- thread, nobody
 enum { TS_MAX = 192, TS_RING = 16, TS_REQ = 16 };
-typedef struct { uint64_t t; int n; struct { int tid; uint64_t ns; } e[TS_MAX]; } tsnap;
+typedef struct { uint64_t t; int n; struct { int tid; int cpu; uint64_t ns; } e[TS_MAX]; } tsnap;   // (cpu: the core it last ran on, DM_VK_CPU_LOG only, else -1)
 static void adpf_guests(const tsnap *base, const tsnap *now);   // the game's busy threads into the ADPF session (above)
+static int cpu_log_on(void) { return VKA_ENV("DM_VK_CPU_LOG", 0) > 0; }
+static void cpu_map(const tsnap *prev, const tsnap *now);   // DM_VK_CPU_LOG (below)
 static tsnap g_ts[TS_RING]; static unsigned g_tsn;
 static struct { uint64_t f, since; int state; char s[220]; } g_tsq[TS_REQ];   // state 1 = asked, 2 = answered (under g_tsmu)
 static pthread_mutex_t g_tsmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_tscv = PTHREAD_COND_INITIALIZER;
@@ -415,6 +417,7 @@ static int ts_read(tsnap *s) {
     DIR *d = opendir("/proc/self/task"); if (!d) return 0;
     static long hz; if (!hz) { hz = sysconf(_SC_CLK_TCK); if (hz <= 0) hz = 100; }
     struct dirent *de; s->n = 0; s->t = ts_now(); char path[64], b[512];
+    int want_cpu = cpu_log_on();
     while ((de = readdir(d)) && s->n < TS_MAX) {
         int tid = atoi(de->d_name); if (tid <= 0) continue;
         uint64_t ns = 0; int ok = 0;
@@ -429,7 +432,16 @@ static int ts_read(tsnap *s) {
                 if (q && sscanf(q + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu", &ut, &st) == 2) { ns = (ut + st) * (1000000000ull / (uint64_t)hz); ok = 1; }
             }
         }
-        if (ok) { s->e[s->n].tid = tid; s->e[s->n].ns = ns; s->n++; }
+        int cpu = -1;
+        if (ok && want_cpu) {   // stat's field 39, the core it last ran on (the 37th after the ')' that ends comm)
+            snprintf(path, sizeof path, "/proc/self/task/%d/stat", tid);
+            if ((f = fopen(path, "re"))) {
+                size_t k = fread(b, 1, sizeof b - 1, f); fclose(f); b[k] = 0;
+                char *q = strrchr(b, ')'); int fld = 2;
+                for (; q && *q; q++) if (*q == ' ' && ++fld == 39) { cpu = atoi(q + 1); break; }
+            }
+        }
+        if (ok) { s->e[s->n].tid = tid; s->e[s->n].cpu = cpu; s->e[s->n].ns = ns; s->n++; }
     }
     closedir(d);
     return s->n;
@@ -474,6 +486,7 @@ static void *ts_main(void *a) {
             if (got && ok) { pthread_mutex_unlock(&g_tsmu); ts_busiest(base, tmp, b, sizeof b); pthread_mutex_lock(&g_tsmu); }
             if (g_tsq[q].f == fq && g_tsq[q].state == 1) { memcpy(g_tsq[q].s, b, sizeof b); g_tsq[q].state = 2; }   // (else a newer frame took the slot meanwhile: asked again)
         }
+        if (ok && g_tsn && cpu_log_on()) { const tsnap *pv = &g_ts[(g_tsn - 1) % TS_RING]; pthread_mutex_unlock(&g_tsmu); cpu_map(pv, tmp); pthread_mutex_lock(&g_tsmu); }
         if (ok) { g_ts[g_tsn++ % TS_RING] = *tmp; next = ts_now() + (uint64_t)ts_period_ms() * 1000000ull;
                   if (g_tsn > 8 && g_tsn % 8 == 0) { *base = g_ts[(g_tsn - 9) % TS_RING]; pthread_mutex_unlock(&g_tsmu); adpf_guests(base, tmp); pthread_mutex_lock(&g_tsmu); } }
     }
@@ -528,6 +541,49 @@ static void guest_uclamp(const tsnap *base, const tsnap *now) {
         g_uc_tid[g_uc_n++] = t;
         VLOG("guest threads: '%s' (%.0f %% of the last %.1f s) util clamp minimum %d, outside the ADPF session (DM_VK_GUEST_UCLAMP)", nm, 100.0 * d / win, win / 1e9, v);
     }
+}
+// DM_VK_CPU_LOG=1 (live, default 0; Ocarina CPU map 2026-12-09): every 5 s one silent line of where the process's CPU time went, from the sampler's readings above (every
+// DM_LONGFRAME_THREADS ms) and nothing on the game's threads: the 10 threads that ran most (ms a second, and the share on the little cores), the vk-submit thread among them
+// (the driver's vkQueueSubmit, 18 ms a frame of wall time in Ocarina: is it on a core or waiting?), and each core's ms a second split into ours (vk-*), the game's main
+// thread (0x1001), the game's other threads (0x…) and the rest. A thread's time between two readings is put on the core it was on at the second one (an estimate of
+// the scheduler's placement, good over 20 readings). "little" = cores below 75 % of the top clock, as nxlaunch.c's placement keeps the game and vk- threads off them
+enum { CM_T = 192 };
+static void cpu_map(const tsnap *prev, const tsnap *now) {
+    static struct { int tid, cls; uint64_t ns, little; } th[CM_T]; static int nth; static double core[8][4]; static uint64_t t0; static int little = -1, nlittle;
+    if (little < 0) {   // the little cores' mask, from cpuinfo_max_freq as nxlaunch.c reads it
+        long k[8] = {0}, top = 0; little = 0;
+        for (int c = 0; c < 8; c++) { char p[96]; snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", c); FILE *f = fopen(p, "re"); if (f) { if (fscanf(f, "%ld", &k[c]) != 1) k[c] = 0; fclose(f); } if (k[c] > top) top = k[c]; }
+        for (int c = 0; c < 8; c++) if (k[c] > 0 && k[c] * 4 < top * 3) { little |= 1 << c; nlittle++; }
+    }
+    if (!t0) t0 = prev->t;
+    for (int i = 0; i < now->n; i++) {
+        uint64_t pv = 0; int seen = 0; for (int j = 0; j < prev->n; j++) if (prev->e[j].tid == now->e[i].tid) { pv = prev->e[j].ns; seen = 1; break; }
+        if (!seen || now->e[i].ns <= pv) continue;
+        uint64_t d = now->e[i].ns - pv; int c = now->e[i].cpu, tid = now->e[i].tid;
+        int k = 0; while (k < nth && th[k].tid != tid) k++;
+        if (k == nth) {   // a thread new to this window: its class from its name, read once
+            if (nth == CM_T) continue;
+            char p[64], nm[32] = ""; snprintf(p, sizeof p, "/proc/self/task/%d/comm", tid); FILE *f = fopen(p, "re"); if (f) { if (fgets(nm, sizeof nm, f)) nm[strcspn(nm, "\n")] = 0; fclose(f); }
+            th[nth].tid = tid; th[nth].cls = !strncmp(nm, "vk-", 3) ? 0 : !strncmp(nm, "0x1001", 6) ? 1 : !strncmp(nm, "0x", 2) ? 2 : 3; th[nth].ns = th[nth].little = 0; nth++;
+        }
+        th[k].ns += d; if (c >= 0 && c < 8 && (little >> c & 1)) th[k].little += d;
+        if (c >= 0 && c < 8) core[c][th[k].cls] += (double)d;
+    }
+    double s = (now->t - t0) / 1e9;
+    if (s < 5.0) return;
+    char b[1400]; size_t o = (size_t)snprintf(b, sizeof b, "cpu map over %.1f s (DM_VK_CPU_LOG), ms a second; busiest threads:", s);
+    for (int r = 0; r < 10 && o < sizeof b; r++) {   // the 10 busiest, each taken out once named
+        int m = -1; for (int k = 0; k < nth; k++) if (th[k].ns && (m < 0 || th[k].ns > th[m].ns)) m = k;
+        if (m < 0) break;
+        char p[64], nm[32] = "?"; snprintf(p, sizeof p, "/proc/self/task/%d/comm", th[m].tid); FILE *f = fopen(p, "re"); if (f) { if (fgets(nm, sizeof nm, f)) nm[strcspn(nm, "\n")] = 0; fclose(f); }
+        o += (size_t)snprintf(b + o, sizeof b - o, "%s '%s' %.0f (little %.0f %%)", r ? "," : "", nm, th[m].ns / 1e6 / s, 100.0 * th[m].little / th[m].ns);
+        th[m].ns = 0;
+    }
+    if (o < sizeof b) o += (size_t)snprintf(b + o, sizeof b - o, "; cores (ours / game main / game other / rest)%s:", nlittle ? ", little marked *" : "");
+    for (int c = 0; c < 8 && o < sizeof b; c++)
+        o += (size_t)snprintf(b + o, sizeof b - o, " %d%s %.0f/%.0f/%.0f/%.0f", c, little >> c & 1 ? "*" : "", core[c][0] / 1e6 / s, core[c][1] / 1e6 / s, core[c][2] / 1e6 / s, core[c][3] / 1e6 / s);
+    VLOG("%s", b);
+    nth = 0; memset(core, 0, sizeof core); t0 = now->t;
 }
 static void adpf_guests(const tsnap *base, const tsnap *now) {
     guest_uclamp(base, now);
