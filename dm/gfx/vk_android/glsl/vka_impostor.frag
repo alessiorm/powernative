@@ -1,6 +1,6 @@
 #version 450
-// DM_OOT_IMPOSTOR (vka_impostor.h): no discard and no blending. The card's outline and the fade go through alpha-to-coverage (one sample: the sample is kept at alpha
-// >= 0.5), so PowerVR's hidden surface removal stays on for the opaque texels. Light: the depth fog's horizon average (texel 0) as the light level and its sun direction
+// DM_OOT_IMPOSTOR (vka_impostor.h): no discard and no blending. The shader dithers coverage x fade itself (4x4 pattern, alpha out 0 or 1); alpha-to-coverage at one
+// sample then only drops the 0 pixels, so PowerVR's hidden surface removal stays on for the opaque texels. Light: the depth fog's horizon average (texel 0) as the light level and its sun direction
 // (texel 2, its confidence in w) on the baked normal; the haze is drawn after and lies over the card by its depth.
 #extension GL_GOOGLE_include_directive : require
 precision mediump float;
@@ -26,6 +26,6 @@ void main() {
     // ordered dither of the fade (4x4), so cards come in over the band without blending
     ivec2 g = ivec2(gl_FragCoord.xy) & 3;
     float th = (float((g.x ^ g.y) * 4 + g.y) + 0.5) / 16.0;   // (a cheap 4x4 pattern: XOR-Bayer)
-    float cov = step(0.5, a.a) * step(th, v_lay.w);
+    float cov = step(th, a.a * v_lay.w);   // the baked coverage (thin branches < 1) and the fade dithered by the same pattern
     o = vec4(a.rgb * light, cov);
 }

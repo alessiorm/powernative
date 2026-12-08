@@ -1,5 +1,5 @@
 // DM_OOT_IMPOSTOR=1 (live, default 0; Ocarina of Time only): cards for the rocks DM_OOT_LIFE_CAP takes away beyond its distance (bcdec/IMPOSTOR-RING-2026-12-08.md).
-// The atlas and the placements come from one file, made on the PC from the game's own models and the Hyrule Field placement (bcdec/assetpipe/impostor_bake.py):
+// The atlas and the placements come from one file, made on the PC from the game's own models and the Hyrule Field placement (bcdec/assetpipe/impostor_bake.py; rocks and the bare trees of the adult field):
 // DM_OOT_IMPOSTOR_FILE (default /sdcard/Android/data/dev.nxnative.android/files/impostor/oot_impostor.atl), read once. No game hook: the rocks are static, so each frame
 // the placements between DM_OOT_LIFE_CAP - fade/2 and DM_OOT_IMPOSTOR_FAR (horizontal distance to the camera) in front of the camera go to one instanced draw.
 // Drawn in grass c's place (vka_draw.c, the depth fog hook): its own LOAD/STORE pass on the scene's colour (R11G11B10F) and depth, before the haze, which then lies over the
@@ -10,7 +10,7 @@
 #pragma once
 #include <stdio.h>
 #include "vka_impostor_spv.h"
-typedef struct { float x, y, z, yaw, sc, cy, ext; uint32_t t; } impo_inst;
+typedef struct { float x, y, z, yaw, sc, cy, ext; uint32_t t; float rmax; } impo_inst;   // rmax: the game's own display radius x scale (beyond it the game hides the object too)
 static struct {
     int tried, ok, up; VkPipeline pipe; VkPipelineLayout lay; VkDescriptorSetLayout dsl; VkSampler smp, nsmp;
     VkImage img; VkDeviceMemory mem; VkImageView view;
@@ -20,22 +20,22 @@ static struct {
 static int vka_impostor_on(void) {
     return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_OOT_IMPOSTOR", 0) == 1;
 }
-static int impo_load(void) {   // the file: 'DMIA', version 2, types, views, size; per type a name and 5 floats; views A then B (RGBA8); placements
+static int impo_load(void) {   // the file: 'DMIA', version 3, types, views, size; per type a name and 5 floats; views A then B (RGBA8); placements
     const char *path = getenv("DM_OOT_IMPOSTOR_FILE");
     if (!path || !*path) path = "/sdcard/Android/data/dev.nxnative.android/files/impostor/oot_impostor.atl";
     FILE *f = fopen(path, "rb");
     if (!f) { VRED("oot impostor: %s cannot be read: off", path); return 0; }
-    uint32_t h[5] = {0}; int ok = fread(h, 4, 5, f) == 5 && h[0] == 0x41494d44u && h[1] == 2 && h[2] && h[2] <= 64 && h[3] && h[3] <= 64 && h[4] && h[4] <= 128;
+    uint32_t h[5] = {0}; int ok = fread(h, 4, 5, f) == 5 && h[0] == 0x41494d44u && h[1] == 3 && h[2] && h[2] <= 64 && h[3] && h[3] <= 64 && h[4] && h[4] <= 128;
     if (ok) {
         g_impo.ntypes = h[2]; g_impo.views = h[3]; g_impo.size = h[4];
         size_t np = (size_t)2 * h[2] * h[3] * h[4] * h[4] * 4;
         g_impo.pix = malloc(np);
         ok = g_impo.pix && fseek(f, (long)h[2] * (48 + 20), SEEK_CUR) == 0 && fread(g_impo.pix, 1, np, f) == np && fread(&g_impo.ninst, 4, 1, f) == 1 && g_impo.ninst && g_impo.ninst <= 65536;
         if (ok) { g_impo.inst = malloc(sizeof(impo_inst) * g_impo.ninst); ok = g_impo.inst && fread(g_impo.inst, sizeof(impo_inst), g_impo.ninst, f) == g_impo.ninst; }
-        for (uint32_t i = 0; ok && i < g_impo.ninst; i++) ok = g_impo.inst[i].t < g_impo.ntypes && g_impo.inst[i].ext > 0 && g_impo.inst[i].ext < 200;
+        for (uint32_t i = 0; ok && i < g_impo.ninst; i++) ok = g_impo.inst[i].t < g_impo.ntypes && g_impo.inst[i].ext > 0 && g_impo.inst[i].ext < 200 && g_impo.inst[i].rmax > 0;
     }
     fclose(f);
-    if (!ok) { VRED("oot impostor: %s is not an atlas of version 2 (or is cut): off", path); free(g_impo.pix); free(g_impo.inst); g_impo.pix = NULL; g_impo.inst = NULL; return 0; }
+    if (!ok) { VRED("oot impostor: %s is not an atlas of version 3 (or is cut): off", path); free(g_impo.pix); free(g_impo.inst); g_impo.pix = NULL; g_impo.inst = NULL; return 0; }
     return 1;
 }
 static int vka_impostor_init(void) {
@@ -43,6 +43,7 @@ static int vka_impostor_init(void) {
     g_impo.tried = 1;
     if (!V.push_desc) { VRED("oot impostor: push descriptors not supported: off"); return 0; }
     if (!impo_load()) return 0;
+    if (2 * g_impo.ntypes * g_impo.views > V.props.limits.maxImageArrayLayers) { VRED("oot impostor: %u layers > the device's %u: off", 2 * g_impo.ntypes * g_impo.views, V.props.limits.maxImageArrayLayers); return 0; }
     VkDescriptorSetLayoutBinding b[3] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
                                          {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
                                          {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, NULL}};
@@ -143,7 +144,7 @@ static void vka_impostor_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     for (uint32_t i = 0; i < g_impo.ninst; i++) {
         const impo_inst *q = &g_impo.inst[i];
         float dx = q->x - P[0], dz = q->z - P[2], dy = q->y + q->cy - P[1], dh = sqrtf(dx * dx + dz * dz);
-        if (dh < lo || dh > lim || dx * F[0] + dy * F[1] + dz * F[2] < -q->ext) continue;
+        if (dh < lo || dh > lim || dh > q->rmax || dx * F[0] + dy * F[1] + dz * F[2] < -q->ext) continue;
         float *w = o + 8 * nc++;
         w[0] = q->x; w[1] = q->y; w[2] = q->z; w[3] = q->yaw; w[4] = q->sc; w[5] = q->cy; w[6] = q->ext; w[7] = (float)q->t;
     }
