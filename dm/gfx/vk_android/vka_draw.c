@@ -1941,8 +1941,10 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
     R.full_w = w; R.full_h = h; R.area_cut = 0;
     uint32_t aw = w, ah = h;
     // Passes on very large targets (>= 16M pixels: Splatoon Raiders' 6400x6400 ink map) that load the attachments (no pending clears) and draw inside a scissor covering at most
-    // half the target area bound their renderArea to the scissor's far corner (DM_VK_RP_AREA, default 1); a later draw or clear outside that area ends the pass
-    if (VKA_ENV("DM_VK_RP_AREA", 1) && (uint64_t)w * h >= (16ull << 20) && !(g_miss_n >= 2 && has_rt && rt_same(rt, 1, &g_miss_rt, 1)) && !PC.n && has_sc && !d->rast_discard) {
+    // half the target area bound their renderArea to the scissor's far corner (DM_VK_RP_AREA, default 1); a later draw or clear outside that area ends the pass.
+    // DM_VK_RP_AREA_MPX=<n> (live, default 16): that size floor in millions of pixels (2^20). 3 takes Ocarina of Time's 2560x1440 window texture, whose UI and copy draw
+    // into the 1280x720 crop (handheld scale 2): the pass then loads and stores a quarter of it (0.87 ms for 181 draws at every draw distance, 08.12., GPUPROF)
+    if (VKA_ENV("DM_VK_RP_AREA", 1) && (uint64_t)w * h >= ((uint64_t)VKA_ENV("DM_VK_RP_AREA_MPX", 16) << 20) && !(g_miss_n >= 2 && has_rt && rt_same(rt, 1, &g_miss_rt, 1)) && !PC.n && has_sc && !d->rast_discard) {
         int64_t x0 = sc->x < 0 ? 0 : sc->x, y0 = sc->y < 0 ? 0 : sc->y, x1 = (int64_t)sc->x + sc->w, y1 = (int64_t)sc->y + sc->h;
         if (x1 > w) x1 = w; if (y1 > h) y1 = h;
         if (x1 > x0 && y1 > y0 && (uint64_t)x1 * y1 * 2 <= (uint64_t)w * h && ((uint32_t)x1 < w || (uint32_t)y1 < h)) {
@@ -4272,6 +4274,7 @@ static int ss_slot(uint64_t vs, uint64_t fs, uint64_t gs) {
     return -1;
 }
 static void ss_tick(void) { if (!g_ss_t0) g_ss_t0 = ss_now(); if (!(++g_ss_tick & 4095) && ss_now() - g_ss_t0 > 2000000000ull) ss_dump(); }
+static int g_ndsr_seen;   // (ndsr_bypass below: 1 once the NDSR bypass ran; read by DM_VK_SMAA_SKIP)
 static int skip_fs(uint64_t fs) {
     static uint32_t gen = ~0u; static uint64_t keys[8]; static int nk;
     uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
@@ -4760,6 +4763,10 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     }
     // DM_VK_DRAW_SKIP_KEY=<pixel shader key>,... (diagnostic, live): the draws of those pixel shaders are not drawn (their pass still opens and clears), to see a pass's share
     // of the picture. Live because a restart cannot reach every place: Ocarina of Time loads a child's field save in Link's house
+    // DM_VK_SMAA_SKIP=1 (live, default 0): Ocarina of Time's SMAA edge (0b35a945d761a4c7) and blend-weight (e9e73df1d5aad999) draws (agl_ndsr.pck, SMAA_For_NDSR) are
+    // not drawn once the NDSR bypass runs: only the network's input step reads their weights, and its dispatches are skipped (ndsr_key), so the picture is the same.
+    // Before the first bypass (title, other games) they draw. The neighbourhood blend (40187744..., the game's own SMAA path, filter_aa) is not touched
+    if (g_ndsr_seen && sh[1] && (sh[1]->key == 0x0b35a945d761a4c7ull || sh[1]->key == 0xe9e73df1d5aad999ull) && VKA_ENV("DM_VK_SMAA_SKIP", 0)) { g_skipped++; return; }
     { const char *sk = VKA_GETENV("DM_VK_DRAW_SKIP_KEY");
       if (sk && sk[0] && sh[1]) { char hex[17]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)sh[1]->key); if (strstr(sk, hex)) { g_skipped++; return; } } }
     if (pe_skip(rt, has_rt, sh[1] ? sh[1]->key : 0)) { g_skipped++; return; }   // DM_VK_PASS_EVERY_KEY (above the classic render passes)
