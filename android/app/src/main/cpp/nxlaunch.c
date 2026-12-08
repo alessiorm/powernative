@@ -649,7 +649,7 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, 
             guest_bg = mid;
         }
         ready = 1;
-        fprintf(stderr, "[nxlaunch] thread placement: vk-enc on %d core(s) (top %ld MHz), vk-replay on %d, critical guest on %d, bg guest on %d%s\n",
+        fprintf(stderr, "[nxlaunch] thread placement: vk-enc + vk-submit on %d core(s) (top %ld MHz), vk-replay on %d, critical guest on %d, bg guest on %d%s\n",
                 CPU_COUNT(&fast), top / 1000, CPU_COUNT(&replay_core), CPU_COUNT(&guest_hi), CPU_COUNT(&guest_bg),
                 (has_slow && CPU_COUNT(&fast_all) > 0) ? " (all >=75% cores, excluding little)" : "");
     }
@@ -665,7 +665,8 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_pinThreads(JNIEnv *env, 
         FILE *f = fopen(path, "r"); if (!f) continue;
         if (!fgets(name, sizeof name, f)) name[0] = 0; fclose(f);
         name[strcspn(name, "\n")] = 0;
-        int g = !strcmp(name, "vk-replay") ? 1 : !strcmp(name, "vk-enc") ? 2 :
+        // vk-submit (DM_VK_SUBMIT_THREAD: vkQueueSubmit, ~10-18 ms a frame of driver time, bcdec/CPU-KARTE-2026-12-09.md) goes where vk-enc goes, off the little cores
+        int g = !strcmp(name, "vk-replay") ? 1 : !strcmp(name, "vk-enc") || !strcmp(name, "vk-submit") ? 2 :
                 (!strncmp(name, "0x1001", 6) || !strncmp(name, "0x1004", 6) || !strncmp(name, "NVN queue", 9)) ? 3 :
                 !strncmp(name, "0x", 2) ? 4 : 0;
         if (!g) continue;   // not a placed thread; looked at again next time (a thread may be renamed after it starts)
