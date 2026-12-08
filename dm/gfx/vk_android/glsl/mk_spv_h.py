@@ -36,6 +36,7 @@ grass = ['// SPIR-V of the instanced grass (vka_grass.h, DM_OOT_GRASS): vka_gras
          '// and glsl/vka_grass.frag (glslc -O --target-env=vulkan1.1, spirv-val clean). Edit the GLSL, not this file.',
          '#pragma once', '#include <stdint.h>'] + arr('vka_grass_vert_spv', spv_words('vka_grass.vert')) + arr('vka_grass_frag_spv', spv_words('vka_grass.frag'))
 grass += arr('vka_grass_scr_vert_spv', spv_words('vka_grass_scr.vert')) + arr('vka_grass_scr_frag_spv', spv_words('vka_grass_scr.frag'))
+grass += arr('vka_grass_b_comp_spv', spv_words('vka_grass_b.comp')) + arr('vka_grass_b_vert_spv', spv_words('vka_grass_b.vert')) + arr('vka_grass_b_frag_spv', spv_words('vka_grass_b.frag'))   # DM_VK_GRASS_B
 open(os.path.join(here, '..', 'vka_grass_spv.h'), 'w', newline=NL).write(NL.join(grass) + NL)
 
 # The old depth fog: only its fragment shader's array (its source stands in the header's comment too, and as vka_depthfog.frag here)
