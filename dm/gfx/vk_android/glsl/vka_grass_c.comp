@@ -11,10 +11,9 @@ layout(local_size_x = 64) in;
 layout(set = 0, binding = 0) uniform sampler2D depth;   // the scene's depth (D32)
 layout(set = 0, binding = 1) uniform sampler2D scene;   // the scene's colour (R11G11B10F), lit and shadowed by the game
 layout(set = 0, binding = 4, std430) buffer Cmd { uint c[32]; } cmd;
-// the cells' memory across frames (fine grid [0, 9216), outer [9216, 18432), slot = world cell mod 96): the last tuft a cell had, its cell and when (bits of prm.w).
-// Keeps a tuft behind the fairy, Link or a post (the search finds them, not the ground) and over a frame's doubtful search; the green test has hysteresis.
-struct Mem { Tuft t; ivec4 key; };   // key: world cell xy, z time (float bits), w 1 = written; m[18432].t.pos_h.xyz: the smoothed white balance
-layout(set = 0, binding = 5, std430) buffer Mems { Mem m[]; } mem;   // near, far, outer {verts, count, 0, 0}; why cells end c[12..18], best green c[19]
+// the cells' memory (Mems, vka_grass_c.glsl): keeps a tuft behind the fairy, Link or a post (the search finds them, not the ground) and over a frame's doubtful search;
+// the green test has hysteresis. In the compute p.ctr.z = 1: binding 6 is the depth fog's average (the sun in texel 2)
+layout(set = 0, binding = 6) uniform sampler2D favg;   // near, far, outer {verts, count, 0, 0}; why cells end c[12..18], best green c[19]
 const uint R_RANGE = 0u, R_VIEW = 1u, R_CROSS = 2u, R_EDGE = 3u, R_NORMAL = 4u, R_GREEN = 5u, R_SHORT = 6u, R_TUFT = 7u;
 const uint GC_N = 96u, GC_CELLS = 9216u, GC_NEAR = 2048u;
 const vec3 LUM = vec3(0.2126, 0.7152, 0.0722);
@@ -120,6 +119,12 @@ uint cell(uint id) {
     vec3 gx = world_at(gu + vec2(px.x, 0.0), o1), gy = world_at(gu + vec2(0.0, px.y), o2);
     vec3 nrm = normalize(cross(gy - g, gx - g));
     if (o1 < 0.5 || o2 < 0.5 || abs(nrm.y) < 0.75) return miss(R_NORMAL, known, mi, ht, h, dist, outer);
+    // a figure's top, not ground (acceptance v5: a tuft on Link's head between the ears; Epona, NPCs, fences, rocks): the search meets the first thing in front of the cell
+    // from above, which is a figure's upper edge. Just above it on screen lies the ground far behind; on ground the point above is barely farther (a texel's footprint).
+    // (A crest against the sky is ground: sky above passes.) Counted as an edge, the remembered tuft (the ground under the figure) stays.
+    float oa;
+    vec3 ga = world_at(gu - vec2(0.0, 2.0 * px.y), oa);
+    if (oa > 0.5 && dot(ga.xz - g.xz, dir) > 0.5 + 6.0 * foot) return miss(R_EDGE, known, mi, ht, h, dist, outer);
     vec2 cp = 0.75 * px;   // 4 taps: one odd texel (a flower, a highlight) does not decide
     vec3 c0 = textureLod(scene, gu, 0.0).rgb;
     vec3 c = 0.25 * (textureLod(scene, gu + vec2(cp.x, cp.y), 0.0).rgb + textureLod(scene, gu + vec2(-cp.x, cp.y), 0.0).rgb +
@@ -160,7 +165,11 @@ void main() {   // the reasons summed in the workgroup first: 8 + 1 global atomi
             vec3 m = vec3(0.0); for (int i = 0; i < 64; i++) m += wa[i]; m = max(m / 64.0, vec3(1e-4));
             if (w.key.w == 1) m = mix(w.t.pos_h.xyz, m, 0.08);
             wa[0] = m;
-            if (gl_WorkGroupID.x == 0u && p.ex.x < 0.5) { mem.m[2u * GC_CELLS].t.pos_h.xyz = m; mem.m[2u * GC_CELLS].key.w = 1; }
+            if (gl_WorkGroupID.x == 0u && p.ex.x < 0.5) {
+                mem.m[2u * GC_CELLS].t.pos_h.xyz = m; mem.m[2u * GC_CELLS].key.w = 1;
+                vec4 sun = p.ctr.z > 0.5 ? texelFetch(favg, ivec2(2, 0), 0) : vec4(0.0);   // (a < 0: never seen; the fog's own threshold 0.35 once sure)
+                mem.m[2u * GC_CELLS].t.col_seed = sun.a > 0.3 && dot(sun.xyz, sun.xyz) > 0.5 ? vec4(normalize(sun.xyz), min(sun.a, 1.0)) : vec4(0.0);
+            }
         } else wa[0] = max(w.t.pos_h.xyz, vec3(1e-4));
     }
     barrier();

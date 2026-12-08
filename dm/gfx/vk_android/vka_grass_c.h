@@ -10,7 +10,7 @@
 // Log every 600 frames: "oot grass c: <blades> a frame (tufts near, far) ... cells a frame ending: ..." as b's line.
 // Live, in percent unless said: DM_VK_GRASS_C_REACH=<m> (default 45, < 24 no outer ring), _FOOT (the foot's brightness, 25), _LEAN (rosette, 90), _BUSH (share of
 // bush tufts, 2), _SAT (the stylised colour's share against the ground's, 80).
-// DM_VK_GRASS_C_FAR=<2..5> (live, default 5): far blades a tuft, 3 saves ~40 % of the far vertices.
+// DM_VK_GRASS_C_FAR=<2..7> (live, default 7 since v6: a closed cover): far blades a tuft, 5 saves ~30 % of the far vertices (below 7 a small step at 8 m).
 // DM_VK_GRASS_C_GREEN=<-100..100> (live, default -15): the white-balanced score g'/r' - 1 in percent a cell needs. DM_VK_GRASS_C_TIME=1: GPU timestamps (disturb the tiler).
 #pragma once
 #define GC_CELLS 9216u
@@ -45,12 +45,13 @@ static int vka_grass_c_init(void) {
     g_gc.tried = 1;
     if (!V.push_desc) { VRED("oot grass c: push descriptors not supported: off"); return 0; }
     VkShaderStageFlags all = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
-    VkDescriptorSetLayoutBinding b[5] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+    VkDescriptorSetLayoutBinding b[6] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
                                          {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
                                          {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, all, NULL},
                                          {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
-                                         {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
-    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 5, .pBindings = b};
+                                         {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, all, NULL},
+                                         {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};   // the depth fog's average: the sun (texel 2)
+    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 6, .pBindings = b};
     VkPushConstantRange pc = {all, 0, 32 * sizeof(float)};
     VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                               .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxLod = 0.0f};
@@ -112,7 +113,7 @@ static int vka_grass_c_init(void) {
     return g_gc.ok = 1;
 }
 static float gc_pct(const char *k, double def, double lo, double hi) { double v = VKA_ENVF(k, def); return (float)(v < lo ? lo : v > hi ? hi : v) / 100.0f; }   // live, in percent
-static int gc_far(void) { int v = VKA_ENV("DM_VK_GRASS_C_FAR", 5); return v < 2 ? 2 : v > 5 ? 5 : v; }   // far blades a tuft (live, 2..5, default 5)
+static int gc_far(void) { int v = VKA_ENV("DM_VK_GRASS_C_FAR", 7); return v < 2 ? 2 : v > 7 ? 7 : v; }   // far blades a tuft (live, 2..7, default 7)
 static float gc_green(void) { double v = VKA_ENVF("DM_VK_GRASS_C_GREEN", -15.0); return (float)(v < -100 ? -100 : v > 100 ? 100 : v) / 100.0f; }
 static void vka_grass_c_log(uint64_t vf) {
     uint32_t s = (uint32_t)(vf & 7);
@@ -169,7 +170,7 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     VkDeviceSize al = V.sb_align ? V.sb_align : 16, tsz = (VkDeviceSize)(GC_NEAR + 2 * GC_CELLS) * GC_TUFT;
     if (!vka_scratch(tsz, al, &ts) || !vka_scratch(128, al, &cs)) return;
     int nfar = gc_far();
-    uint32_t c0[32] = {12 * 9 - 2, 0, 0, 0, (uint32_t)nfar * 9 - 2, 0, 0, 0, 8 * 9 - 2, 0, 0, 0};
+    uint32_t c0[32] = {16 * 9 - 2, 0, 0, 0, (uint32_t)nfar * 9 - 2, 0, 0, 0, 8 * 9 - 2, 0, 0, 0};
     memcpy(cs.ptr, c0, sizeof c0);
     uint64_t t_now = now_ns(); if (!g_gc.t0) g_gc.t0 = t_now;
     float fl = sqrtf(F[0] * F[0] + F[2] * F[2]); float fx = fl > 1e-3f ? F[0] / fl : 0, fz = fl > 1e-3f ? F[2] / fl : 0;
@@ -179,13 +180,16 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     pc[26] = gc_pct("DM_VK_GRASS_C_FOOT", 25, 0, 100); pc[27] = gc_pct("DM_VK_GRASS_C_LEAN", 90, 0, 200);
     float reach = (float)VKA_ENVF("DM_VK_GRASS_C_REACH", 45.0); reach = reach < 24.0f ? 0.0f : reach > 80.0f ? 80.0f : reach;   // the outer ring's far edge (m), < 24: none
     VkShaderStageFlags all = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
-    VkDescriptorImageInfo ii[2] = {{g_gc.smp, dv, VK_IMAGE_LAYOUT_GENERAL}, {g_gc.smp, cv, VK_IMAGE_LAYOUT_GENERAL}};
+    // the sun from the depth fog's average (written by last frame's fog compute; none before the fog ran: the scene colour stands in, ctr.z 0 says so)
+    VkDescriptorImageInfo ii[3] = {{g_gc.smp, dv, VK_IMAGE_LAYOUT_GENERAL}, {g_gc.smp, cv, VK_IMAGE_LAYOUT_GENERAL}, {g_gc.smp, g_dfog_avgv ? g_dfog_avgv : cv, VK_IMAGE_LAYOUT_GENERAL}};
+    pc[22] = g_dfog_avgv ? 1.0f : 0.0f;   // ctr.z in the compute (the draws' base instance later)
     VkDescriptorBufferInfo tb = {ts.buf, ts.off, tsz}, cb = {cs.buf, cs.off, 128}, mbi = {g_gc.mb, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet wr[5] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[0]},
+    VkWriteDescriptorSet wr[6] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[0]},
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[1]},
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 3, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &tb},
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 4, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &cb},
-                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 5, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &mbi}};
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 5, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &mbi},
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 6, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[2]}};
     uint32_t s = (uint32_t)(vf & 7);
     int timed = g_gc.qp && VKA_ENV("DM_VK_GRASS_C_TIME", 0) == 1;
     vka_disp_settle(g_cb);
@@ -203,7 +207,7 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_gc.cpipe);
-    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_gc.lay, 0, 5, wr);
+    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_gc.lay, 0, 6, wr);
     vk.vkCmdPushConstants(g_cb, g_gc.lay, all, 0, sizeof pc, pc);
     vk.vkCmdDispatch(g_cb, GC_CELLS / 64, 1, 1);
     if (reach > 0) {   // the outer grid: its own tufts and counter, so no barrier between the two; its circle from ~5 m behind the camera to reach ahead
@@ -228,9 +232,9 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = area, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca, .pDepthAttachment = &da};
     vk.vkCmdBeginRendering(g_cb, &ri);
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_gc.gpipe);
-    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_gc.lay, 0, 5, wr);
+    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_gc.lay, 0, 6, wr);
     vk.vkCmdSetViewport(g_cb, 0, 1, &v); vk.vkCmdSetScissor(g_cb, 0, 1, &area);
-    pc[30] = 0.26f; pc[31] = 1.0f;   // ex.zw in the draws: spread, width
+    pc[22] = 0.0f; pc[23] = 16.0f; pc[30] = 0.26f; pc[31] = 1.0f;   // the near draw: base 0, 16 blades a tuft; ex.zw: spread, width
     vk.vkCmdPushConstants(g_cb, g_gc.lay, all, 0, sizeof pc, pc);
     vk.vkCmdDrawIndirect(g_cb, cs.buf, cs.off, 1, 16);   // near: 12 blades a tuft
     pc[22] = (float)GC_NEAR; pc[23] = (float)nfar; pc[31] = 1.35f;
