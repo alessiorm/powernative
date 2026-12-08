@@ -101,7 +101,7 @@ uint cell(uint id) {
     }
     if (t1 < 0.0) return miss(R_CROSS, known, mi, ht, h, dist, outer);
     vec3 g = vec3(0.0); vec2 gu = ut, gr = ut;
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 10; i++) {   // 10 halvings: 34 m / 8 / 1024 = 4 mm on the line (5 left 13 cm, ~2 m sideways at 30 m: the empty outer ring, acceptance v2)
         float t = 0.5 * (t0 + t1);
         gr = mix(ut, ub, t); gu = clamp(gr, vec2(0.0), vec2(1.0));
         g = world_at(gu, ok);
@@ -109,25 +109,31 @@ uint cell(uint id) {
         if (s < 0.0) t1 = t; else t0 = t;
     }
     // off screen by more than a blade's sway (the edge: blades up to the screen's border), sky, or an edge (trunk, wall) instead of ground
-    if (any(greaterThan(abs(gr - gu), vec2(0.03))) || ok < 0.5 || length(g.xz - xz) > 0.25 + dist * 0.03) return miss(R_EDGE, known, mi, ht, h, dist, outer);
+    // a depth texel's footprint on flat ground seen this flat: the sideways slack the found point may have (at 40 m from 2 m up ~1 m)
+    float foot = dist * dist * 2.0 * p.cr.w / (float(textureSize(depth, 0).y) * max(p.np.y - g.y, 0.3));
+    if (any(greaterThan(abs(gr - gu), vec2(0.03))) || ok < 0.5 || length(g.xz - xz) > 0.25 + dist * 0.03 + 2.0 * foot) return miss(R_EDGE, known, mi, ht, h, dist, outer);
     vec2 px = 1.5 / vec2(textureSize(depth, 0));   // the ground's normal from two neighbours: only ground facing up
     float o1, o2;
     vec3 gx = world_at(gu + vec2(px.x, 0.0), o1), gy = world_at(gu + vec2(0.0, px.y), o2);
     vec3 nrm = normalize(cross(gy - g, gx - g));
     if (o1 < 0.5 || o2 < 0.5 || abs(nrm.y) < 0.75) return miss(R_NORMAL, known, mi, ht, h, dist, outer);
     vec2 cp = 0.75 * px;   // 4 taps: one odd texel (a flower, a highlight) does not decide
+    vec3 c0 = textureLod(scene, gu, 0.0).rgb;
     vec3 c = 0.25 * (textureLod(scene, gu + vec2(cp.x, cp.y), 0.0).rgb + textureLod(scene, gu + vec2(-cp.x, cp.y), 0.0).rgb +
                      textureLod(scene, gu + vec2(cp.x, -cp.y), 0.0).rgb + textureLod(scene, gu - cp, 0.0).rgb);
     vec3 bal = c / wa[0];   // the light's colour divided out (evening gold, night blue)
     float green = bal.b > 1.6 * bal.g ? -9.0 : bal.g / max(bal.r, 1e-4) - 1.0;   // (bluer than green: water, sky)
-    float thr = p.gx.x + (h01(h, 6u) - 0.5) * 0.1 - (known ? 0.12 : 0.0);   // dithered (no hard line), and a tuft once found keeps it on a little less green
+    float thr = p.gx.x + (h01(h, 6u) - 0.5) * 0.1 - (known ? 0.12 : 0.0) - 0.2 * smoothstep(15.0, 45.0, dist);   // (far ground is hazed: less green)   // dithered (no hard line), and a tuft once found keeps it on a little less green
     if (c.g < 0.002 || green < thr) { atomicMax(wg, uint(clamp(green + 1.0, 0.0, 2.0) * 1000.0)); return miss(R_GREEN, known, mi, ht, h, dist, outer); }
-    // the stylised colour: a saturated meadow green under half the frame's light colour (the evening's gold must not turn it yellow; acceptance 08.12.), at the ground's
-    // brightness here (its shadow, Link's shadow, night), the ground's own colour kept by 1 - DM_VK_GRASS_C_SAT (default 20 %)
-    vec3 lt = mix(vec3(1.0), wa[0] / max(max(wa[0].r, wa[0].g), max(wa[0].b, 1e-4)), 0.45);
-    float L = dot(c, LUM);
-    vec3 sg = vec3(0.15, 0.55, 0.07) * lt, fl = vec3(1.0, 0.95, 0.78) * lt;
-    vec3 bcol = mix(c, sg * (L / max(dot(sg, LUM), 1e-4)), p.ex.w);
+    // the colour: an olive meadow green with macro variation under the frame's full light colour (the evening's gold may tint it as it tints the ground; project lead
+    // 08.12.), at the ground's brightness here (its shadow, Link's shadow, night), the ground's own colour kept by 1 - DM_VK_GRASS_C_SAT, more of it far away
+    float nz2 = vnoise(xz * 0.07 + vec2(19.3, 7.1));
+    vec3 base_g = mix(vec3(0.18, 0.45, 0.08), vec3(0.28, 0.48, 0.10), nz2);
+    vec3 lt = wa[0] / max(max(wa[0].r, wa[0].g), max(wa[0].b, 1e-4));
+    float L = dot(mix(c0, c, 0.30), LUM);
+    vec3 sg = base_g * lt, fl = vec3(1.0, 0.95, 0.78) * lt;
+    float sat_eff = p.ex.w * mix(1.0, 0.65, smoothstep(20.0, outer ? p.prm.y * 1.6 : 30.0, dist));
+    vec3 bcol = mix(c, sg * (L / max(dot(sg, LUM), 1e-4)), sat_eff);
     vec3 flw = fl * (1.9 * L / max(dot(fl, LUM), 1e-4));
     float clump = h01(h, 5u) < p.ex.z * (0.5 + nz) ? 1.0 : 0.0;   // ex.z of the tufts a bush (default 2 %), more in the tall islands: taller, wider, darker (the target picture's clumps)
     vec3 gp = vec3(xz.x, g.y - 0.03, xz.y);

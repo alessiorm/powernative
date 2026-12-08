@@ -18,28 +18,41 @@ void main() {
     bool tall = float(b) >= nb - (nb >= 12.0 ? 4.0 : 2.0);
     bool clump = tf.flw.w > 0.5;
     uint hb = hash(uvec2(h, uint(b) * 7919u + 13u));
-    float a = h01(hb, 1u) * 6.2831853, r = p.ex.z * (clump ? 1.3 : 1.0) * sqrt(h01(hb, 2u));   // (spread a little over the cell: neighbours overlap, no rows)
+    float a = float(b) * 2.3999632 + h01(h, 13u) * 6.2831853 + (h01(hb, 1u) - 0.5) * 0.45;
+    float r = p.ex.z * (clump ? 1.15 * sqrt(float(b + 1) / (nb + 1.0)) : sqrt(h01(hb, 2u)));   // (spread a little over the cell: neighbours overlap, no rows)
     vec3 foot = tf.pos_h.xyz + vec3(cos(a) * r, 0.0, sin(a) * r);
     vec2 dir = normalize(foot.xz - p.np.xz + vec2(1e-4));
     vec2 fx = vec2(-dir.y, dir.x);
     float ta = (h01(hb, 3u) - 0.5) * 1.2;
     vec2 side = fx * cos(ta) + dir * sin(ta);
-    float ht = tf.pos_h.w * (tall ? 1.15 + 0.4 * h01(hb, 4u) : 0.55 + 0.35 * h01(hb, 4u)) * (clump ? 1.7 : 1.0);
-    float hw = (tall ? 0.03 : 0.045 + 0.02 * h01(hb, 8u)) * p.ex.w * (clump ? 1.4 : 1.0);   // half width (m); ex.w: far rings wider, fewer blades cover the same ground
-    bool flower = tall && !clump && h01(hb, 9u) < 0.05;
-    float y = k < 2 ? 0.0 : k < 4 ? 0.35 : k < 6 ? 0.72 : 1.0;           // foot, lower, upper, tip
-    float wf = k < 2 ? 0.8 : k < 4 ? 1.0 : k < 6 ? 0.55 : 0.0;           // leaf: widest a third up
-    if (flower) { y = k < 2 ? 0.0 : k < 4 ? 0.82 : k < 6 ? 0.9 : 1.0; wf = k < 2 ? 0.35 : k < 4 ? 0.3 : k < 6 ? 2.0 : 0.0; ht *= 0.9; }
-    float wdt = (k == 6 ? 0.0 : (k & 1) == 0 ? -1.0 : 1.0) * hw * wf;
+    // heights (project lead 08.12.: not a mat of equal spikes): short blades 0.4..1x skewed low, tall 1.1..1.6x, one tall blade in eight a lone stalk 1.6x above the rest
+    float ht = tf.pos_h.w * (clump ? (1.05 + 0.40 * h01(hb, 4u)) * (tall ? 1.18 : 0.88) : (tall ? (1.1 + 0.5 * h01(hb, 4u)) * (h01(hb, 15u) < 0.125 ? 1.6 : 1.0)
+                                                                                                    : 0.4 + 0.6 * pow(h01(hb, 4u), 1.5)));
+    // gaps: blades left out, more where the tuft is short (the rings' fading edges, the short islands): the density runs out instead of an edge
+    float gap = (0.15 + 0.5 * (1.0 - smoothstep(0.12, 0.36, tf.pos_h.w))) * (tall ? 0.6 : 1.0);
+    if (!clump && h01(hb, 14u) < gap) ht = 0.0;
+    float hw = (clump ? 0.068 + 0.028 * h01(hb, 8u) : (tall ? 0.025 : 0.034 + 0.016 * h01(hb, 8u))) * p.ex.w;   // half width (m); ex.w: far rings wider, fewer blades cover the same ground
+    bool flower = tall && !clump && h01(hb, 9u) < 0.015;
+    float y = k < 2 ? 0.0 : k < 4 ? 0.34 : k < 6 ? 0.70 : 1.0;           // foot, lower, upper, tip
+    float wf = k < 2 ? 0.85 : k < 4 ? 0.72 : k < 6 ? 0.28 : 0.0;         // slender arched grass blade, a thin tip
+    if (clump) { y = k < 2 ? 0.0 : k < 4 ? 0.32 : k < 6 ? 0.68 : 1.0; wf = k < 2 ? 0.28 : k < 4 ? 1.05 : k < 6 ? 0.92 : 0.0; }   // rounded leafy bush paddle
+    if (flower) { y = k < 2 ? 0.0 : k < 4 ? 0.84 : k < 6 ? 0.91 : 1.0; wf = k < 2 ? 0.35 : k < 4 ? 0.30 : k < 6 ? 1.15 : 0.0; ht *= 0.9; }
+    float wdt = (k == 6 || ht <= 0.0 ? 0.0 : (k & 1) == 0 ? -1.0 : 1.0) * hw * wf;   // (a left-out blade: all its vertices on the foot, no area)
     float wv = sin(p.prm.w * 1.6 - dot(foot.xz, vec2(0.8, 0.6)) * 0.45 + h01(hb, 5u) * 0.8);   // one wave across the field
-    vec2 lean = ((vec2(h01(hb, 6u), h01(hb, 7u)) - 0.5) * 0.3 + vec2(cos(a), sin(a)) * p.gx.w * (tall ? 1.0 : 0.75) * (0.6 + 0.4 * h01(hb, 11u))   // a rosette: blades lean out (default 0.9: tips ~30-60 degrees)
-                 + vec2(0.8, 0.6) * (0.12 + 0.2 * wv)) * ht * y * y;
-    vec3 pos = foot + vec3(side.x * wdt, ht * y * (1.0 - 0.15 * y * y), side.y * wdt) + vec3(lean.x, 0.0, lean.y);   // (a bent blade is a little lower)
+    vec2 lean_dir = vec2(cos(a), sin(a));
+    float lean_sc = p.gx.w * (clump ? 1.15 : (tall ? 1.0 : 0.75)) * (0.6 + 0.4 * h01(hb, 11u));
+    vec2 lean = ((vec2(h01(hb, 6u), h01(hb, 7u)) - 0.5) * 0.3 + lean_dir * lean_sc + vec2(0.8, 0.6) * (0.12 + 0.2 * wv)) * ht * y * y;
+    float y_curve = clump ? (1.18 * y - 0.42 * y * y) : (1.12 * y - 0.32 * y * y);
+    vec3 pos = foot + vec3(side.x * wdt, ht * y_curve, side.y * wdt) + vec3(lean.x, 0.0, lean.y);   // natural outward arch
     vec3 v = to_view(pos);
     float n = p.cf.w, f = p.np.w;
     gl_Position = vec4(v.x / (p.cr.w * p.cu.w), -v.y / p.cr.w, f * (v.z - n) / (f - n), v.z);   // the scene's depth convention (same stored value near-0 and GL)
     float yc = pow(y, 1.6);   // contrast: a dark foot, light tips (dark gaps between lit blades)
-    vec3 col = tf.col_seed.rgb * (0.7 + 0.6 * h01(hb, 10u)) * mix(p.gx.z, 1.5, yc) * mix(vec3(1.0), vec3(1.05, 1.05, 0.82), yc) * (clump ? 0.6 : 1.0);   // a fresh green tip, not yellow
+    float sun_f = dot(lean_dir, vec2(0.55, 0.83));
+    float shade = clump ? (0.55 + 0.35 * h01(hb, 10u)) * mix(0.24, 1.05, yc) : (0.74 + 0.52 * h01(hb, 10u)) * mix(p.gx.z, 1.48, yc);
+    vec3 dir_tint = mix(vec3(1.0), mix(vec3(0.86, 0.95, 1.04), vec3(1.16, 1.12, 0.88), 0.5 + 0.5 * sun_f), y);
+    vec3 tip_tint = clump ? mix(vec3(0.84, 0.98, 0.82), vec3(0.96, 1.05, 0.86), yc) : mix(vec3(1.0), vec3(1.10, 1.14, 0.78), yc * (0.65 + 0.35 * max(sun_f, 0.0)));
+    vec3 col = tf.col_seed.rgb * shade * dir_tint * tip_tint;
     col *= 1.0 + 0.25 * smoothstep(0.4, 1.0, wv) * y;   // the wave's crest: lighter tips
-    v_col = flower && k >= 4 ? tf.flw.rgb * (h01(hb, 12u) < 0.5 ? vec3(1.0, 0.85, 0.25) : vec3(1.0)) : col;   // flowers white or yellow
+    v_col = flower && k >= 4 ? tf.flw.rgb * vec3(1.0, 0.82, 0.18) : col;   // sparse warm dandelion flowers
 }
