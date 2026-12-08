@@ -7,6 +7,7 @@
 // Cost (V, model vertices x (2 + varying components) ns, 1 vec3 varying): ~250 near x 106 + ~1100 far x 43 vertices = ~74k x 5 ns = ~0.4 ms, raster ~0.3-0.6 ms, compute
 // and pass ~0.3 ms: ~1-1.4 ms, budget 2.5 ms. Hang safety as b: fixed loops, one tuft a cell, fixed vertex count. No subgroup operations, no discard, no blending.
 // Log every 600 frames: "oot grass c: <blades> a frame (tufts near, far) ... cells a frame ending: ..." as b's line.
+// DM_VK_GRASS_C_FAR=<2..5> (live, default 5): far blades a tuft, 3 saves ~40 % of the far vertices.
 // DM_VK_GRASS_C_GREEN=<-100..100> (live, default -15): the white-balanced score g'/r' - 1 in percent a cell needs. DM_VK_GRASS_C_TIME=1: GPU timestamps (disturb the tiler).
 #pragma once
 #define GC_CELLS 9216u
@@ -17,7 +18,7 @@ static struct {
     VkBuffer rb; VkDeviceMemory rm; uint32_t *rp;   // readback ring: 8 slots x 64 bytes (the two indirect commands, the reasons, the best green)
     VkQueryPool qp; PFN_vkCmdResetQueryPool qreset; PFN_vkCmdWriteTimestamp qwrite; PFN_vkGetQueryPoolResults qget; double tick;
     uint8_t slot_used[8], slot_timed[8];
-    uint64_t t0, log_frame; uint32_t frames, drawn, nocam, noplanes, cnt_n; uint64_t near_sum, far_sum, why[7]; uint32_t max_t, green_best; double ms_sum, ms_max; uint32_t ms_n;
+    uint64_t t0, log_frame; uint64_t far_blades; uint32_t frames, drawn, nocam, noplanes, cnt_n; uint64_t near_sum, far_sum, why[7]; uint32_t max_t, green_best; double ms_sum, ms_max; uint32_t ms_n;
 } g_gc;
 static int vka_grass_c_on(void) {
     return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_GRASS_C", 0) == 1;
@@ -101,12 +102,13 @@ static int vka_grass_c_init(void) {
     VLOG("oot grass c: on (96x96 cells of 0.4 m, near 12 / far 5 leaf blades a tuft, own pass before the upscaler%s)", g_gc.qp ? "" : "; no timestamps");
     return g_gc.ok = 1;
 }
+static int gc_far(void) { int v = VKA_ENV("DM_VK_GRASS_C_FAR", 5); return v < 2 ? 2 : v > 5 ? 5 : v; }   // far blades a tuft (live, 2..5, default 5)
 static float gc_green(void) { double v = VKA_ENVF("DM_VK_GRASS_C_GREEN", -15.0); return (float)(v < -100 ? -100 : v > 100 ? 100 : v) / 100.0f; }
 static void vka_grass_c_log(uint64_t vf) {
     uint32_t s = (uint32_t)(vf & 7);
     if (g_gc.slot_used[s] && g_gc.rp) {   // this slot's counts are 8 frames old: done
         const uint32_t *q = g_gc.rp + s * 16; uint32_t nn = q[1], nf = q[5];
-        if (nn <= GC_NEAR && nf <= GC_CELLS) { g_gc.near_sum += nn; g_gc.far_sum += nf; g_gc.cnt_n++; if (nn + nf > g_gc.max_t) g_gc.max_t = nn + nf;
+        if (nn <= GC_NEAR && nf <= GC_CELLS) { g_gc.near_sum += nn; g_gc.far_sum += nf; g_gc.far_blades += (uint64_t)nf * (q[4] + 2) / 9; g_gc.cnt_n++; if (nn + nf > g_gc.max_t) g_gc.max_t = nn + nf;
             for (int i = 0; i < 7; i++) g_gc.why[i] += q[8 + i];
             if (q[15] > g_gc.green_best) g_gc.green_best = q[15]; }
         g_gc.slot_used[s] = 0;
@@ -125,11 +127,11 @@ static void vka_grass_c_log(uint64_t vf) {
         if (g_gc.ms_n) snprintf(tm, sizeof tm, "; GPU %.2f ms on average (%.2f at most, %u frames timed: rates of this run do not count)", g_gc.ms_sum / g_gc.ms_n, g_gc.ms_max, g_gc.ms_n);
         VLOG("oot grass c: %.0f blades a frame (tufts %.0f near, %.0f far; at most %u tufts), drawn in %u of %u frames, skipped %u (no camera) %u (no planes)%s; "
              "cells a frame ending: range/LOD %.0f, view %.0f, no crossing %.0f, edge/sky %.0f, normal %.0f, not green %.0f (best score %.2f, needs %.2f), short %.0f",
-             tn * 12 + tf * 5, tn, tf, g_gc.max_t, g_gc.drawn, g_gc.frames, g_gc.nocam, g_gc.noplanes, tm, g_gc.why[0] / cn, g_gc.why[1] / cn, g_gc.why[2] / cn,
+             tn * 12 + g_gc.far_blades / cn, tn, tf, g_gc.max_t, g_gc.drawn, g_gc.frames, g_gc.nocam, g_gc.noplanes, tm, g_gc.why[0] / cn, g_gc.why[1] / cn, g_gc.why[2] / cn,
              g_gc.why[3] / cn, g_gc.why[4] / cn, g_gc.why[5] / cn, g_gc.green_best ? g_gc.green_best / 1000.0 - 1.0 : -1.0, gc_green(), g_gc.why[6] / cn);
     }
     g_gc.log_frame = vf; g_gc.frames = g_gc.drawn = g_gc.nocam = g_gc.noplanes = g_gc.cnt_n = g_gc.max_t = g_gc.ms_n = 0;
-    g_gc.near_sum = g_gc.far_sum = 0; g_gc.ms_sum = g_gc.ms_max = 0; memset(g_gc.why, 0, sizeof g_gc.why); g_gc.green_best = 0;
+    g_gc.near_sum = g_gc.far_sum = g_gc.far_blades = 0; g_gc.ms_sum = g_gc.ms_max = 0; memset(g_gc.why, 0, sizeof g_gc.why); g_gc.green_best = 0;
 }
 // No render pass open; src = the scene colour (R11G11B10F), d = its D32 depth at level dlv, same size (checked by the caller)
 static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
@@ -150,7 +152,8 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     vka_span ts, cs;
     VkDeviceSize al = V.sb_align ? V.sb_align : 16, tsz = (VkDeviceSize)(GC_NEAR + GC_CELLS) * GC_TUFT;
     if (!vka_scratch(tsz, al, &ts) || !vka_scratch(64, al, &cs)) return;
-    uint32_t c0[16] = {12 * 9 - 2, 0, 0, 0, 5 * 9 - 2, 0, 0, 0};
+    int nfar = gc_far();
+    uint32_t c0[16] = {12 * 9 - 2, 0, 0, 0, (uint32_t)nfar * 9 - 2, 0, 0, 0};
     memcpy(cs.ptr, c0, sizeof c0);
     uint64_t t_now = now_ns(); if (!g_gc.t0) g_gc.t0 = t_now;
     float fl = sqrtf(F[0] * F[0] + F[2] * F[2]); float fx = fl > 1e-3f ? F[0] / fl : 0, fz = fl > 1e-3f ? F[2] / fl : 0;
@@ -195,9 +198,9 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     vk.vkCmdSetViewport(g_cb, 0, 1, &v); vk.vkCmdSetScissor(g_cb, 0, 1, &area);
     vk.vkCmdPushConstants(g_cb, g_gc.lay, all, 0, sizeof pc, pc);
     vk.vkCmdDrawIndirect(g_cb, cs.buf, cs.off, 1, 16);   // near: 12 blades a tuft
-    pc[22] = (float)GC_NEAR; pc[23] = 5.0f;
+    pc[22] = (float)GC_NEAR; pc[23] = (float)nfar;
     vk.vkCmdPushConstants(g_cb, g_gc.lay, all, 0, sizeof pc, pc);
-    vk.vkCmdDrawIndirect(g_cb, cs.buf, cs.off + 16, 1, 16);   // far: 5 blades a tuft
+    vk.vkCmdDrawIndirect(g_cb, cs.buf, cs.off + 16, 1, 16);   // far: DM_VK_GRASS_C_FAR blades a tuft (the last 2 tall)
     vk.vkCmdEndRendering(g_cb);
     if (timed) { g_gc.qwrite(g_cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_gc.qp, 2 * s + 1); g_gc.slot_timed[s] = 1; }
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
