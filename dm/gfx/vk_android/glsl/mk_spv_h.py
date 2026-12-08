@@ -40,6 +40,11 @@ grass += arr('vka_grass_b_comp_spv', spv_words('vka_grass_b.comp')) + arr('vka_g
 grass += arr('vka_grass_c_comp_spv', spv_words('vka_grass_c.comp')) + arr('vka_grass_c_vert_spv', spv_words('vka_grass_c.vert')) + arr('vka_grass_c_frag_spv', spv_words('vka_grass_c.frag'))   # DM_VK_GRASS_C
 open(os.path.join(here, '..', 'vka_grass_spv.h'), 'w', newline=NL).write(NL.join(grass) + NL)
 
+impo = ['// SPIR-V of the impostor cards (vka_impostor.h, DM_OOT_IMPOSTOR), made by glsl/mk_spv_h.py from glsl/vka_impostor.vert and glsl/vka_impostor.frag',
+        '// (glslc -O --target-env=vulkan1.1, spirv-val clean). Edit the GLSL, not this file.',
+        '#pragma once', '#include <stdint.h>'] + arr('vka_impostor_vert_spv', spv_words('vka_impostor.vert')) + arr('vka_impostor_frag_spv', spv_words('vka_impostor.frag'))
+open(os.path.join(here, '..', 'vka_impostor_spv.h'), 'w', newline=NL).write(NL.join(impo) + NL)
+
 # The old depth fog: only its fragment shader's array (its source stands in the header's comment too, and as vka_depthfog.frag here)
 dfp = os.path.join(here, '..', 'vka_depthfog_spv.h')
 t = open(dfp, encoding='utf-8').read()

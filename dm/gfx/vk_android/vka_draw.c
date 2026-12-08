@@ -1016,6 +1016,7 @@ static VkPipeline dfog_pipeline(void) {
 #include "vka_pano.h"
 #include "vka_grass.h"
 #include "vka_grass_c.h"   // DM_VK_GRASS_C: the dense meadow, grass b's way with its own state
+#include "vka_impostor.h"   // DM_OOT_IMPOSTOR: cards for the rocks DM_OOT_LIFE_CAP takes away
 // A percent switch as a fraction: def when unset or outside 0..100
 static float dfog_pct(const char *name, int def) {
     const char *e = getenv(name); char *x;
@@ -1168,6 +1169,9 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     if (vka_grass_c_on() && !age && d && src && src->w == g_dfog.w && src->h == g_dfog.h && src->f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && (src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
         vka_tex_id_vkfmt(src_tid) == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !vka_classic_rp())
         vka_grass_c_draw(src, d, g_dfog.dlv);   // DM_VK_GRASS_C (vka_grass_c.h): as grass b
+    if (vka_impostor_on() && !age && d && src && src->w == g_dfog.w && src->h == g_dfog.h && src->f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && (src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
+        vka_tex_id_vkfmt(src_tid) == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !vka_classic_rp())
+        vka_impostor_draw(src, d, g_dfog.dlv);   // DM_OOT_IMPOSTOR (vka_impostor.h): as grass c
     if (op <= 0 || op > 100 || !d || age > (uint64_t)hold) { if (op > 0 && op <= 100) g_dfog_st.old++; dfog_drop(); return; }
     if (vka_classic_rp()) { VRED_ONCE("depth fog: classic render pass not supported: off (also DM_VK_NEBEL haze, DM_OOT_PANO picture, DM_OOT_DYNAMIC_FOG edge): switch Game settings > Classic render passes (DM_VK_CLASSIC_RP) off"); dfog_drop(); return; }
     if (!src || src->f.vk != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || !(src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) ||
@@ -1325,7 +1329,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
 // At a pass's end: the scene pass's D32 depth is held via vka_tex_ref for ndsr_bypass()
 static void dfog_pass_end(void) {
     int op = dfog_opacity();
-    if ((op <= 0 || op > 100) && !vka_grass_b_on() && !vka_grass_c_on()) return;   // (the grass draws only while the fog runs: review 03.12.; DM_VK_GRASS_B needs the scene depth too)
+    if ((op <= 0 || op > 100) && !vka_grass_b_on() && !vka_grass_c_on() && !vka_impostor_on()) return;   // (the grass draws only while the fog runs: review 03.12.; DM_VK_GRASS_B needs the scene depth too)
     if (R.ncolor != 1 || R.nci != 1 || !R.cim[0] || !R.dim || R.cf[0] != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || R.df != VK_FORMAT_D32_SFLOAT || R.samples > 1) return;
     vka_img *c = R.cim[0], *d = R.dim; uint32_t w = c->w >> R.clv[0], h = c->h >> R.clv[0], dlv = 0;
     if (!(d->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) { VRED_ONCE("depth fog: the scene's D32 depth is not sampled (format features): no fog"); return; }
