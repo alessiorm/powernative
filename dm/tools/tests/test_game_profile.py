@@ -439,6 +439,29 @@ class PlaceCoalescePct(unittest.TestCase):   # place_coalesce_pct (vka_mem.c coa
             self.assertIn('place_coalesce_pct must be', out, rows)
 
 
+class DlssInputRange(unittest.TestCase):   # dlss_input_range (hle_nvn.c, nvn_dlss_range.h): <lower divisor> <upper divisor>, 1 <= upper <= lower <= 16; no lines when unset
+    def test_rows(self):
+        for rows, want in (('', None), ('dlss_input_range\t3\t1\n', ('3', '1')), ('dlss_input_range\t2\t2\n', ('2', '2')), ('dlss_input_range\t16\t1\n', ('16', '1'))):
+            with tempfile.TemporaryDirectory() as d:
+                Path(d, ID).mkdir()
+                (Path(d, ID) / 'game.tsv').write_text(TSV + rows)
+                r = subprocess.run([sys.executable, str(GAME), 'header', ID, str(Path(d, ID) / 'game.h')], env={**os.environ, 'DM_GAMES_DIR': d}, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                h = (Path(d, ID) / 'game.h').read_text()
+                if not want:
+                    self.assertNotIn('DM_GAME_DLSS_INPUT_', h)   # no key, no lines: the host's defaults (0 0), other games' headers unchanged
+                    continue
+                self.assertIn('#define DM_GAME_DLSS_INPUT_LOWER_DIV ' + want[0] + '\n', h, rows)
+                self.assertIn('#define DM_GAME_DLSS_INPUT_UPPER_DIV ' + want[1] + '\n', h, rows)
+
+    def test_rejected(self):
+        for rows in ('dlss_input_range\t3\n', 'dlss_input_range\t1\t3\n', 'dlss_input_range\t0\t0\n', 'dlss_input_range\t17\t1\n', 'dlss_input_range\t3\t1\t1\n',
+                     'dlss_input_range\twide\n', 'dlss_input_range\t3\t-1\n'):
+            rc, out = header(rows)
+            self.assertNotEqual(rc, 0, rows)
+            self.assertIn('dlss_input_range takes', out, rows)
+
+
 class TurnipEnv(unittest.TestCase):   # turnip_env (vka_driver.c turnip_env): Mesa variables as NAME=value words, the header's string
     def macro(self, rows):
         with tempfile.TemporaryDirectory() as d:
