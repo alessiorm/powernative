@@ -36,6 +36,25 @@ int vka_gp_active;                      // marks are taken (read by vka_barrier)
 static int g_split;                     // DM_VK_GPUPROF_SPLIT of the profiled frame
 int vka_gp_split(void) { return vka_gp_active ? g_split : 0; }
 static gp_what g_w;                     // what the open step recorded so far
+// DM_VK_GPUPROF_DRAWS=1 (live, 0 = off): the profiled frame keeps every draw (its step, vertex / pixel key, count, instances and a hash of its index bytes) and logs them after
+// the frame's report as "gpu prof draw:" lines, so each draw of a step can be named (the step lines name at most 3 key pairs, then "+more"). The hash is FNV-1a 64 over the
+// draw's index bytes as the CPU sees them (bcdec/bildatlas/atlas.py matches it to a BFRES mesh). Plus one "gpu prof threads:" line, the guest threads' CPU since the profiled
+// frame before (dm_thread_cpu). Reading the indices slows the profiled frame's recording, not its GPU steps; that frame's FPS never counts
+typedef struct { int step; char k; int32_t itype; uint32_t cnt, inst; uint64_t key, pkey, ih; } gp_draw;
+static gp_draw g_d[NQ]; static int g_nd, g_draws; static uint64_t g_thr_t;
+static uint64_t idx_hash(uint64_t ib, uint64_t bytes) {   // 0 = not readable
+    static uint8_t buf[65536]; uint64_t h = 0xcbf29ce484222325ull;
+    if (bytes > (16u << 20)) bytes = 16u << 20;   // shortcut: hashes only the first 16 MiB of indices, no Switch mesh is near that
+    for (uint64_t o = 0; o < bytes; o += sizeof buf) { size_t n = bytes - o < sizeof buf ? (size_t)(bytes - o) : sizeof buf;
+        if (!vka_cpu_read(ib + o, buf, n)) return 0;
+        for (size_t i = 0; i < n; i++) { h ^= buf[i]; h *= 0x100000001b3ull; } }
+    return h;
+}
+void vka_gp_draw(char k, uint64_t key, uint64_t pkey, uint32_t cnt, uint32_t inst, int itype, uint64_t ib) {   // itype -1: not indexed or indirect (no hash)
+    if (!vka_gp_active || !g_draws || g_nd >= NQ) return;
+    uint64_t h = itype >= 0 && ib ? idx_hash(ib, (uint64_t)cnt * (itype == 0 ? 1 : itype == 1 ? 2 : 4)) : 0;
+    g_d[g_nd++] = (gp_draw){g_n, k, itype, cnt, inst, key, pkey, h};
+}
 void vka_gp_note(char k, uint64_t key, uint64_t pkey, uint64_t work) {
     if (!vka_gp_active) return;
     if (k == 'm') g_w.nm++; else if (k == 'c') g_w.nc++; else { g_w.nv++; g_w.vsum += work; }
@@ -212,6 +231,16 @@ static void report(void) {
     char line[1200]; size_t ln = 0; line[0] = 0;
     for (int j = 0; j < nsite && ln < sizeof line; j++) ln += (size_t)snprintf(line + ln, sizeof line - ln, " %s:%d %dx %.2fms;", site[j].f, site[j].l, site[j].n, site[j].ms);
     VLOG("gpu prof: by site:%s", line);
+    if (g_draws) {   // DM_VK_GPUPROF_DRAWS: every draw in GPU order, by the step (#mark) that holds it
+        for (int i = 0; i < g_nd; i++) { const gp_draw *d = &g_d[i];
+            VLOG("gpu prof draw: frame %llu #%d %c %016llx/%016llx count %u x%u itype %d ih %016llx", (unsigned long long)g_frame, d->step, d->k, (unsigned long long)d->key,
+                 (unsigned long long)d->pkey, d->cnt, d->inst, d->itype, (unsigned long long)d->ih); }
+        if (g_nd >= NQ) VLOG("gpu prof draw: frame %llu: the list ends at %d draws (NQ)", (unsigned long long)g_frame, NQ);
+        void dm_thread_cpu(char *out, size_t n, double secs); char tc[400]; uint64_t now = mono_ns();
+        double secs = g_thr_t && now > g_thr_t ? (now - g_thr_t) / 1e9 : 1; g_thr_t = now;
+        dm_thread_cpu(tc, sizeof tc, secs);
+        VLOG("gpu prof threads: frame %llu: guest CPU over the last %.1f s: %s", (unsigned long long)g_frame, secs, tc);
+    }
 }
 // mtl_sub_begin, after the command buffer begins: arms the profile at a new frame, reports a finished one
 void vka_gp_sub_begin(VkCommandBuffer cb, uint64_t frame) {
@@ -224,6 +253,7 @@ void vka_gp_sub_begin(VkCommandBuffer cb, uint64_t frame) {
         if (every <= 0 || frame == g_frame || (g_last_frame && frame < g_last_frame + (uint64_t)every) || !init()) return;
         g_state = 1; g_frame = g_last_frame = frame; g_n = 0; atomic_store(&g_np, 0); atomic_store(&g_nfor, 0); vka_gp_active = 1; g_pass_new = 0; memset(&g_w, 0, sizeof g_w);
         g_split = VKA_ENV("DM_VK_GPUPROF_SPLIT", 0); if (g_split < 0) g_split = 0;
+        g_draws = VKA_ENV("DM_VK_GPUPROF_DRAWS", 0) > 0; g_nd = 0;
         g_reset(cb, g_qp, 0, NQ);
     }
     if (g_state == 1) { g_cb = cb; mark(cb, 1, "submission", 0); }

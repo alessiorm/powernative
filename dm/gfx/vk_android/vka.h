@@ -456,6 +456,7 @@ void vka_gp_calib_init(int khr);       // VK_KHR (1) / EXT (0) calibrated timest
 void vka_gp_submitted(VkCommandBuffer cb);   // a command buffer reached vkQueueSubmit (vka_dev.c submit_now): the profiled frame's part submit time
 void vka_gp_pass(const char *desc);
 void vka_gp_note(char k, uint64_t key, uint64_t pkey, uint64_t work);   // DM_VK_GPUPROF: a draw ('v' / 'm') or dispatch ('c') in the open step
+void vka_gp_draw(char k, uint64_t key, uint64_t pkey, uint32_t cnt, uint32_t inst, int itype, uint64_t ib);   // DM_VK_GPUPROF_DRAWS: one draw of the profiled frame (itype -1: no index hash)
 void vka_gp_part(VkCommandBuffer cb);
 void vka_gp_sub_begin(VkCommandBuffer cb, uint64_t frame);
 void vka_gp_commit(VkCommandBuffer cb, uint64_t fence);

@@ -5423,6 +5423,8 @@ eo_after_tex_masks:;
     // The draw
     uint32_t inst = (uint32_t)((dw ? dw->instances : di->instances) > 0 ? (dw ? dw->instances : di->instances) : 1), binst = d->b.base_instance;
     if (vka_gp_active) vka_gp_note(mesh ? 'm' : 'v', mesh ? sh[7]->key : sh[0] ? sh[0]->key : 0, sh[1] ? sh[1]->key : 0, mesh ? (ind ? 0 : (uint64_t)dw->count) : (uint64_t)(dw ? dw->count : di->count) * inst);
+    if (vka_gp_active) vka_gp_draw(mesh ? 'm' : 'v', mesh ? sh[7]->key : sh[0] ? sh[0]->key : 0, sh[1] ? sh[1]->key : 0, (uint32_t)(dw ? dw->count : di->count), inst,
+                                   di && !di->ind ? di->itype : -1, di && !di->ind ? di->ibuf : 0);   // DM_VK_GPUPROF_DRAWS (vka_gprof.c)
     if (turf_n) vk.vkCmdDraw(g_cb, VKA_TURF_VPB, turf_n, 0, 0);   // DM_VK_TURF_VS: instance = blade record (firstInstance 0: the shader's record index)
     else if (memu_e) {   // through compute: the record's arguments, which the batch's passes wrote (vka_memu_draw.inc)
         VkDeviceSize ro = MB.rec.off + ((VkDeviceSize)memu_e->rec * VKA_MEMU_REC_WORDS + VKA_MEMU_R_DRAW) * 4;
