@@ -1165,9 +1165,9 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     if (vka_grass_b_on() && !age && d && src && src->w == g_dfog.w && src->h == g_dfog.h && src->f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && (src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
         vka_tex_id_vkfmt(src_tid) == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !vka_classic_rp())
         vka_grass_b_draw(src, d, g_dfog.dlv);   // DM_VK_GRASS_B (vka_grass.h): before the haze, which lies over the blades; only this frame's own depth
-    if (vka_grass_c_on() && !age && d && src && src->w == g_dfog.w && src->h == g_dfog.h && src->f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && (src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
+    if (vka_grass_c_on() && age <= (uint64_t)hold && d && src && src->w == g_dfog.w && src->h == g_dfog.h && src->f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && (src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
         vka_tex_id_vkfmt(src_tid) == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !vka_classic_rp())
-        vka_grass_c_draw(src, d, g_dfog.dlv);   // DM_VK_GRASS_C (vka_grass_c.h): as grass b
+        vka_grass_c_draw(src, d, g_dfog.dlv);   // DM_VK_GRASS_C (vka_grass_c.h): as grass b, but also on the held depth (as the haze: no blink)
     if (op <= 0 || op > 100 || !d || age > (uint64_t)hold) { if (op > 0 && op <= 100) g_dfog_st.old++; dfog_drop(); return; }
     if (vka_classic_rp()) { VRED_ONCE("depth fog: classic render pass not supported: off (also DM_VK_NEBEL haze, DM_OOT_PANO picture, DM_OOT_DYNAMIC_FOG edge): switch Game settings > Classic render passes (DM_VK_CLASSIC_RP) off"); dfog_drop(); return; }
     if (!src || src->f.vk != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || !(src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) ||

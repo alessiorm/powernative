@@ -96,8 +96,8 @@ static int vka_grass_c_init(void) {
     if (vs) vk.vkDestroyShaderModule(V.dev, vs, NULL);
     if (fs) vk.vkDestroyShaderModule(V.dev, fs, NULL);
     if (!r) r = gc_hostbuf(8 * 128, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &g_gc.rb, &g_gc.rm, (void **)&g_gc.rp);   // the readback ring (the GPU copies the counts into it)
-    if (!r) r = gc_hostbuf(2 * GC_CELLS * 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &g_gc.mb, &g_gc.mm, &g_gc.mp);
-    if (!r) memset(g_gc.mp, 0, 2 * GC_CELLS * 64);   // (key.w 0: no cell remembered yet)
+    if (!r) r = gc_hostbuf((2 * GC_CELLS + 1) * 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &g_gc.mb, &g_gc.mm, &g_gc.mp);
+    if (!r) memset(g_gc.mp, 0, (2 * GC_CELLS + 1) * 64);   // (key.w 0: no cell remembered yet)
     if (!r) {   // timestamps (optional: DM_VK_GRASS_C_TIME)
         PFN_vkCreateQueryPool create = (PFN_vkCreateQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCreateQueryPool");
         g_gc.qreset = (PFN_vkCmdResetQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCmdResetQueryPool");
@@ -149,11 +149,16 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     if (!vka_grass_c_init()) return;
     uint64_t vf = vka_frame();
     vka_grass_c_log(vf);
-    uint64_t pl = atomic_load_explicit(&g_dfog_planes, memory_order_relaxed);
-    uint32_t pa = (uint32_t)pl, pb = (uint32_t)(pl >> 32); float n, f; memcpy(&n, &pa, 4); memcpy(&f, &pb, 4);
+    // the camera held over a present without its own update, as the haze (pano_cam_hold; acceptance v3: grass gone 1-18 frames in 600, "no camera"); near and far from
+    // that camera entry, the depth fog's planes only without one (the planes are the game thread's newest, not the drawn frame's)
+    pano_cam cam; int held;
+    if (!pano_cam_hold(vka_present_last_fill(), &cam, &held)) { g_gc.nocam++; return; }
+    float n = cam.c[14], f = cam.c[15];
+    if (!(n > 0 && f > n)) {
+        uint64_t pl = atomic_load_explicit(&g_dfog_planes, memory_order_relaxed);
+        uint32_t pa = (uint32_t)pl, pb = (uint32_t)(pl >> 32); memcpy(&n, &pa, 4); memcpy(&f, &pb, 4);
+    }
     if (!(n > 0 && f > n)) { g_gc.noplanes++; return; }
-    pano_cam cam;
-    if (!pano_cam_at(vka_present_last_fill(), &cam)) { g_gc.nocam++; return; }
     const float *R = cam.c, *U = cam.c + 3, *F = cam.c + 6, *P = cam.c + 9;
     if (!(cam.c[12] > 0.01f && cam.c[13] > 0.1f)) { g_gc.nocam++; return; }
     VkImageView cv = vka_view(src, src->f.view ? src->f.view : src->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, NULL);

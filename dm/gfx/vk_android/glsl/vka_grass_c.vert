@@ -15,15 +15,21 @@ void main() {
     if (k == 7) k = 6;                                  // degenerate: the tip again
     else if (k == 8) { b++; k = 0; }                   // degenerate: the next blade's first foot vertex
     float nb = p.ctr.w;
-    bool tall = float(b) >= nb - (nb >= 12.0 ? 4.0 : 2.0);
+    // the 8 m step (near 12 blades, far 5): far blades are the near tuft's blades 0..2 and its last tall ones (same hashes, same places); in the near list the
+    // others shrink away from 5 to 8 m and the kept ones widen to the far width (1.35), so a tuft crossing 8 m does not change
+    float tdist = length(tf.pos_h.xz - p.np.xz), lodf = nb >= 12.0 ? smoothstep(5.0, 8.0, tdist) : 0.0;
+    bool kept = b < 3 || b >= 10;
+    if (nb < 8.0 && float(b) >= nb - 2.0) b += 12 - int(nb);
+    float nbs = nb < 8.0 ? 12.0 : nb;   // (far blades take the near tuft's numbering)
+    bool tall = float(b) >= nbs - (nbs >= 12.0 ? 4.0 : 2.0);
     bool clump = tf.flw.w > 0.5;
     uint hb = hash(uvec2(h, uint(b) * 7919u + 13u));
     float a = float(b) * 2.3999632 + h01(h, 13u) * 6.2831853 + (h01(hb, 1u) - 0.5) * 0.45;
-    float r = p.ex.z * (clump ? 1.15 * sqrt(float(b + 1) / (nb + 1.0)) : sqrt(h01(hb, 2u)));   // (spread a little over the cell: neighbours overlap, no rows)
+    float r = p.ex.z * (clump ? 1.15 * sqrt(float(b + 1) / (nbs + 1.0)) : sqrt(h01(hb, 2u)));   // (spread a little over the cell: neighbours overlap, no rows)
     vec3 foot = tf.pos_h.xyz + vec3(cos(a) * r, 0.0, sin(a) * r);
     vec2 dir = normalize(foot.xz - p.np.xz + vec2(1e-4));
     vec2 fx = vec2(-dir.y, dir.x);
-    float ta = (h01(hb, 3u) - 0.5) * 1.2;
+    float ta = (h01(hb, 3u) - 0.5) * 0.2;   // the game's blades face the camera (cylindrical billboard, SPIEL-GRAS-AUFBAU): only a slight twist
     vec2 side = fx * cos(ta) + dir * sin(ta);
     // heights (project lead 08.12.: not a mat of equal spikes): short blades 0.4..1x skewed low, tall 1.1..1.6x, one tall blade in eight a lone stalk 1.6x above the rest
     float ht = tf.pos_h.w * (clump ? (1.05 + 0.40 * h01(hb, 4u)) * (tall ? 1.18 : 0.88) : (tall ? (1.1 + 0.5 * h01(hb, 4u)) * (h01(hb, 15u) < 0.125 ? 1.6 : 1.0)
@@ -31,7 +37,8 @@ void main() {
     // gaps: blades left out, more where the tuft is short (the rings' fading edges, the short islands): the density runs out instead of an edge
     float gap = (0.15 + 0.5 * (1.0 - smoothstep(0.12, 0.36, tf.pos_h.w))) * (tall ? 0.6 : 1.0);
     if (!clump && h01(hb, 14u) < gap) ht = 0.0;
-    float hw = (clump ? 0.068 + 0.028 * h01(hb, 8u) : (tall ? 0.025 : 0.034 + 0.016 * h01(hb, 8u))) * p.ex.w;   // half width (m); ex.w: far rings wider, fewer blades cover the same ground
+    if (!kept) ht *= 1.0 - lodf;
+    float hw = (clump ? 0.068 + 0.028 * h01(hb, 8u) : (tall ? 0.025 : 0.034 + 0.016 * h01(hb, 8u))) * p.ex.w * (kept ? 1.0 + 0.35 * lodf : 1.0);   // half width (m); ex.w: far rings wider, fewer blades cover the same ground
     bool flower = tall && !clump && h01(hb, 9u) < 0.015;
     float y = k < 2 ? 0.0 : k < 4 ? 0.34 : k < 6 ? 0.70 : 1.0;           // foot, lower, upper, tip
     float wf = k < 2 ? 0.85 : k < 4 ? 0.72 : k < 6 ? 0.28 : 0.0;         // slender arched grass blade, a thin tip
