@@ -90,6 +90,15 @@ static uint32_t *spv_get(const vka_shlib *L, const dmsh_vk_module *m, size_t *nb
         if (o) { free(w); w = o; n = on * 4; static _Atomic uint64_t mods; uint64_t m = atomic_fetch_add(&mods, 1) + 1;
                  if (!(m & (m - 1))) VLOG("float(select(b, -1, 0)) rewritten as a float select in %llu modules (DM_VK_S2F_MASK; this one: %u)", (unsigned long long)m, sites); }
     }
+    // DM_VK_DERIV_NATIVE (restart; default 0): the shader's own ddx / ddy, which the translator emits as a subgroup shuffle (lane ^ 1 / ^ 2) and a lane table, made
+    // OpDPdxFine / OpDPdyFine (vka_spv_deriv_native, bcdec/DERIV-NATIVE-2026-12-08.md). Before TXD_SWAP so it checks the translator's own output; the two do not meet
+    // (TXD_SWAP changes only the Grad operands of samples, this pass only the shuffle call and the FAdd after it)
+    if (w && VKA_ENV("DM_VK_DERIV_NATIVE", 0)) {
+        size_t on = 0; uint32_t dn = 0, lf = 0, *o = vka_spv_deriv_native(w, n / 4, &on, &dn, &lf);
+        if (o) { free(w); w = o; n = on * 4; }
+        if (dn || lf) { static _Atomic uint64_t mods, don, lft; uint64_t m = atomic_fetch_add(&mods, 1) + 1, d = atomic_fetch_add(&don, dn) + dn, l = atomic_fetch_add(&lft, lf) + lf;
+                        if (!(m & (m - 1))) VLOG("native derivatives: %llu modules, %llu shuffle chains replaced, %llu left (DM_VK_DERIV_NATIVE)", (unsigned long long)m, (unsigned long long)d, (unsigned long long)l); }
+    }
     // DM_VK_TXD_SWAP (restart; default 0): TXD's derivative registers are interleaved (dPdx.x, dPdy.x, dPdx.y, dPdy.y), the translator reads them in order; each 2D Grad pair
     // de-interleaved (vka_spv_txd_swap, bcdec/TXD-GRADIENT-2026-12-08.md). Game modules only: the host's own shaders do not come through here
     if (w && VKA_ENV("DM_VK_TXD_SWAP", 0)) {

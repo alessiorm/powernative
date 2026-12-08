@@ -2906,3 +2906,110 @@ uint32_t *vka_spv_txd_swap(const uint32_t *w, size_t nw, size_t *out_nw, uint32_
 none:
     free(ty); free(sec); free(fl); free(o.w); return NULL;
 }
+// vka_spv_deriv_native (DM_VK_DERIV_NATIVE): a shader's own ddx / ddy (NVIDIA SHFL.BFLY lane ^ 1 / ^ 2, then FSWZADD mode 0x66 / 0x5A) reaches the translator as a call
+// to its shuffle-xor helper and a lane table: d = TA[i] * shuffled + TB[i] * own, i = (mode >> 2 * (lane & 3)) & 3. Each such chain whose table gives v[l | k] - v[l & ~k]
+// for all four lanes becomes OpDPdxFine / OpDPdyFine of the same value, made where the call was (it is then a copy of the own value; the FAdd a copy of the derivative).
+// Only in a single-entry fragment module, on the top level of main before any kill / return, the shuffle's value, mask and index stored in the call's block, the source
+// variable only loaded between its load and the FAdd, no loop opened in between, and the call result, its variable, out flag and the table's inputs used by nothing else
+// (counted over every word of the functions: a literal that happens to equal one of them only leaves the chain). Anything else stays as it is and is counted in *left.
+// → a malloc'd copy (*out_nw words, *done chains), NULL when none was replaced. Checked byte for byte against bcdec/derivnative/qd_ref.py (bcdec/DERIV-NATIVE-2026-12-08.md)
+static int dn_const(const uint32_t *w, const uint32_t *def, uint32_t bound, uint32_t id, uint32_t *v) {
+    size_t d = id < bound ? def[id] : 0;
+    if (!d || (w[d] & 0xffff) != 43 || (w[d] >> 16) != 4) return 0;   // OpConstant, 32 bits
+    *v = w[d + 3]; return 1;
+}
+static size_t dn_def(const uint32_t *w, const uint32_t *def, uint32_t bound, uint32_t id, uint32_t op, uint32_t len) {   // the defining instruction when it is op of len words
+    size_t d = id < bound ? def[id] : 0;
+    return d && (w[d] & 0xffff) == op && (w[d] >> 16) == len ? d : 0;
+}
+uint32_t *vka_spv_deriv_native(const uint32_t *w, size_t nw, size_t *out_nw, uint32_t *done, uint32_t *left) {
+    *done = *left = 0;
+    if (nw < 5 || w[0] != 0x07230203 || w[3] > (1u << 24)) return NULL;
+    typedef struct { size_t call, fadd, vb; uint32_t k, ok, loops, q; } dn_chain;
+    uint32_t bound = w[3], nb = bound, ep = 0, neps = 0, lanev = 0, has_dc = 0, fid = 0, np = 0, nsh = 0, xok = 0, infn = 0, par[4] = {0};
+    size_t cap_sh = 0, m0 = 0, m1 = 0, nc = 0;
+    uint32_t *def = calloc(bound, 4), *occ = calloc(bound, 4), *sv = calloc(bound, 4), *sb = calloc(bound, 4), *cr = calloc(bound, 4);   // sv / sb: last value stored to a pointer, its block
+    uint8_t *fl = calloc(bound, 1);   // 1: the 32-bit float type, 2: a shuffle-xor helper
+    dn_chain *c = NULL; vec_t o = {0};
+    if (!def || !occ || !sv || !sb || !cr || !fl) goto none;
+    for (size_t i = 5; i < nw;) { uint32_t len = w[i] >> 16, op = w[i] & 0xffff; if (!len || i + len > nw) goto none;
+        if (op == 54) infn = 1;   // ids counted in the functions only: the decorations' literals (Binding 270) are not uses
+        for (uint32_t j = 1; infn && j < len; j++) if (w[i + j] < bound) occ[w[i + j]]++;
+        if (op == 17 && len == 2 && w[i + 1] == 1 && !cap_sh) cap_sh = i;   // OpCapability Shader
+        if (op == 17 && len == 2 && w[i + 1] == 51) has_dc = 1;   // DerivativeControl
+        if (op == 15 && len >= 3) { neps++; if (w[i + 1] == 4) ep = w[i + 2]; }   // OpEntryPoint Fragment
+        if (op == 71 && len == 4 && w[i + 2] == 11 && w[i + 3] == 41) lanev = w[i + 1];   // BuiltIn SubgroupLocalInvocationId
+        if (op == 22 && len == 3 && w[i + 1] < bound && w[i + 2] == 32) fl[w[i + 1]] |= 1;
+        if ((op == 43 || op == 44 || op == 54 || op == 55 || op == 57 || op == 59 || op == 61 || op == 77 || op == 124 || op == 129 || op == 133 || (op >= 194 && op <= 199)
+             || op == 345) && len >= 3 && w[i + 2] < bound) def[w[i + 2]] = (uint32_t)i;
+        if (op == 54 && len == 5) { fid = w[i + 2]; np = nsh = xok = 0; if (fid == ep && !m0) m0 = i; }   // (the entry point is declared before any function)
+        if (op == 55 && len == 3) { if (np < 4) par[np] = w[i + 2]; np++; }
+        if (op == 345) nsh++;   // OpGroupNonUniformShuffle
+        if (op == 198 && len == 5) for (int a = 3; a <= 4; a++) { size_t d = dn_def(w, def, bound, w[i + a], 61, 4); if (d && np >= 2 && w[d + 3] == par[1]) xok = 1; }   // lane ^ index
+        if (op == 56) { if (np == 4 && nsh == 1 && xok && fid < bound) fl[fid] |= 2; if (m0 && !m1 && fid == ep) m1 = i; }
+        i += len; }
+    if (neps != 1 || !ep || !m0 || !m1 || !cap_sh) goto none;
+    uint32_t st[64], sp = 0, deep = 0, blk = 1, stop = 0, loops = 0;
+    for (size_t i = m0; i < m1; i += w[i] >> 16) { uint32_t len = w[i] >> 16, op = w[i] & 0xffff;
+        if (op == 248) { while (sp && st[sp - 1] == w[i + 1]) sp--; blk++; }   // OpLabel
+        if (op == 247 || op == 246) { if (sp < 64) st[sp++] = w[i + 1]; else deep = 1; loops += op == 246; }   // OpSelectionMerge / OpLoopMerge
+        if (op == 252 || op == 253 || op == 254 || op == 255 || op == 4416 || op == 5380) stop = 1;   // kill, return, unreachable, terminate, demote
+        if (op == 62 && len >= 3 && w[i + 1] < bound) { sv[w[i + 1]] = w[i + 2]; sb[w[i + 1]] = blk; }
+        if (op == 57 && len == 8 && w[i + 3] < bound && (fl[w[i + 3]] & 2)) {   // a call to the shuffle-xor helper (value, index, mask, out valid)
+            uint32_t va = w[i + 4], ka = w[i + 5], ma = w[i + 6], oa = w[i + 7], k = 0, m = 0, res = w[i + 2], ok;
+            if (ka >= bound || sb[ka] != blk || !dn_const(w, def, bound, sv[ka], &k) || (k != 1 && k != 2)) continue;
+            size_t nx = i + len, vb = 0;
+            ok = !sp && !deep && !stop && va < bound && ma < bound && oa < bound && sb[va] == blk && sb[ma] == blk && dn_const(w, def, bound, sv[ma], &m);
+            for (uint32_t l = 0; ok && l < 32; l++) if ((l ^ k) > ((l & (m >> 8 & 31)) | (m & 31 & ~(m >> 8 & 31)))) ok = 0;   // the helper's clamp lets lane ^ k through
+            ok = ok && nx + 3 <= nw && w[nx] == (3u << 16 | 62) && w[nx + 1] < bound && w[nx + 2] == res && res < bound && !cr[w[nx + 1]]
+                 && occ[res] == 2 && occ[oa] == 2 && occ[w[nx + 1]] == 3 && (vb = dn_def(w, def, bound, sv[va], 124, 4)) && w[vb + 1] == w[i + 1];
+            dn_chain *g = realloc(c, (nc + 1) * sizeof *c); if (!g) goto none; c = g;
+            c[nc] = (dn_chain){i, 0, vb, k, ok, loops, 0};
+            if (ok) cr[w[nx + 1]] = (uint32_t)++nc; else ++nc;
+        }
+        if (op == 129 && len == 5) {   // OpFAdd (shuffled * TA[i]) (own * TB[i])
+            size_t d1 = dn_def(w, def, bound, w[i + 3], 133, 5), d2 = dn_def(w, def, bound, w[i + 4], 133, 5), dob = d1 ? dn_def(w, def, bound, w[d1 + 3], 124, 4) : 0;
+            size_t dld = dob ? dn_def(w, def, bound, w[dob + 3], 61, 4) : 0;
+            uint32_t ci = dld && w[dld + 3] < bound ? cr[w[dld + 3]] : 0;
+            if (!ci) continue;
+            dn_chain *h = &c[ci - 1]; uint32_t ft = w[i + 1], ok = d2 && !h->fadd && ft < bound && (fl[ft] & 1) && w[d1 + 1] == ft && w[d2 + 1] == ft && h->loops == loops;
+            h->fadd = i;
+            size_t ta = ok ? dn_def(w, def, bound, w[d1 + 4], 77, 5) : 0, tb = ok ? dn_def(w, def, bound, w[d2 + 4], 77, 5) : 0;
+            size_t TA = ta ? dn_def(w, def, bound, w[ta + 3], 44, 7) : 0, TB = tb ? dn_def(w, def, bound, w[tb + 3], 44, 7) : 0;
+            size_t ix = TA && TB && w[ta + 4] == w[tb + 4] ? dn_def(w, def, bound, w[ta + 4], 199, 5) : 0, sr = ix ? dn_def(w, def, bound, w[ix + 3], 194, 5) : 0;
+            size_t sl = sr ? dn_def(w, def, bound, w[sr + 4], 196, 5) : 0, la = sl ? dn_def(w, def, bound, w[sl + 3], 199, 5) : 0, ll = la ? dn_def(w, def, bound, w[la + 3], 61, 4) : 0;
+            uint32_t c3 = 0, c3b = 0, c1 = 0, mode = 0;
+            ok = ll && w[ll + 3] == lanev && dn_const(w, def, bound, w[ix + 4], &c3) && c3 == 3 && dn_const(w, def, bound, w[la + 4], &c3b) && c3b == 3
+                 && dn_const(w, def, bound, w[sl + 4], &c1) && c1 == 1 && dn_const(w, def, bound, w[sr + 3], &mode);
+            float A[4], B[4];
+            for (int j = 0; ok && j < 4; j++) { uint32_t a, b; size_t da = dn_def(w, def, bound, w[TA + 3 + j], 43, 4), db = dn_def(w, def, bound, w[TB + 3 + j], 43, 4);
+                ok = da && db && w[da + 1] == ft && w[db + 1] == ft; if (ok) { a = w[da + 3]; b = w[db + 3]; memcpy(&A[j], &a, 4); memcpy(&B[j], &b, 4); } }
+            for (uint32_t l = 0; ok && l < 4; l++) { const double v[4] = {1, 10, 100, 1000}; uint32_t j = mode >> 2 * l & 3;   // FSWZADD against the fine derivative along k
+                if ((double)A[j] * v[l ^ h->k] + (double)B[j] * v[l] != v[l | h->k] - v[l & ~h->k]) ok = 0; }
+            size_t own = ok ? dn_def(w, def, bound, w[d2 + 3], 61, 4) : 0, vb = own ? h->vb : 0, src = vb ? dn_def(w, def, bound, w[vb + 3], 61, 4) : 0;
+            uint32_t X = own ? w[own + 3] : 0;
+            ok = src && w[own + 1] == ft && w[src + 1] == ft && w[src + 3] == X && occ[w[dld + 2]] == 2 && occ[w[dob + 2]] == 2 && occ[w[d1 + 2]] == 2;
+            for (size_t j = src; ok && j < i; j += w[j] >> 16) if ((w[j] & 0xffff) != 61) for (uint32_t a = 1; a < (w[j] >> 16); a++) if (w[j + a] == X) ok = 0;   // only loaded
+            h->ok = h->ok && ok;
+        }
+    }
+    for (size_t j = 0; j < nc; j++) if (c[j].ok && c[j].fadd) ++*done; else ++*left;
+    if (!*done) goto none;
+    if (!put_n(&o, w, 5)) goto none;
+    size_t ci = 0;
+    for (size_t i = 5; i < nw;) { uint32_t len = w[i] >> 16, op = w[i] & 0xffff;
+        while (ci < nc && c[ci].call < i) ci++;
+        if (!put_n(&o, w + i, len)) goto none;   // (replaced below where it is a chain's call or FAdd)
+        if (i == cap_sh && !has_dc && (!put(&o, 2u << 16 | 17) || !put(&o, 51))) goto none;
+        if (ci < nc && c[ci].call == i && c[ci].ok && c[ci].fadd) {
+            size_t vb = c[ci].vb, at = o.n - len; c[ci].q = nb++;
+            uint32_t x[8] = {4u << 16 | 83, w[i + 1], w[i + 2], w[vb + 2], 4u << 16 | (c[ci].k == 1 ? 210 : 211), w[c[ci].fadd + 1], c[ci].q, w[vb + 3]};
+            o.n = at; if (!put_n(&o, x, 8)) goto none;
+        }
+        if (op == 129) for (size_t j = 0; j < nc; j++) if (c[j].fadd == i && c[j].ok) { o.w[o.n - 5] = 4u << 16 | 83; o.w[o.n - 2] = c[j].q; o.n--; break; }
+        i += len; }
+    o.w[3] = nb; *out_nw = o.n;
+    free(def); free(occ); free(sv); free(sb); free(cr); free(fl); free(c); return o.w;
+none:
+    free(def); free(occ); free(sv); free(sb); free(cr); free(fl); free(c); free(o.w); return NULL;
+}
