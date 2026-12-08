@@ -5,7 +5,9 @@
 // Here the mesh stage becomes a vertex shader (glsl/vka_turf.vert): instance = record, vertex = a corner of a fixed triangle list per blade, the same outputs at the
 // same locations; the pixel shader, targets and every pipeline state stay the game's. The vertex shader keeps the mesh shader's bindings (derived from its entry with
 // the vertex stage), and its resources are walked with the mesh stage's state (vka_turf_wst). Blades culled or past the header's count collapse outside the clip volume.
-// The game's density (DM_OOT_TURF_DENSITY, oot_turf.c, read at load) sets how many records there are. Log: "turf vs:" every 300 frames, records drawn a frame.
+// The game's density (DM_OOT_TURF_DENSITY, oot_turf.c, read at load) sets how many records there are. Log: "turf vs:" every 300 frames, a count per step.
+// The mesh shader is refused on a device without mesh shading (vka_shader.c refusal): its entry is taken from the refused shader (vka_prog_refused), and the lower
+// vegetation detail cut (DM_VK_VEGETATION=0, game.tsv mesh_vegetation_cut) does not drop these draws.
 #ifndef VKA_TURF_H
 #define VKA_TURF_H
 #define VKA_TURF_MESH UINT64_C(0x4c7d6be5a7717c8d)
@@ -32,26 +34,41 @@ static vka_shader *vka_turf_vs(const vka_shader *m) {
     e->flags &= (uint16_t)~DMSH_VK_F_MESH_PRIM;   // (GL_DEPTH kept: vka_pso.c sets dm_gl_depth, constant_id 0, for the last stage before the rasterizer)
     *v = *m; memset(v->mods, 0, sizeof v->mods); v->mods[DMSH_VK_MOD_BASE] = mod;
     v->vin = v->fout = NULL; v->img = NULL; v->tex = NULL; v->gslink = NULL; v->gs_claim = VK_NULL_HANDLE; v->inst_bind = 0; v->frz[0] = v->frz[1] = VK_NULL_HANDLE; v->frz_none = 1;
-    v->memu_d = NULL; v->memu = 0; v->e = e; v->key = e->key; v->chash = 0;
+    v->memu_d = NULL; v->memu = 0; v->e = e; v->key = e->key; v->chash = 0; v->bad = 0;   // (m is refused on this device: vka_prog_refused)
+    if (e->c1_len && !v->c1_len) {   // a refused shader gets no c1 bytes (vka_shader.c make_new): made here for the vertex shader
+        if (!vka_static(e->c1_len, V.ub_align, &v->c1)) { free(e); free(v); vk.vkDestroyShaderModule(V.dev, mod, NULL); failed = 1; VRED_ONCE("turf vs: no static memory for the c1 bytes; the turf draws stay skipped"); return NULL; }
+        memcpy(v->c1.ptr, vka_shlib_c1(m->lib, m->e), e->c1_len); v->c1_len = e->c1_len;
+    }
     VLOG("turf vs: mesh shader %016llx drawn as vertex shader %016llx, %u corners a blade, %u bindings", (unsigned long long)m->key, (unsigned long long)v->key, VKA_TURF_VPB, e->bind_count);
     return vs = v;
 }
 
-// Records drawn: direct draws count 32 a workgroup (the game's own count, rounded up to 32); indirect ones are drawn at the limit (the shader drops past the header)
-static struct { uint64_t frame, logged; uint32_t draws, ind; uint64_t rec; } g_turf;
-static uint32_t vka_turf_instances(const p_draw *dw) {
+// One line every 300 frames while DM_VK_TURF_VS=1, a count per step, so one run shows where the lawn stops (bcdec/TURF-VS-0HALME-2026-12-09.md): the turf computes
+// f85fe649 (list) / 60dd0e6e (placement) seen and recorded (the rest dropped by a skip list), mesh draws seen, turf mesh draws taken over (4c7d6be5, refused on this
+// device), vertex draws made and blade records drawn. Ticked by mesh draws and the turf computes: no line at all = neither reaches the replay
+#define VKA_TURF_CS0 UINT64_C(0xf85fe64924e7e6f5)
+#define VKA_TURF_CS1 UINT64_C(0x60dd0e6eac91f712)
+static struct { uint64_t frame, logged, rec; uint32_t cs_seen[2], cs_run[2], mesh, ms, draws, ind; } g_turf;
+static void vka_turf_tick(void) {
     uint64_t f = vka_frame();
-    if (f != g_turf.frame) {
-        if (g_turf.draws && f >= g_turf.logged + 300) {
-            g_turf.logged = f;
-            VLOG("turf vs: %u draws a frame, %llu records (blades, up to 31 a draw over), %u indirect at %u", g_turf.draws, (unsigned long long)g_turf.rec, g_turf.ind, VKA_TURF_MAX);
-        }
-        g_turf.frame = f; g_turf.draws = g_turf.ind = 0; g_turf.rec = 0;
+    if (f == g_turf.frame) return;
+    if (f >= g_turf.logged + 300) {
+        g_turf.logged = f;
+        VLOG("turf vs: frame %llu: compute f85fe649 %u seen / %u recorded, 60dd0e6e %u / %u; mesh draws %u, turf mesh draws taken %u; vertex draws %u (%u indirect at %u), blade records %llu",
+             (unsigned long long)g_turf.frame, g_turf.cs_seen[0], g_turf.cs_run[0], g_turf.cs_seen[1], g_turf.cs_run[1], g_turf.mesh, g_turf.ms, g_turf.draws, g_turf.ind, VKA_TURF_MAX,
+             (unsigned long long)g_turf.rec);
     }
-    // shortcut: an indirect draw runs VKA_TURF_MAX instances (cheap early-out each); copy its {count, 1, 1} into a draw record if the log shows indirect turf draws
-    uint32_t n = dw->ind ? VKA_TURF_MAX : (uint32_t)dw->count * 32u;
-    if (n > VKA_TURF_MAX) n = VKA_TURF_MAX;
-    g_turf.draws++; g_turf.ind += dw->ind != 0; if (!dw->ind) g_turf.rec += n;
-    return n;
+    uint64_t lg = g_turf.logged; memset(&g_turf, 0, sizeof g_turf); g_turf.frame = f; g_turf.logged = lg;
 }
+// The turf compute index of a dispatch's key (0, 1), counted as seen; -1: another, or DM_VK_TURF_VS off
+static int vka_turf_cs(uint64_t key) {
+    int i = key == VKA_TURF_CS0 ? 0 : key == VKA_TURF_CS1 ? 1 : -1;
+    if (i < 0 || !vka_turf_on()) return -1;
+    vka_turf_tick(); g_turf.cs_seen[i]++;
+    return i;
+}
+// Records to draw: direct draws 32 a workgroup (the game's own count, rounded up to 32); indirect ones at the limit (the shader drops past the header)
+// shortcut: an indirect draw runs VKA_TURF_MAX instances (cheap early-out each); copy its {count, 1, 1} into a draw record if the log shows indirect turf draws
+static uint32_t vka_turf_instances(const p_draw *dw) { uint32_t n = dw->ind ? VKA_TURF_MAX : (uint32_t)dw->count * 32u; return n > VKA_TURF_MAX ? VKA_TURF_MAX : n; }
+static void vka_turf_drawn(const p_draw *dw, uint32_t n) { g_turf.draws++; g_turf.ind += dw->ind != 0; if (!dw->ind) g_turf.rec += n; }
 #endif
