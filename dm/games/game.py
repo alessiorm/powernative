@@ -351,6 +351,12 @@ def header_one(g):
     langs = g.words('languages', '')   # the console languages the game ships (hle_oe.c dm_lang_limit): the language it is given is one of them, as on a console, where the system gives a game only a language its control data lists. None = no limit
     bad = [c for c in langs if c not in LANGUAGE_CODES]
     if bad: sys.exit(f'{g.id}: languages: not a console language code: {" ".join(bad)} (the codes: {" ".join(LANGUAGE_CODES)})')
+    # dlss_input_range <lower_div> <upper_div>: nvnDlssNetworkBuilderGetOptimalSettings answers the input range ceil(output / lower_div) to ceil(output / upper_div) instead of
+    # the optimal size alone (hle_nvn.c, nvn_dlss_range.h; DM_NVN_DLSS_LOWER_DIV replaces lower_div), for a game that evaluates DLSS only inside that range
+    dlr = g.words('dlss_input_range', '')
+    if dlr and (len(dlr) != 2 or not all(x.isdigit() for x in dlr) or not 1 <= int(dlr[1]) <= int(dlr[0]) <= 16):
+        sys.exit(f'{g.id}: dlss_input_range takes <lower divisor> <upper divisor>, whole numbers with 1 <= upper <= lower <= 16: {" ".join(dlr)}')
+    dlo, dhi = (int(dlr[0]), int(dlr[1])) if dlr else (0, 0)
     pm = g.get('perf_mode', 'follow')   # the performance mode reported (hle_oe.c): follow = the operation mode's (Boost docked, Normal handheld), boost = Boost always
     if pm not in ('follow', 'boost'): sys.exit(f'{g.id}: perf_mode must be follow or boost: {pm}')
     dmo = g.get('depth_mode', 'gl')   # the NVN depth mode the game sets, for the pipeline archive made offline (dm/gfx/tools/pso_offline.py; the host follows the game at run time): gl / zero
@@ -601,6 +607,7 @@ def header_one(g):
          f'#define DM_GAME_OPMODE {int(om == "console")}',
          f'#define DM_GAME_PERF_BOOST {int(pm == "boost")}',
          f'#define DM_GAME_LANGUAGES {q(" ".join(langs))}',
+         *([f'#define DM_GAME_DLSS_INPUT_LOWER_DIV {dlo}', f'#define DM_GAME_DLSS_INPUT_UPPER_DIV {dhi}'] if dlr else []),   # without the key no lines (hle_nvn.c: 0 0, the optimal size alone)
          f'#define DM_GAME_TEX_FLUSH_UPLOAD {int(tfu == "on")}',
          f'#define DM_GAME_TEX_COPY_STAGING_BUILD {q(tcm[1] if tcm else "")}',
          f'#define DM_GAME_TEX_COPY_STAGING_PC {tcm[2] if tcm else 0}',

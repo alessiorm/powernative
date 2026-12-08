@@ -232,6 +232,7 @@ DM_NVN_DEPTHOVR	developer	Diagnostics			text			both
 DM_NVN_DIRECT_UPLOAD	developer	Graphics			text			both							
 DM_NVN_DIRTYCHECK	developer	Diagnostics			text			both							
 DM_NVN_DISPATCH_OWN	developer	Graphics			text			both							
+DM_NVN_DLSS_LOWER_DIV	developer	Diagnostics			text			both							
 DM_NVN_DUAL_WANT	developer	Diagnostics			text			both							
 DM_NVN_ENC_LABEL	developer	Diagnostics			text			both							
 DM_NVN_ENC_THREAD	internal	Performance			text			both						Mac or iOS only	

@@ -21,6 +21,7 @@
 #include "nvn_timestamp.h"
 #include "../../host/front.h"
 #include "nvn_dirty.h"
+#include "nvn_dlss_range.h"
 #if PLAT_APPLE
 #include <mach/mach.h>
 #include <mach/thread_policy.h>
@@ -3796,7 +3797,6 @@ NVN_NOPROTO(nvnCommandBufferSetZCullZF32CompressionEnable, void, NVNcommandBuffe
 typedef struct { int32_t w, h, method, preset; uint32_t flags; } dlss_builder_t;
 typedef dlss_builder_t dlss_net_t;   // the network keeps what it was built with: the game gives it 0x800 bytes
 typedef struct { const NVNtexture *tex[DLSS_TEXTURES]; int32_t iw, ih, base[DLSS_TEXTURES][2]; float mv[2], jitter[2], pre_exposure; uint32_t reset; } dlss_params_t;
-static inline int dlss_ceil_div(int v, int d) { return (v + d - 1) / d; }
 // The output is this many times the input, by the builder's method (read from the game's choice at main+0x1913c24: output / input of 2 and under is 0, 3 is 1, 1 is 2)
 static int dlss_factor(int method) { return method == 1 ? 3 : method == 2 ? 1 : 2; }
 NVN_NOPROTO(nvnDlssNetworkBuilderSetDefaults, void, dlss_builder_t *b) { memset(b, 0, sizeof *b); }
@@ -3809,15 +3809,53 @@ NVN_NOPROTO(nvnDlssNetworkBuilderSetMaxEvaluationEntries, void, dlss_builder_t *
 NVN_NOPROTO(nvnDlssNetworkBuilderSetTextureIDs, void, dlss_builder_t *b, const void *pool, const int *ids, int n) { (void)b; (void)pool; (void)ids; (void)n; }
 NVN_NOPROTO(nvnDlssNetworkBuilderSetStorage, void, dlss_builder_t *b, void *mem, size_t n) { (void)b; (void)mem; (void)n; }
 NVN_NOPROTO(nvnDlssNetworkBuilderGetStorageSize, size_t, const dlss_builder_t *b) { (void)b; return 0x1000; }   // the stand-in keeps its memory on the host's side; a page, for a game that allocates what it is told
-// The argument order is NGX's NGX_DLSS_GET_OPTIMAL_SETTINGS: optimal, largest and smallest input, sharpness (the game stores them so at main+0x1913cfc). One input size per method: no dynamic range
-NVN_NOPROTO(nvnDlssNetworkBuilderGetOptimalSettings, NVNboolean, const dlss_builder_t *b, int *ow, int *oh, int *maxw, int *maxh, int *minw, int *minh, float *sharp) {
-    int f = dlss_factor(b->method), w = dlss_ceil_div(b->w, f), h = dlss_ceil_div(b->h, f);
-    if (ow) *ow = w;
-    if (oh) *oh = h;
-    if (maxw) *maxw = w;
-    if (maxh) *maxh = h;
-    if (minw) *minw = w;
-    if (minh) *minh = h;
+// The input sizes: optimal (the output over the method's factor), then the smallest and the largest input the game may render at, then sharpness. The order of the two bounds
+// is the one games read: Xenoblade Chronicles 3 stores positions 3/4 and 5/6 at its network object's +0x10 and +0x8 (main+0xfbea24..0xfbea38) and evaluates
+// only while 3/4 <= the input <= 5/6 (main+0xfbec70: no nvnCommandBufferEvaluateDlss otherwise), so 3/4 is the smallest, 5/6 the largest (NGX's call on a PC lists its
+// maximum first). One input size per method, the optimal one, unless the profile's dlss_input_range gives a range (nvn_dlss_range.h): a game whose render size is not
+// exactly the optimal one (Xenoblade Chronicles 3: 1024x576 into a 1536x864 network) is then evaluated at that size. DM_NVN_DLSS_LOWER_DIV replaces the profile's lower divisor
+#ifndef DM_GAME_DLSS_INPUT_LOWER_DIV
+#define DM_GAME_DLSS_INPUT_LOWER_DIV 0
+#define DM_GAME_DLSS_INPUT_UPPER_DIV 0
+#endif
+#define DLSS_STR_(x) #x
+#define DLSS_STR(x) DLSS_STR_(x)
+static int dlss_lower_div(void) {
+    static _Atomic int v = -1;
+    int d = atomic_load_explicit(&v, memory_order_relaxed);
+    if (d >= 0) return d;
+    d = DM_GAME_DLSS_INPUT_LOWER_DIV;
+    const char *e = getenv("DM_NVN_DLSS_LOWER_DIV");
+    if (d && e && *e) {
+        int x = atoi(e);
+        if (x >= DM_GAME_DLSS_INPUT_UPPER_DIV && x <= 16) { d = x; LOG("[nvn] DM_NVN_DLSS_LOWER_DIV=%d: the DLSS input range starts at the output / %d", x, x); }
+        else LOG("[nvn] DM_NVN_DLSS_LOWER_DIV=%s ignored: from the profile's upper divisor %d to 16", e, DM_GAME_DLSS_INPUT_UPPER_DIV);
+    }
+    atomic_store_explicit(&v, d, memory_order_relaxed);
+    return d;
+}
+static void dlss_range_log(const dlss_builder_t *b, const nvn_dlss_sizes *s) {   // once per network (output size and method)
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static int seen[16][3], n;
+    int k = 0, log;
+    pthread_mutex_lock(&mu);
+    while (k < n && !(seen[k][0] == b->w && seen[k][1] == b->h && seen[k][2] == b->method)) k++;
+    log = k == n && n < 16;
+    if (log) { seen[n][0] = b->w; seen[n][1] = b->h; seen[n][2] = b->method; n++; }
+    pthread_mutex_unlock(&mu);
+    if (log) LOG("[nvn] DLSS input range %dx%d..%dx%d (optimal %dx%d) for network %dx%d (method %d; the profile's dlss_input_range "
+                 DLSS_STR(DM_GAME_DLSS_INPUT_LOWER_DIV) " " DLSS_STR(DM_GAME_DLSS_INPUT_UPPER_DIV) ", lower divisor %d)",
+                 s->lo_w, s->lo_h, s->hi_w, s->hi_h, s->opt_w, s->opt_h, b->w, b->h, b->method, dlss_lower_div());
+}
+NVN_NOPROTO(nvnDlssNetworkBuilderGetOptimalSettings, NVNboolean, const dlss_builder_t *b, int *ow, int *oh, int *lo_w, int *lo_h, int *hi_w, int *hi_h, float *sharp) {
+    int lower = DM_GAME_DLSS_INPUT_LOWER_DIV ? dlss_lower_div() : 0;
+    nvn_dlss_sizes s = nvn_dlss_sizes_of(b->w, b->h, dlss_factor(b->method), lower, DM_GAME_DLSS_INPUT_UPPER_DIV);
+    if (lower) dlss_range_log(b, &s);
+    if (ow) *ow = s.opt_w;
+    if (oh) *oh = s.opt_h;
+    if (lo_w) *lo_w = s.lo_w;
+    if (lo_h) *lo_h = s.lo_h;
+    if (hi_w) *hi_w = s.hi_w;
+    if (hi_h) *hi_h = s.hi_h;
     if (sharp) *sharp = 0;
     return 1;
 }
