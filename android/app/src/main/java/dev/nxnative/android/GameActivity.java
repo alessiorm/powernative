@@ -1930,7 +1930,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     // (0) when frame generation stops. Only while frame generation runs and DM_VK_FG_KEEP_RATE is on (the host reports no rate otherwise); no system setting is touched
     private static final int MODE_TRIES = 3;
     private final float[] dispRate = new float[2];
-    private int modePinned, modeTries, modeLastHz;   // the mode this window asks for (0: none); retries since the last resume / surface; the refresh last logged
+    private int modePinned, modeTries, modeLastHz, modeWant;   // the mode this window asks for (0: none); retries since the last resume / surface / rate; the refresh last logged; the rate they are for
     private final Runnable modeTick = this::modeTick;
     private void modeKick() { modeTries = 0; modeLastHz = 0; ui.removeCallbacks(modeTick); ui.postDelayed(modeTick, 300); }
     /** The supported mode at the current mode's resolution whose refresh is the lowest whole multiple (1 %) of want fps; null when none */
@@ -1956,14 +1956,19 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         int want = Native.displayRate(dispRate) ? Math.round(dispRate[0]) : 0, hz = Math.round(dispRate[1]);
         if (want <= 0) {   // frame generation off (or DM_VK_FG_KEEP_RATE=0): the window's mode is the system's again
             if (modePinned != 0) { modeAsk(0); modePinned = 0; Native.note("[nxlaunch] display mode: frame generation off, the window asks for no mode"); }
+            modeWant = 0;
             ui.postDelayed(modeTick, 2000); return;
         }
+        if (want != modeWant) { modeWant = want; modeTries = 0; modeLastHz = 0; }   // a new rate: its own retries, and the refresh checked again
         Display d = getDisplay();
         Display.Mode m = d == null ? null : modeFor(d.getSupportedModes(), d.getMode(), want);
         if (m != null && m.getModeId() != modePinned) {
             modeAsk(m.getModeId()); modePinned = m.getModeId();
             Native.note(String.format(Locale.ROOT, "[nxlaunch] display mode: %d (%dx%d, %.2f Hz) asked for, frame generation at %d fps; the display is at %.2f Hz, the swapchain at %d Hz",
                     m.getModeId(), m.getPhysicalWidth(), m.getPhysicalHeight(), m.getRefreshRate(), want, d.getMode().getRefreshRate(), hz));
+        } else if (m == null && d != null && modePinned != 0) {   // no mode for the new rate: the mode asked for the rate before is given back, not kept
+            modeAsk(0); modePinned = 0; modeTries = MODE_TRIES + 1;
+            Native.note("[nxlaunch] display mode: no mode at " + want + " fps or a multiple of it at this resolution; the window asks for no mode, the display is at " + hz + " Hz");
         } else if (m == null && modePinned == 0 && modeTries == 0) {
             modeTries = MODE_TRIES + 1;   // nothing to ask for: once a resume / surface
             Native.note("[nxlaunch] display mode: no mode at " + want + " fps or a multiple of it at this resolution; the display is at " + hz + " Hz");
