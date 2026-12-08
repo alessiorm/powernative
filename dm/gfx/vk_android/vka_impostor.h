@@ -1,14 +1,14 @@
 // DM_OOT_IMPOSTOR=1 (live, default 0; Ocarina of Time only): cards for the rocks and bare trees DM_OOT_LIFE_CAP takes away (bcdec/IMPOSTOR-RING-2026-12-08.md).
 // The atlas and the placements come from one file, made on the PC from the game's own models and the Hyrule Field (adult) placement (bcdec/assetpipe/impostor_bake.py):
 // DM_OOT_IMPOSTOR_FILE (default /sdcard/Android/data/dev.nxnative.android/files/impostor/oot_impostor.atl), read once.
-// Which cards stand comes from LIFE_CAP itself (oot_life.h): a card only for a placement whose slot says LIFE_CAP turned its create check down within the last
-// DM_OOT_IMPOSTOR_STALE_MS (2000) and the real model is not alive. So card and model never stand together and leave no gap, and where LIFE_CAP has no slot for a placement
-// of this atlas (rooms, the child's field, other maps) there is no card. Matched by position (entry+0x18 = the Banc translate); the slot's type must equal the card's
-// (DM_OOT_LIFE_IMPOSTOR lists the atlas types in the atlas's order). Beyond the game's own display radius x scale no card either.
+// Which cards stand: a placement LIFE_CAP checked with its capped radius within DM_OOT_IMPOSTOR_STALE_MS (2000; oot_life.h slot, matched by position, type checked: so no
+// card in rooms, the child's field or other maps) and not marked alive, farther than DM_OOT_IMPOSTOR_NEAR (default DM_OOT_LIFE_CAP + 5) dithered over _FADE (10): the
+// game creates at the cap and deletes at cap + 10, the card comes in over that band. The slot's times alone do not say the model is gone (the display check is stateless).
+// Beyond the game's own display radius x scale no card either.
 // Drawn in grass c's place (vka_draw.c, the depth fog hook): its own LOAD/STORE pass on the scene's colour (R11G11B10F) and depth, before the haze, which then lies over the
 // cards by their depth. Outline: discard below the dithered coverage (vka_impostor.frag). Light from the depth fog's average and sun texels: needs the depth fog.
 // Included by vka_draw.c after vka_grass_c.h (pano_cam, g_dfog_planes, g_dfog_avgv, dfog_opacity).
-// Live: DM_OOT_IMPOSTOR_NEAR=<m> (0: none) with _FADE=<m> (20) an extra dithered near edge, _FAR=<m> (1000), _LIGHT=<percent> (400: the linear albedo x the horizon average, V), _SUN=<percent> (100), _STALE_MS.
+// Live: DM_OOT_IMPOSTOR_NEAR=<m> (default DM_OOT_LIFE_CAP + 5), _FADE=<m> (10), _FAR=<m> (1000), _LIGHT=<percent> (400: the linear albedo x the horizon average, V), _SUN=<percent> (100), _STALE_MS.
 // Cost (V): <= ~480 cards x 4 vertices, ~100 pixels each, one pass load/store: 0.2-0.4 ms. Log every 600 frames: "oot impostor: ...".
 #pragma once
 #include <stdio.h>
@@ -143,13 +143,16 @@ static void vka_impostor_draw(vka_img *src, vka_img *d, uint32_t dlv) {
         g_impo.log_frame = vf; g_impo.frames = g_impo.drawn = g_impo.nocam = g_impo.nofog = g_impo.cards_max = g_impo.nomatch = g_impo.typemis = 0; g_impo.cards_sum = 0;
     }
     g_impo.frames++;
-    if (!(VKA_ENVF("DM_OOT_LIFE_CAP", 0.0) > 0)) return;   // nothing taken away: no cards
-    float nearm = impo_env("DM_OOT_IMPOSTOR_NEAR", 0.0, 0.0, 5000.0);
+    float cap = (float)VKA_ENVF("DM_OOT_LIFE_CAP", 0.0);
+    if (!(cap > 0)) return;   // nothing taken away: no cards
+    // the slot's times only say LIFE_CAP checks this placement with the capped radius, not that the model is gone (rea-terrain 08.12.: the display check is stateless
+    // and may run for shown models too). So the distance decides: created at the cap, deleted at cap + 10 (DeleteRadiusOffset) -> the card dithers in over cap .. cap + 10
+    float nearm = impo_env("DM_OOT_IMPOSTOR_NEAR", cap + 5.0, 1.0, 5000.0);
     if (!g_dfog_avgv || dfog_opacity() <= 0) {   // the light comes from the depth fog's average: without the fog there is no image (first frame) or only a stale one
         VRED_ONCE("oot impostor: needs the depth fog for its light (DM_VK_NEBEL, DM_VK_DEPTH_FOG or DM_OOT_DYNAMIC_FOG): no cards while it is off");
         g_impo.nofog++; return;
     }
-    float fade = impo_env("DM_OOT_IMPOSTOR_FADE", 20.0, 0.0, 200.0), farm = impo_env("DM_OOT_IMPOSTOR_FAR", 1000.0, 50.0, 5000.0);
+    float fade = impo_env("DM_OOT_IMPOSTOR_FADE", 10.0, 0.0, 200.0), farm = impo_env("DM_OOT_IMPOSTOR_FAR", 1000.0, 50.0, 5000.0);
     uint64_t pl = atomic_load_explicit(&g_dfog_planes, memory_order_relaxed);
     uint32_t pa = (uint32_t)pl, pb = (uint32_t)(pl >> 32); float n, f; memcpy(&n, &pa, 4); memcpy(&f, &pb, 4);
     pano_cam cam;
@@ -160,7 +163,7 @@ static void vka_impostor_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     vka_span ib;
     if (!vka_scratch((VkDeviceSize)g_impo.ninst * 32, V.sb_align ? V.sb_align : 16, &ib)) return;
     float *o = (float *)ib.ptr; uint32_t nc = 0;
-    float lo = nearm > 0 ? nearm - 0.5f * fade : 0.0f, lim = fminf(farm, f);
+    float lo = nearm - 0.5f * fade, lim = fminf(farm, f);
     (void)held;
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec, stale = (uint64_t)impo_env("DM_OOT_IMPOSTOR_STALE_MS", 2000.0, 50.0, 60000.0) * 1000000ull;
@@ -169,7 +172,7 @@ static void vka_impostor_draw(vka_img *src, vka_img *d, uint32_t dlv) {
         uint64_t e = atomic_load_explicit(&sl->entry, memory_order_acquire);
         if (!e) continue;
         uint64_t cn = atomic_load_explicit(&sl->created_ns, memory_order_acquire), an = atomic_load_explicit(&sl->alive_ns, memory_order_acquire);
-        if (cn <= an || now - cn > stale) continue;   // the real model stands, or LIFE_CAP has not turned it down lately
+        if (cn <= an || now - cn > stale) continue;   // a real actor stands (delete check), or LIFE_CAP has not checked this placement lately (another map, a room)
         if (g_impo.match[k].entry != e) {   // a new entry in this slot: find its placement once
             float sx = sl->pos[0], sy = sl->pos[1], sz = sl->pos[2]; int32_t best = -1;
             for (uint32_t i = 0; i < g_impo.ninst; i++) {
@@ -194,7 +197,7 @@ static void vka_impostor_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     vka_disp_settle(g_cb);
     if (!g_impo.up && !impo_upload()) return;
     float pc[24] = {R[0], R[1], R[2], cam.c[12], U[0], U[1], U[2], cam.c[13], F[0], F[1], F[2], n, P[0], P[1], P[2], f,
-                    nearm > 0 ? nearm : -100.0f, nearm > 0 ? fade : 1.0f, lim, (float)g_impo.views, 16.0f, 20.0f,   // no _NEAR: no near fade (LIFE_CAP decides)
+                    nearm, fade > 0.1f ? fade : 0.1f, lim, (float)g_impo.views, 16.0f, 20.0f,
                     impo_env("DM_OOT_IMPOSTOR_LIGHT", 400.0, 0.0, 2000.0) / 100.0f, impo_env("DM_OOT_IMPOSTOR_SUN", 100.0, 0.0, 100.0) / 100.0f};
     // the scene's colour and depth written before this pass loads them
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
