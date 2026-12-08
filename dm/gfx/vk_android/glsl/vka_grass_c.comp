@@ -10,7 +10,11 @@ layout(local_size_x = 64) in;
 #include "vka_grass_c.glsl"
 layout(set = 0, binding = 0) uniform sampler2D depth;   // the scene's depth (D32)
 layout(set = 0, binding = 1) uniform sampler2D scene;   // the scene's colour (R11G11B10F), lit and shadowed by the game
-layout(set = 0, binding = 4, std430) buffer Cmd { uint c[32]; } cmd;   // near, far, outer {verts, count, 0, 0}; why cells end c[12..18], best green c[19]
+layout(set = 0, binding = 4, std430) buffer Cmd { uint c[32]; } cmd;
+// the cells' memory across frames (fine grid [0, 9216), outer [9216, 18432), slot = world cell mod 96): the last tuft a cell had, its cell and when (bits of prm.w).
+// Keeps a tuft behind the fairy, Link or a post (the search finds them, not the ground) and over a frame's doubtful search; the green test has hysteresis.
+struct Mem { Tuft t; ivec4 key; };   // key: world cell xy, z time (float bits), w 1 = written
+layout(set = 0, binding = 5, std430) buffer Mems { Mem m[]; } mem;   // near, far, outer {verts, count, 0, 0}; why cells end c[12..18], best green c[19]
 const uint R_RANGE = 0u, R_VIEW = 1u, R_CROSS = 2u, R_EDGE = 3u, R_NORMAL = 4u, R_GREEN = 5u, R_SHORT = 6u, R_TUFT = 7u;
 const uint GC_N = 96u, GC_CELLS = 9216u, GC_NEAR = 2048u;
 const vec3 LUM = vec3(0.2126, 0.7152, 0.0722);
@@ -33,19 +37,51 @@ vec3 world_at(vec2 uv, out float ok) {
     return p.np.xyz + ray * (ok > 0.5 ? view_z(w) : 1e5);
 }
 
+uint emit(vec3 g, float ht, vec3 bcol, vec4 flw, uint h, float dist, bool outer) {
+    uint li = outer ? 2u : dist > p.prm.z ? 1u : 0u;
+    uint k = atomicAdd(cmd.c[li * 4u + 1u], 1u);
+    if (k >= (li == 0u ? GC_NEAR : GC_CELLS)) return R_TUFT;   // (cannot happen: one tuft a cell, near cells fewer than 2048)
+    uint at = li == 0u ? k : li == 1u ? GC_NEAR + k : GC_NEAR + GC_CELLS + k;
+    tufts.t[at] = Tuft(vec4(g, ht), vec4(bcol, uintBitsToFloat(h & 0x7f7fffffu)), flw);
+    return R_TUFT;
+}
+// a cell the search lost: its remembered tuft if something stands in front of it (kept as long as it does), or for half a second after it was last found
+uint miss(uint why, bool known, uint mi, float ht, uint h, float dist, bool outer) {
+    if (!known) return why;
+    Mem m = mem.m[mi];
+    vec3 v = to_view(m.t.pos_h.xyz + vec3(0.0, 0.1, 0.0));
+    bool occl = false;
+    if (v.z > p.cf.w * 1.05) {
+        vec2 uv = to_uv(v);
+        if (all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)))) { float w = textureLod(depth, uv, 0.0).r; occl = w < 1.0 && view_z(w) < v.z - 0.3; }
+    }
+    if (!occl && p.prm.w - intBitsToFloat(m.key.z) > 0.5) return why;
+    if (occl) mem.m[mi].key.z = floatBitsToInt(p.prm.w);
+    return emit(m.t.pos_h.xyz, ht, m.t.col_seed.rgb, m.t.flw, h, dist, outer);
+}
+
 uint cell(uint id) {
     ivec2 base = ivec2(floor(p.ctr.xy / p.prm.x)) - ivec2(int(GC_N / 2u));
     ivec2 ci = base + ivec2(int(id % GC_N), int(id / GC_N));
     uint h = hash(uvec2(ci));
     vec2 xz = (vec2(ci) + vec2(h01(h, 1u), h01(h, 2u))) * p.prm.x;
     float nz = 0.65 * vnoise(xz * 0.12) + 0.35 * vnoise(xz * 0.5);   // islands of tall and short grass, the same at any distance (world space)
-    float edge = length(xz - p.ctr.xy) + (nz - 0.5) * 8.0;   // the ring's edge frayed by the noise: no straight line across the field
-    if (edge > p.prm.y) return R_RANGE;
     vec2 rel = xz - p.np.xz;
     float dist = length(rel);
-    if (dist < 1.0) return R_RANGE;   // (nearer: blades as tall as the screen)
     bool outer = p.ex.x > 0.5;
-    if (outer ? dist < p.ex.y : h01(h, 4u) < 0.55 * smoothstep(p.gx.y, p.gx.y + 8.0, dist)) return R_RANGE;   // outer: the fine grid has the near ring; fine: far cells thin out, up to 55 %
+    // the rings' edges by the distance to the camera (frayed by the noise), not to the grid's centre ahead: a turning camera must not grow or shrink blades (acceptance v2)
+    float de = dist + (nz - 0.5) * 8.0, rr = outer ? 2.0 * p.prm.y - 5.0 : p.prm.y;   // rr: the fine ring's 20 m, the outer's DM_VK_GRASS_C_REACH
+    if (de > rr || dist < 1.0) return R_RANGE;   // (nearer than 1 m: blades as tall as the screen)
+    if (outer ? de < p.ex.y : h01(h, 4u) < 0.55 * smoothstep(p.gx.y, p.gx.y + 8.0, dist)) return R_RANGE;   // outer: the fine grid has the near ring; fine: far cells thin out, up to 55 %
+    float fade = (1.0 - smoothstep(outer ? 0.8 * rr : p.ex.y, rr, de)) * (0.4 + 1.1 * nz);   // fine fades out over 16..20 m exactly where the outer grows in
+    if (outer) fade *= smoothstep(p.ex.y, p.ex.y + 4.0, de);
+    float ht = (0.32 + 0.16 * h01(h, 3u)) * (outer ? 0.8 : 1.0) * fade;   // the height from the world cell and the distance only: steady from frame to frame
+    if (ht < 0.06) return R_SHORT;
+    ivec2 sm = ((ci % int(GC_N)) + int(GC_N)) % int(GC_N);
+    uint mi = (outer ? GC_CELLS : 0u) + uint(sm.y) * GC_N + uint(sm.x);
+    ivec4 key = mem.m[mi].key;
+    float age = p.prm.w - intBitsToFloat(key.z);
+    bool known = key.w == 1 && key.xy == ci && age >= 0.0 && age < 2.0;
     float up = outer ? 10.0 : 4.0;   // (the outer ring's hills rise higher above the camera)
     vec3 vt = to_view(vec3(xz.x, p.np.y + up, xz.y)), vb = to_view(vec3(xz.x, p.np.y - 14.0 - up, xz.y));
     float zmin = p.cf.w * 1.05;
@@ -63,7 +99,7 @@ uint cell(uint id) {
         if (s < 0.0) { t1 = t; break; }
         t0 = t;
     }
-    if (t1 < 0.0) return R_CROSS;
+    if (t1 < 0.0) return miss(R_CROSS, known, mi, ht, h, dist, outer);
     vec3 g = vec3(0.0); vec2 gu = ut, gr = ut;
     for (int i = 0; i < 5; i++) {
         float t = 0.5 * (t0 + t1);
@@ -73,22 +109,19 @@ uint cell(uint id) {
         if (s < 0.0) t1 = t; else t0 = t;
     }
     // off screen by more than a blade's sway (the edge: blades up to the screen's border), sky, or an edge (trunk, wall) instead of ground
-    if (any(greaterThan(abs(gr - gu), vec2(0.03))) || ok < 0.5 || length(g.xz - xz) > 0.25 + dist * 0.03) return R_EDGE;
+    if (any(greaterThan(abs(gr - gu), vec2(0.03))) || ok < 0.5 || length(g.xz - xz) > 0.25 + dist * 0.03) return miss(R_EDGE, known, mi, ht, h, dist, outer);
     vec2 px = 1.5 / vec2(textureSize(depth, 0));   // the ground's normal from two neighbours: only ground facing up
     float o1, o2;
     vec3 gx = world_at(gu + vec2(px.x, 0.0), o1), gy = world_at(gu + vec2(0.0, px.y), o2);
     vec3 nrm = normalize(cross(gy - g, gx - g));
-    if (o1 < 0.5 || o2 < 0.5 || abs(nrm.y) < 0.75) return R_NORMAL;
+    if (o1 < 0.5 || o2 < 0.5 || abs(nrm.y) < 0.75) return miss(R_NORMAL, known, mi, ht, h, dist, outer);
     vec2 cp = 0.75 * px;   // 4 taps: one odd texel (a flower, a highlight) does not decide
     vec3 c = 0.25 * (textureLod(scene, gu + vec2(cp.x, cp.y), 0.0).rgb + textureLod(scene, gu + vec2(-cp.x, cp.y), 0.0).rgb +
                      textureLod(scene, gu + vec2(cp.x, -cp.y), 0.0).rgb + textureLod(scene, gu - cp, 0.0).rgb);
     vec3 bal = c / wa[0];   // the light's colour divided out (evening gold, night blue)
     float green = bal.b > 1.6 * bal.g ? -9.0 : bal.g / max(bal.r, 1e-4) - 1.0;   // (bluer than green: water, sky)
-    if (c.g < 0.002 || green < p.gx.x) { atomicMax(wg, uint(clamp(green + 1.0, 0.0, 2.0) * 1000.0)); return R_GREEN; }
-    float fade = (1.0 - smoothstep(p.prm.y * 0.75, p.prm.y, edge)) * (0.4 + 1.1 * nz);
-    if (outer) fade *= smoothstep(p.ex.y, p.ex.y + 4.0, dist);   // the overlap with the fine ring's fading edge: one grows as the other shrinks
-    float ht = (0.32 + 0.16 * h01(h, 3u)) * (outer ? 0.8 : 1.0) * fade * (0.35 + 0.65 * smoothstep(p.gx.x, p.gx.x + 0.25, green));   // doubtful ground: shorter grass, not none
-    if (ht < 0.06) return R_SHORT;
+    float thr = p.gx.x + (h01(h, 6u) - 0.5) * 0.1 - (known ? 0.12 : 0.0);   // dithered (no hard line), and a tuft once found keeps it on a little less green
+    if (c.g < 0.002 || green < thr) { atomicMax(wg, uint(clamp(green + 1.0, 0.0, 2.0) * 1000.0)); return miss(R_GREEN, known, mi, ht, h, dist, outer); }
     // the stylised colour: a saturated meadow green under half the frame's light colour (the evening's gold must not turn it yellow; acceptance 08.12.), at the ground's
     // brightness here (its shadow, Link's shadow, night), the ground's own colour kept by 1 - DM_VK_GRASS_C_SAT (default 20 %)
     vec3 lt = mix(vec3(1.0), wa[0] / max(max(wa[0].r, wa[0].g), max(wa[0].b, 1e-4)), 0.45);
@@ -96,20 +129,17 @@ uint cell(uint id) {
     vec3 sg = vec3(0.15, 0.55, 0.07) * lt, fl = vec3(1.0, 0.95, 0.78) * lt;
     vec3 bcol = mix(c, sg * (L / max(dot(sg, LUM), 1e-4)), p.ex.w);
     vec3 flw = fl * (1.9 * L / max(dot(fl, LUM), 1e-4));
-    uint li = outer ? 2u : dist > p.prm.z ? 1u : 0u;
-    uint k = atomicAdd(cmd.c[li * 4u + 1u], 1u);
-    if (k >= (li == 0u ? GC_NEAR : GC_CELLS)) return R_TUFT;   // (cannot happen: one tuft a cell, near cells fewer than 2048)
-    uint at = li == 0u ? k : li == 1u ? GC_NEAR + k : GC_NEAR + GC_CELLS + k;
     float clump = h01(h, 5u) < p.ex.z * (0.5 + nz) ? 1.0 : 0.0;   // ex.z of the tufts a bush (default 2 %), more in the tall islands: taller, wider, darker (the target picture's clumps)
-    tufts.t[at] = Tuft(vec4(xz.x, g.y - 0.03, xz.y, ht), vec4(bcol, uintBitsToFloat(h & 0x7f7fffffu)), vec4(flw, clump));
-    return R_TUFT;
+    vec3 gp = vec3(xz.x, g.y - 0.03, xz.y);
+    mem.m[mi] = Mem(Tuft(vec4(gp, ht), vec4(bcol, 0.0), vec4(flw, clump)), ivec4(ci, floatBitsToInt(p.prm.w), 1));
+    return emit(gp, ht, bcol, vec4(flw, clump), h, dist, outer);
 }
 
 void main() {   // the reasons summed in the workgroup first: 8 + 1 global atomics a workgroup, not one a cell
     uint l = gl_LocalInvocationID.x;
     if (l < 8u) wc[l] = 0u;
     if (l == 0u) wg = 0u;
-    wa[l] = textureLod(scene, vec2(0.06 + 0.88 * (float(l & 7u) + 0.5) / 8.0, 0.45 + 0.5 * (float(l >> 3) + 0.5) / 8.0), 0.0).rgb;
+    wa[l] = textureLod(scene, vec2((l & 4u) != 0u ? 0.70 + 0.26 * (float(l & 3u) + 0.5) / 4.0 : 0.04 + 0.26 * (float(l & 3u) + 0.5) / 4.0, 0.45 + 0.5 * (float(l >> 3) + 0.5) / 8.0), 0.0).rgb;
     barrier();
     if (l == 0u) { vec3 m = vec3(0.0); for (int i = 0; i < 64; i++) m += wa[i]; wa[0] = max(m / 64.0, vec3(1e-4)); }
     barrier();

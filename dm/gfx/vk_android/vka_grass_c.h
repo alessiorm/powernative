@@ -1,6 +1,6 @@
 // DM_VK_GRASS_C=1 (live, default 0; Ocarina of Time only): grass variant c, the dense stylised meadow (bcdec/GRAS-C-BUILD-2026-12-08.md). Grass b's way (vka_grass.h), its own
 // shaders and state, so b stays as it is; with both on, both draw. Included by vka_draw.c after vka_grass.h (pano_cam, g_dfog_planes, now_ns).
-//  1. compute vka_grass_c.comp: 96 x 96 world-fixed cells of 0.4 m (centre 13 m ahead of the camera, circle 20 m), the ground found in the depth as in b; far cells thin
+//  1. compute vka_grass_c.comp: 96 x 96 world-fixed cells of 0.4 m (centre 13 m ahead of the camera, to 20 m from it), the ground found in the depth as in b; far cells thin
 //     out from 12 m (LOD); green test white-balanced as in b, 4 taps, default threshold -0.15 and doubtful ground gets shorter grass instead of none; the tuft's colour is
 //     stylised in the compute (a meadow green under the frame's light colour at the ground's own brightness) plus a flower colour
 //  2. its own LOAD/STORE pass, three vkCmdDrawIndirect: near (< 8 m) 12 leaf blades a tuft (8 broad short, 4 tall), far 5 (3 + 2, wider), outer 8 (2.2x wide,
@@ -19,6 +19,7 @@
 static struct {
     int tried, ok; VkPipeline cpipe, gpipe; VkPipelineLayout lay; VkDescriptorSetLayout dsl; VkSampler smp;
     VkBuffer rb; VkDeviceMemory rm; uint32_t *rp;   // readback ring: 8 slots x 128 bytes (the three indirect commands, the reasons, the best green)
+    VkBuffer mb; VkDeviceMemory mm; void *mp;   // the cells' memory across frames (vka_grass_c.comp Mem): 2 x 9216 x 64 bytes, zeroed once
     VkQueryPool qp; PFN_vkCmdResetQueryPool qreset; PFN_vkCmdWriteTimestamp qwrite; PFN_vkGetQueryPoolResults qget; double tick;
     uint8_t slot_used[8], slot_timed[8];
     uint64_t t0, log_frame; uint64_t far_blades; uint32_t frames, drawn, nocam, noplanes, cnt_n; uint64_t near_sum, far_sum, outer_sum, why[7]; uint32_t max_t, green_best; double ms_sum, ms_max; uint32_t ms_n;
@@ -26,16 +27,30 @@ static struct {
 static int vka_grass_c_on(void) {
     return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_GRASS_C", 0) == 1;
 }
+static VkResult gc_hostbuf(VkDeviceSize size, VkBufferUsageFlags use, VkBuffer *b, VkDeviceMemory *m, void **p) {   // host visible, mapped for good
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = use};
+    VkResult r = vk.vkCreateBuffer(V.dev, &bi, NULL, b);
+    VkMemoryRequirements mr = {0};
+    if (!r) vk.vkGetBufferMemoryRequirements(V.dev, *b, &mr);
+    uint32_t t = r ? UINT32_MAX : vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
+    if (!r && t == UINT32_MAX) t = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = t};
+    if (!r) r = t == UINT32_MAX ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vk.vkAllocateMemory(V.dev, &ai, NULL, m);
+    if (!r) r = vk.vkBindBufferMemory(V.dev, *b, *m, 0);
+    if (!r) r = vk.vkMapMemory(V.dev, *m, 0, VK_WHOLE_SIZE, 0, p);
+    return r;
+}
 static int vka_grass_c_init(void) {
     if (g_gc.tried) return g_gc.ok;
     g_gc.tried = 1;
     if (!V.push_desc) { VRED("oot grass c: push descriptors not supported: off"); return 0; }
     VkShaderStageFlags all = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
-    VkDescriptorSetLayoutBinding b[4] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+    VkDescriptorSetLayoutBinding b[5] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
                                          {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
                                          {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, all, NULL},
-                                         {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
-    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 4, .pBindings = b};
+                                         {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+                                         {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 5, .pBindings = b};
     VkPushConstantRange pc = {all, 0, 32 * sizeof(float)};
     VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                               .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxLod = 0.0f};
@@ -80,18 +95,9 @@ static int vka_grass_c_init(void) {
     if (cs) vk.vkDestroyShaderModule(V.dev, cs, NULL);
     if (vs) vk.vkDestroyShaderModule(V.dev, vs, NULL);
     if (fs) vk.vkDestroyShaderModule(V.dev, fs, NULL);
-    if (!r) {   // the readback ring (host visible, the counts copied into it by the GPU)
-        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 8 * 128, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
-        r = vk.vkCreateBuffer(V.dev, &bi, NULL, &g_gc.rb);
-        VkMemoryRequirements mr = {0};
-        if (!r) vk.vkGetBufferMemoryRequirements(V.dev, g_gc.rb, &mr);
-        uint32_t t = r ? UINT32_MAX : vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
-        if (!r && t == UINT32_MAX) t = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
-        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = t};
-        if (!r) r = t == UINT32_MAX ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vk.vkAllocateMemory(V.dev, &ai, NULL, &g_gc.rm);
-        if (!r) r = vk.vkBindBufferMemory(V.dev, g_gc.rb, g_gc.rm, 0);
-        if (!r) r = vk.vkMapMemory(V.dev, g_gc.rm, 0, VK_WHOLE_SIZE, 0, (void **)&g_gc.rp);
-    }
+    if (!r) r = gc_hostbuf(8 * 128, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &g_gc.rb, &g_gc.rm, (void **)&g_gc.rp);   // the readback ring (the GPU copies the counts into it)
+    if (!r) r = gc_hostbuf(2 * GC_CELLS * 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &g_gc.mb, &g_gc.mm, &g_gc.mp);
+    if (!r) memset(g_gc.mp, 0, 2 * GC_CELLS * 64);   // (key.w 0: no cell remembered yet)
     if (!r) {   // timestamps (optional: DM_VK_GRASS_C_TIME)
         PFN_vkCreateQueryPool create = (PFN_vkCreateQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCreateQueryPool");
         g_gc.qreset = (PFN_vkCmdResetQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCmdResetQueryPool");
@@ -169,11 +175,12 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     float reach = (float)VKA_ENVF("DM_VK_GRASS_C_REACH", 45.0); reach = reach < 24.0f ? 0.0f : reach > 80.0f ? 80.0f : reach;   // the outer ring's far edge (m), < 24: none
     VkShaderStageFlags all = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
     VkDescriptorImageInfo ii[2] = {{g_gc.smp, dv, VK_IMAGE_LAYOUT_GENERAL}, {g_gc.smp, cv, VK_IMAGE_LAYOUT_GENERAL}};
-    VkDescriptorBufferInfo tb = {ts.buf, ts.off, tsz}, cb = {cs.buf, cs.off, 128};
-    VkWriteDescriptorSet wr[4] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[0]},
+    VkDescriptorBufferInfo tb = {ts.buf, ts.off, tsz}, cb = {cs.buf, cs.off, 128}, mbi = {g_gc.mb, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet wr[5] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[0]},
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[1]},
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 3, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &tb},
-                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 4, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &cb}};
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 4, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &cb},
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 5, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &mbi}};
     uint32_t s = (uint32_t)(vf & 7);
     int timed = g_gc.qp && VKA_ENV("DM_VK_GRASS_C_TIME", 0) == 1;
     vka_disp_settle(g_cb);
@@ -183,7 +190,7 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_gc.cpipe);
-    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_gc.lay, 0, 4, wr);
+    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_gc.lay, 0, 5, wr);
     vk.vkCmdPushConstants(g_cb, g_gc.lay, all, 0, sizeof pc, pc);
     vk.vkCmdDispatch(g_cb, GC_CELLS / 64, 1, 1);
     if (reach > 0) {   // the outer grid: its own tufts and counter, so no barrier between the two; its circle from ~5 m behind the camera to reach ahead
@@ -208,7 +215,7 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = area, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca, .pDepthAttachment = &da};
     vk.vkCmdBeginRendering(g_cb, &ri);
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_gc.gpipe);
-    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_gc.lay, 0, 4, wr);
+    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_gc.lay, 0, 5, wr);
     vk.vkCmdSetViewport(g_cb, 0, 1, &v); vk.vkCmdSetScissor(g_cb, 0, 1, &area);
     pc[30] = 0.26f; pc[31] = 1.0f;   // ex.zw in the draws: spread, width
     vk.vkCmdPushConstants(g_cb, g_gc.lay, all, 0, sizeof pc, pc);
