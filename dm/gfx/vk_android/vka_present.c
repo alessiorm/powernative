@@ -20,6 +20,7 @@
 #endif
 #include "vka_present_fit.h"
 #include "vka_ovl.h"
+#include "vka_fgtime.h"
 #include <android/native_window.h>
 #include <dlfcn.h>
 #include <math.h>
@@ -64,6 +65,7 @@ static VkImage g_simg[MAXIMG]; static VkSemaphore g_sdone[MAXIMG]; static uint32
 static struct { VkCommandBuffer cb; VkFence fence; VkSemaphore acq; vka_img *held; int used; } g_fr[NFRAME];
 static VkCommandPool g_ppool; static unsigned g_fi;
 static uint64_t g_refresh_ns, g_last_desired, g_drawable_ns, g_vsync_ns;   // g_vsync_ns: the latest actual present time (display timing)
+static int64_t g_last_frac;   // the part of a refresh carried from g_last_desired to the next desired time (vka_fgtime.h; reset with the chain)
 static uint64_t g_fg_acquire_ns, g_fg_gpu_ns;   // present thread, for one game frame
 static int g_recreate;
 static struct { uint64_t n; double t; } g_pres[PRING];
@@ -1075,22 +1077,18 @@ static int present_one(const pq_item *it) {
         // about 48 of 105 a second, mostly generated frames, so the screen showed little more than the game's own rate)
         if (g_fg_on && g_refresh_ns && period < g_refresh_ns) period = g_refresh_ns;
         if (g_refresh_ns && (period > g_refresh_ns * 3 / 2 || g_fg_on)) {   // hold each image for its present period: the panel refreshes faster than the game presents
-            uint64_t now = now_ns(); want = g_last_desired ? g_last_desired + period : now;
-            if (want < now) want = now;
-            // A game frame's first image at most one hold from now (DM_LSFG_PACE_GAME, live, on), still a refresh after the image before: each time chained on the one before,
-            // a chain running ahead of the clock was never pulled back, and every image of every later frame waited that much longer. (Timing it from when the GPU will have
-            // made the images, learned from the shown times, fed on itself: a late present thread learned a longer delay, 26 images a second or 180 ms on Orbitals)
-            if (g_fg_on && it->first && g_last_desired && want > now + period && VKA_ENV("DM_LSFG_PACE_GAME", 1))
-                want = now + period > g_last_desired + g_refresh_ns ? now + period : g_last_desired + g_refresh_ns;
+            // Each time chained on the one before (vka_fgtime.h vkft_next). A game frame's first image at most one hold from now (DM_LSFG_PACE_GAME, live, on), still a
+            // refresh after the image before: each time chained on the one before, a chain running ahead of the clock was never pulled back, and every image of every later
+            // frame waited that much longer. (Timing it from when the GPU will have made the images, learned from the shown times, fed on itself: a late present thread
+            // learned a longer delay, 26 images a second or 180 ms on Orbitals)
             // With frame generation the chain of times sits on the panel's refreshes and at least one refresh ahead. Restarted from "now" (a new refresh after a resume:
             // the 60 Hz mode asked for in place of 120) it kept that phase; with the present's pre-wait the time sent (half a refresh before) fell within a few ms of a
-            // 60 Hz refresh, and the compositor took two images at one refresh and dropped one: 30 a second on screen for minutes, while 60 were presented.
+            // 60 Hz refresh, and the compositor took two images at one refresh and dropped one: 30 a second on screen for minutes, while 60 were presented. The chain goes
+            // on by whole refreshes and keeps the part of a refresh left over (g_last_frac): chained on the rounded time, 60 fps on a 90 Hz panel took 2 refreshes an image.
             // DM_VK_FG_GRID=0 (live): the time as before (no snap, no floor), to compare the latency the one-refresh floor adds
-            if (g_fg_on && VKA_ENV("DM_VK_FG_GRID", 1)) {
-                if (g_vsync_ns && want > g_vsync_ns) { uint64_t d = (want - g_vsync_ns) % g_refresh_ns; want = d < g_refresh_ns / 2 ? want - d : want + (g_refresh_ns - d); }
-                while (want < now + g_refresh_ns) want += g_refresh_ns;
-            }
-            g_last_desired = want; want -= g_refresh_ns / 2;
+            want = vkft_next(&g_last_desired, &g_last_frac, now_ns(), period, g_refresh_ns, g_vsync_ns, g_fg_on, it->first, g_fg_on && it->first ? VKA_ENV("DM_LSFG_PACE_GAME", 1) : 0,
+                             g_fg_on ? VKA_ENV("DM_VK_FG_GRID", 1) : 0);
+            want -= g_refresh_ns / 2;
         } else g_last_desired = 0;
         VkPresentTimeGOOGLE pt = {(uint32_t)it->ticket, want};
         VkPresentTimesInfoGOOGLE ptv = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, .swapchainCount = 1, .pTimes = &pt};
