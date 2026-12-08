@@ -133,15 +133,16 @@ uint cell(uint id) {
     float green = bal.b > 1.6 * bal.g ? -9.0 : bal.g / max(bal.r, 1e-4) - 1.0;   // (bluer than green: water, sky)
     float thr = p.gx.x + (h01(h, 6u) - 0.5) * 0.1 - (known ? 0.12 : 0.0) - 0.2 * smoothstep(15.0, 45.0, dist);   // (far ground is hazed: less green)   // dithered (no hard line), and a tuft once found keeps it on a little less green
     if (c.g < 0.002 || green < thr) { atomicMax(wg, uint(clamp(green + 1.0, 0.0, 2.0) * 1000.0)); return miss(R_GREEN, known, mi, ht, h, dist, outer); }
-    // the colour: an olive meadow green with macro variation under the frame's full light colour (the evening's gold may tint it as it tints the ground; project lead
-    // 08.12.), at the ground's brightness here (its shadow, Link's shadow, night), the ground's own colour kept by 1 - DM_VK_GRASS_C_SAT, more of it far away
+    // real game turf albedo (Foliage_Turf_Alb.bntx.zs layer 0, linear RGB) with macro variation; wa[0] is de-biased against the Hyrule Field ground texture
+    // (CmnTex_Map_HrlFieldGrassB_Alb.bntx.zs mean linear RGB) and mixed at 45 % so evening light warms softly without turning lush green into brown hay
     float nz2 = vnoise(xz * 0.07 + vec2(19.3, 7.1));
-    vec3 base_g = mix(vec3(0.18, 0.45, 0.08), vec3(0.28, 0.48, 0.10), nz2);
-    vec3 lt = wa[0] / max(max(wa[0].r, wa[0].g), max(wa[0].b, 1e-4));
+    vec3 base_g = mix(vec3(0.068, 0.120, 0.009), vec3(0.088, 0.132, 0.011), nz2);
+    vec3 raw_lt = wa[0] / vec3(0.0907, 0.1091, 0.0223);
+    vec3 lt = mix(vec3(1.0), raw_lt / max(max(raw_lt.r, raw_lt.g), max(raw_lt.b, 1e-4)), 0.45);
     float L = dot(mix(c0, c, 0.30), LUM);
     vec3 sg = base_g * lt, fl = vec3(1.0, 0.95, 0.78) * lt;
-    float sat_eff = p.ex.w * mix(1.0, 0.65, smoothstep(20.0, outer ? p.prm.y * 1.6 : 30.0, dist));
-    vec3 bcol = mix(c, sg * (L / max(dot(sg, LUM), 1e-4)), sat_eff);
+    float sat_eff = p.ex.w * mix(1.0, 0.55, smoothstep(20.0, outer ? p.prm.y * 1.6 : 30.0, dist));
+    vec3 bcol = mix(c, sg * (1.08 * L / max(dot(sg, LUM), 1e-4)), sat_eff);
     vec3 flw = fl * (1.9 * L / max(dot(fl, LUM), 1e-4));
     float clump = h01(h, 5u) < p.ex.z * (0.5 + nz) ? 1.0 : 0.0;   // ex.z of the tufts a bush (default 2 %), more in the tall islands: taller, wider, darker (the target picture's clumps)
     if (known) { bcol = mix(mem.m[mi].t.col_seed.rgb, bcol, 0.2); flw = mix(mem.m[mi].t.flw.rgb, flw, 0.2); }   // the colour smoothed over ~5 frames (nearest taps jump as the view turns)
