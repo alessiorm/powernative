@@ -51,6 +51,7 @@ typedef struct {
 } job_t;
 enum { NJOB = 256 };
 static job_t g_q[NJOB]; static uint64_t g_qin, g_qout, g_pres_in, g_pres_out;   // jobs queued / done; presents queued / done
+static uint64_t g_submitted_fence;   // fence of the latest submission in the job FIFO, under g_mu
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
 static int g_on = -1, g_frames = 1, g_up;
 // The submission being gathered on the game's thread (the host submits under its own lock: one at a time)
@@ -370,14 +371,19 @@ static int up(void) {
     VLOG("replay worker: submissions and presents are replayed on their own thread, at most %d frame%s behind the game (DM_VK_WORKER=0: inline)", g_frames, g_frames == 1 ? "" : "s");
     return 1;
 }
-static void push(const job_t *j) {
+static uint64_t push(const job_t *j) {
     uint64_t t0 = wns();
     pthread_mutex_lock(&g_mu);
     while (g_qin - g_qout >= NJOB || (j->kind == J_PRESENT && g_pres_in - g_pres_out >= (uint64_t)g_frames)) pthread_cond_wait(&g_cv, &g_mu);
     { uint64_t w = wns() - t0; g_room_ns += w; atomic_fetch_add_explicit(&g_room_all, w, memory_order_relaxed); }
     g_q[g_qin % NJOB] = *j; g_qin++; if (j->kind == J_PRESENT) g_pres_in++;
+    if (j->kind == J_SUB) g_submitted_fence = j->fence;
+    // A present owns the submissions queued before it. Return their fence while
+    // the job lock still excludes a submission queued after the present.
+    uint64_t fence = g_submitted_fence;
     pthread_cond_broadcast(&g_cv);
     pthread_mutex_unlock(&g_mu);
+    return fence;
 }
 
 // Syncs fenced inside the submission's command lists (OP_FENCE_SYNC), given the submission's fence now: the lists are walked as exec walks them (jumps, calls). On the
@@ -451,10 +457,15 @@ int mtl_queue_wait_present(uint64_t serial, uint64_t ticket) {
 // nvnEventSignal wrote an event word on the CPU: a queue parked on it looks again
 // (a gate on the word opens now, from this thread)
 void mtl_event_cpu_signal(void) { if (g_up <= 0) return; vka_gate_poll(); pthread_mutex_lock(&g_mu); g_kick = 1; pthread_cond_broadcast(&g_cv); pthread_mutex_unlock(&g_mu); }
-uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4], int origin_ll) {
-    if (!up()) { uint64_t f = vka_fp_host(NULL), r = vka_present_inline(t, period_s, crop, origin_ll); vka_fp_back(f); return r; }
+uint64_t mtl_present_fenced(const tex_t *t, double period_s, const int crop[4], int origin_ll, uint64_t *render_fence) {
+    if (!up()) {
+        uint64_t fp = vka_fp_host(NULL), ticket = vka_present_reserve();
+        *render_fence = vka_present_fill(ticket, t, period_s, crop, origin_ll);
+        vka_fp_back(fp);
+        return ticket;
+    }
     job_t j = {J_PRESENT}; j.ticket = vka_present_reserve(); j.t = *t; j.period = period_s; j.origin_ll = origin_ll; j.has_crop = crop != NULL; if (crop) memcpy(j.crop, crop, sizeof j.crop);
-    push(&j);
+    *render_fence = push(&j);
     return j.ticket;
 }
 #endif
