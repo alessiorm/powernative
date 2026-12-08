@@ -399,6 +399,13 @@ Frame pacing: the host's frame step, engine frame limiters, present intervals an
 - **Check:** `t_android_acqwait` (the state machine with fake pacing, on the phone 5 runs: polls and finite timeouts leave it pending, the pacing is not waited twice, detach, reuse of records, a second thread waits for the first); `t_link_ticks` (`deferred_acquire_sync`, upstream's case: the acquire takes no tick, zero and short timeouts take none, a blocking wait takes the interval's two ticks, an unwaited acquire is waited out at the next) and `t_nvn` (6a) are Mac tests, not run here. Open: Wonder – Switch 2 Edition on the phone (present interval back to 1 after a slow frame).
 - **Found on:** [Super Mario Bros. Wonder – Nintendo Switch 2 Edition](../../dm/games/040015100B514001/README.md#found-on-this-game) (reported in [nxnative PR #3014](https://github.com/seedds/nxnative/pull/3014) as locking at 30 fps on an M3 Pro after a single slow frame; ported from nxnative `c17a54984`).
 
+### An Android acquire sync can pick up a submission after its present
+
+- **Symptom:** An acquire sync can wait for a later submission while the image's own present and its successor are already ready.
+- **Cause:** The NVN host sampled the last globally reserved Vulkan fence after queuing a present. Another thread could reserve a fence while recording or queue a submission after that present. The sampled fence could then belong to work outside the present's replay order.
+- **Fix:** Return the rendering fence with the present ticket. With the worker, take the latest submission already in its FIFO when the present enters it, under the same lock. Inline, use the fence the present itself records. The acquire still uses the image's own ticket and its successor's rendering fence.
+- **Found on:** Code review of the Android path in [PR #642](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/pulls/642). The [graphics self-test](../../android/TESTING.md#test-2-graphics-self-test) checks the fence recorded for each of its presents.
+
 ### A game's own present pacing reads the interval the window presents at
 
 - **Symptom:** a game the profile upgrades to 60 fps (`fps_target 60`, `present_interval display`) runs well under 60 from the first frames and in every scene, with no red line, once `nn::vi::ListFrameHistory` lists the presents (`hle_vi.c`: the last 8, from the present queue's tickets): about 25 fps in a window on an M2 Pro, 54–58 fps with 33 ms frames on an M6. The `present interval set by the game` in the `interval mode display` line is 2.

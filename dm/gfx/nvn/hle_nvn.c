@@ -3141,7 +3141,12 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     if (idx >= 0 && idx < o->ntex && idx < 4) {   // enqueue only, return immediately
         const tex_t *t = CTX(o->tex[idx]); int lc[4]; const int *crop = present_crop(o->crop, (int)t->d.width, (int)t->d.height, lc);
         nvn_cap_present(t, crop, o->origin_ll);   // DM_NVN_CAPTURE (nvn_capture.inc)
-        uint64_t tk = mtl_present(t, present_period(o) / 1e9, crop, o->origin_ll), pf = mtl_last_fence();
+        double period_s = present_period(o) / 1e9;
+#ifdef __ANDROID__
+        uint64_t pf, tk = mtl_present_fenced(t, period_s, crop, o->origin_ll, &pf);
+#else
+        uint64_t tk = mtl_present(t, period_s, crop, o->origin_ll), pf = mtl_last_fence();
+#endif
         pthread_mutex_lock(&g_acq.mu);
 #ifdef __ANDROID__
         for (int i = 0; i < 4; i++) {

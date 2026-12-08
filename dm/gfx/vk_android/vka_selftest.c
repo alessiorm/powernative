@@ -198,7 +198,13 @@ int nxhost_vk_selftest(ANativeWindow *w, int frames) {
             VLOG("selftest: kept staging upload: texel (10,10) %08x (want %08x, the kept bytes; %08x would be the reused guest bytes)", k_, kept_px, reused_px);
             bad += k_ != kept_px;
         }
-        uint64_t tk = mtl_present(&t, 1 / 60.0, NULL, vka_origin_ll());
+        uint64_t render_fence;
+        uint64_t tk = mtl_present_fenced(&t, 1 / 60.0, NULL, vka_origin_ll(), &render_fence);
+        if (render_fence != fence) {
+            VRED("selftest: present ticket %llu has render fence %llu, expected %llu",
+                 (unsigned long long)tk, (unsigned long long)render_fence, (unsigned long long)fence);
+            bad++;
+        }
         if (last) mtl_present_wait(last);   // at most two presents in flight, as a double-buffered game
         last = tk;
     }
