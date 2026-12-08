@@ -137,6 +137,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             fail(e.getMessage());
             return;
         }
+        if (!hostRunning) pvrIni(id);   // before the first frame: HWUI's Vulkan instance may be the process's first
         FrameLayout root = new FrameLayout(this);
         rootView = root;
         SurfaceView surface = new SurfaceView(this);
@@ -844,6 +845,33 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
     private volatile boolean probeDone;
 
+    private final List<String> pvrNotes = new ArrayList<>();   // pvrIni's log lines
+
+    /**
+     * The PowerVR driver's hint file (bcdec/TREIBER-26.1-RE-2026-12-09.md): files/powervr-&lt;id&gt;.ini becomes files/powervr.ini, which the driver reads from the
+     * working folder (NxApp.attachBaseContext); without one an old powervr.ini goes, so no other game's hints stay. DM_PVR_INI=0 (env.txt, the game's lines,
+     * env-&lt;id&gt;.txt; the last wins) leaves files/powervr.ini as it is, for one written by hand
+     */
+    private void pvrIni(String id) {
+        File files = getExternalFilesDir(null);
+        if (files == null) return;
+        String sw = null;
+        for (List<String> l : Arrays.asList(quietEnv(new File(files, "env.txt")), envLines(Prefs.gameEnv(this, id)), quietEnv(new File(files, "env-" + id + ".txt"))))
+            for (String kv : l) if (kv.startsWith("DM_PVR_INI=")) sw = kv.substring("DM_PVR_INI=".length()).trim();
+        File ini = new File(files, "powervr.ini"), own = new File(files, "powervr-" + id + ".ini");
+        if ("0".equals(sw)) { pvrNotes.add("powervr.ini: DM_PVR_INI=0, left as it is (" + (ini.isFile() ? "present" : "none") + ")"); return; }
+        try {
+            if (own.isFile()) {
+                Files.copy(own.toPath(), ini.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                List<String> lines = Files.readAllLines(ini.toPath(), StandardCharsets.UTF_8);
+                pvrNotes.add("powervr.ini from powervr-" + id + ".ini (" + lines.size() + " lines" + (lines.size() > 10 ? ", the first 10" : "") + ")");
+                for (String l : lines.subList(0, Math.min(10, lines.size()))) pvrNotes.add("powervr.ini: " + l);
+            } else if (ini.delete()) pvrNotes.add("powervr.ini: removed (no powervr-" + id + ".ini)");
+        } catch (IOException | RuntimeException e) {
+            pvrNotes.add("[RED] powervr.ini: " + e);
+        }
+    }
+
     private List<String> quietEnv(File f) {
         try { return f.isFile() ? envLines(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8)) : new ArrayList<>(); }
         catch (IOException | SecurityException e) { return new ArrayList<>(); }
@@ -1260,6 +1288,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             if (getIntent().getStringExtra("note") != null) notice(getIntent().getStringExtra("note"));   // why the program before could not run (ProgramSwitch): the host's note
             Native.note("frame generation: " + (Lsfg.on(this, titleId()) ? "on" : "off") + (Lsfg.own(this, titleId()) ? " (this game's own setting)" : " (Settings' default)") + "; " + Lsfg.note);
             if (Prefs.ramSaverLevel(this, id) == 2) Native.note("RAM saver: Strong (DM_VK_RAM_SAVER=2); frame generation " + (Lsfg.on(this, titleId()) ? "on" : "off"));
+            if (NxApp.cwdNote != null) Native.note(NxApp.cwdNote);
+            for (String n : pvrNotes) Native.note(n);
             Native.note(gpuNote + " (picked in the launcher; a DM_VK_DRIVER line in env.txt wins, the host's [vk] driver line says which ran)");
             Native.note(Recommend.logLine(Prefs.recStates(this, id)));   // each recommended setting with its value and source (yours / recommended / default); env.txt lines come later and win
             if (resNote != null) Native.note(resNote);
