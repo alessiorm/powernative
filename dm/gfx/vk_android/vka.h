@@ -170,6 +170,8 @@ void vka_submit_drain(void);   // DM_VK_SUBMIT_THREAD: wait until the queued sub
 // before it open (the GPU would wait for that thread). vka_gate_banned: w's gate ran out of time (park it instead). *ev: the gate's host event (VK_NULL_HANDLE: none), set
 // when the gate opens; the gated work waits for it with the host's writes in its scope (vka_exec.c vka_rp_gate), destroyed once fence is done
 VkSemaphore vka_gate_sem(void);
+VkSemaphore vka_gate_wait_sem(uint64_t gate);   // the semaphore a part gated by gate waits for (vka_dev.c; DM_VK_GATE_INSTREAM: none)
+extern _Atomic uint64_t vka_gate_evrec[64];   // vka_exec.c vka_rp_gate: gates whose part begins with their event wait (DM_VK_GATE_INSTREAM)
 uint64_t vka_gate_add(volatile uint32_t *w, uint32_t mode, uint32_t value, uint64_t fence, uint64_t park_ns, VkEvent *ev);
 void vka_gate_poll(void);
 void vka_gate_cpu_wait(uint64_t fence);

@@ -590,9 +590,20 @@ void vka_qhold_stats(uint64_t *v) { for (int i = 0; i < 4; i++) v[i] = g_qh_ns[i
 VkResult vka_submit(VkCommandBuffer cb, uint64_t signal, uint32_t nwait, const VkSemaphore *wait, const uint64_t *wait_vals, const VkPipelineStageFlags *stages, VkSemaphore bin_signal) {
     return submit_x(cb, signal, nwait, wait, wait_vals, stages, bin_signal, VK_NULL_HANDLE);
 }
+static _Atomic uint64_t g_gate_inst_n;     // gated submissions that waited in the command stream only (DM_VK_GATE_INSTREAM)
 // A submission with a fence of its own (vka_exec.c: a commit no timeline value signals yet, whose command buffer slot is reused once that fence is reached)
+// The semaphore a part gated by gate waits for (VK_NULL_HANDLE: none)
+VkSemaphore vka_gate_wait_sem(uint64_t gate) {
+    VkSemaphore gs = gate ? vka_gate_sem() : VK_NULL_HANDLE;
+    // DM_VK_GATE_INSTREAM=1 (live, default 0): a gated part whose command buffer begins with the gate's event wait (vka_exec.c vka_rp_gate) goes to the queue without the
+    // semaphore wait: the driver has it at once and the GPU waits in the command stream for the host's vkSetEvent (legacy vkCmdWaitEvents may wait for a host set after
+    // the submission), so the opening does not have to wake the driver's held submissions. The semaphore is still signalled (later gates' values). Gates open in order and
+    // every opening rule sets the event first, so the stream wait ends as the semaphore wait would; it lasts at most the park time (DM_VK_EVENT_PARK_MS) with the GPU idle
+    if (gs && VKA_ENV("DM_VK_GATE_INSTREAM", 0) && atomic_load(&vka_gate_evrec[gate % 64]) == gate) { gs = VK_NULL_HANDLE; atomic_fetch_add(&g_gate_inst_n, 1); }
+    return gs;
+}
 VkResult vka_submit_fence(VkCommandBuffer cb, uint64_t signal, VkFence fence, uint64_t gate) {
-    VkSemaphore gs = gate ? vka_gate_sem() : VK_NULL_HANDLE; VkPipelineStageFlags st = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkSemaphore gs = vka_gate_wait_sem(gate); VkPipelineStageFlags st = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     return submit_x(cb, signal, gs ? 1 : 0, &gs, &gate, &st, VK_NULL_HANDLE, fence);
 }
 static VkResult submit_now(VkCommandBuffer cb, uint64_t signal, uint32_t nwait, const VkSemaphore *wait, const uint64_t *wait_vals, const VkPipelineStageFlags *stages, VkSemaphore bin_signal, VkFence fence) {
@@ -723,6 +734,11 @@ uint64_t vka_done_at(uint64_t fence) {
     return v == fence && atomic_load(&g_done_at_v[k]) == fence ? t : 0;
 }
 
+// DM_VK_GATE_LOG=1 (live, diagnostic, default 0): the chain from the GPU's end of the work before a gate to the gate's opening, per gate opened by its event, in a line
+// every 5 s: fence seen done (the completion thread's wait returned) -> the game's blocking SyncWait came back -> the event's word held (the gate opens) -> vkSetEvent and
+// vkSignalSemaphore returned. The GPU's own start after that is not on the host clock on PowerVR (vka_exec.c tick calibration): the frame's GPU gap (GPU warm line) minus
+// the chain is the driver's wake-up
+static _Atomic uint64_t g_cw_ret_t;   // the last blocking fence wait's return (vka_wait_done), host clock
 uint64_t vka_fence_last(void) { return __atomic_load_n(&g_fence, __ATOMIC_RELAXED); }
 uint64_t vka_fence_next(void) { pthread_mutex_lock(&g_fmu); uint64_t f = g_fence + 1; __atomic_store_n(&g_fence, f, __ATOMIC_RELAXED); pthread_mutex_unlock(&g_fmu); return f; }
 void vka_fence_post(uint64_t fence, void *ops, int n, void (*run)(void *, int)) {
@@ -760,6 +776,7 @@ int vka_wait_done(uint64_t fence, uint64_t timeout_ns) {
     pthread_mutex_lock(&g_fmu);
     while (g_done < fence) if (pthread_cond_timedwait(&g_fcv, &g_fmu, &dl)) break;
     int ok = g_done >= fence; pthread_mutex_unlock(&g_fmu);
+    if (ok) atomic_store_explicit(&g_cw_ret_t, now_ns(), memory_order_relaxed);   // (DM_VK_GATE_LOG)
     vka_worker_cpu_wait_end(cw);
     return ok;
 }
@@ -802,6 +819,29 @@ static void gate_ban_locked(const volatile uint32_t *w) {
 int vka_gate_banned(const volatile uint32_t *w) {
     pthread_mutex_lock(&g_gmu); int b = 0; for (int i = 0; i < g_ngban; i++) if (g_gban[i] == w) b = 1; pthread_mutex_unlock(&g_gmu); return b;
 }
+enum { GCN = 512 };
+static struct { float a[GCN], b[GCN], c[GCN], tot[GCN]; int n, nsw, npoll, ninst; uint64_t t0; } g_gc;   // (under g_gmu) DM_VK_GATE_LOG's window
+static _Thread_local int g_gate_on_poll;   // the gate thread's own poll (gate_main), not the signalling thread
+static int fcmp(const void *x, const void *y) { float a = *(const float *)x, b = *(const float *)y; return (a > b) - (a < b); }
+static void gc_pct(float *v, int n, float *p50, float *p90) { if (n <= 0) { *p50 = *p90 = -1; return; } qsort(v, (size_t)n, sizeof *v, fcmp); *p50 = v[n / 2]; *p90 = v[(n * 9) / 10 < n ? (n * 9) / 10 : n - 1]; }
+static void gate_chain_note(const gate_t *x, uint64_t tc, uint64_t t) {   // caller holds g_gmu
+    uint64_t tf = vka_done_at(x->pre), sw = atomic_load_explicit(&g_cw_ret_t, memory_order_relaxed);
+    if (!g_gc.t0) g_gc.t0 = t;
+    if (tf && tf <= tc && g_gc.n < GCN) {
+        int k = g_gc.n++; int has_sw = sw >= tf && sw <= tc;
+        g_gc.a[g_gc.nsw] = has_sw ? (float)((sw - tf) / 1e6) : 0; g_gc.b[g_gc.nsw] = has_sw ? (float)((tc - sw) / 1e6) : 0; if (has_sw) g_gc.nsw++;
+        g_gc.c[k] = (float)((t - tc) / 1e6); g_gc.tot[k] = (float)((t - tf) / 1e6);
+        if (g_gate_on_poll) g_gc.npoll++;
+    }
+    if (t - g_gc.t0 < 5000000000ull) return;
+    float a5, a9, b5, b9, c5, c9, t5, t9; uint64_t ni = atomic_exchange(&g_gate_inst_n, 0);
+    gc_pct(g_gc.a, g_gc.nsw, &a5, &a9); gc_pct(g_gc.b, g_gc.nsw, &b5, &b9); gc_pct(g_gc.c, g_gc.n, &c5, &c9); gc_pct(g_gc.tot, g_gc.n, &t5, &t9);
+    VLOG("gate chain over %.1f s (DM_VK_GATE_LOG): %d gates opened by their event (%d by the gate thread's poll, every %d us: DM_VK_GATE_POLL_US), %d with the game's SyncWait between; "
+         "fence seen done -> SyncWait back p50/p90 %.2f/%.2f ms, SyncWait back -> event word holds %.2f/%.2f, event -> vkSetEvent+vkSignalSemaphore returned %.2f/%.2f; "
+         "fence seen done -> gate signalled %.2f/%.2f ms; gated submissions waiting in the command stream only (DM_VK_GATE_INSTREAM) %llu",
+         (t - g_gc.t0) / 1e9, g_gc.n, g_gc.npoll, VKA_ENV("DM_VK_GATE_POLL_US", 1000), g_gc.nsw, a5, a9, b5, b9, c5, c9, t5, t9, (unsigned long long)ni);
+    memset(&g_gc, 0, sizeof g_gc);
+}
 static void gate_open_locked(int why) {   // the oldest gate opens (why: 0 its word, 1 a CPU wait, 2 its time)
     gate_t *x = &g_gate[g_gate_out % NGATE];
     uint64_t tc = now_ns(); atomic_store(&g_gate_call_t, tc);
@@ -810,6 +850,7 @@ static void gate_open_locked(int why) {   // the oldest gate opens (why: 0 its w
     VkResult r = vka_hung() ? VK_SUCCESS : vk.vkSignalSemaphore(V.dev, &si);
     if (r) VRED_ONCE("gate semaphore signal %llu: %d", (unsigned long long)x->g, r);
     uint64_t t = now_ns(); g_gate_ns += t > x->t0 ? t - x->t0 : 0; atomic_store(&g_gate_call_t, 0);
+    if (why == 0 && VKA_ENV("DM_VK_GATE_LOG", 0)) gate_chain_note(x, tc, t);
     // The GPU-wait trace (vka_worker.c): which rule opened it, how long it held, since when the GPU had done the work before it, the driver calls' time
     vka_qtrace(QT_GATE_OPEN, (uint64_t)why, x->fence, x->g, (uint32_t)((tc - x->t0) / 1000), x->t_idle ? (uint32_t)((tc - x->t_idle) / 1000) : UINT32_MAX, (uint32_t)((t - tc) / 1000), *x->w, x->w);
     atomic_store(&g_gate_last_g, x->g); atomic_store(&g_gate_last_t, t); atomic_store(&g_gate_last_why, why);
@@ -874,13 +915,15 @@ void vka_gate_hang_report(void) {
 // for the rest of the run, though the CPU was only held by the host. While a stall lasts a gate's time does not run; it starts again when the stall ends
 void vka_gate_host_stall(int on) { atomic_fetch_add(&g_gate_hold, on ? 1 : -1); }
 static void *gate_main(void *arg) {
-    (void)arg; pthread_setname_np(pthread_self(), "vk-gate"); vka_fp_host("vk-gate");
+    (void)arg; pthread_setname_np(pthread_self(), "vk-gate"); vka_fp_host("vk-gate"); g_gate_on_poll = 1;
     pthread_mutex_lock(&g_gmu);
     for (;;) {
         while (g_gate_out == g_gate_in) pthread_cond_wait(&g_gcv, &g_gmu);
         gate_poll_locked();
         if (g_gate_out == g_gate_in) continue;
-        struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); dl.tv_nsec += 1000000; if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
+        // DM_VK_GATE_POLL_US (live, default 1000): how often this thread looks at a word a store (not nvnEventSignal) sets; 100-5000
+        int pu = VKA_ENV("DM_VK_GATE_POLL_US", 1000); if (pu < 100) pu = 100; if (pu > 5000) pu = 5000;
+        struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); dl.tv_nsec += (long)pu * 1000; if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
         pthread_cond_timedwait(&g_gcv, &g_gmu, &dl);
     }
     return NULL;
