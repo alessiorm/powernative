@@ -1017,6 +1017,7 @@ static VkPipeline dfog_pipeline(void) {
 #include "vka_grass.h"
 #include "vka_grass_c.h"   // DM_VK_GRASS_C: the dense meadow, grass b's way with its own state
 #include "vka_impostor.h"   // DM_OOT_IMPOSTOR: cards for the rocks DM_OOT_LIFE_CAP takes away
+#include "vka_turf.h"   // DM_VK_TURF_VS: the game's own lawn, its mesh stage as a vertex shader
 // A percent switch as a fraction: def when unset or outside 0..100
 static float dfog_pct(const char *name, int def) {
     const char *e = getenv(name); char *x;
@@ -1148,7 +1149,7 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     uint64_t age = d ? 0 : ~0ull;
     // DM_VK_DEPTH_FOG_HELD=0 (live, default 1): a frame without its own depth draws no fog instead of an older frame's depth (fog at the wrong place while the camera moves;
     // Kokiri 30.11.: ~8 depths a colour, 6-10 held frames per 600); counted under "missed (no depth)"
-    if (age && hold && op > 0 && op <= 100 && g_dfog_last.serial && vka_frame() - g_dfog_last.frame <= (uint64_t)hold && VKA_ENV("DM_VK_DEPTH_FOG_HELD", 1)) {
+    if (age && hold && ((op > 0 && op <= 100) || vka_grass_c_on()) && g_dfog_last.serial && vka_frame() - g_dfog_last.frame <= (uint64_t)hold && VKA_ENV("DM_VK_DEPTH_FOG_HELD", 1)) {
         dfog_drop();
         if ((d = g_dfog.d = vka_tex_acquire_live(g_dfog_last.p, g_dfog_last.serial))) {   // NULL once the image is gone: no fog this frame
             g_dfog.dlv = g_dfog_last.dlv; g_dfog.w = g_dfog_last.w; g_dfog.h = g_dfog_last.h; age = vka_frame() - g_dfog_last.frame;
@@ -1166,12 +1167,13 @@ static void dfog_ndsr_apply(vka_img *src, uint32_t src_tid) {
     if (vka_grass_b_on() && !age && d && src && src->w == g_dfog.w && src->h == g_dfog.h && src->f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && (src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
         vka_tex_id_vkfmt(src_tid) == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !vka_classic_rp())
         vka_grass_b_draw(src, d, g_dfog.dlv);   // DM_VK_GRASS_B (vka_grass.h): before the haze, which lies over the blades; only this frame's own depth
-    if (vka_grass_c_on() && !age && d && src && src->w == g_dfog.w && src->h == g_dfog.h && src->f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && (src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
+    if (vka_grass_c_on() && age <= (uint64_t)hold && d && src && src->w == g_dfog.w && src->h == g_dfog.h && src->f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && (src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
         vka_tex_id_vkfmt(src_tid) == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !vka_classic_rp())
-        vka_grass_c_draw(src, d, g_dfog.dlv);   // DM_VK_GRASS_C (vka_grass_c.h): as grass b
+        vka_grass_c_draw(src, d, g_dfog.dlv);   // DM_VK_GRASS_C (vka_grass_c.h): as grass b, but also on the held depth (as the haze: no blink)
     if (vka_impostor_on() && !age && d && src && src->w == g_dfog.w && src->h == g_dfog.h && src->f.vk == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && (src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
         vka_tex_id_vkfmt(src_tid) == VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !vka_classic_rp())
         vka_impostor_draw(src, d, g_dfog.dlv);   // DM_OOT_IMPOSTOR (vka_impostor.h): as grass c
+    if (!(op > 0 && op <= 100) && !age && d) { g_dfog_last.serial = d->serial; g_dfog_last.p = d; g_dfog_last.frame = vka_frame(); g_dfog_last.dlv = g_dfog.dlv; g_dfog_last.w = g_dfog.w; g_dfog_last.h = g_dfog.h; }   // (fog off: grass c's held depth still needs the last one)
     if (op <= 0 || op > 100 || !d || age > (uint64_t)hold) { if (op > 0 && op <= 100) g_dfog_st.old++; dfog_drop(); return; }
     if (vka_classic_rp()) { VRED_ONCE("depth fog: classic render pass not supported: off (also DM_VK_NEBEL haze, DM_OOT_PANO picture, DM_OOT_DYNAMIC_FOG edge): switch Game settings > Classic render passes (DM_VK_CLASSIC_RP) off"); dfog_drop(); return; }
     if (!src || src->f.vk != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || !(src->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) ||
@@ -3304,19 +3306,19 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
     const char *kl = VKA_GETENV("DM_VK_TEX_KILL");
     int wc_on = VKA_ENV("DM_VK_WALK_CACHE", 1) && !(kl && *kl);
     for (int st = 0; st < VKA_NSTAGE; st++) {
-        vka_shader *s = sh[st]; wcache_t *c = &g_wc[st];
+        vka_shader *s = sh[st]; wcache_t *c = &g_wc[st]; int ws = vka_turf_wst(st);   // (DM_VK_TURF_VS)
         if (!s) { g_wk.n[st] = 0; g_wk.pool[st] = 0; continue; }
-        if (wc_on && c->ok && c->s == s && c->e == (const void *)s->e && c->s_ssbo == d->s_ssbo[st] && c->s_tex == d->s_tex[st] && c->s_push == d->s_push
+        if (wc_on && c->ok && c->s == s && c->e == (const void *)s->e && c->s_ssbo == d->s_ssbo[ws] && c->s_tex == d->s_tex[ws] && c->s_push == d->s_push
             && c->texu == vka_texu_elem && c->tex_base == d->b.tex_base && c->samp_base == d->b.samp_base && c->base_inst == d->b.base_instance && c->samples == d->b.samples
-            && c->nvn2 == d->b.nvn2 && !memcmp(c->disp, d->b.dispatch, sizeof c->disp) && !memcmp(c->ubo, d->b.ubo[st], sizeof c->ubo)) {
+            && c->nvn2 == d->b.nvn2 && !memcmp(c->disp, d->b.dispatch, sizeof c->disp) && !memcmp(c->ubo, d->b.ubo[ws], sizeof c->ubo)) {
             g_wc_hit++; g_wk.n[st] = c->n; g_wk.pool[st] = c->pool; if (c->n > 0) memcpy(g_wk.r[st], g_wc_r[st], (size_t)c->n * sizeof(vka_res)); continue; }
         g_wc_miss++;
         uint64_t rd0 = g_rd_n;
         g_wk.n[st] = 0; g_wk.pool[st] = 0;
-        g_wk.n[st] = vka_walk(&d->b, st, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], 512, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st]);
-        *c = (wcache_t){s, (const void *)s->e, d->s_ssbo[st], d->s_tex[st], d->s_push, {{0}}, d->b.tex_base, d->b.samp_base, vka_texu_elem, g_wk.n[st] >= 0 && g_rd_n == rd0,
+        g_wk.n[st] = vka_walk(&d->b, ws, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], 512, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st]);
+        *c = (wcache_t){s, (const void *)s->e, d->s_ssbo[ws], d->s_tex[ws], d->s_push, {{0}}, d->b.tex_base, d->b.samp_base, vka_texu_elem, g_wk.n[st] >= 0 && g_rd_n == rd0,
                         d->b.base_instance, d->b.samples, {d->b.dispatch[0], d->b.dispatch[1], d->b.dispatch[2]}, d->b.nvn2, g_wk.n[st], g_wk.pool[st]};
-        memcpy(c->ubo, d->b.ubo[st], sizeof c->ubo);
+        memcpy(c->ubo, d->b.ubo[ws], sizeof c->ubo);
         if (c->ok && c->n > 0) memcpy(g_wc_r[st], g_wk.r[st], (size_t)c->n * sizeof(vka_res));
         // DM_VK_TEX_KILL=<shader key>:<binding>,...: that texture binding reads as unbound (zeros), live through ctl.txt: which input makes a shader's output wrong
         if (kl && *kl) { char kx[24]; snprintf(kx, sizeof kx, "%016llx:", (unsigned long long)s->key);
@@ -3565,7 +3567,7 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
         any_pool |= g_wk.pool[st];
         if (st == 1) ubo_peek(&d->b, sh, st, g_wk.r[st], n);   // DM_VK_UBO_PEEK (one frame compare a draw while unset; reparsed every 60 frames)
         if (st == 1 && s->light_bind) oot_lights(&d->b, s, g_wk.r[st], n);   // DM_OOT_LIGHT_CAP's log (light_bind is only set with it)
-        if (!stage_writes(d, st, s, g_wk.r[st], n, g_wk.pool[st], st == 5 ? c0 : NULL)) return 0;
+        if (!stage_writes(d, vka_turf_wst(st), s, g_wk.r[st], n, g_wk.pool[st], st == 5 ? c0 : NULL)) return 0;
     }
     if (g_prof) g_ps[1] += cntvct() - t1_;
     if (sh[1] && sh[1]->key == UINT64_C(0x2a712d1a62f11442) && VKA_ENV("DM_VK_TERRAIN_SKIP", 0) == 2) any_pool = 1;   // its counters live after the pool reads' bitmap (set 2)
@@ -4696,6 +4698,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     // An NVN2 mesh draw (nvnCommandBufferDrawMeshTasks, hle_nvn.c): the task (optional) and mesh shaders of one program, the fragment stage's shader, in a mesh pipeline
     // (vka_pso.c pstate_fill) drawn with vkCmdDrawMeshTasksEXT: no vertex input, primitive type or index buffer
     int mesh = dw && dw->prim == NVN_PRIM_MESH;
+    uint32_t turf_n = 0; g_turf_on = 0;   // DM_VK_TURF_VS: the turf blades to draw as instances (vka_turf.h)
     memu_ent *memu_e = NULL;   // a mesh draw through compute (vka_memu_draw.inc): drawn as a vertex draw of the arena
     int eq_relax = 0;   // mesh_cut: EQUAL drawn as LEQUAL
     uint32_t vpc_df = 0;   // vtx_cut: EQUAL drawn as this func, with depth writes
@@ -4706,7 +4709,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             uint64_t sr = mtp ? mtp->serial : 0; int h = (int)((sr ^ sr >> 6) & 63);
             vka_grass_mesh_note(d, dw, sr && g_mcls[h].serial == sr && g_mcls[h].cls == 1);
         }
-        if (!V.mesh && !V.memu) SKIPD(VKS_MESH, "mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
+        if (!V.mesh && !V.memu && !vka_turf_on()) SKIPD(VKS_MESH, "mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
         // The program whose task and mesh shaders run: the fragment stage's when it has a mesh shader (a program's stages are bound together), else the one bound at the
         // mesh stage bit. Task and mesh come from the same program (a program's task shader feeds its own mesh shader)
         const prog_t *mp = d->bst[7];
@@ -4727,7 +4730,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         if (V.memu) { vka_memu_sh *mi = vka_memu_of(sh[7]); if ((mi && vka_memu_model_only(&mi->L)) || memu_foliage_only_drop(sh[7])) { g_skipped++; return; } }   // (DM_VK_MESH_EMU_MODEL_ONLY / _FOLIAGE_ONLY)
         { int c = mesh_cut(d, rt, has_rt, sh[7]->key, dw->ind, sh[1]);   // profile mesh_prepass_cut (a workaround)
           if (c < 0) { prepass_side(d, rt, has_rt, sc, has_sc, dw, sh); g_skipped++; return; }
-          eq_relax = c == 1 || (c >= 2 && !prepass_draw(d, rt, has_rt, sc, has_sc, dw, c - 2)); }
+          eq_relax = c == 1 || (c >= 2 && ((!V.mesh && !V.memu) || !prepass_draw(d, rt, has_rt, sc, has_sc, dw, c - 2))); }   // (no mesh pipeline: DM_VK_TURF_VS draws its own depth)
         if (g_fs_sub) sh[1] = g_fs_sub;   // prepass_draw's depth: the prepass's pixel shader, its inputs moved for this mesh module
         if (d->bst[6] && d->bst[6] != mp) VRED_ONCE("mesh draw: a program bound at the task stage bit apart from the mesh program; drawn with the mesh program's own task shader, if any");
         // A pixel shader with per-primitive inputs reads what its mesh shader writes per primitive (Vulkan matches only equally decorated interfaces). The other way round
@@ -4749,6 +4752,11 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                 SKIP("mesh draw through compute prepared for mesh %016llx, drawn with mesh %016llx (the look-ahead's state differed): skipped", memu_e->ms ? (unsigned long long)memu_e->ms->key : 0ull, (unsigned long long)sh[7]->key);
             }
             sh[0] = memu_e->vs; sh[6] = sh[7] = NULL; mesh = 0;
+        } else if (!V.mesh) {   // DM_VK_TURF_VS: only the turf mesh shader, drawn as a vertex shader (vka_turf.h); every other mesh draw skipped as before
+            vka_shader *tv = vka_turf_vs(sh[7]);
+            if (!tv) SKIPD(VKS_MESH, "mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
+            turf_n = vka_turf_instances(dw); g_turf_on = 1; sh[0] = tv; sh[6] = sh[7] = NULL; mesh = 0;
+            if (d->ds.df == NVN_DEPTH_FUNC_EQUAL) vpc_df = NVN_DEPTH_FUNC_LEQUAL;   // its prepass (839241636) is not drawn: the blades write their own depth
         }
         mesh_tally(mtp, 1);   // past every skip of the mesh path
     } else {
@@ -4794,12 +4802,12 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     int prim = dw ? dw->prim : di->prim, expand = 0;
     VkPrimitiveTopology topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;   // (a mesh pipeline's: every translated mesh shader outputs triangles)
     if (memu_e) topo = memu_e->points ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    else if (!mesh) {
+    else if (!mesh && !turf_n) {
         topo = topology(prim, &expand);
         if (expand < 0) SKIP("primitive type %d not on Vulkan: the draw is skipped", prim);
         if (topo == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST) SKIP("tessellation patches are not on Vulkan yet (no patch size is recorded): the draw is skipped");
     }
-    uint64_t ind = memu_e ? 0 : dw ? dw->ind : di->ind;
+    uint64_t ind = memu_e || turf_n ? 0 : dw ? dw->ind : di->ind;
     if (di && !ind && gsbp_shader(sh[2]) && gsbp_on()) {   // DM_VK_GS_BYPASS (above vka_draw)
         uint64_t key; if (gsbp_record(d, sh[2], &key)) gsbp_note(key, di);
         sh[2] = NULL;
@@ -5415,7 +5423,8 @@ eo_after_tex_masks:;
     // The draw
     uint32_t inst = (uint32_t)((dw ? dw->instances : di->instances) > 0 ? (dw ? dw->instances : di->instances) : 1), binst = d->b.base_instance;
     if (vka_gp_active) vka_gp_note(mesh ? 'm' : 'v', mesh ? sh[7]->key : sh[0] ? sh[0]->key : 0, sh[1] ? sh[1]->key : 0, mesh ? (ind ? 0 : (uint64_t)dw->count) : (uint64_t)(dw ? dw->count : di->count) * inst);
-    if (memu_e) {   // through compute: the record's arguments, which the batch's passes wrote (vka_memu_draw.inc)
+    if (turf_n) vk.vkCmdDraw(g_cb, VKA_TURF_VPB, turf_n, 0, 0);   // DM_VK_TURF_VS: instance = blade record (firstInstance 0: the shader's record index)
+    else if (memu_e) {   // through compute: the record's arguments, which the batch's passes wrote (vka_memu_draw.inc)
         VkDeviceSize ro = MB.rec.off + ((VkDeviceSize)memu_e->rec * VKA_MEMU_REC_WORDS + VKA_MEMU_R_DRAW) * 4;
         if (memu_e->indexed) { ib_bind(MB.arena, 0, VK_INDEX_TYPE_UINT32); vk.vkCmdDrawIndexedIndirect(g_cb, MB.rec.buf, ro, 1, 20); }
         else vk.vkCmdDrawIndirect(g_cb, MB.rec.buf, ro, 1, 16);

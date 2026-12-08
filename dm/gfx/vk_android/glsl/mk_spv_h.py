@@ -38,6 +38,7 @@ grass = ['// SPIR-V of the instanced grass (vka_grass.h, DM_OOT_GRASS): vka_gras
 grass += arr('vka_grass_scr_vert_spv', spv_words('vka_grass_scr.vert')) + arr('vka_grass_scr_frag_spv', spv_words('vka_grass_scr.frag'))
 grass += arr('vka_grass_b_comp_spv', spv_words('vka_grass_b.comp')) + arr('vka_grass_b_vert_spv', spv_words('vka_grass_b.vert')) + arr('vka_grass_b_frag_spv', spv_words('vka_grass_b.frag'))   # DM_VK_GRASS_B
 grass += arr('vka_grass_c_comp_spv', spv_words('vka_grass_c.comp')) + arr('vka_grass_c_vert_spv', spv_words('vka_grass_c.vert')) + arr('vka_grass_c_frag_spv', spv_words('vka_grass_c.frag'))   # DM_VK_GRASS_C
+grass += arr('vka_turf_vert_spv', spv_words('vka_turf.vert'))   # DM_VK_TURF_VS (vka_turf.h)
 open(os.path.join(here, '..', 'vka_grass_spv.h'), 'w', newline=NL).write(NL.join(grass) + NL)
 
 impo = ['// SPIR-V of the impostor cards (vka_impostor.h, DM_OOT_IMPOSTOR), made by glsl/mk_spv_h.py from glsl/vka_impostor.vert and glsl/vka_impostor.frag',

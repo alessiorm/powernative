@@ -1,6 +1,6 @@
 // DM_VK_GRASS_C=1 (live, default 0; Ocarina of Time only): grass variant c, the dense stylised meadow (bcdec/GRAS-C-BUILD-2026-12-08.md). Grass b's way (vka_grass.h), its own
 // shaders and state, so b stays as it is; with both on, both draw. Included by vka_draw.c after vka_grass.h (pano_cam, g_dfog_planes, now_ns).
-//  1. compute vka_grass_c.comp: 96 x 96 world-fixed cells of 0.4 m (centre 13 m ahead of the camera, circle 20 m), the ground found in the depth as in b; far cells thin
+//  1. compute vka_grass_c.comp: 96 x 96 world-fixed cells of 0.4 m (centre 13 m ahead of the camera, to 20 m from it), the ground found in the depth as in b; far cells thin
 //     out from 12 m (LOD); green test white-balanced as in b, 4 taps, default threshold -0.15 and doubtful ground gets shorter grass instead of none; the tuft's colour is
 //     stylised in the compute (a meadow green under the frame's light colour at the ground's own brightness) plus a flower colour
 //  2. its own LOAD/STORE pass, three vkCmdDrawIndirect: near (< 8 m) 12 leaf blades a tuft (8 broad short, 4 tall), far 5 (3 + 2, wider), outer 8 (2.2x wide,
@@ -10,7 +10,7 @@
 // Log every 600 frames: "oot grass c: <blades> a frame (tufts near, far) ... cells a frame ending: ..." as b's line.
 // Live, in percent unless said: DM_VK_GRASS_C_REACH=<m> (default 45, < 24 no outer ring), _FOOT (the foot's brightness, 25), _LEAN (rosette, 90), _BUSH (share of
 // bush tufts, 2), _SAT (the stylised colour's share against the ground's, 80).
-// DM_VK_GRASS_C_FAR=<2..5> (live, default 5): far blades a tuft, 3 saves ~40 % of the far vertices.
+// DM_VK_GRASS_C_FAR=<2..7> (live, default 7 since v6: a closed cover): far blades a tuft, 5 saves ~30 % of the far vertices (below 7 a small step at 8 m).
 // DM_VK_GRASS_C_GREEN=<-100..100> (live, default -15): the white-balanced score g'/r' - 1 in percent a cell needs. DM_VK_GRASS_C_TIME=1: GPU timestamps (disturb the tiler).
 #pragma once
 #define GC_CELLS 9216u
@@ -19,6 +19,7 @@
 static struct {
     int tried, ok; VkPipeline cpipe, gpipe; VkPipelineLayout lay; VkDescriptorSetLayout dsl; VkSampler smp;
     VkBuffer rb; VkDeviceMemory rm; uint32_t *rp;   // readback ring: 8 slots x 128 bytes (the three indirect commands, the reasons, the best green)
+    VkBuffer mb; VkDeviceMemory mm; void *mp; float lastp[3]; int haslast;   // the cells' memory across frames (vka_grass_c.comp Mem): 2 x 9216 x 64 bytes, zeroed once
     VkQueryPool qp; PFN_vkCmdResetQueryPool qreset; PFN_vkCmdWriteTimestamp qwrite; PFN_vkGetQueryPoolResults qget; double tick;
     uint8_t slot_used[8], slot_timed[8];
     uint64_t t0, log_frame; uint64_t far_blades; uint32_t frames, drawn, nocam, noplanes, cnt_n; uint64_t near_sum, far_sum, outer_sum, why[7]; uint32_t max_t, green_best; double ms_sum, ms_max; uint32_t ms_n;
@@ -26,16 +27,31 @@ static struct {
 static int vka_grass_c_on(void) {
     return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_GRASS_C", 0) == 1;
 }
+static VkResult gc_hostbuf(VkDeviceSize size, VkBufferUsageFlags use, VkBuffer *b, VkDeviceMemory *m, void **p) {   // host visible, mapped for good
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = use};
+    VkResult r = vk.vkCreateBuffer(V.dev, &bi, NULL, b);
+    VkMemoryRequirements mr = {0};
+    if (!r) vk.vkGetBufferMemoryRequirements(V.dev, *b, &mr);
+    uint32_t t = r ? UINT32_MAX : vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
+    if (!r && t == UINT32_MAX) t = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = t};
+    if (!r) r = t == UINT32_MAX ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vk.vkAllocateMemory(V.dev, &ai, NULL, m);
+    if (!r) r = vk.vkBindBufferMemory(V.dev, *b, *m, 0);
+    if (!r) r = vk.vkMapMemory(V.dev, *m, 0, VK_WHOLE_SIZE, 0, p);
+    return r;
+}
 static int vka_grass_c_init(void) {
     if (g_gc.tried) return g_gc.ok;
     g_gc.tried = 1;
     if (!V.push_desc) { VRED("oot grass c: push descriptors not supported: off"); return 0; }
     VkShaderStageFlags all = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
-    VkDescriptorSetLayoutBinding b[4] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+    VkDescriptorSetLayoutBinding b[6] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
                                          {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
                                          {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, all, NULL},
-                                         {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
-    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 4, .pBindings = b};
+                                         {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+                                         {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, all, NULL},
+                                         {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};   // the depth fog's average: the sun (texel 2)
+    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 6, .pBindings = b};
     VkPushConstantRange pc = {all, 0, 32 * sizeof(float)};
     VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                               .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxLod = 0.0f};
@@ -80,18 +96,9 @@ static int vka_grass_c_init(void) {
     if (cs) vk.vkDestroyShaderModule(V.dev, cs, NULL);
     if (vs) vk.vkDestroyShaderModule(V.dev, vs, NULL);
     if (fs) vk.vkDestroyShaderModule(V.dev, fs, NULL);
-    if (!r) {   // the readback ring (host visible, the counts copied into it by the GPU)
-        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 8 * 128, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
-        r = vk.vkCreateBuffer(V.dev, &bi, NULL, &g_gc.rb);
-        VkMemoryRequirements mr = {0};
-        if (!r) vk.vkGetBufferMemoryRequirements(V.dev, g_gc.rb, &mr);
-        uint32_t t = r ? UINT32_MAX : vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
-        if (!r && t == UINT32_MAX) t = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
-        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = t};
-        if (!r) r = t == UINT32_MAX ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vk.vkAllocateMemory(V.dev, &ai, NULL, &g_gc.rm);
-        if (!r) r = vk.vkBindBufferMemory(V.dev, g_gc.rb, g_gc.rm, 0);
-        if (!r) r = vk.vkMapMemory(V.dev, g_gc.rm, 0, VK_WHOLE_SIZE, 0, (void **)&g_gc.rp);
-    }
+    if (!r) r = gc_hostbuf(8 * 128, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &g_gc.rb, &g_gc.rm, (void **)&g_gc.rp);   // the readback ring (the GPU copies the counts into it)
+    if (!r) r = gc_hostbuf((2 * GC_CELLS + 1) * 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, &g_gc.mb, &g_gc.mm, &g_gc.mp);
+    if (!r) memset(g_gc.mp, 0, (2 * GC_CELLS + 1) * 64);   // (key.w 0: no cell remembered yet)
     if (!r) {   // timestamps (optional: DM_VK_GRASS_C_TIME)
         PFN_vkCreateQueryPool create = (PFN_vkCreateQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCreateQueryPool");
         g_gc.qreset = (PFN_vkCmdResetQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCmdResetQueryPool");
@@ -106,7 +113,7 @@ static int vka_grass_c_init(void) {
     return g_gc.ok = 1;
 }
 static float gc_pct(const char *k, double def, double lo, double hi) { double v = VKA_ENVF(k, def); return (float)(v < lo ? lo : v > hi ? hi : v) / 100.0f; }   // live, in percent
-static int gc_far(void) { int v = VKA_ENV("DM_VK_GRASS_C_FAR", 5); return v < 2 ? 2 : v > 5 ? 5 : v; }   // far blades a tuft (live, 2..5, default 5)
+static int gc_far(void) { int v = VKA_ENV("DM_VK_GRASS_C_FAR", 7); return v < 2 ? 2 : v > 7 ? 7 : v; }   // far blades a tuft (live, 2..7, default 7)
 static float gc_green(void) { double v = VKA_ENVF("DM_VK_GRASS_C_GREEN", -15.0); return (float)(v < -100 ? -100 : v > 100 ? 100 : v) / 100.0f; }
 static void vka_grass_c_log(uint64_t vf) {
     uint32_t s = (uint32_t)(vf & 7);
@@ -143,11 +150,16 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     if (!vka_grass_c_init()) return;
     uint64_t vf = vka_frame();
     vka_grass_c_log(vf);
-    uint64_t pl = atomic_load_explicit(&g_dfog_planes, memory_order_relaxed);
-    uint32_t pa = (uint32_t)pl, pb = (uint32_t)(pl >> 32); float n, f; memcpy(&n, &pa, 4); memcpy(&f, &pb, 4);
+    // the camera held over a present without its own update, as the haze (pano_cam_hold; acceptance v3: grass gone 1-18 frames in 600, "no camera"); near and far from
+    // that camera entry, the depth fog's planes only without one (the planes are the game thread's newest, not the drawn frame's)
+    pano_cam cam; int held;
+    if (!pano_cam_hold(vka_present_last_fill(), &cam, &held)) { g_gc.nocam++; return; }
+    float n = cam.c[14], f = cam.c[15];
+    if (!(n > 0 && f > n)) {
+        uint64_t pl = atomic_load_explicit(&g_dfog_planes, memory_order_relaxed);
+        uint32_t pa = (uint32_t)pl, pb = (uint32_t)(pl >> 32); memcpy(&n, &pa, 4); memcpy(&f, &pb, 4);
+    }
     if (!(n > 0 && f > n)) { g_gc.noplanes++; return; }
-    pano_cam cam;
-    if (!pano_cam_at(vka_present_last_fill(), &cam)) { g_gc.nocam++; return; }
     const float *R = cam.c, *U = cam.c + 3, *F = cam.c + 6, *P = cam.c + 9;
     if (!(cam.c[12] > 0.01f && cam.c[13] > 0.1f)) { g_gc.nocam++; return; }
     VkImageView cv = vka_view(src, src->f.view ? src->f.view : src->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, NULL);
@@ -158,7 +170,7 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     VkDeviceSize al = V.sb_align ? V.sb_align : 16, tsz = (VkDeviceSize)(GC_NEAR + 2 * GC_CELLS) * GC_TUFT;
     if (!vka_scratch(tsz, al, &ts) || !vka_scratch(128, al, &cs)) return;
     int nfar = gc_far();
-    uint32_t c0[32] = {12 * 9 - 2, 0, 0, 0, (uint32_t)nfar * 9 - 2, 0, 0, 0, 8 * 9 - 2, 0, 0, 0};
+    uint32_t c0[32] = {16 * 9 - 2, 0, 0, 0, (uint32_t)nfar * 9 - 2, 0, 0, 0, 8 * 9 - 2, 0, 0, 0};
     memcpy(cs.ptr, c0, sizeof c0);
     uint64_t t_now = now_ns(); if (!g_gc.t0) g_gc.t0 = t_now;
     float fl = sqrtf(F[0] * F[0] + F[2] * F[2]); float fx = fl > 1e-3f ? F[0] / fl : 0, fz = fl > 1e-3f ? F[2] / fl : 0;
@@ -168,22 +180,34 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     pc[26] = gc_pct("DM_VK_GRASS_C_FOOT", 25, 0, 100); pc[27] = gc_pct("DM_VK_GRASS_C_LEAN", 90, 0, 200);
     float reach = (float)VKA_ENVF("DM_VK_GRASS_C_REACH", 45.0); reach = reach < 24.0f ? 0.0f : reach > 80.0f ? 80.0f : reach;   // the outer ring's far edge (m), < 24: none
     VkShaderStageFlags all = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
-    VkDescriptorImageInfo ii[2] = {{g_gc.smp, dv, VK_IMAGE_LAYOUT_GENERAL}, {g_gc.smp, cv, VK_IMAGE_LAYOUT_GENERAL}};
-    VkDescriptorBufferInfo tb = {ts.buf, ts.off, tsz}, cb = {cs.buf, cs.off, 128};
-    VkWriteDescriptorSet wr[4] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[0]},
+    // the sun from the depth fog's average (written by last frame's fog compute; none before the fog ran: the scene colour stands in, ctr.z 0 says so)
+    VkDescriptorImageInfo ii[3] = {{g_gc.smp, dv, VK_IMAGE_LAYOUT_GENERAL}, {g_gc.smp, cv, VK_IMAGE_LAYOUT_GENERAL}, {g_gc.smp, g_dfog_avgv ? g_dfog_avgv : cv, VK_IMAGE_LAYOUT_GENERAL}};
+    pc[22] = g_dfog_avgv ? 1.0f : 0.0f;   // ctr.z in the compute (the draws' base instance later)
+    VkDescriptorBufferInfo tb = {ts.buf, ts.off, tsz}, cb = {cs.buf, cs.off, 128}, mbi = {g_gc.mb, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet wr[6] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[0]},
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[1]},
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 3, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &tb},
-                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 4, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &cb}};
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 4, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &cb},
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 5, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &mbi},
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 6, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[2]}};
     uint32_t s = (uint32_t)(vf & 7);
     int timed = g_gc.qp && VKA_ENV("DM_VK_GRASS_C_TIME", 0) == 1;
     vka_disp_settle(g_cb);
     if (timed) { g_gc.qreset(g_cb, g_gc.qp, 2 * s, 2); g_gc.qwrite(g_cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_gc.qp, 2 * s); }
+    // a camera jump (> 20 m in a frame: a door, a warp, another area): the cells' memory and the white balance forgotten
+    float jx = P[0] - g_gc.lastp[0], jy = P[1] - g_gc.lastp[1], jz = P[2] - g_gc.lastp[2];
+    if (g_gc.haslast && jx * jx + jy * jy + jz * jz > 400.0f) {
+        vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        vk.vkCmdFillBuffer(g_cb, g_gc.mb, 0, VK_WHOLE_SIZE, 0);
+        vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    }
+    g_gc.lastp[0] = P[0]; g_gc.lastp[1] = P[1]; g_gc.lastp[2] = P[2]; g_gc.haslast = 1;
     // the scene's colour and depth written before the compute reads them
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_gc.cpipe);
-    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_gc.lay, 0, 4, wr);
+    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_gc.lay, 0, 6, wr);
     vk.vkCmdPushConstants(g_cb, g_gc.lay, all, 0, sizeof pc, pc);
     vk.vkCmdDispatch(g_cb, GC_CELLS / 64, 1, 1);
     if (reach > 0) {   // the outer grid: its own tufts and counter, so no barrier between the two; its circle from ~5 m behind the camera to reach ahead
@@ -208,9 +232,9 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = area, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca, .pDepthAttachment = &da};
     vk.vkCmdBeginRendering(g_cb, &ri);
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_gc.gpipe);
-    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_gc.lay, 0, 4, wr);
+    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_gc.lay, 0, 6, wr);
     vk.vkCmdSetViewport(g_cb, 0, 1, &v); vk.vkCmdSetScissor(g_cb, 0, 1, &area);
-    pc[30] = 0.26f; pc[31] = 1.0f;   // ex.zw in the draws: spread, width
+    pc[22] = 0.0f; pc[23] = 16.0f; pc[30] = 0.26f; pc[31] = 1.0f;   // the near draw: base 0, 16 blades a tuft; ex.zw: spread, width
     vk.vkCmdPushConstants(g_cb, g_gc.lay, all, 0, sizeof pc, pc);
     vk.vkCmdDrawIndirect(g_cb, cs.buf, cs.off, 1, 16);   // near: 12 blades a tuft
     pc[22] = (float)GC_NEAR; pc[23] = (float)nfar; pc[31] = 1.35f;

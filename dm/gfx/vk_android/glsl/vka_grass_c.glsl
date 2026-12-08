@@ -4,7 +4,11 @@ struct Tuft { vec4 pos_h; vec4 col_seed; vec4 flw; };   // ground point + tuft h
 #ifndef TUFT_RO
 #define TUFT_RO
 #endif
-layout(set = 0, binding = 3, std430) TUFT_RO buffer Tufts { Tuft t[]; } tufts;   // near list at [0, 2048), far list at [2048, 11264), outer list at [11264, 20480)
+layout(set = 0, binding = 3, std430) TUFT_RO buffer Tufts { Tuft t[]; } tufts;
+// the cells' memory across frames (fine grid [0, 9216), outer [9216, 18432), slot = world cell mod 96): the last tuft a cell had, its cell and when (bits of prm.w).
+// m[18432]: t.pos_h.xyz the smoothed white balance, t.col_seed the sun's world direction and confidence (0: none) from the depth fog's average (texel 2)
+struct Mem { Tuft t; ivec4 key; };   // key: world cell xy, z time (float bits), w 1 = written
+layout(set = 0, binding = 5, std430) TUFT_RO buffer Mems { Mem m[]; } mem;   // near list at [0, 2048), far list at [2048, 11264), outer list at [11264, 20480)
 layout(push_constant) uniform P {
     vec4 cr;    // camera right, w tan(fovy / 2)
     vec4 cu;    // camera up, w aspect
