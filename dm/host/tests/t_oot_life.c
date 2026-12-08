@@ -46,7 +46,7 @@ int main(void) {
     atomic_store(&g_env_ns, 0);
     assert(check(0x9ceec, 300) == 100);   // create
     oot_life_slot_t *s = slot_of((uintptr_t)entry, mono_ns(), 0);
-    assert(s && s->type == 4 && s->pos[2] == 3 && s->created_ns && !s->alive_ns);
+    assert(s && s->type == 7 && s->pos[2] == 3 && s->created_ns && !s->alive_ns);
     assert(check(0x9fa90, 310) == 110);   // delete: m + DeleteRadiusOffset; marks alive
     assert(s->alive_ns >= s->created_ns);
     assert(check(0x34d088, 400) == 160);  // unload: m + pad 50 + UnloadRadiusOffset
@@ -57,6 +57,7 @@ int main(void) {
     assert(check(0x9ceec, 300) == 100 && !slot_of((uintptr_t)entry, mono_ns(), 0));   // capped, no impostor type: no slot
     place("Land_LakeHrl_Tree_B_01", 5, 1, 0);            assert(check(0x9ceec, 300) == 300);   // silhouette list
     place("Land_HrlField_Tree_A_01", 5, 1, 0);           assert(check(0x9ceec, 300) == 100);   // tree with impostor cards: capped
+    { oot_life_slot_t *t = slot_of((uintptr_t)entry, mono_ns(), 0); assert(t && t->type == 8); }   // HrlField_Tree_A: atlas type 8
     place("Land_LonLon_FieldProp_A_03", 5, 1, 0);        assert(check(0x9ceec, 300) == 300);
     place("Land_HrlField_TreeDebris_A_01", 2, 1, 0);     assert(check(0x9ceec, 300) == 100);   // '-' word wins
     place("Land_HrlField_Rock_A_01", 5, 5, 0);           assert(check(0x9ceec, 300) == 300);   // box x scale >= 20

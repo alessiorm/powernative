@@ -5657,7 +5657,13 @@ static void ndsr_bypass(void) {
     if (!dst) return;   // an intermediate (smaller or integer): nothing reads it once the networks are skipped
     out_tid = dtid; g_ndsr_bp_n++; g_ndsr_seen = 1;
     int same = dst->f.vk == src->f.vk && dst->w == src->w && dst->h == src->h;
-    static int told; if (told++ < 4) VLOG("NDSR bypass: scene tid %u %ux%u VkFormat %d → output tid %u %ux%u VkFormat %d (%s)", src_tid, src->w, src->h, (int)src->f.vk, dtid, dst->w, dst->h, (int)dst->f.vk, same ? "copy" : "blit");
+    {   // every change of the scene size (DRS) or the output, at most once a second (review 08.12.: the first 4 only hid when DRS swallowed a gain)
+        static uint32_t lw, lh, lo; static uint64_t lt; uint64_t now = ss_now();
+        if ((src->w != lw || src->h != lh || dtid != lo) && now - lt >= 1000000000ull) {
+            VLOG("NDSR bypass: scene tid %u %ux%u VkFormat %d → output tid %u %ux%u VkFormat %d (%s)", src_tid, src->w, src->h, (int)src->f.vk, dtid, dst->w, dst->h, (int)dst->f.vk, same ? "copy" : "blit");
+            lw = src->w; lh = src->h; lo = dtid; lt = now;
+        }
+    }
     // DM_VK_BLIT_DRAW=1 (live, default 0): the copy / blit as NDSR FSR's compute pass (kernel 2 nearest = the copy, 1 bilinear = the linear blit) instead of a transfer
     // job (PowerVR: its own job, synced hard between fragment jobs). Only B10G11R11 outputs (ndsr_fsr's store); others and a refusal stay transfers
     static uint64_t bd_f0, bd_n, bd_t; int bd = VKA_ENV("DM_VK_BLIT_DRAW", 0) != 0; bd_t++;

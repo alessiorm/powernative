@@ -1,41 +1,49 @@
-// DM_OOT_IMPOSTOR=1 (live, default 0; Ocarina of Time only): cards for the rocks DM_OOT_LIFE_CAP takes away beyond its distance (bcdec/IMPOSTOR-RING-2026-12-08.md).
-// The atlas and the placements come from one file, made on the PC from the game's own models and the Hyrule Field placement (bcdec/assetpipe/impostor_bake.py; rocks and the bare trees of the adult field):
-// DM_OOT_IMPOSTOR_FILE (default /sdcard/Android/data/dev.nxnative.android/files/impostor/oot_impostor.atl), read once. No game hook: the rocks are static, so each frame
-// the placements between DM_OOT_LIFE_CAP - fade/2 and DM_OOT_IMPOSTOR_FAR (horizontal distance to the camera) in front of the camera go to one instanced draw.
+// DM_OOT_IMPOSTOR=1 (live, default 0; Ocarina of Time only): cards for the rocks and bare trees DM_OOT_LIFE_CAP takes away (bcdec/IMPOSTOR-RING-2026-12-08.md).
+// The atlas and the placements come from one file, made on the PC from the game's own models and the Hyrule Field (adult) placement (bcdec/assetpipe/impostor_bake.py):
+// DM_OOT_IMPOSTOR_FILE (default /sdcard/Android/data/dev.nxnative.android/files/impostor/oot_impostor.atl), read once.
+// Which cards stand comes from LIFE_CAP itself (oot_life.h): a card only for a placement whose slot says LIFE_CAP turned its create check down within the last
+// DM_OOT_IMPOSTOR_STALE_MS (2000) and the real model is not alive. So card and model never stand together and leave no gap, and where LIFE_CAP has no slot for a placement
+// of this atlas (rooms, the child's field, other maps) there is no card. Matched by position (entry+0x18 = the Banc translate); the slot's type must equal the card's
+// (DM_OOT_LIFE_IMPOSTOR lists the atlas types in the atlas's order). Beyond the game's own display radius x scale no card either.
 // Drawn in grass c's place (vka_draw.c, the depth fog hook): its own LOAD/STORE pass on the scene's colour (R11G11B10F) and depth, before the haze, which then lies over the
-// cards by their depth. No discard, no blending: the outline and the fade through alpha-to-coverage (vka_impostor.frag). Light from the depth fog's average and sun texels.
-// Included by vka_draw.c after vka_grass_c.h (pano_cam, g_dfog_planes, g_dfog_avgv).
-// Live: DM_OOT_IMPOSTOR_NEAR=<m> (default: DM_OOT_LIFE_CAP; 0 there = no cards), _FADE=<m> (20), _FAR=<m> (1000), _LIGHT=<percent> (160), _SUN=<percent> (100).
-// Cost (V): ~550 cards x 4 vertices, ~150 pixels each, one pass load/store: 0.2-0.4 ms. Log every 600 frames: "oot impostor: ...".
+// cards by their depth. Outline: discard below the dithered coverage (vka_impostor.frag). Light from the depth fog's average and sun texels: needs the depth fog.
+// Included by vka_draw.c after vka_grass_c.h (pano_cam, g_dfog_planes, g_dfog_avgv, dfog_opacity).
+// Live: DM_OOT_IMPOSTOR_NEAR=<m> (0: none) with _FADE=<m> (20) an extra dithered near edge, _FAR=<m> (1000), _LIGHT=<percent> (400: the linear albedo x the horizon average, V), _SUN=<percent> (100), _STALE_MS.
+// Cost (V): <= ~480 cards x 4 vertices, ~100 pixels each, one pass load/store: 0.2-0.4 ms. Log every 600 frames: "oot impostor: ...".
 #pragma once
 #include <stdio.h>
 #include "vka_impostor_spv.h"
+#include "../../host/android/oot_life.h"
+#include <time.h>
 typedef struct { float x, y, z, yaw, sc, cy, ext; uint32_t t; float rmax; } impo_inst;   // rmax: the game's own display radius x scale (beyond it the game hides the object too)
 static struct {
     int tried, ok, up; VkPipeline pipe; VkPipelineLayout lay; VkDescriptorSetLayout dsl; VkSampler smp, nsmp;
     VkImage img; VkDeviceMemory mem; VkImageView view;
-    uint32_t ntypes, views, size, ninst; uint8_t *pix; impo_inst *inst;
-    uint64_t log_frame; uint32_t frames, drawn, nocam, nofog, cards_max; uint64_t cards_sum;
+    uint32_t ntypes, views, size, mips, ninst; size_t npix; uint8_t *pix; impo_inst *inst;
+    struct { uint64_t entry; int32_t idx; } match[OOT_LIFE_SLOTS];   // slot -> placement (-1: none in this atlas), redone when the slot's entry changes
+    uint64_t log_frame; uint32_t frames, drawn, nocam, nofog, cards_max, nomatch, typemis; uint64_t cards_sum;
 } g_impo;
 static int vka_impostor_on(void) {
     return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_OOT_IMPOSTOR", 0) == 1;
 }
-static int impo_load(void) {   // the file: 'DMIA', version 3, types, views, size; per type a name and 5 floats; views A then B (RGBA8); placements
+static int impo_load(void) {   // the file: 'DMIA', version 4, types, views, size, mips; per type a name and 5 floats; per mip level views A then B (RGBA8, sRGB colour); placements
     const char *path = getenv("DM_OOT_IMPOSTOR_FILE");
     if (!path || !*path) path = "/sdcard/Android/data/dev.nxnative.android/files/impostor/oot_impostor.atl";
     FILE *f = fopen(path, "rb");
     if (!f) { VRED("oot impostor: %s cannot be read: off", path); return 0; }
-    uint32_t h[5] = {0}; int ok = fread(h, 4, 5, f) == 5 && h[0] == 0x41494d44u && h[1] == 3 && h[2] && h[2] <= 64 && h[3] && h[3] <= 64 && h[4] && h[4] <= 128;
+    uint32_t h[6] = {0}; int ok = fread(h, 4, 6, f) == 6 && h[0] == 0x41494d44u && h[1] == 4 && h[2] && h[2] <= 64 && h[3] && h[3] <= 64 && h[4] && h[4] <= 128 && h[5] && h[5] <= 8 && (h[4] >> (h[5] - 1));
     if (ok) {
-        g_impo.ntypes = h[2]; g_impo.views = h[3]; g_impo.size = h[4];
-        size_t np = (size_t)2 * h[2] * h[3] * h[4] * h[4] * 4;
+        g_impo.ntypes = h[2]; g_impo.views = h[3]; g_impo.size = h[4]; g_impo.mips = h[5];
+        size_t np = 0;
+        for (uint32_t l = 0; l < h[5]; l++) np += (size_t)2 * h[2] * h[3] * (h[4] >> l) * (h[4] >> l) * 4;
+        g_impo.npix = np;
         g_impo.pix = malloc(np);
         ok = g_impo.pix && fseek(f, (long)h[2] * (48 + 20), SEEK_CUR) == 0 && fread(g_impo.pix, 1, np, f) == np && fread(&g_impo.ninst, 4, 1, f) == 1 && g_impo.ninst && g_impo.ninst <= 65536;
         if (ok) { g_impo.inst = malloc(sizeof(impo_inst) * g_impo.ninst); ok = g_impo.inst && fread(g_impo.inst, sizeof(impo_inst), g_impo.ninst, f) == g_impo.ninst; }
         for (uint32_t i = 0; ok && i < g_impo.ninst; i++) ok = g_impo.inst[i].t < g_impo.ntypes && g_impo.inst[i].ext > 0 && g_impo.inst[i].ext < 200 && g_impo.inst[i].rmax > 0;
     }
     fclose(f);
-    if (!ok) { VRED("oot impostor: %s is not an atlas of version 3 (or is cut): off", path); free(g_impo.pix); free(g_impo.inst); g_impo.pix = NULL; g_impo.inst = NULL; return 0; }
+    if (!ok) { VRED("oot impostor: %s is not an atlas of version 4 (or is cut): off", path); free(g_impo.pix); free(g_impo.inst); g_impo.pix = NULL; g_impo.inst = NULL; return 0; }
     return 1;
 }
 static int vka_impostor_init(void) {
@@ -43,6 +51,7 @@ static int vka_impostor_init(void) {
     g_impo.tried = 1;
     if (!V.push_desc) { VRED("oot impostor: push descriptors not supported: off"); return 0; }
     if (!impo_load()) return 0;
+    for (int i = 0; i < OOT_LIFE_SLOTS; i++) g_impo.match[i].idx = -1;
     if (2 * g_impo.ntypes * g_impo.views > V.props.limits.maxImageArrayLayers) { VRED("oot impostor: %u layers > the device's %u: off", 2 * g_impo.ntypes * g_impo.views, V.props.limits.maxImageArrayLayers); return 0; }
     VkDescriptorSetLayoutBinding b[3] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
                                          {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
@@ -50,10 +59,11 @@ static int vka_impostor_init(void) {
     VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 3, .pBindings = b};
     VkPushConstantRange pc = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 24 * sizeof(float)};
     VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_LINEAR, .minFilter = VK_FILTER_LINEAR, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-                              .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxLod = 0.0f};
-    VkSamplerCreateInfo nsi = si; nsi.magFilter = nsi.minFilter = VK_FILTER_NEAREST;
+                              .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                              .mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR, .maxLod = (float)(g_impo.mips - 1)};
+    VkSamplerCreateInfo nsi = si; nsi.magFilter = nsi.minFilter = VK_FILTER_NEAREST; nsi.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST; nsi.maxLod = 0.0f;
     uint32_t layers = 2 * g_impo.ntypes * g_impo.views;
-    VkImageCreateInfo ici = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM, .extent = {g_impo.size, g_impo.size, 1}, .mipLevels = 1,
+    VkImageCreateInfo ici = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM, .extent = {g_impo.size, g_impo.size, 1}, .mipLevels = g_impo.mips,
                              .arrayLayers = layers, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
     VkShaderModuleCreateInfo mv = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_impostor_vert_spv, .pCode = vka_impostor_vert_spv};
     VkShaderModuleCreateInfo mf = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_impostor_frag_spv, .pCode = vka_impostor_frag_spv};
@@ -72,7 +82,7 @@ static int vka_impostor_init(void) {
     if (!r) r = vk.vkBindImageMemory(V.dev, g_impo.img, g_impo.mem, 0);
     if (!r) {
         VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_impo.img, .viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY, .format = VK_FORMAT_R8G8B8A8_UNORM,
-                                    .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers}};
+                                    .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, g_impo.mips, 0, layers}};
         r = vk.vkCreateImageView(V.dev, &vi, NULL, &g_impo.view);
     }
     if (!r) r = vk.vkCreateShaderModule(V.dev, &mv, NULL, &vs);
@@ -85,7 +95,7 @@ static int vka_impostor_init(void) {
         VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
         VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .polygonMode = VK_POLYGON_MODE_FILL, .cullMode = VK_CULL_MODE_NONE,
                                                      .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, .lineWidth = 1.0f};
-        VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT, .alphaToCoverageEnable = VK_TRUE};
+        VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};   // outline by discard (review 08.12.: A2C at one sample is no cheaper on PowerVR)
         VkPipelineDepthStencilStateCreateInfo dss = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, .depthTestEnable = VK_TRUE, .depthWriteEnable = VK_TRUE,
                                                      .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL};
         VkPipelineColorBlendAttachmentState ba = {.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT};
@@ -102,17 +112,22 @@ static int vka_impostor_init(void) {
     if (vs) vk.vkDestroyShaderModule(V.dev, vs, NULL);
     if (fs) vk.vkDestroyShaderModule(V.dev, fs, NULL);
     if (r) { VRED("oot impostor: setup failed (%d): off", r); return 0; }
-    VLOG("oot impostor: on (%u types x %u views of %u^2, %u placements; own pass before the haze)", g_impo.ntypes, g_impo.views, g_impo.size, g_impo.ninst);
+    VLOG("oot impostor: on (%u types x %u views of %u^2, %u mips, %u placements; cards follow the LIFE_CAP slots; own pass before the haze)", g_impo.ntypes, g_impo.views, g_impo.size, g_impo.mips, g_impo.ninst);
     return g_impo.ok = 1;
 }
 static int impo_upload(void) {   // the atlas into its image, once (the pixels are freed after)
-    size_t n = (size_t)2 * g_impo.ntypes * g_impo.views * g_impo.size * g_impo.size * 4;
+    size_t n = g_impo.npix;
     vka_span sp;
     if (!vka_scratch(n, 16, &sp)) return 0;
     memcpy(sp.ptr, g_impo.pix, n);
     vka_img_barrier(g_cb, g_impo.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
-    VkBufferImageCopy bc = {.bufferOffset = sp.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 2 * g_impo.ntypes * g_impo.views}, .imageExtent = {g_impo.size, g_impo.size, 1}};
-    vk.vkCmdCopyBufferToImage(g_cb, sp.buf, g_impo.img, VK_IMAGE_LAYOUT_GENERAL, 1, &bc);
+    VkBufferImageCopy bc[8]; VkDeviceSize off = sp.off;
+    for (uint32_t l = 0; l < g_impo.mips; l++) {
+        uint32_t sz = g_impo.size >> l;
+        bc[l] = (VkBufferImageCopy){.bufferOffset = off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 2 * g_impo.ntypes * g_impo.views}, .imageExtent = {sz, sz, 1}};
+        off += (VkDeviceSize)2 * g_impo.ntypes * g_impo.views * sz * sz * 4;
+    }
+    vk.vkCmdCopyBufferToImage(g_cb, sp.buf, g_impo.img, VK_IMAGE_LAYOUT_GENERAL, g_impo.mips, bc);
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     free(g_impo.pix); g_impo.pix = NULL;
     return g_impo.up = 1;
@@ -123,13 +138,13 @@ static void vka_impostor_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     if (!vka_impostor_init()) return;
     uint64_t vf = vka_frame();
     if (vf - g_impo.log_frame >= 600) {
-        if (g_impo.frames) VLOG("oot impostor: %u frames, drawn %u, no camera %u, no depth fog %u; cards a frame %.0f (most %u)", g_impo.frames, g_impo.drawn, g_impo.nocam, g_impo.nofog,
-                                (double)g_impo.cards_sum / (g_impo.drawn ? g_impo.drawn : 1), g_impo.cards_max);
-        g_impo.log_frame = vf; g_impo.frames = g_impo.drawn = g_impo.nocam = g_impo.nofog = g_impo.cards_max = 0; g_impo.cards_sum = 0;
+        if (g_impo.frames) VLOG("oot impostor: %u frames, drawn %u, no camera %u, no depth fog %u; cards a frame %.0f (most %u); capped slots without a card %u, type mismatch %u", g_impo.frames, g_impo.drawn, g_impo.nocam, g_impo.nofog,
+                                (double)g_impo.cards_sum / (g_impo.drawn ? g_impo.drawn : 1), g_impo.cards_max, g_impo.nomatch, g_impo.typemis);
+        g_impo.log_frame = vf; g_impo.frames = g_impo.drawn = g_impo.nocam = g_impo.nofog = g_impo.cards_max = g_impo.nomatch = g_impo.typemis = 0; g_impo.cards_sum = 0;
     }
     g_impo.frames++;
-    float nearm = impo_env("DM_OOT_IMPOSTOR_NEAR", VKA_ENVF("DM_OOT_LIFE_CAP", 0.0), 0.0, 5000.0);
-    if (!(nearm > 0)) return;   // nothing taken away: no cards
+    if (!(VKA_ENVF("DM_OOT_LIFE_CAP", 0.0) > 0)) return;   // nothing taken away: no cards
+    float nearm = impo_env("DM_OOT_IMPOSTOR_NEAR", 0.0, 0.0, 5000.0);
     if (!g_dfog_avgv || dfog_opacity() <= 0) {   // the light comes from the depth fog's average: without the fog there is no image (first frame) or only a stale one
         VRED_ONCE("oot impostor: needs the depth fog for its light (DM_VK_NEBEL, DM_VK_DEPTH_FOG or DM_OOT_DYNAMIC_FOG): no cards while it is off");
         g_impo.nofog++; return;
@@ -138,15 +153,34 @@ static void vka_impostor_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     uint64_t pl = atomic_load_explicit(&g_dfog_planes, memory_order_relaxed);
     uint32_t pa = (uint32_t)pl, pb = (uint32_t)(pl >> 32); float n, f; memcpy(&n, &pa, 4); memcpy(&f, &pb, 4);
     pano_cam cam;
-    if (!(n > 0 && f > n) || !pano_cam_at(vka_present_last_fill(), &cam) || !(cam.c[12] > 0.01f && cam.c[13] > 0.1f)) { g_impo.nocam++; return; }
+    int held = 0;   // a present without its own camera keeps the one before (as the haze: no blink)
+    if (!(n > 0 && f > n) || !pano_cam_hold(vka_present_last_fill(), &cam, &held) || !(cam.c[12] > 0.01f && cam.c[13] > 0.1f)) { g_impo.nocam++; return; }
     const float *R = cam.c, *U = cam.c + 3, *F = cam.c + 6, *P = cam.c + 9;
-    // this frame's cards: in the band, in front of the camera (a card's whole width), and nearer than the far plane
+    // this frame's cards: the placements LIFE_CAP holds back right now, in front of the camera (a card's whole width), within the game's radius and the far plane
     vka_span ib;
     if (!vka_scratch((VkDeviceSize)g_impo.ninst * 32, V.sb_align ? V.sb_align : 16, &ib)) return;
     float *o = (float *)ib.ptr; uint32_t nc = 0;
-    float lo = nearm - 0.5f * fade, lim = fminf(farm, f);
-    for (uint32_t i = 0; i < g_impo.ninst; i++) {
-        const impo_inst *q = &g_impo.inst[i];
+    float lo = nearm > 0 ? nearm - 0.5f * fade : 0.0f, lim = fminf(farm, f);
+    (void)held;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec, stale = (uint64_t)impo_env("DM_OOT_IMPOSTOR_STALE_MS", 2000.0, 50.0, 60000.0) * 1000000ull;
+    for (uint32_t k = 0; k < OOT_LIFE_SLOTS && nc < g_impo.ninst; k++) {
+        oot_life_slot_t *sl = &oot_life_slot[k];
+        uint64_t e = atomic_load_explicit(&sl->entry, memory_order_acquire);
+        if (!e) continue;
+        uint64_t cn = atomic_load_explicit(&sl->created_ns, memory_order_acquire), an = atomic_load_explicit(&sl->alive_ns, memory_order_acquire);
+        if (cn <= an || now - cn > stale) continue;   // the real model stands, or LIFE_CAP has not turned it down lately
+        if (g_impo.match[k].entry != e) {   // a new entry in this slot: find its placement once
+            float sx = sl->pos[0], sy = sl->pos[1], sz = sl->pos[2]; int32_t best = -1;
+            for (uint32_t i = 0; i < g_impo.ninst; i++) {
+                const impo_inst *q = &g_impo.inst[i];
+                if (fabsf(q->x - sx) < 0.3f && fabsf(q->z - sz) < 0.3f && fabsf(q->y - sy) < 1.0f) { best = (int32_t)i; break; }
+            }
+            g_impo.match[k].entry = e; g_impo.match[k].idx = best;
+        }
+        if (g_impo.match[k].idx < 0) { g_impo.nomatch++; continue; }
+        const impo_inst *q = &g_impo.inst[g_impo.match[k].idx];
+        if ((uint32_t)sl->type != q->t) { g_impo.typemis++; continue; }
         float dx = q->x - P[0], dz = q->z - P[2], dy = q->y + q->cy - P[1], dh = sqrtf(dx * dx + dz * dz);
         if (dh < lo || dh > lim || dh > q->rmax || dx * F[0] + dy * F[1] + dz * F[2] < -q->ext) continue;
         float *w = o + 8 * nc++;
@@ -160,8 +194,8 @@ static void vka_impostor_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     vka_disp_settle(g_cb);
     if (!g_impo.up && !impo_upload()) return;
     float pc[24] = {R[0], R[1], R[2], cam.c[12], U[0], U[1], U[2], cam.c[13], F[0], F[1], F[2], n, P[0], P[1], P[2], f,
-                    nearm, fade, lim, (float)g_impo.views, 16.0f, 20.0f,
-                    impo_env("DM_OOT_IMPOSTOR_LIGHT", 160.0, 0.0, 1000.0) / 100.0f, impo_env("DM_OOT_IMPOSTOR_SUN", 100.0, 0.0, 100.0) / 100.0f};
+                    nearm > 0 ? nearm : -100.0f, nearm > 0 ? fade : 1.0f, lim, (float)g_impo.views, 16.0f, 20.0f,   // no _NEAR: no near fade (LIFE_CAP decides)
+                    impo_env("DM_OOT_IMPOSTOR_LIGHT", 400.0, 0.0, 2000.0) / 100.0f, impo_env("DM_OOT_IMPOSTOR_SUN", 100.0, 0.0, 100.0) / 100.0f};
     // the scene's colour and depth written before this pass loads them
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
