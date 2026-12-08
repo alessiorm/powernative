@@ -3,10 +3,13 @@
 //  1. compute vka_grass_c.comp: 96 x 96 world-fixed cells of 0.4 m (centre 13 m ahead of the camera, circle 20 m), the ground found in the depth as in b; far cells thin
 //     out from 12 m (LOD); green test white-balanced as in b, 4 taps, default threshold -0.15 and doubtful ground gets shorter grass instead of none; the tuft's colour is
 //     stylised in the compute (a meadow green under the frame's light colour at the ground's own brightness) plus a flower colour
-//  2. its own LOAD/STORE pass, two vkCmdDrawIndirect: near (< 8 m) 12 leaf blades a tuft (8 broad short, 4 tall), far 5 (3 + 2, wider); 9 strip vertices a blade
+//  2. its own LOAD/STORE pass, three vkCmdDrawIndirect: near (< 8 m) 12 leaf blades a tuft (8 broad short, 4 tall), far 5 (3 + 2, wider), outer 8 (2.2x wide,
+//     0.8x high); 9 strip vertices a blade. A second compute dispatch fills the outer list from a grid of 1.2 m (16 m to DM_VK_GRASS_C_REACH)
 // Measured 08.12. (fine grid only): +0.4 ms, 7919 blades. With the outer ring (V): + ~1200 tufts x 70 vertices x 5 ns = ~0.4 ms + raster; compute
 // and pass ~0.3 ms: ~1-1.3 ms in all (V), budget 2.5 ms. Hang safety as b: fixed loops, one tuft a cell, fixed vertex count. No subgroup operations, no discard, no blending.
 // Log every 600 frames: "oot grass c: <blades> a frame (tufts near, far) ... cells a frame ending: ..." as b's line.
+// Live, in percent unless said: DM_VK_GRASS_C_REACH=<m> (default 45, < 24 no outer ring), _FOOT (the foot's brightness, 25), _LEAN (rosette, 90), _BUSH (share of
+// bush tufts, 2), _SAT (the stylised colour's share against the ground's, 80).
 // DM_VK_GRASS_C_FAR=<2..5> (live, default 5): far blades a tuft, 3 saves ~40 % of the far vertices.
 // DM_VK_GRASS_C_GREEN=<-100..100> (live, default -15): the white-balanced score g'/r' - 1 in percent a cell needs. DM_VK_GRASS_C_TIME=1: GPU timestamps (disturb the tiler).
 #pragma once
@@ -99,9 +102,10 @@ static int vka_grass_c_init(void) {
         if (!create || !g_gc.qreset || !g_gc.qwrite || !g_gc.qget || !(g_gc.tick > 0) || create(V.dev, &qi, NULL, &g_gc.qp)) g_gc.qp = VK_NULL_HANDLE;
     }
     if (r) { VRED("oot grass c: setup failed (%d): off", r); return 0; }
-    VLOG("oot grass c: on (96x96 cells of 0.4 m to 20 m: near 12 / far 5 leaf blades a tuft; 96x96 of 1.2 m 16-55 m: 8; own pass before the upscaler%s)", g_gc.qp ? "" : "; no timestamps");
+    VLOG("oot grass c: on (96x96 cells of 0.4 m to 20 m: near 12 / far 5 leaf blades a tuft; 96x96 of 1.2 m from 16 m to DM_VK_GRASS_C_REACH: 8; own pass before the upscaler%s)", g_gc.qp ? "" : "; no timestamps");
     return g_gc.ok = 1;
 }
+static float gc_pct(const char *k, double def, double lo, double hi) { double v = VKA_ENVF(k, def); return (float)(v < lo ? lo : v > hi ? hi : v) / 100.0f; }   // live, in percent
 static int gc_far(void) { int v = VKA_ENV("DM_VK_GRASS_C_FAR", 5); return v < 2 ? 2 : v > 5 ? 5 : v; }   // far blades a tuft (live, 2..5, default 5)
 static float gc_green(void) { double v = VKA_ENVF("DM_VK_GRASS_C_GREEN", -15.0); return (float)(v < -100 ? -100 : v > 100 ? 100 : v) / 100.0f; }
 static void vka_grass_c_log(uint64_t vf) {
@@ -160,7 +164,9 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     float fl = sqrtf(F[0] * F[0] + F[2] * F[2]); float fx = fl > 1e-3f ? F[0] / fl : 0, fz = fl > 1e-3f ? F[2] / fl : 0;
     float pc[32] = {R[0], R[1], R[2], cam.c[12], U[0], U[1], U[2], cam.c[13], F[0], F[1], F[2], n, P[0], P[1], P[2], f,
                     0.4f, 20.0f, 8.0f, (float)fmod((double)(t_now - g_gc.t0) * 1e-9, 4096.0), P[0] + fx * 13.0f, P[2] + fz * 13.0f, 0.0f, 12.0f, gc_green(), 12.0f, 0, 0,
-                    0.0f, 16.0f, 0.26f, 1.0f};   // ex: fine grid; the outer one: cells of 1.2 m, centre 35 m ahead, circle 55 m, from 16 m on
+                    0.0f, 16.0f, gc_pct("DM_VK_GRASS_C_BUSH", 2, 0, 20), gc_pct("DM_VK_GRASS_C_SAT", 80, 0, 100)};   // ex: fine grid; bushes, stylised share (compute)
+    pc[26] = gc_pct("DM_VK_GRASS_C_FOOT", 25, 0, 100); pc[27] = gc_pct("DM_VK_GRASS_C_LEAN", 90, 0, 200);
+    float reach = (float)VKA_ENVF("DM_VK_GRASS_C_REACH", 45.0); reach = reach < 24.0f ? 0.0f : reach > 80.0f ? 80.0f : reach;   // the outer ring's far edge (m), < 24: none
     VkShaderStageFlags all = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
     VkDescriptorImageInfo ii[2] = {{g_gc.smp, dv, VK_IMAGE_LAYOUT_GENERAL}, {g_gc.smp, cv, VK_IMAGE_LAYOUT_GENERAL}};
     VkDescriptorBufferInfo tb = {ts.buf, ts.off, tsz}, cb = {cs.buf, cs.off, 128};
@@ -180,10 +186,12 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_gc.lay, 0, 4, wr);
     vk.vkCmdPushConstants(g_cb, g_gc.lay, all, 0, sizeof pc, pc);
     vk.vkCmdDispatch(g_cb, GC_CELLS / 64, 1, 1);
-    float po[32]; memcpy(po, pc, sizeof po);   // the outer grid: its own tufts and counter, so no barrier between the two
-    po[16] = 1.2f; po[17] = 55.0f; po[20] = P[0] + fx * 35.0f; po[21] = P[2] + fz * 35.0f; po[28] = 1.0f;
-    vk.vkCmdPushConstants(g_cb, g_gc.lay, all, 0, sizeof po, po);
-    vk.vkCmdDispatch(g_cb, GC_CELLS / 64, 1, 1);
+    if (reach > 0) {   // the outer grid: its own tufts and counter, so no barrier between the two; its circle from ~5 m behind the camera to reach ahead
+        float po[32]; memcpy(po, pc, sizeof po);
+        po[16] = 1.2f; po[17] = (reach + 5.0f) * 0.5f; po[20] = P[0] + fx * (reach - 5.0f) * 0.5f; po[21] = P[2] + fz * (reach - 5.0f) * 0.5f; po[28] = 1.0f;
+        vk.vkCmdPushConstants(g_cb, g_gc.lay, all, 0, sizeof po, po);
+        vk.vkCmdDispatch(g_cb, GC_CELLS / 64, 1, 1);
+    }
     // the tufts and counts written before the indirect draws, the vertex shader and the readback copy read them; the compute's reads done before the pass writes
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                       VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
@@ -202,6 +210,7 @@ static void vka_grass_c_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_gc.gpipe);
     vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_gc.lay, 0, 4, wr);
     vk.vkCmdSetViewport(g_cb, 0, 1, &v); vk.vkCmdSetScissor(g_cb, 0, 1, &area);
+    pc[30] = 0.26f; pc[31] = 1.0f;   // ex.zw in the draws: spread, width
     vk.vkCmdPushConstants(g_cb, g_gc.lay, all, 0, sizeof pc, pc);
     vk.vkCmdDrawIndirect(g_cb, cs.buf, cs.off, 1, 16);   // near: 12 blades a tuft
     pc[22] = (float)GC_NEAR; pc[23] = (float)nfar; pc[31] = 1.35f;

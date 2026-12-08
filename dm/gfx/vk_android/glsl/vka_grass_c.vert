@@ -32,14 +32,14 @@ void main() {
     if (flower) { y = k < 2 ? 0.0 : k < 4 ? 0.82 : k < 6 ? 0.9 : 1.0; wf = k < 2 ? 0.35 : k < 4 ? 0.3 : k < 6 ? 2.0 : 0.0; ht *= 0.9; }
     float wdt = (k == 6 ? 0.0 : (k & 1) == 0 ? -1.0 : 1.0) * hw * wf;
     float wv = sin(p.prm.w * 1.6 - dot(foot.xz, vec2(0.8, 0.6)) * 0.45 + h01(hb, 5u) * 0.8);   // one wave across the field
-    vec2 lean = ((vec2(h01(hb, 6u), h01(hb, 7u)) - 0.5) * 0.3 + vec2(cos(a), sin(a)) * (tall ? 0.6 : 0.45) * (0.6 + 0.4 * h01(hb, 11u))   // a rosette: blades lean out
+    vec2 lean = ((vec2(h01(hb, 6u), h01(hb, 7u)) - 0.5) * 0.3 + vec2(cos(a), sin(a)) * p.gx.w * (tall ? 1.0 : 0.75) * (0.6 + 0.4 * h01(hb, 11u))   // a rosette: blades lean out (default 0.9: tips ~30-60 degrees)
                  + vec2(0.8, 0.6) * (0.12 + 0.2 * wv)) * ht * y * y;
     vec3 pos = foot + vec3(side.x * wdt, ht * y * (1.0 - 0.15 * y * y), side.y * wdt) + vec3(lean.x, 0.0, lean.y);   // (a bent blade is a little lower)
     vec3 v = to_view(pos);
     float n = p.cf.w, f = p.np.w;
     gl_Position = vec4(v.x / (p.cr.w * p.cu.w), -v.y / p.cr.w, f * (v.z - n) / (f - n), v.z);   // the scene's depth convention (same stored value near-0 and GL)
     float yc = pow(y, 1.6);   // contrast: a dark foot, light tips (dark gaps between lit blades)
-    vec3 col = tf.col_seed.rgb * (0.7 + 0.6 * h01(hb, 10u)) * mix(0.3, 1.5, yc) * mix(vec3(1.0), vec3(1.05, 1.05, 0.82), yc) * (clump ? 0.72 : 1.0);   // a fresh green tip, not yellow
+    vec3 col = tf.col_seed.rgb * (0.7 + 0.6 * h01(hb, 10u)) * mix(p.gx.z, 1.5, yc) * mix(vec3(1.0), vec3(1.05, 1.05, 0.82), yc) * (clump ? 0.6 : 1.0);   // a fresh green tip, not yellow
     col *= 1.0 + 0.25 * smoothstep(0.4, 1.0, wv) * y;   // the wave's crest: lighter tips
     v_col = flower && k >= 4 ? tf.flw.rgb * (h01(hb, 12u) < 0.5 ? vec3(1.0, 0.85, 0.25) : vec3(1.0)) : col;   // flowers white or yellow
 }

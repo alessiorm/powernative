@@ -4,7 +4,7 @@
 // tuft into the near (< prm.z) or far list. Far cells thin out with distance (LOD), the green test is softer and reads 4 taps, and the tuft's colour is stylised here
 // (a fixed meadow green under the frame's light colour, at the ground's own brightness), so the blades match the game's day, evening, night and shadow.
 // Fixed bounds: one tuft a cell (far and outer list 9216, near list 2048 > the 1257 cells within 8 m). No subgroup operations.
-// p.ex.x = 1: the outer grid (1.2 m cells, 16 to 55 m), all its tufts into the outer list, growing in over the fine ring's fading edge.
+// p.ex.x = 1: the outer grid (1.2 m cells, 16 m to DM_VK_GRASS_C_REACH, default 45 m; lower blades), all its tufts into the outer list, growing in over the fine ring's fading edge.
 #extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 64) in;
 #include "vka_grass_c.glsl"
@@ -87,20 +87,20 @@ uint cell(uint id) {
     if (c.g < 0.002 || green < p.gx.x) { atomicMax(wg, uint(clamp(green + 1.0, 0.0, 2.0) * 1000.0)); return R_GREEN; }
     float fade = (1.0 - smoothstep(p.prm.y * 0.75, p.prm.y, edge)) * (0.4 + 1.1 * nz);
     if (outer) fade *= smoothstep(p.ex.y, p.ex.y + 4.0, dist);   // the overlap with the fine ring's fading edge: one grows as the other shrinks
-    float ht = (0.32 + 0.16 * h01(h, 3u)) * fade * (0.35 + 0.65 * smoothstep(p.gx.x, p.gx.x + 0.25, green));   // doubtful ground: shorter grass, not none
+    float ht = (0.32 + 0.16 * h01(h, 3u)) * (outer ? 0.8 : 1.0) * fade * (0.35 + 0.65 * smoothstep(p.gx.x, p.gx.x + 0.25, green));   // doubtful ground: shorter grass, not none
     if (ht < 0.06) return R_SHORT;
     // the stylised colour: a saturated meadow green under half the frame's light colour (the evening's gold must not turn it yellow; acceptance 08.12.), at the ground's
-    // brightness here (its shadow, night), 20 % of the ground kept
+    // brightness here (its shadow, Link's shadow, night), the ground's own colour kept by 1 - DM_VK_GRASS_C_SAT (default 20 %)
     vec3 lt = mix(vec3(1.0), wa[0] / max(max(wa[0].r, wa[0].g), max(wa[0].b, 1e-4)), 0.45);
     float L = dot(c, LUM);
     vec3 sg = vec3(0.15, 0.55, 0.07) * lt, fl = vec3(1.0, 0.95, 0.78) * lt;
-    vec3 bcol = mix(c, sg * (L / max(dot(sg, LUM), 1e-4)), 0.8);
+    vec3 bcol = mix(c, sg * (L / max(dot(sg, LUM), 1e-4)), p.ex.w);
     vec3 flw = fl * (1.9 * L / max(dot(fl, LUM), 1e-4));
     uint li = outer ? 2u : dist > p.prm.z ? 1u : 0u;
     uint k = atomicAdd(cmd.c[li * 4u + 1u], 1u);
     if (k >= (li == 0u ? GC_NEAR : GC_CELLS)) return R_TUFT;   // (cannot happen: one tuft a cell, near cells fewer than 2048)
     uint at = li == 0u ? k : li == 1u ? GC_NEAR + k : GC_NEAR + GC_CELLS + k;
-    float clump = h01(h, 5u) < 0.06 * (0.5 + nz) ? 1.0 : 0.0;   // ~6 % of the tufts a bush, more in the tall islands: taller, wider, darker (the target picture's clumps)
+    float clump = h01(h, 5u) < p.ex.z * (0.5 + nz) ? 1.0 : 0.0;   // ex.z of the tufts a bush (default 2 %), more in the tall islands: taller, wider, darker (the target picture's clumps)
     tufts.t[at] = Tuft(vec4(xz.x, g.y - 0.03, xz.y, ht), vec4(bcol, uintBitsToFloat(h & 0x7f7fffffu)), vec4(flw, clump));
     return R_TUFT;
 }

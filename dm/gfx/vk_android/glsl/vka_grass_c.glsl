@@ -12,8 +12,10 @@ layout(push_constant) uniform P {
     vec4 np;    // camera position, w far plane
     vec4 prm;   // x cell (m), y radius (m), z near/far switch (m), w time (s)
     vec4 ctr;   // xz grid centre, z base instance of this draw (0 near, 2048 far), w blades a tuft
-    vec4 gx;    // x the score g'/r' - 1 (white-balanced) a cell needs (DM_VK_GRASS_C_GREEN / 100), y where far cells start to thin out (m)
-    vec4 ex;    // x grid (0 fine, 1 outer), y the outer grid's inner radius (m, nearer cells are the fine grid's), z a tuft's spread (m), w blade width scale
+    vec4 gx;    // x the score g'/r' - 1 (white-balanced) a cell needs (DM_VK_GRASS_C_GREEN / 100), y where far cells start to thin out (m), z the foot's brightness
+                // (DM_VK_GRASS_C_FOOT / 100), w how far blades lean out of their tuft (DM_VK_GRASS_C_LEAN / 100)
+    vec4 ex;    // x grid (0 fine, 1 outer), y the outer grid's inner radius (m, nearer cells are the fine grid's); z, w: in the compute the bush share
+                // (DM_VK_GRASS_C_BUSH / 100) and the stylised colour's share (DM_VK_GRASS_C_SAT / 100), in the draws a tuft's spread (m) and the blade width scale
 } p;
 vec3 to_view(vec3 q) { vec3 v = q - p.np.xyz; return vec3(dot(v, p.cr.xyz), dot(v, p.cu.xyz), dot(v, p.cf.xyz)); }
 uint hash(uvec2 c) { uint h = c.x * 0x8da6b343u ^ c.y * 0xd8163841u; h ^= h >> 13; h *= 0x5bd1e995u; return h ^ (h >> 15); }
