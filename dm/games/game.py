@@ -549,6 +549,7 @@ def header_one(g):
          f'#define DM_GAME_LAUNCH_PARAM {q(g.get("launch_param", ""))}',   # what oe::TryPopLaunchParameter hands over once (hle_oe.c; a program another program of the application launches: Super Mario 3D All-Stars)
          f'#define DM_GAME_FASTBOOT_ENV {q(g.get("fastboot_env", ""))}',   # KEY=VALUE host switches DM_FASTBOOT=1 sets for a test run (main.c fastboot_apply; the environment and env.txt win)
          f'#define DM_GAME_MOBILE_ENV {q(g.get("mobile_env", ""))}',   # KEY=VALUE host switches of the game's mobile build (PowerVR port), on by default on Android, DM_MOBIL=0 turns them off (main.c mobile_apply; the environment and env.txt win)
+         f'#define DM_GAME_FXPAKET_ENV {q(g.get("fxpaket_env", ""))}',   # KEY=VALUE switches DM_FX_PAKET=1 sets: the game's effects lowered by its own parameters (main.c fxpaket_apply; the environment and env.txt win)
          f'#define DM_GAME_LAUNCH_PARAM {q(g.get("launch_param", ""))}',   # what oe::TryPopLaunchParameter hands over once (hle_oe.c; a program another program of the application launches: Super Mario 3D All-Stars)
          f'#define DM_GAME_DEVTOOLS {q(g.get("devtools", ""))}',   # the dev tools' build and code offsets for this game (probe.c devrow: DM_TELEPORT, DM_POSE_SET / _GET)
          f'#define DM_GAME_MEM_MAP_LIMIT {int(mml == "on")}',

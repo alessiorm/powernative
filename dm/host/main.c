@@ -113,6 +113,19 @@ static void mobile_apply(void) {
     free(s);
 #endif
 }
+// The game's effect pack (game.tsv fxpaket_env, DM_FX_PAKET=1, default off): the game's own effect parameters lowered (Ocarina: cube map size, shadow cascades, volume fog).
+// Like mobile_env a switch the environment (or env.txt) already sets is kept, so one line in env.txt still turns one part back to the game's
+static void fxpaket_apply(void) {
+    const char *e = getenv("DM_FX_PAKET"); if (!e || !strcmp(e, "0")) return;
+    if (!*DM_GAME_FXPAKET_ENV) { LOG("[RED] DM_FX_PAKET: the game profile has no fxpaket_env"); return; }
+    char *s = strdup(DM_GAME_FXPAKET_ENV), *save = NULL; if (!s) return;
+    for (char *kv = strtok_r(s, " ", &save); kv; kv = strtok_r(NULL, " ", &save)) {
+        char *eq = strchr(kv, '='); if (!eq) continue; *eq = 0;
+        int had = getenv(kv) != NULL; if (!had) setenv(kv, eq + 1, 0);
+        LOG("DM_FX_PAKET: %s=%s%s", kv, had ? getenv(kv) : eq + 1, had ? " (set by the environment, kept)" : "");
+    }
+    free(s);
+}
 #ifdef DM_GAME_MULTI
 // A host over the programs of a multi-program application (game.py header_multi): the profile of the program DM_PROGRAM names, program 0 without it (or with one it does not have).
 // One run is one program: a switch starts the host again (hle_oe.c)
@@ -131,6 +144,7 @@ static void host_preload(int argc, char **argv) {
     g_t0_ns = proc_start_mono_ns();
     fastboot_apply();
     mobile_apply();
+    fxpaket_apply();
     flags_init();
     if (argc < 2) die("usage: dmhost <dir> [mod...] [-- game arguments...]");
     // Time zone: a game gets local time from nn::time (ToCalendarTime / ToPosixTime, hle_time.c), which converts with the host's zone, so its screens show this machine's time.

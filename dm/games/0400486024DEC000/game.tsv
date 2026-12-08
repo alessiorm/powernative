@@ -29,6 +29,10 @@ romfs_substitute	Tex/CmnTex_Map_Soil_FairyFountain_Floor_D_Nrm.bntx.zs=Tex/Dummy
 # light-probe interpolation and SSAO blur every second frame (image check 2026-12-07 ok; never 6e28359a, the exposure: flicker); the game's occlusion queries off (we draw all anyway);
 # the game's own dynamic resolution with its GPU budget set for this phone: its 60 Hz 16.7 ms kept it at the lowest level, 44 ms makes it aim at ~33 ms (30 fps; oot_drs.c)
 mobile_env	DM_OOT_LOD_BIAS=2 DM_VK_TAN_DERIV=2 DM_OOT_TURF_OFF=1 DM_OOT_UNDERGROWTH_OFF=1 DM_VK_DISPATCH_SKIP_KEY=9bdbca01d3ee6022,83df46a0b1b379b4,88ad7608996cac4a,ef4bdc971d323ee0 DM_VK_DISPATCH_EVERY_KEY=1bba09ec4bc8ff67:2,dc9bb120d987a9de:2,66c383579c983d46:2 DM_VK_DERIV_NATIVE=1 DM_DYNAMIC_RESOLUTION=1 DM_OOT_DRS_BUDGET_MS=44
+# ---- Effect pack (DM_FX_PAKET=1; main.c fxpaket_apply, default off, env.txt wins per switch; bcdec/EFFEKT-PAKET-2026-12-08.md) ----
+# the game's own parameters, read at the scene pipeline build (restart): environment cube map 64x64 (the game's 128; its mip count follows, 8 -> 7), shadow cascades 2 (the game's 3),
+# volume fog off (the env palette's VolumeFogIsEnabled). Each one drops work of the game, none adds a pass
+fxpaket_env	DM_OOT_CUBE_SIZE=64 DM_OOT_SHADOW_CASCADES=2 DM_OOT_VOLFOG=0
 
 # ---- Cheats ----
 # Atmosphère-format cheat file of main build e0f3ccfa, named by the first 16 hex digits of the build ID as dmnt and the host's cheat engine pick it (hle_cheats.c): Prepare copies

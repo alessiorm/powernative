@@ -108,13 +108,15 @@ static void oot_mobilefx_gate(uint64_t *r, int param) {
     pthread_mutex_unlock(&g_lock);
 }
 
-// Bit 16: an environment palette's fields are filled (main+0x3434138; the palette in the register of the parameter)
+// Bit 16, or DM_OOT_VOLFOG=0 (2026-12-08, its own switch for the effect pack, DM_FX_PAKET): an environment palette's fields are filled (main+0x3434138; the palette in the
+// register of the parameter). DM_OOT_VOLFOG=1 keeps the game's fog even with bit 16 (the single switch wins)
 static void oot_volfog_gate(uint64_t *r, int param) {
     int reg = param & 31;
-    const char *e = getenv("DM_OOT_MOBILE_FX");   // (quietly: the scene config's gate logs a bad value)
-    char *end;
+    const char *e = getenv("DM_OOT_MOBILE_FX"), *f = getenv("DM_OOT_VOLFOG");   // (quietly: the scene config's gate logs a bad value)
+    char *end = NULL;
     unsigned long m = e && *e && e[0] != '-' ? strtoul(e, &end, 0) : 0;
-    if (reg > 28 || !e || !*e || *end || m > MFX_MAX || !(m & MFX_VOLFOG)) return;
+    int off = f && *f ? !strcmp(f, "0") : m <= MFX_MAX && (m & MFX_VOLFOG) && !*end;   // (end is set when m is)
+    if (reg > 28 || !off) return;
     pthread_mutex_lock(&g_lock);
     if (g_build_ok < 0) {
         g_build_ok = !strcmp(dm_main_build(), OOT_MFX_BUILD);
@@ -123,7 +125,7 @@ static void oot_volfog_gate(uint64_t *r, int param) {
     uint64_t pal = r[reg];
     if (g_build_ok && pal && !(pal & 7)) {
         uint8_t *v = (uint8_t *)(uintptr_t)(pal + PAL_FOG), *set = (uint8_t *)(uintptr_t)(pal + PAL_FOG_SET);
-        if (g_fog_logged < 4) { g_fog_logged++; LOG("oot mobile fx: DM_OOT_MOBILE_FX bit 16, env palette volume fog %d (set %d) -> 0", *v, *set); }
+        if (g_fog_logged < 4) { g_fog_logged++; LOG("oot mobile fx: volume fog off (DM_OOT_VOLFOG=0 or DM_OOT_MOBILE_FX bit 16), env palette volume fog %d (set %d) -> 0", *v, *set); }
         *v = 0;
         *set = 1;
     }
