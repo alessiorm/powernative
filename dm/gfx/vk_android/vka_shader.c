@@ -1500,6 +1500,21 @@ int vka_prog_shaders(const prog_t *p, vka_progsh *out) {
     vka_prog_put(p->serial, out);
     return 1;
 }
+// The shader of NVN stage st of p even when it is refused (NULL: none, or not made yet): DM_VK_TURF_VS (vka_turf.h) makes its vertex shader from the refused turf mesh
+// shader's entry and bindings. shortcut: hash lookups per call (turf mesh draws only); cache by program serial if it shows in a profile
+vka_shader *vka_prog_refused(const prog_t *p, int st) {
+    if (!p || !p->serial) return NULL;
+    for (unsigned i = 0; i < p->nstage && i < 6; i++) {
+        uint8_t md[8]; if (!prog_key(p, i, md)) continue;
+        uint64_t key = vka_shlib_key(md); vka_shader *s = NULL;
+        pthread_mutex_lock(&g_mu);
+        if (g_shcap) for (size_t j = hslot(key, g_shcap); g_sh[j].sh; j = (j + 1) & (g_shcap - 1))
+            if (g_sh[j].key == key && g_sh[j].sh->e && vka_nvn_stage(g_sh[j].sh->e->stage) == st) { s = g_sh[j].sh; break; }
+        pthread_mutex_unlock(&g_mu);
+        if (s) return s;
+    }
+    return NULL;
+}
 // Lock-leaf query (only g_pr cache under g_mu; g_mu never takes g_sub_mu or vka_mem locks):
 // returns 1 if all active stages of p are cached and known, filling rw_mask[0..7] with RW/atomic SSBO slots.
 int vka_prog_rw_ssbo_mask(const prog_t *p, uint16_t rw_mask[8]) {

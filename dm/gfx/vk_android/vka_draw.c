@@ -4704,7 +4704,9 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     uint32_t vpc_df = 0;   // vtx_cut: EQUAL drawn as this func, with depth writes
     const prog_t *mtp = mesh ? (d->bst[7] ? d->bst[7] : d->bst[1]) : NULL;   // the counter's program (the mesh program, else the pixel stage's: it holds the mesh shader then)
     if (mesh) mesh_tally(mtp, 0);
+    int turf_take = 0;   // DM_VK_TURF_VS: this draw's refused turf mesh shader is taken over
     if (mesh) {
+        if (!V.mesh && !V.memu && vka_turf_on()) { vka_turf_tick(); g_turf.mesh++; }
         if (!V.mesh && !V.memu && vka_grass_mesh_on()) {   // DM_OOT_GRASS=2: the skipped foliage draw's task inputs, logged (vka_grass.h); class as mesh_tally just cached it
             uint64_t sr = mtp ? mtp->serial : 0; int h = (int)((sr ^ sr >> 6) & 63);
             vka_grass_mesh_note(d, dw, sr && g_mcls[h].serial == sr && g_mcls[h].cls == 1);
@@ -4715,9 +4717,14 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         const prog_t *mp = d->bst[7];
         { vka_shader *m = NULL; unsigned b2 = 0; if (d->bst[1] && d->bst[1] != mp && resolve(d->bst[1], 7, &m, &b2) && (m || (b2 & 1u << 7))) mp = d->bst[1]; }
         if (!resolve(mp, 6, &sh[6], &bad) || !resolve(mp, 7, &sh[7], &bad) || !resolve(d->bst[1], 1, &sh[1], &bad)) SKIP("mesh draw skipped: no shader library");
+        // DM_VK_TURF_VS: every task / mesh shader is refused on this device (vka_shader.c refusal), the turf one too; its entry still makes the vertex shader (vka_turf.h)
+        if (bad && !(bad & ~(1u << 6 | 1u << 7)) && !V.mesh && !V.memu && vka_turf_on()) {
+            vka_shader *m = vka_prog_refused(mp, 7);
+            if (m && m->key == VKA_TURF_MESH) { sh[7] = m; sh[6] = NULL; bad = 0; turf_take = 1; g_turf.ms++; }
+        }
         if (bad) { g_skipped++; SKIP_COUNT(bad); return; }   // a refused or missing shader (logged when it was made; a missing one is not the device's: vka_skipwarn.h)
         if (!sh[7]) SKIP("mesh draw with no mesh shader bound: skipped");
-        if (vegetation_cut(d, sh)) return;
+        if (!turf_take && vegetation_cut(d, sh)) return;   // (DM_VK_TURF_VS asks for the lawn: DM_VK_VEGETATION=0 does not drop it)
         // Diagnostics: DM_VK_MESH_LOG=1 logs each (task, mesh, pixel) shader triple once with its first draw's workgroups; DM_VK_MESH_SKIP=<mesh key>,... skips the mesh
         // draws of those mesh shaders (a wrong mesh draw found by taking draws away in a replay)
         if (VKA_ENV("DM_VK_MESH_LOG", 0)) { static uint64_t seen[256][2]; static int ns; uint64_t a = sh[7]->key, b = sh[1] ? sh[1]->key : 0; int k = 0;
@@ -5423,7 +5430,7 @@ eo_after_tex_masks:;
     // The draw
     uint32_t inst = (uint32_t)((dw ? dw->instances : di->instances) > 0 ? (dw ? dw->instances : di->instances) : 1), binst = d->b.base_instance;
     if (vka_gp_active) vka_gp_note(mesh ? 'm' : 'v', mesh ? sh[7]->key : sh[0] ? sh[0]->key : 0, sh[1] ? sh[1]->key : 0, mesh ? (ind ? 0 : (uint64_t)dw->count) : (uint64_t)(dw ? dw->count : di->count) * inst);
-    if (turf_n) vk.vkCmdDraw(g_cb, VKA_TURF_VPB, turf_n, 0, 0);   // DM_VK_TURF_VS: instance = blade record (firstInstance 0: the shader's record index)
+    if (turf_n) { vk.vkCmdDraw(g_cb, VKA_TURF_VPB, turf_n, 0, 0); vka_turf_drawn(dw, turf_n); }   // DM_VK_TURF_VS: instance = blade record (firstInstance 0: the shader's record index)
     else if (memu_e) {   // through compute: the record's arguments, which the batch's passes wrote (vka_memu_draw.inc)
         VkDeviceSize ro = MB.rec.off + ((VkDeviceSize)memu_e->rec * VKA_MEMU_REC_WORDS + VKA_MEMU_R_DRAW) * 4;
         if (memu_e->indexed) { ib_bind(MB.arena, 0, VK_INDEX_TYPE_UINT32); vk.vkCmdDrawIndexedIndirect(g_cb, MB.rec.buf, ro, 1, 20); }
@@ -6202,6 +6209,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (!resolve(d->cprog, 5, &sh[5], &bad)) SKIP("dispatch skipped: no shader library");
     if (bad) { g_skipped++; SKIP_COUNT(bad); return; }   // (a missing compute shader: logged once per key by vka_shader.c miss_compute; resolved again when the layer grows)
     if (!sh[5]) SKIP("dispatch with no compute shader bound: skipped");
+    int turf_cs = vka_turf_cs(sh[5]->key);   // DM_VK_TURF_VS: a turf compute seen (recorded: below)
     // DM_VK_SKIP_NDVE: off by default on the PowerVR, where the movie network runs through DM_VK_CS_SKIP and movie_blit (49dff010 and 4f41ccf2 are in the NDVE list)
     if (VKA_ENV("DM_VK_SKIP_NDVE", V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY) && vka_is_ndve_key(sh[5]->key)) {
         if (vka_nan_on()) vka_tex_watch_dispatch(sh[5]->key);
@@ -6357,6 +6365,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (vka_gp_active) vka_gp_note('c', sh[5]->key, 0, dp->ind ? 0 : (uint64_t)(dp->x > 0 ? dp->x : 0) * (uint64_t)(dp->y > 0 ? dp->y : 0) * (uint64_t)(dp->z > 0 ? dp->z : 0));
     vka_rw_pre(g_cb);   // DM_VK_RANGE_WATCH
     vka_crumb(g_cb, CR_DISPATCH, sh[5]->key);   // DM_VK_CRUMBS=2
+    if (turf_cs >= 0) g_turf.cs_run[turf_cs]++;
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     if (dp->ind) { ind_snap(dp->ind, 12, &ib, &io); vk.vkCmdDispatchIndirect(g_cb, ib, io); ind_peek_disp(sh[5]->key, ib, io); }
     else if (dp->x > 0 && dp->y > 0 && dp->z > 0) {
