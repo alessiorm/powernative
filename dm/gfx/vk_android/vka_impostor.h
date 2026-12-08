@@ -15,7 +15,7 @@ static struct {
     int tried, ok, up; VkPipeline pipe; VkPipelineLayout lay; VkDescriptorSetLayout dsl; VkSampler smp, nsmp;
     VkImage img; VkDeviceMemory mem; VkImageView view;
     uint32_t ntypes, views, size, ninst; uint8_t *pix; impo_inst *inst;
-    uint64_t log_frame; uint32_t frames, drawn, nocam, cards_max; uint64_t cards_sum;
+    uint64_t log_frame; uint32_t frames, drawn, nocam, nofog, cards_max; uint64_t cards_sum;
 } g_impo;
 static int vka_impostor_on(void) {
     return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_OOT_IMPOSTOR", 0) == 1;
@@ -123,13 +123,17 @@ static void vka_impostor_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     if (!vka_impostor_init()) return;
     uint64_t vf = vka_frame();
     if (vf - g_impo.log_frame >= 600) {
-        if (g_impo.frames) VLOG("oot impostor: %u frames, drawn %u, no camera %u; cards a frame %.0f (most %u)", g_impo.frames, g_impo.drawn, g_impo.nocam,
+        if (g_impo.frames) VLOG("oot impostor: %u frames, drawn %u, no camera %u, no depth fog %u; cards a frame %.0f (most %u)", g_impo.frames, g_impo.drawn, g_impo.nocam, g_impo.nofog,
                                 (double)g_impo.cards_sum / (g_impo.drawn ? g_impo.drawn : 1), g_impo.cards_max);
-        g_impo.log_frame = vf; g_impo.frames = g_impo.drawn = g_impo.nocam = g_impo.cards_max = 0; g_impo.cards_sum = 0;
+        g_impo.log_frame = vf; g_impo.frames = g_impo.drawn = g_impo.nocam = g_impo.nofog = g_impo.cards_max = 0; g_impo.cards_sum = 0;
     }
     g_impo.frames++;
     float nearm = impo_env("DM_OOT_IMPOSTOR_NEAR", VKA_ENVF("DM_OOT_LIFE_CAP", 0.0), 0.0, 5000.0);
     if (!(nearm > 0)) return;   // nothing taken away: no cards
+    if (!g_dfog_avgv || dfog_opacity() <= 0) {   // the light comes from the depth fog's average: without the fog there is no image (first frame) or only a stale one
+        VRED_ONCE("oot impostor: needs the depth fog for its light (DM_VK_NEBEL, DM_VK_DEPTH_FOG or DM_OOT_DYNAMIC_FOG): no cards while it is off");
+        g_impo.nofog++; return;
+    }
     float fade = impo_env("DM_OOT_IMPOSTOR_FADE", 20.0, 0.0, 200.0), farm = impo_env("DM_OOT_IMPOSTOR_FAR", 1000.0, 50.0, 5000.0);
     uint64_t pl = atomic_load_explicit(&g_dfog_planes, memory_order_relaxed);
     uint32_t pa = (uint32_t)pl, pb = (uint32_t)(pl >> 32); float n, f; memcpy(&n, &pa, 4); memcpy(&f, &pb, 4);
