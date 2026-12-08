@@ -1,0 +1,17 @@
+// DM_VK_GRASS_B (vka_grass.h): shared by vka_grass_b.comp and vka_grass_b.vert. One tuft = one cell of a world-fixed 64 x 64 grid of 0.75 m in front of the camera.
+struct Tuft { vec4 pos_h; vec4 col_seed; };   // ground point + blade height; ground colour + hash (bits)
+#ifndef TUFT_RO
+#define TUFT_RO
+#endif
+layout(set = 0, binding = 3, std430) TUFT_RO buffer Tufts { Tuft t[]; } tufts;   // near list at [0, 4096), far list at [4096, 8192)
+layout(push_constant) uniform P {
+    vec4 cr;    // camera right, w tan(fovy / 2)
+    vec4 cu;    // camera up, w aspect
+    vec4 cf;    // camera forward, w near plane
+    vec4 np;    // camera position, w far plane
+    vec4 prm;   // x cell (m), y radius (m), z near/far switch (m), w time (s)
+    vec4 ctr;   // xz grid centre, z base instance of this draw (0 near, 4096 far), w blades a tuft
+} p;
+vec3 to_view(vec3 q) { vec3 v = q - p.np.xyz; return vec3(dot(v, p.cr.xyz), dot(v, p.cu.xyz), dot(v, p.cf.xyz)); }
+uint hash(uvec2 c) { uint h = c.x * 0x8da6b343u ^ c.y * 0xd8163841u; h ^= h >> 13; h *= 0x5bd1e995u; return h ^ (h >> 15); }
+float h01(uint h, uint k) { return float((h * (k * 2u + 1u) * 0x9e3779b9u) >> 8) / 16777216.0; }

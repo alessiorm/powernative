@@ -536,3 +536,211 @@ static void vka_grass_draw(vka_img *src, vka_img *d, uint32_t dlv) {
              count, raw_count, g_grass.dyn_scale, src->w, src->h);
     }
 }
+
+// DM_VK_GRASS_B=1 (live, default 0; Ocarina of Time only): grass variant b of bcdec/GRAS-WEG1-ENTWURF-2026-12-08.md, without the game's list and without mesh shaders.
+// Where the depth fog would run (before the in-game upscaler, ndsr_bypass): the frame's scene colour and its D32 depth are final there, no render pass is open.
+//  1. compute vka_grass_b.comp: 64 x 64 world-fixed cells of 0.75 m (centre 10 m ahead of the camera, circle 24 m), each cell's ground found in the depth (height on
+//     slopes by search), kept on visible, upward, grass-green ground; one tuft a cell into a near (< 12 m, 8 blades) or far list (4 blades); counts by atomicAdd
+//     into the two indirect commands' instanceCount (written by the CPU into this frame's scratch, so nothing to clear on the GPU)
+//  2. its own LOAD/STORE pass on the scene colour + depth (depth test and write), two vkCmdDrawIndirect, vertex count fixed (8 or 4 blades x 7 strip vertices - 2)
+// The blade colour is the ground's colour at its foot from the scene (the game's light and shadow: day, night, forest), darker at the foot.
+// Hang safety: fixed loops, one tuft a cell (neither list can pass 4096), no data-dependent vertex count. No subgroup operations.
+// Log every 600 frames: tufts and blades a frame (read back 8 frames late from a small ring), frames drawn / skipped and why.
+// DM_VK_GRASS_B_TIME=1 (live, default 0): GPU timestamps around compute + pass in the log line. Timestamps disturb the tiler: frame rates from such runs do not count.
+// shortcut: the pass is its own (draft fallback, ~0.2 ms) instead of appended to pass 144; the colour already has the game's fog over far ground (blades within 24 m)
+#define GB_CELLS 4096u
+static struct {
+    int tried, ok; VkPipeline cpipe, gpipe; VkPipelineLayout lay; VkDescriptorSetLayout dsl; VkSampler smp;
+    VkBuffer rb; VkDeviceMemory rm; uint32_t *rp;   // readback ring: 8 slots x the two indirect commands
+    VkQueryPool qp; PFN_vkCmdResetQueryPool qreset; PFN_vkCmdWriteTimestamp qwrite; PFN_vkGetQueryPoolResults qget; double tick;
+    uint8_t slot_used[8], slot_timed[8];
+    uint64_t t0, log_frame; uint32_t frames, drawn, nocam, noplanes, cnt_n; uint64_t near_sum, far_sum; uint32_t max_t; double ms_sum, ms_max; uint32_t ms_n;
+} g_gb;
+static int vka_grass_b_on(void) {
+    return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_GRASS_B", 0) == 1;
+}
+static int vka_grass_b_init(void) {
+    if (g_gb.tried) return g_gb.ok;
+    g_gb.tried = 1;
+    if (!V.push_desc) { VRED("oot grass b: push descriptors not supported: off"); return 0; }
+    VkShaderStageFlags all = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
+    VkDescriptorSetLayoutBinding b[4] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+                                         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+                                         {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, all, NULL},
+                                         {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 4, .pBindings = b};
+    VkPushConstantRange pc = {all, 0, 24 * sizeof(float)};
+    VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                              .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxLod = 0.0f};
+    VkShaderModuleCreateInfo mc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_grass_b_comp_spv, .pCode = vka_grass_b_comp_spv};
+    VkShaderModuleCreateInfo mv = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_grass_b_vert_spv, .pCode = vka_grass_b_vert_spv};
+    VkShaderModuleCreateInfo mf = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_grass_b_frag_spv, .pCode = vka_grass_b_frag_spv};
+    VkShaderModule cs = VK_NULL_HANDLE, vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
+    VkResult r = vk.vkCreateDescriptorSetLayout(V.dev, &dl, NULL, &g_gb.dsl);
+    if (!r) { VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_gb.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pc};
+              r = vk.vkCreatePipelineLayout(V.dev, &li, NULL, &g_gb.lay); }
+    if (!r) r = vk.vkCreateSampler(V.dev, &si, NULL, &g_gb.smp);
+    if (!r) r = vk.vkCreateShaderModule(V.dev, &mc, NULL, &cs);
+    if (!r) r = vk.vkCreateShaderModule(V.dev, &mv, NULL, &vs);
+    if (!r) r = vk.vkCreateShaderModule(V.dev, &mf, NULL, &fs);
+    if (!r) {
+        VkComputePipelineCreateInfo cpi = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                           .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = cs, .pName = "main"}, .layout = g_gb.lay};
+        r = vk.vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &cpi, NULL, &g_gb.cpipe);
+    }
+    if (!r) {
+        VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vs, .pName = "main"},
+                                                 {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs, .pName = "main"}};
+        VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP};
+        VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
+        VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .polygonMode = VK_POLYGON_MODE_FILL, .cullMode = VK_CULL_MODE_NONE,
+                                                     .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, .lineWidth = 1.0f};
+        VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+        VkPipelineDepthStencilStateCreateInfo dss = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, .depthTestEnable = VK_TRUE, .depthWriteEnable = VK_TRUE,
+                                                     .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL};
+        VkPipelineColorBlendAttachmentState ba = {.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT};
+        VkPipelineColorBlendStateCreateInfo cb = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1, .pAttachments = &ba};
+        VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2, .pDynamicStates = dyn};
+        VkFormat cf = VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+        VkPipelineRenderingCreateInfo rci = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 1, .pColorAttachmentFormats = &cf, .depthAttachmentFormat = VK_FORMAT_D32_SFLOAT};
+        VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rci, .stageCount = 2, .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
+                                           .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &dss, .pColorBlendState = &cb,
+                                           .pDynamicState = &ds, .layout = g_gb.lay};
+        r = vk.vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &gi, NULL, &g_gb.gpipe);
+    }
+    if (cs) vk.vkDestroyShaderModule(V.dev, cs, NULL);
+    if (vs) vk.vkDestroyShaderModule(V.dev, vs, NULL);
+    if (fs) vk.vkDestroyShaderModule(V.dev, fs, NULL);
+    if (!r) {   // the readback ring (host visible, the count copied into it by the GPU)
+        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 8 * 32, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        r = vk.vkCreateBuffer(V.dev, &bi, NULL, &g_gb.rb);
+        VkMemoryRequirements mr = {0};
+        if (!r) vk.vkGetBufferMemoryRequirements(V.dev, g_gb.rb, &mr);
+        uint32_t t = r ? UINT32_MAX : vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
+        if (!r && t == UINT32_MAX) t = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
+        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = t};
+        if (!r) r = t == UINT32_MAX ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vk.vkAllocateMemory(V.dev, &ai, NULL, &g_gb.rm);
+        if (!r) r = vk.vkBindBufferMemory(V.dev, g_gb.rb, g_gb.rm, 0);
+        if (!r) r = vk.vkMapMemory(V.dev, g_gb.rm, 0, VK_WHOLE_SIZE, 0, (void **)&g_gb.rp);
+    }
+    if (!r) {   // timestamps (optional: DM_VK_GRASS_B_TIME)
+        PFN_vkCreateQueryPool create = (PFN_vkCreateQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCreateQueryPool");
+        g_gb.qreset = (PFN_vkCmdResetQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCmdResetQueryPool");
+        g_gb.qwrite = (PFN_vkCmdWriteTimestamp)vk.vkGetDeviceProcAddr(V.dev, "vkCmdWriteTimestamp");
+        g_gb.qget = (PFN_vkGetQueryPoolResults)vk.vkGetDeviceProcAddr(V.dev, "vkGetQueryPoolResults");
+        VkQueryPoolCreateInfo qi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 16};
+        double vka_ts_tick_ns(void); g_gb.tick = vka_ts_tick_ns(); if (!(g_gb.tick > 0)) g_gb.tick = V.props.limits.timestampPeriod;
+        if (!create || !g_gb.qreset || !g_gb.qwrite || !g_gb.qget || !(g_gb.tick > 0) || create(V.dev, &qi, NULL, &g_gb.qp)) g_gb.qp = VK_NULL_HANDLE;
+    }
+    if (r) { VRED("oot grass b: setup failed (%d): off", r); return 0; }
+    VLOG("oot grass b: on (64x64 cells of 0.75 m, near 8 / far 4 blades a tuft, own pass before the upscaler%s)", g_gb.qp ? "" : "; no timestamps");
+    return g_gb.ok = 1;
+}
+static void vka_grass_b_log(uint64_t vf) {
+    uint32_t s = (uint32_t)(vf & 7);
+    if (g_gb.slot_used[s] && g_gb.rp) {   // this slot's counts are 8 frames old: done
+        uint32_t nn = g_gb.rp[s * 8 + 1], nf = g_gb.rp[s * 8 + 5];
+        if (nn <= GB_CELLS && nf <= GB_CELLS) { g_gb.near_sum += nn; g_gb.far_sum += nf; g_gb.cnt_n++; if (nn + nf > g_gb.max_t) g_gb.max_t = nn + nf; }
+        g_gb.slot_used[s] = 0;
+    }
+    if (g_gb.slot_timed[s] && g_gb.qp) {
+        uint64_t t[2];
+        if (!g_gb.qget(V.dev, g_gb.qp, 2 * s, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) && t[1] > t[0]) {
+            double ms = (double)(t[1] - t[0]) * g_gb.tick / 1e6; g_gb.ms_sum += ms; g_gb.ms_n++; if (ms > g_gb.ms_max) g_gb.ms_max = ms; }
+        g_gb.slot_timed[s] = 0;
+    }
+    g_gb.frames++;
+    if (vf < g_gb.log_frame + 600) return;
+    if (g_gb.log_frame) {
+        double cn = g_gb.cnt_n ? (double)g_gb.cnt_n : 1.0, tn = g_gb.near_sum / cn, tf = g_gb.far_sum / cn;
+        char tm[96] = "";
+        if (g_gb.ms_n) snprintf(tm, sizeof tm, "; GPU %.2f ms on average (%.2f at most, %u frames timed: rates of this run do not count)", g_gb.ms_sum / g_gb.ms_n, g_gb.ms_max, g_gb.ms_n);
+        VLOG("oot grass b: %.0f blades a frame (tufts %.0f near, %.0f far; at most %u tufts), drawn in %u of %u frames, skipped %u (no camera) %u (no planes)%s",
+             tn * 8 + tf * 4, tn, tf, g_gb.max_t, g_gb.drawn, g_gb.frames, g_gb.nocam, g_gb.noplanes, tm);
+    }
+    g_gb.log_frame = vf; g_gb.frames = g_gb.drawn = g_gb.nocam = g_gb.noplanes = g_gb.cnt_n = g_gb.max_t = g_gb.ms_n = 0;
+    g_gb.near_sum = g_gb.far_sum = 0; g_gb.ms_sum = g_gb.ms_max = 0;
+}
+// No render pass open; src = the scene colour (R11G11B10F), d = its D32 depth at level dlv, same size (checked by the caller)
+static void vka_grass_b_draw(vka_img *src, vka_img *d, uint32_t dlv) {
+    if (!vka_grass_b_init()) return;
+    uint64_t vf = vka_frame();
+    vka_grass_b_log(vf);
+    uint64_t pl = atomic_load_explicit(&g_dfog_planes, memory_order_relaxed);
+    uint32_t pa = (uint32_t)pl, pb = (uint32_t)(pl >> 32); float n, f; memcpy(&n, &pa, 4); memcpy(&f, &pb, 4);
+    if (!(n > 0 && f > n)) { g_gb.noplanes++; return; }
+    pano_cam cam;
+    if (!pano_cam_at(vka_present_last_fill(), &cam)) { g_gb.nocam++; return; }
+    const float *R = cam.c, *U = cam.c + 3, *F = cam.c + 6, *P = cam.c + 9;
+    if (!(cam.c[12] > 0.01f && cam.c[13] > 0.1f)) { g_gb.nocam++; return; }
+    VkImageView cv = vka_view(src, src->f.view ? src->f.view : src->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, NULL);
+    VkImageView dv = vka_view(d, d->f.view ? d->f.view : d->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, dlv, 1, 0, 1, NULL);
+    if (!cv || !dv || !(src->usage & VK_IMAGE_USAGE_SAMPLED_BIT) || !(d->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) { VRED_ONCE("oot grass b: scene colour or depth not sampled: off"); return; }
+    // this frame's tufts (2 x 4096 x 32 bytes) and the two indirect commands, in the frame's scratch (host written: nothing to clear on the GPU)
+    vka_span ts, cs;
+    VkDeviceSize al = V.sb_align ? V.sb_align : 16;
+    if (!vka_scratch(2 * GB_CELLS * 32, al, &ts) || !vka_scratch(32, al, &cs)) return;
+    uint32_t c0[8] = {8 * 7 - 2, 0, 0, 0, 4 * 7 - 2, 0, 0, 0};
+    memcpy(cs.ptr, c0, sizeof c0);
+    uint64_t t_now = now_ns(); if (!g_gb.t0) g_gb.t0 = t_now;
+    float fl = sqrtf(F[0] * F[0] + F[2] * F[2]); float fx = fl > 1e-3f ? F[0] / fl : 0, fz = fl > 1e-3f ? F[2] / fl : 0;
+    float pc[24] = {R[0], R[1], R[2], cam.c[12], U[0], U[1], U[2], cam.c[13], F[0], F[1], F[2], n, P[0], P[1], P[2], f,
+                    0.75f, 24.0f, 12.0f, (float)fmod((double)(t_now - g_gb.t0) * 1e-9, 4096.0), P[0] + fx * 10.0f, P[2] + fz * 10.0f, 0.0f, 8.0f};
+    VkShaderStageFlags all = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
+    VkDescriptorImageInfo ii[2] = {{g_gb.smp, dv, VK_IMAGE_LAYOUT_GENERAL}, {g_gb.smp, cv, VK_IMAGE_LAYOUT_GENERAL}};
+    VkDescriptorBufferInfo tb = {ts.buf, ts.off, 2 * GB_CELLS * 32}, cb = {cs.buf, cs.off, 32};
+    VkWriteDescriptorSet wr[4] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[0]},
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[1]},
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 3, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &tb},
+                                  {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 4, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &cb}};
+    uint32_t s = (uint32_t)(vf & 7);
+    int timed = g_gb.qp && VKA_ENV("DM_VK_GRASS_B_TIME", 0) == 1;
+    vka_disp_settle(g_cb);
+    if (timed) { g_gb.qreset(g_cb, g_gb.qp, 2 * s, 2); g_gb.qwrite(g_cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_gb.qp, 2 * s); }
+    // the scene's colour and depth written before the compute reads them
+    vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_gb.cpipe);
+    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_gb.lay, 0, 4, wr);
+    vk.vkCmdPushConstants(g_cb, g_gb.lay, all, 0, sizeof pc, pc);
+    vk.vkCmdDispatch(g_cb, GB_CELLS / 64, 1, 1);
+    // the tufts and counts written before the indirect draws, the vertex shader and the readback copy read them; the compute's reads done before the pass writes
+    vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                      VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                      VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                      VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    VkBufferCopy bc = {cs.off, (VkDeviceSize)s * 32, 32};
+    vk.vkCmdCopyBuffer(g_cb, cs.buf, g_gb.rb, 1, &bc);
+    g_gb.slot_used[s] = 1;
+    uint32_t w = src->w, h = src->h;
+    VkRect2D area = {{0, 0}, {w, h}}; VkViewport v = {0, 0, (float)w, (float)h, 0.0f, 1.0f};
+    VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = cv, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingAttachmentInfo da = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = dv, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = area, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca, .pDepthAttachment = &da};
+    vk.vkCmdBeginRendering(g_cb, &ri);
+    vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_gb.gpipe);
+    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_gb.lay, 0, 4, wr);
+    vk.vkCmdSetViewport(g_cb, 0, 1, &v); vk.vkCmdSetScissor(g_cb, 0, 1, &area);
+    vk.vkCmdPushConstants(g_cb, g_gb.lay, all, 0, sizeof pc, pc);
+    vk.vkCmdDrawIndirect(g_cb, cs.buf, cs.off, 1, 16);   // near: 8 blades a tuft
+    pc[22] = (float)GB_CELLS; pc[23] = 4.0f;
+    vk.vkCmdPushConstants(g_cb, g_gb.lay, all, 0, sizeof pc, pc);
+    vk.vkCmdDrawIndirect(g_cb, cs.buf, cs.off + 16, 1, 16);   // far: 4 blades a tuft
+    vk.vkCmdEndRendering(g_cb);
+    if (timed) { g_gb.qwrite(g_cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_gb.qp, 2 * s + 1); g_gb.slot_timed[s] = 1; }
+    vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                      VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT);   // (host: the readback ring)
+    vka_dyn_invalidate();   // our pipelines replaced the game's bound state (graphics and compute)
+    vka_img_written(src);
+    d->sampled_read = 1; if (d->par) d->par->sampled_read = 1;
+    vka_dc_note_read(d, VK_IMAGE_ASPECT_DEPTH_BIT);   // the depth is read after its pass: its store is kept
+    g_gb.drawn++;
+}
