@@ -93,6 +93,14 @@ int vka_layout_of(vka_shader *const sh[VKA_NSTAGE], int compute, vka_layout *out
 static int layout_slow(vka_shader *const sh[VKA_NSTAGE], int compute, vka_layout *out) {
     lkey k; memset(&k, 0, sizeof k);
     uint32_t ndesc = 0;
+    // DM_VK_FS_SEES_VS=<pixel key>[,...] (restart, default none): behind these pixel shaders the vertex stage's set-0 bindings are visible to the fragment stage too, for a
+    // pixel shader replaced by DM_VK_SPV_OVERRIDE that computes what its vertex shader used to pass (bcdec/probe-ps: Ocarina's cliff UVs in the pixel shader, 19f99e92 /
+    // a53be6d5 behind dccc90ca). Only the layout changes: the descriptors are the vertex stage's, written as before
+    uint16_t vs_also = 0; char fsv[256];
+    if (!compute && sh[DMSH_VK_STAGE_FS] && sh[DMSH_VK_STAGE_VS] && vka_env_str("DM_VK_FS_SEES_VS", fsv, sizeof fsv) && *fsv) {
+        char kx[20]; snprintf(kx, sizeof kx, "%016llx", (unsigned long long)sh[DMSH_VK_STAGE_FS]->key);
+        if (strstr(fsv, kx)) vs_also = (uint16_t)VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
     for (int st = 0; st < VKA_NSTAGE; st++) {
         const vka_shader *s = sh[st];
         if (!s || (st == 5) != (compute != 0)) continue;
@@ -100,7 +108,8 @@ static int layout_slow(vka_shader *const sh[VKA_NSTAGE], int compute, vka_layout
             const dmsh_vk_bind *b = &s->b[i];
             if (b->set != DMSH_VK_SET_DRAW || b->kind == DMSH_VK_KIND_TEX_POOL || b->kind == DMSH_VK_KIND_SAMP_POOL) continue;
             if (k.n == MAXB) { VRED_ONCE("more than %d set-0 bindings in one pipeline", MAXB); return 0; }
-            k.b[k.n].binding = b->binding; k.b[k.n].desc = b->desc; k.b[k.n].count = b->count ? b->count : 1; k.b[k.n].stages = (uint16_t)stage_bit(s->e->stage);
+            k.b[k.n].binding = b->binding; k.b[k.n].desc = b->desc; k.b[k.n].count = b->count ? b->count : 1;
+            k.b[k.n].stages = (uint16_t)(stage_bit(s->e->stage) | (s->e->stage == DMSH_VK_STAGE_VS ? vs_also : 0));
             ndesc += k.b[k.n].count; k.n++;
         }
         if (s->memu && k.n + 2 <= MAXB) {   // a task / mesh shader drawn through compute (vka_memu.c): the arena, and for its compute form the records and the push constant
