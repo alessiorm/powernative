@@ -65,24 +65,24 @@ int main(void) {
     assert(check(0x9ceec, 80) == 80);     // already short
     assert(check(0x123450, 300) == 300);  // unknown caller
     place("Land_HrlField_Stone_A_01", 3, 1, 0);
-    assert(check(0x9ceec, 300) == 100 && !slot_of((uintptr_t)entry, mono_ns(), 0));   // capped, no impostor type: no slot
+    assert(check(0x9ceec, 300) == 300 && !slot_of((uintptr_t)entry, mono_ns(), 0));   // no impostor card for this type: left standing (atlas v5 rule)
     place("Land_LakeHrl_Tree_B_01", 5, 1, 0);            assert(check(0x9ceec, 300) == 300);   // silhouette list
     place("Land_HrlField_Tree_A_01", 5, 1, 0);           assert(check(0x9ceec, 300) == 100);   // tree with impostor cards: capped
     { oot_life_slot_t *t = slot_of((uintptr_t)entry, mono_ns(), 0); assert(t && t->type == 8); }   // HrlField_Tree_A: atlas type 8
     place("Land_LonLon_FieldProp_A_03", 5, 1, 0);        assert(check(0x9ceec, 300) == 300);
-    place("Land_HrlField_TreeDebris_A_01", 2, 1, 0);     assert(check(0x9ceec, 300) == 100);   // '-' word wins
+    place("Land_HrlField_TreeDebris_A_01", 2, 1, 0);     assert(check(0x9ceec, 300) == 300);   // no impostor card: left standing
     place("Land_HrlField_Rock_A_01", 5, 5, 0);           assert(check(0x9ceec, 300) == 300);   // box x scale >= 20
     place("Land_HrlField_Rock_A_01", 0, 1, 0);           assert(check(0x9ceec, 300) == 300);   // no box
     place("Land_HrlField_Rock_A_01", 5, 1, 1);           assert(check(0x9ceec, 300) == 300);   // far actor
     place("Obj_Pot_A_01", 1, 1, 0);                      assert(check(0x9ceec, 300) == 300);   // not static scenery
-    place("Land_HrlField_Stone_B_01", 5.2f, 2, 0);
+    place("Land_HrlField_Stone_C_01", 5.2f, 2, 0);
     assert(show(154) == 50);                              // 154 x 2 > 100: 50 x 2 = the cap
     assert(atomic_load(&g_capped) && atomic_load(&g_cnt[K_SHOW]));
-    place("Land_HrlField_Stone_B_01", 5.2f, 1, 0);
+    place("Land_HrlField_Stone_C_01", 5.2f, 1, 0);
     atomic_store(&g_why[W_SHORT], 0); assert(show(80) == 80 && atomic_load(&g_why[W_SHORT]) == 1);   // already inside the cap
     *(int32_t *)(row + R_MODE) = 8; assert(show(154) == 100);                   // mode 8: no scaling
     *(int32_t *)(row + R_MODE) = 5; assert(show(154) == 99);                    // mode 5: + the largest scale
-    place("Land_HrlField_Stone_B_01", 5.2f, 1, 1);
+    place("Land_HrlField_Stone_C_01", 5.2f, 1, 1);
     atomic_store(&g_why[W_FAR], 0); assert(show(154) == 154 && atomic_load(&g_why[W_FAR]) == 1);
     place("Obj_Pot_A_01", 1, 1, 0);
     atomic_store(&g_why[W_PREFIX], 0); assert(show(154) == 154 && atomic_load(&g_why[W_PREFIX]) == 1);
