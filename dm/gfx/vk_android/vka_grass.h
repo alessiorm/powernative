@@ -547,7 +547,9 @@ static void vka_grass_draw(vka_img *src, vka_img *d, uint32_t dlv) {
 // Hang safety: fixed loops, one tuft a cell (neither list can pass 4096), no data-dependent vertex count. No subgroup operations.
 // Log every 600 frames: tufts and blades a frame (read back 8 frames late from a small ring), frames drawn / skipped and why.
 // The line also says why cells end (range, view, no crossing, edge/sky, normal, not green, too short; summed a workgroup at a time) and the best green score a
-// non-green cell had. DM_VK_GRASS_B_GREEN=<-100..100> (live, default 8): the green score (g - max(r, b)) / g in percent a cell needs (Hyrule Field's grass is yellow-green).
+// non-green cell had. DM_VK_GRASS_B_GREEN=<-100..100> (live, default -10): the score g'/r' - 1 in percent a cell needs, its colour divided by the mean of 64 taps of the
+// lower screen first (white balance: the evening's gold and the night's blue fall out; the absolute test kept 0.2 % of the field's ground at evening, this one ~20 %, PC check
+// on the 08.12. screenshots, bcdec/EFFEKT-PAKET-2026-12-08.md). Bluer than green (water, sky) never.
 // DM_VK_GRASS_B_TIME=1 (live, default 0): GPU timestamps around compute + pass in the log line. Timestamps disturb the tiler: frame rates from such runs do not count.
 // shortcut: the pass is its own (draft fallback, ~0.2 ms) instead of appended to pass 144; the colour already has the game's fog over far ground (blades within 24 m)
 #define GB_CELLS 4096u
@@ -640,7 +642,7 @@ static int vka_grass_b_init(void) {
     VLOG("oot grass b: on (64x64 cells of 0.75 m, near 8 / far 4 blades a tuft, own pass before the upscaler%s)", g_gb.qp ? "" : "; no timestamps");
     return g_gb.ok = 1;
 }
-static float gb_green(void) { double v = VKA_ENVF("DM_VK_GRASS_B_GREEN", 8.0); return (float)(v < -100 ? -100 : v > 100 ? 100 : v) / 100.0f; }
+static float gb_green(void) { double v = VKA_ENVF("DM_VK_GRASS_B_GREEN", -10.0); return (float)(v < -100 ? -100 : v > 100 ? 100 : v) / 100.0f; }
 static void vka_grass_b_log(uint64_t vf) {
     uint32_t s = (uint32_t)(vf & 7);
     if (g_gb.slot_used[s] && g_gb.rp) {   // this slot's counts are 8 frames old: done

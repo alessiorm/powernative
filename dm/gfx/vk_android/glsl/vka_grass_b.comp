@@ -12,6 +12,7 @@ layout(set = 0, binding = 4, std430) buffer Cmd { uint c[16]; } cmd;   // two Vk
 const uint R_RANGE = 0u, R_VIEW = 1u, R_CROSS = 2u, R_EDGE = 3u, R_NORMAL = 4u, R_GREEN = 5u, R_SHORT = 6u, R_TUFT = 7u;
 shared uint wc[8];
 shared uint wg;
+shared vec3 wa[64];   // the white balance: 64 taps of the lower screen (mostly ground), their mean in wa[0]
 
 float view_z(float w) { float n = p.cf.w, f = p.np.w; return n * f / (f - w * (f - n)); }   // (near-0 and GL store the same value: f (z - n) / (z (f - n)))
 vec2 to_uv(vec3 v) { return vec2(0.5 + 0.5 * v.x / (v.z * p.cr.w * p.cu.w), 0.5 - 0.5 * v.y / (v.z * p.cr.w)); }
@@ -63,8 +64,9 @@ uint cell(uint id) {
     vec3 nrm = normalize(cross(gy - g, gx - g));
     if (o1 < 0.5 || o2 < 0.5 || abs(nrm.y) < 0.75) return R_NORMAL;
     vec3 c = textureLod(scene, gu, 0.0).rgb;
-    float green = (c.g - max(c.r, c.b)) / max(c.g, 1e-4);
-    if (c.g < 0.005 || green < p.gx.x) { atomicMax(wg, uint(clamp(green + 1.0, 0.0, 2.0) * 1000.0)); return R_GREEN; }   // grass green only: no rock, path, water, wood (gx.x: DM_VK_GRASS_B_GREEN)
+    vec3 bal = c / wa[0];   // the light's colour divided out (evening gold, night blue): grass is the ground that is no redder than the mean ground
+    float green = bal.b > 1.6 * bal.g ? -9.0 : bal.g / max(bal.r, 1e-4) - 1.0;   // (bluer than green: water, sky)
+    if (c.g < 0.002 || green < p.gx.x) { atomicMax(wg, uint(clamp(green + 1.0, 0.0, 2.0) * 1000.0)); return R_GREEN; }   // grass only: no rock, path, water (gx.x: DM_VK_GRASS_B_GREEN)
     float fade = 1.0 - smoothstep(p.prm.y * 0.7, p.prm.y, length(xz - p.ctr.xy));
     float ht = (0.28 + 0.30 * h01(h, 3u)) * fade * smoothstep(p.gx.x, p.gx.x + 0.12, green);
     if (ht < 0.05) return R_SHORT;
@@ -79,6 +81,9 @@ void main() {   // the reasons summed in the workgroup first: 8 + 1 global atomi
     uint l = gl_LocalInvocationID.x;
     if (l < 8u) wc[l] = 0u;
     if (l == 0u) wg = 0u;
+    wa[l] = textureLod(scene, vec2(0.06 + 0.88 * (float(l & 7u) + 0.5) / 8.0, 0.45 + 0.5 * (float(l >> 3) + 0.5) / 8.0), 0.0).rgb;
+    barrier();
+    if (l == 0u) { vec3 m = vec3(0.0); for (int i = 0; i < 64; i++) m += wa[i]; wa[0] = max(m / 64.0, vec3(1e-4)); }
     barrier();
     atomicAdd(wc[cell(gl_GlobalInvocationID.x)], 1u);   // (4096 cells = 64 full workgroups)
     barrier();
