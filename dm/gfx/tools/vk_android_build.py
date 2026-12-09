@@ -725,7 +725,7 @@ def finish(key, w, job, c1):
     dropped = spv.strip_unused_caps(m)
     added = spv.formatless_storage_caps(m)
     spv.normalize_image_query_loads(m)
-    n_precise = spv.precise_minmax(m)
+    n_precise = 0 if 'nanminmax' in PVR_LEAN else spv.precise_minmax(m)   # shader_pvr_lean nanminmax: FMin / FMax / FClamp left as the device's (vk_android_pvr.py OPT_IN)
     spv.txq_extra_components(m)   # a size query's component past the image's dimensions (vk_android_spv.py txq_extra_components)
     hmma = stage == 'cs' and spv.hmma_lds(m)   # the HMMA helper's calls lowered at their sites, gathers shared (vk_android_spv.py hmma_lds)
     if not hmma: spv.promote_locals(m)   # simplify GlobalToStorage helpers (binary search, CAS, branchless inPool) and promote single-store locals

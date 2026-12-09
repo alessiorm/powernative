@@ -26,7 +26,7 @@ MIRROR = {EQ: EQ, NE: NE, LT: GT, GT: LT, LE: GE, GE: LE}   # 0 <cmp> x ⇔ x <M
 
 
 RULES = ('round', 'flush', 'ftzcmp', 'minmax')   # 1 … 4 below; game.tsv shader_pvr_lean 1 is all of them, or a comma list of these names
-OPT_IN = ('ftzvar',)   # not exact, so never part of 1: only by name (bcdec PVR-UEBERSETZER-2026-12-09)
+OPT_IN = ('ftzvar', 'nanminmax')   # not exact, so never part of 1: only by name (bcdec PVR-UEBERSETZER-2026-12-09)
 
 
 def rules_of(value):
