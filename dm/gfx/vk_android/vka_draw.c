@@ -5091,6 +5091,7 @@ static void tdg_draw(const vka_dstate *d, const p_draw *dw) {
     tdg_rb *q = malloc(sizeof *q); if (!q) return;
     q->frame = f; q->p = p; vka_after(vka_fence_last() + 1, tdg_rb_log, q);   // (the submission's end makes the copy visible to the host, as DM_VK_IND_PEEK)
 }
+static void turf_hdr_note(uint64_t a);   // DM_VK_TURF_FEED (below, by foliage_key)
 static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, const p_draw_idx *di) {
     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
     if (RUN.open && RUN.fast && di && !dw && g_inst_on && inst_fast(d, rt, has_rt, sc, has_sc, di)) {   // DM_VK_INSTANCE: the run's next object, no walk
@@ -5177,7 +5178,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         } else if (!V.mesh) {   // DM_VK_TURF_VS: only the turf mesh shader, drawn as a vertex shader (vka_turf.h); every other mesh draw skipped as before
             vka_shader *tv = vka_turf_vs(sh[7]);
             if (!tv) SKIPD(VKS_MESH, "mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
-            turf_n = vka_turf_instances(dw); g_turf_on = 1; sh[0] = tv; sh[6] = sh[7] = NULL; mesh = 0;
+            turf_n = vka_turf_instances(dw); g_turf_on = 1; turf_hdr_note(d->b.ssbo[7][2].addr); sh[0] = tv; sh[6] = sh[7] = NULL; mesh = 0;
             if (d->ds.df == NVN_DEPTH_FUNC_EQUAL) vpc_df = NVN_DEPTH_FUNC_LEQUAL;   // its prepass (839241636) is not drawn: the blades write their own depth
         }
         mesh_tally(mtp, 1);   // past every skip of the mesh path
@@ -6582,10 +6583,28 @@ static int cs_skip_key(uint64_t key) {
 // DM_VK_FOLIAGE_SKIP (live): Ocarina of Time's FoliageShader.sharcb compute programs fill the buffers its foliage mesh draws read; with no mesh path (no mesh shaders, no
 // compute emulation) those draws are skipped, so their compute is dropped too. Default on for Ocarina on PowerVR without a mesh path: Kokiri Forest from the deck GPU p50
 // 84 -> 52 ms, 11 -> 14-15 fps, no difference seen (2026-11-12, live A/B); 0 runs them
-static int foliage_key(uint64_t key) {
+// DM_VK_TURF_FEED (live, default 1; 0: as before): with DM_VK_TURF_VS the lawn's mesh draw is drawn, so the foliage compute that fills its header (the turf mesh shader's
+// storage slot 2: count at +12, 48-byte blade records from +16, 20480 of them) must run; it is one of the list below, which DM_VK_FOLIAGE_SKIP drops (the turf header stayed 0,
+// no blade drawn: bcdec/GRAS-DIAGNOSE-2026-12-09.md). Such a dispatch runs when one of its storage slots covers a header address a turf draw read (the last four: the game
+// rings its buffers); the others stay skipped
+static uint64_t g_turf_hdr[4]; static unsigned g_turf_hdr_i;
+static void turf_hdr_note(uint64_t a) { if (!a) return; for (int i = 0; i < 4; i++) if (g_turf_hdr[i] == a) return; g_turf_hdr[g_turf_hdr_i++ & 3] = a; }
+static int turf_feeds(const vka_dstate *d, uint64_t key) {
+    if (!vka_turf_on() || !VKA_ENV("DM_VK_TURF_FEED", 1)) return 0;
+    for (int r = 0; r < 16; r++) {
+        const vka_range *s = &d->b.ssbo[5][r];
+        for (int i = 0; i < 4; i++) if (s->addr && g_turf_hdr[i] >= s->addr && g_turf_hdr[i] + 16 <= s->addr + s->size) {
+            static uint64_t said[8]; static int nsaid; int k = 0; while (k < nsaid && said[k] != key) k++;
+            if (k == nsaid && nsaid < 8) { said[nsaid++] = key; VLOG("turf feed: foliage compute %016llx writes the lawn's header %#llx (its storage slot %d): run despite DM_VK_FOLIAGE_SKIP", (unsigned long long)key, (unsigned long long)g_turf_hdr[i], r); }
+            return 1;
+        }
+    }
+    return 0;
+}
+static int foliage_key(const vka_dstate *d, uint64_t key) {
     if (DM_GAME_PROGRAM_ID != UINT64_C(0x0400486024DEC000) || !VKA_ENV("DM_VK_FOLIAGE_SKIP", !V.mesh && !V.memu && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)) return 0;
     static const uint64_t fol[] = {0x58f47abfa0a84773ull, 0xe855420a39e60874ull, 0x92247831f700213full, 0xcee08c634ef1f343ull, 0x5a2e37058f21c8a5ull, 0x510c344f1b4e4e55ull};
-    for (size_t i = 0; i < sizeof fol / sizeof fol[0]; i++) if (key == fol[i]) return 1;
+    for (size_t i = 0; i < sizeof fol / sizeof fol[0]; i++) if (key == fol[i]) return !turf_feeds(d, key);
     return 0;
 }
 // DM_VK_DISPATCH_SKIP_KEY=<hex key>[,...]: the dispatches of those compute shaders are recorded without their vkCmdDispatch (by shader instead of by index).
@@ -6647,7 +6666,7 @@ int vka_pm_dispatch(vka_dstate *d, const p_dispatch *dp) {
     vka_shader *sh[VKA_NSTAGE] = {0}; unsigned bad = 0;
     if (!resolve(d->cprog, 5, &sh[5], &bad) || bad || !sh[5]) return 0;
     uint64_t k = sh[5]->key, vka_frame(void);
-    if ((m & 1) && k != 0xba079f68ae288dbaull && (cs_skip_key(k) || foliage_key(k) || key_skip_now(k, vka_frame()))) { g_skipped++; g_pmc.dropped++; return 1; }
+    if ((m & 1) && k != 0xba079f68ae288dbaull && (cs_skip_key(k) || foliage_key(d, k) || key_skip_now(k, vka_frame()))) { g_skipped++; g_pmc.dropped++; return 1; }
     if (!(m & 2) || R.swrite || dp->ind || spill_bytes(sh[5]) || g_pmd.n == PMD_N || ndsr_key(k)) return 0;
     d->b.dispatch[0] = (uint32_t)dp->x; d->b.dispatch[1] = (uint32_t)dp->y; d->b.dispatch[2] = (uint32_t)dp->z; d->b.nvn2 = (uint32_t)vka_nvn2();   // (as vka_dispatch sets them before its walk)
     { int wn[VKA_NSTAGE], wp[VKA_NSTAGE]; memcpy(wn, g_wk.n, sizeof wn); memcpy(wp, g_wk.pool, sizeof wp);
@@ -6702,7 +6721,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (ndsr_key(sh[5]->key) && VKA_ENV("DM_VK_NDSR_BYPASS", DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)) {
         walk_all(d, sh); ndsr_bypass(); g_skipped++; return; }
     if (cs_skip_key(sh[5]->key)) { if (sh[5]->key == 0xba079f68ae288dbaull) { walk_all(d, sh); movie_input(); } g_skipped++; return; }
-    if (foliage_key(sh[5]->key)) { g_skipped++; return; }
+    if (foliage_key(d, sh[5]->key)) { g_skipped++; return; }
     if (vka_nan_on()) vka_tex_watch_dispatch(sh[5]->key);
     d->b.dispatch[0] = (uint32_t)dp->x; d->b.dispatch[1] = (uint32_t)dp->y; d->b.dispatch[2] = (uint32_t)dp->z; d->b.nvn2 = (uint32_t)vka_nvn2();
     VkBuffer ib = VK_NULL_HANDLE; VkDeviceSize io = 0;
