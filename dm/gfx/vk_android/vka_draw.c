@@ -4658,10 +4658,21 @@ static int skip_fs(uint64_t fs) {
 }
 // DM_VK_BIND_LOG=<hex key>[,…] (live): whether a or b (0: none) is one of its keys. The keys are parsed when a switch changes (vka_env_gen, as skip_fs), not read
 // with getenv at every draw and dispatch: that walk of the environment was 5.6 % of the replay thread's CPU in a game of ~4,000 draws a frame with the switch unset
+// A new value of the switch (a live `env` line in the game) starts the count of logged draws and dispatches again (g_bind_log_epoch): set it where the scene is, not
+// only at the start. DM_VK_BIND_LOG_N=<n> (default 12, up to 400) draws and as many dispatches per value.
+static _Atomic uint32_t g_bind_log_epoch;
+static int bind_log_take(_Atomic int *nb, uint32_t *ep) {   // one more record under the current value?
+    uint32_t e = atomic_load_explicit(&g_bind_log_epoch, memory_order_relaxed);
+    if (*ep != e) { *ep = e; atomic_store(nb, 0); }
+    int lim = VKA_ENV("DM_VK_BIND_LOG_N", 12); if (lim < 1) lim = 1; if (lim > 400) lim = 400;
+    return atomic_fetch_add(nb, 1) < lim;
+}
 static int bind_log_hit(uint64_t a, uint64_t b) {
-    static uint32_t gen = ~0u; static uint64_t keys[64]; static int nk;
+    static uint32_t gen = ~0u; static uint64_t keys[64]; static int nk; static char last[512];
     uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
-    if (g != gen) { gen = g; nk = 0; for (const char *q = getenv("DM_VK_BIND_LOG"); q && *q && nk < 64;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[nk++] = k; q = *e == ',' ? e + 1 : e; } }
+    if (g != gen) { gen = g; nk = 0; const char *v = getenv("DM_VK_BIND_LOG");
+        if (strncmp(v ? v : "", last, sizeof last - 1)) { snprintf(last, sizeof last, "%s", v ? v : ""); atomic_fetch_add(&g_bind_log_epoch, 1); }
+        for (const char *q = v; q && *q && nk < 64;) { char *e; unsigned long long k = strtoull(q, &e, 16); if (e == q) break; keys[nk++] = k; q = *e == ',' ? e + 1 : e; } }
     for (int i = 0; i < nk; i++) if ((a && keys[i] == a) || (b && keys[i] == b)) return 1;
     return 0;
 }
@@ -5479,8 +5490,8 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                   if (r->what == VKA_R_BUF && r->binding == b && (uint64_t)ix * 4 + 4 <= r->size) { uint64_t a = r->addr + (uint64_t)ix * 4;
                       if (plat_mem_write(a, &v, 4)) memcpy((void *)(uintptr_t)a, &v, 4); } } } } }   // (shim pages refuse process_vm_writev: written in place)
     {   // DM_VK_BIND_LOG: a draw whose vertex or pixel shader is one of those keys logs its stages' bindings too, as a dispatch does (the first 12 draws in all)
-        static _Atomic int nb; int hit = bind_log_hit(sh[0] ? sh[0]->key : 0, sh[1] ? sh[1]->key : 0);
-        if (hit && atomic_fetch_add(&nb, 1) < 12)
+        static _Atomic int nb; static uint32_t ep = ~0u; int hit = bind_log_hit(sh[0] ? sh[0]->key : 0, sh[1] ? sh[1]->key : 0);
+        if (hit && bind_log_take(&nb, &ep))
             for (int st = 0; st < VKA_NSTAGE; st++) if (sh[st]) for (int i = 0; i < g_wk.n[st]; i++) { const vka_res *x = &g_wk.r[st][i]; char why[320] = "";
                 if ((x->what == VKA_R_TEX || x->what == VKA_R_IMG) && x->tid) vka_tex_id_desc(x->tid, why, sizeof why);
                 VLOG("bindings of draw %016llx stage %d: binding %u elem %u what %u desc %u dim %#x flags %#x tid %d sid %d addr %#llx size %#llx %s", (unsigned long long)sh[st]->key, st,
@@ -6744,8 +6755,8 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (g_do_nk || g_do_all) dobj_note(sh[5]->key, g_wk.r[5], g_wk.n[5]);   // DM_VK_DISP_OBJ (g_do_nk -1: not read yet)
     ind_note_dispatch(sh[5]->key, g_wk.r[5], g_wk.n[5]);   // DM_VK_IND_PEEK=4: who may write indirect arguments
     {   // DM_VK_BIND_LOG=<hex key>[,…]: the binding records of those compute shaders' dispatches (the first 12 in all) (what each binding is bound to), to follow a pass's inputs and outputs
-        static _Atomic int nb; int hit = bind_log_hit(sh[5]->key, 0);
-        if (hit && atomic_fetch_add(&nb, 1) < 12)
+        static _Atomic int nb; static uint32_t ep = ~0u; int hit = bind_log_hit(sh[5]->key, 0);
+        if (hit && bind_log_take(&nb, &ep))
             for (int i = 0; i < g_wk.n[5]; i++) { const vka_res *x = &g_wk.r[5][i]; char why[320] = "";
                 if ((x->what == VKA_R_TEX || x->what == VKA_R_IMG) && x->tid) vka_tex_id_desc(x->tid, why, sizeof why);
                 VLOG("bindings of %016llx: binding %u elem %u what %u desc %u dim %#x flags %#x tid %d sid %d addr %#llx size %#llx %s", (unsigned long long)sh[5]->key, x->binding, x->elem, x->what, x->desc,
