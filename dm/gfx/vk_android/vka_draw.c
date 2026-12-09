@@ -5048,6 +5048,44 @@ static void rd_run(const vka_dstate *d) {
     } else if (g_rd_prev && !R.on && VKA_ENV("DM_VK_RD_TOUCH", 0)) rd_touch();
     g_rd_prev = rd;
 }
+// DM_VK_TURF_DIAG=1 (live, default 0; diagnostic, bcdec/GRAS-DIAGNOSE-2026-12-09.md): why DM_VK_TURF_VS draws no lawn. Every 300 frames one turf draw logs
+// (1) where its header and records are: the mesh stage's storage slot 2 (c0 0x790 = the vertex shader's cp_c0[121]: the blade buffer; count at +12), the vertex shader's
+//     binding 3 (cp_s0) as walked, the mesh slots 0, 1 and 3, the indirect arguments' address, and which storage slot of 60dd0e6e's last dispatch holds that header;
+// (2) after its submission: the 16 header bytes and 3 indirect words as the GPU sees them at this draw (the pass is ended there for the copy, in that frame only);
+// (3) at the draw command: DM_VK_TAN_DERIV, the pixel variant, the depth state as set (format, test, write, op; the game's func), colour targets, cull, instances
+static struct { uint64_t logged; vka_range cs[16]; int due; } g_tdg;
+typedef struct { uint64_t frame; const uint32_t *p; } tdg_rb;
+static void tdg_rb_log(void *a) {
+    tdg_rb *q = a; const uint32_t *w = q->p;
+    VLOG("turf diag: frame %llu read on the GPU at the draw: header %08x %08x %08x %08x (blade count %u), indirect arguments %u %u %u%s", (unsigned long long)q->frame,
+         w[0], w[1], w[2], w[3], w[3], w[4], w[5], w[6], w[7] ? " (header or arguments not in placed guest RAM: ffffffff = not read)" : "");
+    free(q);
+}
+static void tdg_cs(const vka_dstate *d) { memcpy(g_tdg.cs, d->b.ssbo[5], sizeof g_tdg.cs); }   // 60dd0e6e's storage buffers at its dispatch
+static void tdg_draw(const vka_dstate *d, const p_draw *dw) {
+    uint64_t f = vka_frame(); g_tdg.due = 0;
+    if (!VKA_ENV("DM_VK_TURF_DIAG", 0) || (g_tdg.logged && f < g_tdg.logged + 300)) return;
+    g_tdg.logged = f; g_tdg.due = 1;
+    const vka_range *ms = d->b.ssbo[7]; uint64_t hdr = ms[2].addr, vb = 0, vsz = 0;
+    for (int i = 0; i < g_wk.n[0]; i++) if (g_wk.r[0][i].what == VKA_R_BUF && g_wk.r[0][i].binding == 3) { vb = g_wk.r[0][i].addr; vsz = g_wk.r[0][i].size; }
+    int cov = -1; for (int r = 0; r < 16 && cov < 0; r++) if (g_tdg.cs[r].addr && hdr >= g_tdg.cs[r].addr && hdr + 16 <= g_tdg.cs[r].addr + g_tdg.cs[r].size) cov = r;
+    VLOG("turf diag: frame %llu: header (mesh storage slot 2, c0 0x790) %#llx size %#llx; vertex binding 3 (cp_s0) %#llx size %#llx, %s the header; mesh slots 0 %#llx 1 %#llx 3 %#llx; "
+         "indirect arguments %#llx; 60dd0e6e's storage slot over the header %d (-1: none; its slots 0-3 %#llx %#llx %#llx %#llx)",
+         (unsigned long long)f, (unsigned long long)hdr, (unsigned long long)ms[2].size, (unsigned long long)vb, (unsigned long long)vsz,
+         vb && hdr >= vb && hdr + 16 <= vb + vsz ? "covers" : "does NOT cover", (unsigned long long)ms[0].addr, (unsigned long long)ms[1].addr, (unsigned long long)ms[3].addr,
+         (unsigned long long)dw->ind, cov, (unsigned long long)g_tdg.cs[0].addr, (unsigned long long)g_tdg.cs[1].addr, (unsigned long long)g_tdg.cs[2].addr, (unsigned long long)g_tdg.cs[3].addr);
+    vka_span sp; if (!vka_scratch(32, 4, &sp)) return;
+    uint32_t *p = (uint32_t *)sp.ptr; for (int i = 0; i < 7; i++) p[i] = ~0u;
+    VkBuffer b; VkDeviceSize o; int miss = 0;
+    if (R.on) vka_rp_end();   // (a copy only outside a pass; the draw opens it again)
+    vka_barrier(g_cb);
+    if (hdr && vka_addr(hdr, 16, &b, &o, NULL) && !(o & 3)) { VkBufferCopy c = {o, sp.off, 16}; vk.vkCmdCopyBuffer(g_cb, b, sp.buf, 1, &c); } else miss = 1;
+    if (dw->ind && vka_addr(dw->ind, 12, &b, &o, NULL) && !(o & 3)) { VkBufferCopy c = {o, sp.off + 16, 12}; vk.vkCmdCopyBuffer(g_cb, b, sp.buf, 1, &c); } else miss = 1;
+    p[7] = (uint32_t)miss;
+    vka_barrier(g_cb);
+    tdg_rb *q = malloc(sizeof *q); if (!q) return;
+    q->frame = f; q->p = p; vka_after(vka_fence_last() + 1, tdg_rb_log, q);   // (the submission's end makes the copy visible to the host, as DM_VK_IND_PEEK)
+}
 static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, const p_draw_idx *di) {
     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
     if (RUN.open && RUN.fast && di && !dw && g_inst_on && inst_fast(d, rt, has_rt, sc, has_sc, di)) {   // DM_VK_INSTANCE: the run's next object, no walk
@@ -5075,6 +5113,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     const prog_t *mtp = mesh ? (d->bst[7] ? d->bst[7] : d->bst[1]) : NULL;   // the counter's program (the mesh program, else the pixel stage's: it holds the mesh shader then)
     if (mesh) mesh_tally(mtp, 0);
     int turf_take = 0;   // DM_VK_TURF_VS: this draw's refused turf mesh shader is taken over
+    uint8_t turf_fsv = 0;   // DM_VK_TURF_DIAG: its pixel variant
     int tfc = 0;   // this draw captures transform feedback (vka_tf.c)
     if (mesh) {
         if (!V.mesh && !V.memu && vka_turf_on()) { vka_turf_tick(); g_turf.mesh++; }
@@ -5420,6 +5459,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                 VLOG("bindings of draw %016llx stage %d: binding %u elem %u what %u desc %u dim %#x flags %#x tid %d sid %d addr %#llx size %#llx %s", (unsigned long long)sh[st]->key, st,
                      x->binding, x->elem, x->what, x->desc, x->dim, x->flags, x->tid, x->sid, (unsigned long long)x->addr, (unsigned long long)x->size, why); }
     }
+    if (g_turf_on) tdg_draw(d, dw);   // DM_VK_TURF_DIAG (before the pass opens: it may end it for its copy)
     PI(1);
     int rp_unchanged = 1;
     if (any_pending) { if (R.on || !VKA_ENV("DM_VK_TBDR_PC", 1)) vka_rp_end(); make_images(d, sh, 0); rp_unchanged = 0; }
@@ -5567,7 +5607,7 @@ eo_after_tex_masks:;
     // vertex and pixel stage have the same ranges at uniform slots 1 and 2 (c4, c5: the blocks the matrices are in), which the pipeline key then says
     if (fs && !g_fs_sub && sh[0] && (variant == DMSH_VK_MOD_BASE || variant == VKA_FS_VARY || variant == VKA_FS_TAN || variant == VKA_FS_TANF) && VKA_ENV("DM_VK_UV_PS", 0)
         && d->b.ubo[0][1].size && d->b.ubo[0][2].size && !memcmp(&d->b.ubo[0][1], &d->b.ubo[1][1], 2 * sizeof(vka_range))) variant = VKA_FS_UV + (variant == VKA_FS_TAN ? 1 : variant == VKA_FS_TANF ? 2 : 0);
-    k.fs_variant = (uint8_t)variant; k.gs_fx = g_claim_words != 0;
+    k.fs_variant = (uint8_t)variant; k.gs_fx = g_claim_words != 0; turf_fsv = k.fs_variant;
     int src1_used = 0;
     for (uint32_t i = 0; i < R.ncolor; i++) {
         k.cfmt[i] = R.cf[i];
@@ -5843,6 +5883,10 @@ eo_after_tex_masks:;
     #define PSQ(call) do { int q_ = vka_gp_active ? vka_gp_draw_begin(g_cb, sh[0] ? sh[0]->key : 0, sh[1] ? sh[1]->key : 0, (uint32_t)(vp.width < 0 ? -vp.width : vp.width), \
                                                                     (uint32_t)(vp.height < 0 ? -vp.height : vp.height), \
                                                                     di ? di->ibuf : 0, (uint32_t)(di ? di->count : dw->count), di ? di->base_vertex : dw->first, vp.x) : -1; call; vka_gp_draw_end(g_cb, q_); } while (0)
+    if (turf_n && g_tdg.due) { g_tdg.due = 0;   // DM_VK_TURF_DIAG (3)
+        VLOG("turf diag: frame %llu draw: DM_VK_TAN_DERIV %d, pixel %016llx variant %u (8/9: derived tangent), depth format %u test %u write %u op %u (game's NVN func %u, %s), stencil test %u, "
+             "colour targets %u mask %#x, cull %u, %u instances x %u corners", (unsigned long long)vka_frame(), VKA_ENV("DM_VK_TAN_DERIV", 0), sh[1] ? (unsigned long long)sh[1]->key : 0ull, turf_fsv,
+             (unsigned)R.df, (unsigned)DY.dt, (unsigned)DY.dw, (unsigned)DY.dc, (unsigned)d->ds.df, vpc_df ? "EQUAL drawn LEQUAL with depth writes" : "as the game", (unsigned)DY.stt, (unsigned)R.ncolor, (unsigned)d->chmask.mask, (unsigned)DY.cull, turf_n, VKA_TURF_VPB); }
     if (turf_n) { vk.vkCmdDraw(g_cb, VKA_TURF_VPB, turf_n, 0, 0); vka_turf_drawn(dw, turf_n); }   // DM_VK_TURF_VS: instance = blade record (firstInstance 0: the shader's record index)
     else if (memu_e) {   // through compute: the record's arguments, which the batch's passes wrote (vka_memu_draw.inc)
         VkDeviceSize ro = MB.rec.off + ((VkDeviceSize)memu_e->rec * VKA_MEMU_REC_WORDS + VKA_MEMU_R_DRAW) * 4;
@@ -6639,6 +6683,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (bad) { g_skipped++; SKIP_COUNT(bad); return; }   // (a missing compute shader: logged once per key by vka_shader.c miss_compute; resolved again when the layer grows)
     if (!sh[5]) SKIP("dispatch with no compute shader bound: skipped");
     int turf_cs = vka_turf_cs(sh[5]->key);   // DM_VK_TURF_VS: a turf compute seen (recorded: below)
+    if (turf_cs == 1) tdg_cs(d);   // DM_VK_TURF_DIAG: 60dd0e6e's storage buffers
     // DM_VK_SKIP_NDVE: off by default on the PowerVR, where the movie network runs through DM_VK_CS_SKIP and movie_blit (49dff010 and 4f41ccf2 are in the NDVE list)
     if (VKA_ENV("DM_VK_SKIP_NDVE", V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY) && vka_is_ndve_key(sh[5]->key)) {
         if (vka_nan_on()) vka_tex_watch_dispatch(sh[5]->key);
