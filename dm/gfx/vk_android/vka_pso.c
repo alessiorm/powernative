@@ -1661,7 +1661,7 @@ static void pw_start(void) {
 // at nice 10 before its next key)
 static void busy_wait(gval *g) {
     uint64_t t0 = now_ns();
-    if (g->pw && g->tid > 0) { errno = 0; int me = getpriority(PRIO_PROCESS, 0); if (!(me == -1 && errno)) setpriority(PRIO_PROCESS, (id_t)g->tid, me); }
+    if (g->tid > 0) { errno = 0; int me = getpriority(PRIO_PROCESS, 0); if (!(me == -1 && errno)) setpriority(PRIO_PROCESS, (id_t)g->tid, me); }   // (an asynchronous thread's too: as_main sets tid)
     while (g->busy) pthread_cond_wait(&g_busy_cv, &g_mu);
     atomic_fetch_add(&g_pw_wait_ns, now_ns() - t0);
 }
@@ -1786,6 +1786,21 @@ static void as_start(void) {
     if (v) VLOG("asynchronous pipelines: %d of %d background threads (DM_VK_PSO_ASYNC): a pipeline the cache lacks is made off the frame path and its draws are skipped until then", g_as_n, v);
 }
 static int as_threads(void) { static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, as_start); return g_as_n; }
+// DM_VK_PSO_STEAL (default 1; 0 = wait as before): a frame path that must have a pipeline an asynchronous job of an earlier draw holds (busy from as_queue on) takes the job
+// out of the queue when no thread has started it and makes it itself. Before, busy_wait waited for the whole queue ahead of it at nice 10 with no priority raise: Ocarina
+// sammel5 (09.12.) froze 2-12 s six times (replay recording = whole frame, waited for prewarm 1.8-12.1 s; the prewarm was long done, the queue held 1-6 s compute compiles).
+// Caller holds g_mu (g_mu before g_as_mu: as_main never takes g_mu with g_as_mu held). A job already running is waited for, its thread raised (busy_wait)
+static as_job *as_steal(gval *g) {
+    if (!VKA_ENV("DM_VK_PSO_STEAL", 1)) return NULL;
+    pthread_mutex_lock(&g_as_mu);
+    as_job **pp = &g_as_head;
+    while (*pp && (*pp)->g != g) pp = &(*pp)->next;
+    as_job *j = *pp;
+    if (j) { *pp = j->next; if (g_as_tail == &j->next) g_as_tail = pp; }
+    pthread_mutex_unlock(&g_as_mu);
+    if (j) { atomic_fetch_sub(&g_as_depth, 1); static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("asynchronous pipeline job taken back onto the frame path: a draw or dispatch must have it and no thread had started it (DM_VK_PSO_STEAL)"); }
+    return j;
+}
 static void as_queue(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k, uint64_t t0, int wait) {
     as_job *j = malloc(sizeof *j);
     if (!j) { gfx_build(g, len, sh, lay, k, 0, 0, t0); return; }
@@ -1927,6 +1942,8 @@ static gval *gfx_obtain(const gkey_full *fk, uint64_t h, size_t len, vka_shader 
             pthread_mutex_unlock(&g_mu);
             return g;
         }
+        as_job *j = g->busy && !g->pw ? as_steal(g) : NULL;
+        if (j) { pthread_mutex_unlock(&g_mu); gfx_build(g, j->len, j->sh, &j->lay, &j->k, 0, 0, j->t0); free(j); *made = 1; return g; }
         if (g->busy) busy_wait(g);
         pthread_mutex_unlock(&g_mu);
         return g;
@@ -2217,6 +2234,12 @@ static VkPipeline cs_obtain(vka_shader *cs, const vka_layout *lay, int prewarm, 
             pthread_mutex_unlock(&g_mu);
             if (async) { atomic_fetch_add_explicit(&g_as_skips, 1, memory_order_relaxed); vka_pso_wait = 1; }
             return VK_NULL_HANDLE;
+        }
+        as_job *j = g->busy && !g->pw ? as_steal(g) : NULL;
+        if (j) {
+            pthread_mutex_unlock(&g_mu);
+            cs_build(g, j->sh[5], &j->lay, j->umask | j->smask ? vka_shader_img_module(j->sh[5], j->umask, j->smask) : vka_shader_cs_module(j->sh[5]), j->umask, j->smask, 0, 0);
+            free(j); pthread_mutex_lock(&g_mu);
         }
         if (g->busy) busy_wait(g);
         if (!prewarm) atomic_store_explicit(&g->used, atomic_load_explicit(&g_pso_epoch, memory_order_relaxed), memory_order_relaxed);
