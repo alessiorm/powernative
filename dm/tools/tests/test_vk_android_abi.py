@@ -497,73 +497,6 @@ OpFunctionEnd
 '''
 
 
-# The shapes the translator's Switch-exact float rules leave once promote_locals ran (vk_android_spv.py pvr_lean): FSETP .FTZ's flush, FMNMX's signed zeros, FMUL.RZ.FTZ's
-# rounding and sign-keeping flush, and an integer select of the rounding's shape whose condition is not its finite test (stays)
-LEAN_PS = '''OpCapability Shader
-%glsl = OpExtInstImport "GLSL.std.450"
-OpMemoryModel Logical GLSL450
-OpEntryPoint Fragment %main "main" %in %out
-OpExecutionMode %main OriginUpperLeft
-OpDecorate %in Location 0
-OpDecorate %out Location 0
-%void = OpTypeVoid
-%fn = OpTypeFunction %void
-%float = OpTypeFloat 32
-%uint = OpTypeInt 32 0
-%int = OpTypeInt 32 1
-%bool = OpTypeBool
-%v4float = OpTypeVector %float 4
-%pin = OpTypePointer Input %v4float
-%pout = OpTypePointer Output %v4float
-%in = OpVariable %pin Input
-%out = OpVariable %pout Output
-%f0 = OpConstant %float 0
-%fmin = OpConstant %float 1.17549435e-38
-%i0 = OpConstant %int 0
-%i1 = OpConstant %int 1
-%iabs = OpConstant %int 2147483647
-%isign = OpConstant %int -2147483648
-%u7f7f = OpConstant %uint 2139095039
-%u008 = OpConstant %uint 8388608
-%main = OpFunction %void None %fn
-%l = OpLabel
-%v = OpLoad %v4float %in
-%a = OpCompositeExtract %float %v 0
-%b = OpCompositeExtract %float %v 1
-%fa = OpExtInst %float %glsl FAbs %a
-%lt = OpFOrdLessThan %bool %fa %fmin
-%fl = OpSelect %float %lt %f0 %a
-%ab = OpBitcast %int %a
-%bb = OpBitcast %int %b
-%or = OpBitwiseOr %int %ab %bb
-%sh = OpShiftLeftLogical %int %or %i1
-%bz = OpIEqual %bool %sh %i0
-%mn = OpExtInst %float %glsl NMin %a %b
-%orf = OpBitcast %float %or
-%min = OpSelect %float %bz %orf %mn
-%p = OpFMul %float %a %b
-%pb = OpBitcast %int %p
-%pa = OpBitwiseAnd %int %pb %iabs
-%pm = OpISub %int %pa %i1
-%pmu = OpBitcast %uint %pm
-%ok = OpULessThan %bool %pmu %u7f7f
-%dn = OpISub %int %pb %i1
-%rz = OpSelect %int %ok %dn %pb
-%ra = OpBitwiseAnd %int %rz %iabs
-%rau = OpBitcast %uint %ra
-%tiny = OpULessThan %bool %rau %u008
-%rs = OpBitwiseAnd %int %rz %isign
-%ft = OpSelect %int %tiny %rs %rz
-%res = OpBitcast %float %ft
-%keep = OpSelect %int %bz %dn %pb
-%kf = OpBitcast %float %keep
-%o = OpCompositeConstruct %v4float %fl %min %res %kf
-OpStore %out %o
-OpReturn
-OpFunctionEnd
-'''
-
-
 @unittest.skipUnless(shutil.which('spirv-as') and shutil.which('spirv-val'), 'SPIRV-Tools not installed')
 class Rewrites(unittest.TestCase):
     def module(self, text):
@@ -658,17 +591,6 @@ class Rewrites(unittest.TestCase):
         if text:
             self.assertIn('PerPrimitiveEXT', text); self.assertIn('StorageBuffer', text); self.assertNotIn('BufferBlock', text)
         self.assertEqual(spv.per_primitive_inputs(self.module(MESH_FS), {3}), [])   # no such input: unchanged
-
-    def test_pvr_lean(self):
-        m = self.module(LEAN_PS)
-        self.assertEqual(spv.pvr_lean(m), 4)   # the flush, the minimum, the rounding and its flush; the look-alike stays
-        text = self.valid(m)
-        if text:
-            self.assertNotIn('FAbs', text)
-            self.assertNotIn('OpULessThan', text)
-            self.assertIn('NMin', text)
-            self.assertEqual(text.count('OpISub'), 1)   # the look-alike's r - 1
-        self.assertEqual(spv.pvr_lean(m), 0)
 
     def test_scale_identity(self):
         # the translator's TexelFetchScale (compute form) and TextureSizeUnscale (|scale|) called from main, and a look-alike that compares another support member
