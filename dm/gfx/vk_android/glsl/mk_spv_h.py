@@ -44,6 +44,8 @@ open(os.path.join(here, '..', 'vka_grass_spv.h'), 'w', newline=NL).write(NL.join
 rasen = ['// SPIR-V of DM_VK_RASEN_VS (vka_turf.h): the lawn mesh shader edeefae4c37b0257 as a vertex shader (vka_rasen_vert_spv; 3fa631a8: vka_rasen_a_vert_spv), made by',
          '// glsl/mk_spv_h.py from glsl/vka_rasen.vert / vka_rasen_a.vert (themselves made by glsl/mk_rasen.py; glslc -O --target-env=vulkan1.1, spirv-val clean). Edit the generator, not this file.',
          '#pragma once', '#include <stdint.h>'] + arr('vka_rasen_vert_spv', spv_words('vka_rasen.vert')) + arr('vka_rasen_a_vert_spv', spv_words('vka_rasen_a.vert'))
+rasen += (arr('vka_rasen_cs_comp_spv', spv_words('vka_rasen_cs.comp')) + arr('vka_rasen_cs_vert_spv', spv_words('vka_rasen_cs.vert'))
+          + arr('vka_rasen_a_cs_comp_spv', spv_words('vka_rasen_a_cs.comp')) + arr('vka_rasen_a_cs_vert_spv', spv_words('vka_rasen_a_cs.vert')))   # DM_VK_RASEN_CS
 open(os.path.join(here, '..', 'vka_rasen_spv.h'), 'w', newline=NL).write(NL.join(rasen) + NL)
 
 impo = ['// SPIR-V of the impostor cards (vka_impostor.h, DM_OOT_IMPOSTOR), made by glsl/mk_spv_h.py from glsl/vka_impostor.vert and glsl/vka_impostor.frag',

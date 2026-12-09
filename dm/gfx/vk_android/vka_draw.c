@@ -5187,7 +5187,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     // An NVN2 mesh draw (nvnCommandBufferDrawMeshTasks, hle_nvn.c): the task (optional) and mesh shaders of one program, the fragment stage's shader, in a mesh pipeline
     // (vka_pso.c pstate_fill) drawn with vkCmdDrawMeshTasksEXT: no vertex input, primitive type or index buffer
     int mesh = dw && dw->prim == NVN_PRIM_MESH;
-    uint32_t turf_n = 0; g_turf_on = 0;   // DM_VK_TURF_VS: the turf blades to draw as instances (vka_turf.h)
+    uint32_t turf_n = 0; g_turf_on = 0; g_lawn_arena = 0;   // DM_VK_TURF_VS: the turf blades to draw as instances (vka_turf.h)
     memu_ent *memu_e = NULL;   // a mesh draw through compute (vka_memu_draw.inc): drawn as a vertex draw of the arena
     int eq_relax = 0;   // mesh_cut: EQUAL drawn as LEQUAL
     uint32_t vpc_df = 0;   // vtx_cut: EQUAL drawn as this func, with depth writes
@@ -5256,6 +5256,13 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             if (!tv && (MW(3), 1)) SKIPD(VKS_MESH, "mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
             turf_n = vka_turf_instances(dw, sh[7]);
             if (turf_n && g_turf_vpb == VKA_MODELL_VPB) modell_diag(d, dw, sh[7]->key);   // DM_VK_MODELL_DIAG
+            if (turf_n && vka_rasen_cs_on() && (sh[7]->key == VKA_RASEN_MESH || sh[7]->key == VKA_RASEN_A_MESH)) {   // DM_VK_RASEN_CS: finished vertices, if the look-ahead made them
+                memu_ent *E = memu_find();
+                if (E && E->ok && E->ms == sh[7]) { tv = E->vs; turf_n = LW.cap; g_turf_first = (uint32_t)E->rec * LW.cap; g_lawn_arena = 1; LW.drawn++; } else LW.fell++;
+                uint64_t f = vka_frame(); if (!LW.f0) LW.f0 = f;
+                else if (f >= LW.f0 + 300) { VLOG("lawn through compute (DM_VK_RASEN_CS): frame %llu: %llu draws from the arena, %llu through the vertex shader (not prepared), %llu dispatches",
+                                                  (unsigned long long)f, (unsigned long long)LW.drawn, (unsigned long long)LW.fell, (unsigned long long)LW.disp); LW.f0 = f; LW.drawn = LW.fell = LW.disp = 0; }
+            }
             if (!turf_n && (MW(4), 1)) SKIPD(VKS_MESH, "indirect Model mesh draw (DM_VK_MODELL_VS draws direct ones only): skipped");
             g_turf_on = 1; { uint64_t h = d->b.ssbo[7][2].addr; int k = 0; while (k < 4 && g_tdg.hdr[k] != h) k++; if (h && k == 4) g_tdg.hdr[g_tdg.hi++ & 3] = h; } sh[0] = tv; sh[6] = sh[7] = NULL; mesh = 0;
             if (d->ds.df == NVN_DEPTH_FUNC_EQUAL) vpc_df = NVN_DEPTH_FUNC_LEQUAL;   // its prepass (839241636) is not drawn: the blades write their own depth

@@ -86,6 +86,57 @@ static vka_shader *vka_turf_vs(const vka_shader *m) {
 #undef failed
 }
 
+// DM_VK_RASEN_CS=1 (restart, default 0; with DM_VK_RASEN_VS=1): the lawn's mesh body runs once a lane in a compute shader before the render pass opens
+// (glsl/vka_rasen_cs.comp, made by mk_rasen.py; vka_memu_draw.inc lawn_batch, in vka_exec.c's look-ahead), its vertices to an arena of VKA_LAWN_SLOTS slots of
+// DM_VK_RASEN_MAX blades (read at the first lawn draw); the draw then reads finished vertices (glsl/vka_rasen_cs.vert). A lawn draw the look-ahead did not prepare
+// takes the vertex shader path (DM_VK_RASEN_VS) as before
+#define VKA_LAWN_SLOTS 4u
+#define VKA_LAWN_KEY_CS UINT64_C(0x4c41574e43533031)   // "LAWNCS01"
+#define VKA_LAWN_KEY_VS UINT64_C(0x4c41574e56533031)   // "LAWNVS01"
+static int vka_rasen_cs_on(void) { static int on = -1; if (on < 0) on = DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_RASEN_CS", 0) == 1; return on && vka_rasen_on(); }
+static vka_shader *lawn_derive(const vka_shader *m, dmsh_vk_entry *e, VkShaderModule mod, uint8_t kind) {
+    vka_shader *v = calloc(1, sizeof *v); if (!v) return NULL;
+    *v = *m; memset(v->mods, 0, sizeof v->mods); v->mods[DMSH_VK_MOD_BASE] = mod;
+    v->vin = v->fout = NULL; v->img = NULL; v->tex = NULL; v->gslink = NULL; v->gs_claim = VK_NULL_HANDLE; v->inst_bind = 0; v->frz[0] = v->frz[1] = VK_NULL_HANDLE; v->frz_none = 1;
+    v->memu_d = NULL; v->memu = kind; v->e = e; v->key = e->key; v->chash = 0; v->bad = 0;
+    if (kind == 2) { v->b = NULL; v->c1_len = 0; }
+    else if (e->c1_len && !v->c1_len) {   // (a refused shader has no c1 bytes: made here, as vka_turf_vs)
+        if (!vka_static(e->c1_len, V.ub_align, &v->c1)) { free(v); return NULL; }
+        memcpy(v->c1.ptr, vka_shlib_c1(m->lib, m->e), e->c1_len); v->c1_len = e->c1_len;
+    }
+    return v;
+}
+// The compute form (memu 1: the arena and the push constant in its layout, vka_pso.c) and the arena's vertex shader (memu 2) of lawn mesh shader m; 0 = not made
+static int vka_lawn_forms(const vka_shader *m, vka_shader **cs, vka_shader **vs) {
+    static vka_shader *c[2], *v[2]; static int fail[2];
+    int a = m->key == VKA_RASEN_A_MESH;
+    if (fail[a]) return 0;
+    if (!c[a]) {
+        VkShaderModuleCreateInfo cc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = a ? sizeof vka_rasen_a_cs_comp_spv : sizeof vka_rasen_cs_comp_spv, .pCode = a ? vka_rasen_a_cs_comp_spv : vka_rasen_cs_comp_spv};
+        VkShaderModuleCreateInfo vc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = a ? sizeof vka_rasen_a_cs_vert_spv : sizeof vka_rasen_cs_vert_spv, .pCode = a ? vka_rasen_a_cs_vert_spv : vka_rasen_cs_vert_spv};
+        VkShaderModule cm = VK_NULL_HANDLE, vm = VK_NULL_HANDLE;
+        dmsh_vk_entry *ce = malloc(sizeof *ce), *ve = malloc(sizeof *ve);
+        if (!ce || !ve || vk.vkCreateShaderModule(V.dev, &cc, NULL, &cm) || vk.vkCreateShaderModule(V.dev, &vc, NULL, &vm)) goto bad;
+        *ce = *m->e; ce->stage = DMSH_VK_STAGE_CS; ce->key = m->key ^ VKA_LAWN_KEY_CS; ce->flags &= (uint16_t)~(DMSH_VK_F_MESH_PRIM | DMSH_VK_F_GL_DEPTH | DMSH_VK_F_SUBGROUP);
+        ce->local[0] = 64; ce->local[1] = ce->local[2] = 1; ce->shared = 0;
+        *ve = *m->e; ve->stage = DMSH_VK_STAGE_VS; ve->key = m->key ^ VKA_LAWN_KEY_VS; ve->flags &= (uint16_t)~(DMSH_VK_F_MESH_PRIM | DMSH_VK_F_SUBGROUP);   // (GL_DEPTH kept: dm_gl_depth)
+        ve->bind_count = 0; ve->c1_len = 0; ve->vin_mask = 0; ve->vin_types = 0;
+        vka_shader *cv = lawn_derive(m, ce, cm, 1), *vv = cv ? lawn_derive(m, ve, vm, 2) : NULL;
+        if (!cv || !vv) { free(cv); goto bad; }
+        c[a] = cv; v[a] = vv;
+        VLOG("lawn through compute (DM_VK_RASEN_CS): mesh shader %016llx: compute %016llx, vertex shader %016llx, %u bindings", (unsigned long long)m->key, (unsigned long long)ce->key, (unsigned long long)ve->key, ce->bind_count);
+        goto done;
+    bad:
+        fail[a] = 1; free(ce); free(ve);
+        if (cm) vk.vkDestroyShaderModule(V.dev, cm, NULL);
+        if (vm) vk.vkDestroyShaderModule(V.dev, vm, NULL);
+        VRED_ONCE("lawn through compute (DM_VK_RASEN_CS): shaders not made; the lawn takes the vertex shader path");
+        return 0;
+    }
+done:
+    *cs = c[a]; *vs = v[a]; return 1;
+}
+
 // One line every 300 frames while DM_VK_TURF_VS=1, a count per step, so one run shows where the lawn stops (bcdec/TURF-VS-0HALME-2026-12-09.md): the turf computes
 // f85fe649 (list) / 60dd0e6e (placement) seen and recorded (the rest dropped by a skip list), mesh draws seen, turf mesh draws taken over (4c7d6be5, refused on this
 // device), vertex draws made and blade records drawn. Ticked by mesh draws and the turf computes: no line at all = neither reaches the replay
