@@ -59,6 +59,8 @@ languages	ja en-US en-GB fr fr-CA de it es es-419 nl pt-BR ru ko zh-Hans zh-Hant
 # ---- Shader split (shader_split.py) ----
 shader_groups	/Shader/=shader /Effect/=effect /Lib/=lib /UI/=layout
 shader_note	Ocarina of Time shaders
+# PowerVR test switch (bcdec PVR-UEBERSETZER-2026-12-09): the translator's Switch-exact float rules out again (vk_android_spv.py pvr_lean). Drop this row to turn it off
+shader_pvr_lean	1
 
 # ---- Frame rate ----
 # Android: the host's frame limiter's default is 60 fps, the game's own top rate (the launcher's Frame rate cap, 60 / 45 / 40 / 30 / 20, and DM_FPS_LIMIT override it). Until
