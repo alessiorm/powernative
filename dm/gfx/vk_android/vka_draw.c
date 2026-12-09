@@ -1929,6 +1929,12 @@ static void vrs_cmd(const void *a) {
     VkExtent2D e = {w.s, w.s}; VkFragmentShadingRateCombinerOpKHR ops[2] = {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, w.att ? VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR : VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
     V.cmd_fsr(w.cb, &e, ops);
 }
+static struct { uint32_t s, op; } g_vrs_base, g_vrs_cur;   // the open pass's rate and combiner (vrs_pass); what the command buffer has now (s 0: unknown)
+static void vrs_set(uint32_t s, uint32_t op) {
+    if (s == g_vrs_cur.s && op == g_vrs_cur.op) return;
+    g_vrs_cur.s = s; g_vrs_cur.op = op;
+    vrs_arg w = {g_cb, s, op}; if (!vka_enc_call(vrs_cmd, &w, sizeof w)) vrs_cmd(&w);
+}
 static uint64_t g_vrs_n, g_vrs_coarse;   // passes begun, those at a coarser rate (vka_vrs_stats)
 static int vrs_listed(const char *list, const char *shape) {   // shape is one of list's entries, ',' or ';' between them (spaces around an entry ignored)
     size_t n = strlen(shape);
@@ -1953,7 +1959,7 @@ static void vrs_pass(const VkRenderingAttachmentInfo *ca, int n, int depth, int 
         if (vrs_listed(list, shape)) { int r = VKA_ENV("DM_VK_VRS_RATE", 2); s = r >= 4 ? 4 : r >= 2 ? 2 : 1; if (s > V.vrs_max) s = V.vrs_max; }
     }
     g_vrs_n++; g_vrs_coarse += s > 1;
-    vrs_arg w = {g_cb, s, (uint32_t)att}; if (!vka_enc_call(vrs_cmd, &w, sizeof w)) vrs_cmd(&w);
+    g_vrs_base.s = s; g_vrs_base.op = (uint32_t)att; g_vrs_cur.s = 0; vrs_set(s, (uint32_t)att);   // (always set at a pass's begin)
 }
 void vka_vrs_stats(char *b, size_t n, double frames) {   // with the replay statistics: the passes a frame shaded at a coarser rate
     static uint64_t n0, c0; b[0] = 0;
@@ -1971,7 +1977,7 @@ void vka_vrs_stats(char *b, size_t n, double frames) {   // with the replay stat
 // nearest stays 1x1 (0: no such test). A line every 300 frames gives the share of 2x2 tiles
 #include "vka_vrsdist_spv.h"
 static struct {
-    uint64_t fr; int mask, open, closed, in, cur;          // this frame's material window; in: the open pass is a material one (2: with the image), cur: the combiner the draws now use (1 replace)
+    uint64_t fr; int mask, open, closed, in;               // this frame's material window; in: the open pass is a material one (2: with the image)
     const vka_img *dp; uint64_t dser, dfr; uint32_t dlv, dw, dh; float vp[2], rvp[2];   // the material depth (by serial) and its draws' viewport; rvp: the image's
     int valid; vka_img *hold;                              // the image holds the last frame-end compute's tiles; hold: that depth, until the next one
     VkImage img; VkDeviceMemory mem; VkImageView v; uint32_t tw, th;
@@ -2073,20 +2079,46 @@ static int vrsd_pass_begin(VkRenderingFragmentShadingRateAttachmentInfoKHR *fsa)
     g_vd.in = 1;   // (its draws give the viewport the next image is made for)
     if (!g_vd.valid || !g_vd.v || g_vd.tw != (g_vd.dw + 7) / 8 || g_vd.th != (g_vd.dh + 7) / 8) { g_vd.nmiss++; return 0; }
     *fsa = (VkRenderingFragmentShadingRateAttachmentInfoKHR){VK_STRUCTURE_TYPE_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR, NULL, g_vd.v, VK_IMAGE_LAYOUT_GENERAL, {8, 8}};
-    g_vd.in = 2; g_vd.cur = 1; g_vd.nhit++;
+    g_vd.in = 2; g_vd.nhit++;
     return 1;
 }
-// Each draw of such a pass: blended draws and draws over another viewport than the image's keep the pipeline's rate (1x1)
-static void vrsd_draw(const vka_dstate *d) {
+// Each draw of such a pass: blended draws and draws over another viewport than the image's keep the pipeline's rate (1x1). Returns the combiner (1: the image's rate,
+// 0: the pipeline's), -1 without the image
+static int vrsd_draw(const vka_dstate *d) {
     float vw = fabsf(d->vp[0][2]), vh = fabsf(d->vp[0][3]);
     int blend = d->color.blend_en & 1;
     if (!blend) { g_vd.vp[0] = vw; g_vd.vp[1] = vh; }   // the opaque draws' viewport this frame (the next image's)
-    if (g_vd.in < 2) return;
+    if (g_vd.in < 2) return -1;
     int rep = !blend && fabsf(vw - g_vd.rvp[0]) < 0.5f && fabsf(vh - g_vd.rvp[1]) < 0.5f;
     g_vd.ndraw1 += !rep;
-    if (rep == g_vd.cur) return;
-    g_vd.cur = rep;
-    vrs_arg w = {g_cb, 1, (uint32_t)rep}; if (!vka_enc_call(vrs_cmd, &w, sizeof w)) vrs_cmd(&w);
+    return rep;
+}
+// ---------- Fragment shading rate by shader (DM_VK_VRS_KEYS) ----------
+// DM_VK_VRS_KEYS=<hex key>[,...] (live, default empty) with DM_VK_VRS=1: a draw whose vertex or pixel shader is one of these keys runs at 2x2 (shaders of objects far by
+// design, Ocarina's far ground: bcdec/VRS-KEYS-2026-12-09.md), the next draw goes back to its pass's rate. With DM_VK_VRS_DIST's image bound such a draw keeps the
+// pipeline's 2x2 (combiner KEEP): the image is only 1x1 or 2x2, so that is the MAX of both without the non-trivial combiner ops. Keys are compared at a pipeline change
+// only. A line every 300 frames gives the 2x2 draws a frame
+static struct { uint32_t gen, n; uint64_t key[16]; VkPipeline pipe; int hit; uint64_t nd, lfr; } g_vk;
+static void vrs_draw(const vka_dstate *d, VkPipeline p, vka_shader *const *sh) {
+    uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
+    if (g != g_vk.gen) {
+        g_vk.gen = g; g_vk.n = 0; g_vk.pipe = VK_NULL_HANDLE; char b[512];
+        if (vka_env_str("DM_VK_VRS_KEYS", b, sizeof b))
+            for (char *q = b; *q && g_vk.n < 16;) { char *e; uint64_t k = strtoull(q, &e, 16); if (e == q) { q++; continue; } if (k) g_vk.key[g_vk.n++] = k; q = e; }
+    }
+    if (g_vk.n && p != g_vk.pipe) {
+        g_vk.pipe = p; g_vk.hit = 0;
+        for (uint32_t i = 0; i < g_vk.n; i++) g_vk.hit |= (sh[0] && sh[0]->key == g_vk.key[i]) || (sh[1] && sh[1]->key == g_vk.key[i]);
+        uint64_t f = vka_frame();
+        if (f - g_vk.lfr >= 300) {
+            if (g_vk.lfr) VLOG("VRS by shader (DM_VK_VRS_KEYS, %u keys): %.1f draws a frame at 2x2", g_vk.n, (double)g_vk.nd / (double)(f - g_vk.lfr));
+            g_vk.lfr = f; g_vk.nd = 0;
+        }
+    }
+    uint32_t s = g_vrs_base.s, op = g_vrs_base.op;
+    if (g_vd.in) { int rep = vrsd_draw(d); if (rep >= 0) { s = 1; op = (uint32_t)rep; } }
+    if (g_vk.n && g_vk.hit) { if (s < 2) s = V.vrs_max < 2 ? V.vrs_max : 2; op = 0; g_vk.nd++; }
+    vrs_set(s, op);
 }
 // At the frame's end (ndsr_bypass, no pass open): the next frame's rate image from this frame's material depth
 static void vrsd_frame_end(void) {
@@ -4286,7 +4318,7 @@ static void ib_bind(VkBuffer b, VkDeviceSize o, VkIndexType t) {
 }
 static void inst_reset(void);
 void vka_compute_push_invalidate(void) { g_pd[1].n = 0; }
-void vka_dyn_invalidate(void) { DY.valid = 0; VB.valid = 0; VBC.valid = 0; IB.valid = 0; g_pd[0].n = g_pd[1].n = 0; inst_reset(); }
+void vka_dyn_invalidate(void) { g_vrs_cur.s = 0; DY.valid = 0; VB.valid = 0; VBC.valid = 0; IB.valid = 0; g_pd[0].n = g_pd[1].n = 0; inst_reset(); }
 #define PT(i) do { if (g_prof) { uint64_t t_ = cntvct(); if ((i) > 0 && g_pt_ph == (i) - 1) g_pt[(i) > 0 ? (i) - 1 : 0] += t_ - g_pt_last; g_pt_last = t_; g_pt_ph = (i); } } while (0)
 // ---------- Instanced runs (DM_VK_INSTANCE) ----------
 // Donkey Kong Bananza draws many objects as runs of draws that repeat one mesh (the same pipeline, index range, base vertex and vertex streams) and differ only in where one
@@ -5690,7 +5722,7 @@ eo_after_tex_masks:;
     DY_SET1(dw, (uint32_t)(hd && d->ds.dt && (d->ds.dw || vpc_df)), vk.vkCmdSetDepthWriteEnable(g_cb, DY.dw));
     uint32_t dfv = vpc_df ? vpc_df : eq_relax && d->ds.df == NVN_DEPTH_FUNC_EQUAL ? NVN_DEPTH_FUNC_LEQUAL : d->ds.df;   // vtx_cut, mesh_cut
     DY_SET1(dc, (uint32_t)(dfv >= 1 && dfv <= 8 ? (VkCompareOp)(dfv - 1) : VK_COMPARE_OP_ALWAYS), vk.vkCmdSetDepthCompareOp(g_cb, DY.dc));
-    if (g_vd.in) vrsd_draw(d);   // DM_VK_VRS_DIST: the material pass's blended draws keep the pipeline's rate
+    if (V.vrs) vrs_draw(d, p, sh);   // the draw's fragment shading rate: DM_VK_VRS_DIST (blended draws keep the pipeline's), DM_VK_VRS_KEYS
     // The depth bounds test (SetDepthBounds): a fragment passes when the depth already stored at its sample lies in [lo, hi]. Bounds no stored depth can meet (min above max,
     // out of range, NaN) go to the GPU as (1, 0), which rejects every fragment as the Switch's GPU does, the pixel shader's side effects included; Vulkan takes bounds in
     // [0, 1] only (no VK_EXT_depth_range_unrestricted). Without a depth attachment there is no stored depth and no test. A device without depthBounds ignores the bounds, as before
