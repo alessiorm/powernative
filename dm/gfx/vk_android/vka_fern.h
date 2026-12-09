@@ -303,14 +303,19 @@ static void fern_run(vka_img *src, uint32_t clv, vka_img *d) {
 // the far depth: vka_fern_disp), the first draw after it that goes to other targets (the Xlu block starts with the half-size
 // reduced-buffer quads, bcdec/RENDERGRAPH-2026-12-09.md #117) or comes after the pass was closed by other work: no split, the pass stored its targets already.
 // Only when a blended draw reaches the still open scene pass is it ended for the layer (a split; counted).
+// calcView slices only while the layer was put in: every try clears the heartbeat first, only a finished fern_run sets it again; a frame that passed without the layer
+// (no insertion point found: fern_missed) clears it too. So a failing layer costs at most the frame calcView had already cut for, never a hole that stays.
+static void fern_missed(uint64_t fr) { if (g_fern.done_frame && fr > g_fern.done_frame + 1) atomic_store_explicit(&oot_fern_alive_ns, 0, memory_order_relaxed); }
 static void fern_go(uint64_t fr, vka_img *c, uint32_t clv, vka_img *dp) {
     g_fern.done_frame = fr;
+    atomic_store_explicit(&oot_fern_alive_ns, 0, memory_order_relaxed);
     if (!fern_init() || vka_classic_rp()) return;
     if (R.on) vka_rp_end();
     fern_run(c, clv, dp);
 }
 static void vka_fern_pre(const vka_dstate *d, const p_set_rt *rt, int has_rt) {
     uint64_t fr = vka_frame();
+    fern_missed(fr);
     int eq = d->ds.dt && d->ds.df == NVN_DEPTH_FUNC_EQUAL;
     if (g_fern.done_frame == fr) { if (eq && R.on && fern_scene()) g_fern.n_late++; return; }
     if (R.on && fern_scene()) {
@@ -322,6 +327,7 @@ static void vka_fern_pre(const vka_dstate *d, const p_set_rt *rt, int has_rt) {
 }
 static void vka_fern_disp(void) {   // vka_dispatch, before it ends the open pass: the first dispatch after the material pass (the volume fog's froxels, before their
     uint64_t fr = vka_frame();         // composite reads the depth) gets the layer's depth and colour in front of it
+    fern_missed(fr);
     if (g_fern.done_frame == fr || g_fern.eq_frame != fr) return;
     if (R.on && fern_scene()) { g_fern.n_natural++; fern_go(fr, R.cim[0], R.clv[0], R.dim); }
     else if (!R.on && g_fern.sc_c) { g_fern.n_natural++; fern_go(fr, g_fern.sc_c, g_fern.sc_lv, g_fern.sc_d); }

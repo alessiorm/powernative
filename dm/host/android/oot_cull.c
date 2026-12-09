@@ -23,7 +23,7 @@
 //   The far cache (DM_VK_FERN_CACHE=1, oot_fern.h, vka_fern.h; bcdec/FERN-CACHE-2026-12-09.md): a visible main-camera model wholly beyond DM_VK_FERN_CACHE_DIST
 //     (default 220 m: depth - radius) with a radius of at least _MINR (2 m) is stored as outside the frustum unless its slice is drawn now (hash of its bounds' address
 //     % S == frame % S), it reaches into the edge band (_EDGE percent of the half width / height at each side, default 12: a turn brings it in) or the cache asks for a
-//     full frame. Only while the cache ran within 0.3 s. The edge band needs the view's x and y rows (+0xa8 / +0xb8, checked unit and orthogonal to the z row at +0xc8;
+//     full frame. Only while the layer went in within 0.1 s (vka_fern.h clears the heartbeat at every try and on a frame without it). The edge band needs the view's x and y rows (+0xa8 / +0xb8, checked unit and orthogonal to the z row at +0xc8;
 //     otherwise the model is kept: counted as "rows unknown"). Shadow views keep everything.
 // Why: draw distance 300 -> 200 saved 9.3 ms GPU (41.0 -> 31.7 ms) but cut the castle and town walls (bcdec/LOD-OCARINA-2026-12-02.md); this cuts only small models.
 #include "hle.h"
@@ -112,7 +112,7 @@ static void fern_gate(uint64_t *x, uint64_t fr, float ps, const float c[3], floa
     float dist = bitsf(atomic_load_explicit(&g_fern_dist_bits, memory_order_relaxed));
     if (!(d - rad > dist)) return;
     uint64_t alive = atomic_load_explicit(&oot_fern_alive_ns, memory_order_relaxed);
-    if (!alive || (int64_t)(now - alive) > 300000000) return;
+    if (!alive || (int64_t)(now - alive) > 100000000) return;   // (0.1 s: the layer is cleared at every try and set only when it went in)
     INC(gf.far);
     if (rad < bitsf(atomic_load_explicit(&g_fern_minr_bits, memory_order_relaxed))) { INC(gf.small); return; }
     if ((int64_t)(now - atomic_load_explicit(&oot_fern_full_until_ns, memory_order_relaxed)) < 0) { INC(gf.full); return; }
