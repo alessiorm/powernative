@@ -5077,8 +5077,8 @@ void vka_turf_xfer_note(char kind, uint64_t src, uint64_t dst, uint64_t n) {
 typedef struct { uint64_t frame; const uint32_t *p; } tdg_rb;
 static void tdg_rb_log(void *a) {
     tdg_rb *q = a; const uint32_t *w = q->p;
-    VLOG("turf diag: frame %llu read on the GPU at the draw: header %08x %08x %08x %08x (blade count %u), indirect arguments %u %u %u%s", (unsigned long long)q->frame,
-         w[0], w[1], w[2], w[3], w[3], w[4], w[5], w[6], w[7] ? " (header or arguments not in placed guest RAM: ffffffff = not read)" : "");
+    VLOG("turf diag: frame %llu read on the GPU at the draw: header %08x %08x %08x %08x (blade count %u), indirect arguments %u %u %u%s; 60dd0e6e's lists: slot 2 (3fa631a8, 32 a group) groups %u count %u, slot 3 (edeefae4, 16 a group) groups %u count %u (ffffffff: not read)", (unsigned long long)q->frame,
+         w[0], w[1], w[2], w[3], w[3], w[4], w[5], w[6], w[7] ? " (header or arguments not in placed guest RAM: ffffffff = not read)" : "", w[8], w[11], w[12], w[15]);
     free(q);
 }
 static void tdg_cs(const vka_dstate *d) { memcpy(g_tdg.cs, d->b.ssbo[5], sizeof g_tdg.cs); }   // 60dd0e6e's storage buffers at its dispatch
@@ -5087,21 +5087,26 @@ static void tdg_draw(const vka_dstate *d, const p_draw *dw) {
     if (!VKA_ENV("DM_VK_TURF_DIAG", 0) || (g_tdg.logged && f < g_tdg.logged + 300)) return;
     g_tdg.logged = f; g_tdg.due = 1;
     const vka_range *ms = d->b.ssbo[7]; uint64_t hdr = ms[2].addr, vb = 0, vsz = 0;
-    for (int i = 0; i < g_wk.n[0]; i++) if (g_wk.r[0][i].what == VKA_R_BUF && g_wk.r[0][i].binding == 3) { vb = g_wk.r[0][i].addr; vsz = g_wk.r[0][i].size; }
+    unsigned hb = g_tdg.mkey == VKA_TURF_MESH ? 3u : 2u;   // the vertex shader's binding over the header (cp_s0): 3 in 4c7d6be5's layout, 2 in the lawn's
+    for (int i = 0; i < g_wk.n[0]; i++) if (g_wk.r[0][i].what == VKA_R_BUF && g_wk.r[0][i].binding == hb) { vb = g_wk.r[0][i].addr; vsz = g_wk.r[0][i].size; }
     int cov = -1; for (int r = 0; r < 16 && cov < 0; r++) if (g_tdg.cs[r].addr && hdr >= g_tdg.cs[r].addr && hdr + 16 <= g_tdg.cs[r].addr + g_tdg.cs[r].size) cov = r;
-    VLOG("turf diag: frame %llu: mesh %016llx, header (mesh storage slot 2, c0 0x790) %#llx size %#llx; vertex binding 3 (cp_s0) %#llx size %#llx, %s the header; mesh slots 0 %#llx 1 %#llx 3 %#llx; "
+    VLOG("turf diag: frame %llu: mesh %016llx, header (mesh storage slot 2, c0 0x790) %#llx size %#llx; vertex binding %u (cp_s0) %#llx size %#llx, %s the header; mesh slots 0 %#llx 1 %#llx 3 %#llx; "
          "indirect arguments %#llx; 60dd0e6e's storage slot over the header %d (-1: none; its slots 0-3 %#llx %#llx %#llx %#llx); task shader %016llx (dropped), task slots 0-3 %#llx %#llx %#llx %#llx",
-         (unsigned long long)f, (unsigned long long)g_tdg.mkey, (unsigned long long)hdr, (unsigned long long)ms[2].size, (unsigned long long)vb, (unsigned long long)vsz,
+         (unsigned long long)f, (unsigned long long)g_tdg.mkey, (unsigned long long)hdr, (unsigned long long)ms[2].size, hb, (unsigned long long)vb, (unsigned long long)vsz,
          vb && hdr >= vb && hdr + 16 <= vb + vsz ? "covers" : "does NOT cover", (unsigned long long)ms[0].addr, (unsigned long long)ms[1].addr, (unsigned long long)ms[3].addr,
          (unsigned long long)dw->ind, cov, (unsigned long long)g_tdg.cs[0].addr, (unsigned long long)g_tdg.cs[1].addr, (unsigned long long)g_tdg.cs[2].addr, (unsigned long long)g_tdg.cs[3].addr,
          (unsigned long long)g_tdg.task, (unsigned long long)d->b.ssbo[6][0].addr, (unsigned long long)d->b.ssbo[6][1].addr, (unsigned long long)d->b.ssbo[6][2].addr, (unsigned long long)d->b.ssbo[6][3].addr);
-    vka_span sp; if (!vka_scratch(32, 4, &sp)) return;
-    uint32_t *p = (uint32_t *)sp.ptr; for (int i = 0; i < 7; i++) p[i] = ~0u;
+    vka_span sp; if (!vka_scratch(64, 4, &sp)) return;
+    uint32_t *p = (uint32_t *)sp.ptr; for (int i = 0; i < 16; i++) p[i] = ~0u;
     VkBuffer b; VkDeviceSize o; int miss = 0;
     if (R.on) vka_rp_end();   // (a copy only outside a pass; the draw opens it again)
     vka_barrier(g_cb);
     if (hdr && vka_addr(hdr, 16, &b, &o, NULL) && !(o & 3)) { VkBufferCopy c = {o, sp.off, 16}; vk.vkCmdCopyBuffer(g_cb, b, sp.buf, 1, &c); } else miss = 1;
     if (dw->ind && vka_addr(dw->ind, 12, &b, &o, NULL) && !(o & 3)) { VkBufferCopy c = {o, sp.off + 16, 12}; vk.vkCmdCopyBuffer(g_cb, b, sp.buf, 1, &c); } else miss = 1;
+    for (int l = 0; l < 2; l++) {   // 60dd0e6e's list headers (its slots 2 / 3) as they stand at this draw: count at +12
+        uint64_t a = g_tdg.cs[2 + l].addr;
+        if (a && vka_addr(a, 16, &b, &o, NULL) && !(o & 3)) { VkBufferCopy c = {o, sp.off + 32 + 16 * (VkDeviceSize)l, 16}; vk.vkCmdCopyBuffer(g_cb, b, sp.buf, 1, &c); }
+    }
     p[7] = (uint32_t)miss;
     vka_barrier(g_cb);
     tdg_rb *q = malloc(sizeof *q); if (!q) return;
@@ -5907,7 +5912,7 @@ eo_after_tex_masks:;
         VLOG("turf diag: frame %llu draw: DM_VK_TAN_DERIV %d, pixel %016llx variant %u (8/9: derived tangent), depth format %u test %u write %u op %u (game's NVN func %u, %s), stencil test %u, "
              "colour targets %u mask %#x, cull %u, %u instances x %u corners", (unsigned long long)vka_frame(), VKA_ENV("DM_VK_TAN_DERIV", 0), sh[1] ? (unsigned long long)sh[1]->key : 0ull, turf_fsv,
              (unsigned)R.df, (unsigned)DY.dt, (unsigned)DY.dw, (unsigned)DY.dc, (unsigned)d->ds.df, vpc_df ? "EQUAL drawn LEQUAL with depth writes" : "as the game", (unsigned)DY.stt, (unsigned)R.ncolor, (unsigned)d->chmask.mask, (unsigned)DY.cull, turf_n, VKA_TURF_VPB); }
-    if (turf_n) { vk.vkCmdDraw(g_cb, VKA_TURF_VPB, turf_n, 0, 0); vka_turf_drawn(dw, turf_n); }   // DM_VK_TURF_VS: instance = blade record (firstInstance 0: the shader's record index)
+    if (turf_n) { vk.vkCmdDraw(g_cb, g_turf_vpb, turf_n, 0, 0); vka_turf_drawn(dw, turf_n); }   // DM_VK_TURF_VS: instance = blade record (firstInstance 0: the shader's record index)
     else if (memu_e) {   // through compute: the record's arguments, which the batch's passes wrote (vka_memu_draw.inc)
         VkDeviceSize ro = MB.rec.off + ((VkDeviceSize)memu_e->rec * VKA_MEMU_REC_WORDS + VKA_MEMU_R_DRAW) * 4;
         if (memu_e->indexed) { ib_bind(MB.arena, 0, VK_INDEX_TYPE_UINT32); vk.vkCmdDrawIndexedIndirect(g_cb, MB.rec.buf, ro, 1, 20); }

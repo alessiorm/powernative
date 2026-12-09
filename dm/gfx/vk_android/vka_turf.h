@@ -16,8 +16,11 @@
 // (c0[121], count at +12, record i at +16 + 48 i, limit 138240, 16 blades a workgroup, 2 lanes a blade: bcdec/GRAS-DIAGNOSE-2026-12-09.md). Its vertex shader
 // (glsl/vka_rasen.vert, made by glsl/mk_rasen.py from the mesh shader's own GLSL) runs one lane per corner: 6 vertices, 4 triangles a blade, the same 12-corner
 // triangle list as the turf one. DM_VK_RASEN_MAX (live, default 16384, at most 138240) caps the blades drawn (instances): the GPU cost is per instance.
-// Not yet: 3fa631a8 (the near blades' list edeefae4 hands off: here edeefae4 keeps every blade) and the depth / shadow variants a934ed1a / a667b8bb.
+// 60dd0e6e sorts the blades into two lists by distance (c3[21].z): its storage slot 2 (32 a workgroup) is drawn by 3fa631a8 (BNSH@0x238000 var0, one lane and one
+// triangle a blade, glsl/vka_rasen_a.vert), its slot 3 (16 a workgroup) by edeefae4: both taken over with DM_VK_RASEN_VS=1. Each hands blades off to a small list of
+// 128 (its storage cp_s1, c0[122]); here that list answers "full", so every blade is drawn where it is. Not yet: the depth / shadow variants a934ed1a / a667b8bb.
 #define VKA_RASEN_MESH UINT64_C(0xedeefae4c37b0257)
+#define VKA_RASEN_A_MESH UINT64_C(0x3fa631a86435d3e8)
 #define VKA_RASEN_LIMIT 138240u
 #include "vka_rasen_spv.h"
 #define VKA_TURF_KEY_XOR UINT64_C(0x5455524656533031)   // "TURFVS01": the derived shader's key (no library key)
@@ -25,26 +28,28 @@
 #ifndef VKA_TURF_VPB
 #define VKA_TURF_VPB 12u      // corners a blade (vka_turf.vert: 4 triangles, a triangle list)
 #endif
-static int g_turf_on;   // the draw being made is a turf draw through the vertex shader (walk_all / bind_sets read the mesh stage's state for stage 0)
+static int g_turf_on;
+static uint32_t g_turf_vpb = VKA_TURF_VPB;   // corners a blade of the draw being made (3fa631a8: 3)   // the draw being made is a turf draw through the vertex shader (walk_all / bind_sets read the mesh stage's state for stage 0)
 static inline int vka_turf_wst(int st) { return st == 0 && g_turf_on ? 7 : st; }
 static int vka_turf_on(void) { return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_TURF_VS", 0) == 1; }
 static int vka_rasen_on(void) { return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_RASEN_VS", 0) == 1; }
 static int vka_mesh_vs_on(void) { return vka_turf_on() || vka_rasen_on(); }   // a mesh shader of the two may be taken over: mesh draws are not skipped up front
 // The mesh shader m is one this run draws as a vertex shader
-static int vka_turf_take(const vka_shader *m) { return m && ((m->key == VKA_TURF_MESH && vka_turf_on()) || (m->key == VKA_RASEN_MESH && vka_rasen_on())); }
+static int vka_turf_take(const vka_shader *m) { return m && ((m->key == VKA_TURF_MESH && vka_turf_on()) || ((m->key == VKA_RASEN_MESH || m->key == VKA_RASEN_A_MESH) && vka_rasen_on())); }
 
 // The vertex shader standing in for mesh shader m (NULL: not the turf mesh shader, or not made: logged once)
 static vka_shader *vka_turf_vs(const vka_shader *m) {
-    static vka_shader *vss[2]; static int fails[2];
+    static vka_shader *vss[3]; static int fails[3];
     if (!vka_turf_take(m)) return NULL;
-    int ra = m->key == VKA_RASEN_MESH;
+    int ra = m->key == VKA_RASEN_MESH ? 1 : m->key == VKA_RASEN_A_MESH ? 2 : 0;
     vka_shader **vsp = &vss[ra]; int *failp = &fails[ra];
 #define vs (*vsp)
 #define failed (*failp)
     if (failed) return NULL;
     if (vs) return vs;
-    VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = ra ? sizeof vka_rasen_vert_spv : sizeof vka_turf_vert_spv,
-                                   .pCode = ra ? vka_rasen_vert_spv : vka_turf_vert_spv};
+    VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                                   .codeSize = ra == 2 ? sizeof vka_rasen_a_vert_spv : ra ? sizeof vka_rasen_vert_spv : sizeof vka_turf_vert_spv,
+                                   .pCode = ra == 2 ? vka_rasen_a_vert_spv : ra ? vka_rasen_vert_spv : vka_turf_vert_spv};
     VkShaderModule mod = VK_NULL_HANDLE;
     if (vk.vkCreateShaderModule(V.dev, &ci, NULL, &mod)) { failed = 1; VRED_ONCE("turf vs: module not made; the turf draws stay skipped"); return NULL; }
     dmsh_vk_entry *e = malloc(sizeof *e); vka_shader *v = calloc(1, sizeof *v);
@@ -58,7 +63,7 @@ static vka_shader *vka_turf_vs(const vka_shader *m) {
         if (!vka_static(e->c1_len, V.ub_align, &v->c1)) { free(e); free(v); vk.vkDestroyShaderModule(V.dev, mod, NULL); failed = 1; VRED_ONCE("turf vs: no static memory for the c1 bytes; the turf draws stay skipped"); return NULL; }
         memcpy(v->c1.ptr, vka_shlib_c1(m->lib, m->e), e->c1_len); v->c1_len = e->c1_len;
     }
-    VLOG("turf vs: mesh shader %016llx drawn as vertex shader %016llx, %u corners a blade, %u bindings", (unsigned long long)m->key, (unsigned long long)v->key, VKA_TURF_VPB, e->bind_count);
+    VLOG("turf vs: mesh shader %016llx drawn as vertex shader %016llx, %u corners a blade, %u bindings", (unsigned long long)m->key, (unsigned long long)v->key, ra == 2 ? 3u : VKA_TURF_VPB, e->bind_count);
     return vs = v;
 #undef vs
 #undef failed
@@ -75,7 +80,7 @@ static void vka_turf_tick(void) {
     if (f == g_turf.frame) return;
     if (f >= g_turf.logged + 300) {
         g_turf.logged = f;
-        VLOG("turf vs: frame %llu: compute f85fe649 %u seen / %u recorded, 60dd0e6e %u / %u; mesh draws %u, turf mesh draws taken %u; vertex draws %u (%u indirect at %u), blade records %llu; lawn (edeefae4, DM_VK_RASEN_VS) draws %u at most %d blades",
+        VLOG("turf vs: frame %llu: compute f85fe649 %u seen / %u recorded, 60dd0e6e %u / %u; mesh draws %u, turf mesh draws taken %u; vertex draws %u (%u indirect at %u), blade records %llu; lawn (edeefae4 / 3fa631a8, DM_VK_RASEN_VS) draws %u at most %d blades",
              (unsigned long long)g_turf.frame, g_turf.cs_seen[0], g_turf.cs_run[0], g_turf.cs_seen[1], g_turf.cs_run[1], g_turf.mesh, g_turf.ms, g_turf.draws, g_turf.ind, VKA_TURF_MAX,
              (unsigned long long)g_turf.rec, g_turf.rasen, VKA_ENV("DM_VK_RASEN_MAX", 16384));
     }
@@ -91,9 +96,11 @@ static int vka_turf_cs(uint64_t key) {
 // Records to draw: direct draws 32 a workgroup (the game's own count, rounded up to 32); indirect ones at the limit (the shader drops past the header)
 // shortcut: an indirect draw runs VKA_TURF_MAX instances (cheap early-out each); copy its {count, 1, 1} into a draw record if the log shows indirect turf draws
 static uint32_t vka_turf_instances(const p_draw *dw, const vka_shader *m) {
-    if (m && m->key == VKA_RASEN_MESH) {   // DM_VK_RASEN_VS: 16 blades a workgroup; the cap is live
+    g_turf_vpb = VKA_TURF_VPB;
+    if (m && (m->key == VKA_RASEN_MESH || m->key == VKA_RASEN_A_MESH)) {   // DM_VK_RASEN_VS: 16 (edeefae4) / 32 (3fa631a8) blades a workgroup; the cap is live
+        int a = m->key == VKA_RASEN_A_MESH; if (a) g_turf_vpb = 3;
         uint32_t cap = (uint32_t)VKA_ENV("DM_VK_RASEN_MAX", 16384); if (cap > VKA_RASEN_LIMIT) cap = VKA_RASEN_LIMIT;
-        uint32_t n = dw->ind ? cap : (uint32_t)dw->count * 16u; g_turf.rasen++; return n > cap ? cap : n;
+        uint32_t n = dw->ind ? cap : (uint32_t)dw->count * (a ? 32u : 16u); g_turf.rasen++; return n > cap ? cap : n;
     }
     uint32_t n = dw->ind ? VKA_TURF_MAX : (uint32_t)dw->count * 32u; return n > VKA_TURF_MAX ? VKA_TURF_MAX : n;
 }
