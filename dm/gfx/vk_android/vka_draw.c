@@ -5058,7 +5058,21 @@ static void rd_run(const vka_dstate *d) {
 //     binding 3 (cp_s0) as walked, the mesh slots 0, 1 and 3, the indirect arguments' address, and which storage slot of 60dd0e6e's last dispatch holds that header;
 // (2) after its submission: the 16 header bytes and 3 indirect words as the GPU sees them at this draw (the pass is ended there for the copy, in that frame only);
 // (3) at the draw command: DM_VK_TAN_DERIV, the pixel variant, the depth state as set (format, test, write, op; the game's func), colour targets, cull, instances
-static struct { uint64_t logged; vka_range cs[16]; int due; } g_tdg;
+static struct { uint64_t logged; vka_range cs[16]; int due; uint64_t hdr[4], task; unsigned hi, nx; } g_tdg;
+// DM_VK_TURF_DIAG: every buffer fill, buffer copy or inline update (vka_exec.c) that writes a turf header a turf draw read (the last four), or copies out of
+// 60dd0e6e's lists (its storage slots 2 / 3): the step between the game's turf compute and its draw (bcdec/GRAS-DIAGNOSE-2026-12-09.md); 32 lines a run
+void vka_turf_xfer_note(char kind, uint64_t src, uint64_t dst, uint64_t n) {
+    if (!VKA_ENV("DM_VK_TURF_DIAG", 0) || g_tdg.nx >= 32) return;
+    int hit = -1, from = -1;
+    for (int i = 0; i < 4; i++) if (g_tdg.hdr[i] && g_tdg.hdr[i] >= dst && g_tdg.hdr[i] < dst + n) hit = i;
+    for (int r = 2; r <= 3; r++) if (src && g_tdg.cs[r].addr && src < g_tdg.cs[r].addr + g_tdg.cs[r].size && src + n > g_tdg.cs[r].addr) from = r;
+    if (hit < 0 && from < 0) return;
+    g_tdg.nx++;
+    VLOG("turf diag: frame %llu: %s %#llx bytes from %#llx to %#llx%s%s (turf header %#llx; 60dd0e6e slot 2 %#llx, 3 %#llx)", (unsigned long long)vka_frame(),
+         kind == 'f' ? "buffer fill" : kind == 'u' ? "inline update" : "buffer copy", (unsigned long long)n, (unsigned long long)src, (unsigned long long)dst,
+         hit >= 0 ? ", writes a turf header" : "", from >= 0 ? ", reads 60dd0e6e's list" : "", hit >= 0 ? (unsigned long long)g_tdg.hdr[hit] : 0ull,
+         (unsigned long long)g_tdg.cs[2].addr, (unsigned long long)g_tdg.cs[3].addr);
+}
 typedef struct { uint64_t frame; const uint32_t *p; } tdg_rb;
 static void tdg_rb_log(void *a) {
     tdg_rb *q = a; const uint32_t *w = q->p;
@@ -5075,10 +5089,11 @@ static void tdg_draw(const vka_dstate *d, const p_draw *dw) {
     for (int i = 0; i < g_wk.n[0]; i++) if (g_wk.r[0][i].what == VKA_R_BUF && g_wk.r[0][i].binding == 3) { vb = g_wk.r[0][i].addr; vsz = g_wk.r[0][i].size; }
     int cov = -1; for (int r = 0; r < 16 && cov < 0; r++) if (g_tdg.cs[r].addr && hdr >= g_tdg.cs[r].addr && hdr + 16 <= g_tdg.cs[r].addr + g_tdg.cs[r].size) cov = r;
     VLOG("turf diag: frame %llu: header (mesh storage slot 2, c0 0x790) %#llx size %#llx; vertex binding 3 (cp_s0) %#llx size %#llx, %s the header; mesh slots 0 %#llx 1 %#llx 3 %#llx; "
-         "indirect arguments %#llx; 60dd0e6e's storage slot over the header %d (-1: none; its slots 0-3 %#llx %#llx %#llx %#llx)",
+         "indirect arguments %#llx; 60dd0e6e's storage slot over the header %d (-1: none; its slots 0-3 %#llx %#llx %#llx %#llx); task shader %016llx (dropped), task slots 0-3 %#llx %#llx %#llx %#llx",
          (unsigned long long)f, (unsigned long long)hdr, (unsigned long long)ms[2].size, (unsigned long long)vb, (unsigned long long)vsz,
          vb && hdr >= vb && hdr + 16 <= vb + vsz ? "covers" : "does NOT cover", (unsigned long long)ms[0].addr, (unsigned long long)ms[1].addr, (unsigned long long)ms[3].addr,
-         (unsigned long long)dw->ind, cov, (unsigned long long)g_tdg.cs[0].addr, (unsigned long long)g_tdg.cs[1].addr, (unsigned long long)g_tdg.cs[2].addr, (unsigned long long)g_tdg.cs[3].addr);
+         (unsigned long long)dw->ind, cov, (unsigned long long)g_tdg.cs[0].addr, (unsigned long long)g_tdg.cs[1].addr, (unsigned long long)g_tdg.cs[2].addr, (unsigned long long)g_tdg.cs[3].addr,
+         (unsigned long long)g_tdg.task, (unsigned long long)d->b.ssbo[6][0].addr, (unsigned long long)d->b.ssbo[6][1].addr, (unsigned long long)d->b.ssbo[6][2].addr, (unsigned long long)d->b.ssbo[6][3].addr);
     vka_span sp; if (!vka_scratch(32, 4, &sp)) return;
     uint32_t *p = (uint32_t *)sp.ptr; for (int i = 0; i < 7; i++) p[i] = ~0u;
     VkBuffer b; VkDeviceSize o; int miss = 0;
@@ -5135,7 +5150,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         // DM_VK_TURF_VS: every task / mesh shader is refused on this device (vka_shader.c refusal), the turf one too; its entry still makes the vertex shader (vka_turf.h)
         if (bad && !(bad & ~(1u << 6 | 1u << 7)) && !V.mesh && !V.memu && vka_turf_on()) {
             vka_shader *m = vka_prog_refused(mp, 7);
-            if (m && m->key == VKA_TURF_MESH) { sh[7] = m; sh[6] = NULL; bad = 0; turf_take = 1; g_turf.ms++; }
+            if (m && m->key == VKA_TURF_MESH) { if (VKA_ENV("DM_VK_TURF_DIAG", 0)) { vka_shader *t6 = vka_prog_refused(mp, 6); g_tdg.task = t6 ? t6->key : 0; } sh[7] = m; sh[6] = NULL; bad = 0; turf_take = 1; g_turf.ms++; }
         }
         if (bad) { g_skipped++; SKIP_COUNT(bad); return; }   // a refused or missing shader (logged when it was made; a missing one is not the device's: vka_skipwarn.h)
         if (!sh[7]) SKIP("mesh draw with no mesh shader bound: skipped");
@@ -5177,7 +5192,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         } else if (!V.mesh) {   // DM_VK_TURF_VS: only the turf mesh shader, drawn as a vertex shader (vka_turf.h); every other mesh draw skipped as before
             vka_shader *tv = vka_turf_vs(sh[7]);
             if (!tv) SKIPD(VKS_MESH, "mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
-            turf_n = vka_turf_instances(dw); g_turf_on = 1; sh[0] = tv; sh[6] = sh[7] = NULL; mesh = 0;
+            turf_n = vka_turf_instances(dw); g_turf_on = 1; { uint64_t h = d->b.ssbo[7][2].addr; int k = 0; while (k < 4 && g_tdg.hdr[k] != h) k++; if (h && k == 4) g_tdg.hdr[g_tdg.hi++ & 3] = h; } sh[0] = tv; sh[6] = sh[7] = NULL; mesh = 0;
             if (d->ds.df == NVN_DEPTH_FUNC_EQUAL) vpc_df = NVN_DEPTH_FUNC_LEQUAL;   // its prepass (839241636) is not drawn: the blades write their own depth
         }
         mesh_tally(mtp, 1);   // past every skip of the mesh path
