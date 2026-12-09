@@ -824,7 +824,14 @@ static VkPipeline g_nebel_pipe;
 static int nebel_on(void) { return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_NEBEL", 0) > 0; }
 uint64_t vka_frame(void);
 double mtl_gpu_ms(uint64_t f);
-#if DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000)
+#if defined(DM_GAME_MULTI)   // a multi-program profile reads DM_GAME_PROGRAM_ID at run time (dm_game_cur()), not usable in #if; Ocarina is a single program
+#define VKA_OOT_BUILD 0
+#elif DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000)
+#define VKA_OOT_BUILD 1
+#else
+#define VKA_OOT_BUILD 0
+#endif
+#if VKA_OOT_BUILD
 void dm_oot_dyn_dist(float d);
 void dm_oot_dyn_lod(float k);
 float dm_oot_cut_target(void);
