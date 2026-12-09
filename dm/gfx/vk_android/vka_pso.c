@@ -34,7 +34,7 @@ static void pause_point(void) { while (atomic_load_explicit(&g_pso_paused, memor
 // The keys' hash, 8 bytes a step: the draw path hashes a pipeline key (about 1 KB) per draw, and FNV a byte at a time took 1 us of it on the Adreno 840 phone's cores
 static inline uint64_t fnv(const void *p, size_t n, uint64_t h) { return vka_pw_fnv(p, n, h); }
 _Static_assert(VKA_PW_TOPO_MAX == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST && VKA_PW_POLY_MAX == VK_POLYGON_MODE_POINT && VKA_PW_LOGIC_MAX == VK_LOGIC_OP_SET
-               && VKA_PW_BLENDF_MAX == VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA && VKA_PW_BLENDOP_MAX == VK_BLEND_OP_MAX && VKA_PW_FS_VARIANT_MAX == VKA_FS_RETYPE, "vka_pwlist.h bounds");
+               && VKA_PW_BLENDF_MAX == VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA && VKA_PW_BLENDOP_MAX == VK_BLEND_OP_MAX && VKA_PW_FS_VARIANT_MAX == VKA_FS_UV + 2 && VKA_PW_FS_FLAT == VKA_FS_FLAT, "vka_pwlist.h bounds");
 
 // A small map from a byte key to a value (layouts, pipelines): open addressing on the key's hash, keys copied
 typedef struct { uint64_t h; void *key; void *val; uint64_t used; } ment;
@@ -1435,6 +1435,12 @@ static void pw_run_record(size_t off, int order, int me) {
     int skip = 0;   // an instanced run's pipeline with instancing off: not made, kept in the list
     for (int s = 0; s < 2 && !bad && !skip && r.kind == VKA_PW_GFX; s++) if (r.inst[s] && !(sh[s] = vka_inst_variant(sh[s], sh[s]->e->stage * DMSH_VK_STAGE_BINDINGS + r.inst[s] - 1u))) skip = 1;
     if (skip) return;
+    // A trimmed or derived-tangent pixel variant (DM_VK_VARY_TRIM / TAN_DERIV / UV_PS, 6..12) of another setting than now: no draw of this run uses it; not made, kept in the list
+    // (before 09.12. such records were refused as impossible, so every TAN_DERIV pipeline compiled again in every run: Ocarina's camera pans hitched at each new area)
+    if (!bad && r.kind == VKA_PW_GFX) {
+        int v = kb[offsetof(vka_gkey, fs_variant)];
+        if (v >= VKA_FS_VARY && v != vka_fs_env_variant(DMSH_VK_MOD_BASE, 0) && v != vka_fs_env_variant(DMSH_VK_MOD_BASE, 1)) return;
+    }
     int tok = -1; uint64_t key = 0;
     if (!bad) {   // through the gate after the frame's compiles (gate_enter), then held while another build of this shader runs (gate_hold)
         const vka_shader *pre = r.kind == VKA_PW_CS ? sh[5] : r.kind == VKA_PW_MESH ? sh[7] : sh[0];
