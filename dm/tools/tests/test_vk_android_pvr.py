@@ -127,6 +127,12 @@ class PvrLean(unittest.TestCase):
             self.assertEqual(text.count('OpISub'), 1)   # the look-alike's r - 1
         self.assertEqual(pvr.pvr_lean(m), 0)
 
+    def test_rules_one_by_one(self):
+        counts = {r: pvr.pvr_lean(self.module(LEAN_PS), {r}) for r in pvr.RULES}
+        self.assertEqual(counts, {'round': 1, 'flush': 1, 'ftzcmp': 3, 'minmax': 2})   # together the 7 of test_pvr_lean
+        self.assertEqual(pvr.rules_of('1'), set(pvr.RULES)); self.assertEqual(pvr.rules_of('0'), set()); self.assertEqual(pvr.rules_of('round, minmax'), {'round', 'minmax'})
+        self.assertRaises(ValueError, pvr.rules_of, 'rund')
+
     def test_ftz_vs_zero_exact(self):
         """FTZ_VS_ZERO against flush itself, on zeros, denormals, normals, infinities and NaN of both signs"""
         import math, struct

@@ -24,7 +24,18 @@ FTZ_VS_ZERO = {EQ: (LT, True, MINN), NE: (GE, True, MINN), LT: (LE, False, NEG_M
 MIRROR = {EQ: EQ, NE: NE, LT: GT, GT: LT, LE: GE, GE: LE}   # 0 <cmp> x ⇔ x <MIRROR[cmp]> 0
 
 
-def pvr_lean(m):
+RULES = ('round', 'flush', 'ftzcmp', 'minmax')   # 1 … 4 below; game.tsv shader_pvr_lean 1 is all of them, or a comma list of these names
+
+
+def rules_of(value):
+    """shader_pvr_lean's value → the set of rules ('0' or empty: none)"""
+    if value == '1': return set(RULES)
+    r = {w.strip() for w in value.split(',') if w.strip() not in ('', '0')}
+    if r - set(RULES): raise ValueError(f'shader_pvr_lean: unknown rules {sorted(r - set(RULES))}, known {RULES}')
+    return r
+
+
+def pvr_lean(m, rules=RULES):
     """The Switch-exact float rules the translator gained with upstream's 389 commits (December 2026, dm/third_party/ryujinx InstEmitAluHelper.cs) made cheap
     for a PowerVR profile (game.tsv shader_pvr_lean). They were written for Metal; on the DXT-48 their selects and bit tests made Ocarina's terrain pixel shader
     35a02875 50 % longer and its register peak 127 → 137 (pvrdis, the phone's pipeline cache). Each match is exact on the helper's constants:
@@ -75,11 +86,11 @@ def pvr_lean(m):
         c, t, f = x[3:6]
         sc, st, sf = strip(c), strip(t), strip(f)
         r = rounded(x[2])
-        if r and r[1] and r[0] != x[2]: return r[0]                                                                     # 1
-        if is_op(sc, OP_ULESS_THAN) and cval(defs[sc][4]) == 0x00800000 and is_op(st, OP_BITWISE_AND) and cval(defs[st][4]) == 0x80000000:
+        if 'round' in rules and r and r[1] and r[0] != x[2]: return r[0]                                                                     # 1
+        if 'flush' in rules and is_op(sc, OP_ULESS_THAN) and cval(defs[sc][4]) == 0x00800000 and is_op(st, OP_BITWISE_AND) and cval(defs[st][4]) == 0x80000000:
             a = strip(defs[sc][3])
             if is_op(a, OP_BITWISE_AND) and cval(defs[a][4]) == 0x7fffffff and strip(defs[a][3]) == sf == strip(defs[st][3]): return f   # 2
-        if is_op(sc, OP_IEQUAL) and cval(defs[sc][4]) == 0:
+        if 'minmax' in rules and is_op(sc, OP_IEQUAL) and cval(defs[sc][4]) == 0:
             s = strip(defs[sc][3])
             if is_op(s, OP_SHIFT_LEFT_LOGICAL) and cval(defs[s][4]) == 1:
                 o = strip(defs[s][3])
@@ -91,7 +102,7 @@ def pvr_lean(m):
     flush = {}
     for x in m.ins:
         if x[0] & 0xffff != OP_SELECT or len(x) != 6: continue
-        fl = flushed(x)
+        fl = 'ftzcmp' in rules and flushed(x)
         if fl: flush[x[2]] = fl; continue
         v = source(x)
         if v is None or ty(v) is None: continue

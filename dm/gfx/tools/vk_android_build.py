@@ -371,7 +371,7 @@ WORKER = globals().get("VK_BUILD_WORKER")   # set when this run is one of the bu
 _bad = [] if WORKER else check_translator(XLATE_LIB)   # (the parent checked the same translator)
 if _bad: sys.exit('\n'.join('[RED] translator does not match the lock file: ' + b for b in _bad))
 GAME = dmsh_chain.load_game(); INPUTS = dmsh_chain.inputs(GAME)
-PVR_LEAN = GAME.get('shader_pvr_lean', '0') == '1'   # a profile input (shader_*), so in the inputs digest: switching it builds the library again
+PVR_LEAN = pvr.rules_of(GAME.get('shader_pvr_lean', '0'))   # 1: all rules, or a comma list (vk_android_pvr.RULES); a profile input (shader_*), so in the inputs digest: switching it builds the library again
 import dmsh_facts
 FACTS = dmsh_facts.load()
 NS = borrow({'os': os, 're': re, 'mmap': mmap, 'sys': sys, 'struct': struct, 'collections': collections, 'abi': abi, 'dmsh_ampere': dmsh_ampere, 'FACTS': FACTS,
@@ -732,7 +732,7 @@ def finish(key, w, job, c1):
     # the render-scale helpers' calls (the scales are always 1.0) replaced by their input (vk_android_spv.py scale_identity). After promote_locals: before it a helper
     # returns a load of the Function variable its parameter was stored to, not the parameter, and the pass matched none (Pokopia's af8f64d9f5542ef2: 0 calls replaced, 5,224 after)
     spv.scale_identity(m)
-    n_lean = pvr.pvr_lean(m) if PVR_LEAN and not hmma else 0   # the profile's shader_pvr_lean: the translator's Switch-exact float rules out again (vk_android_pvr.py)
+    n_lean = pvr.pvr_lean(m, PVR_LEAN) if PVR_LEAN and not hmma else 0   # the profile's shader_pvr_lean: the translator's Switch-exact float rules out again (vk_android_pvr.py)
     if not hmma: spv.loop_pool_search(m)   # the raw helpers' pool table search one loop of one step (vk_android_spv.py loop_pool_search)
     spv.query_dim3(m, query_3d_slots(m))   # 2D slots only size-queried, whose handle the shader binds as 3D too: 3D (vk_android_spv.py query_dim3)
     spv.row_fetch_buffers(m)   # 2D slots read only as rows of 16384 texels: uniform texel buffers, a view of the buffer texture's storage (vk_android_spv.py row_fetch_buffers; after promote_locals, whose SSA it reads)
@@ -1633,7 +1633,7 @@ unk = [x for x in okr if any(b['kind'] == abi.KIND_UNKNOWN or b.get('skind') == 
 print(f'shaders with a binding whose slot was not decoded {len(noreg)}, with an unrecognized binding kind {len(unk)}')
 for e, n in collections.Counter(f"{KIND[b['kind']]} {b['name'][:28]}" for x in noreg + unk for b in x['bindings'] if b['flags'] & VK['BF_NOSLOT'] or b['kind'] == abi.KIND_UNKNOWN or b.get('skind') == abi.KIND_UNKNOWN).most_common(8): print(f'  {n:5d}  {e}')
 print(f'min / max / clamp made NaN-exact (NMin / NMax / NClamp): {sum(x["precise"] for x in okr)} in {sum(1 for x in okr if x["precise"])} shaders')
-if PVR_LEAN: print(f'pvr_lean (shader_pvr_lean): {sum(x.get("lean", 0) for x in okr)} float rule selects and compares made cheap in {sum(1 for x in okr if x.get("lean"))} shaders')
+if PVR_LEAN: print(f'pvr_lean (shader_pvr_lean {",".join(sorted(PVR_LEAN))}): {sum(x.get("lean", 0) for x in okr)} float rule selects and compares made cheap in {sum(1 for x in okr if x.get("lean"))} shaders')
 dr = collections.Counter(b for x in okr for b in x['drv_reads'])
 print('driver segment reads: ' + (', '.join(f'c{b} in {n} shaders' for b, n in sorted(dr.items())) or 'none') +
       f'; vertex shaders reading the base instance word c0 + {abi.C0_BASE_INSTANCE:#x}: {sum(1 for x in okr if x["stage"] == "vs" and abi.C0_BASE_INSTANCE in x["drv_reads"].get("0", {}).get("offsets", ()))}' +
