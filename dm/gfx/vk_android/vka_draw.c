@@ -1059,6 +1059,7 @@ static VkPipeline dfog_pipeline(void) {
 #include "vka_grass.h"
 #include "vka_grass_c.h"   // DM_VK_GRASS_C: the dense meadow, grass b's way with its own state
 #include "vka_impostor.h"   // DM_OOT_IMPOSTOR: cards for the rocks DM_OOT_LIFE_CAP takes away
+#include "vka_fern.h"   // DM_VK_FERN_CACHE: the land beyond 200 m kept in a layer, calcView draws it in slices
 #include "vka_turf.h"   // DM_VK_TURF_VS: the game's own lawn, its mesh stage as a vertex shader
 // A percent switch as a fraction: def when unset or outside 0..100
 static float dfog_pct(const char *name, int def) {
@@ -5545,6 +5546,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     int rp_ok = rp_begin(rt, has_rt, sc, has_sc, d);
     PI(3);
     g_open_cov.valid = 0;
+    if (rp_ok && vka_fern_on() && vka_fern_hook(d)) rp_ok = rp_begin(rt, has_rt, sc, has_sc, d);   // DM_VK_FERN_CACHE: the layer went in before this translucent draw; the pass again
     if (!rp_ok) { vka_tex_rec_begin_draw(0, 0, 0); g_wpre.active = 0; g_skipped++; return; }
     if ((R.df || R.sf) && R.dread != VKDS_BOTH && !(rp_unchanged && g_rp_epoch == scan_rp_ep && !any_depth_pre)) R.dread |= (int)depth_sampled(sh, d);
     if (!R.zwrote && !d->rast_discard && R.df && d->ds.dt && (d->ds.dw || vpc_df)) R.zwrote = 1;

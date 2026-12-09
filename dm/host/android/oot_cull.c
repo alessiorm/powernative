@@ -20,10 +20,16 @@
 //   The impostor rings (DM_OOT_IMPOSTOR=1 with DM_OOT_RING_A/_B/_C, oot_ring.h; bcdec/PREACTOR-RINGE-STAND-2026-12-09.md): a visible main-camera model whose world sphere
 //     matches an atlas placement (oot_ring_find) is marked seen (the card pass draws its card only then); it is stored as outside the frustum where its placement is
 //     deep enough in a ring that is on (oot_ring_hide) and the card pass ran within 0.5 s. No match: the model stays (Bild vor FPS). Shadow views keep it.
+//   The far cache (DM_VK_FERN_CACHE=1, oot_fern.h, vka_fern.h; bcdec/FERN-CACHE-2026-12-09.md): a visible main-camera model wholly beyond DM_VK_FERN_CACHE_DIST
+//     (default 200 m: depth - radius) with a radius of at least _MINR (2 m) is stored as outside the frustum unless its slice is drawn now (hash of its bounds' address
+//     % S == frame % S), it reaches into the edge band (_EDGE percent of the half width / height at each side, default 12: a turn brings it in) or the cache asks for a
+//     full frame. Only while the cache ran within 0.3 s. The edge band needs the view's x and y rows (+0xa8 / +0xb8, checked unit and orthogonal to the z row at +0xc8;
+//     otherwise the model is kept: counted as "rows unknown"). Shadow views keep everything.
 // Why: draw distance 300 -> 200 saved 9.3 ms GPU (41.0 -> 31.7 ms) but cut the castle and town walls (bcdec/LOD-OCARINA-2026-12-02.md); this cuts only small models.
 #include "hle.h"
 #include "dm.h"
 #include "oot_ring.h"
+#include "oot_fern.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -36,10 +42,14 @@ enum { N_SITE = 7, N_R = 6, N_D = 7 };
 static const float R_EDGE[N_R - 1] = {1, 2, 5, 10, 25}, D_EDGE[N_D - 1] = {50, 100, 150, 200, 250, 300};
 
 static struct { _Atomic uint64_t site[N_SITE], main, other, nobounds, hidden_in, hist[N_R][N_D], cut, pxcut, r_test, r_match, r_off, r_none, r_hid, r_nopass; } g;
+_Atomic uint64_t oot_fern_alive_ns, oot_fern_full_until_ns;
+_Atomic uint32_t oot_fern_frame, oot_fern_s, oot_fern_aspect_bits;
+static struct { _Atomic uint64_t far, cut, edge, full, small, rows; } gf;   // DM_VK_FERN_CACHE: models wholly beyond D, sliced away, kept in the edge band, kept for a full frame, too small, rows unknown
+static _Atomic uint32_t g_fern_dist_bits, g_fern_edge_bits, g_fern_minr_bits;
 static oot_ring_cfg g_rc;   // shortcut: copied four times a second while the gate may read it (floats and ints, a torn read only mistimes one model's card band)
 static _Atomic uint64_t g_next_ns, g_period_ns, g_start_ns;
 static _Atomic uint32_t g_dist_bits, g_r_bits, g_px_bits, g_pxd_bits;
-static _Atomic int g_on;   // 1 log, 2 cut, 4 pixel cut, 8 rings
+static _Atomic int g_on;   // 1 log, 2 cut, 4 pixel cut, 8 rings, 16 far cache
 
 static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static double env_num(const char *k, double def) { const char *e = getenv(k); char *end; double v = e && *e ? strtod(e, &end) : def; return e && *e && *end ? def : v; }
@@ -69,6 +79,9 @@ static void report(uint64_t now) {
     LOG("oot cull: rings: models tested %llu, matched an atlas placement %llu (hidden %llu, card pass not running %llu), a placement there but of another size %llu, none there %llu",
         (unsigned long long)TAKE(g.r_test), (unsigned long long)TAKE(g.r_match), (unsigned long long)TAKE(g.r_hid), (unsigned long long)TAKE(g.r_nopass),
         (unsigned long long)TAKE(g.r_off), (unsigned long long)TAKE(g.r_none));
+    LOG("oot cull: far cache: models wholly beyond %.0f m %llu, sliced away %llu, kept in the edge band %llu, kept for a full frame %llu, too small %llu, view rows unknown %llu; S %u",
+        bitsf(atomic_load(&g_fern_dist_bits)), (unsigned long long)TAKE(gf.far), (unsigned long long)TAKE(gf.cut), (unsigned long long)TAKE(gf.edge), (unsigned long long)TAKE(gf.full),
+        (unsigned long long)TAKE(gf.small), (unsigned long long)TAKE(gf.rows), atomic_load(&oot_fern_s));
 }
 
 static void refresh(uint64_t now) {
@@ -84,10 +97,39 @@ static void refresh(uint64_t now) {
     oot_ring_read(&g_rc);
     const char *im = getenv("DM_OOT_IMPOSTOR");
     int ring = ours && oot_ring_any(&g_rc) && im && atoi(im) == 1;
-    int on = (pn ? 1 : 0) | (cut ? 2 : 0) | (pcut ? 4 : 0) | (ring ? 8 : 0), was = atomic_exchange(&g_on, on);
-    if (on != was) LOG("oot cull: log %s, cut %s, pixel cut %s (%.2f px from %.0f m), rings %s", on & 1 ? "on" : "off", on & 2 ? "on" : "off", on & 4 ? "on" : "off", pcut ? px : 0, pxd,
-                       on & 8 ? "on" : "off");
+    int fern = ours && env_num("DM_VK_FERN_CACHE", 0) == 1;
+    double fd = env_num("DM_VK_FERN_CACHE_DIST", 220), fe = env_num("DM_VK_FERN_CACHE_EDGE", 12), fr = env_num("DM_VK_FERN_CACHE_MINR", 2);
+    atomic_store(&g_fern_dist_bits, fbits((float)(fd < 50 ? 50 : fd > 5000 ? 5000 : fd))); atomic_store(&g_fern_edge_bits, fbits((float)(fe < 0 ? 0 : fe > 50 ? 0.5 : fe / 100)));
+    atomic_store(&g_fern_minr_bits, fbits((float)(fr < 0 ? 0 : fr)));
+    int on = (pn ? 1 : 0) | (cut ? 2 : 0) | (pcut ? 4 : 0) | (ring ? 8 : 0) | (fern ? 16 : 0), was = atomic_exchange(&g_on, on);
+    if (on != was) LOG("oot cull: log %s, cut %s, pixel cut %s (%.2f px from %.0f m), rings %s, far cache %s", on & 1 ? "on" : "off", on & 2 ? "on" : "off", on & 4 ? "on" : "off", pcut ? px : 0, pxd,
+                       on & 8 ? "on" : "off", on & 16 ? "on" : "off");
     if (pn && now - atomic_load(&g_start_ns) >= pn) report(now);
+}
+
+// DM_VK_FERN_CACHE: see the head. A model reaches into the edge band when its sphere's projection comes within the band of an edge (x scaled by the aspect)
+static void fern_gate(uint64_t *x, uint64_t fr, float ps, const float c[3], float rad, float d, uint64_t key, uint64_t now) {
+    float dist = bitsf(atomic_load_explicit(&g_fern_dist_bits, memory_order_relaxed));
+    if (!(d - rad > dist)) return;
+    uint64_t alive = atomic_load_explicit(&oot_fern_alive_ns, memory_order_relaxed);
+    if (!alive || (int64_t)(now - alive) > 300000000) return;
+    INC(gf.far);
+    if (rad < bitsf(atomic_load_explicit(&g_fern_minr_bits, memory_order_relaxed))) { INC(gf.small); return; }
+    if ((int64_t)(now - atomic_load_explicit(&oot_fern_full_until_ns, memory_order_relaxed)) < 0) { INC(gf.full); return; }
+    float xr[4], yr[4], zr[3];
+    for (int i = 0; i < 4; i++) { xr[i] = ld(fr + 0xa8 + 4 * i); yr[i] = ld(fr + 0xb8 + 4 * i); }
+    for (int i = 0; i < 3; i++) zr[i] = ld(fr + 0xc8 + 4 * i);
+    float lx = xr[0] * xr[0] + xr[1] * xr[1] + xr[2] * xr[2], ly = yr[0] * yr[0] + yr[1] * yr[1] + yr[2] * yr[2];
+    float oxz = xr[0] * zr[0] + xr[1] * zr[1] + xr[2] * zr[2], oyz = yr[0] * zr[0] + yr[1] * zr[1] + yr[2] * zr[2];
+    if (!(fabsf(lx - 1) < 0.05f && fabsf(ly - 1) < 0.05f && fabsf(oxz) < 0.05f && fabsf(oyz) < 0.05f)) { INC(gf.rows); return; }
+    float vx = xr[0] * c[0] + xr[1] * c[1] + xr[2] * c[2] + xr[3], vy = yr[0] * c[0] + yr[1] * c[1] + yr[2] * c[2] + yr[3];
+    float asp = bitsf(atomic_load_explicit(&oot_fern_aspect_bits, memory_order_relaxed)); if (!(asp > 0.3f && asp < 5)) asp = 16.0f / 9.0f;
+    float e = 1.0f - bitsf(atomic_load_explicit(&g_fern_edge_bits, memory_order_relaxed)), k = ps / d;   // ps: the projection scale per half height
+    if (fabsf(vx) * k / asp + rad * k / asp > e || fabsf(vy) * k + rad * k > e) { INC(gf.edge); return; }
+    uint32_t s = atomic_load_explicit(&oot_fern_s, memory_order_relaxed); if (s < 1) s = 1;
+    uint64_t h = (key >> 3) * 0x9e3779b97f4a7c15ull;
+    if ((uint32_t)(h >> 40) % s == atomic_load_explicit(&oot_fern_frame, memory_order_relaxed) % s) return;
+    x[8] &= ~3ull; INC(gf.cut);
 }
 
 static void oot_cull_gate(uint64_t *x, int param) {
@@ -108,12 +150,14 @@ static void oot_cull_gate(uint64_t *x, int param) {
     int main_cam = slot == 0 && ps > 0.1f && ps < 20.0f;
     if (!main_cam) { if (on & 1) INC(g.other); return; }
     if (on & 1) INC(g.main);
-    float c[3], rad;
+    float c[3], rad; uint64_t key;
     if (site == 1 || site == 3 || site == 5) {
         uint64_t sp = x[site == 3 ? 22 : 25]; if (!ptr_ok(sp & ~7ull) || (sp & 3)) { if (on & 1) INC(g.nobounds); return; }
+        key = sp;
         c[0] = ld(sp); c[1] = ld(sp + 4); c[2] = ld(sp + 8); rad = ld(sp + 12);
     } else if (site == 0 || site == 4) {
         uint64_t b = x[20]; if (!ptr_ok(b & ~7ull) || (b & 3)) { if (on & 1) INC(g.nobounds); return; }
+        key = b;
         float mn[3] = {ld(b + 0x74), ld(b + 0x78), ld(b + 0x7c)}, mx[3] = {ld(b + 0x80), ld(b + 0x84), ld(b + 0x88)}, e2 = 0;
         for (int i = 0; i < 3; i++) { c[i] = 0.5f * (mn[i] + mx[i]); float e = 0.5f * (mx[i] - mn[i]); e2 += e * e; }
         rad = sqrtf(e2);
@@ -140,6 +184,7 @@ static void oot_cull_gate(uint64_t *x, int param) {
             }
         }
     }
+    if ((on & 16) && (x[8] & 3)) fern_gate(x, fr, ps, c, rad, d, key, now);
     if (on & 2) {
         float dist = bitsf(atomic_load_explicit(&g_dist_bits, memory_order_relaxed)), rmax = bitsf(atomic_load_explicit(&g_r_bits, memory_order_relaxed));
         if (d > dist && rad < rmax) { x[8] &= ~3ull; INC(g.cut); }   // stored as the game stores a model outside the frustum (the gate sits before `str w8,[res,#0x58]`)

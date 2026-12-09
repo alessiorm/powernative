@@ -56,6 +56,11 @@ vrsd = ['// SPIR-V of DM_VK_VRS_DIST rate-image compute (vka_vrsdist_comp, vka_d
         '#pragma once', '#include <stdint.h>'] + arr('vka_vrsdist_comp', spv_words('vka_vrsdist.comp'))
 open(os.path.join(here, '..', 'vka_vrsdist_spv.h'), 'w', newline=NL).write(NL.join(vrsd) + NL)
 
+fern = ['// SPIR-V of the far layer (vka_fern.h, DM_VK_FERN_CACHE), made by glsl/mk_spv_h.py from glsl/vka_fern.comp, vka_fern_put.vert and vka_fern_put.frag',
+        '// (glslc -O --target-env=vulkan1.1, spirv-val clean). Edit the GLSL, not this file.',
+        '#pragma once', '#include <stdint.h>'] + arr('vka_fern_comp_spv', spv_words('vka_fern.comp')) + arr('vka_fern_vert_spv', spv_words('vka_fern_put.vert'))     + arr('vka_fern_frag_spv', spv_words('vka_fern_put.frag'))
+open(os.path.join(here, '..', 'vka_fern_spv.h'), 'w', newline=NL).write(NL.join(fern) + NL)
+
 # The old depth fog: only its fragment shader's array (its source stands in the header's comment too, and as vka_depthfog.frag here)
 dfp = os.path.join(here, '..', 'vka_depthfog_spv.h')
 t = open(dfp, encoding='utf-8').read()

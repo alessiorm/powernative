@@ -1,0 +1,60 @@
+#version 450
+// DM_VK_FERN_CACHE (vka_fern.h): the far layer. Mode 1: every candidate puts its key (view distance bits, low bit 0 = drawn this frame, 1 = carried over) into the
+// key image (atomicMin: the nearest wins, at equal distance this frame's); mode 2: the winners write colour (a = age in frames) and distance; mode 3: counts.
+// Candidates of a pixel g: the scene's own pixel when it lies beyond D (this frame's slice, the edge band, models never sliced), and the old layer's sample at g
+// carried to this frame's camera by its world position (rotation and parallax per pixel). Mode 3 also leaves this frame's own view distance in the key image (0: sky)
+// for the put pass (it may not sample the depth it writes).
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D scol;
+layout(binding = 1) uniform sampler2D sdep;
+layout(binding = 2, rgba16f) uniform readonly image2D ocol;
+layout(binding = 3, r32f) uniform readonly image2D odep;
+layout(binding = 4, rgba16f) uniform image2D ncol;
+layout(binding = 5, r32f) uniform image2D ndep;
+layout(binding = 6, r32ui) uniform uimage2D key;
+#include "vka_fern.glsl"
+layout(std430, binding = 8) buffer Cnt { uint c[4]; } cnt;   // fresh, carried, holes filled by the put pass (>= 5 of 8 neighbours), hole edges (1..4)
+layout(push_constant) uniform M { int mode; } m;
+
+void main() {
+    vec2 wh = vec2(p.a.w, p.b.x);
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (g.x >= int(wh.x) || g.y >= int(wh.y)) return;
+    if (m.mode == 3) {
+        float sd = texelFetch(sdep, g, 0).r;
+        imageStore(key, g, uvec4(sd > 0.0 && sd < 0.99999 ? floatBitsToUint(view_z(sd, p.c)) : 0u));
+        if (imageLoad(ndep, g).r > 0.0) return;
+        int k = 0;
+        for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+            ivec2 q = g + ivec2(dx, dy);
+            if ((dx != 0 || dy != 0) && all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, ivec2(wh))) && imageLoad(ndep, q).r > 0.0) k++;
+        }
+        if (k >= 5) atomicAdd(cnt.c[2], 1u); else if (k > 0) atomicAdd(cnt.c[3], 1u);
+        return;
+    }
+    bool wr = m.mode == 2;
+    // this frame's pixel beyond D
+    float d = texelFetch(sdep, g, 0).r;
+    if (d > 0.0 && d < 0.99999) {
+        float z = view_z(d, p.c);
+        if (z > p.b.y) {
+            uint k = floatBitsToUint(z) & ~1u;
+            if (!wr) imageAtomicMin(key, g, k);
+            else if (imageLoad(key, g).r == k) { imageStore(ncol, g, vec4(texelFetch(scol, g, 0).rgb, 0.0)); imageStore(ndep, g, vec4(z)); atomicAdd(cnt.c[0], 1u); }
+        }
+    }
+    // the old layer's sample, carried over
+    if (p.a.z < 0.5) return;
+    float oz = imageLoad(odep, g).r;
+    if (!(oz > 0.0)) return;
+    vec4 oc = imageLoad(ocol, g);
+    if (oc.a + 1.0 > p.a.y) return;   // too old: its slice should have drawn it twice
+    vec3 v = view_of(world_of(vec2(g), oz, p.o, wh), p.c);
+    if (!(v.z > p.b.y)) return;       // now nearer than the band: the model is drawn every frame
+    ivec2 q = ivec2(floor(pixel_of(v, p.c, wh) + 0.5));
+    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(wh)))) return;
+    uint k = floatBitsToUint(v.z) | 1u;
+    if (!wr) imageAtomicMin(key, q, k);
+    else if (imageLoad(key, q).r == k) { imageStore(ncol, q, vec4(oc.rgb, oc.a + 1.0)); imageStore(ndep, q, vec4(v.z)); atomicAdd(cnt.c[1], 1u); }
+}
