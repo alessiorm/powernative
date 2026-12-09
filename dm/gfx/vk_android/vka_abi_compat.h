@@ -14,15 +14,20 @@
 
 // The host ABI the rows were checked against: when DMSH_VK_ABI moves, the table is not used (vka_abi_compat_of) until its rows are checked again against the new
 // headers and this line is raised (the unit test t_android_shlib fails meanwhile)
-#define VKA_ABI_COMPAT_FOR "6492853bdb1d"
+#define VKA_ABI_COMPAT_FOR "42431371d14f"
 // The rows' ABIs, space-separated, in the table's order: what the launcher reads (build.gradle NX_DMSH_VK_ABI_COMPAT, ShaderLibs.playable)
-#define DMSH_VK_ABI_COMPAT "ffb038e6299c"
+#define DMSH_VK_ABI_COMPAT "6492853bdb1d ffb038e6299c"
 
 typedef struct { const char *abi; unsigned differs; } vka_abi_compat_row;
 static const vka_abi_compat_row vka_abi_compat[] = {
+    // this fork before the 09.12. upstream merge (094ae680e; Ocarina's v-439687cfde48): dmsh_abi.h unchanged; dmsh_abi_vk.h adds KIND_TBUF_UBO and BF_SAMP_RAW (no library of
+    // that ABI holds them), MOD_UINT / MOD_UINT_MIXED are no longer taken (such modules are ignored: the base module is retyped by the pipeline, VKA_FS_RETYPE, as for this
+    // ABI's libraries), MOD_DUAL is the library's when it has one (vka_shader_has_dual), F_INT_OUT and uint_mask are no longer read. Every other convention is this host's
+    {"6492853bdb1d", 0},
     // ag-combo PowerVR fork, v0.3.24 merge (Vulkan chain 4e114853ac46, 2026-11-15): the headers differ only in the kind added (dmsh_abi_vk.h DMSH_VK_KIND_IMG_UBO,
     // dmsh_abi.h DMSH_KIND_IMG_UBO), which no library of that ABI holds; every other convention is this host's. Upstream's rows (228b73bd10f6, 674db0a4ff79) were checked
     // against upstream's headers (DMSH_POOL_HEAD 8), not this fork's, so they are not carried
+    // (checked against 6492853bdb1d; 6492853bdb1d → 42431371d14f changes nothing it uses, as above)
     {"ffb038e6299c", 0},
     // (merge 09.12.) upstream's rows 2059ca1e9d54 and 4fbeb79f5ab7 (checked against upstream's headers, VKA_ABI_COMPAT_FOR 7fc4672fdb74) are not carried, as above
 };
