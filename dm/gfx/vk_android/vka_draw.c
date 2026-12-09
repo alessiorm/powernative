@@ -4163,6 +4163,18 @@ static int memu_foliage_only_drop(const vka_shader *ms) {
     while (lo <= hi) { int m = (lo + hi) / 2; if (vka_oot_mesh_cls[m].key == ms->key) return vka_oot_mesh_cls[m].cls != 1; if (vka_oot_mesh_cls[m].key < ms->key) lo = m + 1; else hi = m - 1; }
     return 1;   // not in the table: not foliage
 }
+// DM_VK_MODELL_VS: the first 32 Model mesh shaders (vka_oot_mesh_cls class 0) drawn that glsl/mk_modell.py has not made, each logged once with its count so far:
+// add the key to the generator's list (sammel7: one Model draw a frame still skipped where the ground was missing)
+static void modell_miss(uint64_t key) {
+    static uint64_t seen[32]; static int n;
+    int lo = 0, hi = (int)(sizeof vka_oot_mesh_cls / sizeof *vka_oot_mesh_cls) - 1, c = 3;
+    while (lo <= hi) { int m = (lo + hi) / 2; if (vka_oot_mesh_cls[m].key == key) { c = vka_oot_mesh_cls[m].cls; break; } if (vka_oot_mesh_cls[m].key < key) lo = m + 1; else hi = m - 1; }
+    if (c != 0) return;
+    for (int i = 0; i < n; i++) if (seen[i] == key) return;
+    if (n >= 32) return;
+    seen[n++] = key;
+    VRED("model mesh as VS: Model mesh shader %016llx is not in DM_VK_MODELL_VS's table (glsl/mk_modell.py): its draws stay skipped", (unsigned long long)key);
+}
 static int resolve(const prog_t *p, int st, vka_shader **out, unsigned *bad) {
     *out = NULL; if (!p) return 1;
     vka_progsh ps;
@@ -5174,6 +5186,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         // DM_VK_TURF_VS: every task / mesh shader is refused on this device (vka_shader.c refusal), the turf one too; its entry still makes the vertex shader (vka_turf.h)
         if (bad && !(bad & ~(1u << 6 | 1u << 7)) && !V.mesh && !V.memu && vka_mesh_vs_on()) {
             vka_shader *m = vka_prog_refused(mp, 7);
+            if (m && !vka_turf_take(m) && vka_modell_on()) modell_miss(m->key);   // DM_VK_MODELL_VS: a Model mesh shader its table lacks, named once
             if (vka_turf_take(m)) { g_tdg.mkey = m->key; if (VKA_ENV("DM_VK_TURF_DIAG", 0)) { vka_shader *t6 = vka_prog_refused(mp, 6); g_tdg.task = t6 ? t6->key : 0; } sh[7] = m; sh[6] = NULL; bad = 0; turf_take = 1; g_turf.ms++; }
         }
         if (bad) { g_skipped++; SKIP_COUNT(bad); return; }   // a refused or missing shader (logged when it was made; a missing one is not the device's: vka_skipwarn.h)
