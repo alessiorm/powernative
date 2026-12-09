@@ -5084,7 +5084,8 @@ static void tdg_rb_log(void *a) {
 static void tdg_cs(const vka_dstate *d) { memcpy(g_tdg.cs, d->b.ssbo[5], sizeof g_tdg.cs); }   // 60dd0e6e's storage buffers at its dispatch
 static void tdg_draw(const vka_dstate *d, const p_draw *dw) {
     uint64_t f = vka_frame(); g_tdg.due = 0;
-    if (!VKA_ENV("DM_VK_TURF_DIAG", 0) || (g_tdg.logged && f < g_tdg.logged + 300)) return;
+    int every = VKA_ENV("DM_VK_TURF_DIAG", 0); if (every == 1) every = 300;   // DM_VK_TURF_DIAG=<n> (n > 1): every n frames, for a lawn that shows only at times
+    if (!every || (g_tdg.logged && f < g_tdg.logged + (uint64_t)every)) return;
     g_tdg.logged = f; g_tdg.due = 1;
     const vka_range *ms = d->b.ssbo[7]; uint64_t hdr = ms[2].addr, vb = 0, vsz = 0;
     unsigned hb = g_tdg.mkey == VKA_TURF_MESH ? 3u : 2u;   // the vertex shader's binding over the header (cp_s0): 3 in 4c7d6be5's layout, 2 in the lawn's
