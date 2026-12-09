@@ -399,6 +399,12 @@ typedef struct vka_img {
 // Texture level lv as a level of im (a sparse or soft texture's image starts at level im->base): 0 when the image does not hold it
 static inline int vka_img_lv(const vka_img *im, uint32_t *lv) { if (!vksoft_lv(im->base, im->levels - im->lvk, lv)) return 0; *lv += im->lvk; return 1; }   // (a level child's: + lvk)
 // The layers a render target view of level lv can name: a 3D texture's slices at that level (drawn into through 2D / 2D-array views, VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT), else the array layers
+// BC6H / BC7 on Imagination's driver exist only through the pvrplaced shim, as RGBA images (bcdec/pvrplaced): only vkCmdCopyBufferToImage into them is decoded there. A block
+// copy through a buffer (vkCmdCopyImageToBuffer) reads RGBA texels (4x / 8x a block's bytes) into block-sized scratch, and the shim decodes that buffer on the CPU at submit, before the GPU wrote it
+static inline int vka_bc_shim(const vka_img *im) {
+    VkFormat f = im->f.vk;
+    return V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY && (f == VK_FORMAT_BC6H_UFLOAT_BLOCK || f == VK_FORMAT_BC6H_SFLOAT_BLOCK || f == VK_FORMAT_BC7_UNORM_BLOCK || f == VK_FORMAT_BC7_SRGB_BLOCK);
+}
 static inline uint32_t vka_img_slices(const vka_img *im, uint32_t lv) { return im->d.target == NVN_TEXTURE_TARGET_3D ? (im->depth >> lv ? im->depth >> lv : 1) : im->layers; }
 vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb);   // the texture's image, made (and filled from guest memory, or cleared) on first use in cb; NULL = no image
 uint64_t vka_tex_mem(int *n, uint64_t *gpu_written);   // bytes of image memory now: n images, of which gpu_written bytes the GPU wrote (the rest copies pool storage)
