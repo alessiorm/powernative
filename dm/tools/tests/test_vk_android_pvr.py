@@ -56,7 +56,9 @@ OpDecorate %out Location 0
 %c1 = OpFOrdLessThan %bool %flb %f0
 %c2 = OpFUnordEqual %bool %f0 %flb
 %c3 = OpFOrdGreaterThan %bool %flb %f2
-%c12 = OpLogicalOr %bool %c1 %c2
+%c4 = OpIsNan %bool %flb
+%c14 = OpLogicalOr %bool %c1 %c4
+%c12 = OpLogicalOr %bool %c14 %c2
 %c = OpLogicalOr %bool %c12 %c3
 %cs = OpSelect %float %c %a %b
 %x0 = OpFAdd %float %fl %cs
@@ -114,7 +116,7 @@ class PvrLean(unittest.TestCase):
 
     def test_pvr_lean(self):
         m = self.module(LEAN_PS)
-        self.assertEqual(pvr.pvr_lean(m), 7)   # the minimum, max(0, a)'s folded form, the rounding and its flush; b's three compares. a's flush and the look-alike stay
+        self.assertEqual(pvr.pvr_lean(m), 8)   # the minimum, max(0, a)'s folded form, the rounding and its flush; b's three compares and its isnan. a's flush and the look-alike stay
         text = self.valid(m)
         if text:
             sel = {x[2] for x in m.ins if x[0] & 0xffff == spv.OP_SELECT}
@@ -129,7 +131,7 @@ class PvrLean(unittest.TestCase):
 
     def test_rules_one_by_one(self):
         counts = {r: pvr.pvr_lean(self.module(LEAN_PS), {r}) for r in pvr.RULES}
-        self.assertEqual(counts, {'round': 1, 'flush': 1, 'ftzcmp': 3, 'minmax': 2})   # together the 7 of test_pvr_lean
+        self.assertEqual(counts, {'round': 1, 'flush': 1, 'ftzcmp': 4, 'minmax': 2})   # together the 8 of test_pvr_lean
         self.assertEqual(pvr.rules_of('1'), set(pvr.RULES)); self.assertEqual(pvr.rules_of('0'), set()); self.assertEqual(pvr.rules_of('round, minmax'), {'round', 'minmax'})
         self.assertRaises(ValueError, pvr.rules_of, 'rund')
 

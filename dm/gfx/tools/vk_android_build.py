@@ -963,7 +963,8 @@ def _write_library(results, path, layer, old):
 GATHER_BIAS = 8
 
 
-ANSWERS = {'subgroup_size': VK['SUBGROUP_SIZE'], 'ssbo_align': VK['SSBO_ALIGN'], 'gs_passthrough': False, 'shared_max': VK['SHARED_MAX'], 'gather_bias': GATHER_BIAS}
+ANSWERS = {'subgroup_size': VK['SUBGROUP_SIZE'], 'ssbo_align': VK['SSBO_ALIGN'], 'gs_passthrough': False, 'shared_max': VK['SHARED_MAX'], 'gather_bias': GATHER_BIAS,
+           'float_relaxed': {'round', 'flush', 'minmax'} <= PVR_LEAN}   # the PowerVR path in the translator itself (Program.cs QueryHostFloatRelaxed); pvr_lean then finds those rules' selects no more
 # both packers pass only absences validated against the split. Workers inherit the same file.
 absent = set()
 if absent_file := os.environ.get('DMSH_VK_ABSENT_FILE'):

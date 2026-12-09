@@ -12,6 +12,7 @@ from vk_android_spv import (OP_BITCAST, OP_COMPOSITE_EXTRACT, OP_COPY_OBJECT, OP
 # the opcodes pvr_lean reads, and the pure ones its dead-code sweep may drop (no side effect, a result id at [2])
 OP_FNEGATE, OP_IADD, OP_ISUB, OP_LOGICAL_OR, OP_LOGICAL_AND, OP_IEQUAL, OP_ULESS_THAN, OP_FORD_LESS_THAN = 127, 128, 130, 166, 167, 170, 176, 184
 OP_SHIFT_LEFT_LOGICAL, OP_BITWISE_OR, OP_BITWISE_XOR, OP_BITWISE_AND = 196, 197, 198, 199
+OP_IS_NAN = 156
 OP_FCMP_FIRST, OP_FCMP_LAST = 180, 191   # FOrdEqual … FUnordGreaterThanEqual: (op - 180) // 2 is ==, !=, <, >, <=, >=; odd is unordered
 LEAN_PURE = {OP_COMPOSITE_EXTRACT, 80, OP_BITCAST, 126, OP_FNEGATE, OP_IADD, OP_FADD, OP_ISUB, 131, 132, OP_FMUL, 136, *range(164, 201), OP_SELECT, OP_COPY_OBJECT}
 GLSL_FABS = 4
@@ -43,7 +44,7 @@ def pvr_lean(m, rules=RULES):
        compare with 0x7f7fffff) → r, rounded to nearest as before the merge
     2. FPFlushSigned (the arithmetic's .FTZ with a directed mode): |v| < 2^-126 (bits) ? sign(v) : v → v
     3. FlushDenormal (FSET / FSETP .FTZ): |v| < 1.17549435e-38 ? 0 : v stays where its value is used, but a float compare of it with 0 becomes the same compare
-       of v (FTZ_VS_ZERO) and one with a normal nonzero constant reads v: exact, so Mario Kart World's 1 / sum NaN the helper fixed stays fixed
+       of v (FTZ_VS_ZERO), one with a normal nonzero constant and OpIsNan read v: exact, so Mario Kart World's 1 / sum NaN the helper fixed stays fixed
     4. FPMinMax (FMNMX's -0 below +0): (a | b) << 1 == 0 ? a | b (or a & b) : min (max) → min (max); against a constant ±0 the translator folds the OR:
        x << 1 == 0 ? ±0 : min (max)(±0, x) → min (max)
     Rules 1, 2 and 4 replace the select by the value it started from (OpCopyObject, or OpBitcast to the select's type). Then the pure instructions left unused
@@ -118,6 +119,8 @@ def pvr_lean(m, rules=RULES):
         elif c is not None and 0 < c & 0x7fffffff < 0x7f800000 and c & 0x7fffffff >= MINN and ty(x[7 - side]) == ty(v): x[side] = v   # a normal constant: flush(v) and v compare alike
         else: continue
         n += 1
+    for x in m.ins:   # 3: isnan(flush(v)) is isnan(v) (the unordered compares' NaN test)
+        if x[0] & 0xffff == OP_IS_NAN and len(x) == 4 and x[3] in flush: x[3] = flush[x[3]][0]; n += 1
     if not n: return 0
     remap = {x[2]: x[3] for x in m.ins if x[0] & 0xffff == OP_COPY_OBJECT and x[2] in defs and ty(x[3]) == x[1]}   # the copies' users read the value itself
     for k in remap:

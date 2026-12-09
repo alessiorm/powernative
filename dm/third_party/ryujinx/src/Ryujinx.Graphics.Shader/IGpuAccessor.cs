@@ -284,6 +284,17 @@ namespace Ryujinx.Graphics.Shader
         }
 
         /// <summary>
+        /// nxnative PowerVR path (Android, game.tsv shader_pvr_xlate): leave out the Switch-exact float rules written for Metal (directed rounding of FADD / FMUL / FFMA,
+        /// the sign-keeping flush of their .FTZ, FMNMX's -0 below +0): the instructions round to nearest and min / max are the host's, as before December 2026.
+        /// The comparison .FTZ flush (FlushDenormal) stays: it fixed a NaN.
+        /// </summary>
+        /// <returns>True to emit the plain float operations</returns>
+        bool QueryHostFloatRelaxed()
+        {
+            return false;
+        }
+
+        /// <summary>
         /// Queries host about the presence of the FrontFacing built-in variable bug.
         /// </summary>
         /// <returns>True if the bug is present on the host device used, false otherwise</returns>

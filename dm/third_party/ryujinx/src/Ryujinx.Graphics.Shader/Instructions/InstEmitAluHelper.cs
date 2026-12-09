@@ -13,8 +13,16 @@ namespace Ryujinx.Graphics.Shader.Instructions
         // either zero. Where both operands are zeros, the minimum is their bits ORed (-0 if either is) and the maximum their bits ANDed (+0 unless both are -0).
         // The test is on the bits, so a NaN (never a zero) keeps fmin and fmax's own result and fast math, which assumes no signed zeros, cannot fold it away.
         // Each instruction costs an OR, a shift, an integer compare and a select, plus an AND for the maximum; a constant predicate keeps one side.
+        // nxnative PowerVR path: IGpuAccessor.QueryHostFloatRelaxed turns the Metal-exact rules below off (FPMinMax, FPFlushSigned, the directed rounding)
+        private static bool FPRelaxed(EmitterContext context) => context.TranslatorContext.GpuAccessor.QueryHostFloatRelaxed();
+
         public static Operand FPMinMax(EmitterContext context, Operand isMin, Operand a, Operand b)
         {
+            if (FPRelaxed(context))
+            {
+                return context.ConditionalSelect(isMin, context.FPMinimum(a, b), context.FPMaximum(a, b));
+            }
+
             Operand or = context.BitwiseOr(a, b);
             Operand bothZero = context.ICompareEqual(context.ShiftLeft(or, Const(1)), Const(0));
             Operand min = context.ConditionalSelect(bothZero, or, context.FPMinimum(a, b));
@@ -76,7 +84,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         {
             Operand r = context.FPAdd(a, b);
 
-            if (mode == RoundMode.Rn)
+            if (mode == RoundMode.Rn || FPRelaxed(context))
             {
                 return r;
             }
@@ -104,6 +112,11 @@ namespace Ryujinx.Graphics.Shader.Instructions
         // product of the two significands has the sign of the product's error, and it is never a denormal
         public static Operand FPMultiplyRounded(EmitterContext context, RoundMode mode, Operand a, Operand b, Operand scale)
         {
+            if (FPRelaxed(context))
+            {
+                return context.FPMultiply(scale != null ? context.FPMultiply(a, scale) : a, b);   // as the nearest mode's caller does
+            }
+
             Operand scaledA = a, scaledB = b;
 
             if (scale != null)
@@ -131,7 +144,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         {
             Operand r = context.FPFusedMultiplyAdd(a, b, c);
 
-            if (mode == RoundMode.Rn)
+            if (mode == RoundMode.Rn || FPRelaxed(context))
             {
                 return r;
             }
@@ -198,7 +211,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         // before the residual is computed and after the integer correction.
         public static Operand FPFlushSigned(EmitterContext context, Operand value, bool ftz)
         {
-            if (!ftz)
+            if (!ftz || FPRelaxed(context))
             {
                 return value;
             }
