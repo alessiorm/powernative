@@ -64,20 +64,32 @@ float rs_shuffle(float x, uint i) { return x; }
 '''
 t = t.replace('uint _42 = 0u;\n', globs + 'uint _42 = 0u;\n', 1)
 
+# Before the body: the list's count (c0[121], count at +12 of storage cp_s0, as the body reads it). A record past it skips the body (an indirect draw runs up to
+# DM_VK_RASEN_MAX instances; the body itself tests late, ~400 lines in); a count past the limit is not a list (a header the GPU has not written): nothing drawn
+front = '''
+    {
+        int hh = floatBitsToInt(cp_c0_1._m0[121].x);
+        uint cnt = cp_s0_1._m0[(hh + 12 - (hh & (-64))) >> 2];
+        if (cnt > 138240u || uint(gl_InstanceIndex) >= cnt)
+        {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+        }
+    }
+'''
+assert 'floatBitsToInt(cp_c0_1._m0[121].x) + 12;' in t and 'uintBitsToFloat(cp_s0_1._m0[' in t
 main_a = '''
 // gl_VertexIndex: corner 0-2 of the blade's one triangle (0, 1, 2); gl_InstanceIndex: the blade record. Blades past the header's count or the limit: outside the clip volume.
 void main()
-{
-    g_rec = uint(gl_InstanceIndex); g_want = min(uint(gl_VertexIndex), 2u); g_wrote = false;
+{''' + front + '''    g_rec = uint(gl_InstanceIndex); g_want = min(uint(gl_VertexIndex), 2u); g_wrote = false;
     g_lane = g_rec & 31u;
 '''
 main = '''
-// gl_VertexIndex: a corner of 4 triangles a blade as the mesh shader lists them (lane 0 of a pair: (0,1,2) (1,4,2), lane 1: (1,3,4) (3,5,4); lane 0 writes vertices
-// 0, 3, 4 and lane 1 vertices 1, 2, 5); gl_InstanceIndex: the blade record. Blades past the header's count or the limit: all corners outside the clip volume.
-const uint TRI[12] = uint[](0u, 1u, 2u, 1u, 3u, 4u, 1u, 4u, 2u, 3u, 5u, 4u);
+// gl_VertexIndex: one of the blade's 6 vertices (an indexed draw, vka_turf.h VKA_RASEN_IDX: the 4 triangles as the mesh shader lists them, lane 0 of a pair: (0,1,2)
+// (1,4,2), lane 1: (1,3,4) (3,5,4); lane 0 writes vertices 0, 3, 4 and lane 1 vertices 1, 2, 5); gl_InstanceIndex: the blade record. Blades past the header's count or
+// the limit: all corners outside the clip volume.
 void main()
-{
-    uint k = TRI[min(uint(gl_VertexIndex), 11u)];
+{''' + front + '''    uint k = min(uint(gl_VertexIndex), 5u);
     g_rec = uint(gl_InstanceIndex); g_want = k; g_wrote = false;
     g_lane = ((g_rec & 15u) << 1u) | ((k == 1u || k == 2u || k == 5u) ? 1u : 0u);
     for (int i = 0; i < 21; i++) g_o[i] = 0u;

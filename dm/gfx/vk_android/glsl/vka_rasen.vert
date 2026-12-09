@@ -3915,12 +3915,21 @@ void _73()
     _59[_5618] = uint(_5620);
 }
 
-// gl_VertexIndex: a corner of 4 triangles a blade as the mesh shader lists them (lane 0 of a pair: (0,1,2) (1,4,2), lane 1: (1,3,4) (3,5,4); lane 0 writes vertices
-// 0, 3, 4 and lane 1 vertices 1, 2, 5); gl_InstanceIndex: the blade record. Blades past the header's count or the limit: all corners outside the clip volume.
-const uint TRI[12] = uint[](0u, 1u, 2u, 1u, 3u, 4u, 1u, 4u, 2u, 3u, 5u, 4u);
+// gl_VertexIndex: one of the blade's 6 vertices (an indexed draw, vka_turf.h VKA_RASEN_IDX: the 4 triangles as the mesh shader lists them, lane 0 of a pair: (0,1,2)
+// (1,4,2), lane 1: (1,3,4) (3,5,4); lane 0 writes vertices 0, 3, 4 and lane 1 vertices 1, 2, 5); gl_InstanceIndex: the blade record. Blades past the header's count or
+// the limit: all corners outside the clip volume.
 void main()
 {
-    uint k = TRI[min(uint(gl_VertexIndex), 11u)];
+    {
+        int hh = floatBitsToInt(cp_c0_1._m0[121].x);
+        uint cnt = cp_s0_1._m0[(hh + 12 - (hh & (-64))) >> 2];
+        if (cnt > 138240u || uint(gl_InstanceIndex) >= cnt)
+        {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+        }
+    }
+    uint k = min(uint(gl_VertexIndex), 5u);
     g_rec = uint(gl_InstanceIndex); g_want = k; g_wrote = false;
     g_lane = ((g_rec & 15u) << 1u) | ((k == 1u || k == 2u || k == 5u) ? 1u : 0u);
     for (int i = 0; i < 21; i++) g_o[i] = 0u;

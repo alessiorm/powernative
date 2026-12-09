@@ -5971,7 +5971,11 @@ eo_after_tex_masks:;
         VLOG("turf diag: frame %llu draw: DM_VK_TAN_DERIV %d, pixel %016llx variant %u (8/9: derived tangent), depth format %u test %u write %u op %u (game's NVN func %u, %s), stencil test %u, "
              "colour targets %u mask %#x, cull %u, %u instances x %u corners", (unsigned long long)vka_frame(), VKA_ENV("DM_VK_TAN_DERIV", 0), sh[1] ? (unsigned long long)sh[1]->key : 0ull, turf_fsv,
              (unsigned)R.df, (unsigned)DY.dt, (unsigned)DY.dw, (unsigned)DY.dc, (unsigned)d->ds.df, vpc_df ? "EQUAL drawn LEQUAL with depth writes" : "as the game", (unsigned)DY.stt, (unsigned)R.ncolor, (unsigned)d->chmask.mask, (unsigned)DY.cull, turf_n, VKA_TURF_VPB); }
-    if (turf_n) { vk.vkCmdDraw(g_cb, g_turf_vpb, turf_n, 0, g_turf_first); vka_turf_drawn(dw, turf_n); }   // DM_VK_TURF_VS: instance = blade record (firstInstance 0: the shader's record index)
+    if (turf_n && g_turf_idx) {   // the lawn: 12 indices (glsl/mk_rasen.py's 4 triangles) over 6 vertices
+        static vka_span ix; static int ixok;
+        if (!ixok && vka_static(24, 4, &ix)) { static const uint16_t T[12] = {0, 1, 2, 1, 3, 4, 1, 4, 2, 3, 5, 4}; memcpy(ix.ptr, T, sizeof T); ixok = 1; }
+        if (ixok) { ib_bind(ix.buf, ix.off, VK_INDEX_TYPE_UINT16); vk.vkCmdDrawIndexed(g_cb, 12, turf_n, 0, 0, g_turf_first); vka_turf_drawn(dw, turf_n); }
+    } else if (turf_n) { vk.vkCmdDraw(g_cb, g_turf_vpb, turf_n, 0, g_turf_first); vka_turf_drawn(dw, turf_n); }   // DM_VK_TURF_VS: instance = blade record (firstInstance 0: the shader's record index)
     else if (memu_e) {   // through compute: the record's arguments, which the batch's passes wrote (vka_memu_draw.inc)
         VkDeviceSize ro = MB.rec.off + ((VkDeviceSize)memu_e->rec * VKA_MEMU_REC_WORDS + VKA_MEMU_R_DRAW) * 4;
         if (memu_e->indexed) { ib_bind(MB.arena, 0, VK_INDEX_TYPE_UINT32); vk.vkCmdDrawIndexedIndirect(g_cb, MB.rec.buf, ro, 1, 20); }

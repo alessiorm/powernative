@@ -116,16 +116,17 @@ static int vka_turf_cs(uint64_t key) {
 }
 // Records to draw: direct draws 32 a workgroup (the game's own count, rounded up to 32); indirect ones at the limit (the shader drops past the header)
 // shortcut: an indirect draw runs VKA_TURF_MAX instances (cheap early-out each); copy its {count, 1, 1} into a draw record if the log shows indirect turf draws
+static int g_turf_idx;   // DM_VK_RASEN_VS edeefae4: drawn indexed, 12 indices over the blade's 6 vertices (each vertex shaded once, not once a corner)
 static uint32_t g_turf_first;   // firstInstance of the draw being made (Model: the first task workgroup x 32)
 static uint32_t vka_turf_instances(const p_draw *dw, const vka_shader *m) {
-    g_turf_vpb = VKA_TURF_VPB; g_turf_first = 0;
+    g_turf_vpb = VKA_TURF_VPB; g_turf_first = 0; g_turf_idx = 0;
     if (m && vka_modell_idx(m->key) >= 0) {   // DM_VK_MODELL_VS: 32 meshlet slots a task workgroup; 0 = not drawn (indirect)
         if (dw->ind) { g_turf.modell_ind++; return 0; }
         g_turf_vpb = VKA_MODELL_VPB; g_turf_first = dw->first > 0 ? (uint32_t)dw->first * 32u : 0u;
         g_turf.modell++; g_turf.modell_ml += (uint64_t)dw->count * 32u; return (uint32_t)dw->count * 32u;
     }
     if (m && (m->key == VKA_RASEN_MESH || m->key == VKA_RASEN_A_MESH)) {   // DM_VK_RASEN_VS: 16 (edeefae4) / 32 (3fa631a8) blades a workgroup; the cap is live
-        int a = m->key == VKA_RASEN_A_MESH; if (a) g_turf_vpb = 3;
+        int a = m->key == VKA_RASEN_A_MESH; if (a) g_turf_vpb = 3; else g_turf_idx = 1;
         uint32_t cap = (uint32_t)VKA_ENV("DM_VK_RASEN_MAX", 16384); if (cap > VKA_RASEN_LIMIT) cap = VKA_RASEN_LIMIT;
         uint32_t n = dw->ind ? cap : (uint32_t)dw->count * (a ? 32u : 16u); g_turf.rasen++; return n > cap ? cap : n;
     }
