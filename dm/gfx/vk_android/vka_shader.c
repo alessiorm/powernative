@@ -610,9 +610,41 @@ static void quad_shuffle(uint64_t key, int stage, uint32_t **w, size_t *nb) {
     static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("pixel shader %016llx: shuffles within the quad read through quad operations (helper invocations take part; DM_VK_QUAD_SHUFFLE=0: as built)", (unsigned long long)key);
     free(*w); *w = o; *nb = on_ * 4;
 }
+// DM_OOT_VOLFOG_NOCULL=1 (read when a module is made, so set before the start; default 0): Ocarina's volume fog (AglShader volume_fog STEP=0 USE_OCCLUSION_CULLING=1,
+// 9e6b00b0 / bcb82bfa) tests each froxel against the scene depth (three samples of a 2D depth texture, NMax) and writes a hidden one as no fog (media 0, mask 1/255,
+// which STEP 2 9ed48d10 reads as "culled" and zeroes). On the port the fog is all but invisible (bcdec/DUNST-FEHLT-2026-12-09.md): that branch is taken as never
+// hidden, so every froxel gets its fog. Found by content: the one conditional branch whose false block builds the culled mask (1/255, 0, 0, 0); else untouched
+static void volfog_nocull(uint64_t key, uint32_t *w, size_t nb) {
+    if (key != UINT64_C(0x9e6b00b050e30801) && key != UINT64_C(0xbcb82bfa39eaca53)) return;
+    if (!VKA_ENV("DM_OOT_VOLFOG_NOCULL", 0)) return;
+    size_t nw = nb / 4, i;
+    uint32_t bound = nw >= 5 ? w[3] : 0, tru = 0, hit = 0, nhit = 0, blk = 0;
+    if (!bound || bound > (1u << 24)) return;
+    uint8_t *f = calloc(bound, 1);   // bit 1 float type, 2 constant 1/255, 4 constant 0, 8 a culled block
+    if (!f) return;
+    for (i = 5; i < nw && w[i] >> 16; i += w[i] >> 16) {
+        uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
+        if (i + n > nw) break;
+        if (op == 22 && n == 3 && w[i + 2] == 32 && w[i + 1] < bound) f[w[i + 1]] |= 1;
+        if (op == 43 && n == 4 && w[i + 1] < bound && (f[w[i + 1]] & 1) && w[i + 2] < bound) f[w[i + 2]] |= w[i + 3] == 0x3B808081u ? 2 : w[i + 3] == 0 ? 4 : 0;
+        if (op == 41 && n == 3 && !tru) tru = w[i + 2];
+        if (op == 248 && n == 2) blk = w[i + 1];
+        if (op == 80 && n == 7 && blk < bound && w[i + 3] < bound && (f[w[i + 3]] & 2) && w[i + 4] < bound && (f[w[i + 4]] & 4) &&
+            w[i + 5] < bound && (f[w[i + 5]] & 4) && w[i + 6] < bound && (f[w[i + 6]] & 4)) f[blk] |= 8;
+    }
+    for (i = 5; i < nw && w[i] >> 16; i += w[i] >> 16) {
+        uint32_t n = w[i] >> 16;
+        if (i + n > nw) break;
+        if ((w[i] & 0xffff) == 250 && n >= 4 && w[i + 3] < bound && (f[w[i + 3]] & 8) && w[i + 2] < bound && !(f[w[i + 2]] & 8)) { hit = (uint32_t)i; nhit++; }
+    }
+    free(f);
+    if (nhit == 1 && tru) w[hit + 1] = tru;
+    VLOG("volume fog %016llx: %s (DM_OOT_VOLFOG_NOCULL)", (unsigned long long)key, nhit == 1 && tru ? "froxels never culled by the scene depth" : "occlusion branch not found, made as translated");
+}
 // The library's words for a module, made ready for this device: subgroups of one lane where the stage has none (single_lane), quad shuffles of a pixel shader (quad_shuffle),
 // float atomic add sum (fsum_fit), a geometry shader's empty runs filled (gs_fill)
 static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_t *nb) {
+    if (*w && e->stage == DMSH_VK_STAGE_CS) volfog_nocull(key, *w, *nb);
     if (e->stage == DMSH_VK_STAGE_FS && VKA_ENV("DM_VK_PRECISE_DEPTH", DM_GAME_PRECISE_DEPTH)) {   // a pixel shader's arithmetic into FragDepth keeps its rounding (vka_spv_precise_depth, upstream a15d676b: TotK's D16
         size_t count = 0;                                                     // material class met by an equal-depth lighting pass). The profile's precise_depth (TotK on), set before the start
         uint32_t *precise = vka_spv_precise_depth(*w, *nb / sizeof **w, &count);   // (modules already made keep their words)
