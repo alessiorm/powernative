@@ -1819,7 +1819,7 @@ static void copy_t2t(const p_copy_t2t *c) {
                && (s->f.vk == d->f.vk || s->f.kind || d->f.kind || s->f.bw > 1 || !VKA_ENV("DM_VK_COPY_CONVERT", 1))) {
         // two different float / unorm formats convert (NVN's copy does; droidnative 97fce01c: Link's Awakening's R11G11B10F frame into RGBA8 came as raw bits); integer, depth, compressed stay raw
         VkImageCopy r = {ss, {c->sr.xoffset, c->sr.yoffset, s3 ? c->sr.zoffset : 0}, ds, {c->dr.xoffset, c->dr.yoffset, d3 ? c->dr.zoffset : 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, s3 ? (uint32_t)nz : 1}};
-        if (s->f.bw > 1 || s->f.bh > 1) {
+        if ((s->f.bw > 1 || s->f.bh > 1) && !vka_bc_shim(s) && !vka_bc_shim(d)) {   // (shim RGBA images: the texel copy from before dfbe300a3)
             if (!copy_t2t_blocks(s, d, &r)) return;
         } else vk.vkCmdCopyImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
     } else {   // a scaled, mirrored or format-changing copy: a blit (filtered with LINEAR_FILTER), or a draw into a depth format that is no blit destination (vka_t2tpath.h)
