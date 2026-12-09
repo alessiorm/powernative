@@ -26,13 +26,14 @@ MIRROR = {EQ: EQ, NE: NE, LT: GT, GT: LT, LE: GE, GE: LE}   # 0 <cmp> x ⇔ x <M
 
 
 RULES = ('round', 'flush', 'ftzcmp', 'minmax')   # 1 … 4 below; game.tsv shader_pvr_lean 1 is all of them, or a comma list of these names
+OPT_IN = ('ftzvar',)   # not exact, so never part of 1: only by name (bcdec PVR-UEBERSETZER-2026-12-09)
 
 
 def rules_of(value):
     """shader_pvr_lean's value → the set of rules ('0' or empty: none)"""
-    if value == '1': return set(RULES)
     r = {w.strip() for w in value.split(',') if w.strip() not in ('', '0')}
-    if r - set(RULES): raise ValueError(f'shader_pvr_lean: unknown rules {sorted(r - set(RULES))}, known {RULES}')
+    if '1' in r: r = (r - {'1'}) | set(RULES)
+    if r - set(RULES + OPT_IN): raise ValueError(f'shader_pvr_lean: unknown rules {sorted(r - set(RULES + OPT_IN))}, known {RULES + OPT_IN}')
     return r
 
 
@@ -103,13 +104,13 @@ def pvr_lean(m, rules=RULES):
     flush = {}
     for x in m.ins:
         if x[0] & 0xffff != OP_SELECT or len(x) != 6: continue
-        fl = 'ftzcmp' in rules and flushed(x)
+        fl = ('ftzcmp' in rules or 'ftzvar' in rules) and flushed(x)
         if fl: flush[x[2]] = fl; continue
         v = source(x)
         if v is None or ty(v) is None: continue
         x[:] = [4 << 16 | (OP_COPY_OBJECT if ty(v) == x[1] else OP_BITCAST), x[1], x[2], v]
         defs[x[2]] = x; n += 1
-    for x in [x for x in m.ins if OP_FCMP_FIRST <= x[0] & 0xffff <= OP_FCMP_LAST and len(x) == 5 and (x[3] in flush) != (x[4] in flush)]:   # 3
+    for x in [x for x in m.ins if 'ftzcmp' in rules and OP_FCMP_FIRST <= x[0] & 0xffff <= OP_FCMP_LAST and len(x) == 5 and (x[3] in flush) != (x[4] in flush)]:   # 3
         side = 3 if x[3] in flush else 4
         v, fabs, minn = flush[x[side]]
         k, unord, c = divmod((x[0] & 0xffff) - OP_FCMP_FIRST, 2)[0], (x[0] & 0xffff) & 1, cval(x[7 - side])
@@ -120,7 +121,13 @@ def pvr_lean(m, rules=RULES):
         else: continue
         n += 1
     for x in m.ins:   # 3: isnan(flush(v)) is isnan(v) (the unordered compares' NaN test)
-        if x[0] & 0xffff == OP_IS_NAN and len(x) == 4 and x[3] in flush: x[3] = flush[x[3]][0]; n += 1
+        if 'ftzcmp' in rules and x[0] & 0xffff == OP_IS_NAN and len(x) == 4 and x[3] in flush: x[3] = flush[x[3]][0]; n += 1
+    if 'ftzvar' in rules:   # 5 (opt-in, not exact): a compare of a flushed value with another variable reads the value unflushed, as before the merge.
+        for x in m.ins:      # Differs only where a denormal meets ±0 or another denormal (FSET.FTZ.EQ a, b: true before, false now when a = 1e-40, b = 0)
+            if OP_FCMP_FIRST <= x[0] & 0xffff <= OP_FCMP_LAST and len(x) == 5 and (x[3] in flush or x[4] in flush):
+                for i in (3, 4):
+                    if x[i] in flush: x[i] = flush[x[i]][0]
+                n += 1
     if not n: return 0
     remap = {x[2]: x[3] for x in m.ins if x[0] & 0xffff == OP_COPY_OBJECT and x[2] in defs and ty(x[3]) == x[1]}   # the copies' users read the value itself
     for k in remap:

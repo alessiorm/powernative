@@ -135,6 +135,17 @@ class PvrLean(unittest.TestCase):
         self.assertEqual(pvr.rules_of('1'), set(pvr.RULES)); self.assertEqual(pvr.rules_of('0'), set()); self.assertEqual(pvr.rules_of('round, minmax'), {'round', 'minmax'})
         self.assertRaises(ValueError, pvr.rules_of, 'rund')
 
+    def test_ftzvar_opt_in(self):
+        """flush(a) > flush(b)-style compares of two variables: untouched by 1 (exact rules only), both operands unflushed with ftzvar"""
+        text = LEAN_PS.replace('%c3 = OpFOrdGreaterThan %bool %flb %f2', '%c3 = OpFOrdGreaterThan %bool %flb %fl')
+        self.assertEqual(pvr.rules_of('1'), set(pvr.RULES)); self.assertEqual(pvr.rules_of('1,ftzvar'), set(pvr.RULES) | {'ftzvar'})
+        m = self.module(text); pvr.pvr_lean(m, pvr.rules_of('1'))
+        sel = {x[2] for x in m.ins if x[0] & 0xffff == spv.OP_SELECT}
+        self.assertTrue([x for x in m.ins if x[0] & 0xffff == 186 and sel & set(x[3:])])   # the variable compare still reads the flushes
+        m = self.module(text); pvr.pvr_lean(m, pvr.rules_of('1,ftzvar')); self.valid(m)
+        sel = {x[2] for x in m.ins if x[0] & 0xffff == spv.OP_SELECT}
+        self.assertFalse([x for x in m.ins if 180 <= x[0] & 0xffff <= 191 and sel & set(x[3:])])
+
     def test_ftz_vs_zero_exact(self):
         """FTZ_VS_ZERO against flush itself, on zeros, denormals, normals, infinities and NaN of both signs"""
         import math, struct
