@@ -5070,7 +5070,7 @@ static void rd_run(const vka_dstate *d) {
 //     binding 3 (cp_s0) as walked, the mesh slots 0, 1 and 3, the indirect arguments' address, and which storage slot of 60dd0e6e's last dispatch holds that header;
 // (2) after its submission: the 16 header bytes and 3 indirect words as the GPU sees them at this draw (the pass is ended there for the copy, in that frame only);
 // (3) at the draw command: DM_VK_TAN_DERIV, the pixel variant, the depth state as set (format, test, write, op; the game's func), colour targets, cull, instances
-static struct { uint64_t logged; vka_range cs[16]; int due; uint64_t hdr[4], task, mkey; unsigned hi, nx; } g_tdg;
+static struct { uint64_t logged; vka_range cs[16]; int due; uint64_t hdr[4], task, mkey; unsigned hi, nx; uint64_t f85_out, cs_ind; int32_t cs_g[3]; } g_tdg;
 // DM_VK_TURF_DIAG: every buffer fill, buffer copy or inline update (vka_exec.c) that writes a turf header a turf draw read (the last four), or copies out of
 // 60dd0e6e's lists (its storage slots 2 / 3): the step between the game's turf compute and its draw (bcdec/GRAS-DIAGNOSE-2026-12-09.md); 32 lines a run
 void vka_turf_xfer_note(char kind, uint64_t src, uint64_t dst, uint64_t n) {
@@ -5085,14 +5085,17 @@ void vka_turf_xfer_note(char kind, uint64_t src, uint64_t dst, uint64_t n) {
          hit >= 0 ? ", writes a turf header" : "", from >= 0 ? ", reads 60dd0e6e's list" : "", hit >= 0 ? (unsigned long long)g_tdg.hdr[hit] : 0ull,
          (unsigned long long)g_tdg.cs[2].addr, (unsigned long long)g_tdg.cs[3].addr);
 }
-typedef struct { uint64_t frame; const uint32_t *p; } tdg_rb;
+typedef struct { uint64_t frame; const uint32_t *p; uint64_t ind; int32_t g[3]; } tdg_rb;
 static void tdg_rb_log(void *a) {
     tdg_rb *q = a; const uint32_t *w = q->p;
     VLOG("turf diag: frame %llu read on the GPU at the draw: header %08x %08x %08x %08x (blade count %u), indirect arguments %u %u %u%s; 60dd0e6e's lists: slot 2 (3fa631a8, 32 a group) groups %u count %u, slot 3 (edeefae4, 16 a group) groups %u count %u (ffffffff: not read)", (unsigned long long)q->frame,
          w[0], w[1], w[2], w[3], w[3], w[4], w[5], w[6], w[7] ? " (header or arguments not in placed guest RAM: ffffffff = not read)" : "", w[8], w[11], w[12], w[15]);
+    VLOG("turf diag: frame %llu one step up: f85fe649's tiles (60dd0e6e's input) groups %u count %u; 60dd0e6e dispatched %s %d %d %d, indirect groups %u %u %u (ffffffff: not read; "
+         "tiles 0 = f85fe649 culls all, tiles > 0 and lists 0 = 60dd0e6e culls all)", (unsigned long long)q->frame, w[16], w[19], q->ind ? "indirect" : "direct", q->g[0], q->g[1], q->g[2], w[20], w[21], w[22]);
     free(q);
 }
-static void tdg_cs(const vka_dstate *d) { memcpy(g_tdg.cs, d->b.ssbo[5], sizeof g_tdg.cs); }   // 60dd0e6e's storage buffers at its dispatch
+static void tdg_cs(const vka_dstate *d, const p_dispatch *dp) { memcpy(g_tdg.cs, d->b.ssbo[5], sizeof g_tdg.cs); g_tdg.cs_ind = dp->ind; g_tdg.cs_g[0] = dp->x; g_tdg.cs_g[1] = dp->y; g_tdg.cs_g[2] = dp->z; }   // 60dd0e6e's storage buffers and groups at its dispatch
+static void tdg_cs0(const vka_dstate *d) { g_tdg.f85_out = d->b.ssbo[5][4].addr; }   // f85fe649's tile list (its slot 4, binding 6: groups at +0, count at +12), 60dd0e6e's input
 static void tdg_draw(const vka_dstate *d, const p_draw *dw) {
     uint64_t f = vka_frame(); g_tdg.due = 0;
     int every = VKA_ENV("DM_VK_TURF_DIAG", 0); if (every == 1) every = 300;   // DM_VK_TURF_DIAG=<n> (n > 1): every n frames, for a lawn that shows only at times
@@ -5108,8 +5111,8 @@ static void tdg_draw(const vka_dstate *d, const p_draw *dw) {
          vb && hdr >= vb && hdr + 16 <= vb + vsz ? "covers" : "does NOT cover", (unsigned long long)ms[0].addr, (unsigned long long)ms[1].addr, (unsigned long long)ms[3].addr,
          (unsigned long long)dw->ind, cov, (unsigned long long)g_tdg.cs[0].addr, (unsigned long long)g_tdg.cs[1].addr, (unsigned long long)g_tdg.cs[2].addr, (unsigned long long)g_tdg.cs[3].addr,
          (unsigned long long)g_tdg.task, (unsigned long long)d->b.ssbo[6][0].addr, (unsigned long long)d->b.ssbo[6][1].addr, (unsigned long long)d->b.ssbo[6][2].addr, (unsigned long long)d->b.ssbo[6][3].addr);
-    vka_span sp; if (!vka_scratch(64, 4, &sp)) return;
-    uint32_t *p = (uint32_t *)sp.ptr; for (int i = 0; i < 16; i++) p[i] = ~0u;
+    vka_span sp; if (!vka_scratch(128, 4, &sp)) return;
+    uint32_t *p = (uint32_t *)sp.ptr; for (int i = 0; i < 32; i++) p[i] = ~0u;
     VkBuffer b; VkDeviceSize o; int miss = 0;
     if (R.on) vka_rp_end();   // (a copy only outside a pass; the draw opens it again)
     vka_barrier(g_cb);
@@ -5119,10 +5122,13 @@ static void tdg_draw(const vka_dstate *d, const p_draw *dw) {
         uint64_t a = g_tdg.cs[2 + l].addr;
         if (a && vka_addr(a, 16, &b, &o, NULL) && !(o & 3)) { VkBufferCopy c = {o, sp.off + 32 + 16 * (VkDeviceSize)l, 16}; vk.vkCmdCopyBuffer(g_cb, b, sp.buf, 1, &c); }
     }
+    // one step up: f85fe649's tile list (60dd0e6e's input) and 60dd0e6e's indirect group counts, as they stand at this draw (lawn only at times: which stage is empty)
+    if (g_tdg.f85_out && vka_addr(g_tdg.f85_out, 16, &b, &o, NULL) && !(o & 3)) { VkBufferCopy c = {o, sp.off + 64, 16}; vk.vkCmdCopyBuffer(g_cb, b, sp.buf, 1, &c); }
+    if (g_tdg.cs_ind && vka_addr(g_tdg.cs_ind, 12, &b, &o, NULL) && !(o & 3)) { VkBufferCopy c = {o, sp.off + 80, 12}; vk.vkCmdCopyBuffer(g_cb, b, sp.buf, 1, &c); }
     p[7] = (uint32_t)miss;
     vka_barrier(g_cb);
     tdg_rb *q = malloc(sizeof *q); if (!q) return;
-    q->frame = f; q->p = p; vka_after(vka_fence_last() + 1, tdg_rb_log, q);   // (the submission's end makes the copy visible to the host, as DM_VK_IND_PEEK)
+    q->frame = f; q->p = p; q->ind = g_tdg.cs_ind; memcpy(q->g, g_tdg.cs_g, sizeof q->g); vka_after(vka_fence_last() + 1, tdg_rb_log, q);   // (the submission's end makes the copy visible to the host, as DM_VK_IND_PEEK)
 }
 static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, const p_draw_idx *di) {
     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
@@ -6721,7 +6727,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (bad) { g_skipped++; SKIP_COUNT(bad); return; }   // (a missing compute shader: logged once per key by vka_shader.c miss_compute; resolved again when the layer grows)
     if (!sh[5]) SKIP("dispatch with no compute shader bound: skipped");
     int turf_cs = vka_turf_cs(sh[5]->key);   // DM_VK_TURF_VS: a turf compute seen (recorded: below)
-    if (turf_cs == 1) tdg_cs(d);   // DM_VK_TURF_DIAG: 60dd0e6e's storage buffers
+    if (turf_cs == 1) tdg_cs(d, dp); else if (turf_cs == 0) tdg_cs0(d);   // DM_VK_TURF_DIAG: 60dd0e6e's storage buffers and groups, f85fe649's tile list
     // DM_VK_SKIP_NDVE: off by default on the PowerVR, where the movie network runs through DM_VK_CS_SKIP and movie_blit (49dff010 and 4f41ccf2 are in the NDVE list)
     if (VKA_ENV("DM_VK_SKIP_NDVE", V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY) && vka_is_ndve_key(sh[5]->key)) {
         if (vka_nan_on()) vka_tex_watch_dispatch(sh[5]->key);
