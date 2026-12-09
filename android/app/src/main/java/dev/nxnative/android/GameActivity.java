@@ -869,6 +869,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             } else if (ini.delete()) pvrNotes.add("powervr.ini: removed (no powervr-" + id + ".ini)");
         } catch (IOException | RuntimeException e) {
             pvrNotes.add("[RED] powervr.ini: " + e);
+            if (ini.delete()) pvrNotes.add("powervr.ini: removed, so no other game's hints apply");
         }
     }
 

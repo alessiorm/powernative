@@ -2030,7 +2030,7 @@ static int vrsd_init(void) {
 static void vrsd_img_free(void *q) { VkImage *a = q; vk.vkDestroyImageView(V.dev, (VkImageView)(uintptr_t)a[1], NULL); vk.vkDestroyImage(V.dev, a[0], NULL); vk.vkFreeMemory(V.dev, (VkDeviceMemory)(uintptr_t)a[2], NULL); free(q); }
 static int vrsd_img(uint32_t tw, uint32_t th) {   // the rate image, tw x th texels (made again when the depth's size changes; the old one freed after its last use)
     if (g_vd.img && g_vd.tw == tw && g_vd.th == th) return 1;
-    if (g_vd.img) { VkImage *a = malloc(3 * sizeof *a); if (a) { a[0] = g_vd.img; a[1] = (VkImage)(uintptr_t)g_vd.v; a[2] = (VkImage)(uintptr_t)g_vd.mem; vka_after(vka_fence_last(), vrsd_img_free, a); } }
+    if (g_vd.img) { VkImage *a = malloc(3 * sizeof *a); if (a) { a[0] = g_vd.img; a[1] = (VkImage)(uintptr_t)g_vd.v; a[2] = (VkImage)(uintptr_t)g_vd.mem; vka_after(vka_fence_last() + 1, vrsd_img_free, a); } }
     g_vd.img = VK_NULL_HANDLE; g_vd.v = VK_NULL_HANDLE; g_vd.mem = VK_NULL_HANDLE; g_vd.tw = g_vd.th = 0; g_vd.valid = 0;
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R8_UINT, .extent = {tw, th, 1}, .mipLevels = 1, .arrayLayers = 1,
                             .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR};
