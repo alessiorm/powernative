@@ -1,18 +1,21 @@
 #version 450
-// DM_VK_FERN_CACHE (vka_fern.h): the far layer. Mode 1: every candidate puts its key (view distance bits, low bit 0 = drawn this frame, 1 = carried over) into the
-// key image (atomicMin: the nearest wins, at equal distance this frame's); mode 2: the winners write colour (a = age in frames) and distance; mode 3: counts.
-// Candidates of a pixel g: the scene's own pixel when it lies beyond D (this frame's slice, the edge band, models never sliced), and the old layer's sample at g
-// carried to this frame's camera by its world position (rotation and parallax per pixel). Mode 3 also leaves this frame's own view distance in the key image (0: sky)
-// for the put pass (it may not sample the depth it writes).
+// DM_VK_FERN_CACHE (vka_fern.h): the far layer, two dispatches a frame and no transfer clears. Mode 1: the new layer's pixel g is emptied, then every candidate puts its
+// key (view distance bits, low bit 0 = drawn this frame, 1 = carried over) into this frame's key image (atomicMin: the nearest wins, at equal distance this frame's);
+// mode 2: the winners write colour (a = age in frames) and distance, pixel g of the next frame's key image is reset, and the old layer's depth at g (read only by g, and
+// no longer needed) takes this frame's own view distance (0: sky) for the put pass (it may not sample the depth it writes). Mode 3 (every 32nd frame, or with
+// DM_VK_FERN_CACHE_HOLES): counts the gaps.
+// Candidates of a pixel g: the scene's own pixel when it lies beyond the band's start (this frame's slice, the edge band, models never sliced), and the old layer's sample
+// at g carried to this frame's camera by its world position (rotation and parallax per pixel).
 #extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D scol;
 layout(binding = 1) uniform sampler2D sdep;
 layout(binding = 2, rgba16f) uniform readonly image2D ocol;
-layout(binding = 3, r32f) uniform readonly image2D odep;
+layout(binding = 3, r32f) uniform image2D odep;
 layout(binding = 4, rgba16f) uniform image2D ncol;
 layout(binding = 5, r32f) uniform image2D ndep;
 layout(binding = 6, r32ui) uniform uimage2D key;
+layout(binding = 9, r32ui) uniform writeonly uimage2D key_next;
 #include "vka_fern.glsl"
 layout(std430, binding = 8) buffer Cnt { uint c[4]; } cnt;   // fresh, carried, holes filled by the put pass (>= 5 of 8 neighbours), hole edges (1..4)
 layout(push_constant) uniform M { int mode; } m;
@@ -22,8 +25,6 @@ void main() {
     ivec2 g = ivec2(gl_GlobalInvocationID.xy);
     if (g.x >= int(wh.x) || g.y >= int(wh.y)) return;
     if (m.mode == 3) {
-        float sd = texelFetch(sdep, g, 0).r;
-        imageStore(key, g, uvec4(sd > 0.0 && sd < 0.99999 ? floatBitsToUint(view_z(sd, p.c)) : 0u));
         if (imageLoad(ndep, g).r > 0.0) return;
         int k = 0;
         for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
@@ -33,9 +34,13 @@ void main() {
         if (k >= 5) atomicAdd(cnt.c[2], 1u); else if (k > 0) atomicAdd(cnt.c[3], 1u);
         return;
     }
+    if (m.mode == 1) imageStore(ndep, g, vec4(0.0));
     bool wr = m.mode == 2;
     // this frame's pixel beyond D
     float d = texelFetch(sdep, g, 0).r;
+    float oz = p.a.z > 0.5 ? imageLoad(odep, g).r : 0.0;
+    vec4 oc = oz > 0.0 ? imageLoad(ocol, g) : vec4(0.0);
+    if (wr) { imageStore(key_next, g, uvec4(0xffffffffu)); imageStore(odep, g, vec4(d > 0.0 && d < 0.99999 ? view_z(d, p.c) : 0.0)); }
     if (d > 0.0 && d < 0.99999) {
         float z = view_z(d, p.c);
         if (z > p.b.y) {
@@ -45,10 +50,7 @@ void main() {
         }
     }
     // the old layer's sample, carried over
-    if (p.a.z < 0.5) return;
-    float oz = imageLoad(odep, g).r;
     if (!(oz > 0.0)) return;
-    vec4 oc = imageLoad(ocol, g);
     if (oc.a + 1.0 > p.a.y) return;   // too old: its slice should have drawn it twice
     vec3 v = view_of(world_of(vec2(g), oz, p.o, wh), p.c);
     if (!(v.z > p.b.y)) return;       // now nearer than the band: the model is drawn every frame

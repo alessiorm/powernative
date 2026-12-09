@@ -1,8 +1,8 @@
 // DM_VK_FERN_CACHE=1 (live, default 0; Ocarina of Time only): the far cache (bcdec/FERN-CACHE-2026-12-09.md). calcView (oot_cull.c, oot_fern.h) lets a model wholly beyond
 // DM_VK_FERN_CACHE_DIST (220 m) draw only in its slice (1 of S a frame), in the edge band or in a full frame; this keeps what was drawn from D - DM_VK_FERN_CACHE_BAND
 // (40 m) on (the soft band: models there are drawn every frame, so the cached land meets them without a seam):
-// at the scene pass's first blended draw after its EQUAL draws (the material pass done, the translucent part next; vka_draw.c draw_body) the pass ends and
-//   1. a compute (glsl/vka_fern.comp, modes 1/2) merges this frame's pixels beyond D with the old layer's samples carried to this frame's camera by their world position
+// where the scene pass ends after its EQUAL draws (the material pass done; the Xlu block's first pass goes to other targets: no split of our own, see vka_fern_pre)
+//   1. a compute (glsl/vka_fern.comp, two dispatches, no transfer clears) merges this frame's pixels beyond D with the old layer's samples carried to this frame's camera by their world position
 //      (atomicMin on the view distance: the nearest wins, at equal distance this frame's), age +1 a frame, older than 2 x S dropped; mode 3 counts gaps;
 //   2. one triangle (vka_fern_put.frag) puts the layer into the scene's colour and depth (LESS: what is nearer stays; a gap takes the farthest of >= 5 of 8 neighbours);
 // then the pass goes on: the translucent draws, the fogs, bloom and the tone map see the whole far land. Full frames (calcView slices nothing for ~0.1 s): the camera
@@ -14,35 +14,36 @@
 // ("far cache auto: ..."). The layer has the scene's own size: no scaling of its own, DRS on or off alike.
 // Edge look, both in the put pass (no pass of their own), default off: DM_VK_FERN_KANTE_DUNST=<0..0.6> haze in the band (DM_VK_NEBEL's look, needs the depth fog's light
 // average: DM_VK_NEBEL or DM_VK_DEPTH_FOG_DAY, else no haze), DM_VK_FERN_KANTE_FLIMMERN=<pixels> heat shimmer in the band (slow, world-anchored noise).
-// Layer: two RGBA16F + R32F pairs (ping-pong) and an R32UI key image at the scene's size, ~14.5 MB at 960x540. Log every 600 frames (DM_VK_FERN_CACHE_LOG=1): "far cache: ...".
+// Layer: two RGBA16F + R32F pairs (ping-pong) and two R32UI key images at the scene's size, ~16.6 MB at 960x540. Log every 600 frames (DM_VK_FERN_CACHE_LOG=1): "far cache: ...".
 // Included by vka_draw.c after vka_impostor.h (pano_cam, g_dfog_planes).
 #pragma once
 #include "vka_fern_spv.h"
 #include "../../host/android/oot_fern.h"
 static struct {
     int tried, ok; VkSampler smp; VkPipeline cpipe, gpipe; VkPipelineLayout clay, glay; VkDescriptorSetLayout cdsl, gdsl;
-    VkImage img[5]; VkDeviceMemory mem[5]; VkImageView view[5]; uint32_t w, h; int cur, valid;   // img: col0, dep0, col1, dep1, key
+    VkImage img[6]; VkDeviceMemory mem[6]; VkImageView view[6]; uint32_t w, h; int cur, kcur, valid;   // img: col0, dep0, col1, dep1, key0, key1 (this frame's / the next's)
     VkBuffer cbuf; VkDeviceMemory cmem; uint32_t *cnt;   // counters, 4 slots of 4 (one a frame, read three frames later)
-    pano_cam cam; uint64_t cam_ns; uint64_t eq_frame, done_frame;
+    pano_cam cam; uint64_t cam_ns; uint64_t eq_frame, done_frame; vka_img *sc_c, *sc_d; uint32_t sc_lv; uint8_t holes_slot[4];
+    uint64_t n_natural, n_split, n_late;   // where the layer went in: at the scene pass's own end, by ending it before a translucent draw; EQUAL draws after it
     uint64_t frames, full_jump, full_turn, full_holes, nocam, sum_fresh, sum_carried, sum_fill, sum_edge; uint32_t s_now;
     int lvl; uint64_t auto_ns, auto_fr; double gsum, step_sum, dt_sum; uint32_t gn;   // the automatic S: level in 4 / 8 / 16, last step, the second's GPU times and camera path
 } g_fern;
 static int vka_fern_on(void) { return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_FERN_CACHE", 0) == 1; }
 static void fern_free(void *q) {
     uintptr_t *a = q;
-    for (int i = 0; i < 5; i++) { vk.vkDestroyImageView(V.dev, (VkImageView)a[3 * i + 1], NULL); vk.vkDestroyImage(V.dev, (VkImage)a[3 * i], NULL); vk.vkFreeMemory(V.dev, (VkDeviceMemory)a[3 * i + 2], NULL); }
+    for (int i = 0; i < 6; i++) { vk.vkDestroyImageView(V.dev, (VkImageView)a[3 * i + 1], NULL); vk.vkDestroyImage(V.dev, (VkImage)a[3 * i], NULL); vk.vkFreeMemory(V.dev, (VkDeviceMemory)a[3 * i + 2], NULL); }
     free(q);
 }
 static int fern_images(uint32_t w, uint32_t h) {   // (again when the scene's size changes; the old ones go after the last submission)
     if (g_fern.img[0] && g_fern.w == w && g_fern.h == h) return 1;
     if (g_fern.img[0]) {
-        uintptr_t *a = malloc(15 * sizeof *a);
-        if (a) { for (int i = 0; i < 5; i++) { a[3 * i] = (uintptr_t)g_fern.img[i]; a[3 * i + 1] = (uintptr_t)g_fern.view[i]; a[3 * i + 2] = (uintptr_t)g_fern.mem[i]; } vka_after(vka_fence_last() + 1, fern_free, a); }
+        uintptr_t *a = malloc(18 * sizeof *a);
+        if (a) { for (int i = 0; i < 6; i++) { a[3 * i] = (uintptr_t)g_fern.img[i]; a[3 * i + 1] = (uintptr_t)g_fern.view[i]; a[3 * i + 2] = (uintptr_t)g_fern.mem[i]; } vka_after(vka_fence_last() + 1, fern_free, a); }
         memset(g_fern.img, 0, sizeof g_fern.img); memset(g_fern.view, 0, sizeof g_fern.view); memset(g_fern.mem, 0, sizeof g_fern.mem);
     }
-    static const VkFormat fm[5] = {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32_UINT};
+    static const VkFormat fm[6] = {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32_UINT, VK_FORMAT_R32_UINT};
     VkResult r = VK_SUCCESS;
-    for (int i = 0; i < 5 && !r; i++) {
+    for (int i = 0; i < 6 && !r; i++) {
         VkImageCreateInfo ici = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = fm[i], .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
                                  .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
         r = vk.vkCreateImage(V.dev, &ici, NULL, &g_fern.img[i]);
@@ -60,30 +61,30 @@ static int fern_images(uint32_t w, uint32_t h) {   // (again when the scene's si
     }
     if (r) { VRED("far cache: layer %ux%u not made (%d): off", w, h, r); return 0; }
     g_fern.w = w; g_fern.h = h; g_fern.valid = 0;
-    VkClearColorValue z = {{0}};
+    VkClearColorValue z = {{0}}, ones = {.uint32 = {0xffffffffu, 0, 0, 0}};   // (only here: later the dispatches keep the layer and the keys clean themselves)
     VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 6; i++) {
         vka_img_barrier(g_cb, g_fern.img[i], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
-        vk.vkCmdClearColorImage(g_cb, g_fern.img[i], VK_IMAGE_LAYOUT_GENERAL, &z, 1, &rg);
+        vk.vkCmdClearColorImage(g_cb, g_fern.img[i], VK_IMAGE_LAYOUT_GENERAL, i < 4 ? &z : &ones, 1, &rg);
     }
-    vka_img_barrier(g_cb, g_fern.img[4], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
-    VLOG("far cache: layer %ux%u (two RGBA16F + R32F, one R32UI)", w, h);
+    vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    VLOG("far cache: layer %ux%u (two RGBA16F + R32F, two R32UI)", w, h);
     return 1;
 }
 static int fern_init(void) {
     if (g_fern.tried) return g_fern.ok;
     g_fern.tried = 1;
     if (!V.push_desc) { VRED("far cache: push descriptors not supported: off"); return 0; }
-    VkDescriptorSetLayoutBinding cb[9] = {
+    VkDescriptorSetLayoutBinding cb[10] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}, {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
         {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}, {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
         {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}, {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
         {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}, {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
-        {8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+        {8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}, {9, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
     VkDescriptorSetLayoutBinding gb[5] = {{4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL}, {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-                                          {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL}, {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
+                                          {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL}, {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
                                           {9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL}};
-    VkDescriptorSetLayoutCreateInfo cl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 9, .pBindings = cb};
+    VkDescriptorSetLayoutCreateInfo cl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 10, .pBindings = cb};
     VkDescriptorSetLayoutCreateInfo gl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 5, .pBindings = gb};
     VkPushConstantRange pc = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 4};
     VkShaderModuleCreateInfo mc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_fern_comp_spv, .pCode = vka_fern_comp_spv};
@@ -200,9 +201,12 @@ static void fern_run(vka_img *src, uint32_t clv, vka_img *d) {
     if (fr >= 3) {
         g_fern.sum_fresh += rd[0]; g_fern.sum_carried += rd[1]; g_fern.sum_fill += rd[2]; g_fern.sum_edge += rd[3];
         float hp = fern_env("DM_VK_FERN_CACHE_HOLES", 0.0, 0.0, 1000.0);
-        if (hp > 0 && rd[3] > hp / 1000.0f * w * h) { g_fern.full_holes++; atomic_store_explicit(&oot_fern_full_until_ns, now + 100000000ull, memory_order_relaxed); }
+        if (hp > 0 && g_fern.holes_slot[(fr + 1) & 3] && rd[3] > hp / 1000.0f * w * h) { g_fern.full_holes++; atomic_store_explicit(&oot_fern_full_until_ns, now + 100000000ull, memory_order_relaxed); }
     }
+    memset(rd, 0, 16);   // (host-coherent; this slot is the next frame's: no transfer fill on the GPU)
     uint32_t slot = (uint32_t)(fr & 3);
+    int holes = (fr & 31) == 0 || fern_env("DM_VK_FERN_CACHE_HOLES", 0.0, 0.0, 1000.0) > 0;   // the gap count: a third dispatch, only when needed
+    g_fern.holes_slot[slot] = (uint8_t)holes;
     // parameters
     vka_span pb_;
     if (!vka_scratch(192, V.sb_align ? V.sb_align : 16, &pb_)) return;
@@ -219,37 +223,31 @@ static void fern_run(vka_img *src, uint32_t clv, vka_img *d) {
     if (!cv || !dv) return;
     vka_disp_settle(g_cb);
     int o = g_fern.cur, nw = o ^ 1;   // old pair o, new pair nw
-    VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    int kc = g_fern.kcur;   // this frame's key image 4 + kc (reset by the frame before), the next one's 4 + (kc ^ 1)
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-                      VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-    VkClearColorValue zero = {{0}}, ones = {.uint32 = {0xffffffffu, 0, 0, 0}};
-    vk.vkCmdClearColorImage(g_cb, g_fern.img[2 * nw], VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &rg);
-    vk.vkCmdClearColorImage(g_cb, g_fern.img[2 * nw + 1], VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &rg);
-    vk.vkCmdClearColorImage(g_cb, g_fern.img[4], VK_IMAGE_LAYOUT_GENERAL, &ones, 1, &rg);
-    vk.vkCmdFillBuffer(g_cb, g_fern.cbuf, 16 * slot, 16, 0);
-    vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-    VkDescriptorImageInfo ii[7] = {{g_fern.smp, cv, VK_IMAGE_LAYOUT_GENERAL}, {g_fern.smp, dv, VK_IMAGE_LAYOUT_GENERAL},
+                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    VkDescriptorImageInfo ii[8] = {{g_fern.smp, cv, VK_IMAGE_LAYOUT_GENERAL}, {g_fern.smp, dv, VK_IMAGE_LAYOUT_GENERAL},
                                    {VK_NULL_HANDLE, g_fern.view[2 * o], VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, g_fern.view[2 * o + 1], VK_IMAGE_LAYOUT_GENERAL},
                                    {VK_NULL_HANDLE, g_fern.view[2 * nw], VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, g_fern.view[2 * nw + 1], VK_IMAGE_LAYOUT_GENERAL},
-                                   {VK_NULL_HANDLE, g_fern.view[4], VK_IMAGE_LAYOUT_GENERAL}};
+                                   {VK_NULL_HANDLE, g_fern.view[4 + kc], VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, g_fern.view[4 + (kc ^ 1)], VK_IMAGE_LAYOUT_GENERAL}};
     VkDescriptorBufferInfo bp = {pb_.buf, pb_.off, 176}, bc = {g_fern.cbuf, 16 * slot, 16};
-    VkWriteDescriptorSet wr[9];
-    for (int i = 0; i < 9; i++) {
+    VkWriteDescriptorSet wr[10];
+    for (int i = 0; i < 10; i++) {
         wr[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = (uint32_t)i, .descriptorCount = 1,
-                                       .descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : i < 7 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
-        if (i < 7) wr[i].pImageInfo = &ii[i]; else wr[i].pBufferInfo = i == 7 ? &bp : &bc;
+                                       .descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : i < 7 || i == 9 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+        if (i < 7) wr[i].pImageInfo = &ii[i]; else if (i == 9) wr[i].pImageInfo = &ii[7]; else wr[i].pBufferInfo = i == 7 ? &bp : &bc;
     }
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_fern.cpipe);
-    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_fern.clay, 0, 9, wr);
-    for (int mode = 1; mode <= 3; mode++) {
+    vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_fern.clay, 0, 10, wr);
+    for (int mode = 1; mode <= (holes ? 3 : 2); mode++) {
         vk.vkCmdPushConstants(g_cb, g_fern.clay, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &mode);
         vk.vkCmdDispatch(g_cb, (w + 7) / 8, (h + 7) / 8, 1);
         vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     }
     // the layer into the scene
     VkDescriptorImageInfo av = {g_fern.smp, g_dfog_avgv ? g_dfog_avgv : cv, VK_IMAGE_LAYOUT_GENERAL};   // (no average: any sampled view, the shader does not read it)
-    VkWriteDescriptorSet gw[5] = {wr[4], wr[5], wr[6], wr[7], {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 9, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &av}};
+    VkWriteDescriptorSet gw[5] = {wr[4], wr[5], wr[3], wr[7], {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 9, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &av}};
     VkRect2D area = {{0, 0}, {w, h}}; VkViewport v = {0, 0, (float)w, (float)h, 0.0f, 1.0f};
     VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = cv, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingAttachmentInfo da = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = dv, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
@@ -271,32 +269,49 @@ static void fern_run(vka_img *src, uint32_t clv, vka_img *d) {
     d->sampled_read = 1; if (d->par) d->par->sampled_read = 1;
     vka_dc_note_read(d, VK_IMAGE_ASPECT_DEPTH_BIT);
     // this frame's camera for the next; the slice and the heartbeat for calcView
-    g_fern.cam = cam; g_fern.cam_ns = now; g_fern.cur = nw; g_fern.valid = 1;
+    g_fern.cam = cam; g_fern.cam_ns = now; g_fern.cur = nw; g_fern.kcur = kc ^ 1; g_fern.valid = 1;
     float asp = (float)w / (float)h; uint32_t ab; memcpy(&ab, &asp, 4);
     atomic_store_explicit(&oot_fern_aspect_bits, ab, memory_order_relaxed);
     atomic_store_explicit(&oot_fern_s, g_fern.s_now, memory_order_relaxed);
     atomic_fetch_add_explicit(&oot_fern_frame, 1, memory_order_relaxed);
     atomic_store_explicit(&oot_fern_alive_ns, now, memory_order_relaxed);
     if (++g_fern.frames >= 600) {
-        if (VKA_ENV("DM_VK_FERN_CACHE_LOG", 1))
-            VLOG("far cache: %llu frames, S now %u; full frames for a jump %llu, a turn %llu, holes %llu; no camera %llu; per frame pixels drawn now %llu, carried %llu, gaps filled %llu, hole edges %llu",
+        if (VKA_ENV("DM_VK_FERN_CACHE_LOG", 1)) {
+            VLOG("far cache: in at the scene pass's own end %llu, by a split %llu, EQUAL draws after it %llu", (unsigned long long)g_fern.n_natural, (unsigned long long)g_fern.n_split, (unsigned long long)g_fern.n_late);
+            VLOG("far cache: %llu frames, S now %u; full frames for a jump %llu, a turn %llu, holes %llu; no camera %llu; per frame pixels drawn now %llu, carried %llu, gaps filled %llu, hole edges %llu (gaps counted every 32nd frame: x 32)",
                  (unsigned long long)g_fern.frames, g_fern.s_now, (unsigned long long)g_fern.full_jump, (unsigned long long)g_fern.full_turn, (unsigned long long)g_fern.full_holes,
                  (unsigned long long)g_fern.nocam, (unsigned long long)(g_fern.sum_fresh / g_fern.frames), (unsigned long long)(g_fern.sum_carried / g_fern.frames),
                  (unsigned long long)(g_fern.sum_fill / g_fern.frames), (unsigned long long)(g_fern.sum_edge / g_fern.frames));
+        }
+        g_fern.n_natural = g_fern.n_split = g_fern.n_late = 0;
         g_fern.frames = g_fern.full_jump = g_fern.full_turn = g_fern.full_holes = g_fern.nocam = g_fern.sum_fresh = g_fern.sum_carried = g_fern.sum_fill = g_fern.sum_edge = 0;
     }
 }
-// draw_body, right after the draw's pass is open: 1 when the cache ended the pass (draw_body opens it again). The material pass is known by its EQUAL draws; the first
-// blended draw after them in the same frame on the scene's targets is the translucent part's start.
+// draw_body, before the draw's pass is opened (vka_fern_pre) and right after (vka_fern_hook). The material pass is known by its EQUAL draws on the scene's targets.
+// The layer goes in where the scene pass ends anyway: the first draw after the material pass that goes to other targets (the Xlu block starts with the half-size
+// reduced-buffer quads, bcdec/RENDERGRAPH-2026-12-09.md #117) or comes after the pass was closed by other work: no split, the pass stored its targets already.
+// Only when a blended draw reaches the still open scene pass is it ended for the layer (a split; counted).
+static void fern_go(uint64_t fr, vka_img *c, uint32_t clv, vka_img *dp) {
+    g_fern.done_frame = fr;
+    if (!fern_init() || vka_classic_rp()) return;
+    if (R.on) vka_rp_end();
+    fern_run(c, clv, dp);
+}
+static void vka_fern_pre(const vka_dstate *d, const p_set_rt *rt, int has_rt) {
+    uint64_t fr = vka_frame();
+    int eq = d->ds.dt && d->ds.df == NVN_DEPTH_FUNC_EQUAL;
+    if (g_fern.done_frame == fr) { if (eq && R.on && fern_scene()) g_fern.n_late++; return; }
+    if (R.on && fern_scene()) {
+        if (eq) { g_fern.eq_frame = fr; g_fern.sc_c = R.cim[0]; g_fern.sc_lv = R.clv[0]; g_fern.sc_d = R.dim; return; }
+        if (g_fern.eq_frame == fr && !rt_same(rt, has_rt, &R.rt, R.has_rt)) { g_fern.n_natural++; fern_go(fr, R.cim[0], R.clv[0], R.dim); }   // rp_begin would end it now
+        return;
+    }
+    if (!R.on && g_fern.eq_frame == fr && g_fern.sc_c && !eq) { g_fern.n_natural++; fern_go(fr, g_fern.sc_c, g_fern.sc_lv, g_fern.sc_d); }   // closed by other work since
+}
 static int vka_fern_hook(const vka_dstate *d) {
     uint64_t fr = vka_frame();
-    if (g_fern.done_frame == fr || !fern_scene()) return 0;
-    if (d->ds.dt && d->ds.df == NVN_DEPTH_FUNC_EQUAL) { g_fern.eq_frame = fr; return 0; }
-    if (!(d->color.blend_en & 1) || g_fern.eq_frame != fr) return 0;
-    g_fern.done_frame = fr;
-    if (!fern_init() || vka_classic_rp()) return 0;
-    vka_img *c = R.cim[0], *dp = R.dim; uint32_t clv = R.clv[0];
-    vka_rp_end();
-    fern_run(c, clv, dp);
+    if (g_fern.done_frame == fr || g_fern.eq_frame != fr || !(d->color.blend_en & 1) || !fern_scene()) return 0;
+    g_fern.n_split++;
+    fern_go(fr, R.cim[0], R.clv[0], R.dim);
     return 1;
 }

@@ -21,7 +21,7 @@
 //     matches an atlas placement (oot_ring_find) is marked seen (the card pass draws its card only then); it is stored as outside the frustum where its placement is
 //     deep enough in a ring that is on (oot_ring_hide) and the card pass ran within 0.5 s. No match: the model stays (Bild vor FPS). Shadow views keep it.
 //   The far cache (DM_VK_FERN_CACHE=1, oot_fern.h, vka_fern.h; bcdec/FERN-CACHE-2026-12-09.md): a visible main-camera model wholly beyond DM_VK_FERN_CACHE_DIST
-//     (default 200 m: depth - radius) with a radius of at least _MINR (2 m) is stored as outside the frustum unless its slice is drawn now (hash of its bounds' address
+//     (default 220 m: depth - radius) with a radius of at least _MINR (2 m) is stored as outside the frustum unless its slice is drawn now (hash of its bounds' address
 //     % S == frame % S), it reaches into the edge band (_EDGE percent of the half width / height at each side, default 12: a turn brings it in) or the cache asks for a
 //     full frame. Only while the cache ran within 0.3 s. The edge band needs the view's x and y rows (+0xa8 / +0xb8, checked unit and orthogonal to the z row at +0xc8;
 //     otherwise the model is kept: counted as "rows unknown"). Shadow views keep everything.

@@ -1,6 +1,6 @@
 #version 450
 // DM_VK_FERN_CACHE (vka_fern.h): the far layer into the scene's colour and depth, before its translucent draws, fog and post; premultiplied (blend ONE,
-// ONE_MINUS_SRC_ALPHA), depth test off, the depth written by the shader (it knows this frame's view distance from the key image, mode 3 of vka_fern.comp).
+// ONE_MINUS_SRC_ALPHA), depth test off, the depth written by the shader (it knows this frame's view distance from the old layer's depth image, which mode 2 of vka_fern.comp refilled).
 //   - The layer's sample stands where nothing was drawn there this frame or what was drawn lies behind it; a pixel without a sample takes the farthest of its
 //     neighbours when at least 5 of 8 have one (a gap the splat left).
 //   - The band B0..D (180..220 m): models there are drawn every frame and kept from B0 on, so the cached land beyond D meets them without a seam.
@@ -11,7 +11,7 @@
 #extension GL_GOOGLE_include_directive : require
 layout(binding = 4, rgba16f) uniform readonly image2D ncol;
 layout(binding = 5, r32f) uniform readonly image2D ndep;
-layout(binding = 6, r32ui) uniform readonly uimage2D key;
+layout(binding = 3, r32f) uniform readonly image2D zsi;   // this frame's view distance (mode 2 of vka_fern.comp), 0 = sky
 layout(binding = 9) uniform sampler2D avg_tex;
 #include "vka_fern.glsl"
 layout(location = 0) out vec4 o;
@@ -21,7 +21,7 @@ float vnoise(vec2 q) { vec2 i = floor(q), f = fract(q); f = f * f * (3.0 - 2.0 *
     return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
 void main() {
     ivec2 g = ivec2(gl_FragCoord.xy), wh = ivec2(p.a.w, p.b.x);
-    float zs = uintBitsToFloat(imageLoad(key, g).r);   // this frame's view distance, 0 = sky
+    float zs = imageLoad(zsi, g).r;
     float z = imageLoad(ndep, g).r;
     ivec2 cq = g;
     if (!(z > 0.0)) {

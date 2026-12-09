@@ -5543,6 +5543,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     g_open_cov.valid = !mesh && !memu_e && !ind && !expand && !g_fs_sub && !g_claim_words;
     g_open_cov.prim = prim; g_open_cov.sh = sh; g_open_cov.dw = dw; g_open_cov.di = di;
     PI(2);
+    if (vka_fern_on()) vka_fern_pre(d, rt, has_rt);   // DM_VK_FERN_CACHE: the far layer at the scene pass's own end (vka_fern.h)
     int rp_ok = rp_begin(rt, has_rt, sc, has_sc, d);
     PI(3);
     g_open_cov.valid = 0;
