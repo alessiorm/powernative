@@ -6,8 +6,10 @@
 //      (atomicMin on the view distance: the nearest wins, at equal distance this frame's), age +1 a frame, older than 2 x S dropped; mode 3 counts gaps;
 //   2. one triangle (vka_fern_put.frag) puts the layer into the scene's colour and depth (LESS: what is nearer stays; a gap takes the farthest of >= 5 of 8 neighbours);
 // then the pass goes on: the translucent draws, the fogs, bloom and the tone map see the whole far land. Full frames (calcView slices nothing for ~0.1 s): the camera
-// jumped (> 20 m, an area change), the projection changed, it turned more than ~80 % of the edge band in a frame, or (DM_VK_FERN_CACHE_HOLES=<per mille>, default 0 = off)
-// the hole edges of three frames before passed that share of the pixels.
+// jumped (> 20 m, an area change), the projection changed, it turned more than ~80 % of the edge band in a frame, or (DM_VK_FERN_CACHE_HOLES=<per mille>, default 1)
+// the hole edges of three frames before passed twice their running average plus that share of the pixels (default 1 per mille; the skyline's edge is always
+// in the average: land the layer lost, e.g. revealed behind a near hill while riding,
+// is drawn again by calcView for ~0.1 s instead of staying a hole; 0 = off).
 // S: DM_VK_FERN_CACHE_SLICES=<1..64> fixed (4 / 8 / 16 for the review, live), 0 (default) automatic: at most one step a second along 4 / 8 / 16 by this layer's own
 // measures only (no tie to DRS or the upscaler, both may be off): the GPU frame time of the last second (vka_exec.c mtl_gpu_ms) under DM_VK_FERN_CACHE_GPU_LO (29.5 ms)
 // -> fewer slices (fresher), over _GPU_HI (32.0) -> more; and the camera's speed caps it: over _FAST (8 m/s) 4, over _MOVE (3 m/s) 8. A line a second while automatic
@@ -24,7 +26,7 @@ static struct {
     VkImage img[6]; VkDeviceMemory mem[6]; VkImageView view[6]; uint32_t w, h; int cur, kcur, valid;   // img: col0, dep0, col1, dep1, key0, key1 (this frame's / the next's)
     VkBuffer cbuf; VkDeviceMemory cmem; uint32_t *cnt;   // counters, 4 slots of 4 (one a frame, read three frames later)
     pano_cam cam; uint64_t cam_ns; uint64_t eq_frame, done_frame; vka_img *sc_c, *sc_d; uint32_t sc_lv; uint8_t holes_slot[4];
-    uint64_t n_natural, n_split, n_late;   // where the layer went in: at the scene pass's own end, by ending it before a translucent draw; EQUAL draws after it
+    uint64_t n_natural, n_split, n_late, tries, nosize; float hema;   // hema: the hole edges' running average (the skyline is always some)   // where the layer went in: at the scene pass's own end, by ending it before a translucent draw; EQUAL draws after it
     uint64_t frames, full_jump, full_turn, full_holes, nocam, sum_fresh, sum_carried, sum_fill, sum_edge; uint32_t s_now;
     int lvl; uint64_t auto_ns, auto_fr; double gsum, step_sum, dt_sum; uint32_t gn;   // the automatic S: level in 4 / 8 / 16, last step, the second's GPU times and camera path
 } g_fern;
@@ -158,7 +160,12 @@ static float fern_env(const char *k, double def, double lo, double hi) { double 
 static void fern_run(vka_img *src, uint32_t clv, vka_img *d) {
     uint32_t w = src->w >> clv, h = src->h >> clv, dlv = 0;
     while (dlv + 1 < d->levels && (d->w >> dlv) > w) dlv++;
-    if ((d->w >> dlv) != w || (d->h >> dlv) != h || !(d->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) return;
+    if (++g_fern.tries >= 600) {   // a line also while the layer never runs (sammel5 acceptance 09.12.: "on", then silence: no camera)
+        if (g_fern.frames == 0) VRED("far cache: 600 tries, the layer never ran: no camera %llu (oot_wide.c cam_read), depth not the scene's size or not sampled %llu",
+                                     (unsigned long long)g_fern.nocam, (unsigned long long)g_fern.nosize);
+        g_fern.tries = 0; if (g_fern.frames == 0) g_fern.nocam = g_fern.nosize = 0;
+    }
+    if ((d->w >> dlv) != w || (d->h >> dlv) != h || !(d->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) { g_fern.nosize++; return; }
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
     uint64_t pl = atomic_load_explicit(&g_dfog_planes, memory_order_relaxed);
@@ -200,12 +207,16 @@ static void fern_run(vka_img *src, uint32_t clv, vka_img *d) {
     uint64_t fr = vka_frame(); uint32_t *rd = g_fern.cnt + 4 * ((fr + 1) & 3);
     if (fr >= 3) {
         g_fern.sum_fresh += rd[0]; g_fern.sum_carried += rd[1]; g_fern.sum_fill += rd[2]; g_fern.sum_edge += rd[3];
-        float hp = fern_env("DM_VK_FERN_CACHE_HOLES", 0.0, 0.0, 1000.0);
-        if (hp > 0 && g_fern.holes_slot[(fr + 1) & 3] && rd[3] > hp / 1000.0f * w * h) { g_fern.full_holes++; atomic_store_explicit(&oot_fern_full_until_ns, now + 100000000ull, memory_order_relaxed); }
+        float hp = fern_env("DM_VK_FERN_CACHE_HOLES", 1.0, 0.0, 1000.0);
+        if (g_fern.holes_slot[(fr + 1) & 3]) {   // a jump over twice the running average plus the share: land lost (the skyline's edge pixels are in the average)
+            float hv = (float)rd[3];
+            if (hp > 0 && g_fern.hema > 0 && hv > 2.0f * g_fern.hema + hp / 1000.0f * w * h) { g_fern.full_holes++; atomic_store_explicit(&oot_fern_full_until_ns, now + 100000000ull, memory_order_relaxed); }
+            else g_fern.hema = g_fern.hema > 0 ? 0.95f * g_fern.hema + 0.05f * hv : hv;
+        }
     }
     memset(rd, 0, 16);   // (host-coherent; this slot is the next frame's: no transfer fill on the GPU)
     uint32_t slot = (uint32_t)(fr & 3);
-    int holes = (fr & 31) == 0 || fern_env("DM_VK_FERN_CACHE_HOLES", 0.0, 0.0, 1000.0) > 0;   // the gap count: a third dispatch, only when needed
+    int holes = (fr & 31) == 0 || fern_env("DM_VK_FERN_CACHE_HOLES", 1.0, 0.0, 1000.0) > 0;   // the gap count: a third dispatch (every frame while the hole rule is on)
     g_fern.holes_slot[slot] = (uint8_t)holes;
     // parameters
     vka_span pb_;
