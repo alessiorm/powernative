@@ -6,14 +6,18 @@
 // game creates at the cap and deletes at cap + 10, the card comes in over that band. The slot's times alone do not say the model is gone (the display check is stateless).
 // Beyond the game's own display radius x scale no card either.
 // Drawn in grass c's place (vka_draw.c, the depth fog hook): its own LOAD/STORE pass on the scene's colour (R11G11B10F) and depth, before the haze, which then lies over the
-// cards by their depth. Outline: discard below the dithered coverage (vka_impostor.frag). Light from the depth fog's average and sun texels: needs the depth fog.
+// cards by their depth. Outline: discard below the dithered coverage (vka_impostor.frag). Light from the depth fog's average and sun texels (without the fog this pass makes that average itself).
 // Included by vka_draw.c after vka_grass_c.h (pano_cam, g_dfog_planes, g_dfog_avgv, dfog_opacity).
 // Live: DM_OOT_IMPOSTOR_NEAR=<m> (default DM_OOT_LIFE_CAP + 5), _FADE=<m> (10), _FAR=<m> (1000), _LIGHT=<percent> (400: the linear albedo x the horizon average, V), _SUN=<percent> (100), _STALE_MS.
+// The rings (DM_OOT_RING_A/_B/_C, oot_ring.h; bcdec/IMPOSTOR-RINGE-2026-12-09.md): while any is on, a card stands for each slot oot_life.c refreshed within _STALE_MS whose
+// placement the atlas has, coverage oot_ring_alpha() by the horizontal distance (no LIFE_CAP, no alive test, no game radius: pre-actors ignore it). The slot's card flag tells
+// oot_life.c whether the game may hide the model (1) or must keep it (-1: no card here). Without the depth fog (DM_VK_NEBEL off) the light average is made here (one dispatch).
 // Cost (V): <= ~480 cards x 4 vertices, ~100 pixels each, one pass load/store: 0.2-0.4 ms. Log every 600 frames: "oot impostor: ...".
 #pragma once
 #include <stdio.h>
 #include "vka_impostor_spv.h"
 #include "../../host/android/oot_life.h"
+#include "../../host/android/oot_ring.h"
 #include <time.h>
 typedef struct { float x, y, z, yaw, sc, cy, ext; uint32_t t; float rmax; } impo_inst;   // rmax: the game's own display radius x scale (beyond it the game hides the object too)
 static struct {
@@ -21,7 +25,8 @@ static struct {
     VkImage img; VkDeviceMemory mem; VkImageView view;
     uint32_t ntypes, views, size, mips, ninst; size_t npix; uint8_t *pix; impo_inst *inst;
     struct { uint64_t entry; int32_t idx; } match[OOT_LIFE_SLOTS];   // slot -> placement (-1: none in this atlas), redone when the slot's entry changes
-    uint64_t log_frame; uint32_t frames, drawn, nocam, nofog, cards_max, nomatch, typemis; uint64_t cards_sum;
+    uint64_t log_frame; uint32_t frames, drawn, nocam, nofog, cards_max, nomatch, typemis, ownavg; uint64_t cards_sum, ring_sum[3];
+    oot_ring_cfg rc; uint64_t rc_frame;
 } g_impo;
 static int vka_impostor_on(void) {
     return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_OOT_IMPOSTOR", 0) == 1;
@@ -138,26 +143,32 @@ static void vka_impostor_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     if (!vka_impostor_init()) return;
     uint64_t vf = vka_frame();
     if (vf - g_impo.log_frame >= 600) {
-        if (g_impo.frames) VLOG("oot impostor: %u frames, drawn %u, no camera %u, no depth fog %u; cards a frame %.0f (most %u); capped slots without a card %u, type mismatch %u", g_impo.frames, g_impo.drawn, g_impo.nocam, g_impo.nofog,
-                                (double)g_impo.cards_sum / (g_impo.drawn ? g_impo.drawn : 1), g_impo.cards_max, g_impo.nomatch, g_impo.typemis);
-        g_impo.log_frame = vf; g_impo.frames = g_impo.drawn = g_impo.nocam = g_impo.nofog = g_impo.cards_max = g_impo.nomatch = g_impo.typemis = 0; g_impo.cards_sum = 0;
+        uint32_t dn = g_impo.drawn ? g_impo.drawn : 1;
+        if (g_impo.frames) VLOG("oot impostor: %u frames, drawn %u, no camera %u, no depth fog %u, own light average %u; cards a frame %.0f (most %u; rings A %.0f B %.0f C %.0f); slots without a card %u, type mismatch %u",
+                                g_impo.frames, g_impo.drawn, g_impo.nocam, g_impo.nofog, g_impo.ownavg, (double)g_impo.cards_sum / dn, g_impo.cards_max,
+                                (double)g_impo.ring_sum[0] / dn, (double)g_impo.ring_sum[1] / dn, (double)g_impo.ring_sum[2] / dn, g_impo.nomatch, g_impo.typemis);
+        g_impo.log_frame = vf; g_impo.frames = g_impo.drawn = g_impo.nocam = g_impo.nofog = g_impo.cards_max = g_impo.nomatch = g_impo.typemis = g_impo.ownavg = 0; g_impo.cards_sum = 0;
+        memset(g_impo.ring_sum, 0, sizeof g_impo.ring_sum);
     }
     g_impo.frames++;
+    if (!g_impo.rc_frame || vf - g_impo.rc_frame >= 15) { oot_ring_read(&g_impo.rc); g_impo.rc_frame = vf; }   // live, about twice a second
+    int ring = oot_ring_any(&g_impo.rc);
     float cap = (float)VKA_ENVF("DM_OOT_LIFE_CAP", 0.0);
-    if (!(cap > 0)) return;   // nothing taken away: no cards
+    if (!ring && !(cap > 0)) return;   // nothing taken away: no cards
     // the slot's times only say LIFE_CAP checks this placement with the capped radius, not that the model is gone (rea-terrain 08.12.: the display check is stateless
     // and may run for shown models too). So the distance decides: created at the cap, deleted at cap + 10 (DeleteRadiusOffset) -> the card dithers in over cap .. cap + 10
     float nearm = impo_env("DM_OOT_IMPOSTOR_NEAR", cap + 5.0, 1.0, 5000.0);
-    if (!g_dfog_avgv || dfog_opacity() <= 0) {   // the light comes from the depth fog's average: without the fog there is no image (first frame) or only a stale one
-        VRED_ONCE("oot impostor: needs the depth fog for its light (DM_VK_NEBEL, DM_VK_DEPTH_FOG or DM_OOT_DYNAMIC_FOG): no cards while it is off");
-        g_impo.nofog++; return;
-    }
+    int op = dfog_opacity(), ownavg = !(op > 0 && op <= 100);   // the fog pass makes the light average; without it this pass makes its own (below)
+    if (ownavg) g_impo.nofog++;
     float fade = impo_env("DM_OOT_IMPOSTOR_FADE", 10.0, 0.0, 200.0), farm = impo_env("DM_OOT_IMPOSTOR_FAR", 1000.0, 50.0, 5000.0);
     uint64_t pl = atomic_load_explicit(&g_dfog_planes, memory_order_relaxed);
     uint32_t pa = (uint32_t)pl, pb = (uint32_t)(pl >> 32); float n, f; memcpy(&n, &pa, 4); memcpy(&f, &pb, 4);
     pano_cam cam;
     int held = 0;   // a present without its own camera keeps the one before (as the haze: no blink)
     if (!(n > 0 && f > n) || !pano_cam_hold(vka_present_last_fill(), &cam, &held) || !(cam.c[12] > 0.01f && cam.c[13] > 0.1f)) { g_impo.nocam++; return; }
+    if (ownavg && (!dfog_pipeline() || !g_dfog_cpipe || (!g_dfog_n_up && !dfog_noise_upload()) || !g_dfog_avgv)) {
+        VRED_ONCE("oot impostor: no light average without the depth fog (its pipeline failed): no cards"); return;
+    }
     const float *R = cam.c, *U = cam.c + 3, *F = cam.c + 6, *P = cam.c + 9;
     // this frame's cards: the placements LIFE_CAP holds back right now, in front of the camera (a card's whole width), within the game's radius and the far plane
     vka_span ib;
@@ -172,7 +183,7 @@ static void vka_impostor_draw(vka_img *src, vka_img *d, uint32_t dlv) {
         uint64_t e = atomic_load_explicit(&sl->entry, memory_order_acquire);
         if (!e) continue;
         uint64_t cn = atomic_load_explicit(&sl->created_ns, memory_order_acquire), an = atomic_load_explicit(&sl->alive_ns, memory_order_acquire);
-        if (cn <= an || now - cn > stale) continue;   // a real actor stands (delete check), or LIFE_CAP has not checked this placement lately (another map, a room)
+        if ((int64_t)(now - cn) > (int64_t)stale || (!ring && cn <= an)) continue;   // not checked lately (another map, a room), or (LIFE_CAP) a real actor stands
         if (g_impo.match[k].entry != e) {   // a new entry in this slot: find its placement once
             float sx = sl->pos[0], sy = sl->pos[1], sz = sl->pos[2]; int32_t best = -1;
             for (uint32_t i = 0; i < g_impo.ninst; i++) {
@@ -181,15 +192,21 @@ static void vka_impostor_draw(vka_img *src, vka_img *d, uint32_t dlv) {
             }
             g_impo.match[k].entry = e; g_impo.match[k].idx = best;
         }
-        if (g_impo.match[k].idx < 0) { g_impo.nomatch++; continue; }
+        if (g_impo.match[k].idx < 0) { g_impo.nomatch++; atomic_store_explicit(&sl->card, -1, memory_order_release); continue; }
         const impo_inst *q = &g_impo.inst[g_impo.match[k].idx];
-        if ((uint32_t)sl->type != q->t) { g_impo.typemis++; continue; }
-        float dx = q->x - P[0], dz = q->z - P[2], dy = q->y + q->cy - P[1], dh = sqrtf(dx * dx + dz * dz);
-        if (dh < lo || dh > lim || dh > q->rmax || dx * F[0] + dy * F[1] + dz * F[2] < -q->ext) continue;
+        if ((uint32_t)sl->type != q->t) { g_impo.typemis++; atomic_store_explicit(&sl->card, -1, memory_order_release); continue; }
+        atomic_store_explicit(&sl->card, 1, memory_order_release);   // the game may hide this one (oot_life.c), the card stands for it
+        float dx = q->x - P[0], dz = q->z - P[2], dy = q->y + q->cy - P[1], dh = sqrtf(dx * dx + dz * dz), a;
+        if (dh > lim || dx * F[0] + dy * F[1] + dz * F[2] < -q->ext) continue;
+        if (ring) a = oot_ring_alpha(&g_impo.rc, dh);   // the rings' own band, the same distance oot_life.c hides by
+        else { if (dh < lo || dh > q->rmax) continue; float t = fade > 0.1f ? (dh - lo) / fade : 1.0f; t = t < 0 ? 0 : t > 1 ? 1 : t; a = t * t * (3.0f - 2.0f * t); }
+        if (!(a > 0)) continue;
+        if (ring) { int ri = oot_ring_index(&g_impo.rc, dh); g_impo.ring_sum[ri < 0 ? 0 : ri]++; }
         float *w = o + 8 * nc++;
-        w[0] = q->x; w[1] = q->y; w[2] = q->z; w[3] = q->yaw; w[4] = q->sc; w[5] = q->cy; w[6] = q->ext; w[7] = (float)q->t;
+        w[0] = q->x; w[1] = q->y; w[2] = q->z; w[3] = q->yaw; w[4] = a; w[5] = q->cy; w[6] = q->ext; w[7] = (float)q->t;
     }
     if (nc > g_impo.cards_max) g_impo.cards_max = nc;
+    if (ring) atomic_store_explicit(&oot_ring_pass_ns, now, memory_order_relaxed);   // the pass runs: oot_life.c may hide
     if (!nc) return;
     VkImageView cv = vka_view(src, src->f.view ? src->f.view : src->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, NULL);
     VkImageView dv = vka_view(d, d->f.view ? d->f.view : d->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, dlv, 1, 0, 1, NULL);
@@ -197,8 +214,23 @@ static void vka_impostor_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     vka_disp_settle(g_cb);
     if (!g_impo.up && !impo_upload()) return;
     float pc[24] = {R[0], R[1], R[2], cam.c[12], U[0], U[1], U[2], cam.c[13], F[0], F[1], F[2], n, P[0], P[1], P[2], f,
-                    nearm, fade > 0.1f ? fade : 0.1f, lim, (float)g_impo.views, 16.0f, 20.0f,
+                    nearm, fade > 0.1f ? fade : 0.1f, lim, (float)g_impo.views, (float)(g_impo.views / 2), 20.0f,
                     impo_env("DM_OOT_IMPOSTOR_LIGHT", 400.0, 0.0, 2000.0) / 100.0f, impo_env("DM_OOT_IMPOSTOR_SUN", 100.0, 0.0, 100.0) / 100.0f};
+    if (ownavg) {   // the light average as the fog pass makes it (vka_draw.c, day): horizon texel 0, sun texel 2, from this frame's colour and depth
+        vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                          VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        VkDescriptorImageInfo cii[3] = {{g_dfog_smp, cv, VK_IMAGE_LAYOUT_GENERAL}, {g_dfog_smp, dv, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, g_dfog_avgv, VK_IMAGE_LAYOUT_GENERAL}};
+        VkWriteDescriptorSet cwr[3] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &cii[0]},
+                                       {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &cii[1]},
+                                       {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 2, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &cii[2]}};
+        float pa[20] = {0.07f, n, f, vka_depth_zero() ? 0.0f : 1.0f, R[0], R[1], R[2], cam.c[12], U[0], U[1], U[2], cam.c[13], F[0], F[1], F[2], 1.0f, P[0], P[1], P[2], lim};
+        vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_dfog_cpipe);
+        vk.vkCmdPushDescriptorSetKHR(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_dfog_clay, 0, 3, cwr);
+        vk.vkCmdPushConstants(g_cb, g_dfog_clay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pa, pa);
+        vk.vkCmdDispatch(g_cb, 1, 1, 1);
+        vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+        g_impo.ownavg++;
+    }
     // the scene's colour and depth written before this pass loads them
     vka_stage_barrier(g_cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,

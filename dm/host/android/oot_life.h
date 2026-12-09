@@ -14,6 +14,7 @@ typedef struct {
     _Atomic uint64_t created_ns, alive_ns;
     float pos[3], rot_y, scale;      // rot_y: NaN, the entry's rotation offset is not known (take it from the Banc by position)
     int32_t type;                    // index into DM_OOT_LIFE_IMPOSTOR (oot_life.c)
+    _Atomic int32_t card;            // the rings (oot_ring.h): 0 not looked up yet, 1 the atlas has this placement's card (vka_impostor.h found it), -1 it has none; the game may hide it only at 1
 } oot_life_slot_t;
 
 #define OOT_LIFE_SLOTS 2048

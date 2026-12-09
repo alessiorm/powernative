@@ -1,5 +1,5 @@
 // DM_OOT_IMPOSTOR (vka_impostor.h): shared by vka_impostor.vert / .frag
-struct Inst { vec4 pos_yaw; vec4 sc_cy_ext_t; };   // foot (world), yaw of the model's +Z; scale, box centre above the foot, half card width (m), type index
+struct Inst { vec4 pos_yaw; vec4 sc_cy_ext_t; };   // foot (world), yaw of the model's +Z; coverage 0..1 (the CPU's dithered band), box centre above the foot, half card width (m), type index
 layout(push_constant) uniform P {
     vec4 cr;    // camera right, w tan(fovy / 2)
     vec4 cu;    // camera up, w aspect

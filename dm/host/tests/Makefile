@@ -850,7 +850,7 @@ $(B)/t_mkw_wide: t_mkw_wide.c ../android/mkw_wide.c ../android/wide_shape.h ../h
 	$(CLANG) -O1 -g -Wno-unused-function -I.. $(GINC) -o $@ t_mkw_wide.c -lm -pthread
 
 run: $(B)/t_oot_life
-$(B)/t_oot_life: t_oot_life.c ../android/oot_life.c ../android/oot_life.h ../android/wide_shape.h ../hle.h ../dm.h $(GAME_H) | $(B)
+$(B)/t_oot_life: t_oot_life.c ../android/oot_life.c ../android/oot_life.h ../android/oot_ring.h ../android/wide_shape.h ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wno-unused-function -I.. $(GINC) -o $@ t_oot_life.c -lm -pthread
 
 run: $(B)/t_mtf_glyph

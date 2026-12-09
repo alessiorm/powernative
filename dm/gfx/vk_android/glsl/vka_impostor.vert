@@ -32,8 +32,8 @@ void main() {
     float row = el > p.lit.y * 0.5 ? 1.0 : 0.0;
     float t = q.sc_cy_ext_t.w, base = t * p.prm.w + row * naz;
     v_lay = vec4(base + k0, base + mod(k0 + 1.0, naz), w, 0.0);
-    // fade: in over the band's near edge (the real model still stands there), out before the far end
-    float fade = smoothstep(p.prm.x - 0.5 * p.prm.y, p.prm.x + 0.5 * p.prm.y, dxz) * (1.0 - smoothstep(p.prm.z - 50.0, p.prm.z, dxz));
+    // fade: the coverage the CPU gave (LIFE_CAP's band or the rings', vka_impostor.h; in the scale slot), out before the far end
+    float fade = q.sc_cy_ext_t.x * (1.0 - smoothstep(p.prm.z - 50.0, p.prm.z, dxz));
     v_lay.w = fade;
     v_right = right; v_tocam = vec3(tc.x, 0.0, tc.y);
 }

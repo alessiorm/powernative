@@ -96,6 +96,22 @@ int main(void) {
     atomic_store(&g_why[W_SIZE], 0); assert(show(154) == 154 && atomic_load(&g_why[W_SIZE]) == 1);
     place("Land_HrlField_Rock_A_01", 5, 1, 0); *(uint64_t *)(param + P_ROW) = 0;
     atomic_store(&g_why[W_NOROW], 0); assert(show(154) == 154 && atomic_load(&g_why[W_NOROW]) == 1);
+    // the rings (oot_ring.h): ring C only; the game hides an impostor type in it only with the card pass running and the card found; slot 9's w0 1 -> 0
+    unsetenv("DM_OOT_LIFE_CAP"); setenv("DM_OOT_IMPOSTOR", "1", 1); setenv("DM_OOT_RING_C", "1", 1); atomic_store(&g_env_ns, 0);
+    { float cx = 1, cz = 1; uint32_t a, b; memcpy(&a, &cx, 4); memcpy(&b, &cz, 4); atomic_store(&oot_ring_cam, (uint64_t)b << 32 | a); }
+    place("Land_HrlField_Rock_A_01", 5, 1, 0); wf(entry, E_POS, 401); wf(entry, E_POS + 8, 1);   // 400 m away
+    uint64_t r9[100] = {0}; r9[0] = 0xabcd00000001ull; r9[19] = (uintptr_t)entry;
+    callbacks[OBS_OOT_LIFE](r9, 2); assert(g_ring_on && r9[0] == 0xabcd00000001ull);   // no card pass yet: stays
+    atomic_store(&oot_ring_pass_ns, mono_ns());
+    callbacks[OBS_OOT_LIFE](r9, 2); assert(r9[0] == 0xabcd00000001ull);                // card not looked up yet: stays, but the slot is there
+    s = slot_of((uintptr_t)entry, mono_ns(), 0); assert(s && s->type == 7);
+    atomic_store(&s->card, 1);
+    callbacks[OBS_OOT_LIFE](r9, 2); assert(r9[0] == 0xabcd00000000ull);                // hidden: the card stands
+    assert(check(0x9ceec, 300) == 0);                                                    // create check: radius 0
+    wf(entry, E_POS, 151);                                                               // 150 m: nearer than ring C (and B, A off)
+    r9[0] = 1; callbacks[OBS_OOT_LIFE](r9, 2); assert(r9[0] == 1);
+    assert(oot_ring_alpha(&g_ring, 300) == 0.5f && oot_ring_hide(&g_ring, 305) && !oot_ring_hide(&g_ring, 304));   // dithered band 295..305
+    setenv("DM_OOT_RING_B", "1", 1); oot_ring_read(&g_ring); assert(oot_ring_alpha(&g_ring, 300) == 1 && oot_ring_alpha(&g_ring, 200) == 0.5f);   // B+C one run
     puts("t_oot_life: ok");
     return 0;
 }
