@@ -4132,6 +4132,10 @@ static struct { uint64_t serial; unsigned gen; vka_progsh ps; } g_pm[64];   // g
 #include "vka_oot_mesh_cls.h"
 static struct { uint64_t serial; int cls; } g_mcls[64];
 static uint64_t g_mtally[2][4], g_mt_f0, g_mt_ns;
+static int g_mcls_last = 3;   // the class of the mesh draw being made (mesh_tally)
+// DM_VK_MODELL_VS: why a Model mesh draw was not drawn, counted per frame into the "model mesh as VS:" line: 1 a refused or missing shader past the take-over (pixel,
+// task alone), 2 no workgroups (direct count 0), 3 no vertex shader made, 4 indirect, 5 per-primitive pixel inputs, 6 vegetation cut, 7 DM_VK_MESH_SKIP, 0 other
+#define MW(r) ((g_mcls_last == 0 && vka_modell_on()) ? (void)g_turf.mwhy[r]++ : (void)0)
 static void mesh_tally(const prog_t *mp, int drawn) {
     if (DM_GAME_PROGRAM_ID != UINT64_C(0x0400486024DEC000) || !mp) return;
     uint64_t sr = mp->serial; int h = (int)((sr ^ sr >> 6) & 63), c = 3;
@@ -4143,7 +4147,7 @@ static void mesh_tally(const prog_t *mp, int drawn) {
         }
         if (sr) { g_mcls[h].serial = sr; g_mcls[h].cls = c; }
     }
-    g_mtally[drawn][c]++;
+    g_mtally[drawn][c]++; g_mcls_last = c;
     uint64_t f = vka_frame();
     if (!g_mt_ns) { g_mt_ns = now_ns(); g_mt_f0 = f; }
     else if (f != g_mt_f0 && (f & 15) == 0 && now_ns() - g_mt_ns >= 5000000000ull) {
@@ -4174,6 +4178,27 @@ static void modell_miss(uint64_t key) {
     if (n >= 32) return;
     seen[n++] = key;
     VRED("model mesh as VS: Model mesh shader %016llx is not in DM_VK_MODELL_VS's table (glsl/mk_modell.py): its draws stay skipped", (unsigned long long)key);
+}
+// DM_VK_MODELL_DIAG=<n> (live, default 0; diagnostic): every n frames one Model draw taken by DM_VK_MODELL_VS, read on the CPU: its task workgroups and first, the
+// task (stage 6) and mesh (stage 7) stages' constant buffers 3 and 4 (the level of detail reads c3[66] and c4[5].w: the task's, assumed the mesh's), the level of detail
+// from each, and the first 12 words of each stage's storage slot 0 (the meshlet header: [4] flags, [5 + lod] the level's end): whether the draw covers its meshlets
+static void modell_diag(const vka_dstate *d, const p_draw *dw, uint64_t key) {
+    static uint64_t last; int n = VKA_ENV("DM_VK_MODELL_DIAG", 0); uint64_t f = vka_frame();
+    if (n <= 0 || (last && f < last + (uint64_t)n)) return;
+    last = f;
+    uint32_t lod[2] = {99, 99}, h[2][12]; memset(h, 0xff, sizeof h);
+    for (int i = 0; i < 2; i++) {
+        int st = 6 + i; uint32_t c3x = 0, c3z = 0, c4w = 0;
+        if (cpu_read(d->b.ubo[st][3].addr + 66 * 16, &c3x, 4) && cpu_read(d->b.ubo[st][3].addr + 66 * 16 + 8, &c3z, 4) && cpu_read(d->b.ubo[st][4].addr + 5 * 16 + 12, &c4w, 4)) {
+            int sh = (int)(c3x << 2) + ((c3z & 1) ? 16 : 0); lod[i] = (c4w >> (sh & 28)) & 15u;
+        }
+        if (d->b.ssbo[st][0].addr) cpu_read(d->b.ssbo[st][0].addr, h[i], sizeof h[i]);
+    }
+    VLOG("model mesh as VS diag: frame %llu mesh %016llx, %d task workgroups from %d (%d slots); c3 task %#llx mesh %#llx, c4 task %#llx mesh %#llx; level of detail task %u mesh %u; "
+         "header (slot 0) task %#llx: %u %u %u %u %u %u %u %u, mesh %#llx: %u %u %u %u %u %u %u %u (words 4-11)", (unsigned long long)f, (unsigned long long)key, dw->count, dw->first, dw->count * 32,
+         (unsigned long long)d->b.ubo[6][3].addr, (unsigned long long)d->b.ubo[7][3].addr, (unsigned long long)d->b.ubo[6][4].addr, (unsigned long long)d->b.ubo[7][4].addr, lod[0], lod[1],
+         (unsigned long long)d->b.ssbo[6][0].addr, h[0][4], h[0][5], h[0][6], h[0][7], h[0][8], h[0][9], h[0][10], h[0][11],
+         (unsigned long long)d->b.ssbo[7][0].addr, h[1][4], h[1][5], h[1][6], h[1][7], h[1][8], h[1][9], h[1][10], h[1][11]);
 }
 static int resolve(const prog_t *p, int st, vka_shader **out, unsigned *bad) {
     *out = NULL; if (!p) return 1;
@@ -5189,9 +5214,9 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             if (m && !vka_turf_take(m) && vka_modell_on()) modell_miss(m->key);   // DM_VK_MODELL_VS: a Model mesh shader its table lacks, named once
             if (vka_turf_take(m)) { g_tdg.mkey = m->key; if (VKA_ENV("DM_VK_TURF_DIAG", 0)) { vka_shader *t6 = vka_prog_refused(mp, 6); g_tdg.task = t6 ? t6->key : 0; } sh[7] = m; sh[6] = NULL; bad = 0; turf_take = 1; g_turf.ms++; }
         }
-        if (bad) { g_skipped++; SKIP_COUNT(bad); return; }   // a refused or missing shader (logged when it was made; a missing one is not the device's: vka_skipwarn.h)
-        if (!sh[7]) SKIP("mesh draw with no mesh shader bound: skipped");
-        if (!turf_take && vegetation_cut(d, sh)) return;   // (DM_VK_TURF_VS asks for the lawn: DM_VK_VEGETATION=0 does not drop it)
+        if (bad) { MW(1); g_skipped++; SKIP_COUNT(bad); return; }   // a refused or missing shader (logged when it was made; a missing one is not the device's: vka_skipwarn.h)
+        if (!sh[7]) { MW(0); SKIP("mesh draw with no mesh shader bound: skipped"); }
+        if (!turf_take && vegetation_cut(d, sh)) { MW(6); return; }   // (DM_VK_TURF_VS asks for the lawn: DM_VK_VEGETATION=0 does not drop it)
         // Diagnostics: DM_VK_MESH_LOG=1 logs each (task, mesh, pixel) shader triple once with its first draw's workgroups; DM_VK_MESH_SKIP=<mesh key>,... skips the mesh
         // draws of those mesh shaders (a wrong mesh draw found by taking draws away in a replay)
         if (VKA_ENV("DM_VK_MESH_LOG", 0)) { static uint64_t seen[256][2]; static int ns; uint64_t a = sh[7]->key, b = sh[1] ? sh[1]->key : 0; int k = 0;
@@ -5200,7 +5225,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                 VLOG("mesh draw: task %016llx mesh %016llx pixel %016llx, %s %d workgroups%s", sh[6] ? (unsigned long long)sh[6]->key : 0ull, (unsigned long long)a, (unsigned long long)b,
                      dw->ind ? "indirect" : "direct", dw->count, (sh[7]->e->flags & DMSH_VK_F_MESH_PRIM) ? ", per-primitive outputs" : ""); } }
         { const char *sk = VKA_GETENV("DM_VK_MESH_SKIP"); char hex[17]; snprintf(hex, sizeof hex, "%016llx", (unsigned long long)sh[7]->key);
-          if (sk && *sk && strstr(sk, hex)) { g_skipped++; return; } }
+          if (sk && *sk && strstr(sk, hex)) { MW(7); g_skipped++; return; } }
         if (V.memu) { vka_memu_sh *mi = vka_memu_of(sh[7]); if ((mi && vka_memu_model_only(&mi->L)) || memu_foliage_only_drop(sh[7])) { g_skipped++; return; } }   // (DM_VK_MESH_EMU_MODEL_ONLY / _FOLIAGE_ONLY)
         { int c = mesh_cut(d, rt, has_rt, sh[7]->key, dw->ind, sh[1]);   // profile mesh_prepass_cut (a workaround)
           if (c < 0) { prepass_side(d, rt, has_rt, sc, has_sc, dw, sh); g_skipped++; return; }
@@ -5210,12 +5235,12 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         // A pixel shader with per-primitive inputs reads what its mesh shader writes per primitive (Vulkan matches only equally decorated interfaces). The other way round
         // (a mesh shader with per-primitive outputs, a pixel shader without the decoration: vk_android_build.py leaves a pixel shader also drawn with vertex shaders per
         // vertex) the flags cannot tell whether it reads those locations: a red line
-        if (sh[1] && (sh[1]->e->flags & DMSH_VK_F_MESH_PRIM) && !(sh[7]->e->flags & DMSH_VK_F_MESH_PRIM))
+        if (sh[1] && (sh[1]->e->flags & DMSH_VK_F_MESH_PRIM) && !(sh[7]->e->flags & DMSH_VK_F_MESH_PRIM) && (MW(5), 1))
             SKIP("mesh draw: pixel shader %016llx reads per-primitive inputs that mesh shader %016llx does not write: skipped", (unsigned long long)sh[1]->key, (unsigned long long)sh[7]->key);
         if (sh[1] && !(sh[1]->e->flags & DMSH_VK_F_MESH_PRIM) && (sh[7]->e->flags & DMSH_VK_F_MESH_PRIM))
             VRED_ONCE("mesh draw: mesh shader %016llx writes per-primitive outputs and pixel shader %016llx has no per-primitive inputs: any it reads there are undefined", (unsigned long long)sh[7]->key, (unsigned long long)sh[1]->key);
         if (dw->first && !V.memu) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("mesh draw with first workgroup %d (count %d): drawn from 0 (the translated task / mesh shaders read their workgroup index with no base; open)", dw->first, dw->count); }
-        if (!dw->ind && dw->count <= 0) return;
+        if (!dw->ind && dw->count <= 0) { MW(2); return; }
         if (d->tf_on) VRED_ONCE("transform feedback with a mesh draw: drawn without capture");
         if (V.memu) {   // through compute: its mesh work was done before the pass opened; it draws the arena with the mesh shader's vertex shader
             memu_e = memu_find();
@@ -5228,9 +5253,10 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             sh[0] = memu_e->vs; sh[6] = sh[7] = NULL; mesh = 0;
         } else if (!V.mesh) {   // DM_VK_TURF_VS: only the turf mesh shader, drawn as a vertex shader (vka_turf.h); every other mesh draw skipped as before
             vka_shader *tv = vka_turf_vs(sh[7]);
-            if (!tv) SKIPD(VKS_MESH, "mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
+            if (!tv && (MW(3), 1)) SKIPD(VKS_MESH, "mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
             turf_n = vka_turf_instances(dw, sh[7]);
-            if (!turf_n) SKIPD(VKS_MESH, "indirect Model mesh draw (DM_VK_MODELL_VS draws direct ones only): skipped");
+            if (turf_n && g_turf_vpb == VKA_MODELL_VPB) modell_diag(d, dw, sh[7]->key);   // DM_VK_MODELL_DIAG
+            if (!turf_n && (MW(4), 1)) SKIPD(VKS_MESH, "indirect Model mesh draw (DM_VK_MODELL_VS draws direct ones only): skipped");
             g_turf_on = 1; { uint64_t h = d->b.ssbo[7][2].addr; int k = 0; while (k < 4 && g_tdg.hdr[k] != h) k++; if (h && k == 4) g_tdg.hdr[g_tdg.hi++ & 3] = h; } sh[0] = tv; sh[6] = sh[7] = NULL; mesh = 0;
             if (d->ds.df == NVN_DEPTH_FUNC_EQUAL) vpc_df = NVN_DEPTH_FUNC_LEQUAL;   // its prepass (839241636) is not drawn: the blades write their own depth
         }
