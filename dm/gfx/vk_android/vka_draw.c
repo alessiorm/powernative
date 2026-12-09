@@ -5058,7 +5058,7 @@ static void rd_run(const vka_dstate *d) {
 //     binding 3 (cp_s0) as walked, the mesh slots 0, 1 and 3, the indirect arguments' address, and which storage slot of 60dd0e6e's last dispatch holds that header;
 // (2) after its submission: the 16 header bytes and 3 indirect words as the GPU sees them at this draw (the pass is ended there for the copy, in that frame only);
 // (3) at the draw command: DM_VK_TAN_DERIV, the pixel variant, the depth state as set (format, test, write, op; the game's func), colour targets, cull, instances
-static struct { uint64_t logged; vka_range cs[16]; int due; uint64_t hdr[4], task; unsigned hi, nx; } g_tdg;
+static struct { uint64_t logged; vka_range cs[16]; int due; uint64_t hdr[4], task, mkey; unsigned hi, nx; } g_tdg;
 // DM_VK_TURF_DIAG: every buffer fill, buffer copy or inline update (vka_exec.c) that writes a turf header a turf draw read (the last four), or copies out of
 // 60dd0e6e's lists (its storage slots 2 / 3): the step between the game's turf compute and its draw (bcdec/GRAS-DIAGNOSE-2026-12-09.md); 32 lines a run
 void vka_turf_xfer_note(char kind, uint64_t src, uint64_t dst, uint64_t n) {
@@ -5088,9 +5088,9 @@ static void tdg_draw(const vka_dstate *d, const p_draw *dw) {
     const vka_range *ms = d->b.ssbo[7]; uint64_t hdr = ms[2].addr, vb = 0, vsz = 0;
     for (int i = 0; i < g_wk.n[0]; i++) if (g_wk.r[0][i].what == VKA_R_BUF && g_wk.r[0][i].binding == 3) { vb = g_wk.r[0][i].addr; vsz = g_wk.r[0][i].size; }
     int cov = -1; for (int r = 0; r < 16 && cov < 0; r++) if (g_tdg.cs[r].addr && hdr >= g_tdg.cs[r].addr && hdr + 16 <= g_tdg.cs[r].addr + g_tdg.cs[r].size) cov = r;
-    VLOG("turf diag: frame %llu: header (mesh storage slot 2, c0 0x790) %#llx size %#llx; vertex binding 3 (cp_s0) %#llx size %#llx, %s the header; mesh slots 0 %#llx 1 %#llx 3 %#llx; "
+    VLOG("turf diag: frame %llu: mesh %016llx, header (mesh storage slot 2, c0 0x790) %#llx size %#llx; vertex binding 3 (cp_s0) %#llx size %#llx, %s the header; mesh slots 0 %#llx 1 %#llx 3 %#llx; "
          "indirect arguments %#llx; 60dd0e6e's storage slot over the header %d (-1: none; its slots 0-3 %#llx %#llx %#llx %#llx); task shader %016llx (dropped), task slots 0-3 %#llx %#llx %#llx %#llx",
-         (unsigned long long)f, (unsigned long long)hdr, (unsigned long long)ms[2].size, (unsigned long long)vb, (unsigned long long)vsz,
+         (unsigned long long)f, (unsigned long long)g_tdg.mkey, (unsigned long long)hdr, (unsigned long long)ms[2].size, (unsigned long long)vb, (unsigned long long)vsz,
          vb && hdr >= vb && hdr + 16 <= vb + vsz ? "covers" : "does NOT cover", (unsigned long long)ms[0].addr, (unsigned long long)ms[1].addr, (unsigned long long)ms[3].addr,
          (unsigned long long)dw->ind, cov, (unsigned long long)g_tdg.cs[0].addr, (unsigned long long)g_tdg.cs[1].addr, (unsigned long long)g_tdg.cs[2].addr, (unsigned long long)g_tdg.cs[3].addr,
          (unsigned long long)g_tdg.task, (unsigned long long)d->b.ssbo[6][0].addr, (unsigned long long)d->b.ssbo[6][1].addr, (unsigned long long)d->b.ssbo[6][2].addr, (unsigned long long)d->b.ssbo[6][3].addr);
@@ -5136,21 +5136,21 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     uint8_t turf_fsv = 0;   // DM_VK_TURF_DIAG: its pixel variant
     int tfc = 0;   // this draw captures transform feedback (vka_tf.c)
     if (mesh) {
-        if (!V.mesh && !V.memu && vka_turf_on()) { vka_turf_tick(); g_turf.mesh++; }
+        if (!V.mesh && !V.memu && vka_mesh_vs_on()) { vka_turf_tick(); g_turf.mesh++; }
         if (!V.mesh && !V.memu && vka_grass_mesh_on()) {   // DM_OOT_GRASS=2: the skipped foliage draw's task inputs, logged (vka_grass.h); class as mesh_tally just cached it
             uint64_t sr = mtp ? mtp->serial : 0; int h = (int)((sr ^ sr >> 6) & 63);
             vka_grass_mesh_note(d, dw, sr && g_mcls[h].serial == sr && g_mcls[h].cls == 1);
         }
-        if (!V.mesh && !V.memu && !vka_turf_on()) SKIPD(VKS_MESH, "mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
+        if (!V.mesh && !V.memu && !vka_mesh_vs_on()) SKIPD(VKS_MESH, "mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
         // The program whose task and mesh shaders run: the fragment stage's when it has a mesh shader (a program's stages are bound together), else the one bound at the
         // mesh stage bit. Task and mesh come from the same program (a program's task shader feeds its own mesh shader)
         const prog_t *mp = d->bst[7];
         { vka_shader *m = NULL; unsigned b2 = 0; if (d->bst[1] && d->bst[1] != mp && resolve(d->bst[1], 7, &m, &b2) && (m || (b2 & 1u << 7))) mp = d->bst[1]; }
         if (!resolve(mp, 6, &sh[6], &bad) || !resolve(mp, 7, &sh[7], &bad) || !resolve(d->bst[1], 1, &sh[1], &bad)) SKIP("mesh draw skipped: no shader library");
         // DM_VK_TURF_VS: every task / mesh shader is refused on this device (vka_shader.c refusal), the turf one too; its entry still makes the vertex shader (vka_turf.h)
-        if (bad && !(bad & ~(1u << 6 | 1u << 7)) && !V.mesh && !V.memu && vka_turf_on()) {
+        if (bad && !(bad & ~(1u << 6 | 1u << 7)) && !V.mesh && !V.memu && vka_mesh_vs_on()) {
             vka_shader *m = vka_prog_refused(mp, 7);
-            if (m && m->key == VKA_TURF_MESH) { if (VKA_ENV("DM_VK_TURF_DIAG", 0)) { vka_shader *t6 = vka_prog_refused(mp, 6); g_tdg.task = t6 ? t6->key : 0; } sh[7] = m; sh[6] = NULL; bad = 0; turf_take = 1; g_turf.ms++; }
+            if (vka_turf_take(m)) { g_tdg.mkey = m->key; if (VKA_ENV("DM_VK_TURF_DIAG", 0)) { vka_shader *t6 = vka_prog_refused(mp, 6); g_tdg.task = t6 ? t6->key : 0; } sh[7] = m; sh[6] = NULL; bad = 0; turf_take = 1; g_turf.ms++; }
         }
         if (bad) { g_skipped++; SKIP_COUNT(bad); return; }   // a refused or missing shader (logged when it was made; a missing one is not the device's: vka_skipwarn.h)
         if (!sh[7]) SKIP("mesh draw with no mesh shader bound: skipped");
@@ -5192,7 +5192,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         } else if (!V.mesh) {   // DM_VK_TURF_VS: only the turf mesh shader, drawn as a vertex shader (vka_turf.h); every other mesh draw skipped as before
             vka_shader *tv = vka_turf_vs(sh[7]);
             if (!tv) SKIPD(VKS_MESH, "mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
-            turf_n = vka_turf_instances(dw); g_turf_on = 1; { uint64_t h = d->b.ssbo[7][2].addr; int k = 0; while (k < 4 && g_tdg.hdr[k] != h) k++; if (h && k == 4) g_tdg.hdr[g_tdg.hi++ & 3] = h; } sh[0] = tv; sh[6] = sh[7] = NULL; mesh = 0;
+            turf_n = vka_turf_instances(dw, sh[7]); g_turf_on = 1; { uint64_t h = d->b.ssbo[7][2].addr; int k = 0; while (k < 4 && g_tdg.hdr[k] != h) k++; if (h && k == 4) g_tdg.hdr[g_tdg.hi++ & 3] = h; } sh[0] = tv; sh[6] = sh[7] = NULL; mesh = 0;
             if (d->ds.df == NVN_DEPTH_FUNC_EQUAL) vpc_df = NVN_DEPTH_FUNC_LEQUAL;   // its prepass (839241636) is not drawn: the blades write their own depth
         }
         mesh_tally(mtp, 1);   // past every skip of the mesh path
