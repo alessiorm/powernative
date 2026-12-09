@@ -42,6 +42,7 @@
 
 oot_life_slot_t oot_life_slot[OOT_LIFE_SLOTS];
 _Atomic uint64_t oot_ring_cam, oot_ring_pass_ns;
+_Atomic(oot_ring_tab_t *) oot_ring_tab;   // oot_ring.h: the atlas placements for calcView's ring gate
 static oot_ring_cfg g_ring; static int g_ring_on;   // refreshed with the other switches; g_ring_on: a ring on and DM_OOT_IMPOSTOR=1
 enum { RS_S9, RS_S9_SHOWN, RS_NOCAM, RS_NOTYPE, RS_TYPED, RS_NOPASS, RS_WAIT, RS_NOCARD, RS_N };   // ring counters (DM_OOT_LIFE_LOG)
 static _Atomic uint64_t g_rname[3][6];   // the first names (RSDB row strings) that reached ring_gate per kind in this log window (abnahme 09.12.: which kinds arrive)

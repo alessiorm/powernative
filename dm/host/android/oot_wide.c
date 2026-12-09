@@ -33,7 +33,6 @@
 //   Thumb   main+0x284824 (ldr x8,[x8] before the blr of SetViewport; x1..x4 = x, y, w, h of 0,0,543,306): the save picture's texture gets the middle 16:9 (viewport made wider
 //           than the texture, or taller, centred).
 #include "wide_shape.h"
-#include "oot_ring.h"
 
 #define OOT_MAIN_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
 #define K169 WS_K169
@@ -229,7 +228,6 @@ static void cam_read(const uint64_t *r) {
     c[6] = U[1] * R[2] - U[2] * R[1]; c[7] = U[2] * R[0] - U[0] * R[2]; c[8] = U[0] * R[1] - U[1] * R[0];
     c[12] = rdf(r[20] + P_TAN); c[13] = rdf(r[20] + P_ASPECT); c[14] = rdf(r[20] + P_NEAR); c[15] = rdf(r[20] + P_FAR);
     if (!(c[12] > 0.01f && c[12] < 20.0f && c[13] > 0.1f && c[13] < 10.0f && c[14] > 0.0f && c[15] > c[14])) return;
-    { uint32_t a, b; memcpy(&a, &c[9], 4); memcpy(&b, &c[11], 4); atomic_store_explicit(&oot_ring_cam, (uint64_t)b << 32 | a, memory_order_relaxed); }   // the impostor rings' gate (oot_ring.h)
     dm_view_cam(c, atomic_load_explicit(&g_full_cycle, memory_order_relaxed));
 }
 

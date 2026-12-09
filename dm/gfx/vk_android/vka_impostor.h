@@ -9,9 +9,9 @@
 // cards by their depth. Outline: discard below the dithered coverage (vka_impostor.frag). Light from the depth fog's average and sun texels (without the fog this pass makes that average itself).
 // Included by vka_draw.c after vka_grass_c.h (pano_cam, g_dfog_planes, g_dfog_avgv, dfog_opacity).
 // Live: DM_OOT_IMPOSTOR_NEAR=<m> (default DM_OOT_LIFE_CAP + 5), _FADE=<m> (10), _FAR=<m> (1000), _LIGHT=<percent> (400: the linear albedo x the horizon average, V), _SUN=<percent> (100), _STALE_MS.
-// The rings (DM_OOT_RING_A/_B/_C, oot_ring.h; bcdec/IMPOSTOR-RINGE-2026-12-09.md): while any is on, a card stands for each slot oot_life.c refreshed within _STALE_MS whose
-// placement the atlas has, coverage oot_ring_alpha() by the horizontal distance (no LIFE_CAP, no alive test, no game radius: pre-actors ignore it). The slot's card flag tells
-// oot_life.c whether the game may hide the model (1) or must keep it (-1: no card here). Without the depth fog (DM_VK_NEBEL off) the light average is made here (one dispatch).
+// The rings (DM_OOT_RING_A/_B/_C, oot_ring.h; bcdec/PREACTOR-RINGE-STAND-2026-12-09.md): while any is on, a card stands for each atlas placement whose model calcView's gate
+// (oot_cull.c) saw within 0.5 s, coverage oot_ring_alpha() by the horizontal distance from this pass's camera, which it publishes for the gates (oot_ring_cam). The gate hides
+// the model in the hiding depth while this pass runs (its heartbeat). Without the depth fog (DM_VK_NEBEL off) the light average is made here (one dispatch).
 // Cost (V): <= ~480 cards x 4 vertices, ~100 pixels each, one pass load/store: 0.2-0.4 ms. Log every 600 frames: "oot impostor: ...".
 #pragma once
 #include <stdio.h>
@@ -27,7 +27,23 @@ static struct {
     struct { uint64_t entry; int32_t idx; } match[OOT_LIFE_SLOTS];   // slot -> placement (-1: none in this atlas), redone when the slot's entry changes
     uint64_t log_frame; uint32_t frames, drawn, nocam, nofog, cards_max, nomatch, typemis, ownavg, fresh; uint64_t cards_sum, ring_sum[3];
     oot_ring_cfg rc; uint64_t rc_frame;
+    oot_ring_tab_t tab; float *tp; int32_t *thead, *tnext; _Atomic uint64_t *tseen;   // the placements for calcView's ring gate (oot_ring.h), made once after loading
 } g_impo;
+static void impo_ring_table(void) {   // published once; never freed (the gate may read it any time)
+    uint32_t n = g_impo.ninst;
+    g_impo.tp = malloc(sizeof(float) * 4 * n); g_impo.thead = malloc(sizeof(int32_t) * OOT_RING_HASH); g_impo.tnext = malloc(sizeof(int32_t) * n);
+    g_impo.tseen = calloc(n, sizeof(_Atomic uint64_t));
+    if (!g_impo.tp || !g_impo.thead || !g_impo.tnext || !g_impo.tseen) { VRED("oot impostor: no memory for the ring table: rings hide nothing"); return; }
+    for (int i = 0; i < OOT_RING_HASH; i++) g_impo.thead[i] = -1;
+    for (uint32_t i = 0; i < n; i++) {
+        const impo_inst *q = &g_impo.inst[i];
+        g_impo.tp[4 * i] = q->x; g_impo.tp[4 * i + 1] = q->y + q->cy; g_impo.tp[4 * i + 2] = q->z; g_impo.tp[4 * i + 3] = q->ext;
+        uint32_t b = oot_ring_bucket((int32_t)floorf(q->x / OOT_RING_CELL), (int32_t)floorf(q->z / OOT_RING_CELL));
+        g_impo.tnext[i] = g_impo.thead[b]; g_impo.thead[b] = (int32_t)i;
+    }
+    g_impo.tab = (oot_ring_tab_t){n, g_impo.tp, g_impo.thead, g_impo.tnext, g_impo.tseen};
+    atomic_store_explicit(&oot_ring_tab, &g_impo.tab, memory_order_release);
+}
 static int vka_impostor_on(void) {
     return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_OOT_IMPOSTOR", 0) == 1;
 }
@@ -117,7 +133,9 @@ static int vka_impostor_init(void) {
     if (vs) vk.vkDestroyShaderModule(V.dev, vs, NULL);
     if (fs) vk.vkDestroyShaderModule(V.dev, fs, NULL);
     if (r) { VRED("oot impostor: setup failed (%d): off", r); return 0; }
-    VLOG("oot impostor: on (%u types x %u views of %u^2, %u mips, %u placements; cards follow the LIFE_CAP slots; own pass before the haze)", g_impo.ntypes, g_impo.views, g_impo.size, g_impo.mips, g_impo.ninst);
+    impo_ring_table();
+    VLOG("oot impostor: on (%u types x %u views of %u^2, %u mips, %u placements; cards follow the LIFE_CAP slots, in ring mode the models calcView sees; own pass before the haze)",
+         g_impo.ntypes, g_impo.views, g_impo.size, g_impo.mips, g_impo.ninst);
     return g_impo.ok = 1;
 }
 static int impo_upload(void) {   // the atlas into its image, once (the pixels are freed after)
@@ -178,7 +196,24 @@ static void vka_impostor_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     (void)held;
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec, stale = (uint64_t)impo_env("DM_OOT_IMPOSTOR_STALE_MS", 2000.0, 50.0, 60000.0) * 1000000ull;
-    for (uint32_t k = 0; k < OOT_LIFE_SLOTS && nc < g_impo.ninst; k++) {
+    if (ring) {   // publish this camera for the hiding gates (the game camera, not every camera oot_wide.c sees), then the placements whose model calcView saw lately
+        uint32_t ca, cb; memcpy(&ca, &P[0], 4); memcpy(&cb, &P[2], 4);
+        atomic_store_explicit(&oot_ring_cam, (uint64_t)cb << 32 | ca | (ca | cb ? 0 : 1), memory_order_relaxed);   // never 0 (= none)
+        for (uint32_t i = 0; g_impo.tseen && i < g_impo.ninst; i++) {
+            uint64_t sn = atomic_load_explicit(&g_impo.tseen[i], memory_order_relaxed);
+            if (!sn || (int64_t)(now - sn) > 500000000) continue;
+            g_impo.fresh++;
+            const impo_inst *q = &g_impo.inst[i];
+            float dx = q->x - P[0], dz = q->z - P[2], dy = q->y + q->cy - P[1], dh = sqrtf(dx * dx + dz * dz);
+            if (dh > lim || dx * F[0] + dy * F[1] + dz * F[2] < -q->ext) continue;
+            float a = oot_ring_alpha(&g_impo.rc, dh);
+            if (!(a > 0)) continue;
+            int ri = oot_ring_index(&g_impo.rc, dh); g_impo.ring_sum[ri < 0 ? 0 : ri]++;
+            float *w = o + 8 * nc++;
+            w[0] = q->x; w[1] = q->y; w[2] = q->z; w[3] = q->yaw; w[4] = a; w[5] = q->cy; w[6] = q->ext; w[7] = (float)q->t;
+        }
+    }
+    for (uint32_t k = 0; !ring && k < OOT_LIFE_SLOTS && nc < g_impo.ninst; k++) {
         oot_life_slot_t *sl = &oot_life_slot[k];
         uint64_t e = atomic_load_explicit(&sl->entry, memory_order_acquire);
         if (!e) continue;

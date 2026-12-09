@@ -17,9 +17,13 @@
 //   DM_OOT_PX_CUT=<px> (0..8; with DM_OOT_PX_CUT_DIST=<m>, default 150): a visible main-camera model at least PX_CUT_DIST away whose screen radius is under <px> pixels at
 //     448 lines (the game's projection scale x radius / distance x 224) is stored as one outside the frustum. Shadow views keep it. Every model passes these gates, also
 //     those with one LOD level, which DM_OOT_LOD_FAR cannot make coarser (Hyrule Field 07.12.: of 1,597 LOD calls at 150 m and more, a bias of 2 raised 270).
+//   The impostor rings (DM_OOT_IMPOSTOR=1 with DM_OOT_RING_A/_B/_C, oot_ring.h; bcdec/PREACTOR-RINGE-STAND-2026-12-09.md): a visible main-camera model whose world sphere
+//     matches an atlas placement (oot_ring_find) is marked seen (the card pass draws its card only then); it is stored as outside the frustum where its placement is
+//     deep enough in a ring that is on (oot_ring_hide) and the card pass ran within 0.5 s. No match: the model stays (Bild vor FPS). Shadow views keep it.
 // Why: draw distance 300 -> 200 saved 9.3 ms GPU (41.0 -> 31.7 ms) but cut the castle and town walls (bcdec/LOD-OCARINA-2026-12-02.md); this cuts only small models.
 #include "hle.h"
 #include "dm.h"
+#include "oot_ring.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -31,10 +35,11 @@
 enum { N_SITE = 7, N_R = 6, N_D = 7 };
 static const float R_EDGE[N_R - 1] = {1, 2, 5, 10, 25}, D_EDGE[N_D - 1] = {50, 100, 150, 200, 250, 300};
 
-static struct { _Atomic uint64_t site[N_SITE], main, other, nobounds, hidden_in, hist[N_R][N_D], cut, pxcut; } g;
+static struct { _Atomic uint64_t site[N_SITE], main, other, nobounds, hidden_in, hist[N_R][N_D], cut, pxcut, r_test, r_match, r_off, r_none, r_hid, r_nopass; } g;
+static oot_ring_cfg g_rc;   // shortcut: copied four times a second while the gate may read it (floats and ints, a torn read only mistimes one model's card band)
 static _Atomic uint64_t g_next_ns, g_period_ns, g_start_ns;
 static _Atomic uint32_t g_dist_bits, g_r_bits, g_px_bits, g_pxd_bits;
-static _Atomic int g_on;   // 1 log, 2 cut, 4 pixel cut
+static _Atomic int g_on;   // 1 log, 2 cut, 4 pixel cut, 8 rings
 
 static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static double env_num(const char *k, double def) { const char *e = getenv(k); char *end; double v = e && *e ? strtod(e, &end) : def; return e && *e && *end ? def : v; }
@@ -61,6 +66,9 @@ static void report(uint64_t now) {
         (unsigned long long)TAKE(g.main), (unsigned long long)TAKE(g.other), (unsigned long long)TAKE(g.nobounds), (unsigned long long)TAKE(g.hidden_in), h,
         bitsf(atomic_load(&g_dist_bits)), bitsf(atomic_load(&g_r_bits)), (unsigned long long)TAKE(g.cut));
     LOG("oot cull: pixel cut (DM_OOT_PX_CUT %.2f px from %.0f m) %llu", bitsf(atomic_load(&g_px_bits)), bitsf(atomic_load(&g_pxd_bits)), (unsigned long long)TAKE(g.pxcut));
+    LOG("oot cull: rings: models tested %llu, matched an atlas placement %llu (hidden %llu, card pass not running %llu), a placement there but of another size %llu, none there %llu",
+        (unsigned long long)TAKE(g.r_test), (unsigned long long)TAKE(g.r_match), (unsigned long long)TAKE(g.r_hid), (unsigned long long)TAKE(g.r_nopass),
+        (unsigned long long)TAKE(g.r_off), (unsigned long long)TAKE(g.r_none));
 }
 
 static void refresh(uint64_t now) {
@@ -73,8 +81,12 @@ static void refresh(uint64_t now) {
     double px = ours ? env_num("DM_OOT_PX_CUT", 0) : 0, pxd = ours ? env_num("DM_OOT_PX_CUT_DIST", 150) : 150;
     int pcut = px > 0 && px <= 8 && pxd >= 0;
     atomic_store(&g_px_bits, fbits(pcut ? (float)px : 0)); atomic_store(&g_pxd_bits, fbits((float)pxd));
-    int on = (pn ? 1 : 0) | (cut ? 2 : 0) | (pcut ? 4 : 0), was = atomic_exchange(&g_on, on);
-    if (on != was) LOG("oot cull: log %s, cut %s, pixel cut %s (%.2f px from %.0f m)", on & 1 ? "on" : "off", on & 2 ? "on" : "off", on & 4 ? "on" : "off", pcut ? px : 0, pxd);
+    oot_ring_read(&g_rc);
+    const char *im = getenv("DM_OOT_IMPOSTOR");
+    int ring = ours && oot_ring_any(&g_rc) && im && atoi(im) == 1;
+    int on = (pn ? 1 : 0) | (cut ? 2 : 0) | (pcut ? 4 : 0) | (ring ? 8 : 0), was = atomic_exchange(&g_on, on);
+    if (on != was) LOG("oot cull: log %s, cut %s, pixel cut %s (%.2f px from %.0f m), rings %s", on & 1 ? "on" : "off", on & 2 ? "on" : "off", on & 4 ? "on" : "off", pcut ? px : 0, pxd,
+                       on & 8 ? "on" : "off");
     if (pn && now - atomic_load(&g_start_ns) >= pn) report(now);
 }
 
@@ -109,6 +121,25 @@ static void oot_cull_gate(uint64_t *x, int param) {
     float z = ld(fr + 0xc8) * c[0] + ld(fr + 0xcc) * c[1] + ld(fr + 0xd0) * c[2] + ld(fr + 0xd4), d = -z;
     if (!isfinite(d) || !isfinite(rad) || rad < 0) { if (on & 1) INC(g.nobounds); return; }
     if (on & 1) INC(g.hist[bin(rad, R_EDGE, N_R)][bin(d, D_EDGE, N_D)]);
+    if (on & 8) {   // the impostor rings: only where a card can stand (the ring band, 5 m slack for the sphere centre against the placement)
+        const oot_ring_tab_t *t = atomic_load_explicit(&oot_ring_tab, memory_order_acquire);
+        float cx, cz;
+        if (t && oot_ring_cam_xz(&cx, &cz) && oot_ring_depth(&g_rc, hypotf(c[0] - cx, c[2] - cz)) > -0.5f * g_rc.fade - 5.0f) {
+            int off, i = oot_ring_find(t, c, rad, &off);
+            INC(g.r_test);
+            if (i < 0) { if (off) INC(g.r_off); else INC(g.r_none); }
+            else {
+                INC(g.r_match);
+                atomic_store_explicit(&t->seen[i], now, memory_order_relaxed);
+                const float *q = t->p + 4 * i;
+                if (oot_ring_hide(&g_rc, hypotf(q[0] - cx, q[2] - cz))) {   // the card pass's own distance: the placement's
+                    uint64_t pn = atomic_load_explicit(&oot_ring_pass_ns, memory_order_relaxed);
+                    if (pn && (int64_t)(now - pn) < 500000000) { x[8] &= ~3ull; INC(g.r_hid); }
+                    else INC(g.r_nopass);
+                }
+            }
+        }
+    }
     if (on & 2) {
         float dist = bitsf(atomic_load_explicit(&g_dist_bits, memory_order_relaxed)), rmax = bitsf(atomic_load_explicit(&g_r_bits, memory_order_relaxed));
         if (d > dist && rad < rmax) { x[8] &= ~3ull; INC(g.cut); }   // stored as the game stores a model outside the frustum (the gate sits before `str w8,[res,#0x58]`)
