@@ -6697,6 +6697,7 @@ void vka_pm_op(uint32_t op) {
 void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
     if (!d->inited) vka_dstate_reset(d);
+    if (vka_fern_on()) vka_fern_disp();   // DM_VK_FERN_CACHE: the far layer before the volume fog (vka_fern.h)
     vka_rp_end();
     vka_shader *sh[VKA_NSTAGE] = {0}; unsigned bad = 0;
     if (!resolve(d->cprog, 5, &sh[5], &bad)) SKIP("dispatch skipped: no shader library");

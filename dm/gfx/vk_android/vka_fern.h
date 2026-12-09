@@ -288,7 +288,8 @@ static void fern_run(vka_img *src, uint32_t clv, vka_img *d) {
     }
 }
 // draw_body, before the draw's pass is opened (vka_fern_pre) and right after (vka_fern_hook). The material pass is known by its EQUAL draws on the scene's targets.
-// The layer goes in where the scene pass ends anyway: the first draw after the material pass that goes to other targets (the Xlu block starts with the half-size
+// The layer goes in where the scene pass ends anyway: the first dispatch after the material pass (the volume fog's froxels #110-113, so their composite sees
+// the far depth: vka_fern_disp), the first draw after it that goes to other targets (the Xlu block starts with the half-size
 // reduced-buffer quads, bcdec/RENDERGRAPH-2026-12-09.md #117) or comes after the pass was closed by other work: no split, the pass stored its targets already.
 // Only when a blended draw reaches the still open scene pass is it ended for the layer (a split; counted).
 static void fern_go(uint64_t fr, vka_img *c, uint32_t clv, vka_img *dp) {
@@ -307,6 +308,12 @@ static void vka_fern_pre(const vka_dstate *d, const p_set_rt *rt, int has_rt) {
         return;
     }
     if (!R.on && g_fern.eq_frame == fr && g_fern.sc_c && !eq) { g_fern.n_natural++; fern_go(fr, g_fern.sc_c, g_fern.sc_lv, g_fern.sc_d); }   // closed by other work since
+}
+static void vka_fern_disp(void) {   // vka_dispatch, before it ends the open pass: the first dispatch after the material pass (the volume fog's froxels, before their
+    uint64_t fr = vka_frame();         // composite reads the depth) gets the layer's depth and colour in front of it
+    if (g_fern.done_frame == fr || g_fern.eq_frame != fr) return;
+    if (R.on && fern_scene()) { g_fern.n_natural++; fern_go(fr, R.cim[0], R.clv[0], R.dim); }
+    else if (!R.on && g_fern.sc_c) { g_fern.n_natural++; fern_go(fr, g_fern.sc_c, g_fern.sc_lv, g_fern.sc_d); }
 }
 static int vka_fern_hook(const vka_dstate *d) {
     uint64_t fr = vka_frame();
