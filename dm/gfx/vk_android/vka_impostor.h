@@ -25,7 +25,7 @@ static struct {
     VkImage img; VkDeviceMemory mem; VkImageView view;
     uint32_t ntypes, views, size, mips, ninst; size_t npix; uint8_t *pix; impo_inst *inst;
     struct { uint64_t entry; int32_t idx; } match[OOT_LIFE_SLOTS];   // slot -> placement (-1: none in this atlas), redone when the slot's entry changes
-    uint64_t log_frame; uint32_t frames, drawn, nocam, nofog, cards_max, nomatch, typemis, ownavg; uint64_t cards_sum, ring_sum[3];
+    uint64_t log_frame; uint32_t frames, drawn, nocam, nofog, cards_max, nomatch, typemis, ownavg, fresh; uint64_t cards_sum, ring_sum[3];
     oot_ring_cfg rc; uint64_t rc_frame;
 } g_impo;
 static int vka_impostor_on(void) {
@@ -144,10 +144,10 @@ static void vka_impostor_draw(vka_img *src, vka_img *d, uint32_t dlv) {
     uint64_t vf = vka_frame();
     if (vf - g_impo.log_frame >= 600) {
         uint32_t dn = g_impo.drawn ? g_impo.drawn : 1;
-        if (g_impo.frames) VLOG("oot impostor: %u frames, drawn %u, no camera %u, no depth fog %u, own light average %u; cards a frame %.0f (most %u; rings A %.0f B %.0f C %.0f); slots without a card %u, type mismatch %u",
+        if (g_impo.frames) VLOG("oot impostor: %u frames, drawn %u, no camera %u, no depth fog %u, own light average %u; cards a frame %.0f (most %u; rings A %.0f B %.0f C %.0f); fresh slots %u, without a card %u, type mismatch %u",
                                 g_impo.frames, g_impo.drawn, g_impo.nocam, g_impo.nofog, g_impo.ownavg, (double)g_impo.cards_sum / dn, g_impo.cards_max,
-                                (double)g_impo.ring_sum[0] / dn, (double)g_impo.ring_sum[1] / dn, (double)g_impo.ring_sum[2] / dn, g_impo.nomatch, g_impo.typemis);
-        g_impo.log_frame = vf; g_impo.frames = g_impo.drawn = g_impo.nocam = g_impo.nofog = g_impo.cards_max = g_impo.nomatch = g_impo.typemis = g_impo.ownavg = 0; g_impo.cards_sum = 0;
+                                (double)g_impo.ring_sum[0] / dn, (double)g_impo.ring_sum[1] / dn, (double)g_impo.ring_sum[2] / dn, g_impo.fresh, g_impo.nomatch, g_impo.typemis);
+        g_impo.log_frame = vf; g_impo.frames = g_impo.drawn = g_impo.nocam = g_impo.nofog = g_impo.cards_max = g_impo.nomatch = g_impo.typemis = g_impo.ownavg = g_impo.fresh = 0; g_impo.cards_sum = 0;
         memset(g_impo.ring_sum, 0, sizeof g_impo.ring_sum);
     }
     g_impo.frames++;
@@ -184,6 +184,7 @@ static void vka_impostor_draw(vka_img *src, vka_img *d, uint32_t dlv) {
         if (!e) continue;
         uint64_t cn = atomic_load_explicit(&sl->created_ns, memory_order_acquire), an = atomic_load_explicit(&sl->alive_ns, memory_order_acquire);
         if ((int64_t)(now - cn) > (int64_t)stale || (!ring && cn <= an)) continue;   // not checked lately (another map, a room), or (LIFE_CAP) a real actor stands
+        g_impo.fresh++;
         if (g_impo.match[k].entry != e) {   // a new entry in this slot: find its placement once
             float sx = sl->pos[0], sy = sl->pos[1], sz = sl->pos[2]; int32_t best = -1;
             for (uint32_t i = 0; i < g_impo.ninst; i++) {

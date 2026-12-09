@@ -43,7 +43,8 @@
 oot_life_slot_t oot_life_slot[OOT_LIFE_SLOTS];
 _Atomic uint64_t oot_ring_cam, oot_ring_pass_ns;
 static oot_ring_cfg g_ring; static int g_ring_on;   // refreshed with the other switches; g_ring_on: a ring on and DM_OOT_IMPOSTOR=1
-enum { RS_S9, RS_S9_SHOWN, RS_NOCAM, RS_TYPED, RS_WAIT, RS_NOCARD, RS_N };   // ring counters (DM_OOT_LIFE_LOG)
+enum { RS_S9, RS_S9_SHOWN, RS_NOCAM, RS_NOTYPE, RS_TYPED, RS_NOPASS, RS_WAIT, RS_NOCARD, RS_N };   // ring counters (DM_OOT_LIFE_LOG)
+static _Atomic uint64_t g_rname[3][6];   // the first names (RSDB row strings) that reached ring_gate per kind in this log window (abnahme 09.12.: which kinds arrive)
 static _Atomic uint64_t g_rs[RS_N], g_rhid[3][3];   // g_rhid[ring][0 create/show, 1 delete, 2 slot 9]
 
 #define OOT_LIFE_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
@@ -168,10 +169,13 @@ static int ring_type(uint64_t row) {
 static int ring_gate(uint64_t entry, uint64_t row, int k, uint64_t now) {   // k: 0 create/show, 1 delete, 2 slot 9
     float cx, cz;
     if (!oot_ring_cam_xz(&cx, &cz)) { atomic_fetch_add_explicit(&g_rs[RS_NOCAM], 1, memory_order_relaxed); return 0; }
-    uint64_t pn = atomic_load_explicit(&oot_ring_pass_ns, memory_order_relaxed);
-    if (!pn || (int64_t)(now - pn) > 500000000) { atomic_fetch_add_explicit(&g_rs[RS_NOCAM], 1, memory_order_relaxed); return 0; }   // the card pass is not running
+    uint64_t nm = *(const uint64_t *)(uintptr_t)(row + R_NAME);
+    for (int i = 0; nm && i < 6; i++) {   // name sample: first 6 distinct a window
+        uint64_t z = 0, v = atomic_load_explicit(&g_rname[k][i], memory_order_relaxed);
+        if (v == nm || (!v && atomic_compare_exchange_strong(&g_rname[k][i], &z, nm)) || z == nm) break;
+    }
     int t = ring_type(row);
-    if (t < 0) return 0;   // no card type: the model stays (Bild vor FPS)
+    if (t < 0) { atomic_fetch_add_explicit(&g_rs[RS_NOTYPE], 1, memory_order_relaxed); return 0; }   // no card type: the model stays (Bild vor FPS)
     atomic_fetch_add_explicit(&g_rs[RS_TYPED], 1, memory_order_relaxed);
     float x = rdf(entry + E_POS), z = rdf(entry + E_POS + 8), d = hypotf(x - cx, z - cz);
     if (!(oot_ring_alpha(&g_ring, d) > 0)) return 0;
@@ -183,6 +187,9 @@ static int ring_gate(uint64_t entry, uint64_t row, int k, uint64_t now) {   // k
     s->rot_y = NAN; s->scale = sc > 0 ? sc : 1; s->type = t;
     atomic_store_explicit(&s->created_ns, now, memory_order_release);   // the card side draws it while this is fresh
     if (!oot_ring_hide(&g_ring, d)) return 0;   // the dithered band: card and model both
+    // hiding needs the card pass running (its heartbeat) and this placement's card found; the slot above is made either way (no circle: the pass needs the slot to look it up)
+    uint64_t pn = atomic_load_explicit(&oot_ring_pass_ns, memory_order_relaxed);
+    if (!pn || (int64_t)(now - pn) > 500000000) { atomic_fetch_add_explicit(&g_rs[RS_NOPASS], 1, memory_order_relaxed); return 0; }
     int c = atomic_load_explicit(&s->card, memory_order_acquire);
     if (c != 1) { atomic_fetch_add_explicit(&g_rs[c ? RS_NOCARD : RS_WAIT], 1, memory_order_relaxed); return 0; }
     int ri = oot_ring_index(&g_ring, d);
@@ -214,10 +221,20 @@ static void oot_life_gate(uint64_t *r, int param) {   // param 0: exit of main+0
                 "far bit %llu, prefix %llu, name list %llu, box size %llu, radius already <= cap %llu; slot table full %llu (cap %.0f m)",
                 X(g_cnt[K_CREATE]), X(g_cnt[K_DELETE]), X(g_cnt[K_LOAD]), X(g_cnt[K_UNLOAD]), X(g_cnt[K_SHOW]), X(g_cnt[K_N]), X(g_capped),
                 X(g_why[W_NOROW]), X(g_why[W_FAR]), X(g_why[W_PREFIX]), X(g_why[W_NAME]), X(g_why[W_SIZE]), X(g_why[W_SHORT]), X(g_full), g_cap);
-            LOG("oot life: 10 s rings: slot 9 calls %llu (displayed %llu); impostor-type checks %llu, no camera or no card pass %llu; hidden A %llu/%llu/%llu B %llu/%llu/%llu C %llu/%llu/%llu "
-                "(create+show/delete/slot 9); not hidden: card not looked up yet %llu, no card in the atlas %llu",
-                X(g_rs[RS_S9]), X(g_rs[RS_S9_SHOWN]), X(g_rs[RS_TYPED]), X(g_rs[RS_NOCAM]), X(g_rhid[0][0]), X(g_rhid[0][1]), X(g_rhid[0][2]), X(g_rhid[1][0]), X(g_rhid[1][1]),
-                X(g_rhid[1][2]), X(g_rhid[2][0]), X(g_rhid[2][1]), X(g_rhid[2][2]), X(g_rs[RS_WAIT]), X(g_rs[RS_NOCARD]));
+            uint64_t pn = atomic_load_explicit(&oot_ring_pass_ns, memory_order_relaxed); float cx = 0, cz = 0; int cam = oot_ring_cam_xz(&cx, &cz);
+            LOG("oot life: 10 s rings: slot 9 calls %llu (displayed %llu); gate calls: no camera %llu, not a card type %llu, card type %llu; hidden A %llu/%llu/%llu B %llu/%llu/%llu C %llu/%llu/%llu "
+                "(create+show/delete/slot 9); not hidden: no card pass %llu, card not looked up yet %llu, no card in the atlas %llu; camera %s %.0f/%.0f, card pass %.0f ms ago",
+                X(g_rs[RS_S9]), X(g_rs[RS_S9_SHOWN]), X(g_rs[RS_NOCAM]), X(g_rs[RS_NOTYPE]), X(g_rs[RS_TYPED]), X(g_rhid[0][0]), X(g_rhid[0][1]), X(g_rhid[0][2]), X(g_rhid[1][0]), X(g_rhid[1][1]),
+                X(g_rhid[1][2]), X(g_rhid[2][0]), X(g_rhid[2][1]), X(g_rhid[2][2]), X(g_rs[RS_NOPASS]), X(g_rs[RS_WAIT]), X(g_rs[RS_NOCARD]), cam ? "at" : "none", cx, cz,
+                pn ? (double)(int64_t)(now - pn) / 1e6 : -1.0);
+            for (int k = 0; k < 3; k++) {   // which kinds arrive: the name sample of each check
+                char b[400]; size_t o = 0; b[0] = 0;
+                for (int i = 0; i < 6; i++) {
+                    uint64_t v = atomic_exchange_explicit(&g_rname[k][i], 0, memory_order_relaxed);
+                    if (v && o < sizeof b - 64) o += (size_t)snprintf(b + o, sizeof b - o, "%s%.60s", o ? ", " : "", (const char *)(uintptr_t)v);
+                }
+                if (o) LOG("oot life: 10 s rings: names at %s: %s", k == 0 ? "create/show" : k == 1 ? "delete" : "slot 9", b);
+            }
         }
 #undef X
     }

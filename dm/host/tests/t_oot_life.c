@@ -101,15 +101,18 @@ int main(void) {
     { float cx = 1, cz = 1; uint32_t a, b; memcpy(&a, &cx, 4); memcpy(&b, &cz, 4); atomic_store(&oot_ring_cam, (uint64_t)b << 32 | a); }
     place("Land_HrlField_Rock_A_01", 5, 1, 0); wf(entry, E_POS, 401); wf(entry, E_POS + 8, 1);   // 400 m away
     uint64_t r9[100] = {0}; r9[0] = 0xabcd00000001ull; r9[19] = (uintptr_t)entry;
-    callbacks[OBS_OOT_LIFE](r9, 2); assert(g_ring_on && r9[0] == 0xabcd00000001ull);   // no card pass yet: stays
+    callbacks[OBS_OOT_LIFE](r9, 2); assert(g_ring_on && r9[0] == 0xabcd00000001ull);   // no card pass yet: stays, but the slot is made (no circle, abnahme 09.12.)
+    s = slot_of((uintptr_t)entry, mono_ns(), 0); assert(s && s->type == 7 && atomic_load(&g_rs[RS_NOPASS]) == 1);
+    assert(atomic_load(&g_rname[2][0]) && !strcmp((const char *)(uintptr_t)atomic_load(&g_rname[2][0]), "Land_HrlField_Rock_A_01"));   // name sample
     atomic_store(&oot_ring_pass_ns, mono_ns());
-    callbacks[OBS_OOT_LIFE](r9, 2); assert(r9[0] == 0xabcd00000001ull);                // card not looked up yet: stays, but the slot is there
-    s = slot_of((uintptr_t)entry, mono_ns(), 0); assert(s && s->type == 7);
+    callbacks[OBS_OOT_LIFE](r9, 2); assert(r9[0] == 0xabcd00000001ull && atomic_load(&g_rs[RS_WAIT]) == 1);   // card not looked up yet: stays
     atomic_store(&s->card, 1);
     callbacks[OBS_OOT_LIFE](r9, 2); assert(r9[0] == 0xabcd00000000ull);                // hidden: the card stands
     assert(check(0x9ceec, 300) == 0);                                                    // create check: radius 0
     wf(entry, E_POS, 151);                                                               // 150 m: nearer than ring C (and B, A off)
     r9[0] = 1; callbacks[OBS_OOT_LIFE](r9, 2); assert(r9[0] == 1);
+    place("Land_HrlField_ShadowBoard_A_01", 3, 1, 0); wf(entry, E_POS, 401); wf(entry, E_POS + 8, 1);
+    r9[0] = 1; callbacks[OBS_OOT_LIFE](r9, 2); assert(r9[0] == 1 && atomic_load(&g_rs[RS_NOTYPE]) == 1);   // no card type: stays, counted
     assert(oot_ring_alpha(&g_ring, 300) == 0.5f && oot_ring_hide(&g_ring, 305) && !oot_ring_hide(&g_ring, 304));   // dithered band 295..305
     setenv("DM_OOT_RING_B", "1", 1); oot_ring_read(&g_ring); assert(oot_ring_alpha(&g_ring, 300) == 1 && oot_ring_alpha(&g_ring, 200) == 0.5f);   // B+C one run
     puts("t_oot_life: ok");
