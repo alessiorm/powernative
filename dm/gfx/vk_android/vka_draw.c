@@ -6620,7 +6620,11 @@ static int cs_skip_key(uint64_t key) {
 // DM_VK_FOLIAGE_SKIP (live): Ocarina of Time's FoliageShader.sharcb compute programs fill the buffers its foliage mesh draws read; with no mesh path (no mesh shaders, no
 // compute emulation) those draws are skipped, so their compute is dropped too. Default on for Ocarina on PowerVR without a mesh path: Kokiri Forest from the deck GPU p50
 // 84 -> 52 ms, 11 -> 14-15 fps, no difference seen (2026-11-12, live A/B); 0 runs them
+// The lawn (DM_VK_TURF_VS / DM_VK_RASEN_VS) needs foliage_draw_list_unified: its list is f85fe649's input (c0[52], count at +12, up to 4096 tiles), and with both variants dropped
+// (9bdbca01 by the mobile DM_VK_DISPATCH_SKIP_KEY, 5a2e3705 here) f85fe649 returns at once and the lawn showed only now and then (sammel6, 2026-12-09)
+static int lawn_feed(uint64_t key) { return (key == 0x9bdbca01d3ee6022ull || key == 0x5a2e37058f21c8a5ull) && vka_mesh_vs_on() && VKA_ENV("DM_VK_RASEN_FEED", 1); }
 static int foliage_key(uint64_t key) {
+    if (lawn_feed(key)) return 0;
     if (DM_GAME_PROGRAM_ID != UINT64_C(0x0400486024DEC000) || !VKA_ENV("DM_VK_FOLIAGE_SKIP", !V.mesh && !V.memu && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)) return 0;
     static const uint64_t fol[] = {0x58f47abfa0a84773ull, 0xe855420a39e60874ull, 0x92247831f700213full, 0xcee08c634ef1f343ull, 0x5a2e37058f21c8a5ull, 0x510c344f1b4e4e55ull};
     for (size_t i = 0; i < sizeof fol / sizeof fol[0]; i++) if (key == fol[i]) return 1;
@@ -6632,6 +6636,7 @@ static int foliage_key(uint64_t key) {
 // on the PowerVR (skipped entirely: 23.4 -> 23.9 / 24.0 fps, 2026-11-23); one n for a group keeps its passes in the same frame (frame % n)
 static int key_skip_now(uint64_t key, uint64_t fr) {
     int skip = 0;
+    if (lawn_feed(key)) return 0;
     const char *sks = VKA_GETENV("DM_VK_DISPATCH_SKIP_KEY");
     for (const char *p = sks; !skip && p && *p;) { char *e; unsigned long long k = strtoull(p, &e, 16); if (e == p) break; skip = k == key; p = *e == ',' ? e + 1 : e; }
     const char *eks = VKA_GETENV("DM_VK_DISPATCH_EVERY_KEY");
