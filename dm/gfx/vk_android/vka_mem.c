@@ -1045,8 +1045,11 @@ void mtl_pool_add(const void *mem, uint64_t size) {
 // The GPU is given [addr, addr+len) (why: by what): every pool not placed yet that overlaps it is placed now, whole (its other addresses follow from this one), or, for a
 // pool placed by parts, the granules [addr, addr+len) touches. Returns once they are placed, also when another thread is placing one of them
 // Ranges a thread asked for with nothing left to place (no pool not placed yet overlaps them, or the parts they touch are placed), while g_lzgen stands (direct-mapped by
-// 64 KiB block): the asks that keep missing one placed segment (a buffer past its pool's end, one across two segments, a buffer of a sparse virtual pool) skip the scan of every pool
-enum { NNEG = 64, NDONE = 8 };
+// a hash of the 4 KiB page): the asks that keep missing one placed segment (a buffer past its pool's end, one across two segments, a buffer of a sparse virtual pool) skip the scan of every pool.
+// Indexed by (a >> 16) & 63 every 4 MiB-aligned pool base shared slot 0: DOOM Eternal asks for the buffer addresses of ~360 pools from three job threads, the asks evicted each
+// other and each took g_pmu and scanned every pool (~60 % of each job thread)
+enum { NNEG = 1024, NDONE = 8 };
+_Static_assert(NNEG == 1 << (64 - 54), "pool_need hashes into the top 10 bits");
 // [a, e) of pool p (placed by parts) lies in granules all placed already: nothing to place, and no wait for a placement of another part (caller holds g_pmu)
 static int parts_placed(const pool_ent *p, uintptr_t a, uintptr_t e) {
     if (!p->gmap) return 0;
@@ -1114,7 +1117,7 @@ static void pool_need(const void *addr, uint64_t len, const char *why, int join)
     uintptr_t a = (uintptr_t)addr, e = a + (len ? len : 1);
     if (e < a) e = UINTPTR_MAX;
     if (vka_addr(a, e - a, NULL, NULL, NULL)) return;   // placed already (the common case: one lookup, cached per thread)
-    negent *ng = &t_neg[(a >> 16) & (NNEG - 1)];
+    negent *ng = &t_neg[(uint64_t)(a >> 12) * 0x9E3779B97F4A7C15ull >> 54];   // (54: the top 10 bits, NNEG slots)
     uint64_t gen = atomic_load_explicit(&g_lzgen, memory_order_acquire);
     if (vkp_neg_hit(ng->gen, ng->a, ng->e, ng->join, gen, a, e, join)) return;   // a record left by mtl_pool_place does not answer a joining ask
     uint64_t done[NDONE]; int ndone = 0;   // pools placed by parts this call has placed its part of (each is still not wholly placed: the scan skips it)
