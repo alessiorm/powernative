@@ -7,7 +7,7 @@
 //
 // KTGL's camera (init main+0x1f12368): projection rows +192, vertical FOV
 // (radians) +328, aspect +332, flags +344 (bit 0: orthographic).
-// patches.py pins the observation gates to main build 76a489f3...:
+// patches.py pins the observation gates to main builds 76a489f3... (2.0.1, offsets below) and 24b7f279... (3.0.0, PKP_BUILDS):
 //   +0x8cc128 (28), x20: remember a scene camera handed to the render view.
 //   +0x1f12130 (29), x0: before the builder reads the fields, increase vertical FOV.
 //   +0x1f12354 (30|0), x19: after the builder writes P, restore horizontal reach.
@@ -41,7 +41,6 @@
 #include <string.h>
 
 #define K169 (16.0 / 9.0)
-#define PKP_MAIN_BUILD "76a489f3bd3642fa5e18bd83d32c98ba"
 enum {
     CAM_PROJ = 192,
     CAM_FOV = 328,
@@ -49,11 +48,24 @@ enum {
     CAM_FLAGS = 344,
     NCAM = 8,
     NPUT = 32,
-    PKP_FITW_OFF = 0x9131a8,
     PKP_FITW_ORIG_INSN = 0x6e0c0400u,
-    PKP_T95_FOV_BITS = 0x3dfa35ddu,
-    PKP_T95_LR2_OFF = 0x22bba04u
+    PKP_T95_FOV_BITS = 0x3dfa35ddu
 };
+
+// The main builds patches.py gates, with each one's own places: the 4:3 fitw cut site, the .text padding its caves sit in
+// (the last code byte to the read-only segment), and the return address the T95 portrait camera's caller leaves. 3.0.0's
+// places were found from 2.0.1's by their surrounding code (the hook sites themselves are the same instructions).
+typedef struct { const char *build; uint32_t fitw, cave_lo, cave_hi, t95_lr2; } pkp_build_t;
+static const pkp_build_t PKP_BUILDS[] = {
+    {"76a489f3bd3642fa5e18bd83d32c98ba", 0x9131a8, 0x2749480, 0x274a000, 0x22bba04},   // Ver. 2.0.1, update v655360
+    {"24b7f2793553d9d274609fdd0db4b90f", 0x9d5644, 0x288f600, 0x2890000, 0x2401b84},   // Ver. 3.0.0, update v720896
+};
+static const pkp_build_t *pkp_build_of(const char *id) {
+    for (size_t i = 0; id && i < sizeof PKP_BUILDS / sizeof *PKP_BUILDS; i++)
+        if (!strcmp(id, PKP_BUILDS[i].build)) return &PKP_BUILDS[i];
+    return NULL;
+}
+static const pkp_build_t *g_build;   // config_init's: main's entry of PKP_BUILDS
 
 static _Atomic uint64_t g_cam[NCAM];
 static _Atomic uint32_t g_cam_fov[NCAM]; // an unchanged scene camera never loses provenance
@@ -76,10 +88,10 @@ static const module_t *find_main_mod(void) {
 }
 
 static int is_fitw_branch(uint32_t insn) {
-    if (insn == PKP_FITW_ORIG_INSN || (insn >> 26) != 0x05u) return 0;
+    if (!g_build || insn == PKP_FITW_ORIG_INSN || (insn >> 26) != 0x05u) return 0;
     int32_t imm26 = (int32_t)(insn << 6) >> 6;
-    int64_t target = (int64_t)PKP_FITW_OFF + (int64_t)imm26 * 4;
-    return target >= 0x2749480 && target < 0x274a000;
+    int64_t target = (int64_t)g_build->fitw + (int64_t)imm26 * 4;
+    return target >= g_build->cave_lo && target < g_build->cave_hi;
 }
 
 // With DM_PATCH_VARIANT=43, lock to 4:3 + kg175 UI once main+0x9131a8 shows the variant branch.
@@ -97,7 +109,7 @@ static int screen_shape(const char *e, double *a) {   // DM_VK_PICTURE_ASPECT's 
 
 static void config_init(void) {
     const module_t *m = find_main_mod();
-    if (!m || strcmp(m->build_id, PKP_MAIN_BUILD)) return;
+    if (!m || !(g_build = pkp_build_of(m->build_id))) return;
     g_main_base = (uint64_t)(uintptr_t)m->base;
     const char *var = getenv("DM_PATCH_VARIANT");
     char why[96] = "";   // set when variant 43 was asked for but main does not have it
@@ -106,10 +118,10 @@ static void config_init(void) {
             LOG("pkp aspect: disabled under DM_PATCH_VARIANT=%s", var);
             return;
         }
-        if (!m->base || (m->text_end && m->text_end < PKP_FITW_OFF + 4)) snprintf(why, sizeof why, "main image is unavailable");
+        if (!m->base || (m->text_end && m->text_end < g_build->fitw + 4)) snprintf(why, sizeof why, "main image is unavailable");
         else {
-            uint32_t insn = rdu(g_main_base + PKP_FITW_OFF);
-            if (!is_fitw_branch(insn)) snprintf(why, sizeof why, "main+%#x is %#010x (not 4:3 fitw cut)", PKP_FITW_OFF, insn);
+            uint32_t insn = rdu(g_main_base + g_build->fitw);
+            if (!is_fitw_branch(insn)) snprintf(why, sizeof why, "main+%#x is %#010x (not 4:3 fitw cut)", g_build->fitw, insn);
             else {
                 g_variant_43 = 1;
                 g_aspect = 4.0 / 3.0;
@@ -138,13 +150,13 @@ static void config_init(void) {
 }
 
 static double aspect(void) {
-    if (strcmp(dm_main_build(), PKP_MAIN_BUILD)) return 0;
+    if (!pkp_build_of(dm_main_build())) return 0;
     pthread_once(&g_config_once, config_init);
     return g_aspect;
 }
 
 static int is_variant_43(void) {
-    if (strcmp(dm_main_build(), PKP_MAIN_BUILD)) return 0;
+    if (!pkp_build_of(dm_main_build())) return 0;
     pthread_once(&g_config_once, config_init);
     return g_variant_43;
 }
@@ -389,14 +401,15 @@ static void pane_rules(uint64_t *r, double a) {
 }
 
 // Compare low 32 bits of lr2 so PAC/TBI bits (39..63 on 39-bit-VA Android) do not break T95.
+// The return address is the build's (2.0.1 main+0x22bba04, 3.0.0 main+0x2401b84).
 static int t95_caller_is_22bba04(uint64_t fp) {
-    if (!g_main_base || fp < 0x10000ull || (fp & 7)) return 0;
+    if (!g_main_base || !g_build || fp < 0x10000ull || (fp & 7)) return 0;
     uint64_t caller_fp = 0;
     memcpy(&caller_fp, (const void *)(uintptr_t)fp, sizeof caller_fp);
     if (caller_fp < 0x10000ull || (caller_fp & 7)) return 0;
     uint64_t lr2 = 0;
     memcpy(&lr2, (const void *)(uintptr_t)(caller_fp + 8), sizeof lr2);
-    return (uint32_t)lr2 == (uint32_t)(g_main_base + PKP_T95_LR2_OFF);
+    return (uint32_t)lr2 == (uint32_t)(g_main_base + g_build->t95_lr2);
 }
 
 static void proj_done(uint64_t *r, int param) {

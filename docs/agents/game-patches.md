@@ -109,8 +109,10 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `game` | movie player: two-picture update budget for 60 fps movies at 30 fps | frame rate | blocked: one build and its two-buffer constructor verified by disassembly and phone runs; below 30 fps remains limited by the two-picture budget | judgement | 1 | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | the game caps both packet feeding and picture advancement at one per update; the host decoder cannot discard pictures to correct a player timing assumption |
 | `build` → `game` | Ocarina of Time camera and 2D layer aspect callback, and foliage distance and fog callbacks, in main v131072 | rendering | blocked: one build on hand; the projection reads are plain sead code a function fingerprint could find | judgement | 1 | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | the aspect callback reads sead's PerspectiveProjection fields, the same in every title of this engine, but its eight gates (five cameras, the HUD canvas, the movie viewport and the save picture) are fixed addresses of this build; the foliage callback's six gates are loads of the foliage update of this build, the fog callback's two gates the scene manager's loads of its sky in this build |
 | `build` → `game` | Persona 5 Royal's present interval at the end of a fixed pointer chain | frame rate | blocked: one build on hand, and the function that builds the chain is not located yet | checked: main d4b150b29a931cd3 (1.0.2): the chain is that of a community cheat for this build, its first pointer lies in bss; the code that makes the chain was not found | 1 | [Persona 5 Royal](../../dm/games/01005CA01580E000/README.md) | the game's own display object behind a global of main, at offsets of this build |
-| `build` → `game` | Pokopia camera aspect hooks in main v2.0.1 | rendering | blocked: future game builds require exact offset and original-word validation | checked: main 76a489f3bd3642fa5e18bd83d32c98ba (Fold 7 observation, 2026-11-11) | 1 | [Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) | camera layout/offsets are specific to this exact game build |
-| `build` → `game` | Pokopia native 4:3 UI and camera variant (VARIANT_CUTS['43'] and OBS 30|3..5 in main v2.0.1) | rendering | blocked: one build on hand; future updates require offset and original-word validation | checked: main 76a489f3bd3642fa5e18bd83d32c98ba (kg175 disassembly & rewriter validation) | 1 | [Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) | hook offsets (0x9131a8, 0x1f853dc, 0x1f71dc0, 0x1f72270, 0x1f84fac/b4) and ScreenLayout pane offsets belong to this exact build |
+| `build` → `game` | Pokopia camera aspect hooks in main v2.0.1 | rendering | blocked: future game builds require exact offset and original-word validation | checked: main 76a489f3bd3642fa5e18bd83d32c98ba (Fold 7 observation, 2026-11-11) | 1 | [Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) | camera layout/offsets, the 4:3 fitw branch and its cave, and the T95 return address are specific to each game build (pkp_aspect.c PKP_BUILDS) |
+| `build` → `game` | Pokopia camera aspect hooks in main v2.0.1 and v3.0.0 | rendering | blocked: future game builds require exact offset and original-word validation | checked: main 76a489f3bd3642fa5e18bd83d32c98ba (Fold 7 observation, 2026-11-11); main 24b7f2793553d9d274609fdd0db4b90f (places ported by surrounding code, original words checked, 2026-12-11) | 1 | [Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) | camera layout/offsets are specific to each game build |
+| `build` → `game` | Pokopia camera aspect hooks in main v3.0.0 | rendering | blocked: future game builds require exact offset and original-word validation | checked: main 24b7f2793553d9d274609fdd0db4b90f (places ported by surrounding code, original words checked, 2026-12-11) | 1 | [Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) | camera layout/offsets, the 4:3 fitw branch and its cave, and the T95 return address are specific to each game build (pkp_aspect.c PKP_BUILDS) |
+| `build` → `game` | Pokopia native 4:3 UI and camera variant (VARIANT_CUTS['43'] and OBS 30|3..5 in main v2.0.1 and v3.0.0) | rendering | blocked: future updates require offset and original-word validation | checked: main 76a489f3bd3642fa5e18bd83d32c98ba (kg175 disassembly & rewriter validation); main 24b7f2793553d9d274609fdd0db4b90f (the same sites found by surrounding code, caves at its .text end 0x288f600) | 1 | [Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) | hook offsets (_PLACES: fitw, ystub, mtx, pane transform, pre/post bake) and ScreenLayout pane offsets belong to each build |
 | `build` → `game` | scene size: the scenes drawn below the smallest size the graphics scales give (Game settings > Resolution, Phone 540p) | rendering | blocked: one build on hand; the join could be found by function fingerprint (the 4/5 and 2/3 multiplies after GetCurrentGraphicsScale) | judgement | 1 | [Mario Tennis Fever](../../dm/games/0400D4201C6EA000/README.md) | the size function is the game's own code at a fixed address of this build; no Horizon query gives a smaller size |
 | `build` → `game` | shadow range: the dynamic shadow's last cascade split capped (Game settings > Advanced > Shadow range, DM_OOT_SHADOW_RANGE) | frame rate | blocked: one build on hand; the cascade fit is plain agl code and could be found by function fingerprint | judgement | 1 | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | a per-game rule because no general one can do it: the host sees the depth passes' draws, not the slices the game fits its cascades to; the split array is agl's, the gate a fixed address of this build |
 | `build` → `game` | Texture Pool x2: optional larger initial graphics allocation | memory | blocked: one full build ID and allocator call verified | judgement | 1 | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | the allocator is in the game and full-scale rendering can exhaust the original pool |
@@ -156,7 +158,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [Paper Mario: The Thousand-Year Door](#paper-mario-the-thousand-year-door) | 1 | 0 | 1 | 0 | 0 | `build` → `game` |
 | [Persona 5 Royal](#persona-5-royal) | 0 | 0 | 0 | 0 | 1 | `build` → `game` |
 | [Pikmin 4](#pikmin-4) | 0 | 0 | 1 | 0 | 0 | `build` → `game` |
-| [Pokemon Pokopia](#pokemon-pokopia) | 0 | 10 | 0 | 0 | 1 | `build` → `game` ×2 |
+| [Pokemon Pokopia](#pokemon-pokopia) | 0 | 20 | 0 | 0 | 2 | `build` → `game` ×4 |
 | [Pokémon Brilliant Diamond](#pokémon-brilliant-diamond) | 0 | 0 | 0 | 0 | 1 | `build` → `engine` |
 | [Pokémon Legends: Arceus](#pokémon-legends-arceus) | 0 | 0 | 0 | 1 | 0 | `game` |
 | [Pokémon Legends: Z-A](#pokémon-legends-z-a) | 0 | 0 | 0 | 0 | 1 | `build` → `game` |
@@ -671,21 +673,35 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 [Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md), `0400A3A01EE4C000`, [patches.py](../../dm/games/0400A3A01EE4C000/patches.py).
 
-- **`build` → `game`**, rendering, blocked: future game builds require exact offset and original-word validation, checked: main 76a489f3bd3642fa5e18bd83d32c98ba (Fold 7 observation, 2026-11-11): Pokopia camera aspect hooks in main v2.0.1. Camera layout/offsets are specific to this exact game build
-- **`build` → `game`**, rendering, blocked: one build on hand; future updates require offset and original-word validation, checked: main 76a489f3bd3642fa5e18bd83d32c98ba (kg175 disassembly & rewriter validation): Pokopia native 4:3 UI and camera variant (VARIANT_CUTS['43'] and OBS 30|3..5 in main v2.0.1). Hook offsets (0x9131a8, 0x1f853dc, 0x1f71dc0, 0x1f72270, 0x1f84fac/b4) and ScreenLayout pane offsets belong to this exact build
+- **`build` → `game`**, rendering, blocked: future game builds require exact offset and original-word validation, checked: main 76a489f3bd3642fa5e18bd83d32c98ba (Fold 7 observation, 2026-11-11); main 24b7f2793553d9d274609fdd0db4b90f (places ported by surrounding code, original words checked, 2026-12-11): Pokopia camera aspect hooks in main v2.0.1 and v3.0.0. Camera layout/offsets are specific to each game build
+- **`build` → `game`**, rendering, blocked: future updates require offset and original-word validation, checked: main 76a489f3bd3642fa5e18bd83d32c98ba (kg175 disassembly & rewriter validation); main 24b7f2793553d9d274609fdd0db4b90f (the same sites found by surrounding code, caves at its .text end 0x288f600): Pokopia native 4:3 UI and camera variant (VARIANT_CUTS['43'] and OBS 30|3..5 in main v2.0.1 and v3.0.0). Hook offsets (_PLACES: fitw, ystub, mtx, pane transform, pre/post bake) and ScreenLayout pane offsets belong to each build
+- **`build` → `game`**, rendering, blocked: future game builds require exact offset and original-word validation, checked: main 24b7f2793553d9d274609fdd0db4b90f (places ported by surrounding code, original words checked, 2026-12-11): Pokopia camera aspect hooks in main v3.0.0. Camera layout/offsets, the 4:3 fitw branch and its cave, and the T95 return address are specific to each game build (pkp_aspect.c PKP_BUILDS)
+- **`build` → `game`**, rendering, blocked: future game builds require exact offset and original-word validation, checked: main 76a489f3bd3642fa5e18bd83d32c98ba (Fold 7 observation, 2026-11-11): Pokopia camera aspect hooks in main v2.0.1. Camera layout/offsets, the 4:3 fitw branch and its cave, and the T95 return address are specific to each game build (pkp_aspect.c PKP_BUILDS)
 
-- **v655360 `main`** `76a489f3…` ([patches.py:24](../../dm/games/0400A3A01EE4C000/patches.py#L24))
+- **v655360 `main`** `76a489f3…` ([patches.py:29](../../dm/games/0400A3A01EE4C000/patches.py#L29))
   - gate 28 at `+0x8cc128`: scene camera enters render view; x20 camera
   - gate 29 at `+0x1f12130`: projection builder entry; x0 camera
   - gate 30 at `+0x1f12354`: perspective projection exit; x19 camera
   - gate 286 at `+0x1f1230c`: orthographic projection exit (the UI 2D cameras); x19 camera
   - gate 542 at `+0x17b9804`: 2D batch constants just stored (text in screen pixels); x8 the four words
   - gate 798 at `+0x1f72270`: ScreenLayout pane transform update, global matrix final, children next; x19 pane, x20 what changed
-  - gate 1054 at `+0x1f84fac`: ScreenLayout pre-bake before bl 0x1f85000; x0 scaleobj, x1 pane
-  - gate 1310 at `+0x1f84fb4`: ScreenLayout post-bake after bl 0x1f85000; x19 scaleobj
+  - gate 1054 at `+0x1f84fac`: ScreenLayout pre-bake before the bake call; x0 scaleobj, x1 pane
+  - gate 1310 at `+0x1f84fb4`: ScreenLayout post-bake after the bake call; x19 scaleobj
   - gate 1566 at `+0xebecec`: event stencil mask quad rect before submit; x1 rect[4]
   - gate 1822 at `+0xebedd0`: event alpha-mask quad rect before submit; x1 rect[4], x19 entry
-  - host [pkp_aspect.c:44](../../dm/host/android/pkp_aspect.c#L44): build check
+  - host [pkp_aspect.c:60](../../dm/host/android/pkp_aspect.c#L60): build check
+- **3.0.0 `main`** `24b7f279…` ([patches.py:34](../../dm/games/0400A3A01EE4C000/patches.py#L34))
+  - gate 28 at `+0x986a28`: scene camera enters render view; x20 camera
+  - gate 29 at `+0x20583d0`: projection builder entry; x0 camera
+  - gate 30 at `+0x20585f4`: perspective projection exit; x19 camera
+  - gate 286 at `+0x20585ac`: orthographic projection exit (the UI 2D cameras); x19 camera
+  - gate 542 at `+0x18ffaa4`: 2D batch constants just stored (text in screen pixels); x8 the four words
+  - gate 798 at `+0x20b8510`: ScreenLayout pane transform update, global matrix final, children next; x19 pane, x20 what changed
+  - gate 1054 at `+0x20cb24c`: ScreenLayout pre-bake before the bake call; x0 scaleobj, x1 pane
+  - gate 1310 at `+0x20cb254`: ScreenLayout post-bake after the bake call; x19 scaleobj
+  - gate 1566 at `+0xfba1cc`: event stencil mask quad rect before submit; x1 rect[4]
+  - gate 1822 at `+0xfba2b0`: event alpha-mask quad rect before submit; x1 rect[4], x19 entry
+  - host [pkp_aspect.c:61](../../dm/host/android/pkp_aspect.c#L61): build check
 
 ### Pokémon Brilliant Diamond
 

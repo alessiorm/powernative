@@ -3,6 +3,7 @@
 # Added later: four Pokédex avatar shaders (vertex 36b7f49db42c771b, b639e7c91c3eacfe; pixel a09599043ae63349, a3305c931b85d38a) that play reaches after the playtest's runs; a player's phone logged them as not in the library (GitHub issue #35).
 # Added later: 13 shaders (vertex 948ec7720ee97a68, 40077aca1c28938e, 62c1df0a19987dd8, 83316f31c59d9c6b, 9b4ee2ee97e5de3c, f8bd2f25afeef8e2; pixel 3c4a765e80566895, 53ef58cdd54ec9b7, 70e7593e763cd881, 882b0002876c7f6d, 983880428d478e0c, 9f017de907009627, dbb018b85fd4b6b1) that play reaches and the playtest did not: Carkol drew invisible and a player's phone logged them as not in the library (issue 313).
 # Added later: 15 shaders (vertex 3182e5c4f8218a0c, 55afc7e3ef7b1cd3, c12d44f77b468ea7, cc679c7b4d3e703c, eab391a1fca1174d; pixel 167abc08c4edaba3, 1bdb7e2691f9bae6, 4df73bce347fca26, 55be50429c224a06, 60aa97f0f14cd314, 70f35110f42be03c, a8bb6f04902d3b7c, ac47a41b6affaff6, f2d5d693d1cedbc7, fc159b26df52cce2) from longer Pokopia sessions on the Mac (upstream nxnative 4066c4021, 7153c4fe9) that the list above lacked.
+# Includes the observed 2.0.1 keys and the corresponding 3.0.0 candidates.
 key	stage
 000274aec30d28fb	pixel
 000443f25501673e	pixel
@@ -1115,6 +1116,7 @@ key	stage
 2298c7c8a5cc3466	vertex
 229a2c2326e5b4c4	compute
 22a02e194a8c431e	compute
+22a5ba2c68f59d27	vertex
 22b02d5f44586ea9	pixel
 22b5851b566e447e	pixel
 22b6c2114ddb12a3	vertex
@@ -1886,6 +1888,7 @@ key	stage
 3c2b1435067b5f1d	pixel
 3c2d2f834f74535b	pixel
 3c3095431ee0ad81	pixel
+3c4a765e80566895	pixel
 3c53b346a488bd3a	pixel
 3c57a9f43c5a997d	pixel
 3c68bf61a618abe5	pixel
@@ -2002,6 +2005,7 @@ key	stage
 3fdd3e1270460701	pixel
 3fe8ec4245413ffc	pixel
 4001b1c47e6a120f	pixel
+40077aca1c28938e	vertex
 40194959e4e05305	pixel
 4023f0f18a9a20d0	pixel
 40243c169890a1e7	pixel
@@ -2107,6 +2111,7 @@ key	stage
 42e62a9eae5064c5	vertex
 42e864ef47fecdf7	pixel
 42ea3755f8d39936	compute
+42eef70312c2bffa	pixel
 42ef9e4cfebd2541	pixel
 42f51256435f6415	pixel
 430272667a668d97	vertex
@@ -2641,6 +2646,7 @@ key	stage
 53dd999ab4140a50	compute
 53e9ad397019e540	compute
 53e9f8af85503b75	pixel
+53ef58cdd54ec9b7	pixel
 53f955034b1a4fb4	pixel
 53fb1b72ddcdb311	pixel
 54029454fe1b9f72	pixel
@@ -2940,6 +2946,7 @@ key	stage
 5ce1254fb95a1496	vertex
 5ce98e9051928d54	pixel
 5cefa0048748edb3	pixel
+5d0168df5502ed4d	vertex
 5d0bc5d0e68dfcd5	pixel
 5d1aac0e385faed7	pixel
 5d2646438772cb93	vertex
@@ -3116,6 +3123,7 @@ key	stage
 62a37162a4b5effd	pixel
 62a72481f2763121	pixel
 62bdf8846a1158bd	pixel
+62c1df0a19987dd8	vertex
 62c833f523e2c243	compute
 62c8350b9f994c43	pixel
 62c8cfd97496c700	compute
@@ -3597,6 +3605,7 @@ key	stage
 70cd20f028319c66	pixel
 70d902819a2fb51b	pixel
 70e5cb0e28490c07	pixel
+70e7593e763cd881	pixel
 70e8529e54d09054	pixel
 70ed79dc6e581295	pixel
 70f35110f42be03c	pixel
@@ -3634,6 +3643,7 @@ key	stage
 71a6a2d6732e5e71	pixel
 71a7dd5199a17c3d	pixel
 71b03a0c17bf7fd3	pixel
+71b82f5d00cf5387	pixel
 71b97b7f2e89d768	vertex
 71c05f89d435d058	vertex
 71c4966bbc17def5	compute
@@ -4211,6 +4221,7 @@ key	stage
 8310367939dd19fe	vertex
 83249dbb78afdca2	pixel
 832d991720462fa2	pixel
+83316f31c59d9c6b	vertex
 8338112dab909092	pixel
 83386130d2294bd3	pixel
 833b4297445cb2f3	pixel
@@ -4385,6 +4396,7 @@ key	stage
 881f7593299c53ad	pixel
 882551f6b3151731	pixel
 8825daadc0272011	pixel
+882b0002876c7f6d	pixel
 882c54022f9e36d5	pixel
 882f21d584645ade	pixel
 88368f341ec1dbdd	pixel
@@ -4785,11 +4797,13 @@ key	stage
 94213d266fca90ac	vertex
 94393782604f0e5f	pixel
 9446f6325ff5e6a5	pixel
+94492c1ff5adef9c	vertex
 94577737bb9346cb	vertex
 945908e6961c23a8	pixel
 9466ddf31c105375	vertex
 946a20cb6ab66967	pixel
 946bc34dd6d8c183	vertex
+948ec7720ee97a68	vertex
 949df0b8b5c54d8d	pixel
 94a348d3aedcf2b6	pixel
 94aafde0f71dfef5	pixel
@@ -4906,6 +4920,7 @@ key	stage
 9812ea44ae94b33f	pixel
 9829b877c118b090	pixel
 982b1e14eaa5770b	pixel
+983880428d478e0c	pixel
 9844028d785b57bc	compute
 9847eb5a51e71f5a	pixel
 9849d959d7529ccf	pixel
@@ -4997,10 +5012,13 @@ key	stage
 9b474fd28b4f04a0	pixel
 9b4cc551ab3c2c20	pixel
 9b4e270778965160	pixel
+9b4ee2ee97e5de3c	vertex
 9b6b625630a957a4	pixel
 9b77d7fa02127674	pixel
 9b7c31ecedb13601	pixel
+9b80c9dada10bc11	pixel
 9ba7d3a7fb5c8f0d	pixel
+9babe230c3d9b737	pixel
 9bad72aec3346f8c	pixel
 9bae477f0b67d6fe	pixel
 9bb113755f806b52	pixel
@@ -5112,6 +5130,7 @@ key	stage
 9ee75e3fe72e595d	pixel
 9ef72c417a396836	vertex
 9ef7a37efd013a01	pixel
+9f017de907009627	pixel
 9f16d6d6b8fed535	pixel
 9f2a19b2a49a4c74	vertex
 9f2faf26263d570e	compute
@@ -5935,6 +5954,7 @@ b9b869bd3055e9ee	pixel
 b9bc41274bef5311	compute
 b9bff3b1f9ee5127	pixel
 b9c4355b2ccbea15	vertex
+b9c4b551122e65ff	pixel
 b9c89acf5685e719	pixel
 b9dcef092365aa6d	pixel
 b9df98bdc670a9c2	pixel
@@ -6114,6 +6134,7 @@ bf49f048f876e8fb	compute
 bf4ccd0d08f57a32	pixel
 bf520d969df25975	compute
 bf61c9d49a7e72d7	pixel
+bf6b4cbb36275a8b	vertex
 bf6c8a5663364152	pixel
 bf71320c49e7c2b0	vertex
 bf7e9fcbf8488aa9	pixel
@@ -6140,6 +6161,7 @@ bff527eec60365d1	pixel
 bff78079a7a11fdd	vertex
 bff9d13c30841b8e	compute
 c0062b52255587f3	pixel
+c0212ff0e2b43232	vertex
 c03149ed61b41ffa	pixel
 c03b5b9b216d700b	pixel
 c050d15f2525f576	pixel
@@ -6851,6 +6873,7 @@ d57b840d4cbbeefc	pixel
 d57ed24b9d10a6c7	pixel
 d58aa75072a7254c	pixel
 d58f556416782d3c	pixel
+d59509f5118dc652	vertex
 d5a2f5694fca455b	vertex
 d5ae26e745c6b439	compute
 d5b48168094fbc08	pixel
@@ -7054,6 +7077,7 @@ db96b197d0a3c98e	pixel
 db9f88a73264208d	pixel
 dba991c0c5d8b4e9	vertex
 dbaa8bae1ce1d1e5	compute
+dbb018b85fd4b6b1	pixel
 dbb1d5ffcaf3d9d2	pixel
 dbb30edaa1e154bb	pixel
 dbb8130b9f769bdd	pixel
@@ -7621,6 +7645,7 @@ ede8b2ffdde02429	pixel
 ede8ce0c7d9e8dc1	pixel
 edef945f56fab2c8	compute
 edf12a4c7e3a87ed	pixel
+edf290e2520beb9e	pixel
 edf312cc90e9eee3	pixel
 edfc690849a6b26f	vertex
 ee03870e0beabae9	pixel
@@ -7944,6 +7969,7 @@ f89622191a01014a	pixel
 f8a798acf5a89fef	pixel
 f8ae6622242e025c	pixel
 f8b99c5ee80648c4	pixel
+f8bd2f25afeef8e2	vertex
 f8be14aa55c13903	pixel
 f8c29ce429bbd60c	pixel
 f8c34dbff6961fb9	compute
@@ -8180,16 +8206,3 @@ ffe7b7bbefa6047b	vertex
 ffed5f0b2bd0a54d	pixel
 fff6928f38e1d35a	vertex
 fff86c33487ede97	pixel
-948ec7720ee97a68	vertex
-40077aca1c28938e	vertex
-62c1df0a19987dd8	vertex
-83316f31c59d9c6b	vertex
-9b4ee2ee97e5de3c	vertex
-f8bd2f25afeef8e2	vertex
-3c4a765e80566895	pixel
-53ef58cdd54ec9b7	pixel
-70e7593e763cd881	pixel
-882b0002876c7f6d	pixel
-983880428d478e0c	pixel
-9f017de907009627	pixel
-dbb018b85fd4b6b1	pixel
