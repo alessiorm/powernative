@@ -319,6 +319,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 
 ## Threads
 
+- objects stop falling in upstream Immortals Fenyx Rising when Havok workers run with flush-to-zero disabled. → [A worker inherits its creator's floating-point status](../reference/threads.md#a-worker-inherits-its-creators-floating-point-status)
 - TSan reports races when guest threads first yield, sleep briefly, or enter rewritten spin waits together; a concurrent caller could also see `DM_YIELD_BACKOFF`'s default cap before its configured cap and start threshold were parsed. → [Concurrent first use of scheduler settings](../reference/threads.md#concurrent-first-use-of-scheduler-settings)
 - TSan reports `thread_main` writing `host_work` while `thr_runnable` reads it during a same-core yield (`t_notify_sched`, issue #411). → [Publishing a new thread's scheduler fields](../reference/threads.md#publishing-a-new-threads-scheduler-fields)
 - a parent returns from `StartThread` before a newly runnable higher-priority child pinned to its core finishes its work (deterministic regression, not attributed to a game failure). → [Starting a higher-priority thread on the caller's core](../reference/threads.md#starting-a-higher-priority-thread-on-the-callers-core)

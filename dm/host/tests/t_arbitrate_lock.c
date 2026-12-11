@@ -36,6 +36,41 @@ static void tlr_worker(uint64_t unused) {
     while (!atomic_load_explicit(&g_worker_release, memory_order_acquire)) usleep(1000);
 }
 
+static void fp_status_worker(uint64_t arg) {
+    uint64_t fpcr = 0, fpsr = 0;
+#if defined(__aarch64__)
+    __asm__ volatile("mrs %0, fpcr\n\tmrs %1, fpsr" : "=r"(fpcr), "=r"(fpsr));
+#endif
+    atomic_store((_Atomic uint64_t *)(uintptr_t)arg, (fpcr << 32) | fpsr);
+}
+
+static void check_create_thread_fp_status(void) {
+    _Atomic uint64_t observed = 0;
+    uint64_t frame[100] = {
+        [1] = (uint64_t)fp_status_worker, [2] = (uint64_t)(uintptr_t)&observed,
+        [4] = 44, [97] = 1u << 4, [98] = 1u << 24,
+    };
+    thr_svc_enter(frame, 0);
+    assert(svc_thread(0x08, frame) && !frame[0]);
+    thr_svc_leave();
+
+    uint32_t child_handle = (uint32_t)frame[1];
+    frame[97] = frame[98] = 0;
+    pthread_mutex_lock(&G);
+    thr_t *child = h_get(child_handle, O_THREAD);
+    assert(child && child->init_fpcr == 1u << 24 && child->init_fpsr == 1u << 4);
+    pthread_mutex_unlock(&G);
+    uint64_t start[31] = {child_handle};
+    assert(svc_thread(0x09, start) && !start[0]);
+    uint64_t wait[31] = {0, (uint64_t)(uintptr_t)&child_handle, 1, (uint64_t)-1};
+    assert(svc_thread(0x18, wait) && !wait[0]);
+#if defined(__aarch64__)
+    assert(atomic_load(&observed) == ((UINT64_C(1) << 56) | (1u << 4)));
+#endif
+    uint64_t close[31] = {child_handle};
+    assert(svc_thread(0x16, close) && !close[0]);
+}
+
 static int g_fails, g_checks;
 #define CHECK(c, ...) do { g_checks++; int ok_ = (c); if (!ok_) g_fails++; printf("%s ", ok_ ? "✓" : "✗"); printf(__VA_ARGS__); printf("\n"); } while (0)
 
@@ -95,6 +130,7 @@ int main(void) {
     plat_slots_init();
     guest_thread_init();
     uint32_t self = svc_thread_main_init();
+    check_create_thread_fp_status();
     uint64_t ev[31] = {0}; assert(svc_thread(0x45, ev) && !ev[0]);   // CreateEvent: handles of another object
     uint32_t ev_w = (uint32_t)ev[1];
 

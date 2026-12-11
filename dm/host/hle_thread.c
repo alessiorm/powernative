@@ -97,6 +97,7 @@ typedef struct thr {
     const uint32_t *whs; int whn;   // (v0.3.44's state dump reads these; this tree does not set them yet: the dump skips the handle list)
     sync_ref_t wobjs[MAX_SYNC_OBJECTS]; int wn, widx;   // WaitSynchronization's retained objects (the first wn) and the index the completing signal recorded, independent of handle reuse and guest memory (Horizon: KThread's sync object buffer)
     int ctx_ok; uint64_t ctx_x[29], ctx_fp, ctx_lr, ctx_sp, ctx_pc; uint32_t ctx_pstate, ctx_fpcr, ctx_fpsr; __uint128_t ctx_v[32];
+    uint32_t init_fpcr, init_fpsr;   // the creator's guest state at CreateThread
     pthread_cond_t pcv;
     uint32_t woke_by;          // the guest thread whose wake() ended the current wait (its handle; 0 = a host thread or a timeout)
     uint64_t gw_ns, gw_max_ns; uint32_t gw_max_by; int gw_max_kind;
@@ -450,6 +451,9 @@ static void *thread_main(void *p) {
     pthread_mutex_unlock(&G);
     if (!started) thread_exit(t);
     { char nb[48], hn[64]; snprintf(hn, sizeof hn, "%#x %s", t->handle, thr_name(t, nb, sizeof nb)); plat_thread_set_name(hn); }   // the guest's name (set before StartThread) for sample / Instruments
+#if defined(__aarch64__)
+    __asm__ volatile("msr fpcr, %0\n\tmsr fpsr, %1" :: "r"((uint64_t)t->init_fpcr), "r"((uint64_t)t->init_fpsr) : "memory");
+#endif
     dm_thread_enter(t->entry, t->arg, t->stack_top);   // Does not return: the guest must exit through ExitThread
     die("guest thread entry returned");
 }
@@ -1217,6 +1221,12 @@ static int svc_thread_impl(int num, uint64_t *regs) {
     switch (num) {
     case 0x08: {  // CreateThread(→w1 handle; x1 entry, x2 argument, x3 stack top, w4 priority, w5 core)
         thr_t *t = calloc(1, sizeof *t);
+        // Horizon clones FPU status at creation. Use the guest frame saved before the host ran any code on its behalf.
+        thr_t *creator = pthread_getspecific(g_keythr);
+        if (creator && atomic_load(&creator->svc_regs) == regs) {
+            t->init_fpsr = (uint32_t)regs[97];
+            t->init_fpcr = (uint32_t)regs[98];
+        }
         wait_cv_init(&t->cv); wait_cv_init(&t->pcv);
         t->entry = regs[1]; t->arg = regs[2]; t->stack_top = regs[3] & ~0xFull;
         // Core -2 (IdealCoreUseProcessValue) = the process's default ideal core (0 for this game), with an affinity mask of just that core - as in the Horizon kernel. It used to be recorded as -2 and GetCurrentProcessorNumber answered -2;

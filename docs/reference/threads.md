@@ -4,6 +4,13 @@ Guest threads, their synchronization and how the host schedules them. Each entry
 
 ## Thread creation and cores
 
+### A worker inherits its creator's floating-point status
+
+- **Symptom:** objects stop falling in upstream Immortals Fenyx Rising when Havok workers run with flush-to-zero disabled.
+- **Cause:** Horizon copies FPCR and FPSR at `CreateThread`. A host pthread's initial floating-point state cannot represent the creator's guest state at that call.
+- **Fix:** save both values from the SVC gate frame and restore them before the worker enters guest code.
+- **Found on:** [Immortals Fenyx Rising upstream](https://github.com/seedds/nxnative/commit/b9be94f7b).
+
 ### Concurrent first use of scheduler settings
 
 - **Symptom:** TSan reports races when guest threads first yield, sleep briefly, or enter rewritten spin waits together; a concurrent caller could also see `DM_YIELD_BACKOFF`'s default cap before its configured cap and start threshold were parsed.
