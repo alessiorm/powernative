@@ -5215,6 +5215,12 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             if (m && !vka_turf_take(m) && vka_modell_on()) modell_miss(m->key);   // DM_VK_MODELL_VS: a Model mesh shader its table lacks, named once
             if (vka_turf_take(m)) { g_tdg.mkey = m->key; if (VKA_ENV("DM_VK_TURF_DIAG", 0)) { vka_shader *t6 = vka_prog_refused(mp, 6); g_tdg.task = t6 ? t6->key : 0; } sh[7] = m; sh[6] = NULL; bad = 0; turf_take = 1; g_turf.ms++; }
         }
+        if (bad && vka_modell_on() && g_mcls_last == 0) {   // DM_VK_MODELL_VS: each Model mesh shader whose draw a refused or missing shader drops, named once (12.12.: 14 a frame)
+            vka_shader *m7 = vka_prog_refused(mp, 7), *p1 = vka_prog_refused(d->bst[1], 1); uint64_t k = m7 ? m7->key : 0; static uint64_t seen[16]; static int ns; int i = 0;
+            while (i < ns && seen[i] != k) i++;
+            if (i == ns && ns < 16) { seen[ns++] = k; VRED("model mesh as VS: Model draw (mesh %016llx) not drawn: shader bits %#x refused or missing%s, pixel %016llx", (unsigned long long)k, bad,
+                                                           (bad & VKA_BAD_MISSING) ? " (missing from the library)" : "", p1 ? (unsigned long long)p1->key : 0ull); }
+        }
         if (bad) { MW(1); g_skipped++; SKIP_COUNT(bad); return; }   // a refused or missing shader (logged when it was made; a missing one is not the device's: vka_skipwarn.h)
         if (!sh[7]) { MW(0); SKIP("mesh draw with no mesh shader bound: skipped"); }
         if (!turf_take && vegetation_cut(d, sh)) { MW(6); return; }   // (DM_VK_TURF_VS asks for the lawn: DM_VK_VEGETATION=0 does not drop it)
@@ -5256,6 +5262,12 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             vka_shader *tv = vka_turf_vs(sh[7]);
             if (!tv && (MW(3), 1)) SKIPD(VKS_MESH, "mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
             turf_n = vka_turf_instances(dw, sh[7]);
+            if (turf_n && g_turf_vpb == VKA_MODELL_VPB) {   // DM_VK_MODELL_MASK=<hex> (live, diagnostic; unset = all): bit i of vka_modell_tab's index i drawn, the others skipped (counted
+                // as DM_VK_MESH_SKIP): which Model mesh shader draws the wrong far ground (12.12.: holes on the horizon only with MODELL_VS=1). The index list is logged once
+                const char *mm = VKA_GETENV("DM_VK_MODELL_MASK"); int mi = vka_modell_idx(sh[7]->key);
+                static int listed; if (mm && *mm && !listed) { listed = 1; char b[640]; int o = 0; for (int i = 0; i < VKA_MODELL_N && o < (int)sizeof b - 24; i++) o += snprintf(b + o, sizeof b - o, " %d=%08llx", i, (unsigned long long)(vka_modell_tab[i].key >> 32)); VLOG("model mesh as VS: DM_VK_MODELL_MASK index:%s", b); }
+                if (mm && *mm && mi >= 0 && !((strtoull(mm, NULL, 16) >> mi) & 1)) { MW(7); g_skipped++; return; }
+            }
             if (turf_n && g_turf_vpb == VKA_MODELL_VPB) modell_diag(d, dw, sh[7]->key);   // DM_VK_MODELL_DIAG
             if (turf_n && g_turf_vpb == VKA_MODELL_VPB && d->b.ssbo[6][0].addr && d->b.ssbo[6][0].addr != d->b.ssbo[7][0].addr && VKA_ENV("DM_VK_MODELL_TASKBIND", 1))
                 { g_turf_src = 6; g_turf.mtask++; }   // DM_VK_MODELL_TASKBIND (vka_turf.h)
