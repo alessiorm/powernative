@@ -364,6 +364,16 @@ OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
     (0x84fe0, _OOT_LODBIAS | 1 << 8, '12001d09', 'calcView specialization 2, LOD level (and w9,w8,#0xff before strb w8,[x21])'),
     (0x867dc, _OOT_LODBIAS | 2 << 8, '12001d09', 'calcView specialization 3, LOD level (and w9,w8,#0xff before strb w8,[x21])')])
 
+# v131072 main: the game's own forced LOD level per model (DM_OOT_LOD_FORCE=<count>:<S>:<level>, DM_OOT_LOD_LOG; dm/host/android/oot_lodforce.c, MIT).
+# calcView's three specializations read the model's LOD info +0x84 (signed, -1 = none) as `ldrsb w9,[xN,#0x84]; cmn w9,#1; b.ne` (main+0x7e1c8/x25, 0x84584/x24,
+# 0x866e8/x25); not -1 goes to min(w9, count - 1) (main+0x7f71c). The gate is the `cmn`, so a w9 set there takes that path. Nothing branches to the three
+# (scan main+0x7bb80..0x88800), not PC-relative, not in main.obs/gates/sites/cuts.tsv. REA 12.12., bcdec/MATERIAL-9MS-2026-12-12.md
+_OOT_LODFORCE = 65   # OBS_OOT_LODFORCE in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
+    (0x7e1cc, _OOT_LODFORCE | (25 | 0 << 5) << 8, '3100053f', 'calcView specialization 1, forced LOD level (cmn w9,#1 after ldrsb w9,[x25,#0x84]); x25 the LOD info'),
+    (0x84588, _OOT_LODFORCE | (24 | 1 << 5) << 8, '3100053f', 'calcView specialization 2, forced LOD level (cmn w9,#1 after ldrsb w9,[x24,#0x84]); x24 the LOD info'),
+    (0x866ec, _OOT_LODFORCE | (25 | 2 << 5) << 8, '3100053f', 'calcView specialization 3, forced LOD level (cmn w9,#1 after ldrsb w9,[x25,#0x84]); x25 the LOD info')])
+
 # v131072 main: no occlusion queries by the game's own options (DM_OOT_OCC_OFF=1; dm/host/android/oot_occoff.c, MIT). main+0x11ac790 copies the scene parameters into its
 # options; create_z_pre_pass_occlusion_query and create_samples_passed_query are each read with ldrb w8,[x0] at three places (first write, update compare, update store).
 # Gates on the next instruction set w8 to 0. Sites from cLohan's community "Occlusion Off" (zortos293/Lichii#641); words checked 2026-12-08 (bcdec/VERDECKUNG-ANALYSE-2026-12-08.md)
