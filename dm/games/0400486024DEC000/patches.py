@@ -171,15 +171,20 @@ def dynamic_resolution(ctx):
     site = ctx.others.get('dynamic resolution')
     if site is None: return   # not found in this build (a red line from the locator): the game's own dynamic resolution
     fs_site(site, '017c40bd')   # ldr s1,[x0,#0x7c]
+    # State +0x40: 0 level 0, 1 the game's choice, 2 + k the palette's level k (DM_OOT_DRS_LEVEL, live: oot_drs.c writes it; the host keeps k at 0..9)
     start = here(); emit(ADRP(16, here(), FS_STATE_OFF))
-    for w in (0xb9404210,   # ldr w16,[x16,#0x40]    dynamic resolution on
-              0x35000070,   # cbnz w16,orig (+3)
-              0x2a1f03e0,   # mov w0,wzr             level 0: full resolution
+    for w in (0xb9404210,   # ldr w16,[x16,#0x40]    dynamic resolution field
+              0x340000b0,   # cbz w16,zero (+5)
+              0x71000a10,   # subs w16,w16,#2
+              0x540000a3,   # b.lo orig (+5)         1: the game's choice
+              0x2a1003e0,   # mov w0,w16             2 + k: level k
+              0xd65f03c0,   # ret
+              0x2a1f03e0,   # zero: mov w0,wzr       level 0: full resolution
               0xd65f03c0,   # ret
               0xbd407c01):  # orig: ldr s1,[x0,#0x7c]
         emit(w)
     emit(B(here(), site + 4))
-    fs_put(site, [B(site, start)], 'dynamic resolution level: 0 (full resolution) unless state +0x40 (DM_DYNAMIC_RESOLUTION) runs the game\'s choice')
+    fs_put(site, [B(site, start)], 'dynamic resolution level: 0 (full resolution), the game\'s choice when state +0x40 is 1 (DM_DYNAMIC_RESOLUTION), level k when it is 2 + k (DM_OOT_DRS_LEVEL)')
     ctx.capabilities.add('DYNAMIC_RESOLUTION')
 
 def lichii_options(ctx, game_step, ratio_stub):

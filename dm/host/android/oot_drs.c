@@ -31,12 +31,39 @@ static float drs_budget_ms(void) {   // 0: the game's own
     return *end || !(v >= 10.0f && v <= 100.0f) ? 0 : v;
 }
 
+// DM_OOT_DRS_LEVEL (live; captures of the same scene at two sizes, bcdec/FSR4-TPU-2026-12-12.md): <0..9> holds the palette's level k (game.tsv scene_scale_palette,
+// 0.75 .. 0.5 (6) .. 0.33334 (9) of the window's output) through the level function's stub (patches.py dynamic_resolution, state +0x40 = 2 + k); `max` takes the
+// controller's full-scale branch (Max Resolution's flag, state +0x38 bit 0; main+0x805bd0 → 0x80640c sets the scale 1.0 and skips the levels). Both act only while the
+// controller runs (DM_DYNAMIC_RESOLUTION=1, Quality's palette). Unset: the values from the start come back. Full scale wants DM_OOT_TEXTURE_POOL_X2=1 from the start
+// (Lichii: a null allocation in the guard house with full scale and the original pool).
+static void drs_level_apply(void) {
+    static int last = -1; static uint32_t boot40, boot38; static int saved;
+    if (!dm_fps_state) return;
+    const char *e = getenv("DM_OOT_DRS_LEVEL");
+    int want = -1;   // -1 unset, 0..9 a level, 10 max
+    if (e && *e) {
+        char *end; long k = strtol(e, &end, 10);
+        if (!strcmp(e, "max")) want = 10;
+        else if (!*end && k >= 0 && k <= 9) want = (int)k;
+        else { if (last != -3) LOG("[RED] oot drs: DM_OOT_DRS_LEVEL=%s: must be 0..9 or max; the game's level", e); last = -3; return; }
+    }
+    if (want == last) return;
+    if (!saved) { memcpy(&boot40, dm_fps_state + 0x40, 4); memcpy(&boot38, dm_fps_state + 0x38, 4); saved = 1; }
+    uint32_t f40 = boot40, f38 = boot38;
+    if (want == 10) f38 |= 1u;
+    else if (want >= 0) { f40 = 2u + (uint32_t)want; f38 &= ~1u; }
+    memcpy(dm_fps_state + 0x40, &f40, 4); memcpy(dm_fps_state + 0x38, &f38, 4);
+    last = want;
+    LOG("oot drs: DM_OOT_DRS_LEVEL=%s: state +0x40 %u, Max Resolution %s", want < 0 ? "off" : e, f40, f38 & 1u ? "on" : "off");
+}
+
 static void oot_drs_gate(uint64_t *r, int param) {
     static _Atomic int build_ok = -1, last_x10 = -1; static _Atomic unsigned calls;
     int reg = param & 31, ok = atomic_load_explicit(&build_ok, memory_order_relaxed);
     if (reg > 28) return;
     if (ok < 0) { ok = !strcmp(dm_main_build(), OOT_DRS_BUILD); atomic_store(&build_ok, ok); if (!ok) LOG("[RED] oot drs: the gate ran outside main %s; the game's budget", OOT_DRS_BUILD); }
     if (!ok) return;
+    drs_level_apply();   // once a frame, on the profiler's thread
     float ms = drs_budget_ms(), us = ms > 0 ? ms * 1000.0f : OOT_DRS_GAME_US;
     if (atomic_exchange_explicit(&last_x10, (int)(ms * 10.0f), memory_order_relaxed) != (int)(ms * 10.0f))
         LOG("oot drs: DM_OOT_DRS_BUDGET_MS=%s, the dynamic resolution's GPU budget %.1f ms (the game's 16.7 ms); it aims for about 76 %% of it at graphics scale 2",
