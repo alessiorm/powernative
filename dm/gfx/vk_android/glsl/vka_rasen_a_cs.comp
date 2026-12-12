@@ -3634,17 +3634,19 @@ void main()
     g_lane = (rec & 31u);
     g_own = 7u;
     g_vb = (g_pc.base + rec) * 3u;
-    for (uint k = 0u; k < 3u; k++)
-    {
-        if (((g_own >> k) & 1u) == 0u) continue;
-        uint o = (g_vb + k) * 22u;
-        for (uint i = 0u; i < 22u; i++) g_ar.w[o + i] = 0u;
-        g_ar.w[o + 3u] = 1065353216u;
-    }
+    for (uint k = 0u; k < 3u; k++)   // its vertices unwritten (the vertex shader draws a vertex only with word 21 set)
+        if (((g_own >> k) & 1u) != 0u) g_ar.w[(g_vb + k) * 22u + 21u] = 0u;
     {
         int hh = floatBitsToInt(cp_c0_1._m0[121].x);
         uint cnt = cp_s0_1._m0[(hh + 12 - (hh & (-64))) >> 2];
         if (cnt > 138240u || rec >= cnt) return;
+    }
+    for (uint k = 0u; k < 3u; k++)   // a blade of the list: its vertices start as the vertex shader path's (0, w = 1), the body writes over them
+    {
+        if (((g_own >> k) & 1u) == 0u) continue;
+        uint o = (g_vb + k) * 22u;
+        for (uint i = 0u; i < 21u; i++) g_ar.w[o + i] = 0u;
+        g_ar.w[o + 3u] = 1065353216u;
     }
     _73();
 }

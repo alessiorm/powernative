@@ -286,6 +286,14 @@ int vka_wait_pass(uint32_t op, const void *a, const uint8_t *rec) {
     if (op == OP_WAIT_EVENT) { p_wait_event w; memcpy(&w, a, sizeof w); return !w.val || qs_wait_event(&g_qs, w.val, w.mode, w.value); }
     return qs_wait_sync(&g_qs, rec);
 }
+// DM_VK_RASEN_CS's look-ahead (vka_exec.c memu_walk): whether an event wait already holds now, asked without the side effects of vka_wait_pass (no stats, no gate). A
+// wait that holds has had its signal replayed before this record, so the producer's work is already recorded ahead of the look-ahead's compute. Sync waits: 0 (not crossed)
+int vka_wait_holds(uint32_t op, const void *a) {
+    if (op != OP_WAIT_EVENT) return 0;
+    if (!t_worker || !g_qs.cur) return 1;   // (outside a worker job every wait passes, as in vka_wait_pass)
+    p_wait_event w; memcpy(&w, a, sizeof w);
+    return !w.val || qs_pred(qs_ev_value(&g_qs, w.val), w.mode, w.value);
+}
 void vka_event_replayed(volatile uint32_t *w, uint32_t mode, uint32_t v) {
     if (!t_worker || !g_qs.cur || !w) return;
     qs_event_replayed(&g_qs, w, mode, v);

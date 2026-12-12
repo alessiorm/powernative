@@ -2213,6 +2213,7 @@ int vka_qdx_args(uint64_t ind, VkBuffer *b, VkDeviceSize *o) {
 // Why a look-ahead stopped (the replay statistics' "look-ahead stops" part): the record kind, by op; MEMU_STOP_LIMIT the batch's most draws (128, fewer after a batch outgrew the arena: vka_memu_batch_cap), _HOIST a draw past a barrier
 enum { MEMU_BEGIN, MEMU_ADD, MEMU_SETUP, MEMU_TASK, MEMU_DIST, MEMU_MESH, MEMU_END };
 int vka_memu_batch(int phase, const vka_dstate *d, const p_draw *dw, const uint8_t *p, int idx, int bars);
+int vka_wait_holds(uint32_t op, const void *a);   // vka_worker.c: whether an event wait holds now, without vka_wait_pass's side effects (DM_VK_RASEN_CS)
 int vka_memu_on(void); int vka_memu_split_ok(void); int vka_memu_covered(void); int vka_memu_has(const uint8_t *p); void vka_memu_cur(const uint8_t *p); void vka_memu_bar_met(int kept);
 static int g_memu_cover; static uint64_t g_memu_sub = ~0ull; static vka_dstate g_memu_st;
 enum { MEMU_STOP_BARRIER, MEMU_STOP_UB, MEMU_STOP_RT, MEMU_STOP_DISPATCH, MEMU_STOP_COPY, MEMU_STOP_WAIT, MEMU_STOP_COND, MEMU_STOP_OTHER, MEMU_STOP_LIMIT, MEMU_STOP_HOIST, MEMU_STOP_N };
@@ -2264,6 +2265,9 @@ static int memu_walk(const uint8_t *p, int phase) {
         if (h.op == OP_CALL) { if (nret == 17) break; ret[nret++] = p + h.size; memcpy(&p, a, 8); continue; }
         if (h.op == OP_BARRIER && cross && h.size >= 8) { bars++; p += h.size; continue; }
         if (h.op == OP_RENDER_COND && !vka_memu_split_ok()) { p += h.size; continue; }   // DM_VK_RASEN_CS: the lawn's compute does not depend on a render condition (a draw it skips only wastes the compute)
+        // DM_VK_RASEN_CS: a signal only marks the work before it (the compute moved before it adds to that work), and an event wait that already holds has its producer
+        // recorded before this point (sammel9: wait / event 0.9 look-ahead stops a frame). A wait that does not hold yet, or a sync wait, still ends the walk
+        if (!vka_memu_split_ok() && h.size >= 8 && (h.op == OP_SIGNAL_EVENT || (h.op == OP_WAIT_EVENT && vka_wait_holds(h.op, a)))) { p += h.size; continue; }
         if (!memu_allowed(h.op) || h.size < 8) { stop = memu_stop_kind(h.op); break; }
         if (h.op == OP_DRAW) { p_draw t; const p_draw *d = draw_rec(a, h.size, &t);
             if (d->prim == NVN_PRIM_MESH && !d->mdi_cnt) {

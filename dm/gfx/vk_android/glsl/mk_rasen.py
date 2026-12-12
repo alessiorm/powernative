@@ -124,7 +124,7 @@ print('ok', len(t.split('\n')), 'lines', file=sys.stderr)
 
 # DM_VK_RASEN_CS (vka_draw.c lawn_batch): the same body as a compute shader run before the render pass opens (vka_exec.c's look-ahead), two lanes a blade (3fa631a8:
 # one), each lane once; its vertices go to the arena (binding 382, VKA_MEMU_ARENA_BINDING): vertex (base + record) * NV + k, 22 words (21 output words, word 21 = 1
-# when the body wrote it). A lane first clears its own vertices (edeefae4 lane 0: 0, 3, 4, lane 1: 1, 2, 5, as the vertex shader above; 3fa631a8: 0-2), so a blade
+# when the body wrote it). A lane first marks its own vertices unwritten (word 21 only; a blade of the list then clears them whole) (edeefae4 lane 0: 0, 3, 4, lane 1: 1, 2, 5, as the vertex shader above; 3fa631a8: 0-2), so a blade
 # past the count, the limit or a header the GPU has not written leaves nothing drawable. The dispatch is fixed (DM_VK_RASEN_MAX blades, no indirect arguments).
 # Then vka_rasen_cs.vert / vka_rasen_a_cs.vert read the finished vertices: gl_InstanceIndex = base + record (firstInstance = base), gl_VertexIndex = k
 NV, LPB = (3, 1) if A else (6, 2)
@@ -153,17 +153,19 @@ void main()
     g_lane = %(LANE)s;
     g_own = %(OWN)s;
     g_vb = (g_pc.base + rec) * %(NV)du;
-    for (uint k = 0u; k < %(NV)du; k++)
-    {
-        if (((g_own >> k) & 1u) == 0u) continue;
-        uint o = (g_vb + k) * 22u;
-        for (uint i = 0u; i < 22u; i++) g_ar.w[o + i] = 0u;
-        g_ar.w[o + 3u] = 1065353216u;
-    }
+    for (uint k = 0u; k < %(NV)du; k++)   // its vertices unwritten (the vertex shader draws a vertex only with word 21 set)
+        if (((g_own >> k) & 1u) != 0u) g_ar.w[(g_vb + k) * 22u + 21u] = 0u;
     {
         int hh = floatBitsToInt(cp_c0_1._m0[121].x);
         uint cnt = cp_s0_1._m0[(hh + 12 - (hh & (-64))) >> 2];
         if (cnt > 138240u || rec >= cnt) return;
+    }
+    for (uint k = 0u; k < %(NV)du; k++)   // a blade of the list: its vertices start as the vertex shader path's (0, w = 1), the body writes over them
+    {
+        if (((g_own >> k) & 1u) == 0u) continue;
+        uint o = (g_vb + k) * 22u;
+        for (uint i = 0u; i < 21u; i++) g_ar.w[o + i] = 0u;
+        g_ar.w[o + 3u] = 1065353216u;
     }
     _73();
 }
