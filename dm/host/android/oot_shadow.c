@@ -16,7 +16,9 @@
 // gives the game's own values back for a new range or for none, so nothing accumulates.
 //
 // A per-game rule: the host sees only the depth passes' draws, not which slice an object belongs to; the split array is agl's (one engine, several titles) but its offsets and the
-// gate are this build's (BINDING in patches.py).
+// gate are each build's (BINDING in patches.py). Donkey Kong Bananza v458752 (build e25c90c1…) has the same view update (main+0x3618d8: near_0_<i> at the config's +0x1a68 + 0x20 * i,
+// far_0 at +0x1ae8) and the same cascade fit (main+0x3622dc, the prologue word for word), its depth shadow 0x28 bytes shorter in front: count +0x228, splits +0x308, cascades made
+// +0x360; its switch is DM_DKB_SHADOW_RANGE (REA bcdec/REA-DKB-SCHATTEN-DEKOR-2026-12-12.md). Each build logs its cascades and splits once, the switch set or not.
 #include "hle.h"
 #include "dm.h"
 #include <math.h>
@@ -26,8 +28,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define OOT_MAIN_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
-enum { DS_NUM = 0x250, DS_SPLITS = 0x330, DS_MAXNUM = 0x388, SH_MAX = 4, SH_NSEEN = 16 };
+enum { SH_MAX = 4, SH_NSEEN = 16 };
+
+// The builds the gate is on: the depth shadow's cascade count, split pointer and cascades made, and the switch
+typedef struct { const char *build, *env; unsigned num, splits, maxnum; } sh_build_t;
+static const sh_build_t g_builds[] = {
+    {"e0f3ccfaf50065ae4ea01eb5aeb13b1a", "DM_OOT_SHADOW_RANGE", 0x250, 0x330, 0x388},   // Ocarina of Time main v131072
+    {"e25c90c1c136638885659fd55bf8a03b", "DM_DKB_SHADOW_RANGE", 0x228, 0x308, 0x360},   // Donkey Kong Bananza main v458752
+};
 
 // Depth shadows whose splits we wrote: the game's own values and ours (n + 1 each)
 typedef struct { uint64_t ds; int n; float orig[SH_MAX + 1], wrote[SH_MAX + 1]; } sh_seen_t;
@@ -39,8 +47,8 @@ static unsigned g_nlogged;
 static float rdf(uint64_t a) { float f; memcpy(&f, (void *)(uintptr_t)a, 4); return f; }
 static void wrf(uint64_t a, float f) { memcpy((void *)(uintptr_t)a, &f, 4); }
 
-static double shadow_range(void) {
-    const char *e = getenv("DM_OOT_SHADOW_RANGE");
+static double shadow_range(const char *env) {
+    const char *e = getenv(env);
     if (!e || !*e) return 0;
     char *end;
     double v = strtod(e, &end);
@@ -61,13 +69,13 @@ static void shadow_splits(const float *src, int n, double range, float *out) {
 
 static int same(const float *a, const float *b, int n) { return !memcmp(a, b, (size_t)(n + 1) * sizeof *a); }
 
-static void fit(uint64_t ds) {
+static void fit(const sh_build_t *b, uint64_t ds) {
     if (!ds || (ds & 7)) return;
     int n = 0, max = 0;
     uint64_t sp = 0;
-    memcpy(&n, (void *)(uintptr_t)(ds + DS_NUM), 4);
-    memcpy(&max, (void *)(uintptr_t)(ds + DS_MAXNUM), 4);
-    memcpy(&sp, (void *)(uintptr_t)(ds + DS_SPLITS), 8);
+    memcpy(&n, (void *)(uintptr_t)(ds + b->num), 4);
+    memcpy(&max, (void *)(uintptr_t)(ds + b->maxnum), 4);
+    memcpy(&sp, (void *)(uintptr_t)(ds + b->splits), 8);
     if (n < 1) n = 1;   // as the fit clamps it: at least one cascade, at most the cascades made
     if (max < n) n = max;
     if (n < 1 || n > SH_MAX || !sp || (sp & 3)) return;
@@ -76,7 +84,7 @@ static void fit(uint64_t ds) {
         cur[i] = rdf(sp + 4 * (uint64_t)i);
         if (!isfinite(cur[i]) || cur[i] < 0 || cur[i] > 1e6f || (i && !(cur[i] > cur[i - 1]))) return;   // no splits the game made
     }
-    double range = shadow_range();
+    double range = shadow_range(b->env);
     pthread_mutex_lock(&g_lock);
     sh_seen_t *s = NULL, *slot = NULL;
     for (int k = 0; k < SH_NSEEN; k++) {
@@ -88,9 +96,9 @@ static void fit(uint64_t ds) {
     shadow_splits(src, n, range, out);
     if (g_nlogged < 32 && ((float)range != g_logged_range || src[n] != g_logged_last)) {
         g_nlogged++; g_logged_range = (float)range; g_logged_last = src[n];
-        char a[96] = "", b[96] = "";
-        for (int i = 0, la = 0, lb = 0; i <= n; i++) { la += snprintf(a + la, sizeof a - la, " %.1f", src[i]); lb += snprintf(b + lb, sizeof b - lb, " %.1f", out[i]); }
-        LOG("oot shadow: %d cascades, the game's splits%s -> %s (shadow range %.0f)", n, a, same(out, src, n) ? "kept" : b + 1, range);
+        char a[96] = "", bb[96] = "";
+        for (int i = 0, la = 0, lb = 0; i <= n; i++) { la += snprintf(a + la, sizeof a - la, " %.1f", src[i]); lb += snprintf(bb + lb, sizeof bb - lb, " %.1f", out[i]); }
+        LOG("shadow: %d cascades, the game's splits%s -> %s (%s %.0f)", n, a, same(out, src, n) ? "kept" : bb + 1, b->env, range);
     }
     if (!same(out, cur, n))
         for (int i = 0; i <= n; i++) wrf(sp + 4 * (uint64_t)i, out[i]);
@@ -107,8 +115,9 @@ static void fit(uint64_t ds) {
 
 static void oot_shadow_gate(uint64_t *r, int param) {
     if (param < 0 || (param & 31) > 28) return;
-    if (strcmp(dm_main_build(), OOT_MAIN_BUILD)) return;
-    fit(r[param & 31]);
+    const char *build = dm_main_build();
+    for (size_t k = 0; k < sizeof g_builds / sizeof *g_builds; k++)
+        if (!strcmp(build, g_builds[k].build)) { fit(&g_builds[k], r[param & 31]); return; }
 }
 
 __attribute__((constructor)) static void oot_shadow_attach(void) { gate_obs_set(OBS_OOT_SHADOW, oot_shadow_gate); }

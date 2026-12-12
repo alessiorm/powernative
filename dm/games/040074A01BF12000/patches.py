@@ -25,6 +25,7 @@ sead_why = "sead's frame-rate controller: 60 / interval (w8 / w21, the controlle
 # Lucas-blip-png's dkb-pc-recomp, recomp/patches-dkb458752.txt (set dkbwide, GPL-3.0), same build; the camera site is not theirs (they patch the updater's constructor, main+0x462504, and the
 # aspect setter, main+0x45d5d4, and widen the virtual display; we keep the frame and read the values where used)
 _DKB_WIDE = 32   # OBS_DKB_WIDE in dm/host/dm.h
+_DKB_SHADOW = 35   # OBS_OOT_SHADOW in dm/host/dm.h: the same callback, its offsets per build
 _dkb_hud = 32 | 1 << 13
 # The same callback's pane rules for a picture narrower than 16:9 (dkb_wide.c "The layouts' panes"): the squeezed 16:9 layer is the middle of a taller canvas, and nn::ui2d's panes are put
 # where a layout made for that canvas has them. Kind 2, a pane just sized: the instruction after the pane constructor (main+0x8615e0) stores the height (str s0,[x19,#0x54] at main+0x8619fc,
@@ -48,6 +49,9 @@ OBS = {
         (0x861a00, _dkb_pane, 'a94057f6', 'pane constructor main+0x8615e0, after it stored the size (ldp x22,x21,[sp]); x19 the pane (size +0x50, translate +0x30), x23 its layout file record'),
         (0x850d3c, _dkb_layout, '52800020', 'nn::ui2d::Layout::Build main+0x850680, its build done (mov w0,#1); x19 the layout, the root pane at +0x18'),
         (0x13cb50, _dkb_layout, 'a95e4ff4', "the game's own layout class's build main+0x13c94c, done (ldp x20,x19,[sp,#0x1e0]: x19 is still the layout); the root pane at +0x18"),
+        # the dynamic shadow's range (DM_DKB_SHADOW_RANGE; dm/host/android/oot_shadow.c, the Ocarina gate with this build's offsets): agl's cascade fit main+0x3622dc, its first load
+        # (called from the depth shadow's view update main+0x3618d8 after that frame's copy of the split distances into [x0+0x308]); x0 the depth shadow. Logs the cascades once
+        (0x3622fc, _DKB_SHADOW | 0 << 8, 'b9422808', 'depth shadow cascade fit (ldr w8,[x0,#0x228], the cascade count); x0 the depth shadow, its split distances at [x0+0x308]'),
     ],
 }
 
@@ -66,4 +70,8 @@ BINDING = [
      'why': "nn::ui2d's pane constructor and Layout::Build are SDK code linked into main, and the game's own layout class is its own; the three gate sites and the pane and layout offsets are fixed for this build. The names of the groups left as authored are this game's layouts",
      'blocked': 'one build on hand; the constructor and the two build ends are plain code a function fingerprint could find',
      'checked': 'v458752 by disassembly, 2026-11-13: the three words read from the main image, x19 / x23 live at each site'},
+    {'what': "shadow range: the dynamic shadow's last cascade split capped (DM_DKB_SHADOW_RANGE)", 'now': 'build', 'goal': 'game', 'purpose': 'frame rate',
+     'why': "a per-game rule because no general one can do it: the host sees the depth passes' draws, not the slices the game fits its cascades to; the split array is agl's, the gate a fixed address of this build",
+     'blocked': 'one build on hand; the cascade fit is plain agl code (its prologue is word for word Ocarina main+0x712f40) and could be found by function fingerprint',
+     'checked': 'v458752 by disassembly, 2026-12-12: the word read from the main image, x0 the depth shadow (count +0x228 clamped by +0x360, splits read at main+0x362334); not run yet'},
 ]
