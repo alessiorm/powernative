@@ -13,7 +13,8 @@
 //
 // Switches (live, read four times a second; default off; only on main e0f3ccfa…):
 //   DM_OOT_LOD_LOG=<seconds>: one `oot lod force:` line per period with the 24 most called models: key count:S:W (level count, +0x40, +0x44), calls, mean and
-//     least distance (m), the game's own forced level, how often DM_OOT_LOD_FORCE set it. Reads only.
+//     least distance (m), the game's own forced level, how often DM_OOT_LOD_FORCE set it, and the first two floats of +0x48 (`dev`; V: the BFRES user data
+//     lod_max_deviation, so bcdec/inventur/lodforce_auswerten.py can tell models with a BFRES on the PC from those without). Reads only.
 //   DM_OOT_LOD_FORCE=<count>:<S>:<level>[,…]: models with that level count and start factor (±0.001) and no forced level of their own get <level>
 //     (the game caps it at count - 1). At most 8 entries.
 //   DM_OOT_LOD_FORCE_MIN=<m>: only at this distance and more (default 0).
@@ -29,7 +30,7 @@
 #define OOT_MAIN_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
 enum { N_KEY = 128, N_SHOW = 24, N_FORCE = 8 };
 
-static struct slot { _Atomic uint64_t key; _Atomic uint64_t calls, dist_cm, min_cm, forced; _Atomic int game; } g_tab[N_KEY];
+static struct slot { _Atomic uint64_t key; _Atomic uint64_t calls, dist_cm, min_cm, forced; _Atomic int game; _Atomic uint32_t dev0, dev1; } g_tab[N_KEY];
 static struct { int count; float s; int level; } g_force[N_FORCE];
 static _Atomic int g_nforce, g_log;
 static _Atomic uint32_t g_min_bits;
@@ -41,6 +42,7 @@ static double env_num(const char *k, double def) { const char *e = getenv(k); ch
 static int ptr_ok(uint64_t p) { return p >= 0x1000 && !(p & 3); }
 static float f32(uint64_t p) { float f; memcpy(&f, (const void *)(uintptr_t)p, 4); return f; }
 static uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static float fdev(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 
 static struct slot *find(uint64_t key) {   // open addressing, a full table drops new keys
     for (unsigned i = 0, h = (unsigned)(key * 0x9E3779B97F4A7C15ull >> 57); i < N_KEY; i++, h = (h + 1) % N_KEY) {
@@ -57,13 +59,13 @@ static void report(uint64_t now) {
     int idx[N_KEY], n = 0;
     for (int i = 0; i < N_KEY; i++) if (atomic_load(&g_tab[i].calls)) idx[n++] = i;
     for (int i = 1; i < n; i++) for (int j = i; j > 0 && atomic_load(&g_tab[idx[j]].calls) > atomic_load(&g_tab[idx[j - 1]].calls); j--) { int t = idx[j]; idx[j] = idx[j - 1]; idx[j - 1] = t; }
-    char h[2048]; size_t o = 0;
+    char h[4096]; size_t o = 0;
     for (int r = 0; r < n && r < N_SHOW && o < sizeof h; r++) {
         struct slot *e = &g_tab[idx[r]]; uint64_t k = atomic_load(&e->key), c = atomic_exchange(&e->calls, 0), mc = atomic_exchange(&e->min_cm, UINT64_MAX);
         uint32_t sb = (uint32_t)(k >> 32) & 0xffffff, wb = (uint32_t)k; float S, W; uint32_t s32 = sb << 8, w32 = wb; memcpy(&S, &s32, 4); memcpy(&W, &w32, 4);
-        o += (size_t)snprintf(h + o, sizeof h - o, "%s%u:%.3f:%.3f %llu x, %.0f m (least %.0f), game %d, set %llu", r ? " | " : "", (unsigned)(k >> 56), S, W,
+        o += (size_t)snprintf(h + o, sizeof h - o, "%s%u:%.3f:%.3f %llu x, %.0f m (least %.0f), game %d, set %llu, dev %.6f %.6f", r ? " | " : "", (unsigned)(k >> 56), S, W,
                               (unsigned long long)c, c ? atomic_exchange(&e->dist_cm, 0) / 100.0 / c : 0, mc == UINT64_MAX ? -1 : mc / 100.0,
-                              atomic_load(&e->game), (unsigned long long)atomic_exchange(&e->forced, 0));
+                              atomic_load(&e->game), (unsigned long long)atomic_exchange(&e->forced, 0), (double)fdev(atomic_load(&e->dev0)), (double)fdev(atomic_load(&e->dev1)));
     }
     for (int r = N_SHOW; r < n; r++) { atomic_store(&g_tab[idx[r]].calls, 0); atomic_store(&g_tab[idx[r]].dist_cm, 0); atomic_store(&g_tab[idx[r]].forced, 0); }
     LOG("oot lod force: %.1f s, %d models (count:S:W calls, mean distance, game's forced level, set by DM_OOT_LOD_FORCE): %s", s, n, h);
@@ -111,6 +113,7 @@ static void oot_lodforce_gate(uint64_t *x, int param) {
     struct slot *e = find((uint64_t)count << 56 | (uint64_t)(fbits(S) >> 8) << 32 | fbits(W));
     if (!e) return;
     atomic_fetch_add_explicit(&e->calls, 1, memory_order_relaxed); atomic_store_explicit(&e->game, game, memory_order_relaxed);
+    atomic_store_explicit(&e->dev0, fbits(f32(info + 0x48)), memory_order_relaxed); atomic_store_explicit(&e->dev1, fbits(f32(info + 0x4c)), memory_order_relaxed);   // the screen-size table, V: the BFRES lod_max_deviation
     if (set) atomic_fetch_add_explicit(&e->forced, 1, memory_order_relaxed);
     if (dist >= 0) { uint64_t cm = (uint64_t)(dist * 100), m = atomic_load_explicit(&e->min_cm, memory_order_relaxed);
         atomic_fetch_add_explicit(&e->dist_cm, cm, memory_order_relaxed);
