@@ -6,7 +6,7 @@
 # 4 + 3 t + j (its word 3: the triangle count p, written by lane 0); its only subgroup use is gl_SubgroupInvocationID (no ballot, no shuffle); the meshlet comes
 # from the task payload (word 4 + workgroup), which the Model task a5288d0a fills with the visible meshlets of the draw's level of detail.
 # Here, without the task (its depth-grid loop hung the GPU, 03.12.): instance = meshlet slot g of the draw (task workgroup * 32 + lane, gl_InstanceIndex), its level of
-# detail chosen as a5288d0a does (c4[5].w >> (c3[66].x * 4 (+16 if c3[66].z & 1) & 28) & 15: 0 = meshlets [0, h[5]), else [h[4+lod], h[5+lod]) of the header h
+# detail chosen as a5288d0a does (c4[5].w >> (c3[66].x * 4 (+16 if c3[66].z & 1) & 28) & 15, c3 the task stage's at binding 63: 0 = meshlets [0, h[5]), else [h[4+lod], h[5+lod]) of the header h
 # at c0[<hdr>], the mesh shader's own meshlet header); no culling. Vertex = corner c of triangle c / 3: the body runs as lane t & 31 to learn the triangle's vertex
 # v, then as lane v & 31 to get that vertex's words. Corners of absent triangles or meshlets fall outside the clip volume.
 import glob, os, re, struct, subprocess, sys
@@ -97,7 +97,8 @@ void main()
     uint g = uint(gl_InstanceIndex) & 0x3fffffffu, c = uint(gl_VertexIndex), tri = c / 3u;
     bool cull = (uint(gl_InstanceIndex) & 0x40000000u) != 0u;   // DM_VK_MODELL_CULL: firstInstance bit 30
     int h = floatBitsToInt(cp_c0_1._m0[%(hdr)s].x), hb = h & (-64);
-    int sh = (floatBitsToInt(cp_c3_1._m0[66].x) << 2) + (((floatBitsToInt(cp_c3_1._m0[66].z) & 1) != 0) ? 16 : 0);
+    // the task's own c3 (binding 63): the mesh stage's c3 need not be the task's (12.12.: holes on the horizon only with MODELL_VS=1)
+    int sh = (floatBitsToInt(cp_t3_1._m0[66].x) << 2) + (((floatBitsToInt(cp_t3_1._m0[66].z) & 1) != 0) ? 16 : 0);
     uint lod = (floatBitsToUint(cp_c4_1._m0[5].w) >> uint(sh & 28)) & 15u;
     uint first = lod != 0u ? cp_s0_1._m0[(h + 16 + int(lod) * 4 - hb) >> 2] : 0u;
     uint end = cp_s0_1._m0[(h + 20 + int(lod) * 4 - hb) >> 2];

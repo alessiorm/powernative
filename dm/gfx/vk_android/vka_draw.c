@@ -4259,10 +4259,9 @@ static void modell_cull_count(const vka_dstate *d, uint32_t n) {
     uint64_t sz = d->b.ubo[6][0].size && d->b.ubo[6][0].size < sizeof c3 ? d->b.ubo[6][0].size : sizeof c3;
     memset(c3, 0, sizeof c3);
     if (!cpu_read(a3, c3, (size_t)sz) || !cpu_read(a4, c4, sizeof c4)) return;
-    // the header is storage slot 0 (modell_diag reads it there): its 64-byte base and offset, as the shader's h - hb; the level of detail from the shader's own c3 / c4
+    // the header is storage slot 0 (modell_diag reads it there): its 64-byte base and offset, as the shader's h - hb; the level of detail from the task's c3 and c4, as the shader
     uint64_t s0 = sa & ~(uint64_t)63; int64_t o = (int64_t)(sa & 63);
-    uint32_t c66[3] = {0}; float c4w = c4[5 * 4 + 3];
-    if (!cpu_read(d->b.ubo[ws][0].addr + 66 * 16, c66, sizeof c66)) return;
+    uint32_t c66[3]; float c4w = c4[5 * 4 + 3]; memcpy(c66, &c3[66 * 4], sizeof c66);
     int sh = (int)(c66[0] << 2) + ((c66[2] & 1) ? 16 : 0); uint32_t lod = (mc_u(c4w) >> (sh & 28)) & 15u;
     uint32_t lw[2] = {lod ? mc_w(s0, o + 16 + (int64_t)lod * 4) : 0, mc_w(s0, o + 20 + (int64_t)lod * 4)};
     if (lw[1] < lw[0]) return;
