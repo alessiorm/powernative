@@ -3669,7 +3669,7 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
     for (int st = 0; st < VKA_NSTAGE; st++) {
         vka_shader *s = sh[st]; wcache_t *c = &g_wc[st]; int ws = vka_turf_wst(st);   // (DM_VK_TURF_VS)
         if (!s) { g_wk.n[st] = 0; g_wk.pool[st] = 0; continue; }
-        if (wc_on && c->ok && c->s == s && c->e == (const void *)s->e && c->s_ssbo == d->s_ssbo[ws] && c->s_tex == d->s_tex[ws] && c->s_push == d->s_push
+        if (wc_on && (ws == st || ws == 7) && c->ok && c->s == s && c->e == (const void *)s->e && c->s_ssbo == d->s_ssbo[ws] && c->s_tex == d->s_tex[ws] && c->s_push == d->s_push
             && c->texu == vka_texu_elem && c->tex_base == d->b.tex_base && c->samp_base == d->b.samp_base && c->base_inst == d->b.base_instance && c->samples == d->b.samples
             && c->nvn2 == d->b.nvn2 && !memcmp(c->disp, d->b.dispatch, sizeof c->disp) && !memcmp(c->ubo, d->b.ubo[ws], sizeof c->ubo)) {
             g_wc_hit++; g_wk.n[st] = c->n; g_wk.pool[st] = c->pool; if (c->n > 0) memcpy(g_wk.r[st], g_wc_r[st], (size_t)c->n * sizeof(vka_res)); c2a_null(g_wk.r[st], g_wk.n[st]); continue; }
@@ -3680,6 +3680,7 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
         *c = (wcache_t){s, (const void *)s->e, d->s_ssbo[ws], d->s_tex[ws], d->s_push, {{0}}, d->b.tex_base, d->b.samp_base, vka_texu_elem, g_wk.n[st] >= 0 && g_rd_n == rd0,
                         d->b.base_instance, d->b.samples, {d->b.dispatch[0], d->b.dispatch[1], d->b.dispatch[2]}, d->b.nvn2, g_wk.n[st], g_wk.pool[st]};
         memcpy(c->ubo, d->b.ubo[ws], sizeof c->ubo);
+        if (ws != st && ws != 7) c->ok = 0;   // (DM_VK_MODELL_TASKBIND: not kept, its stamps are another stage's)
         if (c->ok && c->n > 0) memcpy(g_wc_r[st], g_wk.r[st], (size_t)c->n * sizeof(vka_res));
         c2a_null(g_wk.r[st], g_wk.n[st]);   // (after the cache copy: a texture's shape may change while the walk is reused)
         // DM_VK_TEX_KILL=<shader key>:<binding>,...: that texture binding reads as unbound (zeros), live through ctl.txt: which input makes a shader's output wrong
@@ -5187,7 +5188,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     // An NVN2 mesh draw (nvnCommandBufferDrawMeshTasks, hle_nvn.c): the task (optional) and mesh shaders of one program, the fragment stage's shader, in a mesh pipeline
     // (vka_pso.c pstate_fill) drawn with vkCmdDrawMeshTasksEXT: no vertex input, primitive type or index buffer
     int mesh = dw && dw->prim == NVN_PRIM_MESH;
-    uint32_t turf_n = 0; g_turf_on = 0; g_lawn_arena = 0;   // DM_VK_TURF_VS: the turf blades to draw as instances (vka_turf.h)
+    uint32_t turf_n = 0; g_turf_on = 0; g_turf_src = 7; g_lawn_arena = 0;   // DM_VK_TURF_VS: the turf blades to draw as instances (vka_turf.h)
     memu_ent *memu_e = NULL;   // a mesh draw through compute (vka_memu_draw.inc): drawn as a vertex draw of the arena
     int eq_relax = 0;   // mesh_cut: EQUAL drawn as LEQUAL
     uint32_t vpc_df = 0;   // vtx_cut: EQUAL drawn as this func, with depth writes
@@ -5256,6 +5257,8 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             if (!tv && (MW(3), 1)) SKIPD(VKS_MESH, "mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
             turf_n = vka_turf_instances(dw, sh[7]);
             if (turf_n && g_turf_vpb == VKA_MODELL_VPB) modell_diag(d, dw, sh[7]->key);   // DM_VK_MODELL_DIAG
+            if (turf_n && g_turf_vpb == VKA_MODELL_VPB && d->b.ssbo[6][0].addr && d->b.ssbo[6][0].addr != d->b.ssbo[7][0].addr && VKA_ENV("DM_VK_MODELL_TASKBIND", 1))
+                { g_turf_src = 6; g_turf.mtask++; }   // DM_VK_MODELL_TASKBIND (vka_turf.h)
             if (turf_n && vka_rasen_cs_on() && (sh[7]->key == VKA_RASEN_MESH || sh[7]->key == VKA_RASEN_A_MESH)) {   // DM_VK_RASEN_CS: finished vertices, if the look-ahead made them
                 memu_ent *E = memu_find();
                 if (E && E->ok && E->ms == sh[7]) { tv = E->vs; turf_n = LW.cap; g_turf_first = (uint32_t)E->rec * LW.cap; g_lawn_arena = 1; LW.drawn++; } else LW.fell++;

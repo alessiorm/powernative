@@ -44,7 +44,11 @@ static int vka_modell_idx(uint64_t key) {   // index in vka_modell_tab, -1: not 
 #endif
 static int g_turf_on;
 static uint32_t g_turf_vpb = VKA_TURF_VPB;   // corners a blade of the draw being made (3fa631a8: 3)   // the draw being made is a turf draw through the vertex shader (walk_all / bind_sets read the mesh stage's state for stage 0)
-static inline int vka_turf_wst(int st) { return st == 0 && g_turf_on ? 7 : st; }
+// DM_VK_MODELL_TASKBIND=1 (live, default 1; MODELL_VS only): a Model draw whose mesh-stage storage slot 0 is not its task stage's reads the task stage's state. The
+// diagnostic of 10.12. (1c0981be / 65d281ec in the field) found a stale buffer at the mesh stage's slot 0 (no meshlet header: holes) and the header at the task's,
+// where e8c66728 has both the same. Counted as "task bindings" in the "model mesh as VS:" line
+static int g_turf_src = 7;
+static inline int vka_turf_wst(int st) { return st == 0 && g_turf_on ? g_turf_src : st; }
 static int vka_turf_on(void) { return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_TURF_VS", 0) == 1; }
 static int vka_rasen_on(void) { return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_RASEN_VS", 0) == 1; }
 static int vka_mesh_vs_on(void) { return vka_turf_on() || vka_rasen_on() || vka_modell_on(); }   // a mesh shader of the two may be taken over: mesh draws are not skipped up front
@@ -142,7 +146,7 @@ done:
 // device), vertex draws made and blade records drawn. Ticked by mesh draws and the turf computes: no line at all = neither reaches the replay
 #define VKA_TURF_CS0 UINT64_C(0xf85fe64924e7e6f5)
 #define VKA_TURF_CS1 UINT64_C(0x60dd0e6eac91f712)
-static struct { uint64_t frame, logged, rec; uint32_t cs_seen[2], cs_run[2], mesh, ms, draws, ind, rasen, modell, modell_ind, mwhy[8]; uint64_t modell_ml; } g_turf;
+static struct { uint64_t frame, logged, rec; uint32_t cs_seen[2], cs_run[2], mesh, ms, draws, ind, rasen, modell, modell_ind, mwhy[8], mtask; uint64_t modell_ml; } g_turf;
 static void vka_turf_tick(void) {
     uint64_t f = vka_frame();
     if (f == g_turf.frame) return;
@@ -151,9 +155,9 @@ static void vka_turf_tick(void) {
         VLOG("turf vs: frame %llu: compute f85fe649 %u seen / %u recorded, 60dd0e6e %u / %u; mesh draws %u, turf mesh draws taken %u; vertex draws %u (%u indirect at %u), blade records %llu; lawn (edeefae4 / 3fa631a8, DM_VK_RASEN_VS) draws %u at most %d blades",
              (unsigned long long)g_turf.frame, g_turf.cs_seen[0], g_turf.cs_run[0], g_turf.cs_seen[1], g_turf.cs_run[1], g_turf.mesh, g_turf.ms, g_turf.draws, g_turf.ind, VKA_TURF_MAX,
              (unsigned long long)g_turf.rec, g_turf.rasen, VKA_ENV("DM_VK_RASEN_MAX", 16384));
-        if (vka_modell_on()) VLOG("model mesh as VS: frame %llu: %u drawn, %llu meshlet slots, %u indirect left skipped (DM_VK_MODELL_VS, %d mesh shaders); not drawn: "
+        if (vka_modell_on()) VLOG("model mesh as VS: frame %llu: %u drawn (%u with task bindings), %llu meshlet slots, %u indirect left skipped (DM_VK_MODELL_VS, %d mesh shaders); not drawn: "
                                   "%u refused shader (pixel / task), %u no workgroups, %u no vertex shader, %u indirect, %u per-primitive, %u vegetation cut, %u DM_VK_MESH_SKIP, %u other",
-                                  (unsigned long long)g_turf.frame, g_turf.modell, (unsigned long long)g_turf.modell_ml, g_turf.modell_ind, VKA_MODELL_N,
+                                  (unsigned long long)g_turf.frame, g_turf.modell, g_turf.mtask, (unsigned long long)g_turf.modell_ml, g_turf.modell_ind, VKA_MODELL_N,
                                   g_turf.mwhy[1], g_turf.mwhy[2], g_turf.mwhy[3], g_turf.mwhy[4], g_turf.mwhy[5], g_turf.mwhy[6], g_turf.mwhy[7], g_turf.mwhy[0]);
     }
     uint64_t lg = g_turf.logged; memset(&g_turf, 0, sizeof g_turf); g_turf.frame = f; g_turf.logged = lg;
