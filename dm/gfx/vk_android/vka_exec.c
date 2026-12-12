@@ -2213,7 +2213,7 @@ int vka_qdx_args(uint64_t ind, VkBuffer *b, VkDeviceSize *o) {
 // Why a look-ahead stopped (the replay statistics' "look-ahead stops" part): the record kind, by op; MEMU_STOP_LIMIT the batch's most draws (128, fewer after a batch outgrew the arena: vka_memu_batch_cap), _HOIST a draw past a barrier
 enum { MEMU_BEGIN, MEMU_ADD, MEMU_SETUP, MEMU_TASK, MEMU_DIST, MEMU_MESH, MEMU_END };
 int vka_memu_batch(int phase, const vka_dstate *d, const p_draw *dw, const uint8_t *p, int idx, int bars);
-int vka_memu_on(void); int vka_memu_split_ok(void); int vka_memu_has(const uint8_t *p); void vka_memu_cur(const uint8_t *p); void vka_memu_bar_met(int kept);
+int vka_memu_on(void); int vka_memu_split_ok(void); int vka_memu_covered(void); int vka_memu_has(const uint8_t *p); void vka_memu_cur(const uint8_t *p); void vka_memu_bar_met(int kept);
 static int g_memu_cover; static uint64_t g_memu_sub = ~0ull; static vka_dstate g_memu_st;
 enum { MEMU_STOP_BARRIER, MEMU_STOP_UB, MEMU_STOP_RT, MEMU_STOP_DISPATCH, MEMU_STOP_COPY, MEMU_STOP_WAIT, MEMU_STOP_COND, MEMU_STOP_OTHER, MEMU_STOP_LIMIT, MEMU_STOP_HOIST, MEMU_STOP_N };
 static uint64_t g_memu_stop[MEMU_STOP_N];
@@ -2263,6 +2263,7 @@ static int memu_walk(const uint8_t *p, int phase) {
         if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
         if (h.op == OP_CALL) { if (nret == 17) break; ret[nret++] = p + h.size; memcpy(&p, a, 8); continue; }
         if (h.op == OP_BARRIER && cross && h.size >= 8) { bars++; p += h.size; continue; }
+        if (h.op == OP_RENDER_COND && !vka_memu_split_ok()) { p += h.size; continue; }   // DM_VK_RASEN_CS: the lawn's compute does not depend on a render condition (a draw it skips only wastes the compute)
         if (!memu_allowed(h.op) || h.size < 8) { stop = memu_stop_kind(h.op); break; }
         if (h.op == OP_DRAW) { p_draw t; const p_draw *d = draw_rec(a, h.size, &t);
             if (d->prim == NVN_PRIM_MESH && !d->mdi_cnt) {
@@ -2276,6 +2277,7 @@ static int memu_walk(const uint8_t *p, int phase) {
     if (phase == MEMU_ADD && n && stop >= 0) g_memu_stop[stop]++;
     return n;
 }
+int vka_memu_covered(void) { return g_memu_cover; }   // (DM_VK_RASEN_CS's log: a lawn draw not prepared under a look-ahead or not)
 static void memu_scan(const uint8_t *p) {
     g_memu_cover = 1;
     vka_memu_batch(MEMU_BEGIN, NULL, NULL, NULL, 0, 0);   // (also with no mesh draw ahead: an entry of the last batch the replay passed over is not taken later)
@@ -2466,7 +2468,9 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         op_hdr h; memcpy(&h, p, sizeof h);
         const void *a = p + 8;
         if ((h.op == OP_DRAW || h.op == OP_DRAW_IDX) && h.size >= 8 && mdi_rest(h.op, a, h.size)) { p += h.size; continue; }
-        if (g_memu_cover && !memu_allowed(h.op) && !(h.op == OP_BARRIER && memu_cross())) g_memu_cover = 0;   // (mesh draws through compute: the look-ahead stopped here)
+        if (g_memu_cover && !memu_allowed(h.op) && !(h.op == OP_BARRIER && memu_cross()) && !(h.op == OP_RENDER_COND && !vka_memu_split_ok())) g_memu_cover = 0;   // (mesh draws through compute: the look-ahead stopped here)
+        // DM_VK_RASEN_CS (no pass splits): a clear may open the pass before its first draw, so the look-ahead runs there too (sammel9: the lawn draws were never prepared)
+        if ((h.op == OP_CLEAR_COLOR || h.op == OP_CLEAR_DS) && h.size >= 8 && g_cb && !S.rc_skip && !vka_memu_split_ok() && vka_memu_on() && !vka_rp_on()) memu_before_draw(p, NULL);
         switch (h.op) {
         case OP_DRAW: case OP_DRAW_IDX: case OP_DRAW_TEX: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_CLEAR_TEX:
         case OP_CLEAR_BUF: case OP_COPY_B2B: case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_DISPATCH:

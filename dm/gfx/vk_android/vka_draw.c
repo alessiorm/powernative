@@ -5273,10 +5273,10 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                 { g_turf_src = 6; g_turf.mtask++; }   // DM_VK_MODELL_TASKBIND (vka_turf.h)
             if (turf_n && vka_rasen_cs_on() && (sh[7]->key == VKA_RASEN_MESH || sh[7]->key == VKA_RASEN_A_MESH)) {   // DM_VK_RASEN_CS: finished vertices, if the look-ahead made them
                 memu_ent *E = memu_find();
-                if (E && E->ok && E->ms == sh[7]) { tv = E->vs; turf_n = LW.cap; g_turf_first = (uint32_t)E->rec * LW.cap; g_lawn_arena = 1; LW.drawn++; } else LW.fell++;
+                if (E && E->ok && E->ms == sh[7]) { tv = E->vs; turf_n = LW.cap; g_turf_first = (uint32_t)E->rec * LW.cap; g_lawn_arena = 1; LW.drawn++; } else { int vka_memu_covered(void); LW.fell++; LW.fell_cov += vka_memu_covered() != 0; }
                 uint64_t f = vka_frame(); if (!LW.f0) LW.f0 = f;
-                else if (f >= LW.f0 + 300) { VLOG("lawn through compute (DM_VK_RASEN_CS): frame %llu: %llu draws from the arena, %llu through the vertex shader (not prepared), %llu dispatches",
-                                                  (unsigned long long)f, (unsigned long long)LW.drawn, (unsigned long long)LW.fell, (unsigned long long)LW.disp); LW.f0 = f; LW.drawn = LW.fell = LW.disp = 0; }
+                else if (f >= LW.f0 + 300) { VLOG("lawn through compute (DM_VK_RASEN_CS): frame %llu: %llu draws from the arena, %llu through the vertex shader (not prepared; %llu of them inside a look-ahead's reach), %llu dispatches",
+                                                  (unsigned long long)f, (unsigned long long)LW.drawn, (unsigned long long)LW.fell, (unsigned long long)LW.fell_cov, (unsigned long long)LW.disp); LW.f0 = f; LW.drawn = LW.fell = LW.fell_cov = LW.disp = 0; }
             }
             if (!turf_n && (MW(4), 1)) SKIPD(VKS_MESH, "indirect Model mesh draw (DM_VK_MODELL_VS draws direct ones only): skipped");
             g_turf_on = 1; { uint64_t h = d->b.ssbo[7][2].addr; int k = 0; while (k < 4 && g_tdg.hdr[k] != h) k++; if (h && k == 4) g_tdg.hdr[g_tdg.hi++ & 3] = h; } sh[0] = tv; sh[6] = sh[7] = NULL; mesh = 0;

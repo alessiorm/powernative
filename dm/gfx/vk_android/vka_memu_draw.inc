@@ -66,7 +66,7 @@ static void memu_write(uint32_t binding, VkBuffer b, VkDeviceSize off, VkDeviceS
     g_w.w[k] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = binding, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &g_w.bi[k]};
 }
 // DM_VK_RASEN_CS (vka_turf.h): the lawn's arena (device memory, VKA_LAWN_SLOTS slots of cap blades x 6 vertices x 22 words), the batch's slots, walk index -> entry
-static struct { int tried, ok, n; VkBuffer buf; VkDeviceMemory mem; uint32_t cap; int16_t map[MEMU_MAX]; uint64_t disp, drawn, fell, f0; } LW;
+static struct { int tried, ok, n; VkBuffer buf; VkDeviceMemory mem; uint32_t cap; int16_t map[MEMU_MAX]; uint64_t disp, drawn, fell, fell_cov, f0; } LW;
 static int g_lawn_arena;   // the draw being made reads the lawn's arena (bind_sets: memu_bind_arena)
 static void memu_bind_arena(void) { memu_write(VKA_MEMU_ARENA_BINDING, g_lawn_arena ? LW.buf : MB.arena, 0, VK_WHOLE_SIZE); }
 // A compute form's dispatch: its stage's bindings walked with the replay state of its draw, the arena and the records, its record's index, its indirect arguments
