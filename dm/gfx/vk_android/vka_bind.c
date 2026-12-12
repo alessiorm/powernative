@@ -80,6 +80,7 @@ int vka_walk(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_
             switch (b->kind) {
             case DMSH_VK_KIND_CBUF:
                 if (!noslot && reg < 16 && s->ubo[st][reg].addr) { r.what = VKA_R_BUF; r.addr = s->ubo[st][reg].addr; r.size = s->ubo[st][reg].size; }
+                else if (reg == VKA_REG_TASK_C3 && s->ubo[6][0].addr) { r.what = VKA_R_BUF; r.addr = s->ubo[6][0].addr; r.size = s->ubo[6][0].size; }
                 break;
             case DMSH_VK_KIND_C1: r.what = VKA_R_C1; break;
             case DMSH_VK_KIND_SUPPORT: r.what = VKA_R_SUPPORT; break;

@@ -3680,7 +3680,7 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
         *c = (wcache_t){s, (const void *)s->e, d->s_ssbo[ws], d->s_tex[ws], d->s_push, {{0}}, d->b.tex_base, d->b.samp_base, vka_texu_elem, g_wk.n[st] >= 0 && g_rd_n == rd0,
                         d->b.base_instance, d->b.samples, {d->b.dispatch[0], d->b.dispatch[1], d->b.dispatch[2]}, d->b.nvn2, g_wk.n[st], g_wk.pool[st]};
         memcpy(c->ubo, d->b.ubo[ws], sizeof c->ubo);
-        if (ws != st && ws != 7) c->ok = 0;   // (DM_VK_MODELL_TASKBIND: not kept, its stamps are another stage's)
+        if ((ws != st && ws != 7) || (st == 0 && g_turf_on && g_turf_vpb == VKA_MODELL_VPB)) c->ok = 0;   // (DM_VK_MODELL_TASKBIND: not kept, its stamps are another stage's; a Model vertex shader also reads the task's c3, VKA_REG_TASK_C3)
         if (c->ok && c->n > 0) memcpy(g_wc_r[st], g_wk.r[st], (size_t)c->n * sizeof(vka_res));
         c2a_null(g_wk.r[st], g_wk.n[st]);   // (after the cache copy: a texture's shape may change while the walk is reused)
         // DM_VK_TEX_KILL=<shader key>:<binding>,...: that texture binding reads as unbound (zeros), live through ctl.txt: which input makes a shader's output wrong
@@ -4181,7 +4181,7 @@ static void modell_miss(uint64_t key) {
     VRED("model mesh as VS: Model mesh shader %016llx is not in DM_VK_MODELL_VS's table (glsl/mk_modell.py): its draws stay skipped", (unsigned long long)key);
 }
 // DM_VK_MODELL_DIAG=<n> (live, default 0; diagnostic): every n frames one Model draw taken by DM_VK_MODELL_VS, read on the CPU: its task workgroups and first, the
-// task (stage 6) and mesh (stage 7) stages' constant buffers 3 and 4 (the level of detail reads c3[66] and c4[5].w: the task's, assumed the mesh's), the level of detail
+// task (stage 6) and mesh (stage 7) stages' constant buffers 3 and 4 (uniform slots 0 and 1, c[3 + reg]; until 12.12. slots 3 and 4 were read: banks 6 and 7) (the level of detail reads c3[66] and c4[5].w: the task's, assumed the mesh's), the level of detail
 // from each, and the first 12 words of each stage's storage slot 0 (the meshlet header: [4] flags, [5 + lod] the level's end): whether the draw covers its meshlets
 static void modell_diag(const vka_dstate *d, const p_draw *dw, uint64_t key) {
     static uint64_t last; int n = VKA_ENV("DM_VK_MODELL_DIAG", 0); uint64_t f = vka_frame();
@@ -4190,16 +4190,84 @@ static void modell_diag(const vka_dstate *d, const p_draw *dw, uint64_t key) {
     uint32_t lod[2] = {99, 99}, h[2][12]; memset(h, 0xff, sizeof h);
     for (int i = 0; i < 2; i++) {
         int st = 6 + i; uint32_t c3x = 0, c3z = 0, c4w = 0;
-        if (cpu_read(d->b.ubo[st][3].addr + 66 * 16, &c3x, 4) && cpu_read(d->b.ubo[st][3].addr + 66 * 16 + 8, &c3z, 4) && cpu_read(d->b.ubo[st][4].addr + 5 * 16 + 12, &c4w, 4)) {
+        if (cpu_read(d->b.ubo[st][0].addr + 66 * 16, &c3x, 4) && cpu_read(d->b.ubo[st][0].addr + 66 * 16 + 8, &c3z, 4) && cpu_read(d->b.ubo[st][1].addr + 5 * 16 + 12, &c4w, 4)) {
             int sh = (int)(c3x << 2) + ((c3z & 1) ? 16 : 0); lod[i] = (c4w >> (sh & 28)) & 15u;
         }
         if (d->b.ssbo[st][0].addr) cpu_read(d->b.ssbo[st][0].addr, h[i], sizeof h[i]);
     }
     VLOG("model mesh as VS diag: frame %llu mesh %016llx, %d task workgroups from %d (%d slots); c3 task %#llx mesh %#llx, c4 task %#llx mesh %#llx; level of detail task %u mesh %u; "
          "header (slot 0) task %#llx: %u %u %u %u %u %u %u %u, mesh %#llx: %u %u %u %u %u %u %u %u (words 4-11)", (unsigned long long)f, (unsigned long long)key, dw->count, dw->first, dw->count * 32,
-         (unsigned long long)d->b.ubo[6][3].addr, (unsigned long long)d->b.ubo[7][3].addr, (unsigned long long)d->b.ubo[6][4].addr, (unsigned long long)d->b.ubo[7][4].addr, lod[0], lod[1],
+         (unsigned long long)d->b.ubo[6][0].addr, (unsigned long long)d->b.ubo[7][0].addr, (unsigned long long)d->b.ubo[6][1].addr, (unsigned long long)d->b.ubo[7][1].addr, lod[0], lod[1],
          (unsigned long long)d->b.ssbo[6][0].addr, h[0][4], h[0][5], h[0][6], h[0][7], h[0][8], h[0][9], h[0][10], h[0][11],
          (unsigned long long)d->b.ssbo[7][0].addr, h[1][4], h[1][5], h[1][6], h[1][7], h[1][8], h[1][9], h[1][10], h[1][11]);
+}
+// DM_VK_MODELL_CULL: the vertex shader's meshlet test (glsl/mk_modell.py CULL, the same steps) on the CPU, for the log's "meshlets checked / visible" of one frame in 300.
+// c3 the task stage's (16384 floats), c4 the first 5 rows of the vertex shader's c4, s0 its storage slot 0 at the header's 64-byte base, o the header's offset there
+static uint32_t mc_w(uint64_t s0, int64_t b) { uint32_t w = 0; cpu_read(s0 + (uint64_t)b, &w, 4); return w; }
+static float mc_f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+static uint32_t mc_u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static float mc_dot(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+static int mc_cell(float f, int n) { int i = isnan(f) ? 0 : f >= 2e9f ? 2000000000 : f <= -2e9f ? -2000000000 : (int)f; return i < 0 ? 0 : i > n - 1 ? n - 1 : i; }
+static int modell_cull_vis(const float *c3, const float *c4, uint64_t s0, int64_t o, uint32_t m) {
+    uint32_t fl = mc_u(c3[120 * 4]);
+    if (mc_u(c3[145 * 4]) & 4) return 1;
+    const float *V[3] = {&c3[161 * 4], &c3[162 * 4], &c3[163 * 4]};
+    for (int i = 0; i < 3; i++) if (fabsf(mc_dot(V[i], V[i]) - 1.0f) > 0.02f) return 1;
+    uint32_t H4 = mc_w(s0, o + 16); float sc = mc_f(mc_w(s0, o + 12)), org[3] = {mc_f(mc_w(s0, o)), mc_f(mc_w(s0, o + 4)), mc_f(mc_w(s0, o + 8))};
+    int64_t b = o + (int64_t)(uint32_t)((m * (uint32_t)(__builtin_popcount(H4 & 0x1f000u) + __builtin_popcount(H4 & 0xc00u) + 4)) << 3);
+    uint32_t A = mc_w(s0, b + 84), B = mc_w(s0, b + 88), C = mc_w(s0, b + 92), Dw = mc_w(s0, b + 96);
+    float q0[3] = {(float)(A & 0x1fffffu), (float)(((A >> 21) | (B << 11)) & 0x1fffffu), (float)((B >> 10) & 0x1fffffu)};
+    float q1[3] = {(float)(C & 0x1fffffu), (float)(((C >> 21) | (Dw << 11)) & 0x1fffffu), (float)((Dw >> 10) & 0x1fffffu)}, mn[3], mx[3];
+    for (int i = 0; i < 3; i++) { mn[i] = fmaf(sc, q0[i], org[i]); mx[i] = fmaf(q1[i], sc, mn[i]); }
+    float M[3][3], T[3], t[3] = {c4[3] + c4[16], c4[7] + c4[17], c4[11] + c4[18]}, p0[3], p1[3], c[3], r2 = 0;
+    for (int i = 0; i < 3; i++) { for (int j = 0; j < 3; j++) M[i][j] = V[i][0] * c4[j] + V[i][1] * c4[4 + j] + V[i][2] * c4[8 + j]; T[i] = mc_dot(V[i], t) + V[i][3]; }
+    for (int i = 0; i < 3; i++) { p0[i] = mc_dot(M[i], mn) + T[i]; p1[i] = mc_dot(M[i], mx) + T[i]; c[i] = 0.5f * (p0[i] + p1[i]); r2 += (p0[i] - c[i]) * (p0[i] - c[i]); }
+    float r = sqrtf(r2);
+    if (fl & 2) {   // normal cone
+        uint32_t E = mc_w(s0, b + 100);
+        float ex = fmaf((float)(E & 255u), 0.00784313772f, -1.0f), ey = fmaf((float)((E >> 8) & 255u), 0.00784313772f, -1.0f), ax = 1.0f - fabsf(ex), n[3] = {ex, ey, ax - fabsf(ey)};
+        if (!(ax >= fabsf(ey))) { n[0] = ex >= 0 ? 1.0f - fabsf(ey) : fabsf(ey) - 1.0f; n[1] = ey >= 0 ? ax : -ax; }
+        float l = sqrtf(mc_dot(n, n)); for (int i = 0; i < 3; i++) n[i] /= l;
+        float nv[3] = {mc_dot(M[0], n), mc_dot(M[1], n), mc_dot(M[2], n)}; l = sqrtf(mc_dot(nv, nv)); for (int i = 0; i < 3; i++) nv[i] /= l;
+        float cut = (float)((mc_w(s0, b + 108) >> 10) & 63u) * 0.0158730168f;
+        if (c3[170 * 4 + 2] < -0.5f ? mc_dot(c, nv) >= fmaf(sqrtf(mc_dot(c, c)), cut, r) : cut <= -nv[2]) return 0;
+    }
+    float nr = (fl & 1) ? -10000000.0f : c3[157 * 4], fa = (fl & 64) ? 10000000.0f : c3[157 * 4 + 1];
+    if (fl & 4) {   // bounding sphere against near / far and the side planes
+        if (nr - r > -c[2] || fa < -c[2] - r) return 0;
+        for (int k = 0; k < 4; k++) { const float *P = &c3[(183 + k) * 4]; if (r < mc_dot(P, c) - P[3]) return 0; }
+    }
+    if ((fl & 16) && -c[2] - r > nr) {   // the coarse depth grid
+        int32_t gw = (int32_t)mc_u(c3[193 * 4]), gh = (int32_t)mc_u(c3[193 * 4 + 1]);
+        if (gw < 1 || gh < 1 || gw > 256 || gh > 256 || 780 + gw * gh > 16384) return 1;
+        float tx = sqrtf(c[0] * c[0] + c[2] * c[2] - r * r), ty = sqrtf(c[1] * c[1] + c[2] * c[2] - r * r), sx = 0.5f * c3[167 * 4], sy = -0.5f * c3[168 * 4 + 1];
+        int x0 = mc_cell(fmaf((c[0] * tx + c[2] * r) / (c[0] * r - c[2] * tx), sx, 0.5f) * (float)gw, gw), x1 = mc_cell(fmaf((c[0] * tx - c[2] * r) / (-c[2] * tx - c[0] * r), sx, 0.5f) * (float)gw, gw);
+        int y0 = mc_cell(fmaf((c[1] * ty - c[2] * r) / (-c[2] * ty - c[1] * r), sy, 0.5f) * (float)gh, gh), y1 = mc_cell(fmaf((c[1] * ty + c[2] * r) / (c[1] * r - c[2] * ty), sy, 0.5f) * (float)gh, gh);
+        if (x0 <= x1 && y0 <= y1 && (x1 - x0 + 1) * (y1 - y0 + 1) > 16) return 1;
+        float dd = 0; for (int x = x0; x <= x1; x++) for (int y = y0; y <= y1; y++) { float v = fabsf(c3[780 + y * gw + x]); if (v > dd) dd = v; }
+        if (!(dd >= -c[2] - r)) return 0;
+    }
+    return 1;
+}
+// One Model draw's meshlets (n slots from firstInstance's slot) counted into g_turf.cull_chk / cull_vis, in the frame the next "model mesh as VS:" line reports only
+static void modell_cull_count(const vka_dstate *d, uint32_t n) {
+    if (vka_frame() + 1 < g_turf.logged + 300) return;
+    static float c3[16384]; float c4[24] = {0};
+    int ws = g_turf_src;
+    uint64_t a3 = d->b.ubo[6][0].addr, a4 = d->b.ubo[ws][1].addr, sa = d->b.ssbo[ws][0].addr;
+    if (!a3 || !a4 || !sa) return;
+    uint64_t sz = d->b.ubo[6][0].size && d->b.ubo[6][0].size < sizeof c3 ? d->b.ubo[6][0].size : sizeof c3;
+    memset(c3, 0, sizeof c3);
+    if (!cpu_read(a3, c3, (size_t)sz) || !cpu_read(a4, c4, sizeof c4)) return;
+    // the header is storage slot 0 (modell_diag reads it there): its 64-byte base and offset, as the shader's h - hb; the level of detail from the shader's own c3 / c4
+    uint64_t s0 = sa & ~(uint64_t)63; int64_t o = (int64_t)(sa & 63);
+    uint32_t c66[3] = {0}; float c4w = c4[5 * 4 + 3];
+    if (!cpu_read(d->b.ubo[ws][0].addr + 66 * 16, c66, sizeof c66)) return;
+    int sh = (int)(c66[0] << 2) + ((c66[2] & 1) ? 16 : 0); uint32_t lod = (mc_u(c4w) >> (sh & 28)) & 15u;
+    uint32_t lw[2] = {lod ? mc_w(s0, o + 16 + (int64_t)lod * 4) : 0, mc_w(s0, o + 20 + (int64_t)lod * 4)};
+    if (lw[1] < lw[0]) return;
+    uint32_t g0 = g_turf_first & ~VKA_MODELL_CULL_BIT;
+    for (uint32_t g = g0; g < g0 + n && g < lw[1] - lw[0]; g++) { g_turf.cull_chk++; g_turf.cull_vis += (uint64_t)modell_cull_vis(c3, c4, s0, o, g + lw[0]); }
 }
 static int resolve(const prog_t *p, int st, vka_shader **out, unsigned *bad) {
     *out = NULL; if (!p) return 1;
@@ -5271,6 +5339,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             if (turf_n && g_turf_vpb == VKA_MODELL_VPB) modell_diag(d, dw, sh[7]->key);   // DM_VK_MODELL_DIAG
             if (turf_n && g_turf_vpb == VKA_MODELL_VPB && d->b.ssbo[6][0].addr && d->b.ssbo[6][0].addr != d->b.ssbo[7][0].addr && VKA_ENV("DM_VK_MODELL_TASKBIND", 1))
                 { g_turf_src = 6; g_turf.mtask++; }   // DM_VK_MODELL_TASKBIND (vka_turf.h)
+            if (turf_n && g_turf_vpb == VKA_MODELL_VPB && (g_turf_first & VKA_MODELL_CULL_BIT)) modell_cull_count(d, turf_n);   // DM_VK_MODELL_CULL's log counts
             if (turf_n && vka_rasen_cs_on() && (sh[7]->key == VKA_RASEN_MESH || sh[7]->key == VKA_RASEN_A_MESH)) {   // DM_VK_RASEN_CS: finished vertices, if the look-ahead made them
                 memu_ent *E = memu_find();
                 if (E && E->ok && E->ms == sh[7]) { tv = E->vs; turf_n = LW.cap; g_turf_first = (uint32_t)E->rec * LW.cap; g_lawn_arena = 1; LW.drawn++; } else { int vka_memu_covered(void); LW.fell++; LW.fell_cov += vka_memu_covered() != 0; }

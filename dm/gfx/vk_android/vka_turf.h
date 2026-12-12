@@ -30,6 +30,12 @@
 // Direct draws only (an indirect one stays skipped, counted). Log: "model mesh as VS:" with the turf line
 #include "vka_modell_spv.h"
 #define VKA_MODELL_VPB 378u   // corners a meshlet: 126 triangles
+// DM_VK_MODELL_CULL=1 (live, default 0; with DM_VK_MODELL_VS=1): each meshlet slot first runs the task a5288d0a's own meshlet tests (normal cone, bounding sphere against the
+// frustum, its coarse depth grid at most 16 cells: glsl/mk_modell.py CULL, bcdec/MODELL-MESH-VS-2026-12-10.md "Culling"); a culled meshlet's corners leave the clip volume
+// before the mesh body runs. Told to the shader by bit 30 of firstInstance. The shader reads the task stage's c3 at binding VKA_MODELL_T3 (vka_bind.h VKA_REG_TASK_C3).
+// Log: "model mesh as VS:" adds "cull: meshlets checked / visible" of one frame, redone on the CPU (the GPU's answer is not read back)
+#define VKA_MODELL_CULL_BIT 0x40000000u
+#define VKA_MODELL_T3 63u   // the vertex stage's last binding (DMSH_VK_STAGE_BINDINGS 64): no Model mesh shader binds past 9
 #define VKA_MODELL_N ((int)(sizeof vka_modell_tab / sizeof *vka_modell_tab))
 static int vka_modell_on(void) { return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_MODELL_VS", 0) == 1; }
 static int vka_modell_idx(uint64_t key) {   // index in vka_modell_tab, -1: not a Model mesh shader made here
@@ -75,10 +81,17 @@ static vka_shader *vka_turf_vs(const vka_shader *m) {
     dmsh_vk_entry *e = malloc(sizeof *e); vka_shader *v = calloc(1, sizeof *v);
     if (!e || !v) { free(e); free(v); vk.vkDestroyShaderModule(V.dev, mod, NULL); failed = 1; return NULL; }
     *e = *m->e; e->stage = DMSH_VK_STAGE_VS; e->key = m->key ^ VKA_TURF_KEY_XOR;
+    dmsh_vk_bind *xb = NULL;
+    if (mi >= 0 && (xb = malloc(((size_t)e->bind_count + 1) * sizeof *xb))) {   // DM_VK_MODELL_CULL: the task stage's c3, a binding more (always: one layout, the switch stays live)
+        if (e->bind_count) memcpy(xb, m->b, (size_t)e->bind_count * sizeof *xb);
+        xb[e->bind_count] = (dmsh_vk_bind){.kind = DMSH_VK_KIND_CBUF, .desc = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .binding = VKA_MODELL_T3, .count = 1, .reg = VKA_REG_TASK_C3, .soff = 0xFFFF};
+        e->bind_count++;
+    } else if (mi >= 0) { free(e); free(v); vk.vkDestroyShaderModule(V.dev, mod, NULL); failed = 1; return NULL; }
     e->flags &= (uint16_t)~DMSH_VK_F_MESH_PRIM;   // (GL_DEPTH kept: vka_pso.c sets dm_gl_depth, constant_id 0, for the last stage before the rasterizer)
     *v = *m; memset(v->mods, 0, sizeof v->mods); v->mods[DMSH_VK_MOD_BASE] = mod;
     v->vin = v->fout = NULL; v->img = NULL; v->tex = NULL; v->gslink = NULL; v->gs_claim = VK_NULL_HANDLE; v->inst_bind = 0; v->frz[0] = v->frz[1] = VK_NULL_HANDLE; v->frz_none = 1;
     v->memu_d = NULL; v->memu = 0; v->e = e; v->key = e->key; v->chash = 0; v->bad = 0;   // (m is refused on this device: vka_prog_refused)
+    if (xb) v->b = xb;
     if (e->c1_len && !v->c1_len) {   // a refused shader gets no c1 bytes (vka_shader.c make_new): made here for the vertex shader
         if (!vka_static(e->c1_len, V.ub_align, &v->c1)) { free(e); free(v); vk.vkDestroyShaderModule(V.dev, mod, NULL); failed = 1; VRED_ONCE("turf vs: no static memory for the c1 bytes; the turf draws stay skipped"); return NULL; }
         memcpy(v->c1.ptr, vka_shlib_c1(m->lib, m->e), e->c1_len); v->c1_len = e->c1_len;
@@ -146,7 +159,7 @@ done:
 // device), vertex draws made and blade records drawn. Ticked by mesh draws and the turf computes: no line at all = neither reaches the replay
 #define VKA_TURF_CS0 UINT64_C(0xf85fe64924e7e6f5)
 #define VKA_TURF_CS1 UINT64_C(0x60dd0e6eac91f712)
-static struct { uint64_t frame, logged, rec; uint32_t cs_seen[2], cs_run[2], mesh, ms, draws, ind, rasen, modell, modell_ind, mwhy[8], mtask; uint64_t modell_ml; } g_turf;
+static struct { uint64_t frame, logged, rec; uint32_t cs_seen[2], cs_run[2], mesh, ms, draws, ind, rasen, modell, modell_ind, mwhy[8], mtask; uint64_t modell_ml, cull_chk, cull_vis; } g_turf;
 static void vka_turf_tick(void) {
     uint64_t f = vka_frame();
     if (f == g_turf.frame) return;
@@ -159,6 +172,9 @@ static void vka_turf_tick(void) {
                                   "%u refused shader (pixel / task), %u no workgroups, %u no vertex shader, %u indirect, %u per-primitive, %u vegetation cut, %u DM_VK_MESH_SKIP, %u other",
                                   (unsigned long long)g_turf.frame, g_turf.modell, g_turf.mtask, (unsigned long long)g_turf.modell_ml, g_turf.modell_ind, VKA_MODELL_N,
                                   g_turf.mwhy[1], g_turf.mwhy[2], g_turf.mwhy[3], g_turf.mwhy[4], g_turf.mwhy[5], g_turf.mwhy[6], g_turf.mwhy[7], g_turf.mwhy[0]);
+        if (vka_modell_on() && VKA_ENV("DM_VK_MODELL_CULL", 0) == 1)
+            VLOG("model mesh as VS: frame %llu: cull (DM_VK_MODELL_CULL): meshlets checked %llu / visible %llu (%.0f %% drawn; the task's tests redone on the CPU)", (unsigned long long)g_turf.frame,
+                 (unsigned long long)g_turf.cull_chk, (unsigned long long)g_turf.cull_vis, g_turf.cull_chk ? 100.0 * (double)g_turf.cull_vis / (double)g_turf.cull_chk : 0.0);
     }
     uint64_t lg = g_turf.logged; memset(&g_turf, 0, sizeof g_turf); g_turf.frame = f; g_turf.logged = lg;
 }
@@ -178,6 +194,7 @@ static uint32_t vka_turf_instances(const p_draw *dw, const vka_shader *m) {
     if (m && vka_modell_idx(m->key) >= 0) {   // DM_VK_MODELL_VS: 32 meshlet slots a task workgroup; 0 = not drawn (indirect)
         if (dw->ind) { g_turf.modell_ind++; return 0; }
         g_turf_vpb = VKA_MODELL_VPB; g_turf_first = dw->first > 0 ? (uint32_t)dw->first * 32u : 0u;
+        if (VKA_ENV("DM_VK_MODELL_CULL", 0) == 1) g_turf_first |= VKA_MODELL_CULL_BIT;   // (the shader masks it off its slot)
         g_turf.modell++; g_turf.modell_ml += (uint64_t)dw->count * 32u; return (uint32_t)dw->count * 32u;
     }
     if (m && (m->key == VKA_RASEN_MESH || m->key == VKA_RASEN_A_MESH)) {   // DM_VK_RASEN_VS: 16 (edeefae4) / 32 (3fa631a8) blades a workgroup; the cap is live
