@@ -108,6 +108,28 @@ static void oot_mobilefx_gate(uint64_t *r, int param) {
     pthread_mutex_unlock(&g_lock);
 }
 
+// DM_OOT_VOLFOG_LOG=1 (P6 haze, 2026-12-12): the raw volume fog part of the first palettes, decoded on the PC. The visitor names VolumeFogParams1/2 at +0x40/+0x48
+// and the fog flags at +0x240..+0x270; what +0x40/+0x48 hold is not known on the PC, so a value that points into the guest heap is dumped too (never read unchecked)
+int dm_guest_heap_readable(uint64_t a, size_t n);   // hle_svc.c
+static uint64_t g_fog_seen[12];
+static void volfog_hex(const char *what, uint64_t pal, uint64_t a, size_t n) {
+    char line[3 * 0x80 + 1]; size_t k = 0;
+    for (size_t i = 0; i < n && k + 3 < sizeof line; i += 4) k += (size_t)snprintf(line + k, sizeof line - k, "%08x ", *(const uint32_t *)(uintptr_t)(a + i));
+    LOG("oot volfog palette %#llx %s @%#llx: %s", (unsigned long long)pal, what, (unsigned long long)a, line);
+}
+static void volfog_dump(uint64_t pal) {
+    unsigned i;
+    for (i = 0; i < 12 && g_fog_seen[i] && g_fog_seen[i] != pal; i++) ;
+    if (i == 12 || g_fog_seen[i] == pal) return;   // each palette once, at most 12
+    g_fog_seen[i] = pal;
+    volfog_hex("+0x40", pal, pal + 0x40, 0x10);
+    volfog_hex("+0x240", pal, pal + 0x240, 0x30);
+    for (int p = 0; p < 2; p++) {
+        uint64_t q = *(const uint64_t *)(uintptr_t)(pal + 0x40 + 8 * p);
+        if (q && !(q & 3) && dm_guest_heap_readable(q, 0x80)) volfog_hex(p ? "*Params2" : "*Params1", pal, q, 0x80);
+    }
+}
+
 // Bit 16, or DM_OOT_VOLFOG=0 (2026-12-08, its own switch for the effect pack, DM_FX_PAKET): an environment palette's fields are filled (main+0x3434138; the palette in the
 // register of the parameter). DM_OOT_VOLFOG=1 keeps the game's fog even with bit 16 (the single switch wins)
 static void oot_volfog_gate(uint64_t *r, int param) {
@@ -116,14 +138,17 @@ static void oot_volfog_gate(uint64_t *r, int param) {
     char *end = NULL;
     unsigned long m = e && *e && e[0] != '-' ? strtoul(e, &end, 0) : 0;
     int off = f && *f ? !strcmp(f, "0") : m <= MFX_MAX && (m & MFX_VOLFOG) && !*end;   // (end is set when m is)
-    if (reg > 28 || !off) return;
+    const char *lg = getenv("DM_OOT_VOLFOG_LOG");
+    int dump = lg && *lg && strcmp(lg, "0");
+    if (reg > 28 || (!off && !dump)) return;
     pthread_mutex_lock(&g_lock);
     if (g_build_ok < 0) {
         g_build_ok = !strcmp(dm_main_build(), OOT_MFX_BUILD);
         if (!g_build_ok) LOG("[RED] oot mobile fx: the gate ran outside main %s; the game's effects", OOT_MFX_BUILD);
     }
     uint64_t pal = r[reg];
-    if (g_build_ok && pal && !(pal & 7)) {
+    if (dump && g_build_ok && pal && !(pal & 7)) volfog_dump(pal);
+    if (off && g_build_ok && pal && !(pal & 7)) {
         uint8_t *v = (uint8_t *)(uintptr_t)(pal + PAL_FOG), *set = (uint8_t *)(uintptr_t)(pal + PAL_FOG_SET);
         if (g_fog_logged < 4) { g_fog_logged++; LOG("oot mobile fx: volume fog off (DM_OOT_VOLFOG=0 or DM_OOT_MOBILE_FX bit 16), env palette volume fog %d (set %d) -> 0", *v, *set); }
         *v = 0;
