@@ -19,7 +19,9 @@ import java.util.List;
  * adb, test app only (android/TESTING.md): am start -n dev.nxnative.android/.MainActivity --es cache_export &lt;title ID&gt; copies the game's pipeline cache
  * (DM_TEMP/vk_pipelines*: .bin .lib .heavy .keys) and every shader library of its pack (shaders/v-&lt;V&gt;/dmsh_vk.lib as dmsh_vk-&lt;V&gt;.lib) to
  * Download/nx-export/&lt;title ID&gt;/ with export.txt (name, size, sha256), for analysis on a computer. Shared storage because the shell cannot read the app's
- * Android/data files (owner-only under FUSE; a chmod there does not hold). Quit the game first: it rewrites the cache while it runs
+ * Android/data files (owner-only under FUSE; a chmod there does not hold). Quit the game first: it rewrites the cache while it runs.
+ * --es cache_export_path &lt;file&gt;: also that cache file (a DM_VK_PCACHE, e.g. temp/vk_pipelines-ab-alt.bin) and its .lib .heavy .keys beside it; relative to the app's
+ * external files directory, or absolute inside it (run-as and adb pull cannot read it there)
  */
 final class CacheExport {
     private CacheExport() {}
@@ -34,6 +36,17 @@ final class CacheExport {
             File[] cache = new File(a.getExternalFilesDir(null), "temp/" + id).listFiles(f -> f.isFile() && f.getName().startsWith("vk_pipelines")
                     && !f.getName().endsWith(".tmp") && !f.getName().endsWith(".busy") && !f.getName().endsWith(".unfinished"));
             if (cache != null) for (File f : cache) jobs.add(new File[]{f, new File(out, f.getName())});
+            String extra = i.getStringExtra("cache_export_path");
+            if (extra != null) {
+                File base = a.getExternalFilesDir(null), p = extra.startsWith("/") ? new File(extra) : new File(base, extra);
+                try {   // only the app's own files: the extra names a cache, not any path
+                    if (!p.getCanonicalPath().startsWith(base.getCanonicalPath() + "/")) { a.error("cache_export_path outside " + base + ": " + extra); return; }
+                } catch (java.io.IOException e) { a.error("cache_export_path: " + e); return; }
+                for (String s : new String[]{"", ".lib", ".heavy", ".keys"}) {
+                    File f = new File(p.getPath() + s);
+                    if (f.isFile()) jobs.add(new File[]{f, new File(out, "pfad-" + f.getName())});   // pfad-: never over a cache of the same name above
+                }
+            }
             for (String v : Pack.libraryVersions(new File(g.packDir)))
                 jobs.add(new File[]{new File(g.packDir, "shaders/v-" + v + "/dmsh_vk.lib"), new File(out, "dmsh_vk-" + v + ".lib")});
             new Thread(() -> run(a, id, out, jobs), "cache_export").start();   // libraries are hundreds of MB

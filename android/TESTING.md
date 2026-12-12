@@ -144,6 +144,8 @@ Without the pickers (test app only): `adb shell am start -n dev.nxnative.android
 
 Pipeline cache and shader libraries for a computer (test app only): quit the game, then `adb shell am start -n dev.nxnative.android/.MainActivity --es cache_export <title ID>` copies `DM_TEMP/vk_pipelines*` (.bin .lib .heavy .keys) and every `shaders/v-<V>/dmsh_vk.lib` of the pack (as `dmsh_vk-<V>.lib`) to `Download/nx-export/<title ID>/` with `export.txt` (name, size, sha256); `adb pull` it from there (the shell cannot read the app's Android/data files).
 
+Another cache file (a `DM_VK_PCACHE` outside `temp/<title ID>/`, e.g. the old-library A/B cache): add `--es cache_export_path temp/vk_pipelines-ab-alt.bin`. It and its `.lib .heavy .keys` land beside the others with the prefix `pfad-`; only paths inside the app's external files directory are taken.
+
 ### Save backups
 
 A game's page (tap its tile) has **Back up saves**, **Restore saves** and **Import save** (`SaveUi`, `SaveStore`). The save is `DM_SAVE` and, for a game whose main imports both `MountSaveData` and `MountDeviceSaveData`, its device save `<DM_SAVE>_device` beside it (`hle_fs.c` `h_fs_MountDeviceSave`; of the Switch 2 games here neither Donkey Kong Bananza's main nor Mario Kart World 1.8.0's imports `MountDeviceSaveData`, so both have the main save only). A backup holds both: `/sdcard/Switch2/save-backups/<title ID>/<yyyyMMdd-HHmmss>/main/` and `device/`, with a manifest `<name>.manifest.tsv` beside it (the layout, the source folder, then one line per file: SHA-256, size, path). The play and the test app share that folder; the list shows which save folder a backup came from. The app never deletes a finished backup (delete old ones with a file manager or `adb shell rm -r`).
