@@ -109,11 +109,12 @@ static void oot_mobilefx_gate(uint64_t *r, int param) {
 }
 
 // DM_OOT_VOLFOG_LOG=1 (P6 haze, 2026-12-12): the raw volume fog part of the first palettes, decoded on the PC. The visitor names VolumeFogParams1/2 at +0x40/+0x48
-// and the fog flags at +0x240..+0x270; what +0x40/+0x48 hold is not known on the PC, so a value that points into the guest heap is dumped too (never read unchecked)
+// (pointers to game::wm::ResEnvPalette_VolumeFog: FarDensity +0x68, NearDensity +0x8c, Mie/Rayleigh/Absorption/Emission, set flags +0xa3..+0xb6; its visitor main+0x3443044)
+// and the palette's own scales +0x224..+0x238 and switches +0x249..+0x24c (IsEnabled +0x24c); a pointer is read only when it lies in the guest heap
 int dm_guest_heap_readable(uint64_t a, size_t n);   // hle_svc.c
 static uint64_t g_fog_seen[12];
 static void volfog_hex(const char *what, uint64_t pal, uint64_t a, size_t n) {
-    char line[3 * 0x80 + 1]; size_t k = 0;
+    char line[9 * 0x30 + 1]; size_t k = 0;
     for (size_t i = 0; i < n && k + 3 < sizeof line; i += 4) k += (size_t)snprintf(line + k, sizeof line - k, "%08x ", *(const uint32_t *)(uintptr_t)(a + i));
     LOG("oot volfog palette %#llx %s @%#llx: %s", (unsigned long long)pal, what, (unsigned long long)a, line);
 }
@@ -123,10 +124,10 @@ static void volfog_dump(uint64_t pal) {
     if (i == 12 || g_fog_seen[i] == pal) return;   // each palette once, at most 12
     g_fog_seen[i] = pal;
     volfog_hex("+0x40", pal, pal + 0x40, 0x10);
-    volfog_hex("+0x240", pal, pal + 0x240, 0x30);
+    volfog_hex("+0x220", pal, pal + 0x220, 0x50);
     for (int p = 0; p < 2; p++) {
         uint64_t q = *(const uint64_t *)(uintptr_t)(pal + 0x40 + 8 * p);
-        if (q && !(q & 3) && dm_guest_heap_readable(q, 0x80)) volfog_hex(p ? "*Params2" : "*Params1", pal, q, 0x80);
+        if (q && !(q & 3) && dm_guest_heap_readable(q, 0xb8)) volfog_hex(p ? "*Params2" : "*Params1", pal, q, 0xb8);
     }
 }
 
