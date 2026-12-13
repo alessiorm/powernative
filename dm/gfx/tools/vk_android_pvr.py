@@ -26,7 +26,7 @@ MIRROR = {EQ: EQ, NE: NE, LT: GT, GT: LT, LE: GE, GE: LE}   # 0 <cmp> x ⇔ x <M
 
 
 RULES = ('round', 'flush', 'ftzcmp', 'minmax')   # 1 … 4 below; game.tsv shader_pvr_lean 1 is all of them, or a comma list of these names
-OPT_IN = ('ftzvar', 'nanminmax', 'ubovec4')   # not exact, so never part of 1: only by name (bcdec PVR-UEBERSETZER-2026-12-09)
+OPT_IN = ('ftzvar', 'nanminmax', 'ubovec4', 'ssbovec4')   # not exact, so never part of 1: only by name (bcdec PVR-UEBERSETZER-2026-12-09)
 
 
 def rules_of(value):
@@ -228,4 +228,167 @@ def pvr_ubo_vec4(m):
             x = m.ins[i]; m.ins[i] = [5 << 16 | OP_COMPOSITE_EXTRACT, x[1], x[2], v, comp]; n += 1
     for i in sorted(put, reverse=True): m.ins[i:i] = put[i]
     if n: m.index()
+    return n
+
+
+OP_ATOMIC_FIRST, OP_ATOMIC_LAST, OP_PHI, OP_LOOP_MERGE, OP_SELECTION_MERGE, OP_BRANCH, OP_BRANCH_CONDITIONAL, OP_NOT, OP_SNEGATE = 227, 242, 245, 246, 247, 249, 250, 200, 126
+OP_TYPE_INT, OP_TYPE_FLOAT, OP_TYPE_BOOL, OP_TYPE_RUNTIME_ARRAY, OP_VARIABLE, OP_STORE, OP_IMAGE_WRITE, OP_PTR_ACCESS_CHAIN = 21, 22, 20, 29, 59, 62, 99, 67
+SC_PRIVATE, SC_FUNCTION, SC_OUTPUT, SC_WORKGROUP, SC_STORAGE_BUFFER, SC_PUSH_CONSTANT = 6, 7, 3, 4, 12, 9
+DEC_ARRAY_STRIDE, DEC_BLOCK, DEC_BUFFER_BLOCK, DEC_RESTRICT, DEC_OFFSET = 6, 2, 3, 19, 35
+SEL_DONT_FLATTEN, M32 = 0x2, 0xffffffff
+
+
+def pvr_ssbo_vec4(m):
+    """game.tsv shader_pvr_lean ssbovec4: storage buffer words the translator reads one at a time (a uint[] block, word index (ptr + off - (ptr & ~63)) >> 2), read
+    16 bytes at a time where the words are neighbours. On the DXT-48 every word is its own dma.ld (bcdec/material-shader: Ocarina's material PS reads its lights
+    this way, 16 words per light). Members: loads in one block from the same buffer whose word index is the same expression E plus a constant (E compared through
+    adds, subtracts, bit casts and loads of one constant buffer element, so the translator's repeated c0 loads count as one value). E's alignment is not known at
+    build time (the game's pointer & 63), so at the first member: (w & 3) == 0 ? a uvec4 view of the same binding reads the rows (a row with one member stays a word
+    load) : each word as before, at w + its offset; the members become phis. The condition only depends on E (for the light loop: constant buffer values and
+    light * 96), so it is uniform across the lanes; DontFlatten keeps it a branch. Exact: the same words are read (row r component j is word 4r + j), and
+    (E + c) >> 2 = ((E + c0) >> 2) + (c - c0) / 4 for c ≡ c0 mod 4. Only in modules that write no buffer or image (the loads move to the first member).
+    Runs after place(): the view gets the buffer's final set and binding (two variables on one binding), and reflection never sees it.
+    shortcut: a uvec4 row reads up to 3 words past the last member: OOB only at a buffer's very end (robust access is off on the Pixel); a word index near 2^32
+    wraps differently. → member loads now read from a vec4 row"""
+    vsc = {v: sc for v, (_, sc) in m.vars.items()}
+    root, defs, tys, pure = {}, {}, {}, (OP_BITCAST, OP_COPY_OBJECT, OP_IADD, OP_ISUB, OP_IMUL, OP_SHIFT_LEFT_LOGICAL, OP_SHR_LOGICAL, OP_SHR_ARITH, OP_BITWISE_AND,
+                                         OP_BITWISE_OR, OP_BITWISE_XOR, OP_NOT, OP_SNEGATE, OP_LOAD, OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN)
+    for x in m.ins:
+        op = x[0] & 0xffff
+        if op in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN, OP_PTR_ACCESS_CHAIN, OP_COPY_OBJECT) and len(x) > 3: root[x[2]] = root.get(x[3], x[3])
+        if op in pure and len(x) > 3: defs[x[2]] = x; tys[x[2]] = x[1]
+    for x in m.ins:   # any buffer or image write: the loads may not move
+        op = x[0] & 0xffff
+        if op == OP_STORE and vsc.get(root.get(x[1], x[1])) not in (SC_FUNCTION, SC_PRIVATE, SC_OUTPUT, SC_WORKGROUP): return 0
+        if OP_ATOMIC_FIRST <= op <= OP_ATOMIC_LAST or op == OP_IMAGE_WRITE: return 0
+    def is32(t): x = m.types.get(t); return x is not None and x[0] & 0xffff in (OP_TYPE_INT, OP_TYPE_FLOAT) and x[2] == 32
+    def ty(v): return tys.get(v) or (m.consts[v][0] if v in m.consts else None)
+    def cval(v):
+        c = m.consts.get(v)
+        return c[1][0] if c and len(c[1]) == 1 and is32(c[0]) else None
+    def words(var):   # a storage buffer {T[]} of 32-bit scalars T, stride 4 → T
+        ptr, sc = m.vars[var]
+        if sc not in (SC_UNIFORM, SC_STORAGE_BUFFER) or ptr not in m.types: return None
+        st = m.pointee(ptr)[1]
+        if m.op(st) != OP_TYPE_STRUCT or len(m.types[st]) != 3: return None
+        if sc == SC_UNIFORM and DEC_BUFFER_BLOCK not in m.decos.get(st, {}): return None
+        arr = m.types[st][2]
+        if m.op(arr) != OP_TYPE_RUNTIME_ARRAY or m.decos.get(arr, {}).get(DEC_ARRAY_STRIDE) != [4] or not is32(m.types[arr][2]): return None
+        return m.types[arr][2]
+    def ubo(var):   # read-only for the whole invocation: a uniform block or push constants
+        ptr, sc = m.vars[var]
+        if sc == SC_PUSH_CONSTANT: return True
+        return sc == SC_UNIFORM and ptr in m.types and DEC_BLOCK in m.decos.get(m.pointee(ptr)[1], {})
+    elems = {v: e for v in m.vars if (e := words(v))}
+    if not elems: return 0
+    def strip(v):
+        while v in defs and defs[v][0] & 0xffff in (OP_BITCAST, OP_COPY_OBJECT) and is32(defs[v][1]) and is32(ty(defs[v][3])): v = defs[v][3]
+        return v
+    cmemo, lmemo = {}, {}
+    def canon(v, d=0):   # a hashable value equal for two ids only when their 32-bit values are equal
+        v = strip(v)
+        if v in cmemo: return cmemo[v]
+        r, x = v, defs.get(v)
+        if cval(v) is not None: r = ('k', cval(v))
+        elif x is not None and d < 48 and is32(x[1]):
+            op = x[0] & 0xffff
+            if op in (OP_IADD, OP_ISUB): t, c = lin(v, d + 1); r = ('L', frozenset(t.items()), c)
+            elif op in (OP_NOT, OP_SNEGATE): r = (op, canon(x[3], d + 1))
+            elif op == OP_LOAD:
+                p = defs.get(x[3])
+                if p and p[0] & 0xffff in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) and p[3] in m.vars and ubo(p[3]) and all(cval(i) is not None for i in p[4:]):
+                    r = ('u', p[3], tuple(cval(i) for i in p[4:]))
+            elif op not in (OP_BITCAST, OP_COPY_OBJECT, OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN): r = (op, canon(x[3], d + 1), canon(x[4], d + 1))
+        cmemo[v] = r; return r
+    def lin(v, d=0):   # v = sum of coefficient * term + constant, mod 2^32 → ({term: coefficient}, constant)
+        v = strip(v)
+        if v in lmemo: return lmemo[v]
+        x = defs.get(v)
+        if x is not None and d < 48 and x[0] & 0xffff in (OP_IADD, OP_ISUB) and is32(x[1]):
+            (ta, ca), (tb, cb), s = lin(x[3], d + 1), lin(x[4], d + 1), 1 if x[0] & 0xffff == OP_IADD else -1
+            t = dict(ta)
+            for k, q in tb.items(): t[k] = (t.get(k, 0) + s * q) & M32
+            r = ({k: q for k, q in t.items() if q}, (ca + s * cb) & M32)
+        else:
+            c = canon(v, d + 1)
+            r = ({}, c[1]) if isinstance(c, tuple) and c[0] == 'k' else ({c: 1}, 0)
+        lmemo[v] = r; return r
+    def sgn(u): u &= M32; return u - (1 << 32) if u >> 31 else u
+    # the families: (block, buffer, word index expression) → [(load, byte offset, its access chain)] in program order
+    fams, block, loops, loads = {}, None, set(), {}
+    for x in m.ins:
+        op = x[0] & 0xffff
+        if op == OP_LABEL: block = x[1]; continue
+        if op == OP_LOOP_MERGE: loops.add(block)
+        if op != OP_LOAD or len(x) != 4 or x[3] not in defs: continue
+        ac = defs[x[3]]
+        if ac[0] & 0xffff not in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) or len(ac) != 6 or ac[3] not in elems or cval(ac[4]) != 0: continue
+        if ac[5] not in tys or m.int_type(tys[ac[5]]) is None or not is32(tys[ac[5]]): continue
+        s = defs.get(strip(ac[5]))
+        if s is not None and s[0] & 0xffff == OP_SHR_LOGICAL and cval(s[4]) == 2: (t, c), kind = lin(s[3]), 'byte'
+        else: (t, c), kind = lin(ac[5]), 'word'; c = c * 4 & M32
+        if not t: continue   # a constant index: nothing to decide at run time (not seen in the translator's output)
+        key = (block, ac[3], kind, frozenset(t.items()), c & 3)
+        fams.setdefault(key, []).append((x[2], c, ac, x[1]))
+    plans = []
+    for key, mem in fams.items():
+        if key[0] in loops or len(mem) < 3: continue   # a loop header keeps its OpLoopMerge last: not split
+        rels = [sgn(c - mem[0][1]) // 4 for _, c, _, _ in mem]
+        if max(rels) - min(rels) >= 64: continue
+        rows = {}
+        for r in rels: rows.setdefault(r >> 2, set()).add(r)
+        if len(mem) - len(rows) < 2 or all(len(s) < 2 for s in rows.values()): continue
+        plans.append((key, mem, rels, rows))
+    if not plans: return 0
+    # declarations first (they shift m.ins): the uvec4 views, the constants
+    views = {}
+    for var in sorted({k[1] for k, *_ in plans}):
+        e, (ptr, sc) = elems[var], m.vars[var]
+        v4 = m.add_type(OP_TYPE_VECTOR, e, 4)
+        arr, st, pst, vv = m.new_id(), m.new_id(), m.new_id(), m.new_id()
+        for x in ([3 << 16 | OP_TYPE_RUNTIME_ARRAY, arr, v4], [3 << 16 | OP_TYPE_STRUCT, st, arr], [4 << 16 | OP_TYPE_POINTER, pst, sc, st]): m._insert_decl(x); m.types[x[1]] = x
+        m._insert_decl([4 << 16 | OP_VARIABLE, pst, vv, sc]); m.vars[vv] = (pst, sc)
+        at = max(k for k, x in enumerate(m.ins) if x[0] & 0xffff in (OP_DECORATE, OP_MEMBER_DECORATE)) + 1
+        own = [list(x) for x in m.ins if x[0] & 0xffff == OP_DECORATE and x[1] == var and x[2] != DEC_RESTRICT]
+        for x in own: x[1] = vv
+        m.ins[at:at] = [[4 << 16 | OP_DECORATE, arr, DEC_ARRAY_STRIDE, 16], [3 << 16 | OP_DECORATE, st, DEC_BUFFER_BLOCK if sc == SC_UNIFORM else DEC_BLOCK],
+                        [5 << 16 | OP_MEMBER_DECORATE, st, 0, DEC_OFFSET, 0], *own]
+        if m.header[1] >= 0x10400:   # SPIR-V 1.4: an entry point lists every global variable it uses
+            for k, x in enumerate(m.ins):
+                if x[0] & 0xffff == OP_ENTRY_POINT and var in x[3:]: m.ins[k] = x + [vv]; m.ins[k][0] = len(m.ins[k]) << 16 | OP_ENTRY_POINT
+        views[var] = (v4, m.add_type(OP_TYPE_POINTER, sc, v4), vv)
+    boolt = m.add_type(OP_TYPE_BOOL)
+    emit, drop, n = {}, set(), 0
+    for (_, var, *_), mem, rels, rows in plans:
+        w = mem[0][2][5]; it = tys[w]; K = lambda c: m.add_const(it, c & M32)
+        v4, pv4, vv = views[var]; e = elems[var]; zero, sptr = mem[0][2][4], mem[0][2][1]
+        out = []
+        def I(op, t, *a): i = m.new_id(); out.append([(len(a) + 3) << 16 | op, t, i, *a]); return i
+        def word(r):   # the word at w + r, read alone
+            return I(OP_LOAD, e, I(OP_ACCESS_CHAIN, sptr, var, zero, w if r == 0 else I(OP_IADD, it, w, K(r))))
+        F, S, M = m.new_id(), m.new_id(), m.new_id()
+        cnd = I(OP_IEQUAL, boolt, I(OP_BITWISE_AND, it, w, K(3)), K(0))
+        out += [[3 << 16 | OP_SELECTION_MERGE, M, SEL_DONT_FLATTEN], [4 << 16 | OP_BRANCH_CONDITIONAL, cnd, F, S], [2 << 16 | OP_LABEL, F]]
+        row0, fv, sv = I(OP_SHR_LOGICAL, it, w, K(2)), {}, {}
+        for row, rs in sorted(rows.items()):
+            if len(rs) == 1: r, = rs; fv[r] = word(r); continue
+            v = I(OP_LOAD, v4, I(OP_ACCESS_CHAIN, pv4, vv, zero, row0 if row == 0 else I(OP_IADD, it, row0, K(row))))
+            for r in sorted(rs): fv[r] = I(OP_COMPOSITE_EXTRACT, e, v, r & 3)
+        out += [[2 << 16 | OP_BRANCH, M], [2 << 16 | OP_LABEL, S]]
+        for r in sorted(set(rels)): sv[r] = word(r)
+        out += [[2 << 16 | OP_BRANCH, M], [2 << 16 | OP_LABEL, M]]
+        out += [[7 << 16 | OP_PHI, t, ld, fv[r], F, sv[r], S] for (ld, _, _, t), r in zip(mem, rels)]
+        emit[mem[0][0]] = (out, M); drop.update(ld for ld, *_ in mem); n += len(mem)
+    ins, last, block = [], {}, None
+    for x in m.ins:
+        op = x[0] & 0xffff
+        if op == OP_LABEL: block = cur = x[1]
+        if op == OP_LOAD and len(x) == 4 and x[2] in drop:
+            if x[2] in emit: out, cur = emit[x[2]]; ins += out; last[block] = cur
+            continue
+        ins.append(x)
+    for x in ins:   # the successors' phis name the block's last part as their parent
+        if x[0] & 0xffff == OP_PHI:
+            for k in range(4, len(x), 2): x[k] = last.get(x[k], x[k])
+    m.ins = ins; m.index()
     return n

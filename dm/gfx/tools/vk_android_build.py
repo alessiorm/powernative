@@ -743,6 +743,7 @@ def finish(key, w, job, c1):
     binds, tex_pool = pool_textures(stage, binds, res, m)   # past the stage's binding range: single uniform-buffer textures read through the pools
     try: place(stage, binds, m)
     except ValueError as e: return 'reflection failed', str(e)[:160], None
+    if 'ssbovec4' in PVR_LEAN and not hmma: n_lean += pvr.pvr_ssbo_vec4(m)   # shader_pvr_lean ssbovec4: neighbouring storage buffer words read a uvec4 row at a time (vk_android_pvr.py pvr_ssbo_vec4); after place: its view takes the buffer's final binding
     if not hmma: spv.cache_raw_loads(m, {e['id'] for e in binds if e['kind'] == abi.KIND_GMEM_MAP})   # the raw load helpers' runs read at once from the pool entry kept last (vk_android_spv.py cache_raw_loads)
     pad = []
     if stage == 'vs':
