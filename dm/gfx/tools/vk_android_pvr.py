@@ -6,7 +6,7 @@ Every rule, its PC measurement and its image risk: bcdec/PVR-UEBERSETZER-2026-12
 shaderDenormFlushToZeroFloat32 0, shaderDenormPreserveFloat32 0 (OpExecutionMode DenormFlushToZero is not allowed), shaderSignedZeroInfNanPreserveFloat32 1."""
 import collections
 
-from vk_android_spv import (OP_BITCAST, OP_COMPOSITE_EXTRACT, OP_COPY_OBJECT, OP_DECORATE, OP_ENTRY_POINT, OP_EXT_INST, OP_EXT_INST_IMPORT, OP_FADD, OP_FMUL,
+from vk_android_spv import (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN, OP_LOAD, OP_TYPE_POINTER, OP_TYPE_ARRAY, OP_TYPE_STRUCT, OP_TYPE_VECTOR, SC_UNIFORM, OP_BITCAST, OP_COMPOSITE_EXTRACT, OP_COPY_OBJECT, OP_DECORATE, OP_ENTRY_POINT, OP_EXT_INST, OP_EXT_INST_IMPORT, OP_FADD, OP_FMUL,
                             OP_FUNCTION, OP_FUNCTION_END, OP_LABEL, OP_MEMBER_DECORATE, OP_NAME, OP_SELECT, NO_RESULT_OPS, _remap_operands, string_at)
 
 # the opcodes pvr_lean reads, and the pure ones its dead-code sweep may drop (no side effect, a result id at [2])
@@ -26,7 +26,7 @@ MIRROR = {EQ: EQ, NE: NE, LT: GT, GT: LT, LE: GE, GE: LE}   # 0 <cmp> x ⇔ x <M
 
 
 RULES = ('round', 'flush', 'ftzcmp', 'minmax')   # 1 … 4 below; game.tsv shader_pvr_lean 1 is all of them, or a comma list of these names
-OPT_IN = ('ftzvar', 'nanminmax')   # not exact, so never part of 1: only by name (bcdec PVR-UEBERSETZER-2026-12-09)
+OPT_IN = ('ftzvar', 'nanminmax', 'ubovec4')   # not exact, so never part of 1: only by name (bcdec PVR-UEBERSETZER-2026-12-09)
 
 
 def rules_of(value):
@@ -144,4 +144,88 @@ def pvr_lean(m, rules=RULES):
         if not dead: break
         m.ins = [x for x in m.ins if not (droppable(x) and x[2] in dead) and not ((x[0] & 0xffff) in (OP_NAME, OP_DECORATE) and x[1] in dead)]
     m.index()
+    return n
+
+
+OP_IMUL, OP_SHR_LOGICAL, OP_SHR_ARITH = 132, 194, 195
+
+
+def pvr_ubo_vec4(m):
+    """game.tsv shader_pvr_lean ubovec4: a constant buffer read with a computed index, which the translator emits a float at a time (Maxwell's LDC reads one word
+    for free), read a vec4 row at a time. On the DXT-48 every such float is its own dma.ld of 4 bytes (pvrdis: Ocarina's skinning VS c34adddc, 96 of them for its
+    bone rows), while the ISA loads 8 to 64 bytes at once. Ryujinx's form: word w = byte offset >> 2, read cb[w >> 2][w & 3]. When w = base + c with base a
+    multiple of 4 (known trailing zeros: bone * 48 + 16 → base word bone * 12 + 4) and c >= 0 a constant, the loads of one block with the same base and c >> 2 read
+    one row: one OpLoad of the vec4 before the first of them, and each float an OpCompositeExtract of component c & 3. Exact: every member's own row index has
+    the same value, (base + c) >> 2 = (base >> 2) + (c >> 2), so the first member's index serves all.
+    shortcut: a base near 2^32 (out of any constant buffer) could wrap differently; robust access is off on the Pixel anyway. → floats now read as vec4 parts"""
+    defs, tz_memo = {}, {}
+    for x in m.ins:
+        op = x[0] & 0xffff
+        if op in (OP_BITCAST, OP_COPY_OBJECT, OP_IADD, OP_ISUB, OP_IMUL, OP_SHIFT_LEFT_LOGICAL, OP_SHR_LOGICAL, OP_SHR_ARITH, OP_BITWISE_AND, OP_BITWISE_OR,
+                  OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) and len(x) > 3: defs[x[2]] = x
+    def cval(v):
+        c = m.consts.get(v)
+        return c[1][0] if c and len(c[1]) == 1 and m.int_type(c[0]) and m.int_type(c[0])[0] == 32 else None
+    def strip(v):
+        while v in defs and defs[v][0] & 0xffff in (OP_BITCAST, OP_COPY_OBJECT): v = defs[v][3]
+        return v
+    def tz(v, d=0):   # trailing zero bits known of integer v
+        if cval(v) is not None: k = cval(v); return 32 if k == 0 else (k & -k).bit_length() - 1
+        if v in tz_memo: return tz_memo[v]
+        x, r = defs.get(v), 0
+        if x is not None and d < 64:
+            op, a, b = x[0] & 0xffff, x[3], (x[4] if len(x) > 4 else None)
+            if op in (OP_BITCAST, OP_COPY_OBJECT): r = tz(a, d + 1)
+            elif op == OP_IMUL: r = tz(a, d + 1) + tz(b, d + 1)
+            elif op == OP_SHIFT_LEFT_LOGICAL and cval(b) is not None: r = tz(a, d + 1) + cval(b)
+            elif op in (OP_SHR_LOGICAL, OP_SHR_ARITH) and cval(b) is not None: r = max(tz(a, d + 1) - cval(b), 0)
+            elif op in (OP_IADD, OP_ISUB, OP_BITWISE_OR): r = min(tz(a, d + 1), tz(b, d + 1))
+            elif op == OP_BITWISE_AND: r = max(tz(a, d + 1), tz(b, d + 1))
+        r = min(r, 32); tz_memo[v] = r; return r
+    def split(v, d=0):   # v = base + c, c a constant >= 0; base an id or ('shr', id, k) for id >> k: (B + C) >> k = (B >> k) + (C >> k) when B's low k bits are 0
+        v, c = strip(v), 0
+        while v in defs and defs[v][0] & 0xffff == OP_IADD:
+            a, b = defs[v][3], defs[v][4]
+            if cval(b) is not None and cval(b) < 1 << 16: c += cval(b); v = strip(a)
+            elif cval(a) is not None and cval(a) < 1 << 16: c += cval(a); v = strip(b)
+            else: break
+        x = defs.get(v)
+        if d < 4 and x is not None and x[0] & 0xffff == OP_SHR_LOGICAL and cval(x[4]) is not None:
+            k = cval(x[4]); b, cb = split(x[3], d + 1)
+            if cb % (1 << k) == 0 and tzk(b) >= k: return ('shr', b, k), c + (cb >> k)
+        return v, c
+    def tzk(b): return max(tzk(b[1]) - b[2], 0) if isinstance(b, tuple) else tz(b)   # trailing zeros of a split base
+    def row_of(var):   # constant buffer variable → its vec4 row type when it is {vec4 [N]}
+        if m.vars.get(var, (0, None))[1] != SC_UNIFORM: return None
+        st = m.pointee(m.vars[var][0])[1]
+        if m.op(st) != OP_TYPE_STRUCT or len(m.types[st]) != 3 or m.op(m.types[st][2]) != OP_TYPE_ARRAY: return None
+        row = m.types[m.types[st][2]][2]
+        return row if m.op(row) == OP_TYPE_VECTOR and m.types[row][3] == 4 else None
+    rows = {v: row_of(v) for v in m.vars}
+    for r in set(filter(None, rows.values())): m.add_type(OP_TYPE_POINTER, SC_UNIFORM, r)   # declarations first: they shift m.ins
+    groups, block = {}, None
+    for i, x in enumerate(m.ins):
+        op = x[0] & 0xffff
+        if op == OP_LABEL: block = x[1]; continue
+        if op != OP_LOAD or x[3] not in defs: continue
+        ac = defs[x[3]]
+        if ac[0] & 0xffff not in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) or len(ac) != 7 or not rows.get(ac[3]) or cval(ac[4]) is None: continue
+        lo, hi = defs.get(strip(ac[6])), defs.get(strip(ac[5]))
+        if not lo or not hi or lo[0] & 0xffff != OP_BITWISE_AND or hi[0] & 0xffff not in (OP_SHR_LOGICAL, OP_SHR_ARITH) or cval(hi[4]) != 2: continue
+        if cval(lo[4]) == 3: wl = strip(lo[3])
+        elif cval(lo[3]) == 3: wl = strip(lo[4])
+        else: continue
+        if wl != strip(hi[3]): continue
+        base, c = split(wl)
+        if tzk(base) < 2: continue
+        groups.setdefault((block, ac[3], ac[4], base, c >> 2), []).append((i, c & 3, ac[5]))
+    put, n = {}, 0
+    for (_, var, i0, _, _), mem in groups.items():
+        if len(mem) < 2: continue
+        row = rows[var]; ptr = m.find_type(OP_TYPE_POINTER, SC_UNIFORM, row); a, v = m.new_id(), m.new_id()
+        put[mem[0][0]] = [[6 << 16 | OP_ACCESS_CHAIN, ptr, a, var, i0, mem[0][2]], [4 << 16 | OP_LOAD, row, v, a]]
+        for i, comp, _ in mem:
+            x = m.ins[i]; m.ins[i] = [5 << 16 | OP_COMPOSITE_EXTRACT, x[1], x[2], v, comp]; n += 1
+    for i in sorted(put, reverse=True): m.ins[i:i] = put[i]
+    if n: m.index()
     return n
