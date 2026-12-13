@@ -38,6 +38,7 @@
 // A per-game rule: the host sees only passes and dispatches, not which feature they belong to; the offsets and the gate are this build's.
 #include "hle.h"
 #include "dm.h"
+#include <math.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -131,6 +132,32 @@ static void volfog_dump(uint64_t pal) {
     }
 }
 
+// DM_OOT_VOLFOG_DENSITY=<factor> (P6 haze, candidate C, 2026-12-12): raise the game density at the source. Each ResEnvPalette_VolumeFog object that Params1/2 point to gets
+// its four f32 density fields (NearDensity +0x8c, FarDensity +0x68, MieDensity +0x88, RayleighDensity +0x9c; bcdec/DUNST-FEHLT-2026-12-09.md Nachtrag 4) multiplied by the
+// factor, once per object (its own 12-slot list, like g_fog_seen); values that are not finite or <= 0 are left alone
+static uint64_t g_dens_seen[12];
+static void volfog_density(uint64_t pal, double factor) {
+    static const int off[4] = { 0x8c, 0x68, 0x88, 0x9c };   // NearDensity, FarDensity, MieDensity, RayleighDensity
+    static const char *nm[4] = { "near", "far", "mie", "rayleigh" };
+    for (int p = 0; p < 2; p++) {
+        uint64_t q = *(const uint64_t *)(uintptr_t)(pal + 0x40 + 8 * p);
+        if (!q || (q & 3) || !dm_guest_heap_readable(q, 0xb8)) continue;
+        unsigned i;
+        for (i = 0; i < 12 && g_dens_seen[i] && g_dens_seen[i] != q; i++) ;
+        if (i == 12) continue;   // each object once, at most 12
+        g_dens_seen[i] = q;
+        char line[320] = "";
+        size_t n = (size_t)snprintf(line, sizeof line, "oot volfog density x%g: palette %#llx Params%d @%#llx", factor, (unsigned long long)pal, p + 1, (unsigned long long)q);
+        for (int k = 0; k < 4; k++) {
+            float *v = (float *)(uintptr_t)(q + off[k]);
+            float a = *v;
+            if (isfinite(a) && a > 0.0f) *v = (float)(a * factor);
+            if (n < sizeof line) n += (size_t)snprintf(line + n, sizeof line - n, " %s %g->%g", nm[k], a, *v);   // (a cut line must not move n past the buffer)
+        }
+        LOG("%s", line);
+    }
+}
+
 // Bit 16, or DM_OOT_VOLFOG=0 (2026-12-08, its own switch for the effect pack, DM_FX_PAKET): an environment palette's fields are filled (main+0x3434138; the palette in the
 // register of the parameter). DM_OOT_VOLFOG=1 keeps the game's fog even with bit 16 (the single switch wins)
 static void oot_volfog_gate(uint64_t *r, int param) {
@@ -141,7 +168,10 @@ static void oot_volfog_gate(uint64_t *r, int param) {
     int off = f && *f ? !strcmp(f, "0") : m <= MFX_MAX && (m & MFX_VOLFOG) && !*end;   // (end is set when m is)
     const char *lg = getenv("DM_OOT_VOLFOG_LOG");
     int dump = lg && *lg && strcmp(lg, "0");
-    if (reg > 28 || (!off && !dump)) return;
+    const char *dn = getenv("DM_OOT_VOLFOG_DENSITY");   // (quietly: empty, 0 or 1 is off, as the other two)
+    double factor = 0;
+    if (dn && *dn) { char *e2; factor = strtod(dn, &e2); if (e2 == dn || *e2 || !(factor > 0) || factor == 1.0) factor = 0; }
+    if (reg > 28 || (!off && !dump && !factor)) return;
     pthread_mutex_lock(&g_lock);
     if (g_build_ok < 0) {
         g_build_ok = !strcmp(dm_main_build(), OOT_MFX_BUILD);
@@ -149,6 +179,7 @@ static void oot_volfog_gate(uint64_t *r, int param) {
     }
     uint64_t pal = r[reg];
     if (dump && g_build_ok && pal && !(pal & 7)) volfog_dump(pal);
+    if (factor && g_build_ok && pal && !(pal & 7)) volfog_density(pal, factor);
     if (off && g_build_ok && pal && !(pal & 7)) {
         uint8_t *v = (uint8_t *)(uintptr_t)(pal + PAL_FOG), *set = (uint8_t *)(uintptr_t)(pal + PAL_FOG_SET);
         if (g_fog_logged < 4) { g_fog_logged++; LOG("oot mobile fx: volume fog off (DM_OOT_VOLFOG=0 or DM_OOT_MOBILE_FX bit 16), env palette volume fog %d (set %d) -> 0", *v, *set); }
