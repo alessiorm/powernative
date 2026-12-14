@@ -733,6 +733,7 @@ def finish(key, w, job, c1):
     # returns a load of the Function variable its parameter was stored to, not the parameter, and the pass matched none (Pokopia's af8f64d9f5542ef2: 0 calls replaced, 5,224 after)
     spv.scale_identity(m)
     n_lean = pvr.pvr_lean(m, PVR_LEAN) if PVR_LEAN and not hmma else 0   # the profile's shader_pvr_lean: the translator's Switch-exact float rules out again (vk_android_pvr.py)
+    if 'ubovec4' in PVR_LEAN and not hmma: n_lean += pvr.pvr_ubo_vec4(m)   # shader_pvr_lean ubovec4: computed-index constant buffer floats read a vec4 row at a time (vk_android_pvr.py pvr_ubo_vec4)
     if not hmma: spv.loop_pool_search(m)   # the raw helpers' pool table search one loop of one step (vk_android_spv.py loop_pool_search)
     spv.query_dim3(m, query_3d_slots(m))   # 2D slots only size-queried, whose handle the shader binds as 3D too: 3D (vk_android_spv.py query_dim3)
     spv.row_fetch_buffers(m)   # 2D slots read only as rows of 16384 texels: uniform texel buffers, a view of the buffer texture's storage (vk_android_spv.py row_fetch_buffers; after promote_locals, whose SSA it reads)
@@ -742,6 +743,7 @@ def finish(key, w, job, c1):
     binds, tex_pool = pool_textures(stage, binds, res, m)   # past the stage's binding range: single uniform-buffer textures read through the pools
     try: place(stage, binds, m)
     except ValueError as e: return 'reflection failed', str(e)[:160], None
+    if 'ssbovec4' in PVR_LEAN and not hmma: n_lean += pvr.pvr_ssbo_vec4(m)   # shader_pvr_lean ssbovec4: neighbouring storage buffer words read a uvec4 row at a time (vk_android_pvr.py pvr_ssbo_vec4); after place: its view takes the buffer's final binding
     if not hmma: spv.cache_raw_loads(m, {e['id'] for e in binds if e['kind'] == abi.KIND_GMEM_MAP})   # the raw load helpers' runs read at once from the pool entry kept last (vk_android_spv.py cache_raw_loads)
     pad = []
     if stage == 'vs':
@@ -963,7 +965,8 @@ def _write_library(results, path, layer, old):
 GATHER_BIAS = 8
 
 
-ANSWERS = {'subgroup_size': VK['SUBGROUP_SIZE'], 'ssbo_align': VK['SSBO_ALIGN'], 'gs_passthrough': False, 'shared_max': VK['SHARED_MAX'], 'gather_bias': GATHER_BIAS,
+ANSWERS = {'subgroup_size': VK['SUBGROUP_SIZE'], 'ssbo_align': VK['SSBO_ALIGN'], 'gs_passthrough': False, 'shared_max': VK['SHARED_MAX'],
+           'gather_bias': 0 if 'nogatherbias' in PVR_LEAN else GATHER_BIAS,
            'float_relaxed': {'round', 'flush', 'minmax'} <= PVR_LEAN}   # the PowerVR path in the translator itself (Program.cs QueryHostFloatRelaxed); pvr_lean then finds those rules' selects no more
 # both packers pass only absences validated against the split. Workers inherit the same file.
 absent = set()
