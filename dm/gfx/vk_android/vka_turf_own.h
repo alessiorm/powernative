@@ -53,6 +53,12 @@ static void vka_turf_own(const vka_dstate *d) {
         vka_barrier(g_cb);
         pc[3] = 1; vk.vkCmdPushConstants(g_cb, g_to.lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
         vk.vkCmdDispatch(g_cb, 1, 1, 1);
+        float ls = (float)VKA_ENV("DM_VK_TURF_OWN_LEN", 100) / 100.0f;   // live, % of the game's blade length
+        if (ls != 1.0f) {
+            vka_barrier(g_cb);
+            pc[3] = 2; memcpy(&pc[5], &ls, 4); vk.vkCmdPushConstants(g_cb, g_to.lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+            vk.vkCmdDispatch(g_cb, (cap + 63) / 64, 1, 1);
+        }
     }
     if (!any) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 2) VRED("turf own: 60dd0e6e's lists not in placed guest RAM for %u blades: not thickened", cap); return; }
     vka_barrier(g_cb);

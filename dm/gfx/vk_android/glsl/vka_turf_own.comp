@@ -9,6 +9,11 @@ layout(push_constant) uniform P { uint base, cap, k, mode, per_group; float r; }
 uint hash(uint x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
 void main() {
     uint n = w[p.base + 3u];
+    if (p.mode == 2u) {   // DM_VK_TURF_OWN_LEN: every blade's length (+28) times p.r, after the copies and the count
+        uint t2 = gl_GlobalInvocationID.x;
+        if (t2 < n && t2 < p.cap) w[p.base + 4u + 12u * t2 + 7u] = floatBitsToUint(uintBitsToFloat(w[p.base + 4u + 12u * t2 + 7u]) * p.r);
+        return;
+    }
     if (n == 0u || n >= p.cap || p.k < 2u) return;
     uint total = min(n * p.k, p.cap);
     if (p.mode == 1u) {
