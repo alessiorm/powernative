@@ -163,6 +163,115 @@ class PvrLean(unittest.TestCase):
                     self.assertEqual(got, want, (k, unord, v))
                     self.assertEqual(cmp[pvr.MIRROR[k]](fl, 0.0) if not math.isnan(fl) else True, cmp[k](0.0, fl) if not math.isnan(fl) else True)
 
+    def test_flushed_two_loads(self):
+        """FlushDenormal emitted across two separate OpLoads of the same Function var (without intervening store) is matched; with intervening store it stays"""
+        text = '''OpCapability Shader
+%glsl = OpExtInstImport "GLSL.std.450"
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %in %out
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %in Location 0
+OpDecorate %out Location 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%bool = OpTypeBool
+%pfn = OpTypePointer Function %float
+%pin = OpTypePointer Input %float
+%pout = OpTypePointer Output %float
+%in = OpVariable %pin Input
+%out = OpVariable %pout Output
+%f0 = OpConstant %float 0
+%f1 = OpConstant %float 1
+%fmin = OpConstant %float 1.17549435e-38
+%main = OpFunction %void None %fn
+%l = OpLabel
+%loc = OpVariable %pfn Function
+%v = OpLoad %float %in
+OpStore %loc %v
+%ld1 = OpLoad %float %loc
+%fa1 = OpExtInst %float %glsl FAbs %ld1
+%lt1 = OpFOrdLessThan %bool %fa1 %fmin
+%ld2 = OpLoad %float %loc
+%fl1 = OpSelect %float %lt1 %f0 %ld2
+%cmp1 = OpFOrdGreaterThan %bool %fl1 %f1
+%ld3 = OpLoad %float %loc
+%fa2 = OpExtInst %float %glsl FAbs %ld3
+%lt2 = OpFOrdLessThan %bool %fa2 %fmin
+OpStore %loc %f1
+%ld4 = OpLoad %float %loc
+%fl2 = OpSelect %float %lt2 %f0 %ld4
+%cmp2 = OpFOrdGreaterThan %bool %fl2 %f1
+%both = OpLogicalAnd %bool %cmp1 %cmp2
+%res = OpSelect %float %both %f1 %f0
+OpStore %out %res
+OpReturn
+OpFunctionEnd
+'''
+        m = self.module(text)
+        self.assertEqual(pvr.pvr_lean(m, pvr.rules_of('1')), 1)
+        out_txt = self.valid(m)
+        self.assertEqual(out_txt.count('OpSelect'), 2)   # %fl2 (intervening store) and %res stay; %fl1 is gone
+
+    def test_nogatherbias(self):
+        """nogatherbias removes Adreno's +1/(size*512) gather bias and its dead OpImageQuerySizeLod/OpImage/OpLoad, untouched without nogatherbias"""
+        text = '''OpCapability Shader
+OpCapability ImageQuery
+%glsl = OpExtInstImport "GLSL.std.450"
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %uv %out
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %uv Location 0
+OpDecorate %out Location 0
+OpDecorate %tex DescriptorSet 0
+OpDecorate %tex Binding 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%int = OpTypeInt 32 1
+%v2int = OpTypeVector %int 2
+%v2float = OpTypeVector %float 2
+%v4float = OpTypeVector %float 4
+%img = OpTypeImage %float 2D 0 0 0 1 Unknown
+%simg = OpTypeSampledImage %img
+%ptex = OpTypePointer UniformConstant %simg
+%pin = OpTypePointer Input %v2float
+%pout = OpTypePointer Output %v4float
+%tex = OpVariable %ptex UniformConstant
+%uv = OpVariable %pin Input
+%out = OpVariable %pout Output
+%i0 = OpConstant %int 0
+%f1 = OpConstant %float 1
+%f512 = OpConstant %float 512
+%main = OpFunction %void None %fn
+%l = OpLabel
+%c = OpLoad %v2float %uv
+%cx = OpCompositeExtract %float %c 0
+%cy = OpCompositeExtract %float %c 1
+%t1 = OpLoad %simg %tex
+%im1 = OpImage %img %t1
+%sz1 = OpImageQuerySizeLod %v2int %im1 %i0
+%sx = OpCompositeExtract %int %sz1 0
+%fsx = OpConvertSToF %float %sx
+%scx = OpFMul %float %fsx %f512
+%bx = OpFDiv %float %f1 %scx
+%ux = OpFAdd %float %cx %bx
+%coord = OpCompositeConstruct %v2float %ux %cy
+%t2 = OpLoad %simg %tex
+%g = OpImageGather %v4float %t2 %coord %i0
+OpStore %out %g
+OpReturn
+OpFunctionEnd
+'''
+        m0 = self.module(text)
+        self.assertEqual(pvr.pvr_lean(m0, pvr.rules_of('1')), 0)
+        m1 = self.module(text)
+        self.assertEqual(pvr.pvr_lean(m1, pvr.rules_of('1,nogatherbias')), 1)
+        out_txt = self.valid(m1)
+        self.assertNotIn('OpImageQuerySizeLod', out_txt)
+        self.assertNotIn('OpFDiv', out_txt)
+        self.assertNotIn('OpFAdd', out_txt)
+
 
 if __name__ == '__main__':
     unittest.main()

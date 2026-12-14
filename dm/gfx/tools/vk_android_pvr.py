@@ -6,18 +6,19 @@ Every rule, its PC measurement and its image risk: bcdec/PVR-UEBERSETZER-2026-12
 shaderDenormFlushToZeroFloat32 0, shaderDenormPreserveFloat32 0 (OpExecutionMode DenormFlushToZero is not allowed), shaderSignedZeroInfNanPreserveFloat32 1."""
 import collections
 
-from vk_android_spv import (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN, OP_LOAD, OP_TYPE_POINTER, OP_TYPE_ARRAY, OP_TYPE_STRUCT, OP_TYPE_VECTOR, SC_UNIFORM, OP_BITCAST, OP_COMPOSITE_EXTRACT, OP_COPY_OBJECT, OP_DECORATE, OP_ENTRY_POINT, OP_EXT_INST, OP_EXT_INST_IMPORT, OP_FADD, OP_FMUL,
+from vk_android_spv import (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN, OP_LOAD, OP_STORE, OP_TYPE_POINTER, OP_TYPE_ARRAY, OP_TYPE_STRUCT, OP_TYPE_VECTOR, SC_UNIFORM, SC_INPUT, SC_FUNCTION, SC_PRIVATE, SC_PUSH_CONSTANT, OP_BITCAST, OP_COMPOSITE_EXTRACT, OP_COPY_OBJECT, OP_DECORATE, OP_ENTRY_POINT, OP_EXT_INST, OP_EXT_INST_IMPORT, OP_FADD, OP_FMUL,
                             OP_FUNCTION, OP_FUNCTION_END, OP_LABEL, OP_MEMBER_DECORATE, OP_NAME, OP_SELECT, NO_RESULT_OPS, _remap_operands, string_at)
 
 # the opcodes pvr_lean reads, and the pure ones its dead-code sweep may drop (no side effect, a result id at [2])
 OP_FNEGATE, OP_IADD, OP_ISUB, OP_LOGICAL_OR, OP_LOGICAL_AND, OP_IEQUAL, OP_ULESS_THAN, OP_FORD_LESS_THAN = 127, 128, 130, 166, 167, 170, 176, 184
 OP_SHIFT_LEFT_LOGICAL, OP_BITWISE_OR, OP_BITWISE_XOR, OP_BITWISE_AND = 196, 197, 198, 199
-OP_IS_NAN = 156
+OP_IS_NAN, OP_CONVERT_STOF, OP_CONVERT_UTOF, OP_FDIV = 156, 111, 112, 136
+OP_IMAGE, OP_IMAGE_QUERY_SIZE_LOD, OP_FUNCTION_CALL = 100, 103, 57
 OP_FCMP_FIRST, OP_FCMP_LAST = 180, 191   # FOrdEqual … FUnordGreaterThanEqual: (op - 180) // 2 is ==, !=, <, >, <=, >=; odd is unordered
-LEAN_PURE = {OP_COMPOSITE_EXTRACT, 80, OP_BITCAST, 126, OP_FNEGATE, OP_IADD, OP_FADD, OP_ISUB, 131, 132, OP_FMUL, 136, *range(164, 201), OP_SELECT, OP_COPY_OBJECT}
+LEAN_PURE = {OP_COMPOSITE_EXTRACT, 80, OP_CONVERT_STOF, OP_CONVERT_UTOF, OP_BITCAST, 126, OP_FNEGATE, OP_IADD, OP_FADD, OP_ISUB, 131, 132, OP_FMUL, OP_FDIV, *range(164, 201), OP_SELECT, OP_COPY_OBJECT}
 GLSL_FABS = 4
 GLSL_MINMAX = {37, 40, 79, 80}   # FMin, FMax, NMin, NMax
-MINN, NEG_MINN = 0x00800000, 0x80800000   # 2^-126, the smallest normal float, and its negative (bits)
+MINN, NEG_MINN, ONE_F32, GATHER_SCALE_F32 = 0x00800000, 0x80800000, 0x3f800000, 0x44000000   # 2^-126, -2^-126, 1.0f, 512.0f
 EQ, NE, LT, GT, LE, GE = range(6)
 # flush(v) <cmp> 0 for FlushDenormal's flush(v) = |v| < MINN ? 0 : v, as a compare of v itself: (kind, on |v|, constant). Exact for every v (NaN too: the
 # unordered bit is kept), so no select is needed. flush(v) < 0 ⇔ v <= -MINN, flush(v) <= 0 ⇔ v < MINN, and so on.
@@ -26,7 +27,7 @@ MIRROR = {EQ: EQ, NE: NE, LT: GT, GT: LT, LE: GE, GE: LE}   # 0 <cmp> x ⇔ x <M
 
 
 RULES = ('round', 'flush', 'ftzcmp', 'minmax')   # 1 … 4 below; game.tsv shader_pvr_lean 1 is all of them, or a comma list of these names
-OPT_IN = ('ftzvar', 'nanminmax', 'ubovec4', 'ssbovec4')   # not exact, so never part of 1: only by name (bcdec PVR-UEBERSETZER-2026-12-09)
+OPT_IN = ('ftzvar', 'nanminmax', 'ubovec4', 'ssbovec4', 'nogatherbias')   # not exact / target-specific: only by name (bcdec PVR-UEBERSETZER-2026-12-09)
 
 
 def rules_of(value):
@@ -51,18 +52,45 @@ def pvr_lean(m, rules=RULES):
     Rules 1, 2 and 4 replace the select by the value it started from (OpCopyObject, or OpBitcast to the select's type). Then the pure instructions left unused
     are removed (and their names and decorations). → selects replaced + compares rewritten"""
     defs, tys, n, body = {}, {}, 0, False
-    for x in m.ins:
+    pos, blk_of, blk_writes, root, cur_blk = {}, {}, collections.defaultdict(list), {}, None
+    for idx, x in enumerate(m.ins):
         op = x[0] & 0xffff
-        if op == OP_FUNCTION: body = True
-        elif op == OP_FUNCTION_END: body = False
-        elif body and op not in NO_RESULT_OPS and op != OP_LABEL and len(x) > 2: tys[x[2]] = x[1]   # [opcode, result type, result, ...]
-        if (op in LEAN_PURE or op == OP_EXT_INST) and len(x) > 3: defs[x[2]] = x
+        if op == OP_FUNCTION: body = True; cur_blk = None
+        elif op == OP_FUNCTION_END: body = False; cur_blk = None
+        elif op == OP_LABEL: cur_blk = x[1]
+        elif body and op not in NO_RESULT_OPS and len(x) > 2:
+            tys[x[2]] = x[1]; pos[x[2]] = idx; blk_of[x[2]] = cur_blk   # [opcode, result type, result, ...]
+        if op in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN, OP_COPY_OBJECT) and len(x) > 3:
+            root[x[2]] = root.get(x[3], x[3])
+        if body and cur_blk is not None:
+            if op == OP_STORE: blk_writes[cur_blk].append((idx, root.get(x[1], x[1])))
+            elif op == OP_FUNCTION_CALL or OP_ATOMIC_FIRST <= op <= OP_ATOMIC_LAST or op in (OP_IMAGE_WRITE, 224, 225):
+                blk_writes[cur_blk].append((idx, None))
+        if (op in LEAN_PURE or op in (OP_EXT_INST, OP_LOAD, OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN, OP_IMAGE, OP_IMAGE_QUERY_SIZE_LOD)) and len(x) > 3:
+            defs[x[2]] = x
     def ty(v): return tys.get(v) or (m.consts[v][0] if v in m.consts else None)
     def strip(v):   # through bitcasts and copies
         while v in defs and defs[v][0] & 0xffff in (OP_BITCAST, OP_COPY_OBJECT): v = defs[v][3]
         return v
     def is_op(v, op): return v in defs and defs[v][0] & 0xffff == op
     def cval(v): v = strip(v); return m.consts[v][1][0] if v in m.consts and len(m.consts[v][1]) == 1 else None
+    def same_val(u, v):   # identical SSA id, or two safe OpLoads of the same pointer / access chain in one block
+        su, sv = strip(u), strip(v)
+        if su == sv: return True
+        if not (is_op(su, OP_LOAD) and is_op(sv, OP_LOAD) and len(defs[su]) == 4 and len(defs[sv]) == 4): return False
+        bu, bv = blk_of.get(su), blk_of.get(sv)
+        if bu is None or bu != bv: return False
+        p1, p2 = defs[su][3], defs[sv][3]
+        if p1 != p2:
+            a1, a2 = defs.get(p1), defs.get(p2)
+            if not (a1 and a2 and a1[0] & 0xffff in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) and a2[0] & 0xffff in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) and a1[3:] == a2[3:]):
+                return False
+        var = root.get(p1, p1)
+        sc = m.vars.get(var, (None, None))[1]
+        if sc in (SC_UNIFORM, SC_PUSH_CONSTANT, SC_INPUT): return True
+        if sc not in (SC_FUNCTION, SC_PRIVATE): return False
+        lo, hi = min(pos[su], pos[sv]), max(pos[su], pos[sv])
+        return not any(lo < wi < hi and (wr is None or wr == var) for wi, wr in blk_writes.get(bu, ()))
     def has_marker(v, depth=0):   # a condition built on FPRoundDirected's "finite and not zero" test: (bits & 0x7fffffff) - 1 <u 0x7f7fffff
         v = strip(v)
         if v not in defs or depth > 6: return False
@@ -82,7 +110,29 @@ def pvr_lean(m, rules=RULES):
         sc = strip(c)
         if is_op(sc, OP_FORD_LESS_THAN) and cval(defs[sc][4]) == MINN and cval(t) == 0 and ty(f) == x[1]:
             a = defs[sc][3]
-            if is_op(a, OP_EXT_INST) and defs[a][4] == GLSL_FABS and strip(defs[a][5]) == strip(f): return f, a, defs[sc][4]
+            if is_op(a, OP_EXT_INST) and defs[a][4] == GLSL_FABS and same_val(defs[a][5], f): return f, a, defs[sc][4]
+        return None
+    def gather_bias(x):   # coord + 1.0 / (float(OpImageQuerySizeLod(img, 0).c) * 512.0) → (coord, bias_ids), or None
+        for a, b in ((x[3], x[4]), (x[4], x[3])):
+            sa = strip(a)
+            if not (is_op(sa, OP_FDIV) and cval(defs[sa][3]) == ONE_F32): continue
+            sb = strip(defs[sa][4])
+            if not is_op(sb, OP_FMUL): continue
+            m0, m1 = strip(defs[sb][3]), strip(defs[sb][4])
+            flt = m0 if cval(m1) == GATHER_SCALE_F32 else (m1 if cval(m0) == GATHER_SCALE_F32 else None)
+            if not (flt and flt in defs and defs[flt][0] & 0xffff in (OP_CONVERT_STOF, OP_CONVERT_UTOF)): continue
+            ext = strip(defs[flt][3])
+            if not is_op(ext, OP_COMPOSITE_EXTRACT): continue
+            txq = strip(defs[ext][3])
+            if not (is_op(txq, OP_IMAGE_QUERY_SIZE_LOD) and cval(defs[txq][4]) == 0): continue
+            img = strip(defs[txq][3])
+            ids = {txq}
+            if is_op(img, OP_IMAGE):
+                ids.add(img)
+                ld = strip(defs[img][3])
+                if is_op(ld, OP_LOAD): ids.add(ld)
+            elif is_op(img, OP_LOAD): ids.add(img)
+            if ty(b) == x[1]: return b, ids
         return None
     def source(x):   # the value a matched select stands for, or None
         c, t, f = x[3:6]
@@ -101,9 +151,18 @@ def pvr_lean(m, rules=RULES):
                     p, q = map(strip, defs[sf][5:7])
                     if {p, q} - {o} and all(cval(z) in (0, 0x80000000) for z in {p, q} - {o}) and o in (p, q): return f
         return None
-    flush = {}
+    flush, bias_dead = {}, set()
     for x in m.ins:
-        if x[0] & 0xffff != OP_SELECT or len(x) != 6: continue
+        op = x[0] & 0xffff
+        if 'nogatherbias' in rules and op == OP_FADD and len(x) == 5:
+            gb = gather_bias(x)
+            if gb:
+                coord, ids = gb
+                bias_dead.update(ids)
+                x[:] = [4 << 16 | OP_COPY_OBJECT, x[1], x[2], coord]
+                defs[x[2]] = x; n += 1
+                continue
+        if op != OP_SELECT or len(x) != 6: continue
         fl = ('ftzcmp' in rules or 'ftzvar' in rules) and flushed(x)
         if fl: flush[x[2]] = fl; continue
         v = source(x)
@@ -136,7 +195,7 @@ def pvr_lean(m, rules=RULES):
         if x[0] & 0xffff not in (OP_NAME, OP_DECORATE, OP_MEMBER_DECORATE, OP_ENTRY_POINT): _remap_operands(x, remap)
     while True:   # dead pure instructions out (OpExtInst only GLSL.std.450's, all pure)
         glsl = {x[1] for x in m.ins if x[0] & 0xffff == OP_EXT_INST_IMPORT and string_at(x, 2)[0] == 'GLSL.std.450'}
-        def droppable(x): op = x[0] & 0xffff; return len(x) > 3 and x[2] in tys and (op in LEAN_PURE or op == OP_EXT_INST and x[3] in glsl)
+        def droppable(x): op = x[0] & 0xffff; return len(x) > 3 and x[2] in tys and (op in LEAN_PURE or op == OP_EXT_INST and x[3] in glsl or x[2] in bias_dead)
         used = collections.Counter()
         for x in m.ins:   # every word may be an id (a literal equal to one only keeps an instruction); a droppable one's own result is not a use
             if x[0] & 0xffff not in (OP_NAME, OP_DECORATE): used.update(x[1:2] + x[3:] if droppable(x) else x[1:])
