@@ -86,12 +86,12 @@ OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
 # palette's field visitor (main+0x3432160, every path passes main+0x3434138), after the game's data has filled VolumeFogIsEnabled (+0x24c, set flag +0x264); x20 the palette.
 # The callback sets the value to 0 and the flag to 1 and does nothing while bit 16 is unset
 _OOT_VOLFOG = 44   # OBS_OOT_VOLFOG in dm/host/dm.h
-OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend((
     (0x3434138, _OOT_VOLFOG | 20 << 8, 'a9494ff4', 'env palette field visitor epilogue (ldp x20,x19,[sp,#0x90]); x20 the palette'),
     # the Params1/Params2 visit after the game walked the parent chain (main+0x341fa60 on +0x10) to the palette whose set flag (+0x26d/+0x26f) is on: the child
     # palettes of the field hold null Params, so the density factor and the dump belong on the resolved palette (x8 / x21), 14.12.
     (0x343521c, _OOT_VOLFOG | 8 << 8, 'f9402108', 'Params1 visit, resolved palette (ldr x8,[x8,#0x40]); x8 the palette'),
-    (0x3435290, _OOT_VOLFOG | 21 << 8, 'f94026a8', 'Params2 visit, resolved palette (ldr x8,[x21,#0x48]); x21 the palette'))
+    (0x3435290, _OOT_VOLFOG | 21 << 8, 'f94026a8', 'Params2 visit, resolved palette (ldr x8,[x21,#0x48]); x21 the palette')))
 
 # v131072 main: depth of field's near layer off at run time (DM_OOT_MOBILE_FX bit 64; dm/host/android/oot_mobilefx.c, MIT). One observation gate on the scene manager's per-frame
 # view update where it loads the depth of field object (main+0x478844, `ldr x8,[x22,#0x1a58]`); x22 the pipeline. The callback sets near_enable to 0 in each of the object's
