@@ -3237,6 +3237,58 @@ typedef struct { samp_par p; VkSampler s; int amax; } samp_ent; static samp_ent 
 static VkSampler *g_sres; static int g_nsres;   // the sampler of each registered ID, found once per registration (sampler_of searches every distinct sampler)
 static VkImageView g_null_view;
 
+// ---------- Pool-read prewarm list (DM_VK_POOL_PREWARM) ----------
+// DM_VK_POOL_PREWARM (live, default 1; 0 off): a texture whose image a pool read made (PFB_WANT below) is kept in $DM_TEMP/tex_poolreads.keys (at most PPW_MAX keys, the
+// least recently used go first); in the next run write_tex makes such a texture's image at its slot's first write, as DM_VK_EAGER_TEX would for every texture, instead of
+// the null view (matte dark or light patches) until the GPU reports the read after each full reload. Like the pipeline prewarm list (vka_pso.c pw_*), only the keys.
+// The key is the texture's shape (target, format, size, levels) and its storage's first PPW_HEAD bytes, not its address: the guest block sits at a fixed base
+// (plat_android.c plat_mem_reserve), but where the game's allocator puts a texture in it follows the load order of its streaming threads, while the bytes come from its files.
+// No key: storage still all zeros there (not loaded yet, or written only by the GPU) and a sparse pool's (read through its page table)
+enum { PPW_MAX = 512, PPW_HEAD = 256 };
+static uint64_t g_ppw[PPW_MAX], g_ppw_made; static int g_nppw, g_ppw_loaded, g_ppw_dirty; static char g_ppw_path[1024];   // (under g_ppwmu) oldest first
+static pthread_mutex_t g_ppwmu = PTHREAD_MUTEX_INITIALIZER;   // a leaf lock (taken under g_tmu or alone)
+static uint64_t ppw_key(const tex_t *t) {   // caller holds nvn_pool_use; 0 = no key
+    if (!t->mem || (t->pool && pool_sparse(t->pool))) return 0;
+    uint8_t b[PPW_HEAD]; size_t n = t->L.size < PPW_HEAD ? (size_t)t->L.size : PPW_HEAD; uint8_t any = 0;
+    dm_guest_read_mapped(b, (uintptr_t)t->mem, n);
+    for (size_t i = 0; i < n; i++) any |= b[i];
+    if (!any) return 0;
+    uint32_t s[6] = {(uint32_t)t->d.target, (uint32_t)t->d.format, t->d.width, t->d.height, t->d.depth, t->d.levels};
+    uint64_t h = mem_hash((const uint8_t *)s, sizeof s) ^ mem_hash(b, n) * 31;
+    return h ? h : 1;
+}
+static void ppw_load(void) {   // caller holds g_ppwmu
+    if (g_ppw_loaded) return; g_ppw_loaded = 1;
+    const char *t = getenv("DM_TEMP"); if (!t || !*t) return;
+    snprintf(g_ppw_path, sizeof g_ppw_path, "%s/tex_poolreads.keys", t);
+    FILE *f = fopen(g_ppw_path, "re"); if (!f) return;
+    char ln[64]; unsigned long long k;
+    while (g_nppw < PPW_MAX && fgets(ln, sizeof ln, f)) if (sscanf(ln, "%llx", &k) == 1 && k) g_ppw[g_nppw++] = k;
+    fclose(f);
+    VLOG("pool prewarm: %d textures read through the pool in earlier runs (%s): their images are made at their slots' first write (DM_VK_POOL_PREWARM=0 off)", g_nppw, g_ppw_path);
+}
+static void ppw_save(void) {   // caller holds g_ppwmu; written whole through a temporary file (as vl_save)
+    if (!g_ppw_dirty || !g_ppw_path[0]) return; g_ppw_dirty = 0;
+    char tmp[1100]; snprintf(tmp, sizeof tmp, "%s.%d.tmp", g_ppw_path, (int)getpid());
+    FILE *f = fopen(tmp, "we"); if (!f) { VRED("pool prewarm: cannot write %s (errno %d)", tmp, errno); return; }
+    for (int i = 0; i < g_nppw; i++) fprintf(f, "%016llx\n", (unsigned long long)g_ppw[i]);
+    int bad = fflush(f) != 0 || ferror(f); bad |= fclose(f) != 0;
+    if (bad || rename(tmp, g_ppw_path)) { VRED("pool prewarm: cannot write %s (errno %d)", g_ppw_path, errno); unlink(tmp); }
+}
+static int ppw_any(void) { pthread_mutex_lock(&g_ppwmu); ppw_load(); int n = g_nppw; pthread_mutex_unlock(&g_ppwmu); return n; }
+// 1 = key k is listed; a listed key (or, with add, a new one) becomes the newest, the oldest dropped when full. Caller holds g_ppwmu
+static int ppw_touch(uint64_t k, int add) {
+    ppw_load();
+    int i = 0; while (i < g_nppw && g_ppw[i] != k) i++;
+    int had = i < g_nppw;
+    if (!had && !add) return 0;
+    if (had && i == g_nppw - 1) return 1;
+    if (!had && g_nppw == PPW_MAX) i = 0;   // (drop the oldest)
+    if (had || g_nppw == PPW_MAX) { memmove(g_ppw + i, g_ppw + i + 1, (size_t)(g_nppw - i - 1) * sizeof *g_ppw); g_nppw--; }
+    g_ppw[g_nppw++] = k; g_ppw_dirty = 1;
+    return had;
+}
+
 // ---------- Texture pool reads (DM_VK_POOL_FB) ----------
 // A shader whose texture handle the translator could not trace to a slot reads the pool (set 1 binding 0) at an ID the host never sees: agl / gsys lit materials read their
 // lightmaps from handles in material records in a storage buffer. A pool slot names only an image already made (write_tex), and no draw binds those textures, so they were
@@ -3444,6 +3496,10 @@ static void pfb_consume_locked(void) {
         g_pfb_logged = g_pfb_nrb;
         VLOG("texture pool reads: %llu readbacks (%llu put off, every slot waiting), %llu IDs read in them, %llu slots made for a read (%llu images made, %.1f MiB, %llu of them for an ID made before: evicted and read again)",
              (unsigned long long)g_pfb_nrb, (unsigned long long)g_pfb_skip, (unsigned long long)g_pfb_hits, (unsigned long long)g_pfb_wants, (unsigned long long)g_pfb_made, g_pfb_made_b / 1048576.0, (unsigned long long)g_pfb_again);
+        pthread_mutex_lock(&g_ppwmu);   // the prewarm list to its file with each of these lines (every 1,800 readbacks)
+        if (g_ppw_loaded) VLOG("pool prewarm: %llu images made ahead from the list, %d keys listed (DM_VK_POOL_PREWARM)", (unsigned long long)g_ppw_made, g_nppw);
+        ppw_save();
+        pthread_mutex_unlock(&g_ppwmu);
     }
 }
 
@@ -3765,12 +3821,20 @@ static void write_tex(int id, VkCommandBuffer cb, uint64_t fence, VkWriteDescrip
     // A slot the GPU read through the pool while it held the null view (PFB_WANT, "Texture pool reads") is made here as a first use: the image the read asked for
     int want = g_pfb_st && (g_pfb_st[id] & PFB_WANT), eager = want || VKA_ENV("DM_VK_EAGER_TEX", PVR_NO_POOL_FB);
     if (want) g_pfb_st[id] &= (uint8_t)~PFB_WANT;
-    if (eager) {
+    // DM_VK_POOL_PREWARM: a slot whose image is not made yet looks its texture up in the list of earlier runs' pool reads; a pool read's texture is added (ppw_*)
+    smap_ent *pse = e->t.serial ? map_get(e->t.serial) : NULL;
+    int ppw = g_pfb_st && !e->img && VKA_ENV("DM_VK_POOL_PREWARM", 1), pre = ppw && !eager && e->t.serial && !(pse && pse->im) && ppw_any();
+    if (eager || pre) {
         pthread_mutex_unlock(&g_tmu);
         nvn_pool_use(1);
-        g_first_sampled = !e->img;   // (a texture ID in the sampled table: a first use here is a sample, storage_sampled_content / nvn2_sampled_content)
-        if (!treg_dead(id, e) && vka_tex_get(&e->t, cb) && did_gpu) *did_gpu = 1;
-        g_first_sampled = 0;
+        int dead = treg_dead(id, e);
+        uint64_t k = ppw && (want || pre) && !dead ? ppw_key(&e->t) : 0;
+        if (k) { pthread_mutex_lock(&g_ppwmu); if (ppw_touch(k, want) && pre) { eager = 1; g_ppw_made++; } pthread_mutex_unlock(&g_ppwmu); }
+        if (eager) {
+            g_first_sampled = !e->img;   // (a texture ID in the sampled table: a first use here is a sample, storage_sampled_content / nvn2_sampled_content)
+            if (!dead && vka_tex_get(&e->t, cb) && did_gpu) *did_gpu = 1;
+            g_first_sampled = 0;
+        }
         nvn_pool_use(0);
         pthread_mutex_lock(&g_tmu);
     }
