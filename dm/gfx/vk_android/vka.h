@@ -335,6 +335,7 @@ typedef struct vka_img {
     int abc;                 // DM_VK_ASYNC_BC: grey until its async batch goes to the queue (vka_dev.c "Async BC6H/BC7 first uploads")
     uint32_t gpu_lv;         // the levels the GPU wrote, bit i image level i (vka_img_written_lv; 0 = not known, as all): the others follow the CPU's writes (vka_wbfollow.h wbf_cpu_levels)
     int is_video;
+    int pool_read;           // made for a read through the texture pool (write_tex PFB_WANT): the prune keeps it DM_VK_POOL_KEEP frames past its last read
     uint64_t vchk; uint32_t vstride; int vin;   // vka_tex_prepare: whether its storage lies in a video pool (stride vstride), as of the pools' generation vchk
     uint64_t last_frame;
     uint64_t wr_frame, wr_prev;   // the frame of its last GPU write, and the frame of the write before that frame (vka_img_written): vka_draw.c pass_redrawn

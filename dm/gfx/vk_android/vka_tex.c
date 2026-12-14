@@ -2303,6 +2303,7 @@ static void vka_tex_prune_locked(void) {
     // remade thousands of images a second (Turnip under 1 fps, a crash in Qualcomm's driver). An image a live pool slot names is in use: it stays, and a working
     // set over the limit is kept (logged below). Only with DM_VK_EAGER_TEX=1 (default 0): without it no image is made for a slot alone, so nothing to keep
     int pool_keep = VKA_ENV("DM_VK_EAGER_TEX", PVR_NO_POOL_FB), npool = 0;
+    int pool_keep_frames = VKA_ENV("DM_VK_POOL_KEEP", 900);
     if (pool_keep)
         for (int id = 0; id < g_ntreg; id++) {
             const treg_ent *te = treg_at(id);
@@ -2318,6 +2319,9 @@ static void vka_tex_prune_locked(void) {
     for (int i = 0; i < g_nlive; i++) {
         vka_img *im = g_live[i];
         if (pool_keep && im->pool_frame == cur_frame) continue;
+        // A pool-read image (lightmaps, Link's gear) has no draw that binds it: evicted after 9 frames unseen, its slot reads zeros until the next readback remakes it
+        // (Ocarina 14.12.: 87 of 144 made again, gear white for seconds). Kept DM_VK_POOL_KEEP frames (default 900, 0 = off) past its last read unless memory is pressed
+        if (im->pool_read && !g_psi_shrink && cur_frame - im->last_frame < (uint64_t)pool_keep_frames) continue;
         if (im->nkids) continue;   // (a level child's parent: its children see its image)
         if (vktl_skip_ws(&cfg, pinned, cur_frame, im->last_frame)) continue;
         int gpu = im->gpu_owned && !(im->superseded && cur_frame - im->last_frame >= 30);   // (DM_VK_IMG_SUPERSEDE: a superseded one goes like an uploadable image)
@@ -3850,7 +3854,7 @@ static void write_tex(int id, VkCommandBuffer cb, uint64_t fence, VkWriteDescrip
     pthread_mutex_lock(&g_tmu);
     if (g_pfb_st && !e->img) {   // (whether the slot holds the null view: a pool read of it asks for its image, pfb_hit)
         if (view == g_null_view) g_pfb_st[id] |= PFB_NULL; else g_pfb_st[id] &= (uint8_t)~PFB_NULL;
-        if (want && im) { g_pfb_made++; g_pfb_made_b += im->bytes; if (g_pfb_st[id] & PFB_MADE) g_pfb_again++; g_pfb_st[id] |= PFB_MADE; }   // (again: an ID whose image a read made before, evicted since)
+        if (want && im) { im->pool_read = 1; g_pfb_made++; g_pfb_made_b += im->bytes; if (g_pfb_st[id] & PFB_MADE) g_pfb_again++; g_pfb_st[id] |= PFB_MADE; }   // (again: an ID whose image a read made before, evicted since)
     }
     if (im && e->img) { pthread_mutex_unlock(&g_tmu); vka_img_written(im); pthread_mutex_lock(&g_tmu); }   // an image registration: shaders write it (vka_tex_id_view)
     release_view_locked(im);
