@@ -2772,7 +2772,9 @@ static int wb_copy(uint64_t addr, uint64_t len) { return len && (VKA_ENV("DM_NVN
 // Indirect arguments (draw records, the count of an indirect-count draw, dispatch groups) the GPU reads in place: noted with the barrier (DM_NVN_WB) and, in a hot block
 // under DM_NVN_WB_COPY, bound as a scratch copy. DKB's effects (lasers, the "!", sky swirls) went missing for a frame with the rest fixed: their arguments were rewritten
 // for the next frame while the frame before still read them (2026-11-23). A range with an opaque GPU write pending stays in place (vka_tex_gw_read)
+static int oot_shadow_ind(uint64_t addr, uint64_t n, VkBuffer *b, VkDeviceSize *o);
 static void ind_snap(uint64_t addr, uint64_t n, VkBuffer *b, VkDeviceSize *o) {
+    if (n && oot_shadow_ind(addr, n, b, o)) return;   // DM_OOT_OVERLAP_IND
     if (!n || !nvn_dirty_wb_active()) return;
     uint64_t vka_sub_n(void); vka_span s;
     if (wb_copy(addr, n) && vka_scratch(n, 16, &s) && vka_tex_gw_read(addr, n, s.ptr)) { *b = s.buf; *o = s.off; g_ind_snaps++; return; }
@@ -3318,7 +3320,7 @@ static void hot_copy(uint64_t key, int st, const vka_res *r, VkDescriptorBufferI
 // game may rewrite them while the GPU still runs the frame (DM_NVN_SYNC_EARLY: DM_VK_RACE saw Ocarina rewrite ~5,600 read-only storage ranges per 2 s in its last ~3 submissions,
 // 2026-11-22). A range with a GPU write pending (vka_tex_gw_read 0) stays in place: copying GPU results froze them (DKB black, 2026-11-19)
 static void sb_snap(uint64_t addr, VkDescriptorBufferInfo *bi, int *in_place) {
-    int kb = VKA_ENV("DM_VK_SB_SNAP", 0); VkBuffer b; VkDeviceSize o; vka_span s;
+    int kb = VKA_ENV("DM_VK_SB_SNAP", VKA_ENV("DM_OOT_OVERLAP", 0) ? 64 : 0); VkBuffer b; VkDeviceSize o; vka_span s;   // DM_OOT_OVERLAP: on by default (HUD)
     if (!kb && wb_copy(addr, bi->range)) kb = 64;   // DM_NVN_WB_COPY (up to 64 KB: 1 MB took 156 MB of copies a frame, 1.5 fps)
     // DM_NVN_WB_RING: a range the census barrier saw written while read in place copies up to its limit (DKB 2026-11-25: ~20-27 such storage ranges, 0.5-0.7 MB a frame)
     if (kb == 64 && wb_ring(addr, bi->range)) { int r = VKA_ENV("DM_NVN_WB_RING", 0); kb = r > 1 ? r : 1024; }
@@ -3451,7 +3453,7 @@ static struct {
 static int oot_shadow_init(int slot) {
     if (g_oot_sb.buf[slot]) return 1;
     if (g_oot_sb.failed || !V.dev) return 0;
-    VkBufferCreateInfo ci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = OOT_SB_POOL_SZ, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
+    VkBufferCreateInfo ci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = OOT_SB_POOL_SZ, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT};
     if (vk.vkCreateBuffer(V.dev, &ci, NULL, &g_oot_sb.buf[slot]) != VK_SUCCESS) { g_oot_sb.failed = 1; return 0; }
     VkMemoryRequirements mr = {0};
     vk.vkGetBufferMemoryRequirements(V.dev, g_oot_sb.buf[slot], &mr);
@@ -3482,6 +3484,16 @@ static int oot_shadow_find(int s, uint64_t addr, VkDescriptorBufferInfo *bi) {
 // a range that crosses a shadowed range of slot s without lying inside it (its bytes are split between the slice and guest RAM)
 static int oot_shadow_cross(int s, uint64_t addr, uint64_t n) {
     for (uint32_t j = 0; j < g_oot_sb.n[s]; j++) { uint64_t a = g_oot_sb.ent[s][j].addr, e = a + g_oot_sb.ent[s][j].sz; if (addr < e && addr + n > a && !(addr >= a && addr + n <= e)) return 1; }
+    return 0;
+}
+// DM_OOT_OVERLAP_IND=1 (live, default 1 with DM_OOT_OVERLAP): indirect arguments (draw records, counts, dispatch groups) inside a slice of this frame or the frame before
+// are read from the slice: with DM_OOT_OVERLAP_RW the foliage computes (all indirect, README) write their counts into the slice, the GPU read them from guest RAM (grass gone)
+static int oot_shadow_ind(uint64_t addr, uint64_t n, VkBuffer *b, VkDeviceSize *o) {
+    if (!VKA_ENV("DM_OOT_OVERLAP", 0) || !VKA_ENV("DM_OOT_OVERLAP_SHADOW", 1) || !VKA_ENV("DM_OOT_OVERLAP_IND", 1)) return 0;
+    uint64_t f = vka_frame(); int slot = (int)(f % OOT_SB_SLOTS), ps = (int)((f + OOT_SB_SLOTS - 1) % OOT_SB_SLOTS);
+    VkDescriptorBufferInfo bi = {VK_NULL_HANDLE, 0, n};
+    if ((g_oot_sb.buf[slot] && g_oot_sb.frame[slot] == f && oot_shadow_find(slot, addr, &bi)) || (g_oot_sb.buf[ps] && g_oot_sb.frame[ps] + 1 == f && oot_shadow_find(ps, addr, &bi))) {
+        *b = bi.buffer; *o = bi.offset; g_oot_sb_hits++; return 1; }
     return 0;
 }
 // DM_OOT_OVERLAP_DIAG=1 (live, default 0): every 300 frames up to 24 lines "oot overlap diag": the bindings that meet a shadow slice or carry GPU state from frame to frame, by shader,
@@ -4423,7 +4435,7 @@ static void vin_build(const vka_dstate *d, const vka_shader *vs, vka_gkey *k) {
 // (vka_tex_gw_read), each up to that size, so the game may rewrite them while the GPU still runs the frame (DM_NVN_SYNC_EARLY: Ocarina's HUD glyphs and flashes flickered
 // with DM_VK_UB_SNAP alone, 2026-11-21). A range with an opaque GPU write pending binds in place. A copy is reused within a submission while no GPU write overlaps it
 static int vb_snap(uint64_t addr, uint64_t sz, VkBuffer *b, VkDeviceSize *o) {
-    int kb = VKA_ENV("DM_VK_VB_SNAP", 0);
+    int kb = VKA_ENV("DM_VK_VB_SNAP", VKA_ENV("DM_OOT_OVERLAP", 0) ? 256 : 0);   // DM_OOT_OVERLAP: HUD vertex streams rewritten for N+1 (flicker)
     if (!kb && wb_copy(addr, sz)) kb = 256;   // DM_NVN_WB_COPY
     if (!kb || !sz) return 0;
     if (sz > (kb == 1 ? 256 : (uint64_t)kb) << 10) { g_vb_snap_big++; return 0; }
