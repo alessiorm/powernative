@@ -691,11 +691,32 @@ static void volfog_density_spv(uint64_t key, uint32_t **wp, size_t *nb) {
     free(*wp); *wp = o; *nb = j * 4;
     VLOG("volume fog %016llx: slice thickness x%g, the fog that much denser (DM_OOT_VOLFOG_DENSITY)", (unsigned long long)key, k);
 }
+// DM_OOT_VOLFOG_SUNLIT=1 (read when a module is made, so set before the start; default 0; 2026-12-14): Ocarina's volume fog STEP 2 (9ed48d1011f1b48b) takes its two
+// sun-shadow lookups (textureGrad on the cascade array with compare, OpImageSampleDref*Lod) as fully lit (1.0). With the density raised the fog only darkened
+// (extinction without in-scatter, Alessio: darker and more lens flare), so the sun's in-scatter is suspected black here. Same size: OpCopyObject of the float
+// constant 1.0 plus OpNop words. The haze loses only its shadow shafts; prototype bcdec/dunst-gpu/schatten_proto.py, spirv-val clean
+static void volfog_sunlit(uint64_t key, uint32_t *w, size_t nb) {
+    if (key != UINT64_C(0x9ed48d1011f1b48b) || !VKA_ENV("DM_OOT_VOLFOG_SUNLIT", 0)) return;
+    size_t nw = nb / 4, i; uint32_t fty = 0, one = 0, hits = 0;
+    for (i = 5; i < nw && w[i] >> 16; i += w[i] >> 16) {
+        uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
+        if (i + n > nw) break;
+        if (op == 22 && n == 3 && w[i + 2] == 32 && !fty) fty = w[i + 1];
+        if (op == 43 && n == 4 && fty && w[i + 1] == fty && w[i + 3] == 0x3f800000u && !one) one = w[i + 2];
+        if ((op == 89 || op == 90) && n >= 5 && fty && one && w[i + 1] == fty) {
+            w[i] = 4u << 16 | 83; w[i + 3] = one;                          // OpCopyObject float 1.0 (type, result kept)
+            for (uint32_t k = 4; k < n; k++) w[i + k] = 1u << 16;          // OpNop
+            hits++;
+        }
+    }
+    VLOG("volume fog %016llx: %u sun-shadow lookups taken as lit (DM_OOT_VOLFOG_SUNLIT)", (unsigned long long)key, hits);
+}
 // The library's words for a module, made ready for this device: subgroups of one lane where the stage has none (single_lane), quad shuffles of a pixel shader (quad_shuffle),
 // float atomic add sum (fsum_fit), a geometry shader's empty runs filled (gs_fill)
 static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_t *nb) {
     if (*w && e->stage == DMSH_VK_STAGE_CS) volfog_nocull(key, *w, *nb);
     if (*w && e->stage == DMSH_VK_STAGE_CS) volfog_density_spv(key, w, nb);
+    if (*w && e->stage == DMSH_VK_STAGE_CS) volfog_sunlit(key, *w, *nb);
     if (e->stage == DMSH_VK_STAGE_FS && VKA_ENV("DM_VK_PRECISE_DEPTH", DM_GAME_PRECISE_DEPTH)) {   // a pixel shader's arithmetic into FragDepth keeps its rounding (vka_spv_precise_depth, upstream a15d676b: TotK's D16
         size_t count = 0;                                                     // material class met by an equal-depth lighting pass). The profile's precise_depth (TotK on), set before the start
         uint32_t *precise = vka_spv_precise_depth(*w, *nb / sizeof **w, &count);   // (modules already made keep their words)
