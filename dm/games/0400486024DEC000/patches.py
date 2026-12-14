@@ -363,6 +363,10 @@ OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
     (0x7e2bc, _OOT_LODBIAS | 0 << 8, '12001d09', 'calcView specialization 1, LOD level (and w9,w8,#0xff before strb w8,[x21]); x29 the frame: level count at -0x94, result at -0xc0'),
     (0x84fe0, _OOT_LODBIAS | 1 << 8, '12001d09', 'calcView specialization 2, LOD level (and w9,w8,#0xff before strb w8,[x21])'),
     (0x867dc, _OOT_LODBIAS | 2 << 8, '12001d09', 'calcView specialization 3, LOD level (and w9,w8,#0xff before strb w8,[x21])')])
+# calcView's non-inlined specializations (every flag combination but the three inlined ones, e.g. occlusion query options off) pick the level in main+0x36982e0;
+# 0x3698370 is its `and w9,w10,#0xff` before `strb w10,[x8]`, no branch targets it (whole binary). REA 14.12. (bcdec/OCC-OFF-GEOMETRIE-1214.md)
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
+    (0x3698370, _OOT_LODBIAS | 3 << 8, '12001d49', 'calcView out-of-line LOD pick main+0x36982e0 (and w9,w10,#0xff before strb w10,[x8]); w10 the level, [x1] the result, [x1+0x2c] the level count'))
 
 # v131072 main: the game's own forced LOD level per model (DM_OOT_LOD_FORCE=<count>:<S>:<level>, DM_OOT_LOD_LOG; dm/host/android/oot_lodforce.c, MIT).
 # calcView's three specializations read the model's LOD info +0x84 (signed, -1 = none) as `ldrsb w9,[xN,#0x84]; cmn w9,#1; b.ne` (main+0x7e1c8/x25, 0x84584/x24,
@@ -385,6 +389,16 @@ OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend([
     (0x11acecc, _OOT_OCCOFF | 3 << 8, '390062c8', 'option copy, samples-passed query first write (strb w8,[x22,#0x18]) after ldrb w8,[x0]'),
     (0x11b82e0, _OOT_OCCOFF | 4 << 8, '394062c9', 'option copy, samples-passed query update compare (ldrb w9,[x22,#0x18]) after ldrb w8,[x0]'),
     (0x11b82f8, _OOT_OCCOFF | 5 << 8, 'aa1603e0', 'option copy, samples-passed query update store (mov x0,x22) after ldrb w8,[x0]')])
+
+# v131072 main: the game's precomputed culling counted (DM_OOT_PVS_LOG; dm/host/android/oot_pvs.c, MIT). IsCulled main+0xbb740 (mgr, banc hash) returns 1 for an actor in
+# the list of every active cell; the gate on its epilogue reads w0 and the manager in x19, and changes nothing. No branch targets main+0xbb7f0 (whole binary, imm26/19/14);
+# main+0xbb7ec before it is a target and is not used. REA 14.12. (bcdec/PRECOMPUTED-CULLING-1214.md)
+_OOT_PVS = 66   # OBS_OOT_PVS in dm/host/dm.h
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
+    (0xbb7f0, _OOT_PVS | 0 << 8, 'a9424ff4', 'IsCulled epilogue (ldp x20,x19,[sp,#0x20]); w0 1 = culled, x19 the PreComputedCulling manager'))
+# slot 9 tests Land_* scenery against the cell lists itself; main+0x34e9fc is past the manager's 0x1003 check and before bit 6, no branch targets it (bcdec/PVS-FELD-1214.md 6)
+OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].append(
+    (0x34e9fc, _OOT_PVS | 1 << 8, 'f9404676', 'slot 9 PreComputedCulling test (ldr x22,[x19,#0x88]); x21 the manager, x19 the pre-actor entry'))
 
 # v131072 main: the dynamic resolution's GPU budget (DM_OOT_DRS_BUDGET_MS=<ms>; dm/host/android/oot_drs.c, MIT). The GPU load profiler (main+0x5a8f0) divides the frame's
 # GPU time by a 60 Hz frame, 16666.666 us at main+0x3e40ec8, loaded only here; x8 is the adrp page and is written again at main+0x5aa64 before any read. The callback

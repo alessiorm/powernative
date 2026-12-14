@@ -169,7 +169,8 @@ enum { OBS_UE_MALLOC = 21,                                       // Unreal's FMa
        OBS_DBFZ_RES = 62,                                               // DRAGON BALL FighterZ (main 1.33): Unreal's r.SetRes just parsed, the window size about to be compared (android/dbfz_aspect.c)
        OBS_FPS_VMODE_IV = 63, OBS_FPS_VMODE_MODE = 64,                  // a game's frame interval setter and 60 fps mode setter, at each one's store: the stored register in the parameter bits 0-4 (hle_fpslock.c vmode_gate)
        OBS_OOT_LODFORCE = 65,                                           // Ocarina of Time (main v131072): calcView's read of a model's forced LOD level (cmn w9,#1 after ldrsb w9,[xN,#0x84]; parameter bits 0-4 the LOD info register, 5-6 the site), w9 set per model (android/oot_lodforce.c, DM_OOT_LOD_FORCE)
-       OBS_MAX = 66 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
+       OBS_OOT_PVS = 66,                                                // Ocarina of Time (main v131072): IsCulled main+0xbb740's epilogue main+0xbb7f0 (w0 the result, x19 the PreComputedCulling manager), counted only (android/oot_pvs.c, DM_OOT_PVS_LOG)
+       OBS_MAX = 67 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
 // A gate number's bits from 8 up are a parameter for its callback (OBS_REGION_GOT: the register that holds the address). Callbacks read the registers; a write to x0–x29 takes
 // effect when the gate returns (entry.S restores them from the frame), which OBS_STDALLOC_INIT and OBS_UE_REGION do
 void gate_obs_set(int id, void (*fn)(uint64_t *regs, int param));

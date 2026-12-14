@@ -28,7 +28,7 @@
 #include <time.h>
 
 #define OOT_MAIN_BUILD "e0f3ccfaf50065ae4ea01eb5aeb13b1a"
-enum { N_SITE = 3, N_CNT = 4, N_D = 6, N_PX = 5 };
+enum { N_SITE = 4, N_CNT = 4, N_D = 6, N_PX = 5 };
 static const float PX_EDGE[N_PX - 1] = {1, 2, 4, 8};
 static const float D_EDGE[N_D - 1] = {50, 100, 150, 200, 300};
 
@@ -45,9 +45,9 @@ static int ptr_ok(uint64_t p) { return p >= 0x1000 && !(p & 7); }
 
 static void report(uint64_t now) {
     double s = (now - atomic_exchange(&g_start_ns, now)) / 1e9;
-    unsigned long long a = TAKE(g.site[0]), b = TAKE(g.site[1]), c = TAKE(g.site[2]), n1 = TAKE(g.cnt[0]), n2 = TAKE(g.cnt[1]), n3 = TAKE(g.cnt[2]), n4 = TAKE(g.cnt[3]);
-    LOG("oot lod bias: %.1f s; calls per site (1/2/3) %llu/%llu/%llu; models by level count 1/2/3/4+ %llu/%llu/%llu/%llu; DM_OOT_LOD_BIAS %d raised %llu, %llu steps, "
-        "held below the shadow level %llu", s, a, b, c, n1, n2, n3, n4, atomic_load(&g_bias), TAKE(g.raised), TAKE(g.steps), TAKE(g.kept_shadow));
+    unsigned long long a = TAKE(g.site[0]), b = TAKE(g.site[1]), c = TAKE(g.site[2]), o4 = TAKE(g.site[3]), n1 = TAKE(g.cnt[0]), n2 = TAKE(g.cnt[1]), n3 = TAKE(g.cnt[2]), n4 = TAKE(g.cnt[3]);
+    LOG("oot lod bias: %.1f s; calls per site (1/2/3/out-of-line) %llu/%llu/%llu/%llu; models by level count 1/2/3/4+ %llu/%llu/%llu/%llu; DM_OOT_LOD_BIAS %d raised %llu, %llu steps, "
+        "held below the shadow level %llu", s, a, b, c, o4, n1, n2, n3, n4, atomic_load(&g_bias), TAKE(g.raised), TAKE(g.steps), TAKE(g.kept_shadow));
     char h[600]; size_t o = 0;
     for (int d = 0; d < N_D && o < sizeof h; d++)
         o += (size_t)snprintf(h + o, sizeof h - o, "%s%s%.0f: %llu/%llu/%llu/%llu", d ? " | " : "", d < N_D - 1 ? "<" : ">=", d < N_D - 1 ? D_EDGE[d] : D_EDGE[N_D - 2],
@@ -79,11 +79,14 @@ static void oot_lodbias_gate(uint64_t *x, int param) {
         fbias = atomic_load_explicit(&g_far_bias, memory_order_relaxed);
     if (!bias && !log && !fbias) return;
     int site = param & 0xff; if (site >= N_SITE) return;
-    uint64_t fp = x[29]; if (!ptr_ok(fp)) return;
-    int32_t count; memcpy(&count, (const void *)(uintptr_t)(fp - 0x94), 4);
+    // sites 0-2: the inlined specializations (count [x29-0x94], result [x29-0xc0], level w8); site 3: the out-of-line LOD pick main+0x36982e0 that every
+    // non-inlined specialization calls, e.g. calcView with the occlusion query options off (count [x1+0x2c], result [x1], level w10; bcdec/OCC-OFF-GEOMETRIE-1214.md)
+    int ool = site == 3, reg = ool ? 10 : 8;
+    uint64_t base = ool ? x[1] : x[29]; if (!ptr_ok(base)) return;
+    int32_t count; memcpy(&count, (const void *)(uintptr_t)(ool ? base + 0x2c : base - 0x94), 4);
     if (count < 1 || count > 16) return;
-    uint32_t lvl = (uint32_t)x[8];
-    uint64_t res; memcpy(&res, (const void *)(uintptr_t)(fp - 0xc0), 8);
+    uint32_t lvl = (uint32_t)x[reg];
+    uint64_t res; memcpy(&res, (const void *)(uintptr_t)(ool ? base : base - 0xc0), 8);
     int d = -1;
     if ((log || fbias) && ptr_ok(res)) {
         float z; memcpy(&z, (const void *)(uintptr_t)(res + 0x60), 4);
@@ -107,7 +110,7 @@ static void oot_lodbias_gate(uint64_t *x, int param) {
     if (want > cap) want = cap;
     if (want <= lvl) return;
     if (log) { INC(g.raised); atomic_fetch_add_explicit(&g.steps, want - lvl, memory_order_relaxed); if (d >= 0) INC(g.d_raised[d]); }
-    x[8] = want;   // w8: the level the game stores at [x21] and tests against +0x4c (the gate sits before `and w9,w8,#0xff`)
+    x[reg] = want;   // w8 (w10 out of line): the level the game stores at [x21] and tests against +0x4c (the gate sits before `and w9,w8,#0xff`)
 }
 
 __attribute__((constructor)) static void oot_lodbias_attach(void) { gate_obs_set(OBS_OOT_LODBIAS, oot_lodbias_gate); }
