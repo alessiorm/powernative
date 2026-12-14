@@ -3502,6 +3502,27 @@ static int oot_shadow_ssbo(uint64_t key, int st, int rw, uint64_t addr, VkDescri
 
 static vka_res g_res[512];   // the NaN scan's own walk (DM_VK_NANSCAN_FS)
 static struct { int tid; vka_img *src, *im; } g_fbs[8]; static int g_nfbs;   // this draw's texture IDs sampled from a feedback snapshot (fb_snap)
+// DM_VK_WRITE_MEMO (live, default 1 for Ocarina of Time, else 0): a stage's binding record equal byte for byte to the one at the same place of the last draw with the same
+// shader in that stage reuses that draw's descriptor instead of building it again, while nothing it was built from can have changed: the frame, fence, command buffer,
+// submission, render pass (g_rp_epoch), texture and placement generations and the switches, the same keys DM_VK_WK_EARLYOUT trusts for a whole draw. Only descriptors
+// that depend on nothing else: a uniform buffer bound in place, the shader's c1, a sampled texture or sampler. Off (each draw builds every one)
+// while any path that copies, snapshots or follows buffers per binding is on (the overlap shadows, UB/SB snapshots, WB, races, peeks, the memory inventory). Ocarina
+// (p21, 14 Dec 2026): set writes 1.61 us a draw of 4.78, and the partial pushes find ~55 % of the descriptors the same as the last push
+enum { WM_N = 128 };
+typedef struct { vka_res r; VkDescriptorBufferInfo bi; VkDescriptorImageInfo ii; uint8_t ok, img; } wmemo_e;
+static struct { const vka_shader *sh; uint64_t key[8]; int n; wmemo_e e[WM_N]; } g_wm[VKA_NSTAGE];
+static int g_wm_on; static uint64_t g_wm_key[8], g_wm_hit, g_wm_all;
+static int wm_plain(void) {
+    if (!VKA_ENV("DM_VK_WRITE_MEMO", DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000))) return 0;
+    if (UB.n || g_nfbs || vka_meminv_on || nvn_dirty_wb_active() || nvn_dirty_wb_auto(-1) || atomic_load(&g_nsbw) || DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000)) return 0;   // (Echoes: eow_exposure)
+    if (VKA_ENV("DM_OOT_OVERLAP", 0) || VKA_ENV("DM_VK_UB_SNAP", DM_GAME_PROGRAM_ID == UINT64_C(0x0100F2C0115B6000)) || VKA_ENV("DM_NVN_WB_COPY", 0) || VKA_ENV("DM_VK_UB_HOT", 0)
+        || VKA_ENV("DM_VK_SB_SNAP", 0) || VKA_ENV("DM_VK_RACE", 0) || VKA_ENV("DM_VK_GW_FAST", 0)) return 0;
+    if (VKA_GETENV("DM_VK_SB_PEEK") || VKA_GETENV("DM_VK_UB_PEEK") || VKA_GETENV("DM_VK_TEX_PEEK")) return 0;
+    uint64_t vka_frame(void), vka_mem_gen(void);
+    uint64_t k[8] = {vka_frame(), vka_fence_last(), (uint64_t)(uintptr_t)g_cb, vka_sub_n(), g_rp_epoch, vka_tex_epoch(), vka_mem_gen(), atomic_load_explicit(&vka_env_gen, memory_order_relaxed)};
+    memcpy(g_wm_key, k, sizeof k);
+    return 1;
+}
 // One stage's results as descriptor writes. 0 = the draw cannot run (logged)
 static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const vka_res *r, int n, int pool, c0_at *c0) {
     for (int i = 0; i < n; i++) {
@@ -3510,6 +3531,12 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
         VkWriteDescriptorSet *w = &g_w.w[k]; VkDescriptorBufferInfo *bi = &g_w.bi[k]; VkDescriptorImageInfo *ii = &g_w.ii[k];
         g_w.ad[k] = r[i].what == VKA_R_BUF ? r[i].addr : 0; g_w.dim[k] = r[i].dim;
         *w = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = r[i].binding, .dstArrayElement = r[i].elem, .descriptorCount = 1, .descriptorType = (VkDescriptorType)r[i].desc};
+        wmemo_e *m = g_wm_on && st < VKA_NSTAGE && i < WM_N ? &g_wm[st].e[i] : NULL;   // DM_VK_WRITE_MEMO
+        if (m) { g_wm_all++;
+            if (i < g_wm[st].n && m->ok && !memcmp(&m->r, &r[i], sizeof r[i])) {
+                if (m->img) { *ii = m->ii; w->pImageInfo = ii; } else { *bi = m->bi; w->pBufferInfo = bi; }
+                g_wm_hit++; g_w.n++; continue; }
+            m->ok = 0; if (g_wm[st].n <= i) g_wm[st].n = i + 1; }
         int ok = 1;
         switch (r[i].desc) {
         case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: {
@@ -3539,8 +3566,9 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 if (ok && !storage && r[i].binding == 260 && sh->key == UINT64_C(0xcff57133b9f0eaa6) && DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000)) eow_exposure(r[i].addr, bi);
                 if (ok) sb_watch_use(sh->key, st, &r[i], storage, bi);
                 if (ok && vka_meminv_on) vka_meminv_note(storage ? ((r[i].flags & DMSH_VK_BF_RW) ? MI_RW_SSBO : MI_R_SSBO) : in_place ? MI_R_UB_IN : MI_R_UB_COPY, r[i].addr, bi->range);   // DM_VK_MEM_INVENTORY
+                if (m && ok && in_place && !shadow && !storage) { m->r = r[i]; m->bi = *bi; m->img = 0; m->ok = 1; }   // (a copy, or a storage buffer: a sparse pool's pages move without a placement generation, built every draw)
                 break; }
-            case VKA_R_C1: if (sh->c1_len) *bi = (VkDescriptorBufferInfo){sh->c1.buf, sh->c1.off, (sh->c1_len + 15) & ~(VkDeviceSize)15}; else ok = 0; break;
+            case VKA_R_C1: if (sh->c1_len) { *bi = (VkDescriptorBufferInfo){sh->c1.buf, sh->c1.off, (sh->c1_len + 15) & ~(VkDeviceSize)15}; if (m) { m->r = r[i]; m->bi = *bi; m->img = 0; m->ok = 1; } } else ok = 0; break;
             case VKA_R_SUPPORT:
                 if (st == 1 && (sh->e->flags & DMSH_VK_F_ALPHA_TEST) && d->color.alpha_func && d->color.alpha_func != NVN_ALPHA_FUNC_ALWAYS) {   // word 0: the alpha test's reference
                     vka_span s;
@@ -3565,7 +3593,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             break; }
         case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE: case VK_DESCRIPTOR_TYPE_SAMPLER: case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: {
             int storage = r[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; uint64_t ti_ = g_prof ? cntvct() : 0;
-            VkImageView v = VK_NULL_HANDLE; VkSampler s = VK_NULL_HANDLE; VkImageLayout lay = VK_IMAGE_LAYOUT_GENERAL;
+            VkImageView v = VK_NULL_HANDLE; VkSampler s = VK_NULL_HANDLE; VkImageLayout lay = VK_IMAGE_LAYOUT_GENERAL; int via_pre = 0;
             if (r[i].desc != VK_DESCRIPTOR_TYPE_SAMPLER) {
                 int tid = r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG ? r[i].tid : 0;
                 const wk_pre_t *pre = (g_wpre.ok && st < VKA_NSTAGE) ? &g_wpre.r[st][i] : NULL;
@@ -3578,7 +3606,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                     tid = 0;
                 } else if (tid) {
                     if (pre && pre->v && !storage && r[i].what == VKA_R_TEX && r[i].dim == pre->dim0) {
-                        v = pre->v;
+                        v = pre->v; via_pre = 1;
                     } else {
                         v = vka_tex_id_view_samp_rec(tid, storage ? 0 : r[i].sid, g_cb, r[i].dim, wbf_view_of_binding(storage, r[i].flags, DMSH_VK_BF_RW), &lay);   // (a shader image only read: not a GPU write)
                         if (g_nfbs && st != 5 && r[i].what == VKA_R_TEX) for (int j = 0; j < g_nfbs; j++) if (g_fbs[j].tid == tid) {   // its feedback snapshot (fb_snap)
@@ -3604,6 +3632,8 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             }
             *ii = (VkDescriptorImageInfo){s, v, lay};
             w->pImageInfo = ii; if (g_prof) { g_ps[4] += cntvct() - ti_; g_ps[5]++; }
+            // only a view the pre-walk's peek found (its use was noted there, vka_tex_id_peek_rec) or none: a view made here may end the pass or note a feedback read
+            if (m && !storage && (r[i].desc == VK_DESCRIPTOR_TYPE_SAMPLER || !r[i].tid || via_pre)) { m->r = r[i]; m->ii = *ii; m->img = 1; m->ok = 1; }
             break; }
         case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER: case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER: {   // a buffer texture over guest memory (vka_tbuf.c)
             int storage = r[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
@@ -3745,9 +3775,9 @@ void vka_drv_memo_stats(char *b, size_t n) {
     h0 = g_dm_hit; m0 = g_dm_miss; s0 = g_pd_skip_all; p0 = g_pd_push_all;
     if (!h && !m && !sk && !pu) { if (n) b[0] = 0; return; }
     snprintf(b, n, "descriptors: driver segments %.0f %% the same bytes as the draw before (bound again: DM_VK_DRV_MEMO); push descriptor sets %.0f %% skipped as the same (DM_VK_PUSH_DEDUP); "
-             "partial pushes (DM_VK_PUSH_DELTA) wrote %.0f %% of their descriptors", h + m ? 100.0 * h / (double)(h + m) : 0.0, sk + pu ? 100.0 * sk / (double)(sk + pu) : 0.0,
-             g_pd_delta_all ? 100.0 * g_pd_delta_w / (double)g_pd_delta_all : 0.0);
-    g_pd_delta_w = g_pd_delta_all = 0;
+             "partial pushes (DM_VK_PUSH_DELTA) wrote %.0f %% of their descriptors; set writes reused %.0f %% of %llu (DM_VK_WRITE_MEMO)", h + m ? 100.0 * h / (double)(h + m) : 0.0, sk + pu ? 100.0 * sk / (double)(sk + pu) : 0.0,
+             g_pd_delta_all ? 100.0 * g_pd_delta_w / (double)g_pd_delta_all : 0.0, g_wm_all ? 100.0 * g_wm_hit / (double)g_wm_all : 0.0, (unsigned long long)g_wm_all);
+    g_pd_delta_w = g_pd_delta_all = 0; g_wm_hit = g_wm_all = 0;
 }
 static VkWriteDescriptorSet g_dw[512]; static uint32_t g_dwn;   // the writes that changed (push_same returns 2)
 static int push_same(VkPipelineBindPoint bp, VkPipelineLayout layout) {
@@ -3922,10 +3952,12 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
     g_w.n = 0;
     int any_pool = 0;
     uint64_t t1_ = g_prof ? cntvct() : 0;
+    g_wm_on = wm_plain();   // DM_VK_WRITE_MEMO
     for (int st = 0; st < VKA_NSTAGE; st++) {
         vka_shader *s = sh[st]; if (!s) continue;
         if (st == 1 && d->rast_discard) continue;   // no fragments: its stage's records are not read (the layout keeps them unwritten: partially bound is not needed for push descriptors)
         int n = g_wk.n[st];
+        if (g_wm_on) { int ws = vka_turf_wst(st); if (ws < VKA_NSTAGE && (g_wm[ws].sh != s || memcmp(g_wm[ws].key, g_wm_key, sizeof g_wm_key))) { g_wm[ws].sh = s; memcpy(g_wm[ws].key, g_wm_key, sizeof g_wm_key); g_wm[ws].n = 0; } }
         if (n < 0) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 16) VRED("shader %016llx: %s; skipped", (unsigned long long)s->key, g_wk.why[st]); return 0; }
         any_pool |= g_wk.pool[st];
         if (st == 1) ubo_peek(&d->b, sh, st, g_wk.r[st], n);   // DM_VK_UBO_PEEK (one frame compare a draw while unset; reparsed every 60 frames)
