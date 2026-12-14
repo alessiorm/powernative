@@ -135,19 +135,20 @@ static void volfog_dump(uint64_t pal) {
 // DM_OOT_VOLFOG_DENSITY=<factor> (P6 haze, candidate C, 2026-12-12): raise the game density at the source. Each ResEnvPalette_VolumeFog object that Params1/2 point to gets
 // its four f32 density fields (NearDensity +0x8c, FarDensity +0x68, MieDensity +0x88, RayleighDensity +0x9c; bcdec/DUNST-FEHLT-2026-12-09.md Nachtrag 4) multiplied by the
 // factor, once per object (its own 12-slot list, like g_fog_seen); values that are not finite or <= 0 are left alone
+// obj (2026-12-14): the register is the VolumeFog object itself, at the play-time float getter main+0x458a60 (its four density loads; the load visitor above never runs in play)
 static uint64_t g_dens_seen[12];
-static void volfog_density(uint64_t pal, double factor) {
+static void volfog_density(uint64_t pal, double factor, int obj) {
     static const int off[4] = { 0x8c, 0x68, 0x88, 0x9c };   // NearDensity, FarDensity, MieDensity, RayleighDensity
     static const char *nm[4] = { "near", "far", "mie", "rayleigh" };
-    for (int p = 0; p < 2; p++) {
-        uint64_t q = *(const uint64_t *)(uintptr_t)(pal + 0x40 + 8 * p);
+    for (int p = 0; p < (obj ? 1 : 2); p++) {
+        uint64_t q = obj ? pal : *(const uint64_t *)(uintptr_t)(pal + 0x40 + 8 * p);
         if (!q || (q & 3) || !dm_guest_heap_readable(q, 0xb8)) continue;
         unsigned i;
         for (i = 0; i < 12 && g_dens_seen[i] && g_dens_seen[i] != q; i++) ;
         if (i == 12) continue;   // each object once, at most 12
         g_dens_seen[i] = q;
         char line[320] = "";
-        size_t n = (size_t)snprintf(line, sizeof line, "oot volfog density x%g: palette %#llx Params%d @%#llx", factor, (unsigned long long)pal, p + 1, (unsigned long long)q);
+        size_t n = (size_t)snprintf(line, sizeof line, "oot volfog density x%g: %s %#llx Params%d @%#llx", factor, obj ? "getter" : "palette", (unsigned long long)pal, obj ? 0 : p + 1, (unsigned long long)q);
         for (int k = 0; k < 4; k++) {
             float *v = (float *)(uintptr_t)(q + off[k]);
             float a = *v;
@@ -178,9 +179,10 @@ static void oot_volfog_gate(uint64_t *r, int param) {
         if (!g_build_ok) LOG("[RED] oot mobile fx: the gate ran outside main %s; the game's effects", OOT_MFX_BUILD);
     }
     uint64_t pal = r[reg];
-    if (dump && g_build_ok && pal && !(pal & 7)) volfog_dump(pal);
-    if (factor && g_build_ok && pal && !(pal & 7)) volfog_density(pal, factor);
-    if (off && g_build_ok && pal && !(pal & 7)) {
+    int obj = param & 32;   // the getter rows: only the density, no dump and no off (those need the palette)
+    if (dump && !obj && g_build_ok && pal && !(pal & 7)) volfog_dump(pal);
+    if (factor && g_build_ok && pal && !(pal & 7)) volfog_density(pal, factor, obj);
+    if (off && !obj && g_build_ok && pal && !(pal & 7)) {
         uint8_t *v = (uint8_t *)(uintptr_t)(pal + PAL_FOG), *set = (uint8_t *)(uintptr_t)(pal + PAL_FOG_SET);
         if (g_fog_logged < 4) { g_fog_logged++; LOG("oot mobile fx: volume fog off (DM_OOT_VOLFOG=0 or DM_OOT_MOBILE_FX bit 16), env palette volume fog %d (set %d) -> 0", *v, *set); }
         *v = 0;

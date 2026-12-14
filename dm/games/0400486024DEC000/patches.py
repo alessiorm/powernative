@@ -91,7 +91,12 @@ OBS['e0f3ccfaf50065ae4ea01eb5aeb13b1a'].extend((
     # the Params1/Params2 visit after the game walked the parent chain (main+0x341fa60 on +0x10) to the palette whose set flag (+0x26d/+0x26f) is on: the child
     # palettes of the field hold null Params, so the density factor and the dump belong on the resolved palette (x8 / x21), 14.12.
     (0x343521c, _OOT_VOLFOG | 8 << 8, 'f9402108', 'Params1 visit, resolved palette (ldr x8,[x8,#0x40]); x8 the palette'),
-    (0x3435290, _OOT_VOLFOG | 21 << 8, 'f94026a8', 'Params2 visit, resolved palette (ldr x8,[x21,#0x48]); x21 the palette')))
+    (0x3435290, _OOT_VOLFOG | 21 << 8, 'f94026a8', 'Params2 visit, resolved palette (ldr x8,[x21,#0x48]); x21 the palette'),
+    # the play-time float getter (main+0x458a60): its four density loads, x22 the resolved VolumeFog object (param bit 32 = the object, not a palette; 2026-12-14)
+    (0x45bcd8, _OOT_VOLFOG | (22 | 32) << 8, 'bd408ac0', 'getter MieDensity (ldr s0,[x22,#0x88]); x22 the fog object'),
+    (0x45bf24, _OOT_VOLFOG | (22 | 32) << 8, 'bd408ec0', 'getter NearDensity (ldr s0,[x22,#0x8c]); x22 the fog object'),
+    (0x45c2f8, _OOT_VOLFOG | (22 | 32) << 8, 'bd406ac0', 'getter FarDensity (ldr s0,[x22,#0x68]); x22 the fog object'),
+    (0x45c608, _OOT_VOLFOG | (22 | 32) << 8, 'bd409ec0', 'getter RayleighDensity (ldr s0,[x22,#0x9c]); x22 the fog object')))
 
 # v131072 main: depth of field's near layer off at run time (DM_OOT_MOBILE_FX bit 64; dm/host/android/oot_mobilefx.c, MIT). One observation gate on the scene manager's per-frame
 # view update where it loads the depth of field object (main+0x478844, `ldr x8,[x22,#0x1a58]`); x22 the pipeline. The callback sets near_enable to 0 in each of the object's
