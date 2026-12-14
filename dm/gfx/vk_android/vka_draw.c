@@ -5242,7 +5242,47 @@ static void tdg_rb_log(void *a) {
     free(q);
 }
 static void tdg_cs(const vka_dstate *d, const p_dispatch *dp) { memcpy(g_tdg.cs, d->b.ssbo[5], sizeof g_tdg.cs); g_tdg.cs_ind = dp->ind; g_tdg.cs_g[0] = dp->x; g_tdg.cs_g[1] = dp->y; g_tdg.cs_g[2] = dp->z; }   // 60dd0e6e's storage buffers and groups at its dispatch
-static void tdg_cs0(const vka_dstate *d) { g_tdg.f85_out = d->b.ssbo[5][4].addr; }   // f85fe649's tile list (its slot 4, binding 6: groups at +0, count at +12), 60dd0e6e's input
+// f85fe649's storage buffer at a SPIR-V binding (binding 2 + n = cp_sn), by the binding's NVN slot (cp_sn is the translator's numbering, not the slot)
+static uint64_t tdg_sb(const vka_dstate *d, const vka_shader *sh, unsigned binding) {
+    for (unsigned i = 0; i < sh->e->bind_count; i++) if (sh->b[i].binding == binding && sh->b[i].kind == DMSH_VK_KIND_SBUF && sh->b[i].reg >= 0 && sh->b[i].reg < 16) return d->b.ssbo[5][sh->b[i].reg].addr;
+    return 0;
+}
+static void tdg_cs0_body(const vka_dstate *d, const vka_shader *sh) { g_tdg.f85_out = tdg_sb(d, sh, 6); }   // f85fe649's tile list (cp_s4, binding 6: groups at +0, count at +12), 60dd0e6e's input
+// f85fe649 (and 60dd0e6e after it) drop a tile unless one cell of a coarse 32x18 depth grid over the tile's screen rectangle is farther than the tile's nearest view depth
+// (f85.dis :1275-1465: floats at its slot 3 + 5488, row stride 32, x 0-31, y 0-17; a tile across the near plane skips the test). A grid of zeros drops every tile but those at the camera.
+// DM_VK_TURF_DIAG: every 300 frames the grid as it stands at f85fe649's dispatch (min, max, zero cells). DM_VK_TURF_OCC_PASS=1 (live, default 0, diagnostic only): the grid filled
+// with FLT_MAX first, so every tile passes, in f85fe649 and 60dd0e6e alike; the grid's writer is agl_common's d6abafc8 (18x32 lanes, from the depth tcb_8, after the foliage in the frame) or 24f2e2c9
+// shortcut: the grid is not restored afterwards (whatever reads it later in the frame sees FLT_MAX too); restore it if the A/B is taken as more than a diagnosis
+#define TDG_GRID_OFF 5488u
+#define TDG_GRID_N (32u * 18u)
+static uint64_t g_tdg_grid_logged;
+typedef struct { uint64_t frame; const float *g; float cpu_min, cpu_max; unsigned cpu_z; } tdg_gq;
+static void tdg_grid_log(void *a) {
+    tdg_gq *q = a; const float *g = q->g; float mn = 3.4e38f, mx = -3.4e38f; unsigned z = 0, big = 0;
+    for (unsigned i = 0; i < TDG_GRID_N; i++) { float v = g[i]; mn = v < mn ? v : mn; mx = v > mx ? v : mx; z += v == 0; big += v > 1e30f; }
+    const float *r = g + 9 * 32;
+    VLOG("turf diag: frame %llu f85fe649's depth grid (slot 3 + 5488, 32x18 floats) at its dispatch: min %g max %g, %u of %u cells 0, %u above 1e30; row 9 cells 0/4/8/12/16/20/24/31: %g %g %g %g %g %g %g %g "
+         "(cells 0 = every tile dropped but those at the camera); the guest RAM's copy at the dispatch (CPU): min %g max %g, %u cells 0 (GPU grid 0 and CPU 0: its writer d6abafc8 / 24f2e2c9 did not reach it)",
+         (unsigned long long)q->frame, mn, mx, z, TDG_GRID_N, big, r[0], r[4], r[8], r[12], r[16], r[20], r[24], r[31], q->cpu_min, q->cpu_max, q->cpu_z);
+    free(q);
+}
+static void tdg_cs0(const vka_dstate *d, const vka_shader *sh) {
+    tdg_cs0_body(d, sh);
+    uint64_t ga = tdg_sb(d, sh, 5); VkBuffer b; VkDeviceSize o;   // cp_s3: c0[49] in f85fe649
+    if (!ga || !vka_addr(ga + TDG_GRID_OFF, TDG_GRID_N * 4, &b, &o, NULL) || (o & 3)) return;
+    uint64_t f = vka_frame();
+    if (VKA_ENV("DM_VK_TURF_DIAG", 0) && (!g_tdg_grid_logged || f >= g_tdg_grid_logged + 300)) {
+        vka_span sp; tdg_gq *q = malloc(sizeof *q);
+        if (q && vka_scratch(TDG_GRID_N * 4, 4, &sp)) {
+            g_tdg_grid_logged = f; q->frame = f; q->g = (const float *)sp.ptr; q->cpu_min = 3.4e38f; q->cpu_max = -3.4e38f; q->cpu_z = 0;
+            static float cg[TDG_GRID_N];
+            if (cpu_read(ga + TDG_GRID_OFF, cg, sizeof cg)) for (unsigned i = 0; i < TDG_GRID_N; i++) { q->cpu_min = cg[i] < q->cpu_min ? cg[i] : q->cpu_min; q->cpu_max = cg[i] > q->cpu_max ? cg[i] : q->cpu_max; q->cpu_z += cg[i] == 0; }
+            vka_barrier(g_cb); VkBufferCopy c = {o, sp.off, TDG_GRID_N * 4}; vk.vkCmdCopyBuffer(g_cb, b, sp.buf, 1, &c); vka_barrier(g_cb);
+            vka_after(vka_fence_last() + 1, tdg_grid_log, q);   // (read once the submission is done, as tdg_draw)
+        } else free(q);
+    }
+    if (VKA_ENV("DM_VK_TURF_OCC_PASS", 0)) { vka_barrier(g_cb); vk.vkCmdFillBuffer(g_cb, b, o, TDG_GRID_N * 4, 0x7f7fffffu); vka_barrier(g_cb); }
+}
 static void tdg_draw(const vka_dstate *d, const p_draw *dw) {
     uint64_t f = vka_frame(); g_tdg.due = 0;
     int every = VKA_ENV("DM_VK_TURF_DIAG", 0); if (every == 1) every = 300;   // DM_VK_TURF_DIAG=<n> (n > 1): every n frames, for a lawn that shows only at times
@@ -6924,7 +6964,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (bad) { g_skipped++; SKIP_COUNT(bad); return; }   // (a missing compute shader: logged once per key by vka_shader.c miss_compute; resolved again when the layer grows)
     if (!sh[5]) SKIP("dispatch with no compute shader bound: skipped");
     int turf_cs = vka_turf_cs(sh[5]->key);   // DM_VK_TURF_VS: a turf compute seen (recorded: below)
-    if (turf_cs == 1) tdg_cs(d, dp); else if (turf_cs == 0) tdg_cs0(d);   // DM_VK_TURF_DIAG: 60dd0e6e's storage buffers and groups, f85fe649's tile list
+    if (turf_cs == 1) tdg_cs(d, dp); else if (turf_cs == 0) tdg_cs0(d, sh[5]);   // DM_VK_TURF_DIAG: 60dd0e6e's storage buffers and groups, f85fe649's tile list
     // DM_VK_SKIP_NDVE: off by default on the PowerVR, where the movie network runs through DM_VK_CS_SKIP and movie_blit (49dff010 and 4f41ccf2 are in the NDVE list)
     if (VKA_ENV("DM_VK_SKIP_NDVE", V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY) && vka_is_ndve_key(sh[5]->key)) {
         if (vka_nan_on()) vka_tex_watch_dispatch(sh[5]->key);
