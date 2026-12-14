@@ -711,12 +711,41 @@ static void volfog_sunlit(uint64_t key, uint32_t *w, size_t nb) {
     }
     VLOG("volume fog %016llx: %u sun-shadow lookups taken as lit (DM_OOT_VOLFOG_SUNLIT)", (unsigned long long)key, hits);
 }
+// DM_OOT_VOLFOG_NOHIST=1 (read when a module is made; default 0; 2026-12-14): volume fog STEP 2 (9ed48d1011f1b48b) mixes its in-scatter 80 % toward last frame's
+// volume (texelFetch on binding 16, scaled by cp_c5[31].w), extinction without that scale. If that history is black in the port, in-scatter keeps ~20 % while the
+// darkening stays: Alessio's "darker, more lens flare". The one fetch on binding 16 becomes vec4(0) (OpCompositeConstruct, same size), so the game's own
+// "no history yet" branch runs. Prototype bcdec/dunst-gpu/hist_proto.py, spirv-val clean
+static void volfog_nohist(uint64_t key, uint32_t *w, size_t nb) {
+    if (key != UINT64_C(0x9ed48d1011f1b48b) || !VKA_ENV("DM_OOT_VOLFOG_NOHIST", 0)) return;
+    size_t nw = nb / 4, i, hit = 0; uint32_t fty = 0, v4 = 0, zero = 0, var = 0, nhit = 0, bound = nw >= 5 ? w[3] : 0;
+    if (!bound || bound > (1u << 22)) return;
+    uint8_t *mk = calloc(bound, 1);
+    if (!mk) return;
+    for (i = 5; i < nw && w[i] >> 16; i += w[i] >> 16) {
+        uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
+        if (i + n > nw) break;
+        if (op == 71 && n == 4 && w[i + 2] == 33 && w[i + 3] == 16) var = w[i + 1];
+        if (op == 22 && n == 3 && w[i + 2] == 32 && !fty) fty = w[i + 1];
+        if (op == 23 && n == 4 && fty && w[i + 2] == fty && w[i + 3] == 4 && !v4) v4 = w[i + 1];
+        if (op == 43 && n == 4 && fty && w[i + 1] == fty && w[i + 3] == 0 && !zero) zero = w[i + 2];
+        if (op == 61 && n >= 4 && var && w[i + 3] == var && w[i + 2] < bound) mk[w[i + 2]] = 1;
+        if (op == 100 && n == 4 && w[i + 3] < bound && mk[w[i + 3]] && w[i + 2] < bound) mk[w[i + 2]] = 1;
+        if (op == 95 && n >= 7 && w[i + 3] < bound && mk[w[i + 3]]) { hit = i; nhit++; }
+    }
+    free(mk);
+    if (nhit != 1 || !zero || !v4 || w[hit + 1] != v4) { VLOG("volume fog %016llx: history fetch not found (%u), shader left as it is", (unsigned long long)key, nhit); return; }
+    uint32_t n = w[hit] >> 16;
+    w[hit] = 7u << 16 | 80; w[hit + 3] = w[hit + 4] = w[hit + 5] = w[hit + 6] = zero;    // OpCompositeConstruct vec4(0), type and result kept
+    for (uint32_t k = 7; k < n; k++) w[hit + k] = 1u << 16;
+    VLOG("volume fog %016llx: history volume read as empty (DM_OOT_VOLFOG_NOHIST)", (unsigned long long)key);
+}
 // The library's words for a module, made ready for this device: subgroups of one lane where the stage has none (single_lane), quad shuffles of a pixel shader (quad_shuffle),
 // float atomic add sum (fsum_fit), a geometry shader's empty runs filled (gs_fill)
 static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_t *nb) {
     if (*w && e->stage == DMSH_VK_STAGE_CS) volfog_nocull(key, *w, *nb);
     if (*w && e->stage == DMSH_VK_STAGE_CS) volfog_density_spv(key, w, nb);
     if (*w && e->stage == DMSH_VK_STAGE_CS) volfog_sunlit(key, *w, *nb);
+    if (*w && e->stage == DMSH_VK_STAGE_CS) volfog_nohist(key, *w, *nb);
     if (e->stage == DMSH_VK_STAGE_FS && VKA_ENV("DM_VK_PRECISE_DEPTH", DM_GAME_PRECISE_DEPTH)) {   // a pixel shader's arithmetic into FragDepth keeps its rounding (vka_spv_precise_depth, upstream a15d676b: TotK's D16
         size_t count = 0;                                                     // material class met by an equal-depth lighting pass). The profile's precise_depth (TotK on), set before the start
         uint32_t *precise = vka_spv_precise_depth(*w, *nb / sizeof **w, &count);   // (modules already made keep their words)
