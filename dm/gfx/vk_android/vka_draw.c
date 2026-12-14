@@ -4231,13 +4231,14 @@ static void modell_diag(const vka_dstate *d, const p_draw *dw, uint64_t key) {
         if (cpu_read(d->b.ubo[st][0].addr + 66 * 16, &c3x, 4) && cpu_read(d->b.ubo[st][0].addr + 66 * 16 + 8, &c3z, 4) && cpu_read(d->b.ubo[st][1].addr + 5 * 16 + 12, &c4w, 4)) {
             int sh = (int)(c3x << 2) + ((c3z & 1) ? 16 : 0); lod[i] = (c4w >> (sh & 28)) & 15u;
         }
-        if (d->b.ssbo[st][0].addr) cpu_read(d->b.ssbo[st][0].addr, h[i], sizeof h[i]);
+        int hs = i ? (vka_modell_idx(key) >= 0 ? vka_modell_hslot[vka_modell_idx(key)] : 0) : 0;   // (the task's header: slot 0, c0[103]; the mesh's: vka_modell_hslot)
+        if (d->b.ssbo[st][hs].addr) cpu_read(d->b.ssbo[st][hs].addr, h[i], sizeof h[i]);
     }
     VLOG("model mesh as VS diag: frame %llu mesh %016llx, %d task workgroups from %d (%d slots); c3 task %#llx mesh %#llx, c4 task %#llx mesh %#llx; level of detail task %u mesh %u; "
-         "header (slot 0) task %#llx: %u %u %u %u %u %u %u %u, mesh %#llx: %u %u %u %u %u %u %u %u (words 4-11)", (unsigned long long)f, (unsigned long long)key, dw->count, dw->first, dw->count * 32,
+         "header task (slot 0) %#llx: %u %u %u %u %u %u %u %u, mesh (its slot) %#llx: %u %u %u %u %u %u %u %u (words 4-11)", (unsigned long long)f, (unsigned long long)key, dw->count, dw->first, dw->count * 32,
          (unsigned long long)d->b.ubo[6][0].addr, (unsigned long long)d->b.ubo[7][0].addr, (unsigned long long)d->b.ubo[6][1].addr, (unsigned long long)d->b.ubo[7][1].addr, lod[0], lod[1],
          (unsigned long long)d->b.ssbo[6][0].addr, h[0][4], h[0][5], h[0][6], h[0][7], h[0][8], h[0][9], h[0][10], h[0][11],
-         (unsigned long long)d->b.ssbo[7][0].addr, h[1][4], h[1][5], h[1][6], h[1][7], h[1][8], h[1][9], h[1][10], h[1][11]);
+         (unsigned long long)d->b.ssbo[7][vka_modell_idx(key) >= 0 ? vka_modell_hslot[vka_modell_idx(key)] : 0].addr, h[1][4], h[1][5], h[1][6], h[1][7], h[1][8], h[1][9], h[1][10], h[1][11]);
 }
 // DM_VK_MODELL_CULL: the vertex shader's meshlet test (glsl/mk_modell.py CULL, the same steps) on the CPU, for the log's "meshlets checked / visible" of one frame in 300.
 // c3 the task stage's (16384 floats), c4 the first 5 rows of the vertex shader's c4, s0 its storage slot 0 at the header's 64-byte base, o the header's offset there
@@ -4292,12 +4293,12 @@ static void modell_cull_count(const vka_dstate *d, uint32_t n) {
     if (vka_frame() + 1 < g_turf.logged + 300) return;
     static float c3[16384]; float c4[24] = {0};
     int ws = g_turf_src;
-    uint64_t a3 = d->b.ubo[6][0].addr, a4 = d->b.ubo[ws][1].addr, sa = d->b.ssbo[ws][0].addr;
+    int mi = g_turf_mi; uint64_t a3 = d->b.ubo[6][0].addr, a4 = d->b.ubo[ws][1].addr, sa = d->b.ssbo[ws][ws == 7 && mi >= 0 ? vka_modell_hslot[mi] : 0].addr;
     if (!a3 || !a4 || !sa) return;
     uint64_t sz = d->b.ubo[6][0].size && d->b.ubo[6][0].size < sizeof c3 ? d->b.ubo[6][0].size : sizeof c3;
     memset(c3, 0, sizeof c3);
     if (!cpu_read(a3, c3, (size_t)sz) || !cpu_read(a4, c4, sizeof c4)) return;
-    // the header is storage slot 0 (modell_diag reads it there): its 64-byte base and offset, as the shader's h - hb; the level of detail from the task's c3 and c4, as the shader
+    // the header is the shader's storage slot vka_modell_hslot: its 64-byte base and offset, as the shader's h - hb; the level of detail from the task's c3 and c4, as the shader
     uint64_t s0 = sa & ~(uint64_t)63; int64_t o = (int64_t)(sa & 63);
     uint32_t c66[3]; float c4w = c4[5 * 4 + 3]; memcpy(c66, &c3[66 * 4], sizeof c66);
     int sh = (int)(c66[0] << 2) + ((c66[2] & 1) ? 16 : 0); uint32_t lod = (mc_u(c4w) >> (sh & 28)) & 15u;
@@ -4305,6 +4306,23 @@ static void modell_cull_count(const vka_dstate *d, uint32_t n) {
     if (lw[1] < lw[0]) return;
     uint32_t g0 = g_turf_first & ~VKA_MODELL_CULL_BIT;
     for (uint32_t g = g0; g < g0 + n && g < lw[1] - lw[0]; g++) { g_turf.cull_chk++; g_turf.cull_vis += (uint64_t)modell_cull_vis(c3, c4, s0, o, g + lw[0]); }
+}
+// One Model draw's meshlet span on the CPU (header at its slot vka_modell_hslot, the level of detail from the task's c3[66] and c4[5].w as the shader): meshlets drawn /
+// dropped into the "model mesh as VS:" line. DM_VK_MODELL_TRIM=1 (live, default 1; MODELL_VS only): only the span's slots are instanced (the far levels' draws keep the
+// workgroups of level 0: up to half the slots left the shader at once, 378 corners each). Unread (no c3 / c4 / header) = all n
+static uint32_t modell_trim(const vka_dstate *d, uint64_t key, uint32_t n) {
+    int mi = g_turf_mi = vka_modell_idx(key), trim = VKA_ENV("DM_VK_MODELL_TRIM", 1) == 1;
+    if (mi < 0 || (!trim && vka_frame() + 1 < g_turf.logged + 300)) return n;
+    uint64_t sa = d->b.ssbo[7][vka_modell_hslot[mi]].addr, a3 = d->b.ubo[6][0].addr, a4 = d->b.ubo[7][1].addr;
+    uint32_t c3x = 0, c3z = 0, c4w = 0, w[2] = {0, 0};
+    if (!sa || !a3 || !a4 || !cpu_read(a3 + 66 * 16, &c3x, 4) || !cpu_read(a3 + 66 * 16 + 8, &c3z, 4) || !cpu_read(a4 + 5 * 16 + 12, &c4w, 4)) return n;
+    int sh = (int)(c3x << 2) + ((c3z & 1) ? 16 : 0); uint32_t lod = (c4w >> (sh & 28)) & 15u;
+    if ((lod && !cpu_read(sa + 16 + lod * 4, &w[0], 4)) || !cpu_read(sa + 20 + lod * 4, &w[1], 4) || w[1] < w[0]) return n;
+    uint32_t g0 = g_turf_first & ~VKA_MODELL_CULL_BIT, span = w[1] - w[0], k = g0 >= span ? 0 : span - g0 < n ? span - g0 : n;
+    g_turf.m_draw += k; g_turf.m_drop += n - k;
+    if (!trim) return n;
+    uint32_t m = k ? k : 1;   // (one slot that leaves at once: 0 would read as an indirect draw)
+    g_turf.m_cut += n - m; return m;
 }
 static int resolve(const prog_t *p, int st, vka_shader **out, unsigned *bad) {
     *out = NULL; if (!p) return 1;
@@ -5454,8 +5472,9 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
                 if (mm && *mm && mi >= 0 && !((strtoull(mm, NULL, 16) >> mi) & 1)) { MW(7); g_skipped++; return; }
             }
             if (turf_n && g_turf_vpb == VKA_MODELL_VPB) modell_diag(d, dw, sh[7]->key);   // DM_VK_MODELL_DIAG
-            if (turf_n && g_turf_vpb == VKA_MODELL_VPB && d->b.ssbo[6][0].addr && d->b.ssbo[6][0].addr != d->b.ssbo[7][0].addr && VKA_ENV("DM_VK_MODELL_TASKBIND", 1))
+            if (turf_n && g_turf_vpb == VKA_MODELL_VPB && d->b.ssbo[6][0].addr && d->b.ssbo[6][0].addr != d->b.ssbo[7][0].addr && VKA_ENV("DM_VK_MODELL_TASKBIND", 0))
                 { g_turf_src = 6; g_turf.mtask++; }   // DM_VK_MODELL_TASKBIND (vka_turf.h)
+            if (turf_n && g_turf_vpb == VKA_MODELL_VPB) turf_n = modell_trim(d, sh[7]->key, turf_n);   // DM_VK_MODELL_TRIM + the drawn / dropped line
             if (turf_n && g_turf_vpb == VKA_MODELL_VPB && (g_turf_first & VKA_MODELL_CULL_BIT)) modell_cull_count(d, turf_n);   // DM_VK_MODELL_CULL's log counts
             if (turf_n && vka_lawn_kind(sh[7]->key) >= 0) {   // DM_VK_RASEN_CS / DM_VK_UG_CS: finished vertices, if the look-ahead made them
                 memu_ent *E = memu_find();

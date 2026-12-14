@@ -52,6 +52,10 @@
 #define VKA_MODELL_CULL_BIT 0x40000000u
 #define VKA_MODELL_T3 63u   // the vertex stage's last binding (DMSH_VK_STAGE_BINDINGS 64): no Model mesh shader binds past 9
 #define VKA_MODELL_N ((int)(sizeof vka_modell_tab / sizeof *vka_modell_tab))
+// The storage slot of each Model mesh shader's meshlet header (vka_modell_tab's order): its c0 word 119 + slot (DMSH_C0_SSBO_MS 0x770 + 0x10 slot), the "int h" of
+// glsl/modell/<key>.vert. Not always slot 0: modell_diag read slot 0 until 14.12., so 1c0981be & co. looked stale and DM_VK_MODELL_TASKBIND was built on that
+static const uint8_t vka_modell_hslot[] = {2,2,1,1,1,1,2,1,2,0,1,2,1,1,2,0,1,2,1,2,1,1,0,2,2,1,2,0,1,1};
+_Static_assert(sizeof vka_modell_hslot == sizeof vka_modell_tab / sizeof *vka_modell_tab, "vka_modell_hslot: one a table entry");
 static int vka_modell_on(void) { return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_MODELL_VS", 0) == 1; }
 static int vka_modell_idx(uint64_t key) {   // index in vka_modell_tab, -1: not a Model mesh shader made here
     int lo = 0, hi = VKA_MODELL_N - 1;
@@ -65,9 +69,10 @@ static int vka_modell_idx(uint64_t key) {   // index in vka_modell_tab, -1: not 
 #endif
 static int g_turf_on;
 static uint32_t g_turf_vpb = VKA_TURF_VPB;   // corners a blade of the draw being made (3fa631a8: 3)   // the draw being made is a turf draw through the vertex shader (walk_all / bind_sets read the mesh stage's state for stage 0)
-// DM_VK_MODELL_TASKBIND=1 (live, default 1; MODELL_VS only): a Model draw whose mesh-stage storage slot 0 is not its task stage's reads the task stage's state. The
-// diagnostic of 10.12. (1c0981be / 65d281ec in the field) found a stale buffer at the mesh stage's slot 0 (no meshlet header: holes) and the header at the task's,
-// where e8c66728 has both the same. Counted as "task bindings" in the "model mesh as VS:" line
+// DM_VK_MODELL_TASKBIND=1 (live, default 0 since 14.12.; MODELL_VS only): a Model draw whose mesh-stage storage slot 0 is not its task stage's reads the task stage's state.
+// WRONG premise: 1c0981be / 65d281ec keep their header at mesh slot 2 (c0[121], vka_modell_hslot), slot 0 is another buffer. With the task's state the vertex shader got
+// the task's c0 (its storage table at 0x670, so c0[119..121] read 0), the task's storage slots 1-2, c5 / c6 and textures: garbage header and vertices, the red, holed
+// horizon of 13.12. (28-49 of 48-70 Model draws a frame took this path, p7-1213 log). Counted as "task bindings" in the "model mesh as VS:" line
 static int g_turf_src = 7;
 static inline int vka_turf_wst(int st) { return st == 0 && g_turf_on ? g_turf_src : st; }
 static int vka_turf_on(void) { return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_TURF_VS", 0) == 1; }
@@ -196,7 +201,7 @@ done:
 // device), vertex draws made and blade records drawn. Ticked by mesh draws and the turf computes: no line at all = neither reaches the replay
 #define VKA_TURF_CS0 UINT64_C(0xf85fe64924e7e6f5)
 #define VKA_TURF_CS1 UINT64_C(0x60dd0e6eac91f712)
-static struct { uint64_t frame, logged, rec; uint32_t cs_seen[2], cs_run[2], mesh, ms, draws, ind, rasen, ug[3], modell, modell_ind, mwhy[8], mtask; uint64_t modell_ml, cull_chk, cull_vis; } g_turf;
+static struct { uint64_t frame, logged, rec; uint32_t cs_seen[2], cs_run[2], mesh, ms, draws, ind, rasen, ug[3], modell, modell_ind, mwhy[8], mtask; uint64_t modell_ml, m_draw, m_drop, m_cut, cull_chk, cull_vis; } g_turf;
 static void vka_turf_tick(void) {
     uint64_t f = vka_frame();
     if (f == g_turf.frame) return;
@@ -211,6 +216,10 @@ static void vka_turf_tick(void) {
                                   "%u refused shader (pixel / task), %u no workgroups, %u no vertex shader, %u indirect, %u per-primitive, %u vegetation cut, %u DM_VK_MESH_SKIP, %u other",
                                   (unsigned long long)g_turf.frame, g_turf.modell, g_turf.mtask, (unsigned long long)g_turf.modell_ml, g_turf.modell_ind, VKA_MODELL_N,
                                   g_turf.mwhy[1], g_turf.mwhy[2], g_turf.mwhy[3], g_turf.mwhy[4], g_turf.mwhy[5], g_turf.mwhy[6], g_turf.mwhy[7], g_turf.mwhy[0]);
+        if (vka_modell_on())
+            VLOG("model mesh as VS: frame %llu: meshlets drawn %llu / dropped %llu (slots past the level of detail's span, read on the CPU; DM_VK_MODELL_TRIM=%d: %llu not instanced), corners %llu",
+                 (unsigned long long)g_turf.frame, (unsigned long long)g_turf.m_draw, (unsigned long long)g_turf.m_drop, VKA_ENV("DM_VK_MODELL_TRIM", 1),
+                 (unsigned long long)g_turf.m_cut, (unsigned long long)g_turf.m_draw * VKA_MODELL_VPB);
         if (vka_modell_on() && VKA_ENV("DM_VK_MODELL_CULL", 0) == 1)
             VLOG("model mesh as VS: frame %llu: cull (DM_VK_MODELL_CULL): meshlets checked %llu / visible %llu (%.0f %% drawn; the task's tests redone on the CPU)", (unsigned long long)g_turf.frame,
                  (unsigned long long)g_turf.cull_chk, (unsigned long long)g_turf.cull_vis, g_turf.cull_chk ? 100.0 * (double)g_turf.cull_vis / (double)g_turf.cull_chk : 0.0);
@@ -227,6 +236,7 @@ static int vka_turf_cs(uint64_t key) {
 // Records to draw: direct draws 32 a workgroup (the game's own count, rounded up to 32); indirect ones at the limit (the shader drops past the header)
 // shortcut: an indirect draw runs VKA_TURF_MAX instances (cheap early-out each); copy its {count, 1, 1} into a draw record if the log shows indirect turf draws
 static int g_turf_idx;   // DM_VK_RASEN_VS edeefae4: drawn indexed, 12 indices over the blade's 6 vertices (each vertex shaded once, not once a corner)
+static int g_turf_mi = -1;   // vka_modell_tab index of the Model draw being made (modell_trim)
 static uint32_t g_turf_first;   // firstInstance of the draw being made (Model: the first task workgroup x 32)
 static uint32_t vka_turf_instances(const p_draw *dw, const vka_shader *m) {
     g_turf_vpb = VKA_TURF_VPB; g_turf_first = 0; g_turf_idx = 0;
