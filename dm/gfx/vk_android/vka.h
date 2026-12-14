@@ -636,7 +636,9 @@ typedef struct { int variant; uint32_t vin_u, vin_s, fout_u, fout_s; int frz; ui
 VkShaderModule vka_shader_tex_module(vka_shader *s, const vka_texmod_key *k);   // that stage module (vin / fout retypes, the fold) with its textures at tex_u / tex_s retyped; VK_NULL_HANDLE = refused (logged)
 int vka_shader_tex_range(const vka_shader *s);   // the stage's binding range (set 0 bindings range * DMSH_VK_STAGE_BINDINGS + n)
 int vka_shader_fout_retyped(vka_shader *s, uint32_t umask, uint32_t smask);   // 1 when that module is a rewritten one (not the base module it falls back to)   // the base pixel module with those float outputs as uint / int vectors of their bits (vka_spv_fout_retype), made once per masks
-int vka_fs_env_variant(int v, int uv_ok);   // vka_draw.c: the pixel variant DM_VK_VARY_TRIM / DM_VK_TAN_DERIV / DM_VK_UV_PS give a draw of variant v
+int vka_fs_env_variant(int v, int ok);   // vka_draw.c: the pixel variant DM_VK_VARY_TRIM / DM_VK_TAN_DERIV / DM_VK_UV_PS / DM_VK_WPOS_DEPTH give a draw of variant v
+#define VKA_FS_WPOS 13                   // vka_gkey.fs_variant 13..18: DM_VK_WPOS_DEPTH=1 (live): as VKA_FS_VARY / TAN / TANF (+0..2), with DM_VK_UV_PS (+3..5), and the pixel shader rebuilds location 3 from gl_FragCoord (vka_spv_wpos); the draw's stages have the same uniform ranges at slots 0 and 1
+#define VKA_WPOS_C0_ROW 159              // the pixel stage c0 row with DM_VK_WPOS_DEPTH's viewport (the same define in vka_spvpatch.h)
 #define VKA_FS_UV 10                     // vka_gkey.fs_variant 10 / 11 / 12: DM_VK_UV_PS=1 (live): as VKA_FS_VARY / VKA_FS_TAN / VKA_FS_TANF, and the pixel shader computes locations 7 / 8 from uv0 (vka_spv_uv_ps); the draw's stages have the same uniform ranges at slots 1 and 2
 #define VKA_FS_TANF 9                    // vka_gkey.fs_variant: DM_VK_TAN_DERIV=2: as VKA_FS_TAN, the derived tangent's sign negated
 #define VKA_FS_TAN 8                     // vka_gkey.fs_variant: DM_VK_TAN_DERIV=1 (live): as VKA_FS_VARY, the pixel shader's tangent frame from screen derivatives (vka_spv_tan_deriv); prewarmed while the switch is as when the record was made

@@ -111,6 +111,12 @@ uint32_t *vka_spv_tan_deriv(const uint32_t *w, size_t nw, int flip, size_t *out_
 // in each stage, nbind <= 8; the caller knows the stages have the same range bound): 7 / 8 computed in the pixel shader from location 6, no longer inputs (*locs: their mask).
 // NULL (err says why) for anything else
 uint32_t *vka_spv_uv_ps(const uint32_t *vw, size_t vn, const uint32_t *fw, size_t fn, const uint32_t *vbind, const uint32_t *fbind, int nbind, uint32_t *locs, size_t *out_nw, char *err, size_t errn);
+// DM_VK_WPOS_DEPTH (live, default 0; vka_spvpatch.c): a pixel shader that reads location 3 (.xyz) behind a vertex shader whose main is one block and writes it as L and
+// gl_Position as c3[7 / 8 / 10] . (c3[0..2] . (L + c4[4], 1), 1) (uniform slots 0 = c3, 1 = c4; vbind / fbind[0..1] their set 0 bindings, fbind[2] the pixel stage's c0):
+// L computed in the pixel shader from gl_FragCoord and the viewport the replay keeps at c0 row VKA_WPOS_C0_ROW (ndc = FragCoord.xy * (ax, ay) + (bx, by)), location 3 no
+// longer an input. NULL (err says why) for anything else
+#define VKA_WPOS_C0_ROW 159   // c0 0x9F0, the driver segment's last row (DMSH_DRV_SIZE 0xA00; NVN's tables end at 0x870)
+uint32_t *vka_spv_wpos(const uint32_t *vw, size_t vn, const uint32_t *fw, size_t fn, const uint32_t vbind[2], const uint32_t fbind[3], size_t *out_nw, char *err, size_t errn);
 
 // preserve the rounding of arithmetic feeding a translated FragDepth store. NULL if no decorations are needed.
 uint32_t *vka_spv_precise_depth(const uint32_t *words, size_t count, size_t *out_count);

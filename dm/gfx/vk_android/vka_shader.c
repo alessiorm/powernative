@@ -1066,7 +1066,8 @@ VkShaderModule vka_shader_gs_link_module(vka_shader *gs, vka_shader *vs, vka_sha
 struct vka_varypair { struct vka_varypair *next; uint64_t vs, fs; int pack; VkShaderModule vm, fm; };
 static struct vka_varypair *g_vary; static pthread_mutex_t g_varymu = PTHREAD_MUTEX_INITIALIZER;
 // mode: bit 0 pack (DM_VK_VARY_TRIM=2), bit 1 the tangent frame from derivatives first (DM_VK_TAN_DERIV, vka_spv_tan_deriv), bit 2 its sign negated,
-// bit 3 locations 7 / 8 computed from uv0 first (DM_VK_UV_PS, vka_spv_uv_ps; vka_draw.c saw the stages' uniform slots 1 and 2 bound alike)
+// bit 3 locations 7 / 8 computed from uv0 first (DM_VK_UV_PS, vka_spv_uv_ps; vka_draw.c saw the stages' uniform slots 1 and 2 bound alike),
+// bit 4 location 3 rebuilt from gl_FragCoord (DM_VK_WPOS_DEPTH, vka_spv_wpos; slots 0 and 1 bound alike)
 void vka_shader_vary_pair(vka_shader *vs, vka_shader *fs, int mode, VkShaderModule *vm, VkShaderModule *fm) {
     int pack = mode & 1;
     *vm = *fm = VK_NULL_HANDLE;
@@ -1091,6 +1092,16 @@ void vka_shader_vary_pair(vka_shader *vs, vka_shader *fs, int mode, VkShaderModu
         if (u) { free(f); f = u; fn = un * 4; tan = 1; uint64_t c = atomic_fetch_add(&nuv, 1) + 1;
                  if (c <= 8 || c % 10 == 0) VLOG("texture coordinates in the pixel shader (DM_VK_UV_PS=1): pixel %016llx behind vertex %016llx reads locations %#x no more; %llu pairs", (unsigned long long)fs->key, (unsigned long long)vs->key, ul, (unsigned long long)c); }
         else if (atomic_fetch_add(&nkeep, 1) < 8) VLOG("texture coordinates in the pixel shader: pixel %016llx behind vertex %016llx kept: %s", (unsigned long long)fs->key, (unsigned long long)vs->key, uerr); }
+    if (f && (mode & 16)) { size_t wn = 0; char werr[160] = ""; uint32_t vb[2] = {~0u, ~0u}, fb[3] = {~0u, ~0u, ~0u}, *u = NULL;   // c3, c4 (and the pixel stage's c0) bindings
+        for (unsigned i = 0; i < vs->e->bind_count; i++) if (vs->b[i].kind == DMSH_VK_KIND_CBUF && (vs->b[i].reg == 0 || vs->b[i].reg == 1)) vb[vs->b[i].reg] = vs->b[i].binding;
+        for (unsigned i = 0; i < fs->e->bind_count; i++) { if (fs->b[i].kind == DMSH_VK_KIND_CBUF && (fs->b[i].reg == 0 || fs->b[i].reg == 1)) fb[fs->b[i].reg] = fs->b[i].binding;
+                                                          if (fs->b[i].kind == DMSH_VK_KIND_DRVCB && fs->b[i].reg == 0) fb[2] = fs->b[i].binding; }
+        if (vb[0] == ~0u || vb[1] == ~0u || fb[0] == ~0u || fb[1] == ~0u || fb[2] == ~0u) snprintf(werr, sizeof werr, "c3, c4 or the pixel c0 not bound");
+        else u = vka_spv_wpos(v, vn / 4, f, fn / 4, vb, fb, &wn, werr, sizeof werr);
+        static _Atomic uint64_t nwp, nwk;
+        if (u) { free(f); f = u; fn = wn * 4; tan = 1; uint64_t c = atomic_fetch_add(&nwp, 1) + 1;
+                 if (c <= 8 || c % 10 == 0) VLOG("position from depth (DM_VK_WPOS_DEPTH=1): pixel %016llx behind vertex %016llx reads location 3 no more; %llu pairs", (unsigned long long)fs->key, (unsigned long long)vs->key, (unsigned long long)c); }
+        else if (atomic_fetch_add(&nwk, 1) < 8) VLOG("position from depth: pixel %016llx behind vertex %016llx kept: %s", (unsigned long long)fs->key, (unsigned long long)vs->key, werr); }
     uint32_t *fo = f ? vka_spv_vary_fs(f, fn / 4, &fcut, &fon, err, sizeof err) : NULL;
     if (!fo && tan) { fo = f; fon = fn / 4; f = NULL; err[0] = 0; }   // nothing to cut: the derived-tangent module as it is
     if (fo) vo = vka_spv_vary_vs(v, vn / 4, fo, fon, &vcut, &von, err, sizeof err);

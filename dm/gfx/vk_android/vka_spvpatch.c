@@ -2923,6 +2923,242 @@ fail:
     return NULL;
 #undef UFAIL
 }
+// DM_VK_WPOS_DEPTH (vka_spvpatch.h): Ocarina's Model.Product lit pass VS writes location 3 = L (xyz, its world position less the draw's offset c4[4]) and
+// gl_Position = P (V, 1) with V = C (L + c4[4]) + cw, P = c3 rows 7 / 8 / 9 / 10, C | cw = c3 rows 0..2 (bcdec/WPOS-DEPTH-1214.md). Both are affine, so the pixel shader gets L
+// back from gl_FragCoord: clip.w = 1 / FragCoord.w, clip.xy = ndc * clip.w with ndc from the viewport (c0 row VKA_WPOS_C0_ROW: ax bx ay by, ndc = FragCoord.xy * a + b,
+// the replay's vkCmdSetViewport values), V = P3^-1 (clip.xyw - P.w), L = C^-1 (V - cw) - c4[4]. Exact on the triangle's plane, float rounding only: 3 components a vertex fewer.
+// The vertex shader's expressions are matched exactly (one block, sums of products in any order); anything else is refused
+typedef struct { uint32_t x; uv_uni u, v; int kind; } wp_term;   // kind 0: x * u, 1: u * v (two uniforms), 2: u alone
+typedef struct { wp_term t[8]; int n; } wp_sum;
+static uint32_t wp_canon(const uv_vs *c, uint32_t id) { while (id < c->M->bound && c->fwd[id]) id = c->fwd[id]; return id; }
+static int wp_prod(const uv_vs *c, uint32_t a, uint32_t b, wp_sum *s) {
+    if (s->n >= 8) return 0;
+    wp_term *t = &s->t[s->n]; memset(t, 0, sizeof *t);
+    if (uv_u(c, a, &t->u)) { if (uv_u(c, b, &t->v)) t->kind = 1; else t->x = wp_canon(c, b); }
+    else if (uv_u(c, b, &t->u)) t->x = wp_canon(c, a);
+    else return 0;
+    s->n++; return 1;
+}
+// id as a sum of products of a value and a uniform float (FAdd, FMul, Fma)
+static int wp_flat(const uv_vs *c, uint32_t id, wp_sum *s, int depth) {
+    const uint32_t *d = uv_def(c, id); uv_uni u;
+    if (!d || depth > 12) return 0;
+    uint32_t op = d[0] & 0xffff;
+    if (op == OpFAddT && d[1] == c->t_f) return wp_flat(c, d[3], s, depth + 1) && wp_flat(c, d[4], s, depth + 1);
+    if (op == OpFMul && d[1] == c->t_f) return wp_prod(c, d[3], d[4], s);
+    if (op == OpExtInst && (d[0] >> 16) == 8 && d[3] == c->glsl && d[4] == GlslFma) return wp_prod(c, d[5], d[6], s) && wp_flat(c, d[7], s, depth + 1);
+    if (uv_u(c, id, &u) && s->n < 8) { memset(&s->t[s->n], 0, sizeof s->t[0]); s->t[s->n].u = u; s->t[s->n++].kind = 2; return 1; }
+    return 0;
+}
+static int wp_is(const uv_uni *u, uint32_t var, uint32_t row, uint32_t comp) { return u->var == var && u->row == row && u->comp == comp; }
+// s == x0 * U[row].x + x1 * U[row].y + x2 * U[row].z + U[row].w, the x found (wp_canon ids) or given (x[k] != 0)
+static int wp_dot(const wp_sum *s, uint32_t var, uint32_t row, uint32_t x[3]) {
+    int seen = 0;
+    if (s->n != 4) return 0;
+    for (int i = 0; i < 4; i++) { const wp_term *t = &s->t[i];
+        if (t->kind == 2 && wp_is(&t->u, var, row, 3)) { seen |= 8; continue; }
+        if (t->kind != 0 || t->u.var != var || t->u.row != row || t->u.comp > 2 || (seen >> t->u.comp & 1)) return 0;
+        if (x[t->u.comp] && x[t->u.comp] != t->x) return 0;
+        x[t->u.comp] = t->x; seen |= 1 << t->u.comp; }
+    return seen == 15;
+}
+// s == L . C[j].xyz + O . C[j].xyz + C[j].w (O: c4 row 4)
+static int wp_view(const wp_sum *s, uint32_t c3, uint32_t c4, uint32_t j, const uint32_t L[3]) {
+    int seen = 0;
+    if (s->n != 7) return 0;
+    for (int i = 0; i < 7; i++) { const wp_term *t = &s->t[i];
+        if (t->kind == 2) { if (!wp_is(&t->u, c3, j, 3) || (seen & 64)) return 0; seen |= 64; continue; }
+        if (t->kind == 0) { int k = 0; while (k < 3 && !(t->x == L[k] && wp_is(&t->u, c3, j, (uint32_t)k))) k++;
+                            if (k == 3 || (seen >> k & 1)) return 0; seen |= 1 << k; continue; }
+        int k = 0; while (k < 3 && !((wp_is(&t->u, c4, 4, (uint32_t)k) && wp_is(&t->v, c3, j, (uint32_t)k)) || (wp_is(&t->v, c4, 4, (uint32_t)k) && wp_is(&t->u, c3, j, (uint32_t)k)))) k++;
+        if (k == 3 || (seen >> (3 + k) & 1)) return 0; seen |= 1 << (3 + k); }
+    return seen == 127;
+}
+enum { OpTypeMatrixW = 24, OpCompositeInsertW = 82, OpVectorTimesMatrixW = 144, GlslMatrixInverse = 34, BIPositionW = 0, BIFragCoordW = 15 };
+uint32_t *vka_spv_wpos(const uint32_t *vw, size_t vn, const uint32_t *fw, size_t fn, const uint32_t vbind[2], const uint32_t fbind[3], size_t *out_nw, char *err, size_t errn) {
+#define WFAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
+    spvmod_t V, F; vec_t o = {0}; err[0] = 0;
+    uint32_t *tab = NULL, *bnd = NULL; uint8_t *kill = NULL;
+    int vok = smod_open(&V, vw, vn), fok = smod_open(&F, fw, fn);
+    if (!vok || !fok) WFAIL("not SPIR-V");
+    // The vertex shader: its stores to location 3 (.xyz) and gl_Position (.x .y .w)
+    uint32_t VB = V.bound, *def, *fwd, *cur, *oloc, *vb, L[3] = {0}, pos[4] = {0}, v_f = 0, v_v4 = 0, v_glsl = 0, v_ep = 0, v_pv = 0;
+    if (!(tab = calloc(VB, 5 * 4))) WFAIL("out of memory");
+    def = tab; fwd = tab + VB; cur = tab + 2 * VB; oloc = tab + 3 * VB; vb = tab + 4 * VB;
+    size_t vbody = vn; int labels = 0, nfn = 0;
+    for (size_t i = 5; i < vn;) {
+        uint32_t op = vw[i] & 0xffff, len = vw[i] >> 16;
+        if (!len || i + len > vn) WFAIL("bad vertex instruction");
+        if (op == OpFunction) { vbody = i; break; }
+        if (op == OpEntryPoint && len >= 3 && !v_ep) v_ep = vw[i + 2];
+        if (op == OpDecorate && len >= 4 && vw[i + 1] < VB) { uint32_t v = vw[i + 1];
+            if (vw[i + 2] == DecLocation && V.op[v] == OpVariable && V.a2[v] == SCOutput) oloc[v] = vw[i + 3] + 1;
+            if (vw[i + 2] == DecBinding) vb[v] = vw[i + 3] + 1; }
+        if (op == OpMemberDecorateL && len >= 5 && vw[i + 2] == 0 && vw[i + 3] == DecBuiltIn && vw[i + 4] == BIPositionW) v_pv = vw[i + 1];   // the gl_PerVertex struct
+        if (op == OpExtInstImportT && len >= 6 && !memcmp(vw + i + 2, "GLSL.std.450", 13)) v_glsl = vw[i + 1];
+        if (op == OpTypeFloat && vw[i + 2] == 32) v_f = vw[i + 1];
+        if (op == OpTypeVector && vw[i + 2] == v_f && vw[i + 3] == 4) v_v4 = vw[i + 1];
+        i += len;
+    }
+    for (size_t i = 5; i < vbody; i += vw[i] >> 16) if ((vw[i] & 0xffff) == OpDecorate && (vw[i] >> 16) >= 4 && vw[i + 1] < VB && vw[i + 2] == DecDescriptorSet && vw[i + 3]) vb[vw[i + 1]] = 0;
+    if (!v_glsl || !v_f || !v_v4 || !v_pv) WFAIL("vertex shader without GLSL.std.450, float, vec4 or gl_PerVertex");
+    for (size_t i = vbody; i < vn;) {
+        uint32_t op = vw[i] & 0xffff, len = vw[i] >> 16;
+        if (!len || i + len > vn) WFAIL("bad vertex instruction");
+        if (op == OpFunction && ++nfn == 1 && (len < 3 || vw[i + 2] != v_ep)) WFAIL("vertex entry point is not the first function");
+        if (op == OpLabel && nfn == 1 && ++labels > 1) WFAIL("vertex shader branches");
+        if (op == OpFunctionCall && nfn == 1) for (uint32_t k = 4; k < len; k++) { uint32_t p = vw[i + k], aop = p < VB && def[p] ? vw[def[p]] & 0xffff : 0;
+            if (aop == OpAccessChain || aop == OpInBoundsAccessChain) { p = vw[def[p] + 3]; aop = p < VB && def[p] ? vw[def[p]] & 0xffff : 0; }
+            if (aop == OpVariable) cur[p] = 0; }
+        if ((op == OpVariable || op == OpLoad || op == OpAccessChain || op == OpInBoundsAccessChain || op == OpFMul || op == OpFAddT || op == OpExtInst || op == OpCompositeInsertW) && len >= 3 && vw[i + 2] < VB) def[vw[i + 2]] = (uint32_t)i;
+        if (op == OpLoad && len >= 4 && vw[i + 2] < VB && vw[i + 3] < VB && def[vw[i + 3]] && (vw[def[vw[i + 3]]] & 0xffff) == OpVariable) fwd[vw[i + 2]] = cur[vw[i + 3]];
+        if (op == OpStore && len >= 3 && vw[i + 1] < VB && vw[i + 2] < VB) { uint32_t p = vw[i + 1];
+            const uint32_t *a = def[p] ? vw + def[p] : NULL, aop = a ? a[0] & 0xffff : 0, al = a ? a[0] >> 16 : 0;
+            int chain = aop == OpAccessChain || aop == OpInBoundsAccessChain;
+            uint32_t base = chain && a[3] < VB ? a[3] : 0, pvar = base && V.op[base] == OpVariable && V.a1[base] < VB && V.op[V.a1[base]] == OpTypePointer && V.a2[V.a1[base]] == v_pv;
+            if (aop == OpVariable) cur[p] = vw[i + 2];
+            else if (oloc[p] == 4) { if (L[0] | L[1] | L[2]) WFAIL("location 3 stored whole after its components"); }   // (the translator's initial zero)
+            else if (chain && base && oloc[base] == 4) {
+                if (al != 5 || a[4] >= VB || V.op[a[4]] != OpConstant) WFAIL("location 3 stored through another chain");
+                uint32_t k = V.a2[a[4]]; if (k < 3) { if (L[k]) WFAIL("location 3 stored twice"); L[k] = vw[i + 2]; } }
+            else if (pvar) {   // gl_Position: (var, 0, k) a component; (var, 0) whole: the initial value, or after the components the depth fix-up (its .z replaced)
+                if (al < 5 || a[4] >= VB || V.op[a[4]] != OpConstant) WFAIL("gl_PerVertex stored whole");
+                if (V.a2[a[4]] != 0) { }   // gl_PointSize and the rest: not read here
+                else if (al == 6) { if (a[5] >= VB || V.op[a[5]] != OpConstant || V.a2[a[5]] > 3) WFAIL("gl_Position stored through another chain");
+                    uint32_t k = V.a2[a[5]]; if (k != 2) { if (pos[k] && V.op[pos[k]] != OpConstant) WFAIL("gl_Position stored twice"); pos[k] = vw[i + 2]; } }   // (over the initial constant)
+                else if (al == 5 && (pos[0] | pos[1] | pos[3])) { const uint32_t *x = def[vw[i + 2]] ? vw + def[vw[i + 2]] : NULL;   // an OpCompositeInsert of .z into a load
+                    const uint32_t *l = x && (x[0] & 0xffff) == OpCompositeInsertW && (x[0] >> 16) == 6 && x[5] == 2 && x[4] < VB && def[x[4]] ? vw + def[x[4]] : NULL;
+                    if (!l || (l[0] & 0xffff) != OpLoad) WFAIL("gl_Position stored whole after its components"); } }
+            else if (chain && base && def[base] && (vw[def[base]] & 0xffff) == OpVariable) cur[base] = 0; }
+        i += len;
+    }
+    if (!L[0] || !L[1] || !L[2] || !pos[0] || !pos[1] || !pos[3]) WFAIL("location 3 .xyz or gl_Position .xyw not stored");
+    uv_vs C = {vw, &V, def, fwd, v_glsl, v_f};
+    uint32_t vc3 = 0, vc4 = 0, Vv[3] = {0};
+    for (uint32_t v = 0; v < VB; v++) if (V.op[v] == OpVariable && V.a2[v] == SCUniform && vb[v]) { if (vb[v] == vbind[0] + 1) vc3 = v; if (vb[v] == vbind[1] + 1) vc4 = v; }
+    if (!vc3 || !vc4) WFAIL("vertex shader without uniform slots 0 and 1");
+    for (int k = 0; k < 3; k++) L[k] = wp_canon(&C, L[k]);
+    static const uint32_t prow[3] = {7, 8, 10}, pk[3] = {0, 1, 3};
+    for (int r = 0; r < 3; r++) { wp_sum s = {0};
+        if (!wp_flat(&C, pos[pk[r]], &s, 0) || !wp_dot(&s, vc3, prow[r], Vv)) WFAIL("gl_Position.%c is not c3[%u] . (V, 1)", "xyzw"[pk[r]], prow[r]); }
+    for (uint32_t j = 0; j < 3; j++) { wp_sum s = {0};
+        if (!wp_flat(&C, Vv[j], &s, 0) || !wp_view(&s, vc3, vc4, j, L)) WFAIL("V.%c is not c3[%u] . (location 3 + c4[4], 1)", "xyz"[j], j); }
+    // The pixel shader
+    uint32_t B = F.bound, nb = B, loc3 = 0, fc = 0, ep = 0, t_f = 0, t_v4 = 0, t_v3 = 0, t_i = 0, fvar[3] = {0};
+    size_t body = fn;
+    if (!(kill = calloc(B, 1)) || !(bnd = calloc(B, 4))) WFAIL("out of memory");
+    for (size_t i = 5; i < fn;) {
+        uint32_t op = fw[i] & 0xffff, len = fw[i] >> 16;
+        if (!len || i + len > fn) WFAIL("bad instruction");
+        if (op == OpFunction) { body = i; break; }
+        if (op == OpDecorate && len >= 3 && fw[i + 1] < B) { uint32_t v = fw[i + 1];
+            if (fw[i + 2] == DecLocation && len >= 4) { if (fw[i + 3] == 3 && F.op[v] == OpVariable && F.a2[v] == SCInput) loc3 = v; }
+            else if (fw[i + 2] == DecBinding && len >= 4) bnd[v] |= fw[i + 3] + 1;
+            else if (fw[i + 2] == DecDescriptorSet && len >= 4) { if (fw[i + 3]) bnd[v] = 0x80000000u; }
+            else if (fw[i + 2] == DecBuiltIn && len >= 4) { if (fw[i + 3] == BIFragCoordW) fc = v; }
+            else kill[v] = 2; }
+        if (op == OpEntryPoint && len >= 3) { if (ep || fw[i + 1] != 4) WFAIL("not one fragment entry point"); ep = fw[i + 2]; }
+        if (op == OpTypeFloat && fw[i + 2] == 32) t_f = fw[i + 1];
+        if (op == OpTypeInt && fw[i + 2] == 32 && !t_i) t_i = fw[i + 1];
+        if (op == OpTypeVector && fw[i + 2] == t_f && fw[i + 3] == 4) t_v4 = fw[i + 1];
+        if (op == OpTypeVector && fw[i + 2] == t_f && fw[i + 3] == 3) t_v3 = fw[i + 1];
+        i += len;
+    }
+    if (!ep || !t_f || !t_i || !t_v4) WFAIL("no entry point, float, int or vec4");
+    if (!loc3 || F.a1[loc3] >= B || F.op[F.a1[loc3]] != OpTypePointer || F.a2[F.a1[loc3]] != t_v4) WFAIL("input 3 missing or not a vec4");
+    if (kill[loc3]) WFAIL("input 3 has decorations beyond its location");
+    if (!fc || F.op[fc] != OpVariable || F.a2[fc] != SCInput || F.a1[fc] >= B || F.a2[F.a1[fc]] != t_v4) WFAIL("no gl_FragCoord");
+    for (uint32_t v = 0; v < B; v++) for (int k = 0; k < 3; k++) if (F.op[v] == OpVariable && F.a2[v] == SCUniform && bnd[v] == fbind[k] + 1) fvar[k] = v;
+    if (!fvar[0] || !fvar[1] || !fvar[2]) WFAIL("the pixel shader does not bind c3, c4 and c0");
+    if (uv_rows(&F, fvar[0], t_v4) <= 10 || uv_rows(&F, fvar[1], t_v4) <= 4 || uv_rows(&F, fvar[2], t_v4) <= VKA_WPOS_C0_ROW) WFAIL("c3, c4 or c0 is not a vec4 array that long");
+    memset(kill, 0, B); kill[loc3] = 1;
+    for (size_t i = body; i < fn;) {   // read as .x .y .z floats, or whole by DM_VK_TAN_DERIV's frame (its load, then .xyz)
+        uint32_t op = fw[i] & 0xffff, len = fw[i] >> 16;
+        if (!len || i + len > fn) WFAIL("bad instruction");
+        if (op == OpLoad && fw[i + 3] < B && kill[fw[i + 3]]) { const uint32_t *s = fw + i + len;
+            if (i + len + 8 > fn || s[0] != (8u << 16 | OpVectorShuffleT) || s[3] != fw[i + 2] || s[4] != fw[i + 2] || s[5] != 0 || s[6] != 1 || s[7] != 2) WFAIL("location 3 loaded whole"); }
+        if (op == OpStore && fw[i + 1] < B && kill[fw[i + 1]]) WFAIL("location 3 stored");
+        if (op == OpFunctionCall) for (uint32_t k = 4; k < len; k++) if (fw[i + k] < B && kill[fw[i + k]]) WFAIL("location 3 passed to a function");
+        if ((op == OpAccessChain || op == OpInBoundsAccessChain) && fw[i + 3] < B && kill[fw[i + 3]]
+            && (len != 5 || fw[i + 4] >= B || F.op[fw[i + 4]] != OpConstant || F.a2[fw[i + 4]] > 2)) WFAIL("location 3 read beyond .xyz");
+        i += len;
+    }
+    int mk_v3 = !t_v3; if (mk_v3) t_v3 = nb++;
+    uint32_t t_m3 = nb++, p_uv4 = nb++, p_pv4 = nb++, p_pf = nb++, cf1 = nb++, ci[6], crow[6] = {0, 1, 2, 4, 7, 8}, c10 = nb++, cvp = nb++;
+    for (int k = 0; k < 6; k++) ci[k] = nb++;
+    if (!put_n(&o, fw, 5)) WFAIL("out of memory");
+    int in_ep = 0, label = 0, done = 0;
+    for (size_t i = 5; i < fn;) {
+        uint32_t op = fw[i] & 0xffff, len = fw[i] >> 16;
+        if (i < body) {
+            if (op == OpEntryPoint) {   // the interface without location 3
+                size_t s = i + 3; while (s < i + len) { uint32_t x = fw[s++]; if (!(x & 0xff) || !(x & 0xff00) || !(x & 0xff0000) || !(x & 0xff000000u)) break; }
+                vec_t e = {0}; if (!put_n(&e, fw + i, s - i)) WFAIL("out of memory");
+                for (size_t k = s; k < i + len; k++) if (!(fw[k] < B && kill[fw[k]])) put(&e, fw[k]);
+                e.w[0] = (uint32_t)e.n << 16 | OpEntryPoint; if (!put_n(&o, e.w, e.n)) { free(e.w); WFAIL("out of memory"); } free(e.w); i += len; continue; }
+            if ((op == OpDecorate || op == OpName) && len >= 2 && fw[i + 1] < B && kill[fw[i + 1]]) { i += len; continue; }
+            if (op == OpVariable && len >= 4 && fw[i + 2] < B && kill[fw[i + 2]]) { i += len; continue; }   // made again below
+        }
+        if (i == body) {   // types, constants and the Private variable after every global (pointer and vector types may repeat)
+            uint32_t y[80]; int k = 0;
+            if (mk_v3) { y[k++] = 4u << 16 | OpTypeVector; y[k++] = t_v3; y[k++] = t_f; y[k++] = 3; }
+            y[k++] = 4u << 16 | OpTypeMatrixW; y[k++] = t_m3; y[k++] = t_v3; y[k++] = 3;
+            y[k++] = 4u << 16 | OpTypePointer; y[k++] = p_uv4; y[k++] = SCUniform; y[k++] = t_v4;
+            y[k++] = 4u << 16 | OpTypePointer; y[k++] = p_pv4; y[k++] = SCPrivate; y[k++] = t_v4;
+            y[k++] = 4u << 16 | OpTypePointer; y[k++] = p_pf; y[k++] = SCPrivate; y[k++] = t_f;
+            y[k++] = 4u << 16 | OpConstant; y[k++] = t_f; y[k++] = cf1; y[k++] = 0x3f800000u;
+            for (int j = 0; j < 6; j++) { y[k++] = 4u << 16 | OpConstant; y[k++] = t_i; y[k++] = ci[j]; y[k++] = crow[j]; }
+            y[k++] = 4u << 16 | OpConstant; y[k++] = t_i; y[k++] = c10; y[k++] = 10;
+            y[k++] = 4u << 16 | OpConstant; y[k++] = t_i; y[k++] = cvp; y[k++] = VKA_WPOS_C0_ROW;
+            y[k++] = 4u << 16 | OpVariable; y[k++] = p_pv4; y[k++] = loc3; y[k++] = SCPrivate;
+            if (!put_n(&o, y, k)) WFAIL("out of memory");
+        }
+        if (i >= body) {
+            if (op == OpFunction) in_ep = fw[i + 2] == ep;
+            if (op == OpLabel && in_ep && !label) { label = 1; if (!put_n(&o, fw + i, len)) WFAIL("out of memory"); i += len; continue; }
+            if (label && !done && op != OpVariable && op != OpLineT && op != OpNoLineT) {   // after the entry block's variables: L, stored before any read
+                done = 1;
+                uint32_t g = 0; for (size_t s = 5; s < body; s += fw[s] >> 16) if ((fw[s] & 0xffff) == OpExtInstImportT && (fw[s] >> 16) >= 6 && !memcmp(fw + s + 2, "GLSL.std.450", 13)) g = fw[s + 1];
+                if (!g) WFAIL("no GLSL.std.450");
+                vec_t *q = &o; int bad = 0;
+#define WP(...) do { uint32_t z_[] = {__VA_ARGS__}; z_[0] |= (uint32_t)(sizeof z_ / 4) << 16; if (!put_n(q, z_, sizeof z_ / 4)) bad = 1; } while (0)
+                uint32_t row[8], rr[8], idx[8] = {ci[0], ci[1], ci[2], ci[4], ci[5], c10, ci[3], cvp}, rvar[8] = {fvar[0], fvar[0], fvar[0], fvar[0], fvar[0], fvar[0], fvar[1], fvar[2]};
+                for (int k = 0; k < 8; k++) { uint32_t a = nb++; row[k] = nb++; rr[k] = nb++;   // c3 0 1 2 7 8 10, c4 4, c0 VKA_WPOS_C0_ROW; rr: .xyz
+                    WP(OpAccessChain, p_uv4, a, rvar[k], ci[0], idx[k]); WP(OpLoad, t_v4, row[k], a); WP(OpVectorShuffleT, t_v3, rr[k], row[k], row[k], 0, 1, 2); }
+                uint32_t f = nb++, fx = nb++, fy = nb++, fwv = nb++, e[4], wv = nb++, nx = nb++, ny = nb++, cx = nb++, cy = nb++;
+                WP(OpLoad, t_v4, f, fc); WP(OpCompositeExtractT, t_f, fx, f, 0); WP(OpCompositeExtractT, t_f, fy, f, 1); WP(OpCompositeExtractT, t_f, fwv, f, 3);
+                for (int k = 0; k < 4; k++) { e[k] = nb++; WP(OpCompositeExtractT, t_f, e[k], row[7], (uint32_t)k); }
+                WP(OpFDivU, t_f, wv, cf1, fwv);
+                WP(OpExtInst, t_f, nx, g, GlslFma, fx, e[0], e[1]); WP(OpExtInst, t_f, ny, g, GlslFma, fy, e[2], e[3]);
+                WP(OpFMul, t_f, cx, nx, wv); WP(OpFMul, t_f, cy, ny, wv);
+                uint32_t pw[3], cw[3];
+                for (int k = 0; k < 3; k++) { pw[k] = nb++; WP(OpCompositeExtractT, t_f, pw[k], row[3 + k], 3); cw[k] = nb++; WP(OpCompositeExtractT, t_f, cw[k], row[k], 3); }
+                uint32_t clip = nb++, pwv = nb++, b = nb++, mp = nb++, ip = nb++, Vv2 = nb++, cwv = nb++, u = nb++, mc = nb++, ic = nb++, Lw = nb++, Lv = nb++, out = nb++;
+                WP(OpCompositeConstruct, t_v3, clip, cx, cy, wv); WP(OpCompositeConstruct, t_v3, pwv, pw[0], pw[1], pw[2]); WP(OpFSubU, t_v3, b, clip, pwv);
+                // A (rows P7 P8 P10) V = b: mp has them as columns (mp = A^T), V = b * inverse(mp) (= inverse(A) b)
+                WP(OpCompositeConstruct, t_m3, mp, rr[3], rr[4], rr[5]); WP(OpExtInst, t_m3, ip, g, GlslMatrixInverse, mp); WP(OpVectorTimesMatrixW, t_v3, Vv2, b, ip);
+                WP(OpCompositeConstruct, t_v3, cwv, cw[0], cw[1], cw[2]); WP(OpFSubU, t_v3, u, Vv2, cwv);
+                WP(OpCompositeConstruct, t_m3, mc, rr[0], rr[1], rr[2]); WP(OpExtInst, t_m3, ic, g, GlslMatrixInverse, mc); WP(OpVectorTimesMatrixW, t_v3, Lw, u, ic);
+                WP(OpFSubU, t_v3, Lv, Lw, rr[6]);
+                WP(OpCompositeConstruct, t_v4, out, Lv, cf1); WP(OpStore, loc3, out);
+#undef WP
+                if (bad) WFAIL("out of memory");
+            }
+            if ((op == OpAccessChain || op == OpInBoundsAccessChain) && fw[i + 3] < B && kill[fw[i + 3]]) {   // a chain into it: a Private float
+                uint32_t y[5] = {fw[i], p_pf, fw[i + 2], fw[i + 3], fw[i + 4]}; if (!put_n(&o, y, 5)) WFAIL("out of memory"); i += len; continue; }
+        }
+        if (!put_n(&o, fw + i, len)) WFAIL("out of memory");
+        i += len;
+    }
+    if (!done) WFAIL("no entry block");
+    o.w[3] = nb; *out_nw = o.n;
+    free(tab); free(kill); free(bnd); smod_close(&V); smod_close(&F);
+    return o.w;
+fail:
+    free(o.w); free(tab); free(kill); free(bnd); smod_close(&V); smod_close(&F);
+    return NULL;
+#undef WFAIL
+}
 // vka_spv_s2f_mask: each OpConvertSToF to the module's 32-bit float of an OpSelect between the integer constants -1 and 0 made an OpSelect between -1.0 and 0.0 (constants
 // added before the first function where missing). Port of shirai91/nx2android 0d7c28b (#695): PowerVR's compiler converts float(b ? -1 : 0) as +1.0 for true, so a shader
 // reading Maxwell's front-facing input that way took front faces for back faces (Animal Crossing: 338 two-sided materials lit from behind). → NULL when the module has none

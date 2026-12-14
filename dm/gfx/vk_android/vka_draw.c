@@ -3112,7 +3112,10 @@ static int ssbo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi, i
 // Graphics stages only: an indirect dispatch's counts are copied into its c0 by the GPU (vka_dispatch). A span lives until the submission's fence (vka_scratch_retire at
 // its commit), so the memo is forgotten at each submission's start (vka_draw_sub_begin)
 typedef struct { VkBuffer buf; VkDeviceSize off; } c0_at;
-static struct { int valid; vka_span s; uint64_t k[3]; uint8_t b[DMSH_DRV_SIZE]; } g_dm[VKA_NSTAGE][3];   // k: what the bytes were filled from (drv_key)
+// DM_VK_WPOS_DEPTH: the draw's viewport as ndc = FragCoord.xy * (ax, ay) + (bx, by) for a pixel shader that rebuilds its position (vka_spv_wpos), in its c0 at row
+// VKA_WPOS_C0_ROW (drv_seg); zeros for every other draw
+static float g_wpos_vp[4];
+static struct { int valid; vka_span s; uint64_t k[5]; uint8_t b[DMSH_DRV_SIZE]; } g_dm[VKA_NSTAGE][3];   // k: what the bytes were filled from (drv_key)
 static struct { int valid; uint64_t gen; vka_span s; } g_gm;
 static struct { int valid; uint32_t ref; vka_span s; } g_sm_ref;   // the support buffer with the alpha test's reference (stage_writes)
 static int g_drv_memo = 1, g_drv_stamp = 1; static uint64_t g_dm_hit, g_dm_miss, g_dm_stamp;
@@ -3121,8 +3124,9 @@ static void drv_memo_reset(void) { for (int st = 0; st < VKA_NSTAGE; st++) for (
 // count; c2 from the stage's texture, sampler and image handles (and the pools' bases when the shader reads the pools); the push bank from the pushed constants. The same
 // key as the memo's: the same bytes, so the draw binds the memo's span without filling the segment and comparing it (DM_VK_DRV_STAMP, live from the next submission,
 // default 1; 0: filled and compared every draw, as before). A c2 fill and compare is ~0.3 us a stage on the Mac (its 2.5 KB, 300 handle words)
-static void drv_key(const vka_dstate *d, int st, int bi_, int pool, uint64_t k[3]) {
-    if (bi_ == 0) { k[0] = d->s_ssbo[st]; k[1] = d->b.base_instance; k[2] = d->b.samples; }
+static void drv_key(const vka_dstate *d, int st, int bi_, int pool, uint64_t k[5]) {
+    k[3] = k[4] = 0;
+    if (bi_ == 0) { k[0] = d->s_ssbo[st]; k[1] = d->b.base_instance; k[2] = d->b.samples; if (st == 1) { memcpy(&k[3], g_wpos_vp, 16); } }
     else if (bi_ == 1) { k[0] = d->s_tex[st]; k[1] = pool ? (uint64_t)(uint32_t)d->b.tex_base | (uint64_t)(uint32_t)d->b.samp_base << 32 : 0; k[2] = (uint64_t)(pool != 0); }
     else { k[0] = d->s_push; k[1] = k[2] = 0; }
 }
@@ -3134,9 +3138,10 @@ static int drv_seg(const vka_dstate *d, int st, int bank, int pool, VkDescriptor
     if (g_drv_memo && bi_ >= 0 && st != 5 && sz <= DMSH_DRV_SIZE) {
         static uint8_t tmp[DMSH_DRV_SIZE];
         typeof(g_dm[0][0]) *m = &g_dm[st][bi_];
-        uint64_t key[3]; drv_key(d, st, bi_, pool, key);
+        uint64_t key[5]; drv_key(d, st, bi_, pool, key);
         if (g_drv_stamp && m->valid && !memcmp(m->k, key, sizeof key)) { g_dm_hit++; g_dm_stamp++; *bi = (VkDescriptorBufferInfo){m->s.buf, m->s.off, sz}; return 1; }
         vka_drv_fill(&d->b, st, bank, pool, tmp);
+        if (bank == 0 && st == 1) memcpy(tmp + 16 * VKA_WPOS_C0_ROW, g_wpos_vp, 16);   // DM_VK_WPOS_DEPTH
         if (m->valid && !memcmp(m->b, tmp, sz)) { memcpy(m->k, key, sizeof key); g_dm_hit++; *bi = (VkDescriptorBufferInfo){m->s.buf, m->s.off, sz}; return 1; }
         if (!vka_scratch(sz, V.ub_align, &s)) return 0;
         memcpy(s.ptr, tmp, sz); memcpy(m->b, tmp, sz); memcpy(m->k, key, sizeof key); m->s = s; m->valid = 1; g_dm_miss++;
@@ -3145,6 +3150,7 @@ static int drv_seg(const vka_dstate *d, int st, int bank, int pool, VkDescriptor
     }
     if (!vka_scratch(sz, V.ub_align, &s)) return 0;
     vka_drv_fill(&d->b, st, bank, pool, s.ptr);
+    if (bank == 0 && st == 1) memcpy((uint8_t *)s.ptr + 16 * VKA_WPOS_C0_ROW, g_wpos_vp, 16);
     *bi = (VkDescriptorBufferInfo){s.buf, s.off, sz};
     if (bank == 0 && c0) { c0->buf = s.buf; c0->off = s.off; }
     return 1;
@@ -4979,6 +4985,20 @@ typedef struct {
 } prepass_snap;
 static prepass_snap g_pps[32]; static uint64_t g_pps_seq;   // the prepass draws last seen, by pair and indirect record
 static vka_shader *g_fs_sub;   // set while prepass_draw draws: the pixel shader in place of the bound one, and no mesh_cut
+// The draw's Vulkan viewport. The translator writes clip space for Metal (y up, origin upper left): Metal's viewport, flipped for a lower-left window origin as on Metal, then given
+// a negative height, maps it as Metal does (android/SHADERS.md "Depth and Y")
+static VkViewport draw_vp(const vka_dstate *d) {
+    float vx = d->has_vp ? d->vp[0][0] : 0, vy = d->has_vp ? d->vp[0][1] : 0, vw = d->has_vp ? d->vp[0][2] : (float)R.full_w, vh = d->has_vp ? d->vp[0][3] : (float)R.full_h;
+    // The window origin is the one the viewport was recorded with (p_viewports.origin), not the device's now: the replay runs behind the game's thread, which may have
+    // switched it since. A capture from before the origin was recorded, and the implicit full-target viewport, take the device's
+    if (d->has_vp && d->vp_origin[0] ? d->vp_origin[0] == NVN_WINDOW_ORIGIN_MODE_LOWER_LEFT + 1 : vka_origin_ll()) { vy += vh; vh = -vh; }
+    { uint32_t sw; memcpy(&sw, d->vp_sw[0], 4);
+      if (sw == 0x100) { vy += vh; vh = -vh; }
+      else if (sw) VRED_ONCE("viewport swizzle %d,%d,%d,%d not implemented (drawn unswizzled)", d->vp_sw[0][0], d->vp_sw[0][1] ^ 2, d->vp_sw[0][2] ^ 4, d->vp_sw[0][3] ^ 6); }
+    float n0 = d->dr[0] < 0 ? 0 : d->dr[0] > 1 ? 1 : d->dr[0], n1 = d->dr[1] < 0 ? 0 : d->dr[1] > 1 ? 1 : d->dr[1];
+    if (!vw) vw = 1; if (!vh) vh = 1;
+    return (VkViewport){vx, vy + vh, vw, -vh, n0, n1};
+}
 static int g_sub_drawn;        // prepass_draw's draw got as far as its draw command
 static int g_pp_side;          // set while prepass_side draws: no mesh_cut
 static void prepass_note(const vka_dstate *d, int i, uint64_t ind, vka_shader *fs) {
@@ -5878,7 +5898,16 @@ eo_after_tex_masks:;
     // DM_VK_UV_PS=1 (live, default 0): as DM_VK_VARY_TRIM=1 (with DM_VK_TAN_DERIV: as that), and a pixel shader that reads locations 7 / 8 behind a vertex shader that writes
     // them as texture matrix * uv attribute computes them from uv0 itself (vka_spv_uv_ps: 4 components a vertex fewer on Ocarina's 9355b103 / e49b1d30). Only for a draw whose
     // vertex and pixel stage have the same ranges at uniform slots 1 and 2 (c4, c5: the blocks the matrices are in), which the pipeline key then says
-    if (fs && !g_fs_sub) variant = vka_fs_env_variant(variant, sh[0] && d->b.ubo[0][1].size && d->b.ubo[0][2].size && !memcmp(&d->b.ubo[0][1], &d->b.ubo[1][1], 2 * sizeof(vka_range)));
+    // DM_VK_WPOS_DEPTH=1 (live, default 0): as DM_VK_VARY_TRIM=1 (with DM_VK_TAN_DERIV / DM_VK_UV_PS: as those), and a pixel shader that reads location 3 behind a vertex
+    // shader that writes it as L with gl_Position = c3[7, 8, 10] . (c3[0..2] . (L + c4[4], 1), 1) rebuilds L from gl_FragCoord and the viewport (vka_spv_wpos: 3 components a
+    // vertex fewer on Ocarina's Model.Product pairs, bcdec/WPOS-DEPTH-1214.md). Only for a draw whose stages have the same ranges at uniform slots 0 and 1 (c3, c4)
+    g_wpos_vp[0] = g_wpos_vp[1] = g_wpos_vp[2] = g_wpos_vp[3] = 0;
+    if (fs && !g_fs_sub) {
+        variant = vka_fs_env_variant(variant, (sh[0] && d->b.ubo[0][1].size && d->b.ubo[0][2].size && !memcmp(&d->b.ubo[0][1], &d->b.ubo[1][1], 2 * sizeof(vka_range)))
+                                              | (sh[0] && d->b.ubo[0][0].size && d->b.ubo[0][1].size && !memcmp(&d->b.ubo[0][0], &d->b.ubo[1][0], 2 * sizeof(vka_range))) << 1);
+        if (variant >= VKA_FS_WPOS) { VkViewport v = draw_vp(d);
+            g_wpos_vp[0] = 2 / v.width; g_wpos_vp[1] = -1 - 2 * v.x / v.width; g_wpos_vp[2] = 2 / v.height; g_wpos_vp[3] = -1 - 2 * v.y / v.height; }
+    }
     k.fs_variant = (uint8_t)variant; k.gs_fx = g_claim_words != 0; turf_fsv = k.fs_variant;
     int src1_used = 0;
     for (uint32_t i = 0; i < R.ncolor; i++) {
@@ -6009,16 +6038,7 @@ eo_after_tex_masks:;
 
     // Viewport and scissor. The translator writes clip space for Metal (y up, origin upper left): Metal's viewport, flipped for a lower-left window origin as on Metal, then given
     // a negative height, maps it as Metal does (android/SHADERS.md "Depth and Y")
-    float vx = d->has_vp ? d->vp[0][0] : 0, vy = d->has_vp ? d->vp[0][1] : 0, vw = d->has_vp ? d->vp[0][2] : (float)R.full_w, vh = d->has_vp ? d->vp[0][3] : (float)R.full_h;
-    // The window origin is the one the viewport was recorded with (p_viewports.origin), not the device's now: the replay runs behind the game's thread, which may have
-    // switched it since. A capture from before the origin was recorded, and the implicit full-target viewport, take the device's
-    if (d->has_vp && d->vp_origin[0] ? d->vp_origin[0] == NVN_WINDOW_ORIGIN_MODE_LOWER_LEFT + 1 : vka_origin_ll()) { vy += vh; vh = -vh; }
-    { uint32_t sw; memcpy(&sw, d->vp_sw[0], 4);
-      if (sw == 0x100) { vy += vh; vh = -vh; }
-      else if (sw) VRED_ONCE("viewport swizzle %d,%d,%d,%d not implemented (drawn unswizzled)", d->vp_sw[0][0], d->vp_sw[0][1] ^ 2, d->vp_sw[0][2] ^ 4, d->vp_sw[0][3] ^ 6); }
-    float n0 = d->dr[0] < 0 ? 0 : d->dr[0] > 1 ? 1 : d->dr[0], n1 = d->dr[1] < 0 ? 0 : d->dr[1] > 1 ? 1 : d->dr[1];
-    if (!vw) vw = 1; if (!vh) vh = 1;
-    VkViewport vp = {vx, vy + vh, vw, -vh, n0, n1};
+    VkViewport vp = draw_vp(d);
     DY_SET(vp, vp, vk.vkCmdSetViewport(g_cb, 0, 1, &vp));
     VkRect2D scr = R.area;
     if (has_sc && !d->rast_discard) {
@@ -7166,11 +7186,15 @@ void vka_draw_skips(uint64_t dev[VKS_N], uint64_t *work, uint64_t *other) {
 }
 #endif
 
-// The pixel variant the live switches give a pixel draw of variant v (DM_VK_VARY_TRIM, then DM_VK_TAN_DERIV, then DM_VK_UV_PS where uv_ok: the draw's stages have the same
-// uniform ranges at slots 1 and 2). The draw path's choice, and the prewarm's test of a record's variant (vka_pso.c pw_run_record): a record of another setting is not made
-int vka_fs_env_variant(int v, int uv_ok) {
+// The pixel variant the live switches give a pixel draw of variant v (DM_VK_VARY_TRIM, then DM_VK_TAN_DERIV, then DM_VK_UV_PS where ok bit 0: the draw's stages have the same
+// uniform ranges at slots 1 and 2, then DM_VK_WPOS_DEPTH where ok bit 1: the same at slots 0 and 1). The draw path's choice, and the prewarm's test of a record's variant
+// (vka_pso.c pw_run_record): a record of another setting is not made
+int vka_fs_env_variant(int v, int ok) {
+    int uv_ok = ok & 1;
     if (v == DMSH_VK_MOD_BASE && VKA_ENV("DM_VK_VARY_TRIM", 0)) v = VKA_ENV("DM_VK_VARY_TRIM", 0) >= 2 ? VKA_FS_VARYPK : VKA_FS_VARY;   // 2: also packed
     if ((v == DMSH_VK_MOD_BASE || v == VKA_FS_VARY) && VKA_ENV("DM_VK_TAN_DERIV", 0)) v = VKA_ENV("DM_VK_TAN_DERIV", 0) >= 2 ? VKA_FS_TANF : VKA_FS_TAN;
     if (uv_ok && (v == DMSH_VK_MOD_BASE || v == VKA_FS_VARY || v == VKA_FS_TAN || v == VKA_FS_TANF) && VKA_ENV("DM_VK_UV_PS", 0)) v = VKA_FS_UV + (v == VKA_FS_TAN ? 1 : v == VKA_FS_TANF ? 2 : 0);
+    if ((ok & 2) && (v == DMSH_VK_MOD_BASE || v == VKA_FS_VARY || v == VKA_FS_TAN || v == VKA_FS_TANF || (v >= VKA_FS_UV && v <= VKA_FS_UV + 2)) && VKA_ENV("DM_VK_WPOS_DEPTH", 0))
+        v = VKA_FS_WPOS + (v >= VKA_FS_UV ? 3 + v - VKA_FS_UV : v == VKA_FS_TAN ? 1 : v == VKA_FS_TANF ? 2 : 0);
     return v;
 }

@@ -34,7 +34,7 @@ static void pause_point(void) { while (atomic_load_explicit(&g_pso_paused, memor
 // The keys' hash, 8 bytes a step: the draw path hashes a pipeline key (about 1 KB) per draw, and FNV a byte at a time took 1 us of it on the Adreno 840 phone's cores
 static inline uint64_t fnv(const void *p, size_t n, uint64_t h) { return vka_pw_fnv(p, n, h); }
 _Static_assert(VKA_PW_TOPO_MAX == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST && VKA_PW_POLY_MAX == VK_POLYGON_MODE_POINT && VKA_PW_LOGIC_MAX == VK_LOGIC_OP_SET
-               && VKA_PW_BLENDF_MAX == VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA && VKA_PW_BLENDOP_MAX == VK_BLEND_OP_MAX && VKA_PW_FS_VARIANT_MAX == VKA_FS_UV + 2 && VKA_PW_FS_FLAT == VKA_FS_FLAT, "vka_pwlist.h bounds");
+               && VKA_PW_BLENDF_MAX == VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA && VKA_PW_BLENDOP_MAX == VK_BLEND_OP_MAX && VKA_PW_FS_VARIANT_MAX == VKA_FS_WPOS + 5 && VKA_PW_FS_FLAT == VKA_FS_FLAT, "vka_pwlist.h bounds");
 
 // A small map from a byte key to a value (layouts, pipelines): open addressing on the key's hash, keys copied
 typedef struct { uint64_t h; void *key; void *val; uint64_t used; } ment;
@@ -454,13 +454,14 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
     // DM_VK_VARY_TRIM (live, default 0; vka_draw.c sets the key's VKA_FS_VARY): a plain vertex + pixel pipeline takes the pair's modules with the varyings cut (vka_shader_vary_pair). Only library shaders
     // (no remap / derived key), no vertex retype, no texture retype, no pool-feedback twin, base pixel variant: each stage then uses exactly the base module the cut replaces
     VkShaderModule vary_vs = VK_NULL_HANDLE, vary_fs = VK_NULL_HANDLE;
-    if (!mesh && sh[0] && sh[1] && !sh[2] && !sh[3] && !sh[4] && k->fs_variant >= VKA_FS_VARY && k->fs_variant <= VKA_FS_UV + 2 && !(k->vin_u | k->vin_s)
+    if (!mesh && sh[0] && sh[1] && !sh[2] && !sh[3] && !sh[4] && k->fs_variant >= VKA_FS_VARY && k->fs_variant <= VKA_FS_WPOS + 5 && !(k->vin_u | k->vin_s)
         && sh[0]->key == sh[0]->e->key && sh[1]->key == sh[1]->e->key) {
         int ok = 1;
         for (int st = 0; st < 2; st++) { int rg = vka_shader_tex_range(sh[st]); if (rg >= 0 && rg < 5 && (k->tex_u[rg] | k->tex_s[rg])) ok = 0; }
         VkShaderModule fb = ok ? vka_shader_module(sh[1], DMSH_VK_MOD_BASE) : VK_NULL_HANDLE;
-        if (fb && vka_shader_pfb_pick(fb, k->a2c, k->alpha_func) == fb) vka_shader_vary_pair(sh[0], sh[1], k->fs_variant == VKA_FS_VARYPK ? 1 : k->fs_variant == VKA_FS_TAN ? 2 : k->fs_variant == VKA_FS_TANF ? 6
-                                                                                                           : k->fs_variant >= VKA_FS_UV ? 8 | (k->fs_variant == VKA_FS_UV + 1 ? 2 : k->fs_variant == VKA_FS_UV + 2 ? 6 : 0) : 0, &vary_vs, &vary_fs);   // DM_VK_UV_PS
+        int fv = k->fs_variant, x = fv >= VKA_FS_WPOS ? (fv - VKA_FS_WPOS) % 3 : fv >= VKA_FS_UV ? fv - VKA_FS_UV : fv == VKA_FS_TAN ? 1 : fv == VKA_FS_TANF ? 2 : 0;   // x: 1 TAN, 2 TANF
+        int mode = (fv == VKA_FS_VARYPK) | (x == 1 ? 2 : x == 2 ? 6 : 0) | ((fv >= VKA_FS_UV && fv < VKA_FS_WPOS) || fv >= VKA_FS_WPOS + 3 ? 8 : 0) | (fv >= VKA_FS_WPOS ? 16 : 0);   // DM_VK_UV_PS, DM_VK_WPOS_DEPTH
+        if (fb && vka_shader_pfb_pick(fb, k->a2c, k->alpha_func) == fb) vka_shader_vary_pair(sh[0], sh[1], mode, &vary_vs, &vary_fs);
     }
     for (int i = 0; i < nord; i++) {
         vka_shader *s = sh[order[i]]; if (!s) continue;
@@ -468,7 +469,7 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
         uint32_t fu = 0, fsm = 0; if (fs && k->fs_variant == VKA_FS_RETYPE) fout_masks(s, k, &fu, &fsm);
         VkShaderModule mod = order[i] == 0 && (k->vin_u | k->vin_s) ? vka_shader_vin_module(s, k->vin_u, k->vin_s) : order[i] == 2 && k->gs_fx ? vka_shader_gs_module(s)
                            : fs && k->fs_variant == VKA_FS_FLAT ? vka_shader_flat_module(s)   // DM_VK_FLAT_FS
-                           : fs && k->fs_variant >= VKA_FS_VARY && k->fs_variant <= VKA_FS_UV + 2 ? vka_shader_module(s, DMSH_VK_MOD_BASE)   // DM_VK_VARY_TRIM (the pair's below)
+                           : fs && k->fs_variant >= VKA_FS_VARY && k->fs_variant <= VKA_FS_WPOS + 5 ? vka_shader_module(s, DMSH_VK_MOD_BASE)   // DM_VK_VARY_TRIM (the pair's below)
                            : fs && k->fs_variant == VKA_FS_RETYPE ? (fu | fsm ? vka_shader_fout_module(s, fu, fsm) : vka_shader_module(s, DMSH_VK_MOD_BASE))
                            : vka_shader_module(s, fs ? k->fs_variant : DMSH_VK_MOD_BASE);
         if (mod && order[i] == 0 && vary_vs) mod = vary_vs;   // DM_VK_VARY_TRIM
@@ -1439,7 +1440,8 @@ static void pw_run_record(size_t off, int order, int me) {
     // (before 09.12. such records were refused as impossible, so every TAN_DERIV pipeline compiled again in every run: Ocarina's camera pans hitched at each new area)
     if (!bad && r.kind == VKA_PW_GFX) {
         int v = kb[offsetof(vka_gkey, fs_variant)];
-        if (v >= VKA_FS_VARY && v != vka_fs_env_variant(DMSH_VK_MOD_BASE, 0) && v != vka_fs_env_variant(DMSH_VK_MOD_BASE, 1)) return;
+        if (v >= VKA_FS_VARY && v != vka_fs_env_variant(DMSH_VK_MOD_BASE, 0) && v != vka_fs_env_variant(DMSH_VK_MOD_BASE, 1) && v != vka_fs_env_variant(DMSH_VK_MOD_BASE, 2)
+            && v != vka_fs_env_variant(DMSH_VK_MOD_BASE, 3)) return;
     }
     int tok = -1; uint64_t key = 0;
     if (!bad) {   // through the gate after the frame's compiles (gate_enter), then held while another build of this shader runs (gate_hold)

@@ -41,7 +41,7 @@ static inline uint64_t vka_pw_hash(const pwrec *r, const void *kb) { pwrec c = *
 
 // Vk enum bounds the check uses (vka_pso.c asserts them against the Vulkan headers)
 enum { VKA_PW_TOPO_MAX = 10 /* PATCH_LIST */, VKA_PW_POLY_MAX = 2 /* POINT */, VKA_PW_LOGIC_MAX = 15 /* SET */, VKA_PW_BLENDF_MAX = 18 /* ONE_MINUS_SRC1_ALPHA */, VKA_PW_BLENDOP_MAX = 4 /* MAX */,
-       VKA_PW_FS_VARIANT_MAX = 12 /* VKA_FS_UV + 2 */, VKA_PW_FS_FLAT = 5 /* VKA_FS_FLAT: a diagnostic, never listed */ };
+       VKA_PW_FS_VARIANT_MAX = 18 /* VKA_FS_WPOS + 5 */, VKA_PW_FS_FLAT = 5 /* VKA_FS_FLAT: a diagnostic, never listed */ };
 // A record of a file before it is used: a file from another build, a truncated or damaged one must not reach pstate_fill (an ncolor of 200 indexes past cf[8]). 0 = skipped
 static inline int vka_pw_rec_ok(const pwrec *r, const uint8_t *kb) {
     if (r->kind > VKA_PW_MESH || !r->key[0] || r->klen > sizeof(vka_gkey)) return 0;
