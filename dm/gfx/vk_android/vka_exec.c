@@ -2628,6 +2628,7 @@ void vka_rp_gate(uint64_t g, VkEvent ev) {
         vka_crumb(g_cb, CR_GATE, g);   // DM_VK_CRUMBS: the GPU got past the gate's semaphore and its event (warm-play losses at a gate: which of the two held it)
     }
 }
+uint64_t vka_rec_fence(void) { return g_cur_fence ? g_cur_fence : vka_fence_last() + 1; }   // (as OP_FENCE_SYNC)
 void vka_rp_exec(const uint8_t *handle, uint64_t fence) { if (fence) g_cur_fence = fence; if (handle) { g_pk = NULL; g_nxret = 0; exec(handle, 0); } }
 // The worker's replay of one handle of a submission: 1 when it stopped at a wait that does not hold yet (out: where it goes on)
 int vka_rp_exec_pk(const uint8_t *handle, uint64_t fence, qs_cont *out) {

@@ -5255,33 +5255,48 @@ static void tdg_cs0_body(const vka_dstate *d, const vka_shader *sh) { g_tdg.f85_
 // shortcut: the grid is not restored afterwards (whatever reads it later in the frame sees FLT_MAX too); restore it if the A/B is taken as more than a diagnosis
 #define TDG_GRID_OFF 5488u
 #define TDG_GRID_N (32u * 18u)
-static uint64_t g_tdg_grid_logged;
-typedef struct { uint64_t frame; const float *g; float cpu_min, cpu_max; unsigned cpu_z; } tdg_gq;
+static uint64_t g_tdg_grid_logged, g_tdg_gs[2];   // DM_VK_TURF_GRID_SYNC since the last grid line: written, skipped (a GPU write pending: its own bytes are newer)
+typedef struct { uint64_t frame; const float *g; float cpu_min, cpu_max; unsigned cpu_z; float cpu[TDG_GRID_N]; } tdg_gq;
 static void tdg_grid_log(void *a) {
-    tdg_gq *q = a; const float *g = q->g; float mn = 3.4e38f, mx = -3.4e38f; unsigned z = 0, big = 0;
-    for (unsigned i = 0; i < TDG_GRID_N; i++) { float v = g[i]; mn = v < mn ? v : mn; mx = v > mx ? v : mx; z += v == 0; big += v > 1e30f; }
+    tdg_gq *q = a; const float *g = q->g; float mn = 3.4e38f, mx = -3.4e38f; unsigned z = 0, big = 0, diff = 0;
+    for (unsigned i = 0; i < TDG_GRID_N; i++) { float v = g[i]; mn = v < mn ? v : mn; mx = v > mx ? v : mx; z += v == 0; big += v > 1e30f; diff += memcmp(&g[i], &q->cpu[i], 4) != 0; }
     const float *r = g + 9 * 32;
-    VLOG("turf diag: frame %llu f85fe649's depth grid (slot 3 + 5488, 32x18 floats) at its dispatch: min %g max %g, %u of %u cells 0, %u above 1e30; row 9 cells 0/4/8/12/16/20/24/31: %g %g %g %g %g %g %g %g "
-         "(cells 0 = every tile dropped but those at the camera); the guest RAM's copy at the dispatch (CPU): min %g max %g, %u cells 0 (GPU grid 0 and CPU 0: its writer d6abafc8 / 24f2e2c9 did not reach it)",
-         (unsigned long long)q->frame, mn, mx, z, TDG_GRID_N, big, r[0], r[4], r[8], r[12], r[16], r[20], r[24], r[31], q->cpu_min, q->cpu_max, q->cpu_z);
+    VLOG("turf diag: frame %llu f85fe649's depth grid (c0[49] = NVN compute storage slot 0, + 5488, 32x18 floats) at its dispatch: min %g max %g, %u of %u cells 0, %u above 1e30; row 9 cells 0/4/8/12/16/20/24/31: %g %g %g %g %g %g %g %g "
+         "(cells 0 = every tile dropped but those at the camera); the guest RAM's copy at the dispatch (CPU): min %g max %g, %u cells 0; GPU != CPU in %u cells; DM_VK_TURF_GRID_SYNC=%d: %llu written, %llu skipped (GPU write pending)",
+         (unsigned long long)q->frame, mn, mx, z, TDG_GRID_N, big, r[0], r[4], r[8], r[12], r[16], r[20], r[24], r[31], q->cpu_min, q->cpu_max, q->cpu_z, diff,
+         (int)VKA_ENV("DM_VK_TURF_GRID_SYNC", 1), (unsigned long long)g_tdg_gs[0], (unsigned long long)g_tdg_gs[1]);
+    g_tdg_gs[0] = g_tdg_gs[1] = 0;
     free(q);
 }
+// DM_VK_TURF_GRID_SYNC=1 (live, default 1; 0 = as before): f85fe649 reads the grid as the GPU should see it here (vka_tex_gw_read: guest RAM with the copies, fills and inline
+// updates recorded before it), written into placed guest RAM just before the dispatch. Equal bytes change nothing; a range with a GPU write still pending (d6abafc8, the last
+// f85fe649) is left alone, its bytes are newer. (p26: the grid line showed 533 of 576 cells 0 on the GPU and valid depths on the CPU; that GPU copy was read back after a later
+// fence, from a scratch block already reused: vka_rec_fence and the static readback below. Whether the GPU really sees zeros is what the line says from p27 on.)
 static void tdg_cs0(const vka_dstate *d, const vka_shader *sh) {
     tdg_cs0_body(d, sh);
-    uint64_t ga = tdg_sb(d, sh, 5); VkBuffer b; VkDeviceSize o;   // cp_s3: c0[49] in f85fe649
+    uint64_t ga = tdg_sb(d, sh, 5); VkBuffer b; VkDeviceSize o;   // cp_s3: c0[49] in f85fe649 (NVN compute storage slot 0)
     if (!ga || !vka_addr(ga + TDG_GRID_OFF, TDG_GRID_N * 4, &b, &o, NULL) || (o & 3)) return;
     uint64_t f = vka_frame();
     if (VKA_ENV("DM_VK_TURF_DIAG", 0) && (!g_tdg_grid_logged || f >= g_tdg_grid_logged + 300)) {
-        vka_span sp; tdg_gq *q = malloc(sizeof *q);
-        if (q && vka_scratch(TDG_GRID_N * 4, 4, &sp)) {
+        static vka_span sp; static int have;   // (a block of its own: a scratch block is reused once its submission is done, before the line is read)
+        if (!have) have = vka_static(TDG_GRID_N * 4, 16, &sp) ? 1 : -1;
+        tdg_gq *q = have > 0 ? malloc(sizeof *q) : NULL;
+        if (q) {
             g_tdg_grid_logged = f; q->frame = f; q->g = (const float *)sp.ptr; q->cpu_min = 3.4e38f; q->cpu_max = -3.4e38f; q->cpu_z = 0;
-            static float cg[TDG_GRID_N];
-            if (cpu_read(ga + TDG_GRID_OFF, cg, sizeof cg)) for (unsigned i = 0; i < TDG_GRID_N; i++) { q->cpu_min = cg[i] < q->cpu_min ? cg[i] : q->cpu_min; q->cpu_max = cg[i] > q->cpu_max ? cg[i] : q->cpu_max; q->cpu_z += cg[i] == 0; }
+            if (!cpu_read(ga + TDG_GRID_OFF, q->cpu, sizeof q->cpu)) memset(q->cpu, 0, sizeof q->cpu);
+            for (unsigned i = 0; i < TDG_GRID_N; i++) { float v = q->cpu[i]; q->cpu_min = v < q->cpu_min ? v : q->cpu_min; q->cpu_max = v > q->cpu_max ? v : q->cpu_max; q->cpu_z += v == 0; }
             vka_barrier(g_cb); VkBufferCopy c = {o, sp.off, TDG_GRID_N * 4}; vk.vkCmdCopyBuffer(g_cb, b, sp.buf, 1, &c); vka_barrier(g_cb);
-            vka_after(vka_fence_last() + 1, tdg_grid_log, q);   // (read once the submission is done, as tdg_draw)
-        } else free(q);
+            vka_after(vka_rec_fence(), tdg_grid_log, q);   // (this submission's fence: done = the copy is in sp)
+        }
     }
     if (VKA_ENV("DM_VK_TURF_OCC_PASS", 0)) { vka_barrier(g_cb); vk.vkCmdFillBuffer(g_cb, b, o, TDG_GRID_N * 4, 0x7f7fffffu); vka_barrier(g_cb); }
+    else if (VKA_ENV("DM_VK_TURF_GRID_SYNC", 1)) {
+        static uint32_t gw[TDG_GRID_N];
+        int k = vka_tex_gw_read_placed(ga + TDG_GRID_OFF, sizeof gw, gw);
+        if (k && UB.n) ub_apply(ga + TDG_GRID_OFF, gw, sizeof gw);   // (inline updates still deferred: rd_cb's order)
+        if (!k) g_tdg_gs[1]++;
+        else { vka_barrier(g_cb); vk.vkCmdUpdateBuffer(g_cb, b, o, sizeof gw, gw); vka_barrier(g_cb); g_tdg_gs[0]++; }
+    }
 }
 static void tdg_draw(const vka_dstate *d, const p_draw *dw) {
     uint64_t f = vka_frame(); g_tdg.due = 0;
@@ -5316,7 +5331,7 @@ static void tdg_draw(const vka_dstate *d, const p_draw *dw) {
     p[7] = (uint32_t)miss;
     vka_barrier(g_cb);
     tdg_rb *q = malloc(sizeof *q); if (!q) return;
-    q->frame = f; q->p = p; q->ind = g_tdg.cs_ind; memcpy(q->g, g_tdg.cs_g, sizeof q->g); vka_after(vka_fence_last() + 1, tdg_rb_log, q);   // (the submission's end makes the copy visible to the host, as DM_VK_IND_PEEK)
+    q->frame = f; q->p = p; q->ind = g_tdg.cs_ind; memcpy(q->g, g_tdg.cs_g, sizeof q->g); vka_after(vka_rec_fence(), tdg_rb_log, q);   // (the submission's end makes the copy visible to the host, as DM_VK_IND_PEEK)
 }
 static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, const p_draw_idx *di) {
     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
