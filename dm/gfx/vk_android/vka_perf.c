@@ -378,6 +378,9 @@ static void pace_tick(double period_s) {
          "GPU clock floor %s; ADPF %s; window %d fps, panel %.2f Hz; thermal %d, headroom %.2f; CPU MHz %s; GPU MHz %s",
          (unsigned long long)f, s, itv, nf / s, vkpace_pct(P.gpu_us, P.ng, 50), vkpace_pct(P.gpu_us, P.ng, 90), vkpace_pct(P.span_us, P.ns, 50), vkpace_pct(P.span_us, P.ns, 90),
          nf ? (rec - P.rec0) / 1e6 / nf : 0.0, nf ? (cpu - P.cpu0) / 1e6 / nf : 0.0, nf ? (draws - P.draws0) / nf : 0.0, flb, adpf, wfps, hz, th, (double)head, cpus, gpus);
+    { extern uint8_t *dm_fps_state __attribute__((weak)); uint8_t *st = &dm_fps_state ? dm_fps_state : NULL;   // the game's add-on flags as they are now: the menu flips them live, the start line only shows the start
+      if (st) { uint32_t f38, f40; memcpy(&f38, st + 0x38, 4); memcpy(&f40, st + 0x40, 4);
+        VLOG("game state: Max Resolution %s, Texture Pool x2 %s, FPS Unlock %s, drs +0x40 %u", f38 & 1 ? "on" : "off", f38 & 2 ? "on" : "off", f38 & 4 ? "on" : "off", f40); } }
     pace_cost(f, nf, draws - P.draws0, nf ? (rec - P.rec0) / 1e6 / nf : 0.0);
     { void vka_kgsl_perf(uint64_t, double); vka_kgsl_perf(f, nf); }   // DM_VK_KGSL_PERF: the GPU's performance counters a frame over the same window (vka_dev.c)
     vkpace_reset(&P, now, f, draws, rec, cpu);

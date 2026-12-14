@@ -2321,7 +2321,7 @@ static void vka_tex_prune_locked(void) {
         if (pool_keep && im->pool_frame == cur_frame) continue;
         // A pool-read image (lightmaps, Link's gear) has no draw that binds it: evicted after 9 frames unseen, its slot reads zeros until the next readback remakes it
         // (Ocarina 14.12.: 87 of 144 made again, gear white for seconds). Kept DM_VK_POOL_KEEP frames (default 900, 0 = off) past its last read unless memory is pressed
-        if (im->pool_read && !g_psi_shrink && cur_frame - im->last_frame < (uint64_t)pool_keep_frames) continue;
+        if (im->pool_read && cur_frame - im->last_frame < (uint64_t)(g_psi_shrink && pool_keep_frames > 60 ? 60 : pool_keep_frames)) continue;   // pressed: 60 frames (p16: the gear went white under pressure)
         if (im->nkids) continue;   // (a level child's parent: its children see its image)
         if (vktl_skip_ws(&cfg, pinned, cur_frame, im->last_frame)) continue;
         int gpu = im->gpu_owned && !(im->superseded && cur_frame - im->last_frame >= 30);   // (DM_VK_IMG_SUPERSEDE: a superseded one goes like an uploadable image)

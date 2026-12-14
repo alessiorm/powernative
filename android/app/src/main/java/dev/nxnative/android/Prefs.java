@@ -672,7 +672,7 @@ final class Prefs {
     /** GPU timing (Game settings): "segment" or "submission" passed to the host as DM_NVN_GPU_TS, null for the game's default (its profile's gpu_timestamps) */
     static String gpuTs(Context c, String titleId) { return of(c).getString(gameKey("gpu_ts", titleId), null); }
     static void gpuTs(Context c, String titleId, String mode) { put(c, gameKey("gpu_ts", titleId), mode); }
-    /** Asynchronous pipelines (Game settings, default on): DM_VK_PSO_ASYNC=2, a pipeline the cache lacks is built in the background and its draws skipped until then */
+    /** Asynchronous pipelines (Game settings, default on): DM_VK_PSO_ASYNC=4, a pipeline the cache lacks is built in the background and its draws skipped until then */
     static boolean psoAsync(Context c, String titleId) { return of(c).getBoolean(gameKey("pso_async", titleId), true); }
     static void psoAsync(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("pso_async", titleId), on).commit(); }
     /** GPU clock warm-up (Game settings, default off): DM_VK_GPU_WARM=auto keeps PowerVR's governor clocked up in idle gaps and pauses when GPU-bound */
