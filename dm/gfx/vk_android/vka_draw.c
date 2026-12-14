@@ -5339,9 +5339,9 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             if (turf_n && g_turf_vpb == VKA_MODELL_VPB && d->b.ssbo[6][0].addr && d->b.ssbo[6][0].addr != d->b.ssbo[7][0].addr && VKA_ENV("DM_VK_MODELL_TASKBIND", 1))
                 { g_turf_src = 6; g_turf.mtask++; }   // DM_VK_MODELL_TASKBIND (vka_turf.h)
             if (turf_n && g_turf_vpb == VKA_MODELL_VPB && (g_turf_first & VKA_MODELL_CULL_BIT)) modell_cull_count(d, turf_n);   // DM_VK_MODELL_CULL's log counts
-            if (turf_n && vka_rasen_cs_on() && (sh[7]->key == VKA_RASEN_MESH || sh[7]->key == VKA_RASEN_A_MESH)) {   // DM_VK_RASEN_CS: finished vertices, if the look-ahead made them
+            if (turf_n && vka_lawn_kind(sh[7]->key) >= 0) {   // DM_VK_RASEN_CS / DM_VK_UG_CS: finished vertices, if the look-ahead made them
                 memu_ent *E = memu_find();
-                if (E && E->ok && E->ms == sh[7]) { tv = E->vs; turf_n = LW.cap; g_turf_first = (uint32_t)E->rec * LW.cap; g_lawn_arena = 1; LW.drawn++; } else { int vka_memu_covered(void); LW.fell++; LW.fell_cov += vka_memu_covered() != 0; }
+                if (E && E->ok && E->ms == sh[7]) { tv = E->vs; turf_n = E->n; g_turf_first = E->base; g_lawn_arena = 1; LW.drawn++; } else { int vka_memu_covered(void); LW.fell++; LW.fell_cov += vka_memu_covered() != 0; }
                 uint64_t f = vka_frame(); if (!LW.f0) LW.f0 = f;
                 else if (f >= LW.f0 + 300) { VLOG("lawn through compute (DM_VK_RASEN_CS): frame %llu: %llu draws from the arena, %llu through the vertex shader (not prepared; %llu of them inside a look-ahead's reach), %llu dispatches",
                                                   (unsigned long long)f, (unsigned long long)LW.drawn, (unsigned long long)LW.fell, (unsigned long long)LW.fell_cov, (unsigned long long)LW.disp); LW.f0 = f; LW.drawn = LW.fell = LW.fell_cov = LW.disp = 0; }

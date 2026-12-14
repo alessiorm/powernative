@@ -18,7 +18,7 @@
 // the barriers it meets (vka_memu_bar_met) and drops the entries past one it did not take inside the pass, which a new look-ahead from there then makes again
 #include "vka_memu_order.h"
 enum { MEMU_MAX = VKA_MEMU_ORDER_MAX };
-typedef struct { int ok, rec, indexed, points; vka_shader *vs, *ts, *ms, *tcs, *mcs; vka_layout tl, ml; VkPipeline tp, mp; } memu_ent;
+typedef struct { int ok, rec, indexed, points; uint32_t n, base; vka_shader *vs, *ts, *ms, *tcs, *mcs; vka_layout tl, ml; VkPipeline tp, mp; } memu_ent;
 static struct { int live, ntask, bars; vka_memu_order o; memu_ent e[MEMU_MAX]; uint16_t bar[MEMU_MAX]; vka_span rec; VkBuffer arena, ctl; uint32_t cap; int fresh; } MB;
 static memu_ent *g_memu_cur;
 static int vegetation_cut(const vka_dstate *d, vka_shader *const *sh);
@@ -55,7 +55,7 @@ void vka_memu_bar_met(int kept) {
 }
 // The record being replayed: its entry (the next of its record from the batch's cursor, taken), NULL when the batch has none left for it
 void vka_memu_cur(const uint8_t *p) { int i = vka_memu_order_take(&MB.o, p); g_memu_cur = i < 0 ? NULL : &MB.e[i]; }
-int vka_memu_on(void) { return V.memu || vka_rasen_cs_on(); }   // (DM_VK_RASEN_CS: the look-ahead runs for the lawn's compute)
+int vka_memu_on(void) { return V.memu || vka_rasen_cs_on() || vka_ug_cs_on(); }   // (DM_VK_RASEN_CS / DM_VK_UG_CS: the look-ahead runs for the lawn's / undergrowth's compute)
 int vka_memu_split_ok(void) { return V.memu; }   // a mesh draw the look-ahead did not prepare ends the pass (not for DM_VK_RASEN_CS: it takes the vertex shader path)
 int vka_memu_has(const uint8_t *p) { return vka_memu_order_find(&MB.o, p) >= 0; }   // the batch still has an entry for a meeting of record p
 static memu_ent *memu_find(void) { return g_memu_cur; }   // the entry of the draw being replayed (vka_memu_cur), NULL none
@@ -65,8 +65,9 @@ static void memu_write(uint32_t binding, VkBuffer b, VkDeviceSize off, VkDeviceS
     g_w.bi[k] = (VkDescriptorBufferInfo){b, off, range};
     g_w.w[k] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = binding, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &g_w.bi[k]};
 }
-// DM_VK_RASEN_CS (vka_turf.h): the lawn's arena (device memory, VKA_LAWN_SLOTS slots of cap blades x 6 vertices x 22 words), the batch's slots, walk index -> entry
-static struct { int tried, ok, n; VkBuffer buf; VkDeviceMemory mem; uint32_t cap; int16_t map[MEMU_MAX]; uint64_t disp, drawn, fell, fell_cov, f0; } LW;
+// DM_VK_RASEN_CS / DM_VK_UG_CS (vka_turf.h): the arena (device memory, VKA_LAWN_SLOTS x cap x 132 words: a lawn blade's 6 vertices x 22 words), handed out in walk
+// order (used: words taken in this look-ahead; each entry starts at a whole record of its own stride), walk index -> entry
+static struct { int tried, ok, n; uint32_t used; VkBuffer buf; VkDeviceMemory mem; uint32_t cap; int16_t map[MEMU_MAX]; uint64_t disp, drawn, fell, fell_cov, f0; } LW;
 static int g_lawn_arena;   // the draw being made reads the lawn's arena (bind_sets: memu_bind_arena)
 static void memu_bind_arena(void) { memu_write(VKA_MEMU_ARENA_BINDING, g_lawn_arena ? LW.buf : MB.arena, 0, VK_WHOLE_SIZE); }
 // A compute form's dispatch: its stage's bindings walked with the replay state of its draw, the arena and the records, its record's index, its indirect arguments
@@ -130,7 +131,8 @@ enum { MEMU_BEGIN, MEMU_ADD, MEMU_SETUP, MEMU_TASK, MEMU_DIST, MEMU_MESH, MEMU_E
 static int lawn_buf(void) {
     if (LW.tried) return LW.ok;
     LW.tried = 1;
-    uint32_t cap = (uint32_t)VKA_ENV("DM_VK_RASEN_MAX", 16384); if (cap < 64) cap = 64; if (cap > 32768) cap = 32768;   // (at most 4 x 32768 x 528 bytes = 66 MiB)
+    uint32_t cap = (uint32_t)VKA_ENV("DM_VK_RASEN_MAX", 16384), cu = (uint32_t)VKA_ENV("DM_VK_UG_MAX", 16384); if (cu > cap) cap = cu;
+    if (cap < 64) cap = 64; if (cap > 32768) cap = 32768;   // (at most 4 x 32768 x 528 bytes = 66 MiB)
     LW.cap = cap;
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = (VkDeviceSize)VKA_LAWN_SLOTS * cap * 6u * 22u * 4u, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
     VkResult r = vk.vkCreateBuffer(V.dev, &bi, NULL, &LW.buf);
@@ -143,8 +145,8 @@ static int lawn_buf(void) {
     VLOG("lawn through compute (DM_VK_RASEN_CS): arena %u slots x %u blades, %llu bytes", VKA_LAWN_SLOTS, cap, (unsigned long long)bi.size);
     return LW.ok = 1;
 }
-// One lawn draw's compute: its mesh stage's bindings walked with the look-ahead's state at the draw, the arena, a fixed dispatch (cap blades, 2 lanes a blade for
-// edeefae4, 1 for 3fa631a8: no indirect arguments); the shader clears every vertex of its slot, so a blade past the list's count (or a count past 138240) draws nothing
+// One lawn / undergrowth draw's compute: its mesh stage's bindings walked with the look-ahead's state at the draw, the arena, a fixed dispatch (E->n records, 2 lanes a
+// blade for edeefae4, 1 else: no indirect arguments); the shader clears every vertex of its records, so a record past the list's count (or a header not written) draws nothing
 static void lawn_dispatch(const vka_dstate *d, memu_ent *E) {
     vka_res *r = g_wk.r[5]; int pool = 0; char why[200]; vka_shader *cs = E->mcs;
     int n = vka_walk(&d->b, 7, cs->e, cs->b, cs->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, r, 512, &pool, why, sizeof why);
@@ -154,36 +156,43 @@ static void lawn_dispatch(const vka_dstate *d, memu_ent *E) {
     memu_write(VKA_MEMU_ARENA_BINDING, LW.buf, 0, VK_WHOLE_SIZE);
     memu_write(VKA_MEMU_REC_BINDING, LW.buf, 0, VK_WHOLE_SIZE);   // (in the compute layout; not read)
     if (!sets_push(&E->ml, VK_PIPELINE_BIND_POINT_COMPUTE, pool)) { E->ok = 0; return; }
-    uint32_t pc[4] = {(uint32_t)E->rec * LW.cap, LW.cap, 0, 0};
+    uint32_t pc[4] = {E->base, E->n, 0, 0};
     vk.vkCmdPushConstants(g_cb, E->ml.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, VKA_MEMU_PUSH_BYTES, pc);
     vka_crumb(g_cb, CR_DISPATCH, cs->key);
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, E->mp);
-    vk.vkCmdDispatch(g_cb, (LW.cap * (E->indexed ? 2u : 1u) + 63u) / 64u, 1, 1);
+    vk.vkCmdDispatch(g_cb, (E->n * (E->indexed ? 2u : 1u) + 63u) / 64u, 1, 1);
     g_pd[1].n = 0;   // (our push: the replay's last compute push is forgotten)
     LW.disp++;
 }
-// vka_memu_batch for DM_VK_RASEN_CS (without DM_VK_MESH_EMU): only the lawn's mesh draws get an entry, at most VKA_LAWN_SLOTS a look-ahead, each a slot of the arena;
+// vka_memu_batch for DM_VK_RASEN_CS / DM_VK_UG_CS (without DM_VK_MESH_EMU): only the lawn's / undergrowth's mesh draws get an entry, as long as the arena has room;
 // steps: a full barrier (the work before: the lists, and the draws of the last batch that read the slots), the dispatches, memu_bar(1) (compute to every stage)
 static int lawn_batch(int phase, const vka_dstate *d, const p_draw *dw, const uint8_t *p, int idx, int bars) {
-    (void)dw;
     switch (phase) {
-    case MEMU_BEGIN: vka_memu_order_reset(&MB.o); MB.live = 0; MB.bars = 0; LW.n = 0; g_memu_cur = NULL; memset(LW.map, 0xff, sizeof LW.map); return 1;
+    case MEMU_BEGIN: vka_memu_order_reset(&MB.o); MB.live = 0; MB.bars = 0; LW.n = 0; LW.used = 0; g_memu_cur = NULL; memset(LW.map, 0xff, sizeof LW.map); return 1;
     case MEMU_ADD: {
-        if (idx < 0 || idx >= MEMU_MAX || !g_cb || LW.n >= (int)VKA_LAWN_SLOTS) return 1;
+        if (idx < 0 || idx >= MEMU_MAX || !g_cb) return 1;
         const prog_t *mp = d->bst[7];
         { vka_shader *m = NULL; unsigned b2 = 0; if (d->bst[1] && d->bst[1] != mp && resolve(d->bst[1], 7, &m, &b2) && (m || (b2 & 1u << 7))) mp = d->bst[1]; }
         vka_shader *ms = NULL, *ts = NULL; unsigned bad = 0;
         if (!resolve(mp, 7, &ms, &bad)) return 1;
         if (!ms && (bad & 1u << 7)) ms = vka_prog_refused(mp, 7);
-        if (!ms || (ms->key != VKA_RASEN_MESH && ms->key != VKA_RASEN_A_MESH)) return 1;
+        int kind = ms ? vka_lawn_kind(ms->key) : -1; if (kind < 0) return 1;
         bad = 0; resolve(mp, 6, &ts, &bad); if (ts || (bad & 1u << 6)) return 1;   // (no task shader: the lawn has none)
         vka_shader *cs, *vs; if (!lawn_buf() || !vka_lawn_forms(ms, &cs, &vs)) return 1;
         vka_shader *c5[VKA_NSTAGE] = {0}; c5[5] = cs; vka_layout lay; VkPipeline pp;
         if (!vka_layout_of(c5, 1, &lay) || !(pp = vka_cs_pipeline(cs, &lay))) return 1;
+        // records and their stride in words (mk_rasen.py: lawn 6 / 3 vertices x 22, leaf / leaf_near 4 x 26, stalk 4 x 24); the undergrowth's count as vka_turf_instances
+        static const uint32_t RW[5] = {132, 66, 104, 104, 96}, LIM[5] = {0, 0, VKA_UG_LEAF_LIMIT, VKA_UG_NEAR_LIMIT, VKA_UG_STALK_LIMIT};
+        uint32_t n = LW.cap;
+        if (kind >= 2) { uint32_t cu = (uint32_t)VKA_ENV("DM_VK_UG_MAX", 16384); if (cu > LIM[kind]) cu = LIM[kind]; if (cu > LW.cap) cu = LW.cap;
+                         n = dw->ind ? cu : dw->count > 0 ? (uint32_t)dw->count * 32u : 0u; if (n > cu) n = cu; }
+        uint32_t base = (LW.used + RW[kind] - 1u) / RW[kind];
+        if (!n || (uint64_t)(base + n) * RW[kind] > (uint64_t)VKA_LAWN_SLOTS * LW.cap * 132u) return 1;   // (no room: the draw takes the vertex shader path)
         if (!MB.live) { MB.live = 1; vka_disp_settle(g_cb); }   // (the dispatches before write the lists it reads)
         int ei = vka_memu_order_add(&MB.o, p); if (ei < 0) return 1;
         memu_ent *E = &MB.e[ei]; memset(E, 0, sizeof *E);
         E->rec = LW.n++; E->ms = ms; E->vs = vs; E->mcs = cs; E->ml = lay; E->mp = pp; E->indexed = ms->key == VKA_RASEN_MESH; E->ok = 1;
+        E->n = n; E->base = base; LW.used = (base + n) * RW[kind];
         MB.bar[ei] = (uint16_t)(bars < 65535 ? bars : 65535); LW.map[idx] = (int16_t)ei;
         return 1;
     }

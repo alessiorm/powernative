@@ -15,6 +15,7 @@
 # python -I mk_rasen.py <ecead5cd0569091f.glsl> vka_ug_leafnear.vert leafnear
 # and for stalk 604134a5262ff670 (B52: count at +12, cap at +48, 48-byte records @327744 read straight by record = workgroup x 32 + lane, no list; 23 words a
 # corner, 4 vertices and 2 triangles (0,1,2) (2,1,3) a stalk): python -I mk_rasen.py <604134a5262ff670.glsl> vka_ug_stalk.vert stalk
+# Each undergrowth part also gets its DM_VK_UG_CS pair (vka_ug_*_cs.comp / _cs.vert, see DM_VK_RASEN_CS below): the body once a record, its 4 corners to the arena
 import os, re, sys
 src, dst = sys.argv[1], sys.argv[2]
 mode = sys.argv[3] if len(sys.argv) > 3 else ''
@@ -194,24 +195,28 @@ elif A:
 t = t.replace('#version 450\n', '#version 450\n' + note, 1)
 open(dst, 'w', newline='\n').write(t + main)
 print('ok', len(t.split('\n')), 'lines', file=sys.stderr)
-if LEAF:
-    sys.exit(0)
 
 # DM_VK_RASEN_CS (vka_draw.c lawn_batch): the same body as a compute shader run before the render pass opens (vka_exec.c's look-ahead), two lanes a blade (3fa631a8:
 # one), each lane once; its vertices go to the arena (binding 382, VKA_MEMU_ARENA_BINDING): vertex (base + record) * NV + k, 22 words (21 output words, word 21 = 1
 # when the body wrote it). A lane first marks its own vertices unwritten (word 21 only; a blade of the list then clears them whole) (edeefae4 lane 0: 0, 3, 4, lane 1: 1, 2, 5, as the vertex shader above; 3fa631a8: 0-2), so a blade
 # past the count, the limit or a header the GPU has not written leaves nothing drawable. The dispatch is fixed (DM_VK_RASEN_MAX blades, no indirect arguments).
 # Then vka_rasen_cs.vert / vka_rasen_a_cs.vert read the finished vertices: gl_InstanceIndex = base + record (firstInstance = base), gl_VertexIndex = k
-NV, LPB = (3, 1) if A else (6, 2)
+# DM_VK_UG_CS (vka_turf.h): the undergrowth the same way, one lane a record, its 4 corners: vertex (base + record) * 4 + k, UG[2] + 1 words (word UG[2] = 1 when written)
+NV, LPB = (4, 1) if LEAF else (3, 1) if A else (6, 2)
+NW = UG[2] if LEAF else 21   # output words a vertex; the vertex's stride NW + 1
 c = t
 for e in re.findall(r'layout\(location = \d+\) out vec4 o_l\d+;\n', c): c = c.replace(e, '')
-outs = ''.join(re.findall(r'layout\(location = \d+\) out vec4 o_l\d+;\n', t)); assert outs.count('out vec4') == 7
+outs = ''.join(re.findall(r'layout\(location = \d+\) out vec4 o_l\d+;\n', t)); assert outs.count('out vec4') == n_out
 for e in ('invariant gl_Position;\n', 'layout(constant_id = 0) const bool dm_gl_depth = false;\n'):
     assert c.count(e) == 1, e; c = c.replace(e, '')
-old = '        if ((a / 672u) * 32u + (r & 31u) == g_want) { g_o[r >> 5u] = v; g_wrote = true; }\n'
+old = '        if ((a / %du) * 32u + (r & 31u) == g_want) { g_o[r >> 5u] = v; g_wrote = true; }\n' % p_str
 assert c.count(old) == 1
-c = c.replace(old, '        uint k = (a / 672u) * 32u + (r & 31u);\n'
-                   '        if (k < %du && ((g_own >> k) & 1u) != 0u) { uint o = (g_vb + k) * 22u; g_ar.w[o + (r >> 5u)] = v; g_ar.w[o + 21u] = 1u; }\n' % NV)
+if LEAF:   # (the lane's leaf starts at vertex 0: k is its corner)
+    c = c.replace(old, '        uint k = (a / %du) * 32u + (r & 31u);\n'
+                       '        if (k < 4u) { uint o = (g_vb + k) * %du; g_ar.w[o + (r >> 5u)] = v; g_ar.w[o + %du] = 1u; }\n' % (p_str, NW + 1, NW))
+else:
+    c = c.replace(old, '        uint k = (a / 672u) * 32u + (r & 31u);\n'
+                       '        if (k < %du && ((g_own >> k) & 1u) != 0u) { uint o = (g_vb + k) * 22u; g_ar.w[o + (r >> 5u)] = v; g_ar.w[o + 21u] = 1u; }\n' % NV)
 c = c.replace('uint g_lane, g_rec, g_want;\n', 'uint g_lane, g_rec, g_want, g_own, g_vb;\n'
               'layout(set = 0, binding = 382, std430) buffer lawn_arena { uint w[]; } g_ar;\n'
               'layout(push_constant) uniform lawn_pc { uint base; uint cap; uint p2; uint p3; } g_pc;\n', 1)
@@ -245,26 +250,52 @@ void main()
     _73();
 }
 ''' % {'L': LPB, 'NV': NV, 'LANE': '(rec & 31u)' if A else '((rec & 15u) << 1u) | par', 'OWN': '7u' if A else '(par == 0u ? 25u : 38u)'}
+if LEAF:   # a record past the header's count (or a header not written) leaves its 4 corners unwritten
+    cf = front.replace('uint(gl_InstanceIndex)', 'rec').replace('''        {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+        }
+''', '            return;\n')
+    assert 'gl_' not in cf
+    cmain = '''
+layout(local_size_x = 64) in;
+void main()
+{
+    uint rec = gl_GlobalInvocationID.x;
+    if (rec >= g_pc.cap) return;
+    g_rec = rec; g_want = 0u; g_wrote = false;
+    g_lane = rec & 31u;
+    g_vb = (g_pc.base + rec) * 4u;
+    for (uint k = 0u; k < 4u; k++) g_ar.w[(g_vb + k) * %(W)du + %(NW)du] = 0u;   // its corners unwritten (the vertex shader draws a corner only with word %(NW)d set)
+%(F)s    for (uint k = 0u; k < 4u; k++)   // a record of the list: its corners start as the vertex shader path's (0, w = 1), the body writes over them
+    {
+        uint o = (g_vb + k) * %(W)du;
+        for (uint i = 0u; i < %(NW)du; i++) g_ar.w[o + i] = 0u;
+        g_ar.w[o + 3u] = 1065353216u;
+    }
+    %(BODY)s();
+}
+''' % {'W': NW + 1, 'NW': NW, 'F': cf, 'BODY': UG[5]}
 cdst = dst.replace('.vert', '_cs.comp')
-c = c.replace('as a vertex shader. Generated', 'as a compute shader (DM_VK_RASEN_CS: its vertices to the arena, before the pass). Generated', 1)
+c = c.replace('as a vertex shader. Generated', 'as a compute shader (%s: its vertices to the arena, before the pass). Generated' % ('DM_VK_UG_CS' if LEAF else 'DM_VK_RASEN_CS'), 1)
 open(cdst, 'w', newline='\n').write(c + cmain)
 tail = main[main.index('    float z = uintBitsToFloat(g_o[2])'):]
 vmain = '''#version 450
-// DM_VK_RASEN_CS (vka_draw.c lawn_batch): draws the lawn vertices %s wrote to the arena before the pass. Generated by glsl/mk_rasen.py
+// %s (vka_draw.c lawn_batch): draws the %s vertices %s wrote to the arena before the pass. Generated by glsl/mk_rasen.py
 invariant gl_Position;
 layout(constant_id = 0) const bool dm_gl_depth = false;
 layout(set = 0, binding = 382, std430) readonly buffer lawn_arena { uint w[]; } g_ar;
 %s
 void main()
 {
-    uint o = (uint(gl_InstanceIndex) * %du + min(uint(gl_VertexIndex), %du)) * 22u;
-    if (g_ar.w[o + 21u] == 0u)
+    uint o = (uint(gl_InstanceIndex) * %du + min(uint(gl_VertexIndex), %du)) * %du;
+    if (g_ar.w[o + %du] == 0u)
     {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
     }
-    uint g_o[21];
-    for (uint i = 0u; i < 21u; i++) g_o[i] = g_ar.w[o + i];
-''' % (os.path.basename(cdst), outs, NV, NV - 1) + tail
+    uint g_o[%d];
+    for (uint i = 0u; i < %du; i++) g_o[i] = g_ar.w[o + i];
+''' % ('DM_VK_UG_CS' if LEAF else 'DM_VK_RASEN_CS', 'undergrowth' if LEAF else 'lawn', os.path.basename(cdst), outs, NV, NV - 1, NW + 1, NW, NW, NW) + tail
 open(dst.replace('.vert', '_cs.vert'), 'w', newline='\n').write(vmain)
 print('ok compute + vertex', file=sys.stderr)

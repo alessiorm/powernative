@@ -53,6 +53,8 @@ ug = ['// SPIR-V of DM_VK_UG_VS (vka_turf.h): the undergrowth mesh shaders leaf 
       '// stalk; glslc -O --target-env=vulkan1.1, spirv-val clean). Edit the generator, not this file.',
       '#pragma once', '#include <stdint.h>'] + arr('vka_ug_leaf_vert_spv', spv_words('vka_ug_leaf.vert'))
 ug += arr('vka_ug_leafnear_vert_spv', spv_words('vka_ug_leafnear.vert')) + arr('vka_ug_stalk_vert_spv', spv_words('vka_ug_stalk.vert'))
+ug += sum((arr('vka_ug_%s_cs_comp_spv' % u, spv_words('vka_ug_%s_cs.comp' % u)) + arr('vka_ug_%s_cs_vert_spv' % u, spv_words('vka_ug_%s_cs.vert' % u))
+           for u in ('leaf', 'leafnear', 'stalk')), [])   # DM_VK_UG_CS
 open(os.path.join(here, '..', 'vka_ug_spv.h'), 'w', newline=NL).write(NL.join(ug) + NL)
 
 impo = ['// SPIR-V of the impostor cards (vka_impostor.h, DM_OOT_IMPOSTOR), made by glsl/mk_spv_h.py from glsl/vka_impostor.vert and glsl/vka_impostor.frag',

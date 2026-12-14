@@ -125,6 +125,15 @@ static vka_shader *vka_turf_vs(const vka_shader *m) {
 #define VKA_LAWN_KEY_CS UINT64_C(0x4c41574e43533031)   // "LAWNCS01"
 #define VKA_LAWN_KEY_VS UINT64_C(0x4c41574e56533031)   // "LAWNVS01"
 static int vka_rasen_cs_on(void) { static int on = -1; if (on < 0) on = DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_RASEN_CS", 0) == 1; return on && vka_rasen_on(); }
+// DM_VK_UG_CS=1 (restart, default 0; with DM_VK_UG_VS=1): the undergrowth (leaf, leaf_near, stalk) the same way: its mesh body once a record in a compute shader before
+// the pass (glsl/vka_ug_*_cs.comp, mk_rasen.py), 4 corners a record to the lawn's arena, then glsl/vka_ug_*_cs.vert reads them (the VS path ran the body once a corner, 4x)
+static int vka_ug_cs_on(void) { static int on = -1; if (on < 0) on = DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_UG_CS", 0) == 1; return on && vka_ug_on(); }
+// The arena form of mesh shader key: 0 lawn edeefae4, 1 lawn 3fa631a8, 2 leaf, 3 leaf_near, 4 stalk; -1 none (or its switch off)
+static int vka_lawn_kind(uint64_t k) {
+    if (vka_rasen_cs_on() && (k == VKA_RASEN_MESH || k == VKA_RASEN_A_MESH)) return k == VKA_RASEN_A_MESH;
+    if (vka_ug_cs_on() && VKA_UG_MESH(k)) return k == VKA_UG_LEAF_MESH ? 2 : k == VKA_UG_NEAR_MESH ? 3 : 4;
+    return -1;
+}
 static vka_shader *lawn_derive(const vka_shader *m, dmsh_vk_entry *e, VkShaderModule mod, uint8_t kind) {
     vka_shader *v = calloc(1, sizeof *v); if (!v) return NULL;
     *v = *m; memset(v->mods, 0, sizeof v->mods); v->mods[DMSH_VK_MOD_BASE] = mod;
@@ -139,12 +148,18 @@ static vka_shader *lawn_derive(const vka_shader *m, dmsh_vk_entry *e, VkShaderMo
 }
 // The compute form (memu 1: the arena and the push constant in its layout, vka_pso.c) and the arena's vertex shader (memu 2) of lawn mesh shader m; 0 = not made
 static int vka_lawn_forms(const vka_shader *m, vka_shader **cs, vka_shader **vs) {
-    static vka_shader *c[2], *v[2]; static int fail[2];
-    int a = m->key == VKA_RASEN_A_MESH;
-    if (fail[a]) return 0;
+    static vka_shader *c[5], *v[5]; static int fail[5];
+    static const struct { const uint32_t *c, *v; size_t cn, vn; } T[5] = {
+        {vka_rasen_cs_comp_spv, vka_rasen_cs_vert_spv, sizeof vka_rasen_cs_comp_spv, sizeof vka_rasen_cs_vert_spv},
+        {vka_rasen_a_cs_comp_spv, vka_rasen_a_cs_vert_spv, sizeof vka_rasen_a_cs_comp_spv, sizeof vka_rasen_a_cs_vert_spv},
+        {vka_ug_leaf_cs_comp_spv, vka_ug_leaf_cs_vert_spv, sizeof vka_ug_leaf_cs_comp_spv, sizeof vka_ug_leaf_cs_vert_spv},
+        {vka_ug_leafnear_cs_comp_spv, vka_ug_leafnear_cs_vert_spv, sizeof vka_ug_leafnear_cs_comp_spv, sizeof vka_ug_leafnear_cs_vert_spv},
+        {vka_ug_stalk_cs_comp_spv, vka_ug_stalk_cs_vert_spv, sizeof vka_ug_stalk_cs_comp_spv, sizeof vka_ug_stalk_cs_vert_spv}};
+    int a = vka_lawn_kind(m->key);
+    if (a < 0 || fail[a]) return 0;
     if (!c[a]) {
-        VkShaderModuleCreateInfo cc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = a ? sizeof vka_rasen_a_cs_comp_spv : sizeof vka_rasen_cs_comp_spv, .pCode = a ? vka_rasen_a_cs_comp_spv : vka_rasen_cs_comp_spv};
-        VkShaderModuleCreateInfo vc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = a ? sizeof vka_rasen_a_cs_vert_spv : sizeof vka_rasen_cs_vert_spv, .pCode = a ? vka_rasen_a_cs_vert_spv : vka_rasen_cs_vert_spv};
+        VkShaderModuleCreateInfo cc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = T[a].cn, .pCode = T[a].c};
+        VkShaderModuleCreateInfo vc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = T[a].vn, .pCode = T[a].v};
         VkShaderModule cm = VK_NULL_HANDLE, vm = VK_NULL_HANDLE;
         dmsh_vk_entry *ce = malloc(sizeof *ce), *ve = malloc(sizeof *ve);
         if (!ce || !ve || vk.vkCreateShaderModule(V.dev, &cc, NULL, &cm) || vk.vkCreateShaderModule(V.dev, &vc, NULL, &vm)) goto bad;
