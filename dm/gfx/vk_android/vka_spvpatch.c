@@ -2714,7 +2714,8 @@ fail:
 // its material block and s a float of the block before it; both blocks are bound to the pixel stage too. An affine function of a is an affine function of location 6
 // (a = M0^-1 (uv0 - T0)), and an affine function of an interpolated value is that function interpolated: the pixel shader computes 7 / 8 itself, 4 components a vertex fewer.
 // The vertex shader's expressions are matched exactly (one block, each store followed back through its register variables); anything else is refused.
-// shortcut: no guard for a singular M0 (uv0 scale 0: the vertex shader's 7 / 8 stay finite, these do not), upgrade when a material with such a matrix shows
+// Location 6 may itself be scaled ((M0 * a + T0) * s0, f545b7d8): divided by s0 first.
+// shortcut: no guard for a singular M0 or s0 = 0 (uv0 scale 0: the vertex shader's 7 / 8 stay finite, these do not), upgrade when a material with such a matrix shows
 enum { OpFSubU = 131, OpFDivU = 136, GlslFma = 50 };
 typedef struct { uint32_t var, row, comp; } uv_uni;             // a uniform float: the block's variable, its vec4 row, the component
 typedef struct { uint32_t attr; uv_uni p, q, t, s; } uv_form;   // attr.x * p + attr.y * q + t, times s when s.var
@@ -2761,13 +2762,14 @@ uint32_t *vka_spv_uv_ps(const uint32_t *vw, size_t vn, const uint32_t *fw, size_
     int vok = smod_open(&V, vw, vn), fok = smod_open(&F, fw, fn);
     if (!vok || !fok || nbind < 1 || nbind > 8) UFAIL("not SPIR-V");
     // The vertex shader: what it stores to locations 6, 7 and 8 (.x / .y)
-    uint32_t VB = V.bound, *def, *fwd, *cur, *oloc, *vb, out[3][2] = {{0}}, v_f = 0, v_v4 = 0, v_glsl = 0;
+    uint32_t VB = V.bound, *def, *fwd, *cur, *oloc, *vb, out[3][2] = {{0}}, v_f = 0, v_v4 = 0, v_glsl = 0, v_ep = 0;
     if (!(tab = calloc(VB, 5 * 4))) UFAIL("out of memory");
     def = tab; fwd = tab + VB; cur = tab + 2 * VB; oloc = tab + 3 * VB; vb = tab + 4 * VB;   // oloc: an output's location + 1; vb: a set 0 variable's binding + 1
-    size_t vbody = vn; int labels = 0;
+    size_t vbody = vn; int labels = 0, nfn = 0;
     for (size_t i = 5; i < vn;) {
         uint32_t op = vw[i] & 0xffff, len = vw[i] >> 16;
         if (op == OpFunction) { vbody = i; break; }
+        if (op == OpEntryPoint && len >= 3 && !v_ep) v_ep = vw[i + 2];
         if (op == OpDecorate && len >= 4 && vw[i + 1] < VB) { uint32_t v = vw[i + 1];
             if (vw[i + 2] == DecLocation && V.op[v] == OpVariable && V.a2[v] == SCOutput) oloc[v] = vw[i + 3] + 1;
             if (vw[i + 2] == DecBinding) vb[v] = vw[i + 3] + 1; }
@@ -2780,7 +2782,13 @@ uint32_t *vka_spv_uv_ps(const uint32_t *vw, size_t vn, const uint32_t *fw, size_
     if (!v_glsl || !v_f || !v_v4) UFAIL("vertex shader without GLSL.std.450, float or vec4");
     for (size_t i = vbody; i < vn;) {
         uint32_t op = vw[i] & 0xffff, len = vw[i] >> 16;
-        if (op == OpLabel && ++labels > 1) UFAIL("vertex shader branches");
+        // main must be the first function and one block; helper functions after it (Ocarina's skinned f4860411 / f545b7d8) are fine: a store of theirs to 6..8 .xy
+        // lands after main's and is refused as stored twice / whole after its components
+        if (op == OpFunction && ++nfn == 1 && (len < 3 || vw[i + 2] != v_ep)) UFAIL("vertex entry point is not the first function");
+        if (op == OpLabel && nfn == 1 && ++labels > 1) UFAIL("vertex shader branches");
+        if (op == OpFunctionCall && nfn == 1) for (uint32_t k = 4; k < len; k++) { uint32_t p = vw[i + k], aop = p < VB && def[p] ? vw[def[p]] & 0xffff : 0;   // a variable passed by pointer: value unknown after
+            if (aop == OpAccessChain || aop == OpInBoundsAccessChain) { p = vw[def[p] + 3]; aop = p < VB && def[p] ? vw[def[p]] & 0xffff : 0; }
+            if (aop == OpVariable) cur[p] = 0; }
         if ((op == OpVariable || op == OpLoad || op == OpAccessChain || op == OpInBoundsAccessChain || op == OpFMul || op == OpFAddT || op == OpExtInst) && len >= 3 && vw[i + 2] < VB) def[vw[i + 2]] = (uint32_t)i;
         if (op == OpLoad && len >= 4 && vw[i + 2] < VB && vw[i + 3] < VB && def[vw[i + 3]] && (vw[def[vw[i + 3]]] & 0xffff) == OpVariable) fwd[vw[i + 2]] = cur[vw[i + 3]];
         if (op == OpStore && len >= 3 && vw[i + 1] < VB && vw[i + 2] < VB) { uint32_t p = vw[i + 1], L;
@@ -2790,11 +2798,12 @@ uint32_t *vka_spv_uv_ps(const uint32_t *vw, size_t vn, const uint32_t *fw, size_
             else if ((aop == OpAccessChain || aop == OpInBoundsAccessChain) && a[3] < VB && (L = oloc[a[3]]) >= 7 && L <= 9) {
                 if ((a[0] >> 16) != 5 || a[4] >= VB || V.op[a[4]] != OpConstant) UFAIL("vertex output %u stored through another chain", L - 1);
                 uint32_t k = V.a2[a[4]];
-                if (k < 2) { if (out[L - 7][k]) UFAIL("vertex output %u stored twice", L - 1); out[L - 7][k] = vw[i + 2]; } } }
+                if (k < 2) { if (out[L - 7][k]) UFAIL("vertex output %u stored twice", L - 1); out[L - 7][k] = vw[i + 2]; } }
+            else if ((aop == OpAccessChain || aop == OpInBoundsAccessChain) && a[3] < VB && def[a[3]] && (vw[def[a[3]]] & 0xffff) == OpVariable) cur[a[3]] = 0; }   // a part of a variable: its value unknown
         i += len;
     }
     uv_vs C = {vw, &V, def, fwd, v_glsl, v_f}; uv_form f6[2], ft[2][2];
-    for (int k = 0; k < 2; k++) if (!out[0][k] || !uv_match(&C, out[0][k], &f6[k]) || f6[k].s.var || f6[k].attr != f6[0].attr) UFAIL("vertex output 6 is not matrix * attribute + offset");
+    for (int k = 0; k < 2; k++) if (!out[0][k] || !uv_match(&C, out[0][k], &f6[k]) || f6[k].attr != f6[0].attr) UFAIL("vertex output 6 is not [scale *] (matrix * attribute + offset)");
     // The pixel shader
     uint32_t B = F.bound, nb = B, loc[32] = {0}, ep = 0, t_f = 0, t_v4 = 0, t_i = 0, fvar[8] = {0};
     size_t body = fn;
@@ -2883,6 +2892,8 @@ uint32_t *vka_spv_uv_ps(const uint32_t *vw, size_t vn, const uint32_t *fw, size_
                 uint32_t y[14] = {4u << 16 | OpLoad, t_v4, lU, vU, 5u << 16 | OpCompositeExtractT, t_f, ux, lU, 0, 5u << 16 | OpCompositeExtractT, t_f, uy, lU, 1};
                 if (!put_n(&o, y, 14)) bad = 1;
                 UV_U(f6[0].p, &p0); UV_U(f6[0].q, &q0); UV_U(f6[0].t, &t0); UV_U(f6[1].p, &p1); UV_U(f6[1].q, &q1); UV_U(f6[1].t, &t1);
+                if (f6[0].s.var) { uint32_t S; UV_U(f6[0].s, &S); ux = UV_B(OpFDivU, ux, S); }   // location 6 scaled (Ocarina's f545b7d8: times c4[9].w)
+                if (f6[1].s.var) { uint32_t S; UV_U(f6[1].s, &S); uy = UV_B(OpFDivU, uy, S); }
                 uint32_t x = UV_B(OpFSubU, ux, t0), yy = UV_B(OpFSubU, uy, t1), det = UV_B(OpFSubU, UV_B(OpFMul, p0, q1), UV_B(OpFMul, q0, p1));
                 uint32_t ax = UV_B(OpFDivU, UV_B(OpFSubU, UV_B(OpFMul, x, q1), UV_B(OpFMul, q0, yy)), det), ay = UV_B(OpFDivU, UV_B(OpFSubU, UV_B(OpFMul, p0, yy), UV_B(OpFMul, p1, x)), det);
                 for (int j = 0; j < nt; j++) { uint32_t r[2];

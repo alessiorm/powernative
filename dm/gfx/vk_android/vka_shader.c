@@ -1089,7 +1089,7 @@ void vka_shader_vary_pair(vka_shader *vs, vka_shader *fs, int mode, VkShaderModu
         uint32_t *u = vka_spv_uv_ps(v, vn / 4, f, fn / 4, vb, fb, 2, &ul, &un, uerr, sizeof uerr);
         static _Atomic uint64_t nuv, nkeep;
         if (u) { free(f); f = u; fn = un * 4; tan = 1; uint64_t c = atomic_fetch_add(&nuv, 1) + 1;
-                 if (c <= 8 || c % 100 == 0) VLOG("texture coordinates in the pixel shader (DM_VK_UV_PS=1): pixel %016llx behind vertex %016llx reads locations %#x no more; %llu pairs", (unsigned long long)fs->key, (unsigned long long)vs->key, ul, (unsigned long long)c); }
+                 if (c <= 8 || c % 10 == 0) VLOG("texture coordinates in the pixel shader (DM_VK_UV_PS=1): pixel %016llx behind vertex %016llx reads locations %#x no more; %llu pairs", (unsigned long long)fs->key, (unsigned long long)vs->key, ul, (unsigned long long)c); }
         else if (atomic_fetch_add(&nkeep, 1) < 8) VLOG("texture coordinates in the pixel shader: pixel %016llx behind vertex %016llx kept: %s", (unsigned long long)fs->key, (unsigned long long)vs->key, uerr); }
     uint32_t *fo = f ? vka_spv_vary_fs(f, fn / 4, &fcut, &fon, err, sizeof err) : NULL;
     if (!fo && tan) { fo = f; fon = fn / 4; f = NULL; err[0] = 0; }   // nothing to cut: the derived-tangent module as it is
