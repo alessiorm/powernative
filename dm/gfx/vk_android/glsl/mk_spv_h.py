@@ -46,6 +46,7 @@ rasen = ['// SPIR-V of DM_VK_RASEN_VS (vka_turf.h): the lawn mesh shader edeefae
          '#pragma once', '#include <stdint.h>'] + arr('vka_rasen_vert_spv', spv_words('vka_rasen.vert')) + arr('vka_rasen_a_vert_spv', spv_words('vka_rasen_a.vert'))
 rasen += (arr('vka_rasen_cs_comp_spv', spv_words('vka_rasen_cs.comp')) + arr('vka_rasen_cs_vert_spv', spv_words('vka_rasen_cs.vert'))
           + arr('vka_rasen_a_cs_comp_spv', spv_words('vka_rasen_a_cs.comp')) + arr('vka_rasen_a_cs_vert_spv', spv_words('vka_rasen_a_cs.vert')))   # DM_VK_RASEN_CS
+rasen += arr('vka_rasen_cs2_comp_spv', spv_words('vka_rasen_cs2.comp')) + arr('vka_rasen_a_cs2_comp_spv', spv_words('vka_rasen_a_cs2.comp'))   # DM_VK_RASEN_GREG
 open(os.path.join(here, '..', 'vka_rasen_spv.h'), 'w', newline=NL).write(NL.join(rasen) + NL)
 
 ug = ['// SPIR-V of DM_VK_UG_VS (vka_turf.h): the undergrowth mesh shaders leaf fed302d791a4ba43, leaf_near ecead5cd0569091f and stalk 604134a5262ff670 as vertex shaders',

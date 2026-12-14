@@ -150,15 +150,20 @@ static vka_shader *lawn_derive(const vka_shader *m, dmsh_vk_entry *e, VkShaderMo
     return v;
 }
 // The compute form (memu 1: the arena and the push constant in its layout, vka_pso.c) and the arena's vertex shader (memu 2) of lawn mesh shader m; 0 = not made
+// DM_VK_RASEN_GREG (live, default 1): the lawn's compute with the global-memory helpers' cached table entry in registers (glsl/vka_rasen_cs2.comp, mk_rasen.py gm_regs:
+// the same words, no table load on a hit; forms 5 / 6); 0: the compute as before (forms 0 / 1)
 static int vka_lawn_forms(const vka_shader *m, vka_shader **cs, vka_shader **vs) {
-    static vka_shader *c[5], *v[5]; static int fail[5];
-    static const struct { const uint32_t *c, *v; size_t cn, vn; } T[5] = {
+    static vka_shader *c[7], *v[7]; static int fail[7];
+    static const struct { const uint32_t *c, *v; size_t cn, vn; } T[7] = {
         {vka_rasen_cs_comp_spv, vka_rasen_cs_vert_spv, sizeof vka_rasen_cs_comp_spv, sizeof vka_rasen_cs_vert_spv},
         {vka_rasen_a_cs_comp_spv, vka_rasen_a_cs_vert_spv, sizeof vka_rasen_a_cs_comp_spv, sizeof vka_rasen_a_cs_vert_spv},
         {vka_ug_leaf_cs_comp_spv, vka_ug_leaf_cs_vert_spv, sizeof vka_ug_leaf_cs_comp_spv, sizeof vka_ug_leaf_cs_vert_spv},
         {vka_ug_leafnear_cs_comp_spv, vka_ug_leafnear_cs_vert_spv, sizeof vka_ug_leafnear_cs_comp_spv, sizeof vka_ug_leafnear_cs_vert_spv},
-        {vka_ug_stalk_cs_comp_spv, vka_ug_stalk_cs_vert_spv, sizeof vka_ug_stalk_cs_comp_spv, sizeof vka_ug_stalk_cs_vert_spv}};
+        {vka_ug_stalk_cs_comp_spv, vka_ug_stalk_cs_vert_spv, sizeof vka_ug_stalk_cs_comp_spv, sizeof vka_ug_stalk_cs_vert_spv},
+        {vka_rasen_cs2_comp_spv, vka_rasen_cs_vert_spv, sizeof vka_rasen_cs2_comp_spv, sizeof vka_rasen_cs_vert_spv},
+        {vka_rasen_a_cs2_comp_spv, vka_rasen_a_cs_vert_spv, sizeof vka_rasen_a_cs2_comp_spv, sizeof vka_rasen_a_cs_vert_spv}};
     int a = vka_lawn_kind(m->key);
+    if (a >= 0 && a < 2 && VKA_ENV("DM_VK_RASEN_GREG", 1)) a += 5;
     if (a < 0 || fail[a]) return 0;
     if (!c[a]) {
         VkShaderModuleCreateInfo cc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = T[a].cn, .pCode = T[a].c};
@@ -166,9 +171,9 @@ static int vka_lawn_forms(const vka_shader *m, vka_shader **cs, vka_shader **vs)
         VkShaderModule cm = VK_NULL_HANDLE, vm = VK_NULL_HANDLE;
         dmsh_vk_entry *ce = malloc(sizeof *ce), *ve = malloc(sizeof *ve);
         if (!ce || !ve || vk.vkCreateShaderModule(V.dev, &cc, NULL, &cm) || vk.vkCreateShaderModule(V.dev, &vc, NULL, &vm)) goto bad;
-        *ce = *m->e; ce->stage = DMSH_VK_STAGE_CS; ce->key = m->key ^ VKA_LAWN_KEY_CS; ce->flags &= (uint16_t)~(DMSH_VK_F_MESH_PRIM | DMSH_VK_F_GL_DEPTH | DMSH_VK_F_SUBGROUP);
+        *ce = *m->e; ce->stage = DMSH_VK_STAGE_CS; ce->key = m->key ^ VKA_LAWN_KEY_CS ^ (a >= 5 ? 0x100 : 0); ce->flags &= (uint16_t)~(DMSH_VK_F_MESH_PRIM | DMSH_VK_F_GL_DEPTH | DMSH_VK_F_SUBGROUP);
         ce->local[0] = 64; ce->local[1] = ce->local[2] = 1; ce->shared = 0;
-        *ve = *m->e; ve->stage = DMSH_VK_STAGE_VS; ve->key = m->key ^ VKA_LAWN_KEY_VS; ve->flags &= (uint16_t)~(DMSH_VK_F_MESH_PRIM | DMSH_VK_F_SUBGROUP);   // (GL_DEPTH kept: dm_gl_depth)
+        *ve = *m->e; ve->stage = DMSH_VK_STAGE_VS; ve->key = m->key ^ VKA_LAWN_KEY_VS ^ (a >= 5 ? 0x100 : 0); ve->flags &= (uint16_t)~(DMSH_VK_F_MESH_PRIM | DMSH_VK_F_SUBGROUP);   // (GL_DEPTH kept: dm_gl_depth)
         ve->bind_count = 0; ve->c1_len = 0; ve->vin_mask = 0; ve->vin_types = 0;
         vka_shader *cv = lawn_derive(m, ce, cm, 1), *vv = cv ? lawn_derive(m, ve, vm, 2) : NULL;
         if (!cv || !vv) { free(cv); goto bad; }
