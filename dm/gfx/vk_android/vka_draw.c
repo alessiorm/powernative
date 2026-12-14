@@ -3479,14 +3479,59 @@ static int oot_shadow_find(int s, uint64_t addr, VkDescriptorBufferInfo *bi) {
     }
     return 0;
 }
+// a range that crosses a shadowed range of slot s without lying inside it (its bytes are split between the slice and guest RAM)
+static int oot_shadow_cross(int s, uint64_t addr, uint64_t n) {
+    for (uint32_t j = 0; j < g_oot_sb.n[s]; j++) { uint64_t a = g_oot_sb.ent[s][j].addr, e = a + g_oot_sb.ent[s][j].sz; if (addr < e && addr + n > a && !(addr >= a && addr + n <= e)) return 1; }
+    return 0;
+}
+// DM_OOT_OVERLAP_DIAG=1 (live, default 0): every 300 frames up to 24 lines "oot overlap diag": the bindings that meet a shadow slice or carry GPU state from frame to frame, by shader,
+// stage and address: kind "reads N-1" (a reader bound the frame before's slice: data shared across the frame boundary), "rw rebound" (DM_OOT_OVERLAP_RW), "CROSSES" (a binding
+// part inside a slice: split bytes, a picture-fault candidate), "rw kept" (a storage rw bound in place in this and the frame before: state carried across frames, e.g. exposure)
+enum { OD_READ, OD_PREV, OD_RW, OD_CROSS, OD_KEPT, OD_N };
+static struct { uint64_t key, addr, last; uint32_t size, n; uint8_t st, kind; } g_od[256]; static uint64_t g_od_f0;
+static void od_note(uint64_t key, int st, int kind, uint64_t addr, uint64_t size) {
+    if (!VKA_ENV("DM_OOT_OVERLAP_DIAG", 0)) return;
+    uint64_t f = vka_frame();
+    unsigned h = (unsigned)(((addr >> 4) ^ key ^ ((uint64_t)st << 3 | kind)) * 0x9E3779B1u) >> 24;
+    for (unsigned i = 0; i < 8; i++) { unsigned k = (h + i) & 255;
+        if (!g_od[k].n || (g_od[k].key == key && g_od[k].addr == addr && g_od[k].st == st && g_od[k].kind == kind)) {
+            if (!g_od[k].n) { g_od[k].key = key; g_od[k].addr = addr; g_od[k].st = (uint8_t)st; g_od[k].kind = (uint8_t)kind; g_od[k].size = (uint32_t)size; }
+            if (g_od[k].last != f) { g_od[k].n++; g_od[k].last = f; }   // frames it was seen in
+            break; } }
+    if (!g_od_f0) g_od_f0 = f;
+    if (f < g_od_f0 + 300) return;
+    static const char *kn[OD_N] = {"reads its frame's slice", "reads N-1", "rw rebound", "CROSSES a slice", "rw kept"};
+    int lines = 0;
+    for (int kind = OD_N - 1; kind >= 0; kind--) for (int k = 0; k < 256 && lines < 24; k++) if (g_od[k].n && g_od[k].kind == kind && kind != OD_READ) {
+        VLOG("oot overlap diag: frames %llu-%llu: %s: shader %016llx stage %d addr %#llx size %#x in %u frames", (unsigned long long)g_od_f0, (unsigned long long)f, kn[kind],
+             (unsigned long long)g_od[k].key, g_od[k].st, (unsigned long long)g_od[k].addr, g_od[k].size, g_od[k].n); lines++; }
+    memset(g_od, 0, sizeof g_od); g_od_f0 = f;
+}
 static int oot_shadow_ssbo(uint64_t key, int st, int rw, uint64_t addr, VkDescriptorBufferInfo *bi, int *in_place) {
     int ov = VKA_ENV("DM_OOT_OVERLAP", 0);
     if (!ov || bi->range < 4) return 0;
+    if (rw && VKA_ENV("DM_OOT_OVERLAP_DIAG", 0)) {   // "rw kept": the same rw range bound in place in consecutive frames (any key; a shadowed one is rebound below)
+        static struct { uint64_t addr, f; } seen[512]; unsigned h = (unsigned)((addr >> 4) * 0x9E3779B1u) >> 23; uint64_t fr = vka_frame();
+        if (seen[h].addr == addr && seen[h].f + 1 == fr) od_note(key, st, OD_KEPT, addr, bi->range);
+        if (seen[h].addr != addr || seen[h].f != fr) { seen[h].addr = addr; seen[h].f = fr; }
+    }
     uint64_t f = vka_frame();
     int slot = (int)(f % OOT_SB_SLOTS), ps = (int)((f + OOT_SB_SLOTS - 1) % OOT_SB_SLOTS);
     if (g_oot_sb.frame[slot] != f) { g_oot_sb.frame[slot] = f; g_oot_sb.used[slot] = 0; g_oot_sb.n[slot] = 0; }
-    if (st == 5 && rw) {
-        if (ov == 1 && key != UINT64_C(0x50d3050cfa7cded5) && key != UINT64_C(0x3d0d6d61bb9076e7)) return 0;
+    if (!VKA_ENV("DM_OOT_OVERLAP_SHADOW", 1)) return 0;   // =0: SYNC_EARLY + UB_SNAP only, no slices (bisects the overlap's parts live)
+    int ring = st == 5 && rw && (ov != 1 || key == UINT64_C(0x50d3050cfa7cded5) || key == UINT64_C(0x3d0d6d61bb9076e7));
+    if (!ring) {
+        // any other binding over a slice (this frame's, or the frame before's: a range written in N-1 and read in N): a reader takes the slice's bytes; a writer (DM_OOT_OVERLAP_RW,
+        // live, default 1) writes into the slice too. Before 2026-12-14 a non-ring rw binding stayed in guest RAM while every later reader of that range bound the slice, so
+        // whatever it wrote (or a reader of guest RAM read) went past the other side: the lawn chain's lists, if they sit in a ring range, read as the snapshot (suspected: grass gone)
+        if (rw && !VKA_ENV("DM_OOT_OVERLAP_RW", 1)) return 0;
+        int cur = g_oot_sb.buf[slot] && g_oot_sb.frame[slot] == f, prv = g_oot_sb.buf[ps] && g_oot_sb.frame[ps] + 1 == f;
+        if (cur && oot_shadow_find(slot, addr, bi)) { *in_place = 0; g_oot_sb_hits++; od_note(key, st, rw ? OD_RW : OD_READ, addr, bi->range); return 1; }
+        if (prv && oot_shadow_find(ps, addr, bi)) { *in_place = 0; g_oot_sb_hits++; od_note(key, st, rw ? OD_RW : OD_PREV, addr, bi->range); return 1; }
+        if ((cur && oot_shadow_cross(slot, addr, bi->range)) || (prv && oot_shadow_cross(ps, addr, bi->range))) { g_oot_sb_miss++; od_note(key, st, OD_CROSS, addr, bi->range); }
+        return 0;
+    }
+    {
         if (!oot_shadow_init(slot)) return 0;
         if (oot_shadow_find(slot, addr, bi)) { *in_place = 0; return 1; }   // written or read earlier this frame: the same bytes
         VkDeviceSize align = V.sb_align > 16 ? V.sb_align : 16;
@@ -3500,10 +3545,6 @@ static int oot_shadow_ssbo(uint64_t key, int st, int rw, uint64_t addr, VkDescri
         *in_place = 0;
         return 1;
     }
-    if (rw) return 0;
-    // a reader: this frame's slice, else the frame before's (a range written in frame N-1 and read in N)
-    if ((g_oot_sb.buf[slot] && oot_shadow_find(slot, addr, bi)) || (g_oot_sb.buf[ps] && g_oot_sb.frame[ps] + 1 == f && oot_shadow_find(ps, addr, bi))) { *in_place = 0; g_oot_sb_hits++; return 1; }
-    return 0;
 }
 
 static vka_res g_res[512];   // the NaN scan's own walk (DM_VK_NANSCAN_FS)
