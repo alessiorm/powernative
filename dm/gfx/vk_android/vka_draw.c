@@ -5229,6 +5229,16 @@ static void tdg_rb_log(void *a) {
          w[0], w[1], w[2], w[3], w[3], w[4], w[5], w[6], w[7] ? " (header or arguments not in placed guest RAM: ffffffff = not read)" : "", w[8], w[11], w[12], w[15]);
     VLOG("turf diag: frame %llu one step up: f85fe649's tiles (60dd0e6e's input) groups %u count %u; 60dd0e6e dispatched %s %d %d %d, indirect groups %u %u %u (ffffffff: not read; "
          "tiles 0 = f85fe649 culls all, tiles > 0 and lists 0 = 60dd0e6e culls all)", (unsigned long long)q->frame, w[16], w[19], q->ind ? "indirect" : "direct", q->g[0], q->g[1], q->g[2], w[20], w[21], w[22]);
+    // blade height (bcdec/GRAS-HOEHE-1214.md): 60dd0e6e's first 4 records of each list, length +44 and tip direction +48 (wind and cFluidSimulationVelocity push, normalized);
+    // up = what edeefae4 makes of it: len/3 x sum of normalize(dir - (0, c, 0)).y, c = 0.116 / 0.360 / 0.604 (its 3 segments); far blades lose up to 1/3 more (c5[24])
+    for (int l = 0; l < 2; l++) for (int i = 0; i < 4; i++) {
+        const uint32_t *r = w + 32 + 48 * l + 12 * i; if (r[7] == ~0u && r[8] == ~0u) continue;
+        float len, d[3], up = 0; memcpy(&len, r + 7, 4); memcpy(d, r + 8, 12);
+        static const float c[3] = {0.116241902f, 0.360241890f, 0.604241908f};
+        for (int k = 0; k < 3; k++) { float y = d[1] - c[k], n = sqrtf(d[0] * d[0] + y * y + d[2] * d[2]); up += n > 0 ? y / n : 0; }
+        VLOG("turf diag: frame %llu blade %s %d: length %.3f tip direction %.3f %.3f %.3f, height after the droop %.3f (%.0f %%)", (unsigned long long)q->frame,
+             l ? "slot 3 (edeefae4)" : "slot 2 (3fa631a8)", i, len, d[0], d[1], d[2], len * up / 3, len > 0 ? 100 * up / 3 : 0.0);
+    }
     free(q);
 }
 static void tdg_cs(const vka_dstate *d, const p_dispatch *dp) { memcpy(g_tdg.cs, d->b.ssbo[5], sizeof g_tdg.cs); g_tdg.cs_ind = dp->ind; g_tdg.cs_g[0] = dp->x; g_tdg.cs_g[1] = dp->y; g_tdg.cs_g[2] = dp->z; }   // 60dd0e6e's storage buffers and groups at its dispatch
@@ -5248,8 +5258,8 @@ static void tdg_draw(const vka_dstate *d, const p_draw *dw) {
          vb && hdr >= vb && hdr + 16 <= vb + vsz ? "covers" : "does NOT cover", (unsigned long long)ms[0].addr, (unsigned long long)ms[1].addr, (unsigned long long)ms[3].addr,
          (unsigned long long)dw->ind, cov, (unsigned long long)g_tdg.cs[0].addr, (unsigned long long)g_tdg.cs[1].addr, (unsigned long long)g_tdg.cs[2].addr, (unsigned long long)g_tdg.cs[3].addr,
          (unsigned long long)g_tdg.task, (unsigned long long)d->b.ssbo[6][0].addr, (unsigned long long)d->b.ssbo[6][1].addr, (unsigned long long)d->b.ssbo[6][2].addr, (unsigned long long)d->b.ssbo[6][3].addr);
-    vka_span sp; if (!vka_scratch(128, 4, &sp)) return;
-    uint32_t *p = (uint32_t *)sp.ptr; for (int i = 0; i < 32; i++) p[i] = ~0u;
+    vka_span sp; if (!vka_scratch(128 + 384, 4, &sp)) return;
+    uint32_t *p = (uint32_t *)sp.ptr; for (int i = 0; i < 128; i++) p[i] = ~0u;
     VkBuffer b; VkDeviceSize o; int miss = 0;
     if (R.on) vka_rp_end();   // (a copy only outside a pass; the draw opens it again)
     vka_barrier(g_cb);
@@ -5258,6 +5268,7 @@ static void tdg_draw(const vka_dstate *d, const p_draw *dw) {
     for (int l = 0; l < 2; l++) {   // 60dd0e6e's list headers (its slots 2 / 3) as they stand at this draw: count at +12
         uint64_t a = g_tdg.cs[2 + l].addr;
         if (a && vka_addr(a, 16, &b, &o, NULL) && !(o & 3)) { VkBufferCopy c = {o, sp.off + 32 + 16 * (VkDeviceSize)l, 16}; vk.vkCmdCopyBuffer(g_cb, b, sp.buf, 1, &c); }
+        if (a && vka_addr(a + 16, 192, &b, &o, NULL) && !(o & 3)) { VkBufferCopy c = {o, sp.off + 128 + 192 * (VkDeviceSize)l, 192}; vk.vkCmdCopyBuffer(g_cb, b, sp.buf, 1, &c); }   // its first 4 records
     }
     // one step up: f85fe649's tile list (60dd0e6e's input) and 60dd0e6e's indirect group counts, as they stand at this draw (lawn only at times: which stage is empty)
     if (g_tdg.f85_out && vka_addr(g_tdg.f85_out, 16, &b, &o, NULL) && !(o & 3)) { VkBufferCopy c = {o, sp.off + 64, 16}; vk.vkCmdCopyBuffer(g_cb, b, sp.buf, 1, &c); }

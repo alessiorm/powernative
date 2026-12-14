@@ -51,7 +51,7 @@ static void gmcache_fit(uint32_t **w, size_t *nb) {
     if (nw < 5 || !spv_gmcache_wanted(*w, nw)) return;
     size_t cap = nw + SPV_GMCACHE_EXTRA(SPV_GMCACHE_MAX);
     uint32_t *s = malloc(4 * (size_t)(*w)[3] * 4), *o = malloc(cap * 4); int why = 0;
-    size_t k = s && o ? spv_gmcache(*w, nw, s, o, cap, &why) : 0; free(s);
+    size_t k = s && o ? spv_gmcache_ex(*w, nw, s, o, cap, &why, VKA_ENV("DM_VK_XLATE_GREG", 1) != 0) : 0; free(s);   // DM_VK_XLATE_GREG=0: only modules wholly in form
     if (!k) { free(o); static _Atomic int told; if (why && !atomic_exchange(&told, 1)) VLOG("raw global memory helpers not in the translator form (%d), made as translated (said once)", why); return; }
     static _Atomic int logged; if (!atomic_exchange(&logged, 1)) VLOG("raw global memory helpers keep their last entry range and delta in private words (DM_SPV_GMCACHE=0: as translated)");
     free(*w); *w = o; *nb = k * 4;

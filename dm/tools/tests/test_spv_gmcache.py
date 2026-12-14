@@ -172,7 +172,8 @@ class SpvGmCache(unittest.TestCase):
         src = cls.tmp / 't.c'
         export = '__declspec(dllexport)' if os.name == 'nt' else '__attribute__((visibility("default")))'
         src.write_text(f'#include "spv_gmcache.h"\n{export} size_t run(const uint32_t *w, size_t n, uint32_t *sc, uint32_t *o, size_t cap, int *why) {{ return spv_gmcache(w, n, sc, o, cap, why); }}\n'
-                       f'{export} int wanted(const uint32_t *w, size_t n) {{ return spv_gmcache_wanted(w, n); }}\n')
+                       f'{export} int wanted(const uint32_t *w, size_t n) {{ return spv_gmcache_wanted(w, n); }}\n'
+                       f'{export} size_t runp(const uint32_t *w, size_t n, uint32_t *sc, uint32_t *o, size_t cap, int *why) {{ return spv_gmcache_ex(w, n, sc, o, cap, why, 1); }}\n')
         env = dict(os.environ, MSYS_NO_PATHCONV='1')
         if os.name == 'nt':   # no C library: a DLL linked by lld alone
             subprocess.run([cls.bin / 'clang.exe', '--target=x86_64-pc-windows-msvc', '-ffreestanding', '-nostdlib', '-O1', '-Wall', '-Werror', '-I', REPO / 'dm/gfx/vk_android', '-c', src,
@@ -185,6 +186,7 @@ class SpvGmCache(unittest.TestCase):
             cls.lib = ctypes.CDLL(str(cls.tmp / 't.so'))
         cls.lib.run.restype = ctypes.c_size_t; cls.lib.run.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
         cls.lib.wanted.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        cls.lib.runp.restype = ctypes.c_size_t; cls.lib.runp.argtypes = cls.lib.run.argtypes
 
     @classmethod
     def tearDownClass(cls): shutil.rmtree(cls.tmp, ignore_errors=True)
@@ -201,10 +203,10 @@ class SpvGmCache(unittest.TestCase):
 
     def wanted(self, data): n = len(data) // 4; return self.lib.wanted((ctypes.c_uint32 * n).from_buffer_copy(data), n)
 
-    def run_on(self, data, cap=None):   # → (the rewritten module or None, why)
+    def run_on(self, data, cap=None, partial=False):   # → (the rewritten module or None, why); partial: DM_VK_XLATE_GREG (spv_gmcache_ex)
         n = len(data) // 4; w = (ctypes.c_uint32 * n).from_buffer_copy(data); cap = cap or 2 * n + 4096; o = (ctypes.c_uint32 * cap)()
         sc = (ctypes.c_uint32 * (4 * words(data)[3]))(); why = ctypes.c_int(-1)
-        k = self.lib.run(w, n, sc, o, cap, ctypes.byref(why))
+        k = (self.lib.runp if partial else self.lib.run)(w, n, sc, o, cap, ctypes.byref(why))
         return (bytes(o)[:4 * k] if k else None), why.value
 
     def table_loads(self, o, tab):   # the loads through access chains on the table variable, by the chain's result
@@ -264,12 +266,14 @@ class SpvGmCache(unittest.TestCase):
         for p in sorted(d.glob('*.spv')):
             data = p.read_bytes()
             if len(data) < 20 or not self.wanted(data): continue
-            n += 1; out, why = self.run_on(data)
+            n += 1; out, why = self.run_on(data, partial=True)
             if out is None: left[why] = left.get(why, 0) + 1; continue
             done += 1; env = ENV.get(words(data)[1], 'vulkan1.1')
             (self.tmp / 'g.spv').write_bytes(out)
             r = subprocess.run([self.spv_val, '--target-env', env, self.tmp / 'g.spv'], capture_output=True, text=True)
             if r.returncode: bad.append(f'{p.name}: {(r.stdout + r.stderr).strip()[:200]}')
+            tl = lambda b: sum(1 for op, x in ops(b) if op == 65)   # access chains: the table chains the rewrite took out of the helpers
+            print(f'  {p.name}: access chains {tl(data)} -> {tl(out)}')
         print(f'\n{n} modules with physical pointers in {d}: {done} rewritten, left {left}, invalid {len(bad)}')
         self.assertFalse(bad, '\n'.join(bad[:10]))
         self.assertGreater(done, 0)

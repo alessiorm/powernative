@@ -27,7 +27,7 @@ static int spv_gmcache_wanted(const uint32_t *w, size_t n) {
     return 0;
 }
 
-typedef struct { size_t fn, end, ent[4], entac[4], del[2], delac[2], mul; uint32_t tab, tabc0, acty, wty, ity, found, pv[6]; int ne, nd; } spv_gmcache_fn;   // one helper's places
+typedef struct { size_t fn, end, ent[4], entac[4], del[2], delac[2], mul; uint32_t tab, tabc0, acty, wty, ity, found, idx, pv[6]; int ne, nd; } spv_gmcache_fn;   // one helper's places
 
 // An access chain's last index resolved as (base + c), c a small constant, through loads of locals stored once in the function, bitcasts and copies. def: each id's
 // defining instruction (word index); stv: each local's one store's value (0 none, ~0 stored more than once); fl bit 1 with cv: a constant's value. → c, or -1
@@ -43,8 +43,12 @@ static int spv_gmcache_c(const uint32_t *w, const uint32_t *def, const uint32_t 
     return -1;
 }
 
-// The module rewritten into o (cap words) → its length; 0 when nothing is done (*why says why; 0: no helper). sc: 4 * bound words of scratch
-static size_t spv_gmcache(const uint32_t *w, size_t n, uint32_t *sc, uint32_t *o, size_t cap, int *why) {
+// The module rewritten into o (cap words) → its length; 0 when nothing is done (*why says why; 0: no helper). sc: 4 * bound words of scratch.
+// partial (DM_VK_XLATE_GREG, vka_shader.c): a function with a physical pointer that is not in the helper's form is left as it is and the others are still rewritten, as long
+// as none of those writes a rewritten helper's index word (the translator's store and atomic helpers beside cache_raw_loads' own cached load functions, vk_android_spv.py:
+// Ocarina of Time's foliage compute 9bdbca01 / 5a2e3705, 7 table loads a store or atomic on a hit). 0: any such function leaves the whole module (before 14.12.)
+#define GMC_BAD { if (!partial) { *why = SPV_GMCACHE_FORM; return 0; } goto next_fn; }
+static size_t spv_gmcache_ex(const uint32_t *w, size_t n, uint32_t *sc, uint32_t *o, size_t cap, int *why, int partial) {
     *why = 0;
     if (n < 5 || w[0] != 0x07230203) { *why = SPV_GMCACHE_FORM; return 0; }
     uint32_t bound = w[3], ver = w[1];
@@ -75,12 +79,12 @@ static size_t spv_gmcache(const uint32_t *w, size_t n, uint32_t *sc, uint32_t *o
         for (size_t j = s; j < e; j += w[j] >> 16) if ((w[j] & 0xffff) == 65 && (w[j] >> 16) == 6) { uint32_t b = w[j + 3], c = 0;
             for (size_t q = s; q < e; q += w[q] >> 16) if ((w[q] & 0xffff) == 65 && (w[q] >> 16) == 6 && w[q + 3] == b) c++;
             if (c > bestn) { bestn = c; best = b; } }
-        if (bestn < 7) { *why = SPV_GMCACHE_FORM; return 0; }
+        if (bestn < 7) GMC_BAD
         f->tab = best;
         size_t blk = 0, fill = 0; int nb = 0;
         for (size_t j = s; j < e; j += w[j] >> 16) { uint32_t op = w[j] & 0xffff, len = w[j] >> 16; const uint32_t *x = w + j;
             if (op == 248) { blk = j; nb++; continue; }
-            if (op == 62 && len == 3 && x[1] < bound && (fl[x[1]] & 2)) { if (fill) { *why = SPV_GMCACHE_FORM; return 0; } fill = j; continue; }   // the index recorded
+            if (op == 62 && len == 3 && x[1] < bound && (fl[x[1]] & 2)) { if (fill) GMC_BAD fill = j; continue; }   // the index recorded
             if (op == 132 && len == 5 && fill && !f->mul && j > fill) {   // the first found = index * 8 after it
                 if ((x[4] < bound && (fl[x[4]] & 1) && cv[x[4]] == 8) || (x[3] < bound && (fl[x[3]] & 1) && cv[x[3]] == 8)) { f->mul = j; f->found = x[2]; f->ity = x[1]; }
                 continue; }
@@ -90,13 +94,17 @@ static size_t spv_gmcache(const uint32_t *w, size_t n, uint32_t *sc, uint32_t *o
             int c = spv_gmcache_c(w, def, stv, cv, fl, bound, ac[5]);
             if (c < 0) continue;
             if (!f->wty) { f->wty = x[1]; f->acty = ac[1]; f->tabc0 = ac[4]; }
-            if (x[1] != f->wty || ac[1] != f->acty || ac[4] != f->tabc0) { *why = SPV_GMCACHE_FORM; return 0; }
-            if (nb == 1 && c <= 3) { if (f->ent[c]) { *why = SPV_GMCACHE_FORM; return 0; } f->ent[c] = j; f->entac[c] = def[x[3]]; f->ne++; }
-            else if (nb > 1 && (c == 4 || c == 5)) { if (f->del[c - 4]) { *why = SPV_GMCACHE_FORM; return 0; } f->del[c - 4] = j; f->delac[c - 4] = def[x[3]]; f->nd++; } }
-        if (f->ne != 4 || f->nd != 2 || !fill || !f->mul) { *why = SPV_GMCACHE_FORM; return 0; }
+            if (x[1] != f->wty || ac[1] != f->acty || ac[4] != f->tabc0) GMC_BAD
+            if (nb == 1 && c <= 3) { if (f->ent[c]) GMC_BAD f->ent[c] = j; f->entac[c] = def[x[3]]; f->ne++; }
+            else if (nb > 1 && (c == 4 || c == 5)) { if (f->del[c - 4]) GMC_BAD f->del[c - 4] = j; f->delac[c - 4] = def[x[3]]; f->nd++; } }
+        if (f->ne != 4 || f->nd != 2 || !fill || !f->mul) GMC_BAD
+        f->idx = w[fill + 1];
         nf++;
+    next_fn:;
     }
-    if (!nf) return 0;
+    if (!nf) { if (partial) *why = 0; return 0; }
+    for (size_t i = i_fn; i < n; i += w[i] >> 16) if ((w[i] & 0xffff) == 62 && (w[i] >> 16) >= 3)   // an index word stored outside its helper: its private words would go stale
+        for (int q = 0; q < nf; q++) if (w[i + 1] == F[q].idx && (i < F[q].fn || i >= F[q].end)) { *why = SPV_GMCACHE_FORM; return 0; }
     uint32_t wty = F[0].wty, ity = F[0].ity;
     for (int k = 1; k < nf; k++) if (F[k].wty != wty || F[k].ity != ity) { *why = SPV_GMCACHE_FORM; return 0; }
     uint32_t pty = 0, nul = 0, cs[6] = {0};   // a Private pointer to the word type, a null of it, the constants 0..5 of the index type: the module's, else new
@@ -141,3 +149,5 @@ static size_t spv_gmcache(const uint32_t *w, size_t n, uint32_t *sc, uint32_t *o
     o[3] = nb_;
     return k;
 }
+#undef GMC_BAD
+static size_t spv_gmcache(const uint32_t *w, size_t n, uint32_t *sc, uint32_t *o, size_t cap, int *why) { return spv_gmcache_ex(w, n, sc, o, cap, why, 0); }
