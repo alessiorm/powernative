@@ -5255,7 +5255,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     // An NVN2 mesh draw (nvnCommandBufferDrawMeshTasks, hle_nvn.c): the task (optional) and mesh shaders of one program, the fragment stage's shader, in a mesh pipeline
     // (vka_pso.c pstate_fill) drawn with vkCmdDrawMeshTasksEXT: no vertex input, primitive type or index buffer
     int mesh = dw && dw->prim == NVN_PRIM_MESH;
-    uint32_t turf_n = 0; g_turf_on = 0; g_turf_src = 7; g_lawn_arena = 0;   // DM_VK_TURF_VS: the turf blades to draw as instances (vka_turf.h)
+    uint32_t turf_n = 0, lawn_args = 0; g_turf_on = 0; g_turf_src = 7; g_lawn_arena = 0;   // DM_VK_TURF_VS: the turf blades to draw as instances (vka_turf.h)
     memu_ent *memu_e = NULL;   // a mesh draw through compute (vka_memu_draw.inc): drawn as a vertex draw of the arena
     int eq_relax = 0;   // mesh_cut: EQUAL drawn as LEQUAL
     uint32_t vpc_df = 0;   // vtx_cut: EQUAL drawn as this func, with depth writes
@@ -5341,7 +5341,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             if (turf_n && g_turf_vpb == VKA_MODELL_VPB && (g_turf_first & VKA_MODELL_CULL_BIT)) modell_cull_count(d, turf_n);   // DM_VK_MODELL_CULL's log counts
             if (turf_n && vka_lawn_kind(sh[7]->key) >= 0) {   // DM_VK_RASEN_CS / DM_VK_UG_CS: finished vertices, if the look-ahead made them
                 memu_ent *E = memu_find();
-                if (E && E->ok && E->ms == sh[7]) { tv = E->vs; turf_n = E->n; g_turf_first = E->base; g_lawn_arena = 1; LW.drawn++; } else { int vka_memu_covered(void); LW.fell++; LW.fell_cov += vka_memu_covered() != 0; }
+                if (E && E->ok && E->ms == sh[7]) { tv = E->vs; turf_n = E->n; g_turf_first = E->base; g_lawn_arena = 1; lawn_args = E->args; LW.drawn++; } else { int vka_memu_covered(void); LW.fell++; LW.fell_cov += vka_memu_covered() != 0; }
                 uint64_t f = vka_frame(); if (!LW.f0) LW.f0 = f;
                 else if (f >= LW.f0 + 300) { VLOG("lawn through compute (DM_VK_RASEN_CS): frame %llu: %llu draws from the arena, %llu through the vertex shader (not prepared; %llu of them inside a look-ahead's reach), %llu dispatches",
                                                   (unsigned long long)f, (unsigned long long)LW.drawn, (unsigned long long)LW.fell, (unsigned long long)LW.fell_cov, (unsigned long long)LW.disp); LW.f0 = f; LW.drawn = LW.fell = LW.fell_cov = LW.disp = 0; }
@@ -6068,8 +6068,11 @@ eo_after_tex_masks:;
     } else if (turf_n && g_turf_idx) {   // the lawn: 12 indices (glsl/mk_rasen.py's 4 triangles) over 6 vertices
         static vka_span ix; static int ixok;
         if (!ixok && vka_static(24, 4, &ix)) { static const uint16_t T[12] = {0, 1, 2, 1, 3, 4, 1, 4, 2, 3, 5, 4}; memcpy(ix.ptr, T, sizeof T); ixok = 1; }
-        if (ixok) { ib_bind(ix.buf, ix.off, VK_INDEX_TYPE_UINT16); vk.vkCmdDrawIndexed(g_cb, 12, turf_n, 0, 0, g_turf_first); vka_turf_drawn(dw, turf_n); }
-    } else if (turf_n) { vk.vkCmdDraw(g_cb, g_turf_vpb, turf_n, 0, g_turf_first); vka_turf_drawn(dw, turf_n); }   // DM_VK_TURF_VS: instance = blade record (firstInstance 0: the shader's record index)
+        if (ixok) { ib_bind(ix.buf, ix.off, VK_INDEX_TYPE_UINT16);
+                    if (lawn_args) vk.vkCmdDrawIndexedIndirect(g_cb, LW.buf, (VkDeviceSize)lawn_args * 4, 1, 20);   // DM_VK_RASEN_CS: the list's count, its compute wrote it
+                    else vk.vkCmdDrawIndexed(g_cb, 12, turf_n, 0, 0, g_turf_first);
+                    vka_turf_drawn(dw, turf_n); }
+    } else if (turf_n) { if (lawn_args) vk.vkCmdDrawIndirect(g_cb, LW.buf, (VkDeviceSize)lawn_args * 4, 1, 16); else vk.vkCmdDraw(g_cb, g_turf_vpb, turf_n, 0, g_turf_first); vka_turf_drawn(dw, turf_n); }   // DM_VK_TURF_VS: instance = blade record (firstInstance 0: the shader's record index)
     else if (memu_e) {   // through compute: the record's arguments, which the batch's passes wrote (vka_memu_draw.inc)
         VkDeviceSize ro = MB.rec.off + ((VkDeviceSize)memu_e->rec * VKA_MEMU_REC_WORDS + VKA_MEMU_R_DRAW) * 4;
         if (memu_e->indexed) { ib_bind(MB.arena, 0, VK_INDEX_TYPE_UINT32); vk.vkCmdDrawIndexedIndirect(g_cb, MB.rec.buf, ro, 1, 20); }

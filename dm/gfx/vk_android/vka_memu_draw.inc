@@ -18,7 +18,7 @@
 // the barriers it meets (vka_memu_bar_met) and drops the entries past one it did not take inside the pass, which a new look-ahead from there then makes again
 #include "vka_memu_order.h"
 enum { MEMU_MAX = VKA_MEMU_ORDER_MAX };
-typedef struct { int ok, rec, indexed, points; uint32_t n, base; vka_shader *vs, *ts, *ms, *tcs, *mcs; vka_layout tl, ml; VkPipeline tp, mp; } memu_ent;
+typedef struct { int ok, rec, indexed, points; uint32_t n, base, args; vka_shader *vs, *ts, *ms, *tcs, *mcs; vka_layout tl, ml; VkPipeline tp, mp; } memu_ent;
 static struct { int live, ntask, bars; vka_memu_order o; memu_ent e[MEMU_MAX]; uint16_t bar[MEMU_MAX]; vka_span rec; VkBuffer arena, ctl; uint32_t cap; int fresh; } MB;
 static memu_ent *g_memu_cur;
 static int vegetation_cut(const vka_dstate *d, vka_shader *const *sh);
@@ -131,10 +131,12 @@ enum { MEMU_BEGIN, MEMU_ADD, MEMU_SETUP, MEMU_TASK, MEMU_DIST, MEMU_MESH, MEMU_E
 static int lawn_buf(void) {
     if (LW.tried) return LW.ok;
     LW.tried = 1;
-    uint32_t cap = (uint32_t)VKA_ENV("DM_VK_RASEN_MAX", 16384), cu = (uint32_t)VKA_ENV("DM_VK_UG_MAX", 16384); if (cu > cap) cap = cu;
-    if (cap < 64) cap = 64; if (cap > 32768) cap = 32768;   // (at most 4 x 32768 x 528 bytes = 66 MiB)
+    uint32_t cap = (uint32_t)VKA_ENV("DM_VK_RASEN_MAX", VKA_RASEN_MAX_DEF), cu = (uint32_t)VKA_ENV("DM_VK_UG_MAX", 16384); if (cu > cap) cap = cu;
+    if (cap < 64) cap = 64; if (cap > 65536) cap = 65536;   // (at most 2 x 65536 x 528 bytes = 69 MiB)
     LW.cap = cap;
-    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = (VkDeviceSize)VKA_LAWN_SLOTS * cap * 6u * 22u * 4u, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
+    // the slots, then 8 words of draw arguments per entry (lawn_args: the lawn's indirect draws)
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = ((VkDeviceSize)VKA_LAWN_SLOTS * cap * 132u + (VkDeviceSize)MEMU_MAX * 8u) * 4u,
+                             .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT};
     VkResult r = vk.vkCreateBuffer(V.dev, &bi, NULL, &LW.buf);
     VkMemoryRequirements mr = {0}; if (!r) vk.vkGetBufferMemoryRequirements(V.dev, LW.buf, &mr);
     uint32_t t = r ? UINT32_MAX : vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
@@ -156,7 +158,7 @@ static void lawn_dispatch(const vka_dstate *d, memu_ent *E) {
     memu_write(VKA_MEMU_ARENA_BINDING, LW.buf, 0, VK_WHOLE_SIZE);
     memu_write(VKA_MEMU_REC_BINDING, LW.buf, 0, VK_WHOLE_SIZE);   // (in the compute layout; not read)
     if (!sets_push(&E->ml, VK_PIPELINE_BIND_POINT_COMPUTE, pool)) { E->ok = 0; return; }
-    uint32_t pc[4] = {E->base, E->n, 0, 0};
+    uint32_t pc[4] = {E->base, E->n, E->args, 0};
     vk.vkCmdPushConstants(g_cb, E->ml.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, VKA_MEMU_PUSH_BYTES, pc);
     vka_crumb(g_cb, CR_DISPATCH, cs->key);
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, E->mp);
@@ -183,7 +185,8 @@ static int lawn_batch(int phase, const vka_dstate *d, const p_draw *dw, const ui
         if (!vka_layout_of(c5, 1, &lay) || !(pp = vka_cs_pipeline(cs, &lay))) return 1;
         // records and their stride in words (mk_rasen.py: lawn 6 / 3 vertices x 22, leaf / leaf_near 4 x 26, stalk 4 x 24); the undergrowth's count as vka_turf_instances
         static const uint32_t RW[5] = {132, 66, 104, 104, 96}, LIM[5] = {0, 0, VKA_UG_LEAF_LIMIT, VKA_UG_NEAR_LIMIT, VKA_UG_STALK_LIMIT};
-        uint32_t n = LW.cap;
+        uint32_t n = LW.cap, live = (uint32_t)VKA_ENV("DM_VK_RASEN_MAX", VKA_RASEN_MAX_DEF);
+        if (kind < 2 && live < n) n = live;   // (live: lowered from the arena's size at the next pass)
         if (kind >= 2) { uint32_t cu = (uint32_t)VKA_ENV("DM_VK_UG_MAX", 16384); if (cu > LIM[kind]) cu = LIM[kind]; if (cu > LW.cap) cu = LW.cap;
                          n = dw->ind ? cu : dw->count > 0 ? (uint32_t)dw->count * 32u : 0u; if (n > cu) n = cu; }
         uint32_t base = (LW.used + RW[kind] - 1u) / RW[kind];
@@ -193,6 +196,7 @@ static int lawn_batch(int phase, const vka_dstate *d, const p_draw *dw, const ui
         memu_ent *E = &MB.e[ei]; memset(E, 0, sizeof *E);
         E->rec = LW.n++; E->ms = ms; E->vs = vs; E->mcs = cs; E->ml = lay; E->mp = pp; E->indexed = ms->key == VKA_RASEN_MESH; E->ok = 1;
         E->n = n; E->base = base; LW.used = (base + n) * RW[kind];
+        E->args = kind < 2 ? VKA_LAWN_SLOTS * LW.cap * 132u + (uint32_t)E->rec * 8u : 0u;   // (the lawn's draw arguments; the undergrowth draws direct)
         MB.bar[ei] = (uint16_t)(bars < 65535 ? bars : 65535); LW.map[idx] = (int16_t)ei;
         return 1;
     }

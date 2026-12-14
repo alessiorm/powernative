@@ -24,14 +24,16 @@ zip_store	.zs:.bwav:.webm:.metallib
 romfs_substitute	Tex/CmnTex_Map_Soil_FairyFountain_Floor_D_Nrm.bntx.zs=Tex/Dummy_Flat_Normal_CmnTex_Chara_DetailMap_Nrm.bntx.zs Tex/Rock_WaterTemple_Gate_M_01_Nrm.bntx.zs=Tex/Dummy_Flat_Normal_CmnTex_Chara_DetailMap_Nrm.bntx.zs Tex/RBake_Scene_GanonStage_G_2_1_d0_t0.bntx.zs=Tex/RBake_Scene_GanonStage_G_2_2_d0_t0.bntx.zs
 
 # ---- Mobile build (Android, PowerVR port; main.c mobile_apply, DM_MOBIL=0 turns it off, env.txt wins per switch) ----
-# LOD_BIAS 2 (Alessio's standing value); TAN_DERIV 2 (tangent from derivatives, same image, -1.3 ms 2026-12-04); grass and undergrowth off by the scene's own flags (never drawn on
-# PowerVR: its mesh draws are skipped) and the rest of the foliage compute skipped (tree leaf, impostor, unified draw list: no consumer without mesh draws); probe analyze,
+# LOD_BIAS 4 (Alessio, 2026-12-14); TAN_DERIV 2 (tangent from derivatives, same image, -1.3 ms 2026-12-04); the lawn (turf) on: its mesh shaders through compute + vertex
+# shader (DM_VK_RASEN_VS / _CS, vka_turf.h; DM_VK_RASEN_VS=0 live turns its draws and its draw-list feed off, the turf computes keep running; DM_OOT_TURF_OFF=1 before the
+# start turns it all off); undergrowth off by the scene's own flag (bushes: 7-12 ms through compute, 2026-12-14) and the rest of the foliage compute skipped (tree leaf,
+# impostor, unified draw list: no consumer without mesh draws; the lawn runs the draw list itself, vka_draw.c lawn_feed); probe analyze,
 # light-probe interpolation and SSAO blur every second frame (image check 2026-12-07 ok; never 6e28359a, the exposure: flicker); the game's occlusion queries off (we draw all anyway);
 # the game's own dynamic resolution with its GPU budget set for this phone: its 60 Hz 16.7 ms kept it at the lowest level, 44 ms makes it aim at ~33 ms (30 fps; oot_drs.c)
 # pipelines as before the upstream merge f26ceb4ef (bcdec/PSO-TRIM-OCARINA-2026-12-09.md): no cache trim (with RAM saver its 1536 retired the ~3,300 prewarmed ones, rebuilt in the frame),
 # DM_VK_PSO_DROP=1 so a missing pipeline is made in the background again instead of synchronously (PowerVR's DM_VK_PSO_WAIT_MS 0, the scene's 150 ms wait as before)
 # DM_VK_CS_ASYNC=1, DM_VK_LIST_RESTART=0, DM_VK_RD_GW=0: the defaults before the merge too (bcdec/MERGE-RUECKSCHRITTE-2026-12-09.md)
-mobile_env	DM_AV1=1 DM_OOT_VOLFOG_NOCULL=1 DM_OOT_LOD_BIAS=2 DM_VK_TAN_DERIV=2 DM_OOT_TURF_OFF=1 DM_OOT_UNDERGROWTH_OFF=1 DM_VK_DISPATCH_SKIP_KEY=9bdbca01d3ee6022,83df46a0b1b379b4,88ad7608996cac4a,ef4bdc971d323ee0 DM_VK_DISPATCH_EVERY_KEY=1bba09ec4bc8ff67:2,dc9bb120d987a9de:2,66c383579c983d46:2 DM_VK_DERIV_NATIVE=1 DM_DYNAMIC_RESOLUTION=1 DM_OOT_DRS_BUDGET_MS=44 DM_VK_GFX_CACHE_MAX=0 DM_VK_CS_CACHE_MAX=0 DM_VK_GPL_CACHE_MAX=0 DM_VK_PSO_DROP=1 DM_VK_CS_ASYNC=1 DM_VK_LIST_RESTART=0 DM_VK_RD_GW=0
+mobile_env	DM_AV1=1 DM_OOT_VOLFOG_NOCULL=1 DM_OOT_LOD_BIAS=4 DM_VK_TAN_DERIV=2 DM_VK_RASEN_VS=1 DM_VK_RASEN_CS=1 DM_OOT_UNDERGROWTH_OFF=1 DM_VK_DISPATCH_SKIP_KEY=9bdbca01d3ee6022,83df46a0b1b379b4,88ad7608996cac4a,ef4bdc971d323ee0 DM_VK_DISPATCH_EVERY_KEY=1bba09ec4bc8ff67:2,dc9bb120d987a9de:2,66c383579c983d46:2 DM_VK_DERIV_NATIVE=1 DM_DYNAMIC_RESOLUTION=1 DM_OOT_DRS_BUDGET_MS=44 DM_VK_GFX_CACHE_MAX=0 DM_VK_CS_CACHE_MAX=0 DM_VK_GPL_CACHE_MAX=0 DM_VK_PSO_DROP=1 DM_VK_CS_ASYNC=1 DM_VK_LIST_RESTART=0 DM_VK_RD_GW=0
 # ---- Effect pack (DM_FX_PAKET=1; main.c fxpaket_apply, default off, env.txt wins per switch; bcdec/EFFEKT-PAKET-2026-12-08.md) ----
 # the game's own parameters, read at the scene pipeline build (restart): environment cube map 64x64 (the game's 128; its mip count follows, 8 -> 7), shadow cascades 2 (the game's 3),
 # volume fog off (the env palette's VolumeFogIsEnabled). Each one drops work of the game, none adds a pass

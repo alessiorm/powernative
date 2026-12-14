@@ -198,8 +198,9 @@ print('ok', len(t.split('\n')), 'lines', file=sys.stderr)
 
 # DM_VK_RASEN_CS (vka_draw.c lawn_batch): the same body as a compute shader run before the render pass opens (vka_exec.c's look-ahead), two lanes a blade (3fa631a8:
 # one), each lane once; its vertices go to the arena (binding 382, VKA_MEMU_ARENA_BINDING): vertex (base + record) * NV + k, 22 words (21 output words, word 21 = 1
-# when the body wrote it). A lane first marks its own vertices unwritten (word 21 only; a blade of the list then clears them whole) (edeefae4 lane 0: 0, 3, 4, lane 1: 1, 2, 5, as the vertex shader above; 3fa631a8: 0-2), so a blade
-# past the count, the limit or a header the GPU has not written leaves nothing drawable. The dispatch is fixed (DM_VK_RASEN_MAX blades, no indirect arguments).
+# when the body wrote it). A lane of a blade in the list first clears its own vertices (edeefae4 lane 0: 0, 3, 4, lane 1: 1, 2, 5, as the vertex shader above; 3fa631a8: 0-2).
+# The dispatch is fixed (DM_VK_RASEN_MAX blades); lane 0 writes the draw's indirect arguments at arena word p2 (push constant): instances = min(count, cap), 0 for a
+# header the GPU has not written, so blades past the count are never drawn (and not touched: the old fixed draw ran the cap's every instance).
 # Then vka_rasen_cs.vert / vka_rasen_a_cs.vert read the finished vertices: gl_InstanceIndex = base + record (firstInstance = base), gl_VertexIndex = k
 # DM_VK_UG_CS (vka_turf.h): the undergrowth the same way, one lane a record, its 4 corners: vertex (base + record) * 4 + k, UG[2] + 1 words (word UG[2] = 1 when written)
 NV, LPB = (4, 1) if LEAF else (3, 1) if A else (6, 2)
@@ -233,23 +234,28 @@ void main()
     g_lane = %(LANE)s;
     g_own = %(OWN)s;
     g_vb = (g_pc.base + rec) * %(NV)du;
-    for (uint k = 0u; k < %(NV)du; k++)   // its vertices unwritten (the vertex shader draws a vertex only with word 21 set)
-        if (((g_own >> k) & 1u) != 0u) g_ar.w[(g_vb + k) * 22u + 21u] = 0u;
     {
         int hh = floatBitsToInt(cp_c0_1._m0[121].x);
         uint cnt = cp_s0_1._m0[(hh + 12 - (hh & (-64))) >> 2];
-        if (cnt > 138240u || rec >= cnt) return;
+        bool nohdr = cnt > 138240u;   // a header the GPU has not written: nothing drawn
+        if (gid == 0u && g_pc.p2 != 0u)   // the draw's arguments at word p2 (vka_draw.c draws indirect): only the list's blades, at most cap
+        {
+            uint a = g_pc.p2;
+            g_ar.w[a] = %(VPB)du; g_ar.w[a + 1u] = nohdr ? 0u : min(cnt, g_pc.cap); g_ar.w[a + 2u] = 0u;
+%(ARGS)s        }
+        if (nohdr || rec >= cnt) return;   // (past the count: never drawn, nothing to clear)
     }
-    for (uint k = 0u; k < %(NV)du; k++)   // a blade of the list: its vertices start as the vertex shader path's (0, w = 1), the body writes over them
+    for (uint k = 0u; k < %(NV)du; k++)   // a blade of the list: its vertices start as the vertex shader path's (0, w = 1, word 21 unwritten), the body writes over them
     {
         if (((g_own >> k) & 1u) == 0u) continue;
         uint o = (g_vb + k) * 22u;
-        for (uint i = 0u; i < 21u; i++) g_ar.w[o + i] = 0u;
+        for (uint i = 0u; i < 22u; i++) g_ar.w[o + i] = 0u;
         g_ar.w[o + 3u] = 1065353216u;
     }
     _73();
 }
-''' % {'L': LPB, 'NV': NV, 'LANE': '(rec & 31u)' if A else '((rec & 15u) << 1u) | par', 'OWN': '7u' if A else '(par == 0u ? 25u : 38u)'}
+''' % {'L': LPB, 'NV': NV, 'VPB': 3 if A else 12,
+       'ARGS': '            g_ar.w[a + 3u] = g_pc.base;\n' if A else '            g_ar.w[a + 3u] = 0u; g_ar.w[a + 4u] = g_pc.base;\n', 'LANE': '(rec & 31u)' if A else '((rec & 15u) << 1u) | par', 'OWN': '7u' if A else '(par == 0u ? 25u : 38u)'}
 if LEAF:   # a record past the header's count (or a header not written) leaves its 4 corners unwritten
     cf = front.replace('uint(gl_InstanceIndex)', 'rec').replace('''        {
             gl_Position = vec4(2.0, 2.0, 2.0, 1.0);

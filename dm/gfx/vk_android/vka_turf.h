@@ -15,13 +15,15 @@
 // STEP 1 e855420a / 58f47abf); the lawn's colour-pass mesh shader is edeefae4 (Foliage.Product.110 BNSH@0x216000 var0), which reads foliage_mesh_turf 60dd0e6e's list
 // (c0[121], count at +12, record i at +16 + 48 i, limit 138240, 16 blades a workgroup, 2 lanes a blade: bcdec/GRAS-DIAGNOSE-2026-12-09.md). Its vertex shader
 // (glsl/vka_rasen.vert, made by glsl/mk_rasen.py from the mesh shader's own GLSL) runs one lane per corner: 6 vertices, 4 triangles a blade, the same 12-corner
-// triangle list as the turf one. DM_VK_RASEN_MAX (live, default 16384, at most 138240) caps the blades drawn (instances): the GPU cost is per instance.
+// triangle list as the turf one. DM_VK_RASEN_MAX (live, default VKA_RASEN_MAX_DEF, at most 138240) caps the blades drawn (instances): the GPU cost is per instance.
 // 60dd0e6e sorts the blades into two lists by distance (c3[21].z): its storage slot 2 (32 a workgroup) is drawn by 3fa631a8 (BNSH@0x238000 var0, one lane and one
 // triangle a blade, glsl/vka_rasen_a.vert), its slot 3 (16 a workgroup) by edeefae4: both taken over with DM_VK_RASEN_VS=1. Each hands blades off to a small list of
 // 128 (its storage cp_s1, c0[122]); here that list answers "full", so every blade is drawn where it is. Not yet: the depth / shadow variants a934ed1a / a667b8bb.
 #define VKA_RASEN_MESH UINT64_C(0xedeefae4c37b0257)
 #define VKA_RASEN_A_MESH UINT64_C(0x3fa631a86435d3e8)
 #define VKA_RASEN_LIMIT 138240u
+// DM_VK_RASEN_MAX's default: 60dd0e6e's far list (3fa631a8) held 12,000-40,400 blades in the field (sammel6 turf diag), 16384 cut whole tiles off it (patchy, sparse grass)
+#define VKA_RASEN_MAX_DEF 49152
 #include "vka_rasen_spv.h"
 // DM_VK_UG_VS=1 (live, default 0; Ocarina of Time Switch 2 only): undergrowth leaf colour-pass mesh shader fed302d791a4ba43 as a vertex shader
 // (glsl/vka_ug_leaf.vert, made by glsl/mk_rasen.py ... leaf). Reads B51 c0[51]/cp_s0 (count at +12, 64-byte records at +1519712, cap 225280);
@@ -119,9 +121,10 @@ static vka_shader *vka_turf_vs(const vka_shader *m) {
 
 // DM_VK_RASEN_CS=1 (restart, default 0; with DM_VK_RASEN_VS=1): the lawn's mesh body runs once a lane in a compute shader before the render pass opens
 // (glsl/vka_rasen_cs.comp, made by mk_rasen.py; vka_memu_draw.inc lawn_batch, in vka_exec.c's look-ahead), its vertices to an arena of VKA_LAWN_SLOTS slots of
-// DM_VK_RASEN_MAX blades (read at the first lawn draw); the draw then reads finished vertices (glsl/vka_rasen_cs.vert). A lawn draw the look-ahead did not prepare
-// takes the vertex shader path (DM_VK_RASEN_VS) as before
-#define VKA_LAWN_SLOTS 4u
+// DM_VK_RASEN_MAX blades (read at the first lawn draw); the draw then reads finished vertices (glsl/vka_rasen_cs.vert), indirect: the compute writes its instance
+// count = min(the list's count, DM_VK_RASEN_MAX now) after the slots, so only the game's blades are drawn. A lawn draw the look-ahead did not prepare takes the
+// vertex shader path (DM_VK_RASEN_VS) as before
+#define VKA_LAWN_SLOTS 2u   // (a near and a far lawn draw a pass fit in one: 132 + 66 words a blade; 2 x 49152 x 528 bytes = 52 MB)
 #define VKA_LAWN_KEY_CS UINT64_C(0x4c41574e43533031)   // "LAWNCS01"
 #define VKA_LAWN_KEY_VS UINT64_C(0x4c41574e56533031)   // "LAWNVS01"
 static int vka_rasen_cs_on(void) { static int on = -1; if (on < 0) on = DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && VKA_ENV("DM_VK_RASEN_CS", 0) == 1; return on && vka_rasen_on(); }
@@ -196,7 +199,7 @@ static void vka_turf_tick(void) {
         g_turf.logged = f;
         VLOG("turf vs: frame %llu: compute f85fe649 %u seen / %u recorded, 60dd0e6e %u / %u; mesh draws %u, turf mesh draws taken %u; vertex draws %u (%u indirect at %u), blade records %llu; lawn (edeefae4 / 3fa631a8, DM_VK_RASEN_VS) draws %u at most %d blades",
              (unsigned long long)g_turf.frame, g_turf.cs_seen[0], g_turf.cs_run[0], g_turf.cs_seen[1], g_turf.cs_run[1], g_turf.mesh, g_turf.ms, g_turf.draws, g_turf.ind, VKA_TURF_MAX,
-             (unsigned long long)g_turf.rec, g_turf.rasen, VKA_ENV("DM_VK_RASEN_MAX", 16384));
+             (unsigned long long)g_turf.rec, g_turf.rasen, VKA_ENV("DM_VK_RASEN_MAX", VKA_RASEN_MAX_DEF));
         if (vka_ug_on()) VLOG("undergrowth vs (DM_VK_UG_VS): frame %llu: leaf (fed302d7) draws %u, leaf_near (ecead5cd) draws %u, stalk (604134a5) draws %u, at most %d records a draw",
                               (unsigned long long)g_turf.frame, g_turf.ug[0], g_turf.ug[1], g_turf.ug[2], VKA_ENV("DM_VK_UG_MAX", 16384));
         if (vka_modell_on()) VLOG("model mesh as VS: frame %llu: %u drawn (%u with task bindings), %llu meshlet slots, %u indirect left skipped (DM_VK_MODELL_VS, %d mesh shaders); not drawn: "
@@ -230,7 +233,7 @@ static uint32_t vka_turf_instances(const p_draw *dw, const vka_shader *m) {
     }
     if (m && (m->key == VKA_RASEN_MESH || m->key == VKA_RASEN_A_MESH)) {   // DM_VK_RASEN_VS: 16 (edeefae4) / 32 (3fa631a8) blades a workgroup; the cap is live
         int a = m->key == VKA_RASEN_A_MESH; if (a) g_turf_vpb = 3; else g_turf_idx = 1;
-        uint32_t cap = (uint32_t)VKA_ENV("DM_VK_RASEN_MAX", 16384); if (cap > VKA_RASEN_LIMIT) cap = VKA_RASEN_LIMIT;
+        uint32_t cap = (uint32_t)VKA_ENV("DM_VK_RASEN_MAX", VKA_RASEN_MAX_DEF); if (cap > VKA_RASEN_LIMIT) cap = VKA_RASEN_LIMIT;
         uint32_t n = dw->ind ? cap : (uint32_t)dw->count * (a ? 32u : 16u); g_turf.rasen++; return n > cap ? cap : n;
     }
     if (m && VKA_UG_MESH(m->key)) {   // DM_VK_UG_VS: 32 records a workgroup, indexed 6 indices over 4 vertices (stalk: its own order, g_turf_idx 3); the cap is live
