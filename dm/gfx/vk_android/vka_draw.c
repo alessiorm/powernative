@@ -5207,7 +5207,7 @@ static void tdg_draw(const vka_dstate *d, const p_draw *dw) {
     if (!every || (g_tdg.logged && f < g_tdg.logged + (uint64_t)every)) return;
     g_tdg.logged = f; g_tdg.due = 1;
     const vka_range *ms = d->b.ssbo[7]; uint64_t hdr = ms[2].addr, vb = 0, vsz = 0;
-    unsigned hb = g_tdg.mkey == VKA_UG_LEAF_MESH ? 4u : g_tdg.mkey == VKA_TURF_MESH ? 3u : 2u;   // the vertex shader's binding over the header (cp_s0): 4 in fed302d7, 3 in 4c7d6be5, 2 in the lawn's
+    unsigned hb = VKA_UG_MESH(g_tdg.mkey) ? 4u : g_tdg.mkey == VKA_TURF_MESH ? 3u : 2u;   // the vertex shader's binding over the header (cp_s0): 4 in the undergrowth's, 3 in 4c7d6be5, 2 in the lawn's
     for (int i = 0; i < g_wk.n[0]; i++) if (g_wk.r[0][i].what == VKA_R_BUF && g_wk.r[0][i].binding == hb) { vb = g_wk.r[0][i].addr; vsz = g_wk.r[0][i].size; }
     int cov = -1; for (int r = 0; r < 16 && cov < 0; r++) if (g_tdg.cs[r].addr && hdr >= g_tdg.cs[r].addr && hdr + 16 <= g_tdg.cs[r].addr + g_tdg.cs[r].size) cov = r;
     VLOG("turf diag: frame %llu: mesh %016llx, header (mesh storage slot 2, c0 0x790) %#llx size %#llx; vertex binding %u (cp_s0) %#llx size %#llx, %s the header; mesh slots 0 %#llx 1 %#llx 3 %#llx; "
@@ -6061,10 +6061,10 @@ eo_after_tex_masks:;
         VLOG("turf diag: frame %llu draw: DM_VK_TAN_DERIV %d, pixel %016llx variant %u (8/9: derived tangent), depth format %u test %u write %u op %u (game's NVN func %u, %s), stencil test %u, "
              "colour targets %u mask %#x, cull %u, %u instances x %u corners", (unsigned long long)vka_frame(), VKA_ENV("DM_VK_TAN_DERIV", 0), sh[1] ? (unsigned long long)sh[1]->key : 0ull, turf_fsv,
              (unsigned)R.df, (unsigned)DY.dt, (unsigned)DY.dw, (unsigned)DY.dc, (unsigned)d->ds.df, vpc_df ? "EQUAL drawn LEQUAL with depth writes" : "as the game", (unsigned)DY.stt, (unsigned)R.ncolor, (unsigned)d->chmask.mask, (unsigned)DY.cull, turf_n, VKA_TURF_VPB); }
-    if (turf_n && g_turf_idx == 2) {   // undergrowth leaf (fed302d7): 6 indices (2 triangles) over 4 vertices
+    if (turf_n && g_turf_idx >= 2) {   // undergrowth (DM_VK_UG_VS): 6 indices (2 triangles) over 4 vertices; leaf / leaf_near (0,1,2) (0,2,3), stalk (0,1,2) (2,1,3)
         static vka_span ix; static int ixok;
-        if (!ixok && vka_static(12, 4, &ix)) { static const uint16_t T[6] = {0, 1, 2, 0, 2, 3}; memcpy(ix.ptr, T, sizeof T); ixok = 1; }
-        if (ixok) { ib_bind(ix.buf, ix.off, VK_INDEX_TYPE_UINT16); vk.vkCmdDrawIndexed(g_cb, 6, turf_n, 0, 0, g_turf_first); vka_turf_drawn(dw, turf_n); }
+        if (!ixok && vka_static(24, 4, &ix)) { static const uint16_t T[12] = {0, 1, 2, 0, 2, 3, 0, 1, 2, 2, 1, 3}; memcpy(ix.ptr, T, sizeof T); ixok = 1; }
+        if (ixok) { ib_bind(ix.buf, ix.off, VK_INDEX_TYPE_UINT16); vk.vkCmdDrawIndexed(g_cb, 6, turf_n, g_turf_idx == 3 ? 6u : 0u, 0, g_turf_first); vka_turf_drawn(dw, turf_n); }
     } else if (turf_n && g_turf_idx) {   // the lawn: 12 indices (glsl/mk_rasen.py's 4 triangles) over 6 vertices
         static vka_span ix; static int ixok;
         if (!ixok && vka_static(24, 4, &ix)) { static const uint16_t T[12] = {0, 1, 2, 1, 3, 4, 1, 4, 2, 3, 5, 4}; memcpy(ix.ptr, T, sizeof T); ixok = 1; }

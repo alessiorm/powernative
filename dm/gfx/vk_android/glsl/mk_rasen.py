@@ -11,11 +11,19 @@
 # Also Ocarina's undergrowth leaf mesh shader fed302d791a4ba43 (Foliage.Product.110 leaf var0, colour pass; reads B51 c0[51]/cp_s0 list @618592, cap 225280,
 # 64-byte records @1519712, 32 leaves a workgroup, 1 lane a leaf, up to 4 vertices and 2 triangles (0,1,2) (0,2,3) a leaf):
 # python -I mk_rasen.py <fed302d791a4ba43.glsl> vka_ug_leaf.vert leaf
+# The same for leaf_near ecead5cd0569091f (B51 list @614496, count at +76, 1024 entries; same records and corners as leaf):
+# python -I mk_rasen.py <ecead5cd0569091f.glsl> vka_ug_leafnear.vert leafnear
+# and for stalk 604134a5262ff670 (B52: count at +12, cap at +48, 48-byte records @327744 read straight by record = workgroup x 32 + lane, no list; 23 words a
+# corner, 4 vertices and 2 triangles (0,1,2) (2,1,3) a stalk): python -I mk_rasen.py <604134a5262ff670.glsl> vka_ug_stalk.vert stalk
 import os, re, sys
 src, dst = sys.argv[1], sys.argv[2]
 mode = sys.argv[3] if len(sys.argv) > 3 else ''
 A = mode == 'a'        # one lane a blade (3fa631a8)
-LEAF = mode == 'leaf'  # undergrowth leaf (fed302d791a4ba43)
+LEAF = mode in ('leaf', 'leafnear', 'stalk')  # undergrowth (DM_VK_UG_VS): one lane a record, 4 corners, 2 triangles
+STALK = mode == 'stalk'
+# per undergrowth part: count offset in the header, mesh outputs (location: words), words a corner, shared arrays, body function
+UG = {'leaf': (12, 225280, 25, '_54', '_59', '_73', '_42'), 'leafnear': (76, 225280, 25, '_54', '_59', '_73', '_42'),
+      'stalk': (12, 40960, 23, '_56', '_61', '_75', '_44')}.get(mode)
 t = open(src, encoding='utf-8').read()
 
 def sub1(a, b):
@@ -23,7 +31,7 @@ def sub1(a, b):
     assert t.count(a) == 1, (a[:80], t.count(a)); t = t.replace(a, b)
 
 # the body: everything up to main()
-head, sep, _ = t.partition('\nvoid main()\n')
+head, sep, mesh_main = t.partition('\nvoid main()\n')
 assert sep
 t = head
 exts = ('GL_KHR_shader_subgroup_basic', 'GL_KHR_shader_subgroup_ballot') if LEAF else ('GL_KHR_shader_subgroup_basic', 'GL_KHR_shader_subgroup_shuffle', 'GL_KHR_shader_subgroup_ballot')
@@ -40,17 +48,18 @@ v_max = 128 if LEAF else 96
 for m in re.finditer(r'layout\(location = (\d+)\) out vec4 mesh_out(\d+)\[%d\];\n' % v_max, head):
     sub1(m.group(0), 'layout(location = %s) out vec4 o_l%s;\n' % (m.group(1), m.group(2))); n_out += 1
 assert n_out == (9 if LEAF else 7)
-sub1('shared uint _54[1];', 'uint _54[1];')
-sub1('shared uint _59[%d];' % (128 if A else 256), 'uint _59[%d];' % (128 if A else 256))
-sub1('shared uint mesh_vertex_copy[%d];\n' % (3200 if LEAF else 2016), '')
+sh1, sh2 = (UG[3], UG[4]) if LEAF else ('_54', '_59')
+sub1('shared uint %s[1];' % sh1, 'uint %s[1];' % sh1)
+sub1('shared uint %s[%d];' % (sh2, 128 if A else 256), 'uint %s[%d];' % (sh2, 128 if A else 256))
+sub1('shared uint mesh_vertex_copy[%d];\n' % (128 * UG[2] if LEAF else 2016), '')
 # the plane store: this corner's words only
 m = re.search(r'void mesh_plane_store\(uint (_\d+), uint (_\d+)\)\n\{\n.*?\n\}\n', t, re.S)
 assert m and 'mesh_vertex_copy[(' in m.group(0)
-p_tot, p_str = (3200, 800) if LEAF else (2016, 672)
+p_tot, p_str = (128 * UG[2], 32 * UG[2]) if LEAF else (2016, 672)
 t = t.replace(m.group(0), 'void mesh_plane_store(uint a, uint v)\n{\n    if (a < %du)\n    {\n        uint r = a %% %du;\n'
               '        if ((a / %du) * 32u + (r & 31u) == g_want) { g_o[r >> 5u] = v; g_wrote = true; }\n    }\n}\n' % (p_tot, p_str, p_str))
 # lone-lane subgroup
-n = len(re.findall(r'subgroupBallot\(', t)); assert n == (4 if LEAF else 6), n
+n = len(re.findall(r'subgroupBallot\(', t)); assert n == ((2 if STALK else 4) if LEAF else 6), n
 t = t.replace('subgroupBallot(', 'rs_ballot(')
 n = len(re.findall(r'subgroupShuffle\(', t)); assert n == (0 if LEAF else 1), n
 if not LEAF:
@@ -69,30 +78,34 @@ if not LEAF:
 assert not re.search(r'cp_s\d_1\._m0\[[^]]*\] = |atomic[A-Z]|subgroup|gl_Subgroup|gl_WorkGroupID|gl_LocalInvocationIndex|mesh_vertex_copy|barrier', t), \
     re.search(r'cp_s\d_1\._m0\[[^]]*\] = |atomic[A-Z]|subgroup|gl_Subgroup|gl_WorkGroupID|gl_LocalInvocationIndex|mesh_vertex_copy|barrier', t).group(0)
 
-n_words = 25 if LEAF else 21
+n_words = UG[2] if LEAF else 21
 shuf_fn = '' if LEAF else 'float rs_shuffle(float x, uint i) { return x; }\n'
 globs = '''uint g_lane, g_rec, g_want;
 uint g_o[%d];
 bool g_wrote;
 uvec4 rs_ballot(bool c) { return uvec4(c ? 1u << g_lane : 0u, 0u, 0u, 0u); }
 %s''' % (n_words, shuf_fn)
-t = t.replace('uint _42 = 0u;\n', globs + 'uint _42 = 0u;\n', 1)
+g0 = 'uint %s = 0u;\n' % (UG[6] if LEAF else '_42')
+assert g0 in t
+t = t.replace(g0, globs + g0, 1)
 
 # Before the body: the list's count (c0[121], count at +12 of storage cp_s0, as the body reads it). A record past it skips the body (an indirect draw runs up to
 # DM_VK_RASEN_MAX / DM_VK_UG_MAX instances; the body itself tests late); a count past the limit is not a list (a header the GPU has not written): nothing drawn
-cnt_limit = 225280 if LEAF else 138240
+cnt_off, cnt_limit = (UG[0], UG[1]) if LEAF else (12, 138240)
+if STALK:
+    cnt_limit = 1 << 20   # the counter runs past the cap at +48 (the body tests both); only a count past this is no header
 front = '''
     {
         int hh = floatBitsToInt(cp_c0_1._m0[121].x);
-        uint cnt = cp_s0_1._m0[(hh + 12 - (hh & (-64))) >> 2];
+        uint cnt = cp_s0_1._m0[(hh + %d - (hh & (-64))) >> 2];
         if (cnt > %du || uint(gl_InstanceIndex) >= cnt)
         {
             gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
             return;
         }
     }
-''' % cnt_limit
-assert 'floatBitsToInt(cp_c0_1._m0[121].x) + 12;' in t and 'uintBitsToFloat(cp_s0_1._m0[' in t
+''' % (cnt_off, cnt_limit)
+assert 'floatBitsToInt(cp_c0_1._m0[121].x) + %d;' % cnt_off in t and 'uintBitsToFloat(cp_s0_1._m0[' in t
 main_leaf = '''
 // gl_VertexIndex: corner 0-3 of the leaf's up to 2 triangles (0,1,2) (0,2,3); gl_InstanceIndex: the leaf record. Leaves past the header's count, limit, or culled: outside the clip volume.
 void main()
@@ -153,12 +166,26 @@ void main()
 }
 '''
 if LEAF:
-    main = main_leaf
+    # the outputs as the mesh shader's main writes its first vertex, words taken from this corner's g_o
+    outs = re.findall(r'\n    mesh_out(\d+)\[gl_LocalInvocationIndex\] = (vec4\(.*?\));', mesh_main)
+    assert len(outs) == n_out, len(outs)
+    outs = [(l, re.sub(r'mesh_vertex_copy\[_\d+ \+ (\d+)u\]', r'g_o[\1]', v)) for l, v in outs]
+    assert all('mesh_vertex_copy' not in v for l, v in outs)
+    main = main_leaf.replace('_73();', UG[5] + '();').replace('i < 25;', 'i < %d;' % UG[2])
+    main = main[:main.index('    o_l0 = ')] + ''.join('    o_l%s = %s;\n' % lv for lv in outs) + '}\n'
+    if STALK:
+        main = main.replace("of the leaf's up to 2 triangles (0,1,2) (0,2,3); gl_InstanceIndex: the leaf record. Leaves", "of the stalk's 2 triangles (0,1,2) (2,1,3); gl_InstanceIndex: the stalk record. Stalks")
 elif A:
     main = main_a + main[main.index('    for (int i = 0; i < 21; i++)'):]
 note = ('// DM_VK_RASEN_VS (vka_turf.h): Ocarina of Time Switch 2\'s lawn mesh shader edeefae4c37b0257 (colour pass; reads foliage_mesh_turf 60dd0e6e\'s list: c0[121],\n'
         '// count at +12, record i at +16 + 48 i, limit 138240) as a vertex shader. Generated by glsl/mk_rasen.py from its spirv-cross GLSL: edit the generator, not this file.\n')
-if LEAF:
+if STALK:
+    note = ('// DM_VK_UG_VS (vka_turf.h): Ocarina of Time Switch 2\'s undergrowth stalk mesh shader 604134a5262ff670 (colour pass; reads B52 c0[52]+c1[0].x as cp_s0 at c0[121]:\n'
+            '// count at +12, cap at +48, record i at +327744 + 48 i) as a vertex shader. Generated by glsl/mk_rasen.py from its spirv-cross GLSL: edit the generator, not this file.\n')
+elif mode == 'leafnear':
+    note = ('// DM_VK_UG_VS (vka_turf.h): Ocarina of Time Switch 2\'s undergrowth leaf_near mesh shader ecead5cd0569091f (colour pass; reads B51 c0[51]/cp_s0: list @614496,\n'
+            '// count at +76, 1024 entries, record i at +1519712 + 64 i) as a vertex shader. Generated by glsl/mk_rasen.py from its spirv-cross GLSL: edit the generator, not this file.\n')
+elif LEAF:
     note = ('// DM_VK_UG_VS (vka_turf.h): Ocarina of Time Switch 2\'s undergrowth leaf mesh shader fed302d791a4ba43 (colour pass; reads B51 c0[51]/cp_s0: list @618592,\n'
             '// count at +12, record i at +1519712 + 64 i, limit 225280) as a vertex shader. Generated by glsl/mk_rasen.py from its spirv-cross GLSL: edit the generator, not this file.\n')
 elif A:

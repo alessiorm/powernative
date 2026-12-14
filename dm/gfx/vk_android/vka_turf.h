@@ -28,6 +28,13 @@
 // 4 vertices and 2 triangles (0,1,2) (0,2,3) per leaf. DM_VK_UG_MAX (live, default 16384, at most 225280) caps instances per draw.
 #define VKA_UG_LEAF_MESH UINT64_C(0xfed302d791a4ba43)
 #define VKA_UG_LEAF_LIMIT 225280u
+// Also leaf_near ecead5cd0569091f (glsl/vka_ug_leafnear.vert: B51 list @614496, count at +76, 1024 entries, the same records and corners as leaf) and stalk
+// 604134a5262ff670 (glsl/vka_ug_stalk.vert: B52, count at +12, cap at +48, 48-byte records at +327744 one a lane, no list; 4 vertices, triangles (0,1,2) (2,1,3))
+#define VKA_UG_NEAR_MESH UINT64_C(0xecead5cd0569091f)
+#define VKA_UG_NEAR_LIMIT 1024u
+#define VKA_UG_STALK_MESH UINT64_C(0x604134a5262ff670)
+#define VKA_UG_STALK_LIMIT 40960u
+#define VKA_UG_MESH(k) ((k) == VKA_UG_LEAF_MESH || (k) == VKA_UG_NEAR_MESH || (k) == VKA_UG_STALK_MESH)
 #include "vka_ug_spv.h"
 // DM_VK_MODELL_VS=1 (live, default 0 until checked on the device; Ocarina of Time Switch 2 only): the Model.Product.110 mesh shaders (the ground, walls, rocks: skipped
 // mesh draws left holes where the sky shows) drawn as vertex shaders, without their task a5288d0a (its depth-grid culling loop hung the GPU, 03.12.). The 26 seen on
@@ -67,22 +74,22 @@ static int vka_ug_on(void) { return DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024D
 static int vka_mesh_vs_on(void) { return vka_turf_on() || vka_rasen_on() || vka_ug_on() || vka_modell_on(); }   // a mesh shader of these may be taken over: mesh draws are not skipped up front
 // The mesh shader m is one this run draws as a vertex shader
 static int vka_turf_take(const vka_shader *m) { return m && ((m->key == VKA_TURF_MESH && vka_turf_on()) || ((m->key == VKA_RASEN_MESH || m->key == VKA_RASEN_A_MESH) && vka_rasen_on())
-                                                    || (m->key == VKA_UG_LEAF_MESH && vka_ug_on()) || (vka_modell_on() && vka_modell_idx(m->key) >= 0)); }
+                                                    || (VKA_UG_MESH(m->key) && vka_ug_on()) || (vka_modell_on() && vka_modell_idx(m->key) >= 0)); }
 
 // The vertex shader standing in for mesh shader m (NULL: not the turf mesh shader, or not made: logged once)
 static vka_shader *vka_turf_vs(const vka_shader *m) {
-    static vka_shader *vss[4 + VKA_MODELL_N]; static int fails[4 + VKA_MODELL_N];
+    static vka_shader *vss[6 + VKA_MODELL_N]; static int fails[6 + VKA_MODELL_N];
     if (!vka_turf_take(m)) return NULL;
     int mi = vka_modell_idx(m->key);
-    int ra = mi >= 0 ? 4 + mi : m->key == VKA_RASEN_MESH ? 1 : m->key == VKA_RASEN_A_MESH ? 2 : m->key == VKA_UG_LEAF_MESH ? 3 : 0;
+    int ra = mi >= 0 ? 6 + mi : m->key == VKA_RASEN_MESH ? 1 : m->key == VKA_RASEN_A_MESH ? 2 : m->key == VKA_UG_LEAF_MESH ? 3 : m->key == VKA_UG_NEAR_MESH ? 4 : m->key == VKA_UG_STALK_MESH ? 5 : 0;
     vka_shader **vsp = &vss[ra]; int *failp = &fails[ra];
 #define vs (*vsp)
 #define failed (*failp)
     if (failed) return NULL;
     if (vs) return vs;
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-                                   .codeSize = mi >= 0 ? vka_modell_tab[mi].size : ra == 3 ? sizeof vka_ug_leaf_vert_spv : ra == 2 ? sizeof vka_rasen_a_vert_spv : ra ? sizeof vka_rasen_vert_spv : sizeof vka_turf_vert_spv,
-                                   .pCode = mi >= 0 ? vka_modell_tab[mi].spv : ra == 3 ? vka_ug_leaf_vert_spv : ra == 2 ? vka_rasen_a_vert_spv : ra ? vka_rasen_vert_spv : vka_turf_vert_spv};
+                                   .codeSize = mi >= 0 ? vka_modell_tab[mi].size : ra == 5 ? sizeof vka_ug_stalk_vert_spv : ra == 4 ? sizeof vka_ug_leafnear_vert_spv : ra == 3 ? sizeof vka_ug_leaf_vert_spv : ra == 2 ? sizeof vka_rasen_a_vert_spv : ra ? sizeof vka_rasen_vert_spv : sizeof vka_turf_vert_spv,
+                                   .pCode = mi >= 0 ? vka_modell_tab[mi].spv : ra == 5 ? vka_ug_stalk_vert_spv : ra == 4 ? vka_ug_leafnear_vert_spv : ra == 3 ? vka_ug_leaf_vert_spv : ra == 2 ? vka_rasen_a_vert_spv : ra ? vka_rasen_vert_spv : vka_turf_vert_spv};
     VkShaderModule mod = VK_NULL_HANDLE;
     if (vk.vkCreateShaderModule(V.dev, &ci, NULL, &mod)) { failed = 1; VRED_ONCE("turf vs: module not made; the turf draws stay skipped"); return NULL; }
     dmsh_vk_entry *e = malloc(sizeof *e); vka_shader *v = calloc(1, sizeof *v);
@@ -104,7 +111,7 @@ static vka_shader *vka_turf_vs(const vka_shader *m) {
         memcpy(v->c1.ptr, vka_shlib_c1(m->lib, m->e), e->c1_len); v->c1_len = e->c1_len;
     }
     VLOG("turf vs: mesh shader %016llx drawn as vertex shader %016llx, %u corners a %s, %u bindings", (unsigned long long)m->key, (unsigned long long)v->key,
-         mi >= 0 ? VKA_MODELL_VPB : ra == 3 ? 6u : ra == 2 ? 3u : VKA_TURF_VPB, mi >= 0 ? "meshlet (Model)" : ra == 3 ? "leaf" : "blade", e->bind_count);
+         mi >= 0 ? VKA_MODELL_VPB : ra >= 3 ? 6u : ra == 2 ? 3u : VKA_TURF_VPB, mi >= 0 ? "meshlet (Model)" : ra == 5 ? "stalk" : ra >= 3 ? "leaf" : "blade", e->bind_count);
     return vs = v;
 #undef vs
 #undef failed
@@ -166,7 +173,7 @@ done:
 // device), vertex draws made and blade records drawn. Ticked by mesh draws and the turf computes: no line at all = neither reaches the replay
 #define VKA_TURF_CS0 UINT64_C(0xf85fe64924e7e6f5)
 #define VKA_TURF_CS1 UINT64_C(0x60dd0e6eac91f712)
-static struct { uint64_t frame, logged, rec; uint32_t cs_seen[2], cs_run[2], mesh, ms, draws, ind, rasen, ug, modell, modell_ind, mwhy[8], mtask; uint64_t modell_ml, cull_chk, cull_vis; } g_turf;
+static struct { uint64_t frame, logged, rec; uint32_t cs_seen[2], cs_run[2], mesh, ms, draws, ind, rasen, ug[3], modell, modell_ind, mwhy[8], mtask; uint64_t modell_ml, cull_chk, cull_vis; } g_turf;
 static void vka_turf_tick(void) {
     uint64_t f = vka_frame();
     if (f == g_turf.frame) return;
@@ -175,7 +182,8 @@ static void vka_turf_tick(void) {
         VLOG("turf vs: frame %llu: compute f85fe649 %u seen / %u recorded, 60dd0e6e %u / %u; mesh draws %u, turf mesh draws taken %u; vertex draws %u (%u indirect at %u), blade records %llu; lawn (edeefae4 / 3fa631a8, DM_VK_RASEN_VS) draws %u at most %d blades",
              (unsigned long long)g_turf.frame, g_turf.cs_seen[0], g_turf.cs_run[0], g_turf.cs_seen[1], g_turf.cs_run[1], g_turf.mesh, g_turf.ms, g_turf.draws, g_turf.ind, VKA_TURF_MAX,
              (unsigned long long)g_turf.rec, g_turf.rasen, VKA_ENV("DM_VK_RASEN_MAX", 16384));
-        if (vka_ug_on()) VLOG("undergrowth vs (DM_VK_UG_VS): frame %llu: leaf (fed302d7) draws %u at most %d leaves", (unsigned long long)g_turf.frame, g_turf.ug, VKA_ENV("DM_VK_UG_MAX", 16384));
+        if (vka_ug_on()) VLOG("undergrowth vs (DM_VK_UG_VS): frame %llu: leaf (fed302d7) draws %u, leaf_near (ecead5cd) draws %u, stalk (604134a5) draws %u, at most %d records a draw",
+                              (unsigned long long)g_turf.frame, g_turf.ug[0], g_turf.ug[1], g_turf.ug[2], VKA_ENV("DM_VK_UG_MAX", 16384));
         if (vka_modell_on()) VLOG("model mesh as VS: frame %llu: %u drawn (%u with task bindings), %llu meshlet slots, %u indirect left skipped (DM_VK_MODELL_VS, %d mesh shaders); not drawn: "
                                   "%u refused shader (pixel / task), %u no workgroups, %u no vertex shader, %u indirect, %u per-primitive, %u vegetation cut, %u DM_VK_MESH_SKIP, %u other",
                                   (unsigned long long)g_turf.frame, g_turf.modell, g_turf.mtask, (unsigned long long)g_turf.modell_ml, g_turf.modell_ind, VKA_MODELL_N,
@@ -210,10 +218,12 @@ static uint32_t vka_turf_instances(const p_draw *dw, const vka_shader *m) {
         uint32_t cap = (uint32_t)VKA_ENV("DM_VK_RASEN_MAX", 16384); if (cap > VKA_RASEN_LIMIT) cap = VKA_RASEN_LIMIT;
         uint32_t n = dw->ind ? cap : (uint32_t)dw->count * (a ? 32u : 16u); g_turf.rasen++; return n > cap ? cap : n;
     }
-    if (m && m->key == VKA_UG_LEAF_MESH) {   // DM_VK_UG_VS: 32 leaves a workgroup, indexed 6 indices over 4 vertices; the cap is live
-        g_turf_idx = 2;
-        uint32_t cap = (uint32_t)VKA_ENV("DM_VK_UG_MAX", 16384); if (cap > VKA_UG_LEAF_LIMIT) cap = VKA_UG_LEAF_LIMIT;
-        uint32_t n = dw->ind ? cap : (uint32_t)dw->count * 32u; g_turf.ug++; return n > cap ? cap : n;
+    if (m && VKA_UG_MESH(m->key)) {   // DM_VK_UG_VS: 32 records a workgroup, indexed 6 indices over 4 vertices (stalk: its own order, g_turf_idx 3); the cap is live
+        int u = m->key == VKA_UG_LEAF_MESH ? 0 : m->key == VKA_UG_NEAR_MESH ? 1 : 2;
+        uint32_t lim = u == 0 ? VKA_UG_LEAF_LIMIT : u == 1 ? VKA_UG_NEAR_LIMIT : VKA_UG_STALK_LIMIT;
+        g_turf_idx = u == 2 ? 3 : 2;
+        uint32_t cap = (uint32_t)VKA_ENV("DM_VK_UG_MAX", 16384); if (cap > lim) cap = lim;
+        uint32_t n = dw->ind ? cap : (uint32_t)dw->count * 32u; g_turf.ug[u]++; return n > cap ? cap : n;
     }
     uint32_t n = dw->ind ? VKA_TURF_MAX : (uint32_t)dw->count * 32u; return n > VKA_TURF_MAX ? VKA_TURF_MAX : n;
 }
