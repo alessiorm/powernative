@@ -1061,6 +1061,7 @@ static VkPipeline dfog_pipeline(void) {
 #include "vka_impostor.h"   // DM_OOT_IMPOSTOR: cards for the rocks DM_OOT_LIFE_CAP takes away
 #include "vka_fern.h"   // DM_VK_FERN_CACHE: the land beyond 200 m kept in a layer, calcView draws it in slices
 #include "vka_turf.h"   // DM_VK_TURF_VS: the game's own lawn, its mesh stage as a vertex shader
+#include "vka_turf_own.h"   // DM_VK_TURF_OWN: 60dd0e6e's blade lists thickened in place
 // A percent switch as a fraction: def when unset or outside 0..100
 static float dfog_pct(const char *name, int def) {
     const char *e = getenv(name); char *x;
@@ -7240,6 +7241,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
         VkCommandBuffer was = atomic_exchange(&vka_disp_pend, g_cb);
         if (was == g_cb) g_disp_saved++;   // the one the dispatch before this one left: never recorded
     }
+    if (turf_cs == 1 && vka_turf_own_on()) vka_turf_own(d);   // DM_VK_TURF_OWN (vka_turf_own.h)
     vka_rw_point(g_cb, 'd', sh[5]->key, 0, 0);
     if (vka_nan_on()) {   // DM_VK_NANSCAN: the storage images this dispatch wrote
         vka_img *ims[32]; int m = 0;

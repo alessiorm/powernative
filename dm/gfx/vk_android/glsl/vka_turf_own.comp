@@ -1,0 +1,29 @@
+#version 450
+// DM_VK_TURF_OWN (vka_turf_own.h): thickens 60dd0e6e's blade list in place. List: 16-byte header (groups at +0, count at +12), record i at +16 + 48 i;
+// in a record the foot xyz at +16, length +28, tip direction +32, colour +44. Mode 0: thread t >= n (n = the game's count) writes record t as copy j = t / n
+// (j < k) of record t % n, its foot moved in x/z by a hash of the source foot (stable from frame to frame) and j, within +-r. Mode 1 (one thread): count
+// = min(n k, cap), groups at +0 at least ceil(count / per group). Reads only records below n, writes only at or past n: no overlap.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) buffer L { uint w[]; };
+layout(push_constant) uniform P { uint base, cap, k, mode, per_group; float r; } p;
+uint hash(uint x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
+void main() {
+    uint n = w[p.base + 3u];
+    if (n == 0u || n >= p.cap || p.k < 2u) return;
+    uint total = min(n * p.k, p.cap);
+    if (p.mode == 1u) {
+        if (gl_GlobalInvocationID.x != 0u) return;
+        w[p.base + 3u] = total;
+        uint g = (total + p.per_group - 1u) / p.per_group;
+        if (w[p.base] < g) w[p.base] = g;
+        return;
+    }
+    uint t = gl_GlobalInvocationID.x;
+    if (t < n || t >= total) return;
+    uint s = p.base + 4u + 12u * (t % n), d = p.base + 4u + 12u * t, j = t / n;
+    for (uint i = 0u; i < 12u; i++) w[d + i] = w[s + i];
+    uint h = hash(w[s + 4u] * 73856093u ^ w[s + 6u] * 19349663u ^ j * 83492791u);
+    float ox = (float(h & 0xffffu) / 65535.0 * 2.0 - 1.0) * p.r, oz = (float(h >> 16) / 65535.0 * 2.0 - 1.0) * p.r;
+    w[d + 4u] = floatBitsToUint(uintBitsToFloat(w[s + 4u]) + ox);
+    w[d + 6u] = floatBitsToUint(uintBitsToFloat(w[s + 6u]) + oz);
+}

@@ -83,3 +83,7 @@ for a, b in (('* 1024.0, pv * 192.0', '* 2048.0, pv * 384.0'), ('& 1023, clamp(i
     t = t.replace(a, b)
 open(dfp, 'w', encoding='utf-8', newline=NL).write(t)
 print('ok')
+
+own = ['// SPIR-V of DM_VK_TURF_OWN\'s list thickener (vka_turf_own.h), made by glsl/mk_spv_h.py from glsl/vka_turf_own.comp (glslc -O --target-env=vulkan1.1,',
+       '// spirv-val clean). Edit the GLSL, not this file.', '#pragma once', '#include <stdint.h>'] + arr('vka_turf_own_comp_spv', spv_words('vka_turf_own.comp'))
+open(os.path.join(here, '..', 'vka_turf_own_spv.h'), 'w', newline=NL).write(NL.join(own) + NL)
