@@ -641,10 +641,61 @@ static void volfog_nocull(uint64_t key, uint32_t *w, size_t nb) {
     if (nhit == 1 && tru) w[hit + 1] = tru;
     VLOG("volume fog %016llx: %s (DM_OOT_VOLFOG_NOCULL)", (unsigned long long)key, nhit == 1 && tru ? "froxels never culled by the scene depth" : "occlusion branch not found, made as translated");
 }
+// DM_OOT_VOLFOG_DENSITY=<factor> (read when a module is made, so set before the start; empty, 0 or 1 off; 2026-12-14, Alessio's Ja to the GPU side): Ocarina's volume fog
+// STEP 3 (5b2bb0924ecc403b, the froxel integration) gets its slice thickness  dz = exp2(a) + -exp2(b)  times the factor: extinction and in-scatter both grow with dz, so
+// the medium is that much denser. The game's own density never arrives through ResEnvPalette (bcdec/ROADMAP-OCARINA-2026-12-12.md P6). The FAdd gets a new id and an
+// OpFMul by the constant takes the old one, so every user is scaled. Found by content (the one FAdd of exp2 and a negated exp2, through the function's variables);
+// prototype bcdec/dunst-gpu/dichte_proto.py, spirv-val clean
+static void volfog_density_spv(uint64_t key, uint32_t **wp, size_t *nb) {
+    if (key != UINT64_C(0x5b2bb0924ecc403b)) return;
+    const char *e = getenv("DM_OOT_VOLFOG_DENSITY");
+    char *end = NULL; double k = e && *e ? strtod(e, &end) : 0;
+    if (!e || !*e || !end || *end || !(k > 0) || k == 1.0 || k > 64) return;
+    uint32_t *w = *wp; size_t nw = *nb / 4, i;
+    uint32_t bound = nw >= 5 ? w[3] : 0, ext = 0, fty = 0;
+    if (!bound || bound > (1u << 22)) return;
+    uint32_t *val = calloc(bound, 4), *ld = calloc(bound, 4);   // val: a variable's stored value; ld: a load's variable
+    uint8_t *f = calloc(bound, 1);                                // bit 1 exp2 result, 2 negated exp2
+    size_t hit = 0, nhit = 0, fn = 0;
+    if (!val || !ld || !f) { free(val); free(ld); free(f); return; }
+    #define SRC(x) ((x) < bound && ld[x] && ld[x] < bound && val[ld[x]] ? val[ld[x]] : (x))
+    for (i = 5; i < nw && w[i] >> 16; i += w[i] >> 16) {
+        uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
+        if (i + n > nw) break;
+        if (op == 11 && n >= 5 && !memcmp(&w[i + 2], "GLSL.std.450", 12)) ext = w[i + 1];
+        if (op == 22 && n == 3 && w[i + 2] == 32 && !fty) fty = w[i + 1];
+        if (op == 54 && !fn) fn = i;
+        if (op == 61 && n == 4 && w[i + 2] < bound) ld[w[i + 2]] = w[i + 3];
+        if (op == 62 && n == 3 && w[i + 1] < bound) val[w[i + 1]] = w[i + 2];
+        if (op == 12 && n == 6 && ext && w[i + 3] == ext && w[i + 4] == 29 && w[i + 2] < bound) f[w[i + 2]] |= 1;   // Exp2
+        if (op == 127 && n == 4 && w[i + 2] < bound) { uint32_t s = SRC(w[i + 3]); if (s < bound && (f[s] & 1)) f[w[i + 2]] |= 2; }
+        if (op == 129 && n == 5) {
+            uint32_t a = SRC(w[i + 3]), b = SRC(w[i + 4]);
+            if (a < bound && b < bound && (((f[a] & 2) && (f[b] & 1)) || ((f[b] & 2) && (f[a] & 1)))) { hit = i; nhit++; }
+        }
+    }
+    #undef SRC
+    free(val); free(ld); free(f);
+    if (nhit != 1 || !fty || !fn || hit < fn) { VLOG("volume fog %016llx: slice thickness not found (%zu), made as translated (DM_OOT_VOLFOG_DENSITY)", (unsigned long long)key, nhit); return; }
+    uint32_t *o = malloc((nw + 9) * 4);
+    if (!o) return;
+    float kf = (float)k; uint32_t kb; memcpy(&kb, &kf, 4);
+    uint32_t old = w[hit + 2];
+    memcpy(o, w, fn * 4);                                                   // up to the first function
+    size_t j = fn;
+    o[j++] = 4u << 16 | 43; o[j++] = fty; o[j++] = bound + 1; o[j++] = kb;   // OpConstant float k
+    memcpy(o + j, w + fn, (hit + 5 - fn) * 4); o[j + (hit - fn) + 2] = bound; j += hit + 5 - fn;   // the FAdd, its result renamed
+    o[j++] = 5u << 16 | 133; o[j++] = w[hit + 1]; o[j++] = old; o[j++] = bound; o[j++] = bound + 1;   // OpFMul under the old id
+    memcpy(o + j, w + hit + 5, (nw - hit - 5) * 4); j += nw - hit - 5;
+    o[3] = bound + 2;
+    free(*wp); *wp = o; *nb = j * 4;
+    VLOG("volume fog %016llx: slice thickness x%g, the fog that much denser (DM_OOT_VOLFOG_DENSITY)", (unsigned long long)key, k);
+}
 // The library's words for a module, made ready for this device: subgroups of one lane where the stage has none (single_lane), quad shuffles of a pixel shader (quad_shuffle),
 // float atomic add sum (fsum_fit), a geometry shader's empty runs filled (gs_fill)
 static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_t *nb) {
     if (*w && e->stage == DMSH_VK_STAGE_CS) volfog_nocull(key, *w, *nb);
+    if (*w && e->stage == DMSH_VK_STAGE_CS) volfog_density_spv(key, w, nb);
     if (e->stage == DMSH_VK_STAGE_FS && VKA_ENV("DM_VK_PRECISE_DEPTH", DM_GAME_PRECISE_DEPTH)) {   // a pixel shader's arithmetic into FragDepth keeps its rounding (vka_spv_precise_depth, upstream a15d676b: TotK's D16
         size_t count = 0;                                                     // material class met by an equal-depth lighting pass). The profile's precise_depth (TotK on), set before the start
         uint32_t *precise = vka_spv_precise_depth(*w, *nb / sizeof **w, &count);   // (modules already made keep their words)
