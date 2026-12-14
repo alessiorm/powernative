@@ -8,9 +8,14 @@
 #   shared _54 / _59 become private (the triangle list is fixed: see TRI); storage buffers readonly
 # Also the lawn's other mesh shader 3fa631a86435d3e8 (BNSH@0x238000 var0; reads 60dd0e6e's other list, 32 blades a workgroup, one lane a blade, 3 vertices and
 # one triangle a blade): python -I mk_rasen.py <3fa631a86435d3e8.mesh> vka_rasen_a.vert a
+# Also Ocarina's undergrowth leaf mesh shader fed302d791a4ba43 (Foliage.Product.110 leaf var0, colour pass; reads B51 c0[51]/cp_s0 list @618592, cap 225280,
+# 64-byte records @1519712, 32 leaves a workgroup, 1 lane a leaf, up to 4 vertices and 2 triangles (0,1,2) (0,2,3) a leaf):
+# python -I mk_rasen.py <fed302d791a4ba43.glsl> vka_ug_leaf.vert leaf
 import os, re, sys
 src, dst = sys.argv[1], sys.argv[2]
-A = len(sys.argv) > 3 and sys.argv[3] == 'a'   # one lane a blade (3fa631a8)
+mode = sys.argv[3] if len(sys.argv) > 3 else ''
+A = mode == 'a'        # one lane a blade (3fa631a8)
+LEAF = mode == 'leaf'  # undergrowth leaf (fed302d791a4ba43)
 t = open(src, encoding='utf-8').read()
 
 def sub1(a, b):
@@ -21,63 +26,99 @@ def sub1(a, b):
 head, sep, _ = t.partition('\nvoid main()\n')
 assert sep
 t = head
-for e in ('GL_KHR_shader_subgroup_basic', 'GL_KHR_shader_subgroup_shuffle', 'GL_KHR_shader_subgroup_ballot'):
+exts = ('GL_KHR_shader_subgroup_basic', 'GL_KHR_shader_subgroup_ballot') if LEAF else ('GL_KHR_shader_subgroup_basic', 'GL_KHR_shader_subgroup_shuffle', 'GL_KHR_shader_subgroup_ballot')
+for e in exts:
     sub1('#extension %s : require\n' % e, '')
-sub1('#version 460\n', '#version 450\n')
+if '#version 460\n' in t:
+    sub1('#version 460\n', '#version 450\n')
+else:
+    assert '#version 450\n' in t
 t = re.sub(r'\) buffer (cp_s\d|uintPointer|uvec4Pointer)\b', r') readonly buffer \1', t)
 # outputs: one vertex
 n_out = 0
-for m in re.finditer(r'layout\(location = (\d+)\) out vec4 mesh_out(\d+)\[96\];\n', head):
+v_max = 128 if LEAF else 96
+for m in re.finditer(r'layout\(location = (\d+)\) out vec4 mesh_out(\d+)\[%d\];\n' % v_max, head):
     sub1(m.group(0), 'layout(location = %s) out vec4 o_l%s;\n' % (m.group(1), m.group(2))); n_out += 1
-assert n_out == 7
+assert n_out == (9 if LEAF else 7)
 sub1('shared uint _54[1];', 'uint _54[1];')
 sub1('shared uint _59[%d];' % (128 if A else 256), 'uint _59[%d];' % (128 if A else 256))
-sub1('shared uint mesh_vertex_copy[2016];\n', '')
+sub1('shared uint mesh_vertex_copy[%d];\n' % (3200 if LEAF else 2016), '')
 # the plane store: this corner's words only
 m = re.search(r'void mesh_plane_store\(uint (_\d+), uint (_\d+)\)\n\{\n.*?\n\}\n', t, re.S)
 assert m and 'mesh_vertex_copy[(' in m.group(0)
-t = t.replace(m.group(0), 'void mesh_plane_store(uint a, uint v)\n{\n    if (a < 2016u)\n    {\n        uint r = a % 672u;\n'
-              '        if ((a / 672u) * 32u + (r & 31u) == g_want) { g_o[r >> 5u] = v; g_wrote = true; }\n    }\n}\n')
+p_tot, p_str = (3200, 800) if LEAF else (2016, 672)
+t = t.replace(m.group(0), 'void mesh_plane_store(uint a, uint v)\n{\n    if (a < %du)\n    {\n        uint r = a %% %du;\n'
+              '        if ((a / %du) * 32u + (r & 31u) == g_want) { g_o[r >> 5u] = v; g_wrote = true; }\n    }\n}\n' % (p_tot, p_str, p_str))
 # lone-lane subgroup
-n = len(re.findall(r'subgroupBallot\(', t)); assert n == 6, n
+n = len(re.findall(r'subgroupBallot\(', t)); assert n == (4 if LEAF else 6), n
 t = t.replace('subgroupBallot(', 'rs_ballot(')
-n = len(re.findall(r'subgroupShuffle\(', t)); assert n == 1, n
-t = t.replace('subgroupShuffle(', 'rs_shuffle(')
+n = len(re.findall(r'subgroupShuffle\(', t)); assert n == (0 if LEAF else 1), n
+if not LEAF:
+    t = t.replace('subgroupShuffle(', 'rs_shuffle(')
 assert t.count('gl_SubgroupLtMask') == 2
 t = t.replace('gl_SubgroupLtMask', 'uvec4(0u)')
 t = t.replace('gl_SubgroupInvocationID', 'g_lane')
 assert t.count('gl_WorkGroupID.x') == 1
-t = t.replace('gl_WorkGroupID.x', '(g_rec >> 5u)' if A else '(g_rec >> 4u)')
-# hand-off list: no stores; the atomic says full
-ms = re.findall(r'\n( *)cp_s1_1\._m0\[int\(_\d+\)\] = [^;]*;', t)
-assert len(ms) >= 10, len(ms)
-t = re.sub(r'\n( *)cp_s1_1\._m0\[int\(_\d+\)\] = [^;]*;', '', t)
-t, k = re.subn(r'atomicAdd\(cp_s1_1\._m0\[int\(_\d+\)\], uint\(_\d+\)\)', '128u', t); assert k == 1
+t = t.replace('gl_WorkGroupID.x', '(g_rec >> 5u)' if (A or LEAF) else '(g_rec >> 4u)')
+if not LEAF:
+    # hand-off list: no stores; the atomic says full
+    ms = re.findall(r'\n( *)cp_s1_1\._m0\[int\(_\d+\)\] = [^;]*;', t)
+    assert len(ms) >= 10, len(ms)
+    t = re.sub(r'\n( *)cp_s1_1\._m0\[int\(_\d+\)\] = [^;]*;', '', t)
+    t, k = re.subn(r'atomicAdd\(cp_s1_1\._m0\[int\(_\d+\)\], uint\(_\d+\)\)', '128u', t); assert k == 1
 assert not re.search(r'cp_s\d_1\._m0\[[^]]*\] = |atomic[A-Z]|subgroup|gl_Subgroup|gl_WorkGroupID|gl_LocalInvocationIndex|mesh_vertex_copy|barrier', t), \
     re.search(r'cp_s\d_1\._m0\[[^]]*\] = |atomic[A-Z]|subgroup|gl_Subgroup|gl_WorkGroupID|gl_LocalInvocationIndex|mesh_vertex_copy|barrier', t).group(0)
 
+n_words = 25 if LEAF else 21
+shuf_fn = '' if LEAF else 'float rs_shuffle(float x, uint i) { return x; }\n'
 globs = '''uint g_lane, g_rec, g_want;
-uint g_o[21];
+uint g_o[%d];
 bool g_wrote;
 uvec4 rs_ballot(bool c) { return uvec4(c ? 1u << g_lane : 0u, 0u, 0u, 0u); }
-float rs_shuffle(float x, uint i) { return x; }
-'''
+%s''' % (n_words, shuf_fn)
 t = t.replace('uint _42 = 0u;\n', globs + 'uint _42 = 0u;\n', 1)
 
 # Before the body: the list's count (c0[121], count at +12 of storage cp_s0, as the body reads it). A record past it skips the body (an indirect draw runs up to
-# DM_VK_RASEN_MAX instances; the body itself tests late, ~400 lines in); a count past the limit is not a list (a header the GPU has not written): nothing drawn
+# DM_VK_RASEN_MAX / DM_VK_UG_MAX instances; the body itself tests late); a count past the limit is not a list (a header the GPU has not written): nothing drawn
+cnt_limit = 225280 if LEAF else 138240
 front = '''
     {
         int hh = floatBitsToInt(cp_c0_1._m0[121].x);
         uint cnt = cp_s0_1._m0[(hh + 12 - (hh & (-64))) >> 2];
-        if (cnt > 138240u || uint(gl_InstanceIndex) >= cnt)
+        if (cnt > %du || uint(gl_InstanceIndex) >= cnt)
         {
             gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
             return;
         }
     }
-'''
+''' % cnt_limit
 assert 'floatBitsToInt(cp_c0_1._m0[121].x) + 12;' in t and 'uintBitsToFloat(cp_s0_1._m0[' in t
+main_leaf = '''
+// gl_VertexIndex: corner 0-3 of the leaf's up to 2 triangles (0,1,2) (0,2,3); gl_InstanceIndex: the leaf record. Leaves past the header's count, limit, or culled: outside the clip volume.
+void main()
+{''' + front + '''    g_rec = uint(gl_InstanceIndex); g_want = min(uint(gl_VertexIndex), 3u); g_wrote = false;
+    g_lane = g_rec & 31u;
+    for (int i = 0; i < 25; i++) g_o[i] = 0u;
+    g_o[3] = 1065353216u;
+    _73();
+    if (!g_wrote)
+    {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+    }
+    float z = uintBitsToFloat(g_o[2]), w = uintBitsToFloat(g_o[3]);
+    gl_Position = vec4(uintBitsToFloat(g_o[0]), uintBitsToFloat(g_o[1]), dm_gl_depth ? fma(z, 0.5, w * 0.5) : z, w);
+    o_l0 = vec4(uintBitsToFloat(g_o[4]), 0.0, 0.0, 1.0);
+    o_l1 = vec4(uintBitsToFloat(g_o[5]), 0.0, 0.0, 1.0);
+    o_l3 = vec4(uintBitsToFloat(g_o[6]), uintBitsToFloat(g_o[7]), uintBitsToFloat(g_o[8]), 1.0);
+    o_l4 = vec4(uintBitsToFloat(g_o[9]), uintBitsToFloat(g_o[10]), uintBitsToFloat(g_o[11]), 1.0);
+    o_l5 = vec4(uintBitsToFloat(g_o[12]), 0.0, 0.0, 1.0);
+    o_l6 = vec4(uintBitsToFloat(g_o[13]), uintBitsToFloat(g_o[14]), uintBitsToFloat(g_o[15]), 1.0);
+    o_l7 = vec4(uintBitsToFloat(g_o[16]), uintBitsToFloat(g_o[17]), uintBitsToFloat(g_o[18]), 1.0);
+    o_l10 = vec4(uintBitsToFloat(g_o[19]), uintBitsToFloat(g_o[20]), uintBitsToFloat(g_o[21]), 1.0);
+    o_l11 = vec4(uintBitsToFloat(g_o[22]), uintBitsToFloat(g_o[23]), uintBitsToFloat(g_o[24]), 1.0);
+}
+'''
 main_a = '''
 // gl_VertexIndex: corner 0-2 of the blade's one triangle (0, 1, 2); gl_InstanceIndex: the blade record. Blades past the header's count or the limit: outside the clip volume.
 void main()
@@ -111,16 +152,23 @@ void main()
     o_l11 = vec4(uintBitsToFloat(g_o[18]), uintBitsToFloat(g_o[19]), uintBitsToFloat(g_o[20]), 1.0);
 }
 '''
-if A:
+if LEAF:
+    main = main_leaf
+elif A:
     main = main_a + main[main.index('    for (int i = 0; i < 21; i++)'):]
 note = ('// DM_VK_RASEN_VS (vka_turf.h): Ocarina of Time Switch 2\'s lawn mesh shader edeefae4c37b0257 (colour pass; reads foliage_mesh_turf 60dd0e6e\'s list: c0[121],\n'
         '// count at +12, record i at +16 + 48 i, limit 138240) as a vertex shader. Generated by glsl/mk_rasen.py from its spirv-cross GLSL: edit the generator, not this file.\n')
-if A:
+if LEAF:
+    note = ('// DM_VK_UG_VS (vka_turf.h): Ocarina of Time Switch 2\'s undergrowth leaf mesh shader fed302d791a4ba43 (colour pass; reads B51 c0[51]/cp_s0: list @618592,\n'
+            '// count at +12, record i at +1519712 + 64 i, limit 225280) as a vertex shader. Generated by glsl/mk_rasen.py from its spirv-cross GLSL: edit the generator, not this file.\n')
+elif A:
     note = note.replace('mesh shader edeefae4c37b0257 (colour pass;', 'mesh shader 3fa631a86435d3e8 (colour pass, one triangle a blade, 32 a workgroup;')
     assert '3fa631a8' in note
 t = t.replace('#version 450\n', '#version 450\n' + note, 1)
 open(dst, 'w', newline='\n').write(t + main)
 print('ok', len(t.split('\n')), 'lines', file=sys.stderr)
+if LEAF:
+    sys.exit(0)
 
 # DM_VK_RASEN_CS (vka_draw.c lawn_batch): the same body as a compute shader run before the render pass opens (vka_exec.c's look-ahead), two lanes a blade (3fa631a8:
 # one), each lane once; its vertices go to the arena (binding 382, VKA_MEMU_ARENA_BINDING): vertex (base + record) * NV + k, 22 words (21 output words, word 21 = 1

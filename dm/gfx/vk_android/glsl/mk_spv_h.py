@@ -48,6 +48,11 @@ rasen += (arr('vka_rasen_cs_comp_spv', spv_words('vka_rasen_cs.comp')) + arr('vk
           + arr('vka_rasen_a_cs_comp_spv', spv_words('vka_rasen_a_cs.comp')) + arr('vka_rasen_a_cs_vert_spv', spv_words('vka_rasen_a_cs.vert')))   # DM_VK_RASEN_CS
 open(os.path.join(here, '..', 'vka_rasen_spv.h'), 'w', newline=NL).write(NL.join(rasen) + NL)
 
+ug = ['// SPIR-V of DM_VK_UG_VS (vka_turf.h): the undergrowth leaf mesh shader fed302d791a4ba43 as a vertex shader (vka_ug_leaf_vert_spv), made by',
+      '// glsl/mk_spv_h.py from glsl/vka_ug_leaf.vert (itself made by glsl/mk_rasen.py ... leaf; glslc -O --target-env=vulkan1.1, spirv-val clean). Edit the generator, not this file.',
+      '#pragma once', '#include <stdint.h>'] + arr('vka_ug_leaf_vert_spv', spv_words('vka_ug_leaf.vert'))
+open(os.path.join(here, '..', 'vka_ug_spv.h'), 'w', newline=NL).write(NL.join(ug) + NL)
+
 impo = ['// SPIR-V of the impostor cards (vka_impostor.h, DM_OOT_IMPOSTOR), made by glsl/mk_spv_h.py from glsl/vka_impostor.vert and glsl/vka_impostor.frag',
         '// (glslc -O --target-env=vulkan1.1, spirv-val clean). Edit the GLSL, not this file.',
         '#pragma once', '#include <stdint.h>'] + arr('vka_impostor_vert_spv', spv_words('vka_impostor.vert')) + arr('vka_impostor_frag_spv', spv_words('vka_impostor.frag'))

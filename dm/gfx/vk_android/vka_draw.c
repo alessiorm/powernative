@@ -5207,7 +5207,7 @@ static void tdg_draw(const vka_dstate *d, const p_draw *dw) {
     if (!every || (g_tdg.logged && f < g_tdg.logged + (uint64_t)every)) return;
     g_tdg.logged = f; g_tdg.due = 1;
     const vka_range *ms = d->b.ssbo[7]; uint64_t hdr = ms[2].addr, vb = 0, vsz = 0;
-    unsigned hb = g_tdg.mkey == VKA_TURF_MESH ? 3u : 2u;   // the vertex shader's binding over the header (cp_s0): 3 in 4c7d6be5's layout, 2 in the lawn's
+    unsigned hb = g_tdg.mkey == VKA_UG_LEAF_MESH ? 4u : g_tdg.mkey == VKA_TURF_MESH ? 3u : 2u;   // the vertex shader's binding over the header (cp_s0): 4 in fed302d7, 3 in 4c7d6be5, 2 in the lawn's
     for (int i = 0; i < g_wk.n[0]; i++) if (g_wk.r[0][i].what == VKA_R_BUF && g_wk.r[0][i].binding == hb) { vb = g_wk.r[0][i].addr; vsz = g_wk.r[0][i].size; }
     int cov = -1; for (int r = 0; r < 16 && cov < 0; r++) if (g_tdg.cs[r].addr && hdr >= g_tdg.cs[r].addr && hdr + 16 <= g_tdg.cs[r].addr + g_tdg.cs[r].size) cov = r;
     VLOG("turf diag: frame %llu: mesh %016llx, header (mesh storage slot 2, c0 0x790) %#llx size %#llx; vertex binding %u (cp_s0) %#llx size %#llx, %s the header; mesh slots 0 %#llx 1 %#llx 3 %#llx; "
@@ -6061,7 +6061,11 @@ eo_after_tex_masks:;
         VLOG("turf diag: frame %llu draw: DM_VK_TAN_DERIV %d, pixel %016llx variant %u (8/9: derived tangent), depth format %u test %u write %u op %u (game's NVN func %u, %s), stencil test %u, "
              "colour targets %u mask %#x, cull %u, %u instances x %u corners", (unsigned long long)vka_frame(), VKA_ENV("DM_VK_TAN_DERIV", 0), sh[1] ? (unsigned long long)sh[1]->key : 0ull, turf_fsv,
              (unsigned)R.df, (unsigned)DY.dt, (unsigned)DY.dw, (unsigned)DY.dc, (unsigned)d->ds.df, vpc_df ? "EQUAL drawn LEQUAL with depth writes" : "as the game", (unsigned)DY.stt, (unsigned)R.ncolor, (unsigned)d->chmask.mask, (unsigned)DY.cull, turf_n, VKA_TURF_VPB); }
-    if (turf_n && g_turf_idx) {   // the lawn: 12 indices (glsl/mk_rasen.py's 4 triangles) over 6 vertices
+    if (turf_n && g_turf_idx == 2) {   // undergrowth leaf (fed302d7): 6 indices (2 triangles) over 4 vertices
+        static vka_span ix; static int ixok;
+        if (!ixok && vka_static(12, 4, &ix)) { static const uint16_t T[6] = {0, 1, 2, 0, 2, 3}; memcpy(ix.ptr, T, sizeof T); ixok = 1; }
+        if (ixok) { ib_bind(ix.buf, ix.off, VK_INDEX_TYPE_UINT16); vk.vkCmdDrawIndexed(g_cb, 6, turf_n, 0, 0, g_turf_first); vka_turf_drawn(dw, turf_n); }
+    } else if (turf_n && g_turf_idx) {   // the lawn: 12 indices (glsl/mk_rasen.py's 4 triangles) over 6 vertices
         static vka_span ix; static int ixok;
         if (!ixok && vka_static(24, 4, &ix)) { static const uint16_t T[12] = {0, 1, 2, 1, 3, 4, 1, 4, 2, 3, 5, 4}; memcpy(ix.ptr, T, sizeof T); ixok = 1; }
         if (ixok) { ib_bind(ix.buf, ix.off, VK_INDEX_TYPE_UINT16); vk.vkCmdDrawIndexed(g_cb, 12, turf_n, 0, 0, g_turf_first); vka_turf_drawn(dw, turf_n); }
@@ -6760,8 +6764,13 @@ static int cs_skip_key(uint64_t key) {
 // The lawn (DM_VK_TURF_VS / DM_VK_RASEN_VS) needs foliage_draw_list_unified: its list is f85fe649's input (c0[52], count at +12, up to 4096 tiles), and with both variants dropped
 // (9bdbca01 by the mobile DM_VK_DISPATCH_SKIP_KEY, 5a2e3705 here) f85fe649 returns at once and the lawn showed only now and then (sammel6, 2026-12-09)
 static int lawn_feed(uint64_t key) { return (key == 0x9bdbca01d3ee6022ull || key == 0x5a2e37058f21c8a5ull) && vka_mesh_vs_on() && VKA_ENV("DM_VK_RASEN_FEED", 1); }
+// Undergrowth (DM_VK_UG_VS): needs undergrowth STEP 1 (cee08c63 / e6ae3f36) and STEP 0 (9264bdb2 / 34c9cf70) computes when active
+static int ug_feed(uint64_t key) {
+    return vka_ug_on() && (key == 0xcee08c634ef1f343ull || key == 0xe6ae3f369b866499ull ||
+                           key == 0x9264bdb276621de2ull || key == 0x34c9cf70491a9bc5ull);
+}
 static int foliage_key(uint64_t key) {
-    if (lawn_feed(key)) return 0;
+    if (lawn_feed(key) || ug_feed(key)) return 0;
     if (DM_GAME_PROGRAM_ID != UINT64_C(0x0400486024DEC000) || !VKA_ENV("DM_VK_FOLIAGE_SKIP", !V.mesh && !V.memu && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)) return 0;
     static const uint64_t fol[] = {0x58f47abfa0a84773ull, 0xe855420a39e60874ull, 0x92247831f700213full, 0xcee08c634ef1f343ull, 0x5a2e37058f21c8a5ull, 0x510c344f1b4e4e55ull};
     for (size_t i = 0; i < sizeof fol / sizeof fol[0]; i++) if (key == fol[i]) return 1;
@@ -6773,7 +6782,7 @@ static int foliage_key(uint64_t key) {
 // on the PowerVR (skipped entirely: 23.4 -> 23.9 / 24.0 fps, 2026-11-23); one n for a group keeps its passes in the same frame (frame % n)
 static int key_skip_now(uint64_t key, uint64_t fr) {
     int skip = 0;
-    if (lawn_feed(key)) return 0;
+    if (lawn_feed(key) || ug_feed(key)) return 0;
     const char *sks = VKA_GETENV("DM_VK_DISPATCH_SKIP_KEY");
     for (const char *p = sks; !skip && p && *p;) { char *e; unsigned long long k = strtoull(p, &e, 16); if (e == p) break; skip = k == key; p = *e == ',' ? e + 1 : e; }
     const char *eks = VKA_GETENV("DM_VK_DISPATCH_EVERY_KEY");
