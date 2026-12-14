@@ -6746,8 +6746,10 @@ static int cs_skip_key(uint64_t key) {
     const char *cs_skip = VKA_GETENV("DM_VK_CS_SKIP"); char kx[17];
     if (!cs_skip && DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY)   // DM_VK_CS_SKIP= (empty) runs them
         cs_skip = "ba079f68ae288dba,a8b4fb48fee0ccf8,e2eebd7ba18fe35f,e6be82d835fbe4d3,9442573ee4ace011,0a56002cdc7e1fce,d15370a382630d4e,7f7ff0f36b54d90f,5a7d69b067a7f011,"
-                  // and eight whose output nothing showed in Link's house: GPU p50 38 -> 35 ms (720p-min), 33 -> 30.7 ms (360p), live A/B 2026-11-19
-                  "1c2548f4c2ad048a,04942f42cae10d0f,9e6b00b050e30801,739ed28066f58ca3,e7798c202c2c1c44,eacb0fb5db476ba8,84adcffc236e35a4,c109d8aafce9a7f3";
+                  // and six whose output nothing showed in Link's house: GPU p50 38 -> 35 ms (720p-min), 33 -> 30.7 ms (360p), live A/B 2026-11-19. The volume fog's
+                  // STEP 0 9e6b00b050e30801 and STEP 1 739ed28066f58ca3 run again since 2026-12-14: without them STEP 2 had no light to scatter, the field's haze was
+                  // gone (only the darkening stayed); Alessio: haze back with them (house had no fog, so the old A/B could not show it)
+                  "1c2548f4c2ad048a,04942f42cae10d0f,e7798c202c2c1c44,eacb0fb5db476ba8,84adcffc236e35a4,c109d8aafce9a7f3";
     if (!cs_skip || !*cs_skip) return 0;
     snprintf(kx, sizeof kx, "%016llx", (unsigned long long)key);
     return strstr(cs_skip, kx) != NULL;
