@@ -1,0 +1,98 @@
+name: release-apk
+# Builds the signed PowerNative APK (dev.powernative) and attaches it to a draft release v<version> (only the repo's owner sees drafts until they publish).
+# The release key comes from the secrets NX_SIGN_STORE_B64 (the keystore, base64), NX_SIGN_ALIAS and NX_SIGN_PASS; it never lives in the repository.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version (e.g. 1.0.3)
+        required: true
+      kind:
+        description: Update type
+        default: major
+        type: choice
+        options: [major, hotfix, critical, preview]
+
+concurrency:
+  group: release-apk
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 150
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /opt/ghc /usr/local/.ghcup /usr/share/swift /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/lib/node_modules /usr/local/share/powershell /usr/share/miniconda || true
+          df -h / | tail -1
+
+      - uses: actions/checkout@v4
+        with:
+          path: bn
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: SDK packages (NDK 28.2, CMake 3.22.1)
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" "cmake;3.22.1" "platforms;android-36" > /dev/null
+
+      # The on-device packer's stage (android/ondevice/build.sh): cached by what it is built from; 20+ minutes without the cache
+      - name: Packer stage from the cache
+        id: stage
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/nxwork/stage
+          key: nxstage-${{ hashFiles('bn/android/ondevice/**', 'bn/dm/gfx/tools/dmsh_xlate_android/**', 'bn/dm/gfx/tools/dmsh_xlate/**', 'bn/dm/gfx/tools/xlate_tree.py', 'bn/dm/third_party/ryujinx/src/**') }}
+
+      - uses: actions/setup-dotnet@v4
+        if: steps.stage.outputs.cache-hit != 'true'
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build the packer stage
+        if: steps.stage.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get install -y -qq zsh ninja-build > /dev/null
+          ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358 zsh bn/android/ondevice/build.sh "$RUNNER_TEMP/nxwork" all
+
+      - name: Packer stage into the cache
+        if: steps.stage.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/nxwork/stage
+          key: ${{ steps.stage.outputs.cache-primary-key }}
+
+      - name: Online libraries and fontTools
+        run: |
+          cd bn && python3 scripts/fetch_online_deps.py
+          python3 -m pip install --quiet fonttools
+
+      - name: Signed APK
+        env:
+          NX_SIGN_STORE_B64: ${{ secrets.NX_SIGN_STORE_B64 }}
+          NX_SIGN_ALIAS: ${{ secrets.NX_SIGN_ALIAS }}
+          NX_SIGN_PASS: ${{ secrets.NX_SIGN_PASS }}
+        run: |
+          [ -n "$NX_SIGN_STORE_B64" ] || { echo "::error::secret NX_SIGN_STORE_B64 missing"; exit 1; }
+          export NX_SIGN_STORE=$RUNNER_TEMP/pn.jks
+          printf %s "$NX_SIGN_STORE_B64" | base64 -d > "$NX_SIGN_STORE"
+          cd bn/android/app
+          ./gradlew --no-daemon -PnxLive=true -PnxVersion=${{ inputs.version }} -PnxReleaseKind=${{ inputs.kind }} -PnxNdkVersion=28.2.13676358 \
+            -PnxGames=0400486024DEC000,040074A01BF12000,01009BF0072D4000,01008CF01BAAC000,0100F2C0115B6000,010015100B514000 \
+            -PnxPackStage=$RUNNER_TEMP/nxwork/stage apk
+          rm -f "$NX_SIGN_STORE"
+          ls -la out
+
+      - name: APK into the draft release v${{ inputs.version }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=v${{ inputs.version }}
+          cp bn/android/app/out/*.apk powernative-${{ inputs.version }}.apk
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "PowerNative ${{ inputs.version }}" --notes "Built by release-apk run ${{ github.run_id }}."
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber powernative-${{ inputs.version }}.apk
