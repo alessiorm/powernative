@@ -1,13 +1,32 @@
-<p align="center"><img src="../android/images/logo.svg" alt="Banana Native logo" width="128"></p>
+# PowerNative
 
-# Banana Native
+PowerNative is a fork of [Banana Native](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative) / [nxnative](https://github.com/seedds/nxnative),
+tuned for phones with an Imagination **PowerVR** GPU (Pixel 10 Pro XL, PowerVR DXT-48). It runs Switch and Switch 2 games
+from your own dumps on Android phones. Like Wine, it emulates no hardware: the game's own ARM64 code runs on the phone's
+CPU, the host supplies the system services it calls and translates its graphics to Vulkan. The app and parts of these
+docs still say Banana Native.
 
 > [!IMPORTANT]
-> **Updates are moving to a new lead maintainer.** Banana Native is now led by **Wick3dPhant0m** ([MAINTAINERS.md](../MAINTAINERS.md)). The next release is built and signed by the new maintainer from now on; it installs once as a new app and receives updates from there, so [back up your saves first](../wiki/Updates.md#project-hand-over). Previous versions keep working.
+> **Focus: PowerVR.** Tested and tuned only on a Pixel 10 Pro XL (16 GB, system driver 26.1). The APK installs on any
+> Android phone, but on Adreno, Mali and other GPUs it is upstream Banana Native code that we have not tested; use
+> upstream there. The project is paused for now: no regular updates, pull requests welcome.
 
-Banana Native runs Switch and Switch 2 games from your own dumps on Android phones. Like Wine, it emulates no hardware: the
-game's own ARM64 code runs on the phone's CPU, Banana Native supplies the system services it calls and translates its
-graphics to Vulkan. It is an Android port of [nxnative](https://github.com/seedds/nxnative) by seedds.
+## On the Pixel 10 Pro XL
+
+| Game | FPS on the Pixel 10 Pro XL | Notes |
+|---|---|---|
+| Echoes of Wisdom (`01008CF01BAAC000`) | 60 in the field, 30 in dungeons | boss fights drop (GPU bound) |
+| Captain Toad (`01009BF0072D4000`) | about 51 | |
+| Tears of the Kingdom (`0100F2C0115B6000`) | about 28-30 (cap 30, handheld) | a GPU spike about every 9th frame |
+| Donkey Kong Bananza (`040074A01BF12000`) | about 26-28 | dynamic resolution down to 40 % |
+| Ocarina of Time (`0400486024DEC000`) | about 19-20 with full grass | GPU bound (about 48 ms a frame); some mesh-shader models leave holes, PowerVR has no mesh shaders |
+
+Known limits on PowerVR: no mesh shaders in the driver (grass and some models are drawn by our own compute path or
+skipped); the first starts are slow until the driver's pipeline cache fills; a phone cooler helps.
+
+Questions go in Discussions, bugs in Issues (phone, GPU, driver, game ID and version, and the log).
+
+## About Banana Native (upstream)
 
 > [!NOTE]
 > Unofficial and experimental. Not affiliated with Nintendo, nxnative or Eden. The project contains no Nintendo code,
