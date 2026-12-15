@@ -1,3 +1,5 @@
+<p align="center"><img src="../android/images/powernative-logo.png" alt="PowerNative logo" width="160"></p>
+
 # PowerNative
 
 PowerNative is a fork of [Banana Native](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative) / [nxnative](https://github.com/seedds/nxnative),
