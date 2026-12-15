@@ -67,6 +67,8 @@ fps_decouple	sead
 drs_ctl	e25c90c1c136638885659fd55bf8a03b	0x38e100	0x38de2c	0x38dcbc	0x38dbc8
 # PowerVR (Pixel 10 Pro XL, driver.id=7): 40% DRS floor raises heavy scenes ~22-23 -> 25.7-26.5 fps with clean visuals (2026-11-26)
 recommend	driver.id=7	drs=40
+# SYNC_EARLY with the learned write barrier (DM_NVN_WB_AUTO): smooth 30 fps; below 30 fps shadows can flicker black. On for everyone (2026-12-15)
+recommend	any	option.DM_NVN_WB_AUTO=on
 
 # Game settings > Aspect ratio (dm/games/README.md "Aspect ratio without a variant"): the picture shapes the 3D camera follows (dm/host/android/dkb_wide.c, patches.py OBS rows). The picture is fitted
 # at that shape (DM_VK_PICTURE_ASPECT) and the scene camera takes the same ratio; the full-screen UI projection stays in the middle 16:9. 16:9 stays the default
@@ -84,4 +86,5 @@ fastboot_env	DM_KEYS=f1:A~0.1*3000/12 DM_MARK_DRAWS=3000 DM_MARK_KEYS_STOP=1
 # Where DK and his pose live in main build e25c90c1, for DM_POSE_SET / DM_POSE_GET (android/tools/dkpose) and DM_TELEPORT: actor = DK's actor class,
 # pose = his pose's class, pose_writer = a probe just inside his per-frame pose writer (x1 = the pose's position), transform = the physics transform hand-off
 devtools	main=e25c90c1c136638885659fd55bf8a03b actor=0x238d1a8 pose=0x2409050 pose_writer=0x2d92a8 transform=0x34e014
+option	DM_NVN_WB_AUTO	Smooth 30 fps (early sync)	The game starts the next frame while the GPU finishes the last: holds 30 fps much better. Below 30 fps shadows can flicker black	restart
 option	DM_DKB_DECO	Shorter decoration distance	Grass, weeds, flowers and small rocks stop at half the distance: fewer objects a frame, plain ground further out	restart
