@@ -46,8 +46,13 @@ Everything below was built and measured on one Pixel 10 Pro XL. Details, numbers
 
 ## Setup
 
+> [!IMPORTANT]
+> **You need the PowerVR shim.** Without it nothing draws on a PowerVR phone. It is a separate download:
+> [`powervr-shim.zip`](https://github.com/alessiorm/powernative/raw/main/tools/powervr-shim/powervr-shim.zip)
+> (also under [Releases](https://github.com/alessiorm/powernative/releases)), source in [`tools/powervr-shim`](../tools/powervr-shim/README.md).
+
 1. Install the APK from [Releases](https://github.com/alessiorm/powernative/releases) and allow **All files access**.
-2. Download the PowerVR shim zip from the same release, then Settings › **GPU driver** › **Install…** › **Pick a zip…**, and select it.
+2. Download `powervr-shim.zip` (link above), then Settings › **GPU driver** › **Install…** › **Pick a zip…**, and select it.
 3. Copy your own game dump to the phone, tap **Add game**, then **Prepare** (20–45 minutes the first time, on the charger).
 
 ## About Banana Native (upstream)
