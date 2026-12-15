@@ -5,6 +5,7 @@ DMSH_VK_ABSENT_FILE	developer	Diagnostics			text			both
 DMSH_VK_BATCH	developer	Packing			text			both							
 DMSH_VK_DELTA_FROM	developer	Diagnostics			text			both							
 DMSH_VK_KEEP	developer	Packing			text			both							
+DMSH_VK_LAYER_BUILD	developer	Packing			text			both							
 DMSH_VK_LOOSE	developer	Diagnostics			text			both							
 DMSH_VK_PROGRESS	developer	Diagnostics			text			both							
 DMSH_VK_RAW	developer	Diagnostics			text			both							
@@ -30,6 +31,7 @@ DM_AUDIO_MUTE	internal	Audio			text			both						Mac or iOS only
 DM_AUDIO_STALL_MS	developer	Diagnostics			text			both							
 DM_AUDIO_VOLUME	advanced	Audio	Volume		number			both		Settings > Volume					
 DM_AUDREN_TRACE	developer	Diagnostics			text			both							
+DM_AV1	developer	Game			text			both							
 DM_AV1_DAV1D	developer	Diagnostics			text			both							
 DM_AV1_DAV1D_FP	developer	Game			text			both							
 DM_AV1_MC_FAIL	developer	Diagnostics			text			both							
@@ -45,6 +47,7 @@ DM_CHEATS_ON	developer	Packing			text			both
 DM_CHEATS_WINDOW	internal	Packing			text			both						Mac or iOS only	
 DM_CODEC_STATS	developer	Diagnostics			text			both							
 DM_CODEC_THREAD	developer	Performance			text			both							
+DM_CODE_WARM	developer	Game			text			both							
 DM_CONTROL_NACP	developer	Game			text			both							
 DM_COOP	developer	Game			text			both							
 DM_COOP_INTERNET	developer	Game			text			both							
@@ -78,8 +81,9 @@ DM_DIRTY_BLOCK_AT	developer	Game			text			both
 DM_DIRTY_BLOCK_KB	developer	Game			text			both							
 DM_DIRTY_FAULT_RUN_KB	developer	Game			text			both							
 DM_DISPLAY_NAME	internal	Game			text			both						Mac or iOS only	
-DM_DKB_DRAW_DISTANCE	friendly	Graphics	Draw distance	the game is slow outdoors (a shorter distance draws less)	choice	Long (2000)=2000;Medium (1000)=1000;Short (300)=300;Very short (40)=40	Full (the game's own)	game	Far scenery is cut off and appears as you walk.			040074A01BF12000	slow;fps;lag		live
 DM_DISPLAY_RES	advanced	Graphics	Docked display tier	A docked Switch 2 title renders at too high a resolution	choice	720p=720;1080p=1080;1440p=1440;2160p=2160	2160	game							
+DM_DKB_DECO	developer	Graphics			text			both							
+DM_DKB_DRAW_DISTANCE	friendly	Graphics	Draw distance	the game is slow outdoors (a shorter distance draws less)	choice	Long (2000)=2000;Medium (1000)=1000;Short (300)=300;Very short (40)=40	Full (the game's own)	game	Far scenery is cut off and appears as you walk.			040074A01BF12000	slow;fps;lag		live
 DM_DKB_PANES	developer	Diagnostics			text			both							
 DM_DRS	developer	Graphics			text			both							
 DM_DRS_BACKOFF	developer	Graphics			text			both							
@@ -116,6 +120,7 @@ DM_FSTEP_GPU_AGE	developer	Diagnostics			text			both
 DM_FSTEP_PROBE_RAMP	developer	Memory			text			both							
 DM_FSTEP_PROBE_STEP	developer	Diagnostics			text			both							
 DM_FULLSCREEN	internal	Game			text			both						Mac or iOS only	
+DM_FX_PAKET	developer	Game			text			both							
 DM_GAME	developer	Game			text			both							
 DM_GAMES_DIR	developer	Diagnostics			text			both							
 DM_GAMES_FIRST	developer	Game			text			both							
@@ -161,6 +166,7 @@ DM_JIT_CAPTURE	internal	Diagnostics			text			both						Mac or iOS only
 DM_JIT_LOG	developer	Diagnostics			text			both							
 DM_JIT_MISS_DUMP	developer	Diagnostics			text			both							
 DM_JIT_SERVE	internal	Diagnostics			text			both						Mac or iOS only	
+DM_JOB_POOL	developer	Memory			text			both							
 DM_KBD	developer	Game			text			both							
 DM_KBD_PLAYER	internal	Game			text			both						Mac or iOS only	
 DM_KEYS	developer	Input			text			both							
@@ -197,6 +203,8 @@ DM_MEMSTAT_DUMP	developer	Diagnostics			text			both
 DM_MEM_CAP_GB	internal	Memory			text			both						Mac or iOS only	
 DM_MEM_FILEBACK	advanced	Memory	RAM saver		toggle			game		Game settings > RAM saver					
 DM_MEM_FILEBACK_AVAIL_MB	developer	Memory			text			both							
+DM_MEM_FILEBACK_CHUNK_MB	developer	Memory			text			both							
+DM_MEM_FILEBACK_CHUNK_MS	developer	Memory			text			both							
 DM_MEM_FILEBACK_KINDS	developer	Memory			text			both							
 DM_MEM_FILEBACK_MB	developer	Memory			text			both							
 DM_MEM_RSSLOG	developer	Memory			text			both							
@@ -261,11 +269,14 @@ DM_NVN_DIRTYCHECK	developer	Diagnostics			text			both
 DM_NVN_DISPATCH_OWN	developer	Graphics			text			both							
 DM_NVN_DLSS_LOWER_DIV	developer	Diagnostics			text			both							
 DM_NVN_DUAL_WANT	developer	Diagnostics			text			both							
+DM_NVN_EARLY_READS	developer	Graphics			text			both							
+DM_NVN_EARLY_WAIT_REC	developer	Graphics			text			both							
 DM_NVN_EARLY_WAIT_SUB	developer	Graphics			text			both							
 DM_NVN_EARLY_WB	developer	Graphics			text			both							
 DM_NVN_ENC_LABEL	developer	Diagnostics			text			both							
 DM_NVN_ENC_THREAD	internal	Performance			text			both						Mac or iOS only	
 DM_NVN_END_ALIAS	developer	Diagnostics			text			both							
+DM_NVN_EVENT_WRITER_FENCE	developer	Graphics			text			both							
 DM_NVN_FAST_WAKE	developer	Graphics			text			both							
 DM_NVN_FB_SNAP	developer	Graphics			text			both							
 DM_NVN_FB_TILE	developer	Graphics			text			both							
@@ -320,6 +331,9 @@ DM_NVN_SLICE_MERGE	developer	Graphics			text			both
 DM_NVN_SNAPRAW	developer	Diagnostics			text			both							
 DM_NVN_SPARSE_TILES	internal	Graphics			text			both						Mac or iOS only	
 DM_NVN_STORAGE_FIRST_USE	developer	Graphics			text			both							
+DM_NVN_SUBMIT_COPY	developer	Graphics			text			both							
+DM_NVN_SUBMIT_READS	developer	Diagnostics			text			both							
+DM_NVN_SYNC_AGELOG	developer	Graphics			text			both							
 DM_NVN_SYNC_EARLY	developer	Diagnostics			text			both							
 DM_NVN_T2T_FROM	developer	Diagnostics			text			both							
 DM_NVN_T2T_TRACE	developer	Diagnostics			text			both							
@@ -358,6 +372,8 @@ DM_NVN_WB	developer	Graphics			text			both
 DM_NVN_WB_AUTO	developer	Graphics			text			both							
 DM_NVN_WB_CENSUS	developer	Diagnostics			text			both							
 DM_NVN_WB_COPY	developer	Graphics			text			both							
+DM_NVN_WB_PRESENT_CAP	developer	Performance			text			both							
+DM_NVN_WB_PROBE_AUTO	developer	Graphics			text			both							
 DM_NVN_WB_RING	developer	Graphics			text			both							
 DM_NVN_WB_RING_BESIDE	developer	Graphics			text			both							
 DM_NVN_WB_RING_GWO_WAIT	developer	Graphics			text			both							
@@ -385,20 +401,99 @@ DM_OODLE_HOST	internal	Diagnostics			text			both						Mac or iOS only
 DM_OODLE_JOB	developer	Diagnostics			text			both							
 DM_OODLE_MODULES	internal	Diagnostics			text			both						Mac or iOS only	
 DM_OODLE_SERVE	developer	Game			text			both							
+DM_OOT_CUBE_FACES	developer	Game			text			both							
+DM_OOT_CUBE_PARALLEL	developer	Game			text			both							
+DM_OOT_CUBE_SHAPES	developer	Game			text			both							
+DM_OOT_CUBE_SIZE	developer	Game			text			both							
+DM_OOT_CULL_LOG	developer	Game			text			both							
 DM_OOT_DRAW_DISTANCE	friendly	Graphics	Draw distance	the game is slow in a field or town (a shorter distance draws less)	choice	Long (300)=300;Medium (150)=150;Short (80)=80;Very short (40)=40	Full (the game's own)	game	Far scenery is cut off and appears as you walk; fields show a plain horizon.			0400486024DEC000	slow;fps;lag		live
+DM_OOT_DRS_BUDGET_MS	developer	Graphics			text			both							
+DM_OOT_DRS_LEVEL	developer	Graphics			text			both							
+DM_OOT_DYNAMIC_FOG	developer	Game			text			both							
+DM_OOT_DYN_CUT_MIN	developer	Game			text			both							
+DM_OOT_DYN_LOD	developer	Game			text			both							
+DM_OOT_DYN_LOD_HOLD_S	developer	Game			text			both							
+DM_OOT_DYN_LOD_UP_MS	developer	Game			text			both							
+DM_OOT_DYN_MAX	developer	Game			text			both							
+DM_OOT_DYN_MIN	developer	Game			text			both							
+DM_OOT_DYN_MS_HI	developer	Game			text			both							
+DM_OOT_DYN_MS_LO	developer	Game			text			both							
+DM_OOT_DYN_RATE	developer	Game			text			both							
+DM_OOT_FAR_LOG	developer	Game			text			both							
+DM_OOT_FLUID_EVERY	developer	Game			text			both							
 DM_OOT_FOG_ATTEN	developer	Game			text			both							
 DM_OOT_FOG_AT_CUT	friendly	Graphics	Fog at the cut	a short Draw distance leaves a hard horizon where scenery is cut off (haze hides it)	choice	Light=1;Medium=2;Strong=3	Off (the game's own fog)	game	Works only with a Draw distance set. Far scenery fades into haze; Medium and Strong make distant hills bluish and also fog reflections.			0400486024DEC000	horizon;fog;pop-in		live
 DM_OOT_FOG_DENSITY	developer	Game			text			both							
 DM_OOT_FOG_START_PCT	developer	Game			text			both							
 DM_OOT_FPS_UNLOCK	developer	Performance			text			both							
+DM_OOT_GRASS	developer	Game			text			both							
+DM_OOT_GRASS_CELL	developer	Game			text			both							
+DM_OOT_GRASS_MAX	developer	Game			text			both							
+DM_OOT_GRASS_RADIUS	developer	Game			text			both							
+DM_OOT_IMPOSTOR	developer	Game			text			both							
+DM_OOT_IMPOSTOR_FADE	developer	Game			text			both							
+DM_OOT_IMPOSTOR_FAR	developer	Game			text			both							
+DM_OOT_IMPOSTOR_FILE	developer	Game			text			both							
+DM_OOT_IMPOSTOR_LIGHT	developer	Game			text			both							
+DM_OOT_IMPOSTOR_NEAR	developer	Game			text			both							
+DM_OOT_IMPOSTOR_STALE_MS	developer	Game			text			both							
+DM_OOT_IMPOSTOR_SUN	developer	Game			text			both							
 DM_OOT_JUDGE_LOG	developer	Diagnostics			text			both							
-DM_OOT_LOD_SCALE	friendly	Graphics	Model detail distance	the game is slow in a town or field (models switch to simpler versions nearer)	choice	A little nearer (0.75)=0.75;Nearer (0.5)=0.5;Much nearer (0.3)=0.3	Full (the game's own)	game	Distant people, buildings and props look simpler and may change as you walk closer.			0400486024DEC000	slow;fps;lag		live
-DM_OOT_MOBILE_FX	developer	Game			text			both							
+DM_OOT_LIGHT_CAP	developer	Game			text			both							
+DM_OOT_LIGHT_HALF	developer	Game			text			both							
 DM_OOT_LINK_FADE	developer	Game			text			both							
+DM_OOT_LOD_BIAS	developer	Game			text			both							
+DM_OOT_LOD_BIAS_LOG	developer	Diagnostics			text			both							
+DM_OOT_LOD_DIST	developer	Game			text			both							
+DM_OOT_LOD_FAR	developer	Game			text			both							
+DM_OOT_LOD_FAR_BIAS	developer	Game			text			both							
+DM_OOT_LOD_OFFSET	developer	Game			text			both							
+DM_OOT_LOD_R	developer	Game			text			both							
+DM_OOT_LOD_SCALE	friendly	Graphics	Model detail distance	the game is slow in a town or field (models switch to simpler versions nearer)	choice	A little nearer (0.75)=0.75;Nearer (0.5)=0.5;Much nearer (0.3)=0.3	Full (the game's own)	game	Distant people, buildings and props look simpler and may change as you walk closer.			0400486024DEC000	slow;fps;lag		live
+DM_OOT_LOD_SITES	developer	Game			text			both							
 DM_OOT_MAX_RESOLUTION	developer	Game			text			both							
+DM_OOT_MOBILE_FX	developer	Game			text			both							
+DM_OOT_NEAR_RADIUS	developer	Game			text			both							
+DM_OOT_NEAR_RADIUS_MIN	developer	Game			text			both							
+DM_OOT_OCB_PRELOAD	developer	Game			text			both							
+DM_OOT_OCC_OFF	developer	Game			text			both							
+DM_OOT_OVERLAP	developer	Game			text			both							
+DM_OOT_OVERLAP_DIAG	developer	Diagnostics			text			both							
+DM_OOT_OVERLAP_IND	developer	Game			text			both							
+DM_OOT_OVERLAP_RW	developer	Game			text			both							
+DM_OOT_OVERLAP_SHADOW	developer	Game			text			both							
+DM_OOT_PANO	developer	Game			text			both							
+DM_OOT_PANO_CELL	developer	Game			text			both							
+DM_OOT_PANO_FILL_S	developer	Game			text			both							
+DM_OOT_PANO_NIGHT	developer	Game			text			both							
+DM_OOT_PANO_SPIN_MAX_MS	developer	Performance			text			both							
+DM_OOT_PANO_SPIN_STEPS	developer	Performance			text			both							
+DM_OOT_PANO_SPIN_WAIT	developer	Performance			text			both							
+DM_OOT_POOL_NOCPU	developer	Memory			text			both							
+DM_OOT_PVS_LOG	developer	Game			text			both							
+DM_OOT_PX_CUT	developer	Game			text			both							
+DM_OOT_PX_CUT_DIST	developer	Game			text			both							
+DM_OOT_RING_A	developer	Game			text			both							
+DM_OOT_RING_B	developer	Game			text			both							
+DM_OOT_RING_C	developer	Game			text			both							
+DM_OOT_RING_EDGES	developer	Game			text			both							
+DM_OOT_SHADOW_CASCADES	developer	Game			text			both							
 DM_OOT_SHADOW_RANGE	friendly	Graphics	Shadow range	the game is slow in a field or town (a shorter range draws fewer shadow casters)	choice	Long (500)=500;Medium (200)=200;Short (100)=100;Very short (50)=50	Full (the game's own)	game	Shadows end nearer to Link; at Short and Very short distant shadows stop at a line.			0400486024DEC000	slow;fps;lag		live
+DM_OOT_SHADOW_SIZE	developer	Game			text			both							
+DM_OOT_SMALL_DIST	developer	Game			text			both							
 DM_OOT_SMALL_FAR	developer	Game			text			both							
+DM_OOT_SMALL_R	developer	Game			text			both							
+DM_OOT_SUN_ONLY	developer	Game			text			both							
 DM_OOT_TEXTURE_POOL_X2	developer	Memory			text			both							
+DM_OOT_TURF_DENSITY	developer	Game			text			both							
+DM_OOT_TURF_OFF	developer	Game			text			both							
+DM_OOT_TURF_POLYLEN	developer	Game			text			both							
+DM_OOT_UNDERGROWTH_OFF	developer	Game			text			both							
+DM_OOT_VOLFOG	developer	Game			text			both							
+DM_OOT_VOLFOG_DENSITY	developer	Game			text			both							
+DM_OOT_VOLFOG_LOG	developer	Game			text			both							
+DM_OOT_VOLFOG_NOCULL	developer	Game			text			both							
+DM_OOT_WATER_HALF	developer	Game			text			both							
 DM_OOT_WIDE_KEEP	developer	Diagnostics			text			both							
 DM_OPEN_USERS	internal	Game			text			both						set by the launcher for a program switch	
 DM_OPMODE	developer	Game			text			both							
@@ -450,8 +545,9 @@ DM_PROBE_LIVE	developer	Diagnostics			text			both
 DM_PROBE_POLL	developer	Diagnostics			text			both							
 DM_PROBE_WATCH	developer	Diagnostics			text			both							
 DM_PROBE_X2	developer	Diagnostics			text			both							
-DM_PROGRAMS	internal	Diagnostics			text			both						Mac or iOS only	
+DM_PROFILE	developer	Diagnostics			text			both							
 DM_PROGRAM	internal	Game			text			both						set by the launcher for a program switch	
+DM_PROGRAMS	internal	Diagnostics			text			both						Mac or iOS only	
 DM_PROGRAM_ID	developer	Memory			text			both							
 DM_PSO_ARCHIVE	internal	Diagnostics			text			both						Mac or iOS only	
 DM_PSO_BUNDLE	internal	Diagnostics			text			both						Mac or iOS only	
@@ -470,6 +566,7 @@ DM_PSO_PULL_ALL	developer	Diagnostics			text			both
 DM_PSO_RECORD	developer	Diagnostics			text			both							
 DM_PSO_USER	developer	Diagnostics			text			both							
 DM_PSO_WAITLOG	developer	Diagnostics			text			both							
+DM_PVR_INI	developer	Game			text			both							
 DM_QOS_EDGES	developer	Game			text			both							
 DM_QOS_MAP	developer	Game			text			both							
 DM_REC	developer	Diagnostics			text			both							
@@ -569,6 +666,7 @@ DM_TEST_SWKBD_LAG_MS	developer	Diagnostics			text			both
 DM_TEST_TRANSFORM_FEEDBACK	internal	Diagnostics			text			both						test harness	
 DM_TEST_UP_LEAK	developer	Diagnostics			text			both							
 DM_TEST_UP_LOST	developer	Diagnostics			text			both							
+DM_TEX_RELEASE_PROBE	developer	Graphics			text			both							
 DM_THERMAL_CAP	internal	Game			text			both						Mac or iOS only	
 DM_THR	developer	Diagnostics			text			both							
 DM_THRCPU	internal	Diagnostics			text			both						Mac or iOS only	
@@ -590,8 +688,8 @@ DM_UE_SHADERS	developer	Diagnostics			text			both
 DM_UE_SKEL_LOD	developer	Game			text			both							
 DM_UE_TAAU	developer	Game			text			both							
 DM_UE_TEXTURE_POOL	internal	Memory			text			both						Mac or iOS only	
-DM_UPSCALER	internal	Game			text			both						Mac or iOS only	
 DM_UE_TRANSLUCENT_VOLUME_OFF	developer	Game			text			both							
+DM_UPSCALER	internal	Game			text			both						Mac or iOS only	
 DM_USER	developer	Game			text			both							
 DM_USERS	developer	Game			text			both							
 DM_VK_ACQ_FENCE	developer	Graphics			text			both							
@@ -607,6 +705,10 @@ DM_VK_AFF_ALL	developer	Diagnostics			text			both
 DM_VK_AFF_REPLAY	developer	Diagnostics			text			both							
 DM_VK_ALPHA_STRIP	developer	Graphics			text			both							
 DM_VK_ANISO_MAX	developer	Graphics			text			both							
+DM_VK_ASYNC_BC	developer	Graphics			text			both							
+DM_VK_ASYNC_BC_KB	developer	Graphics			text			both							
+DM_VK_ASYNC_BC_LITTLE	developer	Graphics			text			both							
+DM_VK_ASYNC_BC_MS	developer	Graphics			text			both							
 DM_VK_BANDS	developer	Graphics			text			both							
 DM_VK_BAR_KEEP	developer	Diagnostics			text			both							
 DM_VK_BAR_MERGE	developer	Diagnostics			text			both							
@@ -615,7 +717,9 @@ DM_VK_BAR_SCOPED	developer	Graphics			text			both
 DM_VK_BC_RT	developer	Graphics			text			both							
 DM_VK_BIGIMG_MB	developer	Diagnostics			text			both							
 DM_VK_BIND_LOG	developer	Diagnostics			text			both							
+DM_VK_BIND_LOG_N	developer	Diagnostics			text			both							
 DM_VK_BISECT	developer	Diagnostics			text			both							
+DM_VK_BLIT_DRAW	developer	Graphics			text			both							
 DM_VK_CAPTURE	internal	Diagnostics			text			both						Mac or iOS only	
 DM_VK_CB_RELEASE	developer	Diagnostics			text			both							
 DM_VK_CHUNK	developer	Graphics			text			both							
@@ -623,20 +727,34 @@ DM_VK_CHUNK_PASS	developer	Graphics			text			both
 DM_VK_CLASSIC_RP	advanced	Performance	Classic render passes		toggle			game		Game settings > Classic render passes					
 DM_VK_CLEAR_SMALL	developer	Graphics			text			both							
 DM_VK_COALESCE_PCT	developer	Graphics			text			both							
+DM_VK_CPU_LOG	developer	Diagnostics			text			both							
 DM_VK_CRUMBS	developer	Diagnostics			text			both							
 DM_VK_CS_ASYNC	developer	Graphics			text			both							
 DM_VK_CS_BUSY_WAIT_MS	developer	Graphics			text			both							
+DM_VK_CS_CACHE_MAX	developer	Memory			text			both							
 DM_VK_CS_SHARED_OVER	developer	Diagnostics			text			both							
 DM_VK_CS_WAIT_MS	developer	Graphics			text			both							
 DM_VK_CT_LOG	developer	Diagnostics			text			both							
 DM_VK_CT_SKIP	developer	Diagnostics			text			both							
 DM_VK_DEPTH_BOUNDS	developer	Graphics			text			both							
 DM_VK_DEPTH_FOG	developer	Graphics			text			both							
+DM_VK_DEPTH_FOG_ANIM	developer	Graphics			text			both							
+DM_VK_DEPTH_FOG_ANIM_AMT	developer	Graphics			text			both							
+DM_VK_DEPTH_FOG_CAP	developer	Graphics			text			both							
+DM_VK_DEPTH_FOG_DAY	developer	Graphics			text			both							
 DM_VK_DEPTH_FOG_END	developer	Graphics			text			both							
+DM_VK_DEPTH_FOG_HELD	developer	Graphics			text			both							
+DM_VK_DEPTH_FOG_HOLD	developer	Graphics			text			both							
+DM_VK_DEPTH_FOG_HORIZON_RGB	developer	Graphics			text			both							
 DM_VK_DEPTH_FOG_I	developer	Graphics			text			both							
+DM_VK_DEPTH_FOG_PLANES_HOLD	developer	Graphics			text			both							
 DM_VK_DEPTH_FOG_RGB	developer	Graphics			text			both							
 DM_VK_DEPTH_FOG_SKY	developer	Graphics			text			both							
 DM_VK_DEPTH_FOG_START	developer	Graphics			text			both							
+DM_VK_DEPTH_FOG_STICKY	developer	Graphics			text			both							
+DM_VK_DEPTH_FOG_STYLE	developer	Graphics			text			both							
+DM_VK_DEPTH_FOG_WIND	developer	Graphics			text			both							
+DM_VK_DERIV_NATIVE	developer	Graphics			text			both							
 DM_VK_DEVICE_FAULT	developer	Graphics			text			both							
 DM_VK_DISPATCH_EVERY_KEY	developer	Input			text			both							
 DM_VK_DISPATCH_LOG	developer	Diagnostics			text			both							
@@ -659,19 +777,31 @@ DM_VK_DRV_MEMO	developer	Memory			text			both
 DM_VK_DRV_STAMP	developer	Graphics			text			both							
 DM_VK_DS_FIRST_HERE	developer	Graphics			text			both							
 DM_VK_DYN_FILTER	developer	Diagnostics			text		0 on Qualcomm drivers before 512.800, 1 elsewhere	both							
+DM_VK_DY_FORGET	developer	Diagnostics			text			both							
 DM_VK_EAGER_TEX	developer	Diagnostics			text			both							
 DM_VK_ENC	developer	Graphics			text			both							
 DM_VK_ENC_BATCH	developer	Graphics			text			both							
 DM_VK_ENC_SPIN	developer	Performance			text			both							
+DM_VK_ENC_SPIN_US	developer	Performance			text			both							
 DM_VK_ENC_TAIL	developer	Graphics			text			both							
 DM_VK_EVENT_GATE	developer	Graphics			text			both							
 DM_VK_EVENT_LOG	developer	Diagnostics			text			both							
 DM_VK_EVENT_PARK_MS	developer	Diagnostics			text			both							
 DM_VK_EVENT_WAIT	developer	Graphics			text			both							
+DM_VK_FB_PIN	developer	Diagnostics			text			both							
 DM_VK_FB_SNAP	developer	Graphics			text			both							
 DM_VK_FB_SNAP_KEYS	developer	Input			text			both							
-DM_VK_FB_PIN	developer	Diagnostics			text			both							
 DM_VK_FD_ALIAS	developer	Graphics			text			both							
+DM_VK_FERN_CACHE	developer	Memory			text			both							
+DM_VK_FERN_CACHE_BAND	developer	Memory			text			both							
+DM_VK_FERN_CACHE_DIST	developer	Memory			text			both							
+DM_VK_FERN_CACHE_EDGE	developer	Memory			text			both							
+DM_VK_FERN_CACHE_HOLES	developer	Memory			text			both							
+DM_VK_FERN_CACHE_LOG	developer	Diagnostics			text			both							
+DM_VK_FERN_CACHE_MINR	developer	Memory			text			both							
+DM_VK_FERN_CACHE_SLICES	developer	Memory			text			both							
+DM_VK_FERN_KANTE_DUNST	developer	Graphics			text			both							
+DM_VK_FERN_KANTE_FLIMMERN	developer	Graphics			text			both							
 DM_VK_FG	developer	Graphics			text			both							
 DM_VK_FG_GRID	developer	Graphics			text			both							
 DM_VK_FG_KEEP_RATE	developer	Graphics			text			both							
@@ -696,13 +826,21 @@ DM_VK_FSR3_SHARP	developer	Graphics			text			both
 DM_VK_FSR3_WAVE	developer	Diagnostics			text		1 (quad shuffles) with Turnip, 0 with other drivers	both							
 DM_VK_FSR_SHARP	developer	Graphics			text			both							
 DM_VK_GATE_EVENT	developer	Graphics			text			both							
+DM_VK_GATE_INSTREAM	developer	Graphics			text			both							
+DM_VK_GATE_LOG	developer	Diagnostics			text			both							
+DM_VK_GATE_POLL_US	developer	Graphics			text			both							
+DM_VK_GBAR_PASS	developer	Graphics			text			both							
+DM_VK_GFX_CACHE_MAX	developer	Memory			text			both							
 DM_VK_GIVEBACK_ASYNC	developer	Graphics			text			both							
 DM_VK_GMEM_REACH	developer	Diagnostics			text			both							
 DM_VK_GPL	developer	Graphics			text			both							
+DM_VK_GPL_CACHE_MAX	developer	Memory			text			both							
 DM_VK_GPL_GIVEUP	developer	Graphics			text			both							
 DM_VK_GPL_PROBE	developer	Diagnostics			text			both							
 DM_VK_GPUPROF	developer	Diagnostics			text			both							
+DM_VK_GPUPROF_DRAWS	developer	Diagnostics			text			both							
 DM_VK_GPUPROF_LIST	developer	Diagnostics			text			both							
+DM_VK_GPUPROF_PASS	developer	Diagnostics			text			both							
 DM_VK_GPUPROF_PSTATS	developer	Diagnostics			text			both							
 DM_VK_GPUPROF_SPLIT	developer	Diagnostics			text			both							
 DM_VK_GPU_FLOOR	developer	Graphics			text			both							
@@ -716,6 +854,16 @@ DM_VK_GPU_FLOOR_PERIOD	developer	Graphics			text			both
 DM_VK_GPU_WARM	developer	Graphics			text			both							
 DM_VK_GPU_WARM_MODE	developer	Graphics			text			both							
 DM_VK_GPU_WARM_SLICES	developer	Graphics			text			both							
+DM_VK_GRASS_B_GREEN	developer	Graphics			text			both							
+DM_VK_GRASS_C	developer	Graphics			text			both							
+DM_VK_GRASS_C_BUSH	developer	Graphics			text			both							
+DM_VK_GRASS_C_FAR	developer	Graphics			text			both							
+DM_VK_GRASS_C_FOOT	developer	Graphics			text			both							
+DM_VK_GRASS_C_GREEN	developer	Graphics			text			both							
+DM_VK_GRASS_C_LEAN	developer	Graphics			text			both							
+DM_VK_GRASS_C_REACH	developer	Graphics			text			both							
+DM_VK_GRASS_C_SAT	developer	Graphics			text			both							
+DM_VK_GRASS_C_TIME	developer	Diagnostics			text			both							
 DM_VK_GSR2_BOXMOTW	developer	Diagnostics			text			both							
 DM_VK_GSR2_BSMOV	developer	Diagnostics			text			both							
 DM_VK_GSR2_CLARITY	developer	Graphics			text			both							
@@ -733,12 +881,13 @@ DM_VK_GS_CLAIM	developer	Graphics			text			both
 DM_VK_GS_FILL	developer	Graphics			text		1 with Qualcomm's driver, 0 with others	both							
 DM_VK_GS_LINK	developer	Graphics			text			both							
 DM_VK_GS_SPV	internal	Diagnostics			text			both						test harness	
-DM_VK_GW_FAST	developer	Graphics			text			both							
 DM_VK_GUEST_CAPTURE	developer	Diagnostics			text			both							
 DM_VK_GUEST_FPCR	developer	Diagnostics			text			both							
 DM_VK_GUEST_KEEP	developer	Diagnostics			text			both							
 DM_VK_GUEST_LOG	developer	Diagnostics			text			both							
 DM_VK_GUEST_SPLIT	developer	Diagnostics			text			both							
+DM_VK_GUEST_UCLAMP	developer	Graphics			text			both							
+DM_VK_GW_FAST	developer	Graphics			text			both							
 DM_VK_GW_SORT_KEEP	developer	Graphics			text			both							
 DM_VK_HALF_BCAST	developer	Graphics			text		1 (half-subgroup shuffles to broadcast+select) with Turnip, 0 with other drivers	both							
 DM_VK_HANG_EXIT	developer	Graphics			text			both							
@@ -778,6 +927,7 @@ DM_VK_LAYER_DROP	developer	Graphics			text			both
 DM_VK_LC_GLOBAL	developer	Graphics			text			both							
 DM_VK_LDC_LOG	developer	Diagnostics			text			both							
 DM_VK_LEVEL_SHARE	developer	Graphics			text			both							
+DM_VK_LIST_RESTART	developer	Graphics			text			both							
 DM_VK_LOAD_DONT_CARE	developer	Graphics			text			both							
 DM_VK_LOG	internal	Diagnostics			text			both						Mac or iOS only	
 DM_VK_LOW_RAM	developer	Memory			text			both							
@@ -796,9 +946,18 @@ DM_VK_MEMU_LIB	internal	Diagnostics			text			both						test harness
 DM_VK_MEMU_OUT	internal	Diagnostics			text			both						test harness	
 DM_VK_MEM_LOCK_WHOLE	developer	Diagnostics			text			both							
 DM_VK_MESH	developer	Graphics			text		On; off with Qualcomm's driver, where mesh draws go through compute	both							
+DM_VK_MESH_BIND	developer	Graphics			text			both							
 DM_VK_MESH_EMU	developer	Graphics			text			both							
 DM_VK_MESH_EMU_BAR	developer	Graphics			text			both							
+DM_VK_MESH_EMU_BATCH	developer	Graphics			text			both							
+DM_VK_MESH_EMU_FOLIAGE_MB	developer	Graphics			text			both							
+DM_VK_MESH_EMU_FOLIAGE_ONLY	developer	Graphics			text			both							
+DM_VK_MESH_EMU_LDS_WARP	developer	Graphics			text			both							
+DM_VK_MESH_EMU_LOOP_CAP	developer	Graphics			text			both							
 DM_VK_MESH_EMU_MB	developer	Graphics			text			both							
+DM_VK_MESH_EMU_MODEL_ONLY	developer	Graphics			text			both							
+DM_VK_MESH_EMU_RESET	developer	Graphics			text			both							
+DM_VK_MESH_EMU_SAFE	developer	Graphics			text			both							
 DM_VK_MESH_IND	developer	Graphics			text			both							
 DM_VK_MESH_LOG	developer	Diagnostics			text			both							
 DM_VK_MESH_PREPASS_DEPTH	developer	Graphics			text			both							
@@ -806,6 +965,10 @@ DM_VK_MESH_PREPASS_SIDE	developer	Graphics			text			both
 DM_VK_MESH_PREPASS_SKIP	friendly	Graphics	Mesh prepass workaround	the picture shows spikes or flicker on models (it is a workaround for Qualcomm's driver)	toggle	Off=0;On=1	On with Qualcomm's driver when its mesh shaders are on, else off	both							
 DM_VK_MESH_SKIP	developer	Diagnostics			text			both							
 DM_VK_MIN_VERTS	developer	Graphics			text			both							
+DM_VK_MIN_VERTS_SCENE	developer	Graphics			text			both							
+DM_VK_MODELL_CULL	developer	Graphics			text			both							
+DM_VK_MODELL_DIAG	developer	Diagnostics			text			both							
+DM_VK_MODELL_VS	developer	Graphics			text			both							
 DM_VK_MOD_SHLIB	internal	Graphics			text			both						set by the launcher	
 DM_VK_NANSCAN	developer	Diagnostics			text			both							
 DM_VK_NANSCAN_BIG	developer	Diagnostics			text			both							
@@ -817,8 +980,23 @@ DM_VK_NANSCAN_LINES	developer	Diagnostics			text			both
 DM_VK_NANSCAN_SERIAL	developer	Diagnostics			text			both							
 DM_VK_NANSCAN_STEP	developer	Diagnostics			text			both							
 DM_VK_NDSR	developer	Graphics			text			both							
+DM_VK_NDSR_BY_PRESENT	developer	Performance			text			both							
 DM_VK_NDSR_INPUT	developer	Graphics			text			both							
+DM_VK_NDSR_PRESENT_HOLD	developer	Performance			text			both							
 DM_VK_NDSR_SHARP	developer	Graphics			text			both							
+DM_VK_NEBEL	developer	Graphics			text			both							
+DM_VK_NEBEL_DAY	developer	Graphics			text			both							
+DM_VK_NEBEL_DENS	developer	Graphics			text			both							
+DM_VK_NEBEL_EDGE	developer	Graphics			text			both							
+DM_VK_NEBEL_EDGE_NOISE	developer	Graphics			text			both							
+DM_VK_NEBEL_FALLOFF	developer	Graphics			text			both							
+DM_VK_NEBEL_H0	developer	Graphics			text			both							
+DM_VK_NEBEL_NIGHT	developer	Graphics			text			both							
+DM_VK_NEBEL_RAYS	developer	Graphics			text			both							
+DM_VK_NEBEL_START	developer	Graphics			text			both							
+DM_VK_NEBEL_SUN	developer	Graphics			text			both							
+DM_VK_NEBEL_SUN_I	developer	Graphics			text			both							
+DM_VK_NEBEL_WIND	developer	Graphics			text			both							
 DM_VK_OBJCOUNT	developer	Diagnostics			text			both							
 DM_VK_OCCLUSION	developer	Graphics			text			both							
 DM_VK_ONE_LANE	developer	Graphics			text		The game profile's one-lane shaders with Qualcomm's driver, none with others	both							
@@ -835,7 +1013,9 @@ DM_VK_PARTLOG	developer	Diagnostics			text			both
 DM_VK_PART_SERIAL	developer	Diagnostics			text			both							
 DM_VK_PASS_BAR	advanced	Performance	Render pass sync	the game is slow on a PowerVR phone; lighter levels are faster, Off can flicker	choice	Full=1;Normal=2;Lean=5;Light=3;On demand=4;Off=0	Normal on PowerVR, Full elsewhere	both	Off and Light can flicker or show wrong picture parts. Lean and On demand are new and little tested.				slow;fps;lag		live
 DM_VK_PASS_CLEARS	developer	Graphics			text			both							
+DM_VK_PASS_EVERY_KEY	developer	Input			text			both							
 DM_VK_PASS_KEEP	developer	Graphics			text			both							
+DM_VK_PASS_SPLIT	developer	Diagnostics			text			both							
 DM_VK_PCACHE	developer	Diagnostics			text			both							
 DM_VK_PCACHE_KEEP	developer	Memory			text			both							
 DM_VK_PCACHE_SAVE_S	developer	Memory			text			both							
@@ -843,6 +1023,7 @@ DM_VK_PCACHE_SAVE_SLOW_S	developer	Memory			text			both
 DM_VK_PFB_SPV_DIR	internal	Diagnostics			text			both						test harness	
 DM_VK_PICTURE_ASPECT	developer	Graphics			text			both							
 DM_VK_PICTURE_SIZE	developer	Graphics			text			both							
+DM_VK_PIPE_RELEASE	developer	Graphics			text			both							
 DM_VK_PLACED	developer	Diagnostics			text			both							
 DM_VK_PLACED_PROBE	developer	Graphics			text			both							
 DM_VK_PLACE_GRANULE_MB	developer	Diagnostics			text			both							
@@ -850,19 +1031,24 @@ DM_VK_PLACE_JOIN_MB	developer	Diagnostics			text			both
 DM_VK_PLACE_LAZY	developer	Graphics			text			both							
 DM_VK_PLACE_PART_MB	developer	Diagnostics			text			both							
 DM_VK_PLACE_SHADER_POOLS	developer	Memory			text			both							
+DM_VK_PM_CLEAR	developer	Graphics			text			both							
+DM_VK_PM_DISPATCH	developer	Graphics			text			both							
 DM_VK_POOL_EAGER	developer	Graphics			text			both							
 DM_VK_POOL_FB	developer	Memory			text			both							
 DM_VK_POOL_FB_EARLY	developer	Diagnostics			text			both							
+DM_VK_POOL_FB_EARLY_ALPHA	developer	Memory			text			both							
+DM_VK_POOL_KEEP	developer	Memory			text			both							
+DM_VK_POOL_PREWARM	developer	Memory			text			both							
 DM_VK_POOL_SLOT_BIND	developer	Diagnostics			text			both							
 DM_VK_PRECISE_DEPTH	developer	Graphics			text			both							
 DM_VK_PREFAULT	developer	Diagnostics			text			both							
-DM_VK_PREPASS_CUT	developer	Graphics			text			both							
-DM_VK_PREP_BAR	developer	Graphics			text			both							
 DM_VK_PREPARE	developer	Graphics			text		1: the game waits at its start until the pipelines of earlier runs are made	both							
 DM_VK_PREPARE_CLOCK	developer	Packing			text			both							
 DM_VK_PREPARE_MAX_S	developer	Graphics			text		300 s	both							
 DM_VK_PREPARE_SHOW_MS	developer	Graphics			text		1000 ms	both							
 DM_VK_PREPARE_SLOTS	developer	Graphics			text		4 compiles at once while the game waits (Turnip: its own 1 unless set)	both							
+DM_VK_PREPASS_CUT	developer	Graphics			text			both							
+DM_VK_PREP_BAR	developer	Graphics			text			both							
 DM_VK_PRESENT_GATE_WAIT	developer	Performance			text		30 ms with Turnip, 0 (off) with other drivers	both							
 DM_VK_PRESENT_NEAREST	developer	Performance			text			both							
 DM_VK_PRESENT_ORDER	developer	Diagnostics			text			both							
@@ -888,13 +1074,16 @@ DM_VK_PRUNE_BATCH	developer	Graphics			text			both
 DM_VK_PRUNE_BATCH_CHECK	developer	Graphics			text			both							
 DM_VK_PRUNE_MS	developer	Graphics			text			both							
 DM_VK_PSO_ASYNC	advanced	Performance	Background pipelines		toggle			game		Game settings > Background pipelines					
+DM_VK_PSO_DROP	developer	Diagnostics			text			both							
 DM_VK_PSO_FAIR_MS	developer	Performance			text			both							
 DM_VK_PSO_ISA	developer	Diagnostics			text			both							
 DM_VK_PSO_ORDER	developer	Performance			text			both							
 DM_VK_PSO_SLOTS	developer	Performance			text		1 with Turnip, 4 with other drivers	both							
 DM_VK_PSO_STATS	developer	Diagnostics			text			both							
+DM_VK_PSO_STEAL	developer	Performance			text			both							
 DM_VK_PSO_WAIT_FRAME_MS	developer	Performance			text			both							
 DM_VK_PSO_WAIT_MS	developer	Performance			text			both							
+DM_VK_PSO_WAIT_SCENE_MS	developer	Performance			text			both							
 DM_VK_PUSH_DEDUP	developer	Graphics			text			both							
 DM_VK_PUSH_DELTA	developer	Diagnostics			text			both							
 DM_VK_QS_TRACE	developer	Diagnostics			text			both							
@@ -906,6 +1095,11 @@ DM_VK_RANGE_WATCH	developer	Diagnostics			text			both
 DM_VK_RANGE_WATCH_FRAMES	developer	Diagnostics			text			both							
 DM_VK_RANGE_WATCH_FROM	developer	Diagnostics			text			both							
 DM_VK_RANGE_WATCH_LINES	developer	Diagnostics			text			both							
+DM_VK_RASEN_CS	developer	Graphics			text			both							
+DM_VK_RASEN_FEED	developer	Graphics			text			both							
+DM_VK_RASEN_GREG	developer	Graphics			text			both							
+DM_VK_RASEN_MAX	developer	Diagnostics			text			both							
+DM_VK_RASEN_VS	developer	Graphics			text			both							
 DM_VK_RC_LOG	developer	Diagnostics			text			both							
 DM_VK_RC_LOG_FROM	developer	Diagnostics			text			both							
 DM_VK_RC_QUERY_MEM	developer	Diagnostics			text			both							
@@ -917,10 +1111,12 @@ DM_VK_REMAP_SPV	internal	Diagnostics			text			both						test harness
 DM_VK_REPLAY_NICE	developer	Graphics			text			both							
 DM_VK_ROWS	developer	Graphics			text			both							
 DM_VK_RP_AREA	developer	Graphics			text			both							
+DM_VK_RP_AREA_MPX	developer	Graphics			text			both							
 DM_VK_RP_SHARED	developer	Graphics			text			both							
 DM_VK_RT_LOG	developer	Diagnostics			text			both							
 DM_VK_RT_LOG_LINES	developer	Diagnostics			text			both							
 DM_VK_RT_SERIAL	developer	Graphics			text			both							
+DM_VK_S2F_MASK	developer	Graphics			text			both							
 DM_VK_SAMP_SLOTS	developer	Diagnostics			text			both							
 DM_VK_SB_PEEK	developer	Diagnostics			text			both							
 DM_VK_SB_PEEK_AT	developer	Diagnostics			text			both							
@@ -939,6 +1135,7 @@ DM_VK_SHUFFLE_LDS	developer	Graphics			text		1 (shuffles through workgroup memor
 DM_VK_SKIP_FS	developer	Graphics			text			both							
 DM_VK_SKIP_NDVE	developer	Diagnostics			text			both							
 DM_VK_SKIP_WARN	advanced	Diagnostics	Skipped-work notice	the notice "Part of the picture is not drawn" appears and you want it off (0) or only for larger gaps	number	0..100 %|0,5,10,25	5 %	both							
+DM_VK_SMAA_SKIP	developer	Graphics			text			both							
 DM_VK_SNAP_XSUB	developer	Graphics			text			both							
 DM_VK_SPARSE_DENSE_MB	developer	Graphics			text			both							
 DM_VK_SPARSE_LEVELS	developer	Graphics			text			both							
@@ -951,19 +1148,24 @@ DM_VK_SPV_OVERRIDE	developer	Diagnostics			text			both
 DM_VK_STATS	developer	Diagnostics			text			both							
 DM_VK_STORAGE_FIRST_USE	developer	Graphics			text			both							
 DM_VK_STORE_DC	developer	Graphics			text			both							
+DM_VK_STORE_DC_SEL	developer	Graphics			text			both							
 DM_VK_STRETCH	developer	Graphics			text			both							
 DM_VK_SUBGROUP_GS	developer	Graphics			text		0 (one-lane geometry subgroups) with Turnip, 1 with other drivers	both							
 DM_VK_SUBGROUP_PIN	developer	Performance			text			both							
 DM_VK_SUBMIT_THREAD	developer	Performance			text			both							
+DM_VK_SUB_BAR	developer	Graphics			text			both							
 DM_VK_SUB_MERGE	developer	Performance			text			both							
 DM_VK_SWAP_IMAGES	developer	Graphics			text			both							
 DM_VK_SWAP_RB	developer	Diagnostics			text			both							
 DM_VK_SYNCLOG	developer	Diagnostics			text			both							
 DM_VK_SYNC_DIAG	developer	Diagnostics			text			both							
+DM_VK_TAN_DERIV	developer	Graphics			text			both							
 DM_VK_TBDR_PC	developer	Graphics			text			both							
 DM_VK_TBUF	developer	Graphics			text			both							
 DM_VK_TBUF_FAST	developer	Graphics			text			both							
 DM_VK_TBUF_RECOPY	developer	Diagnostics			text			both							
+DM_VK_TERRAIN_FAST	developer	Diagnostics			text			both							
+DM_VK_TERRAIN_SKIP	developer	Graphics			text			both							
 DM_VK_TEST_HANG	developer	Diagnostics			text			both							
 DM_VK_TEXU_ELEM	developer	Diagnostics			text			both							
 DM_VK_TEX_MEMO	developer	Memory			text			both							
@@ -981,8 +1183,8 @@ DM_VK_TEX_STATS_TABLE	developer	Diagnostics			text			both
 DM_VK_TEX_TRACK	developer	Diagnostics			text			both							
 DM_VK_TFBC	developer	Graphics			text			both							
 DM_VK_TFBC_LOG	developer	Diagnostics			text			both							
-DM_VK_TILE_MEM	developer	Graphics			text			both							
 DM_VK_TILED_WB	developer	Diagnostics			text			both							
+DM_VK_TILE_MEM	developer	Graphics			text			both							
 DM_VK_TL_HOST	developer	Graphics			text			both							
 DM_VK_TL_POLL	developer	Diagnostics			text			both							
 DM_VK_TSCAL	developer	Diagnostics			text			both							
@@ -990,7 +1192,13 @@ DM_VK_TS_GPUCLOCK	developer	Graphics			text			both
 DM_VK_TS_IMMEDIATE	developer	Graphics			text			both							
 DM_VK_TS_LOG	developer	Diagnostics			text			both							
 DM_VK_TS_TICK	developer	Graphics			text			both							
+DM_VK_TURF_DIAG	developer	Diagnostics			text			both							
+DM_VK_TURF_GRID_SYNC	developer	Graphics			text			both							
+DM_VK_TURF_OCC_PASS	developer	Diagnostics			text			both							
+DM_VK_TURF_VS	developer	Graphics			text			both							
 DM_VK_TU_UBWC_HINT	developer	Graphics			text			both							
+DM_VK_TXD_SWAP	developer	Graphics			text			both							
+DM_VK_UBO_PEEK	developer	Diagnostics			text			both							
 DM_VK_UBWC	developer	Graphics			text			both							
 DM_VK_UB_CARRY	advanced	Performance	Batch uniform updates	the game is slow on a PowerVR phone (Tears of the Kingdom: 26 -> 33 fps)	choice	Off=0;On=1	Off	both	New: check the picture once.				slow;fps;lag		live
 DM_VK_UB_DEFER	developer	Graphics			text			both							
@@ -998,13 +1206,17 @@ DM_VK_UB_DEFER_OUTSIDE	developer	Graphics			text			both
 DM_VK_UB_PEEK	developer	Diagnostics			text			both							
 DM_VK_UB_PEEK_AT	developer	Diagnostics			text			both							
 DM_VK_UB_SNAP	developer	Diagnostics			text			both							
+DM_VK_UG_MAX	developer	Graphics			text			both							
+DM_VK_UG_VS	developer	Graphics			text			both							
 DM_VK_UNIFIED_LAYOUTS	developer	Graphics			text			both							
 DM_VK_UNPLACE_REMAP	developer	Diagnostics			text			both							
 DM_VK_UPLOAD_BATCH	developer	Graphics			text			both							
 DM_VK_UPLOAD_BATCH_MB	developer	Graphics			text			both							
+DM_VK_UPLOAD_BUDGET_MS	developer	Graphics			text			both							
 DM_VK_UPLOAD_INFLIGHT_MB	developer	Graphics			text			both							
 DM_VK_UPLOAD_MT	developer	Graphics			text			both							
 DM_VK_UPLOAD_MT_MIN	developer	Graphics			text			both							
+DM_VK_UV_PS	developer	Graphics			text			both							
 DM_VK_VALIDATE	developer	Diagnostics			text			both							
 DM_VK_VATTR_CLEAR	developer	Graphics			text			both							
 DM_VK_VB_FILTER	developer	Graphics			text			both							
@@ -1014,14 +1226,19 @@ DM_VK_VIN_DYN	developer	Graphics			text		On where the device has it; off with Qu
 DM_VK_VIN_SKIP	developer	Graphics			text			both							
 DM_VK_VRS	developer	Graphics			text			both							
 DM_VK_VRS_COARSE	developer	Graphics			text			both							
+DM_VK_VRS_DIST	developer	Graphics			text			both							
+DM_VK_VRS_DIST_EDGE	developer	Graphics			text			both							
+DM_VK_VRS_KEYS	developer	Input			text			both							
 DM_VK_VRS_PASSES	developer	Graphics			text			both							
 DM_VK_VRS_RATE	developer	Graphics			text			both							
+DM_VK_WAIT_REC	developer	Graphics			text			both							
 DM_VK_WB_FOLLOW	developer	Graphics			text			both							
 DM_VK_WB_LOG	developer	Diagnostics			text			both							
 DM_VK_WORKER	developer	Graphics			text			both							
 DM_VK_WORKER_FRAMES	developer	Memory			text			both							
-DM_VK_XFER_BAR	developer	Graphics			text			both							
 DM_VK_XFB	developer	Graphics			text			both							
+DM_VK_XFER_BAR	developer	Graphics			text			both							
+DM_VK_XLATE_GREG	developer	Graphics			text			both							
 DM_VK_XP_SCISSOR	developer	Diagnostics			text			both							
 DM_VK_XP_TS	developer	Diagnostics			text			both							
 DM_VK_XP_TS_SEL	developer	Diagnostics			text			both							

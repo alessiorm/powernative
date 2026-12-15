@@ -84,3 +84,4 @@ fastboot_env	DM_KEYS=f1:A~0.1*3000/12 DM_MARK_DRAWS=3000 DM_MARK_KEYS_STOP=1
 # Where DK and his pose live in main build e25c90c1, for DM_POSE_SET / DM_POSE_GET (android/tools/dkpose) and DM_TELEPORT: actor = DK's actor class,
 # pose = his pose's class, pose_writer = a probe just inside his per-frame pose writer (x1 = the pose's position), transform = the physics transform hand-off
 devtools	main=e25c90c1c136638885659fd55bf8a03b actor=0x238d1a8 pose=0x2409050 pose_writer=0x2d92a8 transform=0x34e014
+option	DM_DKB_DECO	Shorter decoration distance	Grass, weeds, flowers and small rocks stop at half the distance: fewer objects a frame, plain ground further out	restart

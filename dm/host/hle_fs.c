@@ -1719,20 +1719,42 @@ static int lb_anon_fd(void) {
     return fd;
 #endif
 }
+// Donkey Kong Bananza's decoration draw distance (DM_DKB_DECO): ClusteredRendering places the procedural decoration (grass, weeds, flowers, small rocks) on the voxel
+// surfaces. ClusteredRendering/ModelSettings.alsarc.zs (zstd, a SARC of one BYML per model) gives each model its FarClipDistance (100 to 700), and SystemSettings.alsarc.zs
+// how far past the view's edges it keeps placing (HorizontalFrustumExpansionPctg, VerticalFrustumExpansionPctg; 50). Below 100 % both shrink, the margin as 15 + (pct-50)*0.6
+// (50 % -> 15). Found by upstream nxnative (Decoration distance) and dkb-pc-recomp (runtime/draw_distance.c, GPL-3.0): at 50 % about 45 % fewer objects a frame.
+// The files are patched as the game opens them and served like the button fonts above; the dump is never changed
+static int deco_pct(void) {
+    static int p = -1;
+    if (p < 0) {
+        const char *e = getenv("DM_DKB_DECO"); int v = e && *e ? atoi(e) : 100;
+        if (v == 1) v = 50;   // the game page's switch (game.tsv option row): on = 50 %
+        if (v != 100 && (v < 25 || v > 400)) { LOG("[RED] DM_DKB_DECO=%s: must be 25..400 (percent; 1 = 50); the game's own decoration distance stays", e); v = 100; }
+        if (v != 100) LOG("DKB decoration draw distance %d %% (DM_DKB_DECO): ClusteredRendering settings are patched as the game opens them", v);
+        p = v;
+    }
+    return p;
+}
+#include "dkb_deco.h"
 static int labels_open(const char *path, int mode) {
-    if (g_labels_busy || !labels_on() || (mode & (MODE_WRITE | MODE_APPEND))) return -1;
-    size_t pl = strlen(path); if (pl < 9 || strcmp(path + pl - 9, ".bfarc.zs") || !strstr(path, "/Font/")) return -1;   // content:/Font/Font.Nin_Ounce_NVN2.bfarc.zs
+    if (g_labels_busy || (mode & (MODE_WRITE | MODE_APPEND))) return -1;
+    size_t pl = strlen(path); int deco = -1;   // deco: 0 ModelSettings, 1 SystemSettings (DM_DKB_DECO); -1 the button fonts
+    if (pl > 40 && strstr(path, "ClusteredRendering/") && deco_pct() != 100)
+        deco = !strcmp(path + pl - 24, "/ModelSettings.alsarc.zs") ? 0 : !strcmp(path + pl - 25, "/SystemSettings.alsarc.zs") ? 1 : -1;
+    if (deco < 0 && (!labels_on() || pl < 9 || strcmp(path + pl - 9, ".bfarc.zs") || !strstr(path, "/Font/"))) return -1;   // content:/Font/Font.Nin_Ounce_NVN2.bfarc.zs
+    if (deco == 1 && deco_pct() > 100) return -1;   // a longer distance keeps the game's margins
+    const char *what = deco >= 0 ? "DKB decoration distance" : "Xbox button labels";
     g_labels_busy = 1; int fd = -1; uint8_t *z = NULL, *a = NULL, *o = NULL; uint64_t h = 0; int64_t zn = 0;
     if (h_fs_OpenFile(&h, path, MODE_READ) != RES_OK) goto out;
     if (h_fs_GetFileSize(&zn, h) != RES_OK || zn <= 0 || !(z = malloc((size_t)zn))) { h_fs_CloseFile(h); goto out; }
     size_t got = 0; Result r = h_fs_ReadFile(&got, h, 0, z, (size_t)zn); h_fs_CloseFile(h);
     if (r != RES_OK || got != (size_t)zn) goto out;
     unsigned long long an = ZSTD_getFrameContentSize(z, (size_t)zn);
-    if (an == 0 || an >= (1ull << 31) || !(a = malloc((size_t)an))) { LOG("[RED] Xbox button labels: %s has no usable size in its zstd frame: served as it is", path); goto out; }
+    if (an == 0 || an >= (1ull << 31) || !(a = malloc((size_t)an))) { LOG("[RED] %s: %s has no usable size in its zstd frame: served as it is", what, path); goto out; }
     size_t dn = ZSTD_decompress(a, (size_t)an, z, (size_t)zn);
-    if (ZSTD_isError(dn) || dn != an) { LOG("[RED] Xbox button labels: %s does not decompress (%s): served as it is", path, ZSTD_isError(dn) ? ZSTD_getErrorName(dn) : "short"); goto out; }
-    int nf = lb_patch_archive(a, dn, labels_on());
-    if (!nf) { LOG("Xbox button labels: no button font in %s", path); goto out; }
+    if (ZSTD_isError(dn) || dn != an) { LOG("[RED] %s: %s does not decompress (%s): served as it is", what, path, ZSTD_isError(dn) ? ZSTD_getErrorName(dn) : "short"); goto out; }
+    int nf = deco >= 0 ? dd_patch_archive(a, dn, deco_pct(), deco) : lb_patch_archive(a, dn, labels_on());
+    if (!nf) { if (deco >= 0) LOG("[RED] %s: %s is not the archive expected (game update?): served as it is", what, path); else LOG("%s: no button font in %s", what, path); goto out; }
     size_t nb = (dn + 131071) / 131072, on = 4 + 1 + 8 + nb * 3 + dn, w = 0; if (!(o = malloc(on))) goto out;   // a zstd frame of raw blocks
     o[0] = 0x28; o[1] = 0xb5; o[2] = 0x2f; o[3] = 0xfd; o[4] = 0xe0; w = 5;   // magic; single segment, an 8-byte content size
     for (int i = 0; i < 8; i++) o[w++] = (uint8_t)((unsigned long long)dn >> (8 * i));
@@ -1743,7 +1765,8 @@ static int labels_open(const char *path, int mode) {
     fd = lb_anon_fd();
     if (fd < 0 || fd >= (int)sizeof g_fmode) { if (fd >= 0) close(fd); fd = -1; goto out; }
     for (size_t put = 0; put < w;) { ssize_t k = write(fd, o + put, w - put); if (k <= 0) { close(fd); fd = -1; goto out; } put += (size_t)k; }
-    LOG("Xbox button labels: %s served with %s swapped in %d font(s)", path, labels_on() == 2 ? "X/Y" : "A/B and X/Y", nf);
+    if (deco >= 0) LOG("DKB decoration distance %d %%: %s served with %d value(s) changed", deco_pct(), path, nf);
+    else LOG("Xbox button labels: %s served with %s swapped in %d font(s)", path, labels_on() == 2 ? "X/Y" : "A/B and X/Y", nf);
 out:
     free(z); free(a); free(o); g_labels_busy = 0;
     return fd;
