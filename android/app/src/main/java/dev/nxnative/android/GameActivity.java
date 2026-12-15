@@ -1277,7 +1277,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             for (String n : aocProblems) Native.note(n);
             if (readinessEnv > 0) Native.note("[nxlaunch] readiness check: ran with the game's " + readinessEnv + " environment lines (all but the paths), set before the GPU driver's first device");
             for (String n : unknownNotes) Native.note(n);
-            if (!unknownNotes.isEmpty()) android.widget.Toast.makeText(this, (unknownToast != null ? unknownToast : unknownNotes.get(0)).replace("[RED] ", ""), android.widget.Toast.LENGTH_LONG).show();
+            if (!unknownNotes.isEmpty()) android.widget.Toast.makeText(this, (unknownToast != null ? unknownToast : unknownNotes.get(0)).replace("[RED] ", "").replace("[nxlaunch] ", ""), android.widget.Toast.LENGTH_LONG).show();
             if (!refused.isEmpty()) {
                 String msg = "not taken: " + String.join(", ", refused) + ": the launcher sets the game's paths (DM_SAVE, DM_ROMFS, DM_TEMP, DM_ROOT, DM_AOC_DIR, DM_ALBUM_DIR, DM_VK_LAYER_DIR, HOME)"
                         + (testApp() ? "; DM_SAVE is taken from env-<title ID>.txt only" : "");
