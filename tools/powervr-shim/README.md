@@ -13,6 +13,11 @@ Without it nothing draws on PowerVR. It loads the real driver (`vulkan.powervr.s
 Install: build or download `powervr-shim.zip`, then in the app Settings › **GPU driver** › **Install…** › **Pick a zip…**.
 Build: `NDK=/path/to/android-ndk sh build.sh`. Comments in `shim.cpp` are partly German.
 
+Test switch `PVRPLACED_BC_GPU` (0 = off, default; 1 = GPU; 2 = CPU with the GPU path ready; `GPUBC=1 sh build.sh` builds
+`powervr-shim-gpubc.zip` with 2). With 1 or 2, `Download/pvrplaced-bcgpu.txt` holding `1` or `0` switches live, read once a second. It decodes
+BC6H/BC7 on the GPU with `bcdec_buf.comp` into the same staging buffer, in a command buffer of the shim's own placed before
+the game's in the same submit. `SPV=1 sh build.sh` regenerates `bcdec_buf_spv.h`.
+
 Debug switches: `PVRPLACED_BC_DEBUG=1` paints BC7 magenta and BC6H green; log in `Download/pvrplaced-log.txt`.
 A development loader (`PVRPLACED_DEV_LOADER`, off in this build) can load a newer copy from `Download/`; leave it off in
 builds for others, since any app with storage access could place that file.

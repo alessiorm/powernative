@@ -1,0 +1,286 @@
+#version 450
+// Kopie von bcdec/bcdec.comp (BC6H/BC7-Entpacker, bitgleich zu bcdec.h geprueft) fuer den Shim-Schalter PVRPLACED_BC_GPU.
+// Einzige Aenderung: schreibt nicht in ein Bild, sondern in den RGBA-Zwischenpuffer des Shims (gleiches Layout wie die
+// CPU-Entpackung: Zeile = wblocks*4 Texel, BC7 4 Byte/Texel, BC6H 8 Byte/Texel als Halbfloats, A = 1.0).
+// Danach kopiert der Command-Buffer des Spiels von dort ins Bild wie beim CPU-Pfad. Varianten: -DOUT_BC7, ohne = BC6H.
+// Neu erzeugen: siehe build.sh (glslc aus dem NDK, Ausgabe bcdec_buf_spv.h).
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std430, binding = 0) readonly buffer Src { uvec4 blocks[]; };
+layout(std430, binding = 1) writeonly buffer Dst { uint dst[]; };
+// offset: erster Block im Quellpuffer (in 16-Byte-Bloecken); srcpitch: Bloecke pro Quellzeile (0 = wblocks)
+// dstoff: erstes Texel-Wort im Zielpuffer (in 4-Byte-Worten)
+layout(push_constant) uniform PC { uint wblocks; uint hblocks; uint is_signed; uint offset; uint srcpitch; uint dstoff; } pc;
+
+ivec2 base;  // linke obere Pixelkoordinate des Blocks
+void put(uint i, uvec4 v) {
+    uvec2 p = uvec2(base) + uvec2(i & 3u, i >> 2);
+    uint t = p.y * (pc.wblocks * 4u) + p.x;
+#ifdef OUT_BC7
+    dst[pc.dstoff + t] = v.r | (v.g << 8) | (v.b << 16) | (v.a << 24);
+#else
+    dst[pc.dstoff + 2u * t] = v.r | (v.g << 16);
+    dst[pc.dstoff + 2u * t + 1u] = v.b | (v.a << 16);
+#endif
+}
+
+uvec4 blk;
+uint pos;
+
+uint bits(uint n) {
+    uint w = pos >> 5, o = pos & 31u;
+    uint v = blk[w] >> o;
+    if (o + n > 32u && w < 3u) v |= blk[w + 1u] << (32u - o);
+    pos += n;
+    return n == 32u ? v : v & ((1u << n) - 1u);
+}
+
+// --- Gemeinsame Tabellen (BPTC) ---
+// 2 Teilmengen: Bit i = Teilmenge von Pixel i
+const uint P2[64] = uint[](
+    0xCCCCu, 0x8888u, 0xEEEEu, 0xECC8u, 0xC880u, 0xFEECu, 0xFEC8u, 0xEC80u, 0xC800u, 0xFFECu, 0xFE80u, 0xE800u,
+    0xFFE8u, 0xFF00u, 0xFFF0u, 0xF000u, 0xF710u, 0x008Eu, 0x7100u, 0x08CEu, 0x008Cu, 0x7310u, 0x3100u, 0x8CCEu,
+    0x088Cu, 0x3110u, 0x6666u, 0x366Cu, 0x17E8u, 0x0FF0u, 0x718Eu, 0x399Cu, 0xAAAAu, 0xF0F0u, 0x5A5Au, 0x33CCu,
+    0x3C3Cu, 0x55AAu, 0x9696u, 0xA55Au, 0x73CEu, 0x13C8u, 0x324Cu, 0x3BDCu, 0x6996u, 0xC33Cu, 0x9966u, 0x0660u,
+    0x0272u, 0x04E4u, 0x4E40u, 0x2720u, 0xC936u, 0x936Cu, 0x39C6u, 0x639Cu, 0x9336u, 0x9CC6u, 0x817Eu, 0xE718u,
+    0xCCF0u, 0x0FCCu, 0x7744u, 0xEE22u);
+// 3 Teilmengen: 2 Bit pro Pixel
+const uint P3[64] = uint[](
+    0xAA685050u, 0x6A5A5040u, 0x5A5A4200u, 0x5450A0A8u, 0xA5A50000u, 0xA0A05050u, 0x5555A0A0u, 0x5A5A5050u,
+    0xAA550000u, 0xAA555500u, 0xAAAA5500u, 0x90909090u, 0x94949494u, 0xA4A4A4A4u, 0xA9A59450u, 0x2A0A4250u,
+    0xA5945040u, 0x0A425054u, 0xA5A5A500u, 0x55A0A0A0u, 0xA8A85454u, 0x6A6A4040u, 0xA4A45000u, 0x1A1A0500u,
+    0x0050A4A4u, 0xAAA59090u, 0x14696914u, 0x69691400u, 0xA08585A0u, 0xAA821414u, 0x50A4A450u, 0x6A5A0200u,
+    0xA9A58000u, 0x5090A0A8u, 0xA8A09050u, 0x24242424u, 0x00AA5500u, 0x24924924u, 0x24499224u, 0x50A50A50u,
+    0x500AA550u, 0xAAAA4444u, 0x66660000u, 0xA5A0A5A0u, 0x50A050A0u, 0x69286928u, 0x44AAAA44u, 0x66666600u,
+    0xAA444444u, 0x54A854A8u, 0x95809580u, 0x96969600u, 0xA85454A8u, 0x80959580u, 0xAA141414u, 0x96960000u,
+    0xAAAA1414u, 0xA05050A0u, 0xA0A5A5A0u, 0x96000000u, 0x40804080u, 0xA9A8A9A8u, 0xAAAAAA44u, 0x2A4A5254u);
+// Anker (Pixel mit einem Indexbit weniger) der 2. Teilmenge bei 2 Teilmengen, der 2./3. bei 3 Teilmengen
+const uint A2[64] = uint[](15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,15, 2, 8, 2, 2, 8, 8,15, 2, 8, 2, 2, 8, 8, 2, 2,
+                           15,15, 6, 8, 2, 8,15,15, 2, 8, 2, 2, 2,15,15, 6, 6, 2, 6, 8,15,15, 2, 2,15,15,15,15,15, 2, 2,15);
+const uint A3a[64] = uint[](3, 3,15,15, 8, 3,15,15, 8, 8, 6, 6, 6, 5, 3, 3, 3, 3, 8,15, 3, 3, 6,10, 5, 8, 8, 6, 8, 5,15,15,
+                            8,15, 3, 5, 6,10, 8,15,15, 3,15, 5,15,15,15,15, 3,15, 5, 5, 5, 8, 5,10, 5,10, 8,13,15,12, 3, 3);
+const uint A3b[64] = uint[](15, 8, 8, 3,15,15, 3, 8,15,15,15,15,15,15,15, 8,15, 8,15, 3,15, 8,15, 8, 3,15, 6,10,15,15,10, 8,
+                            15, 3,15,10,10, 8, 9,10, 6,15, 8,15, 3, 6, 6, 8,15, 3,15,15,15,15,15,15,15,15,15,15, 3,15,15, 8);
+const uint W2[4] = uint[](0, 21, 43, 64);
+const uint W3[8] = uint[](0, 9, 18, 27, 37, 46, 55, 64);
+const uint W4[16] = uint[](0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64);
+
+uint weight(uint nbits, uint i) { return nbits == 2u ? W2[i] : nbits == 3u ? W3[i] : W4[i]; }
+
+uint subset_of(uint ns, uint part, uint i) {
+    return ns == 1u ? 0u : ns == 2u ? (P2[part] >> i) & 1u : (P3[part] >> (2u * i)) & 3u;
+}
+bool is_anchor(uint ns, uint part, uint i) {
+    return i == 0u || (ns == 2u && i == A2[part]) || (ns == 3u && (i == A3a[part] || i == A3b[part]));
+}
+
+// --- BC7 ---
+void bc7() {
+    uint mode = findLSB(blk.x & 0xFFu);
+    if ((blk.x & 0xFFu) == 0u) {  // ungültig: transparent schwarz
+        for (uint i = 0u; i < 16u; i++) put(i, uvec4(0));
+        return;
+    }
+    const uint NS[8] = uint[](3, 2, 3, 2, 1, 1, 1, 2);
+    const uint PB[8] = uint[](4, 6, 6, 6, 0, 0, 0, 6);
+    const uint CB[8] = uint[](4, 6, 5, 7, 5, 7, 7, 5);
+    const uint AB[8] = uint[](0, 0, 0, 0, 6, 8, 7, 5);
+    const uint IB[8] = uint[](3, 3, 2, 2, 2, 2, 4, 2);
+    pos = mode + 1u;
+    uint ns = NS[mode], part = bits(PB[mode]);
+    uint rot = (mode == 4u || mode == 5u) ? bits(2u) : 0u;
+    uint isb = mode == 4u ? bits(1u) : 0u;
+
+    uint ep[6][4];  // [Endpunkt][R,G,B,A]
+    uint ne = ns * 2u;
+    for (uint c = 0u; c < 3u; c++)
+        for (uint e = 0u; e < ne; e++) ep[e][c] = bits(CB[mode]);
+    for (uint e = 0u; e < ne; e++) ep[e][3] = AB[mode] > 0u ? bits(AB[mode]) : 255u;
+
+    uint cb = CB[mode], ab = AB[mode];
+    bool epb = mode == 0u || mode == 3u || mode == 6u || mode == 7u;
+    if (epb || mode == 1u) {
+        uint pb[6];
+        if (epb) for (uint e = 0u; e < ne; e++) pb[e] = bits(1u);
+        else { uint p0 = bits(1u), p1 = bits(1u); pb[0] = p0; pb[1] = p0; pb[2] = p1; pb[3] = p1; }
+        for (uint e = 0u; e < ne; e++) {
+            for (uint c = 0u; c < 3u; c++) ep[e][c] = ep[e][c] << 1 | pb[e];
+            if (ab > 0u) ep[e][3] = ep[e][3] << 1 | pb[e];
+        }
+        cb++;
+        if (ab > 0u) ab++;
+    }
+    for (uint e = 0u; e < ne; e++) {
+        for (uint c = 0u; c < 3u; c++) { uint v = ep[e][c] << (8u - cb); ep[e][c] = v | v >> cb; }
+        if (ab > 0u) { uint v = ep[e][3] << (8u - ab); ep[e][3] = v | v >> ab; }
+    }
+
+    // Indizes: erst Satz 1 (IB Bit), bei Modus 4/5 danach Satz 2
+    uint ib = IB[mode], ib2 = mode == 4u ? 3u : mode == 5u ? 2u : 0u;
+    uint i1[16], i2[16];
+    for (uint i = 0u; i < 16u; i++) i1[i] = bits(is_anchor(ns, part, i) ? ib - 1u : ib);
+    if (ib2 > 0u)
+        for (uint i = 0u; i < 16u; i++) i2[i] = bits(i == 0u ? ib2 - 1u : ib2);
+
+    for (uint i = 0u; i < 16u; i++) {
+        uint s = subset_of(ns, part, i);
+        uint ci = i1[i], cbits = ib, ai = i1[i], abits = ib;
+        if (ib2 > 0u) {
+            if (isb == 1u) { ci = i2[i]; cbits = ib2; ai = i1[i]; abits = ib; }
+            else { ci = i1[i]; cbits = ib; ai = i2[i]; abits = ib2; }
+        }
+        uint wc = weight(cbits, ci), wa = weight(abits, ai);
+        uint o[4];
+        for (uint c = 0u; c < 3u; c++) o[c] = ((64u - wc) * ep[2u * s][c] + wc * ep[2u * s + 1u][c] + 32u) >> 6;
+        o[3] = ((64u - wa) * ep[2u * s][3] + wa * ep[2u * s + 1u][3] + 32u) >> 6;
+        if (rot == 1u) { uint t = o[0]; o[0] = o[3]; o[3] = t; }
+        else if (rot == 2u) { uint t = o[1]; o[1] = o[3]; o[3] = t; }
+        else if (rot == 3u) { uint t = o[2]; o[2] = o[3]; o[3] = t; }
+        put(i, uvec4(o[0], o[1], o[2], o[3]));
+    }
+}
+
+// --- BC6H ---
+// Bit-Layout je Modus als Läufe (Feld, Startbit, Anzahl, umgekehrt). Felder: Endpunkt e*3+Kanal (w=0, x=1, y=2, z=3),
+// 12 = Partition. Gepackt: feld | start << 4 | anzahl << 9 | umgekehrt << 14. Reihenfolge nach D3D-Spezifikation.
+#define R(f, s, n) (uint(f) | uint(s) << 4 | uint(n) << 9)
+#define RV(f, s, n) (R(f, s, n) | 1u << 14)
+const uint RW = 0, GW = 1, BW = 2, RX = 3, GX = 4, BX = 5, RY = 6, GY = 7, BY = 8, RZ = 9, GZ = 10, BZ = 11, D = 12;
+const uint LAY[] = uint[](
+    // Modus 1 (0)
+    R(GY,4,1), R(BY,4,1), R(BZ,4,1), R(RW,0,10), R(GW,0,10), R(BW,0,10), R(RX,0,5), R(GZ,4,1), R(GY,0,4), R(GX,0,5),
+    R(BZ,0,1), R(GZ,0,4), R(BX,0,5), R(BZ,1,1), R(BY,0,4), R(RY,0,5), R(BZ,2,1), R(RZ,0,5), R(BZ,3,1), R(D,0,5),
+    // Modus 2 (20)
+    R(GY,5,1), R(GZ,4,1), R(GZ,5,1), R(RW,0,7), R(BZ,0,1), R(BZ,1,1), R(BY,4,1), R(GW,0,7), R(BY,5,1), R(BZ,2,1),
+    R(GY,4,1), R(BW,0,7), R(BZ,3,1), R(BZ,5,1), R(BZ,4,1), R(RX,0,6), R(GY,0,4), R(GX,0,6), R(GZ,0,4), R(BX,0,6),
+    R(BY,0,4), R(RY,0,6), R(RZ,0,6), R(D,0,5),
+    // Modus 3 (44)
+    R(RW,0,10), R(GW,0,10), R(BW,0,10), R(RX,0,5), R(RW,10,1), R(GY,0,4), R(GX,0,4), R(GW,10,1), R(BZ,0,1), R(GZ,0,4),
+    R(BX,0,4), R(BW,10,1), R(BZ,1,1), R(BY,0,4), R(RY,0,5), R(BZ,2,1), R(RZ,0,5), R(BZ,3,1), R(D,0,5),
+    // Modus 4 (63)
+    R(RW,0,10), R(GW,0,10), R(BW,0,10), R(RX,0,4), R(RW,10,1), R(GZ,4,1), R(GY,0,4), R(GX,0,5), R(GW,10,1), R(GZ,0,4),
+    R(BX,0,4), R(BW,10,1), R(BZ,1,1), R(BY,0,4), R(RY,0,4), R(BZ,0,1), R(BZ,2,1), R(RZ,0,4), R(GY,4,1), R(BZ,3,1),
+    R(D,0,5),
+    // Modus 5 (84)
+    R(RW,0,10), R(GW,0,10), R(BW,0,10), R(RX,0,4), R(RW,10,1), R(BY,4,1), R(GY,0,4), R(GX,0,4), R(GW,10,1), R(BZ,0,1),
+    R(GZ,0,4), R(BX,0,5), R(BW,10,1), R(BY,0,4), R(RY,0,4), R(BZ,1,1), R(BZ,2,1), R(RZ,0,4), R(BZ,4,1), R(BZ,3,1),
+    R(D,0,5),
+    // Modus 6 (105)
+    R(RW,0,9), R(BY,4,1), R(GW,0,9), R(GY,4,1), R(BW,0,9), R(BZ,4,1), R(RX,0,5), R(GZ,4,1), R(GY,0,4), R(GX,0,5),
+    R(BZ,0,1), R(GZ,0,4), R(BX,0,5), R(BZ,1,1), R(BY,0,4), R(RY,0,5), R(BZ,2,1), R(RZ,0,5), R(BZ,3,1), R(D,0,5),
+    // Modus 7 (125)
+    R(RW,0,8), R(GZ,4,1), R(BY,4,1), R(GW,0,8), R(BZ,2,1), R(GY,4,1), R(BW,0,8), R(BZ,3,1), R(BZ,4,1), R(RX,0,6),
+    R(GY,0,4), R(GX,0,5), R(BZ,0,1), R(GZ,0,4), R(BX,0,5), R(BZ,1,1), R(BY,0,4), R(RY,0,6), R(RZ,0,6), R(D,0,5),
+    // Modus 8 (145)
+    R(RW,0,8), R(BZ,0,1), R(BY,4,1), R(GW,0,8), R(GY,5,1), R(GY,4,1), R(BW,0,8), R(GZ,5,1), R(BZ,4,1), R(RX,0,5),
+    R(GZ,4,1), R(GY,0,4), R(GX,0,6), R(GZ,0,4), R(BX,0,5), R(BZ,1,1), R(BY,0,4), R(RY,0,5), R(BZ,2,1), R(RZ,0,5),
+    R(BZ,3,1), R(D,0,5),
+    // Modus 9 (167)
+    R(RW,0,8), R(BZ,1,1), R(BY,4,1), R(GW,0,8), R(BY,5,1), R(GY,4,1), R(BW,0,8), R(BZ,5,1), R(BZ,4,1), R(RX,0,5),
+    R(GZ,4,1), R(GY,0,4), R(GX,0,5), R(BZ,0,1), R(GZ,0,4), R(BX,0,6), R(BY,0,4), R(RY,0,5), R(BZ,2,1), R(RZ,0,5),
+    R(BZ,3,1), R(D,0,5),
+    // Modus 10 (189)
+    R(RW,0,6), R(GZ,4,1), R(BZ,0,1), R(BZ,1,1), R(BY,4,1), R(GW,0,6), R(GY,5,1), R(BY,5,1), R(BZ,2,1), R(GY,4,1),
+    R(BW,0,6), R(GZ,5,1), R(BZ,3,1), R(BZ,5,1), R(BZ,4,1), R(RX,0,6), R(GY,0,4), R(GX,0,6), R(GZ,0,4), R(BX,0,6),
+    R(BY,0,4), R(RY,0,6), R(RZ,0,6), R(D,0,5),
+    // Modus 11 (213)
+    R(RW,0,10), R(GW,0,10), R(BW,0,10), R(RX,0,10), R(GX,0,10), R(BX,0,10),
+    // Modus 12 (219)
+    R(RW,0,10), R(GW,0,10), R(BW,0,10), R(RX,0,9), R(RW,10,1), R(GX,0,9), R(GW,10,1), R(BX,0,9), R(BW,10,1),
+    // Modus 13 (228)
+    R(RW,0,10), R(GW,0,10), R(BW,0,10), R(RX,0,8), RV(RW,10,2), R(GX,0,8), RV(GW,10,2), R(BX,0,8), RV(BW,10,2),
+    // Modus 14 (237)
+    R(RW,0,10), R(GW,0,10), R(BW,0,10), R(RX,0,4), RV(RW,10,6), R(GX,0,4), RV(GW,10,6), R(BX,0,4), RV(BW,10,6),
+    0u);  // Ende (246)
+const uint LSTART[15] = uint[](0, 20, 44, 63, 84, 105, 125, 145, 167, 189, 213, 219, 228, 237, 246);
+// Endpunktbits und Deltabits R/G/B je Modus; Modus 10 und 11 ohne Delta
+const uint EPB[14] = uint[](10, 7, 11, 11, 11, 9, 8, 8, 8, 6, 10, 11, 12, 16);
+const uvec3 DB[14] = uvec3[](uvec3(5), uvec3(6), uvec3(5,4,4), uvec3(4,5,4), uvec3(4,4,5), uvec3(5), uvec3(6,5,5),
+                             uvec3(5,6,5), uvec3(5,5,6), uvec3(6), uvec3(10), uvec3(9), uvec3(8), uvec3(4));
+
+int sext(uint v, uint n) { return int(v << (32u - n)) >> (32u - n); }
+
+int unquant(int v, uint n, bool sgn) {
+    if (!sgn) {
+        if (n >= 15u) return v;
+        if (v == 0) return 0;
+        if (v == int((1u << n) - 1u)) return 0xFFFF;
+        return int(((uint(v) << 16) + 0x8000u) >> n);
+    }
+    if (n >= 16u) return v;
+    bool neg = v < 0;
+    int a = abs(v), u;
+    if (a == 0) u = 0;
+    else if (a >= int((1u << (n - 1u)) - 1u)) u = 0x7FFF;
+    else u = int(((uint(a) << 15) + 0x4000u) >> (n - 1u));
+    return neg ? -u : u;
+}
+
+uint finish(int v, bool sgn) {
+    if (!sgn) return uint((v * 31) >> 6);
+    if (v >= 0) return uint((v * 31) >> 5);
+    uint mag = uint(((-v) * 31) >> 5);
+    return mag == 0u ? 0u : mag | 0x8000u;  // auf 0 gerundet: +0 wie die Referenz, nicht -0
+}
+
+void bc6h(bool sgn) {
+    uint m = blk.x & 3u, mode;
+    pos = 2u;
+    if (m < 2u) mode = m;
+    else {
+        uint m5 = blk.x & 31u;
+        pos = 5u;
+        const uint MAP[32] = uint[](99,99,2,10,99,99,3,11,99,99,4,12,99,99,5,13,99,99,6,99,99,99,7,99,99,99,8,99,99,99,9,99);
+        mode = MAP[m5];
+        if (mode == 99u) {  // reserviert: alles 0
+            for (uint i = 0u; i < 16u; i++) put(i, uvec4(0u, 0u, 0u, 0x3C00u));
+            return;
+        }
+    }
+    uint f[13];
+    for (uint i = 0u; i < 13u; i++) f[i] = 0u;
+    for (uint k = LSTART[mode]; k < LSTART[mode + 1u]; k++) {
+        uint r = LAY[k], fld = r & 15u, s = (r >> 4) & 31u, n = (r >> 9) & 31u;
+        uint v = bits(n);
+        if ((r >> 14) != 0u) v = bitfieldReverse(v) >> (32u - n);
+        f[fld] |= v << s;
+    }
+    bool two = mode < 10u, delta = mode != 9u && mode != 10u;
+    uint epb = EPB[mode], ne = two ? 4u : 2u;
+    int e[4][3];
+    for (uint c = 0u; c < 3u; c++) {
+        e[0][c] = sgn ? sext(f[c], epb) : int(f[c]);
+        for (uint k = 1u; k < ne; k++) {
+            uint raw = f[k * 3u + c];
+            if (delta) {
+                int d = sext(raw, DB[mode][c]);
+                uint v = uint(e[0][c] + d) & ((1u << epb) - 1u);
+                e[k][c] = sgn ? sext(v, epb) : int(v);
+            } else e[k][c] = sgn ? sext(raw, epb) : int(raw);
+        }
+        for (uint k = 0u; k < ne; k++) e[k][c] = unquant(e[k][c], epb, sgn);
+    }
+    uint part = two ? f[D] : 0u, ib = two ? 3u : 4u;
+    for (uint i = 0u; i < 16u; i++) {
+        uint s = two ? (P2[part] >> i) & 1u : 0u;
+        uint idx = bits(is_anchor(two ? 2u : 1u, part, i) ? ib - 1u : ib);
+        uint w = weight(ib, idx);
+        uint o[3];
+        for (uint c = 0u; c < 3u; c++)
+            o[c] = finish((e[2u * s][c] * int(64u - w) + e[2u * s + 1u][c] * int(w) + 32) >> 6, sgn);
+        put(i, uvec4(o[0], o[1], o[2], 0x3C00u));
+    }
+}
+
+void main() {
+    uvec2 g = gl_GlobalInvocationID.xy;
+    if (g.x >= pc.wblocks || g.y >= pc.hblocks) return;
+    uint pitch = pc.srcpitch != 0u ? pc.srcpitch : pc.wblocks;
+    blk = blocks[pc.offset + g.y * pitch + g.x];
+    base = ivec2(g) * 4;
+#ifdef OUT_BC7
+    bc7();
+#else
+    bc6h(pc.is_signed != 0u);
+#endif
+}

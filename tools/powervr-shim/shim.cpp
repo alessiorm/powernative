@@ -33,6 +33,15 @@
 #define BCDEC_IMPLEMENTATION
 #include "bcdec.h"
 #include "bcpool.h"  // v45: BC6H/BC7-Entpacken auf festem Thread-Pool (PVRPLACED_BC_THREADS, Standard 5, 0 = seriell wie v44)
+#include "bcdec_buf_spv.h"  // v48: bcbuf_bc7_spv[], bcbuf_bc6h_spv[] aus bcdec_buf.comp (PVRPLACED_BC_GPU)
+// v48 Test: PVRPLACED_BC_GPU=1 entpackt auf der GPU statt im CPU-Pool. Gleicher Zwischenpuffer und dieselbe Kopie ins Bild wie der
+// CPU-Pfad; nur fuellt ihn ein eigener Command-Buffer mit bcdec_buf.comp, der beim Submit VOR den Command-Buffer des Spiels gestellt
+// wird (kein Dispatch im Command-Buffer des Spiels, dessen Compute-Zustand bleibt unberuehrt). Die Bloecke kopiert die CPU vorher eng
+// gepackt in den Zwischenpuffer (memcpy, ~1/4 bzw. 1/8 der RGBA-Bytes). PVRPLACED_BC_GPU: 0 = aus (Standard, wie v47), 1 = GPU,
+// 2 = CPU, GPU-Pfad bereit; bei 1 und 2 live umschaltbar (bc_live_start). Test-ZIP baut mit -DPVRPLACED_BC_GPU_DEFAULT=2.
+#ifndef PVRPLACED_BC_GPU_DEFAULT
+#define PVRPLACED_BC_GPU_DEFAULT 0
+#endif
 
 // Zusaetzlich nach Download, damit man das Protokoll ohne adb vom Handy teilen kann.
 // v44: geschrieben wird in den schnellen App-Cache (TMPDIR, internes ext4); nach Download (/sdcard, FUSE: 1-3 ms je Zugriff) kommt es nur
@@ -202,7 +211,65 @@ static struct {
     PFN_vkMapMemory map1;
     PFN_vkCmdCopyBufferToImage copy_b2i;
     VkPhysicalDeviceMemoryProperties mp;
+    // v48 PVRPLACED_BC_GPU: eigene Pipeline und Command-Buffer
+    PFN_vkAllocateCommandBuffers alloc_cbs;
+    PFN_vkFreeCommandBuffers free_cbs;
+    PFN_vkBeginCommandBuffer begin_cb;
+    PFN_vkEndCommandBuffer end_cb;
+    PFN_vkCmdBindPipeline bind_pipe;
+    PFN_vkCmdPushDescriptorSetKHR push_ds;
+    PFN_vkCmdPushConstants push_c;
+    PFN_vkCmdDispatch dispatch;
+    PFN_vkCmdPipelineBarrier pbarrier;
+    VkCommandPool pool;
+    VkPipelineLayout lay;
+    VkPipeline pipe[2];   // 0 = BC6H, 1 = BC7
 } D;
+// v48: gpu_ok = Pipelines bereit (Zwischenpuffer dann mit STORAGE und Platz fuer die Bloecke); bc_gpu = jetzt auf der GPU entpacken.
+// Live umschalten: Download/pvrplaced-bcgpu.txt mit "1" (GPU) oder "0" (CPU), einmal pro Sekunde gelesen (bc_live).
+static bool gpu_ok;
+static std::atomic<bool> bc_gpu{false};
+static void bc_live_start();
+
+// v48: Pipelines fuer PVRPLACED_BC_GPU. false = bleibt beim CPU-Pfad.
+// shortcut: Command-Pool fuer die Queue-Familie der ersten VkDeviceQueueCreateInfo (BananaNative: eine Queue); bei mehreren Familien zuordnen.
+static bool gpu_setup(VkDevice dev, PFN_vkGetDeviceProcAddr gdpa, uint32_t family) {
+#define GP(f, n) D.f = (decltype(D.f))gdpa(dev, n)
+    GP(alloc_cbs, "vkAllocateCommandBuffers"); GP(free_cbs, "vkFreeCommandBuffers"); GP(begin_cb, "vkBeginCommandBuffer"); GP(end_cb, "vkEndCommandBuffer");
+    GP(bind_pipe, "vkCmdBindPipeline"); GP(push_ds, "vkCmdPushDescriptorSetKHR"); GP(push_c, "vkCmdPushConstants"); GP(dispatch, "vkCmdDispatch");
+    GP(pbarrier, "vkCmdPipelineBarrier");
+#undef GP
+    if (!D.push_ds) return false;
+    auto create_sm = (PFN_vkCreateShaderModule)gdpa(dev, "vkCreateShaderModule");
+    auto destroy_sm = (PFN_vkDestroyShaderModule)gdpa(dev, "vkDestroyShaderModule");
+    auto create_dsl = (PFN_vkCreateDescriptorSetLayout)gdpa(dev, "vkCreateDescriptorSetLayout");
+    auto create_pl = (PFN_vkCreatePipelineLayout)gdpa(dev, "vkCreatePipelineLayout");
+    auto create_cp = (PFN_vkCreateComputePipelines)gdpa(dev, "vkCreateComputePipelines");
+    auto create_pool = (PFN_vkCreateCommandPool)gdpa(dev, "vkCreateCommandPool");
+    VkDescriptorSetLayoutBinding b[2] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                         {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+    VkDescriptorSetLayoutCreateInfo dci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, 2, b};
+    VkDescriptorSetLayout dsl;
+    if (create_dsl(dev, &dci, nullptr, &dsl)) return false;
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 24};
+    VkPipelineLayoutCreateInfo lci = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &dsl, 1, &pr};
+    if (create_pl(dev, &lci, nullptr, &D.lay)) return false;
+    const uint32_t *code[2] = {bcbuf_bc6h_spv, bcbuf_bc7_spv};
+    const size_t size[2] = {sizeof bcbuf_bc6h_spv, sizeof bcbuf_bc7_spv};
+    for (int i = 0; i < 2; i++) {
+        VkShaderModuleCreateInfo mci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, size[i], code[i]};
+        VkShaderModule sm;
+        if (create_sm(dev, &mci, nullptr, &sm)) return false;
+        VkComputePipelineCreateInfo pci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        pci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, sm, "main"};
+        pci.layout = D.lay;
+        VkResult r = create_cp(dev, VK_NULL_HANDLE, 1, &pci, nullptr, &D.pipe[i]);
+        destroy_sm(dev, sm, nullptr);
+        if (r) return false;
+    }
+    VkCommandPoolCreateInfo pci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, family};
+    return create_pool(dev, &pci, nullptr, &D.pool) == VK_SUCCESS;
+}
 
 struct Mem { VkDeviceSize size; void *placed; uint8_t *host; };  // host: Abbildung ab Offset 0 (App, Treiber oder placed)
 static std::mutex mu;
@@ -386,6 +453,21 @@ static VKAPI_ATTR VkResult VKAPI_CALL my_create_device(VkPhysicalDevice pd, cons
     R.pbarrier = (PFN_vkCmdPipelineBarrier)gdpa(*dev, "vkCmdPipelineBarrier");
     bc_debug = bc_debug_wanted();
     if (const char *e = getenv("PVRPLACED_BC_THREADS")) bc_threads = std::clamp(atoi(e), 0, 7);
+    {
+        const char *e = getenv("PVRPLACED_BC_GPU");
+        const int want = e ? atoi(e) : PVRPLACED_BC_GPU_DEFAULT;   // 0 = aus (wie v47), 1 = GPU, 2 = CPU mit GPU-Pfad bereit fuer den Live-Schalter
+        bool push = false;
+        for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) push |= !strcmp(ci->ppEnabledExtensionNames[i], VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+        gpu_ok = (want > 0 || PVRPLACED_BC_GPU_DEFAULT > 0) && push && ci->queueCreateInfoCount && gpu_setup(*dev, gdpa, ci->pQueueCreateInfos[0].queueFamilyIndex);
+        if ((want > 0 || PVRPLACED_BC_GPU_DEFAULT > 0) && !gpu_ok)
+            LOG("v48: PVRPLACED_BC_GPU nicht moeglich (%s), BC6H/BC7 weiter auf der CPU", push ? "Pipeline/Pool fehlgeschlagen" : "App aktiviert VK_KHR_push_descriptor nicht");
+        if (gpu_ok) {
+            bc_gpu.store(want == 1);
+            LOG("v48: BC6H/BC7 starten auf der %s; live umschalten mit PVRPLACED_BC_GPU (Schnellmenue) oder Download/pvrplaced-bcgpu.txt (1 = GPU, 0 = CPU)%s", want == 1 ? "GPU" : "CPU",
+                bc_debug ? "; PVRPLACED_BC_DEBUG gilt nur auf der CPU" : "");
+            bc_live_start();
+        }
+    }
     if (const char *e = getenv("PVRPLACED_BC_KEEP_MB")) { long long m = atoll(e); bc_keep = m > 0 ? (VkDeviceSize)m << 20 : 0; if (bc_keep) LOG("v46: BC-Zwischenpuffer je Command-Buffer auf %lld MiB gedeckelt (PVRPLACED_BC_KEEP_MB)", m); }
     if (const char *e = getenv("PVRPLACED_DIAG_VP")) diag_vp = std::clamp(atof(e), 0.1, 1.0);
     if (const char *e = getenv("PVRPLACED_DIAG_AREA")) diag_area = diag_vp < 1.0 && *e && *e != '0';
@@ -497,10 +579,14 @@ static std::unordered_map<VkImage, VkFormat> bc_images;                         
 static std::unordered_map<VkBuffer, std::pair<VkDeviceMemory, VkDeviceSize>> buffers;  // Puffer -> Speicher, Offset
 
 struct Chunk { VkBuffer buf; VkDeviceMemory mem; uint8_t *ptr; VkDeviceSize size; };
-struct Decode { VkBuffer src; VkBufferImageCopy r; VkFormat fmt; uint8_t *dst; VkDeviceSize row, layer; };
+// v48 (bc_gpu): obuf/ooff = RGBA-Ziel (dst) als Puffer, bbuf/boff/bptr = eng gepackte BC-Bloecke fuer den Shader
+struct Decode { VkBuffer src; VkBufferImageCopy r; VkFormat fmt; uint8_t *dst; VkDeviceSize row, layer;
+                VkBuffer obuf = VK_NULL_HANDLE, bbuf = VK_NULL_HANDLE; VkDeviceSize ooff = 0, boff = 0; uint8_t *bptr = nullptr; };
 // Zwischenpuffer gehoeren dem Command-Buffer und werden bei jedem Neuaufzeichnen wiederverwendet.
 // v47: kick 0 = entpackt beim Submit (wie v46), 1 = entpackt gerade im Hintergrund (pv_bc_kick), 2 = schon entpackt
-struct Cb { std::vector<Chunk> chunks; size_t cur = 0; VkDeviceSize off = 0; std::vector<Decode> todo; int kick = 0; };
+// v48: gcb = eigener Entpack-Command-Buffer (bc_gpu), grec = seit dem letzten vkBeginCommandBuffer des Spiels aufgezeichnet
+struct Cb { std::vector<Chunk> chunks; size_t cur = 0; VkDeviceSize off = 0; std::vector<Decode> todo; int kick = 0;
+            VkCommandBuffer gcb = VK_NULL_HANDLE; bool grec = false; };
 static std::unordered_map<VkCommandBuffer, Cb> cbs;
 static std::atomic<uint32_t> n_bc_imgs{0}, n_cbs{0}, n_bc_cbs{0};
 static std::atomic<uint64_t> bc_regions{0}, bc_bytes{0}, bc_missing{0};
@@ -573,7 +659,8 @@ static bool staging(Cb &c, VkDeviceSize n, VkBuffer *buf, VkDeviceSize *off, uin
     if (c.cur == c.chunks.size()) {
         Chunk k = {};
         k.size = std::max<VkDeviceSize>(n, 16u << 20);
-        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, k.size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, k.size,
+                                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT | (gpu_ok ? VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0u)};
         if (D.create_buffer(D.dev, &bi, nullptr, &k.buf)) return false;
         VkMemoryRequirements mr;
         D.buf_req(D.dev, k.buf, &mr);
@@ -624,6 +711,11 @@ static VKAPI_ATTR void VKAPI_CALL my_copy_b2i(VkCommandBuffer cb, VkBuffer src, 
         uint8_t *ptr;
         if (!staging(c, layer * layers, &buf, &off, &ptr)) { LOG("BC: kein Zwischenpuffer (%llu Bytes)", (unsigned long long)(layer * layers)); continue; }
         c.todo.push_back({src, r, fmt, ptr, row, layer});
+        if (gpu_ok) {   // v48: Platz fuer die Bloecke; ohne ihn bleibt das Bild leer wie bei fehlender Quelle
+            Decode &d = c.todo.back();
+            d.obuf = buf; d.ooff = off;
+            if (!staging(c, VkDeviceSize(wb) * hb * 16 * layers, &d.bbuf, &d.boff, &d.bptr)) d.bbuf = VK_NULL_HANDLE;
+        }
         VkBufferImageCopy nr = r;
         nr.bufferOffset = off;
         nr.bufferRowLength = wb * 4;
@@ -667,6 +759,7 @@ static std::atomic<uint64_t> kick_n{0}, kick_bytes{0}, kick_waits{0}, kick_wait_
 static int kick_busy_locked(VkCommandBuffer cb) { auto it = cbs.find(cb); return it != cbs.end() && it->second.kick == 1; }
 static VKAPI_ATTR int VKAPI_CALL pv_bc_busy(VkCommandBuffer cb) { std::lock_guard<std::mutex> l(mu); return kick_busy_locked(cb); }
 static VKAPI_ATTR int VKAPI_CALL pv_bc_kick(VkCommandBuffer cb, int little) {
+    if (bc_gpu.load(std::memory_order_relaxed)) return 0;   // v48: die GPU entpackt beim Submit, im Hintergrund ist nichts zu tun
     std::vector<Decode> work;
     {
         std::lock_guard<std::mutex> l(mu);
@@ -1418,12 +1511,159 @@ static VKAPI_ATTR VkResult VKAPI_CALL my_release(VkQueue q, uint32_t n, const Vk
     return R.release(q, n, w, img, fd);
 }
 
+// ---- v48: Entpacken auf der GPU (PVRPLACED_BC_GPU) ----
+static std::atomic<uint64_t> gpu_regions{0}, gpu_bytes{0};
+// Bloecke der Quelle eng gepackt in den Zwischenpuffer; gelesen wird wie beim CPU-Pfad erst beim Submit
+static uint64_t gpu_fill(const std::vector<Decode> &todo) {
+    uint64_t bytes = 0;
+    for (auto &d : todo) {
+        BcJob j;
+        if (!d.bbuf || !decode_job(d, &j)) continue;
+        for (uint32_t L = 0; L < j.layers; L++)
+            for (uint32_t y = 0; y < j.hb; y++)
+                memcpy(d.bptr + (size_t(L) * j.hb + y) * j.wb * 16, j.src + (size_t(L) * j.sbh + y) * j.sbw * 16, size_t(j.wb) * 16);
+        bytes += d.layer * j.layers;
+    }
+    return bytes;
+}
+// Descriptor-Fenster ab off (Basis auf 256 abgerundet: minStorageBufferOffsetAlignment ist hoechstens 256); *rel = Versatz in unit-Einheiten
+static VkDescriptorBufferInfo gpu_range(VkBuffer b, VkDeviceSize off, VkDeviceSize n, uint32_t unit, uint32_t *rel) {
+    VkDeviceSize base = off & ~VkDeviceSize(255);
+    *rel = uint32_t((off - base) / unit);
+    return {b, base, off - base + n};
+}
+// Entpack-Command-Buffer des Spiel-Command-Buffers c aufzeichnen (unter mu: der Pool gehoert allen)
+static bool gpu_record(Cb &c) {
+    if (!c.gcb) {
+        VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, D.pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+        if (D.alloc_cbs(D.dev, &ai, &c.gcb)) { c.gcb = VK_NULL_HANDLE; return false; }
+    }
+    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    if (D.begin_cb(c.gcb, &bi)) return false;
+    int cur = -1;
+    for (auto &d : c.todo) {
+        if (!d.bbuf) continue;
+        const int p = is_bc7(d.fmt);
+        if (p != cur) { D.bind_pipe(c.gcb, VK_PIPELINE_BIND_POINT_COMPUTE, D.pipe[p]); cur = p; }
+        const uint32_t wb = (d.r.imageExtent.width + 3) / 4, hb = (d.r.imageExtent.height + 3) / 4;
+        const uint32_t layers = d.r.imageSubresource.layerCount * d.r.imageExtent.depth;
+        uint32_t so, dof;
+        VkDescriptorBufferInfo bs = gpu_range(d.bbuf, d.boff, VkDeviceSize(wb) * hb * 16 * layers, 16, &so);
+        VkDescriptorBufferInfo bd = gpu_range(d.obuf, d.ooff, d.layer * layers, 4, &dof);
+        VkWriteDescriptorSet w[2] = {
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bs, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, VK_NULL_HANDLE, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bd, nullptr}};
+        D.push_ds(c.gcb, VK_PIPELINE_BIND_POINT_COMPUTE, D.lay, 0, 2, w);
+        for (uint32_t L = 0; L < layers; L++) {
+            const uint32_t pc[6] = {wb, hb, d.fmt == VK_FORMAT_BC6H_SFLOAT_BLOCK, so + L * wb * hb, 0, dof + uint32_t(L * d.layer / 4)};
+            D.push_c(c.gcb, D.lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+            D.dispatch(c.gcb, (wb + 7) / 8, (hb + 7) / 8, 1);
+        }
+    }
+    // Shader-Schreiben vor den Kopien des Spiel-Command-Buffers (folgt in derselben Abgabe)
+    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
+    D.pbarrier(c.gcb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    if (D.end_cb(c.gcb)) return false;
+    c.grec = true;
+    return true;
+}
+// Bloecke kopieren, Entpack-Command-Buffer vor die Spiel-Command-Buffer stellen. false = nichts zu tun, s unveraendert abgeben.
+static bool gpu_submit(uint32_t n, const VkSubmitInfo *s, std::vector<VkSubmitInfo> &out, std::vector<std::vector<VkCommandBuffer>> &lists) {
+    std::vector<VkCommandBuffer> work;
+    bool kicked = false;
+    {
+        std::unique_lock<std::mutex> l(mu);
+        for (uint32_t i = 0; i < n; i++)
+            for (uint32_t j = 0; j < s[i].commandBufferCount; j++) {
+                auto it = cbs.find(s[i].pCommandBuffers[j]);
+                if (it == cbs.end() || it->second.todo.empty()) continue;
+                if (it->second.kick) { kicked = true; continue; }   // vor dem Umschalten auf der CPU im Hintergrund angestossen: das entpackt die CPU fertig
+                work.push_back(it->first);
+            }
+        if (kicked) kick_wait(l, n, s);
+    }
+    if (work.empty()) return false;
+    uint64_t bytes = 0, regions = 0;
+    for (VkCommandBuffer cb : work) {
+        std::vector<Decode> todo;
+        { std::lock_guard<std::mutex> l(mu); todo = cbs[cb].todo; }
+        bytes += gpu_fill(todo);   // (decode_job nimmt mu selbst)
+        regions += todo.size();
+    }
+    std::unordered_map<VkCommandBuffer, VkCommandBuffer> pre;
+    {
+        std::lock_guard<std::mutex> l(mu);
+        for (VkCommandBuffer cb : work) {
+            Cb &c = cbs[cb];
+            if (c.grec || gpu_record(c)) pre[cb] = c.gcb;
+            else { static int lg; if (lg++ < 8) LOG("v48: Entpack-Command-Buffer nicht aufgezeichnet, Textur bleibt leer"); }
+        }
+    }
+    out.assign(s, s + n);
+    lists.resize(n);
+    for (uint32_t i = 0; i < n; i++) {
+        for (uint32_t j = 0; j < s[i].commandBufferCount; j++) {
+            auto it = pre.find(s[i].pCommandBuffers[j]);
+            if (it != pre.end()) lists[i].push_back(it->second);
+            lists[i].push_back(s[i].pCommandBuffers[j]);
+        }
+        out[i].commandBufferCount = lists[i].size();
+        out[i].pCommandBuffers = lists[i].data();
+    }
+    uint64_t tot = gpu_bytes.fetch_add(bytes, std::memory_order_relaxed) + bytes;
+    uint64_t before = gpu_regions.fetch_add(regions, std::memory_order_relaxed), after = before + regions;
+    if (before < 4 || before / 256 != after / 256)
+        LOG("v48: BC6H/BC7 auf der GPU entpackt: %llu Uploads, %.1f MiB RGBA", (unsigned long long)after, tot / 1048576.0);
+    return true;
+}
+
+// v48 Live-Schalter: liest einmal pro Sekunde PVRPLACED_BC_GPU (setzt der Host per setenv, wenn das Schnellmenue "env ..." schickt)
+// und Download/pvrplaced-bcgpu.txt ("1" = GPU, "0" = CPU, fehlt = bleibt); die zuletzt geaenderte Quelle gilt.
+// shortcut: getenv neben dem setenv des Hosts ist nicht streng threadsicher; einmal pro Sekunde, Host liest seine Schalter genauso.
+// Beim Umschalten eine Logzeile mit der abgelaufenen Phase: Uploads, MiB RGBA, Zeit im Submit (CPU: Entpacken, GPU: Blockkopie + Aufzeichnen).
+// CPU-Hintergrund-Entpacken (DM_VK_ASYNC_BC) laeuft ausserhalb des Submits und zaehlt dort nicht mit.
+static std::atomic<uint64_t> phase_ns{0}, phase_subs{0};
+static void bc_live_start() {
+    std::thread([] {
+        pthread_setname_np(pthread_self(), "pvr-bclive");
+        int last_file = -1, last_env = -1;
+        bool first = true;
+        uint64_t t0 = now_ns(), r0 = bc_regions.load() + gpu_regions.load(), b0 = bc_bytes.load() + gpu_bytes.load();
+        for (;;) {
+            int fv = -1;
+            if (FILE *f = fopen("/storage/emulated/0/Download/pvrplaced-bcgpu.txt", "r")) { int c = fgetc(f); fclose(f); if (c == '0' || c == '1') fv = c - '0'; }
+            const char *e = getenv("PVRPLACED_BC_GPU");
+            const int ev = e && *e ? (*e == '1') : -1;
+            int v = -1;   // neuer Wunsch: nur eine Quelle, die sich geaendert hat (beim Start nur die Datei)
+            if (!first && ev >= 0 && ev != last_env) v = ev;
+            if (fv >= 0 && (first || fv != last_file)) v = fv;
+            last_env = ev; last_file = fv; first = false;
+            const bool was = bc_gpu.load();
+            if (v >= 0 && (v == 1) != was) {
+                const uint64_t t = now_ns(), r = bc_regions.load() + gpu_regions.load(), b = bc_bytes.load() + gpu_bytes.load();
+                LOG("v48 Phase %s zu Ende: %.1f s, %llu Uploads, %.1f MiB RGBA, %.1f ms im Submit (%llu Submits mit BC); jetzt %s",
+                    was ? "GPU" : "CPU", (t - t0) / 1e9, (unsigned long long)(r - r0), (b - b0) / 1048576.0, phase_ns.exchange(0) / 1e6,
+                    (unsigned long long)phase_subs.exchange(0), v ? "GPU" : "CPU");
+                t0 = t; r0 = r; b0 = b;
+                bc_gpu.store(v == 1);
+            }
+            sleep(1);
+        }
+    }).detach();
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL my_submit(VkQueue q, uint32_t n, const VkSubmitInfo *s, VkFence f) {
     const bool lean = lean_mode();
     const uint32_t nbc = n_bc_cbs.load(std::memory_order_acquire);
     if (lean && nbc == 0) return R.submit(q, n, s, f);
     std::vector<Decode> work;
-    if (nbc > 0) {
+    std::vector<VkSubmitInfo> gsub;                    // v48: Abgabe mit vorangestellten Entpack-Command-Buffern
+    std::vector<std::vector<VkCommandBuffer>> glists;
+    const uint64_t pt0 = gpu_ok && nbc > 0 ? now_ns() : 0;   // v48: Zeit im Submit je Phase (CPU/GPU), siehe bc_live
+    const bool on_gpu = gpu_ok && bc_gpu.load(std::memory_order_relaxed);
+    if (on_gpu && nbc > 0) {
+        if (gpu_submit(n, s, gsub, glists)) s = gsub.data();
+    } else if (nbc > 0) {
         std::unique_lock<std::mutex> l(mu);
         bool kicked = false;
         for (uint32_t i = 0; i < n; i++)
@@ -1451,6 +1691,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL my_submit(VkQueue q, uint32_t n, const VkS
         if (before < 4 || before / 256 != after / 256)
             LOG("BC6H/BC7 entpackt: %llu Uploads, %.1f MiB RGBA", (unsigned long long)after, tot_bytes / 1048576.0);
     }
+    if (pt0) { phase_ns.fetch_add(now_ns() - pt0, std::memory_order_relaxed); phase_subs.fetch_add(1, std::memory_order_relaxed); }
     if (lean) return R.submit(q, n, s, f);
     uint64_t t0 = now_ns();
     VkResult r = R.submit(q, n, s, f);
@@ -1465,6 +1706,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL my_begin_cb(VkCommandBuffer cb, const VkCo
         if (it != cbs.end()) {
             if (it->second.kick == 1) { kick_cv.wait(l, [&] { return it->second.kick != 1; }); }   // v47: der Hintergrund schreibt noch in seine Zwischenpuffer
             it->second.kick = 0;
+            it->second.grec = false;   // v48: Entpack-Command-Buffer beim naechsten Submit neu aufzeichnen
             it->second.cur = 0; it->second.off = 0;
             if (bc_keep) {   // v46: ueber dem Deckel liegende Bloecke zurueck (die letzte Abgabe dieses Command-Buffers ist fertig, sonst duerfte er nicht neu beginnen)
                 VkDeviceSize kept = 0; size_t keep = 0;
@@ -1495,6 +1737,7 @@ static VKAPI_ATTR void VKAPI_CALL my_free_cbs(VkDevice d, VkCommandPool pool, ui
             if (it == cbs.end()) continue;
             if (!it->second.todo.empty()) n_bc_cbs.fetch_sub(1, std::memory_order_release);
             for (auto &k : it->second.chunks) { D.destroy_buffer(d, k.buf, nullptr); D.free(d, k.mem, nullptr); bc_stage_bytes.fetch_sub(k.size, std::memory_order_relaxed); }
+            if (it->second.gcb) D.free_cbs(d, D.pool, 1, &it->second.gcb);   // v48
             cbs.erase(it);
             n_cbs.fetch_sub(1, std::memory_order_release);
         }
