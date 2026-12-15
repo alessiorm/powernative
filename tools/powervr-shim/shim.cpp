@@ -90,8 +90,8 @@ static bool diag_gdiscard;  // ctl-Feld 5: GS-Draws laufen (Sortierung schreibt)
 static std::unordered_map<uint64_t, uint64_t> cs_disp_n, cs_disp_groups;   // Compute-Probe: je Hash Dispatches und Workgroups im Messfenster
 static bool ups_skip;   // ctl-Feld 7: Dispatches der Upscaler-Netz-Shader (dmsh_hmma16816_f16) weglassen, nur Diagnose
 static bool ups_blit = true;  // ctl-Feld 8, siehe ups_replace; Standard AN seit 07.11. (16,3 -> 20,7 FPS, Bild etwas weicher)
-// Eigene Test-App (dev.nxnative.android) macht GS-Umweg und Upscaler-Blit selbst: dort Shim-Varianten aus (08.11.)
-static bool own_app() { static int r = -1; if (r < 0) { char b[128] = {0}; FILE *f = fopen("/proc/self/cmdline", "r"); if (f) { fread(b, 1, sizeof b - 1, f); fclose(f); } r = strstr(b, "dev.nxnative.android") != nullptr; } return r; }
+// Eigene App (dev.nxnative.android, dev.powernative) macht GS-Umweg und Upscaler-Blit selbst: dort Shim-Varianten aus (08.11.)
+static bool own_app() { static int r = -1; if (r < 0) { char b[128] = {0}; FILE *f = fopen("/proc/self/cmdline", "r"); if (f) { fread(b, 1, sizeof b - 1, f); fclose(f); } r = strstr(b, "dev.nxnative.android") || strstr(b, "dev.powernative"); } return r; }
 static bool lean_mode() {
     static int m = -1;
     if (__builtin_expect(m < 0, 0)) {
