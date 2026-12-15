@@ -31,6 +31,7 @@ public final class NxApp extends Application {
     @Override public void onCreate() {
         super.onCreate();
         app = this;
+        importPrefs();
         Words.source = new Words.Source() {   // the pure classes' text (Words) reads the same resources as Tx
             @Override public String string(String key) {
                 int id = getResources().getIdentifier(key, "string", getPackageName());
@@ -57,5 +58,23 @@ public final class NxApp extends Application {
         if (m == null) return;
         int t = Prefs.theme(c);
         m.setApplicationNightMode(t == 1 ? android.app.UiModeManager.MODE_NIGHT_NO : t == 2 ? android.app.UiModeManager.MODE_NIGHT_YES : android.app.UiModeManager.MODE_NIGHT_AUTO);
+    }
+
+    // One-time move from another build of the app: settings files put (over adb) in Android/data/<this app>/files/import/
+    // replace this app's shared_prefs before anything reads them; the other app's ID in paths becomes this one's
+    private void importPrefs() {
+        java.io.File dir = getExternalFilesDir("import");
+        java.io.File[] xs = dir == null ? null : dir.listFiles((d, n) -> n.endsWith(".xml"));
+        if (xs == null) return;
+        java.io.File prefs = new java.io.File(getApplicationInfo().dataDir, "shared_prefs");
+        prefs.mkdirs();
+        for (java.io.File x : xs) {
+            try {
+                String t = new String(java.nio.file.Files.readAllBytes(x.toPath()), java.nio.charset.StandardCharsets.UTF_8)
+                        .replace("dev.nxnative.android", getPackageName());
+                java.nio.file.Files.write(new java.io.File(prefs, x.getName()).toPath(), t.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                x.delete();
+            } catch (java.io.IOException e) { android.util.Log.w("nxapp", "import " + x + ": " + e); }
+        }
     }
 }
