@@ -641,7 +641,7 @@ static void volfog_nocull(uint64_t key, uint32_t *w, size_t nb) {
     if (nhit == 1 && tru) w[hit + 1] = tru;
     VLOG("volume fog %016llx: %s (DM_OOT_VOLFOG_NOCULL)", (unsigned long long)key, nhit == 1 && tru ? "froxels never culled by the scene depth" : "occlusion branch not found, made as translated");
 }
-// DM_OOT_VOLFOG_DENSITY=<factor> (read when a module is made, so set before the start; empty, 0 or 1 off; 2026-12-14, Alessio's Ja to the GPU side): Ocarina's volume fog
+// DM_OOT_VOLFOG_DENSITY=<factor> (read when a module is made, so set before the start; empty, 0 or 1 off; 2026-12-14, approved to the GPU side): Ocarina's volume fog
 // STEP 3 (5b2bb0924ecc403b, the froxel integration) gets its slice thickness  dz = exp2(a) + -exp2(b)  times the factor: extinction and in-scatter both grow with dz, so
 // the medium is that much denser. The game's own density never arrives through ResEnvPalette (bcdec/ROADMAP-OCARINA-2026-12-12.md P6). The FAdd gets a new id and an
 // OpFMul by the constant takes the old one, so every user is scaled. Found by content (the one FAdd of exp2 and a negated exp2, through the function's variables);
@@ -693,7 +693,7 @@ static void volfog_density_spv(uint64_t key, uint32_t **wp, size_t *nb) {
 }
 // DM_OOT_VOLFOG_SUNLIT=1 (read when a module is made, so set before the start; default 0; 2026-12-14): Ocarina's volume fog STEP 2 (9ed48d1011f1b48b) takes its two
 // sun-shadow lookups (textureGrad on the cascade array with compare, OpImageSampleDref*Lod) as fully lit (1.0). With the density raised the fog only darkened
-// (extinction without in-scatter, Alessio: darker and more lens flare), so the sun's in-scatter is suspected black here. Same size: OpCopyObject of the float
+// (extinction without in-scatter, user test: darker and more lens flare), so the sun's in-scatter is suspected black here. Same size: OpCopyObject of the float
 // constant 1.0 plus OpNop words. The haze loses only its shadow shafts; prototype bcdec/dunst-gpu/schatten_proto.py, spirv-val clean
 static void volfog_sunlit(uint64_t key, uint32_t *w, size_t nb) {
     if (key != UINT64_C(0x9ed48d1011f1b48b) || !VKA_ENV("DM_OOT_VOLFOG_SUNLIT", 0)) return;
@@ -713,7 +713,7 @@ static void volfog_sunlit(uint64_t key, uint32_t *w, size_t nb) {
 }
 // DM_OOT_VOLFOG_NOHIST=1 (read when a module is made; default 0; 2026-12-14): volume fog STEP 2 (9ed48d1011f1b48b) mixes its in-scatter 80 % toward last frame's
 // volume (texelFetch on binding 16, scaled by cp_c5[31].w), extinction without that scale. If that history is black in the port, in-scatter keeps ~20 % while the
-// darkening stays: Alessio's "darker, more lens flare". The one fetch on binding 16 becomes vec4(0) (OpCompositeConstruct, same size), so the game's own
+// darkening stays: the tester's "darker, more lens flare". The one fetch on binding 16 becomes vec4(0) (OpCompositeConstruct, same size), so the game's own
 // "no history yet" branch runs. Prototype bcdec/dunst-gpu/hist_proto.py, spirv-val clean
 static void volfog_nohist(uint64_t key, uint32_t *w, size_t nb) {
     if (key != UINT64_C(0x9ed48d1011f1b48b) || !VKA_ENV("DM_OOT_VOLFOG_NOHIST", 0)) return;

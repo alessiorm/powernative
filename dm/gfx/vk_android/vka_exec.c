@@ -415,7 +415,7 @@ void vka_oq_draw(void) {   // vka_draw.c: a draw about to be recorded in the ope
 static int g_sp_run;                 // between a samples-passed reset and its report
 static uint64_t g_oqs_proxy;         // test draws left out (DM_VK_OQ_PROXY_SKIP)
 static int g_occ_reused; static uint64_t g_occ_rc, g_occ_rc_skip;   // DM_VK_OCC_REUSE: conditions answered from an earlier count, and of them the blocks skipped
-// Occlusion A/B without the queries' own cost (Alessio, 07.12.), all live, one game session, camera still (DM_VK_OCCLUSION=1 at start):
+// Occlusion A/B without the queries' own cost (07.12.), all live, one game session, camera still (DM_VK_OCCLUSION=1 at start):
 //   DM_VK_OCC_PAUSE=1   no query begun, every samples-passed report writes the constant (as DM_VK_OCCLUSION=0)
 //   DM_VK_OCC_REC=1     each condition DM_VK_OCC_REUSE answers "hidden" puts its report address in a set (REC=0 keeps the set; DM_VK_OCC_REC=2 empties it)
 //   DM_VK_OCC_REPLAY=1  a condition on an address in the set skips its block, queries or not: exactly the draws the counts left out, without paying for the counts
