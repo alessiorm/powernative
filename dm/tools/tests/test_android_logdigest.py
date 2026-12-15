@@ -213,7 +213,7 @@ class Packaging(unittest.TestCase):
     def test_docs_base_is_the_updaters_forgejo(self):
         u = (JAVA_DIR / 'UpdateCheck.java').read_text()
         self.assertIn('FORGEJO_HOST = "git.eden-emu.dev"', u)
-        self.assertIn('REPO = "moceure/BananaNative"', u)
+        self.assertIn('REPO = "alessiorm/powernative"', u)
         self.assertIn(f'DOCS_BASE = "{DOCS}"', (JAVA_DIR / 'LogDigest.java').read_text())
 
 

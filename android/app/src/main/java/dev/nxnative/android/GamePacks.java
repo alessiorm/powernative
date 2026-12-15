@@ -28,7 +28,7 @@ import java.util.zip.ZipInputStream;
  * a fine-grained token of that repo alone, Contents read, Actions read and write) and waits for it.
  */
 final class GamePacks {
-    private static final String TAG = "nx-gamepack", REPO = "alessiorm/bananative-pvr-build", API = "https://api.github.com/repos/" + REPO;
+    private static final String TAG = "nx-gamepack", REPO = "alessiorm/powernative", API = "https://api.github.com/repos/" + REPO;
     static final int WAIT_MIN = 45;   // the workflow builds one game's host (~10 minutes with its queue)
 
     private GamePacks() {}

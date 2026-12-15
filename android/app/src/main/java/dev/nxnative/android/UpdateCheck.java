@@ -51,7 +51,7 @@ final class UpdateCheck {
                 "https://" + FORGEJO_HOST + "/" + repo + "/releases", FORGEJO_HOST);
     }
 
-    static final String REPO = "moceure/BananaNative";
+    static final String REPO = "alessiorm/powernative";
 
     /**
      * Every source the release app asks, in order. The same release is published on each; all are asked and the highest version wins, so a source that is down
