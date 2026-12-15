@@ -1,8 +1,8 @@
 # PowerNative
 
 PowerNative is a fork of [Banana Native](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative) / [nxnative](https://github.com/seedds/nxnative),
-tuned for phones with an Imagination **PowerVR** GPU (Pixel 10 Pro XL, PowerVR DXT-48). It runs Switch and Switch 2 games
-from your own dumps on Android phones. Like Wine, it emulates no hardware: the game's own ARM64 code runs on the phone's
+tuned for phones with an Imagination **PowerVR** GPU (Pixel 10 Pro XL, PowerVR DXT-48). It runs console games from your own dumps on Android
+phones. Like Wine, it emulates no hardware: the game's own ARM64 code runs on the phone's
 CPU, the host supplies the system services it calls and translates its graphics to Vulkan. The app and parts of these
 docs still say Banana Native.
 
@@ -24,7 +24,8 @@ docs still say Banana Native.
 Known limits on PowerVR: no mesh shaders in the driver (grass and some models are drawn by our own compute path or
 skipped); the first starts are slow until the driver's pipeline cache fills; a phone cooler helps.
 
-Questions go in Discussions, bugs in Issues (phone, GPU, driver, game ID and version, and the log).
+**Want to help?** Start with [PowerVR notes](../docs/powervr/README.md): what was done, what helped, what didn't, and
+the open problems. Questions go in Discussions, bugs in Issues (phone, GPU, driver, game ID and version, and the log).
 
 ## About Banana Native (upstream)
 
