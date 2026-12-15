@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "name": "PowerVR placed-memory shim",
+  "description": "Loads the phone's PowerVR Vulkan driver and adds VK_EXT_map_memory_placed and BC6H/BC7 textures (decoded on the CPU, PVRPLACED_BC_THREADS, default 5). Log: Download/pvrplaced-log.txt",
+  "author": "alessiorm",
+  "packageVersion": "16",
+  "vendor": "PowerVR",
+  "driverVersion": "26.1",
+  "minApi": 33,
+  "libraryName": "libvulkan_pvrplaced.so"
+}

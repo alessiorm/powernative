@@ -42,13 +42,13 @@ Most experiments are a `DM_VK_*` or `DM_OOT_*` switch. Many can be changed **liv
 |---|---|---|---|
 | Frame cap 30 + handheld mode forced (`DM_OPMODE=1`) | Tears of the Kingdom | 20 → 28.4 FPS | cap 60 made the game's own resolution scaler drop to its floor |
 | `FB_SNAP=0` (no framebuffer snapshot) | Tears of the Kingdom | +3 FPS | |
-| `FB_SNAP=0` + game threads in the performance hint session (ADPF) | Echoes of Wisdom | 30 FPS in dungeons | fixed a slow-motion bug too |
+| `FB_SNAP=0` + game threads in the performance hint session (ADPF) | Echoes of Wisdom | 60 FPS, dungeons too | fixed a slow-motion bug too |
 | `DM_VK_GPU_WARM=100` (keep the GPU clock up) | Donkey Kong Bananza | holds 30 FPS | **hurts** Echoes (60 → 51): test per game |
 | Fence overlap (`SYNC_EARLY` with `WB_AUTO`) | Donkey Kong Bananza | 21.5 → 28.5 FPS live | flickers in some games, see below |
 | HUD fix `DM_VK_RT_SERIAL` | Donkey Kong Bananza | +1 FPS | |
 | Dynamic resolution floor 40 % instead of 80 % | Donkey Kong Bananza | +2-3 FPS | image still fine on the phone screen |
 | RomFS overlay with lighter presets | Donkey Kong Bananza | +1.4 FPS | never change pool sizes |
-| Flicker fixes S0+S1+S2+`WAIT_REC` | Captain Toad | clean image, about 51 FPS | costs about 2.3 ms |
+| Flicker fixes S0+S1+S2+`WAIT_REC` | Captain Toad | clean image, 60 FPS | costs about 2.3 ms |
 | Own PowerVR translator path (`pvr_lean`, relaxed float rules) | all | about −6 ms GPU in Ocarina | the exact float emulation made pixel shaders about 30 % longer |
 | Dynamic resolution on | Ocarina of Time | −5 ms (21.7 → 24.0 FPS) | |
 | Tangents from derivatives (`TAN_DERIV=2`) | Ocarina of Time | −1.3 ms | cost scales with vertices × varyings read |
