@@ -38,7 +38,8 @@
 // CPU-Pfad; nur fuellt ihn ein eigener Command-Buffer mit bcdec_buf.comp, der beim Submit VOR den Command-Buffer des Spiels gestellt
 // wird (kein Dispatch im Command-Buffer des Spiels, dessen Compute-Zustand bleibt unberuehrt). Die Bloecke kopiert die CPU vorher eng
 // gepackt in den Zwischenpuffer (memcpy, ~1/4 bzw. 1/8 der RGBA-Bytes). PVRPLACED_BC_GPU: 0 = aus (Standard, wie v47), 1 = GPU,
-// 2 = CPU, GPU-Pfad bereit; bei 1 und 2 live umschaltbar (bc_live_start). Test-ZIP baut mit -DPVRPLACED_BC_GPU_DEFAULT=2.
+// 2 = CPU, GPU-Pfad bereit, 3 = Auto (v49: GPU zuerst, CPU nur als Notventil bei GPU-Rueckstau und freier CPU; gpu_assign);
+// ab 1 live umschaltbar (bc_live_start). Test-ZIP baut mit -DPVRPLACED_BC_GPU_DEFAULT=3.
 #ifndef PVRPLACED_BC_GPU_DEFAULT
 #define PVRPLACED_BC_GPU_DEFAULT 0
 #endif
@@ -224,22 +225,44 @@ static struct {
     VkCommandPool pool;
     VkPipelineLayout lay;
     VkPipeline pipe[2];   // 0 = BC6H, 1 = BC7
+    // v49 Auto: eigene Abgabe mit Fence, Timestamps im Entpack-Command-Buffer
+    PFN_vkQueueSubmit queue_submit;
+    PFN_vkCreateFence create_fence;
+    PFN_vkDestroyFence destroy_fence;
+    PFN_vkResetFences reset_fences;
+    PFN_vkGetFenceStatus fence_status;
+    PFN_vkCmdResetQueryPool reset_qp;
+    PFN_vkCmdWriteTimestamp write_ts;
+    PFN_vkGetQueryPoolResults get_qp;
+    VkQueryPool qp;       // VK_NULL_HANDLE: die Queue hat keine Timestamps, GPU-Zeit wird dann nicht gemessen
+    double ts_ns;         // ns je Tick
 } D;
-// v48: gpu_ok = Pipelines bereit (Zwischenpuffer dann mit STORAGE und Platz fuer die Bloecke); bc_gpu = jetzt auf der GPU entpacken.
-// Live umschalten: Download/pvrplaced-bcgpu.txt mit "1" (GPU) oder "0" (CPU), einmal pro Sekunde gelesen (bc_live).
+// v48: gpu_ok = Pipelines bereit (Zwischenpuffer dann mit STORAGE und Platz fuer die Bloecke).
+// v49: bc_mode = wer entpackt: 0 CPU (wie v47), 1 GPU, 3 Auto (je Abgabe auf CPU und GPU verteilt, siehe gpu_assign).
+// Live umschalten: PVRPLACED_BC_GPU (Schnellmenue) oder Download/pvrplaced-bcgpu.txt mit 0, 1 oder 3, einmal pro Sekunde gelesen (bc_live).
+enum { BCM_CPU = 0, BCM_GPU = 1, BCM_AUTO = 3 };
 static bool gpu_ok;
-static std::atomic<bool> bc_gpu{false};
+static std::atomic<int> bc_mode{BCM_CPU};
+static std::atomic<bool> au_help{false};   // v49 Auto: die CPU darf mitentpacken (gpu_assign)
 static void bc_live_start();
 
 // v48: Pipelines fuer PVRPLACED_BC_GPU. false = bleibt beim CPU-Pfad.
 // shortcut: Command-Pool fuer die Queue-Familie der ersten VkDeviceQueueCreateInfo (BananaNative: eine Queue); bei mehreren Familien zuordnen.
-static bool gpu_setup(VkDevice dev, PFN_vkGetDeviceProcAddr gdpa, uint32_t family) {
+enum { GQ = 1024 };   // v49: Timestamp-Paare (eines je Spiel-Command-Buffer mit Entpack-Command-Buffer)
+static bool gpu_setup(VkDevice dev, PFN_vkGetDeviceProcAddr gdpa, uint32_t family, double ts_ns) {
 #define GP(f, n) D.f = (decltype(D.f))gdpa(dev, n)
     GP(alloc_cbs, "vkAllocateCommandBuffers"); GP(free_cbs, "vkFreeCommandBuffers"); GP(begin_cb, "vkBeginCommandBuffer"); GP(end_cb, "vkEndCommandBuffer");
     GP(bind_pipe, "vkCmdBindPipeline"); GP(push_ds, "vkCmdPushDescriptorSetKHR"); GP(push_c, "vkCmdPushConstants"); GP(dispatch, "vkCmdDispatch");
     GP(pbarrier, "vkCmdPipelineBarrier");
+    GP(queue_submit, "vkQueueSubmit"); GP(create_fence, "vkCreateFence"); GP(destroy_fence, "vkDestroyFence"); GP(reset_fences, "vkResetFences");
+    GP(fence_status, "vkGetFenceStatus"); GP(reset_qp, "vkCmdResetQueryPool"); GP(write_ts, "vkCmdWriteTimestamp"); GP(get_qp, "vkGetQueryPoolResults");
 #undef GP
-    if (!D.push_ds) return false;
+    if (!D.push_ds || !D.queue_submit || !D.create_fence || !D.fence_status) return false;
+    if (ts_ns > 0 && D.reset_qp && D.write_ts && D.get_qp) {
+        auto create_qp = (PFN_vkCreateQueryPool)gdpa(dev, "vkCreateQueryPool");
+        VkQueryPoolCreateInfo qi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, nullptr, 0, VK_QUERY_TYPE_TIMESTAMP, 2 * GQ};
+        if (create_qp && !create_qp(dev, &qi, nullptr, &D.qp)) D.ts_ns = ts_ns; else D.qp = VK_NULL_HANDLE;
+    }
     auto create_sm = (PFN_vkCreateShaderModule)gdpa(dev, "vkCreateShaderModule");
     auto destroy_sm = (PFN_vkDestroyShaderModule)gdpa(dev, "vkDestroyShaderModule");
     auto create_dsl = (PFN_vkCreateDescriptorSetLayout)gdpa(dev, "vkCreateDescriptorSetLayout");
@@ -455,15 +478,25 @@ static VKAPI_ATTR VkResult VKAPI_CALL my_create_device(VkPhysicalDevice pd, cons
     if (const char *e = getenv("PVRPLACED_BC_THREADS")) bc_threads = std::clamp(atoi(e), 0, 7);
     {
         const char *e = getenv("PVRPLACED_BC_GPU");
-        const int want = e ? atoi(e) : PVRPLACED_BC_GPU_DEFAULT;   // 0 = aus (wie v47), 1 = GPU, 2 = CPU mit GPU-Pfad bereit fuer den Live-Schalter
+        const int want = e ? atoi(e) : PVRPLACED_BC_GPU_DEFAULT;   // 0 = aus/CPU, 1 = GPU, 2 = CPU mit GPU-Pfad bereit, 3 = Auto
         bool push = false;
         for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) push |= !strcmp(ci->ppEnabledExtensionNames[i], VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
-        gpu_ok = (want > 0 || PVRPLACED_BC_GPU_DEFAULT > 0) && push && ci->queueCreateInfoCount && gpu_setup(*dev, gdpa, ci->pQueueCreateInfos[0].queueFamilyIndex);
+        double ts_ns = 0;   // v49: Timestamps der Queue-Familie (GPU-Zeit des Entpackens)
+        if (ci->queueCreateInfoCount) {
+            const uint32_t fam = ci->pQueueCreateInfos[0].queueFamilyIndex;
+            auto qfp = (PFN_vkGetPhysicalDeviceQueueFamilyProperties)real_dev->GetInstanceProcAddr(g_inst, "vkGetPhysicalDeviceQueueFamilyProperties");
+            auto gpp = (PFN_vkGetPhysicalDeviceProperties)real_dev->GetInstanceProcAddr(g_inst, "vkGetPhysicalDeviceProperties");
+            uint32_t nq = 0; VkQueueFamilyProperties qp[16];
+            if (qfp && gpp) { qfp(pd, &nq, nullptr); nq = std::min(nq, 16u); qfp(pd, &nq, qp); VkPhysicalDeviceProperties pp; gpp(pd, &pp);
+                              if (fam < nq && qp[fam].timestampValidBits) ts_ns = pp.limits.timestampPeriod; }
+        }
+        gpu_ok = (want > 0 || PVRPLACED_BC_GPU_DEFAULT > 0) && push && ci->queueCreateInfoCount && gpu_setup(*dev, gdpa, ci->pQueueCreateInfos[0].queueFamilyIndex, ts_ns);
         if ((want > 0 || PVRPLACED_BC_GPU_DEFAULT > 0) && !gpu_ok)
             LOG("v48: PVRPLACED_BC_GPU nicht moeglich (%s), BC6H/BC7 weiter auf der CPU", push ? "Pipeline/Pool fehlgeschlagen" : "App aktiviert VK_KHR_push_descriptor nicht");
         if (gpu_ok) {
-            bc_gpu.store(want == 1);
-            LOG("v48: BC6H/BC7 starten auf der %s; live umschalten mit PVRPLACED_BC_GPU (Schnellmenue) oder Download/pvrplaced-bcgpu.txt (1 = GPU, 0 = CPU)%s", want == 1 ? "GPU" : "CPU",
+            bc_mode.store(want == 1 ? BCM_GPU : want == 3 ? BCM_AUTO : BCM_CPU);
+            LOG("v49: BC6H/BC7 starten mit %s; live umschalten mit PVRPLACED_BC_GPU (Schnellmenue) oder Download/pvrplaced-bcgpu.txt (0 = CPU, 1 = GPU, 3 = Auto); GPU-Zeit %s%s",
+                want == 1 ? "GPU" : want == 3 ? "Auto" : "CPU", D.qp ? "gemessen" : "NICHT messbar (keine Timestamps), Auto schaetzt",
                 bc_debug ? "; PVRPLACED_BC_DEBUG gilt nur auf der CPU" : "");
             bc_live_start();
         }
@@ -581,12 +614,16 @@ static std::unordered_map<VkBuffer, std::pair<VkDeviceMemory, VkDeviceSize>> buf
 struct Chunk { VkBuffer buf; VkDeviceMemory mem; uint8_t *ptr; VkDeviceSize size; };
 // v48 (bc_gpu): obuf/ooff = RGBA-Ziel (dst) als Puffer, bbuf/boff/bptr = eng gepackte BC-Bloecke fuer den Shader
 struct Decode { VkBuffer src; VkBufferImageCopy r; VkFormat fmt; uint8_t *dst; VkDeviceSize row, layer;
-                VkBuffer obuf = VK_NULL_HANDLE, bbuf = VK_NULL_HANDLE; VkDeviceSize ooff = 0, boff = 0; uint8_t *bptr = nullptr; };
+                VkBuffer obuf = VK_NULL_HANDLE, bbuf = VK_NULL_HANDLE; VkDeviceSize ooff = 0, boff = 0; uint8_t *bptr = nullptr;
+                bool gpu = false; };   // v49: diese Region entpackt die GPU (festgelegt beim ersten Submit nach der Aufzeichnung)
 // Zwischenpuffer gehoeren dem Command-Buffer und werden bei jedem Neuaufzeichnen wiederverwendet.
 // v47: kick 0 = entpackt beim Submit (wie v46), 1 = entpackt gerade im Hintergrund (pv_bc_kick), 2 = schon entpackt
 // v48: gcb = eigener Entpack-Command-Buffer (bc_gpu), grec = seit dem letzten vkBeginCommandBuffer des Spiels aufgezeichnet
 struct Cb { std::vector<Chunk> chunks; size_t cur = 0; VkDeviceSize off = 0; std::vector<Decode> todo; int kick = 0;
-            VkCommandBuffer gcb = VK_NULL_HANDLE; bool grec = false; };
+            VkCommandBuffer gcb = VK_NULL_HANDLE; bool grec = false;
+            bool gany = false;   // v49: gcb ist aufgezeichnet und hat Regionen (sonst entpackt alles die CPU)
+            int qi = -1;         // v49: Timestamp-Paar 2*qi, 2*qi+1 in D.qp (-1: keins)
+            uint64_t gbytes = 0; };   // v49: RGBA-Bytes, die gcb entpackt
 static std::unordered_map<VkCommandBuffer, Cb> cbs;
 static std::atomic<uint32_t> n_bc_imgs{0}, n_cbs{0}, n_bc_cbs{0};
 static std::atomic<uint64_t> bc_regions{0}, bc_bytes{0}, bc_missing{0};
@@ -759,7 +796,7 @@ static std::atomic<uint64_t> kick_n{0}, kick_bytes{0}, kick_waits{0}, kick_wait_
 static int kick_busy_locked(VkCommandBuffer cb) { auto it = cbs.find(cb); return it != cbs.end() && it->second.kick == 1; }
 static VKAPI_ATTR int VKAPI_CALL pv_bc_busy(VkCommandBuffer cb) { std::lock_guard<std::mutex> l(mu); return kick_busy_locked(cb); }
 static VKAPI_ATTR int VKAPI_CALL pv_bc_kick(VkCommandBuffer cb, int little) {
-    if (bc_gpu.load(std::memory_order_relaxed)) return 0;   // v48: die GPU entpackt beim Submit, im Hintergrund ist nichts zu tun
+    { const int m = bc_mode.load(std::memory_order_relaxed); if (m == BCM_GPU || (m == BCM_AUTO && !au_help.load(std::memory_order_relaxed))) return 0; }   // v48: die GPU entpackt beim Submit, im Hintergrund ist nichts zu tun
     std::vector<Decode> work;
     {
         std::lock_guard<std::mutex> l(mu);
@@ -1511,14 +1548,67 @@ static VKAPI_ATTR VkResult VKAPI_CALL my_release(VkQueue q, uint32_t n, const Vk
     return R.release(q, n, w, img, fd);
 }
 
-// ---- v48: Entpacken auf der GPU (PVRPLACED_BC_GPU) ----
+// ---- v48/v49: Entpacken auf der GPU (PVRPLACED_BC_GPU) und Auto-Aufteilung ----
+// Die Regionen, die die GPU bekommt, entpackt ein eigener Command-Buffer je Spiel-Command-Buffer (gcb). Alle gcb einer Abgabe gehen als EIGENE Abgabe mit
+// Fence an die Queue, bevor die CPU ihren Teil entpackt: so arbeiten GPU und CPU-Pool gleichzeitig, und die Abgabe des Spiels folgt danach (die Barriere im gcb
+// gilt in Abgabereihenfolge auch fuer sie). Gemessen wird im Betrieb (gpu_poll): GPU-Zeit je Byte aus den Timestamps im gcb, der Rueckstau der GPU
+// (Abgabe bis Fence minus GPU-Zeit: so lange stand unsere Arbeit hinter der des Spiels an) und die Wanduhr des CPU-Pools je Byte (my_submit).
 static std::atomic<uint64_t> gpu_regions{0}, gpu_bytes{0};
+static std::mutex gmu;   // Schaetzwerte und offene Abgaben (nie zusammen mit mu halten: erst mu, dann gmu)
+static double est_cpu = 1.0, est_gpu = 1.0, gpu_lag_ms = 0;   // ns je RGBA-Byte (Start: CPU-Pool DKB 15.12. ~1 GB/s; GPU vorsichtig gleich), Rueckstau ms
+static uint64_t gpu_sample_ns;   // letzte GPU-Messung (Auto probiert die GPU wieder, wenn sie lange nichts bekam)
+static std::atomic<uint64_t> au_cpu_b{0}, au_cpu_ns{0}, au_gpu_b{0}, au_gpu_ns{0}, au_lag_ns{0}, au_lag_n{0};   // fuer die 5-s-Zeile (bc_live)
+struct GPend { VkFence fence; uint64_t t_sub; std::vector<std::pair<int, uint64_t>> q; };   // Timestamp-Paar, Bytes
+static std::vector<GPend> gpend;
+static std::vector<VkFence> gfree;   // signalisierte, wiederverwendbare Fences
+static std::vector<int> qfree;       // freie Timestamp-Paare
+static std::condition_variable gcv;
+static uint64_t now_ns();
+static void ema(double &v, double x, double a) { v += a * (x - v); }
+
+// Offene Abgaben abholen: GPU-Zeit je Byte und Rueckstau lernen (eigener Thread, 0,5 ms Takt solange etwas offen ist)
+static void gpu_poll_start() {
+    std::thread([] {
+        pthread_setname_np(pthread_self(), "pvr-bcgpu");
+        std::unique_lock<std::mutex> l(gmu);
+        for (;;) {
+            gcv.wait(l, [] { return !gpend.empty(); });
+            l.unlock();
+            usleep(500);
+            l.lock();
+            for (size_t i = 0; i < gpend.size();) {
+                GPend &p = gpend[i];
+                if (D.fence_status(D.dev, p.fence) != VK_SUCCESS) { i++; continue; }
+                const uint64_t done = now_ns();
+                uint64_t exec = 0, bytes = 0;
+                if (D.qp)
+                    for (auto &[qi, b] : p.q) {
+                        uint64_t t[2] = {0, 0};
+                        if (qi >= 0 && D.get_qp(D.dev, D.qp, 2 * qi, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t[1] > t[0]) {
+                            exec += uint64_t((t[1] - t[0]) * D.ts_ns); bytes += b;
+                        }
+                    }
+                const uint64_t span = done - p.t_sub;
+                if (bytes >= (256u << 10) && exec > 0 && exec <= span) {   // kleine Abgaben messen vor allem den festen Aufwand
+                    ema(est_gpu, double(exec) / bytes, 0.25);
+                    gpu_sample_ns = done;
+                }
+                const uint64_t lag = exec <= span ? span - exec : 0;
+                ema(gpu_lag_ms, lag / 1e6, 0.2);
+                au_gpu_ns += exec; au_lag_ns += lag; au_lag_n++;
+                gfree.push_back(p.fence);
+                gpend[i] = std::move(gpend.back()); gpend.pop_back();
+            }
+        }
+    }).detach();
+}
+
 // Bloecke der Quelle eng gepackt in den Zwischenpuffer; gelesen wird wie beim CPU-Pfad erst beim Submit
 static uint64_t gpu_fill(const std::vector<Decode> &todo) {
     uint64_t bytes = 0;
     for (auto &d : todo) {
         BcJob j;
-        if (!d.bbuf || !decode_job(d, &j)) continue;
+        if (!d.gpu || !d.bbuf || !decode_job(d, &j)) continue;
         for (uint32_t L = 0; L < j.layers; L++)
             for (uint32_t y = 0; y < j.hb; y++)
                 memcpy(d.bptr + (size_t(L) * j.hb + y) * j.wb * 16, j.src + (size_t(L) * j.sbh + y) * j.sbw * 16, size_t(j.wb) * 16);
@@ -1532,17 +1622,25 @@ static VkDescriptorBufferInfo gpu_range(VkBuffer b, VkDeviceSize off, VkDeviceSi
     *rel = uint32_t((off - base) / unit);
     return {b, base, off - base + n};
 }
-// Entpack-Command-Buffer des Spiel-Command-Buffers c aufzeichnen (unter mu: der Pool gehoert allen)
+static uint64_t region_bytes(const Decode &d) { return d.layer * d.r.imageSubresource.layerCount * d.r.imageExtent.depth; }
+// Entpack-Command-Buffer des Spiel-Command-Buffers c aufzeichnen, nur die Regionen mit d.gpu (unter mu: der Pool gehoert allen)
 static bool gpu_record(Cb &c) {
     if (!c.gcb) {
         VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, D.pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
         if (D.alloc_cbs(D.dev, &ai, &c.gcb)) { c.gcb = VK_NULL_HANDLE; return false; }
+        if (D.qp && c.qi < 0) {
+            std::lock_guard<std::mutex> g(gmu);
+            static int qnext;
+            if (!qfree.empty()) { c.qi = qfree.back(); qfree.pop_back(); } else if (qnext < GQ) c.qi = qnext++;
+        }
     }
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     if (D.begin_cb(c.gcb, &bi)) return false;
+    if (c.qi >= 0) { D.reset_qp(c.gcb, D.qp, 2 * c.qi, 2); D.write_ts(c.gcb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, D.qp, 2 * c.qi); }
     int cur = -1;
+    c.gbytes = 0;
     for (auto &d : c.todo) {
-        if (!d.bbuf) continue;
+        if (!d.gpu || !d.bbuf) continue;
         const int p = is_bc7(d.fmt);
         if (p != cur) { D.bind_pipe(c.gcb, VK_PIPELINE_BIND_POINT_COMPUTE, D.pipe[p]); cur = p; }
         const uint32_t wb = (d.r.imageExtent.width + 3) / 4, hb = (d.r.imageExtent.height + 3) / 4;
@@ -1559,93 +1657,146 @@ static bool gpu_record(Cb &c) {
             D.push_c(c.gcb, D.lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
             D.dispatch(c.gcb, (wb + 7) / 8, (hb + 7) / 8, 1);
         }
+        c.gbytes += d.layer * layers;
     }
-    // Shader-Schreiben vor den Kopien des Spiel-Command-Buffers (folgt in derselben Abgabe)
+    // Shader-Schreiben vor den Kopien des Spiel-Command-Buffers (folgt in Abgabereihenfolge)
     VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
     D.pbarrier(c.gcb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    if (c.qi >= 0) D.write_ts(c.gcb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, D.qp, 2 * c.qi + 1);
     if (D.end_cb(c.gcb)) return false;
-    c.grec = true;
     return true;
 }
-// Bloecke kopieren, Entpack-Command-Buffer vor die Spiel-Command-Buffer stellen. false = nichts zu tun, s unveraendert abgeben.
-static bool gpu_submit(uint32_t n, const VkSubmitInfo *s, std::vector<VkSubmitInfo> &out, std::vector<std::vector<VkCommandBuffer>> &lists) {
+// v49 Auto: GPU zuerst (entpackt ~4x schneller als der CPU-Pool und haelt den Abgabe-Thread des Spiels nicht auf). Die CPU hilft nur als Notventil
+// (au_help, bc_live setzt es einmal pro Sekunde): GPU hat Rueckstau > 8 ms je Abgabe UND der Prozess nutzt weniger als die Haelfte der Kerne.
+// Dann wird so verteilt, dass beide etwa gleichzeitig fertig sind, GPU-Zeit doppelt gewichtet (sie fehlt dann dem Bild).
+static void gpu_assign(std::vector<Decode *> &items, int mode) {
+    if (mode == BCM_GPU || !au_help.load(std::memory_order_relaxed)) { for (Decode *d : items) d->gpu = d->bbuf != VK_NULL_HANDLE; return; }
+    double cpu, gpu; { std::lock_guard<std::mutex> g(gmu); cpu = est_cpu; gpu = est_gpu * 2; }
+    std::sort(items.begin(), items.end(), [](Decode *a, Decode *b) { return region_bytes(*a) > region_bytes(*b); });
+    double lc = 0, lg = 0;
+    for (Decode *d : items) {
+        const uint64_t b = region_bytes(*d);
+        const double cc = b * cpu, gc = b * gpu;
+        d->gpu = d->bbuf && lg + gc < lc + cc;
+        if (d->gpu) lg += gc; else lc += cc;
+    }
+}
+// Bloecke kopieren, Entpack-Command-Buffer aufzeichnen und als eigene Abgabe an q geben. Regionen fuer die CPU kommen nach cpu_work.
+static void gpu_submit(VkQueue q, uint32_t n, const VkSubmitInfo *s, int mode, std::vector<Decode> &cpu_work) {
     std::vector<VkCommandBuffer> work;
-    bool kicked = false;
     {
         std::unique_lock<std::mutex> l(mu);
+        bool kicked = false;
+        std::vector<Decode *> fresh;
         for (uint32_t i = 0; i < n; i++)
             for (uint32_t j = 0; j < s[i].commandBufferCount; j++) {
                 auto it = cbs.find(s[i].pCommandBuffers[j]);
                 if (it == cbs.end() || it->second.todo.empty()) continue;
-                if (it->second.kick) { kicked = true; continue; }   // vor dem Umschalten auf der CPU im Hintergrund angestossen: das entpackt die CPU fertig
+                if (it->second.kick) { kicked = true; continue; }   // im Hintergrund auf der CPU angestossen: das entpackt die CPU fertig
                 work.push_back(it->first);
+                if (!it->second.grec) for (auto &d : it->second.todo) fresh.push_back(&d);
             }
         if (kicked) kick_wait(l, n, s);
+        if (!fresh.empty()) gpu_assign(fresh, mode);
     }
-    if (work.empty()) return false;
-    uint64_t bytes = 0, regions = 0;
+    if (work.empty()) return;
+    std::vector<Decode> todo;
+    std::vector<VkCommandBuffer> sub;
+    std::vector<std::pair<int, uint64_t>> qs;
+    uint64_t gb = 0, regions = 0;
     for (VkCommandBuffer cb : work) {
-        std::vector<Decode> todo;
         { std::lock_guard<std::mutex> l(mu); todo = cbs[cb].todo; }
-        bytes += gpu_fill(todo);   // (decode_job nimmt mu selbst)
-        regions += todo.size();
+        gb += gpu_fill(todo);   // (decode_job nimmt mu selbst)
+        for (auto &d : todo) if (!d.gpu || !d.bbuf) cpu_work.push_back(d); else regions++;
     }
-    std::unordered_map<VkCommandBuffer, VkCommandBuffer> pre;
     {
         std::lock_guard<std::mutex> l(mu);
         for (VkCommandBuffer cb : work) {
             Cb &c = cbs[cb];
-            if (c.grec || gpu_record(c)) pre[cb] = c.gcb;
-            else { static int lg; if (lg++ < 8) LOG("v48: Entpack-Command-Buffer nicht aufgezeichnet, Textur bleibt leer"); }
+            if (!c.grec) {
+                bool any = false;
+                for (auto &d : c.todo) any |= d.gpu && d.bbuf;
+                c.gany = any && gpu_record(c);
+                if (any && !c.gany) {
+                    static int lg; if (lg++ < 8) LOG("v49: Entpack-Command-Buffer nicht aufgezeichnet, diese Regionen entpackt die CPU");
+                    for (auto &d : c.todo) if (d.gpu) { d.gpu = false; cpu_work.push_back(d); }
+                }
+                c.grec = true;
+            }
+            if (c.gany) { sub.push_back(c.gcb); qs.push_back({c.qi, c.gbytes}); }
         }
     }
-    out.assign(s, s + n);
-    lists.resize(n);
-    for (uint32_t i = 0; i < n; i++) {
-        for (uint32_t j = 0; j < s[i].commandBufferCount; j++) {
-            auto it = pre.find(s[i].pCommandBuffers[j]);
-            if (it != pre.end()) lists[i].push_back(it->second);
-            lists[i].push_back(s[i].pCommandBuffers[j]);
+    if (!sub.empty()) {
+        VkFence fence = VK_NULL_HANDLE;
+        {
+            std::lock_guard<std::mutex> g(gmu);
+            if (!gfree.empty()) { fence = gfree.back(); gfree.pop_back(); D.reset_fences(D.dev, 1, &fence); }
+            else if (gpend.size() < 64) { VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; if (D.create_fence(D.dev, &fi, nullptr, &fence)) fence = VK_NULL_HANDLE; }
         }
-        out[i].commandBufferCount = lists[i].size();
-        out[i].pCommandBuffers = lists[i].data();
+        VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, 0, nullptr, nullptr, uint32_t(sub.size()), sub.data()};
+        const uint64_t t = now_ns();
+        if (D.queue_submit(q, 1, &si, fence)) { static int lg; if (lg++ < 8) LOG("v49: Abgabe der Entpack-Command-Buffer fehlgeschlagen"); if (fence) { std::lock_guard<std::mutex> g(gmu); gfree.push_back(fence); } fence = VK_NULL_HANDLE; }
+        if (fence) { std::lock_guard<std::mutex> g(gmu); gpend.push_back({fence, t, std::move(qs)}); gcv.notify_one(); }
     }
-    uint64_t tot = gpu_bytes.fetch_add(bytes, std::memory_order_relaxed) + bytes;
+    au_gpu_b += gb;
+    uint64_t tot = gpu_bytes.fetch_add(gb, std::memory_order_relaxed) + gb;
     uint64_t before = gpu_regions.fetch_add(regions, std::memory_order_relaxed), after = before + regions;
-    if (before < 4 || before / 256 != after / 256)
+    if (regions && (before < 4 || before / 256 != after / 256))
         LOG("v48: BC6H/BC7 auf der GPU entpackt: %llu Uploads, %.1f MiB RGBA", (unsigned long long)after, tot / 1048576.0);
-    return true;
 }
 
-// v48 Live-Schalter: liest einmal pro Sekunde PVRPLACED_BC_GPU (setzt der Host per setenv, wenn das Schnellmenue "env ..." schickt)
-// und Download/pvrplaced-bcgpu.txt ("1" = GPU, "0" = CPU, fehlt = bleibt); die zuletzt geaenderte Quelle gilt.
+// v48/v49 Live-Schalter: liest einmal pro Sekunde PVRPLACED_BC_GPU (setzt der Host per setenv, wenn das Schnellmenue "env ..." schickt)
+// und Download/pvrplaced-bcgpu.txt ("0" = CPU, "1" = GPU, "3" = Auto, fehlt = bleibt); die zuletzt geaenderte Quelle gilt.
 // shortcut: getenv neben dem setenv des Hosts ist nicht streng threadsicher; einmal pro Sekunde, Host liest seine Schalter genauso.
 // Beim Umschalten eine Logzeile mit der abgelaufenen Phase: Uploads, MiB RGBA, Zeit im Submit (CPU: Entpacken, GPU: Blockkopie + Aufzeichnen).
+// Alle 5 s mit Arbeit eine Zeile, wer was entpackt hat und was Auto gerade schaetzt.
 // CPU-Hintergrund-Entpacken (DM_VK_ASYNC_BC) laeuft ausserhalb des Submits und zaehlt dort nicht mit.
 static std::atomic<uint64_t> phase_ns{0}, phase_subs{0};
+static const char *mode_name(int m) { return m == BCM_GPU ? "GPU" : m == BCM_AUTO ? "Auto" : "CPU"; }
+static int mode_char(int c) { return c == '0' || c == '2' ? BCM_CPU : c == '1' ? BCM_GPU : c == '3' ? BCM_AUTO : -1; }
 static void bc_live_start() {
+    gpu_poll_start();
     std::thread([] {
         pthread_setname_np(pthread_self(), "pvr-bclive");
-        int last_file = -1, last_env = -1;
+        int last_file = -1, last_env = -1, sec = 0;
+        const long tck = sysconf(_SC_CLK_TCK), ncpu = sysconf(_SC_NPROCESSORS_CONF);
+        unsigned long long pticks = 0; uint64_t pt = now_ns(); double cpu_frac = 0;
         bool first = true;
         uint64_t t0 = now_ns(), r0 = bc_regions.load() + gpu_regions.load(), b0 = bc_bytes.load() + gpu_bytes.load();
         for (;;) {
             int fv = -1;
-            if (FILE *f = fopen("/storage/emulated/0/Download/pvrplaced-bcgpu.txt", "r")) { int c = fgetc(f); fclose(f); if (c == '0' || c == '1') fv = c - '0'; }
+            if (FILE *f = fopen("/storage/emulated/0/Download/pvrplaced-bcgpu.txt", "r")) { fv = mode_char(fgetc(f)); fclose(f); }
             const char *e = getenv("PVRPLACED_BC_GPU");
-            const int ev = e && *e ? (*e == '1') : -1;
+            const int ev = e && *e ? mode_char(*e) : -1;
             int v = -1;   // neuer Wunsch: nur eine Quelle, die sich geaendert hat (beim Start nur die Datei)
             if (!first && ev >= 0 && ev != last_env) v = ev;
             if (fv >= 0 && (first || fv != last_file)) v = fv;
             last_env = ev; last_file = fv; first = false;
-            const bool was = bc_gpu.load();
-            if (v >= 0 && (v == 1) != was) {
+            const int was = bc_mode.load();
+            if (v >= 0 && v != was) {
                 const uint64_t t = now_ns(), r = bc_regions.load() + gpu_regions.load(), b = bc_bytes.load() + gpu_bytes.load();
                 LOG("v48 Phase %s zu Ende: %.1f s, %llu Uploads, %.1f MiB RGBA, %.1f ms im Submit (%llu Submits mit BC); jetzt %s",
-                    was ? "GPU" : "CPU", (t - t0) / 1e9, (unsigned long long)(r - r0), (b - b0) / 1048576.0, phase_ns.exchange(0) / 1e6,
-                    (unsigned long long)phase_subs.exchange(0), v ? "GPU" : "CPU");
+                    mode_name(was), (t - t0) / 1e9, (unsigned long long)(r - r0), (b - b0) / 1048576.0, phase_ns.exchange(0) / 1e6,
+                    (unsigned long long)phase_subs.exchange(0), mode_name(v));
                 t0 = t; r0 = r; b0 = b;
-                bc_gpu.store(v == 1);
+                bc_mode.store(v);
+            }
+            if (FILE *f = fopen("/proc/self/stat", "r")) {   // v49: Prozess-CPU-Anteil (utime+stime) an allen Kernen
+                char buf[1024]; size_t k = fread(buf, 1, sizeof buf - 1, f); fclose(f); buf[k] = 0;
+                unsigned long long ut = 0, st = 0;
+                if (const char *r = strrchr(buf, ')')) sscanf(r + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu", &ut, &st);
+                const uint64_t t = now_ns();
+                if (pticks && tck > 0 && ncpu > 0) cpu_frac = double(ut + st - pticks) / tck / ((t - pt) / 1e9) / ncpu;
+                pticks = ut + st; pt = t;
+            }
+            { double lag; { std::lock_guard<std::mutex> l(gmu); lag = gpu_lag_ms; }
+              au_help.store(lag > 8.0 && cpu_frac < 0.5); }
+            if (++sec % 5 == 0 && (au_cpu_b.load() || au_gpu_b.load())) {
+                double c, g, lag; { std::lock_guard<std::mutex> l(gmu); c = est_cpu; g = est_gpu; lag = gpu_lag_ms; }
+                const uint64_t ln = au_lag_n.exchange(0);
+                LOG("v49 %s 5 s: CPU %.1f MiB in %.1f ms (Pool, Wanduhr), GPU %.1f MiB in %.1f ms GPU-Zeit, GPU-Rueckstau %.1f ms je Abgabe; Schaetzung CPU %.2f / GPU %.2f ns je Byte, Rueckstau %.1f ms; Prozess-CPU %.0f %%, CPU hilft %s",
+                    mode_name(bc_mode.load()), au_cpu_b.exchange(0) / 1048576.0, au_cpu_ns.exchange(0) / 1e6, au_gpu_b.exchange(0) / 1048576.0, au_gpu_ns.exchange(0) / 1e6,
+                    ln ? au_lag_ns.exchange(0) / 1e6 / ln : 0.0, c, g, lag, cpu_frac * 100, au_help.load() ? "ja" : "nein");
             }
             sleep(1);
         }
@@ -1657,12 +1808,10 @@ static VKAPI_ATTR VkResult VKAPI_CALL my_submit(VkQueue q, uint32_t n, const VkS
     const uint32_t nbc = n_bc_cbs.load(std::memory_order_acquire);
     if (lean && nbc == 0) return R.submit(q, n, s, f);
     std::vector<Decode> work;
-    std::vector<VkSubmitInfo> gsub;                    // v48: Abgabe mit vorangestellten Entpack-Command-Buffern
-    std::vector<std::vector<VkCommandBuffer>> glists;
     const uint64_t pt0 = gpu_ok && nbc > 0 ? now_ns() : 0;   // v48: Zeit im Submit je Phase (CPU/GPU), siehe bc_live
-    const bool on_gpu = gpu_ok && bc_gpu.load(std::memory_order_relaxed);
-    if (on_gpu && nbc > 0) {
-        if (gpu_submit(n, s, gsub, glists)) s = gsub.data();
+    const int mode = gpu_ok ? bc_mode.load(std::memory_order_relaxed) : BCM_CPU;
+    if (mode != BCM_CPU && nbc > 0) {
+        gpu_submit(q, n, s, mode, work);   // v49: GPU-Teil schon an der Queue, die CPU entpackt work gleichzeitig
     } else if (nbc > 0) {
         std::unique_lock<std::mutex> l(mu);
         bool kicked = false;
@@ -1684,7 +1833,13 @@ static VKAPI_ATTR VkResult VKAPI_CALL my_submit(VkQueue q, uint32_t n, const VkS
             if (decode_job(d, &j)) jobs.push_back(j);
             bytes += d.layer * d.r.imageSubresource.layerCount;
         }
+        const uint64_t dt0 = gpu_ok ? now_ns() : 0;
         bc_pool.decode(jobs, bc_threads);
+        if (dt0) {   // v49: Wanduhr des Pools je Byte (fuer Auto und die 5-s-Zeile)
+            const uint64_t dt = now_ns() - dt0;
+            au_cpu_b += bytes; au_cpu_ns += dt;
+            if (bytes >= (256u << 10)) { std::lock_guard<std::mutex> g(gmu); ema(est_cpu, double(dt) / bytes, 0.25); }
+        }
         uint64_t tot_bytes = bc_bytes.fetch_add(bytes, std::memory_order_relaxed) + bytes;
         uint64_t before = bc_regions.fetch_add(work.size(), std::memory_order_relaxed);
         uint64_t after = before + work.size();
@@ -1738,6 +1893,7 @@ static VKAPI_ATTR void VKAPI_CALL my_free_cbs(VkDevice d, VkCommandPool pool, ui
             if (!it->second.todo.empty()) n_bc_cbs.fetch_sub(1, std::memory_order_release);
             for (auto &k : it->second.chunks) { D.destroy_buffer(d, k.buf, nullptr); D.free(d, k.mem, nullptr); bc_stage_bytes.fetch_sub(k.size, std::memory_order_relaxed); }
             if (it->second.gcb) D.free_cbs(d, D.pool, 1, &it->second.gcb);   // v48
+            if (it->second.qi >= 0) { std::lock_guard<std::mutex> g(gmu); qfree.push_back(it->second.qi); }   // v49
             cbs.erase(it);
             n_cbs.fetch_sub(1, std::memory_order_release);
         }

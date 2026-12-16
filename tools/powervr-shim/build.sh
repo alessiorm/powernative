@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds libvulkan_pvrplaced.so and the driver zip for Settings > GPU driver > Install > Pick a zip.
 # Needs the Android NDK (tested: 28.2). Run from this folder: NDK=/path/to/ndk sh build.sh
-# GPU BC test build (starts on the CPU; Download/pvrplaced-bcgpu.txt "1"/"0" switches BC6H/BC7 decoding to the GPU and back live): NDK=... GPUBC=1 sh build.sh -> powervr-shim-gpubc.zip
+# GPU BC test build (starts in Auto: BC6H/BC7 split between CPU and GPU by measured cost; PVRPLACED_BC_GPU or Download/pvrplaced-bcgpu.txt 0/1/3 switch live): NDK=... GPUBC=1 sh build.sh -> powervr-shim-gpubc.zip
 # SPV=1 regenerates bcdec_buf_spv.h from bcdec_buf.comp with the NDK's glslc.
 set -e
 T=$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin)
@@ -15,7 +15,7 @@ if [ "$SPV" = 1 ]; then
   rm -f spv.inc
 fi
 ZIP=powervr-shim.zip; DEF=
-if [ "$GPUBC" = 1 ]; then ZIP=powervr-shim-gpubc.zip; DEF=-DPVRPLACED_BC_GPU_DEFAULT=2; fi
+if [ "$GPUBC" = 1 ]; then ZIP=powervr-shim-gpubc.zip; DEF=-DPVRPLACED_BC_GPU_DEFAULT=3; fi
 VH=../../dm/third_party/vulkan-headers/include   # newer than the NDK's: VK_EXT_map_memory_placed
 "$T/clang++" --target=aarch64-linux-android33 -std=c++20 -O2 -Wall -fPIC -shared -fvisibility=hidden -static-libstdc++ $DEF \
   -Wl,--exclude-libs,ALL -Wl,-soname,libvulkan_pvrplaced.so -s -I "$VH" -include "$VH/vulkan/vulkan_core.h" \

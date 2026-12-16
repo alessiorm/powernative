@@ -13,10 +13,12 @@ Without it nothing draws on PowerVR. It loads the real driver (`vulkan.powervr.s
 Install: build or download `powervr-shim.zip`, then in the app Settings › **GPU driver** › **Install…** › **Pick a zip…**.
 Build: `NDK=/path/to/android-ndk sh build.sh`. Comments in `shim.cpp` are partly German.
 
-Test switch `PVRPLACED_BC_GPU` (0 = off, default; 1 = GPU; 2 = CPU with the GPU path ready; `GPUBC=1 sh build.sh` builds
-`powervr-shim-gpubc.zip` with 2). With 1 or 2, `Download/pvrplaced-bcgpu.txt` holding `1` or `0` switches live, read once a second. It decodes
-BC6H/BC7 on the GPU with `bcdec_buf.comp` into the same staging buffer, in a command buffer of the shim's own placed before
-the game's in the same submit. `SPV=1 sh build.sh` regenerates `bcdec_buf_spv.h`.
+Test switch `PVRPLACED_BC_GPU` (0 = off, default; 1 = GPU; 2 = CPU with the GPU path ready; 3 = Auto; `GPUBC=1 sh build.sh` builds
+`powervr-shim-gpubc.zip` with 3). From 1 up, the quick menu (`PVRPLACED_BC_GPU`) or `Download/pvrplaced-bcgpu.txt` holding `0`, `1` or `3`
+switches live, read once a second. The GPU decodes BC6H/BC7 with `bcdec_buf.comp` into the same staging buffer, in command buffers of the
+shim's own submitted with a fence just before the game's submit. Auto gives everything to the GPU (about 4x faster than the CPU pool on the
+Pixel 10); the CPU only helps while the GPU has a backlog over 8 ms and the process uses under half the cores. Every 5 s a `v49` log line
+reports what each side decoded and how long it took. `SPV=1 sh build.sh` regenerates `bcdec_buf_spv.h`.
 
 Debug switches: `PVRPLACED_BC_DEBUG=1` paints BC7 magenta and BC6H green; log in `Download/pvrplaced-log.txt`.
 A development loader (`PVRPLACED_DEV_LOADER`, off in this build) can load a newer copy from `Download/`; leave it off in
