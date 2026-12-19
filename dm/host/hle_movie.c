@@ -328,17 +328,18 @@ __attribute__((weak)) int vka_swap_rb(void);
 
 // I420 → RGBA (native texture mode): by the colour space and range the picture declares (VP9 colour config; when undeclared BT.709 from 720 lines up, else BT.601), 16-bit fixed point; a smaller picture is padded with black, a larger one cropped
 static int g_rgba_neon = -1;   // DM_MOVIE_RGBA_NEON=0: the scalar loop only (A/B)
-void md_rgba(const vpx_image_t *im, uint8_t *dst, int w, int h) {
+static void md_rgba_band(const vpx_image_t *im, uint8_t *dst, int w, int h, int ya, int yb) {
     if (g_rgba_neon < 0) { const char *e = getenv("DM_MOVIE_RGBA_NEON"); g_rgba_neon = !(e && *e == '0'); }
     int full = im->range == VPX_CR_FULL_RANGE, b709 = im->cs == VPX_CS_BT_709 || (im->cs == VPX_CS_UNKNOWN && h >= 720);
     double ky = full ? 1.0 : 255.0 / 219.0, kc = full ? 1.0 : 255.0 / 224.0;
     double rv = b709 ? 1.5748 : 1.402, gu = b709 ? 0.1873 : 0.3441, gv = b709 ? 0.4681 : 0.7141, bu = b709 ? 1.8556 : 1.772;
     int Y = (int)(ky * 65536), RV = (int)(rv * kc * 65536), GU = (int)(gu * kc * 65536), GV = (int)(gv * kc * 65536), BU = (int)(bu * kc * 65536), y0 = full ? 0 : 16;
     int cw = (int)im->d_w < w ? (int)im->d_w : w, ch = (int)im->d_h < h ? (int)im->d_h : h;
-    if (cw < w || ch < h) for (size_t i = 0; i < (size_t)w * h; i++) ((uint32_t *)dst)[i] = 0xff000000u;
+    if (ya == 0 && (cw < w || ch < h)) for (size_t i = 0; i < (size_t)w * h; i++) ((uint32_t *)dst)[i] = 0xff000000u;   // (the first band, before any other writes: md_rgba runs it first)
     int swap_rb = MD_SWAP_RB();
     #define CL(v) ((v) < 0 ? 0 : (v) > 255 ? 255 : (v))
-    for (int y = 0; y < ch; y++) {
+    if (yb > ch) yb = ch;
+    for (int y = ya; y < yb; y++) {
         const uint8_t *py = im->planes[0] + (size_t)y * im->stride[0], *pu = im->planes[1] + (size_t)(y >> 1) * im->stride[1], *pv = im->planes[2] + (size_t)(y >> 1) * im->stride[2];
         uint32_t *o32 = (uint32_t *)(dst + (size_t)y * w * 4);
         int x = 0;
@@ -406,6 +407,43 @@ void md_rgba(const vpx_image_t *im, uint8_t *dst, int w, int h) {
         }
     }
     #undef CL
+}
+
+// md_rgba: a picture of 1280x720 or more is converted in bands on three worker threads and the caller's (DM_MOVIE_RGBA_THREADS=<1..8>, default 4; 1 = the caller alone).
+// One thread took about 17 ms for a 2560x1440 picture (11 ms at -O3) on the AYN Thor, on the game's own video thread: Mario Tennis Fever's intro, 60 pictures a
+// second, ran at 78 % (85 %) of its speed and its sound cut in and out. Callers are serialized; a band reads only its own rows of Y and their chroma rows
+enum { RG_BANDS = 16, RG_MAXT = 8 };
+static struct { pthread_mutex_t call, mu; pthread_cond_t cv, done; const vpx_image_t *im; uint8_t *dst; int w, h, next, total, pending, started; } g_rg = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER};
+static void rg_band(int b) { int rows = (g_rg.h + RG_BANDS - 1) / RG_BANDS; md_rgba_band(g_rg.im, g_rg.dst, g_rg.w, g_rg.h, b * rows, (b + 1) * rows < g_rg.h ? (b + 1) * rows : g_rg.h); }
+static void *rg_worker(void *arg) {
+    (void)arg; plat_thread_set_name("dm movie rgba");
+    pthread_mutex_lock(&g_rg.mu);
+    for (;;) {
+        while (g_rg.next >= g_rg.total) pthread_cond_wait(&g_rg.cv, &g_rg.mu);
+        int b = g_rg.next++; pthread_mutex_unlock(&g_rg.mu);
+        rg_band(b);
+        pthread_mutex_lock(&g_rg.mu); if (--g_rg.pending == 0) pthread_cond_signal(&g_rg.done);
+    }
+    return NULL;
+}
+void md_rgba(const vpx_image_t *im, uint8_t *dst, int w, int h) {
+    static int nt = -1;
+    if (nt < 0) { const char *e = getenv("DM_MOVIE_RGBA_THREADS"); nt = e && atoi(e) >= 1 && atoi(e) <= RG_MAXT ? atoi(e) : 4; }
+    if (nt <= 1 || (long)w * h < 1280L * 720 || h < RG_BANDS * 2) { md_rgba_band(im, dst, w, h, 0, h); return; }
+    pthread_mutex_lock(&g_rg.call);
+    pthread_mutex_lock(&g_rg.mu);
+    if (!g_rg.started) { g_rg.started = 1; for (int i = 0; i < nt - 1; i++) { pthread_t th; if (!pthread_create(&th, NULL, rg_worker, NULL)) pthread_detach(th); } }
+    g_rg.im = im; g_rg.dst = dst; g_rg.w = w; g_rg.h = h;
+    pthread_mutex_unlock(&g_rg.mu);
+    rg_band(0);   // the first band alone: it also fills the padding of a smaller picture
+    pthread_mutex_lock(&g_rg.mu);
+    g_rg.total = RG_BANDS; g_rg.pending = RG_BANDS - 1; g_rg.next = 1;
+    pthread_cond_broadcast(&g_rg.cv);
+    while (g_rg.next < g_rg.total) { int b = g_rg.next++; pthread_mutex_unlock(&g_rg.mu); rg_band(b); pthread_mutex_lock(&g_rg.mu); g_rg.pending--; }
+    while (g_rg.pending > 0) pthread_cond_wait(&g_rg.done, &g_rg.mu);
+    g_rg.total = g_rg.next = 0;
+    pthread_mutex_unlock(&g_rg.mu);
+    pthread_mutex_unlock(&g_rg.call);
 }
 // decode one packet into output slot slot: 1 = a picture came out, 0 = none (hidden frame or error)
 static int md_vpx(mdec_t *d, const uint8_t *p, int n, int slot) {

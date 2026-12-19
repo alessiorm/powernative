@@ -221,6 +221,7 @@ DM_MOTION_LOG	developer	Diagnostics			text			both
 DM_MOTION_SENS	advanced	Input	Motion sensitivity		toggle			game		Game settings > Motion sensitivity					
 DM_MOVIE_LETTERBOX	developer	Game			text			both							
 DM_MOVIE_RGBA_NEON	developer	Diagnostics			text			both							
+DM_MOVIE_RGBA_THREADS	developer	Performance			text			both							
 DM_MOVIE_SKIP	developer	Diagnostics			text			both							
 DM_MOVIE_TRACE	developer	Diagnostics			text			both							
 DM_MSL_DIR	internal	Diagnostics			text			both						Mac or iOS only	
