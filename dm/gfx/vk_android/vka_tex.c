@@ -2036,6 +2036,41 @@ static void bc_sync_queue_locked(vka_img *src) {
     src->refs++;
     g_bc_sync[g_nbc_sync++] = src;
 }
+// The storage of a texture about to get its first image from it, read ahead (MADV_WILLNEED) before the image is made and the deswizzle reads it: a file-backed pool's page
+// the kernel dropped (DM_MEM_FILEBACK) was read back from flash by the deswizzle's faults one window at a time, behind the game's own loading (Ocarina of Time: 75% of
+// the replay thread's major faults; Asterwake c1069451, aad31c76). Asked in 128 KiB pieces by a thread of its own (vk-ahead), so the replay thread never waits for it.
+// A layered texture is asked layer by layer from its first uploaded level (its skipped levels are in every layer). A hint: more than RA_N waiting are dropped.
+// DM_VK_TEX_WILLNEED=0 (live): not asked
+enum { RA_N = 256 };
+static struct { pthread_mutex_t mu; pthread_cond_t cv; struct { uintptr_t a, e, step; uint32_t n; } q[RA_N]; unsigned at, n; int up; uintptr_t pg; } g_ra = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER};
+static void *ra_main(void *x) {
+    (void)x; pthread_setname_np(pthread_self(), "vk-ahead");
+    enum { PIECE = 128 << 10 };
+    const uintptr_t pg = g_ra.pg;   // (set before the thread is made)
+    for (;;) {
+        pthread_mutex_lock(&g_ra.mu); while (!g_ra.n) pthread_cond_wait(&g_ra.cv, &g_ra.mu);
+        uintptr_t a0 = g_ra.q[g_ra.at].a, e0 = g_ra.q[g_ra.at].e, step = g_ra.q[g_ra.at].step; uint32_t n = g_ra.q[g_ra.at].n; g_ra.at = (g_ra.at + 1) % RA_N; g_ra.n--;
+        pthread_mutex_unlock(&g_ra.mu);
+        for (uint32_t i = 0; i < n; i++) {
+            uintptr_t a = (a0 + i * step) & ~(pg - 1), e = (e0 + i * step + pg - 1) & ~(pg - 1);
+            for (; a < e; a += PIECE) madvise((void *)a, e - a < PIECE ? e - a : PIECE, MADV_WILLNEED);   // (the reads are queued, not waited for)
+        }
+    }
+    return NULL;
+}
+static void src_willneed(const tex_t *t, uint64_t from) {
+    if (!t->mem || from >= t->L.size || (t->pool && pool_sparse(t->pool)) || !VKA_ENV("DM_VK_TEX_WILLNEED", 1)) return;   // (a sparse pool's storage is read through its page table)
+    uint64_t ls = t->L.layer_size, end = t->L.size, step = 0; uint32_t n = 1;
+    if (from && ls && ls < t->L.size) { n = (uint32_t)(t->L.size / ls); end = step = ls; }   // layered, levels skipped: each layer's own
+    pthread_mutex_lock(&g_ra.mu);
+    if (!g_ra.pg) g_ra.pg = (uintptr_t)sysconf(_SC_PAGESIZE);
+    if (!g_ra.up) { pthread_t th; g_ra.up = !pthread_create(&th, NULL, ra_main, NULL); if (g_ra.up) pthread_detach(th); }
+    if (g_ra.up && g_ra.n < RA_N) {
+        unsigned k = (g_ra.at + g_ra.n++) % RA_N;
+        g_ra.q[k].a = (uintptr_t)t->mem + from; g_ra.q[k].e = (uintptr_t)t->mem + end; g_ra.q[k].step = (uintptr_t)step; g_ra.q[k].n = n; pthread_cond_signal(&g_ra.cv);
+    }
+    pthread_mutex_unlock(&g_ra.mu);
+}
 static int first_mode(const tex_t *t, const vka_fmt *f, int cpu) {
     int samples = t->d.samples > 1 ? t->d.samples : 1, vpool = t->pool && pool_sparse(t->pool);
     uint64_t seen; uint8_t *c = samples == 1 && t->mem && !vpool ? gw_content(t->mem, t->L.size, &seen) : NULL;   // the content the mode's "holds data" checks look at
@@ -2607,6 +2642,7 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
             mode = first_mode(t, &f, cw);
             if (budget_defer_locked(t, &f, mode, &bud)) { if (cw) cpuw_take(t->serial, 1); pthread_mutex_unlock(&g_tmu); return NULL; }   // (M37: not made in this frame, its CPU-write mark kept; no entry, so the next use asks again)
             soft = !base && soft_want(t, &f, mode);
+            if (mode == ST_TRACK || mode == ST_FILL) src_willneed(t, nvn_tex_level_offset(&t->d, soft ? soft_levels(d_levels_of(t)) : base));   // (read while the image is made)
             g_zwant = mode == ST_ZERO && !(t->d.flags & NVN_TEXTURE_FLAGS_IMAGE);   // (size: vkz_candidate)
             im = img_create(t, &f, soft ? soft_levels(d_levels_of(t)) : base);
             g_zwant = 0;
@@ -3467,7 +3503,10 @@ static void pfb_hit(int id, uint64_t frame, uint64_t fence) {
     smap_ent *se = map_get(e->t.serial); vka_img *im = se ? se->im : NULL;
     if (im) { if (im->last_frame < frame) im->last_frame = frame; if (im->last_fence < fence) im->last_fence = fence; vka_dc_pfb_hit(im, frame); }
     if (im && !(g_pfb_st[id] & PFB_NULL)) return;   // (its slot names its image)
-    if (!(g_pfb_st[id] & PFB_WANT)) { g_pfb_st[id] |= PFB_WANT; g_pfb_wants++; }
+    if (!(g_pfb_st[id] & PFB_WANT)) {
+        g_pfb_st[id] |= PFB_WANT; g_pfb_wants++;
+        vka_fmt rf; if (!se && vka_fmt_of(e->t.d.format, &rf)) src_willneed(&e->t, nvn_tex_level_offset(&e->t.d, soft_want(&e->t, &rf, ST_TRACK) ? soft_levels(d_levels_of(&e->t)) : 0));   // (the next prepare makes it: its storage read ahead now)
+    }
     dirty(&g_tdirty, &g_ntd, &g_tdcap, &g_tdflag, 1 << 20, id);
 }
 // DM_VK_POOL_EAGER=1 (experimental, live, default 0). A texture read only through the pool reads black from the submission whose shader set its bit until the prepare that
