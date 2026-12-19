@@ -5,6 +5,7 @@
 // primitive restart, blend constants. Pipelines and set layouts live as long as the process; the VkPipelineCache goes to the app's files (DM_TEMP, the game's own temp folder)
 // so the next start builds from it. Layouts follow dmsh_abi_vk.h: set 0 the per-draw records of every stage (push descriptors when they fit), set 1 the pools (vka_tex.c)
 #if defined(__ANDROID__)
+#include <dirent.h>
 #include "vka.h"
 #include "vka_shlib.h"
 #include "vka_memu_abi.h"
@@ -1280,6 +1281,23 @@ static int pw_take(const uint8_t *d, size_t len, uint32_t *skipped, const char *
     }
     return (int)took;
 }
+// The game's lists beside own (in its folder, DM_TEMP): every vk_pipelines*.keys there but own, one per driver met. A game draws the same on every driver, so a driver
+// takes the others' keys too and a scene played on another driver is made ahead instead of first met on the frame path (Ocarina's Zora's River on a driver new to it:
+// 62 pipelines first met, 50 of them known on another driver; Asterwake 44db8023). The compiled pipelines stay the driver's own. The next path into out, 0 at the end
+static int game_list_next(DIR **dd, const char *own, char *out, size_t n) {
+    const char *slash = strrchr(own, '/'), *t = getenv("DM_TEMP");
+    if (!slash || !g_pw_shared[0] || !t || !*t) return 0;   // only the default names in DM_TEMP, the game's own folder
+    int dl = (int)(slash - own);
+    if (!*dd) { char dir[1100]; snprintf(dir, sizeof dir, "%.*s", dl, own); if (!(*dd = opendir(dir))) return 0; }
+    for (struct dirent *de; (de = readdir(*dd)); ) {
+        size_t l = strlen(de->d_name);
+        if (strncmp(de->d_name, "vk_pipelines", 12) || l < 5 || strcmp(de->d_name + l - 5, ".keys")) continue;
+        if (snprintf(out, n, "%.*s/%s", dl, own, de->d_name) >= (int)n || !strcmp(out, own)) continue;
+        return 1;
+    }
+    closedir(*dd); *dd = NULL;
+    return 0;
+}
 // The run's list: this device's own (<cache>.keys, the keys of its earlier runs, in the order they were first made), then the profile's seed list for those it lacks
 // (vka_pwlist.h; DM_VK_PREWARM_SEED=0 leaves it out). On a first start the seed is the whole list: the prewarm threads make the pipelines the game's first scenes need
 // while the game plays its logos and menus, where before every one was made on the frame path at the first 3D frame (Ocarina of Time: 128 pipelines, 79 s)
@@ -1298,6 +1316,18 @@ static void pw_load(void) {
     else if ((own = d ? pw_take(d, (size_t)sz, &skipped, &why) : -1) < 0) { VLOG("prewarm list %s: %s, not used (rewritten as this run makes pipelines)", g_pw_path, d ? why : "unreadable"); g_pw_dirty = 1; }
     if (skipped) { VLOG("prewarm list %s: %u records with impossible values skipped (dropped at the next save)", g_pw_path, skipped); g_pw_dirty = 1; }
     free(d);
+    int others = 0;   // the game's lists of its other drivers (game_list_next; DM_VK_PREWARM_OTHERS=0 leaves them out)
+    if (VKA_ENV("DM_VK_PREWARM_OTHERS", 1)) {
+        DIR *dd = NULL; char p[1200];
+        while (game_list_next(&dd, g_pw_path, p, sizeof p)) {
+            FILE *of = fopen(p, "rb"); if (!of) continue;
+            fseek(of, 0, SEEK_END); long on = ftell(of); fseek(of, 0, SEEK_SET);
+            uint8_t *od = on > 0 ? malloc((size_t)on) : NULL;
+            if (od && fread(od, 1, (size_t)on, of) == (size_t)on) { uint32_t sk = 0; const char *ow = NULL; int tk = pw_take(od, (size_t)on, &sk, &ow); if (tk > 0) others += tk; }
+            free(od); fclose(of);
+        }
+        if (others) g_pw_dirty = 1;
+    }
     if (dm_vk_prewarm_seed_len && VKA_ENV("DM_VK_PREWARM_SEED", 1)) {
         uint32_t sk = 0; const char *sw = NULL;
         seed = pw_take(dm_vk_prewarm_seed, dm_vk_prewarm_seed_len, &sk, &sw);
@@ -1320,7 +1350,7 @@ static void pw_load(void) {
     }
     g_pw_load = malloc(g_pw_len ? g_pw_len : 1); if (g_pw_load) { memcpy(g_pw_load, g_pw_buf, g_pw_len); g_pw_load_len = g_pw_len; g_pw_load_n = g_pw_n; }
     pthread_mutex_unlock(&g_pw_mu);
-    VLOG("prewarm list %s: %u pipeline keys (%d of earlier runs on this device, %u more from the profile's seed lists%s)", g_pw_path, g_pw_load_n, own > 0 ? own : 0, g_pw_seed_n,
+    VLOG("prewarm list %s: %u pipeline keys (%d of earlier runs on this device, %d from the game's lists of other drivers, %u more from the profile's seed lists%s)", g_pw_path, g_pw_load_n, own > 0 ? own : 0, others, g_pw_seed_n,
          !(dm_vk_prewarm_seed_len || dm_vk_prewarm_compute_count) ? ": the profile has none" : !g_pw_seed_n && seed < 0 ? ": none added" : "");
 }
 static int pw_save(void) {   // the saver thread or a forced save: the list when it changed; -1 = not written

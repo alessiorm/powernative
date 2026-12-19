@@ -443,6 +443,19 @@ static int park_add(vka_img *im) {
 }
 static int park_del(vka_img *im) { for (int i = 0; i < g_npark; i++) if (g_park[i].im == im) { g_park[i] = g_park[--g_npark]; return 1; } return 0; }
 static void abc_settle_locked(void);
+// An image a pool slot named, let go: parts on the GPU and those recorded until that slot is written again read it through the slot. It is kept (DM_VK_POOL_SWAP_LATE,
+// live, default 1) ZOMB_FRAMES frames, or until a put-off slot write that names it is done (slot_late_locked, zomb_poll_locked); it is out of the maps and the live list
+// at once. Ocarina of Time re-registers its baked-lighting atlases under the same IDs: without this, black or neon lighting for a frame (Zora's Domain; Asterwake 7e0ee4bb).
+// Caller holds g_tmu; 1 = kept
+enum { ZOMB_FRAMES = 3, LATE_FRAMES = 4 };
+typedef struct { vka_img *im; uint64_t frame; } zomb_t;
+static zomb_t *g_zomb; static int g_nzomb, g_zombcap; static uint64_t g_zomb_n;
+static int zomb_keep_locked(vka_img *im) {
+    if (!im->pool_named || !VKA_ENV("DM_VK_POOL_SWAP_LATE", 1)) return 0;
+    if (g_nzomb == g_zombcap) { int n = g_zombcap ? g_zombcap * 2 : 256; zomb_t *a = realloc(g_zomb, (size_t)n * sizeof *a); if (!a) return 0; g_zomb = a; g_zombcap = n; }
+    g_zomb[g_nzomb++] = (zomb_t){im, vka_frame()}; g_zomb_n++;
+    return 1;
+}
 static void unref_locked(vka_img *im) {
     atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release); tex_epoch_bump();
     if (--im->refs) return;
@@ -459,6 +472,7 @@ static void unref_locked(vka_img *im) {
     for (int i = 0; i < g_nbig; i++) if (g_big[i] == im) { g_big[i] = g_big[--g_nbig]; break; }
     g_img_bytes -= im->bytes;
     if (im->soft) { g_soft_n--; g_soft_bytes -= im->soft_saved; }
+    if (zomb_keep_locked(im)) return;
     uint64_t f = im->last_fence ? im->last_fence : (vka_fence_last() + 1);
     vka_after(f, img_destroy, im);
 }
@@ -2046,7 +2060,7 @@ static void rel_probe(const tex_t *t) {
 }
 static void img_first_use(vka_img *im, const tex_t *t, VkCommandBuffer cb, int mode) {
     vka_img_barrier(cb, im->img, im->aspect, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
-    im->inited = 1;
+    im->inited = 1; im->first_fence = vka_rp_fence();   // (its first content is recorded below, into this part or an upload batch sent before it)
     if (mode != ST_ZERO) im->from_mem = 1;
     im->mode = (uint8_t)mode;
     if (im->rs && mode == ST_ZERO && sparse_gpu(t, &im->f)) { im->vbind = 1; sparse_bind(im, cb, 1); }   // (a GPU-written sparse texture: its tiles bound before the clear below)
@@ -3859,6 +3873,7 @@ static void write_tex(int id, VkCommandBuffer cb, uint64_t fence, VkWriteDescrip
         if (view == g_null_view) g_pfb_st[id] |= PFB_NULL; else g_pfb_st[id] &= (uint8_t)~PFB_NULL;
         if (want && im) { im->pool_read = 1; g_pfb_made++; g_pfb_made_b += im->bytes; if (g_pfb_st[id] & PFB_MADE) g_pfb_again++; g_pfb_st[id] |= PFB_MADE; }   // (again: an ID whose image a read made before, evicted since)
     }
+    if (im && view != g_null_view && !e->img) im->pool_named = 1;
     if (im && e->img) { pthread_mutex_unlock(&g_tmu); vka_img_written(im); pthread_mutex_lock(&g_tmu); }   // an image registration: shaders write it (vka_tex_id_view)
     release_view_locked(im);
     *ii = (VkDescriptorImageInfo){VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
@@ -3888,6 +3903,55 @@ static int slot_put_locked(int b, int id, VkImageView v, uint64_t serial, int wh
     if (!vkps_put(&g_sv[b], (uint32_t)id, (const void *)v, serial, &old)) return 0;
     if (old) vka_qtrace(QT_SLOT, (uint64_t)why, 0, (uint64_t)(uintptr_t)old, (uint32_t)b, (uint32_t)id, 0, 0, (const volatile void *)v);
     return 1;
+}
+// A slot that names an image and gets another one whose first content is not on the GPU yet (DM_VK_POOL_SWAP_LATE, live, default 1; Asterwake 7e0ee4bb, a9b4e681,
+// 8676f59e). Every part on the GPU reads the pool set when it runs, so a part recorded before the one that holds the new image's first content samples it unwritten:
+// black, neon or missing lighting for a frame (Ocarina of Time's baked-lighting atlases in Zora's Domain, re-registered every 14-18 frames). The prepare leaves such a slot
+// on the image it names (kept alive: zomb_keep_locked) and marks the ID dirty again until those parts are done, at most LATE_FRAMES frames; nothing waits.
+// The old image is looked for in the map, among the zombies, and (DM_VK_POOL_SWAP_LATE_LIVE, live, default 1) among the live pool-named images: a re-registration lets
+// the old serial's map entry go while the image lives on. Caller holds g_tmu. 0 = write now, 1 = put off (caller re-dirties), 2 = put off earlier in this prepare.
+// shortcut: 64 IDs at a time, more are written at once; raise it if a game moves more textures in one frame
+static struct { int id; uint64_t old, ser, frame, prep; } g_late[64]; static int g_nlate; static uint64_t g_late_n, g_late_gaveup, g_prep_n;
+static int slot_late_locked(int id, uint64_t serial) {
+    int k = 0; while (k < g_nlate && g_late[k].id != id) k++;
+    if (k < g_nlate && g_late[k].prep == g_prep_n) return 2;
+    uint64_t old = vkps_serial(&g_sv[0], (uint32_t)id), done = vka_done(), fr = vka_frame();
+    smap_ent *se = map_get(serial); vka_img *im = se ? se->im : NULL;
+    int late = im && vkps_late(old, serial, im->first_fence, done), on = VKA_ENV("DM_VK_POOL_SWAP_LATE", 1) != 0;
+    if (late && on && k == g_nlate) {   // only when the old image is still there to read and has the new one's shape (else the ID went to another texture: written at once)
+        vka_img *o = NULL; smap_ent *os = map_get(old); if (os) o = os->im;
+        for (int z = 0; !o && z < g_nzomb; z++) if (g_zomb[z].im->serial == old) o = g_zomb[z].im;
+        int live_scan = VKA_ENV("DM_VK_POOL_SWAP_LATE_LIVE", 1);
+        for (int i = 0; !o && live_scan && i < g_nlive; i++) if (g_live[i]->serial == old && g_live[i]->pool_named && !g_live[i]->par) o = g_live[i];
+        int same = o && o->d.format == im->d.format && o->d.target == im->d.target && o->d.width == im->d.width && o->d.height == im->d.height &&
+                   o->d.depth == im->d.depth && o->d.levels == im->d.levels && !img_pool_dead(o);
+        if (!same) return 0;
+    }
+    if (k < g_nlate) {   // put off at an earlier prepare
+        if (g_late[k].ser != serial) { g_late[k].ser = serial; g_late[k].frame = fr; }   // (registered again meanwhile: the wait is for this image's content now)
+        if (late && on && fr < g_late[k].frame + LATE_FRAMES) { g_late[k].prep = g_prep_n; return 1; }
+        if (late) g_late_gaveup++;
+        g_late[k] = g_late[--g_nlate];
+        return 0;
+    }
+    if (!late || !on || g_nlate >= 64) return 0;
+    g_late[g_nlate].id = id; g_late[g_nlate].old = old; g_late[g_nlate].ser = serial; g_late[g_nlate].frame = fr; g_late[g_nlate++].prep = g_prep_n;
+    uint64_t n = ++g_late_n;
+    if (n <= 4 || !(n & (n - 1))) VLOG("pool slot %d: a new image (serial %llu, %ux%u format %#x) replaces serial %llu while fences %llu to %llu are not done: written once they are (%llu so far, %llu written after %d frames anyway; %llu images kept past their release; DM_VK_POOL_SWAP_LATE=0 writes at once)",
+                                       id, (unsigned long long)serial, im->w, im->h, im->d.format, (unsigned long long)old, (unsigned long long)(done + 1), (unsigned long long)(im->first_fence - 1), (unsigned long long)n, (unsigned long long)g_late_gaveup, LATE_FRAMES, (unsigned long long)g_zomb_n);
+    return 1;
+}
+// The images kept past their release whose frames are over and whose slot no put-off write waits on: destroyed once the parts recorded so far are done
+static void zomb_poll_locked(void) {
+    uint64_t fr = vka_frame();
+    for (int i = 0; i < g_nzomb;) {
+        vka_img *im = g_zomb[i].im; int held = fr < g_zomb[i].frame + ZOMB_FRAMES;
+        for (int k = 0; k < g_nlate && !held; k++) held = g_late[k].old == im->serial;
+        if (held) { i++; continue; }
+        uint64_t f = vka_fence_last() + 1; if (f < im->last_fence) f = im->last_fence;
+        vka_after(f, img_destroy, im);
+        g_zomb[i] = g_zomb[--g_nzomb];
+    }
 }
 // ---------- Per-draw lookups (vka_draw.c) ----------
 // A shader's binding names the shape it samples (dim: SPIR-V Dim, array, multisample, sampled type): the view is made in that shape when the image allows it, else none
@@ -4173,7 +4237,7 @@ static VkImageView id_view(int id, VkCommandBuffer cb, uint8_t dim, int storage,
     pthread_mutex_lock(&g_tmu);
     int put = sv && slot_put_locked(e0.img ? 2 : 0, id, sv, im->serial, 1);
     if (put && !e0.img && g_pfb_st && sv != g_null_view) g_pfb_st[id] &= (uint8_t)~PFB_NULL;
-    if (put && !e0.img && sv != g_null_view) { im->in_pool = 1; if (im->par) im->par->in_pool = 1; }
+    if (put && !e0.img && sv != g_null_view) { im->in_pool = 1; im->pool_named = 1; if (im->par) im->par->in_pool = 1; }
     if (bind_view && sv) g_slot_bindw++;
     release_view_locked(im);
     pthread_mutex_unlock(&g_tmu);
@@ -4626,14 +4690,18 @@ int vka_tex_prepare(VkCommandBuffer cb, uint64_t fence) {
     nvn_pool_use(0);   // (write_tex takes it again for each ID, after letting g_tmu go: never twice on one thread)
     if (!g_set) { g_ntd = g_nsd = 0; if (g_tdflag) memset(g_tdflag, 0, 1 << 20); if (g_sdflag) memset(g_sdflag, 0, 4096 * 4); pthread_mutex_unlock(&g_tmu); return did_gpu; }
     enum { BATCH = 64 }; VkWriteDescriptorSet w[BATCH]; VkDescriptorImageInfo ii[BATCH]; int nw = 0;
+    int late[64], nlate = 0; g_prep_n++;   // (slot_late_locked: at most 64 put off at a time)
     for (int k = 0; k < g_ntd; k++) {
         int id = g_tdirty[k]; g_tdflag[id] = 0;
         if (id >= (int)(treg_lookup(id)->img ? g_nimg_slots : g_ntex_slots)) { VRED_ONCE("texture ID %d beyond the table", id); continue; }
         uint64_t ser = 0; write_tex(id, cb, fence, &w[nw], &ii[nw], &ser, &did_gpu);
+        if (!w[nw].dstBinding && ser) { int l = slot_late_locked(id, ser); if (l == 1 && nlate < 64) late[nlate++] = id; if (l) continue; }   // (its slot keeps the image it names until a later prepare)
         if (w[nw].pImageInfo->imageView && slot_put_locked((int)w[nw].dstBinding, id, w[nw].pImageInfo->imageView, ser, 2)) nw++;   // (a slot that holds that view already: not written again)
         if (nw == BATCH) { vk.vkUpdateDescriptorSets(V.dev, (uint32_t)nw, w, 0, NULL); nw = 0; }
     }
     g_ntd = 0;
+    for (int k = 0; k < nlate; k++) dirty(&g_tdirty, &g_ntd, &g_tdcap, &g_tdflag, TREG_GPU, late[k]);
+    zomb_poll_locked();
     for (int k = 0; k < g_nsd; k++) {
         int id = g_sdirty[k]; g_sdflag[id] = 0;
         if (id >= (int)g_nsamp_slots) { VRED_ONCE("sampler ID %d beyond the table (%u)", id, g_nsamp_slots); continue; }

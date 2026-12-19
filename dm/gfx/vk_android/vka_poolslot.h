@@ -11,6 +11,11 @@ typedef struct { vkps_ent *e; uint32_t n; uint64_t writes, changes; } vkps;   //
 
 // Slot id will hold view v of the image with serial: 1 = write it (another view than it holds, or nothing known), 0 = it holds that view already. *old: the view it held
 // (NULL: none known); a write over a known view counts as a change (a slot rewritten under parts that may read it)
+// The serial of the image slot id names (0: the null view, or nothing written yet)
+static inline uint64_t vkps_serial(const vkps *t, uint32_t id) { return id < t->n ? t->e[id].serial : 0; }
+// A slot that names an image is about to name another one (a texture ID registered again). Parts already on the GPU read the slot when they run, so a part older than
+// the one that holds the new image's first content (fence first) would sample it unwritten. 1 = put the write off until those are done (Asterwake 7e0ee4bb)
+static inline int vkps_late(uint64_t old, uint64_t serial, uint64_t first, uint64_t done) { return old && serial && old != serial && first && done + 1 < first; }
 static inline int vkps_put(vkps *t, uint32_t id, const void *v, uint64_t serial, const void **old) {
     if (old) *old = NULL;
     if (!v) return 0;

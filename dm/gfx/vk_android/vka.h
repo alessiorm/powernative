@@ -222,6 +222,7 @@ void vka_fence_post(uint64_t fence, void *ops, int n, void (*run)(void *ops, int
 uint64_t vka_done(void);
 void vka_fence_cpu(uint64_t fence, void *ops, int n, void (*run)(void *ops, int n));   // no GPU behind it (no device, a failed submit): the effects run now and fence is done
 int vka_wait_done(uint64_t fence, uint64_t timeout_ns);
+uint64_t vka_rp_fence(void);                        // vka_exec.c: the fence of the submission being recorded (the recording thread)
 int vka_wait_sync(uint64_t fence, uint64_t timeout_ns);   // vka_dev.c: the game's nvnSyncWait (mtl_wait): a gate at its fence is not opened for it
 int vka_worker_cpu_wait(uint64_t fence, int own);    // vka_worker.c: a CPU thread is about to block on fence (parked queues and gates that hold it back go on once the worker is stuck)
 void vka_worker_cpu_wait_end(int was);      // ... and is no longer blocked (was: what vka_worker_cpu_wait returned)
@@ -392,6 +393,8 @@ typedef struct vka_img {
     // and the video pool registrations count (dm_codec_video_epoch) at which it was last checked for lying in a video pool
     int live_ix; struct vka_img *mnext; uint64_t vep;
     uint8_t in_pool, sampled_read, dc_frames;
+    uint8_t pool_named;      // a sampled pool slot was written with a view of it: parts in flight may read it through the pool until that slot is written again (zomb_keep_locked)
+    uint64_t first_fence;    // the fence of the part that holds its first content (img_first_use; 0: none yet): slot_late_locked
     uint64_t dc_seen_frame;
     uint64_t dc_frame_cur, dc_pfb_read_until;
     uint64_t dc_cur_req_d, dc_cur_req_s, dc_prev_req_d, dc_prev_req_s, dc_prev2_req_d, dc_prev2_req_s;
