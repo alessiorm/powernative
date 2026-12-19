@@ -112,6 +112,11 @@ final class Job {
         try {
             JSONObject o = new JSONObject(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
             if (o.optInt("format") != FORMAT) throw new IOException(f + ": job format " + o.optInt("format") + ", this app writes " + FORMAT);
+            // a job another build of the app wrote (the dump's work folder is shared): its pack folders lie in that app's data, which this one cannot write
+            for (String k : new String[] {"pack", "adopted", "shader_cache"}) {
+                String p = o.optString(k, null);
+                if (p != null) o.put(k, p.replace("/Android/data/dev.nxnative.android/", "/Android/data/" + BuildConfig.APPLICATION_ID + "/"));
+            }
             return new Job(f, o);
         } catch (JSONException e) {
             throw new IOException(f + ": " + e.getMessage());
