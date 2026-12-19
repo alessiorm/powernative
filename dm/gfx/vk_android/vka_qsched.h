@@ -23,7 +23,7 @@
 // - Waits for the CPU (gates): a wait whose event is set by the CPU (nvnEventSignal, or a store through mapped memory) has no producer in the replay. Parking it held the
 //   replay of the waiting queue, and of every queue waiting on it, until the CPU's signal: Ocarina of Time begins each frame's main submission (queue 1) with a wait on an
 //   event its CPU sets right after its SyncWait on the previous frame's main fence, so the next frame's 20 ms of recording began only once the GPU had finished the last one
-//   (22 fps instead of 37 on the Honor, 2026-11-10). An event word whose parks were released twice in a row by memory, with no signal of the replay in flight (QS_GATE_LEARN),
+//   (22 fps instead of 37 on the Honor, 2026-11-10). An event word whose parks were released twice in a row by memory, with a value no signal of the replay left there (QS_GATE_LEARN, qs_by_memory),
 //   is a CPU event: a later wait on it that does not hold is a gate (qs.gate): the replay goes on at once and the GPU waits (vka_dev.c "Gates": the next submission waits
 //   for a semaphore value the host signals once the word holds). A gate that runs out of its time bans its word (back to parking).
 // Pure C (no Vulkan): the unit test dm/host/tests/t_android_qsched.c runs the scheduler with a stand-in replay.
@@ -149,7 +149,11 @@ static inline uint32_t qs_ev_value(qs *sc, const volatile uint32_t *w) {
     if (e && e->fence > sc->done(sc->ctx)) return e->value;
     return *w;
 }
-static inline int qs_ev_inflight(qs *sc, const volatile uint32_t *w) { qs_ev *e = qs_ev_find(sc, w); return e && e->fence > sc->done(sc->ctx); }   // the replay's view is a queued signal
+// A park released by memory (gate learning, qs_poll): the word holds a value no signal of the replay left there. A replayed signal that has landed already is not the CPU's:
+// Ocarina of Time's queue-1 park on 0x...6c8004 (Zora's Domain, the pause menu) was released after queue 5's signal was done on the GPU, twice in a row, learned as a CPU
+// event, and its next wait gated with its producer behind the gate (200 ms with the GPU idle, then the lighting a frame late).
+// ponytail: a rebuild (half-full table) drops a landed word's entry, after which such a release counts as memory again; twice in a row is needed to learn
+static inline int qs_by_memory(qs *sc, const volatile uint32_t *w) { qs_ev *e = qs_ev_find(sc, w); return !e || (e->fence <= sc->done(sc->ctx) && *w != e->value); }
 // The words a replayed signal is in flight for now (a walk of the table). Until 2026-11-10 the peak was taken only at a rebuild, which comes at half full (128 words): Mario
 // Kart World's frames use 4 words (two pairs, alternate frames), the table never filled, and the stats line read "at most 0" in every run. Now sampled at every commit
 static inline uint32_t qs_ev_live(qs *sc) {
@@ -159,7 +163,8 @@ static inline uint32_t qs_ev_live(qs *sc) {
     return n;
 }
 static inline void qs_ev_peak(qs *sc) { if (sc->nev > sc->evpeak) { uint32_t n = qs_ev_live(sc); if (n > sc->evpeak) sc->evpeak = n; } }
-// Gate learning: a release by memory counts for the word, a release by a queued signal of the replay sets it back (the producer is GPU work the replay orders)
+// Gate learning: a release by memory counts for the word, a release by a signal of the replay (queued, or landed with its value still in memory: qs_by_memory) sets it back
+// (the producer is GPU work the replay orders)
 static inline qs_gw *qs_gw_find(qs *sc, const volatile uint32_t *w, int add) {
     for (int i = 0; i < sc->ngw; i++) if (sc->gw[i].word == w) return &sc->gw[i];
     if (!add) return NULL;
@@ -298,7 +303,7 @@ static inline int qs_poll(qs *sc) {
                 n++; moved = 1; continue;
             }
             if (!ok) continue;
-            if (s->wkind == 1) qs_gw_note(sc, s->word, !qs_ev_inflight(sc, s->word));
+            if (s->wkind == 1) qs_gw_note(sc, s->word, qs_by_memory(sc, s->word));
             sc->n_release++; n++; moved = 1;
             if (sc->note) sc->note(sc->ctx, 1, s);
             qs_drain_queue(sc, q);
