@@ -744,7 +744,7 @@ int vka_queue_idle(void) {
     vka_submit_drain();   // (DM_VK_SUBMIT_THREAD) the queued submissions first
     uint64_t q = vka_fence_queued();
     VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &V.tl, .pValues = &q};
-    int cw = q ? vka_worker_cpu_wait(q) : 0;
+    int cw = q ? vka_worker_cpu_wait(q, 0) : 0;
     VkResult r = q ? vk.vkWaitSemaphores(V.dev, &wi, vka_hang_ns()) : VK_SUCCESS;
     vka_worker_cpu_wait_end(cw);
     if (r) { VRED("queue idle: fence %llu not reached in %.1f s (%d): not waited for", (unsigned long long)q, vka_hang_ns() / 1e9, r); return 0; }
@@ -810,10 +810,13 @@ void vka_fence_cpu(uint64_t fence, void *ops, int n, void (*run)(void *, int)) {
     pthread_cond_broadcast(&g_fcv); pthread_mutex_unlock(&g_fmu);
 }
 uint64_t vka_done(void) { return __atomic_load_n(&g_done, __ATOMIC_ACQUIRE); }
-int vka_wait_done(uint64_t fence, uint64_t timeout_ns) {
+// own: the game's nvnSyncWait (vka_wait_sync). For the gates it counts as a CPU wait for the work before its fence only: when the submission it waits for is gated, the
+// console's thread waits for the event too, so that gate is not opened for it (Ocarina of Time's main thread opened its frame's gate before the data was written: blinking
+// vegetation and white flashes in Zora's Domain; Asterwake ed4d0a3a, 2026-12-06). DM_VK_GATE_SYNC_OPENS=1 (live): it opens them, as before
+static int wait_done(uint64_t fence, uint64_t timeout_ns, int own) {
     if (vka_done() >= fence) return 1;
     if (!timeout_ns) return 0;
-    int cw = vka_worker_cpu_wait(fence);   // a queue the replay parked at a GPU wait (vka_qsched.h), or a gate, holding this fence back goes on once the worker is stuck
+    int cw = vka_worker_cpu_wait(fence, own && !VKA_ENV("DM_VK_GATE_SYNC_OPENS", 0));   // a queue the replay parked at a GPU wait (vka_qsched.h), or a gate, holding this fence back goes on once the worker is stuck
     struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
     uint64_t ns = (uint64_t)dl.tv_nsec + (timeout_ns > 3600000000000ull ? 3600000000000ull : timeout_ns);
     dl.tv_sec += (time_t)(ns / 1000000000ull); dl.tv_nsec = (long)(ns % 1000000000ull);
@@ -824,6 +827,8 @@ int vka_wait_done(uint64_t fence, uint64_t timeout_ns) {
     vka_worker_cpu_wait_end(cw);
     return ok;
 }
+int vka_wait_done(uint64_t fence, uint64_t timeout_ns) { return wait_done(fence, timeout_ns, 0); }
+int vka_wait_sync(uint64_t fence, uint64_t timeout_ns) { return wait_done(fence, timeout_ns, 1); }
 void vka_after(uint64_t fence, void (*fn)(void *), void *arg) {
     pthread_mutex_lock(&g_fmu);
     if (g_done >= fence) { pthread_mutex_unlock(&g_fmu); fn(arg); return; }
@@ -910,6 +915,7 @@ static void gate_open_locked(int why) {   // the oldest gate opens (why: 0 its w
     atomic_fetch_sub(&g_gate_pend, 1); pthread_cond_broadcast(&g_gidle);   // (after the signal: the driver has taken what the gate held back)
 }
 static void gate_poll_locked(void) {
+    uint64_t cpu_ns = (uint64_t)(VKA_ENVF("DM_VK_GATE_CPU_MS", 2) * 1e6);
     while (g_gate_out < g_gate_in) {
         gate_t *x = &g_gate[g_gate_out % NGATE];
         if (gate_pred(*x->w, x->mode, x->value)) { gate_open_locked(0); continue; }
@@ -917,10 +923,11 @@ static void gate_poll_locked(void) {
         // on the previous frame, which took 260-290 ms in heavy frames on Turnip v32: a clock from the gate's start banned its word there)
         if (!x->t_idle && vka_done() >= x->pre) x->t_idle = now_ns();
         // A CPU thread blocks on a fence at or after the gated submission while the GPU has nothing before the gate: the GPU would wait for that thread (counted from
-        // when both hold, 2 ms, so a signal from another thread that is on its way still opens it first)
-        if (x->t_idle && vka_worker_cpu_blocked() >= x->fence) {
+        // when both hold, so a signal from another thread that is on its way still opens it first; DM_VK_GATE_CPU_MS, live, 2). The game's own SyncWait on the gated
+        // submission does not count (vka_wait_sync): the console waits for the event there too
+        if (x->t_idle && vka_worker_cpu_blocked_gate() >= x->fence) {
             if (!x->t_cpu) x->t_cpu = now_ns();
-            else if (now_ns() - x->t_cpu >= 2000000) { gate_open_locked(1); continue; }
+            else if (now_ns() - x->t_cpu >= cpu_ns) { gate_open_locked(1); continue; }
         } else x->t_cpu = 0;
         // The host holds the CPU (vka_gate_host_stall): its time stands still and starts again after. Only the time: a CPU wait above still opens it (the host's own
         // waits for the queue during the stall are such waits, vka_queue_idle), which a stop placed before that rule turned into a deadlock

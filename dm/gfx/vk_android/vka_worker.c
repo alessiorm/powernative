@@ -262,6 +262,7 @@ static int g_gate_on;
 static int qs_gate_cb(void *c, qs_sub *s, volatile uint32_t *w, uint32_t mode, uint32_t value) {
     (void)c; if (!g_gate_on) return 0;
     if (vka_gate_banned(w)) { qs_gate_ban(&g_qs, w); return 0; }
+    if (t_worker) vka_present_settle();   // the presents filled so far on the queue before this gate (vka_present.c; not on a game thread: it may be the one to set the event)
     VkEvent ev = VK_NULL_HANDLE;
     uint64_t g = vka_gate_add(w, mode, value, s->fence, g_qs.park_ns, &ev);
     if (!g) return 0;
@@ -305,11 +306,15 @@ void vka_event_replayed(volatile uint32_t *w, uint32_t mode, uint32_t v) {
 // each other events within a frame while its game thread already waits for queue 1's fence, and those frames lost their lighting (issue #98)
 enum { QS_STUCK_NS = 2000000 };
 uint64_t vka_worker_cpu_blocked(void) { return atomic_load(&g_cpu_nwait) > 0 ? atomic_load(&g_cpu_want) : 0; }   // the fence CPU threads block on (0: none)
-int vka_worker_cpu_wait(uint64_t fence) {
+// The same for the gates (vka_dev.c gate_poll_locked): a game's own sync wait (vka_wait_sync, own) counts one fence back, so the gate on the submission it waits for stays shut
+static _Atomic uint64_t g_cpu_want_gate;
+uint64_t vka_worker_cpu_blocked_gate(void) { return atomic_load(&g_cpu_nwait) > 0 ? atomic_load(&g_cpu_want_gate) : 0; }
+int vka_worker_cpu_wait(uint64_t fence, int own) {
     if (t_worker || g_qs_on <= 0) return 0;
     atomic_fetch_add(&g_cpu_nwait, 1);
     vka_qtrace(QT_CPU_WAIT, 0, fence, 0, 1, 0, 0, 0, NULL);
     uint64_t w = atomic_load(&g_cpu_want); while (w < fence && !atomic_compare_exchange_weak(&g_cpu_want, &w, fence)) {}
+    uint64_t gf = fence - (own != 0); w = atomic_load(&g_cpu_want_gate); while (w < gf && !atomic_compare_exchange_weak(&g_cpu_want_gate, &w, gf)) {}
     vka_gate_cpu_wait(fence);   // a gate before that fence opens if the GPU waits at it with nothing before it (vka_dev.c)
     pthread_mutex_lock(&g_mu); g_kick = 1; pthread_cond_broadcast(&g_cv); pthread_mutex_unlock(&g_mu);
     return 1;
@@ -317,7 +322,7 @@ int vka_worker_cpu_wait(uint64_t fence) {
 void vka_worker_cpu_wait_end(int was) {
     if (!was) return;
     vka_qtrace(QT_CPU_WAIT, 0, 0, 0, 0, 0, 0, 0, NULL);
-    if (atomic_fetch_sub(&g_cpu_nwait, 1) == 1) atomic_store(&g_cpu_want, 0);   // (the last waiter: what it waited for is no longer waited for)
+    if (atomic_fetch_sub(&g_cpu_nwait, 1) == 1) { atomic_store(&g_cpu_want, 0); atomic_store(&g_cpu_want_gate, 0); }   // (the last waiter: what it waited for is no longer waited for)
 }
 static void qs_step(int have) {   // the parked queues whose waits hold now; with nothing to replay, a CPU wait's release once stuck
     if (!qs_parked(&g_qs)) { g_stuck_t = 0; return; }
@@ -469,7 +474,7 @@ int vka_worker_wait_recorded(uint64_t fence) {
     if (!fence || t_worker || !vka_worker_on() || atomic_load_explicit(&g_up, memory_order_acquire) <= 0) return 1;
     if (atomic_load_explicit(&g_rec_done, memory_order_acquire) >= fence) return 1;
     if (vka_hung()) return 0;
-    int cw = vka_worker_cpu_wait(fence);   // breaks parked-queue / CPU-event deadlocks after QS_STUCK_NS; must stay outside g_mu
+    int cw = vka_worker_cpu_wait(fence, 0);   // breaks parked-queue / CPU-event deadlocks after QS_STUCK_NS; must stay outside g_mu
     uint64_t t0 = wns(), lim = vka_hang_ns();
     pthread_mutex_lock(&g_mu);
     while (atomic_load_explicit(&g_rec_done, memory_order_acquire) < fence && !vka_hung()) {

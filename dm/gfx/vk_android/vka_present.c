@@ -977,6 +977,8 @@ void vka_present_picture_size(int cw, int ch, int *pw, int *ph) {
 }
 // A frame whose submissions are all on the queue already, with DM_VK_PRESENT_ORDER=1 (default 0 here: PowerVR combo, eed1c398): its copy (and frame generation's work) need no wait for it (see present_one)
 static int present_order(uint64_t fence) { return VKA_ENV("DM_VK_PRESENT_ORDER", 0) && fence <= __atomic_load_n(&V.tl_queued, __ATOMIC_ACQUIRE); }
+// The longest a present waits until no gate is pending (present_one; DM_VK_PRESENT_GATE_WAIT, 30 on Turnip, else 0)
+static double present_gate_wait_ms(void) { return VKA_ENVF("DM_VK_PRESENT_GATE_WAIT", V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? 30.0 : 0.0); }
 static int present_one(const pq_item *it) {
     if (!g_surf || vka_hung()) return 0;
     { static int rw = -1; int w = rot_wanted(); if (rw >= 0 && w != rw) { VLOG("DM_VK_PRETRANSFORM=%d: new swapchain", w); g_recreate = 1; } rw = w; }
@@ -1115,7 +1117,7 @@ static int present_one(const pq_item *it) {
     if (!it->src) { int vka_warm_mode(void); if (vka_warm_mode() > 0) { void vka_warm_frame(void); vka_warm_frame(); } }
     // No gate pending when the copy goes to the queue (vka_dev.c vka_gate_drain): on Turnip the driver would hold the copy back behind the gated work while Android
     // already shows the image. DM_VK_PRESENT_GATE_WAIT=<ms> (live; 30 on Turnip, 0 = off elsewhere): the longest wait, after which the present goes on as before
-    uint64_t gw_ns = (uint64_t)(VKA_ENVF("DM_VK_PRESENT_GATE_WAIT", V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? 30.0 : 0.0) * 1e6), gw_t0 = now_ns(); int gw_had = 0, gw_left = 0;
+    uint64_t gw_ns = (uint64_t)(present_gate_wait_ms() * 1e6), gw_t0 = now_ns(); int gw_had = 0, gw_left = 0;
     for (;;) {
         pthread_mutex_lock(&V.qmu);
         gw_left = vka_hung() ? 0 : vka_gate_pending();
@@ -1363,3 +1365,19 @@ int mtl_snap_acquire_ready(void) { return 1; }
 
 static void *selftest_main(void *arg) { vka_fp_host("vk-selftest"); int r = nxhost_vk_selftest(NULL, (int)(intptr_t)arg); VLOG("selftest (NXHOST_VK_SELFTEST) ended: %s", r ? "FAILED" : "passed"); return NULL; }
 #endif
+
+// The replay, before it makes a gate (vka_worker.c qs_gate_cb): every present it filled so far handed to the queue first. Made before present N's copy was queued, the
+// gate for frame N+1 (an event the game sets only after its next acquire) held present N, the acquire waited for present N and the gate for the game: white flashes,
+// or a CPU wait opened the gate before the game wrote its lighting (Ocarina of Time in Zora's Domain; Asterwake ed4d0a3a). Capped at the present's gate wait plus 50 ms;
+// none where presents do not wait for gates. DM_VK_GATE_AFTER_PRESENT=0 (live): not waited for
+void vka_present_settle(void) {
+    double ms = present_gate_wait_ms();
+    if (!(ms > 0) || vka_hung() || !VKA_ENV("DM_VK_GATE_AFTER_PRESENT", 1)) return;
+    pthread_mutex_lock(&g_pmu);
+    if (g_thread_up && g_pq_done < g_pq_fill) {
+        uint64_t ns = (uint64_t)((ms + 50.0) * 1e6); struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
+        dl.tv_sec += (time_t)(ns / 1000000000u); dl.tv_nsec += (long)(ns % 1000000000u); if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
+        while (g_thread_up && g_pq_done < g_pq_fill) if (pthread_cond_timedwait(&g_pcv, &g_pmu, &dl)) break;
+    }
+    pthread_mutex_unlock(&g_pmu);
+}
