@@ -891,7 +891,7 @@ uint64_t vka_addr_run_need(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceS
     return n;
 }
 
-uint64_t nvn_sparse_run(uint64_t addr, uint64_t len, uint64_t *physical);
+uint64_t nvn_sparse_run(uint64_t addr, uint64_t len, uint64_t *physical); uint64_t nvn_sparse_gen(void);
 // The replay thread's translations, remembered (DM_VK_GAR_MEMO, live, default 1): it translates the same few buffer ranges thousands of times a frame (DOOM Eternal binds
 // ~67,000 buffer ranges a frame, 82 % of them the range the draw before bound). A translation depends only on the segment map and the virtual pools' maps, so a slot keyed
 // by address, length and both generations answers a repeat without the segment and chunk lookups. The generations are read before translating: a change during it leaves
