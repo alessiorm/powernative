@@ -2,6 +2,8 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+// Adds the locations and number classes of fixed-size vertex input arrays (older libraries recorded only the first location)
+void vka_spv_vin_arrays(const uint32_t *w, size_t nw, uint32_t *mask, uint64_t *types);
 
 // Mark dynamic reads of sampled-image/sampler arrays of set 0 selected by binding_bits.
 uint32_t *vka_spv_sampled_nonuniform(const uint32_t *w, size_t nw, uint64_t binding_bits, size_t *out_nw);
