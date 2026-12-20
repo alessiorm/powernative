@@ -60,7 +60,7 @@ static int move(const nvn_texdesc *d, unsigned level, unsigned layer, uint8_t *b
     uint32_t bh = 1u << th, bd = 1u << td;
     uint64_t block = 512ull * bh * bd, gobs_x = (uint64_t)(lb + 63) >> 6, blocks_y = ((uint64_t)rows + 8 * bh - 1) >> (3 + th);
     // A small level stays in the cache and the straight row walk is faster there (measured on the Thor: the band walk was 0.6 times as fast for 64 KB levels, 1.2 to 1.7 times for 512 KB and up)
-    if ((uint64_t)row_bytes * rows * slices < (256u * 1024)) {
+    if ((uint64_t)row_bytes * rows * slices < (512u * 1024)) {
         for (uint32_t z = 0; z < slices; z++) {
             uint64_t zb = (uint64_t)(z >> td) * gobs_x * blocks_y * block + (uint64_t)(z & (bd - 1)) * bh * 512;
             for (uint32_t y = y0; y < rows && y < y1; y++) {
