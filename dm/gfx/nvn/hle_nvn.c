@@ -1280,12 +1280,31 @@ static _Atomic uint64_t g_sync_ns;
 // sync, [3] a sync never fenced (timed out at once), [4] QueueFinish
 _Atomic uint64_t nvn_sync_wait_n[5];
 static int nq_sw_on(void); static void nq_sw_note(int age, uint64_t enc, uint64_t gpu);   // DM_NVN_SYNCLOG (nvn_queue.inc)
+// The last fence reserved at each of the last two presents ([0] the latest; nvnQueuePresentTexture). A poll (timeout 0) on work fenced at or before [1] asks about work two
+// frames old, which the console's GPU has long finished, and so does a poll on a sync whose polls have failed for two presents: when ours has not, the poll waits until it
+// is done (DM_NVN_POLL_WAIT=0: answer at once, as before). The 250 ms cap only keeps a fence that waits on the game itself from hanging it: a hitch, never "not done".
+// Metroid Prime 4 keeps three GPU-timer queries in flight and takes a free one each frame without checking: a result still pending three frames on emptied its pool (crash)
+static _Atomic uint64_t g_pres_fence[2], g_pres_n;
 NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     const sync_t *o = (const sync_t *)s;
     if (!o->fenced) { atomic_fetch_add_explicit(&nvn_sync_wait_n[3], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED; }
     if(o->fenced==3) { if(nvn_sync_wait(o,0)) return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; uint64_t t0=now_ns(); int ok=nvn_sync_wait(o,timeout); atomic_fetch_add(&g_sync_ns,now_ns()-t0); return ok?NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED:NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED; }
     int (*w)(uint64_t, uint64_t) = o->fenced == 2 ? mtl_wait_acq : mtl_wait;
     if (w(o->fence, 0)) { atomic_fetch_add_explicit(&nvn_sync_wait_n[0], 1, memory_order_relaxed); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
+    if (!timeout && o->fenced == 1) {   // two presents on: the work was fenced two presents ago, or this sync has failed its polls since (its FenceSync went to the queue late)
+        // A sync's first failed poll on its current fence: the present count then (+1), in a small table by address
+        // shortcut: 64 slots by hash, a collision restarts the count (the wait comes up to two presents later); a bigger table if games poll more syncs
+        static struct { const void *s; uint64_t fence, pres; } ff[64];
+        uint64_t pn = atomic_load_explicit(&g_pres_n, memory_order_relaxed) + 1; unsigned h = (unsigned)(((uintptr_t)o >> 4) * 0x9E3779B1u) >> 26;
+        if (ff[h].s != o || ff[h].fence != o->fence) { ff[h].s = o; ff[h].fence = o->fence; ff[h].pres = pn; }
+        if (o->fence <= atomic_load_explicit(&g_pres_fence[1], memory_order_relaxed) || pn >= ff[h].pres + 2) {
+            static _Atomic unsigned nl; static int on = -1; if (on < 0) { const char *e = getenv("DM_NVN_POLL_WAIT"); on = !e || *e != '0'; }
+            unsigned k = atomic_fetch_add_explicit(&nl, 1, memory_order_relaxed);
+            if (k < 16 || !(k & (k - 1))) LOG("[nvn] late poll %u: sync %p fence %llu, not done two presents on (reserved at them %llu, %llu; now %llu)%s", k + 1, (const void *)o, (unsigned long long)o->fence,
+                                              (unsigned long long)atomic_load(&g_pres_fence[1]), (unsigned long long)atomic_load(&g_pres_fence[0]), (unsigned long long)mtl_last_fence(), on ? ": waiting until it is done" : "");
+            if (on) timeout = 250000000;
+        }
+    }
     uint64_t t0 = now_ns(); int ok = w(o->fence, timeout); atomic_fetch_add(&g_sync_ns, now_ns() - t0);   // the frame's blocked SyncWait time (@sync_ms)
     if (nq_sw_on()) nq_sw_note(o->fenced == 2 ? -2 : -1, 0, now_ns() - t0);   // (a physical fence or the acquire: no recording wait)
     atomic_fetch_add_explicit(&nvn_sync_wait_n[ok ? 1 : 2], 1, memory_order_relaxed);
@@ -3287,6 +3306,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
         uint64_t pf = 0;   // (upstream #880) the render fence of the work before this present, when it ran at once (DM_NQ_BYPASS); queued, the receipt carries it
         o->ticket[idx] = nvn_queue_present((queue_t *)q,t,present_period(o) / 1e9,crop,o->origin_ll,&pf);   // (the capture and the present run in the queue worker, nvn_queue.inc)
         if (idx >= 0 && idx < 4) o->pfence[idx] = pf ? pf : mtl_last_fence();
+        atomic_store(&g_pres_fence[1], atomic_load(&g_pres_fence[0])); atomic_store(&g_pres_fence[0], pf ? pf : mtl_last_fence()); atomic_fetch_add(&g_pres_n, 1);   // (nvnSyncWait's late polls)
         // The layer's frame history (hle_vi.c): the physical present ticket is only known once the queue worker presents, so the frame takes the presents queued by now, as before
         // upstream's per-frame tickets (its queue binds the ticket in the worker; this tree's nvn_queue.inc does not yet). Upstream's successor fences (6e3eefea) need mtl tickets: not taken
         { void mtl_present_progress(uint64_t *, uint64_t *); uint64_t pq, pd; mtl_present_progress(&pq, &pd); (void)pd; presented = 1; dm_vi_frame_ticket(g_frame + 1, pq); }
