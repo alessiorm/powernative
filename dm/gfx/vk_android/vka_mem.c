@@ -807,7 +807,8 @@ enum { NLC = 1024, LCW = 4 };   // sets by 64 KiB block of the address: the leve
 // carries the table generation it was found under (eg), so a table change costs no clearing of the cache. Donkey Kong Bananza's heavy area (Pixel 10 Pro XL, simpleperf
 // 2026-11-16): lookup 3.9 % of the replay thread and its misses' read lock ~1.4 %. Other threads keep one way
 // A/B/A live 1/4/1 there: kept 78.3 / 88.8 / 78.3 %, conflict misses 6,100 -> 3,200 a frame, recording 22.4 / 22.1 / 22.3 ms (small; 2,900 lookups a frame in no segment remain uncached)
-typedef struct { uint64_t gen; seg_t s[NLC * LCW]; uint64_t eg[NLC * LCW]; } lcache;
+// A set also holds the gap around the last address it found in no segment ([ng[0], ng[1]), under table generation ngg): such an address took g_rw and the search every time
+typedef struct { uint64_t gen; seg_t s[NLC * LCW]; uint64_t eg[NLC * LCW]; uintptr_t ng[NLC][2]; uint64_t ngg[NLC]; } lcache;
 // The recording thread's lookups (its owner writes them; vka_mem_lc_stats): hits, misses by cause (the entry was there before a table change; another segment held the
 // set; nothing there), addresses in no segment, and the table changes it saw
 static uint64_t g_lc_hit, g_lc_stale, g_lc_conf, g_lc_empty, g_lc_none, g_lc_wipe;
@@ -836,6 +837,8 @@ static const seg_t *lookup(uintptr_t a, seg_t *tmp) {   // the segment holding a
             if (rec) g_lc_hit++;
             return &c->s[b];
         }
+        size_t gi = b / LCW;
+        if (c->ngg[gi] == gen && a >= c->ng[gi][0] && a < c->ng[gi][1]) { if (rec) g_lc_none++; return NULL; }   // in the gap this set last found
         if (rec) { const seg_t *e = &c->s[b]; if (c->eg[b] == gen) g_lc_conf++; else if (e->hi > e->lo && a >= e->lo && a < e->hi) g_lc_stale++; else g_lc_empty++; }
     }
     if (pthread_rwlock_tryrdlock(&g_rw)) {   // contended: a table edit (or, under DM_VK_MEM_LOCK_WHOLE, a placement) holds it
@@ -850,7 +853,10 @@ static const seg_t *lookup(uintptr_t a, seg_t *tmp) {   // the segment holding a
             if (w > 1) { memmove(&c->s[b + 1], &c->s[b], (size_t)(w - 1) * sizeof c->s[0]); memmove(&c->eg[b + 1], &c->eg[b], (size_t)(w - 1) * sizeof c->eg[0]); }
             c->s[b] = g_sg[i]; c->eg[b] = gen;
         }
-    } else if (rec) g_lc_none++;
+    } else {   // in no segment: the gap from the segment before a to the one after it
+        if (rec) g_lc_none++;
+        if (c) { size_t gi = b / LCW; c->ng[gi][0] = i >= 0 ? g_sg[i].hi : 0; c->ng[gi][1] = i + 1 < g_nsg ? g_sg[i + 1].lo : UINTPTR_MAX; c->ngg[gi] = gen; }
+    }
     pthread_rwlock_unlock(&g_rw);
     return r;
 }
