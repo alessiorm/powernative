@@ -914,8 +914,14 @@ static uint64_t gpu_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDevic
     uint64_t physical;
     uint64_t mapped = nvn_sparse_run(addr, len, &physical);
     if (!mapped) return 0;
-    mtl_pool_need((const void *)(uintptr_t)physical, mapped, "a buffer in an NVN virtual pool");
+    // placement only when a piece is not placed yet: a range over several placed buffers otherwise takes pool_need's locked scan at every lookup (~36k a second)
     run = vka_addr_run(physical, mapped, buf, off);
+    uint64_t cov = run;
+    for (VkBuffer cb; cov && cov < mapped;) { VkDeviceSize co; uint64_t r = vka_addr_run(physical + cov, mapped - cov, &cb, &co); if (!r) break; cov += r; }
+    if (cov < mapped) {
+        mtl_pool_need((const void *)(uintptr_t)physical, mapped, "a buffer in an NVN virtual pool");
+        run = vka_addr_run(physical, mapped, buf, off);
+    }
     static _Atomic int logged;
     if (!atomic_exchange(&logged, 1)) VLOG("virtual pool buffer %#llx resolves to %#llx (%llu of %llu bytes placed)",
                                            (unsigned long long)addr, (unsigned long long)physical, (unsigned long long)run, (unsigned long long)mapped);
