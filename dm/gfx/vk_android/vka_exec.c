@@ -5,6 +5,7 @@
 // until the shader side lands. Every transfer op is followed by a full memory barrier: correct, not fast
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_cmdhandle.h"
 #include "../nvn/nvn_dirty.h"
 #include "vka_hangparts.h"
 #include "../nvn/nvn_mtl.h"
@@ -2043,8 +2044,8 @@ static int ind_scan_collect(const uint8_t *p, int kind, uint64_t *q, int qmax) {
     for (int guard = 0; guard < 200000 && nq < qmax; guard++) {
         op_hdr h; memcpy(&h, p, sizeof h); const void *a = p + 8;
         if (h.op == OP_END) { if (!nret) break; p = ret[--nret]; continue; }
-        if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
-        if (h.op == OP_CALL) { if (nret == 17) break; ret[nret++] = p + h.size; memcpy(&p, a, 8); continue; }
+        if (h.op == OP_JUMP) { memcpy(&p, a, 8); if (vka_cmd_bad(p)) break; continue; }   // a target that names no record: exec ends the list there (vka_cmdhandle.h)
+        if (h.op == OP_CALL) { if (nret == 17) break; ret[nret++] = p + h.size; memcpy(&p, a, 8); if (vka_cmd_bad(p)) break; continue; }
         if (h.op == OP_DISPATCH || h.op == OP_COPY_B2B || h.op == OP_CLEAR_BUF || h.op == OP_COPY_T2B || h.op == OP_UPDATE_UB) break;
         if (h.op == OP_DRAW) { p_draw t; const p_draw *d = draw_rec(a, h.size, &t);
             int match = kind ? (d->prim == NVN_DRAW_PRIMITIVE_QUADS && d->ind && !d->mdi_cnt && qdx_find(d->ind) < 0)
@@ -2269,8 +2270,8 @@ static int memu_walk(const uint8_t *p, int phase) {
     for (int guard = 0; guard < 200000; guard++) {
         op_hdr h; memcpy(&h, p, sizeof h); const void *a = p + 8;
         if (h.op == OP_END) { if (!nret) break; p = ret[--nret]; continue; }
-        if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
-        if (h.op == OP_CALL) { if (nret == 17) break; ret[nret++] = p + h.size; memcpy(&p, a, 8); continue; }
+        if (h.op == OP_JUMP) { memcpy(&p, a, 8); if (vka_cmd_bad(p)) break; continue; }   // a target that names no record: exec ends the list there (vka_cmdhandle.h)
+        if (h.op == OP_CALL) { if (nret == 17) break; ret[nret++] = p + h.size; memcpy(&p, a, 8); if (vka_cmd_bad(p)) break; continue; }
         if (h.op == OP_BARRIER && cross && h.size >= 8) { bars++; p += h.size; continue; }
         if (h.op == OP_RENDER_COND && !vka_memu_split_ok()) { p += h.size; continue; }   // DM_VK_RASEN_CS: the lawn's compute does not depend on a render condition (a draw it skips only wastes the compute)
         // DM_VK_RASEN_CS: a signal only marks the work before it (the compute moved before it adds to that work), and an event wait that already holds has its producer
@@ -2341,8 +2342,8 @@ uint32_t vka_exec_discard_ahead(const p_set_rt *rt) {
     for (int guard = 0; guard < 4096; guard++) {
         op_hdr h; memcpy(&h, p, sizeof h); const void *a = p + 8;
         if (h.op == OP_END) { if (!nret) return 0; p = ret[--nret]; continue; }
-        if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
-        if (h.op == OP_CALL) { if (nret == 17) return 0; ret[nret++] = p + h.size; memcpy(&p, a, 8); continue; }
+        if (h.op == OP_JUMP) { memcpy(&p, a, 8); if (vka_cmd_bad(p)) return 0; continue; }   // a target that names no record: exec ends the list there (vka_cmdhandle.h)
+        if (h.op == OP_CALL) { if (nret == 17) return 0; ret[nret++] = p + h.size; memcpy(&p, a, 8); if (vka_cmd_bad(p)) return 0; continue; }
         if (h.size < 8) return 0;
         if (h.op == OP_DRAW || h.op == OP_DRAW_IDX || h.op == OP_MULTI_DRAW || h.op == OP_DRAW_TEX) {
             draws++;
@@ -2408,8 +2409,8 @@ uint32_t vka_exec_store_dc(const p_set_rt *rt, int has_rt, uint32_t pw, uint32_t
     for (int guard = 0; guard < 4096 && active; guard++) {
         op_hdr h; memcpy(&h, p, sizeof h); const void *a = p + 8;
         if (h.op == OP_END) { if (!nret) break; p = ret[--nret]; continue; }
-        if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
-        if (h.op == OP_CALL) { if (nret == 17) break; ret[nret++] = p + h.size; memcpy(&p, a, 8); continue; }
+        if (h.op == OP_JUMP) { memcpy(&p, a, 8); if (vka_cmd_bad(p)) break; continue; }   // a target that names no record: exec ends the list there (vka_cmdhandle.h)
+        if (h.op == OP_CALL) { if (nret == 17) break; ret[nret++] = p + h.size; memcpy(&p, a, 8); if (vka_cmd_bad(p)) break; continue; }
         if (in_cur_pass) {
             if (h.op == OP_DRAW || h.op == OP_DRAW_IDX) {
                 pass_draws++;
@@ -2517,9 +2518,10 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         switch (h.op) {
         case OP_END: return 0;
         case OP_BEGIN: break;
-        case OP_JUMP: memcpy(&p, a, 8); continue;
+        case OP_JUMP: memcpy(&p, a, 8); if (vka_cmd_bad(p)) { VRED_ONCE("replay: a JUMP to %p, which names no record: the list ends there", (const void *)p); return 0; } continue;
         case OP_CALL: { uint64_t t; memcpy(&t, a, 8);
-            if (depth < 16) { g_xret[g_nxret++] = p + h.size; int pk = exec((const uint8_t *)(uintptr_t)t, depth + 1); g_nxret--; if (pk) return 1; } else VRED_ONCE("command lists nested deeper than 16");
+            if (vka_cmd_bad((const void *)(uintptr_t)t)) VRED_ONCE("replay: a CALL to %p, which names no record: not followed", (const void *)(uintptr_t)t);
+            else if (depth < 16) { g_xret[g_nxret++] = p + h.size; int pk = exec((const uint8_t *)(uintptr_t)t, depth + 1); g_nxret--; if (pk) return 1; } else VRED_ONCE("command lists nested deeper than 16");
             break; }
         case OP_SIGNAL_EVENT: { uint64_t val; uint32_t m, v; memcpy(&val, a, 8); memcpy(&m, (const uint8_t *)a + 8, 4); memcpy(&v, (const uint8_t *)a + 12, 4); post((pop){1, m, v, 0, val});
             if (VKA_ENV("DM_VK_SYNC_DIAG", 0)) sdiag_signal(val);
@@ -2637,7 +2639,11 @@ void vka_rp_gate(uint64_t g, VkEvent ev) {
     }
 }
 uint64_t vka_rec_fence(void) { return g_cur_fence ? g_cur_fence : vka_fence_last() + 1; }   // (as OP_FENCE_SYNC)
-void vka_rp_exec(const uint8_t *handle, uint64_t fence) { if (fence) g_cur_fence = fence; if (handle) { g_pk = NULL; g_nxret = 0; exec(handle, 0); } }
+void vka_rp_exec(const uint8_t *handle, uint64_t fence) {
+    if (fence) g_cur_fence = fence;
+    if (handle && vka_cmd_bad(handle)) { VRED_ONCE("replay: command handle %p names no record: not replayed", (const void *)handle); return; }   // inline replay (vka_cmdhandle.h)
+    if (handle) { g_pk = NULL; g_nxret = 0; exec(handle, 0); }
+}
 // The worker's replay of one handle of a submission: 1 when it stopped at a wait that does not hold yet (out: where it goes on)
 int vka_rp_exec_pk(const uint8_t *handle, uint64_t fence, qs_cont *out) {
     if (fence) g_cur_fence = fence;
