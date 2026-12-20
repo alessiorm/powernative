@@ -101,6 +101,8 @@ typedef struct {
     uint32_t rec_id;                     // The current or last recording's serial (hle_nvn.c BeginRecording): its own host-lent segments are not freed by its own writes (hostseg_written)
     uint32_t own_back;                   // end - the recording's first byte in the current segment: its first record there, or the write position where a record did not fit (0 = none yet);
                                          // a segment the host lends hangs off [that byte, write position) (hle_nvn.c cmd_own, hostseg_take)
+    uint64_t mem_size;                   // GetCommandMemorySize: used + free as of the last segment switch, fixed until the next one, as on NVN (one aligned store: a thread
+                                         // reading it while another records sees a steady value; hle_nvn.c, at GetCommandMemorySize)
 } cmd_t;                                                                                   FITS(cmd_t, NVNcommandBuffer);
 
 // ---------- State objects (defaults follow the NVN / GL defaults) ----------
