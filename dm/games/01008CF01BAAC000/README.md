@@ -71,3 +71,7 @@ The development build is `01008CF01BAAC000_build/` beside the NSPs, with runs an
 - **Android: a crash at boot on U+25A1, which the stand-in standard font lacked** (`CRASH sig=11 addr=0x38 pc=main+0x8b37c`, AYN Thor, 2026-11-16): [A game crashes on a glyph the standard shared font lacks](../../../docs/reference/services.md#a-game-crashes-on-a-glyph-the-standard-shared-font-lacks).
 - **A stale `DM_ROMFS` crashed the game 0.3 s after `nnMain`:** [A stale `DM_ROMFS` path crashes the game soon after `nnMain`](../../../docs/reference/packing.md#a-stale-dm_romfs-path-crashes-the-game-soon-after-nnmain).
 - **A cached vibration-device answer prevented rumble after a late controller connection** (upstream, a Bluetooth pad on a Mac): [A vibration device before its controller connects](../../../docs/reference/services.md#a-vibration-device-before-its-controller-connects)
+
+## Fast Prepare
+
+Current for 1.1.0. The [source list](shader_files.tsv) adds 46 files beyond the first occurrences in the shader map, bringing the targeted scan to 154 files. [igawa6’s full and targeted scans](https://github.com/igawa6/peanuts-native/commit/cb06995196e2a6b3720a0afabf4435340702a586) produced matching tables. Upstream measured 6.9 s for a full scan and 2.3 s for the targeted scan on PC. Local timings remain open.

@@ -84,3 +84,7 @@ General host changes first needed here; each applies to every game:
 - **Two pixel shaders do not translate** (`9d8f6b8543355374`, `9338e3f1b597fe7c`: variants 0 and 1 of one program in `postprocess.bfsha` @0x252000; SPIRV-Cross throws on a null pointer). No run so far has loaded either.
 - development.md calls SDK 8.2.0 "the oldest so far"; Mario Kart 8 Deluxe (SDK 4.4.0) is older now.
 - `game.tsv` still says "In bring-up" and its memory values "until measured".
+
+## Fast Prepare
+
+Current for 1.1.0. The [source list](shader_files.tsv) adds 6 files beyond the first occurrences in the shader map, bringing the targeted scan to 35 files. [igawa6’s full and targeted scans](https://github.com/igawa6/peanuts-native/commit/8845540728d88838179b4ce3e820112f92809f3a) produced matching tables. Upstream measured 4.8 s for a full scan and 1.7 s for the targeted scan on PC. Local timings remain open.

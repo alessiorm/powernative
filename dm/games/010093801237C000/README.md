@@ -113,3 +113,7 @@ General host changes first needed here; each applies to every game:
 - `game.tsv` opens with "Bring-up has just started: the memory values are Mario's until measured", while its memory section gives measured values.
 - [dm/games/README.md, Adding a game](../README.md#adding-a-game) gives `0x90000000` as this game's heap region in the guesser's 4 GB layout; in `game.tsv` `0x90000000` is the whole block (`mem_reserve`) and the heap region is 1.5 GB.
 - Only the merged 2.1.0 copy is extracted; the base game's own build IDs are not in the profile.
+
+## Fast Prepare
+
+Current for 2.1.0. The [source list](shader_files.tsv) adds 10 files beyond the first occurrences in the shader map, bringing the targeted scan to 478 files. [igawa6’s full and targeted scans](https://github.com/igawa6/peanuts-native/commit/b742b9d8aff25bbae75ed7cfad552f4a3a258874) produced matching tables. Upstream measured 4.7 s for a full scan and 0.9 s for the targeted scan on PC. Local timings remain open.
