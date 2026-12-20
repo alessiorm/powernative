@@ -765,6 +765,7 @@ static after_rec *g_after;
 static uint64_t g_fence, g_submitted, g_done;
 static pthread_mutex_t g_fmu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_fcv = PTHREAD_COND_INITIALIZER, g_scv = PTHREAD_COND_INITIALIZER;
+static int g_comp_idle;   // the completion thread sleeps on g_scv (under g_fmu): vka_fence_post wakes it only then (the futex call at every submission was most of its cost)
 // When each fence was seen reached on the host clock (now_ns): the completion thread's wait for the timeline returned (or the fence was done on the CPU). The device has no
 // GPU end on the host clock (vka_exec.c mtl_gpu_span), so this is the nearest one: the GPU's end plus the driver's report and the thread's wake-up. Read by the layer's frame
 // history (vka_exec.c mtl_gpu_done, hle_vi.c): 0 when not known (not reached yet, or more than DONE_AT fences ago)
@@ -796,7 +797,8 @@ void vka_fence_post(uint64_t fence, void *ops, int n, void (*run)(void *, int)) 
     }
     g_post[fence % POST_RING] = (post_rec){fence, ops, n, run};
     if (fence > g_submitted) g_submitted = fence;
-    pthread_cond_broadcast(&g_scv); pthread_mutex_unlock(&g_fmu);
+    if (g_comp_idle) pthread_cond_broadcast(&g_scv);   // awake, it reads g_submitted under g_fmu before it sleeps again
+    pthread_mutex_unlock(&g_fmu);
 }
 void vka_fence_cpu(uint64_t fence, void *ops, int n, void (*run)(void *, int)) {
     if (run) run(ops, n); else free(ops);
@@ -1131,7 +1133,7 @@ static void *completion_main(void *arg) {
     uint64_t stall_t0 = 0, stall_at = 0; int stall_logged = 0;
     for (;;) {
         pthread_mutex_lock(&g_fmu);
-        while (g_done >= g_submitted) pthread_cond_wait(&g_scv, &g_fmu);
+        while (g_done >= g_submitted) { g_comp_idle = 1; pthread_cond_wait(&g_scv, &g_fmu); g_comp_idle = 0; }
         // Wait for the next fence, not the last one handed to the queue: each fence is published (and its waiters woken) when the GPU reaches it. Waiting for the last one
         // held every earlier fence back until all work queued at that moment had run: Donkey Kong Bananza waits for its previous frame's last fence after queueing two
         // submissions of the next frame, so its wait ended only when those were done too. DM_VK_DONE_LAST=1 (live) waits for the last one, as before, for A/B runs
@@ -1386,6 +1388,11 @@ void vka_up_flush(void) {
 void vka_up_throttle(void) {
     if (!g_utl) return;
     double cap = VKA_ENVF("DM_VK_UPLOAD_INFLIGHT_MB", 256.0) * 1048576.0;
+    {   // every batch's staging taken as still in flight: under the cap there is nothing to wait for and no timeline query (~5 % of the replay thread at many small submissions)
+        VkDeviceSize all = 0;
+        pthread_mutex_lock(&g_smu); for (sblk *b = g_busy; b; b = b->next) if (b->up) all += b->size; pthread_mutex_unlock(&g_smu);
+        if ((double)all <= cap) return;
+    }
     for (;;) {
         uint64_t udone = up_done(), oldest = UINT64_MAX; VkDeviceSize fl = 0;
         pthread_mutex_lock(&g_smu);
