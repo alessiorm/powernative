@@ -83,7 +83,6 @@ jobs:
           printf %s "$NX_SIGN_STORE_B64" | base64 -d > "$NX_SIGN_STORE"
           cd bn/android/app
           ./gradlew --no-daemon -PnxLive=true -PnxVersion=${{ inputs.version }} -PnxReleaseKind=${{ inputs.kind }} -PnxNdkVersion=28.2.13676358 \
-            -PnxGames=0400486024DEC000,040074A01BF12000,01009BF0072D4000,01008CF01BAAC000,0100F2C0115B6000,010015100B514000 \
             -PnxPackStage=$RUNNER_TEMP/nxwork/stage apk
           rm -f "$NX_SIGN_STORE"
           ls -la out
