@@ -67,6 +67,16 @@ static void differential(const nvn_texdesc *d, unsigned level, unsigned layer) {
         linear[((size_t)z * rows + y) * pitch + x] = storage[base + nvn_bl_offset(x, y, z, lb, rows, th, td, nvn_gob_order(d))];
     CHECK(!nvn_deswizzle(d, level, layer, storage, out, pitch) && !memcmp(linear, out, nlin + 32),
           "D read differs target %d format %#x flags %#x mip %u layer %u", d->target, d->format, d->flags, level, layer);
+    if (rows > 10) {
+        memset(out, 0xAB, nlin + 32);
+        CHECK(!nvn_deswizzle_rows(d, level, layer, storage, out, pitch, 3, rows - 2), "D partial read");
+        for (uint32_t z = 0; z < slices; z++) {
+            size_t at = (size_t)z * rows * pitch;
+            memset(linear + at, 0xAB, 3 * pitch);
+            memset(linear + at + (rows - 2) * pitch, 0xAB, 2 * pitch);
+        }
+        CHECK(!memcmp(linear, out, nlin + 32), "D partial read changed unrequested rows");
+    }
     for (size_t i = 0; i < nlin; i++) linear[i] = rnd();
     memcpy(expected, storage, nst);
     for (uint32_t z = 0; z < slices; z++) for (uint32_t y = 0; y < rows; y++) for (uint32_t x = 0; x < rb; x++)
@@ -155,6 +165,16 @@ static void differential_shapes(void) {
         nvn_texlayout L; nvn_tex_layout(&d, &L);
         for (unsigned l = 0; l < d.levels; l++) {
             differential(&d, l, L.layers - 1); cases++;
+        }
+    }
+    // Cross the band threshold in both layouts, including partial columns, 3D slices and padded pitches.
+    for (unsigned order = 0; order < 2; order++) {
+        for (unsigned w = 511; w <= 513; w++) {
+            nvn_texdesc d = {1, 0x25, 0, 0, w, 256, 1, 1, 0, 0, 0};
+            d.gob_order = order;
+            differential(&d, 0, 0); cases++;
+            d.target = 2; d.depth = 3; d.height = 129;
+            differential(&d, 0, 0); cases++;
         }
     }
     // Sparse levels wide enough for padded GOB columns, followed by their mip tails.
