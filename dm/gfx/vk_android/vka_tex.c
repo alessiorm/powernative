@@ -3869,6 +3869,14 @@ static void release_view_locked(vka_img *im) {
     if (im->refs > 1) im->refs--;
     else unref_locked(im);
 }
+// Ocarina's baked lighting: single-mip BC5 maps and three-layer BC6H/BC7 arrays of varying sizes. DM_VK_OOT_LIGHT_ATLAS_PREFETCH=1 (live, default 0) prepares them when their
+// sampled pool slots are written, so indirect reads have an image at the first use
+static int oot_light_atlas(const treg_ent *e) {
+    const nvn_texdesc *d = &e->t.d;
+    if (e->img || !e->t.mem || (d->flags && d->flags != NVN_TEXTURE_FLAGS_IMAGE) || d->levels != 1 || d->samples > 1) return 0;
+    if (d->format == NVN_FORMAT_RGTC2_UNORM && d->target == NVN_TEXTURE_TARGET_2D && d->depth == 1) return 1;
+    return d->target == NVN_TEXTURE_TARGET_2D_ARRAY && d->depth == 3 && (d->format == NVN_FORMAT_BPTC_UFLOAT || d->format == NVN_FORMAT_BPTC_UNORM);
+}
 static void write_tex(int id, VkCommandBuffer cb, uint64_t fence, VkWriteDescriptorSet *w, VkDescriptorImageInfo *ii, uint64_t *serial, int *did_gpu) {   // caller holds g_tmu; it is let go while the image is made. serial: the image's (0: the null view)
     treg_ent ent = *treg_lookup(id), *e = &ent;
     if (e->img && VKA_ENV("DM_VK_IMG_UPGRADE", 1)) e->t.d.flags |= NVN_TEXTURE_FLAGS_IMAGE;   // an image registration is image intent (nvn_mtl.m image_prepare), with or without the texture's IMAGE flag
@@ -3880,6 +3888,7 @@ static void write_tex(int id, VkCommandBuffer cb, uint64_t fence, VkWriteDescrip
     // (docs/reference/rendering.md "Textures read only through the pool were never made", issue #97). Open: make such a texture at its first read through the pool
     // A slot the GPU read through the pool while it held the null view (PFB_WANT, "Texture pool reads") is made here as a first use: the image the read asked for
     int want = g_pfb_st && (g_pfb_st[id] & PFB_WANT), eager = want || VKA_ENV("DM_VK_EAGER_TEX", PVR_NO_POOL_FB);
+    if (!eager && !strcmp(DM_GAME_ID, "0400486024DEC000") && VKA_ENV("DM_VK_OOT_LIGHT_ATLAS_PREFETCH", 0) && oot_light_atlas(e)) eager = 1;
     if (want) g_pfb_st[id] &= (uint8_t)~PFB_WANT;
     // DM_VK_POOL_PREWARM: a slot whose image is not made yet looks its texture up in the list of earlier runs' pool reads; a pool read's texture is added (ppw_*)
     smap_ent *pse = e->t.serial ? map_get(e->t.serial) : NULL;
