@@ -133,7 +133,11 @@ static inline int vkfb_to_anon(int fd, uint64_t off, uintptr_t lo, size_t n, con
     if (t == MAP_FAILED) return -errno;
     for (uint64_t o = off; o < off + n;) {
         off_t d = lseek(fd, (off_t)o, SEEK_DATA);
-        if (d < 0 || (uint64_t)d >= off + n) break;   // (ENXIO: no data past o)
+        if (d < 0) {
+            if (errno == ENXIO) break;   // no data past o
+            int e = errno; munmap(t, n); return -e;   // an incomplete extent scan: never publish a partial copy over the original
+        }
+        if ((uint64_t)d >= off + n) break;
         off_t h = lseek(fd, d, SEEK_HOLE); uint64_t he = h < 0 || (uint64_t)h > off + n ? off + n : (uint64_t)h;
         for (uint64_t p = (uint64_t)d & ~(uint64_t)(VKFB_PG - 1); p < he; p += VKFB_PG) {
             uintptr_t a = lo + (p - off); int rd = 0;
