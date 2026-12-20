@@ -1036,6 +1036,11 @@ static int present_one(const pq_item *it) {
     g_fg_acquire_ns += acquire_ns;
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { g_recreate = 1; vka_tex_drop(im); return 0; }
     if (r == VK_SUBOPTIMAL_KHR) suboptimal();   // presented this once; the next present recreates when the size or the rotation changed
+    // A FIFO image comes back only when the engine retires a present: once it holds every image, every later acquire waits its full second (1 fps for the rest of the run,
+    // seen on Qualcomm's driver). Three timeouts in a row: a new swapchain, as for VK_ERROR_OUT_OF_DATE_KHR
+    { static int acq_to; if (r != VK_TIMEOUT) acq_to = 0; else if (++acq_to >= 3) { acq_to = 0; g_recreate = 1;
+        static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("vkAcquireNextImageKHR timed out 3 times in a row: a new swapchain"); } }
+    if (r == VK_ERROR_DEVICE_LOST) vka_device_lost("vkAcquireNextImageKHR");
     if (r && r != VK_SUBOPTIMAL_KHR) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("vkAcquireNextImageKHR %d", r); vka_tex_drop(im); return 0; }
     vk.vkResetFences(V.dev, 1, &g_fr[k].fence);
     VkCommandBuffer cb = g_fr[k].cb; vk.vkResetCommandBuffer(cb, 0);
