@@ -46,18 +46,17 @@ enum { MAXT = 24 };   // (16 until 2026-11-16: DKB's main, job and execute threa
 static int32_t g_tid[MAXT]; static uint8_t g_guest[MAXT]; static int g_nt, g_dirty, g_guests_off;   // g_guest: added by adpf_guests; g_guests_off: a session with them was refused
 static int64_t g_target = 16666667;
 
-static int avail(void) {
-    if (g_state) return g_state > 0;
+static void avail_init(void) {
     g_state = -1;
-    const char *e = getenv("DM_VK_ADPF"); if (e && !atoi(e)) { VLOG("DM_VK_ADPF=0: no performance hint session"); return 0; }
+    const char *e = getenv("DM_VK_ADPF"); if (e && !atoi(e)) { VLOG("DM_VK_ADPF=0: no performance hint session"); return; }
     void *h = dlopen("libandroid.so", RTLD_NOW);
-    if (!h) return 0;
+    if (!h) return;
     H.get = dlsym(h, "APerformanceHint_getManager"); H.create = dlsym(h, "APerformanceHint_createSession"); H.target = dlsym(h, "APerformanceHint_updateTargetWorkDuration");
     H.report = dlsym(h, "APerformanceHint_reportActualWorkDuration"); H.threads = dlsym(h, "APerformanceHint_setThreads"); H.close = dlsym(h, "APerformanceHint_closeSession");
     H.wd_create = dlsym(h, "AWorkDuration_create"); H.wd_release = dlsym(h, "AWorkDuration_release"); H.wd_start = dlsym(h, "AWorkDuration_setWorkPeriodStartTimestampNanos");
     H.wd_total = dlsym(h, "AWorkDuration_setActualTotalDurationNanos"); H.wd_cpu = dlsym(h, "AWorkDuration_setActualCpuDurationNanos");
     H.wd_gpu = dlsym(h, "AWorkDuration_setActualGpuDurationNanos"); H.report2 = dlsym(h, "APerformanceHint_reportActualWorkDuration2");
-    if (!H.get || !H.create || !H.target || !H.report || !H.get()) { VRED("no ADPF performance hint manager: the frame's threads run on the default governor"); return 0; }
+    if (!H.get || !H.create || !H.target || !H.report || !H.get()) { VRED("no ADPF performance hint manager: the frame's threads run on the default governor"); return; }
     H.cfg_create = dlsym(h, "ASessionCreationConfig_create"); H.cfg_release = dlsym(h, "ASessionCreationConfig_release"); H.cfg_tids = dlsym(h, "ASessionCreationConfig_setTids");
     H.cfg_target = dlsym(h, "ASessionCreationConfig_setTargetWorkDurationNanos"); H.cfg_pipeline = dlsym(h, "ASessionCreationConfig_setGraphicsPipeline");
     H.create_cfg = dlsym(h, "APerformanceHint_createSessionUsingConfig"); H.feature = dlsym(h, "APerformanceHint_isFeatureSupported");
@@ -69,8 +68,9 @@ static int avail(void) {
         VLOG("ADPF features: %s; report with GPU time %s", b, H.report2 && H.wd_gpu ? "yes" : "no");
     }
     g_state = 1;
-    return 1;
 }
+// Looked up once (upstream d00ccdb92): a thread that came while another was still looking returned with nothing and never joined the session; pthread_once also publishes H
+static int avail(void) { static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, avail_init); return g_state > 0; }
 static void session_make(void);
 // A thread that has exited makes the platform refuse the whole thread list (Echoes of Wisdom's intro movie thread, added by adpf_guests: no session at all, 27 -> 23 fps,
 // 2026-11-11), so exited ones leave the list first; a list still refused loses the game's threads and they are not added again
