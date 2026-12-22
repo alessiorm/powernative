@@ -570,7 +570,6 @@
     <string name="home_pick_a_pack_folder_hint">%1$s\n\n如果你有專為此 %2$s 製作的遊戲包資料夾（包含 pack.tsv），可以選擇它。</string>
     <string name="home_remove_entry_message">只會移除列表條目。你的傾印、其遊戲包和存檔會保留在手機上；透過“新增遊戲”可將其找回。</string>
     <string name="home_remove_entry_message_save">只會移除列表條目。你的傾印、其遊戲包和存檔（%1$s）會保留在手機上；透過“新增遊戲”可將其找回。</string>
-    <string name="home_edition_needs_pack">%1$s 需要自己的遊戲包（專屬的程式碼和著色器）。請在電腦上使用 scripts/pack_android.py --program 1 準備，並放入應用程式的 packs/%2$s，或在遊戲頁面切換回原版本。</string>
     <string name="game_title_for">%1$s · %2$s</string>
     <string name="game_older_shaders_update_text">遊戲目前使用舊著色器執行。此版本使用更新的轉換器生成著色器。“更新著色器”會立即生成整套著色器，需要一些時間：請保持手機充電。也可稍後：遊戲頁面 › 儲存 › 重新準備。</string>
     <string name="game_show_n">顯示 %1$d</string>

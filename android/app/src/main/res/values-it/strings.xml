@@ -575,7 +575,6 @@
     <string name="home_pick_a_pack_folder_hint">%1$s\n\nSe hai una cartella di pacchetto creata proprio per questo %2$s (con pack.tsv), puoi sceglierla.</string>
     <string name="home_remove_entry_message">Sparisce solo la voce dell\'elenco. Il tuo dump, il suo pacchetto e i tuoi salvataggi restano sul telefono; «Aggiungi gioco» lo riporta.</string>
     <string name="home_remove_entry_message_save">Sparisce solo la voce dell\'elenco. Il tuo dump, il suo pacchetto e i tuoi salvataggi (%1$s) restano sul telefono; «Aggiungi gioco» lo riporta.</string>
-    <string name="home_edition_needs_pack">%1$s richiede un pacchetto proprio (codice e shader propri), e il telefono non può ancora crearlo: «Prepara» crea solo il pacchetto del gioco stesso. Per giocare alla versione Switch, disattiva l\'interruttore «Switch 2 Edition» nella pagina del gioco. Per giocare alla Edition, crea il suo pacchetto su un computer con scripts/pack_android.py --program 1 e mettilo in packs/%2$s dell\'app.</string>
     <string name="game_title_for">%1$s · %2$s</string>
     <string name="game_older_shaders_update_text">Il gioco ora usa i suoi vecchi shader. Questa versione crea shader con un traduttore aggiornato. «Aggiorna shader» crea ora l\'intero set, il che richiede un po\' di tempo: tieni il telefono in carica. Più tardi: pagina del gioco › Archiviazione › Prepara di nuovo.</string>
     <string name="game_show_n">Mostra %1$d</string>

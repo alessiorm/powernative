@@ -277,7 +277,6 @@ main/java/dev/nxnative/android/MainActivity.java	 (shaders on demand)
 main/java/dev/nxnative/android/MainActivity.java	no usable pack
 main/java/dev/nxnative/android/MainActivity.java	 other dump(s) of it on the list
 main/java/dev/nxnative/android/MainActivity.java	 by its build IDs
-main/java/dev/nxnative/android/MainActivity.java	Game: 
 main/java/dev/nxnative/android/MainActivity.java	\nPack: 
 main/java/dev/nxnative/android/MainActivity.java	Pack: 
 main/java/dev/nxnative/android/MainActivity.java	 (.nx)

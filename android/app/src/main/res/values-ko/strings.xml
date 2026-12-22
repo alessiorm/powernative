@@ -571,7 +571,6 @@
     <string name="home_pick_a_pack_folder_hint">%1$s\n\n정확히 이 %2$s용으로 만든 팩 폴더(pack.tsv 포함)가 있다면 선택할 수 있어요.</string>
     <string name="home_remove_entry_message">목록 항목만 없어져요. 덤프, 팩, 세이브는 휴대폰에 남아 있고, 게임 추가로 다시 불러올 수 있어요.</string>
     <string name="home_remove_entry_message_save">목록 항목만 없어져요. 덤프, 팩, 세이브(%1$s)는 휴대폰에 남아 있고, 게임 추가로 다시 불러올 수 있어요.</string>
-    <string name="home_edition_needs_pack">%1$s에는 전용 팩(전용 코드와 셰이더)이 필요해요. 컴퓨터에서 scripts/pack_android.py --program 1로 준비해 앱의 packs/%2$s에 넣거나, 게임 페이지에서 에디션을 다시 바꾸세요.</string>
     <string name="game_title_for">%1$s · %2$s</string>
     <string name="game_older_shaders_update_text">지금은 이전 셰이더로 게임이 플레이돼요. 이 버전은 개선된 변환기로 셰이더를 만들어요. 셰이더 업데이트를 누르면 지금 전체 세트를 빌드하는데, 시간이 걸리니 휴대폰을 충전기에 연결해 두세요. 나중에 하려면: 게임 페이지 › 저장 공간 › 다시 준비.</string>
     <string name="game_show_n">%1$d개 표시</string>

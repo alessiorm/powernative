@@ -573,7 +573,6 @@
     <string name="home_pick_a_pack_folder_hint">%1$s\n\nTam olarak bu %2$s için yapılmış bir paket klasörünüz varsa (pack.tsv ile) onu seçebilirsiniz.</string>
     <string name="home_remove_entry_message">Yalnızca liste girdisi gider. Dökümünüz, paketi ve kayıtlarınız telefonda kalır; Oyun ekle onu geri getirir.</string>
     <string name="home_remove_entry_message_save">Yalnızca liste girdisi gider. Dökümünüz, paketi ve kayıtlarınız (%1$s) telefonda kalır; Oyun ekle onu geri getirir.</string>
-    <string name="home_edition_needs_pack">%1$s kendi paketine ihtiyaç duyar (kendi kodu ve gölgelendiricileri). Onu bilgisayarda scripts/pack_android.py --program 1 ile hazırlayıp uygulamanın packs/%2$s klasörüne koyun veya oyun sayfasında sürümü geri değiştirin.</string>
     <string name="game_title_for">%1$s · %2$s</string>
     <string name="game_older_shaders_update_text">Oyun şu an eski gölgelendiricilerle oynanıyor. Bu sürüm, güncellenmiş bir çevirmenle gölgelendirici üretir. Gölgelendiricileri güncelle tüm kümeyi şimdi oluşturur, biraz sürer: telefonu şarjda tutun. Sonra: oyun sayfası › Depolama › Yeniden hazırla.</string>
     <string name="game_show_n">%1$d göster</string>

@@ -574,7 +574,6 @@
     <string name="home_pick_a_pack_folder_hint">%1$s\n\nSe você tiver uma pasta de pacote feita exatamente para este %2$s (com pack.tsv), pode escolhê-la.</string>
     <string name="home_remove_entry_message">Apenas o item da lista é removido. Seu dump, o pacote e seus saves permanecem no celular; Adicionar jogo traz de volta.</string>
     <string name="home_remove_entry_message_save">Apenas o item da lista é removido. Seu dump, o pacote e seus saves (%1$s) permanecem no celular; Adicionar jogo traz de volta.</string>
-    <string name="home_edition_needs_pack">%1$s precisa de seu próprio pacote (código e shaders próprios), e o celular ainda não consegue gerar esse pacote: o Preparar cria apenas o pacote do jogo base. Para jogar a versão de Switch, desative a opção Switch 2 Edition na página do jogo. Para jogar a Edition, crie o pacote no computador com scripts/pack_android.py --program 1 e coloque-o em packs/%2$s no app.</string>
     <string name="game_title_for">%1$s · %2$s</string>
     <string name="game_older_shaders_update_text">O jogo roda agora com seus shaders antigos. Esta versão gera shaders com um tradutor atualizado. Atualizar shaders compila todo o conjunto agora, o que demora um pouco: mantenha o celular carregando. Depois: página do jogo › Armazenamento › Preparar novamente.</string>
     <string name="game_show_n">Mostrar %1$d</string>

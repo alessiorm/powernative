@@ -2600,12 +2600,11 @@ public final class MainActivity extends Activity {
         if (Edition.on(this, card.titleId) && Edition.offered(card)) {   // the card's edition switch: program 1 of its set, as a game of its own (Edition.forPlay reads its packs: off the main thread)
             new Thread(() -> {
                 Game e = Edition.forPlay(this, card);
-                String p1 = e == null ? Edition.program1(new File(card.gameDir)) : null;
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
-                    if (e != null) { launchGame(e); return; }
-                    Ui.explain(this, Tx.s(R.string.home_no_pack_for_the_switch), Tx.s(R.string.home_edition_needs_pack, Edition.name(card), p1), "Game: " + card.gameDir)
-                            .setPositiveButton(android.R.string.ok, null).show();
+                    // ours: no pack of the Edition (the phone cannot make one): the Switch game starts, the switch stays as the player set it
+                    if (e == null) Toast.makeText(this, Tx.s(R.string.home_no_pack_for_the_switch), Toast.LENGTH_LONG).show();
+                    launchGame(e != null ? e : card);
                 });
             }, "nx-edition-pack").start();
             return;

@@ -604,7 +604,6 @@
     <string name="home_pick_a_pack_folder_hint">%1$s\n\nIf you have a pack folder made for exactly this %2$s (with pack.tsv), you can pick it.</string>
     <string name="home_remove_entry_message">Only the list entry goes. Your dump, its pack and your saves stay on the phone; Add game brings it back.</string>
     <string name="home_remove_entry_message_save">Only the list entry goes. Your dump, its pack and your saves (%1$s) stay on the phone; Add game brings it back.</string>
-    <string name="home_edition_needs_pack">%1$s needs its own pack (its own code and shaders), and the phone cannot make that one yet: Prepare makes the pack of the game itself only. To play the Switch version, turn the Switch 2 Edition switch off on the game\'s page. To play the Edition, make its pack on a computer with scripts/pack_android.py --program 1 and put it in the app\'s packs/%2$s.</string>
 
     <!-- titles of the game dialogs: "Setting · Game" -->
     <string name="game_title_for">%1$s · %2$s</string>

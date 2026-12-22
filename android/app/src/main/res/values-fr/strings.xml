@@ -575,7 +575,6 @@
     <string name="home_pick_a_pack_folder_hint">%1$s\n\nSi vous avez un dossier de pack fait exactement pour ce %2$s (avec pack.tsv), vous pouvez le choisir.</string>
     <string name="home_remove_entry_message">Seule l\'entrée de la liste disparaît. Votre dump, son pack et vos sauvegardes de jeu restent sur le téléphone ; Ajouter un jeu le ramène.</string>
     <string name="home_remove_entry_message_save">Seule l\'entrée de la liste disparaît. Votre dump, son pack et vos sauvegardes de jeu (%1$s) restent sur le téléphone ; Ajouter un jeu le ramène.</string>
-    <string name="home_edition_needs_pack">%1$s a besoin de son propre pack (son propre code et ses shaders). Préparez-le sur un ordinateur avec scripts/pack_android.py --program 1 et placez-le dans packs/%2$s de l\'app, ou rétablissez l\'édition sur la page du jeu.</string>
     <string name="game_title_for">%1$s · %2$s</string>
     <string name="game_older_shaders_update_text">Le jeu tourne actuellement avec ses anciens shaders. Cette version crée des shaders avec un traducteur mis à jour. Mettre à jour les shaders crée tout le jeu maintenant, ce qui prend du temps : gardez le téléphone en charge. Plus tard : la page du jeu › Stockage › Préparer à nouveau.</string>
     <string name="game_show_n">Afficher %1$d</string>

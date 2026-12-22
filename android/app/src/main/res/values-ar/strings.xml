@@ -581,7 +581,6 @@
     <string name="home_pick_a_pack_folder_hint">%1$s\n\nإذا كان لديك مجلد حزمة أُعدّ لـ %2$s هذا تحديدًا (ويحتوي على pack.tsv)، يمكنك اختياره.</string>
     <string name="home_remove_entry_message">يُزال إدخال القائمة فقط. يبقى التفريغ وحزمته وملفات الحفظ على الهاتف؛ و«إضافة لعبة» تعيدها.</string>
     <string name="home_remove_entry_message_save">يُزال إدخال القائمة فقط. يبقى التفريغ وحزمته وملفات الحفظ (%1$s) على الهاتف؛ و«إضافة لعبة» تعيدها.</string>
-    <string name="home_edition_needs_pack">يحتاج %1$s إلى حزمته الخاصة (رمزه ومُظلِّلاته). جهّزها على كمبيوتر باستخدام scripts/pack_android.py --program 1 وضعها في packs/%2$s داخل التطبيق، أو أعد تبديل الإصدار من صفحة اللعبة.</string>
     <string name="game_title_for">%1$s · %2$s</string>
     <string name="game_older_shaders_update_text">تعمل اللعبة الآن بمُظلِّلاتها الأقدم. ينشئ هذا الإصدار مُظلِّلات بمترجم محدَّث. «تحديث المُظلِّلات» يبني المجموعة كاملة الآن، ويستغرق وقتًا: أبقِ الهاتف موصولًا بالشاحن. لاحقًا: صفحة اللعبة › التخزين › إعادة التجهيز.</string>
     <string name="game_show_n">إظهار %1$d</string>
