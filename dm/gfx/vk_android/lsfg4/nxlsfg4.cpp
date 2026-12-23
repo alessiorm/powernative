@@ -26,6 +26,7 @@ static PFN_vkCreateComputePipelines real_create_pipelines;
 static VkPipelineCache g_cache;
 static VkExtent2D g_probe;   // images of this size can be copied from (nxlsfg4_probe): the library makes none so
 
+enum { TIMED_FRAME = 120 };
 static VkResult VKAPI_CALL vkCreateImage(VkDevice d, const VkImageCreateInfo *ci, const VkAllocationCallbacks *a, VkImage *out) {
     VkImageCreateInfo c = *ci;
     if (c.format == VK_FORMAT_R8G8B8A8_UNORM && c.extent.width == g_probe.width && c.extent.height == g_probe.height) c.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -40,6 +41,10 @@ static VkResult VKAPI_CALL vkCreateComputePipelines(VkDevice d, VkPipelineCache,
 struct nxlsfg4 {
     std::unique_ptr<fg4::Executor> e;
     int probe = -1, bank = 1;
+    VkDevice dev = VK_NULL_HANDLE;
+    VkQueryPool timer = VK_NULL_HANDLE;
+    uint32_t frames = 0; bool timed = false;
+    ~nxlsfg4() { if (timer) vkDestroyQueryPool(dev, timer, nullptr); }
 };
 
 static bool load(const nxlsfg4_info &i) {
@@ -77,12 +82,17 @@ nxlsfg4 *nxlsfg4_new(const nxlsfg4_info *i, char *err, int errn) {
         auto s = std::make_unique<nxlsfg4>();
         ff4::Device d{i->pd, i->dev};
         d.pyramidMode = i->tiled ? ff4::PyramidMode::tiled : ff4::PyramidMode::automatic;   // (without a queue to measure on: the DLL's own where the GPU can run it)
-        d.mixedWeightDots = i->fp16 && ff4::supportsMixedPrecision(i->pd);
+        d.probeQueue = i->queue; d.probeFamily = i->family;
+        VkPhysicalDeviceProperties props; vkGetPhysicalDeviceProperties(i->pd, &props);
+        d.mixedWeightDots = i->fp16 && props.vendorID != 0x1010 && ff4::supportsMixedPrecision(i->pd);   // PowerVR (Pixel 10, driver 26.1): 96 ms with, 65 without at 2404x1080
         s->e = std::make_unique<fg4::Executor>(d, fg4::Extent{(int)i->ext.width, (int)i->ext.height}, std::min(1.0f, std::max(i->flow, least)), true);
         s->probe = s->e->graph.pyramid[2].raw;   // the flow input at a quarter of its size
         const auto pe = s->e->graph.images[s->probe].size;
         g_probe = {(uint32_t)pe.w, (uint32_t)pe.h};
         s->e->init(dll, i->in, std::vector<VkImage>(i->outs, i->outs + i->gens), 0, i->in2);
+        s->dev = i->dev;
+        const VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, nullptr, 0, VK_QUERY_TYPE_TIMESTAMP, 2, 0};
+        if (vkCreateQueryPool(i->dev, &qi, nullptr, &s->timer) != VK_SUCCESS) s->timer = VK_NULL_HANDLE;   // (only the diagnostic is off)
         return s.release();
     } catch (const std::exception &e) { snprintf(err, (size_t)errn, "%s", e.what()); }
     return nullptr;
@@ -91,9 +101,25 @@ void nxlsfg4_free(nxlsfg4 *s) { delete s; }
 int nxlsfg4_record(nxlsfg4 *s, VkCommandBuffer cb, int seed, uint32_t ngen, int second) {
     try {
         s->bank ^= 1;
+        const bool timed = s->timer && !seed && ngen && ++s->frames == TIMED_FRAME;
+        if (timed) {
+            vkCmdResetQueryPool(cb, s->timer, 0, 2);
+            vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, s->timer, 0);
+        }
         s->e->run(cb, s->bank, seed != 0, seed ? 1 : ngen + 1, second != 0);
+        if (timed) { vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, s->timer, 1); s->timed = true; }
         return 1;
     } catch (const std::exception &) { return 0; }
+}
+int nxlsfg4_timing(nxlsfg4 *s, char *out, int n) {
+    if (!s->timed) return 0;
+    s->timed = false;
+    uint64_t t[2];
+    if (vkGetQueryPoolResults(s->dev, s->timer, 0, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) return 0;
+    const fg4::Plan &g = s->e->graph;   // (no times per pass: PowerVR books them all on the first one)
+    snprintf(out, (size_t)n, "%.1f ms, %zu passes in %d stages, flow %dx%d, first pass %s (probe %.0f/%.0f us), fp16 %d", double(t[1] - t[0]) * s->e->props.limits.timestampPeriod / 1e6,
+             g.steps.size(), (int)std::count(g.barrier.begin(), g.barrier.end(), 1), g.flow.w, g.flow.h, s->e->tiled ? "tiled" : "original", s->e->originalUs, s->e->tiledUs, (int)s->e->gpu.mixedWeightDots);
+    return 1;
 }
 VkImage nxlsfg4_probe(const nxlsfg4 *s, VkExtent2D *ext) {
     const auto pe = s->e->graph.images[s->probe].size;

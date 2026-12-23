@@ -17,9 +17,12 @@ typedef struct {
     uint32_t gens;                              // the most generated frames a game frame can have, 1..NXLSFG4_MAX_GENS
     VkImage in, outs[NXLSFG4_MAX_GENS];         // RGBA8 UNORM, GENERAL layout while the commands run
     VkImage in2;                                // a second input image for apps that alternate between two, else VK_NULL_HANDLE
+    VkQueue queue; uint32_t family;             // the caller's alone during nxlsfg4_new: the two first passes are timed on it and the faster one taken; VK_NULL_HANDLE: not timed
     int fp16, tiled;                            // shaderFloat16 is enabled on the device; the 16x16 first pass instead of the DLL's own 32x32
 } nxlsfg4_info;
 typedef struct nxlsfg4 nxlsfg4;
+// Once a session, some frames in and after that frame's submission has finished: its GPU time as text (1), else 0. A diagnostic
+__attribute__((visibility("default"))) int nxlsfg4_timing(nxlsfg4 *s, char *out, int n);
 // Whether the file is a Lossless.dll with the 4.0 model this build knows
 __attribute__((visibility("default"))) int nxlsfg4_accepts(const char *dll);
 // Every call is made from one thread. NULL: err says why

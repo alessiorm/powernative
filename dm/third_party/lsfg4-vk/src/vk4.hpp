@@ -427,7 +427,7 @@ class Executor {
         if (first)
             reset(cb);
         for (size_t i = 0; i < ((first || factor == 1) ? graph.prepareEnd : graph.synthBegin); i++) {
-            sync(cb);
+            if (graph.barrier[i]) sync(cb); // PowerNative
             draw(i == 0 && alternate ? otherInput[bank] : work[bank][i]);
         }
         if (!first && factor > 1) {

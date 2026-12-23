@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <vector>
+#include "schedule.hpp" // PowerNative
 namespace fg4 {
 using Ids = std::vector<int>;
 enum class Format { rgba8, rg16, r16, r8 };
@@ -31,6 +32,9 @@ struct Plan {
     bool mask;
     std::vector<Image> images;
     std::vector<Pass> steps;
+    std::vector<char> barrier;     // PowerNative: one per step, scheduleStages
+    std::vector<int> scratchPool;
+    bool staged = true;
     size_t prepareEnd{}, synthBegin{};
     // Two frame banks persist across calls. Workspaces are reused between scales.
     static constexpr int source = -2, output = -3;
@@ -192,6 +196,15 @@ struct Plan {
         if (mask)
             inputs.push_back(maskData.front());
         emit(404, inputs, {output});
+        // PowerNative: independent passes side by side
+        barrier.assign(steps.size(), 1);
+        if (!staged) return;
+        std::set<int> scratch;
+        for (auto& level : pyramid) scratch.insert(level.scratch.begin(), level.scratch.end());
+        if (scratchPool.empty()) scratchPool.assign(scratch.begin(), scratch.end());
+        const auto make = [&](Image like) { return image(like.size, like.format); };
+        scheduleStages(steps, 0, prepareEnd, images, scratchPool, scratch, make, barrier);
+        scheduleStages(steps, prepareEnd, synthBegin, images, scratchPool, scratch, make, barrier);
     }
 };
 } // namespace fg4

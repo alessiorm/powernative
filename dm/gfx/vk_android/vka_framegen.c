@@ -292,7 +292,7 @@ static int rebuild_now(VkExtent2D e, int flow, size_t gens, int quality) {
         vk.vkGetPhysicalDeviceFeatures2(V.pd, &f2);   // (vka_dev.c enables every feature the device has)
         F.v4_in = fg_image(e, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, LSFG_MAX_GENERATIONS + NFG, NULL);
         nxlsfg4_info in = {V.inst, V.pd, V.dev, vk.vkGetInstanceProcAddr, vk.vkGetDeviceProcAddr, lsfg_pcache(), getenv("DM_LSFG_DLL"), e, flow ? flow / 100.0f : 1.0f, (uint32_t)gens,
-                           F.v4_in ? F.v4_in->img : VK_NULL_HANDLE, {imgs[0], imgs[1], imgs[2]}, VK_NULL_HANDLE, f12.shaderFloat16, VKA_ENV("DM_LSFG4_TILED", 0)};
+                           F.v4_in ? F.v4_in->img : VK_NULL_HANDLE, {imgs[0], imgs[1], imgs[2]}, VK_NULL_HANDLE, VK_NULL_HANDLE, 0, f12.shaderFloat16, VKA_ENV("DM_LSFG4_TILED", 0)};
         if (F.v4_in && l4_open()) { uint64_t fp = vka_fp_host("LSFG 4.0"); F.v4 = L4.new_(&in, err, sizeof err); vka_fp_back(fp); }   // (it compiles through the driver's own entry points)
         if (!F.v4) {
             teardown(); F.v4_bad = 1; snprintf(F.v4_why, sizeof F.v4_why, "%s", err);
