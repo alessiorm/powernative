@@ -12,6 +12,11 @@ whole under the GNU General Public License, version 3 or later ([COPYING](../dm/
 complete source (this repository at the commit in the build tag). The MIT files keep their MIT license on their own; the rest of nxnative (the Mac and iPhone
 builds) stays MIT. `./gradlew apk -PnxLsfg=false` builds an APK without LSFG; it is still GPL-3.0-or-later as a whole when it carries the on-device packer, whose translator is GPL too (below).
 
+**LSFG 4.0 is GPL-3.0-only.** `libnxlsfg4.so` is [LSFG4-VK](https://github.com/AreChen/LSFG4-VK) by AreChen, unchanged in [`dm/third_party/lsfg4-vk`](../dm/third_party/lsfg4-vk/README.md)
+([LICENSE](../dm/third_party/lsfg4-vk/LICENSE), [NOTICE.md](../dm/third_party/lsfg4-vk/NOTICE.md): with DXVK's DXBC translator under the zlib license and PicoSHA2 under MIT), and its glue in
+`dm/gfx/vk_android/lsfg4`. An APK that carries it is therefore passed on under version 3 of the GPL. `-PnxLsfg=false` leaves it out too. The model and its shaders come
+from the user's own `Lossless.dll` at run time.
+
 The in-host online services link [Mbed TLS 4.3.0 and its bundled TF-PSA-Crypto](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-4.3.0) under the Apache-2.0 option and [nghttp2 1.71.0](https://github.com/nghttp2/nghttp2/releases/tag/v1.71.0) under MIT. The release archives verified by `scripts/fetch_online_deps.py` carry their license and copyright notices.
 
 **The shader translator is GPL-3.0-or-later as a whole.** It translates Switch 2 task and mesh programs with

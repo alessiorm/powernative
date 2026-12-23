@@ -48,6 +48,9 @@ GPL-3.0-or-later parts:
                             Ocarina neighbouring-map preload off, 0bf5fbef0 ->
                             dm/host/android/oot_ocb.c, DM_OOT_OCB_PRELOAD)
   - Eden / lsfg-vk          frame generation (dm/gfx/vk_android/lsfg)
+  - LSFG4-VK                frame generation 4.0 (AreChen, GPL-3.0-only;
+                            dm/third_party/lsfg4-vk, dm/gfx/vk_android/lsfg4),
+                            with DXVK's DXBC translator (zlib) and PicoSHA2 (MIT)
   - switch2mac / Eglantine  task and mesh shader lowering (dm/third_party/ryujinx)
   - Hokkaido                compute mesh emulation (dm/gfx/vk_android/vka_memu*)
   - Lichii / Hokkaido       mesh fallback hardening: out-of-range primitives

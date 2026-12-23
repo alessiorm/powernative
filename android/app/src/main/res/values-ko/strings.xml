@@ -300,6 +300,7 @@
     <string name="game_link_play">Link Play</string>
     <string name="game_looking_at_the_app_s">앱 저장 공간 확인 중…</string>
     <string name="game_made_when_first_drawn_may">처음 그릴 때 생성: 끊김이 있을 수 있음</string>
+    <string name="game_lsfg4_note">LSFG 4.0에는 Lossless Scaling 3.3 이상의 Lossless.dll이 필요합니다. 움직임이 더 깔끔하지만 2x에서는 성능 모드보다 GPU 시간이 더 듭니다</string>
     <string name="game_lsfg_quality">품질</string>
     <string name="game_lsfg_shaders">셰이더(품질: 생성된 프레임의 디테일 향상, GPU 시간 약 4배)</string>
     <string name="game_lsfg_screen_limit">화면이 최대 %1$d Hz로 동작합니다(Android 디스플레이 설정): 더 빠른 목표와 게임 프레임당 더 많은 프레임은 제외됩니다</string>

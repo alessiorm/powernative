@@ -300,6 +300,7 @@
     <string name="game_link_play">Link Play</string>
     <string name="game_looking_at_the_app_s">正在查看应用存储…</string>
     <string name="game_made_when_first_drawn_may">首次绘制时生成：可能卡顿</string>
+    <string name="game_lsfg4_note">LSFG 4.0 需要 Lossless Scaling 3.3 或更新版本的 Lossless.dll。运动画面更干净，但在 2x 时比性能模式占用更多 GPU 时间</string>
     <string name="game_lsfg_quality">质量</string>
     <string name="game_lsfg_shaders">着色器（质量：生成帧细节更多，GPU 时间约为四倍）</string>
     <string name="game_lsfg_screen_limit">屏幕最高以 %1$d Hz 运行（Android 显示设置）：不提供更快的目标和每个游戏帧更多的帧</string>

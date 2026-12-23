@@ -301,7 +301,7 @@ final class Prefs {
     static Integer recCap(Context c, String titleId) { return Recommend.cap(rec(c, titleId, Recommend.FPS_CAP), limited(titleId)); }
     /** Game settings › Reset to defaults: every choice of the game's own back to the main screen's default (Extra environment's lines stay) */
     static final String[] GAME_SETTINGS = {"window", "render_pct", "gfx_quality", "fps_cap", "gpu_driver", "gpu_ts", "pause_return", "ndsr_choice2", "ndsr_sharp", "drs2", "ram_saver", "ram_saver_strong", "decouple", "hold60", "vk_adpf_span_any", "full_vegetation", "gsr2_clarity", "dlss_sharp", "dlss_mode", "scene_res", "res_preset", "aspect", "cheats", "screen_scale",
-            "stretch", "picture_size", "motion_pct", "layer_label", "overlay", "lsfg", "lsfg_mult", "lsfg_target", "lsfg_flow", "lsfg_quality", "custom_card"};
+            "stretch", "picture_size", "motion_pct", "layer_label", "overlay", "lsfg", "lsfg_mult", "lsfg_target", "lsfg_flow", "lsfg_quality", "lsfg_v4", "custom_card"};
     static void resetGame(Context c, String titleId) {
         SharedPreferences.Editor e = of(c).edit();
         for (String k : GAME_SETTINGS) e.remove(gameKey(k, titleId));

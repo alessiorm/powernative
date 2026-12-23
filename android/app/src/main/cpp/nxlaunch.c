@@ -547,7 +547,7 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_overlayState(JNIEnv *env
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_frameGenSet(JNIEnv *env, jclass cls, jboolean on, jint mult, jint target, jint flow) {
     (void)env; (void)cls; if (nxhost_framegen_set) nxhost_framegen_set(on, mult, target, flow);
 }
-JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_frameGenQuality(JNIEnv *env, jclass cls, jboolean quality) {
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_frameGenQuality(JNIEnv *env, jclass cls, jint quality) {
     (void)env; (void)cls; if (nxhost_framegen_quality) nxhost_framegen_quality(quality);
 }
 JNIEXPORT jstring JNICALL Java_dev_nxnative_android_Native_frameGenStatus(JNIEnv *env, jclass cls) {

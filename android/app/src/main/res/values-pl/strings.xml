@@ -303,6 +303,7 @@
     <string name="game_link_play">Link Play</string>
     <string name="game_looking_at_the_app_s">Sprawdzanie pamięci aplikacji…</string>
     <string name="game_made_when_first_drawn_may">Tworzone przy pierwszym rysowaniu: możliwe zacięcia</string>
+    <string name="game_lsfg4_note">LSFG 4.0 wymaga pliku Lossless.dll z Lossless Scaling 3.3 lub nowszego. Ruch wygląda czyściej, ale przy 2x kosztuje więcej czasu GPU niż Wydajność</string>
     <string name="game_lsfg_quality">Jakość</string>
     <string name="game_lsfg_shaders">Shadery (Jakość: więcej szczegółów w generowanych klatkach, ok. cztery razy więcej czasu GPU)</string>
     <string name="game_lsfg_screen_limit">Ekran działa z częstotliwością do %1$d Hz (ustawienia wyświetlacza Androida): szybsze cele i więcej klatek na klatkę gry są pominięte</string>

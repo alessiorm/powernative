@@ -175,6 +175,21 @@ target_compile_options(main_hook PRIVATE -O2 -w)
 target_link_options(main_hook PRIVATE -Wl,-z,global)
 target_link_libraries(main_hook PRIVATE hook_impl)
 
+# Lossless Scaling frame generation 4.0 (LSFG4-VK, dm/third_party/lsfg4-vk, GPL-3.0-only; the glue in dm/gfx/vk_android/lsfg4): one library beside the hosts, opened by
+# vka_framegen.c when LSFG 4.0 is picked. Its two own GLSL passes are compiled with the NDK's glslc (src/pyramid.cmake); the model's shaders come from the user's Lossless.dll
+if(NX_LSFG)
+  set(FF4 ${TP}/lsfg4-vk)
+  file(GLOB FF4_DXBC CONFIGURE_DEPENDS ${FF4}/third_party/dxbc/src/dxbc/*.cpp ${FF4}/third_party/dxbc/src/spirv/*.cpp ${FF4}/third_party/dxbc/src/util/*.cpp)
+  add_library(nxlsfg4 SHARED ${GFX}/vk_android/lsfg4/nxlsfg4.cpp ${FF4_DXBC})
+  include(${FF4}/src/pyramid.cmake)
+  ff4_aux_shaders(nxlsfg4)
+  target_compile_features(nxlsfg4 PRIVATE cxx_std_20)
+  target_include_directories(nxlsfg4 PRIVATE ${TP}/vulkan-headers/include ${FF4}/include ${FF4}/src ${FF4}/third_party/picosha2 ${FF4}/third_party/dxbc/include/dxbc
+    ${FF4}/third_party/dxbc/include/spirv ${FF4}/third_party/dxbc/include/util ${FF4}/third_party/dxbc/include/dxvk)
+  target_compile_options(nxlsfg4 PRIVATE -O2 -w -fexceptions -frtti -fvisibility=hidden -ffunction-sections -fdata-sections)
+  target_link_options(nxlsfg4 PRIVATE -Wl,--gc-sections -Wl,--no-undefined -Wl,--exclude-libs,ALL)
+endif()
+
 # nxreplay: the frame replayer, an executable for adb shell (pushed beside libnxhost.so, run with LD_LIBRARY_PATH; android/TESTING.md "Frame capture and replay"). Gradle does not
 # build it (the APK does not carry it): cmake --build <build> --target nxreplay
 if(NOT NX_GAMES)

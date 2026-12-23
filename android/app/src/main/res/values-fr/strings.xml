@@ -302,6 +302,7 @@
     <string name="game_link_play">Link Play</string>
     <string name="game_looking_at_the_app_s">Analyse du stockage de l\'app…</string>
     <string name="game_made_when_first_drawn_may">Créés au premier affichage : peut saccader</string>
+    <string name="game_lsfg4_note">LSFG 4.0 nécessite le fichier Lossless.dll de Lossless Scaling 3.3 ou plus récent. Les mouvements sont plus nets, mais en 2x il coûte plus de temps GPU que Performance</string>
     <string name="game_lsfg_quality">Qualité</string>
     <string name="game_lsfg_shaders">Shaders (Qualité : plus de détails dans les images générées, environ quatre fois le temps GPU)</string>
     <string name="game_lsfg_screen_limit">L\'écran fonctionne à %1$d Hz au plus (réglages d\'affichage d\'Android) : les cibles plus rapides et plus d\'images par image du jeu ne sont pas proposées</string>

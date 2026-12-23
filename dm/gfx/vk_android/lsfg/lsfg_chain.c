@@ -198,6 +198,8 @@ static void pcache_save(void) {
     if (ok && !rename(tmp, g_pc_path)) VLOG("lsfg: pipeline cache %s: %zu bytes written", g_pc_path, n); else unlink(tmp);
     free(d);
 }
+VkPipelineCache lsfg_pcache(void) { pcache_open(); return g_pc; }
+void lsfg_pcache_keep(void) { pcache_save(); }
 static const lpasses *passes_get(const lsfg_modules *mods, int q) {
     lpasses *P = &g_ps[q != 0];
     if (P->state) return P->state > 0 ? P : NULL;

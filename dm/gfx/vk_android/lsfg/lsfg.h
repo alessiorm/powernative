@@ -53,6 +53,8 @@ typedef struct lsfg_chain lsfg_chain;
 // a game frame can have (each has its own working images); quality: the quality shader set (mods->quality), else performance. outs[g] are the images generation g writes
 // (storage, RGBA8)
 lsfg_chain *lsfg_chain_new(const lsfg_modules *mods, VkExtent2D ext, float flow_scale, size_t gens, int quality, VkImage outs[LSFG_MAX_GENERATIONS], VkImageView out_views[LSFG_MAX_GENERATIONS]);
+VkPipelineCache lsfg_pcache(void);   // the passes' pipeline cache, for LSFG 4.0's too (vka_framegen.c); lsfg_pcache_keep writes its file
+void lsfg_pcache_keep(void);
 void lsfg_chain_free(lsfg_chain *c);   // the GPU must be done with it
 VkImage lsfg_chain_input(lsfg_chain *c, uint64_t count);   // the image game frame count is copied into (GENERAL layout)
 VkImageView lsfg_chain_input_view(lsfg_chain *c, uint64_t count);   // (its view, RGBA8: DM_LSFG_TILES draws it)

@@ -178,6 +178,7 @@ DM_LOADHASH	developer	Diagnostics			text			both
 DM_LONGFRAME	developer	Diagnostics			text			both							
 DM_LONGFRAME_THREADS	developer	Diagnostics			text			both							
 DM_LSFG	developer	Performance			text			both							
+DM_LSFG4_TILED	developer	Diagnostics			text			both							
 DM_LSFG_AUTOFLOW	developer	Performance			text			both							
 DM_LSFG_CAP_HOLD	developer	Performance			text			both							
 DM_LSFG_DLL	developer	Diagnostics			text			both							

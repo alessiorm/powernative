@@ -5,7 +5,8 @@
 // frame's own timeline value as the present does, and the presents after it read the outputs in queue order behind a full barrier. Off by default; the user's own
 // Lossless.dll (the launcher finds it and passes DM_LSFG_DLL) is read once. Without NX_LSFG (a build without the GPL folder) every call reports "not in this build".
 // Settings: DM_LSFG=1, DM_LSFG_MULT=2..4, DM_LSFG_TARGET=0|fps, DM_LSFG_FLOW=0 (auto: the optical flow at the game's own resolution) or 25..100 (%), changed while running by
-// nxhost_framegen_set (the launcher's in-game settings); DM_LSFG_QUALITY=1 the quality shader set instead of performance (nxhost_framegen_quality)
+// nxhost_framegen_set (the launcher's in-game settings); DM_LSFG_QUALITY=1 the quality shader set instead of performance, 2 LSFG 4.0
+// (libnxlsfg4.so, lsfg4/nxlsfg4.h; DM_LSFG4_TILED=1: its 16x16 first pass, taken when the chain is made) (nxhost_framegen_quality)
 #if defined(__ANDROID__)
 #include "vka.h"
 #include "vka_fg_pace.h"
@@ -17,6 +18,8 @@
 #include <math.h>
 #ifdef NX_LSFG
 #include "lsfg/lsfg.h"
+#include "lsfg4/nxlsfg4.h"
+#include <dlfcn.h>
 #endif
 
 static _Atomic int g_on = -1, g_mult = 2, g_target, g_flow = 75, g_quality, g_state;   // g_state: 0 off, 1 generating, 2 on and not generating, -1 unavailable
@@ -24,6 +27,8 @@ static char g_reason[256] = "off";
 static pthread_mutex_t g_rmu = PTHREAD_MUTEX_INITIALIZER;
 static void reason(const char *fmt, const char *a) { pthread_mutex_lock(&g_rmu); snprintf(g_reason, sizeof g_reason, fmt, a); pthread_mutex_unlock(&g_rmu); }
 
+static int set_of(int q) { return q == 2 ? 2 : q != 0; }   // the shader set: 0 performance, 1 quality (both LSFG 3.1), 2 LSFG 4.0
+static const char *set_name(int q) { return q == 2 ? "LSFG 4.0" : q ? "quality" : "performance"; }
 static void settings_init(void) {
     int exp = -1;
     if (atomic_load(&g_on) != -1) return;
@@ -31,7 +36,7 @@ static void settings_init(void) {
     if ((e = getenv("DM_LSFG_MULT"))) atomic_store(&g_mult, atoi(e));
     if ((e = getenv("DM_LSFG_TARGET"))) atomic_store(&g_target, atoi(e));
     if ((e = getenv("DM_LSFG_FLOW"))) atomic_store(&g_flow, atoi(e));
-    if ((e = getenv("DM_LSFG_QUALITY"))) atomic_store(&g_quality, atoi(e) != 0);
+    if ((e = getenv("DM_LSFG_QUALITY"))) atomic_store(&g_quality, set_of(atoi(e)));
     e = getenv("DM_LSFG");
     atomic_compare_exchange_strong(&g_on, &exp, e && atoi(e) ? 1 : 0);
 }
@@ -45,7 +50,8 @@ void nxhost_framegen_set(int on, int multiplier, int target_rate, int flow_pct) 
 }
 void nxhost_framegen_quality(int quality) {
     settings_init();
-    if (atomic_exchange(&g_quality, quality != 0) != (quality != 0)) VLOG("frame generation: %s shaders", quality ? "quality" : "performance");
+    quality = set_of(quality);
+    if (atomic_exchange(&g_quality, quality) != quality) VLOG("frame generation: %s shaders", set_name(quality));
 }
 
 int nxhost_framegen_status(char *buf, int n) {
@@ -66,6 +72,8 @@ int vka_fg_frag_set(const vka_img *src, vka_fg_draw *out) { (void)src; (void)out
 #else
 enum { NFG = 3, TILE_P = 6, TILE_HOLD = 3, TILE_CAP = 128 };   // DM_LSFG_TILES: tiles of 6x6 probe pixels (32x32 at 720p, flow 75 %), still after 3 matches
 static struct {
+    nxlsfg4 *v4; vka_img *v4_in; int v4_seeded, v4_bad, no31; char v4_why[160];   // LSFG 4.0: its session instead of chain, the one input image, its history started, not usable in this run; the DLL has no 3.1 shaders
+    VkDeviceSize probe_bpp;
     int state;                         // 0 not tried, 1 ready (modules loaded), -1 unavailable
     lsfg_modules mods;
     lsfg_chain *chain; VkExtent2D ext; int flow, quality; size_t gens;   // gens: the generated frames a game frame can have in this chain; quality: its shader set
@@ -108,20 +116,49 @@ static int load(void) {
     if (!path || !*path) { unavailable("%s", "no Lossless.dll (the launcher looks in Documents/Emulation/bios, Switch2 and the app's files; or pick it in the launcher)"); return 0; }
     uint64_t t0 = now_ns();
     int r = lsfg_dll_load(path, &F.mods);
+    if (r == LSFG_MISSING_SHADERS || r == LSFG_TRANSLATION_FAILED) {   // a DLL with the 4.0 model only: LSFG 4.0 whatever set is picked (fg_set)
+        F.no31 = 1; F.state = 1;
+        VLOG("frame generation: no LSFG 3.1 shaders in %s (%s): LSFG 4.0", path, lsfg_status_name(r));
+        return 1;
+    }
     if (r) { char b[200]; snprintf(b, sizeof b, "%s: %s", path, lsfg_status_name(r)); unavailable("%s", b); return 0; }
     VLOG("frame generation: %d shaders from %s (%.1f ms)%s", F.mods.n, path, (now_ns() - t0) / 1e6, F.mods.quality ? ", with the quality set" : ", no quality set in this DLL");
     F.state = 1;
     return 1;
 }
 
+// LSFG 4.0's library, opened once, at the first chain of it
+static struct { int state; __typeof__(&nxlsfg4_new) new_; __typeof__(&nxlsfg4_free) free_; __typeof__(&nxlsfg4_record) record; __typeof__(&nxlsfg4_probe) probe; __typeof__(&nxlsfg4_bytes) bytes; } L4;
+static int l4_open(void) {
+    if (L4.state) return L4.state > 0;
+    L4.state = -1;
+    void *h = dlopen("libnxlsfg4.so", RTLD_NOW | RTLD_LOCAL);
+    if (!h) { VRED("frame generation: libnxlsfg4.so not loaded (%s): no LSFG 4.0", dlerror()); return 0; }
+    *(void **)&L4.new_ = dlsym(h, "nxlsfg4_new"); *(void **)&L4.free_ = dlsym(h, "nxlsfg4_free"); *(void **)&L4.record = dlsym(h, "nxlsfg4_record");
+    *(void **)&L4.probe = dlsym(h, "nxlsfg4_probe"); *(void **)&L4.bytes = dlsym(h, "nxlsfg4_bytes");
+    if (!L4.new_ || !L4.free_ || !L4.record || !L4.probe || !L4.bytes) { VRED("frame generation: libnxlsfg4.so lacks an entry point: no LSFG 4.0"); return 0; }
+    L4.state = 1;
+    return 1;
+}
+static int fg_set(void) {   // the shader set of the next chain: what is picked, or what the DLL and the GPU can do
+    int q = atomic_load(&g_quality);
+    if (F.no31) return 2;
+    if (q == 2 && F.v4_bad) q = 0;   // (why: said when it failed)
+    return q == 1 ? F.mods.quality : q;
+}
+
 static void teardown(void) {
-    if (!F.chain && !F.out[0]) return;
+    if (!F.chain && !F.v4 && !F.out[0]) return;
     vka_queue_idle();   // (a CPU wait: a gate holding the queue opens, vka_dev.c)
     for (int i = 0; i < NFG; i++) {
         if (F.fr[i].held) { vka_tex_drop(F.fr[i].held); F.fr[i].held = NULL; }
         if (F.fr[i].raw) { vka_tex_drop(F.fr[i].raw); F.fr[i].raw = NULL; }
     }
-    lsfg_chain_free(F.chain); F.chain = NULL;
+    if (F.chain) lsfg_chain_free(F.chain);
+    F.chain = NULL;
+    if (F.v4) L4.free_(F.v4);
+    if (F.v4_in) vka_tex_drop(F.v4_in);
+    F.v4 = NULL; F.v4_in = NULL; F.v4_seeded = 0;
     for (int i = 0; i < LSFG_MAX_GENERATIONS; i++) {
         if (F.out_view[i]) vk.vkDestroyImageView(V.dev, F.out_view[i], NULL);
         F.out_view[i] = VK_NULL_HANDLE;
@@ -142,9 +179,9 @@ static void teardown(void) {
 // size) into a host-visible buffer; once its fence is done (looked at without waiting, in frame order) it is compared byte for byte with the frame before. After two
 // matches in a row (three identical frames) the next game frames generate nothing until one differs. Exact equality only: a frame that changes at all generates, so motion
 // is never cut, and the decision is a frame late at most (the first moving frame after a still stretch has no generated frame before it)
-static int probe_make(VkExtent2D e) {
-    F.probe_ext = e;
-    VkDeviceSize n = (VkDeviceSize)e.width * e.height; F.probe_stride = (n + 255) & ~(VkDeviceSize)255;
+static int probe_make(VkExtent2D e, VkDeviceSize bpp) {   // bpp: R8 (LSFG 3.1) or RGBA8 (4.0)
+    F.probe_ext = e; F.probe_bpp = bpp;
+    VkDeviceSize n = (VkDeviceSize)e.width * e.height * bpp; F.probe_stride = (n + 255) & ~(VkDeviceSize)255;
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = F.probe_stride * NFG, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
     VkResult r = vk.vkCreateBuffer(V.dev, &bi, NULL, &F.probe_buf);
     VkMemoryRequirements mr = {0}; if (!r) vk.vkGetBufferMemoryRequirements(V.dev, F.probe_buf, &mr);
@@ -155,7 +192,7 @@ static int probe_make(VkExtent2D e) {
     if (!r) r = vk.vkBindBufferMemory(V.dev, F.probe_buf, F.probe_mem, 0);
     void *map = NULL; if (!r) r = vk.vkMapMemory(V.dev, F.probe_mem, 0, VK_WHOLE_SIZE, 0, &map);
     if (!r && !(F.probe_last = malloc((size_t)n))) r = VK_ERROR_OUT_OF_HOST_MEMORY;
-    if (!r) F.tile_still = calloc((size_t)((e.width + TILE_P - 1) / TILE_P) * ((e.height + TILE_P - 1) / TILE_P), 1);   // (none: DM_LSFG_TILES stays off)
+    if (!r && bpp == 1) F.tile_still = calloc((size_t)((e.width + TILE_P - 1) / TILE_P) * ((e.height + TILE_P - 1) / TILE_P), 1);   // (none: DM_LSFG_TILES stays off)
     if (r) { VRED("frame generation: still-picture buffer: %d (the check is off)", r); if (F.probe_buf) vk.vkDestroyBuffer(V.dev, F.probe_buf, NULL); if (F.probe_mem) vk.vkFreeMemory(V.dev, F.probe_mem, NULL);
              F.probe_buf = VK_NULL_HANDLE; F.probe_mem = VK_NULL_HANDLE; return 0; }
     F.probe_map = map;
@@ -167,7 +204,7 @@ static void probe_poll(void) {   // every finished submission's probe, oldest fi
         for (int i = 0; i < NFG; i++) if (F.fr[i].probed && (j < 0 || F.fr[i].probe_count < F.fr[j].probe_count)) j = i;
         if (j < 0 || vk.vkWaitForFences(V.dev, 1, &F.fr[j].fence, VK_TRUE, 0) != VK_SUCCESS) return;
         F.fr[j].probed = 0;
-        size_t n = (size_t)F.probe_ext.width * F.probe_ext.height; const uint8_t *p = F.probe_map + (size_t)j * F.probe_stride;
+        size_t n = (size_t)F.probe_ext.width * F.probe_ext.height * F.probe_bpp; const uint8_t *p = F.probe_map + (size_t)j * F.probe_stride;
         int consec = F.probe_last_count && F.fr[j].probe_count == F.probe_last_count + 1, same = consec && !memcmp(p, F.probe_last, n);
         if (F.tile_still) {   // DM_LSFG_TILES: off, the counts start again (a mask from before would trust tiles that moved meanwhile)
             if (VKA_ENV("DM_LSFG_TILES", 0)) lsfg_tiles_note(F.tile_still, p, F.probe_last, (int)F.probe_ext.width, (int)F.probe_ext.height, TILE_P, consec);
@@ -248,10 +285,30 @@ static int rebuild_now(VkExtent2D e, int flow, size_t gens, int quality) {
     VkImage imgs[LSFG_MAX_GENERATIONS] = {0};
     for (size_t i = 0; i < gens && i < LSFG_MAX_GENERATIONS; i++) { if (!(F.out[i] = out_new(e, (int)i, &F.out_view[i]))) { teardown(); return 0; } imgs[i] = F.out[i]->img; }
     uint64_t t0 = now_ns();
+    if (quality == 2) {
+        char err[200] = "libnxlsfg4.so is missing";
+        VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
+        vk.vkGetPhysicalDeviceFeatures2(V.pd, &f2);   // (vka_dev.c enables every feature the device has)
+        F.v4_in = fg_image(e, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, LSFG_MAX_GENERATIONS + NFG, NULL);
+        nxlsfg4_info in = {V.inst, V.pd, V.dev, vk.vkGetInstanceProcAddr, vk.vkGetDeviceProcAddr, lsfg_pcache(), getenv("DM_LSFG_DLL"), e, flow ? flow / 100.0f : 1.0f, (uint32_t)gens,
+                           F.v4_in ? F.v4_in->img : VK_NULL_HANDLE, {imgs[0], imgs[1], imgs[2]}, VK_NULL_HANDLE, f12.shaderFloat16, VKA_ENV("DM_LSFG4_TILED", 0)};
+        if (F.v4_in && l4_open()) { uint64_t fp = vka_fp_host("LSFG 4.0"); F.v4 = L4.new_(&in, err, sizeof err); vka_fp_back(fp); }   // (it compiles through the driver's own entry points)
+        if (!F.v4) {
+            teardown(); F.v4_bad = 1; snprintf(F.v4_why, sizeof F.v4_why, "%s", err);
+            VRED("frame generation: no LSFG 4.0: %s%s", err, F.no31 ? "" : ": performance (LSFG 3.1) instead");
+            return F.no31 ? 0 : rebuild_now(e, flow, gens, 0);
+        }
+        lsfg_pcache_keep();
+        F.ext = e; F.flow = flow; F.gens = gens; F.quality = quality; F.cgen++;
+        { VkExtent2D pe; L4.probe(F.v4, &pe); probe_make(pe, 4); }
+        VLOG("frame generation: LSFG 4.0 for %ux%u, flow %d%%, up to %zu generated frames, %.1f MiB, made in %.1f ms", e.width, e.height, flow, gens, L4.bytes(F.v4) / 1048576.0, (now_ns() - t0) / 1e6);
+        return 1;
+    }
     F.chain = lsfg_chain_new(&F.mods, e, flow ? flow / 100.0f : 1.0f, gens, quality, imgs, F.out_view);
     if (!F.chain) { teardown(); return 0; }
     F.ext = e; F.flow = flow; F.gens = gens; F.quality = quality; F.cgen++;
-    { VkExtent2D pe; lsfg_chain_probe(F.chain, &pe); probe_make(pe); }   // (without it the still-picture check is off)
+    { VkExtent2D pe; lsfg_chain_probe(F.chain, &pe); probe_make(pe, 1); }   // (without it the still-picture check is off)
     VLOG("frame generation: chain for %ux%u, %s shaders, up to %zu generated frames, made in %.1f ms", e.width, e.height, quality ? "quality" : "performance", gens, (now_ns() - t0) / 1e6);
     return 1;
 }
@@ -287,7 +344,7 @@ static void gputime_take(unsigned k) {   // slot k's fence is signalled
     if (TA.n == 600) {
         VLOG("frame generation: GPU %.2f ms a game frame on average (%.2f at most), %.2f generated frames a game frame, %s order, %s shaders, %ux%u flow %d%%; %u game frames "
              "not generated meanwhile for a still picture", TA.sum / TA.n, TA.max, TA.ng / TA.n, TA.serial ? "serial (DM_LSFG_SCHED=0)" : "wavefront",
-             F.quality ? "quality" : "performance", F.ext.width, F.ext.height, F.flow, F.still_frames);
+             set_name(F.quality), F.ext.width, F.ext.height, F.flow, F.still_frames);
         int s = TA.serial; unsigned cg = TA.cgen; memset(&TA, 0, sizeof TA); TA.serial = s; TA.cgen = cg; F.still_frames = 0;
     }
 }
@@ -300,7 +357,7 @@ static float half_f(uint16_t h) {
     return s ? -v : v;
 }
 static void fg_dump(unsigned k, uint64_t count, size_t ng) {
-    lsfg_dbg_img im[16]; int n = lsfg_chain_debug_images(F.chain, im, 12);
+    lsfg_dbg_img im[16]; int n = F.chain ? lsfg_chain_debug_images(F.chain, im, 12) : 0;
     for (size_t g = 0; g < ng && n < 16; g++) { static const char *gn[3] = {"gen0", "gen1", "gen2"}; im[n++] = (lsfg_dbg_img){F.out[g]->img, F.ext, VK_FORMAT_R8G8B8A8_UNORM, gn[g]}; }
     VkDeviceSize off[16], tot = 0;
     for (int i = 0; i < n; i++) { int bpp = im[i].fmt == VK_FORMAT_R8_UNORM ? 1 : im[i].fmt == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : 4; off[i] = tot; tot += ((VkDeviceSize)im[i].ext.width * im[i].ext.height * bpp + 255) & ~(VkDeviceSize)255; }
@@ -371,7 +428,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     if (vka_hung()) return 0;
     int on = atomic_load(&g_on) > 0, mult = atomic_load(&g_mult), target = atomic_load(&g_target), flow = atomic_load(&g_flow);
     if (!on) {
-        if (F.chain) { teardown(); VLOG("frame generation off"); }
+        if (F.chain || F.v4) { teardown(); VLOG("frame generation off"); }
         if (F.state >= 0) { atomic_store(&g_state, 0); reason("%s", "off"); }
         vka_fps_fg(F.state < 0 ? -1 : 0, 1);
         return 0;
@@ -438,8 +495,8 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     // multiplier makes the chain again; a smaller one keeps it until it is made again for another reason
     size_t gens = target > 0 ? LSFG_MAX_GENERATIONS : (size_t)((mult < 2 ? 2 : mult > 4 ? 4 : mult) - 1);
     // The shader set: quality when asked for and the DLL has it (else performance, said once in the log and in the status)
-    int quality = atomic_load(&g_quality) && F.mods.quality;
-    if (atomic_load(&g_quality) && !F.mods.quality) VRED_ONCE("frame generation: quality asked for, but this Lossless.dll has no quality shader set: performance");
+    int quality = fg_set();
+    if (atomic_load(&g_quality) == 1 && !F.mods.quality && !F.no31) VRED_ONCE("frame generation: quality asked for, but this Lossless.dll has no quality shader set: performance");
     // Autoflow (DM_LSFG_AUTOFLOW=<% of the game's frame interval>, live, default 25; 0 = off): the flow resolution the user picked is the most it uses. While frame
     // generation's measured GPU time (DM_LSFG_GPUTIME; the average of the frames that generated, at this chain's flow) takes more than that share of the game's frame
     // interval for 2 s, the flow drops a step of 25 points (not under 25 %); while a step up would keep it under 0.8 of the share (the time taken to grow with the flow's
@@ -462,7 +519,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
         } else F.af_dir = 0;
         flow = F.auto_flow;
     }
-    if (!F.chain || F.ext.width != e.width || F.ext.height != e.height || F.flow != flow || F.gens < gens || F.quality != quality) {
+    if ((!F.chain && !F.v4) || F.ext.width != e.width || F.ext.height != e.height || F.flow != flow || F.gens < gens || F.quality != quality) {
         if (!rebuild(e, flow, gens, quality)) { vka_tex_drop(im); unavailable("%s", "the frame generation chain could not be made (see the [RED] lines)"); vka_fps_fg(-1, 1); return 0; }
     }
     F.pacer.decoupled = &nxhost_fps_decoupled && nxhost_fps_decoupled();   // the game's speed follows its measured rate (hle_fpslock.c sead_rate), not only held by the limiter
@@ -492,6 +549,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     // as many as the refreshes in the game's own period leave room for (its requested period, not the measured interval, which a throttled game would lengthen)
     // DM_VK_FG_REFRESH_CAP=0: no cap (a driver whose display timing reports a refresh the panel does not run at)
     int capped = 0;
+    if (F.v4 && !F.v4_seeded && ng) { ng = 0; F.pacer.issued = 0; }   // (its history starts with this frame)
     if (ng && rns && period > 0) {
         // The game's frame period: the present's (at least the frame limit's, above), or the measured one when longer. With DM_PRESENT_INTERVAL=display (Donkey Kong
         // Bananza's uncapped mode) every present declares the host's tick (8.3 ms at 120 Hz) whatever the game's own rate, which left no refresh for a generated frame and
@@ -512,6 +570,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
         if (ng > fit) { ng = fit; capped = 1; F.pacer.issued = ng; }   // the pacer counts what was generated (its unloaded rate is measured on frames without)
     }
     if (!warm && !ng) {
+        F.v4_seeded = 0;   // (this frame is missing in LSFG 4.0's history: it starts again)
         vka_tex_drop(im);
         *out_period = 0;
         int met = target > 0 && F.pacer.smoothed_interval > 0 && 1.0f / F.pacer.smoothed_interval >= target * 0.95f;
@@ -556,8 +615,18 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     if (timed) T.reset(cb, T.qp, 2 * k, 2);
     vka_barrier(cb);   // the replay's writes to the window texture, and the presents still reading the outputs (earlier submissions)
     if (timed) T.write(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, T.qp, 2 * k);
+    if (F.v4 && !F.v4_seeded) {   // new images (the 3.1 chain takes its own to GENERAL)
+        VkImageMemoryBarrier b[1 + LSFG_MAX_GENERATIONS]; uint32_t nb = 0;
+        for (int i = -1; i < LSFG_MAX_GENERATIONS; i++) {
+            vka_img *g = i < 0 ? F.v4_in : F.out[i];
+            if (g) b[nb++] = (VkImageMemoryBarrier){VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                .newLayout = VK_IMAGE_LAYOUT_GENERAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = g->img, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        }
+        vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, nb, b);
+    }
+    VkImage input = F.v4 ? F.v4_in->img : lsfg_chain_input(F.chain, count);
     if (wv || direct_raw) {   // same format layout and no scaling: one copy preserves the encoded bytes
-        fg_copy_unorm(cb, im->img, lsfg_chain_input(F.chain, count), cx, cy, cw, ch, 0);
+        fg_copy_unorm(cb, im->img, input, cx, cy, cw, ch, 0);
     } else {
         VkImage src = im->img;
         if (normalize) {
@@ -567,14 +636,15 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
             cx = cy = 0;
         }
         VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)e.width, (int32_t)e.height, 1}}};
-        vk.vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, lsfg_chain_input(F.chain, count), VK_IMAGE_LAYOUT_GENERAL, 1, &b, fit ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        vk.vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, input, VK_IMAGE_LAYOUT_GENERAL, 1, &b, fit ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     }
-    if (warm) lsfg_chain_shared(F.chain, cb, count);
+    if (F.v4) { vka_barrier(cb); L4.record(F.v4, cb, !F.v4_seeded, (uint32_t)ng, 0); F.v4_seeded = 1; }
+    else if (warm) lsfg_chain_shared(F.chain, cb, count);
     // DM_LSFG_FRAG=1 (live, default 0): the generate pass is left to the present, which draws each generated frame with it straight into the swapchain image (vka_present.c
     // vka_present_frag_ready, lsfg_frag.c): the frame's own RGBA8 image is neither written here nor read by the copy. Not with DM_VK_SWAP_RB (the copy swizzles the window
     // texture's view; the pass writes what it computes). The GPU time below (and autoflow, DM_LSFG_GPUTIME) then leaves generate out; DM_LSFG_DUMP's gen images are stale
     int vka_present_frag_ready(VkDescriptorSetLayout dsl, const uint32_t *code, size_t bytes);
-    int frag = ng && VKA_ENV("DM_LSFG_FRAG", 0) && !vka_swap_rb() && F.mods.frag.nwords && vka_present_frag_ready(lsfg_chain_gen_layout(F.chain), F.mods.frag.words, F.mods.frag.nwords * 4u);
+    int frag = ng && !F.v4 && VKA_ENV("DM_LSFG_FRAG", 0) && !vka_swap_rb() && F.mods.frag.nwords && vka_present_frag_ready(lsfg_chain_gen_layout(F.chain), F.mods.frag.words, F.mods.frag.nwords * 4u);
     // DM_LSFG_TILES=1 (live, default 0; with DM_LSFG_FRAG): the present draws the game frame itself where the probe stood still (lsfg_tiles.c) and the generate pass only
     // over the rest. The mask is the last probe read (a frame or two old): a tile that starts to move shows the game frame for that one frame
     F.nrect = frag && F.tile_still && VKA_ENV("DM_LSFG_TILES", 0) ? lsfg_tiles_rects(F.tile_still, (int)F.probe_ext.width, (int)F.probe_ext.height, TILE_P, TILE_HOLD,
@@ -582,12 +652,12 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     { static uint64_t n, nt, area; n++; if (F.nrect >= 0) { nt++; for (int i = 0; i < F.nrect; i++) area += (uint64_t)F.rect[i][2] * F.rect[i][3]; }
       if (n == 600) { if (nt) VLOG("frame generation: tiles (DM_LSFG_TILES) in %llu of 600 game frames, the generate pass drew %.0f%% of their area", (unsigned long long)nt,
                                    100.0 * area / ((double)nt * F.ext.width * F.ext.height)); n = nt = area = 0; } }
-    if (ng) lsfg_chain_generate(F.chain, cb, count, ng, in_order, frag);
+    if (ng && !F.v4) lsfg_chain_generate(F.chain, cb, count, ng, in_order, frag);
     if (timed) T.write(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, T.qp, 2 * k + 1);
     F.fr[k].timed = timed; F.fr[k].serial = in_order; F.fr[k].ng = ng; F.fr[k].flow = F.flow; F.fr[k].cgen = F.cgen;
     vka_barrier(cb);   // the outputs for the presents after this
     if (warm && F.probe_buf) {   // the still-picture check's probe, behind the barrier above (the shared passes wrote it)
-        VkExtent2D pe; VkImage pimg = lsfg_chain_probe(F.chain, &pe);
+        VkExtent2D pe; VkImage pimg = F.v4 ? L4.probe(F.v4, &pe) : lsfg_chain_probe(F.chain, &pe);
         VkBufferImageCopy pc = {(VkDeviceSize)k * F.probe_stride, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {pe.width, pe.height, 1}};
         vk.vkCmdCopyImageToBuffer(cb, pimg, VK_IMAGE_LAYOUT_GENERAL, F.probe_buf, 1, &pc);
         VkMemoryBarrier hb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
@@ -614,7 +684,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     VkResult r = vka_hung() ? VK_ERROR_DEVICE_LOST : vk.vkQueueSubmit(V.q, 1, &si, F.fr[k].fence); pthread_mutex_unlock(&V.qmu);
     if (r) { vk.vkDestroyFence(V.dev, F.fr[k].fence, NULL); VkFenceCreateInfo sfi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT}; vk.vkCreateFence(V.dev, &sfi, NULL, &F.fr[k].fence); }   // (reset and never submitted: the slot's next wait would not end)
     F.fr[k].held = im;   // the window texture stays alive until this submission is done
-    if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("frame generation submission %d", r); ng = 0; F.fr[k].timed = 0; F.fr[k].probed = 0; }
+    if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("frame generation submission %d", r); ng = 0; F.fr[k].timed = 0; F.fr[k].probed = 0; F.v4_seeded = 0; }
     F.frag = frag && ng; F.frag_ng = ng; F.frag_count = count;
     { static int last, left; int d = VKA_ENV("DM_LSFG_DUMP", 0);   // (see fg_dump)
       if (d != last) { last = d; left = d > 0 ? d : 0; }
@@ -639,7 +709,8 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     if (atomic_exchange(&g_state, st2) != st2 || (st2 == 2 && (capped != was_capped || still != was_still || idle_changed))) {
         snprintf(last_idle, sizeof last_idle, "%s", idle);
         char why[96]; snprintf(why, sizeof why, "on, the display runs at %.0f Hz: no refresh left for a generated frame", rns ? 1e9 / (double)rns : 0.0);
-        reason("%s", st2 == 1 ? "generating" : still ? "on, the picture is still: nothing to generate" : capped ? why : idle);
+        char gen31[240]; snprintf(gen31, sizeof gen31, "generating with LSFG 3.1 (no LSFG 4.0: %s)", F.v4_why);
+        reason("%s", st2 == 1 ? (F.v4_bad && atomic_load(&g_quality) == 2 ? gen31 : F.no31 && atomic_load(&g_quality) != 2 ? "generating with LSFG 4.0 (this Lossless.dll has no LSFG 3.1 shaders)" : "generating") : still ? "on, the picture is still: nothing to generate" : capped ? why : idle);
         { static double last; if (st2 == 2 && still && tnow - last >= 10.0) { last = tnow; VLOG("frame generation: the picture is still (%u identical game frames): not generating until it changes (at most a line in 10 s)", F.still + 1); } }
         static int ncap; if (st2 == 2 && capped && ncap++ < 4) VLOG("frame generation: not generating, %s (game frame period %.1f ms, measured %.1f ms)", why + 4, period * 1e3, F.pacer.smoothed_interval * 1e3);
     }

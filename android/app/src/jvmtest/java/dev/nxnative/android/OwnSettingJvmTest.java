@@ -20,7 +20,7 @@ public final class OwnSettingJvmTest {
     private static void check(boolean ok, String what) { if (!ok) throw new AssertionError(what); }
 
     public static void main(String[] args) {
-        String[] lsfg = {"lsfg", "lsfg_mult", "lsfg_target", "lsfg_flow", "lsfg_quality"};
+        String[] lsfg = {"lsfg", "lsfg_mult", "lsfg_target", "lsfg_flow", "lsfg_quality", "lsfg_v4"};
         String game = "0400A3A01EE4C000", other = "040057C02159A000";
         Mem s = new Mem();
 

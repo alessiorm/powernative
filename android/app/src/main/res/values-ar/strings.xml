@@ -305,6 +305,7 @@
     <string name="game_link_play">Link Play</string>
     <string name="game_looking_at_the_app_s">جارٍ فحص تخزين التطبيق…</string>
     <string name="game_made_when_first_drawn_may">يُنشأ عند أول رسم: قد يسبب تقطّعًا</string>
+    <string name="game_lsfg4_note">يحتاج LSFG 4.0 إلى ملف Lossless.dll من Lossless Scaling 3.3 أو أحدث. تبدو الحركة أنقى، لكنه يستهلك وقت GPU أكثر من وضع الأداء عند 2x</string>
     <string name="game_lsfg_quality">الجودة</string>
     <string name="game_lsfg_shaders">المُظلِّلات (الجودة: تفاصيل أكثر في الإطارات المولَّدة، نحو أربعة أضعاف وقت وحدة المعالجة الرسومية)</string>
     <string name="game_lsfg_screen_limit">تعمل الشاشة بما يصل إلى %1$d هرتز (إعدادات العرض في Android): لا تُعرض الأهداف الأسرع ولا مزيد من الإطارات لكل إطار لعبة</string>

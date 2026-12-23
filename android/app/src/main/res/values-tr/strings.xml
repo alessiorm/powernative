@@ -301,6 +301,7 @@
     <string name="game_link_play">Link Play</string>
     <string name="game_looking_at_the_app_s">Uygulamanın depolaması inceleniyor…</string>
     <string name="game_made_when_first_drawn_may">İlk çizildiğinde oluşturulur: takılabilir</string>
+    <string name="game_lsfg4_note">LSFG 4.0 için Lossless Scaling 3.3 veya daha yeni sürümün Lossless.dll dosyası gerekir. Hareket daha temiz görünür, ancak 2x için Performans ayarından daha fazla GPU süresi harcar</string>
     <string name="game_lsfg_quality">Kalite</string>
     <string name="game_lsfg_shaders">Gölgelendiriciler (Kalite: üretilen karelerde daha fazla ayrıntı, yaklaşık dört kat GPU süresi)</string>
     <string name="game_lsfg_screen_limit">Ekran en fazla %1$d Hz ile çalışıyor (Android ekran ayarları): daha hızlı hedefler ve oyun karesi başına daha fazla kare sunulmuyor</string>
