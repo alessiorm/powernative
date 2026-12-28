@@ -80,6 +80,28 @@ static void cases(void) {
     callbacks[OBS_OOT_FOLIAGE](r, -1); assert(r[19] == (uintptr_t)o);
 }
 
+// DM_OOT_FOLIAGE_AUTO: a model of a view that costs `base` ms with no plants and 0.027 ms a percent, read a few steps late
+static double settle(double pct, double base, double period, int *turns) {
+    double seen[3]; int dir = 0; *turns = 0;
+    for (int i = 0; i < 3; i++) seen[i] = base + pct * 0.027;
+    for (int i = 0; i < 400; i++) {
+        double was = pct; pct = foliage_step(pct, seen[i % 3], period, 50); seen[i % 3] = base + pct * 0.027;
+        int d = pct > was ? 1 : pct < was ? -1 : 0; if (d && dir && d != dir) ++*turns;
+        if (d) dir = d;
+    }
+    return pct;
+}
+static void follows_load(void) {
+    int turns;
+    assert(settle(50, 31.5, 1000 / 30.0, &turns) == 30 && !turns);    // too much whatever the plants do: the least
+    assert(settle(50, 20, 1000 / 30.0, &turns) == 100 && !turns);      // plenty of room: the game's own
+    assert(settle(50, 28, 1000 / 30.0, &turns) == 50 && !turns);          // 29.4 ms: fits, stays
+    assert(settle(30, 28.5, 1000 / 30.0, &turns) == 50 && !turns);        // the least after a load, room for the setting (29.85 ms): back to it, no further
+    double p = settle(100, 29, 1000 / 30.0, &turns); assert(p > 40 && p < 75 && !turns);   // from full distance at 31.7 ms down to where it fits
+    assert(foliage_step(150, 5, 1000 / 30.0, 200) > 150 && foliage_step(25, 40, 1000 / 30.0, 25) == 25);   // a setting beyond 30..100 is a bound itself
+    for (double b = 5; b < 40; b += 0.1) { settle(70, b, 1000 / 30.0, &turns); assert(!turns); }
+}
+
 static void other_build(void) {
     _Alignas(16) unsigned char o[0x68];
     g_nmod = 1;
@@ -102,6 +124,7 @@ static int in_child(void (*fn)(void)) {
 int main(void) {
     assert(callbacks[OBS_OOT_FOLIAGE]);
     assert(in_child(cases));
+    assert(in_child(follows_load));
     assert(in_child(other_build));
     printf("t_oot_foliage: ok\n");
     return 0;
