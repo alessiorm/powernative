@@ -833,7 +833,12 @@ uint64_t vka_fence_queued(void) { return __atomic_load_n(&V.tl_queued, __ATOMIC_
 enum { POST_RING = 4096 };
 typedef struct { uint64_t fence; void *ops; int n; void (*run)(void *, int); } post_rec;
 static post_rec g_post[POST_RING];
-typedef struct after_rec { struct after_rec *next; uint64_t fence; void (*fn)(void *); void *arg; } after_rec;
+void vka_perf_thread(int nice);   // vka_perf.c
+#define VKRP_ON() VKA_ENV("DM_VK_FREE_THREAD", 0)
+#define VKRP_START() (pthread_setname_np(pthread_self(), "vk-free"), vka_perf_thread(-8))   // (the completion thread's priority: memory comes back no later than before)
+#define VKRP_LOG(own, n, ms, big, slow, most) VLOG("graphics objects freed on %s: %llu in %.1f ms over the last minute, longest turn %.1f ms, %llu turns of 2 ms or more, at most %llu at once (DM_VK_FREE_THREAD)", \
+    own ? "their own thread" : "the completion thread", (unsigned long long)(n), ms, big, (unsigned long long)(slow), (unsigned long long)(most))
+#include "vka_reap.h"
 static after_rec *g_after;
 static uint64_t g_fence, g_submitted, g_done;
 static pthread_mutex_t g_fmu = PTHREAD_MUTEX_INITIALIZER;
@@ -914,8 +919,19 @@ void vka_after(uint64_t fence, void (*fn)(void *), void *arg) {
         VRED_ONCE("out of host memory while queuing a fence completion callback");
         return;
     }
-    *a = (after_rec){g_after, fence, fn, arg}; g_after = a;
+    *a = (after_rec){g_after, fence, fn, arg, 0}; g_after = a;
     pthread_mutex_unlock(&g_fmu);
+}
+// vka_after for a dead graphics object, whose free may run on a thread of its own (vka_reap.h; Asterwake 2.0.0)
+void vka_retire(uint64_t fence, void (*fn)(void *), void *arg) {
+    pthread_mutex_lock(&g_fmu);
+    int done = g_done >= fence;
+    if (done && !vkrp_to_thread()) { pthread_mutex_unlock(&g_fmu); fn(arg); return; }
+    after_rec *a = malloc(sizeof *a);
+    if (!a) { pthread_mutex_unlock(&g_fmu); VRED_ONCE("out of host memory while queuing a dead graphics object: it stays"); return; }
+    *a = (after_rec){done ? NULL : g_after, fence, fn, arg, 1}; if (!done) g_after = a;
+    pthread_mutex_unlock(&g_fmu);
+    if (done && !vkrp_push(a, a, 1)) { fn(arg); free(a); }
 }
 // ---------- Gates ----------
 // A GPU wait for an event the CPU sets (vka_qsched.h "Waits for the CPU"): the replay records the waiting work at once and its next vkQueueSubmit waits for a value of the
@@ -1252,7 +1268,7 @@ static void *completion_main(void *arg) {
         after_rec *run = NULL, **pp = &g_after;
         while (*pp) { after_rec *a = *pp; if (a->fence <= g_done) { *pp = a->next; a->next = run; run = a; } else pp = &a->next; }
         pthread_cond_broadcast(&g_fcv); pthread_mutex_unlock(&g_fmu);
-        while (run) { after_rec *a = run; run = a->next; a->fn(a->arg); free(a); }
+        vkrp_run(run);
     }
     return NULL;
 }

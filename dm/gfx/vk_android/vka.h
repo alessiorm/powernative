@@ -265,6 +265,7 @@ void vka_crumb_present_ctx(uint64_t ticket, uint64_t frame, uint64_t fence);   /
 void vka_crumb_present(VkCommandBuffer cb, int pos, const char *stage);   // DM_VK_CRUMBS>=1: a crumb in the present's own lane (CRP_START, CRP_STAGE, CRP_END); outside a render pass
 int vka_crumbs_level(void);
 void vka_after(uint64_t fence, void (*fn)(void *), void *arg);   // deferred destruction: fn(arg) once fence is done
+void vka_retire(uint64_t fence, void (*fn)(void *), void *arg);   // the same for a dead graphics object, whose free may run on a thread of its own (vka_reap.h)
 
 // Host-visible scratch memory for one submission (uploads, deswizzled texels, readbacks); valid until the submission's fence
 typedef struct { VkBuffer buf; uint8_t *ptr; VkDeviceSize off; uint64_t gen; } vka_span;   // gen: the use of its scratch block (vka_scratch_hold), 0 outside vka_scratch

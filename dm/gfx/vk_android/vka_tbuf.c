@@ -67,7 +67,7 @@ static int vh_find(VkBuffer buf, VkDeviceSize off, VkDeviceSize range, VkFormat 
     return -1;
 }
 static void destroy_view(void *a) { vk.vkDestroyBufferView(V.dev, (VkBufferView)a, NULL); }
-static void retire_view(VkBufferView v) { if (v) vka_after(vka_exec_cur_fence(), destroy_view, (void *)v); }
+static void retire_view(VkBufferView v) { if (v) vka_retire(vka_exec_cur_fence(), destroy_view, (void *)v); }
 // DM_VK_TBUF (live; A/B): 1 (default) binds buffer textures as above, 2 leaves the storage texel buffers unbound (shaders read buffer textures but write none), 0 binds none (as before)
 static int tbuf_mode(void) { return VKA_ENV("DM_VK_TBUF", 1); }
 // The view's format in the shader's numeric class (want: 0 float, 1 uint, 2 sint; vka_fmt.kind numbers them the same), at the buffer texture's texel size. A typed buffer
@@ -222,7 +222,7 @@ static int img_drop(int i) {   // (g_mu held; the last image takes its place) 0 
     timg *c = malloc(sizeof *c); if (!c) return 0;
     int e = g_ni - 1;
     *c = g_i[i]; img_unlink(i); g_ibytes -= img_mem(&c->m);
-    vka_after(vka_fence_last() + 1, destroy_img, c);   // (after the submission being recorded; the sweep is not on the replay thread, so not vka_exec_cur_fence)
+    vka_retire(vka_fence_last() + 1, destroy_img, c);   // (after the submission being recorded; the sweep is not on the replay thread, so not vka_exec_cur_fence)
     if (i != e) { img_unlink(e); g_i[i] = g_i[e]; img_link(i); }
     g_ni = e; return 1;
 }
