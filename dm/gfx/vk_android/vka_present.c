@@ -731,7 +731,10 @@ static int swap_destroy(int surface_too) {
     if (surface_too && g_surf) { vk.vkDestroySurfaceKHR(V.inst, g_surf, NULL); g_surf = VK_NULL_HANDLE; }
     return 1;
 }
+enum { SWAP_TRIES = 3 };
+static int g_swap_fail; static VkResult g_swap_err;   // the same swapchain refusal in a row on this window, and which (swap_create); a new window starts over
 static int swap_create(void) {
+    if (g_swap_fail >= SWAP_TRIES) return 0;
     VkSurfaceCapabilitiesKHR caps; VkResult r = vk.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.pd, g_surf, &caps);
     if (r) { VRED("surface capabilities %d", r); return 0; }
     uint32_t nf = 0; vk.vkGetPhysicalDeviceSurfaceFormatsKHR(V.pd, g_surf, &nf, NULL);
@@ -778,7 +781,16 @@ static int swap_create(void) {
         for (uint32_t i = 0; i < g_nimg; i++) { vk.vkDestroySemaphore(V.dev, g_sdone[i], NULL); if (g_sview[i]) vk.vkDestroyImageView(V.dev, g_sview[i], NULL); g_sview[i] = VK_NULL_HANDLE; }
         g_nimg = 0; vk.vkDestroySwapchainKHR(V.dev, old, NULL); g_swap = VK_NULL_HANDLE;
     }
-    if (r) { VRED("vkCreateSwapchainKHR %ux%u format %d: %d", ext.width, ext.height, pick.format, r); return 0; }
+    if (r) {
+        // A refusal only another window can change is not asked again every frame: after SWAP_TRIES the present waits for the next window (window_take). Refusals that can
+        // pass by themselves stay retried: out of date, a lost surface, a window in use, no memory, and a device-scaled size (Swap2 6656350)
+        int transient = dev || r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR || r == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR ||
+                        r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        g_swap_fail = transient || r != g_swap_err ? 1 : g_swap_fail + 1; g_swap_err = r;
+        VRED("vkCreateSwapchainKHR %ux%u format %d: %d%s", ext.width, ext.height, pick.format, r, g_swap_fail == SWAP_TRIES ? ": no more tries until the window changes" : "");
+        return 0;
+    }
+    g_swap_fail = 0; g_swap_err = VK_SUCCESS;
     g_swap = sw; g_swap_fmt = pick.format; g_ext = ext; g_pre = pre; g_sview_fsr = fsr_wanted() || one_pass_wanted() >= 0;
     if (dev || atomic_load(&g_dev_on)) VLOG("device scaling %s: swapchain %ux%u for the window's %dx%d", dev ? "on" : "off", ext.width, ext.height, g_win_ew, g_win_eh);
     atomic_store(&g_dev_on, dev);
@@ -815,7 +827,7 @@ static void window_take(void) {   // g_pmu held
     }
     g_detached = 0;
     if (g_win) ANativeWindow_release(g_win);
-    g_win = w; g_fps_set = 0; g_dev_want_w = g_dev_want_h = 0; g_win_ew = g_win_eh = 0; disp_publish(0, 0); atomic_store(&g_dev_on, 0);
+    g_win = w; g_fps_set = 0; g_swap_fail = 0; g_swap_err = VK_SUCCESS; g_dev_want_w = g_dev_want_h = 0; g_win_ew = g_win_eh = 0; disp_publish(0, 0); atomic_store(&g_dev_on, 0);
     { void vka_perf_window(void *w); vka_perf_window(w); }   // DM_VK_ADPF_AUTO: the session on this window
     if (w && V.has_android_surface) {
         VkAndroidSurfaceCreateInfoKHR si = {VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, .window = w};
