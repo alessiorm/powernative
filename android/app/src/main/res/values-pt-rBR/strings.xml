@@ -751,6 +751,7 @@
         <item>FSR 1 (nítido, rápido; muito claro no driver da Qualcomm em alguns jogos)</item>
         <item>Nativo (mais nítido, mais lento)</item>
         <item>SGSR 1 (nítido, rápido, passo único)</item>
+        <item>Nativo no chip de IA (somente Ocarina of Time; experimental)</item>
     </string-array>
     <string-array name="arr_fsr_sharp">
         <item>Desativado</item>

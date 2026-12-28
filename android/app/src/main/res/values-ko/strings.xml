@@ -745,6 +745,7 @@
         <item>FSR 1(선명, 빠름, 일부 게임에서 Qualcomm 드라이버 사용 시 너무 밝음)</item>
         <item>네이티브(가장 선명, 가장 느림)</item>
         <item>SGSR 1(선명, 빠름, 단일 패스)</item>
+        <item>AI 칩에서 네이티브(Ocarina of Time 전용, 실험적)</item>
     </string-array>
     <string-array name="arr_fsr_sharp">
         <item>끔</item>

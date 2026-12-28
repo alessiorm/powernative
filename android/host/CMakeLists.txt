@@ -50,13 +50,13 @@ add_custom_target(nx_fsr_zflip DEPENDS ${FSR_ZFLIP_HEADER})
 set_property(SOURCE ${GFX}/vk_android/vka_fsr3.c APPEND PROPERTY OBJECT_DEPENDS ${FSR_ZFLIP_HEADER})
 # Generate both halves of the NDSR interface together, outside the source tree.
 set(NDSR_DIR ${GFX}/vk_android)
-set(NDSR_HEADERS ${GEN}/ndsr/vka_ndsr_fsr.h ${GEN}/ndsr/vka_ndsr_sgsr.h)
+set(NDSR_HEADERS ${GEN}/ndsr/vka_ndsr_fsr.h ${GEN}/ndsr/vka_ndsr_sgsr.h ${GEN}/ndsr/vka_ndsr_npu.h)
 add_custom_command(OUTPUT ${NDSR_HEADERS}
   COMMAND ${CMAKE_COMMAND} -E make_directory ${GEN}/ndsr
   COMMAND ${CMAKE_COMMAND} -E env "GLSLC=${NX_GLSLC}"
           ${Python3_EXECUTABLE} ${NDSR_DIR}/ndsr_spv.py --out-dir ${GEN}/ndsr
   DEPENDS ${NDSR_DIR}/ndsr_spv.py ${NDSR_DIR}/fsr/ndsr_out.h ${NDSR_DIR}/fsr/ndsr_crop.h
-          ${NDSR_DIR}/fsr/ndsr_easu.comp ${NDSR_DIR}/fsr/ndsr_rcas.comp
+          ${NDSR_DIR}/fsr/ndsr_easu.comp ${NDSR_DIR}/fsr/ndsr_rcas.comp ${NDSR_DIR}/npu/ndsr_in.comp ${NDSR_DIR}/npu/ndsr_mix.comp
           ${NDSR_DIR}/sgsr/ndsr_sgsr.comp ${NDSR_DIR}/sgsr/sgsr1.h ${NDSR_DIR}/sgsr/sgsr1_body.h
           ${TP}/fidelityfx-fsr1/ffx_a.h ${TP}/fidelityfx-fsr1/ffx_fsr1.h VERBATIM)
 add_custom_target(nx_ndsr DEPENDS ${NDSR_HEADERS})

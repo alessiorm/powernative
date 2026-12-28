@@ -22,6 +22,8 @@ SGSR_HEAD = """// SPIR-V of Qualcomm's Snapdragon Game Super Resolution 1 in pla
 // (BSD-3-Clause, Qualcomm Innovation Center: its licence is in the source and in android/NOTICE.md) with the NDK's glslc by dm/gfx/vk_android/ndsr_spv.py:
 //   glslc -O --target-env=vulkan1.1 [-DNDSR_PACKED] -mfmt=num dm/gfx/vk_android/sgsr/ndsr_sgsr.comp -o -
 //   vka_ndsr_sgsr; vka_ndsr_sgsr_packed -DNDSR_PACKED; vka_ndsr_sgsr_rgba8 -DNDSR_RGBA8"""
+NPU_HEAD = """// SPIR-V of the two passes around the game's own upscaler network on an NPU (vka_tpu.c, DM_VK_NDSR=5): npu/ndsr_in.comp, the network's input, and npu/ndsr_mix.comp, its result
+// mixed into the picture, with FSR's stores (fsr/ndsr_out.h). Made with the NDK's glslc by dm/gfx/vk_android/ndsr_spv.py"""
 # (header, its interface macro, its comment, [(array, source, defines)], include AMD's headers)
 HEADERS = [
     ("vka_ndsr_fsr.h", "VKA_NDSR_FSR_ABI", FSR_HEAD, [("vka_ndsr_easu", "fsr/ndsr_easu.comp", []), ("vka_ndsr_easu_mid", "fsr/ndsr_easu.comp", ["NDSR_MID"]),
@@ -33,6 +35,8 @@ HEADERS = [
     ("vka_ndsr_sgsr.h", "VKA_NDSR_SGSR_ABI", SGSR_HEAD, [("vka_ndsr_sgsr", "sgsr/ndsr_sgsr.comp", []), ("vka_ndsr_sgsr_packed", "sgsr/ndsr_sgsr.comp", ["NDSR_PACKED"]),
                                     ("vka_ndsr_sgsr_rgba8", "sgsr/ndsr_sgsr.comp", ["NDSR_RGBA8"]),
                                     ("vka_ndsr_sgsr_rgb10", "sgsr/ndsr_sgsr.comp", ["NDSR_RGB10"])], False),
+    ("vka_ndsr_npu.h", "VKA_NDSR_NPU_ABI", NPU_HEAD, [("vka_ndsr_npu_in", "npu/ndsr_in.comp", []), ("vka_ndsr_npu_mix", "npu/ndsr_mix.comp", []), ("vka_ndsr_npu_mix_packed", "npu/ndsr_mix.comp", ["NDSR_PACKED"]),
+                                  ("vka_ndsr_npu_mix_rgba8", "npu/ndsr_mix.comp", ["NDSR_RGBA8"]), ("vka_ndsr_npu_mix_rgb10", "npu/ndsr_mix.comp", ["NDSR_RGB10"])], False),
 ]
 
 

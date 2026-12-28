@@ -748,6 +748,7 @@
         <item>FSR 1 (keskin, hızlı; bazı oyunlarda Qualcomm sürücüsünde fazla parlak)</item>
         <item>Yerel (en keskin, en yavaş)</item>
         <item>SGSR 1 (keskin, hızlı, tek geçiş)</item>
+        <item>Yapay zekâ çipinde yerel (yalnızca Ocarina of Time; deneysel)</item>
     </string-array>
     <string-array name="arr_fsr_sharp">
         <item>Kapalı</item>

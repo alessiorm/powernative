@@ -748,6 +748,7 @@
         <item>FSR 1 (scharf, schnell; bei Qualcomms Treiber in manchen Spielen zu hell)</item>
         <item>Nativ (am schärfsten, am langsamsten)</item>
         <item>SGSR 1 (scharf, schnell, ein Pass)</item>
+        <item>Nativ auf dem KI-Chip (nur Ocarina of Time; experimentell)</item>
     </string-array>
     <string-array name="arr_fsr_sharp">
         <item>Aus</item>

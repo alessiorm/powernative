@@ -1,0 +1,32 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// The end of agl's light upscaler with the network's result from an NPU (vka_tpu.c, DM_VK_NDSR=5): the bilinear picture (sqrt(colour)) plus the network's value, squared
+// with its sign, plus the game's sharpening from the four neighbours' luma. A workgroup of the game's shader covers `tile` output texels and `net` of the network's; its
+// lookups stay inside those. net bytes: rows of `width` patches, blk x blk texels each
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D tex;
+layout(set = 0, binding = 2, std430) readonly buffer I { uint n[]; };
+layout(push_constant) uniform P { vec4 uv; vec4 map; ivec2 size, off, tile, net; int blk, width; float scale, sharp; int zero; } pc;   // uv: scale, offset; map: tile texel -> net texel
+#include "../fsr/ndsr_out.h"
+float net_at(ivec2 p) {
+    ivec2 b = p / pc.blk, t = p - b * pc.blk; int i = (b.y * pc.width + b.x) * pc.blk * pc.blk + t.y * pc.blk + t.x;
+    return float((bitfieldExtract(int(n[i >> 2]), (i & 3) * 8, 8)) - pc.zero) * pc.scale;
+}
+vec3 colour(ivec2 p) {
+    ivec2 g = p / pc.tile; vec2 q = vec2(p - g * pc.tile) * pc.map.xy + pc.map.zw; ivec2 i = ivec2(floor(q)), hi = pc.net - 2; vec2 f = q - vec2(i);
+    f = mix(f, vec2(1.0), greaterThan(i, hi)); i = clamp(i, ivec2(0), hi); i += g * pc.net;
+    float r = mix(mix(net_at(i), net_at(i + ivec2(1, 0)), f.x), mix(net_at(i + ivec2(0, 1)), net_at(i + ivec2(1, 1)), f.x), f.y);
+    vec3 v = textureLod(tex, (vec2(p) + 0.5) * pc.uv.xy + pc.uv.zw, 0.0).rgb + r;
+    return v * abs(v);
+}
+shared vec3 c[100];
+void main() {
+    ivec2 l = ivec2(gl_LocalInvocationID.xy), base = ivec2(gl_WorkGroupID.xy) * 8 - 1;
+    for (int k = int(gl_LocalInvocationIndex); k < 100; k += 64) c[k] = colour(clamp(base + ivec2(k % 10, k / 10), ivec2(0), pc.size - 1));
+    barrier();
+    ivec2 p = base + 1 + l; if (any(greaterThanEqual(p, pc.size))) return;
+    const vec3 Y = vec3(0.2125244140625, 0.71484375, 0.0721435546875);
+    int k = (l.y + 1) * 10 + l.x + 1; vec3 o = c[k];
+    o += pc.sharp * (0.5 * dot(o, Y) - 0.125 * dot(c[k - 1] + c[k + 1] + c[k - 10] + c[k + 10], Y));
+    ndsr_store(p + pc.off, o);
+}

@@ -754,6 +754,7 @@
         <item>FSR 1 (ostry, szybki; zbyt jasny w sterowniku Qualcomm w niektórych grach)</item>
         <item>Natywny (najostrzejszy, najwolniejszy)</item>
         <item>SGSR 1 (ostry, szybki, jeden przebieg)</item>
+        <item>Natywny na układzie AI (tylko Ocarina of Time; eksperymentalne)</item>
     </string-array>
     <string-array name="arr_fsr_sharp">
         <item>Wyłączona</item>
