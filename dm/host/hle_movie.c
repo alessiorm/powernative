@@ -750,6 +750,24 @@ static void md_pump(mdec_t *d) {
             if (sig_out) md_pump_ev(d, 1);
             continue;
         }
+        // H.264 pictures ready without a packet of their own. A packet takes at most one picture, so those MediaCodec gives late (none for a stream's first packets, then several at
+        // once) stayed queued behind the packets for the rest of the stream, and reached the player in bursts (Metroid Prime Remastered's menu movie). With no packet waiting, each
+        // free slot takes a picture the decoder already has, without flushing; after an end-of-stream packet only the drain above hands pictures out (Peanuts Native be8b283cd)
+        if (!d->npend && d->type == MD_TYPE_AVC && d->avc && d->started && !d->in_eos) {
+            int s = -1; for (int k = 0; k < d->nout; k++) if (!d->out[k].used) { s = k; break; }
+            if (s < 0) { pthread_mutex_unlock(&d->mu); break; }
+            d->out[s].used = 1; pthread_mutex_unlock(&d->mu);
+            d->jslot = s; d->jflush = 0; md_job(d, MDJ_TAKE); int got = d->jgot, sig_out = 0;
+            dm_host_mutex_lock(&d->mu);
+            if (got) {
+                d->last_out_pts = d->jpts_out; d->has_out_pts = 1;
+                d->out[s].pic = 1; d->out[s].pts = d->jpts_out; d->out[s].flags = 0; d->outq[d->noutq++] = s; sig_out = md_out_can_signal(d);
+            } else d->out[s].used = 0;
+            pthread_mutex_unlock(&d->mu);
+            if (sig_out) md_pump_ev(d, 1);
+            if (got) continue;
+            break;
+        }
         int slot = -1;
         if (d->npend) for (int k = 0; k < d->nout; k++) if (!d->out[k].used) { slot = k; break; }
         if (slot < 0) { pthread_mutex_unlock(&d->mu); break; }
@@ -1283,7 +1301,8 @@ static int md_rel(mdec_t *d, int i) {
     MD_TRACE(d, 13, "release output index %d%s (%d packets queued%s)", i, held ? "" : ": not held by the client, nothing to release", queued, drain ? ", H.264 pictures draining" : "");
     // An H.264 drain waits for a free slot too: AI: THE SOMNIUM FILES (Unity 2017.4) held all 16 video slots when its logo movie's end-of-stream packet came, the drain stopped
     // with no packet queued, the last pictures and the end-of-stream flag never came out, and the game waited for the movie's end for good
-    if ((held || reserved) && (queued || drain)) md_pump_async(d);
+    // An H.264 picture can also become ready after the last packet, with no end-of-stream flag: a release looks for it again (Peanuts Native be8b283cd)
+    if ((held || reserved) && (queued || drain || d->type == MD_TYPE_AVC)) md_pump_async(d);
     return held;
 }
 HLE_FORCE("_ZN5movie7Decoder24ReleaseOutputBufferIndexEi", "movie decoder: release an output index (decodes queued packets again)", int, h_movie_RelOut, void **self, int i) {
