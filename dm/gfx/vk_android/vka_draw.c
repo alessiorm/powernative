@@ -5195,7 +5195,7 @@ void vka_draw_pace(char *b, size_t n, double *draw_us) {
     if ((eoh || eom) && o < n)
         o += (size_t)snprintf(b + o, n - o, "; early-out %.1f%% (%llu/%llu)", 100.0 * (double)eoh / (double)(eoh + eom), (unsigned long long)eoh, (unsigned long long)(eoh + eom));
         { static uint64_t h0, m0; uint64_t h = g_wc_hit - h0, m = g_wc_miss - m0; h0 = g_wc_hit; m0 = g_wc_miss;
-          if (h + m) o += (size_t)snprintf(b + o, n - o, "; stage walks kept %.1f%% (DM_VK_WALK_CACHE)", 100.0 * (double)h / (double)(h + m)); }
+          if (h + m && o < n) o += (size_t)snprintf(b + o, n - o, "; stage walks kept %.1f%% (DM_VK_WALK_CACHE)", 100.0 * (double)h / (double)(h + m)); }
 }
 #include "vka_memu_draw.inc"
 static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, const p_draw_idx *di);
