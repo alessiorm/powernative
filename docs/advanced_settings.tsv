@@ -230,6 +230,7 @@ DM_LAUNCHER	internal	Game			text			both						Mac or iOS only
 DM_LAUNCH_PARAM	internal	Game			text			both						set by the launcher for a program switch	
 DM_LINK_VTICK	internal	Game			text			both						Mac or iOS only	
 DM_LOADHASH	developer	Diagnostics			text			both							
+DM_LOCK_SPIN	developer	Performance			text			both							
 DM_LONGFRAME	developer	Diagnostics			text			both							
 DM_LONGFRAME_THREADS	developer	Diagnostics			text			both							
 DM_LSFG	developer	Performance			text			both							
