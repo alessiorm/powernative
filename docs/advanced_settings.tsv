@@ -805,6 +805,7 @@ DM_VK_CLEAR_SMALL	developer	Graphics			text			both
 DM_VK_COALESCE_PCT	developer	Graphics			text			both							
 DM_VK_CPU_LOG	developer	Diagnostics			text			both							
 DM_VK_CRUMBS	developer	Diagnostics			text			both							
+DM_VK_CS_AHEAD	developer	Performance			text			both							
 DM_VK_CS_ASYNC	developer	Graphics			text			both							
 DM_VK_CS_BUSY_WAIT_MS	developer	Graphics			text			both							
 DM_VK_CS_CACHE_MAX	developer	Memory			text			both							

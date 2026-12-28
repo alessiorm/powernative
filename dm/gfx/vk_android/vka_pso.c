@@ -587,6 +587,7 @@ void vka_pso_save(int force) {
     atomic_fetch_add(&g_sv_hurry, 1); pthread_mutex_lock(&g_save_mu); atomic_fetch_sub(&g_sv_hurry, 1);
     save_now(0, force == 1); __atomic_store_n(&g_save_ns, now_ns(), __ATOMIC_RELAXED); pthread_mutex_unlock(&g_save_mu);
 }
+static _Atomic uint64_t g_ca_made, g_ca_ns, g_ca_waits;   // DM_VK_CS_AHEAD (below)
 void vka_gpl_line(char *out, size_t n);
 void vka_pso_async_line(char *out, size_t n);
 void mtl_pso_line(char *out, size_t n) {
@@ -603,6 +604,8 @@ void mtl_pso_line(char *out, size_t n) {
                    atomic_load(&g_followed), atomic_load(&g_pace_backoffs), atomic_load(&g_cs_slow));
     int k = snprintf(out, n, "%llu graphics + %llu compute pipelines (%llu failed, %llu compute (program, layout) pairs not made for shared memory, %llu on the frame path), %llu set layouts, %.0f ms creating", (unsigned long long)g_ngfx, (unsigned long long)g_ncs,
                      (unsigned long long)g_nfail, (unsigned long long)g_ncs_over, (unsigned long long)g_frame_made, (unsigned long long)g_nlayouts, g_create_ms);
+    if (k > 0 && (size_t)k < n && atomic_load(&g_ca_made)) k += snprintf(out + k, n - (size_t)k, "; compute programs ahead (DM_VK_CS_AHEAD): %llu fetched, %.2f ms each, %llu waited for at their dispatch",
+                     (unsigned long long)atomic_load(&g_ca_made), atomic_load(&g_ca_ns) / 1e6 / (double)atomic_load(&g_ca_made), (unsigned long long)atomic_load(&g_ca_waits));
     if (V.gpl && k > 0 && (size_t)k + 3 < n) { memcpy(out + k, "; ", 3); vka_gpl_line(out + k + 2, n - (size_t)k - 2); }
     size_t o = strlen(out); char a[1024]; vka_pso_async_line(a, sizeof a);   // (the asynchronous summary is 500-700 characters: 200 cut it off)
     if (a[0] && o + 2 < n) snprintf(out + o, n - o, "; %s", a);
@@ -629,6 +632,7 @@ typedef struct gval {
     uint64_t last_fence;   // replay thread only, old Qualcomm graphics handles
     uint8_t linked, busy, pw, waited, evicted, optimizing, drawn, released;
     uint8_t large, slow, reused, critical, small;
+    uint8_t ahead, absent;   // compute (DM_VK_CS_AHEAD): being fetched from the driver's cache now; the cache lacks it and nothing has made it
     pid_t tid;
     rank_use *activity;   // replay thread only, assigned on the first real request
     uint64_t last_frame, request_start;
@@ -3189,6 +3193,80 @@ static int csw_wait(gval *g, vka_shader *cs, const vka_layout *lay, VkShaderModu
     }
     return done;
 }
+// ---------- Compute programs fetched before their first dispatch (DM_VK_CS_AHEAD, after Asterwake 2.0.0 vka_csahead.inc) ----------
+// A recorded compute pipeline the prewarm did not get to is fetched from the driver's cache at its first dispatch, on the replay thread, which then may wait for storage
+// (Kirby Air Riders on Turnip there: 4.3 ms each, 39 in one frame). The game binds the program (nvnCommandBufferBindProgram) before the replay reaches the command buffer:
+// DM_VK_CS_AHEAD=<n> threads (restart, 3; 0 off) make its pipeline then, from the cache alone. Nothing is compiled here: one the cache lacks is left to its dispatch
+// (absent), and one being fetched is waited for (cs_obtain, ahead). Task and mesh shaders' compute forms are not fetched
+enum { CA_QUEUE = 4096, CA_SLOW_MISS_NS = 20000000 };
+static pthread_mutex_t g_ca_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_ca_cv = PTHREAD_COND_INITIALIZER;
+static uint64_t g_ca_q[CA_QUEUE]; static uint32_t g_ca_head, g_ca_tail; static int g_ca_threads = -1;   // under g_ca_mu
+static _Atomic int g_ca_off;
+static void ca_one(uint64_t key) {
+    vka_shader *cs = vka_shader_by_key(key); if (!cs || !cs->e || cs->e->stage != DMSH_VK_STAGE_CS) return;
+    if (VKA_ENV("DM_VK_SKIP_NDVE", V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY) && vka_is_ndve_key(cs->key)) return;
+    uint32_t smax = V.props.limits.maxComputeSharedMemorySize; if (smax && cs->e->shared > smax) return;   // (cs_build's to refuse, with its line)
+    vka_shader *sh[VKA_NSTAGE] = {[5] = cs}; vka_layout lay; if (!vka_layout_of(sh, 1, &lay)) return;
+    VkShaderModule csm = vka_shader_cs_module(cs); if (!csm) return;
+    ckey k; memset(&k, 0, sizeof k); k.cs = cs; k.layout = lay.layout;
+    uint64_t h = fnv(&k, sizeof k, 1469598103934665603ull);
+    pc_open();
+    pthread_mutex_lock(&g_mu);
+    gval *g = km_get(&g_cs, &k, h) ? NULL : calloc(1, sizeof *g);
+    if (g) {
+        g->busy = 1; g->pw = 1; g->ahead = 1; g->tid = gettid(); atomic_store_explicit(&g->used, atomic_load_explicit(&g_pso_epoch, memory_order_relaxed), memory_order_relaxed);
+        if (!km_put(&g_cs, &k, h, g)) { free(g); g = NULL; }
+    }
+    pthread_mutex_unlock(&g_mu);
+    if (!g) return;
+    uint32_t pin = (cs->e->flags & DMSH_VK_F_SUBGROUP) ? vka_shader_sg_pin(DMSH_VK_STAGE_CS) : 0;
+    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rsg = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, .requiredSubgroupSize = pin};
+    int spill = 0; for (unsigned i = 0; i < cs->e->bind_count; i++) if (cs->b[i].kind == DMSH_VK_KIND_SHARED_SPILL) spill = 1;
+    VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .flags = (spill ? VK_PIPELINE_CREATE_DISPATCH_BASE_BIT : 0) | VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT,
+        .layout = lay.layout, .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .pNext = pin ? &rsg : NULL, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = csm, .pName = "main"}};
+    VkPipeline p = VK_NULL_HANDLE; uint64_t t0 = now_ns();
+    if (vk.vkCreateComputePipelines(V.dev, g_pc, 1, &ci, NULL, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
+    uint64_t ns = now_ns() - t0;
+    pthread_mutex_lock(&g_mu);
+    if (p) { g_ncs++; g_made++; g_create_ms += ns / 1e6; g->p = p; } else g->absent = 1;
+    g->ahead = 0; g->tid = 0; g->busy = 0; pthread_cond_broadcast(&g_busy_cv);
+    pthread_mutex_unlock(&g_mu);
+    if (p) { atomic_fetch_add(&g_ca_made, 1); atomic_fetch_add(&g_ca_ns, ns); pw_note_cs(cs, 0, 0); }
+    else if (ns > CA_SLOW_MISS_NS && !atomic_exchange(&g_ca_off, 1)) VLOG("compute programs ahead: off for this run, the driver took %.0f ms to say that its cache lacks one", ns / 1e6);
+}
+static void *ca_main(void *a) {
+    (void)a;
+    pthread_setname_np(pthread_self(), "vk-csahead"); vka_fp_host("vk-csahead"); setpriority(PRIO_PROCESS, 0, 0);   // (not the game thread's it was started from: the replay may wait for this one)
+    while (!vka_ok()) usleep(200000);
+    if (!V.cache_ctl) atomic_store(&g_ca_off, 1);   // (the driver cannot be asked for its cache alone)
+    for (;;) {
+        pause_point();
+        pthread_mutex_lock(&g_ca_mu);
+        while (g_ca_head == g_ca_tail) pthread_cond_wait(&g_ca_cv, &g_ca_mu);
+        uint64_t key = g_ca_q[g_ca_head++ % CA_QUEUE];
+        pthread_mutex_unlock(&g_ca_mu);
+        if (!atomic_load(&g_ca_off)) ca_one(key);
+    }
+    return NULL;
+}
+// nvnCommandBufferBindProgram with a compute program, on the game's thread: its first bind queues its shader. By its serial, in a table that may forget (two serials of
+// one slot): asked again, a shader whose pipeline is there costs its thread a lookup. A full queue leaves it to its dispatch
+void mtl_prog_bound(const prog_t *p) {
+    enum { SEEN = 1 << 14 }; static _Atomic uint64_t seen[SEEN];
+    uint64_t s = p->serial; _Atomic uint64_t *e = &seen[s % SEEN]; uint8_t md[8];
+    if (!s || atomic_load_explicit(e, memory_order_relaxed) == s || atomic_load_explicit(&g_ca_off, memory_order_relaxed)) return;
+    atomic_store_explicit(e, s, memory_order_relaxed);
+    if (!nvn_prog_key_ready(p, 0, md)) return;   // (a compute program has one shader)
+    pthread_mutex_lock(&g_ca_mu);
+    if (g_ca_threads < 0) {
+        int n = VKA_ENV("DM_VK_CS_AHEAD", 3); g_ca_threads = 0;
+        for (int i = 0; i < n && i < 8; i++) { pthread_t th; if (!vka_compiler_thread(&th, ca_main, NULL)) { pthread_detach(th); g_ca_threads++; } }
+        if (!g_ca_threads) atomic_store(&g_ca_off, 1);
+    }
+    if (g_ca_threads > 0 && g_ca_tail - g_ca_head < CA_QUEUE) { g_ca_q[g_ca_tail++ % CA_QUEUE] = vka_shlib_key(md); pthread_cond_signal(&g_ca_cv); }
+    pthread_mutex_unlock(&g_ca_mu);
+}
+
 static VkPipeline cs_obtain(vka_shader *cs, const vka_layout *lay, int prewarm, int *made, uint64_t umask, uint64_t smask, int frame) {
     *made = 0; vka_pso_wait = 0;
     if (VKA_ENV("DM_VK_SKIP_NDVE", V.driver_id != VK_DRIVER_ID_IMAGINATION_PROPRIETARY) && vka_is_ndve_key(cs->key)) return VK_NULL_HANDLE;
@@ -3199,8 +3277,9 @@ static VkPipeline cs_obtain(vka_shader *cs, const vka_layout *lay, int prewarm, 
     int async = frame && !prewarm && cs_async_on();
     pthread_mutex_lock(&g_mu);
     gval *g = km_get(&g_cs, &k, h);
+    if (g && g->ahead) { atomic_fetch_add(&g_ca_waits, 1); busy_wait(g); }
     if (g && g->evicted && prewarm) { pthread_mutex_unlock(&g_mu); return VK_NULL_HANDLE; }
-    if (g && !g->evicted) {
+    if (g && !g->evicted && !g->absent) {
         if (g->busy && async && cs_wait_locked(g, cs)) { VkPipeline p = g->p; pthread_mutex_unlock(&g_mu); return p; }
         if (g->busy && (prewarm || async)) {   // (a frame dispatch: skipped while another thread makes it)
             pthread_mutex_unlock(&g_mu);
@@ -3226,7 +3305,7 @@ static VkPipeline cs_obtain(vka_shader *cs, const vka_layout *lay, int prewarm, 
         }
     }
     atomic_store_explicit(&g->used, atomic_load_explicit(&g_pso_epoch, memory_order_relaxed), memory_order_relaxed);
-    g->evicted = 0;
+    g->evicted = 0; g->absent = 0;
     g->busy = 1; g->pw = (uint8_t)(prewarm != 0); g->tid = prewarm ? gettid() : 0;
     pthread_mutex_unlock(&g_mu);
     *made = 1;
