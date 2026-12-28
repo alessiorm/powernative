@@ -795,6 +795,7 @@
         <item>FSR 1 (sharp, fast; too bright on Qualcomm\'s driver in some games)</item>
         <item>Native (sharpest, slowest)</item>
         <item>SGSR 1 (sharp, fast, one pass)</item>
+        <item>Native on the AI chip (Ocarina of Time only; experimental)</item>
     </string-array>
     <string-array name="arr_fsr_sharp">
         <item>Off</item>

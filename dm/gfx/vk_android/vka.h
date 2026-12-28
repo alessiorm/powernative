@@ -808,6 +808,8 @@ void vka_rp_end_at(const char *file, int line);
 int vka_rp_split_ok(const p_set_rt *rt, int has_rt);
 void vka_draw_cb_switch(VkCommandBuffer cb);
 void vka_compute_push_invalidate(void);
+int vka_tpu_ndsr(uint64_t key, uint64_t weights, VkCommandBuffer cb, VkImageView in, VkImageLayout li, VkImageView out, VkImageLayout lo, int store, uint32_t gx, uint32_t gy,
+                 const uint32_t c24[32], const int rc[8], uint32_t iw, uint32_t ih);   // agl's NDSR network on the phone's NPU (vka_tpu.c); 0: not done this frame
 void vka_dyn_invalidate(void);                       // the draws' dynamic state is set again in full at the next draw (another pipeline was bound)
 int vka_pass_keep(void);                             // DM_VK_PASS_KEEP=0: a SET_RT ends the pass, as before
 void vka_rp_set_rt(const p_set_rt *rt);              // OP_SET_RT while a pass stays open: notes a continuation of the same targets

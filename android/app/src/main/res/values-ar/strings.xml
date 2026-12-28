@@ -760,6 +760,7 @@
         <item>FSR 1 (حاد، سريع؛ ساطع أكثر من اللازم على تعريف Qualcomm في بعض الألعاب)</item>
         <item>أصلي (الأحد، الأبطأ)</item>
         <item>SGSR 1 (حاد، سريع، تمريرة واحدة)</item>
+        <item>أصلي على شريحة الذكاء الاصطناعي (Ocarina of Time فقط؛ تجريبي)</item>
     </string-array>
     <string-array name="arr_fsr_sharp">
         <item>متوقف</item>

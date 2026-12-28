@@ -751,6 +751,7 @@
         <item>FSR 1 (net, rapide ; trop lumineux sur le pilote de Qualcomm dans certains jeux)</item>
         <item>Natif (le plus net, le plus lent)</item>
         <item>SGSR 1 (net, rapide, une seule passe)</item>
+        <item>Natif sur la puce IA (Ocarina of Time uniquement ; expérimental)</item>
     </string-array>
     <string-array name="arr_fsr_sharp">
         <item>Désactivé</item>

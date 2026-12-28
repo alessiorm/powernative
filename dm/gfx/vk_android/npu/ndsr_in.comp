@@ -1,0 +1,17 @@
+#version 450
+// The network's input for an NPU (vka_tpu.c, DM_VK_NDSR=5): the picture's luma (the game's own weights) as signed bytes, one row of `size.x` texels after another, the
+// first at texel `org` of the input rectangle, the texels beside the rectangle its edge's. Four texels per invocation
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) uniform sampler2D tex;
+layout(set = 0, binding = 2, std430) writeonly buffer O { uint o[]; };
+layout(push_constant) uniform P { ivec4 rect; ivec2 org; uint width, count, row; } pc;   // rect: x, y, w, h; row: words a row of workgroups covers
+void main() {
+    uint i = gl_GlobalInvocationID.y * pc.row + gl_GlobalInvocationID.x, w = 0u;
+    if (i * 4u >= pc.count) return;
+    for (uint k = 0u; k < 4u; k++) {
+        uint n = i * 4u + k; ivec2 p = clamp(ivec2(n % pc.width, n / pc.width) + pc.org, ivec2(0), pc.rect.zw - 1) + pc.rect.xy;
+        float l = dot(texelFetch(tex, p, 0).rgb, vec3(0.2125244140625, 0.71484375, 0.0721435546875));
+        w |= (uint(clamp(l, 0.0, 1.0) * 255.0 + 0.5) ^ 0x80u) << (8u * k);
+    }
+    o[i] = w;
+}

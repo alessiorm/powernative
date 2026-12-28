@@ -754,6 +754,7 @@
         <item>FSR 1 (чіткий, швидкий; занадто яскравий на драйвері Qualcomm у деяких іграх)</item>
         <item>Нативний (найчіткіший, найповільніший)</item>
         <item>SGSR 1 (чіткий, швидкий, в один прохід)</item>
+        <item>Нативний на ШІ-чипі (лише Ocarina of Time; експериментально)</item>
     </string-array>
     <string-array name="arr_fsr_sharp">
         <item>Вимкнено</item>

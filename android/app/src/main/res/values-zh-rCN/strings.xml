@@ -745,6 +745,7 @@
         <item>FSR 1（锐利，快速；在某些游戏中 Qualcomm 驱动上会偏亮）</item>
         <item>原生（最锐利，最慢）</item>
         <item>SGSR 1（锐利，快速，单通道）</item>
+        <item>在 AI 芯片上运行原生（仅限 Ocarina of Time；实验性）</item>
     </string-array>
     <string-array name="arr_fsr_sharp">
         <item>关</item>

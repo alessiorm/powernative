@@ -176,6 +176,7 @@ main/java/dev/nxnative/android/GameUpscaler.java	FSR 1 (sharp, fast; too bright 
 main/java/dev/nxnative/android/GameUpscaler.java	Native (sharpest, slowest)
 main/java/dev/nxnative/android/GameUpscaler.java	Nearest neighbor (fastest, blocky)
 main/java/dev/nxnative/android/GameUpscaler.java	SGSR 1 (sharp, fast, one pass)
+main/java/dev/nxnative/android/GameUpscaler.java	Native on the AI chip (Ocarina of Time only; experimental)
 main/java/dev/nxnative/android/GameUpscaler.java	Default
 main/java/dev/nxnative/android/GameUpscaler.java	Max
 main/java/dev/nxnative/android/GameUpscaler.java	Off

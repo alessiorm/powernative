@@ -70,7 +70,7 @@ class Wiring(unittest.TestCase):
         modes = java_list((SRC / 'GameUpscaler.java').read_text(encoding='utf-8'), 'MODES')
         self.assertEqual(len(modes), len(recommend.UPSCALERS))
         for word, label in zip(recommend.UPSCALERS, modes):
-            self.assertTrue(label.lower().replace(' ', '').startswith({'nearest': 'nearest', 'bilinear': 'bilinear', 'fsr1': 'fsr1', 'native': 'native', 'sgsr1': 'sgsr1'}[word]), (word, label))
+            self.assertTrue(label.lower().replace(' ', '').startswith({'nearest': 'nearest', 'bilinear': 'bilinear', 'fsr1': 'fsr1', 'native': 'native', 'sgsr1': 'sgsr1', 'npu': 'nativeontheaichip'}[word]), (word, label))
         dl = java_list((SRC / 'DlssTune.java').read_text(encoding='utf-8'), 'MODE_NAMES')
         self.assertEqual([x.split(' (')[0].lower().replace(' ', '').replace('.1', '') for x in dl], recommend.DLSS_MODES)
         prefs = (SRC / 'Prefs.java').read_text(encoding='utf-8')

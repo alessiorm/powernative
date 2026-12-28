@@ -17,7 +17,7 @@ import game   # noqa: E402
 FACTS = ('gpu.vendor', 'gpu.device', 'driver.id', 'driver.version', 'vk.api')
 FACT_PREFIXES = ('feature.', 'ext.', 'limit.')
 COND = re.compile(r'([A-Za-z0-9_.]+)(?:&(0[xX][0-9a-fA-F]+|[0-9]+))?(!=|>=|<=|=|>|<)([0-9A-Za-z_.]+)')
-UPSCALERS = ['nearest', 'bilinear', 'fsr1', 'native', 'sgsr1']   # GameUpscaler.MODES' order
+UPSCALERS = ['nearest', 'bilinear', 'fsr1', 'native', 'sgsr1', 'npu']   # GameUpscaler.MODES' order
 DLSS_MODES = ['gsr2', 'fsr1', 'bilinear', 'fsr3']   # DlssTune.MODE_NAMES' order
 DRS = ['off', '80', '70', '60', '50', '40', '30']   # Prefs.DRS_NAMES' order
 CAPS = ['own', '60', '30', '20', '15']   # Prefs.FPS_CAPS {0, 60, 30, 20, 15}

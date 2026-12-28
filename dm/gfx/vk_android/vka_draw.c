@@ -7830,8 +7830,8 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
       // overrides what the input is taken to hold, for every network replaced
       int net = known || ndsr_iface(sh[5]);
       if (net && mode != last) {   // a change of choice: logged once, the blit's line again
-        static const char *const name[] = {"the game's network", "a bilinear stretch", "FSR 1", "the nearest texel", "SGSR 1"};
-        VLOG("NDSR upscaler: DM_VK_NDSR=%d (%s) from network %016llx's next dispatch on%s", mode, mode >= 0 && mode <= 4 ? name[mode] : "the game's network (unknown value)",
+        static const char *const name[] = {"the game's network", "a bilinear stretch", "FSR 1", "the nearest texel", "SGSR 1", "the game's network on the NPU"};
+        VLOG("NDSR upscaler: DM_VK_NDSR=%d (%s) from network %016llx's next dispatch on%s", mode, mode >= 0 && mode <= 5 ? name[mode] : "the game's network (unknown value)",
              (unsigned long long)sh[5]->key, last < 0 ? "" : " (a live change)");
         last = mode; noted = 0;
       }
@@ -7889,6 +7889,16 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
           fmt_ok = (fa.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) && (fa.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)
                 && (fb.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT);
           if (!fmt_ok) VRED("NDSR blit: format %d -> %d cannot be blitted with a linear filter on this device: FSR or the network (DM_VK_NDSR)", a->f.vk, b->f.vk);
+        }
+        if (mode == 5) {   // the game's own network on the phone's NPU (vka_tpu.c), SGSR 1 while it is being made or does not fit
+          uint64_t wa = 0; for (int i = 0; i < g_wk.n[5]; i++) if (g_wk.r[5][i].desc == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && g_wk.r[5][i].what != VKA_R_TEX) wa = g_wk.r[5][i].addr;
+          int ns = fits && sq == 1 ? ns_store(fb) : -1; VkImageLayout la = VK_IMAGE_LAYOUT_GENERAL, lb = VK_IMAGE_LAYOUT_GENERAL;
+          if (ns >= 0 && wa && !dp->ind && (a->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) {
+            VkImageView va = vka_tex_id_view_rec(tin, g_cb, 1, 0, &la), vb = ns == NS_PACKED ? vka_tex_id_view_bits(tout, g_cb, &lb) : vka_tex_id_view_rec(tout, g_cb, 1, 1, &lb);
+            uint32_t c24[32]; memcpy(c24, d->b.push[1], sizeof c24);
+            if (va && vb && vka_tpu_ndsr(sh[5]->key, wa, g_cb, va, la, vb, lb, ns, dp->x, dp->y, c24, rc, a->w, a->h)) { vka_fgui_ndsr(g_cb, b, VK_IMAGE_LAYOUT_GENERAL, rc + 4, NDSR_RECTS, 0); g_dispatches++; return; }
+          }
+          mode = 4;
         }
         // Each stand-in that ran tells frame generation's UI layer (vka_fgui.c, fg_ui_src ndsr: nothing without it) the window rectangle it wrote, the picture without UI
         // fg_ui_alpha 1: SGSR writes the window's alpha 0, decided once here for the frame's snapshot (fgr_ui_alpha: the key, interface 3, the RGBA8 store, the route, frame generation on and available, the UI layer pass)
