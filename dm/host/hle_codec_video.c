@@ -82,7 +82,7 @@ typedef struct {
     uint32_t fifo[8], fhead, fcount;          // acquirable indices
     uint32_t pend[CV_BUFS], phead, pcount;    // released, waiting for a picture
     vpx_image_t *held[CV_HOLDMAX]; int64_t held_ts[CV_HOLDMAX]; uint8_t held_eos[CV_HOLDMAX]; int nheld;
-    int eos_pending;
+    int eos_pending; int64_t eos_ts, last_ts;   // eos_ts, last_ts: the time of the end-of-stream packet, and of the last picture given to a buffer
     int seq, skipped; uint64_t stream_pkts;   // DM_MOVIE_SKIP: the decoder's place in the session; the stream was ended by it (later packets dropped until Stop / Flush); packets since Stop / Flush
     int ref_pending; int64_t ref_ts; uint64_t ref_size;   // the last packet refused (CV_BUSY), until a packet is taken: that one sent again, or another (the refused one lost)
     struct {   // DM_CODEC_STATS (=1): one log line every 5 s of a stream (cv_stat_*)
@@ -274,12 +274,15 @@ static void drain_from(cv_dec *d, int took, int before) {
             vpx_image_t *im = d->held[0]; int64_t ts = d->held_ts[0]; uint8_t eos = d->held_eos[0];
             memmove(d->held, d->held + 1, sizeof d->held[0] * (CV_HOLDMAX - 1)); memmove(d->held_ts, d->held_ts + 1, sizeof d->held_ts[0] * (CV_HOLDMAX - 1));
             memmove(d->held_eos, d->held_eos + 1, CV_HOLDMAX - 1); d->nheld--;
-            b->w = (uint16_t)im->d_w; b->h = (uint16_t)im->d_h; b->ts = ts; b->eos = eos;
+            b->w = (uint16_t)im->d_w; b->h = (uint16_t)im->d_h; b->ts = d->last_ts = ts; b->eos = eos;
             if (b->pool && b->pidx < b->pool->count) { pool_native_write(b->pool, b->pidx, im, d->codec == CV_AV1 && mav1_async(d->av1)); free(im->user_priv); im->user_priv = NULL;
                 if (b->pool->img[b->pidx]) cv_img_free(b->pool->img[b->pidx]); b->pool->img[b->pidx] = im; } else cv_img_free(im);
             if (!d->pictures++) LOG("[codec] %s decoder %u: first picture %ux%u into buffer %u", k_cv_name[d->codec], d->id, b->w, b->h, i);
             dm_movie_picture(d, "nn::codec", ts, 0);   // the frame step follows its rate (hle_movie.c dm_movie_hz); its times are in ns
-        } else { b->w = b->h = 0; b->ts = 0; b->eos = 1; d->eos_pending = 0; }
+        } else {   // never earlier than the last picture (as hle_movie.c): at time 0, or the -1000 its packet carries, the end looked long overdue to DAVE THE DIVER's Unity player,
+                   // which in some starts kept that buffer and never ended its logo movie (nxnative f88bdde3, via Swap2 35f458a)
+            b->w = b->h = 0; b->ts = d->eos_ts > d->last_ts ? d->eos_ts : d->last_ts; b->eos = 1; d->eos_pending = 0;
+        }
         if (b->eos) LOG("[codec] %s decoder %u: end of stream after %llu pictures", k_cv_name[d->codec], d->id, (unsigned long long)d->pictures);
         b->filled = 1; b->filled_gen = b->gen; d->seen[i] = 0; d->st.nfill++;
         spt_fire(d, i);
@@ -595,7 +598,7 @@ static Result cv_dec_reset(void *t, int stop) {   // Stop / Flush: pictures not 
     if (d->th_ok) cv_qwait(d);   // queued packets dropped, a decode running finishes (its pictures given up) before the codec starts over
     for (int i = 0; i < d->nheld; i++) cv_img_free(d->held[i]);
     if (cv_stat_on()) { cv_stat_flush(d, now_ns(), " (to Stop / Flush)"); d->st.last_pic_ns = 0; }
-    d->nheld = 0; d->eos_pending = 0; d->skipped = 0; d->stream_pkts = 0; d->ref_pending = 0;
+    d->nheld = 0; d->eos_pending = 0; d->eos_ts = d->last_ts = 0; d->skipped = 0; d->stream_pkts = 0; d->ref_pending = 0;
     cv_open(d);
     if (d->event) hle_signal_system_event(d->event);
     pthread_mutex_unlock(&d->mu);
@@ -849,7 +852,7 @@ static void *cv_worker(void *a) {
         // Submit signalled for this packet when it took it (drain took = 1); here the event rises only if room came back. Signalling again (took = 1) gave two signals for one
         // packet, and Mario Tennis Fever's player counts each as a packet it may send (CV_HOLD)
         int before = cv_load(d); d->nq--; d->busy = 0;
-        if (gen == d->qgen && !d->quit) { cv_deliver(d, pic, pts, n, p->eos, dns, p->size || p->eos); drain_from(d, 0, before); }
+        if (gen == d->qgen && !d->quit) { if (p->eos) d->eos_ts = p->ts; cv_deliver(d, pic, pts, n, p->eos, dns, p->size || p->eos); drain_from(d, 0, before); }
         else {   // decoded across a Stop / Flush or Finalize: given up, with the pictures it queued past its room (rq), which the next loop would have fed into the new stream
             for (int k = 0; k < n; k++) cv_img_free(pic[k]);
 #if PLAT_ANDROID
@@ -906,6 +909,7 @@ static Result cv_dec_submit(uint64_t *out, void *t, const void *data, uint64_t s
     } else {
         vpx_image_t *pic[CV_HOLDMAX]; int64_t pts[CV_HOLDMAX]; uint64_t t0 = now_ns();
         int n = cv_decode(d, data, size, ts, eos, pic, pts, cv_room(d) - d->nheld);
+        if (eos) d->eos_ts = ts;
         cv_deliver(d, pic, pts, n, eos, now_ns() - t0, size || eos);
     }
     *out = ++d->submits; d->stream_pkts++;

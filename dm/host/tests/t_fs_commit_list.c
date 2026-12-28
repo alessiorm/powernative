@@ -158,7 +158,7 @@ int main(void) {
     CHECK(commit(one, 1) != RES_OK && same(path, "new"), "poisoned list commit fails without publishing bad bytes");
     CHECK(dm_fs_commit_count() == n && g_nfail == nf + 1, "refused transaction not counted; front end notified");
     CHECK(write_save("save:/a", "good") == RES_OK && commit(one, 1) == RES_OK && same(path, "good"), "next clean transaction succeeds");
-    CHECK(h_fs_DeleteDir("save:/") != RES_OK && h_fs_RenameDir("save:/", "save:/moved") != RES_OK, "nonempty mount root stays");
+    CHECK(h_fs_DeleteDir("save:/") == RES_DIR_NOT_EMPTY && h_fs_RenameDir("save:/", "save:/moved") != RES_OK, "nonempty mount root stays");
     // a game that starts its save afresh deletes "save:/" with all in it, and writes on in the same run
     CHECK(h_fs_DeleteDirRec("save:/") == RES_OK && !read_save("save:/a", got, sizeof got) && same(path, "good"), "deleting the save's root empties it; the committed save is whole until the Commit");
     CHECK(h_fs_DeleteDir("save://.") == RES_OK, "empty root survives alternate spelling");

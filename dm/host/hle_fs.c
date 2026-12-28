@@ -25,6 +25,7 @@
 #define RES_INVALID_MOUNT_NAME 0x2F6202u // fs module 2, description 6065
 #define RES_MOUNT_NAME_EXISTS 0x7802u // fs module 2, description 60
 #define RES_PATH_EXISTS    0x402u      // fs module 2, description 2
+#define RES_DIR_NOT_EMPTY  0x1002u     // fs module 2, description 8 (ResultDirectoryNotEmpty; Peanuts Native ddaa17800)
 #define RES_RENAME_OTHER_FS 0x2F2402u    // fs module 2, description 6034
 #define RES_TARGET_NOT_FOUND 0x7D402u   // fs module 2, description 1002
 #define RES_INVALID_SIZE 0x2F5C02u
@@ -1259,7 +1260,7 @@ int dm_fs_snapshot_committed(const char *save, const char *snap) {
     errno = e; return r;
 }
 // Deduplicate repeated commit failures on the same .new path (e.g. a leftover directory the app lacks permission to remove) so a retry loop does not flood the log. Caller holds g_lock.
-enum { COMMIT_ERR_NONE = 0, COMMIT_ERR_CLEAR, COMMIT_ERR_CLONE, COMMIT_ERR_SWAP };
+enum { COMMIT_ERR_NONE = 0, COMMIT_ERR_CLEAR, COMMIT_ERR_CLONE, COMMIT_ERR_SWAP, COMMIT_ERR_JOURNAL };
 #define COMMIT_ERR_MAX 32
 typedef struct {
     char path[1100];
@@ -1280,6 +1281,7 @@ static commit_err_t *commit_err_find(const char *path, int create) {
 static void commit_err_emit(const char *path, int kind, int err) {
     if (kind == COMMIT_ERR_CLEAR) LOG("[RED] save commit: cannot clear the %s left over errno=%d (committed version unchanged)", path, err);
     else if (kind == COMMIT_ERR_CLONE) LOG("[RED] save commit: clonefile %s failed errno=%d (committed version unchanged)", path, err);
+    else if (kind == COMMIT_ERR_JOURNAL) LOG("[RED] save commit: an unfinished save swap journal is left beside the save: refused, the save and its %s are kept until a recovery succeeds", path);
     else LOG("[RED] save commit: atomic swap failed errno=%d (committed version unchanged)", err);
 }
 static void commit_err_log(const char *path, int kind, int err) {
@@ -1340,7 +1342,7 @@ static Result commit_mount_locked(int i, int *notify_error) {
     char neu[1100]; snprintf(neu, sizeof neu, "%s.new", g_mnt[i].commit);
     Result r = RES_OK; int partial = 0;
     if (swap_journal_left(g_mnt[i].commit)) plat_swap_recover(g_mnt[i].commit);   // a swap an earlier commit of this run left part way: finished first, never its .new cleared
-    if (swap_journal_left(g_mnt[i].commit)) { LOG("[RED] save commit: an unfinished save swap journal is left beside %s: refused, the save and its .new are kept for the next start's recovery", g_mnt[i].commit); r = RES_FAIL; }
+    if (swap_journal_left(g_mnt[i].commit)) { commit_err_log(neu, COMMIT_ERR_JOURNAL, EBUSY); r = RES_FAIL; }   // a game can retry thousands of times (Peanuts Native 209d302b3)
     else if (!access(neu, F_OK) && rm_tree(neu)) { commit_err_log(neu, COMMIT_ERR_CLEAR, errno); r = RES_FAIL; }
     else if (plat_stage_save(g_mnt[i].dir, g_mnt[i].commit, neu, &partial)) { commit_err_log(neu, COMMIT_ERR_CLONE, errno); r = RES_FAIL; }
     else if (dm_fs_test_fail("commitsync") || sync_tree(neu)) { LOG("[RED] save commit: the new version %s could not be written to the storage (fsync errno=%d; committed version unchanged)", neu, errno); rm_tree(neu); r = RES_FAIL; }
@@ -2033,9 +2035,11 @@ HLE_FORCE("_ZN2nn2fs15DeleteDirectoryEPKc", "fsp-srv → rmdir(2) (the directory
         int e = dir_next(d) ? ENOTEMPTY : errno;
         closedir(d);
         if (!e) return RES_OK;
+        if (e == ENOTEMPTY) return RES_DIR_NOT_EMPTY;
         errno = e; return err_res("rmdir", hp);
     }
-    return rmdir(hp) ? err_res("rmdir", hp) : RES_OK;
+    if (!rmdir(hp)) return RES_OK;
+    return errno == ENOTEMPTY || errno == EEXIST ? RES_DIR_NOT_EMPTY : err_res("rmdir", hp);   // POSIX allows either for a directory with entries
 }
 static Result rename_entry(const char *from, const char *to, const char *sym) {
     // Horizon compares guest mount names even when two mounts share a host directory.

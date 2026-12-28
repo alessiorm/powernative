@@ -274,6 +274,88 @@ static void rgba_first_use_concurrent(void) {
     free(ref); free(y); free(u); free(v);
     puts("md_rgba: four threads' concurrent first calls each match one pass");
 }
+// libvpx's row-MT setup when an allocation fails (Swap2 15b6e73): every vpx_* allocation is counted
+// here (the archive's vpx_mem.o is not linked, all four are defined), and each one of the first decode's is made to fail in turn
+static _Atomic int vpx_alloc_seq, vpx_fail_at, vpx_live;
+void *vpx_memalign(size_t align, size_t size) {
+    int seq = atomic_fetch_add_explicit(&vpx_alloc_seq, 1, memory_order_relaxed) + 1;
+    int fa = atomic_load_explicit(&vpx_fail_at, memory_order_relaxed);
+    if (fa > 0 && seq == fa) return NULL;
+    size_t a = align < sizeof(void *) ? sizeof(void *) : align;
+    while (a & (a - 1)) a++;
+    void *p = NULL;
+    if (posix_memalign(&p, a, size ? size : 1) != 0) return NULL;
+    atomic_fetch_add_explicit(&vpx_live, 1, memory_order_relaxed);
+    return p;
+}
+void *vpx_malloc(size_t size) { return vpx_memalign(sizeof(void *), size); }
+void *vpx_calloc(size_t num, size_t size) {
+    if (num && size > SIZE_MAX / num) return NULL;
+    size_t n = num * size;
+    void *p = vpx_memalign(sizeof(void *), n);
+    if (p && n) memset(p, 0, n);
+    return p;
+}
+void vpx_free(void *memblk) {
+    if (!memblk) return;
+    atomic_fetch_sub_explicit(&vpx_live, 1, memory_order_relaxed);
+    free(memblk);
+}
+static void vp9_open(vpx_codec_ctx_t *ctx) {   // as md_vpx opens it, on one thread: row-MT on
+    vpx_codec_dec_cfg_t cfg = { .threads = 1, .w = 16, .h = 16 };
+    assert(vpx_codec_dec_init(ctx, vpx_codec_vp9_dx(), &cfg, 0) == VPX_CODEC_OK);
+    vpx_codec_control(ctx, VP9D_SET_ROW_MT, 1);
+}
+static void vp9_row_mt_oom(void) {
+    vpx_codec_ctx_t ctx;
+    assert(atomic_load(&vpx_live) == 0);
+    vp9_open(&ctx);
+    atomic_store(&vpx_alloc_seq, 0);
+    assert(vpx_codec_decode(&ctx, vp9, sizeof vp9, NULL, 0) == VPX_CODEC_OK);
+    int total = atomic_load(&vpx_alloc_seq);
+    vpx_codec_destroy(&ctx);
+    assert(total > 10 && atomic_load(&vpx_live) == 0);
+    // Upstream's case (nxnative #4296): dqcoeff[1] failed, num_sbs stayed set with recon_map NULL, and the next same-size frame crashed in memset(recon_map)
+    int saw_mutex = 0, saw_cond = 0, saw_dqcoeff = 0, saw_eob = 0, saw_part = 0, saw_recon = 0, saw_thread = 0, saw_jobq = 0, saw_twd = 0;
+    int base = -1, tested = 0;
+    for (int fail = 1; fail <= total && !saw_twd; fail++) {
+        // the first packet runs out of memory, then the same key frame decodes on the same decoder
+        vp9_open(&ctx);
+        atomic_store(&vpx_alloc_seq, 0); atomic_store(&vpx_fail_at, fail);
+        vpx_codec_err_t e = vpx_codec_decode(&ctx, vp9, sizeof vp9, NULL, 0);
+        atomic_store(&vpx_fail_at, 0);
+        assert(e == VPX_CODEC_MEM_ERROR);
+        const char *detail = vpx_codec_error_detail(&ctx);
+        int row_mt = 0;
+        #define SAW(text, n, member) if (detail && strstr(detail, text)) { n++; row_mt |= member; }
+        SAW("recon_sync_mutex", saw_mutex, 1) SAW("recon_sync_cond", saw_cond, 1) SAW("dqcoeff[plane]", saw_dqcoeff, 1) SAW("eob[plane]", saw_eob, 1)
+        SAW("row_mt_worker_data->partition", saw_part, 1) SAW("row_mt_worker_data->recon_map", saw_recon, 1) SAW("row_mt_worker_data->thread_data", saw_thread, 1)
+        SAW("jobq_buf", saw_jobq, 0) SAW("tile_worker_data", saw_twd, 0)
+        #undef SAW
+        if (row_mt) {   // what vp9_dec_alloc_row_mt_mem had allocated is freed at once
+            int live = atomic_load(&vpx_live);
+            if (base < 0) base = live; else assert(live == base);
+        }
+        assert(vpx_codec_decode(&ctx, vp9, sizeof vp9, NULL, 0) == VPX_CODEC_OK);
+        vpx_codec_iter_t it = NULL;
+        vpx_image_t *im = vpx_codec_get_frame(&ctx, &it);
+        assert(im && im->fmt == VPX_IMG_FMT_I420 && im->d_w == 16 && im->d_h == 16);
+        for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) assert(abs(im->planes[0][y * im->stride[0] + x] - 81) <= 3);
+        vpx_codec_destroy(&ctx);
+        assert(atomic_load(&vpx_live) == 0);
+        // the first packet runs out of memory, then the decoder is destroyed: nothing leaks, no uninitialised job queue is touched
+        vp9_open(&ctx);
+        atomic_store(&vpx_alloc_seq, 0); atomic_store(&vpx_fail_at, fail);
+        e = vpx_codec_decode(&ctx, vp9, sizeof vp9, NULL, 0);
+        atomic_store(&vpx_fail_at, 0);
+        assert(e == VPX_CODEC_MEM_ERROR);
+        vpx_codec_destroy(&ctx);
+        assert(atomic_load(&vpx_live) == 0);
+        tested++;
+    }
+    assert(saw_mutex == 1 && saw_cond == 1 && saw_dqcoeff == 3 && saw_eob == 3 && saw_part == 1 && saw_recon == 1 && saw_thread == 1 && saw_jobq == 1 && saw_twd == 1);
+    printf("VP9 row-MT out of memory: %d allocation failures rolled back, then a retry and a destroy without leaks\n", tested);
+}
 int main(void) {
     rgba_first_use_concurrent();   // first: the process's first md_rgba calls
     movie_buffer_exports();
@@ -290,5 +372,6 @@ int main(void) {
         decode(2, format, vp8, sizeof vp8);
     }
     rgba_bands(2560, 1440, 2560, 1440, 0); rgba_bands(1921, 1081, 1921, 1081, 1); rgba_bands(1280, 720, 1920, 1080, 0); rgba_bands(320, 240, 320, 240, 1);
+    vp9_row_mt_oom();
     puts("VP8 and VP9 key frames: NV12 and RGBA pixels match; md_rgba in bands matches one pass");
 }

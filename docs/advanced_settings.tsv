@@ -230,6 +230,7 @@ DM_LAUNCHER	internal	Game			text			both						Mac or iOS only
 DM_LAUNCH_PARAM	internal	Game			text			both						set by the launcher for a program switch	
 DM_LINK_VTICK	internal	Game			text			both						Mac or iOS only	
 DM_LOADHASH	developer	Diagnostics			text			both							
+DM_LOCK_SPIN	developer	Performance			text			both							
 DM_LONGFRAME	developer	Diagnostics			text			both							
 DM_LONGFRAME_THREADS	developer	Diagnostics			text			both							
 DM_LSFG	developer	Performance			text			both							
@@ -486,6 +487,7 @@ DM_OOT_FOG_ATTEN	developer	Game			text			both
 DM_OOT_FOG_AT_CUT	friendly	Graphics	Fog at the cut	a short Draw distance leaves a hard horizon where scenery is cut off (haze hides it)	choice	Light=1;Medium=2;Strong=3	Off (the game's own fog)	game	Works only with a Draw distance set. Far scenery fades into haze; Medium and Strong make distant hills bluish and also fog reflections.			0400486024DEC000	horizon;fog;pop-in		live
 DM_OOT_FOG_DENSITY	developer	Game			text			both							
 DM_OOT_FOG_START_PCT	developer	Game			text			both							
+DM_OOT_FOLIAGE_AUTO	developer	Game			text			both							
 DM_OOT_FOLIAGE_DISTANCE	friendly	Graphics	Foliage distance	the game is slow where there is grass, bushes or trees (a shorter distance draws less of them)	choice	Long (75%)=75;Medium (50%)=50;Short (35%)=35	Full (the game's own)	game	Grass, bushes and small trees end nearer and appear as you walk.			0400486024DEC000	slow;fps;lag		live
 DM_OOT_FPS_UNLOCK	developer	Performance			text			both							
 DM_OOT_GRASS	developer	Game			text			both							
