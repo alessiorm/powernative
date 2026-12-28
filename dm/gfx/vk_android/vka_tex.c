@@ -3653,7 +3653,7 @@ typedef struct {
 // Whether a region copy already recorded in this prepare writes texels this one also writes: the copies must then be separated by a barrier, since a write-after-write hazard
 // between two transfer commands has no order of its own (a tile baked twice in one frame must keep the game's order)
 static int reg_write_overlap(const tex_region_write_t *a, const tex_region_write_t *b) {
-    if (!a->copied || a->im != b->im || a->level != b->level || a->layer != b->layer) return 0;
+    if (!a->copied || a->im != b->im || a->level != b->level || a->layer != b->layer || a->z != b->z) return 0;
     return a->x < b->x + (int32_t)b->w && b->x < a->x + (int32_t)a->w && a->y < b->y + (int32_t)b->h && b->y < a->y + (int32_t)a->h;
 }
 static tex_region_write_t *g_reg_writes;
@@ -3673,6 +3673,12 @@ void mtl_tex_write_region(const tex_t *t, unsigned level, unsigned layer0, const
         pthread_mutex_unlock(&g_tmu);
         return;
     }
+    int volume = t->d.target == NVN_TEXTURE_TARGET_3D;
+    if (volume && !im->gpu_owned) {   // a volume the CPU owns is uploaded again from its storage, as before
+        redo_add_locked(im);
+        pthread_mutex_unlock(&g_tmu);
+        return;
+    }
     // Explicit WriteTexels updates the named region even when earlier GPU draws filled
     // this image. Keep the other GPU-written texels and avoid a whole-storage re-upload.
     if (!im->gpu_owned) {
@@ -3685,7 +3691,8 @@ void mtl_tex_write_region(const tex_t *t, unsigned level, unsigned layer0, const
     // and only valid Vulkan usage inside the image: otherwise the storage holds the write and the next prepare reads all of it
     uint32_t lw = level < 32 && im->w >> level ? im->w >> level : 1, lh = level < 32 && im->h >> level ? im->h >> level : 1;
     // (an image from a finer texture level, a soft or sparse texture's: im->base, its levels are not the texture's; the whole re-upload maps them)
-    if (f->kind >= 3 || im->m.z || im->is_video || im->base || level >= im->levels || level >= 32 || r->zoffset < 0 || nz < 0 || (uint64_t)layer0 + (unsigned)r->zoffset + (unsigned)nz > im->layers ||
+    if (f->kind >= 3 || im->m.z || im->is_video || im->base || level >= im->levels || level >= 32 || r->zoffset < 0 || nz < 0 || (volume && (im->par || layer0)) ||
+        (uint64_t)layer0 + (unsigned)r->zoffset + (unsigned)nz > (volume ? (im->d.depth >> level ? im->d.depth >> level : 1) : im->layers) ||
         r->xoffset < 0 || r->yoffset < 0 || r->width <= 0 || r->height <= 0 ||
         (uint64_t)r->xoffset + (uint64_t)r->width > lw || (uint64_t)r->yoffset + (uint64_t)r->height > lh ||
         // Vulkan allows partial blocks only at the far edge of a mip.
@@ -3727,10 +3734,10 @@ void mtl_tex_write_region(const tex_t *t, unsigned level, unsigned layer0, const
         g_reg_writes[g_nreg_writes++] = (tex_region_write_t){
             .im = im,
             .level = level,
-            .layer = layer0 + (unsigned)(r->zoffset + z),
+            .layer = volume ? 0 : layer0 + (unsigned)(r->zoffset + z),
             .x = r->xoffset,
             .y = r->yoffset,
-            .z = 0,
+            .z = volume ? r->zoffset + z : 0,
             .w = (uint32_t)r->width,
             .h = (uint32_t)r->height,
             .data = data,
@@ -5439,6 +5446,48 @@ static int rt_gpu(vka_img *im, unsigned level, unsigned layer0, const NVNcopyReg
     pthread_mutex_unlock(&g_rtmu);
     return ok;
 }
+// The WriteTexels boxes still queued for im that a read of region r touches, copied before the GPU is read (a prepare may drain the queue meanwhile), then laid over the
+// rows read, in call order: the image itself gets them at the next submission only (Asterwake 2.0.0 reg_read_end)
+static tex_region_write_t *reg_pending(const vka_img *im, unsigned level, int *n) {
+    tex_region_write_t *a = NULL; *n = 0;
+    pthread_mutex_lock(&g_tmu);
+    for (int i = 0; i < g_nreg_writes; i++) {
+        const tex_region_write_t *w = &g_reg_writes[i];
+        if (w->im != im || w->level != level) continue;
+        tex_region_write_t *p = realloc(a, (size_t)(*n + 1) * sizeof *a); uint8_t *d = p ? malloc(w->size) : NULL; if (p) a = p;
+        if (!d) { VRED_ONCE("ReadTexels: no memory for the writes queued since the last submission: read without them"); break; }
+        memcpy(d, w->data, w->size); a[*n] = *w; a[(*n)++].data = d;
+    }
+    pthread_mutex_unlock(&g_tmu);
+    return a;
+}
+static void reg_apply(tex_region_write_t *a, int n, const vka_img *im, unsigned first, int nz, const NVNcopyRegion *r, uint8_t *dst, size_t row, size_t img) {   // dst NULL: only freed
+    int bw = im->f.bw, bh = im->f.bh, bpb = im->f.bpb, vol = im->d.target == NVN_TEXTURE_TARGET_3D;   // (in blocks: both boxes start on block corners)
+    int x = r->xoffset / bw, y = r->yoffset / bh, x1 = x + (r->width + bw - 1) / bw, y1 = y + ((r->height > 0 ? r->height : 1) + bh - 1) / bh;
+    for (int i = 0; i < n; i++) {
+        const tex_region_write_t *w = &a[i]; unsigned sl = vol ? (unsigned)w->z : w->layer;
+        int wx = w->x / bw, wy = w->y / bh, wn = ((int)w->w + bw - 1) / bw, wm = ((int)w->h + bh - 1) / bh;
+        int a0 = x > wx ? x : wx, a1 = x1 < wx + wn ? x1 : wx + wn, b0 = y > wy ? y : wy, b1 = y1 < wy + wm ? y1 : wy + wm;
+        if (dst && sl >= first && sl < first + (unsigned)nz && a0 < a1) for (int j = b0; j < b1; j++)
+            memcpy(dst + (sl - first) * img + (size_t)(j - y) * row + (size_t)(a0 - x) * bpb, w->data + ((size_t)(j - wy) * wn + (a0 - wx)) * bpb, (size_t)(a1 - a0) * bpb);
+        free(w->data);
+    }
+    free(a);
+}
+// A linear texture whose copy-back has run: its storage holds the GPU's result plus what the CPU wrote since, so a read takes it (Asterwake 2.0.0 rt_pin_linear; the image
+// alone lost the CPU's rows). 1 = the pool is held (nvn_pool_use) until the caller has copied the rows
+static int rt_pin_linear(vka_img *im, const tex_t *t) {
+    if (!(t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) || !t->pool || !t->mem || t->d.target != NVN_TEXTURE_TARGET_2D || !VKA_ENV("DM_VK_WB_FOLLOW", 1)) return 0;
+    nvn_pool_use(1);
+    unsigned pf = 0; int sp = 0; uint64_t gen = nvn_pool_live(t->pool, &pf, &sp);
+    pthread_mutex_lock(&g_tmu);
+    int ok = gen && !sp && !(pf & (NVN_MEMORY_POOL_FLAGS_VIRTUAL | NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)) && im->serial == t->serial && im->mem == t->mem && im->pool == t->pool && im->pgen == gen &&
+             im->d.format == t->d.format && im->d.width == t->d.width && im->d.height == t->d.height && im->levels == 1 && im->layers == 1 && !im->par && !im->is_video &&
+             img_wb_kind(im) == 1 && wbf_follows(1, 1, im->wb_pending, im->wb_fence, vka_done());
+    pthread_mutex_unlock(&g_tmu);
+    if (!ok) nvn_pool_use(0);
+    return ok;
+}
 // (hle_nvn.c read_texels: the game has waited for the GPU, as NVN requires; row and img are dst's pitches)
 void mtl_read_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst, size_t row, size_t img) {
     if (!t || !r || !dst || !VKA_ENV("DM_VK_READTEXELS", 1)) return;
@@ -5456,14 +5505,17 @@ void mtl_read_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNc
                  (is3d ? (uint64_t)r->zoffset + nz <= lz : (uint64_t)layer0 + r->zoffset + nz <= t->L.layers);
     vka_img *im = inside && vka_ok() ? vka_tex_acquire(t->serial) : NULL;
     int gpu = im && im->gpu_owned, done = 0; const char *how = "storage";
+    int pinned = gpu && !level && !layer0 && !r->zoffset && nz == 1 && rt_pin_linear(im, t);
     // Vulkan's copy takes offsets on block corners and an extent of whole blocks or one reaching the level's edge, no larger than the level in texels; else the storage is read
-    if (gpu && !(r->xoffset % bw) && !(r->yoffset % bh) && (!(r->width % bw) || (uint64_t)r->xoffset + r->width >= lw) && (!(rh % bh) || (uint64_t)r->yoffset + rh >= lh)) {
+    if (gpu && !pinned && !(r->xoffset % bw) && !(r->yoffset % bh) && (!(r->width % bw) || (uint64_t)r->xoffset + r->width >= lw) && (!(rh % bh) || (uint64_t)r->yoffset + rh >= lh)) {
         NVNcopyRegion g = *r;
         if ((uint64_t)g.xoffset + g.width > lw) g.width = (int)(lw - (uint32_t)g.xoffset);
         g.height = (uint64_t)g.yoffset + rh > lh ? (int)(lh - (uint32_t)g.yoffset) : rh;
+        int np; tex_region_write_t *pw = reg_pending(im, level, &np);
         done = rt_gpu(im, level, layer0, &g, dst, row, img, wb, hb, nz);
+        reg_apply(pw, np, im, (is3d ? 0 : layer0) + (unsigned)r->zoffset, nz, &g, done ? dst : NULL, row, img);
     }
-    if (gpu) how = done ? "image (GPU-written)" : "storage (the GPU-written image could not be copied back)";
+    if (gpu && !pinned) how = done ? "image (GPU-written)" : "storage (the GPU-written image could not be copied back)";
     if (!done && inside && t->mem) {   // from guest storage
         const uint8_t *mem = t->mem; uint8_t *part = NULL;
         if (t->pool && pool_sparse(t->pool)) {   // through the page table, unmapped pages as 0 (the range itself may be inaccessible)
@@ -5489,6 +5541,7 @@ void mtl_read_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNc
         }
         free(part);
     }
+    if (pinned) nvn_pool_use(0);
     if (!done) memset(dst, 0, img * (size_t)(nz - 1) + row * (hb - 1) + wb);   // zeros rather than whatever dst held
     static _Atomic int nl; if (atomic_fetch_add(&nl, 1) < 8)
         VLOG("%sReadTexels: texture serial %llu %ux%ux%u target %d format %#x flags %#x level %u layer %u, region %d,%d,%d %dx%dx%d: read from its %s%s", done ? "" : "[RED] ",
