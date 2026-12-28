@@ -1111,9 +1111,15 @@ static unsigned g_gpl_linkers;   // protected by g_mu, includes users of already
 static pthread_cond_t g_lib_cv = PTHREAD_COND_INITIALIZER;
 static __thread unsigned t_lib_misses;
 static __thread int t_parts;   // building only the shader libraries from a profile pair
+static __thread int t_peek;    // with t_parts, 1: only look whether the shader libraries are made; 2: one is not (parts_made)
 
 static VkPipeline lib_make(int kind, const void *key, size_t klen, VkGraphicsPipelineCreateInfo *ci, VkGraphicsPipelineLibraryFlagsEXT part, int *refused, uint64_t vs, uint64_t fs) {
     uint64_t h = fnv(key, klen, 1469598103934665603ull);
+    if (t_peek) {
+        pthread_mutex_lock(&g_mu); void *v = km_get(&g_lib[kind], key, h); pthread_mutex_unlock(&g_mu);
+        if (!v || v == LIB_BUSY || v == LIB_REFUSED) { t_peek = 2; return VK_NULL_HANDLE; }
+        return (VkPipeline)v;
+    }
     pthread_mutex_lock(&g_mu);
     ment *e;
     while ((e = km_entry(&g_lib[kind], key, h)) && e->val == LIB_BUSY) pthread_cond_wait(&g_lib_cv, &g_mu);
@@ -1307,6 +1313,12 @@ static VkPipeline gpl_link_parts(pstate *P, const vka_gkey *k) {
     return p;
 }
 
+// 1 = both shader libraries of P are made: joining it compiles no shader
+static int parts_made(pstate *P, const vka_gkey *k) {
+    t_parts = 1; t_peek = 1; gpl_link_parts(P, k);
+    int ok = t_peek == 1; t_parts = 0; t_peek = 0;
+    return ok;
+}
 static VkPipeline gpl_link(pstate *P, const vka_gkey *k) {
     pthread_mutex_lock(&g_mu);
     g_gpl_linkers++;
@@ -2461,6 +2473,7 @@ static void busy_wait(gval *g) {
 // (vka_pso_redrawn, vka_draw.c pass_redrawn; counted as "waited"). Mesh pipelines are still made on the frame path; compute pipelines go through the same queue
 // (DM_VK_CS_ASYNC, cs_obtain). Open: the cause, slow library compiles on Turnip, is not addressed. cs: a compute job (sh[5] its shader, g an entry of g_cs; len, k unused)
 int vka_pso_redrawn = 1;
+static _Atomic uint64_t g_as_joined;   // draws joined from shader parts already made (DM_VK_PSO_JOIN)
 static _Atomic uint64_t g_as_kept;   // frame-path builds for passes whose targets are not drawn every frame
 typedef struct as_job { struct as_job *next; gval *g; size_t len; vka_shader *sh[VKA_NSTAGE]; vka_layout lay; vka_gkey k; uint64_t t0, cost; int cs, wait; uint64_t umask, smask; } as_job;   // umask, smask: a compute job's retyped images (cs_obtain); wait: a required draw needs it
 static as_job *g_as_head, **g_as_tail = &g_as_head; static pthread_mutex_t g_as_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_as_cv = PTHREAD_COND_INITIALIZER;
@@ -2674,7 +2687,7 @@ void vka_pso_async_line(char *out, size_t n) {
              "background compiles %d at once (%s), their gate held the frame's %.0f ms and the speculative ones %.0f ms; "
              "taken %s: %llu cheapest (mean wait %.0f ms), %llu oldest (mean wait %.0f ms); "
              "graphics draws that waited for their pipeline %llu, %llu of them not made in time, %.0f ms in all (DM_VK_PSO_WAIT_MS), at most %.0f ms in one frame, %llu skipped for the frame's budget (DM_VK_PSO_WAIT_FRAME_MS); "
-             "compute dispatches that waited for their pipeline %llu, %llu of them not made in time, %.0f ms in all (DM_VK_CS_WAIT_MS)",
+             "compute dispatches that waited for their pipeline %llu, %llu of them not made in time, %.0f ms in all (DM_VK_CS_WAIT_MS); %llu draws joined at once from parts already made (DM_VK_PSO_JOIN)",
              (unsigned long long)atomic_load(&g_as_queued), (unsigned long long)atomic_load(&g_as_made), atomic_load(&g_as_ns) / 1e6, atomic_load(&g_as_lat_max_ns) / 1e6,
              atomic_load(&g_as_depth_max), (unsigned long long)atomic_load(&g_as_skips),
              (unsigned long long)atomic_load(&g_gw_n), (unsigned long long)atomic_load(&g_gw_late), atomic_load(&g_gw_ns) / 1e6, (unsigned long long)atomic_load(&g_as_kept), atomic_load(&g_gate_slots), pso_overlap() ? "ungated: DM_VK_PREWARM_OVERLAP=1" : "by memory, DM_VK_PSO_SLOTS",
@@ -2682,7 +2695,7 @@ void vka_pso_async_line(char *out, size_t n) {
              g_as_order ? "least cost first, the oldest in turn (DM_VK_PSO_ORDER)" : "in arrival order (DM_VK_PSO_ORDER=0)",
              (unsigned long long)cn, cl, (unsigned long long)on, ol,
              (unsigned long long)atomic_load(&g_psow_n), (unsigned long long)atomic_load(&g_psow_late), atomic_load(&g_psow_ns) / 1e6, fwmax, fwcut,
-             (unsigned long long)atomic_load(&g_csw_n), (unsigned long long)atomic_load(&g_csw_late), atomic_load(&g_csw_ns) / 1e6);
+             (unsigned long long)atomic_load(&g_csw_n), (unsigned long long)atomic_load(&g_csw_late), atomic_load(&g_csw_ns) / 1e6, (unsigned long long)atomic_load(&g_as_joined));
 }
 static int gfx_must_wait(int wait_why) {
     return !vka_pso_redrawn || (wait_why && !VKA_ENV("DM_VK_PSO_DROP", 0));
@@ -2780,7 +2793,7 @@ static gval *gfx_obtain(const gkey_full *fk, uint64_t h, size_t len, vka_shader 
     if (!prewarm) g->request_start = t_make;
     if (async) {
         pc_open();
-        VkPipeline p = VK_NULL_HANDLE;
+        VkPipeline p = VK_NULL_HANDLE; int join = 0;
         pstate *P = malloc(sizeof *P);
         if (P && gpl_on() && pstate_fill(P, sh, lay, k)) {   // (the cache-only try needs pipelineCreationCacheControl, which GPL is on with)
             P->ci.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
@@ -2793,8 +2806,11 @@ static gval *gfx_obtain(const gkey_full *fk, uint64_t h, size_t len, vka_shader 
             if (p) { g_ngfx++; g_made++; g_frame_made++; g_probe_hit++; g_create_ms += dns / 1e6; } else { g_probe_miss++; g_probe_miss_ns += dns; }
             g_create_ns += dns;
             pthread_mutex_unlock(&g_mu);
+            // DM_VK_PSO_JOIN (live, 1; after Asterwake 2.0.0): both shader parts were made this run for another state (blending, target format), so the draw is joined now, not skipped
+            join = !p && VKA_ENV("DM_VK_PSO_JOIN", 1) && parts_made(P, k);
         }
         free(P);
+        if (join) { atomic_fetch_add(&g_as_joined, 1); gfx_build(g, len, sh, lay, k, 0, 2, t_make); *made = 1; return g; }
         if (p) {
             pw_note(VKA_PW_GFX, sh, k, (uint32_t)(len - offsetof(gkey_full, k))); pw_explain(VKA_PW_GFX, sh, k, (uint32_t)(len - offsetof(gkey_full, k)), (now_ns() - t_make) / 1e6, 0, " on the frame path");
             pthread_mutex_lock(&g_mu); __atomic_store_n(&g->p, p, __ATOMIC_RELEASE); __atomic_store_n(&g->busy, 0, __ATOMIC_RELEASE); pthread_cond_broadcast(&g_busy_cv); pthread_mutex_unlock(&g_mu);
@@ -2832,7 +2848,8 @@ static uint64_t kgsl_allocated(void) {
     return bytes;
 }
 
-// A new entry g (busy) made and published. async: a frame-path miss made on a background thread (as_main): linked from parts like the frame path, its time not the frame's
+// A new entry g (busy) made and published. async: a frame-path miss made on a background thread (as_main): linked from parts like the frame path, its time not the frame's;
+// 2: the same on the frame path (DM_VK_PSO_JOIN: the cache-only try has just missed)
 static void gfx_build(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k, int prewarm, int async, uint64_t t_make) {
     pc_open();
     int kind = VKA_PW_GFX; vka_shader *s5[5] = {0};
@@ -2845,7 +2862,7 @@ static void gfx_build(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], con
         if (async && gpl_on() && !P->mesh) {
             uint64_t t1 = now_ns();
             p = gpl_link(P, k);
-            if (p) { linked = 1; pthread_mutex_lock(&g_mu); g_ngfx++; g_create_ms += (now_ns() - t1) / 1e6; pthread_mutex_unlock(&g_mu); }
+            if (p) { uint64_t d = now_ns() - t1; linked = 1; pthread_mutex_lock(&g_mu); g_ngfx++; g_create_ms += d / 1e6; if (async == 2) { g_frame_made++; g_create_ns += d; } pthread_mutex_unlock(&g_mu); }
         }
         else if (!prewarm && !async && gpl_on() && !P->mesh) {   // (a mesh pipeline is made whole: the libraries here are cut for vertex input pipelines)
             // The pipeline cache may already hold the optimized one (made in an earlier run): then it is made at once (a fraction of a millisecond), else linked from parts
@@ -2868,7 +2885,7 @@ static void gfx_build(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], con
                 else { uint64_t d2 = now_ns() - t1; pthread_mutex_lock(&g_mu); g_create_ns += d2; pthread_mutex_unlock(&g_mu); }   // the refused parts' time is the frame's too
             }
         }
-        if (!p && !linked) p = full_pipeline(P, sh, prewarm ? " (prewarm)" : async ? " in the background (asynchronous)" : NULL);
+        if (!p && !linked) p = full_pipeline(P, sh, prewarm ? " (prewarm)" : async == 1 ? " in the background (asynchronous)" : NULL);
     }
     if (p) {
         // One builder per entry. A cheap cache rebuild must not erase the
@@ -2894,7 +2911,7 @@ static void gfx_build(gval *g, size_t len, vka_shader *const sh[VKA_NSTAGE], con
                  (unsigned long long)fnv(k, len - offsetof(gkey_full, k), 1469598103934665603ull));
     }
     free(P);
-    if (!prewarm) pw_explain(kind, s5, k, (uint32_t)(len - offsetof(gkey_full, k)), (now_ns() - t_make) / 1e6, linked, async ? " in the background" : " on the frame path");
+    if (!prewarm) pw_explain(kind, s5, k, (uint32_t)(len - offsetof(gkey_full, k)), (now_ns() - t_make) / 1e6, linked, async == 1 ? " in the background" : " on the frame path");
     pthread_mutex_lock(&g_mu);
     g->optimizing = (uint8_t)linked;
     __atomic_store_n(&g->linked, (uint8_t)linked, __ATOMIC_RELEASE); __atomic_store_n(&g->p, p, __ATOMIC_RELEASE); __atomic_store_n(&g->busy, 0, __ATOMIC_RELEASE);
