@@ -21,6 +21,7 @@
 #include "vka_present_fit.h"
 #include "vka_ovl.h"
 #include "vka_fgtime.h"
+#include "vka_fgsteady.h"
 #include <android/native_window.h>
 #include <dlfcn.h>
 #include <math.h>
@@ -854,6 +855,7 @@ typedef struct {
     vka_img *src;          // generated image or owned guest Vulkan swapchain image
     double hold;
     int fit_w, fit_h;      // game frame's crop size for a generated image, zero uses the image's own size
+    int second, steady; double game;   // the game frame's second image; DM_LSFG_STEADY, and the game frame's interval for it (s)
     int first, own;        // first image of the game frame, and whether src holds a guest image reference
     int origin_ll;
     uint64_t cr_ticket, cr_fence, frame;   // DM_VK_CRUMBS: the game frame's ticket and its picture's submission (a generated image keeps them; its own ticket and fence differ), and the frame when the game presented
@@ -1014,6 +1016,8 @@ void vka_present_picture_size(int cw, int ch, int *pw, int *ph) {
 static int present_order(uint64_t fence) { return VKA_ENV("DM_VK_PRESENT_ORDER", 0) && fence <= __atomic_load_n(&V.tl_queued, __ATOMIC_ACQUIRE); }
 // The longest a present waits until no gate is pending (present_one; DM_VK_PRESENT_GATE_WAIT, 30 on Turnip, else 0)
 static double present_gate_wait_ms(void) { return VKA_ENVF("DM_VK_PRESENT_GATE_WAIT", V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? 30.0 : 0.0); }
+static fgpace g_steady = {.worst = -1e18, .since = 1 << 20};   // DM_LSFG_STEADY's timeline (present thread)
+static int g_prev_slot = -1;   // the g_fr slot of the copy handed over last
 static int present_one(const pq_item *it) {
     if (g_detached || !g_surf || vka_hung()) return 0;
     { static int rw = -1; int w = rot_wanted(); if (rw >= 0 && w != rw) { VLOG("DM_VK_PRETRANSFORM=%d: new swapchain", w); g_recreate = 1; } rw = w; }
@@ -1211,9 +1215,13 @@ static int present_one(const pq_item *it) {
     // DM_VK_PRESENT_UNLOCK=1 (live; default the profile's present_unlock, TotK on): the queue lock is let go while the copy runs on the GPU and taken again for vkQueuePresentKHR alone. TotK 2026-11-25: the
     // present held the lock 11.7 ms a frame, 10.1 of them in vkQueuePresentKHR, and every submission waited 7.8 ms for it; the guess is that PowerVR waits on the CPU there
     // for g_sdone (the copy). The present stays externally synchronised with the queue's submissions (it is still made under the lock); the wait shows apart (pace cost)
-    if (!r && !vka_hung() && VKA_ENV("DM_VK_PRESENT_UNLOCK", DM_GAME_PRESENT_UNLOCK)) {
+    // 2, the default without the profile's: only for a game frame's later images (frame generation), and for the copy before this one: Android's queueBuffer returns only when the
+    // image queued before is done (BufferQueueProducer), so the present waits for that one anyway, but held the queue lock meanwhile (Evenwake c5ee9448). 0: never
+    int unl = VKA_ENV("DM_VK_PRESENT_UNLOCK", DM_GAME_PRESENT_UNLOCK ? 1 : 2), ws_k = unl == 1 ? (int)k : unl == 2 && g_fg_on && !it->first && g_prev_slot != (int)k ? g_prev_slot : -1;
+    if (!r && !vka_hung() && ws_k >= 0 && (ws_k == (int)k || g_fr[ws_k].submitted)) {
         pthread_mutex_unlock(&V.qmu);
-        uint64_t u0 = now_ns(); vk.vkWaitForFences(V.dev, 1, &g_fr[k].fence, VK_TRUE, vka_hang_ns());   // (a timeout or a lost device: the present below reports it)
+        uint64_t u0 = now_ns(); VkResult w = vk.vkWaitForFences(V.dev, 1, &g_fr[ws_k].fence, VK_TRUE, vka_hang_ns());   // (a timeout or a lost device: the present below reports it)
+        if (!w && it->steady && g_refresh_ns && (ws_k == (int)k ? it->first : it->second)) fgpace_done(&g_steady, (double)now_ns(), (double)g_refresh_ns);   // the first image is done
         pthread_mutex_lock(&V.qmu); tu = now_ns() - u0;
     }
     if (!r) {
@@ -1236,8 +1244,11 @@ static int present_one(const pq_item *it) {
             // DM_VK_FG_GRID=0 (live): the time as before (no snap, no floor), to compare the latency the one-refresh floor adds
             want = vkft_next(&g_last_desired, &g_last_frac, now_ns(), period, g_refresh_ns, g_vsync_ns, g_fg_on, it->first, g_fg_on && it->first ? VKA_ENV("DM_LSFG_PACE_GAME", 1) : 0,
                              g_fg_on ? VKA_ENV("DM_VK_FG_GRID", 1) : 0);
+            // DM_LSFG_STEADY=1: on one timeline that moves when the images turn out late or early (vka_fgsteady.h) instead
+            if (g_fg_on && it->steady) g_last_desired = want = (uint64_t)fgpace_next(&g_steady, it->first, (double)period, it->game * 1e9, (double)now_ns(), (double)g_vsync_ns, (double)g_refresh_ns);
             want -= g_refresh_ns / 2;
         } else g_last_desired = 0;
+        if (!it->steady) fgpace_reset(&g_steady);
         VkPresentTimeGOOGLE pt = {(uint32_t)it->ticket, want};
         VkPresentTimesInfoGOOGLE ptv = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, .swapchainCount = 1, .pTimes = &pt};
         VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .pNext = V.display_timing ? &ptv : NULL, .waitSemaphoreCount = 1, .pWaitSemaphores = &g_sdone[idx], .swapchainCount = 1, .pSwapchains = &g_swap, .pImageIndices = &idx};
@@ -1246,6 +1257,7 @@ static int present_one(const pq_item *it) {
     vka_qhold_add(0, th1 - th0); vka_qhold_add(1, now_ns() - th1 - tu); vka_qhold_add(3, tu);   // (3: DM_VK_PRESENT_UNLOCK's wait, without the lock)
     pthread_mutex_unlock(&V.qmu);
     g_fr[k].held = im;
+    g_prev_slot = r ? -1 : (int)k;
     g_fr[k].submitted = r == VK_SUCCESS;   // only an accepted submission signals the reset fence
     if (!r) vka_ctl_shot_done(g_fr[k].fence);
     if (r == VK_ERROR_DEVICE_LOST || pr == VK_ERROR_DEVICE_LOST) vka_device_lost(r ? "the present's submission" : "vkQueuePresentKHR");
@@ -1403,15 +1415,16 @@ static void *present_main(void *arg) {
         g_fg_on = out_period > 0;
         if (out_period > 0) it.period = out_period;
         uint64_t gen_fence = ng && VKA_ENV("DM_LSFG_GEN_PREWAIT", 1) ? it.fence : 0;
+        it.steady = ng > 0 && V.display_timing && VKA_ENV("DM_LSFG_STEADY", 0); it.game = hold * (ng + 1); it.second = 0;
         for (int g = 0; g < ng; g++) {
             pq_item gi = it;
             gi.src = gen[g];
             gi.fit_w = it.has_crop && it.crop[2] > 0 && it.crop[3] > 0 ? it.crop[2] : (int)it.t.d.width;
             gi.fit_h = it.has_crop && it.crop[2] > 0 && it.crop[3] > 0 ? it.crop[3] : (int)it.t.d.height;
-            gi.has_crop = 0; gi.ticket = 0; gi.fence = gen_fence; gi.hold = hold; gi.first = !g;
+            gi.has_crop = 0; gi.ticket = 0; gi.fence = gen_fence; gi.hold = hold; gi.first = !g; gi.second = g == 1;
             vka_fps_note(present_one(&gi), 1);
         }
-        it.first = !ng;
+        it.first = !ng; it.second = ng == 1;
         it.hold = ng ? hold : game_period;
         int shown = present_one(&it);
         if (shown) { int vka_warm_mode(void); if (vka_warm_mode() <= 0) { void vka_warm_frame(void); vka_warm_frame(); } }   // DM_VK_GPU_WARM (vka_warm.c); modes 1, 2: before the copy

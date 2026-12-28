@@ -248,6 +248,7 @@ DM_LSFG_PACE_GAME	developer	Diagnostics			text			both
 DM_LSFG_PCACHE	developer	Diagnostics			text			both							
 DM_LSFG_QUALITY	developer	Performance			text			both							
 DM_LSFG_SCHED	developer	Diagnostics			text			both							
+DM_LSFG_STEADY	developer	Graphics			text			both							
 DM_LSFG_STILL	developer	Performance			text			both							
 DM_LSFG_TARGET	developer	Performance			text			both							
 DM_MARK_DRAWS	developer	Diagnostics			text			both							
