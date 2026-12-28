@@ -246,6 +246,7 @@ static int qs_run_cb(void *c, qs_sub *s) {
     vka_rp_queue_activate(s->serial); vka_rp_set_queue_origin(s->origin_ll);
     vka_gp_sub_frame(s->frame); vka_exec_sub_frame(s->frame); vka_rp_sub_cont(s->resumed || s->hi > 0); vka_rp_sub_begin();
     int parked = 0;
+    atomic_store(&vka_recording_fence, s->fence);
     while (s->hi < s->nh) {
         int r = s->resumed ? vka_rp_resume(&s->cont, s->fence, &s->cont) : vka_rp_exec_pk(s->h[s->hi], s->fence, &s->cont);
         if (r) { s->resumed = 1; parked = 1; break; }
@@ -253,6 +254,7 @@ static int qs_run_cb(void *c, qs_sub *s) {
     }
     uint64_t sig = qs_commit(&g_qs, s->fence, !parked);
     vka_rp_sub_commit_sig(s->fence, sig);
+    atomic_store(&vka_recording_fence, 0);
     vka_qtrace(QT_COMMIT, s->serial, s->fence, sig, !parked, (uint32_t)vka_done(), (uint32_t)vka_fence_queued(), 0, NULL);
     qs_publish();
     rec_publish(g_qs.lo);
@@ -399,6 +401,7 @@ static void *worker_main(void *arg) {
             static uint64_t g_sub_merged, g_sub_merged0;
             vka_rp_queue_activate(j.serial); vka_rp_set_queue_origin(j.origin_ll);
             vka_gp_sub_frame(j.frame); vka_exec_sub_frame(j.frame); vka_rp_sub_begin();
+            atomic_store(&vka_recording_fence, j.fence);
             for (int i = 0; i < j.nh; i++) vka_rp_exec(j.h[i], j.fence);
             uint64_t last_fence = j.fence; void *mblk[32]; int nmblk = 0;   // merged jobs' record blocks: kept until the commit
             if (VKA_ENV("DM_VK_SUB_MERGE", 0)) {
@@ -428,7 +431,7 @@ static void *worker_main(void *arg) {
                     g_sub_merged0 = g_sub_merged;
                 }
             }
-            vka_rp_sub_commit(last_fence);
+            vka_rp_sub_commit(last_fence); atomic_store(&vka_recording_fence, 0);
             rec_publish(last_fence);
             free(j.h); free(j.ws); nvn_rec_blk_free(j.blk);
             for (int i = 0; i < nmblk; i++) nvn_rec_blk_free(mblk[i]);
@@ -558,7 +561,7 @@ void mtl_set_queue_origin_lower_left(int on) { if (up()) g_pend_origin = on != 0
 void mtl_queue_forget(uint64_t serial) { if (up()) { job_t j = {J_FORGET}; j.serial = serial; push(&j); } else { uint64_t f = vka_fp_host(NULL); vka_rp_queue_forget(serial); vka_fp_back(f); } }
 void mtl_prog_forget(const prog_t *p) { if (up()) { job_t j = {J_PROG_FORGET}; j.serial = (uint64_t)(uintptr_t)p; push(&j); } else { uint64_t f = vka_fp_host(NULL); vka_rp_prog_forget(p); vka_fp_back(f); } }
 void mtl_sub_begin(void) {
-    if (!up()) { uint64_t f = vka_fp_host(NULL); vka_rp_sub_begin(); vka_fp_back(f); return; }
+    if (!up()) { uint64_t f = vka_fp_host(NULL); vka_fence_inline(1); vka_rp_sub_begin(); vka_fp_back(f); return; }
     g_in_sub = 1; g_cur.nh = 0;
 }
 void mtl_exec(const uint8_t *handle) {
@@ -571,7 +574,7 @@ void mtl_exec(const uint8_t *handle) {
 // (with its handles: here, or with its qs_sub). Replayed inline, the submission is done when mtl_sub_commit returns and the caller frees it
 int mtl_sub_keep(void *block, const nvn_cmdindex *index) { if (!g_in_sub) return 0; g_cur_blk = block; g_cur_index = index; return 1; }
 uint64_t mtl_sub_commit(void) {
-    if (!g_in_sub) { uint64_t f = vka_fp_host(NULL), r = vka_rp_sub_commit(0); vka_fp_back(f); return r; }
+    if (!g_in_sub) { vka_fence_inline(0); uint64_t f = vka_fp_host(NULL), r = vka_rp_sub_commit(0); vka_fp_back(f); return r; }
     g_in_sub = 0;
     job_t j = {J_SUB}; j.serial = g_pend_serial; j.origin_ll = g_pend_origin; j.nh = g_cur.nh; j.blk = g_cur_blk; g_cur_blk = NULL;
     j.h = malloc((size_t)(j.nh ? j.nh : 1) * sizeof *j.h); if (j.nh) memcpy(j.h, g_cur.h, (size_t)j.nh * sizeof *j.h);
