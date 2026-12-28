@@ -1133,11 +1133,14 @@ NVN(nvnTextureGetTextureAddress, NVNtextureAddress, const NVNtexture *t) { const
 // does not report 0. Cuphead (Unity 2017.4) allocates one per depth target (main+0x1948060) from its pool allocator, which gives a zero-size request the offset of a live block; its
 // map of allocations then loses that block (the zero-size one's size overwrites it, and freeing the zero-size one deletes it), and the block's own free later pushes a garbage-sized
 // range onto the free list (main+0x1945b10). Buffers allocated after that overlap live ones: copies read staging bytes other copies had overwritten, and sprites broke into slivers,
-// went missing, or flickered every fourth frame (the upload ring's period). The hardware's formula is not known; this one grows with the texture: 8 bytes per 32x32 tile and layer,
-// at least 256
+// went missing, or flickered every fourth frame (the upload ring's period).
+// NVN's non-adaptive calculation with Tegra X1 parameters: aliquots of 32x32 texels, 32 bytes each, and 224 bytes of headers; 0 without depth (STENCIL8 only with its support flag). The
+// size must be the real one: SULFUR (Unity, SDK 22.2.13) sizes its swapchain pool from it, and a smaller answer left no room for the third colour target (nxnative 1bc74442, via Swap2 35f458a)
 static size_t zcull_size(const nvn_texdesc *d) {
-    uint64_t tiles = (uint64_t)((d->width + 31) / 32) * ((d->height + 31) / 32) * (d->depth ? d->depth : 1);
-    return tiles ? (size_t)((tiles * 8 + 0xff) & ~0xffull) : 0x100;
+    int has_depth = d->format >= NVN_FORMAT_DEPTH16 && d->format <= NVN_FORMAT_DEPTH32F_STENCIL8;
+    if (!has_depth && !(d->format == NVN_FORMAT_STENCIL8 && d->flags & NVN_TEXTURE_FLAGS_ZCULL_SUPPORT_STENCIL)) return 0;
+    uint64_t aliquots = (((uint64_t)d->width + 31) / 32) * (((uint64_t)d->height + 31) / 32) * (d->depth ? d->depth : 1);
+    return (size_t)(aliquots * 32 + 224);
 }
 NVN(nvnTextureGetZCullStorageSize, size_t, const NVNtexture *t) { return zcull_size(&CTX(t)->d); }
 static unsigned tex_swz(const tex_t *t) { return t->set_swz ? t->swz : 2u | 3u << 3 | 4u << 6 | 5u << 9; }   // the channel mapping: identity R G B A when TextureBuilderSetSwizzle was not called
