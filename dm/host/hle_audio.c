@@ -47,6 +47,7 @@ typedef struct {
     int start_phase, reset_pending, mute;   // a reset during start replaces the unit after the call returns
     int closed;                             // Close returned while a start was in flight: that start's worker frees the output
     _Atomic int hold_device;               // callbacks output silence until the silent sink has joined
+    _Atomic int hold, pulling;         // a purge of an output that goes on playing (au_purge_locked): hold keeps the consumer out of the queue, pulling says it is inside
     int backend;                       // BK_*: the running consumer. Start, Stop and the background suspend change it only under g_aos_lock and act on it rather than re-deriving it from state and g_suspended
     pthread_t null_th; _Atomic int null_run;
     plat_sem_t *notify_sem;
@@ -156,7 +157,7 @@ static void *event_notify(void *p) {
 }
 
 // Take n bytes from the pending queue and hand them to the output side; once a whole block has played, move it to released and notify the ordinary thread.
-static uint64_t pull_x(aout *a, uint8_t *dst, uint64_t n, int pad, int stage_tail) {   // pad 0 (the feeder thread, aa_feeder) takes what is queued, counts and pads nothing, and returns the bytes it took; pad 1 is the callback's
+static uint64_t pull_queue(aout *a, uint8_t *dst, uint64_t n, int pad, int stage_tail) {   // pad 0 (the feeder thread, aa_feeder) takes what is queued, counts and pads nothing, and returns the bytes it took; pad 1 is the callback's
     int released = 0;
     int16_t *s16 = (int16_t *)dst; const uint64_t n0 = n; uint64_t played = 0;
     uint32_t qh = atomic_load_explicit(&a->q_head, memory_order_relaxed);
@@ -217,6 +218,14 @@ static uint64_t pull_x(aout *a, uint8_t *dst, uint64_t n, int pad, int stage_tai
         if (a->rel_sem) plat_sem_signal(a->rel_sem);
     }
     return pad ? n0 : n0 - n;
+}
+// The consumer's way into the queue: nothing (silence when padded) while a purge holds it out. Both flags are sequentially consistent, so either the purge sees pulling or the consumer sees hold
+static uint64_t pull_x(aout *a, uint8_t *dst, uint64_t n, int pad, int stage_tail) {
+    atomic_store(&a->pulling, 1);
+    uint64_t got = pad ? n : 0;
+    if (!atomic_load(&a->hold)) got = pull_queue(a, dst, n, pad, stage_tail); else if (pad) memset(dst, 0, n);
+    atomic_store(&a->pulling, 0);
+    return got;
 }
 
 // A six-channel output (front-left front-right center LFE back-left back-right) goes to the device as stereo, downmixed here with the audio renderer's default Q15 coefficients (hle_audren.c):
@@ -866,6 +875,14 @@ static bool au_release_pending(aout *a) {
     if (released) { if (a->event) notify_release(a); if (a->rel_sem) plat_sem_signal(a->rel_sem); }
     return released || discarded;
 }
+// Return the queued buffers of an output that may go on playing, its consumer held out of the queue meanwhile: one in the middle of a block went on reading memory the caller frees, then
+// released the block a second time and set the queue's head back, so purged sound played again. Caller holds g_aos_lock (nxnative 964e92cd's case; handshake from Swap2 35f458a)
+static void au_purge_locked(aout *a) {
+    atomic_store(&a->hold, 1);
+    while (atomic_load(&a->pulling)) usleep(50);
+    au_release_pending(a);
+    atomic_store(&a->hold, 0);
+}
 static void au_stop_at(void *g, void *lr) {   // lr NULL: the stop inside Close, not logged separately
     aout *a = ao(g);
     pthread_mutex_lock(&g_aos_lock);
@@ -1125,7 +1142,7 @@ HLE_FORCE_BIG("_ZN2nn5audio16StopOutputStreamEPNS0_16OutputStreamTypeE", "stop t
 HLE_FORCE("_ZN2nn5audio17PurgeOutputStreamEPNS0_16OutputStreamTypeE", "drop the frames not yet played", void, h_os_Purge, void *g) {
     ostream *o = os_of(g);
     pthread_mutex_lock(&o->m); os_reclaim(o); int before = o->queued; pthread_mutex_unlock(&o->m);
-    pthread_mutex_lock(&g_aos_lock); au_release_pending(ao(o->key)); pthread_mutex_unlock(&g_aos_lock);
+    pthread_mutex_lock(&g_aos_lock); au_purge_locked(ao(o->key)); pthread_mutex_unlock(&g_aos_lock);
     pthread_mutex_lock(&o->m); os_reclaim(o); o->purges++; if (before > o->queued) o->purged += (uint64_t)(before - o->queued); os_log_stats(o, NULL); pthread_mutex_unlock(&o->m);
 }
 HLE_FORCE_BIG("_ZN2nn5audio17CloseOutputStreamEPNS0_16OutputStreamTypeE", "close the stream's output", void, h_os_Close, void *g) {
