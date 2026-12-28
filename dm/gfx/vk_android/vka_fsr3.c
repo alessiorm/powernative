@@ -75,7 +75,7 @@ typedef struct { uint32_t mips, num_work_groups, work_group_offset[2], render_si
 typedef struct { VkImage img; VkDeviceMemory mem; VkImageView view, lv[16]; uint32_t levels; } f3_tex;
 typedef struct {
     f3_tex acc[2], luma[2], luma_hist[2], up[2];
-    f3_tex farthest, shading, locks, spd, farthest_mip1, dmv, ddepth, prev_depth, dreact, info, spd_atomic, lut, def_react, out;
+    f3_tex farthest, shading, locks, spd, farthest_mip1, dmv, ddepth, prev_depth, dreact, info, spd_atomic, lut, def_react, ldr, out;
     uint32_t rw, rh, uw, uh; VkFormat out_fmt;
 } f3_res;
 
@@ -88,7 +88,7 @@ static struct {
     f3_tex *zf; uint32_t zf_w, zf_h; int zf_fresh;   // the flipped depth (R32F, render size): made at the first forward-Z call of each size
     upd_mem zmem;
     int first, parity;
-    int32_t prev_rs[2], prev_us[2]; float prev_jitter[2], phase_count, frame_index;
+    int32_t prev_rs[2], prev_us[2]; float prev_jitter[2], phase_count, frame_index, prev_pre;
     struct timespec last;
 } F;
 
@@ -237,7 +237,7 @@ static f3_res *res_make(uint32_t rw, uint32_t rh, uint32_t uw, uint32_t uh, VkFo
          tex_make(&r->ddepth, VK_FORMAT_R32_SFLOAT, rw, rh, 1, 0) && tex_make(&r->prev_depth, VK_FORMAT_R32_UINT, rw, rh, 1, 0) &&
          tex_make(&r->dreact, VK_FORMAT_R8G8B8A8_UNORM, rw, rh, 1, 0) && tex_make(&r->info, VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, 1, 0) &&
          tex_make(&r->spd_atomic, VK_FORMAT_R32_UINT, 1, 1, 1, 0) && tex_make(&r->lut, VK_FORMAT_R16_SNORM, 128, 1, 1, 0) &&
-         tex_make(&r->def_react, VK_FORMAT_R8_UNORM, 1, 1, 1, 0) &&
+         tex_make(&r->def_react, VK_FORMAT_R8_UNORM, 1, 1, 1, 0) && tex_make(&r->ldr, VK_FORMAT_R16_SFLOAT, 1, 1, 1, 0) &&
          (!need_out || tex_make(&r->out, out_fmt, uw, uh, 1, VK_IMAGE_USAGE_TRANSFER_SRC_BIT));
     if (!ok) { VRED("FSR 3.1: internal images %ux%u -> %ux%u could not be made", rw, rh, uw, uh); res_free(r); return NULL; }
     r->rw = rw; r->rh = rh; r->uw = uw; r->uh = uh; r->out_fmt = out_fmt;
@@ -275,6 +275,9 @@ static void clear(VkCommandBuffer cb, VkImage img, float v0, float v1) {
     VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, 1};
     vk.vkCmdClearColorImage(cb, img, VK_IMAGE_LAYOUT_GENERAL, &c, 1, &all);
 }
+
+// FSR multiplies the colour by its exposure before the squeeze and divides after it; its own is for HDR input. A colour without the HDR flag takes this one (vka_dlss_range)
+#define F3_LDR_RANGE 0.01f
 
 // The depth flip (vka_updepth.h upd_plan). Its pipeline is made at the first forward-Z call; a failure frees only its own objects, so FSR 3.1 stays for reversed-Z calls
 static int zf_mkpipe(void *ctx) {
@@ -399,7 +402,7 @@ int vka_dlss_fsr3(VkCommandBuffer cb, vka_img *src, VkFormat sfmt, vka_img *dst,
     else if (phases < F.phase_count) F.phase_count -= 1;
     k.jitter_phase_count = F.phase_count;
     k.delta_time = dt_ms / 1000.f > 1 ? 1 : dt_ms < 0 ? 0 : dt_ms / 1000.f;
-    k.delta_pre_exposure = 1; k.view_space_to_meters = 1;
+    k.delta_pre_exposure = reset ? 1 : o->pre / F.prev_pre; F.prev_pre = o->pre; k.view_space_to_meters = 1;
     F.frame_index = reset ? 0 : F.frame_index + 1; k.frame_index = F.frame_index;
     k.velocity_factor = 1; k.reactiveness_scale = 1; k.shading_change_scale = 1; k.accumulation_added_per_frame = 1.f / 3; k.min_disocclusion_accumulation = -1.f / 3;
     memcpy(F.prev_rs, k.render_size, 8); memcpy(F.prev_us, k.upscale_size, 8); memcpy(F.prev_jitter, k.jitter, 8);
@@ -431,6 +434,7 @@ int vka_dlss_fsr3(VkCommandBuffer cb, vka_img *src, VkFormat sfmt, vka_img *dst,
         VkBufferImageCopy bc = {.bufferOffset = F3_LUT_OFF, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {128, 1, 1}};
         vk.vkCmdCopyBufferToImage(cb, F.ubo, R->lut.img, VK_IMAGE_LAYOUT_GENERAL, 1, &bc);
         for (size_t i = 0; i < n; i++) if (all[i].img && &all[i] != &R->lut && &all[i] != &R->info) clear(cb, all[i].img, 0, 0);
+        clear(cb, R->ldr.img, F3_LDR_RANGE, 0);
     }
     if (zplan == UPD_FLIP) {   // the passes are built for reversed Z: they read 1 - z (P_ZFLIP) in place of the game's forward-Z depth
         if (F.zf_fresh) { vka_img_barrier(cb, F.zf->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL); F.zf_fresh = 0; }
@@ -440,7 +444,7 @@ int vka_dlss_fsr3(VkCommandBuffer cb, vka_img *src, VkFormat sfmt, vka_img *dst,
     if (reset) { clear(cb, R->acc[p].img, 0, 0); clear(cb, R->info.img, -1, 1); }
     vka_barrier(cb);
 
-    VkImageView exposure = R->info.view, cur_luma = R->luma[p].view;
+    VkImageView exposure = vka_dlss_range(o->flags, F3_LDR_RANGE) > 0 ? R->ldr.view : R->info.view, cur_luma = R->luma[p].view;
 #define MIP(l) R->spd.lv[(l) < R->spd.levels ? (l) : R->spd.levels - 1]
     { VkImageView v[] = {vmv, vdep, vcol, R->dmv.view, R->ddepth.view, R->prev_depth.view, R->farthest.view, cur_luma};
       pass(cb, P_PREP, v, dc(rw, 8), dc(rh, 8), off); }

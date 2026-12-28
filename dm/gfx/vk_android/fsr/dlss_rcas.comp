@@ -15,7 +15,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform sampler2D tex;
 layout(set = 0, binding = 1) uniform sampler2D src;
 layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D dst;
-layout(push_constant) uniform P { uvec4 con0; ivec2 size; int itm; int enc; vec2 abase, ascale, arcp; } pc;
+layout(push_constant) uniform P { uvec4 con0; ivec2 size; int itm; int enc; vec2 abase, ascale, arcp; float range; } pc;
 #include "dlss_srgb.h"
 const float RCAS_LIMIT = 0.25 - 1.0 / 16.0;   // FSR_RCAS_LIMIT
 const float TINY = 1.0 / 1048576.0;
@@ -36,7 +36,7 @@ void main() {
     float lobe = max(-RCAS_LIMIT, min(rmax3(lobe3.r, lobe3.g, lobe3.b), 0.0)) * uintBitsToFloat(pc.con0.x);
     vec3 c = (lobe * (b + d + h + f) + e) / (4.0 * lobe + 1.0);                   // (4 * lobe + 1 >= 0.25)
     c = clamp(c, 0.0, 1.0);
-    if (pc.itm != 0) c /= max(1.0 - max(c.r, max(c.g, c.b)), 1.0 / 1024.0);
+    if (pc.itm != 0) c /= max(1.0 - max(c.r, max(c.g, c.b)), 1.0 / 1024.0) * pc.range;   // range: what the tonemapped colour was scaled by (vka_dlss_range)
     if (pc.enc != 0) c = dlss_srgb_enc(c);
     float a = textureLod(src, (pc.abase + (vec2(p) + 0.5) * pc.ascale) * pc.arcp, 0.0).a;
     imageStore(dst, p, vec4(c, a));

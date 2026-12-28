@@ -49,7 +49,7 @@ enum { G_NT = sizeof G_TUNES / sizeof G_TUNES[0], G_CLARITY0 = 3 };
 static float ovr(float v, float o) { return isnan(o) ? v : o; }
 static struct {
     int state; VkDescriptorSetLayout dsl; VkPipelineLayout lay; VkPipeline p[NPIPE]; VkSampler ns, ls; int blit_ok; VkFormat blit_fmt;
-    wimg t, e, r, ycc, mda[2], mdc, luma[2], h[2];   // FSR 1: t (render size); both: e (scene colour), r (RCAS); GSR2: ycc, mda, mdc, luma (render size), h (history)
+    float range; wimg t, e, r, ycc, mda[2], mdc, luma[2], h[2];   // FSR 1: t (render size); both: e (scene colour), r (RCAS); GSR2: ycc, mda, mdc, luma (render size), h (history)
     int m, hc, lmode, lww, lwh, ldirect; uint64_t n; float lsig[20];
 } D;
 
@@ -172,6 +172,10 @@ int vka_dlss_scale(VkCommandBuffer cb, VkImageView in, int sx, int sy, int iw, i
     return vka_dlss_scale_alpha(cb, in, sx, sy, iw, ih, tw, th, in, (float)sx, (float)sy, iw, ih, tw, th, d, dl, dx, dy, ow, oh, enc);
 }
 int vka_dlss_ready(void) { return dl_ready(); }
+// Both temporal upscalers average colours squeezed by c / (1 + max(c)); DLSS does that only for a game that sets NGX's IsHDR flag (1). Without it a small lamp near 10
+// lost most of its light, so the colour is first scaled down to where the squeeze is almost straight, and back afterwards. 0: with the flag, or DM_VK_DLSS_LDR=0
+// (Asterwake 2.0.0)
+float vka_dlss_range(uint32_t flags, float ldr) { return flags & 1 || !VKA_ENV("DM_VK_DLSS_LDR", 1) ? 0 : ldr; }
 
 int vka_dlss_run(VkCommandBuffer cb, const p_dlss *o, int mode, vka_img *s, uint32_t sl, VkFormat sfmt, int sx, int sy, int iw, int ih, vka_img *d, uint32_t dl, int enc, int dx, int dy, int ow, int oh) {
     if (mode < 2 || mode > 3 || !dl_ready()) return 0;
@@ -182,6 +186,7 @@ int vka_dlss_run(VkCommandBuffer cb, const p_dlss *o, int mode, vka_img *s, uint
     float sharp = VKA_ENVF("DM_VK_DLSS_SHARP", 15); sharp = sharp < 0 ? 0 : sharp > 100 ? 100 : sharp; sharp /= 100;
     float jsx = VKA_ENVF("DM_VK_DLSS_JX", 1), jsy = VKA_ENVF("DM_VK_DLSS_JY", 1);
     float jx = o->jitter[0] * jsx, jy = o->jitter[1] * jsy;
+    const float ldr = vka_dlss_range(o->flags, 0.02f), pre = ldr > 0 ? vka_dlss_pre(o) : 1, range = ldr > 0 ? ldr : 1;   // the history without the game's pre-exposure, which can change every frame
     const char *how = "";
     // The work size: the output's, or with DM_VK_DLSS_FIT=1 no larger than the display the user sees (one scale factor for both sides, so the output's shape is kept;
     // never below the input on either side, never above the output): a game that
@@ -229,7 +234,8 @@ int vka_dlss_run(VkCommandBuffer cb, const p_dlss *o, int mode, vka_img *s, uint
                 if (!(g = wimg_get(cb, &D.h[k], ww, wh))) return 0; f |= g == 2;
             }
             if (!wimg_get(cb, &D.e, ww, wh) || (!dv_out && !wimg_get(cb, &D.r, ww, wh))) return 0;
-            if (D.lmode != 3) f = 1;   // a switch back into GSR2 starts the history again
+            if (D.lmode != 3 || D.range != range) f = 1;   // a switch back into GSR2, or to another scale of the colour, starts the history again
+            D.range = range;
             vka_barrier(cb);
             if (D.lmode != 3) VLOG("DLSS stand-in: GSR2 depth VkFormat %d %ux%u, motion VkFormat %d %ux%u, colour VkFormat %d %ux%u, mv scale %.1f %.1f, flags %#x",
                                     di->f.vk, di->w, di->h, mi->f.vk, mi->w, mi->h, s->f.vk, s->w, s->h, o->mv[0], o->mv[1], o->flags);
@@ -250,9 +256,9 @@ int vka_dlss_run(VkCommandBuffer cb, const p_dlss *o, int mode, vka_img *s, uint
             float mvs[2] = {(o->mv[0] ? o->mv[0] : 1.0f) / (float)motion_w * sg,
                             (o->mv[1] ? o->mv[1] : 1.0f) / (float)motion_h * sg};
             float rst = (o->reset || f) ? 1.0f : 0.0f;
-            struct { float rs[2], rr[2], mvs[2], kfov, reset; int32_t cbase[2]; float vrej, vlo, vk; int32_t pad, mvbase[2], mvsize[2], depth_base[2], depth_forward, unused[11]; } pc3 = {
+            struct { float rs[2], rr[2], mvs[2], kfov, reset; int32_t cbase[2]; float vrej, vlo, vk, range; int32_t mvbase[2], mvsize[2], depth_base[2], depth_forward, unused[11]; } pc3 = {
                 {(float)iw, (float)ih}, {1.0f / iw, 1.0f / ih}, {mvs[0], mvs[1]}, kfov, rst, {sx, sy},
-                T.vrej, T.vlo, T.vk, 0, {mx, my}, {motion_w, motion_h}, {zx, zy}, upd_forward(o->flags), {0}};
+                T.vrej, T.vlo, T.vk, range / pre, {mx, my}, {motion_w, motion_h}, {zx, zy}, upd_forward(o->flags), {0}};
             _Static_assert(offsetof(__typeof__(pc3), mvbase) == 56 && offsetof(__typeof__(pc3), mvsize) == 64
                         && offsetof(__typeof__(pc3), depth_base) == 72 && offsetof(__typeof__(pc3), depth_forward) == 80,
                            "gsr2_convert.comp rectangle push constants");
@@ -261,9 +267,9 @@ int vka_dlss_run(VkCommandBuffer cb, const p_dlss *o, int mode, vka_img *s, uint
             { VkImageView in[4] = {D.luma[m ^ 1].view, D.mda[m].view, D.ycc.view, D.mda[m ^ 1].view}; VkSampler sm[4] = {D.ns, D.ns, D.ns, D.ns}; dpass(cb, P_GACT, in, sm, D.mdc.view, D.luma[m].view, &pc3, iw, ih); }
             D.m = m;
             int cur = D.hc ^ 1; float area = (float)ww * wh / ((float)iw * ih), sr = area * area * area;
-            struct { float rs[2], os[2], rr[2], orr[2], jit[2], scale[2], minlerp, reset; int32_t tm, tap9; float hmin, motw, boxtol, boxmotw, hscale, mlo, mrcp, hsmov, afmot, bsmov, hcr, mvnear, pad[4]; } pc1 = {
+            struct { float rs[2], os[2], rr[2], orr[2], jit[2], scale[2], minlerp, reset; int32_t tm, tap9; float hmin, motw, boxtol, boxmotw, hscale, mlo, mrcp, hsmov, afmot, bsmov, hcr, mvnear, range, pad[3]; } pc1 = {
                 {(float)iw, (float)ih}, {(float)ww, (float)wh}, {1.0f / iw, 1.0f / ih}, {1.0f / ww, 1.0f / wh}, {jx, jy}, {(float)ww / iw, sr < T.sfcap ? sr : T.sfcap}, minlerp, rst, 1, 1,
-                hmin, T.motw, T.boxtol3, T.boxmotw, T.hscale, T.mlo, T.mhi > T.mlo ? 1.0f / (T.mhi - T.mlo) : 0.0f, hsmov, T.afmot, T.bsmov, T.hcr, T.mvnear, {0}};
+                hmin, T.motw, T.boxtol3, T.boxmotw, T.hscale, T.mlo, T.mhi > T.mlo ? 1.0f / (T.mhi - T.mlo) : 0.0f, hsmov, T.afmot, T.bsmov, T.hcr, T.mvnear, range, {0}};
             _Static_assert(sizeof pc1 == 128 && sizeof pc3 == 128, "push constants");
             { VkImageView in[4] = {D.h[D.hc].view, D.mdc.view, D.ycc.view, D.ycc.view}; VkSampler sm[4] = {D.ls, D.ls, D.ns, D.ns}; dpass(cb, P_GUP, in, sm, D.h[cur].view, D.e.view, &pc1, ww, wh); }
             D.hc = cur;
@@ -290,9 +296,9 @@ int vka_dlss_run(VkCommandBuffer cb, const p_dlss *o, int mode, vka_img *s, uint
         // lies in the input rectangle (plus the jitter, as EASU and GSR2 read the colour): NVN2's DLSS keeps the colour's alpha, and a game may composite its output by it
         // (Fast Fusion's main menu: the 3D layer drawn over the menu with SRC_ALPHA blending); the upscalers above keep colour only
         uint32_t tw = s->w >> sl ? s->w >> sl : 1, th = s->h >> sl ? s->h >> sl : 1;
-        struct { uint32_t con0[4]; int32_t size[2], itm, enc; float abase[2], ascale[2], arcp[2]; int32_t pad[18]; } pr = {{fbits(sharp), 0, 0, 0}, {ww, wh}, 1, enc,
-            {sx + jx, sy + jy}, {(float)iw / ww, (float)ih / wh}, {1.0f / tw, 1.0f / th}, {0}};
-        _Static_assert(sizeof pr == 128, "push constants");
+        struct { uint32_t con0[4]; int32_t size[2], itm, enc; float abase[2], ascale[2], arcp[2], range; int32_t pad[17]; } pr = {{fbits(sharp), 0, 0, 0}, {ww, wh}, 1, enc,
+            {sx + jx, sy + jy}, {(float)iw / ww, (float)ih / wh}, {1.0f / tw, 1.0f / th}, mode == 3 ? range / pre : 1, {0}};
+        _Static_assert(sizeof pr == 128 && offsetof(__typeof__(pr), range) == 56, "dlss_rcas.comp push constants");
         VkImageView in[4] = {D.e.view, cv}; VkSampler sm[4] = {D.ns, D.ls}; dpass(cb, P_RCAS, in, sm, dv_out ? dv_out : D.r.view, VK_NULL_HANDLE, &pr, ww, wh);
     }
     if (!dv_out) {   // the work image into the output: 1:1, or stretched (linear) from a screen-sized work image

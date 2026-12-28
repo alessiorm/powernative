@@ -845,6 +845,7 @@ DM_VK_DLSS_DIRECT	developer	Diagnostics			text			both
 DM_VK_DLSS_FIT	developer	Graphics			text			both							
 DM_VK_DLSS_JX	developer	Diagnostics			text			both							
 DM_VK_DLSS_JY	developer	Diagnostics			text			both							
+DM_VK_DLSS_LDR	developer	Graphics			text			both							
 DM_VK_DLSS_SHARP	developer	Graphics			text			both							
 DM_VK_DLSS_UNJITTER	developer	Diagnostics			text			both							
 DM_VK_DONE_LAST	developer	Diagnostics			text			both							

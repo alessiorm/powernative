@@ -2110,6 +2110,7 @@ static void dlss_eval(const p_dlss *o) {
         p_dlss_t2t f = {0};
         f.c.src = ct; f.c.dst = ot; f.c.sr = (NVNcopyRegion){sx, sy, 0, iw, ih, 1}; f.c.dr = (NVNcopyRegion){dx, dy, 0, ow, oh, 1};
         f.depth = o->tex[DLSS_DEPTH]; f.motion = o->tex[DLSS_MOTION]; memcpy(f.jitter, o->jitter, sizeof f.jitter); memcpy(f.mv, o->mv, sizeof f.mv); f.reset = o->reset;
+        f.flags = o->flags; f.pre = vka_dlss_pre(o);
         f.depth_forward = (uint32_t)upd_forward(o->flags);   // per call: FSR 3.1 flips a forward-Z depth (vka_updepth.h)
         vka_img *z = f.depth ? vka_tex_get(f.depth, g_cb) : NULL, *m = f.motion ? vka_tex_get(f.motion, g_cb) : NULL;
         s->sampled_read = 1; if (z) z->sampled_read = 1; if (m) m->sampled_read = 1;

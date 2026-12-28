@@ -8,7 +8,7 @@
 // of R32UI gathers; the scene colour is written tonemapped (dlss_rcas.comp undoes it after RCAS); levers for the history floor (hmin), motion -> current weight (motw),
 // motion -> box shrink (boxmotw), box tolerance, history weight scale (hscale); a motion ramp (mlo, mrcp) driving hsmov / afmot / bsmov, and a Catmull-Rom
 // history fetch (hcr: 1 everywhere, 2 along the ramp); the motion from the render texel the output pixel lies in (mvnear) and the host's cap of the still-pixel box size
-// (scaleRatio.y = min(area ratio^3, sfcap)). The tunes are vka_dlss.c's G_TUNES. Algorithm otherwise unchanged, except that a NaN/Inf history colour, history
+// (scaleRatio.y = min(area ratio^3, sfcap)). The tunes are vka_dlss.c's G_TUNES. Fixed colour differences are scaled with the colour (range: vka_dlss_range). Algorithm otherwise unchanged, except that a NaN/Inf history colour, history
 // weight, motion or depth factor reads as 0 / clamped, and the mixed output is NaN-sanitised before it is stored back into the history: without it one NaN
 // texel in the history makes every following frame's mix NaN (mix propagates NaN even at a 0/1 factor), so the picture stays black until the process restarts
 // (Fire Emblem Fortune's Weave on PanVK: black 3D after dialogue scenes, UI intact, FSR 1/bilinear/FSR 3.1 of the same inputs correct).
@@ -23,7 +23,7 @@ layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D SceneColorOutput
 layout(push_constant) uniform P {
     vec2 renderSize; vec2 outputSize; vec2 renderSizeRcp; vec2 outputSizeRcp; vec2 jitterOffset; vec2 scaleRatio;
     float minLerpContribution; float reset; int tm; int tap9; float hmin; float motw; float boxtol; float boxmotw; float hscale;
-    float mlo; float mrcp; float hsmov; float afmot; float bsmov; float hcr; float mvnear; float pad3[4];
+    float mlo; float mrcp; float hsmov; float afmot; float bsmov; float hcr; float mvnear; float range; float pad3[3];
 } params;
 float FastLanczos(float base) { float y = base - 1.0f; float y2 = y * y; float y_temp = 0.75f * y + y2; return y_temp * y2; }
 // 4x4 Catmull-Rom fetch of the history colour (motion clarity: the bilinear re-sample blurs moving content a little more every frame), clamped to the 2x2 bilinear
@@ -105,9 +105,9 @@ void main()
     rectboxcenter *= rectboxweight;
     rectboxvar *= rectboxweight;
     rectboxvar = sqrt(abs(rectboxvar - rectboxcenter * rectboxcenter));
-    Upsampledcw.xyz = clamp(Upsampledcw.xyz / Upsampledcw.w, rectboxmin - vec3(params.boxtol), rectboxmax + vec3(params.boxtol));
+    Upsampledcw.xyz = clamp(Upsampledcw.xyz / Upsampledcw.w, rectboxmin - vec3(params.boxtol * params.range), rectboxmax + vec3(params.boxtol * params.range));
     Upsampledcw.w = Upsampledcw.w * (1.0f / 3.0f);
-    float tcontribute = history_value * clamp(rectboxvar.x * 10.0f, 0.0, 1.0);
+    float tcontribute = history_value * clamp(rectboxvar.x * 10.0f / params.range, 0.0, 1.0);
     float OneMinusWfactor = 1.0f - Wfactor;
     tcontribute = tcontribute * OneMinusWfactor;
     // Along the motion ramp, fade the anti-flicker pass-through of out-of-box history (afmot), tighten the history box (bsmov) and move the history weight scale from
