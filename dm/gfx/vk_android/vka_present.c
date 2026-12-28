@@ -910,6 +910,9 @@ static void frame_rate(double period) {
         if (fps >= top || !hold || now - top_t > hold) { top = fps; top_t = now; }
         fps = top;
     }
+    // DM_WINDOW_RATE_MIN (Hz, live, default 60; 0 = no floor): a rate under it is told as its smallest multiple at or above it (2 % short counts), so 30 and 20 fps both ask
+    // for 60 and 40 for 80: a frame step between 30 and 20 no longer reconfigures the display, which starved an Odin 3's vsync waits (DroidPlay f6d81486)
+    { int lo = VKA_ENV("DM_WINDOW_RATE_MIN", 60); if (lo > 0 && lo <= 240 && fps * 50 < lo * 49) fps *= (lo * 49 + fps * 50 - 1) / (fps * 50); }
     // Frame generation on (DM_VK_FG_KEEP_RATE, live, 1): the output rate with CHANGE_FRAME_RATE_ALWAYS (API 31), so the system may also make a mode change that is not
     // seamless for it. ANativeWindow_setFrameRate's default is ONLY_IF_SEAMLESS (SurfaceFlinger's "OnlySeamless"). After a return from Home the panel could stay
     // at a refresh below the request, and frame generation stopped (the refresh cap below has no room). Asked again when the window, the swapchain,

@@ -1376,6 +1376,7 @@ DM_WATCH_STALL	developer	Diagnostics			text			both
 DM_WEB_LOG	developer	Diagnostics			text			both							
 DM_WINDOW	internal	Graphics			text			both						Mac or iOS only	
 DM_WINDOW_DISPLAY	internal	Graphics			text			both			window_table			the launcher sends it from the display	
+DM_WINDOW_RATE_MIN	developer	Graphics			text			both							
 DM_WINDOW_SIZE	developer	Graphics			text			both							
 DM_WINDOW_TABLE	internal	Diagnostics			text			both			window_table			A/B of a profile row, no setting text	
 DM_WINDOW_TOP	internal	Diagnostics			text			both						Mac or iOS only	
