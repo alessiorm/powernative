@@ -11,7 +11,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
     {
         public static void RunPass(TransformContext context)
         {
-            NarrowDirectedFmulRz(context.Blocks, context.Stage);
+            NarrowDirectedFmulRz(context.Blocks, context.Stage, context.GpuAccessor.QueryHostFloatRelaxed());
 
             for (int blkIndex = 0; blkIndex < context.Blocks.Length; blkIndex++)
             {
@@ -392,7 +392,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
         // same way in every shader. Whether the trig narrowing matched depended on the SSA use list at this point,
         // which still holds dead copies that later passes remove, so the same instruction could round to nearest
         // in one shader and toward zero in another.
-        private static void NarrowDirectedFmulRz(BasicBlock[] blocks, ShaderStage stage)
+        private static void NarrowDirectedFmulRz(BasicBlock[] blocks, ShaderStage stage, bool relaxed)
         {
             for (int blkIndex = 0; blkIndex < blocks.Length; blkIndex++)
             {
@@ -416,7 +416,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     Operand lhs = op.GetSource(0);
                     Operand rhs = op.GetSource(1);
 
-                    bool skipRz = stage == ShaderStage.Fragment && IsIpaPerspectiveDivide(lhs, rhs);
+                    bool skipRz = relaxed || stage == ShaderStage.Fragment && IsIpaPerspectiveDivide(lhs, rhs);   // relaxed: the PowerVR path, as FPMultiplyRounded
 
                     if (skipRz)
                     {

@@ -309,15 +309,11 @@ namespace Ryujinx.Graphics.Shader.Instructions
         // FMUL with a directed mode: a * b times scale (a power of two, null for none), rounded per mode. Scaling is exact, and so is giving both factors the exponent 0: the error of the
         // product of the two significands has the sign of the product's error, and it is never a denormal
         public static Operand FPMultiplyRounded(EmitterContext context, RoundMode mode, Operand a, Operand b, Operand scale) =>
-            FPMultiplyRounded(new OpEmitter(context), mode, a, b, scale);
+            FPRelaxed(context) ? context.FPMultiply(scale != null ? context.FPMultiply(a, scale) : a, b)   // as the nearest mode's caller does
+                : FPMultiplyRounded(new OpEmitter(context), mode, a, b, scale);
 
         private static Operand FPMultiplyRounded(OpEmitter emit, RoundMode mode, Operand a, Operand b, Operand scale)
         {
-            if (FPRelaxed(context))
-            {
-                return context.FPMultiply(scale != null ? context.FPMultiply(a, scale) : a, b);   // as the nearest mode's caller does
-            }
-
             Operand scaledA = a, scaledB = b;
 
             if (scale != null)
@@ -437,11 +433,11 @@ namespace Ryujinx.Graphics.Shader.Instructions
         // Directed arithmetic tests raw input/result bits, so its FTZ must preserve the sign
         // before the residual is computed and after the integer correction.
         public static Operand FPFlushSigned(EmitterContext context, Operand value, bool ftz) =>
-            FPFlushSigned(new OpEmitter(context), value, ftz);
+            FPFlushSigned(new OpEmitter(context), value, ftz && !FPRelaxed(context));
 
         private static Operand FPFlushSigned(OpEmitter emit, Operand value, bool ftz)
         {
-            if (!ftz || FPRelaxed(context))
+            if (!ftz)
             {
                 return value;
             }
