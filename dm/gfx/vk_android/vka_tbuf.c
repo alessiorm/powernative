@@ -20,7 +20,7 @@
 
 uint64_t vka_frame(void);
 void vka_mem_describe(uint64_t addr, char *out, size_t n);   // (vka_mem.c, diagnostics)
-enum { ROW = 16384, NVIEW = 4096, NIMG = 256 };   // NVIEW: Orbitals' split-screen frame binds ~5,200 texel buffers over ~1,240 views
+enum { ROW = 16384, NVIEW = 4096, NIMG = 4096, NBUCKET = 4096, IDLE = 300 };   // NVIEW: Orbitals' split-screen frame binds ~5,200 texel buffers over ~1,240 views
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -67,7 +67,7 @@ static int vh_find(VkBuffer buf, VkDeviceSize off, VkDeviceSize range, VkFormat 
     return -1;
 }
 static void destroy_view(void *a) { vk.vkDestroyBufferView(V.dev, (VkBufferView)a, NULL); }
-static void retire_view(VkBufferView v) { if (v) vka_after(vka_exec_cur_fence(), destroy_view, (void *)v); }
+static void retire_view(VkBufferView v) { if (v) vka_retire(vka_exec_cur_fence(), destroy_view, (void *)v); }
 // DM_VK_TBUF (live; A/B): 1 (default) binds buffer textures as above, 2 leaves the storage texel buffers unbound (shaders read buffer textures but write none), 0 binds none (as before)
 static int tbuf_mode(void) { return VKA_ENV("DM_VK_TBUF", 1); }
 // The view's format in the shader's numeric class (want: 0 float, 1 uint, 2 sint; vka_fmt.kind numbers them the same), at the buffer texture's texel size. A typed buffer
@@ -190,22 +190,60 @@ VkBufferView vka_tbuf_view(int id, int writes, int want, uint64_t shader, int st
 }
 
 // ---------- Images of buffer textures ----------
-typedef struct { uint64_t addr, bytes, last, copied_frame; uint32_t elems, w, h; int format, is2d, laid, dirty; VkImage img; VkDeviceMemory mem; VkImageView v; } timg;
+// Kept by address, size, format and shape, found by a hash (Asterwake 2.0.0; 256 in a list before). A frame can read hundreds of buffer textures: with fewer images than it
+// reads, nearly every draw dropped one and made another, with its memory, its copy and the render pass ended for it. Over DM_VK_TBUF_IMAGES the longest unread goes, but none
+// read in this frame; over DM_VK_TBUF_IMAGES_MB none read in this frame or the one before; unread for IDLE frames they go at the sweep (vka_tbuf_frame). Their memory is
+// the shared image blocks' (vka_imgmem.c): thousands of allocations of their own would run into maxMemoryAllocationCount
+typedef struct { uint64_t addr, bytes, last, copied_frame; uint32_t elems, w, h; int format, is2d, laid, dirty, next; VkImage img; vka_imem m; VkImageView v; } timg;
 static timg g_i[NIMG]; static _Atomic int g_ni;
+static uint64_t g_ibytes;   // (g_mu held) the images' memory: the sum of img_mem
+static struct { uint64_t lo, hi; } g_ir[NIMG];   // each image's memory range, for vka_tbuf_wrote
+static int g_ih[NBUCKET];   // index + 1 of a bucket's first image, 0 = none
+static uint64_t img_mem(const vka_imem *m) { return m->blk ? (uint64_t)m->units * 256 : m->size; }
+static int *bucket(uint64_t addr, uint32_t elems, int format, int is2d) {
+    return &g_ih[(addr ^ (uint64_t)elems << 40 ^ (uint64_t)(uint32_t)format << 8 ^ (uint64_t)is2d) * 0x9E3779B97F4A7C15ull >> 52];   // (12 bits: NBUCKET)
+}
+static void img_link(int i) { int *b = bucket(g_i[i].addr, g_i[i].elems, g_i[i].format, g_i[i].is2d); g_i[i].next = *b; *b = i + 1; g_ir[i].lo = g_i[i].addr; g_ir[i].hi = g_i[i].addr + g_i[i].bytes; }
+static void img_unlink(int i) { int *b = bucket(g_i[i].addr, g_i[i].elems, g_i[i].format, g_i[i].is2d); while (*b && *b != i + 1) b = &g_i[*b - 1].next; if (*b) *b = g_i[i].next; }
 void vka_tbuf_wrote(uint64_t addr, uint64_t n) {
     if (!atomic_load_explicit(&g_ni, memory_order_relaxed)) return;
     pthread_mutex_lock(&g_mu);
-    for (int i = 0; i < g_ni; i++) if (addr < g_i[i].addr + g_i[i].bytes && g_i[i].addr < addr + n) g_i[i].dirty = 1;
+    for (int i = 0, k = g_ni; i < k; i++) if (addr < g_ir[i].hi && g_ir[i].lo < addr + n) g_i[i].dirty = 1;
     pthread_mutex_unlock(&g_mu);
 }
 static void destroy_img(void *a) {
     timg *x = a;
     if (x->v) vk.vkDestroyImageView(V.dev, x->v, NULL);
     if (x->img) vk.vkDestroyImage(V.dev, x->img, NULL);
-    if (x->mem) vk.vkFreeMemory(V.dev, x->mem, NULL);
+    vka_imem_free(&x->m);   // after the image
     free(x);
 }
-static void retire_img(const timg *x) { timg *c = malloc(sizeof *c); if (!c) return; *c = *x; vka_after(vka_exec_cur_fence(), destroy_img, c); }
+static int img_drop(int i) {   // (g_mu held; the last image takes its place) 0 = no memory for the record its destruction waits in: it stays
+    timg *c = malloc(sizeof *c); if (!c) return 0;
+    int e = g_ni - 1;
+    *c = g_i[i]; img_unlink(i); g_ibytes -= img_mem(&c->m);
+    vka_retire(vka_fence_last() + 1, destroy_img, c);   // (after the submission being recorded; the sweep is not on the replay thread, so not vka_exec_cur_fence)
+    if (i != e) { img_unlink(e); g_i[i] = g_i[e]; img_link(i); }
+    g_ni = e; return 1;
+}
+static int img_max(void) { int n = VKA_ENV("DM_VK_TBUF_IMAGES", NIMG); return n < 1 ? 1 : n > NIMG ? NIMG : n; }
+static uint64_t img_max_bytes(void) { int s = VKA_ENV("DM_VK_RAM_SAVER", 0), mb = VKA_ENV("DM_VK_TBUF_IMAGES_MB", s >= 2 ? 64 : s > 0 ? 128 : 256); return (uint64_t)(mb < 1 ? 1 : mb) << 20; }
+// Room under both limits for n more images and need more bytes: the longest unread go
+static void img_fit(int n, uint64_t need, uint64_t fr) {   // (g_mu held)
+    static uint64_t none[2];   // for each rule ([1]: over the count) the frame that found none to go: the list is not searched again in it
+    int max = img_max(), cnt; uint64_t maxb = img_max_bytes();
+    while ((cnt = g_ni + n > max) || g_ibytes + need > maxb) {
+        int o = -1; if (none[cnt] != fr) for (int i = 0; i < g_ni; i++) if (g_i[i].last + !cnt < fr && (o < 0 || g_i[i].last < g_i[o].last)) o = i;
+        if (o < 0 || !img_drop(o)) { none[cnt] = fr; return; }
+    }
+}
+void vka_tbuf_frame(uint64_t fr) {
+    static uint64_t swept;
+    if (!atomic_load_explicit(&g_ni, memory_order_relaxed)) return;
+    pthread_mutex_lock(&g_mu);
+    if (fr - swept >= 60) { swept = fr; for (int i = g_ni - 1; i >= 0; i--) if (g_i[i].last + IDLE < fr) img_drop(i); img_fit(0, 0, fr); }
+    pthread_mutex_unlock(&g_mu);
+}
 // The image shapes a buffer texture can be read as: 2D (rows of ROW texels) or 1D, no array, multisample or depth compare
 static int shape(uint8_t dim, int *is2d) {
     if (dim & (DMSH_VK_DIM_ARRAY | DMSH_VK_DIM_MS | DMSH_VK_DIM_DEPTH)) return 0;
@@ -214,7 +252,7 @@ static int shape(uint8_t dim, int *is2d) {
     return 0;
 }
 static timg *img_find(const tb_t *t, int is2d) {   // (g_mu held)
-    for (int i = 0; i < g_ni; i++) if (g_i[i].addr == t->addr && g_i[i].elems == t->elems && g_i[i].format == t->format && g_i[i].is2d == is2d) return &g_i[i];
+    for (int i = *bucket(t->addr, t->elems, t->format, is2d); i; i = g_i[i - 1].next) { timg *x = &g_i[i - 1]; if (x->addr == t->addr && x->elems == t->elems && x->format == t->format && x->is2d == is2d) return x; }
     return NULL;
 }
 static timg *img_make(const tb_t *t, int is2d) {   // (g_mu held)
@@ -226,17 +264,18 @@ static timg *img_make(const tb_t *t, int is2d) {   // (g_mu held)
         w = t->elems; h = 1;
         if (w > V.props.limits.maxImageDimension1D) { w = V.props.limits.maxImageDimension1D; VRED_ONCE("buffer texture of %u elements read as a 1D image: only its first %u (the device's 1D images)", t->elems, w); }
     }
+    uint64_t fr = vka_frame();
+    img_fit(1, 0, fr);   // (before the new image's memory is taken)
+    if (g_ni >= img_max()) { VRED_ONCE("buffer texture ID %d: the %d images kept (DM_VK_TBUF_IMAGES) are all read in this frame: no image for it, not bound", t->id, (int)g_ni); return NULL; }
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .flags = t->f.vk != t->f.view ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0, .imageType = is2d ? VK_IMAGE_TYPE_2D : VK_IMAGE_TYPE_1D,
                             .format = t->f.vk, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                             .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
-    timg x = {t->addr, t->bytes, 0, 0, t->elems, w, h, t->format, is2d, 0, 1, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    timg x = {t->addr, t->bytes, 0, 0, t->elems, w, h, t->format, is2d, 0, 1, 0, VK_NULL_HANDLE, {0}, VK_NULL_HANDLE};
     VkResult r = vk.vkCreateImage(V.dev, &ci, NULL, &x.img);
     if (!r) {
         VkMemoryRequirements mr; vk.vkGetImageMemoryRequirements(V.dev, x.img, &mr);
         uint32_t ty = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0); if (ty == UINT32_MAX) ty = vka_mem_type(mr.memoryTypeBits, 0, 0);
-        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = ty};
-        r = ty == UINT32_MAX ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vk.vkAllocateMemory(V.dev, &ai, NULL, &x.mem);
-        if (!r) r = vk.vkBindImageMemory(V.dev, x.img, x.mem, 0);
+        r = ty == UINT32_MAX ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vka_imem_bind(x.img, ty, &mr, &x.m);
     }
     if (!r) {
         VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = x.img, .viewType = is2d ? VK_IMAGE_VIEW_TYPE_2D : VK_IMAGE_VIEW_TYPE_1D, .format = t->f.view,
@@ -248,9 +287,12 @@ static timg *img_make(const tb_t *t, int is2d) {   // (g_mu held)
         x.laid = 0; timg *c = malloc(sizeof *c); if (c) { *c = x; destroy_img(c); }
         return NULL;
     }
-    int slot = g_ni < NIMG ? g_ni++ : 0;
-    if (slot == 0 && g_ni == NIMG) { for (int i = 1; i < NIMG; i++) if (g_i[i].last < g_i[slot].last) slot = i; retire_img(&g_i[slot]); }
-    g_i[slot] = x;
+    uint64_t mem = img_mem(&x.m);
+    img_fit(0, mem, fr);
+    if (g_ibytes + mem > img_max_bytes()) VRED_ONCE("buffer textures: the %d images read in this frame or the one before (%.1f MiB) and %.1f MiB more are over DM_VK_TBUF_IMAGES_MB: they stay",
+                                                    (int)g_ni, g_ibytes / 1048576.0, mem / 1048576.0);
+    int slot = g_ni++;
+    g_i[slot] = x; img_link(slot); g_ibytes += mem;
     return &g_i[slot];
 }
 // DM_VK_TBUF_RECOPY=1 (diagnostic, live): each dispatch copies the memory again (vka_tbuf_recopy, from vka_draw.c), to tell a copy that missed a write from a wrong read

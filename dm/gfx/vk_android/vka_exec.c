@@ -248,7 +248,7 @@ void mtl_set_frame(uint64_t f) {
     if (atomic_load_explicit(&vka_abc_live, memory_order_relaxed)) vka_tex_abc_frame();   // DM_VK_ASYNC_BC: swap only here
     sdiag_tick(f);
     { if (atomic_load_explicit(&vka_synclog_n, memory_order_relaxed) > 0) VLOG("sync frame %llu begins at %.2f ms", (unsigned long long)f, (now_ns() % 1000000000000ull) / 1e6); }
-    skipwarn_frame(f);
+    skipwarn_frame(f); vka_tbuf_frame(f);
     { static int last; int v = VKA_ENV("DM_VK_QS_TRACE_DUMP", 0); if (v && v != last) vka_qtrace_dump(0); last = v; }   // diagnostic: the GPU-wait trace now, once per new value
     static uint64_t f0, d0, rp0, b0, sb0, ub0, s0, r0, o0, pc0, ch0;
     int on = VKA_ENV("DM_VK_STATS", 1) != 0;
@@ -2112,6 +2112,7 @@ static void dlss_eval(const p_dlss *o) {
         p_dlss_t2t f = {0};
         f.c.src = ct; f.c.dst = ot; f.c.sr = (NVNcopyRegion){sx, sy, 0, iw, ih, 1}; f.c.dr = (NVNcopyRegion){dx, dy, 0, ow, oh, 1};
         f.depth = o->tex[DLSS_DEPTH]; f.motion = o->tex[DLSS_MOTION]; memcpy(f.jitter, o->jitter, sizeof f.jitter); memcpy(f.mv, o->mv, sizeof f.mv); f.reset = o->reset;
+        f.flags = o->flags; f.pre = vka_dlss_pre(o);
         f.depth_forward = (uint32_t)upd_forward(o->flags);   // per call: FSR 3.1 flips a forward-Z depth (vka_updepth.h)
         vka_img *z = f.depth ? vka_tex_get(f.depth, g_cb) : NULL, *m = f.motion ? vka_tex_get(f.motion, g_cb) : NULL;
         s->sampled_read = 1; if (z) z->sampled_read = 1; if (m) m->sampled_read = 1;

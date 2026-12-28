@@ -208,7 +208,7 @@ void vka_gate_cpu_wait(uint64_t fence);
 int vka_gate_banned(const volatile uint32_t *w);
 void vka_gate_host_stall(int on);   // 1 / 0 around the host's own long work on the present path (the game's thread waits behind it): the gates' time stands still
 void vka_gate_stats(uint64_t *n_word, uint64_t *n_cpu, uint64_t *n_time, uint64_t *wait_ns);   // cumulative: opened by their word, by a CPU wait, by their time; time armed
-int vka_gate_pending(void); int vka_gate_drain(uint64_t timeout_ns);   // gates not yet opened; wait until none is (the present on a driver that holds submissions back behind a gate: vka_dev.c)
+int vka_gate_pending(void); int vka_gate_drain_until(uint64_t deadline_ns);   // gates not yet opened; wait until none is, or now_ns() reaches the deadline (the present on a driver that holds submissions back behind a gate: vka_dev.c)
 void vka_signal_failed(uint64_t signal);   // a failed submission's timeline value could not be signalled in queue order: declared a hang (upstream d00ccdb92)
 void vka_device_lost(const char *what);   // a call returned VK_ERROR_DEVICE_LOST: the GPU hang is declared now (vka_dev.c)
 VkResult vka_host_signal(VkSemaphore s, uint64_t v);   // the host's own signal of a timeline value (a failed submission's), in step with host-signalled timelines (vka_dev.c)
@@ -267,6 +267,7 @@ void vka_crumb_present_ctx(uint64_t ticket, uint64_t frame, uint64_t fence);   /
 void vka_crumb_present(VkCommandBuffer cb, int pos, const char *stage);   // DM_VK_CRUMBS>=1: a crumb in the present's own lane (CRP_START, CRP_STAGE, CRP_END); outside a render pass
 int vka_crumbs_level(void);
 void vka_after(uint64_t fence, void (*fn)(void *), void *arg);   // deferred destruction: fn(arg) once fence is done
+void vka_retire(uint64_t fence, void (*fn)(void *), void *arg);   // the same for a dead graphics object, whose free may run on a thread of its own (vka_reap.h)
 
 // Host-visible scratch memory for one submission (uploads, deswizzled texels, readbacks); valid until the submission's fence
 typedef struct { VkBuffer buf; uint8_t *ptr; VkDeviceSize off; uint64_t gen; } vka_span;   // gen: the use of its scratch block (vka_scratch_hold), 0 outside vka_scratch
@@ -578,6 +579,8 @@ enum { VKA_FGF_UIFLOW = 1, VKA_FGF_UIGATE = 2, VKA_FGF_STATIC = 4, VKA_FGF_STATI
 const vka_fgprof *vka_fgprof_get(void); int vka_fgprof_engine(int *from_env), vka_fgprof_fallback(void);   // fallback: Native FG picked, LSFG runs (no fg_mv row)
 int vka_dlss_scale(VkCommandBuffer cb, VkImageView in, int sx, int sy, int iw, int ih, uint32_t tw, uint32_t th, vka_img *d, uint32_t dl, int dx, int dy, int ow, int oh, int enc);   // a scaled copy, sRGB-encoded with enc
 int vka_dlss_scale_alpha(VkCommandBuffer cb, VkImageView in, int sx, int sy, int iw, int ih, uint32_t tw, uint32_t th, VkImageView alpha_in, float jx, float jy, int aw, int ah, uint32_t atw, uint32_t ath, vka_img *d, uint32_t dl, int dx, int dy, int ow, int oh, int enc);
+float vka_dlss_range(uint32_t flags, float ldr);   // the scale for a colour the game does not call HDR (vka_dlss.c), 0 for HDR
+static inline float vka_dlss_pre(const p_dlss *o) { return o->pre_exposure > 0 && o->pre_exposure < 1e6f ? o->pre_exposure : 1; }   // what the game multiplied the colour by
 int vka_dlss_ready(void);   // the stand-in's pipelines are made (vka_dlss_scale can run)
 void vka_present_display_size(int *w, int *h);   // the display the user sees (display-oriented; 0 before the first swapchain), vka_present.c
 // The control line "screenshot" (vka_ctl.c): the present copies the window texture's crop into its command buffer, then hands the texels to the PNG writer once that submission is done
@@ -616,6 +619,7 @@ void vka_tbuf_refresh(int id, uint8_t dim, VkCommandBuffer cb);   // copies buff
 VkImageView vka_tbuf_image_view(int id, uint8_t dim);   // that image's view (after vka_tbuf_refresh); VK_NULL_HANDLE = none
 void vka_tbuf_wrote(uint64_t addr, uint64_t n);     // GPU work that writes guest memory [addr, addr+n) was recorded (vka_tex.c gw_add): images of buffer textures over it are copied again at their next use
 int vka_tex_id_pending(int id);                     // texture ID id is registered and its image is not made yet (its first use records commands)
+void vka_tbuf_frame(uint64_t f);                    // frame f begins (vka_exec.c mtl_set_frame): every 60 frames the images of buffer textures unread for 300 go, and the longest unread over a limit
 int vka_tbuf_recopy(void); void vka_tbuf_refresh_force(int id, uint8_t dim, VkCommandBuffer cb);   // DM_VK_TBUF_RECOPY: each dispatch copies again (diagnostic)
 VkImageView vka_tex_id_view_rec(int id, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout);   // the same on the recording thread, through a memo (DM_VK_TEX_MEMO)
 VkImageView vka_tex_id_view_samp_rec(int id, int sid, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout, int *nearest);   // the same through sampler ID sid (0: not known), whose pinned level a view of the pass's own target follows (vka_tex.c fb_view_levels)

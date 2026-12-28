@@ -833,7 +833,12 @@ uint64_t vka_fence_queued(void) { return __atomic_load_n(&V.tl_queued, __ATOMIC_
 enum { POST_RING = 4096 };
 typedef struct { uint64_t fence; void *ops; int n; void (*run)(void *, int); } post_rec;
 static post_rec g_post[POST_RING];
-typedef struct after_rec { struct after_rec *next; uint64_t fence; void (*fn)(void *); void *arg; } after_rec;
+void vka_perf_thread(int nice);   // vka_perf.c
+#define VKRP_ON() VKA_ENV("DM_VK_FREE_THREAD", 0)
+#define VKRP_START() (pthread_setname_np(pthread_self(), "vk-free"), vka_perf_thread(-8))   // (the completion thread's priority: memory comes back no later than before)
+#define VKRP_LOG(own, n, ms, big, slow, most) VLOG("graphics objects freed on %s: %llu in %.1f ms over the last minute, longest turn %.1f ms, %llu turns of 2 ms or more, at most %llu at once (DM_VK_FREE_THREAD)", \
+    own ? "their own thread" : "the completion thread", (unsigned long long)(n), ms, big, (unsigned long long)(slow), (unsigned long long)(most))
+#include "vka_reap.h"
 static after_rec *g_after;
 static uint64_t g_fence, g_submitted, g_done;
 static pthread_mutex_t g_fmu = PTHREAD_MUTEX_INITIALIZER;
@@ -936,8 +941,19 @@ void vka_after(uint64_t fence, void (*fn)(void *), void *arg) {
         VRED_ONCE("out of host memory while queuing a fence completion callback");
         return;
     }
-    *a = (after_rec){g_after, fence, fn, arg}; g_after = a;
+    *a = (after_rec){g_after, fence, fn, arg, 0}; g_after = a;
     pthread_mutex_unlock(&g_fmu);
+}
+// vka_after for a dead graphics object, whose free may run on a thread of its own (vka_reap.h; Asterwake 2.0.0)
+void vka_retire(uint64_t fence, void (*fn)(void *), void *arg) {
+    pthread_mutex_lock(&g_fmu);
+    int done = g_done >= fence;
+    if (done && !vkrp_to_thread()) { pthread_mutex_unlock(&g_fmu); fn(arg); return; }
+    after_rec *a = malloc(sizeof *a);
+    if (!a) { pthread_mutex_unlock(&g_fmu); VRED_ONCE("out of host memory while queuing a dead graphics object: it stays"); return; }
+    *a = (after_rec){done ? NULL : g_after, fence, fn, arg, 1}; if (!done) g_after = a;
+    pthread_mutex_unlock(&g_fmu);
+    if (done && !vkrp_push(a, a, 1)) { fn(arg); free(a); }
 }
 // ---------- Gates ----------
 // A GPU wait for an event the CPU sets (vka_qsched.h "Waits for the CPU"): the replay records the waiting work at once and its next vkQueueSubmit waits for a value of the
@@ -959,7 +975,7 @@ static gate_t g_gate[NGATE]; static uint64_t g_gate_in, g_gate_out, g_gate_val;
 static VkSemaphore g_gate_sem; static int g_gate_up;   // (g_gate_up: -1 no semaphore)
 static const volatile uint32_t *g_gban[NGBAN]; static int g_ngban;
 static pthread_mutex_t g_gmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_gcv = PTHREAD_COND_INITIALIZER;
-static pthread_cond_t g_gidle = PTHREAD_COND_INITIALIZER; static _Atomic int g_gate_pend;   // signaled at each opening; gates added and not yet opened (vka_gate_drain)
+static pthread_cond_t g_gidle = PTHREAD_COND_INITIALIZER; static _Atomic int g_gate_pend;   // signaled at each opening; gates added and not yet opened (vka_gate_drain_until)
 static _Atomic uint64_t g_gate_nw, g_gate_nc, g_gate_nt, g_gate_ns;
 static _Atomic int g_gate_hold;   // the host's own stalls of the present path under way (vka_gate_host_stall, below)
 static _Atomic uint64_t g_gate_call_t, g_gate_last_g, g_gate_last_t; static _Atomic int g_gate_last_why;   // an opening inside the driver's calls since (0: none); the last opened
@@ -1127,14 +1143,13 @@ void vka_gate_stats(uint64_t *n_word, uint64_t *n_cpu, uint64_t *n_time, uint64_
 // not signaled yet, and every submission after it (Mesa vk_queue.c, VK_QUEUE_SUBMIT_MODE_DEFERRED), so the present's copy too when the replay has already handed over the
 // next frame's gated work. vkQueuePresentKHR then takes the copy's fence before the copy reached the kernel and gets none (tu_knl_kgsl.cc kgsl_syncobj_export: a sync
 // object not yet submitted exports -1, "done"), and Android shows the swapchain image before the frame is in it: an earlier frame, or a half-copied one (tearing and frames
-// out of order on Turnip since the gates came; a screenshot does not show it). vka_gate_pending: gates added and not yet opened. vka_gate_drain: waits until none is
-// pending, at most timeout_ns (a gate opens a millisecond or two after the frame before it ends: the game's CPU signals its event then); returns those still pending
+// out of order on Turnip since the gates came; a screenshot does not show it). vka_gate_pending: gates added and not yet opened. vka_gate_drain_until: waits until none is
+// pending, at most to deadline_ns on now_ns()'s clock (a gate opens a millisecond or two after the frame before it ends: the game's CPU signals its event then); returns those still pending
 int vka_gate_pending(void) { return g_gate_up > 0 ? atomic_load(&g_gate_pend) : 0; }
-int vka_gate_drain(uint64_t timeout_ns) {
+int vka_gate_drain_until(uint64_t deadline_ns) {
     if (g_gate_up <= 0) return 0;
-    uint64_t t0 = now_ns();
     pthread_mutex_lock(&g_gmu);
-    while (g_gate_out < g_gate_in && now_ns() - t0 < timeout_ns) {   // (the gate thread looks every millisecond, nvnEventSignal at once)
+    while (g_gate_out < g_gate_in && now_ns() < deadline_ns) {   // (the gate thread looks every millisecond, nvnEventSignal at once)
         struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); dl.tv_nsec += 500000; if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
         pthread_cond_timedwait(&g_gidle, &g_gmu, &dl);
     }
@@ -1275,7 +1290,7 @@ static void *completion_main(void *arg) {
         after_rec *run = NULL, **pp = &g_after;
         while (*pp) { after_rec *a = *pp; if (a->fence <= g_done) { *pp = a->next; a->next = run; run = a; } else pp = &a->next; }
         pthread_cond_broadcast(&g_fcv); pthread_mutex_unlock(&g_fmu);
-        while (run) { after_rec *a = run; run = a->next; a->fn(a->arg); free(a); }
+        vkrp_run(run);
     }
     return NULL;
 }

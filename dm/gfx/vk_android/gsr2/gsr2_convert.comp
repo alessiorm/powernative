@@ -16,7 +16,7 @@ layout(set = 0, binding = 1) uniform highp sampler2D InputColor;
 layout(set = 0, binding = 2) uniform highp sampler2D InputVelocity;
 layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D YCoCgColor;              // Y, Co - 0.5, Cg - 0.5
 layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D MotionDepthAlphaBuffer;  // motion (NDC), nearest reversed depth of the 3x3, alpha mask 0
-layout(push_constant) uniform P { vec2 renderSize; vec2 renderSizeRcp; vec2 mvs; float kfov; float reset; ivec2 cbase; float vrej; float vlo; float vk; int padding; ivec2 motionBase; ivec2 motionSize; ivec2 depthBase; int depthForward; } p;   // shares the prefix with the activate pass
+layout(push_constant) uniform P { vec2 renderSize; vec2 renderSizeRcp; vec2 mvs; float kfov; float reset; ivec2 cbase; float vrej; float vlo; float vk; float range; ivec2 motionBase; ivec2 motionSize; ivec2 depthBase; int depthForward; } p;   // shares the prefix with the activate pass
 void main()
 {
     ivec2 ip = ivec2(gl_GlobalInvocationID.xy), lim = ivec2(p.renderSize) - 1;
@@ -31,7 +31,7 @@ void main()
     ivec2 mv = p.motionBase + min(p.motionSize - 1, ivec2((vec2(ip) + 0.5) * vec2(p.motionSize) * p.renderSizeRcp));
     vec2 motion = -2.0 * texelFetch(InputVelocity, mv, 0).xy * p.mvs;
     motion = mix(mix(motion, vec2(0.0), isnan(motion)), vec2(0.0), isinf(motion));
-    vec3 c = max(texelFetch(InputColor, ip + p.cbase, 0).xyz, vec3(0.0));
+    vec3 c = max(texelFetch(InputColor, ip + p.cbase, 0).xyz, vec3(0.0)) * p.range;   // range: vka_dlss_range
     c = mix(c, vec3(0.0), isnan(c));
     c = clamp(c, vec3(0.0), vec3(65504.0));
     c /= max(max(c.x, c.y), c.z) + 1.0;   // simple tonemap (preExposure 1)

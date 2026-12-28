@@ -446,6 +446,17 @@ uint64_t nvn_pool_live(const void *pool, unsigned *flags, int *sparse) {
     if (g) { const pool_t *o = (const pool_t *)pool; if (flags) *flags = (unsigned)o->flags; if (sparse) *sparse = o->vp != NULL; }
     pthread_mutex_unlock(&g_pl_mu); return g;
 }
+// Whether a texture registered under pool generation gen still has its storage: the same pool, or one initialized again at the same address that covers the same bytes
+// (a texture ID stays registered across a pool's Finalize and Initialize; Peanuts 153a7bc8d)
+int nvn_pool_registration_live(const tex_t *t, uint64_t gen) {
+    pthread_mutex_lock(&g_pl_mu); plive *e = pl_find(t->pool); int live = e && e->gen == gen;
+    if (e && !live && t->mem && t->L.size && t->off >= 0) {
+        const pool_t *p = e->p; uint64_t off = (uint64_t)t->off;
+        live = p->mem && !(p->flags & (NVN_MEMORY_POOL_FLAGS_VIRTUAL | NVN_MEMORY_POOL_FLAGS_PHYSICAL)) && off <= p->size && t->L.size <= p->size - off &&
+               (uintptr_t)t->mem >= (uintptr_t)p->mem && (uintptr_t)t->mem - (uintptr_t)p->mem == off;
+    }
+    pthread_mutex_unlock(&g_pl_mu); return live;
+}
 // ---------- Shader-code pools (DM_VK_PLACE_SHADER_POOLS, DM_VK_SHPOOL_LOG) ----------
 // From Anka Native (EddizEge's MIT fork, v0.2.2; android/NOTICE.md), with its default changed: off (0) on Android for every game, not a profile key.
 // A pool with NVN_MEMORY_POOL_FLAGS_SHADER_CODE holds the game's shader programs. On the Vulkan replay the GPU never reads them: nvnProgramSetShaders hands the host the
@@ -4853,7 +4864,7 @@ static void write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r
         if (!is3d || z == nz - 1) nvn_swizzle(&t->d, level, layer, lin, lp, t->mem);
     }
     free(lin);
-    mtl_tex_cpu_written(t);
+    if (is3d) mtl_tex_write_region(t, level, 0, r, src, row, img); else mtl_tex_cpu_written(t);   // (a volume the GPU wrote takes the box alone)
 }
 NVN(nvnTextureWriteTexels, void, const NVNtexture *t, const NVNtextureView *v, const NVNcopyRegion *r, const void *src) { write_texels(CTX(t), (const view_t *)v, r, src, 0, 0); }
 // with the source's row and image strides in bytes (0 = tightly packed, as WriteTexels)

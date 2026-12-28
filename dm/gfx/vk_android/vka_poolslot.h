@@ -31,4 +31,10 @@ static inline int vkps_put(vkps *t, uint32_t id, const void *v, uint64_t serial,
     s->v = v; s->serial = serial; t->writes++;
     return 1;
 }
+// The image slot id names is gone and there is no other to name: 1 = write the null descriptor, 0 = the slot names nothing already
+static inline int vkps_clear(vkps *t, uint32_t id) {
+    if (id >= t->n || !t->e[id].v) return 0;
+    t->e[id] = (vkps_ent){0}; t->writes++; t->changes++;
+    return 1;
+}
 static inline void vkps_free(vkps *t) { free(t->e); memset(t, 0, sizeof *t); }

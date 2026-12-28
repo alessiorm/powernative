@@ -249,6 +249,7 @@ DM_LSFG_PACE_GAME	developer	Diagnostics			text			both
 DM_LSFG_PCACHE	developer	Diagnostics			text			both							
 DM_LSFG_QUALITY	developer	Performance			text			both							
 DM_LSFG_SCHED	developer	Diagnostics			text			both							
+DM_LSFG_STEADY	developer	Graphics			text			both							
 DM_LSFG_STILL	developer	Performance			text			both							
 DM_LSFG_TARGET	developer	Performance			text			both							
 DM_MARK_DRAWS	developer	Diagnostics			text			both							
@@ -848,6 +849,7 @@ DM_VK_DLSS_DIRECT	developer	Diagnostics			text			both
 DM_VK_DLSS_FIT	developer	Graphics			text			both							
 DM_VK_DLSS_JX	developer	Diagnostics			text			both							
 DM_VK_DLSS_JY	developer	Diagnostics			text			both							
+DM_VK_DLSS_LDR	developer	Graphics			text			both							
 DM_VK_DLSS_SHARP	developer	Graphics			text			both							
 DM_VK_DLSS_UNJITTER	developer	Diagnostics			text			both							
 DM_VK_DONE_LAST	developer	Diagnostics			text			both							
@@ -898,6 +900,7 @@ DM_VK_FOUT_COMPS	developer	Graphics			text			both
 DM_VK_FOUT_RETYPE	developer	Graphics			text			both							
 DM_VK_FRAME_RATE	developer	Memory			text			both							
 DM_VK_FRAME_RATE_HOLD	developer	Memory			text			both							
+DM_VK_FREE_THREAD	developer	Diagnostics			text			both							
 DM_VK_FRONT_FLIP	developer	Graphics			text			both							
 DM_VK_FSR	developer	Graphics			text			both							
 DM_VK_FSR3_DEPTH	developer	Diagnostics			text			both							
@@ -1141,6 +1144,7 @@ DM_VK_POOL_FB_EARLY	developer	Diagnostics			text			both
 DM_VK_POOL_FB_EARLY_ALPHA	developer	Memory			text			both							
 DM_VK_POOL_KEEP	developer	Memory			text			both							
 DM_VK_POOL_PREWARM	developer	Memory			text			both							
+DM_VK_POOL_REL_NULL	developer	Graphics			text			both							
 DM_VK_POOL_SLOT_BIND	developer	Diagnostics			text			both							
 DM_VK_PRECISE_DEPTH	developer	Graphics			text			both							
 DM_VK_PREFAULT	developer	Diagnostics			text			both							
@@ -1280,6 +1284,8 @@ DM_VK_TBDR_PC	developer	Graphics			text			both
 DM_VK_TBUF	developer	Graphics			text			both							
 DM_VK_TBUF_ALIGN	developer	Diagnostics			text			both							
 DM_VK_TBUF_FAST	developer	Graphics			text			both							
+DM_VK_TBUF_IMAGES	developer	Graphics			text			both							
+DM_VK_TBUF_IMAGES_MB	developer	Graphics			text			both							
 DM_VK_TBUF_RECOPY	developer	Diagnostics			text			both							
 DM_VK_TERRAIN_FAST	developer	Diagnostics			text			both							
 DM_VK_TERRAIN_SKIP	developer	Graphics			text			both							
@@ -1380,6 +1386,7 @@ DM_WATCH_STALL	developer	Diagnostics			text			both
 DM_WEB_LOG	developer	Diagnostics			text			both							
 DM_WINDOW	internal	Graphics			text			both						Mac or iOS only	
 DM_WINDOW_DISPLAY	internal	Graphics			text			both			window_table			the launcher sends it from the display	
+DM_WINDOW_RATE_MIN	developer	Graphics			text			both							
 DM_WINDOW_SIZE	developer	Graphics			text			both							
 DM_WINDOW_TABLE	internal	Diagnostics			text			both			window_table			A/B of a profile row, no setting text	
 DM_WINDOW_TOP	internal	Diagnostics			text			both						Mac or iOS only	
