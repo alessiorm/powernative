@@ -14,6 +14,9 @@ int main(void) {
     CHECK(vkps_put(&t, 5, vb, 10, &old) == 1 && old == va && t.changes == 1, "another view of the same image: written, a change");
     CHECK(vkps_put(&t, 5, vb, 11, &old) == 1 && old == vb && t.changes == 2, "the same handle of a new image (a handle reused after its image went): written");
     CHECK(vkps_put(&t, 5, NULL, 0, &old) == 0 && t.e[5].v == vb, "no view: nothing written, the slot keeps what it holds");
+    CHECK(vkps_clear(&t, 5) == 1 && t.e[5].v == NULL && vkps_serial(&t, 5) == 0, "its image is gone: the slot is cleared once and names nothing");
+    CHECK(vkps_clear(&t, 5) == 0 && vkps_clear(&t, 6) == 0 && vkps_clear(&t, 0x7fffffff) == 0, "a slot that names nothing: no write");
+    CHECK(vkps_put(&t, 5, vb, 11, &old) == 1 && old == NULL, "the same view after a clear: written again");
     CHECK(vkps_put(&t, 3000000, va, 1, &old) == 1 && t.n > 3000000 && t.e[5].v == vb && t.e[5].serial == 11, "a high ID: the table grows, earlier slots kept");
     CHECK(vkps_put(&t, 4096, va, 1, NULL) == 1 && vkps_put(&t, 4096, va, 1, NULL) == 0, "without old");
     vkps_free(&t);

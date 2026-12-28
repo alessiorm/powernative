@@ -4409,7 +4409,7 @@ static void write_tex(int id, VkCommandBuffer cb, uint64_t fence, VkWriteDescrip
         if (view == g_null_view) g_pfb_st[id] |= PFB_NULL; else g_pfb_st[id] &= (uint8_t)~PFB_NULL;
         if (want && im) { im->pool_read = 1; g_pfb_made++; g_pfb_made_b += im->bytes; if (g_pfb_st[id] & PFB_MADE) g_pfb_again++; g_pfb_st[id] |= PFB_MADE; }   // (again: an ID whose image a read made before, evicted since)
     }
-    if (im && view != g_null_view && !e->img) im->pool_named = 1;
+    if (im && view != g_null_view) im->pool_named = 1;   // (a storage slot too: slots_clear_locked)
     if (im && e->img && writable) { pthread_mutex_unlock(&g_tmu); vka_img_written(im); pthread_mutex_lock(&g_tmu); }   // an image registration: shaders write it (vka_tex_id_view)
     release_view_locked(im);
     *ii = (VkDescriptorImageInfo){VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL};
@@ -4477,17 +4477,48 @@ static int slot_late_locked(int id, uint64_t serial) {
                                        id, (unsigned long long)serial, im->w, im->h, im->d.format, (unsigned long long)old, (unsigned long long)(done + 1), (unsigned long long)(im->first_fence - 1), (unsigned long long)n, (unsigned long long)g_late_gaveup, LATE_FRAMES, (unsigned long long)g_zomb_n);
     return 1;
 }
+// The slots that still name a view of an image destroyed now get the null descriptor (DM_VK_POOL_REL_NULL, live, default 1; Asterwake 2.0.0 slots_clear_locked): kept,
+// they named freed memory, and a pool read of one lost the device on a GPU whose reads of unmapped memory fault (Mali-G715). The image stayed ZOMB_FRAMES past its release,
+// so a slot written meanwhile names another view and is left alone. Not on Qualcomm's own driver, which crashes on null image views. v: the dying images' views, sorted here
+static int view_cmp(const void *a, const void *b) { uintptr_t x = *(const uintptr_t *)a, y = *(const uintptr_t *)b; return x < y ? -1 : x > y; }
+static void slots_clear_locked(uintptr_t *v, int n) {
+    static uint64_t total[3]; static const VkDescriptorImageInfo none = {.imageLayout = VK_IMAGE_LAYOUT_GENERAL};
+    enum { BATCH = 64 }; VkWriteDescriptorSet w[BATCH]; int nw = 0; uint64_t before = total[0] + total[2], seen = 0;
+    #define VBIT(p) (1ull << ((((p) >> 4) * 0x9E3779B97F4A7C15ull) >> 58))
+    for (int i = 0; i < n; i++) seen |= VBIT(v[i]);   // (most slots are passed over by this alone)
+    qsort(v, (size_t)n, sizeof *v, view_cmp);
+    for (int b = 0; b <= 2; b += 2) for (uint32_t id = 1; id < g_sv[b].n; id++) {
+        uintptr_t s = (uintptr_t)g_sv[b].e[id].v;
+        if (!s || !(seen & VBIT(s)) || !bsearch(&s, v, (size_t)n, sizeof *v, view_cmp)) continue;
+        vkps_clear(&g_sv[b], id); total[b]++;
+        const treg_ent *te = !b && g_pfb_st ? treg_lookup((int)id) : NULL; if (te && !te->img) g_pfb_st[id] |= PFB_NULL;   // (a read of it asks for the image)
+        w[nw++] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_set, .dstBinding = (uint32_t)b, .dstArrayElement = id, .descriptorCount = 1,
+                                         .descriptorType = b ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .pImageInfo = &none};
+        if (nw == BATCH) { vk.vkUpdateDescriptorSets(V.dev, (uint32_t)nw, w, 0, NULL); nw = 0; }
+    }
+    #undef VBIT
+    if (nw) vk.vkUpdateDescriptorSets(V.dev, (uint32_t)nw, w, 0, NULL);
+    uint64_t now = total[0] + total[2];
+    if (now != before && (now <= 4 || (now ^ before) > before)) VLOG("pool slots of destroyed images: null descriptors written (%llu sampled, %llu storage so far; DM_VK_POOL_REL_NULL=0 leaves them)", (unsigned long long)total[0], (unsigned long long)total[2]);
+}
 // The images kept past their release whose frames are over and whose slot no put-off write waits on: destroyed once the parts recorded so far are done
 static void zomb_poll_locked(void) {
     uint64_t fr = vka_frame();
+    static uintptr_t *gv; static int gvcap; int ngv = 0;   // the views of the images let go here (slots_clear_locked)
+    int clear = g_set && V.null_desc && V.driver_id != VK_DRIVER_ID_QUALCOMM_PROPRIETARY && VKA_ENV("DM_VK_POOL_REL_NULL", 1);
     for (int i = 0; i < g_nzomb;) {
         vka_img *im = g_zomb[i].im; int held = fr < g_zomb[i].frame + ZOMB_FRAMES;
         for (int k = 0; k < g_nlate && !held; k++) held = g_late[k].old == im->serial;
         if (held) { i++; continue; }
+        if (clear) for (view_ent *e = im->views; e; e = e->next) {
+            if (ngv == gvcap) { int n = gvcap ? gvcap * 2 : 256; uintptr_t *a = realloc(gv, (size_t)n * sizeof *a); if (!a) break; gv = a; gvcap = n; }
+            gv[ngv++] = (uintptr_t)e->v;
+        }
         uint64_t f = vka_fence_last() + 1; if (f < im->last_fence) f = im->last_fence;
         vka_after(f, img_destroy, im);
         g_zomb[i] = g_zomb[--g_nzomb];
     }
+    if (ngv) slots_clear_locked(gv, ngv);
 }
 // ---------- Per-draw lookups (vka_draw.c) ----------
 // A shader's binding names the shape it samples (dim: SPIR-V Dim, array, multisample, sampled type): the view is made in that shape when the image allows it, else none
