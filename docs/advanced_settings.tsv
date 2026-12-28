@@ -1277,6 +1277,7 @@ DM_VK_TBUF_FAST	developer	Graphics			text			both
 DM_VK_TBUF_RECOPY	developer	Diagnostics			text			both							
 DM_VK_TERRAIN_FAST	developer	Diagnostics			text			both							
 DM_VK_TERRAIN_SKIP	developer	Graphics			text			both							
+DM_VK_TESS_FIX	developer	Graphics			text			both							
 DM_VK_TEST_HANG	developer	Diagnostics			text			both							
 DM_VK_TEXU_ELEM	developer	Diagnostics			text			both							
 DM_VK_TEX_MEMO	developer	Memory			text			both							

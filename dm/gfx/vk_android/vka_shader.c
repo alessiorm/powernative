@@ -1385,7 +1385,11 @@ VkShaderModule vka_shader_img_module(vka_shader *s, uint64_t umask, uint64_t sma
 // Vulkan takes the merged NVN2 tessellator modes from the evaluation module.
 uint16_t vka_program_tess_decl(const prog_t *p, unsigned stage) {
     if (!p) return 0;
-    const uint8_t *ctl = nvn_prog_ctl(p, stage);
+    // nvn_prog_ctl takes the shader's position in the program, not its NVN stage: a vertex + hull + domain + pixel program has no position 4 (after VorteX-AsterWake 295a0840)
+    unsigned at = stage; vka_progsh ps;
+    if (stage < VKA_NSTAGE && VKA_ENV("DM_VK_TESS_FIX", 1) && vka_prog_shaders(p, &ps) && ps.sh[stage] && ps.sh[stage]->e)
+        for (unsigned i = 0; i < p->nstage && i < 6; i++) { uint8_t md[8]; if (prog_key(p, i, md) && vka_shlib_key(md) == ps.sh[stage]->e->key) { at = i; break; } }
+    const uint8_t *ctl = nvn_prog_ctl(p, at);
     return ctl ? vka_tess_decl(ctl) : nvn_prog_replay_tess(p, stage);
 }
 static int tess_words(uint32_t **words, size_t *bytes, unsigned mode) {
