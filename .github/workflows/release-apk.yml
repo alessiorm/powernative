@@ -33,6 +33,13 @@ jobs:
         with:
           path: bn
 
+      # Prepare on the phone stops at once when a version header is older than its tools: no APK is built from such a tree
+      - name: Shader version headers match their tools
+        run: |
+          cd bn
+          python3 dm/gfx/tools/dmsh_chain.py --header && python3 dm/gfx/tools/vk_android_build.py --header
+          git diff --exit-code -- dm/gfx/nvn
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
