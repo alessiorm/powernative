@@ -329,6 +329,26 @@ static inline int qs_poll(qs *sc) {
     }
     return n;
 }
+// When a CPU thread's fence wait gives the parks up (vka_worker.c qs_step). The worker is stuck when it has nothing to replay, no parked wait holds, and a CPU thread waits
+// for a fence at or past the lowest one a park holds back. Before 2026-12-23 the parks were given up 2 ms (old_ns) after the worker got stuck, whatever the GPU still had
+// to do. But the thread that sets the awaited event may itself wait for that GPU work first: Ocarina of Time's frame data is written, and its event set, by a thread that
+// first waits for the GPU's last frame, so in heavy scenes (GPU work past 2 ms) the frame was replayed before its data was there: single frames with white flashes or the
+// lighting of the frame before (Alpine 2.0.720's log: 110 such releases in 2,700 frames, 48 of them in the 300 slowest; the idea from Alpine's notes, GPL, code our own).
+// The gates have counted their time from the GPU's idle since Banana build 612 (vka_dev.c gate_poll_locked); the parks now do too: given up only once the GPU has done
+// all it was given and idle_ns more have gone by. idle_ns < 0: the old rule. Returns 1 to give up now. n_kept / longest count what the old rule would have given up and
+// the parks' producer came for after all
+typedef struct { uint64_t t_stuck, t_idle, n_kept, longest; } qs_cpu_hold;
+static inline int qs_cpu_hold_step(qs_cpu_hold *h, int stuck, int gpu_idle, uint64_t now, int64_t idle_ns, uint64_t old_ns) {
+    if (!stuck) {
+        uint64_t t = h->t_stuck ? now - h->t_stuck : 0;
+        if (idle_ns >= 0 && t >= old_ns) { h->n_kept++; if (t > h->longest) h->longest = t; }
+        h->t_stuck = h->t_idle = 0; return 0;
+    }
+    if (!h->t_stuck) h->t_stuck = now;
+    if (!gpu_idle) h->t_idle = 0; else if (!h->t_idle) h->t_idle = now;
+    if (idle_ns < 0 ? now - h->t_stuck < old_ns : !h->t_idle || now - h->t_idle < (uint64_t)idle_ns) return 0;
+    h->t_stuck = h->t_idle = 0; return 1;
+}
 // Every parked submission replayed now, lowest fence first, with its waits passed: the order the replay had before waits were honoured
 static inline void qs_force_all(qs *sc, int why) {
     if (sc->force || !qs_parked(sc)) return;
