@@ -25,6 +25,7 @@
 #define RES_INVALID_MOUNT_NAME 0x2F6202u // fs module 2, description 6065
 #define RES_MOUNT_NAME_EXISTS 0x7802u // fs module 2, description 60
 #define RES_PATH_EXISTS    0x402u      // fs module 2, description 2
+#define RES_DIR_NOT_EMPTY  0x1002u     // fs module 2, description 8 (ResultDirectoryNotEmpty; Peanuts Native ddaa17800)
 #define RES_RENAME_OTHER_FS 0x2F2402u    // fs module 2, description 6034
 #define RES_TARGET_NOT_FOUND 0x7D402u   // fs module 2, description 1002
 #define RES_INVALID_SIZE 0x2F5C02u
@@ -2033,9 +2034,11 @@ HLE_FORCE("_ZN2nn2fs15DeleteDirectoryEPKc", "fsp-srv → rmdir(2) (the directory
         int e = dir_next(d) ? ENOTEMPTY : errno;
         closedir(d);
         if (!e) return RES_OK;
+        if (e == ENOTEMPTY) return RES_DIR_NOT_EMPTY;
         errno = e; return err_res("rmdir", hp);
     }
-    return rmdir(hp) ? err_res("rmdir", hp) : RES_OK;
+    if (!rmdir(hp)) return RES_OK;
+    return errno == ENOTEMPTY || errno == EEXIST ? RES_DIR_NOT_EMPTY : err_res("rmdir", hp);   // POSIX allows either for a directory with entries
 }
 static Result rename_entry(const char *from, const char *to, const char *sym) {
     // Horizon compares guest mount names even when two mounts share a host directory.
