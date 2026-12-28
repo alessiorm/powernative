@@ -805,6 +805,7 @@ DM_VK_CLEAR_SMALL	developer	Graphics			text			both
 DM_VK_COALESCE_PCT	developer	Graphics			text			both							
 DM_VK_CPU_LOG	developer	Diagnostics			text			both							
 DM_VK_CRUMBS	developer	Diagnostics			text			both							
+DM_VK_CS_AHEAD	developer	Performance			text			both							
 DM_VK_CS_ASYNC	developer	Graphics			text			both							
 DM_VK_CS_BUSY_WAIT_MS	developer	Graphics			text			both							
 DM_VK_CS_CACHE_MAX	developer	Memory			text			both							
@@ -1009,6 +1010,8 @@ DM_VK_IND_PEEK	developer	Diagnostics			text			both
 DM_VK_IND_PEEK_LINES	developer	Diagnostics			text			both							
 DM_VK_INSTANCE	advanced	Performance	Instanced draws		toggle			game		Game settings > Instanced draws					
 DM_VK_INSTANCE_FAST	developer	Diagnostics			text			both							
+DM_VK_INSTANCE_FIRST	developer	Performance			text			both							
+DM_VK_INSTANCE_VONLY	developer	Performance			text			both							
 DM_VK_KGSL_FILTER	developer	Graphics			text			both							
 DM_VK_KGSL_PERF	developer	Diagnostics			text			both							
 DM_VK_KILL_DEMOTE	developer	Graphics			text			both							
@@ -1100,6 +1103,7 @@ DM_VK_OQ_STOP	developer	Graphics			text		1 when the game profile asks for it (oc
 DM_VK_OVERLAY	developer	Graphics			text			both							
 DM_VK_PACE_LOG	developer	Diagnostics			text			both							
 DM_VK_PACE_PROF	developer	Diagnostics			text			both							
+DM_VK_PARK_CPU_MS	developer	Graphics			text			both							
 DM_VK_PARTLOG	developer	Diagnostics			text			both							
 DM_VK_PART_SERIAL	developer	Diagnostics			text			both							
 DM_VK_PASS_BAR	advanced	Performance	Render pass sync	the game is slow on a PowerVR phone; lighter levels are faster, Off can flicker	choice	Full=1;Normal=2;Lean=5;Light=3;On demand=4;Off=0	Normal on PowerVR, Full elsewhere	both	Off and Light can flicker or show wrong picture parts. Lean and On demand are new and little tested.				slow;fps;lag		live
@@ -1178,6 +1182,7 @@ DM_VK_PSO_ASYNC	advanced	Performance	Background pipelines		toggle			game		Game s
 DM_VK_PSO_DROP	developer	Diagnostics			text			both							
 DM_VK_PSO_FAIR_MS	developer	Performance			text			both							
 DM_VK_PSO_ISA	developer	Diagnostics			text			both							
+DM_VK_PSO_JOIN	developer	Performance			text			both							
 DM_VK_PSO_ORDER	developer	Performance			text			both							
 DM_VK_PSO_SLOTS	developer	Performance			text		1 with Turnip, 4 with other drivers	both							
 DM_VK_PSO_STATS	developer	Diagnostics			text			both							
@@ -1276,6 +1281,7 @@ DM_VK_TBUF_FAST	developer	Graphics			text			both
 DM_VK_TBUF_RECOPY	developer	Diagnostics			text			both							
 DM_VK_TERRAIN_FAST	developer	Diagnostics			text			both							
 DM_VK_TERRAIN_SKIP	developer	Graphics			text			both							
+DM_VK_TESS_FIX	developer	Graphics			text			both							
 DM_VK_TEST_HANG	developer	Diagnostics			text			both							
 DM_VK_TEXU_ELEM	developer	Diagnostics			text			both							
 DM_VK_TEX_MEMO	developer	Memory			text			both							

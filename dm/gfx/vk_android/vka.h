@@ -219,6 +219,7 @@ uint64_t vka_exec_frame(void);   // replay thread only, frame of the submission 
 uint64_t vka_exec_cur_fence(void);   // replay thread only, the submission being recorded
 uint64_t vka_fence_last(void);                      // the last fence reserved (its submission may still be recording on another thread)
 uint64_t vka_rec_fence(void);                       // the fence of the submission being recorded (the worker reserves fences ahead: vka_fence_last() + 1 can be a later one)
+uint64_t vka_fence_use(void); void vka_fence_inline(int recording);   // vka_fence_last, plus the submission this thread records inline (DM_VK_WORKER=0): what a resource used now must outlive
 uint64_t vka_fence_queued(void);                    // the last fence handed to the queue: the most a submission (the present's) may wait for without a wait-before-signal on its own queue
 // The replay (vka_exec.c), entered by the replay worker (vka_worker.c) or inline by the mtl_* calls of the submitting thread
 void vka_rp_sub_begin(void);
@@ -245,6 +246,7 @@ uint64_t vka_done(void);
 void vka_fence_cpu(uint64_t fence, void *ops, int n, void (*run)(void *ops, int n));   // no GPU behind it (no device, a failed submit): the effects run now and fence is done
 int vka_wait_done(uint64_t fence, uint64_t timeout_ns);
 uint64_t vka_rp_fence(void);                        // vka_exec.c: the fence of the submission being recorded (the recording thread)
+extern _Atomic uint64_t vka_recording_fence;   // the submission the replay records now, 0 none (vka_dev.c wait_done)
 int vka_wait_sync(uint64_t fence, uint64_t timeout_ns);   // vka_dev.c: the game's nvnSyncWait (mtl_wait): a gate at its fence is not opened for it
 int vka_worker_cpu_wait(uint64_t fence, int own);    // vka_worker.c: a CPU thread is about to block on fence (parked queues and gates that hold it back go on once the worker is stuck)
 void vka_worker_cpu_wait_end(int was);      // ... and is no longer blocked (was: what vka_worker_cpu_wait returned)
@@ -766,6 +768,7 @@ typedef struct {
     vka_rt_state rt;
     const prog_t *bst[VKA_NSTAGE], *cprog;   // the program bound per graphics stage (NVN stage bits; [5] unused, [6] / [7] NVN2's task and mesh bits), the compute program
     blend_st blend[8]; color_st color; chmask_st chmask; ms_st ms; poly_st poly; ds_st ds;
+    uint32_t samples_off;   // the samples SetSampleMask leaves out (kept apart from BindMultisampleState)
     va_st attr[32]; int nattr; vs_st stream[16]; int nstream; NVNbufferRange vbuf[16];
     uint32_t st_vmask[2], st_wmask[2], st_ref[2];
     p_poly_offset po; float vp[16][4]; float dr[2]; int has_vp, depth_clamp; uint8_t vp_sw[16][4];

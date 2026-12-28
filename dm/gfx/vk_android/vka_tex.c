@@ -310,7 +310,7 @@ void vka_tex_rec_begin_draw(int active, uint64_t frame, uint64_t fence) { g_rec_
 static inline void tex_epoch_bump(void) { atomic_fetch_add_explicit(&g_tex_epoch, 1, memory_order_release); }
 static _Thread_local uint64_t g_tex_fence;   // fence of the submission resolving descriptor views
 static void touch_fence_locked(vka_img *im) {
-    uint64_t fence = vka_fence_last();
+    uint64_t fence = vka_fence_use();
     if (fence < g_tex_fence) fence = g_tex_fence;
     if (im->last_fence < fence) im->last_fence = fence;
 }
@@ -802,7 +802,7 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
     }
     im->serial = t->serial; im->mem = t->mem; im->d = *d; im->L = t->L; im->f = *f; im->refs = 1;
     im->last_frame = vka_frame();
-    im->last_fence = vka_fence_last();
+    im->last_fence = vka_fence_use();
     int is3d = d->target == NVN_TEXTURE_TARGET_3D, is1d = d->target == NVN_TEXTURE_TARGET_1D || d->target == NVN_TEXTURE_TARGET_1D_ARRAY;
     im->w = d->width ? d->width : 1; im->h = is1d ? 1 : d->height ? d->height : 1; im->depth = is3d ? (d->depth ? d->depth : 1) : 1;
     uint32_t vstride = 0;
@@ -2981,7 +2981,7 @@ vka_img *vka_tex_acquire_live(const vka_img *p, uint64_t serial) {
     vka_img *im = NULL; pthread_mutex_lock(&g_tmu);
     for (int i = 0; p && i < g_nlive; i++) if (g_live[i] == p) { if (p->serial == serial) im = g_live[i]; break; }
     if (!im) { smap_ent *e = map_get(serial); im = e ? e->im : NULL; }
-    if (im) { im->refs++; im->holds++; im->last_frame = vka_frame(); im->last_fence = vka_fence_last(); }
+    if (im) { im->refs++; im->holds++; im->last_frame = vka_frame(); touch_fence_locked(im); }
     pthread_mutex_unlock(&g_tmu); return im;
 }
 vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) { return tex_get(t, cb, 0); }
@@ -3591,7 +3591,7 @@ int vka_tex_writeback(VkCommandBuffer cb) {
                 }
             if (!any) { vka_barrier(cb); any = 1; }
             vk.vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, b, n, c);
-            im->wb_fence = vka_fence_last();
+            im->wb_fence = vka_fence_use();
             static _Atomic int nt; if (atomic_fetch_add(&nt, 1) < 4) VLOG("block-linear texture serial %llu %ux%u format %#x: the GPU's content copied back into its storage (%u pieces)", (unsigned long long)im->serial, im->w, im->h, im->d.format, n);
             unref_locked(im);
             continue;
@@ -3604,7 +3604,7 @@ int vka_tex_writeback(VkCommandBuffer cb) {
         uint64_t wb_bytes = (uint64_t)row * (h - 1) + (uint64_t)im->w * bpb;
         { uint64_t vka_sub_n(void); nvn_dirty_wb_gpuwrite(im->mem, (size_t)wb_bytes, vka_sub_n(), 0xC0B4000000000000ull | im->serial); }   // DM_NVN_WB=2/3: a copy-back (tag C0B4, its serial)
         vka_sync_diag_wb(wb_bytes);
-        im->wb_fence = vka_fence_last();   // (the submission this copy is recorded in, as vka_img_written's last_fence: vka_wbfollow.h)
+        im->wb_fence = vka_fence_use();   // (the submission this copy is recorded in, as vka_img_written's last_fence: vka_wbfollow.h)
         { static int wbl_last = -1, wbl_n = 0; int wbl = VKA_ENV("DM_VK_WB_LOG", 0);
           if (wbl != wbl_last) { wbl_last = wbl; wbl_n = 0; }
           if (wbl > 0 && wbl_n < 32) { wbl_n++;
@@ -4606,7 +4606,7 @@ static VkImageView view_rec(int id, VkCommandBuffer cb, uint8_t dim, int storage
     vka_img *im = NULL; int cls = 0; VkImageView v = id_view(id, cb, dim, 0, &im, VK_FORMAT_UNDEFINED, &cls, nearest);
     if (im) {
         vka_dc_note_read(im, im->aspect);   // (the memo's hit notes it too: a miss was not seen by the DM_VK_STORE_DC tracker)
-        uint64_t f = g_rec_active ? g_rec_frame : vka_frame(), fn = g_rec_active ? g_rec_fence : vka_fence_last();
+        uint64_t f = g_rec_active ? g_rec_frame : vka_frame(), fn = g_rec_active ? g_rec_fence : vka_fence_use();
         if (im->last_frame != f) im->last_frame = f;
         if (im->last_fence < fn) im->last_fence = fn;   // (only raised: the fence holds the image for the submissions using it)
     }
@@ -4640,9 +4640,9 @@ int vka_tex_id_peek_rec(int id, uint8_t dim, VkImageView *vo, int *clso, int *in
     if (!ip) {
         m->im->sampled_read = 1; if (m->im->par) m->im->par->sampled_read = 1;
         vka_dc_note_read(m->im, m->im->aspect);
-        uint64_t f = g_rec_active ? g_rec_frame : vka_frame(), fn = g_rec_active ? g_rec_fence : vka_fence_last();
+        uint64_t f = g_rec_active ? g_rec_frame : vka_frame(), fn = g_rec_active ? g_rec_fence : vka_fence_use();
         if (m->im->last_frame != f) m->im->last_frame = f;
-        if (m->im->last_fence != fn) m->im->last_fence = fn;
+        if (m->im->last_fence < fn) m->im->last_fence = fn;   // (only raised, as above)
         *vo = m->v;
     } else {
         *vo = VK_NULL_HANDLE;

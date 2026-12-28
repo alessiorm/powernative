@@ -123,7 +123,7 @@ int vka_rp_resume(const qs_cont *c, uint64_t fence, qs_cont *out);
 static qs g_qs;
 static int g_qs_on = -1;   // DM_VK_EVENT_WAIT (default: the profile's event_wait, on unless it says off; read when the worker starts)
 static _Thread_local int t_worker;
-static _Atomic uint64_t g_park_min = UINT64_MAX, g_cpu_want; static _Atomic int g_cpu_nwait; static uint64_t g_stuck_t;   // what a park holds back; the highest fence CPU threads block on, how many; since when the worker is stuck
+static _Atomic uint64_t g_park_min = UINT64_MAX, g_cpu_want; static _Atomic int g_cpu_nwait; static qs_cpu_hold g_hold;   // what a park holds back; the highest fence CPU threads block on, how many; since when the worker is stuck
 static int g_kick;   // (under g_mu) an event word written on the CPU
 static uint64_t qs_done_cb(void *c) { (void)c; return vka_done(); }
 static uint64_t qs_now_cb(void *c) { (void)c; return vka_pso_active_ns(); }
@@ -246,6 +246,7 @@ static int qs_run_cb(void *c, qs_sub *s) {
     vka_rp_queue_activate(s->serial); vka_rp_set_queue_origin(s->origin_ll);
     vka_gp_sub_frame(s->frame); vka_exec_sub_frame(s->frame); vka_rp_sub_cont(s->resumed || s->hi > 0); vka_rp_sub_begin();
     int parked = 0;
+    atomic_store(&vka_recording_fence, s->fence);
     while (s->hi < s->nh) {
         int r = s->resumed ? vka_rp_resume(&s->cont, s->fence, &s->cont) : vka_rp_exec_pk(s->h[s->hi], s->fence, &s->cont);
         if (r) { s->resumed = 1; parked = 1; break; }
@@ -253,6 +254,7 @@ static int qs_run_cb(void *c, qs_sub *s) {
     }
     uint64_t sig = qs_commit(&g_qs, s->fence, !parked);
     vka_rp_sub_commit_sig(s->fence, sig);
+    atomic_store(&vka_recording_fence, 0);
     vka_qtrace(QT_COMMIT, s->serial, s->fence, sig, !parked, (uint32_t)vka_done(), (uint32_t)vka_fence_queued(), 0, NULL);
     qs_publish();
     rec_publish(g_qs.lo);
@@ -304,10 +306,13 @@ void vka_event_replayed(volatile uint32_t *w, uint32_t mode, uint32_t v) {
     vka_qtrace(QT_SIGNAL, g_qs.cur->serial, g_qs.cur->fence, 0, mode, v, qs_ev_value(&g_qs, w), 0, w);
 }
 // A CPU thread blocks on fence (vka_wait_done) until vka_worker_cpu_wait_end. A park that holds that fence back is released only once the worker is stuck: nothing left
-// to replay, no parked wait that holds, for QS_STUCK_NS; then the producer is not coming while that thread waits (the GPU would not leave it waiting for work the game has
-// not submitted yet). Released at once, as before 2026-11-10, it ran consumers before producers the worker was about to replay: Ocarina of Time's queues 1 and 5 hand
+// to replay, no parked wait that holds, and the GPU has run out of work for DM_VK_PARK_CPU_MS (below); then the producer is not coming while that thread waits (the GPU
+// would not leave it waiting for work the game has not submitted yet). Released at once, as before 2026-11-10, it ran consumers before producers the worker was about to replay: Ocarina of Time's queues 1 and 5 hand
 // each other events within a frame while its game thread already waits for queue 1's fence, and those frames lost their lighting (issue #98)
 enum { QS_STUCK_NS = 2000000 };
+// DM_VK_PARK_CPU_MS=<ms> (live, default 2): the time runs from the GPU's idle (vka_qsched.h qs_cpu_hold_step), since the thread that sets the awaited event may itself wait
+// for the GPU's work first (Ocarina of Time writes a frame's lighting after it); -1: QS_STUCK_NS from the worker getting stuck, whatever the GPU does. After Swap2 8b931d2
+static int64_t park_cpu_ns(void) { double ms = VKA_ENVF("DM_VK_PARK_CPU_MS", 2); return ms < 0 ? -1 : (int64_t)(ms * 1e6); }
 uint64_t vka_worker_cpu_blocked(void) { return atomic_load(&g_cpu_nwait) > 0 ? atomic_load(&g_cpu_want) : 0; }   // the fence CPU threads block on (0: none)
 // The same for the gates (vka_dev.c gate_poll_locked): a game's own sync wait (vka_wait_sync, own) counts one fence back, so the gate on the submission it waits for stays shut
 static _Atomic uint64_t g_cpu_want_gate;
@@ -328,13 +333,11 @@ void vka_worker_cpu_wait_end(int was) {
     if (atomic_fetch_sub(&g_cpu_nwait, 1) == 1) { atomic_store(&g_cpu_want, 0); atomic_store(&g_cpu_want_gate, 0); }   // (the last waiter: what it waited for is no longer waited for)
 }
 static void qs_step(int have) {   // the parked queues whose waits hold now; with nothing to replay, a CPU wait's release once stuck
-    if (!qs_parked(&g_qs)) { g_stuck_t = 0; return; }
-    int moved = qs_poll(&g_qs);
-    uint64_t want = vka_worker_cpu_blocked();
-    if (moved || have || !qs_parked(&g_qs) || !want || want < qs_park_min(&g_qs)) g_stuck_t = 0;
-    else if (!g_stuck_t) g_stuck_t = vka_pso_active_ns();
-    else if (vka_pso_active_ns() - g_stuck_t >= QS_STUCK_NS) { qs_force_all(&g_qs, QS_WHY_CPU_WAIT); g_stuck_t = 0; }
-    qs_publish();
+    int parked = qs_parked(&g_qs), moved = parked ? qs_poll(&g_qs) : 0;
+    uint64_t want = parked ? vka_worker_cpu_blocked() : 0;
+    int stuck = parked && !moved && !have && qs_parked(&g_qs) && want && want >= qs_park_min(&g_qs);
+    if (qs_cpu_hold_step(&g_hold, stuck, stuck && vka_done() >= vka_fence_queued(), vka_pso_active_ns(), park_cpu_ns(), QS_STUCK_NS)) qs_force_all(&g_qs, QS_WHY_CPU_WAIT);
+    if (parked) qs_publish();
 }
 static void qs_stats(uint64_t ticket) {
     static uint64_t p0, w0, r0, f0[QS_NWHY], g0, gw0, gc0, gt0, gn0, pq0, po0, pm0;
@@ -356,6 +359,10 @@ static void qs_stats(uint64_t ticket) {
                                    (unsigned long long)ticket, (unsigned long long)(g_qs.n_gate - g0), (gw - gw0 + gc - gc0 + gt - gt0) ? (gn - gn0) / 1e6 / (double)(gw - gw0 + gc - gc0 + gt - gt0) : 0.0,
                                    (unsigned long long)(gw - gw0), (unsigned long long)(gc - gc0), (unsigned long long)(gt - gt0));
     }
+    static uint64_t k0;
+    if (g_hold.n_kept - k0) VLOG("GPU waits a CPU wait would have given up after 2 ms up to present %llu: %llu kept until their producer (the GPU was still busy), the longest %.1f ms (DM_VK_PARK_CPU_MS)",
+                                 (unsigned long long)ticket, (unsigned long long)(g_hold.n_kept - k0), g_hold.longest / 1e6);
+    k0 = g_hold.n_kept; g_hold.longest = 0;
     g0 = g_qs.n_gate; gw0 = gw; gc0 = gc; gt0 = gt; gn0 = gn;
     p0 = g_qs.n_park; w0 = g_qs.n_whole; r0 = g_qs.n_release; memcpy(f0, g_qs.n_force, sizeof f0);
     pq0 = g_qs.n_pass_queued; po0 = g_qs.n_pass_old; pm0 = g_qs.n_pass_mem;
@@ -394,6 +401,7 @@ static void *worker_main(void *arg) {
             static uint64_t g_sub_merged, g_sub_merged0;
             vka_rp_queue_activate(j.serial); vka_rp_set_queue_origin(j.origin_ll);
             vka_gp_sub_frame(j.frame); vka_exec_sub_frame(j.frame); vka_rp_sub_begin();
+            atomic_store(&vka_recording_fence, j.fence);
             for (int i = 0; i < j.nh; i++) vka_rp_exec(j.h[i], j.fence);
             uint64_t last_fence = j.fence; void *mblk[32]; int nmblk = 0;   // merged jobs' record blocks: kept until the commit
             if (VKA_ENV("DM_VK_SUB_MERGE", 0)) {
@@ -423,7 +431,7 @@ static void *worker_main(void *arg) {
                     g_sub_merged0 = g_sub_merged;
                 }
             }
-            vka_rp_sub_commit(last_fence);
+            vka_rp_sub_commit(last_fence); atomic_store(&vka_recording_fence, 0);
             rec_publish(last_fence);
             free(j.h); free(j.ws); nvn_rec_blk_free(j.blk);
             for (int i = 0; i < nmblk; i++) nvn_rec_blk_free(mblk[i]);
@@ -553,7 +561,7 @@ void mtl_set_queue_origin_lower_left(int on) { if (up()) g_pend_origin = on != 0
 void mtl_queue_forget(uint64_t serial) { if (up()) { job_t j = {J_FORGET}; j.serial = serial; push(&j); } else { uint64_t f = vka_fp_host(NULL); vka_rp_queue_forget(serial); vka_fp_back(f); } }
 void mtl_prog_forget(const prog_t *p) { if (up()) { job_t j = {J_PROG_FORGET}; j.serial = (uint64_t)(uintptr_t)p; push(&j); } else { uint64_t f = vka_fp_host(NULL); vka_rp_prog_forget(p); vka_fp_back(f); } }
 void mtl_sub_begin(void) {
-    if (!up()) { uint64_t f = vka_fp_host(NULL); vka_rp_sub_begin(); vka_fp_back(f); return; }
+    if (!up()) { uint64_t f = vka_fp_host(NULL); vka_fence_inline(1); vka_rp_sub_begin(); vka_fp_back(f); return; }
     g_in_sub = 1; g_cur.nh = 0;
 }
 void mtl_exec(const uint8_t *handle) {
@@ -566,7 +574,7 @@ void mtl_exec(const uint8_t *handle) {
 // (with its handles: here, or with its qs_sub). Replayed inline, the submission is done when mtl_sub_commit returns and the caller frees it
 int mtl_sub_keep(void *block, const nvn_cmdindex *index) { if (!g_in_sub) return 0; g_cur_blk = block; g_cur_index = index; return 1; }
 uint64_t mtl_sub_commit(void) {
-    if (!g_in_sub) { uint64_t f = vka_fp_host(NULL), r = vka_rp_sub_commit(0); vka_fp_back(f); return r; }
+    if (!g_in_sub) { vka_fence_inline(0); uint64_t f = vka_fp_host(NULL), r = vka_rp_sub_commit(0); vka_fp_back(f); return r; }
     g_in_sub = 0;
     job_t j = {J_SUB}; j.serial = g_pend_serial; j.origin_ll = g_pend_origin; j.nh = g_cur.nh; j.blk = g_cur_blk; g_cur_blk = NULL;
     j.h = malloc((size_t)(j.nh ? j.nh : 1) * sizeof *j.h); if (j.nh) memcpy(j.h, g_cur.h, (size_t)j.nh * sizeof *j.h);

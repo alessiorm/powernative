@@ -375,6 +375,27 @@ static void test_stale_producer(void) {
 // goes on and the stand-in GPU waits. A word a replayed signal released is not learned; a banned word parks again
 static int g_ngates, g_gate_ok = 1; static uint32_t g_gate_at[16];
 static int t_gate(void *c, qs_sub *s, volatile uint32_t *w, uint32_t mode, uint32_t value) { (void)c; (void)s; (void)w; (void)mode; (void)value; if (!g_gate_ok) return 0; g_gate_at[g_ngates++] = (uint32_t)g_norder; return 1; }
+// A CPU wait gives the parks up only once the GPU is idle and idle_ns more have gone by (vka_qsched.h qs_cpu_hold_step); -1 keeps the old 2 ms from getting stuck
+static void test_cpu_hold(void) {
+    const uint64_t MS = 1000000, OLD = 2 * MS;
+    qs_cpu_hold h = {0};
+    int r = 0;
+    for (uint64_t t = 1; t <= 30; t++) r |= qs_cpu_hold_step(&h, 1, 0, t * MS, 2 * MS, OLD);   // stuck 30 ms with the GPU still busy: kept
+    CHECK(!r, "not given up while the GPU still works for the producer");
+    CHECK(!qs_cpu_hold_step(&h, 1, 1, 31 * MS, 2 * MS, OLD) && !qs_cpu_hold_step(&h, 1, 1, 32 * MS, 2 * MS, OLD), "the time runs from the GPU's idle");
+    CHECK(qs_cpu_hold_step(&h, 1, 1, 33 * MS, 2 * MS, OLD), "given up 2 ms after the GPU went idle");
+    CHECK(!h.t_stuck && !h.t_idle && !h.n_kept, "a release starts over and keeps nothing");
+    for (uint64_t t = 40; t <= 48; t++) CHECK(!qs_cpu_hold_step(&h, 1, t >= 47, t * MS, 2 * MS, OLD), "busy GPU at %llu ms", (unsigned long long)t);
+    CHECK(!qs_cpu_hold_step(&h, 0, 0, 49 * MS, 2 * MS, OLD), "the producer came");
+    CHECK(h.n_kept == 1 && h.longest == 9 * MS, "kept past the old limit, counted (%llu, %.1f ms)", (unsigned long long)h.n_kept, h.longest / 1e6);
+    CHECK(!qs_cpu_hold_step(&h, 1, 1, 50 * MS, 2 * MS, OLD) && !qs_cpu_hold_step(&h, 0, 1, 51 * MS, 2 * MS, OLD) && h.n_kept == 1, "a short stall is not counted");
+    CHECK(!qs_cpu_hold_step(&h, 1, 1, 60 * MS, 2 * MS, OLD) && !qs_cpu_hold_step(&h, 1, 0, 61 * MS, 2 * MS, OLD) && !qs_cpu_hold_step(&h, 1, 1, 62 * MS, 2 * MS, OLD)
+          && !qs_cpu_hold_step(&h, 1, 1, 63 * MS, 2 * MS, OLD) && qs_cpu_hold_step(&h, 1, 1, 64 * MS, 2 * MS, OLD), "new GPU work restarts the idle time");
+    CHECK(!qs_cpu_hold_step(&h, 1, 0, 70 * MS, 0, OLD) && qs_cpu_hold_step(&h, 1, 1, 71 * MS, 0, OLD), "0 ms: given up as soon as the GPU is idle");
+    qs_cpu_hold o = {0};
+    CHECK(!qs_cpu_hold_step(&o, 1, 0, 1 * MS, -1, OLD) && !qs_cpu_hold_step(&o, 1, 0, 2 * MS, -1, OLD) && qs_cpu_hold_step(&o, 1, 0, 3 * MS, -1, OLD), "-1: the old rule, 2 ms from getting stuck");
+    CHECK(!qs_cpu_hold_step(&o, 1, 0, 10 * MS, -1, OLD) && !qs_cpu_hold_step(&o, 0, 0, 20 * MS, -1, OLD) && !o.n_kept, "the old rule counts nothing kept");
+}
 static void test_gate(void) {
     reset(); g_fence = 0; sc.gate = t_gate; g_ngates = 0; g_gate_ok = 1;
     volatile uint32_t cpu = 0, sh = 0;
@@ -469,8 +490,8 @@ static void test_pass_sources(void) {
 }
 int main(void) {
     test_producer_completion(); test_stale_producer();
-    test_many_words(); test_pred(); test_wait_event(); test_whole(); test_queued_values(); test_backlog(); test_nested(); test_wait_sync(); test_valves(); test_pingpong(); test_gate(); test_pass_sources();
+    test_many_words(); test_pred(); test_wait_event(); test_whole(); test_queued_values(); test_backlog(); test_nested(); test_wait_sync(); test_valves(); test_pingpong(); test_gate(); test_pass_sources(); test_cpu_hold();
     if (g_fail) { printf("t_android_qsched: %d FAILED\n", g_fail); return 1; }
-    printf("PASS: GPU waits across NVN queues (vka_qsched.h): parks, producers, predicates, syncs, signals, valves, gates\n");
+    printf("PASS: GPU waits across NVN queues (vka_qsched.h): parks, producers, predicates, syncs, signals, valves, gates, CPU-wait releases\n");
     return 0;
 }

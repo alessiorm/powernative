@@ -860,6 +860,11 @@ uint64_t vka_done_at(uint64_t fence) {
 static _Atomic uint64_t g_cw_ret_t;   // the last blocking fence wait's return (vka_wait_done), host clock
 uint64_t vka_fence_last(void) { return __atomic_load_n(&g_fence, __ATOMIC_RELAXED); }
 uint64_t vka_fence_next(void) { pthread_mutex_lock(&g_fmu); uint64_t f = g_fence + 1; __atomic_store_n(&g_fence, f, __ATOMIC_RELAXED); pthread_mutex_unlock(&g_fmu); return f; }
+// Inline replay (DM_VK_WORKER=0) reserves its fence at the commit, so a texture looked up while it records saw the submission before, which may be done already, and could be
+// destroyed under it. Only the recording thread's own uses take the coming fence (Asterwake 2.0.0)
+static _Thread_local int t_inline;
+void vka_fence_inline(int recording) { t_inline = recording; }
+uint64_t vka_fence_use(void) { return vka_fence_last() + (uint64_t)t_inline; }
 void vka_fence_post(uint64_t fence, void *ops, int n, void (*run)(void *, int)) {
     pthread_mutex_lock(&g_fmu);
     while (g_post[fence % POST_RING].fence && g_post[fence % POST_RING].fence != fence) pthread_cond_wait(&g_fcv, &g_fmu);   // that slot's earlier fence has not completed yet
@@ -889,16 +894,33 @@ uint64_t vka_done(void) { return __atomic_load_n(&g_done, __ATOMIC_ACQUIRE); }
 // own: the game's nvnSyncWait (vka_wait_sync). For the gates it counts as a CPU wait for the work before its fence only: when the submission it waits for is gated, the
 // console's thread waits for the event too, so that gate is not opened for it (Ocarina of Time's main thread opened its frame's gate before the data was written: blinking
 // vegetation and white flashes in Zora's Domain; Asterwake ed4d0a3a, 2026-12-06). DM_VK_GATE_SYNC_OPENS=1 (live): it opens them, as before
+// The limit of a game's own wait counts from when the GPU has the work. On the console that is the submit; here the replay records the submission first and may compile a
+// program there for longer than the limit: the game then went on and wrote over what the submission still being recorded reads (Kirby Air Riders, 3 s; Asterwake 2.0.0).
+// While the replay records the submission waited for, or one before it, the limit starts again. Limits under a quarter second are polls and stay as they are
+_Atomic uint64_t vka_recording_fence;   // the submission the replay records now, 0 none (vka_worker.c)
+#define LATE_MIN_NS 250000000ull
+#define LATE_STEP_NS 100000000ull
+#define LATE_MAX_NS 60000000000ull   // one submission recorded for longer than this stands still: the game gets its own answer
 static int wait_done(uint64_t fence, uint64_t timeout_ns, int own) {
     if (vka_done() >= fence) return 1;
     if (!timeout_ns) return 0;
     int cw = vka_worker_cpu_wait(fence, own && !VKA_ENV("DM_VK_GATE_SYNC_OPENS", 0));   // a queue the replay parked at a GPU wait (vka_qsched.h), or a gate, holding this fence back goes on once the worker is stuck
-    struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
-    uint64_t ns = (uint64_t)dl.tv_nsec + (timeout_ns > 3600000000000ull ? 3600000000000ull : timeout_ns);
-    dl.tv_sec += (time_t)(ns / 1000000000ull); dl.tv_nsec = (long)(ns % 1000000000ull);
+    const uint64_t limit = timeout_ns > 3600000000000ull ? 3600000000000ull : timeout_ns; const int late = own && limit >= LATE_MIN_NS;
+    uint64_t left = limit, more = 0, at = 0, still = 0;   // at: the submission being recorded, still: how long it has been that one
     pthread_mutex_lock(&g_fmu);
-    while (g_done < fence) if (pthread_cond_timedwait(&g_fcv, &g_fmu, &dl)) break;
+    while (g_done < fence && left) {
+        uint64_t step = late && left > LATE_STEP_NS ? LATE_STEP_NS : left;
+        struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
+        uint64_t ns = (uint64_t)dl.tv_nsec + step;
+        dl.tv_sec += (time_t)(ns / 1000000000ull); dl.tv_nsec = (long)(ns % 1000000000ull);
+        while (g_done < fence) if (pthread_cond_timedwait(&g_fcv, &g_fmu, &dl)) break;
+        left -= step;
+        uint64_t rec = late ? atomic_load(&vka_recording_fence) : 0;
+        if (rec != at) { at = rec; still = 0; }
+        if (g_done < fence && rec && rec <= fence && still < LATE_MAX_NS && fence > vka_fence_queued() && !vka_hung()) { more += limit - left; still += limit - left; left = limit; }
+    }
     int ok = g_done >= fence; pthread_mutex_unlock(&g_fmu);
+    if (more >= limit) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("the game's wait for fence %llu had %.1f s more than its %.1f s: the replay was still recording the work", (unsigned long long)fence, more / 1e9, limit / 1e9); }
     if (ok) atomic_store_explicit(&g_cw_ret_t, now_ns(), memory_order_relaxed);   // (DM_VK_GATE_LOG)
     vka_worker_cpu_wait_end(cw);
     return ok;

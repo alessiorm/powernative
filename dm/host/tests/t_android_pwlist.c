@@ -38,6 +38,10 @@ static void test_records(void) {
     k.early_bounds = 2;
     CHECK(!vka_pw_rec_ok(&g, (const uint8_t *)&k), "invalid early bounds flag");
     k.early_bounds = 0;
+    k.samples = 4; k.samples_off = 0; late = vka_pw_hash(&g, &k); k.samples_off = 5;
+    CHECK(vka_pw_rec_ok(&g, (const uint8_t *)&k) && late != vka_pw_hash(&g, &k), "a sample mask has a distinct key");
+    k.samples_off = 16; CHECK(!vka_pw_rec_ok(&g, (const uint8_t *)&k), "a sample left out past the count");
+    k = key_tri();
     CHECK(vka_pw_rec_ok(&c, (const uint8_t *)&k), "compute record");
     CHECK(vka_pw_rec_ok(&m, (const uint8_t *)&k) && vka_pw_rec_ok(&mt, (const uint8_t *)&k), "mesh records");
     pwrec bad = m; bad.key[1] = 0; CHECK(!vka_pw_rec_ok(&bad, (const uint8_t *)&k), "a mesh record needs its fragment shader");
