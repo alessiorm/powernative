@@ -248,7 +248,7 @@ void mtl_set_frame(uint64_t f) {
     if (atomic_load_explicit(&vka_abc_live, memory_order_relaxed)) vka_tex_abc_frame();   // DM_VK_ASYNC_BC: swap only here
     sdiag_tick(f);
     { if (atomic_load_explicit(&vka_synclog_n, memory_order_relaxed) > 0) VLOG("sync frame %llu begins at %.2f ms", (unsigned long long)f, (now_ns() % 1000000000000ull) / 1e6); }
-    skipwarn_frame(f);
+    skipwarn_frame(f); vka_tbuf_frame(f);
     { static int last; int v = VKA_ENV("DM_VK_QS_TRACE_DUMP", 0); if (v && v != last) vka_qtrace_dump(0); last = v; }   // diagnostic: the GPU-wait trace now, once per new value
     static uint64_t f0, d0, rp0, b0, sb0, ub0, s0, r0, o0, pc0, ch0;
     int on = VKA_ENV("DM_VK_STATS", 1) != 0;

@@ -1274,6 +1274,8 @@ DM_VK_TBDR_PC	developer	Graphics			text			both
 DM_VK_TBUF	developer	Graphics			text			both							
 DM_VK_TBUF_ALIGN	developer	Diagnostics			text			both							
 DM_VK_TBUF_FAST	developer	Graphics			text			both							
+DM_VK_TBUF_IMAGES	developer	Graphics			text			both							
+DM_VK_TBUF_IMAGES_MB	developer	Graphics			text			both							
 DM_VK_TBUF_RECOPY	developer	Diagnostics			text			both							
 DM_VK_TERRAIN_FAST	developer	Diagnostics			text			both							
 DM_VK_TERRAIN_SKIP	developer	Graphics			text			both							
