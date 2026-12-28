@@ -42,7 +42,7 @@ static inline int vkpr_pair_cmp(const void *a, const void *b) { return memcmp(a,
 static inline int vkpr_base(const pwrec *r, const vka_gkey *k, int gl_depth) {
     if (r->kind != VKA_PW_GFX || r->inst[0] || r->inst[1] || !r->key[1] ||
         r->key[2] || r->key[3] || r->key[4] || k->vin_u || k->vin_s ||
-        k->fs_variant || k->early_bounds || k->alpha_func || k->gl_depth != gl_depth ||
+        k->fs_variant || k->early_bounds || k->samples_off || k->alpha_func || k->gl_depth != gl_depth ||
         k->depth_clamp || k->poly_mode || k->patch_cp) return 0;
     for (int i = 0; i < 5; i++) if (k->tex_u[i] || k->tex_s[i]) return 0;
     return 1;
