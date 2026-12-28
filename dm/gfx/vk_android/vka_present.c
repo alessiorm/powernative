@@ -1538,6 +1538,7 @@ double mtl_presented_time(uint64_t n) { return g_pres[n % PRING].n == n ? g_pres
 void mtl_present_progress(uint64_t *queued, uint64_t *done) { pthread_mutex_lock(&g_pmu); if (queued) *queued = g_pq_in; if (done) *done = g_pq_done; pthread_mutex_unlock(&g_pmu); }
 int mtl_has_window(void) { return g_surf != VK_NULL_HANDLE; }
 int mtl_display_hz(void) { return !g_surf ? 0 : g_refresh_ns ? (int)(1e9 / g_refresh_ns + 0.5) : 60; }
+void mtl_link_mode_set(int mode) { (void)mode; }   // the Mac's display link (nvn_mtl.m); here the window's rate paces the presents
 uint64_t vka_refresh_ns(void) { return g_refresh_ns; }   // the panel's refresh period (display timing; 0 = not known). Present thread
 int mtl_fps_target(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_FPS"); v = e && (atoi(e) == 30 || atoi(e) == 60) ? atoi(e) : 60; } return v; }
 uint64_t mtl_drawable_ns_take(void) { uint64_t v = g_drawable_ns; g_drawable_ns = 0; return v; }
