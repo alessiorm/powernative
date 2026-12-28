@@ -99,7 +99,7 @@ class Base(unittest.TestCase):
         self.root = Path(self.tmp.name)
 
     def write(self, lines, name=f'{TID}-20261109-101010.log'):
-        p = self.root / name; p.write_text('\n'.join(lines) + '\n'); return p
+        p = self.root / name; p.write_text('\n'.join(lines) + '\n', encoding='utf-8'); return p
 
     def run_main(self, *args):
         out = io.StringIO()
@@ -112,6 +112,13 @@ class Base(unittest.TestCase):
 
 
 class Verdicts(Base):
+    def test_sampled_gpu_timings(self):
+        samples = ['[dm] [vk] gpu prof: frame 300: 12 timestamps, 4.25 ms GPU',
+                   '[dm] [vk] gpu prof: frame 600: 21 timestamps, 8.50 ms GPU']
+        report = L.render(self.digest(start() + samples + frames(), tail=0))
+        self.assertIn('GPU timing', report)
+        self.assertIn('8.50 ms GPU', report)
+
     def test_max_map_count_in_header(self):
         d = self.digest(start() + frames(1))
         self.assertEqual(d['header']['max_map_count'], '65530 (read from /proc/sys/vm/max_map_count)')
@@ -332,7 +339,7 @@ class Inputs(Base):
 
     def test_user_script(self):
         p = self.write(start() + frames(1) + CRASH)
-        r = subprocess.run([sys.executable, str(REPO / 'scripts/log_digest.py'), str(p)], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(REPO / 'scripts/log_digest.py'), str(p)], capture_output=True, text=True, encoding='utf-8')
         self.assertEqual(r.returncode, 0, r.stderr); self.assertIn('-- verdict', r.stdout)
 
 

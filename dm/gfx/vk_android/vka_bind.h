@@ -11,6 +11,7 @@
 // A CBUF record with this reg reads the task stage's uniform slot 0 (bank c3) whatever stage it walks for: DM_VK_MODELL_CULL (vka_turf.h), a Model mesh shader drawn as a
 // vertex shader reads the culling constants of its task a5288d0a, which the mesh stage need not have bound
 #define VKA_REG_TASK_C3 16
+#define VKA_IMAGE_UNIFORM_INDEX 0x80  // host-only IMG_UBO mirror of a shader's clamped uniform image index
 #define VKA_NSTAGE 8                                         // NVN stages: 0 vertex, 1 fragment, 2 geometry, 3 tess control, 4 tess evaluation, 5 compute, 6 task, 7 mesh (NVN2)
 
 typedef struct { uint64_t addr, size; } vka_range;

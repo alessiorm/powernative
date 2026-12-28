@@ -17,11 +17,17 @@
 #include <stddef.h>
 #include "vka.h"
 #include "vka_dlss_fsr.h"
+#include "vka_updepth.h"
 #include "gsr2/vka_gsr2_spv.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
+static const uint32_t vka_gsr2_convert[] =
+#include "gsr2_convert_words.h"
+;
+
+enum { DLSS_F_MV_LOWRES = 1 << 1 };
 enum { P_PREP, P_EASU, P_RCAS, P_GCONV, P_GACT, P_GUP, P_COPY, NPIPE };
 typedef struct { VkImage img; VkDeviceMemory mem; VkImageView view; uint32_t w, h; } wimg;
 // GSR2's tunes: motion -> current weight, motion -> box shrink, history weight scale, 3-pass box tolerance, the motion ramp (lo, hi; hi <= lo = off), history
@@ -44,7 +50,7 @@ static float ovr(float v, float o) { return isnan(o) ? v : o; }
 static struct {
     int state; VkDescriptorSetLayout dsl; VkPipelineLayout lay; VkPipeline p[NPIPE]; VkSampler ns, ls; int blit_ok; VkFormat blit_fmt;
     wimg t, e, r, ycc, mda[2], mdc, luma[2], h[2];   // FSR 1: t (render size); both: e (scene colour), r (RCAS); GSR2: ycc, mda, mdc, luma (render size), h (history)
-    int m, hc, lmode; uint64_t n; float lsig[20];
+    int m, hc, lmode, lww, lwh, ldirect; uint64_t n; float lsig[20];
 } D;
 
 static int dl_ready(void) {
@@ -83,7 +89,7 @@ static void wimg_free(void *p) { wimg *w = p; vk.vkDestroyImageView(V.dev, w->vi
 // is NaN). Returns 2 when it was made now (the history starts again), 1 when it was there, 0 on failure. The old one goes once the GPU is past it
 static int wimg_get(VkCommandBuffer cb, wimg *w, uint32_t width, uint32_t height) {
     if (w->img && w->w == width && w->h == height) return 1;
-    if (w->img) { wimg *o = malloc(sizeof *o); if (o) { *o = *w; vka_after(vka_rp_fence(), wimg_free, o); } }
+    if (w->img) { wimg *o = malloc(sizeof *o); if (o) { *o = *w; vka_after(vka_exec_cur_fence(), wimg_free, o); } }
     memset(w, 0, sizeof *w);
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R16G16B16A16_SFLOAT, .extent = {width, height, 1}, .mipLevels = 1, .arrayLayers = 1,
         .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
@@ -128,6 +134,12 @@ static VkImageView src_view(vka_img *im, uint32_t lv, VkImageAspectFlags asp, Vk
     if (im->samples > 1 || !(im->usage & VK_IMAGE_USAGE_SAMPLED_BIT)) return VK_NULL_HANDLE;
     return vka_view(im, fmt ? fmt : im->f.view ? im->f.view : im->f.vk, VK_IMAGE_VIEW_TYPE_2D, asp, lv, 1, 0, 1, NULL);
 }
+static int sampled_rect_fits(const vka_img *im, uint32_t level, int x, int y, int w, int h) {
+    uint32_t width = im->w >> level, height = im->h >> level;
+    return x >= 0 && y >= 0 && w > 0 && h > 0
+        && (uint64_t)x + (uint32_t)w <= (width ? width : 1)
+        && (uint64_t)y + (uint32_t)h <= (height ? height : 1);
+}
 static int blit_dst_ok(vka_img *d) {
     if (D.blit_fmt != d->f.vk) {
         VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, d->f.vk, &fp); D.blit_fmt = d->f.vk; D.blit_ok = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0;
@@ -171,23 +183,52 @@ int vka_dlss_run(VkCommandBuffer cb, const p_dlss *o, int mode, vka_img *s, uint
     float jsx = VKA_ENVF("DM_VK_DLSS_JX", 1), jsy = VKA_ENVF("DM_VK_DLSS_JY", 1);
     float jx = o->jitter[0] * jsx, jy = o->jitter[1] * jsy;
     const char *how = "";
+    // The work size: the output's, or with DM_VK_DLSS_FIT=1 no larger than the display the user sees (one scale factor for both sides, so the output's shape is kept;
+    // never below the input on either side, never above the output): a game that
+    // names an output larger than the screen (Red Dead Redemption: 2560x1440 for a 1080p panel) then pays the output-size passes (GSR2's upscale, EASU, RCAS) at the
+    // screen's size, and a linear blit stretches the result to the output, which the game's own chain scales back down
+    int ww = ow, wh = oh;
+    if (VKA_ENV("DM_VK_DLSS_FIT", 0) == 1) {
+        int sw = 0, sh = 0; vka_present_display_size(&sw, &sh);
+        if (sw > 0 && sh > 0 && (ow > sw || oh > sh)) {
+            double fs = (double)sw / ow < (double)sh / oh ? (double)sw / ow : (double)sh / oh;              // fits the display
+            double fi = (double)iw / ow > (double)ih / oh ? (double)iw / ow : (double)ih / oh;              // keeps both sides at least the input's
+            double f = fs > fi ? fs : fi; if (f > 1) f = 1;
+            ww = (int)(ow * f + 0.5); wh = (int)(oh * f + 0.5);
+            if (ww < 1) ww = 1;
+            if (wh < 1) wh = 1;
+        }
+    }
+    // RCAS straight into the output texture (no RGBA16F work image and 1:1 blit after it): the output is an RGBA16F storage image, single-sampled, other than the input,
+    // and the work fills it from its origin. Off by default until it is checked against the blit on a game that takes it: DM_VK_DLSS_DIRECT=1 turns it on
+    VkImageView dv_out = VK_NULL_HANDLE;
+    if (ww == ow && wh == oh && dx == 0 && dy == 0 && d != s && d->samples == 1 && (d->usage & VK_IMAGE_USAGE_STORAGE_BIT)
+        && d->f.vk == VK_FORMAT_R16G16B16A16_SFLOAT && VKA_ENV("DM_VK_DLSS_DIRECT", 0) == 1)
+        dv_out = vka_view(d, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, dl, 1, 0, 1, NULL);
     if (mode == 3) {
         const tex_t *dt = o->tex[DLSS_DEPTH], *mt = o->tex[DLSS_MOTION];
         vka_img *di = dt ? vka_tex_get(dt, cb) : NULL, *mi = mt ? vka_tex_get(mt, cb) : NULL;
         uint32_t dlv = 0, mlv = 0;
         VkImageView dv = di && (di->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && vka_img_lv(di, &dlv) ? src_view(di, dlv, VK_IMAGE_ASPECT_DEPTH_BIT, 0) : VK_NULL_HANDLE;
         VkImageView mv = mi && (mi->aspect & VK_IMAGE_ASPECT_COLOR_BIT) && vka_img_lv(mi, &mlv) ? src_view(mi, mlv, VK_IMAGE_ASPECT_COLOR_BIT, 0) : VK_NULL_HANDLE;
-        if (!dv || !mv) { VRED_ONCE("DLSS stand-in: GSR2 without a sampled depth (%s) or motion (%s) image: FSR 1 instead", dv ? "ok" : "none", mv ? "ok" : "none"); mode = 2; }
-        else {
-            if (o->base[DLSS_DEPTH][0] || o->base[DLSS_DEPTH][1] || o->base[DLSS_MOTION][0] || o->base[DLSS_MOTION][1]) VRED_ONCE("DLSS stand-in: depth / motion rectangles away from the origin: read from the origin");
+        int mx = o->base[DLSS_MOTION][0], my = o->base[DLSS_MOTION][1];
+        int zx = o->base[DLSS_DEPTH][0], zy = o->base[DLSS_DEPTH][1];
+        int output_motion = mv && !(o->flags & DLSS_F_MV_LOWRES) && (ow > iw || oh > ih)
+                         && sampled_rect_fits(mi, mlv, mx, my, ow, oh);
+        int motion_w = output_motion ? ow : iw, motion_h = output_motion ? oh : ih;
+        if (!dv || !sampled_rect_fits(di, dlv, zx, zy, iw, ih)
+            || !mv || !sampled_rect_fits(mi, mlv, mx, my, motion_w, motion_h)) {
+            VRED_ONCE("DLSS stand-in: GSR2 without a valid depth or motion rectangle: FSR 1 instead");
+            mode = 2;
+        } else {
             int f = 0, g;
             if (!(g = wimg_get(cb, &D.ycc, iw, ih)) || !(g = wimg_get(cb, &D.mdc, iw, ih))) return 0;
             for (int k = 0; k < 2; k++) {
                 if (!(g = wimg_get(cb, &D.mda[k], iw, ih))) return 0; f |= g == 2;
                 if (!(g = wimg_get(cb, &D.luma[k], iw, ih))) return 0; f |= g == 2;
-                if (!(g = wimg_get(cb, &D.h[k], ow, oh))) return 0; f |= g == 2;
+                if (!(g = wimg_get(cb, &D.h[k], ww, wh))) return 0; f |= g == 2;
             }
-            if (!wimg_get(cb, &D.e, ow, oh) || !wimg_get(cb, &D.r, ow, oh)) return 0;
+            if (!wimg_get(cb, &D.e, ww, wh) || (!dv_out && !wimg_get(cb, &D.r, ww, wh))) return 0;
             if (D.lmode != 3) f = 1;   // a switch back into GSR2 starts the history again
             vka_barrier(cb);
             if (D.lmode != 3) VLOG("DLSS stand-in: GSR2 depth VkFormat %d %ux%u, motion VkFormat %d %ux%u, colour VkFormat %d %ux%u, mv scale %.1f %.1f, flags %#x",
@@ -206,26 +247,31 @@ int vka_dlss_run(VkCommandBuffer cb, const p_dlss *o, int mode, vka_img *s, uint
                 VLOG("DLSS stand-in: GSR2 3-pass, tune %s (clarity %d; motw %.2f boxmotw %.2f bsmov %.2f hscale %.2f boxtol %.2f ramp %.0f..%.0f hcr %.0f sfcap %.0f vrej %.2f/%.2f/%.2f mvnear %.0f), RCAS %.0f, "
                      "signs: motion %+.0f, jitter x %+.0f y %+.0f; Kfov %.2f, min lerp %.2f, hmin %.2f",
                      T.name, cl, T.motw, T.boxmotw, T.bsmov, T.hscale, T.boxtol3, T.mlo, T.mhi, T.hcr, T.sfcap, T.vrej, T.vlo, T.vk, T.mvnear, sharp * 100, sg, jsx, jsy, kfov, minlerp, hmin); }
-            float mvs[2] = {(o->mv[0] ? o->mv[0] : 1.0f) / (float)iw * sg, (o->mv[1] ? o->mv[1] : 1.0f) / (float)ih * sg};
+            float mvs[2] = {(o->mv[0] ? o->mv[0] : 1.0f) / (float)motion_w * sg,
+                            (o->mv[1] ? o->mv[1] : 1.0f) / (float)motion_h * sg};
             float rst = (o->reset || f) ? 1.0f : 0.0f;
-            struct { float rs[2], rr[2], mvs[2], kfov, reset; int32_t cbase[2]; float vrej, vlo, vk, pad[19]; } pc3 = {{(float)iw, (float)ih}, {1.0f / iw, 1.0f / ih}, {mvs[0], mvs[1]}, kfov, rst, {sx, sy},
-                T.vrej, T.vlo, T.vk, {0}};
+            struct { float rs[2], rr[2], mvs[2], kfov, reset; int32_t cbase[2]; float vrej, vlo, vk; int32_t pad, mvbase[2], mvsize[2], depth_base[2], depth_forward, unused[11]; } pc3 = {
+                {(float)iw, (float)ih}, {1.0f / iw, 1.0f / ih}, {mvs[0], mvs[1]}, kfov, rst, {sx, sy},
+                T.vrej, T.vlo, T.vk, 0, {mx, my}, {motion_w, motion_h}, {zx, zy}, upd_forward(o->flags), {0}};
+            _Static_assert(offsetof(__typeof__(pc3), mvbase) == 56 && offsetof(__typeof__(pc3), mvsize) == 64
+                        && offsetof(__typeof__(pc3), depth_base) == 72 && offsetof(__typeof__(pc3), depth_forward) == 80,
+                           "gsr2_convert.comp rectangle push constants");
             int m = D.m ^ 1;
             { VkImageView in[4] = {dv, cv, mv, dv}; VkSampler sm[4] = {D.ns, D.ns, D.ns, D.ns}; dpass(cb, P_GCONV, in, sm, D.ycc.view, D.mda[m].view, &pc3, iw, ih); }
             { VkImageView in[4] = {D.luma[m ^ 1].view, D.mda[m].view, D.ycc.view, D.mda[m ^ 1].view}; VkSampler sm[4] = {D.ns, D.ns, D.ns, D.ns}; dpass(cb, P_GACT, in, sm, D.mdc.view, D.luma[m].view, &pc3, iw, ih); }
             D.m = m;
-            int cur = D.hc ^ 1; float area = (float)ow * oh / ((float)iw * ih), sr = area * area * area;
+            int cur = D.hc ^ 1; float area = (float)ww * wh / ((float)iw * ih), sr = area * area * area;
             struct { float rs[2], os[2], rr[2], orr[2], jit[2], scale[2], minlerp, reset; int32_t tm, tap9; float hmin, motw, boxtol, boxmotw, hscale, mlo, mrcp, hsmov, afmot, bsmov, hcr, mvnear, pad[4]; } pc1 = {
-                {(float)iw, (float)ih}, {(float)ow, (float)oh}, {1.0f / iw, 1.0f / ih}, {1.0f / ow, 1.0f / oh}, {jx, jy}, {(float)ow / iw, sr < T.sfcap ? sr : T.sfcap}, minlerp, rst, 1, 1,
+                {(float)iw, (float)ih}, {(float)ww, (float)wh}, {1.0f / iw, 1.0f / ih}, {1.0f / ww, 1.0f / wh}, {jx, jy}, {(float)ww / iw, sr < T.sfcap ? sr : T.sfcap}, minlerp, rst, 1, 1,
                 hmin, T.motw, T.boxtol3, T.boxmotw, T.hscale, T.mlo, T.mhi > T.mlo ? 1.0f / (T.mhi - T.mlo) : 0.0f, hsmov, T.afmot, T.bsmov, T.hcr, T.mvnear, {0}};
             _Static_assert(sizeof pc1 == 128 && sizeof pc3 == 128, "push constants");
-            { VkImageView in[4] = {D.h[D.hc].view, D.mdc.view, D.ycc.view, D.ycc.view}; VkSampler sm[4] = {D.ls, D.ls, D.ns, D.ns}; dpass(cb, P_GUP, in, sm, D.h[cur].view, D.e.view, &pc1, ow, oh); }
+            { VkImageView in[4] = {D.h[D.hc].view, D.mdc.view, D.ycc.view, D.ycc.view}; VkSampler sm[4] = {D.ls, D.ls, D.ns, D.ns}; dpass(cb, P_GUP, in, sm, D.h[cur].view, D.e.view, &pc1, ww, wh); }
             D.hc = cur;
             how = "GSR2 3-pass + RCAS";
         }
     }
     if (mode == 2) {
-        if (!wimg_get(cb, &D.t, iw, ih) || !wimg_get(cb, &D.e, ow, oh) || !wimg_get(cb, &D.r, ow, oh)) return 0;
+        if (!wimg_get(cb, &D.t, iw, ih) || !wimg_get(cb, &D.e, ww, wh) || (!dv_out && !wimg_get(cb, &D.r, ww, wh))) return 0;
         vka_barrier(cb);
         float un = VKA_ENVF("DM_VK_DLSS_UNJITTER", 1);
         if (D.lmode != 2 || D.lsig[8] != un || D.lsig[7] != sharp || D.lsig[1] != jsx || D.lsig[2] != jsy) { D.lsig[8] = un; D.lsig[7] = sharp; D.lsig[1] = jsx; D.lsig[2] = jsy;
@@ -234,27 +280,32 @@ int vka_dlss_run(VkCommandBuffer cb, const p_dlss *o, int mode, vka_img *s, uint
         { VkImageView in[4] = {cv}; VkSampler sm[4] = {D.ns}; dpass(cb, P_PREP, in, sm, D.t.view, VK_NULL_HANDLE, &pp, iw, ih); }
         // AMD's FsrEasuCon for the whole work image, its sampling position moved by the frame's jitter: the game drew the point that belongs at input position p at
         // p + jitter (GSR2 reads the colour at its output UV + jitter / render size the same way), so output pixel o reads (o + 0.5) * scale - 0.5 + jitter
-        float sxr = (float)iw / ow, syr = (float)ih / oh, rw = 1.0f / iw, rh = 1.0f / ih;
+        float sxr = (float)iw / ww, syr = (float)ih / wh, rw = 1.0f / iw, rh = 1.0f / ih;
         float easu[16] = {sxr, syr, 0.5f * sxr - 0.5f + jx * un, 0.5f * syr - 0.5f + jy * un, rw, rh, rw, -rh, -rw, 2 * rh, rw, 2 * rh, 0, 4 * rh, 0, 0};
-        uint32_t pe[32] = {0}; for (int i = 0; i < 16; i++) pe[i] = fbits(easu[i]); pe[16] = (uint32_t)ow; pe[17] = (uint32_t)oh;
-        { VkImageView in[4] = {D.t.view}; VkSampler sm[4] = {D.ls}; dpass(cb, P_EASU, in, sm, D.e.view, VK_NULL_HANDLE, pe, ow, oh); }
+        uint32_t pe[32] = {0}; for (int i = 0; i < 16; i++) pe[i] = fbits(easu[i]); pe[16] = (uint32_t)ww; pe[17] = (uint32_t)wh;
+        { VkImageView in[4] = {D.t.view}; VkSampler sm[4] = {D.ls}; dpass(cb, P_EASU, in, sm, D.e.view, VK_NULL_HANDLE, pe, ww, wh); }
         how = "FSR 1 EASU + RCAS";
     }
     {   // RCAS on the scene colour (tonemapped), the tonemap undone, sRGB-encoded for an sRGB output; the alpha is the input colour's, read bilinearly where the output pixel
         // lies in the input rectangle (plus the jitter, as EASU and GSR2 read the colour): NVN2's DLSS keeps the colour's alpha, and a game may composite its output by it
         // (Fast Fusion's main menu: the 3D layer drawn over the menu with SRC_ALPHA blending); the upscalers above keep colour only
         uint32_t tw = s->w >> sl ? s->w >> sl : 1, th = s->h >> sl ? s->h >> sl : 1;
-        struct { uint32_t con0[4]; int32_t size[2], itm, enc; float abase[2], ascale[2], arcp[2]; int32_t pad[18]; } pr = {{fbits(sharp), 0, 0, 0}, {ow, oh}, 1, enc,
-            {sx + jx, sy + jy}, {(float)iw / ow, (float)ih / oh}, {1.0f / tw, 1.0f / th}, {0}};
+        struct { uint32_t con0[4]; int32_t size[2], itm, enc; float abase[2], ascale[2], arcp[2]; int32_t pad[18]; } pr = {{fbits(sharp), 0, 0, 0}, {ww, wh}, 1, enc,
+            {sx + jx, sy + jy}, {(float)iw / ww, (float)ih / wh}, {1.0f / tw, 1.0f / th}, {0}};
         _Static_assert(sizeof pr == 128, "push constants");
-        VkImageView in[4] = {D.e.view, cv}; VkSampler sm[4] = {D.ns, D.ls}; dpass(cb, P_RCAS, in, sm, D.r.view, VK_NULL_HANDLE, &pr, ow, oh);
+        VkImageView in[4] = {D.e.view, cv}; VkSampler sm[4] = {D.ns, D.ls}; dpass(cb, P_RCAS, in, sm, dv_out ? dv_out : D.r.view, VK_NULL_HANDLE, &pr, ww, wh);
     }
-    VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {ow, oh, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, dl, 0, 1}, {{dx, dy, 0}, {dx + ow, dy + oh, 1}}};
-    vk.vkCmdBlitImage(cb, D.r.img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_NEAREST);
-    vka_barrier(cb);
+    if (!dv_out) {   // the work image into the output: 1:1, or stretched (linear) from a screen-sized work image
+        VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {ww, wh, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, dl, 0, 1}, {{dx, dy, 0}, {dx + ow, dy + oh, 1}}};
+        vk.vkCmdBlitImage(cb, D.r.img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, ww == ow && wh == oh ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+        vka_barrier(cb);
+    }
+    if ((dv_out != VK_NULL_HANDLE) != D.ldirect || ww != D.lww || wh != D.lwh) { D.ldirect = dv_out != VK_NULL_HANDLE; D.lww = ww; D.lwh = wh;   // logged on a change of kind, not of texture
+        VLOG("DLSS stand-in: work %dx%d for the %dx%d output (%s)", ww, wh, ow, oh,
+             dv_out ? "RCAS writes the output texture" : ww == ow && wh == oh ? "a 1:1 blit into the output" : "DM_VK_DLSS_FIT: a linear blit stretches it to the output"); }
     D.lmode = mode; D.n++;
     if (D.n == 1 || (!(D.n & (D.n - 1)) && D.n <= 4096) || D.n % 18000 == 0)
-        VLOG("DLSS stand-in (%s): %dx%d → %dx%d, reset %u, jitter %.3f %.3f (%llu evaluations)", how, iw, ih, ow, oh, o->reset, o->jitter[0], o->jitter[1], (unsigned long long)D.n);
+        VLOG("DLSS stand-in (%s): %dx%d → %dx%d (work %dx%d), reset %u, jitter %.3f %.3f (%llu evaluations)", how, iw, ih, ow, oh, ww, wh, o->reset, o->jitter[0], o->jitter[1], (unsigned long long)D.n);
     return mode;
 }
 #endif

@@ -344,7 +344,7 @@ final class Switch2Home {
 
         List<Game> games = act.homeGames();
         if (games.isEmpty() && !Ondevice.showing()) {
-            st.titleBar.setText("Add a game to get started");
+            st.titleBar.setText(Tx.s(R.string.home_add_game));
             View emptyTile = buildEmptyTile(act, P, dp, landscape);
             st.rail.addView(emptyTile);
             if (!emptyTile.isInTouchMode()) emptyTile.requestFocus();
@@ -466,14 +466,14 @@ final class Switch2Home {
         statusRow.setPadding(Math.round(10 * dp), Math.round(3 * dp), Math.round(10 * dp), Math.round(3 * dp));
 
         boolean other = Profile.of(g.titleId) == null;
-        TextView status = Ui.status(act, other ? "Not in this app version" : "Checking…", other ? R.color.bn_danger : R.color.bn_text_2);
+        TextView status = Ui.status(act, other ? Tx.s(R.string.common_not_in_this_app_version) : Tx.s(R.string.home_checking), other ? R.color.bn_danger : R.color.bn_text_2);
         status.setTextSize(12);
         statusRow.addView(status, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         Ui.Action play = Ui.action(act, 0, "OK", Ui.Kind.PRIMARY, v -> act.launch(g));
         if (other) {
             play.setEnabled(false);
-            TextView why = Ui.warnChip(act, "Why?", "Not in this app version", Profile.missing(g.titleId, g.name));
+            TextView why = Ui.warnChip(act, Tx.s(R.string.home_why), Tx.s(R.string.common_not_in_this_app_version), Profile.missing(g.titleId, g.name));
             LinearLayout.LayoutParams wl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             wl.leftMargin = Math.round(6 * dp);
             statusRow.addView(why, wl);
@@ -505,14 +505,14 @@ final class Switch2Home {
     /** The "Add game" tile at the end of the row (index slots.size() for selection) */
     private static View addTile(MainActivity act, State st, Pal P, float dp) {
         FrameLayout frame = tileFrame(act, dp);
-        frame.setContentDescription("Add game");
+        frame.setContentDescription(Tx.s(R.string.home_add_game));
         LinearLayout inner = new LinearLayout(act);
         inner.setOrientation(LinearLayout.VERTICAL);
         inner.setGravity(Gravity.CENTER);
         inner.setBackground(round(P.pill, COVER_RADIUS_DP * dp, P.hair, Math.max(2, Math.round(2 * dp))));
         inner.addView(plusCircle(act, dp), new LinearLayout.LayoutParams(Math.round(52 * dp), Math.round(52 * dp)));
         TextView t = new TextView(act);
-        t.setText("Add game");
+        t.setText(Tx.s(R.string.home_add_game));
         t.setTextColor(P.ink);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         t.setTypeface(Typeface.create(Typeface.SANS_SERIF, 700, false));
@@ -686,7 +686,7 @@ final class Switch2Home {
     /** The title and status pill of the selection: they fade out, change, and come back in with a small rise */
     private static void setTitle(State st, Slot slot, boolean anim) {
         Runnable apply = () -> {
-            st.titleBar.setText(slot != null ? slot.game.name : "Add a game");
+            st.titleBar.setText(slot != null ? slot.game.name : Tx.s(R.string.home_add_game));
             for (Slot s : st.slots) s.statusRow.setVisibility(s == slot ? View.VISIBLE : View.GONE);
             st.titleWrap.post(() -> moveTitle(st, true));
         };
@@ -797,7 +797,7 @@ final class Switch2Home {
         card.addView(plusCircle(act, dp), new LinearLayout.LayoutParams(Math.round(52 * dp), Math.round(52 * dp)));
 
         TextView h = new TextView(act);
-        h.setText("Add game");
+        h.setText(Tx.s(R.string.home_add_game));
         h.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         h.setTypeface(Typeface.create(Typeface.SANS_SERIF, 700, false));
         h.setTextColor(P.ink);
@@ -825,7 +825,7 @@ final class Switch2Home {
         avatar.setFocusable(true);
         avatar.setDefaultFocusHighlightEnabled(false);
         avatar.setClickable(true);
-        avatar.setContentDescription("User: " + userName);
+        avatar.setContentDescription(Tx.s(R.string.common_users) + ": " + userName);
         avatar.setOnClickListener(v -> act.openUsersPage());   // (v0.3.40: the players' page, UsersUi.build; Home is built again on Back)
         avatar.setOnFocusChangeListener((v, has) -> {
             v.animate().scaleX(has ? 1.12f : 1f).scaleY(has ? 1.12f : 1f).setStartDelay(0).setDuration(200).setInterpolator(new OvershootInterpolator(2f)).start();
@@ -859,17 +859,17 @@ final class Switch2Home {
 
         int gap = Math.round((landscape ? 12 : 7) * dp);
         boolean d = P.dark;
-        dock.addView(dockCircle(act, st, P, Switch2Icons.PLUS, "Add game", NINTENDO_RED, Color.WHITE, dp, act::addGame));
+        dock.addView(dockCircle(act, st, P, Switch2Icons.PLUS, Tx.s(R.string.home_add_game), NINTENDO_RED, Color.WHITE, dp, act::addGame));
         dock.addView(spacer(act, gap));
-        dock.addView(dockCircle(act, st, P, Switch2Icons.FOLDER, "Folders", P.circle, d ? 0xFFFFB648 : 0xFFE08600, dp, () -> Folders.dialog(act)));
+        dock.addView(dockCircle(act, st, P, Switch2Icons.FOLDER, Tx.s(R.string.common_folders), P.circle, d ? 0xFFFFB648 : 0xFFE08600, dp, () -> Folders.dialog(act)));
         dock.addView(spacer(act, gap));
-        dock.addView(dockCircle(act, st, P, Switch2Icons.CHIP, "GPU driver", P.circle, d ? 0xFF4FD18F : 0xFF198754, dp, () -> GpuDriver.dialog(act, MainActivity.REQ_DRIVER)));
+        dock.addView(dockCircle(act, st, P, Switch2Icons.CHIP, Tx.s(R.string.common_gpu_driver), P.circle, d ? 0xFF4FD18F : 0xFF198754, dp, () -> GpuDriver.dialog(act, MainActivity.REQ_DRIVER)));
         dock.addView(spacer(act, gap));
-        dock.addView(dockCircle(act, st, P, Switch2Icons.PERSON, "Users", P.circle, d ? 0xFF6CC3FF : 0xFF1B7EC2, dp, () -> act.openUsersPage()));
+        dock.addView(dockCircle(act, st, P, Switch2Icons.PERSON, Tx.s(R.string.common_users), P.circle, d ? 0xFF6CC3FF : 0xFF1B7EC2, dp, () -> act.openUsersPage()));
         dock.addView(spacer(act, gap));
-        dock.addView(dockCircle(act, st, P, Switch2Icons.STORAGE, "Storage", P.circle, d ? 0xFF4FD6E3 : 0xFF0097A7, dp, () -> StorageUi.dialog(act)));
+        dock.addView(dockCircle(act, st, P, Switch2Icons.STORAGE, Tx.s(R.string.settings_storage), P.circle, d ? 0xFF4FD6E3 : 0xFF0097A7, dp, () -> StorageUi.dialog(act)));
         dock.addView(spacer(act, gap));
-        dock.addView(dockCircle(act, st, P, Switch2Icons.GEAR, "System Settings", P.circle, d ? 0xFFC5CCD8 : 0xFF667080, dp, act::openSettingsPage));
+        dock.addView(dockCircle(act, st, P, Switch2Icons.GEAR, Tx.s(R.string.home_settings), P.circle, d ? 0xFFC5CCD8 : 0xFF667080, dp, act::openSettingsPage));
 
         return dock;
     }
@@ -945,7 +945,7 @@ final class Switch2Home {
         tgLp.leftMargin = Math.round(8 * dp);
         row.addView(tag, tgLp);
 
-        View optPrompt = promptChip(act, P, "X / +", "Options", dp, () -> {
+        View optPrompt = promptChip(act, P, "X / +", Tx.s(R.string.home_options), dp, () -> {
             if (st.selected >= 0 && st.selected < st.slots.size()) act.manageGame(st.slots.get(st.selected).game);
         });
         row.addView(optPrompt);

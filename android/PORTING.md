@@ -19,7 +19,7 @@ This page tracks the Android port of nxnative's CPU / HLE host: what is Apple-bo
 Build:
 
 ```sh
-NDK=$HOME/Library/Android/sdk/ndk/28.2.13676358
+NDK=$HOME/Library/Android/sdk/ndk/30.0.16248370
 cmake -S android/host -B <build folder> -G Ninja -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
       -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=33 -DGAME=040074A01BF12000
 cmake --build <build folder>          # → <build folder>/libnxhost.so

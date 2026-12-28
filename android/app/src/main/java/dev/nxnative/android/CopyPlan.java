@@ -43,7 +43,7 @@ final class CopyPlan {
     /** null when total bytes fit in usable with RESERVE left, else what to tell the user */
     static String fits(long total, long usable) {
         if (total + RESERVE <= usable) return null;
-        return "Not enough free space: the copy needs " + gib(total) + " GiB and " + gib(RESERVE) + " GiB stay free for Prepare and the saves; " + gib(usable) + " GiB are free.";
+        return "Not enough free space: the copy needs " + gib(total) + " GiB and " + gib(RESERVE) + " GiB stay free for the setup and the saves; " + gib(usable) + " GiB are free.";
     }
 
     /**

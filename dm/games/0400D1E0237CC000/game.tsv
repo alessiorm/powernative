@@ -1,0 +1,20 @@
+# MONSTER HUNTER STORIES 3: TWISTED REFLECTION (Switch 2). Provisional Android profile.
+title_id	0400D1E0237CC000
+program_id	0400D1E0237CC000
+name	MONSTER HUNTER STORIES 3: TWISTED REFLECTION
+ipa	MonsterHunterStories3TwistedReflection.ipa
+app_category	public.app-category.games
+build	v0	1.1.10	main=a95373dfb518a0879dbbfd34c89df87a	sdk=820cd7d096aac448693f504400cc2375
+package	v0
+shader_versions	v0
+modules	main sdk
+romfs_marker	re_chunk_000.pak
+zip_store	.pak:.metallib
+mem_reserve	0xA28000000
+mem_alias	0xA00000000
+mem_stack	0x10000000
+app_pool	0x240000000
+sys_resource	0x2800000
+shader_groups	re_chunk=sdf
+shader_note	MONSTER HUNTER STORIES 3: TWISTED REFLECTION shaders
+depth_mode	zero

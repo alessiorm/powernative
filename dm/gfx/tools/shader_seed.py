@@ -8,8 +8,8 @@ host's 0xd8 bytes, the code unchanged; a .ctl is renamed into place last, so a r
 The .ctl files' times run in the list's order, a few minutes in the past, so a build takes the list in its order (shader_layer.py read_requests sorts by that time) and every
 request the game writes later is younger. The profile's pairs (shader_pairs.tsv) of two requested keys are appended to req/pairs.tsv, each once.
 --romfs / --main: what shader_split.py takes (a folder, `game.nup:update/<v>/romfs`, `game.nup`, comma lists, the base game first). The records come from the RomFS files the profile's
-shader_map.tsv names for the keys, read by shader_split.py's own readers (scan_jobs, scan_file; the phone's targeted split). A key whose source is no RomFS file (main's, a captured
-one) or that is not found is counted and left out. Environment as the phone's split: DM_NUP_FD, J (workers; --jobs, default 2).
+shader_map.tsv names for the keys, read by shader_split.py's own readers (scan_jobs, scan_file; the phone's targeted split). Archive add-ons and BNSH in main are also searched when listed.
+Missing keys are counted and left out. Environment as the phone's split: DM_NUP_FD, J (workers; --jobs, default 2).
 Exit 0 (seeded, or nothing to do), 2 a bad argument, 130 stopped (SIGINT: what was written is whole; the run can be repeated)."""
 import argparse
 import concurrent.futures as cf
@@ -75,6 +75,19 @@ def list_files(romfs_l):
     return files, {k: v for r in romfs_v for k, v in S.zs_dicts(r).items()}
 
 
+def addon_files(rom):
+    """Map mounted add-ons to the split's /aoc/romfs/ prefix. record() verifies each candidate by key."""
+    spec = S.nup.split(S.nup.default_romfs(rom.split(',')[0]))
+    if not spec: return [], {}
+    archive = S.nup.open_nup(spec[0])
+    files, dictionaries = [], {}
+    for selector in sorted({p.selector for p in archive.packages if p.kind == S.nup.ADDON and p.romfs != S.nup.NONE}):
+        entries, zs = list_files(f'{spec[0]}:{selector}/romfs')
+        files.extend((path, 'aoc/romfs/' + rel) for path, rel in entries)
+        dictionaries.update(zs)
+    return files, dictionaries
+
+
 def scan_files(files, zdicts, want, romfs_l, main_l, jobs):
     """Yields (relative path, {key: entry}) of the wanted RomFS files as each is scanned (scan_file's results; a file that holds nothing, or that no reader can read, gives {})"""
     mains = [m for m in (main_l or '').split(',') if m]
@@ -82,7 +95,15 @@ def scan_files(files, zdicts, want, romfs_l, main_l, jobs):
     if mains:
         try:
             import unityfs
-            common = unityfs.common_strings(S.nso_image(mains[0]))
+            image = S.nso_image(mains[0])
+            if 'main#BNSH' in want:
+                found = S.Shaders()
+                S.scan_blob(image, 'main', found)
+                yield 'main#BNSH', found.uniq
+                want = want - {'main#BNSH'}
+                if not want: return
+            try: common = unityfs.common_strings(image)
+            finally: del image
         except (ValueError, ImportError, OSError): common = None
         try: nros = S.runtime_nros(S.nup.default_romfs(romfs_l.split(',')[0]), mains[0])
         except Exception: nros = []
@@ -93,14 +114,15 @@ def scan_files(files, zdicts, want, romfs_l, main_l, jobs):
             for b in batches:
                 for rel, uniq, _, _ in S.scan_batch(b): yield rel, uniq
             return
-        pending = {ex.submit(S.scan_batch_spilled, b) for b in batches}
+        pending = {}
         try:
+            for b in batches: pending[ex.submit(S.scan_batch_spilled, b)] = b
             while pending:
-                done, pending = cf.wait(pending, timeout=0.5, return_when=cf.FIRST_COMPLETED)
+                done, _ = cf.wait(pending, timeout=0.5, return_when=cf.FIRST_COMPLETED)
                 for f in done:
-                    for rel, uniq, _, _ in S.unspill(f.result()): yield rel, uniq
+                    for rel, uniq, _, _ in S.rescue(pending.pop(f), S.unspill(f.result())): yield rel, uniq
         finally:
-            for f in pending: f.cancel()
+            S.discard_pending(pending)
 
 
 def record(key, entry):
@@ -157,10 +179,15 @@ def seed(game, root, first, rom, main=None, limit=None, dry=False, jobs=2, out=p
     if todo:
         src = read_sources(game.table('shader_map.tsv'), set(todo))
         files, zdicts = list_files(rom)
+        if any(s.startswith('/aoc/romfs/') for s in src.values()):
+            extra, zs = addon_files(rom)
+            files.extend(extra)
+            zdicts.update(zs)
         rels = {r for _, r in files}
         by_rel, lost = {}, []
         for k in todo:
             r = rel_of(src[k], rels) if k in src else None
+            if main and src.get(k, '').startswith('main#BNSH@'): r = 'main#BNSH'
             if r is None: lost.append(k)
             else: by_rel.setdefault(r, []).append(k)
         missing = len(lost)

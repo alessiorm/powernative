@@ -1,0 +1,13 @@
+# Opt-in subset for FlowStudios' Omega and Omega Lite (scripts/mod_data.py).
+# Keep replacement assets. The game supplies its own menus, messages and executable.
+name	Omega data
+build	158c0c7399aabd7bf83795c2ef3484c7
+match	romfs/.omega-data
+drop	romfs/**
+move	romfs/Course/	romfs/Course/
+move	romfs/Driver/	romfs/Driver/
+move	romfs/Kart/	romfs/Kart/
+move	romfs/MapObj/	romfs/MapObj/
+move	romfs/RaceCommon/	romfs/RaceCommon/
+move	romfs/Audio/Resource/Stream/	romfs/Audio/Resource/Stream/
+move	romfs/UI/cmn/menu/	romfs/UI/cmn/menu/

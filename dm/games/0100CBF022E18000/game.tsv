@@ -1,0 +1,21 @@
+title_id	0100CBF022E18000
+program_id	0100CBF022E18000
+name	NBA 2K26
+ipa	NBA2K26.ipa
+app_category	public.app-category.games
+build	v196608	1.03	main=e7d2cd194bd65809aeca4fa9cef26fed	subsdk1=754d6d2a8e06f3244984af42e1cca6c9	sdk=df7a3960c74c3a4803f826c587153252
+build	v655360	1.10	main=bfcffdc00177da09e0170798facab8f9	subsdk1=754d6d2a8e06f3244984af42e1cca6c9	sdk=df7a3960c74c3a4803f826c587153252
+package	v655360
+shader_versions	v196608 v655360
+modules	main subsdk1 sdk
+romfs_marker	0A
+mem_reserve	0x100000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x0
+mem_used	0xD000000
+shader_groups	/=other
+shader_note	Visual Concepts 2K .iff ZIP archives indexed by 0A (Oodle LZNA-compressed NVN .shader blobs)
+depth_mode	zero
+fps_limit	30

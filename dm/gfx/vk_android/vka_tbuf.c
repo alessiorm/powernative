@@ -7,6 +7,8 @@
 //     tbuf_as_2d), or as a 1D image. Vulkan cannot sample a buffer through an image descriptor, so the buffer is copied into an image of 16384-texel rows (or a 1D image) on
 //     the GPU, from the same guest memory, outside the render pass and between full barriers: at its first use in a frame and again after a GPU write into its memory was
 //     recorded since its last copy (vka_tbuf_wrote, from the texture code's write tracking, vka_tex.c gw_add), so it reads what the work before it wrote
+// NVN starts a buffer texture at any texel; where the device takes a view only at multiples of its own alignment (V.tb_skip: Qualcomm's driver, 64 bytes), the view starts at
+// the aligned offset below and the shader leaves out the elements in between (vka_spv_tbuf_skip, made with the shader's module; the count bound by vka_draw.c tb_skips)
 // Unreal Engine 5 reads its per-object data in vertex shaders this way (Orbitals: the title screen's one plane read zeros and was never drawn, the background stayed black).
 // Not done: a buffer texture bound as a storage image (its writes would have to go back to the memory); it reads and writes nothing (logged)
 #include "vka.h"
@@ -65,7 +67,7 @@ static int vh_find(VkBuffer buf, VkDeviceSize off, VkDeviceSize range, VkFormat 
     return -1;
 }
 static void destroy_view(void *a) { vk.vkDestroyBufferView(V.dev, (VkBufferView)a, NULL); }
-static void retire_view(VkBufferView v) { if (v) vka_after(vka_rp_fence(), destroy_view, (void *)v); }
+static void retire_view(VkBufferView v) { if (v) vka_after(vka_exec_cur_fence(), destroy_view, (void *)v); }
 // DM_VK_TBUF (live; A/B): 1 (default) binds buffer textures as above, 2 leaves the storage texel buffers unbound (shaders read buffer textures but write none), 0 binds none (as before)
 static int tbuf_mode(void) { return VKA_ENV("DM_VK_TBUF", 1); }
 // The view's format in the shader's numeric class (want: 0 float, 1 uint, 2 sint; vka_fmt.kind numbers them the same), at the buffer texture's texel size. A typed buffer
@@ -80,25 +82,76 @@ static VkFormat class_twin(const vka_fmt *f, int want) {
     int b = f->bpb, s = b == 1 ? 0 : b == 2 ? 1 : b == 4 ? 2 : b == 8 ? 3 : b == 16 ? 4 : -1;
     return s < 0 || want < 0 || want > 2 ? VK_FORMAT_UNDEFINED : tw[want][s];
 }
-VkBufferView vka_tbuf_view(int id, int writes, int want) {
+// The offsets a view of texels of bpb bytes may start at, as their divisor. Vulkan 1.3's rule (texel buffer alignment, core): a multiple of the alignment in bytes, or of one
+// texel (a component for a 3-component format) where the device takes single-texel offsets; the guest segments carry both texel buffer usages, so both rules hold.
+// minTexelBufferOffsetAlignment (64 on the Adreno 740) left Orbitals' buffer textures at offsets the game picks at run time unbound in some runs
+static VkDeviceSize view_align(uint32_t bpb) {
+    uint32_t tsz = bpb % 3 == 0 ? bpb / 3 : bpb;
+    VkDeviceSize au = !V.tb_align_u ? V.props.limits.minTexelBufferOffsetAlignment : V.tb_single_u && tsz < V.tb_align_u ? tsz : V.tb_align_u;
+    VkDeviceSize as_ = !V.tb_align_s ? V.props.limits.minTexelBufferOffsetAlignment : V.tb_single_s && tsz < V.tb_align_s ? tsz : V.tb_align_s;
+    VkDeviceSize al = au > as_ ? au : as_;
+    return al > V.tb_test ? al : V.tb_test;
+}
+// DM_VK_TBUF_ALIGN=<bytes> (restart, diagnostic): as if the device took views at multiples of that only, a power of two up to 256 (not below what it asks for): a device with
+// single-texel offsets then runs what one without them runs
+void vka_tbuf_init(void) {
+    int t = VKA_ENV("DM_VK_TBUF_ALIGN", 0); V.tb_test = t > 0 && t <= 256 && !(t & (t - 1)) ? (uint32_t)t : 0;
+    V.tb_skip = view_align(1) > 1;
+    if (V.tb_skip) VLOG("texel buffer views start at multiples of %llu bytes%s: a buffer texture elsewhere is viewed from the one below, and its shaders leave out the elements before it",
+                        (unsigned long long)view_align(1), V.tb_test ? " (DM_VK_TBUF_ALIGN)" : "");
+}
+// The bindings whose views may start early: single texel buffers of set 0. Task and mesh shaders are not rewritten: on such a device they are drawn through compute (vka_memu.c),
+// whose forms have their own bindings (open: a buffer texture between two aligned offsets stays unbound there)
+uint64_t vka_tbuf_mask(const dmsh_vk_entry *e, const dmsh_vk_bind *b) {
+    uint64_t m = 0;
+    if (!V.tb_skip || e->stage > DMSH_VK_STAGE_CS) return 0;
+    for (unsigned i = 0; i < e->bind_count; i++)
+        if (b[i].set == DMSH_VK_SET_DRAW && b[i].count <= 1 && (b[i].desc == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER || b[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER))
+            m |= 1ull << (b[i].binding % DMSH_VK_STAGE_BINDINGS);
+    return m;
+}
+static uint64_t g_ref[256]; static _Atomic int g_nref;   // shaders with a module that reads its buffers from their first element on (vka_tbuf_refuse)
+static int refused(uint64_t key) { int n = atomic_load_explicit(&g_nref, memory_order_acquire); for (int i = 0; i < n; i++) if (g_ref[i] == key) return 1; return n == 256; }
+void vka_tbuf_refuse(uint64_t key) {
+    pthread_mutex_lock(&g_mu);
+    int n = atomic_load(&g_nref); if (n < 256 && !refused(key)) { g_ref[n] = key; atomic_store_explicit(&g_nref, n + 1, memory_order_release); }
+    pthread_mutex_unlock(&g_mu);
+}
+VkBufferView vka_tbuf_view(int id, int writes, int want, uint64_t shader, int stage, unsigned binding, uint32_t *skip) {
+    if (skip) *skip = 0;
     int mode = tbuf_mode(); if (!mode || (writes && mode == 2)) return VK_NULL_HANDLE;
     tb_t t;
-    if (!tb_of(id, &t)) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 8) VRED("texel buffer binding: texture ID %d is no buffer texture with storage: bound as null", id); return VK_NULL_HANDLE; }
+    if (!tb_of(id, &t)) {
+        // A single repeated draw can exhaust the log budget before the next shader runs.
+        static _Thread_local struct { uint64_t shader; int stage, id; unsigned binding; } seen[8];
+        static _Thread_local unsigned count;
+        for (unsigned i = 0; i < count; i++)
+            if (seen[i].shader == shader && seen[i].stage == stage && seen[i].binding == binding && seen[i].id == id)
+                return VK_NULL_HANDLE;
+        if (count < 8) {
+            seen[count++] = (typeof(seen[0])){shader, stage, id, binding};
+            VRED("texel buffer binding: texture ID %d is no buffer texture with storage: bound as null (shader %016llx stage %d binding %u, %s, frame %llu)",
+                 id, (unsigned long long)shader, stage, binding, writes ? "storage" : "uniform", (unsigned long long)vka_frame());
+        }
+        return VK_NULL_HANDLE;
+    }
     uint64_t max = V.props.limits.maxTexelBufferElements, n = t.elems < max ? t.elems : max;
     if (n < t.elems) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 4) VRED("buffer texture ID %d: %u elements, the device's texel buffers hold %llu: the rest reads as zero", id, t.elems, (unsigned long long)max); }
     VkDeviceSize range = (VkDeviceSize)n * t.f.bpb, off = 0; VkBuffer buf = VK_NULL_HANDLE;
     if (tb_run(&t, range, &buf, &off) < range) { not_placed(&t, "texel buffer"); return VK_NULL_HANDLE; }
-    // Vulkan 1.3's rule (texel buffer alignment, core): a multiple of the alignment in bytes, or of one texel (a component for a 3-component format) where the device takes
-    // single-texel offsets; the guest segments carry both texel buffer usages, so both rules hold. minTexelBufferOffsetAlignment (64 on the Adreno 740) left Orbitals' buffer
-    // textures at offsets the game picks at run time unbound in some runs
-    uint32_t tsz = t.f.bpb % 3 == 0 ? t.f.bpb / 3 : t.f.bpb;
-    VkDeviceSize au = !V.tb_align_u ? V.props.limits.minTexelBufferOffsetAlignment : V.tb_single_u && tsz < V.tb_align_u ? tsz : V.tb_align_u;
-    VkDeviceSize as_ = !V.tb_align_s ? V.props.limits.minTexelBufferOffsetAlignment : V.tb_single_s && tsz < V.tb_align_s ? tsz : V.tb_align_s;
-    VkDeviceSize al = au > as_ ? au : as_;
+    VkDeviceSize al = view_align(t.f.bpb), at = off, whole = range;   // (range: the game's buffer; whole: the view's, from at on)
     if (al > 1 && off % al) {
-        static _Atomic int k; if (atomic_fetch_add(&k, 1) < 8)
-            VRED("buffer texture ID %d at %#llx: offset %#llx in its segment is not a multiple of the device's texel buffer alignment %llu: not bound", id, (unsigned long long)t.addr, (unsigned long long)off, (unsigned long long)al);
-        return VK_NULL_HANDLE;
+        uint32_t k = 0;   // the fewest texels back to an aligned offset (one has none when the buffer lies between two texels of the segment, or starts before it)
+        if (skip && !refused(shader)) for (k = 1; k <= al && (off < (VkDeviceSize)k * t.f.bpb || (off - (VkDeviceSize)k * t.f.bpb) % al); k++) {}
+        if (!k || k > al) {
+            static _Atomic int c; if (atomic_fetch_add(&c, 1) < 8)
+                VRED("buffer texture ID %d at %#llx: offset %#llx in its segment is not a multiple of the device's texel buffer alignment %llu%s: not bound (shader %016llx stage %d binding %u)", id,
+                     (unsigned long long)t.addr, (unsigned long long)off, (unsigned long long)al, k ? ", nor whole texels past one" : ", and the shader leaves no elements out", (unsigned long long)shader, stage, binding);
+            return VK_NULL_HANDLE;
+        }
+        *skip = k; at = off - (VkDeviceSize)k * t.f.bpb; whole = (n + k < max ? n + k : max) * t.f.bpb;
+        static _Atomic int c; if (!atomic_fetch_add(&c, 1)) VLOG("buffer textures between two aligned offsets (%llu bytes): viewed from the one below, the shader leaves the first elements out (first: texture ID %d, offset %#llx, %u elements)",
+                                                                 (unsigned long long)al, id, (unsigned long long)off, k);
     }
     VkFormat fmt = class_twin(&t.f, want);   // (an sRGB format's raw twin: a texel buffer has no sRGB decode)
     if (!fmt) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 8) VRED("buffer texture ID %d: no format of the shader's class %d at %u bytes a texel: not bound", id, want, t.f.bpb); return VK_NULL_HANDLE; }
@@ -110,7 +163,7 @@ VkBufferView vka_tbuf_view(int id, int writes, int want) {
     pthread_mutex_lock(&g_mu);
     uint32_t gen = atomic_load(&vka_seg_gen);
     if (gen != g_vgen) { for (int i = 0; i < g_nv; i++) retire_view(g_v[i].v); g_nv = 0; g_vgen = gen; memset(g_vh, 0, sizeof g_vh); }
-    int hit = vh_find(buf, off, range, fmt);
+    int hit = vh_find(buf, at, whole, fmt);
     if (hit >= 0) { g_v[hit].last = now; VkBufferView v = g_v[hit].v; pthread_mutex_unlock(&g_mu); return v; }
     pthread_mutex_unlock(&g_mu);
     VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, fmt, &fp);   // (only for a view not made yet: a driver call)
@@ -121,15 +174,15 @@ VkBufferView vka_tbuf_view(int id, int writes, int want) {
         return VK_NULL_HANDLE;
     }
     pthread_mutex_lock(&g_mu);
-    if (atomic_load(&vka_seg_gen) != g_vgen || (hit = vh_find(buf, off, range, fmt)) >= 0) {   // (the segments changed, or another thread made it meanwhile)
+    if (atomic_load(&vka_seg_gen) != g_vgen || (hit = vh_find(buf, at, whole, fmt)) >= 0) {   // (the segments changed, or another thread made it meanwhile)
         VkBufferView v = hit >= 0 ? g_v[hit].v : VK_NULL_HANDLE; if (hit >= 0) g_v[hit].last = now; pthread_mutex_unlock(&g_mu); return v;
     }
-    VkBufferViewCreateInfo ci = {VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, .buffer = buf, .format = fmt, .offset = off, .range = range};
+    VkBufferViewCreateInfo ci = {VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, .buffer = buf, .format = fmt, .offset = at, .range = whole};
     VkBufferView v = VK_NULL_HANDLE; VkResult r = vk.vkCreateBufferView(V.dev, &ci, NULL, &v);
     if (r) { pthread_mutex_unlock(&g_mu); static _Atomic int k; if (atomic_fetch_add(&k, 1) < 8) VRED("buffer texture ID %d: vkCreateBufferView (VkFormat %d, %llu bytes) failed (%d): not bound", id, fmt, (unsigned long long)range, r); return VK_NULL_HANDLE; }
     int slot = g_nv < NVIEW ? g_nv++ : -1, replaced = slot < 0;
     if (replaced) { slot = 0; for (int i = 1; i < NVIEW; i++) if (g_v[i].last < g_v[slot].last) slot = i; retire_view(g_v[slot].v); }
-    g_v[slot] = (tview){buf, off, range, fmt, v, now};
+    g_v[slot] = (tview){buf, at, whole, fmt, v, now};
     if (replaced) vh_rebuild(); else vh_put(slot);
     static int noted; if (!noted++) VLOG("buffer textures: bound as texel buffers over guest memory (first: texture ID %d, %u elements, VkFormat %d)", id, t.elems, fmt);
     pthread_mutex_unlock(&g_mu);
@@ -152,7 +205,7 @@ static void destroy_img(void *a) {
     if (x->mem) vk.vkFreeMemory(V.dev, x->mem, NULL);
     free(x);
 }
-static void retire_img(const timg *x) { timg *c = malloc(sizeof *c); if (!c) return; *c = *x; vka_after(vka_rp_fence(), destroy_img, c); }
+static void retire_img(const timg *x) { timg *c = malloc(sizeof *c); if (!c) return; *c = *x; vka_after(vka_exec_cur_fence(), destroy_img, c); }
 // The image shapes a buffer texture can be read as: 2D (rows of ROW texels) or 1D, no array, multisample or depth compare
 static int shape(uint8_t dim, int *is2d) {
     if (dim & (DMSH_VK_DIM_ARRAY | DMSH_VK_DIM_MS | DMSH_VK_DIM_DEPTH)) return 0;

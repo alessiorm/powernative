@@ -79,6 +79,10 @@ static void check_ue_set(int set) {
     float vals[2] = {1, 1}; *(uintptr_t *)(base + obj + 0x10) = (uintptr_t)vals;
     const ue_set_row off = {"r.TranslucentLightingVolume", "0", "DM_UE_TRANSLUCENT_VOLUME_OFF", 1}, lod = {"r.StaticMeshLODDistanceScale", "3.0", "", 0},
                      lod4 = {"r.StaticMeshLODDistanceScale", "4.0", "DM_UE_COARSER_MESHES", 0}, gone = {"r.LightMaxDrawDistanceScale", "0.5", "", 1};
+    const ue_set_row group[] = {off, {"r.ScreenPercentage", "75.0", off.env, 0}};
+    assert(!ue_group_ready(group, 2, off.env));  // old pack has only the first variable
+    cvar("r.ScreenPercentage", 0x20e00);
+    assert(ue_group_ready(group, 2, off.env));
     ue_set_st so = {0}, sl = {0}, sg = {0};
     assert(ue_set_on(&lod));                                              // a row without a switch: always on
     if (!set) { unsetenv("DM_UE_TRANSLUCENT_VOLUME_OFF"); assert(!ue_set_on(&off)); ue_set_apply(&off, NULL, &so); assert(*v == 1 && writes == 0 && !so.state); return; }

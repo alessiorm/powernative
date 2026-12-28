@@ -6,6 +6,7 @@
 // Appends the words of s (split in place at spaces and tabs) to argv[argc..max-1] and returns the new count; words past max are dropped. argv[max] stays free for a NULL.
 static inline int game_args_add(char **argv, int argc, int max, char *s) {
     if (!s) return argc;
-    for (char *t = strtok(s, " \t"); t && argc < max; t = strtok(NULL, " \t")) argv[argc++] = t;
+    char *cursor = NULL;
+    for (char *t = strtok_r(s, " \t", &cursor); t && argc < max; t = strtok_r(NULL, " \t", &cursor)) argv[argc++] = t;
     return argc;
 }

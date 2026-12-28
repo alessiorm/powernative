@@ -48,3 +48,10 @@ The games' own state: saves, scripted state, and behaviour that looks like a hos
 - **Fix:** in `DM_KEYS` that is `L+R~0.5` while the screen is up (presses on the title before it are lost).
 - **Found on:** [Super Mario 3D World + Bowser's Fury](../../dm/games/010028600EBDA000/README.md).
 - **Note:** on the game select, holding the stick right for a second (`7:LRight~1`) switches to Bowser's Fury, which also uses `nvnTextureGetSwizzle` and `nvnTextureGetStorageClass`. Map and level movement read the left stick only: `DM_KEYS` takes `LLeft` / `LUp` / `LRight` / `LDown`. A working route into World 1-1 on a fresh save: `DM_KEYS=6:A,10:A,14:L+R~0.5,17:A*3/2,24:Plus*6/3,45:A*6/3,66:LUp~1,70:A,74:LRight~1,78:A,82:LLeft~1,86:A` (World 1-1 by frame ~6000).
+
+### Stop loses progress buffered by the game
+
+- **Symptom:** A deliberate Stop can end a game before it submits its last save.
+- **Cause:** Enter and Leave were ignored and the host never delivered the Exit notification.
+- **Fix:** When an exit section is held, queue message 4 once, resume the game silently and wait at most 15 seconds before ending the process. A system kill or a game that never leaves its section can still lose progress.
+- **Found on:** Kingdom Hearts II Final Mix upstream. Tested with nested sections, duplicate requests and a full notification queue.

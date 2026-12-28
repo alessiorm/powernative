@@ -1,0 +1,21 @@
+# RichMan11 (Switch 1). Provisional Android profile.
+title_id	0100ACB0187C0000
+program_id	0100ACB0187C0000
+name	RichMan11
+ipa	RichMan11.ipa
+app_category	public.app-category.board-games
+build	v458752	1.0.7	main=a0f705aac0eb2188b02a91af465fee29	subsdk0=c781dd63daf0ddcdb9975da50a198f93	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
+package	v458752
+shader_versions	v458752
+modules	main subsdk0 sdk
+romfs_marker	Data/resources.assets
+zip_store	.assets:.bytes:.dat:.mp4:.resource:.ress:.metallib
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x1000000
+stdalloc_cap	0x40000000
+shader_groups	/Data/=data
+shader_note	RichMan11 shaders
+depth_mode	zero

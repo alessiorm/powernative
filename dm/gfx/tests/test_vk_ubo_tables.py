@@ -2,7 +2,9 @@
 with one element per handle 64 KiB holds (8,192), which the replay cannot bind element by element. Each access chain into the array and its load become a load of the handle word
 from the uniform buffer's block, its texture ID indexing the texture pool and its sampler ID the sampler pool, joined by OpSampledImage before each use. Modules are assembled with
 spirv-as and checked with spirv-val and the tool's own reflection (resources), and the rewritten words are run on a few handles by a small interpreter of the generated code."""
+import ast
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +14,19 @@ import unittest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[0] / 'tools'))
 import vk_android_spv as spv  # noqa: E402
+import dmsh_abi as abi  # noqa: E402
+
+
+def load_texture_spec():
+    tools = HERE.parents[0] / 'tools'
+    scope = {'re': re, 'abi': abi}
+    for file, function in [('dmsh_build.py', 'decode_ubo_tex'), ('vk_android_build.py', 'ubo_tex_spec')]:
+        path = tools / file
+        tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+        node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == function)
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), 'exec'), scope)
+    scope['NS'] = {'decode_ubo_tex': scope['decode_ubo_tex']}
+    return scope['ubo_tex_spec']
 
 # A pixel shader as the translator writes it: its own block for c[12] (float rows), a combined cube array of 8,192 handles from it, indexed by a computed handle position, the
 # sample in another block than the load
@@ -176,6 +191,17 @@ class UboHandleTables(unittest.TestCase):
             self.assertEqual(spv.ubo_handle_tables(m, {arr['id']: {'prefix': 'fp', 'slot': 9, 'off': 0, 'samp': (2, 0x18)}}), 1)
             validate(self, d, m)
             self.assertEqual(run_handle(m, {('fp_c12', 10): 0x2a, ('fp_c5', 6): 0x55 << 20}), {'t': 0x2a, 's': 0x55})
+
+    def test_uniform_texture_array_with_driver_sampler(self):
+        name = 'fp_tcube_cb196620_10568000'
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            m = assemble(d, COMBINED.replace('fp_tcube_cb12_0', name))
+            arr = by_name(m)[name]
+            spec = load_texture_spec()(name)
+            self.assertEqual(spv.ubo_handle_tables(m, {arr['id']: spec}), 1)
+            validate(self, d, m)
+            self.assertEqual(run_handle(m, {('fp_c12', 10): 0x2a, ('fp_c2', 0x568 // 4): 0x55 << 20}), {'t': 0x2a, 's': 0x55})
 
     def test_a_literal_equal_to_the_array_id_is_no_use(self):
         with tempfile.TemporaryDirectory() as d:

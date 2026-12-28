@@ -60,11 +60,51 @@ class Trinity(unittest.TestCase):
             jobs, taken = ss.trpfs_jobs([(path, rel)])
             self.assertEqual(taken, {path, 'data.trpfd'})
             self.assertEqual(jobs, [(path, rel, ((128, 'pack'),))])
+            # A different version's pack is absent. The unlisted 'pack' need not be decoded.
+            with mock.patch.object(ss, 'version_sources', return_value={rel + '#removed.trpak#1234': True}) as sources:
+                filtered, _ = ss.trpfs_jobs([(path, rel)], targeted=True, version='v2')
+                sources.assert_called_once_with('v2')
+                self.assertEqual(filtered, [])
+            with mock.patch.object(ss, 'version_sources', return_value={rel + '#pack#1234': True, rel + '#removed': True}):
+                self.assertEqual(ss.trpfs_jobs([(path, rel)], targeted=True, version='v2')[0], jobs)
             out = []
             with mock.patch.object(ss, 'oodle', return_value=b'shade') as decode, mock.patch.object(ss, 'scan_blob') as scan:
                 ss.trinity_shaders(*jobs[0], out)
             decode.assert_called_once_with(b'zip', 5)
             scan.assert_called_once_with(b'shade', '/arc/data.trpfs#pack#0000000000001234', out)
+
+    def test_a_pack_is_named_by_its_name_hash_without_reading_it(self):
+        self.assertEqual(ss.trinity_hash(b''), 0xcbf29ce484222645)
+        archive = bytearray(b'\xff' * 320)   # the first pack's own bytes are not a table: a read there fails
+        archive[:128] = ss.ONEPACK + bytes(120)
+        struct.pack_into('<QI', archive, 8, 16, 24)
+        struct.pack_into('<4H', archive, 24, 8, 12, 4, 8)
+        struct.pack_into('<iII', archive, 40, 16, 20, 48)
+        struct.pack_into('<IQQ', archive, 64, 2, ss.trinity_hash(b'known'), 0x77)   # the second's hash is of no name: its first file's hash names it
+        struct.pack_into('<IQQ', archive, 96, 2, 128, 200)
+        struct.pack_into('<I', archive, 200, 32)
+        struct.pack_into('<4H', archive, 216, 8, 12, 4, 8)
+        struct.pack_into('<iI', archive, 232, 16, 28)
+        struct.pack_into('<IQ', archive, 264, 1, 0x1234)
+        index = bytearray(224)
+        struct.pack_into('<I', index, 0, 32)
+        struct.pack_into('<6H', index, 16, 12, 20, 4, 8, 12, 16)
+        struct.pack_into('<i4I', index, 32, 16, 28, 40, 52, 64)
+        struct.pack_into('<IQ', index, 64, 1, 0x1234)
+        struct.pack_into('<III', index, 80, 2, 76, 120)
+        struct.pack_into('<II', index, 96, 1, 76)
+        struct.pack_into('<III', index, 112, 2, 76, 72)
+        struct.pack_into('<I4s', index, 160, 4, b'pack')
+        struct.pack_into('<HH', index, 168, 4, 4)
+        struct.pack_into('<i', index, 176, 8)
+        struct.pack_into('<HHH', index, 184, 6, 12, 4)
+        struct.pack_into('<iQ', index, 192, 8, 100)
+        struct.pack_into('<I5s', index, 208, 5, b'known')
+        path, rel = 'data.trpfs', 'arc/data.trpfs'
+        def open_entry(name, mode): return SeekableEntry(archive) if name == path else io.BytesIO(index)
+        with mock.patch.object(ss, 'open', side_effect=open_entry), mock.patch.object(romfs, 'open', side_effect=open_entry), mock.patch.object(ss.os.path, 'exists', return_value=True):
+            jobs, _ = ss.trpfs_jobs([(path, rel)])
+        self.assertEqual([pack for _, _, packs in jobs for pack in packs], [(128, 'known'), (200, 'pack')])
 
     def test_read_checks_the_extent_before_reading(self):
         with SeekableEntry(ss.ONEPACK) as entry:

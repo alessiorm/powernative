@@ -1,0 +1,20 @@
+# Eternal Palace Sakura (Switch 1). Provisional Android profile.
+title_id	0100BC402704C000
+program_id	0100BC402704C000
+name	Eternal Palace Sakura
+ipa	EternalPalaceSakura.ipa
+app_category	public.app-category.games
+build	v65536	1.0.1	main=da9e18b82606d9b776591bea98747085	subsdk0=92a5f1a1e8d50e4d05b2212f564bf226	sdk=ab3835b2a37b1916e296f27e82dd4e36
+package	v65536
+shader_versions	v65536
+modules	main subsdk0 sdk
+romfs_marker	Data/StreamingAssets/sakura-build-info.json
+zip_store	.assets:.bundle:.dat:.ress:.metallib
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x1000000
+shader_groups	/Data/=data
+shader_note	Eternal Palace Sakura shaders
+depth_mode	zero

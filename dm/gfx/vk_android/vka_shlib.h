@@ -40,6 +40,12 @@ const dmsh_vk_module *vka_shlib_module(const vka_shlib *L, const dmsh_vk_entry *
 static inline uint64_t vka_shlib_c1_off(const dmsh_vk_entry *e) { return (uint64_t)e->c1_off_hi << 32 | e->c1_off; }
 static inline uint64_t vka_shlib_mod_off(const dmsh_vk_module *m) { return (uint64_t)m->off_hi << 32 | m->off; }
 static inline const uint8_t *vka_shlib_c1(const vka_shlib *L, const dmsh_vk_entry *e) { return e->c1_len ? L->blob + vka_shlib_c1_off(e) : NULL; }
+static inline uint32_t vka_shlib_c1_size(const dmsh_vk_entry *e) {
+    return e->c1_len - e->first_store_count * DMSH_VK_FIRST_STORE_SIZE;
+}
+static inline const uint8_t *vka_shlib_first_stores(const vka_shlib *L, const dmsh_vk_entry *e) {
+    return e->first_store_count ? vka_shlib_c1(L, e) + vka_shlib_c1_size(e) : NULL;
+}
 // The module's SPIR-V words, decompressed when stored with zstd: malloc'd (the caller frees), *nbytes its size. NULL with err on a bad module
 uint32_t *vka_shlib_spirv(const vka_shlib *L, const dmsh_vk_module *m, size_t *nbytes, char *err, size_t errn);
 // What an entry is, as one number for the pipeline cache's stamp (vka_pso.c, vka_pckeep.h): the 64-byte entry with its positions in the file zeroed (first module, first

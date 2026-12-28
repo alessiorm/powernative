@@ -2,7 +2,7 @@
 """Sampled keep: a quick check that lets a pack's older Android shader library stand as this version's (android/SHADERS.md, "Sampled keep").
 
     python3 shader_sample.py --game <title ID> --pack <pack folder> --old <older version> --abi <12 hex> --inputs <12 hex> --work <folder>
-                             --romfs <spec> [--main <spec>] [--n 300] [--first 200] [--seed S] [--jobs J]
+                             --romfs <spec> [--scratch <private folder>] [--main <spec>] [--n 300] [--first 200] [--seed S] [--jobs J]
 
 An APK update that moves DMSH_VK_CHAIN leaves a pack with the older library (it plays meanwhile). When a full build, a delta manifest or a stamp row is not at hand, this tool
 asks whether the new tools would have made the same library: it translates at most N shaders IN ALL (default 300, DM_SHADER_SAMPLE), a vertex shader counted with the
@@ -19,6 +19,7 @@ that can pass. The verify step covers it for what is played (shader_layer.py --v
 Not one of the chain's files (android/SHADERS.md, Versions): no library version moves. Exit code: 0 accepted, 10 differences (not accepted), 11 not eligible or too few shaders
 could be checked, 2 a bad argument, other: a failure of the translation. The result is also written to <pack>/shaders/.sample-<V>.json, accepted or not, so it is not asked again.
 
+With --scratch, the layer, first.tsv and resume key live there. Progress and stop markers remain in <work>.
 Resume: a check that is stopped (exit 12: the player started a game or skipped it) or killed keeps what it translated in <work>/layer (the requests and the layer's one result file
 a shader), with <work>/resume.json, the key of that run (the older version, this version, the chain, the profile's inputs, the ABI, the game file, the sample size, the seed and
 the drawn keys' digest). A later run with the same key translates only the shaders that have no result yet; any other key starts afresh. The seed is stable for an older
@@ -215,7 +216,22 @@ def with_mates(sample, infos, pairs, limit=MAX_MATES):
     return sorted(out), dropped
 
 
-def compare(old, new_path, keys):
+def probe_keys(keys, infos, pairs, seed):
+    """Choose up to eight entries from the final draw, including all pixel partners of each vertex.
+    Small samples do not warrant a second library build."""
+    if len(keys) < 64: return []
+    order = list(keys)
+    random.Random(seed).shuffle(order)
+    chosen = set()
+    for k in order:
+        group, dropped = with_mates([k], infos, pairs)
+        if not dropped and len(chosen.union(group)) <= 8:
+            chosen.update(group)
+            if len(chosen) == 8: break
+    return sorted(chosen)
+
+
+def compare(old, new_path, keys, *, confirmed_only=False):
     """(the keys compared, [keys whose entry differs or is missing in the new library]) of an older delta.Library and the new library file: entry hashes (vk_android_delta.entry_hash)"""
     N = delta.Library(new_path)
     try:
@@ -223,10 +239,13 @@ def compare(old, new_path, keys):
         for k in keys:
             io, i = old.index.get(k), N.index.get(k)
             if io is None: continue   # (not in the older library: nothing to compare)
-            try: ho = old.hash_of(io, zstd)[1]
-            except Exception: diff.append(k); continue
-            try: hn = N.hash_of(i, zstd)[1] if i is not None else None
-            except Exception: hn = None
+            try:
+                ho = old.hash_of(io, zstd)[1]
+                hn = N.hash_of(i, zstd)[1] if i is not None else None
+            except Exception:
+                if not confirmed_only: diff.append(k)
+                continue
+            if confirmed_only and hn is None: continue
             (same if hn == ho else diff).append(k)
         return sorted(same + diff), sorted(diff), (N.sg, N.sa)
     finally: N.close()
@@ -376,7 +395,7 @@ class Progress:
     def stop(self): self._stop.set(); self._t.join(2)
 
 
-def translate(game, work, keys, infos, rom, main_spec, jobs):
+def translate(game, work, keys, infos, rom, main_spec, jobs, *, status=None, total=None):
     """The requests of keys written from the game's files (shader_seed.py) in work/layer, translated by shader_layer.py as a layer is → the new library's path or None. What a
     stopped run of the same key left there (run: prepare_resume) is kept: the requests written are not read again from the game's files, and shaders with a result are not
     translated again (shader_layer.py's results, one file a shader)"""
@@ -386,7 +405,7 @@ def translate(game, work, keys, infos, rom, main_spec, jobs):
     stage = {k: s for k, s, _ in infos}
     first = Path(work) / 'first.tsv'
     first.write_text(''.join(f'{k}\t{stage[k]}\n' for k in keys))
-    ticker = Progress(work, root, len(keys), reused_results(work, keys)); ticker.start()
+    ticker = Progress(status or work, root, total or len(keys), reused_results(work, keys)); ticker.start()
     try:
         ticker.phase = 'seed'
         SEED.seed(game, root, first, rom, main_spec, None, False, jobs)
@@ -493,7 +512,7 @@ def clear_resume(work):
     """A verdict: nothing of the check is kept (the launcher removes the rest of the work folder)"""
     work = Path(work)
     shutil.rmtree(work / 'layer', ignore_errors=True)
-    for f in (RESUME_FILE, STOPPED_FILE, PROGRESS_FILE): (work / f).unlink(missing_ok=True)
+    for f in (RESUME_FILE, STOPPED_FILE, PROGRESS_FILE, 'first.tsv'): (work / f).unlink(missing_ok=True)
 
 
 def chain_of_tree():
@@ -502,10 +521,15 @@ def chain_of_tree():
     return m.group(1) if m else ''
 
 
-def run(game, pack, old_version, abi, inputs, work, rom, main_spec, n, seed, jobs, translate_fn=translate, out=print, same_abis=(), n_first=None, known=KNOWN_FILE):
+def run(game, pack, old_version, abi, inputs, work, rom, main_spec, n, seed, jobs, translate_fn=None, out=print, same_abis=(), n_first=None, known=KNOWN_FILE, scratch=None):
     """The whole check → (exit code, result record). translate_fn(game, work, keys, infos, rom, main, jobs) → (new library path or None, the translation's exit code, requests written).
     seed None: stable_seed (the same draw for this older library and these tools, so a stopped check resumes)"""
     import shader_layer as LAYER
+    # Keep the launcher's progress and stop markers beside the pack. Only the private
+    # resume key authorizes reuse of private requests and translation results.
+    status = Path(work)
+    status.mkdir(parents=True, exist_ok=True)
+    work = Path(scratch) if scratch else status
     version = LAYER.chain_version() or ''
     if seed is None: seed = stable_seed(game.id, old_version, version, chain_of_tree())
     shaders = Path(pack) / 'shaders'
@@ -516,7 +540,7 @@ def run(game, pack, old_version, abi, inputs, work, rom, main_spec, n, seed, job
         rec['why'] = why; write_result(shaders, version, rec); decided[0] = True; out(f'sampled keep: {why}'); return code, rec
     def stopped():
         # nothing is decided: the check is asked again, and what it translated stays in the work folder for that run (resume.json); the stop's time holds the next start back
-        try: write_json(Path(work) / STOPPED_FILE, {'at_ms': int(time.time() * 1000), 'done': reused_results(work, keys), 'total': len(keys)})
+        try: write_json(status / STOPPED_FILE, {'at_ms': int(time.time() * 1000), 'done': reused_results(work, keys), 'total': len(keys)})
         except OSError: pass
         rec['why'] = 'stopped'; out(f'sampled keep: stopped, no verdict ({reused_results(work, keys)} of {len(keys)} shaders translated are kept for the next run)'); return EXIT_STOPPED, rec
     keys = []
@@ -541,10 +565,32 @@ def run(game, pack, old_version, abi, inputs, work, rom, main_spec, n, seed, job
             f' (at most {n}), of {len(infos)} shaders' + (f'; {len(dropped)} vertex shaders left out for their many pairs' if dropped else ''))
         rec['requested'] = len(sample); rec['from_first'] = from_first; rec['from_random'] = from_random; rec['total'] = len(keys)
         n_first_used = first_size() if n_first is None else n_first
-        if prepare_resume(work, resume_key(game.id, old_version, version, chain_of_tree(), inputs, old.abi, rom, main_spec, n, n_first_used, seed, keys)):
+        resumed = prepare_resume(work, resume_key(game.id, old_version, version, chain_of_tree(), inputs, old.abi, rom, main_spec, n, n_first_used, seed, keys))
+        if work != status:
+            (status / STOPPED_FILE).unlink(missing_ok=True)
+            write_json(status / RESUME_FILE, {'total': len(keys)})
+        if resumed:
             rec['reused'] = reused_results(work, keys)
             out(f'sampled keep: resuming, {rec["reused"]} of {len(keys)} shaders translated by an earlier run that was stopped')
-        try: new, rc, nreq = translate_fn(game, work, keys, infos, rom, main_spec, jobs)
+        def build(batch):
+            args = (game, work, batch, infos, rom, main_spec, jobs)
+            if translate_fn is not None: return translate_fn(*args)
+            return translate(*args, status=status, total=len(keys))
+
+        # The layer carries results into the expanded request set. Never shrink a
+        # resumed layer to the probe or accept a library on probe evidence alone.
+        probe = [] if resumed else probe_keys(keys, infos, pairs, seed)
+        try:
+            if probe:
+                new, rc, nreq = build(probe)
+                if rc == INTERRUPTED: return stopped()
+                if rc == 0 and new and nreq == len(probe):
+                    checked, diff, _ = compare(old, new, probe, confirmed_only=True)
+                    # An absent pixel partner could change vertex padding.
+                    if diff and len(checked) == len(probe):
+                        rec.update(sample=len(checked), mismatches=len(diff))
+                        return done(EXIT_DIFFERENT, f'not accepted: {len(diff)} of {len(checked)} checked shaders differ in the first batch')
+            new, rc, nreq = build(keys)
         except KeyboardInterrupt: return stopped()
         if rc == INTERRUPTED: return stopped()
         if new is None: return done(EXIT_INELIGIBLE if rc == 0 else rc, f'the translation made no library (exit {rc}, {nreq} requests written)')
@@ -560,7 +606,9 @@ def run(game, pack, old_version, abi, inputs, work, rom, main_spec, n, seed, job
         return done(EXIT_ACCEPTED, f'sampled keep: {len(checked)} of {len(checked)} shaders identical')
     finally:
         old.close()
-        if decided[0]: clear_resume(work)   # (a verdict: the translation's requests, results and library are not kept; a stop or a failure keeps them for the next run)
+        if decided[0]:
+            clear_resume(work)
+            if work != status: clear_resume(status)
         shutil.rmtree(TMPWORK(game.id), ignore_errors=True)
 
 
@@ -575,6 +623,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--game', required=True); ap.add_argument('--pack', required=True); ap.add_argument('--old', required=True)
     ap.add_argument('--same-abis', default=''); ap.add_argument('--abi', required=True); ap.add_argument('--inputs', required=True); ap.add_argument('--work', required=True)
+    ap.add_argument('--scratch', help='private directory for resumable sample files')
     ap.add_argument('--romfs', required=True); ap.add_argument('--main')
     ap.add_argument('--n', type=int); ap.add_argument('--first', type=int); ap.add_argument('--seed', type=int)
     ap.add_argument('--jobs', type=int, default=int(os.environ.get('J', '1')))
@@ -591,7 +640,7 @@ def main(argv=None):
     faulthandler.dump_traceback_later(90, repeat=True, file=stacks)   # where a slow or stuck check waits, every 1.5 minutes (cancelled at the end)
     try:
         code, _ = run(G.load(a.game), a.pack, a.old, a.abi, a.inputs, a.work, a.romfs, a.main, n, seed, a.jobs, same_abis=tuple(a.same_abis.split()),
-                       n_first=first_size() if a.first is None else max(0, a.first))
+                       scratch=a.scratch, n_first=first_size() if a.first is None else max(0, a.first))
     finally:
         faulthandler.cancel_dump_traceback_later(); stacks.close()
     return code

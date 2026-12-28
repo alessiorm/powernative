@@ -9,8 +9,8 @@
 #include <stdint.h>
 
 // What a task or mesh module of the library is, read from the module itself (the translator's SpirvMeshEntry.cs forms). Words: what one vertex or primitive takes in
-// the arena. A vertex: position x, y, z, w, then the point size (points), then 4 words per per-vertex location in vloc order. A primitive: its indices (3, or 1 for
-// a point), then the cull word (points), then 4 words per per-primitive location in ploc order; an indexed draw's primitive is its 3 indices only
+// the arena. A vertex: position x, y, z, w, then the point size (points), then 4 words per per-vertex location in vloc order and one word per clip distance.
+// A primitive: its indices (3, or 1 for a point), then the cull word (points), then 4 words per per-primitive location in ploc order. An indexed draw has only 3 indices.
 typedef struct {
     int task;                       // 1 task (TaskEXT), 0 mesh (MeshEXT)
     uint32_t local[3], threads;     // the workgroup
@@ -22,6 +22,7 @@ typedef struct {
     int nvloc, nploc;
     uint32_t vw, pw;                // mesh: words per vertex, words per primitive (the expanded form's)
     int indexed;                    // mesh: drawn as indexed triangles (triangles without per-primitive values); else expanded (each corner a vertex of its own)
+    uint32_t clip_count;            // mesh: ClipDistance occupies the last clip_count vertex words
 } vka_memu_layout;
 
 // The layout of a task or mesh module. 1 = known; 0 with the reason in err (a form the emulation does not take: lines, other built-in outputs, 16-bit outputs)
@@ -37,7 +38,7 @@ void vka_memu_rec_mesh(const vka_memu_layout *L, uint32_t rec[32]);
 // the program reads as WorkgroupId (CtaId): its index among its task's mesh workgroups, or, without a task, the draw's first workgroup plus its own index (task: the same)
 uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, size_t errn);
 // The vertex shader that draws a mesh layout's arena words: indexed (VertexIndex = the arena vertex) or expanded (VertexIndex = slot x DRAWV + primitive x corners +
-// corner), with Position (Invariant), PointSize for points, every per-vertex location, and every per-primitive location as an output of each of its corners. Set 0
+// corner), with Position (Invariant), PointSize for points, optional ClipDistance array and all per-vertex and per-primitive locations. Set 0
 // binding VKA_MEMU_ARENA_BINDING. malloc'd (*out_nw words), NULL with the reason in err
 uint32_t *vka_memu_vs(const vka_memu_layout *L, size_t *out_nw, char *err, size_t errn);
 // A pixel shader of per-primitive inputs (PerPrimitiveEXT, made Flat by the library build) for a vertex pipeline: the decoration, MeshShadingEXT and SPV_EXT_mesh_shader

@@ -4,12 +4,8 @@
 // SPDX-FileCopyrightText: Copyright 2025 lsfg-vk
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Ported to C for Banana Native from Eden's src/video_core/frame_gen/lossless_dll.cpp and lsfg_translate.cpp: the user's own Lossless.dll (Lossless Scaling) is a PE image
-// whose RCDATA resources hold the frame generation shaders as SPIR-V. The performance set's modules (255, 256, 280..302) are taken from their native-FP16 twins
-// (resource ID + 49) and their bindings renumbered in (set, binding) order, as the descriptor set layouts of lsfg_chain.c expect; so are the quality set's (257..279, lsfg-vk's
-// v3.1) where the DLL has all of them (it is optional: the performance set alone loads). Unlike Eden there is no translated-module cache: reading and renumbering the image
-// takes a few milliseconds. Nothing of the DLL is ever part of this repository or the APK
 #include "lsfg.h"
+#include "lsfg_dxbc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +29,7 @@
 #define RESOURCE_SUBDIRECTORY_FLAG 0x80000000u
 #define RESOURCE_TYPE_RCDATA 10
 #define SPIRV_MAGIC 0x07230203u
+#define DXBC_MAGIC 0x43425844u
 
 typedef struct { const uint8_t *p; size_t n; } img_t;
 typedef struct { uint32_t va, vsize, raw, rsize; } section_t;
@@ -63,6 +60,18 @@ static int is_spirv(const uint8_t *p, size_t n) { uint32_t m; if (n < 20 || n % 
 static const res_t *res_find(const res_t *res, int nres, uint32_t id) {   // module id's native-FP16 twin
     for (int j = 0; j < nres; j++) if (res[j].id == id + LSFG_NATIVE_FP16_OFFSET && is_spirv(res[j].p, res[j].n)) return &res[j];
     return NULL;
+}
+static int is_dxbc(const uint8_t *p, size_t n) { uint32_t m; if (n < 4) return 0; memcpy(&m, p, 4); return m == DXBC_MAGIC; }
+static const res_t *res_exact(const res_t *res, int nres, uint32_t id) {
+    for (int j = 0; j < nres; j++) if (res[j].id == id) return &res[j];
+    return NULL;
+}
+// Lossless Scaling 3: native FP16 SPIR-V at id + 49. Lossless Scaling 4 (LSFG 4): DXBC at the base id itself, translated on load (dm/gfx/vk_android/lsfg/dxbc)
+static const res_t *res_shader(const res_t *res, int nres, uint32_t id) {
+    const res_t *n = res_find(res, nres, id);
+    if (n) return n;
+    const res_t *d = res_exact(res, nres, id);
+    return d && is_dxbc(d->p, d->n) ? d : NULL;
 }
 static int res_dir(const img_t *im, size_t dir, uint32_t (*ent)[2], int max) {
     uint16_t nn, ni; if (!rd16(im, dir + RESOURCE_NAMED_COUNT_OFFSET, &nn) || !rd16(im, dir + RESOURCE_ID_COUNT_OFFSET, &ni)) return -1;
@@ -149,11 +158,11 @@ static int parse(const img_t *im, res_t *res, int *nres) {
     *nres = collect_rcdata(im, sec, ns, base, res, 4096);
     if (*nres < 0) return LSFG_MISSING_SHADERS;
     int nid; const uint32_t *ids = ids_all(&nid);
-    for (int i = 0; i < nid; i++) if (!res_find(res, *nres, ids[i])) return LSFG_MISSING_SHADERS;
+    for (int i = 0; i < nid; i++) if (!res_shader(res, *nres, ids[i])) return LSFG_MISSING_SHADERS;
     return LSFG_OK;
 }
 static int has_quality(const res_t *res, int nres) {
-    for (uint32_t id = QUALITY_FIRST; id <= QUALITY_LAST; id++) if (!res_find(res, nres, id)) return 0;
+    for (uint32_t id = QUALITY_FIRST; id <= QUALITY_LAST; id++) if (!res_shader(res, nres, id)) return 0;
     return 1;
 }
 static int take(lsfg_modules *out, const res_t *hit, uint32_t id) {   // a copy of the module with its bindings renumbered
@@ -163,6 +172,33 @@ static int take(lsfg_modules *out, const res_t *hit, uint32_t id) {   // a copy 
     renumber(w, hit->n / 4);
     out->m[out->n++] = (lsfg_module){id, (uint32_t)(hit->n / 4), w};
     return LSFG_OK;
+}
+static int take_shader(lsfg_modules *out, const res_t *hit, uint32_t id) {   // native FP16 SPIR-V, or DXBC translated in memory on load (Lossless Scaling 4)
+    if (!hit) return LSFG_MISSING_SHADERS;
+    if (is_spirv(hit->p, hit->n)) return take(out, hit, id);
+    uint32_t *w = NULL, nw = 0;
+    if (lsfg_dxbc_to_spirv(hit->p, hit->n, &w, &nw) || !w || nw < 5 || w[0] != SPIRV_MAGIC || out->n >= LSFG_NMODULES_ALL) {
+        free(w);
+        return LSFG_TRANSLATION_FAILED;
+    }
+    renumber(w, nw);   // (set, binding) order, as for the native modules: lsfg_chain.c's layouts
+    out->m[out->n++] = (lsfg_module){id, nw, w};
+    return LSFG_OK;
+}
+
+static int load_optional_quality(lsfg_modules *out, const res_t *res, int nres) {
+    int perf_n = out->n;
+    for (uint32_t id = QUALITY_FIRST; id <= QUALITY_LAST; id++) {
+        if (take_shader(out, res_shader(res, nres, id), id)) {
+            for (int i = perf_n; i < out->n; i++) {
+                free(out->m[i].words);
+                out->m[i] = (lsfg_module){0};
+            }
+            out->n = perf_n;
+            return 0;
+        }
+    }
+    return 1;
 }
 
 int lsfg_dll_load(const char *path, lsfg_modules *out) {
@@ -174,11 +210,8 @@ int lsfg_dll_load(const char *path, lsfg_modules *out) {
     r = parse(&im, res, &nres);
     if (!r) {
         int nid; const uint32_t *ids = ids_all(&nid);
-        for (int i = 0; i < nid && !r; i++) r = take(out, res_find(res, nres, ids[i]), ids[i]);
-        if (!r && has_quality(res, nres)) {
-            for (uint32_t id = QUALITY_FIRST; id <= QUALITY_LAST && !r; id++) r = take(out, res_find(res, nres, id), id);
-            out->quality = !r;
-        }
+        for (int i = 0; i < nid && !r; i++) r = take_shader(out, res_shader(res, nres, ids[i]), ids[i]);
+        if (!r && has_quality(res, nres)) out->quality = load_optional_quality(out, res, nres);
         const lsfg_module *g = r ? NULL : lsfg_module_get(out, LSFG_SH_GENERATE);   // DM_LSFG_FRAG's fragment shader (none: the compute pass only)
         uint32_t cap = g ? g->nwords + 64 : 0, *fw = cap ? malloc(cap * 4u) : NULL, fn = fw ? lsfg_frag_from_generate(g->words, g->nwords, fw, cap) : 0;
         if (fn) out->frag = (lsfg_module){LSFG_SH_GENERATE, fn, fw}; else free(fw);

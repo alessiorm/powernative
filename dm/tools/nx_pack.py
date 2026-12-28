@@ -8,8 +8,8 @@ launcher's are checked against a second implementation, not against themselves.
              [--nca [--nca-magic DNCA|NCA3] [--nca-compress]] [--nca-tree] [--app-id HEX] [--extension TYPE[:required]] [--level N]
 
 Each dump folder is one application (several folders: a collection, which the readers refuse). Each version folder's package (its exefs/ and romfs/, and data/
-and program<n>/ when they are there) is a snapshot's root: base/ → base (type 0), updates/<v>/ → update (1; standalone update, 3, when there is no base/),
-dlc/<title id>/... → DLC (2) with the add-on title ID (flag ADDON_TITLE_ID). The application ID is program 0's main.npdm program ID (--app-id for a dump
+and program<n>/ when they are there) is a snapshot's root: base/ is base (type 0), updates/<v>/ is update (1; standalone update, 3, when there is no base/),
+dlc/<title id>/... is DLC (2) with the add-on title ID (flag ADDON_TITLE_ID). The application ID is program 0's main.npdm program ID (--app-id for a dump
 without one). In the console's layout each program/<n>/ of a version folder is a program of its own (an NxProgram with its main.npdm's ID, its own snapshots;
 updates of a program without a base are standalone updates), as NXConvert's folder import makes them; a flattened program<n>/ stays a folder in program 0's tree.
   --codec        auto (default): each block one zstd frame when that shrinks it, else RAW; raw: every block RAW (no zstd module needed); zstd: every block a frame

@@ -489,6 +489,7 @@ GFX = (
     ('image cache over limit', '[dm] [vk] image cache: ', False),
     ('finalized pool evictions', '[dm] [vk] finalized pool ', False),
     ('pace', '[dm] [vk] pace up to frame', False),
+    ('GPU timing', '[dm] [vk] gpu prof: frame ', False),
     ('pace cost', '[dm] [vk] pace cost', False),
     ('long compiles', '[dm] [vk] long compile', False),
     ('pipeline cache', '[dm] [vk] pipeline cache: ', False),
@@ -1105,4 +1106,5 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8')
     sys.exit(main())

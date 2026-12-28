@@ -9,9 +9,10 @@ pack as it does for a folder.
 
 Superblock (0x80) at 0, then the TOC (packages, dirs, files, children, string pool; SHA-256 in the superblock), then the
 blob region. A package is `base` (kind 0), `update` (1, one per version) or `addon` (2, own title ID); each has an
-`exefs_dir` and a `romfs_dir` (0xFFFFFFFF = none). Each file is one extent, 16-byte aligned, codec 0 (raw) or 1 (one zstd
-frame for the whole file, content size in the frame header). Equal files may share one extent. An update package holds a
+`exefs_dir` and a `romfs_dir` (0xFFFFFFFF = none). Each file is one extent, 16-byte aligned, codec 0 (raw), 1 (one zstd
+frame for the whole file), or 2 (LZ4B blocks with a seek table). Equal files may share one extent. An update package holds a
 full RomFS (as `updates/<version>/romfs` does in a folder dump): no layering is needed.
+If a base or update omits its RomFS index, the readers can recover `program/<index>/romfs` when exactly one program directory contains the indexed ExeFS.
 
 ## Naming a package: `<file>.nup:<selector>`
 
@@ -85,7 +86,7 @@ works (`/proc/self/fd/<n>` reopened by path is not reliable on every provider). 
   a NUP view, so `shader_split.py`, `romfs_image.py` and `pack_dump.py` (scan, pack_version, pack_dlc) take `.nup` paths with
   no code of their own. `<file>.nup:` with an empty selector is the container root (folders `base`, `update/<v>`,
   `addon/<tid>`); a path naming a missing package is not found.
-- zstd module: `compression.zstd` (Python 3.14: bananative-env on the Mac, the phone's CPython 3.14.6), else
+- zstd module: `compression.zstd` (Python 3.14: bananative-env on the Mac, the phone's CPython 3.14.11), else
   `backports.zstd`; imported at the first compressed file, so a raw-only `.nup` needs none.
 - The rewriter reads plain files: `pack_android.py` copies a NUP module into the pack's `.nup-src/<module>/` for
   `patch_nso.py` and deletes it after (`rewriter_src`). `nso.py` and the other `REWRITER` files are unchanged, so the rewrite

@@ -82,6 +82,14 @@ namespace Ryujinx.Graphics.Shader.Instructions
             int mode = x.Bits(64, 96);
             int offset = x.Bits(40, 64);
 
+            // Bits 74..75 select unsigned byte, halfword or word within the task payload
+            // (nxnative a82d66e2c). Preserve the narrow store so adjacent lanes share a word safely.
+            int width = mode & 0xc00;
+            if ((mode & ~0xc00) is 0x3000 or 0xb000 && width < 0x800)
+            {
+                mode = (mode & ~0xc00) | 0x800;
+            }
+
             AStageWindow window = load
                 ? mode switch { 0x7800 => AStageWindow.Header, 0x3800 => AStageWindow.TaskMemoryRead, 0xb800 => AStageWindow.TaskMemoryReadBack, _ => AStageWindow.None }
                 : mode switch { 0xb800 => AStageWindow.TaskMemoryWrite, 0xf800 => AStageWindow.VertexPlanes, 0x8000 => AStageWindow.PrimitiveIndices, 0x8800 => AStageWindow.PrimitiveHeader, _ => AStageWindow.None };
@@ -105,6 +113,17 @@ namespace Ryujinx.Graphics.Shader.Instructions
             }
 
             Operand address = x.Ra == RegisterConsts.RegisterZeroIndex ? Const(offset) : context.IAdd(Register(x.Ra, RegisterType.Gpr), Const(offset));
+
+            Operand PayloadValue(Operand bits)
+            {
+                if (width == 0x800)
+                {
+                    return bits;
+                }
+
+                Operand shift = context.ShiftLeft(context.BitwiseAnd(address, Const(3)), Const(3));
+                return context.BitwiseAnd(context.ShiftRightU32(bits, shift), Const(width == 0 ? 0xff : 0xffff));
+            }
 
             switch (window)
             {
@@ -133,14 +152,14 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
                         if (x.Ra == RegisterConsts.RegisterZeroIndex && offset < 4)
                         {
-                            ASet(context, x, index);
+                            ASet(context, x, PayloadValue(index));
                             return;
                         }
 
                         mesh.DeclarePayload(context.ResourceManager.Properties);
                         Operand word = context.ShiftRightU32(context.BitwiseAnd(address, Const(mesh.PayloadWords * 4 - 1)), Const(2));
                         Operand loaded = context.Load(StorageKind.SharedMemory, mesh.PayloadMemoryId, word);
-                        ASet(context, x, x.Ra == RegisterConsts.RegisterZeroIndex ? loaded : context.ConditionalSelect(context.ICompareEqual(word, Const(0)), index, loaded));
+                        ASet(context, x, PayloadValue(x.Ra == RegisterConsts.RegisterZeroIndex ? loaded : context.ConditionalSelect(context.ICompareEqual(word, Const(0)), index, loaded)));
                     }
 
                     return;
@@ -151,7 +170,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     {
                         Operand word = context.ShiftRightU32(context.BitwiseAnd(address, Const(mesh.PayloadWords * 4 - 1)), Const(2));
                         Operand loaded = context.Load(StorageKind.SharedMemory, mesh.PayloadMemoryId, word);
-                        ASet(context, x, loaded);
+                        ASet(context, x, PayloadValue(loaded));
                     }
 
                     return;
@@ -162,7 +181,22 @@ namespace Ryujinx.Graphics.Shader.Instructions
             switch (window)
             {
                 case AStageWindow.TaskMemoryWrite:
-                    context.Store(StorageKind.SharedMemory, mesh.PayloadMemoryId, context.ShiftRightU32(context.BitwiseAnd(address, Const(mesh.PayloadWords * 4 - 1)), Const(2)), value);
+                    Operand offsetBytes = context.BitwiseAnd(address, Const(mesh.PayloadWords * 4 - 1));
+                    Operand payloadWord = context.ShiftRightU32(offsetBytes, Const(2));
+                    if (width == 0x800)
+                    {
+                        context.Store(StorageKind.SharedMemory, mesh.PayloadMemoryId, payloadWord, value);
+                        break;
+                    }
+
+                    // SharedStoreSmallIntCas normally runs only for compute shaders.
+                    Operand shift = context.ShiftLeft(context.BitwiseAnd(offsetBytes, Const(3)), Const(3));
+                    Operand retry = Label();
+                    context.MarkLabel(retry);
+                    Operand expected = context.Load(StorageKind.SharedMemory, mesh.PayloadMemoryId, payloadWord);
+                    Operand updated = context.BitfieldInsert(expected, value, shift, Const(width == 0 ? 8 : 16));
+                    Operand found = context.AtomicCompareAndSwap(StorageKind.SharedMemory, mesh.PayloadMemoryId, payloadWord, expected, updated);
+                    context.BranchIfTrue(retry, context.ICompareNotEqual(found, expected));
                     break;
 
                 case AStageWindow.VertexPlanes:

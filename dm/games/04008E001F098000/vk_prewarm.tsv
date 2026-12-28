@@ -1,0 +1,53 @@
+recipe	1
+build	v65536	main=3941550a42845731651bcd05edbb4703	subsdk0=d5bc474e0cefa2140efbe3a300aff60d	sdk=0c5ec6021e995368f68fba79c3ed0c5b
+# Unique Android draws for shader pairs with a logged frame-path link of at least 16 ms.
+state	1	cfmt0=122	dfmt=126	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=7	att0.dsta=7	att0.mask=15
+draw	1	a213739749d11947	3ff7d3f4819ebd6b
+state	2	cfmt0=97	dfmt=126	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=7	att0.dsta=7	att0.mask=15
+draw	2	d67482301b9b408a	87aebbe552e22fdf
+state	3	cfmt0=122	dfmt=126	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=1	att0.dst=7	att0.srca=1	att0.mask=15
+draw	3	00621a86eed6af5f	8506b8db9b84a2f2
+draw	3	3d464961df064162	43c676bc37bc5a3f
+state	4	cfmt0=97	dfmt=126	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=1	att0.dsta=1	att0.mask=15
+draw	4	50d646f69827299b	19b9136841154c65
+state	5	cfmt0=122	dfmt=126	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=1	att0.dsta=1	att0.mask=15
+draw	5	f9fbb8141cd001e2	f7e31a9023e6b50a
+draw	5	f9fbb8141cd001e2	7861671cf3b66902
+state	6	cfmt0=122	cfmt1=64	dfmt=126	ncolor=2	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=7	att0.srca=6	att0.mask=15	att1.mask=15
+draw	6	ed9990aefc464407	50afd55e8fcb6821
+draw	3	38957cd18176e1db	315200c824a3e563
+draw	3	ab2ff1fae475a20d	83b2023042207802
+state	7	cfmt0=122	cfmt1=64	dfmt=126	ncolor=2	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=7	att0.srca=1	att0.mask=15	att1.mask=15
+draw	7	d64f7f65ca2f65cd	7c16ae0018d1e45a
+state	8	cfmt0=122	dfmt=126	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=7	att0.srca=1	att0.mask=15
+draw	8	89fe2e0714ce1a8e	d457da2157b39622
+state	9	cfmt0=122	dfmt=126	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=1	att0.mask=15
+draw	9	f8dd6d6a69b429ae	e04c1a918a7cd459
+draw	6	ed9990aefc464407	8e9fbbee5d1d30dc
+draw	6	ed9990aefc464407	53b15cc5b8b6ea66
+draw	1	22476fcbe2f53649	45c43a40a5625528
+draw	8	cd10681a2448ad07	e7893164d6865f92
+state	10	cfmt0=122	cfmt1=64	dfmt=126	ncolor=2	samples=1	topo=3	att0.mask=15	att1.mask=15
+draw	10	f6aa70cd660ffb79	fcee8c7edf5c4c15
+draw	5	1bd5d667f2f74735	2d01f9626b155e3a
+draw	3	38957cd18176e1db	53c0bf7cd075fbca
+draw	7	52328d5844da0711	9f0a4fa22220c81a
+draw	1	6aa0601ad98012cd	9c73b2c5b31f388d
+draw	1	d5139f081a9ad1c8	2dc4dbf0d4a2eef0
+draw	8	40451f6e3e25011a	518347ba521643ef
+draw	9	f8dd6d6a69b429ae	94f5538190d6e622
+draw	1	d9a06d991a87a5cb	14802e9de7ed5fba
+draw	9	f8dd6d6a69b429ae	34c32168538cf1cc
+draw	4	fa5c4fa06b63e14e	7edcdc1477eebf0e
+draw	2	b692e605d274e18b	cfb43856fcf3d30a
+draw	5	3a811e571b9ce886	daa876c37269e8fc
+draw	5	a27cd7f2943517ee	4a9ceda7a6639f2b
+draw	5	998632b0ab0cb2b8	38accbd56c6ab51f
+draw	5	af438d6e43513524	2d01f9626b155e3a
+draw	1	017b58d2fa1fbf01	9c73b2c5b31f388d
+draw	1	2a869eb6ce517b19	45c43a40a5625528
+draw	5	400da3e5d63b4b72	bd8c620080c4e824
+draw	1	017b58d2fa1fbf01	14802e9de7ed5fba
+draw	8	31a966aaf846706a	ff0ec90135e295ff
+state	11	cfmt0=122	dfmt=126	ncolor=1	samples=1	topo=3	vin_u=64	att0.en=1	att0.src=6	att0.dst=1	att0.srca=1	att0.mask=15
+draw	11	b244705fbec2a73d	183284e49c1aefe8

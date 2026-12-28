@@ -19,7 +19,8 @@
 #include <pthread.h>
 #include <time.h>
 
-#define FONT_ENG_SLOTS 64
+// A thread keeps every engine it used until it blocks, so one that sets up many in a row holds them all at once: more than 64 in Kirby and the Forgotten Land's boot
+#define FONT_ENG_SLOTS 1024
 typedef struct { void *self; uint64_t owner; int inside, waiters; } font_eng_t;   // owner: a guest thread's ID (dm_thread_id_self), a host thread's FONT_HOST_ID; 0 = free
 static font_eng_t font_eng[FONT_ENG_SLOTS];
 static int font_eng_n;
@@ -56,13 +57,18 @@ static void font_release_self(void) {
     if (!me) { dm_core_excl_held = 0; return; }
     pthread_mutex_lock(&font_eng_mu); font_release_locked(me); pthread_mutex_unlock(&font_eng_mu);
 }
-static font_eng_t *font_slot(void *self) {   // holding font_eng_mu; NULL when the table is full
+// A slot says who has an engine now: one no thread owns, is in or waits for says nothing, and goes to another engine. So the table holds the engines in use at once, not
+// every engine a game made and dropped without Finalize
+static font_eng_t *font_slot(void *self) {   // holding font_eng_mu; NULL when every slot is in use
     font_eng_t *free_slot = NULL;
     for (int i = 0; i < font_eng_n; i++) {
         if (font_eng[i].self == self) return &font_eng[i];
-        if (!font_eng[i].self && !free_slot) free_slot = &font_eng[i];
+        if (!free_slot && !font_eng[i].owner && !font_eng[i].inside && !font_eng[i].waiters) free_slot = &font_eng[i];
     }
-    if (!free_slot && font_eng_n < FONT_ENG_SLOTS) free_slot = &font_eng[font_eng_n++];
+    if (!free_slot && font_eng_n < FONT_ENG_SLOTS) {
+        free_slot = &font_eng[font_eng_n++];
+        if (font_eng_n >= 64 && !(font_eng_n & (font_eng_n - 1))) LOG("font engines: %d in use at once", font_eng_n);
+    }
     if (free_slot) *free_slot = (font_eng_t){.self = self};
     return free_slot;
 }
@@ -71,7 +77,7 @@ static font_eng_t *font_enter(void *self, const char *what) {
     pthread_mutex_lock(&font_eng_mu);
     font_eng_t *e = font_slot(self);
     if (!e) {
-        static int said; if (!said++) LOG("[RED] more than %d font engines: engine %p is used without the exclusion of a core (hle_fontll.c)", FONT_ENG_SLOTS, self);
+        static int said; if (!said++) LOG("[RED] more than %d font engines in use at once: engine %p is used without the exclusion of a core (hle_fontll.c)", FONT_ENG_SLOTS, self);
         pthread_mutex_unlock(&font_eng_mu); return NULL;
     }
     while (e->owner && e->owner != me) {

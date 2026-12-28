@@ -72,7 +72,8 @@ class Run(unittest.TestCase):
                         mu.mem_write(PATCH, bytes(scope['patch']))
                         mu.mem_write(KEY, struct.pack('<Q', K18))
                         value18 = 0xF00D00005678ABCD
-                        mu.mem_write(TSD + K18, struct.pack('<Q', value18))
+                        k18_off = 0 if target == 'android' else K18
+                        mu.mem_write(TSD + k18_off, struct.pack('<Q', value18))
                         if target == 'android':  # tpidr_el0 points at a block whose +0x10 word is the slot base; tpidrro_el0 stays 0
                             mu.mem_write(TSD + 0x8000 + 0x10, struct.pack('<Q', TSD))
                             mu.reg_write(arm.UC_ARM64_REG_TPIDR_EL0, TSD + 0x8000)
@@ -89,7 +90,7 @@ class Run(unittest.TestCase):
                         self.assertEqual(mu.reg_read(arm.UC_ARM64_REG_SP), 0x10000000)
                         self.assertEqual(mu.reg_read(arm.UC_ARM64_REG_NZCV), nzcv)
                         self.assertEqual(mu.reg_read(arm.UC_ARM64_REG_X18), values[18])
-                        self.assertEqual(mu.mem_read(TSD + K18, 8), struct.pack('<Q', value18))
+                        self.assertEqual(mu.mem_read(TSD + k18_off, 8), struct.pack('<Q', value18))
                         if chosen != 18: self.assertEqual(mu.reg_read(arm.UC_ARM64_REG_X9), values[9])
 
 

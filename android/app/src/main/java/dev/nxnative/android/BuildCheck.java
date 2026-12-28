@@ -32,8 +32,8 @@ final class BuildCheck {
         /** The card's short state */
         String label() {
             switch (kind) {
-                case OTHER_BUILD: return "Pack is for another build";
-                case MISSING: return "Pack is for another update";
+                case OTHER_BUILD: return "Setup is for another build";
+                case MISSING: return "Setup is for another update";
                 case UNREADABLE: return "Game file cannot be read";
                 case UNSUPPORTED: return "Unsupported game version";
                 case ROMFS: return "Game data of another version";
@@ -122,7 +122,7 @@ final class BuildCheck {
             }
         }
         if (version.startsWith("program/"))   // a program pack: a .nup holds program 0 only
-            return new Mod(null, null, null, version + "/exefs/" + m, Words.s("err_a_nup_holds_program_0", "a .nup holds program 0 only; this pack's ") + version + Words.s("err_is_read_from_a_dump", " is read from a dump folder"));
+            return new Mod(null, null, null, version + "/exefs/" + m, Words.s("err_a_nup_holds_program_0", "a .nup holds program 0 only; this setup's ") + version + Words.s("err_is_read_from_a_dump", " is read from a game folder"));
         long v;
         try { v = Long.parseLong(version); } catch (NumberFormatException e) { v = -1; }
         String sel = v < 0 ? "update/" + version : DumpLayout.selector(game, v, false), label = sel + "/exefs/" + m;
@@ -165,18 +165,21 @@ final class BuildCheck {
      * (not only the first that differs), so detail lists all of them: "main: pack e25c90c1c1366388, game a1dd7480bca7b6e8 (update/458752/exefs/main)"
      */
     static Result build(Pack p, File game) {
+        return build(p, game, p.gameVersion(game));
+    }
+
+    static Result build(Pack p, File game, String gv) {
         Map<String, String> want = builds(p);
         if (want.isEmpty()) return OK;   // a pack from before the build rows: nothing to compare
         String name = p.name.isEmpty() ? p.titleId : p.name;
         StringBuilder diff = new StringBuilder();
         String firstMod = null, firstWant = null, firstHave = null;
-        String gv = p.gameVersion(game);   // the dump's version with the pack's build IDs (the same code under another version number plays as it is), else the pack's
         for (Map.Entry<String, String> e : want.entrySet()) {
             Mod nso = mod(game, gv, e.getKey());
             if (nso.error != null) return new Result(Kind.UNREADABLE, nso.error, nso.label + ": " + nso.error);
             if (!nso.exists())
-                return new Result(Kind.MISSING, Words.s("err_the_pack_is_for", "The pack is for ") + name + " " + Profile.versionName(parse(p.version)) + Words.s("err_but_the_game", ", but the game ") + (nso.nup != null ? Nup.word(nso.nup.file) : "folder")
-                        + " has no " + nso.label + Words.s("err_pick_the_dump_that_has", ". Pick the dump that has that update, or Prepare again from this one."), "no " + nso.label + " (pack version " + p.version + ")");
+                return new Result(Kind.MISSING, Words.s("err_the_pack_is_for", "The setup is for ") + name + " " + Profile.versionName(parse(p.version)) + Words.s("err_but_the_game", ", but the game ") + (nso.nup != null ? Nup.word(nso.nup.file) : "folder")
+                        + " has no " + nso.label + Words.s("err_pick_the_dump_that_has", ". Pick the game files that have that update, or update the setup from these."), "no " + nso.label + " (pack version " + p.version + ")");
             String id;
             try {
                 id = nsoBuildId(nso.head(0x60), nso.label);
@@ -190,9 +193,9 @@ final class BuildCheck {
             }
         }
         if (firstMod != null)
-            return new Result(Kind.OTHER_BUILD, Words.s("err_the_pack_was_made_from", "The pack was made from another build of ") + name + " (" + firstMod + " " + shortId(firstWant) + Words.s("err_than_the_one_in_the", "…) than the one in the game ")
+            return new Result(Kind.OTHER_BUILD, Words.s("err_the_pack_was_made_from", "The setup was made from another build of ") + name + " (" + firstMod + " " + shortId(firstWant) + Words.s("err_than_the_one_in_the", "…) than the one in the game ")
                     + (Nup.isNup(game) ? Nup.word(game) : "folder") + " (" + shortId(firstHave) + "…, " + Profile.versionName(parse(p.version))
-                    + Words.s("err_its_code_would_crash_with", "). Its code would crash with this game: Prepare again rewrites the game's code from this dump (a few minutes; shaders are kept).\n\nBuild IDs that differ: ") + diff, diff.toString());
+                    + Words.s("err_its_code_would_crash_with", "). Its code would crash with this game: Update remakes the game's code from your game files (a few minutes; shaders are kept).\n\nBuild IDs that differ: ") + diff, diff.toString());
         Profile prof = Profile.of(p.titleId);
         Map<Long, Map<String, String>> sup = prof == null ? Map.of() : prof.buildMap();
         if (!sup.isEmpty()) {
@@ -210,7 +213,7 @@ final class BuildCheck {
                 StringBuilder s = new StringBuilder();
                 for (Long v : sup.keySet()) s.append(s.length() == 0 ? "" : ", ").append(v);
                 // a pack made with Try anyway (or elsewhere) for a build the profile does not list: Play anyway can start it, after a warning (MainActivity.launch)
-                return new Result(Kind.UNSUPPORTED, Words.s("err_the_pack_is_for", "The pack is for ") + name + " (" + Profile.versionName(parse(p.version)) + Words.s("err_a_version_this_app_does", "), a version this app does not support (it supports ")
+                return new Result(Kind.UNSUPPORTED, Words.s("err_the_pack_is_for", "The setup is for ") + name + " (" + Profile.versionName(parse(p.version)) + Words.s("err_a_version_this_app_does", "), a version this app does not support (it supports ")
                         + prof.supportedShort() + ").", (row == null ? "pack version " + p.version + ", app supports " + s : bad.toString()) + "\n" + prof.supported());
             }
         }

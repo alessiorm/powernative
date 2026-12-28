@@ -1,8 +1,8 @@
 // Synthetic 16x16 red key frames encoded with ffmpeg's libvpx encoders; no game data.
 // Include the real decoder, without registering unrelated SDK hooks in this test.
 #include "../hle.h"
-#undef HLE_FORCE
-#define HLE_FORCE(mangled, why, ret, cname, ...) static ret cname(__VA_ARGS__)
+#undef HLE_FORCE_BIG
+#define HLE_FORCE_BIG(mangled, why, ret, cname, ...) static ret cname(__VA_ARGS__)
 #include "../hle_movie.c"
 #include <assert.h>
 
@@ -226,7 +226,56 @@ static void movie_buffer_exports(void) {
     }
     memset(&G, 0, sizeof G);
 }
+
+// md_rgba in bands on several threads (pictures of 1280x720 and up) writes the same bytes as one pass over the whole picture: a synthetic picture of noise,
+// limited and full range, a width not a multiple of 16 and an odd height, and a picture smaller than its target (the padding is written once, by the first band)
+static void rgba_bands(int w, int h, int tw, int th, int full) {
+    vpx_image_t im; memset(&im, 0, sizeof im);
+    im.d_w = (unsigned)w; im.d_h = (unsigned)h; im.range = full ? VPX_CR_FULL_RANGE : VPX_CR_STUDIO_RANGE; im.cs = full ? VPX_CS_BT_601 : VPX_CS_BT_709;
+    int cw = (w + 1) / 2, ch = (h + 1) / 2; uint8_t *y = malloc((size_t)w * h), *u = malloc((size_t)cw * ch), *v = malloc((size_t)cw * ch);
+    uint32_t r = 12345u; for (size_t i = 0; i < (size_t)w * h; i++) { r = r * 1103515245u + 12345u; y[i] = (uint8_t)(r >> 16); }
+    for (size_t i = 0; i < (size_t)cw * ch; i++) { r = r * 1103515245u + 12345u; u[i] = (uint8_t)(r >> 16); v[i] = (uint8_t)(r >> 24); }
+    im.planes[0] = y; im.planes[1] = u; im.planes[2] = v; im.stride[0] = w; im.stride[1] = im.stride[2] = cw;
+    uint8_t *a = malloc((size_t)tw * th * 4), *b = malloc((size_t)tw * th * 4);
+    memset(a, 0x55, (size_t)tw * th * 4); memset(b, 0xaa, (size_t)tw * th * 4);
+    md_rgba(&im, a, tw, th);               // in bands when the target is large enough
+    md_rgba_band(&im, b, tw, th, 0, th);   // one pass
+    assert(!memcmp(a, b, (size_t)tw * th * 4));
+    free(y); free(u); free(v); free(a); free(b);
+}
+// The first md_rgba calls come from several threads at once (a game may start movies on more than one thread): the settings it reads at first use
+// (DM_MOVIE_RGBA_THREADS, DM_MOVIE_RGBA_NEON) are set once, before any caller reads them, and every caller still gets the one-pass bytes. Run first in main, so
+// these are the process's first calls; the test is built with ThreadSanitizer, which reports a racy first use
+enum { FIRST_USERS = 4 };
+static struct { pthread_mutex_t mu; pthread_cond_t cv; int waiting, go; const vpx_image_t *im; uint8_t *out[FIRST_USERS]; } g_first = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER};
+static void *first_user(void *arg) {
+    int k = (int)(intptr_t)arg;
+    pthread_mutex_lock(&g_first.mu);   // Apple has no pthread_barrier: all four wait here, then start together
+    if (++g_first.waiting == FIRST_USERS) { g_first.go = 1; pthread_cond_broadcast(&g_first.cv); }
+    while (!g_first.go) pthread_cond_wait(&g_first.cv, &g_first.mu);
+    pthread_mutex_unlock(&g_first.mu);
+    md_rgba(g_first.im, g_first.out[k], 2560, 1440);
+    return NULL;
+}
+static void rgba_first_use_concurrent(void) {
+    const int w = 2560, h = 1440, cw = w / 2, ch = h / 2;
+    vpx_image_t im; memset(&im, 0, sizeof im);
+    im.d_w = (unsigned)w; im.d_h = (unsigned)h; im.range = VPX_CR_STUDIO_RANGE; im.cs = VPX_CS_BT_709;
+    uint8_t *y = malloc((size_t)w * h), *u = malloc((size_t)cw * ch), *v = malloc((size_t)cw * ch);
+    uint32_t r = 777u; for (size_t i = 0; i < (size_t)w * h; i++) { r = r * 1103515245u + 12345u; y[i] = (uint8_t)(r >> 16); }
+    for (size_t i = 0; i < (size_t)cw * ch; i++) { r = r * 1103515245u + 12345u; u[i] = (uint8_t)(r >> 16); v[i] = (uint8_t)(r >> 24); }
+    im.planes[0] = y; im.planes[1] = u; im.planes[2] = v; im.stride[0] = w; im.stride[1] = im.stride[2] = cw;
+    g_first.im = &im;
+    pthread_t th[FIRST_USERS];
+    for (int k = 0; k < FIRST_USERS; k++) { g_first.out[k] = malloc((size_t)w * h * 4); assert(!pthread_create(&th[k], NULL, first_user, (void *)(intptr_t)k)); }
+    for (int k = 0; k < FIRST_USERS; k++) pthread_join(th[k], NULL);
+    uint8_t *ref = malloc((size_t)w * h * 4); md_rgba_band(&im, ref, w, h, 0, h);
+    for (int k = 0; k < FIRST_USERS; k++) { assert(!memcmp(g_first.out[k], ref, (size_t)w * h * 4)); free(g_first.out[k]); }
+    free(ref); free(y); free(u); free(v);
+    puts("md_rgba: four threads' concurrent first calls each match one pass");
+}
 int main(void) {
+    rgba_first_use_concurrent();   // first: the process's first md_rgba calls
     movie_buffer_exports();
     playing();
     vorbis_flush();
@@ -240,5 +289,6 @@ int main(void) {
         decode(3, format, vp9, sizeof vp9);
         decode(2, format, vp8, sizeof vp8);
     }
-    puts("VP8 and VP9 key frames: NV12 and RGBA pixels match");
+    rgba_bands(2560, 1440, 2560, 1440, 0); rgba_bands(1921, 1081, 1921, 1081, 1); rgba_bands(1280, 720, 1920, 1080, 0); rgba_bands(320, 240, 320, 240, 1);
+    puts("VP8 and VP9 key frames: NV12 and RGBA pixels match; md_rgba in bands matches one pass");
 }

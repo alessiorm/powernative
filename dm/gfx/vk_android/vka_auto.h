@@ -33,8 +33,9 @@ static inline int vka_auto_rules(const vka_auto_in *in, vka_auto_rule *o, int ma
 #define VKA_AUTO_ADD(c, k, v, w) do { if ((c) && n < max) { o[n].key = (k); o[n].why = (w); snprintf(o[n].val, sizeof o[n].val, "%d", (int)(v)); n++; } } while (0)
     VKA_AUTO_ADD(q && in->mesh_ext, "DM_VK_MESH", 0, "mesh draws through compute");                          // vka_dev.c mesh_qcom
     VKA_AUTO_ADD(in->qcom_old && in->vin_dyn_ext, "DM_VK_VIN_DYN", 0, "driver version before 512.800");     // vka_dev.c
-    VKA_AUTO_ADD(in->qcom_old, "DM_VK_PREWARM", 0, "driver version before 512.800");                         // vka_pso.c prewarm
+    VKA_AUTO_ADD(in->qcom_old, "DM_VK_PREWARM", 0, "driver version before 512.800, cold start default (one worker if cache and memory permit)");                         // vka_pso.c prewarm
     VKA_AUTO_ADD(in->qcom_old, "DM_VK_DYN_FILTER", 0, "driver version before 512.800");                      // vka_draw.c; PEANUTS(upstream-candidate)
+    VKA_AUTO_ADD(in->qcom_old, "DM_VK_PUSH_DRAW", 0, "driver version before 512.800");                       // vka_pso.c: descriptor sets instead of pushes
     VKA_AUTO_ADD(t, "DM_VK_PSO_SLOTS", vkpg_cap_default(1), NULL);                                           // vka_pso.c gate_cap
     VKA_AUTO_ADD(t, "DM_VK_PRESENT_GATE_WAIT", 30, NULL);                                                    // vka_present.c
     VKA_AUTO_ADD(t, "DM_VK_ZSHARE_MAX_MB", 0, NULL);                                                         // vka_tex.c, vka_zshare.h vkz_max
@@ -45,8 +46,11 @@ static inline int vka_auto_rules(const vka_auto_in *in, vka_auto_rule *o, int ma
     VKA_AUTO_ADD(q && in->prof_one_lane, "DM_VK_ONE_LANE", 1, "the profile's subgroup_one_lane");            // vka_shader.c one_lane_env
     VKA_AUTO_ADD(q, "DM_VK_GS_FILL", 1, NULL);                                                               // vka_shader.c gs_fill
     VKA_AUTO_ADD(q, "DM_VK_HOSTMEM_ARENA", 1, NULL);                                                         // vka_hostmem.c vka_hostmem_device_callbacks
+    VKA_AUTO_ADD(q, "DM_VK_DS_CLEAR_PASS", 1, NULL);                                                         // vka_exec.c vka_clear_outside
+    VKA_AUTO_ADD(q, "DM_VK_PIPE_FORGET_DS", 1, NULL);                                                        // vka_draw.c
     VKA_AUTO_ADD(q && !in->memu && in->prof_prepass_cut, "DM_VK_MESH_PREPASS_SKIP", 1, "the profile's mesh_prepass_cut, mesh shaders on");   // vka_draw.c mesh_cut
     VKA_AUTO_ADD(q && in->prof_oq_split, "DM_VK_OQ_SPLIT_PASS", 1, "the profile's occlusion_split_pass");   // vka_exec.c oq_report
+    VKA_AUTO_ADD(q || t, "DM_VK_PUSH_DELTA", 1, NULL);                                                       // vka_draw.c
 #undef VKA_AUTO_ADD
     return n;
 }

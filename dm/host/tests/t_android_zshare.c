@@ -62,6 +62,19 @@ int main(void) {
     vkz_stats(&t, &im, &al, NULL, NULL);
     CHECK(al == 1003 && im == 1003, "1000 more keys: %llu allocations", (unsigned long long)al);
     free(t.e);
+
+    vkz_tab linear = {0};
+    uint64_t rg = 341 * MIB, r = rg + MIB / 4, r16 = 170 * MIB + MIB / 2;
+    CHECK(vkz_add(&linear, &r8, sizeof r8, 201, 341 * MIB) == 0, "optimal allocation");
+    CHECK(vkz_linear_ref(&linear, 1u << 3, r16) < 0, "linear images cannot use optimal backing");
+    CHECK(vkz_linear_add(&linear, 3, 202, 352 * MIB, rg) == 1, "rounded linear backing for RG16");
+    CHECK(vkz_linear_ref(&linear, 1u << 4, r) < 0, "incompatible memory type cannot share");
+    CHECK(vkz_linear_ref(&linear, 1u << 3, r) == 1 && vkz_linear_ref(&linear, 1u << 3, r16) == 1, "the two other formats fit the rounded backing");
+    vkz_stats(&linear, &im, &al, &by, &sv);
+    CHECK(im == 4 && al == 2 && by == 693 * MIB && sv == rg + r + r16 - 352 * MIB, "count backing once and use each image's actual requirement");
+    CHECK(vkz_linear_unref(&linear, 202, r16) == 0 && vkz_linear_unref(&linear, 202, rg) == 0 &&
+          vkz_linear_unref(&linear, 202, r) == 1, "free linear backing after its last image");
+    free(linear.e);
     printf("t_android_zshare: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
 }

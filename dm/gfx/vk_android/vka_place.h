@@ -25,6 +25,29 @@ static inline int vkp_part(uint64_t mem, uint64_t size, uint64_t a, uint64_t e, 
     *lo = mem + s; *hi = mem + t;
     return 1;
 }
+// Which registered pool a pool-address ask (nvnMemoryPoolGetBufferAddress) names: the one entry whose start and size both equal the pool's own, so a pool that merely
+// contains the start, or starts at the same address with another size, is never taken for it. pools: n entries stride bytes apart, each beginning with its start and
+// size as two uint64_t (vka_mem.c's pool_ent). Returns its index, or -1 when none or more than one entry has exactly that range (ambiguous): the caller then places
+// the pool whole, as without the address rule
+static inline int vkp_addr_pick(const void *pools, size_t stride, int n, uint64_t mem, uint64_t size) {
+    int k = -1;
+    for (int i = 0; i < n; i++) {
+        const uint64_t *e = (const uint64_t *)((const char *)pools + (size_t)i * stride);
+        if (e[0] != mem || e[1] != size) continue;
+        if (k >= 0) return -1;
+        k = i;
+    }
+    return k;
+}
+// The pool's own address asked (nvnMemoryPoolGetBufferAddress) with the address rule on (vka_lowram.h vklr_addr_noplace): 1 = a pool placed by parts that is not wholly
+// placed yet is left as it is (the ask would place all of it), its later buffer and texture asks place their parts. *noted: the pool's flag, set here; *first = 1 on the
+// first such ask of that pool (its one log line)
+static inline int vkp_addr_skip(int on, int lazy, int part, int *noted, int *first) {
+    *first = 0;
+    if (!on || !lazy || !part) return 0;
+    if (!*noted) { *noted = 1; *first = 1; }
+    return 1;
+}
 // Joining parts (vka_mem.c "Joining parts"): the run of placed segments that holds [a, e). segs: n segments sorted by start and disjoint, each starting with its bounds
 // [lo, hi) as two uint64_t, stride bytes apart (vka_mem.c's seg_t). Returns the number of segments from *k0 to *k1 when they hold all of [a, e) end to end (1: one
 // segment holds it, nothing to join), 0 when some byte of it lies in no segment or between two that do not touch
@@ -42,6 +65,49 @@ static inline int vkp_join(const void *segs, size_t stride, int n, uint64_t a, u
 #undef VKP_LO
 #undef VKP_HI
 }
+typedef struct { uint64_t id; uintptr_t a, e; const char *why; } vkp_request;
+
+// Plan without consuming anything. Requests arrive in arbitrary order, so
+// a later bridge may connect a range we skipped on the first pass.
+static inline vkp_request vkp_batch(vkp_request q, const vkp_request *pending, int n, uint64_t limit) {
+    int changed;
+    do {
+        changed = 0;
+        for (int i = 0; i < n; i++) {
+            const vkp_request *r = &pending[i];
+            if (r->id != q.id || r->a > q.e || r->e < q.a || r->a >= r->e) continue;
+            uintptr_t a = r->a < q.a ? r->a : q.a, e = r->e > q.e ? r->e : q.e;
+            if ((a != q.a || e != q.e) && e - a <= limit) {
+                q.a = a; q.e = e; changed = 1;
+            }
+        }
+    } while (changed);
+    return q;
+}
+
+// Only after the new segment exists. A refused batch leaves the other
+// requests intact, including ones whose smaller allocations can still fit.
+static inline int vkp_retire(vkp_request *queue, int n, uint64_t id, uintptr_t lo, uintptr_t hi) {
+    int kept = 0;
+    for (int i = 0; i < n; i++) {
+        if (queue[i].id == id && queue[i].a >= lo && queue[i].e <= hi) continue;
+        queue[kept++] = queue[i];
+    }
+    return kept;
+}
+
+// Every segment base in this contiguous range was replaced. One pool
+// takes exactly one reference, regardless of how many parts it held.
+static inline int vkp_replace(uintptr_t *bases, int *n, uintptr_t lo, uintptr_t hi) {
+    int w = 0;
+    for (int i = 0; i < *n; i++)
+        if (bases[i] < lo || bases[i] >= hi) bases[w++] = bases[i];
+    if (w == *n) return 0;
+    bases[w++] = lo;
+    *n = w;
+    return 1;
+}
+
 // The per-thread record of an ask with nothing left to do (vka_mem.c t_neg) holds for a later ask only if that record's ask did all
 // the later one needs: an ask that only placed (mtl_pool_place: a texture's storage) leaves a range across two parts not joined, so a joining ask of the same range
 // (the same texture as a linear or buffer texture, its address, a command naming it) must not be answered from it. rec_join / join: 1 = the ask joins

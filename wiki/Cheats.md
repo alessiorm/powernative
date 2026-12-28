@@ -16,7 +16,7 @@ With **Cheats** off, nothing is passed to the game and the panel shows no cheat 
 
 ## The files
 
-- **The game's own file** comes with the app and is copied into the game's pack by Prepare. If the row says "Prepare again to add it to this game's pack", run **Storage > Prepare again** ([First start and Prepare](First-Start-and-Prepare)).
+- **The game's own file** comes with the app and is copied into the game's pack by Prepare. If the row says "Prepare again to add it to this game's pack", run **Files and setup > Update** ([First start and Prepare](First-Start-and-Prepare)).
 - **Imported files**: Atmosphère-format `.txt` cheat files you add yourself for this game's build. Under **Cheat files**:
   - **Import cheat file…** takes one file.
   - **Remove** (a tap on an imported file) takes it out.

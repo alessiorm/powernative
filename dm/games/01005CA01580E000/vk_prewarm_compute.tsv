@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 seedds. See LICENSE at the repository root.
+# Base compute keys in manifest order, matched to this profile. Source:
+# https://github.com/seedds/nxnative/blob/a5e24b801272bf402026e0b3b21a9ed74d668dbb/dm/games/01005CA01580E000/pso_manifest.tsv.gz
+# Original SHA-256 364345ccbd3e6398db266b636d81af329633c43e4ca474503309b4ca13f5a439
+# main d4b150b29a931cd381e2a30318fc299f
+6601414b49fb0a19
+6ad47de9a3c6f402
+86f58a25fc7a13e4

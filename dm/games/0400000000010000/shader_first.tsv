@@ -1,0 +1,4 @@
+# The first vertex and pixel shaders requested on Android from v0.
+# Both are in RomFS and can be queued by the launcher at startup.
+1bd02e1cdba62952	vs
+b12afe864299a060	ps

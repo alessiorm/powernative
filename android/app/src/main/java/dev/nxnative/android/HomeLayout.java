@@ -42,7 +42,7 @@ final class HomeLayout {
         sv.setVerticalFadingEdgeEnabled(true);
         sv.setFadingEdgeLength(Ui.dp(a, 32));
         gameBox.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        final int gap = Ui.dp(a, 12), bottom = Ui.dp(a, 90);   // room under the last game for the floating Add game button
+        final int gap = Ui.dp(a, 12), bottom = Ui.dp(a, 48);   // room under the last game for the hint bar
         if (mode == GRID) {
             GridLayout g = new GridLayout(a);
             g.setColumnCount(2);
@@ -93,7 +93,7 @@ final class HomeLayout {
         it.setFocusable(true);
         it.setClickable(true);
         it.setLongClickable(true);
-        it.setContentDescription(ti.name);
+        it.setContentDescription(tile.getContentDescription());
         it.setForeground(a.ring(18, true));
         if (list) {
             it.setBackground(Ui.round(Ui.col(a, R.color.bn_card), Ui.dp(a, 18), 0, 0));
@@ -120,6 +120,7 @@ final class HomeLayout {
         sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
         if (!list) { name.setGravity(Gravity.CENTER); sub.setGravity(Gravity.CENTER); words.setPadding(Ui.dp(a, 4), Ui.dp(a, 6), Ui.dp(a, 4), 0); }
         words.addView(name, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (list && ti.experimental) words.addView(ExperimentalGames.badge(a), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         words.addView(sub, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams wp = list ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         if (list) wp.setMarginStart(Ui.dp(a, 14));
@@ -137,10 +138,8 @@ final class HomeLayout {
         ((LinearLayout.LayoutParams) it.getLayoutParams()).topMargin = box.getChildCount() > 1 ? Ui.dp(a, 8) : 0;
     }
 
-    /** A 56 dp cover has no room for the veil's words or the bar: the ring and the small corner ring only; the state is in the row's second line */
+    /** A 56 dp cover: a smaller ring and corner badge; the state is in the row's second line */
     private static void compact(MainActivity a, MainActivity.TileInfo ti) {
-        if (ti.ot.getParent() == ti.ov) ((ViewGroup) ti.ov).removeView(ti.ot);
-        if (ti.pb.getParent() == ti.ov) ((ViewGroup) ti.ov).removeView(ti.pb);
         ViewGroup.LayoutParams rp = ti.ring.getLayoutParams();
         rp.width = rp.height = Ui.dp(a, 34);
         ti.ring.setLayoutParams(rp);
@@ -149,6 +148,11 @@ final class HomeLayout {
         bp.setMargins(0, Ui.dp(a, 2), Ui.dp(a, 2), 0);
         ti.badge.setLayoutParams(bp);
         ti.badge.setPadding(Ui.dp(a, 2), Ui.dp(a, 2), Ui.dp(a, 2), Ui.dp(a, 2));
+        ViewGroup.MarginLayoutParams mp = (ViewGroup.MarginLayoutParams) ti.mark.getLayoutParams();
+        mp.width = mp.height = Ui.dp(a, 20);
+        mp.setMargins(0, Ui.dp(a, 2), Ui.dp(a, 2), 0);
+        ti.mark.setLayoutParams(mp);
+        ti.mark.setPadding(Ui.dp(a, 3), Ui.dp(a, 3), Ui.dp(a, 3), Ui.dp(a, 3));
     }
 
     /** The caption's second line: the version, then the state when there is one to tell (Ready says nothing); while a game is prepared, the step */
@@ -156,9 +160,8 @@ final class HomeLayout {
         if (ti.sub == null) return;
         StringBuilder sb = new StringBuilder();
         if (ti.version != null && !ti.version.isEmpty()) sb.append(ti.version);
-        String s = ti.work && ti.workLine != null ? ti.workLine : ti.st.getText().toString().replaceFirst("^[\\u25CF\\u2022\\s]+", "").trim();
-        boolean hidden = !ti.work && (MainActivity.kindOf(ti.st) & MainActivity.ST_HIDDEN) != 0;
-        if (!s.isEmpty() && !hidden) { if (sb.length() > 0) sb.append(" · "); sb.append(s); }
+        String s = ti.work && ti.workLine != null ? ti.workLine : MainActivity.stateWords(ti);
+        if (!s.isEmpty()) { if (sb.length() > 0) sb.append(" · "); sb.append(s); }
         ti.sub.setText(sb);
         ti.sub.setVisibility(sb.length() == 0 ? View.GONE : View.VISIBLE);
     }

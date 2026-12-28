@@ -33,7 +33,7 @@ static inline void vkhp_describe(const vkhp_in *p, char *out, size_t n) {
     if (s >= 0) {
         uint64_t d0 = 0; for (int i = 0; i < s; i++) d0 += p->draws[i];
         snprintf(out, n, "part %d of %u started and did not finish (draws %llu-%llu of the submission; %u parts finished, %u not started)", s + 1, p->np,
-                 (unsigned long long)d0, (unsigned long long)(d0 + (p->draws[s] ? p->draws[s] - 1 : 0)), done, idle);
+                 (unsigned long long)d0, (unsigned long long)d0 + (p->draws[s] ? p->draws[s] - 1 : 0), done, idle);
     } else if (s == -1) snprintf(out, n, "every part that started finished (%u of %u; %u not started): the GPU stopped between parts", done, p->np, idle);
     else snprintf(out, n, "no part started (%u parts handed to the queue): the GPU never reached this submission", p->np);
 }

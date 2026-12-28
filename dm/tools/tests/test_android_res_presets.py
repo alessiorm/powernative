@@ -83,7 +83,7 @@ class Wiring(unittest.TestCase):
 
     def test_start_and_settings(self):
         act = (SRC / 'GameActivity.java').read_text(encoding='utf-8')
-        self.assertIn('prof.resolutionEnv(Prefs.startWindow(this, id))', act)
+        self.assertIn('prof.resolutionEnv(Prefs.startWindow(this, id), startMode)', act)
         self.assertIn('SceneRes.overlay(pack.scenes, packDir, rp.id)', act)
         self.assertLess(act.index('SceneRes.envLine(ov)'), act.index('env.addAll(user);'), "the player's own DM_ROMFS_OVERLAY line comes later and wins")
         gs = (SRC / 'GameSettings.java').read_text(encoding='utf-8')

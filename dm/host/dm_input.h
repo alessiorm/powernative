@@ -43,6 +43,12 @@ void dm_motion_clear(int player);   // clears GameController motion; another fre
 // Kept separate from GameController and the phone; used while GameController supplies no fresh motion for that player. DM_MOTION_AXES / ACC_SIGN apply only to GameController.
 void dm_motion_set_hid(int player, const float acc[3], const float rot[3], uint64_t sample_ns);
 void dm_motion_clear_hid(int player);
+// The left Joy-Con of the player's pair, the same way: the left sensor of a pair (JoyDual) reads it while it is fresh; without it both sensors read the player's own motion
+void dm_motion_set_hid_left(int player, const float acc[3], const float rot[3], uint64_t sample_ns);
+void dm_motion_clear_hid_left(int player);
+// The style the player's controller is shown in while the game supports it (DM_PAD_STYLE_AUTO: the host's choice, a Pro Controller when the game takes one)
+typedef enum { DM_PAD_STYLE_AUTO, DM_PAD_STYLE_PRO, DM_PAD_STYLE_DUAL, DM_PAD_STYLE_LEFT, DM_PAD_STYLE_RIGHT } dm_pad_style_kind;
+void dm_pad_style(int player, dm_pad_style_kind style);
 uint32_t dm_player_npad(int player);  // the npad id the game reads player p + 1 on: Handheld (0x20) or No1 (0) for player 1, No n (id n - 1) for player n
 // A library applet in front of the game (the offline web page, hle_web.c / web_apple.m): while held, the game reads no buttons and centred sticks on every npad, as an application
 // out of focus does, and presses made meanwhile are dropped when the hold ends. dm_input_peek reads what the applet sees: every path ORed (any controller drives it), each stick

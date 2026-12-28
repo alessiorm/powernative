@@ -55,3 +55,7 @@ Not measured yet. In the first stage on the Thor the app used 3.9 GiB (the overl
 - `[RED] vk: … texture ID … has no view of shape …: it reads as unbound` on both drivers: a 16x16 cube texture (6 layers) sampled through a view of another target, from two shaders; what it draws, and whether anything looks wrong, is not checked.
 - Frame pacing (above), memory layout and pool sizes (the sibling's, not checked against this game).
 - Only the title, the file select and the first stage were played: later worlds, movies, the Magolor Epilogue, Merry Magoland and saves over several sessions are untested.
+
+## Fast Prepare
+
+The [upstream scan](https://github.com/igawa6/peanuts-native/commit/6048f94936d6aedd75cb45c371678d23822c8927) lists [all 2,117 shader sources](shader_files.tsv). This adds 596 files beyond the first occurrences recorded in the shader map. These files can contribute pairs of previously seen keys. Local Android timings remain unverified.

@@ -69,7 +69,7 @@ static void avail_init(void) {
     }
     g_state = 1;
 }
-// Looked up once (upstream d00ccdb92): a thread that came while another was still looking returned with nothing and never joined the session; pthread_once also publishes H
+// Looked up once: a thread that came while another was still looking returned with nothing and never joined the session; pthread_once also publishes H to every caller
 static int avail(void) { static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, avail_init); return g_state > 0; }
 static void session_make(void);
 // A thread that has exited makes the platform refuse the whole thread list (Echoes of Wisdom's intro movie thread, added by adpf_guests: no session at all, 27 -> 23 fps,
@@ -118,15 +118,16 @@ static void session_make(void) {   // g_mu held: a new session of g_tid
 }
 // The calling thread takes part in frames: into the session (once)
 void vka_perf_thread(int nice) {
-    static __thread int in;
-    if (in) return;
-    in = 1;
-    if (nice) setpriority(PRIO_PROCESS, 0, nice);
-    if (!avail()) return;
+    static __thread int in;   // 1: in the session (or there is none), 2: priority set, the session was full
+    if (in == 1) return;
+    if (nice && !in) setpriority(PRIO_PROCESS, 0, nice);
+    in = avail() ? 2 : 1;
+    if (in == 1) return;
     int32_t t = (int32_t)gettid();
     pthread_mutex_lock(&g_mu);
     int k = 0; while (k < g_nt && g_tid[k] != t) k++;
     if (k == g_nt && g_nt < MAXT) { g_guest[g_nt] = 0; g_tid[g_nt++] = t; g_dirty = 1; }
+    if (k < g_nt) in = 1;
     session_update();
     pthread_mutex_unlock(&g_mu);
 }
@@ -473,7 +474,12 @@ static void ts_busiest(const tsnap *base, const tsnap *now, char *out, size_t n)
 }
 static void *ts_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "dm-lfthreads");
-    tsnap *tmp = malloc(sizeof *tmp), *base = malloc(sizeof *base); if (!tmp || !base) return NULL;
+    tsnap *tmp = malloc(sizeof *tmp), *base = malloc(sizeof *base);
+    if (!tmp || !base) {
+        free(tmp);
+        free(base);
+        return NULL;
+    }
     uint64_t next = 0;
     pthread_mutex_lock(&g_tsmu);
     for (;;) {

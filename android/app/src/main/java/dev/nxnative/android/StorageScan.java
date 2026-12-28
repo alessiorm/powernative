@@ -34,16 +34,16 @@ final class StorageScan {
     private StorageScan() {}
 
     enum Kind {
-        OLD_SHADERS(Words.s("game_old_shader_library_versions", "Old shader library versions"), true, Words.s("game_libraries_of_earlier_app_versions", "Libraries of earlier app versions in packs that already have this version's library.")),
-        UNFINISHED(Words.s("game_unfinished_copies_and_imports", "Unfinished copies and imports"), true, Words.s("game_left_by_a_copy_pack", "Left by a copy, pack import, driver install or restamp that was stopped part way.")),
+        OLD_SHADERS(Words.s("game_old_shader_library_versions", "Old shader library versions"), true, Words.s("game_libraries_of_earlier_app_versions", "Shaders of earlier app versions in setups that already have this version's.")),
+        UNFINISHED(Words.s("game_unfinished_copies_and_imports", "Unfinished copies and imports"), true, Words.s("game_left_by_a_copy_pack", "Left by a copy, setup import, driver install or library change that was stopped part way.")),
         DOWNLOADS(Words.s("game_downloads", "Downloads"), true, Words.s("game_update_and_driver_downloads_left", "Update and driver downloads left in the cache.")),
         FILEBACK(Words.s("game_ram_saver_files", "RAM saver files"), true, Words.s("game_memory_files_a_game_left", "Memory files a game left behind when it was stopped.")),
         OLD_LOGS(Words.s("game_old_logs", "Old logs"), true, Words.s("game_run_logs_except_the_newest", "Run logs, except the newest of each game.")),
-        LAYER(Words.s("game_shader_cache_built_while_playing", "Shader cache built while playing"), false, Words.s("game_shaders_a_game_asked_for", "Shaders a game asked for that its library lacked, built while you played (each pack's shaders/layer). Rebuilt as you play: the first minutes after may stutter or look incomplete again.")),
+        LAYER(Words.s("game_shader_cache_built_while_playing", "Shader cache built while playing"), false, Words.s("game_shaders_a_game_asked_for", "Shaders a game asked for that its library lacked, built while you played. Rebuilt as you play: the first minutes after may stutter or look incomplete again.")),
         GAME_TEMP(Words.s("game_game_temporary_files", "Game temporary files"), false, Words.s("game_each_game_s_temporary_folder", "Each game's temporary folder and pipeline cache. They come back as you play; the first minutes may stutter again.")),
-        UNUSED_PACKS(Words.s("game_packs_of_games_not_in", "Packs of games not in your list"), false, Words.s("game_adding_such_a_game_again", "Adding such a game again would need Prepare again.")),
+        UNUSED_PACKS(Words.s("game_packs_of_games_not_in", "Setups of games not on Home"), false, Words.s("game_adding_such_a_game_again", "Adding such a game again would need setup again.")),
         UNUSED_COPIES(Words.s("game_game_copies_not_in_your", "Game copies not in your list"), false, Words.s("game_copies_made_with_copy_into", "Copies made with Copy into the app that no game in the list uses.")),
-        GAME_DATA(Words.s("game_game_data", "Game data"), false, Words.s("game_the_game_s_pack_with", "The game's pack with its shaders, temporary files, logs and DLC links. Play then needs Prepare again; saves stay."));
+        GAME_DATA(Words.s("game_game_data", "Game data"), false, Words.s("game_the_game_s_pack_with", "The game's setup with its shaders, temporary files, logs and DLC links. The game then needs setup again; saves stay."));
 
         final String title, about;
         final boolean preselected;

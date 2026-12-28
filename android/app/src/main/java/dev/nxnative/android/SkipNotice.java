@@ -45,8 +45,8 @@ final class SkipNotice {
 
     /** The notice for shaders missing from the pack: not the driver; prepare the game again (the game page's Pack › Prepare again) */
     static String textMissingShaders(int percent) {
-        return "Part of the picture is not drawn: this game's pack lacks shaders the game uses (" + percent + " % of draws skipped). Another GPU driver will not change this. "
-                + "Prepare the game again from a complete dump: its page › Prepare again.";
+        return "Part of the picture is not drawn: this game's setup lacks shaders the game uses (" + percent + " % of draws skipped). Another GPU driver will not change this. "
+                + "Update the game from complete game files: its Options › Files and setup › Update.";
     }
 
     /**

@@ -5,17 +5,17 @@ import java.security.MessageDigest;
 
 /**
  * PackCheck.code's verdict kept across launches (Forgejo #214: every start hashed every module of every game again). The stored value is
- * {@code <stamp>:1} or {@code <stamp>:0}, where the stamp is the SHA-256 of what the verdict was made from (the files' sizes and times, the .nup's identity, the APK's
- * install time): a changed file or a new APK gives another stamp, so the value is no longer read and the check runs again. Anything that is not exactly that form
+ * {@code <stamp>:1} or {@code <stamp>:0}, where the stamp is the SHA-256 of what the verdict was made from (the files' sizes and times, the .nup's identity) and of
+ * what judged them (RewriteKey.judge): a changed file, rewriter or profile gives another stamp, so the value is no longer read and the check runs again. Anything that is not exactly that form
  * (a damaged or foreign value, null) reads as "not stored". Unknown is never stored. No Android classes: the JVM test runs it on the Mac.
  */
 final class Verdict {
     private Verdict() {}
 
-    /** What a verdict is valid for: id (the files it was made from) and apk (the APK that judged it) */
-    static String stamp(String id, String apk) {
+    /** What a verdict is valid for: id (the files it was made from) and judge (what judged them: RewriteKey.judge) */
+    static String stamp(String id, String judge) {
         try {
-            byte[] d = MessageDigest.getInstance("SHA-256").digest((id + "\0" + apk).getBytes(StandardCharsets.UTF_8));
+            byte[] d = MessageDigest.getInstance("SHA-256").digest((id + "\0" + judge).getBytes(StandardCharsets.UTF_8));
             StringBuilder s = new StringBuilder();
             for (byte b : d) s.append(String.format("%02x", b & 0xff));
             return s.toString();

@@ -8,7 +8,10 @@
 // of R32UI gathers; the scene colour is written tonemapped (dlss_rcas.comp undoes it after RCAS); levers for the history floor (hmin), motion -> current weight (motw),
 // motion -> box shrink (boxmotw), box tolerance, history weight scale (hscale); a motion ramp (mlo, mrcp) driving hsmov / afmot / bsmov, and a Catmull-Rom
 // history fetch (hcr: 1 everywhere, 2 along the ramp); the motion from the render texel the output pixel lies in (mvnear) and the host's cap of the still-pixel box size
-// (scaleRatio.y = min(area ratio^3, sfcap)). The tunes are vka_dlss.c's G_TUNES. Algorithm otherwise unchanged.
+// (scaleRatio.y = min(area ratio^3, sfcap)). The tunes are vka_dlss.c's G_TUNES. Algorithm otherwise unchanged, except that a NaN/Inf history colour, history
+// weight, motion or depth factor reads as 0 / clamped, and the mixed output is NaN-sanitised before it is stored back into the history: without it one NaN
+// texel in the history makes every following frame's mix NaN (mix propagates NaN even at a 0/1 factor), so the picture stays black until the process restarts
+// (Fire Emblem Fortune's Weave on PanVK: black 3D after dialogue scenes, UI intact, FSR 1/bilinear/FSR 3.1 of the same inputs correct).
 precision highp float;
 precision highp int;
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -57,19 +60,23 @@ void main()
     // The motion of the render texel this output pixel lies in, not the bilinear blend of a silhouette's foreground and background motion (which drags history
     // half a step along); the depth clip stays bilinear
     vec2 Motion = params.mvnear != 0.0 ? mdn.xy : mda.xy;
+    Motion = mix(mix(Motion, vec2(0.0), isnan(Motion)), vec2(0.0), isinf(Motion));
     vec2 PrevUV = clamp(vec2(-0.5 * Motion.x + Hruv.x, -0.5 * Motion.y + Hruv.y), 0.0, 1.0);
     float depthfactor = mda.z;
+    depthfactor = (isnan(depthfactor) || isinf(depthfactor)) ? 0.0 : depthfactor;
     float history_value = fract(alphab);
     float alphamask = (alphab - history_value) * 0.001f;
     history_value *= 2.0;
     vec4 History = textureLod(PrevHistoryOutput, PrevUV, 0.0);
     vec3 HistoryColor = History.xyz;
+    HistoryColor = mix(HistoryColor, vec3(0.0), isnan(HistoryColor));
+    HistoryColor = clamp(HistoryColor, vec3(-65504.0), vec3(65504.0));
     float motion_viewport_len = length(Motion * params.outputSize);
     // Motion ramp, 0 below mlo, 1 above mlo + 1 / mrcp (units of motion_viewport_len, about 2x the output-pixel motion); mrcp 0 = off (upstream behaviour)
     float motramp = clamp((motion_viewport_len - params.mlo) * params.mrcp, 0.0, 1.0);
     if (params.hcr == 1.0) HistoryColor = HCR(PrevUV);                                                       // Catmull-Rom history everywhere
     else if (params.hcr == 2.0 && motramp > 0.0) HistoryColor = mix(HistoryColor, HCR(PrevUV), motramp);    // only along the motion ramp (still / slow: bilinear)
-    float Wfactor = max(clamp(abs(History.w), 0.0, 1.0), alphamask);
+    float Wfactor = max(clamp(abs(isnan(History.w) ? 0.0 : History.w), 0.0, 1.0), alphamask);
     vec4 Upsampledcw = vec4(0.0);
     float kernelfactor = clamp(Wfactor + params.reset, 0.0, 1.0);
     float biasmax = Biasmax_viewportXScale - Biasmax_viewportXScale * kernelfactor;
@@ -126,6 +133,8 @@ void main()
     float alphasum = max(EPSILON, basealpha + Upsampledcw.w);
     float alpha = clamp(Upsampledcw.w / alphasum + params.reset, 0.0, 1.0);
     Upsampledcw.xyz = mix(HistoryColor, Upsampledcw.xyz, alpha);
+    Upsampledcw.xyz = mix(Upsampledcw.xyz, vec3(0.0), isnan(Upsampledcw.xyz));
+    Upsampledcw.xyz = clamp(Upsampledcw.xyz, vec3(-65504.0), vec3(65504.0));
     imageStore(HistoryOutput, gid, vec4(Upsampledcw.xyz, Wfactor));
     float x_z = Upsampledcw.x - Upsampledcw.z;
     imageStore(SceneColorOutput, gid, vec4(clamp(vec3(x_z + Upsampledcw.y, Upsampledcw.x + Upsampledcw.z, x_z - Upsampledcw.y), 0.0, 1.0), 0.0));

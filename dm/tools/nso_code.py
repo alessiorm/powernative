@@ -6,6 +6,7 @@ A data block is a stretch of at least DATA_MIN bytes between FDE ranges in which
 (.NET NativeAOT on SDK 18) starts its text with 1.7 MB of data that no code references (no adrp, no relocation): 62% of its words do not decode, and 6,858 of the
 rest read as instructions that use x18, which a linear sweep would rewrite. Code without unwind information (zlib, libunwind's register restore) stays code: it decodes."""
 import struct
+import sys
 
 DATA_MIN = 0x1000
 
@@ -207,8 +208,8 @@ def out_store(img, start, size, md):
 # nothing is gated. Found (each checked by disassembly, 2026-11-10): Donkey Kong Bananza v0 (main+0x1eadf0) and v458752 (main+0x204b20), The Legend of Zelda: Ocarina of
 # Time v65536 (main+0x3af19ec) and v131072 (main+0x3b4f05c), Splatoon Raiders (main+0x3df0e28). Not in Mario Kart World 1.8.0, whose framework has no dynamic interval
 # controller (a fixed interval, framework+0x88, and its own wait), nor in Mario Tennis Fever, the Welcome Tour or Pokemon Pokopia (KTGL). Only a profile that opts in gets
-# the gate: a game's speed follows the rate only if its framework steps by it, which is checked per game (Ocarina of Time's turns it back into a present interval and sets
-# its own rate from that: docs/reference/frame-rate.md). For the others the rewriter logs the site and leaves the code as it is.
+# this gate: a game's speed follows the rate only if its framework steps by it, which is checked per game (Ocarina of Time's turns it back into a present interval and sets
+# its own rate from that: docs/reference/frame-rate.md). The others get the observing gate below.
 #
 # A build's own OBS row for the gate (the profile's patches.py: OBS = {build ID: [(offset, OBS_SEAD_RATE | sead_param() << 8, the sdiv's word, why)]}) names the site for that build: the
 # place the gate goes, after sead_site()'s checks (sead_check()), whether the search finds it, another place or none (an override, and a fallback for a build whose function the search
@@ -218,6 +219,11 @@ def out_store(img, start, size, md):
 # dividend, and dead after the sdiv unless it is also its destination, so the write changes nothing else). Two forms: sdiv w8, w8, w21 (Donkey Kong Bananza), and the quotient in
 # another register, sdiv w1, w8, w21 then ldr w8 (The Legend of Zelda: Ocarina of Time) or sdiv w2, w8, w20 then mov w8, w2 (Splatoon Raiders).
 OBS_SEAD_RATE = 27   # dm/host/dm.h
+# The same controller only observed (sead_observe()), for every other main that has it: gate OBS_SEAD_CTL on the sdiv tells the host where the controller is, and the host writes
+# only its shortest and longest interval (the frame rate cap and Hold 60 fps, dm/host/hle_fpslock.c), values the game's own controller already clamps to. Nothing at the sdiv
+# changes, so the dividend may stay in use after it: Super Mario Bros. Wonder - Nintendo Switch 2 Edition (main+0x1bbfb0) and Nintendo Switch Sports Resort (main+0x33b820)
+# branch before they write it again. The gate also passes where the interval is stored (its offset / 4 from bit 15), which tells the two layouts of the controller apart
+OBS_SEAD_CTL = 69   # dm/host/dm.h
 
 SDIV_W, SDIV_M = 0x1AC00C00, 0xFFE0FC00          # sdiv wd, wn, wm
 MOV60 = 0x52800780                               # movz wd, #60
@@ -245,8 +251,34 @@ def _sead_regs(ins, which):
     return out
 
 
-def sead_site(w, i, md=None):
-    """(N, M, C) when word index i is the controller's sdiv with its surroundings (the comment above), else None. w: the text's words"""
+def _sead_branch_kills(w, k, n):
+    """Check both exits of a conditional branch after the quotient store.
+    Accept a plain load over N on the taken path. On fallthrough follow a
+    store and then either such a load, or a register move and a direct call
+    that starts by replacing N. A call alone proves nothing about the
+    callee's inputs (including x8).
+    """
+    def target(pc, bits, width):
+        sign = 1 << (width - 1)
+        return pc + ((bits ^ sign) - sign)
+
+    def replaces(pc):
+        if not 0 <= pc < len(w): return False
+        u = w[pc]
+        return u & 0xffc00000 in (0xb9400000, 0xf9400000) and u & 31 == n and _sead_rn(u) != n
+
+    if w[k] & 0xff000010 != 0x54000000 or k + 3 >= len(w): return False
+    if not replaces(target(k, w[k] >> 5 & 0x7ffff, 19)): return False
+    store, move, call = w[k + 1:k + 4]
+    if store & UIMM_M != STRW or n in (store & 31, _sead_rn(store)): return False
+    if replaces(k + 2): return True
+    if move & 0xffe0ffe0 != 0xaa0003e0 or (move >> 16 & 31) == n: return False
+    return call >> 26 == 0x25 and replaces(target(k + 3, call & 0x3ffffff, 26))
+
+
+def sead_site(w, i, md=None, observe=False):
+    """(N, M, C) when word index i is the controller's sdiv with its surroundings (the comment above), else None. w: the text's words. observe: the place is only looked
+    at, so what becomes of the dividend after the sdiv does not matter, and the interval's offset in the controller comes fourth"""
     v = w[i]
     if v & SDIV_M != SDIV_W: return None
     d, n, m = v & 31, _sead_rn(v), (v >> 16) & 31
@@ -258,7 +290,7 @@ def sead_site(w, i, md=None):
         if u & UIMM_M not in (STRW, LDRW): return None
         if base is None: base = _sead_rn(u)
         if _sead_rn(u) != base or (u & UIMM_M == LDRW and u & 31 in (n, m, base)): return None
-        if u & UIMM_M == STRW and u & 31 == m: interval = k
+        if u & UIMM_M == STRW and u & 31 == m: interval = (u >> 10 & 0xfff) * 4
     else: return None
     if base is None or interval is None or base in (n, m, d) or base > 28: return None
     # After it, straight-line: the rate (wD) into the controller before anything writes wD, and wN, when it is not wD, written again before anything reads it (the callback's
@@ -271,10 +303,11 @@ def sead_site(w, i, md=None):
         u = w[k]
         if u & UIMM_M == STRW and u & 31 == d and _sead_rn(u) == base: stored = True
         rd, wr = _sead_regs(ins, 0), _sead_regs(ins, 1)
-        if not dead and n in rd: return None
+        if not dead and not observe and n in rd: return None
         if not dead and n in wr: dead = True
         if d in wr and not stored: return None
-        if stored and dead: return n, m, base
+        if stored and observe: return n, m, base, interval
+        if stored and (dead or _sead_branch_kills(w, k, n)): return n, m, base
         if any(ins.group(g) for g in (1, 2, 3, 7)): return None   # a jump, a call or a return: the window ends
     return None
 
@@ -286,30 +319,80 @@ def sead_controller(w, lo, hi, base):
             and any(u & FCVTZS_M == FCVTZS_WS for u in seg))
 
 
+OBS_SEAD_STEP = 70   # dm/host/dm.h
+
+
+def sead_step_find(img, text_end):
+    """The unique store of a 60 Hz simulation step in an opted-in framework.
+    Match the complete conversion and global address calculation. Only the
+    page, its low offset and the destination of the following call may vary.
+    """
+    w = _sead_words(img, text_end)
+    hits = []
+    # scvtf s0, s0. Both forms use x19 for the framework and x8 for the global.
+    pos = img.find(b'\x00\xd8\x21\x5e', 0, text_end)
+    while pos >= 0:
+        i = pos // 4
+        if not pos % 4 and i >= 4 and i + 2 < len(w):
+            # Interval -> float. The framework copies the same interval to
+            # its window and +0x88, then stores the float through ADRP.
+            if (w[i-4] == 0xd63f0100 and w[i-3] == 0xbd426260 and w[i-2] & 0x9f00001f == 0x90000008
+                    and w[i-1] == 0xb9008a74 and w[i+1] & 0xffc003ff == 0xbd000100
+                    and w[i+2] == 0x394a9268):
+                hits.append(pos + 4)
+            # Rate -> 60.0f / float(rate). The window setter has already
+            # selected a supported refresh rate before this calculation.
+            if (i >= 6 and i + 3 < len(w) and w[i-6] == 0xbd42c260 and w[i-5] == 0x52a84e08 and w[i-4] == 0x910bc260
+                    and w[i-3] == 0x1e270101 and w[i-2] & 0x9f00001f == 0x90000008
+                    and w[i-1] & 0xffc003ff == 0x91000108 and w[i+1] == 0x1e201820
+                    and w[i+2] == 0xbd000100 and w[i+3] >> 26 == 0x25):
+                hits.append(pos + 8)
+        pos = img.find(b'\x00\xd8\x21\x5e', pos + 1, text_end)
+    if len(hits) != 1: return None, f'expected one floating-point step store, found {len(hits)}'
+    return hits[0], None
+
+
+def sead_observe(img, text_end):
+    """sead_find() for a gate that only observes the controller: (offset, (N, M, C, the interval's offset), why)"""
+    return sead_find(img, text_end, observe=True)
+
+
+def sead_ctl_param(regs): return sead_param(regs[:3]) | regs[3] // 4 << 15
+
+
 def sead_param(regs):
     n, m, c = regs
     return n | m << 5 | c << 10
 
 
+def _sead_words(img, text_end):
+    # A tuple keeps a Python integer per instruction alive throughout the scan.
+    # On a 192 MiB text segment that alone costs close to 2 GiB on Android.
+    size = text_end // 4 * 4
+    if sys.byteorder == 'little' and 0 <= size <= len(img) and struct.calcsize('I') == 4:
+        return memoryview(img)[:size].cast('I')
+    return struct.unpack_from(f'<{text_end // 4}I', img, 0)
+
+
 def sead_check(img, text_end, off):
     """sead_site()'s registers for a given offset (a profile row), or a reason it is not the controller's sdiv"""
     if off % 4 or not 0 <= off < text_end: return None, f'{off:#x} is not in the text'
-    w = struct.unpack_from(f'<{text_end // 4}I', img, 0)
+    w = _sead_words(img, text_end)
     r = sead_site(w, off // 4)
     return (r, None) if r else (None, f'{off:#x} ({w[off // 4]:08x}) is not the controller\'s sdiv of 60 by its interval')
 
 
-def sead_find(img, text_end):
+def sead_find(img, text_end, observe=False):
     """(offset, (N, M, C), why): the controller's sdiv, or None and why not (a why starting [RED] when the search found a controller it could not take; '' for a main without one)"""
     import bisect
-    w = struct.unpack_from(f'<{text_end // 4}I', img, 0)
+    w = _sead_words(img, text_end)
     try: fns = fde_ranges(img)
     except (AssertionError, ValueError, struct.error, IndexError): return None, None, ''   # no unwind table: no function bounds to check a controller by
     starts = [s for s, _ in fns]
     hits, md = {}, _sead_md()
     for i, v in enumerate(w):
         if v & SDIV_M != SDIV_W: continue
-        r = sead_site(w, i, md)
+        r = sead_site(w, i, md, observe)
         if not r: continue
         j = bisect.bisect_right(starts, i * 4) - 1
         if j < 0 or i * 4 >= fns[j][1]: continue

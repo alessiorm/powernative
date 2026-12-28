@@ -9,8 +9,8 @@
 // Each emulated draw of a batch has a record of VKA_MEMU_REC_WORDS words in the batch's records buffer (host-visible scratch). The replay fills the "in" words
 // (and copies an indirect draw's {count, first} into COUNT / FIRST on the GPU), the setup pass and the distribution pass fill the "out" words; the record's
 // dispatch and draw words are the arguments of the draw's vkCmdDispatchIndirect and vkCmdDraw[Indexed]Indirect.
-// The arena (one device-local buffer per submission, vka_memu.c) holds every draw's task payloads, task mesh-workgroup counts (then their offsets), vertices and
-// primitives; its words are handed out by the counter in the arena's control buffer (word 0; word 1 the most ever asked, for the host to grow the arena).
+// The arena (a shared device-local buffer, vka_memu.c) holds every draw's task payloads, task mesh-workgroup counts (then their offsets), vertices and
+// primitives; each batch reuses the storage after its opening barrier. Only demand feedback survives until the submission fence.
 //
 // This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software
 // Foundation, either version 3 of the License, or (at your option) any later version. This program is distributed in the hope that it will be useful, but
@@ -40,15 +40,26 @@
 #define VKA_MEMU_R_VBASE 25       // out: arena word of the vertex region (a multiple of VW; of VSTRIDE for an interleaved draw)
 #define VKA_MEMU_R_PBASE 26       // out: arena word of the primitive region (an indexed draw's index buffer: firstIndex)
 #define VKA_MEMU_R_WANT 27        // out: mesh workgroups asked for, before the arena's room cut them
-#define VKA_MEMU_R_FOLW 28        // in: the batch's foliage budget in arena words, shared by every record that has it (0: none; DM_VK_MESH_EMU_FOLIAGE_MB)
+#define VKA_MEMU_R_CURSOR 28      // first record only: arena words allocated in this batch (host initializes to zero)
+#define VKA_MEMU_R_FOLW 29        // in: the batch's foliage budget in arena words, shared by every record that has it (0: none; DM_VK_MESH_EMU_FOLIAGE_MB)
+#define VKA_MEMU_R_FOLIAGE 30     // first record only: arena words the batch's foliage records took (host initializes to zero)
 
 #define VKA_MEMU_F_TASK 1         // a task program runs first (its mesh workgroups found by the distribution pass)
 #define VKA_MEMU_F_INDEXED 2      // indexed triangles: the vertex and index regions apart, the indices the arena's vertex numbers (VBASE / VW + workgroup x MAXV + v)
 #define VKA_MEMU_F_INTERLEAVED 4  // one slot of VSTRIDE words per mesh workgroup (vertices, then primitives), its base a multiple of the slot: the vertex shader finds it from VertexIndex
 
-#define VKA_MEMU_CTL_COUNTER 0    // control buffer words: the arena words handed out in this batch (cleared before each batch; DM_VK_MESH_EMU_RESET=0: in this submission)
-#define VKA_MEMU_CTL_ASKED 1      // the most the counter would have reached in this submission (the room asked for)
-#define VKA_MEMU_CTL_FOLIAGE 2    // arena words the batch's foliage records took (cleared with the counter; VKA_MEMU_R_FOLW)
+#define VKA_MEMU_F_SKIP 8         // host could not record the task dispatch
+
+#define VKA_MEMU_CTL_OVERFLOW 0   // largest bitwise complement of an overflowing multi-draw batch size
+#define VKA_MEMU_CTL_ASKED 1      // the most the counter would have reached (the room asked for)
+
+// First allocation to run out of space in this submission. The capacity can grow between batches.
+#define VKA_MEMU_CTL_CAP 2
+#define VKA_MEMU_CTL_BASE 3
+#define VKA_MEMU_CTL_GROUPS 4
+#define VKA_MEMU_CTL_STRIDE 5
+#define VKA_MEMU_CTL_BATCH 6
+#define VKA_MEMU_CTL_KIND 7       // 0 direct or indirect mesh, 1 task payload, 2 task-generated mesh
 
 // Set 0 bindings of the converted modules and of the generated vertex shaders: past every stage range the library uses (compute takes range 0, task 1, mesh 0)
 #define VKA_MEMU_ARENA_BINDING 382

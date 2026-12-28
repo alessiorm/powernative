@@ -183,7 +183,7 @@ final class PackZip {
         byte[] tsv;
         if (source.isDirectory()) {
             File f = new File(source, "pack.tsv");
-            if (!f.isFile()) throw new IOException(source + " has no pack.tsv: not a pack folder");
+            if (!f.isFile()) throw new IOException(source + " has no pack.tsv: not a game setup folder");
             tsv = Files.readAllBytes(f.toPath());
         } else {
             try (ZipFile zf = new ZipFile(source)) {

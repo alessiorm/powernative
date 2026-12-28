@@ -168,6 +168,7 @@ static partial class SwshXlate
         public int QueryComputeLocalSizeX() => Local(0);
         public int QueryComputeLocalSizeY() => Local(1);
         public int QueryComputeLocalSizeZ() => Local(2);
+        public int QueryComputeLocalMemorySize() => _job["lmem"] is JsonNode n && (int)n > 0 ? (int)n : 0x1000;
         public int QueryComputeSharedMemorySize() => _job["shared"] is JsonNode n ? (int)n : 0;   // the shared memory size in the compute shader's control section (shader_split.py)
         static AttributeType Attr(string s) => s switch { "sint" => AttributeType.Sint, "uint" => AttributeType.Uint, _ => AttributeType.Float };
         public bool QueryGeometryInputFixed() => _job["geometry_topology"] != null;
@@ -267,6 +268,13 @@ static partial class SwshXlate
                 // Job debug = false: turn off DebugMode (DebugMode skips the AST optimizer and the output is full of temporaries; semantics unchanged)
                 // The Metal bounds flags read tables only the Metal host fills (dmsh_abi.h): Apple jobs only (Android jobs carry "ssbo_align")
                 var flags = TranslationFlags.MetalImageAtomics | (job["ssbo_align"] == null && job["rt"] == null ? TranslationFlags.MetalUniformBounds | TranslationFlags.MetalBufferImageBias | TranslationFlags.MetalStorageBounds : 0) | (job["debug"] is JsonNode dbg && !(bool)dbg ? 0 : TranslationFlags.DebugMode) | ((string)job["stage"] switch { "cs" => TranslationFlags.Compute, "ts" => TranslationFlags.Compute | TranslationFlags.TaskShader, "ms" => TranslationFlags.Compute | TranslationFlags.MeshShader, _ => 0 }) | ((string)job["arch"] == "sm86" ? TranslationFlags.Ampere : 0);
+                if (job["first_store"] is JsonValue firstStore && (bool)firstStore &&
+                    job["ssbo_align"] != null && (string)job["stage"] == "cs" &&
+                    job["local"] is JsonArray && job["rt"] == null &&
+                    job["geometry_topology"] == null && job["nvn2_mesh"] == null)
+                {
+                    flags |= TranslationFlags.VulkanFirstStore;
+                }
                 RayTracingProgram rt = ReadRayTracingProgram(job["rt"] as JsonObject);
                 TranslatorContext Context(Accessor accessor) => rt == null
                     ? Translator.CreateContext(0, accessor, new TranslationOptions(TargetLanguage.Spirv, TargetApi.Vulkan, flags))
@@ -335,6 +343,15 @@ static partial class SwshXlate
                     }
                 if (acc.SharedSpill is (int slice, int wg)) res["shared_spill"] = new JsonObject { ["bytes"] = slice, ["workgroup"] = wg };
                 if (acc.Fetch1D.Count > 0) { var f1 = new JsonArray(); foreach (int h in acc.Fetch1D) f1.Add((JsonNode)JsonValue.Create(h)); res["fetch1d"] = f1; }
+                if (p.Info.FirstStores.Count > 0)
+                {
+                    var stores = new JsonArray();
+                    foreach (var store in p.Info.FirstStores)
+                    {
+                        stores.Add((JsonNode)new JsonObject { ["reg"] = store.Reg, ["word"] = store.Word, ["value"] = store.Value });
+                    }
+                    res["first_store"] = stores;
+                }
                 File.WriteAllText(Path.Combine(outDir, key + ".res.json"), res.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
                 ok++;
             }

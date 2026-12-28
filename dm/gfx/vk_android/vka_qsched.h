@@ -23,7 +23,7 @@
 // - Waits for the CPU (gates): a wait whose event is set by the CPU (nvnEventSignal, or a store through mapped memory) has no producer in the replay. Parking it held the
 //   replay of the waiting queue, and of every queue waiting on it, until the CPU's signal: Ocarina of Time begins each frame's main submission (queue 1) with a wait on an
 //   event its CPU sets right after its SyncWait on the previous frame's main fence, so the next frame's 20 ms of recording began only once the GPU had finished the last one
-//   (22 fps instead of 37 on the Honor, 2026-11-10). An event word whose parks were released twice in a row by memory, with a value no signal of the replay left there (QS_GATE_LEARN, qs_by_memory),
+//   (22 fps instead of 37 on the Honor, 2026-11-10). An event word whose parks were released twice in a row by a value no signal replayed since the park explains (QS_GATE_LEARN),
 //   is a CPU event: a later wait on it that does not hold is a gate (qs.gate): the replay goes on at once and the GPU waits (vka_dev.c "Gates": the next submission waits
 //   for a semaphore value the host signals once the word holds). A gate that runs out of its time bans its word (back to parking).
 // Pure C (no Vulkan): the unit test dm/host/tests/t_android_qsched.c runs the scheduler with a stand-in replay.
@@ -35,6 +35,13 @@
 enum { QS_NRET = 17, QS_NQ = 16, QS_NMARK = 256, QS_NDEF = 64, QS_NEV0 = 256, QS_DEFER_MAX = 32, QS_BACKLOG_MAX = 256, QS_NGW = 32, QS_GATE_LEARN = 2 };
 enum { QS_WHY_PRESENT, QS_WHY_FORGET, QS_WHY_CPU_WAIT, QS_WHY_SLOTS, QS_WHY_BACKLOG, QS_WHY_TIMEOUT, QS_WHY_PROG, QS_NWHY };
 static const char *const qs_why_name[QS_NWHY] = {"present", "queue finalized", "CPU wait", "command buffers", "backlog", "park time", "program finalized"};
+
+// Only active time counts against a queue wait. The one boot hold can stop the
+// CPU producer before it signals an event. Zero end means the hold is still on.
+static inline uint64_t qs_active_ns(uint64_t now, uint64_t start, uint64_t end) {
+    if (!start || now <= start) return now;
+    return !end || now <= end ? start : now - (end - start);
+}
 
 // Where a submission cut at a wait goes on: the record after the wait, and the return points of the command lists that called it (innermost last)
 typedef struct qs_cont { const uint8_t *p; int nret; const uint8_t *ret[QS_NRET]; } qs_cont;
@@ -49,6 +56,7 @@ typedef struct qs_sub {
     uint64_t wait_fence;                                  // nvnQueueWaitSync: the fence its queue's later work waits for
     int hi, resumed; qs_cont cont;                        // replay goes on at handle hi (at cont when resumed)
     int wkind; volatile uint32_t *word; uint32_t mode, value; uint64_t wfence, t_park;   // the wait it is parked at: 1 event, 2 fence
+    uint32_t sig_value; int sig;   // the last signal of the awaited word replayed since this wait parked (qs_event_replayed; gate learning)
     int w0kind; volatile uint32_t *w0word; uint32_t w0mode, w0value; uint64_t w0fence;   // its first wait when no event signal comes before it (1 event, 2 sync; 0 none): asked before replay
     volatile uint32_t *gword; uint32_t gmode, gvalue;                                    // the wait it was gated at last (asked again when the replay reaches it: passes)
     const volatile uint32_t *aword; uint32_t amode, avalue;                              // the wait asked last (a second ask of the same wait, after its park or before the replay, is not counted again)
@@ -74,6 +82,7 @@ typedef struct qs {
     void (*note)(void *ctx, int what, const qs_sub *s);   // optional (DM_VK_EVENT_LOG): 0 parked, 1 released by its wait, 2 gated
     // optional: a wait of s on a CPU event that does not hold: 1 when the GPU waits for it instead (the replay goes on), 0 to park
     int (*gate)(void *ctx, qs_sub *s, volatile uint32_t *w, uint32_t mode, uint32_t value);
+    void (*free_blk)(void *blk);   // optional: release s->blk (NULL = free)
     void *ctx;
     uint64_t park_ns;
     uint64_t n_park, n_whole, n_release, n_gate, n_force[QS_NWHY];
@@ -149,11 +158,7 @@ static inline uint32_t qs_ev_value(qs *sc, const volatile uint32_t *w) {
     if (e && e->fence > sc->done(sc->ctx)) return e->value;
     return *w;
 }
-// A park released by memory (gate learning, qs_poll): the word holds a value no signal of the replay left there. A replayed signal that has landed already is not the CPU's:
-// Ocarina of Time's queue-1 park on 0x...6c8004 (Zora's Domain, the pause menu) was released after queue 5's signal was done on the GPU, twice in a row, learned as a CPU
-// event, and its next wait gated with its producer behind the gate (200 ms with the GPU idle, then the lighting a frame late).
-// ponytail: a rebuild (half-full table) drops a landed word's entry, after which such a release counts as memory again; twice in a row is needed to learn
-static inline int qs_by_memory(qs *sc, const volatile uint32_t *w) { qs_ev *e = qs_ev_find(sc, w); return !e || (e->fence <= sc->done(sc->ctx) && *w != e->value); }
+static inline int qs_ev_inflight(qs *sc, const volatile uint32_t *w) { qs_ev *e = qs_ev_find(sc, w); return e && e->fence > sc->done(sc->ctx); }   // the replay's view is a queued signal
 // The words a replayed signal is in flight for now (a walk of the table). Until 2026-11-10 the peak was taken only at a rebuild, which comes at half full (128 words): Mario
 // Kart World's frames use 4 words (two pairs, alternate frames), the table never filled, and the stats line read "at most 0" in every run. Now sampled at every commit
 static inline uint32_t qs_ev_live(qs *sc) {
@@ -163,8 +168,7 @@ static inline uint32_t qs_ev_live(qs *sc) {
     return n;
 }
 static inline void qs_ev_peak(qs *sc) { if (sc->nev > sc->evpeak) { uint32_t n = qs_ev_live(sc); if (n > sc->evpeak) sc->evpeak = n; } }
-// Gate learning: a release by memory counts for the word, a release by a signal of the replay (queued, or landed with its value still in memory: qs_by_memory) sets it back
-// (the producer is GPU work the replay orders)
+// Gate learning: a release by memory counts for the word, a release by a signal replayed since the wait parked sets it back (the producer is GPU work the replay orders)
 static inline qs_gw *qs_gw_find(qs *sc, const volatile uint32_t *w, int add) {
     for (int i = 0; i < sc->ngw; i++) if (sc->gw[i].word == w) return &sc->gw[i];
     if (!add) return NULL;
@@ -180,14 +184,16 @@ static inline int qs_gw_cpu(qs *sc, const volatile uint32_t *w) { qs_gw *g = qs_
 // A signal replayed (OP_SIGNAL_EVENT, mode 0 WRITE / 1 ADD): the value the word will hold once the current submission's effects land
 static inline void qs_event_replayed(qs *sc, volatile uint32_t *w, uint32_t mode, uint32_t v) {
     if (!sc->cur || !sc->cur->fence) return;
-    uint32_t base = qs_ev_value(sc, w);
+    uint32_t nv = mode == 1 ? qs_ev_value(sc, w) + v : v;
+    // The waits parked on the word keep the value themselves: the entry may complete, or leave the table at a rebuild, before they are polled
+    for (int i = 0; i < sc->nq; i++) { qs_sub *p = sc->q[i].head; if (p && p->wkind == 1 && p->word == w) { p->sig = 1; p->sig_value = nv; } }
     qs_ev *e = qs_ev_find(sc, w);
     if (!e) {
         if ((sc->nev + 1) * 2 > sc->evcap && !qs_ev_rebuild(sc, sc->evcap)) return;   // (half full: rebuilt without the completed words, grown when they are many)
         uint32_t k = qs_ev_slot(w, sc->evcap); while (sc->ev[k].word) k = (k + 1) & (sc->evcap - 1);
         e = &sc->ev[k]; e->word = w; sc->nev++;
     }
-    e->value = mode == 1 ? base + v : v; e->fence = sc->cur->fence; e->frame = sc->cur->frame;
+    e->value = nv; e->fence = sc->cur->fence; e->frame = sc->cur->frame;
 }
 
 // ---------- Waits (asked by the replay at a WAIT record of sc->cur) ----------
@@ -214,6 +220,7 @@ static inline int qs_wait_event(qs *sc, volatile uint32_t *w, uint32_t mode, uin
         if (sc->note) { s->wkind = 1; s->word = w; s->mode = mode; s->value = value; sc->note(sc->ctx, 2, s); s->wkind = 0; }
         return 1;
     }
+    s->sig = 0;
     s->wkind = 1; s->word = w; s->mode = mode; s->value = value; s->t_park = sc->now(sc->ctx);
     return 0;
 }
@@ -232,7 +239,15 @@ static inline int qs_wait_sync(qs *sc, const uint8_t *rec) {
     s->wsi = i + 1; return 1;
 }
 static inline int qs_released(qs *sc, const qs_sub *s) {   // the wait s is parked at holds now
-    if (s->wkind == 1) return qs_pred(qs_ev_value(sc, s->word), s->mode, s->value);
+    if (s->wkind == 1) {
+        // One sample for the predicate and for gate learning: a completion between two lookups would change the verdict. The replay released the wait when the sample is
+        // a signal replayed since it parked. One replayed before that is no evidence: the wait had seen its value and parked, so the same value now is a later store of
+        // the CPU's (a word the CPU cycles 0, 1 whose last GPU signal, long completed, wrote 1)
+        uint32_t v = qs_ev_value(sc, s->word);
+        if (!qs_pred(v, s->mode, s->value)) return 0;
+        qs_gw_note(sc, s->word, !(s->sig && v == s->sig_value));
+        return 1;
+    }
     if (s->wkind == 2) return qs_whole(sc, s->wfence);
     return 1;
 }
@@ -244,7 +259,11 @@ static inline qs_queue *qs_queue_of(qs *sc, uint64_t serial) {
     if (sc->nq == QS_NQ) return NULL;
     qs_queue *q = &sc->q[sc->nq++]; memset(q, 0, sizeof *q); q->serial = serial; return q;
 }
-static inline void qs_free(qs_sub *s) { free((void *)s->h); free(s->ws); free(s->blk); free(s); }
+static inline void qs_free(qs *sc, qs_sub *s) {
+    free((void *)s->h); free(s->ws);
+    if (s->blk) { if (sc && sc->free_blk) sc->free_blk(s->blk); else free(s->blk); }
+    free(s);
+}
 static inline void qs_force_all(qs *sc, int why);
 // Room for one more commit: QS_DEFER_MAX unsignalled commits release everything first (their completion effects wait for a covering signal: vka_exec.c carries at most
 // NCARRY). Asked before a submission is taken off its queue's list, so the release keeps each queue's order
@@ -259,7 +278,7 @@ static inline int qs_run_one(qs *sc, qs_queue *q, qs_sub *s) {
     else parked = sc->run(sc->ctx, s);
     sc->cur = NULL;
     if (parked) { s->next = q->head; q->head = s; if (!q->tail) q->tail = s; q->n++; sc->n_park++; if (sc->note) sc->note(sc->ctx, 0, s); return 1; }
-    qs_free(s); return 0;
+    qs_free(sc, s); return 0;
 }
 // Replays q's parked head and the submissions behind it until one parks again or none is left
 static inline void qs_drain_queue(qs *sc, qs_queue *q) {
@@ -303,7 +322,6 @@ static inline int qs_poll(qs *sc) {
                 n++; moved = 1; continue;
             }
             if (!ok) continue;
-            if (s->wkind == 1) qs_gw_note(sc, s->word, qs_by_memory(sc, s->word));
             sc->n_release++; n++; moved = 1;
             if (sc->note) sc->note(sc->ctx, 1, s);
             qs_drain_queue(sc, q);

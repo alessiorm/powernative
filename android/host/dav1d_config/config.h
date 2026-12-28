@@ -1,5 +1,5 @@
 /*
- * dav1d 1.5.4 configuration for the Android host (android/host/CMakeLists.txt): dm/third_party/dav1d/config/config.h (meson, arm64 Apple) with the arm64 assembly kept,
+ * dav1d 1.5.5 configuration for the Android host (android/host/CMakeLists.txt): dm/third_party/dav1d/config/config.h (meson, arm64 Apple) with the arm64 assembly kept,
  * PREFIX undefined (ELF symbols have no leading underscore), HAVE_GETAUXVAL 1 (bionic) and HAVE_PTHREAD_SETNAME_NP 0 (as the vendored config's non-Apple block).
  * Derived from the meson output; regenerate from that file when dav1d is updated.
  * Do not edit, your changes will be lost.
@@ -36,6 +36,8 @@
 #define CONFIG_16BPC 1
 
 #define CONFIG_8BPC 1
+
+#define CONFIG_ASM_DEBUG 0
 
 #define CONFIG_LOG 1
 

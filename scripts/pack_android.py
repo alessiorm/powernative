@@ -44,7 +44,7 @@ sys.path.insert(0, str(REPO / 'dm/gfx/tools'))
 import dmsh_chain
 
 REWRITER = ('patch_nso.py', 'nso.py', 'mod_layout.py', 'nso_code.py', 'nso_asm.py', 'nso_match.py', 'sdk_patches.py', 'engine_patches.py', 'jump_solver.py', 'ue_cvar.py', 'ue_malloc.py', 'fps_target.py',
-            'ue_region.py', 'loader_census.py', 'monolith_fps.py', 'ue_fixed_rate.py', 'unity_fps.py', 'unity_bucket.py', 'ue_ring.py', 'snowdrop_pools.py')
+            'ue_region.py', 'loader_census.py', 'monolith_fps.py', 'ue_fixed_rate.py', 'unity_fps.py', 'unity_bucket.py', 'ue_ring.py', 'snowdrop_pools.py', 'totk_screen_pick.py')
 FORMAT = 1   # pack.tsv format; the launcher refuses another
 
 
@@ -242,7 +242,8 @@ def nso_text_size(path):   # the module's code segment, decompressed (NSO header
 
 
 # ---- NROs: the modules a game loads at run time (nn::ro) ----
-NRO_TOOLS = ('dm/tools/nro_collect.py', 'dm/tools/boot_nro.py', 'dm/tools/nso.py', 'dm/tools/nso_syms.py', 'dm/tools/romfs.py', 'dm/gfx/tools/smash_arc.py', 'dm/gfx/tools/cra.py')
+NRO_TOOLS = ('dm/tools/nro_collect.py', 'dm/tools/boot_nro.py', 'dm/tools/nso.py', 'dm/tools/nso_syms.py', 'dm/tools/romfs.py',
+             'dm/gfx/tools/smash_arc.py', 'dm/gfx/tools/cra.py', 'dm/tools/sarc.py')
 
 
 def rfs():   # dm/tools/romfs.py: the os, open of plain folders and of paths inside a .nup package or a RomFS image
@@ -776,8 +777,15 @@ def no_nvn_shaders(g):
     return 'no nvn shaders' in note.lower() or any((g.dir / f).is_file() for f in ('vk_capture.tsv', 'gl_capture.tsv'))
 
 
-def empty_split(g, rd, tmp):
+def empty_split(g, rd, tmp, log=None):
     """The message for a split that read no shader, of a game whose profile does not say it has none"""
+    if log is not None:
+        try:
+            with log.open(encoding='utf-8', errors='replace') as lines:
+                for line in lines:
+                    if line.startswith('unreadable: '):
+                        return f'the shader split read no shader from {rd} or main. First read failure: {line[12:812].strip()} (see {log})'
+        except OSError: pass
     return (f'the shader split read no shader from {rd} or main: the pack would have an empty shader library, and the game could not draw. Either the game keeps '
             f'its shaders in a form shader_split.py does not read yet (the profile\'s README.md says where they are, when that is known), or the dump is incomplete. '
             f'--no-shaders packs the code alone; a game that draws through the Vulkan or OpenGL layer says "no NVN shaders" in its profile\'s shader_note '
@@ -817,6 +825,17 @@ def ue_shaders(py, rd, ed, pkg):
     return None
 
 
+def scan_package(g, pkg, ver):
+    """A full split must match both the profile and the selected version."""
+    marker = pkg / 'scan-version.txt'
+    version = f'v{ver}'
+    scanned = marker.read_text(encoding='ascii').strip() if marker.is_file() else None
+    expected = version if version in g.scan_builds() else None
+    if scanned != expected:
+        raise Error(f'{g.id}: shader package does not match {version}, split this build again')
+    return scanned is not None
+
+
 def split_shaders(a, g, vdir, pkg, parts=None, aoc=(), nros=None):   # parts: the version's (romfs, exefs) when they are not vdir's own (pack_dump.version_part); aoc: add-on RomFS roots to split too; nros: collected_nros
     """The Switch shader package from the dump, as the phone's split step makes it (the version's romfs and main, android/app PackService "split"): shader_split.py into
     <pkg> (written beside it, then renamed, so a stopped split leaves no half package). Its tables go beside the package. The library is the profile's (its shader_map.tsv
@@ -850,8 +869,9 @@ def split_shaders(a, g, vdir, pkg, parts=None, aoc=(), nros=None):   # parts: th
     else:
         rc = subprocess.run([py, str(SPLIT), *args], env=env).returncode
     if rc: raise Error(f'shader_split.py exit code {rc}')
-    if not map_keys(tmp / 'shader_map.tsv') and not no_nvn_shaders(g): raise Error(empty_split(g, rd, tmp))   # no shader read is a failure, not an empty library
-    if (g.dir / 'shader_map.tsv').is_file():
+    if not map_keys(tmp / 'shader_map.tsv') and not no_nvn_shaders(g): raise Error(empty_split(g, rd, tmp, pkg.with_name('split.log') if embedded else None))   # no shader read is a failure, not an empty library
+    bundled = (g.dir / 'shader_map.tsv').is_file() and not scan_package(g, tmp / 'pkg', getattr(a, 'pack_ver', None))
+    if bundled:
         want, have = map_keys(g.dir / 'shader_map.tsv'), map_keys(tmp / 'shader_map.tsv')
         missing = sorted(want - have)
         ver = getattr(a, 'pack_ver', None)   # the dump's version: the shaders only another listed version has may be lacking (may_lack)
@@ -864,7 +884,7 @@ def split_shaders(a, g, vdir, pkg, parts=None, aoc=(), nros=None):   # parts: th
             if (g.dir / f).is_file() and table_lines(g.dir / f) != table_lines(tmp / f):   # the comment lines name the game and the split's wording at the time
                 print(f'shaders: the dump\'s {f} differs from the profile\'s ({len(have - want)} shaders more); the library is the profile\'s, its shaders found in the package by key')
     shutil.rmtree(pkg, ignore_errors=True); (tmp / 'pkg').rename(pkg)
-    absent = sorted(want - have) if (g.dir / 'shader_map.tsv').is_file() else []   # the keys only another registered build has (shader_optional.tsv): listed for a library build to leave out
+    absent = sorted(want - have) if bundled else []   # the keys only another registered build has (shader_optional.tsv): listed for a library build to leave out
     if absent:
         (pkg / '_absent.tsv').write_text(''.join(k + '\n' for k in absent))
         print(f'shaders: {len(absent)} of the profile\'s {len(want)} shaders are not in this dump (they belong to another registered build or listed version of the game, '
@@ -904,6 +924,8 @@ def pack_shaders(a, g, work, out, vdir, parts=None, aoc=()):
     stamp = lib.with_name(lib.name + '.package')
     stage('checking the shader library')
     current = library_current(lib, g)
+    if pkg.is_dir() and (g.dir / 'game.tsv').is_file():
+        scan_package(g, pkg, getattr(a, 'pack_ver', None))
     digest = shader_package_digest(pkg) if pkg.is_dir() else None
     if current and digest is not None:
         current = stamp.is_file() and stamp.read_text(encoding='ascii').strip() == digest
@@ -1108,6 +1130,11 @@ def pack_programs(a, folder, out, work, g):
     return done
 
 
+def combined_xenoblade_romfs(app, romfs):
+    # This edition's flattened root package holds both the original and edition archive pairs.
+    return app == 0x0400453019AA8001 and all((romfs / name).is_file() for name in ('sts.arh', 'sts.ard', 'stso.arh', 'stso.ard'))
+
+
 def main():
     ap = argparse.ArgumentParser(description='Pack a dumped game for the Android launcher: its code modules rewritten with --target android, no RomFS')
     ap.add_argument('game', type=Path, help='the game folder (base/exefs, base/romfs or an update\'s romfs, updates/<version>/, dlc/), or a .nup file')
@@ -1161,8 +1188,9 @@ def main():
                 print(f'[RED] DLC {tid:016X} needs game version {need} or later (its content meta record); this pack is version {ver}: the game may not use it', flush=True)
         a.pack_ver = ver   # the version packed: the shaders only another version of the profile's shader_versions has may be lacking (may_lack)
         if a.program: exe, romfs = vdir / 'exefs', vdir / 'romfs'
-        if not (exe / 'main.npdm').is_file() or not romfs.is_dir(): raise Error(f'{vdir}: no exefs/main.npdm and romfs (neither its own nor the base\'s)')
-        if (pid := pack_dump.program_id(exe / 'main.npdm')) != app: raise Error(f'{vdir}: program ID {pid:016X}, the base is {app:016X}')
+        npdm = pack_dump.program_npdm(exe)
+        if not npdm.is_file() or not romfs.is_dir(): raise Error(f'{vdir}: no exefs/main.npdm and romfs (neither its own nor the base\'s)')
+        if (pid := pack_dump.program_id(npdm)) != app: raise Error(f'{vdir}: program ID {pid:016X}, the base is {app:016X}')
         mods = dump_modules(g, exe)
         srcs = {m: exe / m for m in mods}
         if missing := [m for m in mods if not srcs[m].is_file()]: raise Error(f'{exe}: no {", ".join(missing)} (the profile\'s modules are {" ".join(mods)})')
@@ -1209,12 +1237,19 @@ def main():
         ui = ui_overlay(g, romfs, out)
         top = folder.parent if pack_dump.nup.is_nup(folder) else folder   # a NUP file's paths are `<name>.nup:<package>/...`, relative to its folder
         rel = lambda p: p.relative_to(top).as_posix()
+        sibling_romfs = []
+        if not a.program and combined_xenoblade_romfs(app, romfs):
+            sibling_romfs.append(('romfs_program', f'0\t{rel(romfs)}'))
+        for n, _ in progs:
+            found_program = pack_dump.program_dir(folder, n)
+            if found_program and (program_romfs := found_program[1] / 'romfs').is_dir():
+                sibling_romfs.append(('romfs_program', f'{n}\t{rel(program_romfs)}'))
         rows = [('format', str(FORMAT)), ('title_id', f'{app:016X}'), ('name', g.get('name', '')), ('version', str(ver)), ('target', 'android'),
                 ('modules', ' '.join(mods)), *[('build', f'{m}={ids[m]}') for m in mods], ('romfs', rel(romfs)),
                 *[('aoc', f'{pack_dump.dlc_index(tid, app)}\t{rel(p)}') for tid, p in sorted(dlc.items())],
                 # program n > 0: which program it is, the application (its save and add-ons), and each program index's RomFS (DM_ROMFS_PROGRAM_<i>: 0 is the game's, "conorig")
                 *([('program', str(a.program)), ('application', f'{app0:016X}'), ('romfs_program', f'0\t{rel(conorig)}'), ('romfs_program', f'{a.program}\t{rel(romfs)}')] if a.program else []),
-                *([('shaders', shaders.relative_to(out).as_posix())] if shaders else []), *[('scene_res', f'{n}\t{p}') for n, p in scenes], *([('ui_shape', ui)] if ui else []), *[('program_pack', f'{n}\t{d}') for n, d in progs], ('packer', commit()), *([('made_by', a.made_by)] if a.made_by else [])]
+                *sibling_romfs, *([('shaders', shaders.relative_to(out).as_posix())] if shaders else []), *[('scene_res', f'{n}\t{p}') for n, p in scenes], *([('ui_shape', ui)] if ui else []), *[('program_pack', f'{n}\t{d}') for n, d in progs], ('packer', commit()), *([('made_by', a.made_by)] if a.made_by else [])]
         stage('writing the pack\'s list of files')
         tmp = out / 'pack.tsv.partial'
         write_lf(tmp, ''.join(f'{k}\t{v}\n' for k, v in rows)); os.replace(tmp, out / 'pack.tsv')

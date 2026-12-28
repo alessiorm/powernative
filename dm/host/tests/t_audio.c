@@ -9,9 +9,12 @@ static struct { const void *k; void *v; } om[8];
 void *objmap_get(const void *k) { for (int i = 0; i < 8; i++) if (om[i].k == k) return om[i].v; return NULL; }
 void objmap_put(const void *k, void *v) { for (int i = 0; i < 8; i++) if (!om[i].k) { om[i].k = k; om[i].v = v; return; } }
 void *objmap_del(const void *k) { for (int i = 0; i < 8; i++) if (om[i].k == k) { om[i].k = 0; return om[i].v; } return NULL; }
+// SDK auto-clear events coalesce concurrent signals. Popping one buffer re-signals
+// when more are queued. Count the wakes that actually deliver a buffer to a waiter.
 static _Atomic int g_sig;
-void hle_signal_system_event(void *g) { (void)g; atomic_fetch_add_explicit(&g_sig, 1, memory_order_seq_cst); }
-void hle_bind_system_event(void *g, int autoclear) { (void)g; (void)autoclear; }   // the real implementation needs a guest thread + SDK kernel event; the unit test only counts triggers
+void hle_signal_system_event(void *g) { (void)g; atomic_store_explicit(&g_sig, 1, memory_order_release); }
+int hle_signal_bound_system_event(void *g) { hle_signal_system_event(g); return 1; }
+void hle_bind_system_event(void *g, int autoclear) { (void)g; (void)autoclear; }   // the real implementation needs a guest thread + SDK kernel event; use the auto-clear flag above
 module_t *module_of(const void *p) { (void)p; return NULL; }   // call sites in the log: no guest modules in the unit test
 int dm_guest_as_contains(uintptr_t a) { (void)a; return 0; }   // hle_svc.c: no guest address space in the unit test, so the big-stack take-overs (Start / Stop / CloseAudioOut, hle_bigstack.c) run on the calling host stack
 void dm_host_helper_qos(qos_class_t q) { (void)q; }   // hle_thread.c: the helper threads keep the default class in the unit test
@@ -207,8 +210,48 @@ static int test_notify_worker_lifecycle(void) {
     if (bad) puts("FAIL AudioOut release worker lifetime");
     return bad;
 }
+// Two 320-frame buffers on a device requesting 240 frames. Give the producer
+// one callback to refill a returned descriptor, overwriting its storage immediately.
+static int test_short_tail(void) {
+    enum { BLOCK = 320, BURST = 240 };
+    int16_t pcm[2][BLOCK * 2], out[BURST * 2];
+    gbuf b[2];
+    aout a = {.ch = 2, .guest_out = 1};
+    atomic_init(&a.state, STATE_STARTED); atomic_init(&a.vol, 0x3f800000u);
+    for (int i = 0; i < 2; i++) {
+        for (int j = 0; j < BLOCK * 2; j++) pcm[i][j] = i * BLOCK * 2 + j;
+        b[i] = (gbuf){pcm[i], sizeof pcm[i], sizeof pcm[i]};
+        a.q[i] = b + i;
+    }
+    atomic_store(&a.q_tail, 2);
+    for (int burst = 0; burst < 4; burst++) {
+        pull_device(&a, (uint8_t *)out, sizeof out);
+        for (int j = 0; j < BURST * 2; j++)
+            if (out[j] != burst * BURST * 2 + j) return 1;
+        if (atomic_load(&a.q_played) != (burst + 1) * BURST / BLOCK) return 1;
+        if (!burst) {
+            if (atomic_load(&a.rel_tail) != 1 || a.rel[0] != b) return 1;
+            atomic_store(&a.rel_head, 1);
+            for (int j = 0; j < BLOCK * 2; j++) pcm[0][j] = 4 * BLOCK + j;
+        }
+        if (burst == 1) { a.q[2] = b; atomic_store(&a.q_tail, 3); }
+    }
+    if (atomic_load(&a.under_n) || a.staged_size || atomic_load(&a.rel_tail) != 3) return 1;
+    // A flush must also clear a tail when the last descriptor is already released.
+    a.q[3] = b; atomic_store(&a.q_tail, 4);
+    pull_device(&a, (uint8_t *)out, sizeof out);
+    pthread_mutex_init(&a.m, NULL);
+    int ok = au_release_pending(&a) && !a.staged_size && atomic_load(&a.q_played) == 4 && atomic_load(&a.rel_tail) == 4;
+    pthread_mutex_destroy(&a.m);
+    return !ok;
+}
+
 int main(void) {
-    if (test_master_volume() || test_surround_output() || test_output_lifetime() || test_inflight_limit() || test_notify_worker_lifecycle()) return 1;
+    // The first mixer read caches DM_AUDIO_VOLUME for the process. Exercise initialization before mixing.
+    if (test_master_volume()) return 1;
+    if (test_short_tail()) { puts("FAIL short guest PCM tail"); return 1; }
+    if (test_surround_output() || test_output_lifetime() || test_inflight_limit() || test_notify_worker_lifecycle()) return 1;
+    g_sig = 0;
     char out[64], ev[64]; uint8_t prm[16]; gbuf b[3]; static int16_t pcm[3][4800 * 2];
     h_au_InitParam(prm);
     if (h_au_Open(out, ev, NULL, prm)) return 1;

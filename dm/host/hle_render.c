@@ -29,8 +29,19 @@ int dm_rt_pool_top(unsigned *w, unsigned *h);        // loader.c: the max_render
 #define DM_RENDER_QUALITY DM_GAME_RENDER_QUALITY
 #define DM_RENDER_DEFAULT_OUT DM_GAME_RENDER_DEFAULT_OUT
 #endif
+#ifdef DM_GAME_CATALOG
+static const rcfg_row_t k_rcfg_all[][DM_WIDTH_RENDER_CFG] = DM_RENDER_CFG_ROWS;
+#define k_rcfg (k_rcfg_all[DM_INDEX_RENDER_CFG])
+#else
 static const rcfg_row_t k_rcfg[] = DM_RENDER_CFG_ROWS;
-static const int k_rq[4] = DM_RENDER_QUALITY;   // Quality: performance mode, smallest level; Performance: the same
+#endif
+
+#ifdef DM_GAME_CATALOG
+static const int k_rq_all[][DM_WIDTH_RENDER_QUALITY] = DM_RENDER_QUALITY;
+#define k_rq (k_rq_all[DM_INDEX_RENDER_QUALITY])
+#else
+static const int k_rq[4] = DM_RENDER_QUALITY;
+#endif
 
 typedef struct { unsigned ow, oh; int pct, quality; } rset_t;   // a setting: output, render scale, quality (1) or performance (0)
 typedef struct { unsigned rw, rh; int clamped, max_res, perf; } rout_t;   // what it gives
@@ -190,7 +201,9 @@ static void pend_set(rset_t s, const char *src) {
 
 // The launcher's in-game panel (Native.renderSet): the output height (0 original), the render scale and the graphics quality (1 quality, 0 performance) the player picked; -1
 // keeps one as it is. Values the row does not take are ignored (one [RED] line). Ignored without a render_cfg row
+__attribute__((weak)) int dm_window_table_opmode(void) { return -1; }   // loader.c (window_table): its three settings are start-only
 __attribute__((visibility("default"))) void nxhost_render_set(int outh, int pct, int quality) {
+    if (!dm_render_active() && dm_window_table_opmode() >= 0) { LOG("[res] the in-game panel's render setting (%d, %d, %d): start-only for this game's window_table row; the next start takes it", outh, pct, quality); return; }
     if (!dm_render_active()) { LOG("[RED] [res] the in-game panel's render setting: the profile has no render_cfg row for this main build; ignored"); return; }
     pthread_mutex_lock(&g_rl);
     rset_t s = g_pend;

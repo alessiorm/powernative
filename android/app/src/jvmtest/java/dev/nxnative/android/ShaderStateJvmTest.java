@@ -7,7 +7,7 @@ import java.io.File;
  * <pre>
  * off &lt;title ID&gt; &lt;switch 0|1&gt; &lt;env|-&gt; &lt;writable 0|1&gt;                 → "off &lt;NONE|NOT_SWITCH2|SWITCH|ENV|UNWRITABLE&gt;" (ShaderState.layerOff)
  * needed &lt;off&gt; &lt;other inputs 0|1&gt; &lt;dump 0|1&gt; &lt;delta&gt; &lt;total&gt;          → the "Shaders needed" text (ShaderState.neededText; minutes "about 9-40 minutes")
- * ondemand &lt;dump 0|1&gt;                                                → the on-demand row's text, then a tab and the note (ShaderState.onDemandText, onDemandNote)
+ * ondemand &lt;dump 0|1&gt; [&lt;shader step 0|1&gt;]                           → the on-demand row's text, then a tab and the note (ShaderState.onDemandText, onDemandNote; step 1 when left out)
  * writable &lt;pack&gt; &lt;temp|-&gt;                                          → "writable true|false" (ShaderLibs.layerWritable)
  * import &lt;lib&gt; &lt;title ID&gt; &lt;current&gt; &lt;abi&gt; &lt;compat|-&gt; &lt;inputs|-&gt;     → "import ok v-&lt;V&gt;" or "import &lt;why not&gt;" (ShaderLibs.importProblem)
  * legacy &lt;dump 0|1&gt;                                                  → ShaderLibs.legacyWarning
@@ -26,7 +26,7 @@ public final class ShaderStateJvmTest {
                 System.out.println(ShaderState.neededText(ShaderState.Off.valueOf(a[1]), a[2].equals("1"), a[3].equals("1"), Integer.parseInt(a[4]), Integer.parseInt(a[5]), "about 9-40 minutes"));
                 break;
             case "ondemand":
-                System.out.println(ShaderState.onDemandText(a[1].equals("1")) + "\t" + ShaderState.onDemandNote(a[1].equals("1")));
+                System.out.println(ShaderState.onDemandText(a[1].equals("1")) + "\t" + ShaderState.onDemandNote(a[1].equals("1"), a.length < 3 || a[2].equals("1")));
                 break;
             case "writable":
                 System.out.println("writable " + ShaderLibs.layerWritable(new File(a[1]), a[2].equals("-") ? null : new File(a[2])));
@@ -45,7 +45,7 @@ public final class ShaderStateJvmTest {
                 System.out.println("need " + ShaderState.need(a[1].equals("1"), a[2].equals("1"), a[3].equals("1"), a[4].equals("1")));
                 break;
             case "autodelta":
-                System.out.println("autodelta " + ShaderLibs.autoDelta(Integer.parseInt(a[1]), Integer.parseInt(a[2]), a[3].equals("1")));
+                System.out.println("autodelta " + ShaderLibs.autoDelta(Integer.parseInt(a[1]), a[2].equals("1")));
                 break;
             case "skip":
                 System.out.println("skip " + ShaderState.canSkipShaders(a[1].equals("1"), a[2].equals("1"), a[3].equals("1"), a[4].equals("1")));

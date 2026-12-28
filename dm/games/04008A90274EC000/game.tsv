@@ -1,0 +1,18 @@
+# Minecraft: Nintendo Switch 2 Edition (Switch 2). Provisional Android profile.
+title_id	04008A90274EC000
+program_id	04008A90274EC000
+name	Minecraft: Nintendo Switch 2 Edition
+ipa	MinecraftSwitch2Edition.ipa
+app_category	public.app-category.games
+build	v262144	26.60	main=71e679a4d77a93032dbecf11823656c0	sdk=dfb937c3d3e764f8393c5ce38dd276bf
+package	v262144
+shader_versions	v262144
+modules	main sdk
+romfs_marker	resource_packs/vanilla/__brarchive/font/smooth.brarchive
+zip_store	.bin:.dat:.fsb:.hdr:.ldb:.nro:.ogg:.otf:.png:.metallib
+mem_reserve	0x1C0000000
+mem_alias	0x198000000
+mem_stack	0x10000000
+app_pool	0x240000000
+sys_resource	0x1000000
+shader_note	No NVN shaders. The game uses Vulkan.

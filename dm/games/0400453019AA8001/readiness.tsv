@@ -1,0 +1,6 @@
+# What this game needs of an Android phone, for the launcher's readiness check (android/README.md "Readiness check"; the format in dm/games/README.md "Readiness rows").
+# A status row also marks the game as supported on Android: gradle.properties' nxGames builds every such profile into the APK (dm/tools/tests/test_android_games.py).
+
+# Playable on Android, tested on its opening only (the note, README.md): the introduction, Continue and the first area at 60 fps on a REDMAGIC phone (Snapdragon 8 Elite,
+# Adreno 830, 16 GB), on Turnip Gen8 V39 and on Qualcomm's 512.800.72, which draws the title scene's foreground black (the profile recommends Turnip)
+status	playable

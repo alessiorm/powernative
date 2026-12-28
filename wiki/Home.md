@@ -26,6 +26,6 @@ New? Follow the [Quick start](Quick-Start). New words are explained in the [Glos
 
 ## Good to know
 
-- The only official place is [git.eden-emu.dev/moceure/BananaNative](https://git.eden-emu.dev/moceure/BananaNative). Download the APK only from its [releases](https://git.eden-emu.dev/moceure/BananaNative/releases). The project has no Discord, subreddit, social media account or website, and nobody connected to it will ask you for money, keys or game files.
+- The only official place is [git.eden-emu.dev/Wick3dPhant0m/BananaNative](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative). Download the APK only from its [releases](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/releases). The project has no Discord, subreddit, social media account or website, and nobody connected to it will ask you for money, keys or game files.
 - The project takes only a dump folder (or a `.nup` file of one) that you made from your own console. It contains no Nintendo code, firmware or keys. Please don't ask for games, keys or dumps.
-- Questions and reports go to [issues](https://git.eden-emu.dev/moceure/BananaNative/issues).
+- Questions and reports go to [issues](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/issues).

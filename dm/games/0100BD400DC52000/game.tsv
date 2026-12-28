@@ -1,0 +1,24 @@
+# Spiritfarer. See README.md for build evidence and credits.
+title_id	0100BD400DC52000
+program_id	0100BD400DC52000
+name	Spiritfarer
+ipa	Spiritfarer.ipa
+app_category	public.app-category.games
+
+modules	main subsdk0 sdk
+build	v917504	1.14	main=29c0c44668ee12df906c92f0ff3be579	subsdk0=a8cb97803f7f442a3b6cce1c7cd4ee4a	sdk=357efc198e728cb5d55265aff304f03c
+package	v917504
+romfs_marker	Data/globalgamemanagers
+zip_store	.assets:.bundle:.resource:.ress:.bank:.dat:.mp4:.png
+
+mem_stack	0x10000000
+app_pool	0xCD500000
+mem_reserve	0x140000000
+mem_alias	0x118000000
+sys_resource	0x1000000
+address_space	39
+present_interval	display
+
+shader_versions	v917504
+shader_groups	/Data/=data
+shader_note	Spiritfarer shaders

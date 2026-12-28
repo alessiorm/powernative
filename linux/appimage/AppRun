@@ -2,12 +2,13 @@
 # BananaNative for aarch64 Linux: starts the host built for a prepared pack's game.
 #   BananaNative.AppImage <pack folder> [game file (.nup)]
 #   BananaNative.AppImage                   (no argument, from a desktop) a game picker
+#   BananaNative.AppImage --prepare <game file (.nup)>   the game's pack made here, with no window: messages and the packer's progress on the terminal
 #   BananaNative.AppImage --games           the prepared packs found (title ID, name, pack folder, host here or not)
 #   BananaNative.AppImage --install         menu entries: the picker and one per game found (also listed by Steam's "Add a Non-Steam Game")
 #   BananaNative.AppImage --steam [--close-steam] [title ID ...]   Steam shortcuts for Game Mode, launch options filled in (Steam must be closed)
 #   BananaNative.AppImage --list            title IDs this AppImage has a host for
 #   BananaNative.AppImage --selftest [ID]   the Vulkan self-test of one host (no game needed)
-# Settings: ~/.config/banananative/settings.env (every game) and <title ID>.env (one game), lines KEY=VALUE
+# Settings: ~/.config/banananative/settings.env (every game), switch.env or switch2.env (a console's games) and <title ID>.env (one game), lines KEY=VALUE
 # (docs/env_switches.tsv). Saves, caches and logs: ~/.local/share/banananative/<title ID>/.
 APPDIR=${APPDIR:-$(cd "$(dirname "$0")" && pwd)}
 BIN="$APPDIR/usr/bin"
@@ -20,7 +21,7 @@ note "start: $* | DISPLAY=$DISPLAY WAYLAND_DISPLAY=$WAYLAND_DISPLAY XAUTHORITY=$
 # a dialog when there is no terminal to read the message (a double-click, a menu entry), and zenity is there
 GUI=0; { [ ! -t 2 ] || [ "${NX_GUI:-0}" = 1 ]; } && { [ -n "$DISPLAY" ] || [ -n "$WAYLAND_DISPLAY" ]; } && command -v zenity >/dev/null && GUI=1
 die() { echo "BananaNative: $*" >&2; note "stopped: $*"; [ $GUI = 1 ] && zenity --error --title=BananaNative --width=480 --text="$*" 2>/dev/null; exit 2; }
-usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # the system's SDL3 when it has one; else the copy in here (X11 only)
 if ! { ldconfig -p 2>/dev/null | grep -q 'libSDL3\.so\.0'; }; then export LD_LIBRARY_PATH="$APPDIR/usr/lib/sdl3${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi
@@ -34,6 +35,8 @@ write_settings() { mkdir -p "$CONF"
 # To change a setting, remove the '#' at the start of its line and edit the value. Save, then start the game again.
 # Or use Settings (every game) and Options (one game) in the game window: they edit this file and <title ID>.env.
 # One game only: put the same lines in <title ID>.env next to this file (it wins over this file).
+# One console's games only: the same lines in switch.env (Switch games) or switch2.env (Switch 2 games) next to this file.
+# Such a file wins over this one, and a game's own file over it.
 
 # ---- Picture and speed --------------------------------------------------------------------------------------------
 #DM_OPMODE=handheld
@@ -71,7 +74,9 @@ write_settings() { mkdir -p "$CONF"
 
 # ---- Memory -------------------------------------------------------------------------------------------------------
 #DM_MEM_FILEBACK=1
-#   RAM saver: keeps part of the game's data in a file on the storage instead of in memory. 1 = on, 0 = off. Default: on.
+#   RAM saver: keeps part of the game's data in a file on the storage instead of in memory. 1 = on, 0 = off. On slow storage
+#   (a microSD) the game freezes for moments while it waits for that file. Default: off on a device with 12 GB of memory or
+#   more and 4 GB or more of compressed swap (zram), on elsewhere.
 #DM_MEM_FILEBACK_KINDS=shader,texture
 #   What the RAM saver moves to storage. Values: shader,texture (most saving) or shader (less saving, fewer storage writes).
 #DM_VK_IMG_LIMIT_MB=2300
@@ -87,6 +92,11 @@ write_settings() { mkdir -p "$CONF"
 #   A window of that size instead of full screen. Default: full screen.
 #NX_GAMESCOPE_WSI=1
 #   Steam Game Mode: keep Gamescope's own Vulkan layer on. 1 = on, 0 = off. Default: off (it caused GPU faults on the Odin 2).
+
+# ---- Shaders ------------------------------------------------------------------------------------------------------
+#NX_LAYER=0
+#   Shaders while playing: build the shaders a game's pack lacks while the game runs (a quick Prepare has none at first,
+#   so things pop in during the first minutes). 1 = on (default), 0 = off. Needs the pack tools Prepare downloads.
 EOT
   }
   if [ ! -f "$CONF/settings.env" ]; then settings_text > "$CONF/settings.env"
@@ -100,7 +110,7 @@ EOT
 games() {
   { find "$HOME/Games" /run/media /media -maxdepth 5 -name pack.tsv 2>/dev/null | sed 's|/pack\.tsv$||'
     [ -f "$CONF/games.list" ] && cat "$CONF/games.list"; } |
-  while IFS= read -r d; do [ -f "$d/pack.tsv" ] || continue; d=$(cd "$d" && pwd)
+  while IFS= read -r d; do [ -f "$d/pack.tsv" ] || continue; case "$d" in */.*-prepare-*) continue ;; esac; d=$(cd "$d" && pwd)
     i=$(awk -F'\t' '$1=="title_id"{print $2; exit}' "$d/pack.tsv"); n=$(awk -F'\t' '$1=="name"{print $2; exit}' "$d/pack.tsv")
     [ -n "$i" ] || continue; h=no; [ -x "$BIN/nxhost_$i" ] && h=yes
     printf '%s\t%s\t%s\t%s\n' "$i" "${n:-$i}" "$d" "$h"
@@ -119,16 +129,38 @@ find_nup() {
   for d in "$2" "$2/.." "$2/../.." "$HOME/Games"; do
     f=$(ls "$d"/*"[$1]"*.nup "$d"/*/*"[$1]"*.nup 2>/dev/null | head -1); [ -n "$f" ] && { echo "$f"; return; }
   done; }
+# The settings of a file that the environment does not have yet
+setdef() { eval "[ -n \"\${$1+x}\" ]" || export "$1=$2"; }
+loadenv() { [ -f "$1" ] || return 0
+  while IFS= read -r l || [ -n "$l" ]; do l=${l%%#*}; k=${l%%=*}; v=${l#*=}
+    k=$(printf %s "$k" | tr -d ' \t\r'); v=$(printf %s "$v" | tr -d '\r' | sed 's/^[ \t]*//; s/[ \t]*$//')
+    case "$k" in DM_*|NX_*|SDL_*|NXHOST_*) [ "$l" != "$k" ] && setdef "$k" "$v" ;; esac
+  done < "$1"; }
+# The settings files of a game, the one that wins first: its own, its console's (a Switch 2 title is 0400…, as for the shader layer below; switch.env for
+# every other), every game's. A file that is not there changes nothing
+loadenvs() { loadenv "$CONF/$1.env"; case "$1" in 0400*) loadenv "$CONF/switch2.env" ;; *) loadenv "$CONF/switch.env" ;; esac; loadenv "$CONF/settings.env"; }
 tilde() { case "$1" in "$HOME"/*) echo "~${1#$HOME}";; *) echo "$1";; esac; }
 # Prepare a game: its pack made here from its .nup, with the packer the Android app runs (scripts/pack_android.py, through linux/tools/linux-pack.sh) at the
 # source this AppImage was built from (usr/share/banananative/source: commit and repository). The tools go to ~/.local/share/banananative/packer once per AppImage
 # version (the source, ~130 MB) and once for all (Python packages, the .NET 10 runtime); the pack to ~/Games/BananaNative/packs/<ID>, replacing an older one
-# when the new one is done. The device is kept awake meanwhile (kde-inhibit or systemd-inhibit); no game may run (both would not fit in memory)
+# when the new one is done, and only when it is this game's: the folder is named by the title ID in the game file's name, the pack by the one the packer read in
+# the file. The device is kept awake meanwhile where that can be asked for (kde-inhibit or systemd-inhibit); no game may run (both would not fit in memory)
+# --prepare <game file> (PLAIN, for a frontend or over ssh, where a window started outside Steam's Game Mode is not shown): no window at all. A message goes to
+# standard error, the question about the tools is answered yes, the packer's "progress <n> <of>" and "stage: <step>" lines go to standard output as they are
+# (pack_run.py), and the status is 0 with the pack in place and 1 otherwise (75 when the packer was stopped by a signal). A signal to this shell alone stops the packer
+# and all it started; one to the process group ends it all at any step; the stage that leaves is cleared by the next Prepare (pack_swap.py)
+PLAIN=
 prepare() {
-  Z() { zenity --title="Prepare a game" --width=520 "$@" 2>/dev/null; }
+  Z() { [ -n "$PLAIN" ] || { zenity --title="Prepare a game" --width=520 "$@" 2>/dev/null; return; }
+        zt=; zp=; ze=0; for za in "$@"; do case "$za" in --text=*) zt=${za#--text=} ;; --progress) zp=1 ;; --error) ze=1 ;; esac; done
+        if [ -n "$zp" ]; then while IFS= read -r zl; do case "$zl" in "# "*) echo "stage: ${zl#\# }" ;; esac; done; return 0; fi
+        [ -z "$zt" ] || printf '%b\n' "$zt" >&2; return $ze; }
   if pgrep -f "[u]sr/bin/nxhost_" >/dev/null; then Z --error --text="A game is running. Close it first: preparing needs the memory."; return; fi
   if pgrep -f "[s]cripts/pack_android.py" >/dev/null; then Z --error --text="A game is already being prepared."; return; fi
-  f=$(zenity --file-selection --title="The game file (.nup) to prepare" --filename="$HOME/Games/" --file-filter="Game file (.nup) | *.nup" 2>/dev/null) || return
+  f=$1
+  [ -n "$PLAIN" ] || f=$(zenity --file-selection --title="The game file (.nup) to prepare" --filename="$HOME/Games/" --file-filter="Game file (.nup) | *.nup" 2>/dev/null) || return
+  [ -f "$f" ] || { Z --error --text="Game file not found: $f"; return; }
+  f="$(cd "$(dirname "$f")" && pwd)/$(basename "$f")"   # (from the root, whatever folder the packer works in)
   i=$(basename "$f" | sed -n 's/.*\[\([0-9A-Fa-f]\{16\}\)\].*/\1/p' | tr a-f A-F)
   [ -n "$i" ] || { Z --error --text="$(basename "$f"): its name has no [title ID] (16 hexadecimal digits in square brackets)."; return; }
   [ -x "$BIN/nxhost_$i" ] || { Z --error --text="This AppImage cannot run $i ($(basename "$f")).\nIt runs: $(ids | tr '\n' ' ')\nA newer AppImage with that game is needed first."; return; }
@@ -138,40 +170,55 @@ prepare() {
   [ -f "$SRCF" ] || { Z --error --text="This AppImage does not say which source it was built from: it cannot prepare games."; return; }
   c=$(awk '$1=="commit"{print $2}' "$SRCF"); u=$(awk '$1=="url"{print $2}' "$SRCF")
   PE="${XDG_DATA_HOME:-$HOME/.local/share}/banananative/packer"; SRC="$PE/src-$(echo "$c" | cut -c1-12)"
-  if [ ! -x "$SRC/linux/tools/linux-pack.sh" ] || [ ! -x "$PE/venv/bin/python" ] || [ ! -x "$PE/dotnet/dotnet" ]; then
+  SH="$APPDIR/usr/share/banananative"
+  if ! python3 "$SH/layer_watch.py" --tools-there "$PE" "$SRC"; then
     Z --question --ok-label=Download --text="Preparing needs the pack tools of this AppImage's version, once:\n- the source (about 130 MB)\n- Python packages and the .NET 10 runtime (first time only)\nThis takes about 10 minutes. Download them now?" || return
     mkdir -p "$PE"
     ( set -e
-      echo "# Downloading the source..."; rm -rf "$SRC.part"; mkdir -p "$SRC.part"
-      curl -fsSL --retry 3 "$u/archive/$c.tar.gz" | tar -xz -C "$SRC.part" --strip-components=1
+      echo "# Downloading the source..."; rm -rf "$SRC.part" "$SRC.part.tar.gz" "$PE/download.err"; mkdir -p "$SRC.part"
+      curl -fsSL --retry 3 --connect-timeout 30 -o "$SRC.part.tar.gz" "$u/archive/$c.tar.gz" 2>"$PE/download.err"   # (to a file: a failed download is its own error)
+      tar -xzf "$SRC.part.tar.gz" -C "$SRC.part" --strip-components=1; rm -f "$SRC.part.tar.gz" "$PE/download.err"
       echo "# Setting up Python and .NET (several minutes)..."
       NX_PACK_ENV="$PE" "$SRC.part/linux/tools/linux-pack.sh" setup >"$PE/setup.log" 2>&1
       rm -rf "$SRC"; mv "$SRC.part" "$SRC"
       for o in "$PE"/src-*; do [ "$o" = "$SRC" ] || rm -rf "$o"; done
       echo 100 ) | Z --progress --pulsate --auto-close --no-cancel --text="Getting the pack tools..."
-    [ -x "$SRC/linux/tools/linux-pack.sh" ] && [ -x "$PE/venv/bin/python" ] && [ -x "$PE/dotnet/dotnet" ] ||
-      { Z --error --text="Getting the pack tools failed. Details: $PE/setup.log"; return; }
+    if ! python3 "$SH/layer_watch.py" --tools-there "$PE" "$SRC"; then
+      rm -rf "$SRC.part" "$SRC.part.tar.gz"
+      if [ -s "$PE/download.err" ]; then Z --error --text="Could not download this version's source from $u.\nCheck the internet connection (or whether the site is up) and try again.\n\n$(head -2 "$PE/download.err")"
+      else Z --error --text="Getting the pack tools failed. Details: $PE/setup.log"; fi
+      return
+    fi
   fi
-  OUT="$HOME/Games/BananaNative/packs/$i"; LOGF="$PE/prepare-$i.log"; mkdir -p "$(dirname "$OUT")"; rm -rf "$OUT.new" "$LOGF.rc"
-  inh=; if command -v kde-inhibit >/dev/null; then inh="kde-inhibit --power --screenSaver"; elif command -v systemd-inhibit >/dev/null; then inh="systemd-inhibit --what=idle:sleep --why=BananaNative"; fi
-  setsid sh -c "NX_PACK_ENV='$PE' $inh '$SRC/linux/tools/linux-pack.sh' \"\$0\" -j 4 -J 6 --made-by 'AppImage $c' --out '$OUT.new' >'$LOGF' 2>&1; echo \$? >'$LOGF.rc'" "$f" &
-  pk=$!
-  # the packer's progress as zenity's: "progress N M translate" lines are the shaders (most of the time), the rest are steps
-  tail -n +1 -F --pid=$pk "$LOGF" 2>/dev/null | awk '
-    /^progress [0-9]+ [0-9]+/ { if ($3 > 0) { printf "%d\n# Shaders: %d of %d\n", 5 + 90 * $2 / $3, $2, $3; fflush() } next }
-    /rewriting/ { print "2\n# Rewriting the game code..."; fflush(); next }
-    /^stage: / { sub(/^stage: /, ""); print "# " $0; fflush() }' |
-    Z --progress --auto-close --text="Preparing $(basename "$f")..." --ok-label=Close
-  if kill -0 $pk 2>/dev/null; then   # cancelled
-    kill -TERM -- -$pk 2>/dev/null; sleep 2; rm -rf "$OUT.new"; Z --info --text="Preparing stopped."; return
+  OUT="$HOME/Games/BananaNative/packs/$i"; LOGF="$PE/prepare-$i.log"; mkdir -p "$(dirname "$OUT")"
+  # The new pack is made in a folder of its own beside the old one and takes its place at the end (pack_swap.py). Its lock is held here, and by the packer, until this function ends
+  lay=$(loadenvs "$i"; printf '%s' "${DM_VK_LAYER_DIR:-}"); case "$lay" in ""|/*) ;; *) lay="$OUT/$lay" ;; esac
+  ST=$(python3 "$SH/pack_swap.py" make "$OUT" "$lay" 2>&1) && [ -d "$ST" ] || { Z --error --text="The new pack cannot be made: $ST"; return; }
+  exec 9<"$ST/lock"; python3 "$SH/pack_swap.py" lock 9
+  # Awake meanwhile, with the first of the two that runs a command here: one that is installed can still refuse (systemd-inhibit outside a seat's session, over
+  # ssh: "Access denied"), and as the packer's wrapper it would then keep the packer from starting
+  inh=; for w in "kde-inhibit --power --screenSaver" "systemd-inhibit --what=idle:sleep --why=BananaNative --no-ask-password"; do
+    if command -v "${w%% *}" >/dev/null && [ "$($w echo ok </dev/null 2>/dev/null)" = ok ]; then inh=$w; break; fi
+  done
+  # (the packer behind a progress window: Cancel ends everything it started, and only then does this go on)
+  T="Preparing $(basename "$f")..."; [ -z "$PLAIN" ] || T=-
+  NX_PACK_ENV="$PE" DM_PACKER_COMMIT="$(echo "$c" | cut -c1-12)" python3 "$SH/pack_run.py" "$LOGF" "$T" $inh "$SRC/linux/tools/linux-pack.sh" "$f" -j 4 -J 6 --made-by "AppImage $c" --out "$ST/pack" --work-dir "$OUT-work" &
+  # (not in the foreground: a signal to this shell alone would end it and leave the packer running, holding the stage. It is passed on, and pack_run.py's end waited for)
+  pr=$!; trap 'kill -TERM $pr 2>/dev/null' TERM INT HUP
+  while :; do wait $pr; rc=$?; kill -0 $pr 2>/dev/null || break; done; trap - TERM INT HUP
+  if [ $rc = 75 ]; then
+    python3 "$SH/pack_swap.py" drop "$ST"; exec 9<&-; Z --info --text="Preparing stopped. The game keeps its current pack."; return 75
   fi
-  while [ ! -f "$LOGF.rc" ]; do sleep 1; done
-  if [ "$(cat "$LOGF.rc")" = 0 ] && [ -f "$OUT.new/pack.tsv" ]; then
-    rm -rf "$OUT.old"; [ -d "$OUT" ] && mv "$OUT" "$OUT.old"; mv "$OUT.new" "$OUT"; rm -rf "$OUT.old"
+  got=; [ ! -f "$ST/pack/pack.tsv" ] || got=$(awk -F'\t' '$1=="title_id"{print toupper($2); exit}' "$ST/pack/pack.tsv")
+  if [ $rc = 0 ] && [ -f "$ST/pack/pack.tsv" ] && [ "$got" != "$i" ]; then
+    python3 "$SH/pack_swap.py" drop "$ST"; exec 9<&-
+    Z --error --text="$(basename "$f") is not the game its name says: its title ID is ${got:-not in the pack made from it}, not $i.\nNothing was changed. Give the file its own title ID in its name, then prepare it again."
+  elif [ $rc = 0 ] && [ -f "$ST/pack/pack.tsv" ] && python3 "$SH/pack_swap.py" swap "$OUT" "$ST" "$lay" 2>>"$LOGF"; then
+    python3 "$SH/pack_swap.py" drop "$ST"; exec 9<&-
     install_entries >/dev/null 2>&1
     Z --info --text="$(awk -F'\t' '$1=="name"{print $2}' "$OUT/pack.tsv") is ready.\nIts pack: $(tilde "$OUT")"
   else
-    rm -rf "$OUT.new"; Z --error --text="Preparing failed. The last lines of its log ($(tilde "$LOGF")):\n\n$(grep -v '^progress' "$LOGF" | tail -6)"
+    python3 "$SH/pack_swap.py" drop "$ST"; exec 9<&-; Z --error --text="Preparing failed. The last lines of its log ($(tilde "$LOGF")):\n\n$(grep -v '^progress' "$LOGF" | tail -6)"
   fi; }
 # The picker: a list of the packs found, "Add a pack folder", "Settings"; the choice starts that pack in this same process
 pick() {
@@ -255,6 +302,7 @@ case "$1" in
   --steam) shift; steam_entries "$@"; exit $? ;;
   --write-settings) write_settings; exit 0 ;;
   --list) ids; exit 0 ;;
+  --prepare) [ -n "$2" ] || { echo "BananaNative: --prepare <game file (.nup)>" >&2; exit 2; }; PLAIN=1; prepare "$2"; exit $? ;;
   --selftest) id=${2:-$(ids | head -1)}; [ -x "$BIN/nxhost_$id" ] || die "no host for $id here"; exec "$BIN/nxhost_$id" --vk-selftest 60 ;;
 esac
 
@@ -275,20 +323,26 @@ if [ -z "$NUP" ] && [ $GUI = 1 ]; then
   mkdir -p "$CONF"; printf '%s\n' "$NUP" > "$CONF/$ID.nup"
 fi
 [ -z "$NUP" ] || [ -f "$NUP" ] || die "game file not found: $NUP"
+# (from the root: the host starts in the pack folder, and the add-on links below are read from their own folder)
+[ -z "$NUP" ] || NUP="$(cd "$(dirname "$NUP")" && pwd)/$(basename "$NUP")"
 
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}/banananative/$ID"
 mkdir -p "$CONF" "$DATA/save" "$DATA/temp" "$DATA/root" "$DATA/aoc" "$DATA/home" "$DATA/tmp" "$DATA/logs" || die "cannot create $DATA"
 write_settings
-# settings: defaults, then settings.env, then <ID>.env; a variable already in the environment wins over all three
-setdef() { eval "[ -n \"\${$1+x}\" ]" || export "$1=$2"; }
-loadenv() { [ -f "$1" ] || return 0
-  while IFS= read -r l || [ -n "$l" ]; do l=${l%%#*}; k=${l%%=*}; v=${l#*=}
-    k=$(printf %s "$k" | tr -d ' \t'); v=$(printf %s "$v" | sed 's/^[ \t]*//; s/[ \t]*$//')
-    case "$k" in DM_*|NX_*|SDL_*|NXHOST_*) [ "$l" != "$k" ] && setdef "$k" "$v" ;; esac
-  done < "$1"; }
-loadenv "$CONF/$ID.env"; loadenv "$CONF/settings.env"
+# settings: defaults, then settings.env, then the console's switch.env or switch2.env, then <ID>.env; a variable already in the environment wins over them all
+loadenvs "$ID"
 setdef DM_VK_PRUNE_MS 3   # texture cache evictions spread over frames: all at once they froze a frame for about a second
-setdef DM_OPMODE handheld; setdef DM_GRAPHICS_SCALE 2; setdef DM_MEM_FILEBACK 1; setdef DM_MEM_FILEBACK_KINDS shader,texture
+setdef DM_VK_PREPARE_MAX_S 0   # the compiling-shaders screen stays until every saved shader is made, or Skip: the host's own limit (5 s with a pipeline cache on Turnip) left the rest to freeze the game
+setdef DM_OPMODE handheld; setdef DM_GRAPHICS_SCALE 2; setdef DM_MEM_FILEBACK_KINDS shader,texture
+# The RAM saver, when no setting names it: off with 12 GB of memory (MemTotal 10 GiB or more: the kernel and firmware keep a part) and 4 GiB of zram, which
+# takes what does not fit. With it on, Mario Kart World docked on a microSD froze for up to 2 s again and again, every thread idle: 20 and 24 frames over
+# 100 ms in 100 s, with it off 6 and 4 (Snapdragon 8 Gen 3). Swap on the storage does not count.
+# /proc/swaps leaves out the page of each device that holds its swap header: added back, or 4 GiB of zram would count as less
+if [ -z "${DM_MEM_FILEBACK+x}" ]; then
+  if [ "$(awk '/^MemTotal:/{print int($2/1048576)}' /proc/meminfo)" -ge 10 ] && [ "$(awk -v page="$(getconf PAGESIZE 2>/dev/null || echo 4096)" '$1 ~ /^\/dev\/zram/{z+=$3+page/1024} END{print int(z/1048576)}' /proc/swaps)" -ge 4 ]; then
+    setdef DM_MEM_FILEBACK 0; note "RAM saver: off (enough memory and zram; DM_MEM_FILEBACK=1 turns it on)"
+  else setdef DM_MEM_FILEBACK 1; fi
+fi
 # No swap: the measured texture cache limit (free memory less a reserve) falls below what a scene needs and textures are uploaded again every frame
 if [ "$(awk '/^SwapTotal:/{print $2}' /proc/meminfo)" = 0 ] && [ "$(awk '/^MemTotal:/{print int($2/1048576)}' /proc/meminfo)" -le 12 ]; then setdef DM_VK_IMG_LIMIT_MB 2300; fi
 # The game options (settings.env NX_FPS_CAP, NX_HOLD60, NX_DRS, NX_FRAMEGEN*, NX_OVERLAY*) as GameActivity.java sets them, by the game's kind in its profile
@@ -318,18 +372,27 @@ fi
 if [ "${NX_OVERLAY:-0}" = 1 ]; then export MANGOHUD=1; setdef MANGOHUD_CONFIG "${NX_OVERLAY_CONFIG:-fps,frametime,cpu_temp,gpu_temp,ram,position=top-right}"; fi
 [ -d "$APPDIR/usr/share/banananative/fonts" ] && setdef DM_FONT_DIR "$APPDIR/usr/share/banananative/fonts"   # the shared-font stand-ins (Noto Sans, button icons)
 if [ "${NX_GAMESCOPE_WSI:-0}" != 1 ]; then unset ENABLE_GAMESCOPE_WSI; export DISABLE_GAMESCOPE_WSI=1; fi
+# Shaders while playing (NX_LAYER, default on): the host writes a request for every shader the pack's library lacks into $DM_TEMP/shader_layer and maps
+# the layer library a build makes; layer_watch.py (started beside the host, below) builds them. Off: the host writes no requests either (DM_VK_LAYER=0)
+[ "${NX_LAYER:-1}" = 0 ] && setdef DM_VK_LAYER 0
 
 [ -n "$NUP" ] && export DM_ROMFS="$NUP"
-# Add-on content the pack lists (pack.tsv "aoc <index> <folder>"): the host takes DM_AOC_DIR/<index>.nup, a link to the .nup whose addon package
-# has that index (hle_fs.c, android/NUP.md), as the Android app gives it. Links of earlier runs are made again (the .nup may have moved)
-if [ -n "$NUP" ]; then
-  find "$DATA/aoc" -maxdepth 1 -name '*.nup' -type l -delete 2>/dev/null
-  awk -F'\t' '$1=="aoc"{print $2}' "$PACK/pack.tsv" | while IFS= read -r n; do ln -sfn "$NUP" "$DATA/aoc/$n.nup"; done
-fi
 export DM_SAVE="$DATA/save" DM_TEMP="$DATA/temp" DM_ROOT="$DATA/root" DM_AOC_DIR="$DATA/aoc" TMPDIR="$DATA/tmp"
 LOG="$DATA/logs/$(date +%Y%m%d-%H%M%S).log"
 ls -t "$DATA/logs"/*.log 2>/dev/null | tail -n +10 | while IFS= read -r f; do rm -f "$f"; done   # the newest 9 stay
 cd "$PACK" || die "cannot enter $PACK"
+# The layer's folder and the tools that build it, and whether this pack can play (layer_watch.py --resolve: the rules of the game window's cards, for a start from Steam
+# or with the pack's folder too). A pack with its shader library always starts; one without it only when something can build its shaders
+LW="$APPDIR/usr/share/banananative/layer_watch.py"; PE="${XDG_DATA_HOME:-$HOME/.local/share}/banananative/packer"; LSOURCE="$APPDIR/usr/share/banananative/source"
+LOUT=$(python3 "$LW" --resolve --game "$ID" --pack "$PACK" --temp "$DATA/temp" --env "$PE" --source "$LSOURCE" 2>/dev/null)
+lres() { printf '%s\n' "$LOUT" | awk -F'\t' -v k="$1" '$1==k{print substr($0, length(k) + 2); exit}'; }
+LROOT=$(lres root); LSRC=$(lres src); why=$(lres why)
+LIBRARY=0; awk -F'\t' '$1=="shaders" && NF>1{f=1} END{exit !f}' "$PACK/pack.tsv" && LIBRARY=1
+if [ $LIBRARY = 0 ]; then
+  [ -n "$LROOT" ] || why="nothing can build them here (python3 did not run). Open BananaNative and choose Build all shaders."
+  [ -z "$why" ] || die "$NAME was prepared without its shaders, and $why"
+fi
+[ -n "$LROOT" ] && mkdir -p "$LROOT" 2>/dev/null && export DM_VK_LAYER_DIR="$LROOT"   # (one folder for the host and the builder)
 # One run of a game at a time: a second start (a double tap on the launcher) would not fit in memory beside the first (the kernel's OOM killer ended one
 # on a 12 GB device). The lock is held by this shell for the host's whole run and goes with it
 exec 9>"$DATA/.running"
@@ -338,6 +401,21 @@ if command -v flock >/dev/null && ! flock -n 9; then
   note "not started: $ID is already running"; echo "BananaNative: $NAME is already running" >&2
   exit 0
 fi
+# Add-on content the pack lists (pack.tsv "aoc <index> <folder>"): the host takes DM_AOC_DIR/<index>.nup, a link to the .nup whose addon package
+# has that index (hle_fs.c, android/NUP.md), as the Android app gives it. Links of earlier runs are made again (the .nup may have moved), here and
+# not before the lock: a second start would change the links of the game that runs.
+# The row names the file that holds the add-on, relative to the game file's folder: the game's own, or one beside it (pack_dump.py takes add-ons from
+# those too). That file when it is there, else the game's own (a renamed game file); the link carries the file's kind (<index>.nup, .nsp or .nx).
+# Only links are removed and made: an index that has a file of its own there (a .nup, .nsp or .nx someone put) keeps it and gets no link
+if [ -n "$NUP" ]; then
+  find "$DATA/aoc" -maxdepth 1 \( -name '*.nup' -o -name '*.nsp' -o -name '*.nx' \) -type l -delete 2>/dev/null
+  awk -F'\t' '$1=="aoc"{print $2 "\t" $3}' "$PACK/pack.tsv" | while IFS="$(printf '\t')" read -r n spec; do
+    f=$(printf '%s\n' "$spec" | sed -nE 's/^(.*\.(nup|nsp|nx)):.*$/\1/p'); f="$(dirname "$NUP")/$f"
+    [ -f "$f" ] || f=$NUP
+    case "${f##*.}" in nsp|nx) x=${f##*.} ;; *) x=nup ;; esac
+    [ -e "$DATA/aoc/$n.nup" ] || [ -e "$DATA/aoc/$n.nsp" ] || [ -e "$DATA/aoc/$n.nx" ] || ln -s "$f" "$DATA/aoc/$n.$x"
+  done
+fi
 # While the game runs, the schedutil CPU governor (NX_GOVERNOR=performance: that one; 0: none), when the helper is installed (linux/tools/install-governor-helper.sh)
 GOV=/usr/local/sbin/banananative-governor; gov=0
 case "${NX_GOVERNOR:-schedutil}" in performance) g=performance;; 0|off|no) g=;; *) g=schedutil;; esac
@@ -345,6 +423,22 @@ if [ -n "$g" ] && [ -x "$GOV" ] && sudo -n "$GOV" on $g 2>/dev/null; then gov=1;
 echo "BananaNative: $NAME ($ID), log $LOG"; note "host $ID, log $LOG"
 if [ -t 1 ] && [ "${NX_LOG_TTY:-0}" = 1 ]; then HOME="$DATA/home" "$HOST" "$PACK" & else HOME="$DATA/home" "$HOST" "$PACK" > "$LOG" 2>&1 & fi
 child=$!
+# The layer builder needs this AppImage's pack tools (downloaded once by Prepare: ~/.local/share/banananative/packer/src-<commit>, venv, dotnet). A pack
+# with no shader library (a quick Prepare) has the game's starter list written as requests first, from its game file
+# (Switch 2 titles only, 0400…: the layer builds no Switch 1 shaders, as on Android, ShaderLibs.layerCovers; LSRC is empty for them and with the builder off)
+case "$ID" in 0400*) LCOV=1 ;; *) LCOV=0 ;; esac
+if [ "$LCOV" = 1 ] && [ "${NX_LAYER:-1}" != 0 ] && [ "${DM_VK_LAYER:-1}" != 0 ]; then
+  if [ -n "$LSRC" ]; then
+    ch=$(awk '$1=="chain"{print $2}' "$LSOURCE" 2>/dev/null)
+    sr=; sm=; if [ -n "$NUP" ] && [ $LIBRARY = 0 ]; then
+      rf=$(awk -F'\t' '$1=="romfs"{print $2; exit}' "$PACK/pack.tsv"); case "$rf" in *:*) sr="$NUP:${rf#*:}" ;; *) sr="$NUP" ;; esac
+      case "$sr" in *:*/romfs) sm="${sr%/romfs}/exefs/main" ;; *) sm= ;; esac
+    fi
+    setsid python3 "$LW" --game "$ID" --root "$LROOT" --host-pid $child --src "$LSRC" --env "$PE" \
+      --chain "$ch" --log "$LLOG" ${sr:+--seed-romfs "$sr"} ${sm:+--seed-main "$sm"} < /dev/null > /dev/null 2>&1 &
+    note "shaders while playing: builder started$([ -n "$sr" ] && echo ", the pack has no library: starter list from the game file")"
+  else note "shaders while playing: no builder (this AppImage's pack tools are not set up: Prepare a game once)"; fi
+fi
 # Memory trace and guard. With no swap, Ocarina of Time's 3D world needed more memory than the Odin 2 had (2026-11-16): the device thrashed with no frame
 # for minutes (once frozen until switched off, once ended by the kernel's OOM killer after 2.5 min). Mario Kart World races normally with MemAvailable
 # at ~100 MiB (its file-backed texture pools page through flash) but keeps drawing, so the guard needs both: MemAvailable below NX_MEM_GUARD_MB

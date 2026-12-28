@@ -167,6 +167,25 @@ static inline int vktl_prune_due(uint64_t total, uint64_t limit, uint64_t target
 // is always made so that a prune moves on even with a budget smaller than one eviction
 static inline int vktl_budget_spent(uint64_t budget_ns, int k, uint64_t spent_ns) { return budget_ns && k && !(k & 7) && spent_ns >= budget_ns; }
 
+// A block-linear clear covers a contiguous prefix only through its complete
+// block rows. Padding between columns or after the last row is not written.
+// Reject padded widths and count only complete block rows, even at level 0.
+static inline uint64_t vktl_clear_bytes(uint32_t row, uint32_t rows, uint32_t gobs, unsigned th) {
+    if (!row || row != (uint64_t)gobs * 64 || th >= 29) return 0;
+    uint32_t block = 8u << th;
+    return (uint64_t)row * (rows - rows % block);
+}
+
+static inline int vktl_covered(uint64_t old_size, uint64_t cleared, uint64_t old_gen, uint64_t new_gen) {
+    return old_gen && old_gen == new_gen && old_size && old_size <= cleared;
+}
+
+// A later write resets the mark on the image. Disabling the live switch
+// also restores the ordinary GPU gate, including for previously marked images.
+static inline int vktl_protect_gpu(int owned, int enabled, int marked, uint64_t frame, uint64_t last) {
+    return owned && !(enabled && marked && frame >= last && frame - last >= 30);
+}
+
 // Whether an image may be evicted now: not held from outside the recording thread, not a playing video's, its last submission done, unused for VKTL_KEEP_FRAMES frames.
 // An image whose content is the GPU's (gpu_owned: rendered, copied or computed into) is never a candidate: its storage holds what the CPU last wrote, not what the GPU made,
 // so a texture made again for it starts empty and stays wrong until the game renders it again (a shadow or a menu background drawn once; docs/reference/rendering.md

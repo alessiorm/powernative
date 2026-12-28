@@ -10,6 +10,9 @@
 #ifndef VKA_FPENV_H
 #define VKA_FPENV_H
 #include <stddef.h>
+#include <dirent.h>
+#include <string.h>
+#include <sys/stat.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,5 +59,29 @@ static inline int vka_pcache_name(char *out, size_t n, const char *dir, const ch
 #define VKA_PWLIST_SHARED "vk_pipelines.keys"
 static inline int vka_pwlist_name(char *out, size_t n, const char *dir, const char *tag) {
     return snprintf(out, n, "%s/vk_pipelines-%s.keys", dir, tag ? tag : "system");
+}
+// A new driver can compile the last driver's pipeline descriptions with its own compiler.
+// Only inspect this game's default list directory. Never use a binary cache or a partial save.
+static inline int vka_pwlist_recent(char *out, size_t cap, const char *dir, const char *own) {
+    DIR *dp = opendir(dir);
+    if (!dp) return 0;
+    struct dirent *entry;
+    time_t newest = 0;
+    int found = 0;
+    while ((entry = readdir(dp))) {
+        const char *name = entry->d_name;
+        size_t len = strlen(name);
+        if (len <= strlen("vk_pipelines-.keys") || strncmp(name, "vk_pipelines-", 13) || strcmp(name + len - 5, ".keys")) continue;
+        char path[1100];
+        int n = snprintf(path, sizeof path, "%s/%s", dir, name);
+        if (n < 0 || (size_t)n >= sizeof path || (size_t)n >= cap || !strcmp(path, own)) continue;
+        struct stat st;
+        if (lstat(path, &st) || !S_ISREG(st.st_mode) || !st.st_size || (found && st.st_mtime <= newest)) continue;
+        memcpy(out, path, (size_t)n + 1);
+        newest = st.st_mtime;
+        found = 1;
+    }
+    closedir(dp);
+    return found;
 }
 #endif

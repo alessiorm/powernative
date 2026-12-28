@@ -17,6 +17,7 @@ packer must not fork)."""
 import contextlib, hashlib, struct, sys
 from multiprocessing import Pool
 from romfs import os, open, archive_reader
+from sarc import zs_dict_id, zs_dicts
 
 ZMAGIC = b'\x28\xb5\x2f\xfd'
 
@@ -46,6 +47,45 @@ def nro_size(h):   # an NRO header's total size, or 0 when the bytes are not one
     if len(h) < 0x40 or h[0x10:0x14] != b'NRO0': return 0
     n = struct.unpack_from('<I', h, 0x18)[0]
     return n if 0x40 < n < 1 << 30 else 0
+
+
+def compressed_nros(romfs, want):
+    """Loose dictionary-compressed modules, identified by their registered NRR hash."""
+    dictionaries = zs_dicts(romfs, zstd_mod)
+    if not dictionaries:
+        return {}
+    zstd = zstd_mod()
+    digested = {}
+    found = {}
+    for dp, _, files in os.walk(romfs):
+        for name in sorted(files):
+            if not name.lower().endswith(('.nro.zs', '.nro.zst')):
+                continue
+            path = os.path.join(dp, name)
+            with open(path, 'rb') as f:
+                data = f.read()
+            did = zs_dict_id(data)
+            if did not in dictionaries:
+                continue
+            if did not in digested:
+                digested[did] = zstd.ZstdDict(dictionaries[did])
+            decoder = zstd.ZstdDecompressor(zstd_dict=digested[did])
+            try:
+                head = decoder.decompress(data, max_length=0x40)
+                size = nro_size(head)
+                if not size:
+                    continue
+                body = head + decoder.decompress(b'', max_length=size - len(head) + 1)
+            except zstd.ZstdError:
+                continue
+            if len(body) != size or not decoder.eof:
+                continue
+            h = hashlib.sha256(body).digest()
+            if h in want:
+                found[h] = (os.path.relpath(path, romfs), 'zstd', body)
+                if found.keys() == want.keys():
+                    return found
+    return found
 
 
 def frame(at, p, size, zstd):
@@ -137,7 +177,8 @@ def main():
     found, big, indexed = {}, [], 0
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'gfx', 'tools'))
     import smash_arc
-    for dp, _, fs in os.walk(romfs):
+    found.update(compressed_nros(romfs, want))
+    for dp, _, fs in os.walk(romfs) if found.keys() != want.keys() else ():
         for f in sorted(fs):
             p = os.path.join(dp, f); sz = os.path.getsize(p)
             if f.endswith('.nrr') or sz < 0x40: continue
@@ -197,7 +238,7 @@ def main():
     if refused: print(f'{refused} NRO(s) of an online SDK refused, not rewritten (listed as refused in nro.tsv)')
     open(os.path.join(out, 'nro.tsv'), 'w').write('# name\tsha256\tsize\tnrr\twhere\n' + '\n'.join(rows) + '\n')
     miss = [h.hex() for h in want if h not in found]
-    print(f'{len(found)} of {len(want)} registered NROs found ({sum(len(found[h][2]) for h in found) / 2**20:.1f} MB) → {out}')
+    print(f'{len(found)} of {len(want)} registered NROs found ({sum(len(found[h][2]) for h in found) / 2**20:.1f} MB) to {out}')
     if miss and missing_ok:
         open(os.path.join(out, 'missing.tsv'), 'w').write(''.join(f'{h.hex()}\t{want[h]}\n' for h in want if h not in found))
         print(f'{len(miss)} registered NROs in no file, first {miss[0]}: the game may decode them at run time')

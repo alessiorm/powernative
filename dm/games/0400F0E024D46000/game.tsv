@@ -1,0 +1,20 @@
+# Lies of P: Complete Edition (Switch 2). Provisional Android profile.
+title_id	0400F0E024D46000
+program_id	0400F0E024D46000
+name	Lies of P: Complete Edition
+ipa	LiesOfPCompleteEdition.ipa
+app_category	public.app-category.action-games
+build	v0	1.13.0	main=19016fa7b37b519318e2416ea68c1a3d	subsdk2=6f2f30e1495bfd3a4211131835e07ff4	sdk=17352c51577c1179f59981b7824a027b
+package	v0
+shader_versions	v0
+modules	main subsdk2 sdk
+romfs_marker	LiesofP/Content/Paks/LiesofP-Sage.pak
+zip_store	.bk2:.pak:.ttf:.metallib
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0x240000000
+sys_resource	0x8000000
+depth_mode	zero
+shader_groups	ShaderArchive-Global-=global ShaderArchive-=game
+shader_note	Lies of P: Complete Edition shaders

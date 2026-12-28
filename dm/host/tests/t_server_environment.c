@@ -23,6 +23,25 @@ int dm_sk_poll(void *fds, uint64_t n, int ms) { (void)fds; (void)n; (void)ms; un
 uint32_t dm_ssl_builtin(void **out, uint8_t *buf, unsigned cap, const uint32_t *ids, unsigned n) { (void)out; (void)buf; (void)cap; (void)ids; (void)n; return 0; }   // hle_net.c: no certificate without the in-host services
 int dm_sk_select(int n, const uint64_t *r, const uint64_t *w, const uint64_t *e, const int64_t *tv) { (void)n; (void)r; (void)w; (void)e; (void)tv; unexpected++; return -1; }
 int dm_sk_errno(void) { unexpected++; return 0; }
+int dm_sk_geterr(void) { unexpected++; return 0; }   // read and set only once the host keeps a socket error (a loopback socket, co-op, the in-host services): never here
+void dm_sk_seterr(int e) { (void)e; unexpected++; }
+// The loopback sockets of hle_net.c: none exists here, so only the questions are answered
+int dm_lo_on(void) { return 0; }
+int dm_lo_fd(int fd) { (void)fd; return 0; }
+int dm_lo_socket(int family, int type, int protocol) { (void)family; (void)type; (void)protocol; return -2; }
+int dm_lo_fcntl(int fd, int c, long v, int *out) { (void)fd; (void)c; (void)v; (void)out; return 0; }
+int dm_lo_bind(int fd, const void *a, unsigned n) { (void)fd; (void)a; (void)n; unexpected++; return -1; }
+int dm_lo_listen(int fd) { (void)fd; unexpected++; return -1; }
+int dm_lo_connect(int fd, const void *a, unsigned n) { (void)fd; (void)a; (void)n; unexpected++; return -1; }
+int dm_lo_accept(int fd, void *a, unsigned *n) { (void)fd; (void)a; (void)n; unexpected++; return -1; }
+int dm_lo_name(int fd, int peer, void *a, unsigned *n) { (void)fd; (void)peer; (void)a; (void)n; unexpected++; return -1; }
+int dm_lo_shutdown(int fd, int how) { (void)fd; (void)how; unexpected++; return -1; }
+int dm_lo_getsockopt(int fd, int l, int o, void *v, unsigned *n) { (void)fd; (void)l; (void)o; (void)v; (void)n; unexpected++; return -1; }
+int dm_lo_setsockopt(int fd) { (void)fd; unexpected++; return -1; }
+long dm_lo_recv(int fd, void *d, unsigned long n, int f) { (void)fd; (void)d; (void)n; (void)f; unexpected++; return -1; }
+long dm_lo_send(int fd, const void *d, unsigned long n, int f) { (void)fd; (void)d; (void)n; (void)f; unexpected++; return -1; }
+long dm_lo_recvmsg(int fd, void *m, int f) { (void)fd; (void)m; (void)f; unexpected++; return -1; }
+long dm_lo_sendmsg(int fd, const void *m, int f) { (void)fd; (void)m; (void)f; unexpected++; return -1; }
 extern const struct mach_header_64 _mh_execute_header;
 #define CHECK(c, msg) do { checks++; if (!(c)) { failed++; fprintf(stderr, "FAIL: %s\n", msg); } } while (0)
 static void *hook(const char *name) {

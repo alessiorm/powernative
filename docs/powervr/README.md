@@ -45,7 +45,7 @@ Most experiments are a `DM_VK_*` or `DM_OOT_*` switch. Many can be changed **liv
 | `FB_SNAP=0` + game threads in the performance hint session (ADPF) | Echoes of Wisdom | 60 FPS, dungeons too | fixed a slow-motion bug too |
 | `DM_VK_GPU_WARM=100` (keep the GPU clock up) | Donkey Kong Bananza | holds 30 FPS | **hurts** Echoes (60 → 51): test per game |
 | Fence overlap (`SYNC_EARLY` with `WB_AUTO`) | Donkey Kong Bananza | 21.5 → 28.5 FPS live | flickers in some games, see below |
-| HUD fix `DM_VK_RT_SERIAL` | Donkey Kong Bananza | +1 FPS | |
+| HUD fix (render targets compared by serial, now always on) | Donkey Kong Bananza | +1 FPS | |
 | Dynamic resolution floor 40 % instead of 80 % | Donkey Kong Bananza | +2-3 FPS | image still fine on the phone screen |
 | RomFS overlay with lighter presets | Donkey Kong Bananza | +1.4 FPS | never change pool sizes |
 | Flicker fixes S0+S1+S2+`WAIT_REC` | Captain Toad | clean image, 60 FPS | costs about 2.3 ms |

@@ -4,9 +4,9 @@
 
 status	playable
 
-# Memory: 6.3-8.1 GB resident while playing on the 16 GB phone (14.66 GiB totalMem), the note's Memory section; no phone with less has run it
+# Memory: 6.3-8.1 GB resident while playing on the 16 GB phone (14.66 GiB totalMem), the note's Memory section. For the 12 GB driver comparison see Boot (Android).
 required	ram_gib	10	Memory: the game keeps 6-8 GB in use while playing, which a phone with less than about 12 GB cannot give it
-degraded	ram_gib	14	Memory: tested on a 16 GB phone only; with less, Android may stop the game when memory runs short
+degraded	ram_gib	14	Memory: on a 12 GB AYN Thor, Android stopped the game on the system driver. Turnip at 720p with Strong RAM saver reached gameplay
 
 # The shader library's needs (android/SHADERS.md): 7 geometry shader modules (the terrain's culling pass: without the feature those draws are skipped, vka_shader.c),
 # 161 modules write storage images without a format and 30 read them, every vertex module takes draw parameters, 2 read memory through buffer device addresses with 64-bit integers

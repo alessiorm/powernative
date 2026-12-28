@@ -10,11 +10,11 @@ void main() {
     uint j = gl_GlobalInvocationID.x;
     if (j >= pc.n) return;
     uint R = (pc.first + j) * VKA_MEMU_REC_WORDS;
+    if ((r[R + VKA_MEMU_R_FLAGS] & VKA_MEMU_F_SKIP) != 0u) return;
     uint count = r[R + VKA_MEMU_R_COUNT];
     if ((r[R + VKA_MEMU_R_FLAGS] & VKA_MEMU_F_TASK) != 0u) {
         uint nt = min(count, max(min(r[R + VKA_MEMU_R_MAXG], 65535u), 1u)), wt = r[R + VKA_MEMU_R_WT];
-        uint o = nt != 0u ? alloc(nt * (wt + 1u), 1u) : 0u;
-        if (o == 0xffffffffu) { nt = 0u; o = 0u; }
+        uint o = allocGroups(nt, wt + 1u, 1u, 1u);
         r[R + VKA_MEMU_R_NTASK] = nt; r[R + VKA_MEMU_R_PAYLOAD] = o; r[R + VKA_MEMU_R_COUNTS] = o + nt * wt;
         r[R + VKA_MEMU_R_TASK_X] = nt; r[R + VKA_MEMU_R_TASK_X + 1] = 1u; r[R + VKA_MEMU_R_TASK_X + 2] = 1u;
         r[R + VKA_MEMU_R_TOTAL] = 0u; r[R + VKA_MEMU_R_MESH_X] = 0u; r[R + VKA_MEMU_R_MESH_X + 1] = 1u; r[R + VKA_MEMU_R_MESH_X + 2] = 1u;

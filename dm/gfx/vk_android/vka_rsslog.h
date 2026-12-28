@@ -77,6 +77,11 @@ static inline uint64_t vkrs_kb(const char *t, const char *key) {
     }
     return 0;
 }
+// A cheap once-a-second /proc/self/status sample between full smaps scans.
+// Skip missing baselines and space growth scans out even during a fast load.
+static inline int vkrs_growth(uint64_t baseline_kb, uint64_t rss_kb, uint64_t elapsed_ns) {
+    return baseline_kb && rss_kb >= baseline_kb && rss_kb - baseline_kb >= 1024 * 1024 && elapsed_ns >= 3000000000ull;
+}
 // The line (after its "[mem] rss:" prefix): each category's RSS / PSS / swap in MiB, the totals, the guest memory the host gave back but the kernel still holds, MemAvailable
 // and zram swap in use. rollup: the kernel's own totals (smaps_rollup) as a check of the sum; meminfo: /proc/meminfo's text
 static inline void vkrs_format(char *b, size_t n, const vkrs_t *s, const char *rollup, const char *meminfo) {

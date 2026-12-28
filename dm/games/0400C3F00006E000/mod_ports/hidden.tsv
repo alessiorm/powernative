@@ -1,0 +1,36 @@
+# Only the mod-specific entries change. The dump supplies the current archive and size table.
+name	14 Added Hidden Tracks
+native	d00e4f399e411d0613aa8d26b1c02fef
+build	f5d2aabbe31e639e38132f8d23aa5e3d
+match	romfs/System/GymlArchive/general_format.Product_180.sarc.zs
+crc	romfs/System/GymlArchive/general_format.Product_180.sarc.zs	6580bc20
+drop	romfs/System/GymlArchive/general_format.Product_180.sarc.zs
+drop	romfs/System/Resource/ResourceSizeTable.Product.180.Nin_Ounce_NVN2.rsizetable.zs
+archive	System/GymlArchive/general_format.Product_180.sarc.zs	System/GymlArchive/general_format.Product_190.sarc.zs
+sizes	System/Resource/ResourceSizeTable.Product.180.Nin_Ounce_NVN2.rsizetable.zs	System/Resource/ResourceSizeTable.Product.190.Nin_Ounce_NVN2.rsizetable.zs
+entry	Gyml/CourseAreaGParam/Central_00.game__CourseAreaGParam.bgyml
+entry	Gyml/CourseAreaGParam/DKPass_00.game__CourseAreaGParam.bgyml
+entry	Gyml/CourseAreaGParam/DesertHills_00.game__CourseAreaGParam.bgyml
+entry	Gyml/CourseAreaGParam/FirstCircuit.game__CourseAreaGParam.bgyml
+entry	Gyml/CourseAreaGParam/KoopaTroopaBeach_00.game__CourseAreaGParam.bgyml
+entry	Gyml/CourseAreaGParam/MooMooFarm_00.game__CourseAreaGParam.bgyml
+entry	Gyml/CourseAreaGParam/PeachBeach_00.game__CourseAreaGParam.bgyml
+entry	Gyml/CourseAreaGParam/ShyGuyBazaar_00.game__CourseAreaGParam.bgyml
+entry	Gyml/CourseAreaGParam/WarioStadium.game__CourseAreaGParam.bgyml
+entry	Gyml/CourseAreaGParam/WestCity.game__CourseAreaGParam.bgyml
+entry	Gyml/CourseGParam/Race_PeachBeach_B_00.game__CourseGParam.bgyml
+entry	Gyml/MiniMapCourseGParam/MiniMap_Race_PeachBeach_A_00.game__MiniMapCourseGParam.bgyml
+entry	Gyml/PreloadCourseGParam/Race_Central_B_00.game__PreloadCourseGParam.bgyml
+entry	Gyml/PreloadCourseGParam/Race_Central_C_00.game__PreloadCourseGParam.bgyml
+entry	Gyml/PreloadCourseGParam/Race_DKPass_B_00.game__PreloadCourseGParam.bgyml
+entry	Gyml/PreloadCourseGParam/Race_DesertHills_B_00.game__PreloadCourseGParam.bgyml
+entry	Gyml/PreloadCourseGParam/Race_FirstCircuit_K_00.game__PreloadCourseGParam.bgyml
+entry	Gyml/PreloadCourseGParam/Race_KoopaTroopaBeach_B_00.game__PreloadCourseGParam.bgyml
+entry	Gyml/PreloadCourseGParam/Race_MooMooFarm_C_00.game__PreloadCourseGParam.bgyml
+entry	Gyml/PreloadCourseGParam/Race_PeachBeach_A_00.game__PreloadCourseGParam.bgyml
+entry	Gyml/PreloadCourseGParam/Race_PeachBeach_B_00.game__PreloadCourseGParam.bgyml
+entry	Gyml/PreloadCourseGParam/Race_ShyGuyBazaar_B_00.game__PreloadCourseGParam.bgyml
+entry	Gyml/PreloadCourseGParam/Race_WarioStadium_G_00.game__PreloadCourseGParam.bgyml
+entry	Gyml/PreloadCourseGParam/Race_WestCity_A_00.game__PreloadCourseGParam.bgyml
+entry	Gyml/PreloadCourseGParam/Race_WestCity_B_00.game__PreloadCourseGParam.bgyml
+entry	Gyml/PreloadCourseGParam/Race_WestCity_C_00.game__PreloadCourseGParam.bgyml

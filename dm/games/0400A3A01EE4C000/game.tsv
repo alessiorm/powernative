@@ -44,6 +44,10 @@ app_pool	0x240000000
 sys_resource	0x0
 # nninitStartup asks for pool - used memory and does not check the answer; the rewritten modules take 82 MB, more than the default 64 MB SetHeapSize checks the request against
 mem_used	0x5600000
+# Android, devices of 12 GB or less only (MemTotal up to 12 GiB): pools are 3500 / 500 / 400 / 332 / 332 / 256 MiB, so 256 places all six in 16 MiB parts
+# instead of placing the five 256-500 MiB pools (1,820 MiB) whole. Issue #699 measured +580 MiB MemAvailable and 13/13 vs 3/10 cold-boot save loads on an 8 GB
+# Retroid Pocket Duo (Turnip v4.6-sw / Duo v5.1, Strong RAM saver). DM_VK_LOW_RAM=0 turns it off, =1 applies it on any device.
+low_ram_place_part_mb	256
 
 # ---- Render size ----
 # KTGL's dynamic resolution: a table of 34 sizes at main+0x2849658 (u32 widths, then heights: level 0 = 960x540 up by 32x18 to level 30 = 1920x1080, then 1440p, 4K, 8K) and
@@ -53,6 +57,14 @@ mem_used	0x5600000
 res_levels	76a489f3bd3642fa5e18bd83d32c98ba	0x2849658	34	0x2804ff0:8	0x2805160:8	0x2805198:8	0x2805458:8	0x28055c0:8	0x2808b60:9	0x2808b69:10	0x2808b73:9	0x2808b7c:9
 # 3.0.0: the same table and lists, byte for byte, found through the getters (main+0x126fa70) and the list selector (main+0x247e98) that load them
 res_levels	24b7f2793553d9d274609fdd0db4b90f	0x2992390	34	0x294bf00:8	0x294c068:8	0x294c0a0:8	0x294c370:8	0x294c4e0:8	0x294fe94:9	0x294fe9d:10	0x294fea7:9	0x294feb0:9
+# What each Game resolution gives here (Profile.windowChoices): the cap only lowers lists, and the host reports docked at scale 1, whose list starts at 1728x972, so Phone 1440p
+# and 1080p lower nothing (Original's result); the smallest level is 960x540, so Phone 480p is Phone 540p. The launcher offers the four that differ, named by their largest size
+res_choice	original	1728x972	2560x1440	1920x1080
+res_choice	1600x900	1600x900
+res_choice	1280x720	1280x720
+res_choice	960x540	960x540	848x480
+# The default when the player chose none: 1280x720 took a phone's frame from 36 to 28 ms with a clean picture (S25 Ultra, the game note's Render size); Original stays a choice
+android_window	1280x720
 
 # ---- Graphics ----
 # Game settings > Aspect ratio: Screen shape (this row; the window's own shape, ScreenShape.tall: 1:1 up to 16:9; 16:9 or wider keeps 16:9) and, from the variant row below,

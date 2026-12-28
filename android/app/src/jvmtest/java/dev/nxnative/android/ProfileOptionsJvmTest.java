@@ -74,7 +74,7 @@ public final class ProfileOptionsJvmTest {
         Profile p = profiles.get(0);
         check(p.vegetationDetail, "vegetationDetail kept");
         check(p.options.size() == 3, "options count: " + p.options.size());
-        check(p.optionsEnv(enabled::contains).equals(env), "optionsEnv");
+        check(p.optionsEnv(null, enabled::contains).isEmpty(), "no patch options without a pack");
 
         // Profile.parse without option column
         String oldLine = "0400486024DEC000\tThe Legend of Zelda: Ocarina of Time\t22852\tabcdef012345\t131072 main=aa\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t1";
@@ -99,6 +99,11 @@ public final class ProfileOptionsJvmTest {
             java.nio.file.Files.writeString(fixups.toPath(), "# TARGET_ANDROID 1\n# OOT_PATCHES\t1\n");
             check(Profile.hasFixupMarker(tmpDir, "OOT_PATCHES"), "hasFixupMarker with OOT_PATCHES tab 1");
 
+            check(p.optionsEnv(tmpDir, enabled::contains).equals(env), "supported options and implications");
+            check(p.optionsEnv(tmpDir, e -> false).isEmpty(), "explicit off");
+            java.nio.file.Files.writeString(fixups.toPath(), "# OOT_PATCHES_OLD\t1\n");
+            check(p.optionsEnv(tmpDir, enabled::contains).isEmpty(), "similar marker does not enable a patch");
+            java.nio.file.Files.writeString(fixups.toPath(), "# OOT_PATCHES\t1\n");
             // isSupported
             Profile.Option optWithNeeds = new Profile.Option("DM_A", "A", "Desc", false, "", "OOT_PATCHES");
             check(optWithNeeds.isSupported(tmpDir), "optWithNeeds supported when marker present");

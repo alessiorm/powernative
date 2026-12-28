@@ -142,6 +142,10 @@
 #define DMSH_VK_TYPE_SINT 1
 #define DMSH_VK_TYPE_UINT 2
 
+// Vulkan compute's support buffer word 0 (the alpha reference in fragment shaders).
+// 1.0f suppresses the recognised first-invocation stores after the host records them.
+#define DMSH_VK_FIRST_STORE_MAX 4
+#define DMSH_VK_FIRST_STORE_SIZE 8
 #define DMSH_VK_HEADER_SIZE 128
 #define DMSH_VK_ENTRY_SIZE 64
 #define DMSH_VK_BIND_SIZE 24
@@ -180,8 +184,14 @@ typedef struct {
     uint32_t c1_len;
     uint32_t vin_mask;       // vertex inputs read, by location (NVN attribute index)
     uint32_t c1_off_hi;      // the high 32 bits of the c1 offset: 0 unless the blob passes 4 GiB (Pokemon Pokopia's is 9.8 GB), so an older library reads the same
-    uint32_t reserved;
+    uint32_t first_store_count; // compute only: records at the end of the entry's c1 payload, zero in older libraries
 } dmsh_vk_entry;
+
+typedef struct {
+    uint16_t reg;            // c[0] storage buffer slot
+    uint16_t word;           // word relative to the guest binding's base
+    uint32_t value;
+} dmsh_vk_first_store;
 
 typedef struct {
     uint8_t kind;            // DMSH_VK_KIND_*
@@ -211,11 +221,13 @@ typedef struct {
 
 #ifdef __cplusplus
 static_assert(sizeof(dmsh_vk_header) == DMSH_VK_HEADER_SIZE, "header");
+static_assert(sizeof(dmsh_vk_first_store) == DMSH_VK_FIRST_STORE_SIZE, "first store");
 static_assert(sizeof(dmsh_vk_entry) == DMSH_VK_ENTRY_SIZE, "entry");
 static_assert(sizeof(dmsh_vk_bind) == DMSH_VK_BIND_SIZE, "bind");
 static_assert(sizeof(dmsh_vk_module) == DMSH_VK_MOD_SIZE, "module");
 #else
 _Static_assert(sizeof(dmsh_vk_header) == DMSH_VK_HEADER_SIZE, "header");
+_Static_assert(sizeof(dmsh_vk_first_store) == DMSH_VK_FIRST_STORE_SIZE, "first store");
 _Static_assert(sizeof(dmsh_vk_entry) == DMSH_VK_ENTRY_SIZE, "entry");
 _Static_assert(sizeof(dmsh_vk_bind) == DMSH_VK_BIND_SIZE, "bind");
 _Static_assert(sizeof(dmsh_vk_module) == DMSH_VK_MOD_SIZE, "module");

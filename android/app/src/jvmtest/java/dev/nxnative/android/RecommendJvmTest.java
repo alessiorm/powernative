@@ -137,7 +137,9 @@ public final class RecommendJvmTest {
         check(gf.get("driver.version").equals(honor.get("driver.version")) && gf.get("gpu.vendor").equals(honor.get("gpu.vendor")) && gf.get("driver.id").equals(honor.get("driver.id")),
               "the same vendor, driver ID and version the readiness check reports on the tested phone");
         List<Recommend.Row> oot = Recommend.parse(args[2]);
-        check(Recommend.values(oot, gf).equals(Map.of("res_preset", "performance", "vegetation", "off")), "Ocarina of Time's values from GLES's facts: " + Recommend.values(oot, gf));
+        Map<String, String> ootDefaults = Map.of("res_preset", "performance", "vegetation", "off", "option.DM_OOT_FPS_UNLOCK", "on");
+        check("on".equals(Recommend.values(Recommend.parse(args[3]), null).get(Recommend.HOLD60)), "Mario Kart World defaults to fixed catch-up updates");
+        check(Recommend.values(oot, gf).equals(ootDefaults), "Ocarina of Time's values from GLES's facts: " + Recommend.values(oot, gf));
         check("system".equals(Recommend.driver(oot, gf)), "Ocarina of Time's driver from GLES's facts: " + Recommend.driver(oot, gf));
         Map<String, String> thorOld = new LinkedHashMap<>(gf);
         thorOld.put("driver.version", "0x802a4035");
@@ -149,12 +151,12 @@ public final class RecommendJvmTest {
             thorOld.put("driver.version", c[0]);
             check("y".equals(c[1]) == "system".equals(Recommend.driver(oot, thorOld)), "Ocarina of Time gate at " + c[0] + ": " + Recommend.driver(oot, thorOld));
         }
-        check(Recommend.values(oot, Readiness.facts("")).equals(Map.of("res_preset", "performance", "vegetation", "off")) && Recommend.driver(oot, Readiness.facts("")) == null, "no facts at all: the any row (Performance, Full vegetation off) and no driver");
+        check(Recommend.values(oot, Readiness.facts("")).equals(ootDefaults) && Recommend.driver(oot, Readiness.facts("")) == null, "no facts at all: the any row (Performance, Full vegetation off) and no driver");
         check(Recommend.glFacts("Qualcomm", "OpenGL ES 3.2 Mesa 25.1.0").equals("gpu.vendor=0x5143\ndriver.id=13\n"), "Mesa on an Adreno");
         check(Recommend.glFacts("ARM", "OpenGL ES 3.2 v1.r44p0-01eac0").equals("gpu.vendor=0x13b5\ndriver.id=9\n"), "Arm's own driver");
         String pvrGl = Recommend.glFacts("Imagination Technologies", "OpenGL ES 3.2 build 26.1@6967606");
         check(pvrGl.equals("gpu.vendor=0x1010\ndriver.id=7\n"), "PowerVR's own driver: " + pvrGl);
-        check(Recommend.values(oot, Readiness.facts(pvrGl)).equals(Map.of("res_preset", "medium", "vegetation", "off")), "Ocarina of Time on PowerVR: Balanced (720p), not 540p: " + Recommend.values(oot, Readiness.facts(pvrGl)));
+        check(Recommend.values(oot, Readiness.facts(pvrGl)).equals(Map.of("res_preset", "medium", "vegetation", "off", "option.DM_OOT_FPS_UNLOCK", "on")), "Ocarina of Time on PowerVR: Balanced (720p), not 540p: " + Recommend.values(oot, Readiness.facts(pvrGl)));
         List<Recommend.Row> dkbPvr = Recommend.parse("driver.id=7|drs=40");
         check(Recommend.values(dkbPvr, Readiness.facts(pvrGl)).equals(Map.of("drs", "40")) && Recommend.values(dkbPvr, honor).isEmpty(), "DKB PowerVR drs=40 applies only to driver.id=7");
         check(Recommend.glFacts("Google", "x").isEmpty() && Recommend.glFacts(null, null).isEmpty() && Recommend.keep("").isEmpty(), "an unknown vendor: nothing");

@@ -19,6 +19,7 @@ static const void *test_section(const char *sect, unsigned long *size) {
 #include "../hle.c"
 #include "../loader.c"
 void mtl_present_screen(uint32_t w, uint32_t h) { (void)w; (void)h; }   // loader.c: a screen taller than 16:9; no renderer here
+int dm_opmode(void) { return 0; }   // synthetic loader runs in handheld mode
 #undef plat_table
 
 struct dm_flags g_flag;

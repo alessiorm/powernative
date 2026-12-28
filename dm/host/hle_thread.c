@@ -71,7 +71,8 @@ typedef struct thr {
     int native_wait;          // nesting depth of a blocking native HLE wait (G held)
     int host_owned;            // a guest thread the host created itself (dm_guest_thread_spawn): it waits in host code and is not one of the game's threads
     uint64_t wseq;             // Sequence number of wait registration: at equal priority first come, first woken (same order as the Horizon kernel's KThread wait tree)
-    struct thr *next;          // Wait chain
+    struct thr *next, *wprev;  // Global wait chain (O(1) doubly-linked for dumps / detclock)
+    struct thr *wb_next, *wb_prev, **whead;   // Bucketed wait chain (g_wait_b[hash] for kinds 1/2/3, g_wait_sync for kind 4)
     struct thr *all;           // All-threads chain (for the state dump)
     int last_svc; uint64_t last_lr;
     int closed, sync_refs, refs;   // Handle closed: the object is freed only when this holds together with exited and no reference is left (Horizon: the thread object goes away with the last reference); sync_refs: synchronization waits holding it; refs: a pause in progress (thr_put)
@@ -80,7 +81,8 @@ typedef struct thr {
     uint64_t nspin, nspin_seen, spin_site; const char *spin_mod;   // Spin wait passes (dm_spin_wait; those that yield count in nyield too) and where the last one was
     uint64_t srun_svc, srun_t0, spin_ret;     // Current spin wait: nsvc at its passes, when it began, when the last pass returned
     uint64_t cpu_seen_us;                     // CPU time (µs) at the last power report (dm_thread_cpu)
-    uint64_t yrun_svc, yrun_t0, yrun_sig, yrun_sig2, poll_ret;   // Current run of yields: nsvc of the last yield, when the run began, and the caller's x19–x28 at the last two yields (a run lasts while no other SVC comes between two yields and those registers match one of the last two, thr_yield); when the last yield or short timed-out wait returned (poll_wait_begin)
+    uint64_t yrun_svc, yrun_t0, yrun_sigs[4], poll_ret;
+    unsigned yrun_nsig;   // Distinct recent register signatures, newest first
     plat_thread_t mport;       // Host thread (to get CPU time, to stop it for a dump)
     _Atomic int qos_pending;   // SetThreadPriority from another thread changed prio: the thread applies the new class at its next SVC (only a thread can set its own QoS)
     uint32_t qos;
@@ -117,8 +119,22 @@ static pthread_mutex_t G = PTHREAD_MUTEX_INITIALIZER;
 #define MAX_H 4096
 static struct { int type; void *obj; } g_h[MAX_H];
 static pthread_key_t g_keythr;
+static _Thread_local thr_t *t_cur_thr;
+static inline thr_t *thr_self(void) {
+    thr_t *t = t_cur_thr;
+    return __builtin_expect(t != NULL, 1) ? t : pthread_getspecific(g_keythr);
+}
+static inline void thr_set_self(thr_t *t) { t_cur_thr = t; pthread_setspecific(g_keythr, t); }
 static uint64_t g_next_id = 0x51;
-static thr_t *g_wait;          // All waiting threads (lock / condition / address / synchronization)
+static thr_t *g_wait;          // All waiting threads (lock / condition / address / synchronization; doubly-linked)
+enum { WAIT_BUCKETS = 64, WAIT_MASK = WAIT_BUCKETS - 1 };
+static thr_t *g_wait_b[WAIT_BUCKETS];   // Bucketed by lock/address/condvar key (kinds 1/2/3)
+static thr_t *g_wait_sync;              // Synchronization object waiters (kind 4)
+static inline thr_t **wait_head(int kind, uint64_t a) {
+    if (kind == 4) return &g_wait_sync;
+    uint64_t x = a >> 2;
+    return &g_wait_b[(x ^ (x >> 6) ^ (x >> 12)) & WAIT_MASK];
+}
 
 static uint32_t h_try_new(int type, void *obj) {     // Caller holds G
     for (int i = 1; i < MAX_H; i++) if (!g_h[i].type) { g_h[i].type = type; g_h[i].obj = obj; return 0x1000 + i; }
@@ -130,7 +146,7 @@ static uint32_t h_new(int type, void *obj) {     // Caller holds G
     return h;
 }
 static void *h_peek(uint32_t h, int type) {      // Lookup only, no report
-    if (h == H_CUR_THREAD && type == O_THREAD) return pthread_getspecific(g_keythr);
+    if (h == H_CUR_THREAD && type == O_THREAD) return thr_self();
     unsigned i = h - 0x1000;
     if (i == 0 || i >= MAX_H || g_h[i].type != type) return NULL;
     return g_h[i].obj;
@@ -141,7 +157,7 @@ static void *h_get(uint32_t h, int type) {       // Reports if not found (a wron
     return o;
 }
 static thr_t *cur(void) {
-    thr_t *t = pthread_getspecific(g_keythr);
+    thr_t *t = thr_self();
     if (!t) die("thread SVC called from a non-guest thread");
     return t;
 }
@@ -262,15 +278,31 @@ void dm_host_lock(pthread_mutex_t *m) {
 }
 
 // ---------- Wait primitives (called holding G) ----------
-static void wait_unlink(thr_t *t) {
-    for (thr_t **p = &g_wait; *p; p = &(*p)->next) if (*p == t) { *p = t->next; break; }
-    t->next = NULL;
+static inline void wait_link(thr_t *t) {
+    t->wprev = NULL; t->next = g_wait;
+    if (g_wait) g_wait->wprev = t;
+    g_wait = t;
+    thr_t **h = wait_head(t->wkind, t->wkind == 2 ? t->wkey : t->waddr);
+    t->whead = h; t->wb_prev = NULL; t->wb_next = *h;
+    if (*h) (*h)->wb_prev = t;
+    *h = t;
+}
+static inline void wait_unlink(thr_t *t) {
+    if (t->whead) {
+        if (t->wb_prev) t->wb_prev->wb_next = t->wb_next; else *t->whead = t->wb_next;
+        if (t->wb_next) t->wb_next->wb_prev = t->wb_prev;
+        t->whead = NULL; t->wb_prev = t->wb_next = NULL;
+    }
+    if (t->wprev) t->wprev->next = t->next;
+    else if (g_wait == t) g_wait = t->next;
+    if (t->next) t->next->wprev = t->wprev;
+    t->wprev = t->next = NULL;
 }
 // Pick a waiter in kernel order: numerically lower priority first, at equal priority the earlier registered first (holding G). kind 1 matches by lock address, 2 by condition key, 3 by address
 static uint64_t g_wseq;
 static thr_t *pick(int kind, uint64_t a) {
     thr_t *b = NULL;
-    for (thr_t *t = g_wait; t; t = t->next) {
+    for (thr_t *t = *wait_head(kind, a); t; t = t->wb_next) {
         if (t->wkind != kind || (kind == 2 ? t->wkey : t->waddr) != a) continue;
         if (!b || t->prio < b->prio || (t->prio == b->prio && t->wseq < b->wseq)) b = t;
     }
@@ -324,7 +356,7 @@ static void wait_cv_init(pthread_cond_t *cv) { pthread_cond_init(cv, NULL); }
 // Suspend until woken or timed out (ns<0 infinite, 0 immediate timeout); returns wres or R_TIMEOUT
 static int64_t block_wait(thr_t *t, int kind, int64_t ns);
 static int64_t block(thr_t *t, int kind, int64_t ns) {
-    t->wkind = kind; t->woke = 0; t->next = g_wait; g_wait = t; t->wseq = ++g_wseq;
+    t->wkind = kind; t->woke = 0; t->wseq = ++g_wseq; wait_link(t);
     if (ns == 0) { wait_unlink(t); t->wkind = 0; return R_TIMEOUT; }
     // The time blocked, for the [longframe] line (dm_guest_wait_take): a frame whose presenting thread stood in a guest wait names the kind and the thread that ended it
     uint64_t t0 = now_ns(); t->woke_by = 0;
@@ -383,7 +415,7 @@ static inline int cas32(uint64_t a, uint32_t *exp, uint32_t v) { return __atomic
 static void lock_handoff(uint64_t addr) {
     thr_t *w = pick(1, addr); int more = 0;
     if (!w) { st32(addr, 0); return; }
-    for (thr_t *t = g_wait; t; t = t->next) if (t != w && t->wkind == 1 && t->waddr == addr) { more = 1; break; }
+    for (thr_t *t = *wait_head(1, addr); t; t = t->wb_next) if (t != w && t->wkind == 1 && t->waddr == addr) { more = 1; break; }
     st32(addr, w->wtag | (more ? WAITERS_BIT : 0));
     wake(w, 0);
 }
@@ -397,8 +429,10 @@ static uint32_t lock_acquire_for(thr_t *t, uint64_t addr, uint32_t tag) {
         if (cas32(addr, &v, v | WAITERS_BIT)) break;
     }
     if (!h_peek(v & ~WAITERS_BIT, O_THREAD)) { wake(t, R_BAD_STATE); return v; }   // v & ~WAITERS_BIT is never the pseudo handle, which has that bit
-    t->wkind = 1; t->waddr = addr; t->wtag = tag;      // Still in g_wait, changed to a lock wait
-    t->wseq = ++g_wseq;                                  // The kernel inserts it anew into the lock owner's wait queue: at equal priority it goes after the existing lock waiters
+    wait_unlink(t);
+    t->wkind = 1; t->waddr = addr; t->wtag = tag;      // Re-bucketed from condition wait to lock wait
+    t->wseq = ++g_wseq;                                // The kernel inserts it anew into the lock owner's wait queue: at equal priority it goes after the existing lock waiters
+    wait_link(t);
     { thr_t *self = pthread_getspecific(g_keythr); if (self) self->nmade++; }   // a waiter moved to the mutex's queue counts in the signaller's SVC history too
     return 0;
 }
@@ -434,7 +468,7 @@ static const char *thr_name(thr_t *t, char *buf, size_t n);
 static _Noreturn void thread_exit(thr_t *t);
 static void *thread_main(void *p) {
     thr_t *t = p;
-    pthread_setspecific(g_keythr, t);
+    thr_set_self(t);
     // CreateThread may already have linked t into g_all: readers and SetThreadPriority hold G.
     pthread_mutex_lock(&G);
     plat_qos_set_self(prio_qos(t->prio));
@@ -484,7 +518,7 @@ static _Noreturn void thread_exit(thr_t *t) {
     atomic_store(&t->svc_regs, NULL); t->ctx_ok = 0;   // dead thread's pthread stack is about to be reclaimed
     if (atomic_load(&t->pause_req)) pthread_cond_broadcast(&t->pcv);   // wake an in-flight SetThreadActivity wait at once
     wake_sync_waiters(t);   // Synchronization waiters on this thread re-check
-    pthread_setspecific(g_keythr, NULL);
+    thr_set_self(NULL);
     if (t->closed && !t->sync_refs && !t->refs) thr_free(t);
     pthread_mutex_unlock(&G);
     pthread_exit(NULL);
@@ -524,7 +558,7 @@ static void on_pause_sig(int sig, siginfo_t *si, void *uc_) {
 }
 // called by the gate on SVC entry / exit (gate_dispatch in hle.c)
 void thr_svc_enter(uint64_t *regs, uint64_t pc) {
-    thr_t *t = pthread_getspecific(g_keythr); if (!t) return;
+    thr_t *t = thr_self(); if (!t) return;
     if (dm_core_excl_held && dm_core_excl_release) dm_core_excl_release();   // an SVC is where a thread blocks (dm_core_excl_held above)
     t->svc_pc = pc; t->svc_x18 = (uint64_t)(uintptr_t)dm_slot_get(18); atomic_store(&t->svc_regs, regs); atomic_fetch_or(&t->svc_state, 1);
     if (atomic_load_explicit(&t->qos_pending, memory_order_relaxed) && atomic_exchange(&t->qos_pending, 0)) {
@@ -533,7 +567,7 @@ void thr_svc_enter(uint64_t *regs, uint64_t pc) {
     if (atomic_load(&t->pause_req)) { pthread_mutex_lock(&G); if (t->pause_req && !t->paused) { t->paused = 1; pthread_cond_broadcast(&t->pcv); } pthread_mutex_unlock(&G); }
 }
 void thr_svc_leave(void) {
-    thr_t *t = pthread_getspecific(g_keythr); if (!t) return;
+    thr_t *t = thr_self(); if (!t) return;
     int in = 1; if (atomic_compare_exchange_strong(&t->svc_state, &in, 0)) { atomic_store(&t->svc_regs, NULL); return; }   // no pause requested: G is not needed (every other thread's SVC takes it)
     pthread_mutex_lock(&G);
     while (t->pause_req) { t->paused = 1; pthread_cond_broadcast(&t->pcv); pthread_cond_wait(&t->pcv, &G); }
@@ -562,7 +596,7 @@ static void ctx_fill(const thr_t *t, hz_ctx_t *o) {   // holding G, t is stopped
     }
 }
 
-// DM_HITCH_DUMP=<ms>[:<s>] (diagnostic): when no frame has been presented for <ms>, from <s> seconds after the start on, log every guest thread once per stall: priority, core and
+// DM_HITCH_DUMP=<ms>[:<s>] (diagnostic): when no frame has been presented for <ms> (or none at all for <ms> since the start), from <s> seconds after the start on, log every guest thread once per stall: priority, core and
 // mask, what it waits on, its last SVC and call site, and where it is (pc, lr and the frame-pointer chain: up to 8 guest frames, the host frames above them; x0-x2 and x19-x25
 // when it runs guest code), read with the thread suspended for a moment. At most 24 stalls per run. It found Breath of the Wild's job queue poll (patch_nso.py "Spin waits")
 _Atomic uint64_t dm_present_ns;   // nvn_mtl.m present_enqueue (every graphics API): when the last present was made (host monotonic ns)
@@ -605,9 +639,10 @@ static void hitch_log(const hitch_t *h) {
             q += (size_t)snprintf(w + q, n - q, "]"); }
         for (int k = 0, g = 0; k < h->npc && g < 8 && q < n - 80; k++) {
             uint64_t a = h->pc[k]; module_t *m = module_of((void *)a); Dl_info di;
+            uint64_t address = k && !m ? dm_return_address(a) : a;
             if (m) { q += (size_t)snprintf(w + q, n - q, " %s+%#llx", m->name, (unsigned long long)(a - (uint64_t)m->base)); g++; }
             else if (k > 5) continue;
-            else if (dladdr((void *)a, &di) && di.dli_sname) q += (size_t)snprintf(w + q, n - q, " %s", di.dli_sname);
+            else if (dladdr((void *)(k && address ? address - 1 : address), &di) && di.dli_sname) q += (size_t)snprintf(w + q, n - q, " %s", di.dli_sname);
             else q += (size_t)snprintf(w + q, n - q, " %#llx", (unsigned long long)a);
         }
     }
@@ -624,10 +659,13 @@ static void *hitch_main(void *arg) {
     static hitch_t hs[256];
     while (n < 24) {
         { struct timespec ts = {0, 2000000}; nanosleep(&ts, 0); }
-        uint64_t p = atomic_load(&dm_present_ns), now = now_ns();
-        if (!p || p == seen || now - p < lim || now - g_t0_ns < skip) continue;
-        seen = p; n++;
-        LOG("hitch dump %d: no present for %.1f ms", n, (now - p) / 1e6);
+        // Timed from the last present, or from the start while there has been none, so a game that never shows its first frame is dumped too
+        // (Red Dead Redemption on Android, three cores: a black screen with no present, and no dump)
+        uint64_t p = atomic_load(&dm_present_ns), now = now_ns(), since = p ? p : g_t0_ns + 1;
+        if (since == seen || now - since < lim || now - g_t0_ns < skip) continue;
+        seen = since; n++;
+        if (p) LOG("hitch dump %d: no present for %.1f ms", n, (now - p) / 1e6);
+        else LOG("hitch dump %d: no frame presented since the start, %.1f ms", n, (now - g_t0_ns) / 1e6);
         int nt = 0;
         pthread_mutex_lock(&G); for (thr_t *t = g_all; t && nt < 256; t = t->all) if (t->started && !t->exited) hitch_grab(t, &hs[nt++]); pthread_mutex_unlock(&G);
         for (int k = 0; k < nt; k++) hitch_log(&hs[k]);
@@ -657,7 +695,7 @@ uint32_t svc_thread_main_init(void) {
     qos_apply(t);
     t->qos = (uint32_t)plat_qos_of(pthread_self());
     pthread_mutex_lock(&G); t->handle = h_new(O_THREAD, t); t->id = g_next_id++; t->all = g_all; g_all = t; pthread_mutex_unlock(&G);
-    pthread_setspecific(g_keythr, t);
+    thr_set_self(t);
     guest_thread_set_handle(t->handle);   // main.c ran guest_thread_init before this, and no guest code has run yet
     plat_thread_set_name("0x1001 main thread");
     LOG("main guest thread QoS %#x (priority %d)", t->qos, t->prio);
@@ -706,11 +744,10 @@ static int sync_signaled(sync_ref_t ref) {   // holding G
 // Complete each registered wait under G: a clear before the waiter resumes
 // must not erase the notification that already made it runnable.
 static void wake_sync_waiters(const void *obj) {
-    for (thr_t *w = g_wait; w; ) { thr_t *n = w->next;
-        if (w->wkind == 4)
-            for (int i = 0; i < w->wn; i++) if (w->wobjs[i].obj == obj) {
-                w->widx = i; wake(w, 0); break;
-            }
+    for (thr_t *w = g_wait_sync; w; ) { thr_t *n = w->wb_next;
+        for (int i = 0; i < w->wn; i++) if (w->wobjs[i].obj == obj) {
+            w->widx = i; wake(w, 0); break;
+        }
         w = n; }
 }
 void dm_guest_clock_advanced(void) {
@@ -934,13 +971,17 @@ void svc_thread_dump(void) {
                     uint64_t fp = st.fp, pc = st.pc;
                     for (int k = 0; k < 12 && p < (int)sizeof line - 80; k++) {
                         Dl_info di; module_t *m = module_of((void *)pc);
-#if defined(__ANDROID__)
-                        if (!m && pc >> 39) pc &= (1ull << 39) - 1;   // a return address signed by pointer authentication: its high bits are the code, not the address (39-bit user addresses)
-#endif
+                        uint64_t address = k && !m ? dm_return_address(pc) : pc;
+                        uint64_t lookup = k && address ? address - 1 : address;
+                        int have = !m && dladdr((void *)lookup, &di);
                         if (m) p += snprintf(line + p, sizeof line - p, " %s+%#llx", m->name, pc - (uint64_t)m->base);
-                        else if (dladdr((void *)pc, &di) && di.dli_sname && strcmp(di.dli_sname, "<redacted>")) p += snprintf(line + p, sizeof line - p, " %s+%#lx", di.dli_sname, (unsigned long)(pc - (uint64_t)di.dli_saddr));   // iOS's "<redacted>" is no symbol
-                        else if (dladdr((void *)pc, &di) && di.dli_fname && di.dli_fbase) { const char *b = strrchr(di.dli_fname, '/'); p += snprintf(line + p, sizeof line - p, " %s+%#lx(%#llx)", b ? b + 1 : di.dli_fname, (unsigned long)(pc - (uint64_t)di.dli_fbase), (unsigned long long)pc); }   // a stripped library: its offset, for addr2line on the unstripped one, and the raw PC
-                        else p += snprintf(line + p, sizeof line - p, " %#llx", pc);
+                        else if (have && di.dli_sname && strcmp(di.dli_sname, "<redacted>"))
+                            p += snprintf(line + p, sizeof line - p, " %s+%#lx", di.dli_sname, (unsigned long)(address - (uint64_t)di.dli_saddr));
+                        else if (have && di.dli_fname && di.dli_fbase) {
+                            const char *b = strrchr(di.dli_fname, '/');
+                            p += snprintf(line + p, sizeof line - p, " %s+%#lx(%#llx)", b ? b + 1 : di.dli_fname,
+                                          (unsigned long)(address - (uint64_t)di.dli_fbase), (unsigned long long)pc);
+                        } else p += snprintf(line + p, sizeof line - p, " %#llx", pc);
                         uint64_t fr[2];
                         if (!fp || plat_mem_read(fp, fr, 16) || fr[0] <= fp) break;
                         fp = fr[0]; pc = fr[1];
@@ -1026,12 +1067,32 @@ static uint64_t poll_mix(uint64_t sig, uint64_t value) {
     return (sig ^ value) * 0x100000001b3ull;
 }
 
+// A barrier can visit several call sites or repeat one before returning to the others.
+// Keep a smaller history for zero-timeout waits so a changing wait target still counts as progress.
+static int yrun_match(thr_t *me, uint64_t sig, int zero_wait, int continuing) {
+    unsigned cap = zero_wait ? 2 : sizeof me->yrun_sigs / sizeof me->yrun_sigs[0];
+    unsigned n = continuing ? me->yrun_nsig : 0;
+    me->yrun_nsig = n < cap ? n : cap;
+    uint64_t next = sig;
+    for (unsigned i = 0; i < me->yrun_nsig; i++) {
+        uint64_t old = me->yrun_sigs[i];
+        me->yrun_sigs[i] = next;
+        if (old == sig) return 1;
+        next = old;
+    }
+    if (me->yrun_nsig < cap) me->yrun_sigs[me->yrun_nsig++] = next;
+    return 0;
+}
+
 static void thr_yield(thr_t *me, const uint64_t *regs) {
     if (!me) { sched_yield(); return; }
     uint64_t y0 = now_ns(), sig = 0xcbf29ce484222325ull;
     for (int i = 19; i <= 28; i++) sig = (sig ^ regs[i]) * 0x100000001b3ull;
-    int moved = me->yrun_svc + 1 == me->nsvc && me->yrun_sig != sig && me->yrun_sig2 != sig;   // the loop moved on since its last two yields
-    me->nyield++; if (me->yrun_svc + 1 != me->nsvc || moved) me->yrun_t0 = y0; me->yrun_svc = me->nsvc; me->yrun_sig2 = me->yrun_sig; me->yrun_sig = sig;
+    int continuing = me->yrun_svc && me->yrun_svc + 1 == me->nsvc;
+    int known = yrun_match(me, sig, 0, continuing);
+    int moved = continuing && !known;
+    if (!known) me->yrun_t0 = y0;
+    me->nyield++; me->yrun_svc = me->nsvc;
     if (!moved) yield_for(me, y0 - me->yrun_t0);
     me->poll_ret = now_ns();
     if (me->handle == 0x1001) { g_main_yield_ns += me->poll_ret - y0; g_main_yield_n++; }
@@ -1045,14 +1106,19 @@ static void thr_yield(thr_t *me, const uint64_t *regs) {
 // as a yield there hands the core to other processes. DM_SPIN=0: no sleeps either. gate = the gate's address, site = the loop head (module offset)
 #define SPIN_GAP_NS 20000
 void dm_spin_wait(uint64_t gate, uint64_t site) {
-    thr_t *me = pthread_getspecific(g_keythr);
+    thr_t *me = thr_self();
     if (!me) return;
     uint64_t now = now_ns();
     if (me->srun_svc != me->nsvc || now - me->spin_ret > SPIN_GAP_NS) me->srun_t0 = now;   // a new wait
     me->srun_svc = me->nsvc; me->nspin++;
     if (site != me->spin_site || !me->spin_mod) { const module_t *m = module_of((void *)gate); me->spin_mod = m ? m->name : "?"; me->spin_site = site; }
-    if (g_spin_on && now - me->srun_t0 >= g_spin_poll_ns) { me->nyield++; yield_for(me, now - me->srun_t0); }
-    me->spin_ret = now_ns();
+    if (g_spin_on && now - me->srun_t0 >= g_spin_poll_ns) {
+        me->nyield++;
+        yield_for(me, now - me->srun_t0);
+        me->spin_ret = now_ns();
+    } else {
+        me->spin_ret = now;
+    }
 }
 // Short timed waits as polls. A wait with a timeout under 20 µs (a condition variable, WaitSynchronization or WaitForAddress) that times out is a poll, as a SleepThread that short is
 // (case 0x0B): Hyrule Warriors: Definitive Edition (KTGL, SDK 3.5.1) waits out its frames in two such loops, its main thread with TimedWaitEvent(30 ns) and SleepThread(1 µs) in turn
@@ -1065,7 +1131,7 @@ static int64_t poll_wait_begin(int64_t ns) {
     if (ns <= 0 || ns >= 20000 || dm_detclock_enabled()) return ns;
     thr_t *me = pthread_getspecific(g_keythr); if (!me) return ns;
     uint64_t now = now_ns();
-    if (me->yrun_svc + 1 != me->nsvc || now - me->poll_ret > SPIN_GAP_NS) me->yrun_t0 = now;   // a new run
+    if (!me->yrun_svc || me->yrun_svc + 1 != me->nsvc || now - me->poll_ret > SPIN_GAP_NS) { me->yrun_t0 = now; me->yrun_nsig = 0; }   // a new run
     me->yrun_svc = me->nsvc;
     uint64_t bo = yield_backoff_ns(now - me->yrun_t0);
     if (bo <= (uint64_t)ns) return ns;
@@ -1084,13 +1150,9 @@ static void poll_wait_end(int64_t ns, int64_t r, const uint64_t *regs, uint64_t 
         // and distinguish a loop polling different addresses or handle sets.
         uint64_t sig = poll_mix(poll_mix(0xcbf29ce484222325ull, target), regs[30]);
         for (int i = 19; i <= 28; i++) sig = poll_mix(sig, regs[i]);
-        int same = me->yrun_svc && me->yrun_svc + 1 == me->nsvc &&
-                   now - me->poll_ret <= SPIN_GAP_NS &&
-                   (me->yrun_sig == sig || me->yrun_sig2 == sig);
-        if (!same) me->yrun_t0 = now;
+        int continuing = me->yrun_svc && me->yrun_svc + 1 == me->nsvc && now - me->poll_ret <= SPIN_GAP_NS;
+        if (!yrun_match(me, sig, 1, continuing)) me->yrun_t0 = now;
         me->yrun_svc = me->nsvc;
-        me->yrun_sig2 = me->yrun_sig;
-        me->yrun_sig = sig;
         uint64_t backoff = yield_backoff_ns(now - me->yrun_t0);
         if (backoff) {
             me->nyield++;
@@ -1155,7 +1217,7 @@ static void sleep_precise(uint64_t dl) {
 }
 // A guest thread sleeps ns nanoseconds the way SleepThread does: on the guest clock under the deterministic clock, else on time (sleep_precise). Also for host hooks that stand for a
 // call which blocks on hardware (hle_net.c: Poll / Select with nothing to wait on)
-int dm_is_guest_thread(void) { return pthread_getspecific(g_keythr) != NULL; }   // a guest thread (a thread record): hle_os.c's suspend gate stops only these
+int dm_is_guest_thread(void) { return thr_self() != NULL; }   // a guest thread (a thread record): hle_os.c's suspend gate stops only these
 __attribute__((weak)) void dm_guest_suspend_wait(void) {}   // hle_os.c's suspend gate; the unit tests that link this file without it never suspend
 void dm_guest_sleep_ns(int64_t ns) {
     if (ns <= 0) return;
@@ -1166,7 +1228,9 @@ void dm_guest_sleep_ns(int64_t ns) {
         return;
     }
     thr_t *me = pthread_getspecific(g_keythr); if (me) me->sleeping = 1;
-    sleep_precise(now_ns() + (uint64_t)ns);
+    // sleep_precise stops within 20 us of its deadline. A 20 us request still needs to park.
+    if (ns < 100000) { struct timespec ts = {0, (long)ns}; nanosleep(&ts, NULL); }
+    else sleep_precise(now_ns() + (uint64_t)ns);
     if (me) me->sleeping = 0;
 }
 // A host hook's bounded wait on a host condition variable (m held), a sleep to a garbage collector's pause like dm_guest_sleep_ns; the caller checks its condition and the clock
@@ -1260,7 +1324,25 @@ static int svc_thread_impl(int num, uint64_t *regs) {
         // A sleep, and YieldToAnyThread (-2), which takes the thread off its core so that lower-priority threads run there, end its part in a handoff;
         // the other yields (0, -1) pass the core only to threads of its own priority or higher
         if (ns > 0 || ns == -2) { thr_t *me = pthread_getspecific(g_keythr); if (me && me->nhand) { pthread_mutex_lock(&G); hand_leave(me); pthread_mutex_unlock(&G); } }
-        if ((ns > 0 && dm_detclock_enabled()) || ns >= 20000) { uint64_t t0 = now_ns(); dm_guest_sleep_ns(ns); thr_t *me = pthread_getspecific(g_keythr); if (me) me->gsl_ns += now_ns() - t0; }
+        if ((ns > 0 && dm_detclock_enabled()) || ns >= 20000) {
+            uint64_t t0 = now_ns();
+            thr_t *me = pthread_getspecific(g_keythr);
+            int poll = me && ns < (int64_t)g_bo_cap && !dm_detclock_enabled();
+            if (poll) {
+                if (!me->yrun_svc || me->yrun_svc + 1 != me->nsvc || t0 - me->poll_ret > SPIN_GAP_NS) {
+                    me->yrun_t0 = t0; me->yrun_nsig = 0;
+                }
+                me->yrun_svc = me->nsvc;
+                uint64_t bo = yield_backoff_ns(t0 - me->yrun_t0);
+                if (bo > (uint64_t)ns) { ns = (int64_t)bo; me->nyield++; me->nbackoff++; }
+            }
+            dm_guest_sleep_ns(ns);
+            if (me) {
+                uint64_t end = now_ns();
+                me->gsl_ns += end - t0;
+                if (poll) me->poll_ret = end;
+            }
+        }
         // Yield (0 / -1 / -2), and sleeps shorter than 20 µs, which sleep_precise would return from at once: Super Mario Galaxy's Hagi polls with SleepThread(100 ns) (main+0x517c),
         // which kept a core at 100% (1.4 billion calls in 200 s); as yields they get the back-off below.
         // Count and time of the main thread's yields are recorded: a render task graph's "wait for everything to finish" is often pure polling + yield; measure how much of a frame it takes
@@ -1410,7 +1492,7 @@ static int svc_thread_impl(int num, uint64_t *regs) {
             uint64_t a = w->waddr; uint32_t v = lock_acquire_for(w, a, w->wtag);
             if (v && !bad) { bad = v; bad_thread = w->handle; bad_addr = a; }
         }
-        int left = 0; for (thr_t *w = g_wait; w; w = w->next) if (w->wkind == 2 && w->wkey == key) { left = 1; break; }
+        int left = 0; for (thr_t *w = *wait_head(2, key); w; w = w->wb_next) if (w->wkind == 2 && w->wkey == key) { left = 1; break; }
         if (!left) st32(key, 0);
         pthread_mutex_unlock(&G);
         if (bad) lock_owner_red("SignalProcessWideKey", bad_addr, bad, bad & ~WAITERS_BIT, "waiter", bad_thread, "signalled from", regs[30], "InvalidState to the waiter");
@@ -1433,7 +1515,7 @@ static int svc_thread_impl(int num, uint64_t *regs) {
     case 0x35: {  // SignalToAddress(x0 address, w1 type, w2 value, w3 count): 0 wake, 1 increment if equal and wake, 2 if equal modify the value by waiter count and wake
         uint64_t addr = regs[0]; int type = (int)regs[1]; int32_t val = (int32_t)regs[2]; int cnt = (int)regs[3];
         pthread_mutex_lock(&G);
-        int nw = 0; for (thr_t *w = g_wait; w; w = w->next) if (w->wkind == 3 && w->waddr == addr) nw++;
+        int nw = 0; for (thr_t *w = *wait_head(3, addr); w; w = w->wb_next) if (w->wkind == 3 && w->waddr == addr) nw++;
         int64_t r = 0;
         if (type != 0) {
             int32_t nv = val + 1;

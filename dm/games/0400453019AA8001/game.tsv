@@ -1,0 +1,69 @@
+# Xenoblade Chronicles X: Definitive Edition - Nintendo Switch 2 Edition 2.0.0 (SDK 20.5.14 Ounce, Monolith's engine, Havok, Wwise). Plays on Android: see README.md
+# Started from the survey's provisional keys (dm/games/profile_guess.py) and Xenoblade Chronicles 3's profile (010074F013262000: the same engine and archive format)
+
+# ---- Identity ----
+title_id	0400453019AA8001
+program_id	0400453019AA8001
+
+# ---- App ----
+name	Xenoblade Chronicles X: Definitive Edition - Nintendo Switch 2 Edition
+ipa	XenobladeChroniclesX.ipa
+app_category	public.app-category.role-playing-games
+pad_layout	full
+
+# ---- Versions ----
+build	v0	2.0.0	main=cecd404955035a51747c746cfa652e10	sdk=dfb937c3d3e764f8393c5ce38dd276bf
+package	v0
+shader_versions	v0
+
+# ---- Files ----
+# not loaded, main takes nothing from it the host does not supply: subsdk0 (NintendoSDK_movie)
+modules	main sdk
+romfs_marker	sts.ard
+zip_store	.ard:.arh:.pck:.webm:.metallib
+
+# ---- Memory ----
+# The NPDM declares 96 MB of system resource (virtual address memory) and main never sets a heap: nninitStartup reserves one 60 GB address region (main+0xae54c0) and
+# carves its arenas out of it (the first takes 8 GB + 128 KB of address space, main+0xae37a0), as Xenoblade Chronicles 3 does. Android's 39-bit address space has room
+# for the Switch's own 64 GB alias region, so the game's layout runs unchanged (no allocator cuts as XC3's iOS layout needs): a 64.6 GB block, reserved not committed
+mem_reserve	0x1028000000
+mem_alias	0x1000000000
+mem_stack	0x10000000
+# the sdk is built for the Switch 2 (spec: Ounce): its 9 GB pool
+app_pool	0x240000000
+# the NPDM declares 96 MB of system resource
+sys_resource	0x6000000
+
+# ---- Graphics ----
+# Android: the game starts in handheld mode (a phone is a handheld; docked it renders for a 3840x2160 window, 3072x1728 on the title screen). DM_OPMODE=1 gives docked
+op_mode	handheld
+# Android, resolution: the game reads its frame sizes from six rows of {width, height} at main+0x189fd68 (3840x2160, 3072x1728, 2560x1440, 1920x1080, 1536x864, 1280x720).
+# Handheld it composes, crops and presents the fourth, 1920x1080 (docked the title crops 3072x1728 of its 3840x2160 window). Game resolution writes a smaller size there at
+# load (loader.c row_apply), up to the docked 3840x2160 (the fourth column: its targets hold it). The 3D scene renders at half the frame on each axis (window_scene: the
+# launcher names the choices by the scene, 540p to 1080p): 3840x2160 and 3200x1800 run the first area at 60 fps on an Adreno 830 with the HUD right
+window_row	cecd404955035a51747c746cfa652e10	0x189fd80	1920x1080	3840x2160
+window_scene	2
+# Android, frame rate cap: the frame interval in vsyncs (the int32 at [main+0x1e37da8]) and the 60 fps mode byte (+0x301 of the object at [main+0x1ec9018]; 32 readers pick
+# 0.5 or 1.0, 60.0 or 30.0, by it), which the game sets through two setters, 1 and on in play, 2 and off where it runs at 30 (menus, events). A cap of 30, or a frame limit
+# below 60, holds the game's own 30 fps form (hle_fpslock.c vmode_tick); 60 and none give back the pair the game asked for last, which the gates on the setters' stores report
+# (patches.py OBS rows). Other rates are not offered: the game steps by frames, and each of the 32 readers would have to read a scale. The pair's meaning follows
+# github.com/jmars125/xcx-recomp's notes on the Switch game's 2.0.0 main (recomp/patches-upd.txt)
+fps_vmode	cecd404955035a51747c746cfa652e10	0x1e37da8	0x0	0x1ec9018	0x301
+# The window acquire waits for its slot itself (acquire_wait acquire; hle_nvn.c acq_blocking), and its sync stands for the image's own present, as the host had it before #642.
+# The game waits on its acquire syncs only on the GPU (nvnQueueWaitSync). With the deferred wait (#642) its thread was paced one acquire later and ran a frame further
+# ahead: without the next present's fence (nxnative PR #3372) it wrote a frame's data while the GPU still read it (single black or bright flat frames while the camera pans:
+# 11 and 13 in two runs of 145 s of pans), and with that fence its replay recording and GPU work stopped overlapping across frames (57.8 fps with the GPU clock held at 832 MHz, about 53 at the
+# default governor). Blocking, as in the 11-16 build of the first bring-up: 60.0 fps at the default governor and no such frame (docs/reference/frame-rate.md)
+acquire_wait	acquire
+# The game's own rate in play is 60 (fps_own): with no fps_target here, Default, the game's own and the cap of 60 all give the game the pair it asked for, so the launcher
+# offers them as one choice, Default, 60 fps
+fps_own	60
+
+# ---- Recommended settings (the launcher, Recommend.java; dm/games/README.md recommend) ----
+# Phone's own driver Qualcomm's (driverID 8): an installed Turnip (driverID 18). On 512.800.72 (Adreno 830) the title scene's foreground is black; Turnip Gen8 V39
+# draws it, at 60 fps in the first area as Qualcomm's does (README.md, Rendering: open, not investigated)
+recommend	driver.id=8	driver=18
+
+# ---- Shader split ----
+shader_groups	/movie/=movie /sound/=sound
+shader_note	Xenoblade Chronicles X: Definitive Edition shaders

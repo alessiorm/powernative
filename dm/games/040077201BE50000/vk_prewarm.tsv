@@ -1,0 +1,3864 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Asterwake contributors (Link-248), adapted 2026-12-20 for Banana Native.
+# Filtered by shader stage, removed duplicates and unsupported records, factored out Vulkan state.
+# https://github.com/Link-248/asterwake/blob/b780cc944a6e59098524bf6292903933411bca85/dm/games/040077201BE50000/prewarm/v458752-9ede03836568bcd34434dfc29bc61e04.keys
+# Original SHA-256 e87aad5135ec2109c3704ab7dac5b2b66bf70f4d5c6ec8ec1e934da57db8eb09
+# 3805 records. Draw columns: state, vertex, pixel, optional geometry. Compute column: shader.
+recipe	1
+build	v458752	main=9ede03836568bcd34434dfc29bc61e04	subsdk0=11a5672eeabf787e8e510902825606d4	sdk=89ea3537110354e8427004a0266744c8
+compute	27dc510badb60dfb
+compute	ca465c0dec6e1153
+compute	6735f3e5928792b5
+compute	6eb4a59cfe57e6d4
+state	1	cfmt0=37	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.mask=15
+draw	1	869bc4a80054879b	3e5d688eeb9b8a5e
+draw	1	c6e2ca5060ec0e1a	f2186b6fedd324ab
+state	2	cfmt0=64	ncolor=1	samples=1	topo=3	att0.mask=15
+draw	2	d0289876fe13759c	bf140db902898605
+compute	8e1f2bfeed153d12
+state	3	cfmt0=37	ncolor=1	samples=1	topo=3	att0.mask=15
+draw	3	4f207479dc3904fc	ff64148fdeeb7295
+state	4	cfmt0=43	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=7	att0.dsta=7	att0.mask=15
+draw	4	a1364ff608f17c96	1e0f2e9d2848482a
+draw	4	a1364ff608f17c96	1cf69492285275f7
+draw	4	a1364ff608f17c96	e4802e26ec847bae
+draw	4	a1364ff608f17c96	9f45d92d8462663e
+state	5	cfmt0=43	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=1	att0.dst=6	att0.dsta=6	att0.mask=15
+draw	5	bbe0ef745adae559	7e44897441b54240
+draw	4	b299dd3754427856	8ebfaa3e1218e279
+compute	5e6f2d851b49bc8d
+compute	e2e78554ef53fa55
+compute	cd8d33894e50ac08
+compute	70342e7493bf6d97
+compute	4bb4f5065bccfa6c
+compute	f50a176a2ea5e4ed
+compute	46144e2815b2dd1d
+compute	a8fde1258fa3ffe8
+compute	7fcd7e54f0ad43bb
+state	6	cfmt0=43	dfmt=129	sfmt=129	ncolor=1	samples=1	att0.en=1	att0.src=6	att0.dst=7	att0.dsta=7	att0.mask=15
+draw	6	9f46473eda6b09df	ac4e3f342380a257	8b57df6faa75df01
+draw	6	9f46473eda6b09df	59e56b12fb0cc62c	6d0ad08e904067f4
+state	7	cfmt0=43	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=1	att0.dsta=1	att0.mask=15
+draw	7	6e4b5d881048caf1	87f31c58b7abad97
+draw	7	6e4b5d881048caf1	03bd2da0cecd6a50
+compute	f406f374a395c951
+compute	36b9bf85fef7f427
+draw	4	937ed78f388e8941	e7ef096430647c8d
+compute	0cadc08613e7657d
+draw	4	0264d363169e8c49	ea10076a7312cf99
+state	8	cfmt0=43	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=1	att0.dsta=1	att0.mask=15
+draw	8	a1364ff608f17c96	1e0f2e9d2848482a
+compute	964db92a1c01c0b9
+compute	ad0f1bccb8bd794e
+compute	fe1ba10c20670b52
+compute	3edb164912bf09a8
+compute	1dcd3cbb96847e1d
+compute	6da361df0e0b8abe
+compute	bb77c1b621089fdf
+compute	8c44737d942b955b
+compute	e424ac81ef62dee2
+compute	85ce727e19b085a6
+compute	247c5e8f56b4c398
+compute	555ffcc5d4ac91f9
+compute	f59db619b5c0be33
+draw	4	a1364ff608f17c96	f27f53780983c70e
+state	9	cfmt0=37	ncolor=1	samples=1	topo=3	att0.en=1	att0.srca=1	att0.dsta=1	att0.mask=15
+draw	9	6b7ca2eafde36ca6	0fff4c4d26467a4b
+state	10	cfmt0=43	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=4	att0.dsta=1	att0.mask=15
+draw	10	58bcb39edc4adae0	835c98eb5fbf34df
+draw	8	58bcb39edc4adae0	b4f52bd6a1b86353
+draw	8	a1364ff608f17c96	0350888846b660d6
+draw	9	69d7b25a3694cae6	d2defc756f5701a3
+draw	4	a1364ff608f17c96	0350888846b660d6
+draw	5	a1364ff608f17c96	10fa819f28e5c202
+state	11	cfmt0=37	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=7	att0.dsta=7	att0.mask=15
+draw	11	a1364ff608f17c96	1e0f2e9d2848482a
+state	12	cfmt0=37	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=1	att0.dst=6	att0.dsta=6	att0.mask=15
+draw	12	a1364ff608f17c96	10fa819f28e5c202
+draw	11	0264d363169e8c49	ea10076a7312cf99
+draw	9	69d7b25a3694cae6	e951fe617c06faca
+draw	11	a1364ff608f17c96	0350888846b660d6
+draw	12	0264d363169e8c49	1b6125d44c02c621
+draw	11	a1364ff608f17c96	f27f53780983c70e
+draw	11	a1364ff608f17c96	92cffbe0d9f4e227
+draw	11	b299dd3754427856	f4ceda394998d67f
+draw	9	7a2e776e086b6b42	bdb2fb7d8d99087f
+draw	12	b299dd3754427856	8b27138be669b0a9
+compute	dda792c2eeafbcc0
+compute	d8d294963dce6750
+compute	eebdcc53e1ff1bc3
+state	13	dfmt=129	sfmt=129	samples=1	topo=3
+draw	13	4f207479dc3904fc	4b5641fc4612b9fc
+state	14	cfmt0=122	ncolor=1	samples=1	topo=3	att0.mask=15
+draw	14	4f207479dc3904fc	64d5dc63362e97fd
+draw	5	a1364ff608f17c96	9a395cb128fb04c8
+draw	3	4f207479dc3904fc	45093e546e33dbda
+draw	11	a1364ff608f17c96	9f45d92d8462663e
+state	15	cfmt0=122	ncolor=1	samples=1	topo=3	att0.mask=7
+draw	15	4f207479dc3904fc	e6a7d276e3e3580d
+draw	15	4f207479dc3904fc	f807ca3a0f77fdf2
+draw	15	4f207479dc3904fc	d0f29882cd014b14
+draw	15	4f207479dc3904fc	5fdf2d0c3bc61ba5
+compute	e975abab764e9ac3
+draw	14	4f207479dc3904fc	2ba79a56ab6104ea
+compute	dc18d866b6690050
+state	16	dfmt=124	samples=1	topo=3
+draw	16	28d838ace71ac164	ba3f9857e01193ba
+draw	16	ce719f85e1cba94d	ba3f9857e01193ba
+draw	16	812f81e1a885aa4e	ba3f9857e01193ba
+draw	16	5f8df41514067af0	ba3f9857e01193ba
+draw	16	c34cc40190579252	ba3f9857e01193ba
+draw	16	4b74eded35e27ef0	ba3f9857e01193ba
+draw	16	889c6e23396e2269	ba3f9857e01193ba
+draw	16	0051da6df46799fa	ba3f9857e01193ba
+draw	16	2010f5c97cf6b1ee	ba3f9857e01193ba
+draw	16	839cd15c28a5fc65	ba3f9857e01193ba
+draw	16	609252e57797df3d	ba3f9857e01193ba
+draw	16	5df7c1bb9cdf970e	ba3f9857e01193ba
+draw	16	d06994bdcdea6187	ba3f9857e01193ba
+draw	16	3f05b6878ee1f13c	0db3676c6d43cfcd
+draw	16	e84ba77a56a0e52b	858621b3634badd2
+state	17	cfmt0=83	ncolor=1	samples=1	topo=3	att0.mask=15
+draw	17	a43425b8c8beb131	e6d838f73132942e
+draw	17	4f207479dc3904fc	5100db3998f53773
+state	18	cfmt0=16	ncolor=1	samples=1	topo=3	att0.mask=3
+draw	18	4f207479dc3904fc	68307d2eb656799f
+draw	13	5ecdbb97c17a0a89	9a0e34aa78237271
+draw	13	24cf2093fe361b61	ba3f9857e01193ba
+draw	13	34e8c027e7bf3c3b	ba3f9857e01193ba
+draw	13	dbf8985c6a5fd36d	ba3f9857e01193ba
+state	19	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.mask=15
+draw	19	0b76c3b6694ee943	8c91a6a1de41d6cd
+draw	19	179c60aa677c46dd	9efe7826796efc50
+draw	19	9651aac9178df422	01dfb698790eb454
+draw	19	6efbc7adb0ef607e	916d12dee521a8ad
+draw	19	791eeb1ae060b4f3	048d1ac56900ae32
+state	20	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=1	att0.dst=7	att0.dsta=7	att0.mask=15
+draw	20	99ebee9c28fd3d9b	73798bd92a2ccafa
+state	21	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.en=1	att0.dst=2	att0.mask=15
+draw	21	aa48d72d3d95c879	cbf672837acc9fd3
+draw	19	bd56c319c87623ff	1f6941eeb2e30163
+draw	19	a3ac06eebe151dcc	b91763034d4c712a
+draw	19	afb6ea6c8a7790fe	fd06a9d70606e0fd
+draw	19	27ae0fa1d65973f3	ce019bc4dacbad4a
+draw	19	fae9fb15c4ae459c	5fc9814cf67b2ac5
+draw	19	1d3a3b81b166ffa2	9ee5a23fb05aa4e9
+draw	20	9febedc0d6a7994d	aee3da16bd0b2249
+draw	21	cf4415ccdf372522	3f256b154b984c00
+draw	20	aa765319d0f3ac57	64adfd795003969d
+draw	20	1d552d1e42f42891	0ed05a68f1a2213c
+draw	20	5668783b13cd1cf7	12f4ea1ff72b5422
+draw	20	c3d8d86238d79e99	cd7c52b42a3cf209
+draw	20	e7eac74cf874e37f	1d63e17cb5d956d0
+state	22	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=1	att0.dsta=1	att0.mask=15
+draw	22	25776cc34fd58375	7c5b3d859f091360
+draw	22	25776cc34fd58375	06a250b66981db46
+draw	19	179c60aa677c46dd	3a5a9f2ab359d28c
+draw	9	69d7b25a3694cae6	6a3f3464e35ef0ad
+draw	9	69d7b25a3694cae6	b890de4e393b0ba0
+draw	22	89f602dfb33eaec1	68ad5bdfabf645dd
+state	23	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=7	att0.dsta=7	att0.mask=15
+draw	23	093b19a2999fdd6e	9eef13d5ba28014a
+draw	9	69d7b25a3694cae6	bbc3a47fb0ae47a7
+draw	11	a1364ff608f17c96	1cd803eea61da37d
+draw	19	bd56c319c87623ff	83be3c3da53308ca
+draw	19	6efbc7adb0ef607e	281548d97b91badc
+draw	20	9febedc0d6a7994d	59577defbb6c57da
+draw	13	cc156e3810776a6e	aaf1d7437aa91b33
+draw	19	3ffdef1ca533d1b9	f902a60baa9e741b
+state	24	cfmt0=97	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.mask=15
+draw	24	e893030e2e084118	2604f2bd33e3284d
+draw	14	4f207479dc3904fc	26ea406747830672
+compute	a1c6b70f2d6eff06
+compute	4441c7789bf0838d
+compute	2f56b6e546d39f63
+compute	a11256f28cc66130
+compute	2e6ce8d6452e7767
+compute	d3a36d15ed59786e
+compute	d0ca37f601f5a807
+compute	c89fbf3bd59fb770
+compute	09cbacab81ac8a86
+compute	8ee2e55fafe7a433
+compute	f009c6176b9829fb
+compute	11f0083370fdafe7
+draw	5	b299dd3754427856	1bcfaf8276b38032
+draw	4	b299dd3754427856	f4ceda394998d67f
+state	25	cfmt0=37	ncolor=1	samples=1	topo=3	att0.en=1	att0.srca=1	att0.dsta=1	att0.opa=2	att0.mask=15
+draw	25	7a2e776e086b6b42	bdb2fb7d8d99087f
+draw	4	b299dd3754427856	e56f67197a053aac
+draw	9	7a2e776e086b6b42	254b70acbbcd41cf
+draw	8	b299dd3754427856	8db710ceff15f028
+draw	4	a1364ff608f17c96	4a7be7ffc4d45326
+draw	4	a1364ff608f17c96	1cd803eea61da37d
+state	26	cfmt0=43	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=7	att0.dsta=7	att0.mask=15
+draw	26	a4b4733331aca15a	85cea4aeecf0cf88
+draw	26	618eb21389f7b781	847c13c3fee44e12
+draw	26	8a7818f8bb1b32b9	405914fe150e0183
+draw	26	56387e501b5d9701	847c13c3fee44e12
+draw	2	d0289876fe13759c	1c9cc5a9c85f9d1a
+compute	f6ec20b8ead750df
+compute	350f342ff52a08ae
+compute	c0589a30382aefd4
+compute	1a6a3d780635db98
+compute	4d6c041a9787d20b
+compute	703d0e681c4f2592
+state	27	cfmt0=83	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.mask=15
+draw	27	4f207479dc3904fc	adf01671bb1788ab
+compute	67ca58e9e0a1ff3a
+compute	3a25bc01b26ca58e
+state	28	cfmt0=76	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.mask=15
+draw	28	4f207479dc3904fc	c2c8b2ec91841031
+compute	7f0db726d0bce2fd
+draw	13	d4bc5e062c9745ec	ba3f9857e01193ba
+compute	3f92a8c52faa3496
+state	29	cfmt0=83	ncolor=1	samples=1	topo=3	att0.mask=3
+draw	29	4f207479dc3904fc	8a10031ac88be240
+draw	13	ec243d132cdfe8ca	ba3f9857e01193ba
+draw	19	8236a24c63d992ed	a1211a0a6fef41df
+draw	23	dfb3f800b6950375	45d8f9f92f82e5f7
+draw	23	c0a3650780b0ed2e	eef1f287bdd03fcc
+draw	23	c0a3650780b0ed2e	2876c798625e2b77
+draw	4	b299dd3754427856	f2f836e6c6125b06
+draw	4	b299dd3754427856	cb6e2f8607d2d10f
+draw	4	a1364ff608f17c96	38ece963ed3192dc
+draw	9	7a2e776e086b6b42	d560e9c6a6223897
+draw	9	7a2e776e086b6b42	7916c0b9fcfca4eb
+draw	25	7a2e776e086b6b42	d560e9c6a6223897
+draw	4	b299dd3754427856	8db710ceff15f028
+draw	10	a1364ff608f17c96	d51a8e8686145315
+compute	67e0e2bd01ec2240
+compute	277399fdf0d0057d
+compute	370b8c3877d049de
+compute	70714f369df51e57
+compute	c3c9037e7a460f8c
+compute	8a3dfa18f70a31fa
+compute	65e5a4978ed24d3d
+compute	515d4d903924fff9
+compute	3ab4cfafc9317bf2
+compute	5ba6a19ca1cfb338
+compute	c8c2f451eb8986d9
+draw	16	369fa372243f1c43	00d21875897734bd
+draw	16	74ade74c1ad6050e	2929c1530d1b56e0
+compute	9dbb1e2c99f9ba73
+draw	13	e1c8a01419a299e4	e29d48497a88b284
+draw	13	ccc9b6e54f2cfe5e	29ea4db71e0155c2
+draw	19	c564233f7917accc	07820d249a5bb1aa
+draw	19	79fa7f9acea6b99b	8bc77a2c0450a78b
+draw	19	d5b02285d8b0403a	d13398a7a1c8a975
+draw	22	19ed1b0ad3d3bb46	fcc78fb3953b2db0
+draw	23	91e542712ffd6ca1	fcc78fb3953b2db0
+draw	23	acb67f72e5fa1f7c	d56cb12a54d1b489
+draw	22	c748b566e013d363	b0e9e4bb32d5485c
+draw	20	3a8f2689e6eb5bac	a6a3214955306e2b
+draw	4	b299dd3754427856	b436c256742d3a96
+compute	fa91a68c9e0d7d58
+compute	48610b78e7ef0eb8
+compute	a5f99c21e7be1487
+compute	8e737d54d009e88e
+compute	8c4891e3115e3947
+compute	4bdd3fb34c819bd4
+compute	91bf26fa543aa0b3
+compute	ae52f007665b11dd
+compute	d4c3dd323c8c7c02
+compute	4d7db86a8b54e2db
+compute	5d69e43b9f9cb7bd
+compute	3f3c71811b8793af
+compute	9e2fef6330693f81
+compute	7ae7533cab9b2c4a
+compute	fea6a58bfb377793
+draw	17	73a235621630a927	5f75d49b23451387
+draw	17	ae14972c4a82754e	a180bbcaf5bc0f10
+draw	23	9e98d48c1bf746d8	967626cd5a52968b
+draw	22	f0722e2c8d54c19a	748c561456a78db3
+state	30	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	att0.en=1	att0.src=6	att0.dst=7	att0.dsta=7	att0.mask=15
+draw	30	9f46473eda6b09df	b1d6eb98dd442190	1a24f121a086470f
+draw	23	1d34c0848b9db376	7a00093675b3ab15
+draw	23	e9cb2e5515f3f5ce	54d048ebf3e55637
+draw	23	72eb96158a991c85	e5630a50ee4ed4a2
+draw	23	286e907391955895	a13d9a99fc1a5a29
+compute	1927ff971edb3600
+compute	7df91fe22e6fa14f
+compute	3768ebb5d0b9f9ba
+compute	f454256551df3765
+compute	2f780ad7d19aabf0
+compute	749d0c60feeb04db
+compute	c628338a105a093c
+compute	72dac4816a35f0a6
+compute	a7da35c8393a3cfd
+compute	6bb9da7653ae75a6
+compute	f3ba22c9fd41f24d
+compute	a7ba8da24a18e472
+compute	78b76aab69af7208
+compute	23aa45f46413394e
+draw	30	9f46473eda6b09df	0e14cffe206b0cb7	58359c6587ac3a6b
+draw	23	32b1cc082735cfbd	c01d35210e84dedf
+draw	23	32b1cc082735cfbd	fcc78fb3953b2db0
+draw	23	d981f2cef762cb39	af2ce09bde803e67
+draw	23	3464bd9fdf8c2385	08b85f1855a010b8
+draw	23	91e542712ffd6ca1	6ea4084fcb51ac87
+draw	23	7e737a4b2826497d	3b7d7d1997fe1b05
+compute	441272efe6d69272
+compute	08919bcbe26f85ae
+compute	a58f3445223804ba
+compute	63033497f6e4ca62
+draw	10	0264d363169e8c49	80788d8aaf2a3362
+draw	10	a1364ff608f17c96	ef1851be17807cca
+draw	16	96f132a737af3d4a	9ec8c53ebf96e6f1
+draw	13	a1d1e5cfca978a35	ba3f9857e01193ba
+draw	19	eacbb9a3450224bc	a45a1f8c19dcfd12
+draw	23	313e6d453de3de3d	3d0cb51d30effe2a
+draw	20	8227bb9c12d6800a	4fda358234b7c899
+draw	20	142b1271e2c97a04	b3c93a9486cb8ac1
+draw	10	a1364ff608f17c96	de1e4dd9af75a779
+draw	4	bbe0ef745adae559	966cad714f1bcf7e
+compute	4a525a56b0a70f2a
+compute	eef5157464754b95
+compute	544277095580121c
+compute	7566557003a8d35f
+compute	32e5d531dc1e745f
+compute	05c66150b085e81b
+compute	e0d38fe4e1a2e06d
+compute	4bf5eb6e499dcc49
+compute	d94fcbdc3e1f64dc
+compute	3777642d2126f91a
+compute	3e462c77a1d5a868
+draw	16	c1340fecb39c5c42	e19cf067140f4a56
+draw	17	ed5962d0d4dd819e	06c9ac31d77b47fb
+compute	d61060a9bc3489df
+compute	b82e021409c4b0a2
+compute	99719d7d09813026
+compute	c8cc4e4e1d8aef07
+compute	06bccebf7d4e9c8f
+compute	3f922ca99d3dffd1
+compute	f81db69093859f31
+compute	f5d2007e763871d2
+draw	13	09cdf63aa996ea63	b61481c6f526c451
+draw	19	9f80988e8d146621	4afcbb07881dfceb
+draw	23	306bcef4088339ca	08b85f1855a010b8
+draw	23	f123150a3eeeefc8	86c43c92b658c45e
+draw	23	3534f872f5a5160b	98c4301beaf6bdcd
+draw	23	3033b632ff48fc9b	e4ecc5df50d99649
+draw	23	dec4cb2639e75fe0	35f3cbcd641fb750
+compute	a1eb52e67d2d52f9
+compute	0b4bd8217f7e9323
+draw	16	19244b6f63ee025b	12ed0c02e62588c0
+draw	16	74ade74c1ad6050e	fb8c88e9345c21e8
+draw	17	75f4c72be01c0b07	0374875a63e64db3
+draw	17	ae14972c4a82754e	93e24ab559fdab4e
+draw	16	c1b529240454f8a0	6e40a9b2f8fc7b1b
+draw	13	44816af94efc055e	e94a409fec427b70
+draw	13	ccc9b6e54f2cfe5e	b2dce7b73a0f0bca
+draw	13	8b155fe0237742cb	6694acf17882e9b0
+draw	19	516f5ee9e8bbf1b3	47f8357316f16ae5
+draw	19	c564233f7917accc	4d761b1bdda17a0b
+draw	19	c564233f7917accc	1fdd3e38f52fc06b
+draw	19	990e57086b4de81b	03eb1b88a920a6f7
+draw	19	34ada38c27e6f142	be03e0df5ec27d18
+draw	19	f0a1bee4ac0a4781	442e79d9b3666f31
+draw	22	40450673542a8988	3b7d7d1997fe1b05
+draw	23	acb67f72e5fa1f7c	af2c9bee3b61c810
+draw	22	8aaa6db5058e5924	3b7d7d1997fe1b05
+draw	23	813af6cbedea23c9	35f3cbcd641fb750
+draw	17	88059eef710c14de	a8650709c541bc1f
+draw	10	b299dd3754427856	bbd5e6ee8b972cfa
+draw	8	b299dd3754427856	f2f836e6c6125b06
+draw	8	b299dd3754427856	cb6e2f8607d2d10f
+draw	8	b299dd3754427856	8ebfaa3e1218e279
+compute	740f6a3b28101533
+compute	bae25cb52053a097
+compute	d48ce82c0834aafd
+compute	f919361cf6e26970
+compute	d1b43055c7e2cd14
+compute	be68f377692fdf5c
+compute	6e7cfbfaae67351a
+draw	23	7e4dcd8ea1b8b243	86c43c92b658c45e
+draw	23	e741679050b970de	e4ecc5df50d99649
+draw	23	3534f872f5a5160b	372cd8e14ba324d8
+draw	23	d6ec97218d3c2523	451082c3ace5dbb0
+compute	f2e64a9c477fd76d
+compute	cac6e1b4d9a42d16
+compute	2028756c8224d2b8
+compute	41d779beef159c81
+compute	ed05ef85d28b3632
+compute	cd41c7f4533a9899
+compute	115e7aa077d0b26a
+compute	c0cf8c716f49c0d8
+compute	664b2ba61a828ce3
+compute	0585ffa982a8f43d
+compute	dfa3833133d3b750
+compute	5dc14f33800ec235
+compute	aec7b1f0515e5525
+compute	5e191f62de54be4e
+draw	18	4f207479dc3904fc	02d8783e2eb7c6a5
+draw	11	a1364ff608f17c96	974f49f353140cac
+state	31	cfmt0=43	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=5	att0.dst=1	att0.dsta=1	att0.mask=15
+draw	31	a1364ff608f17c96	ef1851be17807cca
+compute	edf5bbce40da77c9
+compute	4c6c6621ff6baf62
+compute	73748d69a77be615
+compute	9f8521f8c51675fe
+compute	54a331a9079c51a4
+compute	678525fb892ef322
+compute	f9b58ab747a832b5
+compute	b05db5e0d820ae31
+compute	d2f0084811a25565
+compute	8f734824f4cf0b7b
+compute	1e2a3280d400fe55
+compute	e8a59230605742cf
+compute	3f958e7e45eb0770
+compute	17c6cb64034ecd4d
+compute	5c56804194ea0ef6
+compute	1a0a4c568b633a33
+compute	3d94a91caa54c8d9
+compute	667df593678dc959
+compute	04a39ad020143a20
+compute	9f08b9167c5e38fc
+compute	ede63d96309d57de
+compute	9f324c0da6a51c04
+compute	d3e8d1d7d5349c6f
+compute	5e8bce95d8b1953d
+compute	96bf8b2f3214d9c2
+compute	e5458b63464987eb
+compute	a958daa5e8fb735c
+compute	bb0f7054e3a4bea2
+compute	bdc17976cd8b8e3e
+compute	176e725cd3c814c5
+compute	5b94627957d67ee1
+compute	d59522c388b0aabf
+compute	96493d3ef3c8470a
+compute	f4b39837f2b9e1a3
+compute	0ee0849b1127a404
+compute	24d8f39b7343f9e2
+compute	c5546c973ab1a551
+compute	6e9aca072af13f9d
+compute	3044a69341c7a389
+compute	0db5265ac1b2deea
+compute	0ac67ce0debf0063
+compute	a78fa1cfc85c6c3f
+compute	c7340679f9ac5dcb
+compute	fd03a088670bbc33
+compute	3b3ac3e6566528d4
+compute	c00309d2259b5491
+compute	e56f84d2b1d17442
+compute	94b3931156194a3d
+compute	2a30894b23b6d788
+compute	6fe75ba116bea313
+compute	abe3ef33a26396d8
+compute	4a0d75ba83025e6a
+compute	9f79c69c3c0ab471
+compute	68f3eb07b63bde45
+compute	871497eec3c38890
+compute	345b0f60450fffd6
+compute	b3d7cc7a0d6f45f7
+compute	75966bb6c85f8900
+compute	127006cf1f975d78
+compute	16f50bc672001987
+compute	fb442175d54563cf
+compute	dd7093b077f5fb08
+compute	f6cc6ffb3243df21
+compute	8913c89374a7d34d
+compute	5baf2716400395ea
+compute	44a3febd25fa1e9b
+compute	51ea7d8c9b085a07
+compute	723cd7013b0d06c3
+compute	f5ac5286325d8210
+compute	9137f824c31142a9
+compute	d1acab58dcf9e824
+compute	988917265871eaa5
+compute	ba8cf3ed803bb20d
+compute	eeb0e2ca428e5ed3
+compute	a60de579945a8b21
+compute	33eeffe19ebce994
+compute	1368d360034623fe
+compute	6bef4210114bbaf9
+compute	cf6c7a8ed378bed1
+compute	3d16d8fe475b4c7c
+compute	383f5059aee0b0e1
+compute	e4f5e6620d9ac62c
+compute	c169c00e339a98c0
+compute	d0da6c8adfb0ee3e
+compute	5e6877320376b61a
+compute	2f4e3cfdb47d7215
+compute	653e6c7d5858bd2f
+compute	e4550c1570758d6d
+compute	fa62b6119d23ea32
+compute	ef44d0dc522a40d4
+compute	c7c2802f1ba61a38
+compute	297029760a3d1608
+compute	482e6f18bc3d265f
+compute	2801bca19271935e
+compute	b1314775ebd0baa4
+compute	98866fa8d30fc9db
+compute	ed0b1c703d1e7b71
+compute	bd2d5f6ca66be717
+compute	7d365b9e255010c6
+compute	3523fe53443feab9
+draw	9	7a2e776e086b6b42	1b54a019df55b17f
+draw	4	b299dd3754427856	59b672ac39aadd47
+draw	10	b299dd3754427856	9ffb6b29aebdf268
+draw	4	b299dd3754427856	67c4808fbff8e112
+draw	4	bbe0ef745adae559	67f8e37de3114850
+draw	8	b299dd3754427856	90a63d4bf2db0784
+compute	b0b98d2a3c8c15df
+compute	0030b5f0f4905620
+compute	6eb259aba6310198
+compute	dae5699a7ab556a0
+draw	23	39b4c67c59ea491a	7d397b8cb4e33446
+draw	23	0744f8edc9b9e09d	cb561b8634189f4a
+draw	23	f1d76b0edc416d53	faaa7d30975ff06b
+draw	19	4f3cb64cf7a115a9	a020b50976e82daf
+draw	19	06b2310072c5cb27	e08fa657cb6d0b4c
+draw	22	feb641ee47dcd097	faa470cd07dddf74
+draw	23	c5d56618eab8ae1b	ef88d4a4a0871aea
+draw	23	762b5f864c85f5e4	be4bf6aba529ae02
+compute	f9ecbb288e500aeb
+compute	2c8069b31e8cf1b6
+compute	fbf30801c6942cb8
+compute	7962b7c3f13dc95c
+compute	1da299843d118cdb
+compute	b152779b1551205a
+compute	605ec08b01758254
+compute	f98ab35f25cba4f9
+compute	3af2dc9a7b086c68
+compute	bd823fc58f918c6c
+compute	20cef2795b26aea6
+compute	e1a5d0e49f1e36f3
+compute	3ee580856e9d0528
+compute	31d9ac0410b2c2d0
+compute	cf86ed2975a98fd2
+compute	e83215fa25e26428
+compute	1e6ce5744d733510
+compute	6840d5fef24a2a0d
+compute	f43966c033d3a348
+compute	259807a33a136a4b
+compute	c1b2e40bbe9600c8
+compute	007094fb81e1c186
+compute	aab0876929c41955
+compute	7c032560f2269d03
+compute	d61b09ccd081e65b
+compute	c31d889fccbd7759
+compute	bd669a1273153bb5
+compute	d31c1bcbccd43cd7
+compute	5a3fdc65bfb332f4
+compute	7e4f3b1e1cecd059
+compute	82314a2e122dc313
+compute	5b4119b6b070adbb
+compute	549bb76295f18136
+compute	3b9bd177da642e25
+compute	936cc92c56f43c51
+compute	112572203cf3a297
+compute	0b560d08232991ee
+compute	25ea24fbbd21cdb2
+compute	316cc4193d05b851
+compute	935f119bf9c0c339
+compute	26d2d2412f77f89b
+compute	99e7a85a69bb71a3
+compute	ebb2b88fa54eb54d
+compute	89740e12dceaeff8
+state	32	cfmt0=37	dfmt=126	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=1	att0.dst=7	att0.dsta=7	att0.mask=15
+draw	32	f9540c1d771154af	aca70203f322a8c3
+state	33	cfmt0=37	dfmt=126	ncolor=1	samples=1	topo=3	att0.mask=15
+draw	33	2c9e6638944c7e63	dfc759064e132810
+draw	13	1993af57848ea42a	ba3f9857e01193ba
+draw	13	e772210e2847822c	ba3f9857e01193ba
+draw	13	1f278f322048602a	ba3f9857e01193ba
+draw	13	2dd6381125a9e0ca	ba3f9857e01193ba
+draw	13	6e64f5db831f1f66	478e221975be287e
+draw	13	d4651dbafecfd244	ba3f9857e01193ba
+draw	13	0c72ac8b71c4bb52	1a7ad82829cff5bf
+draw	13	23aa7121f71caf19	ba3f9857e01193ba
+draw	13	0e0188c791477e1a	ba3f9857e01193ba
+draw	13	26a63ab61d73deb4	ba3f9857e01193ba
+draw	13	58d4027211c21c9b	ba3f9857e01193ba
+draw	13	85327f76167d7bd9	262327017d087239
+draw	13	518951d165d98dde	ba3f9857e01193ba
+draw	13	5e0d4ed3db482a15	03864714a45d9488
+draw	27	e893030e2e084118	2604f2bd33e3284d
+draw	13	4f207479dc3904fc	a03a99f23bf22c71
+draw	19	4f4f6471118a21fe	d4c52b6d716d8944
+draw	19	1f68546eb7428c14	a35c03d24e8a7211
+draw	19	7f5bd48cd2374af5	0b315a7d0362d789
+draw	19	5ffef3051ede98f5	8c1d40ba1e31934a
+draw	19	567d2c7f4b89f2dc	9d90e7fadbfb7bea
+draw	19	3dc0d1ea32d45808	b70581ca791b1ab1
+draw	19	70b91630500dbf24	dcd38418bffb4629
+draw	19	b793bf16d25fe75f	f6cecfa7a7b0e383
+draw	19	71d81e46c9febb63	f09e5e9c320bb5b6
+draw	19	4285a440d6573847	060359d7c1c37f41
+draw	19	534f437069fd166d	30adc5b8dbb26ed9
+draw	19	534f437069fd166d	3b69212dacc08fc1
+draw	19	5ffef3051ede98f5	f0c3e24a96802c16
+draw	19	534f437069fd166d	6c57ca21741593f9
+draw	19	534f437069fd166d	fb9d75746e35888a
+draw	19	410f4d561bb71993	42ed36688bee6028
+draw	19	a849dbe4db1ad0f5	b908691b2e0da4c4
+draw	19	91b3f08de2a51b41	cb1d3525bfe6e976
+draw	19	0b76c3b6694ee943	cad9b16e65408edb
+draw	19	21ff35f46d4df724	4328e82489d801fb
+draw	19	ba2cc364f0b7846f	defe5d261bd5d6a8
+draw	19	86d84821e25c7129	78b831cced20b48b
+draw	19	54210531ffa4ab6a	08714cab7e7b53d1
+draw	19	1f0182d97ba00c1d	248ef404e65e436d
+state	34	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=1	att0.mask=15
+draw	34	ac2dc4d7df548a6a	d006ed750fd3838c
+draw	19	5fcbf048a9950436	f70efa9db513b486
+draw	19	7eddc844b9db5360	d7410f6771c5ddeb
+draw	19	cff33a822d1847e6	c8f9e40bf8a3c58a
+draw	19	0913c06c856e9cea	b456bf3c2ce7e7e2
+draw	19	5b04e363f6487488	82780849e9d67f5d
+draw	19	708d07d5ee9ed011	abc7c6957e2d165e
+draw	19	84177436327ba32b	ffff0eff313848a5
+draw	19	0a9e9f95c9ecd0fd	9e4f77a8a6176c2c
+draw	19	e4230194959a230a	08a328e73b814d17
+draw	19	5de6eed0b7edf462	dbaaddb932635494
+draw	19	cb9ee6a6e0315b70	2d095d6f82f0fc00
+draw	19	64fb3972c91897a8	931334d226407c0a
+draw	19	a849dbe4db1ad0f5	5d8a4fac02d74cbf
+draw	19	05dfc294eb4240b6	24fa8b1d2aff7f60
+draw	19	12ca712d269776c6	b6867016fed68cf8
+draw	19	099e27f71b3b67a2	4850042ec1f2086e
+draw	19	9c588db408b541cf	446a415a51e4cd85
+draw	19	6efbc7adb0ef607e	7cea920cee96a00c
+draw	19	7c051e113c594b25	2bf5e19461ccbf90
+draw	20	542819d65d3503b3	9418f0072f1162ed
+draw	20	be455ae3977bdce1	e65fa1ea366f6bee
+draw	20	e43aa1446faa86ea	a5d5eaaa161a2a85
+draw	23	b10c81a8db294c25	b3363a2a1089b302
+draw	23	9054ab3177a08719	fc0f6089226a8a96
+draw	20	b6904b4488feb181	24ba7da132ebe2f6
+draw	23	1f702ccae2384647	9b6d148d548f624f
+draw	23	64f641a2793cd050	5a8538b15217d8a3
+draw	23	f8d5db2d0c9c6755	2bf6f7450dcec464
+draw	22	1d34c0848b9db376	1b0e47a2c91fbdaf
+draw	20	47a3d0fa844b6105	45ee0db412b5ac6c
+compute	2c825e2d685ccbde
+draw	24	4f207479dc3904fc	adf01671bb1788ab
+draw	19	bd56c319c87623ff	aa19665c8a35da22
+draw	19	0f5e3a54a0041de4	2307d6d189f17873
+draw	19	4523716efc7cdbc0	9508a6c7e8623634
+draw	15	4f207479dc3904fc	aeb9f86fb80b6f48
+draw	15	4f207479dc3904fc	ea232bad1976e3da
+state	35	cfmt0=122	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=1	att0.dsta=1	att0.mask=15
+draw	35	02488a5fb877aaf7	7d4c4d5bbaf9388d
+draw	9	88c15e014d503c21	b50830081ff0bed1
+draw	8	58bcb39edc4adae0	123db5ceba8a22f1
+draw	8	937ed78f388e8941	69d8f878e384bba6
+draw	4	937ed78f388e8941	69d8f878e384bba6
+compute	ce56ec59010500b5
+draw	23	2eb55bc98196cef9	408242a794270731
+compute	000fa049a1fd9a19
+compute	56923ab8070de6a7
+compute	23e8ad1ad08beb1a
+compute	97def9daef2a8180
+compute	7caf14c0832723cf
+compute	2f909a0a9474e945
+draw	16	6bca699640c4d70a	ba3f9857e01193ba
+draw	16	5a471a7e9bc44855	ba3f9857e01193ba
+draw	16	521f559e01e66473	244cd9f140ad7ae4
+draw	16	622975bf3bac6be2	ba3f9857e01193ba
+draw	16	63f0e1cd219dedaf	ba3f9857e01193ba
+draw	16	ad7dcea5fa60ba35	ba3f9857e01193ba
+draw	16	3d95f8192a5b993d	4e4636b19cb4a505
+draw	16	8a0bb837fa9d5df5	1a7ad82829cff5bf
+draw	16	8da027fd490190b2	478e221975be287e
+draw	16	fd7dcb700279e320	ba3f9857e01193ba
+draw	16	1ea56a7c9ea57e85	ba3f9857e01193ba
+draw	16	dae71736718085ab	ba3f9857e01193ba
+draw	16	63b9ae7462310313	ba3f9857e01193ba
+draw	16	2d6ef6e6acc78d62	ba3f9857e01193ba
+draw	16	e041405a34f3d32c	ba3f9857e01193ba
+draw	16	cff75b732f3d13a1	27efeace933804c7
+draw	16	73d74f76fdcfba52	ba3f9857e01193ba
+draw	16	f3a176f0123a0f23	1a475cb0c03c51f6
+draw	16	23913e25abf4eeb0	9395ff4bc861ac82
+draw	16	4d5058438147aca4	262327017d087239
+draw	16	d590382954564e82	ba3f9857e01193ba
+draw	16	51636ad2c4b4cef7	ba3f9857e01193ba
+compute	1ba9c86a2a8c7123
+draw	19	c564233f7917accc	e5f5f0b74f44eb83
+draw	19	982441d29b81b707	e56d497d96aa0f8a
+draw	13	6dd159981cef462b	4e4636b19cb4a505
+draw	13	0380e4943da5bc29	0ee31d87177e8122
+draw	13	5a1ae56d0023f205	9395ff4bc861ac82
+draw	13	aa023bcf8640bf0d	dbf4452669302f7a
+draw	13	153be210a09e591f	ba3f9857e01193ba
+draw	19	fe83bd3fce3c8798	9af49d5ecf7214ce
+draw	19	d5647c22177ebe12	04c7541d44152ebc
+draw	19	b57eeddb8be5e327	edc16d1977a9d5b9
+draw	19	59dcad75defe5520	3705c238c492b829
+draw	19	59dcad75defe5520	30249431b1aa6db3
+draw	19	1359f377364dda8e	63182ad17de12508
+draw	19	80b5f05cb577650f	715012952b3310c4
+draw	19	b9f19fb3ecf78fbd	9be965e2b2e1bb59
+draw	19	a11a5295d52679f5	2a7852d0ae7cae35
+draw	19	534f437069fd166d	c0ab20317675044e
+draw	17	4f207479dc3904fc	2fffd2e1e2501ea4
+draw	20	7cea5662418e009f	31ed6a2734ae465e
+draw	23	51fd7fb6c811de5e	5400c8031e636a5d
+draw	23	926f7b081aaba148	ef015fb5cc87235f
+draw	23	00eb32689ae00296	77cc771c0feea3a7
+draw	23	e82308598a78aeaf	e5418721f293072f
+draw	23	503e26d8a29f9023	6ea4084fcb51ac87
+state	36	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=7	att0.srca=1	att0.mask=15
+draw	36	505608dfc077ff83	25d9cdb2948d96a6
+compute	1d3adfec1c9982aa
+compute	7a5c2f4da44a2778
+compute	5dd790f42487d76f
+compute	0dc64dada1ea4326
+compute	414119ab971f8a59
+compute	b84e84f8168abfca
+draw	13	22b209ee77ef64d3	ba3f9857e01193ba
+draw	19	3cb17a7ba0a954aa	bbbd6c15e9773384
+draw	19	89800829a125b49e	17699621923888e1
+draw	23	8392d4bec479578f	da1ce7561e4a50bb
+draw	23	0a39b46f400ac83b	e117a02c82410c7b
+draw	13	3282c93c39f47ea4	ba3f9857e01193ba
+draw	19	52d7813cd9e6d051	99ac9b34ab4dab53
+draw	13	42b99cd94651d273	ba3f9857e01193ba
+draw	19	ef1bfe10bb7da5ef	0d9fe123fcd4a8d2
+draw	19	27ae0fa1d65973f3	3ab1118a0dd0bd20
+draw	19	a98174b49f2a9567	1763d4cef69e2671
+draw	23	2cb795727b5e8ea8	c9c3cf0651a010b1
+draw	23	175aaf3f61552e07	e93841ff3ab15004
+draw	23	a66f0fa696debccb	7b8236f48df33270
+draw	13	94778dd742cbdca3	32e2aaac49481aab
+draw	13	bbd3131d84df336a	27efeace933804c7
+draw	19	c224f3971d79edfe	f8164f9655cd6bd2
+draw	19	151670894cb4f7a7	34b70166fc6558c0
+draw	19	b6d42cf7b0f9bc10	8d039378eb651952
+draw	23	563673c4d12ac6e4	367c8de667ae62be
+draw	23	563673c4d12ac6e4	dd4973ddd3ae2589
+compute	fb85f6e0646359a9
+compute	ca0c2a63787d2485
+compute	24549f18b3253c59
+compute	6606ef19b4d40531
+compute	49740bcdb2880272
+compute	302d158d58684209
+compute	1a6e3e7c0d28d18a
+draw	20	13b5512d353d3130	4c8fb28230cdaf5a
+draw	22	502bf8395c35c316	86c43c92b658c45e
+draw	23	f49c419ffe68baac	149083d800f9f1f0
+draw	23	fc8d338f154afdaa	98c4301beaf6bdcd
+draw	19	9eb9a62a47825815	e1d96cf5bf6dda45
+draw	20	58a0fbb20643e5bb	9aaa95bb7109fd68
+draw	20	3dd7fe9c79f6e30a	9461aa9ccb3e6cad
+compute	b572da32d5bbcf11
+compute	461a28044083a70b
+compute	133c9f85df1e194b
+compute	4395a00ccae18877
+compute	11e6b292f25b4fa6
+compute	8209522be776b484
+compute	74bddb7c61e2fc3d
+compute	fa0420c1f2ff246f
+compute	b9d24a6e3517a7e9
+compute	817d61a54b65444f
+compute	65c55bdee10ae3ba
+compute	ba1e0c0b0cb3a9bc
+compute	bb246743e8e873b0
+compute	4f0b7c0033f77523
+compute	4324565293974bca
+compute	ad8038b24f8f20a2
+compute	f7e26427090d21a1
+compute	e8e37ae308cc283d
+compute	aadb4cdc39e780f5
+compute	a5f4f642c1522966
+compute	6999393027515e66
+compute	868840b0170a9cb5
+compute	9cf05631e2393c04
+compute	66ec644cd29595c3
+compute	339895a7143c3ef0
+compute	d6d555d6b73fbed7
+compute	dfc2312c7deec4e9
+compute	ae3e3341f6fd0071
+compute	89681d34a939e48a
+compute	3d0d2c4afe991702
+compute	e0a1d70bef47b31d
+compute	c877550d98dee996
+compute	13cfecac2859bc52
+compute	5b822e25c89ed994
+compute	eafe8b7ed10f9ef8
+compute	dc029be543149494
+compute	3596423298f66491
+compute	b2e1afb5bf240c2c
+compute	1898fad3c8daec48
+compute	16125c5e2303fb05
+compute	da8998d3592647cc
+compute	0be6903d4d94b6a9
+compute	43f48452f734940e
+compute	270dced90db65ef1
+compute	42e853a25eeaf5a4
+compute	a0b462017626a9a2
+compute	68aa8411775853a2
+compute	26b435a7872a8a38
+compute	2d114d4f14955dc9
+compute	d80d92996ce5ebac
+compute	ba36a14d6a316ba2
+compute	465067e1fc700317
+state	37	cfmt0=37	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	vin_static=1	att0.mask=15
+draw	37	869bc4a80054879b	3e5d688eeb9b8a5e
+draw	37	c6e2ca5060ec0e1a	f2186b6fedd324ab
+state	38	cfmt0=64	ncolor=1	samples=1	topo=3	vin_static=1	att0.mask=15
+draw	38	d0289876fe13759c	bf140db902898605
+state	39	cfmt0=37	ncolor=1	samples=1	topo=3	vin_static=1	att0.mask=15
+draw	39	4f207479dc3904fc	ff64148fdeeb7295
+state	40	cfmt0=43	ncolor=1	samples=1	topo=3	vin_static=1	att0.en=1	att0.src=6	att0.dst=7	att0.dsta=7	att0.mask=15
+draw	40	a1364ff608f17c96	1e0f2e9d2848482a
+draw	40	b299dd3754427856	8ebfaa3e1218e279
+compute	c4738ffd8347e871
+compute	104bb5d930d68ad1
+draw	23	286e907391955895	11f531a5eebce3f1
+draw	23	e040b489a4fbdd04	21a96431be69567f
+compute	2b95882441200497
+compute	9777c95f4e5c6411
+compute	7b84fe292b5fafa1
+compute	85af8a2da6c28361
+compute	60632814b27a0f4d
+compute	cde894c10f422d6f
+draw	23	acb67f72e5fa1f7c	a7e4ae2652db35cc
+draw	17	50a98204445a1c56	42013d55f9a2ffd6
+draw	23	df9c424e126abd80	bb27c7539bdfb47c
+compute	45bb45d36b15a24c
+compute	ebfb7ec8e515e974
+compute	2443b039b8f4db07
+compute	fb4b5fc554a5d80b
+compute	d3e4e14fc0f7580a
+compute	88ccc567e5fd270c
+compute	9a70f5e61e57f1fd
+compute	3bc67c16a1e37845
+compute	87ca6356568a9bba
+compute	a2a1ae29167615c7
+compute	8cedc456f0d3ac2c
+compute	69a14ff7adc476ff
+compute	8cc0513fe29f31ec
+compute	c714a7760b68f0fb
+draw	17	980e9b865b4b5c56	a318f31926584598
+draw	22	b71bffa15da99a4a	fba587e5f53acedd
+state	41	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	att0.en=1	att0.src=6	att0.dst=1	att0.dsta=1	att0.mask=15
+draw	41	9f46473eda6b09df	2ea040db05cdf4a1	1a24f121a086470f
+draw	22	40450673542a8988	851d17da382b024b
+draw	22	ad22b94693a40585	851d17da382b024b
+compute	3fa68232b54aed53
+compute	c8514c4e0d882e6b
+compute	debca52c34c4d34d
+draw	11	bbe0ef745adae559	4a11c61b5c323795
+compute	7ddfcacf5c74be44
+compute	a2a44897aa506d3d
+compute	79878a741fbde205
+compute	72a1dcd83bd45c93
+compute	f8f45e87486a53b1
+compute	04725574c8c2076b
+compute	8737846be4ff3f88
+compute	a4f1ede2040dcff9
+compute	7e66e1dff37008e7
+compute	9eef61aadb0a208d
+compute	d104280a0db2f3e3
+compute	aea58cf5b9029db2
+draw	5	0264d363169e8c49	1b6125d44c02c621
+draw	4	b299dd3754427856	47935c0b952aead6
+compute	77824c7e3040b6d4
+draw	23	210daa87b2106033	faa470cd07dddf74
+draw	23	38dc0bbb7a0a18a5	f4c0893d7a62aed2
+draw	23	39601a1f04bda7ea	35f3cbcd641fb750
+draw	23	85cd6a869b4a882c	25646e95c6ea7399
+draw	22	131c0c341665f112	e2e00884a4f1c2fd
+draw	23	47499d20f3206540	cf48dfb9d5a9127e
+draw	23	bc942af639878233	240e36f3412cf7f1
+draw	23	4c7c08619f56663e	fcc78fb3953b2db0
+compute	6baa54167e08de89
+compute	b5af8cf717d41c60
+draw	13	2b5f0bddf1279666	ba3f9857e01193ba
+draw	19	cae1782a467c689f	19bc7f583c28e243
+compute	59446bf15ab76328
+compute	7bb0f7c62240d691
+compute	729a33bb9542f668
+compute	5f862883bd40a444
+compute	0faca5b1ee0b92eb
+compute	d80e63a8e70ba505
+compute	cdf324ce6b31c6a9
+compute	34d70b2e9dab93df
+compute	0371ec9ed388fb6a
+compute	f99cc05572fa0fa2
+draw	23	f35e08fc1fda38a8	fcc78fb3953b2db0
+draw	23	473568327ae5257b	a4e1ad4271416ab8
+draw	23	1da7e10fd323b20a	c72ece11ca00a97b
+compute	cbb5261f7b536c8f
+compute	149ef9f35fb8910d
+compute	544130d6644bde6f
+compute	9b7ac73dfa4a6560
+compute	e1bbc7426ff5b520
+compute	353522872d354344
+compute	2ef03397ade57d75
+compute	2bbabef1e2532a3c
+draw	30	9f46473eda6b09df	f0e47124080acd6b	3714972ddff5b307
+draw	23	b3954b5d91773c98	e117a02c82410c7b
+draw	26	e57c206d5067b00b	ddeb5c40b17c2f30
+draw	7	ca4e69c573acbed4	cf9cbb8df54be2e5
+state	42	cfmt0=97	ncolor=1	samples=1	topo=3	att0.mask=15
+draw	42	4f207479dc3904fc	b4a194903d2db9db
+draw	42	4f207479dc3904fc	badf36046f2cae90
+draw	14	4f207479dc3904fc	0913c5320286563c
+draw	25	69d7b25a3694cae6	3b6416284f6a00a4
+draw	25	69d7b25a3694cae6	6a3f3464e35ef0ad
+compute	e3fcbef8c55975b8
+compute	45f670a5e7d19c58
+compute	11fbec3647c1005a
+compute	813760ed859bb999
+draw	23	4267e6225dd8dfa5	7b2f330a961a745c
+draw	23	a000cee00f1c7de3	7b2f330a961a745c
+compute	3497fc270e0e08a8
+compute	602724525469473e
+compute	0bfdb8c8174ae423
+draw	23	f9b058d6939865cc	15a4cee462eef6c9
+draw	23	f9b058d6939865cc	ba4bbb0c68a362bf
+compute	fd988a66c294d349
+compute	012ce00871231a22
+compute	6ecc3856f4a22169
+compute	71fb62b4c1a89634
+compute	7c9e7c7c70dae913
+compute	082b5e8570688882
+draw	23	6a8df5b99221803c	3ebc4ec617b9e242
+compute	eecf3e240f0486b7
+compute	13281b26e9e5feb2
+compute	d02d02ac938154e8
+draw	30	9f46473eda6b09df	fdc12f866100afba	c399de8f69362614
+compute	d905ed5f7dc515f1
+compute	acd3fcbbcab68545
+compute	253515e2d8780b25
+compute	25dc05348b147616
+compute	f3915c23726c5b3d
+compute	24900fbb4b87e340
+compute	d6574009dc8c09a1
+compute	941c8e786332ef69
+compute	930733dd26a6ce76
+compute	9e762a87cb9518a0
+draw	30	9f46473eda6b09df	167352335430ac0c	cdc2ae1237fd4224
+draw	30	9f46473eda6b09df	cceac788767bc661	3ddbd0fede385def
+draw	23	5ba4601566884835	3f4d93f48fc58c91
+draw	23	bc2c003ee8a9ac7b	aa0048f6cf01339d
+compute	b4812bbd983ebf79
+compute	b0e767eb96ca7c8a
+compute	6900e645752f7413
+compute	bbddec5742e6ba60
+compute	0c2c29c318141b2a
+compute	8793145bdf6c47fb
+compute	5aa664babaefa743
+draw	22	4377495878d1a105	e2e00884a4f1c2fd
+draw	23	bb72246f95eb0b9f	2dea16c11729a07e
+draw	23	f97654fb94f84bae	5791fffd0c509169
+draw	23	f97654fb94f84bae	21792d53f47af233
+draw	23	719dabf430278d03	7ca49674ba83160b
+draw	23	fa2314f1daa3886b	1e1c5d328ad21b4c
+draw	23	8739fadf4523d199	451082c3ace5dbb0
+draw	23	2b1449d48e5901cd	fcc78fb3953b2db0
+state	43	cfmt0=83	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.mask=3
+draw	43	a58e02af97dcf7f9	289aa1ab4d1378f3
+compute	49af850c2184d69f
+compute	0e18a78443b05852
+compute	bcdfa9a629f80cef
+compute	302dfda6cba9cf7c
+compute	3d86ef466232997e
+compute	6f478e1c245b133a
+compute	69d860c6a21a37d8
+compute	d1ba42e4242e4237
+compute	f19a9b852299913d
+compute	b39399cbef0fbd92
+draw	23	fcd2834cdbbe5489	c6e8dcece3404538
+draw	23	f1e22410bf9ce9a9	b87b8075b5a5426e
+draw	23	4429e8ed6d0660f3	ac6d9f873c2a269f
+draw	23	d48ddf95331c2062	472bd7e6d601940b
+draw	23	603e709404fd3042	ca15a759c000868f
+compute	b25cdfc0d06c9371
+compute	0739ed2ce59cd0dc
+compute	5d0ef20c6d6a4f06
+compute	b54a3551d8c5749a
+compute	476ac617ca9e0ee8
+compute	81b5c49ee1fcae8c
+compute	ea571f820aa77822
+compute	c8e6a01bb501817b
+compute	7bac3ed62097df60
+compute	dceabe7a0b56c157
+compute	9d4b2a87f1903db5
+compute	03cb572f31c3eeab
+compute	6b3874c9a8084e11
+compute	e1c72ff8e24df562
+compute	9bc0bade6a389f33
+compute	9ccaa776e4fd2768
+compute	7bb8abc3da449bd5
+compute	b4cc31f532830d7c
+compute	297b8e262a73976f
+compute	45c0702334d2f96f
+compute	8badf5d7152d759e
+compute	eaed31f8742e5f85
+compute	cbd99c374d78fe00
+compute	1c02081fd50d3d1f
+compute	386b1d9533659559
+compute	8bee1eecc7c2b4f3
+compute	cf1ea4ba8a0c4795
+compute	560f187d50565f5f
+compute	44566afced8f4a81
+compute	8c61213fc163b1a8
+compute	0489db42a18c7644
+compute	e8fbdcfc5a4eb158
+compute	c6488c39023c617f
+compute	0c14ca86fe64caa0
+compute	a3a302dee14a7910
+compute	8fc2af763b528f06
+compute	537d5ec41f624e94
+compute	b73bdb420c8cc432
+compute	8f2f46b33d149858
+compute	11eb765789af458a
+compute	7dad908c583c86dd
+compute	434ff352ac589850
+compute	6b9b80f65e3c5484
+draw	16	682c7e6941e6ad5b	ba3f9857e01193ba
+draw	16	167425ec4b1b1595	ba3f9857e01193ba
+draw	16	653f0d769297dc88	ba3f9857e01193ba
+draw	16	92f46926ce86a2d1	ba3f9857e01193ba
+draw	16	4a1e947c3ea37bc6	96b5d782b37a0d4f
+draw	16	853b8dc4b1cd9416	03864714a45d9488
+draw	16	01ad9178d1bbb612	dd8b4c1c98f8eb8a
+compute	04fa0cce2d43ff96
+compute	c1c25f2811f26b13
+compute	506af2ddf243d0d0
+compute	4e0cd2d1c47dcf29
+draw	13	ea3bfb7809b3ccf9	9632bc4f9a4a4e20
+draw	13	9898716b64bafbd0	ba3f9857e01193ba
+draw	13	1d046367b395a7e7	ba3f9857e01193ba
+draw	13	39939a5c7f7e3a4c	2a3582d78b2df74c
+draw	13	39939a5c7f7e3a4c	96b5d782b37a0d4f
+draw	13	90fb0bc20b17633c	ba3f9857e01193ba
+draw	13	e2c6d5574315903a	dd8b4c1c98f8eb8a
+draw	13	5877e7bcb76f2728	dbf4452669302f7a
+draw	19	df8d95678bbaaa7a	e1234e79cf186d5d
+draw	19	4c140efc08b59072	44d040c78c361f32
+draw	19	dce51be9e8709b96	8d6cef8f4b24bc46
+draw	19	e7a923bffdd0126d	fb35a568960ca391
+draw	19	bd56c319c87623ff	ad0a5a8febb6ba61
+draw	19	2d374de136c59ea1	dc3c3def973d487e
+draw	19	ff29fc1eef45bf4d	95427b765ec7b1da
+draw	19	ef1bfe10bb7da5ef	13b189f12c8d525f
+draw	19	58b463e767073131	87568576f4fb7653
+draw	19	e7a923bffdd0126d	a5c617a6cd4d64ad
+draw	19	bd56c319c87623ff	ea6e7f5b0cb2f3d0
+draw	19	10378b94c0ecdeb9	a4ed2196af05e817
+draw	19	7c051e113c594b25	8c7b3f29a853d70c
+draw	19	e40bd8ba63267891	557c46dfeb1969cf
+draw	19	56d4baebcb7b020d	a04a46e33e79b1ac
+draw	19	16ccb989e85872cb	3e421c74e587b9a3
+draw	19	aab97ec74b627db4	37838ff3d49dbd9e
+draw	19	d60096f0793d9a84	b8b28948b0e4946d
+draw	19	d310a07f16b85fb3	522c61a2a226ae34
+draw	19	150030b19535f10f	781f9caa6c95d604
+draw	19	150030b19535f10f	065f10d9b5f67358
+draw	19	d310a07f16b85fb3	9b1fac868b8cb2df
+draw	19	150030b19535f10f	edac74f530b54cec
+draw	19	2fad063bca7eafc4	94c40ccdeb8d2588
+draw	19	aab97ec74b627db4	27c06ae3005d94c3
+draw	19	bd56c319c87623ff	681f7bcbc6479a06
+draw	19	bd56c319c87623ff	d059b4faed21ecfe
+draw	19	27ae0fa1d65973f3	bd7dee2434f42a5e
+draw	19	58f839c17ded494c	c25936da880ab8ef
+draw	19	2fad063bca7eafc4	953d880933fb1c1d
+draw	19	ec6d041f64da3c59	3b94fd09b360d1a1
+draw	19	687a0917e6e3ac5b	0494e5ab2f702bd3
+draw	19	fb2035b949f81889	a76840184bd5badf
+draw	19	ad1cd1970f848fa7	53bacf8d154202c9
+draw	19	ff29fc1eef45bf4d	2336312745be3dab
+draw	19	05cfe6c3f7b7b9cd	04c7541d44152ebc
+draw	20	180c46572120ae21	b6c799a4bd3c0140
+draw	20	e77c2265fb027d8b	426be0acc6be2c6a
+draw	20	51531213b6a29ea1	f917d67a1a01964c
+draw	20	5751b11a5b1e040f	0f0d6a36636fa547
+state	44	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=1	att0.dst=1	att0.dsta=1	att0.mask=15
+draw	44	5751b11a5b1e040f	0f0d6a36636fa547
+draw	20	eee2bfc4c3c1d602	9e8545de431a0f1b
+draw	20	dd0f377b1485f483	9159bdc3d262f7d2
+draw	23	02ab6f282d67d000	6a7ffc575e4c8dda
+draw	23	3ef983aa164015e1	48c78840e1cf9cb8
+draw	23	7539a5a0286c4996	7a5b4c2b4e818ab1
+draw	23	c295bfd1597368e4	20eae4e0a076c0b1
+draw	23	0a3e7689a6a1c3f9	78d76983932789dc
+draw	23	1f5b8110f9b076e7	de23e4fad1e8f586
+draw	23	9a67f2bddffd8c91	7bda96ad8481977e
+draw	23	6eabafab46ff679f	05a2b257a114123e
+draw	23	a66f0fa696debccb	25291c1a7662fb37
+draw	23	5a9855ab4fc6760c	7ca49674ba83160b
+draw	23	b39a48b73ed1daed	ae94a021d06d442d
+draw	23	361b55c227c3a280	61a7a1981f9ea6f3
+draw	23	361b55c227c3a280	fcc78fb3953b2db0
+draw	16	40f5a457813703dd	3d25aac257653090
+draw	16	19244b6f63ee025b	f21ba19b475f6f82
+draw	16	9ea48bd8f1cc6252	8ccb6446a80f36cf
+draw	13	32be6d7327b372ff	757dc96aae61ffab
+draw	13	6c655ad50f095797	3b54ed97d4eb47a9
+draw	13	5ecdbb97c17a0a89	fa87194b0b0e6cc4
+draw	19	d5b02285d8b0403a	65468fbc742cb83a
+draw	19	77d298826fd9f043	b8962053b0d9b6bb
+draw	19	c564233f7917accc	f471f116065102ad
+draw	19	f72142b8c8267f9e	bdc3fc6b8b996057
+draw	19	7a0e1d0e5e6b31d9	2a179e83e07c5bcb
+draw	19	34ada38c27e6f142	0c5d9aaa089c43fd
+draw	19	c564233f7917accc	c4d6848ea1ec1119
+draw	19	503af05bbb534e69	194c0bd3a7cccba9
+draw	20	96a318632cc2fe61	346f49b0f8d48a7d
+draw	20	0a411dcaac86d2d9	85d4a3a7987bc8e4
+compute	c5f232b0e168024e
+compute	b0bb896e38a2c6f2
+compute	bb5effdfdc73180f
+compute	57bf9145be43c1e4
+compute	fda9e2e945ad087b
+compute	4d087fb1208cd575
+compute	f067bd2ad8634113
+compute	6e3be032540ada5e
+compute	301e8e02013828a5
+compute	1387488a0d22d395
+compute	9e96a3dc19e0d35f
+compute	dcc7dabb5b2c38ad
+draw	16	6f583966519de2d7	ba3f9857e01193ba
+draw	16	fdc41c6318a7c783	ba3f9857e01193ba
+draw	16	4d48acbf5463d7b4	ba3f9857e01193ba
+draw	16	5f0111dc8ec02390	ba3f9857e01193ba
+draw	16	9d40d7b7d04ae44b	ba3f9857e01193ba
+draw	16	6f09c8d3a0f9ed01	ba3f9857e01193ba
+draw	16	b9486693af46bac7	ba3f9857e01193ba
+draw	16	5202f96b22a02883	154c393bc15810f7
+compute	9d68c3ccfc1b9d86
+compute	482a1dee09312fdf
+compute	74f866c1d0654de1
+compute	9f0316bdc5616474
+compute	c8f5dd4320d662c2
+compute	79b9964a14fb1748
+compute	268cdc2bccfe2b5a
+compute	f450300288cf3114
+compute	2011feb551eeafcc
+compute	c4e0e871181c0f71
+compute	0993a47675b799da
+compute	56a921990c13d2c6
+compute	e01b6b8f92162b7e
+compute	98a11be4db987d89
+compute	e7f7e471fabdf7ff
+draw	13	39da5fdbd61816e8	5ac31318d87d83bf
+draw	13	6846c126f7805c40	ba3f9857e01193ba
+draw	13	4bd6c201eca092b9	ba3f9857e01193ba
+draw	19	ec6d041f64da3c59	58be6e4b6bfeb65d
+draw	19	a66446c4db4d3627	92d52e7f18bfa1e0
+draw	19	3870fd610116f0cd	3690bd510cff6d03
+draw	19	90cafb254ceefb78	9899ecd99bec6ea1
+draw	19	c9aec426ce4b7cd7	bb8bde1f15b2dcb6
+draw	19	c9aec426ce4b7cd7	dfd8a3407af9ea7a
+draw	19	c99b5aa783743ae1	028587e9b291c1f9
+draw	19	d6127959dd5e1b24	219945933eb15c8c
+draw	19	c99b5aa783743ae1	9a579a7401446620
+draw	19	90cafb254ceefb78	4a095534c70e37e8
+draw	19	c9aec426ce4b7cd7	ee3fcc04c99262b0
+draw	19	0a3d247c3a287a32	7bf6abae9eec14b0
+draw	19	410f4d561bb71993	588ec4406614a980
+draw	19	c0a0b58be7aee195	af9ff530d3975965
+draw	19	3ae37df71c8da73f	bd168593dce1c50c
+draw	19	dbfd7f48f38d1705	6bbf878ef7d15319
+draw	19	9752c0dab3e0ad83	d97a791ebdb1c53f
+draw	19	18d0e71fd820f302	edf916ab7afde6d9
+draw	19	2b96c41c29c15be1	7fddc86136d0c9d3
+draw	19	23fac15928a9ebec	a48c13476871feb5
+draw	20	dd0f377b1485f483	12447a9eae2d64fd
+draw	20	96051f223cb8d08b	a0214c144a0fd877
+draw	16	fd8ea3ff2b470027	bf15f04554b88e88
+draw	19	fd573818e4a12929	35bcafabcaf011c1
+draw	20	bf35fdfbae842299	e13872b57a471879
+draw	19	c564233f7917accc	97cafbbc4a476711
+draw	20	bf35fdfbae842299	b900a03e0bd418f7
+compute	6c187a790b3112f6
+compute	673c87f8b907fca6
+compute	759356d340379d9a
+compute	13a53b3266029507
+compute	7ebe13693a1f7777
+compute	648a812691b25b09
+compute	27a0a51e504ce698
+compute	67bf9e1782d7ac4f
+draw	19	9f80988e8d146621	852c00815ecdcff1
+draw	23	9d54f9103778a519	aff3a141baa1e81e
+draw	23	193a93c4de5fd62a	fcc78fb3953b2db0
+draw	23	0dee3a0448c5ad6c	55dd976035d05ef3
+draw	23	4377495878d1a105	71acdf69da8ea5d8
+draw	23	f0722e2c8d54c19a	fcc78fb3953b2db0
+compute	2c2679b2b42f4b76
+compute	60d1c48b6bb976c1
+compute	f9d3e209785b27bf
+compute	d522d334ab596d03
+compute	a5f7bbcc61d94089
+compute	e186796d51713f12
+draw	17	775d51f278a14137	623769ad4cfcc3dd
+compute	c7e335b7c8529d46
+compute	e0c18b29d35c58be
+compute	253238b4c2b97e86
+compute	092e9422ed08ef35
+compute	6fc10c3bc0bd3046
+compute	208b8c01aa590647
+compute	8a1150c61275d664
+compute	98591e1bdb6e2d2e
+compute	f49f2f269f335df7
+compute	1595d14ff99b0e41
+draw	22	3033b632ff48fc9b	e4ecc5df50d99649
+draw	23	3534f872f5a5160b	36e4a811d3f80880
+compute	9a6b9f08278e9ca5
+compute	c557069f1d2a43ab
+compute	e830ef50e8ba9c06
+draw	23	72eb96158a991c85	23dfc1b5ad6730ed
+draw	23	b72772643d7b3147	da1ce7561e4a50bb
+draw	13	e26f7435624385be	524bf81d2b695177
+draw	13	b6317486f1475d65	524bf81d2b695177
+draw	13	98a96057a5f50d37	524bf81d2b695177
+compute	e80c27ce8e2cbe11
+compute	dff3d8059671d533
+compute	bca5acdb281dd8c8
+compute	c574adeb1f08d3d7
+compute	cf5cd765c0dc9b69
+compute	027ce429ee1dad35
+compute	923dd32f5dd07d78
+compute	40995b612d73335a
+compute	37183c1b12d9e20c
+compute	133f0ea8ac55425a
+compute	9f8cb1168ad52094
+compute	931b1177aa129258
+draw	23	7b5d265c5fea4f8c	e56af8da50cdd3da
+draw	23	8dad0388f0d66acc	b59936b91a236985
+draw	23	22abfbebe94f16b5	685bf56850e02c12
+draw	23	bd38f0bb4df2c052	685bf56850e02c12
+draw	23	fc4eadb6f65521b0	aff3a141baa1e81e
+draw	23	79a9460f193577ab	96bd599a8d7bfab0
+draw	23	b482f5f5f1cd21c3	deefb4b2e3db676d
+compute	72cab2c20aedf810
+compute	2c596601d05872a1
+compute	91f344616fb58bf7
+compute	b9f9b566efcde2b9
+compute	8e6944cb739f8789
+compute	00f105e0e527ce83
+compute	5dcf70339633d9c5
+draw	13	becc64e94dd70cf5	12b747aff502e861
+draw	23	0e8f197c3b491f43	8333d1b129837445
+draw	23	5a092fb43f65581f	3bc427000da32b63
+draw	23	d91773d1fb5a9bd7	49b00465e5d12df8
+compute	c6e31484454ada9d
+compute	608c5cdf4f5759bd
+compute	c89b3f2d2a38c5c9
+compute	6308dc6c94db20cb
+compute	104075e527eb25e4
+compute	f76c609c3b7bc4d8
+draw	23	31c53d916dd42947	fcc78fb3953b2db0
+draw	23	6c86c8c47e92c240	96bd599a8d7bfab0
+compute	9877b1f6498b0616
+compute	340c4a2a25c36028
+compute	bdbbaf08d36ea69e
+compute	de7ac692ba5463ef
+compute	6981d5e717140367
+compute	3906835e901f820b
+compute	f73be26fc04857bb
+compute	9fb3c919fa17d408
+compute	7d8fa8f5c67ec099
+compute	4a6039ab293fff6b
+draw	23	19ed1b0ad3d3bb46	fcc78fb3953b2db0
+draw	23	96aaa2fdeec0896e	fcc78fb3953b2db0
+draw	23	ee808176d25d9d90	d56cb12a54d1b489
+draw	19	087f36449f8fdb7d	b8431741156a374b
+compute	406e2c3b9a2993a5
+draw	43	733dc68ebf5b0ffb	2271b1b2fd3ea95c
+state	45	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=7	att0.srca=1	att0.dsta=7	att0.mask=15
+draw	45	87719985afa2ab43	90f7426824727ced
+draw	45	8e0e21218088e561	90f7426824727ced
+draw	45	098860ebc7bc6cae	e2d48f339d27c43f
+compute	d90fd19aafeb81c3
+compute	4ac59e73d863bd85
+compute	685c9b52e4b4de2f
+compute	a79745a82bd692cd
+compute	4d1d8182eb1b224c
+compute	a75ea4ec65d5d263
+compute	95821de2854b36c5
+compute	fda0dd0077e30c44
+compute	cc98a0b101396b2a
+compute	fd8c84ccacf12237
+compute	dea947d75e5dc184
+compute	461045b6d9451835
+compute	3d68d810a2ac2106
+compute	be132141298a1a62
+compute	c00aa438a6b44d65
+compute	f869a24e28ecc4bd
+draw	23	0d6c7aa6154beb93	15908da883292b4c
+draw	23	0d6c7aa6154beb93	2d8adfb99cc4ad31
+draw	43	189912a332426239	e7853eda180a5fd9
+draw	43	f3dc89f7acc205f5	0739bdf11e3a0845
+draw	19	92c16e24a4ed8c23	9c9ffde58b775784
+compute	a59af68ab744b55c
+compute	0a874f3d3e804e4b
+compute	6ca6cf68dbfbaccd
+compute	35d0cbf3cc7ca6cf
+compute	3a2a8bb772883232
+compute	684adfd11929852d
+compute	3dca58acc1cf2c8b
+compute	1c91ff4ce4fd1abc
+compute	c3b2a890c7acaae3
+compute	6fe6887d3e325827
+compute	0f103ca9a72c99bc
+compute	df7d8925052b0fa1
+compute	c72fe426fade2d6e
+compute	3488d6f517214214
+compute	3d96a9ebb32540b0
+compute	5460c107ab70944b
+compute	362c873576fb2210
+compute	50b12c997a90f5da
+compute	e9641d0843db7c18
+draw	16	5f57fe2a5fb9adb3	ba3f9857e01193ba
+draw	16	db96ecb9b882aa40	ba3f9857e01193ba
+draw	16	4a4f149b9fddedb5	ba3f9857e01193ba
+draw	16	adff86e4a5d04151	ba3f9857e01193ba
+draw	16	a04b51cd1b710e04	ba3f9857e01193ba
+draw	16	f7aab737b9cff957	ba3f9857e01193ba
+draw	16	92779f18dec548b0	ba3f9857e01193ba
+draw	16	093ab52cb61393d1	ba3f9857e01193ba
+compute	95f2e0c962a24c33
+compute	c3191290d4926a87
+draw	13	02a8d896ac980bab	ba3f9857e01193ba
+draw	13	e89321d0627c9fb5	ba3f9857e01193ba
+draw	13	0820d58d445ecea3	ba3f9857e01193ba
+draw	13	41b6bacf5a87746b	ba3f9857e01193ba
+draw	13	225a838ccd124cf2	ba3f9857e01193ba
+draw	13	01a620a4b03499ca	ba3f9857e01193ba
+draw	13	e50b43819542841d	ba3f9857e01193ba
+draw	13	eb66823c2a83cb62	ba3f9857e01193ba
+draw	13	2b208cd92ecc73f4	ba3f9857e01193ba
+draw	19	ac8dd8eb7ff04df3	5a5efe63e3c2fc59
+draw	19	2d374de136c59ea1	8f8c6fcaaa85bc1d
+draw	19	bd9b128766b3aae1	c155ecbb0890ad53
+draw	19	034cfb44700c4ad6	9d33ab6f6fb6f061
+draw	19	b085b8abd339617c	098f59b476f5f4ae
+draw	19	df8d95678bbaaa7a	a28fe98d04bcbd13
+draw	19	310329736f0c68ce	fef95f65237357ef
+draw	19	fbde4c1c6bd4af7a	725392528ab0a24c
+draw	19	aab97ec74b627db4	565fe21e170ab99e
+draw	19	9677e6d16ebf9cad	41773ec2bc54ef62
+draw	19	dce51be9e8709b96	3f3bfb0c64208d54
+draw	19	41a77316adfe5c0d	154dc26af98750b9
+draw	19	7d97416b4fbd5017	2b7186ee78135bdb
+draw	19	4c6d18b98ae27aa1	fb9fe49c993d3446
+draw	19	9fcf6717e619a34e	cf7ddd59cf452a1d
+draw	19	d0981178e2f626dd	9b8c4561cdd72d03
+draw	19	fc45640c8d5b37ce	fe2d4924df53c39c
+draw	19	545dc5887c35b8fd	ace01861636dbf88
+draw	19	fb2035b949f81889	6fcedce6ec499883
+draw	19	bd56c319c87623ff	83d2b08a2a564f8a
+draw	19	a8357f93138c36fc	f14201505d668c25
+draw	19	2fad063bca7eafc4	649a66c420cac6db
+draw	19	477ba1f289c1dc7c	b8314ad35f353aa5
+draw	20	c3793f3ece6b569c	18e86d959569334c
+draw	20	463118402048dca7	2f1ef1bb1722a6db
+draw	20	4ec37f4286a69779	d48b63f446761058
+draw	20	74c24c25ae639a2e	89a881bd3a1c3a7e
+draw	20	78d0a5efb44b8a48	35a6c17ddd4f88bd
+draw	23	266c7d4c0aa2b51c	059d55abfe469b91
+draw	23	266c7d4c0aa2b51c	2792c5d02f49dbcf
+draw	23	43a35d75b9b4edcb	f5ad8c8fb33cd890
+draw	16	fa843c7ae3fa6dab	8c6b23435d8ede99
+draw	16	239757d838326f14	2929c1530d1b56e0
+draw	16	5f0951477e7653d4	932e8c67969ea92e
+draw	16	6cd818ea79177a08	e329db544f64f58f
+draw	16	020666c09a56d947	d5719942a6c84850
+draw	16	5bc59021e10592c3	081e5e33c8916289
+draw	23	26697d7d9282b80d	7cdf95e660d93c4b
+draw	13	1667dae71259f19e	398d1a26fa8ce053
+draw	13	1cd966ef0b226a9f	8e1f2dc2624e244a
+draw	19	fd573818e4a12929	8aa158e0a0630b78
+draw	19	77d298826fd9f043	4c0a13bf26f17797
+draw	19	f74351a5c53c04f0	063d726a4e3bc29e
+draw	19	a27d58a0342b6cdc	a3fb85ff7c4dc1ca
+draw	19	0a97a6276563c547	fa158a3bb0ed7226
+draw	19	fcd2de27af8acd1e	abe455eb81123a91
+compute	e5e0a8348f4c16ff
+compute	4c7bdfa0b5001250
+compute	fc77c37cab090173
+compute	f1e581aa25fb979b
+draw	23	af9705dcd9ec82af	11d1c18f277cc2db
+draw	23	3623f60cb54a6ef8	394019efd90a2f94
+draw	23	2f4c9d0ebcdda852	f03ed646bbc8abab
+draw	23	af9705dcd9ec82af	2d09cb6e7415df36
+compute	275c10570cf889b2
+compute	f8715d9478ea25c5
+compute	af9c1c1ba1cca369
+compute	e79e3a4b5283bbf8
+compute	320036a4915eaa9c
+compute	fea4df0cc5208ffb
+compute	107fa6f04f598c7a
+draw	23	d131a18cff04697f	257c193ea1be0309
+draw	22	4fb593990b178a37	6ea4084fcb51ac87
+compute	c2322ee2bc0ab6df
+compute	4ab94cb98a0b9fb2
+compute	ea2d61fec323a0ff
+compute	fd6d1032193b3cdd
+compute	936cc1c2dce75782
+compute	ef4d2ef016304a91
+compute	c3a28625fe4eda1f
+compute	27c054c224ad1ec2
+compute	ecb3cbe5c1d955d0
+compute	5fce411978bc15df
+compute	fb93c80689bce743
+compute	6b7b5d60a307bc8d
+compute	f06c6aa6acfb9f7a
+compute	89c64f4e55ba6e8c
+compute	11f7bdedc1eb585e
+compute	8322f209a081e257
+compute	c2da720829f5bb57
+compute	fd2f6dbc91c84e73
+compute	a8d28c35381855d9
+compute	9c54340e317e1576
+compute	181a78f482b6a9dc
+compute	8fdbb7e16a1045c9
+compute	f2fae575bf4001d8
+compute	c9b6bb83a3e4d1dc
+compute	2ee54f619f38a102
+compute	8dafae0603bb2e3d
+compute	79e0ae702cfaa58e
+compute	ab7bd4970fd192d6
+compute	1f77bceaf3619373
+compute	8ce4c84ba8a6884c
+compute	d7783e1bb38e1b12
+compute	f4fe6ca2d5066aef
+compute	0ebd895c60fa7c2d
+compute	efe6f2ff8cd0b60f
+compute	b3a8c118ee3f5645
+compute	1801cab5e31f239c
+compute	e6d141f401ec977e
+compute	7dbb39fadd311b8f
+compute	d21bd2fc8471e64c
+compute	f89bc0b0adb22f5f
+compute	3f37b69089182b17
+compute	d8c13e3bad53f455
+compute	9c4ab78b8b1c4003
+compute	4bc1d4591501f7c8
+draw	16	3984b6b510520c42	e329db544f64f58f
+draw	13	7fdf6070c153dd91	ed6330c08cb3e0de
+draw	19	7a0e1d0e5e6b31d9	392861f908d8bfc1
+draw	23	397098a905810f30	1d829ed5b29e4ea9
+draw	23	321e9940dece4239	619ff0da2a065c0c
+draw	23	3257477d27c3c1b5	ac7fe68d048a9574
+draw	22	94cf8e20dd7bcf74	d330eb32b7d7e2b6
+draw	23	74f8d879054bb49b	3b8907fef0cff98b
+draw	23	94cf8e20dd7bcf74	1a58b80d79cbc0af
+draw	23	94cf8e20dd7bcf74	c1dce8c9d8269445
+draw	23	ab8f18a52e108c18	6ea4084fcb51ac87
+draw	23	40450673542a8988	62c7e679d21cb393
+draw	23	24e2f409cbe9cb47	86c43c92b658c45e
+draw	22	afc30c4d97d108c0	2b488d92228a2c87
+draw	23	bd251abbb55004c2	a8b168c61b1680d7
+draw	22	6d9d9cd4aaf4fec8	451082c3ace5dbb0
+draw	23	020b640080506870	faa470cd07dddf74
+draw	22	ab8f18a52e108c18	451082c3ace5dbb0
+draw	22	f0722e2c8d54c19a	451082c3ace5dbb0
+draw	22	74f8d879054bb49b	d4c81a05398bf35b
+compute	d11959636db827dd
+compute	c63c92d9326740b3
+compute	c3a061985e838462
+compute	2379305bf699b94d
+draw	17	7347f7d3c332e109	c6df09134d928c83
+draw	30	9f46473eda6b09df	0e14cffe206b0cb7	035131fd46c91c9e
+draw	45	ee804df36d647d5d	4b653badaa92c0af
+compute	2a7b351e1ea636ab
+compute	f8dc2583175741a3
+compute	d7405aee35b66837
+draw	16	a688e6897bf9ae5f	ba3f9857e01193ba
+draw	16	a1d06544d869711c	ba3f9857e01193ba
+draw	16	f16dcbfc6f18a1ba	3c05e91be4abf35e
+draw	16	8e961115e7f68cbc	6cff4452813abce5
+draw	13	d73848e158ec8fc4	3c05e91be4abf35e
+draw	19	f3d23c07c9f76d48	c152c2fc453b7c2b
+draw	19	44871685a9b70673	edb608046d59c0ac
+draw	19	72c8ea2b110fe950	8ae2b4496cbdc3d0
+draw	19	4e1ce2724657ddcf	9b596c634bb13a22
+draw	19	4e1ce2724657ddcf	55650ab8e3148cd1
+draw	19	ad95339893c93e05	f1313989ba9eec74
+draw	19	4f61e3695a93b79d	3b9584e1d0968ed0
+draw	19	cb48f236fe54a051	4f537e5e829bc31b
+draw	19	410f4d561bb71993	5555f14ce868077b
+draw	19	bf1a807f8321b231	2bfc3ca56287ba82
+draw	19	74475eb96ddafe69	06fbd09fee49efba
+draw	19	59758f6eed39645c	b06054c3ed69aca9
+draw	19	72c8ea2b110fe950	9c6776f5ff2eeedb
+draw	19	ba26261fdeb52402	805321488ea80b26
+draw	19	4523716efc7cdbc0	635c4e903244b747
+draw	20	d55dd60cfc03bdaf	77c88960f30d129d
+draw	20	50d855e56074871e	6b7fc0cf1b807be5
+draw	20	62cf8c798b1f959f	430d647d515483e3
+draw	20	65782130f46166ae	cff7282639d513ea
+draw	20	012ddd55ce1c2247	3ba55e0ff3482f65
+draw	20	a03642ebb49f6368	96d203ff96b171ea
+draw	22	c66ba752b70a6b32	055aea001478dabb
+draw	23	51fd7fb6c811de5e	928960643fad5424
+draw	19	f74351a5c53c04f0	c05302a7fbc35953
+draw	19	550440e2019131f7	ed7e7e8acce4bee9
+draw	19	a248e8ae7ccd92cf	2371ea0341a438f8
+draw	19	503af05bbb534e69	1f5303253b6d7483
+draw	17	50a98204445a1c56	ac643037d7148a02
+draw	17	78c2365994ddc50b	2caa3faadf4edbfa
+draw	17	1100ff59caf7e2ca	dafa75fbb0a7a545
+draw	17	f97ea8bdba497a44	481d0d5b5e58bf51
+draw	17	1186962f1fa1cc15	be67ee3353519468
+draw	19	f72142b8c8267f9e	450eb1fd48a0af32
+compute	c95c03abc1c723e8
+compute	159b71e230d2839e
+compute	323d0045b0d93263
+compute	7467270b670b3d00
+compute	fffd6a12195b8994
+compute	ab5f569a56e40d62
+compute	a7bb70a55dea9187
+compute	d07c84762e7ffc9f
+compute	e98976ddede9f955
+compute	06807a35f5c2cc38
+compute	57cbe30e4a61be41
+compute	6be7fa6eacb2d344
+compute	f9f945d6c80a85c0
+compute	be1b3295bcd79150
+compute	d28e6e8e0062246c
+compute	ef42edb8dab40bd4
+compute	c361348b677f2f9e
+compute	4aa5ad110dec6b2f
+compute	e3c648671cb0b330
+compute	0dfd8e30ab0f20d6
+compute	2f220a8bbb7f0b32
+compute	57faec6f2a2d5839
+compute	1d076c09ddb823e9
+draw	19	91e542712ffd6ca1	a020b50976e82daf
+draw	23	875b950b05ea4ef3	b7e1317e545a86cd
+draw	23	59445a694ce6b6b9	6ea4084fcb51ac87
+draw	23	dbbd8cb479513031	8cbcc34cd29e1e8d
+draw	23	1406bf1a3a0b4e94	651337b770415320
+draw	22	8d80d6bc43a11874	95894a17f753b86c
+draw	23	d020e8c594e3abf0	6465b8be1f934bfc
+draw	23	df40c53c7599d243	6465b8be1f934bfc
+draw	22	b94ce2087943d32c	3b7d7d1997fe1b05
+draw	23	7ad271fcf245431a	49b00465e5d12df8
+draw	23	acb67f72e5fa1f7c	b0b40d3ed5023675
+draw	23	91e542712ffd6ca1	a020b50976e82daf
+compute	a3f78200e1814fb7
+draw	19	990e57086b4de81b	5db883e09615c2a9
+compute	6999af5963307b94
+compute	fa59b04eadd686bd
+compute	2f214b4d982e183b
+compute	0cd77fe37510aac4
+compute	7be2fa5a2e5b3371
+compute	5626e53579c4d2de
+compute	f55ccc44bbe7031d
+compute	1a25f104effe5864
+compute	8c3c01f654d55df1
+compute	9b22ddbdc322dee7
+compute	0323937834bd3aea
+compute	415b25327ca64529
+compute	380317e719c83ace
+draw	23	74f8d879054bb49b	94111527e7b04ca1
+draw	30	9f46473eda6b09df	b00c43fadc4fdd17	c399de8f69362614
+draw	23	6b120b17932d8deb	98c4301beaf6bdcd
+draw	23	397098a905810f30	bfb01390bbde363d
+compute	ac251415f01fdec7
+compute	0b256f233c811698
+compute	55823d2e945eee68
+draw	45	3464bd9fdf8c2385	6e88b85807841d7d
+compute	ad3659a9f0f01d4f
+compute	ca250dc5f4782334
+draw	19	16a29d1982901b24	4a2da162c8231bfa
+compute	72dcaea0652273b3
+compute	319a6152296d2132
+compute	617d2fba83b292c6
+draw	23	0aab3e628ab61172	451082c3ace5dbb0
+draw	23	ae9e8e6c4d9627cc	fcc78fb3953b2db0
+compute	1294f20bfc2bd7a7
+compute	fb835e9d408c4992
+compute	b9205609e8c74b9b
+compute	0423fed7be469cde
+compute	c1c9b236f66b726f
+compute	5bbcead718160456
+compute	59173ed7d6d0572c
+compute	2dcb4506d67c10ec
+draw	23	72eb96158a991c85	3845ce8231466898
+compute	df6bf5a479fab2dc
+compute	527ace6ffe9859fd
+compute	50fbf57adeefcc15
+compute	412158a9eb835c50
+compute	f470d87c9dec02d5
+draw	22	bdf01a1a534a8110	8b1a1521ad54f755
+compute	9e831af662daf9a3
+draw	19	3f7f5c0a9fe590fd	a9a8fde63387cae2
+draw	22	b50cab618af743e5	b8c5b8e07e977eb3
+draw	23	32b1cc082735cfbd	86c43c92b658c45e
+draw	23	964fa01accd743b6	722c0ad3b091b917
+compute	2958d3b5ad6aaf65
+compute	c672c6de9502ef75
+compute	e878cca266c3a036
+compute	9d28b81ef748f365
+compute	48507969678d5660
+draw	23	beb136b0d0be642e	b2e4c8bd61662fe7
+compute	14a528e840c1d83c
+compute	fb77adbf8dca27bf
+compute	5e9a7065cc42f5a4
+compute	d2acbb999901415e
+draw	23	9c7617acfc26b288	6ea4084fcb51ac87
+draw	22	69b2a00aca9b4d98	e2e00884a4f1c2fd
+draw	23	76d021cc563efe74	6ea4084fcb51ac87
+draw	23	4430651ed0ad1b41	7ca49674ba83160b
+compute	77e1c3e47aca8a22
+compute	8d1e3e5ae3cb9fbc
+compute	68c95cbca8f2cf52
+draw	23	a05e1d7ee1bb47f9	6ea4084fcb51ac87
+draw	23	e202d2415958628a	3845ce8231466898
+draw	23	e202d2415958628a	e5630a50ee4ed4a2
+draw	23	a422dbf72e68dd1d	da1ce7561e4a50bb
+draw	23	4e8abf54836e2ac2	a13d9a99fc1a5a29
+draw	23	f9b058d6939865cc	8a808be62f6976a1
+compute	2c8c037973974f59
+compute	a12df076b2ac5819
+compute	bf29bd59e6efb8db
+compute	740082d835757670
+compute	976ac1fbe4797814
+compute	2e2be45a7513f313
+compute	33e544aed9a4f147
+compute	ed16b7994d5d2286
+draw	23	2406fef9345d473b	372cd8e14ba324d8
+draw	23	0caeb7e6ae80f1cf	372cd8e14ba324d8
+draw	23	e9cb2e5515f3f5ce	050d9f26133be4f9
+draw	23	266c7d4c0aa2b51c	d25645f188329f8a
+draw	22	0fd56c72c94b805a	133e146baa5155e1
+draw	22	f35e08fc1fda38a8	133e146baa5155e1
+draw	23	27b9047bfe389721	b59936b91a236985
+draw	23	266c7d4c0aa2b51c	ea3bcc30fbdc7ffe
+compute	96fccfae2e995d8d
+compute	6f9d9d18814d658d
+compute	a814a4715bd336c7
+compute	28379b2c9e818831
+compute	cbb81b4df9c0fafc
+compute	a02877f8c5bf4167
+draw	19	f0a1bee4ac0a4781	8ee0676fbee5adb8
+draw	23	c79390f707866f5b	46bd0393dc611f39
+compute	72e70e7407eae650
+compute	a070ecfb7e535165
+compute	23b7167096c5acc8
+compute	b109279d226232d7
+compute	97df8e9bd531b402
+compute	d15ea9f335b4a463
+compute	21a56f8e849cd258
+compute	02f2b43652ed42d6
+compute	eec365e5f6ea3a04
+compute	7c1ec38c1cde653e
+draw	23	b72772643d7b3147	2efed31ac5df762e
+draw	23	72eb96158a991c85	051e7a4272c71157
+draw	23	286e907391955895	20357ff1b27c17f5
+compute	b1871bfe2de5d6b8
+draw	23	7f6ffb4b2267afb6	f9344cf0e7ef3411
+compute	e6010c1425cb3602
+compute	7b03aed0c1872501
+compute	f2b932f641877f06
+compute	dcd8c0467a5b9ccd
+draw	23	5213110351eb40cb	b2ef8631e8585a16
+compute	2e6fe56987005d73
+compute	8851f2f7b0f4012c
+compute	b7d2530ef386c27e
+compute	cdc4bb804182ffd9
+compute	e627aa8a9f1891e2
+compute	e0d6639dae182888
+compute	58d08b361f9cf57a
+compute	3b5243c712b119f0
+compute	2c190b3440c22071
+compute	519410ff30de7356
+compute	6d8a24021c11ebf3
+compute	d26b91537594a157
+draw	23	7ceadf84ed03dec5	0c5b8f56b76d9c45
+compute	d3e13fd45a80f31b
+compute	134b580c88a3c822
+compute	0e9770669019bc4f
+draw	19	1d3a3b81b166ffa2	c35a7dfc06ddcdb6
+draw	19	a27d58a0342b6cdc	197dddbbb8a80b5b
+draw	23	5940fa6062ecf25a	e2e00884a4f1c2fd
+draw	23	ed60a45e5bc128c4	fcc78fb3953b2db0
+draw	23	0690cffc5cbe1fb5	fcc78fb3953b2db0
+draw	23	9dd8e3404e611ecd	271cf6d65bffd1fb
+compute	ec6f1443a95afe95
+compute	a2c2d9a4949eda52
+compute	bd8f2bd9e2fc7f57
+compute	0bcd036907eb84f6
+compute	a70dda7bdcc7dec6
+draw	23	455d532c679100dd	fcc78fb3953b2db0
+draw	23	55816229e378abcb	7ca49674ba83160b
+draw	23	da3b621b77ba38b6	86ed57ae7001ee95
+draw	23	c66ba752b70a6b32	a23acb59af6baf26
+draw	23	c66ba752b70a6b32	b9e206d92b723310
+draw	23	07e30ad6166d89a9	479b384415d50c80
+draw	22	f2aa77adbcbfe853	8b1a1521ad54f755
+draw	23	0a14824e38e890cc	fcc78fb3953b2db0
+draw	22	6218b2f033660643	0e6b8f5677003978
+draw	23	5047f14c568a05d6	685bf56850e02c12
+draw	23	45c706bb5a43c94b	6ea4084fcb51ac87
+draw	23	3636b96a1d4cfc8f	687eb4e39f241a84
+draw	23	d7befcc37b660b6b	2166dd087a36bd53
+draw	23	b6f8e972ad02cfed	6ea4084fcb51ac87
+draw	23	bef37296503822b3	96bd599a8d7bfab0
+draw	17	8a4cd9d7bf736bc4	622e1065a32bec0e
+draw	23	965e6c5d75e02791	298cc0320acaf8a9
+compute	030174a7b0398da1
+compute	b3eb2cefaade314f
+compute	883034ddced59683
+compute	8c6da8335096ea57
+compute	6922e57a543f94b4
+compute	9bbaa23a908777fb
+compute	fea89f8baf52cb75
+compute	4d3323754c802008
+draw	23	0fd56c72c94b805a	fcc78fb3953b2db0
+draw	22	575547ceed069eeb	01a3607db9b9f9f1
+draw	23	4267e6225dd8dfa5	22840f033e281582
+draw	23	7ebaf2a52b7822bb	96bd599a8d7bfab0
+compute	1ddb979a20af4f83
+compute	65edfffc90dad38e
+compute	c25eacf38487604c
+compute	a23d560437064245
+draw	23	c66ba752b70a6b32	8e65b5b199915c65
+draw	23	6a8df5b99221803c	291b1367d53eb875
+draw	23	dc11dce988c89097	ea52c2002641cd48
+compute	4047d1ae6372b03f
+draw	13	8e1469edbc14e9e5	524bf81d2b695177
+compute	2f00765d7c2e25a9
+draw	13	f2f5d6793753ced1	404a0b62d4eb073b
+draw	23	7f174ac7ec241598	d4c81a05398bf35b
+draw	23	503e26d8a29f9023	c6e8dcece3404538
+compute	8b7ef2c5844d3b86
+compute	e9daaf753b17cd3e
+compute	8b17669072e60fbe
+draw	26	2d41f3da25a3bb0f	2a396a6c99339a32
+draw	22	63ceb8bc22d4cde7	e2e00884a4f1c2fd
+compute	da2de793b24be80b
+compute	445e1054fc4b9b3a
+compute	27ccb20e833fe559
+draw	22	1d34c0848b9db376	6c394338229c2611
+draw	22	7049e82abd39cd92	2d703f6343619ac2
+draw	13	ebe61e4408079ce8	524bf81d2b695177
+compute	29fc845d9e6d9ee6
+draw	19	28a6fde772f8cf62	ae444d30206084cb
+draw	19	28a6fde772f8cf62	d935a259486de6cf
+draw	13	927e9c43b9f9ab45	e0a2a663ba176642
+compute	cc2086109f8e3f4f
+compute	6f18c3127226686e
+compute	b6746af540ac5e2b
+compute	aef8b2e722164210
+compute	bde1794e856bdb2f
+compute	432c30a6a0e0f851
+compute	9193bd341a8ec0ed
+compute	449cd729fa707647
+compute	2cc919795f4d2c56
+compute	5575ca3cbc3ae98e
+compute	caab02b56975c0b4
+compute	d546183427ac2d3b
+compute	413a6796aed49ca7
+compute	ce7eabbee33b1b43
+compute	57a80dc42e14a0b9
+draw	19	087f36449f8fdb7d	a5d1bfe644df6754
+draw	23	98f85501af4f0aea	1594c621807f5a91
+draw	23	b2bf5e85dc2dbc00	99064caf7c16c18d
+draw	23	1ea0edd28a17bbdf	bf988560ce396edc
+draw	23	bfdb581aac4f1837	c3c0aff4bc0eab00
+draw	23	3fdf6ade64d22e9c	32a9cb67ea86ffbc
+draw	22	b34c04a6a8c2db87	d55f719b2b8b4d89
+draw	23	a946ac5308568b31	2d4d3c00322a390c
+draw	23	aa1abfa2df20b433	f285be6404652695
+draw	23	aa1abfa2df20b433	07d1855edaaa7177
+compute	e37951bdf231e2cc
+compute	12ec2a3959558d44
+compute	a44306fafdc1da23
+compute	557019784a536678
+compute	340b96cda6e4a4b1
+compute	313925f75cae4dad
+compute	fc2b93c1ca0c2997
+compute	6544fa930eb7b090
+compute	8974c6651b2560d8
+compute	51db50fdb19ae7f7
+compute	7793e3b783301fa8
+draw	19	92c16e24a4ed8c23	3f52c37e5931780b
+draw	23	828186b946102494	8400ea3448bbcfa3
+draw	23	66b853ca95d68819	6ea4084fcb51ac87
+draw	23	8cb2460ba3799118	86c43c92b658c45e
+draw	23	0ff13527414a3253	478bcdd512fc67fd
+compute	dd717d6f55cc4500
+compute	d5e023c58ec224a0
+compute	5b93b779248d4fec
+draw	19	1d3a3b81b166ffa2	0680911b8781ae40
+draw	23	32abbfec6fb78c17	71dd2da1c5bb4de5
+draw	23	6a8df5b99221803c	e25eae88bc280789
+compute	025c12792d92efa2
+compute	09f83b80aa029040
+compute	18f2b54c7710c5ad
+compute	2ab5e6a9af0adbb9
+draw	23	19ddd99485c26808	6ea4084fcb51ac87
+draw	23	175aaf3f61552e07	0d42c4fe0473cebb
+draw	23	82a7a28d6aa2289b	0d42c4fe0473cebb
+draw	23	9c1ba4e60e4f5a46	d688b8b8ef7591cb
+draw	23	7df0cd67a173b395	1e1b07148816485a
+draw	23	2a5046950c8fdc5c	f1e568f5c761ad0e
+draw	23	72370dbcb2a64020	3a077d4f69ad72b0
+compute	057870ae36f7e14f
+compute	cd1d5cdc3d4ceb7d
+compute	4996f16e046543e8
+compute	e90eb7b6ef53ade9
+compute	e5093eb409bef267
+compute	75d3e2cd3dc044cb
+draw	22	e51b069dc55b09d5	831c78f23e149f22
+draw	22	d39b4b811348bd06	831c78f23e149f22
+draw	23	83fff6e73d9939d1	e2e00884a4f1c2fd
+draw	23	fcd2834cdbbe5489	fcc78fb3953b2db0
+draw	23	46bdb91c211ed964	b8724a5ff0d36ea6
+draw	23	434454a7d78a7065	e5d88e139ccddc70
+compute	b993373ce5ad71fa
+compute	a82bfded7c1c60ae
+compute	c53451d99908fea5
+compute	adcae7386b0736ac
+compute	289a94525153b750
+compute	24b2f9ba10e4af44
+compute	f19defc23717d795
+draw	23	53988bbefd73960d	9ff57e0f5e911957
+draw	23	5caf12a0e5167c98	d74409f25474b90b
+draw	23	bf3a5ff2c2123980	2c28dc10ba83f7f4
+draw	23	bf3a5ff2c2123980	6ea4084fcb51ac87
+compute	b29811545dde9ce3
+compute	21dc9b56aaf84f1e
+compute	899ac6a756a3ced5
+compute	87452951fe390262
+compute	9ad5581fa02a3682
+compute	c9926ad918b94cfd
+compute	1a85a03b135abbbf
+compute	7ef2db36c5ce13d0
+compute	cb2f2163c0e0a9f7
+compute	f6ce3a4476611233
+compute	cd4bfd2d4e526b63
+compute	53cb69f6cf7d77a5
+compute	7426bd106e2c35e6
+compute	9479ccae30e8b9a0
+compute	83485f8d184c953d
+compute	74e8437f42a6e041
+compute	f43b3500171874f0
+compute	70be93b992771d90
+compute	d3d7561b2dfad878
+compute	f333bfdeed7247d8
+compute	c1cc7ff565f2f52b
+compute	8f476dd3419cace4
+draw	23	502bf8395c35c316	86c43c92b658c45e
+draw	23	8aaa6db5058e5924	372cd8e14ba324d8
+compute	a795984e8207d604
+compute	3a6ba15058bfad2a
+compute	6659621a972d1014
+compute	af0dea0ca537fd6e
+draw	19	990e57086b4de81b	8c57322556989d16
+compute	d540158ecae01771
+compute	5c358d3e068cb9a1
+compute	3a4e8bcf9a8676f9
+compute	d2094a589bc1550f
+compute	c6f2580f7b4ce379
+draw	43	cac61991c4ea21f1	edc76a3b40f99d23
+draw	19	964fa01accd743b6	318de3277d2abf21
+draw	23	c9b9d12023c2c66d	af2c9bee3b61c810
+compute	1137c9e9e9f4dd60
+compute	b6005cace7d83d0e
+compute	5430378eb11f5279
+draw	23	9999bdb3dbe76c92	6ea4084fcb51ac87
+draw	23	87b9b90983e74839	3b7d7d1997fe1b05
+draw	23	f50531e36e9b0298	aff3a141baa1e81e
+draw	23	bf2bc1dac3c54c9f	685bf56850e02c12
+compute	e57484258a96a090
+compute	82eac10a841d3165
+compute	d42b81e08558f93a
+compute	4f0b558cf779ae88
+compute	0f33d1cca30ded2b
+compute	7aa81b682f2b9f91
+compute	2e2525cf1d561d2c
+compute	944f7d3c4609fd56
+compute	a6040f382217351f
+compute	a714b68da9ef6742
+compute	6753b0732450cc0d
+draw	23	6704aebe0a6bb694	db51654937cf13ee
+draw	23	503e26d8a29f9023	ac915183972ebb51
+draw	23	503e26d8a29f9023	7f4f3485cbdcf878
+draw	23	9ca319f2dad83015	2ae9356fab3f31a7
+draw	23	020b640080506870	c6928ebef5bc4ebb
+compute	db1e8e4c45ebe901
+compute	4a5fb07aa67fc930
+compute	b1e779d2173fbe88
+compute	e90775077ccf4b80
+compute	d6f76a4daa6a04dd
+compute	b47182d0e0fefdca
+compute	c5ba596a05c449ab
+compute	c45fd27d3da84ecb
+compute	414d53b03390ac90
+compute	09b426dedb24f98f
+compute	94679bddb495f6c1
+compute	bd9084e7f6636087
+compute	c781cae50b8d4964
+compute	77380bcfb4596ba6
+compute	8e935cc78d38923d
+compute	3a506b96205444ad
+compute	60f3eb6dd2c70efa
+compute	dbf3e5bb5c3dbd67
+compute	c09f4dba2b29655e
+compute	aa0e22c3ba824406
+compute	6cd24cbd3893df23
+compute	a998c3319209c0f5
+compute	6f325f59c85e353d
+draw	23	0e3dba51f2a45c5b	9f378c34aa9f47b5
+draw	23	85cd6a869b4a882c	6ea4084fcb51ac87
+compute	06bffe2f3074098d
+compute	1fc8e46bc15463e0
+draw	23	286e907391955895	0003fac9e101cd02
+compute	f1f82fb2751609f1
+compute	dd4c6ff3f5f759d4
+compute	4695081ae091d127
+compute	ef54daa70ce2db1d
+compute	de07a5cbdc0c3034
+draw	23	bc5a891b7526ab80	7ca49674ba83160b
+compute	f2ea9a02f6fc5212
+compute	699a6ecea24f8b21
+compute	cff309dba2b8dfbe
+compute	74f33219e7b666c9
+compute	295cfeaf11d9e49e
+draw	23	a244461185f707af	9ff57e0f5e911957
+draw	23	4fb593990b178a37	fcc78fb3953b2db0
+draw	23	9c447eb12b139c4c	15a527d5b4aa4eac
+compute	747d54b2ed5882f7
+compute	c12eec43971e4fd2
+draw	23	86e7cefb7daa1e9c	6ea4084fcb51ac87
+draw	23	86e7cefb7daa1e9c	6f1cbe74dcacdc19
+compute	2b69215406201516
+compute	2a65a7895ce2a62d
+compute	e5116083cfde66b8
+compute	f731aa3c306a179a
+compute	b1bc132e119a106b
+compute	35867365d6628155
+draw	23	4e8abf54836e2ac2	d33733105248b522
+draw	23	e63e8d13a33df300	bf4788127b4db8d0
+compute	befedeafbe3ec28d
+compute	e72c24958018955e
+compute	2462bf59373b0e18
+compute	1890b7088b512208
+compute	b750967d8557f9ce
+draw	23	3fdf6ade64d22e9c	e5630a50ee4ed4a2
+draw	23	286e907391955895	513666461084dbf3
+draw	23	4f3e884ee63a69e0	8a490afdbfb1fe89
+compute	f6a57a886c54303d
+compute	2ee4a8323b2465f3
+compute	16f1f517a4ed7288
+compute	46b98bc9b790f61f
+compute	778dba2ed366c36e
+compute	6531d6b77049a40c
+draw	23	187e720dda0d2227	722c0ad3b091b917
+draw	23	66b853ca95d68819	722c0ad3b091b917
+draw	23	4effa5e731274409	fcc78fb3953b2db0
+compute	67ae2af7df683200
+compute	ac086877c9da6d2e
+compute	67827c99513f2236
+compute	9f2bd74aeb782257
+compute	3390f8743a4b6e49
+compute	fb5059ea87e3ccd0
+compute	6ca3af344c6fb60c
+compute	97b98ecdcb1b0cd9
+draw	23	786d4d977bbe7c5f	25646e95c6ea7399
+draw	23	53d21eda255ff642	64e3ea05ba348a89
+draw	23	68b9e81639c90d11	5eaa5d61436df988
+compute	0c77f3b28d3dcad5
+compute	ce4c7a83526aacdc
+compute	d529b497252b857c
+compute	b4e8ec59d2671bbb
+compute	45540b538af974c1
+compute	ccded3a1550c8075
+compute	f82bfab377857e76
+compute	8c9e2121dc412ab9
+compute	a3f5f1a09e56c5a7
+compute	57c6978fa39d2747
+compute	0f3d055c7d8d2f71
+compute	226f63c782e90d3b
+compute	ffd62b63a8972165
+compute	74b5a23838168a96
+compute	a6248ba38d0113eb
+compute	95035ae456678a07
+compute	d28eeeba6b4a55f8
+compute	f9d2dc533c45429a
+compute	17396871370c4946
+compute	0d887407f238ecd8
+compute	8aa49aaeacefab2d
+draw	23	898280bdef6fe8ab	7c0554e99b31cdd7
+draw	23	4adebebf62b304d7	7ca49674ba83160b
+draw	23	aedbb7a81271393b	7ca49674ba83160b
+draw	23	4abb166865da0397	dbba41eabd64a1e9
+draw	41	9f46473eda6b09df	df8f51d7cae7b64f	140e8d7a4506dd24
+draw	23	59b873e504d1ac80	002025c8c5aacc0b
+draw	23	5d02b1f16dcf8221	e22dd71e9925c14a
+draw	23	dcea14cc6fd99f82	002025c8c5aacc0b
+compute	7b760082a616d15e
+compute	641ab6add670735d
+compute	b5a7afe6067e9b00
+compute	ef6abf4d28096751
+compute	3e8e6863174b3095
+compute	b60049741d5d8e4e
+compute	57e640d7f68b1948
+compute	0dfd891252846211
+draw	26	6d735e73a4743dbd	2aa3888da0d9fd62
+draw	7	b521142fd5b59429	d229f36f01827f80
+draw	26	139aa262e3022999	fd56cd260795f29b
+draw	26	e7307ca4f182ec70	7483b9b07ab0cfe9
+compute	3d80b45c805eec0f
+compute	1d78fef42fb8816f
+compute	ea55c490b38f1ecd
+compute	10d1cb10d58b4cf2
+compute	93f2050756c6f752
+compute	74be46e10c15cc48
+compute	b057dbc2082aab1c
+compute	1a64c11a4fe9ecb7
+compute	3bf18ec51338a60d
+compute	89055aa64eb62b89
+compute	317456160416a73b
+compute	edf4fdc32ace3340
+compute	3dd89f89e8efdbef
+draw	23	af5fe6eca78b5461	6f1cbe74dcacdc19
+draw	23	c6d61e5a55c09ca8	6f1cbe74dcacdc19
+draw	22	ca3e3b95129ebd79	01a3607db9b9f9f1
+draw	23	3c3a6514064536a5	310bcd203a53dc6c
+draw	22	b6f8e972ad02cfed	0d36c12a5354b1cd
+state	46	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=1	att0.op=2	att0.srca=1	att0.dsta=7	att0.mask=15
+draw	46	6d735e73a4743dbd	77f237935476e5f2
+draw	21	1a78ec0d00ea5da3	10c366b476dc2b0b
+draw	23	b4496dc4dbe39346	6e5915749678c538
+draw	23	2e5fcbd5fe51e4a0	8fcbeac0d61b8c29
+compute	76d9a5a357931127
+compute	05944e942b40c0f6
+compute	89a8cdf89e8803a5
+compute	9f591c062d93645b
+compute	763159c255ee9e2f
+compute	5b389e4164589955
+compute	c90745af40b855e9
+compute	daca2579557cabe8
+compute	f538ab36924b1d4c
+draw	22	1fdc87be867c794a	660ced49287f1360
+draw	23	aedbb7a81271393b	96bd599a8d7bfab0
+draw	23	e3d9fa3829c1697d	d3d5503ddaef5b44
+draw	23	74defbad93aaa6a9	fd48405ab14f9c06
+draw	4	4e621aefde199c56	076f74eb8583d2f6
+compute	c63e0e2507df2c3c
+compute	5afb4fe8c044c65f
+compute	df9c3de349ae9af8
+compute	0826014628a97dd6
+compute	0286fafa1236fce5
+draw	23	9195cbbe3c2937dd	53b468177eb235dc
+draw	23	75f16ecc45ae0a7d	6e8450dcb079b8f1
+draw	23	3a0b0646ffcd8b51	298cc0320acaf8a9
+draw	22	1d6fe05f7958ae32	1411427cb54cb3f3
+compute	29b9b75713a0b17e
+compute	1970ec69ea5c27c6
+compute	44e03926801f4aab
+compute	9c52cc192f92db60
+compute	19822886cb8c4ad4
+compute	19c526f4fe602434
+compute	c6ebc0d115487b0e
+compute	01845181933e46e8
+compute	b2662e14ad8119be
+draw	23	aedbb7a81271393b	3b7d7d1997fe1b05
+draw	23	4976770e15632e1b	76f170ff4d83e8ce
+draw	23	aedbb7a81271393b	d6c9808bc691b82c
+draw	22	8a5bbb2fb831a134	6f8e84325fe25f19
+draw	23	9195cbbe3c2937dd	54a0eab82e059ef0
+draw	23	34fd01b8b51a9cba	285c7e78bd4fc427
+compute	dcc9c1c7ca19bccc
+draw	23	62150c6cbc18dc25	96bd599a8d7bfab0
+compute	66c4e5ae4b4ca24f
+draw	23	ac678e2006464825	c6e8dcece3404538
+draw	23	4effa5e731274409	c6e8dcece3404538
+compute	56a5d6abfb63f783
+compute	ac7327787f8dfce6
+draw	26	a49ae038c1e5070b	ced9a6463d9ce813
+draw	8	b299dd3754427856	6a69306a8c0ef554
+draw	23	dc11dce988c89097	020371830cb16576
+compute	9c5d138f5edf6689
+compute	bb355ee5a2fee854
+compute	54c453f5cf4e201d
+compute	cbcb397c7458a7a7
+compute	ed811716fc83c1fc
+compute	1bc6cd8cd028250d
+compute	8db0f1e58517e130
+compute	6c42f9b9a7ba345c
+compute	cc88fa7be501620b
+draw	23	aab1092627485485	6e8450dcb079b8f1
+draw	19	1d3a3b81b166ffa2	4f642a29ab7bca79
+compute	104b14e41eb70c10
+compute	01d63ae093a0cc1b
+compute	102739421928508b
+compute	0d8e08603779f461
+draw	23	c6ac73f0a1cf29b7	01c4aa1a378a55e6
+draw	23	f60188cc28d9d862	7dc92f599b6923c9
+draw	23	2285b3886f525e97	add5a347ae4550c7
+draw	19	f74351a5c53c04f0	98b0ad899346f6f7
+compute	7e89055d08781cf2
+compute	b079da1743521dfa
+compute	392d93e5d2020216
+compute	8168bfb6b6a96357
+compute	0ca585642310ff4e
+compute	12adfc838c651451
+compute	9be9e36f8a731523
+compute	42b385149dda9e79
+compute	6acadd0498e1089d
+compute	2477d0fa92edd132
+compute	3503cb373489feb1
+compute	7dcef90446f825d9
+compute	6d3dcb0e319583c4
+compute	c0b08d5c1d5c38bd
+compute	4b9f1f2d65a10dd2
+compute	7374a73b48da7ea4
+draw	13	78d0fae4edc2f5d7	2c58be80887f9f00
+draw	19	550440e2019131f7	5dba7a3bea6c974c
+draw	23	2a275300e9ef29fd	4f604dbf52f70a79
+draw	23	a65a40353c8c3985	aff8b94ec4f1a5cc
+draw	23	2a275300e9ef29fd	bb32c8309094d01e
+draw	23	3fef22f64b9ef1a4	061405e2b562e32b
+draw	23	58f6b22334cff8cb	29f82016ffea2f97
+draw	23	928a1cce0a31a256	5cfc0c7c1cbdfa04
+draw	23	e732eb7eb5aa819f	fcc78fb3953b2db0
+draw	23	af52b516120a22fb	7dff6eced604c371
+draw	22	e3e33d7c62fcd90d	1b1c11bbd5999e32
+draw	23	ac872d85845c2d8f	1447d31160e906c6
+draw	23	4c1d77aa85620c30	780c0f294c947c7c
+compute	7a6176f993526a8b
+compute	720d7bbb7ccd7e70
+compute	bf1f9431db182450
+compute	df310f53eb2ccce2
+compute	d1b86435fc75264e
+draw	23	256cbf01264cbacd	0fa61cb14ea18f13
+compute	266f5c8ff9770b68
+compute	b8fd83698cbdbdb6
+compute	fd34852df734fb3c
+draw	23	f9b058d6939865cc	eb400c7b323ca8bd
+draw	23	7dd9d69dbde1e085	126e2f195aa0601b
+draw	23	7dd9d69dbde1e085	79a25b8480be985a
+compute	a62a1a3df25e6022
+compute	44f33c9bd5636110
+compute	858fa649a72782a7
+compute	d057e6a95de85905
+compute	7261829a21bbfd4e
+compute	862df6358b6b046c
+compute	cc7d4ce0c8ef2ddf
+compute	c03986745631d492
+compute	824faba4dcf24952
+draw	22	606b0dedb4ba1577	7660d496e7a3de18
+draw	23	a65a40353c8c3985	57806f625e5899a9
+draw	23	6b34b9989d37b6d4	7502313ebaee4501
+compute	c69892ce320e8694
+compute	211ceb3be952a3e0
+compute	9987bcc257b0e734
+compute	a84b8da638fe154b
+compute	6ad6511b19d69d38
+compute	ecd91c66fb6ed71e
+compute	e3929dbe89fbd621
+compute	2b17b64984e857c8
+compute	43006157c70c86b9
+compute	dd7ef1b28b74bc1b
+compute	325fe993e444a5cf
+compute	93d9c49fc7c74660
+compute	14c77864c0212069
+compute	e21ee33834460f31
+compute	466fc3f36122331d
+compute	cf730bfaf7b3da62
+compute	6a63e2099919f508
+compute	ff2a9be61bff7496
+compute	ecfa8300437ff3cf
+draw	23	4c56e6642aaba948	094abbf2a6a3b94f
+draw	23	c84dc77a75efbf63	77781b2969441274
+draw	23	b2a11cfd1e987884	f12f46ba351d545c
+draw	23	cd0dd3ca635d7ecb	5c0fca9e8c2fab0a
+draw	23	7a0fe387b45de0a1	9195c11a528d0729
+draw	23	72111aeaa23cb043	34a3f5af9b60f613
+draw	22	c0316a10da97eb83	479d2c126fcd3c13
+draw	23	6c4a1a5e59b38f36	0a130d5cbff88804
+draw	23	c91851c285983ccc	693ebf761981a18e
+draw	23	4cc6ba31f5c29a60	21280e1b139f8272
+draw	23	4096a066d234333d	3db891e05eb769d2
+draw	23	48c1e6aecc1e6789	6ea4084fcb51ac87
+draw	45	19b3826f3d9f33af	571b8857bb633577
+draw	22	0ad641db87816a6c	bba358a92099384e
+draw	23	15563cbecbf610d8	d56cb12a54d1b489
+draw	22	4377495878d1a105	b0e9e4bb32d5485c
+compute	32307b6ef110e84e
+compute	a49c0f70976eb452
+compute	7e8bcf6931c84a4a
+compute	8db50552625426ff
+compute	b9aec947b4babd0f
+compute	fffc1424a558487b
+compute	fdaab3d262de60ea
+draw	23	e1d452c834ddf611	a01e88de3d6eb71e
+draw	23	a422dbf72e68dd1d	d54ac53018d7c413
+draw	23	91139ea3ae1d2dd7	d58c5a9d0867379a
+draw	22	cedf1a9cbc394d5d	f71862548b84df14
+draw	23	4f68a7c1406d591f	d9914c1f1c1bcba9
+draw	23	bb3d6b5f537293ea	5b10f35f36b61e62
+compute	d9ae85e40093c9e9
+draw	23	9f672c7ef07994be	67a17609487f91fb
+draw	23	6e197607dfcb63dc	0183dc52c75eb62f
+draw	23	a0e1c9742684c564	452b74f153d2f3b2
+draw	23	480ec679eeb7d3f6	74ace2b08f123e87
+draw	23	7049e82abd39cd92	6ea4084fcb51ac87
+draw	22	7049e82abd39cd92	6ea4084fcb51ac87
+draw	22	82a7a28d6aa2289b	8ec6e10c228effad
+draw	23	50f24f22f7d40e74	96bd599a8d7bfab0
+draw	22	6b88b23131a088f7	68b86eabed7244c6
+compute	81eebc0a561ae95f
+compute	11f9da7582f3d132
+compute	a93f8c5bbdd8d1ea
+compute	c7bda838993b95e2
+compute	b5c7ef1ffc39b265
+compute	c93bb79d86c84fb7
+compute	4c8578ed75d96dff
+compute	8d68a9e71f6b69e6
+compute	358cac80a70064b5
+compute	60164564ccc5c96c
+compute	2e4188aad15798d9
+compute	99914b7ea7360b58
+draw	23	b272a939377b14a5	aa2ba36b49070b1f
+draw	23	288a132f389d5d9a	8ec6e10c228effad
+draw	23	49e06a6d48a0227f	22700a105a7a60a1
+draw	23	8dad0388f0d66acc	96bd599a8d7bfab0
+draw	23	212afe376989cd67	6ea4084fcb51ac87
+draw	23	6744182e253fefed	aa2ba36b49070b1f
+compute	ed7b5b4b049ff057
+compute	c39c6f893ec3a7cf
+compute	36ad2de69de968db
+compute	9e2f188b85bd9157
+draw	23	491381ff3c2e00ee	96bd599a8d7bfab0
+draw	23	b7b096e374638bdd	685bf56850e02c12
+draw	23	27dceabcceeccea8	fcc78fb3953b2db0
+draw	23	918cbd6548da3009	6ea4084fcb51ac87
+draw	23	57afcea21850ff2e	fcc78fb3953b2db0
+compute	f9f145776ca2d9c9
+compute	b131406bd0c55684
+compute	8fbcad2b7512110d
+compute	b9322a62628aa6b8
+compute	b39579d8311ea679
+compute	88aac87b518ca4e8
+compute	f8213fa1296b3360
+compute	90377e60cdaaaa82
+compute	d3fda83146518859
+draw	23	ab68f2f6272a6b46	685bf56850e02c12
+draw	23	53bd0bfc58c9ea47	6ea4084fcb51ac87
+draw	23	21485e4cd731b431	6ea4084fcb51ac87
+compute	80166a8a3ebfc16a
+compute	cb7085512bcb750c
+draw	22	15dbd66cc35abbb4	ed3631dadd680e36
+draw	23	8b46198d3e9134be	ca5e43d00aeeb100
+draw	23	f1d76b0edc416d53	cd4cdd989b8cb06d
+compute	842ea17a4c067b21
+compute	c947eff16071f222
+compute	26fcc1335926c13c
+compute	db02589212a736ae
+compute	75f5d73b5c6d23aa
+draw	23	f31cc3fa9c1fdbd8	bdab2605cb90d0bd
+draw	23	f31cc3fa9c1fdbd8	de9ab78d28addab8
+draw	22	3c3f492538024455	54d8ae1b50681d57
+compute	1abb65151e7ff707
+compute	38a243c95e98bf77
+compute	1901ec29ef3ee842
+compute	2f9b65601d69755b
+compute	dd3df6c3bd8f3ee1
+compute	9d3562f0b0793370
+compute	7729ca8c1be3ea22
+compute	55531d9a919b6cc8
+compute	b54fd54a8454baef
+compute	782216027b25a462
+compute	a1077c60318d22f4
+draw	26	fae0cf9cbf40bb3e	1ccd414df58ffce3
+draw	26	65d9dc96e501bf47	3327ecc797ef05c0
+draw	8	0264d363169e8c49	ea10076a7312cf99
+draw	26	6e4b5d881048caf1	2aa3888da0d9fd62
+draw	26	6e4b5d881048caf1	a0cf8391d0110154
+draw	26	cb28eb5aadf81523	6bc42e654e2d9f49
+draw	23	1694fcbd0c4a4c3f	06c79db67a809ec3
+draw	23	2d41f3da25a3bb0f	bb3b982ff09f5e16
+draw	23	6e4b5d881048caf1	d223a04a32722c40
+draw	4	58bcb39edc4adae0	123db5ceba8a22f1
+draw	23	f67a4fbc4da428d3	e65008d3c31080e2
+draw	22	6e4b5d881048caf1	507d31ea0dfe38da
+draw	8	b299dd3754427856	c7ad53c1da647097
+draw	4	a1364ff608f17c96	92cffbe0d9f4e227
+draw	4	bbe0ef745adae559	1c0b831110cfdc67
+draw	31	a1364ff608f17c96	d51a8e8686145315
+draw	9	7a2e776e086b6b42	cbfe928256a67267
+draw	5	b299dd3754427856	c2ca3b9a79797041
+draw	23	8a8935dd56781fdb	ffdf477e7e4e1890
+draw	23	4f57b33431587106	83e68acbbe5c289a
+draw	23	92fd5bb26a56683f	6687bc82c2661756
+draw	23	ceb36c8981d00421	7d860aeec2420bbb
+draw	23	0ab95a8fc9f42628	6bba82768662db57
+draw	22	59b873e504d1ac80	d2dbc9056ee1b732
+draw	24	1b78f78becbb0ebe	b33fdc68d5f5cd4a
+draw	24	e8128352ff950b4b	e781a7c7c80d3f6c
+draw	24	7278f0d4fe21393c	c7154ede1ff633f8
+draw	42	e893030e2e084118	5a95a1a76465ef59
+state	47	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.mask=7
+draw	47	4f207479dc3904fc	078232632129c36e
+compute	91c87f0124a9f530
+compute	f8ccea06defbbea4
+compute	1439087607008356
+compute	bfc9655f43421da5
+draw	23	2a2958aa4b6d6105	e65008d3c31080e2
+draw	4	b299dd3754427856	14f17c2025ea7946
+draw	26	f67a4fbc4da428d3	41b1412787c49dcb
+draw	26	dcea14cc6fd99f82	2aa3888da0d9fd62
+draw	7	3c3f492538024455	03bd2da0cecd6a50
+draw	7	6e4b5d881048caf1	2aa3888da0d9fd62
+draw	23	8caa487dc451cfb7	b8c5b8e07e977eb3
+draw	23	175aaf3f61552e07	86c43c92b658c45e
+draw	23	f0722e2c8d54c19a	6ea4084fcb51ac87
+draw	23	fcd2834cdbbe5489	d58c5a9d0867379a
+draw	23	83fff6e73d9939d1	d58c5a9d0867379a
+draw	23	0aab3e628ab61172	86c43c92b658c45e
+draw	23	ae9e8e6c4d9627cc	1e1c5d328ad21b4c
+draw	25	69d7b25a3694cae6	d2defc756f5701a3
+draw	4	0264d363169e8c49	6161239714f149b2
+draw	9	6b7ca2eafde36ca6	b00680d130558219
+draw	4	0264d363169e8c49	3d8af22ec6a44a0a
+draw	4	0264d363169e8c49	2a6bacb02e8d2d6e
+draw	4	0264d363169e8c49	98aa6da2ae9476d5
+compute	9ab2d3727ace4c37
+compute	7f5ff993263e0243
+compute	5753e259e3dbe99c
+compute	1b0b925d6fa7fef3
+draw	26	5bd0092f82a866be	7d64d4cf6ca6f19a
+draw	4	b299dd3754427856	c204a1ffa3e4bda2
+draw	26	f67a4fbc4da428d3	034edcfb3122b9a2
+compute	4b2ab5681519fcbf
+compute	3b77320192d96b5a
+draw	26	762a5849e6bf67da	3327ecc797ef05c0
+compute	2b5675af6365f2c0
+compute	a01245b2ce5d4e03
+compute	d1e8124d8fd49fc6
+compute	db3ae5d3fa8f5fd4
+compute	66a67c32983f5d89
+compute	177032a9fb9c44e1
+compute	e0afe5f3d8c80715
+compute	1c0951a92879c12e
+draw	31	58bcb39edc4adae0	5b35524bb54c4dc4
+draw	31	937ed78f388e8941	aff31f384be7c4dd
+draw	26	5bd0092f82a866be	765f9cbc2861c8d4
+draw	7	762a5849e6bf67da	3327ecc797ef05c0
+draw	26	92cde0df37817db0	3b597a8b677d17ad
+draw	26	92cde0df37817db0	559349a9a3703fe3
+draw	4	a1364ff608f17c96	974f49f353140cac
+draw	4	0264d363169e8c49	a4597228d07070d5
+draw	4	0264d363169e8c49	d1a695205ea3afbb
+draw	16	209ab1316a6aa281	5c81f13bd12fe4a5
+draw	19	2e91e53eab35da3c	e55b766428309aff
+draw	17	3b009c2d7bbd9cdc	4f1643ffde1e2253
+draw	19	8b765b66abe48064	e0d094ff6fe28734
+compute	9743988c8feba1c4
+compute	d0611eb2f94b9369
+compute	e0cfbf9a6d7b6084
+draw	22	f0722e2c8d54c19a	bba358a92099384e
+draw	23	c9b9d12023c2c66d	d56cb12a54d1b489
+compute	25a839ba15fdd9d4
+compute	4fa26cb4484abaa3
+draw	23	fcd2834cdbbe5489	795c73af8ab269ce
+draw	23	1f43aa7bb3238bfa	85c92e32e55e24ed
+draw	23	b24e7312d6ccad80	6bbe3554e44f9b97
+compute	9d55555d2e7abf98
+compute	a55bd6f477253ede
+compute	6e53b6de6cfebc93
+compute	abacfe68ab445ca0
+compute	76a7b1a1cb27d185
+compute	5424b8ab3c05c4fb
+draw	30	9f46473eda6b09df	daa1d912da295c35	fa792b1c5fa2ec05
+draw	23	6f66bf6dbea6af8f	452b74f153d2f3b2
+draw	22	1637afb8155db59c	8ec6e10c228effad
+draw	23	02c55c9a9c4596de	74ace2b08f123e87
+draw	23	862f6086e45b19f6	74ace2b08f123e87
+draw	23	4bc89efd609fd673	7ca49674ba83160b
+draw	22	621435efba6fb832	68b86eabed7244c6
+compute	8799f08495133c68
+compute	54fc721f6c42fe76
+compute	37e3d02e5a37b124
+compute	23913dcedc2353ca
+compute	1ae5153b81be62d3
+compute	bc1d305b3e48e81b
+compute	b39905ec9cb1f25d
+compute	eac48431562fe87d
+compute	6e0139f4ad266dec
+compute	e13bf8569e19f311
+draw	23	b2bf5e85dc2dbc00	e9050391a4be58ee
+draw	23	e18992f4a7014024	b56e0d18c4ec09bc
+draw	23	6ac37f09a013a207	b56e0d18c4ec09bc
+draw	23	8d2bd2c8829081c9	cdeff56a240ee70e
+draw	23	1e47219beffa9de5	5bd6f0161b6abde6
+draw	23	b2bf5e85dc2dbc00	6c3363946cbc731c
+draw	23	c66ba752b70a6b32	256532e5a4d39a82
+compute	362a674bcf714e55
+draw	23	b2bf5e85dc2dbc00	331da759fd817fed
+compute	c7b8377150883d9d
+compute	8bc3fa4ff70aebd6
+compute	246f49ebf4ee3196
+compute	7778a1c41c485791
+compute	1970a796237c26d1
+compute	be4553c300f65a22
+compute	255641840bbd5da4
+compute	652a151f0a03673c
+compute	5ca4f1c4148ce9de
+compute	d6466a05d9a2f52b
+draw	23	66b477eaea85063c	4e2a867c9f1f00c1
+draw	23	c64c64336fd1376b	6a76289540f7b927
+draw	23	ef03ecb00f2b3ce9	6e8450dcb079b8f1
+draw	23	aafc3585a089ede9	86c43c92b658c45e
+compute	6793409c681fbbbe
+compute	016ad3b0c94bf0b8
+draw	19	f69312eaa7a44ed9	79c54ab241fb6ab7
+compute	5ce4cd5b16ecf875
+compute	d70f05a63d5ea223
+compute	c8a523010d656125
+compute	e1e6295df1794499
+compute	a45496fb5aea4d64
+compute	3f8fd9465a21d793
+draw	23	a946ac5308568b31	9c0e20967945e756
+draw	23	353c444ae936e181	e2e00884a4f1c2fd
+draw	22	337dd4ab86efb234	60533a2dce63ff01
+draw	23	ae0f67066120ee96	6ea4084fcb51ac87
+draw	23	10677b23fa78d818	2765d8f18c9a4141
+compute	1852b4a9aa39fa0e
+compute	e656eb4e609d0d4b
+draw	23	03df8c26fb9fce5b	ab040c93a45c357a
+compute	37b9a26e1e3b9c8d
+compute	aa379fa847eb1b3b
+compute	f59d8ccefa7ed4af
+compute	c7493d1853aea060
+compute	089a476119f3a449
+compute	eb7d82f466796031
+compute	27690cf96739c690
+compute	995a34ceefa3b53e
+compute	24820587b8b5a277
+compute	c4c56d60a0c2696f
+compute	63e7fca5a4487a7b
+draw	23	2318d04363aee302	0c0f57afaea2b993
+draw	23	eb702cc170cbdcb4	2a3ea4c70c3f130a
+draw	23	1575d5667af32807	3a064be0d11d9ec0
+draw	23	05259a2dac26359a	52cdff385536c83d
+draw	23	f1e49f1b0d71e9ef	ad2b5fc16acdde85
+draw	23	baa20c71f489f67a	f9405d9701af2e68
+draw	23	ca8c444e82865972	078f807f0ff512c7
+draw	22	29d71be53b3928c7	e48cfefbc35f4ced
+draw	23	d318a9f89156fd10	c43f1c9dd760e679
+draw	23	f8632e64a39dda6a	d6f8781741917cad
+draw	23	0a3582947c544160	7dff6eced604c371
+draw	23	cd2b5094922f595b	ad2b5fc16acdde85
+draw	23	4096a066d234333d	bbf7f186a26fcfc5
+compute	2a7f02cf1ec2fdf1
+compute	611d3e4600359e66
+compute	22dfa4e3c7f94efa
+compute	52801588be9039d6
+compute	00c6e41d6ae604e3
+draw	17	0c4cbb2ccfad5910	844a9e0e2bda8411
+compute	5f2bbb8bf8b9252c
+compute	110d7f133831a412
+draw	22	26ca98cc29b42d28	dc4bd3c931dafef3
+compute	8795475aef7a230b
+compute	3f79ed690b8bc7f6
+compute	1b8b0493fe8c34fa
+compute	efa175fd79a05f41
+draw	23	6e4b5d881048caf1	2cc48b8f898ba60f
+draw	23	b82d35b19766d021	7bb11a550aedb0e9
+draw	23	3775604705b9bcd8	2968ee26662830ad
+compute	9411b735ba19bc20
+compute	36c52cd3d1075a6e
+compute	e14b172da71be384
+compute	b0c543ee17eb7b1d
+compute	6d1a966767f1a9a0
+draw	23	40c6ec43cb3135fe	643d5386d3d8782d
+compute	9d7daa4233a0b45c
+compute	ae3f27620c47054b
+compute	a3daf4fda3d741bc
+compute	354c4be8a289abc0
+compute	84c549535958c412
+compute	42122bdc8fe0a1d6
+compute	b9f5898c576e5a71
+compute	7e0a912ff9008d70
+compute	a1259ef9dbe94d86
+draw	23	381305edd72b2285	6cb83cd293fc7a45
+draw	23	eb702cc170cbdcb4	b70c5fab97e317a3
+draw	22	0d7b3cadb4b1656d	dba5dbf1647dfda7
+draw	23	44ca54a05b687184	e6ed965bf4642d24
+draw	23	8bfeaebbff7ce6f2	472c436faa17e4e8
+draw	23	d8cd034ff3df4043	75c7c6496ab9be87
+compute	d2a65364afcde6e9
+compute	bff379d0951b39f8
+compute	5d0f4eab4aa43723
+compute	147a742da51473b5
+compute	76707e813a19ae48
+compute	0ee148f31337dc1e
+compute	413efdcf7e20769c
+draw	16	6e0adc194221808c	32c85a2da4f8b0eb
+compute	17fcfc420b62b131
+compute	87239606665a989e
+compute	1763fd6da1054155
+compute	c8610967a693e888
+compute	765d5b543c2b2a82
+compute	34c8264f0af64daa
+compute	0a52155f5d69e0de
+draw	19	37ece8dc172aee36	a2b3dcc5ded5aef0
+draw	23	3b7028e97dd787cb	7ca49674ba83160b
+draw	23	4fd519c92760aa0f	298cc0320acaf8a9
+draw	23	6487cab7398589a9	e0fd03b11f05ea80
+compute	f755ee7582df9b70
+draw	22	2863f48bbe120bf6	d6fff265e0e15ecf
+draw	23	19ddd99485c26808	fcc78fb3953b2db0
+draw	23	7049e82abd39cd92	fcc78fb3953b2db0
+compute	30ac028884e1e04b
+compute	85a675056d39da28
+compute	9efa1155e3de5c13
+compute	c994031591012740
+compute	8f08550d6d81d2a8
+compute	92d227144942fa05
+draw	9	7ca497ae73353e3c	546febe0ed98d612
+draw	26	6e4b5d881048caf1	c14137d44e6805df
+draw	7	6e4b5d881048caf1	5a0379343db70671
+compute	b23c71a2de16a699
+compute	5827812e5847cf0e
+compute	1dd7e85a869c149c
+draw	26	d0984d0de8e8e143	ca2d75dfcf0f0bb4
+draw	7	ac678e2006464825	a1a969eb6ee6a75b
+compute	75958aede5ef7524
+compute	41128bc08bdf3ca4
+compute	974df7c763df4a2e
+compute	78590b13b72361aa
+compute	a97d153925c39d08
+compute	52f4f6a5709e5407
+compute	c479c09cc3fb265d
+compute	956b7688983ea95a
+compute	b37496d8908ae279
+compute	c873be2f1b225085
+compute	97dde9d801e6cbcc
+compute	d52807bc388da10a
+compute	e1169880184fb3eb
+compute	599c7ebbf95dc511
+compute	11f96d5f31b01930
+compute	46bc44adc6951e39
+compute	92c6617172ab648b
+compute	e2583d4de05f60f9
+compute	d3de8f858ab469b6
+compute	bf55fb6354c60494
+compute	8e907e8993e897ef
+compute	24422bed4c12eea2
+compute	85d47c5ace33a8bb
+compute	7b51cd6e54e94e1e
+compute	934cbd051fc6fce8
+compute	a00d8689434efd19
+compute	9a84f28af8035bf3
+compute	22b79cf9a0396f0a
+draw	23	1ae724b5aed3e7be	e7a096747b6ebcbf
+draw	23	78669e7eab39871a	a09e8d42d4b0175d
+draw	23	ad44de04d6737e18	70998b5e53d64634
+draw	23	42d470697a1234e2	463f0a1c131c627b
+compute	4a8d9374b16fe75c
+compute	6e60830e9382ba27
+compute	de22d0640386c254
+compute	ae8038b83ed6a313
+compute	fd9260c1a00e26cb
+compute	34cd1537a69ec1d4
+compute	15b46b0dbe9b1a15
+compute	b36b5184f2e75d02
+compute	121d0b679e63f1c8
+compute	4f3296e4b670f516
+compute	b890d521df5e8f5b
+compute	aa78c4606ea8ef97
+compute	66ab6f48f57dec76
+compute	2044b08b9810eb8b
+compute	c68a43598db0c6ba
+compute	d248cb277dbf58ea
+draw	23	945dd9a3ca272d16	75e622d97f77f156
+draw	23	a66f0fa696debccb	9d602dd581de0756
+draw	23	ac678e2006464825	4afc954510c66227
+compute	9e7fe8bfb72aacb5
+compute	5f1d8273352f93e6
+compute	649408602c6a1c06
+compute	414c543b4f7392c9
+draw	22	eb3155657372bc19	49b93b75f904b6bf
+draw	23	3e6d5a7b066efbf3	fcc78fb3953b2db0
+compute	7e99e9bb9f8c5f3d
+draw	23	2fca3e194af7a8aa	5947d2c2ae0fc061
+compute	70abca4af6216b8d
+compute	740d1bef6681cfcf
+draw	23	4cefd84ba9a09d1a	c6e8dcece3404538
+compute	76fc88e7f61d0d4b
+compute	0020fbecc57c392d
+compute	3ba26f2dbac641e0
+compute	82b3230c3984c62b
+compute	e73d90241c4b4c94
+compute	cc801850099b6bd8
+compute	450ca770883f397c
+compute	e75cf31131417150
+draw	23	496afc58944ea717	e65008d3c31080e2
+draw	9	69d7b25a3694cae6	1ba23e7837b9231a
+compute	d2f785b271c0c91f
+compute	b48489b1078893bf
+draw	26	6e4b5d881048caf1	d09b707354012590
+compute	4827b0b96d6737ad
+compute	31ac520f269f0ddf
+compute	94519acc220d9288
+draw	6	9f46473eda6b09df	7a1a877aa52e6a20	3e1c3c7e640c65b7
+draw	26	7863e327268ff2c4	ef83d8a3f8715990
+compute	d4914cd93f5a5286
+compute	c276c14c56e20fee
+compute	27f0f2b248ec9aa1
+draw	26	12a769de9be86268	2700278bf9cef7c1
+draw	4	a1364ff608f17c96	6ebba72a462bc27a
+compute	0c1a4e7c79fe933c
+compute	ce75c4f90121841a
+compute	273b793efa0b71e1
+compute	fb964d599dae6f02
+compute	54e07cdf5b9b00e8
+compute	c494580007c22190
+compute	8ac69a5d7381942a
+compute	9892440def31b679
+compute	c351311f51583a23
+compute	b412f9bd59dca05c
+compute	c3f97df91de5f59c
+compute	02fc0aced2733f1f
+compute	87f0146e2d05e798
+compute	9f8efbd0fa8c297a
+compute	3aff7db6013a67bf
+compute	0366a9cf33df7316
+compute	0728b16710fd2644
+compute	1371fd24051b04f5
+compute	d9250cc22b04b6ed
+compute	77ec2dd506a28ebf
+compute	ff8c126167435028
+compute	1aeb4e6266fcbad9
+compute	55353f13b641b9b4
+compute	21f5dbacf8c3186e
+compute	40e7a63c311a09e8
+compute	a8d445e816dd8dad
+compute	5bfcacfaea10ea09
+compute	91463725d84285be
+compute	62628be10bbaf99f
+compute	df7ce42b9467be70
+compute	52508b89db8a685a
+compute	3bf56b6e0f7a6c1e
+compute	915418668266d320
+compute	65e4d24f8b40001d
+compute	d1d1606f75991708
+compute	f1d7dac385c4f4f9
+compute	0b558fe5e5e56631
+compute	a427e91a0a948afd
+compute	538a7cb89d1f5dcd
+compute	d38cdfb0e9a1924c
+draw	16	b3fa940c4a3c81f1	5839a734b4f7f33f
+draw	16	54273db11a783f65	724cda96be4cb17e
+draw	16	e6a5c45d77d63e3f	d79c1a234c3982fd
+compute	32067330080b7164
+compute	084a35b601028b13
+compute	f21239e25aff37d8
+draw	13	011934faec61fe29	ba3f9857e01193ba
+draw	13	183e24c3dbcd15f4	ba3f9857e01193ba
+draw	13	ecd84dee58d34d51	ba3f9857e01193ba
+draw	19	1c7ea5b40dc4aeef	b22674e06a02cc8d
+draw	19	aab97ec74b627db4	5908d360967c15f8
+draw	19	5e68ce3bc01d0d42	a3d1dde21e6c3694
+draw	19	c8aedf5e40313d9c	adb3a6f4405e6310
+draw	19	bd56c319c87623ff	5278b211766eaee0
+draw	19	a5b02195ca7c5a76	b45fe18a629915eb
+draw	19	d310a07f16b85fb3	88f50b7837640098
+draw	19	dce51be9e8709b96	a58a931f104721b2
+draw	19	48be9c05b20a6270	d4476f4465ab64e2
+draw	19	27ae0fa1d65973f3	cf75eca6ef853e93
+draw	19	0631187aebc52cde	1713933e7f4ae357
+draw	19	27ae0fa1d65973f3	b96b3a9307888d68
+draw	19	48342359d905575f	d96c23c5a43a64e0
+draw	19	72c8ea2b110fe950	04bb3e65bcb8ab28
+draw	19	db4bd10f6a69242b	6f6b9648c815a60f
+draw	19	567d2c7f4b89f2dc	ca6bbf50cbab53ef
+draw	19	aab97ec74b627db4	b54c97267cc17fcf
+draw	19	dce51be9e8709b96	5d1eaf3750338a14
+draw	19	524f03c37242c9d1	8d1007bfad010abc
+draw	19	59d905ba8b11ccba	4770ee5851454583
+draw	19	410f4d561bb71993	6385217b8994dfaa
+draw	19	e40bd8ba63267891	a00cb018f401ecd5
+draw	19	1dabe987d1e4cabb	5508f156eee8798e
+draw	19	50358b0756e1e305	15b1c8459ff5e724
+draw	19	0b76c3b6694ee943	9e27731c197e83bd
+draw	19	410f4d561bb71993	067ef9529e58dc47
+draw	19	0b76c3b6694ee943	509f7d94209fbd38
+draw	19	0b76c3b6694ee943	1a325f93b7a27f05
+draw	19	0b76c3b6694ee943	632612745c523bea
+draw	19	a66e82f0fc74b84d	8ae32b8bdf2ddbd0
+draw	19	a66e82f0fc74b84d	d288d03fcb0b17a4
+draw	19	410f4d561bb71993	6366e128f2ed8444
+draw	19	567d2c7f4b89f2dc	f15e73fcf5b32532
+draw	19	da6d34345133cccb	8259d4c4c83bf96c
+draw	19	a66e82f0fc74b84d	9f121a43b50a37df
+draw	19	410f4d561bb71993	43143d428ef6e16a
+draw	19	bdd46e48beb5dbfc	3f2449f7614efee0
+draw	19	0b76c3b6694ee943	1dd49064e35eb8f5
+draw	19	26dcfba72f8e380a	eb046c8826532693
+draw	19	e40bd8ba63267891	b44417ed4ead136a
+draw	19	59d905ba8b11ccba	a880d475eaf39f80
+draw	19	50358b0756e1e305	207be081358a562a
+draw	19	b7edf9828091b981	4506695606bc9d6b
+draw	19	a66e82f0fc74b84d	fd88f2b7dca49aa1
+draw	19	a66e82f0fc74b84d	e1dc0a56a95e8de1
+draw	19	ba6d7a95a0bac485	ba502c025a178812
+draw	19	82b2152631e36245	994b1e034f9571a9
+draw	19	466c5fd51cfa3f28	edbbd769787c464e
+draw	19	4477247b5fecfa7d	aa20b6e6dabca11e
+draw	20	1b39afb63867bbd9	ae45911ce3f6d9ac
+draw	20	2f8e21e74b73dae0	73bfab69d78173df
+draw	23	57efdec3bfbb4b45	6dc56463a430a1c2
+draw	23	657a4a03e4e889de	95d2890ca732cd38
+draw	23	a89684bb4346132d	13bd7f382d05db62
+draw	23	25aedc2abeb2f5df	dd74823763127672
+draw	23	7eef92fbfe59ba40	acb43fb3e2de29ea
+draw	23	f7a717de955409f9	7f91ffcf348162b9
+draw	23	0f12fd38c4f34677	1c246a3f177f1ba9
+draw	23	856d584d67d48c2d	57b5ed22231362b4
+draw	23	6a0a5048de73e67f	db4256316c5d6276
+draw	23	b58a9898c61f5732	09ebb1fcacde5aa5
+draw	23	71c8d5eadd35eb29	4965a509cef08b13
+draw	23	d3c6cbdafe61bc9a	f681b068067a7ec3
+draw	23	a32911863f314ee8	46205bc902531393
+draw	23	9afb9b9a18415d9c	46205bc902531393
+draw	23	af3e5c505f8cbc73	d597a8228187af39
+draw	20	f87b2f7c481f2636	19ed7bb9a8460a1a
+draw	23	d131a18cff04697f	fc1fc0f73859218b
+draw	23	f89c1742fc77715c	0864b1b307edccd8
+draw	23	f3a88d7e804de6e7	4b0c12e2fb3fcb67
+draw	23	4c7c08619f56663e	9944935d20794abd
+draw	23	4c7c08619f56663e	81655c0f0947d6b5
+draw	23	56c0b73a20999798	efe7f06c973ac3cb
+draw	23	4fb593990b178a37	a85771dbff05783e
+draw	23	600ad55955e63eb5	64259cb042cc64c8
+compute	ed6336a2c57dac0c
+compute	8d8664a7ab59a2ea
+compute	afe6b313c09c4f02
+compute	13f3f11812a0f1be
+compute	11dcda3eff0c72df
+compute	5285aa1da47fc3d7
+compute	edac522dd920a244
+compute	bb34083f62537c4e
+draw	23	4bc3a9cd44c36145	2f2b6777c99db096
+draw	23	9b8a3d5a25a7efdf	0fea7a90ec325b6b
+draw	23	f9b058d6939865cc	745d879e3a717b23
+draw	23	6c86c8c47e92c240	7b811347f38ea1e6
+draw	23	7a2c1d362e0648f3	ed459ecf3b9ecc2f
+draw	23	2791c9fb07924948	ec04ee4eeefbb3c9
+draw	23	5342856dd5f312a8	604cd3293f3db21a
+draw	23	ad1de94d63562291	ee2de8cf8e08820d
+draw	23	8825611a671b72d6	87dafabe0d4682be
+draw	23	ad928a2bddb2f0d7	d312088dd046ff68
+draw	23	ad928a2bddb2f0d7	6ea4084fcb51ac87
+draw	23	37ece8dc172aee36	46f2a7f06c6a1723
+compute	a187f2638865b4d2
+draw	23	f9b058d6939865cc	0e81fa6ed7434e08
+draw	23	ad1de94d63562291	7c13d97200ec167c
+draw	23	2791c9fb07924948	04294b6c68f1296b
+draw	23	b32e45741b861098	87dafabe0d4682be
+draw	23	1019741d335d6c74	d312088dd046ff68
+draw	23	1019741d335d6c74	6ea4084fcb51ac87
+compute	5f1a0a8d773fbd84
+compute	a23960436ff8ec7e
+compute	a821afde21d7fc4c
+draw	23	aedbb7a81271393b	8400ea3448bbcfa3
+draw	23	b2bf5e85dc2dbc00	46f2a7f06c6a1723
+draw	23	193a93c4de5fd62a	6ea4084fcb51ac87
+draw	23	55816229e378abcb	96bd599a8d7bfab0
+draw	23	3954ddfcf105e82b	86c43c92b658c45e
+compute	5595b8713c879c48
+compute	8772755948a09ca0
+compute	a5156b5626e4c7e4
+compute	6ebf263d29234b2f
+compute	cdc707df49798294
+compute	991fd54c1902cdae
+compute	ea9e057073c7b731
+compute	54e79b6706686393
+compute	a47381a418ca7643
+compute	5d2e8d18f77f110a
+compute	ddc13e6854592a62
+compute	ac56ab12885f154d
+compute	7b016705e854cdd0
+compute	14e326508a7e796d
+compute	387bed59db800837
+compute	11664c2ac937eea0
+compute	04a31ad3394b9823
+compute	ed4013cf185109d2
+compute	447acb29f2fbafc1
+compute	9c9579550ba5963d
+compute	a86900198d502596
+compute	ef82a5fa3ac898a0
+compute	06f11f80dc749a74
+compute	1bc0c3e1cbd9eca9
+compute	f2b47215ebc75029
+compute	6e33c994e28fdfe1
+compute	d8073e9e0aac5c5f
+compute	e91e8f1df27260ff
+compute	77f7f4ec19943d18
+compute	af8ea5909c7d93ac
+compute	480ae8d0e795cdb8
+compute	bfe4c5a50be20d95
+draw	13	417deb6d1e624c59	ba3f9857e01193ba
+draw	13	8b0e577801ca69f1	ba3f9857e01193ba
+draw	13	be02e8908eedc164	ba3f9857e01193ba
+draw	19	bcea22ad17e8a0b6	3e7f550ef4b4c8ec
+draw	19	3e2b0fa9127b9744	dc958d1368d603bc
+draw	19	b2527ef9dc6c01d0	33de22df505f6a01
+draw	19	326411cdff658ff4	99195e473138d1ce
+draw	19	6dc73ccf86cdd1a7	995ac1538cb4d572
+draw	19	d9d11a423ad81bac	fceca20ce85dfc4c
+draw	19	0e220f915059c85d	6b535984fccf4918
+draw	19	21ff35f46d4df724	d7ad2eab40debaf3
+draw	19	85c72413a36572b4	39a570a45445c9ff
+draw	19	21ff35f46d4df724	50486317a49eb503
+draw	19	784acb98ac6723a7	87da5fcdb20e1b0e
+draw	19	cef5fd5ef8c4eaea	89a65f350c36c57e
+draw	19	66f1445961baed51	c39332566030239b
+draw	19	d073b212bef1aaeb	85ddc5299bb3f025
+draw	19	df89628c57564679	7c5f40a1e5e98457
+draw	19	0e220f915059c85d	b078f535ffa6b2d7
+draw	19	326411cdff658ff4	cea314eeb5bbe5e0
+draw	19	bf54572575416931	4a2025411d515ddc
+draw	19	ece3df8b22dee830	78cc82d2ea00eb70
+draw	19	959cee19930e30e8	5abd8f1239c99b9d
+draw	19	d41aa8843b29d66c	3a537c78589bf704
+draw	19	326411cdff658ff4	032a5ac4c2f612e5
+draw	19	f67c224d3b4e8294	ef40b58ddc3944f2
+draw	19	66f1445961baed51	0d979c732bf29ab3
+draw	19	3f65f647e660016e	e4539794e340567b
+draw	16	3438ae69abccb384	ba3f9857e01193ba
+draw	16	f8112f7da94dc5eb	ba3f9857e01193ba
+draw	16	6a3c865f123cee3c	ba3f9857e01193ba
+draw	16	9d5fa093f050dc84	ba3f9857e01193ba
+draw	16	96fadd051b84c28d	ba3f9857e01193ba
+draw	16	a098ef15dbfe482f	ba3f9857e01193ba
+draw	16	b5211b0fa5dad207	ba3f9857e01193ba
+draw	16	a0b11d5e1693c491	ba3f9857e01193ba
+draw	16	804c1a4aec47f60d	ba3f9857e01193ba
+draw	16	8da027fd490190b2	e788ae78cddcd962
+draw	19	3f65f647e660016e	d594d8ccaf1c1a19
+draw	19	e1326a53a50f140c	5328cc3a661b026e
+draw	19	982441d29b81b707	5a7e4e2f1a9ccf35
+draw	19	915c39bd8e7fdf61	01725525e773458f
+draw	19	8ada41ee1c5ed1eb	e413cdb081ff219d
+draw	19	982441d29b81b707	57dc8f6065a1e7b0
+draw	19	49bb5fbd24611dd6	3bc2424ae4001d88
+draw	19	582121a0017d3fd1	d2b2374cb3afbca5
+draw	19	753d11f50d7377aa	34acb51e369e128d
+compute	678de21ff552583b
+compute	28ce94aac67dedbf
+compute	b2b03bb25a1987b1
+compute	93605a425853707f
+compute	75cac9141a18b535
+compute	364d938a0047c9b4
+draw	19	df219a6240f9e848	d5af2cccbbd9bf14
+draw	19	179c60aa677c46dd	631166050a4eedd5
+draw	19	91e544bb865c4b50	16ccfdfdd704e7e4
+draw	19	1b2ebe31f9ff6353	28cb6bc25bd14b93
+draw	19	0d95caa3243ff12a	3f0e6d3de70eb069
+draw	20	db24a94b3ced5028	549d816ae4395df7
+draw	20	f7baf63d9abbad99	5bd724e224855020
+draw	23	640440bdbf85699b	8309d09e497e1ca2
+draw	23	020b640080506870	27c604d03e0ec8b3
+draw	23	f8b7ac9ae8547d9f	256532e5a4d39a82
+draw	23	39bfad88cdb03b26	256532e5a4d39a82
+draw	19	23902b389a8f6862	d47476cf1c286154
+draw	19	326411cdff658ff4	114a8849d3d14054
+draw	20	5668783b13cd1cf7	3c71f41b30a02660
+compute	7933e504349bdd66
+compute	958fcbc278426e60
+compute	526c84ac5d982954
+compute	a1e2cb63d2faf4af
+compute	15830c5403a69882
+compute	088c19286b75d9f3
+compute	e0b129eecb52e6c9
+compute	ee8f0ce7d8eb1d4e
+compute	5cef6a21e4cf3d3b
+compute	0706df2b6c7c3a06
+compute	6718c031208cce97
+compute	a3098153d49550fc
+compute	dcbe3e597cb818e7
+compute	f2a4859547568f5c
+compute	a16a260e021b2c13
+draw	23	d88820f3e7488fea	b63abe1bc0506c7f
+compute	a3f2a2a86b894128
+compute	05bfafd50d332b24
+compute	b01340e16a405d26
+compute	92ae96685c218451
+draw	23	65f9515cf2ff14a4	ebbd5d55d2652e6f
+draw	23	9ff3fa772a862dc9	0396c4069327746b
+draw	23	b5dbf6481eaf9f66	e2e00884a4f1c2fd
+compute	1cd261b3a1deffd8
+compute	b1288bb03e0e0e88
+draw	23	a198768260f6a82b	b63abe1bc0506c7f
+draw	23	c81463de523f2bc1	11f531a5eebce3f1
+compute	270643ddec99d3a5
+compute	0155994eedc3f720
+compute	a934e962c7145773
+compute	0449755e0b2c50c1
+compute	70407f226980e50b
+compute	2c03424c1e2299f4
+draw	23	9bd2ec80c37825d1	fbd1b4b648fce191
+draw	23	e9e9cb2533e62118	a3d0ac59f1615a06
+draw	23	85022a22499ff4f4	c3c063148fe3afd5
+draw	23	892ddb397b3b54ae	8db27d036af0f89a
+draw	23	503e26d8a29f9023	6f1cbe74dcacdc19
+draw	36	cbff3630400bec1c	c4669310029082e6
+draw	19	11e86185cf76da95	64562116751e8d6c
+draw	23	fc4fa6d8dc72d8b8	735b0bd84a5505de
+draw	23	51fd7fb6c811de5e	47e6039e83af5a11
+draw	23	2b318441ca0ccfef	c55e707afa903e5c
+draw	23	d4138e137eb94321	bd7f09f4a74c94c1
+draw	23	f89c1742fc77715c	59e977a6b8adbb1d
+draw	23	194de87f9c7aed2a	59e977a6b8adbb1d
+draw	23	56c0b73a20999798	59e977a6b8adbb1d
+draw	23	7dd9d69dbde1e085	a4104127aa8b80d2
+compute	f79de4e425e4432f
+compute	8b36e242182447aa
+compute	2bb9462a159589c4
+compute	c2e0e56249f605b3
+draw	23	f04bf33bb087bd76	6f8e84325fe25f19
+draw	23	51fd7fb6c811de5e	5e988bff6a3f30a7
+draw	23	51fd7fb6c811de5e	97f5c6ba9f5e0d1a
+draw	23	d4138e137eb94321	59e977a6b8adbb1d
+draw	23	b144fdd4122eedde	1e43732dc05e90b8
+draw	23	2ca1e2dc87531212	59e977a6b8adbb1d
+draw	23	f89c1742fc77715c	411842115ad8222a
+draw	23	f89c1742fc77715c	1e43732dc05e90b8
+draw	23	361404f593c87aa2	2faa9eb4c798cbdf
+draw	13	5723f045772adb4a	ba3f9857e01193ba
+draw	19	f2d5aaa82b082aa6	0c7f3a2a0eddd9fa
+draw	19	bf54572575416931	b07b16cbc22c0fee
+draw	19	4164ee765036e6ea	42d8d1fce954a5f4
+draw	19	1b2ebe31f9ff6353	95b0028408826449
+draw	19	1438e9785dfd3774	7fcf0e6963ed0ec7
+draw	19	f9d1dad32a6b2160	ac45e50e711b46a4
+draw	19	1438e9785dfd3774	e4db3a1c9c1c0cc4
+draw	19	326411cdff658ff4	79ba3c359aede660
+draw	19	c81a926056133e77	24caddab78d3b115
+draw	23	1af312255877ccf3	18169e0cc176f648
+draw	23	1af312255877ccf3	3e934b6fdb41cd0b
+draw	19	d4248fa2bad57887	330bbc1c2f01e565
+draw	19	56d4baebcb7b020d	67fc43f136bc5db1
+draw	19	326411cdff658ff4	0030d2a4df4be4f2
+draw	19	66f1445961baed51	17f194d915ab153f
+draw	23	2ca1e2dc87531212	1e43732dc05e90b8
+draw	19	59702e613daccff3	f5ec74437803b9f6
+draw	19	f22a19142d372b91	96990e4cd660f70e
+draw	19	d4248fa2bad57887	c97479a67f1706f3
+draw	13	6e64f5db831f1f66	e788ae78cddcd962
+draw	19	ece3df8b22dee830	325a756a7bd18b94
+draw	19	a58066dd64ea5345	7379d152b49ef6bf
+draw	23	3e71f0b167cc4955	2efed31ac5df762e
+draw	19	08d5c70b0443d891	9d176613ce7c1d15
+draw	19	af7c39677ee19e45	a0f7640d38ce51f1
+compute	d075c303e9c63dff
+compute	89cdd35df1a71040
+draw	19	7fe76d22760c41df	c20ccc53db59b1bb
+draw	19	28a6fde772f8cf62	7f38c60657d950c4
+draw	17	50a98204445a1c56	098f9b6b08f99812
+draw	20	8302ad35578ccbe8	78ff2378cc0de8ee
+compute	c7eec440c3df737e
+compute	b0d56e61e0a8fda1
+compute	0329e65ee9fd24ff
+compute	02e9563adb4f1c19
+compute	333392d0c8e0580d
+compute	0cd9f70bf341c7b2
+compute	a3ccc681aad1d74b
+compute	5db98e2fd816ab96
+compute	8867adec317df047
+compute	c8a1d5e311677420
+compute	a00a7d5e34c9d5cc
+compute	6148dc843291730b
+compute	2ccc1558619a15f9
+compute	9e2d378fecbbad0a
+compute	773c4c7b3261a6c7
+compute	c21e22a3d84ce353
+compute	52ca8de7a4e768a5
+compute	70de94411893df7d
+compute	44803e3ea82eceab
+compute	35428ba19f638c2a
+compute	8475ed57d34e79a2
+compute	91e0f9d51ece031c
+compute	4f3a889167ff7bc1
+compute	67e9845a21a9668a
+compute	67e6ab0f670af9aa
+draw	23	d209d1f8e6f87619	263a9db0142e46b6
+draw	19	d41aa8843b29d66c	bc60857b5f3641f7
+draw	23	0c9c27b8acaa2111	c20410dd8a0fe5fc
+draw	23	dac2bc41eb986232	db2951e68927bf80
+draw	23	e9370e1ab2fc4873	08b85f1855a010b8
+draw	23	e202d2415958628a	11dc790a33092e37
+draw	23	4e8abf54836e2ac2	20357ff1b27c17f5
+draw	23	286e907391955895	a7ae35a9c02414fa
+draw	13	1667dae71259f19e	42a93aeb53388c9c
+draw	19	28a6fde772f8cf62	8485690d6cc30f09
+draw	19	d41aa8843b29d66c	8c679c98d5d440f8
+compute	eddda1b4523b89c7
+draw	19	410f4d561bb71993	633a4a904ce25128
+compute	1e222a17be8146bc
+compute	bc5fbe890185fb19
+compute	1137f23025e6aca1
+compute	3849ac0ad00af0e6
+compute	daf5ddbcaed36954
+draw	23	ed8822805f9d80dc	fcc78fb3953b2db0
+compute	7460f8e915eb829a
+compute	8c6160d24619fe2e
+compute	c289e82ebe871a17
+compute	cb389e66f72ad84a
+compute	f9989ed8af451541
+compute	3a1c72b9227e8a2b
+compute	f458fc24914c4419
+draw	19	fa7f55f040fa9fc9	42c30f3b8f4d1d12
+compute	c8a9278507ba2d5f
+compute	f5efdcb02f1b0768
+compute	8715f8240c76e0f5
+compute	f3436751b949ee24
+draw	19	86dd3b04320e2ca4	5a079d61e6a813bd
+draw	19	666c41e71550c5ce	e6dfac0ed780b1c9
+draw	23	291e55e3d3dae2ba	e5e80030d93fd20a
+draw	13	bb70a816deffc6dc	ba3f9857e01193ba
+draw	13	bf4717b617ad38dc	ba3f9857e01193ba
+draw	13	85a022669ad717db	ba3f9857e01193ba
+draw	19	1438e9785dfd3774	7125111e8177cedf
+draw	19	ce3d950e856524fb	872cc4f17168f8eb
+draw	19	9f1c3d1c7d133589	b97fe4e89d104629
+draw	19	df8d95678bbaaa7a	60f2334fd321e771
+draw	19	8657660369b5c6e4	3660cf50fedd7901
+draw	19	56d4baebcb7b020d	8bba3bee7cdcff31
+draw	19	668ccfb4d1c7c6c8	e56d7a7554a0c3ca
+draw	19	0d58ed9ddf492c0a	e35c9b1fc681a43f
+draw	19	f22a19142d372b91	6af3512134a20078
+draw	19	16ccb989e85872cb	aa81418e14b47f15
+draw	19	326411cdff658ff4	2670efb0b2192da1
+draw	19	4164ee765036e6ea	79dd0c441d7467c0
+draw	19	66f1445961baed51	4a36675180ba7e3a
+draw	20	7813b5769d8c3dc6	430e04804496545a
+draw	20	fd896918b795aea6	9d0646575ad4278f
+draw	19	66f1445961baed51	a0341661850c82b4
+draw	19	d41aa8843b29d66c	883571ef263d93ae
+draw	19	bdd46e48beb5dbfc	8396d453b85e6363
+draw	19	be6a68182e01fbef	438b6f197923aa8f
+compute	5f728f93442d541d
+compute	c38f354969ee052c
+compute	ed6584424f601a84
+compute	572c8d5943ed0fbf
+compute	ea45798eff00bd03
+compute	ed0a33cb33d26682
+draw	13	2ec6ce8acc438e59	524bf81d2b695177
+compute	8a048e16fa795a74
+compute	63532e3359130290
+draw	13	0adebd8b4ad210ad	ba3f9857e01193ba
+draw	19	97910fc598d5690f	3403988284b5c990
+draw	19	a89224f347f46f3d	7fcfcef816c4b034
+draw	19	a89224f347f46f3d	04785ec29f5dfa81
+draw	19	16ccb989e85872cb	6c77df7f25775bb9
+compute	74f7015d7355469f
+compute	6af8fa1ad7f87c66
+compute	33114821739d383a
+compute	9f32559602526aa1
+compute	b4c03c54d6f14332
+compute	b26ac522d730942a
+compute	a9eacc54080a4c0e
+compute	97418417a4d888c6
+draw	19	0bc2af3983c79c80	d61b8cbad30eff0c
+compute	54bbb5dc7f61c73a
+compute	b24d085932a9794d
+compute	9d3638abc0405412
+compute	ddbb2592c43dfabb
+compute	a41309c6335f1681
+compute	fa89af34995ca200
+compute	666b78a1853280f7
+compute	2d98f2194964cff5
+compute	e6b52357be513e9e
+compute	8b8b4c9eb399b8d8
+compute	2ed311cdb754dc2f
+compute	fe9469b4b630c234
+compute	d27f8022752abb3b
+compute	a6d8a933cb40cfb6
+compute	328b7e1f1b11c1ac
+compute	db250a4fbdf38e08
+compute	ca27442f24b4731a
+compute	ddaabae94380385c
+compute	0297256b43992016
+compute	16794cf4f0a28265
+draw	23	120685a926bd4540	677d15f6e5acceee
+draw	23	120685a926bd4540	a2ea5f376d16176a
+draw	23	8d1fd2de28dc1253	06204c1846e1f8ec
+draw	23	49ce16f696cb0c19	194a42fed2896727
+compute	18e35f785df8d511
+compute	8610125126234dfb
+compute	9f75082c0ff1486c
+compute	edabe9c9c1a0ed63
+draw	19	4164ee765036e6ea	63a46e369e3e152d
+draw	19	1b2ebe31f9ff6353	f2e86033e2cf5a66
+draw	23	8ea91e7047b43db1	1bf0fceff6beff0b
+draw	23	ff47a5b60d50f4f0	194a42fed2896727
+draw	23	b7dccb6535dc97c2	d52801686faf2447
+draw	23	b7dccb6535dc97c2	493cdda2f50b5ea4
+draw	23	bc82aab2e4bd5e46	06204c1846e1f8ec
+draw	23	b3cdfe3f90c45a07	747104aff3edcde4
+draw	23	5a685a68c9ba3bad	dc19fdf48b3d250d
+draw	23	bc82aab2e4bd5e46	837a46c9a26c2716
+draw	23	49e5170899a747ce	c5bee0b26cb648a6
+draw	23	a73b4d8f7e1d19e3	c5bee0b26cb648a6
+draw	23	bb8e317b25e0abf5	6967d6d45499fda5
+draw	23	b629805f4d1203de	119e6109794ce13b
+draw	23	a73b4d8f7e1d19e3	d1718069b1963442
+draw	23	3b55a9b726717ca6	9167c78840a27a05
+draw	23	0d966a4fc1feb5cb	bc2884779acc22e7
+draw	19	66f1445961baed51	07318b80546a4b2b
+draw	19	4164ee765036e6ea	d5cec4746b98e2ee
+compute	96628dd682caa7e6
+compute	8eba2dc3b5f23c7b
+compute	d9c87c0f02212b0d
+compute	0fa7d804fdf4019b
+compute	e5a5fbb9dc049021
+compute	dee86e280f78468e
+compute	98750021154ff0ad
+draw	23	20121627262c4e6e	3e934b6fdb41cd0b
+compute	6551d91e179bea93
+compute	cc34c2ebfac9813e
+compute	cf08d965844baec4
+compute	a299997fc52c2216
+draw	23	bc82aab2e4bd5e46	053cb80cc13d7ee6
+compute	b9d743d6a3d07969
+compute	d44e83b33bb3b25b
+draw	23	0feccd3a58c6554c	906adc08bff69b3d
+compute	cb12b2dfd2d92c7a
+draw	23	4e8abf54836e2ac2	b63abe1bc0506c7f
+draw	23	286e907391955895	b63abe1bc0506c7f
+draw	19	3f65f647e660016e	09a124768f2b95a2
+compute	56a6e0baa636e777
+compute	35c1fcc6676f038d
+draw	22	43a3b54662347850	d312088dd046ff68
+draw	22	c81463de523f2bc1	89e9c82d1ba36d12
+compute	a896799687de20e6
+draw	23	73958fa7594dd5e3	906adc08bff69b3d
+compute	83861e14efb86cca
+compute	14c86d273a8ef91d
+compute	eea6dbf07681d15a
+compute	f29f573787eefb99
+compute	900caaa93420d2d1
+compute	d970370a8ebecb3f
+draw	23	f29caa2abe946ab7	886106aa47c1920c
+draw	23	e040b489a4fbdd04	0189a2d6e9fcc207
+compute	61246c0587828669
+draw	23	c81463de523f2bc1	a13d9a99fc1a5a29
+draw	23	c81463de523f2bc1	b63abe1bc0506c7f
+draw	22	fd0f1fab2c4525be	3bced0e64a767635
+compute	c8a08760846ff856
+compute	20de6b8ac79c6cd9
+compute	f30f3e61e1e80f40
+compute	e118bb49c5ab4e8a
+compute	392810b22a9ea2eb
+compute	b0be112a09acbab6
+compute	49de434c8c1c7de2
+compute	5ffb97ec8fe10edc
+compute	1b710c8cc8efc5aa
+compute	dcddeff6997b2e1b
+compute	43b11c9dd20e4a89
+compute	2bafc76b2c2ed290
+draw	23	e47955109085883f	de5091a4b46f8f9d
+draw	23	503e26d8a29f9023	88f858b3e96d222f
+draw	23	ac678e2006464825	6ea4084fcb51ac87
+draw	23	9c89a2fd1b98ebae	590b1adc10a07154
+draw	23	286e907391955895	03850cff9e403594
+draw	23	c886a5c6b1249ca6	3ebc4ec617b9e242
+draw	23	c66ba752b70a6b32	cfe65dc7abb9c0ba
+draw	23	f1f253944d5f4705	7136c3ea6bd3959f
+draw	23	c8706b31d9834297	08b85f1855a010b8
+draw	19	a8a0befb4bd0b1ae	32c6166017f9d494
+draw	19	f22a19142d372b91	365a7fa70aac7e96
+draw	19	6572442fc6996a92	3d53eac541bfb4f2
+draw	19	a8a0befb4bd0b1ae	e98ef90f16fe2665
+draw	19	3b1b5d5a4ac87d54	894c0af1c6742978
+draw	19	9039f2e5d5d22ff3	89cd789bc19fe4a1
+draw	19	f844e8428cb84a0b	f0a024d2e2e6836d
+draw	19	f844e8428cb84a0b	c5fdf28d575a7613
+draw	19	4164ee765036e6ea	4b7ea801f056a564
+compute	06dc27324c5428e4
+compute	51a29261f5cae90a
+compute	c324e050890963fd
+compute	f6d473a6ee4be9f3
+compute	66ffbab4667fa60b
+compute	9b30bd1e84c0d519
+draw	23	9a194c02ace91257	fd48405ab14f9c06
+draw	23	e3d9fa3829c1697d	a344487eb9963a64
+draw	23	712a11fef624fbf6	96bd599a8d7bfab0
+compute	e572577d28672e14
+compute	750352212eef6215
+draw	23	ce88a197b40c9550	2b6af980810bfa71
+draw	23	a244461185f707af	3ce0108a09e319a1
+draw	23	98e692eeeb826ba9	08b85f1855a010b8
+draw	23	51fd7fb6c811de5e	79f1777631169993
+draw	23	d182c4dac91b732d	59e977a6b8adbb1d
+draw	23	68b9e81639c90d11	9e0e7de4c61d4aed
+draw	23	f9619bda0a9b2024	791dd7e8bd45ca10
+draw	23	df03a5309dbf5d03	60b6505dfeee2db5
+draw	23	892c467ccf56ba3d	cac3ee111542f53d
+draw	23	fc84879ea4999a47	cac3ee111542f53d
+draw	13	13500c4bd56984a7	ba3f9857e01193ba
+draw	19	2169988634158a7a	e7a21ac61021f3cf
+compute	c4404788bfc99c9f
+draw	19	56d4baebcb7b020d	250d58447c56e90e
+draw	23	f89c1742fc77715c	1fc7999eaeb1fe75
+draw	19	0b76c3b6694ee943	fb4928d34c4f762e
+draw	23	7042aaaeb3ed8de6	754f2f87cb34b7fe
+draw	23	503e26d8a29f9023	25646e95c6ea7399
+draw	23	f89c1742fc77715c	cac3ee111542f53d
+compute	2c7966bbb803a5f8
+compute	08a15be353cd088b
+compute	725bbf4e3499b581
+compute	66da7a0b418e3bcc
+compute	409155fdefda8fe5
+draw	13	0fb3d1f58c16c97b	9b6a712c129bff26
+draw	19	f69312eaa7a44ed9	a2f942e6e224e7db
+compute	ddb8cbe602b7edc9
+compute	61af722684226dad
+compute	9381e0ca2630a7b4
+compute	c7045daa6ea8a4e0
+compute	cec81cbb2956c02c
+compute	b6dae3d9fdf2b97c
+draw	23	a65a40353c8c3985	f492c20ce9a12466
+draw	23	82a7a28d6aa2289b	722c0ad3b091b917
+draw	23	4d6e376b5df481fe	5c5874c242ebd0da
+draw	23	f743c53f42ddd287	5abdaa032f8e5b08
+compute	98a27b3aa417db0a
+draw	23	eb60d096e2efd6a9	643d5386d3d8782d
+draw	23	40c6ec43cb3135fe	9ff44073fb2824b2
+compute	40d3105a1265b56d
+compute	4bbee767e6ceec83
+compute	f0778c69d5efa06c
+compute	4e8260be53df9133
+compute	aae542a44cbfd4ef
+compute	8eba300eaee30a92
+compute	d8440c05d931635e
+compute	8d6d2a4da3f1b679
+compute	479e473630fbcceb
+compute	3fe52237290212fa
+compute	13f29f7c37fd24ef
+compute	c8bfe1b643adbd49
+compute	7f20ba6eca58968f
+compute	3251f63548c4cc90
+compute	1217bb8e302dc403
+compute	593758e73b907450
+compute	6e5d5304ca272bb3
+compute	74675a168250bd56
+compute	316f84d8c11f5203
+compute	57e32e716d18fcda
+compute	9c3b2a3ad7c97f3b
+compute	897be6225eeb10bf
+compute	fcb6f9f2225e69e7
+compute	b23249ff75df8bb6
+compute	e90f53cecac4b7d3
+compute	8251fff5cac5fa1f
+draw	23	b9849b58199d4727	6ea4084fcb51ac87
+compute	bd11e5b77892516f
+compute	55e63b5384570b30
+compute	14a741f528e7d6fe
+compute	a16ae40a7ff5cce7
+compute	7f35d01010d3635c
+compute	f1a464f3e3cdf2d0
+compute	11f4835ad695abb9
+compute	ca5f026c7196c6fc
+compute	04445e631b84789e
+compute	f92d786c3a7c24b8
+compute	a2d388c48e5c1f81
+compute	1f9317d5b9a287d1
+compute	948f970f10ffa10b
+compute	f9fcf6969b58d91b
+compute	c72d7bf0ee7e21cf
+compute	8edee4c7fedc1314
+compute	0f1bc14f255666f0
+compute	24c16ac06d0c99f4
+compute	0d31ddbd3a14f38d
+compute	de3493d9ac48ce6e
+compute	d3f7e91de9abeebb
+compute	3d3407c173c8da39
+draw	13	22329705b9df0007	524bf81d2b695177
+state	48	cfmt0=37	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=4	att0.dsta=1	att0.mask=15
+draw	48	58bcb39edc4adae0	835c98eb5fbf34df
+draw	16	9ea48bd8f1cc6252	ca52bd8b87385ae8
+draw	19	28a6fde772f8cf62	6e206fcd1804ca7c
+draw	20	8ddf2e8aff7b6d14	fea0e5c792208016
+draw	23	15b7ee6f60c52371	61888b2d9c4741b5
+draw	23	72eb96158a991c85	5fca26ced92577b8
+draw	23	89989d5b602b3df1	c61477fd95456dfa
+draw	23	078f6e1ef321cd21	236ed8b7b36d030c
+draw	23	5edc9960aacaf638	61888b2d9c4741b5
+draw	23	912a2b45a3c1b671	61888b2d9c4741b5
+draw	23	291e264538be96bb	c61477fd95456dfa
+draw	23	caf713eb9a4bab13	61888b2d9c4741b5
+draw	23	d5178d103481ae8f	235b9df71f6705c8
+draw	23	da0bbaf25eac89eb	da1ce7561e4a50bb
+draw	23	72eb96158a991c85	a744b9e1bf021b58
+draw	23	f3cd653e049ec7f9	e44e992aae1d25ea
+draw	23	f5c08d2a5083f58b	69cc30b9f5d8c7b8
+draw	23	5d9a21f49cc8f60f	10c339fd2d5c980d
+draw	23	c3970ec7c08d7cbc	17629e4339420668
+draw	23	f3cd653e049ec7f9	e58ef71ea2683c86
+draw	22	9bbbc048f056c34d	24b043ed81c7e9de
+draw	30	9f46473eda6b09df	1e988dc7fb2968fe	139b305a2a281cfb
+draw	23	4ec9dcd770a14e0b	dec3187786c5cf5e
+draw	41	9f46473eda6b09df	b1d6eb98dd442190	3fd04f5cdd296375
+draw	41	9f46473eda6b09df	3649e0f923323fae	a0a39ef7ad921f57
+draw	30	9f46473eda6b09df	bc6108710e5a7e3e	93f679f5bfb0dacc
+draw	23	3b76af47cd033b06	a66cc83b085315b1
+draw	22	6bf231970877fd29	27e81a7b11f88b41
+draw	22	6bf231970877fd29	d83fdaa8fe3cfb8a
+draw	23	51fd7fb6c811de5e	d1104a903d2bcf1e
+draw	23	51fd7fb6c811de5e	7b4e15343b39d674
+draw	23	51fd7fb6c811de5e	d6437158f2653b20
+draw	23	839e2e6f99ec0fe3	6ba501a08c597195
+draw	23	da0bbaf25eac89eb	271cf6d65bffd1fb
+draw	23	31a4b6c504efb927	6ba501a08c597195
+draw	23	d67a38d9f6ab2b40	6f8811b8b60e99bc
+draw	23	f91fea0680f39538	479b384415d50c80
+draw	23	271d04d028016652	7c039fdc6f47e038
+draw	23	59445a694ce6b6b9	722c0ad3b091b917
+draw	23	115715807ca594bc	0ac3604eb2bbd9b3
+draw	23	224d28564b94bea8	451082c3ace5dbb0
+draw	23	fc4fa6d8dc72d8b8	ba9234a7b0dce7e0
+draw	13	1667dae71259f19e	f09c952b4a9ba035
+draw	16	239757d838326f14	13ac517b0110e84d
+draw	17	d788a7f6425155f0	b7d8a86348ac5549
+compute	5e8f883c40612652
+compute	1de50c174d8e7e6c
+compute	f0e2df82fd8c1a7e
+compute	10f7f6e603fe60b8
+compute	2a7f039db6707be3
+compute	304cad7139c4d6fa
+compute	4ad2d3ce62d34e3e
+compute	0c4f4827846e4c0a
+compute	13a4b8e054812b5f
+compute	3823d69dea5a15b9
+compute	136cb71904ef7ef3
+compute	b8eae6db95416354
+compute	07fef34562e680de
+compute	3d03e9dbe57282ea
+compute	cc0520646ff45291
+compute	d9eaed8a84a70ee6
+compute	de41efdac833d8dc
+compute	14bc50ae941aeb47
+compute	db7366420a230fd5
+compute	38f58e70cc7e6526
+compute	9e62e745c9f95f17
+compute	9abe1ab203292dca
+compute	cc2b96dc350f45c1
+compute	eee192b2d74fb497
+compute	c36645418f6246da
+compute	29d65a86aeea7f49
+compute	9c0212aa346088ed
+compute	9614d6655a07996c
+compute	168a6ade7c50eb10
+compute	9f8131553319c255
+compute	7282f44a1398e05c
+compute	ce62b61eede9cc9b
+compute	348c5fe2ef6e8090
+compute	330a1a72f37d145a
+compute	1ddcb1c1f2f3c9d9
+compute	00f02bed7e4a0c43
+compute	6be988ddb5d13030
+compute	1f8b91ea136b5887
+compute	14055f27fc5f8040
+compute	21912b6b693cc72d
+compute	b97339755a48f492
+compute	4bb276bcfcf5ed93
+compute	5814104a158531b5
+draw	23	29268d4d46d85897	791510b8095d935d
+draw	23	ea51eac668e45867	3b7d7d1997fe1b05
+draw	23	900b6309765fdc39	fcc78fb3953b2db0
+draw	23	24aeab82c42f2db9	9e05458b76495123
+draw	23	91397d2c1233bf35	5b09b1559820f094
+draw	23	288a132f389d5d9a	fcc78fb3953b2db0
+draw	23	25776cc34fd58375	6ea4084fcb51ac87
+draw	23	25acc834b32e3493	96bd599a8d7bfab0
+draw	23	01ee3b47f3714967	8b1a1521ad54f755
+draw	23	dfa10538bb65f29a	96bd599a8d7bfab0
+draw	23	6b04165d7f324e67	7ca49674ba83160b
+draw	23	288a132f389d5d9a	6ea4084fcb51ac87
+draw	23	3a7df3cff1c5761b	81aae98fe6c89d09
+draw	23	6218b2f033660643	96bd599a8d7bfab0
+compute	f1cbb5524cceb80d
+compute	73885c326a1453b9
+compute	b0dfbcbc3af9a7cb
+compute	d6a78dfd1a7cee7e
+compute	fac3e70d1808e336
+compute	8af9e9f863ca1a37
+compute	cddbe3929fad7b0c
+compute	f7c5b92bf379d4a4
+compute	40b8559214bd1cd1
+compute	bbb03ca0c49e06c9
+compute	12889f72e66869f1
+compute	c5e5d73e383fc25e
+compute	d2270ad9d635f9ab
+compute	ddc58755be3cca78
+compute	a1b656150e5b55a0
+compute	79bcaf9a7ebf46ac
+compute	305ee2acaf15bc19
+compute	2705763762329608
+compute	c54257b197c59f25
+compute	2a0c04c72e07a7fd
+compute	a3dd6ae7b1c8cb7d
+compute	691984a26c2e65a2
+compute	105e6055e33c36fe
+compute	2ae991e12ac1f475
+compute	ad43a79ca760ffd5
+compute	99ab8b6db644effa
+compute	1498ef59429579b0
+compute	ece66d9309f5e4f2
+draw	19	e90d6dbb4068c088	eff8c53d7bc264cf
+draw	23	1d34c0848b9db376	687eb4e39f241a84
+draw	23	256ac644e149fb83	687eb4e39f241a84
+compute	1449e57cc417c76c
+compute	508a1208c121d666
+compute	2ba9b190bdab1a6b
+compute	d750ac39ec775060
+draw	23	9bd2ec80c37825d1	0bb56660f74727c1
+draw	23	81783ba11ec92bd0	64d2c745c7619880
+draw	23	d318a9f89156fd10	c9845664c07f876f
+draw	23	9bd2ec80c37825d1	1658ff9e7a1b14a9
+compute	84701f9d796dbdf4
+compute	2396da3bcf66d0a3
+compute	5e9c2d99ba1a4355
+compute	2edf4046dec711a2
+compute	cf4409b91715bf80
+compute	33ed0bf2467fac56
+compute	da46bc0ff7cd61e1
+compute	7fa2ccbfc296bf88
+draw	22	608bd3b0765ef81f	cc3d0fab975b08d5
+draw	23	ac678e2006464825	298cc0320acaf8a9
+draw	22	0a3756b25f84fd75	b9b96b4de8e130c6
+compute	ded3de957ae369a5
+compute	573fa02739662ff3
+compute	bda5d8f87d41168a
+compute	410938900bdded35
+compute	2e27ace131d99b34
+draw	23	1ba2b4fa0111be4b	169a98e0d5b8210f
+draw	23	c3f0645de983b57f	76f7ec1e5efc1661
+compute	abd9f53c2777297b
+compute	4ea943938fd7135d
+compute	fae983c3ac59ecd8
+compute	ab59ba93550c6803
+draw	23	9bd2ec80c37825d1	c0527cf0b676cf41
+compute	d125eaf9a1daf57c
+compute	6aec982f86495c25
+compute	857616e552b14579
+compute	306aa552569e38d1
+draw	23	9bd2ec80c37825d1	55a3a48269a5650a
+draw	23	c1377d265c2912a6	58350a666919c0f6
+draw	23	944e7989ab7142c3	b6e6839ccaf0d283
+compute	82fb29dfa987e949
+compute	f026e9648c2f1e2a
+compute	ab458b2b3013b9fc
+compute	055e8285e5ea2a24
+compute	21d64d9a1825d759
+compute	9660daad31f69ebc
+compute	2f66c0dae847c8fb
+compute	81ad7f62902e8aac
+compute	32c475708f9a6d82
+compute	92bbf89f41b4fd42
+compute	0bded5c432f0938c
+compute	95d8e5afcb0f90c1
+draw	23	e83fd2af200b4fb4	9fab346d00c2c9fb
+draw	22	a80cdf101779d2f5	5063a6c75d0aae8d
+draw	23	06724583cf0a3060	55a3a48269a5650a
+draw	23	f2f5edb4a0c4d400	6b656ba77f888a60
+draw	23	81783ba11ec92bd0	507215c2508638ad
+draw	23	81783ba11ec92bd0	98db27ab15f438d6
+draw	23	c1377d265c2912a6	d595d4acdc646edd
+draw	23	1a154859cae291e5	2c8a69e3f9b9e264
+draw	23	4e1bbf89c8a62aac	2e5183ef2cc41f50
+draw	23	88544a518df77a3e	799c5ae7040f6a27
+draw	23	ffec512e67c870e5	00b33882f8204d59
+draw	23	07274d851c379404	7d83d5e251f5b088
+compute	ed496efc4877db99
+compute	e6d1132495d7fbab
+compute	1fac8473a0ffaf04
+compute	eba8952113662a81
+draw	23	0f24b120636f99c0	6605618e1941345d
+draw	23	ed3dd636681b7a53	7a8f5f9a5383f107
+compute	a149f287fe3615bf
+compute	d19639f39a647639
+compute	b4c337dd0f35deec
+compute	54c9bebec07c17fb
+compute	b204cb8237af1072
+compute	cda2d6ffa275aac6
+compute	a5b9b6a69c7f163b
+compute	c0d4514e9aa533e8
+compute	d498bf25c75e5b50
+compute	df1dd833372421b3
+compute	00b3f25c8474c42c
+draw	23	3b76af47cd033b06	8c225dc4f6e2af57
+draw	23	e202d2415958628a	a744b9e1bf021b58
+draw	23	3e71f0b167cc4955	271cf6d65bffd1fb
+state	49	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=1	att0.dst=7	att0.srca=1	att0.dsta=7	att0.mask=15
+draw	49	3a059667ab83f94e	9d06241e48f1c19d
+draw	23	906771498848ab3f	4748f83cf4fe8b5e
+draw	23	102c4ea2ed4e7ef5	b59936b91a236985
+draw	23	4e8abf54836e2ac2	09ff6bb2c7baea98
+draw	23	4f3e884ee63a69e0	ed5fed99c7eacb2f
+draw	23	b69078e3c201db23	741a252519ae57c4
+compute	34a65ed9cc944d25
+compute	6543508d125976d4
+compute	c6576b98515b4d7f
+compute	244ebd7f4c722d9f
+compute	29f005601dafd18e
+compute	78d66720fff8a88e
+draw	13	7ce76cf7bb1cf793	ba3f9857e01193ba
+draw	13	dfb5fc6a3e5562cc	ba3f9857e01193ba
+draw	19	2fad063bca7eafc4	9eb335814069df1b
+draw	19	3d157b467cfc7b19	f5c54f3fd01ccefd
+draw	19	702574ae0927384e	512a88e74ece32be
+draw	19	e0e735bbf9aa643b	c368d70e93d5be67
+draw	19	bf1a807f8321b231	13096ae783c10a7c
+draw	19	bd56c319c87623ff	86b13bee2be2d0c6
+draw	19	0edf9b69bedb63b3	33e8c6a6d3e4d2ca
+draw	19	b5aa6e07f8973b17	c63fe99ce4f73643
+draw	19	a5b02195ca7c5a76	3c0462952dc2cff8
+draw	19	34a60d80093a3a07	2d761985661b5bf0
+draw	19	b5aa6e07f8973b17	1195b4fb8c92f0b4
+draw	19	dce51be9e8709b96	ee686d04927778d8
+draw	19	34a60d80093a3a07	9098de9658b90882
+draw	19	e7a923bffdd0126d	aeced4fcbdfcda78
+draw	19	bd56c319c87623ff	933dfed8dfcddd01
+draw	19	fb2035b949f81889	a9c7dd926c05e7a3
+draw	19	9c96edcbfd0bf1a4	fb97b87326375705
+draw	19	e21e784b5fea3654	78701f33aef6c383
+draw	19	88242ab8faecca9d	aeb87038398db259
+draw	19	88242ab8faecca9d	1b6c981019fb388a
+draw	19	bf1a807f8321b231	d3b98d4bdc1ffb29
+draw	20	a5b02195ca7c5a76	a249b3e284df3747
+state	50	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.en=1
+draw	50	a5b02195ca7c5a76	573f3f9a3491b916
+draw	20	ca0a288bb5c414f4	e7c60e272c479e77
+draw	20	aa65ab62513cfe51	a7e8f0d2c4a0068d
+draw	16	0f1e06db82dd51d4	0d0987314668e681
+draw	17	f09b6bcbd5abd05d	5d69b22629b79ae1
+draw	17	95f077e7f5db49ed	c8dccc518d49c399
+draw	17	287cd708dba1ba73	f6242c3a79eda76e
+draw	19	92a26245180ab3f8	93aa326fa9c0ecdc
+draw	19	c564233f7917accc	7b49df239deb7751
+draw	19	21c4f68ec77f5a8a	947dfbeae12c2c14
+compute	aef03e3b4d669208
+compute	2b94baa42f3a7eb4
+compute	8ea61b2d830932ae
+compute	68bbb756bba177ca
+compute	279ef7f63be4cd0c
+compute	b12efcdbb69205f3
+compute	f046636e9c4e4a7a
+compute	075972d8e603bded
+compute	a4cd4a995115b121
+compute	8b8494b93de39be8
+compute	681c158cd50e00ba
+compute	29a709e103be014d
+compute	0f40f0c19c434479
+compute	9f86a7a2a346183c
+compute	05a4ed2c47bdfc85
+compute	bff62dac2affc26a
+compute	0aa1c7d5335eceec
+compute	c1658ae4c257d1a9
+draw	19	59445a694ce6b6b9	a020b50976e82daf
+draw	23	43467c8f97361f8a	958c4ef5bce3f257
+draw	23	3e3fd29bce292734	cf7f4d0e4297608f
+draw	23	06b2310072c5cb27	35f3cbcd641fb750
+draw	23	1096263eaa0d2514	991e2409bc8b2795
+draw	23	461034a40d00d7a1	cf7f4d0e4297608f
+draw	23	d20603ae55a62df9	900961ea820bd399
+draw	23	c108b261182d5747	a960cc3d0f1e1e7a
+draw	22	06f13edbe91fef02	4f01961c8954dc6c
+draw	23	fa8ea4f17220053d	ac7fe68d048a9574
+compute	112e601905a2cd6d
+compute	50951315e28e7abf
+compute	1ae2b52b97f1dbd6
+compute	0e51154f6c56279c
+compute	5cd1281ec7985a71
+compute	1b87917dd9855378
+compute	22867b5606df21a8
+compute	a0764194e836e40f
+draw	19	e202d2415958628a	fde9cfc66f71118d
+draw	19	2333315ca5915c4a	750bccfd407758bd
+draw	23	4a0b08ad06878fee	801718cc2ac30ef6
+compute	beaa259ceeccb520
+draw	22	72eb96158a991c85	aaacde16f1b8bd60
+draw	22	286e907391955895	9e6b08bbc89a071a
+compute	60d36327d7272ecc
+compute	e4ab2d14b3139ef4
+draw	23	24e2f409cbe9cb47	fcc78fb3953b2db0
+draw	23	d20603ae55a62df9	a960cc3d0f1e1e7a
+draw	13	2544f959983874ea	6cff4452813abce5
+draw	19	de858c6f38e1f0e8	110605a2f71778ed
+draw	20	d55dd60cfc03bdaf	71adfd75379743b8
+draw	50	d55dd60cfc03bdaf	a744ca475baf61aa
+draw	20	1806d988c7dd6850	640d383fa322325c
+draw	50	1806d988c7dd6850	27825a9dc0dab947
+compute	52f8be5a9c95f872
+compute	b2d60dfd681a02ed
+compute	e607f759af495b06
+compute	12cc4b248ef1e231
+compute	8eb4640d66e365e6
+compute	215ef82a01769222
+compute	5931e90ae5cf8508
+compute	493bbc7acc8b52ed
+compute	350923199b323214
+compute	0b6ff8fdf52b956a
+compute	540da9f4f5753b46
+compute	7da5deda7a87edbd
+compute	6a6e052cbb631722
+compute	1f97af1c9dae7c4b
+compute	8aeae8016142fe98
+compute	4773c569d2935999
+compute	3021c385b3843795
+compute	234b0e0d15849a3d
+compute	93925ee8d5227638
+compute	c34f77830dd05d78
+compute	5497a1bb10f325a9
+compute	c0f2b24279003099
+compute	6fddfe40d97a86f0
+compute	ac3b7cf9fb6c3498
+compute	d1db36e7f8be86e7
+compute	764caa186a1b359a
+compute	8df250bb1dc41ed7
+compute	43a1c3536f33c0d6
+draw	30	9f46473eda6b09df	c1cc5efe8270d59d	76e7f32ce23f7172
+compute	54222bfa33f2c9c6
+compute	c4e73da720e13874
+compute	d56e8627a3e70577
+compute	5d9f36817f144bf9
+compute	c93da5965656262c
+compute	0be499b4d4975ea2
+draw	23	8d1fd2de28dc1253	051e7a4272c71157
+draw	23	d88820f3e7488fea	3d17f2e415272142
+compute	708c58b2dc49e3c0
+compute	e393cda9a6c6ce8f
+compute	7e565be61ed44a49
+draw	23	3fdf6ade64d22e9c	051e7a4272c71157
+draw	23	286e907391955895	1653fd3f77a23163
+draw	23	286e907391955895	b7ebf88e3f2881e5
+compute	4d6e80548700b81f
+compute	a30d47616803ef72
+compute	7a86e0118187fd9d
+compute	a6fbea2e24d679a1
+draw	20	e4a5ddb9a3d44f78	f66c254890c33481
+draw	23	b84ba2832ef623e2	991e2409bc8b2795
+draw	23	7cb80f7973edafd8	c6e8dcece3404538
+draw	23	1b024cf018ba38cd	ac7fe68d048a9574
+draw	23	c3970ec7c08d7cbc	656a59dc5bc75d72
+draw	23	ea31d38db02c3f65	be4bf6aba529ae02
+compute	777c15a207584f2c
+compute	3c0ff5ed1a5cd919
+compute	b1d0240b4dd5a6dc
+draw	30	9f46473eda6b09df	90b859b0bcaa328d	d81187c2ce7c30ce
+compute	ce62dc5db724d649
+compute	1ed81e9586ae31a3
+compute	376e9fae17e8ba82
+compute	586f6cb2ffb00d43
+draw	13	803dcb891e619dea	39029e174b85334e
+draw	19	77d298826fd9f043	7cabb178bba876cf
+draw	23	b94ce2087943d32c	3b7d7d1997fe1b05
+draw	23	cb2e7f5c50b7453f	cce5d90d01938936
+compute	c1271893ddde0fb2
+compute	19223466fe4ff56c
+compute	67277d8c07bf9d41
+compute	d20d7ef7356afe7c
+compute	1a27aad322e6cc63
+draw	22	b94ce2087943d32c	c65aee83b2c2e13a
+compute	7a344af1de04b077
+compute	39ea39baa2a1c797
+draw	20	e42b7e335f91d5ae	6f003f186948a914
+draw	23	6f5174f211247ed3	10c339fd2d5c980d
+draw	23	c984e2acb8af5809	be4bf6aba529ae02
+draw	20	c3793f3ece6b569c	10b5e9bd6b84753f
+draw	22	ed26237be43420b4	c4dc9f5a6d267179
+draw	23	96a76419efe850d0	86c43c92b658c45e
+draw	23	db629071ff2faa5d	d16c2228c37ab794
+compute	15506a5916281e09
+compute	0c70d527a528f333
+draw	22	c81463de523f2bc1	9e6b08bbc89a071a
+draw	2	4f207479dc3904fc	2f0d8eb5d38350ed
+draw	2	4f207479dc3904fc	44d2d63041c636d7
+draw	3	4f207479dc3904fc	907673d52ac943e4
+compute	ff44614c5186bb91
+compute	b6b61fd863eb8c1f
+compute	c99c6b3d9db02bb4
+compute	7f0097f65bf89030
+compute	843d6f2466459d65
+compute	edf180d06b3e5a8b
+compute	476fdf4bc9ae43dd
+draw	23	c66ba752b70a6b32	439dd1124f1c1caf
+draw	23	4298b44a9f78bfa2	2e260cd5abfec4a3
+draw	23	193a93c4de5fd62a	3bc427000da32b63
+draw	23	ed64c4fac8732d32	0e8571cb9b257ddf
+draw	23	37ece8dc172aee36	9a76be014006f230
+draw	23	452f2a50199180ee	7a71647d2e8a7960
+draw	23	ac4684928613d496	7acf47e90a6a06ee
+draw	22	0caeb7e6ae80f1cf	9d602dd581de0756
+draw	23	3954ddfcf105e82b	2c28dc10ba83f7f4
+draw	16	8cfc249b936913a5	2929c1530d1b56e0
+draw	13	ffddf4c6afdb78ce	57140132a2113a23
+draw	19	c564233f7917accc	6b0301fde3a2cf2d
+draw	19	92a26245180ab3f8	f07ad2fc1d9285f5
+compute	1432676b95368e7f
+compute	69f0a4f3151eb509
+draw	23	790a5af8b6aebd2d	c6e8dcece3404538
+compute	6e95159633514c7d
+compute	8d51927d5c6b1333
+compute	a5de10587c5c9b69
+compute	a72d0789a4c72c62
+compute	b2f97b783fd62425
+compute	582cd75df8a6b26d
+compute	6f1a42de38a9c22d
+compute	ec7f47ed8c527d40
+compute	462fd297286d3470
+compute	9fe19c9ce7728a47
+compute	05d00b27dd18d533
+compute	ecf4526dbb5e922d
+compute	0f6efe5bedeba922
+compute	828aa7afb064e19c
+compute	0d454f35b1764688
+draw	23	baebec540794bbd8	a355c414f327f566
+draw	23	baebec540794bbd8	2175cd04e03746ce
+draw	23	61b3c96056d46fdf	d4b4d4d18874d256
+draw	23	c632acf9e4cbee41	a86aca2f2848d46d
+compute	87d8c61ef461a8de
+compute	caeda62b6ad16b70
+compute	f6a6b6d77f09fe52
+draw	23	3c6b4a9988f62046	a1cd16d2f2777f68
+draw	23	bf5dc90bbd0edf21	22aeec3f92914422
+compute	7becdee017439b76
+compute	d2f557ca7df3dfd1
+compute	1dc58dee027c6b44
+compute	e8dc1b6209ca7fcf
+compute	b0bd8cfdb767fd51
+compute	58171fc0e3d71303
+compute	39dd51a15abcd8c8
+compute	e849977aab56f9c1
+compute	4d94dc06b3b87a0f
+compute	d68855a4ce3bae5a
+compute	63674ba87ff00b5f
+compute	e7ea5ce0b12d733a
+compute	34fd4fd9d19b21c9
+compute	cedcf7aa0ebabfcf
+compute	d3733bd4104260e7
+compute	ad0447eef1a31933
+compute	cb3c46ea6e20d828
+draw	14	4f207479dc3904fc	7a2b7bd51ba07a9e
+draw	42	4f207479dc3904fc	f0b774af1b5d5763
+draw	42	4f207479dc3904fc	0380783eeeef0d54
+draw	42	4f207479dc3904fc	3823172eb1dcbcc1
+state	51	cfmt0=122	ncolor=1	samples=1	topo=3	tex_u4=4	att0.mask=15
+draw	51	4f207479dc3904fc	cd4dfa5fd493fd63
+draw	19	dc209a07d89dc3b6	75f89ae98bce58c8
+draw	19	179c60aa677c46dd	46d6a04c83597667
+compute	369bca8242671c8b
+compute	d134f0838722bde8
+compute	52c13b1b8e434d57
+compute	8ad758d16ce6d1c3
+compute	335124f5755fdd02
+compute	ba6b22e9489fbec2
+compute	d19fac66316bd19c
+compute	2a45aaceb88465c5
+compute	ee3d3a474f0b8d98
+compute	0777ed96f63b00be
+compute	098bdb574171ff81
+compute	00285b4532c6c573
+compute	cf05e06afd11a457
+compute	fb15c73b37ce7001
+compute	8258a140c4681683
+compute	b21eb7c3afe3fd64
+compute	0dbf2a3131ef3a01
+compute	21d04fdaf35b17f5
+compute	821c02ae499fd1c0
+compute	d118f7650b668a40
+compute	03120337d20f8574
+compute	85a5fc4f34cbb6c3
+compute	28a0cac34055941a
+compute	9753b055c78ce95a
+compute	db7bb0a7e9421a74
+compute	803caf826f2467a4
+compute	c94a129cb346a7ac
+compute	7d670cdaa17adc8e
+compute	98b3cb12e54e096f
+compute	2120a1da674df6f6
+compute	5097aac982aa9b14
+compute	c005a7a7d7955085
+compute	b455c31f449a4905
+compute	a4f334dd450c18c0
+compute	ebd8676ad13d82a8
+draw	19	7a78dff7abce6ccd	e5adc0f7a81d0b81
+draw	19	aab97ec74b627db4	f256ddc7801f9a8c
+draw	19	dce51be9e8709b96	8e9ef5e52d5b7bda
+draw	19	975271b54dea7e0f	94db037662dada04
+draw	19	ae526d9d36c6d1f8	f0d4f886cf55d668
+draw	19	4024eeede26aa767	e35c396ba063bab1
+draw	19	365b7dad88cff019	2296858da8bef61e
+draw	19	7f5bd48cd2374af5	324a24e752786853
+draw	19	bd56c319c87623ff	c959b448d8274a11
+draw	19	150030b19535f10f	cd182b561b85b886
+draw	19	aab97ec74b627db4	525e5da62d70efe3
+draw	19	1a8dffdd45f181cc	c6b308f4c1c8a04a
+draw	19	e40bd8ba63267891	609dd176b170ef13
+draw	19	50fcd119581b4a70	f30a4de1a0d23b76
+draw	19	6360087590717c80	cd745c51753be86a
+draw	19	ba26261fdeb52402	1dc437d3d116f912
+draw	20	58a0fbb20643e5bb	bf1f1ed22ab995c7
+draw	20	3dd7fe9c79f6e30a	e25983dbab8dc520
+draw	23	0bbada2a2e653b47	bec4d13e9e6fd385
+draw	23	87bfdca1754b0a0b	6e8450dcb079b8f1
+draw	16	01f9b0c36fc3f3de	373d0330e15b25af
+draw	13	bcca6a4257a6022d	4fff64ec93301a95
+draw	19	b93be5965d0ef8e7	54949937b5da9e42
+draw	23	503e26d8a29f9023	d312088dd046ff68
+draw	17	a98dd865d0028ba5	5c1db6dd55db964f
+compute	52e3df8dbb346a5e
+compute	051451b03ee4d688
+compute	0041dc7f14e54870
+compute	fb28d7a4d52b33d2
+compute	79523b7e4cae8b0e
+draw	22	86e6a263b36ae1da	c7ed8c129002afc2
+draw	23	b1e2144f0b4be79a	256532e5a4d39a82
+draw	23	3fde53998cefab0b	9cf1c222a14364ca
+draw	23	b7faa00985c5471f	4cc0f5aa66bb486f
+draw	23	400c92a000e7ac90	4afc954510c66227
+draw	23	f702ff2510203277	65e1c993458e8b6c
+compute	cf2c5c1b0e9bdfc2
+compute	c7af887012e98028
+draw	19	567d2c7f4b89f2dc	60c4057e82a9db86
+compute	1c842e4bd1ef9bc5
+draw	30	9f46473eda6b09df	0ec5436210506f01	b8f74254a9f73641
+draw	22	4377495878d1a105	84e12004984e8645
+draw	19	d073b212bef1aaeb	08c8d011e129bc0c
+draw	19	b2b9d1fb5e815642	6b8acb89388b9daa
+draw	19	6dc73ccf86cdd1a7	e4da589624a3f6b8
+draw	19	a07317c64b498c6a	14ce8744f3787f9b
+draw	19	81cce07949e3cc69	4ca8fe278bbf7370
+draw	19	150030b19535f10f	be5ee70c2b2ffb2c
+draw	19	0b76c3b6694ee943	47402a5a905391d0
+draw	19	ddf063c69243c131	20ef88eda6a6c0f0
+draw	19	74475eb96ddafe69	1e3f21e41889a52b
+draw	19	d073b212bef1aaeb	0521209fa03b8655
+draw	19	0b76c3b6694ee943	065623648037e2c4
+draw	19	91b3f08de2a51b41	d67d25c40e78a505
+draw	19	ba2cc364f0b7846f	e332b3c42039d3f9
+draw	19	2fad063bca7eafc4	20df8ad6e30ffa92
+draw	19	0b76c3b6694ee943	4015f718fd8cdaa3
+draw	19	d310a07f16b85fb3	52dc46b891bfce34
+draw	19	b5415a2608abc671	f8b223930d73b3f3
+draw	19	7eddc844b9db5360	42aaccb4ae532a6e
+draw	19	dce51be9e8709b96	dcfb101c9fdcde05
+draw	19	bb3a4a20013809c8	d9bd7aa966eba71e
+draw	19	1e562e6ef63a8c29	aa6c6e546127b34e
+draw	19	df8d95678bbaaa7a	1fa3d03bd26e7aa1
+draw	19	d317e10ef99eabad	4443f14746ad7238
+draw	19	fda895cf6accf204	121c5415b5dd458c
+draw	23	b3b884b5ca7cb421	324377ab073fdb68
+draw	23	5a5321ee9ec22a25	d95877d8f8134565
+draw	22	7a663a624d9b3fc4	bae53a3f3bd120ce
+draw	20	2d96c84e9c078c92	169e6e8db5011518
+draw	23	4fb593990b178a37	be91a96ba9e6823a
+draw	13	6c15604ec74b7cf3	ba3f9857e01193ba
+draw	19	f01a5df81762ae6b	8f9e2555271a0858
+draw	23	a66f0fa696debccb	3d62fe80cbe26fc1
+draw	23	fa35bac1c5dda9f9	d0f544aca51384df
+draw	19	9ad67a32dacbe461	892bd75888d61f05
+draw	19	3b1b5d5a4ac87d54	5381378c194b9eb1
+draw	19	4523716efc7cdbc0	a5c15fa6340953b1

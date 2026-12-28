@@ -1,0 +1,22 @@
+# Darksiders II Deathinitive Edition (Switch 1). Provisional Android profile.
+title_id	010071800BA98000
+program_id	010071800BA98000
+name	Darksiders II Deathinitive Edition
+ipa	DarksidersIiDeathinitiveEdition.ipa
+app_category	public.app-category.action-games
+pad_layout	full
+build	v0	1.0.0	main=173e2edea9e5d9408b125f2cb3436422	subsdk0=8df876f80ce4ceee62360b31405c452f	sdk=3ae34e689d7a35f13cbf42bfd672af8b
+package	v0
+shader_versions	v0
+modules	main subsdk0 sdk
+romfs_marker	media/media.upak
+zip_store	.bin:.mp4:.nsl:.obsp:.pck:.upak:.metallib
+mem_reserve	0x100000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x0
+depth_mode	zero
+present_interval	display
+shader_groups	/media/=media
+shader_note	Darksiders II Deathinitive Edition shaders

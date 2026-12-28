@@ -39,6 +39,30 @@ class PooledProgressTests(unittest.TestCase):
         self.assertEqual(results, [j * 2 for j in range(37)])
         self.assertEqual(lines.getvalue().split('\n')[-2], 'progress: 40/40')   # the 3 jobs before, then all 37 of these
 
+    def most_held(self, reused, size, hold):
+        """The most finished batches kept back while the first is slow, of 200 jobs with results of size bytes"""
+        release = threading.Event()
+        class Reuse:
+            entry = staticmethod(lambda job: job)
+            load = staticmethod(lambda entry, rel: b'kept' if reused and entry[0] else None)
+            save = staticmethod(lambda entry, result: None)
+        def scan(job):
+            if job[0] == 0: release.wait(2)
+            return bytes(size)
+        jobs = [(i, str(i)) for i in range(200)]
+        with mock.patch.object(split, 'scan_file', scan), mock.patch.object(split, 'HOLD', hold), cf.ThreadPoolExecutor(4) as ex, contextlib.redirect_stdout(io.StringIO()):
+            loaded = []
+            real = Reuse.load; Reuse.load = staticmethod(lambda entry, rel: (loaded.append(entry[0]), real(entry, rel))[1])
+            it = split.pooled_results(ex, jobs, 200, reuse=Reuse); timer = threading.Timer(0.7, release.set); timer.start()
+            next(it); most = len(loaded); rest = list(it)
+        self.assertEqual(len(rest), 199)
+        return most
+
+    def test_what_waits_for_a_slow_first_job_is_bounded(self):
+        self.assertEqual(self.most_held(False, 10, 1 << 20), 200)   # small results: every other job is done meanwhile
+        self.assertLess(self.most_held(False, 100_000, 1 << 20), 40)   # 1 MiB of them, and the two batches per worker that are out
+        self.assertLess(self.most_held(True, 0, 1 << 20), 20)   # results of an earlier run are not all read at once
+
 
 if __name__ == '__main__':
     unittest.main()

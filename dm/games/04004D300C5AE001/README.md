@@ -26,6 +26,8 @@ Program 1 of application `01004D300C5AE000`, display version 1.1.0 (update v6553
 
 ## Open
 
+- **Android startup check, 1.1.0.** On the AYN Thor, program 1 reached the online-use prompt with the system Qualcomm driver and Turnip 27.0.0 R3. Text was missing during Turnip shader warm-up. This check stopped at the prompt.
+
 - The heap check (Mac) has not run on this profile; `shader_groups` are program 0's, unchecked for program 1.
 
 ## Found on this game

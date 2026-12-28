@@ -12,6 +12,18 @@ sys.path.insert(0, str(REPO / 'scripts'))
 import pack_android   # noqa: E402
 
 
+class Romfs(unittest.TestCase):
+    def test_combined_root_needs_both_programs_archives(self):
+        with tempfile.TemporaryDirectory() as d:
+            romfs = Path(d)
+            for name in ('sts.arh', 'sts.ard', 'stso.arh', 'stso.ard'):
+                (romfs / name).touch()
+            self.assertTrue(pack_android.combined_xenoblade_romfs(0x0400453019AA8001, romfs))
+            self.assertFalse(pack_android.combined_xenoblade_romfs(0x040015100B514001, romfs))
+            (romfs / 'sts.ard').unlink()
+            self.assertFalse(pack_android.combined_xenoblade_romfs(0x0400453019AA8001, romfs))
+
+
 class Swap(unittest.TestCase):
     def test_swap_in_replaces_files_and_writes_the_key_last(self):
         with tempfile.TemporaryDirectory() as d:

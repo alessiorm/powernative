@@ -11,8 +11,8 @@ import java.security.NoSuchAlgorithmException;
  * (apksigner verify --print-certs). Pure Java (no Android): Prefs reads the certificates (PackageManager) and hands them here; SignerJvmTest drives it on the JVM.
  */
 final class Signer {
-    /** SHA-256 of the release signing certificate (DER), lower-case hex: read from the published v0.1.0 release APK (apksigner verify --print-certs), public data */
-    static final String OFFICIAL = "ad232b1c519e8f14d1f6dbeaa2569847002714306bc93f18924dd3a7e8abe23e";
+    /** SHA-256 of the release signing certificate (DER), lower-case hex. Verify with apksigner verify --print-certs. */
+    static final String OFFICIAL = "5365fa21a79ac0c598204d6b6eb1bda9f5832a2419e3594c8f4c753189d49f23";
 
     private Signer() {}
 

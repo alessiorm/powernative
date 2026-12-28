@@ -10,7 +10,7 @@ Settings > **Readiness check** checks Android, memory, file access, storage, the
 
 Each game start writes a log.
 
-- The game's ... button > **Storage** > **Share log**: that game's newest log.
+- The game's ... button > **Files and setup** > **Share log**: that game's newest log.
 - Settings > **Share log**: the newest log of any game.
 
 A shared log lists the settings you changed from the defaults (the Advanced switches, and any lines of your own env.txt or Extra environment), so a helper sees them without asking. Folders and secrets are left out of that list. Nothing is sent unless you share.
@@ -32,6 +32,16 @@ You do not need to read the log. These lines help us, and an issue is easier to 
 | `audren: rendered N frames`, Opus and movie decoder lines | what the game's sound did, for sound reports |
 | `zstd: the frame does not decode ... all zeros there` | a `.nup` that was copied incompletely or has holes |
 
+## Export pipelines
+
+A short stop the first time you see a place or an effect is often the graphics driver compiling a pipeline. You can send us the list of the ones your phone needed, so a later version prepares them before you get there.
+
+1. Play the course or area where the game stopped, then go back to the launcher.
+2. The game's ... button > **Files and setup** > **Export pipelines**.
+3. **Save file** or **Share file**, then attach the text file to an issue and say which scene you played.
+
+The list holds game and build IDs, shader IDs, render settings and timings. It has no game files, logs, saves or personal details. Nothing is sent unless you share. "No recorded draws yet" means the game has to be played a little longer with this version first.
+
 ## Common problems
 
 | What you see | What to try |
@@ -51,8 +61,8 @@ You do not need to read the log. These lines help us, and an issue is easier to 
 | A `.nup` stops right after boot with a "cannot be used as a NUP package" error | Reported on v0.2.2 for games with DLC (add-on) mounts; update the app and report if it persists. |
 | A game sees no DLC | Reported on Android with a `dlc/` folder in the dump; update the app and report with the log. |
 | A `.nup` game shows white or missing textures, or the log has `all zeros there` | The package file is damaged or was copied incompletely. Copy it again and compare its size or hash with the original. The app's **Copy into the app** now refuses a copy whose size differs from what the file provider reported |
-| Ocarina of Time crashes at the opening and your phone is set to a language the game lacks (for example Thai) | Fixed in 0.3.40: the game now gets the nearest language it has. Not yet confirmed on a phone ([#290](https://git.eden-emu.dev/moceure/BananaNative/issues/290)) |
-| The game's card says **Ready · game code update waits** (or **stopped, tap to retry**) | After an app update the app rewrites a game's code in the background, from your dump, and keeps the shaders. The game still plays. In 0.3.42 a tap on the card runs **Prepare again** (it asks first). If it does nothing, open the game's page > Storage > Prepare again. See [Updates](Updates). |
+| Ocarina of Time crashes at the opening and your phone is set to a language the game lacks (for example Thai) | Fixed in 0.3.40: the game now gets the nearest language it has. Not yet confirmed on a phone ([#290](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/issues/290)) |
+| The game's card says **Update available**, or **Update stopped, you can start it again** | After an app update the app rewrites a game's code in the background, from your dump, and keeps the shaders. The game still plays. If it does not start by itself, open the game's page > Files and setup > Update. See [Updates](Updates). |
 | A frontend starts the game but Home opens instead | Something needs you (no pack, Prepare, shaders, All files access); fix it, start again ([Playing](Playing)). |
 
 These entries come from the project's symptom index; a fix may already be in your version, so update first.
@@ -70,7 +80,7 @@ When a game stops the way a row below says, the notice "The game stopped unexpec
 
 ## Opening an issue
 
-Open an [issue](https://git.eden-emu.dev/moceure/BananaNative/issues/new/choose) with the form. It asks for:
+Open an [issue](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/issues/new/choose) with the form. It asks for:
 
 - what happened, and what you did just before;
 - the phone, its chip and RAM, and the Android version;

@@ -135,6 +135,53 @@ public final class NupJvmTest {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args[0].equals("lz4b")) {
+            Nup nup = Nup.open(new File(args[1]));
+            Nup.Pkg selected = nup.of(Nup.UPDATE).get(0);
+            Nup.Node data = nup.lookup(selected, "romfs/payload");
+            byte[] expected = new byte[4104];
+            Arrays.fill(expected, 0, 4096, (byte) 'A');
+            System.arraycopy("raw tail".getBytes(StandardCharsets.UTF_8), 0, expected, 4096, 8);
+            check(data != null && Arrays.equals(nup.read(data, -1), expected), "read compressed and raw LZ4B blocks");
+            check(Arrays.equals(nup.read(data, 3), new byte[] {'A', 'A', 'A'}), "read an LZ4B prefix");
+            java.security.MessageDigest hash = java.security.MessageDigest.getInstance("SHA-256");
+            nup.hashTo(data, hash);
+            check(Arrays.equals(hash.digest(), java.security.MessageDigest.getInstance("SHA-256").digest(expected)), "stream the LZ4B hash");
+            System.out.println("ok " + n);
+            return;
+        }
+        if (args[0].equals("update-npdm") || args[0].equals("foreign-npdm") || args[0].equals("bad-npdm")) {
+            File file = new File(args[1]);
+            Nup nup = Nup.open(file);
+            Nup.Pkg update = nup.of(Nup.UPDATE).get(0);
+            DumpLayout.Found found = DumpLayout.find(file);
+            check(found.version == update.version, "Prepare selects the registered update");
+            if (args[0].equals("bad-npdm")) {
+                check(found.error != null && found.error.contains(":update/"), "report the malformed update NPDM");
+                return;
+            }
+            boolean valid = args[0].equals("update-npdm");
+            check((found.error == null) == valid, "Prepare checks NPDM ownership: " + found.error);
+            check(nup.lookup(update, "exefs/main.npdm") == null, "update has no NPDM of its own");
+            check(DumpLayout.exists(file, update.version, "exefs/main.npdm") == valid, "only same-title metadata");
+            if (valid) {
+                check(DumpLayout.npdmTitle(file, update.version).equals(Pack.titleIdOf(file)), "base NPDM title");
+                check(DumpLayout.path(file, update.version, "exefs/main").contains(":update/"), "keep update code");
+            }
+            return;
+        }
+        if (args[0].equals("program-romfs")) {
+            File file = new File(args[1]);
+            Nup nup = Nup.open(file);
+            Nup.Pkg selected = nup.of(Nup.UPDATE).get(0);
+            Nup.Node data = nup.lookup(selected, "romfs/payload");
+            check(data != null && Arrays.equals(nup.read(data, -1), "update program RomFS".getBytes(StandardCharsets.UTF_8)), "recover the update's program RomFS");
+            String row = "1\t" + file.getName() + ":addon/" + AOC + "/romfs";
+            Pack pack = Pack.read(packDir(file.getParentFile(), "port-pack", file.getName() + ":update/458752/romfs", row));
+            check(file.getAbsolutePath().equals(pack.aocLinks(file).get("1.nup")), "a prepared upgrade DLC row finds its Switch 1 add-on");
+            System.out.println("ok " + n);
+            return;
+        }
         if (args[0].equals("real")) { real(new File(args[1]), new File(args[2])); System.out.println("ok " + n); return; }
         File repo = new File(args[0]), t = new File(args[1]);
         names();
@@ -151,6 +198,7 @@ public final class NupJvmTest {
             packRows(z, t);
         }
         packRows(raw, t);
+        combinedRomfs(repo, t);
         picked(raw, d, t);
         // A .nup without the add-on: its aoc row's own .nup (beside it, with the add-on) is linked instead
         File nodlc = pack(repo, d, new File(t, "NoDlc.nup"), PYTHON, true, "--only", "base,update");
@@ -363,6 +411,35 @@ public final class NupJvmTest {
         check(p.romfsPath(nup) == null, tag + "a missing package: null");
         p = Pack.read(packDir(t, "pack-addon", nup.getName() + ":addon/" + AOC + "/romfs", null));
         check(p.romfsPath(nup).equals(abs + ":addon/" + AOC + "/romfs"), tag + "addon selector");
+    }
+
+    static void combinedRomfs(File repo, File t) throws Exception {
+        String title = "0400453019AA8001";
+        File game = new File(t, "Combined"), romfs = new File(game, "base/romfs");
+        write(new File(game, "base/exefs/main.npdm"), npdm(Long.parseUnsignedLong(title, 16), 0));
+        write(new File(game, "base/exefs/main"), nso(1, 200));
+        for (String file : List.of("sts.arh", "sts.ard", "stso.arh", "stso.ard"))
+            write(new File(romfs, file), new byte[] {1});
+        File archive = pack(repo, game, new File(t, "Combined.nup"), PYTHON, true);
+        File dir = new File(t, "combined-pack");
+        write(new File(dir, "main.patched.bin"), new byte[1]);
+        File manifest = new File(dir, "pack.tsv");
+        String rows = "format\t1\ntarget\tandroid\ntitle_id\t" + title + "\nname\tGame\nversion\t0\nromfs\tbase/romfs\nmodules\tmain\n";
+        Files.writeString(manifest.toPath(), rows);
+        Pack p = Pack.read(dir);
+        check(p.romfsProgramPaths(game).equals(Map.of(0, romfs.getPath())), "legacy folder pack maps combined RomFS to index 0");
+        check(p.romfsProgramPaths(archive).equals(Map.of(0, Nup.spec(archive, "base", "romfs"))), "legacy .nup pack maps combined RomFS to index 0");
+        Files.delete(new File(romfs, "sts.ard").toPath());
+        check(p.romfsProgramPaths(game).isEmpty(), "legacy folder pack needs both programs' archive pairs");
+        Files.writeString(manifest.toPath(), rows.replace(title, "040015100B514001"));
+        check(Pack.read(dir).romfsProgramPaths(archive).isEmpty(), "another program-1 title gets no implicit index 0");
+        Files.writeString(manifest.toPath(), rows + "romfs_program\t0\tbase/romfs\n");
+        check(Pack.read(dir).romfsProgramPaths(archive).equals(Map.of(0, Nup.spec(archive, "base", "romfs"))), "explicit shared row follows the main row across formats");
+        write(new File(game, "original/romfs/file"), new byte[] {1});
+        Files.writeString(manifest.toPath(), rows + "romfs_program\t0\toriginal/romfs\n");
+        write(new File(romfs, "sts.ard"), new byte[] {1});
+        check(Pack.read(dir).romfsProgramPaths(game).equals(Map.of(0, new File(game, "original/romfs").getPath())), "an explicit separate index-0 RomFS wins");
+        check(Pack.read(dir).romfsProgramPaths(archive).isEmpty(), "a missing explicit index-0 RomFS stays missing");
     }
 
     /**

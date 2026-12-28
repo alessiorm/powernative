@@ -58,11 +58,17 @@ With `DM_SCREEN_ASPECT=1.43` (launcher setting *Picture shape*, offered because 
 
 Checked on a Mac (M1, macOS 27, headless, an island save) against 16:9: the 3D view keeps 16:9's sides and shows more above and below; the title's version, press-A and settings lines, the island's ZL icon, clock, minimap and button guides sit at the new edges; the pockets, the phone (its backdrop's light band stretched) and the save dialog keep their shape. On an iPhone Duo (iOS 27.1) an earlier build of this looked right to its player. Open: an NPC's dialog box stays at its 16:9 place (-320), not at the taller screen's bottom edge; the phone's blurred backdrop shows a hard edge at its top left.
 
+## RomFS mods
+
+Current import check. The [Ralsei Villager](https://gamebanana.com/mods/620449) 3.0.3 ZIP imported 15 model files, two message files and one Bcsv file from `RalseiMod/romfs` on the JVM. The top-level readme stayed out. This checks package selection only. In-game behavior and compatibility with other edits to the same tables remain unverified.
+
 ## Mac routes
 
 - From a fresh save, `DM_KEYS="40:A*51/2,145:B*12/0.4,151:Down,152:Right*4/0.4,154.5:A,155.5:Right*4/0.4,158:A,159:Down*2/0.4,160.5:Left*2/0.4,162:A,163.5:Plus,167:A*4/2,175:Plus,178:A*146/2,179:Plus*30/4"` names the player "tom" on the keyboard, takes the defaults, watches the movie and reaches the dock at about frame 14,100 (470 s).
 
 ## Found on this game
+
+- [Imported mod files sit above the RomFS root](../../../docs/reference/packing.md#imported-mod-files-sit-above-the-romfs-root).
 
 - [Generated frames flash black bands on Turnip](../../../docs/reference/frame-rate.md#generated-frames-flash-black-bands-on-turnip).
 
@@ -85,3 +91,7 @@ General host changes first needed here; each applies to every game:
 - `game.tsv` still describes the game as "In bring-up", while it plays on the iPhone.
 - A save on the Mac (the end of the first day) has not been reached.
 - The keyboard's 8 geometry shaders do not translate.
+
+### Targeted shader sources for v2228224
+
+The [source list](shader_files.tsv) covers 502 RomFS files for v2228224, including 409 paths missing from first appearances in the shader map. The paths come from the [Peanuts Native split](https://github.com/igawa6/peanuts-native/commit/c131abe70b5920320e65b59408a7b42afcac1372). Banana keeps its own shader tables and falls back to a full scan on a mismatch. Preparation time on a phone remains unmeasured here.

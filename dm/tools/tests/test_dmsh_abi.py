@@ -57,7 +57,7 @@ def py_literals(text):   # the same for Python source
 
 
 def abi_literals(path):
-    text = (REPO / path).read_text()
+    text = (REPO / path).read_text(encoding='utf-8')
     lits = py_literals(text) if path.endswith('.py') else c_literals(text)
     return collections.Counter(f'{v:#x}' if k == 'int' else repr(v) for k, v in lits if (k == 'int' and v in NUMBERS) or (k == 'str' and v in abi.KINDS))
 
@@ -98,7 +98,7 @@ class Header(unittest.TestCase):
 class Build(unittest.TestCase):
     def test_values_come_from_the_header(self):
         # dmsh_build.py is a command-line program whose top level loads a game profile: run only its layout assignments, with the reader
-        tree = ast.parse((REPO / 'dm/gfx/tools/dmsh_build.py').read_text())
+        tree = ast.parse((REPO / 'dm/gfx/tools/dmsh_build.py').read_text(encoding='utf-8'))
         names = {'TEX_BASE', 'SSBO', 'DRV_FILL'}
         body: list[ast.stmt] = [n for n in tree.body if isinstance(n, ast.Assign) and any(getattr(e, 'id', None) in names for t in n.targets for e in (t.elts if isinstance(t, ast.Tuple) else [t]))]
         ns: dict[str, Any] = {'abi': abi}
@@ -109,13 +109,13 @@ class Build(unittest.TestCase):
         self.assertEqual(ns['DRV_FILL'][2][-1], (abi.C2_SAMP, abi.C2_SAMP + abi.C2_ROW * abi.C2_SEP_SLOTS))
 
     def test_every_kind_is_written_by_the_build(self):
-        src = (REPO / 'dm/gfx/tools/dmsh_build.py').read_text()
+        src = (REPO / 'dm/gfx/tools/dmsh_build.py').read_text(encoding='utf-8')
         self.assertRegex(src, r'(?m)^import .*\bdmsh_abi as abi\b')
         unused = [k for k in abi.VALUES if k.startswith('KIND_') and k not in ANDROID_ONLY_KINDS and f'abi.{k}' not in src]
         self.assertEqual(unused, [], 'binding kinds in dmsh_abi.h that dmsh_build.py never writes')
 
     def test_android_only_kinds_are_written_by_the_android_build(self):
-        src = (REPO / 'dm/gfx/tools/vk_android_build.py').read_text()
+        src = (REPO / 'dm/gfx/tools/vk_android_build.py').read_text(encoding='utf-8')
         self.assertEqual([k for k in ANDROID_ONLY_KINDS if f'abi.{k}' not in src], [], 'Android-only kinds that vk_android_build.py never writes')
 
     def test_chain_covers_the_abi(self):   # the header and its reader decide the build output: they are part of the chain version
@@ -127,25 +127,25 @@ class Build(unittest.TestCase):
 
 class Host(unittest.TestCase):
     def test_host_includes_the_header(self):
-        self.assertIn('#include "dmsh_abi.h"', (REPO / 'dm/gfx/nvn/nvn_mtl.m').read_text())
-        self.assertIn('#include "dmsh_abi.h"', (REPO / 'dm/gfx/nvn/nvn_refl.m').read_text())
-        self.assertRegex((REPO / 'dm/gfx/nvn/nvn_obj.h').read_text(), r'(?m)^#define NVN_SEPTEX_SLOT0 DMSH_SEPTEX_SLOT0$')
+        self.assertIn('#include "dmsh_abi.h"', (REPO / 'dm/gfx/nvn/nvn_mtl.m').read_text(encoding='utf-8'))
+        self.assertIn('#include "dmsh_abi.h"', (REPO / 'dm/gfx/nvn/nvn_refl.m').read_text(encoding='utf-8'))
+        self.assertRegex((REPO / 'dm/gfx/nvn/nvn_obj.h').read_text(encoding='utf-8'), r'(?m)^#define NVN_SEPTEX_SLOT0 DMSH_SEPTEX_SLOT0$')
 
     def test_host_reads_every_kind(self):   # a kind the build may write that the host does not know fails the shader at load time
-        src = (REPO / 'dm/gfx/nvn/nvn_refl.m').read_text()
+        src = (REPO / 'dm/gfx/nvn/nvn_refl.m').read_text(encoding='utf-8')
         missing = [k for k in abi.VALUES if k.startswith('KIND_') and k not in ('KIND_UNKNOWN', *ANDROID_ONLY_KINDS) and f'@DMSH_{k}]' not in src]
         self.assertEqual(missing, [], 'binding kinds nvn_refl.m does not convert')
 
     def test_android_reads_android_only_kinds(self):   # the Vulkan replay binds them (vka_bind.c), under their dmsh_abi_vk.h numbers
-        src = (REPO / 'dm/gfx/vk_android/vka_bind.c').read_text()
+        src = (REPO / 'dm/gfx/vk_android/vka_bind.c').read_text(encoding='utf-8')
         self.assertEqual([k for k in ANDROID_ONLY_KINDS if f'DMSH_VK_{k}' not in src], [], 'Android-only kinds vka_bind.c does not bind')
 
     def test_translator_agrees(self):   # Program.cs keeps its own copy of the c2 layout (a C# file cannot include the header)
         m = re.search(r'const int TexBase = (\w+), ImgBase = (\w+), ImgSlots = (\w+), SepTexBase = (\w+), SepTexSlot0 = (\w+), SampBase = (\w+);',
-                      (REPO / 'dm/gfx/tools/dmsh_xlate/Program.cs').read_text())
+                      (REPO / 'dm/gfx/tools/dmsh_xlate/Program.cs').read_text(encoding='utf-8'))
         assert m, 'Program.cs c2 layout line not found'
         self.assertEqual([int(x, 0) for x in m.groups()], [abi.C2_TEX, abi.C2_IMG, abi.C2_IMG_SLOTS, abi.C2_SEPTEX, abi.SEPTEX_SLOT0, abi.C2_SAMP])
-        m = re.search(r'const int C2HandleWords = \(SampBase \+ 8 \* (\d+)\) / 8;', (REPO / 'dm/gfx/tools/dmsh_xlate/Program.cs').read_text())
+        m = re.search(r'const int C2HandleWords = \(SampBase \+ 8 \* (\d+)\) / 8;', (REPO / 'dm/gfx/tools/dmsh_xlate/Program.cs').read_text(encoding='utf-8'))
         assert m, 'Program.cs C2HandleWords line not found'
         self.assertEqual(int(m.group(1)), abi.C2_SEP_SLOTS)
         self.assertEqual(abi.C2_ROW, 8)

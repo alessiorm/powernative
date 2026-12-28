@@ -61,7 +61,7 @@ the copy the app keeps of them in its own storage is deleted with it.
 
 ## Removing a copied game
 
-The game's ⋯ button › **Remove from list** asks, for a copied game: **Remove only** (the copy stays in the app's
+The game's ⋯ button › **Remove from Home** asks, for a copied game: **Remove only** (the copy stays in the app's
 storage) or **Delete the copy** (asked once more; it cannot be undone). Your original dump, the pack and your saves
-stay either way. For a `.nup` used where it is, **Remove from list** gives the app's read permission back; the file
+stay either way. For a `.nup` used where it is, **Remove from Home** gives the app's read permission back; the file
 itself is not touched.

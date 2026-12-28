@@ -17,7 +17,8 @@ static inline int pack_modules(const char *dir, char *buf, size_t bufn, const ch
         size_t slen = strlen(line + 8);
         if (slen >= bufn) break;
         memcpy(buf, line + 8, slen + 1);
-        for (char *t = strtok(buf, " "); t; t = strtok(NULL, " ")) {
+        char *cursor = NULL;
+        for (char *t = strtok_r(buf, " ", &cursor); t; t = strtok_r(NULL, " ", &cursor)) {
             if (n >= max || strchr(t, '/') || t[0] == '.') { n = 0; break; }
             names[n++] = t;
         }

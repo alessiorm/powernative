@@ -1,0 +1,20 @@
+# Star Wars Outlaws (Switch 2). Provisional Android profile.
+title_id	0400FED0215A4000
+program_id	0400FED0215A4000
+name	Star Wars Outlaws
+ipa	StarWarsOutlaws.ipa
+app_category	public.app-category.games
+build	v0	1.0.6	main=8a0fab4e971dca748eaf45f8e2494f2a	sdk=323e9f4689930af1cb84c6b1dd5ff041
+package	v0
+shader_versions	v0
+modules	main sdk
+romfs_marker	helix/sdf/ounce/data/sdf-A-0017.sdfdata
+zip_store	.sdfdata:.sdftoc:.sym:.metallib
+mem_reserve	0x140000000
+mem_alias	0x110000000
+mem_stack	0x10000000
+app_pool	0x240000000
+sys_resource	0x4000000
+shader_groups	/helix/=helix
+shader_note	Star Wars Outlaws shaders
+depth_mode	zero

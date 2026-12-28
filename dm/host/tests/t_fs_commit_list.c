@@ -118,6 +118,17 @@ int main(void) {
     snprintf(save, sizeof save, "%s/save", root); mkdir(save, 0755);
     snprintf(path, sizeof path, "%s/a", save); put(path, "old"); setenv("DM_SAVE", save, 1);
     CHECK(h_fs_MountSave("save", NULL) == RES_OK, "mount transactional output");
+    const char *invalid[] = {NULL, "", "0123456789abcdef0123456789abcdef"};
+    int mounted = g_nmnt;
+    for (size_t k = 0; k < sizeof invalid / sizeof *invalid; k++) {
+        const char *name = invalid[k], *list[] = {"save", name};
+        CHECK(mount(name, root, 1) == 0x2F6202u, "invalid mount name");
+        CHECK(h_fs_MountSave(name, NULL) == 0x2F6202u, "invalid save name");
+        CHECK(h_fs_Commit(name) == 0x2F6202u, "invalid commit name");
+        CHECK(commit(list, 2) != RES_OK, "invalid name in commit list");
+        CHECK(!host_mounted(name) && mounted == g_nmnt, "invalid mount changed table");
+    }
+    CHECK(!h_fs_IsPathMounted(":/a") && !h_fs_IsPathMounted(NULL), "path without a mount");
     // Start the process's first writes together: the save injection settings
     // must be initialized safely even though writes share a read lock.
     first_io first[8] = {0}; pthread_t first_threads[8];
@@ -147,9 +158,14 @@ int main(void) {
     CHECK(commit(one, 1) != RES_OK && same(path, "new"), "poisoned list commit fails without publishing bad bytes");
     CHECK(dm_fs_commit_count() == n && g_nfail == nf + 1, "refused transaction not counted; front end notified");
     CHECK(write_save("save:/a", "good") == RES_OK && commit(one, 1) == RES_OK && same(path, "good"), "next clean transaction succeeds");
+    CHECK(h_fs_DeleteDir("save:/") != RES_OK && h_fs_RenameDir("save:/", "save:/moved") != RES_OK, "nonempty mount root stays");
+    // a game that starts its save afresh deletes "save:/" with all in it, and writes on in the same run
+    CHECK(h_fs_DeleteDirRec("save:/") == RES_OK && !read_save("save:/a", got, sizeof got) && same(path, "good"), "deleting the save's root empties it; the committed save is whole until the Commit");
+    CHECK(h_fs_DeleteDir("save://.") == RES_OK, "empty root survives alternate spelling");
+    CHECK(h_fs_CreateFile("save:/a", 0) == RES_OK && write_save("save:/a", "afresh") == RES_OK && commit(one, 1) == RES_OK && same(path, "afresh"), "a save is written and committed after its root was deleted");
     CHECK(write_save("save:/a", "pending0") == RES_OK, "stage a write before the alias is mounted");
     CHECK(h_fs_MountSave("alias", NULL) == RES_OK, "mount an alias of the same host transaction");
-    CHECK(read_save("alias:/a", got, sizeof got) && !strcmp(got, "pending0") && same(path, "good"), "the alias shares the pending write instead of recloning over it");
+    CHECK(read_save("alias:/a", got, sizeof got) && !strcmp(got, "pending0") && same(path, "afresh"), "the alias shares the pending write instead of recloning over it");
     const char *aliases[] = {"save", "alias", "save"};
     CHECK(write_save("alias:/a", "alias-new") == RES_OK, "write through alias"); n = dm_fs_commit_count();
     CHECK(commit(aliases, 3) == RES_OK && same(path, "alias-new"), "aliases sharing one backing transaction commit together");
@@ -259,7 +275,7 @@ int main(void) {
         CHECK(h_fs_OpenFile(&io.h, "alias:/a", MODE_WRITE) == RES_OK, "open alias for overlapping I/O");
         CHECK(h_fs_SetFileSize(io.h, 3) == RES_OK, "truncate A before overlapping I/O");
         pthread_mutex_lock(&io_lock);
-        block_fd = (int)FH_IN(io.h); block_op = op; block_entered = block_release = 0;
+        block_fd = fh_fd(FH_IN(io.h)); block_op = op; block_entered = block_release = 0;
         pthread_mutex_unlock(&io_lock);
         pthread_t writer, committer;
         if (pthread_create(&writer, NULL, blocked_save_io, &io)) return 2;

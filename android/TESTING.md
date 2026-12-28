@@ -54,7 +54,7 @@ Without it, Add game offers **A .nup file (used where it is)**, read through the
 
 ### ADB control
 
-The launcher's adb commands in this guide (`--es game`, `add_game`, `save`, `run`, `no_pause`, `ondevice_*`, `show_when_locked`, `gpu_driver_zip`, `gpu_driver`, `pack_*`, `release_page_sample` (the release page with a sample body, `--ez release_page_sample true`); the full list is `AdbControl.EXTRAS`) work in the test app `dev.nxnative.android` as they are. The play and release apps ignore them, with a toast and the logcat line `launcher intent from <referrer> with [<extras>] ignored: ADB control is off`, until **Settings › Help › ADB control (debug)** is on: their launcher is exported, as every launcher is, so any app on the phone could otherwise add a game, start Prepare or install a GPU driver through it. The switch is off by default, asks before it turns on and is shown only in those apps; turn it off again after testing. Starting a game from a frontend (the `.Launch` and `.Open` aliases, [FRONTENDS.md](FRONTENDS.md)) is not a command and is unchanged. Ported from Anka Native 0.2.2 (EddizEge, MIT). Tests: `python3 dm/tools/tests/test_android_adbcontrol.py` (every extra the handlers read is in the list; the gate's rule on the JVM).
+The launcher's adb commands in this guide (`--es game`, `add_game`, `save`, `run`, `no_pause`, `ondevice_*`, `show_when_locked`, `gpu_driver_zip`, `gpu_driver`, `pack_*`, `release_page_sample` (the release page with a sample body, `--ez release_page_sample true`); the full list is `AdbControl.EXTRAS`) work in the test app `dev.nxnative.android` as they are. The play and release apps ignore them, with a toast and the logcat line `launcher intent from <referrer> with [<extras>] ignored: ADB control is off`, until **Settings › Advanced › ADB control (debug)** is on: their launcher is exported, as every launcher is, so any app on the phone could otherwise add a game, start Prepare or install a GPU driver through it. The switch is off by default, asks before it turns on and is shown only in those apps; turn it off again after testing. Starting a game from a frontend (the `.Launch` and `.Open` aliases, [FRONTENDS.md](FRONTENDS.md)) is not a command and is unchanged. Ported from Anka Native 0.2.2 (EddizEge, MIT). Tests: `python3 dm/tools/tests/test_android_adbcontrol.py` (every extra the handlers read is in the list; the gate's rule on the JVM).
 
 A game shows over the lock screen only when its start passes `--ez show_when_locked true` (for test runs on a phone that locks); otherwise it stays behind it, so a closed lid or a locked phone keeps its PIN prompt.
 
@@ -66,7 +66,8 @@ With adb, adding and starting it in one step:
 
 ```sh
 adb shell am start -n dev.nxnative.android/.MainActivity --es game /sdcard/SW2/DonkeyKongBananza --ez run true
-# any app (files/saves/<id> by default): --es save <folder> names the save folder, as Folders does, so a test run never opens the user's save
+# In the test app with --ez run true, --es save <folder> applies to this run only, including editions. DM_SAVE takes precedence.
+# With both profiles installed, an explicit --es pack <folder> can select program 1 for that run when the application and installed program IDs match.
 adb shell am start -n dev.nxnative.android/.MainActivity --es add_game /sdcard/SW2   # Add game's own path for a picked folder or .nup: all its games, one summary
 ```
 
@@ -82,7 +83,7 @@ The screen stays black with the last log lines at the bottom. Give it a minute: 
 
 **On-screen controls.** With no gamepad connected, a semi-transparent Pro Controller is drawn over the game: the left stick high and the D-pad low on the left, A / B / X / Y high and the right stick (the camera) low on the right, ZL / L and R / ZR in the top corners with − and + next to them, and small L3 / R3 (stick clicks) beside the sticks. They sit in the black bars beside the 16:9 picture as far as they fit. Several fingers work at once; each press gives a short tick (when the phone's touch vibration is on). A touch that starts on a control drives only the control; touches elsewhere in the picture are the game's touchscreen. The small round button at the top centre hides or shows them (crossed out while hidden); hold it for the settings: opacity, size and the tick, kept for the next run. They hide by themselves when a gamepad connects and come back when the last one goes. The log says `[nxlaunch] on-screen controls: 15 in a 2420x1080 view …` and `[dm] input: on-screen controls: 15, the launcher's layout`.
 
-**In-game panel with a controller.** Mid-game, press Home or hold − and + for half a second (Settings › Controller: in-game panel): the in-game menu slides in from the left with a yellow pill on its first row and the game stops getting the controller (a button or stick held while it opened is released, nothing stays pressed). Pick a section there with A (or right): its rows show to the right of the menu, in the same drawer. In the menu up / down move the pill; in a section the D-pad or the left stick moves a yellow frame (held: it repeats), moving changes no setting: A checks a choice, and on a slider A starts adjusting (left / right change it, A keeps, B undoes), L / R switch sections (Performance, Display, Controls, General), B goes back to the menu and from there to the game. By touch Back does the same (opens the menu, goes back from a section, closes), a tap beside the drawer closes it, and a swipe in from the right edge opens the drawer on the last section; a hint says so once per install.
+**In-game panel with a controller.** Mid-game, press Home or hold − and + for half a second (Settings › Controls › Open the in-game panel): the in-game menu slides in from the left with a yellow pill on its first row and the game stops getting the controller (a button or stick held while it opened is released, nothing stays pressed). Pick a section there with A (or right): its rows show to the right of the menu, in the same drawer. In the menu up / down move the pill; in a section the D-pad or the left stick moves a yellow frame (held: it repeats), moving changes no setting: A checks a choice, and on a slider A starts adjusting (left / right change it, A keeps, B undoes), L / R switch sections (Performance, Display, Controls, General), B goes back to the menu and from there to the game. By touch Back does the same (opens the menu, goes back from a section, closes), a tap beside the drawer closes it, and a swipe in from the right edge opens the drawer on the last section; a hint says so once per install.
 
 ## 7. Send the log back
 
@@ -103,7 +104,7 @@ Each line below starts with `[nxlaunch]` (the launcher) or `[dm]` (the host). Th
 | Stage | Line | It means |
 |---|---|---|
 | 1 Launcher | `[nxlaunch] env DM_ROMFS=/storage/emulated/0/SW2/DonkeyKongBananza/updates/458752/romfs` and the other `env` / `arg` lines; `hooks: window yes, input yes, lifecycle yes` | the game process started and passed the folders |
-| 2 Host started | `[nxlaunch] nxhost_main starts on its own thread (8 MiB stack)`, then `[dm] build: commit …, shader chain …, profile 040074A01BF12000` | `libnxhost_<title ID>.so` loaded and its crash handlers are in place behind ART's |
+| 2 Host started | `[nxlaunch] nxhost_main starts on its own thread (8 MiB stack)`, then `[dm] build: commit …, shader chain …, profile 040074A01BF12000` | `libnxhost.so` loaded and its crash handlers are in place behind ART's |
 | 3 Thread slots | `[dm] thread slots: tpidr_el0 + 0x10 → K18 +0 KTLS +8 KTLR +0x10 KGATE +0x18` | the host's slot block sits in Bionic's `TLS_SLOT_APP`; `FATAL … TLS_SLOT_APP … another library uses the slot` or `thread slot layout mismatch` stops here |
 | 4 Loader done | `[dm] main: gates … keys 0/1/2/3`, `[dm] sdk: gates …`, `[dm] main: base 0x… size …`, `reloc …`, `force: … entries hit`, `[dm] sdk: NintendoSDK nnSdk-…`, `[dm] stubs=…` | both modules mapped, relocated and their code made executable; `FATAL open …` names a file missing from the pack |
 | 5 First guest code and SVCs | `[dm] >>> nnosInitialize`, then `[dm] guest AS 0x4000000000 +0x270000000  heap … alias … stack …` | the game's own code runs and its first memory SVC reserved the 9.75 GiB guest block at the expected address (`guest block: … was taken, reserved at …` is fine; `[RED] guest block` is not) |
@@ -117,7 +118,7 @@ A crash prints `[dm] CRASH sig=… pc=… lr=…` with module offsets (`main+0x�
 
 ## Saves
 
-A game's save is in the app's own storage (`AppStorage`, as Eden keeps its user folder): `/sdcard/Android/data/<app>/files/saves/<title ID>/`, its device save `saves/<title ID>_device/` beside it. Each app (test `dev.nxnative.android`, play `dev.nxnative.android.play`, release `dev.bananative.android`) has its own. A save folder picked in the game's ⋯ › Folders is used as it is instead. Android deletes the app's storage with the app; the manifest's `hasFragileUserData` makes uninstalling ask whether to keep it. **Back up saves** writes to shared storage (`/sdcard/Switch2/save-backups/<title ID>/`, below), which an uninstall never touches.
+A game's save is in the app's own storage (`AppStorage`, as Eden keeps its user folder): `/sdcard/Android/data/<app>/files/saves/<title ID>/`, its device save `saves/<title ID>_device/` beside it. Each app (test `dev.nxnative.android`, play `dev.nxnative.android.play`, release `dev.bananative.app`) has its own. A save folder picked in the game's ⋯ › Folders is used as it is instead. Android deletes the app's storage with the app; the manifest's `hasFragileUserData` makes uninstalling ask whether to keep it. **Back up saves** writes to shared storage (`/sdcard/Switch2/save-backups/<title ID>/`, below), which an uninstall never touches.
 
 Up to 0.1.0 the default was on shared storage, beside the game (the folder holding the game folder or the `.nup`, `/sdcard/Switch2`):
 
@@ -255,6 +256,17 @@ For a wrong compute result, `--env DM_VK_DISPATCH_LOG=1` logs each dispatch of t
 
 For the NaN hunt (`DM_VK_NANSCAN`): `--env DM_VK_NANSCAN=1` (or 2) on the replay logs the first pass writing NaN / Inf texels as in the game, in seconds per try instead of a level load.
 
+## Per-game GPU diagnostics
+
+For a hang or a rendering issue, turn on **GPU diagnostics** under the game’s **Advanced** settings before launching.
+Reproduce the problem, export the run log and include the game version, driver and approximate time of the issue.
+Turn the switch off for subsequent performance measurements. Profiling adds work and may affect timing.
+
+The switch keeps 2,048 queue events for the hang report, logs the first 128 texture and target binding lines,
+reports memory growth every 128 MiB of allocations and requests a timing sample every 300 frames.
+The log digest shows the latest GPU timing line if the driver supplied one. These settings use the existing
+diagnostic switches. Explicit environment overrides still apply.
+
 ## Fast test runs
 
 For an agent's test run that only has to reach the first level, one line in `env.txt` does it as fast as the game allows:
@@ -270,6 +282,38 @@ adb shell 'f=/sdcard/Android/data/dev.nxnative.android/files/env.txt; printf "DM
 - `DM_MARK_KEYS_STOP=1`: no presses after the mark, so the level is not played by the script.
 
 Start from a fresh copy of the seed save ([Saves](#saves)). Measured on the PNM-N49 (2026-11-02, `am start` to the mark): 49.2 s with `DM_KEYS=15:A*38/2`, 44.7, 49.3 and 50.4 s with `DM_FASTBOOT=1`. The presses take about 3 s off the time from the first present to the level load (23.2 s → 20.2-20.5 s); the run-to-run spread of the rest is as large. What is left is the game's ([the game's note](../dm/games/040074A01BF12000/README.md#boot-android)): the first present 6-9 s after start, the autosave notice before the title (about 15 s, takes no input), the title and the save's menus (about 4 s) and the level load (18-21 s, 0 new pipelines; `DM_FS=1`'s `[fs]` lines put the host's open and read time at about 3 s of it)
+
+### Prewarm regression checks
+
+Use the test app with the same game build, fresh copies of the same seed save, input script, driver, graphics settings and starting cache for both runs. Keep system and Turnip results separate. For a cold test, start each run with a new `DM_VK_PCACHE` path. For a repeat test, copy the same cache, stamp, keys and timing history to each new path. Keep each run's files in the game's work folder. Leave `DM_VK_PREWARM_LEARN` on. To include large allocation samples on older Qualcomm drivers, set `DM_VK_PREWARM_WHY` high enough for both scenes.
+
+Run the optional memory monitor in another terminal before launching the game. It reads the test process and exits when the process ends or the timeout expires. It creates a new file and refuses to replace an old one.
+
+```sh
+python3 dm/tools/prewarm_bench.py --record-memory "$work/before.ram" --timeout 300
+```
+
+Save the game log beside it as `before.log`, then repeat with `after.ram` and `after.log`. Compare the two runs at an exact 300-frame checkpoint. Repeat `--pair` for more games and drivers. With `--device`, pass log basenames from the test app instead of local paths.
+
+```sh
+python3 dm/tools/prewarm_bench.py --pair "$work/before.log" "$work/after.log" --frame 1800 --max-extra-stalls 0
+```
+
+Each JSON line compares the chosen frame or the last common checkpoint. Missing checkpoints, different title IDs or driver IDs and versions, pipeline failures in the second run, and increases above the selected combined graphics and compute stall allowance give a nonzero exit. Confirm the build, cache and scene separately. Check request counts, since a different route can change the number of lookups. The frame rate and GPU time come from the last pace interval. Audio counts cover complete callback reports, including the first report which may overlap startup. The memory peaks span the entire sampled process. KGSL can include concurrent work and may be unavailable. A missing measurement is not a zero. On older Qualcomm drivers, compare `retired` with `rebuilds` (returning requests). The subsets `quick_rebuilds` (within eight frames of retirement), `critical_rebuilds` (retired below 2 GiB available) and `large_rebuilds` (previously observed large allocation) overlap. These counters do not depend on allocation log sampling.
+
+Set `DM_VK_PREWARM_WHY` high enough to cover the run when diagnosing stalls. The `logged_stalls` groups count and sum the printed lookups by pipeline type and reason. Compare their counts with `slow_graphics` and `slow_compute` to detect truncated logs. An exact record can still stall if its queue entry has yet to run. The replay thread samples the audio starvation counter between submissions. `underruns_with_slow_lookups` counts logged underruns in intervals that also had a slow lookup. These intervals can include other work and do not establish which operation caused the underrun. Audio callback totals use a separate reporting interval. On Android, `device_xruns` sums AAudio stream underruns sampled by the watchdog. A full guest queue can still miss a device deadline. The field is absent if no stream sample was available.
+
+On older Qualcomm drivers, compare `rebuild_ms` with the number of rebuilt handles and peak KGSL allocation. A driver cache hit can make an evicted handle cheap to recreate. For missing geometry, match `mesh overflow at replay frame` to the affected submission. The host reads feedback only when a completed submission’s control buffer is reused.
+
+### Checking audio continuity
+
+Set `DM_AUDIO_CONTINUITY=1` before launch. The benchmark sums `boundary_jumps` and `internal_jumps` with their respective sample counts. Compare rates, since there are many more internal samples. A jump is an absolute change of at least 16,384 between consecutive signed 16-bit samples of one channel. Music can produce genuine transients. Repeated non-silent blocks are consecutive identical callbacks of equal length. Silence, padded callbacks and oversized buffers have separate counts. Compare these with queue underruns and device xruns before attributing a sound to scheduling.
+
+### Tracking lighting resources
+
+Set `DM_VK_BIND_FROM` to a replay frame near the scene of interest and `DM_VK_BIND_FRAMES` to a short duration such as 12 frames. The trace records texture IDs, registration serials and shapes for volume and 1×1 textures on draws and compute dispatches. Use `DM_VK_BIND_LOG` with a comma-separated list of shader keys to restrict the trace to matching draws and dispatches and include all texture shapes. If the log reports truncation, choose shader keys from that frame and repeat the capture. A serial of zero means the selected descriptor lacked a registered texture. A binding can legitimately alternate between resources.
+
+Run `python3 dm/tools/vk_texture_trace.py <log>` to list each change as JSON. Each row groups all resources seen at the same stage, shader, binding and array element. Missing frames and the 128-record limit start a new baseline. A missing pass and an absent descriptor can both remove an observation. This trace only observes bindings. Use `DM_VK_TEX_STATS` for fragment input values where supported. Disable tracing for timings because looking up descriptors and writing logs adds work.
 
 ## Live control
 
@@ -288,7 +332,7 @@ android/tools/nxctl.sh log 40                    # the run's last log lines (not
 
 `NX_SERIAL` picks the phone (default: adb's, `ANDROID_SERIAL` or the only phone), `NX_PKG` the app (default the test app `dev.nxnative.android`). Without the script: `adb shell 'f=/sdcard/Android/data/dev.nxnative.android/files/ctl.txt; echo "env DM_VK_STATS=0" >> $f; chmod 666 $f'` (the `chmod` as for `env.txt`). `DM_CTL=` in `env.txt` turns the reader off.
 
-An `env KEY=VALUE` line is queued and applied at the next frame boundary: the first submission after the next present, under the host's submit lock, so no submission is half recorded with the old value. It sets the value for the replay's switches and in the process environment (host switches read at use see it too), then bumps a generation counter: each switch read through `VKA_ENV` (`dm/gfx/vk_android/vka.h`) is read again at its next use. The log line says which kind the switch is:
+An `env KEY=VALUE` line is queued and applied at the next frame boundary: the first submission after the next present, under the host's submit lock, so no submission is half recorded with the old value. The replay updates a locked table and advances a generation counter. Numeric and string readers (`VKA_ENV` and `VKA_ENV_STR`) refresh at their next use. An empty value masks the launch setting. The process environment stays unchanged so concurrent `getenv` readers retain their launch values. The log line says which kind the switch is:
 
 | Kind | Switches |
 |---|---|

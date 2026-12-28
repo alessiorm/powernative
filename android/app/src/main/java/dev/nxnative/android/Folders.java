@@ -241,12 +241,12 @@ final class Folders {
         d[0] = Ui.sheet(a, Tx.s(R.string.game_title_for, Tx.s(R.string.common_folders), g.name), box).setPositiveButton(Tx.s(R.string.common_done), null).show();
     }
 
-    /** One folder: a soft card with its name, its path (selectable) and its buttons */
+    /** One folder: a soft card with its name, its path (long press to copy) and its buttons */
     private static void row(MainActivity a, LinearLayout box, String title, String value, String b1, View.OnClickListener l1, String b2, View.OnClickListener l2) {
         LinearLayout c = Ui.inner(a, R.color.bn_tint);
         c.addView(Ui.text(a, title, 16, R.color.bn_text, 700));
         TextView v = Ui.small(a, value);
-        v.setTextIsSelectable(true);
+        Ui.copyOnHold(v);
         Ui.add(c, v, 4);
         LinearLayout r = Ui.row(a);
         r.addView(Ui.button(a, b1, Ui.Kind.PRIMARY, l1));
@@ -400,7 +400,7 @@ final class Folders {
         setPack(a, p.titleId, dir);
         String lp = Pack.libraryProblem(dir, p.titleId);
         new PadFocus.Builder(a).setTitle(Tx.s(R.string.prepare_pack_folder_set)).setMessage(dir + "\n\n" + (lp == null ? Tx.s(R.string.prepare_has_this_apps_library, BuildConfig.NX_DMSH_VK_CHAIN)
-                        : Pack.shadersOnDemand(dir, p.titleId, Prefs.layerEnv(a, p.titleId)) ? ShaderState.onDemandNote(g == null || Pack.isDump(new File(g.gameDir))) : lp))
+                        : Pack.shadersOnDemand(dir, p.titleId, Prefs.layerEnv(a, p.titleId)) ? ShaderState.onDemandNote(g == null || Pack.isDump(new File(g.gameDir)), !ShaderLibs.noShaderStep(p.titleId)) : lp))
                 .setPositiveButton(android.R.string.ok, (x, w) -> { if (g != null) dialog(a, g); }).show();
     }
 

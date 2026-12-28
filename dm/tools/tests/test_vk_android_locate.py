@@ -176,6 +176,7 @@ class SplitCheck(unittest.TestCase):
         import pack_android
         with tempfile.TemporaryDirectory() as d:
             d = Path(d); (d / 'prof').mkdir()
+            (d / 'prof/game.tsv').write_text('title_id\t0100000000000000\n')
             row = lambda i, k: f'ps_x.bin\t{i}\tpixel\t{k}\t-\n'
             (d / 'prof/shader_map.tsv').write_text('# map\n' + ''.join(row(i, k) for i, k in enumerate(profile_keys)))
             def fake_run(cmd, env=None, **kw):
@@ -186,7 +187,7 @@ class SplitCheck(unittest.TestCase):
             real_run, real_py = pack_android.subprocess.run, pack_android.shader_python
             pack_android.subprocess.run, pack_android.shader_python = fake_run, (lambda *a, **k: sys.executable)
             try:
-                pack_android.split_shaders(types.SimpleNamespace(shader_python=None), types.SimpleNamespace(id='0100000000000000', dir=d / 'prof'), d / 'ver', d / 'shaders/pkg')
+                pack_android.split_shaders(types.SimpleNamespace(shader_python=None), pack_android.game.Game(d / 'prof'), d / 'ver', d / 'shaders/pkg')
                 return (d / 'shaders/pkg').is_dir()
             finally: pack_android.subprocess.run, pack_android.shader_python = real_run, real_py
 

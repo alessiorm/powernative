@@ -29,6 +29,12 @@ Back to the [guides](README.md).
 - **Your dump:** the Switch 2 Edition is program 1 of the game. Prepare needs a dump folder that holds it (`updates/<version>/program/1/`); a `.nup` holds the original program 0 only, so it cannot give you the edition yet. The game's page switches between the two editions; both share one save.
 - Details for contributors: [its game note](../../dm/games/040015100B514001/README.md).
 
+## Super Mario Odyssey - Nintendo Switch 2 Edition (`0400000000010000`)
+
+- The 1.4.1 base dump reached Cap Kingdom on an AYN Thor with the system driver and Turnip. The profile uses the game's own 60 fps target. Opening gameplay on the Thor ran below that target.
+- With **Shaders while playing** enabled by default, the launcher builds missing shaders from the dump during play. Parts of the opening can be missing while the shaders compile. **Build all** targets the full 66,059-shader map. The phone tests covered on-demand startup and gameplay with a 2,824-shader opening library.
+- Details for contributors are in [the game note](../../dm/games/0400000000010000/README.md).
+
 ## Splatoon Raiders (`0400380020056000`)
 
 - **State:** not playable yet. It boots and runs, but at a very low frame rate. It ships so that people can test it and help.
@@ -50,6 +56,12 @@ Back to the [guides](README.md).
   checked by ear.
 - Details for contributors: [its game note](../../dm/games/040032B023CA4000/README.md).
 
+## Persona 3 Reload (Nintendo Switch 2) (`040091C0232EE000`)
+
+- Update **262144** reached Iwatodai Station on both drivers with a prebuilt opening shader library. Movement ran at about 30 fps on Turnip and 5 fps on the Qualcomm system driver.
+- With only runtime shader compilation, the HUD appeared over a broken background. Turnip can show excessive bloom and incorrect lighting even with the opening library.
+- See [the game note](../../dm/games/040091C0232EE000/README.md) for test conditions and missing shaders.
+
 ## How to help
 
 - **Play and report.** Open an issue ([Troubleshooting](troubleshooting.md#opening-an-issue)) with the log (**Share
@@ -60,5 +72,5 @@ Back to the [guides](README.md).
 - **Code.** Pull requests are welcome. Each game's note says what is known and what is open; the
   [games table](../../dm/games/README.md#games) lists them all, and [docs/agents](../agents/README.md) explains how to
   debug a game. Issues marked
-  [help wanted](https://git.eden-emu.dev/moceure/BananaNative/issues?state=open&labels=help+wanted) are a
+  [help wanted](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/issues?state=open&labels=help+wanted) are a
   good start.

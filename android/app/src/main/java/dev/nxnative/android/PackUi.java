@@ -102,7 +102,7 @@ final class PackUi {
         File pack = new File(g.packDir), shaders = new File(pack, "shaders"), tmp = new File(shaders, ".import-dmsh_vk.lib.tmp");
         Profile prof = Profile.of(g.titleId);
         run(a, g, Tx.s(R.string.prepare_importing_the_shader_library), () -> {
-            if (!pack.isDirectory()) throw new IOException("the game has no pack folder yet (" + pack + "): prepare it, or import a whole pack, first");
+            if (!pack.isDirectory()) throw new IOException("the game has no setup yet (" + pack + "): set it up, or import a game setup, first");
             if (!shaders.isDirectory() && !shaders.mkdirs()) throw new IOException("the pack's shaders folder cannot be made (" + shaders + ")");
             long size = -1;
             try (android.database.Cursor c = a.getContentResolver().query(doc, new String[] {android.provider.OpenableColumns.SIZE}, null, null, null)) {
@@ -146,6 +146,7 @@ final class PackUi {
                     : Tx.s(R.string.prepare_library_of_version, v);
             Ui.explain(a, Tx.s(R.string.prepare_shader_library_imported), Tx.s(R.string.prepare_library_imported_note, what), "Into: " + new File(shaders, "v-" + v + "/dmsh_vk.lib"))
                     .setPositiveButton(android.R.string.ok, null).show();
+            a.invalidateGame(g.titleId);
             if (again != null) again.run();
             a.refresh();
         });
@@ -214,7 +215,7 @@ final class PackUi {
                 throw new IOException("the pack needs " + SaveStore.size(need) + ", and the app's storage has " + SaveStore.size(packs.getParentFile().getUsableSpace()) + " free");
             File remembered = Job.remembered(a);
             if (remembered != null && remembered.isFile()) {
-                Job j = Job.read(remembered);
+                Job j = Job.look(remembered);   // the file is shared: another app's job there is no reason to refuse the import unless it writes to this folder
                 if (SaveStore.same(j.pack(), target) && !"done".equals(j.state()))
                     throw new IOException("a Prepare job of this game writes to " + target + " (" + j.statusText(false) + Tx.s(R.string.prepare_let_it_finish_or_forget));
             }
@@ -243,7 +244,7 @@ final class PackUi {
             String shaders = lp == null ? Tx.s(R.string.prepare_has_this_apps_library, BuildConfig.NX_DMSH_VK_CHAIN)
                     : Pack.playableLibrary(target, g.titleId) != null || Pack.legacyLibrary(target, g.titleId) != null
                     ? Tx.s(R.string.prepare_its_shaders_are_of_an)
-                    : Pack.shadersOnDemand(target, g.titleId, Prefs.layerEnv(a, g.titleId)) ? ShaderState.onDemandNote(Pack.isDump(new File(g.gameDir)))
+                    : Pack.shadersOnDemand(target, g.titleId, Prefs.layerEnv(a, g.titleId)) ? ShaderState.onDemandNote(Pack.isDump(new File(g.gameDir)), !ShaderLibs.noShaderStep(g.titleId))
                     : lp + " " + Tx.s(R.string.prepare_card_offers_fix);
             Ui.explain(a, Tx.s(R.string.prepare_pack_imported), shaders, "Pack folder: " + target + (old != null ? "\n" + Tx.s(R.string.prepare_old_pack_folder_kept, old.toString()) : ""))
                     .setPositiveButton(android.R.string.ok, null).show();

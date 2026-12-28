@@ -50,7 +50,7 @@ public final class UpdateBackupJvmTest {
 
     public static void main(String[] args) throws Exception {
         File root = new File(args[0]).getAbsoluteFile();
-        File app = new File(root, "Android/data/dev.bananative.android/files"), shared = new File(root, "Switch2");
+        File app = new File(root, "Android/data/dev.bananative.app/files"), shared = new File(root, "Switch2");
         app.mkdirs();
         shared.mkdirs();
 

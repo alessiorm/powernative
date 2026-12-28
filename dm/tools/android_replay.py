@@ -13,7 +13,7 @@ import argparse, os, shlex, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SDK = os.path.expanduser('~/Library/Android/sdk')
-NDK = os.path.join(SDK, 'ndk', '28.2.13676358')
+NDK = os.path.join(SDK, 'ndk', '30.0.16248370')
 CMAKE = os.path.join(SDK, 'cmake', '3.31.5', 'bin')
 PHONE_DIR = '/data/local/tmp/nxreplay'
 CAPTURES = '/sdcard/Switch2/{game}-work/captures'

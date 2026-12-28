@@ -43,7 +43,7 @@ class Wiring(unittest.TestCase):
 
     def test_settings_and_game_settings(self):
         m = (JAVA / 'MainActivity.java').read_text(encoding='utf-8')
-        for s in ('perf.addView(lsfgRow.view);', 'Prefs.stretchDefault(', 'Prefs.pictureSizeDefault(', 'TouchControls.lookRows(this, box, null);',
+        for s in ('lsfgRow = p.add(', 'Prefs.stretchDefault(', 'Prefs.pictureSizeDefault(', 'TouchControls.lookRows(this, box, null);',
                   'Prefs.motionSensDefault(', 'Prefs.pauseOnReturnDefault(', 'private void panelLook()', 'private void playerOne()'):
             self.assertIn(s, m)
         g = (JAVA / 'GameSettings.java').read_text(encoding='utf-8')

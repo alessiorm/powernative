@@ -27,6 +27,9 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
         // A per-primitive value no output takes (its stores are dropped)
         public const int NoOutput = -3;
 
+        // Per-primitive system value (attribute 0x60), separate from generic locations.
+        public const int PrimitiveIdPlane = -4;
+
         // The point size's plane code (the SPH output map's system value at attribute 0x6c, byte 0x35 bit 3, which comes before position); per vertex only
         public const int PointSizePlane = 4 + 4 * 32;
 
@@ -88,7 +91,7 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
                     throw new NotSupportedException($"mesh program with {MaxVertices} vertices / {MaxPrimitives} primitives at most (1-256 each)");
                 }
 
-                if (Planes.Any(p => p < 0 || p >= ClipDistancePlane + MaxClipDistances) ||PrimitivePlanes.Any(p => p != NoOutput && (p < 4 || p >= 4 + 4 * 32)) || PadLocations.Any(g => g < 0 || g >= 32) ||
+                if (Planes.Any(p => p < 0 || p >= ClipDistancePlane + MaxClipDistances) || PrimitivePlanes.Any(p => p != NoOutput && p != PrimitiveIdPlane && (p < 4 || p >= 4 + 4 * 32)) || PadLocations.Any(g => g < 0 || g >= 32) ||
                     Planes.Distinct().Count() != Planes.Length || PrimitivePlanes.Where(p => p != NoOutput).Distinct().Count() != PrimitivePlanes.Count(p => p != NoOutput))
                 {
                     throw new NotSupportedException($"mesh layout with a plane code out of range or repeated ({string.Join(", ", layout)})");
@@ -133,7 +136,7 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
 
         // The generic locations of the per-vertex outputs (the planes' and the padded ones) and of the per-primitive outputs
         public IEnumerable<int> VertexLocations => Planes.Where(p => p >= 4 && p < PointSizePlane).Select(p => (p - 4) >> 2).Concat(PadLocations).Distinct().OrderBy(g => g);
-        public IEnumerable<int> PrimitiveLocations => PrimitivePlanes.Where(p => p != NoOutput).Select(p => (p - 4) >> 2).Distinct().OrderBy(g => g);
+        public IEnumerable<int> PrimitiveLocations => PrimitivePlanes.Where(p => p >= 4).Select(p => (p - 4) >> 2).Distinct().OrderBy(g => g);
 
         // The per-vertex ClipDistance array's length: up to the highest clip distance the planes name (0: none)
         public int ClipDistances => Planes.Where(p => p >= ClipDistancePlane).Select(p => p - ClipDistancePlane + 1).DefaultIfEmpty(0).Max();

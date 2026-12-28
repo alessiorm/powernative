@@ -11,7 +11,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 SRC = REPO / 'android/app/src/main/java/dev/nxnative/android/Signer.java'
 TEST = REPO / 'android/app/src/jvmtest/java/dev/nxnative/android/SignerJvmTest.java'
-OFFICIAL = 'ad232b1c519e8f14d1f6dbeaa2569847002714306bc93f18924dd3a7e8abe23e'   # the v0.1.0 release APK's certificate (apksigner verify --print-certs)
+OFFICIAL = '5365fa21a79ac0c598204d6b6eb1bda9f5832a2419e3594c8f4c753189d49f23'
+LEGACY = 'ad232b1c519e8f14d1f6dbeaa2569847002714306bc93f18924dd3a7e8abe23e'   # v0.1.0 release certificate
 TAG = 'Banana Native 0.1 · 6a6448d'
 
 
@@ -40,6 +41,7 @@ class Stamp(unittest.TestCase):
         self.assertEqual(self.java('sha256', p), hashlib.sha256(p.read_bytes()).hexdigest())
 
     def test_marks(self):
+        self.assertEqual(self.java('tag', TAG, 1, LEGACY), TAG + ' · unofficial build')
         other = hashlib.sha256(b'someone else').hexdigest()
         self.assertEqual(self.java('tag', TAG, 1, OFFICIAL), TAG + ' · official')
         self.assertEqual(self.java('tag', TAG, 1, OFFICIAL.upper()), TAG + ' · official')

@@ -1,0 +1,33 @@
+Compute and graphics shader identifiers from nxnative
+
+The vk_prewarm_compute.tsv and vk_prewarm_graphics.tsv tables adapt
+MIT-licensed nxnative manifests.
+Copyright (c) 2026 seedds. See the accompanying LICENSE for the MIT terms.
+https://github.com/seedds/nxnative
+Banana Native normalized and deduplicated compute keys and grouped base
+vertex/pixel pairs by sample count and alpha-to-coverage. Each table records
+the source revision and original SHA-256. Compute tables also identify the
+matching main builds.
+
+Vulkan pipeline recipes from Asterwake
+
+The vk_prewarm.tsv tables in dm/games/040077201BE50000 and
+dm/games/0400486024DEC000 adapt Asterwake captures contributed by
+Link-248 and the Asterwake contributors. The Zelda capture also derives
+from Banana Native by moceure and contributors, based on nxnative by
+seedds. The original MIT notice is retained in LICENSE.
+
+Upstream revision b780cc944a6e59098524bf6292903933411bca85
+https://github.com/Link-248/asterwake/tree/b780cc944a6e59098524bf6292903933411bca85
+The header of each source table identifies its original file and SHA-256.
+
+On 2026-12-20 Banana Native converted the observations to editable shader
+IDs and Vulkan state, filtered unsupported and unresolvable records,
+removed duplicates and restricted each set to its recorded build.
+
+The adapted Asterwake tables are distributed under the GNU General Public License,
+version 3 or (at your option) any later version, without any warranty,
+including merchantability or fitness for a particular purpose. See
+COPYING for the terms. The source tables and their build tools are in
+the corresponding Banana Native source revision for this build.
+https://git.eden-emu.dev/Wick3dPhant0m/BananaNative

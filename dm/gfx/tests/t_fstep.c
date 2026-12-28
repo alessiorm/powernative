@@ -607,6 +607,22 @@ int main(void) {
         nvn_fstep_next(&er.s, 1, 0.5, 1, 3, 0, 0);
         check(clr1 && clr2 && er.s.stalls == 0, "  settle is cleared on the first-frame and fixed-step returns");
     }
+    {
+        _Alignas(8) uint8_t page[FSTEP_VARIABLE_SIZE] = {0};
+        nvn_fstep_clock clock = {0};
+        int steps = 0;
+        check(nvn_fstep_clock_update(&clock, 1, 20000000, 0, page, &steps) && steps == 1,
+              "  a new elapsed clock starts with one nominal step");
+        check(nvn_fstep_clock_update(&clock, 1, 33333333, 0, page, &steps) && steps == 2,
+              "  an active elapsed clock delivers the measured interval");
+        uint64_t sample = 1;
+        nvn_fstep_clock_update(&clock, 0, 0, 0, page, &steps);
+        memcpy(&sample, page + FSTEP_RATIO_OFF, sizeof sample);
+        check(!sample && !clock.active && clock.remainder == 0,
+              "  turning frame stepping off clears the published clock epoch");
+        check(nvn_fstep_clock_update(&clock, 1, 66666666, 0, page, &steps) && steps == 1,
+              "  re-enabling elapsed stepping excludes time spent at a zero cap");
+    }
     printf("== %d checks, %d failed ==\n", checks, fail);
     return fail != 0;
 }

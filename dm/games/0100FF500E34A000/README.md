@@ -91,3 +91,7 @@ the user's request.
 
 - iPhone device testing, further story progression and saving / reloading.
 - Repeat the Xenoblade 2 comparison with a deterministic route when requested.
+
+## Fast Prepare
+
+The [upstream scan](https://github.com/igawa6/peanuts-native/commit/9924cc43828e2a4b645f90c56100d305d44e021a) lists [all 3,456 shader sources](shader_files.tsv). This adds 2,606 files beyond the first occurrences recorded in the shader map. These files can contribute pairs of previously seen keys. Local Android timings remain unverified.

@@ -87,8 +87,14 @@ static int init_once(void) {
 #undef G
     uint32_t api = VK_API_VERSION_1_0; if (vk.vkEnumerateInstanceVersion) vk.vkEnumerateInstanceVersion(&api);
     if (api < VK_API_VERSION_1_3) { VRED("Vulkan instance %u.%u: the replay needs 1.3", VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api)); return 0; }
-    uint32_t ne = 0; vk.vkEnumerateInstanceExtensionProperties(NULL, &ne, NULL);
-    VkExtensionProperties *ie = calloc(ne ? ne : 1, sizeof *ie); vk.vkEnumerateInstanceExtensionProperties(NULL, &ne, ie);
+    uint32_t ne_capacity = 0;
+    if (vk.vkEnumerateInstanceExtensionProperties(NULL, &ne_capacity, NULL) < 0) { VRED("cannot count instance extensions"); return 0; }
+    VkExtensionProperties *ie = calloc(ne_capacity ? ne_capacity : 1, sizeof *ie);
+    if (!ie) { VRED("cannot allocate instance extensions"); return 0; }
+    uint32_t ne = ne_capacity;
+    if (vk.vkEnumerateInstanceExtensionProperties(NULL, &ne, ie) < 0 || ne > ne_capacity) {
+        free(ie); VRED("invalid instance extensions enumeration"); return 0;
+    }
     const char *iext[4]; uint32_t niext = 0;
     if (has_ext(ie, ne, VK_KHR_SURFACE_EXTENSION_NAME) && has_ext(ie, ne, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME)) { iext[niext++] = VK_KHR_SURFACE_EXTENSION_NAME; iext[niext++] = VK_KHR_ANDROID_SURFACE_EXTENSION_NAME; V.has_android_surface = 1; }
 #ifdef NX_LINUX   // the window's surface extensions come from the front end (linux/host/front_sdl.c); has_android_surface then means "a surface can be made"
@@ -98,7 +104,14 @@ static int init_once(void) {
     const char *layer = "VK_LAYER_KHRONOS_validation"; uint32_t nlayer = 0;
     const char *ve = getenv("DM_VK_VALIDATE");
     if (ve && atoi(ve)) {
-        uint32_t nl = 0; vk.vkEnumerateInstanceLayerProperties(&nl, NULL); VkLayerProperties *lp = calloc(nl ? nl : 1, sizeof *lp); vk.vkEnumerateInstanceLayerProperties(&nl, lp);
+        uint32_t nl_capacity = 0;
+        if (vk.vkEnumerateInstanceLayerProperties(&nl_capacity, NULL) < 0) { VRED("cannot count validation layers"); return 0; }
+        VkLayerProperties *lp = calloc(nl_capacity ? nl_capacity : 1, sizeof *lp);
+        if (!lp) { VRED("cannot allocate validation layers"); return 0; }
+        uint32_t nl = nl_capacity;
+        if (vk.vkEnumerateInstanceLayerProperties(&nl, lp) < 0 || nl > nl_capacity) {
+            free(lp); VRED("invalid validation layers enumeration"); return 0;
+        }
         for (uint32_t i = 0; i < nl; i++) if (!strcmp(lp[i].layerName, layer)) nlayer = 1;
         free(lp); VLOG("DM_VK_VALIDATE: validation layer %s", nlayer ? "on" : "not installed");
     }
@@ -116,8 +129,15 @@ static int init_once(void) {
     V.pd = pd[0];
     vk.vkGetPhysicalDeviceProperties(V.pd, &V.props); vk.vkGetPhysicalDeviceMemoryProperties(V.pd, &V.memp);
     if (V.props.apiVersion < VK_API_VERSION_1_3) { VRED("device %s is Vulkan %u.%u: the replay needs 1.3", V.props.deviceName, VK_API_VERSION_MAJOR(V.props.apiVersion), VK_API_VERSION_MINOR(V.props.apiVersion)); return 0; }
-    uint32_t nq = 0; vk.vkGetPhysicalDeviceQueueFamilyProperties(V.pd, &nq, NULL);
-    VkQueueFamilyProperties *qp = calloc(nq ? nq : 1, sizeof *qp); vk.vkGetPhysicalDeviceQueueFamilyProperties(V.pd, &nq, qp);
+    uint32_t nq_capacity = 0;
+    vk.vkGetPhysicalDeviceQueueFamilyProperties(V.pd, &nq_capacity, NULL);
+    VkQueueFamilyProperties *qp = calloc(nq_capacity ? nq_capacity : 1, sizeof *qp);
+    if (!qp) { VRED("cannot allocate queue families"); return 0; }
+    uint32_t nq = nq_capacity;
+    vk.vkGetPhysicalDeviceQueueFamilyProperties(V.pd, &nq, qp);
+    if (nq > nq_capacity) {
+        free(qp); VRED("invalid queue families enumeration"); return 0;
+    }
     V.qf = UINT32_MAX; for (uint32_t i = 0; i < nq && V.qf == UINT32_MAX; i++) if ((qp[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) == (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) V.qf = i;
     { VkPhysicalDeviceFeatures pf; vk.vkGetPhysicalDeviceFeatures(V.pd, &pf); const VkPhysicalDeviceSparseProperties *sp = &V.props.sparseProperties;   // sparse residency: for sparse NVN
       VLOG("sparse: binding %d, residency buffer %d image2D %d image3D %d aliased %d, standard 2D block shape %d, non-resident strict %d, address space %llu MiB, sparse binding on queue family %u: %s; "
@@ -132,9 +152,26 @@ static int init_once(void) {
     free(qp);
     if (V.qf == UINT32_MAX) { VRED("no graphics + compute queue family"); return 0; }
 
-    uint32_t nde = 0; vk.vkEnumerateDeviceExtensionProperties(V.pd, NULL, &nde, NULL);
-    VkExtensionProperties *de = calloc(nde ? nde : 1, sizeof *de); vk.vkEnumerateDeviceExtensionProperties(V.pd, NULL, &nde, de);
-    const char *dext[28]; uint32_t ndext = 0;
+    uint32_t nde_capacity = 0;
+    if (vk.vkEnumerateDeviceExtensionProperties(V.pd, NULL, &nde_capacity, NULL) < 0) { VRED("cannot count device extensions"); return 0; }
+    VkExtensionProperties *de = calloc(nde_capacity ? nde_capacity : 1, sizeof *de);
+    if (!de) { VRED("cannot allocate device extensions"); return 0; }
+    uint32_t nde = nde_capacity;
+    if (vk.vkEnumerateDeviceExtensionProperties(V.pd, NULL, &nde, de) < 0 || nde > nde_capacity) {
+        free(de); VRED("invalid device extensions enumeration"); return 0;
+    }
+    // Check support separately from enumeration. This query does not enable
+    // binary capture or change how the pipeline cache is used.
+#ifdef VK_KHR_pipeline_binary
+    int binaries = has_ext(de, nde, VK_KHR_PIPELINE_BINARY_EXTENSION_NAME);
+    VkPhysicalDevicePipelineBinaryFeaturesKHR bf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR};
+    if (binaries) {
+        VkPhysicalDeviceFeatures2 probe = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &bf};
+        vk.vkGetPhysicalDeviceFeatures2(V.pd, &probe);
+    }
+    VLOG("pipeline binary support: VK_KHR_pipeline_binary %d, pipelineBinaries %u", binaries, bf.pipelineBinaries);
+#endif
+    const char *dext[32]; uint32_t ndext = 0;
     { char q[700]; size_t qn = 0; q[0] = 0;   // the vendor's own extensions (tile properties, render pass transforms ...): what a tiler-specific path could use
       for (uint32_t i = 0; i < nde && qn < sizeof q; i++) if (strstr(de[i].extensionName, "_QCOM_")) qn += (size_t)snprintf(q + qn, sizeof q - qn, " %s", de[i].extensionName + 3);
       if (qn) VLOG("device extensions of the vendor:%s", q); }
@@ -208,6 +245,11 @@ static int init_once(void) {
     const char *xfb_env = getenv("DM_VK_XFB");
     int x_xfb = has_ext(de, nde, VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME) && !(xfb_env && !strcmp(xfb_env, "0"));
     if (x_xfb) dext[ndext++] = VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME;
+    int x_ray = has_ext(de, nde, VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
+                has_ext(de, nde, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+                has_ext(de, nde, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR fas = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    VkPhysicalDeviceRayQueryFeaturesKHR frq = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
     free(de);
 
     // Every feature the device has, but robustness and capture-replay (they cost and nothing needs them); the shader side takes what it needs from the same device
@@ -233,9 +275,27 @@ static int init_once(void) {
     VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13};
     VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &f12};
     VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f11};
+    if (x_ray) { fas.pNext = f13.pNext; frq.pNext = &fas; f13.pNext = &frq; }
     vk.vkGetPhysicalDeviceFeatures2(V.pd, &f2);
     // the check that the PowerVR driver read powervr.ini's Vulkan hints (once per process, from the working folder): bcdec/hints/pruef.ini reports it as 0 (VulkanFeatureOverrideFile)
     VLOG("robustBufferAccess reported %d", f2.features.robustBufferAccess);
+    V.image_compression_control = pdr0.driverID == VK_DRIVER_ID_MESA_TURNIP && x_ic && fic.imageCompressionControl;
+    V.rt_store = f2.features.shaderStorageImageWriteWithoutFormat;
+    V.ray_query = x_ray && fas.accelerationStructure && frq.rayQuery && f12.bufferDeviceAddress && VKA_ENV("DM_VK_RT", 0);
+    if (V.ray_query) {
+        dext[ndext++] = VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
+        dext[ndext++] = VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
+        dext[ndext++] = VK_KHR_RAY_QUERY_EXTENSION_NAME;
+        fas.accelerationStructureCaptureReplay = fas.accelerationStructureIndirectBuild = fas.accelerationStructureHostCommands = VK_FALSE;
+        fas.descriptorBindingAccelerationStructureUpdateAfterBind = VK_FALSE;
+        VkPhysicalDeviceAccelerationStructurePropertiesKHR as = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
+        VkPhysicalDeviceProperties2 props = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &as};
+        vk.vkGetPhysicalDeviceProperties2(V.pd, &props);
+        V.as_scratch_alignment = as.minAccelerationStructureScratchOffsetAlignment;
+    } else if (x_ray) f13.pNext = fas.pNext;
+    VLOG("ray queries: extensions %d AS %u query %u BDA %u int64 %u float64 %u scratch alignment %u enabled %d",
+         x_ray, fas.accelerationStructure, frq.rayQuery, f12.bufferDeviceAddress, f2.features.shaderInt64,
+         f2.features.shaderFloat64, V.as_scratch_alignment, V.ray_query);
     f2.features.robustBufferAccess = VK_FALSE; f13.robustImageAccess = VK_FALSE;
     f12.bufferDeviceAddressCaptureReplay = VK_FALSE; f12.bufferDeviceAddressMultiDevice = VK_FALSE;
     frob.robustBufferAccess2 = VK_FALSE; frob.robustImageAccess2 = VK_FALSE;   // only nullDescriptor: unbound slots read a null descriptor
@@ -260,7 +320,9 @@ static int init_once(void) {
     V.imageless = f12.imagelessFramebuffer;   // (enabled with the rest of f12)
     V.draw_count = f12.drawIndirectCount;
     V.minmax = f12.samplerFilterMinmax;   // (enabled with the rest of f12)
+    V.clip_distance = f2.features.shaderClipDistance;
     V.int64 = f2.features.shaderInt64;   // (enabled with the rest of f2)
+    V.demote = f13.shaderDemoteToHelperInvocation && VKA_ENV("DM_VK_KILL_DEMOTE", 1);   // (enabled with the rest of f13; DM_VK_KILL_DEMOTE=0: early discards as built)
     V.bda = f12.bufferDeviceAddress; V.uab = f12.descriptorBindingSampledImageUpdateAfterBind && f12.descriptorBindingPartiallyBound && f12.runtimeDescriptorArray;
     V.sampled_nonuniform = f12.shaderSampledImageArrayNonUniformIndexing;
     V.placed = placed && fmp.memoryMapPlaced; V.placed_range = placed && fmp.memoryMapRangePlaced; V.unmap_reserve = placed && fmp.memoryUnmapReserve;
@@ -276,6 +338,12 @@ static int init_once(void) {
 #define D(f) vk.f = (PFN_##f)vk.vkGetDeviceProcAddr(V.dev, #f);
     VKA_DEVICE_FNS(D)
 #undef D
+    if (V.ray_query && !(vk.vkCreateAccelerationStructureKHR && vk.vkDestroyAccelerationStructureKHR &&
+        vk.vkGetAccelerationStructureDeviceAddressKHR && vk.vkGetAccelerationStructureBuildSizesKHR &&
+        vk.vkCmdBuildAccelerationStructuresKHR && vk.vkCmdCopyAccelerationStructureKHR && V.as_scratch_alignment)) {
+        VRED("ray queries disabled: missing acceleration structure entry point or scratch alignment");
+        V.ray_query = 0;
+    }
     void vka_hostmem_install(void); vka_hostmem_install();   // the live objects counted (vka_hostmem.c): first, so the wrappers below call through it
     if (V.xfb && !(vk.vkCmdBindTransformFeedbackBuffersEXT && vk.vkCmdBeginTransformFeedbackEXT && vk.vkCmdEndTransformFeedbackEXT)) V.xfb = 0;   // transform feedback (vka_tf.c)
     fp_wrap_compiles();
@@ -394,6 +462,7 @@ static int init_once(void) {
     V.tb_align_s = (uint32_t)p13.storageTexelBufferOffsetAlignmentBytes; V.tb_single_s = p13.storageTexelBufferOffsetSingleTexelAlignment != 0;
     VLOG("texel buffer offsets: uniform %u bytes%s, storage %u bytes%s (minTexelBufferOffsetAlignment %llu)", V.tb_align_u, V.tb_single_u ? " or one texel" : "",
          V.tb_align_s, V.tb_single_s ? " or one texel" : "", (unsigned long long)V.props.limits.minTexelBufferOffsetAlignment);
+    vka_tbuf_init();
     V.cache_ctl = f13.pipelineCreationCacheControl;
     V.subgroup_req_stages = f13.subgroupSizeControl ? p13.requiredSubgroupSizeStages : 0;
     V.subgroup_size = p11.subgroupSize; V.subgroup_min = p13.minSubgroupSize ? p13.minSubgroupSize : p11.subgroupSize; V.subgroup_max = p13.maxSubgroupSize ? p13.maxSubgroupSize : p11.subgroupSize;
@@ -417,7 +486,11 @@ static int init_once(void) {
     vka_gbar_install();   // on top of the encoder: sees every work command the replay records (vka_gbar.c)
     const VkPhysicalDeviceLimits *lim = &V.props.limits;
     V.ub_align = lim->minUniformBufferOffsetAlignment ? lim->minUniformBufferOffsetAlignment : 256; V.sb_align = lim->minStorageBufferOffsetAlignment ? lim->minStorageBufferOffsetAlignment : 256;
+    vka_tex_load_views();
     vka_tex_pfb_flags();   // texture pool reads decided (and their buffers made) here, before any module is made, so no module's hook makes them under a caller's lock
+    // Prewarm can start at the first memory pool, before vka_tex_prepare. Publish the
+    // bindless layout with the device so layout_slow always includes the same sets.
+    vka_bindless_init();
     V.ub_range = lim->maxUniformBufferRange; V.sb_range = lim->maxStorageBufferRange; V.max_vin_bindings = lim->maxVertexInputBindings;
 
     VkMemoryPropertyFlags HV = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -1075,10 +1148,15 @@ static void fault_report(void) {
     if (n.addressInfoCount > 32) n.addressInfoCount = 32;
     if (n.vendorInfoCount > 32) n.vendorInfoCount = 32;
     n.vendorBinarySize = 0;
-    VkDeviceFaultAddressInfoEXT ai[32]; VkDeviceFaultVendorInfoEXT vi[32];
+    uint32_t address_capacity = n.addressInfoCount, vendor_capacity = n.vendorInfoCount;
+    VkDeviceFaultAddressInfoEXT ai[32] = {0}; VkDeviceFaultVendorInfoEXT vi[32] = {0};
     VkDeviceFaultInfoEXT fi = {VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT, .pAddressInfos = n.addressInfoCount ? ai : NULL, .pVendorInfos = n.vendorInfoCount ? vi : NULL};
     r = get(V.dev, &n, &fi);
     if (r && r != VK_INCOMPLETE) { VRED("GPU hang: vkGetDeviceFaultInfoEXT %d", r); return; }
+    if (n.addressInfoCount > address_capacity || n.vendorInfoCount > vendor_capacity) {
+        VRED("GPU hang: driver returned more fault records than requested");
+        return;
+    }
     static const char *const kind[] = {"none", "read of an invalid address", "write to an invalid address", "execution at an invalid address", "instruction pointer unknown",
                                        "instruction pointer invalid", "instruction pointer of the fault"};
     VRED("GPU hang: the driver's fault report: \"%s\" (%u addresses, %u vendor codes)", fi.description, n.addressInfoCount, n.vendorInfoCount);
@@ -1202,11 +1280,14 @@ static sblk *sblk_new(VkDeviceSize n) {
     b->size = n;
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = n, .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                                                          VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT};
+    if (V.ray_query) bi.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
     if (vk.vkCreateBuffer(V.dev, &bi, NULL, &b->buf)) { free(b); return NULL; }
     VkMemoryRequirements mr; vk.vkGetBufferMemoryRequirements(V.dev, b->buf, &mr);
     uint32_t t = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
     if (t == UINT32_MAX) t = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = t};
+    VkMemoryAllocateFlagsInfo flags = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
+    if (V.ray_query) ai.pNext = &flags;
     void *p = NULL;
     if (t == UINT32_MAX || vk.vkAllocateMemory(V.dev, &ai, NULL, &b->mem) || vk.vkBindBufferMemory(V.dev, b->buf, b->mem, 0) || vk.vkMapMemory(V.dev, b->mem, 0, VK_WHOLE_SIZE, 0, &p)) {
         VRED("scratch block of %llu bytes not allocated", (unsigned long long)n); if (b->mem) vk.vkFreeMemory(V.dev, b->mem, NULL); vk.vkDestroyBuffer(V.dev, b->buf, NULL); free(b); return NULL; }
@@ -1826,7 +1907,8 @@ void vka_kgsl_perf(uint64_t frame, double nf) {
     if (fd == -2) {
         fd = -1; char b[256]; if (!vka_env_str("DM_VK_KGSL_PERF", b, sizeof b)) return;
         if ((fd = open("/dev/kgsl-3d0", O_RDWR | O_CLOEXEC)) < 0) { VRED("kgsl perf: /dev/kgsl-3d0: %d", errno); return; }
-        for (char *t = strtok(b, ","); t && n < N; t = strtok(NULL, ",")) {
+        char *cursor = NULL;
+        for (char *t = strtok_r(b, ",", &cursor); t && n < N; t = strtok_r(NULL, ",", &cursor)) {
             unsigned g, c; if (sscanf(t, "%u:%u", &g, &c) != 2) continue;
             struct kg_get q = {g, c, 0, 0, 0};
             if (ioctl(fd, KG_PERF_GET, &q) < 0) { VRED("kgsl perf: counter %u:%u not reserved (%d)", g, c, errno); continue; }

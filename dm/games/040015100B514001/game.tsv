@@ -5,6 +5,9 @@
 title_id	040015100B514001
 program_id	040015100B514001
 
+# The update divides 60 by the controller's rate to get its floating-point step (README).
+fps_decouple	sead
+
 # ---- App ----
 name	Super Mario Bros. Wonder - Nintendo Switch 2 Edition
 ipa	040015100b514001.ipa
@@ -18,6 +21,8 @@ shader_versions	v0
 # ---- Files ----
 # every module main imports from
 modules	main subsdk0 sdk
+# This program owns only the region mask when an NX snapshot duplicates the original program tree.
+romfs_program_file	System/RegionLangMask.txt
 romfs_marker	Model/DVCastleSiro.bfres.zs
 zip_store	.bwav:.zs:.metallib
 

@@ -126,7 +126,7 @@ typedef uintptr_t plat_thread_t;
 PLAT_FN plat_thread_t plat_thread_of(pthread_t t);
 PLAT_FN plat_thread_t plat_thread_self(void);   // a reference the caller may drop with plat_thread_self_release
 PLAT_FN void plat_thread_self_release(plat_thread_t t);
-PLAT_FN void plat_thread_set_name(const char *name);   // this thread's name (Linux keeps 15 bytes of it)
+PLAT_FN void plat_thread_set_name(const char *name);   // this thread's name (Linux keeps 15 bytes of it; Android: printable ASCII, plat_thread_name.h)
 // Registers of a suspended thread (the subset the host reads)
 typedef struct { uint64_t x[29], fp, lr, sp, pc, cpsr; } plat_regs_t;
 // Stop a thread where it is and read its registers. Between suspend and resume only memory reads may run (the stopped thread may hold any lock): no malloc, no stdio
@@ -196,6 +196,8 @@ uint64_t plat_uc_esr(ucontext_t *uc);
 PLAT_FN int plat_fd_path(int fd, char *out, size_t n);   // the path an open descriptor names; 0 = found
 PLAT_FN int plat_clone_tree(const char *from, const char *to);   // copy-on-write copy of a tree (clonefile); -1 with errno
 PLAT_FN int plat_rename_swap(const char *a, const char *b);      // swap two paths atomically (RENAME_SWAP / RENAME_EXCHANGE); -1 with errno
+PLAT_FN int plat_stage_save(const char *work, const char *base, const char *out, int *partial);
+PLAT_FN int plat_publish_save(const char *out, const char *base, int partial);
 PLAT_FN void plat_swap_recover(const char *b);                    // at mount: finish a plat_rename_swap a crash interrupted (Android shared storage); nothing elsewhere
 // Extended attributes of the path itself (never followed); an absent one fails with errno PLAT_ENOATTR
 PLAT_FN ssize_t plat_getxattr(const char *path, const char *name, void *buf, size_t n);

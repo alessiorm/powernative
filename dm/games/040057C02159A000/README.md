@@ -4,7 +4,7 @@ A Switch 2 game: update v262144 over the base game, SDK 20.5.29 built for the Sw
 
 **Status on Android:** in bring-up. The profile, its shader tables and three host answers come from upstream nxnative's pull request [#1425](https://github.com/seedds/nxnative/pull/1425) (open on 2026-11-16), where the game plays on the Mac (M1 Pro, macOS 27.2): past its intro video to the tour, its menus and exhibits, at about 60 fps. It has been packed and its Android shader library built here (below). On the phone (AYN Thor, 12 GB) it plays its intro video, then runs out of memory 11 s in; with RAM saver on it loads (current, below).
 
-On the current Android toolchain, the Thor's fresh split found all 6,766 expected shaders and strict Vulkan translation validated all 6,766. This resolves the older library's translation omissions described below. The profile's pairing table still differs from a fresh split, so Prepare takes the full scan. Current Thor boot checks reached rendering on the system driver and Turnip, then Android reported `LOW_MEMORY` on both drivers. This also happened in the runs with RAM saver. Mouse exhibits and memory remain bring-up limitations.
+On the current Android toolchain, the Thor's fresh split found all 6,766 expected shaders and strict Vulkan translation validated all 6,766. This resolves the older library's translation omissions described below. The targeted scan now reads 50 of 711 files and reproduces the full split, including its 6,102 vertex pairs. The profile also records 14 mesh pairs. Current Thor boot checks reached rendering on the system driver and Turnip, then Android reported `LOW_MEMORY` on both drivers. This also happened in the runs with RAM saver. Mouse exhibits and memory remain bring-up limitations.
 
 ## What it needs
 
@@ -46,7 +46,15 @@ The exhibits use the Joy-Con 2's features: the mouse sensor, the Joy-Con 2 npad 
 - RAM saver is not enough on its own: a run with it (2026-11-16, 20:35) was killed by the low-memory killer 10 s in at 4.9 GB resident, while the player's run lived; a smaller reported total (`DM_APP_POOL_MB=6144`) made the game map more (6.75 GB, killed at 5.2 GB resident), so it does not size its memory from that total.
 - Upstream also logged `[RED] nn::codec H.264: a packet refused with 12 pictures waiting for a released buffer` a few times in the videos, and `[RED] stage 0 cb7 has no uniform buffer bound` once.
 
+## Fast Prepare
+
+The v262144 full scan on the AYN Thor matched the profile and found [59 shader source files](shader_files.tsv).
+
 ## Found on this game
+
+- [Background shader checks](../../../docs/reference/shaders.md#slow-background-checks-of-older-shader-libraries) (baseline). The check took 166 seconds and rejected the older library after 259 of 300 entries differed. Timing with early rejection remains open.
+
+- [Targeted scan fell back on legacy mesh pairs](../../../docs/reference/packing.md#legacy-mesh-pairs-trigger-a-full-shader-scan-android).
 
 - [`vi::InitializeWithVrrLfcEnabled`](../../../docs/reference/services.md#viinitializewithvrrlfcenabled): the first crash at boot.
 - [The Joy-Con mouse sensor's newest state](../../../docs/reference/services.md#the-joy-con-mouse-sensors-newest-state): the first crash on the phone, as the game set its controller styles.

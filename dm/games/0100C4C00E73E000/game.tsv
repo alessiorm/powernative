@@ -1,0 +1,20 @@
+# Moving Out (Switch 1). Provisional Android profile.
+title_id	0100C4C00E73E000
+program_id	0100C4C00E73E000
+name	Moving Out
+ipa	MovingOut.ipa
+app_category	public.app-category.games
+build	v393216	1.0.6	main=cb3172ed0c3bc646bfdf0451cba8a178	subsdk0=fbb0b46fb4fdbf4be47b76f2285f53ed	sdk=290c9a04234847a176aa1c375c16af99
+package	v393216
+shader_versions	v393216
+modules	main subsdk0 sdk
+romfs_marker	Data/StreamingAssets/Switch/audio_music_e46dfad91d290d876a47a563915d7e68.abundle
+zip_store	.abundle:.dat:.mp4:.ress:.metallib
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x1000000
+shader_groups	/Data/=data
+shader_note	Moving Out shaders
+depth_mode	zero

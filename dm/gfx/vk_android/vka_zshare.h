@@ -9,7 +9,7 @@
 #include <string.h>
 
 enum { VKZ_KEY = 128 };
-typedef struct { uint8_t key[VKZ_KEY]; uint32_t klen; uint64_t h, size; int refs; } vkz_ent;
+typedef struct { uint8_t key[VKZ_KEY]; uint32_t klen; uint64_t h, size, requested; int refs; uint32_t linear_type; } vkz_ent;  // linear_type: memory type + 1, or zero for an optimal image
 typedef struct { vkz_ent *e; int n, cap; uint64_t made, owned; } vkz_tab;   // made: allocations ever made; owned: images that left their entry for memory of their own (vkz_note_own)
 
 // An image is a candidate when it is dense (no residency image), single-sampled, not 3D, not block-compressed, not linear and not a display (window) texture, and its storage
@@ -28,7 +28,7 @@ static inline int vkz_candidate(uint64_t storage_bytes, uint64_t min_bytes, uint
     return min_bytes && storage_bytes >= min_bytes && (!max_bytes || storage_bytes <= max_bytes) && !res && samples <= 1 && !is3d && !compressed && !linear_or_display;
 }
 static inline int vkz_find(const vkz_tab *t, const void *key, uint32_t klen) {
-    for (int i = 0; i < t->n; i++) if (t->e[i].klen == klen && !memcmp(t->e[i].key, key, klen)) return i;
+    for (int i = 0; i < t->n; i++) if (!t->e[i].linear_type && t->e[i].klen == klen && !memcmp(t->e[i].key, key, klen)) return i;
     return -1;
 }
 static inline int vkz_find_h(const vkz_tab *t, uint64_t h) { for (int i = 0; i < t->n; i++) if (t->e[i].h == h) return i; return -1; }
@@ -48,11 +48,42 @@ static inline int vkz_unref(vkz_tab *t, uint64_t h) {
     t->e[i] = t->e[--t->n];
     return 1;
 }
+// Linear images in GENERAL can read the same host-zeroed bytes regardless of their format or extent.
+static inline int vkz_linear_ref(vkz_tab *t, uint32_t types, uint64_t size) {
+    int best = -1;
+    for (int i = 0; i < t->n; i++) {
+        const vkz_ent *e = &t->e[i];
+        if (e->linear_type && (types & (1u << (e->linear_type - 1))) && e->size >= size &&
+            (best < 0 || e->size < t->e[best].size)) best = i;
+    }
+    if (best >= 0) { t->e[best].refs++; t->e[best].requested += size; }
+    return best;
+}
+static inline int vkz_linear_add(vkz_tab *t, uint32_t type, uint64_t h, uint64_t size, uint64_t requested) {
+    int i = vkz_add(t, &type, sizeof type, h, size);
+    if (i >= 0) { t->e[i].linear_type = type + 1; t->e[i].requested = requested; }
+    return i;
+}
+static inline int vkz_linear_unref(vkz_tab *t, uint64_t h, uint64_t size) {
+    int i = vkz_find_h(t, h);
+    if (i < 0 || !t->e[i].linear_type || t->e[i].requested < size) return -1;
+    t->e[i].requested -= size;
+    return vkz_unref(t, h);
+}
 static inline void vkz_note_own(vkz_tab *t) { t->owned++; }
 // The table now: images bound, allocations, their bytes, and the bytes they save (each image beyond an allocation's first would have had its own)
 static inline void vkz_stats(const vkz_tab *t, uint64_t *images, uint64_t *allocs, uint64_t *bytes, uint64_t *saved) {
     uint64_t im = 0, by = 0, sv = 0;
-    for (int i = 0; i < t->n; i++) { im += (uint64_t)t->e[i].refs; by += t->e[i].size; sv += (uint64_t)(t->e[i].refs - 1) * t->e[i].size; }
-    if (images) *images = im; if (allocs) *allocs = (uint64_t)t->n; if (bytes) *bytes = by; if (saved) *saved = sv;
+    for (int i = 0; i < t->n; i++) {
+        const vkz_ent *e = &t->e[i];
+        im += (uint64_t)e->refs;
+        by += e->size;
+        uint64_t requested = e->linear_type ? e->requested : e->size * (uint64_t)e->refs;
+        if (requested > e->size) sv += requested - e->size;
+    }
+    if (images) *images = im;
+    if (allocs) *allocs = (uint64_t)t->n;
+    if (bytes) *bytes = by;
+    if (saved) *saved = sv;
 }
 #endif

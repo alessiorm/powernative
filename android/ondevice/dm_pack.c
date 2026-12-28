@@ -24,7 +24,7 @@ static int interrupted;
 
 // The runner, in Python: what `python3 <tool> args` does, in this process, undone after the run (argv, path, environment, cwd, streams, the tools' modules)
 static const char RUNNER[] =
-"import os, runpy, signal, sys, traceback\n"
+"import gc, os, runpy, signal, sys, traceback\n"
 "_signal, _execs = signal.signal, {k: getattr(os, k) for k in ('fork', 'execv', 'execve')}\n"
 "def _no_signal(s, h):   # signal handlers are the app's: a tool's (patch_nso.py's SIGTERM) is not installed, which also lets it run off Python's main thread\n"
 "    return signal.getsignal(s)\n"
@@ -39,6 +39,12 @@ static const char RUNNER[] =
 "    at = f' ({os.path.basename(tb[-1].filename)}:{tb[-1].lineno})' if tb else ''\n"
 "    return f'[RED] {type(e).__name__}' + (f': {msg}' if msg else '') + at\n"
 "def run(tool, args, env, log):\n"
+"    try: return _run_tool(tool, args, env, log)\n"
+"    finally:\n"
+"        # Functions keep their module dictionaries alive after sys.modules removal.\n"
+"        # Collect once the runner frame has gone, before another step or a game starts.\n"
+"        gc.collect()\n"
+"def _run_tool(tool, args, env, log):\n"
 "    saved = (sys.argv, list(sys.path), dict(os.environ), set(sys.modules), sys.stdout, sys.stderr, os.getcwd())\n"
 "    f = _open(log) if log else None\n"
 "    signal.signal = _no_signal\n"

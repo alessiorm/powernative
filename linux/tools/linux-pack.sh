@@ -99,6 +99,9 @@ lib() {
     rm -rf "$ENV/sdk.part"; mkdir "$ENV/sdk.part"; tar -xzf "$ENV/sdk.tar.gz" -C "$ENV/sdk.part"; rm -f "$ENV/sdk.tar.gz"
     rm -rf "$ENV/sdk"; mv "$ENV/sdk.part" "$ENV/sdk"
   fi
+  # The digest of the translator's own sources, which the library answers for --source-sha, as dm/gfx/tools/dmsh_xlate_android/build.sh stamps it:
+  # vk_android_build.py refuses a library whose digest is not the lock's and the repository's ("embedded source unknown"), so one built without it was never used
+  SRC_SHA=$(python3 "$ROOT/dm/gfx/tools/dmsh_chain.py" --xlate-source-sha) || { echo "[RED] dm/gfx/tools/dmsh_chain.py gave no source digest"; exit 1; }
   P="$ROOT/dm/gfx/tools/dmsh_xlate_android"; O="$ENV/xlate/$TREE"; N="$ENV/nuget.part"
   mkdir -p "$P/obj" && printf '%s\n' "$TREE" > "$P/obj/tree.sha"   # (embedded as the library's --tree-sha, as build.sh does)
   rm -rf "$O.part" "$N"
@@ -106,7 +109,7 @@ lib() {
   # and each is checked against linux/tools/xlate-nuget.sha512 before anything is built from them
   dn() { DOTNET_ROOT="$ENV/sdk" NUGET_PACKAGES="$N" DOTNET_CLI_HOME="$ENV" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$ENV/sdk/dotnet" "$@" \
     "$P/dmsh_xlate_android.csproj" -nologo -v quiet -r "linux-$a" -p:RuntimeIdentifier="linux-$a" -p:PublishAotUsingRuntimePack=false \
-    -p:DisableUnsupportedError=false -p:NativeLib=Shared -p:OutputType=Library; }
+    -p:DisableUnsupportedError=false -p:NativeLib=Shared -p:OutputType=Library -p:XlateSourceSha="$SRC_SHA"; }
   dn restore || { rm -rf "$N"; echo "[RED] the translator library's NuGet packages did not restore"; exit 1; }
   bad=$(find "$N" -name '*.nupkg.sha512' | while read -r f; do
     r=${f#"$N"/}; id=${r%%/*}; v=${r#*/}; v=${v%%/*}

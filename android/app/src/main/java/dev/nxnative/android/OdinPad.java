@@ -29,8 +29,10 @@ final class OdinPad {
         return vendor == VENDOR && (product == PRODUCT_THOR || NAME.equals(name));
     }
 
-    /** The face buttons of this device go by label (Native.deviceAdded's labelled): AYN's pad, outside the Xbox style */
+    /** The face buttons of this device go by label for AYN outside Xbox style, and for the Joy-Con 2 Driver regardless of the built-in style. */
     static boolean labelled(int vendor, int product, String name, String style) {
+        if (vendor == 0x054c && product == 0x0ce6 && name != null
+                && name.matches("Joy-Con 2 (P1|P2|Pair) Wireless Controller Touchpad( Touchpad)?")) return true;
         return is(vendor, product, name) && !STYLE_XBOX.equals(style == null ? "" : style.trim());
     }
 

@@ -1,5 +1,9 @@
 # DRAGON BALL FighterZ (`0100A250097F0000`)
 
+**Android 1.0.0 (`v0`), provisional.** Registered the module IDs listed by [Peanuts Kits](https://github.com/davdxpx/peanuts-kits/tree/a9b148b4f6c9e7c7235c3f072ffb7730064bde23/kits/0100A250097F0000). This version still needs a Banana Native phone run. The existing resolution observation gate remains bound to the later main. Check base-game rendering at its default resolution.
+
+Peanuts Kits credits for the published build information and reports include FrenklinFish, igawa6, dnyan007, davdxpx. The upstream registry is GPL-3.0-only, copyright 2026 igawa6, davdxpx and contributors.
+
 Update 1.33 (v1703936) over the base game, with its add-on unlocks, SDK 4.5.0. Arc System Works / Bandai Namco, Unreal Engine 4.19, NVN, legacy version 4 paks (the shaders inline in the cooked packages), movie module.
 
 **Status (2026-11-24, Android only): playable.** On a Retroid Pocket Nova (Snapdragon 8 Gen 2, Adreno 740, 12 GB, Android 13) with Turnip Gen8 V39: the title, the offline lobby and its warp menu, Local Battle's reception and options, the character select and CPU vs CPU battles, 3 vs 3 to the results screen, at 60 fps (GPU about 7 ms), at 16:9 and at every Aspect ratio choice. The stock Qualcomm driver hangs the GPU at the lobby's warp and draws only the sky in the lobby: pick Turnip. Not run on the Mac or iOS.

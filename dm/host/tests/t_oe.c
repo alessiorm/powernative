@@ -37,6 +37,7 @@ void crash_watch_hold(int on) { (void)on; }   // crash.c; the hold itself is t_w
 static int ev_bound, ev_sig, defres_sig;   // defres_sig: signals of any other event (the default display resolution change event)
 void hle_bind_system_event(void *g, int autoclear) { (void)autoclear; if (g == g_mq_ev) ev_bound = 1; }
 void hle_signal_system_event(void *g) { if (g == g_mq_ev) ev_sig = 1; else defres_sig++; }
+int hle_signal_bound_system_event(void *g) { hle_signal_system_event(g); return 1; }
 void hle_clear_system_event(void *g) { (void)g; ev_sig = 0; }
 static int checks, fails;
 #define CHECK(c, s) do { checks++; int ok = !!(c); fails += !ok; printf("%s %s\n", ok ? "✓" : "✗", s); } while (0)
@@ -80,9 +81,19 @@ static int child_burst(int kind) {
     return WIFEXITED(st) && WEXITSTATUS(st) == 0;
 }
 int main(void) {
+    CHECK(!h_oe_TensorRt(), "IsTensorRtSupported without an application proxy");
     unsigned char capture_work[16] = { [0] = 0xab, [15] = 0xcd };
     h_oe_EnableGameplayRec(capture_work, sizeof capture_work);
     CHECK(capture_work[0] == 0xab && capture_work[15] == 0xcd, "gameplay recording leaves the guest work buffer alone");
+    {   // DM_OPMODE at start: a number, or the mode's name (the Linux launcher's settings write "handheld" and "docked", which atoi both read as 0)
+        // (a word that is no mode, and an empty value, stay what atoi made of them: handheld)
+        static const struct { const char *value; int mode; } o[] = {{"0", 0}, {"1", 1}, {"handheld", 0}, {"docked", 1}, {"Docked", 0}, {"tv", 0}, {"", 0}};
+        size_t right = 0, n = sizeof o / sizeof *o;
+        for (size_t i = 0; i < n; i++) { setenv("DM_OPMODE", o[i].value, 1); g_opmode = -1; right += dm_opmode() == o[i].mode && h_oe_GetOpMode() == o[i].mode; }
+        unsetenv("DM_OPMODE"); g_opmode = -1;
+        CHECK(right == n, "DM_OPMODE: 0 and handheld are handheld; 1 and docked are console");
+        CHECK(dm_opmode() == DM_GAME_OPMODE, "without DM_OPMODE: the profile's mode");
+    }
     unsetenv("DM_OE_SCRIPT"); reset();
     CHECK(h_oe_InactivityMode() == 0 && !h_oe_InactivityExtQ(), "inactivity extension starts disabled");
     h_oe_InactivityExtSafe(1);
@@ -310,5 +321,17 @@ int main(void) {
     { uint64_t v = h_oe_GetLang(); char c[9] = {0}; memcpy(c, &v, 8); CHECK(!strcmp(c, "en-US"), "no DM_LANG is en-US"); }
     reset(); h_oe_EnableCrashReport(); h_oe_DisableCrashReport();
     CHECK(empty() && h_oe_GetFocus() == 1, "crash-report service switches require no SDK proxy or notifications");
+    reset();
+    h_oe_LeaveExit();
+    CHECK(!dm_oe_request_exit() && empty(), "Stop outside the exit section is immediate");
+    h_oe_EnterExit(); h_oe_EnterExit();
+    for (int i = 0; i < MQ; i++) mq_push(MSG_STARTUP_LOGO);
+    CHECK(dm_oe_request_exit() && dm_oe_request_exit(), "nested exit section holds Stop");
+    CHECK(pop_is(4) && g_mqn == MQ, "Exit gets through a full queue without losing notifications");
+    CHECK(dm_oe_request_exit() && pop_is(MSG_STARTUP_LOGO), "repeated Stop delivers Exit once");
+    h_oe_LeaveExit();
+    CHECK(!dm_oe_wait_exit(1), "inner Leave does not complete Stop and a hung game times out");
+    h_oe_LeaveExit();
+    CHECK(dm_oe_wait_exit(1) && !dm_oe_request_exit(), "outer Leave observed even before wait");
     printf("== oe %d checks, %d failed ==\n", checks, fails); return fails != 0;
 }

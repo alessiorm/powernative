@@ -1,0 +1,15 @@
+#version 450
+// The depth flip before the FSR 3.1 passes (vka_fsr3.c P_ZFLIP; vka_updepth.h): the passes are built for reversed Z, so the depth of a DLSS call whose flags say forward Z
+// (DepthInverted clear), or of any call with DM_VK_FSR3_DEPTH=forward, is written as 1 - z into an R32F image of render size that the passes read instead. A NaN or
+// infinite texel is 0. Not kept as SPIR-V in the tree: fsr3_zflip_spv.py beside it makes vka_fsr3_zflip_spv.h (vka_fsr3_zflip) with the NDK's glslc and checks it with spirv-val:
+//   glslc -O --target-env=vulkan1.1 -mfmt=num dm/gfx/vk_android/fsr/fsr3_zflip.comp -o -
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D zin;              // the game's depth (depth aspect), sampled image
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D oz;  // the flipped depth, render size
+layout(set = 0, binding = 1000) uniform sampler s_point;          // vka_fsr3.c's immutable point sampler
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), n = imageSize(oz);
+    if (p.x >= n.x || p.y >= n.y) return;
+    float z = texelFetch(sampler2D(zin, s_point), p, 0).r;
+    imageStore(oz, p, vec4(isnan(z) || isinf(z) ? 0.0 : 1.0 - z, 0.0, 0.0, 0.0));
+}

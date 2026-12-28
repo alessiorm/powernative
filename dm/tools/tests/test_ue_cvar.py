@@ -136,7 +136,7 @@ class FindTest(unittest.TestCase):
 
 class NamesTest(unittest.TestCase):
     def test_names_fit_the_loader(self):
-        # dm/host/dm.h module_t ue_cvar[16], name[48]: loader.c dies on a fixups row past either (r.DynamicRes.MinScreenPercentage, 32 characters, did past name[32])
+        # dm/host/dm.h module_t ue_cvar[24], name[48]: loader.c dies on a fixups row past either (r.DynamicRes.MinScreenPercentage, 32 characters, did past name[32])
         h = (Path(__file__).resolve().parents[3] / 'dm/host/dm.h').read_text(encoding='utf-8')
         m = re.search(r'struct \{ char name\[(\d+)\]; uint64_t off; \} ue_cvar\[(\d+)\]', h)
         self.assertIsNotNone(m, 'dm.h ue_cvar field not found')

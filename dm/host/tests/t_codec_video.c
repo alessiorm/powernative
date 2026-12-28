@@ -2,8 +2,8 @@
 // readback, on synthetic red key frames: 16x16 VP9 and VP8 (the ones t_movie_vpx.c decodes), a 64x64 H.264 baseline frame (ffmpeg's libx264, SEI removed) and a 64x64 AV1 frame
 // (SVT-AV1 through PyAV, preset 12, CRF 30); no game data. The SystemEvent functions are stubs that record each event's state.
 #include "../hle.h"
-#undef HLE_FORCE
-#define HLE_FORCE(mangled, why, ret, cname, ...) static ret cname(__VA_ARGS__)
+#undef HLE_FORCE_BIG
+#define HLE_FORCE_BIG(mangled, why, ret, cname, ...) static ret cname(__VA_ARGS__)
 #include "../hle_movie.c"
 #include "../hle_codec_video.c"
 #include "../hle_movie_avc.c"
@@ -259,13 +259,21 @@ int main(void) {
         _Alignas(16) uint8_t pa[0x40]; memset(pa, 0x55, sizeof pa); assert(h_cv_aliaspool(pa) == CV_R(2004) && !pool_of(pa));
         h_cv_poolfin(p9);
     }
-    {   _Alignas(16) static uint8_t dh[0x400], ph[0x40], mh[64 * 64 * 4]; static uint8_t yuv[64 * 64 * 3 / 2];
+    for (int mode = 0; mode < 3; mode++) {
+        _Alignas(16) static uint8_t dh[0x400], ph[0x40], mh[64 * 64 * 4]; static uint8_t yuv[64 * 64 * 3 / 2];
         cv_pref p64 = h_cv_pref(64, 64, 3, 0);
         assert(!h_cv_poolsize(&size, &align, &p64, 1) && !h_cv_pool(ph, mh, size, &p64, 1, 0));
-        assert(!h_cv_h264init2(dh, 0x10000, 64, 64, 1, 1, 3) && cv_of(dh) && cv_of(dh)->codec == CV_H264 && cv_of(dh)->avc);
+        enum { PARAMETER_SET_SIZE = 33 };   // the IDR start code follows the SPS and PPS
+        size_t csd_n = mode ? PARAMETER_SET_SIZE : 0;
+        if (mode == 2) {
+            assert(!h_cv_h264init(dh, mh, size, 0x10000, 64, 64, 1, 1, 3, h264, csd_n));
+        } else {
+            assert(!h_cv_h264init2(dh, 0x10000, 64, 64, 1, 1, 3, h264, csd_n));
+        }
+        assert(cv_of(dh) && cv_of(dh)->codec == CV_H264 && cv_of(dh)->avc && cv_of(dh)->csd_n == csd_n);
         assert(!h_cv_h264reg(dh, 0, ph, 0) && !h_cv_h264acq(&idx, &sync, dh));
         h_cv_h264rel(dh, 0, sync); assert(!h_cv_h264acq(&idx, &sync, dh) && !h_gs_trywait(&sync));
-        assert(!h_cv_h264submit(&id, dh, h264, sizeof h264, 5000000, true) && h_gs_trywait(&sync));   // end of stream: VideoToolbox gives its picture out
+        assert(!h_cv_h264submit(&id, dh, h264 + csd_n, sizeof h264 - csd_n, 5000000, true) && h_gs_trywait(&sync));   // end of stream: VideoToolbox gives its picture out
         assert(!h_cv_h264props(&w, &h, &cw, &ch, &ts, &eos, dh, 0) && w == 64 && h == 64 && ts == 5000000 && eos);
         assert(!h_cv_nv12(ph, 0, 0, 0, 64, 64, yuv, 64, 4096, yuv + 4096, 64, 2048));
         for (int i = 0; i < 4096; i++) assert(abs(yuv[i] - 81) <= 4);

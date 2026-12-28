@@ -50,6 +50,7 @@ int main(void) {
     snprintf(save, sizeof save, "%s/save", root); mkdir(save, 0755);
     snprintf(p, sizeof p, "%s/Legacy", save); FILE *f = fopen(p, "w"); fputs("old", f); fclose(f);
     setenv("DM_SAVE", save, 1); CHECK(h_fs_MountSave("save", NULL) == RES_OK, "mount the existing save");
+    CHECK(h_fs_MountSave("save", NULL) == RES_MOUNT_NAME_EXISTS, "a second caller cannot acquire the existing writable save name");
     uint64_t h = 0; int32_t type = -1;
     CHECK(content("save:/Legacy", "old"), "the existing name with its case is readable");
     Result r = h_fs_OpenFile(&h, "save:/legacy", 1); if (!r) h_fs_CloseFile(h);
@@ -110,7 +111,7 @@ int main(void) {
     snprintf(p, sizeof p, "%s/remount", root); setenv("DM_SAVE", p, 1);
     CHECK(!mkdir(p, 0755), "create the committed save before mounting it read-only");
     CHECK(h_fs_MountSaveRO("savedata", 0, uid) == RES_OK && h_fs_IsMounted("savedata"), "mount an account save read-only under the game's save name");
-    CHECK(h_fs_MountSave("savedata", uid) == RES_PATH_EXISTS, "a mounted read-only name cannot be replaced without unmounting");
+    CHECK(h_fs_MountSave("savedata", uid) == RES_MOUNT_NAME_EXISTS, "a mounted read-only name cannot be replaced without unmounting");
     h_fs_Unmount("savedata");
     CHECK(!h_fs_IsMounted("savedata"), "unmount releases the read-only save name");
     CHECK(h_fs_MountSave("savedata", uid) == RES_OK, "remount that name as a writable save transaction");

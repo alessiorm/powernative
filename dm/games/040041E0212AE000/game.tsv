@@ -28,6 +28,9 @@ mem_alias	0x10000000
 mem_stack	0x10000000
 # the sdk is built for the Switch 2 (spec: Ounce): its 9 GB pool
 app_pool	0x240000000
+# The race loads over 2 GiB of images alongside 17 placed pools. Keep the
+# finest compressed mip on larger devices (README.md, Rendering and memory).
+low_ram_tex_soft	on
 # the NPDM declares no system resource: IsVirtualAddressMemoryEnabled is false, as on Horizon
 sys_resource	0x0
 
@@ -38,7 +41,7 @@ sys_resource	0x0
 # Docked is the game's own start (races: DLSS 960x540 -> 1920x1080), Handheld its handheld mode (races: DLSS 640x360 -> 1920x1080; Odin 3: GPU about 13.8 vs 14.0 ms).
 # A row's size is the launcher's choice (one row per size), not what this game draws: 1280x720 names the handheld choice
 graphics_scale	1920x1080	1	console
-graphics_scale	1280x720	0	handheld
+graphics_scale	1280x720	0	handheld	mode
 # Android: the game's DLSS (NVN2) runs on vka's stand-in, Snapdragon GSR2 3-pass (vka_dlss.c); the launcher's Upscaler row offers its modes (GSR 2, FSR 1, FSR 3.1,
 # Bilinear) with Motion clarity (DM_VK_GSR2_CLARITY) and Temporal sharpness (DM_VK_DLSS_SHARP), in Game settings and the in-game panel. The stand-in keeps the colour's
 # alpha, which this game composites its 3D layer over the menu UI by

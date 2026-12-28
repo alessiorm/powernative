@@ -4,6 +4,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Locale;
@@ -12,7 +13,7 @@ import java.util.regex.Pattern;
 
 /**
  * The in-app updater's decisions, plain Java (no Android; checked on the JVM by dm/tools/tests/test_android_update.py with UpdateCheckJvmTest): where releases
- * are published (SOURCES: GitHub, then the Forgejo mirror at git.eden-emu.dev), their releases APIs' JSON as Release objects (parse), which release is newer than
+ * are published (GitHub in production, configurable sources for test builds), their releases APIs' JSON as Release objects (parse), which release is newer than
  * this app across every source that answered (pick), the version numbers, the asset's host (only the source's own download hosts) and its SHA-256 digest (the
  * notes: ReleaseNotes).
  */
@@ -53,12 +54,7 @@ final class UpdateCheck {
 
     static final String REPO = "alessiorm/powernative";
 
-    /**
-     * Every source the release app asks, in order. The same release is published on each; all are asked and the highest version wins, so a source that is down
-     * or behind never hides a newer release, and on a tie the earlier source is taken. GitHub first (its digest lets the download be checked by SHA-256);
-     * git.eden-emu.dev since GitHub suspended the moceure account (2026-11-08), so an app keeps finding updates while either one is unreachable.
-     */
-    static final List<Source> SOURCES = Arrays.asList(github(REPO), forgejo(REPO));
+    static final List<Source> SOURCES = Collections.singletonList(github(REPO));   // PowerNative is published on GitHub alone
 
     /** One release: tag_name, draft, prerelease, body and its assets, and the source that listed it */
     static final class Release {
@@ -213,7 +209,7 @@ final class UpdateCheck {
 
     /**
      * The newest release above the app's version (current), or null: drafts are skipped, pre-releases count (every release of this app is one), tags that are not
-     * vX.Y.Z are skipped, and so is a release without an APK. The highest version wins whatever the list's order; on a tie the first in the list (Updater lists
+     * vX.Y.Z or an eligible vX.Y.Z-preview are skipped, and so is a release without an APK. The highest version wins whatever the list's order; on a tie the first in the list (Updater lists
      * the sources in SOURCES order).
      */
     static Update pick(List<Release> releases, int[] current) { return pick(releases, current, false, HOTFIX); }

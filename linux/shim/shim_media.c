@@ -1,5 +1,5 @@
 // AMediaCodec / AMediaFormat: no decoder yet on Linux. AMediaCodec_createDecoderByType gives NULL, as for a type the device has no decoder for, so the host's
-// own paths run (dav1d and libvpx for AV1 / VP9; H.264 and AAC movies and sounds stay off until this file decodes them)
+// own paths run (dav1d and libvpx for AV1 / VP9; H.264 and AAC are decoded by dm/host/plat/movie_avc_ffmpeg.c and aac_ffmpeg.c instead, and stay off in a host built without FFmpeg)
 #include <media/NdkMediaCodec.h>
 #include <stdlib.h>
 #include <string.h>

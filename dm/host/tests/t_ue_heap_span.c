@@ -66,6 +66,7 @@ int main(void) {
         m_Free(NULL, p);
     }
     assert(malloc16_size(17) == 17);
+    m_Trim(NULL);
     assert(atomic_load(&g_used) == 0);
     puts("Unreal virtual-span alignment and realloc contents passed");
     return 0;

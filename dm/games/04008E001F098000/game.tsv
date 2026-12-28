@@ -6,6 +6,9 @@
 title_id	04008E001F098000
 program_id	04008E001F098000
 
+# The framework publishes a floating-point update step in units of 1/60 s (README, Frame rate).
+fps_decouple	step
+
 # ---- App ----
 # Game name: only a label for profile listings and the Mac window title; the app's name comes from the package's control data (the NUP has none: the NSP script takes --app-name)
 name	Nintendo Switch Sports Resort

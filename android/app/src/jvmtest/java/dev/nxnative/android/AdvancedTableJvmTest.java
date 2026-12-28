@@ -17,6 +17,10 @@ public final class AdvancedTableJvmTest {
         check(rows.size() == meanings.size(), "one row for each env_switches row: " + rows.size() + " / " + meanings.size());
         for (AdvancedTable.Row r : rows) check(meanings.containsKey(r.name), r.name + " has a meaning");
 
+        AdvancedTable.Row second = AdvancedTable.find(rows, "DM_SECOND_SCREEN");
+        check(second != null && second.editable() && second.forGame(null) && second.forGame("0400C3F00006E000"), "second screen scope");
+        for (String value : List.of("0", "1", "2", "3")) check(second.accepts(value), "second screen value " + value);
+        check(!second.accepts("4"), "unknown second screen mode");
         AdvancedTable.Row q = AdvancedTable.find(rows, "DM_GFX_QUALITY");
         check(q != null && q.tier.equals("friendly") && q.editable(), "DM_GFX_QUALITY is a friendly, editable row");
         check(q.accepts("quality") && q.accepts("performance") && !q.accepts("high") && !q.accepts(""), "choice values");
@@ -39,12 +43,19 @@ public final class AdvancedTableJvmTest {
         check(d != null && d.developer() && d.shown() && d.accepts("all"), "a developer row takes text");
         check(!q.accepts("a=b") && d.accepts("a=b"), "= only in text rows");
 
-        check(AdvancedTable.visible(rows, null, false, "").stream().noneMatch(AdvancedTable.Row::developer), "no developer rows without the toggle");
-        check(AdvancedTable.visible(rows, null, true, "").stream().anyMatch(AdvancedTable.Row::developer), "developer rows with it");
-        check(AdvancedTable.visible(rows, null, false, "DM_VK_TEX_STATS").size() == 1, "an exact name finds a developer row");
-        check(AdvancedTable.visible(rows, null, false, "memory kills").isEmpty() || !AdvancedTable.visible(rows, null, false, "memory").isEmpty(), "search words");
-        check(AdvancedTable.visible(rows, null, true, "dm_vk").size() == AdvancedTable.SEARCH_MAX, "a search is capped at " + AdvancedTable.SEARCH_MAX);
-        check(AdvancedTable.visible(rows, null, false, "").stream().noneMatch(r -> r.tier.equals("internal")), "internal rows never show");
+        for (String id : new String[] {null, "0400486024DEC000"}) {   // Settings' page and a game's: every switch is listed, once, with no search
+            java.util.Map<String, List<AdvancedTable.Row>> groups = AdvancedTable.groups(rows, id);
+            java.util.Set<String> listed = new java.util.HashSet<>();
+            int n1 = 0;
+            for (List<AdvancedTable.Row> g : groups.values()) for (AdvancedTable.Row r : g) { listed.add(r.name); n1++; }
+            long all = rows.stream().filter(r -> !r.tier.equals("internal") && r.forGame(id)).count();
+            check(listed.size() == all && n1 == all && all > 800, "every switch is in one group: " + listed.size() + " of " + all);
+            check(groups.keySet().iterator().next().equals(AdvancedTable.COMMON), "the common switches come first");
+            check(groups.get(AdvancedTable.COMMON).stream().allMatch(r -> !r.developer() && r.editable() && !r.label.isEmpty()), "and have a plain name");
+        }
+        check(AdvancedTable.search(rows, null, "dm_vk_tex_stats").get(0).name.equals("DM_VK_TEX_STATS"), "an exact name finds its row, on top");
+        check(!AdvancedTable.search(rows, null, "memory").isEmpty() && !AdvancedTable.search(rows, null, "memory").get(0).developer(), "search words; the switches with a plain name first");
+        check(AdvancedTable.search(rows, null, "dm_vk").size() == AdvancedTable.SEARCH_MAX, "a search is capped at " + AdvancedTable.SEARCH_MAX);
 
         check(AdvancedTable.redact("DM_ROMFS", "/data/x").equals("<path>") && AdvancedTable.redact("DM_TEMP_DIR", "x").equals("<path>") && AdvancedTable.redact("DM_A", "3").equals("3"), "redact");
         try { AdvancedTable.parse("a\tb\n"); check(false, "a header without name and tier is refused"); } catch (IllegalArgumentException e) { /* expected */ }

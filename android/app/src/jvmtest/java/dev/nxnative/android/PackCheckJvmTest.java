@@ -65,21 +65,20 @@ public final class PackCheckJvmTest {
             Files.write(f.toPath(), new byte[100]);
             f.setLastModified(1_700_000_000_000L);
             String id = f.length() + ":" + f.lastModified();
-            String stamp = Verdict.stamp(id, "0.3.14:1000");
+            String stamp = Verdict.stamp(id, "judge 1");
             check(stamp.matches("[0-9a-f]{64}"), "a stamp is a SHA-256 in hex");
             check(Boolean.TRUE.equals(Verdict.parse(Verdict.format(stamp, true), stamp)) && Boolean.FALSE.equals(Verdict.parse(Verdict.format(stamp, false), stamp)), "a kept verdict reads back, true and false");
-            // What invalidates it: the file's size, its time, the APK's version or install time
+            // What invalidates it: the file's size, its time, or what judged it (RewriteKey.judge)
             Files.write(f.toPath(), new byte[101]);
             f.setLastModified(1_700_000_000_000L);
-            check(Verdict.parse(Verdict.format(stamp, true), Verdict.stamp(f.length() + ":" + f.lastModified(), "0.3.14:1000")) == null, "another size: checked again");
+            check(Verdict.parse(Verdict.format(stamp, true), Verdict.stamp(f.length() + ":" + f.lastModified(), "judge 1")) == null, "another size: checked again");
             Files.write(f.toPath(), new byte[100]);
             f.setLastModified(1_700_000_000_000L);
-            check(Boolean.TRUE.equals(Verdict.parse(Verdict.format(stamp, true), Verdict.stamp(f.length() + ":" + f.lastModified(), "0.3.14:1000"))), "the same size and time: still valid");
+            check(Boolean.TRUE.equals(Verdict.parse(Verdict.format(stamp, true), Verdict.stamp(f.length() + ":" + f.lastModified(), "judge 1"))), "the same size and time: still valid");
             f.setLastModified(1_700_000_001_000L);
-            check(Verdict.parse(Verdict.format(stamp, true), Verdict.stamp(f.length() + ":" + f.lastModified(), "0.3.14:1000")) == null, "another time: checked again");
-            check(Verdict.parse(Verdict.format(stamp, true), Verdict.stamp(id, "0.3.15:1000")) == null, "another APK version: checked again");
-            check(Verdict.parse(Verdict.format(stamp, true), Verdict.stamp(id, "0.3.14:2000")) == null, "the APK installed again: checked again");
-            check(!Verdict.stamp("ab", "c").equals(Verdict.stamp("a", "bc")), "the id and the APK are kept apart in the stamp");
+            check(Verdict.parse(Verdict.format(stamp, true), Verdict.stamp(f.length() + ":" + f.lastModified(), "judge 1")) == null, "another time: checked again");
+            check(Verdict.parse(Verdict.format(stamp, true), Verdict.stamp(id, "judge 2")) == null, "another rewriter or profile: checked again");
+            check(!Verdict.stamp("ab", "c").equals(Verdict.stamp("a", "bc")), "the id and the judge are kept apart in the stamp");
         } finally { f.delete(); }
         // A damaged, foreign or empty store is "not stored", never an exception
         String s = Verdict.stamp("x", "y");

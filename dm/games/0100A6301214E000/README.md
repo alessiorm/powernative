@@ -63,7 +63,7 @@ No `pad_layout`: the virtual gamepad starts in the 2D layout. `present_interval`
 ## Files and shaders
 
 - The survey found Unity 2020.3 IL2CPP on SDK 12.3.7 with NVN, an extra `subsdk0` (the movie player), 27,152 UnityFS bundles holding the shaders, and 101 `nn::hid` imports plus `irsensor`, `ro` and `swkbd`.
-- Shaders: 209 `Shader` objects in 188 bundles (`StreamingAssets/aa`) plus the engine files (`data.unity3d`, `Resources/unity default resources`), read by `unityfs.py`: 9,269 stage shaders (4,634 vertex / pixel pairs and one geometry shader), no compute shaders; 9,268 compile. Unity's player has 11 GLSLC outputs of its own in `main`.
+- Shaders: 209 `Shader` objects in 188 bundles (`StreamingAssets/aa`) plus the engine files (`data.unity3d`, `Resources/unity default resources`), read by `unityfs.py`: the original survey counted 9,269 stage shaders (4,634 vertex / pixel pairs and one geometry shader). See [Fast Prepare](#fast-prepare) for the updated compute coverage. Unity's player has 11 GLSLC outputs of its own in `main`.
 - Rewriter: 7 offset jump tables, 1 indirect call and 1 `sp` write through `x18` in `main`.
 - Prewarm list: boot, the opening movie, the title, a save load and the prologue battle.
 
@@ -89,3 +89,9 @@ General host changes first needed here; each applies to every game:
 - The early stalls are "probably fixed", not confirmed.
 - 03's entry on `StandardAllocator::Initialize` still gives Engage's layout as "5.5 / 8 GB on the Mac"; the profile has 4.375 / 5 GB.
 - `game.tsv`'s header still says the game "reaches the title screen on the Mac" and that the memory partition is "set for Mac bring-up".
+
+## Fast Prepare
+
+Update 2.0.0 (v327680). The Unity reader finds 55 compute kernels in `Data/Resources/unity default resources`. The old profile listed only the compute shader in `main`, so the targeted scan could fall back to a full scan and preparation could reject the resulting tables. The [updated map](shader_map.tsv) and [kernel metadata](shader_facts.tsv) include all 56 compute shaders from [igawa6’s full scan](https://github.com/igawa6/peanuts-native/commit/418a049663edc2499348f1c79bac550a8660ed7f).
+
+The [182-file list](shader_files.tsv) includes 64 files beyond the first occurrences recorded in the map. [Upstream timings](https://github.com/igawa6/peanuts-native/commit/4537a8c93ebc50146a210786a9bcbd337a0c7880) on a PC were 76.5 seconds for 206,874 files and 5.5 seconds for the targeted scan with identical tables. A fresh Banana Native dump scan and device timings remain open.

@@ -21,42 +21,66 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 /**
- * The in-game panel: slides in from the right over the running game, which goes on behind it, in four tabs (TAB_NAMES: Performance, Display, Controls, General;
- * a tab bar at its top with a close button, switched by a tap or a controller's L / R) so that each fits the screen of a phone held in landscape. It holds the frame rate cap (Native.fpsCapSet), frame generation
- * (Lsfg.rows, Native.frameGenSet), the Upscaler and the dynamic resolution (GameUpscaler.rows, DrsSlider), Game resolution (resolutionRow, in Display: live for a game with graphics_scale rows), the picture (Fit / Stretch, its size and position: GameActivity.picture, TouchControls.positionRows),
- * the overlay's items (Overlay.rows), which gamepad is Player 1 (PadOrder), the on-screen controls' rows (TouchControls.controlRows), the panel's own size and text size (PanelLook), a shortcut to this
- * game's Button mapping (which applies at the next start) and Stop. Every other change applies at once, without going back to the launcher, and is
- * kept for the next start. Opened by Back (the phone's button or its edge swipe), a long press on the on-screen controls'
- * show / hide button, a swipe in from the right edge, or a controller (PadPanel: Home, or − and + held; Settings › Controller: in-game panel); closed the same
- * ways, by a tap beside it or its ✕, or by the controller's B. With a controller (padKey, padMotion) the D-pad and the left stick move the focus (held: repeated),
- * left / right also step a radio group or a slider, A presses, L / R switch tabs; A and B are the buttons that are the Switch's A and B in this game
- * (PadPanel.confirmBack, the game's Button mapping). The focused row has a yellow frame (focusMoved): the theme's own focus highlight is hard to see on the panel.
+ * The in-game menu: one drawer from the left over the running game, which goes on behind it, as Eden's in-game drawer. Its left column is a pinned side menu (buildMenu): the
+ * game's name over Resume and Pause, the four sections (TAB_NAMES: Performance, Picture and overlay, Controls, More), and Stop, which stays in sight at the bottom. Picking a section
+ * shows its rows in a second column to its right, inside the same drawer (showPage); the section stays marked in the menu. On a screen too narrow for both columns (a phone
+ * held upright: stacked) the section takes the menu's place. There is no tab bar: the side menu is the only way between sections (and a controller's L / R).
+ * The sections hold the frame rate cap (Native.fpsCapSet), frame generation (Lsfg.rows, Native.frameGenSet), the Upscaler and the dynamic resolution (GameUpscaler.rows, DrsSlider),
+ * Game resolution (resolutionRow, in Display: live for a game with graphics_scale rows), the picture (Fit / Stretch, its size and position: GameActivity.picture,
+ * TouchControls.positionRows), the overlay's items (Overlay.rows), which gamepad is Player 1 (PadOrder), the on-screen controls' rows (TouchControls.controlRows), the panel's own
+ * size and text size (PanelLook), and a shortcut to this game's Button mapping (which applies at the next start). Every other change applies at once, without going back to the
+ * launcher, and is kept for the next start.
+ * Back (the phone's button or its edge swipe) and a controller (PadPanel: Home, or − and + held; Settings › Controller: in-game panel) open the menu (openMenu). A long press on
+ * the on-screen controls' show / hide button and a swipe in from the right edge open the drawer on the section that showed last (open). Back and the controller's B go one level
+ * up: from a section to the menu (showMenu), from the menu back to the game (close); a tap beside the drawer closes it at once. With a controller (padKey, padMotion) the D-pad
+ * and the left stick move (held: repeated): in the menu up / down select a row and A (or right, on a section) picks it; in a section they move the focus, and moving never
+ * changes a setting: A presses (on a slider it starts adjusting: left / right change it, A keeps, B undoes: adjustEnd), L / R switch sections. A and B are the buttons that are
+ * the Switch's A and B in this game (PadPanel.confirmBack, the game's Button mapping). The focused row has a yellow frame (focusMoved): the theme's own focus highlight is hard
+ * to see on the panel.
  */
 final class SidePanel extends FrameLayout {
     private final Activity act;
-    private final LinearLayout box, tabs;
-    private final View sheet;
+    private final LinearLayout box;
+    // The drawer: one card at the left holding the menu's column (menuScroll) and the section's (sheet: a divider and the section's rows, scroll / box)
+    private final LinearLayout drawer, sheet;
     private final ScrollView scroll;
     private final Rows rows;
     private TextView fpsNow, lsfgNow, layerNow;
     private RadioGroup caps;
+    // open: a section shows (sheet); menuOpen: the drawer shows (the menu, and the section beside it when open). open never holds without menuOpen
     private boolean open;
+    private static final java.util.Map<String, Integer> quickIdx = new java.util.HashMap<>();   // the quick menu's choices of this process (quickMenuItems)
+    private static boolean quickErrLogged;
+    private final LinearLayout menu;
+    private final ScrollView menuScroll;
+    private final LinearLayout menuColumn, menuFoot;   // the menu's column: its rows, which scroll, over Stop, which does not
+    private boolean menuOpen;
+    // The menu's rows (menuRow), the section each is (-1: an action, Pause or Stop), and the one a controller has selected (-1: none, touch). The menu steps through them
+    // itself (menuStep), outside Android's focus, so a controller moves in it whatever has the focus and whether or not the window is in touch mode
+    private final java.util.ArrayList<View> menuRows = new java.util.ArrayList<>();
+    private final java.util.ArrayList<Integer> menuSection = new java.util.ArrayList<>();
+    private int menuSel = -1;
+    // Holds the focus while the menu has it (focusable in touch mode, no size): in touch mode the window's first D-pad press would otherwise go to leaving touch
+    // mode and focusing some view (ViewRootImpl.leaveTouchMode), never reaching padKey; with a plain view focused Android lets it through
+    private final View menuSink;
+    // The icon of each section's row in the menu
+    private static final int[] TAB_ICONS = {R.drawable.ic_speed, R.drawable.ic_display, R.drawable.ic_gamepad, R.drawable.ic_tune};
+    private static final int MENU_TEXT = 0xFFE6E1E5, MENU_TEXT2 = 0xFFCAC4D0;   // Material 3's dark on-surface and on-surface-variant, as Eden's drawer
+    private static final int MENU_ACTIVE = 0x3DFFD54F;   // the section that shows: a faint banana pill (a controller's selection is the full one)
     private final Runnable tick = this::refresh;
 
-    // The tabs: each a builder of its own (build); Performance's rows refresh twice a second while it shows
-    static final String[] TAB_NAMES = {"Performance", "Display", "Controls", "General"};
+    // The sections: each a builder of its own (build); Performance's rows refresh twice a second while it shows
+    static final String[] TAB_NAMES = {"Performance", "Picture and overlay", "Controls", "More"};
     private static final int TAB_PERF = 0, TAB_DISPLAY = 1, TAB_CONTROLS = 2, TAB_GENERAL = 3;
     private int tab = TAB_PERF;
-    private static final int FOCUS = 0xFFFFD54F;   // the tab bar's selected tab and the focus frame: a banana yellow, dark text on it
+    private static final int FOCUS = 0xFFFFD54F;   // a controller's selection in the menu and the focus frame: a banana yellow, dark text on it
 
     // A controller: its confirm and back keys (padButtons), the held direction and its repeat
     private int confirm = KeyEvent.KEYCODE_BUTTON_B, back = KeyEvent.KEYCODE_BUTTON_A;
     private int heldDir = PadPanel.NONE, stickHeld = PadPanel.NONE, repeats;
     private final Runnable repeat = this::repeatTick;
     private View lit;   // the view with the focus frame
-    private static final java.util.Map<String, Integer> quickIdx = new java.util.HashMap<>();
-    private static boolean quickErrLogged;
-    /** GameActivity: the game's held buttons released when the panel opens (releaseGameInput) */
+    /** GameActivity: the game's held buttons released when the drawer opens (releaseGameInput) */
     Runnable onOpen;
 
     /** The rows GameActivity adds from its on-screen controls (TouchControls) */
@@ -66,7 +90,7 @@ final class SidePanel extends FrameLayout {
     }
 
     // The ids of the choices a rebuild gives the focus back to (restyle)
-    private static final int ID_SIZE = 5000, ID_TEXT = 5100, ID_FIT = 5200, ID_MAP = 5300, ID_ONE = 5400, ID_LABEL = 5450, ID_RES = 5500, ID_RES_PRESET = 5590;
+    private static final int ID_SIZE = 5000, ID_TEXT = 5100, ID_FIT = 5200, ID_MAP = 5300, ID_ONE = 5400, ID_LABEL = 5450, ID_RES = 5500, ID_RES_PRESET = 5590, ID_CONSOLE_MODE = 5591;
 
     SidePanel(Activity a, Rows rows) {
         super(a);
@@ -75,89 +99,359 @@ final class SidePanel extends FrameLayout {
         float dp = getResources().getDisplayMetrics().density;
         View scrim = new View(a);
         scrim.setBackgroundColor(0x66000000);
+        scrim.setFocusable(false);
         scrim.setOnClickListener(v -> close());
         addView(scrim, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        drawer = new LinearLayout(a);
+        drawer.setOrientation(LinearLayout.HORIZONTAL);
+        drawer.setFocusable(false);
+        drawer.setClickable(true);   // a tap on the drawer's empty parts is not the scrim's
+        final float rad = 24 * dp;   // the launcher's card corner: the drawer is a rounded card whose left side is off screen
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(0xF81C1C1F);
+        bg.setCornerRadii(new float[]{0, 0, rad, rad, rad, rad, 0, 0});
+        drawer.setBackground(bg);
+        drawer.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View v, android.graphics.Outline o) { o.setRoundRect(-Math.round(rad), 0, v.getWidth(), v.getHeight(), rad); }
+        });
+        drawer.setClipToOutline(true);
+        menu = new LinearLayout(a);
+        menu.setOrientation(LinearLayout.VERTICAL);
+        int p = Math.round(16 * dp);
+        menu.setPadding(0, 0, 0, Math.round(8 * dp));
+        menuScroll = new ScrollView(a);
+        menuScroll.setVerticalScrollBarEnabled(false);
+        menuScroll.setFocusable(false);
+        menuScroll.addView(menu);
+        menuFoot = new LinearLayout(a);
+        menuFoot.setOrientation(LinearLayout.VERTICAL);
+        menuFoot.setPadding(0, Math.round(8 * dp), 0, Math.round(12 * dp));
+        menuColumn = new LinearLayout(a);
+        menuColumn.setOrientation(LinearLayout.VERTICAL);
+        menuColumn.addView(menuScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        View line = new View(a);
+        line.setBackgroundColor(0x1FFFFFFF);
+        menuColumn.addView(line, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(dp))));
+        menuColumn.addView(menuFoot, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        drawer.addView(menuColumn, new LinearLayout.LayoutParams(menuWidth(), LinearLayout.LayoutParams.MATCH_PARENT));
+        sheet = new LinearLayout(a);   // the section's column: a hairline against the menu, then its rows
+        sheet.setOrientation(LinearLayout.HORIZONTAL);
+        View rule = new View(a);
+        rule.setBackgroundColor(0x1FFFFFFF);
+        sheet.addView(rule, new LinearLayout.LayoutParams(Math.max(1, Math.round(dp)), LinearLayout.LayoutParams.MATCH_PARENT));
         box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
-        int p = Math.round(16 * dp);
         box.setPadding(p, p, p, p);
         scroll = new ScrollView(a);
+        scroll.setFocusable(false);
         scroll.addView(box);
-        LinearLayout sh = new LinearLayout(a);   // the tab bar fixed at the top, the tab's rows scrolling under it
-        sh.setOrientation(LinearLayout.VERTICAL);
-        final float rad = 24 * dp;   // the launcher's card corner: the sheet is a rounded card whose right side is off screen
-        android.graphics.drawable.GradientDrawable shBg = new android.graphics.drawable.GradientDrawable();
-        shBg.setColor(0xF01C1C1F);
-        shBg.setCornerRadii(new float[]{rad, rad, 0, 0, 0, 0, rad, rad});
-        sh.setBackground(shBg);
-        sh.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override public void getOutline(View v, android.graphics.Outline o) { o.setRoundRect(0, 0, v.getWidth() + Math.round(rad), v.getHeight(), rad); }
-        });
-        sh.setClipToOutline(true);
-        tabs = new LinearLayout(a);
-        tabs.setOrientation(LinearLayout.HORIZONTAL);
-        tabs.setGravity(Gravity.CENTER_VERTICAL);
-        int tp = Math.round(6 * dp);
-        tabs.setPadding(tp, tp, tp, tp);
-        android.graphics.drawable.GradientDrawable tabsBg = new android.graphics.drawable.GradientDrawable();
-        tabsBg.setColor(0xFF2A2A2E);
-        tabs.setBackground(tabsBg);
-        sh.addView(tabs, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        sh.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        sh.addView(Switch2PanelStyle.footer(a, dp), new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        Switch2PanelStyle.styleSheet(sh, dp);
-        addView(sh, new LayoutParams(PanelLook.widthPx(Prefs.panelSize(a), dp, a.getResources().getDisplayMetrics().widthPixels), LayoutParams.MATCH_PARENT, Gravity.END));
-        sheet = sh;
+        sheet.addView(scroll, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        sheet.setVisibility(GONE);   // showPage shows it
+        drawer.addView(sheet, new LinearLayout.LayoutParams(PanelLook.widthPx(Prefs.panelSize(a), dp, a.getResources().getDisplayMetrics().widthPixels), LinearLayout.LayoutParams.MATCH_PARENT));
+        drawer.setVisibility(GONE);
+        addView(drawer, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT, Gravity.START));
+        menuSink = new View(a);
+        menuSink.setFocusable(true);
+        menuSink.setFocusableInTouchMode(true);
+        menuSink.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addView(menuSink, new LayoutParams(1, 1));
         getViewTreeObserver().addOnGlobalFocusChangeListener(this::focusMoved);
         setVisibility(GONE);
     }
 
     /** The controller's confirm and back keys (PadPanel.confirmBack: the buttons that are the Switch's A and B in this game) */
-    void padButtons(int[] cb) { confirm = cb[0]; back = cb[1]; }
+    private void padButtons(KeyEvent e) {
+        if (!(act instanceof GameActivity)) return;
+        int[] cb = ((GameActivity) act).panelButtons(e.getDeviceId());
+        confirm = cb[0];
+        back = cb[1];
+    }
 
-    boolean isOpen() { return open; }
-    void toggle() { if (open) close(); else open(); }
-    /** Opened or closed by a controller (GameActivity: Home, or − and + held): opened, the focus on its first row, out of touch mode */
-    void padToggle() { if (open) close(); else { open(); post(this::ensureFocus); } }
+    /** The drawer shows: the game gets no pad input (GameActivity) */
+    boolean isOpen() { return open || menuOpen; }
+    /** Back (GameActivity.onBackPressed): one level up. A section goes back to the menu, the menu back to the game; with nothing showing the menu opens */
+    void back() { if (open) showMenu(); else if (menuOpen) close(); else openMenu(); }
+    /** Opened or closed by a controller (GameActivity: Home, or − and + held): the menu, its first row selected, out of touch mode */
+    void padToggle() { if (isOpen()) close(); else { openMenu(); menuSelect(0); } }
 
-    void open() {
-        if (open) return;
-        open = true;
+    /** The drawer on the section that showed last (the on-screen controls' long press, the right edge's swipe) */
+    void open() { showPage(tab); }
+
+    /** The drawer slides out: back to the game */
+    void close() {
+        if (!isOpen()) return;
+        open = menuOpen = false;
+        adjusting = null;
+        heldDir = stickHeld = PadPanel.NONE;
+        removeCallbacks(repeat);
+        removeCallbacks(tick);
+        drawer.animate().cancel();
+        drawer.animate().translationX(-drawer.getWidth()).setDuration(150)
+                .withEndAction(() -> { if (!menuOpen) { sheet.setVisibility(GONE); drawer.setVisibility(GONE); setVisibility(GONE); } }).start();
+    }
+
+    /** The menu (Back, a controller's Home): the drawer slides in with no section, or a section that showed goes back to it */
+    void openMenu() {
+        if (open) { showMenu(); return; }
+        if (menuOpen) return;
+        slideIn();
+        menuSelect(touchNav() ? -1 : 0);
+    }
+
+    /** The drawer slides in, the menu built anew (the game's name, its driver, Pause or Resume), no section yet; the menu holds the focus */
+    private void slideIn() {
         if (onOpen != null) onOpen.run();
-        box.removeAllViews();
-        build();
-        look();
-        Switch2PanelStyle.polishBox(box, getResources().getDisplayMetrics().density);
+        menuOpen = true;
+        heldDir = stickHeld = PadPanel.NONE;
+        removeCallbacks(repeat);
+        buildMenu();
+        sheet.setVisibility(GONE);
+        menuColumn.setVisibility(VISIBLE);
+        sizes();
         setVisibility(VISIBLE);
-        sheet.setTranslationX(sheet.getLayoutParams().width);
-        sheet.animate().translationX(0).setDuration(180).start();
-        post(() -> { if (open && !touchNav()) focusFirst(); });
+        drawer.setVisibility(VISIBLE);
+        menuScroll.scrollTo(0, 0);
+        drawer.animate().cancel();
+        drawer.setTranslationX(-(menuWidth() + sheetWidth()));   // the widest it gets: open() adds the section right after
+        drawer.animate().translationX(0).setDuration(180).start();
+        menuSink.requestFocus();
+    }
+
+    /** A section to the menu (Back, B): its column goes, the menu has the focus again with that section selected for a controller */
+    private void showMenu() {
+        if (!open) return;
+        open = false;
+        adjusting = null;
+        heldDir = stickHeld = PadPanel.NONE;
+        removeCallbacks(repeat);
+        removeCallbacks(tick);
+        sheet.setVisibility(GONE);
+        menuColumn.setVisibility(VISIBLE);
+        sizes();
+        menuSink.requestFocus();
+        menuSelect(touchNav() ? -1 : menuSection.indexOf(tab));
+    }
+
+    /**
+     * Section k shows to the right of the menu (picked there, a controller's L / R, or open()): the drawer slides in first if it was closed; its rows built, scrolled
+     * to its top; with a controller the focus on its first row. On a stacked screen the section takes the menu's place
+     */
+    private void showPage(int k) {
+        boolean was = menuOpen;
+        if (!menuOpen) slideIn();
+        boolean same = open && k == tab;
+        tab = k;
+        if (!open) {
+            open = true;
+            sheet.setVisibility(VISIBLE);
+            if (was) { sheet.setAlpha(0f); sheet.animate().alpha(1f).setDuration(150).start(); } else sheet.setAlpha(1f);
+        }
+        if (!same) {
+            padMade.clear();   // (the old rows go)
+            box.removeAllViews();
+            build();
+            if (padNav && isInTouchMode()) padRows(box);
+            look();
+            scroll.scrollTo(0, 0);
+        }
+        sizes();
+        menuSel = -1;   // a controller works in the section now; the menu marks which one shows
+        paintMenu();
+        if (!touchNav()) post(() -> { if (open) focusFirst(); });
         removeCallbacks(tick);
         refresh();
     }
 
-    void close() {
-        if (!open) return;
-        open = false;
-        heldDir = stickHeld = PadPanel.NONE;
-        removeCallbacks(repeat);
-        sheet.animate().translationX(sheet.getLayoutParams().width).setDuration(150).withEndAction(() -> { if (!open) setVisibility(GONE); }).start();
+    /** The menu's column: 300 dp, at most 35 % of the screen but 240 dp when there is room for it (a phone held upright) */
+    private int menuWidth() {
+        float dp = getResources().getDisplayMetrics().density;
+        int sw = getResources().getDisplayMetrics().widthPixels;
+        return Math.min(Math.round(300 * dp), Math.max(Math.round(sw * 0.35f), Math.min(Math.round(240 * dp), Math.round(sw * 0.6f))));
+    }
+    /** Room for the scrim beside the drawer, where a tap closes it */
+    private int scrimPx() { return Math.round(48 * getResources().getDisplayMetrics().density); }
+    /** A screen too narrow for the menu and a section side by side (a section needs 320 dp): the section shows in the menu's place */
+    private boolean stacked() {
+        float dp = getResources().getDisplayMetrics().density;
+        return getResources().getDisplayMetrics().widthPixels < menuWidth() + Math.round(320 * dp) + scrimPx();
+    }
+    /** The section's column: the panel's width (PanelLook: Settings' Size), within what the screen leaves beside the menu */
+    private int sheetWidth() {
+        float dp = getResources().getDisplayMetrics().density;
+        int sw = getResources().getDisplayMetrics().widthPixels;
+        return Math.max(0, Math.min(PanelLook.widthPx(Prefs.panelSize(act), dp, sw), sw - scrimPx() - (stacked() ? 0 : menuWidth())));
+    }
+    private int drawerWidth() {
+        boolean menuShows = !open || !stacked();
+        return (menuShows ? menuWidth() : 0) + (open ? sheetWidth() : 0);
+    }
+    /** The columns' widths now (the panel's size may have changed, or the screen turned), and the menu hidden while a section shows on a stacked screen */
+    private void sizes() {
+        menuColumn.setVisibility(open && stacked() ? GONE : VISIBLE);
+        int mw = menuWidth(), sw = sheetWidth();
+        if (menuColumn.getLayoutParams().width != mw) { menuColumn.getLayoutParams().width = mw; menuColumn.requestLayout(); }
+        if (sheet.getLayoutParams().width != sw) { sheet.getLayoutParams().width = sw; sheet.requestLayout(); }
+        sheet.getChildAt(0).setVisibility(menuColumn.getVisibility());   // the hairline only beside the menu
     }
 
     /**
-     * A controller key while the panel is open (GameActivity.dispatchKeyEvent): back closes it, confirm presses what has the focus, the D-pad moves the focus (held:
-     * repeated; left / right step a radio group or a slider), L / R switch tabs. Each acts on its press. Every key but Back is the panel's: false lets Back through
+     * The menu, laid out as Eden's drawer (a Material 3 navigation drawer): the game's name at the top, then one line per row with its icon: Resume (back to the game,
+     * which goes on if it was paused), Pause, the four sections; Stop at the bottom, always in sight. Rows 52 dp high (the panel's row height when that is more), text in
+     * the panel's text size. The GPU driver and the title ID are at the end of More (about)
+     */
+    private void buildMenu() {
+        menu.removeAllViews();
+        menuFoot.removeAllViews();
+        menuRows.clear();
+        menuSection.clear();
+        menuSel = -1;
+        float dp = getResources().getDisplayMetrics().density, ts = PanelLook.textScale(Prefs.panelText(act));
+        TextView title = new TextView(act);
+        String name = act.getIntent().getStringExtra("name");
+        title.setText(name != null ? name : game());
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18 * ts);
+        title.setTypeface(Ui.face(700));
+        title.setTextColor(MENU_TEXT);
+        title.setMaxLines(2);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        title.setPaddingRelative(Math.round(28 * dp), Math.round(20 * dp), Math.round(20 * dp), Math.round(10 * dp));
+        menu.addView(title, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        GameActivity ga = act instanceof GameActivity ? (GameActivity) act : null;
+        if (ga != null) {   // Pause: the game suspended (clock, graphics, threads, audio) until Resume here or on the Paused screen, or A / Start: GameActivity.pause
+            menuRow(menu, R.drawable.ic_play, Tx.s(R.string.game_resume_the_game), -1, () -> { close(); ga.unpause(); });
+            if (!ga.paused()) menuRow(menu, R.drawable.ic_pause, Tx.s(R.string.game_pause_the_game), -1, () -> { close(); ga.pause(); });
+        }
+        String[] names = Tx.arr(R.array.arr_panel_tabs);
+        for (int i = 0; i < TAB_NAMES.length; i++) { int k = i; menuRow(menu, TAB_ICONS[i], names[i], k, () -> showPage(k)); }
+        if (ga != null) {
+            int amiibo = Native.amiiboState();
+            if (amiibo > 0) menuRow(menu, R.drawable.ic_add, Tx.s(R.string.game_amiibo_scan), -1, () -> { close(); ga.pickAmiibo(); });
+            if (amiibo > 1) menuRow(menu, R.drawable.ic_exit, Tx.s(R.string.game_amiibo_remove), -1, () -> { close(); Native.amiiboRemove(); });
+        }
+        menuRow(menuFoot, R.drawable.ic_exit, Tx.s(R.string.game_stop_the_game), STOP, this::stopDialog);
+        paintMenu();
+    }
+
+    private static final int STOP = -2;   // Stop's row in menuSection: an action, in the danger colour
+    private static final int MENU_DANGER = 0xFFFF9670;   // the launcher's danger colour on dark (values-night bn_danger)
+
+    /** One menu row: its icon and name on one line, a pill behind it (paintMenu), a ripple on a tap. Not focusable: menuStep moves. section: the section it shows, or -1 */
+    private void menuRow(LinearLayout into, int icon, String label, int section, Runnable click) {
+        float dp = getResources().getDisplayMetrics().density, ts = PanelLook.textScale(Prefs.panelText(act));
+        LinearLayout r = new LinearLayout(act);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(Math.round(16 * dp), 0, Math.round(24 * dp), 0);
+        r.setFocusable(false);
+        android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable(), mask = new android.graphics.drawable.GradientDrawable();
+        pill.setCornerRadius(999 * dp);
+        pill.setColor(0);
+        mask.setCornerRadius(999 * dp);
+        mask.setColor(Color.WHITE);
+        r.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33FFFFFF), pill, mask));
+        r.setTag(pill);
+        android.widget.ImageView iv = new android.widget.ImageView(act);
+        iv.setImageResource(icon);
+        iv.setImageTintList(android.content.res.ColorStateList.valueOf(MENU_TEXT2));
+        int is = Math.round(24 * dp);
+        LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(is, is);
+        il.setMarginEnd(Math.round(12 * dp));
+        r.addView(iv, il);
+        TextView t = new TextView(act);
+        t.setText(label);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15 * ts);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setTextColor(MENU_TEXT);
+        t.setMaxLines(1);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        r.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        r.setContentDescription(label);
+        r.setOnClickListener(v -> click.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Math.max(Math.round(52 * dp), PanelLook.rowPx(Prefs.panelSize(act), dp)));
+        lp.setMarginStart(Math.round(12 * dp));
+        lp.setMarginEnd(Math.round(12 * dp));
+        into.addView(r, lp);
+        menuRows.add(r);
+        menuSection.add(section);
+    }
+
+    /** The row a controller has selected (-1: none): the banana pill; kept in sight */
+    private void menuSelect(int i) {
+        menuSel = i < 0 || menuRows.isEmpty() ? -1 : Math.min(i, menuRows.size() - 1);
+        paintMenu();
+        if (menuSel >= 0) {
+            View r = menuRows.get(menuSel);
+            if (r.getParent() != menu) return;   // Stop is always in sight
+            menuScroll.post(() -> {
+                int top = r.getTop(), bottom = r.getBottom(), y = menuScroll.getScrollY(), h = menuScroll.getHeight();
+                if (top < y) menuScroll.smoothScrollTo(0, menuSel == 0 ? 0 : top);
+                else if (bottom > y + h) menuScroll.smoothScrollTo(0, bottom - h);
+            });
+        }
+    }
+
+    /** Each menu row's look: a controller's selection a banana pill with dark text and icon; the section that shows a faint banana pill with banana text; the rest plain */
+    private void paintMenu() {
+        for (int k = 0; k < menuRows.size(); k++) {
+            LinearLayout r = (LinearLayout) menuRows.get(k);
+            boolean sel = k == menuSel, shows = open && menuSection.get(k) == tab, stop = menuSection.get(k) == STOP;
+            ((android.graphics.drawable.GradientDrawable) r.getTag()).setColor(sel ? FOCUS : shows ? MENU_ACTIVE : 0);
+            int fg = sel ? 0xFF000000 : shows ? FOCUS : stop ? MENU_DANGER : 0;
+            ((android.widget.ImageView) r.getChildAt(0)).setImageTintList(android.content.res.ColorStateList.valueOf(fg != 0 ? fg : MENU_TEXT2));
+            ((TextView) r.getChildAt(1)).setTextColor(fg != 0 ? fg : MENU_TEXT);
+            r.setSelected(sel || shows);
+            String label = ((TextView) r.getChildAt(1)).getText().toString();
+            r.setContentDescription(shows ? label + Tx.s(R.string.game_selected) : label);
+        }
+    }
+
+    /** Up / down in the menu: the next row that way, stopping at the ends; the first press with none selected selects the first */
+    private void menuStep(int delta) {
+        menuSelect(menuSel < 0 ? 0 : Math.max(0, Math.min(menuRows.size() - 1, menuSel + delta)));
+    }
+
+    /** Stop (the menu's): asks first, the safe choice focused */
+    void stopDialog() {
+        AlertDialog d0 = padDialog(Ui.gameDialog(act).setTitle(Tx.s(R.string.game_stop_the_game_2)).setMessage(Tx.s(R.string.game_the_game_ends_unsaved_progress))
+                .setPositiveButton(Tx.s(R.string.common_stop), (d, w) -> {
+                    if (act instanceof GameActivity) { ((GameActivity) act).stop(); return; }   // its screen and task go, and the process with them (GameActivity.endProcess)
+                    Native.note("stopped by the user"); ExitWatch.stopped(); ExitRequest.then(() -> android.os.Process.killProcess(android.os.Process.myPid()));
+                })
+                .setNegativeButton(Tx.s(R.string.game_keep_running), null).show());
+        d0.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(MENU_DANGER);
+        d0.getButton(AlertDialog.BUTTON_POSITIVE).setBackgroundResource(R.drawable.bn_button_danger);
+    }
+
+    /**
+     * A controller key while the drawer is open (GameActivity.dispatchKeyEvent): back goes one level up (a section to the menu, the menu to the game), confirm presses what has
+     * the focus or the menu's selected row, the D-pad moves (held: repeated; a slider being adjusted takes left / right), L / R switch sections. Each acts on its press.
+     * Every key but Back is the drawer's: false lets Back through
      */
     boolean padKey(KeyEvent e) {
+        padButtons(e);
         int k = e.getKeyCode();
-        if (k == KeyEvent.KEYCODE_BACK) return false;   // the activity's Back closes the panel
+        if (k == KeyEvent.KEYCODE_BACK) return false;   // the activity's Back (back())
         padUse();
         boolean press = e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0, up = e.getAction() == KeyEvent.ACTION_UP;
         int dir = PadPanel.ofKey(k);
         if (dir != PadPanel.NONE) { if (press) press(dir); else if (up) release(dir); return true; }
         if (!press) return true;
-        boolean lost = findFocus() == null || touchNav();
-        if (k == back) close();
+        if (!open) {   // the menu's own selection: back closes the drawer, confirm presses the selected row (the first press with none only selects)
+            if (k == back) close();
+            else if (k == confirm || k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) {
+                if (menuSel < 0) { menuSelect(0); return true; }
+                menuRows.get(menuSel).performClick();
+                if (open) post(this::ensureFocus);   // a section picked with the controller: its focus out of touch mode, on its first row
+            }
+            return true;
+        }
+        boolean lost = findFocus() == null || touchNav() || !inside(findFocus());
+        if (adjusting != null) {   // a slider being adjusted: confirm keeps its value, back puts the one it had back; L / R keep it and switch sections
+            if (k == back) { adjustEnd(true); return true; }
+            if (k == confirm || k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) { adjustEnd(false); return true; }
+            if (k == KeyEvent.KEYCODE_BUTTON_L1 || k == KeyEvent.KEYCODE_BUTTON_R1) adjustEnd(false);
+        }
+        if (k == back) showMenu();
         else if (k == KeyEvent.KEYCODE_BUTTON_L1 || k == KeyEvent.KEYCODE_BUTTON_R1) { if (lost) ensureFocus(); showTab(PadPanel.tab(tab, k == KeyEvent.KEYCODE_BUTTON_L1 ? -1 : 1, TAB_NAMES.length)); }
         else if (k == confirm || k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) { if (lost) ensureFocus(); else activate(); }   // the first press only shows where the focus is
         return true;
@@ -187,64 +481,86 @@ final class SidePanel extends FrameLayout {
     }
     private void release(int dir) { if (dir == heldDir) { heldDir = PadPanel.NONE; removeCallbacks(repeat); } }
     private void repeatTick() {
-        if (!open || heldDir == PadPanel.NONE) return;
+        if (!isOpen() || heldDir == PadPanel.NONE) return;
         move(heldDir);
         postDelayed(repeat, PadPanel.repeatDelay(++repeats));
     }
 
-    /** One step: left / right on a slider or a radio group change it, otherwise the focus moves to the nearest row that way (the ScrollView keeps it in sight) */
+    /**
+     * One step: the focus moves to the nearest row or choice that way (the ScrollView keeps it in sight). Moving never changes a setting: a choice is made by
+     * confirm (activate), and a slider changes only while it is being adjusted (confirm starts and ends that: adjustStart), by left / right
+     */
     private void move(int dir) {
+        if (!open) {   // the menu: up / down select, right opens the selected section (as confirm does)
+            if (dir == PadPanel.UP || dir == PadPanel.DOWN) menuStep(dir == PadPanel.UP ? -1 : 1);
+            else if (dir == PadPanel.RIGHT && menuSel >= 0 && menuSection.get(menuSel) >= 0) { showPage(menuSection.get(menuSel)); post(this::ensureFocus); }
+            return;
+        }
         View f = findFocus();
-        if (f == null || touchNav()) { ensureFocus(); return; }
-        if (dir == PadPanel.LEFT || dir == PadPanel.RIGHT) {
-            int code = dir == PadPanel.LEFT ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT;
-            if (f instanceof SeekBar) { f.onKeyDown(code, new KeyEvent(KeyEvent.ACTION_DOWN, code)); return; }   // its own step, as the user's change (keyProgressIncrement)
-            if (f instanceof RadioButton && f.getParent() instanceof RadioGroup && stepRadio((RadioGroup) f.getParent(), f, dir == PadPanel.RIGHT ? 1 : -1)) return;
+        if (f == null || touchNav() || !inside(f)) { adjusting = null; ensureFocus(); return; }   // (the menu's sink still has it when a section was picked by touch)
+        if (adjusting != null) {
+            if (f != adjusting) { adjusting = null; frame(f); }
+            else {
+                if (dir == PadPanel.LEFT || dir == PadPanel.RIGHT) {   // its own step, as the user's change (keyProgressIncrement)
+                    int code = dir == PadPanel.LEFT ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT;
+                    f.onKeyDown(code, new KeyEvent(KeyEvent.ACTION_DOWN, code));
+                }
+                return;   // up / down stay on it until confirm or back ends the adjusting
+            }
         }
         int fd = dir == PadPanel.UP ? View.FOCUS_UP : dir == PadPanel.DOWN ? View.FOCUS_DOWN : dir == PadPanel.LEFT ? View.FOCUS_LEFT : View.FOCUS_RIGHT;
         View n = f.focusSearch(fd);
+        if (n != null && (fd == View.FOCUS_LEFT || fd == View.FOCUS_RIGHT) && !sameLine(f, n)) return;   // left / right stay in the line: from a slider or a lone row Android's search went off to another row
         if (n != null && inside(n)) focusOn(n);
         else if (fd == View.FOCUS_UP || fd == View.FOCUS_DOWN) scroll.smoothScrollBy(0, (fd == View.FOCUS_UP ? -1 : 1) * scroll.getHeight() / 3);   // the notes past the last row
     }
 
-    /** Left / right on a radio group: the next choice that can be chosen, from the checked one in a list (vertical), from the focused one in a row */
-    private boolean stepRadio(RadioGroup g, View f, int delta) {
-        boolean[] can = new boolean[g.getChildCount()];
-        for (int i = 0; i < can.length; i++) { View c = g.getChildAt(i); can[i] = c instanceof RadioButton && c.isEnabled() && c.getVisibility() == VISIBLE; }
-        View checked = g.getCheckedRadioButtonId() != View.NO_ID ? g.findViewById(g.getCheckedRadioButtonId()) : null;
-        int cur = g.getOrientation() == LinearLayout.VERTICAL && checked != null ? g.indexOfChild(checked) : g.indexOfChild(f);
-        int t = PadPanel.step(can, cur, delta);
-        if (t == cur) return g.getOrientation() == LinearLayout.VERTICAL;   // a list's ends: stay; a row's ends: on to what is beside it
-        View c = g.getChildAt(t);
-        c.requestFocus();
-        c.performClick();
-        return true;
+    /** a and b overlap vertically on the screen (the choices of one row) */
+    private static boolean sameLine(View a, View b) {
+        int[] pa = new int[2], pb = new int[2];
+        a.getLocationOnScreen(pa);
+        b.getLocationOnScreen(pb);
+        return pa[1] < pb[1] + b.getHeight() && pb[1] < pa[1] + a.getHeight();
     }
 
-    /** Confirm: presses what has the focus (a slider takes left / right instead) */
+    /** Confirm: presses what has the focus; on a slider it starts adjusting it */
     private void activate() {
         View f = findFocus();
-        if (f != null && !(f instanceof SeekBar)) f.performClick();
+        if (f instanceof SeekBar) { adjusting = (SeekBar) f; adjustFrom = adjusting.getProgress(); frame(f); }
+        else if (f != null) f.performClick();
     }
 
+    // The slider being adjusted with a controller (activate), and its value before
+    private SeekBar adjusting;
+    private int adjustFrom;
+    /** The adjusting ends: the value kept, or (back) the one it had before, set back by the slider's own steps so that its listener applies it as the user's change */
+    private void adjustEnd(boolean undo) {
+        SeekBar s = adjusting;
+        adjusting = null;
+        if (s == null) return;
+        if (undo) {
+            int inc = Math.max(1, s.getKeyProgressIncrement()), code = s.getProgress() > adjustFrom ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT;
+            for (int n = Math.abs(s.getProgress() - adjustFrom) / inc + 1; n > 0 && s.getProgress() != adjustFrom; n--) s.onKeyDown(code, new KeyEvent(KeyEvent.ACTION_DOWN, code));
+        }
+        if (s.isFocused()) frame(s);
+    }
+
+    /** In the section's column (the menu has no focus of its own: menuSelect) */
     private boolean inside(View v) {
         for (Object p = v; p instanceof View; p = ((View) p).getParent()) if (p == sheet) return true;
         return false;
     }
 
-    /** Out of touch mode (a controller is in use: requestFocusFromTouch), the focus on the panel: kept where it is, else on the tab's first row */
+    /** Out of touch mode (a controller is in use: requestFocusFromTouch), the focus on the section: kept where it is, else on its first row; in the menu its first row selected */
     private void ensureFocus() {
-        if (!open) return;
+        if (!open) { if (menuOpen && menuSel < 0) menuSelect(0); return; }
         View f = findFocus();
-        if (f != null && !touchNav()) return;
-        View t = tabs.getChildAt(tab);
-        if (t == null && tabs.getChildCount() > 0) t = tabs.getChildAt(0);
-        if (t != null) t.requestFocusFromTouch();
-        focusFirst();
+        if (f != null && !touchNav() && inside(f)) return;
+        View r = firstRow();
+        if (r != null) r.requestFocusFromTouch();
     }
     private void focusFirst() {
-        java.util.ArrayList<View> l = box.getFocusables(View.FOCUS_FORWARD);
-        View f = l.isEmpty() ? (tabs.getChildCount() > 0 ? tabs.getChildAt(0) : null) : l.get(0);
+        View f = firstRow();
         if (f != null) focusOn(f);
     }
     private void focusOn(View v) { v.requestFocus(); }
@@ -273,15 +589,27 @@ final class SidePanel extends FrameLayout {
         if (e.getActionMasked() == MotionEvent.ACTION_DOWN && padNav) { padNav = false; padRowsOff(); }
         return super.dispatchTouchEvent(e);
     }
+    /** The first row of the section (null: it has none) */
+    private View firstRow() {
+        java.util.ArrayList<View> l = box.getFocusables(View.FOCUS_FORWARD);
+        return !l.isEmpty() ? l.get(0) : null;
+    }
 
-    /** The focus frame: a cyan outline on the focused row of the panel (not in touch mode, where nothing has the focus) */
+    /** The focus frame: a yellow outline on the focused row of the section (not in touch mode, where nothing has the focus) */
     private void focusMoved(View old, View now) {
+        if (now != adjusting) adjusting = null;
         if (lit != null) { lit.setForeground(null); lit = null; }
         if (now == null || !inside(now) || touchNav()) return;
-        float dp = getResources().getDisplayMetrics().density;
-        now.setForeground(Switch2PanelStyle.focusFrame(dp));
+        frame(now);
+    }
+    /** The frame on v: a slider being adjusted gets a stronger fill and a thicker line */
+    private void frame(View now) {
+        if (lit != null && lit != now) lit.setForeground(null);
+        boolean adj = now == adjusting;
+        PadFocus.Frame d = new PadFocus.Frame(now.getContext(), now, adj ? 0x55FFD54F : 0x26FFD54F, FOCUS, adj ? 4f : 2.5f, false);
+        now.setDefaultFocusHighlightEnabled(false);
+        now.setForeground(new PadFocus.FocusFrame(now, d));
         lit = now;
-        Switch2PanelStyle.ensureVisible(now, dp);
     }
 
     /**
@@ -290,6 +618,7 @@ final class SidePanel extends FrameLayout {
      */
     private AlertDialog padDialog(AlertDialog d) {
         d.setOnKeyListener((di, k, e) -> {
+            padButtons(e);
             if (k != confirm && k != back) return false;
             if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
                 if (k == back) di.cancel();
@@ -298,41 +627,34 @@ final class SidePanel extends FrameLayout {
             return true;
         });
         Button no = d.getButton(AlertDialog.BUTTON_NEGATIVE);
-        if (no != null && !touchNav()) focusOn(no);
+        if (no != null && !touchNav()) PadFocus.hold(d, no);
         return d;
     }
 
-    /** The tab bar: pill track with L1 / R1 badges, selected pill in Switch 2 cyan, then circular ✕ close button */
-    private void tabBar() {
-        float dp = getResources().getDisplayMetrics().density;
-        Switch2PanelStyle.buildTabBar(act, tabs, TAB_NAMES, tab, PanelLook.rowPx(Prefs.panelSize(act), dp), dp, this::showTab, this::close);
-    }
-
-    /** Another tab: its rows built, scrolled to its top; with a controller the focus on its first row */
+    /** Another section from a controller's L / R: as picked in the menu */
     private void showTab(int k) {
         if (!open || k == tab) return;
-        tab = k;
-        box.removeAllViews();
-        build();
-        look();
-        Switch2PanelStyle.polishBox(box, getResources().getDisplayMetrics().density);
-        scroll.scrollTo(0, 0);
-        if (!touchNav()) focusFirst();
-        refresh();
+        showPage(k);
     }
 
-    /** The panel's size and text size (Prefs.panelSize / panelText): its width, and every row's least height and text size, over what build() made */
+    /** The panel's size and text size (Prefs.panelSize / panelText): the section's width, and every row's least height and text size, over what build() made */
     private void look() {
         float dp = getResources().getDisplayMetrics().density;
-        int size = Prefs.panelSize(act), w = PanelLook.widthPx(size, dp, getResources().getDisplayMetrics().widthPixels);
-        if (sheet.getLayoutParams().width != w) { sheet.getLayoutParams().width = w; sheet.requestLayout(); }
-        look(box, PanelLook.textScale(Prefs.panelText(act)), PanelLook.rowPx(size, dp));
+        sizes();
+        look(box, PanelLook.textScale(Prefs.panelText(act)), PanelLook.rowPx(Prefs.panelSize(act), dp));
     }
     private static void look(View v, float text, int row) {
         if (v instanceof TextView) {
             TextView t = (TextView) v;
             if (text != 1f) t.setTextSize(TypedValue.COMPLEX_UNIT_PX, t.getTextSize() * text);
             if (v instanceof Button || v instanceof CompoundButton) t.setMinHeight(row);
+            if (v instanceof Button && !(v instanceof CompoundButton) && !(v.getBackground() instanceof PadFocus.ChoiceRipple)) {
+                // Plain actions (Clean picture, Reset, Edit layout) share the other rows' idle and pressed states.
+                v.setBackground(new PadFocus.ChoiceRipple(v.getContext()));
+                v.setStateListAnimator(null);
+                v.setDefaultFocusHighlightEnabled(false);
+            }
+            PadFocus.styleChoice(v);
         } else if (v instanceof SeekBar) v.setMinimumHeight(row);
         if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) look(((ViewGroup) v).getChildAt(i), text, row);
     }
@@ -342,10 +664,10 @@ final class SidePanel extends FrameLayout {
         post(() -> {
             if (!open) return;
             int y = scroll.getScrollY();
+            buildMenu();   // the menu's rows in the panel's new size and text size too
             box.removeAllViews();
             build();
             look();
-            Switch2PanelStyle.polishBox(box, getResources().getDisplayMetrics().density);
             scroll.post(() -> {
                 scroll.scrollTo(0, y);
                 View f = focusId != 0 ? box.findViewById(focusId) : null;
@@ -374,32 +696,16 @@ final class SidePanel extends FrameLayout {
         return n;
     }
 
-    /** The render size for a game without the host's dynamic resolution control: a slider over its overlay steps (ResSteps), applied at the next start */
-    private void resolutionRows() {
-        java.util.List<Integer> steps = ResSteps.of(act, game());
-        TextView h = head("Resolution");
-        if (steps.isEmpty()) { note("This game has no resolution steps yet: it renders at its own size."); return; }
-        int cur = steps.indexOf(ResSteps.pick(act, game())); if (cur < 0) cur = 0;
-        SeekBar sb = new SeekBar(act);
-        sb.setMax(steps.size() - 1);
-        sb.setProgress(steps.size() - 1 - cur);   // right: 100 %
-        Runnable label = () -> { int p = steps.get(steps.size() - 1 - sb.getProgress()); h.setText("Resolution: " + p + " %" + (p == 100 ? " (the game's own)" : "")); };
-        label.run();
-        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar b, int v, boolean user) { label.run(); if (user) ResSteps.pick(act, game(), steps.get(steps.size() - 1 - v)); }
-            @Override public void onStartTrackingTouch(SeekBar b) {}
-            @Override public void onStopTrackingTouch(SeekBar b) {}
-        });
-        box.addView(sb);
-        note("The game's render sizes scaled from its own files. Applies at the next start, kept for this game.");
-    }
-
     /** The running game's title ID (GameActivity's intent): the panel's settings are that game's own */
     private String game() { return String.valueOf(act.getIntent().getStringExtra("title_id")); }
 
-    /** The tab's rows (TAB_NAMES); Performance's here: the frame rate cap, the Upscaler (with a render_cfg game's Upscaling quality and Graphics quality), the dynamic resolution and frame generation */
+    /** The section's rows (TAB_NAMES); Performance's here: the frame rate cap, the Upscaler (with a render_cfg game's Upscaling quality and Graphics quality), the dynamic resolution and frame generation */
     private void build() {
-        tabBar();
+        if (stacked()) {   // the menu does not show beside it: the section's name at its top says where Back goes from
+            TextView t = head(Tx.arr(R.array.arr_panel_tabs)[tab]);
+            t.setTextSize(20);
+            t.setPadding(0, 0, 0, 0);
+        }
         fpsNow = lsfgNow = layerNow = null;
         caps = null;
         if (tab == TAB_DISPLAY) { display(); return; }
@@ -408,16 +714,17 @@ final class SidePanel extends FrameLayout {
 
         head(Tx.s(R.string.common_frame_rate_cap));   // the game's own frame rate; frame generation (below, its own heading) adds frames on top
         caps = new RadioGroup(act);
-        if (Prefs.limited(game())) {   // a frame limit, no locking (Prefs.PACE_CAPS)
-            int cur = Prefs.paceCap(act, game());
-            for (int i = 0; i < Prefs.PACE_CAPS.length; i++) {
+        if (Prefs.limited(game())) {   // a frame limit, no locking (Prefs.paceCaps: PACE_CAPS, and 120 / 90 for a high_rate game where the display has them)
+            int cur = Prefs.effectivePaceCap(act, game());
+            int[] pc = Prefs.paceCaps(act, game());
+            for (int i = 0; i < pc.length; i++) {
                 RadioButton b = new RadioButton(act);
-                b.setId(3000 + i); b.setText(Prefs.paceLabel(Prefs.PACE_CAPS[i]));
-                if (Prefs.PACE_CAPS[i] == cur) b.setChecked(true);
+                b.setId(3000 + i); b.setText(Prefs.paceLabel(pc[i]));
+                if (pc[i] == cur) b.setChecked(true);
                 caps.addView(b);
             }
             caps.setOnCheckedChangeListener((g, id) -> {
-                int v = Prefs.PACE_CAPS[id - 3000];
+                int v = pc[id - 3000];
                 Prefs.fpsCap(act, game(), v);
                 Native.fpsLimitSet(v > 0 ? v : Prefs.paced(game()) ? 60 : 0);   // 60 fps: a paced game's fastest rate; for another, no limit (the game's own interval)
                 refresh();
@@ -428,8 +735,12 @@ final class SidePanel extends FrameLayout {
                 int v = Prefs.FPS_CAPS[i];
                 RadioButton b = new RadioButton(act);
                 b.setId(2000 + i);
-                b.setText(v == 0 ? Tx.s(R.string.game_the_game_s_own) : Tx.s(R.string.game_n_fps, v));
-                if (v == cur || v == 0 && cur < 0) b.setChecked(true);   // a cap the launcher does not offer (40, 45 from env.txt or DM_CTL): none checked, the line below says it
+                boolean one = Prefs.ownRateCap(game(), v);   // fps_own: the game's own and its rate are one choice, Default, <fps> fps
+                b.setText(v == 0 ? one ? Tx.s(R.string.game_default_n_fps, Prefs.fpsOwn(game())) : Tx.s(R.string.game_the_game_s_own) : Tx.s(R.string.game_n_fps, v));
+                if (one && v > 0) b.setVisibility(GONE);   // kept as a child: refresh enables the choices by index
+                // A cap the launcher does not offer (40, 45 from env.txt or DM_CTL): none checked, the line below says it. The hidden row of the game's own rate is never
+                // checked: Default, <fps> fps stands for it (the RadioGroup keeps the last row checked, which would leave the visible choices unchecked)
+                if (!(one && v > 0) && (v == cur || v == 0 && (cur < 0 || Prefs.ownRateCap(game(), cur)))) b.setChecked(true);
                 caps.addView(b);
             }
             caps.setOnCheckedChangeListener((g, id) -> {
@@ -448,7 +759,7 @@ final class SidePanel extends FrameLayout {
             full.setOnCheckedChangeListener((b, on) -> { Prefs.decouple(act, game(), on); Native.decoupleSet(on); });
             box.addView(full);
         }
-        if (Prefs.steps(game())) {   // Hold 60 fps: one step a frame at the cap of 60 (Game settings has the same), live in the host
+        if (Prefs.canHold60(game(), act instanceof GameActivity ? ((GameActivity) act).packDir() : null)) {   // Hold 60 fps: one step a frame at the cap of 60, or sead's controller held at 60 (Game settings has the same), live in the host
             android.widget.CheckBox hold = new android.widget.CheckBox(act);
             hold.setText(Tx.s(R.string.game_hold_60_fps_never_drop));
             hold.setChecked(Prefs.hold60(act, game()));
@@ -456,18 +767,30 @@ final class SidePanel extends FrameLayout {
             box.addView(hold);
         }
         fpsNow = note("");
-        boolean simple = Prefs.simpleRes(act, game());   // a game with Resolution presets, tester rows off: no Upscaler here (Settings › Help › Tester settings)
-        if (!simple) {   // every game when not simplified: the choice also sets the present's scaling of the window to the screen (not only a game's own upscaler network); right under the frame rate cap
-            GameUpscaler.rows(act, game(), box);
+        boolean simple = Prefs.simpleRes(act, game());   // a game with Resolution presets, tester rows off: no Upscaler or Dynamic resolution here (Settings › Help › Tester settings)
+        if (!simple) {   // right under the frame rate cap: the Upscaler, for every game (it also sets the present's scaling of the window to the screen, FSR 1 on every phone); for a game on the DLSS stand-in (no network to replace), the stand-in's modes with Motion clarity / sharpness
+            TextView[] fgRestart = new TextView[1];   // under the Upscaler's note, once a change of the upscaler was made with Native FG running (until the game restarts)
+            GameUpscaler.rows(act, game(), box, () -> {
+                if (!(act instanceof GameActivity) || !Lsfg.nativeFgLive(act, game())) return;
+                ((GameActivity) act).fgRestartNote(true);
+                if (fgRestart[0] != null) fgRestart[0].setVisibility(VISIBLE);
+            });
             note(act instanceof GameActivity && ((GameActivity) act).live() ? Tx.s(R.string.game_applies_from_the_next_frame)
                     : Tx.s(R.string.game_applies_at_the_next_start));
+            fgRestart[0] = note(Tx.s(R.string.game_restart_for_fg_stability));
+            fgRestart[0].setVisibility(act instanceof GameActivity && ((GameActivity) act).fgRestartNote() ? VISIBLE : GONE);
+            if (Prefs.dlssGame(game())) {   // a game on the DLSS stand-in: Screen scaling (the window to the screen) right under its Game upscaler, the two stages together
+                GameUpscaler.screenRows(act, game(), box);
+                note(act instanceof GameActivity && ((GameActivity) act).live() ? Tx.s(R.string.game_applies_from_the_next_frame_2)
+                        : Tx.s(R.string.game_applies_at_the_next_start));
+            }
         }
         Profile rp = Profile.of(game());
-        if (rp != null && rp.renderCfg()) renderQuality(rp);   // a render_cfg game: Upscaling quality and Graphics quality under the Upscaler (Resolution is on Display)
+        if (rp != null && rp.renderCfg() && (!rp.windowTable() || rp.wtQuality())) renderQuality(rp);   // a render_cfg game: Upscaling quality and Graphics quality under the Upscaler (Resolution is on Display)
         if (Prefs.drsGame(game()) && !simple) {
             TextView drsHead = head(Tx.s(R.string.common_dynamic_resolution));   // the render size's range (Prefs.DRS), applied at each step; the heading shows it
             box.addView(DrsSlider.view(act, Prefs.drs(act, game()), drsHead::setText, i -> { Prefs.drs(act, game(), i); Native.drsSet(Prefs.DRS[i][0], Prefs.DRS[i][1]); }));
-        } else resolutionRows();   // every other game: the same place, its overlay steps or a note that it has none
+        } else resolutionSteps(rp);   // every other game: the same place, its overlay steps
 
         lsfgNow = Lsfg.rows(act, box, "", () -> { Lsfg.push(act, game()); refresh(); }, game());   // the running game's own setting from now on (Settings' stays the default of the others)
 
@@ -487,7 +810,23 @@ final class SidePanel extends FrameLayout {
             }
         }
         liveChoices(box);
-        addQuickMenuRows(quickMenuItems(true), true);
+        quickMenuRows(true);
+    }
+
+    /** The render size for a game without the host's dynamic resolution: a slider over its overlay steps (ResSteps), applied at the next start. A game with no steps gets one line, unless Picture has its Resolution */
+    private void resolutionSteps(Profile p) {
+        java.util.List<Integer> steps = ResSteps.of(act, game());
+        if (steps.isEmpty()) {
+            if (p == null || !p.hasResolution() && !p.renderCfg()) { head(Tx.s(R.string.common_resolution)); note(Tx.s(R.string.game_res_steps_none)); }
+            return;
+        }
+        java.util.Collections.reverse(steps);   // right: 100 %
+        String[] names = new String[steps.size()];
+        for (int i = 0; i < names.length; i++) names[i] = steps.get(i) == 100 ? Tx.s(R.string.game_res_steps_own) : steps.get(i) + " %";
+        String title = Tx.s(R.string.common_resolution);
+        TextView h = head(title);
+        box.addView(StepSlider.view(act, title, names, Math.max(0, steps.indexOf(ResSteps.pick(act, game()))), names[0], names[names.length - 1], h::setText, i -> ResSteps.pick(act, game(), steps.get(i))));
+        note(Tx.s(R.string.game_res_steps_note));
     }
 
     /** The Advanced table's live choice rows for this game (a `live` column, e.g. Ocarina of Time's Draw distance): a slider, Auto first then the choices in order, that sends each step to the
@@ -526,6 +865,7 @@ final class SidePanel extends FrameLayout {
         } catch (java.io.IOException e) { Native.note("[RED] game option " + env + ": the setting could not be sent to the game (" + e.getMessage() + "); it applies at the next start"); }
     }
 
+    /** The quick menu: the player's own switches from &lt;app files&gt;/quickmenu.json (QuickMenu), those that change the running game or those for the next start */
     private java.util.List<QuickMenu.Item> quickMenuItems(boolean liveMode) {
         java.io.File ext = act.getExternalFilesDir(null);
         if (ext == null) return java.util.Collections.emptyList();
@@ -542,16 +882,17 @@ final class SidePanel extends FrameLayout {
         return out;
     }
 
-    private void addQuickMenuRows(java.util.List<QuickMenu.Item> items, boolean liveMode) {
+    private void quickMenuRows(boolean liveMode) {
+        java.util.List<QuickMenu.Item> items = quickMenuItems(liveMode);
         if (items.isEmpty()) return;
-        head(liveMode ? "Quick menu" : "Quick menu (next start)");
+        head(Tx.s(liveMode ? R.string.game_quick_menu : R.string.game_quick_menu_next_start));
         String curEnv = Prefs.gameEnv(act, game()), id = game();
         for (QuickMenu.Item it : items) {
             Integer saved = quickIdx.get(id + ":" + it.env);
             int idx = saved != null ? Math.max(0, Math.min(saved, it.values.length - 1)) : QuickMenu.currentIndex(it, curEnv);
             if (it.isToggle()) {
                 android.widget.CheckBox cb = new android.widget.CheckBox(act);
-                cb.setText(it.name + (it.persist ? " (saved)" : ""));
+                cb.setText(it.persist ? Tx.s(R.string.game_quick_menu_saved, it.name) : it.name);
                 cb.setChecked(idx == 1);
                 cb.setOnCheckedChangeListener((b, on) -> applyQuickItem(it, on ? 1 : 0));
                 box.addView(cb);
@@ -568,29 +909,25 @@ final class SidePanel extends FrameLayout {
         if (it.persist) Prefs.gameEnv(act, game(), QuickMenu.mergeGameEnv(Prefs.gameEnv(act, game()), it.env, it.values[idx]));
     }
 
-    /** Display: Resolution (a render_cfg game: Resolution alone), Screen scaling for a game on the DLSS stand-in, the picture (Fit / Stretch, size, position) and the overlay's items */
+    /** Display: Resolution (a render_cfg game: Resolution alone), the picture (Fit / Stretch, size, position) and the overlay's items */
     private void display() {
-        resolutionRow();
-        if (!Prefs.simpleRes(act, game()) && Prefs.dlssGame(game())) {   // a game on the DLSS stand-in: Screen scaling (the window to the screen), under Resolution
-            GameUpscaler.screenRows(act, game(), box);
-            note(act instanceof GameActivity && ((GameActivity) act).live() ? Tx.s(R.string.game_applies_from_the_next_frame_2)
-                    : Tx.s(R.string.game_applies_at_the_next_start));
+        Profile console = Profile.of(game());
+        if (console != null && console.consoleChoice()) {
+            String[] labels = GameSettings.consoleLabels();
+            int selected = Prefs.consoleMode(act, game()) + 1;
+            Button mode = row(ID_CONSOLE_MODE, Tx.s(R.string.game_console_mode), labels[selected]);
+            mode.setOnClickListener(v -> padDialog(Ui.gameDialog(act).setTitle(Tx.s(R.string.game_console_mode))
+                    .setSingleChoiceItems(labels, selected, (d, w) -> {
+                        Prefs.consoleMode(act, game(), w - 1);
+                        if (w > 0 && act instanceof GameActivity) ((GameActivity) act).consoleMode(w - 1);   // now: the host tells the game as the console does when it is docked (hle_oe.c dm_set_opmode)
+                        d.dismiss();
+                        restyle(ID_CONSOLE_MODE);
+                    }).setNegativeButton(Tx.s(R.string.common_cancel), null).show()));
+            note(Tx.s(R.string.game_console_mode_note_live));
         }
+        resolutionRow();
 
         picture();
-
-        head("Console mode");   // handheld or docked, switched now: the host tells the game as the console does when it is docked (DM_CTL opmode, hle_oe.c dm_set_opmode)
-        RadioGroup modes = new RadioGroup(act);
-        String[] mlabel = {"Handheld", "Docked (TV)"};
-        String om = Prefs.opMode(act, game());
-        for (int i = 0; i < 2; i++) { RadioButton b = new RadioButton(act); b.setId(3000 + i); b.setText(mlabel[i]); if (om != null && om.equals(i == 0 ? "handheld" : "docked")) b.setChecked(true); modes.addView(b); }
-        modes.setOnCheckedChangeListener((g, id) -> {
-            int m = id - 3000;
-            Prefs.opMode(act, game(), m == 0 ? "handheld" : "docked");
-            try (java.io.FileWriter w = new java.io.FileWriter(new java.io.File(act.getExternalFilesDir(null), "ctl.txt"), true)) { w.write("opmode " + m + "\n"); } catch (java.io.IOException e) { note("Console mode not switched: " + e.getMessage()); }
-        });
-        box.addView(modes);
-        note("Some games change their resolution or controls when docked.");
 
         head(Tx.s(R.string.settings_overlay));
         Overlay.rows(act, box, null, game());   // the running game's own overlay from now on
@@ -600,7 +937,9 @@ final class SidePanel extends FrameLayout {
     private void controls() {
         playerOneRow();
 
-        head(Tx.s(R.string.common_on_screen_controls));
+        // A game with Touch input (game.tsv touch_mouse): the section is headed Touch input, whose radios come first (TouchControls.controlRows), since in Mouse mode the
+        // on-screen controls are hidden; their own rows keep their On-screen controls label
+        head(Tx.s(TouchControls.touchMouseGame(game()) ? R.string.game_touch_input : R.string.common_on_screen_controls));
         rows.controls(box);
         // Rumble: the game's vibration on the controller or the phone, this game's setting (Game settings › Rumble), applied at once (GameActivity.rumble)
         android.widget.CheckBox rum = new android.widget.CheckBox(act);
@@ -657,12 +996,12 @@ final class SidePanel extends FrameLayout {
         layerNow = note(((GameActivity) act).layerLine());
         note(Tx.s(R.string.game_shaders_the_game_lacks_are_3));
         Button lab = row(ID_LABEL, Tx.s(R.string.game_building_shaders_label), Overlay.labelChoices()[Prefs.layerLabel(act, game())]);   // Off / the count / the words: takes effect at the label's next update
-        lab.setOnClickListener(v -> padDialog(new AlertDialog.Builder(act).setTitle(Tx.s(R.string.game_building_shaders_label))
+        lab.setOnClickListener(v -> padDialog(Ui.gameDialog(act).setTitle(Tx.s(R.string.game_building_shaders_label))
                 .setSingleChoiceItems(Overlay.labelChoices(), Prefs.layerLabel(act, game()), (d, w) -> { Prefs.layerLabel(act, game(), w); d.dismiss(); restyle(ID_LABEL); })   // the running game's own label from now on
                 .setNegativeButton(Tx.s(R.string.common_cancel), null).show()));
     }
 
-    /** General: volume, the panel's own look, Pause, Stop and Back to the game */
+    /** More: volume, the panel's own look, cheats, shaders, Hide everything and Pause when the game comes back */
     private void general() {
         note(Tx.s(R.string.game_the_game_runs_on_behind));
         volumeRow();
@@ -681,35 +1020,17 @@ final class SidePanel extends FrameLayout {
         });
         box.addView(clean);
 
-        Button pause = new Button(act);   // the game suspended (clock, graphics, threads, audio) until a tap on the screen, or A / Start: GameActivity.pause
-        pause.setText(Tx.s(R.string.game_pause_the_game));
-        pause.setOnClickListener(v -> { close(); if (act instanceof GameActivity) ((GameActivity) act).pause(); });
-        LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        pl.topMargin = Math.round(24 * getResources().getDisplayMetrics().density);
-        box.addView(pause, pl);
+        // Pause and Stop are the menu's (buildMenu); Pause's own setting stays here
         android.widget.CheckBox ret = new android.widget.CheckBox(act);
         ret.setText(Tx.s(R.string.game_pause_when_the_game_comes));
         ret.setChecked(Prefs.pauseOnReturn(act, game()));
         ret.setOnCheckedChangeListener((b, on) -> Prefs.pauseOnReturn(act, game(), on));
         box.addView(ret);
-        if (act instanceof GameActivity) {   // a virtual amiibo (upstream a99cc5cf): scan one while the game looks for a tag, remove the one it holds
-            GameActivity ga = (GameActivity) act;
-            int amiibo = Native.amiiboState();
-            if (amiibo > 0) { Button scan = new Button(act); scan.setText(Tx.s(R.string.game_amiibo_scan)); scan.setOnClickListener(v -> { close(); ga.pickAmiibo(); }); box.addView(scan); }
-            if (amiibo > 1) { Button rm = new Button(act); rm.setText(Tx.s(R.string.game_amiibo_remove)); rm.setOnClickListener(v -> { close(); Native.amiiboRemove(); }); box.addView(rm); }
-        }
-        Button stop = new Button(act);
-        stop.setText(Tx.s(R.string.game_stop_the_game));
-        stop.setOnClickListener(v -> padDialog(new AlertDialog.Builder(act).setTitle(Tx.s(R.string.game_stop_the_game_2)).setMessage(Tx.s(R.string.game_the_game_ends_unsaved_progress))
-                .setPositiveButton(Tx.s(R.string.common_stop), (d, w) -> { Native.note("stopped by the user"); ExitWatch.stopped(); if (act instanceof GameActivity) ((GameActivity) act).backToFrontend(); android.os.Process.killProcess(android.os.Process.myPid()); })
-                .setNegativeButton(Tx.s(R.string.game_keep_running), null).show()));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = Math.round(24 * getResources().getDisplayMetrics().density);
-        box.addView(stop, lp);
-        Button done = new Button(act);
-        done.setText(Tx.s(R.string.game_back_to_the_game));
-        done.setOnClickListener(v -> close());
-        box.addView(done, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        // about: for a report, not for playing (the menu's header had both)
+        GpuDriver.Info drv = GpuDriver.selected(act, game());   // what the launcher passed at the start (a DM_VK_DRIVER line in env.txt would win: the log's [vk] driver line says)
+        TextView about = note(Tx.s(R.string.game_menu_gpu_driver, drv == null ? Tx.s(R.string.game_menu_system_driver) : drv.label()) + "\n" + Tx.s(R.string.game_menu_title_id, game()));
+        about.setPadding(0, Math.round(18 * getResources().getDisplayMetrics().density), 0, 0);
     }
 
     /**
@@ -722,35 +1043,36 @@ final class SidePanel extends FrameLayout {
      */
     private void resolutionRow() {
         Profile p = Profile.of(game());
+        if (p != null && p.windowTable() && !p.wtQuality()) return;   // a window_table game without quality rows: start-only rows in Game settings only
         if (p != null && p.renderCfg()) { renderResolution(p); return; }
         if (p == null || !p.hasResolution()) return;
-        head(Tx.s(R.string.render_res_title));
+        head(Tx.s(p.modes() != null && !p.consoleChoice() ? R.string.game_console_mode : R.string.render_res_title));
         boolean now = p.resolutionLive() && act instanceof GameActivity;
         java.util.List<ResPresets.Preset> ps = ResPresets.presets(p);
         if (!ps.isEmpty()) {
             String rc = Prefs.resolutionChoice(act, game());
             boolean simple = Prefs.simpleRes(act, game());   // the tester rows are off (Settings › Help): the profile's choices alone
-            Button pr = row(ID_RES_PRESET, Tx.s(R.string.render_res_title), ResPresets.ADVANCED.equals(rc) && simple ? "Custom setup" : ResPresets.label(ps, rc));
+            Button pr = row(ID_RES_PRESET, Tx.s(R.string.render_res_title), ResPresets.ADVANCED.equals(rc) && simple ? Tx.s(R.string.render_res_custom_setup) : ResPresets.label(ps, rc));
             pr.setOnClickListener(v -> {
                 String recPreset = Prefs.rec(act, game(), Recommend.RES_PRESET);
                 String[] labels = new String[simple ? ps.size() : ps.size() + 1];   // the same choices and words as Game settings › Resolution
                 for (int k = 0; k < ps.size(); k++) labels[k] = ResPresets.itemText(ps.get(k), k == 0, ps.get(k).id.equals(recPreset));
                 if (!simple) labels[ps.size()] = Tx.s(R.string.game_advanced_for_testers_nwindow_and);
                 ResPresets.Preset cur0 = ResPresets.of(ps, Prefs.resolutionChoice(act, game()));
-                new AlertDialog.Builder(act).setTitle(Tx.s(R.string.common_resolution)).setSingleChoiceItems(labels, cur0 != null ? ps.indexOf(cur0) : simple ? -1 : ps.size(), (d, w) -> {
+                padDialog(Ui.gameDialog(act).setTitle(Tx.s(R.string.common_resolution)).setSingleChoiceItems(labels, cur0 != null ? ps.indexOf(cur0) : simple ? -1 : ps.size(), (d, w) -> {
                     Prefs.resPreset(act, game(), w < ps.size() ? ps.get(w).id : ResPresets.ADVANCED);   // the game's own setting: the next start takes it too
                     if (now) {
                         int[] m = p.resolutionLive(Prefs.startWindow(act, game()));
-                        if (m != null && !Native.graphicsSet(m)) Native.note("Resolution: this host cannot change the window live; it applies at the next start");
+                        if (m != null && !((GameActivity) act).applyResolution(m)) Native.note(Tx.s(R.string.render_res_window_not_live));
                     }
                     d.dismiss();
                     restyle(ID_RES_PRESET);
-                }).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
+                }).setNegativeButton(Tx.s(R.string.common_cancel), null).show());
             });
-            note(ResPresets.NOTE + " " + Tx.s(R.string.game_kept_for_game_resolution));
+            note(ResPresets.note() + " " + Tx.s(R.string.game_kept_for_game_resolution));
             if (!ResPresets.ADVANCED.equals(rc) || simple) return;
         }
-        String winTitle = ps.isEmpty() ? Tx.s(R.string.home_game_resolution) : Tx.s(R.string.game_advanced_u00b7_window);
+        String winTitle = ps.isEmpty() ? Tx.s(R.string.common_resolution) : Tx.s(R.string.game_advanced_u00b7_window);
         String cur = Prefs.gameWindow(act, game());
         String[] modes = p.modes();
         if (modes != null) {   // a game with one docked and one handheld row (Profile.modes): those two radio buttons only, drawn as the Frame rate cap's
@@ -762,29 +1084,30 @@ final class SidePanel extends FrameLayout {
                 if (!ps.isEmpty()) Prefs.resPreset(act, game(), ResPresets.ADVANCED);   // a window chosen under Advanced keeps Advanced
                 if (now) {
                     int[] m = p.resolutionLive(Prefs.gameWindow(act, game()));
-                    if (m != null && !Native.graphicsSet(m)) Native.note("Game resolution: this host cannot change it live; it applies at the next start");
+                    if (m != null && !((GameActivity) act).applyResolution(m)) Native.note(Tx.s(R.string.game_res_not_live));
                 }
                 restyle(id);
             });
             box.addView(g);
             return;
         }
-        Button r = row(ID_RES, winTitle, (Prefs.ownWindow(act, game()) ? "" : "Default · ") + Prefs.windowName(cur, false));
+        Button r = row(ID_RES, winTitle, (Prefs.ownWindow(act, game()) ? GameSettings.windowChoiceLabel(p, cur) : Tx.s(R.string.game_game_default_dot, GameSettings.windowChoiceLabel(p, cur))));
         r.setOnClickListener(v -> {
-            String[] labels = new String[Prefs.WINDOWS.length + 1];
-            labels[0] = Tx.s(R.string.game_default_value, Prefs.windowName(Prefs.defaultWindow(act, game()), false));
-            { Profile lp = Profile.of(game()); for (int li = 0; li < Prefs.WINDOWS.length; li++) labels[li + 1] = lp != null ? lp.windowLabel(Prefs.WINDOWS[li], Prefs.WINDOW_NAMES[li]) : Prefs.WINDOW_NAMES[li]; }   // a choice the game draws at another size says so (Profile.windowLabel)
-            int checked = Prefs.ownWindow(act, game()) ? 1 + Math.max(0, java.util.Arrays.asList(Prefs.WINDOWS).indexOf(cur)) : 0;
-            new AlertDialog.Builder(act).setTitle(winTitle).setSingleChoiceItems(labels, checked, (d, w) -> {
-                Prefs.gameWindow(act, game(), w == 0 ? null : Prefs.WINDOWS[w - 1]);   // the game's own setting: the next start takes it too
+            String[] ws = Prefs.windows(game());   // a game named by its 3D scene lists its own (Profile.sceneWindows), a res_levels game its res_choice rows, else every size
+            String[] labels = new String[ws.length + 1];
+            labels[0] = Tx.s(R.string.game_default_value, GameSettings.windowChoiceLabel(p, Prefs.defaultWindow(act, game())));
+            for (int i = 0; i < ws.length; i++) labels[i + 1] = GameSettings.windowChoiceLabel(p, ws[i]);
+            int checked = Prefs.ownWindow(act, game()) ? 1 + Math.max(0, java.util.Arrays.asList(ws).indexOf(Prefs.windowValue(game(), cur))) : 0;
+            padDialog(Ui.gameDialog(act).setTitle(winTitle).setSingleChoiceItems(labels, checked, (d, w) -> {
+                Prefs.gameWindow(act, game(), w == 0 ? null : ws[w - 1]);   // the game's own setting: the next start takes it too
                 if (!ps.isEmpty()) Prefs.resPreset(act, game(), ResPresets.ADVANCED);   // a window chosen under Advanced keeps Advanced
                 if (now) {
                     int[] m = p.resolutionLive(Prefs.gameWindow(act, game()));
-                    if (m != null && !Native.graphicsSet(m)) Native.note("Game resolution: this host cannot change it live; it applies at the next start");
+                    if (m != null && !((GameActivity) act).applyResolution(m)) Native.note(Tx.s(R.string.game_res_not_live));
                 }
                 d.dismiss();
                 restyle(ID_RES);
-            }).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
+            }).setNegativeButton(Tx.s(R.string.common_cancel), null).show());
         });
         note(now ? Tx.s(R.string.game_applies_now_resizes_picture)
                 + (p.resolution.contains("/console") ? Tx.s(R.string.game_the_larger_sizes_run_the) : "")
@@ -801,9 +1124,10 @@ final class SidePanel extends FrameLayout {
     private java.util.function.BiConsumer<Profile.Render, Integer> renderPick(Profile p, Profile.Render cur) {
         boolean now = act instanceof GameActivity;
         return (r, focus) -> {
-            Prefs.render(act, game(), r);
+            Prefs.render(act, game(), p.wtQuality() ? p.wtNormal(r.out, r.pct, r.quality) : r);
+            if (p.wtQuality()) { restyle(focus); return; }   // start-only (the host's window table): stored for the next start, the restart line says so
             int[] live = p.renderLive(cur, r);
-            if (now && live != null && !Native.renderSet(live[0], live[1], live[2])) Native.note("Resolution: this host cannot change it live; it applies at the next start");
+            if (now && live != null && !Native.renderSet(live[0], live[1], live[2])) Native.note(Tx.s(R.string.render_res_not_live));
             restyle(focus);
         };
     }
@@ -812,13 +1136,14 @@ final class SidePanel extends FrameLayout {
         if (start != null && p.renderRestartNote(cur, start, null, Prefs.lowRam(act))) note(l.restartNote);
     }
     private void renderResolution(Profile p) {
+        if (p.wtQuality()) { android.graphics.Rect b = act.getWindowManager().getMaximumWindowMetrics().getBounds(); p.wtDisplay(b.width(), b.height()); }
         Profile.Render cur = Prefs.render(act, p, game());
         RenderLabels l = new RenderLabels(act);
-        String[] outs = p.renderOutputs();
+        String[] outs = p.wtQuality() ? p.wtOutputs(cur.quality) : p.renderOutputs();
         java.util.function.BiConsumer<Profile.Render, Integer> pick = renderPick(p, cur);
         head(l.resTitle);
         RadioGroup ro = new RadioGroup(act);
-        for (int i = 0; i < outs.length; i++) { RadioButton b = new RadioButton(act); b.setId(ID_RES + 1 + i); b.setText(l.out(p, outs[i])); ro.addView(b); }
+        for (int i = 0; i < outs.length; i++) { RadioButton b = new RadioButton(act); b.setId(ID_RES + 1 + i); b.setText(p.wtQuality() ? p.wtOutLabel(outs[i], cur, l.height, l.original, l.heavy) : l.out(p, outs[i])); ro.addView(b); }
         ro.check(ID_RES + 1 + Math.max(0, java.util.Arrays.asList(outs).indexOf(cur.out)));
         ro.setOnCheckedChangeListener((gr, id) -> pick.accept(new Profile.Render(outs[id - ID_RES - 1], cur.pct, cur.quality), id));
         box.addView(ro);
@@ -830,9 +1155,26 @@ final class SidePanel extends FrameLayout {
         java.util.function.BiConsumer<Profile.Render, Integer> pick = renderPick(p, cur);
         head(l.upscaleTitle);
         RadioGroup ru = new RadioGroup(act);
-        for (int i = 0; i < Profile.RENDER_PCTS.length; i++) { RadioButton b = new RadioButton(act); b.setId(ID_RES + 20 + i); b.setText(l.pct(Profile.RENDER_PCTS[i])); ru.addView(b); }
-        ru.check(ID_RES + 20 + Math.max(0, GameSettings.indexOfPct(cur.pct)));
+        // quality rows: only the qualities valid for the Resolution, a single one shown fixed (Original, one valid ratio, handheld); others: every choice
+        int[] wq = !p.wtQuality() ? null : cur.quality ? (cur.out.equals("original") ? new int[] {cur.pct} : p.wtPcts(Integer.parseInt(cur.out.substring(cur.out.indexOf('x') + 1)), true)) : p.wtPcts(0, false);
+        if (wq != null) {   // quality rows: the slots (Profile.wtSlots, the launcher's list), checked by slot position (an older stored value reads as its slot)
+            int[] slots = p.wtSlots();
+            for (int i = 0; i < slots.length; i++) {
+                int k = slots[i]; boolean in = false; for (int v : wq) in |= v == k;
+                if (!in) continue;
+                RadioButton b = new RadioButton(act); b.setId(ID_RES + 20 + i); b.setText(p.wtPctLabel(k, cur, l.upscale, l.heavy)); b.setEnabled(wq.length > 1); ru.addView(b);
+            }
+            ru.check(ID_RES + 20 + Math.max(0, Profile.wtSlotIndex(!cur.quality && wq.length > 0 ? wq[0] : cur.pct)));   // handheld: its own, fixed
+            ru.setOnCheckedChangeListener((gr, id) -> pick.accept(new Profile.Render(cur.out, slots[id - ID_RES - 20], cur.quality), id));
+        } else {
+        for (int i = 0; i < Profile.RENDER_PCTS.length; i++) {
+            int k = Profile.RENDER_PCTS[i]; boolean in = wq == null; if (wq != null) for (int v : wq) in |= v == k;
+            if (!in) continue;
+            RadioButton b = new RadioButton(act); b.setId(ID_RES + 20 + i); b.setText(wq == null ? l.pct(k) : p.wtPctLabel(k, cur, l.upscale, l.heavy)); b.setEnabled(wq == null || wq.length > 1); ru.addView(b);
+        }
+        ru.check(ID_RES + 20 + Math.max(0, GameSettings.indexOfPct(wq != null && !cur.quality && wq.length > 0 ? wq[0] : cur.pct)));   // handheld: its own, fixed
         ru.setOnCheckedChangeListener((gr, id) -> pick.accept(new Profile.Render(cur.out, Profile.RENDER_PCTS[id - ID_RES - 20], cur.quality), id));
+        }
         box.addView(ru);
         head(l.gfxTitle);
         RadioGroup rg = new RadioGroup(act);
@@ -850,8 +1192,7 @@ final class SidePanel extends FrameLayout {
         boolean live = ga != null && ga.live();
         boolean st = live ? ga.runStretch() : Prefs.stretch(act, game());   // what the game shows now (an env.txt line may have set it), else what the next start uses
         int sz = live ? ga.runPictureSize() : Prefs.pictureSize(act, game());
-        RadioGroup fit = new RadioGroup(act);
-        fit.setOrientation(RadioGroup.HORIZONTAL);
+        RadioGroup fit = new Ui.RadioRow(act);
         String[] names = {Tx.s(R.string.game_fit), Tx.s(R.string.game_stretch)};
         for (int i = 0; i < names.length; i++) { RadioButton b = new RadioButton(act); b.setId(ID_FIT + i); b.setText(names[i]); fit.addView(b); }
         fit.check(ID_FIT + (st ? 1 : 0));
@@ -893,8 +1234,7 @@ final class SidePanel extends FrameLayout {
         int[] ids = {ID_SIZE, ID_TEXT}, cur = {Prefs.panelSize(act), Prefs.panelText(act)};
         for (int k = 0; k < 2; k++) {
             TextView l = new TextView(act); l.setText(what[k]); box.addView(l);
-            RadioGroup g = new RadioGroup(act);
-            g.setOrientation(RadioGroup.HORIZONTAL);
+            RadioGroup g = new Ui.RadioRow(act);
             for (int i = 0; i < Tx.arr(R.array.arr_panel_look).length; i++) { RadioButton b = new RadioButton(act); b.setId(ids[k] + i); b.setText(Tx.arr(R.array.arr_panel_look)[i]); g.addView(b); }
             g.check(ids[k] + cur[k]);
             int base = ids[k];
@@ -939,7 +1279,7 @@ final class SidePanel extends FrameLayout {
         Button map = row(ID_MAP, Tx.s(R.string.common_button_mapping), sum);
         map.setContentDescription(Tx.s(R.string.game_button_mapping_applies, sum));
         map.setOnClickListener(v -> PadMapUi.forGame(act, ga.game(), () -> restyle(ID_MAP)));
-        addQuickMenuRows(quickMenuItems(false), false);
+        quickMenuRows(false);
     }
 
     /**
@@ -950,9 +1290,7 @@ final class SidePanel extends FrameLayout {
         Button map = new Button(act);
         map.setId(id);
         map.setAllCaps(false);
-        TypedValue bg = new TypedValue();
-        act.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, bg, true);
-        map.setBackgroundResource(bg.resourceId);   // a list row with the focus and press highlight, not a raised default Button
+        map.setBackground(new PadFocus.ChoiceRipple(act));   // a list row with the focus and press highlight, not a raised default Button
         map.setStateListAnimator(null);
         map.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         map.setTextColor(new TextView(act).getTextColors());   // the colour of the panel's other rows
@@ -961,8 +1299,8 @@ final class SidePanel extends FrameLayout {
         map.setEllipsize(android.text.TextUtils.TruncateAt.END);
         map.setMinWidth(0);
         map.setMinimumWidth(0);
-        int pv = Math.round(4 * getResources().getDisplayMetrics().density);
-        map.setPadding(0, pv, 0, pv);
+        int pv = Math.round(4 * getResources().getDisplayMetrics().density), ph = Math.round(12 * getResources().getDisplayMetrics().density);
+        map.setPadding(ph, pv, ph, pv);   // the text clear of the focus frame's edge
         android.text.SpannableStringBuilder t = new android.text.SpannableStringBuilder(label + "  ");
         int from = t.length();
         t.append(value).append("  ›");
@@ -990,7 +1328,7 @@ final class SidePanel extends FrameLayout {
             names[0] = Tx.s(R.string.game_automatic);
             int checked = 0;
             for (int i = 0; i < pads.size(); i++) { names[i + 1] = pads.get(i).name; if (!chosen.isEmpty() && chosen.equals(pads.get(i).key)) checked = i + 1; }
-            padDialog(new AlertDialog.Builder(act).setTitle(Tx.s(R.string.game_player_1)).setSingleChoiceItems(names, checked, (d, w) -> {
+            padDialog(Ui.gameDialog(act).setTitle(Tx.s(R.string.game_player_1)).setSingleChoiceItems(names, checked, (d, w) -> {
                 ga.choosePlayerOne(w == 0 ? "" : pads.get(w - 1).key);
                 d.dismiss();
                 restyle(ID_ONE);
@@ -1002,7 +1340,7 @@ final class SidePanel extends FrameLayout {
     private void refresh() {
         if (!open) return;
         if (layerNow != null) layerNow.setText(((GameActivity) act).layerLine());   // General's Shaders line
-        if (tab != TAB_PERF) {   // only Performance and the Shaders line are live (showTab calls it again)
+        if (tab != TAB_PERF) {   // only Performance and the Shaders line are live (showPage calls it again)
             removeCallbacks(tick);
             if (layerNow != null) postDelayed(tick, 1000);
             return;
@@ -1012,7 +1350,7 @@ final class SidePanel extends FrameLayout {
         if (Prefs.limited(game())) {   // the frame limiter's caps are always available
             // The overlay shows the frame rate, the cap is checked above; one line only when the limit holds another rate: a game whose frame step moves in whole
             // vsyncs (hle_fpslock.c dm_fps_limit_step) runs 45 and 40 at 30, at full speed
-            int chosen = Prefs.paceCap(act, game()), held = f.length > 3 ? Integer.parseInt(f[3]) : 0;
+            int chosen = Prefs.effectivePaceCap(act, game()), held = f.length > 3 ? Integer.parseInt(f[3]) : 0;
             boolean other = now > 0 && chosen > 0 && held > 0 && 60 % chosen != 0 && held < chosen;
             fpsNow.setVisibility(other ? VISIBLE : GONE);
             if (other) fpsNow.setText(Tx.s(R.string.game_whole_frames, chosen, held));

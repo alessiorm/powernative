@@ -377,7 +377,7 @@ static int styles_set(void) {
     }
     return v;
 }
-static uint32_t g_styles_supported = 0xffffffffu;   // SetSupportedNpadStyleSet; every style until the game sets them
+static _Atomic uint32_t g_styles_supported = 0xffffffffu;   // SetSupportedNpadStyleSet; every style until the game sets them
 // The style a whole controller on No1..No8 is shown in. The hid service connects a controller only in a style the game supports, and games test the style before anything else.
 // A host controller is a whole pad (both sticks, every button), shown as FullKey; when the game takes no FullKey, it is the supported style closest to a whole pad: a JoyDual
 // pair (Nintendo Switch Sports Resort supports Handheld | JoyDual in its lobby, and with FullKey on No1 its player check found no player 1 and opened the controller applet
@@ -388,7 +388,22 @@ static uint32_t pad_style(void) {
     return s & STYLE_FULLKEY ? STYLE_FULLKEY : s & STYLE_JOYDUAL ? STYLE_JOYDUAL : s & STYLE_JOYRIGHT ? STYLE_JOYRIGHT : s & STYLE_JOYLEFT ? STYLE_JOYLEFT : STYLE_FULLKEY;
 }
 static int single_joy(uint32_t style) { return style == STYLE_JOYLEFT || style == STYLE_JOYRIGHT; }
-static uint32_t style_for_player(uint32_t id, int p) { return p < 0 || !styles_set() ? 0 : id == NPAD_HANDHELD ? STYLE_HANDHELD : pad_style(); }
+// A player's own style (dm_pad_style; 0: none), shown in place of pad_style's while the game supports it. Player 1 in a one-player game, whose npad the merged players'
+// controllers also feed, takes the first merged player's own style while it has none: a pad with its own style is the one played on (a handheld's built-in controls on
+// player 1, a Joy-Con pair on player 2). Not the last one used, as rumble picks (vib_pick): the style would flip whenever the other controller is touched
+static _Atomic uint32_t g_player_style[DM_PLAYERS];
+static uint32_t chosen_style_from(int p, int *from) {   // from: the player whose controller has the style (p itself when none has)
+    uint32_t own = atomic_load(&g_player_style[p]), merged = p ? 0 : merged_players();
+    *from = p;
+    for (int q = 1; !own && q < DM_PLAYERS; q++) if (merged >> q & 1 && (own = atomic_load(&g_player_style[q]))) *from = q;
+    return own;
+}
+static uint32_t chosen_style(int p) { int from; return chosen_style_from(p, &from); }
+static uint32_t player_style(int p) {
+    uint32_t chosen = chosen_style(p);
+    return chosen & g_styles_supported ? chosen : pad_style();
+}
+static uint32_t style_for_player(uint32_t id, int p) { return p < 0 || !styles_set() ? 0 : id == NPAD_HANDHELD ? STYLE_HANDHELD : player_style(p); }
 static uint32_t style_of(uint32_t id) { return style_for_player(id, player_of(id)); }
 static int32_t ax(uint64_t v, int i) { return (int16_t)(v >> (16 * i)); }
 static int32_t pick(int32_t a, int32_t b) { return (a < 0 ? -a : a) >= (b < 0 ? -b : b) ? a : b; }   // whichever of two sources is deflected more
@@ -400,17 +415,50 @@ static int32_t pick(int32_t a, int32_t b) { return (a < 0 ? -a : a) >= (b < 0 ? 
 static void *_Atomic g_style_ev[DM_PLAYERS + 1];
 static int style_ev_slot(uint32_t id) { return id < DM_PLAYERS ? (int)id : id == NPAD_HANDHELD ? DM_PLAYERS : -1; }
 static void style_changed(uint32_t id) { int k = style_ev_slot(id); void *ev = k >= 0 ? atomic_load(&g_style_ev[k]) : NULL; if (ev) hle_signal_bound_system_event(ev); }
+// An npad's controller is shown in another style: its style event tells the game, and rumble sent to the old style's motors stops
+static const char *style_name(uint32_t style) {
+    return style == STYLE_FULLKEY ? "full-key controller" : style == STYLE_JOYDUAL ? "Joy-Con pair" : style == STYLE_JOYRIGHT ? "right Joy-Con" : style == STYLE_JOYLEFT ? "left Joy-Con" : "handheld";
+}
+static void style_log(uint32_t id) {   // for a player with its own style (dm_pad_style)
+    int p = player_of(id);
+    uint32_t shown = style_of(id), chosen = p >= 0 ? chosen_style(p) : 0;
+    const char *why = id == NPAD_HANDHELD ? ", not its own style: handheld mode" : ", not its own style: the game does not support it";
+    if (shown && chosen) LOG("hid: player %d is shown as a %s%s", p + 1, style_name(shown), shown == chosen ? "" : why);
+}
+static void npad_restyled(uint32_t id) {
+    int p = player_of(id);
+    uint32_t merged = p ? 0 : merged_players();
+    if (p >= 0) dm_haptics_clear(p);
+    for (int q = 1; q < DM_PLAYERS; q++) if (merged >> q & 1) dm_haptics_clear(q);   // player 1's rumble reaches a merged player's motors (vib_pick)
+    if (style_of(id)) style_changed(id);
+    style_log(id);
+}
+static void styles_note(uint32_t was_of[DM_PLAYERS]) { for (uint32_t id = 0; id < DM_PLAYERS; id++) was_of[id] = style_of(id); }
+static void styles_restyle(const uint32_t was_of[DM_PLAYERS]) { for (uint32_t id = 0; id < DM_PLAYERS; id++) if (style_of(id) != was_of[id]) npad_restyled(id); }
+void dm_pad_style(int p, dm_pad_style_kind kind) {
+    static const uint32_t bits[] = {[DM_PAD_STYLE_AUTO] = 0, [DM_PAD_STYLE_PRO] = STYLE_FULLKEY, [DM_PAD_STYLE_DUAL] = STYLE_JOYDUAL,
+                                    [DM_PAD_STYLE_LEFT] = STYLE_JOYLEFT, [DM_PAD_STYLE_RIGHT] = STYLE_JOYRIGHT};
+    if (p < 0 || p >= DM_PLAYERS || kind < 0 || kind >= sizeof bits / sizeof bits[0]) return;
+    uint32_t style = bits[kind];
+    uint32_t was_of[DM_PLAYERS];
+    styles_note(was_of);
+    if (atomic_exchange(&g_player_style[p], style) == style) return;
+    styles_restyle(was_of);
+}
 // The operation mode changed while the game runs (hle_oe.c oe_state_set: the in-game panel's Console mode): player 1 is on the Handheld npad in handheld mode and on
 // No1 docked (connected_id), so the styles of No1 and Handheld change (players 2 to 8 keep their npads); a game that waits for the style event (Link's Awakening) would
 // otherwise keep reading the npad that went away. When it changed is kept for the controller applet a game opens because of it (ctrl_support)
 static _Atomic uint64_t g_mode_change_ns; static _Atomic int g_mode_changed;
 #define MODE_APPLET_NS 5000000000ull
-void dm_hid_opmode_changed(void) { atomic_store(&g_mode_change_ns, now_ns()); atomic_store(&g_mode_changed, 1); style_changed(NPAD_NO1); style_changed(NPAD_HANDHELD); }
+void dm_hid_opmode_changed(void) {
+    atomic_store(&g_mode_change_ns, now_ns()); atomic_store(&g_mode_changed, 1); style_changed(NPAD_NO1); style_changed(NPAD_HANDHELD);
+    if (styles_set()) style_log(connected_id());
+}
 // The controllers appear (styles_set above): the style events bound before fire, as on a connect. why: what lifted it, for the log (red: a game that never set them)
 static void styles_now(int red, const char *why) {
     if (styles_set() || atomic_exchange(&g_styles_set, 1) == 1) return;   // once, whichever thread comes first
     LOG("%shid: controllers reported from now on (%s)", red ? "[RED] " : "", why);
-    for (uint32_t id = 0; id < DM_PLAYERS; id++) if (style_of(id)) style_changed(id);
+    for (uint32_t id = 0; id < DM_PLAYERS; id++) if (style_of(id)) { style_changed(id); style_log(id); }
     if (style_of(NPAD_HANDHELD)) style_changed(NPAD_HANDHELD);
 }
 static void note_merged(void) {   // logs the players whose npad the game does not support, when that changes
@@ -426,11 +474,12 @@ static void players_refresh(void) { dm_pad_players(atomic_load(&g_front_players)
 void dm_pad_players(uint32_t mask) {
     atomic_store(&g_front_players, mask);
     mask = (mask | 1u | atomic_load(&g_ctl_players)) & ((1u << DM_PLAYERS) - 1);
-    uint32_t old = atomic_exchange(&g_players, mask);
+    uint32_t was_first = style_of(0), old = atomic_exchange(&g_players, mask);
     for (int p = 1; p < DM_PLAYERS; p++) if ((old ^ mask) >> p & 1) {
         if (!(mask >> p & 1)) dm_pad_set_player(p, 0, 0, 0, 0, 0);   // a controller that went away leaves nothing pressed
-        if (atomic_load(&g_ids_supported) & id_bit((uint32_t)p)) style_changed((uint32_t)p);
+        if (atomic_load(&g_ids_supported) & id_bit((uint32_t)p)) { style_changed((uint32_t)p); style_log((uint32_t)p); }
     }
+    if (style_of(0) != was_first) npad_restyled(0);   // a merged player with its own style came or went (chosen_style)
     note_merged();
 }
 // The players the game reads (bit p: player p + 1's npad is supported; all of them in a one-player game, where further controllers feed player 1), for the front end's
@@ -562,6 +611,7 @@ static void stick_circle(int32_t a[4]) {
 // Joy-Con, and the other way round), and the more deflected stick is that side's stick; the other half reads nothing
 enum { JOY_HOLD_HORIZONTAL = 1 };
 static _Atomic uint32_t g_hold_type;
+static int joy_sideways(void) { return atomic_load_explicit(&g_hold_type, memory_order_relaxed) == JOY_HOLD_HORIZONTAL; }
 
 static uint64_t single_joy_fold(uint32_t style, uint64_t b, int32_t a[4]) {
     static const uint32_t pairs[][2] = {   // {left half, right half}
@@ -569,7 +619,7 @@ static uint64_t single_joy_fold(uint32_t style, uint64_t b, int32_t a[4]) {
         {DM_BTN_LS, DM_BTN_RS}, {DM_BTN_L, DM_BTN_R}, {DM_BTN_ZL, DM_BTN_ZR}, {DM_BTN_MINUS, DM_BTN_PLUS},
     };
     int side = style == STYLE_JOYRIGHT;
-    int horizontal = atomic_load_explicit(&g_hold_type, memory_order_relaxed) == JOY_HOLD_HORIZONTAL;
+    int horizontal = joy_sideways();
     uint64_t f = 0;
     if (horizontal) {
         // Invert the guest's sideways rotation and use the rail buttons for shoulders.
@@ -686,23 +736,23 @@ HLE_FORCE("_ZN2nn3hid14InitializeNpadEv", "connect to the hid service; the host 
 // game ({No1..No4, Handheld}) gets players 1..4, and a fifth controller is not used
 HLE_FORCE("_ZN2nn3hid22SetSupportedNpadIdTypeEPKjm", "supported controller ids; the host records them and reports further players only on supported ids", void, h_hid_SetIds, const uint32_t *ids, uint64_t n) {
     uint32_t m = 0; for (uint64_t i = 0; ids && i < n; i++) m |= id_bit(ids[i]);
-    uint32_t was = 0; for (int p = 1; p < DM_PLAYERS; p++) was |= (uint32_t)reported(p) << p;
+    uint32_t was = 0, was_first = style_of(0); for (int p = 1; p < DM_PLAYERS; p++) was |= (uint32_t)reported(p) << p;
     if (atomic_exchange(&g_ids_supported, m) == m) return;
     for (int p = 0; p < DM_PLAYERS; p++) dm_haptics_clear(p);
     LOG("hid supported controller ids %#x (bit n: No n+1, bit 8 Handheld, bit 9 Other)", m);
-    for (int p = 1; p < DM_PLAYERS; p++) if ((uint32_t)reported(p) != (was >> p & 1)) style_changed((uint32_t)p);
+    for (int p = 1; p < DM_PLAYERS; p++) if ((uint32_t)reported(p) != (was >> p & 1)) { style_changed((uint32_t)p); style_log((uint32_t)p); }
+    if (style_of(0) != was_first) npad_restyled(0);   // player 1 merges other players now, or no longer (chosen_style)
     note_merged();
     usable_changed();   // controllers on players the game no longer reads move to free ones it reads
 }
 HLE_FORCE("_ZN2nn3hid24SetSupportedNpadStyleSetENS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE", "supported controller styles; the host records them and picks the reported style from them", void, h_hid_SetStyles, uint32_t styles) {
-    uint32_t was = pad_style();
-    if (styles != g_styles_supported) LOG("hid supported controller styles %#x", styles); g_styles_supported = styles;
+    uint32_t was = pad_style(), was_of[DM_PLAYERS];
+    styles_note(was_of);
+    if (styles != atomic_exchange(&g_styles_supported, styles)) LOG("hid supported controller styles %#x", styles);
     uint32_t shown = pad_style();
-    if (shown != was && styles_set()) {   // the controllers on No1..No8 change their style: the style events tell the game, and rumble sent to the old style's motors stops
-        LOG("hid: whole controllers are shown as %s (style %#x)", shown == STYLE_FULLKEY ? "full-key controllers" : shown == STYLE_JOYDUAL ? "Joy-Con pairs" : shown == STYLE_JOYRIGHT ? "right Joy-Cons" : "left Joy-Cons", shown);
-        for (int p = 0; p < DM_PLAYERS; p++) dm_haptics_clear(p);
-        for (uint32_t id = 0; id < DM_PLAYERS; id++) if (style_of(id)) style_changed(id);
-    }
+    if (shown != was && styles_set())
+        LOG("hid: whole controllers are shown as %ss (style %#x)", style_name(shown), shown);
+    styles_restyle(was_of);
     if (styles) styles_now(0, "the game set its supported styles");
 }
 HLE_FORCE("_ZN2nn3hid15GetNpadStyleSetERKj", "controller style query; follows DM_OPMODE", uint32_t, h_hid_GetStyle, const uint32_t *id) { return style_of(*id); }
@@ -725,13 +775,22 @@ HLE_FORCE("_ZN2nn3hid14DisconnectNpadERKj", "disconnect a controller: the front 
     if (p >= 0 && fn) { fn(DM_PAD_DISCONNECT, p, 0); style_changed(id ? *id : 0); }
 }
 HLE_FORCE("_ZN2nn3hid18SetNpadJoyHoldTypeENS0_15NpadJoyHoldTypeE", "Joy-Con hold orientation used by the single Joy-Con fallback", void, h_hid_HoldType, int t) { atomic_store_explicit(&g_hold_type, (uint32_t)t, memory_order_relaxed); }
-HLE_FORCE("_ZN2nn3hid20GetNpadJoyAssignmentERKj", "Joy-Con assignment: dual", int, h_hid_GetJoyAssign, const uint32_t *id) { (void)id; return 0; }
+enum { JOY_ASSIGN_DUAL, JOY_ASSIGN_SINGLE };
+HLE_FORCE("_ZN2nn3hid20GetNpadJoyAssignmentERKj", "Joy-Con assignment: single for a controller shown as one Joy-Con, else dual", int, h_hid_GetJoyAssign, const uint32_t *id) {
+    return single_joy(style_of(*id)) ? JOY_ASSIGN_SINGLE : JOY_ASSIGN_DUAL;
+}
 HLE_FORCE("_ZN2nn3hid30SetNpadJoyAssignmentModeSingleERKj", "Joy-Con single assignment; ignored by the host", void, h_hid_JoySingle, const uint32_t *id) { (void)id; }
 HLE_FORCE("_ZN2nn3hid18SwapNpadAssignmentERKjS2_", "swap the controllers of two npads: the front end's players trade controllers", void, h_hid_Swap, const uint32_t *a, const uint32_t *b) {
     int pa = a ? player_of_npad(*a) : -1, pb = b ? player_of_npad(*b) : -1;
+    // Some games swap the controller used at the title with No1 even in handheld mode.
+    // Only resolve No1 for a swap with a controller visible to the game. DisconnectNpad still uses the exact id.
+    if (a && b && connected_id() == NPAD_HANDHELD) {
+        if (*a == NPAD_NO1 && pb > 0 && reported(pb)) pa = 0;
+        if (*b == NPAD_NO1 && pa > 0 && reported(pa)) pb = 0;
+    }
     LOG("hid: the game swaps npads %#x and %#x (players %d and %d)", a ? *a : 0, b ? *b : 0, pa + 1, pb + 1);
     void (*fn)(int, int, int) = atomic_load(&g_assign_fn);
-    if (pa >= 0 && pb >= 0 && pa != pb && fn) { fn(DM_PAD_SWAP, pa, pb); style_changed(*a); style_changed(*b); }
+    if (pa >= 0 && pb >= 0 && pa != pb && fn) { fn(DM_PAD_SWAP, pa, pb); style_changed(dm_player_npad(pa)); style_changed(dm_player_npad(pb)); }
 }
 // L/R assignment mode: Joy-Con pairs re-pair by L + R (and a single Joy-Con by SL + SR); the host has no Joy-Con, so it only notes it
 HLE_FORCE("_ZN2nn3hid21StartLrAssignmentModeEv", "L/R assignment mode (Joy-Con pairing by L + R); the host has no Joy-Con and only logs it", void, h_hid_LrStart, void) { LOG("hid: the game starts L/R assignment mode"); }
@@ -818,11 +877,14 @@ static int shaking(uint64_t t) { return t >= atomic_load(&g_shake_t0) && t < ato
 // Each history entry is the sample of its time (motion_live_hist). DM_MOTION=0 ignores live motion; DM_MOTION_AXES / DM_MOTION_ACC_SIGN map Apple's axes (motion_fusion.h);
 // DM_MOTION_GAIN sets the tilt correction (default 0.5); DM_MOTION_SENS scales the phone's rotation rates (a controller's are real turns) and DM_MOTION_DEADZONE (degrees / s) zeroes the small ones (motion_shape); DM_MOTION_LOG=1 logs player 1's mapped sample once a second, for checking the axes
 enum { MOTION_STALE_NS = 300000000 };
+enum { SOURCE_CONTROLLER, SOURCE_PHONE, SOURCE_HID, SOURCE_HID_LEFT };   // motion_set's source: which live_motion a sample goes to
 // hist: the last MOTION_HIST samples with their times (hist_n of them, the newest at hist_w - 1), for the history a game reads (motion_live_hist, six_states)
 enum { MOTION_HIST = 64 };
 typedef struct { pthread_mutex_t mu; motion_state st; uint64_t last_ns, received_ns, logged; struct { motion_state st; uint64_t t; } hist[MOTION_HIST]; uint32_t hist_w, hist_n; } live_motion;
 static live_motion g_motion[DM_PLAYERS] = {[0 ... DM_PLAYERS - 1] = {.mu = PTHREAD_MUTEX_INITIALIZER}};
 static live_motion g_hid_motion[DM_PLAYERS] = {[0 ... DM_PLAYERS - 1] = {.mu = PTHREAD_MUTEX_INITIALIZER}};
+// The left Joy-Con of a player's pair (dm_motion_set_hid_left): the pair's left sensor reads it while it is fresh (motion_pick), every other sensor the player's own
+static live_motion g_hid_left_motion[DM_PLAYERS] = {[0 ... DM_PLAYERS - 1] = {.mu = PTHREAD_MUTEX_INITIALIZER}};
 static live_motion g_phone_motion = {.mu = PTHREAD_MUTEX_INITIALIZER};
 static pthread_once_t g_motion_once = PTHREAD_ONCE_INIT;
 static motion_map g_motion_map; static float g_motion_gain = 0.5f, g_motion_dz = -1; static _Atomic float g_motion_sens = 1; static int g_motion_off, g_motion_log, g_phone_mode;
@@ -837,11 +899,11 @@ static void motion_env(void) {
     e = getenv("DM_PHONE_MOTION"); g_phone_mode = !e || !strcmp(e, "auto") ? -1 : !!atoi(e);
 }
 static void motion_set(int p, const float acc[3], const float rot[3], int source, uint64_t sample_ns) {
-    if (p < 0 || p >= DM_PLAYERS || (source == 1 && p)) return;
+    if (p < 0 || p >= DM_PLAYERS || (source == SOURCE_PHONE && p)) return;
     pthread_once(&g_motion_once, motion_env); if (g_motion_off) return;
     static motion_map identity = {{0, 1, 2}, {1, 1, 1}, 1, 1};
     // Each transport owns its orientation. HID batches carry three sample times; arrival time controls freshness, never their integration intervals.
-    live_motion *m = source == 1 ? &g_phone_motion : source == 2 ? &g_hid_motion[p] : &g_motion[p];
+    live_motion *m = source == SOURCE_PHONE ? &g_phone_motion : source == SOURCE_HID ? &g_hid_motion[p] : source == SOURCE_HID_LEFT ? &g_hid_left_motion[p] : &g_motion[p];
     uint64_t now = now_ns(), t = sample_ns ? sample_ns : now;
     if (!t || t > now || now - t > MOTION_STALE_NS) return;
     pthread_mutex_lock(&m->mu);
@@ -849,22 +911,23 @@ static void motion_set(int p, const float acc[3], const float rot[3], int source
     if (m->last_ns && t <= m->last_ns) { pthread_mutex_unlock(&m->mu); return; }
     float dt = m->last_ns && t > m->last_ns ? (float)((double)(t - m->last_ns) / 1e9) : 0;
     float rs[3] = {rot[0], rot[1], rot[2]};
-    motion_shape(rs, source == 1 ? atomic_load(&g_motion_sens) : 1, g_motion_dz >= 0 ? g_motion_dz : source == 1 ? 0.5f * (float)M_PI / 180 : 0);
-    motion_update(&m->st, source ? &identity : &g_motion_map, acc, rs, dt, g_motion_gain);
+    motion_shape(rs, source == SOURCE_PHONE ? atomic_load(&g_motion_sens) : 1, g_motion_dz >= 0 ? g_motion_dz : source == SOURCE_PHONE ? 0.5f * (float)M_PI / 180 : 0);
+    motion_update(&m->st, source != SOURCE_CONTROLLER ? &identity : &g_motion_map, acc, rs, dt, g_motion_gain);
     if (g_motion_log && !p && t - m->logged > 1000000000ull) {
         m->logged = t;
         LOG("[hid] motion player 1 (%s): acc %+.2f %+.2f %+.2f G, gyro %+.3f %+.3f %+.3f rev/s (flat and still should read acc 0 0 -1)",
-            source == 1 ? "phone" : source == 2 ? "controller HID" : "controller", m->st.acc[0], m->st.acc[1], m->st.acc[2], m->st.gyro[0], m->st.gyro[1], m->st.gyro[2]);
+            source == SOURCE_PHONE ? "phone" : source == SOURCE_HID ? "controller HID" : source == SOURCE_HID_LEFT ? "controller HID, left Joy-Con" : "controller", m->st.acc[0], m->st.acc[1], m->st.acc[2], m->st.gyro[0], m->st.gyro[1], m->st.gyro[2]);
     }
     m->last_ns = t; m->received_ns = now;
     m->hist[m->hist_w % MOTION_HIST].st = m->st; m->hist[m->hist_w % MOTION_HIST].t = t; m->hist_w++; if (m->hist_n < MOTION_HIST) m->hist_n++;   // the history (motion_live_hist)
     pthread_mutex_unlock(&m->mu);
 }
 void dm_motion_sens(float f) { pthread_once(&g_motion_once, motion_env); if (f > 0) atomic_store(&g_motion_sens, f); }   // live, from the in-game panel (after the env's value)
-void dm_motion_set(int p, const float acc[3], const float rot[3]) { motion_set(p, acc, rot, 0, 0); }
-void dm_motion_set_switch(int p, const float acc[3], const float rot[3]) { motion_set(p, acc, rot, 1, 0); }
-void dm_motion_set_switch_at(int p, const float acc[3], const float rot[3], uint64_t t) { motion_set(p, acc, rot, 1, t); }
-void dm_motion_set_hid(int p, const float acc[3], const float rot[3], uint64_t t) { if (t) motion_set(p, acc, rot, 2, t); }
+void dm_motion_set(int p, const float acc[3], const float rot[3]) { motion_set(p, acc, rot, SOURCE_CONTROLLER, 0); }
+void dm_motion_set_switch(int p, const float acc[3], const float rot[3]) { motion_set(p, acc, rot, SOURCE_PHONE, 0); }
+void dm_motion_set_switch_at(int p, const float acc[3], const float rot[3], uint64_t t) { motion_set(p, acc, rot, SOURCE_PHONE, t); }
+void dm_motion_set_hid(int p, const float acc[3], const float rot[3], uint64_t t) { if (t) motion_set(p, acc, rot, SOURCE_HID, t); }
+void dm_motion_set_hid_left(int p, const float acc[3], const float rot[3], uint64_t t) { if (t) motion_set(p, acc, rot, SOURCE_HID_LEFT, t); }
 void dm_motion_clear(int p) {
     if (p < 0 || p >= DM_PLAYERS) return;
     pthread_mutex_lock(&g_motion[p].mu); g_motion[p].last_ns = 0; pthread_mutex_unlock(&g_motion[p].mu);
@@ -872,6 +935,10 @@ void dm_motion_clear(int p) {
 void dm_motion_clear_hid(int p) {
     if (p < 0 || p >= DM_PLAYERS) return;
     pthread_mutex_lock(&g_hid_motion[p].mu); g_hid_motion[p].last_ns = 0; pthread_mutex_unlock(&g_hid_motion[p].mu);
+}
+void dm_motion_clear_hid_left(int p) {
+    if (p < 0 || p >= DM_PLAYERS) return;
+    pthread_mutex_lock(&g_hid_left_motion[p].mu); g_hid_left_motion[p].last_ns = 0; pthread_mutex_unlock(&g_hid_left_motion[p].mu);
 }
 static uint64_t motion_copy(live_motion *m, motion_state *out) {   // copies a source while it is fresh; returns its timestamp
     uint64_t t;
@@ -881,18 +948,40 @@ static uint64_t motion_copy(live_motion *m, motion_state *out) {   // copies a s
     pthread_mutex_unlock(&m->mu);
     return t;
 }
-static int motion_live(int p, motion_state *out) {
+static uint64_t motion_controller_copy(int i, motion_state *st, live_motion **from) {   // a player's controller source, its own sensors before the HID stream
+    live_motion *order[2] = {&g_motion[i], &g_hid_motion[i]};
+    for (int k = 0; k < 2; k++) {
+        uint64_t t = motion_copy(order[k], st);
+        if (t) { *from = order[k]; return t; }
+    }
+    return 0;
+}
+// The freshest source of the players in src. The left sensor of a pair (left) takes a fresh left Joy-Con first
+static live_motion *motion_freshest(uint32_t src, int left, motion_state *out) {
+    live_motion *best = NULL;
+    for (int pass = left ? 0 : 1; pass < 2 && !best; pass++) {
+        uint64_t newest = 0;
+        for (int i = 0; i < DM_PLAYERS; i++) if (src >> i & 1) {
+            motion_state st; live_motion *m = &g_hid_left_motion[i];
+            uint64_t t = pass ? motion_controller_copy(i, &st, &m) : motion_copy(m, &st);
+            if (t > newest) { newest = t; best = m; *out = st; }
+        }
+    }
+    return best;
+}
+// A player's source: in a one-player game the merged players' too, as the buttons are. A Joy-Con style's motion comes from the controller that gives the player that style
+// first, for every sensor, so a newer sample of another controller cannot take one hand of a pair; the freshest of all when that controller has no fresh motion
+static live_motion *motion_pick(int p, int left, motion_state *out) {
+    uint32_t src = p ? 1u << p : 1u | merged_players(); int from;
+    uint32_t joys = chosen_style_from(p, &from) & g_styles_supported & (STYLE_JOYDUAL | STYLE_JOYLEFT | STYLE_JOYRIGHT);
+    live_motion *own = joys ? motion_freshest(1u << from, left, out) : NULL;
+    return own ? own : motion_freshest(src, left, out);
+}
+static int motion_live(int p, int left, motion_state *out) {
     if (p < 0 || p >= DM_PLAYERS) return 0;
     pthread_once(&g_motion_once, motion_env);
     if (!p && g_phone_mode > 0) return motion_copy(&g_phone_motion, out) != 0;
-    // Match the button path: in a one-player game, a controller in another slot also drives player 1.
-    uint32_t src = p ? 1u << p : 1u | merged_players(); uint64_t newest = 0;
-    for (int i = 0; i < DM_PLAYERS; i++) if (src >> i & 1) {
-        motion_state st; uint64_t t = motion_copy(&g_motion[i], &st);
-        if (!t) t = motion_copy(&g_hid_motion[i], &st);
-        if (t > newest) { newest = t; *out = st; }
-    }
-    if (newest) return 1;
+    if (motion_pick(p, left, out)) return 1;
     return !p && g_phone_mode < 0 && motion_copy(&g_phone_motion, out);
 }
 // The history of a player's live motion, as a console's six-axis history holds it: out[i] is the sample that was current i * SIX_PERIOD_NS ago (out[0] the newest; times
@@ -914,16 +1003,11 @@ static int motion_hist(live_motion *m, motion_state *out, int n) {
     pthread_mutex_unlock(&m->mu);
     return ok ? n : 0;
 }
-static int motion_live_hist(int p, motion_state *out, int n) {
+static int motion_live_hist(int p, int left, motion_state *out, int n) {
     if (p < 0 || p >= DM_PLAYERS || n <= 0) return 0;
     pthread_once(&g_motion_once, motion_env);
     if (!p && g_phone_mode > 0) return motion_hist(&g_phone_motion, out, n);
-    uint32_t src = p ? 1u << p : 1u | merged_players(); uint64_t newest = 0; live_motion *best = NULL;
-    for (int i = 0; i < DM_PLAYERS; i++) if (src >> i & 1) {
-        motion_state st; live_motion *m = &g_motion[i]; uint64_t t = motion_copy(m, &st);
-        if (!t) { m = &g_hid_motion[i]; t = motion_copy(m, &st); }
-        if (t > newest) { newest = t; best = m; }
-    }
+    motion_state st; live_motion *best = motion_pick(p, left, &st);
     if (best) return motion_hist(best, out, n);
     return !p && g_phone_mode < 0 ? motion_hist(&g_phone_motion, out, n) : 0;
 }
@@ -952,15 +1036,33 @@ static void six_sample(SixAxisState *s, int64_t samp, int shakes) {
 // SixAxisSensorHandle: byte 0 the style's bit number, byte 1 the npad id, byte 2 the device (left / right Joy-Con of a pair). The styles made of two Joy-Cons (handheld, dual) have
 // two sensors, the others one. A handle reads as connected while its controller is connected in that style; otherwise its entries are zero (not connected) and the count 0.
 // Only player 1's controller shakes (DM_BTN_SHAKE comes from the keyboard, the iPhone and DM_KEYS, all player 1)
+// The handle names the left Joy-Con of a pair: a JoyDual handle's device 0 while the npad is shown as a pair
+static int six_left(uint32_t h) { return (h & 0xff) == (uint32_t)__builtin_ctz(STYLE_JOYDUAL) && (h >> 16 & 0xff) == 0 && style_of(h >> 8 & 0xff) & STYLE_JOYDUAL; }
 static int six_connected(uint32_t h) { return (h & 0xff) < 32 && (style_of(h >> 8 & 0xff) >> (h & 0xff) & 1); }
+// A whole controller's motion comes in its own frame, as its stick does; the game turns a sideways Joy-Con's motion itself, so it gets the upright Joy-Con's (single_joy_fold's
+// turn). R turns on both sides: the state a sensor in that Joy-Con would have, level at the identity too. Every other handle's motion stays as it comes
+static void joy_upright(uint32_t style, float *x, float *y) { float was = *x; if (style == STYLE_JOYRIGHT) { *x = -*y; *y = was; } else { *x = *y; *y = -was; } }
+static void six_upright(uint32_t h, motion_state *ms, int n) {
+    uint32_t style = style_of(h >> 8 & 0xff);
+    if (!single_joy(style) || !joy_sideways()) return;
+    for (; n > 0; n--, ms++) {
+        joy_upright(style, &ms->acc[0], &ms->acc[1]);
+        joy_upright(style, &ms->gyro[0], &ms->gyro[1]);
+        joy_upright(style, &ms->angle[0], &ms->angle[1]);
+        for (int i = 0; i < 3; i++) joy_upright(style, &ms->R[i][0], &ms->R[i][1]);
+        for (int i = 0; i < 3; i++) joy_upright(style, &ms->R[0][i], &ms->R[1][i]);
+    }
+}
 static int six_states(SixAxisState *out, int n, uint32_t h) {
     if (n <= 0) return 0;
     if (!six_connected(h)) { memset(out, 0, sizeof *out * (size_t)n); return 0; }
     int64_t samp = (int64_t)(guest_ns() / SIX_PERIOD_NS);
     int pl = player_of(h >> 8 & 0xff), shakes = pl == 0;
     motion_state ms;
-    if (motion_live(pl, &ms)) {
-        enum { HN = 40 }; motion_state hs[HN]; int hn = n > 1 ? motion_live_hist(pl, hs, n < HN ? n : HN) : 0;   // each entry the sample of its time (motion_live_hist), not the newest
+    int left = six_left(h);
+    if (motion_live(pl, left, &ms)) {
+        enum { HN = 40 }; motion_state hs[HN]; int hn = n > 1 ? motion_live_hist(pl, left, hs, n < HN ? n : HN) : 0;   // each entry the sample of its time (motion_live_hist), not the newest
+        six_upright(h, &ms, 1); six_upright(h, hs, hn);
         for (int i = 0; i < n; i++) six_sample_live(&out[i], samp - i, i < hn ? &hs[i] : hn ? &hs[hn - 1] : &ms, shakes);
         return n;
     }
@@ -1089,7 +1191,8 @@ HLE_FORCE("_ZN2nn3hid17GetNpadImuSamplesEPNS0_13NpadImuSampleEiNS0_13NpadImuHand
     if (k > now + 1) k = now + 1;
     if (k <= 0) return 0;
     int pl = player_of(imu_handle >> 8 & 0xff), shakes = pl == 0;
-    motion_state ms; int live = motion_live(pl, &ms);
+    motion_state ms; int live = motion_live(pl, six_left(imu_handle), &ms);
+    if (live) six_upright(imu_handle, &ms, 1);
     double fg = live ? IMU_DITHER_SCALE : 1;
     uint32_t device = imu_handle >> 8 & 0xffff;
     NpadImuSample *o = out;
@@ -1140,7 +1243,7 @@ HLE_FORCE("_ZN2nn3hid37LoadSixAxisSensorCalibrationParameterEPNS0_33SixAxisSenso
           "six-axis calibration: what the game stored this run, else zero bias for the host's own sensor (else none)", Result, h_hid_SixCalLoad, void *out, const uint32_t *h) {
     int slot, dev; Result r = six_handle_slot("LoadSixAxisSensorCalibrationParameter", *h, &slot, &dev);
     if (r != RES_OK) return r;
-    motion_state ms; int known = !motion_live(player_of(*h >> 8 & 0xff), &ms);
+    motion_state ms; int known = !motion_live(player_of(*h >> 8 & 0xff), six_left(*h), &ms);
     memset(out, 0, SIX_CAL_SIZE);
     pthread_mutex_lock(&g_six_cal_mu);
     dev = six_cal_dev(dev);
@@ -1159,13 +1262,123 @@ HLE_FORCE("_ZN2nn3hid38StoreSixAxisSensorCalibrationParameterERKNS0_19SixAxisSen
     pthread_mutex_unlock(&g_six_cal_mu);
     return RES_OK;
 }
+// The touch screen as a mouse (DM_TOUCH_MOUSE=1, hle_nmouse.h): the front end sends its fingers to dm_mouse_set instead of dm_touch_set, and the Nmouse calls below report one
+// standard mouse (GetStandardMouseNmouseHandle, NmouseType bit 3) whose pointer and left button follow them. A standard mouse, not a Joy-Con one: a game counts a device of type
+// bit 3 with no other condition, and keeps taking gamepad events beside it (Mewgenics main+0x9e7a40, main+0x9e73a0 drops some only beside a Joy-Con mouse, types 1|2), so a
+// controller still works. With the switch off (any other value, or unset) every answer is the one before. The range of InitializeNmouse is kept either way: the game passes its
+// window size once, at boot. The launcher's Touch input setting (Mouse, for a profile with touch_mouse) turns the same mouse on and off while the game runs (dm_mouse_mode);
+// DM_TOUCH_MOUSE=1 keeps it on whatever the setting says
+#include "hle_nmouse.h"
+static pthread_mutex_t g_nm_mu = PTHREAD_MUTEX_INITIALIZER;
+static nm_mouse g_nm;                      // under g_nm_mu
+static int g_nm_range[2];                  // InitializeNmouse's w / h (its pointer range)
+static int g_nm_mode = -1;                 // DM_TOUCH_MOUSE, read at the game's first InitializeNmouse (the launcher has set the environment by then)
+static int g_nm_front;                     // under g_nm_mu: the launcher's Touch input is Mouse (dm_mouse_mode)
+static int g_nm_keep, g_nm_hold;           // under g_nm_mu: the launcher's Mouse settings (dm_mouse_config), kept here as nm_init clears the mouse
+static uint64_t g_nm_win = NM_DTAP_NS;
+static _Atomic int g_nm_live;              // the switch or the launcher's setting is on and the range is known: the mouse answers and dm_mouse_set drives it
+// Leaving: the setting left Mouse with a button down. The device stays for NM_LEAVE_READS more reads that report every button up, so the game takes the release before the mouse
+// goes away (a game that loses its mouse with a button down can keep that button held); the fingers go back to the touch screen at once
+enum { NM_LEAVE_READS = 2 };
+static _Atomic int g_nm_leaving;
+static int g_nm_leave;                     // under g_nm_mu: reads still to answer while leaving
+#define NM_HANDLE 0x4d4f5553ull            // the emulated mouse's handle ("MOUS"): any value but the merged handle 0
+_Static_assert(sizeof(dm_touch) == sizeof(nm_finger), "finger layout");
+static int nm_live(uint64_t h) { return atomic_load_explicit(&g_nm_live, memory_order_acquire) && h == NM_HANDLE; }
+static int g_nm_log = -1, g_nm_lines;      // DM_TOUCH_LOG=1: finger gestures, button changes and the pointer the game writes back, up to 500 lines
+static void nm_logf(const char *what, const nm_mouse *m) {   // under g_nm_mu
+    if (g_nm_log < 0) g_nm_log = getenv("DM_TOUCH_LOG") != NULL;
+    if (!g_nm_log || g_nm_lines >= 500) return;
+    LOG("mouse %s: finger %s (%d,%d), buttons %u%s, queued %d, read %lld, the game's pointer (%d,%d)%s", what, m->down ? "down" : "up", m->fx, m->fy, m->b, m->drag ? " (drag: left held)" : "",
+        m->qn, (long long)m->seq, m->wbx, m->wby, ++g_nm_lines == 500 ? "; DM_TOUCH_LOG reached 500 lines, logging stopped" : "");
+}
+static void nm_apply(int restart) {   // under g_nm_mu: on while DM_TOUCH_MOUSE=1 or the launcher's Mouse, once the range is known; restart: InitializeNmouse again (a fresh mouse)
+    int w = g_nm_range[0], h = g_nm_range[1], want = (g_nm_mode > 0 || g_nm_front) && w > 0 && h > 0;
+    int was = atomic_load_explicit(&g_nm_live, memory_order_acquire) && !atomic_load_explicit(&g_nm_leaving, memory_order_acquire);   // leaving counts as gone
+    if (want && !restart && atomic_load_explicit(&g_nm_leaving, memory_order_acquire)) {   // Mouse again before the device went: it stays, buttons up, its sampling numbers go on
+        g_nm_leave = 0; atomic_store_explicit(&g_nm_leaving, 0, memory_order_release);
+        LOG("hid: Touch input: Mouse again before the emulated mouse went away: it stays");
+    } else if (want && (restart || !was)) {
+        g_nm_leave = 0; atomic_store_explicit(&g_nm_leaving, 0, memory_order_release);
+        int keep = !restart && g_nm.wb_have; int32_t kx = g_nm.wbx, ky = g_nm.wby;   // on again while the game runs: its pointer is where it last wrote it back, not at the centre
+        nm_init(&g_nm, w, h); nm_cfg(&g_nm, g_nm_keep, g_nm_hold, g_nm_win);
+        if (keep) nm_writeback(&g_nm, kx, ky);
+        atomic_store_explicit(&g_nm_live, 1, memory_order_release);
+        LOG("hid: %s: the touch screen drives an emulated mouse (one standard mouse) in the game's %dx%d pointer range: touch to point, tap to click, %s to drag",
+            g_nm_mode > 0 ? "DM_TOUCH_MOUSE=1" : "Touch input: Mouse", w, h, g_nm_hold ? "touch and hold still" : "tap, then touch again and hold");
+    } else if (!want && was && nm_leave(&g_nm)) {   // a button is down: it is let go first, the device goes after NM_LEAVE_READS reads (GetNmouseStates)
+        g_nm_leave = NM_LEAVE_READS; atomic_store_explicit(&g_nm_leaving, 1, memory_order_release);
+        LOG("hid: Touch input is no longer Mouse: a button was down; the emulated mouse reports it up for %d more reads, then goes away", NM_LEAVE_READS);
+    } else if (!want && was) {
+        atomic_store_explicit(&g_nm_live, 0, memory_order_release);   // the device goes away, as an unplugged mouse: the game's next read finds no handle
+        nm_leave(&g_nm);
+        LOG("hid: Touch input is no longer Mouse: no emulated mouse, the touch screen is the touch screen again");
+    }
+}
+static void nm_range(int w, int h) {
+    pthread_mutex_lock(&g_nm_mu);
+    g_nm_range[0] = w; g_nm_range[1] = h;
+    if (g_nm_mode < 0) { const char *e = getenv("DM_TOUCH_MOUSE"); g_nm_mode = e && !strcmp(e, "1"); }
+    nm_apply(1);
+    pthread_mutex_unlock(&g_nm_mu);
+}
+// The launcher's Touch input (front.h): at start, before the game's InitializeNmouse, and on each change while it runs
+void dm_mouse_mode(int mouse) {
+    pthread_mutex_lock(&g_nm_mu);
+    if (g_nm_front != !!mouse) LOG("hid: the launcher's Touch input: %s%s", mouse ? "Mouse" : "not Mouse", g_nm_mode > 0 ? " (DM_TOUCH_MOUSE=1 keeps the mouse on)" : "");
+    g_nm_front = !!mouse;
+    nm_apply(0);
+    pthread_mutex_unlock(&g_nm_mu);
+}
+void dm_mouse_config(int keep, int hold, int window_ms) {
+    pthread_mutex_lock(&g_nm_mu);
+    uint64_t win = nm_win_ns(window_ms);
+    if (g_nm_keep != !!keep || g_nm_hold != !!hold || g_nm_win != win)
+        LOG("hid: the touch mouse's settings: %s, %s, window %d ms", keep ? "keep last position" : "snap to touch", hold ? "tap and hold to drag" : "double tap then drag", (int)(win / 1000000));
+    g_nm_keep = !!keep; g_nm_hold = !!hold; g_nm_win = win;
+    if (nm_cfg(&g_nm, g_nm_keep, g_nm_hold, g_nm_win)) nm_logf("settings", &g_nm);
+    pthread_mutex_unlock(&g_nm_mu);
+}
+int dm_mouse_active(void) { return atomic_load_explicit(&g_nm_live, memory_order_acquire) && !atomic_load_explicit(&g_nm_leaving, memory_order_acquire); }
+void dm_mouse_set(const dm_touch *t, int n) {
+    if (!dm_mouse_active()) return;
+    pthread_mutex_lock(&g_nm_mu);
+    if (atomic_load_explicit(&g_nm_leaving, memory_order_acquire)) { pthread_mutex_unlock(&g_nm_mu); return; }   // left Mouse since the check above
+    int was = g_nm.down, r = nm_feed(&g_nm, (const nm_finger *)t, n, now_ns());
+    if (r || was != g_nm.down) nm_logf(r ? "gesture" : "touch", &g_nm);
+    pthread_mutex_unlock(&g_nm_mu);
+}
+void dm_mouse_cancel(void) {
+    if (!dm_mouse_active()) return;
+    pthread_mutex_lock(&g_nm_mu);
+    if (atomic_load_explicit(&g_nm_leaving, memory_order_acquire)) { pthread_mutex_unlock(&g_nm_mu); return; }   // left Mouse since the check above
+    int was = g_nm.down, r = nm_cancel(&g_nm);
+    if (r || was) nm_logf("cancelled touch, no click", &g_nm);
+    pthread_mutex_unlock(&g_nm_mu);
+}
+
 // Merged mouse pointer (Nmouse, Switch 2 SDKs; Pokemon Pokopia, main+0x11251dc). The SDK opens the hid service itself in InitializeNmouse, which the host does not serve (abort 0xe15). No device
 // reports here: GetNmouseHandles finds none and the merged handle, which exists without a device on the console, has no states. The game skips its mouse code on those answers (main+0x112638c, +0x11262b4)
 HLE_FORCE("_ZN2nn3hid14FinalizeNmouseEv", "merged mouse: nothing to release", void, h_hid_NmouseFini, void) {}
 HLE_FORCE("_ZN2nn3hid26SetMergedNmouseSourceTypesENS_4util10BitFlagSetILi32ENS0_10NmouseTypeEEE", "merged mouse sources: no device", void, h_hid_NmouseSources, uint32_t types) { (void)types; }
 HLE_FORCE("_ZN2nn3hid21GetMergedNmouseHandleEPNS0_12NmouseHandleE", "merged mouse handle: 0, with no states", int, h_hid_NmouseMerged, uint64_t *out) { *out = 0; return 1; }
-HLE_FORCE("_ZN2nn3hid16GetNmouseTypeSetEPNS_4util10BitFlagSetILi32ENS0_10NmouseTypeEEENS0_12NmouseHandleE", "mouse types: none", int, h_hid_NmouseTypes, uint32_t *out, uint64_t h) { (void)h; *out = 0; return 1; }
-HLE_FORCE("_ZN2nn3hid15GetNmouseStatesEPiPNS0_11NmouseStateEiNS0_12NmouseHandleE", "mouse states: none", int, h_hid_NmouseStates, int *count, void *out, int n, uint64_t h) { (void)out; (void)n; (void)h; *count = 0; return 1; }
+HLE_FORCE("_ZN2nn3hid16GetNmouseTypeSetEPNS_4util10BitFlagSetILi32ENS0_10NmouseTypeEEENS0_12NmouseHandleE", "mouse types: none (DM_TOUCH_MOUSE=1: the touch mouse is a standard mouse)", int, h_hid_NmouseTypes, uint32_t *out, uint64_t h) { *out = nm_live(h) ? 1u << 3 : 0; return 1; }
+// The touch mouse: all 16 states every read (a game takes the buttons only then, Mewgenics main+0x9e7a84), newest first
+HLE_FORCE("_ZN2nn3hid15GetNmouseStatesEPiPNS0_11NmouseStateEiNS0_12NmouseHandleE", "mouse states: none (DM_TOUCH_MOUSE=1: the touch mouse's)", int, h_hid_NmouseStates, int *count, void *out, int n, uint64_t h) {
+    if (!nm_live(h)) { *count = 0; return 1; }
+    pthread_mutex_lock(&g_nm_mu);
+    if (atomic_load_explicit(&g_nm_leaving, memory_order_acquire) && g_nm_leave <= 0) {   // the release went out in the reads before (and their write-backs came back): now the device goes away
+        atomic_store_explicit(&g_nm_live, 0, memory_order_release); atomic_store_explicit(&g_nm_leaving, 0, memory_order_release);
+        LOG("hid: the emulated mouse went away after reporting its buttons up (read %lld)", (long long)g_nm.seq);
+        pthread_mutex_unlock(&g_nm_mu); *count = 0; return 1;
+    }
+    uint32_t b = g_nm.b; *count = nm_read(&g_nm, out, n, now_ns());
+    if (b != g_nm.b) nm_logf(g_nm.b & 1 ? "left down" : g_nm.b & 2 ? "right down" : "buttons up", &g_nm);
+    else if (g_nm.down && g_nm.seq % 30 == 0) nm_logf("pointer", &g_nm);
+    if (atomic_load_explicit(&g_nm_leaving, memory_order_acquire)) g_nm_leave--;   // one more read with the buttons up
+    pthread_mutex_unlock(&g_nm_mu);
+    return 1;
+}
 
 // Joy-Con 2 mouse sensor (JCMS, Switch 2 SDKs; Donkey Kong Bananza). The SDK opens the hid service itself in InitializeJcms, which the host does not serve. A handle is the npad id in
 // byte 0 and the JcmsType in byte 1 (sdk hid::utility::MakeJcmsHandle); a JcmsState is 32 bytes, and GetJcmsStates returns 0 while its ring holds no samples, as here: no controller
@@ -1185,7 +1398,7 @@ HLE_FORCE("_ZN2nn3hid12GetJcmsStateEPNS0_9JcmsStateERKNS0_10JcmsHandleE", "Joy-C
           void, h_hid_JcmsState, void *out, const uint32_t *h) { (void)h; if (out) memset(out, 0, 32); }
 // The Switch 2's pointer on top of those sensors (Nmouse; Fire Emblem Fortune's Weave initializes it at boot with the 1920x1080 screen it maps the pointer to, main+0x650a24). InitializeNmouse opens the
 // hid service as InitializeJcms does (its Result aborts: sdk+0x6d5340). No controller of the host has the sensor, so there are no handles, and the calls on a handle have nothing to do
-HLE_FORCE("_ZN2nn3hid16InitializeNmouseEPvmii", "Joy-Con mouse pointer: no hid service; no sensor on the host", void, h_hid_NmouseInit, void *work, uint64_t size, int w, int h) { (void)work; (void)size; (void)w; (void)h; }
+HLE_FORCE("_ZN2nn3hid16InitializeNmouseEPvmii", "Joy-Con mouse pointer: no hid service; no sensor on the host (the range is kept for the touch mouse)", void, h_hid_NmouseInit, void *work, uint64_t size, int w, int h) { (void)work; (void)size; nm_range(w, h); }
 HLE_FORCE("_ZN2nn3hid16GetNmouseHandlesEPNS0_12NmouseHandleEij", "Joy-Con mouse pointer handles: none (no sensor on the host)", int, h_hid_NmouseHandles, void *out, int n, uint32_t id) { (void)out; (void)n; (void)id; return 0; }
 HLE_FORCE("_ZN2nn3hid32SetNmouseButtonConfigJoyLeftJcmsERKNS0_29NmouseButtonConfigJoyLeftJcmsE", "Joy-Con mouse pointer: no sensor on the host", void, h_hid_NmouseCfgL, const void *c) { (void)c; }
 HLE_FORCE("_ZN2nn3hid33SetNmouseButtonConfigJoyRightJcmsERKNS0_30NmouseButtonConfigJoyRightJcmsE", "Joy-Con mouse pointer: no sensor on the host", void, h_hid_NmouseCfgR, const void *c) { (void)c; }
@@ -1204,9 +1417,16 @@ HLE_FORCE("_ZN2nn3hid22GetNmousePointerRangesEPiS1_", "Joy-Con mouse pointer ran
 HLE_FORCE("_ZN2nn3hid28SetNmousePointerMovementAreaEiiii", "Joy-Con mouse pointer area: no device to apply it to", void, h_hid_NmouseArea, int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }
 HLE_FORCE("_ZN2nn3hid21RestrictNmousePointerEffff", "Joy-Con mouse pointer restriction: no device to apply it to", void, h_hid_NmouseRestrict, float a, float b, float c, float d) { (void)a; (void)b; (void)c; (void)d; }
 HLE_FORCE("_ZN2nn3hid34SetNmouseButtonConfigStandardMouseERKNS0_31NmouseButtonConfigStandardMouseE", "USB mouse buttons: no mouse on the host", void, h_hid_NmouseCfgM, const void *c) { (void)c; }
-HLE_FORCE("_ZN2nn3hid28GetStandardMouseNmouseHandleEPNS0_12NmouseHandleE", "USB mouse handle: none (no mouse on the host)", bool, h_hid_NmouseStd, uint64_t *out) { (void)out; return false; }
+HLE_FORCE("_ZN2nn3hid28GetStandardMouseNmouseHandleEPNS0_12NmouseHandleE", "USB mouse handle: none (no mouse on the host; DM_TOUCH_MOUSE=1: the touch mouse)", bool, h_hid_NmouseStd, uint64_t *out) {
+    if (!nm_live(NM_HANDLE)) return false;
+    *out = NM_HANDLE; return true;
+}
 HLE_FORCE("_ZN2nn3hid19EnableNmousePointerENS0_12NmouseHandleEb", "mouse pointer on / off: the merged handle takes it (no device)", bool, h_hid_NmouseEnable, uint64_t hd, int on) { (void)on; return hd == 0; }
-HLE_FORCE("_ZN2nn3hid24SetNmousePointerPositionENS0_12NmouseHandleEii", "mouse pointer position: the merged handle takes it (no device)", bool, h_hid_NmousePos, uint64_t hd, int x, int y) { (void)x; (void)y; return hd == 0; }
+HLE_FORCE("_ZN2nn3hid24SetNmousePointerPositionENS0_12NmouseHandleEii", "mouse pointer position: the merged handle takes it (no device); the touch mouse keeps it", bool, h_hid_NmousePos, uint64_t hd, int x, int y) {
+    if (!nm_live(hd)) return hd == 0;
+    pthread_mutex_lock(&g_nm_mu); nm_writeback(&g_nm, x, y); pthread_mutex_unlock(&g_nm_mu);   // the game writes its pointer back every frame: where the next read's step starts
+    return true;
+}
 // The state of one pointer (Nintendo Switch 2 Welcome Tour reads it, main+0x253b2c; the SDK's own opens the hid service): with no device, none, also for the merged handle
 HLE_FORCE("_ZN2nn3hid14GetNmouseStateEPNS0_11NmouseStateENS0_12NmouseHandleE", "mouse state: none (no device)", bool, h_hid_NmouseState, void *out, uint64_t hd) { (void)out; (void)hd; return false; }
 HLE_FORCE("_ZN2nn3hid13GetNpadIdTypeEPjNS0_12NmouseHandleE", "mouse's controller: none (no device)", bool, h_hid_NmouseNpad, uint32_t *out, uint64_t hd) { (void)out; (void)hd; return false; }
@@ -1412,7 +1632,7 @@ HLE_FORCE("_ZN2nn3hid17StopSixAxisSensorERKNS0_19SixAxisSensorHandleE", "six-axi
 HLE_FORCE("_ZN2nn3hid21GetSixAxisSensorStateEPNS0_18SixAxisSensorStateERKNS0_19SixAxisSensorHandleE", "six-axis sensor current state", void, h_hid_SixState, SixAxisState *s, const uint32_t *h) { six_states(s, 1, *h); }
 HLE_FORCE("_ZN2nn3hid21IsSixAxisSensorAtRestERKNS0_19SixAxisSensorHandleE", "six-axis sensor at rest: yes unless player 1's is shaking or a live controller is turning", unsigned, h_hid_SixRest, const uint32_t *h) {
     int pl = player_of(*h >> 8 & 0xff); motion_state ms;
-    if (motion_live(pl, &ms)) return fabsf(ms.gyro[0]) + fabsf(ms.gyro[1]) + fabsf(ms.gyro[2]) < 0.01f && !(pl == 0 && shaking(guest_ns()));
+    if (motion_live(pl, six_left(*h), &ms)) return fabsf(ms.gyro[0]) + fabsf(ms.gyro[1]) + fabsf(ms.gyro[2]) < 0.01f && !(pl == 0 && shaking(guest_ns()));
     return pl != 0 || !shaking(guest_ns());
 }
 // The console's own six-axis sensor (SevenSixAxisSensor, the body's orientation in handheld mode; The Legend of Zelda: Breath of the Wild): takes a work buffer and is switched through the hid service. The host provides none: switching succeeds, 0 states

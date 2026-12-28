@@ -1,5 +1,9 @@
 # Outer Wilds (`01003DC0144B6000`)
 
+**Android 1.1.14 (`v65536`), provisional.** Registered the module IDs listed by [Peanuts Kits](https://github.com/davdxpx/peanuts-kits/tree/a9b148b4f6c9e7c7235c3f072ffb7730064bde23/kits/01003DC0144B6000). Android scans this build independently and checks for 20,199 distinct shader keys. The existing release keeps its bundled tables. This version still needs a Banana Native phone run. The older release has additional Unity shader keys. Verify both releases and check the first outdoor scene.
+
+Peanuts Kits credits for the published build information and reports include RazredgeBR, igawa6, murizada1, davdxpx. The upstream registry is GPL-3.0-only, copyright 2026 igawa6, davdxpx and contributors.
+
 Switch update 1.1.15.1027 (`v327680`), Unity 2019.4.40f1 IL2CPP, SDK 14.3.0, NVN 55.15 and FMOD. The game loads `main`, `subsdk0` (NintendoSDK_movie) and `sdk`. The supplied Echoes of the Eye package carries the license for add-on index 1. The game shows the expansion in the title and displays its first-run notice.
 
 **Android (current): ported from upstream nxnative `3736ce6ac`; not run on Android.** The profile and the notes below are upstream's (seedds/nxnative, commits `3736ce6ac` and `f93067911`): their status, measurements and open items are from the Mac. No readiness rows, so the launcher does not list the game as supported on Android. Links to notes this tree does not have go to upstream. **Open here:** the [color grading](#color-grading) repair is a byte-matched patch in upstream's `dmsh_build.py` (`unity_acescc_lut`), a change to the shader translation chain that this port leaves out, so on this tree the intro's star field and the title are expected to show the gray background and dark rings until that chain change is ported on its own.

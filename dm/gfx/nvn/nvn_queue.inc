@@ -922,7 +922,8 @@ static void nq_flatten(nq_job **jp,const uint8_t *p,unsigned depth) {
             uint64_t ot0=(nq_os_on || nq_sr.s0)?now_ns():0;
             size_t offset=n->length; nq_bytes(n,q,h.size);
             nq_sr.op=h.op; nq_sr.size=h.size; nq_sr.payload=n->bytes+offset+8; nq_sr.node=n;
-            if(!cap_rec_fields(h.op,n->bytes+offset+8,h.size,&nq_snapshot_ops,j)) die("queue snapshot: unknown command %u",h.op);
+            if(!(h.op>=OP_AS_EXEC && h.op<=OP_RT_DISPATCH) &&   // ray tracing records hold values and GPU addresses only: nothing to snapshot (the capture refuses them, nvn_capture.c)
+               !cap_rec_fields(h.op,n->bytes+offset+8,h.size,&nq_snapshot_ops,j)) die("queue snapshot: unknown command %u",h.op);
             if(nq_sr.s0) nq_sr.hook_ns+=now_ns()-ot0;
             if(nq_os_on && h.op<OP_COUNT_) { nq_os_ns[h.op]+=now_ns()-ot0; nq_os_n[h.op]++; nq_os_b[h.op]+=h.size; }
             if(h.op==OP_SIGNAL_EVENT) { memcpy(&n->event,a,8); memcpy(&n->mode,a+8,4); memcpy(&n->value,a+12,4); nq_end(j); nq_append(j,NQ_FENCE)->receipt=nq_new(); }

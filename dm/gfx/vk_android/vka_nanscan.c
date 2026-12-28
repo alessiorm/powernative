@@ -26,8 +26,10 @@
 enum { NBATCH = 16, MAXR = 1024, NKEY = 8, MAXSPLIT = 256 };
 typedef struct { uint32_t nan, inf, first, pad, nz[4], mx[4]; } res_t;   // nz, mx: per channel, texels with |c| > 1/1024 and the largest |c| (float bits)
 typedef struct { uint64_t frame, serial; uint32_t pass, fmt, w, h, lv, layer, d0, ndraws, nkeys; uint64_t vs[NKEY], fs[NKEY]; int bind, tid; uint32_t dz; uint64_t stats; } rec_t;   // stats: DM_VK_TEX_STATS's fragment shader (0: a NaN scan)
-typedef struct { rec_t r[MAXR]; int n; res_t *res; VkDeviceSize off; } batch_t;
+typedef struct { rec_t r[MAXR]; int n; uint8_t *res; VkDeviceSize off; } batch_t;
 static batch_t g_b[NBATCH]; static unsigned g_bi; static vka_span g_res;
+static VkDeviceSize g_stride;
+static res_t *scan_result(batch_t *b, int k) { return (res_t *)(b->res + (VkDeviceSize)k * g_stride); }
 static VkPipeline g_pipe, g_pipe3, g_fetch; static VkPipelineLayout g_lay; static VkDescriptorSetLayout g_dsl;
 static uint32_t g_pass; static uint64_t g_pvs[NKEY], g_pfs[NKEY]; static uint32_t g_pn, g_pdraws, g_d0;   // g_pdraws: draws of the game's pass so far, g_d0: the segment's first
 static uint64_t g_probe, g_from_frame; static uint32_t g_big; static int g_split, g_nsplit; static uint32_t g_step = 64, g_from, g_to = UINT32_MAX; static uint64_t g_only;
@@ -37,7 +39,7 @@ static struct { uint64_t fs; int bind, tid; } g_ts_seen[512]; static int g_ts_ns
 
 int vka_nan_on(void) {
     static int v = -1; if (v >= 0) return v;
-    const char *e = getenv("DM_VK_NANSCAN"); v = e && atoi(e) > 0 && V.push_desc ? atoi(e) : 0;
+    const char *e = getenv("DM_VK_NANSCAN"); v = e && atoi(e) > 0 ? atoi(e) : 0;
     if (v >= 2) {
         const char *s = getenv("DM_VK_NANSCAN_STEP"), *r = getenv("DM_VK_NANSCAN_DRAWS"); if (s && atoi(s) > 0) g_step = (uint32_t)atoi(s);
         const char *o = getenv("DM_VK_NANSCAN_SERIAL"); if (o) g_only = strtoull(o, NULL, 10);
@@ -61,9 +63,11 @@ int vka_nan_split(vka_img *const *ims, int n) {
 static int ready(void) {
     static int st; if (st) return st > 0;
     st = -1;
-    if (!vka_static((VkDeviceSize)NBATCH * MAXR * sizeof(res_t), V.sb_align, &g_res)) return 0;
+    // Each result is bound as a separate storage buffer. The 48-byte payload can be smaller than the required offset alignment.
+    g_stride = (sizeof(res_t) + V.sb_align - 1) / V.sb_align * V.sb_align;
+    if (!vka_static((VkDeviceSize)NBATCH * MAXR * g_stride, V.sb_align, &g_res)) return 0;
     VkDescriptorSetLayoutBinding b[2] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}, {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
-    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 2, .pBindings = b};
+    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = b};
     VkPushConstantRange pc = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
     VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pc};
     VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof SPV_NANSCAN_COMP, .pCode = SPV_NANSCAN_COMP};
@@ -79,7 +83,7 @@ static int ready(void) {
         vk.vkDestroyShaderModule(V.dev, m, NULL);
         if (r) { VRED("NaN scan pipeline: %d", r); return 0; }
     }
-    for (int i = 0; i < NBATCH; i++) { g_b[i].res = (res_t *)(g_res.ptr + (size_t)i * MAXR * sizeof(res_t)); g_b[i].off = g_res.off + (VkDeviceSize)i * MAXR * sizeof(res_t); }
+    for (int i = 0; i < NBATCH; i++) { g_b[i].res = (uint8_t *)(g_res.ptr + (size_t)i * MAXR * g_stride); g_b[i].off = g_res.off + (VkDeviceSize)i * MAXR * g_stride; }
     st = 1; return 1;
 }
 void vka_nan_draw(uint64_t vs, uint64_t fs) {
@@ -101,6 +105,18 @@ static void astc_report(void *arg) {
              g_vcol[b][0], g_vcol[b][1], g_vcol[b][2], g_vcol[b][3], v[0], v[1], v[2], v[3]);
     }
 }
+// A distinct set for each dispatch. On Qualcomm 512.676 successive pushes can send several
+// scans to the same counter, reporting more nonzero pixels than the entire image contains.
+static int scan_bind(VkCommandBuffer cb, VkWriteDescriptorSet wr[2]) {
+    VkDescriptorSet set = vka_draw_set_alloc(g_dsl);
+    if (!set) return 0;
+    wr[0].dstSet = wr[1].dstSet = set;
+    vk.vkUpdateDescriptorSets(V.dev, 2, wr, 0, NULL);
+    vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_lay, 0, 1, &set, 0, NULL);
+    vka_dyn_invalidate();
+    return 1;
+}
+
 static void astc_check(VkCommandBuffer cb) {
     static uint8_t blocks[4 * 16]; static tex_t t;
     for (int b = 0; b < 4; b++) {
@@ -122,7 +138,7 @@ static void astc_check(VkCommandBuffer cb) {
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi}};
     uint32_t pc[4] = {8, 8, 0, 0};
     vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_fetch);
-    vk.vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_lay, 0, 2, wr); vka_dyn_invalidate();   // the draws' last push is no longer bound (vka_draw.c push_same)
+    if (!scan_bind(cb, wr)) return;
     vk.vkCmdPushConstants(cb, g_lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
     vk.vkCmdDispatch(cb, 1, 1, 1);
     vka_barrier(cb);
@@ -136,16 +152,16 @@ static int scan_one(VkCommandBuffer cb, batch_t *b, vka_img *im, uint32_t lv, ui
     if (!v) return 0;
     uint32_t w = im->w >> lv ? im->w >> lv : 1, h = im->h >> lv ? im->h >> lv : 1, dz = v3 ? (im->depth >> lv ? im->depth >> lv : 1) : 1;
     int k = b->n++;
-    b->res[k] = (res_t){0, 0, 0xffffffffu, 0, {0}, {0}};
+    *scan_result(b, k) = (res_t){0, 0, 0xffffffffu, 0, {0}, {0}};
     b->r[k] = (rec_t){vka_frame(), im->serial, pass, (uint32_t)im->d.format, w, h, lv, l0, g_d0, g_pdraws, g_pn, {0}, {0}, bind, tid, dz, stats};
     memcpy(b->r[k].vs, g_pvs, sizeof g_pvs); memcpy(b->r[k].fs, g_pfs, sizeof g_pfs);
     VkDescriptorImageInfo ii = {vka_samp_default(), v, VK_IMAGE_LAYOUT_GENERAL};
-    VkDescriptorBufferInfo bi = {g_res.buf, b->off + (VkDeviceSize)k * sizeof(res_t), sizeof(res_t)};
+    VkDescriptorBufferInfo bi = {g_res.buf, b->off + (VkDeviceSize)k * g_stride, sizeof(res_t)};
     VkWriteDescriptorSet wr[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii},
                                   {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi}};
     uint32_t pc[4] = {w, h, v3 ? dz : 0, g_big};   // 2D: layer 0 of the 2D-array view; g_big: DM_VK_NANSCAN_BIG
     vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, v3 ? g_pipe3 : g_pipe);
-    vk.vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_lay, 0, 2, wr); vka_dyn_invalidate();   // the draws' last push is no longer bound (vka_draw.c push_same)
+    if (!scan_bind(cb, wr)) { b->n--; return 0; }
     vk.vkCmdPushConstants(cb, g_lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
     vk.vkCmdDispatch(cb, (w + 7) / 8, (h + 7) / 8, dz);
     return 1;
@@ -171,7 +187,7 @@ int vka_texstats_on(void) {
         }
         g_ts_n = n;
     }
-    return g_ts_n > 0 && V.push_desc;
+    return g_ts_n > 0;
 }
 // DM_VK_TEX_STATS: 1 = this draw's fragment shader is one, its first draw this frame, and lines are left (the caller ends the pass and calls vka_nan_inputs)
 int vka_texstats_probe(uint64_t fs) {
@@ -257,7 +273,7 @@ void vka_nan_dispatch(VkCommandBuffer cb, uint64_t key, vka_img *const *ims, int
 static void report(void *arg) {
     batch_t *b = arg;
     for (int k = 0; k < b->n; k++) {
-        const res_t *r = &b->res[k]; const rec_t *c = &b->r[k];
+        const res_t *r = scan_result(b, k); const rec_t *c = &b->r[k];
         if (c->stats) {   // DM_VK_TEX_STATS: every texture and layer, NaN or not
             if (!vka_texstats_room()) return;
             uint64_t nt = (uint64_t)c->w * c->h * (c->dz ? c->dz : 1); float mx[4]; memcpy(mx, r->mx, sizeof mx);
@@ -276,7 +292,7 @@ static void report(void *arg) {
         }
         if (vka_nan_on() >= 2) {   // only where the count of this attachment grew since its previous scan in this submission
             int j = k - 1; while (j >= 0 && (b->r[j].serial != c->serial || b->r[j].lv != c->lv || b->r[j].layer != c->layer)) j--;
-            if (j >= 0 && b->res[j].nan + b->res[j].inf >= r->nan + r->inf) continue;
+            if (j >= 0 && scan_result(b, j)->nan + scan_result(b, j)->inf >= r->nan + r->inf) continue;
         }
         if (atomic_fetch_add(&g_lines, 1) >= g_maxl) return;
         char keys[400] = ""; size_t o = 0;

@@ -12,4 +12,5 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'dm/tools'))
 import log_digest  # noqa: E402
 
 if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8')
     sys.exit(log_digest.main())

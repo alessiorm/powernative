@@ -67,11 +67,11 @@ class Wiring(unittest.TestCase):
         """Ondevice.checked decides with ShaderState.need; a code update of a pack that plays keeps its library (code only, shaders recommended); an automatic update
         never starts a whole Prepare or a large delta, nor a job the player paused"""
         od = read(J / 'ondevice/java/dev/nxnative/android/Ondevice.java'); ma = read(MAIN / 'MainActivity.java'); pack = read(MAIN / 'Pack.java')
-        checked = od[od.index('void checked(Found f'):od.index('void askPrepare(')]
+        checked = od[od.index('void checked(Found f'):od.index('void askUpdate(')]
         self.assertIn('ShaderState.need(onLayer, older, code, shaders)', checked)
         self.assertNotIn('Pack.libraryOf(pd) == null) {', checked, 'the old rule: code only only for a covered pack with no library')
-        self.assertIn('if (start) { adopt(r, pd, true, false); return; }', checked)
-        self.assertIn('PrepareText.recommendText(minutes, builds)', checked)
+        self.assertIn('if (start) { adopt(f, pd, true, false); return; }', checked)
+        self.assertIn('askUpdate(f, pd, why, count, builds);', checked)
         self.assertIn('if (card && need == ShaderState.Need.CODE_AND_SHADERS) return;', checked)
         self.assertIn('if (card && s.equals("paused") && "user".equals(j.reason())) return;', checked)
         self.assertIn('if (!Pack.deltaAutomatic(packDir, titleId) || !autoTried.add(dump.getPath())) return;', od)
@@ -122,27 +122,30 @@ class Jvm(unittest.TestCase):
     def test_needed_text(self):
         """Every cause names what the player can do: the switch's path, the line's, the folder; then Prepare shaders for a dump, Import a library for any other file"""
         t = self.java('needed', 'SWITCH', 0, 1, -1, 22852)
-        self.assertIn('Shaders while playing is off', t); self.assertIn('the game page › Performance › Advanced › Shaders while playing', t)
-        self.assertIn('Prepare shaders makes them from your dump (about 9-40 minutes', t)
+        self.assertIn('Shaders while playing is off', t); self.assertIn("the game's Options › Speed › Advanced › Shaders while playing", t)
+        self.assertIn('Build shaders makes them from your game files (about 9-40 minutes', t)
         t = self.java('needed', 'ENV', 0, 0, -1, 22852)
-        self.assertIn('DM_VK_LAYER=0', t); self.assertIn('Extra environment', t); self.assertIn('Import a library', t); self.assertNotIn('Prepare shaders', t)
+        self.assertIn('DM_VK_LAYER=0', t); self.assertIn('Extra environment', t); self.assertIn('Import a library', t); self.assertNotIn('Build shaders', t)
         t = self.java('needed', 'UNWRITABLE', 0, 1, -1, 100)
-        self.assertIn('can be written', t); self.assertIn('Storage › Folders', t)
+        self.assertIn('can be written', t); self.assertIn('Files and setup › Folders', t)
         t = self.java('needed', 'NOT_SWITCH2', 0, 1, 512, 22852)
         self.assertIn('translates the 512 new ones (the other 22,340 are reused', t); self.assertNotIn('Shaders while playing', t)
         t = self.java('needed', 'NOT_SWITCH2', 0, 1, 0, 22852)
-        self.assertIn('none needs translating again', t); self.assertNotIn('up to date', t, 'never "up to date" on a card that says Shaders needed')
+        self.assertIn('none needs building again', t); self.assertNotIn('up to date', t, 'never "up to date" on a card that says Shaders needed')
         t = self.java('needed', 'SWITCH', 1, 1, -1, 10)
         self.assertIn('other shader tables', t); self.assertNotIn('Shaders while playing', t, 'the layer cannot fill a library of this version: the switch is no way forward')
         t = self.java('needed', 'NONE', 0, 0, -1, 10)
-        self.assertIn('scripts/pack_android.py', t); self.assertIn('Storage › Import pack', t)
+        self.assertIn('scripts/pack_android.py', t); self.assertIn('Files and setup › Import game setup', t)
 
     def test_on_demand_text(self):
         row, note = self.java('ondemand', 1).split('\t')
         self.assertIn('Build all', row); self.assertIn('Settings › Storage', row); self.assertIn('Build all', note); self.assertNotIn('Prepare again', row + note)
         row, note = self.java('ondemand', 0).split('\t')
         self.assertNotIn('Build all', row + note, 'not a dump: no Build all on its page'); self.assertIn('Import a library', row); self.assertIn('Import a library', note)
-        self.assertIn('Storage \u203a Prepare again', self.java('legacy', 1)); self.assertNotIn('Prepare', self.java('legacy', 0)); self.assertIn('Import a library', self.java('legacy', 0))
+        for dump in (1, 0):   # a game with no NVN shaders (ShaderLibs.noShaderStep): nothing to build and no library to import
+            note = self.java('ondemand', dump, 0).split('\t')[1]
+            self.assertIn('builds them as you play.', note); self.assertNotIn('Build all', note); self.assertNotIn('Import a library', note)
+        self.assertIn('Files and setup \u203a Update', self.java('legacy', 1)); self.assertNotIn('Prepare', self.java('legacy', 0)); self.assertIn('Import a library', self.java('legacy', 0))
 
     def test_need(self):
         """Shaders are the player's choice whenever the game plays without them; required only when nothing plays (no library the host plays, the layer does not cover it).
@@ -161,15 +164,10 @@ class Jvm(unittest.TestCase):
         self.assertEqual(n(0, 0, 0, 1), 'need SHADERS')
 
     def test_auto_delta(self):
-        """A delta update starts by itself when nothing plays meanwhile (required anyway), or when it is small (a quarter of the set at most); otherwise it is an offer"""
-        a = lambda d, t, p: self.java('autodelta', d, t, p)
-        self.assertEqual(a(-1, 22852, 0), 'autodelta false', 'no manifest row: never by itself')
-        self.assertEqual(a(-1, 22852, 1), 'autodelta false')
-        self.assertEqual(a(22396, 22852, 0), 'autodelta true', 'nothing plays: as before')
-        self.assertEqual(a(22396, 22852, 1), 'autodelta false', 'plays meanwhile, nearly the whole set: an offer')
-        self.assertEqual(a(2322, 22852, 1), 'autodelta true', 'the 2026-11-03 translator change: small')
-        self.assertEqual(a(5713, 22852, 1), 'autodelta true'); self.assertEqual(a(5714, 22852, 1), 'autodelta false')
-        self.assertEqual(a(0, 22852, 1), 'autodelta true')
+        """Known deltas may run automatically only when no older library plays."""
+        for delta in (-1, 0, 1, 2322, 22396):
+            self.assertEqual(self.java('autodelta', delta, 1), 'autodelta false')
+            self.assertEqual(self.java('autodelta', delta, 0), 'autodelta ' + str(delta >= 0).lower())
 
     def test_skip_shaders(self):
         """Finish without shaders: when the game plays without the set and the job makes something the pack lacks"""

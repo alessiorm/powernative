@@ -311,6 +311,28 @@ class Tools(Fixture):
         app, vers, dlc = pack_dump.scan(d / 'game.nx')
         self.assertEqual((app, {t: posix(p) for t, p in dlc.items()}), (TID, {DLC: f'{d / "extra.nx"}:addon/{DLC:016x}/romfs'}))
 
+    def test_other_games_beside_are_not_opened(self):   # a games folder: another game's archive is told by the title IDs of its Catalog alone
+        d = self.root / 'many'; d.mkdir(); self.addCleanup(shutil.rmtree, d, True)
+        game = d / 'GameOnly'; shutil.copytree(self.dump, game, ignore=shutil.ignore_patterns('dlc'))
+        add = d / 'DlcOnly'; shutil.copytree(self.dump / 'dlc', add / 'dlc')
+        write_nx(game, d / 'game.nx'); write_nx(add, d / 'extra.nx', '--app-id', f'{TID:016x}'); write_nx(add, d / 'other.nx', '--app-id', f'{TID:016x}')
+        self.assertEqual(nx.titles(d / 'game.nx') & {TID, DLC}, {TID})
+        self.assertIn(DLC, nx.titles(d / 'extra.nx'))
+        self.assertEqual(nup.titles(d / 'game.nx'), nx.titles(d / 'game.nx'))
+        want = pack_dump.scan(d / 'game.nx')
+        self.assertEqual(sorted(want[2]), [DLC])
+        real, opened = nup.open_nup, set()
+        def spy(path): opened.add(os.path.basename(os.fspath(path))); return real(path)
+        for ids, seen in (({TID + 0x10000}, False), ({TID + 0x2000}, False), ({TID - 0x1000}, False), ({DLC}, True), ({TID + 1}, True), (None, True)):
+            opened.clear()
+            with mock.patch.object(nup, 'titles', side_effect=lambda p: ids if os.path.basename(p) == 'other.nx' else nx.titles(p)), mock.patch.object(nup, 'open_nup', spy):
+                self.assertEqual(pack_dump.scan(d / 'game.nx'), want)
+            self.assertEqual('other.nx' in opened, seen, ids)
+        raw = bytearray((d / 'other.nx').read_bytes()); h = nx.Nx(d / 'other.nx').header
+        raw[h.catalog_offset + 40] ^= 1; (d / 'damaged.nx').write_bytes(raw)
+        self.assertIsNone(nx.titles(d / 'damaged.nx'))   # not known: opened, which refuses it, and the scan goes on
+        self.assertEqual(pack_dump.scan(d / 'game.nx'), want)
+
     def test_pack_version_and_dlc_images_match_the_folder(self):
         out = self.root / 'packed'; self.addCleanup(shutil.rmtree, out, True)
         quiet = lambda s: None
@@ -497,6 +519,46 @@ class NcaSnapshots(unittest.TestCase):
             self.assertTrue(romfs.Path(f'{path}:base/data/control.nacp').is_file())   # the control NCA's RomFS
             r = subprocess.run([sys.executable, str(REPO / 'dm/tools/nx.py'), str(path), 'verify'], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_archive_reader_on_virtual_file(self):
+        path = f'{self.comp}:base/romfs/zeros.bin'
+        self.assertFalse(romfs.sequential_archive(path))
+        with romfs.archive_reader(path) as archive:
+            self.assertEqual(archive.read(65530, 12), bytes(12))
+
+    def test_one_descriptor_while_streams_are_open(self):
+        """A scan's small reads do not open the archive each; once its streams are closed nothing holds it (Windows could not delete it)"""
+        import threading
+        n = nx.Nx(self.nx); opened, closed, real, shut = [], [], nx.open_fd, os.close
+        def count(path): opened.append(real(path)); return opened[-1]
+        def close(fd): closed.append(fd); shut(fd)
+        with mock.patch.object(nx, 'open_fd', count), mock.patch.object(nx.os, 'close', close):
+            loaded = len(opened); files = []
+            stack = [n.find(f'update/{VER}/romfs')]
+            while stack:
+                for _, k in n.children(stack.pop()): (stack if n.is_dir(k) else files).append(k)
+            self.assertLessEqual(len(opened) - loaded, 1)   # the tree: one for all its reads
+            self.assertEqual((n._users, n._fd), (0, None))
+            want = [n.open(k).readall() for k in files]
+            before = len(opened)
+            with n.open(files[0]) as a, n.open(files[-1]) as b:
+                for i in range(200): a.seek(i % (len(want[0]) or 1)); a.read(1); b.seek(0); b.read(1)
+                self.assertLessEqual(len(opened) - before, 1)
+                self.assertEqual(n._users, 2)
+            self.assertEqual((n._users, n._fd), (0, None))
+            bad = []
+            def reader():
+                for _ in range(5):
+                    for k, w in zip(files, want):
+                        with n.open(k) as f:
+                            if f.readall() != w: bad.append(k)
+            ts = [threading.Thread(target=reader) for _ in range(8)]
+            for t in ts: t.start()
+            for t in ts: t.join()
+            self.assertEqual((bad, n._users, n._fd), ([], 0, None))
+            n.open(files[0]).read(1)   # a stream nobody closed gives it back when it goes
+            __import__('gc').collect(); self.assertEqual(n._users, 0)
+            self.assertEqual(sorted(opened), sorted(closed))
 
     def test_patched_romfs(self):
         import nca

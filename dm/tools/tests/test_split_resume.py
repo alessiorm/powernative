@@ -66,6 +66,20 @@ class Resume(unittest.TestCase):
         self.assertEqual(scanned, 0); self.assertEqual([r[0] for r in got], [j[1] for j in self.jobs[10:]])
         self.assertIn('progress: 100/100', out)
 
+    def test_resume_loads_only_the_requested_checkpoint(self):
+        cache = self.cache('D')
+        cache.add(0, [fake_scan(self.jobs[0])])
+        cache.flush()
+        cache.add(1, [fake_scan(self.jobs[1])])
+        cache.flush()
+        resumed = self.cache('D')
+        self.assertEqual(resumed.have, {})
+        self.assertEqual(resumed.loaded, (None, {}))
+        self.assertEqual(resumed.cached(0, 1), [fake_scan(self.jobs[0])])
+        self.assertEqual(set(resumed.loaded[1]), {0})
+        self.assertEqual(resumed.cached(1, 1), [fake_scan(self.jobs[1])])
+        self.assertEqual(set(resumed.loaded[1]), {1})
+
     def test_a_cut_file_is_not_taken(self):
         c = ss.ScanCache(self.d, 'D'); self.run_pooled(c)
         files = sorted(f for f in os.listdir(self.d) if f.endswith('.pkl'))
@@ -114,6 +128,16 @@ class Resume(unittest.TestCase):
         self.assertEqual(fallback.cached(0, 1), [fake_scan(loose)])
         self.assertIsNone(fallback.cached(1, 1))
         self.assertIsNone(fallback.cached(2, 1))
+
+    def test_mixed_reuse_batch_scans_only_misses(self):
+        reuse = mock.Mock()
+        reuse.entry.side_effect = lambda job: job[1]
+        hot, cold = self.jobs[:2]
+        reuse.load.side_effect = lambda entry, rel: fake_scan(hot) if rel == hot[1] else None
+        with mock.patch.object(ss, 'scan_file', side_effect=fake_scan) as scan:
+            got = ss.pooled(ss.InProcess(lambda: None, ()), [hot, cold], 2, chunk=2, reuse=reuse)
+        self.assertEqual(got, [fake_scan(hot), fake_scan(cold)])
+        scan.assert_called_once_with(cold)
 
     def test_self_contained_package_member_reuses_by_content(self):
         path = self.tmp / 'program.bnsh'

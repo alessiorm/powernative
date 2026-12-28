@@ -48,6 +48,15 @@ final class GameOrder {
         return out;
     }
 
+    /** Apply a reorder of visible cards without changing the slots of hidden games. */
+    static List<String> withVisibleOrder(List<String> all, List<String> visible) {
+        Set<String> shown = new HashSet<>(visible);
+        List<String> out = new ArrayList<>(all);
+        int next = 0;
+        for (int i = 0; i < all.size(); i++) if (shown.contains(all.get(i))) out.set(i, visible.get(next++));
+        return out;
+    }
+
     /** The ids with one moved by delta places (clamped at the ends); the list given is not changed */
     static List<String> move(List<String> ids, String id, int delta) {
         List<String> out = new ArrayList<>(ids);

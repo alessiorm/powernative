@@ -33,9 +33,9 @@ public final class ExtractService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         try {
             NotificationManager nm = getSystemService(NotificationManager.class);
-            nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Adding Switch files", NotificationManager.IMPORTANCE_LOW));
+            nm.createNotificationChannel(new NotificationChannel(CHANNEL, Tx.s(R.string.add_switch_files_adding), NotificationManager.IMPORTANCE_LOW));
             Notification n = new Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_banana_mono).setOnlyAlertOnce(true).setOngoing(true)
-                    .setCategory(Notification.CATEGORY_PROGRESS).setContentTitle("Adding Switch files").setContentText("Extracting the game's files").build();
+                    .setCategory(Notification.CATEGORY_PROGRESS).setContentTitle(Tx.s(R.string.add_switch_files_adding)).setContentText(Tx.s(R.string.add_switch_files_extracting)).build();
             startForeground(NOTE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         } catch (RuntimeException e) {   // ForegroundServiceStartNotAllowedException, or dataSync's daily time used up
             Log.w(TAG, "nsp: no foreground: " + e);

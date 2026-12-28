@@ -18,8 +18,18 @@ static inline int vklr_applies(int has, uint64_t mem_total, int force) {
     if (force > 0) return 1;
     return mem_total && mem_total <= VKLR_MEM_TOTAL_MAX;
 }
+// The size from which memory pools are placed by parts, MiB, before DM_VK_PLACE_PART_MB (vka_mem.c part_min): the profile's place_part_mb (any device), else its
+// low_ram_place_part_mb where the low-RAM keys apply (low_ram_mb, 0 elsewhere), else 1024. 0 = not set
+static inline int vklr_part_mb(int place_part_mb, int low_ram_mb) { return place_part_mb > 0 ? place_part_mb : low_ram_mb > 0 ? low_ram_mb : 1024; }
 // The image cache's limit under a ceiling (0 = none): the smaller of the two
 static inline uint64_t vklr_ceiling(uint64_t limit, uint64_t ceiling) { return ceiling && limit > ceiling ? ceiling : limit; }
+// Whether a pool placed by parts is left unplaced when the game asks for the pool's own address (vka_mem.c mtl_addr_noplace; hle_nvn.c nvnMemoryPoolGetBufferAddress): its
+// buffers, textures and the commands that name addresses in it still place the parts they touch. key = the profile's low_ram_addr_noplace; low_ram = vka_low_ram();
+// env = DM_VK_ADDR_NOPLACE (-1 unset, 0 off, 1 on any device: an A/B independent of DM_VK_LOW_RAM). Unset: the key where the low-RAM keys apply
+static inline int vklr_addr_noplace(int key, int low_ram, int env) {
+    if (env >= 0) return env > 0;
+    return key && low_ram;
+}
 
 int vka_low_ram(void);                 // the predicate, decided once (vka_tex.c)
 int vka_low_ram_place_part_mb(void);   // the profile's low_ram_place_part_mb where the keys apply, else 0

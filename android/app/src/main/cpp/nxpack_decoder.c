@@ -27,9 +27,12 @@ static void *serve(void *data) {
         dup2(job->socket, STDIN_FILENO) < 0 || dup2(job->socket, STDOUT_FILENO) < 0 ||
         setenv("DM_OODLE_SERVE", "1", 1) != 0) _exit(1);
     close(log);
-    char library[sizeof("libnxhost_0123456789ABCDEF.so")];
-    snprintf(library, sizeof library, "libnxhost_%s.so", job->title);
-    void *host = dlopen(library, RTLD_NOW | RTLD_LOCAL);
+    void *host = dlopen("libnxhost.so", RTLD_NOW | RTLD_LOCAL);
+    int (*select_profile)(const char *, int) = host ? dlsym(host, "nxhost_select") : NULL;
+    if (!select_profile || !select_profile(job->title, 0)) {
+        fprintf(stderr, "[RED] could not select the decoder profile for %s\n", job->title);
+        _exit(1);
+    }
     int (*entry)(int, char **) = host ? dlsym(host, "nxhost_main") : NULL;
     if (!entry) {
         fprintf(stderr, "[RED] could not load the Android game host: %s\n", dlerror());

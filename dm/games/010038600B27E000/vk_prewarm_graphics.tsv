@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 seedds. See LICENSE at the repository root.
+# https://github.com/seedds/nxnative/blob/0f7310dce1bc9934f43950e2e1429e628795a5d7/dm/games/010038600B27E000/pso_manifest.tsv.gz
+# Original SHA-256 0168f8f22a10a9a8444ff75593f6da66ee82a47081a4ebfb66608d433e89cfc3
+# Vertex, pixel, samples, alpha-to-coverage, render records. Library candidates only.
+bcc2ac52f03e8e68	70756769e6155b68	1	0	4
+bcc2ac52f03e8e68	abdaecf4416e0b5f	1	0	1
+bcc2ac52f03e8e68	03d37caab3162f33	1	0	1
+bcc2ac52f03e8e68	9bda36cff19bd84d	1	0	1
+bcc2ac52f03e8e68	22a94553526f2d52	1	0	1
+bcc2ac52f03e8e68	9b94bd72613e51c4	1	0	1
+bcc2ac52f03e8e68	c1b05fbd36a08de2	1	0	1
+bcc2ac52f03e8e68	f84aaa117290082e	1	0	1
+bcc2ac52f03e8e68	b8bdff342aee7f3a	1	0	1
+bcc2ac52f03e8e68	81fd6b3984a852c8	1	0	1
+bcc2ac52f03e8e68	3b4fef3b24694663	1	0	1

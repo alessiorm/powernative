@@ -1,0 +1,20 @@
+# Life is Strange 2 (Switch 1). Provisional Android profile.
+title_id	0100FD101186C000
+program_id	0100FD101186C000
+name	Life is Strange 2
+ipa	LifeIsStrange2.ipa
+app_category	public.app-category.games
+build	v65536	1.1.0	main=bf0088c59d7e97c0674362505f325921	subsdk0=7e9f31f59e001cf5d9b546ffb233f480	sdk=2bf3519216f5b9d3e8ce26863c2e98b6
+package	v65536
+shader_versions	v65536
+modules	main subsdk0 sdk
+romfs_marker	LIS2/Content/Paks/LIS2-Switch-Bulk.pak
+zip_store	.pak:.ttf:.txt:.usm:.metallib
+mem_reserve	0x140000000
+mem_alias	0xf8000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x5000000
+depth_mode	zero
+shader_groups	ShaderArchive-Global-=global ShaderArchive-=game
+shader_note	Life is Strange 2 shaders

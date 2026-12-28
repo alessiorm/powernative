@@ -150,6 +150,11 @@ final class StorageUi {
                 a.runOnUiThread(() -> {
                     wait.dismiss();
                     if (gone(a)) return;
+                    for (Game g : Game.load(a)) for (StorageScan.Item item : l) {
+                        String path = item.file.getPath();
+                        if (path.equals(g.packDir) || path.startsWith(g.packDir + File.separator)
+                                || g.packDir.startsWith(path + File.separator)) a.invalidateGame(g.titleId);
+                    }
                     a.refresh();
                     String done = Tx.s(R.string.game_n_freed, StorageScan.bytes(res.freed));
                     if (res.problems.isEmpty()) new PadFocus.Builder(a).setMessage(done).setPositiveButton(android.R.string.ok, null).show();

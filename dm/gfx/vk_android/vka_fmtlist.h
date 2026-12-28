@@ -39,4 +39,17 @@ enum { VKFL_USAGE_STORAGE = 0x8, VKFL_FEAT_STORAGE_IMAGE = 0x2 };
 static inline uint32_t vkfl_view_usage(uint32_t img_usage, uint32_t view_feats) {
     return view_feats & VKFL_FEAT_STORAGE_IMAGE ? img_usage : img_usage & ~(uint32_t)VKFL_USAGE_STORAGE;
 }
+// The compute pass stores packed RGB9E5 as R32_UINT and the next pass samples the same words as RGB9E5.
+// Turnip cannot use UBWC for RGB9E5, even when the image was created in another format.
+enum { VKFL_R32_UINT = 98, VKFL_RGB9E5 = 123 };
+static inline int vkfl_rgb9e5_storage(const vkfl *l, uint32_t own, uint32_t usage) {
+    return (usage & VKFL_USAGE_STORAGE) && vkfl_has(l, own, VKFL_RGB9E5) && vkfl_has(l, own, VKFL_R32_UINT);
+}
+// Turnip on Adreno 740 can return white blocks when sampling a compressed D16 array after depth writes.
+// Match the reported device ID and leave single-layer shadow maps compressed.
+enum { VKFL_D16 = 124, VKFL_USAGE_SAMPLED = 0x4, VKFL_USAGE_DEPTH = 0x20 };
+static inline int vkfl_turnip_depth_array(uint32_t device, uint32_t format, uint32_t layers, uint32_t usage) {
+    const uint32_t both = VKFL_USAGE_SAMPLED | VKFL_USAGE_DEPTH;
+    return device == 0x43050a01 && format == VKFL_D16 && layers > 1 && (usage & both) == both;
+}
 #endif

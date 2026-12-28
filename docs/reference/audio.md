@@ -4,6 +4,13 @@ The audio renderer (`dm/host/hle_audren.c`), AudioOut, audio devices and codecs.
 
 ## Audio renderer
 
+### A short guest AudioOut tail delays the next refill
+
+- **Symptom:** Two 320-frame buffers starve a 240-frame device callback when the producer needs one callback to refill a descriptor.
+- **Cause:** Waiting until the second callback to release the first descriptor leaves only 160 frames before the next request.
+- **Fix:** At the end of a direct device callback, copy up to 10 ms of the remaining guest PCM before returning its descriptor. Drain that copy first and advance the playback count only after its last sample. Flush discards any remaining copy. OutputStream, AudioRenderer, the feeder ring and the silent sink keep their release timing.
+- **Found on:** [Taiko no Tatsujin: Rhythm Festival](https://github.com/seedds/nxnative/commit/8db1a3f01).
+
 ### Running the SDK's own renderer on the CPU
 
 Check whether the SDK carries the renderer: list the `sdk` module's exports for `nn::audio::server::` and `nn::audio::dsp::CommandListProcessor`. If they are there ([Super Mario Bros. Wonder](../../dm/games/010015100B514000/README.md), SDK 16), do not write a mixer:
@@ -220,6 +227,13 @@ For a replaced DSP renderer the size query keeps the service's work-buffer contr
 - **Found on:** shared CI's `t_audio_stats` ASan/UBSan fixture, reproduced locally without a sound device or game. This is a general AudioOut mechanism; no gameplay reproduction is claimed.
 - **Check:** the existing blocked-diagnostics cases remain intact. The fixture also renders and individually reclaims 100,000 event-driven PCM buffers, so releases cannot be hidden by bulk notification coalescing. The old notifier naturally strands a release in this case; diagnostics distinguish event delivery, PCM contents and returned-buffer identity without retrying the failed wait.
 
+### AudioOut underruns repeatedly after a transient stall
+
+- **Symptom:** A guest that waits once for each released output buffer stays at one block in flight after a stall.
+- **Cause:** Several releases can share a single auto-clear event signal.
+- **Fix:** Signal the guest again while released buffers remain. The internal PCM and OutputStream drains consume their queues directly. The virtual device also supports discovery, format replies and open without an event or flags.
+- **Found on:** [Grounded AudioOut](https://github.com/seedds/nxnative/commit/32f246a63) and [Silksong Switch 2 OutputStream](https://github.com/seedds/nxnative/commit/19d782eee).
+
 ### Stopping an AudioOut releases its pending buffers
 
 - **Symptom:** FMOD waits for buffer release after stopping an AudioOut, hanging the game during a scene transition.
@@ -405,6 +419,14 @@ For a replaced DSP renderer the size query keeps the service's work-buffer contr
 
 ## Timing and catch-up
 
+### Audio consumption during graphics preparation on Android
+
+- **Symptom:** AAudio reports almost a full preparation window of underruns at startup. Queued audio plays before the guest resumes.
+- **Cause:** Graphics preparation blocks guest clock reads. The producer stops advancing while the device and feeder continue to drain the queue on wall time.
+- **Fix:** Publish the active clock wait reasons atomically. During graphics holds (3 and 4), keep the device heartbeat running and return silence without advancing the queue, ring or resampler. Pause the feeder and silent sink too. The watchdog reports held callbacks separately from active playback underruns. With `DM_AUDIO_CONTINUITY=1`, the device callback also checks resampled PCM before muting. It compares steps within each channel at callback boundaries and inside each buffer. Holds and underruns break the comparison. The callback keeps at most 4,096 samples for exact repeat detection and publishes aggregate counts through the existing watchdog snapshot. Lifecycle pauses retain their own handling.
+- **Check:** `t_audio_feed.c` checks the queue across a hold and release. `test_cnt_fast.py` covers overlapping clock holds.
+- **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md#found-on-this-game).
+
 ### At least one rendered frame between two updates
 
 - **Symptom:** the light limiter crashed on a null state pointer (`ApplyLightLimiterEffect`, `sdk+0x228494` / `sdk+0x228614`).
@@ -463,3 +485,25 @@ For a replaced DSP renderer the size query keeps the service's work-buffer contr
 - **Cause:** Admission counted only pending buffers, and polling outputs started a release worker without an event.
 - **Fix:** Count accepted buffers until reclaim and start a worker only when a guest provides an event.
 - **Found on:** Upstream nxnative. [`cb08cd2dd`](https://github.com/seedds/nxnative/commit/cb08cd2dd) [`cf43fe450`](https://github.com/seedds/nxnative/commit/cf43fe450)
+
+### OutputStream startup event
+
+- **Symptom:** An empty stream waits indefinitely for permission to write its first block.
+- **Cause:** Only completion of a queued block signaled the event.
+- **Fix:** On transition to started, reclaim released blocks and signal the bound event outside the lock if the queue has room.
+- **Found on:** [Upstream regression](https://github.com/seedds/nxnative/commit/551a60fd7).
+
+### Short AAudio callbacks drain a normal mixer period
+
+- **Symptom:** Audio repeatedly falls silent even with a small reported burst.
+- **Cause:** A normal latency mixer can request several bursts back to back before the producer runs.
+- **Fix:** Buffer one mixer period plus the usual margin for short bursts on normal latency streams. Keep renderer output direct by default.
+- **Found on:** Dragon Ball Sparking! ZERO upstream. Reproduced with 384-frame callbacks in `t_audio_feed`.
+
+### Game volume follows the other screen on AYN Thor
+
+- **Symptom:** The volume buttons move the main slider but the game stays audible at zero. More presses at the end of the range can change the sound.
+- **Cause:** The Thor applies the lower display's volume to audio from the process showing the black window. The game and `SecondScreenActivity` used to share a process. Making the window non-focusable or returning activity focus to display 0 left the AAudio track at −20 dB through speaker steps 0, 1, 2, 1, 0 with the secondary volume at 6.
+- **Fix:** Run the black window in `:secondary` and leave audio in `:game`. The game [binds the other process while playing](memory.md#a-launcher-on-a-two-screen-phones-other-display-takes-the-games-place-android). No volume setting or game gain needs to change.
+- **Check:** On both the system and Turnip drivers, with both displays held, the same five steps in `dumpsys media.audio_flinger` gave mute, −51 dB, −42 dB, −51 dB and mute, including after a tap on the lower display. The secondary volume stayed at 6. After Home and a return through the launcher on Turnip, one press up gave −51 dB and one down muted the same track.
+- **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md#found-on-this-game) on the AYN Thor.

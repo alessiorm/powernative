@@ -2,6 +2,8 @@
 (a member's source reduced to its RomFS file) are scanned, and the result is kept only when its tables are the profile's byte for byte; otherwise every file is scanned,
 with a line saying why. Either way the outputs are the full split's. A file that holds only shaders found earlier but pairs them anew makes the targeted pairs differ,
 so that dump takes the full scan; with DM_SPLIT_RESUME a stopped fall back resumes as the full scan. No game files needed: a synthetic RomFS and profile."""
+import contextlib
+import io
 import os
 import shutil
 import struct
@@ -10,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -61,6 +64,33 @@ def bnsh(v, p):
     return bytes(d)
 
 
+class OptionalShaderVersions(unittest.TestCase):
+    def test_registered_versions_account_for_every_optional_key(self):
+        for path in sorted((REPO / 'dm/games').glob('*/shader_optional.tsv')):
+            with self.subTest(game=path.parent.name):
+                game = ss._game.Game(path.parent)
+                versions = game.words('shader_versions', '')
+                if len(versions) < 2: continue
+                with mock.patch.object(ss, 'GAME', game):
+                    keys = ss.optional_keys()
+                    self.assertLessEqual(keys, ss.map_keys(game.table('shader_map.tsv')))
+                    # Each exclusive key must be required by exactly its owning build.
+                    required = [keys - ss.optional_keys(version) for version in versions]
+                    self.assertEqual(len(set.union(*required)), len(keys))
+                    self.assertEqual(sum(map(len, required)), len(keys), 'each optional key needs one registered (v<number>) only suffix')
+
+
+class HyruleWarriorsSources(unittest.TestCase):
+    def test_definitive_edition_includes_terrain_without_new_keys(self):
+        with mock.patch.object(ss, 'GAME', ss._game.load('0100AE00096EA000')):
+            sources = {s.split('#', 1)[0] for s in ss.map_sources()}
+            terrain = {f'data/stage/terrain/S{i:03}-Terrain.bin.gz' for i in [*range(16), 22, 30, 81]}
+            files = [(None, name) for name in sources | terrain | {'movie/intro.mp4'}]
+            selected, reason = ss.profile_files(files, [])
+            self.assertIsNone(reason)
+            self.assertEqual(selected, sources | terrain)
+
+
 class Targeted(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()); self.addCleanup(lambda: shutil.rmtree(self.tmp))
@@ -99,6 +129,46 @@ class Targeted(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(a / 'pkg')), sorted(os.listdir(b / 'pkg')))
         for f in os.listdir(a / 'pkg'): self.assertEqual((a / 'pkg' / f).read_bytes(), (b / 'pkg' / f).read_bytes(), f)
         for t in TABLES: self.assertEqual((a / t).read_bytes(), (b / t).read_bytes(), t)
+
+    def test_single_update_matches_version_tagged_profile(self):   # the union profile has v327680 paths, the Android update-only split does not
+        present, _ = self.split('present', False)
+        self.profile_from(present)
+        mapping = self.prof / 'shader_map.tsv'
+        mapping.write_text(mapping.read_text().replace('\t/Shader/', '\t/v327680/Shader/').replace('#BNSH@0x0', '#BNSH@0x100'))
+        self.write('Old/old.bnsh', bnsh(vs(19), ps(19)))
+        full_union, _ = self.split('union', False)
+        old_rows = [ln for ln in (full_union / 'shader_map.tsv').read_text().splitlines() if '\t/Old/' in ln]
+        self.assertEqual(len(old_rows), 2)
+        with mapping.open('a') as f:
+            for row in old_rows: f.write(row.replace('\t/Old/', '\t/v65536/Old/') + '\n')
+        for table in TABLES[1:]:
+            shutil.copyfile(full_union / table, self.prof / table)
+        (self.rom / 'Old/old.bnsh').unlink()
+        (self.prof / 'game.tsv').write_text((self.prof / 'game.tsv').read_text().replace('build\tv0', 'build\tv327680')
+            + 'build\tv65536\t1.0.0\tmain=' + '12' * 16 + '\nshader_versions\tv65536 v327680\n')
+        actual, log = self.split('update-targeted', True)
+        self.assertIn('every file is scanned', log)  # a source prefix alone cannot establish that the key is optional
+        self.same(present, actual)
+
+        mapping.write_text(mapping.read_text().replace('/v65536/Old/', '/Old/'))
+        optional = self.prof / 'shader_optional.tsv'
+        optional.write_text(''.join(row.split('\t')[3] + '\t1.0.0 (v65536) only\n' for row in old_rows))
+        actual, log = self.split('update-with-optional-base', True)
+        self.assertIn('targeted split: its tables match the profile for v327680', log)
+        self.same(present, actual)
+
+        optional.write_text(optional.read_text().replace('(v65536)', '(v327680)', 1))
+        with mock.patch.object(ss, 'GAME', ss._game.Game(self.prof)):
+            self.assertNotIn(old_rows[0].split('\t')[3], ss.optional_keys('v327680'))
+        actual, log = self.split('update-with-missing-source', True)
+        self.assertIn('and the dump has no such file: every file is scanned', log)
+        self.same(present, actual)
+
+    def test_a_cpk_source_can_end_with_an_entry_offset(self):   # Diablo III names a CPK offset before the shader record
+        m = self.prof / 'shader_map.tsv'
+        m.write_text('ps_main.bin\t0\tps\t0000000000001234\t/CPKs/ClientCommon.cpk@0x1478f23#D3@0x4f54\n')
+        with mock.patch.object(ss, 'GAME', ss._game.Game(self.prof)):
+            self.assertEqual(ss.profile_files([('archive', 'CPKs/ClientCommon.cpk')], [str(self.main)]), ({'CPKs/ClientCommon.cpk'}, None))
 
     def test_targeted_equals_full(self):
         full, said = self.split('full', False)
@@ -171,6 +241,40 @@ class Targeted(unittest.TestCase):
                 self.assertIn("targeted split: its tables are the profile's, byte for byte", said)
                 self.same(full, targeted)
 
+    def test_recorded_full_split_requires_the_same_build_profile_and_output(self):
+        baseline, _ = self.split('old', False)
+        self.profile_from(baseline)
+        self.write('Zdup/cross.bnsh', bnsh(vs(1), ps(2)))
+        full, _ = self.split('full', False, files=self.prof / 'shader_files.tsv')
+        def digest(folder): return ss.split_digest((folder / name).read_bytes() for name in TABLES)
+        record = self.prof / 'shader_full.tsv'
+        def stamp(build): record.write_text(f'{build}\t{digest(self.prof)}\t{digest(full)}\n')
+        stamp(BUILD.hex())
+        out, log = self.split('verified', True)
+        self.assertIn('match the recorded full split', log)
+        self.same(full, out)
+        stamp('0' * 32)
+        self.assertIn('not taken', self.split('other', True)[1])
+        stamp(BUILD.hex())
+        with (self.prof / 'shader_facts.tsv').open('a') as f: f.write('# profile changed\n')
+        self.assertIn('not taken', self.split('changed', True)[1])
+        stamp(BUILD.hex())
+        self.write('Zdup/cross.bnsh', bnsh(vs(2), ps(1)))
+        self.assertIn('not taken', self.split('different', True)[1])
+
+    def test_registered_scan_preserves_bundled_build(self):
+        full, _ = self.split('original', False)
+        self.profile_from(full)
+        with (self.prof / 'game.tsv').open('a') as f:
+            f.write('shader_versions\tv0\nbuild\tv1\t1.0.1\tmain=' + 'ab' * 16 + '\nshader_scan\tv1\t6\n')
+        old, _ = self.split('old', True)
+        self.same(full, old)
+        self.main.write_bytes(b'NSO0' + bytes(60) + bytes.fromhex('ab' * 16) + bytes(176))
+        self.write('Shader/new.bnsh', bnsh(vs(3), ps(3)))
+        new, _ = self.split('new', True)
+        self.assertEqual((new / 'pkg/scan-version.txt').read_text(), 'v1\n')
+        self.assertNotEqual((new / 'shader_map.tsv').read_bytes(), (old / 'shader_map.tsv').read_bytes())
+
     def test_another_build_takes_the_full_scan(self):
         full, _ = self.split('full', False); self.profile_from(full)
         self.game_tsv('00' * 16)
@@ -186,6 +290,69 @@ class Targeted(unittest.TestCase):
         self.assertIn("names /Shader/a.bnsh#BNSH", said); self.assertIn('and the dump has no such file: every file is scanned', said)
         self.same(full2, t)
 
+    def test_a_build_without_optional_keys_takes_the_targeted_scan(self):   # shader_optional.tsv: Mario Kart World 1.8.0 as update 917504 lacks one shader of the map
+        self.write('Shader/pack.sarc', sarc([(b'a0.bnsh', bnsh(vs(3), ps(3))), (b'b.bnsh', bnsh(vs(2), ps(2)))]))   # the extra shaders come first: later rows renumber
+        full, _ = self.split('full', False); self.profile_from(full)
+        gone = (self.key(vs(3)), self.key(ps(3)))
+        self.assertIn(f'{gone[0]}\t{gone[1]}\n', (full / 'shader_pairs.tsv').read_text())
+        self.write('Shader/pack.sarc', sarc([(b'b.bnsh', bnsh(vs(2), ps(2)))]))   # the other build's RomFS
+        full2, _ = self.split('full2', False)
+        t, said = self.split('without', True)
+        self.assertIn('not taken, the targeted scan made a shader_map.tsv that differs', said)   # not yet optional: the full scan
+        self.same(full2, t)
+        (self.prof / 'shader_optional.tsv').write_text('# key <TAB> which dumps have it\n' + ''.join(f'{k}\tthe first build only\n' for k in gone))
+        t, said = self.split('optional', True)
+        self.assertIn("compared with the profile's tables less the 2 shader(s) of shader_optional.tsv this dump does not have", said)
+        self.assertIn("its tables are the profile's, byte for byte", said)
+        self.assertIn('progress: 2/2', said)
+        self.same(full2, t)
+        (self.prof / 'shader_optional.tsv').write_text(f'{gone[0]}\tthe first build only\n')   # one of the two missing keys is not optional: the full scan
+        t, said = self.split('half', True)
+        self.assertIn('not taken', said)
+        self.same(full2, t)
+
+    def test_the_zip_probe_opens_only_wanted_files(self):   # a large RomFS (Mario Kart World: 206,326 files) is not opened file by file before the targeted scan
+        files = [(str(self.tmp / 'missing' / f'f{i}'), f'f{i}') for i in range(3)] + [(str(self.rom / 'Shader/a.bnsh'), 'Shader/a.bnsh')]
+        big, todo = ss.scan_jobs(files, {'Shader/a.bnsh'})   # the missing files would raise if they were opened
+        self.assertEqual((big, [f[1] for f in todo]), ([], ['Shader/a.bnsh']))
+        with self.assertRaises(FileNotFoundError): ss.scan_jobs(files)
+
+    def test_legacy_pairs_require_the_complete_scanned_set(self):
+        mesh = {('m', 'p', 'mesh'), ('m', 'q', 'mesh'), ('t', 'm', 'task')}
+        current = ['v\tp']
+        expected = ['m\tp', 'm\tq', 'v\tp']
+        self.assertTrue(ss.matches_legacy_pairs(expected, current, mesh))
+        for wrong in (expected[1:], expected[:-1], expected + ['x\tp'], ['m\tp', 'm\tr', 'v\tp']):
+            self.assertFalse(ss.matches_legacy_pairs(wrong, current, mesh))
+
+    def test_archive_probes_bound_romfs_reads(self):
+        import ttdat
+        reads = []
+
+        class Raw(io.BytesIO):
+            def readinto(self, buf):
+                reads.append(len(buf))
+                return super().readinto(buf)
+
+        def virtual_open(path, mode, buffering=io.DEFAULT_BUFFER_SIZE):
+            return io.BufferedReader(Raw(bytes(256)), buffering)
+
+        with mock.patch.object(ss, 'open', virtual_open), mock.patch.object(ttdat, 'open', virtual_open):
+            for probe in (ss.cra_jobs, ss.zip_jobs, ss.pdat_jobs, ss.mvgl_jobs, ss.ttdat_jobs):
+                self.assertEqual(probe([('plain', 'plain')]), ([], set()))
+        self.assertEqual(reads, [4, 4, 4, 4, 8])
+
+    def test_the_full_zip_probe_prints_progress(self):   # the full scan's probe of every file counts them for the phone's card ('progress: <done>/<total>')
+        files = [(str(self.rom / 'Shader/a.bnsh'), f'f{i}') for i in range(1000)]
+        clock = iter(range(0, 10 ** 6))
+        out = io.StringIO()
+        with mock.patch.object(ss.time, 'monotonic', lambda: next(clock)), contextlib.redirect_stdout(out): ss.zip_jobs(files)
+        lines = out.getvalue().splitlines()
+        self.assertTrue(lines and all(ln.startswith('progress: ') and ln.endswith('/1000') for ln in lines), lines[:3])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out): ss.zip_jobs(files[:999])   # a small RomFS: no lines
+        self.assertEqual(out.getvalue(), '')
+
     def test_no_map_takes_the_full_scan(self):
         full, _ = self.split('full', False)
         t, said = self.split('targeted', True)
@@ -194,6 +361,17 @@ class Targeted(unittest.TestCase):
 
     @staticmethod
     def key(s): return ss.skey(*s)
+
+
+class ContraSources(unittest.TestCase):
+    def test_operation_galuga_keeps_duplicate_only_asset(self):
+        with mock.patch.object(ss, 'GAME', ss._game.load('0100CF401A98E000')):
+            sources = {s.split('#', 1)[0] for s in ss.map_sources()}
+            expected = sources | {'Data/sharedassets14.assets'}
+            files = [(None, name) for name in expected | {'Data/resources.resource'}]
+            selected, reason = ss.profile_files(files, [])
+            self.assertIsNone(reason)
+            self.assertEqual(selected, expected)
 
 
 if __name__ == '__main__': unittest.main()

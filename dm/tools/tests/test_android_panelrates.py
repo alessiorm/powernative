@@ -34,6 +34,12 @@ class Wiring(unittest.TestCase):
         self.assertIn('lsfgFollow.run(); lsfgFollow = null;', g)
 
 
+    def test_frame_limits_use_the_same_rule(self):   # a high_rate game's Frame rate cap list (Prefs.paceCaps, then effectivePaceCap) is held to the same fastest refresh
+        p = (J / 'main/java/dev/nxnative/android/Prefs.java').read_text(encoding='utf-8')
+        self.assertIn('static float maxHz(Context c) { return Lsfg.maxHz(c); }', p)
+        self.assertIn('Profile.paceCaps(PACE_CAPS, highRate(titleId), highRate(titleId) ? maxHz(c) : 0)', p)
+        self.assertNotIn('getSupportedModes', p)   # the modes alone: a display set to 60 Hz in Android's settings still lists its 120 Hz mode
+
 @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'no JDK')
 class Rates(unittest.TestCase):
     def test_jvm(self):

@@ -63,10 +63,14 @@ final class PadOrder {
     PadOrder(Host host, String chosen) { this.host = host; this.chosen = chosen == null ? "" : chosen; }
 
     /** The devices connected at the start: best rank first, then by id */
-    void start(List<Pad> list) {
+    static List<Pad> ranked(List<Pad> list, String chosen) {
         List<Pad> l = new ArrayList<>(list);
         l.sort(Comparator.<Pad>comparingInt(p -> rank(p, chosen)).thenComparingInt(p -> p.id));
-        for (Pad p : l) connected(p);
+        return l;
+    }
+
+    void start(List<Pad> list) {
+        for (Pad p : ranked(list, chosen)) connected(p);
     }
 
     /** A gamepad-like device connected; true when it has a player now */

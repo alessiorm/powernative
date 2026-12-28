@@ -1,0 +1,21 @@
+# Valiant Hearts: Coming Home (Switch 1). Provisional Android profile.
+title_id	0100EDB01D368000
+program_id	0100EDB01D368000
+name	Valiant Hearts: Coming Home
+ipa	ValiantHeartsComingHome.ipa
+app_category	public.app-category.games
+build	v65536	1.0.1	main=672821192681cba487550c46dccedff1	subsdk0=220d36873cbb6d5dc39a9a37127ea80d	sdk=a5cb2175cad2ca2afdd4c13577dbd079
+package	v65536
+shader_versions	v65536
+modules	main subsdk0 sdk
+romfs_marker	Data/resources.assets
+zip_store	.assets:.bundle:.dat:.json:.nro:.ress:.metallib
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x1000000
+stdalloc_cap	0x40000000
+depth_mode	zero
+shader_groups	/Data/=data /.nrr/=nrr /Plugins/=plugins
+shader_note	Valiant Hearts: Coming Home shaders

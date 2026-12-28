@@ -30,6 +30,12 @@ public final class LinkPlayJvmTest {
         tod[29] = "1";
         equal(true, Profile.parse(String.join("\t", tod)).get(0).timeOfDay);
         equal(false, Profile.parse(String.join("\t", Arrays.copyOf(fields, 29))).get(0).timeOfDay);
+        String[] tm = Arrays.copyOf(fields, 36);   // touch_mouse is the 36th column (index 35); a profile without the key, or an older row without the column, offers no Touch input
+        Arrays.fill(tm, 28, 36, "");
+        equal(false, Profile.parse(String.join("\t", tm)).get(0).touchMouse);
+        tm[35] = "1";
+        equal(true, Profile.parse(String.join("\t", tm)).get(0).touchMouse);
+        equal(false, Profile.parse(String.join("\t", Arrays.copyOf(tm, 35))).get(0).touchMouse);
         String code = "0123456789ABCDEF";
         List<String> off = Arrays.asList("DM_COOP=off", "DM_COOP_INTERNET=0", "DM_COOP_ROOM=");
         equal(off, LinkPlayConfig.env(false, "localhost", false, ""));

@@ -51,11 +51,11 @@ class UpdateCheckJvm(unittest.TestCase):
 
 class UpdaterSource(unittest.TestCase):
     def test_manifest(self):
-        self.assertIn('android.permission.REQUEST_INSTALL_PACKAGES', MANIFEST.read_text())
+        self.assertIn('android.permission.REQUEST_INSTALL_PACKAGES', MANIFEST.read_text(encoding='utf-8'))
 
     def test_list_not_latest(self):
         """Every release is a pre-release, which /releases/latest skips: the updater reads the list"""
-        src = (SRC / 'UpdateCheck.java').read_text() + (SRC / 'Updater.java').read_text()
+        src = (SRC / 'UpdateCheck.java').read_text(encoding='utf-8') + (SRC / 'Updater.java').read_text(encoding='utf-8')
         self.assertIn('/releases?per_page=10', src)
         self.assertIn('/api/v1/repos/', src)
         self.assertNotIn('/releases/latest"', src)   # in a string, not the comment that says why
@@ -64,7 +64,7 @@ class UpdaterSource(unittest.TestCase):
     def test_list_not_cached(self):
         """The releases list is asked through a URL with a fresh query parameter and Cache-Control: no-cache (a shared cache in front of git.eden-emu.dev
         served a two-hour-old list after v0.2.3); the download is not (the asset link is new per release and the file is checked)"""
-        src = (SRC / 'Updater.java').read_text()
+        src = (SRC / 'Updater.java').read_text(encoding='utf-8')
         self.assertIn('open(UpdateCheck.busted(s.api, Long.toString(System.currentTimeMillis())), s.accept, s.name, API_CONNECT_MS, API_READ_MS, true)', src)
         self.assertIn('c.setRequestProperty("Cache-Control", "no-cache")', src)
         self.assertIn('c.setRequestProperty("Pragma", "no-cache")', src)
@@ -72,7 +72,7 @@ class UpdaterSource(unittest.TestCase):
 
     def test_install_checks(self):
         """The download is checked against its source's hosts; the install session is limited to this package (Android checks the signer)"""
-        src = (SRC / 'Updater.java').read_text()
+        src = (SRC / 'Updater.java').read_text(encoding='utf-8')
         self.assertIn('UpdateCheck.allowedAsset(u.apk.url, u.release.source)', src)
         self.assertIn('sp.setAppPackageName(', src)
 
@@ -81,7 +81,7 @@ class UpdaterSource(unittest.TestCase):
         runtime and cannot catch it, so the launcher's sources must pass a StringBuffer (issue 252: a crash at start whenever the notes had an image)"""
         import re
         for f in sorted(SRC.glob('*.java')):
-            t = f.read_text()
+            t = f.read_text(encoding='utf-8')
             if not re.search(r'\.append(Replacement|Tail)\(', t):
                 continue
             self.assertNotIn('StringBuilder b = new StringBuilder()', t.split('htmlImages(String s)')[-1].split('}')[0] if f.name == 'ReleaseNotes.java' else '', f.name)

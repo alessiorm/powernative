@@ -71,7 +71,9 @@ class Wiring(unittest.TestCase):
     def test_try_anyway_relaxes_only_named_checks(self):
         src = (ONDEVICE / 'PackService.java').read_text(encoding='utf-8')
         self.assertIn('DumpCheck.check(j.dump(), false, j.tryAnyway())', src)
-        self.assertIn('j.tryAnyway() ? null : splitMatchesProfile(j, split)', src)
+        self.assertIn('String bad = splitMatchesProfile(j, split);', src)
+        self.assertIn('empty = !ShaderLibs.noShaderStep(j.titleId()) && !ShaderLibs.hasShaderEntry(have);', src)
+        self.assertIn('if (!want.isFile() || j.tryAnyway()) return null;', src)
         self.assertIn('PackEngine.setenv("DMSH_VK_REQUIRE_ALL", j.tryAnyway() ? "0" : "1")', src)
 
 

@@ -90,6 +90,10 @@ static void (*g_obs_fn[OBS_MAX])(uint64_t *regs, int param); static int g_obs_ha
 void gate_obs_set(int id, void (*fn)(uint64_t *regs, int param)) { if (id <= 0 || id >= OBS_MAX) die("observation gate number out of range %d", id); g_obs_fn[id] = fn; }
 int gate_obs_present(int id) { return id > 0 && id < OBS_MAX && g_obs_have[id]; }
 typedef struct { uint64_t ret; int kind, arg; uint64_t orig; } gate_t;
+// Fast-path gate lookup table read directly by entry.S _dm_gate for G_CNTPCT / G_CNTVCT.
+// (dm_cnt_fast itself is defined in hle_os.c so standalone host tests that include hle_os.c link cleanly.)
+typedef struct { uint64_t ret, reg; } dm_cnt_ent_t;
+_Alignas(64) dm_cnt_ent_t dm_cnt_tab[2048];
 // All gates, including NROs, are registered by load_modules before guest execution. Grow and rehash there;
 // dispatch only reads the finished table, so no allocation, lock or relocation is needed on the hot path.
 static gate_t *g_gate;
@@ -118,6 +122,13 @@ void gate_register(uint64_t ret_abs, const char *kind, int arg, uint64_t orig) {
     size_t i = gate_h(ret_abs, g_gate_bits) & (g_gate_cap - 1);
     while (g_gate[i].ret) { if (g_gate[i].ret == ret_abs) die("gate registered twice %#llx", ret_abs); i = (i + 1) & (g_gate_cap - 1); }
     g_gate[i] = (gate_t){ret_abs, k, arg, orig}; g_ngate++;
+    if ((k == G_CNTPCT || k == G_CNTVCT) && arg >= 0 && arg <= 28 && arg != 18) {
+        size_t fi = (size_t)((ret_abs >> 2) & 2047u);
+        if (!dm_cnt_tab[fi].ret) {
+            dm_cnt_tab[fi].reg = (uint64_t)arg;
+            __atomic_store_n(&dm_cnt_tab[fi].ret, ret_abs, __ATOMIC_RELEASE);
+        }
+    }
 }
 
 uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr);   // hle_svc.c

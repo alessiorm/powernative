@@ -1,6 +1,5 @@
 // Synthetic modules exercise real relocation and nn::ro calls; no game files or executable guest code required.
 #include "../loader.c"
-void dm_thread_service_connect(void) {}   // threads started so far have nothing to wait for here
 #include "../hle_ro.c"
 void dm_thread_service_connect(void) {}   // threads started so far have nothing to wait for here
 #include <assert.h>
@@ -9,6 +8,7 @@ void dm_thread_service_connect(void) {}   // threads started so far have nothing
 void mtl_present_screen(uint32_t w, uint32_t h) { (void)w; (void)h; }   // loader.c: a screen taller than 16:9; no renderer here
 
 struct dm_flags g_flag;
+int dm_opmode(void) { return 0; }   // synthetic loader runs in handheld mode
 uint64_t now_ns(void) { return 0; }
 void gate_register(uint64_t a, const char *k, int n, uint64_t o) { (void)a; (void)k; (void)n; (void)o; }
 void hlecount_seal(void) {}
@@ -19,8 +19,8 @@ int hle_implements(const char *name) { (void)name; return 0; }
 int svc_nro_deactivate(module_t *m) { m->loaded = 0; return 1; }   // no memory mappings in this fixture
 
 typedef struct {
-    Elf64_Sym sym[4];
-    char names[32];
+    Elf64_Sym sym[5];
+    char names[64];
     Elf64_Dyn dyn[3];
     Elf64_Rela rel[3];
     uint64_t slots[3], value, bss;
@@ -37,11 +37,13 @@ static void fixture(int i) {
     m->base = (uint8_t *)im; m->size = sizeof *im;
     m->guest_size = offsetof(image, bss);
     snprintf(m->name, sizeof m->name, "test%d", i);
-    memcpy(im->names, "\0shared\0late\0absent\0", 20);
-    m->symtab = im->sym; m->strtab = im->names; m->nsym = 4; m->dyn = im->dyn;
+    static const char names[] = "\0shared\0late\0absent\0_ZN2nn2ro10InitializeEv";
+    memcpy(im->names, names, sizeof names);
+    m->symtab = im->sym; m->strtab = im->names; m->nsym = 5; m->dyn = im->dyn;
     im->sym[1] = (Elf64_Sym){.st_name = 1, .st_info = STB_GLOBAL << 4, .st_shndx = i ? 1 : 0, .st_value = offsetof(image, value)};
     im->sym[2] = (Elf64_Sym){.st_name = 8, .st_info = STB_WEAK << 4, .st_shndx = i == 1 ? 1 : 0, .st_value = offsetof(image, value)};
     im->sym[3] = (Elf64_Sym){.st_name = 13, .st_info = STB_WEAK << 4};
+    im->sym[4] = (Elf64_Sym){.st_name = 20, .st_info = STB_GLOBAL << 4, .st_shndx = i == 1, .st_value = offsetof(image, value)};
     im->dyn[0] = (Elf64_Dyn){.d_tag = DT_RELA, .d_un.d_ptr = offsetof(image, rel)};
     im->dyn[1] = (Elf64_Dyn){.d_tag = DT_RELASZ, .d_un.d_val = sizeof im->rel};
     for (int k = 0; k < 3; k++) im->rel[k] = (Elf64_Rela){.r_offset = offsetof(image, slots) + 8 * k, .r_info = (uint64_t)(k + 1) << 32 | R_AARCH64_ABS64, .r_addend = k == 0 ? 8 : 0};
@@ -73,6 +75,13 @@ static void rtld_manual_lookup(void) {
 void *dm_bigstack_caller(void *caller) { return caller; }
 
 int main(void) {
+    uint32_t loop[10] = {0};
+    module_t sdk = {.base = (uint8_t *)loop, .size = sizeof loop, .text_end = sizeof loop, .n_alias_cut = 10};
+    for (unsigned i = 0; i < 10; i++) { sdk.alias_cut[i].off = 4 * i; sdk.alias_cut[i].new_word = i + 1; }
+    apply_alias_cuts(&sdk, 64ull << 30);
+    for (unsigned i = 0; i < 10; i++) assert(!loop[i]);
+    apply_alias_cuts(&sdk, 5ull << 30);
+    for (unsigned i = 0; i < 10; i++) assert(loop[i] == i + 1);
     rtld_manual_lookup();
     FILE *manifest = tmpfile(); assert(manifest);
     fputs("# NRO manifest\n\nrefused 00 128\n", manifest);
@@ -100,6 +109,8 @@ int main(void) {
     assert(images[0].slots[0] == (uint64_t)&missing + 8);
     assert(images[0].slots[1] == 0 && images[0].slots[2] == 0);
     assert(!guest_sym("shared"));
+    const char *forced = "_ZN2nn2ro10InitializeEv";
+    assert(h_ro_LookupSymbol(&found, forced) != 0);   // the host hook alone does not add a guest export
     size_t size = 0; assert(h_ro_GetBufferSize(&size, raw[0]) == 0 && size == 32);
 
     assert(!g_mod[1].pristine && !g_mod[2].pristine);
@@ -126,7 +137,10 @@ int main(void) {
     assert(images[0].slots[0] == second + 8 && images[1].slots[0] == second + 8);
     assert(images[0].slots[1] == first && images[2].slots[1] == first);
     assert(images[0].slots[2] == 0);
-    uintptr_t p; assert(h_ro_LookupModuleSymbol(&p, &handles[0], "shared") == 0 && p == first);
+    uintptr_t p;
+    assert(h_ro_LookupSymbol(&p, forced) == 0 && p == (uintptr_t)force_lookup(forced));
+    assert((uintptr_t)guest_sym(forced) == first);   // host callers still get the guest implementation
+    assert(h_ro_LookupModuleSymbol(&p, &handles[0], "shared") == 0 && p == first);
     assert(h_ro_LoadModule(&handles[0], raw[0], NULL, 32, 1) != 0);
 
     unload(2);

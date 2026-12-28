@@ -43,6 +43,7 @@ aaudio_result_t AAudioStream_waitForStateChange(AAudioStream *s, aaudio_stream_s
 aaudio_result_t AAudioStream_setBufferSizeInFrames(AAudioStream *s, int32_t numFrames);
 int32_t AAudioStream_getBufferCapacityInFrames(AAudioStream *s);
 int32_t AAudioStream_getFramesPerBurst(AAudioStream *s);
+int32_t AAudioStream_getXRunCount(AAudioStream *s);
 int32_t AAudioStream_getSampleRate(AAudioStream *s);
 int32_t AAudioStream_getDeviceId(AAudioStream *s);
 aaudio_sharing_mode_t AAudioStream_getSharingMode(AAudioStream *s);

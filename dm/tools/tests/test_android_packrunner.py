@@ -48,6 +48,19 @@ def runner_source():
 
 @unittest.skipUnless(hasattr(__import__('os'), 'fork'), 'the runner forks each tool, as on the phone: a POSIX host (Linux, macOS, WSL)')
 class Runner(unittest.TestCase):
+    def test_tool_globals_released_before_next_step(self):
+        # A function holds its globals, including large module-level translation results.
+        with tempfile.TemporaryDirectory(prefix='packrunner_') as d:
+            tool = Path(d, 'shader.py')
+            tool.write_text("import sys, weakref\ndef translate(): pass\nresults = bytearray(1024 * 1024)\nsys.tool_ref = weakref.ref(translate)\n")
+            check = """import gc
+gc.disable()  # do not depend on allocation thresholds
+assert run(sys.argv[1], [], [], None) == 0
+assert sys.tool_ref() is None, 'tool globals still live after run returned'
+"""
+            r = subprocess.run([sys.executable, '-c', runner_source() + check, str(tool)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
     @classmethod
     def setUpClass(cls):
         with tempfile.TemporaryDirectory(prefix='packrunner_') as d:

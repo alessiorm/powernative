@@ -378,7 +378,7 @@ final class GamesFolders {
     private static void addGamesFolderCard(MainActivity a, LinearLayout box, android.app.AlertDialog[] d, String t) {
         LinearLayout c = Ui.inner(a, R.color.bn_tint);
         TextView v = Ui.text(a, name(t), 15, R.color.bn_text, 600);
-        v.setTextIsSelectable(true);
+        Ui.copyOnHold(v);
         c.addView(v);
         LinearLayout r = Ui.row(a);
         r.addView(Ui.button(a, Tx.s(R.string.common_remove), Ui.Kind.QUIET, x -> {
@@ -399,7 +399,7 @@ final class GamesFolders {
         String shown = shared != null ? shared + Tx.s(R.string.saves_root_shared_paren)
                 : AppStorage.saves(a).getPath() + Tx.s(R.string.prepare_default_in_app_paren);
         TextView v = Ui.small(a, shown);
-        v.setTextIsSelectable(true);
+        Ui.copyOnHold(v);
         Ui.add(c, v, 4);
         Ui.add(c, Ui.small(a, Tx.s(R.string.saves_root_hint)), 6);
         LinearLayout r = Ui.row(a);

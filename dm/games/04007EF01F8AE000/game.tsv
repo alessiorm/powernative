@@ -37,6 +37,51 @@ dlss_standin	1
 # Android: the 2560x1440 AV1 movies (50-70 Mbit/s) decode on dav1d frame-parallel, not the phone's hardware decoder: Qualcomm's c2.qti.av1.decoder on the Adreno 740
 # dropped 521 of 1200 frames of NR14_00 (22-23 fps), dav1d frame-parallel plays it and the opening at 30 fps with no drops (dm/games/README.md av1_decoder)
 av1_decoder	dav1d
+# ---- Frame generation (Android: the motion-vector engine, dm/gfx/vk_android/vka_fgprof.c; dm/games/README.md, the fg_* keys) ----
+# The engine runs on this game: the DLSS op gives depth (reversed Z, D32) and unjittered render-size motion vectors (RG16F; NGX flags 0x2000000a).
+# The picture without UI is colour target 0 of the tonemap pass (fragment 4e9941d610533734, RGBA8) at its end; the UI layer is the texture the composite draw (fragment
+# c478e7c70173f0b8) samples, put over it by transmittance, the engine's only composite (out = L.rgb + P.rgb * L.a in linear light; measured on the game's snapshots:
+# 99.98 % of pixels within 1 LSB)
+fg_mv	on
+fg_ui_pre	4e9941d610533734
+fg_ui_layer	c478e7c70173f0b8
+# The rules turned on here: world-anchored labels and markers (UI flow, with its motion-vector gate), the static candidate (the character's shadow) with its depth
+# gate, the both-occluded rule, the scene cut guard, the gate's three rules for look-alike icons and small moves (battle unit icons), and the tile cap rule
+# (the world map's many place names move more than 128 tiles), the split rule (a place name touching the minimap moves alone), and the screen-fixed overlay rule (the battle
+# cursor, an additive 3D draw without depth or vectors, when the camera follows it), and the both-occluded blend with its one-side spill rule (gaps beside
+# a running character). Not the screen-door dither rule (off on this game)
+fg_feature	uiflow
+fg_feature	uigate
+fg_feature	static
+fg_feature	staticz
+fg_feature	bothfar
+fg_feature	cut
+fg_feature	uipick
+fg_feature	uicons
+fg_feature	uismall
+fg_feature	uicap
+fg_feature	uisplit
+fg_feature	stfix
+# Both occluded and the two unwarped pixels alike (within tol): their blend, not the farther side (a gap between a running character's arm and body or legs
+# showed a slab or torn shards there; the white steps, 7-18 % fewer large errors, about 0 ms). With it, one-side spill: a side whose sample lies within the
+# character's outline spill counts as occluded too, only on flat background (the thin dark dashed rim in those gaps goes; about 0.003 ms on the Pad 3)
+fg_feature	bothu
+fg_feature	onespill
+# Tuning measured on this game (the engine's core defaults are the same numbers but cut_mv, absolute 250 render px at 1132x638 = 0.220848056537 of the render width).
+# uissupr 2, uispass 3, uisguard 2: the split rule's 5x5 tile support, three passes and the reach-limited guard (battle unit
+# icons near the screen edge on vertical camera pans, whose speed grows down the screen); uisinteg 0: object integrity off (on, it held icons near the right edge back)
+fg_tune	ratio	0.05
+fg_tune	tol	40
+fg_tune	edge	1.15
+fg_tune	fill	6
+fg_tune	uisr	12
+fg_tune	uissupr	2
+fg_tune	uisinteg	0
+fg_tune	uispass	3
+fg_tune	uisguard	2
+fg_tune	cut_res	12
+fg_tune	cut_corr	0.5
+fg_tune	cut_mv	0.220848056537
 # ---- Recommended settings (the launcher, Recommend.java; dm/games/README.md recommend) ----
 # Phone's own driver Qualcomm's before 512.800 (driverID 8, VkPhysicalDeviceProperties.driverVersion major 512, minor below 800: the host's own qcom_old rule, vka_dev.c):
 # an installed Turnip (driverID 18, MESA_TURNIP). README.md "Tested devices": on the AYN Thor (Adreno 740) the stock 512.676.53 runs with faults, characters and some

@@ -4,7 +4,7 @@
 #include <stdio.h>
 
 Result swkbd_show(void *out, const void *arg, int (*input)(const char *, const char *, const char *, const char *, int, char *, int));
-int front_text_input(const char *t, const char *s, const char *g, const char *i, int m, char *o, int c) { (void)t; (void)s; (void)g; (void)i; (void)m; (void)o; (void)c; return -1; }
+
 
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("  ✗ "); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -20,6 +20,33 @@ static int stub(const char *t, const char *s, const char *g, const char *i, int 
     (void)s; (void)g; g_called++; snprintf(g_title, sizeof g_title, "%s", t); snprintf(g_init, sizeof g_init, "%s", i); g_max = m;
     if (g_ret > 0) snprintf(o, c, "%s", g_reply);
     return g_ret;
+}
+
+int front_text_input(const char *t, const char *s, const char *g, const char *i, int m, char *o, int c) {
+    return stub(t, s, g, i, m, o, c);
+}
+#include "../hle_swkbd.c"
+static ikb_str_arg changes[2], accepted;
+static int changed_count;
+static void record_change(const ikb_str_arg *a) { if (changed_count < 2) changes[changed_count] = *a; changed_count++; }
+static void record_enter(const ikb_str_arg *a) { accepted = *a; }
+static void inline_keyboard(void) {
+    int keyboard;
+    const uint16_t start[] = {'H', 'i', 0x00e9, 0};
+    h_ikb_Init(&keyboard, NULL);
+    h_ikb_SetChanged(&keyboard, record_change);
+    h_ikb_SetEnter(&keyboard, record_enter);
+    h_ikb_SetText(&keyboard, start);
+    g_ret = 1; g_reply = "Edited"; g_called = changed_count = 0;
+    h_ikb_Appear(&keyboard, NULL);
+    CHECK(h_ikb_Calc(&keyboard) == 3 && changed_count == 1 && g_called == 0, "Appear sends the starting callback before opening the prompt");
+    CHECK(changes[0].length == 3 && changes[0].cursor == 3 && !memcmp(changes[0].str, start, sizeof start), "starting callback carries UTF-16 text");
+    CHECK(h_ikb_Calc(&keyboard) == 1 && changed_count == 2 && g_called == 1, "the next Calc runs the input and delivers the edit");
+    CHECK(!strcmp(g_init, "Hi\xc3\xa9") && accepted.length == 6 && accepted.str[0] == 'E', "prompt receives the starting text and enter receives the edit");
+    changed_count = 0;
+    h_ikb_Appear(&keyboard, NULL);
+    CHECK(h_ikb_Calc(&keyboard) == 3 && changed_count == 1 && changes[0].length == 0, "a new Appear without SetInputText starts empty");
+    h_ikb_Fin(&keyboard);
 }
 
 static uint8_t arg[0x580], work[0x1000], sbuf[0x7d4];   // ShowKeyboardArg through SDK 18 (+0x518) and a hypothetical future offset (+0x560)
@@ -46,6 +73,7 @@ void dm_applet_leave(void) {}
 void guest_clock_freeze_for(int reason, int on) { (void)reason; (void)on; }   // the real implementation is in hle_os.c; the unit test does not care about the clock
 int main(void) {
     unsetenv("DM_KBD");
+    inline_keyboard();
     static const uint16_t hero[] = {'H', 'e', 'r', 'o'};
 
     printf("1 OK, UTF-8 output (what the game actually uses)\n");
@@ -77,6 +105,18 @@ int main(void) {
     CHECK(r == 0 && bytes_eq(w4, sizeof w4), "UTF-16 write-back bytes differ");
     CHECK(str.n == sizeof sbuf, "String byte count %llu changed, the SDK leaves the capacity", (unsigned long long)str.n);
     CHECK(g_init[0] == 0, "initial length 0 should give no initial text");
+
+    // Zero through eight bytes include a one-byte buffer, odd sizes, and
+    // space for half a surrogate pair. Bytes beyond the capacity stay untouched.
+    for (size_t cap = 0; cap <= 8; cap++) {
+        mkarg(0, 16, hero, 0); str.n = cap; g_reply = "A\xF0\x9F\x98\x80";
+        CHECK(swkbd_show(&str, arg, stub) == RES_OK && str.n == cap, "capacity %zu changed", cap);
+        static const uint8_t full[] = {'A', 0, 0x3D, 0xD8, 0, 0xDE, 0, 0};
+        for (size_t i = 0; i <= cap; i++) {
+            uint8_t want = i == cap ? 0xAA : cap == 8 ? full[i] : i == 0 && cap >= 4 ? 'A' : 0;
+            CHECK(sbuf[i] == want, "capacity %zu byte %zu differs", cap, i);
+        }
+    }
 
     printf("5 maximum length truncation (3 characters)\n");
     mkarg(1, 3, hero, 4); g_ret = 1; g_reply = "ABCDE";

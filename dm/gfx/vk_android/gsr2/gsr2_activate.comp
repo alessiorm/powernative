@@ -6,7 +6,9 @@
 // Snapdragon GSR2 3-pass (snapdragon-gsr d926f074, sgsr/v2/include/glsl_3_pass_cs/sgsr2_activate.comp; BSD-3-Clause, notice above and LICENSE) for NVN2's DLSS
 // stand-in (vka_dlss.c). Changes from upstream: texel fetches in place of gathers; the disocclusion depth
 // test reads the previous frame's nearest depth (a ping-pong copy) in place of this frame's at the reprojected place; reversed depth (max, d > 1e-5); luma history in
-// RGBA16F in place of a packed R32UI; velocity rejection (vrej, vlo, vk: this pixel's motion against the previous frame's over the reprojected 2x2, on a 640x360 grid).
+// RGBA16F in place of a packed R32UI; velocity rejection (vrej, vlo, vk: this pixel's motion against the previous frame's over the reprojected 2x2, on a 640x360 grid);
+// NaN/Inf depth and motion (this frame's buffer and the previous frame's) read as 0, as in gsr2_convert.comp: a NaN depthclip would blacken the upscale output
+// and the history it is stored into, with no way back short of discarding the history images.
 precision highp float;
 precision highp int;
 layout(local_size_x = 8, local_size_y = 8) in;
@@ -17,7 +19,7 @@ layout(set = 0, binding = 3) uniform highp sampler2D PrevMotionDepthAlphaBuffer;
 layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D MotionDepthClipAlphaBuffer;
 layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D LumaHistory;
 layout(push_constant) uniform P { vec2 renderSize; vec2 renderSizeRcp; vec2 mvs; float kfov; float reset; ivec2 cbase; float vrej; float vlo; float vk; } p;
-float PD(ivec2 q) { return texelFetch(PrevMotionDepthAlphaBuffer, clamp(q, ivec2(0), ivec2(p.renderSize) - 1), 0).z; }
+float PD(ivec2 q) { float d = texelFetch(PrevMotionDepthAlphaBuffer, clamp(q, ivec2(0), ivec2(p.renderSize) - 1), 0).z; return (isnan(d) || isinf(d)) ? 0.0 : d; }
 void main()
 {
     ivec2 ip = ivec2(gl_GlobalInvocationID.xy);
@@ -26,6 +28,9 @@ void main()
     float luma_reference = texelFetch(YCoCgColor, ip, 0).x;
     vec4 mda = texelFetch(MotionDepthAlphaBuffer, ip, 0);
     float depth = mda.z; float alphamask = mda.w; vec2 motion = mda.xy;
+    depth = (isnan(depth) || isinf(depth)) ? 0.0 : depth;
+    alphamask = isnan(alphamask) ? 0.0 : alphamask;
+    motion = mix(mix(motion, vec2(0.0), isnan(motion)), vec2(0.0), isinf(motion));
     vec2 PrevUV = vec2(-0.5 * motion.x + ViewportUV.x, -0.5 * motion.y + ViewportUV.y);
     vec2 pf = PrevUV * p.renderSize - 0.5; ivec2 ib = ivec2(floor(pf)); vec2 fr = pf - floor(pf);
     float depthclip = 0.0;
@@ -50,11 +55,13 @@ void main()
         for (int k = 0; k < 4; k++) {
             ivec2 q = clamp(ib + ivec2(k & 1, k >> 1), ivec2(0), ivec2(p.renderSize) - 1);
             vec2 pm = texelFetch(PrevMotionDepthAlphaBuffer, q, 0).xy;
+            pm = mix(mix(pm, vec2(0.0), isnan(pm)), vec2(0.0), isinf(pm));
             dv = min(dv, length(0.5 * (motion - pm) * vec2(640.0, 360.0)));
         }
         depthclip = max(depthclip, clamp((dv - p.vlo) * p.vk, 0.0, 1.0) * p.vrej);
     }
     vec2 prev_luma_diff = p.reset != 0.0 ? vec2(0.0) : texelFetch(PrevLumaHistory, clamp(ib, ivec2(0), ivec2(p.renderSize) - 1), 0).xy;
+    prev_luma_diff = mix(mix(prev_luma_diff, vec2(0.0), isnan(prev_luma_diff)), vec2(0.0), isinf(prev_luma_diff));
     bool enable = false;
     if (depthclip + p.reset < 0.1) enable = all(greaterThanEqual(PrevUV, vec2(0.0))) && all(lessThanEqual(PrevUV, vec2(1.0)));
     float luma_diff = luma_reference - prev_luma_diff.x;

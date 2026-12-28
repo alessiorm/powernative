@@ -19,6 +19,8 @@ final class PadMap {
     /** The standard sources (all but C and Z): an edited map names each of them */
     static final int STANDARD = 16;
     static final int NONE = -1;
+    static final int PRESET_SWITCH = 0, PRESET_XBOX_ABXY = 1, PRESET_XBOX_AB = 2;
+    private static final int[][] FACE_PRESETS = {{1, 0, 3, 2}, {0, 1, 2, 3}, {0, 1, 3, 2}};
     /** Switch buttons by DM_BTN_* bit (dm_input.h) */
     static final String[] SWITCH = {"A", "B", "X", "Y", "LS", "RS", "L", "R", "ZL", "ZR", "PLUS", "MINUS", "LEFT", "UP", "RIGHT", "DOWN"};
     /** The order the editor lists them in, and their names there */
@@ -89,6 +91,36 @@ final class PadMap {
         for (int i = 0; i < STANDARD; i++) set[i] = true;
     }
 
+    /** Quick face layout preset (PRESET_SWITCH, PRESET_XBOX_ABXY, PRESET_XBOX_AB); sets face targets 0..3 directly without rewriting non-face assignments */
+    void applyFacePreset(int preset) {
+        if (preset < PRESET_SWITCH || preset > PRESET_XBOX_AB) return;
+        int[] f = FACE_PRESETS[preset];
+        for (int i = 0; i < f.length; i++) target[i] = f[i];
+        for (int i = 0; i < STANDARD; i++) set[i] = true;
+    }
+
+    /** Stable preference key suffix for an InputDevice (VID_PID when known, else normalized name_; "" if unknown) */
+    static String deviceKey(int vendorId, int productId, String name) {
+        if (vendorId > 0 || productId > 0) {
+            return String.format(java.util.Locale.ROOT, "%04x_%04x", vendorId & 0xffff, productId & 0xffff);
+        }
+        if (name == null) return "";
+        StringBuilder b = new StringBuilder();
+        boolean sep = false;
+        for (int i = 0; i < name.length() && b.length() < 40; i++) {
+            char c = name.charAt(i);
+            if (c >= 'A' && c <= 'Z') c = (char) (c + ('a' - 'A'));
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+                if (sep && b.length() > 0 && b.length() < 39) b.append('_');
+                if (b.length() < 40) b.append(c);
+                sep = false;
+            } else if (b.length() > 0) {
+                sep = true;
+            }
+        }
+        return b.length() > 0 ? "name_" + b : "";
+    }
+
     /** The sources that press Switch button sw, their names joined ("BUTTON_B"), "nothing" when none */
     String pressedBy(int sw) {
         StringBuilder b = new StringBuilder();
@@ -99,10 +131,10 @@ final class PadMap {
     /** A source as the editor names it: Android's name with BUTTON_ dropped ("A", "L1", "DPAD_UP") */
     static String label(int src) { String n = SOURCES[src]; return n.startsWith("BUTTON_") ? n.substring(7) : n; }
 
-    /** A game's Button mapping row: its own mapping's summary, or for a game without one Settings' mapping named as such ("As in Settings: no buttons moved"), so the row never reads "Default · Default" */
+    /** A game's Button mapping row: its own mapping's summary, or for a game without one Settings' mapping named as such ("Default: Custom (2 buttons moved)") */
     static String gameLabel(boolean own, String spec) {
         String s = summary(spec);
-        return own ? s : "As in Settings: " + (s.equals("Default") ? "no buttons moved" : s);
+        return own || s.equals("Default") ? s : "Default: " + s;
     }
 
     /** A spec as the settings row shows it */

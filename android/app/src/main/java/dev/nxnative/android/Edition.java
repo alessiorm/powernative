@@ -10,7 +10,7 @@ import java.util.Map;
 /**
  * A game's edition: a dump folder that also holds program 1 (a Switch 2 Edition: Super Mario Bros. Wonder's 040015100B514001 beside 010015100B514000, at
  * updates/&lt;v&gt;/program/1/ in the console's layout, DumpLayout.programDir) plays either program from one card. The card keeps the application's title ID; the
- * switch (per application, the game page) picks program 1, which has its own profile, host (libnxhost_&lt;its ID&gt;.so) and pack (pack_android.py --program 1),
+ * switch (per application, the game page) picks program 1, which has its own profile and pack (pack_android.py --program 1),
  * while the save stays the application's, as on the console (GameActivity save_id). Program 1 is offered only when this APK has its profile. A .nup holds
  * program 0 only, so its card has no switch; an .nx's program 1 is found as its packages or folder (DumpLayout.programSpec). A dump whose game this APK
  * does not run but whose program 1 it does gets a card of program 1 itself
@@ -55,9 +55,9 @@ final class Edition {
     static boolean isProgram1(Game g) { return g.titleId.equals(program1(new File(g.gameDir))); }
 
     /** The program whose metadata belongs on the card. Reads the dump off the main thread. */
-    static int metadataProgram(Game g, boolean switched) {
+    static String metadataTitle(Game g, boolean switched) {
         String p1 = program1(new File(g.gameDir));
-        return p1 != null && (p1.equals(g.titleId) || switched && Profile.of(p1) != null) ? 1 : 0;
+        return p1 != null && (p1.equals(g.titleId) || switched && Profile.of(p1) != null) ? p1 : null;
     }
 
     static File controlDir(File game, int program) {
@@ -88,6 +88,17 @@ final class Edition {
         for (File d : places)
             if (new File(d, "pack.tsv").isFile()) return new Game(p1, name(g), g.gameDir, d.getPath());
         return null;
+    }
+
+    /**
+     * The game whose settings a card's page shows: the one Play starts, so with the switch on, program 1 under its own title ID (GameActivity reads the running program's
+     * settings; a setting saved under the card's ID never reached the edition). Without a pack yet, program 1 with the pack folder Prepare will make
+     */
+    static Game forSettings(Context c, Game g) {
+        if (!on(c, g.titleId) || !offered(g)) return g;
+        Game e = forPlay(c, g);
+        String p1 = program1(new File(g.gameDir));
+        return e != null ? e : new Game(p1, name(g), g.gameDir, AppStorage.pack(c, p1).getPath());
     }
 
     /** Program 1's name on the card: the game's with the edition */

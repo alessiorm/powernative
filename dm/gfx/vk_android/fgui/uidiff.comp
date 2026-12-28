@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: MIT
+#version 450
+// The UI layer of a game frame whose UI is drawn into its window image (vka_fgui.c, the profile's fg_ui_src ndsr; vka_fgrules.h fgr_ui_layer). lay holds the window's
+// crop F (the picture with UI, as presented: a bit copy) and is rewritten in place with the layer; pre is the picture without UI P (the window rectangle copied when the
+// NDSR stand-in wrote it). Per pixel on the stored 8-bit values (an RGBA8 UNORM load gives the code / 255, so equal floats are equal bits): RGB equal, the layer is
+// (0, 0, 0, 1) (the picture shows through), else (F's RGB, 0) (opaque UI). Under the composite out = L.rgb + G.rgb * L.a (fgmv/resolve*.comp) that gives F where the mask
+// is set. Each invocation reads and writes its own pixel only. Counters per workgroup into the command slot's words from off: mask pixels, pixels, mask pixels whose
+// window alpha is below 1, other pixels whose window alpha is below 1.
+// mode 1 (fg_ui_alpha 1: the NDSR stand-in wrote the window's alpha 0, so the HUD's blend left its coverage a there): a mask pixel with 0 < a < 1 gets a fractional layer,
+// L = (enc(f - om p), om) in linear light with om = 1 - a (f, p: F and P decoded), so a still frame (G = P) gives F again; alpha 0 or 1 stays opaque as above
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0, rgba8) uniform image2D lay;             // in: the window's crop; out: the UI layer
+layout(set = 0, binding = 1, rgba8) uniform readonly image2D pre;    // the picture without UI
+layout(set = 0, binding = 2, std430) buffer Stats { uint c[]; };     // per command slot (4 words from off)
+layout(push_constant) uniform PC { int w, h; uint off, mode; } pc;
+shared uint sm, sn, sa, so;
+vec3 dec(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
+vec3 enc(vec3 l) { l = clamp(l, 0.0, 1.0); return mix(l * 12.92, 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), l)); }
+// om a multiple of 1 / 255, capped (rounded down) so that no channel of f - om p is below 0: a still frame then gives F exactly (vka_fgrules.h's test: within 1 code)
+vec4 frac_layer(vec3 f, vec3 p, float om) {
+    vec3 fl = dec(f), pl = dec(p), r = mix(vec3(1.0), fl / max(pl, vec3(1e-6)), greaterThan(pl, vec3(0.0)));
+    om = min(om, floor(255.0 * min(min(r.r, r.g), r.b)) / 255.0);
+    return vec4(enc(max(fl - om * pl, vec3(0.0))), om);
+}
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (gl_LocalInvocationIndex == 0u) { sm = 0u; sn = 0u; sa = 0u; so = 0u; }
+    barrier();
+    if (p.x < pc.w && p.y < pc.h) {
+        vec4 f = imageLoad(lay, p), q = imageLoad(pre, p);
+        bool ui = any(notEqual(f.rgb, q.rgb)), al = f.a < 1.0;
+        vec4 L = ui ? vec4(f.rgb, 0.0) : vec4(0.0, 0.0, 0.0, 1.0);
+        uint ab = uint(f.a * 255.0 + 0.5);
+        if (pc.mode == 1u && ui && ab != 0u && ab != 255u) L = frac_layer(f.rgb, q.rgb, float(255u - ab) / 255.0);
+        imageStore(lay, p, L);
+        atomicAdd(sn, 1u);
+        if (ui) { atomicAdd(sm, 1u); if (al) atomicAdd(sa, 1u); } else if (al) atomicAdd(so, 1u);
+    }
+    barrier();
+    if (gl_LocalInvocationIndex == 0u && sn != 0u) { atomicAdd(c[pc.off], sm); atomicAdd(c[pc.off + 1u], sn); atomicAdd(c[pc.off + 2u], sa); atomicAdd(c[pc.off + 3u], so); }
+}

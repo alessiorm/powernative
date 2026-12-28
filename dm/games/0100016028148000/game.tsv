@@ -1,0 +1,22 @@
+# The Room 4: Old Sins (Switch 1). Provisional Android profile.
+title_id	0100016028148000
+program_id	0100016028148000
+name	The Room 4: Old Sins
+ipa	TheRoom4OldSins.ipa
+app_category	public.app-category.games
+op_mode	handheld
+pad_layout	touch
+build	v0	1.00	main=f0f542de0b1b10926ca25f696d9e19dd	subsdk0=6f60c52c0088abef05adc16d71cc1103	sdk=c3c9bfaa757a1a23dc892ea38ab032b5
+package	v0
+shader_versions	v0
+modules	main subsdk0 sdk
+romfs_marker	Data/resources.assets.resS
+zip_store	.assets:.dat:.mp4:.resource:.ress:.metallib
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x1000000
+depth_mode	zero
+shader_groups	/Data/=data
+shader_note	The Room 4: Old Sins shaders

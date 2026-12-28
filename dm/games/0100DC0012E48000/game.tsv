@@ -1,0 +1,21 @@
+# Wreckfest (Switch 1). Provisional Android profile.
+title_id	0100DC0012E48000
+program_id	0100DC0012E48000
+name	Wreckfest
+ipa	Wreckfest.ipa
+app_category	public.app-category.games
+build	v131072	1.0.2	main=7bcd694b69c98104422bc3950d502248	sdk=e8cdceb1e77a8465fe20f21928e8d296
+package	v131072
+shader_versions	v131072
+modules	main sdk
+romfs_marker	data/art/levels/urban/urban04_1/urban04_base.scne
+zip_store	.bnk:.shsg:.wem:.metallib
+mem_reserve	0xf0000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x0
+depth_mode	zero
+present_interval	display
+shader_groups	/data/=data
+shader_note	Wreckfest shaders

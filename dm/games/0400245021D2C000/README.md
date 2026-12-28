@@ -4,7 +4,9 @@ A Switch 2 game: update v131072 (Ver. 1.0.2 on its title screen), SDK 20.5.15 bu
 
 **Android (current).** Update v131072 is in bring-up. On an AYN Thor (Adreno 740, Android 13), Turnip v27.0.0-R3 rendered the opening dialogue and Chapter 1. Yoshi could walk, jump and discover the flower in the first habitat. Ending the exploration wrote a save, and reloading showed the discovery on the book page. The book page ran at about 15–18 fps on the first run and roaming in the habitat at about 55–60 fps. A GPU fence wait timed out during the transition into the habitat and the game recovered. The run used a compatible older Vulkan library and built the missing pixel shader `7411a52ffdcb517b` in the shader layer. The selected shader set now includes that key.
 
-**Open on Android.** On the same device, the Qualcomm system driver (512.676.53, Vulkan 1.3.128) intermittently crashed during title playback. Faults included `main+0x10e063c` reading a null vtable and `main+0x10935c0` trying to decrement a reference count through an invalid pointer. A diagnostic run with draws and dispatches disabled passed the title crash point. A later run at default settings passed the title, then showed a white screen after the opening movie and crashed at `main+0x18ae540`. Its log reports buffer texture offsets rejected by the driver's 64-byte alignment requirement. The writer of the invalid pointers and any connection between the texture errors and the crashes are unknown.
+**Open on Android.** On the same device, the Qualcomm system driver (512.676.53, Vulkan 1.3.128) intermittently crashed during title playback. Faults included `main+0x10e063c` reading a null vtable and `main+0x10935c0` trying to decrement a reference count through an invalid pointer. A diagnostic run with draws and dispatches disabled passed the title crash point. A later run at default settings passed the title, then showed a white screen after the opening movie and crashed at `main+0x18ae540`. Its log reports buffer texture offsets rejected by the driver's 64-byte alignment requirement. A 540p test on December 22 showed a 960×540 scene on the title screen, then crashed at `main+0x22f7c` during user selection. A 432p run reached user selection and then crashed during loading at `libc.so+0x44034` with fault address `0xffffffff1`. The writer of the invalid pointers and any connection between the texture errors and the crashes are unknown.
+
+**Android prewarm (v131072, 2026-12-24, open).** Turnip captures supplied 6 additional [draw recipes](vk_prewarm.tsv). Each measured build and wait took at least 16 ms. Startup and gameplay impact remain unmeasured.
 
 ## What it needs
 
@@ -31,6 +33,20 @@ A Switch 2 game: update v131072 (Ver. 1.0.2 on its title screen), SDK 20.5.15 bu
 - Resolved: 3 pixel shaders of the playtests lost 5 texture reads, [handles built under a guard](../../../docs/reference/shaders.md#handles-built-under-a-guard-the-reads-guard-cannot-be-tied-to), 130 reads in 78 shaders of the whole map. `6f91c450371a880c` (`MM_Masked_SingleLayerWater`) and `c132ee1a17f37080` (`M_HoneyPoolB`) each lost a gather through a register (0x364) of the depth behind the water, c3 +0x18 | +0x68. Both draw on Chapter 1's page, and with the gather's result 0 the pool's water surface there is darker and has no foam. `cbd80cb96ad38a61`, a global lighting pass that draws at the title, lost 3 reads, with no difference in the title's picture. `03be149072c3a673` (`MI_SingleLayerWater_PansySanA`), which draws in the first habitat, read c3 +0x18 with no sampler word; that change was not compared in a picture. Across the map, 189 reads in 152 shaders had that form.
 - Resolved: the uniform vote 0x886 writes UP, not P: [VOTEU writes the uniform predicate](../../../docs/reference/shaders.md#voteu-writes-the-uniform-predicate). The handles above do not depend on it, and which pictures it reaches is still unknown.
 - Open: SURED.MAX.U64 (33,550 uses in the map, Nanite's visibility buffer) is refused at translation, so those shaders are left out. The first chapter does not ask for them. `SageEngine.ini` sets `r.Nanite.*`, so another level might.
+
+## Game resolution
+
+Current, [#1100](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/issues/1100), 1.0.2 on AYN Thor with Turnip v27.0.0-R3. In the default console mode the initial 1280×720 window gives way to 1920×1080. The main geometry pass at 75% measured 1152×648, giving a 1536×864 scene before scaling. Game resolution applies on the next launch. Original lets the game choose. The fixed presets hold the screen percentage and both dynamic bounds together.
+
+| Preset | Scene viewport | Screen percentage |
+|---|---|---|
+| 864p | 1536×864 | 100% |
+| 720p | 1280×720 | 83.3333% |
+| 540p | 960×540 | 62.5% |
+| 480p | 854×480 | 55.5555% |
+| 432p | 768×432 | 50% |
+
+All five sizes reached the first habitat on Turnip. At 480p the render target is 856 pixels wide and the viewport is 854 pixels wide. The launcher's global 848×480 choice selects this preset by height. The interface still uses the full output. The game can request 50% on entering the first habitat, so a fixed size can cost more than Original.
 
 ## Frame rate
 
@@ -62,7 +78,19 @@ From `save_ref`: at 72 s `A`, 8 s later `A`, 14 s later the book is open at Chap
 - The second level on the 5 GB block (see [Memory](#memory)), later chapters, the picture against a Switch 2, listening to the sound (audio opens and starts with no red line), the `.webm` staff roll, Nanite.
 - An IPA: the 5 GB block suits iOS, but no iOS shader build or iPhone run has been done.
 
+## Fast Prepare
+
+The v131072 Thor scan found 133,154 shaders in the [pak and IoStore container](shader_files.tsv). The current scanner reports 5,041 mesh facts absent from the older profile. The targeted scan matched all four [full split tables](shader_full.tsv) with no decoder failures.
+
 ## Found on this game
+
+- [Prepare returns to Home between shaders and the code update](../../../docs/reference/packing.md#prepare-returns-to-home-between-shaders-and-the-code-update-android) (resolved in the launcher, phone retest pending). On an AYN Thor with v131072, the two jobs took 26 minutes combined, including 872 s rewriting main and about 9 minutes finding shaders.
+- [An inline shader probe aborts the game decoder](../../../docs/reference/packing.md#an-inline-shader-probe-aborts-the-game-decoder) (resolved). In the SunaAnko VDB cloud material at offset 3600, a 256-byte candidate declared one payload byte. Rejecting that candidate preserved the four table records in the package. WorldGridMaterial also contained an invalid fill marker. Rejecting that candidate preserved its 451 records.
+- [Unreal packages report that Shaders is not iterable](../../../docs/reference/packing.md#unreal-packages-report-that-shaders-is-not-iterable) (resolved).
+
+- [Fixed Unreal scene sizes on Android](../../../docs/reference/frame-rate.md#fixed-unreal-scene-sizes-on-android) (#1100).
+
+- [Desktop Oodle decoding](../../../docs/reference/packing.md#an-oodle-game-packed-on-windows-every-pak-is-unreadable-and-the-dump-is-blamed) (#1018, verification open). The Windows report contains only the final empty split error. The Android failure has no decoder log.
 
 - [Atomics at an unaligned address](../../../docs/reference/rewriter.md#atomics-at-an-unaligned-address-on-a-core-without-feat_lse2-android) also exposed a second fault in the host's crash handler during diagnosis of the Android title crash.
 - [Unreal Engine 5.4 shaders for the Switch 2](../../../docs/reference/shaders.md#unreal-engine-54-shaders-for-the-switch-2): `shaders: 0` from the split.
@@ -73,6 +101,7 @@ From `save_ref`: at 72 s `A`, 8 s later `A`, 14 s later the book is open at Chap
 - [Texture and sampler words in either order](../../../docs/reference/shaders.md#texture-and-sampler-words-in-either-order): the G-buffer bound as dummies, a black picture.
 - [Buffer textures behind handles in uniform buffers, and rows of finalized descriptors](../../../docs/reference/rendering.md#buffer-textures-behind-handles-in-uniform-buffers-and-rows-of-finalized-descriptors): flat-coloured objects, and a new Metal texture per bind.
 - [A deferred write under a false guard](../../../docs/reference/shaders.md#a-deferred-write-under-a-false-guard): the white-out from bloom.
+- [Clip distances in a mesh vertex block](../../../docs/reference/rendering.md#clip-distances-in-a-mesh-vertex-block) ([#522](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/issues/522#issuecomment-53068), update 131072, open). MauroRolly validated 5,041 non-indexed mesh conversions offline with both output forms. On a Galaxy S25 with the Qualcomm system driver, the indexed raster test passed 10 of 20 cases with separate outputs and 20 of 20 with grouped outputs. The control failed the same ten cases as before, with a different READFS pixel count. On an Adreno 740, the grouped outputs passed all 20 synthetic cases on both the system driver and Turnip v27.0.0-R3. Adding a per-primitive location and drawing without indices also produced the expected masks for both store forms on both drivers. Gameplay impact remains unverified.
 - [Ampere forms with a handle in a register, and SURED's other operations](../../../docs/reference/shaders.md#ampere-forms-with-a-handle-in-a-register-and-sureds-other-operations).
 - [TXD through a uniform register kept no handle](../../../docs/reference/shaders.md#txd-through-a-uniform-register-kept-no-handle): reads deleted in 14,079 shaders the playtests have not reached.
 - [Layer entry points with the point size passed by reference](../../../docs/reference/shaders.md#layer-entry-points-with-the-point-size-passed-by-reference): 38 vertex shaders without them.

@@ -51,6 +51,12 @@ public final class GamesFolderJvmTest {
 
     public static void main(String[] args) throws Exception {
         File root = new File(args[0]), state = new File(args[1]);
+        File nx = new File(state, "standalone");
+        check(nx.mkdir(), "standalone folder");
+        for (int i = 0; i < 36; i++) check(new File(nx, i + ".nx").createNewFile(), "standalone game");
+        GamesFolder.Result result = GamesFolder.scan(new GamesFolder.PathTree(nx), GamesFolder.DEPTH,
+                e -> { throw new AssertionError("opened a standalone game during discovery"); });
+        check(result.games.size() == 36, "36 standalone games discovered without opening any");
         rule(root, state);
         cache(root, state);
         triggers(root, state);
@@ -90,7 +96,7 @@ public final class GamesFolderJvmTest {
         File kept = new File(state, "facts.tsv");
         GamesFolder.Cache c1 = GamesFolder.Cache.load(kept, "build1");
         GamesFolder.Result r1 = GamesFolder.scan(new GamesFolder.PathTree(root), GamesFolder.DEPTH, c1::get);
-        check(c1.reads == 7, "the first look reads each game file once: " + c1.reads);
+        check(c1.reads == 5, "only .nup and .nsp need companion checks: " + c1.reads);
         c1.save(kept);
         GamesFolder.Cache c2 = GamesFolder.Cache.load(kept, "build1");
         GamesFolder.Result r2 = GamesFolder.scan(new GamesFolder.PathTree(root), GamesFolder.DEPTH, c2::get);
@@ -102,11 +108,11 @@ public final class GamesFolderJvmTest {
         check(c3.reads == 1 && rels(r3.games).equals(GAMES), "a changed time: that file is read again: " + c3.reads);
         GamesFolder.Cache c4 = GamesFolder.Cache.load(kept, "build2");
         GamesFolder.scan(new GamesFolder.PathTree(root), GamesFolder.DEPTH, c4::get);
-        check(c4.reads == 7, "another app build reads every file again: " + c4.reads);
+        check(c4.reads == 5, "another app build checks companions again: " + c4.reads);
         Files.write(kept.toPath(), "junk\n".getBytes(StandardCharsets.UTF_8));
         GamesFolder.Cache c5 = GamesFolder.Cache.load(kept, "build1");
         GamesFolder.scan(new GamesFolder.PathTree(root), GamesFolder.DEPTH, c5::get);
-        check(c5.reads == 7, "a damaged kept file: read again, nothing else");
+        check(c5.reads == 5, "a damaged kept file: read again, nothing else");
     }
 
     static void triggers(File root, File state) throws IOException {

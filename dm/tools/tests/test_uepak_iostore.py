@@ -144,6 +144,37 @@ class IoStore(unittest.TestCase):
             self.assertTrue(uepak.inline_in_containers(str(path)))
         read.assert_called_once_with(str(adjacent))
 
+    def test_desktop_lzna_and_bitknit(self):
+        import shader_split as split
+        try: import ooz  # noqa: F401
+        except ImportError: self.skipTest('desktop pack dependency pyooz')
+        with patch.dict(split.os.environ, {}, clear=True), patch.object(split, '_OODLE', None):
+            for codec in (5, 11):
+                with self.subTest(codec=codec):
+                    self.assertEqual(split.oodle(bytes((0x8c, codec, 0x7f, 0xff, 65)), 64), b'A' * 64)
+                    data = bytes(range(64))
+                    self.assertEqual(split.oodle(bytes((0xcc, codec)) + data, len(data)), data)
+
+    def test_desktop_inline_oodle_without_host(self):
+        import shader_split as split
+        try: import ooz  # noqa: F401
+        except ImportError: self.skipTest('desktop pack dependency pyooz')
+        # Kraken memset quantum, then a stored quantum wrapping a shader table.
+        block = bytes.fromhex('8c0607ffff41')
+        table = struct.pack('<I20sII', 1, bytes(20), 1, len(block)) + block + struct.pack('<IB', 64, 3)
+        with patch.dict(split.os.environ, {}, clear=True), patch.object(split, '_OODLE', None):
+            self.assertIsNone(split.oodle_supposed(block[:2], 64))
+            with patch.object(zlib, 'compress', return_value=b'\xcc\x06' + table):
+                path = container(self.romfs, 'Game.utoc', [(chunk_id(1, uepak.IO_EXPORT_BUNDLE), table)], compressed=True)
+            data = uepak.Toc(str(path)).read(0, decode=split.oodle)
+            self.assertEqual(data, table)
+            out = []
+            with patch.object(uepak, 'sage_record', return_value=(None, b'ctl', b'code')) as record, \
+                    patch.object(split, 'nvn2_stage', return_value='pixel'), patch.object(split, 'check', return_value=None):
+                split.ue_inline_shaders(data, 'package', out)
+            record.assert_called_once_with(b'A' * 64)
+            self.assertEqual(out, [('package#UE20', 'pixel', b'ctl', b'code')])
+
     def test_oodle_dead_worker_is_reaped_without_losing_log(self):
         import shader_split as split
         from io import BytesIO
@@ -163,13 +194,29 @@ class IoStore(unittest.TestCase):
         response.close.assert_called_once()
         worker.wait.assert_called_once_with(timeout=2)
 
+    def test_oodle_host_logs_windows_pipe_error_and_short_payload(self):
+        import errno
+        from io import BytesIO
+        from unittest.mock import Mock
+        decoder = uepak.OodleHost.__new__(uepak.OodleHost)
+        decoder.err = BytesIO(b'decoder stopped')
+        decoder.p = Mock(stdin=BytesIO(), stdout=BytesIO(struct.pack('<Q', 10) + b'short'))
+        with self.assertRaisesRegex(ValueError, 'decoder stopped'):
+            decoder(b'data', 10)
+        decoder.p.stdin = Mock()
+        decoder.p.stdin.flush.side_effect = OSError(errno.EINVAL, 'closed pipe')
+        with self.assertRaisesRegex(ValueError, 'decoder stopped'):
+            decoder(b'data', 10)
+
     def test_framed_oodle_minimum_is_checked_before_decode(self):
         import shader_split as split
-        stream = b'\x8c\x06' + bytes(8)
+        stream = b'\x8c\x06\0\0\4' + bytes(5)
         short = struct.pack('<QI', 217, len(stream)) + stream
         plausible = struct.pack('<QI', uepak.LSLG_MIN_SIZE, len(stream)) + stream
+        material = struct.pack('<QI', 2048, 256) + b'\x8c\x0c' + bytes(254)
+        invalid = struct.pack('<QI', 16776960, 27392) + b'\x8c\x06\xff\xff\xff' + bytes(27387)
         with patch.object(split, '_OODLE', object()), patch.object(split, 'oodle_supposed', return_value=None) as decode:
-            split.ue_inline_shaders(short + plausible, 'fixture', [])
+            split.ue_inline_shaders(short + material + invalid + plausible, 'fixture', [])
         decode.assert_called_once_with(stream, uepak.LSLG_MIN_SIZE)
 
     def test_single_container_and_finish(self):
@@ -559,6 +606,34 @@ class OodleTables(unittest.TestCase):
         with patch.object(ss, 'ue_legacy_shaders', side_effect=job):
             rel, keys, _, extra = ss.scan_file((str(p), 'Game.pak', (ss.UE_LEGACY, ('A', 'B'))))
         self.assertEqual((rel, len(keys), extra), ('Game.pak', 1, ('unreadable', '/Game.pak#A: why', 3)))
+
+
+
+class DirectoryIndex(unittest.TestCase):   # Toc.names: the container's directory index, whose lists link by index
+    NONE = 0xffffffff
+
+    def names(self, dirs, files, strs):
+        def fstr(s): b = s.encode() + b'\0'; return struct.pack('<i', len(b)) + b
+        d = fstr('../../../') + struct.pack('<i', len(dirs)) + b''.join(struct.pack('<4I', *r) for r in dirs)
+        d += struct.pack('<i', len(files)) + b''.join(struct.pack('<3I', *r) for r in files) + struct.pack('<i', len(strs)) + b''.join(map(fstr, strs))
+        t = object.__new__(uepak.Toc); t.dir_index = d; t.path = 'x.utoc'
+        return t.names()
+
+    def test_paths(self):   # root (no name) -> Game -> a.bin, b.bin
+        N = self.NONE
+        self.assertEqual(self.names([(N, 1, N, N), (0, N, N, 0)], [(1, 1, 7), (2, N, 9)], ['Game', 'a.bin', 'b.bin']), {7: 'Game/a.bin', 9: 'Game/b.bin'})
+
+    def test_lists_that_link_back_are_refused(self):   # each would never end
+        N = self.NONE
+        for name, dirs, files in (('file links to itself', [(N, N, N, 0)], [(0, 0, 0)]),
+                                  ('directory sibling links back', [(N, 1, N, N), (0, N, 1, N)], []),
+                                  ('child links to the root', [(N, 1, N, N), (0, 0, N, N)], [])):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, 'twice'): self.names(dirs, files, ['a.bin'])
+
+    def test_index_out_of_range_is_refused(self):
+        N = self.NONE
+        for name, dirs, files in (('directory', [(N, 5, N, N)], []), ('file', [(N, N, N, 3)], [(0, N, 0)]), ('string', [(N, N, N, 0)], [(4, N, 0)])):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, 'of 1'): self.names(dirs, files, ['a.bin'])
 
 
 if __name__ == '__main__': unittest.main()

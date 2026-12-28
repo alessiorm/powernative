@@ -2,6 +2,7 @@
 // Objects are stored in place in the NVN object memory allocated by the game, with size not exceeding the reserved size in nvn.h (FITS static assertion).
 // State objects (Blend / Color / ... 4–0x18 bytes) are small structs the game copies by value; their layout is packed in place with bit-fields.
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include "nvn.h"
@@ -14,7 +15,7 @@
 typedef struct { uint32_t flags; } dev_builder_t;                       FITS(dev_builder_t, NVNdeviceBuilder);
 typedef struct { uint32_t magic, flags, origin, depth_mode; void *dbg_cb, *dbg_data; } dev_t_;  FITS(dev_t_, NVNdevice);
 
-typedef struct { NVNdevice *dev; uint32_t flags; uint64_t cmd_sz, comp_sz, ctl_sz, flush; void *mem; uint64_t mem_sz; } queue_builder_t;
+typedef struct { NVNdevice *dev; uint32_t flags, rt_size_plus_one; uint64_t cmd_sz, comp_sz, ctl_sz, flush; void *mem; uint64_t mem_sz; } queue_builder_t;
 FITS(queue_builder_t, NVNqueueBuilder);
 typedef struct { uint32_t magic; NVNdevice *dev; uint64_t submits; int origin_ll; uint64_t serial; } queue_t;  FITS(queue_t, NVNqueue);
 
@@ -183,6 +184,8 @@ enum {
     OP_DEPTH_BOUNDS,   // SetDepthBounds (p_depth_bounds; nvn_dbnd.h; upstream v0.3.51 numbers it 57, after its own order)
     OP_DISCARD,        // DiscardColor / DiscardDepthStencil (p_discard): recorded only with DM_VK_TILE_MEM bit 1 (Android's vka_draw.c "Tile memory"); no GPU work
     OP_PATCH_SIZE,     // SetPatchSize (p_patch_size; upstream numbers it 58, after its own order)
+    OP_AS_BUILD,   // expanded into inline buffer updates at submit
+    OP_AS_EXEC, OP_AS_COPY, OP_BIND_AS, OP_RT_DISPATCH,
     OP_COUNT_
 };
 // Payload (immediately follows op_hdr)
@@ -212,6 +215,24 @@ typedef struct { int32_t size; } p_patch_size;
 typedef struct { int32_t on; float lo, hi; } p_depth_bounds;   // SetDepthBounds: the enable and the bounds as the game passed them (clamped and checked at replay, nvn_dbnd.h)
 typedef struct { int32_t on; } p_depth_clamp;   // SetDepthClamp: depth outside [near, far] is clamped instead of clipped (Metal's depth clip mode)
 typedef struct { int32_t first, n; uint8_t sw[16][4]; } p_vp_swizzle;   // SetViewportSwizzles: per viewport the source of clip x, y, z, w (NVNviewportSwizzle) XOR the identity (0, 2, 4, 6), so 0 = unchanged
+
+// Commands live in guest memory until submission. Validate the range again on
+// replay, including captures. Empty ranges never select a viewport or change state.
+static inline int nvn_vp_range_ok(int first, int n) {
+    return (unsigned)first <= 16 && (unsigned)n <= 16u - (unsigned)first;
+}
+static inline int nvn_apply_viewports(float vp[][4], uint8_t *origin, const p_viewports *b) {
+    if (!b->n || !nvn_vp_range_ok(b->first, b->n)) return 0;
+    for (int i = 0; i < b->n; i++) {
+        memcpy(vp[b->first + i], b->v[i], sizeof vp[0]);
+        if (origin) origin[b->first + i] = (uint8_t)b->origin;
+    }
+    return 1;
+}
+static inline void nvn_apply_vp_swizzles(uint8_t sw[][4], const p_vp_swizzle *b) {
+    if (b->n && nvn_vp_range_ok(b->first, b->n)) memcpy(sw + b->first, b->sw, sizeof sw[0] * (size_t)b->n);
+}
+
 typedef struct { const prog_t *prog; int32_t stages; } p_bind_program;
 // kind: 0 blend 1 color 2 chmask 3 ms 4 poly 5 ds. Recorded with the state object's own bytes only (hle_nvn.c bind_state): 16 bytes with the header for color, channel mask and polygon state,
 // 24 for blend, multisample and depth-stencil, instead of 40 for all. Readers take that kind's size from bytes. Games size display-list heaps by GetCommandMemoryUsed: Super Mario Odyssey's
@@ -258,11 +279,12 @@ static inline const p_bind_handles *bind_rec(uint32_t op, const void *a, p_bind_
 #define NVN_SEPTEX_SLOT0 DMSH_SEPTEX_SLOT0
 typedef struct { int32_t face, value_mask, mask, ref, which; } p_stencil;  // which: 0 value mask 1 write mask 2 reference value
 typedef struct { float factor, units, clamp; } p_poly_offset;
-enum { DM_PRIM_MESH_TASKS = 0x40 };   // p_draw.prim of nvnCommandBufferDrawMeshTasks (first task or mesh workgroup, count): no NVN primitive has this value
-// The Android Vulkan replay draws it through a mesh pipeline (vka_draw.c, after switch2mac, MIT) under its older name
-#define NVN_PRIM_MESH DM_PRIM_MESH_TASKS
-typedef struct { int32_t prim, first, count, instances, base_instance; uint64_t ind; uint64_t mdi_cnt; int32_t mdi_i; uint16_t mdi_n, mdi_stride; } p_draw;   // instances 0 counts as 1; ind != 0: DrawArraysIndirect, the arguments are read by the GPU from that address; mdi_cnt != 0: draw mdi_i of an indirect-count multi-draw of mdi_n draws mdi_stride bytes apart (drawn only while mdi_i < the u32 at mdi_cnt; mdi_stride 0: not representable)
+// p_draw.prim of an NVN2 nvnCommandBufferDrawMeshTasks (first, count: task workgroups, or mesh workgroups for a program without a task shader): outside NVN's primitives.
+enum { DM_PRIM_MESH_TASKS = 0x40 };
+#define NVN_PRIM_MESH DM_PRIM_MESH_TASKS   // the Android Vulkan replay's name (vka_draw.c, after switch2mac, MIT)
+typedef struct { int32_t prim, first, count, instances, base_instance, xfb; uint64_t ind; uint64_t mdi_cnt; int32_t mdi_i; uint16_t mdi_n, mdi_stride; } p_draw;   // instances 0 counts as 1; xfb 1: nvnCommandBufferDrawTransformFeedback (hle_nvn.c), whose ind is its control buffer + 16 (in what was padding: the record keeps its size and offsets); ind != 0: DrawArraysIndirect, the arguments are read by the GPU from that address; mdi_cnt != 0: draw mdi_i of an indirect-count multi-draw of mdi_n draws mdi_stride bytes apart (drawn only while mdi_i < the u32 at mdi_cnt; mdi_stride 0: not representable)
 typedef struct { int32_t prim, itype, count, base_vertex, base_instance, instances; uint64_t ibuf, ind; uint64_t mdi_cnt; int32_t mdi_i; uint16_t mdi_n, mdi_stride; } p_draw_idx;   // ind != 0: DrawElementsIndirect, {count, instances, first index, base vertex, base instance} read by the GPU from that address; mdi_cnt: as in p_draw
+_Static_assert(sizeof(p_draw) == 48 && offsetof(p_draw, xfb) == 20 && offsetof(p_draw, ind) == 24, "p_draw: the flag is in the padding before ind");
 // A draw record stops before ind unless it is an indirect draw or a multi-draw (hle_nvn.c rec_draw); read it with draw_rec / draw_idx_rec, which give the missing fields as 0.
 // Games size command memory by what nvnCommandBufferGetCommandMemoryUsed reports, so a plain draw must not take more of it than the real driver's commands do. Breath of the Wild
 // records each mesh's draw into a scratch command buffer and reserves that many bytes per mesh for the model's prerecorded draws, in the heap its resource size table sizes:
@@ -281,7 +303,7 @@ typedef struct { uint64_t src; const tex_t *tex; view_t view; uint8_t has_view; 
 typedef struct { const uint8_t *data; uint64_t n; int64_t row, img; } p_copy_kept;   // row / img: 0 = tightly packed, as without SetCopyRowStride / SetCopyImageStride
 typedef struct { const tex_t *src, *dst; view_t sv, dv; uint8_t has_sv, has_dv; NVNcopyRegion sr, dr; int32_t flags; } p_copy_t2t;   // Reused for T2B: src stores the destination buffer address
 // FSR 3.1's inputs for one DLSS evaluation (vka_exec.c dlss_eval, mode 4 -> vka_fsr3.c): the colour and output rectangles as a copy's, then depth, motion vectors, jitter, their scale, the reset
-typedef struct { p_copy_t2t c; const tex_t *depth, *motion; float jitter[2], mv[2]; uint32_t reset; } p_dlss_t2t;
+typedef struct { p_copy_t2t c; const tex_t *depth, *motion; float jitter[2], mv[2]; uint32_t reset, depth_forward; } p_dlss_t2t;   // depth_forward: the DLSS flags' DepthInverted is clear (0 = reversed Z)
 typedef struct { const tex_t *tex; view_t view; uint8_t has_view, is_uint; NVNcopyRegion r; int32_t mask; union { float f[4]; uint32_t u[4]; } c; } p_clear_tex;
 typedef struct { int64_t stride; int image; } p_copy_stride;   // image: SetCopyImageStride (bytes per layer / depth slice) instead of SetCopyRowStride. Replayed from older captures only: the recorder no longer writes it
 // The copy strides of a buffer <-> texture copy. In NVN they are command buffer state that a copy reads when it is recorded, and setting them takes no command memory
@@ -386,7 +408,7 @@ int mtl_snap_on(void); uint64_t mtl_snap_acquire_wait(void); int mtl_snap_acquir
    // Actual presentation time (seconds) of the n-th present (counted from 1); 0 = not ready, −1 = dropped
 // Texture release (at Finalize)
 void mtl_tex_init(const tex_t *t);      // TextureInitialize: the serial belongs to a live texture object until mtl_tex_release
-void mtl_tex_release(tex_t *t);
+int mtl_tex_release(tex_t *t);   // zero if a live original still owns this serial
 void mtl_tex_pin(uint64_t serial);
 void mtl_tex_unpin(uint64_t serial);
 void mtl_pkg_stats(uint64_t *uploads, uint64_t *reuploads);
@@ -418,6 +440,7 @@ int nvn_tex_mirror_t2t(const tex_t *s, unsigned sl, unsigned ss, const NVNcopyRe
 // the program's serial, so a copy of the NVNprogram the game made after SetShaders finds them. Returns 0 = no such stage
 int prog_key(const prog_t *p, unsigned stage, uint8_t key[8]);
 const uint8_t *nvn_prog_ctl(const prog_t *p, unsigned stage);   // an NVN2 stage's control section (0xd8 bytes) as nvnProgramSetShaders saw it; NULL = none (Maxwell section, or keys set by the replayer)
+uint16_t nvn_prog_replay_tess(const prog_t *p, unsigned stage);   // packed tessellation declaration stored in a Vulkan frame capture
 void nvn_ctl_lens(const void *control, uint32_t *nctl, uint32_t *ncode);   // a control section's bytes in the shader key and its code area's length (NVN or NVN2), hle_nvn.c
 void mtl_reg_samp(int id, const samp_par *p);
 void mtl_prog_release(prog_t *p);

@@ -1,0 +1,20 @@
+# Pinball FX (Switch 1). Provisional Android profile.
+title_id	0100DA70186D4000
+program_id	0100DA70186D4000
+name	Pinball FX
+ipa	PinballFx.ipa
+app_category	public.app-category.games
+build	v1507328	1.7.0.0	main=1eeb733eed1cd6c08f575bd0affe3b7e	subsdk0=c781dd63daf0ddcdb9975da50a198f93	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
+package	v1507328
+shader_versions	v1507328
+modules	main subsdk0 sdk
+romfs_marker	PinballFX/Content/Paks/pakchunk0_s1-Switch.pak
+zip_store	.pak:.metallib
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x5000000
+depth_mode	zero
+shader_groups	ShaderArchive-Global-=global ShaderArchive-=game
+shader_note	Pinball FX shaders

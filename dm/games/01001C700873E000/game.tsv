@@ -1,0 +1,19 @@
+# GOD EATER™ 3 (Switch 1). Provisional Android profile.
+title_id	01001C700873E000
+program_id	01001C700873E000
+name	GOD EATER™ 3
+ipa	GodEater3.ipa
+app_category	public.app-category.games
+build	v720896	2.5.1	main=c0f144f5139f542ef1aedc8cdfe34251	subsdk0=16577266bb9797abf6029f85025f6d35	sdk=184751379007f9c50fc96ba4d26a5dca
+package	v720896
+shader_versions	v720896
+modules	main subsdk0 sdk
+romfs_marker	resource/target/nx/pack/mount/retail/archive01.pk
+zip_store	.pk:.usm:.metallib
+mem_reserve	0x100000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x0
+shader_groups	/resource/=resource
+shader_note	GOD EATER 3 2.5.1 shaders

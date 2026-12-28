@@ -18,29 +18,29 @@ TESTS = REPO / 'android/app/src/jvmtest/java/dev/nxnative/android'
 
 class Wiring(unittest.TestCase):
     def test_activity_uses_orientation_rule(self):
-        t = (JAVA / 'GameActivity.java').read_text()
+        t = (JAVA / 'GameActivity.java').read_text(encoding='utf-8')
         self.assertIn('GameOrientation.fixedLandscape(', t)
         self.assertGreaterEqual(t.count('fitOrientation();'), 2)   # onCreate and onConfigurationChanged (a fold)
-        self.assertIn('android:screenOrientation="sensorLandscape"', (REPO / 'android/app/src/main/AndroidManifest.xml').read_text())   # phones keep it
+        self.assertIn('android:screenOrientation="sensorLandscape"', (REPO / 'android/app/src/main/AndroidManifest.xml').read_text(encoding='utf-8'))   # phones keep it
 
     def test_screen_shape_and_rotation_wiring(self):
-        a = (JAVA / 'GameActivity.java').read_text()
+        a = (JAVA / 'GameActivity.java').read_text(encoding='utf-8')
         self.assertIn('ScreenShape.CHOICE.equals(aspect)', a)   # Aspect ratio > Screen shape passes the window's shape
         self.assertIn('AspectHint.screenShape(', a)   # ScreenShape.ratio through AspectHint, the rule the Aspect ratio hint shares
-        self.assertIn('ScreenShape.ratio(', (JAVA / 'AspectHint.java').read_text())
+        self.assertIn('ScreenShape.ratio(', (JAVA / 'AspectHint.java').read_text(encoding='utf-8'))
         self.assertIn('Prefs.rotationAuto(a, titleId)', a)   # Settings > Screen rotation: Automatic drops the orientation request
-        gs = (JAVA / 'GameSettings.java').read_text()
+        gs = (JAVA / 'GameSettings.java').read_text(encoding='utf-8')
         self.assertIn('ScreenShape.CHOICE', gs)
         self.assertIn('Screen shape', gs)
-        self.assertIn('"Screen rotation"', (JAVA / 'MainActivity.java').read_text())
-        self.assertIn('defY()', (JAVA / 'TouchControls.java').read_text())   # a portrait window puts the picture at the top
+        self.assertIn('R.string.common_screen_rotation', (JAVA / 'MainActivity.java').read_text(encoding='utf-8'))
+        self.assertIn('defY()', (JAVA / 'TouchControls.java').read_text(encoding='utf-8'))   # a portrait window puts the picture at the top
 
     def test_overlay_uses_insets(self):
-        t = (JAVA / 'GameActivity.java').read_text()
+        t = (JAVA / 'GameActivity.java').read_text(encoding='utf-8')
         self.assertIn('RoundedCorner.POSITION_TOP_RIGHT', t)
         self.assertIn('setOnApplyWindowInsetsListener', t)   # recomputed whenever the insets change
         self.assertIn('fpsBlock.inset(', t)   # the blocks the host draws too, not only the views
-        self.assertIn('void inset(', (JAVA / 'Overlay.java').read_text())
+        self.assertIn('void inset(', (JAVA / 'Overlay.java').read_text(encoding='utf-8'))
 
 
 @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'no JDK')

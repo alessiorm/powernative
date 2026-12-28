@@ -1,5 +1,9 @@
 # FINAL FANTASY TACTICS - The Ivalice Chronicles (`010038B015560000`)
 
+**Android 1.5.0 (`v458752`), provisional.** Registered the module IDs listed by [Peanuts Kits](https://github.com/davdxpx/peanuts-kits/tree/a9b148b4f6c9e7c7235c3f072ffb7730064bde23/kits/010038B015560000). This version still needs a Banana Native phone run. The Peanuts report reached menus. Verify the job-pool wake-up matcher and play into a battle.
+
+Peanuts Kits credits for the published build information and reports include igawa6, tapionallanaire, davdxpx. The upstream registry is GPL-3.0-only, copyright 2026 igawa6, davdxpx and contributors.
+
 Update 1.4.0 (v393216) over the base game, SDK 19.3.9 (its `sdk` is byte-identical to Hades II's, [0100A00019DE0000](../0100A00019DE0000/README.md)). Square Enix's engine on NVN: `main` imports only `nvnBootstrapLoader`, and the bundled OpenGL driver (`subsdk0`, NintendoSDK_OpenGL) is not loaded, as `main` takes nothing from it the host does not supply. Modules `main` and `sdk`. Files are loose in `resources/` and `resources_nx/` (textures `.tex`, models, CRI ADX audio, CRI USM movies decoded by the game's own CRI Mana on the CPU); CRI Mana movies and ADX audio run in the game's own code. Playable on an iPhone.
 
 Status: brought up on the Mac: initial settings, the opening movie, the prologue and the Orbonne Monastery battle up to the player's first turn, at 60 fps with no red line (about 1.4 GB resident).

@@ -86,7 +86,7 @@
 
 - **Symptom:** packing an Unreal game (or any game with Oodle- or LZ5-compressed files) on Windows prints one `unreadable: … Oodle- or LZ5-compressed game files: set DM_OODLE_HOST (the Mac host, …)` line per file (57,695 for Yoshi and the Mysterious Book), then `[RED] the dump's shaders lack 133154 of the 133154 in the profile's shader_map.tsv …: the dump is of another version or incomplete`, for a dump of the profile's own version.
 - **Cause:** the shader split decodes these files with the game's own arm64 `OodleLZ_Decompress` (`shader_split.py` `oodle_ask`, `uepak.py`), which only the Mac host's `DM_OODLE_SERVE` tool mode ran: an x86-64 PC has no host that runs it. Without the files, no shader is found, and the last check reads that as a wrong dump.
-- **Fix:** `nxoodle` (`android/host/nxoodle.c`) is the same tool mode in `libnxhost.so` as an adb shell executable on an arm64 Android phone; `dm/tools/oodle_adb.py` is the `DM_OODLE_HOST` the packer starts on the PC and forwards the requests to it ([Oodle games packed on a PC without a Mac](../../android/TESTING.md#oodle-games-packed-on-a-pc-without-a-mac-nxoodle)).
+- **Fix:** For inline shader scans without a configured host, the desktop packer uses `pyooz` for Kraken, Mermaid, Selkie and Leviathan blocks in containers and individual shader records. Existing desktop environments can install it with `python -m pip install pyooz==0.0.8`. Android Prepare still uses its decoder service. For LZ5 or an explicitly configured host, `nxoodle` (`android/host/nxoodle.c`) is the same tool mode in `libnxhost.so` as an adb shell executable on an arm64 Android phone; `dm/tools/oodle_adb.py` is the `DM_OODLE_HOST` the packer starts on the PC and forwards the requests to it ([Oodle games packed on a PC without a Mac](../../android/TESTING.md#oodle-games-packed-on-a-pc-without-a-mac-nxoodle)).
 - **Found on:** Yoshi and the Mysterious Book 1.0.2 (`0400245021D2C000`) on Windows 11 with an AYN Odin 2 (Snapdragon 8 Gen 2) over USB: 3,181,630 requests, 0 failed, about 6 ms each; the pack in 54 min (Forgejo #242, #234).
 
 ### The phone's Oodle decoder over adb: stdin cut at a 0x1A byte, one stall per request
@@ -208,11 +208,18 @@
 - **Fix:** `prune_chains` in `scripts/regress.py` removes chain builds after each chain step, beyond the 3 used last, any used within 24 hours and those of the 3 newest stored baselines; a check that needs one builds it again. `tree_tar.pack_quiet` packs each other top-level folder untouched for 14 days, with 100 files or more, into `<name>.tar` at the end of an NSP script or `regress.py` run. These tars keep extended attributes, so a RomFS folder's case-collision names survive, and `tar --xattrs -xf` restores them (plain `tar -xf` does not). A Python virtual environment stays a folder, as scripts run it by its path and nothing writes to it, which made it look untouched. It frees no space beyond the chain builds: a folder of APFS clones can take more as a tar, so each tar must fit with 20 GB to spare. A player's NSP folder has no work folder.
 - **Found on:** [Tears of the Kingdom](../../dm/games/0100F2C0115B6000/README.md#found-on-this-game).
 
+### Shader split expands compressed frames beyond their budget
+
+- **Symptom:** A small compressed input can exhaust RAM or temporary disk space during preparation.
+- **Cause:** The scanner spooled zstd output without an expansion limit. Size-prefixed containers checked the length only after decoding the full frame.
+- **Fix:** Apply the gzip expansion budget to loose zstd files and the size prefix to zstd and LZ4 containers. Android uses its existing block decoder and a single split worker.
+- **Found on:** [Peanuts Native split audit](https://github.com/igawa6/peanuts-native/commit/60484245142455d2f823735f1e46ad58201ebd37), reproduced with synthetic streams.
+
 ### The zstd command given a path inside the image
 
 - **Symptom:** the NSP script stops at the shader split of a registered profile with `[RED] 13744 file(s) could not be read, their shaders are left out (first: AI/FileEntry/FileEntry.Product.100.byml.zs: CalledProcessError: Command ['zstd', '-d', '-c', '-q', '…/extract/v0/RomFS.img/AI/…'] returned non-zero exit status 1.)`.
 - **Cause:** `shader_split.py`'s `unzs` read a `.zs` file through `romfs.open`, which reads inside the image, but then handed its path to the `zstd` command, which can only open real files (`Not a directory`).
-- **Fix:** `unzs` feeds the command the bytes it read (`input=`). No other tool hands an external command a path inside the image. Test: `test_romfs_read.py` `test_zstd_file_inside_an_image`.
+- **Fix:** The split reads through the RomFS layer and feeds bytes to the Python decoder or the desktop zstd fallback. No other tool hands an external command a path inside the image. Test: `test_romfs_read.py` `test_zstd_file_inside_an_image`.
 - **Found on:** [Super Mario Bros. Wonder](../../dm/games/010015100B514000/README.md#shaders): every file of its RomFS is zstd-compressed, 13,744 left out in both versions; the first image-backed build after the folder extraction.
 
 ### Under `--work-dir` the programs of one game overwrote each other's RomFS
@@ -362,9 +369,9 @@
 
 - **Symptom:** the NSP script or any module tool stops on `main`: `compressed with zstd (NSO flag bit 7), which this loader does not decode yet`; with the decoder but without its package, `ZBIC (zstd) segments need the zbic package (python3 -m pip install zbic)`.
 - **Cause:** from system 22.0.0, an NSO may store its segments as **ZBIC**, NSO flag bit 7 for the whole module (the per-segment compression and check-hash bits keep their meaning). ZBIC is Nintendo's variant of zstd, not a container around standard frames: its frames start with the magic `ZBIC` and its FSE tables are written with binary interpolative coding, so neither `compression.zstd` nor the `zstd` command can read them.
-- **Fix:** `dm/tools/nso.py` decodes such segments with the [`zbic`](https://pypi.org/project/zbic/) package (Kinnay's, zstd with Atmosphère's ZBIC changes), imported only for a flag-bit-7 module; every segment is still held to the header's size and SHA-256. zstd has no fixed ratio bound, so a ZBIC segment is held only to its own size, where an LZ4 one is also held to 255 bytes per stored byte. Install it with the other tools (README, step 1). The NSP script checks for it before it extracts anything, as it does for its other modules, because it first reads a module at the rewrite, after the whole RomFS is unpacked.
-- **Check:** Well Dweller's `main` decodes to 85,370,056 bytes with segments `0x39680d0 / 0x9f7e74 / 0x9b1930`, every SHA-256 matching; `dm/tools/tests/test_nso.py` checks that a flag-bit-7 module whose segments are not ZBIC is an Error naming ZBIC.
-- **Found on:** [Well Dweller](../../dm/games/0100217023F6C000/README.md) (SDK 22.2.0).
+- **Fix:** `dm/tools/nso.py` decodes such segments with libzbicdec ([dm/third_party/zstd-zbic](../../dm/third_party/zstd-zbic/README.md): zstd 1.6.0's decoder with an independent MIT reader of ZBIC's tables, through ctypes: `DM_ZBIC_LIB`, or `libzbicdec.so` on Android), else with the [`zbic`](https://pypi.org/project/zbic/) package (Kinnay's, zstd with Atmosphère's ZBIC changes, GPL-2.0), looked for only for a flag-bit-7 module, so an LZ4 title needs nothing new; every segment is still held to the header's size and SHA-256. zstd has no fixed ratio bound, so a ZBIC segment is held only to its own size, where an LZ4 one is also held to 255 bytes per stored byte. On a PC or Mac install the package with the other tools (README, step 1). The Android packer needs a decoder too (resolved in 0.2.2; on 0.2.1 Prepare of The Legend of Zelda: Ocarina of Time stopped at the rewrite with this message on the phone and in a fresh PC or Mac environment): the APK carries `libzbicdec.so`, built with the NDK by `android/ondevice/build.sh`, and no GPL code (licences: [NOTICE.md](../../android/NOTICE.md)); `android/environment.yml` pins `zbic==1.0.1.post1` and `scripts/bananative_env.py` checks it; `pack_android.py` names a missing decoder before any work when a module is ZBIC.
+- **Check:** Well Dweller's `main` decodes to 85,370,056 bytes with segments `0x39680d0 / 0x9f7e74 / 0x9b1930`, every SHA-256 matching; `dm/tools/tests/test_nso.py` checks that a flag-bit-7 module whose segments are not ZBIC is an Error naming ZBIC, that ZBIC segments decode to the LZ4 module's image with each decoder there is, that libzbicdec decodes a committed ZBIC stream of synthetic text (`zbic_synthetic.zbic`, with low-probability counts) and refuses it damaged, that it agrees with the zbic package, and that with neither the Error names both.
+- **Found on:** [Well Dweller](../../dm/games/0100217023F6C000/README.md) (SDK 22.2.0); [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) (the Android packer).
 
 ## Versions with different modules
 
@@ -476,8 +483,6 @@
 - **Found on:** [Super Smash Bros. Ultimate](../../dm/games/01006A800016E000/README.md#found-on-this-game) update 13.0.5 (`v2031616`) ([PR #1215](https://github.com/seedds/nxnative/pull/1215)): 1,641 of the NCA's files failed alone; read through the base, 2,798 files (122.2 MB) and none damaged, and the game packed and played a battle on the Mac at 60 fps. Balatro's update has a full Manual NCA: it is read alone, as before. `IsPatchSection` checked on Balatro's update: true on the Program NCA's RomFS, false on its ExeFS, its Manual NCA and every base section.
 
 ## Sparse base games
-### The Windows shader build stops at the first package read (`os.pread`)
-
 ### The survey's build ID lookup stops on the base game alone with a hash error
 
 - **Symptom:** for a game with no profile, the NSP script stops at `build ID lookup · main of the base game` with `[RED] nx_extract exit code -6`; `<title ID>_survey/logs/exefs.log` ends in `ResultFsNonRealDataVerificationFailed (2002-4604): Hash error!` from `PartitionFileSystemMetaCore.QueryMetaDataSize` under `Nca.OpenFileSystem`, although every NCA in both NSPs matches its content ID (the SHA-256 that names it) and the base game with its update extracts cleanly.
@@ -499,6 +504,13 @@
 - **Fix:** Use the bounds-checked C decoder bundled in `libnxpack.so`. The existing Python decoder serves desktop builds, older packers and diagnostic replay of invalid streams.
 - **Found on:** Android host and tool checks.
 
+### Dictionary-compressed NROs
+
+- **Symptom:** Prepare cannot find a registered NRO and stops before rewriting the game's code.
+- **Cause:** A loose `.nro.zs` names a Zstandard dictionary from the RomFS's `Pack/ZsDic.pack.zs`. A decoder without that dictionary cannot read its NRO header.
+- **Fix:** Share the SARC and dictionary readers with the shader split. Decode the loose module with the dictionary named by its frame, check its declared size and use the registered NRR hash to identify it.
+- **Found on:** [Tears of the Kingdom – Nintendo Switch 2 Edition](../../dm/games/0400F2C0115B6001/README.md).
+
 ### The NRO scan fills the disk with temporary copies of a file inside an `.nx`
 
 - **Symptom:** `pack_android.py` of an `.nx` stops at "finding the NROs": `[RED] nro_collect.py exit code 1`, `OSError: [Errno 28] No space left on device` in `nx.py` `fileno`. The drive of `TEMP` (or `DM_TEMP`) fills by tens of GB within a minute.
@@ -516,6 +528,20 @@
 - **Found on:** Princess Peach: Showtime! (01007A3009184000) 1.0.0, packed from an `.nx`. Applies to every Unreal Engine game with shader code archives packed from an `.nx` or `.nup`.
 
 ## Packing on the phone
+
+### Final assembly restarts during Android memory pressure
+
+- **Symptom:** After all shaders finish, Android kills the packer and its replacement. The launcher asks for Retry.
+- **Cause:** The sticky service restart can arrive during the same low-memory event. The service counted another attempt before checking available RAM. On a 12 GB Thor the second packer died with only 67 MiB resident. The source of peak system pressure remains open.
+- **Fix:** Before counting a final assembly attempt, check Android’s low-memory flag and available memory above its threshold. Allow for the estimated 1.5 GiB assembly peak, capped at one third of physical memory. After an interruption or low reading, require two healthy readings. User pause still interrupts the wait and two genuine interrupted attempts still stop the job.
+- **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#found-on-this-game), 3.0.0 on Android.
+
+### Prepare retains Python tool globals between steps (Android)
+
+- **Symptom:** A shader build finishes but the packer still holds memory when the game starts.
+- **Cause:** The embedded interpreter survives a step. A function created by `runpy.run_path` refers back to the dictionary that holds it. Dropping the tool from `sys.modules` leaves this cycle and its buffers alive until a cyclic collection runs. The runner test reproduces this with automatic collection disabled.
+- **Fix:** Collect unreachable cycles after the tool frame unwinds, including on failure. This frees Python objects for reuse. Native heaps, allocator retention and peak memory during a step remain separate concerns. Android can still reclaim the idle process.
+- **Found on:** [Fire Emblem Fortune's Weave](../../dm/games/04007EF01F8AE000/README.md#found-on-this-game).
 
 ### Prepare can open an archive but needs the game's decoder (Android)
 
@@ -552,6 +578,20 @@
 - **Cause:** `patch_nso.py` could relaunch the desktop interpreter with the new size. Android runs the same tool inside the packer and has no separate Python interpreter to launch.
 - **Fix:** Return the requested size to the embedded caller. The caller runs the same staged module or variant again with that size, appends to the first pass's log, and publishes output after the existing completeness checks. Desktop rewrite failures also stop and reap the remaining child processes.
 - **Check:** `test_pack_android.py` exercises a staged second pass, its combined log, and restoration of the caller's environment.
+
+### Prepare reports a Vulkan library version mismatch
+
+- **Symptom:** The APK builds but shader preparation stops before translation for every game.
+- **Cause:** Gradle and the native host use the chain and ABI in the generated header. The phone recomputes them from the packaged tools. A translator source check alone misses a change to the Vulkan builder.
+- **Fix:** Run `python3 dm/gfx/tools/vk_android_build.py --header` before building the APK after a Vulkan tool change. The packaging check compares both values before shipping tools. Follow [shader versioning](../../android/SHADERS.md#versions) for library updates.
+- **Found on:** Android after #1039, reproduced before reading any game input.
+
+### A failed shader reflection stops a resumed Vulkan build
+
+- **Symptom:** One module without a valid entry point can stop every attempt to resume a build. A cached fragment shader can also retain obsolete mesh inputs.
+- **Cause:** Reflection assumed every module had an entry point. The result stamp tracked vertex padding partners but omitted fragment primitive inputs and compression level.
+- **Fix:** Report module errors per shader. Propagate cancellation, memory and I/O errors. Validate the fragment input set and compression setting before reusing a result.
+- **Found on:** [Peanuts Native preparation audit](https://github.com/igawa6/peanuts-native/commit/b13a100ac68a7393071db996e9989e37d0f9bd3a), checked with synthetic inputs.
 
 ### The cached shader library belongs to another split package (Android)
 
@@ -648,8 +688,83 @@
 
 - **Symptom:** Prepare's "Translating shaders" is far slower than the cores allow: Pokémon Pokopia's step reached about 225 of 8,161 shaders in 10 minutes on the phone. The step's threads (`J`, cores less two) are busy, but the process uses about one core.
 - **Cause:** most of each shader's time in `vk_android_build.py` is Python that holds the GIL (`finish`: `promote_locals`, `int_outputs`, SPIR-V parsing, `strip_unused_caps`; about 70 % of a Pokopia shader's time on the Mac, 110 ms of it, three times a DKB shader's), so the build's threads take turns on one core; only the translator, the validator and zstd run beside it. Processes would give the other cores, but the app may neither fork nor start programs, and Android's CPython has no `multiprocessing` (ONDEVICE.md).
-- **Fix:** worker sub-interpreters of the build's own process (`DMSH_VK_PROCS`, `concurrent.interpreters`, each with its own GIL; [SHADERS.md](../../android/SHADERS.md#build)); `PackService` sets the count to the big and mid cores, at most 4 (`CpuCores.java`). The library is byte-identical for any count and to the tree before the workers (subset builds on the old chain); merged onto the newer chain the tools digest became the library version, without a `vk_android_same.tsv` row (no full build compared there). On the Mac at 4 workers: Pokopia subsets 1.5-3.4x faster (the Mac shared with other jobs and half its cores efficiency cores), a DKB subset 1.8x; 6 workers 2.4x (DKB) and 3.5-3.9x (Pokopia sample) ([measured](../../android/SHADERS.md#worker-interpreters-2026-11-07)). Open: not yet run on the phone; the phone's time a Pokopia shader (about 2.7 s) is far more than the Mac's (0.1 s) times CPython's usual phone factor, which the workers alone do not explain.
+- **Fix:** worker sub-interpreters of the build's own process (`DMSH_VK_PROCS`, `concurrent.interpreters`, each with its own GIL; [SHADERS.md](../../android/SHADERS.md#build)); `PackService` sets the count to the big and mid cores, at most 4 (`CpuCores.java`). The library is byte-identical for any count and to the tree before the workers (subset builds on the old chain); merged onto the newer chain the tools digest became the library version, without a `vk_android_same.tsv` row (no full build compared there). On the Mac at 4 workers: Pokopia subsets 1.5-3.4x faster (the Mac shared with other jobs and half its cores efficiency cores), a DKB subset 1.8x; 6 workers 2.4x (DKB) and 3.5-3.9x (Pokopia sample) ([measured](../../android/SHADERS.md#worker-interpreters-2026-11-07)). On a Snapdragon 8 Gen 2 with 4 workers (2026-12-25) DKB's full library, 22,850 shaders, took 981.7 s, of which much was [zstd built without optimization](#the-phones-python-compresses-inflates-and-hashes-at-a-fraction-of-the-cpus-speed); with that fixed and faster SPIR-V rewrites (`promote_locals`, `strip_unused_caps`, parsing) it takes 396.1 s, the library byte-identical. 5 and 6 workers: 361.9 and 348.6 s, at about 90 MB a worker.
 - **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#found-on-this-game) and [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md#found-on-this-game); applies to every game prepared on the phone.
+
+### The phone's Python compresses, inflates and hashes at a fraction of the CPU's speed
+
+- **Symptom:** in a profile of Prepare on the phone, `compression.zstd`, `lzma` and `hashlib.sha256` take several times what the same data takes a C program on the same phone: zstd level 19 at 0.69 MB/s, zstd decompression at 80 MB/s, SHA-256 at 0.42 GB/s.
+- **Cause:** python.org's Android build of CPython sets `CFLAGS` for its bundled zstd 1.6.0 and xz 5.4.6 (`-D__BIONIC_NO_PAGE_SIZE_MACRO`), which displaces their own `-O3` / `-O2`: both libraries are compiled without optimization. SHA-256 runs `_sha2`'s portable C, because `_hashlib` needs an OpenSSL library that the APK does not ship.
+- **Fix:** `android/ondevice/build.sh` builds `_zstd`, `_lzma` and `_sha2` again from the same pinned sources, optimized, over the ones in the stage. `_sha2` is linked with `android/ondevice/sha256_armv8.c`, the SHA-256 block function with the CPU's instructions, or in plain C on a CPU without them. The script stops when CPython's `Android/android.py` names another zstd or xz version than its own.
+- **Check:** `dm/tools/tests/test_sha256_armv8.py`. On a Snapdragon 8 Gen 2: zstd level 19 5.57 MB/s with the same compressed bytes, decompression 738 MB/s, LZMA 4.2 to 13.8 MB/s, SHA-256 1.67 GB/s. A new CPython version: compare a level 19 digest and time again, and drop a rebuild that python.org's build no longer needs.
+- **Found on:** a full build of [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md#found-on-this-game)'s library on the phone; applies to every game prepared there.
+
+### The phone's split scans on one core
+
+- **Symptom:** "Finding the shaders" takes one to four minutes on the phone with one core busy and the others idle.
+- **Cause:** the split ran in the app's process with `J=1`: its workers were processes, and the app may neither fork nor start programs.
+- **Fix:** `shader_split.py` `Interpreters`: on Android `J` above 1 makes that many worker interpreters in the process, each with its own GIL, as the shaders step's ([SHADERS.md](../../android/SHADERS.md#build)). `PackService` passes the same count (the big and mid cores, at most 4, one when the phone is hot), and `split_workers` lowers it when less than 512 MB a worker is available beside 1 GB. A file a worker cannot read, a batch it fails on, and workers that do not start are left to the main interpreter, so the result never depends on them. Results are merged in the order of the files, as before. A `.fdata` or `.rdb.bin` file of Koei Tecmo's engine above 96 MB is cut into ranges of whole entries (`idrk_jobs`), and a slow file no longer holds up the batches behind it while the finished results stay under `HOLD`, 64 MB.
+- **Archive read errors.** An error while planning IDRK ranges used to stop the entire split before `scan_file` could report the unreadable file. `idrk_jobs` discards any partial plan and leaves that file as a single scan job so other files can still contribute shaders.
+- **Memory and cancellation:** A retry in the main interpreter takes the same large-file token as the workers. IDRK inflation batches at most 32 chunks (512 KiB) per write and queues at most two batches per thread. Limiting compressed bytes alone let a 200 KiB test entry expand to a 64 MiB write even with a temporary file. Stopping a scan releases unconsumed result files, including those still being written when the caller stopped.
+- **One decoder for all workers:** the app gives the split one socket to the game's own Oodle or LZ5 decoder. A request and its answer must not mix with another worker's, so the interpreters take turns (`oodle_ask`, a pipe that holds one byte). Without that, a split with several workers lost shaders in every game with such files. The decoder is busy about a fifth of the time with four workers, so one is enough.
+- **Check:** `dm/tools/tests/test_split_workers.py`, `test_split_idrk.py`, `dm/gfx/tests/test_shader_split_progress.py`. The outputs are byte-identical for 1 and 4 workers and to the split before the change, for every game in the [timings](#timings-of-the-split-on-a-phone).
+- **Found on:** every game prepared on the phone; ranges on [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#found-on-this-game), the decoder on [Pokémon Legends: Arceus](../../dm/games/01001F5010DFA000/README.md#found-on-this-game).
+
+#### Timings of the split on a phone
+
+2026-12-25, Snapdragon 8 Gen 2, 16 GB, each game an `.nx` on an SD card, run by the app's Python outside the app, with the game's own decoder process where one is needed. "Before" is the tree without this and the next two entries and the unoptimized Python modules, `J=1`; "after" has all of them and four workers. Both wrote the same bytes for each game. One run each, except where two are given.
+
+| Game | Before | After |
+|---|---|---|
+| [Pokémon Legends: Z-A](../../dm/games/0100F43008C44000/README.md) | 873 s | 88 to 97 s |
+| [Pokémon Violet](../../dm/games/01008F6008C5E000/README.md) | 539 s | 66 to 86 s |
+| [Mario Tennis Fever](../../dm/games/0400D4201C6EA000/README.md) | 233 s | 77 s |
+| [Kirby and the Forgotten Land](../../dm/games/01004D300C5AE000/README.md) | 205 s | 61 to 66 s |
+| [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md) | 190 s | 78 to 84 s |
+| [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) | 109 s | 57 s |
+| [Star Fox](../../dm/games/0400E88025B1A000/README.md) | 75 s | 24 to 26 s |
+| [Pokémon Legends: Arceus](../../dm/games/01001F5010DFA000/README.md) | 54 to 69 s | 21 to 22 s |
+| [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md) | 48 s | 17 to 20 s |
+
+What is left is mostly the card: Kirby's run used 1.6 cores on average. The peak memory was 0.8 to 1.7 GB for these games and 3.5 GB for Ocarina of Time, mapped game files included.
+
+#### Timings of a whole Prepare on a phone
+
+2026-12-25, the same phone, in the app itself: the launcher's own job from its start to "done", the game and its pack on the SD card, the phone charging. "Before" is the tree without the changes of 2026-12-25, "after" has all of them; both APKs have the same shader chain, and wrote the same bytes except for the rewriter's logs. One run each.
+
+| Job | Version | Code | Finding shaders | Building shaders | Whole job |
+|---|---|---|---|---|---|
+| First setup of [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md), 29,651 shaders | before | 51 s | 175 s | 660 s | 893 s |
+| | after | 67 s | 86 s | 256 s | 413 s |
+| Full update of [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md) after a change of the shader chain, 22,850 shaders | before | 115 s | 45 s | 1,102 s | 1,269 s |
+| | after | 115 s | 32 s | 442 s | 596 s |
+| Full update of [Fast Fusion](../../dm/games/040041E0212AE000/README.md), 2,976 shaders | after | 44 s | 8 s | 35 s | 91 s |
+
+The rewriter is unchanged: 48 s of rewriting in both runs of Mario Kart 8 Deluxe. The game's file was dropped from memory before each run but the first, which is the 16 s. The launcher's estimates (`ShaderLibs.minutes`, `jobMinutes`) follow these times, with room for phones about half as fast.
+
+### Reads of an NX archive's NCA files open the archive each time
+
+- **Symptom:** a scan of an `.nx` game with many small reads spends half its time in `open` and `close`: 74,341 of each in 40 s of [Pokémon Violet](../../dm/games/01008F6008C5E000/README.md#found-on-this-game)'s split, 19 s. Each goes through Android's file service for shared storage. More workers do not help.
+- **Cause:** `nx.py` gave each read of a file inside an NCA snapshot a descriptor of its own, so that nothing holds the archive: Windows cannot delete a file that is open.
+- **Fix:** the streams that are open at a time share one descriptor (`Nx.take_fd`, `give_fd`), from a stream's first read until it is closed; the load of a folder tree holds it for its reads. The last one to let go closes it, so still nothing holds the archive afterwards.
+- **Check:** `dm/tools/tests/test_nx.py` `test_one_descriptor_while_streams_are_open`. On the phone with 4 workers: Violet's split 150 to 66 s, [Pokémon Legends: Z-A](../../dm/games/0100F43008C44000/README.md#found-on-this-game)'s 247 to 97 s, the same outputs.
+- **Found on:** Pokémon Violet and Pokémon Legends: Z-A; applies to every tool that reads such an archive, on every system.
+
+### The plan of a Trinity split reads every pack
+
+- **Symptom:** the split of a Trinity game stands at "looking for shaders in the game's program" for most of a minute with little CPU use.
+- **Cause:** `trpfs_jobs` named each pack of `data.trpfs` through its first file's hash, which takes a read or two at each of 23,589 places on the storage. The archive's own table of pack name hashes was not used, as they are no plain FNV-1a of the names.
+- **Fix:** they are FNV-1a 64 with another start value, `0xcbf29ce484222645` (`trinity_hash`), so the table names every pack without a read. A pack whose hash is of no name in the descriptor is still read.
+- **Check:** `dm/tools/tests/test_split_trinity.py`; every one of Violet's 23,589 packs gets the name its first file gives. The plan took 1.7 s on the phone instead of 49 s.
+- **Found on:** [Pokémon Violet](../../dm/games/01008F6008C5E000/README.md#found-on-this-game) and [Pokémon Legends: Z-A](../../dm/games/0100F43008C44000/README.md#found-on-this-game).
+
+### Prepare opens every other game of the folder
+
+- **Symptom:** with a folder of `.nx` games, the split and the pack step each start with about ten seconds in which nothing is reported, more with more games.
+- **Cause:** `pack_dump.py` looks for add-ons in archives beside the game, and opened each one whole (its Manifest and block tables) to learn which game it is of.
+- **Fix:** `nx.titles` reads the title IDs from the archive's Catalog alone, and `nup_scan` passes over an archive whose IDs are all of other games. An archive that names none is opened as before.
+- **Check:** `dm/tools/tests/test_nx.py` `test_other_games_beside_are_not_opened`. 36 `.nx` games on a phone: 11.0 s to 0.4 s a scan, and the same versions, add-ons and errors for each of them.
+- **Found on:** a games folder on an SD card; applies to every game in one.
 
 ### The Linux packer's shader build runs on about one core
 
@@ -682,6 +797,48 @@
 - **Check:** `dm/tools/tests/test_android_shader_delta.py` (`KeyList`: reuse, newest library first, a damaged entry passed over, another selection, the check, `phone_keys`); a 26-shader DKB key list on the Mac: kept 26 of 26 from a relabelled older library, byte-identical library; with one key dropped and one added, 23 kept, 1 translated and not checked.
 - **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#found-on-this-game); applies to every profile with a selected set.
 
+### A targeted Trinity split still reads every pack
+
+- **Symptom:** The log selects one RomFS archive, yet the decoder receives as many requests as during a full scan.
+- **Cause:** A combined shader map can name packs removed in an update and prefix newer sources with a version. The Trinity planner required every unprefixed pack to exist before filtering.
+- **Fix:** For a uniquely identified registered version, use its resolved sources and select available packs by name and resource type. Preserve the full scan’s job boundaries because each job retains only the first source for a key before the merge checks registered sources. Keep the table comparison and full-scan fallback.
+- **Found on:** [Pokémon Violet](../../dm/games/01008F6008C5E000/README.md#fast-prepare).
+
+### Fast Prepare repeats a scan that already found every shader
+
+- **Symptom:** A targeted split finds every key of a registered build, then scans the entire dump again.
+- **Cause:** A historical library profile can predate additional shaders or pairs found by the current scanner. Even a complete scan of the same build cannot reproduce those historical tables.
+- **Fix:** For a verified build, [record the full split](../../dm/games/README.md#game-profiles) alongside the file list. After a profile mismatch, accept only an exact match of the four output tables against that independent scan, with the same profile tables and main build. This changes neither shader selection nor library validation.
+- **Found on:** [The Duskbloods Network Test](../../dm/games/0400D1D02399A000/README.md#fast-prepare).
+
+### An inline shader probe aborts the game decoder
+
+- **Symptom:** A cooked material reaches the game's decoder during an inline shader search, then subsequent requests report that the decoder failed.
+- **Cause:** A material field can look like a framed Oodle block. Checking only its outer length and first two bytes lets an inconsistent compressed size through.
+- **Fix:** For Kraken, Mermaid and Leviathan candidates without checksums, validate the first quantum header against the framed length. Reject invalid fill markers. A single quantum must occupy the entire frame. The [ooz reader](https://github.com/powzix/ooz/blob/master/kraken.cpp) describes this layout. Records identified by Unreal shader tables follow their existing decoder path.
+- **Found on:** [Yoshi and the Mysterious Book](../../dm/games/0400245021D2C000/README.md#found-on-this-game).
+
+### Unreal packages report that Shaders is not iterable
+
+- **Symptom:** With a game decoder connected, the inline shader reader reports `TypeError: 'Shaders' object is not iterable` for cooked packages.
+- **Cause:** The Oodle probe rebuilt a list of known locations by iterating the entire job's output. The streaming collector accepts new entries but retains only deduplicated records and a separate list of locations.
+- **Fix:** Use the current package's emitted offsets for both shader tables and loose records. Identical offsets in different packages are independent.
+- **Found on:** [Yoshi and the Mysterious Book](../../dm/games/0400245021D2C000/README.md#found-on-this-game).
+
+### Prepare fails on a virtual NX archive entry
+
+- **Symptom:** Opening a game archive in an NX snapshot during the shader split raises `TypeError: unsupported operand type(s) for -: 'tuple' and 'int'` in `Nx.record`.
+- **Cause:** The single-frame zstd check accepted every subclass of the NUP reader. NX virtual files have tuple identifiers and physical NX records store a block size where NUP stores its codec.
+- **Fix:** Check the single-frame codec only for the NUP format. Read NX ranges through the seekable NX stream.
+- **Found on:** [Princess Peach: Showtime!](../../dm/games/01007A3009184000/README.md) and [Pokémon Legends: Z-A](../../dm/games/0100F43008C44000/README.md).
+
+### Fast Prepare falls back on a single update of a union profile
+
+- **Symptom:** A registered update takes a full scan even though its shader sources are present.
+- **Cause:** A combined scan prefixes later versions' paths and assigns package indexes across builds. A single update has neither the same paths nor the same indexes.
+- **Fix:** Resolve a unique main build, remove its version prefix and compare map records by package, stage and key. Require all facts and pairs. Only explicit optional rows for other versions excuse missing keys. Ambiguous builds retain the original comparison.
+- **Found on:** [Peanuts Native targeted scans](https://github.com/igawa6/peanuts-native/commit/6048f949), reproduced with a synthetic two-build profile.
+
 ### Prepare reads every RomFS file to find the shaders
 
 - **Symptom:** Prepare's "Finding the shaders" step takes long on the phone, and its count reads like shaders but is files: The Legend of Zelda: Ocarina of Time showed "Finding the shaders 186,583" for a game with 42,898 shaders.
@@ -710,12 +867,19 @@
 - **Cause:** three gaps of `shader_split.py`'s targeted scan. `profile_files` cut a map source at `/` or `#` only, but a Unity bundle's member is named after a `:`. `split_tables` gave up on any deferred Unity serialized file before its second pass, though the trees that pass borrows (from the targeted bundles or `unityfs.py` `KNOWN_TREES`) were all there. And `cpk_jobs` always read every entry of a CPK.
 - **Fix:** `source_file` takes `:` as a delimiter too (`profile_files`, and `cpk_map_entries`). The targeted scan runs the second pass as the full one does and falls back only for a file still without a tree. In the targeted scan `cpk_jobs(names=)` reads only the CPK entries the map's sources name (`cpk_map_entries`: an entry, or the entry an archive member is in) when the CPK has every one of them; else every entry, with a `[RED]` line. As before, the targeted tables are kept only when they are the profile's (`profile_differs`), so nothing found by the full scan can be lost.
 - **Found on:** [Fire Emblem Engage](../../dm/games/0100A6301214E000/README.md#found-on-this-game), [Castlevania: Belmont's Curse](../../dm/games/0100BA4026E94000/README.md#found-on-this-game), [Pokémon Brilliant Diamond](../../dm/games/0100000011D90000/README.md#found-on-this-game) and [Persona 5 Royal](../../dm/games/01005CA01580E000/README.md#found-on-this-game); applies to every game prepared on the phone.
+### Legacy mesh pairs trigger a full shader scan (Android)
+
+- **Symptom:** Prepare reports a different `shader_pairs.tsv` even though the targeted scan found all shaders and the same shader facts as a full scan.
+- **Cause:** older profiles also listed mesh-to-pixel pairs in the vertex pair table. The current splitter records them separately in shader facts.
+- **Fix:** when the vertex table differs, reconstruct the older layout using every mesh-to-pixel pair observed in the scan. Require an exact match, including order. Keep task-to-mesh pairs separate. The emitted tables and library inputs stay unchanged. Archive signature checks also limit read-ahead to the four or eight bytes they inspect, avoiding a default 128 KiB buffered read per file per probe on Python 3.14 virtual RomFS streams.
+- **Found on:** [Fast Fusion](../../dm/games/040041E0212AE000/README.md#found-on-this-game) and [Nintendo Switch 2 Welcome Tour](../../dm/games/040057C02159A000/README.md#found-on-this-game).
+
 ### A Switch 2 Edition's targeted split scans every file: its profile has no `shader_files.tsv` (Android)
 
 - **Symptom:** preparing a Switch 2 Edition's program 1 logs `targeted split: not taken, the targeted scan made a shader_pairs.tsv that differs from the profile's: every file is scanned`, then reads all of the game's RomFS files: about two hours for Super Mario Bros. Wonder's program 1 with the dump on a network share (45,486 files), where its program 0 took 8 minutes. The full scan's tables are the profile's.
 - **Cause:** the profile has no `shader_files.tsv`. The targeted scan reads the files the map's sources name; files that hold only copies of shaders found earlier name no row, but their variations still pair those shaders (`var_pairs`), so without them the scan's `shader_pairs.tsv` misses pairs and `profile_differs` sends the split to the full scan. A program 1 splits program 0's RomFS and the add-ons with its own main, where many shaders are such copies.
 - **Fix:** each profile gets its `shader_files.tsv`, from a full split with `DM_SPLIT_FILES` (no code change; the table is not one of the library's inputs, so no shader library changes). Super Mario Bros. Wonder's program 1: 419 files; Kirby and the Forgotten Land's: 7,849.
-- **Found on:** [Super Mario Bros. Wonder - Nintendo Switch 2 Edition](../../dm/games/040015100B514001/README.md#found-on-this-game) and [Kirby and the Forgotten Land - Nintendo Switch 2 Edition](../../dm/games/04004D300C5AE001/README.md#found-on-this-game), program 1 of their NUP v2 sets: with the tables the targeted split reads 419 of 45,486 and 7,849 of 20,712 files, and its tables are the profile's byte for byte (`targeted split: its tables are the profile's`).
+- **Found on:** [Super Mario Bros. Wonder - Nintendo Switch 2 Edition](../../dm/games/040015100B514001/README.md#found-on-this-game) and [Kirby and the Forgotten Land - Nintendo Switch 2 Edition](../../dm/games/04004D300C5AE001/README.md#found-on-this-game), program 1 of their NUP v2 sets: with the tables the targeted split reads 419 of 45,486 and 7,849 of 20,712 files, and its tables are the profile's byte for byte (`targeted split: its tables are the profile's`). This also affects program 0 of [Kirby and the Forgotten Land](../../dm/games/01004D300C5AE000/README.md#found-on-this-game).
 
 ### Main's copies of a shader taken last, unchecked
 
@@ -731,6 +895,41 @@
 - **Fix:** general. `zip_jobs` gets only the wanted files, because a zip needs no other file. The full scan prints `split: looking for archives among N RomFS files` before it opens them. `profile_differs` compares with the profile's tables less the optional keys the targeted scan did not find (`absent_tables`: those rows left out, each package's later rows renumbered, pairs naming them left out). The targeted scan reads the file each such key's row names, so a key it did not find is not in the dump. It logs `targeted split: compared with the profile's tables less the N shader(s) of shader_optional.tsv …`. A missing key that is not optional still sends the dump to the full scan. `shader_split.py` is in no library version.
 - **Check:** `dm/tools/tests/test_split_targeted.py` (a build without optional keys is taken, renumbered, and equals the full scan; a missing key that is not optional is not taken; the zip probe opens only wanted files). Mario Kart World 1.8.0 (main `d00e4f39…`, a dump without `797e77c2ec4341c5`) on the Mac at J=8: 4 min 8 s before the fix, 3 s after, and the package and the four tables are byte for byte the full scan's. Not yet run on Windows or on the phone.
 - **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md#builds).
+
+### A directory or path prefix is reached repeatedly during preparation
+
+- **Symptom:** Reading a damaged archive can stall preparation or exhaust memory.
+- **Cause:** A repeated directory or path prefix can make a traversal repeat work indefinitely. NUP and CRA could inflate an entire member before checking its length.
+- **Fix:** Reject repeated links within each package or IoStore directory index and require CRA prefix references to go backwards. Limit decompression to one byte beyond the recorded length. Report invalid RomFS names as reader errors.
+- **Found on:** [Peanuts Native preparation audit](https://github.com/igawa6/peanuts-native/commit/b1f0591dad1518e26f946ff7c80965b1d5048a0a), checked with synthetic inputs.
+
+### A NUP file uses LZ4B codec 2
+
+- **Symptom:** The readers report an unknown codec when a NUP extent uses LZ4B.
+- **Cause:** Codec 2 stores independently compressed or raw LZ4 blocks.
+- **Fix:** Validate the offset table and decode the blocks needed for each read. Native reads copy raw blocks from host scratch so a texture upload that re-protects the guest destination cannot turn the read into an `EFAULT`. Whole-file verification still checks the decoded SHA-256.
+- **Found on:** [Silksong Switch 2](https://github.com/seedds/nxnative/commit/3e15eba34).
+
+### An indexed NUP update appears to have no RomFS
+
+- **Symptom:** An update’s indexed ExeFS is visible and the update’s RomFS is missing.
+- **Cause:** Some containers leave the RomFS index unset and put the directory beside ExeFS under program/<index>.
+- **Fix:** Recover a RomFS index only if a unique program directory contains the indexed ExeFS. Prepare, launcher and direct mounts use the same rule.
+- **Found on:** [Xenoblade Chronicles 3 Switch 2 Edition](https://github.com/seedds/nxnative/commit/14d55c16a).
+
+### Unreal pak versions 5 through 7 skipped during shader discovery
+
+- **Symptom:** The packer skips an Unreal pak before scanning its cooked packages or shader archives.
+- **Cause:** The footer reader accepted versions 4 and 8 of the per-file index but rejected the intermediate layouts. Version 7 adds a 16-byte GUID before the index flag without moving the magic relative to EOF.
+- **Fix:** For unencrypted versions 5 through 7, check the index against the start of the footer and read compression ranges relative to each entry. Route named shader archives to the archive reader. Apply deletion records from version 6 onwards before scheduling inline shader scans so a patch can remove a base file.
+- **Found on:** Synthetic stored, Gzip and multi-block Zlib paks in `dm/tools/tests/test_uepak_legacy.py`.
+
+### Repeated decompression during Unreal shader discovery
+
+- **Symptom:** Scanning successive members of a pak in a streamed NUP opens the same zstd frame repeatedly.
+- **Cause:** A size check sought to EOF before each read. This discarded buffered data and forced the decoder to revisit the prefix.
+- **Fix:** Use the RomFS archive reader’s cached length and exact reads. After the index, a backwards payload read can stage a streamed extent if the temporary volume has space for it plus 64 MiB. On a full volume the scan continues streaming. A worker closes the previous archive when it switches inputs.
+- **Found on:** A synthetic version 11 pak in a zstd extent. See `test_streamed_extent` and `test_payload_access` in `dm/tools/tests/test_uepak_v11.py`.
 
 ### A magic read of a .nup file decompressed all of it
 
@@ -851,7 +1050,7 @@ The APK build also runs `nxPackToolsCheck` on the generated `tools.zip` before s
 ### The phone's split of Camelot's archive takes about an hour on one core
 
 - **Symptom:** Prepare of [Mario Tennis Fever](../../dm/games/0400D4201C6EA000/README.md#found-on-this-game) stands at "Finding the shaders: reading the 1 files that hold shaders" for about an hour, one of its 56 ranges a minute on an Odin 3, with one core busy and the others idle.
-- **Cause:** the phone's split runs in the app's process, one job after another (`J=1`: the process must not fork), and every file of the archive is unscrambled in 16-byte blocks by a Python loop (`cra.unscramble`): 87 of 120 s in a profile of that split on a Mac, about 22 MB/s on one core.
+- **Cause:** the phone's split runs in the app's process, one job after another (`J=1`: the process must not fork; [worker interpreters](#the-phones-split-scans-on-one-core) since 2026-12-25), and every file of the archive is unscrambled in 16-byte blocks by a Python loop (`cra.unscramble`): 87 of 120 s in a profile of that split on a Mac, about 22 MB/s on one core.
 - **Fix:** the loop is in C, `dm/gfx/tools/cra_unscramble.c`, built by `android/ondevice/build.sh` as `libcra.so`, which the APK carries and requires. `cra.py` loads it through ctypes (`DM_CRA_LIB`, else `libcra.so` on Android), as `nso.py` loads `libzbicdec.so`, and keeps choosing the variant and the CRC table; without the library (a PC or Mac, which split in several processes) the Python loop runs. A `DM_CRA_LIB` that does not load is an error.
 - **Check:** `dm/tools/tests/test_split_cra.py` `Native` (every variant, against the Python loop; a library that does not load). 514 MB/s on one Mac core; the in-process split of 1.1.1 in 40 s on a Mac, every file passing the game's checksums and the tables the profile's; on an Odin 3 the split took 6 min 23 s, against about an hour.
 - **Found on:** [Mario Tennis Fever](../../dm/games/0400D4201C6EA000/README.md#found-on-this-game) 1.1.1, the only game with this archive.
@@ -881,6 +1080,43 @@ The APK build also runs `nxPackToolsCheck` on the generated `tools.zip` before s
 - **Fix:** `Updater.releases(Source)` asks each list through `UpdateCheck.busted(source.api, <System.currentTimeMillis()>)`, the URL with a fresh `_=<time>` query parameter appended at request time (`?` or `&` as the URL needs), so each check is a URL no cache has seen, and sends `Cache-Control: no-cache` and `Pragma: no-cache` (`open(..., fresh)`). The configured URL stays the plain one (docs, `update.txt`, `allowedAsset`). The APK download is unchanged: an asset's URL is new with each release and the file is checked by size and, where the API gives a digest, SHA-256. Checked by `dm/tools/tests/test_android_update.py` (`UpdateCheckJvmTest`: `busted` with and without a query, the source URL a prefix; `test_list_not_cached`).
 - **Found on:** the publication of Banana Native v0.2.3 on git.eden-emu.dev (2026-11-08); the launcher, no game. Installed apps up to v0.2.3 keep asking the plain URL: they find the next release once the cache lets it through, or by a manual install.
 
+## Launcher controls (Android)
+
+### Imported mod files sit above the RomFS root
+
+- **Symptom:** A mod appears enabled but the game still reads the original files. With `DM_FS=1` on an image dump, the relevant open still reports an image entry.
+- **Cause:** A distribution ZIP can put previews alongside `romfs` or nest it under a release name and a title ID. Stripping only a single known wrapper leaves those extra components in the overlay path.
+- **Fix:** `Mods.importZip` identifies the selected title's single RomFS tree while streaming the ZIP into staging. It promotes that tree by rename, refuses ambiguous variants and retains flat data ZIPs. An add-on title ID selects its own `DM_AOC_OVERLAY_<index>` list. A package can provide both base and add-on files under one toggle. Only mounted add-ons consume those lists.
+- **Found on:** [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md#romfs-mods) and [Mario Kart World](../../dm/games/0400C3F00006E000/README.md#romfs-mods).
+
+### Executable mod accepted only with a warm cache
+
+- **Symptom:** A renamed IPS or IPS32 patch runs after a previous launch but fails after clearing the cache.
+- **Cause:** The pack identifies the first 16 bytes of the module ID. The cache omitted the filename containing the full target, so changing only the suffix of that ID skipped the full comparison.
+- **Fix:** [mod_code.py](../../dm/tools/mod_code.py) includes the filename target in the input key. A cache miss checks all supplied bytes against the original NSO. PCHTXT carries its target in the patch contents and must declare it only once before `@stop`.
+- **Found on:** Synthetic module fixtures in [test_mod_code.py](../../dm/tools/tests/test_mod_code.py).
+
+### Executable mods start with an empty shader library
+
+- **Symptom:** The host reports a missing shader library under the executable mod cache and skips draws.
+- **Cause:** The Vulkan host looks up the shader library relative to the directory passed to `nxhost`. A directory with only rewritten modules and the pack manifest loses that lookup.
+- **Fix:** [mod_code.py](../../dm/tools/mod_code.py) links the stock shader directory and unchanged module files into the private launch directory. It applies build-matched edits before the Android rewrite and checks modified instruction ranges against the rewriter’s change table. The launcher uses this directory only for the approved launch.
+- **Found on:** [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md#exefs-mod-test).
+
+### A mod targets another game build
+
+- **Symptom:** The game reads only part of a mod, or opens its UI archive and then crashes.
+- **Cause:** Updates change resource names, archive members and allocation limits. Replacing a complete archive can discard files added by the update.
+- **Fix:** The launcher selects a bundled profile recipe by path and optional input CRC. It maps files or changes selected members in a copy of the active dump's archives. For compressed archives it preserves unrelated resource sizes and collision records, and accounts for archive growth. Converted trees live under `.bn-layers/main=<build ID>`. Both shader preparation and game startup select only the active build. No mod code runs.
+- **Found on:** [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md#romfs-mods) and [Mario Kart World](../../dm/games/0400C3F00006E000/README.md#romfs-mods).
+
+### Controller focus overlaps a choice label
+
+- **Symptom:** In Frame generation, the focus ring cuts through the last letter of Off. Round controls and inset buttons get a different outline when focused than when pressed.
+- **Cause:** A fixed corner radius and full view bounds ignored each control's press mask. Android radio buttons can end at the last glyph, leaving no room for an inside stroke.
+- **Fix:** `PadFocus.Frame` follows the current mask or foreground ring. `PadFocus.styleChoice` reserves space around interactive choices before layout. `Ui.RadioRow` stacks the choices when their measured widths exceed the available space.
+- **Found on:** [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md#found-on-this-game).
+
 ## Recommended settings (Android)
 
 ### Game settings shows no "Recommended for this phone" card
@@ -890,13 +1126,20 @@ The APK build also runs `nxPackToolsCheck` on the generated `tools.zip` before s
 - **Fix:** the launcher asks GLES once at its start (`GpuGl`, a 1x1 pbuffer context, no host or Vulkan driver loaded) and, while nothing is kept for the system driver, keeps stand-in facts from its strings (`Recommend.glFacts`: `gpu.vendor` from `GL_VENDOR`; on Qualcomm's own driver `driver.id` 8 and the `driverVersion` its `GL_VERSION` carries as `V@<minor>.<patch>`, the same 512.minor.patch the readiness check reports; `Prefs.rememberGlFacts`). The first readiness answer replaces them. `Recommend.probedChoice` takes an explicit `DM_VK_DRIVER=system` (or empty) line as the system driver, so such a start keeps its facts. Checked by `dm/tools/tests/test_android_recommend.py` (`RecommendJvmTest`: GLES's facts equal the tested phone's readiness facts, Ocarina of Time's rows on them, no facts at all, the driver choice of a `system` line).
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) on the Adreno 840 phone (2026-11-12, branch ui-game-menu); a launcher mechanism, for every profile with `recommend` rows.
 
+### Focus surrounds an entire dialog button bar (Android)
+
+- **Symptom:** A white frame surrounds both dialog actions, or stays on a button underneath another window.
+- **Cause:** Android can focus the scroll view wrapping the dialog buttons. The launcher framed whichever view last gained focus, even when its window lost focus. Secondary buttons also had a permanent light border.
+- **Fix:** Leave the dialog content scrollable and remove the action bar scroller from focus navigation. The shared frame requires an enabled, focused control in the focused window. Secondary actions use a subtle fill at rest.
+- **Found on:** Android 37 emulator, using the launcher buttons and dialog builder. Checked controller navigation, opening and dismissing the dialog, and returning to touch. See `test_android_navigation.py`.
+
 ### The app closes at launch with an OutOfMemoryError in `Zstd.decode` (Android)
 
 - **Symptom:** the launcher closes within seconds of every start, with `FATAL EXCEPTION: nx-pack-check`, `java.lang.OutOfMemoryError: Failed to allocate a 105294414 byte allocation` and a stack `Zstd$Frame.run` ← `Zstd.decode` ← `Nup.read` ← `BuildCheck$Mod.hash` ← `RewriteKey.keys` ← `PackCheck.codeNow`, heap `467MB/512MB`. Reinstalling the APK does not help; only deleting the app's data (the games and packs it remembers) does.
 - **Cause:** at start every game card runs `PackCheck.code` on its own thread, which hashes the game's modules for the rewriter's key. For a `.nup` it decoded the whole module into one `byte[]` (about 105 MB, with its 33 MB compressed copy) to feed `MessageDigest`, so a few cards at once passed the 512 MB heap of the app. The verdict was kept in a `HashMap` only, so it was recomputed at every start; the crash came before a verdict was kept, and the cards come back with the remembered games, which is why only deleting the data helped.
-- **Fix:** three layers, general for every `.nup`. `Zstd.decodeTo` decodes a frame into a sink through a sliding buffer of the frame's own window (plus two blocks) and `Nup.hashTo` feeds the hash and the file's SHA-256 from it (a raw file in 1 MiB pieces; a frame whose window is above 32 MiB, which is a single-segment frame's whole content, is read whole as before); the heap per module is the stored extent plus a few MiB, not the module. `Verdict` keeps the true/false verdict of `PackCheck.code` across launches in the `packcheck` preferences, stamped with the SHA-256 of the pack's key files, the module files (size and time, or the `.nup`'s identity) and the APK's version and install time: a changed file or a new APK checks again, a damaged store reads as "not stored", unknown is never kept. Checks run one at a time (`CODE_LOCK`), and an `OutOfMemoryError` in one is "cannot judge" (a net for a very small heap, not cached).
+- **Fix:** three layers, general for every `.nup`. `Zstd.decodeTo` decodes a frame into a sink through a sliding buffer of the frame's own window (plus two blocks) and `Nup.hashTo` feeds the hash and the file's SHA-256 from it (a raw file in 1 MiB pieces; a frame whose window is above 32 MiB, which is a single-segment frame's whole content, is read whole as before); the heap per module is the stored extent plus a few MiB, not the module. `Verdict` keeps the true/false verdict of `PackCheck.code` across launches in the `packcheck` preferences, stamped with the SHA-256 of the pack's key files, the module files (size and time, or the `.nup`'s identity) and the digest of the APK's rewriter and the game's profile (`RewriteKey.judge`): a changed file, rewriter or profile checks again, a damaged store reads as "not stored", unknown is never kept. Checks run one at a time (`CODE_LOCK`), and an `OutOfMemoryError` in one is "cannot judge" (a net for a very small heap, not cached).
 - **Second path (nx-list-merge):** after that fix the app still closed at every start with `FATAL EXCEPTION: nx-list-merge` and `Failed to allocate a 62196220 byte allocation` (`Game.collapse` from `MainActivity.refresh`, which tells a `.nup`'s build with `BuildCheck.gameKey` and `Game.ready`). Cause: both read the first 0x60 bytes of `exefs/main` through `Nup.read(node, 0x60)`, which decoded only the first zstd block but first read the whole stored extent (62 MB of the module, at once per entry) into a `byte[]`. Fix: for a head `Nup.read` takes the first 256 KiB of the extent and four times more only while the frame's blocks reach past it (`HEAD_EXTENT`), so a build ID costs a few hundred KiB, not the module; the other whole-file read at start, `RomfsCheck.line` (a text line of a RomFS file), takes at most its first MiB. `Game.collapse`, `Game.ready` and `BuildCheck.gameKey` treat an `OutOfMemoryError` as "cannot tell" (the list stays, the next start tries again), so no merge can end the app. The merge runs on one thread, one entry at a time. `hashTo` still reads the stored extent of one module at a time (the decoder indexes it); that is the pack check's, serialised by `CODE_LOCK`.
-- **Check:** `dm/tools/tests/test_android_packcheck.py`: two copies of a `.nup` whose newest main stores about 30 MB collapse to one entry under `-Xmx24m` (the old head read runs out of memory there); a generated 105 MiB module in a `.nup` is hashed under `-Xmx40m` with a peak around 20 MiB (an upper bound: the sum of the heap pools' peaks) and the old whole-buffer read runs out of memory at that heap; `hashTo` equals the digest of `Nup.read` for every file of a `.nup`; `Zstd.decodeTo` equals `Zstd.decode` on frames with windows from 1 KiB at several levels; a damaged extent is refused with the file's name; the verdict is read back and is invalid after another size, time, APK version or install time. Not run on a phone: the multi-card start on a 512 MB heap and the second start without a check.
+- **Check:** `dm/tools/tests/test_android_packcheck.py`: two copies of a `.nup` whose newest main stores about 30 MB collapse to one entry under `-Xmx24m` (the old head read runs out of memory there); a generated 105 MiB module in a `.nup` is hashed under `-Xmx40m` with a peak around 20 MiB (an upper bound: the sum of the heap pools' peaks) and the old whole-buffer read runs out of memory at that heap; `hashTo` equals the digest of `Nup.read` for every file of a `.nup`; `Zstd.decodeTo` equals `Zstd.decode` on frames with windows from 1 KiB at several levels; a damaged extent is refused with the file's name; the verdict is read back and is invalid after another size, time or judge (`RewriteKey.judge`; what changes it: `test_android_home_checks.py`). Not run on a phone: the multi-card start on a 512 MB heap and the second start without a check.
 - **Found on:** Forgejo issue 214 and its hotfix round (an AYN Thor Max, Android 13, v0.3.14, Turnip); the log names no game, the module is a `.nup` file of about 105 MB. Applies to every game from a `.nup`.
 
 ### The app closes at launch with an OutOfMemoryError in `Nx.open` (Android, `.nx` games)
@@ -906,6 +1149,37 @@ The APK build also runs `nxPackToolsCheck` on the generated `tools.zip` before s
 - **Fix:** `Nup.Source.read` reads at most `READ_CHUNK` (1 MiB) per channel read, so the temporary buffer per thread stays 1 MiB. `Nup.open` reads a file once when several threads open it at the same time: the others wait on that file's lock and take the cached result. `Nx.open` takes the Manifest's size in MiB from a budget of 64 MiB (`MANIFEST_BUDGET_MIB`; a larger Manifest takes all of it) while the Manifest is held, so however many cards check at once, the Manifests in memory together stay within it. The card checks themselves still run in parallel.
 - **Check:** `dm/tools/tests/test_android_nx.py` (`NxJvmTest.memory`): a read across several chunks at an odd offset returns the file's bytes; eight threads that open one new `.nx` at the same moment get one shared result, which is the cached one afterwards; the budget's permits for small, large and oversized Manifests. `NX_TEST_DKB_NX` with Donkey Kong Bananza's `.nx` reads it as before.
 - **Found on:** the AYN Thor (Adreno 740, Android 13), test app, with 19 games in the SD card's games folder, among them [Fire Emblem Fortune's Weave](../../dm/games/04007EF01F8AE000/README.md#found-on-this-game), Mario Kart World and Ocarina of Time as `.nx` files (2026-11-20): reproduced at every start. Applies to every game from an `.nx`; the larger its Manifest, the more it took.
+
+### Home takes long to show the games' states (Android, `.nx` games)
+
+- **Symptom:** with a few dozen `.nx` games, Home shows its tiles at once but their states (an update, "Updating game code") only after 15 s or more at every start, longer after an app update; meanwhile the selected game reads "Ready". The log can have `Waiting for a blocking GC Alloc` from the launcher.
+- **Cause:** every start opens every archive (`Nx.open`) and checks its whole Manifest, and `Nx.checkName` made its failure messages before each check, one string per byte of every name, and a new UTF-8 decoder per name: 87 % of the check threads' time in a simpleperf profile. After an app update `PackCheck.code` also hashed every game's modules again, as its kept verdict was stamped with the APK's install time.
+- **Fix:** the Manifest and block loops make a message only when they throw it, and a plain ASCII name needs no decoder; the checks are the same. The kept verdict is stamped with what decides it (`RewriteKey.judge`: the rewriter's files, the game's `patches.py` and `game.tsv`), so an app update that changed neither keeps it. The checks run on three threads (`Background.STATE`, `Background.CODE`), the selected game first, and Home says "Checking games: 12 of 36" while they last.
+- **Check:** the log line `Home: <n> game(s) checked in <ms> ms`. 37 games on an AYN Thor (Android 13): a restart 15.2 s before the Manifest change, 2.8 s after it; an app update with the same rewriter 26.0 s and 4.8 s. `dm/tools/tests/test_nx.py` (damaged archives are refused as before), `test_android_home_checks.py`.
+- **Found on:** an AYN Thor after the update to 0.4.1 Preview; a launcher mechanism, for every game from an `.nx`.
+
+### Home is built again during its checks and the controller lands on the top row (Android)
+
+- **Symptom:** after an app update with another shader chain, Home shows the small ring on some games, then builds all its tiles again seconds after the start, and the controller's focus is on a button at the top right instead of the row of games.
+- **Cause:** two. Home's own check of a game with an older shader library puts it into the line of quick shader checks (`Ondevice.sampledKeep`), and `sampleTick` built Home again whenever that line changed, which also started every game's check over. A rebuild (`refresh`) removes the focused tile; Android then gives the focus to the first button of the top row, and `startSelection` took it back only when nothing had the focus.
+- **Fix:** a change of the line updates the tiles in place (`updateTick`); a game whose quick check ended is checked again on its own tile (`TileInfo.recheck`). Every rebuild notes the selected game and whether the focus was on the tiles or the buttons under them before it removes them, and puts both back; a focus on the top row stays there.
+- **Check:** `dm/tools/tests/test_android_home_checks.py` (the source only). Not yet run on a phone.
+- **Found on:** the first start of 0.4.1 Preview after an update, on an AYN Thor with a controller; a launcher mechanism, for every game with an older shader library.
+
+### Prepare returns to Home between shaders and the code update (Android)
+
+- **Symptom:** After Play → Prepare shaders, progress disappears. A separate code update starts on Home, and the player has to press Play again.
+- **Cause:** The dump check detected stale code, but only Prepare again acted on that result. Shader setup kept the old code and wrote the pack. Home then scheduled the rewrite and a second pack step. The completion handler had no record of the Play request.
+- **Fix:** When the player requests shaders and the code is known to be stale, offer the combined update. Full update runs the rewrite and shader steps in one job with one final pack step. Quick update keeps the existing shader policy. Play follows the active job by file and creation time, rechecks launch conditions once it is ready and cancels on dismissal, failure or leaving the app. Background work and standalone setup never request a launch.
+- **Check:** `test_android_prepare_start.py` and `test_android_prepare_sheet.py`.
+- **Found on:** [Yoshi and the Mysterious Book](../../dm/games/0400245021D2C000/README.md#found-on-this-game).
+
+### Game settings open behind the setup sheet (Android)
+
+- **Symptom:** Selecting the three dots while a game is setting up changes the dimmed page behind the progress sheet. The controller stays in the sheet.
+- **Cause:** The launcher replaced Home with Game Settings in the activity window while a separate dialog still had focus. The release page also uses the activity window.
+- **Fix:** Remove the shortcut from setup. Paused and stopped jobs have a Manage button that opens the job controls in a dialog, including for games without a library entry. Check for updates dismisses setup first. A startup update offer waits for the activity to regain focus.
+- **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md#found-on-this-game) during shader preparation on an AYN Thor.
 
 ## Diagnostic reports
 
@@ -943,3 +1217,62 @@ The APK build also runs `nxPackToolsCheck` on the generated `tools.zip` before s
 - **Cause:** the packer chose the base profile before reading the selected update's own NPDM. The program and its add-on content have separate identities.
 - **Fix:** read the selected program before loading its profile. Accept the Switch 2 counterpart when the update provides both code and RomFS. Keep the existing DLC indices and reject unrelated programs or incomplete cross-edition updates. IoStore shader probing opens only the adjacent TOCs, and the Oodle worker discards failed streams and preserves its diagnostics.
 - **Found on:** Red Dead Redemption: Nintendo Switch 2 Edition upstream. The Android selection and upgrade DLC are covered with synthetic fixtures.
+
+### Windows path separators in IoStore and Frostbite
+
+- **Symptom:** A shader split on Windows misses indexed sources or writes labels that differ from the same split on Android or macOS.
+- **Cause:** Unreal stores slash-delimited virtual paths, but IoStore used host path normalization. Frostbite passes slash-delimited install chunks to a host file lookup.
+- **Fix:** Normalize archive labels with POSIX rules and join each Frostbite path component using the host path APIs. Normalize standalone GL and Vulkan source labels to slashes.
+- **Found on:** [nxnative PR #3985](https://github.com/seedds/nxnative/pull/3985).
+
+### Launch-format Smash ARC file system tables
+
+- **Symptom:** `nro_collect.py` stops in `smash_arc.files` with `ZstdError: Unable to decompress Zstandard data: Unknown frame descriptor` on `data.arc`.
+- **Cause:** the launch archive has an uncompressed table whose first word is its size; newer archives start with a `0x10` compression wrapper. The launch table also uses 40-byte file records pointing directly to directory and data records, rather than the newer separate path/index/info-to-data tables. Trying to decompress the launch table's counts is not a damaged zstd frame.
+- **Fix:** `smash_arc.files` distinguishes the wrapper from the raw table before decompression; `v1_files` follows the launch directory/data graph, redirects and regional variants. Data records with bit 27 set refer to the appended shared-data array by their low 24 bits; shared-directory ranges locate their real offsets. Using the original directory instead can read only a prefix of an unrelated zstd frame. The reader bounds tables and file ranges and rejects redirect cycles. The basic structural layout was cross-checked with [ArcCross's launch-format reader](https://github.com/Ploaj/ArcCross/blob/master/ArcCross/ARC.cs); the shared-data references were verified against the archive. No game build addresses select it. Both NRO collection and shader splitting use the same reader.
+- **Check:** `dm/tools/tests/test_smash_arc.py` covers launch regional files, redirect deduplication, shared-data resolution, invalid shared/redirect/bounds/region rejections, compressed current-table parity, and end-to-end `nro_collect.py` collection. On base game 1.0.0 ([PR #4141](https://github.com/seedds/nxnative/pull/4141), M4 Pro, macOS 27.2.1): rewrote `main`, `subsdk0`, `sdk` and 84 NROs, prepared 27,689/27,689 Mac shaders, and completed a 2:30 match on Mac.
+- **Found on:** [Super Smash Bros. Ultimate 1.0.0](https://github.com/seedds/nxnative/commit/76493b24).
+
+### NUP update omits main.npdm
+
+- **Symptom:** Add game reports that a recognized update has no `exefs/main.npdm` and offers a pack folder. The Python packer also fails to read the update's program ID.
+- **Cause:** A NUP can store the updated executable in the update and keep the only NPDM in the base. Selecting the whole ExeFS by the presence of the executable misses that metadata.
+- **Fix:** For an update with its own `main` and no NPDM entry, read the base NPDM only when both package IDs and its ACI0 program ID agree in the same NUP. Keep the update's modules, build checks and RomFS selection. An existing invalid NPDM remains an error.
+- **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#found-on-this-game) [#1050](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/issues/1050). Reproduced with a synthetic NUP. The reported file layout remains unconfirmed.
+
+### Prepare resumes a job owned by another Android app
+
+- **Symptom:** After switching APKs, resuming a shared preparation job fails when writing the pack under another package's Android/data directory.
+- **Cause:** Both apps find the same job beside the dump. A matching version does not establish access to the recorded pack.
+- **Fix:** Compare the normalized pack path and running application ID case-insensitively on Android shared storage before accepting a saved job or its Try anyway flag. A queued path whose job changed owners can start fresh. A pack outside Android/data can be written by every app, so its path does not name the owner: see the next entry.
+- **Found on:** Ori and the Blind Forest in the [Peanuts Native report](https://github.com/igawa6/peanuts-native/commit/dfa15b40).
+
+### Prepare rebuilds a test run's scratch pack and the game then plays from it
+
+- **Symptom:** the pack step ends with `done: <title ID>-work/<a test run's folder>`, not `android-pack` or the app's `packs/<title ID>`, and the game's card uses that folder from then on. Its own pack stays at the older code. Deleting the scratch folder takes the game's pack away.
+- **Cause:** `job.json` is beside the dump, one file for every app. A test app's unfinished job had replaced the release's own, under the path the release remembers. The owner check looked only for a pack in another app's Android/data folder, and a scratch pack in the work folder is in none.
+- **Fix:** a job names the app that made it (`app`, `Job.create`), and `Job.read` refuses another app's (`OtherApp.foreignJob`): Prepare starts its own job, which finds the game's pack. A `job.json` from before that field is refused while it is unfinished and its pack is a folder of its work folder other than `android-pack`. The finished shaders are in the app's own storage, so a new job keeps them. The check that no job is rewriting a pack's code before a game starts reads any app's job (`Job.look`), because the pack beside the dump is shared.
+- **Check:** `python3 dm/tools/tests/test_android_job_owner.py`.
+- **Found on:** [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md#found-on-this-game), 0.4.1 Preview on an AYN Thor.
+
+### A finished Prepare is paused by the game it starts
+
+- **Symptom:** the log of the pack step ends with `done: <pack>` and then `pausing: game: a game started (from launcher)` in the same second. When deleting the working files takes longer than 20 s, `the tool did not stop within 20 s of the game pause: ending the process` follows and the finished job shows as paused. Queued games do not go on after the game.
+- **Cause:** the job says done before it deletes the split and the library's working copy, and the launcher starts a waiting game as soon as it says so. The service took that start as a pause: it armed the 20 s limit meant for a tool that does not stop, and kept the queue as for an unfinished job.
+- **Fix:** `PackService.finishing`: a job that is done and only deletes its working files is not stopped by a game or by Pause. The queue goes on to its next job, which waits for the game and is the one the launcher resumes (`Job.remember`). Android's own time limit still stops the service.
+- **Check:** `python3 dm/tools/tests/test_android_packpolicy.py`.
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game), 0.4.1 Preview on an AYN Thor: 13.5 s of deletion on an exFAT card; four other games in the same evening started inside a shorter one.
+
+### Duplicate program trees in an NX archive
+
+- **Symptom:** An Edition fails to initialize its heap when launched from NX with a folder-prepared pack.
+- **Cause:** The launcher dropped a folder-style program mount. The Edition also found base resources in its own tree and skipped the original and upgrade mounts. Its NVN2 heap definition was then missing.
+- **Fix:** Resolve the pack row against the matching archive program. For profiles with a single private file, compare both trees in the same archive generation. Narrow the mounted view only when the directory layouts match and every other file shares its block references. Leave the archive unchanged.
+- **Found on:** [Super Mario Bros. Wonder Edition](../../dm/games/040015100B514001/README.md#found-on-this-game)
+
+### A rejected compressed block starts with zeros
+
+- **Symptom:** Prepare offers a decoder retry for the same unreadable shader archive on every attempt.
+- **Cause:** A hole in the file supplied zeros where a compressed stream should begin.
+- **Fix:** After a decoder refusal, distinguish a nonempty all-zero block or a 16-byte zero prefix. Name its container in Prepare and keep the member and decoder details in the log. Other failures retain the decoder diagnosis.
+- **Found on:** Demon Slayer The Hinokami Chronicles 2 in [Peanuts Native #2706](https://github.com/igawa6/peanuts-native/issues/2706).

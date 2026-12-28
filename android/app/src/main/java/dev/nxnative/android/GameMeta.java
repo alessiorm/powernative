@@ -66,9 +66,19 @@ final class GameMeta {
     static void load(File dump, Consumer<GameMeta> done) { load(dump, "", () -> 0, done); }
 
     static void load(Context c, Game game, Consumer<GameMeta> done) {
+        load(c, game, done, null);
+    }
+
+    static void load(Context c, Game game, Consumer<GameMeta> done, Consumer<String> edition) {
         boolean switched = Edition.on(c, game.titleId);
         String tag = game.titleId + (switched ? ":program1" : "");
-        load(new File(game.gameDir), tag, () -> Edition.metadataProgram(game, switched), done);
+        load(new File(game.gameDir), tag, () -> {
+            String program1 = Edition.metadataTitle(game, switched);
+            // Report the selected title even on a metadata cache hit or when there is no icon.
+            if (switched && edition != null)
+                main.post(() -> edition.accept(program1 != null ? program1 : game.titleId));
+            return program1 == null ? 0 : 1;
+        }, done);
     }
 
     /** Resolve the edition on the metadata thread. The callback can receive the cached details before the freshly read ones. */

@@ -10,8 +10,10 @@ import java.util.concurrent.Executors;
 final class Background {
     private Background() {}
 
-    private static ExecutorService pool(String name) {
-        return Executors.newSingleThreadExecutor(r -> {
+    private static ExecutorService pool(String name) { return pool(name, 1); }
+
+    private static ExecutorService pool(String name, int threads) {
+        return Executors.newFixedThreadPool(threads, r -> {
             Thread t = new Thread(r, name);
             t.setDaemon(true);
             return t;
@@ -24,4 +26,8 @@ final class Background {
     static final ExecutorService META_READ = pool("nx-game-meta-read");
     /** The looks through the games folders and the checks of what they found (GamesFolders): one at a time, so two looks never add a game twice */
     static final ExecutorService LOOK = pool("nx-games-folders");
+    /** What each of Home's games needs before it plays (MainActivity.check): two at a time, the selected game first */
+    static final CheckLine STATE = new CheckLine(pool("nx-pack-check", 2));
+    /** Whether each game's code is this app version's (PackCheck.code): one at a time, as each reads whole modules, the selected game first */
+    static final CheckLine CODE = new CheckLine(pool("nx-code-check"));
 }

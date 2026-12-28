@@ -18,6 +18,7 @@ MOD0, DYN, RELA, STRINGS, NAMES = 0x40, 0x9000, 0x9100, 0x8800, 0xa100
 TFR_G, QS_G, CTX = 0xa800, 0xa808, 0xa900   # the targetFrameRate global, the QualitySettings global, the managers array
 OTHER, REAL = 'UnityEngine.Application::get_targetFrameRate', 'UnityEngine.Internal::SetTargetFrameRate'
 
+NVN_COUNT, NVN_PERIOD, NVN_VTABLE = 0xaa10, 0xaa1c, 0xa300
 
 def str_w0(n, off): return 0xB9000000 | (off // 4) << 10 | n << 5
 def ldrsw(t, n, off): return 0xB9800000 | (off // 4) << 10 | n << 5 | t
@@ -39,7 +40,7 @@ def context(at):   # GetManagerFromContext(K) at at + 8: mov w0, #11; b there; a
     return [movz(0, 11), B(at + 4, at + 8), ADRP(8, at + 8, CTX), ADDI(8, 8, CTX & 0xfff), ldr_idx(0, 8, 0), RET]
 
 
-def context2019(at):   # Unity 2019.4 (Pokémon Brilliant Diamond): a framed getter, stp; mov x29, sp; mov w0, #11; bl H; ldp; ret, with H as in context
+def context2019(at):   # Unity 2019.4 (PokÃƒÂ©mon Brilliant Diamond): a framed getter, stp; mov x29, sp; mov w0, #11; bl H; ldp; ret, with H as in context
     return [0xA9BF7BFD, 0x910003FD, movz(0, 11), bl(at + 12, at + 24), 0xA8C17BFD, RET, ADRP(8, at + 24, CTX), ADDI(8, 8, CTX & 0xfff), ldr_idx(0, 8, 0), RET]
 
 
@@ -82,13 +83,71 @@ def image(funcs: dict, names=(unity_fps.TFR, OTHER, unity_fps.VSYNC), table=True
         img[s:s + len(name) + 1] = name.encode() + b'\0'
         rel.append((NAMES + 8 * i, s)); s += len(name) + 1
         if table: rel.append((NAMES + 8 * (len(names) + i), placed.get(name, 0x10)))
-    rel += [(slot, placed[name]) for slot, name in got]
+    rel += [(slot, placed[name] if isinstance(name, str) else name) for slot, name in got]
     struct.pack_into('<qQqQqQ', img, DYN, 7, RELA, 8, 24 * len(rel), 0, 0)
     for k, (off, val) in enumerate(rel): struct.pack_into('<QQq', img, RELA + 24 * k, off, 1027, val)   # R_AARCH64_RELATIVE
     return img
 
 
 def find(img): return unity_fps.find(bytes(img), TEXT, RO, DATA)
+
+
+def nvn_setter(at, got=GOT, period=NVN_PERIOD):
+    return [ADRP(8, at, got), 0x7100043f, LDRX(8, 8, (got & 0xfff) // 8), 0x1a9f8421,
+            0xb9400109, 0x6b01013f, 0x540001a0, 0x1e220020, 0x52a84e09, 0x1e270121,
+            0xb9000101, ADRP(8, at + 44, period), ADDI(8, 8, period & 0xfff), 0x1e211800, 0xbd000100, RET]
+
+
+def nvn_wait(at, period=NVN_PERIOD, fresh=False, account_wait=False):
+    words = [0xb202e7e8, ADRP(22, at + 4, period), ADDI(22, 22, period & 0xfff), 0xf29999a8,
+             ADRP(21, at + 16, 0xab00), ADDI(21, 21, 0xb00), 0xf2e7fd88, 0x9e670109,
+             ADRP(20, at + 32, 0xac00), ADRP(19, at + 36, 0xad00), ADDI(19, 19, 0xd00), 0x1400000c,
+             0xbd4002c0, 0x1e22c000, 0xc8dffea8, 0x9e670101, 0xfd45c282, 0x1e623821, 0x1e690800, 0x1e602020]
+    if not fresh:
+        return words + [RET]
+    wait_call = at + 88
+    extra = [0x1e693900] if account_wait else []
+    return words + [0x54000185, 0xaa1303e0, bl(wait_call, at + 156),
+                    0xc8dffea8, 0xfd45c281, 0x9e670100, 0x1e602020, 0x54fffe24,
+                    0xc8dffea8, 0xf240f91f, 0x54fffee1, 0x17ffffed,
+                    0xc8dffeb3, *extra, 0xf905c293, RET]
+
+
+def nvn_adjacent_setter(at, count=NVN_COUNT, store=NVN_COUNT):
+    return [ADRP(8, at, count), 0x7100043f, ldr_w(8, 8, count & 0xfff), 0x1a9f8421, 0x6b01011f, 0x54000041, RET,
+            0x1e220020, 0x52a84e08, 0x1e270101,
+            ADRP(8, at + 40, GOT), ADRP(9, at + 44, NVN_VTABLE), LDRX(8, 8, (GOT & 0xfff) // 8),
+            ADRP(10, at + 52, store), ADDI(10, 10, store & 0xfff), LDRX(0, 9, (NVN_VTABLE & 0xfff) // 8),
+            0xb9000141, 0x1e211800, 0xf9400102, 0xbd000540, 0xd61f0040]
+
+
+def nvn_adjacent_wait(at, period=NVN_COUNT + 4, alternate=False):
+    stamp, page, saved = (23, 22, 22) if alternate else (20, 21, 8)
+    current = 0xc8dffc08 | stamp << 5
+    pad = [0xd503201f] if alternate else []
+    account_wait = [] if alternate else [0x1e693900]
+    wait_call = at + 80 + 4 * len(pad)
+    return [0xb202e7e8, ADRP(stamp, at + 4, 0xab00), ADDI(stamp, stamp, 0xb00), 0xf29999a8, ADRP(page, at + 16, period),
+            ADRP(19, at + 20, 0xad00), ADDI(19, 19, 0xd00), 0xf2e7fd88, 0x9e67010a, B(at + 36, wait_call + 4), *pad,
+            0xbd400000 | (period & 0xfff) // 4 << 10 | page << 5,
+            0x1e22c000, current, 0x9e670101, 0xfd400802 | stamp << 5,
+            0x1e623821, 0x1e6a0800, 0x1e602020, 0x54000185, 0xaa1303e0, bl(wait_call, at + 132),
+            current, 0xfd400801 | stamp << 5, 0x9e670100, 0x1e602020, 0x54fffe24, current, 0xf240f91f, 0x54fffee1, 0x17ffffed,
+            0xc8dffc00 | stamp << 5 | saved, *account_wait, 0xf9000800 | stamp << 5 | saved, RET]
+
+
+def nvn_image(setter=nvn_setter, wait=nvn_wait, marker=True, duplicate=False):
+    funcs = {'nvn_set': setter, 'nvn_wait': wait}
+    got = [(GOT, NVN_COUNT), (NVN_VTABLE, 'nvn_set'), (NVN_VTABLE - 0x58, 'nvn_wait')]
+    if duplicate:
+        funcs.update(nvn_set2=lambda at: nvn_setter(at, GOT + 8, NVN_PERIOD + 4),
+                     nvn_wait2=lambda at: nvn_wait(at, NVN_PERIOD + 4))
+        got += [(GOT + 8, NVN_COUNT + 4), (NVN_VTABLE + 0x100, 'nvn_set2'), (NVN_VTABLE + 0xa8, 'nvn_wait2')]
+    img = image(funcs, names=(), got=got)
+    if marker:
+        name = b'GfxDeviceNvn.GPUEndFrameThread\0'
+        img[STRINGS:STRINGS + len(name)] = name
+    return img
 
 
 class FindTest(unittest.TestCase):
@@ -132,6 +191,70 @@ class FindTest(unittest.TestCase):
     def test_not_unity(self):
         out, why = find(image({}, names=('Foo::bar',)))
         self.assertEqual(out, {}, why)
+
+
+    def test_nvn_vblank_without_internal_call_table(self):
+        out, why = find(nvn_image())
+        self.assertEqual(out, {}, why)
+
+    def test_nvn_vblank_relocated_fresh_stamp(self):
+        for account_wait in (False, True):
+            with self.subTest(account_wait=account_wait):
+                out, why = find(nvn_image(wait=lambda at, aw=account_wait: nvn_wait(at, fresh=True, account_wait=aw)))
+                self.assertEqual(out, {'nvn_single_vblank': (NVN_COUNT, NVN_PERIOD)}, why)
+        # Breaking the fresh-stamp check or consumed-stamp store keeps nvn without nvn_single_vblank.
+        for index, bits in ((24, 1 << 10), (27, 1), (33, 1)):
+            def broken_wait(at, index=index, bits=bits):
+                words = nvn_wait(at, fresh=True)
+                words[index] ^= bits
+                return words
+            with self.subTest(index=index):
+                out, why = find(nvn_image(wait=broken_wait))
+                self.assertEqual(out, {}, why)
+
+    def test_nvn_vblank_requires_the_engine_and_matching_wait(self):
+        for img in (nvn_image(marker=False),
+                    nvn_image(wait=lambda at: nvn_wait(at, NVN_PERIOD + 4)),
+                    nvn_image(setter=lambda at: nvn_setter(at)[:13] + [RET, 0xbd000100])):
+            out, why = find(img)
+            self.assertNotIn('nvn', out, why)
+
+    def test_nvn_vblank_rejects_multiple_distinct_pairs(self):
+        out, why = find(nvn_image(duplicate=True))
+        self.assertNotIn('nvn', out, why)
+
+    def test_nvn_vblank_adjacent_count_and_period(self):
+        for alternate in (False, True):
+            with self.subTest(alternate=alternate):
+                out, why = find(nvn_image(setter=nvn_adjacent_setter, wait=lambda at, alternate=alternate: nvn_adjacent_wait(at, alternate=alternate)))
+                self.assertEqual(out, {'nvn_single_vblank': (NVN_COUNT, NVN_COUNT + 4)}, why)
+
+    def test_nvn_vblank_adjacent_layout_requires_matching_loads(self):
+        for img in (nvn_image(setter=nvn_adjacent_setter, wait=lambda at: nvn_adjacent_wait(at, NVN_PERIOD)),
+                    nvn_image(setter=lambda at: nvn_adjacent_setter(at, store=NVN_COUNT + 8), wait=nvn_adjacent_wait)):
+            out, why = find(img)
+            self.assertNotIn('nvn', out, why)
+
+    def test_nvn_vblank_adjacent_layout_requires_fresh_stamp(self):
+        def without_fresh_stamp(at):
+            words = nvn_adjacent_wait(at)
+            words[25] = RET   # replace the branch that accepts only a newer stamp
+            return words
+
+        out, why = find(nvn_image(setter=nvn_adjacent_setter, wait=without_fresh_stamp))
+        self.assertNotIn('nvn', out, why)
+
+    def test_nvn_vblank_adjacent_layout_consumes_the_stamp_it_waited_for(self):
+        for index, bits in ((9, 1), (23, 1 << 5), (32, 1)):
+            # Change the entry branch, the previous stamp's base, or the final store's source.
+            def broken_wait(at, index=index, bits=bits):
+                words = nvn_adjacent_wait(at, alternate=True)
+                words[index] ^= bits
+                return words
+
+            with self.subTest(index=index):
+                out, why = find(nvn_image(setter=nvn_adjacent_setter, wait=broken_wait))
+                self.assertNotIn('nvn', out, why)
 
 
 if __name__ == '__main__':

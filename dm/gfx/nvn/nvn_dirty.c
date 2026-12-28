@@ -140,6 +140,8 @@ static void block_bounds(const range_t *r, uintptr_t *p, uintptr_t *q) {
     if (b >= r->end) b = r->end - 1;
     *p = (a - r->base) >> g_shift; *q = (b - r->base) >> g_shift;
 }
+// latest bounds every page generation in this registration. Publish it first, taking the maximum because faults on different
+// pages can finish out of order. A protection failure keeps the range on exact page checks until registration ends.
 static void publish_page(range_t *r, uintptr_t p, uint64_t gen) {
     uint64_t prev = atomic_load(&r->latest);
     while (prev < gen && !atomic_compare_exchange_weak(&r->latest, &prev, gen)) {}
@@ -220,11 +222,13 @@ static int on_fault(void *addr, int is_write, void *uc) {
     return claimed;
 }
 // Unprotect pages p..q of a range with one mprotect per run of protected pages (a host write over a whole texture, e.g. WriteTexels, used to make one system call per 16 KB page:
-// Link's Awakening, about 275 a frame). Pages another thread is changing are handled one by one after the run so far is finished, so no BUSY page is held while waiting
+// Link's Awakening, about 275 a frame). Pages another thread is changing are handled one by one after the run so far is finished, so no BUSY page is held while waiting.
+// The state is read before the exchange: most pages a host write covers are already writable, and an exchange on each takes its cache line exclusively
 static void release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t *count) {
     uintptr_t run = 0; int open = 0;
     for (uintptr_t i = p; i <= q + 1; i++) {
-        uint8_t st = PG_PROT; int took = i <= q && take_prot(r, i, &st);
+        uint8_t st = i <= q ? atomic_load(&r->state[i]) : PG_NONE;
+        int took = (st == PG_PROT || st == PG_WB) && take_prot(r, i, &st);
         if (took) { if (!open) { run = i; open = 1; } continue; }
         if (open) {
             if (mp(r->base + (run << g_shift), (i - run) << g_shift, PROT_READ | PROT_WRITE)) {
@@ -242,23 +246,53 @@ static void release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t
         if (i <= q && page_busy(st)) release_page(r, i, count);   // another thread is changing it: wait, then unprotect it if it ended up protected
     }
 }
+// A host write releases every live range over its span (widened to blocks). The Vulkan replay's completion writes (query reports, event signals) come by the thousand a
+// frame, and a scan of every range for each made the completion thread Ocarina of Time's busiest (about 3,400 pools, nearly 2,000 occlusion reports a frame). So each thread keeps
+// its last PREP_CACHE scans that met at most one range, with the window [win_lo, win_hi) between the nearest live ranges that missed the span: a span inside the window
+// meets that range or none, so it is the scan's own answer. The epoch rule is find_span's. A span over two ranges or more (a shared page) is always scanned
+typedef struct { range_t *r; uintptr_t base, end, win_lo, win_hi; uint64_t epoch; } prep_cache_t;   // r: the one range met (NULL = none), with its bounds
+enum { PREP_CACHE = 8, PREP_CACHE_MASK = PREP_CACHE - 1 };   // a power of two, so the insertion counter wraps
+static void prep_pages(range_t *r, uintptr_t p, uintptr_t q) {
+    for (uintptr_t k = p; k <= q; k++) { uint8_t sk = atomic_load(&r->state[k]); if (sk == PG_WB || (sk == PG_PROT && wb_recent())) wb_fault(r->base + (k << g_shift), sk == PG_PROT ? 2 : 0, r, r->base + (p << g_shift), r->base + ((q + 1) << g_shift)); }   // a host write waits as a game write does
+    release_pages(r, p, q, &g_preps);
+}
 static void prep_write(void *addr, size_t len) {
+    static _Thread_local prep_cache_t pc[PREP_CACHE]; static _Thread_local unsigned next;
     if (!len) return;
     uintptr_t mask = atomic_load(&g_bmask), a = (uintptr_t)addr & ~mask;
     uintptr_t e = (((uintptr_t)addr + len - 1) | mask) + 1;
+    uint64_t ep = atomic_load_explicit(&g_range_epoch, memory_order_acquire);
+    int cache = e > a && !(ep & 1);   // not while the registry changes (retirement releases its range then)
+    for (unsigned k = 0; cache && k < PREP_CACHE; k++) {   // newest first
+        const prep_cache_t *c = &pc[(next - 1 - k) & PREP_CACHE_MASK];
+        if (c->epoch != ep || a < c->win_lo || e > c->win_hi) continue;   // an unused entry's window [0, 0) holds no span
+        if (!c->r || e <= c->base || a >= c->end) { if (atomic_load_explicit(&g_range_epoch, memory_order_acquire) == ep) return; break; }
+        uint64_t sh = atomic_load(&g_shared_protect);
+        if (atomic_load_explicit(&g_range_epoch, memory_order_acquire) != ep) break;
+        uintptr_t lo = a > c->base ? a : c->base, hi = e < c->end ? e : c->end;
+        prep_pages(c->r, (lo - c->base) >> g_shift, (hi - 1 - c->base) >> g_shift);
+        if (atomic_load_explicit(&g_range_epoch, memory_order_acquire) == ep && !(sh & 1) && sh == atomic_load(&g_shared_protect)) return;
+        break;   // the registry or a shared protection changed meanwhile: scan
+    }
     for (unsigned attempt = 0; attempt < 64; attempt++) {
         uint64_t epoch = atomic_load(&g_shared_protect);
-        int n = atomic_load(&g_nr), released = 0;
+        int n = atomic_load(&g_nr), hits = 0;
+        range_t *hit = NULL; uintptr_t hb = 0, hl = 0, win_lo = 0, win_hi = UINTPTR_MAX;
         for (int i = 0; i < n; i++) {
             range_t *r = rg(i);
-            if (!live_at(i) || e <= r->base || a >= r->end) continue;
-            uintptr_t lo = a > r->base ? a : r->base, hi = e < r->end ? e : r->end;
-            uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift;
-            for (uintptr_t k = p; k <= q; k++) { uint8_t sk = atomic_load(&r->state[k]); if (sk == PG_WB || (sk == PG_PROT && wb_recent())) wb_fault(r->base + (k << g_shift), sk == PG_PROT ? 2 : 0, r, r->base + (p << g_shift), r->base + ((q + 1) << g_shift)); }   // a host write waits as a game write does
-            release_pages(r, p, q, &g_preps);
-            released = 1;
+            if (!live_at(i)) continue;
+            uintptr_t b = r->base, l = r->end;
+            if (l <= a) { if (l > win_lo) win_lo = l; continue; }   // a later span must keep starting past this range
+            if (b >= e) { if (b < win_hi) win_hi = b; continue; }   // and keep ending before this one
+            uintptr_t lo = a > b ? a : b, hi = e < l ? e : l;
+            prep_pages(r, (lo - b) >> g_shift, (hi - 1 - b) >> g_shift);
+            hit = r; hb = b; hl = l; hits++;
         }
-        if (!released || (!(epoch & 1) && epoch == atomic_load(&g_shared_protect))) break;
+        if (!hits || (!(epoch & 1) && epoch == atomic_load(&g_shared_protect))) {
+            if (cache && hits <= 1 && atomic_load_explicit(&g_range_epoch, memory_order_acquire) == ep)
+                pc[next++ & PREP_CACHE_MASK] = (prep_cache_t){ hit, hb, hl, win_lo, win_hi, ep };
+            break;
+        }
     }
 }
 
@@ -820,7 +854,7 @@ void nvn_dirty_add_range(const void *mem, size_t size) {
             atomic_store_explicit(&g_blk[n >> BLK_SHIFT], b, memory_order_release);
         }
     }
-    atomic_fetch_add(&g_range_epoch, 1);   // odd while the registry changes: find_span's cached selections are dropped
+    atomic_fetch_add(&g_range_epoch, 1);   // odd while the registry changes: the cached lookups of find_span and prep_write are dropped
     { int lv = atomic_fetch_add(&g_live, 1) + 1, pk = atomic_load(&g_live_peak); while (lv > pk && !atomic_compare_exchange_weak(&g_live_peak, &pk, lv)) {} }
     range_t *r = rg(slot);
     uintptr_t base = (uintptr_t)mem & ~(g_pg - 1), end = ((uintptr_t)mem + size + g_pg - 1) & ~(g_pg - 1);

@@ -1,0 +1,21 @@
+# THEATRHYTHM FINAL BAR LINE (Switch 1). Provisional Android profile.
+title_id	010081B01777C000
+program_id	010081B01777C000
+name	THEATRHYTHM FINAL BAR LINE
+ipa	TheatrhythmFinalBarLine.ipa
+app_category	public.app-category.games
+build	v327680	1.0.5	main=5cc7a76ed820cf4c45aa7b935c79307f	subsdk0=d0f13015e5badf2243d60a2bc9b978dd	sdk=3644a6760469451cabc99f00c540acc2
+package	v327680
+shader_versions	v327680
+modules	main subsdk0 sdk
+romfs_marker	Data/StreamingAssets/Movie/Ending/EndingMovie.mp4
+zip_store	.dat:.json:.mp4:.ress:.metallib
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x1000000
+stdalloc_cap	0x40000000
+depth_mode	zero
+shader_groups	/Data/=data
+shader_note	THEATRHYTHM FINAL BAR LINE shaders

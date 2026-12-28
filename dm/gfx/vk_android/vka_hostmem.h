@@ -123,8 +123,7 @@ static inline int64_t vkhm_line(const vkhm_stats *s, char *o, size_t n) {
     return big;
 }
 
-// The replay's live Vulkan objects (made by the device's entry points, less those destroyed). Command buffers and descriptor pools are never freed by the replay: their
-// count is how many it ever made
+// The replay's live Vulkan objects (made by the device's entry points, less those destroyed or released with a retired slot's command pool)
 enum { VKO_IMAGE, VKO_VIEW, VKO_BUFFER, VKO_BVIEW, VKO_SAMPLER, VKO_PIPELINE, VKO_SHADER, VKO_DPOOL, VKO_CMDBUF, VKO_MEMORY, VKO_N };
 static const char *const vko_name[VKO_N] = {"images", "image views", "buffers", "buffer views", "samplers", "pipelines", "shader modules", "descriptor pools",
                                             "command buffers", "memory allocations"};
@@ -134,6 +133,7 @@ static inline void vko_made(vko_stats *s, int k, int64_t n) {
     atomic_fetch_add_explicit(&s->live[k], n, memory_order_relaxed); atomic_fetch_add_explicit(&s->made[k], (uint64_t)n, memory_order_relaxed);
 }
 static inline void vko_gone(vko_stats *s, int k) { if (k >= 0 && k < VKO_N) atomic_fetch_sub_explicit(&s->live[k], 1, memory_order_relaxed); }
+static inline void vko_gone_n(vko_stats *s, int k, int64_t n) { if (k >= 0 && k < VKO_N && n > 0) atomic_fetch_sub_explicit(&s->live[k], n, memory_order_relaxed); }
 static inline void vko_line(const vko_stats *s, char *o, size_t n) {
     size_t l = 0; VKHM_AP("Vulkan objects live (made in all):");
     for (int k = 0; k < VKO_N; k++)

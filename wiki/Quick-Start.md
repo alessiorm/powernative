@@ -10,17 +10,17 @@ Five steps from nothing to playing. Each step links to the page with the details
 
 ## The steps
 
-1. **Get the app.** Download the newest APK from the [releases page](https://git.eden-emu.dev/moceure/BananaNative/releases) (only from there) and install it. Android may ask you to allow installs from your browser: that is normal. More: [Installation](Installation#get-the-app).
+1. **Get the app.** Download the newest APK from the [releases page](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/releases) (only from there) and install it. Android may ask you to allow installs from your browser: that is normal. More: [Installation](Installation#get-the-app).
 2. **Copy your game to the phone.** Put the game's folder (or its `.nup` file) anywhere you like, for example in a folder called `Switch2`. More: [Installation](Installation#what-you-need) shows how the folder should look.
 3. **Allow file access.** Open **Banana Native**. If Home shows **Allow file access**, tap **Allow** and switch on **All files access** for the app, then go back. More: [Installation](Installation#allow-file-access).
-4. **Add and prepare the game.** Tap **Add game**, pick your folder or `.nup` file, then tap **Prepare** when the app asks. This takes from 20 minutes to over an hour, once per game. Keep the phone on the charger. A Windows PC or a Mac does it faster ([PC or Mac](First-Start-and-Prepare#preparing-on-a-pc-or-a-mac)). More: [First start and Prepare](First-Start-and-Prepare).
+4. **Add and set up the game.** Tap **Add game**, pick your folder or game file, then tap **Set up** when the app asks. This takes from 20 minutes to over an hour, once per game. Keep the phone on the charger. A Windows PC or a Mac does it faster ([PC or Mac](First-Start-and-Prepare#preparing-on-a-pc-or-a-mac)). More: [First start and Prepare](First-Start-and-Prepare).
 5. **Play.** When the game's card says it is ready, tap **Play**. More: [Playing](Playing).
 
 ## If something looks wrong
 
 - The app has a self-check: **Settings** > **Readiness check** says whether the phone can run your games and has buttons that fix what is missing.
 - Low frame rate or heat: [Getting higher FPS](Getting-Higher-FPS) and [Heat and battery](Heat-and-Battery).
-- A crash or a black screen: [Troubleshooting](Troubleshooting). If that does not help, [open an issue](https://git.eden-emu.dev/moceure/BananaNative/issues) and attach the log.
+- A crash or a black screen: [Troubleshooting](Troubleshooting). If that does not help, [open an issue](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/issues) and attach the log.
 
 ## What to read next
 

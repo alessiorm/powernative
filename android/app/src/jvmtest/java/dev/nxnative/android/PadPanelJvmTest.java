@@ -64,7 +64,15 @@ public final class PadPanelJvmTest {
         // Confirm / back follow the game's mapping: by position the right button (BUTTON_B) is the Switch's A
         int[] cb = PadPanel.confirmBack("", 0);
         check(cb[0] == PadPanel.KEY_BUTTON_B && cb[1] == PadPanel.KEY_BUTTON_A, "by position: confirm right, back bottom");
-        cb = PadPanel.confirmBack("", 2);
+        cb = PadPanel.confirmBack("", "", false, true);
+        check(cb[0] == 96 && cb[1] == 97, "Thor by label");
+        cb = PadPanel.confirmBack("", "", false, false);
+        check(cb[0] == 97 && cb[1] == 96, "external pad by position");
+        cb = PadPanel.confirmBack("BUTTON_A=Y,BUTTON_X=A", "BUTTON_A=X,BUTTON_Y=A", false, true);
+        check(cb[0] == 100 && cb[1] == 97, "device mapping replaces game mapping");
+        cb = PadPanel.confirmBack("BUTTON_A=Y,BUTTON_X=A", "", false, true);
+        check(cb[0] == 99 && cb[1] == 97, "game mapping on a labelled pad");
+        cb = PadPanel.confirmBack("", "", true, false);
         check(cb[0] == PadPanel.KEY_BUTTON_A && cb[1] == PadPanel.KEY_BUTTON_B, "swap buttons A/B: by label");
         cb = PadPanel.confirmBack("BUTTON_X=A,BUTTON_B=Y", 0);
         check(cb[0] == 99 && cb[1] == PadPanel.KEY_BUTTON_A, "a mapped A: " + cb[0] + " " + cb[1]);

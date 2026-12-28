@@ -1,6 +1,6 @@
 # Settings: Performance
 
-The settings that change how fast a game runs and how sharp it looks: frame rate cap, resolution, upscaler, dynamic resolution, keeping the GPU clock up after menus, GPU driver, frame generation and the Advanced rows. Most are on the **Performance** tab of a game's page; the same choices exist globally under **Settings > Defaults for all games** (a closed group; tap it to open). For what to try in what order, see [Getting higher FPS](Getting-Higher-FPS).
+The settings that change how fast a game runs and how sharp it looks: frame rate cap, resolution, upscaler, dynamic resolution, keeping the GPU clock up after menus, GPU driver, frame generation and the Advanced rows. Most are on the **Picture** and **Speed** tabs of a game's page; the same choices exist globally under **Settings > Picture** and **Settings > Speed**. For what to try in what order, see [Getting higher FPS](Getting-Higher-FPS).
 
 <!-- TODO screenshot: a game page, Performance tab, Picture and Speed sections -->
 
@@ -16,7 +16,9 @@ Not every game shows every row. A row appears only when the game's profile has t
   - A game with a render configuration (Fire Emblem: Fortune's Weave): **Resolution**, **Upscaling quality** (Native, Quality, Balanced, Performance, Ultra performance) and **Graphics quality** (Quality, Performance).
 - **When to toggle:** lower it when the frame rate is too low and the GPU is the limit; raise it on a QHD screen if you have GPU time to spare.
 - **What to expect:** a lower size is faster and softer. In a running game, some games change the window at once and the 3D picture at the next start; the row says which. Fire Emblem: Fortune's Weave shows "This change will apply on game restart." when a pick needs a larger render-target pool than the running game loaded.
-- **Default:** Phone 1080p. A game's profile can give another default when you chose none, and a game's recommendation (see [Settings overview](Settings-Overview#recommended-for-this-phone)) comes before the global default. Fire Emblem: Fortune's Weave names Phone 1080p itself.
+- **Auto** uses the screen showing the game. With a standard list of sizes it picks the largest that fits. Games with their own presets, fixed defaults or rendering requirements keep those choices.
+- **Console mode** follows the active display where supported. Built-in screens use Handheld and external screens use Docked. Moving the game can change its mode during play. Connecting a second screen while the game stays on the first leaves the mode alone. Some games pair a resolution with a required mode or read their window size only at launch.
+- A manual resolution takes priority over Auto. To follow the display again, select **Auto** under **Settings > Picture > Resolution** and clear any game-specific selection. A game can still have a [recommended preset](Settings-Overview#recommended-for-this-phone).
 
 ### Upscaler
 - **What it does:** chooses what scales a smaller picture up to the screen. Where a game has its own neural upscaler (Donkey Kong Bananza, `040074A01BF12000`, uses one), this replaces it, because that network is slow on phones. The choices:
@@ -33,9 +35,9 @@ Not every game shows every row. A row appears only when the game's profile has t
 - **Screen scaling** (a game on the DLSS stand-in, right under its Game upscaler): how the finished picture is scaled to the screen.
   - **Nearest neighbor**, **Bilinear**, **Bicubic** (sharper than Bilinear, one cheap pass), **FSR 1** (with **Screen sharpness**: Off, Softer, Soft, Default, Max), **SGSR 1** (Qualcomm's, one pass), **Device (power saving)** (the phone's display hardware scales the picture: the least GPU work).
   - **Default:** follows the Upscaler choice in Settings, so **SGSR 1** unless you changed it (FSR 1 stays FSR 1, Bilinear and Native give Bilinear, Nearest neighbor gives Nearest neighbor). SGSR 1 and Device each use a few watts less than FSR 1 on a tablet.
-  - **What to expect:** changes apply from the next frame in the in-game panel (Display tab). Bicubic, SGSR 1 and FSR 1 only act when the picture is enlarged; on a screen smaller than the game's picture they look like Bilinear. With Device, the overlay's text is drawn by the app instead of the game's picture; switching to or from Device rebuilds the picture's buffer (a short pause).
+  - **What to expect:** changes apply from the next frame in the in-game menu (Picture and overlay). Bicubic, SGSR 1 and FSR 1 only act when the picture is enlarged; on a screen smaller than the game's picture they look like Bilinear. With Device, the overlay's text is drawn by the app instead of the game's picture; switching to or from Device rebuilds the picture's buffer (a short pause).
 
-### Display
+### Screen fit
 - **What it does:** how the picture sits on the screen: **Fit (keep aspect)** or **Stretch to screen**. The in-game panel adds a size slider and a position; see [The in-game panel](Side-Panel-In-Game).
 - **When to toggle:** Stretch if you prefer to fill the screen over the right shape.
 - **Default:** Fit.
@@ -56,8 +58,8 @@ Not every game shows every row. A row appears only when the game's profile has t
 - **Default:** follows Settings, then the game's profile (for example 60 or 30).
 
 ### Hold 60 fps
-- Only for a game with fixed steps per frame (Mario Kart World, `0400C3F00006E000`). **Off:** the game drops to 30 fps when it cannot keep 60, as on the console. **On:** the game always runs its 60 fps mode, so it never drops to 30; the frame rate is less even and the game runs a little slower while under 60.
-- **Default:** off (a recommendation can change that).
+- In Mario Kart World, **Hold 60 fps** is on by default. With the 60 fps cap or the game’s own rate it prevents a slow frame from switching the game to 30 fps. The game can run two updates per frame to keep its speed between 30 and 60 fps. Below 30 fps it will still slow down. Three or four players keep the game’s own 30 fps mode.
+- Other games start with this off unless their profile recommends it. A saved choice always wins.
 
 ### Full game speed
 - Only for a game whose profile makes its speed follow its measured frame rate. **On:** normal speed when the frame rate drops. **Off:** the game slows with the frame rate, as on the console. Also in the in-game panel, worded "Full game speed at low frame rates".
@@ -84,13 +86,13 @@ Folded on a phone; tap **Show**. These are for testers; the defaults are the tes
 
 | Row | What it does | Default |
 |---|---|---|
+| **GPU diagnostics** | Record extra GPU timing, memory, texture and queue information in the run log. Enable it before reproducing a graphics problem, share the log, then turn it off. Profiling can slow the game. |
 | **GPU timing** | What the game's GPU timestamps measure. **Per segment** lets a game's dynamic resolution and frame pacing see the real GPU time; **Per submission** is the older behaviour. | Game default (from the profile) |
 | **Instanced draws** | Repeated meshes drawn as one. | Off. A tester lost the GPU on Adreno 830 with Turnip in 1 to 2 of 5 starts with it or Classic render passes on (open). |
 | **Classic render passes** | Less CPU for each pass on Qualcomm's driver. | Off (same open report) |
 | **Fast FP16 shader math** | 16-bit half-precision arithmetic in shaders on the Turnip driver (community change #83 by MOHAMM3DX): faster shader math and less heat. Not run by us; the author checked it on a device. | Off |
 | **Background pipelines** | A pipeline the cache does not have is made on background threads: "A short pop-in, not a stutter". Off: "Made when first drawn: may stutter". | On |
-| **RAM saver** | Keeps texture data in a file instead of compressed RAM. Needs gigabytes of free storage and writes to storage at each area load. For phones short of RAM. | Off |
-| **RAM saver: Strong** | Everything RAM saver does, and more: the two finest texture levels of large textures are left out (close-up textures get visibly softer), the texture cache is held to a sixth of the phone's RAM, and background pipelines compile one at a time (more stutter while new effects appear for the first time). Frame generation is not touched, so turn it off yourself to save more. For a game that is still ended by Android on a phone with 12 GB. | Off |
+| **RAM saver** | **On** keeps texture data in a file instead of compressed RAM. Needs gigabytes of free storage and writes to storage at each area load. For phones short of RAM. **Strong** does all that, and more: the two finest texture levels of large textures are left out (close-up textures get visibly softer), the texture cache is held to a sixth of the phone's RAM, and background pipelines compile one at a time (more stutter while new effects appear for the first time). Frame generation is not touched, so turn it off yourself to save more. For a game that is still ended by Android on a phone with 12 GB. | Off |
 | **Use fast cores** | Keeps busy threads off the small cores. Also in **Settings**. | Off: "not measured yet", and it may work against the app's own performance hints |
 | **Pause on return** | Returning from the background shows the game paused until a tap. | On |
 | **Extra environment** | One `KEY=VALUE` line per setting, for testers. | None |
@@ -102,18 +104,18 @@ Folded on a phone; tap **Show**. These are for testers; the defaults are the tes
 - **What to expect:** the game's own frame is shown last, so the picture is one game frame behind. The app also makes no more generated frames than the screen's refresh leaves room for. A game that is limited by the GPU gets no free frames from it: how much it costs on a phone is **not measured yet** in this wiki.
 - **Default:** off; motion estimation 50 %.
 
-## Overlay
+## Performance overlay
 
 - **What it does:** a text block over the game: top left the build tag, top right the frame rate and frame time, a **throttle dot** (green, yellow or red), GPU time per frame, CPU clock caps, battery temperature and level, and memory. A master switch and one switch per item (Frame rate and frame time, Throttle dot, GPU time a frame, CPU clock caps, Battery temperature and level, Build tag, Memory).
 - **When to toggle:** leave it on while you tune; turn it off for recordings or if it distracts. The text is drawn by the game's own present step rather than by Android views, to keep its cost low (what it costs is not measured here).
 - **Default:** on, every item on.
-- **Building shaders label (0.3.40):** moved out of the overlay's items. **Settings > Building shaders label** (and the same row in the in-game panel's General tab) has three choices: **Off**, **Number only** (the default: just the count, small and see-through at the very top of the screen) and **Full text** (**Building shaders (N)**; see [Live shader building](Live-Shader-Building)). A build that waits for a cooler phone or more battery is said in every choice, so a blank picture always has a reason. Hiding the label never stops the build.
+- **Shader counter:** moved out of the overlay's items. **Settings > Picture > Shader counter** (and the same row in the in-game menu) has three choices: **Off**, **Number only** (the default: just the count, small and see-through at the very top of the screen) and **Full text** (**Building shaders (N)**; see [Live shader building](Live-Shader-Building)). A build that waits for a cooler phone or more battery is said in every choice, so a blank picture always has a reason. Hiding the label never stops the build.
 
 The dot is red when the system reports thermal status moderate or worse, or severe headroom, or the main CPU cluster is capped below 65 % of its top clock; yellow for light status or a cap below 85 %; green otherwise; grey when nothing could be read. More in [Heat and battery](Heat-and-Battery).
 
 ## Resolution and the 3D scene (profiles with presets)
 
-Games with Resolution presets can show **Advanced (for testers)** when Tester settings are on: **Window** and **3D scene** set apart. The 3D scene overlay is part of the game's files in the pack, so a pack made before the overlay existed shows **Needs Prepare again** on the row; see [First start and Prepare](First-Start-and-Prepare).
+Games with Resolution presets can show **Advanced (for testers)** when Tester settings are on: **Window** and **3D scene** set apart. The 3D scene overlay is part of the game's files in the pack, so a pack made before the overlay existed says on the row that it needs an update; see [First start and Prepare](First-Start-and-Prepare).
 
 ## Sources
 

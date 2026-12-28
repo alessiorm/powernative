@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The words of a dialog's primary button: faded while it is disabled (TextInput's OK before enough was typed) -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false" android:color="@color/bn_on_banana" android:alpha="0.42" />
+    <item android:color="@color/bn_on_banana" />
+</selector>

@@ -76,7 +76,14 @@ static void check_sample_phase(uint64_t phase) {
         test_wall_ns = test_steady_ns + offset * 1000000000ull + 400000000ull;
         uint8_t a[0xd0], b[0xd0];
         h_time_Snapshot(a);
-        int phase_stable = get64(a, 0) == offset;
+        int phase_stable = get64(a, 0) == STEADY_EPOCH && get64(a, 8) == 0 &&
+                           !memcmp(a + 16, "dmhost-steady-02", 16);
+        memcpy(b, a, sizeof a);
+        memcpy(b + 0x98, "dmhost-steady-01", 16);
+        memcpy(b + 0x10, "dmhost-steady-01", 16);
+        put64(b, 0x48, get64(a, 0x48) + 60);
+        int64_t span = 0;
+        int migrated = h_time_SpanBetween(&span, a, b) && span == 60000000000ll && h_time_UserDiff(a, b) == 0;
         test_wall_ns += 1000000000ull; h_time_Snapshot(b);
         int threshold = !memcmp(a, b, 0x20);
         test_wall_ns += 1000000000ull; h_time_Snapshot(b);
@@ -86,14 +93,15 @@ static void check_sample_phase(uint64_t phase) {
         memcpy(a, b, sizeof a);
         test_steady_ns += 60000000000ull; test_wall_ns += 60000000000ull; h_time_Snapshot(b);   // a minute passes; guest_ns is not the test's clock
         int elapsed = !memcmp(a, b, 0x20) && get64(b, 0x90) - get64(a, 0x90) == 60;
-        _exit((!phase_stable) | (!threshold) << 1 | (!forward) << 2 | (!backward) << 3 | (!elapsed) << 4);
+        _exit((!phase_stable) | (!threshold) << 1 | (!forward) << 2 | (!backward) << 3 | (!elapsed) << 4 | (!migrated) << 5);
     }
-    int status, result = pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) ? WEXITSTATUS(status) : 31;
+    int status, result = pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) ? WEXITSTATUS(status) : 63;
     CHECK(!(result & 1), "the same user-to-steady separation gives one offset in fresh processes");
     CHECK(!(result & 2), "a one-second change keeps the context");
     CHECK(!(result & 4), "a forward clock change past the threshold makes a new context");
     CHECK(!(result & 8), "a backward clock change past the threshold makes a new context");
     CHECK(!(result & 16), "time passing does not change the context");
+    CHECK(!(result & 32), "older saves use network time with no clock-change penalty");
 }
 int main(void) {
     check_sample_phase(250000000ull);

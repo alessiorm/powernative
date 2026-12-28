@@ -1,5 +1,5 @@
 """The launcher's Advanced pages (AdvancedTable.java with android/app/src/jvmtest's AdvancedTableJvmTest): docs/advanced_settings.tsv parsed by the app's own parser has one row
-for each switch of docs/env_switches.tsv, rows accept what their type says, the search and the developer toggle show the right rows, and the APK takes both tables from docs/ at
+for each switch of docs/env_switches.tsv, rows accept what their type says, every switch is listed in one group and the search finds the right rows, and the APK takes both tables from docs/ at
 build time. The JVM part is skipped without a JDK."""
 import shutil
 import subprocess

@@ -1,0 +1,21 @@
+# Atelier Lydie & Suelle: The Alchemists and the Mysterious Paintings DX (Switch 1). Provisional Android profile.
+title_id	01001A5014220000
+program_id	01001A5014220000
+name	Atelier Lydie & Suelle: The Alchemists and the Mysterious Paintings DX
+ipa	AtelierLydieSuelleTheAlchemistsAndTheMysteriousP.ipa
+app_category	public.app-category.role-playing-games
+pad_layout	full
+build	v196608	1.0.3	main=32eb581c7d9be09427e27ce5b265d1de	subsdk1=c68642470498a189e65f3f745db5b502	sdk=bbc88b74cd99a89dda01ee7be4691612
+package	v196608
+shader_versions	v196608
+modules	main subsdk1 sdk
+romfs_marker	Data/NX/Movie/ending.mp4
+zip_store	.atsls:.fp:.gz:.kno:.mp4:.wbd:.metallib
+mem_reserve	0x100000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x0
+present_interval	display
+shader_groups	/Data/=data /Event/=event /Saves/=saves /Script/=script /DLC/=dlc
+shader_note	Atelier Lydie & Suelle: The Alchemists and the Mysterious Paintings DX shaders

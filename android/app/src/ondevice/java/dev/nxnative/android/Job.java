@@ -64,12 +64,12 @@ final class Job {
     static Job create(DumpCheck.Result r, File appPack) throws JSONException { return create(r, appPack, false); }
 
     /**
-     * codeOnly: a Prepare with no shader translation (the default for a game the shader layer covers, ShaderLibs.layerCovers): identify, rewrite and pack, with the shader
+     * codeOnly: a Prepare with no shader translation (an option for a game the shader layer covers, ShaderLibs.layerCovers): identify, rewrite and pack, with the shader
      * steps (split, shaders) recorded done as not wanted and the pack made without a library (pack_android.py --optional-shaders). The job ends "done" and the game plays,
      * building its shaders while it runs; the translation of the whole set is a later job the player starts (adopt with shaders). Job.json "code_only"
      */
     static Job create(DumpCheck.Result r, File appPack, boolean codeOnly) throws JSONException {
-        JSONObject o = new JSONObject().put("format", FORMAT).put("title_id", r.titleId).put("name", Profile.of(r.titleId) != null ? Profile.of(r.titleId).name : r.titleId).put("version", r.version)
+        JSONObject o = new JSONObject().put("format", FORMAT).put("app", BuildConfig.APPLICATION_ID).put("title_id", r.titleId).put("name", Profile.of(r.titleId) != null ? Profile.of(r.titleId).name : r.titleId).put("version", r.version)
                 .put("dump", r.dump.getPath()).put("work", r.work.getPath()).put("apk", apk()).put("state", "pending").put("reason", "").put("error", "")
                 .put("step", STEPS[0]).put("created", System.currentTimeMillis()).put("try_anyway", r.untested);
         // the fake engine never writes over a real pack: its pack is a placeholder in ondevice/
@@ -80,7 +80,7 @@ final class Job {
         for (String s : STEPS) steps.put(s, new JSONObject().put("state", "pending").put("done", 0).put("total", 0).put("stage", ""));
         o.put("steps", steps);
         Job j = new Job(fileOf(r.work), o);
-        if (codeOnly) j.codeOnly(true);
+        if (codeOnly || ShaderLibs.noShaderStep(r.titleId)) j.codeOnly(true);   // a game with no NVN shaders has no shaders step (ShaderLibs.noShaderStep)
         return j;
     }
 
@@ -90,6 +90,7 @@ final class Job {
      * into a real pack: its rebuild goes to ondevice/fake-pack.
      */
     static Job adopt(DumpCheck.Result r, File packDir, boolean code, boolean shaders) throws JSONException {
+        if (ShaderLibs.noShaderStep(r.titleId)) shaders = false;   // nothing to split or translate: the code alone (ShaderLibs.noShaderStep)
         Job j = create(r, packDir);
         boolean fake = "fake".equals(BuildConfig.NX_PACK_ENGINE);
         boolean ready = !code && !shaders;
@@ -108,16 +109,33 @@ final class Job {
         return j;
     }
 
-    static Job read(File f) throws IOException {
+    static final class ForeignPack extends IOException {
+        private static final long serialVersionUID = 1L;
+        ForeignPack(File f) { super(f + ": " + Tx.s(R.string.prepare_foreign_pack)); }
+    }
+
+    /** A job this app may show, resume and run; ForeignPack when it is another app's */
+    static Job read(File f) throws IOException { return read(f, false); }
+
+    /** Any app's job, only to see what is being done to a pack (another app can be rewriting the android-pack beside the dump): never to resume or save */
+    static Job look(File f) throws IOException { return read(f, true); }
+
+    private static Job read(File f, boolean anyApp) throws IOException {
         try {
             JSONObject o = new JSONObject(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
             if (o.optInt("format") != FORMAT) throw new IOException(f + ": job format " + o.optInt("format") + ", this app writes " + FORMAT);
-            // a job another build of the app wrote (the dump's work folder is shared): its pack folders lie in that app's data, which this one cannot write
-            for (String k : new String[] {"pack", "adopted", "shader_cache"}) {
+            // A job an older build wrote names no app (the dump's work folder is shared): its pack folders lie in the test app's data, which this app cannot write
+            if (!anyApp && o.optString("app").isEmpty()) for (String k : new String[] {"pack", "adopted", "shader_cache"}) {
                 String p = o.optString(k, null);
                 if (p != null) o.put(k, p.replace("/Android/data/dev.nxnative.android/", "/Android/data/" + BuildConfig.APPLICATION_ID + "/"));
             }
-            return new Job(f, o);
+            // The work folder is shared by test and release builds. Never inherit another app's job or Try anyway.
+            if (o.optString("pack").indexOf(0) >= 0 || o.optString("work").indexOf(0) >= 0) throw new IOException(f + ": " + Tx.s(R.string.prepare_invalid_pack_path));
+            if (!anyApp && OtherApp.foreignJob(o.optString("app"), o.optString("state"), o.optString("pack"), o.optString("work"), BuildConfig.APPLICATION_ID)) throw new ForeignPack(f);
+            Job j = new Job(f, o);
+            // A job of a game with no NVN shaders that an older app made with the shader steps (its split stopped: the profile has no shader_groups) goes on with the code only
+            if (!j.codeOnly() && !"done".equals(j.state()) && ShaderLibs.noShaderStep(j.titleId())) j.codeOnly(true);
+            return j;
         } catch (JSONException e) {
             throw new IOException(f + ": " + e.getMessage());
         }
@@ -212,6 +230,9 @@ final class Job {
 
     /** The folder of shader libraries (v-<V>/) the pack step copies from: the job's own build (ondevice/lib), or the pack's shaders/ when only the code is redone */
     synchronized File shaderCache() { String s = o.optString("shader_cache", ""); return s.isEmpty() ? new File(dir(), "lib") : new File(s); }
+
+    /** Whether finding and building shaders is part of this job: not when it keeps the pack's library (adopt, the code only) or packs without one (codeOnly) */
+    synchronized boolean shaderSteps() { return !codeOnly() && o.optString("shader_cache", "").isEmpty(); }
 
     /** A folder the job may call its own (and so offer to delete): one that does not exist yet, or is empty, when the job is made */
     static boolean isNew(File dir) {
@@ -353,6 +374,8 @@ final class Job {
         JSONObject j = steps == null ? null : steps.optJSONObject(s);
         return j != null ? j : new JSONObject();
     }
+
+    synchronized int unfinishedStarts(String s) { return step(s).optInt("starts", 0); }
 
     synchronized String stepState(String s) { return step(s).optString("state", "pending"); }
 

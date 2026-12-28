@@ -73,6 +73,7 @@ static VkResult VKAPI_CALL w_vkCreateComputePipelines(VkDevice d, VkPipelineCach
     VkResult r = nx_vkCreateComputePipelines(d, c, n, ci, a, p); if (r >= 0) pipes_made(n, p); return r; }
 static VkResult VKAPI_CALL w_vkAllocateCommandBuffers(VkDevice d, const VkCommandBufferAllocateInfo *ai, VkCommandBuffer *o) {
     VkResult r = nx_vkAllocateCommandBuffers(d, ai, o); if (!r) vko_made(&g_vo, VKO_CMDBUF, ai->commandBufferCount); return r; }
+void vka_hostmem_cmdbuf_gone(int64_t n) { if (nx_vkAllocateCommandBuffers) vko_gone_n(&g_vo, VKO_CMDBUF, n); }
 
 void vka_hostmem_install(void) {   // vka_dev.c, once, right after the device's entry points are loaded
     if (!VKA_ENV("DM_VK_OBJCOUNT", 1)) return;

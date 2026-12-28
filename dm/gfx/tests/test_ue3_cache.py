@@ -3,8 +3,11 @@ import os
 from pathlib import Path
 import struct
 import sys
+import tempfile
 import unittest
 import zlib
+
+import lz4.block
 
 os.environ.setdefault('DM_GAME', '010015100B514000')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
@@ -44,9 +47,76 @@ class Ue3CacheTests(unittest.TestCase):
     def tearDown(self):
         shader_split.oodle, shader_split.KEY_SKIP = self.real_oodle, self.real_skip
 
+    def test_lz4_package_revision_with_and_without_a_summary(self):
+        signature = shader_split.UE3_TAG + struct.pack('<HH', 727, 78)
+        body = signature + bytes(0x30000)
+        compress = lambda block: lz4.block.compress(block, store_size=False)
+        data, summary = package(body, block=0x20000, compress=compress)
+        self.assertEqual(shader_split.ue3_body(data[len(summary):], 'wrapped.xxx'), body)
+        summary = signature + b'summary.'
+        self.assertEqual(shader_split.ue3_body(summary + data[len(summary):], 'package.xxx'), summary + body)
+        self.assertFalse(self.calls)
+
+    def test_lz4_dnbc_records_and_truncated_reflection(self):
+        ref = b'reflection'
+
+        def dnbc_record(code, ctl):
+            header = b'DNBC' + struct.pack('<7I', 1, len(code), 0, len(ctl), len(code), len(ref), len(code) + len(ctl))
+            return header + code + ctl + ref
+
+        def cache(body):
+            stored = lz4.block.compress(body, store_size=False)
+            return b'BMSG' + struct.pack('<4I', 727, 78, len(body), len(stored)) + stored
+
+        shaders = [shader(3), shader(4)]
+        body = b''.join(dnbc_record(code, ctl) for code, ctl in shaders)
+        found = shader_split.ue3_shaders(cache(body), 'global.bin')
+        self.assertEqual([(stage, ctl, code) for _, stage, ctl, code in found], [('ps', ctl, code) for code, ctl in shaders])
+        with tempfile.TemporaryDirectory() as tmp:
+            signature = shader_split.UE3_LZ4_PACKAGE
+            wrapped_body = signature + cache(body)[12:] + bytes(0x20000)
+            raw, summary = package(wrapped_body, block=0x20000,
+                                   compress=lambda block: lz4.block.compress(block, store_size=False))
+            path = Path(tmp) / 'RefShaderCache-Switch.xxx'
+            path.write_bytes(raw[len(summary):])
+            _, keys, _, extra = shader_split.scan_file((str(path), path.name))
+            self.assertEqual(len(keys), 2)
+            self.assertEqual(extra, {})
+        with self.assertRaisesRegex(SystemExit, 'lie outside'):
+            shader_split.ue3_shaders(cache(body[:-1]), 'global.bin')
+
     def test_package_tag_tells_ue3_from_ue4(self):
         self.assertTrue(shader_split.ue3_package(shader_split.UE3_TAG + struct.pack('<HH', 864, 0x80e3)))
         self.assertFalse(shader_split.ue3_package(shader_split.UE3_TAG + struct.pack('<i', -7)))   # Unreal Engine 4's legacy file version
+
+    def test_dnbc_cache_with_extended_lz4_literal_length(self):
+        code, ctl = shader(3)
+        reflection = b'reflection'
+        header = b'DNBC' + struct.pack('<7I', 1, len(code), 0, len(ctl), len(code),
+                                       len(reflection), len(code) + len(ctl))
+        body = header + code + ctl + reflection
+
+        def extra_length(length):
+            extensions, last = divmod(length, 255)
+            return bytes([255]) * extensions + bytes([last])
+
+        # Match zeros after either header so the first literal run uses one
+        # extension byte or a sequence of them.
+        control = len(header) + len(code)
+        ranges = ((len(header) + 5, len(header) + 0x30), (control + 5, control + 0x704))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'GlobalShaderCache-Switch.bin'
+            for start, end in ranges:
+                with self.subTest(literal_count=start):
+                    block = (b'\xff' + extra_length(start - 15) + body[:start]
+                             + b'\x01\x00' + extra_length(end - start - 19)
+                             + b'\xf0' + extra_length(len(body) - end - 15) + body[end:])
+                    self.assertEqual(lz4.block.decompress(block, uncompressed_size=len(body)), body)
+                    cache = shader_split.UE3_DNBC_CACHE + struct.pack('<II', len(body), len(block)) + block
+                    path.write_bytes(cache)
+                    _, keys, _, extra = shader_split.scan_file((str(path), path.name))
+                    self.assertEqual([row[1:4] for row in keys.values()], [('ps', ctl, code)])
+                    self.assertEqual(extra, {})
 
     def test_chunks_zlib_stored_and_oodle(self):
         body = b''.join(record(*shader(i)) for i in range(3))

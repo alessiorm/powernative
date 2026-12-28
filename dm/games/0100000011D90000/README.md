@@ -70,3 +70,7 @@ Build with `scripts/build_ipa_from_nsp.py <dump folder> --platform mac`; its fin
 - First battle and later areas remain untested.
 - User testing on iOS remains required.
 - Recheck the intermittent Core Audio callback stalls during a long run on the final host build.
+
+## Fast Prepare
+
+The [upstream scan](https://github.com/igawa6/peanuts-native/commit/3a133e8b8b1604616c6ce6de542797ce6bccc713) lists [all 12 shader sources](shader_files.tsv). This adds 2 files beyond the first occurrences recorded in the shader map. These files can contribute pairs of previously seen keys. Local Android timings remain unverified.

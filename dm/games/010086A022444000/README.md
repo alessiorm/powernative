@@ -1,5 +1,9 @@
 # BALL x PIT (`010086A022444000`)
 
+**Android 1.308 (`v524288`), provisional.** Registered the module IDs listed by [Peanuts Kits](https://github.com/davdxpx/peanuts-kits/tree/a9b148b4f6c9e7c7235c3f072ffb7730064bde23/kits/010086A022444000). Android scans this build independently and checks for 45,595 distinct shader keys. The existing release keeps its bundled tables. This version still needs a Banana Native phone run. Keep the 384 earlier keys outside the newer map. Check both versions independently, including the first battle.
+
+Peanuts Kits credits for the published build information and reports include igawa6, rossmessing, davdxpx. The upstream registry is GPL-3.0-only, copyright 2026 igawa6, davdxpx and contributors.
+
 Update 1.293 (v393216), SDK 20.5.19 (its own `sdk` build). Unity 6000.0.62f1 IL2CPP with FMOD, Addressables and Rewired, on NVN, as Hollow Knight: Silksong ([010013C00E930000](../010013C00E930000/README.md)). Modules `main`, `subsdk0` (the SDK's movie library) and `sdk`. Plays on the iPhone (IPA 1.1 GB); 60 fps. It needed no host change.
 
 On the Mac: the boot, the title, a new game, the intro and the descent into the pit, the first dive and its tutorial (moving, aiming and shooting the balls, gems and XP, the enemy waves that overrun the player and end it), and the base-building tutorial (the sidebar, the build menu, placing a wheat field and a forest, the first harvest with ZR), with FMOD sound. 60 fps (frame time p50 16.66 ms, p95 about 16.8 ms; GPU 1–5 ms a frame), about 1.6 GB resident and 0.7 GB of Metal allocations, flat over 10 minutes; no red line on that route. The title is up within 25 s of launch. The prewarm list covers that route (297 lines).

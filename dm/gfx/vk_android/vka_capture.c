@@ -99,13 +99,13 @@ uint32_t vcap_subs(const vka_img *im, cap_tsub **subs, uint64_t *total) {
 }
 VkDeviceSize vcap_sub_off(const cap_tsub *subs, uint32_t i) { VkDeviceSize o = 0; for (uint32_t j = 0; j < i; j++) o += (subs[j].bytes + 15) & ~15ull; return o; }
 void vcap_img_copy(VkCommandBuffer cb, vka_img *im, const cap_tsub *subs, uint32_t nsub, VkBuffer b, int to_image) {
+    if (to_image && !vka_tex_own(im, cb)) return;
     VkBufferImageCopy *c = calloc(nsub ? nsub : 1, sizeof *c); VkDeviceSize off = 0;
     for (uint32_t i = 0; i < nsub; i++) {
         uint32_t bw, bh; VkImageAspectFlags a; plane_block(im, (int)subs[i].plane, &bw, &bh, &a);
         c[i] = (VkBufferImageCopy){off, 0, 0, {a, subs[i].level, subs[i].slice, 1}, {0, 0, 0}, {subs[i].w, subs[i].h, subs[i].d}};
         off += (subs[i].bytes + 15) & ~15ull;
     }
-    if (to_image) vka_tex_own(im, cb);   // (a zero-shared image gets memory of its own first)
     vka_barrier(cb);
     if (to_image) vk.vkCmdCopyBufferToImage(cb, b, im->img, VK_IMAGE_LAYOUT_GENERAL, nsub, c);
     else vk.vkCmdCopyImageToBuffer(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, b, nsub, c);
@@ -371,7 +371,9 @@ static int cap_enc_obj(void *ctx, int kind, uint64_t *field, uint8_t *payload, u
             const prog_t *p = (const prog_t *)(uintptr_t)v; uint64_t k[2] = {v, p->serial};
             void *have = nvn_hm_get(&g_cap_prog, k); if (have) { *field = cap_obj(CAP_K_PROG, (uint64_t)(uintptr_t)have - 1); return 1; }
             uint32_t idx = g_cap_nprog++; nvn_hm_put(&g_cap_prog, k, (void *)(uintptr_t)(idx + 1));
-            cap_prog o = {idx, p->nstage, p->serial, {{0}}, 0, {0}, {0}};
+            cap_prog o = {.index = idx, .nstage = p->nstage, .serial = p->serial};
+            uint16_t tess[2] = {vka_program_tess_decl(p, 3), vka_program_tess_decl(p, 4)};
+            memcpy(o.tess, tess, sizeof o.tess);
             for (unsigned s = 0; s < p->nstage && s < 6; s++) if (prog_key(p, s, o.key[s])) o.ok |= (uint8_t)(1u << s);
             vcap_iface(p, o.iface);
             cap_buf_put(&g_cap_progb, &o, sizeof o); *field = cap_obj(CAP_K_PROG, idx); return 1;

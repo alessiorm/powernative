@@ -7,8 +7,8 @@ Advanced section read it from the APK's assets; build.gradle copies it).
 
 Columns (tab separated, '#' lines and empty lines skipped, the first other line is the header):
   name       the switch, as in env_switches.tsv
-  tier       friendly (main groups, named in wiki/Settings-Advanced.md) | advanced (shown, collapsed) | developer (raw name and env_switches.tsv's meaning, behind "Show developer
-             options") | internal (never shown; `reason` says why)
+  tier       friendly (main groups, named in wiki/Settings-Advanced.md) | advanced (both under Common) | developer (raw name and env_switches.tsv's
+             meaning, in its area's group) | internal (never shown; `reason` says why)
   area       Graphics | Performance | Memory | Input | Audio | Packing | Game | Diagnostics
   label      the plain name (<= 32 chars, ASCII); required for friendly and advanced
   try_if     "Try this if ..." one line (<= 110 chars, ASCII, starts with the symptom); required for friendly and advanced unless `owner` is set
@@ -39,7 +39,7 @@ TYPES = ('toggle', 'choice', 'number', 'text')
 SCOPES = ('global', 'game', 'both')
 HEAD = '\t'.join(COLS) + '\n'
 HEADER_NOTE = ('# One row for each row of docs/env_switches.tsv (dm/tools/advanced_switches.py writes and checks it; the columns are described there). The launcher shows the\n'
-               '# friendly and advanced rows in Settings > Advanced and on each game\'s page; developer rows are behind "Show developer options"; internal rows are never shown.\n')
+               '# rows in Settings > Advanced > Advanced switches and on each game\'s page: friendly and advanced ones under Common, the others by area; internal rows are never shown.\n')
 
 AREA_RULES = (   # first match wins, for a seeded row of class switch or player
     ('Memory', r'MEM|CACHE|IMG_|HEAP|RAM|POOL'),

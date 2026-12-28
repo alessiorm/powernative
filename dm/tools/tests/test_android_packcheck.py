@@ -8,7 +8,7 @@ memory, so the crash came back at every start). The JVM part (PackCheckJvmTest w
  - the second path, Game.collapse at every start (GameList.collapse over BuildCheck.gameKey): the build ID of a big .nup module is read from the first pieces of its stored
    extent, not the whole extent, so two copies of a big game collapse under -Xmx24m where the extent (30 MB or more) does not fit;
  - a damaged extent is refused with an error that names the file;
- - the kept verdict (Verdict): read back, invalid after another size/time/APK version/install time, a corrupt or throwing store is ignored, unknown is never kept.
+ - the kept verdict (Verdict): read back, invalid after another size/time/judge (RewriteKey.judge), a corrupt or throwing store is ignored, unknown is never kept.
 Skipped without a JDK (the zstd parts without Python's zstd module, Python 3.14)."""
 import hashlib
 import random

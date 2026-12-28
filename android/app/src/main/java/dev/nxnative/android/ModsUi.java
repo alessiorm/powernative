@@ -1,5 +1,6 @@
 package dev.nxnative.android;
 
+import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
@@ -16,7 +17,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Game settings' Mods row for a game whose profile has the mods key: a sheet that lists the game's mods (a tap turns one on or off or removes it) and imports a .zip as a
+ * Game settings' Mods row for every game: a sheet that lists the game's mods (a tap turns one on or off or removes it) and imports a .zip as a
  * new one. The folders and the checks are Mods.java's; this class is the picker and the dialogs. Only &lt;files&gt;/mods/&lt;title ID&gt;/ is written, never a dump or a save.
  */
 final class ModsUi {
@@ -27,12 +28,19 @@ final class ModsUi {
 
     static File root(Context c, String titleId) { return Mods.root(c.getFilesDir(), titleId); }
 
+    /** Whether the game has a mod imported */
+    static boolean used(Context c, String titleId) { return !Mods.list(root(c, titleId)).isEmpty(); }
+
     /** The row, into Game settings' Game options */
     static void row(MainActivity a, Game g, java.util.function.Consumer<Ui.Setting> add, Runnable again) {
         File root = root(a, g.titleId);
         int on = Mods.on(root, Prefs.modsOff(a, g.titleId)), all = Mods.list(root).size();
+        if (all == 0) {
+            add.accept(new Ui.Setting(a, "🧩", Tx.s(R.string.game_mods), v -> sheet(a, g, again)).value(Tx.s(R.string.game_mods_none)).chevron(a));
+            return;
+        }
         add.accept(new Ui.Setting(a, "🧩", Tx.s(R.string.game_mods), v -> sheet(a, g, again))
-                .value(all == 0 ? Tx.s(R.string.game_mods_none) : Tx.s(R.string.game_mods_on_of, on, all))
+                .value(Tx.s(R.string.game_mods_on_of, on, all))
                 .badge(Tx.s(R.string.game_experimental)).note(Tx.s(R.string.game_mods_note)).chevron(a));
     }
 
@@ -52,13 +60,24 @@ final class ModsUi {
             }
             File f = mods.get(w);
             boolean isOff = off.contains(f.getName());
-            new PadFocus.Builder(a).setTitle(f.getName() + " · " + Tx.s(R.string.game_mods_files, Mods.countFiles(f)))
+            AlertDialog details = new PadFocus.Builder(a).setTitle(f.getName())
                     .setItems(new String[] {Tx.s(isOff ? R.string.game_mods_turn_on : R.string.game_mods_turn_off), Tx.s(R.string.game_mods_remove)}, (x, k) -> {
                         if (k == 0) { Prefs.modOff(a, g.titleId, f.getName(), !isOff); again.run(); return; }
                         new PadFocus.Builder(a).setTitle(Tx.s(R.string.game_mods_remove_q, f.getName())).setMessage(Tx.s(R.string.game_mods_remove_note))
-                                .setPositiveButton(Tx.s(R.string.game_mods_remove), (y, z) -> { Mods.remove(root, f.getName()); Prefs.modOff(a, g.titleId, f.getName(), false); again.run(); })
+                                .setPositiveButton(Tx.s(R.string.game_mods_remove), (y, z) ->
+                                        work(a, R.string.game_mods_remove, () -> {
+                                            Mods.remove(root, f.getName());
+                                            Prefs.modOff(a, g.titleId, f.getName(), false);
+                                            return again;
+                                        }))
                                 .setNegativeButton(Tx.s(R.string.common_cancel), null).show();
                     }).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
+            new Thread(() -> {
+                int count = Mods.countFiles(f);
+                a.runOnUiThread(() -> {
+                    if (details.isShowing()) details.setTitle(f.getName() + " · " + Tx.s(R.string.game_mods_files, count));
+                });
+            }, "nx-mod-count").start();
         }).setNegativeButton(Tx.s(R.string.common_close), null).show();
     }
 
@@ -68,16 +87,59 @@ final class ModsUi {
         Game g = pendingFor;
         pendingFor = null;
         if (g == null || doc == null) return true;
-        ContentResolver cr = a.getContentResolver();
-        try (InputStream in = cr.openInputStream(doc)) {
-            if (in == null) throw new IOException("the file cannot be opened");
-            Mods.Imported r = Mods.importZip(in, root(a, g.titleId), name(cr, doc));
-            Toast.makeText(a, Tx.s(R.string.game_mods_imported, r.dir.getName(), r.files), Toast.LENGTH_LONG).show();
-        } catch (IOException | RuntimeException e) {
-            a.error(Tx.s(R.string.game_mods_refused, String.valueOf(e.getMessage())));
-        }
-        a.gameSettingsTop();
+        work(a, R.string.game_mods_import, () -> {
+            ContentResolver cr = a.getContentResolver();
+            try (InputStream in = cr.openInputStream(doc)) {
+                if (in == null) throw new IOException("the file cannot be opened");
+                Mods.Imported r = Mods.importZip(in, root(a, g.titleId), name(cr, doc),
+                        (tree, tmp) -> convert(a, g, tree, tmp), "native".equals(BuildConfig.NX_PACK_ENGINE));
+                return () -> {
+                    Toast.makeText(a, Tx.s(R.string.game_mods_imported, r.dir.getName(), r.files), Toast.LENGTH_LONG).show();
+                    a.gameSettingsTop();
+                };
+            }
+        });
         return true;
+    }
+
+    private static Mods.Converted convert(Context c, Game g, File tree, File tmp) throws IOException {
+        String folder = "games/" + g.titleId + "/mod_ports";
+        String[] files = c.getAssets().list(folder);
+        if (files == null || files.length == 0) return null;
+        List<ModPort> ports = new ArrayList<>();
+        for (String file : files) {
+            try (InputStream in = c.getAssets().open(folder + "/" + file)) {
+                ports.add(ModPort.parse(file, new String(Streams.readAll(in), java.nio.charset.StandardCharsets.UTF_8)));
+            }
+        }
+        ModPort port = ModPort.find(ports, tree);
+        if (port == null) return null;
+        if (g.packDir == null || g.gameDir == null) throw new IOException("prepare the game before importing this mod");
+        Pack pack = Pack.read(new File(g.packDir));
+        if (!pack.titleId.equalsIgnoreCase(g.titleId)) throw new IOException("pack belongs to another game");
+        String romfs = pack.romfsPath(new File(g.gameDir));
+        return port.install(tree, tmp, pack.builds, ModGameFiles.open(romfs));
+    }
+
+    private interface Task { Runnable run() throws IOException; }
+
+    private static void work(MainActivity a, int label, Task task) {
+        AlertDialog wait = new PadFocus.Builder(a).setMessage(Tx.s(label)).setCancelable(false).show();
+        new Thread(() -> {
+            Runnable done;
+            try {
+                done = task.run();
+            } catch (IOException | RuntimeException e) {
+                done = () -> a.error(label == R.string.game_mods_import
+                        ? Tx.s(R.string.game_mods_refused, String.valueOf(e.getMessage())) : String.valueOf(e.getMessage()));
+            }
+            Runnable result = done;
+            a.runOnUiThread(() -> {
+                if (a.isDestroyed() || a.isFinishing()) return;
+                wait.dismiss();
+                result.run();
+            });
+        }, "nx-mod").start();
     }
 
     private static String name(ContentResolver cr, Uri doc) {
@@ -88,9 +150,7 @@ final class ModsUi {
         return p == null ? "mod" : p;
     }
 
-    /** The overlay folders for a start: the mods that are on, "" when the game has none or the profile has no mods key */
-    static String overlay(Context c, String titleId) {
-        Profile p = Profile.of(titleId);
-        return p == null || !p.mods ? "" : Mods.overlay(root(c, titleId), Prefs.modsOff(c, titleId));
+    static Mods.Layers layers(Context c, String titleId, List<String> builds) {
+        return Mods.layers(root(c, titleId), Prefs.modsOff(c, titleId), builds);
     }
 }

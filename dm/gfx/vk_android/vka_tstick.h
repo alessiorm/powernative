@@ -40,4 +40,18 @@ static inline double vktk_pick(double driver_ns, double measured_ns) {
     double r = measured_ns / driver_ns;
     return r > 1 + VKTK_TOL || r < 1 - VKTK_TOL ? measured_ns : driver_ns;
 }
+// A GPU submission fits between the start of recording and host completion.
+// A counter that stops between submissions can give a much longer apparent tick.
+static inline double vktk_bound(double bound, uint64_t start, uint64_t post, uint64_t ticks) {
+    if (!start || post <= start || !ticks) return bound;
+    double limit = (double)(post - start) / ticks;
+    return !bound || limit < bound ? limit : bound;
+}
+static inline int vktk_possible(double bound, double measured) {
+    return !bound || measured <= bound * (1 + VKTK_TOL);
+}
+// A queued reset may still leave both results of the previous submission available.
+static inline int vktk_fresh(const uint64_t *pair, const uint64_t *old, uint64_t first) {
+    return pair[0] != old[0] && pair[1] != old[1] && pair[0] >= first && pair[1] >= pair[0];
+}
 #endif

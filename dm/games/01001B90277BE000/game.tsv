@@ -1,0 +1,24 @@
+# Woodo. See README.md for build evidence and credits.
+title_id	01001B90277BE000
+program_id	01001B90277BE000
+name	Woodo
+ipa	Woodo.ipa
+app_category	public.app-category.games
+
+modules	main subsdk0 sdk
+build	v131072	1.1	main=df48375df95c38f818fef07c2ada9f2d	subsdk0=78a16124d05e8a03d3bbda9d4eb29f41	sdk=5f92c62d545bd33edcc4fc1353350873
+package	v131072
+romfs_marker	Data/globalgamemanagers
+zip_store	.assets:.bundle:.resource:.ress:.bank:.dat:.mp4:.png
+
+mem_stack	0x10000000
+app_pool	0xCD500000
+mem_reserve	0x140000000
+mem_alias	0x118000000
+sys_resource	0x1000000
+address_space	39
+depth_mode	zero
+
+shader_versions	v131072
+shader_groups	/Data/=data
+shader_note	Woodo shaders

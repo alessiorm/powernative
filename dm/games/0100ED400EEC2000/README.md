@@ -24,3 +24,7 @@ Open the bundled app after building with `--platform mac-app`, or use the run co
 ## Open
 
 - The Mac playtest stopped at the farm-naming prompt. Free movement, save and reload, later areas, and iPhone gameplay still need testing. Only update 1.0.5 is registered.
+
+### Targeted shader sources for v327680
+
+The [source list](shader_files.tsv) covers 330 RomFS files for v327680, including 117 paths missing from first appearances in the shader map. The paths come from the [Peanuts Native split](https://github.com/igawa6/peanuts-native/commit/954193ef5b0b981757b92acf617bba72ddcc1173). Banana keeps its own shader tables and falls back to a full scan on a mismatch. Preparation time on a phone remains unmeasured here.

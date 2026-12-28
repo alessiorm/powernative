@@ -269,6 +269,27 @@ static void test_valves(void) {
     CHECK(sc.n_force[QS_WHY_SLOTS] == 1 && !qs_parked(&sc), "released for the command buffers (%llu)", (unsigned long long)sc.n_force[QS_WHY_SLOTS]);
     int maxdef = 0, run = 0; for (int i = 0; i < g_ncommit; i++) { run = g_commit[i].signal ? 0 : run + 1; if (run > maxdef) maxdef = run; }
     CHECK(maxdef <= QS_DEFER_MAX, "at most %d commits in a row without a signal (%d)", QS_DEFER_MAX, maxdef);
+    // While pipeline preparation holds the CPU producer, the event remains
+    // pending. The first submissions must resume in dependency order.
+    reset(); g_fence = 0; e = f = 0;
+    g_now = qs_active_ns(50000000, 0, 0);
+    submit1(5, &c);
+    g_now = qs_active_ns(120000000, 100000000, 0);
+    submit1(6, &d);
+    g_now = qs_active_ns(900000000, 100000000, 0);
+    qs_poll(&sc);
+    CHECK(sc.n_release == 0 && !g_timeouts, "no early release during preparation");
+    g_now = qs_active_ns(1010000000, 100000000, 1000000000);
+    f = 1; qs_poll(&sc);
+    CHECK(sc.n_release == 1 && qs_parked(&sc) && !g_timeouts, "the CPU signal releases its own queue");
+    e = 1; qs_poll(&sc);
+    CHECK(sc.n_release == 2 && !qs_parked(&sc) && !g_timeouts, "the dependent queue resumes on signal");
+    // Active time before the hold still counts against a genuinely missing producer.
+    reset(); g_fence = 0; e = 0;
+    submit1(5, &c);
+    g_now = qs_active_ns(1100000001, 100000000, 1000000000);
+    qs_poll(&sc);
+    CHECK(g_timeouts == 1 && !qs_parked(&sc), "the timeout still fires after 200 ms of active time");
     // The park time
     reset(); g_fence = 0; e = 0;
     submit1(5, &c); g_now = 100000000; qs_poll(&sc); CHECK(qs_parked(&sc) && !g_timeouts, "within the park time");
@@ -287,6 +308,66 @@ static void test_pingpong(void) {
     static const uint32_t want[] = {50, 10, 51, 11, 12, 52};
     CHECK(order_is(want, 6), "each part after its producer"); if (!order_is(want, 6)) print_order();
     CHECK(!qs_parked(&sc) && sc.n_park == 3 && sc.n_release == 3, "three parks, each released by its producer (%llu %llu)", (unsigned long long)sc.n_park, (unsigned long long)sc.n_release);
+}
+
+// A signal from an earlier submission can finish while its consumer is parked. Exercise
+// both sides of completion, including recycling the event table before polling the wait.
+static void test_producer_completion(void) {
+    for (int recycle = 0; recycle < 2; ++recycle) {
+        reset(); g_fence = 0;
+        volatile uint32_t counter = UINT32_MAX - 1;
+        list_t reader = {0}, writer = {0};
+        ev(&writer, T_SIGNAL, &counter, 1, 4); end(&writer);
+        for (int i = 0; i < QS_GATE_LEARN; ++i) {
+            uint32_t next = counter + 4;
+            reader.n = 0; ev(&reader, T_WAIT, &counter, 1, next - 1); end(&reader);
+            // Reserve the writer first. Queue the consumer while the writer is awaiting replay.
+            qs_sub *job = calloc(1, sizeof *job);
+            job->serial = 4; job->fence = ++g_fence; job->nh = 1;
+            job->h = malloc(sizeof *job->h); job->h[0] = writer.b;
+            submit1(2, &reader);
+            qs_submit(&sc, job);
+            CHECK(sc.sig == g_fence - 1 && qs_parked(&sc), "only the producer can complete");
+            counter = next; g_done = sc.sig;
+            if (recycle) qs_ev_prune(&sc);
+            CHECK(qs_poll(&sc) == 1, "completed ADD passes a wrapping threshold");
+        }
+        CHECK(!qs_gw_cpu(&sc, &counter), "device counter learned a CPU gate (recycle=%d)", recycle);
+
+        // A subsequent CPU store can still release the word after the GPU clears it.
+        writer.n = 0; ev(&writer, T_SIGNAL, &counter, 0, 0); end(&writer);
+        reader.n = 0; ev(&reader, T_WAIT, &counter, 0, 1); end(&reader);
+        for (int i = 0; i < QS_GATE_LEARN; ++i) {
+            submit1(4, &writer); submit1(2, &reader);
+            g_done = sc.sig; counter = 1;
+            if (recycle) qs_ev_prune(&sc);
+            CHECK(qs_poll(&sc) == 1, "host store follows the device clear");
+        }
+        CHECK(qs_gw_cpu(&sc, &counter), "host took ownership of the same word");
+    }
+}
+
+// A GPU signal that completed before the wait parked is no evidence: the wait saw its value and parked. Here the GPU writes 1 once and then only the CPU cycles the word
+// 0, 1. The entry of that signal still names 1 (the table is rebuilt only when half full), and the word must be learned as a CPU event all the same
+static void test_stale_producer(void) {
+    for (int recycle = 0; recycle < 2; ++recycle) {
+        reset(); g_fence = 0;
+        volatile uint32_t w = 0;
+        list_t reader = {0}, writer = {0};
+        ev(&writer, T_SIGNAL, &w, 0, 1); end(&writer);
+        ev(&reader, T_WAIT, &w, 0, 1); end(&reader);
+        submit1(4, &writer); g_done = sc.sig; w = 1;
+        for (int i = 0; i < QS_GATE_LEARN; ++i) {
+            CHECK(!qs_gw_cpu(&sc, &w), "not learned before %d releases (recycle=%d)", QS_GATE_LEARN, recycle);
+            w = 0; submit1(2, &reader);
+            CHECK(qs_parked(&sc), "the CPU cleared the word: the reader parks");
+            if (recycle) qs_ev_prune(&sc);
+            w = 1;
+            CHECK(qs_poll(&sc) == 1, "the CPU's store releases it");
+            g_done = sc.sig;
+        }
+        CHECK(qs_gw_cpu(&sc, &w), "a completed signal of the same value hid the CPU's stores (recycle=%d)", recycle);
+    }
 }
 
 // Waits for the CPU (gates): Ocarina of Time's main submission (queue 1) begins with a wait on an event its CPU sets after its SyncWait on the previous frame. Parked, its
@@ -387,6 +468,7 @@ static void test_pass_sources(void) {
     reset();
 }
 int main(void) {
+    test_producer_completion(); test_stale_producer();
     test_many_words(); test_pred(); test_wait_event(); test_whole(); test_queued_values(); test_backlog(); test_nested(); test_wait_sync(); test_valves(); test_pingpong(); test_gate(); test_pass_sources();
     if (g_fail) { printf("t_android_qsched: %d FAILED\n", g_fail); return 1; }
     printf("PASS: GPU waits across NVN queues (vka_qsched.h): parks, producers, predicates, syncs, signals, valves, gates\n");

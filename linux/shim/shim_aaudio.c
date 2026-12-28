@@ -59,6 +59,7 @@ aaudio_result_t AAudioStream_waitForStateChange(AAudioStream *s, aaudio_stream_s
 aaudio_result_t AAudioStream_setBufferSizeInFrames(AAudioStream *s, int32_t n) { s->buffer = n < BURST ? BURST : n > CAPACITY ? CAPACITY : n; return s->buffer; }
 int32_t AAudioStream_getBufferCapacityInFrames(AAudioStream *s) { (void)s; return CAPACITY; }
 int32_t AAudioStream_getFramesPerBurst(AAudioStream *s) { (void)s; return BURST; }
+int32_t AAudioStream_getXRunCount(AAudioStream *s) { (void)s; return -1; }   // SDL does not count them: below 0 is "not known" (hle_audio.c stats_take)
 int32_t AAudioStream_getSampleRate(AAudioStream *s) { return s->rate; }
 int32_t AAudioStream_getDeviceId(AAudioStream *s) { (void)s; return 0; }
 aaudio_sharing_mode_t AAudioStream_getSharingMode(AAudioStream *s) { (void)s; return AAUDIO_SHARING_MODE_SHARED; }

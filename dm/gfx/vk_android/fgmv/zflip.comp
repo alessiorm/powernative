@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: MIT
+#version 450
+// The depth pass before the op pass for a DLSS call whose depth is forward Z (vka_fgmv.c; the call's flags, DM_FG_MV_DEPTH; vka_fgrules.h): the game's depth (depth
+// aspect) into an R32F image the op pass reads instead, at render size, as z' = 1 - z (forward Z onto reversed Z for the same near and far planes); a NaN or infinite
+// texel is 0 (op.comp reads a NaN as 0). The depth check: per workgroup the raw texels at exactly 1.0 and at exactly 0.0 and the texels read, added to three running
+// counters (never cleared: the host logs their change)
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0) uniform sampler2D zin;              // the game's depth (depth aspect)
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D oz;  // the depth the op pass reads
+layout(set = 0, binding = 2, std430) buffer Check { uint c[]; };  // texels at 1.0, at 0.0, read
+layout(push_constant) uniform PC { int iw, ih; } pc;
+shared uint s1, s0, sn;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (gl_LocalInvocationIndex == 0u) { s1 = 0u; s0 = 0u; sn = 0u; }
+    barrier();
+    if (p.x < pc.iw && p.y < pc.ih) {
+        float z = texelFetch(zin, p, 0).r;
+        if (z == 1.0) atomicAdd(s1, 1u); else if (z == 0.0) atomicAdd(s0, 1u);
+        atomicAdd(sn, 1u);
+        float o = isnan(z) || isinf(z) ? 0.0 : 1.0 - z;
+        imageStore(oz, p, vec4(o, 0.0, 0.0, 0.0));
+    }
+    barrier();
+    if (gl_LocalInvocationIndex == 0u && sn != 0u) { atomicAdd(c[0], s1); atomicAdd(c[1], s0); atomicAdd(c[2], sn); }
+}

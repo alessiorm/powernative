@@ -1,5 +1,9 @@
 # Hollow Knight: Silksong (`010013C00E930000`)
 
+**Android 1.1.33182 (`v786432`), provisional.** Registered the module IDs listed by [Peanuts Kits](https://github.com/davdxpx/peanuts-kits/tree/a9b148b4f6c9e7c7235c3f072ffb7730064bde23/kits/010013C00E930000). Android scans this build independently and checks for 2,580 distinct shader keys. The existing release keeps its bundled tables. This version still needs a Banana Native phone run. All three module IDs change. Check Unity asset loading and drawing in the opening area.
+
+Peanuts Kits credits for the published build information and reports include tapionallanaire, ZahakJ, igawa6, rossmessing, davdxpx. The upstream registry is GPL-3.0-only, copyright 2026 igawa6, davdxpx and contributors.
+
 Update 1.0.30000 (v655360) over the base game, SDK 20.5.8. Unity 6000.0.50f1 IL2CPP with FMOD (one AudioOut) on NVN. Modules `main`, `subsdk0` (the SDK's movie library, whose `movie::Extractor` demuxes the 27 MP4 cinematics, H.264 and AAC; `Intro_Cinematic.mp4` after a new file) and `sdk`. Plays on the iPhone. On the Mac: the logos, the title, a new file, the intro poem, the opening cinematic with its sound, and Hornet under control in the first two rooms of Moss Grotto (bind, jump, attack), with music and sound, at 60 fps as on the Switch (30 while a cinematic plays, as the game asks); memory flat in play. The base game alone (1.0.27776: another `main`, the same `sdk` and movie module) packs from a derived profile with its own 2,244 shaders and plays the same opening on the Mac with no red line.
 
 ## What it needs
@@ -56,3 +60,7 @@ General host changes first needed here; each applies to every game:
 - The pad layout disagrees: the profile has no `pad_layout` (the default `simple`, 2D) and the notes say 2D, but README.md's touch-controls paragraph does not list this game among those that start in 2D.
 - Whether it reads touch in handheld mode has not been tried.
 - The one geometry shader does not build.
+
+### Targeted shader sources for v655360
+
+The [source list](shader_files.tsv) covers 20 RomFS files for v655360, including 5 paths missing from first appearances in the shader map. The paths come from the [Peanuts Native split](https://github.com/igawa6/peanuts-native/commit/c3b1393ec1f66b32474c2979b767c322c85d57b8). Banana keeps its own shader tables and falls back to a full scan on a mismatch. Preparation time on a phone remains unmeasured here.

@@ -4,6 +4,10 @@ Update 1.0.1 (v65536) over the base game, SDK 3.5.1 (OCTOPATH TRAVELER's `sdk` a
 
 Status: plays on the Mac (2026-10-31): the first-run questions, the title over its movie, the mode menu, Legend Mode's opening movie, the loading screen and the first battle, The Armies of Ruin, with its in-engine cutscenes, at 60 fps (the game's own choice, see [Frame rate](#frame-rate)) with no red line; 200 KOs and more fought through. Not yet seen: the sound (runs were headless, `DM_AUDIO` off; the renderer produces non-silent PCM), a whole battle to its end, the other modes, the iPhone.
 
+## Fast Prepare
+
+Current for 1.0.1. [KylerN45’s full scan](https://github.com/igawa6/peanuts-native/commit/57c5abcbd5a1d04f1c2056c89e0d5272db5d139a) identified [28 RomFS files](shader_files.tsv) among 8,698. The upstream targeted scan took 2.63 s against 140.93 s for the full scan and reproduced all four tables byte for byte. Banana checks the generated tables against this profile and falls back to a full scan on a mismatch. A local timing comparison remains open.
+
 ## What it needs
 
 | Setting | Where | Why |
@@ -51,8 +55,16 @@ General host changes first needed here; each applies to every game:
 - **Power:** [Short timed waits are polls](../../../docs/reference/threads.md#short-timed-waits-are-polls).
 - **amiibo:** [NFC initialization beside the amiibo library](../../../docs/reference/services.md#nfc-initialization-beside-the-amiibo-library): entering amiibo from the title screen aborted in `nn::nfc::Initialize` (GitHub issue #708); the game now shows its "NFC is disabled" message.
 
+- [Read the live frame limit without enabling engine frame steps](../../../docs/reference/frame-rate.md#read-the-live-frame-limit-without-enabling-engine-frame-steps)
+
 ## Open
 
 - The iPhone: not built or tested yet (no iOS shader libraries).
 - The sound was not listened to.
 - The memory layout is the provisional profile's guess (it boots and plays; about 3.4 GB resident and 1.9 GB of Metal allocations on the Mac in the first battle).
+
+## Android menu timing
+
+At a 30 fps cap, pause opening and Adventure cursor movement counted half as many updates as at 60. The [1.0.1 timing patch](patches.py) reads the selected limit without changing battle pacing. It uses sixths of a 60 Hz tick at 20, 30, 40 and 45 fps. At 60 or uncapped it uses the original step. Other rates have no correction.
+
+[Upstream timing checks](https://github.com/igawa6/peanuts-native/commit/95720a52) cover the reviewed main build only. Open on Banana Native pending live cap switches, pause transitions and Adventure cursor checks on both drivers.

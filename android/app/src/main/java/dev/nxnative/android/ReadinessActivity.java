@@ -66,6 +66,7 @@ public final class ReadinessActivity extends Activity {
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(Ui.col(this, R.color.bn_bg));
         setContentView(frame);
+        PadFocus.watch(getWindow());   // a controller: the focus frame, as on the launcher's pages
         LinearLayout content = Ui.page(this, frame, 640);   // the same gutter, width and header as the launcher's pages
         content.addView(Ui.header(this, Ui.back(this, v -> leave()), Tx.s(R.string.ready_readiness_check), null));
         // The verdict: a mark, one line, the counts; then Run again and the report. Each check below shows its details on a tap (failures and warnings open)

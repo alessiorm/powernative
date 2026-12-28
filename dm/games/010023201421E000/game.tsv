@@ -1,0 +1,21 @@
+# Atelier Firis: The Alchemist and the Mysterious Journey DX (Switch 1). Provisional Android profile.
+title_id	010023201421E000
+program_id	010023201421E000
+name	Atelier Firis: The Alchemist and the Mysterious Journey DX
+ipa	AtelierFirisTheAlchemistAndTheMysteriousJourneyD.ipa
+app_category	public.app-category.role-playing-games
+pad_layout	full
+build	v262144	1.0.4	main=8bb29e319cce6357831babe10f554eaa	subsdk0=c68642470498a189e65f3f745db5b502	sdk=bbc88b74cd99a89dda01ee7be4691612
+package	v262144
+shader_versions	v262144
+modules	main subsdk0 sdk
+romfs_marker	Data/NX/Movie/ending2.mp4
+zip_store	.dat:.fp:.gz:.kno:.mp4:.wbd:.metallib
+mem_reserve	0x100000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x0
+present_interval	display
+shader_groups	/Event/=event /Data/=data /Saves/=saves /Script/=script /DLC/=dlc
+shader_note	Atelier Firis: The Alchemist and the Mysterious Journey DX shaders

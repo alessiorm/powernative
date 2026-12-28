@@ -1,25 +1,47 @@
 // nn::oe (application operating environment): on the real device the console state is queried through the am/oe services; the host gives fixed state directly.
 // oe::Initialize is in hle_sdkinit.c, not here.
-// Environment switches: DM_OPMODE=0 handheld / 1 console (default: the profile's op_mode, console unless set; console corresponds to the console-mode render profile); DM_LANG=language code (default en-US; a BCP-47 style tag such as fr-FR is mapped to the console's code, dm_lang_code; the iOS app sets it from the IPA's DMLanguage, main.m).
+// Environment switches: DM_OPMODE=0 (or handheld) handheld / 1 (or docked) console (default: the profile's op_mode, console unless set; console corresponds to the console-mode render profile); DM_LANG=language code (default en-US; a BCP-47 style tag such as fr-FR is mapped to the console's code, dm_lang_code; the iOS app sets it from the IPA's DMLanguage, main.m).
 #include "hle.h"
 #include <ctype.h>
+#include <time.h>
 
 // The operation mode is runtime state (the front end can change it: iOS overheat downgrade switches to handheld): the single source is here, taken once from DM_OPMODE at startup, the environment variable is not read again afterwards
 #include <stdatomic.h>
 #include <unistd.h>
+// A game whose main build matched its window_table row, with the table on (loader.c), takes it from the Graphics quality instead (DM_GFX_QUALITY: quality console,
+// performance handheld) unless DM_OPMODE is set
 static _Atomic int g_opmode = -1;
+__attribute__((weak)) int dm_window_table_opmode(void) { return -1; }   // loader.c; the weak default is for builds without it (the unit tests that include this file)
+// DM_OPMODE's value: a number, or the mode's name. The Linux launcher's settings offer "handheld" and "docked" (linux/appimage/AppRun, launcher.py), and atoi
+// read both as 0: a game set to docked there started handheld. Anything else is read as atoi did, and said: a word that is not a mode started handheld in silence
+static int opmode_of(const char *e) {
+    if (!strcmp(e, "handheld")) return 0;
+    if (!strcmp(e, "docked")) return 1;
+    char *end; long v = strtol(e, &end, 10);
+    if (*e && (end == e || *end)) LOG("[RED] DM_OPMODE=%s: must be 0 or handheld, 1 or docked; read as %ld", e, v);
+    return (int)v;
+}
 int dm_opmode(void) {
     int m = g_opmode;
-    if (m < 0) { const char *e = getenv("DM_OPMODE"); int v = e ? atoi(e) : DM_GAME_OPMODE; int exp = -1; atomic_compare_exchange_strong(&g_opmode, &exp, v); m = g_opmode; }
+    if (m < 0) {
+        const char *e = getenv("DM_OPMODE"); int wt = e ? -1 : dm_window_table_opmode(), v = e ? opmode_of(e) : wt >= 0 ? wt : DM_GAME_OPMODE;
+        int exp = -1; atomic_compare_exchange_strong(&g_opmode, &exp, v); m = g_opmode;
+        if (wt >= 0) LOG("oe: operation mode %d (%s, the Graphics quality: DM_GFX_QUALITY)", v, v ? "console" : "handheld");
+    }
     return m;
 }
 // ---------- System notification queue (AppletMessage): front end state changes → fetched by the game every frame with TryPopNotificationMessage ----------
 // Message numbers the host sends: 15 focus change, 30 operation mode change, 31 performance mode change, 95 startup logo disappeared, 300 graphics scale change (Switch 2
 // SDKs: the games' notification handlers take 300 to oe::GetCurrentGraphicsScale, as 30 to GetOperationMode and 31 to GetPerformanceMode: Mario Kart World 1.8.0 main+0x29957b8,
 // Ocarina of Time main+0x3bc038c, Splatoon Raiders main+0x3e91528)
-enum { MSG_FOCUS = 15, MSG_OPMODE = 30, MSG_PERFMODE = 31, MSG_STARTUP_LOGO = 95, MSG_GFXSCALE = 300 };
+enum { MSG_EXIT = 4, MSG_FOCUS = 15, MSG_OPMODE = 30, MSG_PERFMODE = 31, MSG_STARTUP_LOGO = 95, MSG_GFXSCALE = 300 };
 #define MQ 32
 static pthread_mutex_t g_mq_lock = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_mq_cond = PTHREAD_COND_INITIALIZER;   // cond: wakes the blocking PopNotificationMessage
+// Exit has its own slot so a full queue cannot drop the request or abort a stop.
+// The depth, delivery and completion latch are all protected by g_mq_lock.
+static unsigned g_exit_depth;
+static int g_exit_asked, g_exit_pending, g_exit_left;
+static pthread_cond_t g_exit_cond = PTHREAD_COND_INITIALIZER;
 static uint32_t g_mq[MQ]; static int g_mqh, g_mqn;
 static _Atomic int g_ntf_opmode, g_ntf_perfmode, g_ntf_gfxscale;          // only pushed after the game turns it on with Set*NotificationEnabled
 // Notification event (Hades main+0x3ed18c polls it every frame and pops one message each time it fires): the SDK's version returns the event oe::Initialize would have
@@ -33,9 +55,46 @@ static _Atomic int g_mq_ev_on;
 static void mq_ev_sync(void) {
     if (!atomic_load(&g_mq_ev_on)) return;
     pthread_mutex_lock(&g_mq_lock);
-    if (g_mqn) hle_signal_system_event(g_mq_ev); else hle_clear_system_event(g_mq_ev);
+    if (g_exit_pending || g_mqn) hle_signal_system_event(g_mq_ev); else hle_clear_system_event(g_mq_ev);
     pthread_mutex_unlock(&g_mq_lock);
 }
+HLE_FORCE("_ZN2nn2oe31EnterExitRequestHandlingSectionEv", "hold exit until the game has handled message 4", void, h_oe_EnterExit, void) {
+    pthread_mutex_lock(&g_mq_lock);
+    g_exit_depth++;
+    pthread_mutex_unlock(&g_mq_lock);
+}
+HLE_FORCE("_ZN2nn2oe31LeaveExitRequestHandlingSectionEv", "release the exit handling section", void, h_oe_LeaveExit, void) {
+    pthread_mutex_lock(&g_mq_lock);
+    if (g_exit_depth && !--g_exit_depth && g_exit_asked) {
+        g_exit_left = 1;
+        pthread_cond_broadcast(&g_exit_cond);
+    }
+    pthread_mutex_unlock(&g_mq_lock);
+}
+int dm_oe_request_exit(void) {
+    pthread_mutex_lock(&g_mq_lock);
+    int wait = g_exit_depth && !g_exit_left;
+    if (wait && !g_exit_asked) {
+        g_exit_pending = g_exit_asked = 1;
+        pthread_cond_broadcast(&g_mq_cond);
+    }
+    pthread_mutex_unlock(&g_mq_lock);
+    if (wait) mq_ev_sync();
+    return wait;
+}
+int dm_oe_wait_exit(int timeout_ms) {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += timeout_ms / 1000;
+    until.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (until.tv_nsec >= 1000000000L) { until.tv_nsec -= 1000000000L; until.tv_sec++; }
+    pthread_mutex_lock(&g_mq_lock);
+    while (!g_exit_left && !pthread_cond_timedwait(&g_exit_cond, &g_mq_lock, &until)) {}
+    int left = g_exit_left;
+    pthread_mutex_unlock(&g_mq_lock);
+    return left;
+}
+
 static void mq_push_(uint32_t m);
 static void mq_push(uint32_t m) { mq_push_(m); mq_ev_sync(); }
 static void mq_push_(uint32_t m) {
@@ -160,6 +219,9 @@ HLE_FORCE("_ZN2nn2oe21TryPopLaunchParameterEPmPvm", "launch parameter: what the 
     LOG("oe::TryPopLaunchParameter: %zu bytes from the profile (%s)", len, DM_GAME_LAUNCH_PARAM);
     return 1;
 }
+// The SDK otherwise queries the application proxy, which the host does not open. No TensorRT runtime is provided.
+HLE_FORCE("_ZN2nn2oe19IsTensorRtSupportedEv", "TensorRT unavailable on the host", unsigned, h_oe_TensorRt, void) { return 0; }
+
 // Tears of the Kingdom (SDK 20.5.22): the index of the program that launched this one in a multi-program application. The SDK asks the applet proxy, which the host never opens
 // (null read in applet::GetPreviousProgramIndex right after the window setup); DM_PREV_PROGRAM, the program that started this one with oe::ExecuteProgram, else -1, launched from HOME
 HLE_FORCE("_ZN2nn2oe23GetPreviousProgramIndexEv", "previous program index: the program that started this one (DM_PREV_PROGRAM), else launched from HOME, -1", int, h_oe_PrevProgram, void) {
@@ -176,7 +238,9 @@ HLE_FORCE("_ZN2nn2oe23GetPreviousProgramIndexEv", "previous program index: the p
 // application lacks (Super Mario 3D All-Stars' Galaxy, 32-bit ARM, which an arm64 host cannot run): its first program starts instead, with no parameters, as after a restart from
 // HOME. Without DM_EXEC_OUT the program ends; the iPhone's app of one program asks the player to open it again (front_program_handoff)
 static const char *prog_name(int index) {   // the profile's name of a program of this host (game.py header_multi), NULL when it has no such program
-#ifdef DM_GAME_MULTI
+#ifdef DM_GAME_CATALOG
+    if (dm_selected->multi) return dm_catalog_program(index);
+#elif defined(DM_GAME_MULTI)
     for (size_t i = 0; i < sizeof dm_games / sizeof *dm_games; i++) if (dm_games[i].program == index) return dm_games[i].name;
 #endif
     (void)index; return NULL;
@@ -194,7 +258,11 @@ static void oe_start(int index, const void *param, size_t n, int relaunch) {
     char hex[3 * 32 + 1] = "", call[192]; for (size_t i = 0; i < n && i < 32; i++) snprintf(hex + 3 * i, 4, " %02x", ((const uint8_t *)param)[i]);
     if (relaunch) snprintf(call, sizeof call, "%s", what); else snprintf(call, sizeof call, "%s(%d, %zu bytes of parameters:%s)", what, index, n, hex);
     int cur = (int)(DM_GAME_PROGRAM_ID & 0xf);   // the program index is the program ID less the application's
-#ifdef DM_GAME_MULTI
+#ifdef DM_GAME_CATALOG
+    int multi = dm_selected->multi;
+    int ok = multi || relaunch || index == cur, ix = multi ? (prog_name(index) ? index : 0) : cur;
+    if (multi && ix != index) { LOG("[RED] %s: missing program %d", call, index); n = 0; }
+#elif defined(DM_GAME_MULTI)
     int ok = 1, ix = prog_name(index) ? index : 0;
     if (ix != index) { LOG("[RED] %s: this application has no such program here; its first program starts instead", call); n = 0; }
 #else
@@ -227,9 +295,14 @@ HLE_FORCE_BIG("_ZN2nn2oe28RequestToRelaunchApplicationEv", "end this application
 // back in its menu and is told why), anything else ends here with die's message
 void dm_program_refuse(const char *why) {
     LOG("[RED] %s", why);
-#ifdef DM_GAME_MULTI
-    if ((DM_GAME_PROGRAM_ID & 0xf) && getenv("DM_EXEC_OUT") && *getenv("DM_EXEC_OUT")) { g_handoff_note = why; oe_start(0, NULL, 0, 0); }
+#ifdef DM_GAME_CATALOG
+    int secondary = dm_selected->multi && dm_selected->program;
+#elif defined(DM_GAME_MULTI)
+    int secondary = DM_GAME_PROGRAM_ID & 0xf;
+#else
+    int secondary = 0;
 #endif
+    if (secondary && getenv("DM_EXEC_OUT") && *getenv("DM_EXEC_OUT")) { g_handoff_note = why; oe_start(0, NULL, 0, 0); }
     die("%s", why);
 }
 // The SDK 3 entry point transfers a work buffer to the am capture applet. The host has no system recorder or application proxy, so leave the caller's buffer alone.
@@ -311,6 +384,11 @@ static void *g_defres_ev[DEFRES_EV]; static _Atomic int g_defres_n;
 static int gfx_size_store(int64_t v);   // below: 1 when the size changed
 __attribute__((weak)) void dm_hid_opmode_changed(void) {}   // hle_hid.c; the weak default is for builds without it (the unit tests that include this file)
 static pthread_mutex_t g_state_lock = PTHREAD_MUTEX_INITIALIZER;   // two producers (the panel, an overheat downgrade) do not interleave their read and store
+void dm_display_resolution_changed(void) {
+    int n = atomic_load(&g_defres_n);
+    for (int i = 0; i < n; i++) hle_signal_system_event(g_defres_ev[i]);
+}
+
 static void oe_state_set(int m, int scale, int64_t size) {
     pthread_mutex_lock(&g_state_lock);
     int om = opmode(), os = gfx_setting(), nm = m < 0 ? om : m, ns = scale == -2 ? os : scale < 0 || scale > 2 ? 3 : scale;
@@ -323,7 +401,7 @@ static void oe_state_set(int m, int scale, int64_t size) {
     if (nm != om) {
         if (g_ntf_opmode) mq_push(MSG_OPMODE);
         if (g_ntf_perfmode && !DM_GAME_PERF_BOOST) mq_push(MSG_PERFMODE);   // the performance mode follows the operation mode (profile perf_mode boost: always Boost, it does not change)
-        int n = atomic_load(&g_defres_n); for (int i = 0; i < n; i++) hle_signal_system_event(g_defres_ev[i]);
+        dm_display_resolution_changed();
         dm_hid_opmode_changed();   // player 1's controller moves between No1 and Handheld with the mode: the style events fire, as on the console
     }
     if ((scale_changed || size_changed) && g_ntf_gfxscale) mq_push(MSG_GFXSCALE);
@@ -333,11 +411,20 @@ static void oe_state_set(int m, int scale, int64_t size) {
 // gives (Original without a row); a size of 0x0 is the game's own. nxhost_graphics_mode_set keeps the size (a launcher built before the size)
 // hle_render.c: a render setting changed while the game runs; the game reads it in GetPerformanceMode, which notification 31 asks for
 void dm_oe_perfmode_notify(void) { if (g_ntf_perfmode) mq_push(MSG_PERFMODE); }
+// A window_table game (loader.c) sizes its window at load from Resolution / Upscaling quality / Graphics quality: a live scale or mode change would leave the written entry,
+// so both calls are start-only there (one line, nothing changed), only when main's build matched the row and the table is on
+static int gfx_live_refused(int scale, int m) {
+    if (dm_window_table_opmode() < 0) return 0;
+    LOG("[res] the in-game panel's graphics scale %d / operation mode %d: start-only for this game's window_table row; nothing changed", scale, m);
+    return 1;
+}
 __attribute__((visibility("default"))) void nxhost_graphics_mode_set(int scale, int m) {
+    if (gfx_live_refused(scale, m)) return;
     LOG("main: Game resolution from the launcher's in-game panel: graphics scale %d, operation mode %d (-1: the game's own)", scale, m);
     oe_state_set(m < 0 ? DM_GAME_OPMODE : m, scale < 0 ? 3 : scale, -1);
 }
 __attribute__((visibility("default"))) void nxhost_graphics_set(int scale, int m, int w, int h) {
+    if (gfx_live_refused(scale, m)) return;
     LOG("main: Game resolution from the launcher's in-game panel: graphics scale %d, operation mode %d (-1: the game's own), graphics size %dx%d", scale, m, w, h);
     oe_state_set(m < 0 ? DM_GAME_OPMODE : m, scale < 0 ? 3 : scale, w > 0 && h > 0 ? (int64_t)w << 16 | h : 0);
 }
@@ -374,8 +461,15 @@ HLE_FORCE_BIG("_ZN2nn2gs3sdk26SetGraphicsFrameLengthModeENS1_23GraphicsFrameLeng
           void, h_gs_FrameLength, int mode) {
     static int last = -1; if (mode != last) { LOG("gs: graphics frame length mode %d (0 auto, 1 30 fps, 2 60 fps, 3 120 fps)", mode); last = mode; }
 }
-HLE_FORCE("_ZN2nn2oe27GetDefaultDisplayResolutionEPiS1_", "default display resolution: 1920x1080 docked, 1280x720 handheld", void, h_oe_DefRes, int *w, int *h) {
-    int con = opmode() == 1; if (w) *w = con ? 1920 : 1280; if (h) *h = con ? 1080 : 720;
+// Host-only builds without VI keep the standard console resolutions.
+__attribute__((weak)) void dm_vi_resolution(int vulkan, int *w, int *h) {
+    (void)vulkan;
+    int con = opmode() == 1;
+    if (w) *w = con ? 1920 : 1280;
+    if (h) *h = con ? 1080 : 720;
+}
+HLE_FORCE("_ZN2nn2oe27GetDefaultDisplayResolutionEPiS1_", "default display resolution follows the docked TV tier on Switch 2", void, h_oe_DefRes, int *w, int *h) {
+    dm_vi_resolution(0, w, h);
 }
 HLE_FORCE_BIG("_ZN2nn2oe38GetDefaultDisplayResolutionChangeEventEPNS_2os11SystemEventE", "default display resolution change event: signalled when the operation mode changes",   // on the big host stack, as it logs (Resident Evil 4 crashed going to Home: the log line ran a game thread off its stack)
           void, h_oe_DefResEv, void *ev) {
@@ -444,8 +538,9 @@ HLE_FORCE_BIG("_ZN2nn2oe20SetFocusHandlingModeENS0_17FocusHandlingModeE", "focus
 HLE_FORCE_BIG("_ZN2nn2oe25TryPopNotificationMessageEPj", "system notification queue; front end state changes are queued", unsigned, h_oe_TryPopMsg, uint32_t *msg) {   // on the big host stack, as it logs (Resident Evil 4 crashed going to Home: the log line ran a game thread off its stack)
     pthread_once(&g_oe_once, oe_script_start);
     pthread_mutex_lock(&g_mq_lock);
-    int ok = g_mqn > 0;
-    if (ok) { *msg = g_mq[g_mqh]; g_mqh = (g_mqh + 1) % MQ; g_mqn--; }
+    int ok = g_exit_pending || g_mqn > 0;
+    if (g_exit_pending) { *msg = MSG_EXIT; g_exit_pending = 0; }
+    else if (ok) { *msg = g_mq[g_mqh]; g_mqh = (g_mqh + 1) % MQ; g_mqn--; }
     pthread_mutex_unlock(&g_mq_lock);
     if (ok) LOG("oe notification popped by the game: %u", *msg);   // state changes are rare, printing each one does not flood the log
     mq_ev_sync();   // signalled again while notifications remain, cleared when the queue is empty (also a signal left behind by a pop that found it empty)
@@ -458,7 +553,7 @@ HLE_FORCE_BIG("_ZN2nn2oe22PopNotificationMessageEv", "system notification queue 
     uint32_t m = 0;
     for (;;) {
         pthread_mutex_lock(&g_mq_lock);
-        while (!g_mqn) {
+        while (!g_exit_pending && !g_mqn) {
             dm_thread_native_wait(1);
             pthread_cond_wait(&g_mq_cond, &g_mq_lock);
             dm_thread_native_wait(0);

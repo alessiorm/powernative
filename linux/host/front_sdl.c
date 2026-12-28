@@ -14,6 +14,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "android/input_android.h"
+#include "prepare_screen.h"
 
 static ANativeWindow g_anw;
 static SDL_Window *g_win;
@@ -104,6 +105,51 @@ static void quit_combo(int button, bool down) {
     if (g_quit_bits == 3u) { if (!g_quit_since) g_quit_since = SDL_GetTicks(); } else g_quit_since = 0;
 }
 
+// The compiling-shaders screen (prepare_screen.c): while the host holds the game to make its pipelines (vka_pso.c), this thread draws the count four times a second and the
+// present thread, idle meanwhile, shows the newest picture (vka_present.c hold_show). Start, Enter or a tap on the button skips; the game gets no presses or touches meanwhile
+void nxhost_pso_prepare_status(char *buf, size_t n); void nxhost_pso_prepare_skip(void);
+static pthread_mutex_t g_hmu = PTHREAD_MUTEX_INITIALIZER;   // g_hpic and g_hgen, which the present thread reads
+static prep_pic g_hpic; static uint64_t g_hgen;
+static _Atomic int g_hold;   // 1 the hold's screen is up, 2 the hold is over (written by this thread)
+static void hold_update(void) {
+    if (g_hold == 2) return;   // one hold a run
+    char b[64] = ""; prep_state st; prep_pic p;
+    nxhost_pso_prepare_status(b, sizeof b);
+    int on = prep_parse(b, &st);
+    if (!on && !g_hold) return;
+    if (on && !g_hold) fprintf(stderr, "[front] compiling shaders: the screen shown (%s)\n", b);
+    if (!on) fprintf(stderr, "[front] compiling shaders: over\n");
+    g_hold = on ? 1 : 2;
+    if (on) {   // the time left by the speed of the last seconds, in place of the host's
+        static prep_eta eta; static Uint64 t0, said; Uint64 now = SDL_GetTicks(); if (!t0) t0 = said = now;
+        int host = st.left; st.left = prep_eta_left(&eta, (double)now / 1000, &st);
+        if (now - said >= 5000) { said = now; fprintf(stderr, "[front] compiling shaders: %d of %d, %d s after the screen came; %d s left (the host says %d)\n", st.done, st.total, (int)((now - t0) / 1000), st.left, host); }
+        snprintf(b, sizeof b, "%d %d %d", st.done, st.total, st.left);
+    }
+    static char last[64]; static int lw, lh;
+    if (on && !strcmp(b, last) && lw == g_anw.width && lh == g_anw.height) return;   // nothing changed
+    strcpy(last, b); lw = g_anw.width; lh = g_anw.height;
+    if (!prep_draw(on ? &st : NULL, g_anw.width, g_anw.height, &p)) return;
+    pthread_mutex_lock(&g_hmu);
+    free(g_hpic.px); g_hpic = p; g_hgen++;
+    pthread_mutex_unlock(&g_hmu);
+}
+static void hold_skip(const char *how) { fprintf(stderr, "[front] compiling shaders: skipped (%s)\n", how); nxhost_pso_prepare_skip(); hold_update(); }
+static void hold_tap(float x, float y) { if (prep_on_skip(&g_hpic, g_anw.width, g_anw.height, x, y)) hold_skip("the button"); }   // (only this thread writes g_hpic)
+int nx_linux_hold_over(void) { return g_hold == 2; }
+// The present thread: copies the newest picture to dst (cap bytes) when its number is not *gen; 1 = copied. With dst too small or NULL only the size is given (0)
+int nx_linux_hold_picture(void *dst, size_t cap, int *w, int *h, uint64_t *gen) {
+    int ok = 0;
+    pthread_mutex_lock(&g_hmu);
+    *w = *h = 0;
+    if (g_hpic.px && g_hgen != *gen) {
+        *w = g_hpic.w; *h = g_hpic.h; size_t n = (size_t)g_hpic.w * g_hpic.h * 4;
+        if (dst && cap >= n) { memcpy(dst, g_hpic.px, n); *gen = g_hgen; ok = 1; }
+    }
+    pthread_mutex_unlock(&g_hmu);
+    return ok;
+}
+
 static void *front_thread(void *arg) {
     (void)arg;
     SDL_SetAppMetadata("Banana Native", NULL, "dev.bananative.linux");
@@ -137,7 +183,14 @@ static void *front_thread(void *arg) {
     for (SDL_Event e;;) {
         int got = SDL_WaitEventTimeout(&e, 250);   // (a timeout so a held quit combo is seen without a new event)
         if (g_quit_since && SDL_GetTicks() - g_quit_since >= QUIT_HOLD_MS) { g_quit_since = 0; quit("Select+Start held 2 s"); }
+        { static Uint64 next; Uint64 now = SDL_GetTicks(); if (now >= next) { next = now + 250; hold_update(); } }
         if (!got) continue;
+        if (g_hold == 1) {   // the hold's screen is up: presses and touches are for it (releases go on to the host, for what was held before)
+            if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) { quit_combo(e.gbutton.button, true); if (e.gbutton.button == SDL_GAMEPAD_BUTTON_START && !(g_quit_bits & 1u)) hold_skip("Start"); continue; }
+            if (e.type == SDL_EVENT_KEY_DOWN && (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER)) { hold_skip("Enter"); continue; }
+            if (e.type == SDL_EVENT_FINGER_DOWN) { hold_tap(e.tfinger.x * (float)g_anw.width, e.tfinger.y * (float)g_anw.height); continue; }
+            if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) { float d = SDL_GetWindowPixelDensity(g_win); hold_tap(e.button.x * d, e.button.y * d); continue; }
+        }
         switch (e.type) {
         case SDL_EVENT_QUIT: quit("window closed"); break;
         case SDL_EVENT_KEY_DOWN: if (e.key.key == SDLK_ESCAPE && (e.key.mod & SDL_KMOD_SHIFT)) quit("Shift+Esc"); break;

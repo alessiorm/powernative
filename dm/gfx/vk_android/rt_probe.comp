@@ -1,0 +1,16 @@
+#version 460
+#extension GL_EXT_ray_query : require
+// Optional replay diagnostic. Trace a grid of rays through the bound scene.
+layout(local_size_x=8, local_size_y=8) in;
+layout(set=0, binding=0) uniform accelerationStructureEXT scene;
+layout(set=0, binding=1, std430) buffer Results { uint rays, hits; };
+void main() {
+    vec2 uv = (vec2(gl_GlobalInvocationID.xy) + 0.5) / 32.0 * 2.0 - 1.0;
+    rayQueryEXT ray;
+    rayQueryInitializeEXT(ray, scene, gl_RayFlagsOpaqueEXT, 255, vec3(0),
+                          0.001, normalize(vec3(uv, -1.0)), 1.0e6);
+    while (rayQueryProceedEXT(ray)) {}
+    atomicAdd(rays, 1);
+    if (rayQueryGetIntersectionTypeEXT(ray, true) == gl_RayQueryCommittedIntersectionTriangleEXT)
+        atomicAdd(hits, 1);
+}

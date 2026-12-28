@@ -3,6 +3,9 @@
 #include <stddef.h>
 #ifdef DM_TEST_NVN_SDK
 int dm_test_sdk_ounce;
+int test_step_limit, test_movie_hz;
+int dm_fps_limit_step(void) { return test_step_limit; }
+int dm_movie_hz(void) { return test_movie_hz; }
 int dm_sdk_ounce(void) { return dm_test_sdk_ounce; }   // t_nvn switches SDK targets through the real TextureInitialize boundary
 #endif
 __attribute__((weak)) uint64_t g_t0_ns;   // process start time (host main.c), read by hle_nvn's per-frame timing

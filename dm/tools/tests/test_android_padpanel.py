@@ -19,10 +19,14 @@ class Wiring(unittest.TestCase):
         self.assertIn('combo.key(', t)                  # every pad key goes through the combination first
         self.assertIn('panel.padMotion(e)', t)          # sticks and the hat move through the open panel, never the game
         self.assertIn('releaseGameInput', t)            # the game's held buttons are released when the panel opens
+        self.assertIn('panelSwapAB, odinLabelled(id)', t)
         self.assertIn('PadPanel.confirmBack(', t)       # confirm / back from the game's mapping
 
     def test_panel(self):
         t = (JAVA / 'SidePanel.java').read_text()
+        self.assertIn('panelButtons(e.getDeviceId())', t)
+        self.assertIn('padButtons(e);', t.split('boolean padKey(KeyEvent e)', 1)[1].split('boolean padMotion', 1)[0])
+        self.assertIn('padButtons(e);', t.split('private AlertDialog padDialog', 1)[1].split('return d;', 1)[0])
         for s in ('boolean padKey(KeyEvent e)', 'boolean padMotion(MotionEvent e)', 'requestFocusFromTouch', 'OnGlobalFocusChangeListener', 'TAB_NAMES'):
             self.assertIn(s, t)
 

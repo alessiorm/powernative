@@ -1,0 +1,20 @@
+# Richman 4 Fun (Switch 1). Provisional Android profile.
+title_id	010068B0185E8000
+program_id	010068B0185E8000
+name	Richman 4 Fun
+ipa	Richman4Fun.ipa
+app_category	public.app-category.board-games
+build	v786432	1.8	main=c9f28ab1e1b86703db3989e5ce84ef63	subsdk0=c781dd63daf0ddcdb9975da50a198f93	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
+package	v786432
+shader_versions	v786432
+modules	main subsdk0 sdk
+romfs_marker	Data/resources.assets
+zip_store	.assets:.dat:.resource:.ress:.metallib
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x1000000
+shader_groups	/Data/=data
+shader_note	Richman 4 Fun shaders
+depth_mode	zero

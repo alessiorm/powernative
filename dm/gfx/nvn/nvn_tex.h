@@ -15,6 +15,12 @@ typedef struct {
     unsigned tileH, tileD;                // Block height / block depth (log2 of the GOB count)
 } nvn_texlayout;
 
+// Linear images without an explicit stride still pad every row to the layout alignment.
+static inline uint64_t nvn_tex_linear_stride(const nvn_texdesc *d, const nvn_texlayout *layout, uint64_t bytes) {
+    uint64_t mask = layout->align ? layout->align - 1 : 0;
+    return d->stride ? d->stride : (bytes + mask) & ~mask;
+}
+
 void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o);
 uint64_t nvn_tex_level_offset(const nvn_texdesc *d, unsigned level);
 // A texture over the mip levels of another: on the Switch textures over the same pool memory are one storage, so a texture whose storage starts at level k of a larger one's
@@ -34,3 +40,6 @@ int nvn_tex_sparse_tiles(const nvn_texdesc *d, uint32_t *tw, uint32_t *th, uint3
 // linear 2D texture over the same memory. One row is n texels, its byte length rounded up to align (the linear-texture row alignment); more rows are full 16384-texel rows. 0 when n or bpb is 0
 #define NVN_TBUF_ROW 16384u
 int nvn_tbuf_rows(uint64_t n, uint32_t bpb, uint32_t align, uint32_t *w, uint32_t *h, uint32_t *row);
+// NVNstorageClass for a texture descriptor: 0x100 (NVN_STORAGE_CLASS_BUFFER) for linear/buffer textures and (on NVN2/Ampere, nvn2 != 0) all non-compressible textures;
+// generic block-linear (0x1FE) for NVN1/Maxwell non-compressible block-linear; distinct classes for compressible
+int nvn_tex_storage_class(const nvn_texdesc *d, int nvn2);

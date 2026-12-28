@@ -1,0 +1,59 @@
+# Xenoblade Chronicles 2 - Nintendo Switch 2 Edition: program 1 of 0100E95004038000, v1114112. Experimental: see README.md
+# Monolith's engine (the Switch 1 profile 0100E95004038000 and Xenoblade Chronicles 3 - Nintendo Switch 2 Edition), SDK 21.4.4 built for the Switch 2 (Ounce), NVN2 with DLSS
+# (subsdk1 NintendoSDK_DLSS, subsdk2 CUDA).
+
+# ---- Identity ----
+title_id	0400E95004038001
+program_id	0400E95004038001
+
+# ---- App ----
+name	Xenoblade Chronicles 2 - Nintendo Switch 2 Edition
+ipa	0400e95004038001.ipa
+app_category	public.app-category.role-playing-games
+pad_layout	full
+
+# ---- Versions ----
+build	v1114112	?	main=8bef68ed1eebc24bf7278040e63b83f6	subsdk0=593524e167fecd3c7a42a184c9da3963	subsdk3=07e685d1c23a77a389fd205288ae904c	sdk=41d4de4a3b78214ad20c896960df0e5e
+package	v1114112
+shader_versions	v1114112
+
+# ---- Files ----
+# main, sdk, subsdk0 and subsdk3 import nothing that only subsdk1 (NintendoSDK_DLSS) or subsdk2 (CUDA) defines; the host supplies nvnDlss* (57 functions).
+modules	main subsdk0 subsdk3 sdk
+romfs_marker	bf2.ard
+zip_store	.ard:.arh:.pck:.webm:.metallib
+
+# ---- Memory ----
+# Monolith's 60 GB address region (main+0xbddb40: mov x0, #0xf00000000). The NPDM declares 96 MB of system resource (sys_resource 0x6000000) and cores 0..5 (core_mask 0x3f).
+# A 64 GB alias region holds it directly on Android; patches.py skips the duplicate bl #0xbd7bf0 in nnMain (main+0x735040) already run by nninitStartup (main+0x734f10).
+mem_reserve	0x1028000000
+mem_alias	0x1000000000
+mem_stack	0x10000000
+app_pool	0x240000000
+sys_resource	0x6000000
+core_mask	0x3f
+mem_map_limit	on
+# Android: place large shader-code/texture pools by 16 MiB parts from 32 MiB instead of whole (same Monolith NVN2 pool pattern as XC3 S2E).
+place_part_mb	32
+low_ram_addr_noplace	on
+
+# ---- Graphics ----
+dlss_standin	1
+dlss_input_range	4	1
+fps_limit	60
+# Android: arbitrary picture shapes (Game settings > Aspect ratio / Screen shape; DM_VK_PICTURE_ASPECT=<w>:<h>). dm/host/android/xc2_wide.c + patches.py (OBS_XC2_WIDE)
+# adapt ml::ScnRenderCam (+0x600 aspect, +0x604 fovy_rad; Hor+ wider, Vert+ narrower) and center ml::LayoutRenderer's 2D UI viewport in the middle 16:9
+aspect	21:9
+aspect	4:3
+aspect	10:9
+aspect	1:1
+
+# ---- Recommended settings ----
+# Turnip is recommended over Qualcomm's system driver: ~38-42 fps on Motorola Razr Ultra 2025 (Adreno 830, Turnip v27.0.0-R4-patched) vs ~21 fps on the system driver (README.md "Status on Android").
+recommend	driver.id=8	driver=18
+# FSR 3.1 DLSS stand-in runs cleanly (960x540 -> 1280x720) with sharpening on; verified on Motorola Razr Ultra 2025 (README.md "What it needs").
+recommend	any	upscaler=fsr3
+
+# ---- Shader split ----
+shader_groups	/stream/=stream /sound/=sound
+shader_note	Xenoblade Chronicles 2 - Nintendo Switch 2 Edition shaders

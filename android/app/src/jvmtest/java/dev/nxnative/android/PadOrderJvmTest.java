@@ -37,6 +37,9 @@ public final class PadOrderJvmTest {
             KEYBOARD = new PadOrder.Pad(40, "d-kbd", "Bluetooth keyboard", true, false, 0x05ac);
 
     public static void main(String[] args) {
+        java.util.List<PadOrder.Pad> raw = Arrays.asList(XBOX, XIAOMI, GAMESIR, BUILT_IN);
+        check(PadOrder.ranked(raw, BUILT_IN.key).equals(Arrays.asList(BUILT_IN, GAMESIR, XBOX, XIAOMI)), "picker rank and id");
+        check(raw.get(0) == XBOX, "ranking preserves the input list");
         check(PadOrder.rank(GAMESIR, "") == PadOrder.CONTROLLER && PadOrder.rank(XIAOMI, "") == PadOrder.OTHER && PadOrder.rank(XIAOMI_FULL, "") == PadOrder.OTHER, "ranks");
         check(PadOrder.rank(BUILT_IN, "") == PadOrder.BUILT_IN && PadOrder.rank(KEYBOARD, "") == PadOrder.EXTERNAL && PadOrder.rank(XIAOMI, "d-uinput") == PadOrder.CHOSEN, "ranks 2");
         check(!PadOrder.wakes(new float[]{0.1f, -0.2f, 0.5f}, 3) && PadOrder.wakes(new float[]{0f, -0.8f}, 2) && !PadOrder.wakes(new float[]{0f, 0.9f}, 1), "wakes");

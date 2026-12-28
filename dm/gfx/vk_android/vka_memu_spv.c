@@ -45,7 +45,7 @@ enum { BIPosition = 0, BIPointSize = 1, BIClipDistance = 3, BICullDistance = 4, 
        BIPrimitivePointIndices = 5294, BIPrimitiveLineIndices = 5295, BIPrimitiveTriangleIndices = 5296, BICullPrimitive = 5299 };
 enum { EMVertex = 0, EMFragment = 4, EMGLCompute = 5, EMTask = 5364, EMMesh = 5365 };
 enum { XMOutputVertices = 26, XMOutputPoints = 27, XMLocalSize = 17, XMOutputLines = 5269, XMOutputPrimitives = 5270, XMOutputTriangles = 5298 };
-enum { CapShader = 1, CapMeshShading = 5283 };
+enum { CapShader = 1, CapClipDistance = 32, CapMeshShading = 5283 };
 
 #define FAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
 enum { OpArrayLength = 68 };
@@ -220,7 +220,13 @@ static int layout_read(const mod_t *m, vka_memu_layout *L, outvar *ov, int *nov,
                     for (int k = 0; k < nm; k++) {
                         if (k >= 8 || o->mb[k] < 0) FAIL("a per-vertex block member that is not a built-in");
                         if (o->mb[k] == BIPointSize) L->point_size = 1;
-                        else if (o->mb[k] != BIPosition) FAIL("per-vertex built-in %d", o->mb[k]);
+                        else if (o->mb[k] == BIClipDistance) {
+                            uint32_t elem = 0, count = array_len(m, T_w(m, el)[2 + k], &elem);
+                            if (L->clip_count || m->perprim[id] || n != L->max_v ||
+                                !count || count > 8 || scalar_kind(m, elem) != 'f')
+                                FAIL("expected one per-vertex ClipDistance float32 array of length 1 to 8");
+                            L->clip_count = count;
+                        } else if (o->mb[k] != BIPosition) FAIL("per-vertex built-in %d", o->mb[k]);
                     }
                     o->kind = K_POS;
                 } else FAIL("output %u of no known kind", id);
@@ -237,7 +243,8 @@ static int layout_read(const mod_t *m, vka_memu_layout *L, outvar *ov, int *nov,
             uint8_t *a = ov[i].kind == K_VLOC ? L->vloc : ov[i].kind == K_PLOC ? L->ploc : NULL; int n = ov[i].kind == K_VLOC ? L->nvloc : L->nploc;
             if (a) for (int k = 0; k < n; k++) if (a[k] == (uint8_t)m->loc[ov[i].id]) ov[i].k = k;
         }
-        L->vw = 4 + (uint32_t)L->point_size + 4 * (uint32_t)L->nvloc;
+        // Appending the clip distances leaves all previous component offsets unchanged. The arena records use vw.
+        L->vw = 4 + (uint32_t)L->point_size + 4 * (uint32_t)L->nvloc + L->clip_count;
         L->pw = (L->points ? 1u : 3u) + (uint32_t)L->cull + 4 * (uint32_t)L->nploc;
         L->indexed = !L->points && !L->nploc && !L->cull;
     }
@@ -499,7 +506,8 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
     for (size_t i = 5; i < m.first_fn;) {
         uint32_t op = m.w[i] & 0xffff, len = m.w[i] >> 16; const uint32_t *x = m.w + i;
         i += len;
-        if (op == OpCapability && x[1] == CapMeshShading) continue;
+        // The compute stage stores the distance as an arena word. Only the vertex stage clips.
+        if (op == OpCapability && (x[1] == CapMeshShading || (L.clip_count && x[1] == CapClipDistance))) continue;
         if (op == OpExtension && !strcmp((const char *)(x + 1), "SPV_EXT_mesh_shader")) continue;
         if (op == OpEntryPoint) {
             size_t sw = strlen((const char *)(x + 3)) / 4 + 1;
@@ -542,6 +550,7 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
     // (B.T now only grows by constants made below: ids are taken as we go, the words placed at the end of the declarations, before the functions)
     size_t tpos = O.n;
 
+    uint32_t clip_written = 0;
     // The functions, with the outputs' stores turned into arena stores
     // LOOP_CAP state: the loops open in this function (header, merge, counter), the merge instruction held back until its block's terminator (the counter's code goes
     // before it: a merge instruction must stay second to last), the counters to zero at the start of the current block
@@ -634,15 +643,39 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
             fn_t f = {&B, &O};
             int prim = o->kind == K_PLOC || o->kind == K_IDX || o->kind == K_CULL;
             uint32_t stride = prim ? (L.indexed ? 3 : L.pw) : L.vw, off = 0;
+            if (c.idx[0] >= m.bound || x[2] >= m.bound) FAIL("invalid output store id");
             uint32_t pidx = c.idx[0];
             int isg = scalar_kind(&m, m.rtype[pidx]) == 'i';
             if (isg) pidx = op1(&f, OpBitcast, B.t_u32, pidx);
-            uint32_t t = m.rtype[x[2]];   // the stored value's type
+            uint32_t t = m.rtype[x[2]], nc = 1, ct = t;
+            int clip_array = 0;
             int k = 1; uint32_t dyn = 0;
             switch (o->kind) {
             case K_POS: {
-                if (c.n < 2 || !m.isc[c.idx[1]] || m.cval[c.idx[1]] >= 8) FAIL("a per-vertex block store without a constant member");
-                int32_t b = o->mb[m.cval[c.idx[1]]]; off = b == BIPosition ? 0 : 4; k = 2; break; }
+                if (c.n < 2 || c.idx[1] >= m.bound || !m.isc[c.idx[1]] || m.cval[c.idx[1]] >= 8) FAIL("a per-vertex block store without a constant member");
+                int32_t b = o->mb[m.cval[c.idx[1]]];
+                if (b == BIClipDistance) {
+                    off = L.vw - L.clip_count;
+                    if (c.n == 2) {
+                        nc = array_len(&m, t, &ct);
+                        if (nc != L.clip_count || scalar_kind(&m, ct) != 'f') FAIL("expected ClipDistance array store");
+                        clip_array = 1;
+                        clip_written = (1u << nc) - 1;
+                    } else {
+                        if (c.n != 3 || c.idx[2] >= m.bound || !m.isc[c.idx[2]] ||
+                            m.cval[c.idx[2]] >= L.clip_count || scalar_kind(&m, t) != 'f')
+                            FAIL("expected a constant in-range ClipDistance float32 store");
+                        uint32_t index = m.cval[c.idx[2]];
+                        off += index;
+                        clip_written |= 1u << index;
+                    }
+                    k = c.n;
+                } else {
+                    if (b != BIPosition && b != BIPointSize) FAIL("unknown per-vertex member %d", b);
+                    off = b == BIPosition ? 0 : 4;
+                    k = 2;
+                }
+                break; }
             case K_VLOC: off = 4 + (uint32_t)L.point_size + 4 * (uint32_t)o->k; break;
             case K_PLOC: off = (L.points ? 1u : 3u) + (uint32_t)L.cull + 4 * (uint32_t)o->k; break;
             case K_IDX: off = 0; break;
@@ -659,12 +692,11 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
             if (off) a = op2(&f, OpIAdd, B.t_u32, a, cu(&B, off));
             if (dyn) a = op2(&f, OpIAdd, B.t_u32, a, dyn);
             uint32_t bias = o->kind == K_IDX && L.indexed ? ld(&f, B.t_u32, pv_c) : 0;
-            uint32_t vt = t, nc = 1, ct = t;
             if (T_op(&m, t) == OpTypeVector) { nc = T_w(&m, t)[3]; ct = T_w(&m, t)[2]; }
             int sk = scalar_kind(&m, ct);
-            if (!sk || nc > 4) FAIL("a store of type %u into an output", t);
-            uint32_t uj[4] = {0}, bad = 0, guard = vka_memu_spv_safe && o->kind == K_IDX && L.indexed;
-            #define UWORD(j) (nc > 1 ? ext(&f, ct, x[2], (j)) : x[2])
+            if (!sk || (!clip_array && nc > 4)) FAIL("a store of type %u into an output", t);
+            uint32_t uj[8] = {0}, bad = 0, guard = vka_memu_spv_safe && o->kind == K_IDX && L.indexed;
+            #define UWORD(j) (clip_array || nc > 1 ? ext(&f, ct, x[2], (j)) : x[2])
             #define AS_U(v) (sk == 'u' ? (v) : sk == 'b' ? sel(&f, B.t_u32, (v), c1, c0) : op1(&f, OpBitcast, B.t_u32, (v)))
             if (guard) {   // SAFE (1): an index past the vertices makes the whole stored triangle 0 0 0 (without SAFE the words below come out as before)
                 uint32_t cmax = cu(&B, L.max_v);
@@ -682,11 +714,12 @@ uint32_t *vka_memu_cs(const uint32_t *w, size_t nw, size_t *out_nw, char *err, s
                 if (vka_memu_spv_safe) aj = arena_clamp(&f, B.t_u32, B.t_bool, arena, c1, aj);
                 INS(&O, OpStore, chain2(&f, p_sb_u32, arena, c0, aj), u);
             }
-            (void)vt;
             continue;
         }
         sb_raw(&O, x, len);
     }
+    // SpirvMeshEntry explicitly stores zero for gaps between active planes.
+    if (clip_written != (1u << L.clip_count) - 1) FAIL("missing ClipDistance element store");
     // The record word k of this draw: its pointer
     #define RECW(f, rb, k) chain2((f), p_sb_u32, recs, c0, op2((f), OpIAdd, B.t_u32, (rb), cu(&B, (k))))
     #define AREA(f, a) chain2((f), p_sb_u32, arena, c0, vka_memu_spv_safe ? arena_clamp((f), B.t_u32, B.t_bool, arena, c1, (a)) : (a))   // (SAFE: the task payloads, counts, offsets)
@@ -813,7 +846,7 @@ fail:
 uint32_t *vka_memu_vs(const vka_memu_layout *L, size_t *out_nw, char *err, size_t errn) {
     bld_t B; memset(&B, 0, sizeof B); sb_t A = {0}, O = {0}, F = {0};
     err[0] = 0;
-    if (L->task || !L->max_v || !L->max_p || L->vw < 4) { snprintf(err, errn, "not a mesh layout"); return NULL; }
+    if (L->task || !L->max_v || !L->max_p || L->clip_count > 8 || L->vw < 4 + L->clip_count) { snprintf(err, errn, "not a mesh layout"); return NULL; }
     B.next = 1;
     bld_base_types(&B);
     uint32_t t_i32 = ty(&B, OpTypeInt, 32, 1, 0, 2);
@@ -821,8 +854,24 @@ uint32_t *vka_memu_vs(const vka_memu_layout *L, size_t *out_nw, char *err, size_
     INS(&A, OpDecorate, arena, DecDescriptorSet, 0); INS(&A, OpDecorate, arena, DecBinding, VKA_MEMU_ARENA_BINDING);
     uint32_t vid = gvar(&B, ptr(&B, SCInput, t_i32), SCInput); INS(&A, OpDecorate, vid, DecBuiltIn, BIVertexIndex);
     uint32_t p_out_v4 = ptr(&B, SCOutput, B.t_v4f), p_out_f = ptr(&B, SCOutput, B.t_f32);
-    uint32_t pos = gvar(&B, p_out_v4, SCOutput); INS(&A, OpDecorate, pos, DecBuiltIn, BIPosition); INS(&A, OpDecorate, pos, DecInvariant);
-    uint32_t psz = 0; if (L->points) { psz = gvar(&B, p_out_f, SCOutput); INS(&A, OpDecorate, psz, DecBuiltIn, BIPointSize); }
+    uint32_t pos = 0, psz = 0, per_vertex = 0, clip_member = L->points ? 2 : 1;
+    if (L->clip_count) {
+        // Match a GLSL gl_PerVertex output block. Keep all built-ins together,
+        // with no buffer offsets or strides on this shader interface.
+        uint32_t arr = ty(&B, OpTypeArray, B.t_f32, cu(&B, L->clip_count), 0, 2);
+        uint32_t st = B.next++;
+        if (L->points) INS(&B.T, OpTypeStruct, st, B.t_v4f, B.t_f32, arr);
+        else INS(&B.T, OpTypeStruct, st, B.t_v4f, arr);
+        INS(&A, OpDecorate, st, DecBlock);
+        INS(&A, OpMemberDecorate, st, 0, DecBuiltIn, BIPosition);
+        INS(&A, OpMemberDecorate, st, 0, DecInvariant);
+        if (L->points) INS(&A, OpMemberDecorate, st, 1, DecBuiltIn, BIPointSize);
+        INS(&A, OpMemberDecorate, st, clip_member, DecBuiltIn, BIClipDistance);
+        per_vertex = gvar(&B, ptr(&B, SCOutput, st), SCOutput);
+    } else {
+        pos = gvar(&B, p_out_v4, SCOutput); INS(&A, OpDecorate, pos, DecBuiltIn, BIPosition); INS(&A, OpDecorate, pos, DecInvariant);
+        if (L->points) { psz = gvar(&B, p_out_f, SCOutput); INS(&A, OpDecorate, psz, DecBuiltIn, BIPointSize); }
+    }
     uint32_t vo[32], po[32];
     for (int k = 0; k < L->nvloc; k++) { vo[k] = gvar(&B, p_out_v4, SCOutput); INS(&A, OpDecorate, vo[k], DecLocation, L->vloc[k]); }
     for (int k = 0; k < L->nploc; k++) { po[k] = gvar(&B, p_out_v4, SCOutput); INS(&A, OpDecorate, po[k], DecLocation, L->ploc[k]); }
@@ -860,8 +909,18 @@ uint32_t *vka_memu_vs(const vka_memu_layout *L, size_t *out_nw, char *err, size_
         pc_[0] = sel(&f, B.t_f32, culled, f2, pc_[0]); pc_[1] = sel(&f, B.t_f32, culled, f2, pc_[1]);
         pc_[2] = sel(&f, B.t_f32, culled, fh, pc_[2]); pc_[3] = sel(&f, B.t_f32, culled, f1, pc_[3]);
     }
+    if (per_vertex) {
+        pos = chain1(&f, p_out_v4, per_vertex, c0);
+        if (L->points) psz = chain1(&f, p_out_f, per_vertex, cu(&B, 1));
+    }
     { uint32_t v = B.next++; INS(&F, OpCompositeConstruct, B.t_v4f, v, pc_[0], pc_[1], pc_[2], pc_[3]); INS(&F, OpStore, pos, v); }
     if (psz) INS(&F, OpStore, psz, L->point_size ? FWORD(op2(&f, OpIAdd, B.t_u32, vb, cu(&B, 4))) : f1);
+    for (uint32_t i = 0; i < L->clip_count; i++) {
+        uint32_t address = op2(&f, OpIAdd, B.t_u32, vb, cu(&B, L->vw - L->clip_count + i));
+        uint32_t distance = FWORD(address);
+        uint32_t dest = chain2(&f, p_out_f, per_vertex, cu(&B, clip_member), cu(&B, i));
+        INS(&F, OpStore, dest, distance);
+    }
     for (int k = 0; k < L->nvloc + L->nploc; k++) {
         int prim = k >= L->nvloc; uint32_t base = prim ? pb : vb, o = prim ? (L->points ? 1u : 3u) + (uint32_t)L->cull + 4u * (uint32_t)(k - L->nvloc) : 4u + (uint32_t)L->point_size + 4u * (uint32_t)k;
         uint32_t c4[4]; for (uint32_t c = 0; c < 4; c++) c4[c] = FWORD(op2(&f, OpIAdd, B.t_u32, base, cu(&B, o + c)));
@@ -873,8 +932,11 @@ uint32_t *vka_memu_vs(const vka_memu_layout *L, size_t *out_nw, char *err, size_
     // The module: SPIR-V 1.3 (the interface lists the inputs and outputs only)
     uint32_t hdr[5] = {0x07230203, 0x00010300, 0, 0, 0}; sb_raw(&O, hdr, 5);
     INS(&O, OpCapability, CapShader);
+    if (per_vertex) INS(&O, OpCapability, CapClipDistance);
     INS(&O, OpMemoryModel, 0, 1);
-    { uint32_t ifc[72]; uint32_t ni = 0; ifc[ni++] = vid; ifc[ni++] = pos; if (psz) ifc[ni++] = psz;
+    { uint32_t ifc[72]; uint32_t ni = 0; ifc[ni++] = vid;
+      if (per_vertex) ifc[ni++] = per_vertex;
+      else { ifc[ni++] = pos; if (psz) ifc[ni++] = psz; }
       for (int k = 0; k < L->nvloc; k++) ifc[ni++] = vo[k]; for (int k = 0; k < L->nploc; k++) ifc[ni++] = po[k];
       uint32_t pre[2] = {EMVertex, main_}; sb_str_ins(&O, OpEntryPoint, pre, 2, "main", ifc, ni); }
     sb_raw(&O, A.w, A.n); sb_raw(&O, B.T.w, B.T.n); sb_raw(&O, F.w, F.n);

@@ -41,7 +41,7 @@ CAP_SIZE(p_render_cond, 16); CAP_OFF(p_render_cond, mode, 0); CAP_OFF(p_render_c
 CAP_SIZE(p_multi_draw, 48); CAP_OFF(p_multi_draw, ind, 0); CAP_OFF(p_multi_draw, cnt, 8); CAP_OFF(p_multi_draw, ibuf, 16);
 CAP_OFF(p_multi_draw, stride, 24); CAP_OFF(p_multi_draw, max, 32); CAP_OFF(p_multi_draw, prim, 36); CAP_OFF(p_multi_draw, itype, 40);
 _Static_assert(OP_MULTI_DRAW == 55, "keep existing capture op numbers stable");
-_Static_assert(OP_COUNT_ == 61, "nvn_capture.c: a record op was added or removed: give it a case in cap_rec_fields");
+_Static_assert(OP_COUNT_ == 66, "nvn_capture.c: a record op was added or removed: give it a case in cap_rec_fields");
 CAP_SIZE(p_viewports, 392); CAP_OFF(p_viewports, v, 8); CAP_OFF(p_viewports, origin, 24);
 // p_viewports.origin: a capture from before it has 0 there (its payloads are the same), read as the device origin at replay: such a layout still matches (cap_layout_matches)
 #define VIEWPORT_ORIGIN_LAYOUT "p_viewports 392 v 8 stride 24 origin 24 bias 1\n"
@@ -113,6 +113,8 @@ int cap_tex_fields(tex_t *t, const cap_ops *ops, void *ctx) {
 int cap_rec_fields(uint32_t op, uint8_t *payload, uint32_t size, const cap_ops *ops, void *ctx) {
     uint64_t plen = size >= 8 ? size - 8 : 0; int ok = 1;
     switch (op) {
+        case OP_AS_BUILD: return 0;   // rec_linear must have expanded its CPU pointers before capture
+        case OP_AS_EXEC: case OP_AS_COPY: case OP_BIND_AS: case OP_RT_DISPATCH: return 0; // RT relocation is not part of this capture format
         case OP_END: case OP_BEGIN: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_VIEWPORTS: case OP_SCISSOR: case OP_DEPTH_RANGE: case OP_BIND_STATE: case OP_BIND_VATTR:
         case OP_BIND_VSTREAM: case OP_BIND_TEX1: case OP_STENCIL: case OP_POLY_OFFSET: case OP_BARRIER: case OP_COPY_STRIDE: case OP_BLEND_COLOR: case OP_RESET_COUNTER:
         case OP_DEPTH_CLAMP: case OP_DEPTH_BOUNDS: case OP_DISCARD: case OP_RAST_DISCARD: case OP_VP_SWIZZLE: case OP_PRIM_RESTART: case OP_ALPHA_REF: case OP_PUSH_CONST: case OP_DRAW_TEX: case OP_PATCH_SIZE:   // OP_DRAW_TEX: a texture handle, read through the pools at replay

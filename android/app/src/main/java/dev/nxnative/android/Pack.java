@@ -7,9 +7,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /** A pack folder made by scripts/pack_android.py (its pack.tsv) and what it says about a game folder. */
 final class Pack {
@@ -32,6 +34,7 @@ final class Pack {
     final int program;
     final String application;
     final Map<Integer, String> romfsProgram = new LinkedHashMap<>();
+    private final Set<Integer> programPacks = new LinkedHashSet<>();   // child indices published by this pack
 
     private Pack(File dir, Map<String, List<String>> rows) throws IOException {
         this.dir = dir;
@@ -70,6 +73,19 @@ final class Pack {
             String[] c = v.split("\t", 2);
             if (c.length == 2) romfsProgram.put(Integer.parseInt(c[0]), c[1]);
         }
+        for (String v : rows.getOrDefault("program_pack", List.of())) {
+            String[] c = v.split("\t", 2);
+            if (c.length != 2 || !c[0].matches("[1-9][0-9]{0,2}")) continue;
+            int index = Integer.parseInt(c[0]);
+            if (index <= 255 && c[1].equals("p" + index)) programPacks.add(index);
+        }
+    }
+
+    Set<Integer> siblingPrograms(int active) {
+        Set<Integer> siblings = new LinkedHashSet<>(programPacks);
+        siblings.remove(active);
+        if (active > 0) siblings.add(0);
+        return siblings;
     }
 
     /** The pack's UI overlay folder for this start (its ui_shape row), when the env passes a picture shape other than 16:9 (DM_VK_PICTURE_ASPECT) and the folder is there; else null */
@@ -88,34 +104,64 @@ final class Pack {
     /** A program pack's code: "program/&lt;n&gt;" (BuildCheck.module reads it from DumpLayout.programDir), null for the game's own (program 0) */
     String programSelector() { return program > 0 ? "program/" + program : null; }
 
-    /**
-     * A program pack's DM_ROMFS_PROGRAM_&lt;i&gt; values for a dump folder: each romfs_program row's folder (relative to the dump, as pack_android.py writes it) when
-     * it is there; empty for another pack or a .nup (which holds program 0 only)
-     */
-    Map<Integer, String> romfsProgramPaths(File game) {
+    /** Resolve explicit indexed mounts and recognize older packs of the combined Xenoblade X RomFS. */
+    Map<Integer, String> romfsProgramPaths(File game) throws IOException {
         Map<Integer, String> out = new LinkedHashMap<>();
-        if (program == 0) return out;
-        if (Nx.isNx(game.getName())) {   // an .nx: each row's package and path (game.nx:update/<v>/romfs) on the game's own file or the one beside it that holds it, when it is there
-            for (Map.Entry<Integer, String> e : romfsProgram.entrySet()) {
-                String s = nxRomfs(game, e.getValue());
-                if (s != null) out.put(e.getKey(), s);
-            }
-            return out;
-        }
-        if (Nup.isNup(game)) return out;
+        boolean archive = Nup.isNup(game);
         for (Map.Entry<Integer, String> e : romfsProgram.entrySet()) {
-            File d = new File(game, e.getValue());
-            if (d.isDirectory()) out.put(e.getKey(), d.getPath());
+            String row = e.getValue();
+            String path;
+            if (row.equals(romfsRel)) path = romfsPath(game);   // a shared RomFS follows the main row if the pack is used with another version or format
+            else if (archive) {
+                // A pack made from a folder can be reused with the same build in
+                // an archive. Preserve each sibling's own program and version.
+                String spec = archiveRow(game, e.getKey(), row);
+                path = archiveRomfs(game, spec);
+            }
+            else {
+                File d = new File(game, row);
+                path = d.isDirectory() ? d.getPath() : null;
+            }
+            if (path != null) out.put(e.getKey(), path);
+        }
+        if (program == 0 && titleId.equals("0400453019AA8001") && !romfsProgram.containsKey(0)) {
+            String path = romfsPath(game);
+            // Legacy root packs describe both programs' archives with a single main RomFS row.
+            if (path != null && hasCombinedXenobladeRomfs(path, archive)) out.put(0, path);
         }
         return out;
     }
 
+    boolean matchesEdition(String baseId, String program1) {
+        return program == 1 && application.equals(baseId) && titleId.equals(program1);
+    }
+
+    static String archiveRow(File game, int index, String row) {
+        String suffix = "/program/" + index + "/romfs";
+        if (!row.endsWith(suffix)) return row;
+        String version = row.substring(0, row.length() - suffix.length());
+        String selector;
+        if (version.equals("base")) selector = "base";
+        else if (version.matches("updates/[0-9]+")) selector = "update/" + version.substring(8);
+        else return row;
+        if (index != 0) selector = "program" + index + "/" + selector;
+        return Nup.spec(game, selector, "romfs");
+    }
+
+    private static boolean hasCombinedXenobladeRomfs(String path, boolean archive) throws IOException {
+        for (String file : List.of("sts.arh", "sts.ard", "stso.arh", "stso.ard")) {
+            if (archive) {
+                Nup.At entry = Nup.at(path + "/" + file);
+                if (entry == null || entry.node == null || entry.node.dir) return false;
+            } else if (!new File(path, file).isFile()) return false;
+        }
+        return true;
+    }
+
     /**
-     * A pack.tsv RomFS row of an .nx (&lt;name&gt;.nx:&lt;selector&gt;[/&lt;path&gt;], the selector with or without program&lt;n&gt;/) applied to this game: the
-     * same package and path on the game's own .nx, or on the file beside it that holds that package (Nup.holder); its file name is not used (a renamed .nx still
-     * plays). null when it is no such row or that RomFS folder is not there
+     * An archive RomFS row applied to the game's file or its companion, using the row's package selector and path.
      */
-    static String nxRomfs(File game, String row) {
+    private static String archiveRomfs(File game, String row) {
         Nup.Ref r;
         try { r = Nup.parse(row); } catch (IllegalArgumentException e) { return null; }
         if (r == null || r.selector == null) return null;
@@ -159,22 +205,15 @@ final class Pack {
         return ShaderLibs.playable(dir, titleId, BuildConfig.NX_DMSH_VK_CHAIN, BuildConfig.NX_DMSH_VK_ABI, BuildConfig.NX_DMSH_VK_ABI_COMPAT);
     }
 
-    /**
-     * An optional shader update: this APK's shader library is missing, an older one plays (ShaderLibs.playable) and no small delta update starts by itself
-     * ({@link #deltaAutomatic}: no manifest row for it, or one that translates more than a quarter of the set), so the card says an update is available and the game's page
-     * offers it. The game plays as before until the player asks
-     */
+    /** The game page offers a shader update whenever an older version still plays. */
     static boolean shaderUpdateAvailable(File dir, String titleId) {
-        return libraryProblem(dir, titleId) != null && playableLibrary(dir, titleId) != null && !deltaAutomatic(dir, titleId);
+        return !ShaderLibs.noShaderStep(titleId) && libraryProblem(dir, titleId) != null && playableLibrary(dir, titleId) != null && !deltaAutomatic(dir, titleId);
     }
 
-    /**
-     * Whether the delta update of this pack starts by itself (ShaderLibs.autoDelta): the profile's manifest knows its older library, and either nothing plays meanwhile or the
-     * update is small. Otherwise the game's page offers it (shaderUpdateAvailable) and nothing starts
-     */
+    /** Only required updates with a known delta can start automatically. */
     static boolean deltaAutomatic(File dir, String titleId) {
         Profile p = Profile.of(titleId);
-        return p != null && ShaderLibs.autoDelta(deltaShaders(dir, titleId), p.shaderTotal, playableLibrary(dir, titleId) != null || legacyLibrary(dir, titleId) != null);
+        return p != null && !p.noShaderStep && ShaderLibs.autoDelta(deltaShaders(dir, titleId), playableLibrary(dir, titleId) != null || legacyLibrary(dir, titleId) != null);
     }
 
     /**
@@ -276,8 +315,8 @@ final class Pack {
         }
         List<String> have = libraryVersions(dir);
         String need = BuildConfig.NX_DMSH_VK_CHAIN;
-        if (have.isEmpty()) return "The pack folder " + dir + " has no shader library: this app needs shaders/v-" + need + "/dmsh_vk.lib in it.";
-        return "The pack folder " + dir + " has the shader library version " + String.join(", ", have) + ", but this app needs version " + need + " (shaders/v-" + need + "/dmsh_vk.lib).";
+        if (have.isEmpty()) return "The game setup in " + dir + " has no shader library: this app needs shaders/v-" + need + "/dmsh_vk.lib in it.";
+        return "The game setup in " + dir + " has the shader library version " + String.join(", ", have) + ", but this app needs version " + need + " (shaders/v-" + need + "/dmsh_vk.lib).";
     }
 
     private static String one(Map<String, List<String>> rows, String key) throws IOException {
@@ -432,7 +471,7 @@ final class Pack {
             return f == null ? null : f.getPath();
         }
         if (program > 0 && Nx.isNx(game.getName())) {   // a program pack of an .nx (a Switch 2 Edition's program 1): its row's RomFS, else program n's own (DumpLayout.programSpec), as a folder's
-            String s = nxRomfs(game, romfsRel);
+            String s = archiveRomfs(game, romfsRel);
             if (s != null) return s;
             String ps = DumpLayout.programSpec(game, program);
             Nup.At a = ps == null ? null : Nup.at(ps + "/romfs");

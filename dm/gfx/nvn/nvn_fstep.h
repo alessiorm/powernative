@@ -295,3 +295,45 @@ static inline int nvn_fstep_gpu_slowed(nvn_fgpu *g, double gpu, const nvn_fstep 
     }
     return nvn_fgpu_slow(g);
 }
+
+#define FSTEP_RATIO_OFF 0x300     // u64: low word is elapsed seconds × 30 as f32, high word is elapsed whole vsyncs
+#define FSTEP_PHASE_OFF 0x308     // guest-owned accounting for its latched step
+#define FSTEP_LATCHED_OFF 0x30c   // guest copies the ratio once per simulation update for its other clocks
+#define FSTEP_VARIABLE_SIZE 0x33c // includes seven guest-owned phase words at +0x320 for independently updated ramps
+// A present and a simulation update can run on different threads. One aligned store/load
+// keeps the floating-point time and its integer consumers on the same frame.
+static inline void nvn_fstep_publish(uint8_t *page, float ratio, uint32_t vsyncs) {
+    uint32_t bits;
+    memcpy(&bits, &ratio, sizeof bits);
+    __atomic_store_n((uint64_t *)(page + FSTEP_RATIO_OFF), ((uint64_t)vsyncs << 32) | bits, __ATOMIC_RELEASE);
+}
+// The simulation consumes a real frame interval. A new clock epoch starts with one nominal
+// frame. Limit a single physics update to the same largest interval as the integer stubs.
+static inline float nvn_fstep_elapsed(uint64_t elapsed_ns, int reset, double *remainder, int *step) {
+    if (reset || !elapsed_ns || elapsed_ns >= 250000000ull) {
+        *step = 1; *remainder = 0;
+        return 0.5f;
+    }
+    double ticks = fmin(elapsed_ns * 6.0e-8, FSTEP_MAX);
+    // Integer-only consumers receive the nearest cumulative number of vsyncs.
+    // Rounding each frame independently loses one tick every five frames at 50 fps.
+    double due = ticks + *remainder;
+    int whole = (int)floor(due + 0.5);
+    *step = whole < 1 ? 1 : whole > FSTEP_MAX ? FSTEP_MAX : whole;
+    *remainder = fmax(-1, due - *step);
+    return (float)(ticks * 0.5);
+}
+
+typedef struct { double remainder; int active; } nvn_fstep_clock;
+
+static inline int nvn_fstep_clock_update(nvn_fstep_clock *clock, int enabled, uint64_t elapsed_ns, int settle, uint8_t *page, int *steps) {
+    if (!enabled) {
+        if (clock->active) nvn_fstep_publish(page, 0, 0);
+        *clock = (nvn_fstep_clock){0};
+        return 0;
+    }
+    float ratio = nvn_fstep_elapsed(elapsed_ns, settle || !clock->active, &clock->remainder, steps);
+    clock->active = 1;
+    nvn_fstep_publish(page, ratio, (uint32_t)*steps);
+    return 1;
+}

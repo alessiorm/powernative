@@ -45,17 +45,25 @@
 // Qualcomm's configuration: OperationMode 1 (RGBA: green leads the edge test), UseEdgeDirection on (the edge-direction weights, as in the high-quality and VR targets of
 // Qualcomm's Unreal plugin), EdgeThreshold 8/255 (Qualcomm's value for mobile), EdgeSharpness 2.0 (its default). Changes from the fragment shader: the texture
 // coordinate is the output pixel's centre; ViewportInfo comes in push constants; no highp on the constructors (desktop GLSL); the result is clamped below at 0 but not above at 1 (the input is a float colour
-// or its square root and may exceed 1: Qualcomm's clamp suits a UNORM target and would clip highlights at edges only)
-// The filter itself is in sgsr1.h (configuration, helpers) and sgsr1_body.h (main's body, included as text so this pass's SPIR-V stays as it was), shared with the
-// present's fragment pass (present_sgsr.frag)
+// or its square root and may exceed 1: Qualcomm's clamp suits a UNORM target and would clip highlights at edges only). The pass covers the network's output rectangle (size, at
+// off in the output) from its input rectangle (inrect: origin and size in input pixels), so a texture larger than the rectangles (a window texture, a dynamic resolution) maps right;
+// its taps stay inside the input rectangle (SGSR_SAMPLE, SGSR_GATHER: ndsr_crop.h).
+// The filter itself is in sgsr1.h (configuration, helpers) and sgsr1_body.h (main's body, included as text), shared with the present's fragment pass (present_sgsr.frag)
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(push_constant) uniform P { vec4 ViewportInfo; uvec2 size; } pc;   // ViewportInfo: 1 / input width, 1 / input height, input width, input height
+layout(push_constant) uniform P { vec4 ViewportInfo; uvec2 size; uvec2 off; vec4 inrect; } pc;   // ViewportInfo: 1 / input width, 1 / input height, input width, input height
+#define NDSR_ALPHA_SPEC   // (the RGBA8 store's alpha: specialization constant 2)
 #include "../fsr/ndsr_out.h"
 
 precision mediump float;
 precision highp int;
 
 layout(set = 0, binding = 0) uniform mediump sampler2D ps0;
+// Every tap inside the network's input rectangle (ndsr_crop.h): the centre sample's coordinate held between its outer texel centres, the gathers clamped where they cross it
+#define NDSR_CROP_TEX ps0
+#define NDSR_CROP_RECT pc.inrect
+#include "../fsr/ndsr_crop.h"
+#define SGSR_SAMPLE(uv) textureLod(ps0, ndsr_crop_uv(uv), 0.0)
+#define SGSR_GATHER(p, c) NDSR_GATHER(p, c)
 
 #include "sgsr1.h"
 
@@ -64,9 +72,9 @@ void main()
 	uvec2 p = gl_GlobalInvocationID.xy;
 	if (any(greaterThanEqual(p, pc.size))) return;
 	highp vec4 ViewportInfo[1]; ViewportInfo[0] = pc.ViewportInfo;
-	highp vec2 in_TEXCOORD0 = (vec2(p) + 0.5) / vec2(pc.size);
+	highp vec2 in_TEXCOORD0 = ((vec2(p) + 0.5) / vec2(pc.size) * pc.inrect.zw + pc.inrect.xy) * pc.ViewportInfo.xy;
 
 #include "sgsr1_body.h"
 
-	ndsr_store(ivec2(p), color.xyz);
+	ndsr_store(ivec2(p + pc.off), color.xyz);
 }

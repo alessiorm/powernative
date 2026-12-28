@@ -21,6 +21,16 @@ def titles(src):
 
 
 class GameSettingsPage(unittest.TestCase):
+    def test_gpu_report(self):
+        prefs = (SRC / 'Prefs.java').read_text()
+        self.assertIn('"gpu_report"', prefs.split('GAME_SETTINGS')[1].split(';')[0])
+        self.assertIn('getBoolean(gameKey("gpu_report", id), false)', prefs)
+        self.assertIn('Prefs.gpuReport(a, id, on)', self.gs)
+        activity = (SRC / 'GameActivity.java').read_text()
+        block = activity.split('if (Prefs.gpuReport(this, id)) {')[1].split('}')[0]
+        for setting in ('QS_TRACE=2048', 'GPUPROF=300', 'MEMLOG=128', 'TEX_PEEK=all', 'TEX_PEEK_LINES=128'):
+            self.assertIn('DM_VK_' + setting, block)
+
     def setUp(self):
         self.gs = (SRC / 'GameSettings.java').read_text(encoding='utf-8')
 
@@ -30,8 +40,9 @@ class GameSettingsPage(unittest.TestCase):
                      'driver(a, g, again)', 'gpuTiming(a, g, again)', 'language(a, g, again)', 'xbox(a, g, again)', 'PadMapUi.forGame(a, g, again)', 'env(a, g, again)',
                      'Prefs.resetGame(a, id)', 'Prefs.backToRecommended(a, id)'):
             self.assertIn(call, self.gs, f'{call}: its row is gone')
-        for setter in ('fullVegetation', 'skipLayers', 'hold60', 'decouple', 'instancedDraws', 'classicPasses', 'keepGpuUp', 'psoAsync', 'ramSaver', 'pinThreads'):
+        for setter in ('fullVegetation', 'skipLayers', 'hold60', 'decouple', 'instancedDraws', 'classicPasses', 'keepGpuUp', 'psoAsync', 'pinThreads'):
             self.assertIn(f'Prefs.{setter}(a, id, on)', self.gs, f'{setter}: its switch is gone')
+        self.assertIn('Prefs.ramSaverLevel(a, id, w)', self.gs, 'RAM saver: one row, Off / On / Strong')
         self.assertIn('Prefs.rumbleOwn(a, id, ', self.gs)
         self.assertIn('Prefs.pauseOnReturnOwn(a, id, ', self.gs)   # Settings' default first, then the game's own
         self.assertIn('Prefs.gameOption(a, id, opt.env, checked)', self.gs, "the profile's options")
@@ -43,7 +54,7 @@ class GameSettingsPage(unittest.TestCase):
         act = (SRC / 'GameActivity.java').read_text(encoding='utf-8')
         self.assertIn('if (Prefs.keepGpuUp(this, id)) env.add("DM_VK_ADPF_SPAN_ANY=1");', act, 'only the switch on passes the env line')
         self.assertNotIn('DM_VK_ADPF_SPAN=', act, 'the launcher never sets the share itself')
-        self.assertRegex(self.gs, r'speed\.add\(track\(recRows, Recommend\.KEEP_GPU, new Ui\.Setting\(a, "[^"]+", "Keep GPU clock up", null\)\.toggle\(a, Prefs\.keepGpuUp\(a, id\)', 'a Speed row on the Performance tab, with its Recommended tag')
+        self.assertRegex(self.gs, r'advanced\.add\(own\.add\(track\(recRows, Recommend\.KEEP_GPU, new Ui\.Setting\(a, "[^"]+", "Keep GPU clock up", null\)\.toggle\(a, Prefs\.keepGpuUp\(a, id\)', 'a row under Advanced on the Speed tab, with its Recommended tag')
         self.assertIn('the phone runs warmer', self.gs, 'the row says the cost')
 
     def test_short_titles(self):
@@ -58,7 +69,7 @@ class GameSettingsPage(unittest.TestCase):
             self.assertIn(f'"{key}", ', self.gs); self.assertIn(f'"{label}")', self.gs)
         self.assertIn('new Ui.Segmented(a, new String[] {"Recommended", "Custom"}', self.gs)
         self.assertIn('screenWidthDp >= 600', self.gs, 'a wide window gets the left column')
-        self.assertIn('Ui.navItem(a, e, labels[k]', self.gs, 'the left column lists the tabs'); self.assertIn('column(a, content, all, reset)', self.gs)
+        self.assertIn('Ui.navItem(a, e, labels[k]', self.gs, 'the left column lists the tabs'); self.assertIn('column(a, content, all, reset[0])', self.gs)
         self.assertNotIn('Ui.sheet(a, "Game settings', self.gs, 'a page, not a dialog')
 
     def test_ui_helpers(self):
@@ -67,11 +78,12 @@ class GameSettingsPage(unittest.TestCase):
                   'Setting badge(CharSequence s)', 'Setting sub()'):
             self.assertIn(h, ui)
 
-    def test_one_page(self):   # ⋯ opens the game's page: Performance (the settings), Saves, Storage under tabs, Play in its header
+    def test_one_page(self):   # Options opens the game's page: the settings, Saves, Files and setup under tabs, Play in its header
         ma = (SRC / 'MainActivity.java').read_text(encoding='utf-8')
         self.assertIn('private void manage(Game g) { GameSettings.open(this, g); }', ma, 'no floating menu')
         self.assertNotIn('Ui.sheet(this, null, box)', ma)
-        self.assertIn('{"Performance", "Game", "Saves", "Storage"}', self.gs)
+        self.assertIn('new String[] {PICTURE, SPEED, CONTROLS, GAME, SAVES, STORAGE}', self.gs)
+        for label in ('game_picture', 'game_speed', 'common_controls', 'game_game', 'game_saves', 'game_storage'): self.assertIn(label, self.gs.split('private static String tabLabel(')[1].split('}')[0])
         self.assertIn('Ui.tabs(a, labels, t, ', self.gs)
         bar = self.gs.split('private static void topBar(')[1].split('\n    }\n')[0]
         self.assertIn('v -> a.launch(g)', bar, 'Play in the top bar (a round button on a narrow window, the left column has it on a wide one)')
@@ -98,8 +110,7 @@ class GameSettingsPage(unittest.TestCase):
         self.assertLess(row.index('col.addView(value'), row.index('col.addView(tags'), 'the tags on their own line, under the text')
         self.assertIn('Setting status(CharSequence s)', ui)
         self.assertIn('s.value(opt.description);', self.gs, "an option's row always says what it does")
-        self.assertIn("Needs Prepare again: patches the game's code", self.gs, 'and why it needs Prepare again: code, not shaders')
-        self.assertNotIn('Needs Prepare again (Storage', self.gs)
+        self.assertIn('Needs an update of the game (Files and setup › Update)', self.gs, 'and what to do for it')
         self.assertIn('optionIcon(opt.env)', self.gs)
         for env, icon in (('DM_OOT_MAX_RESOLUTION', '🔭'), ('DM_OOT_TEXTURE_POOL_X2', '🧠'), ('DM_OOT_FPS_UNLOCK', '⏩')): self.assertIn(icon, self.gs, env)
         self.assertNotIn('"Default · "', (SRC / 'PadMapUi.java').read_text(encoding='utf-8'), 'Button mapping never reads Default · Default')

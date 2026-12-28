@@ -109,8 +109,17 @@ public final class FrontendLaunch extends Activity {
         List<Game> list = Game.load(this);
         List<Integer> same = GameList.matches(list, id, game.getPath(), Game.key(game.getPath(), id), Game::key);   // its card: the same file (any spelling), or the same title and build
         Game card = same.isEmpty() ? null : list.get(same.get(0));
+        // A shortcut names the application card. Validate and warn for the edition Home would start.
+        // If that edition needs a pack, let Home explain instead of silently playing the base game.
+        if (SaveUi.busy(id)) return null;
+        if (card != null) {
+            card = Edition.forPlay(this, card);
+            if (card == null || Folders.goneSave(this, card) != null) return null;
+            id = card.titleId;
+            game = new File(card.gameDir);
+        }
         File packDir = card != null ? new File(card.packDir) : Folders.packFor(this, game, id);
-        if (packDir == null || SaveUi.busy(id)) return null;
+        if (packDir == null || SaveUi.busy(id) || PackUi.busy(id)) return null;
         Pack p;
         try {
             p = Pack.read(packDir);
@@ -144,6 +153,10 @@ public final class FrontendLaunch extends Activity {
     }
 
     private void play(Game g) {
+        ExperimentalGames.confirm(this, g, () -> playConfirmed(g), this::finish);
+    }
+
+    private void playConfirmed(Game g) {
         startActivity(new Intent(this, GameActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra("title_id", g.titleId).putExtra("name", g.name).putExtra("game", g.gameDir).putExtra("pack", g.packDir).putExtra("frontend", true));
         GameReturn.remember(this, g.titleId, g.name, g.gameDir, g.packDir);   // the app's icon goes back to this game while it runs

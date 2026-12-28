@@ -77,7 +77,8 @@ final class Nup {
     /** One package record */
     static final class Pkg {
         final int index, kind, flags;
-        final long titleId, version, rootDir, exefsDir, romfsDir;
+        final long titleId, version, rootDir, exefsDir;
+        long romfsDir;
         long metaOffset, metaSize;   // where its meta block is (icon, name, version...), 0 if it has none
         int program;   // an .nx's program index (NX.md "Programs": program_id & 0xf), 0 for the game's own program and for every .nup / NSP package and add-on
 
@@ -452,8 +453,47 @@ final class Nup {
                 pk.add(p);
             }
             if (bases > 1) throw new IOException(f.getName() + " has " + bases + " base packages");
-            return new Nup(f, r.key, len, tocOff, tocSize, blob, dirs, files, poolOff, poolSize, pk);
+            Nup nup = new Nup(f, r.key, len, tocOff, tocSize, blob, dirs, files, poolOff, poolSize, pk);
+            for (Pkg p : pk) {
+                if ((p.kind == BASE || p.kind == UPDATE) && p.romfsDir == NONE && p.exefsDir != NONE)
+                    p.romfsDir = nup.programRomfs(r, p);
+            }
+            return nup;
         }
+    }
+
+    /** Some packers omit romfs_dir for program/<index>/romfs. Match the directory by its indexed ExeFS. */
+    private long programRomfs(Source r, Pkg p) throws IOException {
+        long programs = childDir(r, p.rootDir, "program");
+        if (programs == NONE) return NONE;
+        Node dir = node(r, programs);
+        long match = NONE;
+        for (long i = 0; i < dir.childCount; i++) {
+            long id = dirChildId(r, dir, i);
+            if (id >= dirCount || childDir(r, id, "exefs") != p.exefsDir) continue;
+            if (match != NONE) return NONE;
+            match = id;
+        }
+        return match == NONE ? NONE : childDir(r, match, "romfs");
+    }
+
+    private long dirChildId(Source r, Node dir, long i) throws IOException {
+        long offset = offKids + 4 * (dir.firstChild + i);
+        if (offset + 4 > poolOff) throw new IOException(file.getName() + ": a directory's children past the table");
+        return u32(toc(r, offset, 4), 0);
+    }
+
+    private long childDir(Source r, long parent, String name) throws IOException {
+        Node dir = node(r, parent);
+        long match = NONE;
+        for (long i = 0; i < dir.childCount; i++) {
+            long id = dirChildId(r, dir, i);
+            if (id < dirCount && node(r, id).name.equals(name)) {
+                if (match != NONE) return NONE;
+                match = id;
+            }
+        }
+        return match;
     }
 
     // ---- NSPs beside an NSP ----
@@ -588,7 +628,7 @@ final class Nup {
         byte[] b = toc(r, offFile + 0x50 * fi, 0x50);
         long size = u64(b, 8), eo = u64(b, 0x10), es = u64(b, 0x18);
         int codec = b[0x40] & 0xff;
-        if (codec > 1) throw new IOException(file.getName() + ": a file of codec " + codec + ", which this app does not read");
+        if (codec > 2 || (codec == 2 && (size <= 0 || es <= 0 || b[0x41] != 0))) throw new IOException(file.getName() + ": a file of codec " + codec + ", which this app does not read");
         if (es > 0 && (eo < blobOffset || eo + es > fileSize || eo + es < eo)) throw new IOException(file.getName() + ": a file's extent is outside the blob region");
         return new Node(false, fi, name(r, u32(b, 0), u32(b, 4)), size, eo, es, codec, Arrays.copyOfRange(b, 0x20, 0x40), 0, 0);
     }
@@ -654,7 +694,7 @@ final class Nup {
             }
         }
         if (f.size == 0) return new byte[0];
-        if (f.extentSize > Integer.MAX_VALUE - 16 || (max < 0 && f.size > Integer.MAX_VALUE - 16)) throw new IOException(f.name + " is too large to read into memory");
+        if ((f.codec != 2 && f.extentSize > Integer.MAX_VALUE - 16) || (max < 0 && f.size > Integer.MAX_VALUE - 16)) throw new IOException(f.name + " is too large to read into memory");
         byte[] out;
         try (Source r = source(file)) {
             if (f.codec == 0) {
@@ -662,6 +702,17 @@ final class Nup {
                 int n = (int) (max < 0 ? f.size : Math.min(f.size, max));
                 out = new byte[n];
                 r.read(f.extentOffset, out, 0, n);
+                if (max >= 0) return out;
+            } else if (f.codec == 2) {
+                long n = max < 0 ? f.size : Math.min(f.size, max);
+                if (n > Integer.MAX_VALUE - 16) throw new IOException(f.name + " is too large to read into memory");
+                byte[] result = new byte[(int) n];
+                int[] pos = {0};
+                lz4bTo(r, f, n, (b, off, len) -> {
+                    System.arraycopy(b, off, result, pos[0], len);
+                    pos[0] += len;
+                });
+                out = result;
                 if (max >= 0) return out;
             } else {
                 if (max >= 0) {   // a head (an NSO's build ID, 0x60 bytes of a module of tens of MiB): only the extent's first pieces, not the whole compressed file (Forgejo #214, second path)
@@ -719,6 +770,8 @@ final class Nup {
                     r.read(f.extentOffset + at, buf, 0, k);
                     sink.accept(buf, 0, k);
                 }
+            } else if (f.codec == 2) {
+                lz4bTo(r, f, f.size, sink);
             } else {
                 if (f.extentSize > Integer.MAX_VALUE - 16) throw new IOException(f.name + " is too large to read into memory");
                 byte[] z = new byte[(int) f.extentSize];
@@ -736,6 +789,38 @@ final class Nup {
             throw new IOException(file.getName() + ": " + f.name + ": " + e.getMessage(), e);
         }
         if (synth == null && !Arrays.equals(own.digest(), f.sha256)) throw new IOException(file.getName() + ": " + f.name + " does not match its SHA-256: the file is damaged");
+    }
+
+    /** Read a prefix or stream the whole file, checking each LZ4B block's extent before reading it. */
+    private static void lz4bTo(Source r, Node f, long wanted, Zstd.Sink sink) throws IOException {
+        if (f.extentSize < 16) throw new IOException("truncated LZ4B header");
+        byte[] header = new byte[16];
+        r.read(f.extentOffset, header, 0, header.length);
+        long shift = u32(header, 4), count = u32(header, 8);
+        if (u32(header, 0) != 0x42345a4cL || shift < 12 || shift > 16 || u32(header, 12) != 0)
+            throw new IOException("invalid LZ4B header");
+        int blockSize = 1 << shift;
+        long table = 16 + 8 * (count + 1);
+        byte[] offset = new byte[8];
+        if (count != (f.size - 1) / blockSize + 1 || table > f.extentSize)
+            throw new IOException("invalid LZ4B offset table");
+        r.read(f.extentOffset + 16, offset, 0, 8);
+        long first = u64(offset, 0);
+        r.read(f.extentOffset + table - 8, offset, 0, 8);
+        if (first != table || u64(offset, 0) != f.extentSize)
+            throw new IOException("invalid LZ4B extent bounds");
+        for (long block = 0, pos = 0; pos < wanted; block++, pos += blockSize) {
+            r.read(f.extentOffset + 24 + block * 8, offset, 0, 8);
+            long end = u64(offset, 0);
+            int size = (int) Math.min(blockSize, f.size - pos);
+            if (end <= first || end > f.extentSize || end - first > size)
+                throw new IOException("invalid LZ4B block bounds at " + block);
+            byte[] data = new byte[(int) (end - first)];
+            r.read(f.extentOffset + first, data, 0, data.length);
+            if (data.length < size) data = Nx.NxNca.lz4(data, size);
+            sink.accept(data, 0, (int) Math.min(size, wanted - pos));
+            first = end;
+        }
     }
 
     // ---- Little-endian fields ----

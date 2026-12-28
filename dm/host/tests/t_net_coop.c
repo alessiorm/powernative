@@ -28,7 +28,13 @@ module_t *g_mod;
 int g_nmod;
 static uint64_t current_binding = 1;
 static int signals, checks, failures;
-int dm_control_read(off_t off, void *data, size_t size) { (void)off; (void)data; (void)size; return -1; }
+static uint64_t nacp_lcid;
+static int nacp_present;
+int dm_control_read(off_t off, void *data, size_t size) {
+    if (!nacp_present || off != 0x30b0 || size != sizeof nacp_lcid) return -1;
+    memcpy(data, &nacp_lcid, size);
+    return 0;
+}
 void *guest_sym(const char *name) { (void)name; return NULL; }
 void dm_guest_sleep_ns(int64_t ns) { struct timespec t = {ns / 1000000000, ns % 1000000000}; nanosleep(&t, NULL); }
 uint64_t hle_system_event_binding(void *g) { return g ? current_binding : 0; }
@@ -46,6 +52,25 @@ int main(int argc, char **argv) {
     memcpy(&actual, filtered, sizeof actual);
     CHECK(actual == DM_GAME_PROGRAM_ID && filtered[0x5c] == 1, "public Scan resolves AutoLocalCommunicationId and ignores BSSID");
     CHECK(original[0] == 0xff && original[0x5c] == 9, "public Scan leaves the caller's filter alone");
+    nacp_present = 1;
+    nacp_lcid = 0x123456789a;
+    ldn_public_filter(filtered, original);
+    memcpy(&actual, filtered, sizeof actual);
+    CHECK(actual == nacp_lcid, "Scan uses the NACP local communication ID");
+    actual = UINT64_MAX;
+    ldn_resolve_id(&actual);
+    CHECK(actual == nacp_lcid, "network creation uses the same automatic ID as Scan");
+    nacp_lcid = 0;
+    ldn_resolve_id(&actual);
+    CHECK(actual == 0x123456789a, "explicit IDs bypass the automatic lookup");
+    actual = UINT64_MAX;
+    ldn_resolve_id(&actual);
+    CHECK(actual == DM_GAME_PROGRAM_ID, "a zero NACP entry falls back to the program ID");
+    nacp_lcid = UINT64_MAX;
+    actual = UINT64_MAX;
+    ldn_resolve_id(&actual);
+    CHECK(actual == DM_GAME_PROGRAM_ID, "an unused NACP entry falls back to the program ID");
+
     const char *mode = argc > 1 ? argv[1] : "enabled";
     int enabled = !strcmp(mode, "enabled") || !strcmp(mode, "select-race");
     unsetenv("DM_UID"); unsetenv("DM_COOP_JOIN"); unsetenv("DM_COOP_ROOM"); unsetenv("DM_COOP_RELAY");

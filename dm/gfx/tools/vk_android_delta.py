@@ -32,7 +32,7 @@ def vk_values(path=ABI_VK):
 
 VK = vk_values()
 HEAD = struct.Struct('<II16s16s16s16sIIIIIIQQHH12s')   # dmsh_vk_header; the last 12 bytes: abi (DMSH_VK_ABI, 12 characters, no NUL; zero in a library made before it)
-ENTRY = struct.Struct('<QQBBHIIHH3HBBIIII8x')            # dmsh_vk_entry; the last 8 bytes: c1_off_hi (a position, below) and reserved
+ENTRY = struct.Struct('<QQBBHIIHH3HBBIIII8x')           # dmsh_vk_entry; the last 8 bytes: c1_off_hi (a position, below) and first_store_count
 MOD = struct.Struct('<IIIBBH')                            # dmsh_vk_module; the last field: off_hi, bits 32-47 of the offset
 POS = (20, 24, 44, 56)   # the entry's positions in its file: first module, first binding, c1 offset and its high 32 bits (zeroed in the hash and in a reused entry, set again by write_library)
 

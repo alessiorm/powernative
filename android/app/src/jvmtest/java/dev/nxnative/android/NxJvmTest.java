@@ -416,8 +416,14 @@ public final class NxJvmTest {
         check(PackFind.gamesIn(ed.getParentFile()).equals(List.of(ed)), "Add game lists the Edition");
         String rows = "title_id\t" + P1 + "\nname\tEdition\nversion\t327680\nprogram\t1\napplication\t" + APP + "\nromfs\tEdition.nx:program1/update/327680/romfs\nromfs_program\t0\tEdition.nx:update/327680/romfs\n";
         Pack pk = Pack.read(packTsv(t, "pack-ed", rows));
+        check(pk.matchesEdition(APP, P1), "explicit edition pack matches the application and program");
+        check(!pk.matchesEdition(APP, null) && !pk.matchesEdition(APP, APP) && !pk.matchesEdition(P1, P1),
+                "reject absent, wrong and unrelated edition programs");
         check((abs + ":program1/update/327680/romfs").equals(pk.romfsPath(ed)), "a program pack's DM_ROMFS: program 1's RomFS " + pk.romfsPath(ed));
         check(pk.romfsProgramPaths(ed).equals(Map.of(0, abs + ":update/327680/romfs")), "DM_ROMFS_PROGRAM_0: program 0's " + pk.romfsProgramPaths(ed));
+        Pack folder = Pack.read(packTsv(t, "folder-ed", rows.replace("Edition.nx:update/327680/romfs", "updates/327680/program/0/romfs")));
+        check(folder.romfsProgramPaths(ed).equals(pk.romfsProgramPaths(ed)), "folder pack retains program zero when moved to NX");
+        check(Pack.archiveRow(ed, 1, "base/program/0/romfs").equals("base/program/0/romfs"), "reject mismatched program suffix");
         check(pk.gameVersion(ed).equals("program/1"), "the program pack's version");
         BuildCheck.Mod mod = BuildCheck.mod(ed, "program/1", "main");
         check(mod.exists() && mod.label.equals("program1/update/327680/exefs/main") && Arrays.equals(mod.head(0x60), Arrays.copyOf(nso(62, 9000), 0x60)), "program 1's module: " + mod.label);

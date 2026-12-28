@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
-typedef struct img { int id; uint32_t smap_n; } img;   // smap_n: the image's entries (vka_smap.h)
+typedef struct img { int id; uint32_t smap_n; uint64_t serial; } img;   // smap_n: the image's entries (vka_smap.h)
 #define VKA_SMAP_IM img
 #include "../../gfx/vk_android/vka_smap.h"
 
@@ -21,7 +21,15 @@ static void check_counts(const vksm *m) {
 }
 
 int main(void) {
-    img ims[8]; for (int i = 0; i < 8; i++) ims[i] = (img){i, 0};
+    img ims[8]; for (int i = 0; i < 8; i++) ims[i] = (img){.id = i};
+    {   vksm m = {0}; img a = {.serial = 1}, b = {.serial = 2};
+        vksm_put(&m, 1, &a); vksm_put(&m, 3, &a);
+        CHECK(!vksm_single(&m, &a), "both serials must be visited");
+        vksm_put(&m, 1, &b);
+        CHECK(!vksm_single(&m, &a) && vksm_del_im(&m, &a) == 1 && !vksm_get(&m, 3), "only an alias remains");
+        vksm_put(&m, 2, &b); vksm_del(&m, 1);
+        CHECK(vksm_single(&m, &b) && vksm_del_im(&m, &b) == 1 && !m.live && !b.smap_n, "original serial alone");
+        check_counts(&m); free(m.e); }
     // 1. a chain with a tombstone before a live key: re-put must overwrite, delete must remove it for good
     {   vksm m = {0}; uint64_t k[3]; int n = 0; CHECK(vksm_put(&m, 1, &ims[0]), "put");   // (cap 1024 now)
         size_t home = vksm_hslot(1, m.cap);

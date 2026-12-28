@@ -23,6 +23,11 @@ public final class PrepareTextJvmTest {
 
     public static void main(String[] a) {
         Locale.setDefault(Locale.US);
+        String emptyReason = ": the game file is damaged: a compressed block of 40 bytes starts with 16 zero bytes";
+        check("a.utoc".equals(PrepareText.damagedContainer("/Paks/a.utoc#p1.uasset" + emptyReason)), "show the container only");
+        check("a.pak".equals(PrepareText.damagedContainer("a.pak" + emptyReason)), "a loose archive");
+        check(PrepareText.damagedContainer("/Paks/a.pak: decoder failed") == null, "other decoder failures can be retried");
+        check(PrepareText.damagedContainer(emptyReason) == null, "a reason alone has no filename");
         String log = "/storage/emulated/0/Switch2/0400A3A01EE4C000-work/ondevice/logs/shaders.log";
 
         PrepareText.Failure f = PrepareText.toolStopped("Translating shaders", 1, "[RED] 12 of 8157 shaders did not build: no library written (DMSH_VK_REQUIRE_ALL)", log);
@@ -134,7 +139,7 @@ public final class PrepareTextJvmTest {
         String old = "cannot compare the dump's shaders with the app's list: /data/user/0/dev.nxnative.android/files/pack/d8f39dfec5d562c3/repo/dm/games/0400A3A01EE4C000/shader_map.tsv";
         String text = PrepareText.failedText("Translating shaders", old, false);
         plain(text, "an older job's card");
-        check(text.equals("Preparing stopped while translating shaders. Tap Retry. Details says why."), "older job: " + text);
+        check(text.equals("Setup stopped while translating shaders. Tap Retry. Details says why."), "older job: " + text);
         check(PrepareText.failedDetail(old, "", false).equals(old), "older job: its error in Details");
         check(PrepareText.failedText("Translating shaders", "Some text.", true).equals("Some text.") && PrepareText.failedDetail("Some text.", "d", true).equals("d"), "a job of this version");
 
@@ -159,7 +164,7 @@ public final class PrepareTextJvmTest {
         check(PrepareText.needsPreparing(false, false, true).contains("Continue"), "a stopped Prepare continues");
         check(PrepareText.needsPreparing(true, true, false).contains("unfinished"), "unfinished code");
         check(PrepareText.needsPreparing(true, false, false).contains("cannot be read"), "unreadable pack");
-        check(PrepareText.needsPreparing(false, false, false).startsWith("No pack yet"), "no pack");
+        check(PrepareText.needsPreparing(false, false, false).startsWith("Not set up yet"), "no pack");
 
         // An optional shader build (ShaderState.need): recommended, with the time and the charger, and the player told the game plays now
         String rec = PrepareText.recommendText("about 9-40 minutes", true);

@@ -2,8 +2,8 @@
 // parameter-set selection, output queue and end-of-stream drain without requiring a hardware codec.
 // Include the real decoder, without registering unrelated SDK hooks in this test.
 #include "../hle.h"
-#undef HLE_FORCE
-#define HLE_FORCE(mangled, why, ret, cname, ...) static ret cname(__VA_ARGS__)
+#undef HLE_FORCE_BIG
+#define HLE_FORCE_BIG(mangled, why, ret, cname, ...) static ret cname(__VA_ARGS__)
 #include "../hle_movie.c"
 #include <VideoToolbox/VideoToolbox.h>
 static OSStatus synthetic_decode(VTDecompressionSessionRef, CMSampleBufferRef, VTDecodeFrameFlags, void *, VTDecodeInfoFlags *);
@@ -285,7 +285,53 @@ static void native_buffers(void) {
     assert(md_out_tex(&d, 0, &b) == 0x100b && native_copies == 2);
     pthread_mutex_destroy(&d.mu);
 }
+// Use nonconsecutive decoded slots so treating a public index as a slot fails.
+static void cpu_range(void *buf, int off, int size) { (void)buf; assert(!off && (!size || size == 6)); }
+static void cpu_video_port(void) {
+    static mdec_t d;
+    d.type = MD_TYPE_AVC; d.mode = MD_MODE_CPU; d.started = 1;
+    d.nout = MD_NOUT_VIDEO; d.nout_cli = MD_NOUT_VIDEO_CPU;
+    pthread_mutex_init(&d.dmu, NULL);
+    pthread_mutex_init(&d.mu, NULL);
+    void *self[2] = {NULL, &d};
+    int i, left; int64_t pts; uint32_t flags;
+    for (int j = 0; j < 3; j++) {
+        int slot = 4 + 3 * j;
+        d.outq[d.noutq++] = slot; d.out[slot].used = 1; d.out[slot].pts = 100 + j;
+    }
+    assert(!h_movie_AcqOut(self, &i, &pts, &flags, &left) && i == 0 && pts == 100 && left == 1);
+    assert(!h_movie_AcqOut(self, &i, &pts, &flags, &left) && i == 1 && pts == 101 && !left);
+    assert(h_movie_AcqOut(self, &i, &pts, &flags, &left) == MD_NO_OUTPUT && d.noutq == 1);
+    assert(h_movie_RelOut(self, 2) == 0x100b);
+    assert(!h_movie_RelOut(self, 0) && !d.out[4].used && d.out[7].used);
+    assert(!h_movie_RelOut(self, 0) && d.ncli == 1);
+    assert(!h_movie_AcqOut(self, &i, &pts, &flags, &left) && i == 0 && pts == 102 && !left);
+    assert(md_out_slot_locked(&d, i) == 10);
+    uint8_t frame[6] = {23, 24, 25, 26, 127, 128}, dst[6] = {0};
+    native_buffer buf = {dst, sizeof dst};
+    d.w = d.h = 2; d.out[10].pic = 1; d.out[10].frm = frame;
+    G.data = native_data; G.cap = native_capacity; G.set_range = cpu_range;
+    assert(!h_movie_GetOut(self, i, &buf) && !memcmp(frame, dst, sizeof dst));
+    d.has_out_pts = 1; d.last_out_pts = pts;
+    assert(md_eos_pts(&d, 0) == 102 && md_eos_pts(&d, 123) == 123);
+    // A flush returns both public indices. Keep the last picture readable until
+    // this index is rebound, even if the pump has already started a new loop.
+    assert(!h_movie_Flush(self) && !d.ncli && !d.has_out_pts);
+    assert(d.out[10].used && !d.out[10].cli);
+    memset(dst, 0, sizeof dst);
+    assert(!h_movie_GetOut(self, 0, &buf) && !memcmp(frame, dst, sizeof dst));
+    d.out[3].used = 1; d.outq[d.noutq++] = 3;
+    assert(!h_movie_AcqOut(self, &i, &pts, &flags, &left) && i == 0);
+    assert(!d.out[10].used && d.out[3].used && md_out_slot_locked(&d, i) == 3);
+    assert(!h_movie_RelOut(self, 0) && !h_movie_RelOut(self, 1) && !d.ncli);
+    assert(!d.out[3].used && !d.out[7].used);
+    pthread_mutex_destroy(&d.dmu);
+    md_defer_drop(&d);
+    pthread_mutex_destroy(&d.mu);
+}
+
 int main(void) {
+    cpu_video_port();
     loop_order(1); loop_order(0);
     puts("AVC loops: all 36 pictures ordered through packet parsing and callback refcons, with 3- and 4-byte start codes");
     annex_b_only();

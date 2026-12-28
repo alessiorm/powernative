@@ -1,5 +1,9 @@
 # Mario vs. Donkey Kong (`0100B99019412000`)
 
+**Android 1.0.0 (`v0`), provisional.** Registered the module IDs listed by [Peanuts Kits](https://github.com/davdxpx/peanuts-kits/tree/a9b148b4f6c9e7c7235c3f072ffb7730064bde23/kits/0100B99019412000). This version still needs a Banana Native phone run. Check the opening movie, level selection and the first switches on the base version.
+
+Peanuts Kits credits for the published build information and reports include Filip722, Kyss007, davdxpx. The upstream registry is GPL-3.0-only, copyright 2026 igawa6, davdxpx and contributors.
+
 Update 1.0.1 (v65536) over the cartridge base game (an .xci), SDK 15.3.0. Nintendo's sead / agl / gsys engine (`ainb` AI scripts, `bgyml` parameters) on NVN. Modules `main`, `subsdk0` (the SDK's movie library, NintendoSDK_movie 15.3.0: `movie::Extractor` and `movie::Decoder`) and `sdk`. Plays on the iPhone (IPA 1.6 GB); 60 fps.
 
 On the Mac: the opening movie with its sound, the title (Press L+R), file select, the play style choice, the first cutscene, level 1-1 (both colour switches, the spring, a time-out and its restart), the pause menu, leaving the level, level select and the save it shows in file select. 60 fps (frame interval p99 about 17 ms), sound, about 1 GB resident in the level and flat while it runs (0.95 GB of Metal allocations), CPU about 30% of a core; no red line on that route.
@@ -57,3 +61,7 @@ General host changes first needed here; each applies to every game:
 ## Open
 
 - `game.tsv`'s header says the game plays on the Mac and does not mention the iPhone, where it plays.
+
+### Targeted shader sources for v65536
+
+The [source list](shader_files.tsv) covers 646 RomFS files for v65536, including 150 paths missing from first appearances in the shader map. The paths come from the [Peanuts Native split](https://github.com/igawa6/peanuts-native/commit/8b5fece61e0fa9e080393473afb84e5c2519f066). Banana keeps its own shader tables and falls back to a full scan on a mismatch. Preparation time on a phone remains unmeasured here.

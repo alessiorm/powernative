@@ -14,6 +14,7 @@ app_category	public.app-category.sports-games
 build	v393216	1.8d.310c	main=a48c0de3bc353efa0e4d359bde05ef24	sdk=fed212d6e0963706f9f4b16ea5d65879
 build	v458752	1.8d.6523	main=570dc9f1750fa7ea9df20b95b482d039	sdk=fed212d6e0963706f9f4b16ea5d65879
 build	v524288	1.8d.f570	main=464512b32a94dd3b6517a5b5d711d0d0	sdk=fed212d6e0963706f9f4b16ea5d65879
+build	v655360	1.8f.2caf	main=731ae9feaa0c8856657f5123951cf2d2	sdk=fed212d6e0963706f9f4b16ea5d65879
 package	v393216
 shader_versions	v393216 v458752 v524288
 

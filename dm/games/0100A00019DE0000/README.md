@@ -1,5 +1,9 @@
 # Hades II (`0100A00019DE0000`)
 
+**Android 1.0.141667 (`v655360`), provisional.** Registered the module IDs listed by [Peanuts Kits](https://github.com/davdxpx/peanuts-kits/tree/a9b148b4f6c9e7c7235c3f072ffb7730064bde23/kits/0100A00019DE0000). This version still needs a Banana Native phone run. [Upstream testing](https://github.com/seedds/nxnative/blob/8cd1c1e91b4ff47f1de6fd7cc7eddbcce5234fe3/dm/games/0100A00019DE0000/README.md#versions) found the update’s 55 shader keys among the base game’s 88. Android scans the update for its 55 keys and keeps the bundled map for the base game. The render-size rule already covers this main. Verify the opening and the first room in Erebus.
+
+Peanuts Kits credits for the published build information and reports include igawa6, davdxpx. The upstream registry is GPL-3.0-only, copyright 2026 igawa6, davdxpx and contributors.
+
 Base game v0 (the NACP's display version is 0.0.126424), SDK 19.3.9. Supergiant Games' engine on **NVN**, unlike Hades ([0100535012974000](../0100535012974000/README.md)), which renders with Vulkan. The ExeFS holds only `main` and `sdk`; this `sdk` is byte-identical to FINAL FANTASY TACTICS - The Ivalice Chronicles' ([010038B015560000](../010038B015560000/README.md)). The NSP script's provisional profile booted it on the Mac with no host change: the title, a new save, the opening and Erebus at 60 fps. Plays on the iPhone.
 
 ## What it needs

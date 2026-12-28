@@ -1,0 +1,20 @@
+# RichMan 10 (Switch 1). Provisional Android profile.
+title_id	0100C1E01666E000
+program_id	0100C1E01666E000
+name	RichMan 10
+ipa	RichMan10.ipa
+app_category	public.app-category.board-games
+build	v0	1.0.0	main=288e9b087e857b45a6cd556c0dd6ba38	subsdk0=84e50460493a12f26100e5150fbff271	sdk=d9add76fc264863d85fbbd1d70076c76
+package	v0
+shader_versions	v0
+modules	main subsdk0 sdk
+romfs_marker	Data/resources.assets
+zip_store	.assets:.bytes:.dat:.mp4:.resource:.ress:.metallib
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x1000000
+shader_groups	/Data/=data
+shader_note	RichMan 10 shaders
+depth_mode	zero

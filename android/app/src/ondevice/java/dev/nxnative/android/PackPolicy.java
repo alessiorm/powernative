@@ -11,6 +11,12 @@ import java.util.Locale;
  * </ul>
  */
 final class PackPolicy {
+    // Final assembly can use another 1.5 GiB. Keep Android's low-memory reserve free.
+    // On small devices limit the target to a third of RAM so smaller packs can still run.
+    static boolean packReady(boolean low, long available, long threshold, long total) {
+        return !low && available - threshold >= Math.min(1536L << 20, total / 3);
+    }
+
     private PackPolicy() {}
 
     /** PowerManager.THERMAL_STATUS_* (API 29) */

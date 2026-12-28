@@ -1,0 +1,20 @@
+# Assassin's Creed Shadows (Switch 2). Provisional Android profile.
+title_id	04008150213A2000
+program_id	04008150213A2000
+name	Assassin's Creed Shadows
+ipa	AssassinsCreedShadows.ipa
+app_category	public.app-category.games
+build	v0	1.0.21	main=8515fb923976f35fc20c743744d474b0	sdk=1352b5ec49905e356da6c711ff55d9a9
+package	v0
+shader_versions	v0
+modules	main sdk
+romfs_marker	DataOunce_Japan_ext.forge
+zip_store	.bin:.forge:.nro:.otf:.ttf:.webm:.metallib
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0x240000000
+sys_resource	0x2800000
+shader_groups	/ShaderData.bin=sbin /DataOunce_=forge
+shader_note	Assassin's Creed Shadows shaders
+depth_mode	zero

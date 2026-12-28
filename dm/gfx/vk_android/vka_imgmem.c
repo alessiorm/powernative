@@ -112,7 +112,59 @@ VkResult vka_imem_bind_zero(VkImage img, uint32_t type, const VkMemoryRequiremen
         pthread_mutex_lock(&g_imu); vkz_unref(&Z, (uint64_t)(uintptr_t)dm); pthread_mutex_unlock(&g_imu);   // (not the last: the entry's other images hold it)
         return r;
     }
-    m->dm = dm; m->size = mr->size; m->z = 1;
+    m->dm = dm; m->size = mr->size; m->z = VKA_ZSHARE_OPTIMAL;
+    return VK_SUCCESS;
+}
+// Linear aliases share one immutable array of host-zeroed bytes. They are always bound at offset zero.
+VkResult vka_imem_bind_linear_zero(VkImage img, vka_imem *m, uint64_t *fresh_bytes) {
+    *fresh_bytes = 0;
+    if (!vk.vkGetImageMemoryRequirements2) return VK_ERROR_FEATURE_NOT_PRESENT;
+    VkMemoryDedicatedRequirements dr = {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+    VkMemoryRequirements2 r2 = {VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &dr};
+    VkImageMemoryRequirementsInfo2 ri = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2, NULL, img};
+    vk.vkGetImageMemoryRequirements2(V.dev, &ri, &r2);
+    const VkMemoryRequirements *mr = &r2.memoryRequirements;
+    if (dr.requiresDedicatedAllocation || !mr->size || mr->size > V.max_alloc) return VK_ERROR_FEATURE_NOT_PRESENT;
+
+    pthread_mutex_lock(&g_imu);
+    int i = vkz_linear_ref(&Z, mr->memoryTypeBits, mr->size);
+    VkDeviceMemory dm = i >= 0 ? (VkDeviceMemory)(uintptr_t)Z.e[i].h : VK_NULL_HANDLE;
+    pthread_mutex_unlock(&g_imu);
+    VkDeviceSize allocated = 0;
+    if (!dm) {
+        VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        uint32_t type = vka_mem_type(mr->memoryTypeBits, host | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+        if (type == UINT32_MAX) type = vka_mem_type(mr->memoryTypeBits, host, 0);
+        if (type == UINT32_MAX) return VK_ERROR_FEATURE_NOT_PRESENT;
+        // A 341.00 MiB RG16 target and a 341.25 MiB R8 target fit either creation order.
+        const VkDeviceSize step = 16ull << 20;
+        allocated = (mr->size + step - 1) & ~(step - 1);
+        if (allocated > V.max_alloc) allocated = mr->size;
+        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = allocated, .memoryTypeIndex = type};
+        uint64_t start = now_ns();
+        VkResult r = vk.vkAllocateMemory(V.dev, &ai, NULL, &dm);
+        if (r) return r;
+        void *ptr = NULL;
+        r = vk.vkMapMemory(V.dev, dm, 0, allocated, 0, &ptr);
+        if (r) { vk.vkFreeMemory(V.dev, dm, NULL); return r; }
+        memset(ptr, 0, (size_t)allocated);
+        vk.vkUnmapMemory(V.dev, dm);
+        pthread_mutex_lock(&g_imu);
+        i = vkz_linear_add(&Z, type, (uint64_t)(uintptr_t)dm, allocated, mr->size);
+        pthread_mutex_unlock(&g_imu);
+        if (i < 0) { vk.vkFreeMemory(V.dev, dm, NULL); return VK_ERROR_OUT_OF_HOST_MEMORY; }
+        VLOG("linear zero backing: %.2f MiB allocated and zeroed in %.1f ms (type %u)", allocated / 1048576.0, (now_ns() - start) / 1e6, type);
+    }
+    VkResult r = vk.vkBindImageMemory(V.dev, img, dm, 0);
+    if (r) {
+        pthread_mutex_lock(&g_imu);
+        int last = vkz_linear_unref(&Z, (uint64_t)(uintptr_t)dm, mr->size);
+        pthread_mutex_unlock(&g_imu);
+        if (last == 1) vk.vkFreeMemory(V.dev, dm, NULL);
+        return r;
+    }
+    *fresh_bytes = allocated;
+    *m = (vka_imem){.dm = dm, .size = mr->size, .z = VKA_ZSHARE_LINEAR};
     return VK_SUCCESS;
 }
 uint64_t vka_imem_zbytes(void) { uint64_t b; pthread_mutex_lock(&g_imu); vkz_stats(&Z, NULL, NULL, &b, NULL); pthread_mutex_unlock(&g_imu); return b; }
@@ -123,7 +175,10 @@ void vka_imem_zowned(void) { pthread_mutex_lock(&g_imu); vkz_note_own(&Z); pthre
 void vka_imem_free(vka_imem *m) {
     if (!m->dm) return;
     if (m->z) {   // a zero-shared allocation: freed with its last image
-        pthread_mutex_lock(&g_imu); int last = vkz_unref(&Z, (uint64_t)(uintptr_t)m->dm); pthread_mutex_unlock(&g_imu);
+        pthread_mutex_lock(&g_imu);
+        uint64_t handle = (uint64_t)(uintptr_t)m->dm;
+        int last = m->z == VKA_ZSHARE_LINEAR ? vkz_linear_unref(&Z, handle, m->size) : vkz_unref(&Z, handle);
+        pthread_mutex_unlock(&g_imu);
         if (last < 0) VRED_ONCE("zero-shared image memory given back twice or never taken (left as it is)");
         if (last == 1) vk.vkFreeMemory(V.dev, m->dm, NULL);
         memset(m, 0, sizeof *m); return;

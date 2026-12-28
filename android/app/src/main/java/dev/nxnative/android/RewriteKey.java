@@ -100,6 +100,35 @@ final class RewriteKey {
         return out;
     }
 
+    /**
+     * Raise it when the check itself changes (keys above, PackCheck.codeNow and what it calls, VariantState.current), so that verdicts of an earlier app version are made
+     * again. test_android_home_checks.py keeps a digest of that code and fails when it changes
+     */
+    private static final String CHECK = "1";
+
+    /**
+     * What decides PackCheck.code for a game besides its own files, as one digest: the rewriter's files and their equivalents, the profile's patches.py and game.tsv, the UI
+     * overlay's tool and the check's own version. An app version with the same digest judges the game the same, so the verdict of the earlier one stands
+     */
+    static String judge(Map<String, byte[]> tools, String[] rewriter, String gameDir) throws IOException {
+        java.util.TreeSet<String> names = new java.util.TreeSet<>();
+        for (String f : rewriter) names.add("dm/tools/" + f);
+        for (String n : tools.keySet()) if (n.startsWith(EQUIV)) names.add(n);
+        names.add(gameDir + "patches.py");
+        names.add(gameDir + "game.tsv");
+        names.add("dm/tools/ue_ui_aspect.py");
+        MessageDigest h = sha256();
+        h.update((CHECK + "\0" + String.join(" ", rewriter) + "\0").getBytes(StandardCharsets.UTF_8));
+        for (String n : names) {
+            byte[] b = tools.get(n);
+            h.update((n + "\0" + (b == null ? -1 : b.length) + "\0").getBytes(StandardCharsets.UTF_8));
+            if (b != null) h.update(b);
+        }
+        StringBuilder s = new StringBuilder();
+        for (byte b : h.digest()) s.append(String.format(Locale.ROOT, "%02x", b & 0xff));
+        return s.toString();
+    }
+
     private static MessageDigest sha256() throws IOException {
         try { return MessageDigest.getInstance("SHA-256"); } catch (NoSuchAlgorithmException e) { throw new IOException(e); }
     }

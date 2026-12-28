@@ -19,10 +19,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The toolchain the project supports (README: Xcode 27.2; dm/gfx/tools/dmsh_chain.lock: its Metal compiler), on GitHub's xcode-27 image (macOS 27, a preview image),
+  # The toolchain the project supports (README: Xcode 27.3; dm/gfx/tools/dmsh_chain.lock: its Metal compiler), on GitHub's xcode-27 image (macOS 27, a preview image),
   # named by path so the image's default moving to another Xcode does not move CI. The build check checks the Metal compiler against the lock first.
   # dm/tools/tests/test_ci_toolchain.py keeps this version, the image and README's in step
-  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
   GAME: 010015100B514000   # Super Mario Bros. Wonder: the profile the host and gfx tests are built for (any profile does; the tests are about code, not the game)
 
 defaults:
@@ -143,7 +143,7 @@ jobs:
           mkdir -p coverage
           for f in dm/tools/tests/test_*.py; do
             echo "::group::$f"
-            python -m coverage run -m unittest "$f" 2>&1 | tee -a coverage/python.log || echo "::warning::$f failed (the tool-test job reports it)"
+            python -m coverage run -m unittest discover -s "$(dirname "$f")" -p "$(basename "$f")" 2>&1 | tee -a coverage/python.log || echo "::warning::$f failed (the tool-test job reports it)"
             echo "::endgroup::"
           done
           python -m coverage combine -q
@@ -183,18 +183,34 @@ jobs:
       # The shader translator's tests (test_image_atomic_bounds, test_dmsh_geometry) run the committed translator on synthetic Maxwell shaders, then spirv-val and the committed spirv-cross:
       # one translation chain serves every game, so these are what checks a translator change on games its author does not own (GitHub issue #272). Compiling their MSL with
       # Metal (DMSH_TEST_METAL=1) and running it on the GPU (DMSH_TEST_GPU=1) stay local.
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'   # dm/gfx/tools/dmsh_xlate_bin targets net10.0
       - name: Install spirv-val   # spirv-cross is the in-repo build (dm/gfx/tools/spirv_cross_bin)
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: brew install spirv-tools
-      - name: Build the mesh-test translator from source
+      - name: Build the mesh-test translator and stage pending translator changes
         run: |
-          project=dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj
+          tools=dm/gfx/tools
+          project="$tools/dmsh_xlate/dmsh_xlate.csproj"
+          managed="$RUNNER_TEMP/mesh-test-translator"
+          source_sha=$(python "$tools/dmsh_chain.py" --xlate-source-sha)
           dotnet restore "$project" --source https://api.nuget.org/v3/index.json
-          dotnet publish "$project" -c Release --no-restore -o "$RUNNER_TEMP/mesh-test-translator"
+          dotnet publish "$project" -c Release --no-restore -p:XlateSourceSha="$source_sha" -o "$managed"
+          # Source PRs cannot ship the rebuilt DLLs, lock or headers. When the
+          # translator changed, stage them in this disposable job as for release.
+          # Otherwise test the checked-in chain, including its freshness checks.
+          pinned=$(awk '$1 == "xlate_source" {print $2}' "$tools/dmsh_chain.lock")
+          test "$pinned" = "$("$tools/dmsh_xlate_bin/dmsh_xlate" --source-sha)"
+          if [ "$pinned" != "$source_sha" ]; then
+            echo "Testing pending translator sources $source_sha (published $pinned)"
+            cp "$managed/"*.dll "$managed/"*.json "$managed/dmsh_xlate.pdb" "$tools/dmsh_xlate_bin/"
+            python "$tools/tool_lock.py" --update-lock
+            python "$tools/tool_lock.py" --check-tools
+            python "$tools/dmsh_chain.py" --header
+            python "$tools/vk_android_build.py" --header
+          fi
       - name: Run the test files
         env:
           DM_GAME: ${{ env.GAME }}   # test_tbdr_budget runs a tool that needs a profile
@@ -202,13 +218,14 @@ jobs:
         run: |
           mkdir -p logs
           failed=0
+          # Discovery records module-level SkipTest (Linux tools on macOS) as a skip.
           for f in dm/tools/tests/test_*.py dm/ios/tests/test_*.py dm/gfx/tests/test_*.py; do
             echo "::group::$f"
             xlate="$DMSH_TEST_XLATE"
             if [ "$f" = dm/gfx/tests/test_dmsh_ampere_mesh.py ]; then
               xlate="$RUNNER_TEMP/mesh-test-translator/dmsh_xlate"
             fi
-            DMSH_TEST_XLATE="$xlate" python -m unittest -v "$f" 2>&1 | tee "logs/$(basename "$f").log" || { echo "::error::$f failed"; failed=1; }
+            DMSH_TEST_XLATE="$xlate" python -m unittest discover -s "$(dirname "$f")" -p "$(basename "$f")" -v 2>&1 | tee "logs/$(basename "$f").log" || { echo "::error::$f failed"; failed=1; }
             echo "::endgroup::"
           done
           exit $failed

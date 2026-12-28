@@ -16,7 +16,7 @@ Android will not install an older version over a newer one, so going back means 
 
 1. **Make sure your saves are backed up.** With **Back up saves before updating** on (Settings > **Updates**, on by default) and **All files access** allowed, the app backs up every changed save before each in-app update. You can also do it yourself: the game's ... button > **Back up saves**. Backups go to `save-backups/<title ID>/` next to the game folder, for example `Switch2/save-backups/040074A01BF12000/`, outside the app's storage. A game copied into the app, or used without All files access, gets a `.zip` you save somewhere instead: keep that file. See [Saves and storage](Saves-and-Storage#back-up-restore-import).
 2. **Uninstall** the app.
-3. **Install the older APK** from the project's [releases page](https://git.eden-emu.dev/moceure/BananaNative/releases). Download only from there.
+3. **Install the older APK** from the project's [releases page](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/releases). Download only from there.
 4. **Add your games again** and **restore your saves:** the game's ... button > **Restore saves**, and pick the newest backup (or **Import save** for a `.zip`).
 5. **Prepare** each game again. This takes a while, as on the first start ([First start and Prepare](First-Start-and-Prepare)).
 

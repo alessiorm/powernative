@@ -1,8 +1,8 @@
 // Live control of the replay while the game runs (android/TESTING.md "Live control"): the host's DM_CTL reader (hle_hid.c ctl_main, a thread polling the file every 100 ms;
 // the launcher points DM_CTL at <app files>/ctl.txt) hands the Android-only lines to dm_gfx_ctl / dm_gfx_ctl_env here:
 //   "env KEY=VALUE"   queued, applied at the next frame boundary: the first submission after the next present (vka_ctl_sub, under the host's submit lock, so no submission is
-//                     being recorded). It sets the value for VKA_ENV readers (an override table, read before the process environment) and in the environment (setenv, for host
-//                     switches read at use), then bumps vka_env_gen: every VKA_ENV call site reads its switch again on its next call. "env KEY=" clears an override
+//                     being recorded). Only the locked override table changes. The process environment may be in use by other threads.
+//                     The writer then bumps vka_env_gen: every VKA_ENV call site reads its switch again on its next call. "env KEY=" clears an override
 //                     (the switch reads as unset). Switches that need a restart are named in the log line (g_restart)
 //   "capture <n>"     the next n frames, one log line each: draws, skipped draws, render passes, full barriers, clears / copies, submissions, recording ms, GPU ms
 //   "framecapture <path>"   the next frame written to a capture file for nxreplay, as DM_NVN_CAPTURE (vka_capture.c; once a run)
@@ -62,10 +62,10 @@ double vka_env_slow(vka_envc *c, const char *key, double def) {
 }
 
 // Switches read once (at start, or when a device object is made): a live change is logged as taking effect at the next start
-static const char *const g_restart[] = {"DM_VK_VALIDATE", "DM_VK_HOSTMEM", "DM_VK_OBJCOUNT", "DM_VK_DRIVER", "DM_VK_HOOKDIR", "DM_VK_PLACED", "DM_VK_PREFAULT", "DM_VK_PCACHE", "DM_VK_HOST_FPCR", "DM_VK_GUEST_FPCR", "DM_VK_SHLIB", "DM_VK_SHLIB_CHECK", "DM_VK_GS_CLAIM", "DM_VK_GS_FILL", "DM_VK_SUBGROUP_PIN", "DM_VK_GPL", "DM_VK_MESH", "DM_VK_SUBGROUP_GS", "DM_VK_SHUFFLE_LDS", "DM_VK_ONE_LANE", "DM_VK_ONE_LANE_BASE", "DM_VK_ADPF", "DM_VK_ADPF_PIPELINE", "DM_VK_NANSCAN",
+static const char *const g_restart[] = {"DM_VK_VALIDATE", "DM_VK_HOSTMEM", "DM_VK_OBJCOUNT", "DM_VK_DRIVER", "DM_VK_HOOKDIR", "DM_VK_PLACED", "DM_VK_PREFAULT", "DM_VK_PCACHE", "DM_VK_HOST_FPCR", "DM_VK_GUEST_FPCR", "DM_VK_SHLIB", "DM_VK_SHLIB_CHECK", "DM_VK_GS_CLAIM", "DM_VK_GS_FILL", "DM_VK_SUBGROUP_PIN", "DM_VK_GPL", "DM_VK_MESH", "DM_VK_SUBGROUP_GS", "DM_VK_SHUFFLE_LDS", "DM_VK_ONE_LANE", "DM_VK_ONE_LANE_BASE", "DM_VK_ADPF", "DM_VK_ADPF_PIPELINE", "DM_VK_NANSCAN", "DM_VK_DISP_OBJ", "DM_VK_GUEST_MAILBOX", "DM_VK_GUEST_RESOLVE", "DM_VK_GUEST_ALIGN_UPLOADS", "DM_VK_GUEST_CB_RECLAIM", "DM_VK_GUEST_PCACHE", "DM_VK_GUEST_PDEDUP", "DM_VK_GUEST_HIGH_RATE", "DM_VK_SUB_SLOTS", "DM_VK_KILL_DEMOTE",
                                         "DM_VK_NANSCAN_STEP", "DM_VK_NANSCAN_DRAWS", "DM_VK_NANSCAN_SERIAL", "DM_VK_NANSCAN_FS", "DM_VK_WORKER",
                                         "DM_VK_WORKER_FRAMES", "DM_VK_TEST_HANG", "DM_LSFG_DLL", "DM_FPS", "NXHOST_VK_SELFTEST", "DM_CTL", "DM_VK_PREWARM", "DM_VK_PREWARM_MAX", "DM_VK_PREWARM_FILE", "DM_VK_PREWARM_ORDER", "DM_VK_PREWARM_HEAVY_LANES", "DM_VK_LC_GLOBAL",
-                                        "DM_VK_PSO_ASYNC", "DM_VK_SPV_OVERRIDE", "DM_VK_FS_SEES_VS", "DM_VK_TL_HOST", "DM_SPV_GMCACHE", "DM_VK_XLATE_GREG", "DM_SPV_FSUM", "DM_SPV_GMPAGE", "DM_VK_UNIFIED_LAYOUTS", "DM_VK_VRS", "DM_VK_HALF_BCAST", "DM_VK_XFB", "DM_VK_KGSL_PERF", NULL};   // (merge 09.12.: upstream's restart switches added; upstream's g_live table stays out, as in 83b87b38: every other switch is live)
+                                        "DM_VK_PSO_ASYNC", "DM_VK_SPV_OVERRIDE", "DM_VK_FS_SEES_VS", "DM_VK_TL_HOST", "DM_SPV_GMCACHE", "DM_VK_XLATE_GREG", "DM_SPV_FSUM", "DM_SPV_GMPAGE", "DM_VK_UNIFIED_LAYOUTS", "DM_VK_VRS", "DM_VK_HALF_BCAST", "DM_VK_XFB", "DM_VK_KGSL_PERF", "DM_VK_ZSHARE_LINEAR", NULL};   // (merge 09.12.: upstream's restart switches added; upstream's g_live table stays out, as in 83b87b38: every other switch is live)
 static int in(const char *const *t, const char *k) { for (; *t; t++) if (!strcmp(*t, k)) return 1; return 0; }
 
 void dm_gfx_ctl_env(const char *key, const char *val) {   // the control thread
@@ -88,11 +88,9 @@ static void apply(void) {
         int j = 0; while (j < g_novr && strcmp(g_ovr[j].key, p[i].key)) j++;
         if (j == g_novr) { if (g_novr == NOVR) { VRED("ctl: more than %d live switches: %s dropped", NOVR, p[i].key); continue; } g_novr++; }
         snprintf(g_ovr[j].key, sizeof g_ovr[j].key, "%s", p[i].key); snprintf(g_ovr[j].val, sizeof g_ovr[j].val, "%s", p[i].val); g_ovr[j].set = p[i].val[0] != 0;
-        if (p[i].val[0]) setenv(p[i].key, p[i].val, 1); else unsetenv(p[i].key);
         lsfg |= !strncmp(p[i].key, "DM_LSFG", 7) && strcmp(p[i].key, "DM_LSFG_DLL"); pre |= !strcmp(p[i].key, "DM_VK_PRETRANSFORM");
-        const char *kind = in(g_restart, p[i].key) ? "restart only: takes effect at the next start"
-                         : (!strncmp(p[i].key, "DM_", 3) || !strncmp(p[i].key, "NXHOST_", 7)) ? "live"
-                         : "set in the environment (live where the host reads it at use)";
+        // (an override changes only the table: a reader through plain getenv keeps the launch value)
+        const char *kind = in(g_restart, p[i].key) ? "restart only: takes effect at the next start" : "live only for readers of the override table";
         VLOG("ctl: env %s=%s applied at frame %llu (%s)", p[i].key, p[i].val, (unsigned long long)vka_frame(), kind);
         dn += (size_t)snprintf(done + dn, dn < sizeof done ? sizeof done - dn : 0, "%s%s", dn ? " " : "", p[i].key); if (dn >= sizeof done) dn = sizeof done - 1;
     }

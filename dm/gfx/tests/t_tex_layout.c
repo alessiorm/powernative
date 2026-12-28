@@ -54,6 +54,49 @@ int main(void) {
     nvn_texdesc icon = {.target = 1, .format = 0x48, .flags = 0x20, .width = 192, .height = 160, .depth = 1, .levels = 1};
     uint32_t tw, th, td; int tiled = nvn_tex_sparse_tiles(&icon, &tw, &th, &td);
     if (tw != 256 || th != 256 || tiled) { fail++; printf("FAIL sparse DXT5 192x160: tile %ux%u texels, %d tiled levels; want 256x256, 0\n", tw, th, tiled); }
-    printf("t_tex_layout: %d of %d shapes match\n", n + 1 - fail, n + 1);
+    // Storage classes. Both versions: buffer, linear and linear render targets -> NVN_STORAGE_CLASS_BUFFER (0x100), even with COMPRESSIBLE set.
+    // Maxwell (NVN1): non-compressible block-linear -> 0x1FE; compressible -> one class per depth/stencil format, color bpb and sample count (0 == 1).
+    // Ampere (NVN2): non-compressible block-linear -> 0x100; compressible depth/stencil -> 0x120 and color -> 0x140, whatever the bpb, sRGB or samples.
+    nvn_texdesc sc_buf = {.target = 0xA, .format = 0x25}, sc_lin = {.target = 1, .format = 0x25, .flags = 0x10}, sc_lrt = {.target = 1, .format = 0x25, .flags = 0x40};
+    nvn_texdesc sc_buf_c = {.target = 0xA, .format = 0x25, .flags = 0x8}, sc_lin_c = {.target = 1, .format = 0x25, .flags = 0x18}, sc_lrt_c = {.target = 1, .format = 0x25, .flags = 0x48};
+    nvn_texdesc sc_rgba = {.target = 1, .format = 0x25}, sc_bc7 = {.target = 1, .format = 0x4d};
+    nvn_texdesc sc_crt = {.target = 1, .format = 0x25, .flags = 0x8}, sc_crt_srgb = {.target = 1, .format = 0x38, .flags = 0x8};
+    nvn_texdesc sc_c8 = {.target = 1, .format = 0x29, .flags = 0x8}, sc_c16 = {.target = 1, .format = 0x2e, .flags = 0x8};
+    nvn_texdesc sc_dlo = {.target = 1, .format = 0x31, .flags = 0x8}, sc_drt = {.target = 1, .format = 0x34, .flags = 0x8}, sc_dhi = {.target = 1, .format = 0x36, .flags = 0x8};
+    nvn_texdesc sc_ms1 = sc_crt, sc_ms2 = sc_crt, sc_ms4 = sc_crt, sc_ms8 = sc_crt, sc_dms4 = sc_drt;
+    sc_ms1.samples = 1; sc_ms2.samples = 2; sc_ms4.samples = 4; sc_ms8.samples = 8; sc_dms4.samples = 4;
+    sc_ms2.target = sc_ms4.target = sc_ms8.target = sc_dms4.target = 5;
+    const nvn_texdesc *pitch[] = {&sc_buf, &sc_lin, &sc_lrt, &sc_buf_c, &sc_lin_c, &sc_lrt_c};
+    const nvn_texdesc *color[] = {&sc_crt, &sc_crt_srgb, &sc_c8, &sc_c16, &sc_ms1, &sc_ms2, &sc_ms4, &sc_ms8};
+    const nvn_texdesc *depth[] = {&sc_dlo, &sc_drt, &sc_dhi, &sc_dms4};
+    int pl_ok = 1;
+    for (int v = 0; v < 2; v++)
+        for (size_t i = 0; i < sizeof pitch / sizeof *pitch; i++) {
+            int c = nvn_tex_storage_class(pitch[i], v);
+            if (c != 0x100) { pl_ok = 0; printf("FAIL storage classes: nvn2=%d pitch-linear #%zu = %#x, want 0x100\n", v, i, c); }
+        }
+    if (!pl_ok) fail++;
+    int m_rgba = nvn_tex_storage_class(&sc_rgba, 0), m_bc7 = nvn_tex_storage_class(&sc_bc7, 0);
+    int m_crt = nvn_tex_storage_class(&sc_crt, 0), m_srgb = nvn_tex_storage_class(&sc_crt_srgb, 0), m_c8 = nvn_tex_storage_class(&sc_c8, 0), m_c16 = nvn_tex_storage_class(&sc_c16, 0);
+    int m_dlo = nvn_tex_storage_class(&sc_dlo, 0), m_drt = nvn_tex_storage_class(&sc_drt, 0), m_dhi = nvn_tex_storage_class(&sc_dhi, 0);
+    int m_ms1 = nvn_tex_storage_class(&sc_ms1, 0), m_ms2 = nvn_tex_storage_class(&sc_ms2, 0), m_ms4 = nvn_tex_storage_class(&sc_ms4, 0), m_ms8 = nvn_tex_storage_class(&sc_ms8, 0);
+    int m1_ok = m_rgba == 0x1FE && m_bc7 == 0x1FE &&
+                m_crt != 0x100 && m_crt != 0x1FE && m_crt == m_srgb && m_c8 != m_crt && m_c16 != m_c8 && m_c16 != m_crt &&
+                m_drt != 0x100 && m_drt != 0x1FE && m_drt != m_crt && m_dlo != m_drt && m_dhi != m_drt && m_dlo != m_dhi && m_dlo != m_crt && m_dhi != m_crt &&
+                m_ms1 == m_crt && m_ms1 != m_ms2 && m_ms2 != m_ms4 && m_ms4 != m_ms8 && m_ms1 != m_ms4 && m_ms1 != m_ms8 && m_ms2 != m_ms8;
+    if (!m1_ok) { fail++; printf("FAIL storage classes (NVN1): rgba=%#x bc7=%#x c4/srgb/8/16=%#x/%#x/%#x/%#x d31/34/36=%#x/%#x/%#x ms1/2/4/8=%#x/%#x/%#x/%#x\n",
+                                 m_rgba, m_bc7, m_crt, m_srgb, m_c8, m_c16, m_dlo, m_drt, m_dhi, m_ms1, m_ms2, m_ms4, m_ms8); }
+    int n2_ok = 1, n_rgba = nvn_tex_storage_class(&sc_rgba, 1), n_bc7 = nvn_tex_storage_class(&sc_bc7, 1);
+    if (n_rgba != 0x100 || n_bc7 != 0x100) { n2_ok = 0; printf("FAIL storage classes (NVN2): non-compressible rgba=%#x bc7=%#x, want 0x100\n", n_rgba, n_bc7); }
+    for (size_t i = 0; i < sizeof color / sizeof *color; i++) {
+        int c = nvn_tex_storage_class(color[i], 1);
+        if (c != 0x140) { n2_ok = 0; printf("FAIL storage classes (NVN2): compressible color #%zu = %#x, want 0x140\n", i, c); }
+    }
+    for (size_t i = 0; i < sizeof depth / sizeof *depth; i++) {
+        int c = nvn_tex_storage_class(depth[i], 1);
+        if (c != 0x120) { n2_ok = 0; printf("FAIL storage classes (NVN2): compressible depth/stencil #%zu = %#x, want 0x120\n", i, c); }
+    }
+    if (!n2_ok) fail++;
+    printf("t_tex_layout: %d of %d shapes match\n", n + 4 - fail, n + 4);
     return fail != 0;
 }

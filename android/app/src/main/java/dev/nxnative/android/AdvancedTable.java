@@ -131,27 +131,39 @@ final class AdvancedTable {
     /** The row for a switch, or null */
     static Row find(List<Row> rows, String name) { for (Row r : rows) if (r.name.equals(name)) return r; return null; }
 
-    /**
-     * The rows a page shows: for a game (titleId) or the global list (null), the developer rows and the rows a launcher control owns only with dev on (a query that is exactly a DM_ name finds it either way), and with a
-     * query only the rows whose name, label, "try this if" line or fix words contain every word of it, at most SEARCH_MAX
-     */
-    static List<Row> visible(List<Row> rows, String titleId, boolean dev, String query) {
-        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
-        String[] words = q.isEmpty() ? new String[0] : q.split("\\s+");
+    /** The first group: the switches with a plain name that no launcher control sets */
+    static final String COMMON = "Common";
+    private static final List<String> TIERS = java.util.Arrays.asList("friendly", "advanced", "developer");
+
+    private static List<Row> listed(List<Row> rows, String titleId) {
         List<Row> out = new ArrayList<>();
-        for (Row r : rows) {
-            if (!r.shown() || !r.forGame(titleId)) continue;
-            boolean exact = q.equals(r.name.toLowerCase(Locale.ROOT));
-            if (r.developer() && !dev && !exact) continue;
-            if (r.owned() && !dev) continue;   // a launcher control already sets it: listed only for developers
+        for (Row r : rows) if (r.shown() && r.forGame(titleId)) out.add(r);
+        out.sort(java.util.Comparator.comparingInt(r -> TIERS.indexOf(r.tier)));   // (stable: the table's order inside a tier)
+        return out;
+    }
+
+    /** Every switch of a page, for a game (titleId) or the global list (null), each in one group: COMMON (the measured ones first), then the others by AREAS. No empty group */
+    static java.util.Map<String, List<Row>> groups(List<Row> rows, String titleId) {
+        java.util.Map<String, List<Row>> out = new java.util.LinkedHashMap<>();
+        out.put(COMMON, new ArrayList<>());
+        for (String area : AREAS) out.put(area, new ArrayList<>());
+        for (Row r : listed(rows, titleId)) out.get(r.editable() && !r.developer() ? COMMON : r.area).add(r);
+        out.get(COMMON).sort(java.util.Comparator.comparing(Row::experimental));
+        out.values().removeIf(List::isEmpty);
+        return out;
+    }
+
+    /** The switches whose name, label, "try this if" line, fix words or area contain every word of the query, those with a plain name first, at most SEARCH_MAX */
+    static List<Row> search(List<Row> rows, String titleId, String query) {
+        String[] words = query.trim().toLowerCase(Locale.ROOT).split("\\s+");
+        List<Row> out = new ArrayList<>();
+        for (Row r : listed(rows, titleId)) {
             String hay = (r.name + " " + r.label + " " + r.tryIf + " " + r.fixes.replace(';', ' ') + " " + r.area).toLowerCase(Locale.ROOT);
             boolean all = true;
             for (String w : words) if (!hay.contains(w)) { all = false; break; }
-            if (!all) continue;
-            out.add(r);
-            if (words.length > 0 && out.size() >= SEARCH_MAX) break;
+            if (all) out.add(words[0].equals(r.name.toLowerCase(Locale.ROOT)) ? 0 : out.size(), r);   // its exact name: on top
         }
-        return out;
+        return out.size() > SEARCH_MAX ? out.subList(0, SEARCH_MAX) : out;
     }
 
     /** A value for a log or a report: the folder and file switches (names ending _DIR, _PATH, _FILE, _ROOT) keep their path to themselves */

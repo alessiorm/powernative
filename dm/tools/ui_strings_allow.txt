@@ -12,13 +12,10 @@ main/java/dev/nxnative/android/AdvancedPage.java	Every switch starts at Auto: no
 main/java/dev/nxnative/android/AdvancedPage.java	 only; these win over Settings > Advanced. Auto writes nothing. A change applies at the next start.
 main/java/dev/nxnative/android/AdvancedPage.java	For 
 main/java/dev/nxnative/android/AdvancedPage.java	Search a name, a symptom or DM_...
-main/java/dev/nxnative/android/AdvancedPage.java	Experimental  
-main/java/dev/nxnative/android/AdvancedPage.java	Developer  
-main/java/dev/nxnative/android/AdvancedPage.java	. Turn on Developer to search every switch.
-main/java/dev/nxnative/android/AdvancedPage.java	Nothing matches
-main/java/dev/nxnative/android/AdvancedPage.java	. Experimental shows the rest.
-main/java/dev/nxnative/android/AdvancedPage.java	Nothing to set here
-main/java/dev/nxnative/android/AdvancedPage.java	Search finds more switches.
+main/java/dev/nxnative/android/AdvancedPage.java	Nothing matches.
+main/java/dev/nxnative/android/AdvancedPage.java	These are the first 
+main/java/dev/nxnative/android/AdvancedPage.java	. One more word finds fewer.
+main/java/dev/nxnative/android/AdvancedPage.java	All other switches, by area. They are for finding bugs: a wrong value can slow or stop a game, and Auto undoes it.
 main/java/dev/nxnative/android/AdvancedPage.java	Auto
 main/java/dev/nxnative/android/AdvancedPage.java	Experimental
 main/java/dev/nxnative/android/AdvancedPage.java	Try this if 
@@ -79,6 +76,7 @@ main/java/dev/nxnative/android/LogDigest.java	<app internal>
 main/java/dev/nxnative/android/LogDigest.java	<sd card>/
 main/java/dev/nxnative/android/LogDigest.java	<sdcard>/
 main/java/dev/nxnative/android/LogDigest.java	<path>
+main/java/dev/nxnative/android/Overlay.java	not generating (display at 
 main/java/dev/nxnative/android/PadMap.java	D-pad down
 main/java/dev/nxnative/android/PadMap.java	D-pad left
 main/java/dev/nxnative/android/PadMap.java	D-pad right
@@ -98,10 +96,14 @@ main/java/dev/nxnative/android/TextInput.java	: the maximum is used as the minim
 ondevice/java/dev/nxnative/android/PackService.java	an intent without \"from\"
 ondevice/java/dev/nxnative/android/PackService.java	going on anyway: the heat pause is lifted (from 
 ondevice/java/dev/nxnative/android/PackService.java	going on after Android ended the job's process (a sticky restart; 
+ondevice/java/dev/nxnative/android/PackService.java	final assembly ready, availableMiB=
+ondevice/java/dev/nxnative/android/PackService.java	final assembly waiting for memory, availableMiB=
 ondevice/java/dev/nxnative/android/PackService.java	pausing: timeout: Android's daily limit for background work (6 h of dataSync) is reached; 
 ondevice/java/dev/nxnative/android/PackService.java	pausing: refused: Android did not let the job start in the background (
 ondevice/java/dev/nxnative/android/PackService.java	pause asked (from 
 ondevice/java/dev/nxnative/android/PackService.java	pausing: game: a game started (from 
+ondevice/java/dev/nxnative/android/PackService.java	a game started (from 
+ondevice/java/dev/nxnative/android/PackService.java	): the job is done and only deletes its working files, nothing to pause
 ondevice/java/dev/nxnative/android/PackService.java	pausing: game: a game is running; 
 ondevice/java/dev/nxnative/android/PackService.java	pausing: game: a game is running (
 ondevice/java/dev/nxnative/android/PackService.java	sticky restart deferred
@@ -141,7 +143,12 @@ ondevice/java/dev/nxnative/android/PackService.java	), so its shaders are not th
 ondevice/java/dev/nxnative/android/PackService.java	. The file may be damaged: dump the game again, then Retry
 ondevice/java/dev/nxnative/android/PackService.java	 differs from the app's dm/games/
 ondevice/java/dev/nxnative/android/PackService.java	the dump's shaders are not the ones this app knows for 
+ondevice/java/dev/nxnative/android/PackService.java	The split found no usable NVN shaders in shader_map.tsv for 
+ondevice/java/dev/nxnative/android/PackService.java	. Check the dump and retry.
 # Prepare diagnostic log lines and a command-line option
+ondevice/java/dev/nxnative/android/Ondevice.java	the notification question answered
+ondevice/java/dev/nxnative/android/Ondevice.java	the launcher is back
+ondevice/java/dev/nxnative/android/Ondevice.java	): the job is still 
 ondevice/java/dev/nxnative/android/PackService.java	stopping: the Prepare tool made no progress for five minutes
 ondevice/java/dev/nxnative/android/PackService.java	the game's shader archive decoder failed:
 ondevice/java/dev/nxnative/android/PackService.java	--name=
@@ -183,8 +190,9 @@ main/java/dev/nxnative/android/PanelLook.java	Large
 main/java/dev/nxnative/android/PanelLook.java	Normal
 main/java/dev/nxnative/android/PanelLook.java	Small
 main/java/dev/nxnative/android/Prefs.java	Off
-main/java/dev/nxnative/android/Prefs.java	Swap labels for X/Y and A/B
-main/java/dev/nxnative/android/Prefs.java	Swap labels for X/Y, swap buttons A/B
+main/java/dev/nxnative/android/Prefs.java	Switch
+main/java/dev/nxnative/android/Prefs.java	Xbox labels
+main/java/dev/nxnative/android/Prefs.java	Xbox labels, A confirms
 main/java/dev/nxnative/android/Prefs.java	Automatic
 main/java/dev/nxnative/android/Prefs.java	Landscape
 main/java/dev/nxnative/android/Prefs.java	Fit (keep aspect)
@@ -211,12 +219,16 @@ main/java/dev/nxnative/android/TouchControls.java	On
 main/java/dev/nxnative/android/TouchControls.java	 by the user
 main/java/dev/nxnative/android/TouchControls.java	, the user's layout
 main/java/dev/nxnative/android/TouchControls.java	 (the automatic one)
+main/java/dev/nxnative/android/TouchControls.java	Virtual gamepad
+main/java/dev/nxnative/android/TouchControls.java	Mouse
+main/java/dev/nxnative/android/TouchControls.java	 (on-screen controls 
 
 # Host and launcher log lines, test-app notes, diagnostic labels before a path or a build ID ("Pack: ", "Save: ") shown under a dialog's Details, and the HUD's own short words
 main/java/dev/nxnative/android/Folders.java	 is gone; using 
 main/java/dev/nxnative/android/Folders.java	 has no shader library of this app; the player took 
+main/java/dev/nxnative/android/GameActivity.java	, host libnxhost.so;
 main/java/dev/nxnative/android/GameActivity.java	a save restore or swap that was stopped was finished first
-main/java/dev/nxnative/android/GameActivity.java	.txt (test app)
+main/java/dev/nxnative/android/GameActivity.java	test run save
 main/java/dev/nxnative/android/GameActivity.java	), using the app's private folder
 main/java/dev/nxnative/android/GameActivity.java	, checked); that folder is kept as it was
 main/java/dev/nxnative/android/GameActivity.java	copied once from 
@@ -261,20 +273,21 @@ main/java/dev/nxnative/android/GameActivity.java	 (the in-game panel):
 main/java/dev/nxnative/android/GameActivity.java	 exists but cannot be read (
 main/java/dev/nxnative/android/GameActivity.java	): no switches from it this run; after writing it with adb, chmod 666 it
 main/java/dev/nxnative/android/GameSettings.java	DM_WATCH_STALL=25
-main/java/dev/nxnative/android/MainActivity.java	 ignored: ADB control is off (Settings › Help › ADB control)
+main/java/dev/nxnative/android/MainActivity.java	 ignored: ADB control is off (Settings › Advanced › ADB control)
 main/java/dev/nxnative/android/MainActivity.java	Donkey Kong Bananza
 main/java/dev/nxnative/android/MainActivity.java	Mario Kart World
 main/java/dev/nxnative/android/MainActivity.java	Zelda: Ocarina of Time
 main/java/dev/nxnative/android/MainActivity.java	Mario Tennis Fever
 main/java/dev/nxnative/android/MainActivity.java	Not in this app version
-main/java/dev/nxnative/android/MainActivity.java	Ready \u00b7 updating shaders
-main/java/dev/nxnative/android/MainActivity.java	Ready \u00b7 checking shaders
 main/java/dev/nxnative/android/MainActivity.java	 did not finish.
 main/java/dev/nxnative/android/MainActivity.java	.android.key is missing: the rewrite of 
 main/java/dev/nxnative/android/MainActivity.java	 taken over as v-
 main/java/dev/nxnative/android/MainActivity.java	: same build IDs, same code
 main/java/dev/nxnative/android/MainActivity.java	 (shaders on demand)
 main/java/dev/nxnative/android/MainActivity.java	no usable pack
+main/java/dev/nxnative/android/MainActivity.java	Update available
+main/java/dev/nxnative/android/MainActivity.java	, not in this version 
+main/java/dev/nxnative/android/MainActivity.java	, kept beside another 
 main/java/dev/nxnative/android/MainActivity.java	 other dump(s) of it on the list
 main/java/dev/nxnative/android/MainActivity.java	 by its build IDs
 main/java/dev/nxnative/android/MainActivity.java	\nPack: 
@@ -287,15 +300,14 @@ main/java/dev/nxnative/android/SaveUi.java	\nSave:
 main/java/dev/nxnative/android/SaveUi.java	\nZip: 
 main/java/dev/nxnative/android/SaveUi.java	Zip: 
 main/java/dev/nxnative/android/SidePanel.java	Controls
-main/java/dev/nxnative/android/SidePanel.java	Display
-main/java/dev/nxnative/android/SidePanel.java	General
+main/java/dev/nxnative/android/SidePanel.java	Picture and overlay
+main/java/dev/nxnative/android/SidePanel.java	More
 main/java/dev/nxnative/android/SidePanel.java	Performance
 main/java/dev/nxnative/android/SidePanel.java	); it applies at the next start
 main/java/dev/nxnative/android/SidePanel.java	: no plain cheat, see the cheats lines above
 main/java/dev/nxnative/android/SidePanel.java	: no such cheat
 main/java/dev/nxnative/android/SidePanel.java	: not in this host
 main/java/dev/nxnative/android/SidePanel.java	: the host did not take it (
-ondevice/java/dev/nxnative/android/Ondevice.java	Pack: 
 ondevice/java/dev/nxnative/android/Ondevice.java	\nLogs: 
 ondevice/java/dev/nxnative/android/Ondevice.java	\nPack: 
 ondevice/java/dev/nxnative/android/Ondevice.java	\nWorking files: 
@@ -304,3 +316,8 @@ main/java/dev/nxnative/android/PackUi.java	# the game and the profile inputs thi
 ondevice/java/dev/nxnative/android/Ondevice.java	 moved in, no check
 ondevice/java/dev/nxnative/android/Ondevice.java	; the sampled check decides)
 main/java/dev/nxnative/android/SelftestActivity.java	DM_VK_DRIVER=
+
+# Fixed diagnostic text written to the run log.
+main/java/dev/nxnative/android/GameActivity.java	Extra environment
+main/java/dev/nxnative/android/GameKeepAlive.java	keep-alive service refused by Android (asked again at the next return): 
+main/java/dev/nxnative/android/GameKeepAlive.java	keep-alive service on: the game's process ranks as perceptible while it is in the background

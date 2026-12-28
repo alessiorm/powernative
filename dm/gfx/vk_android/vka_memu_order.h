@@ -13,6 +13,34 @@
 #include <stdint.h>
 
 enum { VKA_MEMU_ORDER_MAX = 128 };
+// Limit the byte range before converting to words, even for an oversized live setting.
+static inline uint32_t vka_memu_words(int mib, uint32_t range) {
+    uint64_t words = (uint64_t)(mib > 0 ? mib : 256) << 18;
+    return words < range / 4 ? (uint32_t)words : range / 4;
+}
+// All possible allocation orders fit if each direct draw is charged its
+// largest possible alignment gap. Indirect and task counts are GPU data.
+static inline uint32_t vka_memu_bound(uint32_t used, uint32_t count, uint32_t vs, uint32_t ps,
+                                      uint32_t vw, int interleaved, int generated) {
+    if (used == UINT32_MAX || generated || !vs || !vw) return UINT32_MAX;
+    if (!count) return used;
+    uint64_t stride = interleaved ? vs : (uint64_t)vs + ps;
+    uint64_t base = (uint64_t)used + (interleaved ? vs : vw) - 1;
+    if (base >= UINT32_MAX || count > (UINT32_MAX - base) / stride) return UINT32_MAX;
+    return (uint32_t)(base + count * stride);
+}
+static inline uint32_t vka_memu_reserve(uint32_t bound, uint32_t limit) {
+    uint64_t words = 1u << 18;  // 1 MiB, grow geometrically before dispatch
+    while (words < bound && words < limit) words *= 2;
+    return words < limit ? (uint32_t)words : limit;
+}
+// A fenced arena reports the smallest multi-draw batch that overflowed, complemented
+// so the GPU can use atomicMax against a zeroed word. Older submissions can finish
+// after we already shortened the walk. Never halve the new limit for stale feedback.
+static inline int vka_memu_next_limit(int limit, uint32_t overflow) {
+    uint32_t n = ~overflow;
+    return n >= 2 && n <= (uint32_t)limit ? (int)((n + 1) / 2) : limit;
+}
 typedef struct { const void *p[VKA_MEMU_ORDER_MAX]; int n, next; } vka_memu_order;   // the records in walk order; next: the replay's cursor
 
 static inline void vka_memu_order_reset(vka_memu_order *o) { o->n = o->next = 0; }

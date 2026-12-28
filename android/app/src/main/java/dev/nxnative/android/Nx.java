@@ -318,7 +318,7 @@ final class Nx {
                 for (long j = 0; j < cnt; j++) {
                     long id = u32(man, (int) (m.refTab + 4 * (first + j)));
                     need(id < s.blockCount, "a block reference past the block index");
-                    need(blockSize[(int) id] == Math.min(chunk, size - j * chunk), "file " + fi + ": block " + id + " is not of its chunk's size");
+                    if (!(blockSize[(int) id] == Math.min(chunk, size - j * chunk))) throw new Bad("file " + fi + ": block " + id + " is not of its chunk's size");
                 }
             }
             for (int si = 0; si < c.ns; si++) need(c.root[si] < m.nd, "snapshot " + si + "'s root is not a directory of the Manifest");
@@ -353,10 +353,10 @@ final class Nx {
                 int o = 24 * i;
                 long off = u64(buf, o), stored = u32(buf, o + 8), logical = u32(buf, o + 12), first = u32(buf, o + 20);
                 int codec = u8(buf, o + 16);
-                need(codec <= 1 && buf[o + 17] == 0 && u16(buf, o + 18) == 0, "block " + b + ": codec " + codec + " or flags this app does not know");
-                need(stored >= 1 && stored <= (1 << 20) + (64 << 10) && logical >= 1 && logical <= (1 << 20) && (codec == 1 || stored == logical), "block " + b + ": its sizes");
-                need(off % 16 == 0 && off >= align(prevEnd, 16) && in(off, stored, s.dataOff + s.dataSize), "block " + b + " overlaps another or is outside the Data region");
-                need(first == checks, "block " + b + ": its first check is not the running slice count");
+                if (!(codec <= 1 && buf[o + 17] == 0 && u16(buf, o + 18) == 0)) throw new Bad("block " + b + ": codec " + codec + " or flags this app does not know");
+                if (!(stored >= 1 && stored <= (1 << 20) + (64 << 10) && logical >= 1 && logical <= (1 << 20) && (codec == 1 || stored == logical))) throw new Bad("block " + b + ": its sizes");
+                if (!(off % 16 == 0 && off >= align(prevEnd, 16) && in(off, stored, s.dataOff + s.dataSize))) throw new Bad("block " + b + " overlaps another or is outside the Data region");
+                if (!(first == checks)) throw new Bad("block " + b + ": its first check is not the running slice count");
                 checks += (logical + CHECK - 1) / CHECK;
                 size[(int) b] = (int) logical;
                 prevEnd = off + stored;
@@ -391,18 +391,18 @@ final class Nx {
         for (long d = 0; d < m.nd; d++) {
             int at = (int) (m.dirTab + 16 * d);
             long first = u32(b, at), n = u32(b, at + 4);
-            need(first == ec && n <= m.ne - ec && u32(b, at + 8) == 0 && u32(b, at + 12) == 0, "directory " + d + ": its entry range or flags");
+            if (!(first == ec && n <= m.ne - ec && u32(b, at + 8) == 0 && u32(b, at + 12) == 0)) throw new Bad("directory " + d + ": its entry range or flags");
             int pa = -1, pl = 0;
             for (long j = first; j < first + n; j++) {
                 int e = (int) (m.entryTab + 24 * j);
                 long no = u64(b, e), nl = u32(b, e + 8), target = u32(b, e + 12);
                 int kind = u8(b, e + 16);
-                need(kind >= 1 && kind <= 2 && b[e + 17] == 0 && u16(b, e + 18) == 0 && u32(b, e + 20) == 0 && nl >= 1 && nl <= 4096, "directory " + d + ": an entry's kind, flags or name length");
-                need(no >= m.pathOff && no <= m.pathOff + m.pathSize && nl <= m.pathOff + m.pathSize - no, "directory " + d + ": a name outside the path pool");
-                checkName(b, (int) no, (int) nl, "directory " + d);
-                if (pa >= 0) need(compare(b, pa, pl, (int) no, (int) nl) < 0, "directory " + d + ": its names are not sorted, or one is there twice");
+                if (!(kind >= 1 && kind <= 2 && b[e + 17] == 0 && u16(b, e + 18) == 0 && u32(b, e + 20) == 0 && nl >= 1 && nl <= 4096)) throw new Bad("directory " + d + ": an entry's kind, flags or name length");
+                if (!(no >= m.pathOff && no <= m.pathOff + m.pathSize && nl <= m.pathOff + m.pathSize - no)) throw new Bad("directory " + d + ": a name outside the path pool");
+                checkName(b, (int) no, (int) nl, d);
+                if (pa >= 0) if (!(compare(b, pa, pl, (int) no, (int) nl) < 0)) throw new Bad("directory " + d + ": its names are not sorted, or one is there twice");
                 pa = (int) no; pl = (int) nl;
-                need(kind == 1 ? target < m.nd : target < m.nf, "directory " + d + ": an entry names a node past the tables");
+                if (!(kind == 1 ? target < m.nd : target < m.nf)) throw new Bad("directory " + d + ": an entry names a node past the tables");
             }
             ec += n;
         }
@@ -412,9 +412,9 @@ final class Nx {
             int at = (int) (m.fileTab + 64 * f);
             long sz = u64(b, at), first = u32(b, at + 8), n = u32(b, at + 12);
             int lg = u8(b, at + 16);
-            need(sz >= 0 && lg >= 16 && lg <= 20 && b[at + 17] == 0 && u16(b, at + 18) == 0 && zero(b, at + 52, 12), "file " + f + ": its record");
+            if (!(sz >= 0 && lg >= 16 && lg <= 20 && b[at + 17] == 0 && u16(b, at + 18) == 0 && zero(b, at + 52, 12))) throw new Bad("file " + f + ": its record");
             long chunk = 1L << lg;
-            need(n == sz / chunk + (sz % chunk != 0 ? 1 : 0) && first == rc && n <= m.nr - rc, "file " + f + ": its block count or reference range");
+            if (!(n == sz / chunk + (sz % chunk != 0 ? 1 : 0) && first == rc && n <= m.nr - rc)) throw new Bad("file " + f + ": its block count or reference range");
             rc += n;
         }
         need(rc == m.nr, "the files do not cover the block reference table");
@@ -422,10 +422,17 @@ final class Nx {
     }
 
     /** A path component (SPEC 6, 10): UTF-8, no NUL, no slash or backslash, not . or .. */
-    private static void checkName(byte[] b, int o, int n, String where) throws Bad {
-        for (int i = 0; i < n; i++) need(b[o + i] != 0 && b[o + i] != '/' && b[o + i] != '\\', where + ": a name with a NUL or a separator");
-        need(!(n == 1 && b[o] == '.') && !(n == 2 && b[o] == '.' && b[o + 1] == '.'), where + ": a . or .. name");
-        need(utf8(b, o, n) != null, where + ": a name that is not UTF-8");
+    // An archive has up to hundreds of thousands of entries, all checked at every open: in these loops a message is made only when it is thrown (need() is given it made), and a
+    // plain ASCII name needs no decoder. The launcher opens every game at its start: this was most of the time until Home had its games' states
+    private static void checkName(byte[] b, int o, int n, long dir) throws Bad {
+        for (int i = 0; i < n; i++) if (!(b[o + i] != 0 && b[o + i] != '/' && b[o + i] != '\\')) throw new Bad("directory " + dir + ": a name with a NUL or a separator");
+        if (n == 1 && b[o] == '.' || n == 2 && b[o] == '.' && b[o + 1] == '.') throw new Bad("directory " + dir + ": a . or .. name");
+        if (!ascii(b, o, n) && utf8(b, o, n) == null) throw new Bad("directory " + dir + ": a name that is not UTF-8");
+    }
+
+    private static boolean ascii(byte[] b, int o, int n) {
+        for (int i = o; i < o + n; i++) if (b[i] < 0) return false;
+        return true;
     }
 
     private static String utf8(byte[] b, int o, int n) {
@@ -460,17 +467,17 @@ final class Nx {
         while (sp > 0) {
             long d = stack[--sp];
             int dp = depth[sp];
-            need(dp <= 256, "snapshot " + snap + ": a tree deeper than 256 levels");
+            if (!(dp <= 256)) throw new Bad("snapshot " + snap + ": a tree deeper than 256 levels");
             int at = (int) (m.dirTab + 16 * d);
             long first = u32(b, at), n = u32(b, at + 4);
             for (long j = first; j < first + n; j++) {
                 int e = (int) (m.entryTab + 24 * j);
                 int t = (int) u32(b, e + 12);
                 if (u8(b, e + 16) == 2) {
-                    need(fileSeen[t] != stamp, "snapshot " + snap + ": file " + t + " twice in its tree");
+                    if (!(fileSeen[t] != stamp)) throw new Bad("snapshot " + snap + ": file " + t + " twice in its tree");
                     fileSeen[t] = stamp;
                 } else {
-                    need(dirSeen[t] != stamp, "snapshot " + snap + ": directory " + t + " twice in its tree (a cycle?)");
+                    if (!(dirSeen[t] != stamp)) throw new Bad("snapshot " + snap + ": directory " + t + " twice in its tree (a cycle?)");
                     dirSeen[t] = stamp;
                     if (sp == stack.length) { stack = Arrays.copyOf(stack, sp * 2); depth = Arrays.copyOf(depth, sp * 2); }
                     stack[sp] = t; depth[sp++] = dp + 1;

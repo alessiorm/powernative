@@ -20,7 +20,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, '../../..'))
 DIRS = ['dm/gfx/tools/dmsh_xlate_android', 'dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader', 'dm/third_party/ryujinx/src/Ryujinx.Common',
         'dm/third_party/ryujinx/src/Spv.Generator']
-FILES = ['dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj']
+# The central package versions and build properties affect NativeAOT even when no C# file changes.
+FILES = ['dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/gfx/tools/dmsh_xlate/dmsh_xlate.csproj',
+         'dm/third_party/ryujinx/Directory.Build.props', 'dm/third_party/ryujinx/Directory.Packages.props']
 
 
 def files(repo=REPO):
@@ -34,7 +36,7 @@ def files(repo=REPO):
 
 def sha():
     h = hashlib.sha256()
-    for f in files(): h.update(f.encode() + b'\0' + open(os.path.join(REPO, f), 'rb').read() + b'\0')
+    for f in files(): h.update(f.encode() + b'\0' + open_bytes(os.path.join(REPO, f)) + b'\0')
     return h.hexdigest()[:16]
 
 
@@ -90,7 +92,7 @@ def check_archive(path):
                 return [f'invalid or duplicate entry: {name}']
             seen.add(name)
             archive.extract(member, root)
-        packaged = set(files(root)) | source(root) | (seen & (tools | {lock}))
+        packaged = set(files(str(root))) | source(root) | (seen & (tools | {lock}))
         bad = [f'missing translator input: {name}' for name in sorted(expected - seen)]
         bad += [f'unexpected translator input: {name}' for name in sorted(packaged - expected)]
         bad += [f'translator input differs from checkout: {name}' for name in sorted(expected & seen)

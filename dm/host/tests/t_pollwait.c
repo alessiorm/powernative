@@ -28,10 +28,16 @@ static int test_timedwait(pthread_cond_t *cv, pthread_mutex_t *mutex, const stru
     // The real condition wait and SignalProcessWideKey still perform the wake.
     return pthread_cond_wait(cv, mutex);
 }
+static long slept;
+static int test_sleep(const struct timespec *ts, struct timespec *rem) {
+    (void)rem; slept = ts->tv_nsec; return 0;
+}
+#define nanosleep test_sleep
 #define now_ns test_now_ns
 #define clock_gettime test_clock_gettime
 #define pthread_cond_timedwait test_timedwait
 #include "../hle_thread.c"
+#undef nanosleep
 #undef now_ns
 #undef clock_gettime
 #undef pthread_cond_timedwait
@@ -126,5 +132,29 @@ int main(void) {
         puts("PASS: a thread's wait deadline is on the monotonic clock");
     }
 #endif
+    for (unsigned sites = 1; sites <= 5; sites++) {
+        uint64_t before = backoffs();
+        for (unsigned i = 0; i < 160; i++) {
+            uint64_t args[32] = {0};
+            args[19] = (i / 2) % sites;
+            svc_thread(0x0B, args);
+            slept = 0; args[0] = 20000; svc_thread(0x0B, args);
+            assert(slept >= 20000);
+            atomic_fetch_add(&poll_clock, 20000);
+        }
+        assert((backoffs() > before) == (sites <= 4));
+        uint64_t args[32] = {0, me_handle}; svc_thread(0x0C, args);
+    }
+    {   // Only two distinct zero-timeout targets can belong to a repeated poll.
+        thr_t *self = pthread_getspecific(g_keythr);
+        uint64_t before = backoffs();
+        for (unsigned i = 0; i < 160; i++) {
+            self->nsvc++;
+            poll_wait_end(0, R_TIMEOUT, r, i % 3);
+            atomic_fetch_add(&poll_clock, 20000);
+        }
+        assert(backoffs() == before);
+    }
+    puts("PASS: 20 us sleeps park and up to four recurring yield signatures back off");
     return 0;
 }

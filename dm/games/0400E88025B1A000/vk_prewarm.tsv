@@ -1,0 +1,43 @@
+recipe	1
+build	v131072	main=a7730d0f74d168d90422354c8317f76f	subsdk0=593524e167fecd3c7a42a184c9da3963	subsdk3=973102ab6bb2be3dc4f0c3a4c9e7e1c4	sdk=41d4de4a3b78214ad20c896960df0e5e
+# Unique Android draws for shader pairs with a logged frame-path link of at least 16 ms.
+state	1	cfmt0=122	cfmt1=78	dfmt=130	sfmt=130	ncolor=3	samples=1	topo=3	vin_u=32	att0.mask=15
+draw	1	b6e165bc24cb581d	4eff9e9e3a8c1845
+draw	1	113703e3fd623b48	f856b598b8fcaa61
+state	2	cfmt0=122	cfmt1=78	dfmt=130	sfmt=130	ncolor=3	samples=1	topo=3	att0.mask=15
+draw	2	0a6e1ca6d52ce84e	e2db0232c926db49
+draw	2	2e945ae2160fed37	3d75a86d778c263e
+draw	1	157d380231510252	9507f8e68c553d04
+draw	1	b6e165bc24cb581d	3a7d8dd72a6afff2
+draw	1	d8918497ad4004f3	e2db0232c926db49
+draw	2	2e945ae2160fed37	1514f1ff56f43558
+draw	1	b6e165bc24cb581d	dfb17cb6b73e3662
+draw	2	2e945ae2160fed37	c6937a7fac27fda7
+draw	1	b6e165bc24cb581d	0ac2f02240e5f032
+draw	2	e7555299bcd6a2f3	f4379a5e57c67130
+draw	1	b6e165bc24cb581d	3d75a86d778c263e
+draw	2	2e945ae2160fed37	1c84af142ae6ad33
+draw	1	b6e165bc24cb581d	33c4832c1d0e8c42
+state	3	cfmt0=97	ncolor=1	samples=1	topo=3	att0.mask=15
+draw	3	3ed1111fff79a0ca	8cdef8a0ae929f89
+state	4	dfmt=124	samples=1	topo=3	depth_clamp=1	vin_u=32
+draw	4	b6e165bc24cb581d	04edf317b5ecb44b
+state	5	cfmt0=122	cfmt1=78	dfmt=130	sfmt=130	ncolor=3	samples=1	topo=3	vin_u=32	att1.mask=15
+draw	5	b6e165bc24cb581d	d1803be7c30e1d27
+draw	5	113703e3fd623b48	71c9385a88944b1c
+draw	5	b6e165bc24cb581d	142b7f8ee916fe04
+draw	2	8b15d0678323bd4e	83bb93696b681fb5
+state	6	cfmt0=122	cfmt1=78	dfmt=130	sfmt=130	ncolor=3	samples=1	topo=3	vin_u=4	att1.mask=15
+draw	6	d12ff826d5f54a99	3dd9ffc96fa87b81
+state	7	cfmt0=37	dfmt=130	sfmt=130	ncolor=1	samples=1	topo=3	att0.mask=15
+draw	7	fd45c7d001e004e9	e68eb27b82d4f702
+state	8	cfmt0=122	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=1	att0.dst=1	att0.srca=1	att0.dsta=1	att0.mask=15
+draw	8	6169b6d51ec37abc	67e52c69db2f0fbe
+draw	2	8b15d0678323bd4e	80338d4e8a6f6fa5
+state	9	cfmt0=43	cfmt1=97	dfmt=130	sfmt=130	ncolor=2	samples=1	topo=3	att0.mask=15	att1.mask=15
+draw	9	3f5fadf8cc0b6f04	f271777e3f0e31b6
+draw	2	1cf2abd6b296f95b	ad184017a96e55be
+state	10	cfmt0=91	ncolor=1	samples=1	topo=3	att0.mask=15
+draw	10	3ed1111fff79a0ca	acf25e164c450edf
+state	11	cfmt0=122	cfmt1=78	dfmt=130	sfmt=130	ncolor=3	samples=1	topo=3	att1.mask=15
+draw	11	2e945ae2160fed37	d1803be7c30e1d27

@@ -52,9 +52,8 @@ import java.util.Locale;
 import javax.net.ssl.HttpsURLConnection;
 
 /**
- * The in-app updater (release app only, dev.bananative.android). Once per app start (a new process: not on a resume or a rotation), Home asks every release source
- * at once, with short timeouts (UpdateCheck.SOURCES: GitHub's releases API for moceure/BananaNative, the list, not /releases/latest: every release is a
- * pre-release, which /latest skips; then the same releases on git.eden-emu.dev's Forgejo API), each list through a URL with a fresh cache-busting query
+ * The in-app updater (release app only, dev.powernative). Once per app start (a new process: not on a resume or a rotation), Home asks every release source
+ * with short timeouts (UpdateCheck.SOURCES; the releases list includes previews), through a URL with a fresh cache-busting query
  * parameter and Cache-Control: no-cache, so no shared cache in front of a host can answer with an old list (releases(Source)). A source that fails is left out (a log line); when a release in
  * any answer is newer than this app (UpdateCheck.pickAll: the highest version) a full page (ReleasePage: the notes with their pictures, a bar with Update and Later) offers the update. Update downloads the release's own APK through its
  * browser_download_url (only on that source's own hosts; the source counts the download) into the cache, checks its size and, when the API gives a digest, its
@@ -262,7 +261,7 @@ final class Updater {
     private static boolean gone(Activity a) { return a.isFinishing() || a.isDestroyed(); }
 
     /** Home's start (MainActivity.onCreate, once per process): old downloads go, then the check; a newer release opens the release page */
-    static void onStart(Activity a) {
+    static void onStart(MainActivity a) {
         if (checkedThisStart) return;
         checkedThisStart = true;
         Context app = a.getApplicationContext();
@@ -285,7 +284,7 @@ final class Updater {
             if (u == null) { Log.i(TAG, "up to date (" + version(app) + ")"); return; }
             Log.i(TAG, u.tag() + " is newer than " + version(app) + ": " + u.apk.name);
             final UpdateCheck.Update got = u;
-            UI.post(() -> { if (!gone(a)) popup(a, got); });
+            UI.post(() -> { if (!gone(a)) a.offerRelease(got); });
         }, "nx-update-check").start();
     }
 

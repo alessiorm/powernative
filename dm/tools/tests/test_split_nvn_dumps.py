@@ -45,6 +45,44 @@ class NvnDumps(unittest.TestCase):
         self.assertEqual(ss.nvn_dumps('/nonexistent/nvn_shdump'), [])
 
 
+class RayTracing(unittest.TestCase):
+    def module(self):
+        ctl, code = nvn2(8)
+        ctl = bytearray(ctl)
+        struct.pack_into('<III', ctl, 0x5c, 0x70, 0x68, len(code))
+        data = bytearray(0x200)
+        data[0x60:0x64] = b'grsc'
+        struct.pack_into('<IQ', data, 0x7c, 1, 0x90)
+        struct.pack_into('<Q', data, 0xa0, 0x100)
+        struct.pack_into('<Q', data, 0x138, 0x180)
+        struct.pack_into('<QQII', data, 0x188, 0x200, 0x200 + len(ctl), len(code), len(ctl))
+        return data + ctl + code
+
+    def test_module_keeps_metadata_separate_from_graphics_jobs(self):
+        found = ss.bnsh_shaders(self.module(), 0, '/Archive/test')
+        (where, stage, ctl, code), = found
+        self.assertEqual(stage, 'rt')
+        key = ss.skey(ctl, code)
+        results = [('test', ss.uniq_keys(found), ss.var_pairs(found), {})]
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(io.StringIO()):
+            t = ss.split_tables(results, [], [], [], 1, None, {}, None)
+            self.assertNotIn(key, t['map'])
+            self.assertEqual(list(t['rt']), [key])
+            ss.write_rt_modules(root, t['rt'])
+            package = Path(root) / 'rt_modules.bin'
+            index = Path(root) / 'rt_modules.tsv'
+            self.assertEqual(package.read_bytes(), ss.package_record(ctl, code))
+            self.assertIn(f'{key}\t{where}', index.read_text())
+            ss.write_rt_modules(root, {})
+            self.assertFalse(package.exists() or index.exists())
+
+    def test_out_of_bounds_metadata(self):
+        data = self.module()
+        struct.pack_into('<I', data, 0x260, 0x70)
+        with self.assertRaisesRegex(SystemExit, 'RTCore metadata extent'):
+            ss.bnsh_shaders(data, 0, '/Archive/test')
+
+
 class TaskMesh(unittest.TestCase):
     """NVN2 task / mesh programs: their stage from control +0x56 (their SPH says vertex), their translator layout, the per-primitive values from the second header (checked against the paired pixel shader)"""
     def mesh(self):
@@ -66,6 +104,15 @@ class TaskMesh(unittest.TestCase):
             ctl[0x5f] = 2; self.assertNotIn('mesh', ss.mesh_facts('m', 'ms', bytes(ctl), bytes(code), {}, set()))
         self.assertIn('neither points (1) nor triangles (3)', log.getvalue())
 
+    def test_primitive_id_precedes_generic_planes(self):
+        ctl, code = self.mesh()
+        code = bytearray(code)
+        code[0x80 + 0x35] = 1
+        self.assertEqual(ss.mesh_facts('m', 'ms', ctl, code, {}, set())['mesh'][-3:], [-1, -4, 8])
+        code[0x80 + 0x35] = 2
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertNotIn('mesh', ss.mesh_facts('m', 'ms', ctl, code, {}, set()))
+
     def test_clip_distances(self):   # clip distances 0 and 1 (byte 0x48 bits 0 and 1, attributes 0x2c0 / 0x2c4) after the generics, as The Duskbloods Network Test's f73673e585626e6e
         ctl, code = self.mesh(); code = bytearray(code)
         code[0x48] = 0x03
@@ -75,6 +122,21 @@ class TaskMesh(unittest.TestCase):
             bad = bytearray(code); bad[byte] |= 1 << bit
             with contextlib.redirect_stdout(io.StringIO()) as log: self.assertNotIn('mesh', ss.mesh_facts('m', 'ms', ctl, bytes(bad), {}, set()))
             self.assertIn('besides the point size, position, the generic vectors and the clip distances', log.getvalue())
+
+    def test_flat_inputs_can_be_padded_or_unused_by_another_pixel_shader(self):
+        ctl, code = self.mesh()
+        for second in (0, 0x80):
+            ctl = bytearray(ctl)
+            struct.pack_into('<I', ctl, 0x64, second)
+            a, b = bytearray(0x38), bytearray(0x38)
+            a[0x18] = a[0x20] = a[0x21] = 1  # vertex 0, unwritten 8 and 9
+            b[0x19] = 1  # location 1 is per primitive only with a second header
+            keys = {k: ('/a', 'ps', b'', ps) for k, ps in [('a', a), ('b', b)]}
+            with contextlib.redirect_stdout(io.StringIO()) as log:
+                f = ss.mesh_facts('m', 'ms', ctl, code, keys, {('m', k, 'mesh') for k in keys})
+            self.assertEqual(log.getvalue(), '')
+            tail = [-1, 8, -2, 8, 9] if second else [-2, 1, 8, 9]
+            self.assertEqual(f['mesh'], [128, 64, 256, 0, 1, 2, 3, 4, 5] + tail)
 
     def test_stage_byte(self):
         ctl, code = self.mesh()

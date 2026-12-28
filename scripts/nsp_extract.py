@@ -44,7 +44,7 @@ def extract(path, out, verify=True, say=print):
                 os.replace(tmp, dest)
             except BaseException:
                 shutil.rmtree(tmp, ignore_errors=True); raise
-            say(f'{path.name}: {cnmt.TYPES[pkg.kind]} {pkg.id:016X} v{pkg.version} → {dest} ({len(pkg.files):,} files, {need / 2**20:.1f} MiB)')
+            say(f'{path.name}: {cnmt.TYPES[pkg.kind]} {pkg.id:016X} v{pkg.version} to {dest} ({len(pkg.files):,} files, {need / 2**20:.1f} MiB)')
             made.append(dest)
     return made
 

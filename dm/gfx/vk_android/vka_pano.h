@@ -377,7 +377,8 @@ static int pano_frame(float *n, float *f, float *fdec, float *ub, float *pc) {
         if (g_pano.spin == 1 && (double)(now - g_pano.black_ns) >= wait * 1e6 && !g_pano.loading && g_pano_avg_n >= 3 && g_pano.steady >= 8) {
             if (day_f > 0.35f && cut > 0 && left > 0) {
                 int steps = (int)VKA_ENV("DM_OOT_PANO_SPIN_STEPS", 6); steps = steps < 4 ? 4 : steps > 12 ? 12 : steps;
-                uint64_t a = vka_present_reserved() + 1; float nr = 0.0f; uint32_t yb, nb;   // sprint 3b: the near plane stays the game's: the projection used that frame was the old one ("planes 0.100..25000"), the depth decoded with the moved near stored land ~20 km off (blocks in the sky) memcpy(&yb, &yaw, 4); memcpy(&nb, &nr, 4);
+                uint64_t a = vka_present_reserved() + 1; float nr = 0.0f; uint32_t yb, nb;   // sprint 3b: the near plane stays the game's: the projection used that frame was the old one ("planes 0.100..25000"), the depth decoded with the moved near stored land ~20 km off (blocks in the sky)
+                memcpy(&yb, &yaw, 4); memcpy(&nb, &nr, 4);
                 atomic_store(&g_spin_yaw, yb); atomic_store(&g_spin_near, nb); atomic_store(&g_spin_steps, (uint32_t)steps);
                 atomic_store(&g_spin_end, a + steps); atomic_store(&g_spin_tk, a);
                 atomic_store_explicit(&g_pano_full_until, a + steps - 1, memory_order_relaxed);

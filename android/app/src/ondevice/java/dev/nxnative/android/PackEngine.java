@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.IntConsumer;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -145,7 +146,9 @@ final class PackNative {
     }
 
     /** Unpacks the Python home and the tools when this APK's are not there yet, loads the library and starts Python (once per process) */
-    private static synchronized File start() throws IOException {
+    private static File start() throws IOException { return start(null); }
+
+    static synchronized File start(IntConsumer unpackPercent) throws IOException {
         if (root != null) { GamePacks.overlay(new File(root, "repo")); return root; }   // a game pack may come in while this process lives (GamePacks)
         if (app == null) throw new IllegalStateException("PackNative.context not set");
         String version;
@@ -158,8 +161,14 @@ final class PackNative {
             long t0 = System.nanoTime();
             File tmp = new File(base, version + ".tmp");
             Job.deleteTree(tmp);
-            unzip("pack/python.zip", new File(tmp, "python"));
-            unzip("pack/tools.zip", new File(tmp, "repo"));
+            // AssetInputStream.available() is the number of bytes remaining in the asset.
+            // Count both archives together so the bar never resets between them.
+            try (InputStream python = app.getAssets().open("pack/python.zip");
+                 InputStream tools = app.getAssets().open("pack/tools.zip")) {
+                long total = (long) python.available() + tools.available();
+                unzip("pack/python.zip", python, new File(tmp, "python"), total, tools.available(), unpackPercent);
+                unzip("pack/tools.zip", tools, new File(tmp, "repo"), total, 0, unpackPercent);
+            }
             if (!tmp.renameTo(dir)) throw new IOException("cannot rename " + tmp + " to " + dir);
             Log.i(TAG, "unpacked the packer " + version + " in " + (System.nanoTime() - t0) / 1_000_000 + " ms");
         }
@@ -176,17 +185,31 @@ final class PackNative {
         return root;
     }
 
-    private static void unzip(String asset, File to) throws IOException {
+    private static void unzip(String asset, InputStream in, File to, long total, long later, IntConsumer progress) throws IOException {
         String top = to.getCanonicalPath() + File.separator;
         byte[] buf = new byte[1 << 16];
-        try (InputStream in = app.getAssets().open(asset); ZipInputStream z = new ZipInputStream(in)) {
+        int last = -1;
+        try (ZipInputStream z = new ZipInputStream(new java.io.BufferedInputStream(in, buf.length))) {
             ZipEntry e;
             while ((e = z.getNextEntry()) != null) {
-                File f = new File(to, e.getName());
+                if (progress != null && total > 0) {
+                    int percent = ModProgress.unpackPercent(total, later + in.available());
+                    if (percent > last) {
+                        progress.accept(percent);
+                        last = percent;
+                    }
+                }
+                String name = e.getName();
+                boolean table = name.endsWith(".tsv.bnt");
+                File f = new File(to, table ? name.substring(0, name.length() - 4) : name);
                 if (!f.getCanonicalPath().startsWith(top)) throw new IOException(asset + ": entry outside its folder: " + e.getName());
                 if (e.isDirectory()) { f.mkdirs(); continue; }
                 f.getParentFile().mkdirs();
                 try (OutputStream out = new FileOutputStream(f)) {
+                    if (table) {
+                        ProfileTables.restore(z, out);
+                        continue;
+                    }
                     int n;
                     while ((n = z.read(buf)) > 0) out.write(buf, 0, n);
                 }

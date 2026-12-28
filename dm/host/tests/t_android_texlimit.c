@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../gfx/vk_android/vka_texlimit.h"
+#include "../../gfx/tex/nvn_deswizzle.h"
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -121,7 +122,60 @@ static int run_budget(int old, int fresh, uint64_t each, uint64_t limit, int fra
     *bytes_left = bytes; free(im); free(c); return busy;
 }
 
+// Independently pack a solid image over untouched padding. Every byte the
+// eviction policy calls covered must have received the clear value.
+static void test_clear_layouts(void) {
+    int covered = 0;
+    for (unsigned order = 0; order < 2; order++) {
+        for (unsigned i = 0; i < 200; i++) {
+            uint32_t w = 16 * (1 + i % 13) - (i % 3 == 0), h = 1 + i * 53 % 451;
+            nvn_texdesc d = {.target = 1, .format = 0x25, .width = w, .height = h, .depth = 1, .levels = 1, .gob_order = order};
+            nvn_texlayout layout;
+            nvn_tex_layout(&d, &layout);
+            unsigned th, td;
+            nvn_tex_level_tiles(&d, 0, &th, &td);
+            uint64_t bytes = vktl_clear_bytes(4 * w, h, nvn_tex_level_gobs(&d, 0), th);
+            if (!bytes) continue;
+            uint8_t *pixels = malloc(4 * w * h), *storage = calloc(1, layout.size);
+            if (!pixels || !storage) {
+                free(pixels); free(storage);
+                CHECK(0, "allocation for clear test");
+                return;
+            }
+            memset(pixels, 255, 4 * w * h);
+            CHECK(!nvn_swizzle(&d, 0, 0, pixels, 4 * w, storage), "swizzle %ux%u", w, h);
+            CHECK(bytes <= layout.size && !memchr(storage, 0, bytes), "clear includes padding at %ux%u order %u", w, h, order);
+            free(storage); free(pixels);
+            covered++;
+        }
+    }
+    CHECK(covered > 0, "tested nonempty clear ranges");
+}
+
+static void test_supersede(void) {
+    uint64_t small = vktl_clear_bytes(2048, 512, 32, 4);
+    uint64_t big = vktl_clear_bytes(8192, 2048, 128, 4);
+    CHECK(small == MIB && big == 16 * MIB, "complete block rows");
+    CHECK(!vktl_clear_bytes(4092, 1024, 64, 4), "four padding bytes per row");
+    CHECK(!vktl_clear_bytes(4096, 1024, 128, 4), "packaged row pitch");
+    CHECK(!vktl_clear_bytes(4096, 1024, 64, 32), "invalid tile height");
+    CHECK(vktl_clear_bytes(4096, 1023, 64, 4) == 4096 * 896, "partial last block row");
+    CHECK(!vktl_covered(4 * MIB, small, 7, 7), "smaller alias cannot retire a larger image");
+    CHECK(!vktl_covered(4 * MIB, big, 7, 8) && !vktl_covered(4 * MIB, big, 0, 0), "different or unknown generation");
+    CHECK(!vktl_covered(0, big, 7, 7) && !vktl_covered(big + 1, big, 7, 7), "unknown or incomplete coverage");
+    int mark = vktl_covered(4 * MIB, big, 7, 7);
+    CHECK(mark && vktl_covered(big, big, 7, 7), "full range covered");
+    CHECK(vktl_protect_gpu(1, 1, mark, 30, 1), "29 frames");
+    CHECK(vktl_protect_gpu(1, 0, mark, 31, 1), "switch off after a clear");
+    int gpu = vktl_protect_gpu(1, 1, mark, 31, 1);
+    CHECK(!gpu && vktl_evictable(31, 1, 0, gpu, 0, 0, 0), "eligible after 30 frames");
+    CHECK(!vktl_evictable(31, 1, 1, gpu, 0, 0, 0) && !vktl_evictable(31, 1, 0, gpu, 0, 1, 0), "hold and fence");
+    CHECK(vktl_protect_gpu(1, 1, 0, 45, 15), "fresh GPU content is protected");
+}
+
 int main(void) {
+    test_clear_layouts();
+    test_supersede();
     vktl_cfg fix = vktl_cfg_default();                    // DM_VK_IMG_RESERVE_MB=0, DM_VK_IMG_PSI=1: the shipped policy
     vktl_cfg off = vktl_cfg_default(); off.psi = 0;       // DM_VK_IMG_PSI=0: the build before this rule, as v0.3.24 had it
 

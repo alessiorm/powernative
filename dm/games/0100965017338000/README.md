@@ -58,3 +58,7 @@ General changes first needed here; each applies to every game:
 - Only one board and one minigame were played; the other boards, modes (Koopathlon, Bowser Kaboom Squad, Rhythm Kitchen, …) and most minigame NROs were not loaded. Motion minigames were turned off at the prompt.
 - Only the 2.3.0 build (`v458752`) is registered.
 - iPhone: not built, not installed, not tested.
+
+## Fast Prepare
+
+The [upstream scan](https://github.com/igawa6/peanuts-native/commit/11262e5c2ca00ead4f13a4b86e6f160a1ccf244a) lists [all 284 shader sources](shader_files.tsv). This adds 12 files beyond the first occurrences recorded in the shader map. These files can contribute pairs of previously seen keys. Local Android timings remain unverified.

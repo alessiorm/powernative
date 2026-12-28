@@ -273,3 +273,22 @@ int nvn_tbuf_rows(uint64_t n, uint32_t bpb, uint32_t align, uint32_t *w, uint32_
     *row = (uint32_t)r;
     return *h == 1 || r == (uint64_t)NVN_TBUF_ROW * bpb;   // several rows must lie back to back, as the wrapped address assumes
 }
+
+// NVN storage class (NVNstorageClass): the GPU page-table storage kind with bit 8 (0x100) set.
+// 0x100 is NVN_STORAGE_CLASS_BUFFER (pitch-linear: BUFFER target, LINEAR and LINEAR_RENDER_TARGET).
+// Maxwell (NVN1, nvn2 == 0) separates pitch-linear (0x100) from non-compressible block-linear (0x1FE = 0x100 | NV_MMU_PTE_KIND_GENERIC_16BX2)
+// and gives compressible textures (NVN_TEXTURE_FLAGS_COMPRESSIBLE) one class per depth/stencil format or color bytes-per-block and sample count.
+// Ampere (NVN2 / Switch 2, nvn2 != 0) has unified generic kinds: pitch-linear and non-compressible block-linear share 0x100,
+// and compressible textures take one depth/stencil class (0x120) and one color class (0x140).
+// ELDEN RING Tarnished Edition (main+0x2eec11c) sends 0x100 to its 2176 MB main pool and other classes (apart from its probe class) to dedicated COMPRESSIBLE pools,
+// so a separate non-compressible class on NVN2 overflowed its 512 MB fallback pool on world load. Ocarina of Time (0400486024DEC000,
+// agl::utl::DynamicTextureAllocator) aliases one virtual pool per distinct class, so Maxwell's 41 compressible classes on NVN2 misrendered on Qualcomm.
+int nvn_tex_storage_class(const nvn_texdesc *d, int nvn2) {
+    if (d->target == 0xA || (d->flags & 0x50)) return 0x100;   // NVN_STORAGE_CLASS_BUFFER (BUFFER target, LINEAR, LINEAR_RENDER_TARGET)
+    if (!(d->flags & 0x8)) return nvn2 ? 0x100 : 0x1FE;        // Ampere NVN2 unifies non-compressible with 0x100; Maxwell NVN1 uses GENERIC_16BX2 (0x1FE)
+    if (nvn2) return d->format >= 0x31 && d->format <= 0x36 ? 0x120 : 0x140;   // Ampere: one compressible depth/stencil class, one color class
+    int ms = d->samples >= 8 ? 3 : d->samples >= 4 ? 2 : d->samples >= 2 ? 1 : 0;
+    if (d->format >= 0x31 && d->format <= 0x36) return 0x120 + (d->format - 0x31) * 4 + ms;
+    int bpb = fmt_of(d->format).bpb;
+    return 0x140 + (bpb & 0x1F) * 4 + ms;
+}

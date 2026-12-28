@@ -27,3 +27,8 @@ def inst_len(ctl):   # the instructions (SPH included)
 def c1_segment(ctl, code):   # the c1 constant segment at the end of the code area
     a, e = struct.unpack_from('<II', ctl, 0x40)
     return code[a:e] if a <= e <= len(code) else b''
+
+
+def compute_local_memory(ctl):
+    """NVN2 compute local bytes per thread. The field at +0x50 counts a whole warp."""
+    return struct.unpack_from('<I', ctl, 0x68)[0] if len(ctl) >= 0x6c else 0

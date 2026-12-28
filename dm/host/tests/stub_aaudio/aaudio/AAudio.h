@@ -19,6 +19,7 @@ void AAudioStreamBuilder_setDataCallback(AAudioStreamBuilder *, AAudioStream_dat
 void AAudioStreamBuilder_setErrorCallback(AAudioStreamBuilder *, AAudioStream_errorCallback, void *);
 aaudio_result_t AAudioStreamBuilder_openStream(AAudioStreamBuilder *, AAudioStream **); aaudio_result_t AAudioStreamBuilder_delete(AAudioStreamBuilder *);
 aaudio_result_t AAudioStream_close(AAudioStream *); aaudio_result_t AAudioStream_requestStart(AAudioStream *); aaudio_result_t AAudioStream_requestStop(AAudioStream *);
+int32_t AAudioStream_getXRunCount(AAudioStream *);
 int32_t AAudioStream_getBufferCapacityInFrames(AAudioStream *); int32_t AAudioStream_getDeviceId(AAudioStream *); int32_t AAudioStream_getFramesPerBurst(AAudioStream *);
 int32_t AAudioStream_getPerformanceMode(AAudioStream *); int32_t AAudioStream_getSampleRate(AAudioStream *); int32_t AAudioStream_getSharingMode(AAudioStream *);
 aaudio_stream_state_t AAudioStream_getState(AAudioStream *); aaudio_result_t AAudioStream_setBufferSizeInFrames(AAudioStream *, int32_t);

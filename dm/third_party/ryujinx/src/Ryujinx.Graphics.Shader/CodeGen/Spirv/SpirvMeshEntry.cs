@@ -85,7 +85,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             SpvInstruction pWg = context.TypePointer(StorageClass.Workgroup, tU32);
             SpvInstruction pOutF32 = context.TypePointer(StorageClass.Output, tF32), pOutVec4 = context.TypePointer(StorageClass.Output, tVec4);
 
-            SpvInstruction posVar = null, idxVar = null, cullVar = null;
+            SpvInstruction posVar = null, idxVar = null, cullVar = null, primitiveId = null;
             bool points = mesh.Points;
             bool pointSize = mesh.IsMesh && mesh.Planes.Contains(MeshShaderInfo.PointSizePlane);
             int clipDistances = mesh.IsMesh ? mesh.ClipDistances : 0;
@@ -145,6 +145,15 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                     context.AddGlobalVariable(v);
                     primGenerics[g] = v;
                     io.Add(v);
+                }
+
+                if (mesh.PrimitivePlanes.Contains(MeshShaderInfo.PrimitiveIdPlane))
+                {
+                    primitiveId = context.Variable(context.TypePointer(StorageClass.Output, context.TypeArray(tU32, U((uint)mesh.MaxPrimitives))), StorageClass.Output);
+                    context.Decorate(primitiveId, Decoration.BuiltIn, (SpvLiteralInteger)BuiltIn.PrimitiveId);
+                    context.Decorate(primitiveId, Decoration.PerPrimitiveEXT);
+                    context.AddGlobalVariable(primitiveId);
+                    io.Add(primitiveId);
                 }
 
                 idxVar = context.Variable(context.TypePointer(StorageClass.Output, context.TypeArray(points ? tU32 : tUVec3, U((uint)mesh.MaxPrimitives))), StorageClass.Output);
@@ -311,10 +320,14 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                     });
                 }
 
-                if (!copied && primGenerics.Count != 0)
+                if (!copied && (primGenerics.Count != 0 || primitiveId != null))
                 {
                     ForEach(lid, mesh.MaxPrimitives, t =>
                     {
+                        if (primitiveId != null)
+                        {
+                            context.Store(context.AccessChain(context.TypePointer(StorageClass.Output, tU32), primitiveId, t), U(0));
+                        }
                         foreach (SpvInstruction g in primGenerics.Values)
                         {
                             context.Store(context.AccessChain(pOutVec4, g, t), init);
@@ -429,11 +442,16 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                         }
                     });
 
-                    if (primGenerics.Count != 0)
+                    if (primGenerics.Count != 0 || primitiveId != null)
                     {
                         ForEach(lid, mesh.MaxPrimitives, t =>
                         {
                             SpvInstruction b = context.IMul(tU32, t, U((uint)primSlots));
+                            if (primitiveId != null)
+                            {
+                                SpvInstruction id = Component(primCopy, mesh.PrimitivePlanes, b, MeshShaderInfo.PrimitiveIdPlane);
+                                context.Store(context.AccessChain(context.TypePointer(StorageClass.Output, tU32), primitiveId, t), context.Bitcast(tU32, id));
+                            }
                             foreach ((int g, SpvInstruction output) in primGenerics)
                             {
                                 context.Store(context.AccessChain(pOutVec4, output, t), Vec4(primCopy, mesh.PrimitivePlanes, b, 4 + 4 * g));
@@ -522,7 +540,11 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                         Guarded(context.LogicalNot(tBool, isVertex), () => Scatter(context.ISub(tU32, word, U((uint)mesh.PrimitiveBaseWord)), mesh.PrimitiveChunkWords, mesh.MaxPrimitives,
                             mesh.PrimitivePlanes, (t, plane) =>
                             {
-                                if (plane != MeshShaderInfo.NoOutput)
+                                if (plane == MeshShaderInfo.PrimitiveIdPlane)
+                                {
+                                    context.Store(context.AccessChain(context.TypePointer(StorageClass.Output, tU32), primitiveId, t), context.Bitcast(tU32, f));
+                                }
+                                else if (plane != MeshShaderInfo.NoOutput)
                                 {
                                     context.Store(context.AccessChain(pOutF32, primGenerics[(plane - 4) >> 2], t, U((uint)(plane & 3))), f);
                                 }

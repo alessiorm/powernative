@@ -43,3 +43,20 @@ sys_resource	0x1400000
 # Each material's shaders inline in its cooked package, the packages in the IoStore container (PJ045-Sage.utoc), the global shaders in the pak: shader_split.py ue_legacy_jobs, uepak.shader_map_entries, uepak.sage_record
 shader_groups	GlobalShaderCache=global #Engine/=engine #pj045/=game
 shader_note	Yoshi and the Mysterious Book shaders
+
+# Game resolution scales the 1536x864 scene. Keep both dynamic bounds at the selected percentage.
+ue_set	r.ScreenPercentage	100.0	DM_UE_RES_1536X864
+ue_set	r.DynamicRes.MinScreenPercentage	100.0	DM_UE_RES_1536X864
+ue_set	r.DynamicRes.MaxScreenPercentage	100.0	DM_UE_RES_1536X864
+ue_set	r.ScreenPercentage	83.3333	DM_UE_RES_1280X720
+ue_set	r.DynamicRes.MinScreenPercentage	83.3333	DM_UE_RES_1280X720
+ue_set	r.DynamicRes.MaxScreenPercentage	83.3333	DM_UE_RES_1280X720
+ue_set	r.ScreenPercentage	62.5	DM_UE_RES_960X540
+ue_set	r.DynamicRes.MinScreenPercentage	62.5	DM_UE_RES_960X540
+ue_set	r.DynamicRes.MaxScreenPercentage	62.5	DM_UE_RES_960X540
+ue_set	r.ScreenPercentage	55.5555	DM_UE_RES_854X480
+ue_set	r.DynamicRes.MinScreenPercentage	55.5555	DM_UE_RES_854X480
+ue_set	r.DynamicRes.MaxScreenPercentage	55.5555	DM_UE_RES_854X480
+ue_set	r.ScreenPercentage	50.0	DM_UE_RES_768X432
+ue_set	r.DynamicRes.MinScreenPercentage	50.0	DM_UE_RES_768X432
+ue_set	r.DynamicRes.MaxScreenPercentage	50.0	DM_UE_RES_768X432

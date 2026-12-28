@@ -146,8 +146,7 @@ class Pick(unittest.TestCase):
         self.assertLessEqual(SS.BATCH, 16)
 
 
-@unittest.skipIf(zstd is None, 'no zstd in this Python')
-class Check(unittest.TestCase):
+class SampleFixture:
     N = 40
 
     def setUp(self):
@@ -171,6 +170,84 @@ class Check(unittest.TestCase):
             return str(out), 0, len(keys)
         return fn
 
+    def resumable(self, stop_after=None, made=None):
+        """a translate_fn as the real one keeps its work: a result file a shader in work/layer (only the keys without one are 'translated', into made), then the library;
+        stop_after: a KeyboardInterrupt (the launcher's stop) after that many new results"""
+        def fn(game, work, keys, infos, rom, main, jobs):
+            res = Path(work) / 'layer' / 'lib' / 'v-x' / 'results'; res.mkdir(parents=True, exist_ok=True)
+            new = 0
+            for k in keys:
+                if (res / f'{k}.r').is_file(): continue
+                if stop_after is not None and new >= stop_after: raise KeyboardInterrupt
+                (res / f'{k}.r').write_bytes(b'r'); new += 1
+                if made is not None: made.append(k)
+            return self.translate()(game, work, keys, infos, rom, main, jobs)
+        return fn
+
+
+@unittest.skipIf(zstd is None, 'no zstd in this Python')
+class Probe(SampleFixture, unittest.TestCase):
+    N = 300
+
+    def check(self, fn):
+        return SS.run(self.game, self.pack, '111111111111', ABI, INPUTS, self.t / 'status',
+                      'romfs', None, self.N, 5, 1, translate_fn=fn, out=lambda *_: None,
+                      scratch=self.t / 'private')
+
+    def test_difference_stops_the_build(self):
+        calls = []
+        def build(*args):
+            calls.append(len(args[2]))
+            return self.translate(self.mods)(*args)
+        code, rec = self.check(build)
+        self.assertEqual(calls, [8])
+        self.assertEqual((code, rec['sample'], rec['mismatches'], rec['total']), (SS.EXIT_DIFFERENT, 8, 8, 300))
+        self.assertFalse((self.pack / f'shaders/v-{LAYER.chain_version()}').exists())
+
+    def test_matching_probe_cannot_accept(self):
+        calls = []
+        def build(*args):
+            calls.append(args[2])
+            changed = min(set(self.mods) - set(calls[0]))
+            return self.translate({changed})(*args)
+        code, rec = self.check(build)
+        self.assertEqual(list(map(len, calls)), [8, 300])
+        self.assertEqual((code, rec['sample'], rec['mismatches']), (SS.EXIT_DIFFERENT, 300, 1))
+
+    def test_missing_probe_entry_is_inconclusive(self):
+        def build(game, work, keys, *args):
+            if len(keys) == 8:
+                path, rc, _ = self.translate(self.mods)(game, work, keys[1:], *args)
+                return path, rc, len(keys)
+            return self.translate()(game, work, keys, *args)
+        code, rec = self.check(build)
+        self.assertEqual((code, rec['sample']), (SS.EXIT_ACCEPTED, 300))
+
+    def test_private_results_survive_stop(self):
+        made = []
+        code, _ = self.check(self.resumable(stop_after=4, made=made))
+        self.assertEqual(code, SS.EXIT_STOPPED)
+        self.assertTrue((self.t / 'status' / SS.STOPPED_FILE).exists())
+        self.assertFalse((self.t / 'status/layer').exists())
+        self.assertEqual(SS.reused_results(self.t / 'private', self.mods), 4)
+        code, rec = self.check(self.resumable(made=made))
+        self.assertEqual((code, rec['reused']), (SS.EXIT_ACCEPTED, 4))
+        self.assertCountEqual(made, self.mods.keys())
+        self.assertFalse((self.t / 'private/layer').exists())
+        self.assertFalse((self.t / 'status' / SS.RESUME_FILE).exists())
+
+    def test_vertex_includes_all_pixel_partners(self):
+        keys = sorted(self.mods)
+        infos = [(k, SS.VERTEX if i % 2 == 0 else 1, 0) for i, k in enumerate(keys)]
+        pairs = {k: [keys[i + 1]] for i, k in enumerate(keys) if i % 2 == 0}
+        probe = SS.probe_keys(keys, infos, pairs, 5)
+        self.assertTrue(set(probe).intersection(pairs))
+        for k in probe:
+            self.assertTrue(set(pairs.get(k, [])).issubset(probe))
+
+
+@unittest.skipIf(zstd is None, 'no zstd in this Python')
+class Check(SampleFixture, unittest.TestCase):
     def run_check(self, n, seed=5, tamper=(), inputs=INPUTS, abi=ABI):
         return SS.run(self.game, self.pack, '111111111111', abi, inputs, self.t / 'work', 'romfs', None, n, seed, 1, translate_fn=self.translate(tamper), out=lambda *_: None)
 
@@ -254,20 +331,6 @@ class Check(unittest.TestCase):
             code, rec = SS.run(self.game, self.pack, '111111111111', ABI, INPUTS, self.t / 'ws', 'romfs', None, self.N, 1, 1, translate_fn=fn, out=lambda *_: None)
             self.assertEqual(code, SS.EXIT_STOPPED)
             self.assertFalse(SS.result_path(self.pack / 'shaders', LAYER.chain_version()).exists(), 'no verdict recorded')
-
-    def resumable(self, stop_after=None, made=None):
-        """a translate_fn as the real one keeps its work: a result file a shader in work/layer (only the keys without one are 'translated', into made), then the library;
-        stop_after: a KeyboardInterrupt (the launcher's stop) after that many new results"""
-        def fn(game, work, keys, infos, rom, main, jobs):
-            res = Path(work) / 'layer' / 'lib' / 'v-x' / 'results'; res.mkdir(parents=True, exist_ok=True)
-            new = 0
-            for k in keys:
-                if (res / f'{k}.r').is_file(): continue
-                if stop_after is not None and new >= stop_after: raise KeyboardInterrupt
-                (res / f'{k}.r').write_bytes(b'r'); new += 1
-                if made is not None: made.append(k)
-            return self.translate()(game, work, keys, infos, rom, main, jobs)
-        return fn
 
     def run_resumable(self, work, fn, n=None, seed=None, rom='romfs', lines=None):
         return SS.run(self.game, self.pack, '111111111111', ABI, INPUTS, work, rom, None, n or self.N, seed, 1, translate_fn=fn, out=(lines.append if lines is not None else lambda *_: None), n_first=0)
@@ -409,7 +472,7 @@ class Wiring(unittest.TestCase):
         self.assertIn('DM_SHADER_SAMPLE\t', self.text('docs/env_switches.tsv'))
         self.assertIn('Sampled keep', self.text('android/SHADERS.md'))
         pt = self.text('android/app/src/main/java/dev/nxnative/android/PrepareText.java')
-        self.assertRegex(pt, r'CHECKING_SHADERS\(\) \{ return Words\.s\("[a-z0-9_]+", "Ready \\u00b7 checking shaders'); self.assertIn('"Shaders up to date"', pt)   # the words the player reads: neither says "older"
+        self.assertRegex(pt, r'CHECKING_SHADERS\(\) \{ return Words\.s\("[a-z0-9_]+", "Checking shaders'); self.assertIn('"Shaders up to date"', pt)   # the words the player reads: neither says "older"
 
 
 if __name__ == '__main__':

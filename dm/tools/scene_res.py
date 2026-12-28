@@ -346,7 +346,7 @@ def make(root, out, g, chosen=None, z=None):
         packed, scales = guarded(f'{p.path} ({name})', p.rewrite, scale, mode)
         write_atomic(out / name / p.path, packed)
         made.append((name, scale, mode, label, scales))
-        print(f'  {name}: {mode} {scale:g} → {",".join(f"{v:.6g}" for v in scales)} ({len(packed)} bytes, the original {len(p.raw)})', flush=True)
+        print(f'  {name}: {mode} {scale:g} -> {",".join(f"{v:.6g}" for v in scales)} ({len(packed)} bytes, the original {len(p.raw)})', flush=True)
     rows = [f'source\t{p.path}\t{p.member}\t{len(p.raw)}\t{hashlib.sha256(p.raw).hexdigest()}\n', f'original\t{",".join(f"{v:.6g}" for v in p.scales())}\n']
     rows += [f'preset\t{n}\t{s:g}\t{m}\t{",".join(f"{v:.6g}" for v in sc)}\t{lb}\n' for n, s, m, lb, sc in made]
     write_atomic(out / MANIFEST, ''.join(rows).encode())

@@ -22,6 +22,11 @@ static const char smaps[] =
     "7700000000-7700001000 rw-p 00000000 00:00 0                              [stack]\n" FIELDS(8, 8, 0);
 
 int main(void) {
+    uint64_t base = vkrs_kb("Name: game\nVmRSS: 2097152 kB\n", "VmRSS");
+    CHECK(vkrs_growth(base, 3145728, 3000000000ull), "1 GiB growth");
+    CHECK(!vkrs_growth(base, 3145727, 3000000000ull), "below threshold");
+    CHECK(!vkrs_growth(base, 4194304, 2999999999ull), "scans too close");
+    CHECK(!vkrs_growth(base, 0, 4000000000ull) && !vkrs_growth(0, base, 4000000000ull), "missing sample");
     const uint64_t glo = 0x7000000000ull, ghi = 0x7100000000ull;
     vkrs_t s; vkrs_init(&s); vkrs_text(&s, glo, ghi, smaps, sizeof smaps - 1);
     CHECK(s.rss[VKRS_GUEST] == 1000 && s.swap[VKRS_GUEST] == 200 && s.maps[VKRS_GUEST] == 1, "guest: rss %llu swap %llu maps %ld", (unsigned long long)s.rss[VKRS_GUEST], (unsigned long long)s.swap[VKRS_GUEST], s.maps[VKRS_GUEST]);

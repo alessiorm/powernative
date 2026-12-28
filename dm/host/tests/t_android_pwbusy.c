@@ -9,6 +9,23 @@ static int fails;
 static vkpb_set S(void) { vkpb_set s; memset(&s, 0, sizeof s); return s; }
 
 int main(void) {
+    // An interrupted process leaves exactly the unfinished slots readable.
+    vkpb_slots slots = {0};
+    FILE *file = tmpfile();
+    CHECK(file != NULL, "slot file");
+    if (!file) return 1;
+    int fd = fileno(file);
+    CHECK(vkpb_change(&slots, 37, 1) == 0 && vkpb_write_slot(fd, 0, 37), "start");
+    CHECK(vkpb_change(&slots, 37, 1) == -1 && vkpb_change(&slots, 37, 0) == -1 && slots.key[0] == 37, "overlap");
+    CHECK(vkpb_change(&slots, 41, 1) == 1 && vkpb_write_slot(fd, 1, 41), "second");
+    CHECK(vkpb_change(&slots, 37, 0) == 0 && vkpb_write_slot(fd, 0, slots.key[0]), "clear first");
+    char text[34]; vkpb_set live = S();
+    CHECK(pread(fd, text, sizeof text, 0) == 34 && vkpb_parse(&live, text, sizeof text) == 1 && live.k[0] == 41, "only active key survives");
+    CHECK(vkpb_change(&slots, 42, 1) == 0 && vkpb_write_slot(fd, 0, 42), "reuse slot");
+    live = S();
+    CHECK(pread(fd, text, sizeof text, 0) == 34 && vkpb_parse(&live, text, sizeof text) == 2 && live.k[0] == 42 && live.k[1] == 41, "other slot unchanged");
+    CHECK(!vkpb_write_slot(-1, 0, 42), "write failure reported");
+    fclose(file);
     // add, has, del
     vkpb_set s = S();
     CHECK(vkpb_add(&s, 0xaf8f64d9f5542ef2ull) == 1 && s.n == 1, "add");

@@ -68,11 +68,14 @@ int main(void) {
     // SDK 21's manager interface
     static uint8_t gm[0x18], gd[0x30], ev[0x40]; uint8_t mbuf[0x1000];
     CHECK(h_codec_HwOpusMgrInit(gm, ev, 48000, 2, 20000000, 2, 4, mbuf, sizeof mbuf) == 0, "manager: initialize");
+    CHECK(h_codec_HwOpusMgrTotalIo(gm) == 4 && h_codec_HwOpusMgrUsingIo(gm) == 0, "manager: initial I/O counts");
+    CHECK(h_codec_HwOpusMgrTotalDec(gm) == 2 && h_codec_HwOpusMgrFreeDec(gm) == 2, "manager: initial decoder counts");
     CHECK(h_codec_HwOpusMgrDecInit(gd, 48000, 2, 20000000, gm) == 0, "manager: decoder");
+    CHECK(h_codec_HwOpusMgrUsingDec(gm) == 1 && h_codec_HwOpusMgrFreeDec(gm) == 1, "manager: one decoder in use");
     CHECK(!objmap_get(gd), "manager: its decoder is not in objmap (the older interface's map)");
     uint8_t mp[8 + 16] = {0}; size_t c = 0;
     CHECK(h_codec_HwOpusEnqueue(gd, &c, mp, sizeof mp) == 0 && c == sizeof mp, "manager: enqueue");
-    CHECK(h_codec_HwOpusWaiting(gd) == 1 && h_codec_HwOpusMgrFreeIo(gm) == 3, "manager: one waiting, one I/O buffer used");
+    CHECK(h_codec_HwOpusWaiting(gd) == 1 && h_codec_HwOpusMgrFreeIo(gm) == 3 && h_codec_HwOpusMgrUsingIo(gm) == 1, "manager: one waiting, one I/O buffer used");
     CHECK(h_codec_HwOpusExecute(gm) == 0 && signals == 1 && h_codec_HwOpusCompleted(gd) == 1, "manager: execute decodes and signals");
     samples = 0;
     CHECK(h_codec_HwOpusDequeue(gd, &samples, pcm, sizeof pcm) == 0 && samples == 960 && pcm[0] == 1000, "manager: dequeue");
@@ -84,6 +87,7 @@ int main(void) {
     int f0 = finis;
     h_codec_HwOpusFini(gd);
     CHECK(finis == f0 + 1 && !opus_mdec_find(gd, 0), "manager: Finalize finalizes its decoder and forgets it");
+    CHECK(h_codec_HwOpusMgrUsingDec(gm) == 0 && h_codec_HwOpusMgrFreeDec(gm) == 2, "manager: decoder returned");
     h_codec_HwOpusMgrFini(gm);
 
     CHECK(atomic_load(&g_op_live) == 0, "the live decoder count of the log lines returns to 0 after both interfaces finalized");

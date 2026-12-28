@@ -84,8 +84,20 @@ public final class PackFindJvmTest {
     public static void main(String[] args) throws Exception {
         File repo = new File(args[0]), t = new File(args[1]);
         finder(new File(t, "finder"));
+        siblings(new File(t, "siblings"));
         scan(repo, new File(t, "scan"));
         System.out.println("ok " + n);
+    }
+
+    static void siblings(File dir) throws IOException {
+        pack(dir, DKB, "aa", null);
+        pack(new File(dir, "p2"), DKB, "aa", null);   // a directory left over from an older Prepare
+        File manifest = new File(dir, "pack.tsv");
+        String old = Files.readString(manifest.toPath());
+        write(manifest, old + "program_pack\t1\tp1\nprogram_pack\t3\tp2\nprogram_pack\t256\tp256\n");
+        Pack root = Pack.read(dir);
+        check(new ArrayList<>(root.siblingPrograms(0)).equals(List.of(1)), "only published child packs belong to program 0");
+        check(new ArrayList<>(root.siblingPrograms(1)).equals(List.of(0)), "a child sees the root and excludes itself");
     }
 
     static void finder(File t) throws IOException {

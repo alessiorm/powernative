@@ -21,7 +21,7 @@ import java.util.zip.ZipInputStream;
 
 /**
  * Games this APK was not built with, added later (ours, the test app: user request 2026-11-17, "Pro Spiel auf Abruf"). A game pack is what the APK would carry for one
- * more game, built from this very app commit by the build repo's game-pack workflow: its host pair (lib/libnxhost_&lt;id&gt;.so, lib/libnxlaunch_&lt;id&gt;.so), its
+ * more game, built from this very app commit by the build repo's game-pack workflow: its host pair (lib/libnxhost.so, lib/libnxlaunch.so), its
  * NX_PROFILES row (profile.tsv) and its profile folder (repo/dm/games/&lt;id&gt;/), in filesDir/gamepacks/&lt;NX_COMMIT&gt;/&lt;id&gt;/. Profile, Native, PackCheck
  * and PackEngine read it beside the APK's own. A pack of another app commit is never used (the host's interfaces are the app's), so an app update fetches it again.
  * The release asset is &lt;id&gt;-&lt;NX_COMMIT&gt;.zip of the build repo's release "gamepacks"; when there is none, the app starts the workflow (BuildConfig.NX_PACK_TOKEN:
@@ -56,7 +56,13 @@ final class GamePacks {
     }
 
     /** A pack's library, null when titleId has no pack (then the APK's own is loaded) */
-    static File lib(String titleId, String name) { if (!has(titleId)) return null; File f = new File(dir(titleId), "lib/lib" + name + "_" + titleId + ".so"); return f.isFile() ? f : null; }
+    static File lib(String titleId, String name) { return has(titleId) ? lib(dir(titleId), name, titleId) : null; }
+
+    /** lib&lt;name&gt;.so as the host build names it (one shared host with a profile catalog), or the older lib&lt;name&gt;_&lt;id&gt;.so; null without either */
+    private static File lib(File pack, String name, String titleId) {
+        for (String n : new String[] {name, name + "_" + titleId}) { File f = new File(pack, "lib/lib" + n + ".so"); if (f.isFile()) return f; }
+        return null;
+    }
 
     /** The packs' profile folders (dm/games/<id>/...) copied into an unpacked tools tree (PackEngine's repo) */
     static void overlay(File repo) throws IOException {
@@ -85,24 +91,24 @@ final class GamePacks {
     /** The launcher's offer for a game this APK does not run: download (and if need be build) its pack, then done.run() on the UI thread */
     static void offer(Activity a, String titleId, String name, Runnable done) {
         if (BuildConfig.NX_PACK_TOKEN.isEmpty() || root() == null) {
-            new AlertDialog.Builder(a).setMessage(Profile.notIncluded(titleId, name) + "\n\nThis build cannot download game support (no download key in it).").setPositiveButton(android.R.string.ok, null).show();
+            new AlertDialog.Builder(a).setMessage(Profile.notIncluded(titleId, name) + "\n\n" + Tx.s(R.string.pack_no_key)).setPositiveButton(android.R.string.ok, null).show();
             return;
         }
         new AlertDialog.Builder(a).setTitle(name == null || name.isEmpty() ? titleId : name)
-                .setMessage("This app version does not include this game yet. Download its support (about 5 MB)? If it has not been built for this app version, the build takes about 10 minutes; you can keep the app open meanwhile.")
-                .setPositiveButton("Download", (d, w) -> fetch(a, titleId, done)).setNegativeButton(android.R.string.cancel, null).show();
+                .setMessage(Tx.s(R.string.pack_offer))
+                .setPositiveButton(Tx.s(R.string.common_download), (d, w) -> fetch(a, titleId, done)).setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private static void fetch(Activity a, String titleId, Runnable done) {
         ProgressDialog pd = new ProgressDialog(a);   // shortcut: the platform's old dialog, enough for the test app; a card on Home if this stays
-        pd.setMessage("Looking for the game's support…"); pd.setCancelable(false); pd.show();
+        pd.setMessage(Tx.s(R.string.pack_looking)); pd.setCancelable(false); pd.show();
         new Thread(() -> {
             String err = null;
             try { get(titleId, m -> a.runOnUiThread(() -> pd.setMessage(m))); } catch (Exception e) { err = e.getMessage() != null ? e.getMessage() : e.toString(); Log.w(TAG, "pack " + titleId, e); }
             String fe = err;
             a.runOnUiThread(() -> {
                 pd.dismiss();
-                if (fe != null) new AlertDialog.Builder(a).setMessage("The game's support could not be downloaded: " + fe).setPositiveButton(android.R.string.ok, null).show();
+                if (fe != null) new AlertDialog.Builder(a).setMessage(Tx.s(R.string.pack_failed, fe)).setPositiveButton(android.R.string.ok, null).show();
                 else { Profile.reload(); done.run(); }
             });
         }, "gamepack").start();
@@ -115,7 +121,7 @@ final class GamePacks {
         String asset = titleId + "-" + BuildConfig.NX_COMMIT + ".zip";
         String url = assetUrl(asset);
         if (url == null) {
-            p.say("Building the game's support for this app version (about 10 minutes)…");
+            p.say(Tx.s(R.string.pack_building));
             String body = "{\"ref\":\"main\",\"inputs\":{\"game\":\"" + titleId + "\",\"commit\":\"" + BuildConfig.NX_COMMIT + "\"}}";
             HttpURLConnection c = api("/actions/workflows/game-pack.yml/dispatches", "POST", body);
             int code = c.getResponseCode(); c.disconnect();
@@ -129,7 +135,7 @@ final class GamePacks {
                 if (why != null) throw new IOException(why.trim());
             }
         }
-        p.say("Downloading the game's support…");
+        p.say(Tx.s(R.string.pack_downloading));
         File d = dir(titleId), tmp = new File(d.getParentFile(), titleId + ".part");
         DriverZip.deleteTree(tmp); DriverZip.deleteTree(d);
         if (!tmp.mkdirs()) throw new IOException("cannot make " + tmp);
@@ -142,12 +148,10 @@ final class GamePacks {
         try (InputStream in = c.getInputStream()) { unzip(in, tmp); } finally { c.disconnect(); }
         File row = new File(tmp, "profile.tsv");
         String r = row.isFile() ? new String(Files.readAllBytes(row.toPath()), StandardCharsets.UTF_8) : "";
-        if (!r.startsWith(titleId + "\t") || lib2(tmp, "nxhost", titleId) || lib2(tmp, "nxlaunch", titleId)) throw new IOException("the download is not this game's support");
+        if (!r.startsWith(titleId + "\t") || lib(tmp, "nxhost", titleId) == null || lib(tmp, "nxlaunch", titleId) == null) throw new IOException("the download is not this game's support");
         if (!tmp.renameTo(d)) throw new IOException("cannot rename " + tmp);
         Log.i(TAG, "pack " + titleId + " of " + BuildConfig.NX_COMMIT + " installed");
     }
-
-    private static boolean lib2(File d, String n, String id) { return !new File(d, "lib/lib" + n + "_" + id + ".so").isFile(); }
 
     /** A small text asset's contents, null when there is none */
     private static String note(String asset) throws IOException {

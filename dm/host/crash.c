@@ -126,21 +126,25 @@ static void *watchdog_main(void *arg) {
     }
     return NULL;
 }
-void crash_off(const char *tag, uint64_t a) {   // Also used by diag.c
-#define off crash_off
-
+static void crash_off_frame(const char *tag, uint64_t a, int is_return) {
     module_t *m = module_of((void *)a);
+    // Look up the call site for host return addresses, while reporting the original address.
+    uint64_t address = is_return ? dm_return_address(a) : a;
+    uint64_t lookup = is_return && address ? address - 1 : address;
     Dl_info di;
-    if (m) fprintf(stderr, " %s%s%s+%#llx", tag, *tag ? "=" : "", m->name, a - (uint64_t)m->base);
+    int have = !m && dladdr((void *)lookup, &di);
+    if (m) fprintf(stderr, " %s%s%s+%#llx", tag, *tag ? "=" : "", m->name, (unsigned long long)(a - (uint64_t)m->base));
     // iOS names the frames of its system frameworks "<redacted>": that is no symbol, so they take the file-and-offset form below (nxnative issue #3240)
-    else if (dladdr((void *)a, &di) && di.dli_sname && strcmp(di.dli_sname, "<redacted>")) fprintf(stderr, " %s%s%s+%#lx", tag, *tag ? "=" : "", di.dli_sname, (unsigned long)(a - (uint64_t)di.dli_saddr));
+    else if (have && di.dli_sname && strcmp(di.dli_sname, "<redacted>")) fprintf(stderr, " %s%s%s+%#lx", tag, *tag ? "=" : "", di.dli_sname, (unsigned long)(address - (uint64_t)di.dli_saddr));
     // A library with no symbol there (a stripped vendor GPU driver, also one a custom-driver loader opened in a linker namespace of its own): a crash inside a driver says which library
-    else if (dladdr((void *)a, &di) && di.dli_fname && di.dli_fbase) {   // a stripped library (the host builds hidden): its file and the offset in it, for a symbolizer on the unstripped build
+    else if (have && di.dli_fname && di.dli_fbase) {   // a stripped library (the host builds hidden): its file and the offset in it, for a symbolizer on the unstripped build
         const char *s = strrchr(di.dli_fname, '/');
-        fprintf(stderr, " %s%s%#llx (%s+%#lx)", tag, *tag ? "=" : "", a, s ? s + 1 : di.dli_fname, (unsigned long)(a - (uint64_t)di.dli_fbase));
+        fprintf(stderr, " %s%s%#llx (%s+%#lx)", tag, *tag ? "=" : "", (unsigned long long)a, s ? s + 1 : di.dli_fname, (unsigned long)(address - (uint64_t)di.dli_fbase));
     }
-    else fprintf(stderr, " %s%s%#llx", tag, *tag ? "=" : "", a);
+    else fprintf(stderr, " %s%s%#llx", tag, *tag ? "=" : "", (unsigned long long)a);
 }
+void crash_off(const char *tag, uint64_t a) { crash_off_frame(tag, a, 0); }   // Also used by diag.c
+#define off crash_off
 // Frame pointer backtrace: x29 chain [fp]=previous frame's fp, [fp+8]=return address; only 8-byte aligned, monotonically increasing frames are walked.
 // Each frame is read with vm_read_overwrite, which fails instead of faulting: code built without frame pointers keeps data in x29 (STEINS;GATE RE:BOOT's main+0x38921c: x29 = 0x430),
 // and a probe's backtrace there used to crash the host
@@ -150,7 +154,7 @@ void dm_backtrace(uint64_t fp) {
         uint64_t w[2];
         if (plat_mem_read((uint64_t)fp, w, sizeof w)) break;
         uint64_t nfp = w[0], ra = w[1];
-        off("", ra);
+        crash_off_frame("", ra, 1);
         if (nfp <= fp) break;
         fp = nfp;
     }
@@ -320,7 +324,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc_) {
     }
     funlockfile(stderr);
     fprintf(stderr, "[dm] CRASH sig=%d", sig);
-    off("addr", (uint64_t)si->si_addr); off("pc", PLAT_UC_PC(uc)); off("lr", PLAT_UC_LR(uc));
+    off("addr", (uint64_t)si->si_addr); off("pc", PLAT_UC_PC(uc)); crash_off_frame("lr", PLAT_UC_LR(uc), 1);
     fprintf(stderr, " sp=%#llx\n", (unsigned long long)PLAT_UC_SP(uc));
     for (int i = 0; i < 29; i++) fprintf(stderr, "x%d=%#llx%s", i, (unsigned long long)PLAT_UC_X(uc, i), i % 6 == 5 ? "\n" : " ");
     fprintf(stderr, "\n");

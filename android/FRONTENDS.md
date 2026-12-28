@@ -3,7 +3,7 @@
 Banana Native starts a game for an emulator frontend (ES-DE, Daijisho, Beacon, Pegasus, or anything that runs `am start`). The frontend lists your `.nup` files ([NUP.md](NUP.md)) and sends the one you pick to the app. The app's component for this is:
 
 ```
-dev.bananative.android/dev.bananative.android.Launch
+dev.bananative.app/dev.bananative.app.Launch
 ```
 
 `Launch` is an alias of `FrontendLaunch`, and its name follows the application ID, so the test app's is `dev.nxnative.android/dev.nxnative.android.Launch`. The alias, and `Open` for file managers, are the only exported parts of the app that start games.
@@ -22,7 +22,7 @@ The extra `game` with the file's path is the most reliable form. The app opens g
 
 ## What happens
 
-1. When the game's card is ready to play, the game starts at once and nothing of the launcher is shown. That means the game is on Home, or its pack is found beside it as Add game finds it, and the pack fits: this game build, finished code, this app's shader library, no save backup or restore running. A new file that is ready gets its card added first. When you stop the game (the in-game panel › Stop the game, or Back on a failed start), the frontend comes back.
+1. When the game's card is ready to play, the game starts directly. Shortcuts and frontend launches follow the edition selected on the card. If that edition needs a pack, Home explains what is missing. An experimental game first asks for confirmation unless you saved your choice for that title. Cancelling returns to the frontend. That means the game is on Home, or its pack is found beside it as Add game finds it, and the pack fits: this game build, finished code, this app's shader library, no save backup or restore running. A new file that is ready gets its card added first. When you stop the game (the in-game panel › Stop the game, or Back on a failed start), the frontend comes back.
 2. Anything that needs you opens Home with the game, as if you had tapped Play or picked it with Add game: no pack, Prepare, shaders to make or update, a pack that does not fit, All files access. After that, start it again from the frontend.
 
 All files access must be on (the app asks for it on Home).
@@ -47,7 +47,7 @@ ES-DE reads custom emulators from `ES-DE/custom_systems/es_find_rules.xml` and c
 <ruleList>
     <emulator name="BANANA-NATIVE">
         <rule type="androidpackage">
-            <entry>dev.bananative.android/dev.bananative.android.Launch</entry>
+            <entry>dev.bananative.app/dev.bananative.app.Launch</entry>
         </rule>
     </emulator>
 </ruleList>
@@ -80,10 +80,10 @@ Daijisho has no screen for adding a player by hand. Its platforms are JSON files
 ```json
 {
   "name": "switch - Banana Native",
-  "uniqueId": "switch.dev.bananative.android",
+  "uniqueId": "switch.dev.bananative.app",
   "description": "Supported extensions: nup.",
   "acceptedFilenameRegex": "^(.*)\\.(?:nup)$",
-  "amStartArguments": "-n dev.bananative.android/dev.bananative.android.Launch\n -e game {file.path}",
+  "amStartArguments": "-n dev.bananative.app/dev.bananative.app.Launch\n -e game {file.path}",
   "killPackageProcesses": false,
   "killPackageProcessesWarning": false,
   "extra": ""
@@ -97,13 +97,13 @@ A second entry with `-a android.intent.action.VIEW\n -d {file.uri}` is the URI f
 Any frontend that runs `am start` works with the same arguments. In Pegasus's `metadata.pegasus.txt`:
 
 ```
-launch: am start -n dev.bananative.android/dev.bananative.android.Launch -e game "{file.path}"
+launch: am start -n dev.bananative.app/dev.bananative.app.Launch -e game "{file.path}"
 ```
 
 From a computer, with the phone on adb:
 
 ```bash
-adb shell am start -n dev.bananative.android/dev.bananative.android.Launch -e game /storage/emulated/0/ROMs/game.nup
+adb shell am start -n dev.bananative.app/dev.bananative.app.Launch -e game /storage/emulated/0/ROMs/game.nup
 ```
 
 ## Opening a .nup from a file manager

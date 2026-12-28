@@ -33,6 +33,10 @@ The Thor booted the exact Switch 2 Edition snapshot at about 60 fps on the syste
   streamed checkpoints. The Prepare process used about 2,500 mappings during
   that split and stayed alive through the transition.
 
+## Fast Prepare
+
+The v131072 full scan on the AYN Thor matched the profile and found [146 shader source files](shader_files.tsv).
+
 ## Found on this game
 
 - [Range reads for RFRM packs in packed dumps](../../../docs/reference/memory.md#trinity-shader-scans-materialized-the-entire-archive-android).

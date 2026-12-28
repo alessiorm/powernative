@@ -1,0 +1,65 @@
+# Mewgenics (Switch 2, base game v0 = 1.1.21220), SDK 21.4.4 (Ounce). Glaiel's own engine: an SWF/AVM2 runtime (glaielswf) with Nicalis' pre-processed SWF (.pswf) assets, on SDL3.
+# Renders with Vulkan, not NVN: the game creates its SDL_GPU device with the "vulkan" backend and SPIR-V shaders (main+0x9e1660, the only call site). main imports only
+# vkGetInstanceProcAddr from subsdk0 (NintendoSDK_Vulkan) and loads every other Vulkan function through it. main also imports nvnBootstrapLoader, for SDL_GPU's NVN2 backend,
+# which nothing selects. profile_guess.py's rule ("Vulkan functions and no nvnBootstrapLoader") therefore reads this game as NVN: the Vulkan path is stated here by hand.
+# Android: the vk* entry points bind to the guest Vulkan layer (dm/gfx/vk_android/vka_guest.c) through the host's import table, as for Super Mario Galaxy and Hades.
+
+# ---- Identity ----
+title_id	04009B802881A000
+program_id	04009B802881A000
+
+# ---- App ----
+name	Mewgenics
+ipa	Mewgenics.ipa
+app_category	public.app-category.strategy-games
+
+# ---- Versions ----
+build	v0	1.1.21220	main=2b5b50dd34e74ff21c7488a7507523bd	subsdk0=8e807f6db3610925e18dd6e28eba5234	subsdk1=501e23622e0de63a4ff74fc496939eac	subsdk2=07e685d1c23a77a389fd205288ae904c	sdk=41d4de4a3b78214ad20c896960df0e5e
+package	v0
+shader_versions	v0
+
+# ---- Graphics ----
+# main imports Vulkan (vkGetInstanceProcAddr), not NVN: on Android the guest Vulkan layer passes its calls to the phone's driver. The shaders are offline SPIR-V files
+# (romfs shaders/spirv/*.vert|.frag, 42 pairs, with .desc files), which the game hands to vkCreateShaderModule itself; the shaders/nvn BNSH files are for the unused NVN2 backend
+# the guest Vulkan layer's fixes this game needs (vka_guest.c; each DM_VK_GUEST_* switch overrides): mailbox (SDL3 asks for MAILBOX and aborts without it), resolve_again
+# (Qualcomm's driver leaves the resolve attachments of a pass that draws nothing: SDL resolves the 4x scene that way, black frames), align_uploads (BC3 uploads 8 bytes off a
+# texel block: garbled backgrounds on Qualcomm), pcache (SDL makes pipelines without a pipeline cache, the same ones again every frame at some screens: a compile each time),
+# pdedup (those pipelines are new driver objects each time, never destroyed: memory grew), high_rate (a frame limit above 60 paces its swapchain; the game counts each frame
+# as 1/60 s of game time, so patches.py's clock gate gives each frame its real length at every limit, 60 included, see the note's Game speed)
+guest_vk	mailbox resolve_again align_uploads pcache pdedup high_rate
+# the host's frame limit by default: 60, the rate it ran at before; with it the launcher's Frame rate cap row offers a frame limit, and with guest_vk high_rate also
+# 120 and 90 where the display has a mode that fast and Android's refresh setting allows it
+fps_limit	60
+
+# ---- Input ----
+# the game reads a mouse through Nmouse (NN_Mouse, main+0x9e72d0 init, main+0x9e74a0 update: the standard mouse and the Joy-Con 2 mouse) and draws its own pointer, with hover: the
+# launcher's Touch input (Game settings, the in-game panel) offers Mouse, whose touches drive the host's emulated standard mouse; Virtual gamepad stays the default
+touch_mouse	nmouse
+# handheld, the touch screen reaches the game (Virtual gamepad or Off): its SDL divides the touch x / y by 1920.0 / 1080.0 (main+0xc43f0c / +0xc43f10), a Switch 2 panel, not the
+# 1280x720 the host reports by default
+touch_panel	1920x1080
+
+# ---- Files ----
+# not loaded: subsdk0 (NintendoSDK_Vulkan: the guest Vulkan layer stands in for it), subsdk1 (NintendoSDK_OpenGL; main imports SDL's EGL functions from it, which the Vulkan path
+# does not call), subsdk2 (NintendoSDK_movie: no module imports from it, and the game has no video)
+modules	main sdk
+romfs_marker	shaders/spirv/composite_glow.shader.vert
+zip_store	.csv:.ogg:.png:.prx:.pswf:.ucp:.metallib
+
+# ---- Memory ----
+# nninitStartup (main+0x1ded90) sets a heap of (total − used, 2 MB aligned) − 2 GB and leaves the 2 GB outside it; with the 9 GB pool the request is at most 0x1BC000000.
+# The NPDM declares 64 MB of system resource (virtual address memory), and main reserves address regions of its own (AllocateAddressRegion through main+0x9ea340: 16, 112, 28,
+# 12, 20 and 96 MB, and one sized at run time), so the alias region keeps the large size the survey gives such games; the heap region holds the request rounded up to 128 MB
+# (profile_guess.py heap_signals' rule): 256 MB in front + 4.375 GB alias + 256 MB stack + 7 GB heap. Not measured on a device yet
+mem_reserve	0x2F8000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+# the sdk is built for the Switch 2 (spec: Ounce): its 9 GB pool
+app_pool	0x240000000
+# the NPDM declares 64 MB of system resource
+sys_resource	0x4000000
+# the cores the NPDM's thread capability allows (cores 0-5)
+core_mask	0x3f
+
+# ---- Shader split ----
+shader_note	Mewgenics has no NVN shaders (its SPIR-V shaders go through the Vulkan layer)

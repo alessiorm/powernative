@@ -58,6 +58,7 @@ static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g
 static int g_on = -1, g_frames = 1; static _Atomic int g_up;
 // The submission being gathered on the game's thread (the host submits under its own lock: one at a time)
 static job_t g_cur; static int g_cur_cap, g_in_sub; static uint64_t g_pend_serial; static int g_pend_origin; static void *g_cur_blk;
+static const nvn_cmdindex *g_cur_index;   // borrowed only until mtl_sub_commit, never queued
 
 int vka_worker_on(void) {
     if (g_on < 0) { const char *e = getenv("DM_VK_WORKER"); g_on = !e || atoi(e); e = getenv("DM_VK_WORKER_FRAMES"); g_frames = e && atoi(e) > 0 ? atoi(e) : 1; }
@@ -125,14 +126,14 @@ static _Thread_local int t_worker;
 static _Atomic uint64_t g_park_min = UINT64_MAX, g_cpu_want; static _Atomic int g_cpu_nwait; static uint64_t g_stuck_t;   // what a park holds back; the highest fence CPU threads block on, how many; since when the worker is stuck
 static int g_kick;   // (under g_mu) an event word written on the CPU
 static uint64_t qs_done_cb(void *c) { (void)c; return vka_done(); }
-static uint64_t qs_now_cb(void *c) { (void)c; return wns(); }
+static uint64_t qs_now_cb(void *c) { (void)c; return vka_pso_active_ns(); }
 static void qs_timeout_cb(void *c, const qs_sub *s) {
     (void)c; static _Atomic uint64_t n; uint64_t k = atomic_fetch_add(&n, 1) + 1;
     if (k > 8 && (k & (k - 1))) return;
     if (s->wkind == 1) VRED("a GPU wait parked queue %llu for %.0f ms: its producer did not come (event %p: wants %s %u, holds %u; fence %llu): released (%llu so far)",
-                            (unsigned long long)s->serial, (wns() - s->t_park) / 1e6, (const void *)s->word, s->mode ? ">= (wrapping)" : "==", s->value, *s->word, (unsigned long long)s->fence, (unsigned long long)k);
+                            (unsigned long long)s->serial, (vka_pso_active_ns() - s->t_park) / 1e6, (const void *)s->word, s->mode ? ">= (wrapping)" : "==", s->value, *s->word, (unsigned long long)s->fence, (unsigned long long)k);
     else VRED("a GPU wait parked queue %llu for %.0f ms: fence %llu was not handed to the queue (submission fence %llu): released (%llu so far)", (unsigned long long)s->serial,
-              (wns() - s->t_park) / 1e6, (unsigned long long)s->wfence, (unsigned long long)s->fence, (unsigned long long)k);
+              (vka_pso_active_ns() - s->t_park) / 1e6, (unsigned long long)s->wfence, (unsigned long long)s->fence, (unsigned long long)k);
 }
 static void qs_publish(void) { atomic_store(&g_park_min, qs_park_min(&g_qs)); }
 // ---------- The GPU-wait trace ----------
@@ -206,7 +207,7 @@ void vka_qtrace_dump(int hang) {   // hang: from vka_exec_hang_report; 0: asked 
 // A park, a release, a wait that held at once: what the replay sees and from where (a queued signal: by which submission; 0 = the word in memory)
 static void qt_wait(int kind, const qs_sub *s, const volatile uint32_t *w, uint32_t mode, uint32_t value, uint32_t a) {
     qs_ev *e = qs_ev_find(&g_qs, w); uint64_t by = e && e->fence > vka_done() ? e->fence : 0;
-    vka_qtrace(kind, s->serial, s->fence, kind == QT_RELEASE ? (wns() - s->t_park) / 1000 : by, kind == QT_RELEASE ? mode : a, value, qs_ev_value(&g_qs, w), *w, w);
+    vka_qtrace(kind, s->serial, s->fence, kind == QT_RELEASE ? (vka_pso_active_ns() - s->t_park) / 1000 : by, kind == QT_RELEASE ? mode : a, value, qs_ev_value(&g_qs, w), *w, w);
 }
 // DM_VK_EVENT_LOG=n (restart): the first n parks and releases, with the wait, the value it saw and the submission replayed last (the producer, for a release)
 static int g_evlog; static uint64_t g_last_serial, g_last_fence;
@@ -229,7 +230,7 @@ static void qs_note_cb(void *c, int what, const qs_sub *s) {
     if (!what) VLOG("GPU wait: queue %llu submission %llu parked %s at %s; last replayed: queue %llu submission %llu", (unsigned long long)s->serial, (unsigned long long)s->fence,
                     !s->hi && !s->resumed ? "whole" : "after a cut", w, (unsigned long long)g_last_serial, (unsigned long long)g_last_fence);
     else VLOG("GPU wait: queue %llu submission %llu goes on after %.2f ms (%s) after queue %llu submission %llu", (unsigned long long)s->serial, (unsigned long long)s->fence,
-              (wns() - s->t_park) / 1e6, w, (unsigned long long)g_last_serial, (unsigned long long)g_last_fence);
+              (vka_pso_active_ns() - s->t_park) / 1e6, w, (unsigned long long)g_last_serial, (unsigned long long)g_last_fence);
 }
 static void rec_publish(uint64_t f) {
     if (!f) return;
@@ -270,11 +271,12 @@ static int qs_gate_cb(void *c, qs_sub *s, volatile uint32_t *w, uint32_t mode, u
     vka_rp_gate(g, ev);
     return 1;
 }
+void nvn_rec_blk_free(void *p);
 static int qs_on(void) {
     if (g_qs_on < 0) {
         const char *e = getenv("DM_VK_EVENT_WAIT"); g_qs_on = e ? atoi(e) != 0 : DM_GAME_EVENT_WAIT; int by_prof = !e;
         e = getenv("DM_VK_EVENT_PARK_MS"); double ms = e ? atof(e) : 200; if (!(ms >= 0)) ms = 200;
-        g_qs.run = qs_run_cb; g_qs.done = qs_done_cb; g_qs.now = qs_now_cb; g_qs.timeout = qs_timeout_cb; g_qs.park_ns = (uint64_t)(ms * 1e6);
+        g_qs.run = qs_run_cb; g_qs.done = qs_done_cb; g_qs.now = qs_now_cb; g_qs.timeout = qs_timeout_cb; g_qs.free_blk = nvn_rec_blk_free; g_qs.park_ns = (uint64_t)(ms * 1e6);
         e = getenv("DM_VK_EVENT_LOG"); g_evlog = e ? atoi(e) : 0; if (g_evlog > 0 || vka_qtrace_on()) g_qs.note = qs_note_cb;
         e = getenv("DM_VK_EVENT_GATE"); g_gate_on = !e || atoi(e); if (g_gate_on) g_qs.gate = qs_gate_cb;
         VLOG("GPU waits across NVN queues: %s%s", g_qs_on ? "a wait parks its queue until its producer is replayed (DM_VK_EVENT_WAIT=0: every wait passes)" : by_prof ? "every wait passes (profile event_wait off; DM_VK_EVENT_WAIT=1 honours them)" : "every wait passes (DM_VK_EVENT_WAIT=0)",
@@ -330,8 +332,8 @@ static void qs_step(int have) {   // the parked queues whose waits hold now; wit
     int moved = qs_poll(&g_qs);
     uint64_t want = vka_worker_cpu_blocked();
     if (moved || have || !qs_parked(&g_qs) || !want || want < qs_park_min(&g_qs)) g_stuck_t = 0;
-    else if (!g_stuck_t) g_stuck_t = wns();
-    else if (wns() - g_stuck_t >= QS_STUCK_NS) { qs_force_all(&g_qs, QS_WHY_CPU_WAIT); g_stuck_t = 0; }
+    else if (!g_stuck_t) g_stuck_t = vka_pso_active_ns();
+    else if (vka_pso_active_ns() - g_stuck_t >= QS_STUCK_NS) { qs_force_all(&g_qs, QS_WHY_CPU_WAIT); g_stuck_t = 0; }
     qs_publish();
 }
 static void qs_stats(uint64_t ticket) {
@@ -423,8 +425,8 @@ static void *worker_main(void *arg) {
             }
             vka_rp_sub_commit(last_fence);
             rec_publish(last_fence);
-            free(j.h); free(j.ws); free(j.blk);
-            for (int i = 0; i < nmblk; i++) free(mblk[i]);
+            free(j.h); free(j.ws); nvn_rec_blk_free(j.blk);
+            for (int i = 0; i < nmblk; i++) nvn_rec_blk_free(mblk[i]);
         } else if (j.kind == J_WAIT) {
             if (qon) { qs_sub *q = calloc(1, sizeof *q); q->serial = j.serial; q->wait_fence = j.fence; q->frame = j.frame; vka_qtrace(QT_SUB, j.serial, 0, j.frame, 3, 0, 0, 0, NULL); qs_submit(&g_qs, q); qs_publish(); }
         } else if (j.kind == J_PRESENT) {
@@ -437,7 +439,7 @@ static void *worker_main(void *arg) {
             { int vka_ndsr_present_note(void); static tex_t prev; static int have, logged;
               if (vka_ndsr_present_note() && have && VKA_ENV("DM_VK_NDSR_PRESENT_HOLD", 1)) { j.t = prev; if (!logged++) VLOG("NDSR bypass: a present without the NDSR dispatch shows the one before (DM_VK_NDSR_PRESENT_HOLD)"); }
               else { prev = j.t; have = 1; } }
-            vka_present_fill(j.ticket, &j.t, j.period, j.has_crop ? j.crop : NULL, j.origin_ll);
+            vka_present_fill(j.ticket, &j.t, j.period, j.has_crop ? j.crop : NULL, j.origin_ll, j.frame);
         } else if (j.kind == J_PWAIT) {
             mtl_present_wait(j.ticket);
         } else if (j.kind == J_FORGET) {
@@ -513,6 +515,21 @@ static uint64_t push(const job_t *j) {
 
 // Syncs fenced inside the submission's command lists (OP_FENCE_SYNC), given the submission's fence now: the lists are walked as exec walks them (jumps, calls). On the
 // way, each WAIT_SYNC record's sync as it stands at that point (a fence earlier in the same submission included): what the replay's wait looks at (vka_qsched.h qs_wait_sync)
+static void sync_record(const uint8_t *p, uint32_t op, uint64_t fence, job_t *j, int *cap) {
+    const void *a = p + 8;
+    if (op == OP_FENCE_SYNC) { sync_t *s; memcpy(&s, a, 8); s->fence = fence; s->fenced = 1; }
+    if (op == OP_WAIT_SYNC && j) {
+        const sync_t *s; memcpy(&s, a, 8);
+        uint64_t f = s && s->fenced ? s->fence : 0;
+        if (s && s->fenced == 4) { uint64_t tk = 0; nvn_acq_gpu_wait(s, &f, &tk); if (tk > j->pwait) j->pwait = tk; }   // an acquire sync: its fence, and its texture's previous present
+        if (j->nws == *cap) { *cap = *cap ? 2 * *cap : 8; j->ws = realloc(j->ws, (size_t)*cap * sizeof *j->ws); }
+        j->ws[j->nws++] = (qs_wsnap){p, f};
+        if (!j->w0done) { j->w0done = 1; j->w0kind = 2; j->w0fence = j->ws[j->nws - 1].fence; }
+    }
+    if (op == OP_WAIT_EVENT && j && !j->w0done) { p_wait_event w; memcpy(&w, a, sizeof w); j->w0done = 1; if (w.val) { j->w0kind = 1; j->w0word = w.val; j->w0mode = w.mode; j->w0value = w.value; } }
+    if (op == OP_SIGNAL_EVENT && j) j->w0done = 1;   // a wait after a signal of its own: another queue may wait for that signal, so it is cut at the wait instead
+}
+
 static void fence_syncs(const uint8_t *p, uint64_t fence, int depth, job_t *j, int *cap) {
     for (;;) {
         op_hdr h; memcpy(&h, p, sizeof h);
@@ -522,17 +539,7 @@ static void fence_syncs(const uint8_t *p, uint64_t fence, int depth, job_t *j, i
         if (h.op == OP_CALL) { uint64_t t; memcpy(&t, a, 8);
             if (vka_cmd_bad((const void *)(uintptr_t)t)) VRED_ONCE("submit: a CALL to %p, which names no record: not followed", (const void *)(uintptr_t)t);
             else if (depth < 16) fence_syncs((const uint8_t *)(uintptr_t)t, fence, depth + 1, j, cap); }
-        if (h.op == OP_FENCE_SYNC) { sync_t *s; memcpy(&s, a, 8); s->fence = fence; s->fenced = 1; }
-        if (h.op == OP_WAIT_SYNC && j) {
-            const sync_t *s; memcpy(&s, a, 8);
-            uint64_t f = s && s->fenced ? s->fence : 0;
-            if (s && s->fenced == 4) { uint64_t tk = 0; nvn_acq_gpu_wait(s, &f, &tk); if (tk > j->pwait) j->pwait = tk; }   // an acquire sync: its fence, and its texture's previous present
-            if (j->nws == *cap) { *cap = *cap ? 2 * *cap : 8; j->ws = realloc(j->ws, (size_t)*cap * sizeof *j->ws); }
-            j->ws[j->nws++] = (qs_wsnap){p, f};
-            if (!j->w0done) { j->w0done = 1; j->w0kind = 2; j->w0fence = j->ws[j->nws - 1].fence; }
-        }
-        if (h.op == OP_WAIT_EVENT && j && !j->w0done) { p_wait_event w; memcpy(&w, a, sizeof w); j->w0done = 1; if (w.val) { j->w0kind = 1; j->w0word = w.val; j->w0mode = w.mode; j->w0value = w.value; } }
-        if (h.op == OP_SIGNAL_EVENT && j) j->w0done = 1;   // a wait after a signal of its own: another queue may wait for that signal, so it is cut at the wait instead
+        sync_record(p, h.op, fence, j, cap);
         if (h.size < 8) return;
         p += h.size;
     }
@@ -557,7 +564,7 @@ void mtl_exec(const uint8_t *handle) {
 }
 // The submission's record block (hle_nvn.c nvnQueueSubmitCommands): the worker replays it after the game's thread goes on, so the job keeps it and frees it once replayed
 // (with its handles: here, or with its qs_sub). Replayed inline, the submission is done when mtl_sub_commit returns and the caller frees it
-int mtl_sub_keep(void *block) { if (!g_in_sub) return 0; g_cur_blk = block; return 1; }
+int mtl_sub_keep(void *block, const nvn_cmdindex *index) { if (!g_in_sub) return 0; g_cur_blk = block; g_cur_index = index; return 1; }
 uint64_t mtl_sub_commit(void) {
     if (!g_in_sub) { uint64_t f = vka_fp_host(NULL), r = vka_rp_sub_commit(0); vka_fp_back(f); return r; }
     g_in_sub = 0;
@@ -566,8 +573,15 @@ uint64_t mtl_sub_commit(void) {
     { int bad, bi; const uint8_t *bv; int n = j.nh; j.nh = vka_cmd_keep(j.h, n, &bad, &bi, &bv);   // a handle that names no record would fault in the walks (vka_cmdhandle.h)
       if (bad) VRED_ONCE("submit: command handle %d of %d is %p, which names no record: left out (%d of this submission)", bi, n, (const void *)bv, bad); }
     j.fence = vka_fence_next(); j.frame = vka_frame();
-    int nvn_recorded_cmd_sync(void);
-    if (nvn_recorded_cmd_sync()) { int cap = 0; for (int i = 0; i < j.nh; i++) fence_syncs(j.h[i], j.fence, 0, &j, &cap); }   // no list has recorded a fence or wait yet: nothing to find
+    const nvn_cmdindex *index = g_cur_index; g_cur_index = NULL;
+    int cap = 0; int nvn_recorded_cmd_sync(void);   // 0: no list has recorded a fence or wait yet, nothing to find
+    if (nvn_sync_complete(index)) {
+        for (unsigned i = 0; i < index->n; i++) {
+            const uint8_t *p = (const uint8_t *)j.blk + index->at[i];
+            op_hdr h; memcpy(&h, p, sizeof h);
+            sync_record(p, h.op, j.fence, &j, &cap);
+        }
+    } else if (nvn_recorded_cmd_sync()) for (int i = 0; i < j.nh; i++) fence_syncs(j.h[i], j.fence, 0, &j, &cap);
     if (j.pwait) { job_t w = {J_PWAIT}; w.ticket = j.pwait; push(&w); }
     push(&j);
     return j.fence;
@@ -588,13 +602,14 @@ int mtl_queue_wait_present(uint64_t serial, uint64_t ticket) {
 // (a gate on the word opens now, from this thread)
 void mtl_event_cpu_signal(void) { if (g_up <= 0) return; vka_gate_poll(); pthread_mutex_lock(&g_mu); g_kick = 1; pthread_cond_broadcast(&g_cv); pthread_mutex_unlock(&g_mu); }
 uint64_t mtl_present_fenced(const tex_t *t, double period_s, const int crop[4], int origin_ll, uint64_t *render_fence) {
+    uint64_t frame = vka_frame();   // taken here: the game may be a frame on when the worker reaches the job
     if (!up()) {
         uint64_t fp = vka_fp_host(NULL), ticket = vka_present_reserve();
-        *render_fence = vka_present_fill(ticket, t, period_s, crop, origin_ll);
+        *render_fence = vka_present_fill(ticket, t, period_s, crop, origin_ll, frame);
         vka_fp_back(fp);
         return ticket;
     }
-    job_t j = {J_PRESENT}; j.ticket = vka_present_reserve(); j.t = *t; j.period = period_s; j.origin_ll = origin_ll; j.has_crop = crop != NULL; if (crop) memcpy(j.crop, crop, sizeof j.crop);
+    job_t j = {J_PRESENT}; j.frame = frame; j.ticket = vka_present_reserve(); j.t = *t; j.period = period_s; j.origin_ll = origin_ll; j.has_crop = crop != NULL; if (crop) memcpy(j.crop, crop, sizeof j.crop);
     *render_fence = push(&j);
     return j.ticket;
 }

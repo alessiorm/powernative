@@ -38,12 +38,15 @@ void nxhost_env_changed(void);
 #pragma weak nxhost_vk_selftest
 #pragma weak nxhost_input_device_added
 #pragma weak nxhost_input_device_removed
+#pragma weak nxhost_input_device_map
 #pragma weak nxhost_input_key
 #pragma weak nxhost_input_axes
 #pragma weak nxhost_input_motion
 #pragma weak nxhost_input_touch
 #pragma weak nxhost_touch_layout
 #pragma weak nxhost_touch_controls_enable
+#pragma weak nxhost_touch_mouse
+#pragma weak nxhost_touch_mouse_config
 #pragma weak nxhost_touch_controls_set
 #pragma weak nxhost_touch_controls_state
 #pragma weak nxhost_motion_start
@@ -54,6 +57,7 @@ void nxhost_motion_sens(float factor);
 #pragma weak nxhost_lifecycle
 #pragma weak nxhost_game_mode
 #pragma weak nxhost_paused
+#pragma weak nxhost_request_exit
 #pragma weak nxhost_audio_interrupt
 #pragma weak nxhost_audio_route_changed
 #pragma weak nxhost_amiibo_state
@@ -62,6 +66,7 @@ void nxhost_motion_sens(float factor);
 #pragma weak nxhost_audio_volume
 void nxhost_audio_volume(float gain);
 #pragma weak nxhost_fps
+#pragma weak nxhost_has_picture
 #pragma weak nxhost_display_rate
 #pragma weak nxhost_display_revote
 #pragma weak nxhost_overlay_set
@@ -69,6 +74,7 @@ void nxhost_audio_volume(float gain);
 #pragma weak nxhost_framegen_set
 #pragma weak nxhost_framegen_quality
 #pragma weak nxhost_framegen_status
+#pragma weak nxhost_framegen_engine
 #pragma weak nxhost_picture_place
 #pragma weak nxhost_fps_cap_set
 #pragma weak nxhost_fps_cap_status
@@ -440,6 +446,10 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_deviceAdded(JNIEnv *env,
     char *n = name ? jstr(env, name) : NULL; int p = nxhost_input_device_added(device, n, labelled); free(n); return p;
 }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_deviceRemoved(JNIEnv *env, jclass cls, jint device) { (void)env; (void)cls; if (nxhost_input_device_removed) nxhost_input_device_removed(device); }
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_devicePadMap(JNIEnv *env, jclass cls, jint device, jstring spec) {
+    (void)cls; if (!nxhost_input_device_map) return;
+    char *s = spec ? jstr(env, spec) : NULL; nxhost_input_device_map(device, s); free(s);
+}
 JNIEXPORT jboolean JNICALL Java_dev_nxnative_android_Native_key(JNIEnv *env, jclass cls, jint device, jint keycode, jboolean down) {
     (void)env; (void)cls; return nxhost_input_key ? nxhost_input_key(device, keycode, down) : JNI_FALSE;
 }
@@ -461,6 +471,14 @@ JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_picturePlace(JNIEnv *env
 }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_touchControlsEnable(JNIEnv *env, jclass cls, jboolean on) {
     (void)env; (void)cls; if (nxhost_touch_controls_enable) nxhost_touch_controls_enable(on);
+}
+// The game's Touch input setting is Mouse (a profile with touch_mouse): every touch drives the host's emulated mouse; at start and on each change
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_touchMouse(JNIEnv *env, jclass cls, jboolean on) {
+    (void)env; (void)cls; if (nxhost_touch_mouse) nxhost_touch_mouse(on);
+}
+// The game's Mouse settings (TouchControls.mouse*): keep last position, tap and hold to drag, the drag and drop window in ms; at start and on each change
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_touchMouseConfig(JNIEnv *env, jclass cls, jboolean keep, jboolean hold, jint window_ms) {
+    (void)env; (void)cls; if (nxhost_touch_mouse_config) nxhost_touch_mouse_config(keep, hold, window_ms);
 }
 // The launcher's layout (TouchControlsView): six floats per control, kind, buttons, stick, x, y, r (input_android.h). The number the host kept; -1 = this host draws none
 JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_touchControlsSet(JNIEnv *env, jclass cls, jfloatArray a) {
@@ -490,6 +508,10 @@ JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_motionStop(JNIEnv *env, 
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_motionSens(JNIEnv *env, jclass cls, jfloat f) { (void)env; (void)cls; if (nxhost_motion_sens) nxhost_motion_sens(f); }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_motionRotation(JNIEnv *env, jclass cls, jint r) { (void)env; (void)cls; if (nxhost_motion_rotation) nxhost_motion_rotation(r); }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_lifecycle(JNIEnv *env, jclass cls, jint ev) { (void)env; (void)cls; if (nxhost_lifecycle) nxhost_lifecycle(ev); }
+JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_requestExit(JNIEnv *env, jclass cls, jint ms) {
+    (void)env; (void)cls;
+    return nxhost_request_exit ? nxhost_request_exit(ms) : -1;
+}
 JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_paused(JNIEnv *env, jclass cls) { (void)env; (void)cls; return nxhost_paused ? nxhost_paused() : -1; }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_audioInterrupt(JNIEnv *env, jclass cls, jboolean on) { (void)env; (void)cls; if (nxhost_audio_interrupt) nxhost_audio_interrupt(on); }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_audioRouteChanged(JNIEnv *env, jclass cls) { (void)env; (void)cls; if (nxhost_audio_route_changed) nxhost_audio_route_changed(); }
@@ -512,6 +534,11 @@ JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_amiiboRemove(JNIEnv *env
     if (nxhost_amiibo_remove) nxhost_amiibo_remove();
 }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_audioVolume(JNIEnv *env, jclass cls, jfloat gain) { (void)env; (void)cls; if (nxhost_audio_volume) nxhost_audio_volume(gain); }
+
+JNIEXPORT jboolean JNICALL Java_dev_nxnative_android_Native_hasPicture(JNIEnv *env, jclass cls, jboolean logHint) {
+    (void)env; (void)cls;
+    return nxhost_has_picture ? (jboolean)nxhost_has_picture() : logHint;
+}
 
 // The overlay's frame rate (nxhost_fps): fills out (base fps, output fps, frame time ms, frame generation state, images per game frame, GPU ms a frame or -1); false = stale or not in this host
 JNIEXPORT jboolean JNICALL Java_dev_nxnative_android_Native_fps(JNIEnv *env, jclass cls, jfloatArray out) {
@@ -550,6 +577,9 @@ JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_frameGenSet(JNIEnv *env,
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_frameGenQuality(JNIEnv *env, jclass cls, jint quality) {
     (void)env; (void)cls; if (nxhost_framegen_quality) nxhost_framegen_quality(quality);
 }
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_frameGenEngine(JNIEnv *env, jclass cls, jboolean nativeFg) {
+    (void)env; (void)cls; if (nxhost_framegen_engine) nxhost_framegen_engine(nativeFg);
+}
 JNIEXPORT jstring JNICALL Java_dev_nxnative_android_Native_frameGenStatus(JNIEnv *env, jclass cls) {
     (void)cls; char buf[300], out[320];
     if (!nxhost_framegen_status) return (*env)->NewStringUTF(env, "-2 not in this host");
@@ -558,7 +588,7 @@ JNIEXPORT jstring JNICALL Java_dev_nxnative_android_Native_frameGenStatus(JNIEnv
     return (*env)->NewStringUTF(env, out);
 }
 
-// The frame rate cap (nxhost_fps_cap_set / _status): "<cap> <rates> <game fps> <limit held>" (input_android.h), "-1 0 0" when this host has no cap
+// The frame rate cap (nxhost_fps_cap_set / _status): "<cap> <rates> <game fps> <limit held> <hold 60>" (input_android.h), "-1 0 0" when this host has no cap
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_fpsCapSet(JNIEnv *env, jclass cls, jint fps) { (void)env; (void)cls; if (nxhost_fps_cap_set) nxhost_fps_cap_set(fps); }
 JNIEXPORT jstring JNICALL Java_dev_nxnative_android_Native_fpsCapStatus(JNIEnv *env, jclass cls) {
     (void)cls; char buf[64] = "-1 0 0";
@@ -746,8 +776,14 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_cheatSet(JNIEnv *env, jc
     (void)cls; if (!nxhost_cheat_set) return -2;
     char *k = jstr(env, key); int r = k ? nxhost_cheat_set(k, on ? 1 : 0) : -1; free(k); return r;
 }
-// Game resolution of a game that sizes its scenes by the graphics scale, live from the in-game panel (Native.graphicsModeSet): the host changes the scale and operation mode
-// and posts the console's notifications (300, 30 / 31), which the game answers by querying them again
+// A change of active display updates VI before the game receives mode and resolution events.
+#pragma weak nxhost_display_changed
+void nxhost_display_changed(int width, int height, int mode);
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_displayChanged(JNIEnv *env, jclass cls, jint w, jint h, jint mode) {
+    (void)env; (void)cls;
+    if (nxhost_display_changed) nxhost_display_changed(w, h, mode);
+}
+// Live graphics scale and mode changes from the in-game panel (notifications 300, 30 and 31).
 #pragma weak nxhost_graphics_mode_set
 void nxhost_graphics_mode_set(int scale, int opmode);   // hle_oe.c: -1 = the game's own
 JNIEXPORT jboolean JNICALL Java_dev_nxnative_android_Native_graphicsModeSet(JNIEnv *env, jclass cls, jint scale, jint opmode) {
@@ -795,3 +831,13 @@ JNIEXPORT jstring JNICALL Java_dev_nxnative_android_Native_prepareStatus(JNIEnv 
     return (*env)->NewStringUTF(env, buf);
 }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_prepareSkip(JNIEnv *env, jclass cls) { (void)env; (void)cls; if (nxhost_pso_prepare_skip) nxhost_pso_prepare_skip(); }
+
+extern int nxhost_select(const char *title, int program);
+JNIEXPORT jboolean JNICALL Java_dev_nxnative_android_Native_selectProfile(JNIEnv *env, jclass cls, jstring title, jint program) {
+    (void)cls;
+    const char *id = (*env)->GetStringUTFChars(env, title, NULL);
+    if (!id) return JNI_FALSE;
+    int ok = nxhost_select(id, program);
+    (*env)->ReleaseStringUTFChars(env, title, id);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}

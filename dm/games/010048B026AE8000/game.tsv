@@ -1,0 +1,22 @@
+# The Room Three (Switch 1). Provisional Android profile.
+title_id	010048B026AE8000
+program_id	010048B026AE8000
+name	The Room Three
+ipa	TheRoomThree.ipa
+app_category	public.app-category.games
+op_mode	handheld
+pad_layout	touch
+build	v0	1.00	main=090af7504d972c0dade49472149efde3	subsdk0=6f60c52c0088abef05adc16d71cc1103	sdk=c3c9bfaa757a1a23dc892ea38ab032b5
+package	v0
+shader_versions	v0
+modules	main subsdk0 sdk
+romfs_marker	Data/resources.assets.resS
+zip_store	.assets:.dat:.mp4:.ogg:.ogv:.png:.resource:.ress:.tga:.metallib
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x1000000
+depth_mode	zero
+shader_groups	/Data/=data
+shader_note	The Room Three shaders

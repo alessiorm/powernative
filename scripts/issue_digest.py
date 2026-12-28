@@ -8,7 +8,7 @@ Reads the public API only (no login, nothing is written to Forgejo). The logs ar
 never in this repository: digests show line numbers, and the raw log there is the place to read around one. Logs attached as .log, .txt or .zip (a bug report) are
 fetched; the launcher's own .digest.txt attachments are kept beside them; other attachments (videos, pictures) are listed, not fetched.
 Each log's digest is dm/tools/log_digest.py's (scripts/log_digest.py), with its graphics section.
-Environment: BN_FORGEJO (default https://git.eden-emu.dev), BN_FORGEJO_REPO (default moceure/BananaNative), BN_ISSUES_DIR.
+Environment: BN_FORGEJO (default https://git.eden-emu.dev), BN_FORGEJO_REPO (default Wick3dPhant0m/BananaNative), BN_ISSUES_DIR.
 Exit code: 0, 2 when an issue cannot be read."""
 import argparse
 import json
@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import shader_harvest  # noqa: E402
 
 FORGEJO = os.environ.get('BN_FORGEJO', 'https://git.eden-emu.dev').rstrip('/')
-REPO = os.environ.get('BN_FORGEJO_REPO', 'moceure/BananaNative')
+REPO = os.environ.get('BN_FORGEJO_REPO', 'Wick3dPhant0m/BananaNative')
 OUT = Path(os.environ.get('BN_ISSUES_DIR') or Path(tempfile.gettempdir()) / 'bananative-issues')
 FETCH_EXT = ('.log', '.txt', '.zip')
 MAX_BYTES = 64 << 20

@@ -1,0 +1,30 @@
+recipe	1
+build	v720896	main=24b7f2793553d9d274609fdd0db4b90f	subsdk0=9646a69cb1024ba919fddaa4265e6bc5	sdk=cc7da00d672399efe7958790d17fae39
+# Unique Android draws for shader pairs with a logged frame-path link of at least 16 ms.
+state	1	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.mask=15
+draw	1	42e62a9eae5064c5	edf290e2520beb9e
+draw	1	42e62a9eae5064c5	71b82f5d00cf5387
+draw	1	42e62a9eae5064c5	9babe230c3d9b737
+state	2	cfmt0=43	cfmt1=91	cfmt2=37	cfmt3=122	cfmt4=37	dfmt=129	sfmt=129	ncolor=5	samples=1	topo=3	vin_u=192	att0.mask=15	att1.mask=15	att2.mask=15	att3.mask=15
+draw	2	2789ebb46c3ed826	ac57da1705527e07
+state	3	cfmt0=43	cfmt1=91	cfmt2=37	cfmt3=122	cfmt4=37	dfmt=129	sfmt=129	ncolor=5	samples=1	topo=3	vin_u=32	att0.mask=15	att1.mask=15	att2.mask=15	att3.mask=15
+draw	3	75743632f2cd79fc	bdca4c938b46c2b4
+draw	2	a17221fe91dbd5b5	45a3672b27387f67
+state	4	dfmt=124	samples=1	topo=3	vin_u=8
+draw	4	a4ccf30b62f79dce	a40f4fe357aa039c
+state	5	dfmt=124	samples=1	topo=3	vin_u=24
+draw	5	cf968a4c65229f67	cd89d7ed55a29a5b
+state	6	cfmt0=122	ncolor=1	samples=1	topo=3	att0.mask=15
+draw	6	142b5b549cfaf713	075fd7285c64b798
+state	7	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.en=1	att0.src=6	att0.dst=7	att0.srca=1	att0.dsta=1	att0.opa=4	att0.mask=15
+draw	7	9b42a7d8889b9cd8	8743dd823fc8e863
+draw	7	40e333f8f745cc58	cb656dd5c9a8bc81
+state	8	cfmt0=43	cfmt1=91	cfmt2=37	cfmt3=122	cfmt4=37	dfmt=129	sfmt=129	ncolor=5	samples=1	topo=3	att0.mask=15	att1.mask=15	att2.mask=15	att3.mask=15
+draw	8	57b031fe27fa326c	8f5c7aebcb34f2ea
+state	9	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	topo=3	att0.mask=7
+draw	9	41a03b972b9ee148	a1d74f08252ddd39
+state	10	cfmt0=9	ncolor=1	samples=1	topo=3	att0.mask=15
+draw	10	d9baed7ec28d3f7e	45afc24df093ab72
+draw	9	41a03b972b9ee148	76d40b870dd88820
+state	11	cfmt0=122	dfmt=129	sfmt=129	ncolor=1	samples=1	att0.en=1	att0.src=6	att0.dst=7	att0.srca=1	att0.dsta=1	att0.opa=4	att0.mask=15
+draw	11	d962c2c32a45ea53	270fc7322f4862aa

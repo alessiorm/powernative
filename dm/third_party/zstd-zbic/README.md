@@ -7,8 +7,8 @@ is upstream zstd's decoder with those two things changed. `dm/tools/nso.py` load
 
 ## What is upstream
 
-`lib/` is from [Zstandard](https://github.com/facebook/zstd) **v1.5.7**, tag `v1.5.7`, the GitHub source archive of the tag
-(`https://codeload.github.com/facebook/zstd/tar.gz/refs/tags/v1.5.7`, SHA-256 `37d7284556b20954e56e1ca85b80226768902e2edabd3b649e9e72c0c9012ee3`), unmodified:
+`lib/` is from [Zstandard](https://github.com/facebook/zstd) **v1.6.0**, tag `v1.6.0`, the GitHub source archive of the tag
+(`https://codeload.github.com/facebook/zstd/tar.gz/refs/tags/v1.6.0`, SHA-256 `289bb207935e5b4f241239f9832e665fa6b9636c3f87f479e125371e13842b8e`), unmodified:
 `lib/zstd.h`, `lib/zstd_errors.h`, `lib/common/` without `pool.*` and `threading.*`, and `lib/decompress/` without `huf_decompress_amd64.S` (the decoder only: no
 compressor, dictionary builder, legacy formats or x86 assembly). Licence: BSD, `LICENSE` (zstd is dual-licensed BSD or GPLv2; the BSD terms are taken here).
 

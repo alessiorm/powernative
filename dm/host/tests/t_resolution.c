@@ -1,6 +1,8 @@
 // Exercise production memory policy with native/old/wrong-build images, at
 // every FPS choice. No game assets or executable guest code are needed.
 #include "../hle_fpslock.c"
+int dm_movie_hz(void) { return 0; }
+int dm_nvn_game_interval(void) { return 1; }
 static module_t modules[1];
 module_t *g_mod = modules; int g_nmod = 1;
 static int writes;

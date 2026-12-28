@@ -3,6 +3,7 @@
 #include <pthread.h>
 #include "hle.h"
 #include <stdatomic.h>
+#include <stddef.h>
 
 // ---------- Side table ----------
 // Guest object -> host state, linear probing with backward-shift deletion: no deleted markers, so every key sits once in the run of
@@ -54,6 +55,135 @@ uint64_t now_ns(void) {
 // the client's per-frame dt and the server tick catch-up snapshots are both determined by the present count, so frame N in a run is byte-for-byte comparable between two passes of the same replay (the foundation of byte-for-byte picture proof).
 // Before the first frame the wall clock is still used (the boot period has waits that poll by time, freezing would hang them); at the switch it continues from the guest clock value at that time, no jump. It does not advance while frozen.
 static _Atomic uint64_t g_gfrozen, g_glag, g_gdet, g_guest_frame; static _Atomic int g_gfz, g_gdet_on; static uint64_t g_gdet_step = 1;
+// Seqlock-protected fast clock calibration read by both C (guest_ticks) and assembly (entry.S _dm_gate).
+// seq == 0: disabled; odd: writer recalibrating; non-zero even: active snapshot generation.
+typedef struct { _Atomic uint64_t seq, cnt_base, ticks_base, q, frac; } dm_cnt_fast_t;
+_Static_assert(sizeof(dm_cnt_fast_t) == 40 && offsetof(dm_cnt_fast_t, seq) == 0 && offsetof(dm_cnt_fast_t, cnt_base) == 8 &&
+               offsetof(dm_cnt_fast_t, ticks_base) == 16 && offsetof(dm_cnt_fast_t, q) == 24 && offsetof(dm_cnt_fast_t, frac) == 32,
+               "dm_cnt_fast_t layout must match entry.S offsets");
+_Alignas(64) dm_cnt_fast_t dm_cnt_fast;
+static pthread_mutex_t g_cnt_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int g_cnt_ounce = -1;
+static _Atomic int g_cnt_inhibit;          // >0 while a suspend/freeze/detclock transition is publishing its state
+static uint64_t g_cnt_last_ticks;          // monotonic floor across fast <-> slow transitions (protected by g_cnt_mu)
+static uint64_t g_cnt_gen;                 // monotonically increasing even generation counter (protected by g_cnt_mu)
+static _Atomic int g_gfz_wait;
+static _Atomic int g_gs;
+static int detclock_cfg(void);
+static uint64_t wall_guest_ns(void);
+#ifndef DM_CNT_FAST_TEST
+static inline uint64_t host_cntvct(void) {
+#if defined(__aarch64__)
+    uint64_t v; __asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(v) :: "memory"); return v;
+#else
+    return 0;
+#endif
+}
+static inline uint64_t host_cntfrq(void) {
+#if defined(__aarch64__)
+    uint64_t v; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v)); return v;
+#else
+    return 0;
+#endif
+}
+#endif
+static inline int cnt_fast_blocked(void) {
+    return detclock_cfg() ||
+           atomic_load_explicit(&g_cnt_inhibit, memory_order_seq_cst) > 0 ||
+           atomic_load_explicit(&g_gfz, memory_order_seq_cst) ||
+           atomic_load_explicit(&g_gfz_wait, memory_order_seq_cst) ||
+           atomic_load_explicit(&g_gdet_on, memory_order_seq_cst) ||
+           atomic_load_explicit(&g_gs, memory_order_seq_cst);
+}
+// Consistent seqlock snapshot read; returns 1 with *out on a valid fast read, 0 to fall back to the slow path.
+static inline int cnt_fast_try_read(uint64_t *out) {
+    uint64_t s1 = atomic_load_explicit(&dm_cnt_fast.seq, memory_order_acquire);
+    if (!s1 || (s1 & 1u)) return 0;
+    uint64_t c    = host_cntvct();
+    uint64_t base = atomic_load_explicit(&dm_cnt_fast.cnt_base, memory_order_relaxed);
+    uint64_t tb   = atomic_load_explicit(&dm_cnt_fast.ticks_base, memory_order_relaxed);
+    uint64_t q    = atomic_load_explicit(&dm_cnt_fast.q, memory_order_relaxed);
+    uint64_t frac = atomic_load_explicit(&dm_cnt_fast.frac, memory_order_relaxed);
+    atomic_thread_fence(memory_order_acquire);
+    uint64_t s2 = atomic_load_explicit(&dm_cnt_fast.seq, memory_order_relaxed);
+    if (s1 != s2 || c < base) return 0;
+    uint64_t d = c - base;
+    uint64_t hi = (uint64_t)(((__uint128_t)d * frac) >> 64);
+    *out = tb + d * q + hi;
+    return 1;
+}
+// Stop concurrent fast readers (publishing stop_seq = 0 or odd) and advance g_cnt_last_ticks past any completed fast read.
+// Caller holds g_cnt_mu.
+static void cnt_fast_stop_and_project_locked(uint64_t stop_seq) {
+    if (atomic_load_explicit(&dm_cnt_fast.seq, memory_order_relaxed) == 0) {
+        if (stop_seq) {
+            atomic_store_explicit(&dm_cnt_fast.seq, stop_seq, memory_order_release);
+            atomic_thread_fence(memory_order_seq_cst);
+        }
+        return;
+    }
+    uint64_t base = atomic_load_explicit(&dm_cnt_fast.cnt_base, memory_order_relaxed);
+    uint64_t tb   = atomic_load_explicit(&dm_cnt_fast.ticks_base, memory_order_relaxed);
+    uint64_t q    = atomic_load_explicit(&dm_cnt_fast.q, memory_order_relaxed);
+    uint64_t frac = atomic_load_explicit(&dm_cnt_fast.frac, memory_order_relaxed);
+    atomic_store_explicit(&dm_cnt_fast.seq, stop_seq, memory_order_release);
+    atomic_thread_fence(memory_order_seq_cst);
+    uint64_t c = host_cntvct();
+    uint64_t cur = tb;
+    if (c >= base) {
+        uint64_t d = c - base;
+        cur = tb + d * q + (uint64_t)(((__uint128_t)d * frac) >> 64);
+    }
+    if (cur > g_cnt_last_ticks) g_cnt_last_ticks = cur;
+}
+static void cnt_fast_disable(void) {
+    pthread_mutex_lock(&g_cnt_mu);
+    cnt_fast_stop_and_project_locked(0);
+    pthread_mutex_unlock(&g_cnt_mu);
+}
+static void cnt_fast_enable_locked(int ounce, int force) {
+#if defined(__aarch64__) || defined(DM_CNT_FAST_TEST)
+    if (cnt_fast_blocked()) return;
+    if (!force && atomic_load_explicit(&dm_cnt_fast.seq, memory_order_relaxed) != 0 &&
+        atomic_load_explicit(&g_cnt_ounce, memory_order_relaxed) == ounce)
+        return;
+    uint64_t freq = host_cntfrq();
+    if (freq < 1000000ull) return;
+    uint64_t target = ounce ? 31250000ull : 19200000ull;
+    uint64_t q = target / freq, rem = target % freq;
+    uint64_t frac = (uint64_t)((((__uint128_t)rem << 64) + freq / 2) / freq);
+    // Publish an odd sequence and project any active calibration into g_cnt_last_ticks before overwriting fields.
+    g_cnt_gen += 2;
+    if (!g_cnt_gen) g_cnt_gen = 2;
+    cnt_fast_stop_and_project_locked(g_cnt_gen - 1);
+    uint64_t c0 = host_cntvct();
+    uint64_t ns = wall_guest_ns();
+    uint64_t t0 = ounce ? ns / 32 : ns * 12 / 625;
+    if (t0 < g_cnt_last_ticks) t0 = g_cnt_last_ticks;
+    g_cnt_last_ticks = t0;
+    atomic_store_explicit(&g_cnt_ounce, ounce, memory_order_release);
+    atomic_store_explicit(&dm_cnt_fast.cnt_base, c0, memory_order_relaxed);
+    atomic_store_explicit(&dm_cnt_fast.ticks_base, t0, memory_order_relaxed);
+    atomic_store_explicit(&dm_cnt_fast.q, q, memory_order_relaxed);
+    atomic_store_explicit(&dm_cnt_fast.frac, frac, memory_order_relaxed);
+    if (!cnt_fast_blocked())
+        atomic_store_explicit(&dm_cnt_fast.seq, g_cnt_gen, memory_order_release);
+    else
+        atomic_store_explicit(&dm_cnt_fast.seq, 0, memory_order_release);
+#else
+    (void)ounce; (void)force;
+#endif
+}
+static void cnt_fast_enable(int ounce) {
+#if defined(__aarch64__) || defined(DM_CNT_FAST_TEST)
+    if (cnt_fast_blocked()) return;
+    pthread_mutex_lock(&g_cnt_mu);
+    cnt_fast_enable_locked(ounce, 0);
+    pthread_mutex_unlock(&g_cnt_mu);
+#else
+    (void)ounce;
+#endif
+}
 uint64_t dm_guest_frame(void) { return atomic_load(&g_guest_frame); }
 static int detclock_cfg(void) {
     static int c = -1; if (c < 0) { const char *e = getenv("DM_DETCLOCK"); g_gdet_step = e ? strtoull(e, 0, 0) : 0; c = g_gdet_step > 0; }
@@ -70,21 +200,43 @@ uint64_t guest_ns_at_host_time(uint64_t host_ns) {
 // The system counter on that clock: 19.2 MHz on the Switch, 31.25 MHz (32 ns a tick) on the Switch 2, whose SDK reads cntpct_el0 and converts with that rate
 // (nn::os::GetSystemTickFrequency answers 0x1dcd650, sdk 20.5.19 Ounce). Read at 19.2 MHz, every tick span a Switch 2 game measured came out 1.63 times too short, and the
 // same clock's GPU timestamps 1.63 times too late: Donkey Kong Bananza's frame-rate controller took its frame for seconds long and held it at 20 fps (present interval 3)
-uint64_t guest_ticks(void) { return dm_sdk_ounce() ? guest_ns() / 32 : guest_ns() * 12 / 625; }
+uint64_t guest_ticks(void) {
+    uint64_t out;
+    if (cnt_fast_try_read(&out)) return out;
+    int ounce = dm_sdk_ounce();
+    if (detclock_cfg()) return ounce ? guest_ns() / 32 : guest_ns() * 12 / 625;
+    // Serialize slow-path reads with disable/enable transitions so the monotonic floor is always up to date.
+    // Re-check the fast clock before checking cnt_fast_blocked(): a suspend/freeze may have raised g_cnt_inhibit
+    // before acquiring g_cnt_mu to disable the still-active calibration.
+    pthread_mutex_lock(&g_cnt_mu);
+    if (cnt_fast_try_read(&out)) { pthread_mutex_unlock(&g_cnt_mu); return out; }
+    if (!cnt_fast_blocked()) {
+        cnt_fast_enable_locked(ounce, 0);
+        if (cnt_fast_try_read(&out)) { pthread_mutex_unlock(&g_cnt_mu); return out; }
+    }
+    uint64_t t = ounce ? guest_ns() / 32 : guest_ns() * 12 / 625;
+    if (t < g_cnt_last_ticks) t = g_cnt_last_ticks;
+    g_cnt_last_ticks = t;
+    pthread_mutex_unlock(&g_cnt_mu);
+    return t;
+}
 int dm_detclock_enabled(void) { return detclock_cfg() && atomic_load(&g_gdet_on); }
 void dm_guest_frame_tick(void) {
     crash_watch_frame();
     atomic_fetch_add(&g_guest_frame, 1);
     if (!detclock_cfg()) return;
     if (!atomic_load(&g_gdet_on)) {
-        atomic_store(&g_gdet, wall_guest_ns()); atomic_store(&g_gdet_on, 1);
+        atomic_fetch_add_explicit(&g_cnt_inhibit, 1, memory_order_seq_cst);
+        cnt_fast_disable();
+        atomic_store(&g_gdet, wall_guest_ns()); atomic_store_explicit(&g_gdet_on, 1, memory_order_seq_cst);
+        atomic_fetch_sub_explicit(&g_cnt_inhibit, 1, memory_order_seq_cst);
         LOG("DM_DETCLOCK: from the first present on, the guest clock advances by presents, step %llu ns", (unsigned long long)g_gdet_step); return;
     }
     if (!atomic_load(&g_gfz)) { atomic_fetch_add(&g_gdet, g_gdet_step); dm_guest_clock_advanced(); }
 }
 static void guest_clock_freeze_apply(int on) {
-    if (on && !atomic_load(&g_gfz)) { atomic_store(&g_gfrozen, now_ns() - atomic_load(&g_glag)); atomic_store(&g_gfz, 1); }
-    else if (!on && atomic_load(&g_gfz)) { atomic_store(&g_glag, now_ns() - atomic_load(&g_gfrozen)); atomic_store(&g_gfz, 0); }
+    if (on && !atomic_load(&g_gfz)) { atomic_store(&g_gfrozen, now_ns() - atomic_load(&g_glag)); atomic_store_explicit(&g_gfz, 1, memory_order_seq_cst); }
+    else if (!on && atomic_load(&g_gfz)) { atomic_store(&g_glag, now_ns() - atomic_load(&g_gfrozen)); atomic_store_explicit(&g_gfz, 0, memory_order_seq_cst); }
 }
 // Freezing has several unrelated reasons (0 freeze tick for testing / loading screen, 1 App in background, 2 system keyboard up, 3 NVN prepare step, 4 NVN pipeline archive init):
 // freeze if any holds, release only when all are lifted -- otherwise "switch to background and back while the keyboard is up" or "archive init finishes inside the prepare step"
@@ -97,7 +249,12 @@ static pthread_mutex_t g_gfz_mu = PTHREAD_MUTEX_INITIALIZER; static unsigned g_g
 // before frame 1 finished (13 Sentinels: Aegis Rim, SIGSEGV at main+0x309128 / +0x309e28). Guest reads of the system counter (the cntpct gate, svc GetSystemTick) wait while any
 // GFZ_WAIT_MASK reason holds; host work (dm_host_work: inside a submit or present, which the graphics suspend waits for) reads the frozen clock, as do the other reasons
 enum { GFZ_WAIT_MASK = (1u << 1) | (1u << 3) | (1u << 4) };
-static pthread_cond_t g_gfz_cv = PTHREAD_COND_INITIALIZER; static _Atomic int g_gfz_wait;
+static pthread_cond_t g_gfz_cv = PTHREAD_COND_INITIALIZER;
+// Audio callbacks must never wait on the guest clock mutex. Background
+// interruptions have their own backend handling, independent of graphics.
+int guest_clock_preparing(void) {
+    return (atomic_load_explicit(&g_gfz_wait, memory_order_acquire) & ((1u << 3) | (1u << 4))) != 0;
+}
 void guest_clock_read_wait(void) {
     if (!atomic_load(&g_gfz_wait) || atomic_load(&dm_host_work)) return;
     pthread_mutex_lock(&g_gfz_mu);
@@ -107,11 +264,24 @@ void guest_clock_read_wait(void) {
 void guest_clock_freeze_for(int reason, int on) {
     pthread_mutex_lock(&g_gfz_mu);
     if (on) g_gfz_reasons |= 1u << reason; else g_gfz_reasons &= ~(1u << reason);
-    guest_clock_freeze_apply(g_gfz_reasons != 0);
-    int wait = (g_gfz_reasons & GFZ_WAIT_MASK) != 0;
-    atomic_store(&g_gfz_wait, wait);
+    int wait = g_gfz_reasons & GFZ_WAIT_MASK;
+    int freeze = g_gfz_reasons != 0;
+    if (wait || freeze) {
+        // Inhibit fast-clock re-enable before disabling it and publishing g_gfz / g_gfz_wait.
+        atomic_fetch_add_explicit(&g_cnt_inhibit, 1, memory_order_seq_cst);
+        cnt_fast_disable();
+        guest_clock_freeze_apply(freeze);
+        atomic_store_explicit(&g_gfz_wait, wait, memory_order_seq_cst);
+        atomic_fetch_sub_explicit(&g_cnt_inhibit, 1, memory_order_seq_cst);
+    } else {
+        guest_clock_freeze_apply(0);
+        atomic_store_explicit(&g_gfz_wait, 0, memory_order_seq_cst);
+    }
     if (!wait) pthread_cond_broadcast(&g_gfz_cv);   // after the clock is running again: a released read sees it continue
+    int ounce = atomic_load_explicit(&g_cnt_ounce, memory_order_acquire);
+    int reenable = !wait && !freeze && ounce >= 0;
     pthread_mutex_unlock(&g_gfz_mu);
+    if (reenable) cnt_fast_enable(ounce);
 }
 void guest_clock_freeze(int on) { guest_clock_freeze_for(0, on); }
 // The suspended application (Android: the game paused by the user or on its return, and in the background; nxhost_lifecycle). The clock freeze above stops only the threads
@@ -119,12 +289,23 @@ void guest_clock_freeze(int on) { guest_clock_freeze_for(0, on); }
 // second with the game frozen, which burns power for nothing. Horizon suspends the whole process; here each guest thread stops at its next SVC (hle.c gate_dispatch), spin
 // gate (dm_spin_wait) or sleep (dm_guest_sleep_ns), and waits on a condition variable without waking until the suspend ends. Host work (a submit or present that is under way)
 // is never stopped. Set after the graphics suspend has drained the GPU work, lifted before the graphics resume
-static pthread_mutex_t g_gs_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_gs_cv = PTHREAD_COND_INITIALIZER; static _Atomic int g_gs;
+static pthread_mutex_t g_gs_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_gs_cv = PTHREAD_COND_INITIALIZER;
 void dm_guest_suspend(int on) {
     pthread_mutex_lock(&g_gs_mu);
-    atomic_store(&g_gs, on != 0);
-    if (!on) pthread_cond_broadcast(&g_gs_cv);
+    if (on) {
+        // Inhibit concurrent guest_ticks() from re-enabling the fast clock before g_gs is published.
+        atomic_fetch_add_explicit(&g_cnt_inhibit, 1, memory_order_seq_cst);
+        cnt_fast_disable();
+        atomic_store_explicit(&g_gs, 1, memory_order_seq_cst);
+        atomic_fetch_sub_explicit(&g_cnt_inhibit, 1, memory_order_seq_cst);
+    } else {
+        atomic_store_explicit(&g_gs, 0, memory_order_seq_cst);
+        pthread_cond_broadcast(&g_gs_cv);
+    }
+    int ounce = atomic_load_explicit(&g_cnt_ounce, memory_order_acquire);
+    int reenable = !on && ounce >= 0;
     pthread_mutex_unlock(&g_gs_mu);
+    if (reenable) cnt_fast_enable(ounce);
 }
 int dm_guest_suspended(void) { return atomic_load(&g_gs); }
 // Only guest threads stop: a host thread that runs guest code (the movie decoder calling the game's operator delete, hle_movie.c) is no guest thread of the suspended app.
@@ -168,7 +349,8 @@ static void game_env_init(void) {
     int n = 0; for (const char *p = e; *p; p++) n += *p == '=';
     if (!(g_env_kv = calloc((size_t)n + 1, sizeof *g_env_kv))) die("game_env allocation failed");
     char *s = strdup(e); int k = 0;
-    for (char *t = strtok(s, " "); t && k < n; t = strtok(NULL, " ")) if (strchr(t, '=')) g_env_kv[k++] = t;
+    char *cursor = NULL;
+    for (char *t = strtok_r(s, " ", &cursor); t && k < n; t = strtok_r(NULL, " ", &cursor)) if (strchr(t, '=')) g_env_kv[k++] = t;
     if (k) LOG("game environment (%s): %s", getenv("DM_GAME_ENV") ? "DM_GAME_ENV" : "game profile game_env", e);
     else free(s);   // no accepted entry points into the copy
 }

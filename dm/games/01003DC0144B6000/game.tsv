@@ -12,8 +12,10 @@ app_category	public.app-category.games
 
 # ---- Versions ----
 build	v327680	1.1.15.1027	main=cd9af768102ed946bf265100f3ccdeed	subsdk0=c781dd63daf0ddcdb9975da50a198f93	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
+build	v65536	1.1.14	main=30daeef64b06974ca04d63e78e587766	subsdk0=c781dd63daf0ddcdb9975da50a198f93	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
 package	v327680
 shader_versions	v327680
+shader_scan	v65536	20199
 
 # ---- Files ----
 # subsdk0 exports NintendoSDK_movie.

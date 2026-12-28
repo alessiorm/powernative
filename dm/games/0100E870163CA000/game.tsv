@@ -1,0 +1,25 @@
+# Batman: Arkham Asylum. See README.md for build evidence and credits.
+title_id	0100E870163CA000
+program_id	0100E870163CA000
+name	Batman: Arkham Asylum
+ipa	BatmanArkhamAsylum.ipa
+app_category	public.app-category.games
+
+modules	main sdk
+build	v0	1.0.0	main=adc8fed84d846ee84f174351c9584d52	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
+package	v0
+romfs_marker	BmGame/CookedSwitch/Textures.tfc
+zip_store	.bik:.tfc:.upk:.xxx:.metallib
+
+mem_stack	0x10000000
+app_pool	0xCD500000
+mem_reserve	0x100000000
+mem_alias	0x10000000
+sys_resource	0x0
+mem_used	0x4800000
+fps_limit	30
+present_interval	display
+
+shader_versions	v0
+shader_groups	/BmGame/=bmgame
+shader_note	Batman: Arkham Asylum shaders

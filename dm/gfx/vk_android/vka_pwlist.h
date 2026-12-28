@@ -1,6 +1,6 @@
 // The prewarm list's file format (vka_pso.c pw_*), free of Vulkan so the Mac's unit test (dm/host/tests/t_android_pwlist.c) checks it and the profiles' seed lists.
 // A list is the pipeline keys a run made, each naming its shaders by library key and its state as vka_gkey bytes, so one list serves every driver:
-//   pwhdr2 (magic NXVKPW2, sizeof(vka_gkey), record count, vka_pw_layout()), then the records: a pwrec, then klen bytes of vka_gkey padded to 8.
+//   pwhdr2 (magic NXVKPW2, sizeof(vka_gkey), record count, vka_pw_layout(), vka_pw_sum()), then the records: a pwrec, then klen bytes of vka_gkey padded to 8.
 // Kinds: VKA_PW_GFX a vertex pipeline (key[i] = the shader of stage slot i: vertex, fragment, geometry, tess control, tess evaluation), VKA_PW_CS a compute pipeline
 // (key[0]; klen 0, or VKA_PW_CS_MASKS: two uint64 masks, the bindings whose float images and textures are retyped uint / int for the integer textures its dispatches bind
 // there (vka_shader_img_module; 2026-11-18: before, such a pipeline was left out and made on the frame path every run, Pokopia's 1-2.5 s each)), VKA_PW_MESH a mesh pipeline (key[0] mesh, key[1] fragment, key[2] task or 0; 2026-11-08: before, mesh pipelines were left out, and Ocarina of Time's,
@@ -13,12 +13,14 @@
 #include <stddef.h>
 #include <string.h>
 #include "vka_gkey.h"
+#include "vka_tess.h"
+#include "vka_psogate.h"   // vkpg_hash64
 
 enum { VKA_PW_GFX = 0, VKA_PW_CS = 1, VKA_PW_MESH = 2 };
 enum { VKA_PW_CS_MASKS = 16 };   // a compute record's key bytes when its images are retyped: uint64 umask, uint64 smask
 typedef struct { uint8_t kind, bad, inst[2]; uint32_t klen; uint64_t key[5]; } pwrec;   // then klen bytes of vka_gkey, padded to 8; bad: in memory only (written 0)
 typedef struct { char magic[8]; uint32_t gkey_size, n; } pwhdr;      // NXVKPW1 (read only)
-typedef struct { char magic[8]; uint32_t gkey_size, n, layout, pad; } pwhdr2;   // NXVKPW2: layout = vka_pw_layout(), the key's field offsets (a size that stays the same hides a reordering)
+typedef struct { char magic[8]; uint32_t gkey_size, n, layout, sum; } pwhdr2;   // NXVKPW2: layout = vka_pw_layout(), the key's field offsets (a size that stays the same hides a reordering)
 static const char VKA_PW_MAGIC[8] = "NXVKPW1", VKA_PW_MAGIC2[8] = "NXVKPW2";
 
 // The keys' hash, 8 bytes a step (vka_pso.c hashes a pipeline key per draw with it)
@@ -29,10 +31,13 @@ static inline uint64_t vka_pw_fnv(const void *p, size_t n, uint64_t h) {
     return h ^ (h >> 32);
 }
 #define VKA_PW_FNV0 1469598103934665603ull
+// Bump when recipe fields or shader identifiers change meaning. Preserve the
+// existing v1 hash so compatible driver histories survive translator upgrades.
+#define VKA_RECIPE_VERSION 1
 static inline uint32_t vka_pw_layout(void) {
     static const uint32_t o[] = {offsetof(vka_gkey, dfmt), offsetof(vka_gkey, ncolor), offsetof(vka_gkey, samples), offsetof(vka_gkey, topo), offsetof(vka_gkey, poly_mode),
         offsetof(vka_gkey, fs_variant), offsetof(vka_gkey, alpha_func), offsetof(vka_gkey, gs_fx), offsetof(vka_gkey, vin_u), offsetof(vka_gkey, tex_u), offsetof(vka_gkey, att), offsetof(vka_gkey, vin_static),
-        offsetof(vka_gkey, va), offsetof(vka_gkey, vb), sizeof(vka_gkey), 3 /* the format's own version */};
+        offsetof(vka_gkey, va), offsetof(vka_gkey, vb), sizeof(vka_gkey), 2 + VKA_RECIPE_VERSION};
     return (uint32_t)vka_pw_fnv(o, sizeof o, VKA_PW_FNV0);
 }
 static inline size_t vka_pw_size(const pwrec *r) { return sizeof *r + ((r->klen + 7) & ~(size_t)7); }
@@ -57,7 +62,8 @@ static inline int vka_pw_rec_ok(const pwrec *r, const uint8_t *kb) {
     if (k.ncolor > 8 || k.fs_variant > VKA_PW_FS_VARIANT_MAX || k.fs_variant == VKA_PW_FS_FLAT || (k.samples != 1 && k.samples != 2 && k.samples != 4 && k.samples != 8)) return 0;
     if (k.topo > VKA_PW_TOPO_MAX || k.poly_mode > VKA_PW_POLY_MAX || k.alpha_func > 8 || k.logic_op > VKA_PW_LOGIC_MAX) return 0;
     if (k.patch_cp > 32 || (k.patch_cp != 0) != (k.topo == VKA_PW_TOPO_MAX)) return 0;
-    if (k.depth_clamp > 1 || k.a2c > 1 || k.logic_en > 1 || k.gl_depth > 1 || k.gs_fx > 1 || k.vin_static > 1) return 0;
+    if (!vka_tess_mode_valid(k.tess_mode) || (k.tess_mode && !k.patch_cp)) return 0;
+    if (k.early_bounds > 1 || k.depth_clamp > 1 || k.a2c > 1 || k.logic_en > 1 || k.gl_depth > 1 || k.gs_fx > 1 || k.vin_static > 1) return 0;
     for (int i = 0; i < 8; i++) if (k.att[i].en > 1 || k.att[i].src > VKA_PW_BLENDF_MAX || k.att[i].dst > VKA_PW_BLENDF_MAX || k.att[i].srca > VKA_PW_BLENDF_MAX
                                     || k.att[i].dsta > VKA_PW_BLENDF_MAX || k.att[i].op > VKA_PW_BLENDOP_MAX || k.att[i].opa > VKA_PW_BLENDOP_MAX) return 0;
     if (k.vin_static) { for (int i = 0; i < 32; i++) if (k.va[i].used > 1 || (k.va[i].used && k.va[i].binding > 32)) return 0;
@@ -65,8 +71,16 @@ static inline int vka_pw_rec_ok(const pwrec *r, const uint8_t *kb) {
     return 1;
 }
 
+// pwhdr2.sum of a list of len bytes: 32 bits of the hash of its header (sum taken as 0) and records, never 0. 0 in a file: not recorded (an older host, a profile's seed).
+// The list is written without waiting for the storage, so a cut or zeroed file is told by it; older hosts ignore the field
+static inline uint32_t vka_pw_sum(const uint8_t *d, size_t len) {
+    pwhdr2 h; if (len < sizeof h) return 0;
+    memcpy(&h, d, sizeof h); h.sum = 0;
+    uint64_t x[2] = {vkpg_hash64(&h, sizeof h), vkpg_hash64(d + sizeof h, len - sizeof h)}, v = vkpg_hash64(x, sizeof x);
+    uint32_t s = (uint32_t)(v ^ (v >> 32)); return s ? s : 1;
+}
 // A list's header: VKA_PW_OK and where its records start and how many it says it has, or why it is not read
-enum { VKA_PW_OK = 0, VKA_PW_SHORT = 1, VKA_PW_FORMAT = 2, VKA_PW_LAYOUT = 3 };
+enum { VKA_PW_OK = 0, VKA_PW_SHORT = 1, VKA_PW_FORMAT = 2, VKA_PW_LAYOUT = 3, VKA_PW_DAMAGED = 4 };
 static inline int vka_pw_header(const uint8_t *d, size_t len, size_t *first, uint32_t *n) {
     pwhdr2 h; memset(&h, 0, sizeof h);
     if (!d || len < sizeof(pwhdr)) return VKA_PW_SHORT;
@@ -74,6 +88,7 @@ static inline int vka_pw_header(const uint8_t *d, size_t len, size_t *first, uin
     int v2 = !memcmp(h.magic, VKA_PW_MAGIC2, 8) && len >= sizeof(pwhdr2), v1 = !memcmp(h.magic, VKA_PW_MAGIC, 8);
     if (!v1 && !v2) return VKA_PW_FORMAT;
     if (h.gkey_size != sizeof(vka_gkey) || (v2 && h.layout != vka_pw_layout())) return VKA_PW_LAYOUT;
+    if (v2 && h.sum && h.sum != vka_pw_sum(d, len)) return VKA_PW_DAMAGED;
     *first = v2 ? sizeof(pwhdr2) : sizeof(pwhdr); *n = h.n;
     return VKA_PW_OK;
 }

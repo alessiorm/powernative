@@ -25,10 +25,20 @@
 #include "fsr3/fsr3_accumulate.h"
 #include "fsr3/fsr3_accumulate_sharpen.h"
 #include "fsr3/fsr3_rcas.h"
+#include "vka_updepth.h"
+// The depth flip's SPIR-V (fsr/fsr3_zflip.comp) is generated, not kept in the tree: fsr/fsr3_zflip_spv.py writes vka_fsr3_zflip_spv.h. Without it, a forward-Z call is
+// not upscaled by FSR 3.1 (the caller's fallback runs) and a reversed-Z call is as before
+#if __has_include("vka_fsr3_zflip_spv.h")
+#include "vka_fsr3_zflip_spv.h"
+#define FSR3_ZFLIP_SPV 1
+#else
+#define FSR3_ZFLIP_SPV 0
+#endif
 
-enum { P_PREP, P_LUMA, P_SCP, P_SC, P_REACT, P_INSTAB, P_ACC, P_ACCS, P_RCAS, P_N };
+enum { P_PREP, P_LUMA, P_SCP, P_SC, P_REACT, P_INSTAB, P_ACC, P_ACCS, P_RCAS, P_ZFLIP, P_N };
+enum { P_FSR = P_ZFLIP };   // the passes made at setup; P_ZFLIP is made at the first forward-Z call (zf_mkpipe)
 // Each pass's bindings in order: T a sampled image, I a storage image, U a uniform buffer (FSR3UPSCALER_BIND_* in the pass files)
-static const char *const g_kinds[P_N] = {"TTTIIIIIU", "TTIIIIIIIIIUU", "TTTTIIIIIIIUU", "TIU", "TTTTTTTTTIIIU", "TTTTTTTIIU", "TTTTTTTTTIIIU", "TTTTTTTTTIIIU", "TTIUU"};
+static const char *const g_kinds[P_N] = {"TTTIIIIIU", "TTIIIIIIIIIUU", "TTTTIIIIIIIUU", "TIU", "TTTTTTTTTIIIU", "TTTTTTTIIU", "TTTTTTTTTIIIU", "TTTTTTTTTIIIU", "TTIUU", "TI"};
 static struct { const uint32_t *code; size_t size; } g_code[P_N] = {
     {FSR3_UPSCALER_PREPARE_INPUTS_COMP_SPV, sizeof FSR3_UPSCALER_PREPARE_INPUTS_COMP_SPV},
     {FSR3_UPSCALER_LUMA_PYRAMID_NOWAVE_COMP_SPV, sizeof FSR3_UPSCALER_LUMA_PYRAMID_NOWAVE_COMP_SPV},
@@ -39,6 +49,11 @@ static struct { const uint32_t *code; size_t size; } g_code[P_N] = {
     {FSR3_UPSCALER_ACCUMULATE_COMP_SPV, sizeof FSR3_UPSCALER_ACCUMULATE_COMP_SPV},
     {FSR3_UPSCALER_ACCUMULATE_SHARPEN_COMP_SPV, sizeof FSR3_UPSCALER_ACCUMULATE_SHARPEN_COMP_SPV},
     {FSR3_UPSCALER_RCAS_COMP_SPV, sizeof FSR3_UPSCALER_RCAS_COMP_SPV},
+#if FSR3_ZFLIP_SPV
+    {vka_fsr3_zflip, sizeof vka_fsr3_zflip},   // ours: the depth flip (fsr/fsr3_zflip.comp)
+#else
+    {NULL, 0},   // not in this build: forward-Z calls take the fallback
+#endif
 };
 
 // cbFSR3Upscaler (std140, 148 bytes), cbSPD and cbRCAS
@@ -70,6 +85,8 @@ static struct {
     VkDescriptorSetLayout dsl[P_N]; VkPipelineLayout lay[P_N]; VkPipeline pipe[P_N];
     VkBuffer ubo; VkDeviceMemory ubo_mem; uint8_t *ubo_map; uint32_t ring;
     f3_res *res;
+    f3_tex *zf; uint32_t zf_w, zf_h; int zf_fresh;   // the flipped depth (R32F, render size): made at the first forward-Z call of each size
+    upd_mem zmem;
     int first, parity;
     int32_t prev_rs[2], prev_us[2]; float prev_jitter[2], phase_count, frame_index;
     struct timespec last;
@@ -143,6 +160,29 @@ static void f3_teardown(void) {   // a setup that failed part way: what was made
     F.ubo_map = NULL; F.ubo = VK_NULL_HANDLE; F.ubo_mem = VK_NULL_HANDLE; F.point = F.linear = VK_NULL_HANDLE;
 }
 
+// One pass's push descriptor layout and compute pipeline, the point and linear samplers immutable at 1000 and 1001 (made by f3_ready)
+static VkResult mkpipe(int p) {
+    VkSampler samplers[2] = {F.point, F.linear};
+    VkDescriptorSetLayoutBinding b[16]; uint32_t n = 0;
+    for (const char *k = g_kinds[p]; *k; k++, n++)
+        b[n] = (VkDescriptorSetLayoutBinding){n, *k == 'T' ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : *k == 'I' ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                                              1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
+    for (int s = 0; s < 2; s++, n++) b[n] = (VkDescriptorSetLayoutBinding){1000 + s, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, &samplers[s]};
+    VkDescriptorSetLayoutCreateInfo dci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = n, .pBindings = b};
+    VkResult r = vk.vkCreateDescriptorSetLayout(V.dev, &dci, NULL, &F.dsl[p]);
+    VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &F.dsl[p]};
+    if (!r) r = vk.vkCreatePipelineLayout(V.dev, &li, NULL, &F.lay[p]);
+    VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = g_code[p].size, .pCode = g_code[p].code};
+    VkShaderModule m = VK_NULL_HANDLE;
+    if (!r) r = vk.vkCreateShaderModule(V.dev, &mi, NULL, &m);
+    VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"}, .layout = F.lay[p]};
+    if (!r) r = vk.vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, &F.pipe[p]);
+    if (m) vk.vkDestroyShaderModule(V.dev, m, NULL);
+    if (r) VRED("FSR 3.1: pass %d: %d", p, r);
+    return r;
+}
+
 static int f3_ready(void) {
     if (F.state) return F.state > 0;
     F.state = -1;
@@ -154,7 +194,6 @@ static int f3_ready(void) {
     VkResult r = vk.vkCreateSampler(V.dev, &si, NULL, &F.point);
     si.magFilter = si.minFilter = VK_FILTER_LINEAR; si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
     if (!r) r = vk.vkCreateSampler(V.dev, &si, NULL, &F.linear);
-    VkSampler samplers[2] = {F.point, F.linear};
     // The SPD pyramids reduce with quad shuffles on Turnip, where they were tested, when compute reports them; the wave-free build everywhere else (Qualcomm's driver among them),
     // as the SDK does without wave support. DM_VK_FSR3_WAVE=1: quad shuffles on any driver that reports them; 0: wave-free on Turnip too
     VkPhysicalDeviceSubgroupProperties sg = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
@@ -166,25 +205,7 @@ static int f3_ready(void) {
         g_code[P_LUMA].code = FSR3_UPSCALER_LUMA_PYRAMID_COMP_SPV; g_code[P_LUMA].size = sizeof FSR3_UPSCALER_LUMA_PYRAMID_COMP_SPV;
         g_code[P_SCP].code = FSR3_UPSCALER_SHADING_CHANGE_PYRAMID_COMP_SPV; g_code[P_SCP].size = sizeof FSR3_UPSCALER_SHADING_CHANGE_PYRAMID_COMP_SPV;
     }
-    for (int p = 0; p < P_N && !r; p++) {
-        VkDescriptorSetLayoutBinding b[16]; uint32_t n = 0;
-        for (const char *k = g_kinds[p]; *k; k++, n++)
-            b[n] = (VkDescriptorSetLayoutBinding){n, *k == 'T' ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : *k == 'I' ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                                                  1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
-        for (int s = 0; s < 2; s++, n++) b[n] = (VkDescriptorSetLayoutBinding){1000 + s, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, &samplers[s]};
-        VkDescriptorSetLayoutCreateInfo dci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = n, .pBindings = b};
-        r = vk.vkCreateDescriptorSetLayout(V.dev, &dci, NULL, &F.dsl[p]);
-        VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &F.dsl[p]};
-        if (!r) r = vk.vkCreatePipelineLayout(V.dev, &li, NULL, &F.lay[p]);
-        VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = g_code[p].size, .pCode = g_code[p].code};
-        VkShaderModule m = VK_NULL_HANDLE;
-        if (!r) r = vk.vkCreateShaderModule(V.dev, &mi, NULL, &m);
-        VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-            .stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"}, .layout = F.lay[p]};
-        if (!r) r = vk.vkCreateComputePipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, &F.pipe[p]);
-        if (m) vk.vkDestroyShaderModule(V.dev, m, NULL);
-        if (r) VRED("FSR 3.1: pass %d: %d", p, r);
-    }
+    for (int p = 0; p < P_FSR && !r; p++) r = mkpipe(p);
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = F3_LUT_OFF + 256, .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
     if (!r) r = vk.vkCreateBuffer(V.dev, &bi, NULL, &F.ubo);
     VkMemoryRequirements mr = {0}; if (!r) vk.vkGetBufferMemoryRequirements(V.dev, F.ubo, &mr);
@@ -255,6 +276,40 @@ static void clear(VkCommandBuffer cb, VkImage img, float v0, float v1) {
     vk.vkCmdClearColorImage(cb, img, VK_IMAGE_LAYOUT_GENERAL, &c, 1, &all);
 }
 
+// The depth flip (vka_updepth.h upd_plan). Its pipeline is made at the first forward-Z call; a failure frees only its own objects, so FSR 3.1 stays for reversed-Z calls
+static int zf_mkpipe(void *ctx) {
+    (void)ctx;
+    if (!mkpipe(P_ZFLIP)) return 1;
+    if (F.pipe[P_ZFLIP]) vk.vkDestroyPipeline(V.dev, F.pipe[P_ZFLIP], NULL);
+    if (F.lay[P_ZFLIP]) vk.vkDestroyPipelineLayout(V.dev, F.lay[P_ZFLIP], NULL);
+    if (F.dsl[P_ZFLIP]) vk.vkDestroyDescriptorSetLayout(V.dev, F.dsl[P_ZFLIP], NULL);
+    F.pipe[P_ZFLIP] = VK_NULL_HANDLE; F.lay[P_ZFLIP] = VK_NULL_HANDLE; F.dsl[P_ZFLIP] = VK_NULL_HANDLE;
+    return 0;
+}
+static void zf_free(void *p) { tex_free(p); free(p); }
+// Its image (R32F, render size) at the first forward-Z call of each size; the old one goes once the GPU is past it
+static int zf_mkimg(void *ctx, uint32_t w, uint32_t h) {
+    (void)ctx;
+    if (F.zf && F.zf_w == w && F.zf_h == h) return 1;
+    f3_tex *t = calloc(1, sizeof *t);
+    if (!t || !tex_make(t, VK_FORMAT_R32_SFLOAT, w, h, 1, 0)) { if (t) zf_free(t); return 0; }
+    if (F.zf) vka_after(vka_fence_last() + 1, zf_free, F.zf);   // after the submission being recorded, which may hold commands that read it
+    F.zf = t; F.zf_w = w; F.zf_h = h; F.zf_fresh = 1;
+    return 1;
+}
+// One line at each change of what the calls do with their depth
+static void zf_log(int plan, int fwd, const char *de, int bad, uint32_t w, uint32_t h) {
+    static int last = 2, lastfwd = -1, lastbad = -1;
+    if (plan == last && fwd == lastfwd && bad == lastbad) return;
+    last = plan; lastfwd = fwd; lastbad = bad;
+    const char *why = plan == UPD_NO_SHADER ? "its shader is not in this build" :
+                      plan == UPD_NO_PIPELINE ? "its pipeline could not be made" : "its image could not be made";
+    if (plan >= 0) { VLOG("FSR 3.1: depth %s (the call's flags: %s Z; DM_VK_FSR3_DEPTH=%s%s)", plan ? "flipped to reversed Z (1 - z) before the passes" : "as it is (reversed Z)",
+                          fwd ? "forward" : "reversed", de[0] ? de : "auto", bad ? ": not auto, forward or reversed" : ""); }
+    else { VRED("FSR 3.1: the depth flip cannot run (%s, %ux%u): a forward-Z call is not upscaled by FSR 3.1, the fallback upscaler takes it (the call's flags: %s Z; "
+              "DM_VK_FSR3_DEPTH=%s%s)", why, w, h, fwd ? "forward" : "reversed", de[0] ? de : "auto", bad ? ": not auto, forward or reversed" : ""); }
+}
+
 int vka_dlss_fsr3(VkCommandBuffer cb, vka_img *src, VkFormat sfmt, vka_img *dst, int enc, vka_img *depth, vka_img *motion, const p_dlss_t2t *o) {
     const p_copy_t2t *c = &o->c;
     const NVNcopyRegion *s = &c->sr, *d = &c->dr;
@@ -269,7 +324,19 @@ int vka_dlss_fsr3(VkCommandBuffer cb, vka_img *src, VkFormat sfmt, vka_img *dst,
                   src->w, src->h, depth->w, depth->h, motion->w, motion->h, uw, uh, d->xoffset, d->yoffset, dst->w, dst->h);
         return 0;
     }
-    if (!f3_ready()) return 0;
+    // The depth convention, before anything is made or recorded: each call's flags (o->depth_forward), DM_VK_FSR3_DEPTH (live) over them. A reversed-Z call never touches
+    // the flip; a forward-Z call whose flip cannot run returns 0 (the caller's fallback)
+#if !FSR3_ZFLIP_SPV
+    // Only a build without the header has this line, so the library's strings tell such a build apart
+    VRED_ONCE("FSR 3.1 depth flip: the shaders are not in this build (vka_fsr3_zflip_spv.h, made by dm/gfx/vk_android/fsr/fsr3_zflip_spv.py): forward-Z calls use the existing fallback");
+#endif
+    char de[16] = ""; vka_env_str("DM_VK_FSR3_DEPTH", de, sizeof de);
+    int bad, flip = upd_flip(de, (int)o->depth_forward, &bad);
+    const int shader = g_code[P_ZFLIP].code != NULL;
+    if (!(flip && !shader) && !f3_ready()) return 0;
+    const int zplan = upd_plan(&F.zmem, flip, shader, rw, rh, zf_mkpipe, zf_mkimg, NULL);
+    zf_log(zplan, o->depth_forward != 0, de, bad, rw, rh);
+    if (zplan < 0) return 0;
     // The output: dst itself when the whole of it is written and it can be a storage image, else an image of its format copied into the rectangle. An sRGB output (enc:
     // stored as its UNORM twin, and a storage image cannot encode) takes FSR's linear result from an RGBA16F image through the stand-in's encoding copy (vka_dlss_scale)
     VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, dst->f.vk, &fp);
@@ -299,7 +366,7 @@ int vka_dlss_fsr3(VkCommandBuffer cb, vka_img *src, VkFormat sfmt, vka_img *dst,
     if (!R || R->rw != rw || R->rh != rh || R->uw != uw || R->uh != uh || (!direct && (!R->out.img || R->out_fmt != out_fmt))) {
         f3_res *n = res_make(rw, rh, uw, uh, out_fmt, !direct);
         if (!n) return 0;
-        if (R) vka_after(vka_rp_fence(), res_free, R);
+        if (R) vka_after(vka_exec_cur_fence(), res_free, R);
         F.res = R = n; F.first = 1; F.parity = 0;
     }
     if (!direct) vout = R->out.view;
@@ -364,6 +431,10 @@ int vka_dlss_fsr3(VkCommandBuffer cb, vka_img *src, VkFormat sfmt, vka_img *dst,
         VkBufferImageCopy bc = {.bufferOffset = F3_LUT_OFF, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {128, 1, 1}};
         vk.vkCmdCopyBufferToImage(cb, F.ubo, R->lut.img, VK_IMAGE_LAYOUT_GENERAL, 1, &bc);
         for (size_t i = 0; i < n; i++) if (all[i].img && &all[i] != &R->lut && &all[i] != &R->info) clear(cb, all[i].img, 0, 0);
+    }
+    if (zplan == UPD_FLIP) {   // the passes are built for reversed Z: they read 1 - z (P_ZFLIP) in place of the game's forward-Z depth
+        if (F.zf_fresh) { vka_img_barrier(cb, F.zf->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL); F.zf_fresh = 0; }
+        VkImageView v[] = {vdep, F.zf->view}; pass(cb, P_ZFLIP, v, dc(rw, 8), dc(rh, 8), off); vdep = F.zf->view;
     }
     clear(cb, R->prev_depth.img, 0, 0); clear(cb, R->spd_atomic.img, 0, 0); clear(cb, R->spd.img, 0, 0);
     if (reset) { clear(cb, R->acc[p].img, 0, 0); clear(cb, R->info.img, -1, 1); }

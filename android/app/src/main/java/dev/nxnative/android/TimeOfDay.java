@@ -1,7 +1,6 @@
 package dev.nxnative.android;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.widget.Toast;
 
@@ -22,7 +21,7 @@ final class TimeOfDay {
     /** The choice dialog (a date and time, or the phone's clock); done runs after a change so the caller redraws its row */
     static void dialog(Activity a, Runnable done) {
         String[] items = {Tx.s(R.string.game_pick_a_date_and_time), Tx.s(R.string.game_the_phone_s_clock)};
-        new AlertDialog.Builder(a).setTitle(Tx.s(R.string.common_time_of_day))
+        new PadFocus.Builder(a).setTitle(Tx.s(R.string.common_time_of_day))
                 .setItems(items, (d, w) -> { if (w == 0) pickDate(a, done); else { Prefs.timeOverride(a, null); done.run(); } })
                 .setNegativeButton(Tx.s(R.string.common_cancel), null).show();
     }
@@ -33,15 +32,19 @@ final class TimeOfDay {
         String cur = Prefs.timeOverride(a);
         java.text.SimpleDateFormat in = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.ROOT);
         if (!cur.isEmpty()) { try { cal.setTime(in.parse(cur.length() == 16 ? cur + ":00" : cur)); } catch (java.text.ParseException ignored) { } }
-        new android.app.DatePickerDialog(a, (dp, y, m, d) -> {
+        android.app.DatePickerDialog date = new android.app.DatePickerDialog(a, (dp, y, m, d) -> {
             cal.set(y, m, d);
-            new android.app.TimePickerDialog(a, (tv, h, min) -> {
+            android.app.TimePickerDialog time = new android.app.TimePickerDialog(a, (tv, h, min) -> {
                 cal.set(java.util.Calendar.HOUR_OF_DAY, h); cal.set(java.util.Calendar.MINUTE, min); cal.set(java.util.Calendar.SECOND, 0);
                 String v = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm", java.util.Locale.ROOT).format(cal.getTime());
                 if (!valid(v)) { Toast.makeText(a, Tx.s(R.string.game_not_a_valid_date_time, v), Toast.LENGTH_LONG).show(); return; }
                 Prefs.timeOverride(a, v); done.run();
-            }, cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE), true).show();
-        }, cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH), cal.get(java.util.Calendar.DAY_OF_MONTH)).show();
+            }, cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE), true);
+            PadFocus.watch(time);
+            time.show();
+        }, cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH), cal.get(java.util.Calendar.DAY_OF_MONTH));
+        PadFocus.watch(date);
+        date.show();
     }
 
     /** The host's DM_TIME: YYYY-MM-DDTHH:MM[:SS], and a date that exists (2026-02-30 is refused) */

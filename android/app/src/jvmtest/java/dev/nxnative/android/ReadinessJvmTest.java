@@ -96,6 +96,7 @@ public final class ReadinessJvmTest {
                 && find(l, "Vulkan 1.3 loader").status == Readiness.Status.PASS && Readiness.of(l, Readiness.Status.FAIL).size() == 1, "an error line: " + l);
 
         // Status and the driver's environment
+        check(Readiness.status("experimental").status == Readiness.Status.INFO, "experimental launch confirmation is separate from device warnings");
         check(Readiness.status("playable") == null && Readiness.status("") == null && Readiness.status("bring-up").status == Readiness.Status.WARNING, "status");
         String[] de = Readiness.driverEnv(List.of("DM_SAVE=/x", "DM_VK_DRIVER=/d/turnip", "DM_VK_HOOKDIR=/h", "DM_VK_DRIVER=system"));
         check(de.length == 3 && de[0].equals("DM_VK_DRIVER=/d/turnip") && de[2].equals("DM_VK_DRIVER=system"), "driverEnv keeps the order (the last wins)");
@@ -116,6 +117,11 @@ public final class ReadinessJvmTest {
         check(!lc.contains("CANARY") && !lc.contains("Alice") && !lc.contains("\n") && lc.contains("(<source>, entry 1)"), "unknownLogLine canary: " + lc);
 
         // The report: header, GPU, the checks, every fact
+        String last = Readiness.report("private header", java.util.Map.of("gpu.name", "Adreno", "driver.name", "Turnip",
+                "driver.info", "Mesa", "driver.version", "27", "driver.custom", "private folder", "other", "private fact"), List.of());
+        check(Readiness.compatibilityGpu(last).equals("Adreno / Turnip (Mesa) / 27"), "only public GPU fields in compatibility draft");
+        check(Readiness.compatibilityGpu("gpu.name=old").isEmpty() && Readiness.compatibilityGpu("head\n-- facts --\nerror=private").isEmpty(),
+                "missing or incomplete GPU check");
         String rep = Readiness.report("head", f, Readiness.evaluate(f, game));
         check(rep.startsWith("head\nGPU: Test GPU") && rep.contains("[FAIL] Compute shared memory") && rep.contains("-- facts --\n") && rep.contains("limit.maxComputeSharedMemorySize=32768"), "report");
 

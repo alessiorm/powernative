@@ -6,31 +6,29 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.Switch;
 import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Settings > Advanced and a game's Advanced page: a full page (MainActivity.openAdvanced puts it in place of the page it was opened from; Back returns). Every row is the
- * same shape: its name, one line "Try this if ...", one line "Auto: ...", and a row of chips (Auto, then its values), one tap to set. A toggle, a short choice and a number with
- * presets are chips; any other number, and the developer rows' text, open a small dialog. The list shows the rows a player may set that are measured; "Experimental" adds the
- * rest, "Dev" the rows a launcher control owns and the developer rows by area. A search shows at most AdvancedTable.SEARCH_MAX rows.
+ * Settings > Advanced > Advanced switches and a game's Advanced switches: a full page (MainActivity.openAdvanced puts it in place of the page it was opened from; Back
+ * returns). It lists every switch there is, in groups that fold away (AdvancedTable.groups): the common ones, then all the others by area. A common row is its name,
+ * one line "Try this if ...", one line "Auto: ..." and a row of chips (Auto, then its values), one tap to set; a number without presets and a developer switch open a small
+ * dialog. Search is a shortcut to the same rows, at most AdvancedTable.SEARCH_MAX of them.
  */
 final class AdvancedPage {
     private AdvancedPage() {}
 
-    private static boolean dev, experimental;   // the two switches, kept while the launcher runs
-    private static final java.util.Set<String> open = new java.util.HashSet<>();   // areas the player opened (Dev), kept while the launcher runs
+    private static final int BATCH = 24;   // rows made at once: Diagnostics has over 400
+    private static final java.util.Set<String> open = new java.util.HashSet<>();   // the groups the player opened, kept while the launcher runs. None at first: the page starts as an overview of all there is
 
     /** Opens the page over the current one (titleId null: Settings' page for every game; else that game's, name for its title) */
     static void show(MainActivity a, String titleId, String name, Runnable done) { a.openAdvanced(titleId, name); }
 
-    /** The page's content (MainActivity.build): header with Back, search, the two switches, the list */
+    /** The page's content (MainActivity.build): header with Back, search, the groups */
     static void build(MainActivity a, LinearLayout content, String titleId, String name, Runnable back) {
         List<AdvancedTable.Row> rows = AdvancedSettings.table(a);
         LinearLayout list = new LinearLayout(a);
@@ -47,34 +45,21 @@ final class AdvancedPage {
         q.setSingleLine(true);
         q.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         Ui.add(content, q, 8);
-        LinearLayout sw = new LinearLayout(a);
-        sw.setOrientation(LinearLayout.HORIZONTAL);
-        Switch exp = new Switch(a), dv = new Switch(a);
-        exp.setText("Experimental  ");
-        dv.setText("Developer  ");
-        exp.setChecked(experimental);
-        dv.setChecked(dev);
-        sw.addView(exp, Ui.wrap());
-        sw.addView(dv, Ui.wrap());
-        Ui.add(content, sw, 4);
         Ui.add(content, list, 4);
         fill[0] = () -> {
             list.removeAllViews();
             String query = q.getText().toString().trim();
-            if (!query.isEmpty()) {
-                List<AdvancedTable.Row> hits = AdvancedTable.visible(rows, titleId, dev, query);
-                if (hits.isEmpty()) list.addView(note(a, "Nothing matches" + (dev ? "." : ". Turn on Developer to search every switch.")));
-                for (AdvancedTable.Row r : hits) list.addView(row(a, r, titleId));
-            } else if (dev) areas(a, list, rows, titleId, fill[0]);
-            else common(a, list, rows, titleId);
+            if (query.isEmpty()) { groups(a, list, rows, titleId); return; }
+            List<AdvancedTable.Row> hits = AdvancedTable.search(rows, titleId, query);
+            if (hits.isEmpty()) list.addView(note(a, "Nothing matches."));
+            for (AdvancedTable.Row r : hits) list.addView(row(a, r, titleId));
+            if (hits.size() == AdvancedTable.SEARCH_MAX) list.addView(note(a, "These are the first " + AdvancedTable.SEARCH_MAX + ". One more word finds fewer."));
         };
         q.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int st, int c, int af) {}
             @Override public void onTextChanged(CharSequence s, int st, int b, int c) {}
             @Override public void afterTextChanged(Editable s) { fill[0].run(); }
         });
-        exp.setOnCheckedChangeListener((CompoundButton b, boolean on) -> { experimental = on; fill[0].run(); });
-        dv.setOnCheckedChangeListener((CompoundButton b, boolean on) -> { dev = on; fill[0].run(); });
         fill[0].run();
     }
 
@@ -93,30 +78,33 @@ final class AdvancedPage {
         return t;
     }
 
-    /** The rows a player may set: friendly then advanced, the measured ones; "Experimental" adds the others; no area headers, no developer rows, no row a launcher control owns */
-    private static void common(MainActivity a, LinearLayout list, List<AdvancedTable.Row> rows, String titleId) {
-        int n = 0;
-        for (String tier : new String[] {"friendly", "advanced"})
-            for (AdvancedTable.Row r : AdvancedTable.visible(rows, titleId, false, ""))
-                if (r.editable() && r.tier.equals(tier) && (experimental || !r.experimental())) { list.addView(row(a, r, titleId)); n++; }
-        if (n == 0) list.addView(note(a, "Nothing to set here" + (experimental ? "." : ". Experimental shows the rest.")));
-        list.addView(note(a, "Search finds more switches."));
+    /** Every switch by group; a group's rows are made when it is first opened, in place, so a controller's focus stays on its header */
+    private static void groups(MainActivity a, LinearLayout list, List<AdvancedTable.Row> rows, String titleId) {
+        for (java.util.Map.Entry<String, List<AdvancedTable.Row>> g : AdvancedTable.groups(rows, titleId).entrySet()) {
+            String name = g.getKey();
+            List<AdvancedTable.Row> mine = g.getValue();
+            LinearLayout body = new LinearLayout(a);
+            body.setOrientation(LinearLayout.VERTICAL);
+            Runnable[] show = new Runnable[1];
+            Ui.Fold fold = new Ui.Fold(a, name, v -> { if (!open.remove(name)) open.add(name); show[0].run(); });
+            show[0] = () -> {
+                boolean on = open.contains(name);
+                fold.show(on, mine.size());
+                body.setVisibility(on ? View.VISIBLE : View.GONE);
+                if (on && body.getChildCount() == 0) more(a, body, mine, titleId);
+            };
+            Ui.add(list, fold.head, 4);
+            list.addView(body, Ui.fill());
+            if (name.equals(AdvancedTable.COMMON)) Ui.add(list, note(a, "All other switches, by area. They are for finding bugs: a wrong value can slow or stop a game, and Auto undoes it."), 4);
+            show[0].run();
+        }
     }
 
-    /** Developer on: every shown row by area, an area built when opened */
-    private static void areas(MainActivity a, LinearLayout list, List<AdvancedTable.Row> rows, String titleId, Runnable refresh) {
-        for (String area : AdvancedTable.AREAS) {
-            List<AdvancedTable.Row> mine = new ArrayList<>();
-            for (AdvancedTable.Row r : AdvancedTable.visible(rows, titleId, true, "")) if (r.area.equals(area)) mine.add(r);
-            if (mine.isEmpty()) continue;
-            boolean isOpen = open.contains(area);
-            TextView h = Ui.section(a, (isOpen ? "▾ " : "▸ ") + area + " (" + mine.size() + ")");
-            h.setOnClickListener(v -> { if (!open.remove(area)) open.add(area); refresh.run(); });
-            list.addView(h);
-            if (!isOpen) continue;
-            for (String tier : new String[] {"friendly", "advanced", "developer"})
-                for (AdvancedTable.Row r : mine) if (r.tier.equals(tier)) list.addView(row(a, r, titleId));
-        }
+    /** The next rows of a group, and the rest in the frames after it */
+    private static void more(MainActivity a, LinearLayout body, List<AdvancedTable.Row> rows, String titleId) {
+        int from = body.getChildCount(), to = Math.min(rows.size(), from + BATCH);
+        for (AdvancedTable.Row r : rows.subList(from, to)) body.addView(row(a, r, titleId));
+        if (to < rows.size()) body.post(() -> { if (body.isAttachedToWindow()) more(a, body, rows, titleId); });
     }
 
     /** The chips of a row: label and value ("" for Auto), or null when the row is not a chip row */
@@ -130,6 +118,7 @@ final class AdvancedPage {
     }
 
     private static View row(MainActivity a, AdvancedTable.Row r, String titleId) {
+        if (SecondScreenSetting.KEY.equals(r.name)) return SecondScreenSetting.row(a, titleId).view;
         List<String[]> chips = chipsOf(r);
         if (chips == null) return tapRow(a, r, titleId);
         String glob = titleId == null ? null : AdvancedSettings.own(a, r.name, null);

@@ -2,6 +2,8 @@
 
 Base game v0 (1.0.0, SDK 16.2.0), update 1.0.1 (v65536, SDK 16.2.0; short Mac crash regression only) and update 1.2.1 (v327680, a new `main` build on SDK 16.2.12); the profile records these builds and packs 1.2.1 by default. Nintendo EPD's engine (sead, agl), on NVN 55 (it requires 55.x with minor ≥ 15). Modules `main` and `sdk`. The first game of this repository, after Diablo II: Resurrected in d2r-mobile: much of the host was brought up on it. Plays on the iPhone. The README lists its IPA at about 4 GB.
 
+**Android prewarm (v327680, 2026-12-24, open).** Turnip captures supplied 243 additional [draw recipes](vk_prewarm.tsv). Each measured build and wait took at least 16 ms. Startup and gameplay impact remain unmeasured.
+
 ## What it needs
 
 | Setting | Where | Why |
@@ -34,6 +36,9 @@ No game-specific executable cuts. `dm/tools/sdk_patches.py`'s SDK-wide rules cut
 - How the heap was traced: probes on the gsys GPU allocator (`main+0x4290c0` in v0, `+0x4286e0` in 1.2.1) and the heap's `tryAlloc` (vtable slot +0x30); the `!xN` heap walk uses Mario's sead layout by default (`DM_PROBE_HEAP` `20,28,30,b0,c8`; [05, Probes](../../../docs/agents/05-debugging.md#probes-without-a-debugger-dm_probe)).
 
 ## Frame rate
+
+- **Current, Android (2026-12-23).** `fps_decouple step`. The framework converts its display interval directly to a float. The store is at `main+0xe16bc` in 1.0.0 and `main+0xcfdf4` in 1.2.1. The [Switch 2 edition](../040015100B514001/README.md#game-speed) has a separate rate division.
+- **Verified on Android, 1.2.1.** On AYN Thor with the 40 fps cap, both Turnip v27.0.0-R4 and Qualcomm reached Scram, Skedaddlers! and accepted movement. In the course the gate reported 10.02 s of updates in 10.02 s on Turnip and 10.00 s in 10.00 s on Qualcomm. Long loading frames lost time. The 1.0.0 check covered the rewriter only.
 
 - **Current:** 60 fps with a dynamic present interval. The game times every frame (`main+0xcfd24`); after a frame that ran past one vertical sync it sets present interval 2 for the next frame and sets its own time step to the interval (a float at `main+0x36ceff0`), so that frame catches up 2/60 s (Mario 1.2.1 on the iPhone). A user's 2-minute iPhone session switched 123 times, mostly for one frame.
 - **Resolved:** in `display` mode those frames were shown for 16.7 ms and the game visibly jumped ahead ("sometimes the speed increases when jumping"). In `game` mode (the default since 2026-10-15) the display link keeps a frame whose period is over 25 ms on screen for its whole period (`g_link_hold_until` in `nvn_mtl.m`), and the 30 fps target waits until interval 2 has held for a full second (`nvn_game_fps` in `hle_nvn.c`), so one-frame switches no longer flip the display-link mode. `DM_TEST_PRESENT_LAG=90,30` (30 ms before every 90th present) makes Mario do this on the Mac; run it with `DM_WINDOW=1` to get the display link.
@@ -103,6 +108,8 @@ Game-specific findings; the general host changes they led to are listed under [F
 
 ## Found on this game
 
+- [Confirm and back reversed in the Android side menu](../../../docs/reference/services.md#confirm-and-back-reversed-in-the-android-side-menu)
+- [Floating-point simulation steps on Android](../../../docs/reference/frame-rate.md#floating-point-simulation-steps-on-android)
 - [Other versions' pixel shaders return during Android translation](../../../docs/reference/shaders.md#other-versions-pixel-shaders-return-during-android-translation): Prepare stopped at 18 % on a one-version dump.
 - **Resolved: button icons as "?" on Android** ("Press ? + ? to start"): [Button icons drawn as "?" on Android](../../../docs/reference/services.md#button-icons-drawn-as--on-android).
 - **One save file only:** its save files are per user, and a new one is made for a user the user selector offers without a save; the host had one user. [More than one user, each with a save of its own](../../../docs/reference/services.md#more-than-one-user-each-with-a-save-of-its-own) (the launcher's Settings › Users); not yet checked in the game.
@@ -131,3 +138,7 @@ General host changes first needed here; each applies to every game:
 - dm/games/README.md says the heap check turns "Wonder's 1.44 GB" request into a 0xc0000000 alias region; 03 says it asks for 1.47 GB, and the profile's alias region is 0xB8000000.
 - Several addresses in 02 and 03 (`main+0x1070910`, `main+0x107dbc0`, `main+0x4da5c`, `main+0xb8dec`, `main+0xcfd24`, `main+0x36ceff0`) do not name their build; the present-interval ones are from 1.2.1.
 - 2 agl post-effect compute shaders do not translate.
+
+### Targeted shader sources for v327680
+
+The [source list](shader_files.tsv) covers 141 RomFS files for v327680, including 104 paths missing from first appearances in the shader map. The paths come from the [Peanuts Native split](https://github.com/igawa6/peanuts-native/commit/6048f94936d6aedd75cb45c371678d23822c8927). Banana keeps its own shader tables and falls back to a full scan on a mismatch. Preparation time on a phone remains unmeasured here.

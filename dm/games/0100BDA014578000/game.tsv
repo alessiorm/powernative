@@ -1,0 +1,18 @@
+# Space Marshals 2 (Switch 1). Provisional Android profile.
+title_id	0100BDA014578000
+program_id	0100BDA014578000
+name	Space Marshals 2
+ipa	SpaceMarshals2.ipa
+app_category	public.app-category.games
+build	v0	1.0.0	main=498ef2a16f5e84d18caa695742b07bee	sdk=dfa12b7019fffbe725fa4b4f1335988c
+package	v0
+shader_versions	v0
+modules	main sdk
+romfs_marker	missions.bar
+zip_store	.bar:.bmp:.png:.zip:.metallib
+mem_reserve	0x100000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x0
+shader_note	No NVN shaders. The game uses OpenGL.

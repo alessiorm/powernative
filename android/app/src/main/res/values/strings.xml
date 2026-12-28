@@ -31,8 +31,9 @@
     <string name="cheats_off">No cheats</string>
     <string name="cheats_files_title">Cheat files</string>
     <string name="cheats_files_note">The game\'s own file, and Atmosphère-format files you import for this game\'s build</string>
+    <string name="cheats_files_note_import">Atmosphère-format files you import for this game\'s build</string>
     <string name="cheats_shipped">%1$s (comes with the app)</string>
-    <string name="cheats_shipped_missing">The game\'s own file: Prepare again to add it to this game\'s pack</string>
+    <string name="cheats_shipped_missing">The game\'s own file: update the game to add it</string>
     <string name="cheats_import_file">Import cheat file…</string>
     <string name="cheats_export">Export cheats…</string>
     <string name="cheats_import_zip">Import cheats…</string>
@@ -48,8 +49,6 @@
     <string name="settings_language_system">System default (%1$s)</string>
 
     <!-- Shared -->
-    <string name="common_about">About</string>
-    <string name="common_appearance">Appearance</string>
     <string name="common_back">Back</string>
     <string name="common_button_mapping">Button mapping</string>
     <string name="common_cancel">Cancel</string>
@@ -57,28 +56,31 @@
     <string name="common_close">Close</string>
     <string name="common_controls">Controls</string>
     <string name="common_copy_report">Copy report</string>
-    <string name="common_defaults_for_all_games">Defaults for all games</string>
-    <string name="common_display">Display</string>
     <string name="common_done">Done</string>
     <string name="common_dynamic_resolution">Dynamic resolution</string>
     <string name="common_folders">Folders</string>
     <string name="common_frame_rate_cap">Frame rate cap</string>
     <string name="common_fsr_sharpness">FSR sharpness</string>
-    <string name="common_game_pack_and_save_folders">Game, pack and save folders</string>
+    <string name="common_game_pack_and_save_folders">Where the game files, the setup and the saves are</string>
     <string name="common_gpu_driver">GPU driver</string>
-    <string name="common_help">Help</string>
     <string name="common_hide">Hide</string>
-    <string name="common_import_pack">Import pack…</string>
+    <string name="common_import_pack">Import game setup…</string>
     <string name="common_muted">Muted</string>
     <string name="common_not_in_this_app_version">Not in this app version</string>
     <string name="common_on_screen_controls">On-screen controls</string>
+    <string name="game_touch_input">Touch input</string>
+    <string name="game_mouse_position">Mouse position</string>
+    <string name="game_mouse_drag">Drag and drop action</string>
+    <string name="game_mouse_window">Drag and drop window</string>
+    <string name="game_mouse_window_ms">Drag and drop window %1$d ms</string>
+    <string name="game_n_ms">%1$d ms</string>
     <string name="common_open_settings">Open settings</string>
-    <string name="common_open_the_in_game_panel">Open the in-game panel with a controller</string>
     <string name="common_play">Play</string>
-    <string name="common_prepare">Prepare</string>
-    <string name="common_prepare_again">Prepare again</string>
-    <string name="common_prepare_shaders">Prepare shaders</string>
-    <string name="common_preparing">Preparing</string>
+    <string name="game_build_while_playing">Build while playing</string>
+    <string name="common_prepare">Set up</string>
+    <string name="common_prepare_again">Update</string>
+    <string name="common_prepare_shaders">Build shaders</string>
+    <string name="common_preparing">Setting up</string>
     <string name="common_readiness_check">Readiness check</string>
     <string name="common_resolution">Resolution</string>
     <string name="common_rumble">Rumble</string>
@@ -97,71 +99,65 @@
 
     <!-- Home, the dock, adding and removing a game -->
     <string name="home_a_command_from_another_app">A command from another app was ignored (Settings › ADB control is off)</string>
-    <string name="home_a_dump_folder_copied_into">A dump folder (copied into the app: a folder needs All files access to be read where it is)</string>
+    <string name="home_a_dump_folder_copied_into">Copy a game folder into the app? (Reading it where it is needs All files access)</string>
     <string name="home_a_shortcut_that_starts_this">A shortcut that starts this game</string>
-    <string name="home_a_zip_or_a_pack">A .zip or a pack folder</string>
+    <string name="home_a_zip_or_a_pack">From a .zip or a folder made on another device</string>
     <string name="home_a_zip_or_a_save">A .zip or a save folder</string>
     <string name="home_add_game">Add game</string>
-    <string name="home_add_game_your_dump_is">Add game: your dump is…</string>
     <string name="home_add_to_home_screen">Add to home screen</string>
     <string name="home_allow">Allow</string>
     <string name="home_allow_file_access">Allow file access</string>
     <string name="home_back_up_saves">Back up saves</string>
-    <string name="home_banana_native">PowerNative</string>
-    <string name="home_continue_preparing">Continue preparing</string>
+    <string name="home_continue_preparing">Continue setup</string>
     <string name="home_copy_into_the_app">Copy into the app</string>
     <string name="home_delete">Delete</string>
     <string name="home_delete_the_copy">Delete the copy</string>
     <string name="home_delete_the_copy_2">Delete the copy?</string>
-    <string name="home_export_pack">Export pack…</string>
+    <string name="home_export_pack">Export game setup…</string>
     <string name="home_fix_the_save_folder">Fix the save folder</string>
     <string name="home_forget_the_job_or_delete">Forget the job or delete its files</string>
     <string name="home_from_a_backup_the_current">From a backup; the current save is backed up first</string>
     <string name="home_game_files">Game files</string>
-    <string name="home_game_resolution">Game resolution</string>
-    <string name="home_games_added">Games added</string>
-    <string name="home_hide_defaults_for_all_games">Hide defaults for all games</string>
     <string name="home_import_save">Import save</string>
     <string name="home_keep_both">Keep both</string>
     <string name="home_lossless_dll_installed">Lossless.dll installed</string>
     <string name="home_more">More</string>
-    <string name="home_needed_to_read_a_dump">Needed to read a dump folder where it is. A .nup file works without it, and a dump folder can be copied into the app instead.</string>
+    <string name="home_needed_to_read_a_dump">Needed to read a game folder where it is. A .nup file works without it, and a game folder can be copied into the app instead.</string>
     <string name="home_no_game_added">No game added</string>
     <string name="home_not_set">not set</string>
     <string name="home_one_zip_into_a_folder">One .zip, into a folder you pick</string>
-    <string name="home_pack">Pack</string>
-    <string name="home_pick_a_pack_folder">Pick a pack folder</string>
+    <string name="home_pack">Game setup</string>
+    <string name="home_pick_a_pack_folder">Pick a setup folder</string>
     <string name="home_pick_it_again">Pick it again</string>
     <string name="home_pick_lossless_dll">Pick Lossless.dll</string>
-    <string name="home_pick_pack_folder">Pick pack folder</string>
-    <string name="home_pick_the_pack_folder_android">Pick the pack folder (android-pack, with pack.tsv)</string>
-    <string name="home_pick_your_dump_folder_with">Pick your dump folder (with base/, and updates/ if any)</string>
+    <string name="home_pick_pack_folder">Pick setup folder</string>
+    <string name="home_pick_the_pack_folder_android">Pick the setup folder (android-pack, with pack.tsv)</string>
+    <string name="home_pick_your_dump_folder_with">Pick your game folder (with base/, and updates/ if any)</string>
     <string name="home_pick_your_game_s_nup">Pick your game\'s .nup, .nsp or .nx file</string>
     <string name="home_play_anyway">Play anyway</string>
     <string name="home_ported_from_eden_gpl_3">Ported from Eden (GPL-3.0-or-later). Lossless.dll is yours; it is never part of the app.</string>
     <string name="home_reading_the_game_files">Reading the game files…</string>
     <string name="home_ready">Ready</string>
-    <string name="home_ready_game_code_update_paused">Ready · game code update paused</string>
-    <string name="home_ready_game_code_update_waits">Ready · game code update waits</string>
-    <string name="home_ready_game_code_update_stopped">Ready · game code update stopped, tap to retry</string>
-    <string name="home_ready_shaders_need_one_update">Ready · shaders need one update</string>
-    <string name="home_ready_update">Ready · update</string>
-    <string name="home_ready_updating_game_code">Ready · updating game code</string>
-    <string name="home_ready_updating_shaders">Ready · updating shaders</string>
+    <string name="home_ready_game_code_update_paused">Update paused</string>
+    <string name="home_ready_game_code_update_waits">Update available</string>
+    <string name="home_ready_game_code_update_stopped">Update stopped, you can start it again</string>
+    <string name="home_ready_shaders_need_one_update">Update available</string>
+    <string name="home_ready_update">Update available</string>
+    <string name="home_ready_updating_game_code">Updating game code</string>
+    <string name="home_ready_updating_shaders">Updating shaders</string>
     <string name="home_remakes_what_does_not_fit">Remakes what does not fit</string>
     <string name="home_remove">Remove</string>
-    <string name="home_remove_from_list">Remove from list</string>
+    <string name="home_remove_from_list">Remove from Home</string>
     <string name="home_remove_only">Remove only</string>
     <string name="home_replace">Replace</string>
     <string name="home_restore_saves">Restore saves</string>
     <string name="home_settings">Settings</string>
     <string name="home_shaders_build_as_you_play">Shaders build as you play</string>
     <string name="home_shaders_missing">Shaders missing</string>
-    <string name="home_show_defaults_for_all_games">Show defaults for all games</string>
     <string name="home_start_anyway">Start anyway</string>
     <string name="home_that_file_is_not_a">That file is not a picture this app can read.</string>
     <string name="home_that_sound_could_not_be">That sound could not be read (a short audio file, 2 MB at most).</string>
-    <string name="home_the_app_needs_all_files">The app needs All files access to read your game dump. Allow it, then come back.</string>
+    <string name="home_the_app_needs_all_files">The app needs All files access to read your game files. Allow it, then come back.</string>
     <string name="home_this_game_s_newest_log">This game\'s newest log</string>
     <string name="home_turn_on_and_play">Turn on and play</string>
     <string name="home_without_them_the_game_draws">Without them the game draws nothing.</string>
@@ -177,24 +173,37 @@
     <string name="settings_built_without_lsfg">" Built without LSFG."</string>
     <string name="settings_can_this_phone_run_your">Can this phone run your games?</string>
     <string name="settings_checking_for_updates">Checking for updates…</string>
-    <string name="settings_controller_in_game_panel">Controller: in-game panel</string>
     <string name="settings_each_game_s_page_can">Each game\'s page can override these.</string>
+    <string name="settings_every_game">For every game</string>
+    <string name="settings_app">The app</string>
+    <string name="settings_touchscreen">Touchscreen</string>
+    <string name="settings_in_game_panel">In-game panel</string>
+    <string name="settings_free_up_space">Free up space</string>
+    <string name="settings_sound_built_in">Built-in</string>
+    <string name="settings_games_in_app">Games in this app</string>
+    <string name="settings_each_game_s_page_can_most">Each game\'s page can override most of these.</string>
+    <string name="settings_help_resolution">The size games draw their picture at, from their next start. Auto follows the display.</string>
+    <string name="settings_help_upscaler">How a game\'s picture is scaled up to your screen. Each choice says how sharp and how fast it is.</string>
+    <string name="settings_help_screen_fit">For a screen of another shape than the game\'s picture: keep the shape with black bars, or stretch it to fill the screen.</string>
+    <string name="settings_help_picture_size">Shows the picture smaller, with black around it. The game renders at the same resolution.</string>
+    <string name="settings_help_frame_rate_cap">The most frames per second a game runs at. A lower cap keeps the phone cooler.</string>
+    <string name="settings_help_open_panel">How a controller opens the in-game panel. By touch: swipe in from the right edge, or Back.</string>
     <string name="settings_frame_generation">Frame generation</string>
     <string name="settings_games_start_with_this_user">Games start with this user</string>
     <string name="settings_graphics_self_test">Graphics self-test</string>
     <string name="settings_guides_what_every_setting_does">Guides, what every setting does, a page for each game (opens the browser)</string>
     <string name="settings_hidden_a_game_with_resolution">Hidden: a game with Resolution choices shows just those</string>
     <string name="settings_installs_from_this_app_are">Installs from this app are not allowed: the update was not installed</string>
-    <string name="settings_keep_the_screen_on_while">Keep the screen on while preparing</string>
+    <string name="settings_keep_the_screen_on_while">Keep the screen on during setup</string>
     <string name="settings_keeps_the_busiest_threads_off">Keeps the busiest threads off the small cores</string>
     <string name="settings_later">Later</string>
-    <string name="settings_lets_adb_commands_add_games">Lets adb commands add games, start Prepare and install GPU drivers. Off: only you, in the app</string>
+    <string name="settings_lets_adb_commands_add_games">Lets adb commands add games, start a setup and install GPU drivers. Off: only you, in the app</string>
     <string name="settings_loading_picture">Loading picture…</string>
     <string name="settings_my_sound">My sound</string>
     <string name="settings_name">Name</string>
     <string name="settings_needs_no_game">Needs no game</string>
     <string name="settings_on_the_controller_or_the">On the controller, or the phone without one</string>
-    <string name="settings_overlay">Overlay</string>
+    <string name="settings_overlay">Performance overlay</string>
     <string name="settings_picture_from_the_release_notes">Picture from the release notes</string>
     <string name="settings_update_channel">Update channel</string>
     <string name="settings_channel_stable">Stable</string>
@@ -227,7 +236,6 @@
     <string name="settings_remove_leftovers_and_old_files">Remove leftovers and old files; never saves</string>
     <string name="settings_sample_games">Sample games</string>
     <string name="settings_select_a_user">Select a user</string>
-    <string name="settings_show">Show</string>
     <string name="settings_show_hide_button">Show / hide button</string>
     <string name="settings_showing_the_rows_made_for">Showing the rows made for testing: Advanced resolution, Upscaler and Dynamic resolution</string>
     <string name="settings_starting">Starting…</string>
@@ -240,23 +248,22 @@
     <string name="settings_theme">Theme</string>
     <string name="settings_this_launcher_cannot_pin_shortcuts">This launcher cannot pin shortcuts.</string>
     <string name="settings_this_release_has_no_notes">This release has no notes.</string>
-    <string name="settings_to_install_the_update_allow">To install the update, allow Banana Native to install apps (\"Install unknown apps\"), then come back.</string>
+    <string name="settings_to_install_the_update_allow">To install the update, allow PowerNative to install apps (\"Install unknown apps\"), then come back.</string>
     <string name="settings_ui_sounds">UI sounds</string>
     <string name="settings_update">Update</string>
-    <string name="settings_updates">Updates</string>
-    <string name="settings_volume_note">All games and UI sounds; each game can override this.</string>
+    <string name="settings_volume_note">Games and the app\'s own sounds</string>
     <string name="settings_what_s_new">What\'s new</string>
-    <string name="settings_while_home_shows_a_game">While Home shows a game being prepared</string>
+    <string name="settings_while_home_shows_a_game">While Home shows a game being set up or updated</string>
     <string name="settings_update_shaders_automatically">Update shaders automatically</string>
     <string name="settings_auto_shader_update_on">A game whose shaders are out of date updates them in the background</string>
     <string name="settings_auto_shader_update_off">Off: the game\'s page updates them when you ask</string>
-    <string name="settings_xbox_button_label_swap">Xbox button label swap</string>
+    <string name="settings_xbox_button_label_swap">Button layout</string>
 
     <!-- The game page, the in-game panel, pickers and sliders -->
     <string name="game_1_player">1 player</string>
     <string name="game_3d_scene">3D scene</string>
     <string name="game_a_game_s_data">A game\'s data</string>
-    <string name="game_a_game_s_pack_and">A game\'s pack and shaders are kept while it is in your list. Remove game data… shows what it takes first.</string>
+    <string name="game_a_game_s_pack_and">A game\'s setup and shaders are kept while it is on Home. Remove game data… shows what it takes first.</string>
     <string name="game_a_short_pop_in_not">A short pop-in, not a stutter</string>
     <string name="game_advanced_for_testers_nwindow_and">Advanced (for testers)\nwindow and 3D scene set apart</string>
     <string name="game_advanced_switches">Advanced switches</string>
@@ -267,9 +274,11 @@
     <string name="game_background_pipelines">Background pipelines</string>
     <string name="game_busy_threads_off_the_small">Busy threads off the small cores</string>
     <string name="game_centre">Centre</string>
+    <string name="game_gpu_report">GPU diagnostics</string>
+    <string name="game_gpu_report_on">Extra logging may slow the game</string>
     <string name="game_classic_render_passes">Classic render passes</string>
     <string name="game_clear">Clear</string>
-    <string name="game_controller_panel">Controller panel</string>
+    <string name="game_controller_panel">Open the in-game panel</string>
     <string name="game_could_not_save_link_play">Could not save Link Play settings.</string>
     <string name="game_details">Details</string>
     <string name="game_don_t_show_this_again">Don\'t show this again</string>
@@ -279,9 +288,13 @@
     <string name="game_edit_the_controls_layout">Edit the controls layout…</string>
     <string name="game_enter_text">Enter text</string>
     <string name="game_extra_environment">Extra environment</string>
-    <string name="game_for_this_game_only_default">For this game only. Default follows Settings.</string>
+    <string name="game_for_this_game_only_default">These settings are for this game only. A row not marked Changed is at its default.</string>
     <string name="game_frame_generation_lossless_scaling_yo">Frame generation (Lossless Scaling, your own Lossless.dll)</string>
     <string name="game_frame_generation_lsfg">Frame generation (LSFG)</string>
+    <string name="game_fg_native">Native FG</string>
+    <string name="game_fg_lsfg">LSFG</string>
+    <string name="game_fg_native_help">Built-in frame generation for games that provide motion vectors and depth, for high image quality. Games without support still use LSFG.</string>
+    <string name="game_fg_native_help_no_lsfg">Built-in frame generation for games that provide motion vectors and depth, for high image quality. Games without support have no frame generation: this build has no LSFG.</string>
     <string name="game_frames_per_game_frame">Frames per game frame</string>
     <string name="game_full">" (full)"</string>
     <string name="game_full_game_speed">Full game speed</string>
@@ -318,22 +331,22 @@
     <string name="game_link_play">Link Play</string>
     <string name="game_looking_at_the_app_s">Looking at the app\'s storage…</string>
     <string name="game_made_when_first_drawn_may">Made when first drawn: may stutter</string>
-    <string name="game_lsfg4_note">LSFG 4.0 needs the Lossless.dll of Lossless Scaling 3.3 or newer. It looks cleaner in motion but costs more GPU time at 2x than Performance</string>
+    <string name="game_lsfg4_note">Performance and Quality are the older, faster LSFG 3.1. LSFG 4.0 looks cleaner in motion but costs more GPU time. All three work with the Lossless.dll of Lossless Scaling 3.3 or newer; an older one has only the first two</string>
     <string name="game_lsfg_quality">Quality</string>
     <string name="game_lsfg_shaders">Shaders (Quality: more detail in the generated frames, about four times the GPU time)</string>
     <string name="game_lsfg_screen_limit">The screen runs at up to %1$d Hz (Android\'s display settings): faster targets and more frames per game frame are left out</string>
     <string name="game_motion_clarity">Motion clarity</string>
     <string name="game_motion_estimation_resolution_lower_i">Motion estimation resolution (lower is faster)</string>
     <string name="game_motion_sensitivity">Motion sensitivity</string>
-    <string name="game_needs_prepare_again">" \u00b7 needs Prepare again"</string>
+    <string name="game_needs_prepare_again">" · needs an update"</string>
     <string name="game_none">None</string>
     <string name="game_not_in_this_build_built">Not in this build (built with -PnxLsfg=false).</string>
     <string name="game_not_now">Not now</string>
-    <string name="game_building_shaders_label">Building shaders label</string>
-    <string name="settings_building_shaders_label">Building shaders label</string>
+    <string name="game_building_shaders_label">Shader counter</string>
+    <string name="settings_building_shaders_label">Shader counter</string>
     <string name="settings_building_shaders_label_note">A game that builds the shaders it lacks while you play shows a small see-through count at the top of the screen. A build that waits for a cool phone or more battery is always said. Hiding the label does not stop the build.</string>
     <string name="settings_startup_log">Show startup log</string>
-    <string name="settings_startup_log_note">Show the boot log over the black screen until the game draws its first frame. Crashes still show, and the log is always saved to disk.</string>
+    <string name="settings_startup_log_note">The boot log over the black screen until the game\'s first frame. Crashes always show.</string>
     <string-array name="arr_layer_label">
         <item>Off</item>
         <item>Number only</item>
@@ -348,36 +361,35 @@
     <string name="game_check_skipped_text">It is not asked again for 7 days, or until the app updates. The game plays on the shaders it has. Tap to check again.</string>
     <string name="game_nothing_to_clean_up">Nothing to clean up.</string>
     <string name="game_off">Off</string>
-    <string name="game_off_a_game_without_a">Off: a game without a shader library waits for Prepare shaders.</string>
-    <string name="game_off_a_game_without_a_2">Off: a game without a shader library waits for Prepare shaders</string>
+    <string name="game_off_a_game_without_a">Off: a game without shaders waits until they are built.</string>
+    <string name="game_off_a_game_without_a_2">Off: a game without shaders waits until they are built</string>
     <string name="game_on">On</string>
     <string name="game_one_draw_per_mesh">One draw per mesh</string>
     <string name="game_open_the_in_game_panel">Open the in-game panel</string>
     <string name="game_pause_on_return">Pause on return</string>
-    <string name="game_pause_the_game">Pause the game</string>
-    <string name="game_resume_the_game">Resume the game</string>
+    <string name="game_pause_the_game">Pause</string>
+    <string name="game_resume_the_game">Resume</string>
     <string name="game_hide_everything_clean_picture">Hide everything (clean picture)</string>
     <string name="game_show_everything">Show everything</string>
     <string name="game_pause_when_the_game_comes">Pause when the game comes back from the background</string>
-    <string name="game_paused_n_ntap_to_continue">"Paused\n\nTap to continue  (A or Start on a gamepad)"</string>
     <string name="game_per_segment">Per segment</string>
     <string name="game_pick_the_save_folder_the">Pick the save folder (the one that holds the save\'s files)</string>
     <string name="game_pick_where_the_backup_goes">Pick where the backup goes (a .zip)</string>
-    <string name="game_play_starts_the_switch_2">Play starts the Switch 2 Edition (its own pack). Same save as the Switch game.</string>
-    <string name="game_play_starts_the_switch_game">Play starts the Switch game. Turn on for the Switch 2 Edition; the save is shared.</string>
+    <string name="game_play_starts_the_switch_2">Play starts the Switch 2 Edition. The save is shared with the Switch version.</string>
+    <string name="game_play_starts_the_switch_game">Play starts the Switch version. The save is shared with the Switch 2 Edition.</string>
     <string name="game_player_1">Player 1</string>
     <string name="game_position_this_screen">Position (this screen)</string>
     <string name="game_press_l_r">Press L + R</string>
     <string name="game_ram_saver">RAM saver</string>
-    <string name="game_ram_saver_strong">RAM saver: Strong</string>
-    <string name="game_ram_saver_strong_off">Same as RAM saver</string>
-    <string name="game_ram_saver_strong_on">Even less RAM: the two finest texture levels left out (a texture keeps a sixteenth), a texture cache of a sixth of RAM, one background pipeline at a time. Includes RAM saver; frame generation is not turned on for you</string>
+    <string name="game_ram_saver_strong">Strong</string>
+    <string name="game_ram_saver_help">On: texture data goes to a file (needs GBs of free storage) and close-up textures get a little softer.\nStrong: textures also lose their two finest levels, for a game that still runs out of memory.</string>
     <string name="game_recommended_for_this_phone">Recommended for this phone</string>
     <string name="game_remove_picked">Remove picked…</string>
     <string name="game_remove_ticked">Remove ticked</string>
     <string name="game_removing">Removing…</string>
     <string name="game_repeated_meshes_drawn_as_one">Repeated meshes drawn as one</string>
     <string name="game_reset">Reset</string>
+    <string name="game_reset_message">These go back to their defaults: %1$s.\n\nButton mapping, Advanced switches and Extra environment stay as they are.</string>
     <string name="game_reset_the_controls">Reset the controls</string>
     <string name="game_reset_to_defaults">Reset to defaults</string>
     <string name="game_rumble_the_game_s_vibration">Rumble (the game\'s vibration)</string>
@@ -386,7 +398,6 @@
     <string name="game_saves">Saves</string>
     <string name="game_selected">, selected</string>
     <string name="game_shaders">Shaders</string>
-    <string name="game_shaders_can_be_updated">Shaders can be updated</string>
     <string name="game_shaders_needed">Shaders needed</string>
     <string name="game_shaders_of_an_older_version">Shaders of an older version</string>
     <string name="game_shaders_the_game_lacks_are">Shaders the game lacks are built as it runs.</string>
@@ -395,58 +406,48 @@
     <string name="game_show_hide_button_top_centre">Show / hide button (top centre)</string>
     <string name="game_show_the_log_over_the">Show the log over the game</string>
     <string name="game_skips_layers_drawn_over_later">Skips layers drawn over later</string>
-    <string name="game_stop_the_game">Stop the game</string>
-    <string name="game_stop_the_game_2">Stop the game?</string>
+    <string name="game_stop_the_game">Stop game</string>
+    <string name="game_stop_the_game_2">Stop game?</string>
     <string name="game_switch_2_edition">Switch 2 Edition</string>
     <string name="game_target_frame_rate">Target frame rate</string>
-    <string name="game_texture_data_in_a_file">Texture data in a file (needs GBs free), a smaller texture cache, close-up textures a little softer</string>
-    <string name="game_texture_data_in_compressed_ram">Texture data in compressed RAM</string>
-    <string name="game_the_game_ends_unsaved_progress">The game ends; unsaved progress is lost. The log stays for Share log.</string>
+    <string name="game_the_game_ends_unsaved_progress">Progress you have not saved in the game is lost.</string>
     <string name="game_the_game_s_own">The game\'s own</string>
-    <string name="game_the_game_will_follow_global">The game will follow global settings. Extra environment lines are kept.</string>
     <string name="game_the_settings_you_changed_for">The settings you changed for this game that have a recommendation for this phone take it again. Your other settings stay.</string>
     <string name="game_this_game_picks_its_own">This game picks its own frame rate</string>
-    <string name="game_this_makes_the_whole_shader">This makes the whole shader set again with this version. It takes a while: keep the phone charging. The game keeps playing on its older shaders until it is done.</string>
-    <string name="game_update_shaders">Update shaders</string>
-    <string name="game_update_shaders_2">Update shaders?</string>
     <string name="game_use_recommended">Use recommended</string>
     <string name="game_use_the_same_internet_setting">Use the same Internet setting as the PC host. A room code is required when this is on.</string>
     <string name="game_vibrate_on_press">Vibrate on press</string>
-    <string name="game_what_the_game_s_gpu">What the game\'s GPU timestamps measure: per segment lets its dynamic resolution see the real GPU time</string>
     <string name="game_window">Window</string>
     <string name="game_with_the_device_save">, with the device save</string>
-    <string name="game_xbox_button_labels">Xbox button labels</string>
+    <string name="game_xbox_button_labels">Button layout</string>
     <string name="game_your_own_values_stay_change">Your own values stay: change any setting below.</string>
 
     <!-- Prepare, packs, folders, the on-device preparation -->
-    <string name="prepare_build_shaders">Build shaders</string>
     <string name="prepare_copy_and_use">Copy and use</string>
     <string name="prepare_copy_the_save">Copy the save?</string>
-    <string name="prepare_could_not_prepare">Could not prepare</string>
-    <string name="prepare_delete_the_prepared_pack_too">Delete the prepared pack too…</string>
+    <string name="prepare_could_not_prepare">Setup could not finish</string>
+    <string name="prepare_delete_the_prepared_pack_too">Delete the game setup too…</string>
     <string name="prepare_delete_working_files">Delete working files…</string>
-    <string name="prepare_deleted_your_dump_and_saves">Deleted. Your dump and saves are untouched.</string>
+    <string name="prepare_deleted_your_dump_and_saves">Deleted. Your game files and saves are untouched.</string>
     <string name="prepare_deleting">Deleting…</string>
     <string name="prepare_folders_of_which_game">Folders of which game?</string>
     <string name="prepare_forget_this_job">Forget this job…</string>
     <string name="prepare_go_on_anyway">Go on anyway</string>
-    <string name="prepare_have_a_pack_made_elsewhere">Have a pack made elsewhere (on a computer, or exported from another phone)?</string>
     <string name="prepare_it_builds_shaders_while_you">" It builds shaders while you play."</string>
-    <string name="prepare_pack_exported">Pack exported</string>
-    <string name="prepare_pack_folder_set">Pack folder set</string>
+    <string name="prepare_pack_exported">Game setup exported</string>
+    <string name="prepare_pack_folder_set">Setup folder set</string>
     <string name="prepare_pause">Pause</string>
     <string name="prepare_pause_first_to_forget_or">Pause first to forget or delete.</string>
     <string name="prepare_paused">Paused</string>
-    <string name="prepare_pick_another_pack_folder">Pick another pack folder</string>
     <string name="prepare_pick_the_folder">Pick the folder</string>
     <string name="prepare_pick_the_game_s_dmsh">Pick the game\'s dmsh_vk.lib</string>
-    <string name="prepare_pick_the_pack_s_zip">Pick the pack\'s .zip file</string>
-    <string name="prepare_prepared">Prepared</string>
+    <string name="prepare_pick_the_pack_s_zip">Pick the setup\'s .zip file</string>
+    <string name="prepare_prepared">Set up</string>
     <string name="prepare_reading_the_list_of_files">Reading the list of files…</string>
     <string name="prepare_ready_to_play">Ready to play</string>
-    <string name="prepare_ready_to_prepare">Ready to prepare</string>
+    <string name="prepare_ready_to_prepare">Ready to set up</string>
     <string name="prepare_resume">Resume</string>
-    <string name="prepare_resume_preparing">Resume preparing?</string>
+    <string name="prepare_resume_preparing">Resume setup?</string>
     <string name="prepare_retry">Retry</string>
     <string name="prepare_start">Start</string>
     <string name="prepare_these_are_kept_when_the">These are kept when the app is updated. Picking a folder never moves, copies or deletes anything without asking.</string>
@@ -454,8 +455,7 @@
     <string name="prepare_try_anyway">Try anyway…</string>
     <string name="prepare_try_anyway_2">Try anyway?</string>
     <string name="prepare_try_anyway_3">Try anyway</string>
-    <string name="prepare_use_a_pack">Use a pack…</string>
-    <string name="prepare_use_an_existing_pack">Use an existing pack…</string>
+    <string name="prepare_use_a_pack">Use a game setup…</string>
     <string name="prepare_use_it_empty">Use it empty</string>
     <string name="prepare_use_the_app_s_save">Use the app\'s save</string>
 
@@ -475,7 +475,7 @@
 
     <!-- more of the same, found by a second pass over array and list items -->
     <string name="game_performance">Performance</string>
-    <string name="game_storage">Storage</string>
+    <string name="game_storage">Files and setup</string>
     <string name="game_recommended">Recommended</string>
     <string name="game_custom">Custom</string>
     <string name="game_per_submission">Per submission</string>
@@ -485,11 +485,9 @@
     <string name="settings_pick_another_sound">Pick another sound</string>
     <string name="settings_use_the_built_in_sounds">Use the built-in sounds</string>
     <string name="home_a_folder_with_base_and">A folder (with base/, and updates/ if any)</string>
-    <string name="home_a_nup_file_or_an">A .nup or .nx file, or an NSP Box .nsp file</string>
-    <string name="home_a_nup_or_nsp_file">A .nup, .nsp or .nx file (used where it is)</string>
     <string name="home_allow_all_files_access">Allow All files access</string>
-    <string name="prepare_a_zip_file_made_by">A .zip file (made by Export pack…)</string>
-    <string name="prepare_a_pack_folder_with_pack">A pack folder (with pack.tsv and shaders/)</string>
+    <string name="prepare_a_zip_file_made_by">A .zip file (made by Export game setup…)</string>
+    <string name="prepare_a_pack_folder_with_pack">A setup folder (with pack.tsv and shaders/)</string>
     <string name="game_a_zip_from_back_up">A .zip (from Back up saves, or a zipped save folder)</string>
     <string name="game_a_save_folder">A save folder</string>
     <string name="game_fit">Fit</string>
@@ -505,8 +503,8 @@
 
     <!-- dialogs, sheets, headers and error lines -->
     <string name="prepare_save_folder_gone">Save folder gone</string>
-    <string name="prepare_no_games_yet_add_game">No games yet: + Add game first. Each game has its own folders (tap its tile, then Storage › Folders…).</string>
-    <string name="common_pick_the_pack_folder_the">Pick the pack folder (the one with pack.tsv and shaders/)</string>
+    <string name="prepare_no_games_yet_add_game">No games yet. Add a game first; each one then has its own folders (its Options › Files and setup › Folders).</string>
+    <string name="common_pick_the_pack_folder_the">Pick the setup folder (the one with pack.tsv and shaders/)</string>
     <string name="prepare_a_copy_is_already_running">A copy is already running.</string>
     <string name="prepare_copy_into_the_app">Copy into the app</string>
     <string name="game_remove_driver">Remove driver</string>
@@ -517,22 +515,21 @@
     <string name="home_cannot_use_this_nsp">Cannot use this NSP</string>
     <string name="home_cannot_use_this_nx">Cannot use this .nx file</string>
     <string name="common_remove">Remove</string>
-    <string name="home_no_pack_for_the_switch">No pack for the Switch 2 Edition yet</string>
+    <string name="home_no_pack_for_the_switch">The Switch 2 Edition is not set up yet</string>
     <string name="home_game_file_gone">Game file gone</string>
-    <string name="home_no_pack_for_this_game">No pack for this game</string>
-    <string name="home_this_game_has_no_pack">This game has no pack that can be used. The game page › Storage › Folders picks one.</string>
+    <string name="home_no_pack_for_this_game">This game is not set up</string>
+    <string name="home_this_game_has_no_pack">This game has no setup that can be used. The game\'s Files and setup › Folders picks one.</string>
     <string name="home_unsupported_game_version">Unsupported game version</string>
-    <string name="home_the_pack_cannot_start_this">The pack cannot start this game</string>
-    <string name="home_n_nprepare_again_rewrites_the">\n\nPrepare again rewrites the game\'s code from your dump (a few minutes; shaders are kept).</string>
-    <string name="home_overlay">Overlay</string>
+    <string name="home_the_pack_cannot_start_this">This game\'s setup cannot start it</string>
+    <string name="home_n_nprepare_again_rewrites_the">"\n\nUpdate remakes the game's code from your game files (a few minutes; shaders are kept)."</string>
     <string name="home_frame_generation">Frame generation</string>
     <string name="home_no_log_yet">No log yet.</string>
     <string name="home_no_log_of_this_game">No log of this game yet.</string>
-    <string name="prepare_pick_the_folder_for_the">Pick the folder for the pack\'s .zip</string>
+    <string name="prepare_pick_the_folder_for_the">Pick the folder for the setup\'s .zip</string>
     <string name="prepare_shader_library_not_imported">Shader library not imported</string>
     <string name="prepare_shader_library_imported">Shader library imported</string>
-    <string name="prepare_pack_not_imported">Pack not imported</string>
-    <string name="prepare_pack_imported">Pack imported</string>
+    <string name="prepare_pack_not_imported">Game setup not imported</string>
+    <string name="prepare_pack_imported">Game setup imported</string>
     <string name="ready_readiness_check">Readiness check</string>
     <string name="settings_update_ready">v%1$s is ready to install</string>
     <string name="settings_update_elsewhere">v%1$s is out on the %2$s channel</string>
@@ -554,63 +551,54 @@
     <string name="game_not_restored">Not restored</string>
     <string name="game_not_everything_was_removed">Not everything was removed</string>
     <string name="prepare_manage">Manage</string>
-    <string name="prepare_cannot_prepare_this_dump">Cannot prepare this dump</string>
-    <string name="prepare_preparing_is_not_finished">Preparing is not finished</string>
-    <string name="prepare_update_the_pack">Update the pack?</string>
-    <string name="prepare_build_all_shaders_now">Build all shaders now?</string>
-    <string name="prepare_prepare_shaders">Prepare shaders?</string>
-    <string name="prepare_this_pack_was_made_by">This pack was made by the simulated engine: it is a placeholder, so the game is not started. Play is enabled because the pack and its library are complete.</string>
+    <string name="prepare_cannot_prepare_this_dump">This game cannot be set up</string>
+    <string name="prepare_preparing_is_not_finished">Setup is not finished</string>
+    <string name="prepare_wait_memory">Waiting for free memory. It continues by itself.</string>
+    <string name="prepare_prepare_shaders">Build shaders?</string>
+    <string name="prepare_this_pack_was_made_by">This setup was made by the simulated engine: it is a placeholder, so the game is not started. Play is enabled because the setup and its library are complete.</string>
     <string name="prepare_forget_this_job_2">Forget this job?</string>
     <string name="prepare_forget">Forget</string>
-    <string name="prepare_your_dump">your dump</string>
+    <string name="prepare_your_dump">your game files</string>
     <string name="prepare_your_save_folder">your save folder</string>
-    <string name="prepare_delete_the_prepared_pack">Delete the prepared pack?</string>
+    <string name="prepare_delete_the_prepared_pack">Delete the game setup?</string>
     <string name="prepare_delete_working_files_2">Delete working files?</string>
     <string name="prepare_delete">Delete</string>
 
     <!-- placeholders: sentences that had variables glued in (MainActivity) -->
-    <string name="settings_about_games">Games in this app:%1$s\n\nBased on nxnative by seedds. LSFG from Eden (GPL-3.0).</string>
+    <string name="settings_credits">Based on nxnative by seedds. LSFG from Eden (GPL-3.0).</string>
     <string name="home_the_save_at">The save: %1$s</string>
     <string name="home_copied_into_the_app">Copied into the app: %1$s</string>
     <string name="home_game_now_uses">%1$s now uses %2$s.</string>
     <string name="home_lossless_dll_not_installed">Lossless.dll not installed: %1$s</string>
-    <string name="home_tile_details">Details ›</string>
-    <string name="home_checking_name">Checking %1$s…</string>
-    <plurals name="home_checking_games">
-        <item quantity="one">Checking %1$d game…</item>
-        <item quantity="other">Checking %1$d games…</item>
-    </plurals>
     <string name="home_replace_name">Replace %1$s?</string>
-    <string name="home_another_dump_message">Another dump of %1$s is on your list:%2$s\n\nUse %3$s instead? Only the list entry changes: no dump, pack or save is deleted.</string>
+    <string name="home_another_dump_message">Another version of %1$s is on Home:%2$s\n\nUse %3$s instead? Only the entry on Home changes. No game files, setup or saves are deleted.</string>
     <string name="home_added_name">Added %1$s.</string>
     <string name="home_remove_name">Remove %1$s?</string>
-    <string name="home_remove_copy_message">This game is a copy in the app\'s storage (%1$s). Remove the list entry only, or delete the copy as well (it cannot be undone; your original dump, the pack and your saves stay).</string>
-    <string name="home_remove_copy_message_save">This game is a copy in the app\'s storage (%1$s). Remove the list entry only, or delete the copy as well (it cannot be undone; your original dump, the pack and your saves (%2$s) stay).</string>
+    <string name="home_remove_copy_message">This game is a copy in the app\'s storage (%1$s). Take it off Home only, or delete the copy as well? Deleting cannot be undone. Your original game files, the setup and your saves stay.</string>
+    <string name="home_remove_copy_message_save">This game is a copy in the app\'s storage (%1$s). Take it off Home only, or delete the copy as well? Deleting cannot be undone. Your original game files, the setup and your saves (%2$s) stay.</string>
     <string name="home_delete_copy_confirm">Deleted: %1$s. This cannot be undone.</string>
     <string name="err_not_all_deleted">Not all of %1$s could be deleted.</string>
-    <string name="err_no_pack_found_next_to">No pack found for %1$s next to %2$s.</string>
+    <string name="err_no_pack_found_next_to">No game setup found for %1$s next to %2$s.</string>
     <string name="err_folder_not_on_storage">That folder is not on this phone\'s storage (%1$s).</string>
     <string name="err_save_busy">A save backup or restore of %1$s is still working: Play waits for it.</string>
-    <string name="err_pack_busy">An export or import of the pack of %1$s is still working: Play waits for it.</string>
+    <string name="err_pack_busy">The setup of %1$s is still being exported or imported. Play waits for it.</string>
     <string name="err_no_app_can_open">No app can open %1$s</string>
 
     <!-- placeholders (MainActivity dialogs) -->
-    <string name="settings_adb_control_warning">While it is on, adb, and any other app on this phone, can add games, start Prepare and install or pick a GPU driver through Banana Native\'s launcher, without asking you. A GPU driver is code that runs inside the game. Turn it on only while you use adb, then off again.</string>
-    <string name="home_pick_dump_folder_again">Pick the dump folder of %1$s again</string>
+    <string name="settings_adb_control_warning">While it is on, adb, and any other app on this phone, can add games, start a setup and install or pick a GPU driver through PowerNative\'s launcher, without asking you. A GPU driver is code that runs inside the game. Turn it on only while you use adb, then off again.</string>
+    <string name="home_pick_dump_folder_again">Pick the game folder of %1$s again</string>
     <string name="err_no_game_in_folder">%1$s has no main.npdm (base/exefs/, updates/&lt;version&gt;/exefs/ or exefs/), no .nup file and no game folder in it. Pick the game\'s own folder, its .nup file, or the folder that holds your games.</string>
     <string name="err_nup_rename">%1$s: rename it so that its name ends in ".nup", ".nsp" or ".nx" (lower case); the game and the tools read only that name.</string>
     <string name="err_cannot_be_read">%1$s cannot be read. Check that All files access is on.</string>
-    <string name="home_no_pack_found_for_this">No pack found for this %1$s, and it is not a dump Prepare can start from.</string>
-    <string name="home_no_pack_for_this_what">No pack for this %1$s</string>
-    <string name="home_pick_a_pack_folder_hint">%1$s\n\nIf you have a pack folder made for exactly this %2$s (with pack.tsv), you can pick it.</string>
-    <string name="home_remove_entry_message">Only the list entry goes. Your dump, its pack and your saves stay on the phone; Add game brings it back.</string>
-    <string name="home_remove_entry_message_save">Only the list entry goes. Your dump, its pack and your saves (%1$s) stay on the phone; Add game brings it back.</string>
+    <string name="home_no_pack_found_for_this">No game setup found for this %1$s, and the app cannot make one from it.</string>
+    <string name="home_no_pack_for_this_what">This %1$s is not set up</string>
+    <string name="home_pick_a_pack_folder_hint">%1$s\n\nIf you have a setup folder made for exactly this %2$s (with pack.tsv), you can pick it.</string>
+    <string name="home_remove_entry_message">Add game brings it back.</string>
 
     <!-- titles of the game dialogs: "Setting · Game" -->
     <string name="game_title_for">%1$s · %2$s</string>
 
     <!-- placeholders and long explanations (GameSettings) -->
-    <string name="game_older_shaders_update_text">The game plays now on its older shaders. This version makes shaders with an updated translator. Update shaders builds the whole set now, which takes a while: keep the phone charging. Later: the game page › Storage › Prepare again.</string>
     <string name="game_show_n">Show %1$d</string>
     <plurals name="game_show_advanced_n_settings">
         <item quantity="one">Show Advanced, %1$d setting</item>
@@ -618,26 +606,24 @@
     </plurals>
     <string name="game_game_default_name">Game default (%1$s)</string>
     <string name="game_gpu_timing_explain">Per segment: the game\'s timestamps see the real GPU time, so its dynamic resolution can adapt. Per submission: one time for the whole submission (the older behaviour). A DM_NVN_GPU_TS line in env.txt wins.</string>
-    <string name="game_window_note_tail">Menus and text follow the window. Sizes marked about are estimates. The 3D pictures are made from your game files when the game is prepared.</string>
+    <string name="game_window_note_tail">Menus and text follow the window. Sizes marked about are estimates. The 3D pictures are made from your game files during setup.</string>
     <string name="game_scene_args_explain">The 3D scene as a share of the picture, set through the game\'s own settings: higher is sharper and slower, menus and text stay sharp. Sizes are the most the game draws; under load its dynamic resolution lowers them. Applies at the next start. A DM_GAME_ARGS_ADD line in env.txt wins.</string>
-    <string name="game_scene_overlay_explain">The 3D scene as a scale of the window\'s upscaler output, before the upscaler takes it to the window: lower is faster and softer. Menus and text stay sharp. Made from your game files when the game is prepared; applies at the next start. A DM_ROMFS_OVERLAY line in env.txt wins.</string>
+    <string name="game_scene_overlay_explain">The 3D scene as a scale of the window\'s upscaler output, before the upscaler takes it to the window: lower is faster and softer. Menus and text stay sharp. Made from your game files during setup; applies at the next start. A DM_ROMFS_OVERLAY line in env.txt wins.</string>
     <string name="game_extra_env_explain">KEY=VALUE lines for the host, one a line (# starts a comment). They come after env.txt and win over it, for %1$s only.</string>
 
     <!-- placeholders (Prepare, Ondevice) -->
     <string name="err_could_not_save_job">Could not save the job: %1$s</string>
     <string name="prepare_name_is_ready">%1$s is ready to play.</string>
     <string name="prepare_it_goes_on">It goes on from where it stopped.</string>
-    <string name="prepare_already_being_prepared">This dump is already being prepared into another pack folder. Resume it from its card, or delete its working files (⋯ › Delete working files) before preparing into another folder.</string>
-    <string name="err_being_prepared_now">%1$s is being prepared now (%2$s). Pause it first, then try again.</string>
+    <string name="prepare_already_being_prepared">This game is already being set up in another folder. Resume it from its tile, or delete its working files (⋯ › Delete working files) before you use another folder.</string>
+    <string name="err_being_prepared_now">%1$s is being set up now (%2$s). Pause it first, then try again.</string>
     <string name="err_cannot_start_reason">Cannot start: %1$s</string>
-    <string name="prepare_prepare_name">Prepare %1$s?</string>
-    <string name="prepare_rewriting_code_few_minutes">Rewriting the game\'s code (a few minutes, in the background).</string>
-    <string name="prepare_pack_fits">Its pack fits: nothing needs preparing.\n\nPack: %1$s</string>
+    <string name="prepare_pack_fits">Everything is up to date.\n\nGame setup: %1$s</string>
     <string name="err_cannot_use_pack">Cannot use %1$s: %2$s</string>
     <string name="prepare_unsupported_version_of">Unsupported version of %1$s</string>
     <string name="prepare_unsupported_version">Unsupported version</string>
-    <string name="prepare_preparing_name">Preparing %1$s</string>
-    <string name="prepare_forget_message">Deleted: nothing. The screen stops showing the job.\n\nKept: its files in %1$s, the pack, your dump and your saves. Picking the same dump again finds the job.\n\nThe split\'s kept progress (a copy in the app\'s own storage) is deleted when a job of another game starts; until then an unfinished split resumes from it.</string>
+    <string name="prepare_preparing_name">Setting up %1$s</string>
+    <string name="prepare_forget_message">Deleted: nothing. The screen stops showing the job.\n\nKept: its files in %1$s, the setup, your game files and your saves. Picking the same game again finds the job.\n\nThe kept progress of the shader search (a copy in the app\'s own storage) is deleted when a job of another game starts; until then an unfinished search resumes from it.</string>
     <string name="err_not_deleted_holds">Not deleted: %1$s holds or is inside %2$s.</string>
 
     <!-- placeholders (in-game, side panel, controllers) -->
@@ -645,7 +631,6 @@
     <string name="game_save_copy_failed">Your save could not be copied into the app\'s storage (%1$s). This start plays it where it is, %2$s.</string>
     <string name="game_name_checking_gpu">%1$s: checking this phone\'s GPU…</string>
     <string name="game_details_also_in_readiness">Details are also in Settings › Readiness check.</string>
-    <string name="game_name_starting">%1$s: starting…</string>
     <string name="game_name_starting_log">%1$s: starting. Log: %2$s</string>
     <string name="game_kept_channel">Game kept while away</string>
     <string name="game_kept_title">Game running</string>
@@ -657,6 +642,7 @@
     <string name="game_menu_gpu_driver">GPU driver: %1$s</string>
     <string name="game_menu_system_driver">System</string>
     <string name="game_n_fps">%1$d fps</string>
+    <string name="game_default_n_fps">Default, %1$d fps</string>
     <string name="game_size_percent">Size %1$d %%</string>
     <string name="game_button_mapping_applies">Button mapping: %1$s, applies at the next start</string>
     <string name="game_whole_frames">This game moves in whole frames: %1$d fps runs at %2$d fps, at full game speed.</string>
@@ -690,24 +676,24 @@
     <string name="game_the_old_save_is_in">; the old save is in %1$s</string>
     <string name="game_storage_found">Found %1$s that can go; %2$s ticked. Saves are never listed or removed.</string>
     <string name="game_remove_name_data">Remove %1$s data…</string>
-    <string name="err_no_data_that_can_go">%1$s has no data in the app\'s storage that can go (its pack is elsewhere, or there is none). Saves are never removed.</string>
+    <string name="err_no_data_that_can_go">%1$s has no data in the app\'s storage that can go (its setup is elsewhere, or there is none). Saves are never removed.</string>
 
     <!-- placeholders (folders, packs, GPU driver) -->
     <string name="prepare_pick_folder_for_save">Pick the folder for the save of %1$s</string>
-    <string name="err_not_a_pack_folder">Not a pack folder: %1$s</string>
-    <string name="err_pack_is_for_other">That pack is for %1$s, not %2$s (%3$s).</string>
+    <string name="err_not_a_pack_folder">Not a game setup folder: %1$s</string>
+    <string name="err_pack_is_for_other">That setup is for %1$s, not %2$s (%3$s).</string>
     <string name="prepare_copy_save_question">The folder you picked is empty. Your current save is in %1$s.\n\nCopy it into %2$s? The current folder stays as it is: nothing is deleted.</string>
     <string name="err_copy_failed_save_unchanged">The copy failed (%1$s); the save folder was not changed.</string>
-    <string name="err_pack_still_working">An export or import of the pack of %1$s is still working.</string>
+    <string name="err_pack_still_working">The setup of %1$s is still being exported or imported.</string>
     <string name="err_game_running_stop_first">%1$s is running: stop it first (its in-game panel › Stop the game).</string>
-    <string name="err_no_pack_to_export">There is no pack to export: %1$s</string>
-    <string name="prepare_import_pack_from">Import the pack of %1$s from…</string>
+    <string name="err_no_pack_to_export">There is no game setup to export: %1$s</string>
+    <string name="prepare_import_pack_from">Import the setup of %1$s from…</string>
     <string name="err_no_game_of_id">No game of %1$s in the list.</string>
-    <string name="prepare_sentence_nothing_in_pack_changed">%1$s Nothing in the pack was changed.</string>
+    <string name="prepare_sentence_nothing_in_pack_changed">%1$s Nothing in the game setup was changed.</string>
     <string name="prepare_library_imported_note">%1$s Shaders built while playing that it has are dropped at the next start.</string>
     <string name="err_file_not_on_storage_path">That file is not on this phone\'s storage by a path the app can read (%1$s). Pick it from the phone\'s storage (☰ › the phone\'s name), not from Recent or Downloads.</string>
-    <string name="err_no_pack_exported">No pack was exported: %1$s\n\nThe pack in %2$s was only read.</string>
-    <string name="prepare_pack_exported_message">%1$s\n\n%2$s, checked against the pack file by file. Import pack… on another phone (or after a new install) puts it back.</string>
+    <string name="err_no_pack_exported">No game setup was exported: %1$s\n\nThe setup in %2$s was only read.</string>
+    <string name="prepare_pack_exported_message">%1$s\n\n%2$s, checked against the setup file by file. Import game setup… on another phone (or after a new install) puts it back.</string>
     <string name="prepare_sentence_nothing_changed">%1$s Nothing was changed.</string>
     <string name="game_installing_what">Installing %1$s…</string>
     <string name="game_gpu_driver_not_installed">GPU driver not installed: %1$s</string>
@@ -715,16 +701,16 @@
     <string name="game_gpu_driver_colon">GPU driver: %1$s</string>
     <string name="game_system_driver">system</string>
     <string name="game_remove_driver_question">Remove %1$s?</string>
-    <string name="game_remove_driver_message">Deleted: this driver\'s copy inside the app (%1$s).\n\nKept: the zip you installed it from, your games, packs and saves. The game uses the phone\'s own driver until you pick another.</string>
+    <string name="game_remove_driver_message">Deleted: this driver\'s copy inside the app (%1$s).\n\nKept: the zip you installed it from, your games, setups and saves. The game uses the phone\'s own driver until you pick another.</string>
     <string name="game_driver_removed">Removed %1$s; the system driver is used</string>
     <string name="game_no_zip_assets">%1$s: no .zip assets in its releases</string>
     <string name="game_not_installed_reason">Not installed: %1$s</string>
     <string name="game_installed_and_picked">Installed and picked %1$s</string>
 
     <!-- placeholders (update, release page, Ui, controller mapping) -->
-    <string name="settings_banana_native_version">Banana Native %1$s</string>
+    <string name="settings_banana_native_version">PowerNative %1$s</string>
     <string name="settings_version_is_available">Version %1$s is available</string>
-    <string name="settings_you_have_install_over">You have %1$s. Install over it: saves, packs and settings are kept.</string>
+    <string name="settings_you_have_install_over">You have %1$s. Install over it: saves, game setups and settings are kept.</string>
     <string name="settings_apk_size_from">%1$s · %2$s · from %3$s</string>
     <string name="settings_update_check_failed">Update check failed: %1$s</string>
     <string name="settings_up_to_date">You\'re up to date (v%1$s)</string>
@@ -746,6 +732,13 @@
     <string name="game_controller_colon">Controller: %1$s</string>
     <string name="game_switch_button">Switch %1$s</string>
     <string name="game_press_button_for_switch">Press the controller button for Switch %1$s.</string>
+    <string name="game_mapping_all_controllers">All controllers (default)</string>
+    <string name="game_mapping_pick_controller">Choose which mapping to change:</string>
+    <string name="game_mapping_for_controller">Mapping for %1$s only. Unchanged buttons follow Switch positions.</string>
+    <string name="game_mapping_presets">Quick layouts:</string>
+    <string name="game_preset_switch">Switch (B/A, Y/X)</string>
+    <string name="game_preset_xbox">Xbox (A/B, X/Y)</string>
+    <string name="game_preset_xbox_ab">Xbox A/B</string>
     <string name="prepare_has_this_apps_library">It has this app\'s shader library (%1$s): ready to play.</string>
 
     <!-- labels of the pickers (arrays; the English constants in the code stay for tests and logs) -->
@@ -760,9 +753,9 @@
         <item>My picture</item>
     </string-array>
     <string-array name="arr_xbox">
-        <item>Off</item>
-        <item>Swap labels for X/Y and A/B</item>
-        <item>Swap labels for X/Y, swap buttons A/B</item>
+        <item>Switch</item>
+        <item>Xbox labels</item>
+        <item>Xbox labels, A confirms</item>
     </string-array>
     <string-array name="arr_rotation">
         <item>Landscape</item>
@@ -776,6 +769,19 @@
         <item>Auto</item>
         <item>On</item>
         <item>Off</item>
+    </string-array>
+    <string-array name="arr_touch_input">
+        <item>Virtual gamepad</item>
+        <item>Mouse</item>
+        <item>Off</item>
+    </string-array>
+    <string-array name="arr_mouse_position">
+        <item>Snap to touch</item>
+        <item>Keep last position</item>
+    </string-array>
+    <string-array name="arr_mouse_drag">
+        <item>Double tap then drag</item>
+        <item>Tap and hold</item>
     </string-array>
     <string-array name="arr_pad_open">
         <item>Home, or hold − and + (half a second)</item>
@@ -825,9 +831,9 @@
     </string-array>
     <string-array name="arr_panel_tabs">
         <item>Performance</item>
-        <item>Display</item>
+        <item>Picture and overlay</item>
         <item>Controls</item>
-        <item>General</item>
+        <item>More</item>
     </string-array>
 
     <!-- placeholders (users, copy, overlay, sliders) -->
@@ -837,7 +843,7 @@
     <string name="game_show_overlay">Show the overlay over the game</string>
     <string name="game_default_value">Default (%1$s)</string>
     <string name="game_recommended_puts_them_back">Recommended puts them back.</string>
-    <string name="prepare_old_pack_folder_kept">The pack folder picked before (%1$s) is kept as it was; the game now uses this one.</string>
+    <string name="prepare_old_pack_folder_kept">The setup folder picked before (%1$s) is kept as it was; the game now uses this one.</string>
     <string name="game_environment_lines">Environment lines %1$s</string>
     <plurals name="game_n_lines">
         <item quantity="one">%1$d line: %2$s</item>
@@ -846,6 +852,15 @@
 
     <!-- second sweep: the in-game panel, hints, tags -->
     <string name="game_experimental">Experimental</string>
+    <string name="experimental_warning">This game may crash, display graphics incorrectly or block progress. Back up your saves before playing.</string>
+    <string name="experimental_remember">Do not warn me again for this game</string>
+    <string name="experimental_show">Show experimental games</string>
+    <string name="experimental_hidden">Experimental games are hidden. Show them in Settings.</string>
+    <string name="compat_report">Report compatibility</string>
+    <string name="compat_invite">Tell us on the project’s issue tracker how the game runs, even if it works well. Please attach a game log for problems.</string>
+    <string name="compat_copy_open">Copy and open</string>
+    <string name="compat_instructions">Paste the report into a new issue. Review it and any log before posting publicly. Logs are shared separately.</string>
+    <string name="compat_template">Game · %1$s · %2$s\nPowerNative · %3$s\nDevice · %4$s · Android %5$s\nLast GPU check · %6$s\n\nDoes it start? How far did you get? What worked or went wrong?</string>
     <string name="game_never_drops_to_30_less">Never drops to 30; less even under 60</string>
     <string name="game_drops_to_30_when_60">Drops to 30 when 60 does not hold</string>
     <string name="game_keep_gpu_clock_up">Keep GPU clock up</string>
@@ -855,25 +870,26 @@
     <string name="game_slows_down_with_the_frame">Slows down with the frame rate</string>
     <string name="game_all_grass_and_foliage">All grass and foliage</string>
     <string name="game_less_grass_and_foliage_less">Less grass and foliage, less GPU work</string>
-    <string name="game_needs_prepare_again_patches_the">Needs Prepare again: patches the game\'s code (Storage › Prepare again)</string>
-    <string name="common_search_every_switch_each_starts">Search every switch; each starts at Auto</string>
-    <string name="game_needs_prepare_again_makes_this">Needs Prepare again: makes this 3D scene size from your game files (Storage › Prepare again)</string>
+    <string name="game_needs_prepare_again_patches_the">Needs an update of the game (Files and setup › Update)</string>
+    <string name="common_every_switch_by_area">Every switch, by area</string>
+    <string name="game_needs_prepare_again_makes_this">Needs an update: this 3D scene size is made from your game files (Files and setup › Update)</string>
     <string name="settings_your_sound">Your sound</string>
     <string name="home_release_app_only">" · release app only"</string>
     <string name="home_not_in_this_build">Not in this build</string>
     <string name="home_lossless_dll_missing">" · Lossless.dll missing"</string>
     <string name="home_why">Why?</string>
     <string name="home_shaders_need_one_update">Shaders need one update</string>
-    <string name="home_other_pack_has_shaders">Another pack has the shaders</string>
-    <string name="home_other_pack_has_shaders_message">The pack this card uses has no shaders for this version of the app. Another pack of %1$s has them. Use that pack for this card?</string>
-    <string name="home_other_pack_details">Pack now: %1$s\nOther pack: %2$s</string>
-    <string name="home_use_that_pack">Use that pack</string>
+    <string name="home_other_pack_has_shaders">Another setup has the shaders</string>
+    <string name="home_other_pack_has_shaders_message">The setup this game uses has no shaders for this version of the app. Another setup of %1$s has them. Use that one?</string>
+    <string name="home_other_pack_details">Setup now: %1$s\nOther setup: %2$s</string>
+    <string name="home_use_that_pack">Use that one</string>
     <string name="home_nup">" (.nup)"</string>
     <string name="game_applies_from_the_next_frame">Applies from the next frame, kept for this game (the same setting as Game settings › Upscaler).</string>
     <string name="game_applies_from_the_next_frame_2">Applies from the next frame, kept for this game (the same setting as Game settings › Screen scaling).</string>
     <string name="game_applies_at_the_next_start">Applies at the next start (this run takes no live changes: DM_CTL is off).</string>
+    <string name="game_restart_for_fg_stability">Restart the game for the best frame generation stability.</string>
     <string name="game_applies_at_once_kept_for">Applies at once, kept for this game (the same setting as Game settings › Advanced).</string>
-    <string name="game_shaders_the_game_lacks_are_3">Shaders the game lacks are built as it runs. The switch is under the game page › Advanced › Shaders while playing (on by default; a change applies at the next start).</string>
+    <string name="game_shaders_the_game_lacks_are_3">Shaders the game lacks are built as it runs. The switch is in the game\'s Options › Speed › Advanced › Shaders while playing (on by default; a change applies at the next start).</string>
     <string name="game_the_game_runs_on_behind">The game runs on behind this panel; every change applies now and is kept, except those marked for the next start.</string>
     <string name="game_the_larger_sizes_run_the">" The larger sizes run the game as on a docked console."</string>
     <string name="game_applies_at_the_next_start_2">Applies at the next start (the same setting as Game settings › Game resolution).</string>
@@ -884,13 +900,12 @@
 
     <!-- text of the classes without Android (Words.s): Prepare progress, Readiness report, Recommend, Storage, notices -->
     <string name="prepare_shaders_up_to_date">Shaders up to date</string>
-    <string name="prepare_ready_u00b7_checking_shaders_u2026">Ready \u00b7 checking shaders\u2026</string>
-    <string name="prepare_ready_u00b7_older_shaders">Ready \u00b7 older shaders</string>
+    <string name="prepare_ready_u00b7_checking_shaders_u2026">Checking shaders\u2026</string>
+    <string name="prepare_ready_u00b7_older_shaders">Ready, with older shaders</string>
     <string name="prepare_the_whole_set_can_come">The whole set can come from a computer with Import a library.</string>
-    <string name="prepare_update_shaders_builds_the_whole">Update shaders builds the whole set now, which takes a while: keep the phone charging. Later: the game page \u203a Storage \u203a Prepare again.</string>
+    <string name="prepare_update_shaders_builds_the_whole">This builds the whole set again, which takes a while: keep the phone on the charger. You can also do it later under Files and setup › Update.</string>
     <string name="prepare_the_ones_it_has_stay">"The ones it has stay as they were made; Update shaders makes them all again with this version. "</string>
     <string name="prepare_shaders_older_built_while_playing">Shaders: older, built while playing</string>
-    <string name="prepare_also_build_all_shaders_now">Also build all shaders now</string>
     <string name="prepare_recommended_build_all_shaders">Recommended: build all shaders now for smoother play (%1$s, best on the charger).</string>
     <string name="prepare_you_can_play_now_built_as_you_play">You can play now; missing shaders are built as you play.</string>
     <string name="prepare_you_can_play_now_older">You can play now on the older shaders.</string>
@@ -898,25 +913,27 @@
     <string name="prepare_or_finish_with_the_game">Or finish with the game\'s code only: the game then plays and builds its shaders while you play; Build all on its page makes the whole set later.</string>
     <string name="prepare_finish_without_shaders">Finish without shaders</string>
     <string name="prepare_ready_to_play_it_builds">Ready to play. It builds shaders while you play.</string>
-    <string name="prepare_no_pack_yet_prepare_makes">No pack yet. Prepare makes one from your dump.</string>
-    <string name="prepare_the_pack_cannot_be_read">The pack cannot be read. Prepare makes it again.</string>
-    <string name="prepare_the_pack_s_game_code">The pack\'s game code was left unfinished. Prepare finishes it (a few minutes; shaders are kept).</string>
-    <string name="prepare_preparing_was_not_finished_tap">Preparing was not finished. Tap Continue to go on where it stopped.</string>
+    <string name="prepare_no_pack_yet_prepare_makes">Not set up yet. Setup gets the game ready from your game files.</string>
+    <string name="prepare_the_pack_cannot_be_read">The game setup cannot be read. Setup makes it again.</string>
+    <string name="prepare_the_pack_s_game_code">The game code was left unfinished. Setup finishes it (a few minutes; shaders are kept).</string>
+    <string name="prepare_preparing_was_not_finished_tap">Setup was not finished. Tap Continue to go on where it stopped.</string>
     <string name="game_the_base_game_version_0">the base game, version 0</string>
     <string name="game_the_base_game">the base game</string>
+    <string name="game_console_mode">Console mode</string>
+    <string name="game_console_mode_note">Auto: Handheld on the phone, Docked on an external screen. A change applies at the next start.</string>
     <string name="game_handheld">Handheld</string>
     <string name="game_docked">Docked</string>
     <string name="game_changed">Changed</string>
     <string name="game_no_path">no path</string>
-    <string name="game_the_game_s_pack_with">The game\'s pack with its shaders, temporary files, logs and DLC links. Play then needs Prepare again; saves stay.</string>
+    <string name="game_the_game_s_pack_with">The game\'s setup with its shaders, temporary files, logs and DLC links. The game then needs setup again; saves stay.</string>
     <string name="game_game_data">Game data</string>
     <string name="game_copies_made_with_copy_into">Copies made with Copy into the app that no game in the list uses.</string>
     <string name="game_game_copies_not_in_your">Game copies not in your list</string>
-    <string name="game_adding_such_a_game_again">Adding such a game again would need Prepare again.</string>
-    <string name="game_packs_of_games_not_in">Packs of games not in your list</string>
+    <string name="game_adding_such_a_game_again">Adding such a game again would need setup again.</string>
+    <string name="game_packs_of_games_not_in">Setups of games not on Home</string>
     <string name="game_each_game_s_temporary_folder">Each game\'s temporary folder and pipeline cache. They come back as you play; the first minutes may stutter again.</string>
     <string name="game_game_temporary_files">Game temporary files</string>
-    <string name="game_shaders_a_game_asked_for">Shaders a game asked for that its library lacked, built while you played (each pack\'s shaders/layer). Rebuilt as you play: the first minutes after may stutter or look incomplete again.</string>
+    <string name="game_shaders_a_game_asked_for">Shaders a game asked for that its library lacked, built while you played. Rebuilt as you play: the first minutes after may stutter or look incomplete again.</string>
     <string name="game_shader_cache_built_while_playing">Shader cache built while playing</string>
     <string name="game_run_logs_except_the_newest">Run logs, except the newest of each game.</string>
     <string name="game_old_logs">Old logs</string>
@@ -924,9 +941,9 @@
     <string name="game_ram_saver_files">RAM saver files</string>
     <string name="game_update_and_driver_downloads_left">Update and driver downloads left in the cache.</string>
     <string name="game_downloads">Downloads</string>
-    <string name="game_left_by_a_copy_pack">Left by a copy, pack import, driver install or restamp that was stopped part way.</string>
+    <string name="game_left_by_a_copy_pack">Left by a copy, setup import, driver install or library change that was stopped part way.</string>
     <string name="game_unfinished_copies_and_imports">Unfinished copies and imports</string>
-    <string name="game_libraries_of_earlier_app_versions">Libraries of earlier app versions in packs that already have this version\'s library.</string>
+    <string name="game_libraries_of_earlier_app_versions">Shaders of earlier app versions in setups that already have this version\'s.</string>
     <string name="game_old_shader_library_versions">Old shader library versions</string>
     <string name="game_applies_at_the_next_start_3">Applies at the next start.</string>
     <string name="game_until_there_is_room_what">"Until there is room, what the game asks for next is not built and may not show. "</string>
@@ -934,15 +951,15 @@
     <string name="game_shaders_built_while_playing">Shaders: built while playing</string>
     <string name="game_all_shaders_ready">All shaders ready</string>
     <string name="game_shaders_not_built_while_playing">Shaders: not built while playing (off for this run)</string>
-    <string name="game_shaders_from_the_prepared_library">Shaders: from the prepared library only (building while playing is off)</string>
+    <string name="game_shaders_from_the_prepared_library">Shaders: from the ready-made set only (building while playing is off)</string>
     <string name="prepare_import_a_library_on_the">Import a library on the game\'s page takes a library built on a computer.</string>
     <string name="prepare_build_all_on_the_game">Build all on the game\'s page makes the whole set now.</string>
-    <string name="prepare_this_game_s_file_is">This game\'s file is not one the phone can prepare, so the whole set comes from a computer: build it there (scripts/pack_android.py) and add it with Import a library.</string>
+    <string name="prepare_this_game_s_file_is">The phone cannot build shaders from this game\'s file, so the whole set comes from a computer: build it there (scripts/pack_android.py) and add it with Import a library.</string>
     <string name="prepare_build_all_makes_the_whole">Build all makes the whole set now, which takes a while: keep the phone charging.</string>
-    <string name="prepare_the_pack_has_no_shaders">The pack has no shaders for this app version.</string>
-    <string name="prepare_the_pack_s_shaders_were">The pack\'s shaders were made from other shader tables than this app version\'s, so they need making again.</string>
-    <string name="prepare_the_game_page_performance_advanced">the game page › Performance › Advanced › Extra environment</string>
-    <string name="prepare_the_game_page_performance_advanced_2">the game page › Performance › Advanced › Shaders while playing</string>
+    <string name="prepare_the_pack_has_no_shaders">This game has no shaders for this app version.</string>
+    <string name="prepare_the_pack_s_shaders_were">The game\'s shaders were made from other shader tables than this app version\'s, so they need building again.</string>
+    <string name="prepare_the_game_page_performance_advanced">the game\'s Options › Speed › Advanced › Extra environment</string>
+    <string name="prepare_the_game_page_performance_advanced_2">the game\'s Options › Speed › Advanced › Shaders while playing</string>
     <string name="err_it_closed_without_saying_why">It closed without saying why.</string>
     <string name="err_the_game_ended_with_an">The game ended with an error.</string>
     <string name="err_android_closed_it_because_one">Android closed it because one of the app\'s permissions changed.</string>
@@ -1011,23 +1028,26 @@
     <string name="ready_gpu_driver_picked">GPU driver picked</string>
     <string name="ready_gpu_and_driver">GPU and driver</string>
     <!-- Prepare's steps (Job.stepText) -->
-    <string name="prepare_step_checking_the_dump">Checking the dump</string>
+    <string name="prepare_foreign_pack">Another app owns this game setup.</string>
+    <string name="prepare_invalid_pack_path">The path of the game setup is invalid.</string>
+    <string name="prepare_step_checking_the_dump">Checking the game files</string>
     <string name="prepare_step_rewriting_the_game_s_code">Rewriting the game\'s code</string>
     <string name="prepare_step_finding_the_shaders">Finding the shaders</string>
     <string name="prepare_step_translating_shaders">Translating shaders</string>
-    <string name="prepare_step_finishing_the_pack">Finishing the pack</string>
+    <string name="prepare_step_finishing_the_pack">Finishing</string>
     <!-- tile states -->
     <string name="home_checking">Checking…</string>
-    <string name="home_preparing">Preparing…</string>
-    <string name="home_ready_shader_update_waits">Ready · shader update waits for the other game\'s preparing</string>
-    <string name="home_ready_shader_update_starting">Ready · shader update starting</string>
-    <string name="home_ready_shader_update_paused">Ready · shader update paused</string>
+    <string name="home_checking_games">Checking games: %1$d of %2$d</string>
+    <string name="home_preparing">Setting up…</string>
+    <string name="home_ready_shader_update_waits">Update waits for the other game</string>
+    <string name="home_ready_shader_update_starting">Update starts soon</string>
+    <string name="home_ready_shader_update_paused">Update paused</string>
 
     <!-- more labels and states -->
-    <string name="home_preparing_not_finished">Preparing not finished</string>
-    <string name="home_needs_preparing">Needs preparing</string>
-    <string name="home_no_pack">No pack</string>
-    <string name="home_pack_unfinished">Pack unfinished</string>
+    <string name="home_preparing_not_finished">Setup not finished</string>
+    <string name="home_needs_preparing">Needs setup</string>
+    <string name="home_no_pack">Not set up</string>
+    <string name="home_pack_unfinished">Setup unfinished</string>
 
     <!-- second sweep: placeholders and notes -->
     <plurals name="game_n_built_while_you_play">
@@ -1045,7 +1065,7 @@
     <string name="game_kept_for_game_resolution">Kept for this game (the same setting as Game settings › Resolution).</string>
     <string name="game_applies_now_resizes_picture">Applies now: the game resizes its picture within a few frames. Kept for this game (the same setting as Game settings › Game resolution).</string>
     <string name="game_fit_keeps_shape_note">Fit keeps the game\'s shape, Stretch fills the screen; below 100 % the picture is smaller, with black around it. Applies now, kept for this game.</string>
-    <string name="home_game_details">Title ID: %1$s\nGame: %2$s\nPack: %3$s\nShaders: %4$s\nSaves: %5$s</string>
+    <string name="home_game_details">Title ID: %1$s\nGame: %2$s\nSetup: %3$s\nShaders: %4$s\nSaves: %5$s</string>
     <string name="home_nup_in_place">%1$s (.nup used where it is, picked with the file picker)</string>
     <string name="home_shaders_present">present (%1$s)</string>
 
@@ -1054,11 +1074,11 @@
     <string name="home_automatic_the_game_follows_the">Automatic: the game follows the phone\'s rotation, portrait too</string>
     <string name="home_auto_hidden_while_a_controller">Auto: hidden while a controller is connected</string>
     <string name="home_default">Default</string>
-    <string name="home_this_game_has_no_pack_2">This game has no pack that can be used yet.</string>
-    <string name="home_no_usable_pack">no usable pack</string>
-    <string name="home_the_pack_is_for_another">The pack is for another update of this game. Prepare again rewrites the game\'s code (a few minutes; shaders are kept).</string>
+    <string name="home_this_game_has_no_pack_2">This game has no setup that can be used yet.</string>
+    <string name="home_no_usable_pack">no usable setup</string>
+    <string name="home_the_pack_is_for_another">The setup is for another update of this game. Update remakes the game\'s code (a few minutes; shaders are kept).</string>
     <string name="home_unsupported_version_parts_of_the">Unsupported version: parts of the picture are likely missing, or it may not start. Play asks first.</string>
-    <string name="home_this_game_has_no_pack_3">This game has no pack that fits, and it is not a dump Prepare can start from. The game page › Storage › Folders picks a pack, or Storage › Import pack… brings one made elsewhere.</string>
+    <string name="home_this_game_has_no_pack_3">This game has no setup that fits, and the app cannot make one from its file. Under Files and setup, Folders picks a setup and Import game setup… brings one made elsewhere.</string>
     <string name="game_16_9_as_shipped">16:9 (original)</string>
     <string name="game_sharper">Sharper</string>
     <string name="game_softer">Softer</string>
@@ -1079,6 +1099,10 @@
     <string name="game_automatic">Automatic</string>
     <string name="game_advanced_u00b7_window">Advanced \u00b7 Window</string>
     <string name="game_the_game_s_own_2">the game\'s own</string>
+    <string name="second_screen">Second screen</string>
+    <string name="second_screen_always">Always</string>
+    <string name="second_screen_any">Any display</string>
+    <string name="second_screen_note">Auto blacks out the other built-in screen under memory pressure. Always blacks it out from game launch. Applies next launch.</string>
     <string name="game_auto">Auto</string>
     <string name="game_memory_the_game_s_and">Memory: the game\'s and the phone\'s</string>
     <string name="game_build_tag">Build tag</string>
@@ -1097,6 +1121,8 @@
     <string name="game_phone_540p_960x540">Phone 540p (960x540)</string>
     <string name="game_phone_720p_1280x720">Phone 720p (1280x720)</string>
     <string name="game_phone_900p_1600x900">Phone 900p (1600x900)</string>
+    <string name="game_scene_window">%1$s · 3D %2$s, frame %3$s</string>
+    <string name="game_scene_window_own">%1$s · 3D %2$s, frame %3$s (the game\'s own)</string>
     <string name="game_phone_1080p_1920x1080">Phone 1080p (1920x1080)</string>
     <string name="game_phone_1440p_2560x1440">Phone 1440p (2560x1440)</string>
     <string name="game_original_the_game_s_own">Original (the game\'s own size)</string>
@@ -1104,9 +1130,9 @@
     <string name="game_ok_a">OK (A)</string>
     <string name="game_join_with_on_screen_controls">Join with on-screen controls</string>
     <string name="game_cancel_b">Cancel (B)</string>
-    <string name="game_the_game_stays_in_your">The game stays in your list; Play then needs Prepare again (or Import pack…). Your saves stay.</string>
+    <string name="game_the_game_stays_in_your">The game stays on Home; it then needs setup again (or Import game setup…). Your saves stay.</string>
     <string name="game_a_copy_into_the_app">A copy into the app is running: wait for it.</string>
-    <string name="game_prepare_or_a_shader_build">Prepare or a shader build is running: wait for it (or pause Prepare), then try again.</string>
+    <string name="game_prepare_or_a_shader_build">A game setup or a shader build is running: wait for it (or pause it), then try again.</string>
     <string name="game_the_picked_zip">the picked zip</string>
     <string name="game_the_picked_folder">the picked folder</string>
     <string name="game_reading_the_save">Reading the save…</string>
@@ -1118,7 +1144,7 @@
     <string name="prepare_importing_the_shader_library">Importing the shader library…</string>
     <string name="prepare_pick">Pick…</string>
     <string name="prepare_save_folder">Save folder</string>
-    <string name="prepare_pack_and_shader_folder_pack">Pack and shader folder (pack.tsv, shaders/)</string>
+    <string name="prepare_pack_and_shader_folder_pack">Setup and shader folder (pack.tsv, shaders/)</string>
     <string name="game_lossless_dll_picked_by_hand">Lossless.dll: picked by hand</string>
     <string name="game_that_file_is_not_a">that file is not a Windows DLL</string>
     <string name="game_lossless_dll_the_copy_picked">Lossless.dll: the copy picked earlier</string>
@@ -1142,10 +1168,9 @@
     <string name="game_for_every_game_without_its">For every game without its own mapping, from its next start.</string>
 
     <!-- second sweep: labels with values -->
-    <string name="game_needs_prepare_again_tail">" · needs Prepare again"</string>
+    <string name="game_needs_prepare_again_tail">" · needs an update"</string>
     <string name="game_drs_between">Between %1$s and 100%% of the window</string>
     <string name="game_low_performance_here">" (low performance here)"</string>
-    <string name="game_as_in_settings">As in Settings: %1$s</string>
     <string name="game_default_settings_value">Default (Settings: %1$s)</string>
     <string name="game_game_default_dot">Game default · %1$s</string>
     <string name="game_recommended_value">Recommended (%1$s)</string>
@@ -1171,13 +1196,7 @@
     <string name="game_clarity_may_flicker">" (may flicker in combat)"</string>
 
     <!-- second sweep: Add game results, storage, saves -->
-    <string name="home_added_list">Added: %1$s.</string>
-    <string name="home_needs_prepare_list">Needs Prepare: %1$s. No pack that fits was found: its card\'s Prepare makes one on this phone (one game at a time).</string>
-    <string name="home_not_in_version_list">Not in this app version: %1$s. Install a build that includes them (Settings › About lists the games this one has).</string>
-    <string name="home_no_pack_found_list">No pack found: %1$s. Add it on its own to pick its pack folder.</string>
-    <string name="home_not_added_list">Not added: %1$s</string>
-    <string name="home_both_cards_kept">Another dump of the same game was on the list already, so both cards are kept: %1$s. The game page › Storage › Remove from list takes one away (nothing is deleted).</string>
-    <string name="game_backup_or_export_running">A save backup or a pack export of %1$s is running: wait for it.</string>
+    <string name="game_backup_or_export_running">A save backup or a setup export of %1$s is running: wait for it.</string>
     <plurals name="game_remove_n_items">
         <item quantity="one">Remove %1$d item?</item>
         <item quantity="other">Remove %1$d items?</item>
@@ -1203,25 +1222,26 @@
     <string name="game_controller_press_home">Controller: press Home</string>
     <string name="game_controller_hold_minus_plus">Controller: hold − and +</string>
     <string name="game_controller_press_home_or_hold">Controller: press Home, or hold − and +</string>
-    <string name="prepare_notification_channel">Preparing a game</string>
-    <string name="prepare_notification_channel_description">Progress while the app prepares a game from your dump</string>
+    <string name="prepare_notification_channel">Game setup and updates</string>
+    <string name="prepare_notification_channel_description">Progress while the app sets up or updates a game</string>
     <string name="prepare_a_game">a game</string>
     <string name="prepare_simulated">" (simulated)"</string>
     <string name="prepare_starting">Starting…</string>
+    <string name="prepare_empty_block">%1$s contains a damaged compressed block. Copy or dump the game again, then import it again.</string>
     <string name="prepare_decoder_failed">The game’s decoder could not unpack some shader archives. Tap Retry for another attempt. Details has the decoder error.</string>
-    <string name="prepare_tool_stalled">The Prepare tool stopped making progress.</string>
+    <string name="prepare_tool_stalled">Setup stopped making progress.</string>
     <string name="prepare_step_log_detail">See the step log for details.</string>
     <string name="prepare_survey">Bring-up survey</string>
     <string name="prepare_survey_detail">Write a provisional profile beside the game files.</string>
     <string name="prepare_survey_running">Reading the game files…</string>
     <string name="prepare_survey_done">Bring-up survey ready</string>
     <string name="prepare_survey_failed">Bring-up survey stopped</string>
-    <string name="prepare_survey_busy">Close the running game or wait for Prepare to finish, then try again.</string>
+    <string name="prepare_survey_busy">Close the running game or wait for the setup to finish, then try again.</string>
     <string name="prepare_survey_profile_build">Building and testing a host with this provisional profile is required before the game can launch.</string>
     <string name="prepare_name_is_ready_title">%1$s is ready to play</string>
-    <string name="prepare_open_and_tap_play">Open Banana Native and tap Play.</string>
+    <string name="prepare_open_and_tap_play">Open PowerNative and tap Play.</string>
     <string name="prepare_waiting_name">Waiting: %1$s</string>
-    <string name="prepare_could_not_prepare_name">Could not prepare %1$s</string>
+    <string name="prepare_could_not_prepare_name">Could not set up %1$s</string>
     <string name="prepare_paused_name">Paused: %1$s</string>
     <string name="prepare_step_n_of_m_pct">Step %1$d of %2$d · %3$d %%</string>
 
@@ -1231,22 +1251,21 @@
     <string name="prepare_import_library_makes_set">Import a library on the game\'s page takes a library built on a computer.</string>
     <string name="err_path_is_not_there">%1$s is not there.</string>
     <string name="err_game_cannot_be_used">%1$s cannot be used: %2$s</string>
-    <string name="err_game_has_no_romfs">%1$s has no %2$s with a RomFS (the pack is for version %3$s).</string>
+    <string name="err_game_has_no_romfs">%1$s has no %2$s with a RomFS (the setup is for version %3$s).</string>
     <string name="err_no_romfs_in">No RomFS in %1$s (looked for %2$s, romfs/ and updates/&lt;version&gt;/romfs).</string>
     <string name="game_put_dll_in_documents">. Put it in Documents/Emulation/bios or Switch2, or pick it.</string>
-    <string name="game_by_touch_swipe_or_back">. By touch: swipe in from the right edge, or Back</string>
     <string name="prepare_copying_progress">Copying %1$s: %2$s of %3$s GiB (%4$d %%)\n%5$s\n\nKeep the app open. The copy goes to the app\'s own storage, so it needs no All files access.</string>
     <string name="game_turnip_slow_note">Turnip drivers run this game slowly (low performance). A Qualcomm driver, such as 891.14, or System is faster.</string>
     <string name="game_aspect_variant_waits">Native %1$s comes with the code update.</string>
-    <string name="game_aspect_variant_missing">Native %1$s is not in this pack. Prepare again adds it.</string>
+    <string name="game_aspect_variant_missing">Native %1$s is not in this game\'s setup. Update adds it.</string>
     <string name="game_aspect_variant_none">Native %1$s is not available for this game version.</string>
     <string name="game_aspect_native_none">" (not available)"</string>
     <string name="game_aspect_hint">Best fit for this screen: %1$s</string>
-    <string name="game_aspect_hint_soon">Native %1$s suits this screen. Prepare again adds it.</string>
+    <string name="game_aspect_hint_soon">Native %1$s suits this screen. Update adds it.</string>
     <string name="game_aspect_screen_tall">Screen shape (up to 16:9)</string>
     <string name="game_aspect_screen_name">Screen shape</string>
     <string name="game_aspect_best_here">" · best fit"</string>
-    <string name="game_hold60_text">Off: the game drops to 30 fps when it cannot keep 60, as on the console. On: the game always runs its 60 fps mode and Banana Native does not hold frames, so it never drops to 30; the frame rate is less even and the game runs a little slower while under 60. Only with the 60 fps cap</string>
+    <string name="game_hold60_text">Off: the game drops to 30 fps when it cannot keep 60, as on the console. On: the game always runs its 60 fps mode and PowerNative does not hold frames, so it never drops to 30; the frame rate is less even and the game runs a little slower while under 60. Only with the 60 fps cap</string>
     <string name="game_present_only_note">Experimental for this game: the cap only limits how often the picture is shown, not the game itself. Expect bugs (for example the game running slower or faster).</string>
 
     <!-- second sweep: folders, packs, mapping, controls, profile -->
@@ -1267,7 +1286,7 @@
     <string name="game_opacity_pct">Opacity %1$d %%</string>
     <string name="game_dll_from">Lossless.dll from %1$s</string>
     <string name="game_dll_could_not_be_copied">Lossless.dll at %1$s could not be copied: %2$s</string>
-    <string name="err_dump_has_only_switch_game">This dump has only the Switch game (%1$s). This app version runs its %2$s (%3$s), program %4$s of the game, which this dump does not hold. Dump the game again with its Nintendo Switch 2 Edition upgrade, so that the dump holds program %4$s too, then add that dump.</string>
+    <string name="err_dump_has_only_switch_game">These game files have only the Switch game (%1$s). This app version runs its %2$s (%3$s), program %4$s of the game, which they do not hold. Dump the game again with its Nintendo Switch 2 Edition upgrade, so that program %4$s is there too, then add that.</string>
     <string name="err_app_does_not_include">This app version does not include %1$s (%2$s). Install a build that includes it.</string>
     <string name="err_this_game">this game</string>
     <string name="err_app_supports_only">This app supports %1$s (%2$s) %3$s only.</string>
@@ -1279,38 +1298,34 @@
     <string name="prepare_build_all_on_the_game_2">Build all on the game\'s page makes the whole set now, and Import a library there takes one built on a computer.</string>
     <string name="prepare_a_label_at_the_top">"A label at the top shows the progress, and later starts are much faster because the shaders are kept. "</string>
     <string name="prepare_longest_in_a_big_game">"longest in a big game (it starts with the title and intro, then each new place): the phone is making the first shaders and gets warm, so keep it charging. "</string>
-    <string name="prepare_best_on_the_charger_or">, best on the charger), or do it later with Build all on the game\'s page.</string>
-    <string name="prepare_to_translate_it_in_the">\" to translate it in the same job (</string>
-    <string name="prepare_the_whole_set_of_shaders">The whole set of shaders is optional: tick \"</string>
-    <string name="prepare_the_app_rewrites_the_game">The app rewrites the game\'s code (a few minutes), then the game plays. It builds shaders while you play, so the first minutes in a new place may stutter.\n\n</string>
     <string name="prepare_keeping_the_shaders_already_transl">Keeping the shaders already translated</string>
     <string name="prepare_still_working_last_update">" · still working, last update "</string>
     <string name="prepare_shaders_up_to_date_nothing">"  ·  shaders up to date: nothing to translate"</string>
     <string name="prepare_tap_retry_details_says_why">. Tap Retry. Details says why.</string>
-    <string name="prepare_preparing_stopped_while">"Preparing stopped while "</string>
+    <string name="prepare_preparing_stopped_while">"Setup stopped while "</string>
     <string name="prepare_and_tap_retry_or_try">and tap Retry, or Try anyway.</string>
-    <string name="prepare_the_dump_may_be_incomplete">"). The dump may be incomplete or modified: dump the game again "</string>
-    <string name="prepare_your_dump_s_shaders_are">"Your dump's shaders are not the ones this app knows for "</string>
+    <string name="prepare_the_dump_may_be_incomplete">"). The game files may be incomplete or modified: dump the game again "</string>
+    <string name="prepare_your_dump_s_shaders_are">"The shaders in your game files are not the ones this app knows for "</string>
     <string name="prepare_gb_close_other_apps_then">" GB). Close other apps, then tap Retry."</string>
     <string name="prepare_times_most_likely_for_lack">" times, most likely for lack of memory (it needs up to "</string>
     <string name="prepare_was_stopped_by_android">" was stopped by Android "</string>
     <string name="prepare_stopped_because_of_an_error">" stopped because of an error in the app. Tap Retry. If it stops again, Details has the error."</string>
     <string name="prepare_tap_retry_if_it_stops">" Tap Retry. If it stops again, Details has the log."</string>
-    <string name="prepare_your_dump_s_shaders_are_2">" Your dump's shaders are not the ones this app expects for this game version. If you dumped the game again, tap Retry."</string>
+    <string name="prepare_your_dump_s_shaders_are_2">" The shaders in your game files are not the ones this app expects for this game version. If you dumped the game again, tap Retry."</string>
     <string name="prepare_some_shaders_could_not_be">" Some shaders could not be translated, so no shader library was made. Try anyway makes it without them (those parts may not show)."</string>
     <string name="prepare_the_storage_is_full_free">" The storage is full. Free some space, then tap Retry."</string>
     <string name="prepare_the_phone_ran_out_of">" The phone ran out of memory. Close other apps, then tap Retry."</string>
-    <string name="prepare_and_the_game_may_not">and the game may not start or may crash. Bug reports for it can\'t be fixed. Your dump and saves are not changed.</string>
-    <string name="prepare_it_has_not_been_tested">It has not been tested this way. Your dump and saves are not changed.</string>
+    <string name="prepare_and_the_game_may_not">and the game may not start or may crash. Bug reports for it can\'t be fixed. Your game files and saves are not changed.</string>
+    <string name="prepare_it_has_not_been_tested">It has not been tested this way. Your game files and saves are not changed.</string>
     <string name="prepare_of_the_app_or_report">of the app, or report this with the log from Details.</string>
     <string name="prepare_it_has_no_shaders_for">"It has no shaders for this app version: the game plays and builds them as you play. "</string>
     <string name="prepare_the_game_plays_now_it">"The game plays now. It builds the shaders it needs while you play (Settings › Storage lists them as the shader cache); the first start can be black or half-empty for several minutes and objects pop in for a while. "</string>
-    <string name="prepare_or_import_a_whole_pack">or import a whole pack (the game page › Storage › Import pack…).</string>
-    <string name="prepare_this_game_s_file_is_2">" This game's file is not one the phone can prepare: build the library on a computer (scripts/pack_android.py) and add it with Import a library on the game's page, "</string>
+    <string name="prepare_or_import_a_whole_pack">or import a whole game setup (Files and setup › Import game setup…).</string>
+    <string name="prepare_this_game_s_file_is_2">" The phone cannot build shaders from this game's file: build the library on a computer (scripts/pack_android.py) and add it with Import a library on the game's page, "</string>
     <string name="prepare_the_game_s_code_is">; the game\'s code is kept).</string>
-    <string name="prepare_prepare_shaders_makes_them_from">" Prepare shaders makes them from your dump ("</string>
-    <string name="prepare_prepare_shaders_updates_them_none">" Prepare shaders updates them; none needs translating again (the game's code is kept)."</string>
-    <string name="prepare_free_some_space_or_pick">Free some space, or pick a pack folder the app can write (the game page › Storage › Folders).</string>
+    <string name="prepare_prepare_shaders_makes_them_from">" Build shaders makes them from your game files ("</string>
+    <string name="prepare_prepare_shaders_updates_them_none">" The update takes over the ones you have; none needs building again (the game's code is kept)."</string>
+    <string name="prepare_free_some_space_or_pick">Free some space, or pick a setup folder the app can write (Files and setup › Folders).</string>
     <string name="prepare_turns_off_building_them_while">" turns off building them while you play. Remove it to play now and build them as you play."</string>
     <string name="prepare_to_play_now_and_build">) to play now and build them as you play.</string>
     <string name="game_storage_u203a_shader_cache_built">. Storage \u203a Shader cache built while playing frees this cache; it is then built again as you play.</string>
@@ -1321,22 +1336,22 @@
     <string name="game_u00b7_next_try_in">") \u00b7 next try in "</string>
     <string name="game_shader_build_waiting">Shader build waiting (</string>
     <string name="err_a_version_this_app_does">"), a version this app does not support (it supports "</string>
-    <string name="err_the_pack_is_for">"The pack is for "</string>
-    <string name="err_its_code_would_crash_with">"). Its code would crash with this game: Prepare again rewrites the game's code from this dump (a few minutes; shaders are kept).\n\nBuild IDs that differ: "</string>
+    <string name="err_the_pack_is_for">"The setup is for "</string>
+    <string name="err_its_code_would_crash_with">"). Its code would crash with this game: Update remakes the game's code from your game files (a few minutes; shaders are kept).\n\nBuild IDs that differ: "</string>
     <string name="err_than_the_one_in_the">"…) than the one in the game "</string>
-    <string name="err_the_pack_was_made_from">"The pack was made from another build of "</string>
+    <string name="err_the_pack_was_made_from">"The setup was made from another build of "</string>
     <string name="err_cannot_be_read_2">" cannot be read: "</string>
-    <string name="err_pick_the_dump_that_has">. Pick the dump that has that update, or Prepare again from this one.</string>
+    <string name="err_pick_the_dump_that_has">. Pick the game files that have that update, or update the setup from these.</string>
     <string name="err_but_the_game">", but the game "</string>
-    <string name="err_is_read_from_a_dump">" is read from a dump folder"</string>
-    <string name="err_a_nup_holds_program_0">"a .nup holds program 0 only; this pack's "</string>
+    <string name="err_is_read_from_a_dump">" is read from a game folder"</string>
+    <string name="err_a_nup_holds_program_0">"a .nup holds program 0 only; this setup's "</string>
     <string name="ready_on_in_env_txt">"On in env.txt: "</string>
     <string name="ready_stopped_for_memory_in_the">" stopped for memory in the last 7 days, the last "</string>
     <string name="ready_settings_share_log_sends_its">. Settings › Share log sends its log.</string>
     <string name="ready_the_last_game">"The last game "</string>
-    <string name="ready_a_game_s_pack_takes">: a game\'s pack takes several GB.</string>
+    <string name="ready_a_game_s_pack_takes">: a game\'s setup takes several GB.</string>
     <string name="ready_on_the_phone">on the phone.</string>
-    <string name="ready_not_granted_the_app_reads">"Not granted: the app reads .nup files picked with the file picker and dump folders copied into it, not a dump folder elsewhere "</string>
+    <string name="ready_not_granted_the_app_reads">"Not granted: the app reads .nup files picked with the file picker and game folders copied into it, not a game folder elsewhere "</string>
     <string name="ready_which_android_counts_as_low">, which Android counts as low</string>
     <string name="ready_not_a_64_bit_arm">: not a 64-bit ARM phone, which the app needs</string>
     <string name="ready_last_start_of">"-- last start of "</string>
@@ -1387,7 +1402,7 @@
     <string name="settings_the_release_sources">the release sources</string>
     <string name="settings_is_not_a_release_version">) is not a release version: nothing to compare.</string>
     <string name="settings_this_build_s_version">This build\'s version (</string>
-    <string name="settings_only_the_release_app_dev">Only the release app (dev.bananative.android) checks for updates. A test app checks when update.txt in its files folder names repo= or url=.</string>
+    <string name="settings_only_the_release_app_dev">Only the release app (dev.powernative) checks for updates. A test app checks when update.txt in its files folder names repo= or url=.</string>
     <string name="settings_no_release_source">no release source</string>
     <string name="settings_did_not_answer_in_time">" did not answer in time)"</string>
     <string name="settings_s_answer_is_too_large">\'s answer is too large</string>
@@ -1410,8 +1425,6 @@
     <string name="prepare_remove_that_game_with_its">): remove that game with its copy first, or pick it there</string>
 
     <!-- found by the whole-file sweep -->
-    <string name="prepare_base_game">Base game</string>
-    <string name="prepare_rewriting_the_game_s_code">Rewriting the game\'s code (a few minutes, in the background). Shaders up to date: nothing to translate.</string>
     <string name="prepare_about_20_35_minutes">about 20-35 minutes</string>
     <string name="prepare_shaders_up_to_date_nothing_2">Shaders up to date: nothing to translate.</string>
 
@@ -1421,27 +1434,23 @@
     <string name="prepare_ready_to_play_2">Ready to play.</string>
     <string name="prepare_shaders_up_to_date_nothing_3">Shaders up to date: nothing to translate</string>
     <string name="prepare_under_a_minute_left">under a minute left</string>
-    <string name="prepare_n_na_new_prepare_starts">\n\nA new Prepare starts from the beginning.</string>
-    <string name="prepare_n_nthe_game_will_not">\n\nThe game will not start until it is prepared again (about 30-45 minutes).</string>
+    <string name="prepare_n_na_new_prepare_starts">"\n\nA new setup starts from the beginning."</string>
+    <string name="prepare_n_nthe_game_will_not">"\n\nThe game will not start until it is set up again (about 30-45 minutes)."</string>
     <string name="prepare_saves_are_never_deleted_here">. Saves are never deleted here.</string>
-    <string name="prepare_and_the_pack">, and the pack (</string>
+    <string name="prepare_and_the_pack">, and the setup (</string>
     <string name="prepare_and_your_saves">) and your saves</string>
-    <string name="prepare_n_nkept_your_dump">\n\nKept: your dump (</string>
-    <string name="prepare_n_the_prepared_pack_and">"\n· the prepared pack and its shader library in "</string>
-    <string name="prepare_with_the_pack_inside_it">" with the pack inside it"</string>
+    <string name="prepare_n_nkept_your_dump">"\n\nKept: your game files ("</string>
+    <string name="prepare_n_the_prepared_pack_and">"\n· the game setup and its shaders in "</string>
+    <string name="prepare_with_the_pack_inside_it">" with the setup inside it"</string>
     <string name="prepare_n_the_split_s_kept">\n· the split\'s kept progress and the translated shaders kept in the app\'s own storage</string>
     <string name="prepare_rewritten_code_split_and_translate">" (rewritten code, split and translated shaders, the job's progress)"</string>
     <string name="prepare_deleted_n_the_working_files">"Deleted:\n· the working files in "</string>
     <string name="prepare_nits_code_is">"\nIts code is "</string>
     <string name="prepare_untested_version_try_anyway">" (untested version: Try anyway)"</string>
-    <string name="prepare_gb_free_now">" GB free now)."</string>
-    <string name="prepare_n_nneeds_about_1_5">\n\nNeeds about 1.5 GB of free space (</string>
     <string name="prepare_in_the_background">, in the background).</string>
-    <string name="prepare_rewriting_the_game_s_code_2">Rewriting the game\'s code (a few minutes) and translating shaders from your dump (</string>
-    <string name="prepare_rewriting_the_game_s_code_3">"Rewriting the game's code (a few minutes). "</string>
-    <string name="prepare_the_pack_s_game_code_2">The pack\'s game code was made by other tools than this app\'s.\n\n</string>
+    <string name="prepare_the_pack_s_game_code_2">"The game's code was made by other tools than this app's.\n\n"</string>
     <string name="prepare_n_nit_goes_on_from">\n\nIt goes on from where it stopped.</string>
-    <string name="prepare_translating_shaders_from_your_dump">Translating shaders from your dump (</string>
+    <string name="prepare_translating_shaders_from_your_dump">Building shaders from your game files (</string>
     <string name="ready_whether_this_gpu_has_what">): whether this GPU has what the game needs is not known.</string>
     <string name="ready_the_game_needs_vulkan_1">): the game needs Vulkan 1.3.</string>
     <string name="ready_the_gpu_driver_could_not">The GPU driver could not be used (</string>
@@ -1454,7 +1463,7 @@
     <string name="prepare_this_goes_on_without_the_check">"This goes on without the check that stopped it. The game may not start, may crash, or may draw parts wrongly or not at all. "</string>
     <string name="prepare_this_version_is_not_supported">"This version is not supported: the app has the shaders and fixes of the supported version only, so parts of the picture are likely to be missing, "</string>
     <string name="prepare_shaders_build_as_you_play_the">"Shaders build as you play. The first start can show a black or half-empty picture for several minutes, "</string>
-    <string name="prepare_the_game_plays_with_the_shader">"The game plays with the shaders it has, of an older version. This game's file is not one the phone can prepare, so the new ones come from a computer: "</string>
+    <string name="prepare_the_game_plays_with_the_shader">"The game plays with the shaders it has, of an older version. The phone cannot build new ones from this game's file, so they come from a computer: "</string>
     <string name="settings_choose_an_icon">Choose an icon</string>
     <string name="settings_new_player">Player</string>
     <string name="settings_users_hint">Games start with the selected player.</string>
@@ -1467,16 +1476,14 @@
     <string name="settings_that_picture_could_not_be_read">That picture could not be read</string>
     <string name="home_move_left">Move left</string>
     <string name="home_move_right">Move right</string>
-    <string name="home_delete_game_menu">Remove game…</string>
-    <string name="home_delete_game">Remove game…</string>
-    <string name="home_delete_game_hint">Removes the game from the list and deletes its pack, shaders and work files in the app (and the copy of the game, if the app made one). Your own dump folder and your saves stay.</string>
+    <string name="home_delete_game_menu">Remove and delete…</string>
+    <string name="home_delete_game">Remove and delete</string>
+    <string name="home_delete_game_hint">Also deletes what the app made for the game: its setup, shaders and logs. Your game files and saves stay.</string>
     <string name="settings_home_layout">Home layout</string>
-    <string name="game_delete_prepare_running">%1$s is being prepared: stop or finish that first.</string>
-    <string name="game_delete_list_only">Only the list entry goes: the app holds no pack or work files for this game.</string>
-    <string name="game_delete_what">Removed from the list, and deleted from the app\'s storage:</string>
+    <string name="game_delete_prepare_running">%1$s is being set up: stop or finish that first.</string>
+    <string name="game_delete_list_only">Only the entry on Home goes: the app holds no setup or work files for this game.</string>
     <string name="game_delete_copy_line">The copy of the game in the app (%1$s)</string>
     <string name="game_delete_copy_kept">The copy of the game is kept: a save folder lies inside it.</string>
-    <string name="game_delete_not_touched">Your own dump folder and your saves are not touched. Add game brings the game back.</string>
     <string name="game_delete_title">Remove %1$s?</string>
     <string name="game_delete_done">Removed %1$s.</string>
     <string-array name="arr_home_layout">
@@ -1488,7 +1495,6 @@
     <string name="home_rename_game">Rename game</string>
     <string name="home_reset_name">Reset name</string>
     <string name="hint_open">Open</string>
-    <string name="hint_options_hold">Options (hold)</string>
     <string name="hint_move">Move</string>
     <string name="hint_place">Place</string>
     <string name="hint_cancel">Cancel</string>
@@ -1509,11 +1515,17 @@
     <string name="game_mods_none">None</string>
     <string name="game_mods_on_of">%1$d of %2$d on</string>
     <string name="game_mods_on">On</string>
-    <string name="game_mod_shaders_preparing">Preparing mod shaders</string>
-    <string name="game_mod_shaders_preparing_note">Building shaders from enabled mods before the game starts.</string>
+    <string name="game_mod_shaders_preparing">Building mod shaders</string>
+    <string name="game_mod_tools_preparing">Setting up mod tools</string>
+    <string name="game_mod_checking">Checking enabled mods</string>
     <string name="game_mod_shaders_play_without">Play without mod shaders</string>
-    <string name="game_mod_shaders_unavailable">Mod shaders could not be prepared. The game will start with the shaders it has.</string>
-    <string name="game_mods_note">Replacement files laid over the game\'s data at the next start, as a text or texture mod or a translation. The game\'s dump is not changed. Mods can add shaders, which are prepared when you start the game.</string>
+    <string name="game_mod_shaders_unavailable">Mod shaders could not be built. The game will start with the shaders it has.</string>
+    <string name="game_mod_code_title">Executable mods</string>
+    <string name="game_mod_code_run">Run mods</string>
+    <string name="game_mod_code_warning">Only run mods you trust. They can access game data and saves.</string>
+    <string name="game_mod_code_failed">Could not prepare executable mods. Check the game version or disable these mods.</string>
+    <string name="game_mod_code_preparing">Preparing executable mods…</string>
+    <string name="game_mods_note">Replacement files laid over the game\'s data at the next start, as a text or texture mod or a translation. Your game files are not changed. Mods can add shaders, which are built when you start the game.</string>
     <string name="game_mods_title">Mods · %1$s</string>
     <string name="game_mods_import">Import mod (.zip)…</string>
     <string name="game_mods_files">%1$d files</string>
@@ -1530,7 +1542,6 @@
     <string name="settings_build_preview">You\'re running a preview build (v%1$s). Previews may break games. The stable v%2$s replaces it when it\'s out.</string>
     <string name="settings_build_preview_channel">Your channel is %1$s: the app moves you to the stable v%2$s when it ships.</string>
     <string name="settings_build_hotfix">You\'re running a hotfix (v%1$s): a small fix between weekly releases. The next weekly release includes it.</string>
-    <string name="game_back_to_the_game">Back to the game</string>
     <string name="home_moved_title">Updates are moving to a new lead maintainer</string>
     <string name="home_moved_body">The next Banana Native release is built and signed by the new maintainer from now on. It installs once as a new app and receives updates from there. Previous versions keep working. Follow the project page.</string>
     <string name="home_moved_open">Open project page</string>
@@ -1543,7 +1554,6 @@
     <string name="settings_panel_look">In-game panel look</string>
     <string name="settings_player_one_away">The chosen controller (not connected)</string>
     <!-- Games folders (GamesFolders, GamesFolder: Add game › A games folder, Settings › Games folders) -->
-    <string name="home_a_games_folder">A games folder (adds every game in it, and new ones later)</string>
     <string name="games_folders_pick">Pick the folder that holds your games.</string>
     <string name="games_folders_title">Games folders</string>
     <string name="games_folders_value">Folders the app looks through for new games</string>
@@ -1551,18 +1561,17 @@
     <string name="games_folders_add">Add a games folder</string>
     <string name="games_folders_look">Look for new games</string>
     <string name="games_folders_removed">%1$s is no longer a games folder. Its games stay on Home.</string>
-    <string name="games_folders_looking">Looking for new games…</string>
     <string name="games_folders_nothing_new">No new games in the games folders.</string>
     <string name="games_folders_no_game">No game was found in %1$s. It stays a games folder: games you put there later are added when the app starts.</string>
     <string name="games_folders_cannot_keep">That folder does not let the app keep reading it after a restart. Pick a folder on the phone\'s storage or an SD card.</string>
     <string name="games_folders_cannot_read">%1$s cannot be read now. It may have been moved or deleted, or its permission taken back. Remove it in Settings › Folders and add it again.</string>
-    <string name="games_folders_dump_needs_access">%1$s is a dump folder: the app reads one by its path, which needs All files access.</string>
-    <string name="games_folders_hint">A .nup, .nsp or .nx file is a game, and so is a dump folder; an update or DLC beside its game belongs to that game. The app looks through these folders when one is added, each time the app starts and with Look for new games, and adds the games that have no card yet (at a start only files that are new or changed, so a card you removed stays removed). It never removes a card.</string>
+    <string name="games_folders_dump_needs_access">%1$s is a game folder: the app reads one by its path, which needs All files access.</string>
+    <string name="games_folders_hint">A .nup, .nsp or .nx file is a game, and so is a folder with a dumped game; an update or DLC beside its game belongs to that game. The app looks through these folders when one is added, each time the app starts and with Look for new games, and adds the games that are not on Home yet (at a start only files that are new or changed, so a game you removed stays removed). It never removes a game.</string>
     <string name="game_amiibo_scan">Scan amiibo…</string>
     <string name="game_amiibo_remove">Remove amiibo</string>
     <string name="game_amiibo_picker_missing">No file picker is available.</string>
     <string name="game_amiibo_scanned">Amiibo placed on the reader.</string>
-    <string name="game_amiibo_bad_file">The selected file is not a readable amiibo dump.</string>
+    <string name="game_amiibo_bad_file">The selected file is not a readable amiibo file.</string>
     <string name="game_amiibo_busy">Remove the active amiibo before scanning another one.</string>
     <string name="game_amiibo_not_ready">The game’s amiibo reader is unavailable.</string>
     <string name="bcat_import">Import BCAT…</string>
@@ -1605,7 +1614,212 @@
         <item quantity="other">Copied %1$d files.</item>
     </plurals>
     <string name="saves_root_err_not_writable">The folder %1$s cannot be written. Pick another folder or check All files access.</string>
-    <string name="saves_root_err_in_app">The folder %1$s is inside the app\'s packs, games, or temporary folders. Pick a folder outside them.</string>
+    <string name="saves_root_err_in_app">The folder %1$s is inside the app\'s setups, games, or temporary folders. Pick a folder outside them.</string>
     <string name="saves_root_err_in_game">The folder %1$s is inside a game folder. Pick a separate folder.</string>
-    <string name="prepare_added_to_queue">Added to the Prepare queue.</string>
+    <string name="prepare_added_to_queue">Added to the queue.</string>
+    <string name="game_res_up_to">Up to %1$s (dynamic)</string>
+    <string name="game_res_up_to_own">Up to %1$s (dynamic, the game\'s own)</string>
+    <string name="game_res_draws_here">%1$s · draws %2$s here</string>
+    <string name="render_res_custom_setup">Custom setup</string>
+    <string name="game_res_not_live">Game resolution: this host cannot change it live; it applies at the next start</string>
+    <string name="render_res_window_not_live">Resolution: this host cannot change the window live; it applies at the next start</string>
+    <string name="render_res_not_live">Resolution: this host cannot change it live; it applies at the next start</string>
+    <string name="res_preset_note">Window and 3D picture together; lower is faster and softer. In a running game the window changes at once, the 3D picture the next time the game starts.</string>
+    <string name="res_preset_recommended">%1$s (recommended)</string>
+    <string name="res_preset_game_own">%1$s (the game\'s own)</string>
+    <string name="res_preset_about">about %1$s</string>
+    <string name="res_preset_window_own">the game\'s own</string>
+    <string name="res_preset_scene_own">the game\'s own dynamic resolution</string>
+    <string name="res_preset_scene_floor">dynamic, at least %1$s</string>
+    <string name="res_preset_detail">window %1$s · 3D %2$s</string>
+
+    <!-- Setting a game up and updating it (Ondevice.askSetup, askUpdate, askWork) -->
+    <string name="common_more_options">More options</string>
+    <string name="common_selected">Selected</string>
+    <string name="setup_update_name">Update %1$s</string>
+    <string name="setup_shaders_name">Build shaders for %1$s</string>
+    <string name="setup_name">Set up %1$s</string>
+    <string name="setup_go">Set up</string>
+    <string name="setup_keeps">Your saves and game files are not changed.</string>
+    <string name="setup_background">Runs in the background. Keep the phone on the charger.</string>
+    <string name="setup_minutes">%1$d–%2$d min</string>
+    <string name="setup_few_minutes">A few minutes</string>
+    <string name="setup_takes">Takes about %1$d–%2$d minutes.</string>
+    <string name="setup_takes_few">Takes a few minutes.</string>
+    <string name="setup_full_update">Full update</string>
+    <string name="setup_full_update_text">New game code and all shaders. Smoothest play.</string>
+    <string name="setup_quick_update">Quick update</string>
+    <string name="setup_quick_update_keeps">New game code only. Keeps your current shaders.</string>
+    <string name="setup_quick_update_builds">New game code only. Missing shaders are built while you play.</string>
+    <string name="setup_code_text">This app version runs the game with newer game code. Your shaders stay as they are.</string>
+    <string name="setup_code_and_shaders_text">This app version needs new game code and new shaders before the game can start.</string>
+    <string name="setup_shaders_needed_text">The game needs its shaders before it can start.</string>
+    <string name="setup_all_shaders_text">You can already play: missing shaders are built while you play. With all of them built now, new places do not stutter.</string>
+    <string name="setup_new_shaders_text">You can already play with your current shaders. The new ones are made for this app version.</string>
+    <string name="setup_build_shaders">Build shaders</string>
+    <string name="setup_use_another">Use another game setup…</string>
+    <string name="setup_import">Import a game setup…</string>
+    <string name="setup_once">The game is made ready for your phone once. Your game files are not changed.</string>
+    <string name="setup_full">Full setup</string>
+    <string name="setup_full_text">Builds all shaders now. Smoothest play.</string>
+    <string name="setup_quick">Quick setup</string>
+    <string name="setup_quick_text">Shaders are built while you play, so new places can stutter at first.</string>
+    <string name="setup_space">Uses about 1.5 GB. You have %1$s GB free.</string>
+    <string name="setup_base_dlc">Base game · %1$d DLC</string>
+    <string name="setup_update_dlc">Update %1$d · %2$d DLC</string>
+
+    <!-- The in-game menu and the Paused screen -->
+    <string name="game_paused">Paused</string>
+    <string name="game_paused_pad">Press A or Start to resume</string>
+    <string name="game_menu_title_id">Title ID: %1$s</string>
+
+    <!-- A game's page: the line about a waiting update -->
+    <string name="game_update_row_text">Optional. Runs in the background, you can still play.</string>
+    <string name="game_update_row_minutes">Optional, about %1$d to %2$d min. Runs in the background, you can still play.</string>
+    <string name="game_screen_fit">Screen fit</string>
+    <string name="home_remove_from_list_text">Takes the game off Home. Nothing is deleted.</string>
+
+    <!-- The start screen: from Play to the game's first picture -->
+    <string name="start_loading">Loading the game</string>
+    <string name="start_loading_note">Swipe in from the right edge for the game menu.</string>
+    <string name="start_shaders">Preparing shaders and pipelines</string>
+    <string name="start_shaders_note">Skip to play now. Preparation will continue in the background and the game may stutter.</string>
+    <string name="start_skip">Skip</string>
+
+    <!-- The performance overlay's short form -->
+    <string name="game_overlay_simple">Short: frame rate and temperature only</string>
+    <string name="game_overlay_simple_value">On, short</string>
+
+    <!-- Settings: its groups -->
+    <string name="settings_group_general">General</string>
+    <string name="settings_group_playing">While playing</string>
+    <string name="settings_group_updates">App updates</string>
+    <string name="settings_group_help">Help and about</string>
+
+    <!-- Add game, the look through a folder and its results -->
+    <string name="add_folder">A folder</string>
+    <string name="add_folder_text">Adds every game inside, and new ones you put there later.</string>
+    <string name="add_file">One game file</string>
+    <string name="add_file_text">A .nup or .nx file, or a .nsp made with NSP Box.</string>
+    <string name="add_file_text_here">A .nup, .nx or .nsp file. It stays where it is.</string>
+    <string name="add_access_text">Lets the app read game folders where they are.</string>
+    <string name="scan_title">Looking for games</string>
+    <string name="scan_one_title">Checking the game</string>
+    <string name="scan_reading">Reading the folder…</string>
+    <string name="scan_checked">Checked %1$d of %2$d</string>
+    <string name="scan_background">Continue in background</string>
+    <string name="scan_stop">Stop</string>
+    <plurals name="found_n_added">
+        <item quantity="one">%1$d game added</item>
+        <item quantity="other">%1$d games added</item>
+    </plurals>
+    <string name="found_ready">Ready to play</string>
+    <string name="found_setup">Needs setup before the first start</string>
+    <string name="found_unsupported">Not supported by this app version</string>
+    <string name="found_unsupported_text">Settings › Help and about lists the games this version plays.</string>
+    <string name="found_no_setup">Game files this app cannot set up</string>
+    <string name="found_failed">Could not be added</string>
+    <string name="found_twice">Now on Home twice</string>
+    <string name="found_twice_text">Another version of the same game was already there. Remove the one you do not want.</string>
+    <string name="found_set_up_name">Set up %1$s</string>
+    <string name="found_later">Later</string>
+
+    <!-- A question before something is removed: what goes, what stays -->
+    <string name="danger_deleted">Deleted</string>
+    <string name="danger_kept">Kept</string>
+    <string name="keep_game_files">Your game files</string>
+    <string name="keep_setup">The game setup and its settings</string>
+    <string name="keep_saves">Your saves</string>
+
+    <!-- The progress of a setup or an update -->
+    <string name="step_check">Check game files</string>
+    <string name="step_code">Update game code</string>
+    <string name="step_find">Find shaders</string>
+    <string name="step_shaders">Build shaders</string>
+    <string name="step_finish">Finish</string>
+    <string name="step_count">%1$s of %2$s</string>
+    <string name="work_running">Working…</string>
+    <string name="work_running_text">Runs in the background. It pauses while you play and continues when you return.</string>
+    <string name="work_paused">Paused</string>
+    <string name="work_paused_text">Resume goes on from here. Nothing is lost.</string>
+    <string name="work_waiting">Waiting to start</string>
+    <string name="work_interrupted">Interrupted</string>
+    <string name="work_interrupted_text">Android stopped it. Resume goes on from here.</string>
+    <string name="work_failed">It could not finish</string>
+    <string name="work_hot">Cooling down</string>
+    <string name="work_hot_text">The phone reports that it is too hot. It continues by itself once it has cooled. If the phone is not hot, you can continue anyway.</string>
+    <string name="work_battery">Battery below 20 %</string>
+    <string name="work_battery_text">Plug in the charger and it continues by itself.</string>
+    <string name="work_game">Paused while you play</string>
+    <string name="work_game_text">It continues when you return from the game.</string>
+    <string name="work_timeout_text">Android limits how long apps work in the background each day. Tap Resume to go on.</string>
+    <string name="work_refused_text">Android did not let it start in the background. Tap Resume to go on.</string>
+    <string name="work_apk_text">The app was updated and builds shaders in a new way. Tap Resume to build them again.</string>
+    <string name="work_back">Back to Home</string>
+
+    <!-- Home: the page's name, what is said about the selected game, its buttons -->
+    <string name="home_rescan_games">Rescan games</string>
+    <string name="home_games">Games</string>
+    <string name="home_sort">Sort games</string>
+    <string name="home_sort_recent">Recently played</string>
+    <string name="home_sort_name">Name</string>
+    <string name="home_sort_own">Custom</string>
+    <string name="home_sort_own_hint">Arrange with ⋯ › %1$s</string>
+    <string name="home_options">Options</string>
+    <string name="home_show_progress">Show progress</string>
+    <string name="home_empty_text">Add the game files you made from your own console.</string>
+    <string name="hint_more_hold">More (hold)</string>
+    <string name="home_pipeline_export">Export pipelines</string>
+    <string name="home_pipeline_detail">Save or share a list for the project</string>
+    <string name="home_pipeline_content">%1$d draws. Includes game and build IDs, shader IDs, render settings and timings. No game files, logs or personal details. Attach the text file to a repository issue.</string>
+    <string name="home_pipeline_save">Save file</string>
+    <string name="home_pipeline_share">Share file</string>
+    <string name="home_pipeline_empty">No recorded draws yet. Play this game with pipeline learning enabled, then try again.</string>
+    <string name="home_pipeline_error">Could not export pipelines.</string>
+    <string name="home_pipeline_saved">Pipeline list saved.</string>
+    <!-- PowerNative -->
+    <string name="add_switch_files">Switch files (.nsp, .xci)</string>
+    <string name="add_switch_files_text">A game with its update and DLC, read with your own console keys.</string>
+    <string name="add_switch_files_pick">Pick the game\'s .nsp or .xci, with its update and DLC files</string>
+    <string name="add_switch_files_no_path">The app cannot read that file where it is (%1$s). Pick it from the phone\'s storage, not from Recent or Downloads.</string>
+    <string name="add_switch_files_adding">Adding Switch files</string>
+    <string name="add_switch_files_extracting">Extracting the game\'s files</string>
+    <string name="add_switch_files_wait">A large game takes a few minutes. You can use other apps meanwhile.</string>
+    <string name="add_switch_files_failed">Switch files not added</string>
+    <string name="add_switch_files_deleted">The files extracted from it were deleted again to free the space.</string>
+    <string name="add_other_version">Another version of %1$s</string>
+    <string name="keys_import">Console keys</string>
+    <string name="keys_none">For .nsp and .xci files: import your prod.keys</string>
+    <string name="keys_imported">Imported: %1$s</string>
+    <string name="keys_prod_missing">title.keys imported, prod.keys missing</string>
+    <string name="keys_import_prod">Import prod.keys</string>
+    <string name="keys_replace_prod">Replace prod.keys</string>
+    <string name="keys_import_title">Import title.keys (optional)</string>
+    <string name="keys_replace_title">Replace title.keys</string>
+    <string name="keys_remove">Remove imported keys</string>
+    <string name="keys_remove_ask">Remove imported keys?</string>
+    <string name="keys_remove_text">The app deletes its copy. Your own key files stay where they are, and games already added keep working.</string>
+    <string name="keys_pick">Pick your %1$s</string>
+    <string name="keys_first">Import your keys first</string>
+    <string name="keys_first_text">Reading .nsp and .xci files needs your console\'s prod.keys, and title.keys if you have one. The app keeps a copy in its private storage. Later: Settings › Storage › Console keys.</string>
+    <string name="settings_switch2_home">Switch 2 style Home</string>
+    <string name="settings_switch2_home_note">Large tiles in one row over a quiet background, instead of the banana Home</string>
+    <string name="common_download">Download</string>
+    <string name="pack_no_key">This build of the app cannot download games.</string>
+    <string name="pack_offer">This app version does not include this game yet. Download its support (about 5 MB)? If it has not been built for this version, that takes about 10 minutes; keep the app open meanwhile.</string>
+    <string name="pack_looking">Looking for the game\'s support…</string>
+    <string name="pack_failed">The game\'s support could not be downloaded: %1$s</string>
+    <string name="pack_building">Building the game\'s support for this app version (about 10 minutes)…</string>
+    <string name="pack_downloading">Downloading the game\'s support…</string>
+    <string name="home_edition_starts_switch">The Switch 2 Edition is not set up yet. The Switch version starts.</string>
+    <string name="game_res_steps_none">This game always renders at its own resolution.</string>
+    <string name="game_res_steps_own">100 % (the game\'s own)</string>
+    <string name="game_res_steps_note">Lower is faster and less sharp. Applies the next time you start the game.</string>
+    <string name="game_quick_menu">My switches</string>
+    <string name="game_quick_menu_next_start">My switches, from the next start</string>
+    <string name="game_quick_menu_saved">%1$s (saved)</string>
+    <string name="game_console_mode_note_live">Handheld and Docked switch the running game now. Auto applies from the next start: Handheld on the phone, Docked on an external screen.</string>
+    <string name="game_pack_download">Download this game\'s support</string>
+    <string name="game_gpu_warm_up">Keep the GPU clock up</string>
+    <string name="game_gpu_warm_up_on">Steadier frame rate in some games, slower in others. Uses more battery</string>
 </resources>

@@ -15,9 +15,10 @@ The app reads your game in one of three ways.
 
 - Turn on **All files access** with the **Allow** button on Home, or in Android's settings. Settings > **Readiness check** shows whether it is on. A dump folder read where it is needs it, because the game opens thousands of files by path.
 - A `.nup` in a place that only streams files (a cloud folder) cannot be used where it is; the app offers **Copy into the app**.
-- **Export pack...** and **Import pack...** still need All files access.
+- **Export game setup...** and **Import game setup...** still need All files access.
 - **A game file that is gone** (deleted, moved, renamed): the card says **Game file gone** with **Pick it again**. Picking the same game keeps its pack, settings and saves; another game is refused.
-- **Remove from list** on a copied game asks **Remove only** or **Delete the copy** (cannot be undone). Your original dump, the pack and your saves stay either way.
+- **Remove from Home** on a copied game asks **Remove only** or **Delete the copy** (cannot be undone). Your original dump, the pack and your saves stay either way.
+- **Remove and delete** (the game's **Files and setup** tab) also deletes what the app made for the game: its setup, shaders and logs. Your game files and saves stay.
 
 ## Where saves are
 
@@ -25,7 +26,7 @@ By default, a game's save is in `Android/data/<app>/files/saves/<title ID>` (and
 
 You can set a shared **Saves folder** for all games in **Settings** > **Folders** > **Saves folder** (for example, on external storage for external sync or backup tools). When set, games without a per-game save folder keep their saves in `<Saves folder>/<title ID>`. When switching, you can copy existing saves without overwriting files already there. Picking a save folder for one game in the game's **...** button > **Folders** still overrides the shared folder. Backups go to `save-backups/<title ID>/` next to the game folder, for example `Switch2/save-backups/040074A01BF12000/`; the app never deletes that folder.
 
-**Stop the game first** (in-game panel > **Stop the game**): the app refuses to back up, restore or import while it runs.
+**Stop the game first** (in-game panel > **Stop game**): the app refuses to back up, restore or import while it runs.
 
 ## Back up, restore, import
 

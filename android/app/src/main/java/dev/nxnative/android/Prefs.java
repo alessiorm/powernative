@@ -3,6 +3,8 @@ package dev.nxnative.android;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.io.File;
+
 /** The launcher's own settings (the on-screen controls keep theirs in TouchControls): the overlay over the game, frame generation. */
 final class Prefs {
     private Prefs() {}
@@ -44,7 +46,7 @@ final class Prefs {
     static boolean overlay(Context c, String titleId) { return titleId == null ? overlay(c) : of(c).getBoolean(gameKey("overlay", titleId), overlay(c)); }
     static void overlay(Context c, String titleId, boolean on) { if (titleId == null) overlay(c, on); else of(c).edit().putBoolean(gameKey("overlay", titleId), on).commit(); }
     /** The overlay's item keys (Overlay.ITEMS, in its order): the game's own values are kept per key */
-    static final String[] OVERLAY_KEYS = {"fps", "throttle", "gpu", "cpu", "battery", "tag", "memory"};
+    static final String[] OVERLAY_KEYS = {"fps", "throttle", "gpu", "cpu", "battery", "tag", "memory", "simple"};
     /** Whether the game has its own overlay settings (the switch or any item) */
     static boolean ownOverlay(Context c, String titleId) {
         SharedPreferences p = of(c);
@@ -71,8 +73,14 @@ final class Prefs {
     static boolean startupLog(Context c) { return of(c).getBoolean("startup_log", false); }
     static void startupLog(Context c, boolean on) { of(c).edit().putBoolean("startup_log", on).commit(); }
 
-    /** Home's tile order (GameOrder: game ids, one per line): a recency list (played or added last first) the player may change with Move; empty: the order the games were added in */
+    /** Home's tile order (GameOrder: game ids, one per line): a recency list (played or added last first); empty: the order the games were added in */
     static java.util.List<String> gameOrder(Context c) { return GameOrder.decode(of(c).getString("game_order", "")); }
+    /** How Home orders its games: played or added last first, by name, or the player's own order (Move), which has a list of its own so that playing a game never changes it */
+    static final int SORT_RECENT = 0, SORT_NAME = 1, SORT_OWN = 2;
+    static int homeSort(Context c) { return Math.max(SORT_RECENT, Math.min(SORT_OWN, of(c).getInt("home_sort", SORT_RECENT))); }
+    static void homeSort(Context c, int how) { of(c).edit().putInt("home_sort", how).commit(); }
+    static java.util.List<String> gameOrderOwn(Context c) { return GameOrder.decode(of(c).getString("game_order_own", "")); }
+    static void gameOrderOwn(Context c, java.util.List<String> ids) { of(c).edit().putString("game_order_own", GameOrder.encode(ids)).commit(); }
     static void gameOrder(Context c, java.util.List<String> ids) { of(c).edit().putString("game_order", GameOrder.encode(ids)).commit(); }
     /** The names the player gave games (GameNames: one line per game); empty: none */
     static String gameNames(Context c) { return of(c).getString("game_names", ""); }
@@ -134,6 +142,11 @@ final class Prefs {
         int i = java.util.Arrays.asList(WINDOWS).indexOf(v);
         return i < 0 ? v : (shortName ? WINDOW_SHORT : WINDOW_NAMES)[i];
     }
+    /** A game's Game resolution choices: its own when its profile names them by the 3D scene (Profile.sceneWindows) or has res_choice rows (Profile.windowChoices), else WINDOWS */
+    static String[] windows(String titleId) { Profile p = Profile.of(titleId); if (p == null) return WINDOWS; String[] s = p.sceneWindows(); return s != null ? s : p.windowChoices(WINDOWS); }
+    /** A stored or default choice as the game's list holds it (Profile.sceneChoice, Profile.windowChoice), for the dialogs' checked row */
+    static String windowValue(String titleId, String v) { Profile p = Profile.of(titleId); return p == null ? v : p.sceneWindows() != null ? p.sceneChoice(v) : p.windowChoice(v); }
+    static boolean manualWindow(Context c) { return of(c).contains("window"); }
     static String window(Context c) { return of(c).getString("window", WINDOW_DEFAULT); }
     static void window(Context c, String v) { of(c).edit().putString("window", v).commit(); }
 
@@ -176,9 +189,9 @@ final class Prefs {
     static void pinThreadsDefault(Context c, boolean on) { of(c).edit().putBoolean("pin_threads", on).commit(); }
     static boolean pinThreads(Context c, String titleId) { return of(c).getBoolean(gameKey("pin_threads", titleId), pinThreads(c)); }
     static void pinThreads(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("pin_threads", titleId), on).commit(); }
-    /** Xbox button label swap: 0 off; 1 labels (the prompts' A/B and X/Y drawn the Xbox way: DM_XBOX_LABELS, hle_fs.c); 2 labels + confirm with A (A and B by label,
+    /** Button layout: 0 Switch; 1 labels (the prompts' A/B and X/Y drawn the Xbox way: DM_XBOX_LABELS, hle_fs.c); 2 labels + confirm with A (A and B by label,
      *  DM_PAD_LABELLED=2, so only X/Y are redrawn). The main screen's default (off), then each game's own */
-    static final String[] XBOX_NAMES = {"Off", "Swap labels for X/Y and A/B", "Swap labels for X/Y, swap buttons A/B"};
+    static final String[] XBOX_NAMES = {"Switch", "Xbox labels", "Xbox labels, A confirms"};
     static int xboxButtons(Context c) { int v = of(c).getInt("xbox_buttons", 0); return v >= 0 && v < XBOX_NAMES.length ? v : 0; }
     static void xboxButtonsDefault(Context c, int v) { of(c).edit().putInt("xbox_buttons", v).commit(); }
     static int xboxButtons(Context c, String titleId) { int v = of(c).getInt(gameKey("xbox_buttons", titleId), xboxButtons(c)); return v >= 0 && v < XBOX_NAMES.length ? v : 0; }
@@ -199,13 +212,26 @@ final class Prefs {
     static boolean ownPadMap(Context c, String titleId) { return of(c).contains(gameKey("pad_map", titleId)); }
     /** null: back to Default (follows Settings) */
     static void padMap(Context c, String titleId, String spec) { put(c, gameKey("pad_map", titleId), spec); }
+    /** Per-controller button map (PadMap.deviceKey): empty/unset falls back to game/global Button mapping */
+    static String padMapForDevice(Context c, String devKey) {
+        return devKey == null || devKey.isEmpty() ? "" : of(c).getString("pad_map_dev_" + devKey, "");
+    }
+    static boolean hasPadMapForDevice(Context c, String devKey) {
+        return devKey != null && !devKey.isEmpty() && of(c).contains("pad_map_dev_" + devKey);
+    }
+    static void padMapForDevice(Context c, String devKey, String spec) {
+        if (devKey == null || devKey.isEmpty()) return;
+        if (spec == null || spec.isEmpty()) of(c).edit().remove("pad_map_dev_" + devKey).commit();
+        else of(c).edit().putString("pad_map_dev_" + devKey, spec).commit();
+    }
 
     /** Game settings › Display (per game): false = Fit (keep aspect, letterboxed; the default), true = Stretch to screen (DM_VK_STRETCH=1: the picture fills the display) */
     /** Settings › Screen rotation: false = Landscape (the default: the game window is locked to landscape on a phone), true = Automatic (no orientation request, the window follows the display, portrait too) */
     static final String[] ROTATION_NAMES = {"Landscape", "Automatic"};
     static boolean rotationAuto(Context c) { return of(c).getBoolean("rotation_auto", false); }
     static void rotationAuto(Context c, boolean on) { of(c).edit().putBoolean("rotation_auto", on).commit(); }
-    static boolean switch2Ui(Context c) { return of(c).getBoolean("switch2_ui", true); }
+    /** Ours, Settings › App: the Switch 2 style Home (Switch2Home) instead of the banana one. Off by default since the launcher redesign: the new Home, second-screen and pad features are only there */
+    static boolean switch2Ui(Context c) { return of(c).getBoolean("switch2_ui", false); }
     static void switch2Ui(Context c, boolean on) { of(c).edit().putBoolean("switch2_ui", on).commit(); }
     /** A game's own value if it has one, else the main screen's */
     static boolean rotationAuto(Context c, String titleId) { return of(c).getBoolean(gameKey("rotation_auto", titleId), rotationAuto(c)); }
@@ -269,8 +295,11 @@ final class Prefs {
     static void decouple(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("decouple", titleId), on).commit(); }
     /** Games whose framework runs whole fixed steps a frame that the host holds (game.tsv fps_steps: hle_fpslock.c steps_tick), as Mario Kart World's */
     static boolean steps(String titleId) { Profile p = Profile.of(titleId); return p != null && p.steps; }
-    /** Hold 60 fps (per game, default off), for steps games at the cap of 60: one step a frame always, where the game's own mode runs two (30 fps) after a frame its work
-     *  overran. A frame that runs long then plays a little slower instead of dropping to 30 (DM_FPS_HOLD60=1 at start, Native.hold60Set while it runs) */
+    /** Whether this pack's main has sead's frame-rate controller with the host's gate on it (main.fixups.tsv SEAD_CTL, nso_code.py sead_observe): the frame rate cap and Hold 60 fps
+     *  then work, in any game that has it. A pack made before the gate has no such line: Prepare again adds it */
+    static boolean seadCtl(File packDir) { return Profile.fixupHeader(packDir, "SEAD_CTL"); }
+    /** Whether Hold 60 fps does something: a framework of whole steps (steps), or that controller */
+    static boolean canHold60(String titleId, File packDir) { return steps(titleId) || !paced(titleId) && seadCtl(packDir); }
     static boolean fullVegetation(Context c, String titleId) { return of(c).getBoolean(gameKey("full_vegetation", titleId), Recommend.bool(rec(c, titleId, Recommend.VEGETATION), true)); }
     static void fullVegetation(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("full_vegetation", titleId), on).commit(); }
     /** Advanced › 3D scene (Game settings, a game with scene_scale rows: SceneRes; before the Resolution presets, Scene resolution): the row's name, "" for Game default (the game's own palette).
@@ -281,6 +310,7 @@ final class Prefs {
     }
     static boolean gameOption(Context c, String titleId, String env) { return of(c).getBoolean(gameKey("opt_" + env, titleId), Recommend.bool(rec(c, titleId, Recommend.OPTION + env), false)); }
     static void gameOption(Context c, String titleId, String env, boolean on) { of(c).edit().putBoolean(gameKey("opt_" + env, titleId), on).commit(); }
+    /** A saved choice wins over the profile recommendation, including an explicit off. */
     static boolean hold60(Context c, String titleId) { return of(c).getBoolean(gameKey("hold60", titleId), Recommend.bool(rec(c, titleId, Recommend.HOLD60), false)); }
     static void hold60(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("hold60", titleId), on).commit(); }
     static String HOLD60_TEXT() { return Tx.s(R.string.game_hold60_text); }
@@ -290,24 +320,51 @@ final class Prefs {
     /** A saved cap as one of PACE_CAPS: the highest at or below it, 20 below that (the main screen's 15 for the other games). Since 20 was added a saved 20 or 15 (only the main
      *  screen's default can be one) is 20 fps here, where it was 30 */
     static int paceOf(int v) { return v <= 0 || v >= 60 ? 0 : v >= 45 ? 45 : v >= 40 ? 40 : v >= 30 ? 30 : 20; }
+    /** A game whose profile has guest_vk high_rate (a Vulkan game whose frame limit may go above 60: vka_guest.c hr_fps) */
+    static boolean highRate(String titleId) { Profile p = Profile.of(titleId); return p != null && p.highRate; }
+    /** paceOf for this game: a high_rate game keeps a saved 120 or 90 (Profile.HIGH_CAPS) */
+    static int paceOf(String titleId, int v) { for (int h : Profile.HIGH_CAPS) if (v == h && highRate(titleId)) return v; return paceOf(v); }
+    /** A limited game's frame limit choices (PACE_CAPS; a high_rate game's also 120 and 90 where this display's fastest mode reaches them: Profile.paceCaps) */
+    static int[] paceCaps(Context c, String titleId) { return Profile.paceCaps(PACE_CAPS, highRate(titleId), highRate(titleId) ? maxHz(c) : 0); }
+    /** The fastest refresh the main display runs a game at (Hz), 0 when it can't be read: its fastest mode held to Android's own peak refresh setting (Lsfg.maxHz,
+     *  PanelRates.maxHz, the rule frame generation's choices use). A display set to 60 Hz in Android's settings keeps its 120 Hz mode in its list, and a window
+     *  that asks for 120 then stays at 60; the current mode is not read, so a display resting at 60 Hz that would switch still offers 120 */
+    static float maxHz(Context c) { return Lsfg.maxHz(c); }
+    /** The frame limit that applies to a limited game now (Profile.effectiveCap): paceCap where this display's list offers it, else 0 (60). Launch, Game settings and the
+     *  in-game panel all use it; the saved value (paceCap) is not changed */
+    static int effectivePaceCap(Context c, String titleId) { return Profile.effectiveCap(paceCap(c, titleId), paceCaps(c, titleId)); }
     static String paceLabel(int v) { return Tx.s(R.string.game_n_fps, v <= 0 ? 60 : v); }   // 0 is 60: the game's own fastest rate, where the decoupling's rate is clamped
     /** A limited game's cap as saved, without capOf (which turns 45 and 40 into 30 for the other games): its own, else its profile's fps_limit, else the main screen's default, as one of PACE_CAPS */
     static int paceCap(Context c, String titleId) {
         int pl = profileLimit(titleId);
         Integer r = recCap(c, titleId);   // the recommended limit comes before the profile's and the main screen's (Recommend.effective)
-        return paceOf(of(c).getInt(gameKey("fps_cap", titleId), r != null ? r : pl > 0 ? pl : of(c).getInt("fps_cap", -1)));
+        return paceOf(titleId, of(c).getInt(gameKey("fps_cap", titleId), r != null ? r : pl > 0 ? pl : of(c).getInt("fps_cap", -1)));
     }
     /** The recommended frame rate cap as the launcher stores it (Recommend.cap), null for none */
     static Integer recCap(Context c, String titleId) { return Recommend.cap(rec(c, titleId, Recommend.FPS_CAP), limited(titleId)); }
-    /** Game settings › Reset to defaults: every choice of the game's own back to the main screen's default (Extra environment's lines stay) */
-    static final String[] GAME_SETTINGS = {"window", "render_pct", "gfx_quality", "fps_cap", "gpu_driver", "gpu_ts", "pause_return", "ndsr_choice2", "ndsr_sharp", "drs2", "ram_saver", "ram_saver_strong", "decouple", "hold60", "vk_adpf_span_any", "full_vegetation", "gsr2_clarity", "dlss_sharp", "dlss_mode", "scene_res", "res_preset", "aspect", "cheats", "screen_scale",
-            "stretch", "picture_size", "motion_pct", "layer_label", "overlay", "lsfg", "lsfg_mult", "lsfg_target", "lsfg_flow", "lsfg_quality", "lsfg_v4", "custom_card"};
+    /** Game settings › Reset to defaults: every choice of the game's own back to the main screen's default (resetGame; Button mapping, the Advanced switches and Extra
+     *  environment's lines stay). A new row's key belongs here: test_android_settings_slim.py holds this list to the keys the app stores per game */
+    static final String[] GAME_SETTINGS = {"window", "console_mode", "op_mode", "render_pct", "gfx_quality", "fps_cap", "gpu_driver", "gpu_ts", "gpu_report", "pause_return", "ndsr_choice2", "ndsr_sharp", "drs2", "ram_saver", "ram_saver_strong", "decouple", "hold60", "vk_adpf_span_any", "full_vegetation", "gsr2_clarity", "dlss_sharp", "dlss_mode", "scene_res", "res_preset", "aspect", "cheats", "screen_scale",
+            "stretch", "picture_size", "motion_pct", "layer_label", "overlay", "lsfg", "lsfg_mult", "lsfg_target", "lsfg_flow", "lsfg_quality", "lsfg_engine", "custom_card", "lsfg_v4",
+            "app_volume", "lang", "rumble", "xbox_buttons", "panel_pad", "rotation_auto", "pin_threads", "vk_fp16", "vk_classic_rp", "vk_instance", "vk_pso_async", "pso_async", "vk_skip_layers", "vk_gpu_warm", "res_pct"};
+    /** Stored facts and settings Home does not show, beside GAME_SETTINGS: what a run noted, and what is set in Settings for the running game */
+    private static final java.util.Set<String> NOT_ON_HOME = new java.util.HashSet<>(java.util.Arrays.asList(GAME_SETTINGS));
+    static { java.util.Collections.addAll(NOT_ON_HOME, "own_rate", "vk_facts", "bananas_popped"); }
+
+    /** The stored state Home is made from, to tell whether it changed while a page covered it (MainActivity.homeSignature): every setting but those above, and the game list */
+    static String homeState(Context c) {
+        java.util.TreeMap<String, Object> m = new java.util.TreeMap<>(of(c).getAll());
+        m.keySet().removeIf(k -> { int at = k.indexOf('@'); return NOT_ON_HOME.contains(at < 0 ? k : k.substring(0, at)); });
+        return m + "\n" + new java.util.TreeMap<>(open(c, "games").getAll());
+    }
+
     static void resetGame(Context c, String titleId) {
         SharedPreferences.Editor e = of(c).edit();
         for (String k : GAME_SETTINGS) e.remove(gameKey(k, titleId));
         e.remove(gameKey("lp_mode", titleId));   // Turn Link Play off, retaining the saved host and room for next time.
+        e.remove(gameKey("layer_build", titleId));   // not in the list: Play's state on Home follows it
         for (String k : OVERLAY_KEYS) e.remove(gameKey("overlay_" + k, titleId));
-        TouchControls.lookDefault(c, titleId);   // the on-screen controls' look (their own file)
+        TouchControls.gameDefault(c, titleId);   // the on-screen controls (their own file)
         Profile p = Profile.of(titleId);
         if (p != null) {
             for (Profile.Option opt : p.options) e.remove(gameKey("opt_" + opt.env, titleId));
@@ -382,7 +439,7 @@ final class Prefs {
                       dlss ? GameUpscaler.ownDlssMode(c, titleId) : GameUpscaler.ownMode(c, titleId), r));
         if (steps(titleId)) out.add(state(Recommend.HOLD60, Recommend.onOff(hold60(c, titleId)), own(c, "hold60", titleId), r));
         boolean lim = limited(titleId);
-        out.add(state(Recommend.FPS_CAP, Recommend.capName(lim ? paceCap(c, titleId) : fpsCap(c, titleId), lim), ownFpsCap(c, titleId), r));
+        out.add(state(Recommend.FPS_CAP, lim ? Profile.paceName(paceCap(c, titleId), paceCaps(c, titleId)) : Recommend.capName(fpsCap(c, titleId), false), ownFpsCap(c, titleId), r));
         if (drsGame(titleId)) out.add(state(Recommend.DRS, Recommend.DRS_VALUES[drs(c, titleId)], ownDrs(c, titleId), r));
         if (p.vegetationDetail) out.add(state(Recommend.VEGETATION, Recommend.onOff(fullVegetation(c, titleId)), own(c, "full_vegetation", titleId), r));
         if (skipLayersGame(titleId)) out.add(state(Recommend.SKIP_LAYERS, Recommend.onOff(skipLayers(c, titleId)), own(c, "vk_skip_layers", titleId), r));
@@ -456,6 +513,11 @@ final class Prefs {
     static boolean drsGame(String titleId) { Profile p = Profile.of(titleId); return p != null && p.drs; }
     /** A game whose DLSS runs on the host's GSR2 stand-in (game.tsv dlss_standin): its Upscaler row in Game settings and the in-game panel offers the stand-in's modes, with Motion clarity and Temporal sharpness (GameUpscaler, DlssTune) */
     /** Whether this game's frame limit only paces the presents (game.tsv fps_limit_present): the cap screens add PRESENT_ONLY_NOTE() */
+    /** The rate the game's own frame rate runs at in play (game.tsv fps_own), 0 when the profile does not say. Such a game's own rate, Default (a game without fps_target) and that
+     *  rate's cap are one choice, Default, <fps> fps: the cap of 60 gives back the frame rate the game asked for (fps_vmode), so the three run the same */
+    static int fpsOwn(String titleId) { Profile p = Profile.of(titleId); return p != null ? p.fpsOwn : 0; }
+    /** Whether a cap is fps_own's one choice (Default, the game's own or its rate) */
+    static boolean ownRateCap(String titleId, int v) { int o = fpsOwn(titleId); return o > 0 && (v <= 0 || v == o); }
     static boolean presentOnly(String titleId) { Profile p = Profile.of(titleId); return p != null && p.presentOnly; }
     static String PRESENT_ONLY_NOTE() { return Tx.s(R.string.game_present_only_note); }
     static boolean dlssGame(String titleId) { Profile p = Profile.of(titleId); return p != null && p.dlss; }
@@ -475,13 +537,29 @@ final class Prefs {
         if (v == null) of(c).edit().remove(gameKey("drs2", titleId)).commit(); else of(c).edit().putInt(gameKey("drs2", titleId), v).commit();
     }
 
+    static int consoleMode(Context c, String id) {
+        String mode = of(c).getString(gameKey("console_mode", id), of(c).getString(gameKey("op_mode", id), ""));   // op_mode: our key up to 1.0.4.5
+        return "handheld".equals(mode) ? 0 : "docked".equals(mode) ? 1 : -1;
+    }
+    static void consoleMode(Context c, String id, int mode) {
+        put(c, gameKey("console_mode", id), mode == 0 ? "handheld" : mode == 1 ? "docked" : null);
+        put(c, gameKey("op_mode", id), null);
+    }
+
     /** The game's window size: its own choice, else the default (defaultWindow) */
     static String gameWindow(Context c, String titleId) { return of(c).getString(gameKey("window", titleId), defaultWindow(c, titleId)); }
-    /** A game's default window size: the main screen's when the player chose one there, else its profile's android_window (a workaround for one game, game.tsv), else Phone 1080p */
+    /** A manual global size wins, then the profile default, then the active display with 1080p as fallback. */
     static String defaultWindow(Context c, String titleId) {
         if (of(c).contains("window")) return window(c);
         Profile p = Profile.of(titleId);
-        return p != null && java.util.Arrays.asList(WINDOWS).contains(p.window) ? p.window : WINDOW_DEFAULT;
+        if (p == null) return WINDOW_DEFAULT;
+        if (java.util.Arrays.asList(WINDOWS).contains(p.window)) return p.window;
+        android.view.Display display = c instanceof android.app.Activity ? c.getDisplay() : null;
+        if (display != null) {
+            android.view.Display.Mode m = display.getMode();
+            return p.displayWindow(m.getPhysicalWidth(), m.getPhysicalHeight(), WINDOWS, WINDOW_DEFAULT);
+        }
+        return WINDOW_DEFAULT;
     }
     /** null: back to the default */
     static void gameWindow(Context c, String titleId, String v) { put(c, gameKey("window", titleId), v); }
@@ -531,7 +609,15 @@ final class Prefs {
      * Profile.renderSetting (the lazy migration of an older Game resolution value); a pick writes all three
      */
     static Profile.Render render(Context c, Profile p, String titleId) {
-        return p.renderSetting(gameWindow(c, titleId), of(c).getInt(gameKey("render_pct", titleId), -1), of(c).getInt(gameKey("gfx_quality", titleId), -1));
+        if (p.wtQuality()) p.wtDevice(!p.dlss || GameUpscaler.dlssMode(c, titleId) == DlssTune.MODE_FSR3);   // Native and Quality: FSR 3.1 only (every device)
+        if (p.wtQuality() && !of(c).getBoolean(gameKey("render_wt", titleId), false)) {   // once: an older Game resolution value is not carried over (Profile.wtReset)
+            boolean unset = !ownWindow(c, titleId) && !of(c).contains(gameKey("render_pct", titleId));   // nothing of the game's own (a fresh install): the default, 1080p Performance
+            render(c, titleId, unset ? p.wtDefault() : p.wtReset());
+            of(c).edit().putBoolean(gameKey("render_wt", titleId), true).commit();
+        }
+        // quality rows: a Resolution not stored for the game is unset (Profile.wtDefault), not the main screen's window or the profile's android_window
+        String w = p.wtQuality() && !ownWindow(c, titleId) ? null : gameWindow(c, titleId);
+        return p.renderSetting(w, of(c).getInt(gameKey("render_pct", titleId), -1), of(c).getInt(gameKey("gfx_quality", titleId), -1));
     }
     static void render(Context c, String titleId, Profile.Render r) {
         of(c).edit().putString(gameKey("window", titleId), r.out).putInt(gameKey("render_pct", titleId), r.pct).putInt(gameKey("gfx_quality", titleId), r.quality ? 1 : 0).commit();
@@ -623,7 +709,8 @@ final class Prefs {
         if (off) s.add(name); else s.remove(name);
         of(c).edit().putString(gameKey("mods_off", titleId), Mods.encodeOff(s)).commit();
     }
-    static boolean cheatsGame(String titleId) { Profile p = Profile.of(titleId); return p != null && p.cheats; }
+    /** Cheats are the host's own (hle_cheats.c), for any game: the player imports files for the game's build. Some profiles bring a file too (Profile.cheats) */
+    static boolean cheatsGame(String titleId) { return Profile.of(titleId) != null; }
     static boolean cheats(Context c, String titleId) { return cheatsGame(titleId) && of(c).getBoolean(gameKey("cheats", titleId), false); }
     static void cheats(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("cheats", titleId), on).commit(); }
     /** The cheats turned on in the in-game panel, by key (Cheats.Entry.key), kept per game and written into &lt;build&gt;.enabled before each start (Cheats.install) */
@@ -648,7 +735,10 @@ final class Prefs {
     static boolean ramSaverStrong(Context c, String titleId) { return of(c).getBoolean(gameKey("ram_saver_strong", titleId), false); }
     static void ramSaverStrong(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("ram_saver_strong", titleId), on).commit(); }
     static int ramSaverLevel(Context c, String titleId) { return ramSaverStrong(c, titleId) ? 2 : ramSaver(c, titleId) ? 1 : 0; }
+    static void ramSaverLevel(Context c, String titleId, int level) { ramSaver(c, titleId, level > 0); ramSaverStrong(c, titleId, level == 2); }
     /** Game settings › Classic render passes (DM_VK_CLASSIC_RP): VkRenderPasses with imageless framebuffers instead of dynamic rendering. Off by default (a GPU loss on Adreno 830 with Turnip, open) */
+    static boolean gpuReport(Context c, String id) { return of(c).getBoolean(gameKey("gpu_report", id), false); }
+    static void gpuReport(Context c, String id, boolean on) { of(c).edit().putBoolean(gameKey("gpu_report", id), on).commit(); }
     static boolean classicPasses(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_classic_rp", titleId), false); }
     static void classicPasses(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("vk_classic_rp", titleId), on).commit(); }
     /**
@@ -678,10 +768,6 @@ final class Prefs {
     /** GPU clock warm-up (Game settings, default off): DM_VK_GPU_WARM=auto keeps PowerVR's governor clocked up in idle gaps and pauses when GPU-bound */
     static boolean gpuWarm(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_gpu_warm", titleId), false); }
     static void gpuWarm(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("vk_gpu_warm", titleId), on).commit(); }
-    /** Console mode (Game settings): "handheld" or "docked", passed to the host as DM_OPMODE 0 / 1; null for the game's profile (op_mode) */
-    static String opMode(Context c, String titleId) { return of(c).getString(gameKey("op_mode", titleId), null); }
-    static void opMode(Context c, String titleId, String mode) { put(c, gameKey("op_mode", titleId), mode); }
-
     /** Whether the launcher takes the adb control commands of the intents that start it (AdbControl: add a game, start Prepare, install or pick a GPU driver, export or
      *  import a pack; android/TESTING.md): a test build always; a play or release build only while Settings › Help › ADB control (debug) is on, off by default */
     // PowerVR line: our test app (dev.nxnative.android, NX_PLAY false) is driven by adb am-start/broadcasts, so it stays on there via allowed(); the stored default stays off for play/release
@@ -694,7 +780,7 @@ final class Prefs {
 
     /**
      * Update a game's shaders by themselves (Settings › System, on by default): when a game's library is not this app version's and the dump can make it, Home's check
-     * and Play start the update in the background (Ondevice.autoUpdate, with its quick check first). Off: nothing starts by itself; the card says "Ready · update"
+     * and Play start the update in the background (Ondevice.autoUpdate, with its quick check first). Off: nothing starts by itself; the card says "Update available"
      * and the game's page offers Update shaders
      */
     static boolean autoShaderUpdate(Context c) { return of(c).getBoolean("auto_shader_update", true); }
@@ -725,9 +811,9 @@ final class Prefs {
         return layerBuild(c, titleId) ? e : (e.isEmpty() ? "" : e + "\n") + "DM_VK_LAYER=0";
     }
 
-    /** The one-time explanation at the first start of a game that builds its shaders as it plays (MainActivity.launch) was shown */
-    static boolean layerExplained(Context c, String titleId) { return of(c).getBoolean(gameKey("layer_explained", titleId), false); }
-    static void markLayerExplained(Context c, String titleId) { of(c).edit().putBoolean(gameKey("layer_explained", titleId), true).commit(); }
+    /** Only Play accepts on-demand shaders for this pack revision. Cancel or an interrupted build leaves the choice open. */
+    static boolean layerExplained(Context c, String titleId, String revision) { return revision.equals(of(c).getString(gameKey("layer_pack", titleId), null)); }
+    static void markLayerExplained(Context c, String titleId, String revision) { put(c, gameKey("layer_pack", titleId), revision); }
     static void gameEnv(Context c, String titleId, String text) { put(c, gameKey("env", titleId), text == null || text.trim().isEmpty() ? null : text.trim()); }
 
     private static void put(Context c, String key, String v) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The README's contributor list: everyone with a merged pull request on Forgejo (moceure/BananaNative), plus the
+"""The README's contributor list: everyone with a merged pull request on Forgejo (Wick3dPhant0m/BananaNative), plus the
 GitHub-era and collaborator rows of contributors_extra.tsv. Rewrites the block between the contributors markers in
 README.md; run it before a release snapshot (it reads Forgejo's public API, no token).
 
@@ -10,7 +10,7 @@ import json, sys, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-API = "https://git.eden-emu.dev/api/v1/repos/moceure/BananaNative/pulls?state=closed&limit=50&page={}"
+API = "https://git.eden-emu.dev/api/v1/repos/Wick3dPhant0m/BananaNative/pulls?state=closed&limit=50&page={}"
 SKIP = {"moceure", "seedds"}
 START, END = "<!-- contributors:start -->", "<!-- contributors:end -->"
 

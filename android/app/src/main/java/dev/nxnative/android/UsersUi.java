@@ -195,6 +195,10 @@ final class UsersUi {
             pen.setFocusable(true);
             pen.setClickable(true);
             pen.setOnClickListener(v -> a.usersEdit(u.uid));
+            f.setId(View.generateViewId());   // a controller: Down from the face to its pencil, Up back (it lies within the face, where the nearest-view search never goes)
+            pen.setId(View.generateViewId());
+            f.setNextFocusDownId(pen.getId());
+            pen.setNextFocusUpId(f.getId());
             holder.addView(pen, new FrameLayout.LayoutParams(Ui.dp(a, 34), Ui.dp(a, 34), Gravity.BOTTOM | Gravity.END));
             cell.addView(holder, new LinearLayout.LayoutParams(Ui.dp(a, 96), Ui.dp(a, 96)));
             TextView n = Ui.text(a, u.name, 14, on ? R.color.bn_accent : R.color.bn_text, on ? 700 : 600);

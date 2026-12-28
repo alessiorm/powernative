@@ -75,3 +75,7 @@ No code of the game is cut, and no run-time key is set. The game asks for presen
 - [H.264 packets are Annex B, not NAL lengths](../../../docs/reference/movies.md#h264-packets-are-annex-b-not-nal-lengths): its `ImageMovie.mp4` has 167 samples whose first NAL length begins `00 00 01`, and plays in full, so its packets come as Annex B.
 - [Integer outputs told by the pipeline's targets](https://github.com/seedds/nxnative/blob/c398ff35b6f492c153c25a8e350d738391d53e2f/docs/reference/shaders.md#integer-outputs-told-by-the-pipelines-targets).
 - [A pipeline archive on an external drive is read into memory](https://github.com/seedds/nxnative/blob/c398ff35b6f492c153c25a8e350d738391d53e2f/docs/reference/memory.md#a-pipeline-archive-on-an-external-drive-is-read-into-memory).
+
+## Fast Prepare
+
+The [upstream scan](https://github.com/igawa6/peanuts-native/commit/e1f5966d8f1e14b93b87e093952d48947e92fb98) lists [all 1,647 shader sources](shader_files.tsv). This adds 520 files beyond the first occurrences recorded in the shader map. These files can contribute pairs of previously seen keys. Local Android timings remain unverified.

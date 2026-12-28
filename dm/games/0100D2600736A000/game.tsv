@@ -1,0 +1,21 @@
+# Fe (Switch 1). Provisional Android profile.
+title_id	0100D2600736A000
+program_id	0100D2600736A000
+name	Fe
+ipa	Fe.ipa
+app_category	public.app-category.games
+build	v0	1.0.0	main=4ff8f56b697a094988c391d1c4fe50f0	subsdk0=6f819dc7432d467a7c90632def177932	sdk=8ceabb1750539c3874cc9fab45cab335
+package	v0
+shader_versions	v0
+modules	main subsdk0 sdk
+romfs_marker	Data/sharedassets3.assets.resS
+zip_store	.assets:.dat:.resource:.ress:.metallib
+mem_reserve	0x100000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x0
+present_interval	display
+shader_groups	/Data/=data
+shader_note	Fe shaders
+depth_mode	zero

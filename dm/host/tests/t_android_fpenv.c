@@ -2,6 +2,7 @@
 // the host's (0) after vka_fp_enter, and the diagnostic (DM_VK_GUEST_FPCR=1) leaves it; vka_fp_leave puts the caller's back; flush-to-zero really changes a result
 // (a denormal product), so the test reads the effect and not only the register; the pipeline cache's file names carry the generation
 #include <pthread.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <string.h>
 #include "../../gfx/vk_android/vka_fpenv.h"
@@ -76,6 +77,24 @@ int main(void) {
     vka_pwlist_name(b, sizeof b, "/t", NULL); CHECK(!strcmp(b, "/t/vk_pipelines-system.keys"), "prewarm list, system driver: %s", b);
     CHECK(strcmp(b + 3, VKA_PWLIST_SHARED) != 0, "the system driver's list is not the shared one");
     vka_pwlist_name(b, sizeof b, "/t", "Turnip_v32"); CHECK(!strcmp(b, "/t/vk_pipelines-Turnip_v32.keys"), "prewarm list, custom driver: %s", b);
+
+    char dir[] = "/tmp/pwlist.XXXXXX";
+    if (!mkdtemp(dir)) return 1;
+    char own[256], other[256], binary[256];
+    vka_pwlist_name(own, sizeof own, dir, NULL);
+    vka_pwlist_name(other, sizeof other, dir, "Turnip");
+    vka_pcache_name(binary, sizeof binary, dir, "Turnip", VKA_PCACHE_GEN);
+    const char *files[] = {own, binary, other};
+    for (int i = 0; i < 3; i++) {
+        FILE *f = fopen(files[i], "wb");
+        if (!f) return 1;
+        fputs("data", f);
+        fclose(f);
+        CHECK(vka_pwlist_recent(b, sizeof b, dir, own) == (i == 2), "only another driver's list can seed a cold start (%d)", i);
+    }
+    CHECK(!strcmp(b, other), "seed from Turnip: %s", b);
+    for (int i = 0; i < 3; i++) unlink(files[i]);
+    rmdir(dir);
 
     printf("t_android_fpenv: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;

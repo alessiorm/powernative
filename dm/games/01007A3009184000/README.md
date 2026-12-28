@@ -40,7 +40,15 @@ In the play: `B` spins the ribbon, stick + `B` throws it, `A` jumps. The forest'
 
 With a save past the first play, the lobby is taken over and the ninja door, the next one right of the sword door, opens with `A` on its carpet.
 
+## Fast Prepare
+
+The base NX full scan matched the profile with 56,594 shaders. The Unreal archive reader handles all shader sources before the loose file scan, so no additional file list is needed.
+
 ## Found on this game
+
+- **Current, reported upstream.** [Single invocation buffer writes during pipeline compilation](../../../docs/reference/rendering.md#single-invocation-buffer-writes-during-pipeline-compilation). Android reproduction is pending.
+
+- [Prepare fails on a virtual NX archive entry](../../../docs/reference/packing.md#prepare-fails-on-a-virtual-nx-archive-entry) (resolved).
 
 - [Shader extraction retained whole source files in memory](../../../docs/reference/memory.md#shader-extraction-retained-whole-source-files-in-memory).
 - [Wwise loses the span header in a virtual block from Unreal's heap](../../../docs/reference/memory.md#wwise-loses-the-span-header-in-a-virtual-block-from-unreals-heap): 10 of 16 boots crashed in `AK::MemoryMgr::Init` before the fix upstream, on the Mac ([nxnative #996](https://github.com/seedds/nxnative/issues/996)). Ported with the profile; Android's heap (Scudo) gives no 64 KiB boundary either, which `t_ue_heap_span` checks on the phone; the game has not been run on Android.

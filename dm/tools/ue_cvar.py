@@ -15,7 +15,7 @@ import re, struct, sys, os
 # (hle_uecvar.c, DM_UE_DYNRES_MIN), and the static meshes' LOD distance scale (hle_uecvar.c, ue_lod_scale), and the tonemapper's sharpening and the upscale filter that
 # brings a dynamic resolution under 100 % back to the output, and the anti-aliasing method (2: temporal, with its upsampling) (a profile's ue_set rows: Orbitals). A name a
 # profile names must be listed here
-NAMES = ('t.MaxFPS', 'rhi.SyncInterval', 'nvn.SyncInterval', 'r.Streaming.PoolSize', 'Project.FrameRateLimit', 'r.DynamicRes.MinScreenPercentage',
+NAMES = ('t.MaxFPS', 'rhi.SyncInterval', 'nvn.SyncInterval', 'r.Streaming.PoolSize', 'Project.FrameRateLimit', 'r.DynamicRes.MinScreenPercentage', 'r.DynamicRes.MaxScreenPercentage', 'r.ScreenPercentage',
          'r.StaticMeshLODDistanceScale', 'r.Tonemapper.Sharpen', 'r.Upscale.Quality', 'r.AntiAliasingMethod')
 # Variables registered by reference (FAutoConsoleVariableRef): the engine reads a global of its own, which the static constructor passes to IConsoleManager's register call
 # (x2, an address made by adrp + add) with the name (x1). Their fixup (UE_CVAR:<name>) gives that global's offset, not an object's (game.py marks a profile's ue_set rows of

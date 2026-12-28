@@ -1,0 +1,34 @@
+# Provisional game profile of PICROSS S (Switch, update 1.6.2, v589824), Unity 2019.4.35f1, SDK 13.3.2, NVN.
+
+# ---- Identity ----
+title_id	0100BA0003EEA000
+program_id	0100BA0003EEA000
+
+# ---- App ----
+name	Picross S
+ipa	PicrossS.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+build	v589824	1.6.2	main=3b86ba97f214ea43929e3a4a0947bf1b	subsdk0=a8cb97803f7f442a3b6cce1c7cd4ee4a	sdk=357efc198e728cb5d55265aff304f03c
+package	v589824
+shader_versions	v589824
+
+# ---- Files ----
+# every module main imports from
+modules	main subsdk0 sdk
+romfs_marker	Data/sharedassets0.assets
+zip_store	.assets:.dat
+
+# ---- Memory ----
+# the NPDM declares 16 MB of system resource (virtual address memory) and main sets a heap: a 5 GB block with a large alias region; the heap check sizes the heap region from the heap the game asks for
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+# the NPDM declares 16 MB of system resource
+sys_resource	0x1000000
+
+# ---- Shader split ----
+shader_groups	/Data/=data
+shader_note	Picross S shaders (provisional profile)

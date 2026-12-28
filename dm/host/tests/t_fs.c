@@ -363,6 +363,24 @@ static void nx_s2e_tests(const char *root) {
     const nxw_snap S[] = {{app, 0, 0, 0, 0, b0, 1}, {app, 0, 1, 327680, 0, u0, 1}, {app, 1, 1, 327680, 0, u1, 2}, {app, -1, 2, 0, 0x010015100B515001ull, dl, 1}};
     uint8_t *b = NULL; size_t n = nx_fixture_write(S, 4, P, 2, 0, &b); char np[1100], spec[1200], got[64];
     snprintf(np, sizeof np, "%s/s2e.nx", root); nup_write(np, b, n); free(b);
+    {   // Repeated snapshot, except for one program-specific file.
+        const nxw_file f0[] = {{"romfs/table/x", (const uint8_t *)"data", 4, 16, 0}, {"romfs/sys/id", (const uint8_t *)"zero", 4, 16, 0}};
+        const nxw_file f1[] = {f0[0], {"romfs/sys/id", (const uint8_t *)"one", 3, 16, 0}};
+        const nxw_snap pair[] = {{app, 0, 0, 0, 0, f0, 2}, {app, 1, 0, 0, 0, f1, 2}};
+        char path[1100];
+        snprintf(path, sizeof path, "%s/dup.nx", root);
+        n = nx_fixture_write(pair, 2, P, 2, 0, &b); nup_write(path, b, n); free(b);
+        snprintf(spec, sizeof spec, "%s:base", path); romfs_img *base = img_open(spec);
+        snprintf(spec, sizeof spec, "%s:program1/base", path); romfs_img *ed = img_open(spec);
+        CHECK(base && ed, "two program snapshots");
+        if (base && ed) {
+            CHECK(!nx_program_tree(ed, ed, "sys/id") && !nx_program_tree(ed, base, "table/x"), "identical or unexpected file difference left alone");
+            CHECK(img_find(ed, "table/x") > 0 && nx_program_tree(ed, base, "sys/id"), "only the declared file differs");
+            CHECK(ed->e[0].b == 1 && img_find(ed, "sys/id") > 0 && img_find(ed, "table") < 0 && img_find(base, "table/x") > 0, "only the original lists the shared tree");
+        }
+        if (base) romfs_image_close(base);
+        if (ed) romfs_image_close(ed);
+    }
     struct { const char *sel, *want; } ok[] = {{"", "p0-update"}, {":base", "p0-base"}, {":update/327680/romfs", "p0-update"}, {":program0/update/327680/romfs", "p0-update"},
         {":program0/base", "p0-base"}, {":program1/update/327680/romfs", "p1-update"}, {":program1/update/327680", "p1-update"}};
     for (size_t i = 0; i < sizeof ok / sizeof *ok; i++) {
@@ -551,6 +569,60 @@ static void *sdk_sym(const char *name) {
     if (!strcmp(name, "_ZN2nn2fs7UnmountEPKc")) return (void *)sdk_unmount;
     return NULL;
 }
+// A stand-in for an SDK-owned RAM disk with files, as Nintendo Switch Sports Resort's "vtapi": VoiceText/ holds vt/, and vt/vtpath.ini holds "ini". Each SDK file call is counted
+#define VT_FILE ((uint64_t)0x7bbd001230)   // the SDK's handles: FileAccessor / DirectoryAccessor pointers
+#define VT_DIR ((uint64_t)0x7bbd004560)
+#define VT_INI "vtapi:/VoiceText/vt/vtpath.ini"
+static int g_vt_calls, g_vt_closed, g_vt_dirs_closed, g_vt_mount_asks;
+static int vt_is_mounted(const char *n) { g_vt_mount_asks++; return !strcmp(n, "vtapi"); }
+static int vt_on(const char *p) { return !strncmp(p, "vtapi:", 6); }
+static Result vt_entry_type(int32_t *out, const char *p) { g_vt_calls++; if (!strcmp(p, VT_INI)) { *out = ENT_FILE; return RES_OK; } if (!strcmp(p, "vtapi:/VoiceText")) { *out = ENT_DIR; return RES_OK; } return RES_PATH_NOT_FOUND; }
+static Result vt_path(const char *p) { g_vt_calls++; return vt_on(p) ? RES_OK : RES_FAIL; }
+static Result vt_create_file(const char *p, int64_t sz) { (void)sz; return vt_path(p); }
+static Result vt_rename(const char *a, const char *b) { g_vt_calls++; return vt_on(a) && vt_on(b) ? RES_OK : RES_FAIL; }
+static Result vt_open(uint64_t *out, const char *p, int mode) { (void)mode; g_vt_calls++; if (strcmp(p, VT_INI)) return RES_PATH_NOT_FOUND; *out = VT_FILE; return RES_OK; }
+static Result vt_read(size_t *out, uint64_t h, int64_t off, void *buf, size_t sz) {
+    g_vt_calls++; if (h != VT_FILE) abort();   // the SDK's ReadFile takes its handle as a FileAccessor*: anything else would crash on hardware
+    size_t k = off >= 3 ? 0 : (size_t)(3 - off) < sz ? (size_t)(3 - off) : sz; memcpy(buf, &"ini"[off], k); *out = k; return RES_OK;
+}
+static Result vt_write(uint64_t h, int64_t off, const void *buf, size_t sz, const void *opt) { (void)off; (void)buf; (void)sz; (void)opt; g_vt_calls++; return h == VT_FILE ? RES_OK : RES_FAIL; }
+static Result vt_size(int64_t *out, uint64_t h) { g_vt_calls++; *out = 3; return h == VT_FILE ? RES_OK : RES_FAIL; }
+static Result vt_set_size(uint64_t h, int64_t sz) { (void)sz; g_vt_calls++; return h == VT_FILE ? RES_OK : RES_FAIL; }
+static Result vt_flush(uint64_t h) { g_vt_calls++; return h == VT_FILE ? RES_OK : RES_FAIL; }
+static void vt_close(uint64_t h) { g_vt_calls++; if (h == VT_FILE) g_vt_closed++; }
+static int vt_open_mode(uint64_t h) { g_vt_calls++; return h == VT_FILE ? (MODE_READ | MODE_WRITE) : 0; }
+static Result vt_open_dir(uint64_t *out, const char *p, int mode) { (void)mode; g_vt_calls++; if (strcmp(p, "vtapi:/VoiceText")) return RES_PATH_NOT_FOUND; *out = VT_DIR; return RES_OK; }
+static Result vt_read_dir(int64_t *n, DirectoryEntry *e, uint64_t h, int64_t max) { g_vt_calls++; if (h != VT_DIR || max < 1) abort(); memset(e, 0, sizeof *e); strcpy(e->name, "vt"); e->type = ENT_DIR; *n = 1; return RES_OK; }
+static Result vt_dir_count(int64_t *out, uint64_t h) { g_vt_calls++; if (h != VT_DIR) abort(); *out = 1; return RES_OK; }
+static void vt_close_dir(uint64_t h) { g_vt_calls++; if (h == VT_DIR) g_vt_dirs_closed++; }
+static void *vt_sym(const char *name) {
+    static const struct { const char *name; void *fn; } t[] = {
+        { "_ZN2nn2fs9IsMountedEPKc", (void *)vt_is_mounted },
+        { "_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc", (void *)vt_entry_type },
+        { "_ZN2nn2fs15CreateDirectoryEPKc", (void *)vt_path },
+        { "_ZN2nn2fs10CreateFileEPKcl", (void *)vt_create_file },
+        { "_ZN2nn2fs10DeleteFileEPKc", (void *)vt_path },
+        { "_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc", (void *)vt_path },
+        { "_ZN2nn2fs25CleanDirectoryRecursivelyEPKc", (void *)vt_path },
+        { "_ZN2nn2fs15DeleteDirectoryEPKc", (void *)vt_path },
+        { "_ZN2nn2fs10RenameFileEPKcS2_", (void *)vt_rename },
+        { "_ZN2nn2fs15RenameDirectoryEPKcS2_", (void *)vt_rename },
+        { "_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", (void *)vt_open },
+        { "_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", (void *)vt_read },
+        { "_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE", (void *)vt_write },
+        { "_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE", (void *)vt_size },
+        { "_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl", (void *)vt_set_size },
+        { "_ZN2nn2fs9FlushFileENS0_10FileHandleE", (void *)vt_flush },
+        { "_ZN2nn2fs9CloseFileENS0_10FileHandleE", (void *)vt_close },
+        { "_ZN2nn2fs15GetFileOpenModeENS0_10FileHandleE", (void *)vt_open_mode },
+        { "_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci", (void *)vt_open_dir },
+        { "_ZN2nn2fs13ReadDirectoryEPlPNS0_14DirectoryEntryENS0_15DirectoryHandleEl", (void *)vt_read_dir },
+        { "_ZN2nn2fs22GetDirectoryEntryCountEPlNS0_15DirectoryHandleE", (void *)vt_dir_count },
+        { "_ZN2nn2fs14CloseDirectoryENS0_15DirectoryHandleE", (void *)vt_close_dir },
+    };
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) if (!strcmp(name, t[i].name)) return t[i].fn;
+    return NULL;
+}
 
 int main(void) {
     char root[1024], save[1100], work[1200], p[1200];
@@ -675,7 +747,7 @@ int main(void) {
         CHECK(h_fs_OpenFile(&h, "rom:/data/b", MODE_READ) == RES_PATH_NOT_FOUND, "a directory does not open as a file");
         CHECK(h_fs_OpenFile(&h, "rom:/data/a", MODE_WRITE) == RES_FAIL && h_fs_CreateFile("rom:/data/a", 1) == RES_PATH_EXISTS, "refuses writes; create answers \"exists\"");
         int32_t t = -1; CHECK(h_fs_GetEntryType(&t, "rom:/data/b") == RES_OK && t == ENT_DIR && h_fs_GetEntryType(&t, "rom:/data/c") == RES_OK && t == ENT_FILE, "entry types");
-        DirectoryEntry de[4]; int64_t cnt = 0;
+        DirectoryEntry de[8]; int64_t cnt = 0;
         CHECK(h_fs_OpenDirectory(&h, "rom:/data", DIRMODE_DIR | DIRMODE_FILE) == RES_OK && h_fs_DirCount(&cnt, h) == RES_OK && cnt == 3, "a directory of 3 entries (%lld)", (long long)cnt);
         CHECK(h_fs_ReadDirectory(&cnt, de, h, 4) == RES_OK && cnt == 3 && !strcmp(de[0].name, "a") && de[0].size == 5 && de[1].type == ENT_DIR && !strcmp(de[2].name, "c"), "lists a, b, c"); h_fs_CloseDirectory(h);
         CHECK(h_fs_OpenDirectory(&h, "rom:/", DIRMODE_FILE) == RES_OK && h_fs_ReadDirectory(&cnt, de, h, 4) == RES_OK && cnt == 0, "the file filter hides directories"); h_fs_CloseDirectory(h);
@@ -711,6 +783,17 @@ int main(void) {
         CHECK(seen == 4, "with the right types and sizes"); h_fs_CloseDirectory(h);
         CHECK(read_fs("rom:\\data\\a", got, sizeof got) && !strcmp(got, "mod") && read_fs("rom:\\data\\c", got, sizeof got) && !strcmp(got, "xy"), "backslash paths reach the overlay folder and the image");
         h = 0; cnt = -1; CHECK(h_fs_OpenDirectory(&h, "rom:\\data", DIRMODE_DIR | DIRMODE_FILE) == RES_OK && h_fs_DirCount(&cnt, h) == RES_OK && cnt == 4, "and list the merged directory (%lld)", (long long)cnt); h_fs_CloseDirectory(h);
+        int own_program = DM_GAME_PROGRAM_ID & 0xff, other_program = (own_program + 1) & 0xff;
+        char own_key[48], other_key[48];
+        snprintf(own_key, sizeof own_key, "DM_ROMFS_PROGRAM_%d", own_program);
+        snprintf(other_key, sizeof other_key, "DM_ROMFS_PROGRAM_%d", other_program);
+        setenv(own_key, ip, 1); setenv(other_key, ip, 1);
+        CHECK(h_fs_MountRomIdx("own", own_program, NULL, 0) == RES_OK &&
+              read_fs("own:/data/a", got, sizeof got) && !strcmp(got, "mod"), "indexed current program gets the RomFS overlay under an alias");
+        g_nmnt = 0;
+        CHECK(h_fs_MountRomIdx("rom", other_program, NULL, 0) == RES_OK &&
+              read_fs("rom:/data/a", got, sizeof got) && !strcmp(got, "hello"), "another program's RomFS stays separate even under the rom mount name");
+        unsetenv(own_key); unsetenv(other_key);
         unsetenv("DM_ROMFS_OVERLAY"); g_nmnt = 0;
         snprintf(fn, sizeof fn, "%s/2.img", root); CHECK(!link(ip, fn), "stage a DLC image"); setenv("DM_AOC_DIR", root, 1);
         size_t cache = 0;
@@ -730,6 +813,46 @@ int main(void) {
             CHECK(h_fs_MountAoc("AVC", 2, NULL, 0) == RES_OK && read_fs("AVC:/data/a", got, sizeof got) && !strcmp(got, "hello"), "the same add-on again under a name in use is harmless");
             CHECK(h_fs_MountRom("rom", NULL, 0) == RES_OK, "mount the RomFS"); h_fs_Unmount("rom");
             CHECK(h_fs_IsMounted("rom") && read_fs("rom:/data/c", got, sizeof got) && !strcmp(got, "xy"), "Unmount leaves the RomFS mounted, as every non-releasable mount");
+        }
+        {   // add-on content mod overlays (DM_AOC_OVERLAY_<n>): .img and folder DLC, multi-folder precedence, isolation, and Unmount/remount slot reuse
+            char aov1[1100], aov1d[1200], aov2[1100], aov2d[1200], aoc4[1100], aoc4d[1200], spec[2300];
+            snprintf(aov1, sizeof aov1, "%s/aov1", root); snprintf(aov1d, sizeof aov1d, "%s/data", aov1); mkdir(aov1, 0755); mkdir(aov1d, 0755);
+            snprintf(aov2, sizeof aov2, "%s/aov2", root); snprintf(aov2d, sizeof aov2d, "%s/data", aov2); mkdir(aov2, 0755); mkdir(aov2d, 0755);
+            snprintf(aoc4, sizeof aoc4, "%s/4", root); snprintf(aoc4d, sizeof aoc4d, "%s/data", aoc4); mkdir(aoc4, 0755); mkdir(aoc4d, 0755);
+            snprintf(fn, sizeof fn, "%s/a", aov1d); put(fn, "MOD1");
+            snprintf(fn, sizeof fn, "%s/a", aov2d); put(fn, "MOD2");
+            snprintf(fn, sizeof fn, "%s/only2", aov2d); put(fn, "TWO");
+            snprintf(fn, sizeof fn, "%s/a", aoc4d); put(fn, "BASE4");
+            snprintf(fn, sizeof fn, "%s/base", aoc4d); put(fn, "KEEP4");
+            snprintf(spec, sizeof spec, "%s:%s", aov1, aov2);
+            h_fs_Unmount("AVC");
+            int before_ov = g_nmnt;
+            setenv("DM_AOC_OVERLAY_2", spec, 1);
+            CHECK(h_fs_MountAoc("aoc2", 2, NULL, 0) == RES_OK && g_nmnt == before_ov, "DLC overlay reuses released slot without growing mount table");
+            CHECK(read_fs("aoc2:/data/a", got, sizeof got) && !strcmp(got, "MOD1"), "DLC overlay: first folder wins over second and .img (%s)", got);
+            CHECK(read_fs("aoc2:/data/only2", got, sizeof got) && !strcmp(got, "TWO"), "DLC overlay: second folder adds files");
+            CHECK(read_fs("aoc2:/data/c", got, sizeof got) && !strcmp(got, "xy"), "DLC overlay: falls back to .img base");
+            CHECK(h_fs_OpenFile(&h, "aoc2:/data/a", MODE_WRITE) == RES_FAIL, "DLC overlay files are read-only");
+            int32_t et = -1;
+            CHECK(h_fs_GetEntryType(&et, "aoc2:/data/only2") == RES_OK && et == ENT_FILE, "DLC overlay: GetEntryType sees overlay file");
+            h = 0; cnt = 0;
+            CHECK(h_fs_OpenDirectory(&h, "aoc2:/data", DIRMODE_DIR | DIRMODE_FILE) == RES_OK && h_fs_ReadDirectory(&cnt, de, h, 8) == RES_OK && cnt == 4, "DLC overlay: merged directory lists base + overlay (%lld)", (long long)cnt);
+            h_fs_CloseDirectory(h);
+            CHECK(h_fs_MountAoc("aoc3", 3, NULL, 0) == RES_OK && read_fs("aoc3:/data/a", got, sizeof got) && !strcmp(got, "HELLO"), "DLC overlay: other index without DM_AOC_OVERLAY_3 stays untouched");
+            CHECK(h_fs_GetEntryType(&et, "aoc3:/data/only2") == RES_PATH_NOT_FOUND, "DLC overlay: overlay files do not leak to another index");
+            h_fs_Unmount("aoc3");
+            h_fs_Unmount("aoc2");
+            setenv("DM_AOC_OVERLAY_2", aov2, 1);
+            CHECK(h_fs_MountAoc("aoc2", 2, NULL, 0) == RES_OK && g_nmnt == before_ov && read_fs("aoc2:/data/a", got, sizeof got) && !strcmp(got, "MOD2"), "DLC overlay: remount updates overlay on reused slot");
+            h_fs_Unmount("aoc2");
+            unsetenv("DM_AOC_OVERLAY_2");
+            CHECK(h_fs_MountAoc("aoc2", 2, NULL, 0) == RES_OK && g_nmnt == before_ov && read_fs("aoc2:/data/a", got, sizeof got) && !strcmp(got, "hello"), "DLC overlay: remount after unset clears stale overlay");
+            h_fs_Unmount("aoc2");
+            setenv("DM_AOC_OVERLAY_4", spec, 1);
+            CHECK(h_fs_MountAoc("aoc4", 4, NULL, 0) == RES_OK && read_fs("aoc4:/data/a", got, sizeof got) && !strcmp(got, "MOD1"), "DLC overlay: folder-backed DLC uses first overlay folder");
+            CHECK(read_fs("aoc4:/data/only2", got, sizeof got) && !strcmp(got, "TWO") && read_fs("aoc4:/data/base", got, sizeof got) && !strcmp(got, "KEEP4"), "DLC overlay: folder-backed DLC merges second overlay and base");
+            h_fs_Unmount("aoc4");
+            unsetenv("DM_AOC_OVERLAY_4");
         }
         unsetenv("DM_AOC_DIR"); g_nmnt = 0;
         {   // a file the image marks damaged (IMG_ENT_DAMAGED) still reads, and the mount counts it and the first open names it once
@@ -757,6 +880,7 @@ int main(void) {
     mkdir(save, 0755); snprintf(p, sizeof p, "%s/a", save); put(p, "old");
     setenv("DM_SAVE", save, 1); setenv("DM_TEST_FS_FAIL", "write:5:28", 1);   // the 5th save write fails, errno 28 = ENOSPC
     CHECK(h_fs_MountSave("save", NULL) == RES_OK, "mount the save");
+    CHECK(h_fs_MountSave("save", NULL) == RES_MOUNT_NAME_EXISTS, "a duplicate writable mount cannot acquire the save name");
 
     // Save write count: (1)=1st (2)=2nd (3)=3rd (4)=4th/5th/6th/7th (5)=8th
     printf("① pwrite returns 0\n");
@@ -986,6 +1110,45 @@ int main(void) {
         t_guest_sym = NULL;
         CHECK(h_fs_MountSave("save", NULL) == RES_OK, "the host can mount the save again under the released name");
     }
+    printf("⑨b paths and handles on a mount in the SDK's own table (a RAM disk) go to the SDK\n");
+    {   int32_t et = -1; uint64_t h = 0; size_t n = 0; int64_t sz = 0, cnt = 0; DirectoryEntry de[4]; char b[16] = {0}; int calls;
+        CHECK(h_fs_GetEntryType(&et, "vtapi:/VoiceText") == RES_PATH_NOT_FOUND, "with no SDK in the process, a name the host does not hold is not found");
+        t_guest_sym = vt_sym;
+        CHECK(h_fs_IsMounted("vtapi") && h_fs_IsPathMounted("vtapi:/VoiceText") && !h_fs_IsMounted("nowhere"), "IsMounted and IsPathMounted answer from the SDK's table too");
+        calls = g_vt_calls;
+        CHECK(h_fs_GetEntryType(&et, "vtapi:/VoiceText") == RES_OK && et == ENT_DIR && g_vt_calls == calls + 1, "GetEntryType on the RAM disk is the SDK's");
+        CHECK(h_fs_CreateDirectory("vtapi:/VoiceText/vt") == RES_OK && h_fs_CreateFile("vtapi:/VoiceText/vt/new", 4) == RES_OK && g_vt_calls == calls + 3, "CreateDirectory and CreateFile on the RAM disk are the SDK's");
+        CHECK(h_fs_OpenFile(&h, "vtapi:/VoiceText/vt/vtpath.ini", MODE_READ | MODE_WRITE) == RES_OK && h == VT_FILE, "OpenFile on the RAM disk returns the SDK's handle as it is");
+        CHECK(h_fs_GetFileSize(&sz, h) == RES_OK && sz == 3, "GetFileSize of an SDK handle is the SDK's");
+        CHECK(h_fs_ReadFile(&n, h, 0, b, sizeof b) == RES_OK && n == 3 && !memcmp(b, "ini", 3), "ReadFile of an SDK handle reads the SDK's file");
+        memset(b, 0, sizeof b);
+        CHECK(h_fs_ReadFileExact(h, 1, b, 2) == RES_OK && !memcmp(b, "ni", 2), "the ReadFile overload without a byte count reads through it too");
+        CHECK(h_fs_WriteFile(h, 0, "INI", 3, NULL) == RES_OK && h_fs_SetFileSize(h, 3) == RES_OK && h_fs_FlushFile(h) == RES_OK && h_fs_GetFileOpenMode(h) == (MODE_READ | MODE_WRITE), "WriteFile, SetFileSize, FlushFile and GetFileOpenMode of an SDK handle are the SDK's");
+        calls = g_vt_calls; h_fs_CloseFile(h);
+        CHECK(g_vt_closed == 1 && g_vt_calls == calls + 1, "CloseFile of an SDK handle closes it in the SDK");
+        calls = g_vt_calls;
+        CHECK(!sdk_handle_known(VT_FILE) && h_fs_GetFileSize(&sz, h) != RES_OK && g_vt_calls == calls, "a closed SDK handle is forgotten: the next call does not reach the SDK");
+        CHECK(h_fs_OpenDirectory(&h, "vtapi:/VoiceText", DIRMODE_DIR | DIRMODE_FILE) == RES_OK && h == VT_DIR, "OpenDirectory on the RAM disk returns the SDK's handle");
+        CHECK(h_fs_DirCount(&cnt, h) == RES_OK && cnt == 1 && h_fs_ReadDirectory(&cnt, de, h, 4) == RES_OK && cnt == 1 && !strcmp(de[0].name, "vt"), "GetDirectoryEntryCount and ReadDirectory of an SDK handle list the SDK's directory");
+        calls = g_vt_calls; h_fs_CloseDirectory(h);
+        CHECK(g_vt_dirs_closed == 1 && g_vt_calls == calls + 1 && !sdk_handle_known(VT_DIR), "CloseDirectory closes it in the SDK and forgets it");
+        calls = g_vt_calls;
+        CHECK(h_fs_RenameFile("vtapi:/VoiceText/vt/new", "vtapi:/VoiceText/vt/old") == RES_OK && h_fs_DeleteFile("vtapi:/VoiceText/vt/old") == RES_OK
+              && h_fs_DeleteDirRec("vtapi:/VoiceText/vt") == RES_OK && h_fs_CleanDirRec("vtapi:/VoiceText") == RES_OK && h_fs_DeleteDir("vtapi:/VoiceText") == RES_OK && g_vt_calls == calls + 5,
+              "RenameFile, DeleteFile and the directory deletes on the RAM disk are the SDK's");
+        calls = g_vt_calls;
+        CHECK(h_fs_RenameFile("vtapi:/VoiceText/vt/vtpath.ini", "save:/vtpath.ini") != RES_OK && g_vt_calls == calls, "a rename between the SDK's mount and the host's fails and reaches neither");
+        calls = g_vt_calls; g_vt_mount_asks = 0;
+        CHECK(h_fs_CreateFile("save:/vt", 0) == RES_OK && write_save("save:/vt", "x") == RES_OK && read_fs("save:/vt", b, sizeof b) && h_fs_GetEntryType(&et, "save:/vt") == RES_OK && g_vt_calls == calls && !g_vt_mount_asks,
+              "the host's own mounts never ask the SDK");
+        CHECK(h_fs_GetEntryType(&et, "nowhere:/x") == RES_PATH_NOT_FOUND && g_vt_calls == calls, "a name in neither table is still not found");
+        CHECK(!atomic_load(&g_sdk_nh), "all SDK file and directory handles released");
+        for (int i = 1; i <= SDK_HANDLES; i++) sdk_handle_add(i);
+        CHECK(h_fs_OpenFile(&h, VT_INI, MODE_READ) == RES_FAIL && !h && g_vt_closed == 2,
+              "when the host list is full the SDK closes the new file and the caller receives no handle");
+        for (int i = 1; i <= SDK_HANDLES; i++) sdk_handle_forget(i);
+        t_guest_sym = NULL;
+    }
 
     printf("⑩ repeated save commit failures are deduplicated per path with a count\n");
     {   char neu[1100], neuc[1200], out[1100];
@@ -1037,6 +1200,56 @@ int main(void) {
         CHECK(read_fs("save:/a", got, sizeof got) && !strcmp(got, "synced"), "the save still reads (a = %s)", got);
         unlink(m1); snprintf(cmd2, sizeof cmd2, "rm -rf '%s'", neu); system(cmd2); g_nmnt = 0;
         CHECK(h_fs_MountSave("save", NULL) == RES_OK && !g_mnt[0].ro && write_save("save:/a", "after") == RES_OK && h_fs_Commit("save") == RES_OK && same(p, "after"), "with the journal gone the save is writable and commits again");
+    }
+
+    printf("⑬ host file opened on descriptor 0 works end-to-end and stays distinct from handle 0\n");
+    {   char s4[1100], f4[1200], lp[1200];
+        snprintf(s4, sizeof s4, "%s/fd0save", root);
+        snprintf(f4, sizeof f4, "%s/data.bin", s4);
+        snprintf(lp, sizeof lp, "%s/fd0.log", root);
+        mkdir(s4, 0755);
+        put(f4, "hello");
+        fflush(NULL);
+        pid_t pid = fork();
+        if (!pid) {
+            int bad = 0;
+            if (g_fslog) fclose(g_fslog);
+            g_fslog = NULL; g_fslog_once = (pthread_once_t)PTHREAD_ONCE_INIT;
+            setenv("DM_SAVE", s4, 1);
+            setenv("DM_FSLOG", lp, 1);
+            pthread_once(&g_fslog_once, fslog_init);   // The log must not take descriptor zero.
+            g_nmnt = 0;
+            if (h_fs_MountSave("save", NULL) != RES_OK) _exit(1);
+            close(STDIN_FILENO);
+            if (fcntl(0, F_GETFD) != -1 || errno != EBADF) _exit(2);
+            uint64_t h = 0; size_t got = 0; int64_t sz = -1; char buf[32] = {0};
+            if (h_fs_OpenFile(&h, "save:/data.bin", MODE_READ | MODE_WRITE) != RES_OK) bad |= 1;
+            if (!h || (h & 15) || fh_fd(FH_IN(h)) != 0) bad |= 2;
+            if (h_fs_GetFileOpenMode(h) != (MODE_READ | MODE_WRITE) || h_fs_GetFileOpenMode(0) != 0) bad |= 4;
+            if (h_fs_GetFileSize(&sz, h) != RES_OK || sz != 5) bad |= 8;
+            if (h_fs_ReadFile(&got, h & ~7ull, 0, buf, sizeof buf) != RES_OK || got != 5 || memcmp(buf, "hello", 5)) bad |= 16;
+            if (h_fs_SetFileSize(h, 8) != RES_OK || h_fs_WriteFile(h, 0, "fd0works", 8, NULL) != RES_OK) bad |= 32;
+            if (h_fs_GetFileSize(&sz, h) != RES_OK || sz != 8 ||
+                h_fs_ReadFile(&got, h, 0, buf, sizeof buf) != RES_OK || got != 8 || memcmp(buf, "fd0works", 8)) bad |= 64;
+            got = 99;
+            if (h_fs_ReadFile(&got, 0, 0, buf, 4) != RES_FAIL || got != 0 ||
+                h_fs_WriteFile(0, 0, "x", 1, NULL) != RES_FAIL ||
+                h_fs_GetFileSize(&sz, 0) != RES_FAIL ||
+                h_fs_SetFileSize(0, 1) != RES_FAIL) bad |= 128;
+            h_fs_CloseFile(0);
+            if (fcntl(0, F_GETFD) == -1) bad |= 256;   // CloseFile(0) must not close fd 0
+            h_fs_CloseFile(h);
+            if (fcntl(0, F_GETFD) != -1 || errno != EBADF || h_fs_GetFileOpenMode(h) != 0) bad |= 512;
+            if (h_fs_Commit("save") != RES_OK) bad |= 1024;
+            if (g_fslog) fclose(g_fslog);
+            _exit(bad ? 10 + __builtin_ctz((unsigned)bad) : 0);
+        }
+        int st = 0; waitpid(pid, &st, 0);
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "fd 0 open/read/write/size/close/commit all succeed (exit=%d)", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+        CHECK(same(f4, "fd0works"), "committed file written through fd 0 has expected bytes");
+        char logbuf[1024] = {0}; FILE *lf = fopen(lp, "r");
+        if (lf) { fread(logbuf, 1, sizeof logbuf - 1, lf); fclose(lf); }
+        CHECK(strstr(logbuf, "\tsave:/data.bin\t") != NULL, "DM_FSLOG records guest path for fd 0");
     }
 
     char cmd[1200]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", root); system(cmd);

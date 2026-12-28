@@ -34,17 +34,14 @@ final class GameDelete {
             a.runOnUiThread(() -> {
                 wait.dismiss();
                 if (a.isFinishing() || a.isDestroyed()) return;
-                StringBuilder m = new StringBuilder();
-                if (items.isEmpty() && !takeCopy) m.append(Tx.s(R.string.game_delete_list_only));
-                else {
-                    m.append(Tx.s(R.string.game_delete_what)).append("\n");
-                    for (StorageScan.Item it : items) m.append("· ").append(it.label).append(" (").append(StorageScan.bytes(it.bytes)).append(")\n");
-                    if (takeCopy) m.append("· ").append(Tx.s(R.string.game_delete_copy_line, g.gameDir)).append("\n");
-                    m.append("\n").append(Tx.s(R.string.game_in_all_cannot_be_undone, StorageScan.bytes(StorageScan.total(items))));
-                }
-                if (keptCopy) m.append(" ").append(Tx.s(R.string.game_delete_copy_kept));
-                m.append(" ").append(Tx.s(R.string.game_delete_not_touched));
-                Ui.confirmDanger(a, Tx.s(R.string.game_delete_title, g.name), m, Tx.s(R.string.common_remove), () -> run(a, g, items, takeCopy));
+                List<String> gone = new ArrayList<>(), kept = new ArrayList<>();
+                for (StorageScan.Item it : items) gone.add(it.label + " (" + StorageScan.bytes(it.bytes) + ")");
+                if (takeCopy) gone.add(Tx.s(R.string.game_delete_copy_line, g.gameDir));
+                kept.add(Tx.s(R.string.keep_saves));
+                if (!isCopy || keptCopy) kept.add(Tx.s(R.string.keep_game_files));
+                String note = gone.isEmpty() ? Tx.s(R.string.game_delete_list_only)
+                        : Tx.s(R.string.game_in_all_cannot_be_undone, StorageScan.bytes(StorageScan.total(items))) + (keptCopy ? " " + Tx.s(R.string.game_delete_copy_kept) : "");
+                Ui.confirmDanger(a, Tx.s(R.string.game_delete_title, g.name), gone, kept, note, Tx.s(R.string.common_remove), () -> run(a, g, items, takeCopy));
             });
         }, "nx-delete-scan").start();
     }

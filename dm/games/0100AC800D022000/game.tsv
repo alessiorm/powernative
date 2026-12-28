@@ -1,0 +1,21 @@
+# THE LAST REMNANT Remastered (Switch 1). Provisional Android profile.
+title_id	0100AC800D022000
+program_id	0100AC800D022000
+name	THE LAST REMNANT Remastered
+ipa	TheLastRemnantRemastered.ipa
+app_category	public.app-category.role-playing-games
+build	v65536	1.0.1	main=3a8d0f8ee79cf08a48e975dbcb8de5ff	subsdk0=b9c00c0216af9b5b7f958ddbd25271c8	sdk=b2872a7bcc589969fb7afb8e372414e4
+package	v65536
+shader_versions	v65536
+modules	main subsdk0 sdk
+romfs_marker	TLR/Content/Paks/TLR-Switch.pak
+zip_store	.mp4:.pak:.png:.metallib
+pad_layout	full
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x1000000
+shader_groups	GlobalShaderCache=global #Engine/=engine #TLR/=game
+shader_note	THE LAST REMNANT Remastered shaders
+depth_mode	zero

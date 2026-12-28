@@ -17,6 +17,7 @@ class Profile:   # what dump_modules asks of a game profile
     def __init__(self, modules, builds): self._m, self._b = modules, builds
     def words(self, key): return self._m.split()
     def builds(self): return self._b
+    def scan_builds(self): return {}
 
 
 def nso(path, build_id):
@@ -125,6 +126,14 @@ class SplitAbsent(unittest.TestCase):
             with self.assertRaises(pa.Error) as e: self.run_split([], [], keys, note='Some Game shaders (provisional profile; none read yet)')
             self.assertIn('the shader split read no shader', str(e.exception)); self.assertIn('--no-shaders packs the code alone', str(e.exception))
 
+    def test_empty_embedded_split_reports_first_read_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root) / 'split.log'
+            log.write_text('progress\nunreadable: Game.utoc: decoder unavailable\nunreadable: another file\n')
+            msg = pa.empty_split(None, 'romfs', root, log)
+            self.assertIn('Game.utoc: decoder unavailable', msg)
+            self.assertNotIn('another file', msg)
+
     def test_a_game_without_nvn_shaders_packs_an_empty_split(self):
         for kw in ({'note': 'Hades has no NVN shaders (its SPIR-V shaders go through the Vulkan layer)'}, {'capture': 'gl_capture.tsv'}, {'capture': 'vk_capture.tsv'}):
             self.assertTrue(self.run_split([], [], (), **kw).is_dir(), kw)
@@ -217,7 +226,7 @@ class SplitOtherVersions(unittest.TestCase):
         self.assertEqual(len(pa.other_version_keys(g, 1441792)), 135)
         self.assertEqual(len(pa.map_keys(g.dir / 'shader_map.tsv')), 29785)
         self.assertEqual(pa.other_version_keys(g, 1507328), set(), 'what 4.0.1 dropped of 4.0.0 is not in the tags: its shader_optional.tsv names those')
-        named = {l.split('\t')[0] for l in (g.dir / 'shader_optional.tsv').read_text().splitlines() if '4.0.1 only' in l}
+        named = {l.split('\t')[0] for l in (g.dir / 'shader_optional.tsv').read_text().splitlines() if l.endswith('(v1507328) only')}
         self.assertEqual(pa.other_version_keys(g, 1441792), named, 'the tags agree with the profile\'s own list of 4.0.1\'s shaders')
 
     def test_super_mario_bros_wonder_names_both_sides(self):   # its shader_optional.tsv already names each version's own keys: the tags agree with it
@@ -228,13 +237,18 @@ class SplitOtherVersions(unittest.TestCase):
 
 
 class MarioKartWorldOptional(unittest.TestCase):
-    """Mario Kart World 1.8.0 as update 917504 (Forgejo #50): its split lacks only the profile's optional key, which the profile's map has"""
+    """Mario Kart World uses optional keys for the 1.8.0 dump variants and the shaders replaced in 1.9.0."""
 
     def test_profile(self):
         d = REPO / 'dm/games/0400C3F00006E000'
         g = Profile('main', {}); g.dir = d
-        self.assertEqual(pa.optional_keys(g), {'797e77c2ec4341c5'})
-        self.assertLessEqual(pa.optional_keys(g), pa.map_keys(d / 'shader_map.tsv'))
+        optional = pa.optional_keys(g)
+        self.assertEqual(optional, {
+            '797e77c2ec4341c5',  # absent from 1.8.0 as update 917504 (Forgejo #50)
+            '2517a0afc437ffc7', '87e0056c0f8ce35d',  # 1.8.0 pixel shaders
+            '25e5639961cac5cf', '5bcd52a818b7e6af',  # 1.9.0 replacements
+        })
+        self.assertLessEqual(optional, pa.map_keys(d / 'shader_map.tsv'))
 
 
 class SplitForwardsJobs(unittest.TestCase):
@@ -258,6 +272,43 @@ class SplitForwardsJobs(unittest.TestCase):
             try: pa.split_shaders(type('A', (), {'shader_python': None, 'J': 1})(), g, root / 'v', root / 'pkg', (root / 'romfs', root / 'exefs'))
             finally: pa.subprocess.run, pa.shader_python = old
             self.assertEqual(seen[0].get('J'), '1')
+
+
+class SplitNoNvnShaders(unittest.TestCase):
+    """shader_split.py for a profile that says the game has no NVN shaders and names no shader_groups (a made-up one): nothing to read, an empty package and tables,
+    exit code 0; the pack then has no shader library. A profile without shader_groups that does not say so still stops at the missing row"""
+    GAME = 'FFFF000000000021'
+
+    def test_the_split_writes_empty_tables_and_the_pack_has_no_library(self):
+        import os, subprocess, sys   # noqa: E401
+        from unittest import mock
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        mine = root / 'mine' / self.GAME; mine.mkdir(parents=True)
+        (mine / 'game.tsv').write_text(f'title_id\t{self.GAME}\nname\tTest\nshader_note\tTest has no NVN shaders (the Vulkan layer)\n')
+        (mine / 'shader_map.tsv').write_text('package\tindex\tstage\tdm_ctl_sha16\tsource\n')
+        self.enterContext(mock.patch.dict(os.environ, {'DM_GAMES_DIR': str(root / 'mine')}))
+        g = pa.game.load(self.GAME)
+        with mock.patch.object(pa, 'shader_python', lambda *a, **k: sys.executable):   # no game files: the split reads none
+            pa.split_shaders(type('A', (), {'shader_python': None})(), g, root / 'v', root / 'pkg', (root / 'romfs', root / 'exefs'))
+        self.assertTrue((root / 'pkg').is_dir())
+        self.assertEqual(list((root / 'pkg').iterdir()), [])
+        self.assertEqual(pa.map_keys(root / 'shader_map.tsv'), set())
+        self.assertIsNone(pa.pack_shaders(type('A', (), {'shader_cache': None, 'shader_pkg': None})(), g, root, root / 'out', root / 'v'))
+        self.assertFalse((root / 'out/shaders').exists())
+        # without the profile's word for it, a profile with no shader_groups still stops (the split's KeyError, exit code 1)
+        prof = root / 'games' / 'FFFF000000000001'; prof.mkdir(parents=True)
+        (prof / 'game.tsv').write_text('name\tTest\nshader_note\tTest shaders (provisional profile)\n')
+        env = pa.child_env(DM_GAME=prof.name, DM_GAMES_DIR=str(root / 'games'), DM_GAMES_FIRST='1')
+        r = subprocess.run([sys.executable, str(pa.SPLIT), str(root / 'romfs'), str(root / 'main'), str(root / 'p2'), str(root / 'm2'), str(root / 'f2')],
+                           env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('has no key shader_groups', r.stderr)
+        # the shaders captured from a run (vk_capture.tsv) say it as well, as for pack_android.no_nvn_shaders and build.gradle noShaderStepOf
+        (prof / 'vk_capture.tsv').write_text('')
+        r = subprocess.run([sys.executable, str(pa.SPLIT), str(root / 'romfs'), str(root / 'main'), str(root / 'p3'), str(root / 'm3'), str(root / 'f3')],
+                           env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(pa.no_nvn_shaders(pa.game.load(str(prof))))
 
 
 if __name__ == '__main__':

@@ -1,0 +1,20 @@
+# Cronos: The New Dawn (Switch 2). Provisional Android profile.
+title_id	040023502410A000
+program_id	040023502410A000
+name	Cronos: The New Dawn
+ipa	CronosTheNewDawn.ipa
+app_category	public.app-category.action-games
+build	v655360	?	main=b64e94b5631a0dfaaf603a020b4acc48	subsdk2=bf46245dc9fe60bf7b64a6c79c05f11c	sdk=0a8d7d939328d97c16eeb93ae4ed3ec0
+package	v655360
+shader_versions	v655360
+modules	main subsdk2 sdk
+romfs_marker	Cronos/Content/Paks/pakchunk2-Switch2.ucas
+zip_store	.bk2:.pak:.ttf:.txt:.ucas:.utoc:.metallib
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0x240000000
+sys_resource	0x3200000
+depth_mode	zero
+shader_groups	ShaderArchive-Global-=global ShaderArchive-=game
+shader_note	Cronos: The New Dawn shaders

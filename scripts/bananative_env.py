@@ -39,6 +39,10 @@ def check():
         out.append(('lz4', True, ''))
     except ImportError: out.append(('lz4', False, 'missing'))
     try:
+        import ooz
+        out.append(('pyooz', callable(getattr(ooz, 'decompress', None)), ''))
+    except ImportError: out.append(('pyooz', False, 'missing (python -m pip install pyooz==0.0.8)'))
+    try:
         import zbic  # pyright: ignore[reportMissingImports]  # noqa: F401  (nso.py: the ZBIC segments of system 22.0.0+ modules)
         out.append(('zbic', True, ''))
     except ImportError: out.append(('zbic', False, 'missing (python -m pip install zbic==1.0.1.post1)'))

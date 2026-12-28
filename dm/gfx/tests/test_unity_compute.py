@@ -5,8 +5,10 @@ import io
 import json
 import struct
 import sys
+import tempfile
 import unittest
 from unittest import mock
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import shader_split
@@ -138,6 +140,23 @@ def compute_2021_3(platforms=1, code_padding=0, version='2021.3'):
 
 
 class Compute2021Tests(unittest.TestCase):
+    @patch.object(shader_split, 'COMMON', {})
+    def test_loose_asset_retries_with_borrowed_tree(self):
+        data, type_hash, _, _ = compute_2021_3()
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'resources.assets'
+            path.write_bytes(data)
+            job = (str(path), 'Data/resources.assets')
+            with patch.object(shader_split, 'TREES', {}):
+                _, keys, _, extra = shader_split.scan_file(job)
+            self.assertFalse(keys)
+            self.assertEqual(extra, ['defer', job, {}])
+            trees = {(72, type_hash): unityfs.known_tree(72, type_hash)}
+            with patch.object(shader_split, 'TREES', trees):
+                rel, keys, _, _ = shader_split.scan_file(extra[1])
+            self.assertEqual(rel, job[1])
+            self.assertTrue(keys)
+
     def test_stripped_2021_kernel_variants_reach_shader_split(self):
         data, type_hash, control, code = compute_2021_3()
         with self.assertRaises(unityfs.NoTree):

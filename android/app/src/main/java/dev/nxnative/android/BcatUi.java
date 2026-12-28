@@ -42,7 +42,7 @@ final class BcatUi {
         String folder = Tx.s(R.string.bcat_folder);
         if (BcatImport.acceptsEventGallery(g.titleId)) folder = Tx.s(R.string.bcat_event_folder, extension);
         else if (extension != null) folder = Tx.s(R.string.bcat_gift_folder, extension);
-        new AlertDialog.Builder(a).setTitle(Tx.s(R.string.bcat_import))
+        new PadFocus.Builder(a).setTitle(Tx.s(R.string.bcat_import))
                 .setItems(new String[] {extension == null ? Tx.s(R.string.bcat_zip) : Tx.s(R.string.bcat_gift_file, extension),
                         folder}, (dialog, choice) -> {
                     pending = g;
@@ -61,7 +61,7 @@ final class BcatUi {
         pending = null;
         if (g == null || !ready(a, g)) return true;
         busy.add(g.titleId);
-        AlertDialog wait = new AlertDialog.Builder(a).setMessage(Tx.s(R.string.bcat_importing)).setCancelable(false).show();
+        AlertDialog wait = new PadFocus.Builder(a).setMessage(Tx.s(R.string.bcat_importing)).setCancelable(false).show();
         new Thread(() -> {
             String error = null;
             int count = 0;
@@ -100,7 +100,7 @@ final class BcatUi {
                 wait.dismiss();
                 if (a.isFinishing() || a.isDestroyed()) return;
                 if (message != null) a.error(Tx.s(R.string.bcat_failed, message));
-                else new AlertDialog.Builder(a).setTitle(Tx.s(R.string.bcat_imported))
+                else new PadFocus.Builder(a).setTitle(Tx.s(R.string.bcat_imported))
                         .setMessage(a.getResources().getQuantityString(R.plurals.bcat_import_count, imported, imported))
                         .setPositiveButton("OK", null).show();
             });

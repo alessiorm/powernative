@@ -51,6 +51,97 @@ _dm_gate_stubs:
     .globl _dm_gate
     .p2align 2
 _dm_gate:
+    // Fast path for G_CNTPCT / G_CNTVCT: compute guest ticks directly from hardware cntvct_el0 without saving/restoring
+    // the 800-byte gate frame (including 512 bytes of NEON q0-q31 and serializing fpcr/fpsr) or entering C.
+    // Scratch x9..x15 and nzcv sit in the 64 bytes below the thread's gate stack top (guest stack is never touched).
+    stp x9, x10, [x30, #-64]
+    stp x11, x12, [x30, #-48]
+    mrs x12, nzcv
+    stp x13, x12, [x30, #-32]
+    stp x14, x15, [x30, #-16]
+
+    // Seqlock read of dm_cnt_fast: seq == 0 (disabled) or odd (writer recalibrating) falls back to the slow path.
+    adrp x9, _dm_cnt_fast@PAGE
+    add x9, x9, _dm_cnt_fast@PAGEOFF
+    ldar x14, [x9]                // x14 = s1 = dm_cnt_fast.seq (acquire)
+    cbz x14, L_gate_slow
+    tbnz x14, #0, L_gate_slow
+
+    ubfx x11, x29, #2, #11        // index = (ret_addr >> 2) & 2047
+    adrp x12, _dm_cnt_tab@PAGE
+    add x12, x12, _dm_cnt_tab@PAGEOFF
+    add x12, x12, x11, lsl #4     // 16 bytes per entry: {ret, reg}
+    ldp x11, x13, [x12]           // x11 = ret, x13 = reg
+    cmp x11, x29
+    b.ne L_gate_slow
+
+    // Order cntvct_el0 after the acquire load of seq, snapshot calibration fields, then revalidate seq.
+    isb
+    mrs x10, cntvct_el0
+    ldp x11, x15, [x9, #8]        // x11 = cnt_base, x15 = ticks_base
+    subs x10, x10, x11            // x10 = d = cnt - cnt_base
+    b.lo L_gate_slow
+    ldp x11, x12, [x9, #24]       // x11 = q, x12 = frac
+    dmb ishld                     // order calibration loads before re-reading seq
+    ldr x9, [x9]                  // x9 = s2 = dm_cnt_fast.seq
+    cmp x9, x14                   // recalibration or disable overlapped -> slow path
+    b.ne L_gate_slow
+
+    umulh x12, x10, x12           // hi = (d * frac) >> 64
+    madd x10, x10, x11, x12       // d * q + hi
+    add x10, x10, x15             // x10 = ticks_base + d * q + hi
+
+    adr x11, L_cnt_reg_tbl
+    add x11, x11, x13, lsl #3
+    br x11
+
+    .p2align 3
+L_cnt_reg_tbl:
+    mov x0, x10;  b L_cnt_done
+    mov x1, x10;  b L_cnt_done
+    mov x2, x10;  b L_cnt_done
+    mov x3, x10;  b L_cnt_done
+    mov x4, x10;  b L_cnt_done
+    mov x5, x10;  b L_cnt_done
+    mov x6, x10;  b L_cnt_done
+    mov x7, x10;  b L_cnt_done
+    mov x8, x10;  b L_cnt_done
+    str x10, [x30, #-64]; b L_cnt_done
+    str x10, [x30, #-56]; b L_cnt_done
+    str x10, [x30, #-48]; b L_cnt_done
+    str x10, [x30, #-40]; b L_cnt_done
+    str x10, [x30, #-32]; b L_cnt_done
+    str x10, [x30, #-16]; b L_cnt_done
+    str x10, [x30, #-8];  b L_cnt_done
+    mov x16, x10; b L_cnt_done
+    mov x17, x10; b L_cnt_done
+    b L_gate_slow; nop
+    mov x19, x10; b L_cnt_done
+    mov x20, x10; b L_cnt_done
+    mov x21, x10; b L_cnt_done
+    mov x22, x10; b L_cnt_done
+    mov x23, x10; b L_cnt_done
+    mov x24, x10; b L_cnt_done
+    mov x25, x10; b L_cnt_done
+    mov x26, x10; b L_cnt_done
+    mov x27, x10; b L_cnt_done
+    mov x28, x10; b L_cnt_done
+
+L_cnt_done:
+    ldp x14, x15, [x30, #-16]
+    ldp x13, x12, [x30, #-32]
+    msr nzcv, x12
+    ldp x11, x12, [x30, #-48]
+    ldp x9, x10, [x30, #-64]
+    mov x30, x29
+    ret
+
+L_gate_slow:
+    ldp x14, x15, [x30, #-16]
+    ldp x13, x12, [x30, #-32]
+    msr nzcv, x12
+    ldp x11, x12, [x30, #-48]
+    ldp x9, x10, [x30, #-64]
     // The register frame (800 bytes) goes at the top of the gate stack, not below the guest's sp: on Horizon an SVC leaves the thread's stack as it was, including the words below sp.
     // A collector that records a thread's sp before a blocking call and then scans from there finds pointers its callees left below their returned frames: Streets of Rage 4's BRUTE
     // garbage collector parks a thread in Thread.Sleep with the caller's x20 only in such a word (main+0x2ff4c80's frame), which the old frame here overwrote, so a live array was freed.
@@ -114,10 +205,16 @@ _dm_gate:
     mov x1, sp                // regs
     bl _gate_dispatch
     ldr x9, [sp, #784]
+    mrs x10, fpcr
+    cmp x9, x10
+    b.eq 2f
     msr fpcr, x9
-    ldr x9, [sp, #776]
+2:  ldr x9, [sp, #776]
+    mrs x10, fpsr
+    cmp x9, x10
+    b.eq 3f
     msr fpsr, x9
-    ldr x9, [sp, #768]
+3:  ldr x9, [sp, #768]
     msr nzcv, x9
     ldp q0, q1, [sp, #256]
     ldp q2, q3, [sp, #288]

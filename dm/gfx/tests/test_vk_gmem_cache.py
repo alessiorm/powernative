@@ -250,11 +250,16 @@ def calls(m):
 
 @unittest.skipUnless(shutil.which('glslangValidator') and shutil.which('spirv-val'), 'needs glslang and SPIRV-Tools')
 class GmemCache(unittest.TestCase):
+    offsets = (0, 4, 8, 12)
+
     @classmethod
     def setUpClass(cls):
         with tempfile.TemporaryDirectory() as t:
             d = Path(t)
-            (d / 's.comp').write_text(SHADER)
+            shader = SHADER
+            for i, off in enumerate(cls.offsets[1:], 1):
+                shader = shader.replace(f'lo{i} = lo + {4*i}u', f'lo{i} = lo + {off}u')
+            (d / 's.comp').write_text(shader)
             r = subprocess.run(['glslangValidator', '-V', '--target-env', 'vulkan1.2', str(d / 's.comp'), '-o', str(d / 's.spv')], capture_output=True, text=True)
             assert r.returncode == 0, r.stdout + r.stderr
             m = spv.Module((d / 's.spv').read_bytes())
@@ -321,13 +326,18 @@ class GmemCache(unittest.TestCase):
                 self.assertEqual(got, want, f'base {hi:#x}:{lo:#x}, second {second[1]:#x}:{second[0]:#x}')
                 n += 1
                 a = lo | hi << 32
-                where = [next((j for j, (s_, e_, dl) in enumerate(pools) if s_ <= a + 4 * k < e_), None) for k in range(4)]
+                where = [next((j for j, (s_, e_, dl) in enumerate(pools) if s_ <= a + self.offsets[k] < e_), None) for k in range(4)]
                 kinds.add('in' if len(set(where)) == 1 and where[0] is not None else 'none' if set(where) == {None} else 'two pools' if None not in where else 'leaves')
                 for k in range(4):
-                    w = next((word_at(a + 4 * k + dl) for s_, e_, dl in pools if s_ <= a + 4 * k < e_), 0)
+                    w = next((word_at(a + self.offsets[k] + dl) for s_, e_, dl in pools if s_ <= a + self.offsets[k] < e_), 0)
                     self.assertEqual(got[0][8 + k], w, f'word {k} of {a:#x}: the pool\'s, or 0 in no pool')
         self.assertGreater(n, 150)
         self.assertEqual(kinds, {'in', 'none', 'two pools', 'leaves'}, 'runs inside a pool, in none, across two touching pools, leaving a pool')
+
+
+class GmemSpaced(GmemCache):
+    # The same shader, including an independent contiguous pair after the store.
+    offsets = (0, 4, 16, 32)
 
 
 def vector_locals(m):

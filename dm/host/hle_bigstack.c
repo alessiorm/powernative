@@ -9,6 +9,7 @@
 // Only register arguments are carried over: functions with more than 8 integer / 8 floating-point arguments, or variadic ones reading from the stack, cannot use it.
 // iOS does not allow generating executable code at run time, so the stubs are generated at compile time by the macro, not written at run time as DM_HLECOUNT does
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <sys/mman.h>
 #include "dm.h"
@@ -18,15 +19,20 @@ int dm_guest_as_contains(uintptr_t a);   // hle_svc.c
 #define BS_SIZE (512u << 10)
 #define BS_GUARD 16384u
 static pthread_key_t g_bs_key;
+static _Atomic int g_bs_ready;
 static pthread_once_t g_bs_once = PTHREAD_ONCE_INIT;
 static void bs_free(void *top) { if (top) munmap((uint8_t *)top - BS_SIZE - BS_GUARD, BS_SIZE + BS_GUARD); }
-static void bs_init(void) { if (pthread_key_create(&g_bs_key, bs_free)) die("big stack pthread_key_create"); }
+static void bs_init(void) {
+    if (pthread_key_create(&g_bs_key, bs_free)) die("big stack pthread_key_create");
+    atomic_store_explicit(&g_bs_ready, 1, memory_order_release);
+}
 
 // sp inside the guest address block -> the top of this thread's host stack (16-byte aligned); otherwise 0 (no switch)
 uintptr_t dm_bigstack_top(uintptr_t sp);
 uintptr_t dm_bigstack_top(uintptr_t sp) {
     if (!dm_guest_as_contains(sp)) return 0;
-    pthread_once(&g_bs_once, bs_init);
+    if (__builtin_expect(!atomic_load_explicit(&g_bs_ready, memory_order_acquire), 0))
+        pthread_once(&g_bs_once, bs_init);
     uint8_t *top = pthread_getspecific(g_bs_key);
     if (!top) {
         uint8_t *m = mmap(NULL, BS_SIZE + BS_GUARD, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);

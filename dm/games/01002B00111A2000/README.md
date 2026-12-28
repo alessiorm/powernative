@@ -1,5 +1,9 @@
 # Hyrule Warriors: Age of Calamity (`01002B00111A2000`)
 
+**Android 1.4.1 (`v458752`), provisional.** Registered the module IDs listed by [Peanuts Kits](https://github.com/davdxpx/peanuts-kits/tree/a9b148b4f6c9e7c7235c3f072ffb7730064bde23/kits/01002B00111A2000). This version still needs a Banana Native phone run. Check default pacing first and verify the frame-step matcher separately before relying on higher frame rates.
+
+Peanuts Kits credits for the published build information and reports include intermission88, igawa6, bryan-era24, g0giberry, davdxpx. The upstream registry is GPL-3.0-only, copyright 2026 igawa6, davdxpx and contributors.
+
 Update 1.3.0 (v327680) over the base game, with four DLC packages (one is only a licence). SDK 9.6.0. Koei Tecmo's KTGL engine on NVN. Modules `main`, `subsdk0` (Nintendo's movie library, NintendoSDK_movie, as in Metroid Dread) and `sdk`. Plays on the iPhone; 60 fps (30 on the Switch) through the host's frame step. Started from the NSP script's provisional profile.
 
 ## What it needs

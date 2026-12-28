@@ -3,23 +3,43 @@
 #include "../hle_misc.c"
 void dm_applet_enter(const char *name) { (void)name; }   // hle_oe.c: the shop and error stand-ins hold the game out of focus
 void dm_applet_leave(void) {}
+#ifndef __ANDROID__
 #include <mach-o/getsect.h>
+#endif
+#include <sys/stat.h>
+#include <unistd.h>
 
 static int unexpected, checks, fails;
 void *guest_sym(const char *name) { (void)name; unexpected++; return NULL; }
 module_t *module_of(const void *p) { (void)p; unexpected++; return NULL; }
-void hle_bind_system_event(void *g, int autoclear) { (void)g; (void)autoclear; unexpected++; }
+static void *expect_ev, *bound_ev; static int bound_ac = -1, bound_n;
+void hle_bind_system_event(void *g, int autoclear) {
+    if (expect_ev && g == expect_ev) { bound_ev = g; bound_ac = autoclear; bound_n++; return; }
+    (void)g; (void)autoclear; unexpected++;
+}
+uint32_t dm_sf_host_session(const char *name) { (void)name; unexpected++; return 0; }   // hle_sf.c: the camera library's context (h_cam_Context), not reached here
+// hle_fs.c: whether an add-on's DM_AOC_DIR entry opens; here index 2 does not (a .nup without that add-on, a cut-off image), the rest do
+static int usable_calls;
+int dm_aoc_usable(int index) { usable_calls++; return index != 2; }
 // hle_codec_video.c: GameChat's camera images, recorded
 static int blanks_live, blank_w, blank_h; static uint32_t blank_next = 0x80000000u;
 uint32_t dm_native_image_blank(uint32_t w, uint32_t h) { blanks_live++; blank_w = (int)w; blank_h = (int)h; return ++blank_next; }
 void dm_native_image_blank_free(uint32_t handle) { if (handle >> 31) blanks_live--; }
 // The big-stack take-overs' stubs (HLE_FORCE_BIG) jump here with the implementation in x16; off a guest stack the real entry calls it straight
-__asm__(".text\n.p2align 2\n.globl _dm_bigstack_enter\n_dm_bigstack_enter:\n    br x16\n");
+__asm__(".text\n.p2align 2\n.globl " PLAT_ASM_SYM(dm_bigstack_enter) "\n" PLAT_ASM_SYM(dm_bigstack_enter) ":\n    br x16\n");
+#ifndef __ANDROID__
 extern const struct mach_header_64 _mh_execute_header;
+#endif
 #define CHECK(c, msg) do { checks++; if (!(c)) { fails++; fprintf(stderr, "FAIL: %s\n", msg); } } while (0)
 static void *hook(const char *name) {
+#ifdef __ANDROID__
+    extern const hle_force_ent __start_swforce[], __stop_swforce[];
+    const hle_force_ent *e = __start_swforce;
+    size_t bytes = (__stop_swforce - e) * sizeof *e;
+#else
     unsigned long bytes = 0;
     const hle_force_ent *e = (const hle_force_ent *)getsectiondata(&_mh_execute_header, "__DATA", "swforce", &bytes);
+#endif
     void *fn = NULL; unsigned count = 0;
     for (size_t i = 0; e && i < bytes / sizeof *e; i++) {
         if (strcmp(e[i].name, name)) continue;
@@ -91,6 +111,50 @@ int main(void) {
     if (vwin) { uint64_t nw = vwin(NULL); CHECK(nw && dm_native_window_offscreen((const void *)(uintptr_t)nw), "the virtual camera's native window is the off-screen one"); }
     int other = 0;
     CHECK(!dm_native_window_offscreen(NULL) && !dm_native_window_offscreen(&other), "display or null native windows are not off-screen");
+    // GameChat's local camera mode event and mode query (CameraImageProcessingMode is 1 byte, uint8_t)
+    Result (*cam_mode_ev)(void *) = hook("_ZN2nn4chat50AttachToLocalCameraImageProcessingModeChangedEventEPNS_2os11SystemEventE");
+    Result (*cam_mode_get)(uint8_t *) = hook("_ZN2nn4chat33GetLocalCameraImageProcessingModeEPNS0_25CameraImageProcessingModeE");
+    if (cam_mode_ev) {
+        uint8_t ev_storage[0x40] = {0};
+        expect_ev = ev_storage; bound_ev = NULL; bound_ac = -1; bound_n = 0;
+        CHECK(cam_mode_ev(ev_storage) == RES_OK && bound_n == 1 && bound_ev == ev_storage && bound_ac == 0,
+              "local camera mode event binds manual-clear and succeeds");
+        expect_ev = NULL;
+    }
+    if (cam_mode_get) {
+        uint8_t mode_buf[4] = {0xaa, 0xbb, 0xcc, 0xdd};
+        CHECK(cam_mode_get(mode_buf) == RES_OK && mode_buf[0] == 0 && mode_buf[1] == 0xbb && mode_buf[2] == 0xcc && mode_buf[3] == 0xdd,
+              "local camera mode writes 1-byte default without clobbering adjacent bytes");
+        CHECK(cam_mode_get(NULL) == RES_OK, "local camera mode tolerates null out pointer");
+    }
+    // GameChat's local camera zoom, the camera play support applet and the members' audio streams, with no camera and no chat
+    Result (*zoom_ev)(void *) = hook("_ZN2nn4chat48AttachToLocalCameraZoomMagnificationChangedEventEPNS_2os11SystemEventE");
+    float (*zoom_get)(void) = hook("_ZN2nn4chat31GetLocalCameraZoomMagnificationEv");
+    Result (*zoom_set)(float) = hook("_ZN2nn4chat31SetLocalCameraZoomMagnificationEf");
+    Result (*play_support)(int, unsigned) = hook("_ZN2nn4chat21ShowCameraPlaySupportENS0_25CameraImageProcessingModeEb");
+    Result (*read_audio)(size_t *, void *, size_t, const void *) = hook("_ZN2nn4chat15ReadAudioStreamEPmPvmRKNS_7account23NetworkServiceAccountIdE");
+    void (*stop_audio)(const void *) = hook("_ZN2nn4chat24StopAudioStreamRecordingERKNS_7account23NetworkServiceAccountIdE");
+    void (*audio_buf_end)(void) = hook("_ZN2nn4chat28DestroyAudioStreamWorkBufferEv");
+    if (zoom_ev) {
+        uint8_t ev_storage[0x40] = {0};
+        expect_ev = ev_storage; bound_ev = NULL; bound_ac = -1; bound_n = 0;
+        CHECK(zoom_ev(ev_storage) == RES_OK && bound_n == 1 && bound_ev == ev_storage && bound_ac == 0, "local camera zoom event binds manual-clear and succeeds");
+        expect_ev = NULL;
+    }
+    if (zoom_get && zoom_set) {
+        CHECK(zoom_get() == 1.0f, "local camera zoom starts at 1.0");
+        CHECK(zoom_set(2.5f) == RES_OK && zoom_get() == 2.5f, "local camera zoom returns what the game set");
+        CHECK(zoom_set(1.0f) == RES_OK && zoom_get() == 1.0f, "local camera zoom set back");
+    }
+    if (play_support) CHECK(play_support(0, 1) == RES_OK, "camera play support applet: not shown, success");
+    uint64_t member[2] = {1, 2}; uint8_t audio[64]; size_t got = 99;
+    if (read_audio) {
+        memset(audio, 0x5a, sizeof audio);
+        CHECK(read_audio(&got, audio, sizeof audio, member) == RES_OK && got == 0 && audio[0] == 0x5a && audio[63] == 0x5a, "member audio stream: nothing read, buffer untouched");
+        CHECK(read_audio(NULL, audio, sizeof audio, member) == RES_OK, "member audio stream tolerates a null size");
+    }
+    if (stop_audio) stop_audio(member);
+    if (audio_buf_end) audio_buf_end();
     CHECK(unexpected == 0, "no guest symbol lookup or event binding");
     printf("pctl: %d checks, %d failed\n", checks, fails);
     return fails != 0;

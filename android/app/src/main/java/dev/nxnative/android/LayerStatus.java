@@ -58,7 +58,7 @@ final class LayerStatus {
      * built: shaders built while playing (built.tsv's ok rows); pending: requests not settled; paused: as {@link #label}; gaveUp: the watcher stopped asking the packer
      */
     static String panelLine(boolean on, boolean hasLibrary, int built, int pending, String paused, boolean gaveUp) {
-        if (!on) return hasLibrary ? Words.s("game_shaders_from_the_prepared_library", "Shaders: from the prepared library only (building while playing is off)") : Words.s("game_shaders_not_built_while_playing", "Shaders: not built while playing (off for this run)");
+        if (!on) return hasLibrary ? Words.s("game_shaders_from_the_prepared_library", "Shaders: from the ready-made set only (building while playing is off)") : Words.s("game_shaders_not_built_while_playing", "Shaders: not built while playing (off for this run)");
         if (pending <= 0) {
             if (hasLibrary) return Words.s("game_all_shaders_ready", "All shaders ready");
             return String.format(Locale.US, "Shaders: built while playing · %,d built · none waiting", built);

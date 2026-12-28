@@ -1,0 +1,36 @@
+# Overcooked! 2 - Nintendo Switch 2 Edition, SDK 20.5.14 (Ounce).
+
+# ---- Identity ----
+title_id	04006FD0080B2001
+program_id	04006FD0080B2001
+
+# ---- App ----
+name	Overcooked! 2 - Nintendo Switch 2 Edition
+ipa	Overcooked2Switch2Edition.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+build	v0	1.0.19	main=973e1bd527ceda02c8c1c432c3904849	sdk=dfb937c3d3e764f8393c5ce38dd276bf
+package	v0
+shader_versions	v0
+
+# ---- Files ----
+# every module main imports from
+modules	main sdk
+romfs_marker	Data/resources.assets.resS
+zip_store	.assets:.dat:.png:.resource:.ress:.metallib
+
+# ---- Memory ----
+# the NPDM declares 16 MB of system resource (virtual address memory) and main never sets a heap: a 5 GB block with a 4.375 GB alias region, where the game maps its memory itself
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+# the sdk is built for the Switch 2 (spec: Ounce): its 9 GB pool
+app_pool	0x240000000
+# the NPDM declares 16 MB of system resource
+sys_resource	0x1000000
+core_mask	0x3f
+
+# ---- Shader split ----
+shader_groups	/Data/=data
+shader_note	Overcooked! 2 - Nintendo Switch 2 Edition shaders

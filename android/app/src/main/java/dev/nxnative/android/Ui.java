@@ -39,7 +39,7 @@ import android.widget.TextView;
 final class Ui {
     private Ui() {}
 
-    enum Kind { PRIMARY, TONAL, SOFT, DANGER, QUIET }   // SOFT: an outlined button for use on a tinted surface
+    enum Kind { PRIMARY, TONAL, SOFT, DANGER, QUIET }   // SOFT: a subtle fill for use on a tinted surface
 
     static final int GAP = 12, SECTION_GAP = 24;
 
@@ -81,6 +81,17 @@ final class Ui {
         t.setTypeface(face(weight));
         t.setLineSpacing(0, 1.1f);
         return t;
+    }
+
+    /** Android text selection makes a label a controller target. Keep touch copying without taking input focus. */
+    static void copyOnHold(TextView text) {
+        text.setFocusable(false);
+        text.setOnLongClickListener(v -> {
+            android.content.ClipboardManager clipboard = v.getContext().getSystemService(android.content.ClipboardManager.class);
+            if (clipboard == null) return false;
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Banana Native", text.getText().toString()));
+            return true;
+        });
     }
 
     static TextView title(Context c, CharSequence s) {
@@ -129,7 +140,7 @@ final class Ui {
 
     /**
      * Details, closed by default: a "Details" text button that opens the technical part of a message (file paths, a tool's last error line, build IDs, the logs'
-     * folder) as selectable text with Copy, so the main text stays short and plain and the rest can still be read, copied and sent with a report. set("") hides it all
+     * folder) as read-only text with Copy, so the main text stays short and plain and the rest can still be read, copied and sent with a report. set("") hides it all
      */
     static final class Details extends LinearLayout {
         final Button toggle;
@@ -140,10 +151,9 @@ final class Ui {
             super(c);
             setOrientation(VERTICAL);
             toggle = button(c, Tx.s(R.string.game_details), Kind.QUIET, v -> open(!isOpen()));
-            toggle.setPadding(dp(c, 4), 0, dp(c, 4), 0);
+            flat(toggle);
             addView(toggle, wrap());
             text = small(c, "");
-            text.setTextIsSelectable(true);
             text.setVisibility(GONE);
             addView(text, fill());
             copy = button(c, Tx.s(R.string.common_copy_details), Kind.QUIET, v -> {
@@ -151,10 +161,18 @@ final class Ui {
                 if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("Banana Native details", text.getText()));
                 android.widget.Toast.makeText(c, Tx.s(R.string.common_details_copied), android.widget.Toast.LENGTH_SHORT).show();
             });
-            copy.setPadding(dp(c, 4), 0, dp(c, 4), 0);
+            flat(copy);
             copy.setVisibility(GONE);
             addView(copy, wrap());
             open(false);
+        }
+
+        /** A text button whose words start at the column's own edge, under the text above it */
+        private static void flat(Button b) {
+            b.setPadding(0, 0, dp(b.getContext(), 12), 0);
+            b.setMinWidth(0);
+            b.setMinimumWidth(0);
+            b.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         }
 
         boolean isOpen() { return text.getVisibility() == VISIBLE; }
@@ -206,7 +224,7 @@ final class Ui {
         TextView t = text(c, n.isEmpty() ? "?" : n.substring(0, n.offsetByCodePoints(0, 1)).toUpperCase(java.util.Locale.ROOT), sizeDp * 0.4f, R.color.bn_on_banana, 800);
         t.setGravity(Gravity.CENTER);
         t.setIncludeFontPadding(false);
-        t.setBackground(round(col(c, R.color.bn_banana), dp(c, 22), 0, 0));
+        t.setBackground(round(col(c, R.color.bn_banana), dp(c, Math.min(22, sizeDp * 0.24f)), 0, 0));
         t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         t.setLayoutParams(new LinearLayout.LayoutParams(dp(c, sizeDp), dp(c, sizeDp)));
         return t;
@@ -249,7 +267,7 @@ final class Ui {
         t.setBackground(d);
         t.setTextColor(android.graphics.Color.TRANSPARENT);   // only hidden, so the letter is still there if the tile is reused for another game
         t.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override public void getOutline(View v, android.graphics.Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(c, 22)); }
+            @Override public void getOutline(View v, android.graphics.Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), Math.min(dp(c, 22), v.getWidth() * 0.24f)); }   // a small cover gets smaller corners
         });
         t.setClipToOutline(true);
     }
@@ -312,6 +330,39 @@ final class Ui {
         return v;
     }
 
+    /** The header of rows that fold away: its label, "Show 12" or "Hide", and a chevron. The whole line is the touch target */
+    static final class Fold {
+        final LinearLayout head;
+        final TextView act;
+        private final String label;
+        private final ImageView chevron;
+
+        Fold(Context c, String label, View.OnClickListener l) {
+            this.label = label;
+            head = row(c);
+            head.setMinimumHeight(dp(c, 44));
+            head.setBackground(ripple(c, round(Color.TRANSPARENT, dp(c, 12), 0, 0)));
+            head.addView(section(c, label), weight());
+            act = text(c, "", 13, R.color.bn_accent, 700);
+            act.setPadding(dp(c, 8), 0, dp(c, 4), 0);
+            head.addView(act);
+            chevron = new ImageView(c);
+            chevron.setImageDrawable(icon(c, R.drawable.ic_chevron, R.color.bn_accent));
+            chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            head.addView(chevron, new LinearLayout.LayoutParams(dp(c, 20), dp(c, 20)));
+            head.setClickable(true);
+            head.setFocusable(true);
+            head.setOnClickListener(l);
+        }
+
+        /** What the header says for its count rows */
+        void show(boolean open, int count) {
+            act.setText(open ? Tx.s(R.string.common_hide) : Tx.s(R.string.game_show_n, count));
+            chevron.setRotation(open ? -90 : 90);
+            head.setContentDescription(label + ": " + act.getText());
+        }
+    }
+
     // ---- Pages ----
 
     /**
@@ -347,6 +398,7 @@ final class Ui {
         View scrim = new View(a);
         scrim.setBackgroundColor((col(a, R.color.bn_bg) & 0x00FFFFFF) | 0xEE000000);
         ScrollView scroll = fixed ? new FixedScroll(a) : new ScrollView(a);
+        scroll.setFocusable(false);
         scroll.setFillViewport(true);
         if (fixed) scroll.setVerticalScrollBarEnabled(false);
         scroll.setClipToPadding(false);
@@ -392,7 +444,7 @@ final class Ui {
             TextView s = text(c, subtitle, 11, R.color.bn_accent, 600);
             s.setMaxLines(3);   // the build tag and its commit wrap rather than end in an ellipsis
             s.setEllipsize(TextUtils.TruncateAt.END);
-            s.setTextIsSelectable(true);
+            copyOnHold(s);
             col.addView(s);
             h.addView(col, weight());
         }
@@ -436,15 +488,16 @@ final class Ui {
     // ---- Buttons ----
 
     private static void style(Context c, View b, Kind k, float radiusDp) {
-        int fill, stroke = 0;
+        int fill;
         switch (k) {
             case PRIMARY: fill = col(c, R.color.bn_banana); break;
             case TONAL: fill = col(c, R.color.bn_tint); break;
-            case SOFT: fill = Color.TRANSPARENT; stroke = col(c, R.color.bn_card_stroke); break;
+            case SOFT: fill = (col(c, R.color.bn_text) & 0x00FFFFFF) | 0x14000000; break;
             case DANGER: fill = col(c, R.color.bn_danger_tint); break;
             default: fill = Color.TRANSPARENT; break;
         }
-        b.setBackground(ripple(c, round(fill, dp(c, radiusDp), stroke, stroke != 0 ? dp(c, 1.5f) : 0)));
+        b.setBackground(ripple(c, round(fill, dp(c, radiusDp), 0, 0)));
+        PadFocus.action(b);
     }
 
     private static int textColor(Kind k) {
@@ -458,7 +511,7 @@ final class Ui {
 
     /**
      * A button: 48 dp high, 14 dp corners, one line (labels are kept short; the button grows to fit its label, and a half-width one ellipsizes rather than wraps).
-     * PRIMARY banana yellow, TONAL the soft tint, SOFT an outline, DANGER red-orange on its tint, QUIET text only in the accent. Disabled ones fade
+     * PRIMARY banana yellow, TONAL the soft tint, SOFT a subtle fill, DANGER red-orange on its tint, QUIET text only in the accent. Disabled ones fade
      */
     static Button button(Context c, CharSequence s, Kind k, View.OnClickListener l) {
         Button b = new Button(c) {
@@ -543,9 +596,6 @@ final class Ui {
         return v;
     }
 
-    /** A card's ⋯ (Manage): borderless */
-    static ImageView more(Context c, String description, View.OnClickListener l) { return iconButton(c, R.drawable.ic_more, description, Kind.QUIET, l); }
-
     /** Two buttons side by side, each half the width */
     static LinearLayout pair(Context c, View a, View b) {
         LinearLayout r = row(c);
@@ -596,10 +646,12 @@ final class Ui {
 
         Setting(Context c, String emoji, String title, View.OnClickListener l) {
             view = row(c);
+            view.setTag(Setting.class);   // a dialog takes its side padding off (scrolled)
             view.setPadding(dp(c, 8), dp(c, 4), dp(c, 8), dp(c, 4));
             view.setMinimumHeight(dp(c, 44));
             view.setBackground(ripple(c, round(Color.TRANSPARENT, dp(c, 12), 0, 0)));
-            view.setOnClickListener(l);
+            // Android marks even a null listener clickable. Rows with an action added later become focusable then.
+            if (l != null) view.setOnClickListener(l);
             tile = text(c, emoji, 15, R.color.bn_text, 400);
             tile.setGravity(Gravity.CENTER);
             tile.setIncludeFontPadding(false);
@@ -641,6 +693,7 @@ final class Ui {
             lp.topMargin = dp(c, 3);
             col.addView(tags, lp);
             note = small(c, "");
+            note.setTextSize(12);
             note.setMaxLines(8);
             note.setEllipsize(TextUtils.TruncateAt.END);
             note.setVisibility(View.GONE);   // shown by note(…)
@@ -657,8 +710,34 @@ final class Ui {
             ch.setImageDrawable(icon(c, R.drawable.ic_chevron, R.color.bn_text_2));
             ch.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             view.addView(ch, new LinearLayout.LayoutParams(dp(c, 20), dp(c, 20)));
+            picks = true;
+            place();
             return this;
         }
+
+        private boolean picks;   // a row that opens a choice (chevron): its value may stand at the end of the line
+
+        /**
+         * Where the value goes: a choice's short value at the end of the row, before the chevron, on a window with room for it; a longer one, or a switch's description,
+         * on its own line under the title
+         */
+        private void place() {
+            Context c = view.getContext();
+            CharSequence s = value.getText();
+            boolean end = picks && s.length() <= END_VALUE && s.toString().indexOf('\n') < 0 && c.getResources().getConfiguration().screenWidthDp >= 600;
+            if (end == (value.getParent() == view)) return;
+            ((ViewGroup) value.getParent()).removeView(value);
+            value.setTextSize(end ? 14 : 12);
+            value.setMaxLines(end ? 1 : 8);
+            if (end) view.addView(value, 2, wrap());
+            else {
+                LinearLayout.LayoutParams vp = fill();
+                vp.topMargin = dp(c, 1);
+                ((LinearLayout) title.getParent()).addView(value, 1, vp);
+            }
+        }
+
+        private static final int END_VALUE = 34;   // characters of a value that fit beside a title
 
         /** A switch at the end; a tap anywhere on a row without its own action flips it (when it is enabled) */
         Setting toggle(Context c, boolean on, android.widget.CompoundButton.OnCheckedChangeListener l) {
@@ -666,11 +745,14 @@ final class Ui {
             toggle.setChecked(on);
             toggle.setOnCheckedChangeListener((b, x) -> { if (l != null) l.onCheckedChanged(b, x); says(); });   // the value line follows the switch (says)
             view.addView(toggle);
-            if (!view.hasOnClickListeners()) view.setOnClickListener(v -> { if (toggle.isEnabled()) toggle.toggle(); });
+            if (!view.hasOnClickListeners()) {
+                toggle.setFocusable(false);   // one stop for the whole row when both taps do the same thing
+                view.setOnClickListener(v -> { if (toggle.isEnabled()) toggle.toggle(); });
+            }
             return this;
         }
 
-        Setting value(CharSequence s) { value.setText(s); value.setVisibility(s == null || s.length() == 0 ? View.GONE : View.VISIBLE); return this; }
+        Setting value(CharSequence s) { value.setText(s); value.setVisibility(s == null || s.length() == 0 ? View.GONE : View.VISIBLE); place(); return this; }
         /** What the setting needs before it works, in a short line of its own under the value (null: none), so the value still says what the setting does */
         Setting status(CharSequence s) { status.setText(s); status.setVisibility(s == null || s.length() == 0 ? View.GONE : View.VISIBLE); return this; }
         /** The tag on the tags' line (null: none); warn picks the warning tint (Ui.tag) */
@@ -706,6 +788,25 @@ final class Ui {
             tile.setTextSize(14);
             title.setTextSize(14);
             return this;
+        }
+    }
+
+    /** Side by side when all the labels and their focus margins fit. Recheck on resize and when text grows. */
+    static final class RadioRow extends android.widget.RadioGroup {
+        RadioRow(Context c) { super(c); setOrientation(HORIZONTAL); }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int room = MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
+            boolean bounded = MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED;
+            for (int i = 0; i < getChildCount() && bounded && room >= 0; i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) continue;
+                child.measure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
+                LayoutParams lp = (LayoutParams) child.getLayoutParams();
+                room -= child.getMeasuredWidth() + lp.leftMargin + lp.rightMargin;
+            }
+            setOrientation(bounded && room < 0 ? VERTICAL : HORIZONTAL);
+            super.onMeasure(widthSpec, heightSpec);
         }
     }
 
@@ -758,6 +859,7 @@ final class Ui {
         LinearLayout out = new LinearLayout(c);
         out.setOrientation(LinearLayout.VERTICAL);
         android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(c);
+        hs.setFocusable(false);
         hs.setHorizontalScrollBarEnabled(false);
         hs.setOverScrollMode(View.OVER_SCROLL_NEVER);
         LinearLayout row = row(c);
@@ -794,7 +896,10 @@ final class Ui {
     /** One entry of a page's side rail (wide screens: the sections of Game settings): an emoji and a label, the current one on the tint in the accent */
     static TextView navItem(Context c, String emoji, CharSequence label, boolean selected, View.OnClickListener l) {
         TextView t = text(c, emoji + "   " + label, 15, selected ? R.color.bn_accent : R.color.bn_text, selected ? 700 : 600);
-        t.setSingleLine(true);
+        t.setMaxLines(2);   // a long name in another language wraps (German "Dateien und Einrichtung")
+        android.text.SpannableString words = new android.text.SpannableString(t.getText());
+        words.setSpan(new android.text.style.LeadingMarginSpan.Standard(0, Math.round(t.getPaint().measureText(emoji + "   "))), 0, words.length(), 0);   // its second line under the words
+        t.setText(words);
         t.setEllipsize(TextUtils.TruncateAt.END);
         t.setGravity(Gravity.CENTER_VERTICAL);
         t.setMinHeight(dp(c, 46));
@@ -842,15 +947,146 @@ final class Ui {
 
     // ---- Dialogs ----
 
+    static final int DIALOG_EDGE = 24;   // the framework's own dialog padding (title, message, buttons): the content of every dialog starts at the same edge
+
     /** A dialog whose content scrolls (a short screen, the folded phone, landscape): every custom dialog view goes through here */
-    static AlertDialog.Builder sheet(Activity a, CharSequence title, View content) {
+    static AlertDialog.Builder sheet(Activity a, CharSequence title, View content) { return new PadFocus.Builder(a).setTitle(title).setView(scrolled(a, content)); }
+
+    /** A choice dialog that says under its title what the setting does (about; null: the title alone), so the setting's row can stay at its name and its value */
+    static AlertDialog.Builder choice(Activity a, CharSequence title, CharSequence about) {
+        AlertDialog.Builder b = new PadFocus.Builder(a);
+        if (about == null || about.length() == 0) return b.setTitle(title);
+        LinearLayout top = new LinearLayout(a);
+        top.setOrientation(LinearLayout.VERTICAL);
+        top.setPadding(dp(a, DIALOG_EDGE), dp(a, 20), dp(a, DIALOG_EDGE), dp(a, 4));
+        TextView t = text(a, title, 20, R.color.bn_text, 700);
+        t.setAccessibilityHeading(true);
+        top.addView(t);
+        add(top, small(a, about), 6);
+        return b.setCustomTitle(top);
+    }
+
+    /** The same under a game: its cover beside the title and one line on what this is about */
+    static AlertDialog.Builder sheet(Activity a, View cover, CharSequence title, CharSequence sub, View content) {
+        LinearLayout top = row(a);
+        top.setPadding(dp(a, DIALOG_EDGE), dp(a, 20), dp(a, DIALOG_EDGE), dp(a, 12));
+        top.addView(cover);
+        LinearLayout words = new LinearLayout(a);
+        words.setOrientation(LinearLayout.VERTICAL);
+        words.setPaddingRelative(dp(a, 14), 0, 0, 0);
+        TextView t = text(a, title, 20, R.color.bn_text, 700);
+        t.setMaxLines(2);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setAccessibilityHeading(true);
+        words.addView(t);
+        if (sub != null && sub.length() > 0) add(words, small(a, sub), 2);
+        top.addView(words, weight());
+        return new PadFocus.Builder(a).setCustomTitle(top).setView(scrolled(a, content));
+    }
+
+    private static ScrollView scrolled(Activity a, View content) {
         ScrollView sv = new ScrollView(a);
+        sv.setFocusable(false);
         sv.setFillViewport(true);
         sv.setClipToPadding(false);
-        int p = dp(a, 20);
+        int p = dp(a, DIALOG_EDGE);
         content.setPadding(p, dp(a, 4), p, dp(a, 8));
+        if (content instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) content).getChildCount(); i++) {   // a setting's row brings its own side padding: not here
+            View row = ((ViewGroup) content).getChildAt(i);
+            if (row.getTag() == Setting.class) row.setPadding(0, row.getPaddingTop(), 0, row.getPaddingBottom());
+        }
         sv.addView(content);
-        return new PadFocus.Builder(a).setTitle(title).setView(sv);
+        return sv;
+    }
+
+    /**
+     * A dialog's options as cards to pick one of, each with what it does and how long it takes in plain sight ("Full update | Recommended | 17-31 min"): for a
+     * choice that decides how long the player waits. The picked one has the accent's edge and a filled radio
+     */
+    static final class Choices extends LinearLayout {
+        private int picked;
+
+        Choices(Context c) { super(c); setOrientation(VERTICAL); }
+
+        int picked() { return picked; }
+
+        Choices option(CharSequence title, CharSequence tag, CharSequence trailing, CharSequence sub) {
+            Context c = getContext();
+            int me = getChildCount();
+            LinearLayout r = row(c);
+            r.setPadding(dp(c, 14), dp(c, 12), dp(c, 14), dp(c, 12));
+            android.widget.RadioButton dot = new android.widget.RadioButton(c);
+            dot.setClickable(false);
+            dot.setFocusable(false);
+            dot.setBackground(null);
+            dot.setMinWidth(0);
+            dot.setMinimumWidth(0);
+            dot.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            r.addView(dot, wrap());
+            LinearLayout words = new LinearLayout(c);
+            words.setOrientation(VERTICAL);
+            words.setPaddingRelative(dp(c, 10), 0, 0, 0);
+            LinearLayout first = row(c);
+            TextView t = text(c, title, 16, R.color.bn_text, 700);
+            first.addView(t);
+            if (tag != null) {
+                LinearLayout.LayoutParams lp = wrap();
+                lp.setMarginStart(dp(c, 8));
+                first.addView(Ui.tag(c, tag, false), lp);
+            }
+            first.addView(spacer(c));
+            if (trailing != null) first.addView(text(c, trailing, 14, R.color.bn_text, 600));
+            words.addView(first, fill());
+            if (sub != null) Ui.add(words, small(c, sub), 2);
+            r.addView(words, weight());
+            r.setFocusable(true);
+            r.setClickable(true);
+            r.setOnClickListener(v -> pick(me));
+            r.setContentDescription(title + (tag == null ? "" : ", " + tag) + (trailing == null ? "" : ", " + trailing) + (sub == null ? "" : ". " + sub));
+            Ui.add(this, r, 8);
+            pick(picked);
+            return this;
+        }
+
+        void pick(int k) {
+            picked = k;
+            Context c = getContext();
+            for (int i = 0; i < getChildCount(); i++) {
+                boolean on = i == k;
+                LinearLayout r = (LinearLayout) getChildAt(i);
+                ((android.widget.RadioButton) r.getChildAt(0)).setChecked(on);
+                r.setSelected(on);
+                r.setStateDescription(on ? Tx.s(R.string.common_selected) : null);
+                r.setBackground(ripple(c, round(on ? col(c, R.color.bn_tint) : Color.TRANSPARENT, dp(c, 16), col(c, on ? R.color.bn_banana_deep : R.color.bn_card_stroke), dp(c, on ? 2 : 1))));
+            }
+        }
+    }
+
+    /**
+     * A dialog over the running game: the launcher's look, always the dark one (the panel and the picture behind it are dark, whatever the phone's mode). The game's
+     * screen has the system's theme, whose dialogs look like another app's
+     */
+    static AlertDialog.Builder gameDialog(Activity a) {
+        android.view.ContextThemeWrapper c = new android.view.ContextThemeWrapper(a, R.style.Theme_Banana_Dialog);
+        android.content.res.Configuration night = new android.content.res.Configuration();
+        night.uiMode = android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        c.applyOverrideConfiguration(night);
+        return new PadFocus.Builder(c, R.style.Theme_Banana_Dialog);
+    }
+
+    /** Shows a dialog whose neutral button opens the box `more` at the end of its content (and then goes) in place of closing the dialog */
+    static AlertDialog showWithMore(AlertDialog.Builder b, View more) {
+        more.setVisibility(View.GONE);
+        AlertDialog d = b.setNeutralButton(Tx.s(R.string.common_more_options), null).show();
+        Button n = d.getButton(AlertDialog.BUTTON_NEUTRAL);
+        if (n != null) n.setOnClickListener(v -> {
+            more.setVisibility(View.VISIBLE);
+            n.setVisibility(View.INVISIBLE);   // its place stays, so the other buttons do not move
+            more.post(() -> more.requestRectangleOnScreen(new android.graphics.Rect(0, 0, more.getWidth(), more.getHeight()), false));
+            java.util.ArrayList<View> l = PadFocus.focusables(more);
+            if (!more.isInTouchMode() && !l.isEmpty()) l.get(0).requestFocus();   // a controller goes on in what just opened
+        });
+        return d;
     }
 
     /**
@@ -859,12 +1095,79 @@ final class Ui {
     static void confirmDanger(Activity a, String title, CharSequence message, String yes, Runnable r) {
         AlertDialog d = new PadFocus.Builder(a).setTitle(title).setMessage(message)
                 .setPositiveButton(yes, (x, w) -> r.run()).setNegativeButton(Tx.s(R.string.common_cancel), null).create();
-        d.setOnShowListener(x -> {
-            Button b = d.getButton(AlertDialog.BUTTON_POSITIVE);
-            if (b != null) b.setTextColor(col(a, R.color.bn_danger));
-            Button n = d.getButton(AlertDialog.BUTTON_NEGATIVE);
-            if (n != null) n.requestFocus();
-        });
         d.show();
+        danger(d);
+    }
+
+    /** The same, with what goes and what stays as two lists (null or empty: that list is left out) and a line under them */
+    static void confirmDanger(Activity a, String title, java.util.List<String> gone, java.util.List<String> kept, CharSequence note, String yes, Runnable r) {
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        listed(box, Tx.s(R.string.danger_deleted), R.color.bn_danger, gone);
+        listed(box, Tx.s(R.string.danger_kept), R.color.bn_leaf, kept);
+        if (note != null && note.length() > 0) add(box, small(a, note), box.getChildCount() == 0 ? 0 : 12);
+        AlertDialog d = sheet(a, title, box).setPositiveButton(yes, (x, w) -> r.run()).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
+        danger(d);
+    }
+
+    private static void listed(LinearLayout box, String label, int color, java.util.List<String> items) {
+        if (items == null || items.isEmpty()) return;
+        add(box, status(box.getContext(), label, color), box.getChildCount() == 0 ? 0 : 12);
+        for (String s : items) add(box, body(box.getContext(), s), 3);
+    }
+
+    /**
+     * Something the player waits for: a title, what is being done, a bar (moving until step names a count), Stop, and Continue in background, which only closes it. It appears
+     * after a moment, so work that is done at once shows nothing. close and the constructor on the main thread; step from any
+     */
+    static final class Working {
+        volatile boolean stopped;
+        private final AlertDialog d;
+        private final TextView line;
+        private final ProgressBar bar;
+        private final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        private boolean over;
+
+        /** background: the work may go on without the dialog (a folder scan); a check that ends in a question has Stop only */
+        Working(Activity a, String title, String what, boolean background) {
+            LinearLayout box = new LinearLayout(a);
+            box.setOrientation(LinearLayout.VERTICAL);
+            line = small(a, what);
+            line.setMaxLines(2);
+            line.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            box.addView(line, fill());
+            bar = progress(a);
+            bar.setIndeterminate(true);
+            bar.setIndeterminateTintList(ColorStateList.valueOf(col(a, R.color.bn_banana_deep)));
+            add(box, bar, 12, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(a, 8)));
+            AlertDialog.Builder b = sheet(a, title, box).setNegativeButton(Tx.s(R.string.scan_stop), (x, w) -> stopped = true);
+            if (background) b.setPositiveButton(Tx.s(R.string.scan_background), null);
+            else b.setOnCancelListener(x -> stopped = true);   // Back is Stop
+            d = b.create();
+            d.setCanceledOnTouchOutside(false);
+            h.postDelayed(() -> { if (!over && !a.isFinishing() && !a.isDestroyed()) d.show(); }, 400);
+        }
+
+        void step(String what, int done, int total) {
+            h.post(() -> {
+                line.setText(Tx.s(R.string.scan_checked, done, total) + "\n" + what);
+                bar.setIndeterminate(false);
+                bar.setMax(total);
+                bar.setProgress(done);
+            });
+        }
+
+        void close() { over = true; if (d.isShowing()) d.dismiss(); }
+    }
+
+    /** A shown dialog whose yes deletes or stops something: that button in the danger colour, the focus on the other one */
+    static void danger(AlertDialog d) {
+        Button b = d.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (b != null) {
+            b.setTextColor(col(b.getContext(), R.color.bn_danger));
+            b.setBackgroundResource(R.drawable.bn_button_danger);
+        }
+        Button n = d.getButton(AlertDialog.BUTTON_NEGATIVE);
+        if (n != null) n.requestFocus();
     }
 }

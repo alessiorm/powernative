@@ -2,6 +2,8 @@
 
 A Switch 2 game: update v655360 (the title screen says Ver. 2.0.1) and update v720896 (Ver. 3.0.0, [below](#ver-300-update-v720896)), SDK 20.5.25 built for the Switch 2 (`Ounce`). Koei Tecmo's KTGL engine on NVN2, modules `main`, `subsdk0` (WebM movies) and `sdk`. **Plays on the Mac**: the opening, the character choice and the first area's tutorial at about 60 fps, including 31 minutes of the user's playtest with no GPU error and no crash. A save from an earlier run loads and continues. No IPA has been built.
 
+**Android prewarm (v720896, 2026-12-24, open).** Turnip captures supplied 16 additional [draw recipes](vk_prewarm.tsv). The frame-path log recorded a link of at least 16 ms for each pair. Each pair matched only one state in its capture. Startup and gameplay impact remain unmeasured.
+
 ## What it needs
 
 | Setting | Where | Why |
@@ -24,6 +26,8 @@ A Switch 2 game: update v655360 (the title screen says Ver. 2.0.1) and update v7
 
 ## Rendering
 
+- **Open, [#1082](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/issues/1082).** On a Retroid Pocket 5 (Adreno 650, Turnip, 0.4.0 preview), the tree canopy shimmers while the HUD stays steady. The log reports version 0 but the main build ID starts with `24b7f2793553d9d2` (3.0.0). Around frame 2330, texture ID 20405 exhausted all eight texel buffer warnings. Earlier AYN Thor runs on December 11 also reported null texel buffers with different IDs. The warning alone does not identify a regression. Match the shader and binding from a new log to the affected draw before attributing the flicker to it.
+
 - Frames take about 16.7 ms. A cold file cache, as after a reboot, keeps the game on the loading icon for over a minute, and a clean run there says nothing: check that `[nvn] frame N: … calls` reached about 3,500.
 - The lit HDR target is RG11B10, exposure a 2x1 RGBA32F image, tone map `075fd7285c64b798` with a 32³ LUT, final `ed5f4c6386ca621d`, the luminance histogram compute `2118ab534fac88c6`.
 - `texraw` pads rows: an RG11B10 dump has a 16-byte stride with 4-byte pixels at the head of each row. It returns one slice of a 3D texture, and serials shift between runs.
@@ -35,6 +39,7 @@ KTGL's dynamic resolution, found by disassembly of update v655360's main (2026-1
 - **The table:** 34 sizes at `main+0x2849658` (u32 widths, then the heights at `+0x28496e0`), read by the getters at `main+0x1129990` / `+0x11299d0`. Level 0 is 960x540 and each level adds 32x18 up to level 30, 1920x1080; levels 31-33 are 2560x1440, 3840x2160 and 7680x4320. The leaf functions at `main+0x1129980` / `+0x11299c0` return 1920 / 1080, but only as a fallback when the display object at `[main+0x35618d0]` is missing; the window size is that object's `+0x48` / `+0x4c`. So `window_fn` has nothing to write here.
 - **The controller:** set up at `main+0x22ca40`, which takes the levels from a two-byte config (the maximum to `+0x29`, so `+0x18` / `+0x1c` hold the maximum size); stepped at `main+0x22cd20`, which moves an index down a level list when its late-frame counter passes 1.25 and up when the other one does. The render size is the level's size times a scale, capped at the maximum size; the per-frame budget is 1/60 s.
 - **The lists** (`main+0x22d338`), by `oe::GetCurrentGraphicsScale`, `oe::GetOperationMode` and a flag at `+0x8a`: docked at scale 1 (what the host reports docked) `main+0x2804ff0`, levels 24 down to 17 (1728x972 to 1472x828); docked at scale 0 `+0x28055c0`, 30 down to 23; handheld at scale 0 `+0x2808b69`, 20 down to 11 (`+0x2808b60` with the flag); the others are for scale 1 handheld (`+0x2808b73`, `+0x2805160`) and scale 2 (`+0x2808b7c`, `+0x2805198`, `+0x2805458`), 22 down to 1. No list starts at 720p, so `graphics_scale` rows cannot give it.
+- **What the launcher offers** (`res_choice`, 2026-12-11): the cap only lowers lists, and the docked list at scale 1 starts at 1728x972, so of the seven Game resolution sizes Phone 1440p, Phone 1080p and Original gave the same result, and Phone 480p gave Phone 540p (no level is smaller than 960x540). The launcher now offers the four that differ, labelled by their largest size: `Up to 1728x972 (dynamic, the game's own)`, `Up to 1600x900`, `Up to 1280x720` and `Up to 960x540`; a size stored before shows as the choice that gives it. The default (`android_window`) is 1280x720, the measured faster start below; it was Phone 1080p, which lowered nothing.
 - **`res_levels`** (`loader.c` `levels_apply`): with `DM_WINDOW_SIZE=<w>x<h>` the host rewrites each list whose first level is larger than the size to start at the largest level that fits and step down from there; the log says `resolution: at most 1280x720 (level 10 of the game's 34, DM_WINDOW_SIZE=1280x720): 9 of 9 level lists lowered`. Phone 1080p and Original lower nothing. The in-game panel's Resolution row saves the same setting for the next start (2026-11-10): the lists are rewritten at load. Seen, not followed (open): the list selector begins by testing and clearing a byte at the pointer in `main+0x3484cc8` before it queries the scale, so it may run again on a scale or mode change; a live cap would also need the original lists kept and the read-only data written while the game runs.
 - **On a phone** (a user's Samsung S25 Ultra, Adreno 830, 12 GB, a Turnip driver; Banana Native at `5666bf0c`, before v0.1.3; 2026-11-05): at the game's own lists, docked, the GPU took 36 ms a frame (23 fps). `DM_OPMODE=0` (handheld, starting at 1600x900) gave 35 ms, and `gpu_timestamps segment` did not lower it either. The lists lowered to start at level 10 (1280x720) gave 28 ms (31 fps) with a clean picture. The scene follows the level; the rest of the frame does not (nine render targets are created at a constant 1920x1080, `main+0x10f43ec` and others), and one compute pass, the luminance histogram `2118ab534fac88c6`, took 13.6 ms of a 15 ms frame in light areas whatever the size (open; measured before the Turnip shuffle module of v0.1.3).
 - **What breaks:** lowering the table itself (every level above 720p reading 1280x720, so the maximum too) gave 12.8 ms (59 fps), but the ground and objects drew wrongly, also with the 1920 / 1080 getters and the nine constant render target sizes set to 1280x720 as well. Something else assumes the game's own maximum, not found (open): a frame capture would show which pass.
@@ -47,8 +52,11 @@ Measured on the phone (Honor PNM-N49, Android, the test app; runs p1a-p8 of 2026
 - Pools (census at present 1): 3,500 MiB `0x0a2` (`CPU_UNCACHED | GPU_CACHED | COMPRESSIBLE`; the general GPU heap: at present 300, 978 buffers over 8.8 MiB and 551 textures over 932 MiB of it), 500 and 400 MiB `0x022`, 332 MiB `0x022`, 256 MiB `0x062` (7,739 address queries). Placed whole, the 3.5 GiB pool took 3.5 GiB of committed driver memory at its first buffer and the low-memory killer ended the game 28 s in, before its first frame (current: [Large pools placed whole for one buffer in them](../../../docs/reference/memory.md#large-pools-placed-whole-for-one-buffer-in-them-android), resolved by placing it by parts). Placed pools at the first frame 4,088 → 652 MiB; in the opening 2.9 GiB in all (1.3 GiB of the large pool, in 16 MiB parts).
 - Files: its RomFS has a 2.38 GiB `0x38f972af.fdata` and three files of 700-900 MiB. From a `.nup` whose files are zstd frames each was decompressed into memory, 2.4 GiB resident for the big one (resolved: [Large compressed NUP files decompressed into memory](../../../docs/reference/memory.md#large-compressed-nup-files-decompressed-into-memory-android)).
 - At frame 7,500 of the opening (147 s): RSS 9.1 GB (counting the files' page cache), `MemAvailable` 1.7 GB of 16 GB, swap 11.8 GB free.
+- **Low-RAM pool placement (`low_ram_place_part_mb 256`):** issue #699 measured `DM_VK_PLACE_PART_MB=256` on an 8 GB Retroid Pocket Duo Lite Plus (`MemTotal 7,399 MiB`, Turnip `v4.6-sw` and Duo `v5.1`, Strong RAM saver). At the default 1024 MiB threshold (and at 512 MiB), the `500 / 400 / 332 / 332 / 256 MiB` pools stayed whole-placed; at 256 MiB all six pools are placed in 16 MiB parts, raising post-load `MemAvailable` from `~520 MiB` to `~1,100 MiB` and cold-boot save-load success from `3/10` to `13/13` (512 MiB: `0/1`). Sustained 8 GB gameplay past later memory spikes (issue #945) remains open.
 
 ## Android
+
+- **Current, 2026-12-19, AYN Thor (12 GB), Turnip v27.0.0-R3, v720896.** A restore test with only `DM_VK_RAM_SAVER=2` and the default shader-only file backing ended in Android `LOW_MEMORY` at 6.2 GB RSS while loading the save. With the full Strong RAM saver settings, including `DM_MEM_FILEBACK_KINDS=shader,texture`, a fresh copy of the same restored save loaded. The inventory opened and the character moved through the area at about 59 fps. The second run also had a warmer cache. Memory pressure remains open.
 
 - AYN Thor, Turnip v27.0.0-R3, 2026-12-04: loaded a copy of an existing save from removable storage, entered an indoor room and moved the character. The last 300-frame sample had a 16.67 ms median and a 19.93 ms p95. Two loading frames spent 4.86 s and 6.79 s in NVN submit and present. The log also reported eight null texel-buffer bindings for one registered ID near the room transition. The screenshot showed a coherent room and HUD. The source of those bindings and any visual effect are open.
 - First frame at 22 s on a cold file cache, 5 s warm. The opening runs at 60 fps (1,500-1,800 draws a frame in its first 3D scene), the caution and Pokédex screens, the first walking scene with Ditto at 120 s.
@@ -131,7 +139,24 @@ The first boot shows the language list: `A`, `LUp`, `A` picks English. The chara
 - An IPA has not been built. A full iOS shader build would be needed first.
 - Android (2026-11-05, the test app at `f9b4b6f1`, the selected library `v-31b81e5c07ac`): plays at about 60 fps on the Qualcomm driver and Turnip; the user's run got past the Poké Ball and through a text prompt (the keyboard dialog). Resolved (2026-11-07): **the sky was black** on Android, because the Android replay had no CPU texel read (`android_stub.c` left the game's buffer of `nvnTextureReadTexels` unwritten) and the game builds its sky from textures it reads back. PR #60 (b1b45d3b) reads them in `vka_tex.c` from guest storage, or from the Vulkan image when the GPU wrote them, as the Mac does (`DM_VK_READTEXELS=0` turns it off). Checked on an AYN Thor (Adreno 740, Turnip) by the PR's author and on the user's phone (2026-11-07): the sky is correct and the Pokédex has its images. (The shader forms another emulator's report named, a guarded ULEA and a UISETP with OR, were not the cause: this translator decodes both.)
 
+## Fast Prepare
+
+The v720896 full scan found 131,505 shader keys. All [13 absent keys](shader_optional.tsv) have v655360 sources in the combined map. The targeted split of [five files](shader_files.tsv) out of 45 reproduced all four tables.
+
 ## Found on this game
+
+- **Resolved:** [The phone's split scans on one core](../../../docs/reference/packing.md#the-phones-split-scans-on-one-core): its `.fdata` file of 2.4 GB is scanned in ranges.
+- [A small block-linear target's storage is not in placed memory](../../../docs/reference/rendering.md#a-small-block-linear-targets-storage-is-not-in-placed-memory-android) (3.0.0, resolved 2026-12-25).
+
+- [Buffer textures between two aligned offsets](../../../docs/reference/rendering.md#buffer-textures-between-two-aligned-offsets-qualcomms-driver) (3.0.0, resolved 2026-12-25).
+
+- **Open (Adreno 740, Qualcomm's driver `0x802a4035`, 2026-12-25): 10 to 11 fps from the language screen on**, where Turnip v27.0.0-R4 holds 59. The GPU is busy about 90 ms a frame at 680 MHz with about 40 draws, the same with and without the fix above. Which pass takes it is not known.
+
+- [NUP update omits main.npdm](../../../docs/reference/packing.md#nup-update-omits-mainnpdm) (3.0.0 preparation report, open pending confirmation).
+
+- [Final assembly restarts during Android memory pressure](../../../docs/reference/packing.md#final-assembly-restarts-during-android-memory-pressure) (3.0.0).
+
+- [Prewarm records of an earlier shader library](../../../docs/reference/rendering.md#prewarm-records-of-an-earlier-shader-library-read-as-skipped-draws).
 
 - [A save on removable Android storage aborted at mount](../../../docs/reference/services.md#a-save-on-removable-android-storage-aborted-at-mount): native save ownership on the Thor's removable card.
 

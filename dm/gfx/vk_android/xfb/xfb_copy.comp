@@ -1,0 +1,25 @@
+// The copy back of a geometry shader's transform feedback capture (vka_tf.c gs_state_end): words of the capture's staging into the game's buffer, only below the
+// capture's GPU byte count (clamped to the bound size, whole words), so no byte past what the captures since the Begin wrote is written: those stay the game's own.
+// One dispatch per part of a placed run of the bound range (vka_tf.h vka_tf_gs_part: at most maxComputeWorkGroupCount[0] groups of 64 words).
+// Made into ../vka_xfb_copy_spv.h (not committed; vka_tf.c includes it with __has_include, and without it geometry captures stay off) by spv.py beside it:
+//   cd dm/gfx/vk_android/xfb && python3 spv.py && python3 spv.py --check
+// (glslc -O --target-env=vulkan1.1 -mfmt=num, then spirv-val --target-env vulkan1.1)
+#version 450
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer Cnt { uint cnt[]; };   // the slots' byte counters (vkCmdEndTransformFeedbackEXT), four a slot
+layout(std430, set = 0, binding = 1) readonly buffer Src { uint src[]; };   // this buffer's staging, bound whole (byte 0 = the bound range's first)
+layout(std430, set = 0, binding = 2) buffer Dst { uint dst[]; };            // the run's window of its guest buffer
+layout(push_constant) uniform P {
+    uint cnt_word;   // this buffer's counter in Cnt
+    uint size;       // the bound size in bytes
+    uint run_base;   // the part's first byte in the bound range (a multiple of 4)
+    uint run_len;    // the part's bytes
+    uint dst_word;   // the part's first word in Dst
+} p;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint n = min(cnt[p.cnt_word], p.size) & ~3u;   // the bytes the captures since the Begin wrote
+    uint b = p.run_base + 4u * i;
+    if (4u * i >= p.run_len || b >= n) return;
+    dst[p.dst_word + i] = src[b >> 2];
+}

@@ -29,3 +29,7 @@ The same keys as Pikachu's profile, for the same reasons ([Pikachu, What it need
 ## Open
 
 - Play past the intro (Oak's lab, a save) on Turnip, and a run on Qualcomm's driver.
+
+## Fast Prepare
+
+The v131072 full scan on the AYN Thor matched the profile and found [3,066 shader source files](shader_files.tsv).

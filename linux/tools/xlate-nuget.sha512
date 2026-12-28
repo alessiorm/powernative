@@ -2,7 +2,7 @@
 # .nupkg (base64, as in <package>.nupkg.sha512). lib restores into an empty folder, checks every package against this list, and builds only when all
 # match. Bump with the SDK or the project: restore once per runtime identifier into an empty NUGET_PACKAGES and list its *.nupkg.sha512 files
 # id	version	sha512
-gommon	2.8.1.2	Qa/y0woOZ0BwHGiVPLgDCmGGuC+lu/3rJQsW1cWol+kUTTk2MsHoJosdsmmCh6cuzGbK1XiRoYrTp7vmg+dCCg==
+gommon	2.8.2	eiRb5ej56Ru42gNgHR9o532QqD4dgN/H8k0DxorW+CT/9lidNozoL2rBN3X9dtojPo8PTRTaL9ubxdu17XNx7A==
 humanizer	3.0.10	P+aKPpylPXAitNYv8lB9GEXHFKBsiiokSRi1DI+kNWpu+9lxU/OV+0JUtYMGEF6w84bxnp7yew9VgCpv0FOxnw==
 humanizer.core	3.0.10	86jRQVvMLU7xxsdHrK87TSqu5kL0lg4EiRjvTBglkrtLw242dMON4vTrFbGKr2CRjqbThBuIpodF2MWbCFKZYA==
 humanizer.core.af	3.0.10	tvewzfg1BcPpU1tEwNH2Aok8+D8y8AQvcH+P0C4tFFMjmOYeE6yp2tAIIDZGlFYpbL3NnLOPmMxfE4aLI7FYdQ==
@@ -59,7 +59,7 @@ humanizer.core.zh-hant	3.0.10	xJdgu2qeYbE5edwj8e7SUweld/WCuO4D9gn9u+9+w3rCw/kVeR
 microsoft.aspnetcore.app.runtime.linux-arm64	10.0.15	NnCT+hi3aWrNi03qZ2AY+QeemFz+HigO4qNYiAGuWslJZi5NsVXFplIgbBu6mttq7xLlFmglcJy08Kky0LSfPA==
 microsoft.aspnetcore.app.runtime.linux-x64	10.0.15	OY9hawrAFEnh1F0lbKMAcXRATMTPOoMDWwa2S23E0MPptyLgGcBVQeFEh3Xa2B3SMHlBDYpjKJAbokrJXamfow==
 microsoft.dotnet.ilcompiler	10.0.15	cZNLf6PwbHrXOabWzdqJ53E/kuDNoaB0V/VP6tk79KBPRH93QRMsCPJMP18qb71VW2PvbQWIIHAJkIdfSbn9ig==
-microsoft.io.recyclablememorystream	3.0.1	xXlOonyQi1+yRC+qRB6fP4H/o9wp1BoxO1QmQ5I65hBwkFscFcLsrZgJLGubKjtCOsqXnnHtl5covVcrafIKRg==
+microsoft.io.recyclablememorystream	4.0.1	NCieXGhNi3auZkZY4fjxWxQ5KoJDCk9gJYrcJoXz7O4ST5ZEXT16OE/3jJUTH5xifBP3M/ZYYUznx9lNc/7Aow==
 microsoft.net.illink.tasks	10.0.15	q/cuZxi8XPwa4dpK+7y9t3KoL7T6qQZUtIqqN96YKx1Kcgr/bhD0K3U+OaLlrWVn6R23UrsEr8FARqKYVuE3Zg==
 microsoft.netcore.app.host.linux-arm64	10.0.15	NdFrCsJT3SoSvAafvCKq624GY+0ZeEbJUUANETisZt2LNzp4UNhkr2fJSleKq42JN2ZGT76A4p7Da7T7BbmLpg==
 microsoft.netcore.app.runtime.linux-arm64	10.0.15	uyFmBiC5sVKn7/EIraL/ZL7/4jbEi6FBvfnZ5yh5hkBN4vd+72Dgggfl+wVOSdkCQWKj0Nq/MSRYNYZFTmtgng==

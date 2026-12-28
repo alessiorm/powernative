@@ -18,15 +18,18 @@
 static int g_fail;
 #define CHECK(c, ...) do { if (!(c)) { g_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 static int g_val;
-static int validate(const uint32_t *w, size_t n, const char *tag) {
+static int validate_env(const uint32_t *w, size_t n, const char *tag, const char *env) {
     if (!g_val) return 1;
     char path[256]; snprintf(path, sizeof path, "/tmp/t_memu_%d.spv", (int)getpid());
     FILE *f = fopen(path, "wb"); if (!f) return 0; fwrite(w, 4, n, f); fclose(f);
-    char cmd[400]; snprintf(cmd, sizeof cmd, "spirv-val --target-env vulkan1.3 %s", path);
+    char cmd[400]; snprintf(cmd, sizeof cmd, "spirv-val --target-env %s %s", env, path);
     int r = system(cmd);
     if (r) { char keep[300]; snprintf(keep, sizeof keep, "/tmp/t_memu_fail_%s.spv", tag); rename(path, keep); printf("  spirv-val failed on %s (kept as %s)\n", tag, keep); }
     else remove(path);
     return r == 0;
+}
+static int validate(const uint32_t *w, size_t n, const char *tag) {
+    return validate_env(w, n, tag, "vulkan1.3");
 }
 static int count_op(const uint32_t *w, size_t n, uint32_t op) { int k = 0; for (size_t i = 5; i < n; i += w[i] >> 16) { if (!(w[i] >> 16)) break; k += (w[i] & 0xffff) == op; } return k; }
 static int count_dec(const uint32_t *w, size_t n, uint32_t dec) { int k = 0; for (size_t i = 5; i < n; i += w[i] >> 16) { if (!(w[i] >> 16)) break; k += (w[i] & 0xffff) == 71 && (w[i] >> 16) >= 3 && w[i + 2] == dec; } return k; }
@@ -70,6 +73,21 @@ static int convert(const uint32_t *w, size_t nw, int gl, const char *tag, vka_me
 // A batch's entries matched to the draws replayed (vka_memu_order.h): a record met twice in one look-ahead (one command list called for the depth prepass, then for
 // the colour pass, another program bound between) has an entry per meeting, taken in order; the old lookup (the record's first entry) gave the second meeting the first's
 static void t_order(void) {
+    CHECK(vka_memu_bound(10, 4, 12, 6, 3, 0, 0) == 84, "direct vertices, indices and worst alignment");
+    CHECK(vka_memu_bound(10, 4, 12, 12, 3, 1, 0) == 69, "interleaved output uses one stride");
+    CHECK(vka_memu_bound(0, 0, 12, 6, 3, 0, 1) == UINT32_MAX, "GPU count requires the whole budget");
+    CHECK(vka_memu_bound(8, UINT32_MAX, UINT32_MAX, UINT32_MAX, 3, 0, 0) == UINT32_MAX, "saturate without wrap");
+    CHECK(vka_memu_reserve(1, 128u << 18) == (1u << 18), "small direct batch");
+    CHECK(vka_memu_reserve(19u << 18, 128u << 18) == (32u << 18), "grow before use");
+    CHECK(vka_memu_reserve(UINT32_MAX, 100u << 18) == (100u << 18), "non-power-of-two cap");
+    CHECK(vka_memu_words(8, 128u << 20) == (8u << 18), "respect the configured budget");
+    CHECK(vka_memu_words(16384, 128u << 20) == (128u << 18), "bound large budgets before narrowing");
+    CHECK(vka_memu_words(-1, UINT32_MAX) == (256u << 18), "invalid budget uses the default");
+    CHECK(vka_memu_next_limit(128, 0) == 128, "no overflow");
+    CHECK(vka_memu_next_limit(128, ~17u) == 9, "split the actual oversized batch");
+    CHECK(vka_memu_next_limit(9, ~17u) == 9, "an older submission does not shorten batches again");
+    CHECK(vka_memu_next_limit(9, ~2u) == 1, "two draws can run separately");
+    CHECK(vka_memu_next_limit(9, ~1u) == 9, "one oversized draw cannot be split at a draw boundary");
     static const char rec[4] = {0};   // three draw records: a, b, c
     const void *a = &rec[0], *b = &rec[1], *c = &rec[2];
     vka_memu_order o; vka_memu_order_reset(&o);
@@ -113,10 +131,148 @@ static void t_feeds(void) {
     CHECK(vka_memu_fs_input_locs(MEMU_MESH_TRI, sizeof MEMU_MESH_TRI / 4, &in) && in == 0, "a mesh module has no user inputs");
 }
 
+// Extend the existing triangle and point fixtures with one ClipDistance member. Use their
+// Position store's vertex index, so the test does not depend on instruction offsets or IDs.
+enum clip_case { CLIP_ELEMENT, CLIP_ARRAY, CLIP_SPARSE, CLIP_TOO_MANY, CLIP_INTEGER, CLIP_DYNAMIC, CLIP_OOB, CLIP_UNUSED, CLIP_PARTIAL, CLIP_CULL };
+static size_t add_clip(uint32_t *dst, const uint32_t *w, size_t n, enum clip_case how, int expanded, uint32_t count) {
+    uint32_t block = 0, member = 0, f32 = 0, u32 = 0, pf = 0, value = 0, c[3] = {0};
+    for (size_t i = 5; i < n; i += w[i] >> 16) {
+        const uint32_t *x = w + i;
+        switch (x[0] & 65535) {
+        case 72: if (x[3] == 11 && x[4] == 0) block = x[1]; break;  // Position
+        case 21: if (x[2] == 32 && !x[3]) u32 = x[1]; break;
+        case 22: if (x[2] == 32) f32 = x[1]; break;
+        case 30: if (x[1] == block) member = (x[0] >> 16) - 2; break;
+        case 32: if (x[2] == 3 && x[3] == f32) pf = x[1]; break;
+        case 43:
+            if (x[1] == u32 && x[3] <= 2) c[x[3]] = x[2];
+            if (x[1] == f32 && x[3] == 0x3f800000) value = x[2];
+            break;
+        }
+    }
+    if (!block || !member || member > 2 || !pf || !value || !c[0] || !c[1] || !c[2]) return 0;
+    uint32_t arr = w[3], pa = arr + 1, ptr = arr + 2, composite = arr + 3;
+    uint32_t zero = arr + 4, length = arr + 5, first_index = arr + 6, first_ptr = first_index + count;
+    memcpy(dst, w, 20); dst[3] = first_ptr + count; size_t p = 5; int added = 0;
+#define CLIP_INS(op, ...) do { const uint32_t a[] = {__VA_ARGS__}; dst[p++] = ((1 + sizeof a / 4) << 16) | (op); memcpy(dst + p, a, sizeof a); p += sizeof a / 4; } while (0)
+    CLIP_INS(17, 32);   // OpCapability ClipDistance
+    for (size_t i = 5; i < n; i += w[i] >> 16) {
+        const uint32_t *x = w + i; uint32_t op = x[0] & 65535, len = x[0] >> 16;
+        if (op == 71 && x[1] == block && x[2] == 2) CLIP_INS(72, block, member, 11, how == CLIP_CULL ? 4 : 3);
+        if (op == 30 && x[1] == block) {
+            CLIP_INS(43, f32, zero, 0);
+            CLIP_INS(43, u32, length, count);
+            for (uint32_t j = 0; j < count; j++) CLIP_INS(43, u32, first_index + j, j);
+            CLIP_INS(28, arr, how == CLIP_INTEGER ? u32 : f32, length);
+            CLIP_INS(32, pa, 3, arr);
+            dst[p++] = x[0] + (1u << 16); memcpy(dst + p, x + 1, (len - 1) * 4); p += len - 1; dst[p++] = arr;
+            continue;
+        }
+        // For expanded triangles, give location 2 to the primitive. Match the primitive count
+        // to the fixture's 64 vertices so that both arrays and OpSetMeshOutputsEXT agree.
+        if (expanded && op == 71 && len == 4 && x[2] == 30 && x[3] == 2) CLIP_INS(71, x[1], 5271);
+        memcpy(dst + p, x, len * 4);
+        if (expanded && len == 4 && ((op == 16 && x[2] == 5270) || (op == 43 && x[1] == u32 && x[3] == 126)))
+            dst[p + 3] = 64;
+        p += len;
+        if (!added && op == 65 && len == 6 && x[5] == c[0]) {  // first access to Position
+            added = 1;
+            if (how == CLIP_ARRAY) {
+                dst[p++] = ((3 + count) << 16) | 80;  // OpCompositeConstruct
+                dst[p++] = arr; dst[p++] = composite;
+                for (uint32_t j = 0; j < count; j++) dst[p++] = j & 1 ? zero : value;
+                CLIP_INS(65, pa, ptr, x[3], x[4], c[member]);
+                CLIP_INS(62, ptr, composite);
+            } else if (how != CLIP_UNUSED) {
+                for (uint32_t j = 0; j < count; j++) {
+                    if (how == CLIP_PARTIAL && j == 0) continue;
+                    uint32_t index = how == CLIP_DYNAMIC ? x[4] : how == CLIP_OOB ? length : first_index + j;
+                    CLIP_INS(65, pf, first_ptr + j, x[3], x[4], c[member], index);
+                    CLIP_INS(62, first_ptr + j, how == CLIP_SPARSE && j + 1 < count ? zero : value);
+                }
+            }
+        }
+    }
+#undef CLIP_INS
+    return added ? p : 0;
+}
+// A single output block for Position (invariant), optional PointSize, ClipDistance.
+// Check the structure even on hosts without spirv-val.
+static int clip_vs_block(const uint32_t *v, size_t n, int points) {
+    uint32_t st = 0, out_ptr = 0, member = points ? 2 : 1;
+    int cap = 0, block = 0, invariant = 0, pos = 0, size = 0, clip = 0, vars = 0;
+    for (size_t i = 5; i < n; i += v[i] >> 16) {
+        const uint32_t *x = v + i; uint32_t len = x[0] >> 16, op = x[0] & 65535;
+        if (!len || len > n - i) return 0;
+        if (op == 17 && len == 2 && x[1] == 32) cap++;
+        if (op == 71 && len == 4 && x[2] == 11 && (x[3] == 0 || x[3] == 1 || x[3] == 3)) return 0;
+        if (op == 72 && len == 5 && x[3] == 11) {
+            if (st && st != x[1]) return 0;
+            st = x[1];
+            if (x[2] == 0 && x[4] == 0) pos++;
+            else if (points && x[2] == 1 && x[4] == 1) size++;
+            else if (x[2] == member && x[4] == 3) clip++;
+            else return 0;
+        }
+    }
+    if (!st || cap != 1 || pos != 1 || size != points || clip != 1) return 0;
+    for (size_t i = 5; i < n; i += v[i] >> 16) {
+        const uint32_t *x = v + i; uint32_t len = x[0] >> 16, op = x[0] & 65535;
+        if (op == 71 && len == 3 && x[1] == st && x[2] == 2) block++;
+        if (op == 72 && len == 4 && x[1] == st && x[2] == 0 && x[3] == 18) invariant++;
+        if (op == 32 && len == 4 && x[2] == 3 && x[3] == st) out_ptr = x[1];
+        if (op == 59 && len >= 4 && out_ptr && x[1] == out_ptr && x[3] == 3) vars++;
+    }
+    return block == 1 && invariant == 1 && vars == 1;
+}
+static void t_clip(const uint32_t *in, size_t nw, int points, int expanded) {
+    char err[256]; vka_memu_layout L; size_t cn = 0, vn = 0, bn = 0;
+    // At most nine elements, each adding a constant, an access chain and a store.
+    uint32_t *w = malloc((nw + 48 + 9 * 14) * 4), *base = vka_memu_cs(in, nw, &bn, err, sizeof err);
+    CHECK(w && base, "unmodified fixture converts");
+    if (!w || !base) { free(w); free(base); return; }
+    static const struct { enum clip_case form; uint32_t first, last; int valid; } cases[] = {
+        {CLIP_ELEMENT, 1, 8, 1}, {CLIP_ARRAY, 1, 8, 1}, {CLIP_SPARSE, 2, 2, 1},
+        {CLIP_TOO_MANY, 9, 9, 0}, {CLIP_INTEGER, 1, 1, 0}, {CLIP_DYNAMIC, 2, 2, 0},
+        {CLIP_OOB, 2, 2, 0}, {CLIP_UNUSED, 1, 1, 0}, {CLIP_PARTIAL, 2, 2, 0}, {CLIP_CULL, 1, 1, 0},
+    };
+    for (size_t test = 0; test < sizeof cases / sizeof cases[0]; test++) {
+        for (uint32_t count = cases[test].first; count <= cases[test].last; count++) {
+            size_t n = add_clip(w, in, nw, cases[test].form, expanded, count);
+            CHECK(n, "clip fixture generation"); if (!n) break;
+            uint32_t *cs = vka_memu_cs(w, n, &cn, err, sizeof err);
+            if (!cases[test].valid) {
+                CHECK(!cs && err[0], "unsupported clip form %d refused", cases[test].form);
+                free(cs); continue;
+            }
+            CHECK(cs && count_op(cs, cn, 62) == count_op(base, bn, 62) + count, "expected %u extra arena stores (%s)", count, err);
+            CHECK(cs && count_op(cs, cn, 17) == count_op(base, bn, 17), "no extra compute capabilities");
+            // spirv-val 2025.1 rejects even the original point fixture's CullPrimitiveEXT array under Vulkan.
+            // Check that input in its assembly environment. All generated shaders must pass Vulkan 1.3.
+            CHECK(validate_env(w, n, "clip_in", points ? "spv1.4" : "vulkan1.3"), "clip mesh input valid");
+            CHECK(cs && validate(cs, cn, "clip_cs"), "clip compute shader valid");
+            free(cs);
+            if (!vka_memu_layout_of(w, n, &L, err, sizeof err)) { CHECK(0, "clip layout (%s)", err); continue; }
+            uint32_t rec[32] = {0}; vka_memu_rec_mesh(&L, rec);
+            CHECK(L.clip_count == count && L.indexed == !(points || expanded) && L.vw == (points ? 5u : expanded ? 8u : 12u) + count, "clip words after vertex attributes");
+            CHECK(rec[VKA_MEMU_R_VSTRIDE] == (points ? 32 * (11 + count) : expanded ? 64 * (15 + count) : 64 * (12 + count)), "clip vertex stride");
+            uint32_t *vs = vka_memu_vs(&L, &vn, err, sizeof err);
+            CHECK(vs && clip_vs_block(vs, vn, points), "vertex clip output block (%s)", err);
+            CHECK(vs && count_op(vs, vn, 62) == 1 + points + L.nvloc + L.nploc + (int)count, "one vertex store per distance");
+            CHECK(vs && validate(vs, vn, "clip_vs"), "clip vertex shader valid");
+            free(vs);
+        }
+    }
+    free(base); free(w);
+}
+
 int main(void) {
     g_val = system("spirv-val --version >/dev/null 2>&1") == 0;
     t_order();
     t_feeds();
+    t_clip(MEMU_MESH_TRI, sizeof MEMU_MESH_TRI / 4, 0, 0);
+    t_clip(MEMU_MESH_TRI, sizeof MEMU_MESH_TRI / 4, 0, 1);
+    t_clip(MEMU_MESH_PTS, sizeof MEMU_MESH_PTS / 4, 1, 0);
     char err[256]; vka_memu_layout L; size_t on;
     // The layouts
     CHECK(vka_memu_layout_of(MEMU_MESH_TRI, sizeof MEMU_MESH_TRI / 4, &L, err, sizeof err), "triangle mesh layout (%s)", err);

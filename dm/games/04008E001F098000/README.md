@@ -4,7 +4,9 @@ A Switch 2 game: update v65536 over the base game, SDK 22.2.10 built for the Swi
 
 **Runs on the Mac** (M6, macOS 27.2, 2026-11-12): from the safety and strap screens through the title, Select User, the sport menu and Tennis's settings into a doubles match, at 60 fps; a second start from its save. Scripted input cannot serve, so no point was played here ([Motion controls](#motion-controls)). bymaxmarc played matches with motion from a Joy-Con 2 and a DualSense on an M2 Max in a 37-minute session ([PR #2387](https://github.com/seedds/nxnative/pull/2387), with that pull request's versions of the host changes). Not run on an iPhone or iPad.
 
-**Android qualification.** On the AYN Thor, update v65536 initialized NVN and aborted on both the Qualcomm system driver and Turnip v27.0.0-R3 before its first rendered screen. The guest called `nn::diag` with result `0x202` from `main+0x414dbc` after mounting device save data. The cause is open. This build stays outside the default Android roster.
+**Android qualification (2026-12-22).** The boot abort is resolved on the AYN Thor with update v65536. Qualcomm reached the safety and strap screens. Turnip v27.0.0 R4 reached the airplane intro. Both logged warnings about conditional rendering and mesh per-primitive outputs. Motion gameplay remains unverified on Android. This build stays outside the default roster.
+
+**Android prewarm (v65536, 2026-12-24, open).** Turnip captures supplied 39 additional [draw recipes](vk_prewarm.tsv). The frame-path log recorded a link of at least 16 ms for each pair. Each pair matched only one state in its capture. Startup and gameplay impact remain unmeasured.
 
 ## What it needs
 
@@ -40,13 +42,16 @@ There is no game-specific patch and no rewriter cut. Everything else it needed i
 
 ## Frame rate
 
+- **Current, Android (2026-12-23).** `fps_decouple step`. In v65536 the controller at `main+0x33b820` passes its integer rate to the window setter at `main+0x33bb30`, which checks for an exact divisor of 60. The framework then reads its chosen rate at +0x2c0 and stores 60.0 divided by that rate at `main+0x33b6ac`. The timing gate runs at this later store.
+- **Verified at startup on AYN Thor.** With a 40 fps cap the gate reported 10.02 s of updates in 10.02 s on Turnip v27.0.0-R4 (handheld) and 10.03 s in 10.03 s on Qualcomm (docked). Loading stalls still lost time. Both runs repeatedly requested controller support at the strap screen. Match timing remains open.
+
 - In the doubles match on the M6 (window, 2026-11-12): frame time p50 16.67 / p95 17.3-17.9 ms, NVN submit and present about 3.4 ms, CPU about 92% of one core.
 - bymaxmarc's measurements on the M2 Max (scene loads of 110-225 ms, a 250 ms GPU frame at boot) are in [PR #2387](https://github.com/seedds/nxnative/pull/2387)'s note.
 - Out of focus the game pauses and its GPU queues wait on it for 6-10 s at a time (`[RED] queue 4: an event wait has held it …`); runs once set `DM_FOCUS_KEEP=1` (that switch was removed; nothing reads it now).
 
 ## Motion controls
 
-- The game reads motion through the SDK's sensor fusion (`hid::UpdateSensorFusion` → `GetNpadImuSamples`) and supports Handheld | JoyDual only, so the keyboard, a DualSense or a single Joy-Con is shown to it as a Joy-Con pair (The Npad IMU sample holds the acceleration first; [A game that takes no full-key controller](../../../docs/reference/services.md#a-game-that-takes-no-full-key-controller), on Android since that entry; not run on Android).
+- The game reads motion through the SDK's sensor fusion (`hid::UpdateSensorFusion` → `GetNpadImuSamples`) and supports Handheld | JoyDual only, so the keyboard, a DualSense or a single Joy-Con is shown to it as a Joy-Con pair (The Npad IMU sample holds the acceleration first; [A game that takes no full-key controller](../../../docs/reference/services.md#a-game-that-takes-no-full-key-controller), on Android since that entry, motion untested).
 - Without a motion controller a point cannot be played. `Shake` does not serve; nor did any of ten scripted moves of bymaxmarc's [PR #2386](https://github.com/seedds/nxnative/pull/2386) (swings about ±x, ±y, ±z and a lift, in one 60 s and one 90 s run): the racket follows them, and the serve prompt stays.
 
 ## Miis
@@ -67,7 +72,14 @@ The work folder `04008E001F098000-work` beside the dump has `run/boot.sh <log> <
 - The 6 refused mesh shaders, above.
 - iPhone and iPad: no IPA built.
 
+## Fast Prepare
+
+On the Thor, the v65536 full scan found 11,057 keys and 4,277 pairs. The profile includes another 49 pairs. The targeted scan read [513 files](shader_files.tsv) out of 48,577 and matched the four [full scan tables](shader_full.tsv) exactly.
+
 ## Found on this game
+
+- [Floating-point simulation steps on Android](../../../docs/reference/frame-rate.md#floating-point-simulation-steps-on-android)
+- **Resolved on Android.** The VoiceText copy to `vtapi:/VoiceText` aborted at `main+0x414dbc` with result `0x202`. [File calls on a mount in the SDK's own table](../../../docs/reference/services.md#file-calls-on-a-mount-in-the-sdks-own-table) now reach the RAM disk.
 
 - [A control section's words read as a BAHS entry](../../../docs/reference/shaders.md#a-control-sections-words-read-as-a-bahs-entry): payload outside the binary record slots (upstream PR #2943). Vertex `16d1e80284e796bd` at `Lib/agl/agl_resource.Nin_Ounce_NVN2.release.sarc.zs/agl_technique_pfx.sharcb#BAHS@0x1c78d4` was removed from the map on 2026-11-19 (rows renumbered; no facts, pairs, pipeline pairs or other table named it), because the same key, the same control and code bytes, is the false entry the fixed split drops in [Wonder - Nintendo Switch 2 Edition](../040015100B514001/README.md#found-on-this-game)'s add-on (`agl_technique_pfx.sharcb#BAHS@0x10eda4`) and in [Splatoon Raiders](../0400380020056000/README.md#found-on-this-game) (debug `agl_technique_pfx.sharcb#BAHS@0x10eda4`). A second one, vertex `1c90215ef8a46302` at `agl_technique_pfx.sharcb#BAHS@0x23a21c`, inside compute shader 190's record (`@0x23a0b0`..`0x23a298`), was removed on 2026-11-25, with the 86 `vs_agl.bin` rows after it renumbered (no other table named it): with it in the map a fresh pack stopped with "the dump's shaders lack 1 of the 11058 in the profile's shader_map.tsv (e.g. 1c90215ef8a46302)". Both are checked against this tree's split of update 65536 (2026-11-25): it finds neither, and its keys are exactly the map's remaining 11,057, with the same `vs_agl.bin` numbering. Earlier libraries were built from a split package made without that check, so they lacked the phantom too.
 

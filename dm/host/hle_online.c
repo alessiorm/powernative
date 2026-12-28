@@ -58,7 +58,8 @@ static void dm_onl_start(void) {
     if (!e || !*e) return;
     static char names[1024]; snprintf(names, sizeof names, "%s", e);
     int n = 0;
-    for (char *t = strtok(names, ", "); t && n < 32; t = strtok(NULL, ", ")) g_hosts[n++] = t;
+    char *cursor = NULL;
+    for (char *t = strtok_r(names, ", ", &cursor); t && n < 32; t = strtok_r(NULL, ", ", &cursor)) g_hosts[n++] = t;
     if (!n) return;
     // The CA and the server key: a folder of the host's own (DM_ONLINE_DIR), else one in the temporary storage; never in the save folder
     char dir[1024]; const char *d = getenv("DM_ONLINE_DIR"), *tmp = getenv("DM_TEMP");

@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include "../nvn/nvn_capture.h"
+#include "../nvn/nvn_accel.h"
 
 static int checks, failed;
 #define CHECK(c, label) do { checks++; if (!(c)) { failed++; fprintf(stderr, "FAIL: %s (line %d)\n", label, __LINE__); } } while (0)
@@ -147,7 +148,11 @@ int main(void) {
     { tex_t t = game_tex; cap_tex_fields(&t, &enc, NULL); cap_put(&w, CAP_TOBJ, 1, &t, sizeof t, 0); }
     uint64_t raw = w.raw, stored = w.stored;
     CHECK(cap_close(&w), "close");
+#ifdef __APPLE__
     CHECK(stored < raw, "the mostly-empty pools compress (LZFSE)");
+#else
+    CHECK(stored >= raw, "raw capture includes the uncompressed payload and chunk headers");
+#endif
 
     // replay side: read the chunks, regions at fresh addresses, objects rebuilt, segments decoded
     cap_reader rd; CHECK(cap_load(&rd, path) == 1, "load");
@@ -202,6 +207,11 @@ int main(void) {
     CHECK(!other, "bytes outside the named fields are unchanged");
     // the walk refuses what it does not know; a truncated file is reported, not read past
     uint8_t junk[16] = {0}; CHECK(!cap_rec_fields(OP_COUNT_, junk, 16, &enc, NULL), "an unknown op is refused");
+    CHECK(!cap_rec_fields(OP_AS_BUILD, junk, 16, &enc, NULL), "capture rejects unresolved AS descriptor pointers");
+    CHECK(!cap_rec_fields(OP_AS_EXEC, junk, 16, &enc, NULL) && !cap_rec_fields(OP_RT_DISPATCH, junk, 16, &enc, NULL),
+          "capture rejects unrelocated ray tracing records");
+    CHECK(nvn_as_storage(0) == 256 && nvn_as_storage(3) == 256 && nvn_as_storage(4) == 512, "AS header and geometry alignment");
+    CHECK(nvn_as_storage(UINT32_MAX) == (UINT64_C(1) << 38), "AS size arithmetic is 64 bit");
     uint8_t bounds[16] = {0}; CHECK(cap_rec_fields(OP_DEPTH_BOUNDS, bounds, 8 + sizeof(p_depth_bounds), &enc, NULL), "a depth bounds record has no pointer to walk");
     CHECK(!cap_rec_fields(OP_SET_RT, junk, 16, &enc, NULL), "a record too short for its fields is refused");
     FILE *f = fopen(path, "r+b"); fseeko(f, 0, SEEK_END); off_t n = ftello(f); fclose(f); truncate(path, n - 40);

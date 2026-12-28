@@ -3,6 +3,7 @@
 By Nociif, from 71f6a73a on branch fix/mkw of inazuma2k8/BananaNative, without its DM_VK_ENC_WAKE part (not in this change).
 """
 from pathlib import Path
+import re
 import shutil
 import sys
 import subprocess
@@ -31,6 +32,10 @@ class EncoderWait(unittest.TestCase):
             return v;
         }
         ''' + ring[b:]
+        # The spin's clock is the ARM counter: a 1 GHz one here, so a tick is a nanosecond.
+        for reg, value in (("cntvct_el0", "v = mono_ns();"), ("cntfrq_el0", "f = 1000000000;")):
+            ring, n = re.subn(r'__asm__ volatile\("mrs %0, ' + reg + r'" : "=r"\(\w\)\);', value, ring)
+            self.assertEqual(n, 1, reg)
         start = src.index("static void *enc_main(")
         worker = src[start:src.index("// ---------- Interface", start)]
         pre = r'''
@@ -61,7 +66,6 @@ class EncoderWait(unittest.TestCase):
         static _Atomic uint32_t g_tail_every = 16384;
         static const hdr *_Atomic g_cur;
         static uint64_t g_kn[E_N], g_kt[E_N], g_ktn[E_N];
-        static uint64_t enc_cnt(void) { return mono_ns(); }
         #define KADD(a, i, v) __atomic_store_n(&(a)[i], (a)[i] + (v), __ATOMIC_RELAXED)
         static uint64_t expected;
         static void run(const hdr *r) {
@@ -89,11 +93,12 @@ class EncoderWait(unittest.TestCase):
         }
         int main(void) {
             g_ring = malloc(RING); assert(g_ring);
+            atomic_store_explicit(&g_spin_ticks, enc_ns_ticks(200000), memory_order_relaxed);   // (vka_enc_start's default)
             pthread_t th; assert(!pthread_create(&th, NULL, enc_main, NULL));
             idle();
             // A 200 us deadline cannot turn into 64 event-stream wakes.
             assert(atomic_load(&monitor_waits) <= 4);
-            atomic_store_explicit(&g_spin_ns, 0, memory_order_relaxed);
+            atomic_store_explicit(&g_spin_ticks, 0, memory_order_relaxed);
             unsigned before = atomic_load(&monitor_waits);
             // A record below the normal batch threshold must be forced out by sync.
             record(0); assert(atomic_load(&g_head) == 0);
@@ -106,7 +111,7 @@ class EncoderWait(unittest.TestCase):
             // Many transitions between idle, publishing, and producer tail waits.
             g_batch = 0;
             for (; seq < 20000; seq++) {
-                if (!(seq % 97)) atomic_store_explicit(&g_spin_ns, seq % 2 ? 200000 : 0, memory_order_relaxed);
+                if (!(seq % 97)) atomic_store_explicit(&g_spin_ticks, seq % 2 ? enc_ns_ticks(200000) : 0, memory_order_relaxed);
                 record(seq);
                 if (!(seq % 7)) wait_tail(g_ph);
             }

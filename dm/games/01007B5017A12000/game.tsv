@@ -1,0 +1,23 @@
+# Sifu. See README.md for build evidence and credits.
+title_id	01007B5017A12000
+program_id	01007B5017A12000
+name	Sifu
+ipa	Sifu.ipa
+app_category	public.app-category.games
+
+modules	main subsdk0 sdk
+build	v393216	0.1	main=4a5d86da05a4e7bb7551ab8de5510177	subsdk0=a8cb97803f7f442a3b6cce1c7cd4ee4a	sdk=357efc198e728cb5d55265aff304f03c
+package	v393216
+romfs_marker	Sifu/Content/Paks/pakchunk0-Switch.pak
+zip_store	.mov:.mp4:.pak:.ttf:.metallib
+
+mem_stack	0x10000000
+app_pool	0xCD500000
+mem_reserve	0x1028000000
+mem_alias	0x1000000000
+sys_resource	0x5000000
+depth_mode	zero
+
+shader_versions	v393216
+shader_groups	ShaderArchive-Global-=global ShaderArchive-=game
+shader_note	Sifu shaders

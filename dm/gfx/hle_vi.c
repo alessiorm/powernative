@@ -10,7 +10,7 @@ HLE_FORCE("_ZN2nn2vi10InitializeEv", "display service init; the host has no vi s
 // The Switch 2 SDKs' variant with low frame rate compensation for a variable refresh rate display: nn::vi::Initialize's work through vi2::InitializeWithVrrLfcEnabled, whose
 // VRR hooks ask the graphics system's user session, which the host never opens (Resident Evil 4 v131072, SDK 21.4.3: main+0xb180288 → sdk+0x5d8cf0, a null read in SdkMutexType::Lock;
 // Nintendo Switch 2 Welcome Tour, SDK 20.5.29, at boot). The host has no vi service and no VRR display (QueryDisplayVrrSupported below): the same as nn::vi::Initialize
-HLE_FORCE("_ZN2nn2vi27InitializeWithVrrLfcEnabledEv", "display service init with VRR low frame rate compensation; the host has no vi service and no VRR", void, h_vi_InitVrrLfc, void) {}
+HLE_FORCE("_ZN2nn2vi27InitializeWithVrrLfcEnabledEv", "display service init with VRR low frame rate compensation; the host has no vi service", void, h_vi_InitVrrLfc, void) {}
 HLE_FORCE("_ZN2nn2vi18OpenDefaultDisplayEPPNS0_7DisplayE", "open default display; the host returns a static object", Result, h_vi_OpenDisp, void **out) {
     *out = &g_display; return RES_OK;
 }
@@ -156,17 +156,61 @@ HLE_FORCE("_ZN2nn2vi32GetDefaultDisplayPanelIdentifierEPNS0_15PanelIdentifierE",
 __attribute__((weak)) int dm_render_max_res(void) { return -1; }
 #endif
 static const uint32_t vi_tiers[][2] = {{1280, 720}, {1920, 1080}, {2560, 1440}, {3840, 2160}};
+// DM_DISPLAY_RES=auto: the smallest tier that covers a 16:9 picture on the phone's screen (DM_PANEL_SIZE, the launcher's display size, long x short side), as a Switch 2 docked to a TV of that size
+// would report; 2160p when the size is unknown. A game that sizes its render target from this tier renders no more pixels than the screen shows (Star Fox: 1536x864 upscaled
+// to 3072x1728 for a 2160p tier, then shown on a 1080p panel; 768x432 for the 1080p tier)
+static _Atomic int live_panel_tier = -1;
+static uint32_t vi_size_tier(unsigned w, unsigned h) {
+    if (h > w) { unsigned t = w; w = h; h = t; }
+    unsigned shown = h < w * 9 / 16 ? h : w * 9 / 16;
+    for (uint32_t i = 0; i < 3; i++) if (vi_tiers[i][1] >= shown) return i;
+    return 3;
+}
+__attribute__((weak)) int front_display_pixels(int *w, int *h) { (void)w; (void)h; return 0; }   // front_mac.m, front_ios.m: no DM_PANEL_SIZE there, the largest tier the display holds
+static uint32_t vi_panel_tier(void) {
+    int live = atomic_load(&live_panel_tier);
+    if (live >= 0) return (uint32_t)live;
+    unsigned w = 0, h = 0;
+    const char *p = getenv("DM_PANEL_SIZE");
+    if (!p || sscanf(p, "%ux%u", &w, &h) != 2 || !w || !h) {
+        int fw = 0, fh = 0; if (!front_display_pixels(&fw, &fh)) return 3;
+        if (fw < fh) { int t = fw; fw = fh; fh = t; }
+        uint32_t r = 0; for (uint32_t i = 0; i < 4; i++) if (fw >= (int)vi_tiers[i][0] && fh >= (int)vi_tiers[i][1]) r = i;
+        return r;
+    }
+    return vi_size_tier(w, h);
+}
 static uint32_t vi_max_tier(void) {
     int tier = dm_render_max_res();
     if (tier >= 0 && (unsigned)tier < sizeof vi_tiers / sizeof vi_tiers[0]) return (uint32_t)tier;
     if (dm_opmode() != 1) return 1;
     const char *e = getenv("DM_DISPLAY_RES");
-    if (!e || !*e || !strcmp(e, "auto")) return 3;
+    if (!e || !*e || !strcmp(e, "auto")) return vi_panel_tier();
     static const char *const names[] = {"720", "1080", "1440", "2160"};
     for (uint32_t i = 0; i < sizeof names / sizeof names[0]; i++) if (!strcmp(e, names[i])) return i;
     static atomic_int warned;
     if (!atomic_exchange(&warned, 1)) LOG("[RED] DM_DISPLAY_RES: expected auto, 720, 1080, 1440 or 2160; using 2160p");
     return 3;
+}
+
+// Publish the new tier before notifying the game. A mode change already signals
+// the resolution event and updates the controller. A monitor resize only needs the event.
+__attribute__((visibility("default"))) void nxhost_display_changed(int w, int h, int mode) {
+    if (w <= 0 || h <= 0) return;
+    uint32_t old = vi_max_tier();
+    atomic_store(&live_panel_tier, (int)vi_size_tier((unsigned)w, (unsigned)h));
+    if ((mode == 0 || mode == 1) && mode != dm_opmode()) dm_set_opmode(mode);
+    else if (old != vi_max_tier()) dm_display_resolution_changed();
+    LOG("vi: active display %dx%d, operation mode %d, tier %u", w, h, dm_opmode(), vi_max_tier());
+}
+
+// The Switch 2 Vulkan surface follows the handheld panel or the docked TV tier.
+// oe still reports the standard handheld application resolution on both systems.
+void dm_vi_resolution(int vulkan, int *w, int *h) {
+    int docked = dm_opmode() == 1;
+    unsigned tier = dm_sdk_ounce() ? (docked ? vi_max_tier() : (unsigned)!!vulkan) : (unsigned)docked;
+    if (w) *w = (int)vi_tiers[tier][0];
+    if (h) *h = (int)vi_tiers[tier][1];
 }
 
 // The Great Ace Attorney Chronicles (SDK 10) lists up to 10 displays before opening the default one (main+0x808f08) and does not read the list. DisplayInfo is 0x60 bytes:
@@ -184,43 +228,33 @@ HLE_FORCE("_ZN2nn2vi8FinalizeEv", "display service shutdown; the host has no vi 
 
 // ---------- Switch 2 SDKs: HDR, VRR and extended swap intervals ----------
 // The SDK's versions check the display against its own default display object and forward the layer to vi2, whose layer object the host never made (Donkey Kong Bananza: a call
-// through null from SetLayerNextHdrContentGamutMetadata, main+0x2036f4). The host's output is SDR at a fixed refresh rate: no HDR output, no VRR, and the layer metadata has
+// through null from SetLayerNextHdrContentGamutMetadata, main+0x2036f4). The host's output is SDR: no HDR output, and the layer metadata has
 // nothing to apply to. HdrOutputFormat 0 is SDR; paper white is the BT.2408 reference, 203 nits, read only when HDR is on
 HLE_FORCE("_ZN2nn2vi21QueryDisplayHdrStatusEPbPNS0_15HdrOutputFormatEPtPKNS0_7DisplayE", "display HDR status: SDR output (the host presents SDR)", Result, h_vi_HdrStatus,
           uint8_t *on, uint32_t *fmt, uint16_t *peak, const void *disp) {
     (void)disp; if (on) *on = 0; if (fmt) *fmt = 0; if (peak) *peak = 0; return RES_OK; }
 HLE_FORCE("_ZN2nn2vi25QueryDisplayHdrPaperWhiteEPtPKNS0_7DisplayE", "display HDR paper white: 203 nits (BT.2408); HDR is off", Result, h_vi_PaperWhite, uint16_t *nits, const void *disp) {
     (void)disp; if (nits) *nits = 203; return RES_OK; }
-HLE_FORCE("_ZN2nn2vi24QueryDisplayVrrSupportedEPbPKNS0_7DisplayE", "display VRR: not supported (fixed refresh rate)", Result, h_vi_VrrSupported, uint8_t *on, const void *disp) {
+// The largest buffer the display takes: BufferMaxResolution 0 is 1280x720, 1 1920x1080, 2 2560x1440, 3 3840x2160 (Fire Emblem Fortune's Weave's tables, main+0x1abc2c0 and +0x1abc050). The SDK's version
+// reads the service the host does not serve and left 0, so the game chose 720p output, its DLSS input 640x360, even docked. A Switch 2 drives a 4K TV docked and has a 1080p screen
+// A game with a render_cfg row (dm/host/hle_render.c): the level that holds the player's output, at least the graphics quality's minimum. Weak default for builds without it
+HLE_FORCE("_ZN2nn2vi31QueryDisplayBufferMaxResolutionEPNS0_19BufferMaxResolutionEPKNS0_7DisplayE", "the display's largest buffer: render_cfg, the handheld screen or the console's DM_DISPLAY_RES tier", Result, h_vi_MaxRes, uint32_t *res, const void *disp) {
+    (void)disp; if (res) *res = vi_max_tier(); return RES_OK; }
+__attribute__((weak)) int nvn_extended_pacing_available(void) { return 0; }
+__attribute__((weak)) void nvn_extended_pacing_set(int fps) { (void)fps; }
+HLE_FORCE("_ZN2nn2vi24QueryDisplayVrrSupportedEPbPKNS0_7DisplayE", "display VRR: the host has no verified panel VRR capability", Result, h_vi_VrrSupported, uint8_t *on, const void *disp) {
     (void)disp; if (on) *on = 0; return RES_OK; }
-HLE_FORCE("_ZN2nn2vi23SetDisplayVrrCapabilityEPNS0_7DisplayEb", "display VRR capability: the host has no VRR", Result, h_vi_SetVrr, void *disp, unsigned on) {
-    (void)disp; (void)on; return RES_OK; }
-// The largest display buffer (vi2 through the SDK, sdk+0x5e10c0, which the host does not serve: Result 0x272 and the output left as the game set it). BufferMaxResolution is
-// 0 1280x720, 1 1920x1080, 2 2560x1440, 3 3840x2160 (Fire Emblem Fortune's Weave's own table, main+0x1abc2c0 / +0x1abc050).
-// A game with a render_cfg row (dm/host/hle_render.c) uses that level first; otherwise handheld uses 1080p, docked uses DM_DISPLAY_RES when set (vi_max_tier, upstream), else the largest of the four the display holds (front_display_pixels), or 4K if unknown.
-__attribute__((weak)) int front_display_pixels(int *w, int *h) { (void)w; (void)h; return 0; }   // front_mac.m, front_ios.m; graphics unit tests have none
-HLE_FORCE("_ZN2nn2vi31QueryDisplayBufferMaxResolutionEPNS0_19BufferMaxResolutionEPKNS0_7DisplayE", "the display's largest buffer: 4K or display-capped in console mode, 1080p in handheld mode (render_cfg: the output's)",
-          Result, h_vi_BufMaxRes, uint32_t *out, const void *disp) {
-    (void)disp; int rc = dm_render_max_res();
-    if (rc >= 0) { if (out) *out = (uint32_t)rc; return RES_OK; }
-    static const int k[4][2] = {{1280, 720}, {1920, 1080}, {2560, 1440}, {3840, 2160}};
-    uint32_t r = 1; int w = 0, h = 0;
-    const char *dr = getenv("DM_DISPLAY_RES");
-    if (dm_opmode() == 1 && dr && *dr && strcmp(dr, "auto")) r = vi_max_tier();
-    else if (dm_opmode() == 1) {
-        if (front_display_pixels(&w, &h)) {
-            if (w < h) { int t = w; w = h; h = t; }
-            r = 0; for (uint32_t i = 0; i < 4; i++) if (w >= k[i][0] && h >= k[i][1]) r = i;
-        } else r = 3;
-    }
-    static atomic_int once; if (!atomic_exchange(&once, 1)) LOG("vi::QueryDisplayBufferMaxResolution: %dx%d (%s, display %dx%d)", k[r][0], k[r][1], dm_opmode() == 1 ? "docked" : "handheld", w, h);
-    if (out) *out = r; return RES_OK;
-}
-// The extended swap interval asks for a presentation rate between whole vsync intervals (VRR); without VRR the swap interval NVN sets stays in effect
-HLE_FORCE("_ZN2nn2vi28SetLayerExtendedSwapIntervalEPNS0_5LayerEii", "layer extended swap interval: needs VRR, which the host has not; NVN's swap interval stays", Result, h_vi_ExtSwap,
+HLE_FORCE("_ZN2nn2vi23SetDisplayVrrCapabilityEPNS0_7DisplayEb", "display VRR capability: disabling clears the extended interval", Result, h_vi_SetVrr, void *disp, unsigned on) {
+    (void)disp; if (!(on & 0xff)) nvn_extended_pacing_set(0); return RES_OK; }
+// The extended swap interval expresses a presentation rate as (1, fps).
+HLE_FORCE("_ZN2nn2vi28SetLayerExtendedSwapIntervalEPNS0_5LayerEii", "layer extended swap interval", Result, h_vi_ExtSwap,
           void *layer, int a, int b) {
-    (void)layer; static atomic_int once; if (!atomic_exchange(&once, 1)) LOG("vi::SetLayerExtendedSwapInterval %d %d: no VRR on the host, the NVN swap interval stays", a, b); return RES_OK; }
-HLE_FORCE("_ZN2nn2vi30ClearLayerExtendedSwapIntervalEPNS0_5LayerE", "layer extended swap interval cleared", Result, h_vi_ExtSwapClear, void *layer) { (void)layer; return RES_OK; }
+    (void)layer;
+    if (a == 1 && b > 0 && b <= 120 && nvn_extended_pacing_available()) nvn_extended_pacing_set(b);
+    else nvn_extended_pacing_set(0);
+    return RES_OK; }
+HLE_FORCE("_ZN2nn2vi30ClearLayerExtendedSwapIntervalEPNS0_5LayerE", "layer extended swap interval cleared", Result, h_vi_ExtSwapClear, void *layer) {
+    (void)layer; nvn_extended_pacing_set(0); return RES_OK; }
 HLE_FORCE("_ZN2nn2vi35SetLayerNextHdrContentGamutMetadataEPNS0_5LayerENS0_15HdrContentGamutE", "layer HDR metadata: SDR output, nothing to apply", Result, h_vi_HdrGamut, void *layer, int g) {
     (void)layer; (void)g; return RES_OK; }
 HLE_FORCE("_ZN2nn2vi39SetLayerNextHdrToSdrToneMappingMetadataEPNS0_5LayerENS0_14HdrToneMappingE", "layer HDR metadata: SDR output, nothing to apply", Result, h_vi_HdrToneMap, void *layer, int m) {

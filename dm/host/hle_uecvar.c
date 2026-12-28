@@ -144,16 +144,47 @@ static void ue_set_apply(const ue_set_row *r0, const ue_set_row *on, ue_set_st *
     }
     if (!on) { s->saved = 0; float f; memcpy(&f, &s->orig[0], 4); LOG("main: Unreal %s back to the game's value %g / %d (%s off)", r0->name, f, (int32_t)s->orig[0], src); }
 }
+// One switch can set several variables together. Older packs can have only the
+// dynamic resolution floor, which on its own could raise the game's resolution.
+static int ue_group_ready(const ue_set_row *rows, size_t count, const char *env) {
+    if (!*env) return 1;
+    for (size_t i = 0; i < count; i++) {
+        if (strcmp(rows[i].env, env) || dm_ue_cvar(rows[i].name)) continue;
+        LOG("[RED] main: Unreal %s missing from main's fixups, leaving %s off. Run Prepare to update the game code", rows[i].name, env);
+        return 0;
+    }
+    return 1;
+}
+
 void dm_ue_set_tick(void) {
 #ifdef DM_GAME_UE_SET
+#ifdef DM_GAME_CATALOG
+    static const ue_set_row rows_all[][DM_WIDTH_UE_SET] = DM_GAME_UE_SET;
+    __auto_type rows = rows_all[DM_INDEX_UE_SET];
+#else
     static const ue_set_row rows[] = DM_GAME_UE_SET;
+#endif
+
+#ifdef DM_GAME_CATALOG
+    size_t N = DM_GAME_NUE_SET;
+    static ue_set_st st[DM_WIDTH_UE_SET];
+#else
     enum { N = sizeof rows / sizeof rows[0] };
     static ue_set_st st[N];
+#endif
+    static signed char ready[sizeof st / sizeof st[0]];
     for (size_t i = 0; i < N; i++) {
         size_t k = 0; while (strcmp(rows[k].name, rows[i].name)) k++;
         if (k != i) continue;   // a variable's rows are handled at its first
         const ue_set_row *on = NULL;
-        for (size_t j = i; j < N; j++) if (!strcmp(rows[j].name, rows[i].name) && ue_set_on(&rows[j])) on = &rows[j];
+        for (size_t j = i; j < N; j++) {
+            if (strcmp(rows[j].name, rows[i].name) || !ue_set_on(&rows[j])) continue;
+            if (!ready[j]) {
+                int ok = ue_group_ready(rows, N, rows[j].env);
+                for (size_t r = 0; r < N; r++) if (!strcmp(rows[r].env, rows[j].env)) ready[r] = ok ? 1 : -1;
+            }
+            if (ready[j] > 0) on = &rows[j];
+        }
         ue_set_apply(&rows[i], on, &st[i]);
     }
 #endif

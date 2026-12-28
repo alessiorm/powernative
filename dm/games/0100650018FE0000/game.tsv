@@ -1,0 +1,21 @@
+# Kingdom Come: Deliverance - Royal Edition (Switch 1). Provisional Android profile.
+title_id	0100650018FE0000
+program_id	0100650018FE0000
+name	Kingdom Come: Deliverance - Royal Edition
+ipa	KingdomComeDeliveranceRoyalEdition.ipa
+app_category	public.app-category.role-playing-games
+build	v131072	1.9.6H	main=7a450848cfdec18e329ab8a1b5b658b4	subsdk0=75c83c09e25f9a4e60bd960815722e86	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
+package	v131072
+shader_versions	v131072
+modules	main subsdk0 sdk
+romfs_marker	localization/english-part0.pak
+zip_store	.dds:.pak:.metallib
+mem_reserve	0x268000000
+mem_alias	0x240000000
+mem_stack	0x10000000
+mem_39bit	on
+app_pool	0xCD500000
+sys_resource	0xa00000
+depth_mode	zero
+shader_groups	/data/=data /localization/=localization /engine/=engine
+shader_note	Kingdom Come: Deliverance - Royal Edition shaders

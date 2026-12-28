@@ -58,3 +58,7 @@ Update 1.1.0 (v65536) over the base game, SDK 19.3.16. Unity 2022.3.62f2 IL2CPP 
 - Sound is checked only in the log (one AudioOut, no underruns): nobody has listened to it. Input has gone only through `DM_CTL`, not a controller or the keyboard.
 - Everything past the sewer's first room, including bosses and the area changes after it, and memory there.
 - The base game alone was not played or registered; packing it takes a derived profile.
+
+## Fast Prepare
+
+For 1.1.0, [shader_files.tsv](shader_files.tsv) adds 4 files beyond the first sources in the shader map. These files can contribute new pairs of known shaders. The [upstream PC scan](https://github.com/igawa6/peanuts-native/commit/7a8dd71183d4a2837cbf2c8f4e87a98a664c739c) reproduced the full tables using 226 of 3,101 files in 2.5 s. The full scan took 9.0 s. Android timing remains unverified.

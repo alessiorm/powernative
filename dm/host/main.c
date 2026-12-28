@@ -58,13 +58,18 @@ static uint64_t proc_start_mono_ns(void) {
 #ifdef DM_GAME_BUILD_MODULES   // game.py emits it only with build_modules (our Mario Kart World rows)
 static int profile_modules(const char *dir, const char **names) {
     const char *all[] = DM_GAME_MODULES;
-    const struct { const char *build, *mods; } rows[] = {DM_GAME_BUILD_MODULES};
+#ifdef DM_GAME_CATALOG
+    static const struct { const char *build, *mods; } rows_all[][DM_WIDTH_BUILD_MODULES] = DM_GAME_BUILD_MODULES;
+    __auto_type rows = rows_all[DM_INDEX_BUILD_MODULES]; const size_t nrows = DM_WIDTH_BUILD_MODULES;
+#else
+    const struct { const char *build, *mods; } rows[] = DM_GAME_BUILD_MODULES; const size_t nrows = sizeof rows / sizeof *rows;
+#endif
     char path[1024], line[256], bid[33] = "";
     snprintf(path, sizeof path, "%s/main.fixups.tsv", dir);
     FILE *f = fopen(path, "r");
     while (f && fgets(line, sizeof line, f)) if (sscanf(line, "# BUILD_ID %32s", bid) == 1) break;
     if (f) fclose(f);
-    for (size_t r = 0; *bid && r < sizeof rows / sizeof *rows; r++) {
+    for (size_t r = 0; *bid && r < nrows; r++) {
         if (!rows[r].build || strcmp(rows[r].build, bid)) continue;
         int n = 0;
         for (int k = 0; k < DM_GAME_NMOD; k++) {   // in the profile's load order; build_modules (game.py) made the row from it
@@ -178,7 +183,8 @@ static void host_preload(int argc, char **argv) {
     if (i < argc && !strcmp(argv[i], "--")) for (i++; i < argc && g_argc < 63; i++) g_argv[g_argc++] = argv[i];
     else if (*DM_GAME_ARGS) {   // no "--" on the command line (the iOS app, the NSP script's Mac runs): the game profile's game_args, split at spaces
         char *s = strdup(DM_GAME_ARGS);
-        for (char *t = strtok(s, " "); t && g_argc < 63; t = strtok(NULL, " ")) g_argv[g_argc++] = t;
+        char *cursor = NULL;
+        for (char *t = strtok_r(s, " ", &cursor); t && g_argc < 63; t = strtok_r(NULL, " ", &cursor)) g_argv[g_argc++] = t;
         LOG("game arguments from the game profile: %s", DM_GAME_ARGS);
     }
     const char *add = getenv("DM_GAME_ARGS_ADD");   // run-time arguments after those (the Android launcher's engine settings, profile key scene_arg; game_args.h)
@@ -204,6 +210,7 @@ static void host_preload(int argc, char **argv) {
         char why[256]; snprintf(why, sizeof why, "%s renders with Vulkan (it imports the Vulkan entry points), which the host on Android does not have yet (guest Vulkan): it cannot run here", DM_GAME_NAME);
         dm_program_refuse(strdup(why));
     }
+    { void dm_mewg_ram_start(void) __attribute__((weak)); if (&dm_mewg_ram_start) dm_mewg_ram_start(); }   // Mewgenics with RAM saver on (android/mewg_ram.c)
 #endif
     dm_cheats_init();   // the Atmosphère cheat files for this build (hle_cheats.c): picked by first 16 hex digits of main's build ID, which the loader knows now
     dm_sdk_major();   // logs the SDK version, which SDK-dependent behaviour follows (loader.c)

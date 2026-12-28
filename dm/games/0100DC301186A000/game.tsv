@@ -1,0 +1,20 @@
+# Life is Strange Remastered (Switch 1). Provisional Android profile.
+title_id	0100DC301186A000
+program_id	0100DC301186A000
+name	Life is Strange Remastered
+ipa	LifeIsStrangeRemastered.ipa
+app_category	public.app-category.adventure-games
+build	v65536	1.0.1	main=ee295eaaea7d31e4d0014eda224e1dd7	subsdk0=c9cc0a86067f8504ea9d2835233f0591	sdk=d9add76fc264863d85fbbd1d70076c76
+package	v65536
+shader_versions	v65536
+modules	main subsdk0 sdk
+romfs_marker	LIS/Content/Paks/pakchunk0-Switch.pak
+zip_store	.mp4:.pak:.metallib
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x5000000
+shader_groups	ShaderArchive-Global-=global ShaderArchive-=game
+shader_note	Life is Strange Remastered shaders
+depth_mode	zero

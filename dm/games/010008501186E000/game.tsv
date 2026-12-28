@@ -1,0 +1,20 @@
+# Life is Strange: Before the Storm Remastered (Switch 1). Provisional Android profile.
+title_id	010008501186E000
+program_id	010008501186E000
+name	Life is Strange: Before the Storm Remastered
+ipa	LifeIsStrangeBeforeTheStormRemastered.ipa
+app_category	public.app-category.games
+build	v0	1.0	main=30b812ab1ba3d4479297523c4277c8e5	subsdk0=d0f13015e5badf2243d60a2bc9b978dd	sdk=3644a6760469451cabc99f00c540acc2
+package	v0
+shader_versions	v0
+modules	main subsdk0 sdk
+romfs_marker	Data/StreamingAssets/Bundles/e2_s02_c_loc.bytes
+zip_store	.acb:.assets:.awb:.bytes:.dat:.png:.ress:.usm:.metallib
+mem_reserve	0x140000000
+mem_alias	0x118000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x1000000
+shader_groups	/Data/=data
+shader_note	Life is Strange: Before the Storm Remastered shaders
+depth_mode	zero

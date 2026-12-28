@@ -39,7 +39,7 @@ jobs:
           java-version: '21'
 
       - name: SDK packages (NDK 28.2, CMake 3.22.1)
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" "cmake;3.22.1" "platforms;android-36" > /dev/null
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" "cmake;3.22.1" "platforms;android-36" "build-tools;36.0.0" > /dev/null
 
       # The on-device packer's stage (android/ondevice/build.sh): cached by what it is built from; 20+ minutes without the cache
       - name: Packer stage from the cache
@@ -82,7 +82,7 @@ jobs:
           export NX_SIGN_STORE=$RUNNER_TEMP/pn.jks
           printf %s "$NX_SIGN_STORE_B64" | base64 -d > "$NX_SIGN_STORE"
           cd bn/android/app
-          ./gradlew --no-daemon -PnxLive=true -PnxVersion=${{ inputs.version }} -PnxReleaseKind=${{ inputs.kind }} -PnxNdkVersion=28.2.13676358 \
+          ./gradlew --no-daemon -PnxLive=true -PnxVersion=${{ inputs.version }} -PnxReleaseKind=${{ inputs.kind }} -PnxNdkVersion=28.2.13676358 -PnxCmakeVersion=3.22.1 -PnxCompileSdk=36 -PnxBuildTools=36.0.0 \
             -PnxPackStage=$RUNNER_TEMP/nxwork/stage apk
           rm -f "$NX_SIGN_STORE"
           ls -la out

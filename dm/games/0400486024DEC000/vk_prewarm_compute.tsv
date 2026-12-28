@@ -1,4 +1,5 @@
 # Vulkan compute prewarm shader keys, in capture order: 137 from pso_manifest.tsv (C rows, Mac), then 85 more seen on the Pixel (Ocarina logs 22.11.-08.12.: compute pipeline ... took / made, gpu prof by compute shader), all in shader_map.tsv.
+# main e0f3ccfaf50065ae4ea01eb5aeb13b1a
 49dff010b9832251
 ba079f68ae288dba
 a8b4fb48fee0ccf8

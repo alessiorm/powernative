@@ -1,0 +1,38 @@
+#version 460
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+// NVN2 and Vulkan share the 3x4 matrix and both packed 24/8 words.
+// The final eight bytes name a guest BLAS. Resolve them after prior GPU writes.
+layout(local_size_x=64) in;
+layout(buffer_reference, std430, buffer_reference_align=8) buffer Words { uvec2 v[]; };
+layout(buffer_reference, std430, buffer_reference_align=4) buffer Offsets { uint v[]; };
+layout(push_constant) uniform Args {
+    Words src, dst, addresses;
+    Offsets offsets;
+    uint count, entries;
+    uvec2 fallback;
+} p;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= p.count) return;
+    uint base = i * 8;
+    uvec2 addr = p.src.v[base+7];
+    p.offsets.v[i] = p.src.v[base+6].y & 0xffffffu;
+    uint lo = 0, hi = p.entries;
+    while (lo < hi) {
+        uint mid = lo + ((hi-lo) >> 1);
+        uvec2 key = p.addresses.v[mid*2];
+        if (key.y < addr.y || (key.y == addr.y && key.x < addr.x)) lo = mid+1;
+        else hi = mid;
+    }
+    for (uint j = 0; j < 7; ++j) p.dst.v[base+j] = p.src.v[base+j];
+    uvec2 ref = lo < p.entries && p.addresses.v[lo*2] == addr
+        ? p.addresses.v[lo*2+1] : uvec2(0);
+    // Keep instance indices stable. Mask unavailable geometry out of every
+    // ray while supplying a built BLAS for drivers that still read its bounds.
+    if (ref == uvec2(0)) {
+        p.dst.v[base+6].x &= 0xffffffu;
+        ref = p.fallback;
+    }
+    p.dst.v[base+7] = ref;
+}

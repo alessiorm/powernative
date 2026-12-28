@@ -1,10 +1,13 @@
 """Version 11 encoded pak entries and single-block decompression, using synthetic paks only."""
+import errno
+import io
 from pathlib import Path
 import struct
 import sys
 import tempfile
 import unittest
 import zlib
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(REPO / 'dm/gfx/tools'), str(Path(__file__).parent)]
@@ -66,6 +69,41 @@ class Version11(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.p = Path(self.tmp.name) / 'pakchunk0-Switch.pak'
+
+    def test_streamed_extent(self):
+        import nup
+        try: codec = nup.zstd()
+        except nup.Error as exc: self.skipTest(str(exc))
+        pak11(self.p, [(x, x.encode() * 4096, 0, 0, 0, [], False) for x in 'abcd'])
+        payload = self.p.read_bytes()
+        frame = codec.compress(payload)
+        self.p.write_bytes(frame)
+        raw = nup._Zstd(self.p, 0, len(frame), len(payload))
+        with io.BufferedReader(raw, 8192) as stream, patch.object(nup, 'SMALL', 0), \
+                patch.object(uepak, 'open', return_value=stream), patch.object(uepak, 'sequential_archive', return_value=True), \
+                patch.object(uepak.shutil, 'disk_usage') as space:
+            space.return_value.free = 1 << 30
+            pak = uepak.Pak(self.p)
+            for x in 'abcd': self.assertEqual(pak.read(x), x.encode() * 4096)
+            self.assertIsNone(raw.tmp)
+            self.assertEqual(pak.read('b'), b'b' * 4096)
+            self.assertIsNotNone(raw.tmp)
+        self.assertTrue(raw.closed)
+
+    def test_payload_access(self):
+        pak11(self.p, [(x, x.encode() * 64, 0, 0, 0, [], False) for x in 'abc'])
+        with patch.object(uepak, 'sequential_archive', return_value=True):
+            pak = uepak.Pak(self.p)
+        with pak.f, patch.object(pak.f, 'seek', wraps=pak.f.seek) as seek, patch.object(
+                pak.f, 'fileno', side_effect=OSError(errno.ENOSPC, 'full')) as stage:
+            for x in 'abc': self.assertEqual(pak.read(x), x.encode() * 64)
+            stage.assert_not_called()
+            self.assertFalse(any(args[1:] == (2,) for args, _ in seek.call_args_list))
+            with patch.object(uepak.shutil, 'disk_usage') as space:
+                space.return_value.free = 1 << 30
+                for x in 'aba': self.assertEqual(pak.read(x), x.encode() * 64)
+            stage.assert_called_once_with()
+            with self.assertRaises(ValueError): pak.read_at(0, 1 << 60, False)
 
     def test_single_block_truncated_6bit_block_size(self):
         """UE 4.26 writes (raw >> 11) & 0x3f without the 0x3f escape on 1-block files (e.g. 0x3800 for ~15 KB BaseCompat.ini)."""

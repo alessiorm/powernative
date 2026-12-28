@@ -1,5 +1,5 @@
 // The launcher's input, motion, rumble and lifecycle calls (input_android.h) into the host: gamepads → dm_pad_set_player, the on-screen controls and phone shakes → dm_input_set
-// (the touch gamepad's path, as on iOS), touchscreen fingers → dm_touch_set, the phone's sensors → dm_motion_set_switch, game vibration → the launcher's rumble callback
+// (the touch gamepad's path, as on iOS), touchscreen fingers → dm_touch_set (or dm_mouse_set with DM_TOUCH_MOUSE=1 or the launcher's Touch input Mouse, nxhost_touch_mouse), the phone's sensors → dm_motion_set_switch, game vibration → the launcher's rumble callback
 #include "../hle.h"
 #include "../front.h"
 #include "../hle_haptics.h"
@@ -7,6 +7,8 @@
 #include "../pad_join.h"
 #include "input_android.h"
 #include "pad_motion.h"
+#include "../motion_dsu.h"
+#include "../pad_style_rules.h"
 #include <android/looper.h>
 #include <dirent.h>
 #include <stdio.h>
@@ -36,14 +38,20 @@ static pthread_cond_t g_join_cv = PTHREAD_COND_INITIALIZER;
 static const char g_handheld_tag;
 #define HANDHELD ((const void *)&g_handheld_tag)   // the on-screen controls as the console's handheld controller: player 1's when no controller holds it
 // The connected devices' names and labels: a controller the game let go (DisconnectNpad) or the join screen left out has no player until its next press, which connects it again as it was
-static struct { int device, labelled; char name[64]; } g_known[32];
-static void known_set(int device, const char *name, int labelled) {   // under g_mu
-    int k = -1; for (int i = 0; i < 32; i++) if (g_known[i].name[0] && g_known[i].device == device) k = i;
+static int device_of(const void *o) { return o == HANDHELD ? -2 : o ? (int)((intptr_t)o - 0x100000000ll) : -1; }
+static struct { int device, labelled, has_map; char name[64]; nxin_map map; } g_known[32];
+static int known_of(int device) { for (int i = 0; i < 32; i++) if (g_known[i].name[0] && g_known[i].device == device) return i; return -1; }
+static int known_slot(int device) {   // under g_mu: existing entry or first free slot (-1 if full)
+    int k = known_of(device);
     for (int i = 0; k < 0 && i < 32; i++) if (!g_known[i].name[0]) k = i;
+    return k;
+}
+static void known_set(int device, const char *name, int labelled) {   // under g_mu
+    int k = known_slot(device);
     if (k < 0) return;
+    if (!g_known[k].name[0] || g_known[k].device != device) g_known[k].has_map = 0;
     g_known[k].device = device; g_known[k].labelled = labelled; snprintf(g_known[k].name, sizeof g_known[k].name, "%s", name && *name ? name : "unnamed");
 }
-static int known_of(int device) { for (int i = 0; i < 32; i++) if (g_known[i].name[0] && g_known[i].device == device) return i; return -1; }
 
 static void touch_once(void) { if (!g_touch_init) { nxin_touch_init(&g_touch); g_touch_init = 1; } }
 static const void *owner(int device) { return (const void *)(intptr_t)((int64_t)device + 0x100000000ll); }   // never NULL, even for device 0
@@ -64,7 +72,7 @@ static void publish_touch_pad(void) {   // under g_mu
 static void publish_fingers(void) {   // under g_mu
     _Static_assert(sizeof(nxin_finger) == sizeof(dm_touch), "finger layout");
     dm_touch t[16]; int n = nxin_touch_fingers(&g_touch, (nxin_finger *)t, 16);
-    dm_touch_set(t, n);
+    if (g_touch.mouse) dm_mouse_set(t, n); else dm_touch_set(t, n);   // the touch screen as a mouse (DM_TOUCH_MOUSE=1): the emulated mouse's fingers
 }
 static nxin_map g_map; static int g_map_on = -1;   // DM_PAD_MAP (the launcher's Button mapping), read once
 static const nxin_map *pad_map(void) {   // under g_mu
@@ -76,6 +84,37 @@ static const nxin_map *pad_map(void) {   // under g_mu
     }
     return g_map_on ? &g_map : NULL;
 }
+static const nxin_map *device_map(int device) {   // under g_mu: per-controller map wins over DM_PAD_MAP when present
+    int k = known_of(device);
+    return k >= 0 && g_known[k].has_map ? &g_known[k].map : pad_map();
+}
+static pad_style_rules g_style_rules; static int g_style_rules_read;   // DM_PAD_STYLE, read once
+static const pad_style_rules *style_rules(void) {   // under g_mu
+    if (!g_style_rules_read) {
+        g_style_rules_read = 1;
+        // The value is never logged: it is free text (AdvancedSettings.logValue leaves it out too)
+        int ok = pad_style_rules_parse(getenv("DM_PAD_STYLE"), DM_PLAYERS, &g_style_rules);
+        char rules[PAD_STYLE_RULES * 32]; pad_style_rules_describe(&g_style_rules, rules, sizeof rules);
+        if (!ok) LOG("[RED] input: DM_PAD_STYLE is not <style> or <player or device>=<style>, ... (docs/env_switches.tsv): left out, 0 rules");
+        else if (g_style_rules.n) LOG("input: DM_PAD_STYLE: %d rule(s): %s", g_style_rules.n, rules);
+    }
+    return &g_style_rules;
+}
+// Each player's controller in the style DM_PAD_STYLE gives it around the connected players: a controller connects in its own style, and a player that went
+// keeps its style until it is gone, so its npad never shows another style in between
+static dm_pad_style_kind g_style_of[DM_PLAYERS];   // what players_changed last gave each player, under g_mu
+static void player_style_apply(int p, dm_pad_style_kind style) {   // under g_mu
+    if (style != g_style_of[p] && style != DM_PAD_STYLE_AUTO)
+        LOG("input: player %d (%s): DM_PAD_STYLE %s, shown while the game supports it", p + 1, g_slots.last[p], pad_style_kind_name(style));
+    g_style_of[p] = style;
+    dm_pad_style(p, style);
+}
+static void players_changed(void) {   // under g_mu
+    const pad_style_rules *rules = style_rules();
+    for (int p = 0; p < DM_PLAYERS; p++) if (g_slots.owner[p]) player_style_apply(p, pad_style_for(rules, p, g_slots.last[p]));
+    dm_pad_players(pad_slot_mask(&g_slots));
+    for (int p = 0; p < DM_PLAYERS; p++) if (!g_slots.owner[p]) player_style_apply(p, DM_PAD_STYLE_AUTO);
+}
 // Controllers on players the game does not read move to free players it reads (pad_slot_fill), with their state, in the order they press a button, as a Switch's controller
 // applet takes them: one moves on its own press (nxhost_input_key), and from hle_hid.c, when the supported npads change or the controller applet opens, the ones that pressed
 // last move first. A disconnect moves no one: the freed player stays kept for its controller until another one presses. The launcher sees the new player through
@@ -84,7 +123,7 @@ static void move_state(int from, int to) {   // under g_mu: a controller's state
     g_pad[to] = g_pad[from]; g_labelled[to] = g_labelled[from]; g_pm_cal[to] = g_pm_cal[from]; g_pm_log[to] = g_pm_log[from]; g_since[to] = g_since[from];
     memset(&g_pad[from], 0, sizeof g_pad[from]); g_labelled[from] = 0; pad_motion_cal_reset(&g_pm_cal[from]); g_pm_log[from] = 0;
     dm_pad_set_player(from, 0, 0, 0, 0, 0); dm_motion_clear(from);
-    dm_pad_players(pad_slot_mask(&g_slots)); publish_pad(to);
+    players_changed(); publish_pad(to);
 }
 static void fill(const void *only) {   // under g_mu
     uint32_t usable = dm_pad_usable(); int from, to;
@@ -107,7 +146,7 @@ static void on_assign(int op, int a, int b) {
         int tg = g_pm_log[a]; g_pm_log[a] = g_pm_log[b]; g_pm_log[b] = tg;
         uint64_t ts = g_since[a]; g_since[a] = g_since[b]; g_since[b] = ts;
         dm_motion_clear(a); dm_motion_clear(b);
-        dm_pad_players(pad_slot_mask(&g_slots));
+        players_changed();
         if (g_slots.owner[a]) publish_pad(a); else dm_pad_set_player(a, 0, 0, 0, 0, 0);
         if (g_slots.owner[b]) publish_pad(b); else dm_pad_set_player(b, 0, 0, 0, 0, 0);
         LOG("input: the game swaps players %d and %d: player %d is device %d (%s), player %d is device %d (%s)", a + 1, b + 1,
@@ -117,7 +156,7 @@ static void on_assign(int op, int a, int b) {
         int device = (int)((intptr_t)g_slots.owner[a] - 0x100000000ll);
         pad_slot_free(&g_slots, g_slots.owner[a]);
         memset(&g_pad[a], 0, sizeof g_pad[a]); dm_pad_set_player(a, 0, 0, 0, 0, 0);
-        dm_pad_players(pad_slot_mask(&g_slots)); dm_motion_clear(a); pad_motion_cal_reset(&g_pm_cal[a]); g_pm_log[a] = 0;
+        players_changed(); dm_motion_clear(a); pad_motion_cal_reset(&g_pm_cal[a]); g_pm_log[a] = 0;
         LOG("input: the game disconnects player %d: device %d (%s) has no player until it presses a button", a + 1, device, g_slots.last[a]);
     }
     pthread_mutex_unlock(&g_mu);
@@ -130,9 +169,9 @@ static int take(int device, const char *name, int labelled) {   // under g_mu
     if (p < 0) { if (!had) LOG("[RED] input: device %d (%s): every player is taken", device, name ? name : "?"); return -1; }
     if (!had) {
         const char *e = getenv("DM_PAD_LABELLED");
-        g_labelled[p] = e ? atoi(e) : labelled; memset(&g_pad[p], 0, sizeof g_pad[p]); g_pad[p].map = pad_map();   // 1: all four face buttons by label; 2: A and B by label, X and Y by position
+        g_labelled[p] = e ? atoi(e) : labelled; memset(&g_pad[p], 0, sizeof g_pad[p]); g_pad[p].map = device_map(device);   // 1: all four face buttons by label; 2: A and B by label, X and Y by position
         g_since[p] = now_ns();
-        dm_pad_players(pad_slot_mask(&g_slots));
+        players_changed();
         LOG("input: device %d (%s) is player %d%s", device, name && *name ? name : "unnamed", p + 1, g_labelled[p] == 1 ? ", face buttons by label" : g_labelled[p] == 2 ? ", A and B by label, X and Y by position" : "");
         static int registered; if (!registered) { registered = 1; dm_pad_usable_callback(on_usable); dm_pad_assign_callback(on_assign); }
     }
@@ -141,12 +180,31 @@ static int take(int device, const char *name, int labelled) {   // under g_mu
 int nxhost_input_device_added(int device, const char *name, int labelled) {
     pthread_mutex_lock(&g_mu); int p = take(device, name, labelled); pthread_mutex_unlock(&g_mu); return p;
 }
+void nxhost_input_device_map(int device, const char *spec) {
+    pthread_mutex_lock(&g_mu);
+    int k = known_slot(device);
+    if (k >= 0) {
+        if (!g_known[k].name[0] || g_known[k].device != device) {
+            g_known[k].device = device; g_known[k].labelled = 0; snprintf(g_known[k].name, sizeof g_known[k].name, "%s", "unnamed");
+        }
+        char bad[64];
+        if (spec && *spec) {
+            g_known[k].has_map = nxin_map_parse(&g_known[k].map, spec, bad, sizeof bad) > 0;
+            if (*bad) LOG("[RED] input: device %d map \"%s\" invalid token left out", device, bad);
+        } else {
+            g_known[k].has_map = 0;
+        }
+        int p = pad_slot_of(&g_slots, owner(device));
+        if (p >= 0) { g_pad[p].keys = 0; g_pad[p].map = device_map(device); publish_pad(p); }
+    }
+    pthread_mutex_unlock(&g_mu);
+}
 void nxhost_input_device_removed(int device) {
     pthread_mutex_lock(&g_mu);
     int p = pad_slot_free(&g_slots, owner(device));
     if (p >= 0) {
         memset(&g_pad[p], 0, sizeof g_pad[p]); dm_pad_set_player(p, 0, 0, 0, 0, 0);
-        dm_pad_players(pad_slot_mask(&g_slots)); dm_motion_clear(p); pad_motion_cal_reset(&g_pm_cal[p]); g_pm_log[p] = 0;
+        players_changed(); dm_motion_clear(p); pad_motion_cal_reset(&g_pm_cal[p]); g_pm_log[p] = 0;
         LOG("input: device %d (player %d) removed", device, p + 1);
         // The same controller listed again as a new device a moment before this one went (Bluetooth): it takes this player back (pad_slot_back)
         int q = pad_slot_back(&g_slots, p, g_since, now_ns(), 3000000000ull);
@@ -157,7 +215,7 @@ void nxhost_input_device_removed(int device) {
         }
     }
     if (g_joining) { pad_join_gone(&g_join, owner(device)); pthread_cond_broadcast(&g_join_cv); }
-    int k = known_of(device); if (k >= 0) g_known[k].name[0] = 0;
+    int k = known_of(device); if (k >= 0) { g_known[k].name[0] = 0; g_known[k].has_map = 0; }
     pthread_mutex_unlock(&g_mu);
 }
 int nxhost_input_device_first(int device, const char *name) {
@@ -166,17 +224,22 @@ int nxhost_input_device_first(int device, const char *name) {
     if (p > 0) {
         int lab = g_labelled[0]; g_labelled[0] = g_labelled[p]; g_labelled[p] = lab;
         p = pad_slot_first(&g_slots, owner(device), name, &moved);
-        for (int q = 0; q < DM_PLAYERS; q++) if (q == 0 || q == from) { memset(&g_pad[q], 0, sizeof g_pad[q]); g_pad[q].map = pad_map(); publish_pad(q); }
-        dm_pad_players(pad_slot_mask(&g_slots));
+        for (int q = 0; q < DM_PLAYERS; q++) if (q == 0 || q == from) { memset(&g_pad[q], 0, sizeof g_pad[q]); g_pad[q].map = device_map(device_of(g_slots.owner[q])); publish_pad(q); }
+        players_changed();
         if (moved > 0) LOG("input: device %d (%s) is player 1; player 1's device moves to player %d", device, name && *name ? name : "unnamed", moved + 1);
         else LOG("input: device %d (%s) is player 1", device, name && *name ? name : "unnamed");
     }
     pthread_mutex_unlock(&g_mu); return p;
 }
 int nxhost_input_device_player(int device) { pthread_mutex_lock(&g_mu); int p = pad_slot_of(&g_slots, owner(device)); pthread_mutex_unlock(&g_mu); return p; }
+int nxhost_input_player_named(const char *name) {
+    pthread_mutex_lock(&g_mu);
+    int p = -1; for (int i = 0; p < 0 && i < DM_PLAYERS; i++) if (g_slots.owner[i] && !strcmp(g_slots.last[i], name)) p = i;
+    pthread_mutex_unlock(&g_mu); return p;
+}
 bool nxhost_input_key(int device, int keycode, bool down) {
     pthread_mutex_lock(&g_mu);
-    const nxin_map *m = pad_map(); int src = nxin_src_of_key(keycode);
+    const nxin_map *m = device_map(device); int src = nxin_src_of_key(keycode);
     if (!nxin_key_button(keycode, 0) && !(m && src >= 0 && (m->set & (1u << src)))) { pthread_mutex_unlock(&g_mu); return false; }   // BUTTON_C / Z only when mapped
     if (g_joining) {   // the join screen: L, R, A and B as the game's buttons (Button mapping, labels) go to it, nothing to the game
         int q = pad_slot_of(&g_slots, owner(device)); if (q < 0) q = take(device, NULL, 0);
@@ -214,9 +277,14 @@ bool nxhost_input_axes(int device, const int *axes, const float *values, int n) 
 bool nxhost_input_axis(int device, int axis, float value) { return nxhost_input_axes(device, &axis, &value, 1); }
 void nxhost_input_deadzone(float dz) { pthread_mutex_lock(&g_mu); g_dz = dz < 0 ? 0 : dz > 0.9f ? 0.9f : dz; pthread_mutex_unlock(&g_mu); }
 
+static void touch_release_all(void);
 void nxhost_input_touch(int action, int id, float x, float y) {
     pthread_mutex_lock(&g_mu); touch_once();
     if (g_held) { pthread_mutex_unlock(&g_mu); return; }
+    // DM_TOUCH_MOUSE=1, once the game has set up its pointer (dm_mouse_active, hle_hid.c): the fingers held so far are let go where they went, then every touch drives the mouse
+    int mouse = dm_mouse_active();
+    if (mouse != g_touch.mouse) { touch_release_all(); g_touch.mouse = mouse; LOG("input: the touch screen %s", mouse ? "drives the emulated mouse (the on-screen controls are not hit)" : "is the touch screen again"); }
+    if (action == AM_CANCEL && g_touch.mouse) dm_mouse_cancel();   // a cancelled touch is not a lift: the mouse ends it with no click, so the empty finger set below clicks nothing
     int r = nxin_touch_event(&g_touch, action, id, x, y);
     if (r & 1) publish_touch_pad();
     if (r & 2) publish_fingers();
@@ -237,6 +305,15 @@ void nxhost_touch_controls_enable(bool on) {
     if (g_touch.enabled != on) { touch_release_all(); g_touch.enabled = on; }
     pthread_mutex_unlock(&g_mu);
 }
+// The launcher's Touch input (Mouse or not): fingers held on the mouse are let go to it first, while it still answers; the next touch then goes where dm_mouse_active says
+void nxhost_touch_mouse(bool on) {
+    pthread_mutex_lock(&g_mu); touch_once();
+    if (g_touch.mouse && !on) touch_release_all();
+    pthread_mutex_unlock(&g_mu);
+    dm_mouse_mode(on);
+}
+// The launcher's Mouse settings (Mouse position, Drag and drop action, Drag and drop window): straight to the emulated mouse
+void nxhost_touch_mouse_config(int keep, int hold, int window_ms) { dm_mouse_config(keep, hold, window_ms); }
 int nxhost_touch_controls_set(const nxhost_touch_control *c, int n) {
     pthread_mutex_lock(&g_mu); touch_once();
     int kept = 0, r = nxin_touch_set_layout(&g_touch, c, n, &kept);
@@ -272,7 +349,7 @@ void nxhost_text_input_callback(nxhost_text_input_fn fn, void *ctx) {
 static void input_hold(int on) {
     pthread_mutex_lock(&g_mu);
     g_held = on;
-    for (int p = 0; p < DM_PLAYERS; p++) if (pad_slot_mask(&g_slots) >> p & 1) { memset(&g_pad[p], 0, sizeof g_pad[p]); g_pad[p].map = pad_map(); publish_pad(p); }
+    for (int p = 0; p < DM_PLAYERS; p++) if (pad_slot_mask(&g_slots) >> p & 1) { memset(&g_pad[p], 0, sizeof g_pad[p]); g_pad[p].map = device_map(device_of(g_slots.owner[p])); publish_pad(p); }
     touch_release_all();
     pthread_mutex_unlock(&g_mu);
 }
@@ -306,7 +383,6 @@ void nxhost_ctrl_callback(nxhost_ctrl_fn fn, void *ctx) {
     atomic_store(&g_ctrl_ctx, ctx); atomic_store(&g_ctrl_fn, fn);
     LOG("input: the controller applet goes to the launcher's join screen%s", fn ? "" : " (none: it answers at once)");
 }
-static int device_of(const void *o) { return o == HANDHELD ? -2 : o ? (int)((intptr_t)o - 0x100000000ll) : -1; }
 static const char *name_of(const void *o) {   // under g_mu
     if (o == HANDHELD) return "On-screen controls";
     int k = known_of(device_of(o)); if (k >= 0) return g_known[k].name;
@@ -329,10 +405,10 @@ static void join_apply(void) {   // under g_mu
     g_slots = ns;
     for (int p = 0; p < DM_PLAYERS; p++) {
         g_labelled[p] = lab[p]; g_pm_cal[p] = cal[p]; g_pm_log[p] = plog[p]; g_since[p] = since[p];
-        memset(&g_pad[p], 0, sizeof g_pad[p]); g_pad[p].map = pad_map(); publish_pad(p); dm_motion_clear(p);
+        memset(&g_pad[p], 0, sizeof g_pad[p]); g_pad[p].map = device_map(device_of(g_slots.owner[p])); publish_pad(p); dm_motion_clear(p);
         if (g_join.player[p]) LOG("controller applet: player %d is device %d (%s)", p + 1, device_of(g_join.player[p]), name_of(g_join.player[p]));
     }
-    dm_pad_players(pad_slot_mask(&g_slots));
+    players_changed();
 }
 int android_controller_support(const void *arg, int *count) {
     nxhost_ctrl_fn fn = atomic_load(&g_ctrl_fn);
@@ -431,6 +507,7 @@ static void *motion_thread(void *arg) {
     }
     nxin_shake sh = {0}; const char *e = getenv("DM_SHAKE_G"); sh.thr = e && atof(e) > 0 ? (float)atof(e) : 1.5f;
     float a[3] = {0, 0, 9.80665f}; int have_a = 0;
+    nxin_sensor_skew skew = {0}; int64_t skew_add = 0; int skew_logs = 0;   // the gyroscope's clock behind the host's (nxin_sensor_skew_feed)
     // The gyroscope's delivery, logged 10 s after the start and then every minute: how many samples, their spacing by the sensor's clock, and how long after its measurement a sample got here
     struct { uint64_t t0, last, n, late_max, gap_max, late_sum, every; } ms = {.every = 10000000000ull};
     while (atomic_load(&g_mo_run)) {
@@ -440,7 +517,22 @@ static void *motion_thread(void *arg) {
           // A sensor event carries the time it was measured (CLOCK_BOOTTIME); off moves it onto the host clock, so events that waited for this thread keep their real
           // spacing: stamped on arrival, events read together were turning counted as none
           struct timespec bt; clock_gettime(CLOCK_BOOTTIME, &bt);
-          uint64_t now = now_ns(); int64_t off = (int64_t)now - ((int64_t)bt.tv_sec * 1000000000ll + bt.tv_nsec);
+          // BOOTTIME includes suspend. The host's MONOTONIC clock stops while asleep,
+          // so it cannot tell the lag estimator when to discard pre-sleep samples.
+          uint64_t now = now_ns(), boot = (uint64_t)bt.tv_sec * 1000000000ull + bt.tv_nsec;
+          int64_t off = (int64_t)now - (int64_t)boot;
+          // The sensor's clock behind CLOCK_BOOTTIME (after deep sleep, GitHub issue #3256): the read's gyroscope samples move later by what their clock lags beyond delivery
+          int64_t newest = INT64_MIN;
+          for (ssize_t i = 0; i < n; i++) if (ev[i].type == ASENSOR_TYPE_GYROSCOPE && ev[i].timestamp > newest) newest = ev[i].timestamp;
+          if (newest != INT64_MIN) {
+              int64_t was = skew_add; skew_add = nxin_sensor_skew_feed(&skew, boot, (int64_t)boot - newest);
+              if ((skew_add > 0) != (was > 0) && skew_logs < 20) {
+                  skew_logs++;
+                  if (skew_add > 0) LOG("input: phone gyroscope: its samples are stamped %.0f ms behind the host clock (the sensor's clock fell behind, as across a deep sleep): their times move %.0f ms later, their spacing kept",
+                                        (double)((int64_t)boot - newest) / 1e6, (double)skew_add / 1e6);
+                  else LOG("input: phone gyroscope: its sensor's clock has caught up with the host clock: the samples' own times again");
+              }
+          }
           for (ssize_t i = 0; i < n; i++) {
             if (ev[i].type == ASENSOR_TYPE_ACCELEROMETER) {
                 memcpy(a, ev[i].acceleration.v, sizeof a); have_a = 1;
@@ -452,7 +544,7 @@ static void *motion_thread(void *arg) {
             } else if (ev[i].type == ASENSOR_TYPE_GYROSCOPE && have_a) {
                 float acc_s[3], rot_s[3];
                 nxin_motion_to_switch(atomic_load(&g_rotation), a, ev[i].vector.v, acc_s, rot_s);
-                int64_t ts = ev[i].timestamp + off; uint64_t t = ts > 0 && (uint64_t)ts < now ? (uint64_t)ts : now;   // the sample's own time, never in the future
+                int64_t ts = ev[i].timestamp + off + skew_add; uint64_t t = ts > 0 && (uint64_t)ts < now ? (uint64_t)ts : now;   // the sample's own time, never in the future
                 dm_motion_set_switch_at(0, acc_s, rot_s, t);
                 if (!ms.t0) ms.t0 = now;
                 if (ms.last && t > ms.last && t - ms.last > ms.gap_max) ms.gap_max = t - ms.last;
@@ -479,9 +571,11 @@ bool nxhost_motion_start(void) {
     }
     int on = g_mo_on;
     pthread_mutex_unlock(&g_mo_mu);
+    dm_dsu_motion_start();
     return on;
 }
 void nxhost_motion_stop(void) {
+    dm_dsu_motion_stop();
     pthread_mutex_lock(&g_mo_mu);
     if (g_mo_on) {
         atomic_store(&g_mo_run, 0);
@@ -538,8 +632,8 @@ static pthread_mutex_t g_lc_mu = PTHREAD_MUTEX_INITIALIZER;
 // The app is suspended while it is in the background (onStop) or paused (the user's Pause, or the screen coming back with pause-on-return on: events 4 / 5): the guest clock
 // frozen, the graphics drained and gated, the guest threads stopped (dm_guest_suspend), audio suspended, and the game told Background (focus 3, after OutOfFocus 2 as the
 // system does). Coming out of it (neither left) the game is OutOfFocus (2), and InFocus (1) only once the activity is resumed as well
-static int g_bg, g_intr, g_pause, g_susp, g_resumed;
-static void audio_apply(void) { dm_audio_suspend(g_susp || g_intr); }
+static int g_bg, g_intr, g_pause, g_susp, g_resumed, g_exiting;
+static void audio_apply(void) { dm_audio_suspend(g_susp || g_intr || g_exiting); }
 // CPU time of every thread of the process since the last call, from /proc/self/task/<tid>/stat (utime + stime): the busiest named, for the pause / resume lines
 #define CPU_TIDS 512
 static struct { int tid; uint64_t ticks; } g_cpu[CPU_TIDS]; static int g_ncpu; static uint64_t g_cpu_at;
@@ -572,7 +666,7 @@ static void cpu_line(const char *what) {
     memcpy(g_cpu, cur, (size_t)n * sizeof cur[0]); g_ncpu = n; g_cpu_at = now;
 }
 static void suspend_apply(const char *why) {
-    int want = g_bg || g_pause;
+    int want = (g_bg || g_pause) && !g_exiting;
     if (want == g_susp) return;
     g_susp = want;
     if (want) {
@@ -596,7 +690,7 @@ int nxhost_amiibo_scan(const uint8_t *data, size_t size) { return dm_amiibo_read
 void nxhost_amiibo_remove(void) { dm_amiibo_remove(); }
 static void input_release(void) {   // what is held when the app leaves the screen is let go: the game must not see a button stuck down
     pthread_mutex_lock(&g_mu);
-    for (int p = 0; p < DM_PLAYERS; p++) if (g_slots.owner[p]) { memset(&g_pad[p], 0, sizeof g_pad[p]); g_pad[p].map = pad_map(); dm_pad_set_player(p, 0, 0, 0, 0, 0); }
+    for (int p = 0; p < DM_PLAYERS; p++) if (g_slots.owner[p]) { memset(&g_pad[p], 0, sizeof g_pad[p]); g_pad[p].map = device_map(device_of(g_slots.owner[p])); dm_pad_set_player(p, 0, 0, 0, 0, 0); }
     touch_release_all();
     pthread_mutex_unlock(&g_mu);
 }
@@ -613,6 +707,20 @@ void nxhost_lifecycle(int ev) {
     }
     pthread_mutex_unlock(&g_lc_mu);
 }
+// Called off the UI thread. A stopped or paused guest still needs its threads,
+// clock and graphics while it handles Exit. Keep audio silent until process death.
+int nxhost_request_exit(int timeout_ms) {
+    if (!dm_oe_request_exit()) return 0;
+    pthread_mutex_lock(&g_lc_mu);
+    g_exiting = 1;
+    input_release();
+    suspend_apply("exit request");
+    audio_apply();
+    pthread_mutex_unlock(&g_lc_mu);
+    LOG("oe: Stop queued message 4, waiting for the exit handling section");
+    return dm_oe_wait_exit(timeout_ms) ? 1 : 2;
+}
+
 int nxhost_paused(void) {
     pthread_mutex_lock(&g_lc_mu); int p = g_pause; pthread_mutex_unlock(&g_lc_mu);
     return p;
@@ -633,11 +741,11 @@ void nxhost_codecs_log(void) {
 }
 
 // ---- Frame rate cap ----
-void dm_fps_target_set(int t, const char *src); int dm_fps_target(void); int dm_fps_lock_rates(void); int dm_fps_lock_pending(void); int nvn_game_fps(void); int nxhost_fps_limit_get(void);
+void dm_fps_target_set(int t, const char *src); int dm_fps_target(void); int dm_fps_lock_rates(void); int dm_fps_lock_pending(void); int nvn_game_fps(void); int nxhost_fps_limit_get(void); int dm_fps_hold60_ok(void);
 void nxhost_fps_cap_set(int fps) { dm_fps_target_set(fps, "the launcher's in-game panel"); }
 int nxhost_fps_cap_status(char *buf, int n) {
     int loaded = dm_main_build()[0] != 0 && !dm_fps_lock_pending(), cap = dm_fps_target(), rates = loaded ? dm_fps_lock_rates() : 0;   // the limiters are looked for once, so only after main (and any fps_half_draw NRO) is loaded
     // the fourth: the rate the frame limit holds (hle_fpslock.c nxhost_fps_limit_get; a frame-step game holds 60, 30 or 20 only, so 45 and 40 run at 30), 0 = none
-    if (buf && n > 0) snprintf(buf, (size_t)n, "%d %d %d %d", cap, rates, loaded ? nvn_game_fps() : 0, loaded ? nxhost_fps_limit_get() : 0);
+    if (buf && n > 0) snprintf(buf, (size_t)n, "%d %d %d %d %d", cap, rates, loaded ? nvn_game_fps() : 0, loaded ? nxhost_fps_limit_get() : 0, loaded && dm_fps_hold60_ok());   // the fifth: Hold 60 fps works through the game's frame-rate controller
     return cap;
 }

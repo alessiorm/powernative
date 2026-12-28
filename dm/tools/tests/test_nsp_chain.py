@@ -38,31 +38,33 @@ class Header(Base):
         (self.repo / 'dm/third_party').symlink_to(REPO / 'dm/third_party')
         (self.repo / 'dm/gfx/nvn/dmsh_abi.h').symlink_to(REPO / 'dm/gfx/nvn/dmsh_abi.h')   # the shader library ABI, a chain input beside the header
         self.h = self.repo / nsp.CHAIN_H
-        shutil.copy(REPO / nsp.CHAIN_H, self.h)
         self.env = {k: v for k, v in os.environ.items() if k != 'DM_GAME'}   # the version needs no game
 
     def header(self):
         nsp.chain_header(sys.executable, self.repo, self.env, self.tmp / 'logs')
 
-    def test_committed_current(self):   # a chain change committed without dmsh_chain.py --header
+    def computed_chain(self):
         r = subprocess.run([sys.executable, str(REPO / 'dm/gfx/tools/dmsh_chain.py')], env=self.env, capture_output=True, text=True, check=True)
-        self.assertEqual(nsp.chain_of(REPO), r.stdout.split()[-1], 'dm/gfx/nvn/dmsh_chain.h is stale: run dm/gfx/tools/dmsh_chain.py --header and commit it')
+        return r.stdout.strip()
+
+    def test_committed_current(self):   # a chain change committed without dmsh_chain.py --header
+        self.assertEqual(nsp.chain_of(REPO), self.computed_chain(), 'dm/gfx/nvn/dmsh_chain.h is stale: run dm/gfx/tools/dmsh_chain.py --header and commit it')
 
     def test_stale_rewritten(self):
-        want = nsp.chain_of(REPO)
+        want = self.computed_chain()
         self.h.write_text('#define DMSH_CHAIN "000000000000"\n')
         self.header()
         self.assertEqual(nsp.chain_of(self.repo), want)
         self.assertEqual(len(self.said), 1); self.assertIn('held 000000000000', self.said[0])
 
     def test_missing_written(self):
-        want = nsp.chain_of(REPO)
-        self.h.unlink()
+        want = self.computed_chain()
         self.header()
         self.assertEqual(nsp.chain_of(self.repo), want)
         self.assertIn('held no version', self.said[0])
 
     def test_current_untouched(self):
+        self.h.write_text(f'#define DMSH_CHAIN "{self.computed_chain()}"\n', encoding='utf-8')
         os.utime(self.h, (1, 1))
         self.header()
         self.assertEqual(self.h.stat().st_mtime, 1); self.assertEqual(self.said, [])

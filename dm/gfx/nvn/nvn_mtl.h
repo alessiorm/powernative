@@ -2,6 +2,7 @@
 // Ordering convention (to avoid repeating the GO_MAP_SHARE corrupted-picture mistake of the x86 route): every visible effect of "GPU completion" (sync object ready, event values, counters)
 // happens only after the Metal command buffer has actually completed; CPU-side waits look only at the completed value of the MTLSharedEvent.
 #pragma once
+#include "nvn_cmdindex.h"
 #include <stdint.h>
 #include <stddef.h>
 
@@ -20,6 +21,11 @@ void mtl_pool_del(const void *mem);
 // yet, or the parts of a large pool that [addr, addr+len) touches (vka_mem.c; why names the ask in its log lines); Metal wraps every pool at mtl_pool_add, so this is a no-op there
 void mtl_pool_need(const void *addr, uint64_t len, const char *why);
 void mtl_pool_place(const void *addr, uint64_t len, const char *why);   // as mtl_pool_need for a range the GPU never needs in one piece (a texture's storage): its parts are placed, never joined (vka_mem.c)
+// The pool's own address: mtl_addr_noplace() 1 = a pool placed by parts is not placed whole for it (vka_mem.c; the profile's low_ram_addr_noplace, DM_VK_ADDR_NOPLACE);
+// mtl_pool_by_parts(addr, size, &first) 1 = the registered pool with exactly this start and size is placed by parts and not wholly placed yet, first = its first such ask
+// (no such pool, or two with that range: 0). Metal: 0 (every pool is a buffer already)
+int mtl_addr_noplace(void);
+int mtl_pool_by_parts(const void *addr, uint64_t size, int *first);
 int nvn_shader_pools_deferred(void);                 // hle_nvn.c "Shader-code pools": 1 = SHADER_CODE pools are not placed for their address (DM_VK_PLACE_SHADER_POOLS=0)
 int nvn_shader_code_readable(uint64_t a, uint64_t n);   // hle_nvn.c: [a, a+n) lies in one live shader-code pool of its table (read on the CPU as guest memory)
 // memory pool Finalize: evict the textures built on this pool (pool object address) from the storage-sharing table
@@ -48,7 +54,7 @@ void mtl_sub_copy(uint64_t src, uint64_t dst, uint64_t n);               // Buff
 void mtl_sub_event(volatile uint32_t *val, uint32_t mode, uint32_t v);   // Write the event value after completion (0 write / 1 add)
 void mtl_sub_counter(uint64_t addr, uint32_t type);                       // Write the counter record after completion
 uint64_t mtl_sub_commit(void);
-int mtl_sub_keep(void *block);                       // before mtl_sub_commit: 1 = the backend frees the submission's record block (malloc'd, hle_nvn.c rec_linear) once it has replayed it; 0 = the caller frees it after the commit
+int mtl_sub_keep(void *block, const nvn_cmdindex *index);                       // before mtl_sub_commit: 1 = the backend frees the submission's record block (malloc'd, hle_nvn.c rec_linear) once it has replayed it; 0 = the caller frees it after the commit
 
 uint64_t mtl_completed_fence(void);                 // Completed physical submissions, including CPU-visible post effects
 uint64_t mtl_last_fence(void);                       // Fence value of the most recent submit (0 = never submitted)

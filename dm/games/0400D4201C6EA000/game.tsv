@@ -52,10 +52,10 @@ sys_resource	0x2000000
 # 1920x1080), then scale 1 takes 4/5 of it and scale 2 2/3; the game starts at console scale 1, 2048x1152. The Android launcher's Game resolution sets these instead of
 # DM_WINDOW_SIZE. Original is the game's own start, and the default (android_window): no player's start changes. Phone 1080p is handheld scale 0, Phone 720p handheld scale 2.
 # No scale gives 960x540: the 540p row is handheld scale 2 (1280x720) and the graphics size its row passes (DM_GRAPHICS_SIZE), which the nro0 1.1.1 gate writes in place of the
-# game's 1280x720 (patches.py OBS row, dm/host/android/mtf_size.c). Phone 1440p is console scale 1 as Original (2048x1152: the gate never goes above the game's pick); Phone 480p
+# game's 1280x720 (patches.py OBS row, dm/host/android/mtf_size.c). Docked (1152p) is console scale 1 as Original (2048x1152: the gate never goes above the game's pick); Phone 480p
 # takes the smallest row, 540p (Profile.resolutionEnv)
 graphics_scale	original	1	console
-graphics_scale	2560x1440	1	console
+graphics_scale	2560x1440	1	console	2048x1152
 graphics_scale	1920x1080	0	handheld
 graphics_scale	1280x720	2	handheld
 graphics_scale	960x540	2	handheld

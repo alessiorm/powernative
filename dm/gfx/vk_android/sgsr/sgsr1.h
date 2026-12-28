@@ -44,6 +44,13 @@
 #define UseEdgeDirection
 #define EdgeThreshold 8.0/255.0
 #define EdgeSharpness 2.0
+// The body's two reads of ps0 (the includer may define them first: ndsr_sgsr.comp keeps its taps inside the network's input rectangle)
+#ifndef SGSR_SAMPLE
+#define SGSR_SAMPLE(uv) textureLod(ps0, uv, 0.0)
+#endif
+#ifndef SGSR_GATHER
+#define SGSR_GATHER(p, c) textureGather(ps0, p, c)
+#endif
 
 float fastLanczos2(float x)
 {

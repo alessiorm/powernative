@@ -51,6 +51,11 @@ No rewriter patch: nothing here depends on a build.
 | Turnip v27.0.0-R3 (the launcher's pick, driver ID 18) | the same, Sunshine then Super Mario 64 | 60 fps; frame time p50 16.7 ms, p95 17.5-18.5 ms, GPU p50 about 1.1 ms. The same switches. No crash, no red line |
 
 Screenshots were taken of the menu, the title and the notice on both drivers (not committed: the game's own pictures).
+
+## Fast Prepare
+
+The v393216 full scan on the AYN Thor matched the profile and found [7 shader source files](shader_files.tsv).
+
 ## Found on this game
 
 General host changes first needed here; each applies to every game:

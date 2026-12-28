@@ -31,6 +31,12 @@ import java.util.Arrays;
  * The "On-screen controls" setting (Settings, the in-game panel; for every game): Auto (the default) draws nothing while a gamepad is connected, not even the show /
  * hide button or the panel's handle (Back or the gamepad's Home button opens the panel), and everything comes back when the last one goes; On keeps them with a gamepad
  * too; Off never draws them, and every touch is the game's touchscreen.
+ * The "Touch input" setting (Game settings and the in-game panel; only for a game whose profile reads a mouse, game.tsv touch_mouse): Virtual gamepad keeps the above;
+ * Mouse draws nothing, whatever On-screen controls says, and every touch in the picture drives the host's emulated mouse (Native.touchMouse); Off draws nothing and every touch
+ * is the game's touchscreen. DM_TOUCH_MOUSE=1 in the game's environment forces Mouse (forceMouse).
+ * The Mouse settings (the same games; Game settings and the in-game panel, shown there only while Touch input is Mouse): Mouse position (Snap to touch / Keep last position),
+ * Drag and drop action (Double tap then drag / Tap and hold) and Drag and drop window (100..500 ms by 50, 150 by default), each the game's own, sent to the host's mouse at
+ * start and on each change (Native.touchMouseConfig).
  */
 final class TouchControls extends View {
     // DM_BTN_* (dm/host/dm_input.h, nn::hid::NpadButton order)
@@ -46,6 +52,8 @@ final class TouchControls extends View {
     private boolean button = true;   // the show / hide button is there (toggleButton): without it the controls are never hidden by it
     private boolean clean;         // the clean picture: nothing drawn, every touch is the game's
     private int mode = MODE_AUTO;   // the "On-screen controls" setting (setMode)
+    private int touchInput = INPUT_PAD;   // the "Touch input" setting (setTouchInput): Mouse and Off draw no controls whatever mode says
+    private boolean forcedMouse;   // DM_TOUCH_MOUSE=1 in the game's environment: Mouse whatever the setting says
     private float opacity, scale;
     private boolean haptics;
     private final String game;   // the running game (Prefs.gameOf; null in the self-test): its own look (opacity, size, the tick, the log, the show / hide button), else the main screen's
@@ -134,9 +142,12 @@ final class TouchControls extends View {
         invalidate();
     }
 
-    boolean normalVisible() { return mode == MODE_ON || mode == MODE_AUTO && !gamepad; }
+    /** The On-screen controls mode in effect: Off while Touch input is Mouse or Off */
+    private int shownMode() { return touchInput == INPUT_PAD ? mode : MODE_OFF; }
 
-    private boolean active() { return visible() && (shown || !button) && !clean && (mode == MODE_ON || !gamepad); }
+    boolean normalVisible() { int m = shownMode(); return m == MODE_ON || m == MODE_AUTO && !gamepad; }
+
+    private boolean active() { return visible() && (shown || !button) && !clean && (shownMode() == MODE_ON || !gamepad); }
 
     static final int MODE_AUTO = 0, MODE_ON = 1, MODE_OFF = 2;
     static final String[] MODE_NAMES = {"Auto", "On", "Off"};
@@ -155,6 +166,52 @@ final class TouchControls extends View {
         if (m == null) e.remove(Prefs.gameKey("mode", titleId)); else e.putInt(Prefs.gameKey("mode", titleId), m);
         e.commit();
     }
+    static final int INPUT_PAD = 0, INPUT_MOUSE = 1, INPUT_OFF = 2;
+    static final String[] INPUT_NAMES = {"Virtual gamepad", "Mouse", "Off"};   // the log's names (the UI's are arr_touch_input)
+    /** The game's profile reads a mouse (game.tsv touch_mouse): the Touch input setting is offered, else it is always Virtual gamepad */
+    static boolean touchMouseGame(String titleId) { Profile p = titleId == null ? null : Profile.of(titleId); return p != null && p.touchMouse; }
+    /** The "Touch input" default (key input, same file): Virtual gamepad unless changed */
+    static int touchInput(Context c) { int m = Prefs.open(c, "touch_controls").getInt("input", INPUT_PAD); return m >= 0 && m < INPUT_NAMES.length ? m : INPUT_PAD; }
+    /** A game's own Touch input if it has one, else the default (key input@<title ID>); Virtual gamepad for a game that does not offer it */
+    static int touchInput(Context c, String titleId) {
+        if (!touchMouseGame(titleId)) return INPUT_PAD;
+        int m = Prefs.open(c, "touch_controls").getInt(Prefs.gameKey("input", titleId), touchInput(c));
+        return m >= 0 && m < INPUT_NAMES.length ? m : touchInput(c);
+    }
+    static boolean ownTouchInput(Context c, String titleId) { return Prefs.open(c, "touch_controls").contains(Prefs.gameKey("input", titleId)); }
+    /** null: back to the default */
+    static void touchInput(Context c, String titleId, Integer m) {
+        android.content.SharedPreferences.Editor e = Prefs.open(c, "touch_controls").edit();
+        if (m == null) e.remove(Prefs.gameKey("input", titleId)); else e.putInt(Prefs.gameKey("input", titleId), m);
+        e.commit();
+    }
+    // ---- The Mouse settings: the game's own values only ("mouse_pos@<title ID>" 0 snap / 1 keep, "mouse_drag@…" 0 double tap / 1 hold, "mouse_window@…" ms), no default
+    // of their own in Settings ----
+    static final String MOUSE_POS = "mouse_pos", MOUSE_DRAG = "mouse_drag", MOUSE_WINDOW = "mouse_window";
+    static final int MOUSE_WINDOW_DEFAULT = 150, MOUSE_WINDOW_MIN = 100, MOUSE_WINDOW_MAX = 500, MOUSE_WINDOW_STEP = 50;
+    /** 100..500 by 50 */
+    static int mouseWindowClamp(int ms) { ms = Math.max(MOUSE_WINDOW_MIN, Math.min(MOUSE_WINDOW_MAX, ms)); return (ms + MOUSE_WINDOW_STEP / 2) / MOUSE_WINDOW_STEP * MOUSE_WINDOW_STEP; }
+    /** One Mouse setting of the game: MOUSE_POS / MOUSE_DRAG 0 or 1 (0 by default), MOUSE_WINDOW in ms (150 by default) */
+    static int mouseSetting(Context c, String titleId, String key) {
+        boolean w = key.equals(MOUSE_WINDOW);
+        int v = titleId == null ? (w ? MOUSE_WINDOW_DEFAULT : 0) : Prefs.open(c, "touch_controls").getInt(Prefs.gameKey(key, titleId), w ? MOUSE_WINDOW_DEFAULT : 0);
+        return w ? mouseWindowClamp(v) : v == 1 ? 1 : 0;
+    }
+    static boolean ownMouseSetting(Context c, String titleId, String key) { return Prefs.open(c, "touch_controls").contains(Prefs.gameKey(key, titleId)); }
+    /** null: back to the default */
+    static void mouseSetting(Context c, String titleId, String key, Integer v) {
+        android.content.SharedPreferences.Editor e = Prefs.open(c, "touch_controls").edit();
+        if (v == null) e.remove(Prefs.gameKey(key, titleId)); else e.putInt(Prefs.gameKey(key, titleId), v);
+        e.commit();
+    }
+    /** The running game's Mouse settings to the host's mouse (GameActivity at start, the in-game panel on each change) */
+    void sendMouseSettings() {
+        Context c = getContext();
+        int pos = mouseSetting(c, game, MOUSE_POS), drag = mouseSetting(c, game, MOUSE_DRAG), win = mouseSetting(c, game, MOUSE_WINDOW);
+        if (input) Native.touchMouseConfig(pos == 1, drag == 1, win);
+        Native.note("touch mouse settings: keep=" + (pos == 1) + " hold=" + (drag == 1) + " window=" + win + "ms");   // the host logs them in words
+    }
+
     /** Settings › Show / hide button: the small button at the top centre that shows or hides the controls (on by default), the default of every game */
     static boolean toggleButton(Context c) { return Prefs.open(c, "touch_controls").getBoolean("button", true); }
     static void toggleButton(Context c, boolean on) { Prefs.open(c, "touch_controls").edit().putBoolean("button", on).commit(); }
@@ -180,6 +237,11 @@ final class TouchControls extends View {
     static boolean ownLook(Context c, String titleId) { return OwnSetting.own(store(c), LOOK_KEYS, titleId); }
     /** The game follows the main screen's look again */
     static void lookDefault(Context c, String titleId) { Prefs.remove(file(c), OwnSetting.ownKeys(LOOK_KEYS, titleId)); }
+    /** Reset to defaults (Prefs.resetGame): the game's own On-screen controls, Touch input and Mouse settings go with its look; the layouts are not a game's */
+    static void gameDefault(Context c, String titleId) {
+        lookDefault(c, titleId);
+        Prefs.remove(file(c), OwnSetting.ownKeys(new String[] {"mode", "input", MOUSE_POS, MOUSE_DRAG, MOUSE_WINDOW}, titleId));
+    }
 
     /** The in-game panel's switch: kept (the running game's own value), and applied at once */
     void setToggleButton(boolean on) {
@@ -190,7 +252,7 @@ final class TouchControls extends View {
     }
 
     /** Whether anything is drawn, the show / hide button included; onSwitch gets each change (GameActivity: the panel's handle) */
-    private boolean visible() { return available && (mode == MODE_ON || mode == MODE_AUTO && !gamepad); }
+    private boolean visible() { int m = shownMode(); return available && (m == MODE_ON || m == MODE_AUTO && !gamepad); }
     java.util.function.Consumer<Boolean> onSwitch;
     private boolean told = true;
     private void tell() { boolean v = normalVisible(); if (v != told) { told = v; if (onSwitch != null) onSwitch.accept(v); } }
@@ -201,6 +263,17 @@ final class TouchControls extends View {
         tell();
         apply();
     }
+
+    /** Touch input (GameActivity at start, for a game that offers it; the in-game panel while it runs): the host learns Mouse or not at once, the controls follow */
+    void setTouchInput(int t) {
+        touchInput = forcedMouse ? INPUT_MOUSE : t;
+        if (input) Native.touchMouse(touchInput == INPUT_MOUSE);
+        Native.note("touch input: " + INPUT_NAMES[touchInput] + (forcedMouse ? " (DM_TOUCH_MOUSE=1)" : "") + " (on-screen controls " + (active() ? "shown" : "hidden") + ")");
+        tell();
+        apply();
+    }
+    /** DM_TOUCH_MOUSE=1 in the game's environment: the host's mouse is on whatever the setting says, so the controls are not drawn either */
+    void forceMouse() { forcedMouse = true; setTouchInput(INPUT_MOUSE); }
 
     private void apply() {
         if (input) Native.touchControlsEnable(active() && !editing);   // off: every touch in the picture is the game's touchscreen
@@ -439,8 +512,7 @@ final class TouchControls extends View {
     void positionRows(Context ctx, LinearLayout box) {
         TextView t = new TextView(ctx);
         t.setText(Tx.s(dev.nxnative.android.R.string.game_position_this_screen));
-        android.widget.RadioGroup rg = new android.widget.RadioGroup(ctx);
-        rg.setOrientation(LinearLayout.HORIZONTAL);
+        android.widget.RadioGroup rg = new Ui.RadioRow(ctx);
         String[] names = {Tx.s(dev.nxnative.android.R.string.game_top), Tx.s(dev.nxnative.android.R.string.game_centre), Tx.s(dev.nxnative.android.R.string.game_bottom)};
         float[] at = {0, 0.5f, 1};
         for (int i = 0; i < 3; i++) {
@@ -754,8 +826,46 @@ final class TouchControls extends View {
     /** The on-screen controls' rows of the in-game panel: Auto / On / Off, opacity, size, the haptic tick, the log over the game, Reset and the layout editor; each applies at once,
      *  kept as the running game's own (Settings' stay the default of the others); the layout itself is kept per screen shape */
     void controlRows(Context ctx, LinearLayout box) {
-        RadioGroup mg = new RadioGroup(ctx);
-        mg.setOrientation(RadioGroup.HORIZONTAL);
+        if (touchMouseGame(game)) {   // Touch input (game.tsv touch_mouse): Virtual gamepad / Mouse / Off, applied at once and kept as the game's own (the panel's section heading names it)
+            RadioGroup ig = new Ui.RadioRow(ctx);
+            for (int i = 0; i < INPUT_NAMES.length; i++) { RadioButton b = new RadioButton(ctx); b.setId(4100 + i); b.setText(Tx.arr(dev.nxnative.android.R.array.arr_touch_input)[i]); b.setEnabled(!forcedMouse); ig.addView(b); }
+            ig.check(4100 + touchInput);
+            box.addView(ig);
+            // The Mouse rows, shown only while Touch input is Mouse (no help text): Mouse position, Drag and drop action (radios one under the other), Drag and drop window
+            TextView pl = new TextView(ctx), dl = new TextView(ctx), wl = new TextView(ctx);
+            pl.setText(Tx.s(dev.nxnative.android.R.string.game_mouse_position));
+            dl.setText(Tx.s(dev.nxnative.android.R.string.game_mouse_drag));
+            RadioGroup pg = new RadioGroup(ctx), dg = new RadioGroup(ctx);
+            pg.setOrientation(RadioGroup.VERTICAL); dg.setOrientation(RadioGroup.VERTICAL);
+            for (int i = 0; i < 2; i++) {
+                RadioButton b = new RadioButton(ctx); b.setId(4200 + i); b.setText(Tx.arr(dev.nxnative.android.R.array.arr_mouse_position)[i]); pg.addView(b);
+                RadioButton d = new RadioButton(ctx); d.setId(4210 + i); d.setText(Tx.arr(dev.nxnative.android.R.array.arr_mouse_drag)[i]); dg.addView(d);
+            }
+            pg.check(4200 + mouseSetting(ctx, game, MOUSE_POS));
+            dg.check(4210 + mouseSetting(ctx, game, MOUSE_DRAG));
+            pg.setOnCheckedChangeListener((g, id) -> { mouseSetting(ctx, game, MOUSE_POS, id - 4200); sendMouseSettings(); });
+            dg.setOnCheckedChangeListener((g, id) -> { mouseSetting(ctx, game, MOUSE_DRAG, id - 4210); sendMouseSettings(); });
+            SeekBar ws = new SeekBar(ctx);
+            ws.setMax((MOUSE_WINDOW_MAX - MOUSE_WINDOW_MIN) / MOUSE_WINDOW_STEP);   // 100..500 ms by 50
+            ws.setKeyProgressIncrement(1);
+            ws.setProgress((mouseSetting(ctx, game, MOUSE_WINDOW) - MOUSE_WINDOW_MIN) / MOUSE_WINDOW_STEP);
+            Runnable wlabel = () -> wl.setText(Tx.s(dev.nxnative.android.R.string.game_mouse_window_ms, MOUSE_WINDOW_MIN + ws.getProgress() * MOUSE_WINDOW_STEP));
+            wlabel.run();
+            ws.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar b, int v, boolean user) { wlabel.run(); if (user) { mouseSetting(ctx, game, MOUSE_WINDOW, MOUSE_WINDOW_MIN + v * MOUSE_WINDOW_STEP); sendMouseSettings(); } }
+                @Override public void onStartTrackingTouch(SeekBar b) {}
+                @Override public void onStopTrackingTouch(SeekBar b) {}
+            });
+            android.view.View[] mouseRows = {pl, pg, dl, dg, wl, ws};
+            for (android.view.View v : mouseRows) box.addView(v);
+            TextView ml = new TextView(ctx);   // the Auto / On / Off radios below are the on-screen controls' own
+            ml.setText(Tx.s(dev.nxnative.android.R.string.common_on_screen_controls));
+            box.addView(ml);
+            padLabel = ml;
+            this.mouseRows = mouseRows;
+            ig.setOnCheckedChangeListener((g, id) -> { touchInput(ctx, game, id - 4100); setTouchInput(id - 4100); relayoutRows(); });
+        } else { padLabel = null; this.mouseRows = null; }
+        RadioGroup mg = new Ui.RadioRow(ctx);
         for (int i = 0; i < MODE_NAMES.length; i++) { RadioButton b = new RadioButton(ctx); b.setId(4000 + i); b.setText(Tx.arr(dev.nxnative.android.R.array.arr_touch_mode)[i]); mg.addView(b); }
         mg.check(4000 + mode);
         mg.setOnCheckedChangeListener((g, id) -> { if (game != null) mode(ctx, game, id - 4000); else mode(ctx, id - 4000); setMode(id - 4000); });
@@ -796,6 +906,17 @@ final class TouchControls extends View {
         ed.setText(Tx.s(dev.nxnative.android.R.string.game_edit_the_controls_layout));
         ed.setOnClickListener(v -> startEditLayout());
         box.addView(ed);
+        if (padLabel != null) { padRows = new android.view.View[] {padLabel, mg, ol, os, sl, ss, hb, tb, reset, ed}; relayoutRows(); }   // all but the log's box (lb)
+    }
+
+    // The panel's Controls rows of a game with Touch input (controlRows): Virtual gamepad shows the on-screen controls' rows, Mouse the Mouse rows, Off neither; the log's box stays
+    private android.view.View padLabel;
+    private android.view.View[] padRows, mouseRows;
+    private void relayoutRows() {
+        if (padRows == null || mouseRows == null) return;
+        boolean pad = touchInput == INPUT_PAD, mouse = touchInput == INPUT_MOUSE;
+        for (android.view.View v : padRows) v.setVisibility(pad ? android.view.View.VISIBLE : android.view.View.GONE);
+        for (android.view.View v : mouseRows) v.setVisibility(mouse ? android.view.View.VISIBLE : android.view.View.GONE);
     }
 
     /**

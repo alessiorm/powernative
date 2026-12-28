@@ -1,6 +1,6 @@
 # Vulkan headers
 
-The C headers from Khronos's Vulkan-Headers, version 1.4.363 (`VK_HEADER_VERSION 363`), unmodified:
+The C headers from Khronos's Vulkan-Headers, version 1.4.370 (`VK_HEADER_VERSION 370`), unmodified:
 
 - `include/vulkan/vk_platform.h` and `vulkan_core.h`, the core API and its extensions;
 - `include/vulkan/vulkan_vi.h`, for `VK_NN_vi_surface` (the Switch's window surface);

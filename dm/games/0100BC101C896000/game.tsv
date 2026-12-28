@@ -1,0 +1,18 @@
+# Tomb Raider IV-VI Remastered (Switch 1). Provisional Android profile.
+title_id	0100BC101C896000
+program_id	0100BC101C896000
+name	Tomb Raider IV-VI Remastered
+ipa	TombRaiderIV-VIRemastered.ipa
+app_category	public.app-category.games
+build	v262144	1.0.4	main=8c651c4133c64c324a6c8ff8d5d93210	sdk=190030518b5d64e5d87b84bc54661af9
+package	v262144
+shader_versions	v262144
+modules	main sdk
+romfs_marker	4/FMV/HD/FMV2.OGV
+zip_store	.awd:.bin:.chr:.gmx:.nro:.ogg:.ogv:.pdp:.raw:.sfx:.tmt:.tr4:.trc:.trg:.trl:.wpk:.xxx:.metallib
+mem_reserve	0xf0000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x0
+shader_note	Tomb Raider IV-VI Remastered GLSL shaders translated by gl_shaders.py

@@ -32,7 +32,7 @@ class Wiring(unittest.TestCase):
 
     def test_play_takes_the_lead(self):
         m = text('android/app/src/main/java/dev/nxnative/android/MainActivity.java')
-        start = m[m.index('private void start(Game g)'):]
+        start = m[m.index('private void start(Game g, String runSave)'):]
         self.assertIn('Ondevice.playTakesLead', start[:400])
 
     def test_the_service_stops_a_check_and_says_why_it_refused(self):

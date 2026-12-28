@@ -5,7 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
 /**
- * The shaders step's worker interpreters (vk_android_build.py DMSH_VK_PROCS): one for each big and mid core, at most {@link #MAX_WORKERS}. A core is little when its
+ * The worker interpreters of the split (shader_split.py J) and of the shaders step (vk_android_build.py DMSH_VK_PROCS): one for each big and mid core, at most {@link #MAX_WORKERS}. A core is little when its
  * highest clock (cpufreq cpuinfo_max_freq) is under {@link #LITTLE} of the fastest core's (a Cortex-A520 class core at about 2 GHz beside 3.2-3.3 GHz cores: 0.6-0.7;
  * a phone of only big and mid cores, as the Snapdragon 8 Elite's 6 + 2 at 3.5 / 4.5 GHz, 0.79, has none). Without clock data it is the cores less two, as the tools' J.
  */

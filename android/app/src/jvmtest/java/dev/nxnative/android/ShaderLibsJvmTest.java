@@ -118,11 +118,27 @@ public final class ShaderLibsJvmTest {
                 System.out.println("absent " + (k == null ? "none" : String.join(",", k)));
                 break;
             }
+            case "hasEntry": {
+                try {
+                    System.out.println("hasEntry " + ShaderLibs.hasShaderEntry(new File(a[1])));
+                } catch (java.io.IOException e) {
+                    throw new RuntimeException(e);
+                }
+                break;
+            }
             case "same": {
                 try {
                     System.out.println("same " + ShaderLibs.sameMap(new File(a[1]), new File(a[2])));
                 } catch (java.io.IOException e) {
                     throw new RuntimeException(e);
+                }
+                break;
+            }
+            case "scan": {
+                try {
+                    System.out.println("scan " + ShaderLibs.scanPackage(new File(a[1]), new File(a[2]), Long.parseLong(a[3])));
+                } catch (java.io.IOException e) {
+                    System.out.println("scan mismatch");
                 }
                 break;
             }

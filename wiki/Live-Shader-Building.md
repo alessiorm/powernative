@@ -4,8 +4,8 @@ New in 0.3.40. A game draws with shaders. Until now Prepare had to find and tran
 
 ## What you will see
 
-- **Prepare is shorter and optional for shaders.** For a game the feature covers, Prepare only rewrites the game's code and makes the pack, with no shader library. The card then says **Ready · shaders build as you play** and Play is on at once. Prepare shaders (a full library, up front) stays as an optional row on the game's page.
-- **In the game:** a small see-through label at the very top of the screen while shaders are built: by default only the number N, or **Building shaders (N)** if you choose **Full text** (**Settings > Building shaders label**; **Off** hides it, the build goes on). The part of the picture that needs a missing shader is not drawn (missing geometry), usually for a few seconds; then it appears. The first minutes of a new game can show this often. The in-game panel's General tab shows the state in words (built, waiting, paused, all ready).
+- **The setup is shorter, and shaders are optional.** For a game the feature covers, it only rewrites the game's code and makes the pack, with no shader library. The card then says **Shaders build as you play** and Play is on at once. **Build shaders** (a full library, up front) stays as an optional row on the game's page.
+- **In the game:** a small see-through label at the very top of the screen while shaders are built: by default only the number N, or **Building shaders (N)** if you choose **Full text** (**Settings > Picture > Shader counter**; **Off** hides it, the build goes on). The part of the picture that needs a missing shader is not drawn (missing geometry), usually for a few seconds; then it appears. The first minutes of a new game can show this often. The in-game menu shows the state in words (built, waiting, paused, all ready).
 - **The built shaders are kept** in the game's pack (`shaders/layer`; Settings > **Storage** lists it as "Shader cache built while playing"), so later runs do not build them again.
 - **Cost:** the phone does extra work in the background and can get warmer. Heat never stops the build: a warm or hot phone builds with one worker and the label says "phone is warm" or "phone is hot: 1 worker"; at the highest heat level Android itself may close the app, and the next start goes on where the build stopped. The build waits only while the battery is under 15 % and not charging ("Shader build paused (battery low)", shown whichever label you chose). It is limited by a quota (at least 2 GB, and never below 1 GB or 5 % free space); the game's page says so if the limit is reached. Frame rate during building is not measured.
 
@@ -21,15 +21,15 @@ When the game asks for a shader the pack does not have, the app notes it (a `[sh
 
 ## Shaders while playing (setting)
 
-A per-game switch, **Shaders while playing**, on the game's page under **Advanced**. On by default for Switch 2 games. It is read when the game starts, so a change applies at the next start. Off means the old behaviour: Play waits for a complete shader library, and the card says **Shaders needed** with the reason and the ways forward (**Turn on and play**, **Prepare shaders** from a dump, **Import a library**).
+A per-game switch, **Shaders while playing**, on the game's page under **Advanced**. On by default for Switch 2 games. It is read when the game starts, so a change applies at the next start. Off means the old behaviour: Play waits for a complete shader library, and the card says **Shaders needed** with the reason and the ways forward (**Turn on and play**, **Build shaders** from your game files, **Import a library**).
 
-Also on the game's page: **Build all** (build the whole set now), **Import a library** (pick a `dmsh_vk.lib` made on a computer; it is checked before it is used), and a row **Shaders: built while playing (N built)**. **Export pack** leaves the layer out; it is built again where the pack goes.
+Also on the game's page: **Build all** (build the whole set now), **Import a library** (pick a `dmsh_vk.lib` made on a computer; it is checked before it is used), and a row **Shaders: built while playing (N built)**. **Export game setup** leaves the layer out; it is built again where the pack goes.
 
 ## After an app update
 
 If your pack's shaders are from an older app version that this version still plays, the game page shows a small row **Shaders: older, built while playing** with **Update shaders** and **Not now** (never a big card). The game plays either way and the layer fills in what is missing; shaders the older library already has stay as they were made until you update ([Updates](Updates)). **Update shaders** asks you to confirm first, because it builds the whole set again.
 
-When the app has no ready list of what changed, it also tries a quick check at idle time (card: "Ready · checking shaders…", one to three minutes): it translates a random sample of 300 shaders from your older library again with this version and compares them. If all are the same, the older library is kept as this version's and the row never appears. If any differ, nothing is taken over and the row stays. The check never runs during a game; the in-game build later re-verifies a few kept shaders in the background and uses the new one where it differs.
+When the app has no ready list of what changed, it also tries a quick check at idle time (card: "Checking shaders…", one to three minutes): it translates a random sample of 300 shaders from your older library again with this version and compares them. If all are the same, the older library is kept as this version's and the row never appears. If any differ, nothing is taken over and the row stays. The check never runs during a game; the in-game build later re-verifies a few kept shaders in the background and uses the new one where it differs.
 
 ## Turning it off
 

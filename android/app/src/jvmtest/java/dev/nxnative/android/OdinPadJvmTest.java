@@ -24,6 +24,18 @@ public final class OdinPadJvmTest {
         // by position (the host's default) in the Xbox style
         check(!OdinPad.labelled(V, P, "Odin Controller", "1"), "Xbox style: the default mapping");
         check(!OdinPad.labelled(V, P, "Odin Controller", " 1\n"), "the value is trimmed");
+        // The Joy-Con 2 Driver exposes the sensors through a DualSense profile. Match its exact names, never every DualSense.
+        for (String pad : new String[] {"P1", "P2", "Pair"}) {
+            String name = "Joy-Con 2 " + pad + " Wireless Controller Touchpad";
+            check(OdinPad.labelled(0x054c, 0x0ce6, name, "1"), "the built-in style does not change " + pad);
+            check(OdinPad.labelled(0x054c, 0x0ce6, name + " Touchpad", null), "Android grouped the sensors");
+            check(!OdinPad.labelled(0x054c, 0x0ce6, name + " Motion Sensors", null), "sensor interface");
+            check(!OdinPad.labelled(0x057e, 0x0ce6, name, null), "another vendor");
+            check(!OdinPad.labelled(0x054c, 0x1234, name, null), "another product");
+        }
+        check(!OdinPad.labelled(0x054c, 0x0ce6, "Wireless Controller", null), "physical DualSense");
+        check(!OdinPad.labelled(0x054c, 0x0ce6, null, null), "unnamed controller");
+
         // never for another pad
         for (String style : new String[] {"0", "1", "", null})
             check(!OdinPad.labelled(0x045e, 0x028e, "Xbox 360 Controller", style) && !OdinPad.labelled(V, 0x0222, "Some Pad", style),

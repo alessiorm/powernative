@@ -32,6 +32,11 @@ class Policy(unittest.TestCase):
     def reasons(self, *lines):
         return [l.split('\t')[:2] for l in self.run_on(*lines)[:-1]]
 
+    def test_final_assembly_respects_android_reserve(self):
+        self.assertEqual(self.run_on('memory 1 4000 512 12000', 'memory 0 2047 512 12000',
+                                     'memory 0 2048 512 12000', 'memory 0 1280 256 3072')[:-1],
+                         ['false', 'false', 'true', 'true'])
+
     def test_critical_heat_pauses_until_cool(self):
         self.assertEqual(self.reasons('80 0 3 - 0', '80 0 4 - 0', '80 0 4 thermal 1',
                                       '80 0 3 thermal 0', '80 0 3 thermal 1', '80 0 2 thermal 0'),
@@ -75,6 +80,21 @@ class Policy(unittest.TestCase):
         self.assertIn('pausePrepareIfRunning();', game)
         self.assertIn('"dev.nxnative.android.pack.GAME_START"', game)
         self.assertIn('case "game":', job)
+
+    def test_finished_job_is_not_paused(self):   # Prepare, then play: the game starts while the finished job still deletes its working files (longer than 20 s on a slow card)
+        src = SERVICE.read_text(encoding='utf-8')
+        fin = src[src.index('private boolean finishing(Job j)'):src.index('private void requestStop(')]
+        self.assertIn('"done".equals(j.state()) && j.next() < 0', fin)
+        work = src[src.index('private void work()'):src.index('private boolean waitForLayer(')]
+        self.assertLess(work.index('j.state("done", null, null);'), work.index('Outputs.delete('))   # done is said first: what finishing() reads
+        game = src[src.index('ACTION_GAME_START.equals(action)'):src.index('String path = intent')]
+        self.assertLess(game.index('if (finishing(j))'), game.index('"pausing: game:'))
+        stop = src[src.index('private void requestStop('):src.index('private void battery(')]
+        self.assertLess(stop.index('if (finishing(job) && !"timeout".equals(reason)) return;'), stop.index('stopReason = reason;'))
+        self.assertLess(stop.index('if (finishing(j) && !"timeout".equals(reason)) return;'), stop.index('Process.killProcess('))
+        # the queue goes on to the next job, which waits for the game under the path the launcher resumes from
+        deferred = src[src.index('"start deferred"'):src.index('going on after Android ended')]
+        self.assertIn('Job.remember(this, j.file);', deferred)
 
     def test_every_pause_logged(self):   # every way the job pauses or stops by itself writes a [pack] line to the step's log (stepLog), not only logcat
         src = SERVICE.read_text(encoding='utf-8')

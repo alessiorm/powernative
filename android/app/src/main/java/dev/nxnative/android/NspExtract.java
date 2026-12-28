@@ -76,26 +76,26 @@ final class NspExtract {
     /** Settings › Import keys' row: what is imported */
     static String keysState(Context c) {
         boolean have = haveKeys(c), title = haveTitleKeys(c);
-        return have ? (title ? "prod.keys and title.keys imported" : "prod.keys imported") : title ? "title.keys imported, prod.keys missing" : "For .nsp and .xci files: your prod.keys";
+        return have ? Tx.s(R.string.keys_imported, title ? "prod.keys, title.keys" : "prod.keys") : Tx.s(title ? R.string.keys_prod_missing : R.string.keys_none);
     }
 
     /** Settings › Import keys: Import (or Replace) prod.keys / title.keys (the system picker, request codes of the activity), Remove imported keys */
     static void keysDialog(Activity a, int pickProd, int pickTitle) {
         boolean have = haveKeys(a), title = haveTitleKeys(a);
-        List<String> items = new ArrayList<>(List.of(have ? "Replace prod.keys (imported)" : "Import prod.keys", title ? "Replace title.keys (imported)" : "Import title.keys (optional)"));
-        if (have || title) items.add("Remove imported keys");
+        List<String> items = new ArrayList<>(List.of(Tx.s(have ? R.string.keys_replace_prod : R.string.keys_import_prod), Tx.s(title ? R.string.keys_replace_title : R.string.keys_import_title)));
+        if (have || title) items.add(Tx.s(R.string.keys_remove));
         // the app keeps its copy in its private storage (filesDir/keys), used only to read the user's .nsp and .xci files
-        new AlertDialog.Builder(a).setTitle("Keys for Switch files")
+        new PadFocus.Builder(a).setTitle(Tx.s(R.string.keys_import))
                 .setItems(items.toArray(new String[0]), (d, w) -> {
-                    if (w == 0) pick(a, pickProd, "Pick your prod.keys");
-                    else if (w == 1) pick(a, pickTitle, "Pick your title.keys");
-                    else Ui.confirmDanger(a, "Remove imported keys?", "The app's copy of your keys goes. Your own key files stay where they are; games already added keep working.",
-                            "Remove", () -> {
+                    if (w == 0) pick(a, pickProd, Tx.s(R.string.keys_pick, "prod.keys"));
+                    else if (w == 1) pick(a, pickTitle, Tx.s(R.string.keys_pick, "title.keys"));
+                    else Ui.confirmDanger(a, Tx.s(R.string.keys_remove_ask), Tx.s(R.string.keys_remove_text),
+                            Tx.s(R.string.common_remove), () -> {
                                 Job.deleteTree(keysDir(a));
                                 Log.i(TAG, "keys: removed");
                             });
                 })
-                .setNegativeButton("Close", null).show();
+                .setNegativeButton(Tx.s(R.string.common_close), null).show();
     }
 
     static void pick(Activity a, int request, String hint) {
@@ -152,7 +152,7 @@ final class NspExtract {
     static void add(Activity a, List<File> files, Consumer<File> then) {
         String why = load();
         if (why != null) { msg(a, "Cannot read Switch files", why); return; }
-        if (!haveKeys(a)) { msg(a, "Import your keys first", "Reading .nsp and .xci files needs your console's prod.keys: Settings › Import keys."); return; }
+        if (!haveKeys(a)) { msg(a, Tx.s(R.string.keys_first), Tx.s(R.string.keys_first_text)); return; }
         for (File f : files) {
             String n = f.getName().toLowerCase(Locale.ROOT);
             if (n.endsWith(".nsz") || n.endsWith(".xcz")) { msg(a, "Compressed file", f.getName() + " is compressed (NSZ). Decompress it to .nsp / .xci first."); return; }
@@ -164,14 +164,14 @@ final class NspExtract {
         ExtractService.start(a);   // ours: the extraction goes on when another app is in front
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
-        TextView st = Ui.body(a, "Reading " + (files.size() == 1 ? files.get(0).getName() : files.size() + " files") + "…");
+        TextView st = Ui.body(a, Tx.s(R.string.home_reading_the_game_files));
         box.addView(st);
         ProgressBar bar = Ui.progress(a);
         bar.setMax(1000);
         Ui.add(box, bar, 12);
-        TextView hint = Ui.small(a, "This takes a few minutes for a large game. You can switch to another app meanwhile.");
+        TextView hint = Ui.small(a, Tx.s(R.string.add_switch_files_wait));
         Ui.add(box, hint, 10);
-        AlertDialog d = Ui.sheet(a, "Adding Switch files", box).setCancelable(false).show();
+        AlertDialog d = Ui.sheet(a, Tx.s(R.string.add_switch_files_adding), box).setCancelable(false).show();
         a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         File keys = new File(keysDir(a), "prod.keys"), log = new File(a.getCacheDir(), "nsp-extract.log");
         new Thread(() -> {
@@ -193,7 +193,7 @@ final class NspExtract {
                 a.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 if (d.isShowing()) d.dismiss();
                 if (a.isFinishing() || a.isDestroyed()) { later(a, g, fail); return; }   // ours: the app was closed meanwhile: Home goes on when it opens again (takeLater)
-                if (fail != null) msg(a, "Switch files not added", fail);
+                if (fail != null) msg(a, Tx.s(R.string.add_switch_files_failed), fail);
                 else then.accept(g);
             });
         }, "nx-nsp-extract").start();

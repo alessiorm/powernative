@@ -1,5 +1,9 @@
 # NieR:Automata The End of YoRHa Edition (`010056B015FE8000`)
 
+**Android 1.0.2 (`v65536`), provisional.** Registered the module IDs listed by [Peanuts Kits](https://github.com/davdxpx/peanuts-kits/tree/a9b148b4f6c9e7c7235c3f072ffb7730064bde23/kits/010056B015FE8000). This version still needs a Banana Native phone run. The 1.0.3 resolution and frame-rate cuts remain bound to that build. Check the earlier version at its default settings.
+
+Peanuts Kits credits for the published build information and reports include igawa6, SolberLight. The upstream registry is GPL-3.0-only, copyright 2026 igawa6, davdxpx and contributors.
+
 Update 1.0.3 (v131072) over the base cartridge dump. PlatinumGames' engine, SDK 12.3.9, NVN, CRI CPK archives and Sofdec USM movies, Wwise audio through `AudioOut`. Modules `main`, `subsdk0` (NintendoSDK_movie) and `sdk`. Mac and iPhone gameplay have been tested; platform-specific performance and integration results are recorded below.
 
 ## What it needs

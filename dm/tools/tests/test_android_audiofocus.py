@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -15,6 +16,19 @@ ACTIVITY = REPO / 'android/app/src/main/java/dev/nxnative/android/GameActivity.j
 
 
 class Wiring(unittest.TestCase):
+    def test_other_display_is_separate_from_game_audio(self):
+        manifest = ET.parse(REPO / 'android/app/src/main/AndroidManifest.xml')
+        ns = '{http://schemas.android.com/apk/res/android}'
+        components = {c.get(ns + 'name'): c for c in manifest.find('application')}
+        screen = components['.SecondScreenActivity']
+        hold = components['.SecondScreenActivity$Hold']
+        self.assertNotEqual(screen.get(ns + 'process'), components['.GameActivity'].get(ns + 'process'))
+        self.assertEqual(screen.get(ns + 'process'), hold.get(ns + 'process'))
+        self.assertEqual(hold.get(ns + 'exported'), 'false')
+        source = ACTIVITY.with_name('SecondScreenActivity.java').read_text(encoding='utf-8')
+        self.assertIn('BIND_AUTO_CREATE | BIND_IMPORTANT', source)
+        self.assertIn('unbindService(previous)', source)
+
     def test_late_host_start_records_activity_resume(self):
         t = ACTIVITY.read_text(encoding='utf-8')
         resume = t[t.index('protected void onResume()'):t.index('protected void onPause()')]

@@ -1,0 +1,26 @@
+# Batman: Arkham City. See README.md for build evidence and credits.
+title_id	01003F00163CE000
+program_id	01003F00163CE000
+name	Batman: Arkham City
+ipa	BatmanArkhamCity.ipa
+app_category	public.app-category.games
+
+modules	main sdk
+build	v65536	1.0.1	main=e7e57340fb0313d12013749cf5f6770f	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
+package	v65536
+romfs_marker	BmGame/CookedSwitch/Textures.tfc
+zip_store	.tfc:.upk:.usm:.wad:.xxx:.metallib
+
+mem_stack	0x10000000
+app_pool	0xCD500000
+mem_reserve	0x100000000
+mem_alias	0x10000000
+sys_resource	0x0
+mem_used	0x4e00000
+fps_limit	30
+present_interval	display
+
+shader_versions	v65536
+shader_groups	/BmGame/=bmgame /Binaries/=binaries
+shader_note	Batman: Arkham City shaders
+shader_key_skip	0x770+0x78

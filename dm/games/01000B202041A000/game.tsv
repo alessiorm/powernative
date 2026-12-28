@@ -1,0 +1,23 @@
+# DreadOut. See README.md for build evidence and credits.
+title_id	01000B202041A000
+program_id	01000B202041A000
+name	DreadOut
+ipa	DreadOut.ipa
+app_category	public.app-category.games
+
+modules	main subsdk0 sdk
+build	v131072	1.0.3	main=1c0da03a066f5b51e297e52372a4bd90	subsdk0=540b08ec046f39a50014ed6cd9117eb9	sdk=38873c89d24e5d11020e8d0aafe51cab
+package	v131072
+romfs_marker	Data/StreamingAssets/aa/Switch/defaultlocalgroup_assets_all_c679628f648675b823c7b3f9c9866825.bundle
+zip_store	.assets:.bundle:.resource:.ress:.bank:.dat:.mp4:.png
+
+mem_stack	0x10000000
+app_pool	0xCD500000
+mem_reserve	0x140000000
+mem_alias	0x118000000
+sys_resource	0x1000000
+address_space	39
+
+shader_versions	v131072
+shader_groups	/Data/=data
+shader_note	DreadOut shaders

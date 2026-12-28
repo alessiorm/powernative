@@ -91,3 +91,7 @@ Update 1.0.6.1267 (v3080192) over the base game, SDK 20.5.29. Unity 6000.0.52f1 
 - The movie module decodes 1920x1080 at the start of the game, per the log, but no movie frame was looked at.
 - Serving customers at the sushi bar, everything after the first evening, and the DLC stories.
 - The base game alone was not played or registered; packing it takes a derived profile.
+
+## Fast Prepare
+
+For 1.0.6.1267, [shader_files.tsv](shader_files.tsv) adds 36 files beyond the first sources in the shader map. These files can contribute new pairs of known shaders. The [upstream PC scan](https://github.com/igawa6/peanuts-native/commit/4d972983542929c6289bcb29f9ca9f0c3af0160d) reproduced the full tables using 88 of 4,004 files in 4.2 s. The full scan took 8.4 s. Android timing remains unverified.

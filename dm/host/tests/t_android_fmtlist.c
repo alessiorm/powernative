@@ -45,6 +45,20 @@ int main(void) {
     CHECK(vkfl_view_usage(u, F_SAMPLED) == (XFER | SAMPLED | COLOR), "RGB9E5 view of its own image (no storage feature): storage left out");
     CHECK(vkfl_view_usage(u, F_SAMPLED | F_COLOR) == (XFER | SAMPLED | COLOR), "sRGB twin view: storage left out");
     CHECK(vkfl_view_usage(XFER | SAMPLED, F_STORAGE) == (XFER | SAMPLED), "an image without storage: no storage added");
+    vkfl packed = {.x = {E5B9G9R9, RGBA8, R32_UINT}, .nx = 3};
+    CHECK(vkfl_rgb9e5_storage(&packed, B10G11R11, u), "packed RGB9E5 written through R32_UINT");
+    CHECK(!vkfl_rgb9e5_storage(&packed, B10G11R11, u & ~STORAGE), "sampled only");
+    CHECK(!vkfl_rgb9e5_storage(&remade, RGBA8, u), "integer storage without RGB9E5");
+    packed.nx = 1;
+    CHECK(!vkfl_rgb9e5_storage(&packed, B10G11R11, u), "no integer view");
+    CHECK(vkfl_rgb9e5_storage(&packed, R32_UINT, u), "integer base, RGB9E5 view");
+    const uint32_t gpu = 0x43050a01, depth = 0x20;
+    CHECK(vkfl_turnip_depth_array(gpu, 124, 3, 0x37), "sampled D16 array on the affected GPU");
+    CHECK(!vkfl_turnip_depth_array(gpu, 124, 1, 0x37), "single-layer D16 keeps compression");
+    CHECK(!vkfl_turnip_depth_array(gpu, 126, 3, 0x37), "D32 array keeps compression");
+    CHECK(!vkfl_turnip_depth_array(gpu, 124, 3, depth), "depth only");
+    CHECK(!vkfl_turnip_depth_array(gpu, 124, 3, SAMPLED), "no depth writes");
+    CHECK(!vkfl_turnip_depth_array(0, 124, 3, 0x37), "other GPU");
     printf("t_android_fmtlist: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
 }

@@ -17,8 +17,10 @@ pad_layout	full
 
 # ---- Versions ----
 build	v0	0.0.126424	main=5219053e5eb156be80fbb2f303779531	sdk=d83a56a5558798414c78ec722867a7da
+build	v655360	1.0.141667	main=a862861fa2eeedea1d873c94324fca7b	sdk=190030518b5d64e5d87b84bc54661af9
 package	v0
 shader_versions	v0
+shader_scan	v655360	55
 
 # ---- Files ----
 modules	main sdk

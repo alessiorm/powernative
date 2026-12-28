@@ -24,7 +24,7 @@
 #   those the profile's manifest of this version (vk_delta.tsv, a full Mac build) has as "-": every shader the Mac's build holds. A shader the package does not hold stops
 #   the build (another game version's split) unless DMSH_VK_REQUIRE_ALL=0 (the phone's Try anyway): then it is left out and counted in one [RED] line (open_packs)
 # Resumable: each shader's result (its modules, compressed, and its reflection) is one file <results>/<key>.r, written to a temporary name and renamed, stamped with
-#   the tools digest, the profile inputs digest, the validator's version and the key; a rerun skips every key with a valid result (a killed build resumes; a later build of the same version is a cache hit)
+#   the tools digest, the effective table and profile inputs digest, the validator's version and the key; a rerun skips every key with a valid result (a killed build resumes; a later build of the same version is a cache hit)
 #   and the library is written from the result files. Pixel shaders go first; the vertex shaders' padding reads their inputs from the pixel shaders' results.
 #   Progress lines on stdout: "progress <done> <total> <stage>" (stage translate, library, done); the total is the shader count from the profile's shader_map.tsv, known
 #   before any translation
@@ -34,6 +34,7 @@
 # Output: dmsh_vk.lib (the library), index.json (the same reflection as JSON, for tools), inputs.tsv (game and profile inputs, as the Apple libraries' stamp),
 #   _vk_build.json (each key's status), and a summary on stdout: counts, failure reasons, what the device must support
 import ast, collections, concurrent.futures as cf, ctypes, errno, hashlib, json, mmap, os, re, shutil, struct, subprocess, sys, tempfile, threading, time
+from pathlib import Path
 HERE = os.path.dirname(os.path.abspath(__file__)); GFX = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import dmsh_chain, dmsh_abi as abi, dmsh_ampere, tool_lock, vk_android_spv as spv, vk_android_pvr as pvr, vk_android_delta as delta
@@ -314,19 +315,45 @@ if argv == ['--version']: print(vk_version()); sys.exit(0)
 if argv == ['--digest']: print(tools_digest()); sys.exit(0)
 if argv == ['--header']: open(HEADER_VK, 'w').write(header_text(vk_version(), delta.abi_digest())); print(vk_version()); sys.exit(0)
 if argv == ['--abi']: print(delta.abi_digest()); sys.exit(0)
+
+
+class _Tables:
+    """Use generated tables for an explicitly scanned build or where the profile has none."""
+    def __init__(self, game, package):
+        self.game, self.rows = game, game.rows
+        split = Path(package).absolute().parent
+        marker = Path(package) / 'scan-version.txt'
+        scan = marker.is_file()
+        if scan and marker.read_text(encoding='ascii').strip() not in game.scan_builds():
+            sys.exit(f'[RED] {game.id}: shader package names an unexpected scan version')
+        self.generated = {}
+        for name in ('shader_map.tsv', 'shader_facts.tsv', 'shader_pairs.tsv', 'pso_pairs.tsv'):
+            if scan and not (split / name).is_file():
+                sys.exit(f'[RED] {game.id}: scanned package missing {name}')
+            if scan or not game.table(name).is_file() and (split / name).is_file():
+                self.generated[name] = split / name
+
+    def table(self, name):
+        return self.generated.get(name, self.game.table(name))
+
+
 if argv[:1] == ['--publish-delta'] and len(argv) >= 2:
     # The manifest a full build wrote beside its library (<v-V folder>/vk_delta.tsv) into the profile (dm/games/<id>/vk_delta.tsv, which the APK carries): checked to be of
     # this tree's version, the profile's game, inputs and keys (the keys the phone builds, vk_android_delta.py phone_keys: the whole map, or a selected set with its paired
     # pixel shaders: a selected profile's full build is the key-list build of that set), and to hold nothing but keys and hashes (manifest_problems: a home path once leaked
     # through translator binaries). "from" rows: how many shaders a phone with an older library translates, for the profile's previous manifest and each older library named;
     # "stamp" rows: an older library named that differs from this build's library only in the header's version and abi (vk_android_delta.py stamp_only), with both SHA-256s
-    _d, _olds = argv[1], argv[2:]
-    _g = dmsh_chain.load_game()
+    # For profiles without shader tables, --package names the split's package directory so the generated tables beside it are used.
+    _d, _olds = argv[1], [a for a in argv[2:] if not a.startswith('--package=')]
+    _pkg = next((a[len('--package='):] for a in argv[2:] if a.startswith('--package=')), None)
+    _g = dmsh_chain.load_game(); _pkg = _pkg or str(_g.dir / 'pkg'); _t = _Tables(_g, _pkg)
     try: _m = delta.parse_manifest(open(os.path.join(_d, delta.MANIFEST)).read())
     except (OSError, ValueError) as _e: sys.exit(f'[RED] {_d}: no manifest a full build wrote: {_e}')
-    _mapk = {c[3] for c in (l.rstrip('\n').split('\t') for l in open(_g.table('shader_map.tsv'))) if len(c) > 4 and c[0].endswith('.bin')}
+    _map = _t.table('shader_map.tsv')
+    if not _map.is_file(): sys.exit(f'[RED] {_g.id}: no shader_map.tsv in the profile or beside {_pkg}: pass --package=<split package directory>')
+    _mapk = {c[3] for c in (l.rstrip('\n').split('\t') for l in open(_map)) if len(c) > 4 and c[0].endswith('.bin')}
     _seen = _g.table(delta.SELECTED); _ns = borrow({'os': os, 'collections': collections})
-    try: _keys = delta.phone_keys(_mapk, _seen.read_text() if _seen.exists() else None, _ns['load_pairs'](_g, str(_g.table('shader_map.tsv'))), _ns['build_keys'])
+    try: _keys = delta.phone_keys(_mapk, _seen.read_text() if _seen.exists() else None, _ns['load_pairs'](_t, _pkg), _ns['build_keys'])
     except ValueError as _e: sys.exit(f'[RED] {_e}')
     _what = (f'the {len(_keys)} keys of the profile\'s {delta.SELECTED} with their paired pixel shaders' if _seen.exists() else 'the keys of the profile\'s shader_map.tsv')
     _why = [w for w, bad in ((f'version {_m["version"]}, this tree makes {vk_version()}', _m['version'] != vk_version()), (f'game {_m["game"]}', _m['game'] != _g.id),
@@ -370,9 +397,14 @@ XLATE_LIB = XlateLib(XLATE) if is_lib(XLATE) else None
 WORKER = globals().get("VK_BUILD_WORKER")   # set when this run is one of the build's worker interpreters (DMSH_VK_PROCS, Pool below)
 _bad = [] if WORKER else check_translator(XLATE_LIB)   # (the parent checked the same translator)
 if _bad: sys.exit('\n'.join('[RED] translator does not match the lock file: ' + b for b in _bad))
+
 GAME = dmsh_chain.load_game(); INPUTS = dmsh_chain.inputs(GAME)
 PVR_LEAN = pvr.rules_of(GAME.get('shader_pvr_lean', '0'))   # 1: all rules, or a comma list (vk_android_pvr.RULES); a profile input (shader_*), so in the inputs digest: switching it builds the library again
+TABLES = _Tables(GAME, dm_dir)
+# Only resumable results depend on the split's tables. The library and delta manifest must still match the launcher's profile stamp.
+CACHE_INPUTS = dmsh_chain.inputs(TABLES) if TABLES.generated else INPUTS
 import dmsh_facts
+dmsh_facts.TABLE = str(TABLES.table('shader_facts.tsv'))
 FACTS = dmsh_facts.load()
 NS = borrow({'os': os, 're': re, 'mmap': mmap, 'sys': sys, 'struct': struct, 'collections': collections, 'abi': abi, 'dmsh_ampere': dmsh_ampere, 'FACTS': FACTS,
              'TEX_BASE': abi.C2_TEX, 'IMG_BASE': abi.C2_IMG, 'IMG_SLOTS': abi.C2_IMG_SLOTS, 'SEPTEX_BASE': abi.C2_SEPTEX, 'SEPTEX_SLOT0': abi.SEPTEX_SLOT0, 'SAMP_BASE': abi.C2_SAMP})
@@ -380,11 +412,11 @@ out = os.path.join(cache_root, VK['DIR_PREFIX'] + VKV); os.makedirs(out, exist_o
 _g = dmsh_chain.read_stamp(out).get('game')
 if _g and _g != GAME.id: sys.exit(f'[RED] {out} holds the shader library of game {_g}, not {GAME.id}: give each game its own output directory')
 
-MAP = str(GAME.table('shader_map.tsv')); pc_of, loc = {}, {}
+MAP = str(TABLES.table('shader_map.tsv')); pc_of, loc = {}, {}
 for ln in open(MAP):
     c = ln.rstrip('\n').split('\t')
     if len(c) > 4 and c[0].endswith('.bin'): pc_of.setdefault(c[3], c[4]); loc.setdefault(c[3], (c[0], int(c[1])))
-PAIRS = NS['load_pairs'](GAME, dm_dir)
+PAIRS = NS['load_pairs'](TABLES, dm_dir)
 VS_OF = collections.defaultdict(set)
 for _v, _ps in PAIRS.items():   # vertex shaders only: shader_pairs.tsv also pairs mesh shaders with their pixel shaders
     if _v in loc and loc[_v][0][:2] == 'vs':
@@ -392,7 +424,7 @@ for _v, _ps in PAIRS.items():   # vertex shaders only: shader_pairs.tsv also pai
 
 STAGE = {'vs': VK['STAGE_VS'], 'hs': VK['STAGE_TCS'], 'ds': VK['STAGE_TES'], 'gs': VK['STAGE_GS'], 'ps': VK['STAGE_FS'], 'cs': VK['STAGE_CS'], 'ts': VK['STAGE_TS'], 'ms': VK['STAGE_MS']}
 BIND_RANGE = {**STAGE, 'cs': VK['STAGE_VS'], 'ts': VK['STAGE_TCS'], 'ms': VK['STAGE_VS']}   # the stage whose set-0 binding range a stage's bindings use (dmsh_abi_vk.h)
-SSBO = {'vs': abi.C0_SSBO_VS, 'cs': abi.C0_SSBO_CS, 'gs': abi.C0_SSBO_GS, 'ps': abi.C0_SSBO_PS, 'ts': abi.C0_SSBO_TS, 'ms': abi.C0_SSBO_MS}
+SSBO = {'vs': abi.C0_SSBO_VS, 'cs': abi.C0_SSBO_CS, 'ds': abi.C0_SSBO_DS, 'gs': abi.C0_SSBO_GS, 'ps': abi.C0_SSBO_PS, 'ts': abi.C0_SSBO_TS, 'ms': abi.C0_SSBO_MS}
 # NVN2 mesh programs' per-primitive outputs (shader_split.py mesh_facts: "mesh" after -1, codes 4 + 4 g + c) → their pixel shaders' inputs at those locations
 # (vk_android_spv.py per_primitive_inputs). Such a pixel shader must be drawn with mesh programs only: one also paired with a vertex shader is left as it is, with a red line
 MESH_PRIM = collections.defaultdict(set); _prim_of = collections.defaultdict(dict)
@@ -487,12 +519,23 @@ def ubo_table_specs(m):
 
 
 def ubo_tex_spec(name):
-    """A uniform-buffer texture's name → its vk_android_spv.py ubo_handle_tables spec, or None"""
+    """A uniform-buffer texture's name → its vk_android_spv.py ubo_handle_tables spec, or None."""
     d = NS['decode_ubo_tex'](name)
-    if not d: return None
-    (slot, off), s = d
-    return {'prefix': name.split('_', 1)[0], 'slot': slot, 'off': off,
-            'samp': ('id', s[1]) if s[0] == 'id' else None if s == (slot, off) else (s[0], s[1])}   # the handle's own high 12 bits, a constant, or one word ORed in
+    if d:
+        (slot, off), samp = d
+        return {'prefix': name.split('_', 1)[0], 'slot': slot, 'off': off, 'samp': None if samp == (slot, off) else samp}
+
+    # A game's uniform buffer holds the texture handles, and c[2] supplies one separate sampler to the entire array.
+    # The sampler bank is encoded as (c[2] + 1) in the upper half of the two banks.
+    match = re.fullmatch(r'([a-z]+)_t\w*?_cb(\d+)_([0-9A-F]+)', name)
+    if not match: return None
+    prefix, banks, handle = match[1], int(match[2]), int(match[3], 16)
+    texture_bank = banks & 0xFFFF
+    if handle >> 28 != 1 or banks >> 16 != 3 or not 3 <= texture_bank <= 16: return None
+    sampler_offset = ((handle >> 14) & 0x3FFF) * 4
+    if sampler_offset not in range(abi.C2_SAMP, abi.C2_SAMP + abi.C2_ROW * abi.C2_SEP_SLOTS, abi.C2_ROW): return None
+    return {'prefix': prefix, 'slot': texture_bank - 3, 'off': (handle & 0x3FFF) * 4,
+            'samp': (2 - 3, sampler_offset)}   # the rewrite names a block for bank = slot + 3
 
 
 def pool_textures(stage, binds, res, m):
@@ -672,7 +715,8 @@ XLATE_GATE = threading.Semaphore(XLATE_J)   # (a worker's is its QueueGate, belo
 
 
 def translate(jobs_list, w, tag):
-    jp = os.path.join(w, f'job_{tag}.json'); json.dump(jobs_list, open(jp, 'w'))
+    jp = os.path.join(w, f'job_{tag}.json')
+    with open(jp, 'w') as f: f.write(json.dumps(jobs_list))   # (json.dump writes the same text through the encoder's Python form, ten times slower)
     with XLATE_GATE:
         if XLATE_LIB: return XLATE_LIB([jp, w], os.path.join(w, f'log_{tag}.txt'))
         return subprocess.run([XLATE, jp, w], capture_output=True, text=True)
@@ -744,7 +788,10 @@ def finish(key, w, job, c1):
     try: place(stage, binds, m)
     except ValueError as e: return 'reflection failed', str(e)[:160], None
     if 'ssbovec4' in PVR_LEAN and not hmma: n_lean += pvr.pvr_ssbo_vec4(m)   # shader_pvr_lean ssbovec4: neighbouring storage buffer words read a uvec4 row at a time (vk_android_pvr.py pvr_ssbo_vec4); after place: its view takes the buffer's final binding
-    if not hmma: spv.cache_raw_loads(m, {e['id'] for e in binds if e['kind'] == abi.KIND_GMEM_MAP})   # the raw load helpers' runs read at once from the pool entry kept last (vk_android_spv.py cache_raw_loads)
+    gmem_tables = {e['id'] for e in binds if e['kind'] == abi.KIND_GMEM_MAP}
+    gmem_info = {}
+    if not hmma: spv.cache_raw_loads(m, gmem_tables, gmem_info)   # the raw load helpers' runs read at once from the pool entry kept last (vk_android_spv.py cache_raw_loads)
+    if stage == 'vs': spv.preamble_raw_loads(m, gmem_tables, gmem_info)   # uniform preamble pool lookups and branchless fast path for straight-line vertex shaders
     pad = []
     if stage == 'vs':
         want_in = {location for p in padding_partners(key) for location in PS_INPUTS.get(p, ())}
@@ -756,8 +803,8 @@ def finish(key, w, job, c1):
         gl = any(d.get(spv.DEC_SPEC_ID) == [VK['SPEC_GL_DEPTH']] for d in m.decos.values())
     alpha = stage == 'ps' and spv.alpha_test(m, VK['SPEC_ALPHA_FUNC'])
     mods = [(VK['MOD_BASE'], m.data())]
-    if stage == 'cs':   # its subgroup shuffles through workgroup memory, for drivers without an arbitrary-index shuffle instruction (vk_android_spv.py shuffle_lds)
-        x = spv.Module(m.data())
+    if stage == 'cs' and spv.OP_GROUP_NON_UNIFORM_SHUFFLE in m.opcodes():   # its subgroup shuffles through workgroup memory, for drivers without an arbitrary-index shuffle instruction (vk_android_spv.py shuffle_lds)
+        x = spv.Module(mods[0][1])
         if spv.shuffle_lds(x, VK['SHARED_MAX']): mods.append((VK['MOD_SHUFFLE_LDS'], x.data()))
     for variant, data in mods:
         err = validate(data, w, f'{key}_{variant}')
@@ -779,6 +826,7 @@ def finish(key, w, job, c1):
     refl = {'key': key, 'stage': stage, 'source': f'{name}#{k}', 'pc_paired': pc_of[key], 'c1': c1.hex(), 'local': job.get('local') or [1, 1, 1], 'shared': shared,
             'notes': res['notes'], 'vs_pad': pad, 'mesh': res.get('mesh'), 'ps_prim': prim, 'caps_dropped': dropped, 'caps_added': added, 'precise': n_precise, 'lean': n_lean, 'hmma_lds': hmma, 'ubo_tables': ubo_tables, 'drv_reads': drv_reads(binds, m), 'tf': job.get('tf'), **fa,
             'bindings': [{kk: v for kk, v in e.items() if kk not in ('id', 'tbind', 'index')} for e in binds]}
+    if res.get('first_store'): refl['first_store'] = res['first_store']
     if tex_pool: refl['tex_pool'] = tex_pool   # (only then: the records of a shader that fits stay as they were)
     loose = os.environ.get('DMSH_VK_LOOSE') == '1'
     return 'ok', '', (refl, [(variant, len(data), *pack_module(data), data if loose else None) for variant, data in mods])   # compressed here, in parallel
@@ -808,11 +856,17 @@ def entry_parts(key, refl, nmods):
                              -1 if e.get('reg') is None else e['reg'], e.get('off') or 0, KIND_NUM[e['skind']] if e.get('skind') else 0, dim_byte(e.get('dim')),
                              -1 if e.get('sreg') is None else e['sreg'], s, 0, e.get('bytes') or 0)
     c1 = bytes.fromhex(refl['c1'])
+    stores = refl.get('first_store', ())
+    if stores:
+        if refl['stage'] != 'cs' or len(stores) > VK['FIRST_STORE_MAX'] or any(not 0 <= s['reg'] < 16 for s in stores):
+            raise ValueError(f'{key}: invalid first-invocation stores')
+        c1 += b''.join(struct.pack('<HHI', s['reg'], s['word'], s['value']) for s in stores)
     vin_mask = sum(1 << int(l) for l in refl['vin']); vin_types = sum(t << (2 * int(l)) for l, t in refl['vin'].items())
     fout_mask = sum(1 << int(l) for l in refl['fout'] if int(l) < 8); fout_types = sum(t << (2 * int(l)) for l, t in refl['fout'].items() if int(l) < 8)
     lx, ly, lz = (list(refl['local']) + [1, 1, 1])[:3]
     entry = delta.ENTRY.pack(key_int(key), vin_types, STAGE[refl['stage']], nmods, refl['flags'], 0, 0, len(refl['bindings']), fout_types,
                              lx, ly, lz, fout_mask, refl.get('uint_mask', 0), refl['shared'], 0, len(c1), vin_mask)
+    if stores: entry = entry[:60] + struct.pack('<I', len(stores))
     return entry, bytes(binds), c1
 
 
@@ -1001,7 +1055,7 @@ class ResultCut(Exception):
 
 def result_file(path):
     """(the JSON head of a result file, cut): RESULT_MAGIC, the head's length, the JSON, then the modules' stored bytes, which must end the file exactly. The head is None
-    when the file is not a whole result of this build: another DMSH_VK_CHAIN, profile inputs, codec setting or key (stale results are rebuilt and replaced), or a file shorter
+    when the file is not a whole result of this build: another DMSH_VK_CHAIN, effective inputs, codec setting, pairing inputs or key (stale results are rebuilt and replaced), or a file shorter
     or longer than its head says (cut is then True: what a stop left on storage that lost the end of a renamed file, #82). Either way the shader is translated again"""
     try:
         with open(path, 'rb') as f:
@@ -1013,7 +1067,11 @@ def result_file(path):
         if 12 + n + sum(m[2] for m in h['modules']) != size: return None, True
     except (OSError, ValueError, KeyError, TypeError, IndexError): return None, False
     key = os.path.basename(path)[:-2]
-    if (h.get('vk'), h.get('inputs'), h.get('raw'), h.get('val'), h.get('key')) != (TOOLS, INPUTS, RAW, VAL_ID, key):
+    if (h.get('vk'), h.get('inputs'), h.get('raw'), h.get('val'), h.get('key')) != (TOOLS, CACHE_INPUTS, RAW, VAL_ID, key):
+        return None, False
+    if not RAW and h.get('zstd') != ZSTD_LEVEL:
+        return None, False
+    if STAGE_OF.get(key) == 'ps' and h.get('primitive_inputs', []) != sorted(MESH_PRIM.get(key, ())):
         return None, False
     if STAGE_OF.get(key) == 'vs' and h.get('padding_partners') != padding_partners(key):
         return None, False
@@ -1031,10 +1089,12 @@ def write_result(key, st, err, r, ps_in, sync=True):
     from an older library (delta) has 'reused': that library's version in its head and its reflection. sync False: neither flushed nor renamed; → the temporary file's
     path, which the caller makes whole on storage and renames (sync_results: the delta's kept shaders, one storage flush for all of them)"""
     refl, modules = r if r else (None, [])
-    h = {'vk': TOOLS, 'inputs': INPUTS, 'raw': RAW, 'val': VAL_ID, 'key': key, 'stage': STAGE_OF[key], 'st': st, 'err': err, 'ps_inputs': sorted(ps_in) if ps_in is not None else None,
+    h = {'vk': TOOLS, 'inputs': CACHE_INPUTS, 'raw': RAW, 'val': VAL_ID, 'key': key, 'stage': STAGE_OF[key], 'st': st, 'err': err, 'ps_inputs': sorted(ps_in) if ps_in is not None else None,
          'refl': refl, 'modules': [[variant, size, len(stored), codec] for variant, size, stored, codec, _ in modules]}
     if refl and refl.get('reused'): h['reused'] = refl['reused']
     if refl and os.environ.get('DMSH_VK_LAYER_BUILD') == '1': h['layer_id'] = os.urandom(16).hex()
+    if not RAW: h['zstd'] = ZSTD_LEVEL
+    if STAGE_OF[key] == 'ps': h['primitive_inputs'] = sorted(MESH_PRIM.get(key, ()))
     if STAGE_OF[key] == 'vs': h['padding_partners'] = padding_partners(key)
     j = json.dumps(h, separators=(',', ':')).encode()
     tmp = result_path(key) + f'.{os.getpid()}.tmp'
@@ -1149,7 +1209,8 @@ def close_packs():
 def fin(key, bd, job, c1, xerr):
     if key in xerr or not os.path.exists(os.path.join(bd, key + '.spv')): return key, 'translation failed', xerr.get(key, 'no spv'), None
     try: return (key,) + finish(key, bd, job, c1)
-    except (ValueError, KeyError, IndexError, StopIteration) as e: return key, 'reflection failed', f'{type(e).__name__}: {e}'[:160], None
+    except (MemoryError, OSError, Stop): raise   # leave no result for a cancelled or resource-limited build
+    except Exception as e: return key, 'reflection failed', f'{type(e).__name__}: {e}'[:160], None
 
 
 def stopped(): return False   # (a worker's says whether the parent wants it to stop: serve)
@@ -1164,6 +1225,7 @@ def run_batch(batch, count=True):
         jobs[key], c1s[key] = NS['job_for'](key, name, record, bd)
         if STAGE_OF[key] == 'ds': tess_mode_read(key, record)
         jobs[key].update(ANSWERS)
+        if jobs[key]['stage'] == 'cs': jobs[key]['first_store'] = True
         if STAGE_OF[key] == 'ms': jobs[key]['gl_depth_spec'] = VK['SPEC_GL_DEPTH']
     r = translate([jobs[k] for k in batch], bd, batch[0])
     xerr = {}
@@ -1232,6 +1294,7 @@ if WORKER:
             while not stopped():
                 try: item = jobs.get(timeout=1)
                 except QueueEmpty: continue
+                if item is None: return   # (Pool.close: nothing more to wait for)
                 n, batch, where, ps_in = json.loads(item)
                 try:
                     for key, (name, k, off, ln) in where.items(): loc[key] = (name, k); at[(name, k)] = (off, ln)
@@ -1468,7 +1531,9 @@ class Pool:
         """Stop the workers (each ends after the shader in hand; a rerun translates what has no result) and close their interpreters"""
         if self.closed: return
         self.closed = True
-        if self.stop is not None: self.stop.put(1)
+        if self.stop is not None:
+            self.stop.put(1)
+            for _ in range(self.n * self.t): self.jobs.put(None)   # wakes the threads that wait for a batch: a queue's get sleeps whole seconds
         for th in self.threads:
             while th.is_alive(): th.join(0.1)
         for it in self.interps:
@@ -1496,6 +1561,16 @@ def close_pool():
     POOL.clear()
 
 
+def batches_of(ks, threads):
+    """ks cut into batches of BATCH shaders, the last ones smaller: a batch takes at most half of its share of what is left, so the threads end a phase together. With
+    whole batches to the end, every thread but one waited for the last: up to 64 shaders, 13 s of Pokopia's on a phone, at the end of each of the two phases"""
+    out, i = [], 0
+    while i < len(ks):
+        n = min(BATCH, max(4, -(-(len(ks) - i) // (2 * threads))))
+        out.append(ks[i:i + n]); i += n
+    return out
+
+
 def translate_keys(ks, count=True):
     """Translate the shaders ks (pixel shaders first, then the vertex shaders their inputs pad) and write their result files"""
     for _phase in ([k for k in ks if STAGE_OF[k] != 'vs'], [k for k in ks if STAGE_OF[k] == 'vs']):
@@ -1515,9 +1590,9 @@ def translate_keys(ks, count=True):
                             continue
                         _b = next(m for m in _r[1] if m[0] == VK['MOD_BASE'])
                         PS_INPUTS[k] = set(spv.Module(delta.spirv(stored_bytes(_b[2]), _b[3], zstd)).io(spv.SC_INPUT))
-        batches = [_phase[i:i + BATCH] for i in range(0, len(_phase), BATCH)]
-        if not batches: continue
+        if not _phase: continue
         pool = pool_for(-(-len(ks) // BATCH))
+        batches = batches_of(_phase, pool.n * pool.t if pool else NJ)
         if pool: pool.run(batches, count); continue
         with cf.ThreadPoolExecutor(NJ) as ex:
             for _ in ex.map(lambda b: run_batch(b, count), batches): pass
@@ -1576,10 +1651,12 @@ if not layer_build:
     index = {k: r[0] for k, st, _, r in results if st == 'ok'}
     for v in index.values():
         for b in v.get('bindings', ()): b['kind_num'] = KIND_NUM[b['kind']]
-    with open(os.path.join(out, 'index.json'), 'w') as f:
-        json.dump({'chain': CHAIN, 'vk_chain': VKV, 'game': GAME.id, 'inputs': INPUTS, 'shaders': index}, f, separators=(',', ':'))
+    with open(os.path.join(out, 'index.json'), 'w') as f:   # one json.dumps a shader: json.dump's text, by the encoder's C form and without the whole text in memory
+        f.write(json.dumps({'chain': CHAIN, 'vk_chain': VKV, 'game': GAME.id, 'inputs': INPUTS, 'shaders': {}}, separators=(',', ':'))[:-2])
+        for n, (k, v) in enumerate(index.items()): f.write((',' if n else '') + json.dumps(k) + ':' + json.dumps(v, separators=(',', ':')))
+        f.write('}}')
 with open(os.path.join(out, '_vk_build.json'), 'w') as f:
-    json.dump([{'key': k, 'st': st, 'err': e} for k, st, e, _ in results], f)
+    f.write(json.dumps([{'key': k, 'st': st, 'err': e} for k, st, e, _ in results]))
 # The new library read back and every entry hashed: vk_delta.tsv beside it (what a Mac build gives the profile: vk_android_build.py --publish-delta), and with a manifest of this
 # version, each entry checked against it: a mismatch or a shader the manifest has and the library lacks is a [RED] line naming the key (the library is kept: it is what this
 # machine's tools made). A full build with a manifest checks the same, so a phone's full build is compared with the Mac's too

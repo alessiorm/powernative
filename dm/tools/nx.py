@@ -162,6 +162,38 @@ class Package(nup.Package):
         self.snapshot = snapshot
 
 
+def titles(path):
+    """The title IDs an NX archive's Catalog names (its applications, programs and add-ons), read without the Manifest and the block index, whose tables take most of
+    the time an archive takes to open. None when they do not say what the archive holds: an add-on without a title ID in an archive of add-ons only, a damaged Catalog,
+    a header this reader does not know. Both header slots count, as Nx falls back to the older generation"""
+    ids, valid = set(), 0
+    fd = open_fd(path)
+    try:
+        size = os.fstat(fd).st_size
+        for name, off in (('A', 0), ('B', PAGE)):
+            raw = pread(fd, 256, off)
+            if len(raw) < 256: continue
+            try: h = Header(raw, name, size)
+            except Unsupported: return None
+            except Error: continue
+            cat = pread(fd, h.catalog_size, h.catalog_offset)
+            if len(cat) != h.catalog_size or hashlib.sha256(cat).digest() != h.catalog_sha: return None
+            (magic, ver, hsize, _, _, na, np_, ns, _, _, _, _, app_off, prog_off, snap_off, *_) = CATALOG.unpack_from(cat)
+            if magic != b'NXCT' or ver != 1 or hsize != 128: return None
+            if app_off + na * APP.size > len(cat) or prog_off + np_ * PROGRAM.size > len(cat) or snap_off + ns * SNAPSHOT.size > len(cat): return None
+            ids.update(r[0] for r in PROGRAM.iter_unpack(cat[prog_off:prog_off + np_ * PROGRAM.size]))
+            snaps = [Snapshot(i, r) for i, r in enumerate(SNAPSHOT.iter_unpack(cat[snap_off:snap_off + ns * SNAPSHOT.size]))]
+            for r in APP.iter_unpack(cat[app_off:app_off + na * APP.size]):
+                ids.add(r[0]); own = snaps[r[6]:r[6] + r[7]]
+                game = any(s.type in (T_BASE, T_UPDATE, T_STANDALONE) for s in own)
+                for s in own:
+                    if s.type == T_UNKNOWN or s.type == T_DLC and not s.addon_title_id and not game: return None
+                    if s.type == T_DLC and s.addon_title_id: ids.add(s.addon_title_id)   # else an add-on of the application its snapshot is listed under, a game
+            valid += 1
+    finally: os.close(fd)
+    return ids if valid else None
+
+
 class Nx(nup.Nup):
     """An NX archive as nup.Nup's tree: nodes are directory IDs (< nd), nd + a file ID, or the container's virtual folders ('', 'update', 'addon', ('pkg', i))"""
     synthetic = False
@@ -171,6 +203,7 @@ class Nx(nup.Nup):
     def __init__(self, path):
         self.path = os.path.abspath(path)
         self._cache, self._lock, self._v = collections.OrderedDict(), threading.Lock(), []
+        self._fd, self._users, self._fd_lock = None, 0, threading.Lock()
         fd = open_fd(self.path)
         try:
             st = os.fstat(fd); self.stat = st
@@ -401,13 +434,27 @@ class Nx(nup.Nup):
     # ---- NCA snapshots: their NCAs read through dm/tools/nca.py into the same package trees (exefs/, romfs/, data/) ----
     def _file_storage(self, k):
         nx_, node = self, k
-        class FileStorage:   # a file of the archive as an nca.py storage; each read opens its own descriptor (none is held: Windows could not delete the file)
+        class FileStorage:   # a file of the archive as an nca.py storage
             size = self.record(k)[0]
             def read(_, off, n):
-                fd = open_fd(nx_.path)
+                fd = nx_.take_fd()
                 try: return nx_.read_range(node, off, n, fd)
-                finally: os.close(fd)
+                finally: nx_.give_fd()
         return FileStorage()
+
+    def take_fd(self):
+        """The archive's descriptor for reads until give_fd, one for all who hold it at a time: a stream of an NCA snapshot's file (_VStream) and the load of a tree hold it
+        for all their reads (an open and a close for each read took half the time of a scan of small reads on a phone's shared storage). Nothing holds it once they
+        are closed: Windows could not delete the file"""
+        with self._fd_lock:
+            if self._fd is None: self._fd = open_fd(self.path)
+            self._users += 1
+            return self._fd
+
+    def give_fd(self):
+        with self._fd_lock:
+            self._users -= 1
+            if not self._users: fd, self._fd = self._fd, None; os.close(fd)
 
     def _vdir(self, name, kids=None, load=None):
         self._v.append(('d', name, kids, load)); return ('v', len(self._v) - 1)
@@ -423,7 +470,10 @@ class Nx(nup.Nup):
     def _vkids(self, k):
         kind, name, kids, load = self._v[k[1]]
         if kids is None:
-            kids = load(); self._v[k[1]] = (kind, name, kids, None)
+            self.take_fd()
+            try: kids = load()
+            finally: self.give_fd()
+            self._v[k[1]] = (kind, name, kids, None)
         return kids
 
     def _nca_packages(self, s):
@@ -708,7 +758,7 @@ class Nx(nup.Nup):
     def open(self, k, regions=None):
         """A read-only, seekable raw stream of file node k. regions: a dict that gets {fd: (start, length)} for the stream's descriptor (romfs.py's mmap)"""
         if self.is_dir(k): raise IsADirectoryError(errno.EISDIR, 'is a directory', self.path)
-        if self._is_v(k): return _VStream(*self._v[k[1]][2], regions)
+        if self._is_v(k): return _VStream(*self._v[k[1]][2], regions, self)
         return _Stream(self, k, regions)
 
     def read_range(self, k, pos, n, fd):
@@ -826,8 +876,8 @@ class _Stream(io.RawIOBase):
 class _VStream(io.RawIOBase):
     """A file of an NCA snapshot's tree: size bytes at off of an nca.py storage (through the patch and compression layers). fileno() is a temporary file
     ($DM_TEMP) with its bytes"""
-    def __init__(self, st, off, size, regions=None):
-        self.st, self.off, self.length, self.regions, self.pos, self.tmp = st, off, size, regions, 0, None
+    def __init__(self, st, off, size, regions=None, nx=None):
+        self.st, self.off, self.length, self.regions, self.pos, self.tmp, self.nx, self.holds = st, off, size, regions, 0, None, nx, False
     def readable(self): return True
     def seekable(self): return True
     def tell(self): return self.pos
@@ -838,6 +888,7 @@ class _VStream(io.RawIOBase):
     def _read(self, pos, n):
         n = max(0, min(n, self.length - pos))
         if not n: return b''
+        if self.nx is not None and not self.holds: self.nx.take_fd(); self.holds = True   # from its first read until it is closed
         try: return self.st.read(self.off + pos, n)
         except ValueError as e: raise Error(str(e)) from None   # nca.Error
     def readinto(self, buffer):
@@ -857,9 +908,11 @@ class _VStream(io.RawIOBase):
             if self.regions is not None: self.regions[tmp.fileno()] = (0, self.length)
         return self.tmp.fileno()
     def close(self):
-        if not self.closed and self.tmp is not None:
-            if self.regions is not None: self.regions.pop(self.tmp.fileno(), None)
-            self.tmp.close()
+        if not self.closed:
+            if self.tmp is not None:
+                if self.regions is not None: self.regions.pop(self.tmp.fileno(), None)
+                self.tmp.close()
+            if self.holds: self.holds = False; self.nx.give_fd()
         super().close()
 
 

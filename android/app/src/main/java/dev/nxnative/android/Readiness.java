@@ -176,6 +176,9 @@ final class Readiness {
     /** The game's status on Android (its readiness.tsv status row): a game in bring-up gets a warning of its own, whatever the phone has */
     static Check status(String status) {
         if (status == null || status.isEmpty() || status.equals("playable")) return null;
+        // The launcher already asked before starting an experimental game. Keep its status in the report.
+        if (status.equals("experimental"))
+            return new Check(Words.s("ready_status_on_android", "Status on Android"), Status.INFO, Words.s("game_experimental", "Experimental"), null);
         if (status.equals("bring-up"))
             return new Check(Words.s("ready_status_on_android", "Status on Android"), Status.WARNING, Words.s("ready_this_game_is_still_being", "This game is still being brought up on Android: it may stop or draw wrongly on any phone, this one included."), null);
         return new Check(Words.s("ready_status_on_android", "Status on Android"), Status.INFO, status, null);
@@ -328,6 +331,19 @@ final class Readiness {
             for (int i = 0; i < m.size(); i++) s.append(i == 0 ? "" : ", ").append(m.get(i).title);
         }
         return s.toString();
+    }
+
+    /** Only the GPU and driver fields from this title's last check. Never copy the report header, paths or driver folder. */
+    static String compatibilityGpu(String report) {
+        String marker = "\n-- facts --\n";
+        int pos = report.indexOf(marker);
+        if (pos < 0) return "";
+        Map<String, String> f = facts(report.substring(pos + marker.length()));
+        if (!f.containsKey("gpu.name")) return "";
+        String driver = f.getOrDefault("driver.name", "?");
+        String info = f.getOrDefault("driver.info", "");
+        return f.get("gpu.name") + " / " + driver + (info.isEmpty() ? "" : " (" + info + ")")
+                + " / " + f.getOrDefault("driver.version", "?");
     }
 
     /** The report a player copies or shares: the device, the GPU and driver, the checks, then every fact */

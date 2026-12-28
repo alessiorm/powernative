@@ -4,7 +4,6 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.view.View;
-import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -22,6 +21,10 @@ import java.util.List;
  * Lossless Scaling frame generation (LSFG): the user's own Lossless.dll and the settings. The DLL is never part of the APK: the launcher looks for it in a few known places on
  * the phone's storage (it has All files access), takes the first it finds, and keeps a copy in the app's private files; the user can also pick it by hand. The host reads
  * the copy (DM_LSFG_DLL) and the settings (DM_LSFG*), and takes changes made while the game runs through Native.frameGenSet.
+ * Frame generation is one choice of three (FgChoice), each game's own else the main screen's: Off, Native FG (the host's own motion-vector engine, DM_FG_MENU=mv: no
+ * DLL, in every build) or LSFG; the LSFG options show only with LSFG. Native FG runs on a game whose profile has the fg_mv row; on any other game the host runs
+ * LSFG with these LSFG settings (and the DLL), so the DLL's place shows with Native FG too. An env.txt DM_FG_ENGINE line wins over it (the host).
+ * A build without LSFG (-PnxLsfg=false, BuildConfig.NX_LSFG false) offers Off and Native FG only, and reads any engine saved as Native FG.
  */
 final class Lsfg {
     private Lsfg() {}
@@ -56,12 +59,22 @@ final class Lsfg {
     private static SharedPreferences prefs(Context c) { return Prefs.of(c); }
     // The settings: the main screen's defaults (Settings › Frame generation: "lsfg", "lsfg_mult", ...), then each game's own value of each (Game settings › Frame
     // generation, the in-game panel: "<key>@<title ID>"). A game without its own value takes the default; titleId null reads and writes the defaults
-    static final String[] KEYS = {"lsfg", "lsfg_mult", "lsfg_target", "lsfg_flow", "lsfg_quality", "lsfg_v4"};
+    static final String[] KEYS = {"lsfg", "lsfg_mult", "lsfg_target", "lsfg_flow", "lsfg_v4", "lsfg_quality", FgChoice.KEY};
     private static String key(String k, String titleId) { return OwnSetting.key(k, titleId); }
     private static boolean bool(Context c, String k, String titleId, boolean d) { return OwnSetting.bool(Prefs.store(prefs(c)), k, titleId, d); }
     private static int num(Context c, String k, String titleId, int d) { return OwnSetting.num(Prefs.store(prefs(c)), k, titleId, d); }
     static boolean on(Context c) { return on(c, null); }
     static boolean on(Context c, String titleId) { return bool(c, "lsfg", titleId, false); }
+    /** The engine (FgChoice.LSFG or NATIVE) and the choice (FgChoice.OFF or the engine) of a game; titleId null: the main screen's default */
+    static int engine(Context c, String titleId) { return BuildConfig.NX_LSFG ? FgChoice.engine(Prefs.store(prefs(c)), titleId) : FgChoice.NATIVE; }
+    static int choice(Context c, String titleId) { int ch = FgChoice.choice(Prefs.store(prefs(c)), titleId); return ch == FgChoice.OFF ? ch : engine(c, titleId); }
+    static boolean nativeFg(Context c, String titleId) { return engine(c, titleId) == FgChoice.NATIVE; }
+    /** The player picks Off or an engine (titleId null: the main screen's default; FgChoice.pick says what is written), in one commit */
+    static void pick(Context c, String titleId, int choice) {
+        SharedPreferences.Editor e = prefs(c).edit();
+        for (FgChoice.Op o : FgChoice.pick(titleId, choice)) { if (o.value instanceof Boolean) e.putBoolean(o.key, (Boolean) o.value); else e.putInt(o.key, (Integer) o.value); }
+        e.commit();
+    }
     /** The multiplier and target in use: the saved choice, or the nearest one the screen can show (the saved one stays, for a faster refresh setting later) */
     static int multiplier(Context c) { return multiplier(c, null); }
     static int multiplier(Context c, String titleId) { return PanelRates.clamp(num(c, "lsfg_mult", titleId, 2), multipliers(c)); }
@@ -79,9 +92,10 @@ final class Lsfg {
     static boolean own(Context c, String titleId) { return OwnSetting.own(Prefs.store(prefs(c)), KEYS, titleId); }
     /** The game follows the main screen's frame generation again (every one of its settings) */
     static void ownClear(Context c, String titleId) { Prefs.remove(prefs(c), OwnSetting.ownKeys(KEYS, titleId)); }
-    /** A row's value: Off, or On with the multiplier (or the target rate) */
+    /** A row's value: Off, Native FG, or On with LSFG's multiplier (or the target rate) */
     static String label(Context c, String titleId) {
         if (!on(c, titleId)) return Tx.s(R.string.game_off);
+        if (nativeFg(c, titleId)) return Tx.s(R.string.game_fg_native);
         int t = target(c, titleId);
         return t > 0 ? Tx.s(R.string.game_lsfg_on_target, t) : Tx.s(R.string.home_on_multiplier, multiplier(c, titleId));
     }
@@ -143,18 +157,18 @@ final class Lsfg {
 
     /** The host's switches for a run of the game (its own settings, else the main screen's; env.txt lines come after these and win) */
     static void env(Context c, List<String> env, String titleId) {
-        File dll = find(c);
+        File dll = BuildConfig.NX_LSFG ? find(c) : null;   // no DLL is looked for in a build without LSFG
         if (dll != null) env.add("DM_LSFG_DLL=" + dll.getPath());
         env.add("DM_LSFG=" + (on(c, titleId) ? 1 : 0));
-        env.add("DM_LSFG_MULT=" + multiplier(c, titleId));
+        env.add("DM_FG_MENU=" + (nativeFg(c, titleId) ? "mv" : "lsfg"));
+        env.add("DM_LSFG_MULT=" + multiplier(c, titleId));   // LSFG's settings also with Native FG (its fallback); the motion-vector engine keeps its own 2x at the fixed rate
         env.add("DM_LSFG_TARGET=" + target(c, titleId));
         env.add("DM_LSFG_FLOW=" + flow(c, titleId));
         env.add("DM_LSFG_QUALITY=" + set(c, titleId));
     }
 
     private static RadioGroup choice(Context c, int[] values, int current, String[] labels, java.util.function.IntConsumer pick) {
-        RadioGroup g = new RadioGroup(c);
-        g.setOrientation(LinearLayout.HORIZONTAL);
+        RadioGroup g = new Ui.RadioRow(c);
         for (int i = 0; i < values.length; i++) {
             RadioButton b = new RadioButton(c);
             b.setText(labels[i]);
@@ -168,28 +182,36 @@ final class Lsfg {
 
     /**
      * The settings rows (the main screen's dialog: titleId null, the defaults; a game's Game settings and the in-game panel: that game's own values, each written as
-     * the game's own); apply runs after each change (in game: Native.frameGenSet). Returns the status line (null without LSFG in this build)
+     * the game's own); apply runs after each change (in game: Native.frameGenSet). Returns the status line. Without LSFG in this build: Off and Native FG, a line
+     * saying LSFG is not in this build, and the status line without the DLL's place
      */
     static TextView rows(Context c, LinearLayout box, String status, Runnable apply, String titleId) {
         TextView head = new TextView(c);
-        head.setText(Tx.s(R.string.game_frame_generation_lossless_scaling_yo));
+        head.setText(Tx.s(R.string.settings_frame_generation));
         head.setPadding(0, 24, 0, 0);
         box.addView(head);
-        if (!BuildConfig.NX_LSFG) { TextView t = new TextView(c); t.setText(Tx.s(R.string.game_not_in_this_build_built)); box.addView(t); return null; }
-        // The options only where they apply: everything below the switch only with frame generation on; the frames per game frame only with a fixed rate (with a
-        // target the multiplier follows the target)
+        // One choice: Off, Native FG or LSFG. The options only where they apply: LSFG's only with LSFG; the frames per game frame only with a fixed rate (with a target the
+        // multiplier follows the target); Native FG's help with Native FG; the status (the DLL's place) with Native FG and LSFG (Native FG falls back to LSFG on a game without it, where the build has LSFG)
         LinearLayout opts = new LinearLayout(c), fixed = new LinearLayout(c);
         opts.setOrientation(LinearLayout.VERTICAL); fixed.setOrientation(LinearLayout.VERTICAL);
-        Runnable vis = () -> { opts.setVisibility(on(c, titleId) ? View.VISIBLE : View.GONE); fixed.setVisibility(target(c, titleId) == 0 ? View.VISIBLE : View.GONE); };
-        CheckBox on = new CheckBox(c);
-        on.setText(Tx.s(R.string.game_frame_generation_lsfg));
-        on.setChecked(on(c, titleId));
-        on.setOnCheckedChangeListener((b, v) -> { prefs(c).edit().putBoolean(key("lsfg", titleId), v).commit(); vis.run(); apply.run(); });
-        box.addView(on);
-        TextView st = new TextView(c);
-        st.setText(status);
+        TextView help = new TextView(c), st = new TextView(c);
+        Runnable vis = () -> { int ch = choice(c, titleId); opts.setVisibility(ch == FgChoice.LSFG ? View.VISIBLE : View.GONE); fixed.setVisibility(target(c, titleId) == 0 ? View.VISIBLE : View.GONE);
+                               help.setVisibility(ch == FgChoice.NATIVE ? View.VISIBLE : View.GONE); st.setVisibility(ch != FgChoice.OFF ? View.VISIBLE : View.GONE); };
+        if (BuildConfig.NX_LSFG)
+            box.addView(choice(c, new int[]{FgChoice.OFF, FgChoice.NATIVE, FgChoice.LSFG}, choice(c, titleId),
+                               new String[]{Tx.s(R.string.game_off), Tx.s(R.string.game_fg_native), Tx.s(R.string.game_fg_lsfg)}, v -> { pick(c, titleId, v); vis.run(); apply.run(); }));
+        else {   // Native FG only (it has no GPL code); LSFG named as not in this build
+            box.addView(choice(c, new int[]{FgChoice.OFF, FgChoice.NATIVE}, choice(c, titleId),
+                               new String[]{Tx.s(R.string.game_off), Tx.s(R.string.game_fg_native)}, v -> { pick(c, titleId, v); vis.run(); apply.run(); }));
+            TextView no = new TextView(c); no.setText(Tx.s(R.string.game_fg_lsfg) + ": " + Tx.s(R.string.game_not_in_this_build_built)); no.setTextSize(12); box.addView(no);
+        }
+        help.setText(Tx.s(BuildConfig.NX_LSFG ? R.string.game_fg_native_help : R.string.game_fg_native_help_no_lsfg));   // without LSFG a game without support has none
+        help.setTextSize(12);
+        box.addView(help);
+        st.setText(BuildConfig.NX_LSFG ? status : "");   // the DLL's place means nothing without LSFG (the in-game panel puts the host's status here)
         st.setTextSize(12);
         box.addView(st);
+        TextView l0 = new TextView(c); l0.setText(Tx.s(R.string.game_frame_generation_lsfg)); l0.setPadding(0, 12, 0, 0); opts.addView(l0);   // LSFG's own options
         // Only the target rates and multipliers the main screen can show (PanelRates: its modes held to Android's peak refresh setting), with a line saying why when some are left out
         int hz = maxHz(c); int[] tv = targets(c), mv = multipliers(c);
         String[] tl = new String[tv.length], ml = new String[mv.length];
@@ -209,13 +231,17 @@ final class Lsfg {
         opts.addView(choice(c, new int[]{0, 1, 2}, set(c, titleId), new String[]{Tx.s(R.string.game_performance), Tx.s(R.string.game_lsfg_quality), "LSFG 4.0"},
                             v -> { prefs(c).edit().putBoolean(key("lsfg_quality", titleId), v == 1).putBoolean(key("lsfg_v4", titleId), v == 2).commit(); apply.run(); }));
         TextView l5 = new TextView(c); l5.setText(Tx.s(R.string.game_lsfg4_note)); l5.setTextSize(12); opts.addView(l5);
-        box.addView(opts);
+        if (BuildConfig.NX_LSFG) box.addView(opts);
         vis.run();
         return st;
     }
 
     /** The running game's settings to the host (its own, else the main screen's) */
-    static void push(Context c, String titleId) { Native.frameGenQuality(set(c, titleId)); Native.frameGenSet(on(c, titleId), multiplier(c, titleId), target(c, titleId), flow(c, titleId)); }
+    static void push(Context c, String titleId) {   // also the choice, and LSFG's settings with Native FG too (the host decides on the game's profile whether it runs the engine or LSFG)
+        Native.frameGenQuality(set(c, titleId)); Native.frameGenEngine(nativeFg(c, titleId)); Native.frameGenSet(on(c, titleId), multiplier(c, titleId), target(c, titleId), flow(c, titleId));
+    }
+    /** The overlay's word for the engine that runs (FgChoice.overlayWord: the host's status, else the pick) */
+    static String overlayWord(Context c, String titleId) { return FgChoice.overlayWord(Native.frameGenStatus(), engine(c, titleId)); }
 
     /**
      * While the game runs (GameActivity.hostSetup to onDestroy): the multiplier and target in use follow the screen. A saved 4x held to 2x on a screen at 60 Hz stayed 2x
@@ -245,4 +271,6 @@ final class Lsfg {
             if (dm != null) dm.unregisterDisplayListener(dl);
         };
     }
+    /** Native FG is running now for the game (FgChoice.nativeLive: the host's status, with the game's engine) */
+    static boolean nativeFgLive(Context c, String titleId) { return FgChoice.nativeLive(Native.frameGenStatus(), engine(c, titleId)); }
 }

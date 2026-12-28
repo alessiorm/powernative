@@ -22,8 +22,24 @@ static void expect(const char *what, uint64_t now, int64_t samp, int n, const wa
     if (!ok) { fails++; int k = 0; while (k < 0x290 && got[k] == exp[k]) k++; printf("✗ %s: returned %d (expected %d), first differing byte +%#x (got %02x expected %02x)\n", what, r, n, k, k < 0x290 ? got[k] : 0, k < 0x290 ? exp[k] : 0); }
     else printf("✓ %s\n", what);
 }
+#ifndef TOUCH_PANEL_W
+#define TOUCH_PANEL_W 1280
+#endif
 int main(void) {
     const uint64_t T0 = 1000000000ull;
+#if TOUCH_PANEL_W == 1920
+    // A Switch 2 game's panel (the profile's touch_panel 1920x1080, Mewgenics): x = nx*1920, y = ny*1080, clamped to [0,1919]×[0,1079]
+    dm_touch p = {2, 0.5f, 0.25f}; dm_touch_set(&p, 1);
+    expect("1920x1080 panel: press reports Start (960, 270)", T0, 1, 1, (want_pt[]){{0, 1, 2, 960, 270}});
+    p.x = 0.75f; p.y = 0.5f; dm_touch_set(&p, 1);
+    expect("1920x1080 panel: move (1440, 540)", T0 + 16666667, 2, 1, (want_pt[]){{16666667, 0, 2, 1440, 540}});
+    dm_touch_set(NULL, 0);
+    expect("1920x1080 panel: End (1440, 540)", T0 + 33333334, 3, 1, (want_pt[]){{16666667, 2, 2, 1440, 540}});
+    dm_touch q[2] = {{3, 0.9999f, 1.5f}, {4, -0.2f, -1.0f}}; dm_touch_set(q, 2);
+    expect("1920x1080 panel: clamped to [0,1919]×[0,1079]", T0 + 50000001, 4, 2, (want_pt[]){{16666667, 1, 3, 1919, 1079}, {16666667, 1, 4, 0, 0}});
+    printf("== %d checks, %d failed ==\n", cases, fails);
+    return fails != 0;
+#endif
     // 1 Down: id 2 at (0.5, 0.25) -> Start, x = 0.5*1280 = 640, y = 0.25*720 = 180, delta_time = 0 on the first read
     dm_touch a = {2, 0.5f, 0.25f}; dm_touch_set(&a, 1);
     expect("press reports Start (640, 180)", T0, 1, 1, (want_pt[]){{0, 1, 2, 640, 180}});

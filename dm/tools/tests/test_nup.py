@@ -90,6 +90,141 @@ def write_nup(src, out, *args):
     return out
 
 
+def lz4b_fixture(folder, damaged=False):
+    source = folder / 'source'
+    dump(source)
+    payload = b'A' * 4096 + b'raw tail'
+    rom = source / f'updates/{VER}/romfs'
+    (rom / 'payload').write_bytes(payload)
+    original = write_nup(source, folder / 'original.nup', '--raw')
+    path = folder / 'port.nup'
+    n = nup.open_nup(original)
+    node = n.node(f'update/{VER}/romfs/payload')
+    raw = bytearray(original.read_bytes())
+    # One literal, an overlapping repeat, then the five terminal literals required by LZ4.
+    coded = b'\x1fA\x01\0' + b'\xff' * 15 + b'\xf6\x50AAAAA'
+    extent = struct.pack('<4sIIIQQQ', b'LZ4B', 12, 2, 0, 40, 41 if damaged else 40 + len(coded), 40 + len(coded) + 8)
+    extent += coded + b'raw tail'
+    raw += bytes(-len(raw) % 16)
+    offset = len(raw)
+    raw += extent
+    toc = bytearray(n.toc)
+    f = n.o_file + nup.FILE.size * (node - n.nd)
+    struct.pack_into('<QQ', toc, f + 0x10, offset, len(extent))
+    toc[f + 0x40] = 2
+    raw[nup.SB.size:nup.SB.size + len(toc)] = toc
+    raw[0x18:0x38] = hashlib.sha256(toc).digest()
+    struct.pack_into('<Q', raw, 0x40, len(raw))
+    path.write_bytes(raw)
+    return path, rom
+
+
+class Lz4bFixture(unittest.TestCase):
+    def test_lz4b_seek_and_verify(self):
+        with tempfile.TemporaryDirectory() as root:
+            path, _ = lz4b_fixture(Path(root))
+            n = nup.open_nup(path)
+            node = n.node(f'update/{VER}/romfs/payload')
+            with n.open(node) as stream:
+                stream.seek(4094)
+                self.assertEqual(stream.read(6), b'AAraw ')
+                stream.seek(0)
+                self.assertEqual(stream.read(2), b'AA')
+            self.assertTrue(n.verify(node))
+            with romfs.open(romfs.Path(f'{path}:update/{VER}/romfs/payload'), 'rb') as stream:
+                with romfs.mmap.mmap(stream.fileno(), 0, access=romfs.mmap.ACCESS_READ) as mapped:
+                    self.assertEqual(mapped[-8:], b'raw tail')
+
+    def test_bad_lz4b_offset(self):
+        with tempfile.TemporaryDirectory() as root:
+            path, _ = lz4b_fixture(Path(root), damaged=True)
+            n = nup.open_nup(path)
+            with self.assertRaisesRegex(nup.Error, 'LZ4B extent'):
+                n.read(n.node(f'update/{VER}/romfs/payload'))
+
+
+def update_npdm_fixture(folder, mismatch=False, malformed=False):
+    source = folder / 'source'
+    dump(source)
+    meta = source / f'updates/{VER}/exefs/main.npdm'
+    if malformed: meta.write_bytes(b'bad metadata')
+    else: meta.unlink()
+    path = write_nup(source, folder / 'game.nup', '--raw')
+    if mismatch:
+        n = nup.open_nup(path)
+        toc = bytearray(n.toc)
+        struct.pack_into('<Q', toc, n.o_pkg + nup.PKG.size * n.select(f'update/{VER}').index, TID + 0x2000)
+        raw = bytearray(path.read_bytes())
+        raw[nup.SB.size:nup.SB.size + len(toc)] = toc
+        raw[0x18:0x38] = hashlib.sha256(toc).digest()
+        path = folder / 'other.nup'
+        path.write_bytes(raw)
+    return path, source
+
+
+class UpdateNpdm(unittest.TestCase):
+    def test_metadata_only_from_base(self):
+        with tempfile.TemporaryDirectory() as root:
+            path, _ = update_npdm_fixture(Path(root))
+            app, vers, _ = pack_dump.scan(path)
+            pid, exe, rom = pack_dump.selected_program(path, app, vers, VER)
+            self.assertEqual(pid, TID)
+            self.assertEqual((exe / 'main').read_bytes(), module(b'main%d' % VER))
+            self.assertTrue((rom / 'only_in_update').is_file())
+            out = Path(root) / 'out'
+            pack_dump.pack_version(vers[VER], app, out, lambda s: None)
+            self.assertEqual((out / 'ExeFS/main.npdm').read_bytes(), npdm(TID))
+            self.assertEqual((out / 'ExeFS/main').read_bytes(), (exe / 'main').read_bytes())
+
+    def test_invalid_update_metadata_is_not_replaced(self):
+        with tempfile.TemporaryDirectory() as root:
+            path, _ = update_npdm_fixture(Path(root), malformed=True)
+            app, vers, _ = pack_dump.scan(path)
+            with self.assertRaisesRegex(pack_dump.Error, 'not an NPDM'):
+                pack_dump.selected_program(path, app, vers, VER)
+
+    def test_foreign_update(self):
+        with tempfile.TemporaryDirectory() as root:
+            path, _ = update_npdm_fixture(Path(root), True)
+            app, vers, _ = pack_dump.scan(path)
+            with self.assertRaisesRegex(pack_dump.Error, 'no exefs/main.npdm for this program'):
+                pack_dump.selected_program(path, app, vers, VER)
+
+
+def program_romfs_fixture(folder):
+    source = folder / 'source'
+    dump(source)
+    (source / f'dlc/{DLC:016x}').rename(source / f'dlc/{DLC - (3 << 56):016x}')
+    program = source / f'updates/{VER}/romfs/program/01'
+    (program / 'exefs').mkdir(parents=True)
+    (program / 'romfs').mkdir()
+    (program / 'romfs/payload').write_bytes(b'update program RomFS')
+    original = write_nup(source, folder / 'original.nup', '--raw')
+    path = folder / 'port.nup'
+    n = nup.open_nup(original)
+    p = n.select(f'update/{VER}')
+    exefs = n.find('program/01/exefs', p.romfs)
+    toc = bytearray(n.toc)
+    struct.pack_into('<III', toc, n.o_pkg + nup.PKG.size * p.index + 8, p.romfs, exefs, nup.NONE)
+    raw = bytearray(original.read_bytes())
+    raw[nup.SB.size:nup.SB.size + len(toc)] = toc
+    raw[0x18:0x38] = hashlib.sha256(toc).digest()
+    path.write_bytes(raw)
+    return path, program / 'romfs'
+
+
+class ProgramRomfsFixture(unittest.TestCase):
+    def test_program_romfs_recovered(self):
+        with tempfile.TemporaryDirectory() as root:
+            path, _ = program_romfs_fixture(Path(root))
+            n = nup.open_nup(path)
+            self.assertEqual(n.read(n.node(f'update/{VER}/romfs/payload')), b'update program RomFS')
+            self.assertTrue(n.read(n.node(f'addon/{DLC - (3 << 56):016x}/romfs/dlcfile')).startswith(b'dlc '))
+            _, versions, addons = pack_dump.scan(path)
+            self.assertIn(VER, versions)
+            self.assertEqual(list(addons), [DLC])
+
+
 class Fixture(unittest.TestCase):
     raw_only = False
 
@@ -303,6 +438,69 @@ class Damaged(Fixture):
                     with m.open(m.node(rel)) as f: f.read(4); f.read()
 
 
+    def dir_at(self, n, k): return 0x80 + n.o_dir + nup.DIR.size * k   # a directory record's offset in the file
+
+    def test_directory_reached_twice_in_a_package(self):   # a cycle, and a DAG (two folders sharing one): a walk of either never ends or yields paths twice over
+        good = bytes(self.nup.read_bytes()); n = nup.open_nup(self.nup)
+        deep, empty = n.node('base/romfs/Shader/deep'), n.node('base/romfs/Empty')
+        at = 0x80 + n.o_kids + 4 * struct.unpack_from('<I', good, self.dir_at(n, deep) + 8)[0]   # deep's one child, er
+        for name, k in (('cycle', deep), ('dag', empty)):   # deep holds itself; deep holds Empty, which romfs holds too
+            d = bytearray(good); struct.pack_into('<I', d, at, k)
+            with self.subTest(name), self.assertRaisesRegex(nup.Error, f'directory {k} is reached twice in package 0'): nup.Nup(self.bad(bytes(self.toc_fixed(d)), f'{name}.nup'))
+
+    def test_directory_shared_by_two_packages(self):   # packages may share a directory (an update whose RomFS is the base's): accepted, each package walks it once
+        d = bytearray(self.nup.read_bytes()); n = nup.open_nup(self.nup)
+        base = next(p for p in n.packages if p.kind == nup.BASE); up = next(p for p in n.packages if p.kind == nup.UPDATE)
+        struct.pack_into('<I', d, 0x80 + n.o_pkg + nup.PKG.size * up.index + 0x10, base.romfs)
+        m = nup.Nup(self.bad(bytes(self.toc_fixed(d)), 'shared.nup'))
+        self.assertEqual(sorted(m.walk(m.node(f'update/{VER}/romfs'))), sorted(m.walk(m.node('base/romfs'))))
+
+    def test_zstd_frame_longer_than_its_record(self):   # refused having inflated no more than one byte past the record's size, not the whole frame first
+        d = bytearray(self.nup.read_bytes()); n = nup.open_nup(self.nup)
+        k = n.node(f'update/{VER}/romfs/Shader/big.bin'); self.assertEqual(n.record(k)[4], nup.ZSTD)
+        struct.pack_into('<Q', d, 0x80 + n.o_file + nup.FILE.size * (k - n.nd) + 8, 4096)   # the record's size: 4 KiB of a 1 MiB frame
+        m = nup.Nup(self.bad(bytes(self.toc_fixed(d)), 'long.nup'))
+        real, most = nup.zstd(), [0]
+        def seen(out): most[0] = max(most[0], len(out)); return out
+        class Dec:
+            def __init__(self, *a, **kw): self.d = real.ZstdDecompressor(*a, **kw)
+            def decompress(self, *a, **kw): return seen(self.d.decompress(*a, **kw))
+            def __getattr__(self, name): return getattr(self.d, name)
+        class Z:
+            def __getattr__(self, name): return getattr(real, name)
+            ZstdDecompressor = Dec
+            def decompress(self, *a, **kw): return seen(real.decompress(*a, **kw))
+        with mock.patch.object(nup, 'zstd', Z), self.assertRaisesRegex(nup.Error, 'gives 4097 bytes, its record says 4096'): m.read(m.node(f'update/{VER}/romfs/Shader/big.bin'))
+        self.assertLessEqual(most[0], 4097)
+
+    def test_extent_of_several_frames(self):   # an extent may hold several frames and skippable frames (zstd's decompress and the host's reader take them): read in full
+        good = self.nup.read_bytes(); n = nup.open_nup(self.nup); z = nup.zstd()
+        k = n.node(f'update/{VER}/romfs/Shader/big.bin'); self.assertEqual(n.record(k)[4], nup.ZSTD)
+        skip = struct.pack('<II', 0x184D2A50, 8) + b'skipped!'
+        for name, ext in (('two frames', z.compress(BIG[:1000]) + z.compress(BIG[1000:])), ('skippable first and last', skip + z.compress(BIG) + skip)):
+            d = bytearray(good) + bytes(-len(good) % 16); at = len(d); d += ext
+            struct.pack_into('<QQ', d, 0x80 + n.o_file + nup.FILE.size * (k - n.nd) + 0x10, at, len(ext))   # the record's extent: the new bytes at the end
+            struct.pack_into('<Q', d, 0x40, len(d))
+            m = nup.Nup(self.bad(bytes(self.toc_fixed(d)), name.replace(' ', '_') + '.nup'))
+            with self.subTest(name):
+                self.assertEqual(m.read(m.node(f'update/{VER}/romfs/Shader/big.bin')), BIG)
+                self.assertTrue(m.verify(m.node(f'update/{VER}/romfs/Shader/big.bin')))
+
+    def test_damaged_streamed_frame_is_an_error(self):   # a large file's frame read as a stream: zstd's own error becomes the reader's Error
+        d = bytearray(self.nup.read_bytes()); n = nup.open_nup(self.nup)
+        size, off, stored, _, codec = n.record(n.node(f'update/{VER}/romfs/Shader/big.bin'))
+        d[off:off + 4] = b'\xa5' * 4   # the frame's magic
+        m = nup.Nup(self.bad(bytes(d), 'stream.nup'))
+        with mock.patch.object(nup, 'SMALL', 1000), self.assertRaises(nup.Error): m.read(m.node(f'update/{VER}/romfs/Shader/big.bin'))
+
+    def test_package_folder_name_not_utf8(self):   # a package root's folder named with bytes that are not UTF-8: listed (by its bytes), not a crash
+        d = bytearray(self.nup.read_bytes()); n = nup.open_nup(self.nup)
+        at = 0x80 + n.pool + n.toc[n.pool:n.pool_end].index(b'exefs')
+        d[at + 2] = 0xff   # ex\xfffs still sorts before romfs
+        m = nup.Nup(self.bad(bytes(self.toc_fixed(d)), 'name.nup'))
+        self.assertIn(os.fsdecode(b'ex\xfffs'), [name for name, _ in m.children(m.node('base'))])
+
+
 class Tools(Fixture):
     def test_pack_dump_scan(self):
         app, vers, dlc = pack_dump.scan(self.nup)
@@ -344,7 +542,9 @@ class Tools(Fixture):
             for m, src in srcs.items():
                 (out / f'{m}.patched.bin').write_bytes(bytes(nso.read(str(pack_android.rewriter_src(src, out, m))).image)); (out / f'{m}.android.key').write_text(pack_android.rewrite_key(src, g) + '\n')
         packs = {}
-        for tag, src in (('folder', self.dump), ('nup', self.nup)):
+        partial, _ = update_npdm_fixture(self.root / 'partial')
+        self.addCleanup(shutil.rmtree, partial.parent, True)
+        for tag, src in (('folder', self.dump), ('nup', self.nup), ('partial', partial)):
             out = self.root / f'pack-{tag}'; self.addCleanup(shutil.rmtree, out, True)
             argv = ['pack_android.py', str(src), '--out', str(out), '--no-shaders', '--in-process']
             with mock.patch.object(sys, 'argv', argv), mock.patch.object(pack_android, 'rewrite', fake_rewrite), mock.patch('sys.stdout', stdout()):
@@ -355,7 +555,9 @@ class Tools(Fixture):
         self.assertIn(f'romfs\tGame.nup:update/{VER}/romfs', rows['nup']); self.assertIn(f'aoc\t1\tGame.nup:addon/{DLC:016x}/romfs', rows['nup'])
         strip = lambda rs: [r for r in rs if not r.startswith(('romfs\t', 'aoc\t'))]
         self.assertEqual(strip(rows['nup']), strip(rows['folder']))
+        self.assertEqual(strip(rows['partial']), strip(rows['nup']))
         for m in ('main', 'sdk'):
+            self.assertEqual((packs['partial'] / f'{m}.patched.bin').read_bytes(), (packs['nup'] / f'{m}.patched.bin').read_bytes())
             self.assertEqual((packs['nup'] / f'{m}.patched.bin').read_bytes(), (packs['folder'] / f'{m}.patched.bin').read_bytes())
             self.assertEqual((packs['nup'] / f'{m}.android.key').read_text(), (packs['folder'] / f'{m}.android.key').read_text())   # the same input bytes
 
@@ -453,7 +655,9 @@ public final class BuildConfig {
         src = REPO / 'android/app/src/main/java/dev/nxnative/android'
         t = Path(tempfile.mkdtemp(prefix='nupjvm_'))
         try:
-            (t / 'BuildConfig.java').write_text(self.STUB)
+            # Register the synthetic update so the normal Prepare path checks its NPDM.
+            build = module(b'main%d' % VER)[0x40:0x50].hex()
+            (t / 'BuildConfig.java').write_text(self.STUB.replace('main=aa', 'main=' + build))
             subprocess.run(['javac', '-d', str(t / 'classes')] + [str(src / f'{c}.java') for c in ('Nup', 'Nsp', 'Nx', 'Zstd', 'Pack', 'DumpLayout', 'BuildCheck', 'RomfsCheck', 'Profile', 'ShaderLibs', 'PickedPath', 'CopyPlan', 'Words')]
                            + [str(REPO / 'android/app/src/jvmtest/java/dev/nxnative/android/NupJvmTest.java'), str(t / 'BuildConfig.java')], check=True, capture_output=True, text=True)
             (t / 'run').mkdir()
@@ -462,6 +666,15 @@ public final class BuildConfig {
                                + ([sys.executable] if have_zstd() else []), capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
             self.assertRegex(r.stdout, r'^ok \d+')
+            fixtures = (('update-npdm', update_npdm_fixture), ('foreign-npdm', lambda d: update_npdm_fixture(d, True)),
+                        ('bad-npdm', lambda d: update_npdm_fixture(d, malformed=True)),
+                        ('lz4b', lz4b_fixture), ('program-romfs', program_romfs_fixture))
+            for mode, fixture in fixtures:
+                path, _ = fixture(t / mode)
+                r = subprocess.run(['java', '-cp', str(t / 'classes'), 'dev.nxnative.android.NupJvmTest', mode, str(path)],
+                                   capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
         finally: shutil.rmtree(t, ignore_errors=True)
 
 

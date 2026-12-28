@@ -23,7 +23,6 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@android:style/Theme.DeviceDefault"
-        android:extractNativeLibs="false"
         android:allowNativeHeapPointerTagging="false"
         android:largeHeap="true"
         android:appCategory="game"
@@ -41,7 +40,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- Emulator frontends (FRONTENDS.md): reached only by the exported alias <application ID>.Launch (dev.bananative.android/.Launch); draws nothing of its own -->
+        <!-- Emulator frontends (FRONTENDS.md): reached only by the exported alias <application ID>.Launch (dev.bananative.app/.Launch); draws nothing of its own -->
         <activity
             android:name=".FrontendLaunch"
             android:exported="false"
@@ -92,11 +91,12 @@
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="A suspended game kept in memory until the player returns to it" />
         </service>
-        <!-- The other screen of a two-screen phone while a game runs (SecondScreenActivity): in the game's process, a task of its own, kept out of Recents -->
+        <!-- Keep the black window out of the audio process. The game binds Hold while it owns the other display. -->
+        <service android:name=".SecondScreenActivity$Hold" android:exported="false" android:process=":secondary" />
         <activity
             android:name=".SecondScreenActivity"
             android:exported="false"
-            android:process=":game"
+            android:process=":secondary"
             android:launchMode="singleInstance"
             android:taskAffinity="${applicationId}.secondscreen"
             android:excludeFromRecents="true"

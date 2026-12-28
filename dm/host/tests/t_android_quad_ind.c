@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "vka_quad_indirect_spv.h"
+#include "vka_quad_strip.h"
 
 #define CHECK(c) do { if (!(c)) { \
     fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); \
@@ -118,7 +119,25 @@ static void check_convert_host(void) {
     CHECK(out[0] == 65536u * 6u && out[1] == 7u && out[2] == 0u && out[3] == 16u && out[4] == 9u);
 }
 
+static void quad_strip(void) {
+    uint32_t out[24];
+    CHECK(!vka_quad_strip_capacity(3) && !vka_quad_strip_capacity(UINT32_MAX));
+    uint32_t max_pairs = UINT32_MAX / 6 + 1;
+    CHECK(vka_quad_strip_capacity(2 * max_pairs + 1) == UINT32_MAX - 3);
+    CHECK(!vka_quad_strip_capacity(2 * (max_pairs + 1)));
+    CHECK(vka_quad_strip_capacity(7) == 12);
+    CHECK(vka_quad_strip(out, NULL, 5, 7, 0, 0) == 12);
+    const uint32_t direct[] = {5,6,8, 5,8,7, 7,8,10, 7,10,9};
+    CHECK(!memcmp(out, direct, sizeof direct));
+    const uint32_t src[] = {9,1,7,4,3,99,99,11,0,6,2};
+    const uint32_t indexed[] = {9,1,4, 9,4,7, 11,0,2, 11,2,6};
+    CHECK(vka_quad_strip(out, src, 0, 11, 1, 99) == 12);
+    CHECK(!memcmp(out, indexed, sizeof indexed));
+    CHECK(vka_quad_strip(out, src, 0, 11, 0, 99) == 24);
+}
+
 int main(void) {
+    quad_strip();
     int validated = 0;
     check_spirv(&validated);
     check_fill_indices();

@@ -7,26 +7,26 @@ How the app updates itself, what happens to your game's shaders afterwards, and 
 On 30 November 2026 the project's founder, moceure, handed Banana Native over to a team led by Wick3dPhant0m. The new team signs its releases with a new key, and Android installs an update only when it carries the same key as the app already on the phone. So the app you have now cannot update to the new team's app: it is a **one-time reinstall**.
 
 1. For each game, open its page, Saves tab, **Back up saves**. Backups go to `/sdcard/Switch2/save-backups/<title ID>/`, which an uninstall never touches.
-2. In the Storage tab, **Export pack…** keeps the prepared game, so you need not prepare it again.
-3. Install the new app from the project's releases. If it has a new package name it installs beside the old one.
-4. In the new app, add the game, **Import pack…**, then the game's page, **Restore saves**.
-5. Uninstall the old app when the new one runs your game.
+2. In the **Files and setup** tab (called Storage in the old app), **Export game setup…** keeps the prepared game, so you need not prepare it again.
+3. Install the new app from the project's releases. Choose an `r` release such as `r0.4.0-preview`. The new app (`dev.bananative.app`, labeled **Banana Native Preview** for preview builds) installs beside the old one (`dev.bananative.android`).
+4. In the new app, add the game, **Import game setup…**, then the game's page, **Restore saves**.
+5. Check your saved progress in the new app before removing the old one. Keep the backups.
 
-The last release of the previous key shows an "Updates are moving to a new lead maintainer" card on Home. The project page: https://git.eden-emu.dev/moceure/BananaNative
+The last release of the previous key shows an "Updates are moving to a new lead maintainer" card on Home. The project page: https://git.eden-emu.dev/Wick3dPhant0m/BananaNative
 
 ## Updating the app
 
-Since v0.1.4 the app offers a newer release at start (**Update** or **Later**), downloads it from the project's [releases](https://git.eden-emu.dev/moceure/BananaNative/releases) and installs it after you confirm. Settings > **Updates** > **Check for updates** checks at any time. Updates download from the official site only.
+Since v0.1.4 the app offers a newer release at start (**Update** or **Later**), downloads it from the project's [releases](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/releases) and installs it after you confirm. Settings > **App updates** > **Check for updates** checks at any time. Updates download from the official site only.
 
 An update keeps the app's storage, so your saves, packs and copied games stay.
 
 ### Back up saves before updating
 
-Settings > **Updates** > **Back up saves before updating** (on by default): before an update installs, the app copies every save that changed since its last backup to `save-backups/<title ID>/` next to your games, outside the app's storage, and says how many games it backed up. Saves that did not change, and games never played, are skipped. A save of a game that is running is skipped too, and named. When a backup cannot go outside the app's storage (All files access is off, or a game copied into the app or a `.nup` used where it is), the app says so before updating and offers **Open settings**, **Update without backup** or **Cancel**. If a backup fails, it names the game and the reason and offers **Update anyway** or **Cancel**. Backups are never deleted by the app.
+Settings > **App updates** > **Back up saves before updating** (on by default): before an update installs, the app copies every save that changed since its last backup to `save-backups/<title ID>/` next to your games, outside the app's storage, and says how many games it backed up. Saves that did not change, and games never played, are skipped. A save of a game that is running is skipped too, and named. When a backup cannot go outside the app's storage (All files access is off, or a game copied into the app or a `.nup` used where it is), the app says so before updating and offers **Open settings**, **Update without backup** or **Cancel**. If a backup fails, it names the game and the reason and offers **Update anyway** or **Cancel**. Backups are never deleted by the app.
 
 ### Update channels: Stable and Hotfix
 
-Every release says what kind it is in its notes: **major** (the weekly release with new things, the default), **hotfix** (a small fix between weekly releases, optional) or **critical** (a small fix everyone should take). Settings > **Updates** > **Update channel** decides which releases the app offers:
+Every release says what kind it is in its notes: **major** (the weekly release with new things, the default), **hotfix** (a small fix between weekly releases, optional) or **critical** (a small fix everyone should take). Settings > **App updates** > **Update channel** decides which releases the app offers:
 
 - **Stable:** the weekly releases and critical fixes. Small fixes are skipped; the next weekly release always carries every small fix before it, so nothing is lost.
 - **Hotfix:** every release, also the small fixes between the weekly ones. Pick it when a fix you are waiting for comes out as a hotfix.
@@ -43,13 +43,13 @@ Going back to an older version is not offered in the app: Android installs an ol
 A new version may come with new shaders. What you see depends on what changed:
 
 - **No shader changes:** the pack's shaders are taken over at once.
-- **Some shaders changed:** the card says **Ready · updating shaders ...** with the count and time left. Only the changed shaders are translated, in the background, from your dump on the phone, and you can keep playing with the old shaders meanwhile. Pause stops it. When more than a quarter of a game's shaders changed and the game plays on its older shaders, nothing starts by itself: the card says **Ready · update** and the game's page offers the update (below).
+- **Some shaders changed:** the card says **Updating shaders** with the count and time left. Only the changed shaders are translated, in the background, from your dump on the phone, and you can keep playing with the old shaders meanwhile. Pause stops it. When more than a quarter of a game's shaders changed and the game plays on its older shaders, nothing starts by itself: the card says **Update available** and the game's page offers the update (below).
 - **A quick check first:** when an update changes how shaders are made, the app first checks a sample of a game's existing shaders in the background. If they come out the same, nothing is rebuilt and a short **Shaders up to date** note appears. While it runs, the game's tile shows a small ring and its page has a **Checking shaders** card with a bar and **Skip**. A skipped check is not asked again for 7 days (or until the app updates); the page then shows **Shader check skipped**, and tapping it checks again. The game plays throughout.
-- **The app cannot update them itself:** the card says **Ready · update** and the game plays as before. Open the game's page: a small **Shaders can be updated** row has an **Update shaders** button (or its button reads **Prepare shaders**, or **Storage > Prepare again**). The update is optional. A pack made on a computer can be made again there and imported instead ([First start and Prepare](First-Start-and-Prepare)).
-- **Turned off:** Settings > System > **Update shaders automatically** (on by default) stops these background updates and the quick check, at start and at Play. A game whose shaders are out of date then shows **Ready · update** and plays with the shaders it has; its page's **Update shaders** button updates them when you want. An update you start yourself runs as before.
+- **The app cannot update them itself:** the card says **Update available** and the game plays as before. Open the game's page: a small **Shaders can be updated** row has an **Update shaders** button (or its button reads **Build shaders**, or **Files and setup > Update**). The update is optional. A pack made on a computer can be made again there and imported instead ([First start and Prepare](First-Start-and-Prepare)).
+- **Turned off:** Settings > App updates > **Update shaders automatically** (on by default) stops these background updates and the quick check, at start and at Play. A game whose shaders are out of date then shows **Update available** and plays with the shaders it has; its page's **Update shaders** button updates them when you want. An update you start yourself runs as before.
 - **A small optional row (0.3.40):** when your pack's shaders come from an older version of the app that this version still plays, and the game is a Switch 2 title, the game's page shows a small row, **Shaders: older, built while playing**, with **Update shaders** and **Not now**, instead of the big card (also when the older shaders come from other shader tables). **Not now** hides it for that game until the shaders change again. The game plays either way.
 
-- **Game code updates keep your shaders:** when only the game's code needs rewriting (**Ready · game code update ...**, or **Prepare again**), the app rewrites the code and keeps the pack's shaders. If those shaders are from an older version, Prepare asks first: **Prepare again** rewrites the code only, and **Also build all shaders now** is there, recommended for smoother play. You can play right after the code is done.
+- **Game code updates keep your shaders:** when only the game's code needs rewriting (**Updating game code**, or **Files and setup > Update**), the app rewrites the code and keeps the pack's shaders. If those shaders are from an older version, the app asks first: **Update** rewrites the code only, and **Also build all shaders now** is there, recommended for smoother play. You can play right after the code is done.
 
 Building shaders is always your choice while the game can play without them (on its older shaders, or building them as you play). Only a game with no shaders it can play, and no live shader building for it, needs them first (**Shaders needed**).
 
@@ -61,18 +61,18 @@ A game that asks for a shader your pack lacks gets it built on the phone while y
 
 ## What is new in 0.3.50
 
-[Release notes](https://git.eden-emu.dev/moceure/BananaNative/releases/tag/v0.3.50). The first weekly release, a major update: install it over any earlier version or update in the app. Games, packs, saves and settings are kept. Shaders do not change; the app rewrites each game's code once in the background (**Ready · game code update ...** on the card; the game plays meanwhile).
+[Release notes](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/releases/tag/v0.3.50). The first weekly release, a major update: install it over any earlier version or update in the app. Games, packs, saves and settings are kept. Shaders do not change; the app rewrites each game's code once in the background (**Ready · game code update ...** on the card; the game plays meanwhile).
 
 - **Update channels:** Stable (the default), Hotfix and Preview ([above](#update-channels-stable-and-hotfix)). The channel list shows what each would bring you now; a dot on Home's Settings button tells you an update waits.
 - **Saves backed up before every in-app update** ([Back up saves before updating](#back-up-saves-before-updating)); new page [Going back to an older version](Going-Back-to-an-Older-Version).
-- **Startup log off by default:** one "starting…" line until the first frame; Settings > Display > Show startup log brings the log back.
+- **Startup log off by default:** one "starting…" line until the first frame; Settings > Advanced > Show startup log brings the log back.
 - **Rename game** in a game's long-press menu on Home; Traditional Chinese for the launcher; shortcut icons use the game's cover.
 - **Fixes:** a crash on Qualcomm's driver with Classic render passes on; saves written safely before they replace the old one; one task per game; frame generation, in-game menu, controller and packing changes from this week's pull requests.
 - **Known issues:** Ocarina of Time is slow on Turnip drivers; Mario Kart World: play on Turnip.
 
 ## What is new in 0.3.44
 
-[Release notes](https://git.eden-emu.dev/moceure/BananaNative/releases/tag/v0.3.44). A major update: install it over v0.3.43 or update in the app. Games, packs, saves and settings are kept. Your shaders are taken over as they are (the shader update is optional); the app rewrites each game's code once in the background (**Ready · game code update ...** on the card; the game plays meanwhile).
+[Release notes](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/releases/tag/v0.3.44). A major update: install it over v0.3.43 or update in the app. Games, packs, saves and settings are kept. Your shaders are taken over as they are (the shader update is optional); the app rewrites each game's code once in the background (**Ready · game code update ...** on the card; the game plays meanwhile).
 
 - **Pokopia native 4:3** (v2.0.1): Game settings > Aspect ratio > **4:3 (native)** ([Pokopia](Game-Pokemon-Pokopia)). Tested by its author only.
 - **Donkey Kong Bananza:** the gameplay camera fills screens wider than 16:9 ([Donkey Kong Bananza](Game-Donkey-Kong-Bananza)).
@@ -86,7 +86,7 @@ A game that asks for a shader your pack lacks gets it built on the phone while y
 
 ## What is new in 0.3.43
 
-[Release notes](https://git.eden-emu.dev/moceure/BananaNative/releases/tag/v0.3.43). A major update: install it over v0.3.42 or update in the app. Games, packs, saves and settings are kept and nothing needs to be Prepared again.
+[Release notes](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/releases/tag/v0.3.43). A major update: install it over v0.3.42 or update in the app. Games, packs, saves and settings are kept and nothing needs to be Prepared again.
 
 - **Languages:** Korean, Ukrainian, German and Italian join the app's own language list (machine translated; tell us if a line reads wrong).
 - **Screen scaling** (a game on the DLSS stand-in): Bicubic, SGSR 1 (default) or the device's own; see [Settings: Performance](Settings-Performance#upscaler).

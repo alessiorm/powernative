@@ -7,6 +7,9 @@
 // Level / layer start offsets and the actual block height and block depth of this level come from nvn_tex.c; here we only do intra-level addressing and copying.
 #include "nvn_deswizzle.h"
 #include <string.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 static uint32_t gob_off(uint32_t x, uint32_t y, int switch2) {
     if (switch2) return (x % 64 / 32) * 256 + (y % 8 / 4) * 128 + (x % 32 / 16) * 64 + (y % 4 / 2) * 32 + (y % 2) * 16 + x % 16;
@@ -94,9 +97,38 @@ static int move(const nvn_texdesc *d, unsigned level, unsigned layer, uint8_t *b
             for (uint32_t c = 0; c < gob_cols; c++) {
                 uint8_t *gob = first + c * block, *dst = start + (size_t)c * 64;
                 uint32_t width = row_bytes - (c << 6) < 64 ? row_bytes - (c << 6) : 64;   // bytes of this GOB column that the row has
-                if (width == 64 && k1 - k0 == 8) {   // a whole GOB: constant trip counts and constant-size copies, which the compiler unrolls and inlines
-                    if (to_linear) for (int k = 0; k < 8; k++) { uint8_t *px = dst + (size_t)k * pitch; const uint8_t *s = gob + koy[k]; for (int q = 0; q < 4; q++) memcpy(px + q * 16, s + kox[q], 16); }
-                    else           for (int k = 0; k < 8; k++) { uint8_t *px = dst + (size_t)k * pitch; uint8_t *s = gob + koy[k]; for (int q = 0; q < 4; q++) memcpy(s + kox[q], px + q * 16, 16); }
+                if (width == 64 && k1 - k0 == 8) {   // a whole GOB: constant-offset NEON 64-byte row copies across all 8 rows
+                    if (to_linear) {
+                        if (c + 4 < gob_cols) __builtin_prefetch(gob + block * 4, 0, 0);
+                        for (int k = 0; k < 8; k++) {
+                            uint8_t *px = dst + (size_t)k * pitch;
+                            const uint8_t *s = gob + koy[k];
+#if defined(__aarch64__)
+                            uint8x16_t v0 = vld1q_u8(s + 0);
+                            uint8x16_t v1 = vld1q_u8(s + (s2 ? 64 : 32));
+                            uint8x16_t v2 = vld1q_u8(s + 256);
+                            uint8x16_t v3 = vld1q_u8(s + (s2 ? 320 : 288));
+                            vst1q_u8(px + 0, v0); vst1q_u8(px + 16, v1); vst1q_u8(px + 32, v2); vst1q_u8(px + 48, v3);
+#else
+                            for (int q = 0; q < 4; q++) memcpy(px + q * 16, s + kox[q], 16);
+#endif
+                        }
+                    } else {
+                        if (c + 4 < gob_cols) __builtin_prefetch(gob + block * 4, 1, 0);
+                        for (int k = 0; k < 8; k++) {
+                            const uint8_t *px = dst + (size_t)k * pitch;
+                            uint8_t *s = gob + koy[k];
+#if defined(__aarch64__)
+                            uint8x16_t v0 = vld1q_u8(px + 0);
+                            uint8x16_t v1 = vld1q_u8(px + 16);
+                            uint8x16_t v2 = vld1q_u8(px + 32);
+                            uint8x16_t v3 = vld1q_u8(px + 48);
+                            vst1q_u8(s + 0, v0); vst1q_u8(s + (s2 ? 64 : 32), v1); vst1q_u8(s + 256, v2); vst1q_u8(s + (s2 ? 320 : 288), v3);
+#else
+                            for (int q = 0; q < 4; q++) memcpy(s + kox[q], px + q * 16, 16);
+#endif
+                        }
+                    }
                     continue;
                 }
                 for (uint32_t q = 0; q * 16 < width; q++) {

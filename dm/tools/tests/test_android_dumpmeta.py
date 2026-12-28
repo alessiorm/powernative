@@ -59,6 +59,17 @@ def program(d, tid=None):
     if tid is not None: (d / 'exefs/main').write_bytes(b'NSO0' + bytes(0x100))
 
 
+class HomeMetadata(unittest.TestCase):
+    def test_badges_do_not_open_archives_on_home_thread(self):
+        home = (SRC / 'MainActivity.java').read_text()
+        for method in ('private boolean experimentalCard(', 'private View gameCard(', 'private List<Game> shownGames('):
+            body = home.split(method, 1)[1].split('\n    }', 1)[0]
+            self.assertNotRegex(body, r'ExperimentalGames\.selectedId|Edition\.(offered|program1|metadataTitle)\(')
+        meta = (SRC / 'GameMeta.java').read_text()
+        worker = meta.split('Background.META_READ.execute(', 1)[1]
+        self.assertLess(worker.index('program.getAsInt()'), worker.index('if (key.equals(keptKey)) return'))
+
+
 class NacpPy(unittest.TestCase):
     def test_name_publisher_version(self):
         with tempfile.TemporaryDirectory() as t:
@@ -132,7 +143,7 @@ class DumpMetaJvm(unittest.TestCase):
         d = self.tmp / 'w-switch1'; program(d / 'base/program/0', 0x010015100B514000); program(d / 'updates/327680/program/0', 0x010015100B514000)
         self.assertEqual(self.java('playable', d), '010015100B514000')
         why = self.java('missing', '010015100B514000')
-        self.assertTrue(why.startswith('This dump has only the Switch game (010015100B514000).'), why)
+        self.assertTrue(why.startswith('These game files have only the Switch game (010015100B514000).'), why)
         self.assertIn('Super Mario Bros. Wonder - Nintendo Switch 2 Edition (040015100B514001), program 1', why)
         self.assertEqual(self.java('find', d), why)   # Prepare says the same
         self.assertTrue(self.java('missing', '0100000000010000').startswith('This app version does not include this game'))   # another game: as before

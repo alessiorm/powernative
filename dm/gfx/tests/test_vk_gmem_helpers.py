@@ -392,5 +392,24 @@ def run_helper(m, table, lo, hi):
     raise AssertionError('interpreter: no return')
 
 
+class IdOperands(unittest.TestCase):
+    def test_ext_inst_and_array_length(self):
+        # OpExtInst (opcode 12) must return its set id and value operands, not be swallowed by op <= 17.
+        ext = [7 << 16 | spv.OP_EXT_INST, 10, 11, 1, 39, 42, 43]
+        self.assertEqual(tuple(spv.id_operands(ext)), (1, 42, 43))
+        self.assertTrue(spv._literal_word(spv.OP_EXT_INST, 4))
+        self.assertFalse(spv._literal_word(spv.OP_EXT_INST, 5))
+        # OpArrayLength (opcode 68): struct id only, member index is a literal.
+        alen = [5 << 16 | 68, 10, 12, 20, 0]
+        self.assertEqual(tuple(spv.id_operands(alen)), (20,))
+        self.assertTrue(spv._literal_word(68, 4))
+        # OpVectorExtractDynamic (opcode 77) reads both vector and index ids (annotations end at 75).
+        vext = [5 << 16 | 77, 10, 13, 30, 31]
+        self.assertEqual(tuple(spv.id_operands(vext)), (30, 31))
+        # Non-ExtInst header/debug ops <= 17 and annotations 71..75 still return no operands.
+        self.assertEqual(spv.id_operands([2 << 16 | spv.OP_CAPABILITY, 1]), ())
+        self.assertEqual(spv.id_operands([3 << 16 | spv.OP_DECORATE, 10, 30]), ())
+
+
 if __name__ == '__main__':
     unittest.main()

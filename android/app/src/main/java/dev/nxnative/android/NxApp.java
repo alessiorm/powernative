@@ -32,6 +32,11 @@ public final class NxApp extends Application {
         super.onCreate();
         app = this;
         importPrefs();
+        Profile.packs = new Profile.Packs() {
+            @Override String rows() { return GamePacks.rows(); }
+            @Override boolean has(String titleId) { return GamePacks.has(titleId); }
+            @Override void tools(java.util.Map<String, byte[]> out) { GamePacks.tools(out); }
+        };
         Words.source = new Words.Source() {   // the pure classes' text (Words) reads the same resources as Tx
             @Override public String string(String key) {
                 int id = getResources().getIdentifier(key, "string", getPackageName());

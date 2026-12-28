@@ -38,13 +38,14 @@ final class ResPresets {
         double scale() { return overlay() && outH > 0 ? (double) height / outH : 0; }
 
         /** The scene's size as the second line says it: "about 960x540" (open) or "960x540" (measured) */
-        String sceneSize() { return (measured ? "" : "about ") + Math.round(outW * scale()) + "x" + height; }
+        String sceneSize() { String s = Math.round(outW * scale()) + "x" + height; return measured ? s : Words.s("res_preset_about", "about %1$s", s); }
 
         /** The second line: "window 1280x720 · 3D about 960x540" */
         String detail() {
-            String w = window.equals("original") ? "the game's own" : window;
-            String scene = !overlay() ? "the game's own dynamic resolution" : mode.equals("floor") ? "dynamic, at least " + sceneSize() : sceneSize();
-            return "window " + w + " · 3D " + scene;
+            String w = window.equals("original") ? Words.s("res_preset_window_own", "the game's own") : window;
+            String scene = !overlay() ? Words.s("res_preset_scene_own", "the game's own dynamic resolution")
+                    : mode.equals("floor") ? Words.s("res_preset_scene_floor", "dynamic, at least %1$s", sceneSize()) : sceneSize();
+            return Words.s("res_preset_detail", "window %1$s · 3D %2$s", w, scene);
         }
 
         @Override public String toString() { return id + "|" + label + "|" + window + "|" + mode + "|" + height + "|" + outW + "|" + outH + "|" + (measured ? "measured" : "open"); }
@@ -75,12 +76,14 @@ final class ResPresets {
     static List<Preset> presets(Profile p) { return p == null ? Collections.emptyList() : parse(p.presets); }
 
     /** The subtitle of the Resolution setting, the same in Game settings and the in-game panel: what it sets, and when each part applies */
-    static final String NOTE = "Window and 3D picture together; lower is faster and softer. In a running game the window changes at once, the 3D picture the next time the game starts.";
+    static String note() {
+        return Words.s("res_preset_note", "Window and 3D picture together; lower is faster and softer. In a running game the window changes at once, the 3D picture the next time the game starts.");
+    }
 
-    /** One choice as both lists show it: "Quality (game default, recommended for this phone)" over its second line */
+    /** One choice as both lists show it: "Quality (recommended)" over its second line */
     static String itemText(Preset p, boolean dflt, boolean recommended) {
-        String tag = recommended ? " (recommended)" : dflt ? " (the game's own)" : "";
-        return p.label + tag + "\n" + p.detail();
+        String l = recommended ? Words.s("res_preset_recommended", "%1$s (recommended)", p.label) : dflt ? Words.s("res_preset_game_own", "%1$s (the game's own)", p.label) : p.label;
+        return l + "\n" + p.detail();
     }
 
     /**

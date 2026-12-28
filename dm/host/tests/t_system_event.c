@@ -10,8 +10,8 @@
 
 static void *(*jobs[32])(void *);
 static void *args[32];
-static int njobs, sleeps, observed_signal;
-static uint64_t clock_ns;
+static int njobs, observed_signal;
+static uint64_t clock_ns, job_start;
 typedef struct { uint32_t wh, rh; } test_event;
 static test_event *observe;
 static void destroy_event(test_event *ev);
@@ -24,11 +24,13 @@ static int test_sleep(const struct timespec *ts, struct timespec *left) {
     (void)left;
     // Bound an old worker that incorrectly follows a replacement event: inspect
     // its first tick, then destroy the replacement so even that worker can exit.
-    if (sleeps++ && observe && observe->wh) {
+    // A fallback tick may use several fractional sleeps before its deadline.
+    const uint64_t period = 1000000000ull / 60;
+    if (clock_ns - job_start >= period && observe && observe->wh) {
         pthread_mutex_lock(&G); observed_signal |= ((event_t *)h_get(observe->wh, O_EVENT_W))->signaled; pthread_mutex_unlock(&G);
         destroy_event(observe);
     }
-    assert(sleeps < 4);
+    assert(clock_ns - job_start < 3 * period);
     clock_ns += (uint64_t)ts->tv_sec * 1000000000ull + ts->tv_nsec;
     return 0;
 }
@@ -89,7 +91,7 @@ static int signalled(test_event *ev) {
 }
 static void run_job(int i) {
     void *guest = pthread_getspecific(g_keythr); pthread_setspecific(g_keythr, NULL);
-    sleeps = 0; jobs[i](args[i]);
+    job_start = clock_ns; jobs[i](args[i]);
     pthread_setspecific(g_keythr, guest);
 }
 static void duplicate(void) {

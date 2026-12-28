@@ -24,6 +24,7 @@ TEST = REPO / 'android/app/src/jvmtest/java/dev/nxnative/android/RecommendJvmTes
 FACTS = REPO / 'android/app/src/jvmtest/honor-pnm-n49.readiness.txt'
 GRADLE = REPO / 'android/app/build.gradle'
 FE = '04007EF01F8AE000'
+XC3 = '040074F013262001'
 OOT = '0400486024DEC000'   # its rows: the driver on Qualcomm's own driver, the preset and vegetation on any Adreno (the no-stored-facts case)
 STUB = '''package dev.nxnative.android;
 public final class BuildConfig {
@@ -49,7 +50,7 @@ class Wiring(unittest.TestCase):
         """#516: Custom on the Recommended / Custom card is a stored per-game choice (it is not lost on leaving the page, an update or Prepare again), cleared by Recommended and by Reset"""
         prefs = (SRC / 'Prefs.java').read_text(encoding='utf-8')
         gs = (SRC / 'GameSettings.java').read_text(encoding='utf-8')
-        self.assertIn('"custom_card"};', prefs, 'Reset to defaults clears it')
+        self.assertIn('"custom_card"', prefs.split('GAME_SETTINGS = {')[1].split('};')[0], 'Reset to defaults clears it')
         self.assertIn('e.remove(gameKey("custom_card", titleId));', prefs, 'Recommended clears it')
         self.assertIn('custom = Prefs.customPicked(a, id)', gs)
         self.assertIn('Prefs.customPicked(a, id, true)', gs)
@@ -89,7 +90,7 @@ class Wiring(unittest.TestCase):
         act = (SRC / 'GameActivity.java').read_text(encoding='utf-8')
         self.assertIn('Native.note(Recommend.logLine(Prefs.recStates(this, id)));', act)
         self.assertIn('Prefs.rememberFacts(this, probedChoice, vulkan);', act)
-        self.assertLess(act.index('Prefs.pinDriver(this, id);'), act.index('settingsEnv(id, packDir(), genv);'), 'the driver is pinned before the check probes it')
+        self.assertLess(act.index('Prefs.pinDriver(this, id);'), act.index('settingsEnv(id, packDir(), genv, overrides);'), 'the driver is pinned before the check probes it')
         self.assertIn('Prefs.chosenFpsCap(this, id)', act)
         self.assertIn('Prefs.rememberFacts(app,', (SRC / 'ReadinessActivity.java').read_text(encoding='utf-8'))
         gs = (SRC / 'GameSettings.java').read_text(encoding='utf-8')
@@ -110,8 +111,24 @@ class Rows(unittest.TestCase):
     def test_every_profile(self):
         for g in game.all_games(): recommend.column(g)   # raises on a bad row
 
+    def test_timing_defaults(self):
+        self.assertIn('any|hold60=on', recommend.column(game.load('0400C3F00006E000')))
+        self.assertIn('option.DM_OOT_FPS_UNLOCK=on', recommend.column(game.load(OOT)))
+        for title in ('0400C3F00006E000', OOT):
+            self.assertNotIn('fps_cap=', recommend.column(game.load(title)))
+
+    def test_elapsed_profiles_offer_intermediate_caps(self):
+        for title in ('010015100B514000', '040015100B514001', '04008E001F098000'):
+            self.assertEqual(recommend.check_row(game.load(title), ['any', 'fps_cap=40']), 'any|fps_cap=40')
+
     def test_fire_emblem(self):
         self.assertEqual(recommend.column(game.load(FE)), 'driver.id=8,driver.version&0xffc00000=0x80000000,driver.version&0x3ff000<0x320000|driver=18;any|upscaler=fsr3')
+
+    def test_xenoblade3(self):
+        """Turnip over Qualcomm's own driver, and FSR 3.1 (the stand-in's index 3) as the Upscaler on every phone; Ocarina of Time recommends no Upscaler"""
+        self.assertEqual(recommend.column(game.load(XC3)), 'driver.id=8|driver=18;any|upscaler=fsr3')
+        self.assertEqual(recommend.DLSS_MODES.index('fsr3'), 3)
+        self.assertNotIn('upscaler=', recommend.column(game.load(OOT)))
 
     def test_refusals(self):
         g = game.load('0400486024DEC000')   # Ocarina of Time: presets, options, vegetation, skip_layers, a frame step
@@ -152,7 +169,7 @@ class RecommendJvm(unittest.TestCase):
             r = subprocess.run(['javac', '-Xlint:all,-try', '-Werror', '-encoding', 'UTF-8', '-d', str(d / 'classes'), str(WORDS), *map(str, srcs), str(TEST), str(d / 'stub/BuildConfig.java')],
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            r = subprocess.run(['java', '-cp', str(d / 'classes'), 'dev.nxnative.android.RecommendJvmTest', str(FACTS), recommend.column(game.load(FE)), recommend.column(game.load(OOT))], capture_output=True, text=True)
+            r = subprocess.run(['java', '-cp', str(d / 'classes'), 'dev.nxnative.android.RecommendJvmTest', str(FACTS), recommend.column(game.load(FE)), recommend.column(game.load(OOT)), recommend.column(game.load("0400C3F00006E000"))], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual(r.stdout.strip(), 'ok')
 

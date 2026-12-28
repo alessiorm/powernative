@@ -5,6 +5,10 @@
 // Adds the locations and number classes of fixed-size vertex input arrays (older libraries recorded only the first location)
 void vka_spv_vin_arrays(const uint32_t *w, size_t nw, uint32_t *mask, uint64_t *types);
 
+// Match an image-array index loaded from a fixed byte offset of a compute uniform slot exposed as an SSBO.
+// When scalar is set, replace a proven single-element access with a scalar descriptor.
+int vka_spv_uniform_image(uint32_t *w, size_t nw, unsigned image_binding, unsigned driver_binding,
+                          unsigned buffer_binding, unsigned driver_row, unsigned align, unsigned count, int scalar, unsigned *offset);
 // Mark dynamic reads of sampled-image/sampler arrays of set 0 selected by binding_bits.
 uint32_t *vka_spv_sampled_nonuniform(const uint32_t *w, size_t nw, uint64_t binding_bits, size_t *out_nw);
 // The vertex module w (nw words) with the vec4 float Input variables at the locations of umask retyped as uvec4 and those of smask as ivec4, every load of them bit-cast back
@@ -51,8 +55,14 @@ uint32_t *vka_spv_instance(const uint32_t *w, size_t nw, uint32_t binding, uint3
 uint32_t *vka_spv_gs_link(const uint32_t *gw, size_t gn, const uint32_t *vw, size_t vn, const uint32_t *fw, size_t fn, uint32_t *copied, uint32_t *nulled, size_t *out_nw, char *err, size_t errn);
 // A geometry shader that may emit nothing for a primitive made to emit one degenerate primitive instead (Adreno's binning pass; vka_spvpatch.c). NULL with err empty: nothing to do
 uint32_t *vka_spv_gs_fill(const uint32_t *w, size_t nw, size_t *out_nw, char *err, size_t errn);
+// True when the sole compute entry point immediately returns.
+int vka_spv_compute_empty(const uint32_t *w, size_t nw);
 // A pixel shader's colour outputs: the components each location's stores can write (bit c of comp[loc]), for the colour write mask: 0, or -1 when the module is not read
 int vka_spv_fout_comps(const uint32_t *w, size_t nw, uint8_t comp[8]);
+// Read-only single-sample depth bounds without occlusion counting. Returns
+// a module with EarlyFragmentTests, or NULL to retain the original module.
+uint32_t *vka_spv_early_bounds(const uint32_t *w, size_t nw, size_t *out_nw);
+
 // Texture-use feedback for the texture pool (vka_spvpatch.c vka_spv_pool_fb): before each read of the pool (a one-index access chain into the sampled-image array at set
 // `set` binding `tex_binding`) the module sets bit (id & 31) of word id >> 5 of a storage buffer at set `fb_set` binding `fb_binding`, id the index's low 20 bits: an atomic
 // OR when a load finds the bit clear. flags: VKA_PFB_VTX_STORES (the device has vertexPipelineStoresAndAtomics: vertex, tessellation and geometry modules may take it),
@@ -96,6 +106,7 @@ uint32_t *vka_spv_light_cap(const uint32_t *w, size_t nw, int cap, size_t *out_n
 // A module whose only 64-bit integers make physical-storage-buffer pointers from two 32-bit words, rewritten without them for a device that has no shaderInt64 (SPIR-V 1.5:
 // OpBitcast from the vector to the pointer). NULL with *changed 0: nothing to do or not this case (the module as it is)
 uint32_t *vka_spv_no_int64(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);
+int vka_spv_discards(const uint32_t *w, size_t nw);   // 1 = a pixel shader that can discard a pixel (OpKill, OpTerminateInvocation or a demotion)
 int vka_spv_declares_int64(const uint32_t *w, size_t nw);   // 1 = the module declares the Int64 capability
 // DM_VK_VARY_TRIM (restart, default 0): varyings cut to what the pixel shader reads (vka_spvpatch.c vary_cut). vka_spv_vary_fs: a pixel shader's vector inputs narrowed to
 // 1 + the highest component it reads (valid with any earlier stage: an input may have fewer components than the output). vka_spv_vary_vs: a vertex shader's outputs narrowed to
@@ -120,11 +131,19 @@ uint32_t *vka_spv_uv_ps(const uint32_t *vw, size_t vn, const uint32_t *fw, size_
 #define VKA_WPOS_C0_ROW 159   // c0 0x9F0, the driver segment's last row (DMSH_DRV_SIZE 0xA00; NVN's tables end at 0x870)
 uint32_t *vka_spv_wpos(const uint32_t *vw, size_t vn, const uint32_t *fw, size_t fn, const uint32_t vbind[2], const uint32_t fbind[3], size_t *out_nw, char *err, size_t errn);
 
-// preserve the rounding of arithmetic feeding a translated FragDepth store. NULL if no decorations are needed.
+// A copy that also writes FragDepth to location 0, or NULL for shaders outside the depth-only case.
+uint32_t *vka_spv_depth_color(const uint32_t *words, size_t count, size_t *out_count);
+// Preserve the rounding of arithmetic feeding a translated FragDepth store. NULL if no decorations are needed.
 uint32_t *vka_spv_precise_depth(const uint32_t *words, size_t count, size_t *out_count);
 // A pixel shader's subgroup shuffles within the reader's quad read through quad operations, in which helper invocations take part (vka_spvpatch.c vka_spv_quad_shuffle):
 // a malloc'd copy (*out_nw words, *changed 1); NULL with err empty when there is nothing to do, NULL with the reason in err when it cannot be made
 uint32_t *vka_spv_quad_shuffle(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);
+// 1 = the module's subgroup operations are shuffles only and it reads no subgroup built-in but its lane: right at any subgroup size of 32 lanes or more
+int vka_spv_only_shuffles(const uint32_t *w, size_t nw);
+// A pixel shader's early discards ahead of implicit derivatives (an OpKill block of a selection whose other branch reaches them) made demotions to a helper invocation, which
+// stays in its quad for the survivors' derivatives as Metal's discard_fragment does (vka_spvpatch.c vka_spv_kill_demote): a malloc'd copy (*out_nw words, *changed the sites
+// rewritten); NULL with err empty when there is nothing to do, NULL with the reason in err when the module cannot be read. Idempotent
+uint32_t *vka_spv_kill_demote(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);
 
 // Shuffles of lane k of the reader's 32-lane half ((SubgroupLocalInvocationId & ~31) | k, k < 32) as constant-lane broadcasts and a select, for subgroup size
 // sg_size 32, 64 or 128 (vka_spvpatch.c vka_spv_half_bcast): a malloc'd copy (*out_nw words, *rewritten the shuffles rewritten); NULL with err empty when there is
@@ -140,3 +159,12 @@ typedef struct {
     uint32_t ops, stages;     // subgroupSupportedOperations, subgroupSupportedStages (V.subgroup_ops, subgroup_stages)
 } vka_half_bcast_in;
 uint32_t vka_half_bcast_size(const vka_half_bcast_in *in, const char **why);
+
+// Turn if-blocks that only assign one value into OpSelect (huge compute shaders on older Qualcomm drivers).
+uint32_t *vka_spv_local_selects(const uint32_t *w, size_t nw, size_t *out_nw);
+// Keep retired lanes at workgroup barriers in a straight-line compute reduction.
+uint32_t *vka_spv_reduction_barriers(const uint32_t *w, size_t nw, size_t *out_nw);
+
+// The module's set 0 texel buffers read, written and measured past the elements their views start early by, a count per binding in the uniform block uvec4[16] at set 0
+// `binding` (the word of buffer binding b at b % 64): the accesses rewritten (*out malloc'd, *out_nw words), 0 with *out NULL when there is none, -1 with the reason in err
+int vka_spv_tbuf_skip(const uint32_t *w, size_t nw, uint32_t binding, uint32_t **out, size_t *out_nw, char *err, size_t errn);

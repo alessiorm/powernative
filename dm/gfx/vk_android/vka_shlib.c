@@ -66,6 +66,16 @@ static int shlib_check(vka_shlib *L, const void *base, size_t size, const void *
         uint64_t c1 = vka_shlib_c1_off(e);
         if (c1 > h->blob_size || e->c1_len > h->blob_size - c1) return fail(err, errn, "entry %016llx: c1 bytes past the blob", (unsigned long long)e->key);
         if (e->stage > DMSH_VK_STAGE_MS) return fail(err, errn, "entry %016llx: stage %u", (unsigned long long)e->key, e->stage);
+        if (e->first_store_count > DMSH_VK_FIRST_STORE_MAX ||
+            (e->first_store_count && (e->stage != DMSH_VK_STAGE_CS ||
+             e->first_store_count * DMSH_VK_FIRST_STORE_SIZE > e->c1_len)))
+            return fail(err, errn, "entry %016llx: invalid first-invocation stores", (unsigned long long)e->key);
+        const uint8_t *stores = vka_shlib_first_stores(L, e);
+        for (uint32_t j = 0; j < e->first_store_count; j++) {
+            dmsh_vk_first_store store;
+            memcpy(&store, stores + j * DMSH_VK_FIRST_STORE_SIZE, sizeof store);
+            if (store.reg >= 16) return fail(err, errn, "entry %016llx: first-store slot %u", (unsigned long long)e->key, store.reg);
+        }
     }
     for (uint32_t i = 0; i < h->mod_count; i++) {
         const dmsh_vk_module *m = &L->mod[i];

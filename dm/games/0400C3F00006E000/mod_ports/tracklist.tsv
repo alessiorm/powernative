@@ -1,0 +1,13 @@
+# Only the mod-specific entries change. The dump supplies the current archive and size table.
+name	Track List data
+native	d00e4f399e411d0613aa8d26b1c02fef
+build	f5d2aabbe31e639e38132f8d23aa5e3d
+match	romfs/System/GymlArchive/general_format.Product_180.sarc.zs
+crc	romfs/System/GymlArchive/general_format.Product_180.sarc.zs	ce06d811
+drop	romfs/System/GymlArchive/general_format.Product_180.sarc.zs
+drop	romfs/System/Resource/ResourceSizeTable.Product.180.Nin_Ounce_NVN2.rsizetable.zs
+archive	System/GymlArchive/general_format.Product_180.sarc.zs	System/GymlArchive/general_format.Product_190.sarc.zs
+sizes	System/Resource/ResourceSizeTable.Product.180.Nin_Ounce_NVN2.rsizetable.zs	System/Resource/ResourceSizeTable.Product.190.Nin_Ounce_NVN2.rsizetable.zs
+entry	Gyml/BattleCourseSelectUIInfo/Balloon.game__BattleCourseSelectUIInfo.bgyml
+entry	Gyml/BattleCourseSelectUIInfo/Bomb.game__BattleCourseSelectUIInfo.bgyml
+entry	Gyml/BattleCourseSelectUIInfo/Coin.game__BattleCourseSelectUIInfo.bgyml

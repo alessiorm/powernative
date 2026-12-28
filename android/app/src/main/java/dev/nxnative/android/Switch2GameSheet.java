@@ -103,7 +103,7 @@ final class Switch2GameSheet {
         card.addView(col, colLp);
 
         String playText = play.label.getText() == null ? "" : play.label.getText().toString().trim();
-        boolean isStart = playText.isEmpty() || playText.equalsIgnoreCase("OK") || playText.equalsIgnoreCase("Play") || playText.equalsIgnoreCase("Start");
+        boolean isStart = playText.isEmpty() || playText.equalsIgnoreCase("OK") || playText.equals(Tx.s(R.string.common_play)) || playText.equalsIgnoreCase("Start");
 
         if (status != null && status.length() > 0) {
             View pill = pill(act, P, status, isStart && play.isEnabled() ? 0xFF21B35B : 0xFFF2A516, dp);
@@ -124,7 +124,7 @@ final class Switch2GameSheet {
         tl.topMargin = Math.round(6 * dp);
         col.addView(title, tl);
 
-        View playRow = row(act, P, Switch2Icons.PLAY, isStart ? "Play" : playText, true, play.isEnabled(), dp, () -> {
+        View playRow = row(act, P, Switch2Icons.PLAY, isStart ? Tx.s(R.string.common_play) : playText, true, play.isEnabled(), dp, () -> {
             if (isStart && cover != null && ValueAnimator.areAnimatorsEnabled()) zoomStart(act, host, art, cover, play::performClick);
             else { close(act); play.performClick(); }
         });
@@ -139,19 +139,19 @@ final class Switch2GameSheet {
         ol.topMargin = Math.round(10 * dp);
         col.addView(opts, ol);
         if (hasProfile) {
-            View s = row(act, P, Switch2Icons.SLIDERS, "Game settings", false, true, dp, () -> { close(act); GameSettings.openAt(act, g, GameSettings.PERFORMANCE); });
+            View s = row(act, P, Switch2Icons.SLIDERS, Tx.s(R.string.home_options), false, true, dp, () -> { close(act); GameSettings.openAt(act, g, GameSettings.PICTURE); });
             opts.addView(s, optParams(opts, landscape, dp));
             if (first == null) first = s;
         }
-        View saves = row(act, P, Switch2Icons.SAVE, "Saves", false, true, dp, () -> { close(act); GameSettings.openAt(act, g, GameSettings.SAVES); });
+        View saves = row(act, P, Switch2Icons.SAVE, Tx.s(R.string.game_saves), false, true, dp, () -> { close(act); GameSettings.openAt(act, g, GameSettings.SAVES); });
         opts.addView(saves, optParams(opts, landscape, dp));
         if (first == null) first = saves;
-        opts.addView(row(act, P, Switch2Icons.STORAGE, "Data & storage", false, true, dp, () -> { close(act); GameSettings.openAt(act, g, GameSettings.STORAGE); }), optParams(opts, landscape, dp));
+        opts.addView(row(act, P, Switch2Icons.STORAGE, Tx.s(R.string.settings_storage), false, true, dp, () -> { close(act); GameSettings.openAt(act, g, GameSettings.STORAGE); }), optParams(opts, landscape, dp));
 
         LinearLayout legend = new LinearLayout(act);
         legend.setOrientation(LinearLayout.HORIZONTAL);
         legend.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        legend.addView(Switch2Home.promptChip(act, P, "B", "Back", dp, () -> close(act)));
+        legend.addView(Switch2Home.promptChip(act, P, "B", Tx.s(R.string.common_back), dp, () -> close(act)));
         View ok = Switch2Home.promptChip(act, P, "A", "OK", dp, null);
         LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         okLp.leftMargin = Math.round(14 * dp);

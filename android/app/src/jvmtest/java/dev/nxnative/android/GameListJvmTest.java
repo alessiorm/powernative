@@ -162,7 +162,7 @@ public final class GameListJvmTest {
         // not a dump: an empty folder, a one-version folder
         File empty = new File(root, "empty");
         empty.mkdirs();
-        check(DumpLayout.find(empty).error.contains("not a dump folder") && !Pack.isDump(empty), "empty folder");
+        check(DumpLayout.find(empty).error.contains("not a game folder") && !Pack.isDump(empty), "empty folder");
         File one = new File(root, "one-version");
         version(one, FIX2, 11, true);
         check(DumpLayout.find(one).error.contains("one version's folder") && !Pack.isDump(one), "one-version folder: " + DumpLayout.find(one).error);
@@ -412,7 +412,7 @@ public final class GameListJvmTest {
         File n1 = nup(repo, d1, new File(run, "Game.nup"), python), n2 = nup(repo, d2, new File(run, "GameOther.nup"), python);
         Pack p = pack(new File(run, "pack"), FIX_TID, "65536", "main=" + id(2), "sdk=" + id(3));
 
-        // The pack fits the folder and the .nup made from it (the card's "Pack is for another build" for a .nup game)
+        // The pack fits the folder and the .nup made from it (the card's "Setup is for another build" for a .nup game)
         check(BuildCheck.build(p, d1).ok(), "folder: " + BuildCheck.build(p, d1).detail);
         BuildCheck.Result r = BuildCheck.build(p, n1);
         check(r.ok(), ".nup: " + r.kind + " " + r.detail);
@@ -421,7 +421,7 @@ public final class GameListJvmTest {
         // Another build: the kind, the label, and every module that differs with both IDs in the detail
         r = BuildCheck.build(p, n2);
         check(r.kind == BuildCheck.Kind.OTHER_BUILD, "other build: " + r.kind);
-        check("Pack is for another build".equals(r.label()), r.label());
+        check("Setup is for another build".equals(r.label()), r.label());
         check(r.detail.contains("main: pack " + id(2).substring(0, 16)) && r.detail.contains("game " + id(9).substring(0, 16)) && !r.detail.contains("sdk"), r.detail);
         check(r.message.contains("Build IDs that differ: main"), r.message);
         Pack both = pack(new File(run, "pack2"), FIX_TID, "65536", "main=" + id(4), "sdk=" + id(5));

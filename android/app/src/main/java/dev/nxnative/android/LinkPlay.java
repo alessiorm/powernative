@@ -90,7 +90,7 @@ final class LinkPlay {
         box.addView(Ui.small(a, Tx.s(R.string.game_host_world_intro)));
         String addrs = localAddresses();
         TextView where = Ui.body(a, addrs.isEmpty() ? Tx.s(R.string.game_host_world_no_address) : Tx.s(R.string.game_host_world_address, addrs));
-        where.setTextIsSelectable(true);
+        Ui.copyOnHold(where);
         Ui.add(box, where, 8);
         CheckBox inet = new CheckBox(a);
         inet.setText(Tx.s(R.string.game_internet_tailscale));
@@ -99,7 +99,7 @@ final class LinkPlay {
         String[] room = {LinkPlayConfig.room(hostRoom(a, id)) != null ? LinkPlayConfig.room(hostRoom(a, id)) : LinkPlayConfig.newRoom(new java.security.SecureRandom())};
         TextView codeView = Ui.body(a, Tx.s(R.string.game_host_world_code, LinkPlayConfig.group(room[0])));
         codeView.setTypeface(android.graphics.Typeface.MONOSPACE);
-        codeView.setTextIsSelectable(true);
+        Ui.copyOnHold(codeView);
         Ui.add(box, codeView, 8);
         Button fresh = Ui.button(a, Tx.s(R.string.game_host_world_new_code), Ui.Kind.SOFT, v -> {
             room[0] = LinkPlayConfig.newRoom(new java.security.SecureRandom());

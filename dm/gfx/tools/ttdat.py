@@ -27,7 +27,7 @@ def index_at(head):
 def is_ttdat(path):
     """The file is a TT Games DAT archive: '.CC40TAD' where its first word says the index is"""
     try:
-        with open(path, 'rb') as f:
+        with open(path, 'rb', buffering=8) as f:
             at = index_at(f.read(8))
             if not at or at[1] < 0x20: return False
             f.seek(0, 2)

@@ -92,6 +92,21 @@ static void test_made(void) {
     e[0].stage = DMSH_VK_STAGE_MS; CHECK(vka_shlib_check(&L, I.p, I.n, NULL, NULL, NULL, NULL, err, sizeof err), "mesh entry refused: %s", err);
     e[0].stage = DMSH_VK_STAGE_MS + 1; CHECK(!vka_shlib_check(&L, I.p, I.n, NULL, NULL, NULL, NULL, err, sizeof err) && strstr(err, "stage"), "stage 8 accepted: %s", err);
     e[0].stage = DMSH_VK_STAGE_VS;
+    e[1].first_store_count = 1;
+    CHECK(!vka_shlib_check(&L, I.p, I.n, NULL, NULL, NULL, NULL, err, sizeof err), "fragment first stores accepted");
+    e[1].stage = DMSH_VK_STAGE_CS;
+    dmsh_vk_first_store store = {2, 4, 17};
+    uint8_t *trailer = I.p + H->blob_off + e[1].c1_off + 8;
+    memcpy(trailer, &store, sizeof store);
+    CHECK(vka_shlib_check(&L, I.p, I.n, NULL, NULL, NULL, NULL, err, sizeof err), "compute first store refused: %s", err);
+    CHECK(vka_shlib_c1_size(&e[1]) == 8 && vka_shlib_first_stores(&L, &e[1]) == trailer, "c1 and first stores overlap");
+    store.reg = 16;
+    memcpy(trailer, &store, sizeof store);
+    CHECK(!vka_shlib_check(&L, I.p, I.n, NULL, NULL, NULL, NULL, err, sizeof err), "invalid first store slot accepted");
+    e[1].first_store_count = 3;
+    CHECK(!vka_shlib_check(&L, I.p, I.n, NULL, NULL, NULL, NULL, err, sizeof err), "truncated first stores accepted");
+    e[1].first_store_count = 0;
+    e[1].stage = DMSH_VK_STAGE_FS;
     // Offsets past 4 GiB (Pokemon Pokopia's 9.8 GB blob) take their high bits from c1_off_hi / off_hi; in this small file they point past the blob and are refused
     dmsh_vk_module *mm = (dmsh_vk_module *)(I.p + 128 + 2 * 64 + 3 * 24);
     mm[1].off_hi = 1;
@@ -210,6 +225,38 @@ done:
 static uint8_t g_mem[4096];   // "guest memory" at address 0x10000 for the read callback
 static int rd(void *ctx, uint64_t a, void *out, size_t n) { (void)ctx; if (a < 0x10000 || a + n > 0x10000 + sizeof g_mem) return 0; memcpy(out, g_mem + (a - 0x10000), n); return 1; }
 
+#include "../../gfx/vk_android/vka_gw.h"
+
+static uint64_t read_source(void *dst, uintptr_t a, size_t n) {
+    return !rd(NULL, a, dst, n);
+}
+
+static int read_copied(void *ctx, uint64_t a, void *out, size_t n) {
+    return gw_copy_word(ctx, 3, 0, a, n, out, read_source);
+}
+
+static void test_copied_uniform(void) {
+    uint8_t bytes[] = {1, 2, 3, 4};
+    gw_t log[] = {
+        {.lo = 0x10000, .hi = 0x10004, .kind = GW_UPDATE, .data = bytes},
+        {.lo = 0x10004, .hi = 0x10008, .kind = GW_FILL, .value = 0x08070605},
+        {.lo = 0x10200, .hi = 0x10208, .kind = GW_COPY, .src = 0x10000},
+        {.lo = 0x10000, .hi = 0x10008, .kind = GW_OPAQUE},
+        {.lo = 0x10000, .hi = 0x10008, .kind = GW_COPY, .src = 0x10200},
+    };
+    uint8_t out[8];
+    CHECK(gw_copy_word(log, 5, 0, 0x10000, 8, out, read_source) &&
+          !memcmp(out, (uint8_t[]){1,2,3,4,5,6,7,8}, 8), "copy back through an intervening opaque store");
+    CHECK(gw_copy_word(log, 5, 0, 0x10203, 3, out, read_source) &&
+          out[0] == 4 && out[1] == 5 && out[2] == 6, "partial copy across update and fill");
+    CHECK(!gw_copy_word(log, 4, 0, 0x10000, 4, out, read_source), "opaque source is unknown");
+    log[0].fence = 3;
+    CHECK(gw_copy_word(log, 3, 3, 0x10200, 8, out, read_source) &&
+          out[0] == g_mem[0] && out[4] == 5, "retired data comes from RAM");
+    CHECK(!gw_copy_word(log, 0, 0, 0x20000, 4, out, read_source), "unreadable source");
+    CHECK(!gw_copy_word(log, 0, 0, UINT64_MAX - 2, 4, out, read_source), "source overflow");
+}
+
 static void test_walk(void) {
     static vka_bstate s; memset(&s, 0, sizeof s);
     s.ubo[1][0] = (vka_range){0x10000, 256}; s.ubo[1][2] = (vka_range){0x10100, 64};
@@ -312,6 +359,21 @@ static void test_walk(void) {
         CHECK(ni == 2 && r[0].what == VKA_R_IMG && r[0].tid == 117 && (r[0].flags & DMSH_VK_BF_ATOMIC) && r[1].what == VKA_R_NULL,
               "image handle in a uniform buffer: %d, what %d tid %d, then %d (%s)", ni, ni > 0 ? r[0].what : -1, ni > 0 ? r[0].tid : -1, ni > 1 ? r[1].what : -1, why);
     }
+    {
+        static vka_bstate cs;
+        cs.ubo[5][0] = (vka_range){0x10000, 256};
+        cs.tex_base = 100;
+        uint32_t h = 23 | 4u << 20;
+        gw_t log[] = {
+            {.lo = 0x10200, .hi = 0x10204, .kind = GW_UPDATE, .data = (uint8_t *)&h},
+            {.lo = 0x10088, .hi = 0x1008c, .kind = GW_COPY, .src = 0x10200},
+            {.lo = 0x10200, .hi = 0x10204, .kind = GW_FILL, .value = 99},
+        };
+        dmsh_vk_bind ib = {.kind = DMSH_VK_KIND_IMG_UBO, .desc = 3, .binding = 8, .count = 1, .reg = 0, .off = 0x88, .dim = 2};
+        dmsh_vk_entry ei = {.stage = DMSH_VK_STAGE_CS, .bind_count = 1};
+        int nr = vka_walk(&cs, 5, &ei, &ib, 0, 64, read_copied, log, r, 32, NULL, why, sizeof why);
+        CHECK(nr == 1 && r[0].what == VKA_R_IMG && r[0].tid == 123, "compute sees the handle at copy time");
+    }
     // Separate handles in a uniform buffer: the shader ORs a texture word and a sampler word, in either order (Orbitals' deferred light 7d5d50be3bfa00f7 has the sampler first)
     {
         uint32_t tw = 41, sw = 51u << 20; memcpy(g_mem + 0x60, &sw, 4); memcpy(g_mem + 0x64, &tw, 4);
@@ -368,6 +430,15 @@ static void test_walk(void) {
     CHECK(vka_vk_stage(6) == DMSH_VK_STAGE_TS && vka_vk_stage(7) == DMSH_VK_STAGE_MS && vka_nvn_stage(DMSH_VK_STAGE_TS) == 6 && vka_nvn_stage(DMSH_VK_STAGE_MS) == 7
           && vka_vk_stage(8) == -1 && vka_nvn_stage(8) == -1 && VKA_NSTAGE == 8, "task / mesh stage maps");
     for (int st = 0; st < VKA_NSTAGE; st++) CHECK(vka_nvn_stage(vka_vk_stage(st)) == st, "stage map round trip %d", st);
+    // Domain (tessellation evaluation, NVN stage 4) storage buffer table at c0 0x310; hull (stage 3) has no table
+    for (int r = 0; r < 16; r++) s.ssbo[4][r] = (vka_range){0x40000 + 0x100 * (uint64_t)r, 0x60 + (uint64_t)r};
+    vka_drv_fill(&s, 4, 0, 0, d);
+    memcpy(&a, d + DMSH_C0_SSBO_DS + 16 * 3, 8); memcpy(&sz, d + DMSH_C0_SSBO_DS + 16 * 3 + 8, 4); CHECK(a == 0x40300 && sz == 0x63, "c0 domain storage table: %#llx %u", (unsigned long long)a, sz);
+    vka_drv_fill(&s, 3, 0, 0, d);
+    memcpy(&a, d + DMSH_C0_SSBO_DS, 8); CHECK(a == 0, "hull stage: no domain table");
+    dmsh_vk_bind ds_sb = {.kind = DMSH_VK_KIND_SBUF, .reg = 3, .count = 1, .binding = DMSH_VK_STAGE_TES * DMSH_VK_STAGE_BINDINGS + 3};
+    dmsh_vk_entry ds_e = {.stage = DMSH_VK_STAGE_TES, .bind_count = 1};
+    CHECK(vka_walk(&s, 4, &ds_e, &ds_sb, DMSH_VK_SSBO_ALIGN, 64, rd, NULL, r, 32, NULL, why, sizeof why) == 1 && r[0].what == VKA_R_BUF && r[0].addr == 0x40300 && r[0].size == 0x63, "walk of a domain-stage SSBO");
     // NVN2 task and mesh stages: their storage buffer tables at c0 0x670 and 0x770 (the task table's last row ends where the mesh table starts), the graphics words beside them
     for (int r = 0; r < 16; r++) { s.ssbo[6][r] = (vka_range){0x60000 + 0x100 * (uint64_t)r, 0x40 + (uint64_t)r}; s.ssbo[7][r] = (vka_range){0x70000 + 0x100 * (uint64_t)r, 0x80 + (uint64_t)r}; }
     vka_drv_fill(&s, 6, 0, 0, d);
@@ -559,6 +630,7 @@ static void test_later_pool(void) {
 }
 
 int main(void) {
+    test_copied_uniform();
     test_made();
     test_entry_hash(); test_extract(); test_split();
     test_compat();

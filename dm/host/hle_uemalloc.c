@@ -48,10 +48,77 @@ enum { NSLOT = 32 };
 
 static plat_zone_t *g_zone;
 static _Atomic int64_t g_used, g_peak;   // bytes in use (usable sizes) and their high-water mark, for the [mem] line (one per 256 MB of new peak)
-static void used(int64_t d) {
-    int64_t after = atomic_fetch_add(&g_used, d) + d, peak = atomic_load(&g_peak);
-    while (after > peak && !atomic_compare_exchange_weak(&g_peak, &peak, after)) {}
-    if (after > peak && after >> 28 != peak >> 28) LOG("[mem] Unreal heap (host malloc zone) up to %.2f GB in use", after / 1073741824.0);
+enum { USED_BATCH = 256 << 10 };
+static __thread int64_t t_used_delta;
+static void used_flush_val(int64_t d) {
+    if (!d) return;
+    int64_t after = atomic_fetch_add_explicit(&g_used, d, memory_order_relaxed) + d;
+    int64_t peak = atomic_load_explicit(&g_peak, memory_order_relaxed);
+    if (__builtin_expect(after > peak, 0)) {
+        while (after > peak && !atomic_compare_exchange_weak_explicit(&g_peak, &peak, after, memory_order_relaxed, memory_order_relaxed)) {}
+        if (after > peak && after >> 28 != peak >> 28) LOG("[mem] Unreal heap (host malloc zone) up to %.2f GB in use", after / 1073741824.0);
+    }
+}
+static inline void used_flush(void) {
+    int64_t d = t_used_delta;
+    if (d) { t_used_delta = 0; used_flush_val(d); }
+}
+// FMallocBinned3 leaves a freed small block untouched in a per-thread cache until it is reused, and games depend on it: TMap::Add(Key, *Found) grows the map, freeing the block Found
+// points into, and only then copies from it (SHIN MEGAMI TENSEI V: Vengeance's battle tasks). A malloc zone can clear or reuse a freed block at once (Apple's zones clear small blocks on
+// free; another thread's malloc can take it on any allocator), so each thread keeps its FREED_RING most recently freed small blocks intact (at most FREED_RING * FREED_MAX = 512 KiB per
+// allocating thread), and really frees the displaced block. Other threads cannot evict a thread's just-freed block, and thread exit, Trim and TLS-cache teardown drain the thread's ring.
+// Larger blocks go back at once, as Binned3's OS-backed allocations do
+enum { FREED_RING = 16, FREED_MAX = 32 << 10 };
+typedef struct { void *slots[FREED_RING]; uint32_t next; } ue_freed_ring_t;
+static pthread_key_t g_freed_key;
+static pthread_once_t g_freed_once = PTHREAD_ONCE_INIT;
+static _Atomic int g_freed_inited;
+static int g_freed_key_ready;
+static __thread ue_freed_ring_t *t_freed_ring;
+static void freed_ring_destroy(void *arg) {
+    ue_freed_ring_t *r = arg;
+    t_freed_ring = NULL;
+    used_flush();
+    if (g_zone) for (unsigned i = 0; i < FREED_RING; i++) if (r->slots[i]) plat_zone_free(g_zone, r->slots[i]);
+    free(r);
+}
+static void freed_key_init(void) {
+    g_freed_key_ready = pthread_key_create(&g_freed_key, freed_ring_destroy) == 0;
+    atomic_store_explicit(&g_freed_inited, 1, memory_order_release);
+}
+static inline ue_freed_ring_t *freed_ring_get(bool create) {
+    ue_freed_ring_t *r = t_freed_ring;
+    if (__builtin_expect(r != NULL, 1)) return r;
+    if (!create) return NULL;
+    if (__builtin_expect(!atomic_load_explicit(&g_freed_inited, memory_order_acquire), 0))
+        pthread_once(&g_freed_once, freed_key_init);
+    if (!g_freed_key_ready) return NULL;
+    r = calloc(1, sizeof *r);
+    if (r) {
+        if (pthread_setspecific(g_freed_key, r) != 0) { free(r); return NULL; }
+        t_freed_ring = r;
+    }
+    return r;
+}
+static void ue_freed_drain_thread(void) {
+    used_flush();
+    ue_freed_ring_t *r = t_freed_ring;
+    if (!r) return;
+    t_freed_ring = NULL;
+    pthread_setspecific(g_freed_key, NULL);
+    freed_ring_destroy(r);
+}
+static inline void used(int64_t d) {
+    if (__builtin_expect(!t_freed_ring, 0)) {
+        if (!freed_ring_get(true)) { used_flush_val(d); return; }
+    }
+    int64_t acc = t_used_delta + d;
+    if (__builtin_expect(acc >= USED_BATCH || acc <= -USED_BATCH, 0)) {
+        t_used_delta = 0;
+        used_flush_val(acc);
+    } else {
+        t_used_delta = acc;
+    }
 }
 // a: 0 = DEFAULT_ALIGNMENT, 16 bytes as Binned3 gives. Unreal's virtual allocator gives span-sized blocks a 64 KiB-aligned base, and Wwise relies on it: it asks for 4 KiB
 // alignment and then finds its span header by clearing the low 16 bits of an interior pointer (Princess Peach: Showtime!, docs/reference/memory.md). Neither heap gives that
@@ -77,38 +144,6 @@ static void check_freed(void *p, const char *how) {
     uint64_t s, n, sz = plat_malloc_size(p);
     if (dm_map_source_overlap((uint64_t)(uintptr_t)p, sz, &s, &n)) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 32)
         LOG("[RED] Unreal heap: block %p +%#llx %s while it holds the source of a live MapMemory (%#llx +%#llx): its UnmapMemory will copy a stack over it", p, (unsigned long long)sz, how, (unsigned long long)s, (unsigned long long)n); }
-}
-// FMallocBinned3 leaves a freed small block untouched in a per-thread cache until it is reused, and games depend on it: TMap::Add(Key, *Found) grows the map, freeing the block Found
-// points into, and only then copies from it (SHIN MEGAMI TENSEI V: Vengeance's battle tasks). A malloc zone can clear or reuse a freed block at once (Apple's zones clear small blocks on
-// free; another thread's malloc can take it on any allocator), so each thread keeps its FREED_RING most recently freed small blocks intact (at most FREED_RING * FREED_MAX = 512 KiB per
-// allocating thread), and really frees the displaced block. Other threads cannot evict a thread's just-freed block, and thread exit, Trim and TLS-cache teardown drain the thread's ring.
-// Larger blocks go back at once, as Binned3's OS-backed allocations do
-enum { FREED_RING = 16, FREED_MAX = 32 << 10 };
-typedef struct { void *slots[FREED_RING]; uint32_t next; } ue_freed_ring_t;
-static pthread_key_t g_freed_key;
-static pthread_once_t g_freed_once = PTHREAD_ONCE_INIT;
-static int g_freed_key_ready;
-static void freed_ring_destroy(void *arg) {
-    ue_freed_ring_t *r = arg;
-    if (g_zone) for (unsigned i = 0; i < FREED_RING; i++) if (r->slots[i]) plat_zone_free(g_zone, r->slots[i]);
-    free(r);
-}
-static void freed_key_init(void) { g_freed_key_ready = pthread_key_create(&g_freed_key, freed_ring_destroy) == 0; }
-static ue_freed_ring_t *freed_ring_get(bool create) {
-    pthread_once(&g_freed_once, freed_key_init);
-    if (!g_freed_key_ready) return NULL;
-    ue_freed_ring_t *r = pthread_getspecific(g_freed_key);
-    if (!r && create) {
-        r = calloc(1, sizeof *r);
-        if (r && pthread_setspecific(g_freed_key, r) != 0) { free(r); r = NULL; }
-    }
-    return r;
-}
-static void ue_freed_drain_thread(void) {
-    ue_freed_ring_t *r = freed_ring_get(false);
-    if (!r) return;
-    pthread_setspecific(g_freed_key, NULL);
-    freed_ring_destroy(r);
 }
 static void release(void *p) {
     if (!p) return;

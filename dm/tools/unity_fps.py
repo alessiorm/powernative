@@ -15,7 +15,7 @@ targetFrameRate setter behind a branch; Fire Emblem Engage (2020.3.18f1) the sam
 the manager getter; Return of the Obra Dinn (2017.4) registers from code (get_vSyncCount only), its managers-array lookup adding the index before an offset load. Unity 2022.3 (SUPER
 ROBOT WARS Y, Super Monkey Ball Banana Rumble, Monster Train 2) keeps no table and registers no name from code that this reads: nothing is found there.
 Usage on its own: unity_fps.py <module>... (what it finds in each)"""
-import struct, sys, os
+import struct, sys, os, re
 
 TFR, VSYNC = 'UnityEngine.Application::set_targetFrameRate', 'UnityEngine.QualitySettings::get_vSyncCount'
 RET = 0xD65F03C0
@@ -159,12 +159,158 @@ def vsync_count(img, f, text_end):
         elif (u & 0x0A000000) != 0x08000000 or (u >> 22) & 1: regs.pop(d, None)   # anything else that may write a register (stores and FP loads do not)
     return None
 
+_NVN_SET_STORE = re.compile(re.escape(struct.pack('<4I', 0x1e220020, 0x52a84e09, 0x1e270121, 0xb9000101)))
+_NVN_WAIT_READ = struct.pack('<4I', 0xbd4002c0, 0x1e22c000, 0xc8dffea8, 0x9e670101)
+_NVN_WAIT_COMPARE = struct.pack('<3I', 0x1e623821, 0x1e690800, 0x1e602020)  # subtract timestamps, multiply period by 0.9, compare
+_NVN_ADJACENT_SET_SCALE = re.compile(re.escape(struct.pack('<3I', 0x1e220020, 0x52a84e08, 0x1e270101)))
+_NVN_ADJACENT_WAIT_COMPARE = re.compile(re.escape(struct.pack('<4I', 0x1e623821, 0x1e6a0800, 0x1e602020, 0x54000185)))
+
+
+def _adrp_add(page, add, at, reg):
+    if page & 0x9f00001f != 0x90000000 | reg or add & 0xffc003ff != 0x91000000 | reg << 5 | reg:
+        return None
+    return adrp_page(page, at) + ((add >> 10) & 0xfff)
+
+
+def _nvn_wait_reads(img, wait, text_end, period):
+    # The wait loads the period through x22 and the vblank stamp through x21.
+    # The intervening instructions build the 0.9 literal and the SDK wait's arguments.
+    # Returns None if not matched, False if matched without a verified fresh-stamp wait,
+    # or True if the waiter also independently waits for and consumes a newer nonzero stamp.
+    if not 0 < wait < text_end or wait % 4:
+        return None
+    at = img.find(_NVN_WAIT_READ, wait, min(wait + 0x140, text_end))
+    if at < wait + 48 or at % 4 or at + 32 > text_end:
+        return None
+    p = struct.unpack_from('<12I', img, at - 48)
+    consumed_load = struct.unpack_from('<I', img, at + 16)[0]
+    if not (_adrp_add(p[1], p[2], at - 44, 22) == period and
+            _adrp_add(p[4], p[5], at - 32, 21) is not None and
+            _adrp_add(p[9], p[10], at - 12, 19) is not None and
+            p[8] & 0x9f00001f == 0x90000014 and
+            (p[0], p[3], p[6], p[7], p[11]) == (0xb202e7e8, 0xf29999a8, 0xf2e7fd88, 0x9e670109, 0x1400000c) and
+            consumed_load & 0xffc003ff == 0xfd400282 and
+            img[at + 20:at + 32] == _NVN_WAIT_COMPARE):
+        return None
+    if at + 88 <= text_end:
+        consumed_imm = consumed_load & 0x003ffc00
+        tail = struct.unpack_from('<14I', img, at + 32)
+        fresh = (0xc8dffea8, 0xfd400281 | consumed_imm, 0x9e670100, 0x1e602020, 0x54fffe24,
+                 0xc8dffea8, 0xf240f91f, 0x54fffee1, 0x17ffffed)
+        if tail[:2] == (0x54000185, 0xaa1303e0) and tail[2] & 0xfc000000 == 0x94000000 and tail[3:12] == fresh:
+            saved = tail[12] & 31
+            write_consumed = (struct.unpack_from('<I', img, at + 88)[0]
+                              if tail[13] == 0x1e693900 and at + 92 <= text_end else tail[13])
+            if (saved not in (20, 21, 31) and tail[12] == (0xc8dffea0 | saved) and
+                    write_consumed == (0xf9000280 | consumed_imm | saved)):
+                return True
+    return False
+
+
+def _nvn_adjacent_wait_reads(img, wait, text_end, period):
+    # This layout loads the period directly from an ADRP page and keeps the
+    # 0.9 threshold in d10. The current and consumed stamps share a base register.
+    for match in _NVN_ADJACENT_WAIT_COMPARE.finditer(img, wait + 60, min(wait + 0x140, text_end)):
+        at = match.start() - 20
+        if at % 4 or at + 92 > text_end:
+            continue
+        load, convert, current, to_float, consumed = struct.unpack_from('<5I', img, at)
+        period_reg, stamp_reg = (load >> 5) & 31, (current >> 5) & 31
+        # Both bases survive the wait call. x19 holds the event object.
+        if not (20 <= stamp_reg <= 28 and 20 <= period_reg <= 28 and stamp_reg != period_reg):
+            continue
+        stamp_base = stamp_reg << 5
+        read_current = 0xc8dffc08 | stamp_base   # ldar x8, [stamp]
+        if (load & 0xffc0001f != 0xbd400000 or (convert, current, to_float, consumed) !=
+                (0x1e22c000, read_current, 0x9e670101, 0xfd400802 | stamp_base)):
+            continue
+        # The entry jump must reach the fresh-stamp check before testing the period.
+        padding = 4 if struct.unpack_from('<I', img, at - 4)[0] == 0xd503201f else 0
+        prefix = at - 40 - padding
+        if prefix < wait:
+            continue
+        w = struct.unpack_from('<10I', img, prefix)
+        if ((w[0], w[3], w[7], w[8]) != (0xb202e7e8, 0xf29999a8, 0xf2e7fd88, 0x9e67010a) or
+                w[9] & 0xfc000000 != 0x14000000 or branch(w[9], prefix + 36) != at + 44 or
+                _adrp_add(w[1], w[2], prefix + 4, stamp_reg) is None or _adrp_add(w[5], w[6], prefix + 20, 19) is None or
+                w[4] & 0x9f00001f != 0x90000000 | period_reg or
+                adrp_page(w[4], prefix + 16) + ((load >> 10) & 0xfff) * 4 != period):
+            continue
+        # Check the wait for a newer, nonzero stamp and its consumption on exit.
+        loop = struct.unpack_from('<14I', img, at + 36)
+        fresh = (read_current, 0xfd400801 | stamp_base, 0x9e670100, 0x1e602020, 0x54fffe24,
+                 read_current, 0xf240f91f, 0x54fffee1, 0x17ffffed)
+        if loop[0] != 0xaa1303e0 or loop[1] & 0xfc000000 != 0x94000000 or loop[2:11] != fresh:
+            continue
+        saved = loop[11] & 31
+        write_consumed = loop[13] if loop[12] == 0x1e693900 else loop[12]
+        if (saved not in (stamp_reg, 31) and loop[11] == (0xc8dffc00 | stamp_base | saved) and
+                write_consumed == (0xf9000800 | stamp_base | saved)):
+            return True
+    return False
+
+
+def _nvn_setters(img, rel, text_end):
+    for m in _NVN_SET_STORE.finditer(img, 28, text_end):
+        at = m.start() - 28
+        if at % 4 or at + 60 > text_end:
+            continue
+        w = struct.unpack_from('<15I', img, at)
+        # cmp/csinc clamps w1 to at least 1. Skip the two stores if the count is unchanged.
+        if (w[0] & 0x9f00001f != 0x90000008 or w[2] & 0xffc003ff != 0xf9400108 or
+                (w[1], *w[3:7]) != (0x7100043f, 0x1a9f8421, 0xb9400109, 0x6b01013f, 0x540001a0) or
+                w[13:] != (0x1e211800, 0xbd000100)):
+            continue
+        count = rel.get(adrp_page(w[0], at) + ((w[2] >> 10) & 0xfff) * 8)
+        period = _adrp_add(w[11], w[12], at + 44, 8)
+        yield at, count, period
+    for m in _NVN_ADJACENT_SET_SCALE.finditer(img, 28, text_end):
+        at = m.start() - 28
+        if at % 4 or at + 84 > text_end:
+            continue
+        w = struct.unpack_from('<21I', img, at)
+        # A direct count load, clamp and same-count return, followed by
+        # count / 60.0 and two adjacent stores before the NVN tail call.
+        if (w[0] & 0x9f00001f != 0x90000008 or w[2] & 0xffc003ff != 0xb9400108 or
+                (w[1], *w[3:7]) != (0x7100043f, 0x1a9f8421, 0x6b01011f, 0x54000041, RET) or
+                w[10] & 0x9f00001f != 0x90000008 or w[11] & 0x9f00001f != 0x90000009 or
+                w[12] & 0xffc003ff != 0xf9400108 or w[15] & 0xffc003ff != 0xf9400120 or
+                w[16:] != (0xb9000141, 0x1e211800, 0xf9400102, 0xbd000540, 0xd61f0040)):
+            continue
+        count = adrp_page(w[0], at) + ((w[2] >> 10) & 0xfff) * 4
+        if _adrp_add(w[13], w[14], at + 52, 10) == count:
+            yield at, count, count + 4
+
+
+def nvn_vblank(img, rel, text_end, ro_off, data_off):
+    """Find one pair of NVN device timing globals through their setter and waiter."""
+    if img.find(b'GfxDeviceNvn.GPUEndFrameThread\0', ro_off, data_off) < 0:
+        return None
+    matches = set()
+    for at, count, period in _nvn_setters(img, rel, text_end):
+        if (count is None or period is None or count == period or
+                any(v % 4 or not data_off <= v <= len(img) - 4 for v in (count, period))):
+            continue
+        # In the reviewed NVN vtables the vblank method precedes SetVSyncCount by 11 slots.
+        for slot, fn in rel.items():
+            if fn != at or slot < data_off + 0x58 or slot % 8:
+                continue
+            wait = rel.get(slot - 0x58, 0)
+            if 0 < wait < text_end and wait % 4 == 0:
+                if _nvn_adjacent_wait_reads(img, wait, text_end, period):
+                    matches.add((count, period, True))
+                else:
+                    single = _nvn_wait_reads(img, wait, text_end, period)
+                    if single is not None:
+                        matches.add((count, period, single))
+    return matches.pop() if len(matches) == 1 else None
+
+
 def find(img, text_end, ro_off, data_off):
     """({'target': global offset, 'qs': (global, idx, arr, size, vsync)} with what was found, reason); ({}, why) when main has no table. The reason has '[RED] ' when the table is
     there but a function's code was not read"""
     rel = relocated(img)
     calls = icall_table(img, rel, ro_off, data_off) or icall_code(img, rel, text_end, ro_off, data_off, (TFR, VSYNC))
-    if not calls: return {}, 'no Unity internal-call table'
     out, why = {}, []
     if TFR in calls:
         g = target_fps(img, calls[TFR], text_end)
@@ -174,6 +320,12 @@ def find(img, text_end, ro_off, data_off):
         v = vsync_count(img, calls[VSYNC], text_end)
         if v is not None and v[0] >= data_off: out['qs'] = v; why.append(f'vSyncCount at [[{v[0]:#x}]+{v[2]:#x}] + [[{v[0]:#x}]+{v[1]:#x}] * {v[3]:#x} + {v[4]:#x}')
         else: why.append(f'[RED] vSyncCount getter at {calls[VSYNC]:#x} not read')
+    timing = nvn_vblank(img, rel, text_end, ro_off, data_off)
+    if timing and timing[2]:
+        out['nvn_single_vblank'] = timing[:2]
+        why.append(f'NVN fresh vblank stamp at count {timing[0]:#x}, wait period {timing[1]:#x}')
+    if not calls:
+        return out, ', '.join(why) if why else 'no Unity internal-call table'
     return out, f'Unity internal calls ({len(calls)}): ' + ', '.join(why)
 
 if __name__ == '__main__':

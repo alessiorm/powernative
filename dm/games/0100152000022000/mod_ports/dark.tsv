@@ -1,0 +1,9 @@
+# DCaedus Dark Mode. Keep the 4.0.1 menu and common UI, including its extra button layouts.
+build	158c0c7399aabd7bf83795c2ef3484c7
+name	Dark Mode
+match	romfs/UI/cmn/menu.sarc
+crc	romfs/UI/cmn/menu.sarc	cd568827
+crc	romfs/UI/cmn/common.sarc	be71bb92
+member	romfs/UI/cmn/common.sarc	cm_Fade_00.szs
+member	romfs/UI/cmn/common.sarc	cm_LoadScreen_00.szs
+member	romfs/UI/cmn/menu.sarc	mn_Background_00.szs

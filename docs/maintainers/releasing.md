@@ -10,8 +10,8 @@ Read this list for every release. Each line is something that happened or nearly
 
 - **Build from the commit you tested.** The notes must describe exactly what is in the build. A release made from a branch tip that carries extra unreleased work ships it untested and makes "no other changes" false.
 - **Version.** `-PnxVersion` must be higher than every release players can be offered, previews included, and `-PnxVersionCode` one above the last. A lower number is never offered; a reused version code cannot be installed over the last.
-- **Tag form.** `vX.Y.Z`, or `vX.Y.Z-preview` for the Preview channel. Nothing else is read by the updater. Apps up to 0.3.45 never offer a preview tag.
-- **Install it over the previous release** on a real phone, with a game's saves present, before you publish. A different signing key, a different package name or a lower version code each fail here and nowhere else.
+- **Tag form.** `rX.Y.Z`, or `rX.Y.Z-preview` for the Preview channel. Nothing else is read by the updater. Legacy apps ignore both forms. Keep the prefix out of nxVersion.
+- **First new-key release.** Verify the signer with `apksigner verify --print-certs` against `Signer.OFFICIAL`. The new package installs alongside the old one. Include the [migration steps](../../wiki/Updates.md) in the notes.
 - **The button-icon font.** `unzip -l <apk> | grep nintendo_ext` must list the font; without fontTools the build warns and ships without it (several releases once shipped without it).
 - **The release key.** Back it up in two places, never put it or its password in the repository, never publish a debug-signed APK. A lost key means every player reinstalls once more.
 - **The repository's address is part of the product.** Installed apps ask `UpdateCheck.REPO` for releases and open `MainActivity.WIKI_URL`. Renaming or moving the repository, or deleting the account that used to own it, breaks both for every installed app; Forgejo redirects only while the old name stays unused. Change the address only in a release that every player can still receive, and keep the old one answering.
@@ -24,15 +24,37 @@ Read this list for every release. Each line is something that happened or nearly
 
 ## 0. The release machine (once)
 
-Releases are built on a Mac. Install: JDK 17, the Android SDK with NDK 28.2.13676358 (`android/app/local.properties` with `sdk.dir=`), the .NET 10 SDK, and a Python 3.14 environment with `lz4`, `capstone<6` and `fonttools` (the tests and the button-icon font need them). Then make the packer's native side, the **stage** every APK carries ([android/README.md](../../android/README.md)):
+Releases are built on a Mac. Use JDK 17, the Gradle 9.9.4 wrapper, Android SDK Platform 37.2, Build Tools 37.0.0, CMake 4.4.5 and NDK 30.0.16248370 (`android/app/local.properties` with `sdk.dir=`), the .NET 10 SDK, and a Python 3.14 environment with `lz4`, `capstone<6` and `fonttools` (the tests and the button-icon font need them). Then make the packer's native side, the **stage** every APK carries ([android/README.md](../../android/README.md)):
 
 ```bash
-android/ondevice/build.sh <work dir>     # CPython for Android, Capstone, python-lz4, libnxpack, libzbicdec, libcra, the translator and SPIRV-Tools
+# In a separate release checkout, rebuild the managed translator before pinning it.
+set -eu
+: "${work:?Set work to a fresh absolute build directory}"
+python3 scripts/fetch_online_deps.py
+tools=dm/gfx/tools
+mkdir -p "$work"
+xcrun -sdk macosx metal --version
+xcrun -sdk iphoneos metal --version
+dotnet publish "$tools/dmsh_xlate/dmsh_xlate.csproj" -c Release \
+  -p:XlateSourceSha="$(python3 "$tools/dmsh_chain.py" --xlate-source-sha)" -o "$work/managed"
+# Preserve the universal launcher. A local publish produces a single-architecture apphost.
+cp "$work/managed/"*.dll "$work/managed/"*.json "$work/managed/dmsh_xlate.pdb" "$tools/dmsh_xlate_bin/"
+python3 "$tools/tool_lock.py" --update-lock
+python3 "$tools/tool_lock.py" --check-tools
+python3 "$tools/dmsh_chain.py" --header
+python3 "$tools/vk_android_build.py" --header
+
+# Use a fresh work directory outside the checkout for each release.
+android/ondevice/build.sh "$work" all
+export NX_PACK_STAGE="$work/stage"
+python3 "$tools/xlate_tree.py" --check-lib "$NX_PACK_STAGE/lib/libdmsh_xlate.so"
 ```
+
+Set `work` to an absolute path before running these commands. Keep generated binaries, the tool lock and chain headers out of source PRs. Record the resulting chain IDs in the release build log. If they change, follow the shader rebuild steps in [Android shaders](../../android/SHADERS.md#build).
 
 Keep the work folder outside the repository and the home folder if space is short. Check the stage before each release build; the build is wrong without these:
 
-- the stage's translator matches the repository: `strings <stage>/lib/libdmsh_xlate.so | grep -x "$(python3 dm/gfx/tools/xlate_tree.py)"` prints a line;
+- the translator check above succeeds against the rebuilt tool lock;
 - `<stage>/lib/libcra.so` exists;
 - no file with `zbic` in its name under `<stage>/python` (that code is GPL and must not ship as Python).
 
@@ -63,7 +85,7 @@ From a clean checkout of the commit you release, with fontTools importable by `p
 
 ```bash
 cd android/app
-./gradlew apk -PnxLive=true -PnxVersion=<X.Y.Z> -PnxVersionCode=<previous + 1> -PnxReleaseKind=<major|hotfix|critical>
+./gradlew apk -PnxLive=true -PnxVersion=<X.Y.Z> -PnxVersionCode=<previous + 1> -PnxReleaseKind=<major|hotfix|critical|preview>
 ```
 
 The APK is written to the build's `out/` folder as `banana-native-<version>.apk`. Facts that are easy to miss:
@@ -71,9 +93,11 @@ The APK is written to the build's `out/` folder as `banana-native-<version>.apk`
 - **Version code goes up by one per release**, `-PnxVersion` is `X.Y.Z`; a preview ends in `-preview` and uses `-PnxReleaseKind=preview`. The build fails when the kind and the notes' `Update type:` line disagree.
 - **The button-icon font.** The build makes `nintendo_ext.ttf` with `dm/tools/make_ext_font.py`, which needs Python with fontTools. Without it the build only warns, and every game draws `?` for button icons. Before you publish: `unzip -l <apk> | grep nintendo_ext` must list the font. This was missed in several releases once.
 - The APK's stage needs the Mario Tennis Fever helper library (`libcra.so`), a translator matching `python3 dm/gfx/tools/xlate_tree.py`, and no GPL `zbic` Python files; see [android/README.md](../../android/README.md) for the build.
-- Install it on a phone over the previous release (same key) and check that the app starts and the updater answers.
+- Use the test app to check update discovery and save restoration with disposable data.
 
 ## 4. Release notes
+
+For the first new-key preview, start with the [0.4.0 preview notes](../releases/r0.4.0-preview.md). Keep the save warning and migration steps above the changelog. Update the phone test status before publishing.
 
 A Markdown file. Contents:
 
@@ -85,7 +109,7 @@ A Markdown file. Contents:
 
 ## 5. Publish
 
-Create the release on Forgejo (`Releases` > `New release`): tag `vX.Y.Z` on the commit you built, the notes as the body, the APK as an asset. Tag `vX.Y.Z` (or `vX.Y.Z-preview`): the updater ignores any other form of tag. Hotfixes and `-preview` tags are marked **pre-release**; the app reads pre-releases too and skips only drafts. Forgejo accepts an attachment of at most 100 MiB; the stable APK of v0.3.54 is 95.5 MiB, so watch its size and tell a contributor early if a change would push it over. Open the release page, download the APK and check its size and that it installs over the last release.
+Create the release on Forgejo (`Releases` > `New release`): tag `rX.Y.Z` on the commit you built, the notes as the body, the APK as an asset. Tag `rX.Y.Z` (or `rX.Y.Z-preview`): the updater ignores any other form of tag. Hotfixes and `-preview` tags are marked **pre-release**; the app reads pre-releases too and skips only drafts. Forgejo accepts an attachment of at most 100 MiB; the stable APK of v0.3.54 is 95.5 MiB, so watch its size and tell a contributor early if a change would push it over. Open the release page, download the APK and compare its SHA-256 with the tested artifact.
 
 Forgejo can serve a cached releases list for a few minutes; the app adds a cache-busting query, so it still finds the release at once ([the entry](../reference/packing.md#the-app-says-up-to-date-though-a-newer-release-is-on-giteden-emudev)).
 

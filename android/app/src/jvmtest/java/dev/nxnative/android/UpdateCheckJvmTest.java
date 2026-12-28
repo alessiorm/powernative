@@ -22,7 +22,7 @@ public final class UpdateCheckJvmTest {
     static final String HEX = "ad232b1c519e8f14d1f6dbeaa2569847002714306bc93f18924dd3a7e8abe23e";
 
     static UpdateCheck.Asset apk(String tag) {
-        return new UpdateCheck.Asset("banana-native-" + tag + ".apk", "https://github.com/moceure/BananaNative/releases/download/" + tag + "/banana-native-" + tag + ".apk", 123456789, "sha256:" + HEX);
+        return new UpdateCheck.Asset("banana-native-" + tag + ".apk", "https://github.com/alessiorm/powernative/releases/download/" + tag + "/banana-native-" + tag + ".apk", 123456789, "sha256:" + HEX);
     }
     static UpdateCheck.Release rel(String tag, boolean draft, boolean pre, UpdateCheck.Asset... as) { return new UpdateCheck.Release(tag, draft, pre, "notes of " + tag, Arrays.asList(as)); }
     static String pick(int[] cur, UpdateCheck.Release... rs) { UpdateCheck.Update u = UpdateCheck.pick(Arrays.asList(rs), cur); return u == null ? null : u.tag(); }
@@ -88,22 +88,22 @@ public final class UpdateCheckJvmTest {
         eq("[x](", md("[x]("), "a broken link stays");
     }
 
-    static final UpdateCheck.Source GH = UpdateCheck.SOURCES.get(0), FJ = UpdateCheck.SOURCES.get(1);
+    static final UpdateCheck.Source GH = UpdateCheck.SOURCES.get(0), FJ = UpdateCheck.forgejo("moceure/BananaNative");
 
     static UpdateCheck.Asset fjApk(String tag) {
         return new UpdateCheck.Asset("banana-native-" + tag + ".apk", "https://git.eden-emu.dev/moceure/BananaNative/releases/download/" + tag + "/banana-native-" + tag + ".apk", 44791088, null);
     }
-    static UpdateCheck.Release ghRel(String tag) { return new UpdateCheck.Release(tag, false, true, "", Arrays.asList(apk(tag)), GH); }
+    static UpdateCheck.Release ghRel(String tag) { return new UpdateCheck.Release(tag, false, true, "", Arrays.asList(new UpdateCheck.Asset("test.apk", "https://github.com/test.apk", 1, null)), GH); }
     static UpdateCheck.Release fjRel(String tag) { return new UpdateCheck.Release(tag, false, false, "", Arrays.asList(fjApk(tag)), FJ); }
     static UpdateCheck.Update all(int[] cur, List<UpdateCheck.Release> gh, List<UpdateCheck.Release> fj) { return UpdateCheck.pickAll(Arrays.asList(gh, fj), cur); }
     static String where(UpdateCheck.Update u) { return u == null ? null : u.tag() + "@" + u.release.source.name; }
 
     /** The release sources: their fixed APIs, parsing both APIs' JSON (fixture: a recorded, trimmed Forgejo answer), the newest across sources, the asset hosts */
     static void sources(String fixture) throws java.io.IOException {
-        eq(2, UpdateCheck.SOURCES.size(), "two sources");
-        eq("GitHub", GH.name, "GitHub first");
-        eq("https://api.github.com/repos/moceure/BananaNative/releases?per_page=10", GH.api, "GitHub's API");
-        eq("git.eden-emu.dev", FJ.name, "then the Forgejo mirror");
+        eq(1, UpdateCheck.SOURCES.size(), "GitHub only");
+        eq("GitHub", GH.name, "production source");
+        eq("https://api.github.com/repos/alessiorm/powernative/releases?per_page=10", GH.api, "GitHub's API");
+        eq("git.eden-emu.dev", FJ.name, "optional Forgejo test source");
         eq("https://git.eden-emu.dev/api/v1/repos/moceure/BananaNative/releases?limit=10", FJ.api, "Forgejo's API");
         eq("https://git.eden-emu.dev/moceure/BananaNative/releases", FJ.page, "Forgejo's release page");
 
@@ -123,7 +123,7 @@ public final class UpdateCheckJvmTest {
         eq(44791088L, r.assets.get(0).size, "size");
         eq(null, r.assets.get(0).digest, "Forgejo gives no digest");
         UpdateCheck.Update u = UpdateCheck.pickAll(Arrays.asList(null, fj), UpdateCheck.appVersion("0.1.5"));
-        eq("v0.2.0@git.eden-emu.dev", where(u), "GitHub down: the Forgejo release");
+        eq("v0.2.0@git.eden-emu.dev", where(u), "new Forgejo release");
         eq(null, u == null ? "x" : u.sha256, "no SHA-256 to compare: the size is checked");
         eq(null, where(UpdateCheck.pickAll(Arrays.asList(null, fj), UpdateCheck.appVersion("0.2.0"))), "v0.2.0 is up to date");
         eq(true, UpdateCheck.allowedAsset(u == null ? null : u.apk.url, FJ), "its asset is on git.eden-emu.dev");
@@ -199,6 +199,7 @@ public final class UpdateCheckJvmTest {
         }
         // versions
         eq("0.1.4", v(UpdateCheck.tagVersion("v0.1.4")), "v tag");
+        eq(true, UpdateCheck.previewTag("v9.9.9-preview"), "preview tag");
         eq("0.1.4", v(UpdateCheck.tagVersion("0.1.4")), "bare tag");
         eq("1.20.300", v(UpdateCheck.tagVersion("V1.20.300")), "upper-case V, several digits");
         eq(null, v(UpdateCheck.tagVersion("v0.1.4-rc1")), "rc tag");
@@ -281,7 +282,7 @@ public final class UpdateCheckJvmTest {
         eq("v0.4.1", UpdateCheck.pick(Arrays.asList(fix, major), cur, UpdateCheck.skipsHotfix("hotfix")).tag(), "Hotfix: the hotfix");
         eq(null, UpdateCheck.pick(Arrays.asList(fix), UpdateCheck.appVersion("0.4.0"), UpdateCheck.skipsHotfix("stable")), "Stable on the weekly release: a hotfix after it is not offered");
         // the experimental Android 12 build's asset (..-android12.apk) is taken only by that build, and the other apps never take it, whatever the order
-        UpdateCheck.Asset a12 = new UpdateCheck.Asset("banana-native-v0.1.4-android12.apk", "https://github.com/moceure/BananaNative/releases/download/v0.1.4/banana-native-v0.1.4-android12.apk", 123456789, "sha256:" + HEX);
+        UpdateCheck.Asset a12 = new UpdateCheck.Asset("banana-native-v0.1.4-android12.apk", "https://github.com/alessiorm/powernative/releases/download/v0.1.4/banana-native-v0.1.4-android12.apk", 123456789, "sha256:" + HEX);
         eq("banana-native-v0.1.4.apk", UpdateCheck.apk(rel("v0.1.4", false, false, a12, apk("v0.1.4"))).name, "a normal app skips the android12 asset even when it is listed first");
         eq(null, UpdateCheck.apk(rel("v0.1.4", false, false, a12)), "a release with only the android12 asset is no update for a normal app");
         UpdateCheck.android12 = true;
@@ -324,7 +325,7 @@ public final class UpdateCheckJvmTest {
         eq(UpdateCheck.BAD_DIGEST, UpdateCheck.sha256("sha256:"), "no value");
 
         // cache-busting of the releases list's URL (Updater.releases asks UpdateCheck.busted(source.api, <now>))
-        String fj = "https://git.eden-emu.dev/api/v1/repos/moceure/BananaNative/releases?limit=10", gh = "https://api.github.com/repos/moceure/BananaNative/releases?per_page=10";
+        String fj = "https://git.eden-emu.dev/api/v1/repos/Wick3dPhant0m/BananaNative/releases?limit=10", gh = "https://api.github.com/repos/moceure/BananaNative/releases?per_page=10";
         eq(fj + "&_=1762600000000", UpdateCheck.busted(fj, "1762600000000"), "a URL with a query: & and the token");
         eq(gh + "&_=t", UpdateCheck.busted(gh, "t"), "GitHub's too");
         eq("https://example.test/releases?_=t", UpdateCheck.busted("https://example.test/releases", "t"), "a URL without a query: ?");
@@ -333,7 +334,7 @@ public final class UpdateCheckJvmTest {
         eq("https://example.test/r?a=1&_=t#x", UpdateCheck.busted("https://example.test/r?a=1#x", "t"), "before a fragment");
         eq(true, UpdateCheck.busted(FJ.api, "1").startsWith(FJ.api), "the source's URL is a prefix");
         eq(true, UpdateCheck.busted(GH.api, "1").startsWith(GH.api), "GitHub's as well");
-        eq(FJ.api, UpdateCheck.SOURCES.get(1).api, "the source's own URL is unchanged");
+        eq(GH.api, UpdateCheck.SOURCES.get(0).api, "the source's own URL is unchanged");
         eq(null, UpdateCheck.busted(null, "t"), "null");
 
         // release notes (ReleaseNotes)

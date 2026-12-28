@@ -6,7 +6,7 @@ This guide sets up a game with the phone alone. A Windows PC or a Mac prepares a
 ## What you need
 
 - Android 13 or newer, a 64-bit phone with a Snapdragon (Adreno) GPU and at least 12 GB of RAM, 16 GB for Mario Kart
-  World (`0400C3F00006E000`). Tested on a Snapdragon 8 Elite Gen 5 (Adreno 840) with 16 GB.
+  World (`0400C3F00006E000`), 8 GB for Mewgenics (`04009B802881A000`) with RAM Saver on. Tested on a Snapdragon 8 Elite Gen 5 (Adreno 840) with 16 GB.
 - Tested only with the phone's own Qualcomm (system) GPU driver and the latest Turnip; other drivers may not work
   ([GPU drivers](gpu-drivers.md)).
 - A phone cooler is recommended, strongly for Mario Kart World (`0400C3F00006E000`).
@@ -31,7 +31,7 @@ This guide sets up a game with the phone alone. A Windows PC or a Mac prepares a
 ## Steps
 
 1. **Copy your dump** to the phone, for example to `Switch2/DonkeyKongBananza`.
-2. **Install the app.** Download the APK from [Releases](https://git.eden-emu.dev/moceure/BananaNative/releases) and
+2. **Install the app.** Download the APK from [Releases](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/releases) and
    install it. Open **Banana Native**.
 3. **Allow file access.** The **Allow file access** card has an **Allow** button: it opens Android's settings, where
    you turn on **All files access** for Banana Native, then come back. (You can also skip it: a `.nup` file is then

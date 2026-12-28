@@ -11,6 +11,8 @@
 #ifndef VKA_PWBUSY_H
 #define VKA_PWBUSY_H
 #include <stdint.h>
+#include <unistd.h>
+#include <errno.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +32,36 @@ static inline int vkpb_del(vkpb_set *s, uint64_t k) {
     for (int i = 0; i < s->n; i++) if (s->k[i] == k) { memmove(&s->k[i], &s->k[i + 1], (size_t)(s->n - i - 1) * sizeof s->k[0]); s->n--; return 1; }
     return 0;
 }
+// A fixed 17-byte line per live key keeps the existing text format readable
+// after a process exit. Zero is an empty slot. Multiple simultaneous builds
+// can share a shader. Only the last one returning clears its line.
+typedef struct { uint64_t key[VKPB_MAX]; unsigned refs[VKPB_MAX]; } vkpb_slots;
+static inline int vkpb_change(vkpb_slots *s, uint64_t key, int begin) {
+    int empty = -1;
+    if (!key) return -1;
+    for (int i = 0; i < VKPB_MAX; i++) {
+        if (s->key[i] == key) {
+            if (begin) { s->refs[i]++; return -1; }
+            if (--s->refs[i]) return -1;
+            s->key[i] = 0;
+            return i;
+        }
+        if (!s->key[i] && empty < 0) empty = i;
+    }
+    if (!begin || empty < 0) return -1;
+    s->key[empty] = key;
+    s->refs[empty] = 1;
+    return empty;
+}
+static inline int vkpb_write_slot(int fd, int i, uint64_t key) {
+    char line[18];
+    if (fd < 0 || i < 0 || i >= VKPB_MAX) return 0;
+    snprintf(line, sizeof line, "%016llx\n", (unsigned long long)key);
+    ssize_t n;
+    do { n = pwrite(fd, line, 17, i * 17); } while (n < 0 && errno == EINTR);
+    return n == 17;
+}
+
 // A file's text, a hex key a line (as written by vkpb_format): the keys added. Lines that are not a key (empty, damaged, a truncated last one) are skipped
 static inline int vkpb_parse(vkpb_set *s, const char *t, size_t len) {
     int added = 0; size_t i = 0;

@@ -13,12 +13,17 @@ static _Atomic int g_fg_state, g_fg_mult;                 // frame generation: 0
 
 void vka_fps_fg(int state, int mult) { atomic_store(&g_fg_state, state); atomic_store(&g_fg_mult, mult); }
 
+// The launcher can miss a whole burst of frames during startup. Keep the first picture even when the FPS sample goes stale.
+static _Atomic int g_has_picture;
+int nxhost_has_picture(void) { return atomic_load(&g_has_picture); }
+
 void vka_fps_note(int shown, int generated) {
     if (!shown) return;
     uint64_t t = now_ns();
     if (!g_win_t0) g_win_t0 = t;
     g_out_n++;
     if (!generated) {
+        if (!g_last_base) atomic_store(&g_has_picture, 1);
         if (g_last_base && t - g_last_base < 1000000000ull) g_base_ns_sum += t - g_last_base;
         g_last_base = t; g_base_n++;
     }

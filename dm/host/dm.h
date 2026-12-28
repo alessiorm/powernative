@@ -57,22 +57,29 @@ typedef struct {
     uint64_t fps_target_ptr;   // a target frame rate the game steps by, an int32 at [main + fps_target_ptr] + fps_target_field (patch_nso.py, fps_target.py; hle_fpslock.c); 0 = none
     uint32_t fps_target_field;
     uint8_t fps_target_f32;
-    struct { char name[48]; uint64_t off; } ue_cvar[16];   // Unreal console variables found by their registered names (patch_nso.py, ue_cvar.py; UE_CVAR:<name>): each one's TAutoConsoleVariable
+    struct { char name[48]; uint64_t off; } ue_cvar[24];   // Unreal console variables found by their registered names (patch_nso.py, ue_cvar.py; UE_CVAR:<name>): each one's TAutoConsoleVariable
     int n_ue_cvar;
     uint64_t monolith_interval; // Monolith's native frame interval, an int32 at main + this (monolith_fps.py; hle_fpslock.c); 0 = not found
+    uint64_t fromsoft_flipper_table;   // FromSoftware's CSFlipper target frame-time table, floats of seconds in main's rodata (patch_nso.py, fps_target.py; hle_fpslock.c); 0 = none
+    uint32_t fromsoft_flipper_count;   // its slots
     int native_fps_blocked;    // a required timing correction did not match (the fixups table's NATIVE_FPS_BLOCKED): this main keeps its own engine frame limits
     uint64_t ue_fixed_ptr;     // Unreal's GEngine (main's offset of the global) and UEngine::FixedFrameRate in it, a float (patch_nso.py, ue_fixed_rate.py; hle_fpslock.c); 0 = none
     uint32_t ue_fixed_field;
     uint32_t ue_fixed_flag;    // bUseFixedFrameRate in UEngine: byte offset << 8 | bit mask; the rate is written only while it is set
+    uint32_t unity_nvn_count, unity_nvn_period;
     uint64_t unity_target_fps; // Unity's Application.targetFrameRate, an int32 at main + this (patch_nso.py, unity_fps.py; hle_fpslock.c); 0 = none
     uint64_t unity_qs_ptr;     // Unity's QualitySettings (main's offset of the global pointer); the current level's vSyncCount, an int32, is at
     uint32_t unity_qs_idx, unity_qs_arr, unity_qs_size, unity_qs_vsync;   // [obj + arr] + (int32)[obj + idx] * size + vsync; 0 = none
     uint32_t step_max;         // the largest step the frame step stubs give the game (the fixups table's STEP_MAX, patch_nso.py ctx.step_max); 0 = FSTEP_MAX
+    unsigned fstep_variable;
+    uint64_t fps_limit_state_off;   // selected integer frame limit for UI timers, independent of engine pacing
     uint64_t fps_state_off;   // frame step state page (patch_nso.py FRAME_STEP: Tears of the Kingdom 1.4.3 and Breath of the Wild 1.9.0 main); 0 = none
     unsigned oot_patches;      // this rewrite of Ocarina's main has the optional resolution, pool and timing stubs
     int64_t patch_off;         // patch area relative to the base; negative = before the base (image too large, see patch_nso.py FAR), and size does not include it
     uint64_t image_size, file_image_len, patch_len;   // only with the patch area before the base: whole image (with bss and key page), length of the image part of the file, patch area length
     uint64_t back_off, back_len;   // a second patch area after the image (patch_nso.py TWO: a text longer than a B reaches), inside size; 0 = none
+    struct { uint64_t off; uint32_t old_word, new_word; } alias_cut[10];
+    unsigned n_alias_cut;
     char build_id[33];         // First 16 bytes of the NSO build ID (hex); empty for older build outputs
     unsigned key_idx[4];       // key page index of each thread slot (K18, KTLS, KTLR, KGATE)
     const Elf64_Dyn *dyn;
@@ -123,6 +130,7 @@ size_t dm_sdk_swkbd_workbuf_offset(void);   // ShowKeyboardArg.workBuf offset de
 #define DM_SDK_OLD(major) ((major) > 0 && (major) <= 10)   // SDK 10 and older: NVN API 53, the shared-font address points at the TTF itself
 int dm_game_imports(const char *prefix);   // main or an NRO imports a symbol whose name starts with prefix (loader.c)
 void *guest_sym(const char *name);
+void *guest_lookup_symbol(const char *name);   // nn::ro global lookup, including forced replacements
 void *guest_next_sym(const void *caller, const char *name);
 void *guest_module_sym(uintptr_t base, const char *name);
 module_t *module_of(const void *p);
@@ -171,7 +179,13 @@ enum { OBS_UE_MALLOC = 21,                                       // Unreal's FMa
        OBS_FPS_VMODE_IV = 63, OBS_FPS_VMODE_MODE = 64,                  // a game's frame interval setter and 60 fps mode setter, at each one's store: the stored register in the parameter bits 0-4 (hle_fpslock.c vmode_gate)
        OBS_OOT_LODFORCE = 65,                                           // Ocarina of Time (main v131072): calcView's read of a model's forced LOD level (cmn w9,#1 after ldrsb w9,[xN,#0x84]; parameter bits 0-4 the LOD info register, 5-6 the site), w9 set per model (android/oot_lodforce.c, DM_OOT_LOD_FORCE)
        OBS_OOT_PVS = 66,                                                // Ocarina of Time (main v131072): IsCulled main+0xbb740's epilogue main+0xbb7f0 (w0 the result, x19 the PreComputedCulling manager), counted only (android/oot_pvs.c, DM_OOT_PVS_LOG)
-       OBS_MAX = 67 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
+       OBS_MEWG_CLOCK = 67,                                             // Mewgenics (main 2b5b50dd): the frame-time function's first read of its vsync clock, x9 the clock (android/mewg_clock.c)
+       OBS_MEWG_RAM = 68,                                               // Mewgenics (main 2b5b50dd): its Flash loader, the parser and the boot loop, the site in the parameter bits (android/mewg_ram.c)
+       OBS_SEAD_CTL = 69,                                               // sead's frame-rate controller, only observed: as OBS_SEAD_RATE, with the interval's offset / 4 from bit 15 (nso_code.py sead_observe, hle_fpslock.c sead_ctl)
+       OBS_SEAD_STEP = 70,                                              // The final str s0 of the framework's floating-point step (nso_code.py sead_step_find)
+       OBS_XC3_WIDE = 71,                                               // Xenoblade Chronicles 3 - Nintendo Switch 2 Edition (main v786432): 3D cameras and centered 2D layout viewports (kind in bits 5 up; android/xc3_wide.c)
+       OBS_XC2_WIDE = 72,                                               // Xenoblade Chronicles 2 - Nintendo Switch 2 Edition (main v1114112): 3D scene camera and centered 2D layout viewports (kind in bits 5 up; android/xc2_wide.c)
+       OBS_MAX = 73 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
 // A gate number's bits from 8 up are a parameter for its callback (OBS_REGION_GOT: the register that holds the address). Callbacks read the registers; a write to x0–x29 takes
 // effect when the gate returns (entry.S restores them from the frame), which OBS_STDALLOC_INIT and OBS_UE_REGION do
 void gate_obs_set(int id, void (*fn)(uint64_t *regs, int param));
@@ -196,6 +210,14 @@ void dm_guest_frame_tick(void);        // Called on every present (hle_nvn.c): w
 uint64_t dm_nvn_frame_count(void);
 uint64_t dm_nvn_sub_cpu_ns(void);     // Cumulative CPU nanoseconds of submit (excluding present)
 void dm_backtrace(uint64_t fp);
+// Strip a saved link register's instruction PAC without assuming the kernel's address width.
+static inline uint64_t dm_return_address(uint64_t address) {
+#if defined(__aarch64__)
+    // XPACLRI is a HINT (a no-op on CPUs without pointer authentication).
+    __asm__("mov x30, %0\n\thint #7\n\tmov %0, x30" : "+r"(address) : : "x30");
+#endif
+    return address;
+}
 void crash_watch_progress(uint32_t tick, const char *stage);
 void crash_watch_frame(void);
 void crash_watch_pregame_done(void);

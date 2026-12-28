@@ -1,0 +1,5 @@
+# What this game needs of an Android phone, for the launcher's readiness check (android/README.md "Readiness check"; the format in dm/games/README.md "Readiness rows").
+# Android: the game renders with Vulkan itself (SDL3's GPU layer); the guest Vulkan pass-through (docs/reference/rendering.md, "Guest Vulkan passed through to the device's driver") runs it on the phone's driver.
+# Playable: played on two devices, an AYN Thor (Adreno 740, 12 GB) and a Retroid Pocket Nova (8 GB, RAM saver on): the house, the map, battles, shops, saves; one session of 2 h 31 min on
+# the Nova. RAM saver is needed at 8 GB and advised at 12 GB (dm/games/04009B802881A000/README.md "Android"). Later acts not tried
+status	playable

@@ -190,8 +190,8 @@ Guest threads, their synchronization and how the host schedules them. Each entry
 
 - **Symptom:** Tomodachi Life: Living the Dream sometimes crashes during boot in the SDK's font metrics or glyph lookup.
 - **Cause:** NintendoWare keeps one scalable font engine per Horizon core. Two guest threads pinned to the same core can use it concurrently on the host. One can clear the font while the other reads it.
-- **Fix:** Serialize calls into the same engine and retain ownership between calls for same-core threads of equal or lower priority. The owner releases it when it blocks. The SDK still initializes and finalizes the engine, including the host work-buffer lifecycle.
-- **Found on:** [Tomodachi Life: Living the Dream](../../dm/games/010051F0207B2000/README.md).
+- **Fix:** Serialize calls into the same engine and retain ownership between calls for same-core threads of equal or lower priority. The owner releases it when it blocks. The SDK still initializes and finalizes the engine, including the host work-buffer lifecycle. The host's table holds 1,024 engines in use at once (`hle_fontll.c`; `font engines: <n> in use at once` at 64 and each doubling), and a slot belongs to an engine only while a thread owns it, is in it or waits for it. With 64 slots, freed only by Finalize, a boot thread that sets up more engines than that before it blocks filled the table: `[RED] more than 64 font engines: engine … is used without the exclusion of a core`, and every engine after them had no exclusion (Kirby and the Forgotten Land). Check: `make -C dm/host/tests GAME=<id> fontll`.
+- **Found on:** [Tomodachi Life: Living the Dream](../../dm/games/010051F0207B2000/README.md), [Kirby and the Forgotten Land](../../dm/games/01004D300C5AE000/README.md#found-on-this-game) (the table).
 
 ## Synchronization and address arbitration
 
@@ -240,6 +240,15 @@ Guest threads, their synchronization and how the host schedules them. Each entry
 - **Fix:** a per-build cut makes that one `release` a `ret` (its `patches.py`); the destructor frees nothing and the step rewrites every field.
 - **Check:** `dm/tools/check_thread_cuts.py` replays the original construction, release and `removeReference` instructions with a forced late release: the original faults at the recorded null-manager load; normal release-before-rebuild succeeds; the registered cut preserves the new task. This controlled replay has no host mutex or graphics implementation in its failure path.
 - **Found on:** [The Legend of Zelda: Link's Awakening](../../dm/games/01006BB00C6F0000/README.md). How it was found is in [05](../agents/05-debugging.md#racy-crashes-load-trace-gates).
+
+### Two first tasks of a parallel draw job lose their order
+
+- **Symptom:** Mario Kart World's haze over distant scenery flickers: thick for one picture, then normal, in 12 to 25 % of the pictures while the camera stands still. The rest of the picture, the HUD, the camera and the sun do not change, and no graphics switch (barriers, passes, deferred updates) changes the rate.
+- **Cause:** an order the game leaves to timing. Its parallel draw job starts every worker on a task assigned to that core, with no dependency between them. Core 0's fills the view's environment constants and sets a ready bit; core 1's binds those constants for the weather map, or a block of zeros while the bit is clear. On the console the first is ahead; on a phone it is by 1.1 ms at the median, and the workers start up to milliseconds apart on unequal cores. A map drawn with zeros is the map of another weather state. A compute shader samples it, the CPU reads the result back, and the fog constants a few frames later are wrong for one picture.
+- **Fix:** a per-build cut in the game's `patches.py`. The game keeps the last frame's ready mask beside this frame's, and the reader now accepts either bit. It then binds the last frame's constants, as the game itself does between setting the bit and storing the new address. A wait for the bit instead could hang where both tasks land on one worker. The host cannot order tasks that share no wait.
+- **Check:** `dm/tools/tests/test_mkw_env_ready.py` runs both instruction sequences for every state of the masks. On a phone, count the distinct values of the fog constants with the kart still: two before, one after.
+- **How it was found:** follow the wrong value back, not the picture: constants, the CPU code that wrote them, the readback, the texture it sampled, that texture's draws. The bad draws differed from the good ones in the address of one uniform block, and that block was all zeros. Search for a zero-filled fallback in the game before suspecting an upload race.
+- **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md#haze-flicker-android) 1.8.0 and 1.9.0. A search of the `main` of 31 other games for a mask kept this way and a reader that tests its bit gave three hits, none of them this bug where checked: in Tears of the Kingdom and Ocarina of Time the six readers looked at skip the work instead of binding zeros, and the third is a state counter.
 
 ### The thread handle at ThreadLocalRegion+0x110 (SDK 22)
 
@@ -300,6 +309,13 @@ The yield back-off (`DM_YIELD_BACKOFF`) and the rewriter's spin waits (`patch_ns
 - **Fix:** a yield is progress only when x19–x28 differ from both of the last two yields (`thr_yield` in `hle_thread.c`): a loop that comes back to the registers of the yield before last is waiting, and the run goes on to the back-off. Counters and cursors (Animal Crossing's grid walk, Breath of the Wild's batches) never come back, so they still return at once.
 - **Found on:** [Hades](../../dm/games/0100535012974000/README.md), with [Network requests stay on hold before they settle](services.md#network-requests-stay-on-hold-before-they-settle). Neither change alone was enough: in 60 s of its smoke route the process used 117 s of CPU on `main`, 119 s with only the nifm change (627 million submits, a pass now ended at the second query) and 122 s with only this one (1.38 billion queries, the 50 ms hold still timed out). With both it used 62 s, as with the poll thread's yields turned into sleeps: 216,000 yields, most of them back-off sleeps.
 - **Check:** a temporary per-thread count of the yields only this rule keeps in a run, and of the back-off sleeps those runs then took, on boots and play of other games: Tears of the Kingdom's main thread and ModuleSystem workers about 0.1% of their yields (761 of 926,116 on the main thread in 120 s) and no back-off sleep; Breath of the Wild outdoors at most 7 per thread in 150 s, no back-off sleep; Three Houses up to 95 per thread, Donkey Kong Country: Tropical Freeze about 1,000 on the main thread, neither with a back-off sleep from them; Kirby at most 1; Celeste, BALL x PIT, Bayonetta and Ghost Trick none. Their frame rates matched `main` in runs that kept the window's focus (a run whose window loses focus to another app drops to about 30 fps, on `main` as well).
+
+### Exact 20 µs barrier sleeps and multi-site yield rings
+
+- **Symptom:** Workers keep yielding at a barrier without parking or backing off.
+- **Cause:** The precise sleep loop returns within 20 µs of the deadline, so an exact 20 µs request returned immediately. Repeated sites could evict other signatures from the two-entry yield history.
+- **Fix:** Park directly for short sleeps. Keep four distinct recent yield signatures and include short barrier sleeps in the run. Zero-timeout waits still use only two signatures so a changing wait target counts as progress.
+- **Found on:** [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md) and [Ocarina of Time](../../dm/games/0400486024DEC000/README.md) in [nxnative #4351](https://github.com/seedds/nxnative/pull/4351).
 
 ## Events and notifications
 
@@ -365,3 +381,10 @@ The yield back-off (`DM_YIELD_BACKOFF`) and the rewriter's spin waits (`patch_ns
 - **Cause:** the compiler spills the loaded register to its stack between the exclusive load and store. An intervening store in the same reservation granule clears the reservation on affected CPUs.
 - **Fix:** rewrite that four-instruction loop to an acquire-release swap, the original spill, a zero status and a no-op. Leave a candidate alone if another direct branch can enter its interior. On Android the loader verifies LSE support when the rewriter emits a swap.
 - **Found on:** [Pokémon Legends: Arceus](../../dm/games/01001F5010DFA000/README.md), upstream on iOS. The Android rewriter fixtures cover the observed instructions.
+
+### A touch aborts the game on some MediaTek devices
+
+- **Symptom:** Touching the screen aborts the game in `CheckJNI::NewStringUTF` from MediaTek's `boostfwk`.
+- **Cause:** Linux keeps at most 15 bytes of a thread name. Truncating a guest name at that limit can split a UTF-8 character. The vendor touch booster reads the thread's name from procfs and passes it to JNI.
+- **Fix:** Use printable ASCII for Android thread names, replacing runs of other bytes with an underscore. The guest thread table still retains the full name for diagnostics, and ASCII prefixes used for thread placement are preserved.
+- **Found on:** [Super Mario Odyssey](../../dm/games/0100000000010000/README.md) on an Anbernic RG557, reported in [Peanuts Native #2745](https://github.com/igawa6/peanuts-native/issues/2745).

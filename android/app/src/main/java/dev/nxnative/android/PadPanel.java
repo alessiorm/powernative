@@ -106,6 +106,10 @@ final class PadPanel {
      * reads them), so the panel confirms where the game does (by position, the right button; with Xbox button label swap's "swap buttons A/B", the one labelled A).
      * A D-pad or shoulder source is skipped (they move through the panel); without one, the positions' default.
      */
+    static int[] confirmBack(String gameMap, String deviceMap, boolean swapAB, boolean labelled) {
+        return confirmBack(deviceMap.isEmpty() ? gameMap : deviceMap, swapAB ? 2 : labelled ? 1 : 0);
+    }
+
     static int[] confirmBack(String spec, int labelled) {
         PadMap m = PadMap.parse(spec, labelled);
         int a = -1, b = -1;

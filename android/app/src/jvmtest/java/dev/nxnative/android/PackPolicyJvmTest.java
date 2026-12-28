@@ -8,6 +8,11 @@ public final class PackPolicyJvmTest {
     public static void main(String[] a) {
         for (String line : a) {
             String[] f = line.split(" ");
+            if (f[0].equals("memory")) {
+                System.out.println(PackPolicy.packReady(f[1].equals("1"), Long.parseLong(f[2]) << 20,
+                        Long.parseLong(f[3]) << 20, Long.parseLong(f[4]) << 20));
+                continue;
+            }
             if (f[0].equals("workers")) { System.out.println(PackPolicy.workers(Integer.parseInt(f[1]), Integer.parseInt(f[2]))); continue; }
             int pct = Integer.parseInt(f[0]), th = Integer.parseInt(f[2]);
             boolean ch = f[1].equals("1"), ov = f[4].equals("1");

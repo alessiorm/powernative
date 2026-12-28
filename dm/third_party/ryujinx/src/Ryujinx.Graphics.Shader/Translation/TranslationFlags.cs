@@ -32,5 +32,6 @@ namespace Ryujinx.Graphics.Shader.Translation
         // such an address reads the GPU's page table as far as the shader indexes, and an unmapped page reads 0; on Metal a read past the bound buffer reached
         // whatever lay after it in the GPU's address space
         MetalStorageBounds = 1 << 9,
+        VulkanFirstStore = 1 << 10,
     }
 }

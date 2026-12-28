@@ -45,7 +45,7 @@ HLE("EOS_Initialize", int32_t, h_eos_Initialize, const void *options) {
 }
 
 HLE_FORCE("_ZN2nn2ro12LookupSymbolEPmPKc", "look up a definition by name in the loaded modules", Result, h_ro_LookupSymbol, uintptr_t *out, const char *name) {
-    void *p = name ? guest_sym(name) : NULL;
+    void *p = name ? guest_lookup_symbol(name) : NULL;
     static int n; if (n++ < 40) LOG("ro::LookupSymbol %s → %p", name ? name : "(null)", p);
     if (!p) { static int red; if (!red++) LOG("[RED] ro::LookupSymbol cannot find %s (first case)", name ? name : "(null)"); return RO_FAIL; }
     if (out) *out = (uintptr_t)p;

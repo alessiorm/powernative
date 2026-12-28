@@ -9,8 +9,8 @@
 # a game (or say why it changes).
 # Usage: build.sh [work folder]   (default: a temporary folder; the source is cloned there, the binary and licences are written beside this script)
 set -eu
-TAG=vulkan-sdk-1.4.363.0                          # the newest SPIRV-Cross release on 2026-10-26, the version Homebrew ships (1.4.363.0)
-COMMIT=f11ba9f0b21ba8fc15153d50a2a1ae31ab1cf8f7   # what TAG names; the build stops when it names another
+TAG=vulkan-sdk-1.4.370.0
+COMMIT=9386697ee5848b5244ebd39009568822a9d915bb
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=${1:-$(mktemp -d -t spirv-cross)}
 mkdir -p "$WORK"

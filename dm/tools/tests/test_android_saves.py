@@ -1,5 +1,5 @@
 """The Android launcher's save backup / restore (SaveStore.java: verified copies of the save and its device save, the automatic backup before a restore, the lock, the
-roll-forward journal it shares with the host's plat_rename_swap) and its game table (Profile.java), on the JVM: javac compiles them with a stub BuildConfig and
+roll-forward journal it shares with the host's plat_rename_swap) and its game table (Profile.java, with PanelRates.java for the frame limits), on the JVM: javac compiles them with a stub BuildConfig and
 android/app/src/jvmtest's LauncherJvmTest. Also: the lock held by another process, and the journal's recovery rules checked against the host's own plat_swap_recover
 (its swap code cut out of dm/host/plat/plat_android.c and compiled for the local POSIX host), case by case, so the two sides keep one format and one set of rules.
 Skipped without a JDK (the C half: without cc)."""
@@ -43,7 +43,7 @@ def swap_code():
     """plat_android.c's journal: swap_rm_cb … plat_swap_recover, without plat_rename_swap (Linux's renameat2). macOS's nftw refuses a file as its root (ENOTDIR),
     which bionic's and glibc's take, so on the Mac swap_rm_tree removes a file itself"""
     s = PLAT.read_text()
-    a = s.index('static int swap_rm_cb'); b = s.index('// Linux keeps an application')
+    a = s.index('static int swap_rm_cb'); b = s.index('#include "save_delta.h"')
     code = re.sub(r'int plat_rename_swap\(.*?\n}\n', '', s[a:b], flags=re.S)
     rm = 'static int swap_rm_tree(const char *p) { return nftw(p, swap_rm_cb, 16, FTW_DEPTH | FTW_PHYS); }'
     assert rm in code
@@ -79,6 +79,20 @@ def scenarios(root):
         s = base(r); a = copy(s, '.new', {'slot0.bin': 'newer', 'c.bin': 'c'}); (s / 'stale.bin').unlink()
         Path(str(s) + '.pend2').write_text(str(a)); (a / 'c.bin').rename(s / 'c.bin'); return s
 
+    def case_dir(r):
+        s = base(r)
+        (s / 'dir').mkdir()
+        (s / 'dir/keep').write_text('keep')
+        a = copy(s, '.new', {'DIR/keep': 'keep'})
+        Path(str(s) + '.pend1').write_text(str(a))
+        return s
+
+    def delta_pend2(r):
+        s = base(r)
+        a = copy(s, '.new', {'slot0.bin': 'changed', 'dir/add': 'new'})
+        Path(str(s) + '.pend2').write_text(str(a))
+        return s
+
     def empty_pend2(r):
         s = base(r); a = copy(s, '.new', {'only.bin': 'only'}); Path(str(s) + '.pend1').write_text(str(a)); Path(str(s) + '.pend2').write_text(''); return s
 
@@ -102,7 +116,7 @@ def scenarios(root):
     def legacy_old(r):
         s = base(r); o = Path(str(s) + '.old'); shutil.move(str(s), str(o)); return s
 
-    return {'pend1': pend1, 'pend2_partial': pend2_partial, 'empty_pend2': empty_pend2, 'pend1_gone': pend1_gone, 'foreign': foreign, 'foreign_dir': foreign_dir,
+    return {'case_dir': case_dir, 'delta_pend2': delta_pend2, 'pend1': pend1, 'pend2_partial': pend2_partial, 'empty_pend2': empty_pend2, 'pend1_gone': pend1_gone, 'foreign': foreign, 'foreign_dir': foreign_dir,
             'legacy_old': legacy_old, 'both_markers': both_markers, 'emptied_copy': emptied_copy}
 
 
@@ -115,7 +129,7 @@ class LauncherJvm(unittest.TestCase):
         (d / 'stub').mkdir()
         (d / 'stub/BuildConfig.java').write_text(STUB)
         cls.classes = d / 'classes'
-        subprocess.run(['javac', '-Xlint:all,-try', '-Werror', '-d', str(cls.classes), str(WORDS), str(SRC / 'SaveStore.java'), str(SRC / 'SaveMigrate.java'), str(SRC / 'Profile.java'), str(TEST), str(d / 'stub/BuildConfig.java')],
+        subprocess.run(['javac', '-Xlint:all,-try', '-Werror', '-d', str(cls.classes), str(WORDS), str(SRC / 'SaveStore.java'), str(SRC / 'SaveMigrate.java'), str(SRC / 'Profile.java'), str(SRC / 'PanelRates.java'), str(TEST), str(d / 'stub/BuildConfig.java')],
                        check=True, capture_output=True, text=True)
 
     @classmethod
@@ -170,8 +184,96 @@ class LauncherJvm(unittest.TestCase):
                         if name != 'emptied_copy': self.assertNotIn('[RED]', rh.stdout)   # the emptied copy is logged: stage 1 refused, the marker dropped
                         self.assertFalse(ra.stdout.startswith('refused'), ra.stdout)
                         if name == 'emptied_copy': self.assertEqual((sh / 'slot0.bin').read_text(), 'slot0 new', 'the save survives')
+                        if name == 'case_dir':
+                            self.assertEqual(tree(sh), {'DIR': None, 'DIR/keep': b'keep'})
+                        if name == 'delta_pend2':
+                            self.assertEqual((sh / 'stale.bin').read_text(), 'stale')
+                            self.assertEqual((sh / 'slot0.bin').read_text(), 'changed')
+                            self.assertEqual((sh / 'dir/add').read_text(), 'new')
                         if name == 'both_markers': self.assertEqual((sh / 'slot0.bin').read_text(), 'new')
                         self.assertFalse(any(k.endswith(('.pend1', '.pend2', '.old', '.restore', '.new')) for k in tree(host)), f'{name}: {list(tree(host))}')
+
+
+@unittest.skipUnless(shutil.which('cc'), 'no C compiler')
+class RecoveryErrors(unittest.TestCase):
+    def test_unreadable_journal_and_staging_tree(self):
+        for call, definition in (
+            ('metadata', '#define lstat(p,s) (strstr(p, ".restore/") ? (errno = EIO, -1) : lstat(p,s))'),
+            ('read', '#define read(fd,p,n) (errno = EIO, -1)'),
+            ('readdir', '#define readdir(d) (errno = EIO, (struct dirent *)0)'),
+        ):
+            with self.subTest(call=call), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                save = scenarios(d)['pend1'](d / 'case')
+                (d / 'recover.c').write_text(HARNESS % (definition + '\n' + swap_code()))
+                subprocess.run(['cc', '-std=gnu11', '-o', str(d / 'recover'), str(d / 'recover.c')], check=True)
+                before = tree(d / 'case')
+                subprocess.run([str(d / 'recover'), str(save)], check=True)
+                self.assertEqual(tree(d / 'case'), before)
+
+
+@unittest.skipUnless(shutil.which('cc'), 'no C compiler')
+class Delta(unittest.TestCase):
+    def test_stage_and_publish(self):
+        # Exercise the actual Android staging and publication functions on a temporary filesystem.
+        # Report FUSE and no xattrs. Use the host copy loop with the Darwin stat field names.
+        src = PLAT.read_text()
+        clone = src[src.index('static int copy_file('):src.index('static int swap_rm_cb')]
+        delta = src[src.index('#include "save_delta.h"'):src.index('// Linux keeps an application')]
+        code = r"""
+#include <stdint.h>
+#ifdef __APPLE__
+#define st_atim st_atimespec
+#define st_mtim st_mtimespec
+#endif
+#define llistxattr(p,b,n) (errno = ENOTSUP, -1)
+#define lgetxattr(p,k,b,n) (-1)
+#define lsetxattr(p,k,b,n,f) (-1)
+struct statfs { long f_type; };
+#define statfs(p,s) ((s)->f_type = 0x65735546, 0)
+#define plat_rename_swap(a,b) (abort(), -1)
+""" + clone + swap_code() + delta
+        main = """
+int main(int argc, char **argv) {
+    int partial = 0;
+    if (plat_stage_save(argv[1], argv[2], argv[3], &partial)) return 2;
+    if (argc == 5 && partial && plat_publish_save(argv[3], argv[2], partial)) return 3;
+    puts(partial ? "delta" : "full"); return 0;
+}"""
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / 'stage.c').write_text('#define _DARWIN_C_SOURCE 1\n' + (HARNESS % code).split('int main(')[0] + main)
+            subprocess.run(['cc', '-std=gnu11', '-I', str(PLAT.parent), '-o', str(d / 'stage'), str(d / 'stage.c')], check=True)
+            for case in ('add', 'publish', 'delete', 'case', 'type'):
+                with self.subTest(case=case):
+                    base = d / case / 'save'
+                    work, out = base.with_suffix('.work'), base.with_suffix('.new')
+                    (base / 'dir').mkdir(parents=True)
+                    (base / 'dir/keep').write_bytes(b'keep')
+                    (base / 'data').write_bytes(b'old')
+                    keep = (base / 'dir/keep').stat().st_ino
+                    shutil.copytree(base, work)
+                    (work / 'data').write_bytes(b'new')
+                    (work / 'dir/add').write_bytes(b'add')
+                    if case == 'delete': (work / 'dir/keep').unlink()
+                    if case == 'case': (work / 'data').rename(work / 'DATA')
+                    if case == 'type':
+                        (work / 'data').unlink()
+                        (work / 'data').mkdir()
+                    args = [d / 'stage', work, base, out] + (['publish'] if case == 'publish' else [])
+                    result = subprocess.check_output(args, text=True).strip()
+                    self.assertEqual(result, 'delta' if case in ('add', 'publish') else 'full')
+                    if case == 'publish':
+                        self.assertEqual(tree(base), tree(work))
+                        self.assertEqual((base / 'dir/keep').stat().st_ino, keep)
+                        self.assertFalse(base.with_suffix('.pend2').exists())
+                    elif case == 'add':
+                        self.assertFalse((out / 'dir/keep').exists())
+                        self.assertEqual((out / 'data').read_bytes(), b'new')
+                        self.assertEqual((out / 'dir/add').read_bytes(), b'add')
+                        self.assertEqual((base / 'data').read_bytes(), b'old')
+                    else:
+                        self.assertEqual(tree(out), tree(work))
 
 
 if __name__ == '__main__':

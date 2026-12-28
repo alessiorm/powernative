@@ -4,7 +4,12 @@
 // waits in the fault handler and its write lands in the new mapping, a write-protected page of the shared mapping (the dirty tracker's mprotect) faults and is written
 // after the handler opens it, a part taken by a placement is cut out and its file blocks punched, and the rest goes back to anonymous memory with its bytes
 #define _GNU_SOURCE 1
+#include <unistd.h>
+#include <sys/syscall.h>
+static int deny_maps, deny_moves;
+#define syscall(n, ...) (((deny_maps && (n) == __NR_mmap) || (deny_moves && (n) == __NR_mremap)) ? (errno = ENOMEM, -1L) : syscall(n, __VA_ARGS__))
 #include "../../gfx/vk_android/vka_fileback.h"
+#undef syscall
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -32,7 +37,40 @@ static void on_segv(int sig, siginfo_t *si, void *uc) {
 static uint8_t pat(int page, int i) { return (uint8_t)(page * 31 + i * 7 + 1); }
 static void *writer(void *arg) { (void)arg; while (!atomic_load(&g_swap)) sched_yield(); g_lo[5 * PG + 100] = 0xAB; return NULL; }
 
+static int cut_range(vkfb_tab *tab, uintptr_t lo, uintptr_t hi, vkfb_piece *out, int max) {
+    int i, count = 0;
+    vkfb_piece part;
+    while ((i = vkfb_overlap(tab, lo, hi, &part)) >= 0) {
+        if (count < max) out[count] = part;
+        vkfb_remove(tab, i, part);
+        count++;
+        lo = part.hi;
+    }
+    return count;
+}
+
+static void test_fragmentation(void) {
+    vkfb_tab t = {0};
+    if (!vkfb_prepare(&t, 128 * PG)) { CHECK(0, "initial reserve"); return; }
+    vkfb_tab_add(&t, PG, 129 * PG, 0, 7);
+    deny_maps = 1;
+    CHECK(!vkfb_prepare(&t, 256 * PG) && t.n == 1 && t.p[0].fd == 7, "failed growth leaves pool intact");
+    for (int j = 2; j < 129; j += 2)
+        CHECK(cut_range(&t, j * PG, (j + 1) * PG, NULL, 0) == 1, "split at %d", j);
+    CHECK(t.n == 64 && t.p[63].off == 126 * PG, "surviving tail");
+    CHECK(cut_range(&t, 3 * PG, 127 * PG, NULL, 0) == 62 && t.n == 2, "large release without allocation");
+    vkfb_piece part;
+    CHECK(vkfb_overlap(&t, 3 * PG, 127 * PG, &part) < 0, "no stale ranges");
+    deny_maps = 0;
+    CHECK(vkfb_prepare(&t, 256 * PG), "grow after release");
+    vkfb_tab_add(&t, 3 * PG, 127 * PG, 0, 9);
+    CHECK(vkfb_overlap(&t, 5 * PG, 6 * PG, &part) == 1 && part.fd == 9 && part.off == 2 * PG, "reused address");
+    CHECK(t.p[0].fd == 7 && t.p[2].off == 126 * PG, "both tails survive growth");
+    munmap(t.p, t.cap * sizeof *t.p);
+}
+
 int main(void) {
+    test_fragmentation();
     const char *dir = getenv("TMPDIR"); if (!dir || !*dir) dir = "/tmp";
     struct sigaction sa = {0}; sa.sa_sigaction = on_segv; sa.sa_flags = SA_SIGINFO; sigaction(SIGSEGV, &sa, NULL);
     int pm = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
@@ -45,6 +83,24 @@ int main(void) {
     CHECK(fd >= 0, "unlinked file in %s: %s", dir, strerror(err)); if (fd < 0) return 1;
     uint64_t next = 0; int64_t off0 = vkfb_alloc(fd, &next, 3 * PG), off = vkfb_alloc(fd, &next, NP * PG);   // (a piece before it: offsets are the file's)
     CHECK(off0 == 0 && off == 3 * PG && next == (3 + NP) * PG, "alloc %lld %lld", (long long)off0, (long long)off);
+
+    vkfb_run all = {(uintptr_t)g_lo, (uintptr_t)g_lo + NP * PG};
+    uint64_t bytes; int lost_map;
+    deny_maps = 1;
+    CHECK(vkfb_to_file(fd, off, all.lo, NP * PG, &all, 1, pm, &bytes, &lost_map) == -ENOMEM &&
+          !lost_map && !bytes && *g_lo == pat(0, 0), "failed staging leaves anonymous data intact");
+    deny_maps = 0;
+    CHECK(vkfb_to_anon(-1, off, all.lo, NP * PG, &all, 1, &bytes, &lost_map) == -EBADF &&
+          !lost_map && *g_lo == pat(0, 0), "failed extent scan cannot replace data");
+
+    // Model a failed fixed move that removed its destination. If recovery
+    // also fails, the caller must keep the only remaining copy in the file.
+    void *hole = vkfb_mmap(NULL, PG, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void *stage = vkfb_mmap(NULL, PG, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (hole == MAP_FAILED || stage == MAP_FAILED || munmap(hole, PG)) return 1;
+    deny_moves = deny_maps = 1;
+    CHECK(vkfb_move(stage, (uintptr_t)hole, PG, &lost_map) == -ENOMEM && lost_map < 0, "missing destination after failed recovery");
+    deny_moves = deny_maps = 0;
 
     // to the file, with a writer that faults during the move
     pthread_t th; pthread_create(&th, NULL, writer, NULL);
@@ -79,11 +135,12 @@ int main(void) {
     CHECK(pread(fd, &b, 1, off + 21 * PG + 7) == 1 && b == 0x77, "and the write is in the file");
 
     // a placement over pages 20-29: new memory over the range (here anonymous) with the bytes, then the piece cut out and its file range punched
-    vkfb_tab tab = {0}; CHECK(vkfb_tab_add(&tab, (uintptr_t)g_lo, (uintptr_t)g_lo + NP * PG, (uint64_t)off, fd), "table");
+    vkfb_tab tab = {0}; if (!vkfb_prepare(&tab, NP * PG)) return 1;
+    vkfb_tab_add(&tab, all.lo, all.hi, off, fd);
     uint8_t *keep = malloc(10 * PG); memcpy(keep, g_lo + 20 * PG, 10 * PG);
     CHECK(mmap(g_lo + 20 * PG, 10 * PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == g_lo + 20 * PG, "placed stand-in");
     memcpy(g_lo + 20 * PG, keep, 10 * PG); free(keep);
-    vkfb_piece cut[4]; int nc = vkfb_cut(&tab, (uintptr_t)g_lo + 20 * PG, (uintptr_t)g_lo + 30 * PG, cut, 4);
+    vkfb_piece cut[4]; int nc = cut_range(&tab, (uintptr_t)g_lo + 20 * PG, (uintptr_t)g_lo + 30 * PG, cut, 4);
     CHECK(nc == 1 && cut[0].off == (uint64_t)off + 20 * PG && cut[0].hi - cut[0].lo == 10 * PG && cut[0].fd == fd, "cut: %d", nc);
     for (int i = 0; i < nc; i++) CHECK(vkfb_punch(fd, cut[i].off, cut[i].hi - cut[i].lo) == 0, "punch");
     CHECK(tab.n == 2 && tab.p[0].hi == (uintptr_t)g_lo + 20 * PG && tab.p[1].lo == (uintptr_t)g_lo + 30 * PG && tab.p[1].off == (uint64_t)off + 30 * PG, "two pieces left");
@@ -113,15 +170,16 @@ int main(void) {
 
     // the table's cut: an edge, the middle, a cut over two pieces, the whole
     // (two files, as vka_mem.c's one file per pool: 7 and 9; a piece and what is cut from it keep their file)
-    vkfb_tab u = {0}; vkfb_tab_add(&u, 0x10000, 0x20000, 0, 7); vkfb_tab_add(&u, 0x30000, 0x40000, 0x100000, 9);
+    vkfb_tab u = {0}; if (!vkfb_prepare(&u, 32 * PG)) return 1;
+    vkfb_tab_add(&u, 0x10000, 0x20000, 0, 7); vkfb_tab_add(&u, 0x30000, 0x40000, 0x100000, 9);
     vkfb_piece o[4];
-    CHECK(vkfb_cut(&u, 0x18000, 0x34000, o, 4) == 2 && o[0].lo == 0x18000 && o[0].off == 0x8000 && o[0].fd == 7 && o[1].lo == 0x30000 && o[1].hi == 0x34000 && o[1].off == 0x100000 && o[1].fd == 9, "cut over two pieces");
+    CHECK(cut_range(&u, 0x18000, 0x34000, o, 4) == 2 && o[0].lo == 0x18000 && o[0].off == 0x8000 && o[0].fd == 7 && o[1].lo == 0x30000 && o[1].hi == 0x34000 && o[1].off == 0x100000 && o[1].fd == 9, "cut over two pieces");
     CHECK(u.n == 2 && u.p[0].hi == 0x18000 && u.p[1].lo == 0x34000 && u.p[1].off == 0x104000 && u.p[1].fd == 9, "their rests");
-    CHECK(vkfb_cut(&u, 0x12000, 0x13000, o, 4) == 1 && u.n == 3 && u.p[1].lo == 0x13000 && u.p[1].off == 0x3000 && u.p[0].fd == 7 && u.p[1].fd == 7, "a middle cut splits: n %d", u.n);
+    CHECK(cut_range(&u, 0x12000, 0x13000, o, 4) == 1 && u.n == 3 && u.p[1].lo == 0x13000 && u.p[1].off == 0x3000 && u.p[0].fd == 7 && u.p[1].fd == 7, "a middle cut splits: n %d", u.n);
     CHECK(vkfb_tab_uses(&u, 7) && vkfb_tab_uses(&u, 9) && !vkfb_tab_uses(&u, 8), "files in use");
-    CHECK(vkfb_cut(&u, 0x30000, 0x40000, o, 4) == 1 && o[0].fd == 9 && !vkfb_tab_uses(&u, 9) && vkfb_tab_uses(&u, 7), "file 9's last piece out: its file can close");
-    CHECK(vkfb_cut(&u, 0, 0x100000, o, 4) == 2 && u.n == 0 && !vkfb_tab_uses(&u, 7), "everything");
-    free(u.p); free(tab.p);
+    CHECK(cut_range(&u, 0x30000, 0x40000, o, 4) == 1 && o[0].fd == 9 && !vkfb_tab_uses(&u, 9) && vkfb_tab_uses(&u, 7), "file 9's last piece out: its file can close");
+    CHECK(cut_range(&u, 0, 0x100000, o, 4) == 2 && u.n == 0 && !vkfb_tab_uses(&u, 7), "everything");
+    munmap(u.p, u.cap * sizeof *u.p); munmap(tab.p, tab.cap * sizeof *tab.p);
     close(fd); if (pm >= 0) close(pm);
     printf("t_android_fileback: %s (%d failures)\n", fails ? "FAIL" : "ok", fails);
     return fails != 0;

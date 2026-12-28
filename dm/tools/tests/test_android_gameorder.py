@@ -50,8 +50,8 @@ class GameOrderSource(unittest.TestCase):
         # #381: with no game the round Add game button was hidden and the welcome card had no button of its own
         refresh = self.main[self.main.index('void refresh() {'):]
         refresh = refresh[:refresh.index('Reorder games') if 'Reorder games' in refresh else 4000]
-        self.assertNotIn('View.GONE', refresh[:refresh.index('workTiles.clear()')])
         self.assertIn('addFab.setVisibility(View.VISIBLE)', refresh)
+        self.assertNotIn('addFab.setVisibility(View.GONE)', self.main)
         self.assertIn('addFab.requestFocus()', refresh)
         self.assertNotIn('emptyCard', self.main)
 

@@ -32,7 +32,7 @@ Each game start writes a log. To send it:
 
 ## Opening an issue
 
-Open an [issue](https://git.eden-emu.dev/moceure/BananaNative/issues/new/choose) with the form. It asks for:
+Open an [issue](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/issues/new/choose) with the form. It asks for:
 
 - what happened, and what you did just before;
 - the phone, its chip and RAM, and the Android version;
@@ -42,5 +42,5 @@ Open an [issue](https://git.eden-emu.dev/moceure/BananaNative/issues/new/choose)
 - the log (**Share log**).
 
 Screenshots or a short video help for a wrong picture. Questions and "it runs on my phone" reports go to
-[issues](https://git.eden-emu.dev/moceure/BananaNative/issues). Please don't attach, offer or link game files, keys
+[issues](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/issues). Please don't attach, offer or link game files, keys
 or firmware.

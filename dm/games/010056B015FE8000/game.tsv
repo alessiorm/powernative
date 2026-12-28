@@ -14,6 +14,7 @@ pad_layout	full
 
 # ---- Versions ----
 build	v131072	1.0.3	main=3c10ec35c5ef4c3686b4053afb0e58e7	subsdk0=be1ee79a9968a35a6b63fc8f1036a6d4	sdk=e8cdceb1e77a8465fe20f21928e8d296
+build	v65536	1.0.2	main=e43525f22282a47785aaed2dfff6e2e9	subsdk0=be1ee79a9968a35a6b63fc8f1036a6d4	sdk=e8cdceb1e77a8465fe20f21928e8d296
 package	v131072
 shader_versions	v131072
 

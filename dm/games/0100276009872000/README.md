@@ -44,3 +44,7 @@ It runs on mechanisms found on other games, SDK 4.5.0's NVN, movie library and s
 - The prologue skip ([Input](#input)).
 - The empty prewarm list ([Files and shaders](#files-and-shaders)).
 - Only the start was played: combat, the Celestial Brush (touch and motion controls), later areas and the other languages are untested. The game runs at 30 fps, as on the Switch; no 60 fps cut has been looked for.
+
+## Fast Prepare
+
+The [upstream scan](https://github.com/igawa6/peanuts-native/commit/b71e01175b477f0a119d53f4cfc8d20a2dd8f629) lists [all 126 shader sources](shader_files.tsv). This adds 91 files beyond the first occurrences recorded in the shader map. These files can contribute pairs of previously seen keys. Local Android timings remain unverified.

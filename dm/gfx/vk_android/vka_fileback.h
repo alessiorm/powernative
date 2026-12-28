@@ -9,12 +9,13 @@
 // both with the bytes). Back: the same with fresh anonymous pages, copying only the file's data extents (SEEK_DATA / SEEK_HOLE) that are not all zero, then the file's
 // range is punched out. Pages of the range that are not readable (PROT_NONE) are not copied: they read zeros after the move, as vka_mem.c's place does with them.
 // A failed mremap may have unmapped the range already (MREMAP_FIXED unmaps its target first): the range is then mapped again as anonymous memory and filled from the
-// copy, so no byte is lost; the caller is told (*lost_map) and says so
+// copy. If recovery also fails, the caller must retain the backing file.
 #pragma once
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE 1
 #endif
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <fcntl.h>
@@ -76,15 +77,17 @@ static inline void *vkfb_mremap_to(void *from, size_t n, uintptr_t to) { long r 
 static inline void *vkfb_mmap(void *a, size_t n, int flags, int fd, uint64_t off) {
     long r = syscall(__NR_mmap, a, n, PROT_READ | PROT_WRITE, flags, fd, (off_t)off); return r == -1 ? MAP_FAILED : (void *)r; }
 static inline int vkfb_mapped(uintptr_t lo, size_t n) { uintptr_t a = lo & ~(uintptr_t)(VKFB_PG - 1); return msync((void *)a, n + (lo - a), MS_ASYNC) == 0 || errno != ENOMEM; }   // (ENOMEM: a page of the range is not mapped)
-// Moves the mapping t (n bytes) over [lo, lo + n). On a failed mremap that took the range down, anonymous pages with t's bytes go there (*lost_map = 1). 0 or -errno
+// Moves the mapping t (n bytes) over [lo, lo + n). On a failed mremap that took the range down, anonymous pages with t's bytes go there (*lost_map = 1).
+// A negative flag means the destination is missing. Both directions still have the data in the pool file.
 static inline int vkfb_move(void *t, uintptr_t lo, size_t n, int *lost_map) {
     *lost_map = 0;
     if (vkfb_mremap_to(t, n, lo) != MAP_FAILED) return 0;
     int e = errno;
     if (!vkfb_mapped(lo, n)) {
-        *lost_map = 1;
+        *lost_map = -1;
         if (vkfb_mmap((void *)lo, n, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != (void *)lo) { int e2 = errno; munmap(t, n); return -e2; }
         memcpy((void *)lo, t, n);
+        *lost_map = 1;
     }
     munmap(t, n);
     return -e;
@@ -100,7 +103,7 @@ static inline void vkfb_drop(int fd, uint64_t off, uint8_t *t, uint64_t a, uint6
     posix_fadvise(fd, (off_t)(off + a), (off_t)(b - a), POSIX_FADV_DONTNEED);
 }
 // Anonymous [lo, lo + n) to the file's [off, off + n): runs: the readable runs of the range (the caller's protection read). *copied: bytes written into the file.
-// 0 = the range is the file's now; else -errno and the range holds its bytes (anonymous, its old pages unless *lost_map)
+// 0 = the range is the file's now; else -errno. Keep the file if *lost_map < 0.
 // The copies go to flash and out of RAM every VKFB_DROP bytes of the range (vkfb_drop): held until the move, they doubled the pool's RAM for the length of the copy, and a
 // 2.9 GB shader-code pool (Kirby and the Forgotten Land - Nintendo Switch 2 Edition) took the process from 5.7 GB to 7.4 GB, where Android's low-memory killer stopped it.
 // A move that copies less than VKFB_DROP in all keeps its copies in the page cache (at most VKFB_DROP more RAM, for as long as the copy takes); the caller starts their
@@ -126,19 +129,18 @@ static inline int vkfb_to_file(int fd, uint64_t off, uintptr_t lo, size_t n, con
     return vkfb_move(t, lo, n, lost_map);
 }
 // The file's [off, off + n), mapped at [lo, lo + n), back to anonymous pages: the data extents' pages that are readable and not all zero. *copied: bytes copied.
-// 0 = anonymous now (the file's range is still allocated: the caller punches it); else -errno and the range stays the file's (unless *lost_map: anonymous with the bytes)
+// 0 = anonymous now (the file's range is still allocated: the caller punches it); on error only *lost_map > 0 means the copy was restored
 static inline int vkfb_to_anon(int fd, uint64_t off, uintptr_t lo, size_t n, const vkfb_run *runs, int nruns, uint64_t *copied, int *lost_map) {
     *copied = 0; *lost_map = 0;
     uint8_t *t = vkfb_mmap(NULL, n, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (t == MAP_FAILED) return -errno;
     for (uint64_t o = off; o < off + n;) {
         off_t d = lseek(fd, (off_t)o, SEEK_DATA);
-        if (d < 0) {
-            if (errno == ENXIO) break;   // no data past o
-            int e = errno; munmap(t, n); return -e;   // an incomplete extent scan: never publish a partial copy over the original
-        }
-        if ((uint64_t)d >= off + n) break;
-        off_t h = lseek(fd, d, SEEK_HOLE); uint64_t he = h < 0 || (uint64_t)h > off + n ? off + n : (uint64_t)h;
+        if (d < 0 && errno != ENXIO) { int err = errno; munmap(t, n); return -err; }
+        if (d < 0 || (uint64_t)d >= off + n) break;
+        off_t h = lseek(fd, d, SEEK_HOLE);
+        if (h <= d) { int err = h < 0 ? errno : EIO; munmap(t, n); return -err; }
+        uint64_t he = (uint64_t)h > off + n ? off + n : (uint64_t)h;
         for (uint64_t p = (uint64_t)d & ~(uint64_t)(VKFB_PG - 1); p < he; p += VKFB_PG) {
             uintptr_t a = lo + (p - off); int rd = 0;
             for (int i = 0; i < nruns && !rd; i++) rd = a >= runs[i].lo && a + VKFB_PG <= runs[i].hi;
@@ -150,29 +152,56 @@ static inline int vkfb_to_anon(int fd, uint64_t off, uintptr_t lo, size_t n, con
 }
 // Bytes the file holds on disk (its allocated blocks); -1 unknown
 static inline int64_t vkfb_disk(int fd) { struct stat s; return fstat(fd, &s) ? -1 : (int64_t)s.st_blocks * 512; }
-// The pieces still mapped from the files (vka_mem.c: one file per pool), kept sorted by lo and disjoint, each with its file's descriptor. vkfb_cut takes [lo, hi) out of
-// them (a placement or a release over it), writing the file ranges it frees to out (at most max; the count returned, -1 when the table could not grow)
+// A page can belong to at most one piece. Reserve the worst-case address space
+// when admitting a pool, touching only the live prefix. Even alternating single
+// page placements can then split the sorted table without allocating memory.
 typedef struct { uintptr_t lo, hi; uint64_t off; int fd; } vkfb_piece;
 typedef struct { vkfb_piece *p; int n, cap; } vkfb_tab;
-static inline int vkfb_tab_add(vkfb_tab *t, uintptr_t lo, uintptr_t hi, uint64_t off, int fd) {
-    if (t->n == t->cap) { int c = t->cap ? 2 * t->cap : 16; void *q = realloc(t->p, (size_t)c * sizeof *t->p); if (!q) return 0; t->p = q; t->cap = c; }
-    int i = t->n; while (i > 0 && t->p[i - 1].lo > lo) { t->p[i] = t->p[i - 1]; i--; }
-    t->p[i] = (vkfb_piece){lo, hi, off, fd}; t->n++; return 1;
+static inline uint64_t vkfb_tab_bytes(const vkfb_tab *t) { uint64_t b = 0; for (int i = 0; i < t->n; i++) b += t->p[i].hi - t->p[i].lo; return b; }
+static inline int vkfb_prepare(vkfb_tab *t, uint64_t size) {
+    uint64_t pages = size / VKFB_PG + vkfb_tab_bytes(t) / VKFB_PG;
+    if (pages <= (uint64_t)t->cap) return 1;
+    if (pages > INT_MAX || pages > SIZE_MAX / sizeof *t->p) return 0;
+    int cap = t->cap ? t->cap : 128;
+    while ((uint64_t)cap < pages && cap <= INT_MAX / 2) cap *= 2;
+    if ((uint64_t)cap < pages || (size_t)cap > SIZE_MAX / sizeof *t->p) cap = (int)pages;
+    vkfb_piece *next = vkfb_mmap(NULL, (size_t)cap * sizeof *next, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (next == MAP_FAILED) return 0;
+    if (t->n) memcpy(next, t->p, (size_t)t->n * sizeof *next);
+    if (t->p) munmap(t->p, (size_t)t->cap * sizeof *next);
+    t->p = next;
+    t->cap = cap;
+    return 1;
 }
-static inline int vkfb_cut(vkfb_tab *t, uintptr_t lo, uintptr_t hi, vkfb_piece *out, int max) {
-    int k = 0;
-    for (int i = 0; i < t->n; i++) {
-        vkfb_piece p = t->p[i]; if (p.hi <= lo || p.lo >= hi) continue;
-        uintptr_t a = p.lo > lo ? p.lo : lo, b = p.hi < hi ? p.hi : hi;
-        if (k < max) out[k] = (vkfb_piece){a, b, p.off + (a - p.lo), p.fd}; k++;
-        if (p.lo < a && p.hi > b) {   // a hole in the middle: two pieces
-            t->p[i].hi = a;
-            if (!vkfb_tab_add(t, b, p.hi, p.off + (b - p.lo), p.fd)) return -1;
-        } else if (p.lo < a) t->p[i].hi = a;
-        else if (p.hi > b) { t->p[i].lo = b; t->p[i].off = p.off + (b - p.lo); }
-        else { memmove(&t->p[i], &t->p[i + 1], (size_t)(t->n - i - 1) * sizeof *t->p); t->n--; i--; }
+// Caller has prepared space for the pool. Splits reuse the original page budget.
+static inline void vkfb_tab_add(vkfb_tab *t, uintptr_t lo, uintptr_t hi, uint64_t off, int fd) {
+    int i = t->n; while (i > 0 && t->p[i - 1].lo > lo) { t->p[i] = t->p[i - 1]; i--; }
+    t->p[i] = (vkfb_piece){lo, hi, off, fd}; t->n++;
+}
+// Peek before restoring. Leave the file and both tails intact on any failure.
+static inline int vkfb_overlap(const vkfb_tab *t, uintptr_t lo, uintptr_t hi, vkfb_piece *part) {
+    if (hi <= lo) return -1;
+    for (int i = 0; i < t->n && t->p[i].lo < hi; i++) {
+        vkfb_piece p = t->p[i];
+        if (p.hi <= lo) continue;
+        if (p.lo < lo) { p.off += lo - p.lo; p.lo = lo; }
+        if (p.hi > hi) p.hi = hi;
+        *part = p;
+        return i;
     }
-    return k;
+    return -1;
+}
+static inline void vkfb_remove(vkfb_tab *t, int i, vkfb_piece part) {
+    vkfb_piece p = t->p[i];
+    if (p.lo < part.lo) {
+        t->p[i].hi = part.lo;
+        if (part.hi < p.hi) vkfb_tab_add(t, part.hi, p.hi, p.off + (part.hi - p.lo), p.fd);
+    } else if (part.hi < p.hi) {
+        t->p[i].lo = part.hi;
+        t->p[i].off += part.hi - p.lo;
+    } else {
+        t->n--;
+        memmove(t->p + i, t->p + i + 1, (size_t)(t->n - i) * sizeof p);
+    }
 }
 static inline int vkfb_tab_uses(const vkfb_tab *t, int fd) { for (int i = 0; i < t->n; i++) if (t->p[i].fd == fd) return 1; return 0; }   // a piece of file fd left
-static inline uint64_t vkfb_tab_bytes(const vkfb_tab *t) { uint64_t b = 0; for (int i = 0; i < t->n; i++) b += t->p[i].hi - t->p[i].lo; return b; }

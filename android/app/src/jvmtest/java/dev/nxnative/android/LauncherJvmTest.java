@@ -91,9 +91,55 @@ public final class LauncherJvmTest {
         // Game resolution (build.gradle resolutionOf, the 10th column): the window size for a window_fn game, the graphics scale and operation mode for a graphics_scale one
         check(!l.get(0).hasResolution() && l.get(0).resolutionEnv("1920x1080").isEmpty(), "no column: no Game resolution");
         Profile win = Profile.parse("040074A01BF12000\tD\t0\tx\t\t\t\t\t\twindow").get(0);
+        String[] sizes = {"original", "2560x1440", "1920x1080", "1280x720"};
+        check(Profile.displayMode(0, 1, false) == 0 && Profile.displayMode(4, 1, true) == 0
+                && Profile.displayMode(2, 2, true) == 1 && Profile.displayMode(3, -1, true) == 1, "active display type");
+        check(win.displayWindow(1080, 2400, sizes, "original").equals("1920x1080")
+                && win.displayWindow(1280, 720, sizes, "original").equals("1280x720")
+                && win.displayWindow(3840, 2160, sizes, "original").equals("2560x1440"), "fit available window sizes");
+        check(win.followsDisplay(false, -1) && !win.followsDisplay(true, -1)
+                && !win.followsDisplay(false, 0) && !win.followsDisplay(false, 1), "explicit resolution or mode wins");
+        win.profileMode = true;
+        check(!win.followsDisplay(false, -1), "required profile mode");
+        win.profileMode = false;
         check(win.hasResolution() && win.resolutionEnv("1280x720").equals(List.of("DM_WINDOW_SIZE=1280x720"))
                 && win.resolutionEnv("original").equals(List.of("DM_WINDOW_SIZE=original")), "window_fn: DM_WINDOW_SIZE as before: " + win.resolutionEnv("original"));
+        String[] all = {"original", "2560x1440", "1920x1080", "1600x900", "1280x720", "960x540", "848x480"};
+        Profile ue = Profile.parse("0400245021D2C000\tY\t0\tx\t\t\t\t\t\tue:1536x864,1280x720,960x540,854x480,768x432").get(0);
+        check(ue.hasResolution() && !ue.resolutionLive() && java.util.Arrays.equals(ue.windowChoices(all),
+                new String[]{"original", "1536x864", "1280x720", "960x540", "854x480", "768x432"}), "Unreal scene sizes");
+        check(ue.resolutionEnv("original").isEmpty() && ue.resolutionEnv("1920x1080").isEmpty()
+                && ue.resolutionEnv("1536x864").equals(List.of("DM_UE_RES_1536X864=1"))
+                && ue.resolutionEnv("848x480").equals(List.of("DM_UE_RES_854X480=1"))
+                && ue.resolutionEnv("854x480").equals(List.of("DM_UE_RES_854X480=1"))
+                && ue.resolutionEnv("768x432").equals(List.of("DM_UE_RES_768X432=1"))
+                && ue.resolutionEnv("1280x720").equals(List.of("DM_UE_RES_1280X720=1"))
+                && ue.resolutionEnv("960x540").equals(List.of("DM_UE_RES_960X540=1")), "Unreal scene switches");
+        Profile disp = Profile.parse("0400E88025B1A000\tS\t0\tx\t\t\t\t\t\tdisplay").get(0);
+        disp.window = "original";
+        check(disp.followsDisplay(false, -1) && !disp.autoPanel(true)
+                && disp.resolutionEnv("2560x1440").equals(List.of("DM_DISPLAY_RES=1440")), "manual display tier wins");
+        check(disp.hasResolution() && java.util.Arrays.equals(disp.windowChoices(all),
+                new String[]{"original", "2560x1440", "1920x1080", "1280x720"}), "display tiers only");
+        for (String size : new String[]{"2560x1440", "1920x1080", "1280x720"})
+            check(disp.resolutionEnv(size).equals(List.of("DM_DISPLAY_RES=" + size.split("x")[1])), size);
+        check(disp.resolutionEnv("original").isEmpty() && disp.resolutionEnv("unknown").isEmpty(), "automatic display tier");
+        for (String size : new String[]{"1600x900", "960x540", "848x480"})
+            check(disp.resolutionEnv(size).equals(List.of("DM_DISPLAY_RES=720")), "global resolution " + size);
+        check(win.windowChoices(all) == all && win.windowChoice("1920x1080").equals("1920x1080") && win.windowLabel("1600x900", "n").equals("n"), "no res_choice rows: every size, as before");
+        // a res_levels game with res_choice rows (Pokopia): its choices only, each labelled by what it gives; a stored size a row names as the same shows as that row
+        Profile lv = Profile.parse("0400A3A01EE4C000\tP\t0\tx\t\t\t\t\t\twindow;original=1728x972|2560x1440|1920x1080,1600x900=1600x900,1280x720=1280x720,960x540=960x540|848x480").get(0);
+        check(lv.hasResolution() && lv.resolutionEnv("1280x720").equals(List.of("DM_WINDOW_SIZE=1280x720")) && lv.resolutionEnv("1920x1080").equals(List.of("DM_WINDOW_SIZE=1920x1080")),
+                "res_choice: DM_WINDOW_SIZE as stored: " + lv.resolutionEnv("1920x1080"));
+        check(java.util.Arrays.equals(lv.windowChoices(all), new String[] {"original", "1600x900", "1280x720", "960x540"}), "res_choice: the four that differ: " + java.util.Arrays.toString(lv.windowChoices(all)));
+        check(lv.windowChoice("1920x1080").equals("original") && lv.windowChoice("2560x1440").equals("original") && lv.windowChoice("848x480").equals("960x540")
+                && lv.windowChoice("1280x720").equals("1280x720"), "res_choice: a stored size shows as the row that gives it: " + lv.windowChoice("848x480"));
+        check(lv.windowLabel("1920x1080", "n").equals("Up to 1728x972 (dynamic, the game's own)") && lv.windowLabel("1600x900", "n").equals("Up to 1600x900 (dynamic)"),
+                "res_choice labels: " + lv.windowLabel("1920x1080", "n"));
         Profile sc = Profile.parse("0400C3F00006E000\tM\t0\tx\t\t\t\t\t\tscale:1920x1080=0/handheld,1280x720=2/handheld").get(0);
+        check(l.get(0).consoleChoice() && l.get(0).resolutionEnv("original", 0).equals(List.of("DM_OPMODE=0")), "handheld without resolution rows");
+        check(win.resolutionEnv("1280x720", 1).equals(List.of("DM_WINDOW_SIZE=1280x720", "DM_OPMODE=1")), "docked with a window");
+        check(sc.resolutionEnv("1280x720", 1).equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=1")), "explicit mode overrides only operation mode");
         check(sc.hasResolution() && sc.resolutionEnv("1920x1080").equals(List.of("DM_GRAPHICS_SCALE=0", "DM_OPMODE=0"))
                 && sc.resolutionEnv("1280x720").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0")), "graphics_scale rows: " + sc.resolutionEnv("1280x720"));
         check(sc.resolutionEnv("original").isEmpty(), "Original without a row: the game's own");
@@ -106,13 +152,22 @@ public final class LauncherJvmTest {
         check(sc4.resolutionEnv("2560x1440").equals(List.of("DM_GRAPHICS_SCALE=1", "DM_OPMODE=1")) && sc4.resolutionEnv("original").equals(List.of("DM_GRAPHICS_SCALE=1", "DM_OPMODE=1"))
                 && sc4.resolutionEnv("960x540").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0")), "four rows: " + sc4.resolutionEnv("960x540"));
         check(Profile.parse("0400C3F00006E000\tM\t0\tx\t\t\t\t\t\tscale:original=1/console").get(0).resolutionEnv("original").equals(List.of("DM_GRAPHICS_SCALE=1", "DM_OPMODE=1")), "console");
+        Profile kartLabels = Profile.parse("0400C3F00006E000\tM\t0\tx\t\t\t\t\t\tscale:2560x1440=1/console,1920x1080=0/handheld,1280x720=2/handheld;2560x1440=mode").get(0);
+        check(kartLabels.windowLabel("2560x1440", "Phone 1440p").equals("Docked")
+                && kartLabels.resolutionEnv("2560x1440").equals(List.of("DM_GRAPHICS_SCALE=1", "DM_OPMODE=1"))
+                && kartLabels.windowLabel("960x540", "Phone 540p").equals("Phone 540p \u00b7 draws 1280x720 here"), "Kart label and fallback");
+        Profile fast = Profile.parse("040041E0212AE000\tF\t0\tx\t\t\t\t\t\tscale:1920x1080=1/console,1280x720=0/handheld;1280x720=mode").get(0);
+        check(fast.modeLabel(0).equals("Docked (1080p)") && fast.modeLabel(1).equals("Handheld")
+                && fast.modes()[1].equals("1280x720") && fast.modeOf("1280x720") == 1
+                && java.util.Arrays.equals(fast.resolutionLive("1280x720"), new int[] {0, 0, 0, 0}), "Fast Fusion label preserves its saved handheld mode");
         // While the game runs (the in-game panel, Native.graphicsModeSet): the same row as {scale, mode}; Original without a row {-1, -1}, the game's own; none for window games
         check(sc.resolutionLive() && java.util.Arrays.equals(sc.resolutionLive("1280x720"), new int[] {2, 0, 0, 0}) && java.util.Arrays.equals(sc.resolutionLive("2560x1440"), new int[] {0, 0, 0, 0})
                 && java.util.Arrays.equals(sc.resolutionLive("848x480"), new int[] {2, 0, 0, 0}) && java.util.Arrays.equals(sc.resolutionLive("original"), new int[] {-1, -1, 0, 0}),
                 "live graphics_scale rows: " + java.util.Arrays.toString(sc.resolutionLive("original")));
         check(java.util.Arrays.equals(sc4.resolutionLive("original"), new int[] {1, 1, 0, 0}) && java.util.Arrays.equals(sc4.resolutionLive("1920x1080"), new int[] {0, 0, 0, 0}), "live, four rows");
         // A row whose scale and mode a larger row also has: a size the scales do not give, passed as DM_GRAPHICS_SIZE for the game's size gate (Mario Tennis Fever's 960x540)
-        Profile mtf = Profile.parse("0400D4201C6EA000\tT\t0\tx\t\t\t\t\t\tscale:original=1/console,2560x1440=1/console,1920x1080=0/handheld,1280x720=2/handheld,960x540=2/handheld").get(0);
+        Profile mtf = Profile.parse("0400D4201C6EA000\tT\t0\tx\t\t\t\t\t\tscale:original=1/console,2560x1440=1/console,1920x1080=0/handheld,1280x720=2/handheld,960x540=2/handheld;2560x1440=2048x1152").get(0);
+        check(mtf.windowLabel("2560x1440", "Phone 1440p").equals("Docked (1152p)"), "Tennis uses its measured docked size");
         check(mtf.resolutionEnv("960x540").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0", "DM_GRAPHICS_SIZE=960x540"))
                 && mtf.resolutionEnv("848x480").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0", "DM_GRAPHICS_SIZE=960x540")), "540p's size: " + mtf.resolutionEnv("960x540"));
         check(mtf.resolutionEnv("1280x720").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0")) && mtf.resolutionEnv("2560x1440").equals(List.of("DM_GRAPHICS_SCALE=1", "DM_OPMODE=1"))
@@ -146,7 +201,15 @@ public final class LauncherJvmTest {
                 "three rows, an original row, two handheld rows, window_fn and none: the phone sizes");
         check(!win.resolutionLive() && win.resolutionLive("1280x720") == null && !l.get(0).resolutionLive(), "window_fn / res_levels and none: not live (the next start)");
         render(win, sc, sc4, fe, l.get(0));
+        windowTable(fe);
+        wtQuality();
+        otherGames();
         // The default frame limit (build.gradle fpsLimitOf, the 16th column): game.tsv fps_limit, 0 without the column, an empty one or a bad value
+        String prefix = "010015100B514000\tWonder\t0\tx" + "\t".repeat(10);
+        Profile step = Profile.parse(prefix + "step").get(0);
+        Profile rate = Profile.parse(prefix + "1").get(0);
+        check(step.decoupled && step.floatStep, "floating step needs game interval fallback");
+        check(rate.decoupled && !rate.floatStep, "rate division keeps display pacing");
         Profile lim = Profile.parse("0400486024DEC000\tO\t0\tx\t\t\t\t\t\t\t\t\t\t\t\t30").get(0);
         check(lim.fpsLimit == 30 && !lim.decoupled && !lim.drs, "fps_limit column: " + lim.fpsLimit);
         check(l.get(0).fpsLimit == 0 && Profile.parse("0400486024DEC000\tO\t0\tx\t\t\t\t\t\t\t\t\t\t1\t\t").get(0).fpsLimit == 0
@@ -154,6 +217,45 @@ public final class LauncherJvmTest {
         // The DLSS stand-in's Upscaler row (build.gradle dlssOf, the 17th column, after fps_limit): only with "1"
         check(!l.get(0).dlss && !lim.dlss && Profile.parse("04007EF01F8AE000\tF\t0\tx\t\t\t\t\t\t\t\t\t\t\t\t\t1").get(0).dlss
                 && !Profile.parse("04007EF01F8AE000\tF\t0\tx\t\t\t\t\t\t\t\t\t\t\t\t1\t").get(0).dlss, "dlss column");
+        // guest_vk high_rate (build.gradle highRateOf, the 37th column): only with "1"; its frame limit list adds 120 and 90 where the display's fastest mode reaches them
+        check(Profile.parse("0400FFFF00000001\tM\t0\tx" + "\t".repeat(33) + "1").get(0).highRate && !Profile.parse("0400FFFF00000001\tM\t0\tx" + "\t".repeat(32) + "1\t").get(0).highRate
+                && !l.get(0).highRate, "high_rate column");
+        int[] pace = {0, 45, 40, 30, 20};
+        check(java.util.Arrays.equals(Profile.paceCaps(pace, false, 120f), pace) && java.util.Arrays.equals(Profile.paceCaps(pace, true, 60f), pace)
+                && java.util.Arrays.equals(Profile.paceCaps(pace, true, 0f), pace), "no high_rate, or a 60 Hz / unknown display: the list as before");
+        check(java.util.Arrays.equals(Profile.paceCaps(pace, true, 120.00001f), new int[] {120, 90, 0, 45, 40, 30, 20}) && java.util.Arrays.equals(Profile.paceCaps(pace, true, 119.5f), new int[] {120, 90, 0, 45, 40, 30, 20})
+                && java.util.Arrays.equals(Profile.paceCaps(pace, true, 90f), new int[] {90, 0, 45, 40, 30, 20}), "high_rate: 120 and 90 up to the display's fastest mode");
+        // The frame limit that applies (Prefs.effectivePaceCap: launch, Game settings and the in-game panel), from the saved limit, fake display mode lists and Android's
+        // peak refresh setting (Prefs.maxHz = PanelRates.maxHz: the fastest mode held to the setting; 0 = unset or not readable)
+        float[] hz60 = {60f}, hz60120 = {60.000004f, 120.00001f}, hz6090120 = {59.94f, 90f, 120f}, hz6090 = {60f, 90f};
+        int[] only60 = Profile.paceCaps(pace, true, PanelRates.maxHz(hz60, 0f)), with120 = Profile.paceCaps(pace, true, PanelRates.maxHz(hz60120, 0f)),
+              with90 = Profile.paceCaps(pace, true, PanelRates.maxHz(hz6090120, 0f)), to90 = Profile.paceCaps(pace, true, PanelRates.maxHz(hz6090, 0f));
+        check(Profile.effectiveCap(120, only60) == 0 && Profile.effectiveCap(90, only60) == 0, "a saved 120 or 90 on a 60 Hz display: 60");
+        check(Profile.effectiveCap(120, with120) == 120 && Profile.effectiveCap(90, with120) == 90, "a saved 120 or 90 on a 60/120 Hz display: kept");
+        check(Profile.effectiveCap(120, with90) == 120 && Profile.effectiveCap(90, with90) == 90, "a saved 120 or 90 on a 60/90/120 Hz display: kept");
+        check(Profile.effectiveCap(120, to90) == 0 && Profile.effectiveCap(90, to90) == 90, "a saved 120 on a 60/90 Hz display: 60; a saved 90: kept");
+        boolean low = true;
+        for (int[] l2 : new int[][] {only60, with120, with90, to90}) for (int v : pace) low &= Profile.effectiveCap(v, l2) == v;
+        check(low, "60 and below: always the saved value");
+        // Android's refresh setting. (i) A display that rests at 60 Hz with a 120 Hz mode in its list, no setting (or one at 120, or none at all): 120 and 90 are still
+        // offered and a saved 120 applies (the current mode is not read, so the window's 120 request is still made)
+        for (float peak : new float[] {0f, 120.00001f, Float.POSITIVE_INFINITY, 240f}) {
+            int[] l2 = Profile.paceCaps(pace, true, PanelRates.maxHz(hz60120, peak));
+            check(java.util.Arrays.equals(l2, new int[] {120, 90, 0, 45, 40, 30, 20}) && Profile.effectiveCap(120, l2) == 120 && Profile.effectiveCap(90, l2) == 90, "a 60/120 Hz display, setting " + peak + ": 120 offered and applied");
+        }
+        // (ii) the setting at 60 (the AYN Thor's 60 Hz, whose mode list still has 120): the list of a 60 Hz display, and a saved 120 or 90 is 60 at launch, in Game
+        // settings, in the in-game panel and on the Recommended row alike
+        int[] set60 = Profile.paceCaps(pace, true, PanelRates.maxHz(hz60120, 60.000004f));
+        check(java.util.Arrays.equals(set60, pace) && Profile.effectiveCap(120, set60) == 0 && Profile.effectiveCap(90, set60) == 0 && Profile.paceName(120, set60).equals("60")
+                && Profile.effectiveCap(45, set60) == 45, "a 60/120 Hz display set to 60: 60");
+        // (iii) a 60/90/120 Hz display set to 90: as a 60/90 Hz display, a saved 120 is 60 (not 90) and a saved 90 is kept
+        int[] set90 = Profile.paceCaps(pace, true, PanelRates.maxHz(hz6090120, 90f));
+        check(java.util.Arrays.equals(set90, to90) && Profile.effectiveCap(120, set90) == 0 && Profile.effectiveCap(90, set90) == 90 && Profile.paceName(120, set90).equals("60"),
+                "a 60/90/120 Hz display set to 90: a saved 120 is 60, a saved 90 kept");
+        // The Recommended settings row (Prefs.recStates) shows that limit too, not the saved one
+        check(Profile.paceName(120, only60).equals("60") && Profile.paceName(90, only60).equals("60") && Profile.paceName(120, to90).equals("60"), "the Recommended row: a saved 120 or 90 the display has no mode for shows 60");
+        check(Profile.paceName(120, with120).equals("120") && Profile.paceName(90, with90).equals("90") && Profile.paceName(90, to90).equals("90"), "the Recommended row: a saved 120 or 90 the display has shows it");
+        check(Profile.paceName(0, only60).equals("60") && Profile.paceName(45, only60).equals("45") && Profile.paceName(20, with120).equals("20"), "the Recommended row: 60 and below as saved (0 is 60)");
         check(Profile.versionName(0).equals("the base game") && Profile.versionName(458752).equals("update 458752"), "versionName");
         check(Profile.of("040074A01BF12000") != null && Profile.of("0100000000010000") == null, "Profile.of over BuildConfig.NX_PROFILES");
         check(Profile.missing("0100000000010000", "Mario").startsWith("This app version does not include Mario (0100000000010000).") && Profile.missing("040074A01BF12000", null) == null, "Profile.missing");
@@ -173,6 +275,244 @@ public final class LauncherJvmTest {
             m.put(a.group(1), String.join("\n", items));
         }
         return m;
+    }
+
+    /**
+     * The other games' rows do not move with the window table: the Resolution columns build.gradle makes for the profiles that have a render_cfg, graphics_scale or
+     * window_fn / res_levels row (Fire Emblem Fortune's Weave, the one render_cfg game; Splatoon Raiders, Ocarina of Time, Mario Kart World and 0400D4201C6EA000 on
+     * graphics_scale; Donkey Kong Bananza and Pokemon Pokopia on a window lever), with the values the launcher gave for them before the window table's code
+     */
+    static void otherGames() throws IOException {
+        Profile fe = Profile.parse("04007EF01F8AE000\tF\t0\tx\t\t\t\t\t\trender:720:2048x1152:1280x720:1008:1536=1920x1080/2048=2560x1440:1440\t\tsubmission\t1920x1080").get(0);
+        check(fe.renderCfg() && !fe.windowTable() && !fe.wtQuality() && !fe.hasResolution(), "Fire Emblem Fortune's Weave: render_cfg, no window table");
+        check(java.util.Arrays.equals(fe.renderOutputs(), new String[] {"2560x1440", "original", "1920x1080", "1280x720"}), "its Resolution list: " + java.util.Arrays.toString(fe.renderOutputs()));
+        Object[][] fv = {   // window, pct, quality -> out, pct, quality, pool (low RAM), pool
+            {null, -1, -1, "1920x1080", 50, false, 1008, 1536}, {"original", -1, -1, "original", 50, true, 1008, 1536}, {"2560x1440", 100, 1, "2560x1440", 100, true, 2048, 2048},
+            {"1920x1080", 67, 1, "1920x1080", 67, true, 1008, 1536}, {"1600x900", 33, 0, "1920x1080", 33, false, 1008, 1536}, {"1280x720", 59, -1, "1280x720", 59, false, 1008, 1536},
+            {"1920x1080", 75, 1, "1920x1080", 50, true, 1008, 1536}, {"", 75, -1, "1920x1080", 50, false, 1008, 1536}};
+        for (Object[] v : fv) {
+            Profile.Render r = fe.renderSetting((String) v[0], (Integer) v[1], (Integer) v[2]);
+            check(r.equals(new Profile.Render((String) v[3], (Integer) v[4], (Boolean) v[5])) && fe.renderPool(r, true) == (Integer) v[6] && fe.renderPool(r, false) == (Integer) v[7],
+                  "Fire Emblem Fortune's Weave " + v[0] + " " + v[1] + " " + v[2] + ": " + r.out + " " + r.pct + " " + r.quality);
+            check(Profile.renderEnv(r).equals(List.of("DM_WINDOW_SIZE=" + v[3], "DM_RENDER_PCT=" + v[4], "DM_GFX_QUALITY=" + ((Boolean) v[5] ? "quality" : "performance"))), "its host lines: " + Profile.renderEnv(r));
+        }
+        String[][] sc = {   // title ID, the Resolution column, then choice=lines for original, 2560x1440, 1920x1080, 1280x720, 960x540
+            {"0400380020056000", "scale:2560x1440=1/console,1920x1080=0/handheld,1280x720=2/handheld", "", "DM_GRAPHICS_SCALE=1,DM_OPMODE=1", "DM_GRAPHICS_SCALE=0,DM_OPMODE=0", "DM_GRAPHICS_SCALE=2,DM_OPMODE=0", "DM_GRAPHICS_SCALE=2,DM_OPMODE=0"},
+            {"0400C3F00006E000", "scale:2560x1440=1/console,1920x1080=0/handheld,1280x720=2/handheld", "", "DM_GRAPHICS_SCALE=1,DM_OPMODE=1", "DM_GRAPHICS_SCALE=0,DM_OPMODE=0", "DM_GRAPHICS_SCALE=2,DM_OPMODE=0", "DM_GRAPHICS_SCALE=2,DM_OPMODE=0"},
+            {"040074A01BF12000", "window", "DM_WINDOW_SIZE=original", "DM_WINDOW_SIZE=2560x1440", "DM_WINDOW_SIZE=1920x1080", "DM_WINDOW_SIZE=1280x720", "DM_WINDOW_SIZE=960x540"},
+            {"0400A3A01EE4C000", "window", "DM_WINDOW_SIZE=original", "DM_WINDOW_SIZE=2560x1440", "DM_WINDOW_SIZE=1920x1080", "DM_WINDOW_SIZE=1280x720", "DM_WINDOW_SIZE=960x540"}};
+        String[] ch = {"original", "2560x1440", "1920x1080", "1280x720", "960x540"};
+        for (String[] g : sc) {
+            Profile p = Profile.parse(g[0] + "\tG\t0\tx\t\t\t\t\t\t" + g[1] + "\t\tsubmission\t").get(0);
+            check(!p.renderCfg() && !p.windowTable() && !p.wtQuality() && p.hasResolution(), g[0] + ": Game resolution, no three rows");
+            for (int i = 0; i < ch.length; i++) {
+                List<String> want = g[2 + i].isEmpty() ? List.of() : List.of(g[2 + i].split(","));
+                check(p.resolutionEnv(ch[i]).equals(want), g[0] + " " + ch[i] + ": " + p.resolutionEnv(ch[i]));
+            }
+        }
+    }
+
+    /**
+     * A window_table game with quality rows, as Xenoblade Chronicles 3 - Nintendo Switch 2 Edition ships (build.gradle windowTableOf; Profile.wt*): Resolution = T primary,
+     * Upscaling quality = the slots valid for T (Native 100, Quality 75, Balanced 67, Performance 50, Ultra performance 40: a quality row or a render-factor candidate; the
+     * host's t_window_table.c and t_docked_sr.c hold the same vectors), the Upscaler filter (Native and Quality with FSR 3.1 only, on every device), the snap and
+     * migration rules, the default (1080p Performance when unset), the heavy labels, the host lines, the reset
+     */
+    static final String XC_WT = "render:720:1536x864:3840x2160:::0:wt:720/864/1080/1440/1800:7=6/12@67,3=8/12@50,0=10/12@40:1280x720:1920x1080:d:4"
+                                + ":100=7,3;75=7,3;67=3";
+    static void wtQuality() throws IOException {
+        Profile xc = Profile.parse("0400000000F0F000\tX\t0\tx\t\t\t\t\t\t" + XC_WT + "\t\tsubmission\toriginal").get(0);
+        check(xc.renderCfg() && xc.windowTable() && xc.wtQuality() && !xc.hasResolution(), "quality rows: the three rows");
+        xc.wtDisplay(3392, 2400);   // OnePlus Pad 3: display 3392x1908, display-matched T 954
+        // the slots, and a stored render_cfg percentage's slot (59 reads as Balanced, 33 as Ultra performance, 40 %)
+        check(java.util.Arrays.equals(xc.wtSlots(), new int[] {100, 75, 67, 50, 40}) && java.util.Arrays.equals(Profile.WT_SLOTS, new int[] {100, 75, 67, 50, 40}), "slots");
+        check(Profile.wtSlotIndex(100) == 0 && Profile.wtSlotIndex(75) == 1 && Profile.wtSlotIndex(67) == 2 && Profile.wtSlotIndex(59) == 2 && Profile.wtSlotIndex(50) == 3
+              && Profile.wtSlotIndex(40) == 4 && Profile.wtSlotIndex(33) == 4 && Profile.wtSlotIndex(80) == -1 && Profile.wtSlotIndex(-1) == -1, "slot positions and aliases");
+        // per T, the valid slots: FSR 3.1 (every device, whatever its RAM), an Upscaler other than FSR 3.1
+        int[][][] want = {
+            {{720, 100, 75, 67}, {864, 100, 75, 67, 50}, {954, 100, 75, 67}, {1080, 100, 75, 67, 50, 40}, {1440, 50, 40}, {1800, 40}},
+            {{720, 67}, {864, 67, 50}, {954, 67}, {1080, 67, 50, 40}, {1440, 50, 40}, {1800, 40}}};
+        for (int d = 0; d < 2; d++) {
+            xc.wtDevice(d == 0);
+            for (int[] w : want[d]) {
+                int[] got = xc.wtPcts(w[0], true);
+                check(java.util.Arrays.equals(got, java.util.Arrays.copyOfRange(w, 1, w.length)), "Upscaler " + d + " " + w[0] + "p: " + java.util.Arrays.toString(got));
+            }
+        }
+        xc.wtDevice(true);
+        // the pick per T and slot: T:slot=idx/crop width[/f bits] (t_window_table.c, the same string with the factor words checked)
+        StringBuilder sb = new StringBuilder();
+        for (int th : new int[] {540, 720, 864, 954, 1080, 1440, 1800}) {
+            StringBuilder one = new StringBuilder();
+            for (int s : Profile.WT_SLOTS) {
+                int[] k = xc.wtPick(th, s); if (k == null) continue;
+                one.append(one.length() > 0 ? "," : "").append(s).append('=').append(k[0]).append('/').append(k[1]);
+                if (k[3] > 0) one.append('/').append(String.format("%08x", k[4]));
+            }
+            if (one.length() > 0) sb.append(sb.length() > 0 ? " | " : "").append(th).append(':').append(one);
+        }
+        check(sb.toString().equals("720:100=7/2560/3eff9f49,75=7/2560/3ebf9f4a,67=7/2560 | 864:100=7/3072/3effaf68,75=7/3072/3ebfaf68,67=7/3072,50=3/2304"
+                                   + " | 954:100=7/3392/3eff2508,75=7/3392/3ebfc609,67=7/3392 | 1080:100=3/2880/3f2a7faf,75=3/2880/3efefe1a,67=3/2880/3ee33841,50=3/2880,40=0/2304"
+                                   + " | 1440:50=3/3840,40=0/3072 | 1800:40=0/3840"), "picks: " + sb);
+        check(java.util.Arrays.equals(xc.wtPick(1080, 67), new int[] {3, 2880, 1620, 67, 0x3ee33841, 1280, 720}), "1080p Balanced: idx 3, crop 2880x1620, f 0x3ee33841, render 1280x720");
+        // the factor pick against the reference vectors (an independent script's output; t_docked_sr.c the same), bit for bit: f, level 0, levels 1..4 (smallest/largest over the models)
+        Object[][] ref = {
+            {720, 7, 100, 0x3eff9f49, 1280, 720, "1216x684 1120x632 1024x576 960x540"}, {720, 7, 75, 0x3ebf9f4a, 960, 540, "912x512 840x472 768x432 720x404/408"},
+            {720, 7, 95, 0x3ef2d27d, 1216, 684, "1156x648/652 1064x600 972x548 912x512/516"}, {720, 7, 85, 0x3ed938e3, 1088, 612, "1032x580/584 952x536 868/872x488/492 816x460"},
+            {864, 7, 100, 0x3effaf68, 1536, 864, "1460x820 1344x756 1228x692 1152x648"}, {864, 7, 75, 0x3ebfaf68, 1152, 648, "1092/1096x616 1008x568 920/924x520 864x488"},
+            {864, 7, 95, 0x3ef26f68, 1456, 820, "1384x780 1272/1276x716 1164x656 1092x616"}, {864, 7, 85, 0x3ed86aaa, 1300, 732, "1236x696 1136/1140x640 1040x584/588 976x548"},
+            {954, 7, 100, 0x3eff2508, 1692, 952, "1608x904 1480x832 1352/1356x760/764 1268x716"}, {954, 7, 75, 0x3ebfc609, 1272, 716, "1208x680 1112x628 1016/1020x572 952/956x536"},
+            {954, 7, 95, 0x3ef1396c, 1600, 900, "1520x856 1400x788 1280x720 1200x676"}, {954, 7, 85, 0x3ed880ce, 1436, 808, "1364x768 1256x708 1148x648 1076x608"},
+            {1080, 3, 100, 0x3f2a7faf, 1920, 1080, "1824x1024/1028 1680x944/948 1536x864 1440x812"}, {1080, 3, 75, 0x3efefe1a, 1436, 808, "1364x768 1256x708 1148x648 1076x608"},
+            {1080, 3, 95, 0x3f21a12f, 1820, 1024, "1728x972 1592x896 1456x820 1364x768"}, {1080, 3, 85, 0x3f10901e, 1628, 916, "1548x872 1424x800/804 1304x732 1220x688"},
+            {1080, 3, 67, 0x3ee33841, 1280, 720, "1216x684 1120x632 1024x576 960x540"}};
+        for (Object[] v : ref) {
+            int th = (Integer) v[0], idx = (Integer) v[1], pct = (Integer) v[2], tw = th * 16 / 9, cw = tw * Profile.WT_DEN[idx] / Profile.WT_NUM[idx], ch = th * Profile.WT_DEN[idx] / Profile.WT_NUM[idx];
+            int[] f = Profile.wtFactor(cw, ch, tw, th, pct, 4);
+            check(f != null && f[0] == (Integer) v[3] && f[1] == (Integer) v[4] && f[2] == (Integer) v[5], th + "p " + pct + " %: " + java.util.Arrays.toString(f));
+            if (f == null) continue;
+            StringBuilder lv = new StringBuilder();
+            for (int l = 1; l < 5; l++) {
+                long[] a = Profile.wtLevelSizes(cw, Float.intBitsToFloat(f[0]), l), b = Profile.wtLevelSizes(ch, Float.intBitsToFloat(f[0]), l);
+                lv.append(l > 1 ? " " : "").append(a[0] == a[1] ? "" + a[0] : a[0] + "/" + a[1]).append('x').append(b[0] == b[1] ? "" + b[0] : b[0] + "/" + b[1]);
+            }
+            check(lv.toString().equals(v[6]), th + "p " + pct + " %: levels " + lv);
+        }
+        check(xc.wtCrop(954, 1, true) == null && xc.wtCrop(954, 1, false) == null && java.util.Arrays.equals(xc.wtCrop(954, 0, true), new int[] {3392, 1908}), "954p: Balanced only (8/12 gives 2544x1431, an odd side)");
+        check(xc.wtCrop(720, 1, true) == null && xc.wtCrop(1080, 3, true) == null, "Performance 720p: at the render cut; a row position the row does not have");
+        String[] outs = xc.wtOutputs(true);
+        check(java.util.Arrays.equals(outs, new String[] {"3200x1800", "2560x1440", "1920x1080", "1696x954", "original", "1536x864", "1280x720"}), "Resolution (console): " + java.util.Arrays.toString(outs));
+        check(java.util.Arrays.equals(xc.wtOutputs(false), new String[] {"2560x1440", "1920x1080", "1536x864", "original"}), "Resolution (handheld): " + java.util.Arrays.toString(xc.wtOutputs(false)));
+        Profile other = Profile.parse("0400000000F0F000\tX\t0\tx\t\t\t\t\t\t" + XC_WT + "\t\tsubmission\toriginal").get(0);
+        other.wtDisplay(2400, 1080);   // a 2400x1080 phone: display 1920x1080, its display-matched 540p falls at the render cut
+        check(java.util.Arrays.equals(other.wtOutputs(true), new String[] {"3200x1800", "2560x1440", "1920x1080", "original", "1536x864", "1280x720"}), "2400x1080: " + java.util.Arrays.toString(other.wtOutputs(true)));
+        // labels: names by slot (the render_upscale entries), heavy = a 3840 crop at the quality the setting has (or snaps to); 1080p Balanced is no longer heavy
+        Map<String, String> r = strings();
+        String h = r.get("render_res_height"), og = r.get("render_res_original"), hv = r.get("render_heavy");
+        String[] up = r.get("render_upscale").split("\n");
+        check(java.util.Arrays.equals(up, new String[] {"Native", "Quality", "Balanced", "Performance", "Ultra performance"}) && up.length == xc.wtSlots().length, "one name per slot: " + java.util.Arrays.toString(up));
+        Profile.Render q = new Profile.Render("1920x1080", 67, true);
+        String[] ol = new String[outs.length];
+        for (int i = 0; i < outs.length; i++) ol[i] = xc.wtOutLabel(outs[i], q, h, og, hv);
+        check(java.util.Arrays.equals(ol, new String[] {"1800p (heavy)", "1440p (heavy)", "1080p", "954p", "864p (original docked)", "864p", "720p"}), "labels at Balanced: " + java.util.Arrays.toString(ol));
+        check(xc.wtPctLabel(40, new Profile.Render("1920x1080", 40, true), up, hv).equals("Ultra performance") && xc.wtPctLabel(67, q, up, hv).equals("Balanced")
+              && xc.wtPctLabel(50, new Profile.Render("2560x1440", 50, true), up, hv).equals("Performance (heavy)") && xc.wtPctLabel(100, new Profile.Render("1920x1080", 100, true), up, hv).equals("Native")
+              && xc.wtPctLabel(75, new Profile.Render("1280x720", 75, true), up, hv).equals("Quality") && xc.wtPctLabel(33, new Profile.Render("1920x1080", 33, true), up, hv).equals("Ultra performance")
+              && xc.wtPctLabel(67, new Profile.Render("1696x954", 67, true), up, hv).equals("Balanced"), "quality labels");
+        check(xc.wtOutLabel("original", new Profile.Render("original", 67, false), h, og, hv).equals("720p"), "handheld Original: the family's own 720p");
+        // snap: a Resolution pick keeps a valid quality, else the nearest valid slot, the higher first
+        check(xc.wtNormal("2560x1440", 67, true).equals(new Profile.Render("2560x1440", 50, true)), "Balanced -> 1440p: Performance");
+        check(xc.wtNormal("3200x1800", 67, true).equals(new Profile.Render("3200x1800", 40, true)), "Balanced -> 1800p: Ultra performance");
+        check(xc.wtNormal("1536x864", 40, true).equals(new Profile.Render("1536x864", 50, true)), "Ultra -> 864p: Performance");
+        check(xc.wtNormal("1280x720", 40, true).equals(new Profile.Render("1280x720", 67, true)), "Ultra -> 720p: Balanced");
+        check(xc.wtNormal("1920x1080", 50, true).equals(new Profile.Render("1920x1080", 50, true)) && xc.wtNormal("1920x1080", 100, true).equals(new Profile.Render("1920x1080", 100, true)), "a valid quality is kept");
+        check(xc.wtNormal("2560x1440", 100, true).equals(new Profile.Render("2560x1440", 50, true)) && xc.wtNormal("3200x1800", 75, true).equals(new Profile.Render("3200x1800", 40, true)), "Native, Quality -> 1440p, 1800p");
+        check(xc.wtNormal("original", 33, true).equals(new Profile.Render("original", 67, true)) && xc.wtNormal("original", 100, true).equals(new Profile.Render("original", 67, true)), "Original: the game's own (Balanced)");
+        // the migration (read path, nothing rewritten): 67 is Balanced, 59 Balanced, 50 Performance, 33 Ultra performance (40); unset: the default (1080p Performance)
+        check(xc.wtNormal("1920x1080", 59, true).equals(new Profile.Render("1920x1080", 67, true)) && xc.wtNormal("1696x954", 59, true).equals(new Profile.Render("1696x954", 67, true)), "59 -> Balanced");
+        check(xc.wtNormal("1920x1080", 33, true).equals(new Profile.Render("1920x1080", 40, true)) && xc.wtNormal("3200x1800", 33, true).equals(new Profile.Render("3200x1800", 40, true)), "33 -> Ultra performance (40)");
+        check(xc.wtNormal("1920x1080", 67, true).equals(new Profile.Render("1920x1080", 67, true)) && xc.wtNormal("1536x864", 50, true).equals(new Profile.Render("1536x864", 50, true)), "67, 50 kept");
+        check(xc.wtDefault().equals(new Profile.Render("1920x1080", 50, true)), "the default: 1080p, Performance, Quality graphics (console)");
+        check(xc.renderSetting(null, -1, -1).equals(new Profile.Render("1920x1080", 50, true)) && xc.renderSetting("", -1, -1).equals(new Profile.Render("1920x1080", 50, true)),
+              "unset: 1080p Performance");
+        check(xc.renderSetting("1920x1080", -1, -1).equals(new Profile.Render("1920x1080", 50, true)) && xc.renderSetting("1696x954", -1, -1).equals(new Profile.Render("1696x954", 67, true))
+              && xc.renderSetting("original", -1, -1).equals(new Profile.Render("original", 67, true)) && xc.renderSetting(null, 67, 1).equals(new Profile.Render("1920x1080", 67, true))
+              && xc.renderSetting(null, -1, 0).equals(new Profile.Render("1920x1080", 50, false)), "only the unset part takes the default; the read path normalizes");
+        check(xc.renderSetting("original", 67, 1).equals(new Profile.Render("original", 67, true)) && xc.renderSetting("1920x1080", 67, 1).equals(new Profile.Render("1920x1080", 67, true))
+              && xc.renderSetting("1920x1080", 100, 1).equals(new Profile.Render("1920x1080", 100, true)) && xc.renderSetting("1536x864", 50, 0).equals(new Profile.Render("1536x864", 50, false)),
+              "a stored setting is kept");
+        {   // the default on every display and Upscaler: 1080p Performance is offered on the Pad 3, a 2400x1080 phone and an unknown display, FSR 3.1 or not; its host lines
+            Profile[] ds = {xc, Profile.parse("0400000000F0F000\tX\t0\tx\t\t\t\t\t\t" + XC_WT + "\t\tsubmission\toriginal").get(0),
+                            Profile.parse("0400000000F0F000\tX\t0\tx\t\t\t\t\t\t" + XC_WT + "\t\tsubmission\toriginal").get(0)};
+            ds[1].wtDisplay(2400, 1080);   // ds[2]: no display set
+            for (Profile d : ds) for (boolean f3 : new boolean[] {true, false}) {
+                d.wtDevice(f3);
+                check(d.renderSetting(null, -1, -1).equals(new Profile.Render("1920x1080", 50, true)) && java.util.Arrays.asList(d.wtOutputs(true)).contains("1920x1080"), "default on a display, FSR 3.1 " + f3);
+                check(d.wtEnv(d.renderSetting(null, -1, -1)).equals(List.of("DM_WINDOW_SIZE=1920x1080", "DM_GFX_QUALITY=quality", "DM_OPMODE=1", "DM_DOCKED_SR_IDX=3")), "default host lines: " + d.wtEnv(d.renderSetting(null, -1, -1)));
+            }
+            xc.wtDevice(true);
+        }
+        check(xc.renderSetting("1920x1080", 33, 1).equals(new Profile.Render("1920x1080", 40, true)) && xc.renderSetting("1280x720", 100, 1).equals(new Profile.Render("1280x720", 100, true)), "stored values through the read path");
+        // the device filter in the read path: a stored Native / Quality where it is hidden reads as the nearest valid slot (Balanced where valid)
+        xc.wtDevice(false);
+        check(xc.wtNormal("1920x1080", 100, true).equals(new Profile.Render("1920x1080", 67, true)) && xc.wtNormal("1696x954", 75, true).equals(new Profile.Render("1696x954", 67, true))
+              && xc.wtNormal("1280x720", 100, true).equals(new Profile.Render("1280x720", 67, true)), "not FSR 3.1: Native / Quality -> Balanced");
+        check(xc.wtEnv(xc.wtNormal("1920x1080", 100, true)).equals(List.of("DM_WINDOW_SIZE=1920x1080", "DM_GFX_QUALITY=quality", "DM_OPMODE=1", "DM_DOCKED_SR_IDX=3", "DM_DOCKED_RENDER_PCT=67")), "not FSR 3.1: 1080p Balanced still");
+        xc.wtDevice(true);
+        check(xc.wtNormal("1536x864", 100, true).equals(new Profile.Render("1536x864", 100, true)) && xc.wtNormal("1920x1080", 75, true).equals(new Profile.Render("1920x1080", 75, true))
+              && xc.wtNormal("1920x1080", 100, true).equals(new Profile.Render("1920x1080", 100, true)) && xc.wtNormal("1696x954", 100, true).equals(new Profile.Render("1696x954", 100, true)),
+              "FSR 3.1, any device: 864p / 954p / 1080p Native and 1080p Quality kept (no low-RAM limit)");
+        // an unknown Resolution: the nearest lower one (the lowest when none is lower); handheld keeps the stored quality as its slot
+        check(xc.wtNormal("1792x1008", 67, true).equals(new Profile.Render("1696x954", 67, true)), "1008p (not a Resolution) -> 954p");
+        check(xc.wtNormal("3200x1800", 33, false).equals(new Profile.Render("2560x1440", 40, false)), "handheld: 1800p -> 1440p");
+        check(xc.wtNormal("1280x720", 67, false).equals(new Profile.Render("original", 67, false)), "handheld: 720p -> Original (720p, the family's own)");
+        check(xc.wtNormal("640x360", 67, true).equals(new Profile.Render("1280x720", 67, true)), "below every Resolution: the lowest");
+        // the one-time reset and the restart line (start-only: any change while running)
+        check(xc.wtReset().equals(new Profile.Render("original", 67, true)), "reset: Original, the game's own quality, Quality");
+        check(xc.renderRestartNote(new Profile.Render("1920x1080", 50, true), new Profile.Render("original", 67, true), null, true)
+              && !xc.renderRestartNote(new Profile.Render("original", 67, true), new Profile.Render("original", 67, true), null, true)
+              && !xc.renderRestartNote(new Profile.Render("1920x1080", 50, true), null, new Profile.Render("original", 67, true), true), "restart line: in game, on a change only");
+        // host lines: T, Graphics quality, the operation mode with the picked index (console only) and the render factor's pct for a factor pick
+        String[][] env = {
+            {"2560x1440", "50", "DM_DOCKED_SR_IDX=3"}, {"original", "67", "DM_DOCKED_SR_IDX=7"}, {"1696x954", "67", "DM_DOCKED_SR_IDX=7"}, {"1920x1080", "40", "DM_DOCKED_SR_IDX=0"},
+            {"1280x720", "100", "DM_DOCKED_SR_IDX=7", "DM_DOCKED_RENDER_PCT=100"}, {"1536x864", "75", "DM_DOCKED_SR_IDX=7", "DM_DOCKED_RENDER_PCT=75"},
+            {"1920x1080", "100", "DM_DOCKED_SR_IDX=3", "DM_DOCKED_RENDER_PCT=100"}, {"1920x1080", "75", "DM_DOCKED_SR_IDX=3", "DM_DOCKED_RENDER_PCT=75"},
+            {"1920x1080", "67", "DM_DOCKED_SR_IDX=3", "DM_DOCKED_RENDER_PCT=67"}};
+        for (String[] e : env) {
+            List<String> w = new java.util.ArrayList<>(List.of("DM_WINDOW_SIZE=" + e[0], "DM_GFX_QUALITY=quality", "DM_OPMODE=1"));
+            w.addAll(java.util.Arrays.asList(e).subList(2, e.length));
+            List<String> got = xc.wtEnv(new Profile.Render(e[0], Integer.parseInt(e[1]), true));
+            check(got.equals(w), e[0] + " " + e[1] + ": " + got);
+        }
+        check(xc.wtEnv(new Profile.Render("1920x1080", 67, false)).equals(List.of("DM_WINDOW_SIZE=1920x1080", "DM_GFX_QUALITY=performance", "DM_OPMODE=0")), "handheld: no index");
+        check(java.util.Arrays.equals(xc.wtPcts(0, false), new int[] {50}), "handheld: Performance, fixed");
+        // the 95 % fallback row (r100=7,3%95): labelled "Quality 95 %", sent as 95
+        Profile x95 = Profile.parse("0400000000F0F000\tX\t0\tx\t\t\t\t\t\t" + XC_WT.replace("100=7,3;", "100=7,3%95;") + "\t\tsubmission\toriginal").get(0);
+        x95.wtDisplay(3392, 2400);
+        check(x95.wtPctLabel(100, new Profile.Render("1280x720", 100, true), up, hv).equals("Quality 95 %") && x95.wtEnv(new Profile.Render("1280x720", 100, true)).contains("DM_DOCKED_RENDER_PCT=95")
+              && java.util.Arrays.equals(x95.wtPick(720, 100), new int[] {7, 2560, 1440, 95, 0x3ef2d27d, 1216, 684}), "95 %: " + x95.wtPctLabel(100, new Profile.Render("1280x720", 100, true), up, hv));
+        // the older row (no slots): no slot offered, so nothing breaks (the string build.gradle makes for a row without slots is unchanged)
+        Profile old = Profile.parse("0400000000F0F000\tX\t0\tx\t\t\t\t\t\trender:720:1536x864:3840x2160:::0:wt:720/864/1080/1440/1800:7=6/12,3=8/12,0=10/12:1280x720:1920x1080:d:4\t\tsubmission\toriginal").get(0);
+        check(old.wtPcts(1080, true).length == 0 && old.wtPick(1080, 67) == null, "a row without slots offers no slot");
+    }
+
+    /**
+     * A window_table game (build.gradle windowTableOf "render:…:wt", Profile.windowTable; Xenoblade Chronicles 3 - Nintendo Switch 2 Edition): the render_cfg rows' forms and
+     * strings, the Resolution list with the game's largest window, Original as the Quality family's own DLSS output, the same host lines plus the display's 16:9 area; no
+     * Upscaling quality, nothing in the in-game panel (GameSettings, SidePanel). A render_cfg game is no window_table game
+     */
+    static void windowTable(Profile other) throws IOException {
+        Profile xc = Profile.parse("0400000000F0F000\tX\t0\tx\t\t\t\t\t\trender:720:1536x864:3840x2160:::0:wt\t\tsubmission\toriginal").get(0);
+        check(xc.renderCfg() && xc.windowTable() && !xc.hasResolution() && xc.resolutionEnv("original").isEmpty(), "a window_table row: the three rows, not Game resolution");
+        check(!other.windowTable(), "a render_cfg row is no window_table row");
+        Map<String, String> r = strings();
+        String h = r.get("render_res_height"), og = r.get("render_res_original"), hv = r.get("render_heavy");
+        String[] outs = xc.renderOutputs();
+        check(java.util.Arrays.equals(outs, new String[] {"3840x2160", "2560x1440", "1920x1080", "original", "1280x720"}), "Resolution: the game's largest window first: " + java.util.Arrays.toString(outs));
+        String[] ol = new String[outs.length];
+        for (int i = 0; i < outs.length; i++) ol[i] = xc.renderOutLabel(outs[i], h, og, hv);
+        check(java.util.Arrays.equals(ol, new String[] {"2160p (heavy)", "1440p (heavy)", "1080p (heavy)", "864p (original docked)", "720p"}), "Resolution labels: " + java.util.Arrays.toString(ol));
+        // the default: Original, Quality (the game's own start); a stored older Game resolution value
+        check(xc.renderSetting(null, -1, -1).equals(new Profile.Render("original", 50, true)), "default: Original, Quality: " + xc.renderSetting(null, -1, -1));
+        check(xc.renderSetting("original", -1, -1).equals(new Profile.Render("original", 50, true)), "old Original");
+        check(xc.renderSetting("1920x1080", -1, -1).equals(new Profile.Render("1920x1080", 50, false)), "old Phone 1080p (the handheld row): 1080p, Performance");
+        check(xc.renderSetting("3840x2160", 50, 1).equals(new Profile.Render("3840x2160", 50, true)), "2160p kept");
+        check(Profile.renderEnv(new Profile.Render("2560x1440", 50, false)).equals(List.of("DM_WINDOW_SIZE=2560x1440", "DM_RENDER_PCT=50", "DM_GFX_QUALITY=performance")), "the same host lines");
+        check(xc.renderPool(new Profile.Render("3840x2160", 100, true), true) == 0 && !xc.renderRestartNote(new Profile.Render("3840x2160", 50, true), null, new Profile.Render("original", 50, true), true),
+              "no pool, no restart line");
+        // the display's 16:9 area (loader.c window_table_apply): either orientation, the width a multiple of 32, at most the top entry
+        check("DM_WINDOW_DISPLAY=3392x1908".equals(xc.windowDisplay(3392, 2400)) && "DM_WINDOW_DISPLAY=3392x1908".equals(xc.windowDisplay(2400, 3392)), "OnePlus Pad 3: " + xc.windowDisplay(3392, 2400));
+        check("DM_WINDOW_DISPLAY=1920x1080".equals(xc.windowDisplay(2400, 1080)), "a 2400x1080 phone: " + xc.windowDisplay(2400, 1080));
+        check("DM_WINDOW_DISPLAY=2560x1440".equals(xc.windowDisplay(2560, 1600)), "a 2560x1600 tablet: " + xc.windowDisplay(2560, 1600));
+        check("DM_WINDOW_DISPLAY=3840x2160".equals(xc.windowDisplay(3840, 2400)) && "DM_WINDOW_DISPLAY=3840x2160".equals(xc.windowDisplay(4096, 2400)), "at most the top entry");
+        check("DM_WINDOW_DISPLAY=2944x1656".equals(xc.windowDisplay(2960, 1848)), "rounded down to 32: " + xc.windowDisplay(2960, 1848));
+        check(xc.windowDisplay(600, 300) == null, "too small");
+        for (int w = 640; w <= 4200; w += 7) for (int hh = 360; hh <= 2600; hh += 11) {
+            String d = xc.windowDisplay(w, hh);
+            if (d == null) continue;
+            String[] wh = d.substring(d.indexOf('=') + 1).split("x"); int[] s = {Integer.parseInt(wh[0]), Integer.parseInt(wh[1])};
+            check(s[0] % 32 == 0 && s[0] * 9 == s[1] * 16 && s[0] <= Math.max(w, hh) && s[1] <= Math.min(w, hh) && s[0] <= 3840, "16:9 area " + w + "x" + hh + ": " + d);
+        }
     }
 
     /**
@@ -328,6 +668,12 @@ public final class LauncherJvmTest {
         SaveStore.copyTree(new File(b.dir, "device"), ad);
         write(SaveStore.setFile(s), s.getAbsolutePath() + "\t" + am.getAbsolutePath() + "\n" + d.getAbsolutePath() + "\t" + ad.getAbsolutePath() + "\n");
         write(SaveStore.marker(s, 1), am.getAbsolutePath());
+        File blocked = SaveStore.marker(d, 2);
+        check(blocked.mkdir(), "block access to the second device marker");
+        try { SaveStore.recover(s); check(false, "unknown device journal must stop both parts"); }
+        catch (IOException expected) { n++; }
+        check(SaveStore.setFile(s).isFile() && am.isDirectory() && ad.isDirectory(), "restore stays staged on marker error");
+        check(blocked.delete(), "remove the synthetic obstruction");
         check(SaveStore.recover(s), "recover finds the set file");
         check(SaveStore.scan(s).diff(wantMain) == null && SaveStore.scan(d).diff(wantDev) == null && !SaveStore.pending(s) && !am.exists() && !ad.exists(), "both parts finished");
         // a set file naming another folder is refused
@@ -356,6 +702,12 @@ public final class LauncherJvmTest {
         write(new File(a, "x/x.bin"), "x");
         SaveStore.Manifest want = SaveStore.scan(a);
         write(SaveStore.marker(s, 1), a.getAbsolutePath());
+        File unreadable = new File(a.getPath()) {
+            private static final long serialVersionUID = 1L;
+            @Override public File[] listFiles() { return null; }
+        };
+        try { SaveStore.stagedFiles(unreadable); check(false, "unreadable staging directory is not empty"); }
+        catch (IOException expected) { n++; }
         check(SaveStore.recover(s), "recover finds the marker");
         check(SaveStore.scan(s).diff(want) == null && !SaveStore.pending(s) && !a.exists(), "the swap was finished");
         check(!SaveStore.recover(s), "nothing left to recover");

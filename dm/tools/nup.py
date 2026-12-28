@@ -8,7 +8,7 @@ A package is named as android/NUP.md says: `<file>.nup:<selector>[/<path in the 
 
 Open() checks the file per SPEC §6.1 before anything is read from it: the superblock, the TOC's SHA-256 (before any TOC value is used), the bounds of every
 record, extent and name, the regions not overlapping, the tree (sorted, unique, acyclic), and it refuses an unknown codec, package kind (>= 5) or flags bit.
-A file's content is read through its record: codec 0 is a slice of the file (pread), codec 1 one zstd frame of the whole file. zstd is compression.zstd
+A file's content is read through its record: codec 0 is a slice of the file (pread), codec 1 one zstd frame of the whole file, and codec 2 independent LZ4B blocks. zstd is compression.zstd
 (Python 3.14, as on the Mac's environment and the phone's embedded CPython 3.14), else backports.zstd (the same API); it is imported on the first zstd file,
 so a raw-only file needs no zstd module. A small zstd file is decompressed into memory when it is first read, a large one is streamed (a seek back starts the
 frame again) and goes to an unlinked temporary file only when a caller asks for its descriptor (mmap: romfs.py).
@@ -34,7 +34,9 @@ FILE = struct.Struct('<IIQQQ32sBBH12s')       # file record, 0x50 (§3.4)
 NONE = 0xFFFFFFFF
 BASE, UPDATE, ADDON = 0, 1, 2
 KINDS = {BASE: 'base', UPDATE: 'update', ADDON: 'addon', 3: 'addon_update', 4: 'system'}   # 3 and 4 are reserved: accepted in a file, never selected
-RAW, ZSTD = 0, 1
+RAW, ZSTD, LZ4B = 0, 1, 2
+LZ4B_HEADER = struct.Struct("<4sIII")
+LZ4B_OFFSETS = struct.Struct("<QQ")
 ZSTD_MAGIC = b'\x28\xb5\x2f\xfd'   # a zstd frame's first four bytes (RFC 8878 §3.1.1)
 SMALL = 64 << 20   # a zstd file up to this size is decompressed into memory at its first read; a larger one is streamed
 PEEK = 1 << 20     # a read that ends within this many bytes of a file's start, and before its end, decompresses only up to the read's end (_Zstd._prefix)
@@ -204,6 +206,21 @@ class Nup:
             self.packages.append(Package(i, tid, root, exe, rom, ver, kind, pflags))
         if sum(p.kind == BASE for p in self.packages) > 1: raise Error(f'{path}: more than one base package')
         self._check_dirs(); self._check_files(); self._check_tree()
+        for p in self.packages:
+            if p.kind in (BASE, UPDATE) and p.romfs == NONE and p.exefs != NONE:
+                p.romfs = self._program_romfs(p)
+
+    def _program_romfs(self, package):
+        programs = self.lookup(package.root, 'program')
+        if programs is None or programs >= self.nd:
+            return NONE
+        matches = [d for d in self._dir_kids(programs)
+                   if d < self.nd and self.lookup(d, 'exefs') == package.exefs]
+        if len(matches) == 1:
+            romfs = self.lookup(matches[0], 'romfs')
+            if romfs is not None and romfs < self.nd:
+                return romfs
+        return NONE
 
     # ---- checks (SPEC §6.1) ----
     def _name_ok(self, off, ln):
@@ -228,7 +245,7 @@ class Nup:
         for i in range(self.nf):
             no, nl, size, off, stored, _, codec, cflags, r1, _ = FILE.unpack_from(self.toc, self.o_file + FILE.size * i)
             if not self._name_ok(no, nl): raise Error(f'{self.path}: file {i} name out of bounds')
-            if codec not in (RAW, ZSTD): raise Error(f'{self.path}: file {self.name(self.nd + i)!r} has unknown codec {codec}')
+            if codec not in (RAW, ZSTD, LZ4B): raise Error(f'{self.path}: file {self.name(self.nd + i)!r} has unknown codec {codec}')
             if cflags: raise Error(f'{self.path}: file {self.name(self.nd + i)!r} has unknown codec flags {cflags:#x}')
             if not size:
                 if stored or codec: raise Error(f'{self.path}: empty file {i} with an extent')
@@ -241,18 +258,17 @@ class Nup:
             if off < end: raise Error(f'{self.path}: overlapping extents at {off:#x}')
             end = off + stored
 
-    def _check_tree(self):   # no directory is its own descendant (a walk ends)
-        state = bytearray(self.nd)   # 0 unseen, 1 on the path, 2 done
+    def _check_tree(self):   # each package's directories form a tree (a walk ends and yields each path once); packages may share a directory
         for p in self.packages:
-            for r in (p.root, p.exefs, p.romfs):
-                if r == NONE or state[r]: continue
-                stack = [(r, iter(self._dir_kids(r)))]; state[r] = 1
+            seen = bytearray(self.nd)
+            for r in (p.root, p.exefs, p.romfs):   # exefs and romfs are the root's own children: walked from the root, skipped here
+                if r == NONE or seen[r]: continue
+                seen[r] = 1; stack = [r]
                 while stack:
-                    d, it = stack[-1]
-                    k = next((k for k in it if k < self.nd), None)
-                    if k is None: state[d] = 2; stack.pop(); continue
-                    if state[k] == 1: raise Error(f'{self.path}: directory {k} contains itself')
-                    if not state[k]: state[k] = 1; stack.append((k, iter(self._dir_kids(k))))
+                    for k in self._dir_kids(stack.pop()):
+                        if k < self.nd:
+                            if seen[k]: raise Error(f'{self.path}: directory {k} is reached twice in package {p.index} (a cycle or a shared directory)')
+                            seen[k] = 1; stack.append(k)
 
     # ---- records ----
     def _dir_kids(self, d):
@@ -321,7 +337,7 @@ class Nup:
             for n, d in own.items():
                 if d == NONE: kids.pop(n, None)
                 else: kids[n] = d
-            return sorted(kids.items(), key=lambda c: c[0].encode())
+            return sorted(kids.items(), key=lambda c: os.fsencode(c[0]))   # the name's own bytes: a name that is not UTF-8 sorts too
         if k >= self.nd: raise NotADirectoryError(errno.ENOTDIR, 'not a directory', self.path)
         return [(os.fsdecode(self.name(c)), c) for c in self._dir_kids(k)]
 
@@ -375,7 +391,9 @@ class Nup:
         if self.is_dir(k): raise IsADirectoryError(errno.EISDIR, 'is a directory', self.path)
         size, off, stored, _, codec = self.record(k)
         if codec == RAW or not size: return _Raw(self.path, off, size, regions)
-        return _Zstd(self.path, off, stored, size, regions, os.fsdecode(self.name(k)))
+        name = os.fsdecode(self.name(k))
+        if codec == LZ4B: return _Lz4b(self.path, off, stored, size, regions, name)
+        return _Zstd(self.path, off, stored, size, regions, name)
 
     def read(self, k):
         with self.open(k) as f: return f.read()
@@ -418,6 +436,101 @@ class _Raw(io.RawIOBase):
         super().close()
 
 
+class _Lz4b(_Raw):
+    """Seekable access to an LZ4B extent, with one decoded block cached."""
+    def __init__(self, path, start, stored, size, regions, name):
+        super().__init__(path, start, size)
+        self.tmp, self.map_regions = None, regions
+        self.name, self.stored = name, stored
+        self.block_index, self.block = -1, b''
+        try:
+            if stored < LZ4B_HEADER.size:
+                raise self._bad('truncated header')
+            magic, shift, count, flags = LZ4B_HEADER.unpack(self._extent(0, LZ4B_HEADER.size))
+            if magic != b'LZ4B' or not 12 <= shift <= 16 or flags:
+                raise self._bad('invalid header')
+            self.block_size = 1 << shift
+            if count != (size + self.block_size - 1) // self.block_size:
+                raise self._bad('invalid block count')
+            self.table_end = LZ4B_HEADER.size + 8 * (count + 1)
+            if self.table_end > stored or self._offset(0) != self.table_end or self._offset(count) != stored:
+                raise self._bad('invalid offset table')
+        except BaseException:
+            self.close()
+            raise
+
+    def _bad(self, detail):
+        return Error(f'{self.name}: LZ4B extent at {self.start:#x}: {detail}')
+
+    def _extent(self, offset, size):
+        data = pread(self.fd, size, self.start + offset)
+        if len(data) != size:
+            raise self._bad('truncated extent')
+        return data
+
+    def _offset(self, index):
+        return struct.unpack('<Q', self._extent(LZ4B_HEADER.size + 8 * index, 8))[0]
+
+    def _decode_block(self, index):
+        first, end = LZ4B_OFFSETS.unpack(self._extent(LZ4B_HEADER.size + 8 * index, 16))
+        size = min(self.block_size, self.length - index * self.block_size)
+        if not (self.table_end <= first < end <= self.stored and end - first <= size):
+            raise self._bad(f'invalid block {index} bounds')
+        data = self._extent(first, end - first)
+        if len(data) < size:
+            try: import lz4.block
+            except ImportError as e: raise self._bad('compressed blocks need the lz4 module') from e
+            try: data = lz4.block.decompress(data, uncompressed_size=size)
+            except lz4.block.LZ4BlockError as e: raise self._bad(f'cannot decode block {index}: {e}') from e
+            if len(data) != size:
+                raise self._bad(f'block {index} has the wrong decoded size')
+        self.block_index, self.block = index, data
+
+    def readinto(self, buffer):
+        want = min(len(buffer), max(0, self.length - self.pos))
+        if self.tmp is not None and want:
+            data = pread(self.tmp.fileno(), want, self.pos)
+            buffer[:len(data)] = data
+            self.pos += len(data)
+            return len(data)
+        got = 0
+        while got < want:
+            index, offset = divmod(self.pos, self.block_size)
+            if index != self.block_index:
+                self._decode_block(index)
+            take = min(want - got, len(self.block) - offset)
+            buffer[got:got + take] = self.block[offset:offset + take]
+            self.pos += take
+            got += take
+        return got
+
+    def readall(self):
+        return io.RawIOBase.readall(self)
+
+    def fileno(self):
+        if self.tmp is None:
+            tmp = tempfile.TemporaryFile(dir=os.environ.get('DM_TEMP') or None)
+            old_pos = self.pos
+            try:
+                self.seek(0)
+                while data := self.read(1 << 20): tmp.write(data)
+                tmp.flush()
+            except BaseException:
+                tmp.close()
+                raise
+            finally:
+                self.seek(old_pos)
+            self.tmp = tmp
+            if self.map_regions is not None: self.map_regions[tmp.fileno()] = (0, self.length)
+        return self.tmp.fileno()
+
+    def close(self):
+        if not self.closed and self.tmp is not None:
+            if self.map_regions is not None: self.map_regions.pop(self.tmp.fileno(), None)
+            self.tmp.close()
+        super().close()
+
+
 class _Zstd(io.RawIOBase):
     """A zstd file (codec 1: one frame of the whole file). Up to SMALL: decompressed into memory at the first read. Larger: streamed through the module's ZstdFile
     over the extent (a seek back starts the frame again). fileno() decompresses it into an unlinked temporary file ($DM_TEMP, else the system's) and reads from
@@ -451,9 +564,16 @@ class _Zstd(io.RawIOBase):
                      'copy it again from the computer that made it (check it there with `nup verify`), or make it again')
     def _load(self):
         with _Raw(self.path, self.start, self.stored) as r: comp = r.readall()
-        try: self.data = zstd().decompress(comp)
+        out = bytearray()   # every frame of the extent, as zstd's decompress and the host's reader (nup_image.h) take them, to one byte past the record's size in all:
+        try:                # a frame that inflates further is refused unread
+            while True:
+                d = zstd().ZstdDecompressor(); out += d.decompress(comp, max_length=self.length + 1 - len(out))
+                if len(out) > self.length or not d.eof: break
+                comp = d.unused_data
+                if not comp: break
         except Exception as e: raise self._refused(e) from None
-        if len(self.data) != self.length: raise self._bad(len(self.data))
+        if len(out) != self.length or not d.eof: raise self._bad(len(out))
+        self.data = bytes(out)
         self.head = None
     def _prefix(self, n):
         """The file's first n bytes (n below its length), decompressed from as much of the extent as they need"""
@@ -539,6 +659,14 @@ def open_nup(path):
     path = os.path.abspath(os.fsdecode(path))
     st = stat(path)
     return _open(path, (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+
+
+def titles(path):
+    """The title IDs the archive at path can hold packages of, when that is known without opening it whole (an NX archive's Catalog: nx.titles), else None"""
+    path = os.path.abspath(os.fsdecode(path))
+    if not _is_nx(path): return None
+    import nx
+    return nx.titles(path)
 
 
 def split(path):

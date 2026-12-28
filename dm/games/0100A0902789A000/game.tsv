@@ -1,0 +1,39 @@
+# SpongeBob SquarePants: Titans of the Tide: THQ Nordic / Purple Lamp, Unreal Engine 4 (IoStore containers beside one pak, FMallocBinned3), SDK 20.5.6, NVN
+# Format: see dm/games/README.md
+
+# ---- Identity ----
+title_id	0100A0902789A000
+program_id	0100A0902789A000
+
+# ---- App ----
+name	SpongeBob SquarePants: Titans of the Tide
+ipa	SpongeBobTitans.ipa
+app_category	public.app-category.games
+
+# ---- Versions ----
+build	v0	1.4.0	main=0c8e5002675f7f2c169452f61972aac6	subsdk0=3308c1d216f788397d1451c8345a16cd	sdk=5cf080e800530a7f25bd528ec875c27b
+package	v0
+shader_versions	v0
+
+# ---- Files ----
+# load order as on Horizon: main, subsdk*, sdk (subsdk0 = NintendoSDK_movie)
+modules	main subsdk0 sdk
+romfs_marker	Ghost/Content/Paks/Ghost-Switch.ucas
+zip_store	.pak:.ucas:.utoc
+
+# Keep the original 30 fps timing pending Android validation.
+
+# ---- Memory ----
+# Unreal Engine 4: nninitStartup needs virtual address memory and reserves one address region for the engine; the rewriter's ue_region.py gives it what the alias region has room for,
+# and its FMallocBinned3 is cut (dm/tools/ue_malloc.py). The NPDM declares a 39-bit address space and 80 MB of system resource.
+mem_reserve	0x1028000000
+mem_alias	0x1000000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x5000000
+
+# ---- Shader split ----
+# The shader code archives of the game's IoStore containers (ShaderArchive-*.ushaderbytecode), each shader stored or LZ4/Oodle-compressed (uepak.py); the engine's global shaders and the
+# game's material shaders. Unreal combines vertex and pixel shaders per draw from its pipeline state, so every vertex shader is made to link with any pixel shader (shader_split.py separable_pairs)
+shader_groups	ShaderArchive-Global-=global	ShaderArchive-=game
+shader_note	SpongeBob SquarePants: Titans of the Tide shaders

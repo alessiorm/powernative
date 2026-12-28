@@ -1,5 +1,9 @@
 # Mario & Luigi: Brothership (`01006D0017F7A000`)
 
+**Android 1.0.1 (`v65536`), provisional.** Registered the module IDs listed by [Peanuts Kits](https://github.com/davdxpx/peanuts-kits/tree/a9b148b4f6c9e7c7235c3f072ffb7730064bde23/kits/01006D0017F7A000). This version still needs a Banana Native phone run. Test the first playable area on both drivers. Peanuts reports failures on some system drivers.
+
+Peanuts Kits credits for the published build information and reports include igawa6, aaron4567891-prog, davdxpx. The upstream registry is GPL-3.0-only, copyright 2026 igawa6, davdxpx and contributors.
+
 The base game, 1.0.0 (v0), SDK 12.3.2 (the same `sdk` and movie builds as OCTOPATH TRAVELER II and TRIANGLE STRATEGY). Acquire's game on Unreal Engine 4.27.2 (`SDK MW+EpicGames+UnrealEngine-4_27_2`, project `Vermillion`) with an IoStore container, NVN, PhysX, Wwise, and Bink movies drawn through a material. Modules `main`, `subsdk0` (the movie module) and `sdk`. 60 fps (30 on the Switch).
 
 **Android (current): ported from upstream nxnative `0929dd69e`; not run on Android.** The profile and the notes below are upstream's (seedds/nxnative, commits `0929dd69e`, `a334797d1`, `cc60a0c1d`, `1baa7669e`, `18b435ac3`): their status, measurements and open items are from the Mac, and from the iPhone where they say so. No readiness rows, so the launcher does not list the game as supported on Android. Links to reference entries and notes this tree does not have go to upstream. `fps_max 120` (the Mac's 120 fps option) is left out of `game.tsv`: this tree has no such key.

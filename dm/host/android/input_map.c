@@ -201,7 +201,7 @@ int nxin_touch_event(nxin_touch *t, int action, int id, float x, float y) {
     if (action == AM_DOWN || action == AM_POINTER_DOWN) {
         if (k >= 0 || t->np >= 16) return 0;
         nxin_pointer *p = &t->p[t->np++]; p->id = id; p->x = x; p->y = y; p->slot = -1;
-        p->ctl = t->enabled ? hit(t, x, y) : -1;
+        p->ctl = t->enabled && !t->mouse ? hit(t, x, y) : -1;
         if (p->ctl >= 0) { for (int i = 0; i < t->np - 1; i++) if (t->p[i].ctl == p->ctl) { p->ctl = -2; return 0; } drive(t, p); return 1; }   // a control has one pointer
         if (!in_game(t, x, y)) { p->ctl = -2; return 0; }
         p->ctl = -1;
@@ -247,4 +247,12 @@ int nxin_shake_feed(nxin_shake *s, const float a[3], uint64_t t) {
     for (int i = 0; i < 3; i++) s->g[i] += (a[i] - s->g[i]) * k;
     if (sqrtf(dx * dx + dy * dy + dz * dz) > (s->thr > 0 ? s->thr : 1.5f)) s->hit_ns = t ? t : 1;
     return s->hit_ns && t - s->hit_ns < 120000000ull;
+}
+int64_t nxin_sensor_skew_feed(nxin_sensor_skew *s, uint64_t now, int64_t lag) {
+    if (!s->have_cur || now - s->t0 >= NXIN_SENSOR_WINDOW_NS) {   // a new window; the one before counts only if it ended just now (not before a sleep)
+        s->have_prev = s->have_cur && now - s->t0 < 2ull * NXIN_SENSOR_WINDOW_NS; s->prev = s->cur;
+        s->cur = lag; s->have_cur = 1; s->t0 = now;
+    } else if (lag < s->cur) s->cur = lag;
+    int64_t m = s->have_prev && s->prev < s->cur ? s->prev : s->cur;
+    return m > NXIN_SENSOR_LAG_OK_NS ? m - NXIN_SENSOR_LAG_OK_NS : 0;
 }

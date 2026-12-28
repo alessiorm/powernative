@@ -256,7 +256,8 @@ final class GamesFolder {
             else if (Nup.rightExt(e.name) != null) r.wrongCase.add(e);
         }
         Map<String, Facts> folder = new LinkedHashMap<>();
-        for (Entry e : files) folder.put(e.name, facts.apply(e));
+        // An .nx neither supplies nor takes companions. Its contents matter only when adding or checking the game.
+        for (Entry e : files) if (!e.name.endsWith(Nup.EXT_NX)) folder.put(e.name, facts.apply(e));
         for (Entry e : files) if (!companion(e.name, folder)) here.add(e);
         here.sort(Comparator.comparing(e -> e.name));
         r.games.addAll(here);

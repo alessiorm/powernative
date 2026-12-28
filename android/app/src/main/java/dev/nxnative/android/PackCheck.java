@@ -51,7 +51,7 @@ final class PackCheck {
         for (File f : cands) {
             if (f == null || !f.isFile()) continue;
             try {
-                Job j = Job.read(f);
+                Job j = Job.look(f);   // another app's too: the pack beside the dump is shared
                 if (j.pack().getAbsolutePath().equals(packDir.getAbsolutePath()) && !"done".equals(j.state()) && "running".equals(j.stepState("rewrite"))) return j;
             } catch (IOException e) {
                 // not a job of this app's format: it rewrites nothing
@@ -74,11 +74,15 @@ final class PackCheck {
 
     /**
      * True when every module's &lt;module&gt;.android.key in the pack is the key this APK's rewriter makes from the folder's module, false when one differs,
-     * null when it cannot be told (no tools in this APK, or no key file). Cached by the files' sizes and times, in memory and across launches (Verdict, stored per pack with the APK's install time; only true or false).
+     * null when it cannot be told (no tools in this APK, or no key file). Cached by the files' sizes and times, in memory and across launches (Verdict, stored per pack with the digest of the APK's rewriter and profile, so an app update that changed neither keeps it; only true or false).
      */
     static Boolean code(Context c, Pack p, File game) {
+        return code(c, p, game, p.gameVersion(game));
+    }
+
+    /** Use the same dump version for the file stamps and every module in this check. */
+    static Boolean code(Context c, Pack p, File game, String gv) {
         String[] mods = p.modules;
-        String gv = p.gameVersion(game);   // the dump's version with the pack's build (BuildCheck.build)
         StringBuilder id = new StringBuilder(p.dir.getPath()).append('|').append(game.getPath());
         for (String m : mods) {
             File k = new File(p.dir, m + ".android.key");
@@ -95,22 +99,22 @@ final class PackCheck {
         synchronized (codeCache) {
             if (codeCache.containsKey(id.toString())) return codeCache.get(id.toString());
         }
-        // The verdict of an earlier launch for the same files and the same APK: no decode at all (a normal start). Unknown (null) is never stored; a store that cannot
+        // The verdict of an earlier launch for the same files and the same rewriter and profile, also of an earlier app version: no decode at all (a normal start). Unknown (null) is never stored; a store that cannot
         // be read is no store (Forgejo #214: the check ran again at every start, and a crash in it kept the app from starting)
-        String apk = apkStamp(c);
-        String stamp = Verdict.stamp(id.toString(), apk);
+        String judge = judge(c, p.titleId);
+        String stamp = Verdict.stamp(id.toString(), judge);
         String slot = Verdict.stamp(p.dir.getPath() + "|" + game.getPath(), "slot").substring(0, 24);
-        Boolean stored = apk == null ? null : Verdict.read(k -> Prefs.open(c, "packcheck").getString(k, null), slot, stamp);
+        Boolean stored = judge == null ? null : Verdict.read(k -> Prefs.open(c, "packcheck").getString(k, null), slot, stamp);
         if (stored != null) { synchronized (codeCache) { codeCache.put(id.toString(), stored); } return stored; }
-        // One check at a time: every game card checks on its own thread, and each hashes whole modules (streamed, but a ~33 MiB compressed extent and the zstd window
+        // One check at a time: Home's checks (Background.CODE) and a picked dump's run on threads of their own, and each hashes whole modules (streamed, but a ~33 MiB compressed extent and the zstd window
         // are in the heap per check). An out-of-memory is "cannot judge" (null), not a crash: a last net for a heap too small even for one streamed module, not the fix
         // (the fix is Nup.hashTo, which keeps no whole module); it is not cached or stored, so a later launch tries again
         Boolean r;
         synchronized (CODE_LOCK) {
             synchronized (codeCache) { if (codeCache.containsKey(id.toString())) return codeCache.get(id.toString()); }   // another card made it while this one waited
-            try { r = codeNow(c, p, game); } catch (OutOfMemoryError e) { android.util.Log.w("nxnative", p.titleId + ": the code check ran out of memory; its result is left unknown"); return null; }
+            try { r = codeNow(c, p, game, gv); } catch (OutOfMemoryError e) { android.util.Log.w("nxnative", p.titleId + ": the code check ran out of memory; its result is left unknown"); return null; }
         }
-        if (apk != null) Verdict.keep((k, v) -> Prefs.open(c, "packcheck").edit().putString(k, v).commit(), slot, stamp, r);
+        if (judge != null) Verdict.keep((k, v) -> Prefs.open(c, "packcheck").edit().putString(k, v).commit(), slot, stamp, r);
         synchronized (codeCache) { codeCache.put(id.toString(), r); }
         return r;
     }
@@ -123,7 +127,27 @@ final class PackCheck {
         } catch (Exception e) { return null; }   // unknown APK: nothing is read from or kept in the store
     }
 
-    private static Boolean codeNow(Context c, Pack p, File game) {
+    /**
+     * RewriteKey.judge of this APK for a game, null when it cannot be told. Kept with the APK's install time: only the first start of an app version reads the tools for it
+     * (the archive is read from end to end, seconds on a phone), a later start with kept verdicts reads none
+     */
+    private static String judge(Context c, String titleId) {
+        String apk = apkStamp(c), slot = "judge " + titleId;
+        if (apk == null) return null;
+        try {
+            String kept = Prefs.open(c, "packcheck").getString(slot, "");
+            if (kept.startsWith(apk + "|")) return kept.substring(apk.length() + 1);
+        } catch (RuntimeException e) { /* a damaged store is no store */ }
+        Map<String, byte[]> t = tools(c);
+        if (t == null) return null;
+        try {
+            String j = RewriteKey.judge(t, BuildConfig.NX_REWRITER.split(" "), "dm/games/" + titleId + "/");
+            Prefs.open(c, "packcheck").edit().putString(slot, apk + "|" + j).apply();
+            return j;
+        } catch (IOException e) { return null; }
+    }
+
+    private static Boolean codeNow(Context c, Pack p, File game, String gv) {
         Map<String, byte[]> t = tools(c);
         if (t == null) return null;
         String gd = "dm/games/" + p.titleId + "/";
@@ -133,7 +157,7 @@ final class PackCheck {
         try { if (gf.isFile()) packGt = Files.readAllBytes(gf.toPath()); } catch (IOException e) { packGt = null; }
         for (String m : p.modules) {
             File kf = new File(p.dir, m + ".android.key");
-            BuildCheck.Mod nso = mod(game, p.gameVersion(game), m);
+            BuildCheck.Mod nso = mod(game, gv, m);
             if (!kf.isFile()) { android.util.Log.w("nxnative", p.titleId + ": the pack has no " + kf.getName() + ": its rewrite did not finish (or the pack is from before keys); ⋯ › Prepare again remakes it"); return null; }
             if (!nso.exists()) return null;
             try {
@@ -222,7 +246,7 @@ final class PackCheck {
         } catch (IOException e) {
             return null;
         }
-        GamePacks.tools(out);   // the profiles of games added later
+        Profile.packs.tools(out);   // the profiles of games added later (GamePacks)
         tools = out;
         return tools;
     }

@@ -6,22 +6,31 @@ import json
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[3]
 TOOLS = REPO / 'dm/gfx/tools'
-NAMES = ('ResultCut', 'Stored', 'stored_bytes', 'result_path', 'padding_partners', 'result_file', 'result_head', 'write_result', 'read_result', 'sync_results', '_tmp_owner_gone')
+sys.path.insert(0, str(TOOLS))
+import dmsh_chain
+
+NAMES = ('Stop', 'fin', '_Tables', 'ResultCut', 'Stored', 'stored_bytes', 'result_path', 'padding_partners', 'result_file', 'result_head', 'write_result', 'read_result', 'sync_results', '_tmp_owner_gone')
 
 
-def vk_functions(res):
-    src = (TOOLS / 'vk_android_build.py').read_text()
+def vk_functions(res, game=None):
+    src = (TOOLS / 'vk_android_build.py').read_text(encoding='utf-8')
+    assignments = {'RESULT_MAGIC'}
+    if game is not None: assignments.update(('INPUTS', 'TABLES', 'CACHE_INPUTS'))
     keep = [n for n in ast.parse(src).body if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in NAMES
-            or isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'RESULT_MAGIC' for t in n.targets)]
-    ns = {'os': os, 'sys': sys, 'json': json, 'struct': struct, 'RES': str(res), 'TOOLS': 'vk0', 'INPUTS': 'in0', 'RAW': False, 'VAL_ID': 'val0',
+            or isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in assignments for t in n.targets)]
+    ns = {'os': os, 'sys': sys, 'json': json, 'struct': struct, 'RES': str(res), 'TOOLS': 'vk0', 'CACHE_INPUTS': 'in0', 'RAW': False, 'ZSTD_LEVEL': 19, 'MESH_PRIM': {}, 'VAL_ID': 'val0',
           'STAGE_OF': {}, 'PAIRS': {}, 'PADDING_KEYS': set(), 'VK': {'CODEC_ZSTD': 1}, 'zstd': None}
+    if game is not None:
+        ns.update(Path=Path, dmsh_chain=dmsh_chain, GAME=game, dm_dir=res / 'pkg')
     exec(compile(ast.Module(body=keep, type_ignores=[]), 'vk_android_build.py', 'exec'), ns)
     return ns
 
@@ -69,6 +78,69 @@ class Results(unittest.TestCase):
         p = self.write('00000000000000ee')
         self.ns['TOOLS'] = 'vk1'
         self.assertEqual(self.ns['result_file'](str(p)), (None, False))
+
+    def test_any_module_error_is_the_shaders(self):   # fin(): an error of one shader's module (a TypeError the post-passes did not expect) fails that shader, not the build
+        (self.res / '00000000000000ab.spv').write_bytes(b'')
+        def finish(key, bd, job, c1): raise TypeError("'NoneType' object is not subscriptable")
+        self.ns['finish'] = finish
+        self.assertEqual(self.ns['fin']('00000000000000ab', str(self.res), {}, b'', {}),
+                         ('00000000000000ab', 'reflection failed', "TypeError: 'NoneType' object is not subscriptable", None))
+        def finish(key, bd, job, c1): raise KeyError(7)
+        self.ns['finish'] = finish   # the errors fin() caught before give the same text
+        self.assertEqual(self.ns['fin']('00000000000000ab', str(self.res), {}, b'', {})[1:3], ('reflection failed', 'KeyError: 7'))
+        for err in (MemoryError(), OSError(28, 'No space left on device'), self.ns['Stop']()):   # the machine's (a full disk) or a stop (QueueGate), not the shader's
+            def finish(key, bd, job, c1, err=err): raise err
+            self.ns['finish'] = finish
+            with self.assertRaises(type(err)): self.ns['fin']('00000000000000ab', str(self.res), {}, b'', {})
+        self.assertEqual(sorted(n for n in os.listdir(self.res) if n.endswith('.r')), [])   # no result written: a rerun translates the shader again
+
+    def test_module_without_entry_point(self):   # vk_android_spv.py Module.interface: a ValueError, which fin() takes as the shader's
+        sys.path.insert(0, str(TOOLS))
+        try: import vk_android_spv as spv
+        finally: sys.path.remove(str(TOOLS))
+        m = spv.Module(struct.pack('<7I', spv.MAGIC, 0x10300, 0, 8, 0, 2 << 16 | 17, 1))   # OpCapability Shader, no OpEntryPoint
+        with self.assertRaisesRegex(ValueError, 'OpEntryPoint'): m.interface()
+
+    def test_other_zstd_level_is_stale(self):   # DMSH_VK_ZSTD_LEVEL: a result stores its modules as the library does, so another level builds it again
+        p = self.write('00000000000000ef')
+        self.ns['ZSTD_LEVEL'] = 3
+        self.assertEqual(self.ns['result_file'](str(p)), (None, False))
+
+    def test_fragment_mesh_partners_changed(self):
+        key = '00000000000000fe'
+        self.ns['MESH_PRIM'][key] = {4, 2}
+        path = self.write(key)
+        self.assertEqual(self.ns['result_head'](str(path))['primitive_inputs'], [2, 4])
+        self.ns['MESH_PRIM'].clear()
+        self.assertEqual(self.ns['result_file'](str(path)), (None, False))
+        self.write(key)
+        self.ns['MESH_PRIM'][key] = {1}
+        self.assertIsNone(self.ns['result_head'](str(path)))
+
+    def test_generated_tables_invalidate_results_not_library_stamp(self):
+        profile = self.res / 'profile'; profile.mkdir()
+        game = mock.Mock(rows=[('shader_groups', ['test'])], table=lambda name: profile / name)
+        stamp = dmsh_chain.inputs(game)
+        key = '00000000000000aa'
+        for name in ('shader_map.tsv', 'shader_facts.tsv', 'shader_pairs.tsv', 'pso_pairs.tsv'):
+            with self.subTest(table=name):
+                generated = self.res / name
+                generated.write_text('first')
+                self.ns = vk_functions(self.res, game)
+                p = str(self.write(key))
+                self.assertNotEqual(self.ns['result_head'](p)['inputs'], stamp)
+                self.assertIsNotNone(vk_functions(self.res, game)['result_head'](p))
+                generated.write_text('second')
+                changed = vk_functions(self.res, game)
+                self.assertEqual(changed['INPUTS'], stamp)
+                self.assertEqual(changed['result_file'](p), (None, False))
+                # The same table in the profile takes precedence and needs no separate cache digest.
+                (profile / name).write_text('first')
+                committed = vk_functions(self.res, game)
+                self.assertEqual(committed['CACHE_INPUTS'], committed['INPUTS'])
+                self.assertIsNotNone(committed['result_head'](p))
+                (profile / name).unlink()
+                generated.unlink()
 
     def test_failure_without_modules(self):
         self.ns['STAGE_OF']['00000000000000ff'] = 'vs'

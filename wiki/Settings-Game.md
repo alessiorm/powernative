@@ -1,12 +1,12 @@
 # Settings: Game
 
-The **Game** tab of a game's page holds the options that belong to that game: its own switches, game language, cheats, and for some games time of day or a choice of edition. The speed and picture settings are on the Performance tab ([Settings: Performance](Settings-Performance)); controller settings are in [Settings: Controls](Settings-Controls). These rows apply at the next start unless a row says otherwise.
+The **Game** tab of a game's page holds the options that belong to that game: its own switches, game language, cheats, and for some games time of day or a choice of edition. The speed and picture settings are on the **Picture** and **Speed** tabs ([Settings: Performance](Settings-Performance)); controller settings are in [Settings: Controls](Settings-Controls). These rows apply at the next start unless a row says otherwise.
 
 <!-- TODO screenshot: a game page, Game tab, Game options and Controls sections -->
 
-Rows appear only when the game's profile has them. If this app has no profile for a game at all, its page shows only **Saves** and **Storage**, with a line saying the game is not in this build (Settings > About lists the games this build includes).
+Rows appear only when the game's profile has them. If this app has no profile for a game at all, its page shows only **Saves** and **Files and setup**, with a line saying the game is not in this build (Settings > About lists the games this build includes).
 
-For a recognized dump without a profile, **Storage > Bring-up survey** writes a report and a provisional profile beside the game files. A developer can use those files to build and test support for the title.
+For a recognized dump without a profile, **Files and setup > Bring-up survey** writes a report and a provisional profile beside the game files. A developer can use those files to build and test support for the title.
 
 ## Switch 2 Edition
 
@@ -17,7 +17,7 @@ For a recognized dump without a profile, **Storage > Bring-up survey** writes a 
 
 ## Shaders while playing
 - **What it does:** a Switch 2 game builds missing shaders on the phone while you play, with a "Building shaders" label ([Live shader building](Live-Shader-Building)). It is on the game's page under **Advanced** and applies at the next start.
-- **When to toggle:** off if you want the game to wait for a complete shader library (a Prepare of all shaders, or an imported library) before it starts.
+- **When to toggle:** off if you want the game to wait for a complete shader library (**Build shaders**, or an imported library) before it starts.
 - **Default:** on.
 
 ## Game options
@@ -33,7 +33,7 @@ For a recognized dump without a profile, **Storage > Bring-up survey** writes a 
 - **Default:** off.
 
 ### The game's own switches
-Ocarina of Time has these, each with a line saying what it does. They apply at the next start. A row that needs the game's code patched shows "Needs Prepare again: patches the game's code (Storage > Prepare again)" until you run Prepare again.
+Ocarina of Time has these, each with a line saying what it does. They apply at the next start. A row that needs the game's code patched shows "Needs an update of the game (Files and setup > Update)" until you run that update.
 
 | Row | What the app says | Notes |
 |---|---|---|
@@ -42,10 +42,10 @@ Ocarina of Time has these, each with a line saying what it does. They apply at t
 | **Unlocked frame rate** | Game logic follows real time, so speed holds when fps changes. Does not raise fps | |
 | **Keep cave walls (Qualcomm)** | Fixes walls, rocks and trees that vanish with Qualcomm's driver (Death Mountain Trail, the Deku Tree, Hyrule Field). Costs about 3 fps in the field on an Odin 3; try it if you see holes. No effect on Turnip | |
 
-Default for all: off. See the game's page in [Games](Games) for the current state.
+**Unlocked frame rate** is on by default for compatible packs. It lets you choose 40 or 45 fps without the cap rounding down to 30. The other options start off. Your saved choices take precedence. See the game's page in [Games](Games) for the current state.
 
 ### Cheats
-Ocarina of Time and Fire Emblem: Fortune's Weave have a **Cheats** switch (Experimental, off by default) and a **Cheat files** sheet. See [Cheats](Cheats).
+Every game has a **Cheats** row: import a cheat file for it. A game with cheats (some come with the app, such as Ocarina of Time's) has a **Cheats** switch (off by default) and a **Cheat files** sheet. See [Cheats](Cheats).
 
 ### Link Play
 - Pokémon Pokopia (`0400A3A01EE4C000`) has a **Link Play** row: an opt-in way for the phone to join a world hosted on a PC (in Recompia). You enter the host's IPv4 address, and for Internet / Tailscale its room code. It applies at the next start; the choices are **Off**, **Join PC host** (shown as **Join PC host - same Wi-Fi** or **Join PC host - Internet / Tailscale**) and, experimental, **Host a world**, where this phone hosts and shows its address (see [Multiplayer](Multiplayer)). In the game you then use PC > Link Play > Local connection > Visit.
@@ -55,7 +55,7 @@ Ocarina of Time and Fire Emblem: Fortune's Weave have a **Cheats** switch (Exper
 - **What to expect:** some events start, not all (the game checks more than we answer). It shows only on the game's page, not in the in-game panel. Applies at the next start.
 - **Default:** off.
 
-### Mods (Pokopia, experimental)
+### Mods (experimental)
 - **What it does:** imports a mod (a .zip of replacement files) and lays it over the game's data at the start. See [Mods](Mods).
 - **Default:** none installed.
 
@@ -70,11 +70,11 @@ Ocarina of Time and Fire Emblem: Fortune's Weave have a **Cheats** switch (Exper
 - **Default:** the game's own picture.
 
 ### Time of day
-- **What it does:** for a game whose day and night cycle follows its clock (Pokopia), **Pick a date and time…** gives the game that time at its next start, or **The phone's clock** (default). The phone's own clock is never changed. It is one setting for the app, in Settings > System as well as on the game's page.
+- **What it does:** for a game whose day and night cycle follows its clock (Pokopia), **Pick a date and time…** gives the game that time at its next start, or **The phone's clock** (default). The phone's own clock is never changed. It is one setting for the app, in Settings > While playing as well as on the game's page.
 
-## Controls on this tab
+## Controls
 
-Rumble, Button mapping, Motion sensitivity and Xbox button labels are described in [Settings: Controls](Settings-Controls).
+Rumble, Button mapping, Motion sensitivity and Button layout are described in [Settings: Controls](Settings-Controls).
 
 ## Sources
 

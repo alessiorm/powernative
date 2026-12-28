@@ -64,3 +64,7 @@ General host changes first needed here; each applies to every game:
 - The scaled copy when leaving the title: 04's 3D World section says it is skipped, its Link's Awakening section says `copy_t2t_draw` covers it.
 - The fur fin geometry shader (`RenderFinFur`) does not build.
 - `game.tsv` still says "In bring-up" and its memory values "until measured".
+
+## Fast Prepare
+
+For 1.2.2, [shader_files.tsv](shader_files.tsv) adds 10 files beyond the first sources in the shader map. These files can contribute new pairs of known shaders. The [upstream PC scan](https://github.com/igawa6/peanuts-native/commit/7b485cc558ccd513a1a7944d1669c450d9b05cee) reproduced the full tables using 56 of 3,728 files in 2.1 s. The full scan took 4.5 s. Android timing remains unverified.

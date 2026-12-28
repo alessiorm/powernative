@@ -43,6 +43,10 @@ No rewriter patch, no per-game host code. Outside the profile it needs open PR #
 - **Current: the player's Mii has no head**, since the MiiModel archive is the host's blank stand-in ([A Mii made in the editor's place](../../../docs/reference/services.md#a-mii-made-in-the-editors-place)); this tree reads no console files.
 - Upstream's open items (its note at `7eaf79116`): an intermittent black screen while the movie decodes, cause unknown; one `[RED] texture type mismatch` a run in play; Golf Adventure's driving range not reached; other modes not played; no online play.
 
+## Fast Prepare
+
+The v262144 full scan on the AYN Thor matched the profile and found [one shader source file](shader_files.tsv).
+
 ## Found on this game
 
 - [A Mii made in the editor's place](../../../docs/reference/services.md#a-mii-made-in-the-editors-place): Golf Adventure asks for a Mii and went back to its save slots at a cancel (upstream's run).

@@ -13,6 +13,13 @@ The NSO rewriter (`dm/tools/patch_nso.py`) and its per-build tables (`dm/tools/s
 
 ## Patch discovery
 
+### Large memory spike before the x18 scan
+
+- **Symptom:** Android kills Prepare during the main module rewrite, before the first x18 progress line.
+- **Cause:** The frame-rate controller search unpacked all executable words into a tuple. Each entry kept a Python integer alive alongside the original image, even for games without a matching controller.
+- **Fix:** On little-endian hosts with 32-bit unsigned ints, both the search and the profile check read the same words through a memory view. Other hosts retain the explicit little-endian unpack.
+- **Found on:** [Star Fox](../../dm/games/0400E88025B1A000/README.md#found-on-this-game).
+
 ### Repository patches missing under bracketed paths
 
 - **Symptom:** a build made from a checkout or folder under a name such as `Game [0400486024DEC000][v131072]` silently loses the repository's per-game cuts, observation gates and frame-step stubs, although its build ID is registered; no error, as the SDK and engine patch files, named directly, still load. Under the same kind of folder, `nso_match.py --registered` finds no cuts, a provisional profile is guessed with no host hooks, and the shader split finds no NRO captured from a boot (`DM_NRO_DIR`, in the NSP folder): no CRA file table, no shaders from NROs.
@@ -360,6 +367,14 @@ To enroll a cut for any game's own module:
 
 ## Exclusive windows
 
+### Split exclusive windows across an unconditional branch
+
+- **Symptom:** `AssertionError: branch into window 4e8f54` while rewriting Plants vs. Zombies: Battle for Neighborville `main` (v1.0.2 / v1.0.4).
+- **Cause:** the compiler laid out a 128-bit compare-and-exchange (`ldxp x18, x17, [x12]; cmp; b.ne; cmp; b.ne; b <tail>`) with an unrelated loop-exit block (ending in `ret` and targeted by branches in the function) placed physically between `b <tail>` and `<tail>: add; stxp; cbnz`. `find_windows` scanned linearly from `ldxp` to `stxp` (`< 16` instructions), swallowing the unrelated block into the window.
+- **Fix:** `split_window` in `patch_nso.py` follows an unconditional `b` before the store to a non-adjacent tail with no fall-through (preceded by `b`, `ret`, `br`, `udf`, `brk`, or `hlt`) that reaches the store-exclusive within 16 instructions total. Both parts are emitted under one `x18` stand-in prologue through `site_retry_window` (relocating `b` inside the copy with no fall-through stub after it), while leaving the intervening block untouched. Direct branches (within the function, across functions, or from jump tables) into the head's interior or any instruction of the tail are rejected, and `changed.tsv`, `sites.tsv`, and gate/cut conflict checks cover only the two copied parts.
+- **Found on:** Plants vs. Zombies: Battle for Neighborville (`0100C56010FD8000`, v1.0.2 issue #3532 and v1.0.4 `5ad255d6…`), 2 sites (`main+0x4e9064` and `main+0x4e91dc`). Its `main` rewrites with the fix; gameplay remains unverified.
+- **Check:** `dm/tools/tests/test_exclusive_windows.py` covers forward and backward split windows, branches into the intervening block, rejection of same- and cross-function entries and fall-through into the tail, and non-`x18` split windows around an `x18` gap.
+
 ### Branches within an exclusive window
 
 - **Symptom:** `AssertionError: retry block overlaps a window 34b790` while rewriting Trails in the Sky 2nd Chapter 1.0.4 `main`.
@@ -621,3 +636,10 @@ To enroll a cut for any game's own module:
 ## Checking a rewriter change
 
 Rewrite every extracted module of every title with the old and the new `patch_nso.py` and compare all outputs; only `build_src.sha256` (the rewriter's own hash) may differ for titles the change is not meant for.
+
+### An exclusive store before its retrying load
+
+- **Symptom:** Preparation fails on a backward exclusive loop or pairs its load with a later unrelated store.
+- **Cause:** The branch to the store runs against address order.
+- **Fix:** Check the retry and both legs of the loop while preserving branch destinations and jump table guards.
+- **Found on:** Synthetic ARM64 fixtures in `test_exclusive_windows.py`.

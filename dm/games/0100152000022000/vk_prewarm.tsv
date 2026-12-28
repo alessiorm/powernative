@@ -1,0 +1,82 @@
+# Android Turnip 27.0.0, shader pairs with a frame-path link of at least 16 ms.
+# Android Vulkan draws with measured frame-path links.
+# State, vertex and pixel keys in capture order.
+recipe	1
+build	v1507328	main=158c0c7399aabd7bf83795c2ef3484c7	subsdk0=d9de423efc1512328c3c05378c7cb031	sdk=ba520906609c503227871a314a94fb5f
+state	1	dfmt=124	samples=1	topo=3	depth_clamp=1	gl_depth=1	vin_u=64
+draw	1	ce6ecbce2176ed78	5ca848bd6687eb13
+state	2	cfmt0=122	dfmt=126	ncolor=1	samples=1	topo=3	gl_depth=1	vin_u=64
+draw	2	ce6ecbce2176ed78	5ca848bd6687eb13
+state	3	cfmt0=122	dfmt=126	ncolor=1	samples=1	topo=3	gl_depth=1	att0.mask=15
+draw	3	79705c00102b69aa	c03dd36d29de4d67
+state	4	cfmt0=122	dfmt=126	ncolor=1	samples=1	topo=3	gl_depth=1	vin_u=64	att0.mask=15
+draw	4	45539f60801ff5e3	4a74923132cf67af
+draw	3	8b9f328a997feac2	99470dc4c1cb96a7
+draw	4	ea91572b22112040	349cd3f71541cbd8
+draw	4	fc6636d4ea02fda0	51b877dde0599d04
+state	5	cfmt0=97	dfmt=126	ncolor=1	samples=1	topo=3	gl_depth=1	vin_u=64	att0.mask=15
+draw	5	732bddb567f0ea98	1f11463926ab404c
+draw	5	ff8eec37d6d78f0d	b04a6a0b2b91cc7b
+draw	4	36916595b16777ed	5d132e6cdc301857
+draw	3	f6e003a2f6ad871b	439f0746638d68eb
+draw	4	4dfccc2b8563c8c9	e6b59b92cd948408
+draw	4	3e1b0a1758dd8238	565e1dd141bfa20b
+draw	4	732bddb567f0ea98	1f11463926ab404c
+draw	4	ff8eec37d6d78f0d	b04a6a0b2b91cc7b
+draw	4	8a8e5d5d8b13852e	457aedfcd6b71c83
+draw	4	bc0d1bae18ef4077	457aedfcd6b71c83
+draw	4	0bcc746bb665bb4b	f84b1c6234e5ecd4
+state	6	cfmt0=122	dfmt=126	ncolor=1	samples=1	topo=3	gl_depth=1	att0.en=1	att0.src=6	att0.dst=7	att0.srca=6	att0.dsta=7	att0.mask=15
+draw	6	9a535a08df6474ba	ab494ab1d0744fac
+state	7	cfmt0=122	dfmt=126	ncolor=1	samples=1	topo=3	gl_depth=1	att0.en=1	att0.src=6	att0.dst=1	att0.srca=6	att0.dsta=1	att0.mask=15
+draw	7	c7fb4224ddf614eb	b492fbae437e31bd
+draw	7	35c9c317d1b3a547	df8eca4d3edc53ff
+draw	7	b6a3685e488a2ca5	e318e275a92a57af
+draw	7	e35764f60bba557a	df8eca4d3edc53ff
+draw	7	063ae04d32efc5eb	13aa9de43d12c298
+draw	6	832685dedd427834	a3f9f73accee7438
+state	8	dfmt=126	samples=1	topo=3	gl_depth=1	vin_u=64
+draw	8	ce6ecbce2176ed78	5ca848bd6687eb13
+draw	3	9520a3d9237e8cda	1004a87e5b654316
+draw	4	6cee72318afde9f9	8bd0da088f63105f
+draw	3	25ab6f4d925fce31	30ea501fd901e3b2
+draw	3	512687d0328a101f	452a1c5825ceac62
+draw	3	bce1f40ba614673a	b632805885f3e331
+draw	1	d978ba881e6b761c	6a1f02ab7d6a6456
+draw	4	0a009738b0552aec	5ef3b79d87c14935
+draw	4	bc27557b8eaa8427	862fe50b3a2e0f7f
+state	9	cfmt0=122	dfmt=126	ncolor=1	samples=1	topo=3	gl_depth=1	att0.en=1	att0.src=6	att0.dst=7	att0.srca=1	att0.mask=15
+draw	9	04a8c95c3db4af3b	6258df07f1937f8b
+draw	8	d978ba881e6b761c	6a1f02ab7d6a6456
+draw	3	818e0bfdfc566b2d	5f2cf0777b920550
+draw	9	785572d8bd03a701	ceef4db7c45040f5
+draw	4	1a3a89b94ab45559	4a74923132cf67af
+draw	4	2b017aa2a0d7e0a1	51b877dde0599d04
+draw	1	f2b2a923209aaac6	e7c2e05b1e2ce546
+draw	1	4ef7f5b8ec29423b	4a48fae50e88f560
+draw	3	5d710aaa6e3ba3a4	d2c0e529ef159ccd
+draw	3	f192576db91f8e34	33dcb15c74b892b8
+draw	3	daa2b711dc808d91	2a49e18c1c6a1b52
+draw	3	1edaa8cb2aae204c	97f5b4897b1030a1
+draw	4	b932cded1f46ea17	e78cdddd97151685
+draw	4	b128943c1a6d56be	1982399ee85929c9
+draw	4	5a91c25637962285	b5f27775bb36a2f1
+draw	3	f2a67aba6708a486	1cc59a52577ff616
+draw	3	fc1b4ff49fcba60c	5c28e4c07f5a5746
+draw	9	fe2db975fbb5ae25	a89014f67b619d2b
+draw	9	32b4c6400f009ac9	85581b9c233e4abd
+state	10	cfmt0=122	dfmt=126	ncolor=1	samples=1	topo=3	gl_depth=1	vin_u=64	att0.en=1	att0.src=6	att0.dst=7	att0.srca=1	att0.mask=15
+draw	10	eda8dfd01f7f0c06	28678e075fe94913
+draw	9	8baba790c8ab862a	2effe115fe277801
+draw	7	866853d6472ce1ec	58713863c86b4d2c
+draw	8	f2b2a923209aaac6	e7c2e05b1e2ce546
+draw	8	4ef7f5b8ec29423b	4a48fae50e88f560
+draw	4	427ad7a5f351950b	2bde66d4e7195e91
+# Measured Android pipeline requests, in descending order of observed wait.
+state	11	cfmt0=107	ncolor=1	samples=1	topo=3	gl_depth=1	fs_variant=4	att0.mask=15
+draw	11	5fd6dc35f96bffa4	dad37f31501f8e8f
+draw	11	19bd966f32d9e66a	3ac90e12ec05bb3c
+draw	4	838288bcff47e7bd	5a9d21f000abf906
+state	12	cfmt0=122	cfmt1=122	cfmt2=122	cfmt3=122	cfmt4=122	cfmt5=122	cfmt6=122	cfmt7=122	ncolor=8	samples=1	topo=3	gl_depth=1	att0.mask=15	att1.mask=15	att2.mask=15	att3.mask=15	att4.mask=15	att5.mask=15	att6.mask=15	att7.mask=15
+draw	12	358e76855cec6a14	a8492da84e80286d
+draw	3	9558db4e76585353	2a9cf3aba7481aaf

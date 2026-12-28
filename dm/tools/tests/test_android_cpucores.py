@@ -54,6 +54,7 @@ class Workers(unittest.TestCase):
 
     def test_service_sets_it(self):
         self.assertIn('PackEngine.setenv("DMSH_VK_PROCS", String.valueOf(PackPolicy.workers(CpuCores.shaderWorkers(), thermal)))', SERVICE.read_text())
+        self.assertIn('PackEngine.setenv("J", String.valueOf(s.equals("split") ? PackPolicy.workers(CpuCores.shaderWorkers(), thermal) : workers))', SERVICE.read_text())
 
 
 if __name__ == '__main__':

@@ -6,6 +6,8 @@ The 4.0.1 build has the same `subsdk0` and `sdk` build IDs as 4.0.0 and a differ
 
 Brought up on the Mac from 4.0.0: boot, the title with its demo race, the Mii pick, the menus (their movie previews play), a 50cc Grand Prix race at Mario Kart Stadium to its results, and a second boot that loads the save. 60 fps (p50 16.7 ms), sound; about 2.4 GB resident and 1.26 GB of Metal allocations in the race, flat over minutes.
 
+**Android prewarm (v1507328, 2026-12-24, open).** Turnip captures supplied 5 additional [draw recipes](vk_prewarm.tsv), bringing the total to 64. Each measured build and wait took at least 16 ms. Startup and gameplay impact remain unmeasured.
+
 ## What it needs
 
 | Setting | Where | Why |
@@ -48,7 +50,7 @@ The game builds Mii heads from the console's MiiModel system data, starting at b
 
 ## Files and shaders
 
-- Android's [targeted split](../../../android/SHADERS.md#targeted-split) uses the [observed source list](shader_files.tsv) to include files that supply shader pairs even when they introduce no keys. The list comes from Peanuts Native's 4.0.0 scan of 1,359 shader-bearing files. The splitter checks the resulting tables against the active profile. With the combined profile, a 4.0.1-only dump takes the full scan because a version-tagged source in the map is absent at that path.
+- **Fast Prepare (resolved)** uses the [1,359 shader sources](shader_files.tsv) from Peanuts Native's 4.0.0 scan, including files that add only pairs. Display versions alone in [the optional table](shader_optional.tsv) left the [single-update comparison](../../../docs/reference/packing.md#fast-prepare-falls-back-on-a-single-update-of-a-union-profile) unable to exclude the 134 keys absent from 4.0.1. With the owning update IDs recorded, the Android [targeted split](../../../android/SHADERS.md#targeted-split) on 4.0.1 read 1,359 of 6,597 files and matched all four profile tables after filtering, with 29,651 shaders and 18,748 variation pairs.
 
 - 29,785 shaders across 4.0.0 and 4.0.1 (12,579 vertex, 17,177 pixel, 28 compute, 1 geometry): BNSH in the courses' and objects' `.bfsha` / `.bfres` archives inside the `.szs` SARCs (courses, objects, karts, drivers), the effects' `.ptcl`, the layouts, agl's two BAHS sharcb and `main`; 19,012 variation pairs.
 - **One update alone (resolved):** 4.0.1 replaced `Common/Effect/common.ptcl`. 134 of the map's effect shaders are only in 4.0.0 and the 135 keys the map tags `/v1507328/` only in 4.0.1; there are no other differences. A dump with only the 4.0.1 update (and the Booster Course add-on) therefore stopped `pack_android.py` with `[RED] the dump's shaders lack 134 of the 29785`. `shader_optional.tsv` lists both sets ([A game with several registered builds](../../../docs/reference/packing.md#a-game-with-several-registered-builds-android)): checked on Windows with a 4.0.1-only dump, whose pack built 29,651 shaders and left out exactly those 134. A 4.0.0-only dump was not tried.
@@ -65,8 +67,33 @@ The game builds Mii heads from the console's MiiModel system data, starting at b
 - From a fresh save, L+R at the title opens "Select a Mii" (Right, A takes the first default Mii).
 - 2P: from a save past the Mii pick, L+R at the title, Down, A (2P), A (Grand Prix), A (50cc) opens the controller applet; 1.5–4 s between presses, or the menu fades drop them. Headless runs report one player; two players need a second controller.
 
+## RomFS mods
+
+Resolved on Android 4.0.1. The raw [Dark Mode MK8DX](https://gamebanana.com/mods/568143) 3.0.3 archives opened but the game faulted at `main+0x8babd4` (address `0x90`). They lack layouts used by the newer menu. Transferring only the fade, loading screen and background into the current archives restored menu entry on the AYN Thor with the system driver and Turnip R4. [DS Standard Kart](https://gamebanana.com/mods/401651) reached the starting grid with its replacement kart on both drivers.
+
+Current experiment on both drivers. A CTGP Deluxe test ZIP made from the dump's Water Park files put that course in Mario Kart Stadium's slot during a race. The JVM test covers all 64 source IDs, including the four destinations for the seasonal course. The full CTGP release, its picture and name edits and Omega gameplay remain unverified. See the [data import instructions](../../../wiki/Mods.md#version-specific-mods).
+
+## ExeFS mod test
+
+Current on Android 4.0.1, main `158c0c7399aabd7bf83795c2ef3484c7`. The [on-device IPS32 test](../../../docs/maintainers/executable-mod-audit.md#in-game-test-on-the-device) exchanged the two adjacent course names for Mario Kart Stadium and Water Park in the main executable's read-only data. Rewriting the original and modified modules with the same tools produced two 20,496,060-byte images differing only in 24 bytes of that table. The ARM64 instructions and all six generated TSV files matched. An older prepared pack used a different rewrite and was excluded from that comparison.
+
+With the same first Grand Prix selection and no RomFS overlay, the patched pack read `Course/Gu_WaterPark/course_model.szs` directly from the image and reached Water Park on the AYN Thor with the system driver and Turnip R4. On both drivers the unmodified rebuild loaded `Course/Gu_FirstCircuit/course_model.szs` and returned to Mario Kart Stadium. The game image supplied both models. This exercises the executable's course lookup independently of the RomFS replacement test above.
+
+The launcher follow-up used PCHTXT to exchange the same course names and reorder two independent ARM64 register-pair stores at the start of this build’s main initializer. The rewritten image contained the reversed instructions. After confirmation, the launcher prepared the module and reached a Water Park race on the system driver and Turnip R4 with the stock shader library. Removing the test mods while leaving the cache intact returned the system-driver run to Mario Kart Stadium.
+
 ## Found on this game
 
+- [The pipeline preparation waited for the game's first pipeline](../../../docs/reference/rendering.md#the-pipeline-preparation-waited-for-the-games-first-pipeline-android). Resolved.
+- [Executable mods start with an empty shader library](../../../docs/reference/packing.md#executable-mods-start-with-an-empty-shader-library).
+- [A mod targets another game build](../../../docs/reference/packing.md#a-mod-targets-another-game-build).
+- [Imported mod files sit above the RomFS root](../../../docs/reference/packing.md#imported-mod-files-sit-above-the-romfs-root).
+- [Prepare rebuilds a test run's scratch pack and the game then plays from it](../../../docs/reference/packing.md#prepare-rebuilds-a-test-runs-scratch-pack-and-the-game-then-plays-from-it).
+
+- [Controller focus overlaps a choice label](../../../docs/reference/packing.md#controller-focus-overlaps-a-choice-label) in the Frame generation dialog.
+- Current on the Adreno 740 system driver. At frame 2400 two runs each requested 546 distinct graphics keys. Starting with the small existing cache gave 71 graphics lookups of 16 ms or more and 3004 ms in lookups of at least 1 ms. Reusing the saved driver cache, key list and [timing history](../../../docs/reference/rendering.md#learning-which-graphics-pipelines-a-scene-needs) gave 12 and 278 ms. Neither run retired graphics pipelines. The comparison measures combined cache reuse. It does not isolate ordering.
+- Open on the Adreno 740 system driver. By frame 2100 the earlier run recorded 52 graphics lookups of 16 ms or more across 488 distinct requests. Two later runs recorded 82 and 86 across 515 and 532 requests. The draw sets differed, so the cause of the extra transition stalls remains open.
+- The first Android [draw recipes](../../../docs/reference/rendering.md#graphics-library-preparation-from-metal-captures) include 38 measured draws from v1507328 on Turnip R4, through a 50 cc Grand Prix at Mario Kart Stadium. At frame 2400, ready requests went from 91/476 to 118/450 and graphics lookups of 16 ms or more from 33 to 21. Startup preparation took 3.8 seconds versus 2.9 in the earlier run. The two runs reached slightly different draw sets.
+- Current on Turnip R4. With a three-second shared preparation budget the 38-draw sample had 27 slow graphics lookups. A further 21 measured draws brought the total to 59. With the same budget the next run had 128/482 ready and 16 slow lookups by frame 2400. Total time in lookups of 1 ms or more was 1435 ms versus 1361 ms in the original 3.8-second hold run.
 - [A descriptor update used a destroyed image view](../../../docs/reference/rendering.md#a-descriptor-update-used-a-destroyed-image-view-android): stock-driver validation during menu and race transitions.
 
 - **Resolved (Android, 4.0.1):** using the launcher's Pause and Continue at Mario Kart Stadium left three successive captures of the race identical while the FPS overlay still showed 60 fps. With the launcher fix, the host returned to `InFocus` and the race picture advanced on both Turnip T30 and the system Qualcomm driver on AYN Thor. See [Android Continue can leave the game out of focus](../../../docs/reference/services.md#android-continue-can-leave-the-game-out-of-focus).
@@ -95,6 +122,7 @@ General host changes first needed here; each applies to every game:
 - **The zero cube for a 2D array of fewer than six layers in a cube slot** (`tex_fit`): [A 2D texture in a cube slot binds the zero cube](../../../docs/reference/rendering.md#a-2d-texture-in-a-cube-slot-binds-the-zero-cube).
 - **Cold Mac Metal shader builds:** [Cold Mac shader builds compile each pixel shader more than once](../../../docs/reference/shaders.md#cold-mac-shader-builds-compile-each-pixel-shader-more-than-once). Apple M2, `J=8`, no keys, `own_compilers`: 22:46 (1366 s) to 14:47 (886.86 s), 1.54×.
 - **Frame generation on Android** (measured on the title screen, 2x at a 30 fps limit; resolved): [Frame generation's chain larger than the picture on screen](../../../docs/reference/frame-rate.md#frame-generations-chain-larger-than-the-picture-on-screen), [Frame generation's waits after a GPU hang](../../../docs/reference/frame-rate.md#frame-generations-waits-after-a-gpu-hang).
+- **Controller motion from a DSU server on Android** (`android/motion_dsu.c`): [Android: controller motion from a DSU server](../../../docs/reference/services.md#android-controller-motion-from-a-dsu-server). Tilt steering with a Joy-Con pair and a lone sideways right Joy-Con, on Peanuts Native 0.2.0.
 
 ## Open
 

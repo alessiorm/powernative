@@ -18,6 +18,7 @@ public final class GameOrderJvmTest {
     public static void main(String[] a) {
         String A = GameOrder.id("0100000000aa0000", "/p/a"), B = GameOrder.id("0100000000AB0000", "/p/b"), C = GameOrder.id("0100000000AC0000", "/p/c");
         eq("0100000000AA0000|/p/a", A, "id upper-cases the title ID");
+        eq(Arrays.asList(C, B, A), GameOrder.withVisibleOrder(Arrays.asList(A, B, C), Arrays.asList(C, A)), "filtered card keeps its slot");
         // no stored order: the list as it is
         eq(Arrays.asList(A, B, C), sort(Arrays.asList(A, B, C), new ArrayList<>()), "empty order");
         // the order wins over the list's position (ids, not positions)

@@ -100,7 +100,14 @@ No `patches.py`.
 - [Conservative rasterization](../../../docs/reference/rendering.md#conservative-rasterization-remains-unimplemented)
   is unimplemented, as on Scarlet.
 
+## Fast Prepare
+
+The v786432 full scan found 35,937 shaders. The 3,279 absent keys exactly match [the optional list](shader_optional.tsv). Each row now marks the key as exclusive to v0 so the targeted scan still requires it on the base build. After removing those keys the combined profile still includes 30 additional pairs. The [full scan record](shader_full.tsv) verifies the four output tables for this build. On the Thor, the targeted scan read 5,503 of 23,589 packs in [the Trinity archive](shader_files.tsv) and made 99,197 decoder requests instead of 378,977. Its tables matched the full scan byte for byte.
+
 ## Found on this game
+
+- **Resolved:** [The plan of a Trinity split reads every pack](../../../docs/reference/packing.md#the-plan-of-a-trinity-split-reads-every-pack), and [Reads of an NX archive's NCA files open the archive each time](../../../docs/reference/packing.md#reads-of-an-nx-archives-nca-files-open-the-archive-each-time).
+- [A targeted Trinity split still reads every pack](../../../docs/reference/packing.md#a-targeted-trinity-split-still-reads-every-pack) (resolved).
 
 The other findings are Scarlet's ([Found on this game](../0100A3D008C5C000/README.md#found-on-this-game)).
 

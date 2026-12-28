@@ -31,11 +31,21 @@ Common settings are in [Settings overview](Settings-Overview).
 | **Resolution** | Two choices: **Docked (1080p)** and **Handheld (720p)**, the console's two modes | Handheld if the GPU is short of time | Handheld saves about 2 ms of GPU time per frame on the tested phone; the picture is softer | Docked (1080p) |
 | **Upscaler** | Picks what enlarges the 3D picture: the DLSS stand-in's choices GSR 2, FSR 1, FSR 3.1 or Bilinear ([Settings Performance](Settings-Performance)) | If the picture looks too soft, or to save GPU time | Cost per choice is not measured yet | GSR 2 (smooth) |
 
-The game's own **Options**, **GRAPHICS** (PURE, PERFORMANCE, BALANCED, QUALITY, ULTRA QUALITY) has no effect on the phone yet: every mode looks and runs the same as PERFORMANCE, and the menu shows PERFORMANCE again when it is opened again. Leave it on PERFORMANCE.
+The game's own **Options**, **GRAPHICS** (PURE, PERFORMANCE, BALANCED, QUALITY, ULTRA QUALITY) changes only when you confirm the mode with **A**: Left and Right just preview a mode, and leaving with B keeps the old one. Once confirmed, the mode is saved and stays after a restart. On the tested phone (docked):
+
+| Mode | Races |
+|---|---|
+| PERFORMANCE | 60 fps |
+| BALANCED | 60 fps, about the same GPU time as PERFORMANCE |
+| QUALITY | sharper; about 59 fps (54 on Turnip) |
+| PURE | about 48 fps |
+| ULTRA QUALITY | 30 fps (the game's own limit in this mode) |
+
+The screen stays 1080p in every mode: the larger modes draw more pixels than the screen shows. PERFORMANCE or BALANCED is the safe choice.
 
 ## Known issues
 
-- The game's own GRAPHICS modes have no effect right now and do not stay set (see above). More testing is required.
+- The game's own GRAPHICS modes above 1080p are shown at 1080p: the phone draws their extra pixels without showing them.
 - Tested on one phone only. Phones with less memory and other GPUs are not tried.
 - Online play is not tested.
 - If something goes wrong, please open an issue with the log ([Troubleshooting](Troubleshooting)).

@@ -69,6 +69,20 @@ void dm_set_game_image_header(const void *mh);
 typedef struct { uint32_t id; float x, y; } dm_touch;
 void dm_touch_set(const dm_touch *t, int n);
 void dm_touch_script(const dm_touch *t, int n);   // scripted touches (DM_KEYS, DM_CTL; hle_hid.c): as dm_touch_set, but never recorded by DM_REC
+// The touch screen as a mouse (DM_TOUCH_MOUSE=1; hle_hid.c, hle_nmouse.h): dm_mouse_active says whether the game reads the emulated mouse (the switch is on and the game has
+// set up its pointer); while it does, the front end sends its fingers, as for dm_touch_set (normalized to the picture), to dm_mouse_set instead, every touch in the picture,
+// the on-screen controls' too. May be called from any thread
+int dm_mouse_active(void);
+void dm_mouse_set(const dm_touch *t, int n);
+// The front end's touch was cancelled (the system took the gesture, Android's ACTION_CANCEL), before it sends no fingers to dm_mouse_set: the touch ends with no click of any
+// kind (hle_nmouse.h nm_cancel); a held button is let go. Any thread
+void dm_mouse_cancel(void);
+// The launcher's Touch input setting (Mouse = 1) for a profile that offers it (game.tsv touch_mouse): at start and on each change; the mouse is on while it is Mouse or
+// DM_TOUCH_MOUSE=1, once the game has set up its pointer. May be called from any thread, before the game starts too
+void dm_mouse_mode(int mouse);
+// The launcher's Mouse settings for that mouse (hle_nmouse.h nm_cfg): keep = Mouse position "Keep last position" (else Snap to touch), hold = Drag and drop action "Tap and
+// hold" (else Double tap then drag), window_ms = Drag and drop window (100..500, by 50). Defaults 0, 0, 150. At start and on each change, any thread, before the game starts too
+void dm_mouse_config(int keep, int hold, int window_ms);
 
 // Save not written (called by the host's hle_fs.c; the iOS front end provides a strong implementation of the same name that shows the native prompt "Not enough storage. Progress was not saved"; the default weak implementation only logs).
 // Timing: when a save write fails (disk full etc.) within one of the game's save transactions (between two Commits), so that this Commit is refused and the previously committed save is unchanged, it is called once per refused transaction;

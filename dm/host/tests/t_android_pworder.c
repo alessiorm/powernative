@@ -1,7 +1,7 @@
 // Prewarm list ordering and heavy-compute lane scheduler (dm/gfx/vk_android/vka_pworder.h; vka_pso.c pw_start / pw_main):
 // graphics keys before compute keys (preserving first-made order within each kind), heavy-compute lane cap N with skip-ahead and no dropped keys, and
 // DM_VK_PREWARM_ORDER=0 restoring v0.3.51's order.
-#include "../../gfx/vk_android/vka_pworder.h"
+#include "../../gfx/vk_android/vka_pwrank.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -228,7 +228,215 @@ static void test_heavy_lanes(void) {
     }
 }
 
+static void test_follow_budget(void) {
+    vkpo_item items[12] = {0};
+    vkpo_queue q = {.items = items, .n = 12, .limit = 12, .heavy_lanes = 1};
+    vkpr_cursor c = {0};
+    for (unsigned i = 0; i < 12; i++) {
+        vkpr_row row = {.first = 299 + i, .frames = 1};
+        items[i] = (vkpo_item){.kind = VKA_PW_GFX, .first = row.first + 1, .priority = vkpr_priority(&row)};
+    }
+    int wait;
+    uint32_t idx;
+    CHECK(!vkpr_follow(&q, &c, 300, 0, &idx), "normal work first");
+    CHECK(vkpo_pick(&q, 0, 0, NULL, NULL, &idx, &wait) && idx == 0, "ordinary claim");
+    vkpo_done(&q, 0);
+    for (uint32_t i = 1; i <= 8; i++) {
+        CHECK(vkpr_follow(&q, &c, 300, 0, &idx) && idx == i, "follow across window %u", i);
+        vkpo_done(&q, 0);
+    }
+    CHECK(!vkpr_follow(&q, &c, 300, 0, &idx), "bounded lookahead");
+    CHECK(vkpo_pick(&q, 0, 0, NULL, NULL, &idx, &wait) && idx == 9, "resume normal order");
+    vkpo_done(&q, 0);
+    CHECK(!vkpr_follow(&q, &c, 1, 0, &idx) && !vkpr_follow(&q, &c, 1, 0, &idx), "outside horizon");
+}
+
+static void test_learn(void) {
+    uint8_t uuid[16] = {5}, buf[8192];
+    uint8_t kinds[] = {VKA_PW_CS, VKA_PW_GFX, VKA_PW_MESH, VKA_PW_GFX, VKA_PW_GFX, VKA_PW_GFX};
+    uint64_t keys[] = {11, 12, 13, 14, 15, 16};
+    size_t list_size = make_list(buf, kinds, keys, 6);
+    vkpo_queue q;
+    CHECK(vkpo_init(&q, buf, 6, 3, 1, 1, 1), "rank queue");
+    vkpr_file *f = calloc(1, vkpr_bytes(3));
+    size_t off[6];
+    for (int i = 0; i < 6; i++) off[i] = q.items[i].off;
+    for (int i = 0; i < 3; i++) {
+        pwrec r; memcpy(&r, buf + off[i+2], sizeof r);
+        f->rows[i] = (vkpr_row){.hash = vka_pw_hash(&r, buf + off[i+2] + sizeof r),
+                                 .first = i ? 30 : 850, .frames = 4, .blocked_us = i == 1 ? 2 : 80000};
+    }
+    qsort(f->rows, 3, sizeof *f->rows, vkpr_cmp);
+    vkpr_seal(f, 3, uuid);
+    CHECK(vkpr_valid(f, vkpr_size(3), uuid), "rank file");
+    CHECK(!vkpr_valid(f, vkpr_size(3)-1, uuid), "short file");
+    uuid[3]++;
+    CHECK(!vkpr_valid(f, vkpr_size(3), uuid), "different driver");
+    uuid[3]--;
+    f->rows[0].frames++;
+    CHECK(!vkpr_valid(f, vkpr_size(3), uuid), "damaged row");
+    f->rows[0].frames--;
+    CHECK(!vkpr_read_feedback(f).built, "legacy ranking has no feedback");
+    vkpr_save_feedback(f, 3, uuid, (vkpr_feedback){20, 21});
+    CHECK(!vkpr_valid(f, vkpr_bytes(3), uuid), "impossible reuse count");
+    vkpr_save_feedback(f, 3, uuid, (vkpr_feedback){20, 0});
+    CHECK(vkpr_valid(f, vkpr_bytes(3), uuid) && !vkpr_valid(f, vkpr_size(3), uuid), "feedback length");
+    CHECK(vkpr_low_reuse(vkpr_read_feedback(f), 48, 63), "unused predictions with good coverage");
+    CHECK(!vkpr_low_reuse((vkpr_feedback){15, 0}, 63, 63) &&
+          !vkpr_low_reuse((vkpr_feedback){20, 2}, 63, 63) &&
+          !vkpr_low_reuse((vkpr_feedback){20, 0}, 46, 63), "retain exploration");
+    ((uint8_t *)f)[vkpr_size(3)]++;
+    CHECK(!vkpr_valid(f, vkpr_bytes(3), uuid), "damaged feedback");
+    ((uint8_t *)f)[vkpr_size(3)]--;
+    CHECK(vkpr_order(&q, buf, NULL) == 0 && q.items[1].off == off[1], "no history");
+    CHECK(vkpr_order(&q, buf, f) == 3, "three exact hits");
+    CHECK(q.items[0].off == off[0] && q.items[5].off == off[5], "mesh and compute positions preserved");
+    CHECK(q.items[1].off == off[4] && q.items[2].off == off[3] && q.items[3].off == off[2],
+          "sort before budget cutoff by scene then stall cost");
+    CHECK(q.limit == 3 && q.items[4].off == off[1], "no extra work");
+    vkpr_cursor cursor = {0};
+    uint32_t picked;
+    CHECK(!vkpr_follow(&q, &cursor, 801, 0, &picked), "regular work on scene change");
+    CHECK(!vkpr_follow(&q, &cursor, 801, 0, &picked), "never follow past key budget");
+    q.limit = 6;
+    CHECK(!vkpr_follow(&q, &cursor, 800, 0, &picked), "reserve normal pick");
+    CHECK(vkpr_follow(&q, &cursor, 800, 0, &picked) && picked == 3 && q.head == 1, "jump to nearby prior draw");
+    CHECK(!vkpr_follow(&q, &cursor, 800, 1, &picked), "no duplicate or compute picks");
+    CHECK(!vkpr_follow(&q, &cursor, 1, 0, &picked), "scene rewind");
+    CHECK(vkpr_follow(&q, &cursor, 1, 0, &picked) && picked == 1, "prior frame zero");
+    CHECK(vkpr_follow(&q, &cursor, 1, 1, &picked) && picked == 2 && q.head == 4, "skip claimed records");
+    vkpr_pace pace = {0};
+    CHECK(!vkpr_lag(&pace, 1000000000) && !vkpr_lag(&pace, 1033000000), "establish cadence");
+    CHECK(!vkpr_lag(&pace, 1099000000) && vkpr_lag(&pace, 1165000000), "sustained lag");
+    CHECK(!vkpr_lag(&pace, 1198000000) && !vkpr_lag(&pace, 2198000000), "recover and ignore pause");
+    pwrec rec; memcpy(&rec, buf + off[2], sizeof rec);
+    const void *body = buf + off[2] + sizeof rec;
+    CHECK(!strcmp(vkpr_reason(buf, list_size, &rec, body), "exact record"), "record match");
+    rec.inst[0]++;
+    CHECK(!strcmp(vkpr_reason(buf, list_size, &rec, body), "different state"), "variant miss");
+    rec.key[0] = 100;
+    CHECK(!strcmp(vkpr_reason(buf, list_size, &rec, body), "unseen shaders"), "missing shader");
+    q.limit = 3;
+    CHECK(vkpr_fits(0, 3000, 0, 1) && vkpr_fits(2400, 3000, 4, 1), "sample jobs and admit exact fit");
+    CHECK(!vkpr_fits(2500, 3000, 4, 1) && vkpr_fits(2500, 3000, 6, 1), "adjust to measured throughput");
+    CHECK(!vkpr_fits(3001, 3000, 0, 1), "no budget underflow");
+    CHECK(vkpr_fits(2900, 3000, 3, 4) && vkpr_fits(2400, 3000, 4, 0), "the first jobs are samples; no worker counts as one");
+    CHECK(vkpr_fits(2400, 3000, 16, 4) && !vkpr_fits(2500, 3000, 16, 4), "a job of four workers takes four times the wall time per job");
+    CHECK(vkpr_parts_next(1, 0, 9000, 1000, 1000, 40, 4), "ahead of the game's first pipeline the pairs have all the time");
+    CHECK(!vkpr_parts_next(1, 1, 9000, 1000, 1000, 40, 4) && !vkpr_parts_time(1, 1, 9000, 1000), "a frame that waits past the budget is not kept waiting");
+    CHECK(vkpr_parts_next(1, 1, 1500, 1000, 4000, 4, 4) && !vkpr_parts_next(1, 1, 3500, 1000, 4000, 4, 4), "a frame that waits: the budget and the estimate hold");
+    CHECK(!vkpr_parts_next(0, 0, 4000, 1000, 4000, 4, 4) && vkpr_parts_next(0, 0, 3999, 1000, 4000, 1, 4), "a budget the user gave is kept in either case");
+    vkpr_row expensive = {.first = 301, .frames = 1, .build_us = 100000};
+    vkpr_row cheap = {.first = 298, .frames = 1};
+    CHECK(vkpr_start(&expensive) == 295 && vkpr_priority(&expensive) < vkpr_priority(&cheap),
+          "start costly draws across a window boundary");
+    CHECK(vkpr_start(&(vkpr_row){.first = 1, .blocked_us = UINT32_MAX}) == 0 &&
+          vkpr_start(&(vkpr_row){.first = 500, .build_us = UINT32_MAX}) == 380, "bounded compile lead");
+    vkpo_item pending = {.kind = VKA_PW_GFX, .first = 302, .priority = vkpr_priority(&expensive)};
+    vkpo_queue near = {.items = &pending, .n = 1, .limit = 1};
+    vkpr_cursor edge = {0};
+    CHECK(!vkpr_follow(&near, &edge, 301, 0, &picked) && vkpr_follow(&near, &edge, 301, 0, &picked),
+          "a shifted draw remains reachable by its actual first use");
+    vkpr_row warm = vkpr_update(expensive, (vkpr_row){.frames = 2, .build_us = 30}, 600);
+    CHECK(warm.build_us == 100000, "a driver cache hit retains the measured compile cost");
+    vkpr_row prior = {.first = 1000, .frames = 4, .blocked_us = 60000, .skips = 8};
+    CHECK(!vkpr_update(prior, (vkpr_row){0}, 550).age, "menu exit preserves later scene");
+    CHECK(vkpr_update(prior, (vkpr_row){0}, 1500).age == 1, "unused history loses priority");
+    vkpr_row cur = vkpr_update(prior, (vkpr_row){.frames = 1}, 1500);
+    CHECK(cur.blocked_us == 30000 && cur.skips == 4, "decay after a hit");
+    vkpr_row run[] = {{.frames = 1}, {.frames = 2, .blocked_us = 1}, {.hash = UINT64_MAX, .frames = 3}};
+    vkpr_row out[6];
+    CHECK(vkpr_merge(out, f, run, 3, 1500) == 5 && out[0].frames == 2 && out[4].frames == 3, "merge and deduplicate");
+    CHECK(vkpr_merge(out, f, f->rows, 3, 1500) == 3, "repeat run");
+    vkpr_pair a = {1, 2, 1}, b = {1, 2, 17};
+    CHECK(vkpr_pair_cmp(&a, &b), "coverage bit changes the prediction");
+    pwrec r = {.key = {1, 2}};
+    vka_gkey k = {0};
+    CHECK(vkpr_base(&r, &k, 0), "base pair");
+    k.vin_u = 1;
+    CHECK(!vkpr_base(&r, &k, 0), "retyped vertex shader is a different part");
+    k.vin_u = 0; k.tex_s[4] = 4;
+    CHECK(!vkpr_base(&r, &k, 0), "texture specialization");
+    k.tex_s[4] = 0; r.inst[0] = 1;
+    CHECK(!vkpr_base(&r, &k, 0), "instanced layout");
+    CHECK(vkpr_filter(&q, buf, 0, 1) == 1 && q.nm == 0 && q.limit == 3 && q.head == 0,
+          "compute mesh mode reclaims the mesh slot");
+    CHECK(q.items[0].off == off[4], "filter retains original history offset");
+    CHECK(vkpr_filter(&q, buf, 1, 0) == 4 && q.n == 1 && q.limit == 1 && q.items[0].kind == VKA_PW_CS,
+          "exclude wrong vertex mode before applying budget");
+    vkpo_free(&q);
+
+    // A replacement draw list after a game update retains only exact matches.
+    memcpy(f->rows, out, 3 * sizeof *out);
+    vkpr_seal(f, 3, uuid);
+    keys[4] += 100;  // The mesh prefix and compute suffix put this record at off[3].
+    make_list(buf, kinds, keys, 6);
+    CHECK(vkpo_init(&q, buf, 6, 3, 1, 1, 1), "updated queue");
+    CHECK(vkpr_order(&q, buf, f) == 2, "updated shader loses its old timing");
+    CHECK(q.items[1].off == off[4] && q.items[2].off == off[2], "unchanged draws retain priority");
+    vkpo_free(&q);
+    free(f);
+}
+
+static void test_imports(void) {
+    vkpo_item items[40] = {0};
+    for (unsigned i = 0; i < 40; ++i)
+        items[i] = (vkpo_item){.off = 100 * i, .kind = i < 35 ? VKA_PW_GFX : VKA_PW_CS, .cs_key = i};
+    vkpo_queue q = {.items = items, .n = 40, .limit = 39, .heavy_lanes = 1};
+    const uint64_t heavy = 36;
+    heavy_ctx hc = {&heavy, 1};
+    vkpo_imports(&q, 3600);
+    uint32_t idx;
+    int wait;
+    for (unsigned i = 0; i < 39; i++) {
+        CHECK(vkpo_pick(&q, 0, 1, test_is_heavy, &hc, &idx, &wait), "claim imported schedule");
+        if (i == 8 || i == 17) CHECK(idx == (i == 8 ? 37 : 38), "spaced early compute claims");
+        else if (i < 37) CHECK(items[idx].kind == VKA_PW_GFX, "graphics order stays intact");
+        vkpo_done(&q, 0);
+    }
+    CHECK(!items[39].state && items[35].state && items[36].state, "limit and deferred jobs");
+}
+
+static void test_contributions(void) {
+    vkpr_sample cold = {.build = 80000}, hit = {.previous = &cold};
+    vkpr_sample rebuild = {.previous = &hit, .wait = 35000};
+    uint32_t build, wait;
+    CHECK(vkpr_pending(&rebuild, &build, &wait) == &cold && build == 80000 && wait == 0,
+          "pending compiler and cache hit leave cold timing intact");
+    atomic_store(&rebuild.build, 5000);
+    CHECK(vkpr_pending(&rebuild, &build, &wait) == &rebuild && build == 5000 && wait == 35000,
+          "the rebuild wait belongs to the fast rebuild only");
+    rebuild.saved_build = build;
+    rebuild.saved_wait = wait;
+    CHECK(!vkpr_pending(&rebuild, &build, &wait), "no duplicate timing");
+    atomic_store(&rebuild.wait, 45000);
+    CHECK(vkpr_pending(&rebuild, &build, &wait) == &rebuild && build == 5000 && wait == 45000,
+          "later wait on the same build");
+
+    char dir[] = "pso-export-XXXXXX", path[128];
+    CHECK(mkdtemp(dir), "private module directory");
+    CHECK(vkpr_can_export(dir), "stock launch");
+    snprintf(path, sizeof path, "%s/.bn-code-mods", dir);
+    FILE *marker = fopen(path, "w");
+    if (marker) fclose(marker);
+    CHECK(!vkpr_can_export(dir), "patched code retains stock IDs but cannot contribute");
+    unlink(path);
+    rmdir(dir);
+}
+
 int main(void) {
+    test_contributions();
+    test_imports();
+    uint64_t anchor = (uint64_t)500 << 32 | 101;
+    CHECK(vkpr_scene(anchor, 529) == 101 && vkpr_scene(anchor, 530) == 131, "advance from the scene anchor");
+    CHECK(!vkpr_scene(anchor, 800) && !vkpr_scene(anchor, 499) && !vkpr_scene(0, 60), "stale or absent anchor");
+    CHECK(!vkpr_scene(UINT32_MAX, 30), "scene index does not wrap");
+    CHECK(vkpr_remaining_ms(3000, 1800) == 1200 && vkpr_remaining_ms(75, 1800) == 75, "share startup budget");
+    CHECK(!vkpr_remaining_ms(3000, 3001), "exact work consumed the prediction budget");
+    CHECK(vkpr_prediction_ms(32, 32) == 3000 && vkpr_prediction_ms(0, 1000) == 3000, "limited history");
+    CHECK(vkpr_prediction_ms(600, 800) == 750 && vkpr_prediction_ms(810, 810) == 300, "budget follows exact coverage");
+    test_follow_budget();
+    test_learn();
     test_ordering();
     test_heavy_lanes();
     if (g_fail) { printf("t_android_pworder: %d failures\n", g_fail); return 1; }

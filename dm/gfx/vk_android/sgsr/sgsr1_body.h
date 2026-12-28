@@ -44,9 +44,9 @@
 
 	vec4 color;
 	if(OperationMode == 1)
-		color.xyz = textureLod(ps0,in_TEXCOORD0.xy,0.0).xyz;
+		color.xyz = SGSR_SAMPLE(in_TEXCOORD0.xy).xyz;
 	else
-		color.xyzw = textureLod(ps0,in_TEXCOORD0.xy,0.0).xyzw;
+		color.xyzw = SGSR_SAMPLE(in_TEXCOORD0.xy).xyzw;
 
 	if ( OperationMode!=4)
 	{
@@ -54,17 +54,17 @@
 		highp vec2 imgCoordPixel = floor(imgCoord);
 		highp vec2 coord = (imgCoordPixel*ViewportInfo[0].xy);
 		vec2 pl = (imgCoord+(-imgCoordPixel));
-		vec4  left = textureGather(ps0,coord, OperationMode);
+		vec4  left = SGSR_GATHER(coord, OperationMode);
 
 		float edgeVote = abs(left.z - left.y) + abs(color[OperationMode] - left.y)  + abs(color[OperationMode] - left.z) ;
 		if(edgeVote > EdgeThreshold)
 		{
 			coord.x += ViewportInfo[0].x;
 
-			vec4 right = textureGather(ps0,coord + vec2(ViewportInfo[0].x, 0.0), OperationMode);
+			vec4 right = SGSR_GATHER(coord + vec2(ViewportInfo[0].x, 0.0), OperationMode);
 			vec4 upDown;
-			upDown.xy = textureGather(ps0,coord + vec2(0.0, -ViewportInfo[0].y),OperationMode).wz;
-			upDown.zw  = textureGather(ps0,coord+ vec2(0.0, ViewportInfo[0].y), OperationMode).yx;
+			upDown.xy = SGSR_GATHER(coord + vec2(0.0, -ViewportInfo[0].y), OperationMode).wz;
+			upDown.zw  = SGSR_GATHER(coord+ vec2(0.0, ViewportInfo[0].y), OperationMode).yx;
 
 			float mean = (left.y+left.z+right.x+right.w)*0.25;
 			left = left - vec4(mean);

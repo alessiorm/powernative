@@ -15,11 +15,11 @@
           "dmsh_xlate.dll": {}
         }
       },
-      "Gommon/2.8.1.2": {
+      "Gommon/2.8.2": {
         "runtime": {
-          "lib/net9.0/Gommon.dll": {
-            "assemblyVersion": "2.8.1.2",
-            "fileVersion": "2.8.1.2"
+          "lib/net10.0/Gommon.dll": {
+            "assemblyVersion": "2.8.2.0",
+            "fileVersion": "2.8.2.0"
           }
         }
       },
@@ -596,11 +596,11 @@
           }
         }
       },
-      "Microsoft.IO.RecyclableMemoryStream/3.0.1": {
+      "Microsoft.IO.RecyclableMemoryStream/4.0.1": {
         "runtime": {
-          "lib/net6.0/Microsoft.IO.RecyclableMemoryStream.dll": {
-            "assemblyVersion": "3.0.1.0",
-            "fileVersion": "3.0.1.0"
+          "lib/net8.0/Microsoft.IO.RecyclableMemoryStream.dll": {
+            "assemblyVersion": "4.0.1.0",
+            "fileVersion": "4.0.1.0"
           }
         }
       },
@@ -625,9 +625,9 @@
       },
       "Ryujinx.Common/1.0.0": {
         "dependencies": {
-          "Gommon": "2.8.1.2",
+          "Gommon": "2.8.2",
           "Humanizer": "3.0.10",
-          "Microsoft.IO.RecyclableMemoryStream": "3.0.1",
+          "Microsoft.IO.RecyclableMemoryStream": "4.0.1",
           "MsgPack.Cli": "1.0.1"
         },
         "runtime": {
@@ -665,12 +665,12 @@
       "serviceable": false,
       "sha512": ""
     },
-    "Gommon/2.8.1.2": {
+    "Gommon/2.8.2": {
       "type": "package",
       "serviceable": true,
-      "sha512": "sha512-0P5GohVv5/mr6PXUqD2oY7d2eWebcPdzNK4YVW+zuByenqwJzAnnC/ISsISvInQxt8WrrA8KETxtaM8pyJLxzw==",
-      "path": "gommon/2.8.1.2",
-      "hashPath": "gommon.2.8.1.2.nupkg.sha512"
+      "sha512": "sha512-uc2fsB6W0o+8/qVHOHuI8+71AyLe8ddhME/Rl/wDJRGum3CqX9ISeOX30dOAdWRS/9XwR1jc9An3BAJBuQmUvA==",
+      "path": "gommon/2.8.2",
+      "hashPath": "gommon.2.8.2.nupkg.sha512"
     },
     "Humanizer/3.0.10": {
       "type": "package",
@@ -1043,12 +1043,12 @@
       "path": "humanizer.core.zh-hant/3.0.10",
       "hashPath": "humanizer.core.zh-hant.3.0.10.nupkg.sha512"
     },
-    "Microsoft.IO.RecyclableMemoryStream/3.0.1": {
+    "Microsoft.IO.RecyclableMemoryStream/4.0.1": {
       "type": "package",
       "serviceable": true,
-      "sha512": "sha512-s/s20YTVY9r9TPfTrN5g8zPF1YhwxyqO6PxUkrYTGI2B+OGPe9AdajWZrLhFqXIvqIW23fnUE4+ztrUWNU1+9g==",
-      "path": "microsoft.io.recyclablememorystream/3.0.1",
-      "hashPath": "microsoft.io.recyclablememorystream.3.0.1.nupkg.sha512"
+      "sha512": "sha512-+AgZ8B7QIcy2MZyqp1eeJlSgt03h0oyPeEhNWb1aAdgV9C0l8HdboJ1yt/DMu9qv7HTOA18WJUzKWB3j/WlTqg==",
+      "path": "microsoft.io.recyclablememorystream/4.0.1",
+      "hashPath": "microsoft.io.recyclablememorystream.4.0.1.nupkg.sha512"
     },
     "MsgPack.Cli/1.0.1": {
       "type": "package",

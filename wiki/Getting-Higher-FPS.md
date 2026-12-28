@@ -1,12 +1,12 @@
 # Getting higher FPS
 
-A ladder of changes for a game that runs too slowly, cheapest first: each rung says what it costs. Work down it one step at a time and watch the frame rate in the [overlay](Settings-Performance#overlay) after each change. Not every game has every row; a row appears only when the game's profile has it.
+A ladder of changes for a game that runs too slowly, cheapest first: each rung says what it costs. Work down it one step at a time and watch the frame rate in the [overlay](Settings-Performance#performance-overlay) after each change. Not every game has every row; a row appears only when the game's profile has it.
 
 Honest limits: the numbers below were measured on a few phones (mainly a Snapdragon 8 Elite Gen 5 class phone) and a few games. Where a rung has no measurement for a game it says "not measured yet". Results on your phone can differ; the fastest choice also depends on whether the CPU or the GPU is the limit.
 
 ## Before you start
 
-- **Look at the Recommended card.** If the game's Performance tab has **Recommended for this phone**, choose **Recommended** first. It is made from phone measurements and keyed on what your GPU driver reports ([Settings overview](Settings-Overview#recommended-for-this-phone)).
+- **Look at the Recommended card.** If the game's Picture tab has **Recommended for this phone**, choose **Recommended** first. It is made from phone measurements and keyed on what your GPU driver reports ([Settings overview](Settings-Overview#recommended-for-this-phone)).
 - **The first minutes are slower.** The GPU driver builds its pipelines the first time it sees each shader. The first start can sit on the loading screen for minutes, and the first minutes of play can run at 1 to 20 fps with black frames while it catches up (reported for Ocarina of Time). Each start is faster; once the cache is full it runs faster. A hot phone makes this slower, and changing the GPU driver starts the cache again for that driver. Do not tune a game during this period.
 - **Cool phone.** A warm phone clocks down. See [Heat and battery](Heat-and-Battery).
 
@@ -68,7 +68,7 @@ Frame generation adds frames; it does not make the game itself faster. It needs 
 
 ## When it still does not run well
 
-A game that is "GPU heavy" at 20 fps on one phone may simply be too much for it. [Games](Games) lists the state of each game, and the readiness check (Settings > Help) tells whether the phone can run your games at all ([Troubleshooting](Troubleshooting)). Open an issue with the log and the driver you used.
+A game that is "GPU heavy" at 20 fps on one phone may simply be too much for it. [Games](Games) lists the state of each game, and the readiness check (Settings > Help and about) tells whether the phone can run your games at all ([Troubleshooting](Troubleshooting)). Open an issue with the log and the driver you used.
 
 ## Sources
 

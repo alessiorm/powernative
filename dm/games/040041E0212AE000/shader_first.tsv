@@ -1,4 +1,4 @@
-# starter set: the shaders a first start with no shader library asks for first, in that order (391 keys of 1 run(s); 0 asked-for keys are not in shader_map.tsv)
+# starter set: the shaders a first start with no shader library asks for first, in that order (393 keys of 2 run(s); 0 asked-for keys are not in shader_map.tsv)
 # key	stage; made by dm/tools/starter_list.py, read by dm/gfx/tools/shader_seed.py
 76c6e1f1c17add3f	vs
 7890df2c983ed35c	ps
@@ -391,3 +391,5 @@ e546fbc71edee85f	ps
 cdfacee40794e898	ps
 d5354120d7b5f0b2	vs
 d66df15626bc9943	ps
+ec41166d4d5a8ca0	vs
+0eec1ef78f99a784	ps

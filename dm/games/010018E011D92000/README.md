@@ -18,3 +18,7 @@ No `patches.py`.
 ## Open
 
 - Only a first run to play on the AYN Thor (Peanuts Native): the 60 fps row, memory and the later routes are not checked separately from Brilliant Diamond's.
+
+## Fast Prepare
+
+The [upstream scan](https://github.com/igawa6/peanuts-native/commit/f40dc13710c4e2050d2792af8ff827a4e3ae0213) lists [all 12 shader sources](shader_files.tsv). This adds 2 files beyond the first occurrences recorded in the shader map. These files can contribute pairs of previously seen keys. Local Android timings remain unverified.

@@ -57,6 +57,15 @@ int main(void) {
       for (int i = 0; i < 30; i++) { host += 100000000; vktk_add(&j, 1000000000ull + (uint64_t)i * 1920000, host); }     // 3 s: one window
       for (int i = 0; i < 300; i++) { host += 100000000; double y = vktk_add(&j, 5000 + (uint64_t)i * 1920000, host); if (y > 0) x = y; }   // the counter restarted from 5000
       CHECK(x > 0 && fabs(x / real - 1) < 0.001, "after a counter reset: %.3f", x); }
+    { double limit = vktk_bound(0, 1000000, 3000000, 19200);
+      CHECK(!vktk_possible(limit, 21681) && vktk_possible(limit, real), "submission bound %.2f", limit);
+      CHECK(vktk_bound(limit, 1, 5000000, 19200) == limit && vktk_bound(limit, 3, 2, 1) == limit, "loose or stale completion");
+      CHECK(vktk_bound(limit, 1, 1000001, 19200) < limit, "tighter bound");
+      uint64_t old[] = {50, 60}, pair[] = {100, 120};
+      CHECK(!vktk_fresh(old, old, 0) && !vktk_fresh(pair, old, 110), "previous use or before first part");
+      CHECK(vktk_fresh(pair, old, 95), "fresh pair");
+      pair[1] = 90;
+      CHECK(!vktk_fresh(pair, old, 0), "reversed timestamps"); }
     if (!fails) printf("t_android_tstick: ok\n");
     return fails != 0;
 }

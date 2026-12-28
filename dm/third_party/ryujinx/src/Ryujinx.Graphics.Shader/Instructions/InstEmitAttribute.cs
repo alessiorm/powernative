@@ -36,6 +36,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
             Operand primVertex = hasPrimitiveVertex ? context.Copy(GetSrcReg(context, srcB)) : null;
 
+            // Capture the byte address before ALD can overwrite its own address register.
+            Operand address = phys ? context.Copy(GetSrcReg(context, srcA)) : null;
             for (int index = 0; index < alSize + 1; index++)
             {
                 Register rd = new(dest + index, RegisterType.Gpr);
@@ -47,7 +49,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
                 if (phys)
                 {
-                    Operand offset = context.ISubtract(GetSrcReg(context, srcA), Const(AttributeConsts.UserAttributeBase));
+                    Operand offset = context.ISubtract(address, Const(AttributeConsts.UserAttributeBase - index * 4));
                     Operand vecIndex = context.ShiftRightU32(offset, Const(4));
                     Operand elemIndex = context.BitwiseAnd(context.ShiftRightU32(offset, Const(2)), Const(3));
 
@@ -116,25 +118,23 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
         internal static void EmitAst(EmitterContext context, int srcA, int data, int imm11, int alSize, bool p, bool phys)
         {
+            Operand address = phys ? context.Copy(GetSrcReg(context, srcA)) : null;
             for (int index = 0; index < alSize + 1; index++)
             {
-                if (data + index > RegisterConsts.RegisterZeroIndex)
-                {
-                    break;
-                }
-
-                Register rd = new(data + index, RegisterType.Gpr);
+                // nxnative: a vector source that reaches RZ reads 0 for RZ and for every component after it, as the hardware does. The loop stopped at RZ, so
+                // AST.64 / .96 / .128 a[x], RZ stored only x and left the other components as they were (undefined in a geometry shader after an emit).
+                Operand value = data + index >= RegisterConsts.RegisterZeroIndex ? Const(0) : Register(new Register(data + index, RegisterType.Gpr));
 
                 if (phys)
                 {
-                    Operand offset = context.ISubtract(GetSrcReg(context, srcA), Const(AttributeConsts.UserAttributeBase));
+                    Operand offset = context.ISubtract(address, Const(AttributeConsts.UserAttributeBase - index * 4));
                     Operand vecIndex = context.ShiftRightU32(offset, Const(4));
                     Operand elemIndex = context.BitwiseAnd(context.ShiftRightU32(offset, Const(2)), Const(3));
                     Operand invocationId = AttributeMap.HasInvocationId(context.TranslatorContext.Definitions.Stage, isOutput: true)
                         ? context.Load(StorageKind.Input, IoVariable.InvocationId)
                         : null;
 
-                    context.Store(StorageKind.Output, IoVariable.UserDefined, invocationId, vecIndex, elemIndex, Register(rd));
+                    context.Store(StorageKind.Output, IoVariable.UserDefined, invocationId, vecIndex, elemIndex, value);
                 }
                 else
                 {
@@ -148,7 +148,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     }
 
                     offset = FixedFuncToUserAttribute(context.TranslatorContext, offset, isOutput: true);
-                    AttributeMap.GenerateAttributeStore(context, offset, p, Register(rd));
+                    AttributeMap.GenerateAttributeStore(context, offset, p, value);
                 }
             }
         }

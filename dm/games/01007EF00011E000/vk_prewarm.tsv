@@ -1,0 +1,34 @@
+# Android Turnip 27.0.0, shader pairs with a frame-path link of at least 16 ms.
+# Android Vulkan draws with measured frame-path links.
+# State, vertex and pixel keys in capture order.
+recipe	1
+build	v1114112	main=cd57b23fa4bbad65803d9788c01821ee	subsdk0=f39f4c431234c72eb520cfdd1001bbcf	sdk=574284b40c06cf1821a44857939083be
+state	1	dfmt=124	samples=1	topo=3	depth_clamp=1	gl_depth=1	vin_u=64
+draw	1	6c7121c22dcdb0ab	d179daf9fbacb315
+state	2	cfmt0=122	dfmt=126	ncolor=1	samples=1	topo=3	gl_depth=1	vin_u=64	att0.en=1	att0.src=6	att0.dst=7	att0.srca=6	att0.dsta=7	att0.mask=15
+draw	2	a5fa31affb5dcafe	3e6c47e9f64d1ee9
+draw	2	c8f1a0747a840d08	3e6c47e9f64d1ee9
+draw	2	52d5940b5d85bec1	6e04d74a648e9a7f
+draw	2	b1e01edade0bd0d5	74c39ba51b945781
+state	3	cfmt0=122	dfmt=126	ncolor=1	samples=1	topo=3	gl_depth=1	att0.en=1	att0.src=6	att0.dst=7	att0.srca=6	att0.dsta=7	att0.mask=15
+draw	3	7d0f781442693182	32b8d4c75a52d2dc
+draw	3	7d0f781442693182	16e12c60cb4a5765
+draw	2	9fe2140d5896d306	b59786d5e6f90146
+draw	2	b1e01edade0bd0d5	f0d5d195119e91b3
+draw	2	52d5940b5d85bec1	f0d5d195119e91b3
+draw	2	919da5e082a7ffd4	804f1b62d5010d51
+draw	2	bbb5c1dc4c7b265b	804f1b62d5010d51
+draw	2	b1e01edade0bd0d5	a310ed513a86ee63
+draw	2	a0fa0f33e2680abe	3321308ad94cd804
+draw	2	7a5571b61e224b06	3321308ad94cd804
+draw	2	7a5571b61e224b06	a8e7ecdf70645d1e
+state	4	cfmt0=97	dfmt=126	ncolor=1	samples=1	topo=3	gl_depth=1	att0.en=1	att0.src=6	att0.dst=7	att0.dsta=7	att0.mask=15
+draw	4	1c1cda94052b2d10	e49d6833648985fd
+draw	4	0e83bd140fab73f0	b39cd64b5fc6938f
+draw	4	5f0b8e25135cf5c0	c27edf64261af5cb
+state	5	dfmt=124	samples=1	topo=3	gl_depth=1
+draw	5	a333c34e70a3ffee	b9008a900fe12021
+draw	2	2ce08d9998978b80	3e6c47e9f64d1ee9
+draw	2	1f93f07d4d7cafa1	5bc877af5c3bc1fd
+draw	2	a0fa0f33e2680abe	aee29ada56b39f78
+draw	2	a63681417853d369	804f1b62d5010d51

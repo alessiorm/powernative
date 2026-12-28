@@ -21,8 +21,8 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Game settings' cheat rows for a game whose profile has cheat files (Prefs.cheatsGame): the Cheats switch (Experimental, off by default) and Cheat files, a sheet
- * that lists the game's own file (from the pack; not removable) and the imported ones (Remove each), with Import cheat file…, Export cheats… and Import cheats… (one
+ * Game settings' cheat rows for every game: the Cheats switch (Experimental, off by default) and Cheat files, a sheet
+ * that lists the game's own file where its profile has one (from the pack; not removable) and the imported ones (Remove each), with Import cheat file…, Export cheats… and Import cheats… (one
  * .zip of the imported files and the cheat switches). The files and the checks are Cheats.java's; this class is the pickers and the dialogs. Nothing here reads or
  * writes a save folder: only &lt;files&gt;/cheats/&lt;title ID&gt;/.
  */
@@ -47,13 +47,28 @@ final class CheatsUi {
     /** The rows, into Game settings' Game options */
     static void rows(MainActivity a, Game g, java.util.function.Consumer<Ui.Setting> add, Runnable again) {
         String id = g.titleId;
+        if (!used(a, id)) {   // nothing to switch on yet: one line that opens the sheet with Import
+            add.accept(new Ui.Setting(a, "🧪", a.getString(R.string.cheats_title), v -> sheet(a, g, again)).value(Tx.s(R.string.game_none)).chevron(a));
+            return;
+        }
         Ui.Setting sw = new Ui.Setting(a, "🧪", a.getString(R.string.cheats_title), null).toggle(a, Prefs.cheats(a, id), (b, on) -> Prefs.cheats(a, id, on));
         sw.badge(Tx.s(R.string.game_experimental)).says(a.getString(R.string.cheats_on), a.getString(R.string.cheats_off));
         add.accept(sw);
-        int n = Cheats.importedFiles(folder(a, id)).size();
+        List<File> files = Cheats.importedFiles(folder(a, id));
+        int n = files.size();
+        boolean own = ownFile(id);
+        List<String> names = new ArrayList<>();
+        for (File f : files) names.add(f.getName());
         add.accept(new Ui.Setting(a, "📄", a.getString(R.string.cheats_files_title), v -> sheet(a, g, again))
-                .value(n == 0 ? Tx.s(R.string.game_the_game_s_own) : Tx.n(R.plurals.game_own_and_imported, n, n)).note(a.getString(R.string.cheats_files_note)).chevron(a).sub());
+                .value(!own ? n == 0 ? Tx.s(R.string.game_none) : String.join(", ", names) : n == 0 ? Tx.s(R.string.game_the_game_s_own) : Tx.n(R.plurals.game_own_and_imported, n, n))
+                .note(a.getString(own ? R.string.cheats_files_note : R.string.cheats_files_note_import)).chevron(a).sub());
     }
+
+    /** Whether there is a cheat to switch: the profile's own file, an imported one, or the switch is on */
+    static boolean used(Context c, String titleId) { return ownFile(titleId) || Prefs.cheats(c, titleId) || !Cheats.importedFiles(folder(c, titleId)).isEmpty(); }
+
+    /** Whether the game's profile brings a cheat file of its own (game.tsv cheats) */
+    private static boolean ownFile(String titleId) { Profile p = Profile.of(titleId); return p != null && p.cheats; }
 
     /** The Cheat files sheet: one line per file, a tap on an imported one offers Remove; then the three actions */
     static void sheet(MainActivity a, Game g, Runnable again) {
@@ -63,22 +78,23 @@ final class CheatsUi {
         File shipped = g.packDir != null ? Cheats.packFile(new File(g.packDir), build) : null;
         List<File> imported = Cheats.importedFiles(folder);
         List<String> items = new ArrayList<>();
-        items.add(shipped != null ? a.getString(R.string.cheats_shipped, shipped.getName()) : a.getString(R.string.cheats_shipped_missing));
+        int first = ownFile(g.titleId) || shipped != null ? 1 : 0;   // the line of the game's own file
+        if (first == 1) items.add(shipped != null ? a.getString(R.string.cheats_shipped, shipped.getName()) : a.getString(R.string.cheats_shipped_missing));
         for (File f : imported) items.add(f.getName() + "  ·  " + a.getString(R.string.cheats_remove));
         items.add(a.getString(R.string.cheats_import_file));
         items.add(a.getString(R.string.cheats_export));
         items.add(a.getString(R.string.cheats_import_zip));
         new PadFocus.Builder(a).setTitle(a.getString(R.string.cheats_files_title) + " · " + g.name).setItems(items.toArray(new String[0]), (d, w) -> {
-            if (w == 0) return;   // the game's own file: nothing to do
-            if (w <= imported.size()) {
-                File f = imported.get(w - 1);
+            if (w < first) return;   // the game's own file: nothing to do
+            if (w < first + imported.size()) {
+                File f = imported.get(w - first);
                 new PadFocus.Builder(a).setTitle(a.getString(R.string.cheats_remove) + " " + f.getName() + "?")
                         .setMessage(Tx.s(R.string.game_its_cheats_leave_the_in))
                         .setPositiveButton(a.getString(R.string.cheats_remove), (x, y) -> { Cheats.remove(folder, f.getName()); again.run(); })
                         .setNegativeButton(Tx.s(R.string.common_cancel), null).show();
                 return;
             }
-            int k = w - imported.size();
+            int k = w - first - imported.size() + 1;
             pendingFor = g;
             if (k == 1) a.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_FILE);
             else if (k == 2) a.startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
