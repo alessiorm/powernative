@@ -1580,6 +1580,7 @@ static VkClearColorValue color_value(const vka_fmt *f, const float rgba[4]) {
         else if (f->kind == 2) v.int32[i] = (int32_t)rgba[i];
         else v.float32[i] = f->srgb && i < 3 ? srgb_enc(rgba[i]) : rgba[i];
     }
+    if (f->rb) { float r = v.float32[0]; v.float32[0] = v.float32[2]; v.float32[2] = r; }   // (vka_rb.h)
     return v;
 }
 static void level_size(const vka_img *im, uint32_t lv, uint32_t *w, uint32_t *h) { *w = im->w >> lv ? im->w >> lv : 1; *h = im->h >> lv ? im->h >> lv : 1; }
@@ -2044,6 +2045,7 @@ static void copy_t2t(const p_copy_t2t *c) {
             if (!t2t_depth_draw(s, d, ss, ds, x0, y0, x1, y1, (VkRect2D){{c->dr.xoffset, c->dr.yoffset}, {(uint32_t)c->dr.width, (uint32_t)c->dr.height}})) return;
             vka_img_written_lv(d, dl < 32 ? 1u << dl : ~0u); g_stat_ops++; vka_barrier(g_cb); return;
         }
+        if (s->f.rb != d->f.rb) VRED_ONCE("texture copy %#x -> %#x between an RGB5A1 texture stored as A1R5G5B5 and another format: red and blue exchanged", c->src->d.format, c->dst->d.format);
         VkImageBlit r = {ss, {{x0, y0, 0}, {x1, y1, 1}}, ds, {{c->dr.xoffset, c->dr.yoffset, 0}, {c->dr.xoffset + c->dr.width, c->dr.yoffset + c->dr.height, 1}}};
         VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, s->f.vk, &fp);
         VkFilter fl = (c->flags & NVN_COPY_FLAGS_LINEAR_FILTER_BIT) && sa == VK_IMAGE_ASPECT_COLOR_BIT && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
