@@ -1954,6 +1954,7 @@ static uint64_t pw_absent_key(const pwrec *r) {
     for (int s = 0; s < n; s++) if (r->key[s] && !(r->kind == VKA_PW_GFX && vka_shader_variant_key(r->key[s])) && vka_shader_absent(r->key[s])) return r->key[s];
     return 0;
 }
+static _Atomic uint32_t g_pw_pending_layer;
 static _Atomic uint32_t g_pw_stale;   // records dropped by pw_absent_key (their lines: the first 8)
 // Build one record at byte offset off in g_pw_load. order: DM_VK_PREWARM_ORDER active (heavy-compute lane handles compute gating; vkpo_compiling marks compile start).
 // Each worker has a unique record offset. The last worker collects only
@@ -1973,8 +1974,17 @@ static void pw_run_record(size_t off, int order, int me) {
         if (atomic_fetch_add(&g_pw_stale, 1) < 8) VLOG("prewarm: a record of an earlier run names shader %016llx, which this shader library does not have (a list of an earlier game or "
                                                         "shader library version): dropped from the list, nothing drawn is affected", (unsigned long long)stale);
     }
-    else if (r.kind == VKA_PW_CS) {
-        sh[5] = vka_shader_by_key(r.key[0]);
+    if (!bad && r.kind == VKA_PW_GFX)
+        for (int s = 0; s < 5; s++) if (r.key[s] && vka_shader_variant_key(r.key[s])) bad = 2;   // an older list's instanced variant
+    if (!bad) {
+        unsigned count = r.kind == VKA_PW_CS ? 1 : r.kind == VKA_PW_MESH ? 3 : 5;
+        int ready = vka_shader_prewarm(r.key, count, sh);
+        // Keep pending records. The history hash would prevent a repaired draw from adding them again this run.
+        if (ready < 0) { atomic_fetch_add(&g_pw_pending_layer, 1); return; }
+        if (!ready) bad = 1;
+    }
+    if (!bad && r.kind == VKA_PW_CS) {
+        sh[5] = sh[0]; sh[0] = NULL;
         int mode = VKA_ENV("DM_VK_NDSR", 4);
         if (!sh[5] || sh[5]->e->stage != DMSH_VK_STAGE_CS) bad = 1;
         else if (mode > 0 && mode <= 4 && vka_ndsr_candidate(sh[5])) {
@@ -1983,12 +1993,11 @@ static void pw_run_record(size_t off, int order, int me) {
             return;
         }
     }
-    else if (r.kind == VKA_PW_MESH) {   // the frame path's stages of a mesh draw (vka_draw.c): task 6, mesh 7, fragment 1
-        if (!(sh[7] = vka_shader_by_key(r.key[0])) || !(sh[1] = vka_shader_by_key(r.key[1])) || (r.key[2] && !(sh[6] = vka_shader_by_key(r.key[2])))) bad = 1;
+    else if (!bad && r.kind == VKA_PW_MESH) {   // record order is mesh, fragment, task
+        sh[7] = sh[0]; sh[6] = sh[2]; sh[0] = sh[2] = NULL;
+        if (!sh[7] || !sh[1]) bad = 1;
     }
-    else {
-        for (int s = 0; s < 5; s++) if (r.key[s] && vka_shader_variant_key(r.key[s])) bad = 2;   // an older list's instanced variant: dropped quietly
-        for (int s = 0; s < 5 && !bad; s++) if (r.key[s] && !(sh[s] = vka_shader_by_key(r.key[s]))) bad = 1;
+    else if (!bad) {
         // A mesh shader's generated vertex shader with a pixel shader whose inputs it does not write: no draw pairs them, so a record of an older host (before
         // 73ed0b5c a draw met twice in a look-ahead took its first meeting's vertex shader: docs/reference/rendering.md "Mesh draws through compute matched to the
         // wrong meeting of a record"), which Qualcomm's driver refuses with -13 at every start. Dropped
@@ -2135,7 +2144,8 @@ static void pw_shader_parts(void) {
         if (!(V.props.limits.framebufferColorSampleCounts & k.samples)) continue;
         uint64_t avail = mem_avail_mb();
         if (avail && avail < g_pw_reserve) break;   // (a guess, not a recorded draw: never below the reserve)
-        vka_shader *sh[VKA_NSTAGE] = {vka_shader_by_key(pair.vs), vka_shader_by_key(pair.fs)};
+        vka_shader *sh[VKA_NSTAGE] = {0};
+        if (vka_shader_prewarm((uint64_t[]){pair.vs, pair.fs}, 2, sh) <= 0) continue;
         if (!sh[0] || !sh[1] || sh[0]->e->stage != DMSH_VK_STAGE_VS || sh[1]->e->stage != DMSH_VK_STAGE_FS) continue;
         vka_layout lay;
         if (!vka_layout_of(sh, 0, &lay)) continue;
@@ -2348,6 +2358,7 @@ static void *pw_main(void *a) {
             VLOG("prewarm: saving pipeline cache (%u pipelines made)", (unsigned)atomic_load(&g_pw_made));
             vka_pso_save(2);
         }
+        if (atomic_load(&g_pw_pending_layer)) VLOG("prewarm: %u records kept pending shader translation", atomic_load(&g_pw_pending_layer));
         if (atomic_load(&g_pw_deferred)) VLOG("prewarm: %u possible upscaler pipelines deferred to dispatch", atomic_load(&g_pw_deferred));
         VLOG("prewarm: %u of %u pipeline keys in %.1f s on %d threads: %u new pipeline requests, %u reused in this process, %u dropped (shaders no longer in the library, another device's keys); the frame path waited %.0f ms for them; "
              "threads waited %.1f s for memory (DM_VK_PREWARM_MEM_MB), %.1f s for a long compile (DM_VK_PREWARM_HEAVY_MS); %u left out (a compile that did not finish before)",

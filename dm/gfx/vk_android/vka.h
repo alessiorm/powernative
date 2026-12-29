@@ -655,7 +655,7 @@ typedef struct vka_shader {
     uint64_t key; const dmsh_vk_entry *e; const dmsh_vk_bind *b;
     dmsh_vk_bind *resolved_binds;       // replay-derived bindings when the library holds an unresolved image array
     const vka_shlib *lib;               // the library the entry is in (its header's translator answers; its other modules)
-    VkShaderModule mods[5];             // by DMSH_VK_MOD_* variant, made when a pipeline first asks (the base when the shader is made; MOD_DUAL from the base when the library has none)
+    VkShaderModule mods[5];             // by DMSH_VK_MOD_* variant, made when a pipeline first asks (the base or selected compute variant when the shader is made; MOD_DUAL from the base when the library has none)
     int no_dual;                        // a pixel shader whose dual-source module could not be made from its base module (vka_shader_has_dual asks once)
     struct vka_vinmod *vin;             // vertex modules with integer-fed inputs retyped, by masks (vka_shader_vin_module)
     struct vka_vinmod *fout;            // pixel modules with float outputs retyped for integer targets, by masks (vka_shader_fout_module)
@@ -713,6 +713,7 @@ int vka_shader_absent(uint64_t key);        // no shader of key can be made this
 int vka_shader_memu_key(uint64_t key);      // key is no library entry but a task / mesh shader's compute form or vertex shader (vka_memu.h VKA_MEMU_KEY_*: a run through compute)
 uint32_t *vka_shader_memu_words(vka_shader *s, size_t *nb, char *err, size_t errn);   // a task / mesh shader's words for its compute form (vka_memu.c), malloc'd
 int vka_ndsr_candidate(const vka_shader *s);
+int vka_shader_prewarm(const uint64_t *keys, unsigned count, vka_shader **out);   // nonzero keys in record order, 1 ready, 0 refused, -1 awaiting layer
 vka_shader *vka_shader_by_key(uint64_t key);   // the game library's shader of key (the library loaded first if needed); NULL = not there or refused
 VkShaderModule vka_shader_module(vka_shader *s, int variant);
 int vka_shader_has_dual(vka_shader *s);   // 1 when the pixel shader has a dual-source module (DMSH_VK_MOD_DUAL): the library's, or one made from its base module (vka_spv_dual_source; made here)
@@ -921,7 +922,7 @@ int vka_tex_gw_read(uint64_t addr, uint64_t n, void *out);   // [addr, addr + n)
 int vka_tex_gw_read_placed(uint64_t addr, uint64_t n, void *out);   // same as vka_tex_gw_read when caller already proved [addr, addr + n) is in placed guest RAM
 void vka_tex_gw_snap_stats(uint64_t *reads, uint64_t *ngw_sum, uint64_t *hits, uint64_t *fast_skip);   // gw_read stats since last call (vka_draw.c uniform buffer snapshots)
 int vka_tex_gw_clean_since(uint64_t addr, uint64_t n, uint64_t seq);   // 1 = no GPU write recorded since seq = vka_tex_gw_seq() overlaps [addr, addr + n)
-int vka_tex_gml_take(VkDescriptorBufferInfo *bi);  // a raw global memory write log for one draw or dispatch, read when its submission is done (0 = none free)
+int vka_tex_gml_take(VkDescriptorBufferInfo *bi, unsigned differs);  // a raw global memory write log for one draw or dispatch, read when its submission is done (0 = none free)
 void vka_tex_gw_commit(uint64_t fence);
 void vka_tex_gw_stats(unsigned long long *skip, unsigned long long *lskip, unsigned long long *scan, unsigned long long *fail, int *ngw_max);   // vka_tex_gw_read's interval test: lock-free skips, locked skips (refilter or DM_VK_RD_GWLOC=0), reads that scanned, fallback tries with the test on, longest pending list
 void vka_tex_gw_stats2(unsigned long long *over, unsigned long long *none);   // of the reads that scanned: one whose range a pending write overlaps, one that found no pending write over it

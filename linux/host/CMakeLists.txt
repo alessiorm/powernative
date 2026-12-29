@@ -23,6 +23,7 @@ set(GEN ${CMAKE_CURRENT_BINARY_DIR}/gen)
 find_program(NX_GLSLC glslc NO_CMAKE_FIND_ROOT_PATH REQUIRED)
 include(${GFX}/vk_android/gsr2/convert_shader.cmake)
 # The depth copy and ray-query shaders, as android/host/CMakeLists.txt builds them
+include(${GFX}/vk_android/pack_d24s8.cmake)
 set(DEPTH_COPY ${GFX}/vk_android/depth_copy.frag)
 add_custom_command(OUTPUT ${GEN}/depth_copy_words.h
   COMMAND ${CMAKE_COMMAND} -E make_directory ${GEN}
@@ -145,7 +146,7 @@ endif()
 
 # tls_slot.c first: its variable must be the first of the executable's thread-local block (linux/host/tls_slot.c)
 add_executable(nxhost ${CMAKE_CURRENT_SOURCE_DIR}/tls_slot.c ${CMAKE_CURRENT_SOURCE_DIR}/main_linux.c ${CMAKE_CURRENT_SOURCE_DIR}/front_sdl.c ${HOST_C} ${GFX_C} ${SHIM_C} ${ASM_OUT} ${GAME_H} ${SEED_H})
-add_dependencies(nxhost nxhost_seed nx_gsr2_convert nx_depth_copy nx_fsr_zflip nx_ndsr nx_rt_words)
+add_dependencies(nxhost nxhost_seed nx_gsr2_convert nx_pack_d24s8 nx_depth_copy nx_fsr_zflip nx_ndsr nx_rt_words)
 target_sources(nxhost PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/prepare_screen.c)   # the compiling-shaders screen (front_sdl.c)
 if(NOT NX_GAMES)
   set_target_properties(nxhost PROPERTIES OUTPUT_NAME nxhost_${GAME})

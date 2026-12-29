@@ -14,6 +14,21 @@
 #define VKA_IMAGE_UNIFORM_INDEX 0x80  // host-only IMG_UBO mirror of a shader's clamped uniform image index
 #define VKA_NSTAGE 8                                         // NVN stages: 0 vertex, 1 fragment, 2 geometry, 3 tess control, 4 tess evaluation, 5 compute, 6 task, 7 mesh (NVN2)
 
+#define VKA_STAGE_DESCRIPTORS 512
+static inline unsigned vka_draw_descriptors(const dmsh_vk_bind *b) {
+    if (b->set == DMSH_VK_SET_POOL || b->kind == DMSH_VK_KIND_TEX_POOL || b->kind == DMSH_VK_KIND_SAMP_POOL) return 0;
+    return b->count ? b->count : 1;
+}
+static inline int vka_stage_fits(const dmsh_vk_entry *e, const dmsh_vk_bind *bs) {
+    unsigned left = VKA_STAGE_DESCRIPTORS;
+    for (unsigned i = 0; i < e->bind_count; i++) {
+        unsigned n = vka_draw_descriptors(bs + i);
+        if (n > left) return 0;
+        left -= n;
+    }
+    return 1;
+}
+
 typedef struct { uint64_t addr, size; } vka_range;
 // What the draw path keeps of the NVN bindings, by NVN stage (the stage field of the bind records, as hle_nvn.c records them)
 typedef struct {

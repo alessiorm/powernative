@@ -2319,6 +2319,20 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Found on:** [EA SPORTS FC 27](../../dm/games/0100C49025D3E000/README.md) (its lights in a match).
 - **Check:** `test_dmsh_reflect.py` (`DriverTableArrays`, `DriverReads`) and `test_dmsh_abi.py` (the translator's table length agrees with the header).
 
+### Shader builds interrupted by Android memory pressure
+
+- **Symptom:** Terrain stays invisible during play. The layer log repeatedly starts translation without publishing a new library. Android reports LOW_MEMORY for the packer in the app's exit history.
+- **Cause:** A large backlog raised the worker count just when a new scene needed more RAM. A growing batch could contain hundreds of shaders. The next launch could reuse intermediate results, but the game could only load the last complete library.
+- **Fix:** For builds during gameplay, LayerWatch compares available memory above Android's low-memory threshold with an estimate of 384 MiB per worker. Under pressure or after a run settles no requests, it asks LayerService for one worker and 32 new shaders per batch. Program pairs stay together. The next build reassesses memory and progress.
+- **Found on:** [Kirby Air Riders](../../dm/games/040077201BE50000/README.md#found-on-this-game).
+
+### Repairing oversized descriptor arrays during play
+
+- **Symptom:** A menu shows floating controls on black. The log reports `more than 512 descriptors; skipped` even though the installed translator supports [uniform-buffer handle arrays](#arrays-of-8192-handles-in-a-uniform-buffer-android).
+- **Cause:** Playback can use an older library with a compatible file format. An entry with thousands of draw descriptors passed the key lookup, so the host never requested a replacement. The launcher also deleted pending requests for keys it found in that library.
+- **Fix:** When Shaders while playing is enabled, `vka_prog_shaders` asks the layer to rebuild programs whose old stages exceed the descriptor limit. The walker and the capacity check count scalar bindings and array elements together and exclude the separate pool set. `LayerGuard.dropCovered` preserves requests for oversized entries and their paired stages. The launcher and packer schedule those stages and their mates as missing even when sampling restamped the library. Prewarm keeps the pipeline record while the repair is pending. Later runs map the layer before opening the pipeline cache, so prewarm and the cache stamp use the repaired entry.
+- **Found on:** [Kirby Air Riders](../../dm/games/040077201BE50000/README.md#found-on-this-game).
+
 ### Arrays of 8,192 handles in a uniform buffer (Android)
 
 - **Symptom:** (Android) characters and props draw as black silhouettes or lose ambient light. The log has `[RED] vk: shader …: more than 512 descriptors; skipped`. Only the first 16 messages are printed, while every draw or dispatch with such a shader is skipped.
@@ -3062,10 +3076,10 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 
 ### A compute shader with thousands of single-value selections stalls Qualcomm's compiler (Android)
 
-- **Symptom:** (Android, Qualcomm's driver before 512.800, such as 512.676 on the Adreno 740) the game stops reporting frames while the pipeline compilation thread stays busy; the last pipeline trace is one very large compute shader, even with optimization disabled. Turnip compiles the same module and the game goes on.
+- **Symptom:** (Android, Qualcomm 512.676 and 512.886.6 on the Adreno 740) the game stops reporting frames while the pipeline compilation thread stays busy; the last pipeline trace is one very large compute shader, even with optimization disabled. Turnip compiles the same module and the game goes on.
 - **Cause:** the translator turns a table of coefficients into thousands of small if-blocks, each storing one value into a private scalar temporary that is read straight back. Why the closed compiler does not finish on such a control-flow graph is not known (open).
-- **Fix:** a workaround for the driver (`vka_spvpatch.c` `vka_spv_local_selects`, called from `vka_shader.c` `lib_words` for compute modules of 256 KiB or more when `V.qcom_old`). Each such block becomes an `OpSelect` in straight-line code; the store is kept for later users, and only blocks whose arms have no observable access are changed. Other drivers and smaller modules load the library's words unchanged. The same rewrite on Star Fox's heaviest pixel shaders gave no speedup, so it stays limited to large compute modules. `t_android_spv_kill_demote` checks the rewrite with `spirv-val`.
-- **Found on:** [Kirby Air Riders](../../dm/games/040077201BE50000/README.md#found-on-this-game): compute `cd8d33894e50ac08`, 6,283 such blocks. AYN Thor, Qualcomm's driver 512.676: the game now gets past the shader.
+- **Fix:** a workaround for the driver (`vka_spvpatch.c` `vka_spv_local_selects`, called from `vka_shader.c` `lib_words` for compute modules of 256 KiB or more on `VK_DRIVER_ID_QUALCOMM_PROPRIETARY`). Each such block becomes an `OpSelect` in straight-line code; the store is kept for later users, and only blocks whose arms have no observable access are changed. Other drivers and smaller modules load the library's words unchanged. The same rewrite on Star Fox's heaviest pixel shaders gave no speedup, so it stays limited to large compute modules. `t_android_spv_kill_demote` checks the rewrite with `spirv-val`.
+- **Found on:** [Kirby Air Riders](../../dm/games/040077201BE50000/README.md#found-on-this-game): compute `cd8d33894e50ac08`, 6,283 such blocks. The game advances on Qualcomm 512.676 and 512.886.6 on the AYN Thor.
 
 ### Buffer addresses through 64-bit integers on a driver without shaderInt64 (Android)
 
@@ -3181,3 +3195,17 @@ The opcode fixtures exercise these forms and check the emitted SPIR-V.
 - **Cause:** Compute jobs omitted the per-thread byte count, leaving the translator at its default.
 - **Fix:** Read the per-thread value at control offset 0x68 and size the private array accordingly. Zero or missing sizes retain the fallback.
 - **Found on:** Synthetic Ampere local stores and loads in `test_dmsh_cs_lmem.py`.
+
+### Slow native shuffles on older Qualcomm drivers
+
+- **Symptom:** A full-screen compute dispatch takes most of a frame on Qualcomm before 512.800, even with a warm pipeline cache.
+- **Cause:** The native shuffle instruction path on this driver can be much slower than exchanging the same values through shared memory. The slowdown depends on the kernel.
+- **Fix:** Mode 2 of `DM_VK_SHUFFLE_LDS` selects the library's shared-memory variant for workgroups larger than the selected subgroup, except HMMA. Smaller kernels keep the faster compilation path. The usual one-lane, library availability and shared-memory checks still apply. Explicit modes 0 and 1 still select native and shared respectively.
+- **Found on:** [Kirby Air Riders](../../dm/games/040077201BE50000/README.md#found-on-this-game).
+
+### Two compute modules resident per shuffle kernel
+
+- **Symptom:** Process memory grows throughout pipeline preparation, especially on Turnip with large compute libraries.
+- **Cause:** Shader creation always loaded and decompressed the base module. When a pipeline selected workgroup shuffles it created another Vulkan module and kept both alive.
+- **Fix:** Create the selected compute module first. Load the base if the selected module fails or the full library check requests it. Release either variant when another thread publishes the shader first or constant allocation fails.
+- **Found on:** [Kirby Air Riders](../../dm/games/040077201BE50000/README.md#found-on-this-game).

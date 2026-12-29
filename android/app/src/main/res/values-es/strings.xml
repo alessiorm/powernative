@@ -1461,6 +1461,8 @@
     <string name="game_mods_remove_note">Los archivos del mod se borran de este teléfono. Los archivos del juego se conservan.</string>
     <string name="game_mods_imported">Importado %1$s (%2$d archivos). Se aplica en el próximo inicio.</string>
     <string name="game_mods_refused">No importado: %1$s</string>
+    <string name="game_mod_shadows_note">Dibuja las sombras en mapas de 3072 y 2048 píxeles en lugar de 12288 y 4096: unos 290 MB menos de memoria de GPU, sombras más bastas. Para móviles con 8 GB de RAM. Cambia el código: el próximo Jugar o Preparar lo reescribe.</string>
+    <string name="game_mod_texture_heap_note">El heap de texturas del juego tiene 1024 MB en lugar de 2400. Para móviles con poca RAM; sin probar en móviles. Cambia el código: el próximo Jugar o Preparar lo reescribe.</string>
     <string name="game_fast_fp16_shader_math">Matemáticas de sombreado FP16 rápidas</string>
     <string name="game_fp16_on_turnip_faster">Media precisión de 16 bits en Turnip: sombreado más rápido y menos calor</string>
     <string name="game_fp16_default_precision">Precisión predeterminada</string>

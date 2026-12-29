@@ -147,7 +147,7 @@ public final class LayerService extends Service {
                     return;
                 }
                 if (seedDump != null && seedPack != null) { try { seed(game, dir, new File(seedDump), seedVersion, new File(seedPack)); } catch (java.io.IOException | RuntimeException e) { Log.w(TAG, "starter set not seeded", e); } }   // (the build below goes on without it)
-                build(game, dir, maxBytes, procs, keptDir, verify);
+                build(game, dir, maxBytes, procs, keptDir, verify, intent.getBooleanExtra(LayerWatch.EXTRA_SMALL_BATCH, false));
             } catch (RuntimeException | java.io.IOException e) { Log.e(TAG, "layer build failed", e); }
             finally {
                 if (beat != null) beat.interrupt();
@@ -384,7 +384,7 @@ public final class LayerService extends Service {
         return result;
     }
 
-    private void build(String game, File root, long maxBytes, int procs, String keptDir, boolean verify) throws java.io.IOException {
+    private void build(String game, File root, long maxBytes, int procs, String keptDir, boolean verify, boolean smallBatch) throws java.io.IOException {
         PackEngine engine = PackEngine.create(this);
         if (engine.simulated()) return;
         PackEngine.setenv("DM_GAME", game);   // (shader_split.py reads the profile when it is imported)
@@ -399,6 +399,7 @@ public final class LayerService extends Service {
         if (PackLock.layerStopAsked()) { Log.i(TAG, "layer build not started: a Prepare job starts"); return; }   // (a job that claimed the lock since: it waits for this run to end)
         long t0 = System.currentTimeMillis();
         java.util.List<String> argv = new java.util.ArrayList<>(java.util.Arrays.asList("--game", game, "--root", root.getPath(), "--build", "--max-bytes", Long.toString(maxBytes)));
+        if (smallBatch && !verify) { argv.add("--batch"); argv.add("32"); }
         if (keptDir != null) { argv.add("--kept"); argv.add(keptDir); if (verify) argv.add("--verify"); }   // (a kept library: its verification runs apart from the missing shaders' builds)
         int code = engine.run("dm/gfx/tools/shader_layer.py", argv.toArray(new String[0]), log.getPath());
         Log.i(TAG, "shader_layer.py: exit " + code + " in " + (System.currentTimeMillis() - t0) / 1000 + " s (log " + log + ")");

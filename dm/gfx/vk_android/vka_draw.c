@@ -244,7 +244,7 @@ typedef struct {
     int n[VKA_NSTAGE], pool[VKA_NSTAGE];
     uint8_t st_bad[VKA_NSTAGE], uses_b0[VKA_NSTAGE], uses_b2[VKA_NSTAGE], uses_push[VKA_NSTAGE];
     uint64_t s_ssbo[VKA_NSTAGE], s_tex[VKA_NSTAGE];
-    vka_res r[VKA_NSTAGE][512];
+    vka_res r[VKA_NSTAGE][VKA_STAGE_DESCRIPTORS];
 } shd_snap_t;
 static shd_snap_t g_shd[2];
 static int g_shd_idx, g_early_out;
@@ -3452,16 +3452,17 @@ static void spill_dispatch(uint32_t x, uint32_t y, uint32_t z, uint64_t ns) {
     #undef PART
     #undef MIN
 }
-static int gmem_log(VkDescriptorBufferInfo *bi) {
-    if (vka_tex_gml_take(bi)) return 1;   // read when the submission is done: the textures over the pages its stores wrote are uploaded again
-    size_t n = vka_gml_bytes(vka_shader_lib_differs());   // (none free: a cleared one nobody reads, of the playing library's format, vka_gml.h)
+// A repaired layer stage can write a bitmap while the prepared library still uses page hashes (Banana Native 1555c98c)
+static int gmem_log(VkDescriptorBufferInfo *bi, unsigned differs) {
+    if (vka_tex_gml_take(bi, differs)) return 1;   // read when the submission is done: the textures over the pages its stores wrote are uploaded again
+    size_t n = vka_gml_bytes(differs);   // (none free: a cleared one nobody reads, of the shader's format, vka_gml.h)
     vka_span s; if (!vka_scratch(n, V.sb_align, &s)) return 0;
     memset(s.ptr, 0, n);
     *bi = (VkDescriptorBufferInfo){s.buf, s.off, n}; return 1;
 }
 
 int vka_rt_memory(VkDescriptorBufferInfo *map, VkDescriptorBufferInfo *log) {
-    return gmem_map(map) && gmem_log(log);
+    return gmem_map(map) && gmem_log(log, vka_shader_lib_differs());
 }
 
 // Unbound images on devices without null descriptors use zero views of the requested type.
@@ -3919,7 +3920,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 if (g_prof) g_ps[3] += cntvct() - td_;
                 break; }
             case VKA_R_GMEM_MAP: ok = gmem_map(bi); if (vka_meminv_on) vka_meminv_note(MI_GMEM, sh->key, 0); break;   // (inventory: the shader's key in place of an address)
-            case VKA_R_GMEM_LOG: ok = gmem_log(bi); break;
+            case VKA_R_GMEM_LOG: ok = gmem_log(bi, sh->lib->differs); break;
             case VKA_R_SHARED_SPILL: ok = st == 5 && g_spill_range && g_spill.buf; if (ok) *bi = (VkDescriptorBufferInfo){g_spill.buf, g_spill.off, g_spill_range}; break;
             default: ok = 0; break;
             }
@@ -3996,7 +3997,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
     return 1;
 }
 // Each stage's bindings, walked once a draw or dispatch (walk_all): the images first used are made from them (make_images), then set 0 is written from them (bind_sets)
-static struct { int n[VKA_NSTAGE], pool[VKA_NSTAGE]; char why[VKA_NSTAGE][200]; vka_res r[VKA_NSTAGE][512]; } g_wk;
+static struct { int n[VKA_NSTAGE], pool[VKA_NSTAGE]; char why[VKA_NSTAGE][200]; vka_res r[VKA_NSTAGE][VKA_STAGE_DESCRIPTORS]; } g_wk;
 // A draw's reads: 1 = it needs the deferred barrier before it (it samples a part of W, or reads what cannot be told apart); the parts it samples go into R
 static int def_draw_reads(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
     int need = 0;
@@ -4024,7 +4025,7 @@ static int def_draw_reads(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d)
 // 2026-11-16): walk_all 0.39 us a draw of 2.8, at ~8,400 draws ~3.3 ms a frame on the replay thread, which bounds the frame through the game's wait for the previous frame
 typedef struct { const vka_shader *s; const void *e; uint64_t s_ssbo, s_tex, s_push; vka_range ubo[16]; int tex_base, samp_base, texu, ok; uint32_t base_inst, samples, disp[3], nvn2; int n, pool; } wcache_t;
 static wcache_t g_wc[VKA_NSTAGE]; static uint64_t g_wc_hit, g_wc_miss;
-static vka_res g_wc_r[VKA_NSTAGE][512];   // each stage's walk as vka_walk wrote it: the draw path ORs integer DIM bits into g_wk.r afterwards (tex retype, img_retype)
+static vka_res g_wc_r[VKA_NSTAGE][VKA_STAGE_DESCRIPTORS];   // each stage's walk as vka_walk wrote it: the draw path ORs integer DIM bits into g_wk.r afterwards (tex retype, img_retype)
 // (BananaNative) A c2 array is a typed view of the full, mixed handle table. Other dimensions have no element in this view.
 // Keep their array indices and fill them with the usual null/zero descriptor, without preparing their images.
 static void c2a_null(vka_res *rs, int n) {
@@ -4054,7 +4055,7 @@ static void walk_all(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE]) {
         g_wc_miss++;
         uint64_t rd0 = g_rd_n;
         g_wk.n[st] = 0; g_wk.pool[st] = 0;
-        g_wk.n[st] = vka_walk(&d->b, ws, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], 512, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st]);
+        g_wk.n[st] = vka_walk(&d->b, ws, s->e, s->b, s->lib->h->ssbo_align, V.sb_align, rd_cb, NULL, g_wk.r[st], VKA_STAGE_DESCRIPTORS, &g_wk.pool[st], g_wk.why[st], sizeof g_wk.why[st]);
         *c = (wcache_t){s, (const void *)s->e, d->s_ssbo[ws], d->s_tex[ws], d->s_push, {{0}}, d->b.tex_base, d->b.samp_base, vka_texu_elem, g_wk.n[st] >= 0 && g_rd_n == rd0,
                         d->b.base_instance, d->b.samples, {d->b.dispatch[0], d->b.dispatch[1], d->b.dispatch[2]}, d->b.nvn2, g_wk.n[st], g_wk.pool[st]};
         memcpy(c->ubo, d->b.ubo[ws], sizeof c->ubo);

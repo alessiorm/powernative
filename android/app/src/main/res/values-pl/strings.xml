@@ -1468,6 +1468,8 @@
     <string name="game_mods_remove_note">Pliki moda zostaną usunięte z tego telefonu. Pliki gry zostają.</string>
     <string name="game_mods_imported">Zaimportowano %1$s (pliki: %2$d). Działa od następnego uruchomienia.</string>
     <string name="game_mods_refused">Nie zaimportowano: %1$s</string>
+    <string name="game_mod_shadows_note">Rysuje cienie na mapach 3072 i 2048 pikseli zamiast 12288 i 4096: około 290 MB mniej pamięci GPU, mniej dokładne cienie. Dla telefonów z 8 GB RAM. Zmienia kod przy następnym uruchomieniu.</string>
+    <string name="game_mod_texture_heap_note">Pamięć tekstur gry ma 1024 MB zamiast 2400. Dla telefonów z małą ilością RAM; nie testowano na telefonach. Zmienia kod przy następnym uruchomieniu.</string>
     <string name="game_fast_fp16_shader_math">Szybkie obliczenia shaderów FP16</string>
     <string name="game_fp16_on_turnip_faster">16-bitowa połowiczna precyzja na Turnip: szybsze shadery, mniej ciepła</string>
     <string name="game_fp16_default_precision">Domyślna precyzja</string>

@@ -20,7 +20,7 @@ import java.util.Set;
  */
 final class LayerKept implements Closeable {
     private final RandomAccessFile f;
-    private final long count, off;
+    private final long[] tables;
     private final Map<String, Boolean> memo = new HashMap<>();
 
     /** lib: the kept library, titleId: the game it must be of; {@link #ok} is false when it cannot be read as the host reads it */
@@ -33,18 +33,18 @@ final class LayerKept implements Closeable {
             t = null;
         }
         if (t == null && r != null) { try { r.close(); } catch (IOException e) { /* nothing to read */ } r = null; }
-        f = r; count = t == null ? 0 : t[0]; off = t == null ? 0 : t[1];
+        f = r; tables = t;
     }
 
     boolean ok() { return f != null; }
 
-    /** Whether the library has the key (asked once per key) */
+    /** Whether the library has a bindable entry for the key (asked once per key) */
     synchronized boolean covers(String key) {
         if (f == null) return false;
         Boolean b = memo.get(key);
         if (b != null) return b;
         boolean has;
-        try { has = LayerGuard.has(f, count, off, Long.parseUnsignedLong(key, 16)); } catch (IOException | NumberFormatException e) { has = false; }
+        try { has = LayerGuard.covers(f, tables, Long.parseUnsignedLong(key, 16)); } catch (IOException | NumberFormatException e) { has = false; }
         memo.put(key, has);
         return has;
     }

@@ -445,9 +445,9 @@ def nxAdvanced = tasks.register('nxAdvancedAssets', Sync) {
 android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/nxadvanced/assets').get().asFile)
 tasks.named('preBuild') { dependsOn nxAdvanced }
 
-// Only the selected profiles' conversion instructions. Mod files come from the player.
+// Only the selected profiles' conversion instructions and own code patches (ModsUi.shipped). Other mod files come from the player.
 def nxModPorts = tasks.register('nxModPorts', Sync) {
-    from(new File(repo, 'dm/games')) { nxGames.each { g -> include "$g/mod_ports/*.tsv" } }
+    from(new File(repo, 'dm/games')) { nxGames.each { g -> include "$g/mod_ports/*.tsv", "$g/code_mods/*.pchtxt" } }
     into layout.buildDirectory.dir('generated/nxmods/assets/games')
 }
 android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/nxmods/assets').get().asFile)

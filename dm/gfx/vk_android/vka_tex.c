@@ -1325,11 +1325,11 @@ _Thread_local uint64_t vka_gw_key;   // the shader (or a tag) of the GPU write n
 void vka_tex_gw_opaque(uint64_t dst, uint64_t n) { gw_add(GW_OPAQUE, dst, n, 0, 0, NULL); uint64_t vka_sub_n(void); nvn_dirty_wb_gpuwrite((const void *)(uintptr_t)dst, (size_t)n, vka_sub_n(), vka_gw_key); }
 // Stores through raw global memory (an address the shader loaded: dmsh_abi.h DMSH_GMEM_LOG_*) land where only the GPU knows: each draw or dispatch with such stores gets a write
 // log of its own, read once its submission is done; its pools (or, in an older ABI's page-hash log, its pages) become writes of unknown bytes, done (the images over them are
-// uploaded again). The log's format is the playing library's (vka_gml.h, vka_shader_lib_differs): each buffer holds either, each log is bound at its format's size
+// uploaded again). The log's format follows the writing shader's library (vka_gml.h): each buffer holds either, each log is bound at its format's size
 enum { GML_N = 256 };
 static struct { vka_span s; uint64_t fence; int used; unsigned differs; } g_gml[GML_N]; static int g_gml_init; static uint64_t g_gml_pages, g_gml_full, g_gml_none;
-int vka_tex_gml_take(VkDescriptorBufferInfo *bi) {   // 0 = no log free (the caller binds an unread one)
-    unsigned differs = vka_shader_lib_differs(); uint32_t n = vka_gml_bytes(differs);
+int vka_tex_gml_take(VkDescriptorBufferInfo *bi, unsigned differs) {   // 0 = no log free (the caller binds an unread one)
+    uint32_t n = vka_gml_bytes(differs);
     pthread_mutex_lock(&g_tmu);
     if (!g_gml_init) { g_gml_init = 1; for (int i = 0; i < GML_N; i++) if (!vka_static(VKA_GML_MAX_BYTES, V.sb_align, &g_gml[i].s)) break; }
     for (int i = 0; i < GML_N; i++) if (!g_gml[i].used && g_gml[i].s.ptr) {

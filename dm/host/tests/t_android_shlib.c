@@ -629,7 +629,49 @@ static void test_later_pool(void) {
     }
 }
 
+static void test_shuffle_variant(void) {
+    dmsh_vk_entry e = {.stage = DMSH_VK_STAGE_CS, .local = {16, 16, 1}};
+    CHECK(vka_shuffle_wanted(&e, 2, 64) && !vka_shuffle_wanted(&e, 0, 64), "multi-subgroup tiles and native override");
+    e.local[1] = 4;
+    CHECK(!vka_shuffle_wanted(&e, 2, 64) && vka_shuffle_wanted(&e, 2, 32), "respect the pinned lane count");
+    e.flags = DMSH_VK_F_HMMA;
+    CHECK(!vka_shuffle_wanted(&e, 2, 32) && vka_shuffle_wanted(&e, 1, 32), "HMMA and explicit override");
+    e.stage = DMSH_VK_STAGE_FS;
+    CHECK(!vka_shuffle_wanted(&e, 1, 32), "compute only");
+}
+
+static void test_stage_capacity(void) {
+    dmsh_vk_header header = {.abi = "0123456789ab"};
+    vka_shlib lib = {.h = &header};
+    CHECK(!vka_shlib_may_need_repair(&lib, 0) && vka_shlib_may_need_repair(&lib, 1), "a sampled library can retain oversized entries after restamping");
+    lib.by_abi = 2;
+    CHECK(vka_shlib_may_need_repair(&lib, 0), "older compatible library");
+    lib.by_abi = 0; header.abi[0] = 0;
+    CHECK(vka_shlib_may_need_repair(&lib, 0), "legacy library");
+    dmsh_vk_entry e = {.bind_count = 3};
+    dmsh_vk_bind bs[] = {
+        {.kind = DMSH_VK_KIND_CBUF},
+        {.kind = DMSH_VK_KIND_TEX, .count = VKA_STAGE_DESCRIPTORS - 1},
+        {.kind = DMSH_VK_KIND_TEX_POOL, .set = DMSH_VK_SET_POOL, .count = 8192},
+    };
+    CHECK(vka_stage_fits(&e, bs), "the pool is separate and a count of zero uses one draw descriptor");
+    bs[1].count++;
+    CHECK(!vka_stage_fits(&e, bs), "the walker limit covers all draw bindings together");
+    bs[1].count = 8192;
+    CHECK(!vka_stage_fits(&e, bs), "an old descriptor array needs translation through the pool");
+    dmsh_vk_entry vertex = {.bind_count = 1};
+    const dmsh_vk_entry *pair[] = {&vertex, &e, NULL};
+    lib.bind = bs;
+    CHECK(vka_repair_mask(&lib, 0, pair, 3) == 2, "only the pixel stage requires repair, the whole pair prefers the layer");
+    header.abi[0] = '0';
+    CHECK(!vka_repair_mask(&lib, 0, pair, 3) && vka_repair_mask(&lib, 1, pair, 3) == 2, "sampled entries still need checking");
+    bs[1].kind = DMSH_VK_KIND_SAMP_POOL;
+    CHECK(vka_stage_fits(&e, bs), "sampler pool entries also bypass the walker");
+}
+
 int main(void) {
+    test_shuffle_variant();
+    test_stage_capacity();
     test_copied_uniform();
     test_made();
     test_entry_hash(); test_extract(); test_split();

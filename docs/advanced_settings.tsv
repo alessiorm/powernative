@@ -1249,7 +1249,7 @@ DM_VK_SHLIB	developer	Diagnostics			text			both
 DM_VK_SHLIB_ALL	internal	Diagnostics			text			both						test harness	
 DM_VK_SHLIB_CHECK	developer	Diagnostics			text			both							
 DM_VK_SHPOOL_LOG	developer	Diagnostics			text			both							
-DM_VK_SHUFFLE_LDS	developer	Graphics			text		1 (shuffles through workgroup memory) with Turnip, 0 with other drivers	both							
+DM_VK_SHUFFLE_LDS	developer	Graphics			text		1 on Turnip, 2 (multi-subgroup except HMMA) on Qualcomm before 512.800, 0 with other drivers	both							
 DM_VK_SIBLING_SHLIB_<n>	internal	Diagnostics			text			both						numbered family	
 DM_VK_SKIP_FS	developer	Graphics			text			both							
 DM_VK_SKIP_NDVE	developer	Diagnostics			text			both							

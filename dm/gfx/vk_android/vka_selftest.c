@@ -26,6 +26,53 @@ static void hue(double h, float c[4]) {
 }
 static uint32_t rgba8(const float c[4]) { uint32_t v = 0; for (int i = 0; i < 4; i++) v |= (uint32_t)(c[i] * 255 + 0.5f) << (8 * i); return v; }
 
+static int test_packed_depth(uint8_t *memory, uint8_t *out) {
+    tex_t tex = {.magic = MAGIC('T', 'E', 'X', 0), .mem = memory, .serial = nvn_new_serial()};
+    tex.d.target = NVN_TEXTURE_TARGET_2D;
+    tex.d.format = NVN_FORMAT_DEPTH24_STENCIL8;
+    tex.d.width = tex.d.height = 8;
+    tex.d.depth = tex.d.levels = 1;
+    tex.d.gob_order = vka_gob_order();
+    nvn_tex_layout(&tex.d, &tex.L);
+    mtl_tex_init(&tex);
+    memset(out, 0xa5, 48);
+
+    p_set_rt rt = {.depth = &tex};
+    p_scissor all = {0, 0, 8, 8}, top = {0, 0, 8, 3}, middle = {2, 2, 1, 1};
+    p_clear_ds far = {1.0f, 1, 0x6d, 0xff}, near = {0.0f, 1, 0xc3, 0xff}, third = {1.0f / 3.0f, 1, 0x7e, 0xff};
+    p_copy_stride row = {.stride = 20}, image = {.stride = 4, .image = 1};
+    p_copy_b2t copy = {.src = (uintptr_t)out + 4, .tex = &tex, .r = {1, 2, 0, 3, 2, 1}};
+    _Alignas(8) uint8_t cmd[2048];
+    uint8_t *p = cmd;
+    p = rec(p, OP_SET_RT, &rt, sizeof rt);
+    p = rec(p, OP_SCISSOR, &all, sizeof all);
+    p = rec(p, OP_CLEAR_DS, &far, sizeof far);
+    p = rec(p, OP_SCISSOR, &top, sizeof top);
+    p = rec(p, OP_CLEAR_DS, &near, sizeof near);
+    p = rec(p, OP_SCISSOR, &middle, sizeof middle);
+    p = rec(p, OP_CLEAR_DS, &third, sizeof third);
+    // A one-slice copy ignores the image stride left by an earlier transfer.
+    p = rec(p, OP_COPY_STRIDE, &image, sizeof image);
+    p = rec(p, OP_COPY_STRIDE, &row, sizeof row);
+    p = rec(p, OP_COPY_T2B, &copy, sizeof copy);
+    rec(p, OP_END, NULL, 0);
+    mtl_queue_activate(nvn_new_serial());
+    mtl_sub_begin();
+    mtl_exec(cmd);
+    int ok = mtl_wait(mtl_sub_commit(), 2000000000ull);
+    const uint32_t want[] = {
+        0xa5a5a5a5u, 0xc3u, 0x5555557eu, 0xc3u, 0xa5a5a5a5u, 0xa5a5a5a5u,
+        0xffffff6du, 0xffffff6du, 0xffffff6du, 0xa5a5a5a5u, 0xa5a5a5a5u, 0xa5a5a5a5u,
+    };
+    uint32_t first, second;
+    memcpy(&first, out + 4, 4);
+    memcpy(&second, out + 24, 4);
+    ok = ok && !memcmp(out, want, sizeof want);
+    VLOG("selftest: packed D24S8 readback %s (first %08x, second %08x)", ok ? "passed" : "FAILED", first, second);
+    mtl_tex_release(&tex);
+    return ok;
+}
+
 // ---------- The selftest's own shader library ----------
 #define K_VS 0x5e1f7e5700000001ull
 #define K_FS 0x5e1f7e5700000002ull
@@ -209,6 +256,7 @@ int nxhost_vk_selftest(ANativeWindow *w, int frames) {
         last = tk;
     }
     mtl_present_flush(); mtl_finish();
+    bad += !test_packed_depth(base + (54u << 20), rb + 128);
     // DM_VK_SHLIB=<a game's dmsh_vk.lib>: every shader of it through this device's compiler (any game's library: the chain must match, the game is not checked)
     const char *gl = getenv("DM_VK_SHLIB");
     if (gl && *gl) {

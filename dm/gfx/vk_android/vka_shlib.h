@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "../nvn/dmsh_abi_vk.h"
+#include "vka_bind.h"
 
 typedef struct {
     const uint8_t *base; size_t size;          // the whole file (mapped, or a caller's buffer)
@@ -35,6 +36,28 @@ int vka_shlib_empty(vka_shlib *L, dmsh_vk_header *h, const char *chain, const ch
 uint64_t vka_shlib_key(const uint8_t md[8]);   // the host's 8-byte program key (prog_key) as the library's sort key: its 16 hex digits read as one big-endian number
 const dmsh_vk_entry *vka_shlib_find(const vka_shlib *L, uint64_t key);   // NULL = not in the library
 static inline const dmsh_vk_bind *vka_shlib_binds(const vka_shlib *L, const dmsh_vk_entry *e) { return L->bind + e->bind; }
+// Sampling updates the header without translating every entry. Unsampled stages can still need repairs.
+static inline int vka_shlib_may_need_repair(const vka_shlib *lib, int sampled) {
+    return sampled || lib->by_abi || !lib->h->abi[0];
+}
+// One bit per prewarm slot. Any required repair makes the layer the first choice
+// for every stage of this program, including a vertex shader padded for its pixel mate.
+static inline unsigned vka_repair_mask(const vka_shlib *lib, int sampled, const dmsh_vk_entry *const *entries, unsigned count) {
+    unsigned mask = 0;
+    if (vka_shlib_may_need_repair(lib, sampled)) {
+        for (unsigned i = 0; i < count; ++i) {
+            const dmsh_vk_entry *e = entries[i];
+            if (e && !vka_stage_fits(e, vka_shlib_binds(lib, e))) mask |= 1u << i;
+        }
+    }
+    return mask;
+}
+// Mode 2 keeps the native path for neural networks and single-subgroup compute.
+static inline int vka_shuffle_wanted(const dmsh_vk_entry *e, int mode, uint32_t lanes) {
+    if (e->stage != DMSH_VK_STAGE_CS || !mode) return 0;
+    if (mode == 1) return 1;
+    return lanes && !(e->flags & DMSH_VK_F_HMMA) && (uint64_t)e->local[0] * e->local[1] * e->local[2] > lanes;
+}
 const dmsh_vk_module *vka_shlib_module(const vka_shlib *L, const dmsh_vk_entry *e, int variant);   // NULL = no module of that variant
 // Offsets in the blob: the low 32 bits and the high bits of their records (a blob past 4 GiB; 0 in a smaller one)
 static inline uint64_t vka_shlib_c1_off(const dmsh_vk_entry *e) { return (uint64_t)e->c1_off_hi << 32 | e->c1_off; }

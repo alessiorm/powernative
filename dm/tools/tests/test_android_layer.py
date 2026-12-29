@@ -363,6 +363,33 @@ class Pending(unittest.TestCase):
             self.assertEqual(self.java('drop', d / 'layer', d / 'cut.lib', game), '0')   # a library cut short is not read
         finally: shutil.rmtree(d, ignore_errors=True)
 
+    def test_drop_preserves_stage_repairs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = '040074A01BF12000'
+            lib = root / 'dmsh_vk.lib'
+            keys = [f'{i:016x}' for i in range(5)]
+            self.library(lib, game, keys)
+            data = bytearray(lib.read_bytes())
+            req = root / 'req'
+            req.mkdir()
+            # One oversized texture, its paired vertex shader, a pool, and
+            # two stages either side of the limit after a scalar binding.
+            rows = [[(8, 0, 8192)], [], [(18, 1, 8192)], [(1, 0, 0), (8, 0, 511)], [(1, 0, 0), (8, 0, 512)]]
+            start = len(data)
+            for i, bindings in enumerate(rows):
+                (req / (keys[i] + '.ctl')).touch()
+                struct.pack_into('<IH', data, 128 + i * 64 + 24, (len(data) - start) // 24, len(bindings))
+                for kind, group, count in bindings:
+                    data.extend(struct.pack('<B3xBxH16x', kind, group, count))
+            struct.pack_into('<II', data, 80, (len(data) - start) // 24, start)
+            lib.write_bytes(data)
+            (req / 'pairs.tsv').write_text(f'{keys[1]}\t{keys[0]}\n')
+            for k in keys: (req / (k + '.code')).write_bytes(b'x')
+            self.assertEqual(self.java('verifyonly', root, lib, game), 'true ' + ','.join(keys[2:4]))
+            self.assertEqual(self.java('drop', root, lib, game), '2')
+            self.assertEqual(sorted(p.stem for p in req.glob('*.ctl')), [keys[0], keys[1], keys[4]])
+
     def test_kept_library(self):
         """A library a sample kept (its folder holds sampled-keep.json): its requests are not dropped at the start, and the ones that only verify its entries are told from the missing
         ones: the library has the key, the layer has not built it, and no request paired with it is one the library lacks"""
@@ -424,6 +451,14 @@ class Pending(unittest.TestCase):
 
     def test_pack_lock(self):
         self.assertEqual(self.java('lock'), 'ok')
+
+    def test_layer_memory_pressure(self):
+        reserve = 512 << 20
+        available = reserve + (3 * 384 << 20)
+        self.assertEqual(self.java('smallBatch', 3, available, reserve, 0), 'false')
+        self.assertEqual(self.java('smallBatch', 3, available - 1, reserve, 0), 'true')
+        self.assertEqual(self.java('smallBatch', 1, reserve - 1, reserve, 0), 'true')
+        self.assertEqual(self.java('smallBatch', 1, available, reserve, 1), 'true')
 
     def test_quota_pause_procs(self):
         g, m = 1 << 30, 1 << 20

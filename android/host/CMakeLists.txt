@@ -31,6 +31,7 @@ set(GEN ${CMAKE_CURRENT_BINARY_DIR}/gen)
 file(GLOB NDK_SHADER_TOOLS LIST_DIRECTORIES true "${CMAKE_ANDROID_NDK}/shader-tools/*")
 find_program(NX_GLSLC glslc PATHS ${NDK_SHADER_TOOLS} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
 include(${GFX}/vk_android/gsr2/convert_shader.cmake)
+include(${GFX}/vk_android/pack_d24s8.cmake)
 set(DEPTH_COPY ${GFX}/vk_android/depth_copy.frag)
 add_custom_command(OUTPUT ${GEN}/depth_copy_words.h
   COMMAND ${CMAKE_COMMAND} -E make_directory ${GEN}
@@ -79,6 +80,7 @@ foreach(s ${ASM_IN})
   get_filename_component(n ${s} NAME_WE)
   set(o ${GEN}/asm/${n}.S)
   add_custom_command(OUTPUT ${o}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${GEN}/asm
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/macho_asm_to_elf.py ${s} ${o}
     DEPENDS ${s} ${CMAKE_CURRENT_SOURCE_DIR}/macho_asm_to_elf.py)
   list(APPEND ASM_OUT ${o})
@@ -177,7 +179,7 @@ function(nxhost_add tgt game)
     add_custom_target(${tgt}_seed COMMAND ${Python3_EXECUTABLE} ${ROOT}/dm/games/game.py seed ${game} ${SEED_H} BYPRODUCTS ${SEED_H} COMMENT "prewarm seed ${game}")
   endif()
   add_library(${tgt} SHARED ${HOST_C} ${GFX_C} ${ASM_OUT} ${GAME_H} ${SEED_H})
-  add_dependencies(${tgt} ${tgt}_seed nx_gsr2_convert nx_depth_copy nx_fsr_zflip nx_ndsr nx_rt_words)
+  add_dependencies(${tgt} ${tgt}_seed nx_gsr2_convert nx_pack_d24s8 nx_depth_copy nx_fsr_zflip nx_ndsr nx_rt_words)
   target_include_directories(${tgt} PRIVATE ${GEN} ${GEN}/${game} ${GFX}/nvn/include ${TP}/vulkan-headers/include ${TP}/libvpx ${TP}/libvpx/config ${TP}/dav1d/include ${TP}/stb_vorbis ${HOST} ${NX_COOP_VENDOR_DIR})
   # DM_NUP_ZSTD: compressed files of a NUP container are decompressed with zstddec (dm/host/nup_image.h)
   target_compile_definitions(${tgt} PRIVATE _GNU_SOURCE DM_NUP_ZSTD NX_ONLINE=1 NX_COOP_VENDOR=${NX_COOP_VENDOR} $<$<BOOL:${NX_LSFG}>:NX_LSFG>)

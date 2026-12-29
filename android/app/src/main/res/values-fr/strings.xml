@@ -1461,6 +1461,8 @@
     <string name="game_mods_remove_note">Les fichiers du mod sont supprimés de ce téléphone. Les fichiers du jeu restent.</string>
     <string name="game_mods_imported">%1$s importé (%2$d fichiers). S\'applique au prochain démarrage.</string>
     <string name="game_mods_refused">Non importé : %1$s</string>
+    <string name="game_mod_shadows_note">Dessine les ombres dans des cartes de 3072 et 2048 pixels au lieu de 12288 et 4096 : environ 290 Mo de mémoire GPU en moins, ombres plus grossières. Pour les téléphones avec 8 Go de RAM. Modifie le code : le prochain Jouer ou Préparer le réécrit.</string>
+    <string name="game_mod_texture_heap_note">Le tas de textures du jeu fait 1024 Mo au lieu de 2400. Pour les téléphones avec peu de RAM ; non testé sur téléphone. Modifie le code : le prochain Jouer ou Préparer le réécrit.</string>
     <string name="game_fast_fp16_shader_math">Calcul de shaders FP16 rapide</string>
     <string name="game_fp16_on_turnip_faster">Demi-précision 16 bits sur Turnip : shaders plus rapides, moins de chaleur</string>
     <string name="game_fp16_default_precision">Précision par défaut</string>

@@ -136,11 +136,33 @@ def pick(reqs, pairs, built, version, batch=None):
     return done + chosen
 
 
-def kept_keys(lib):
-    """The keys of a kept library (shader_sample.py), the empty set when it cannot be read"""
+def kept_keys(lib, requests=None):
+    """For layer builds, only bindable requested keys count as covered (LayerGuard.covers).
+    Mod selection still needs the entire key set. Read only entry and binding metadata."""
     try:
         import vk_android_delta as delta
-        L = delta.Library(str(lib)); keys = set(L.index); L.close(); return keys
+        library = delta.Library(str(lib))
+        try:
+            if requests is None: return set(library.index)
+            covered = set()
+            for key in requests:
+                i = library.index.get(key)
+                if i is None: continue
+                pos = library.eo + i * delta.ENTRY.size
+                first, count = struct.unpack_from('<IH', library.m, pos + 24)
+                if first + count > library.nb: continue
+                left = 512  # VKA_STAGE_DESCRIPTORS
+                for n in range(first, first + count):
+                    offset = library.bo + n * delta.VK['BIND_SIZE']
+                    kind, group, size = struct.unpack_from('<B3xBxH', library.m, offset)
+                    if group == delta.VK['SET_POOL'] or kind in (delta.VK['KIND_TEX_POOL'], delta.VK['KIND_SAMP_POOL']): continue
+                    left -= max(1, size)
+                    if left < 0: break
+                else:
+                    covered.add(key)
+            return covered
+        finally:
+            library.close()
     except (OSError, ValueError, ImportError): return set()
 
 
@@ -357,7 +379,7 @@ def main(argv=None):
     kept_lib = None
     if a.kept:   # a kept library plays: what it covers is verified in runs of their own, never in the ordinary ones (the missing shaders come first)
         kept_lib = Path(a.kept) / 'dmsh_vk.lib'
-        covered = kept_keys(kept_lib)
+        covered = kept_keys(kept_lib, reqs)
         misses, verify = split_requests(reqs, pairs, covered, built)
         if a.verify:
             reqs = {k: v for k, v in reqs.items() if k in verify or built.get(k, ('',))[0] == 'ok'}

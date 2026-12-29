@@ -1,0 +1,53 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, std430) readonly buffer Depth { uint words[]; } depth;
+layout(set = 0, binding = 1, std430) readonly buffer Stencil { uint words[]; } stencil;
+layout(set = 0, binding = 2, std430) writeonly buffer Packed { uint words[]; } destination;
+layout(push_constant) uniform Params { uint width, rows, float_depth; } p;
+
+// Exact binary32 to UNORM24 with round-to-nearest, ties-to-even. Use two
+// 32-bit words for the product so the shader needs no Int64 capability.
+uint unorm24(uint value)
+{
+    float z = uintBitsToFloat(value);
+    if (!(z > 0.0))
+        return 0u;
+    if (z >= 1.0)
+        return 0xffffffu;
+    uint bits = value;
+    uint exponent = (bits >> 23) & 255u;
+    if (exponent < 102u)
+        return 0u;
+
+    uint high, low;
+    umulExtended((bits & 0x7fffffu) | 0x800000u, 0xffffffu, high, low);
+    uint shift = 150u - exponent;
+    uint result, remainder, midpoint, lower = 0u;
+    if (shift > 32u) {
+        uint upper_shift = shift - 32u;
+        result = high >> upper_shift;
+        midpoint = 1u << (upper_shift - 1u);
+        remainder = high & ((midpoint << 1u) - 1u);
+        lower = low;
+    } else {
+        result = (shift == 32u) ? high : (high << (32u - shift)) | (low >> shift);
+        midpoint = 1u << (shift - 1u);
+        remainder = low & (midpoint | (midpoint - 1u));
+    }
+    if (remainder > midpoint || (remainder == midpoint && (lower != 0u || (result & 1u) != 0u)))
+        ++result;
+    return result;
+}
+
+void main()
+{
+    uvec2 xy = gl_GlobalInvocationID.xy;
+    if (xy.x >= p.width || xy.y >= p.rows)
+        return;
+    uint i = xy.y * p.width + xy.x;
+    uint z = depth.words[i];
+    z = p.float_depth != 0u ? unorm24(z) : z & 0xffffffu;
+    uint s = (stencil.words[i >> 2u] >> ((i & 3u) * 8u)) & 0xffu;
+    destination.words[i] = (z << 8u) | s;
+}

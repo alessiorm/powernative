@@ -104,6 +104,19 @@ final class Mods {
         env.add(key + mods);
     }
 
+    /** Whether a .pchtxt patch is for one of the pack's modules ("main=&lt;build ID&gt;" rows; either ID may be the shorter one) */
+    static boolean fits(String pchtxt, List<String> builds) {
+        for (String line : pchtxt.split("\r?\n")) {
+            if (!line.startsWith("@nsobid-")) continue;
+            String id = line.substring(8).trim().toLowerCase(Locale.ROOT);
+            for (String b : builds) {
+                String have = b.substring(b.indexOf('=') + 1).toLowerCase(Locale.ROOT);
+                if (id.length() >= 16 && have.length() >= 16 && (id.startsWith(have) || have.startsWith(id))) return true;
+            }
+        }
+        return false;
+    }
+
     /** How many mods are on */
     static int on(File root, Set<String> off) {
         int n = 0;

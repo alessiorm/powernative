@@ -51,9 +51,12 @@ final class ModsUi {
         List<File> mods = Mods.list(root);
         List<String> items = new ArrayList<>();
         for (File f : mods) items.add(f.getName() + "  ·  " + Tx.s(off.contains(f.getName()) ? R.string.game_off : R.string.game_mods_on));
+        List<String> shipped = shipped(a, g, mods);
+        for (String s : shipped) items.add(s + "  ·  " + Tx.s(R.string.game_off));
         items.add(Tx.s(R.string.game_mods_import));
         new PadFocus.Builder(a).setTitle(Tx.s(R.string.game_mods_title, g.name)).setItems(items.toArray(new String[0]), (d, w) -> {
-            if (w == mods.size()) {
+            if (w >= mods.size() && w < mods.size() + shipped.size()) { offer(a, g, shipped.get(w - mods.size()), again); return; }
+            if (w == mods.size() + shipped.size()) {
                 pendingFor = g;
                 a.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_MOD);
                 return;
@@ -79,6 +82,50 @@ final class ModsUi {
                 });
             }, "nx-mod-count").start();
         }).setNegativeButton(Tx.s(R.string.common_close), null).show();
+    }
+
+    /**
+     * The profile's own code patches (assets/games/&lt;title ID&gt;/code_mods/&lt;name&gt;.pchtxt) that fit the prepared build and are not in the mods folder yet:
+     * the sheet lists them as off. Turned on, one is imported like the player's own zip and is an ordinary mod from then on
+     */
+    private static List<String> shipped(Context c, Game g, List<File> installed) {
+        List<String> out = new ArrayList<>();
+        if (!"native".equals(BuildConfig.NX_PACK_ENGINE) || g.packDir == null) return out;
+        try {
+            String[] files = c.getAssets().list("games/" + g.titleId + "/code_mods");
+            if (files == null || files.length == 0) return out;
+            List<String> builds = Pack.read(new File(g.packDir)).builds;
+            for (String file : files) {
+                if (!file.endsWith(".pchtxt")) continue;
+                String name = file.substring(0, file.length() - 7);
+                boolean have = false;
+                for (File f : installed) have |= f.getName().equals(name);
+                if (!have && Mods.fits(new String(asset(c, g, name), java.nio.charset.StandardCharsets.UTF_8), builds)) out.add(name);
+            }
+        } catch (IOException | RuntimeException e) {
+            android.util.Log.w("nxlaunch", "shipped mods: " + e);
+        }
+        return out;
+    }
+
+    private static byte[] asset(Context c, Game g, String name) throws IOException {
+        try (InputStream in = c.getAssets().open("games/" + g.titleId + "/code_mods/" + name + ".pchtxt")) { return Streams.readAll(in); }
+    }
+
+    private static void offer(MainActivity a, Game g, String name, Runnable again) {
+        int note = name.startsWith("Smaller shadow") ? R.string.game_mod_shadows_note : name.startsWith("Texture memory") ? R.string.game_mod_texture_heap_note : 0;
+        AlertDialog.Builder b = new PadFocus.Builder(a).setTitle(name);
+        if (note != 0) b.setMessage(Tx.s(note));
+        b.setPositiveButton(Tx.s(R.string.game_mods_turn_on), (d, w) -> work(a, R.string.game_mods_import, () -> {
+            java.io.ByteArrayOutputStream zip = new java.io.ByteArrayOutputStream();
+            try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(zip)) {
+                z.putNextEntry(new java.util.zip.ZipEntry("exefs/" + name + ".pchtxt"));
+                z.write(asset(a, g, name));
+                z.closeEntry();
+            }
+            Mods.importZip(new java.io.ByteArrayInputStream(zip.toByteArray()), root(a, g.titleId), name + ".zip", null, true);
+            return again;
+        })).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
     }
 
     /** MainActivity.onActivityResult: the zip of Import mod… */

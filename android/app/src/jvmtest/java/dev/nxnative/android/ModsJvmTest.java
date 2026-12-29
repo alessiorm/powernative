@@ -194,6 +194,10 @@ public final class ModsJvmTest {
         check(Mods.safeName("x:y.zip").equals("x_y"), "name replaces the list separator");
         check(Mods.safeName("...").equals("mod") && Mods.safeName(null).equals("mod") && Mods.safeName(".hidden.zip").equals("hidden"), "name never empty or hidden");
 
+        java.util.List<String> packBuilds = java.util.Arrays.asList("sdk=00112233445566778899aabbccddeeff", "main=E0F3CCFAF50065AE4EA01EB5AEB13B1A");
+        check(Mods.fits("# x\n@nsobid-e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348\n@enabled\n", packBuilds), "a shipped patch fits its own build");
+        check(!Mods.fits("@nsobid-e0f3ccfaf50065ae4ea01eb5aeb13b1b45da3348\n", packBuilds) && !Mods.fits("@enabled\n", packBuilds), "not another build, nor a patch without one");
+
         // a flat zip is taken as it is; a wrapper folder named like the zip is dropped
         Mods.Imported a = Mods.importZip(new ByteArrayInputStream(zip("motor_asset_re/a.bin", "motor_asset_re/b/c.bin")), root, "Flat.zip");
         check(a.dir.getName().equals("Flat") && a.files == 2 && new File(a.dir, "motor_asset_re/a.bin").isFile(), "flat zip kept whole");

@@ -1482,6 +1482,8 @@
     <string name="game_mods_remove_note">تُحذف ملفات التعديل من هذا الهاتف. تبقى ملفات اللعبة.</string>
     <string name="game_mods_imported">تم استيراد %1$s (%2$d ملفات). يسري عند التشغيل التالي.</string>
     <string name="game_mods_refused">لم يتم الاستيراد: %1$s</string>
+    <string name="game_mod_shadows_note">يرسم الظلال في خرائط بدقة 3072 و2048 بكسل بدلاً من 12288 و4096: ذاكرة رسومات أقل بنحو 290 ميغابايت وظلال أقل دقة. للهواتف ذات ذاكرة 8 غيغابايت. يغيّر الشيفرة عند التشغيل التالي.</string>
+    <string name="game_mod_texture_heap_note">ذاكرة خامات اللعبة 1024 ميغابايت بدلاً من 2400. للهواتف ذات الذاكرة القليلة؛ لم يُختبر على الهواتف. يغيّر الشيفرة عند التشغيل التالي.</string>
     <string name="game_fast_fp16_shader_math">حسابات تظليل FP16 سريعة</string>
     <string name="game_fp16_on_turnip_faster">نصف دقة 16 بت على Turnip: تظليل أسرع وحرارة أقل</string>
     <string name="game_fp16_default_precision">الدقة الافتراضية</string>

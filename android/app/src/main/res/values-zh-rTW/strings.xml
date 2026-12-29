@@ -1447,6 +1447,8 @@
     <string name="game_mods_remove_note">該模組的檔案將從這部手機上刪除。遊戲自己的檔案不受影響。</string>
     <string name="game_mods_imported">已匯入 %1$s（%2$d 個檔案）。下次啟動時生效。</string>
     <string name="game_mods_refused">未匯入：%1$s</string>
+    <string name="game_mod_shadows_note">將陰影繪製到 3072 和 2048 像素的貼圖中，而非 12288 和 4096：GPU 記憶體減少約 290 MB，陰影較粗糙。適用於 8 GB 記憶體的手機。會變更程式碼：下次「開始遊戲」或「準備」時重新改寫。</string>
+    <string name="game_mod_texture_heap_note">遊戲的紋理堆積為 1024 MB 而非 2400 MB。適用於記憶體較少的手機；尚未在手機上測試。會變更程式碼：下次「開始遊戲」或「準備」時重新改寫。</string>
     <string name="game_fast_fp16_shader_math">快速 FP16 著色器運算</string>
     <string name="game_fp16_on_turnip_faster">Turnip 上的 16 位半精度：著色器更快，發熱更少</string>
     <string name="game_fp16_default_precision">預設精度</string>

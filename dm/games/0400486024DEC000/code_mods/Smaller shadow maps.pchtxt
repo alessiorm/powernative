@@ -1,0 +1,14 @@
+# Smaller shadow maps: Ocarina of Time (Switch 2), update v131072, main e0f3ccfaf50065ae4ea01eb5aeb13b1a.
+# Off until the player turns it on (Game settings > Mods). After sthifen/Oot-GonDog (MIT), by way of Swap2-Native 369ff5097.
+# The original words below were checked against this build's main on 2026-12-29. Not yet run on a phone.
+# The game makes a 12288x12288 and a 4096x4096 16-bit depth texture (288 + 32 MiB) for its shadows; 3072 and 2048 (18 + 8 MiB) free about 294 MiB.
+#   main+0xc30c24 movz w3,#0x3000 -> #0xc00   main+0xc30c2c movz w4,#0x3000 -> #0xc00
+#   main+0xc30d10 movz w3,#0x1000 -> #0x800   main+0xc30d20 movz w4,#0x1000 -> #0x800
+@nsobid-e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348
+@flag offset_shift 0x100
+@enabled
+00c30c24 03808152
+00c30c2c 04808152
+00c30d10 03008152
+00c30d20 04008152
+@stop

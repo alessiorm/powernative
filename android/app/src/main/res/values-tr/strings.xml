@@ -1454,6 +1454,8 @@
     <string name="game_mods_remove_note">Modun dosyaları bu telefondan silinir. Oyunun kendi dosyaları kalır.</string>
     <string name="game_mods_imported">%1$s içe aktarıldı (%2$d dosya). Bir sonraki başlatmada geçerli olur.</string>
     <string name="game_mods_refused">İçe aktarılmadı: %1$s</string>
+    <string name="game_mod_shadows_note">Gölgeleri 12288 ve 4096 yerine 3072 ve 2048 piksellik haritalara çizer: yaklaşık 290 MB daha az GPU belleği, daha kaba gölgeler. 8 GB RAM olan telefonlar için. Sonraki başlatmada kodu değiştirir.</string>
+    <string name="game_mod_texture_heap_note">Oyunun doku belleği 2400 yerine 1024 MB olur. Az RAM olan telefonlar için; telefonlarda denenmedi. Sonraki başlatmada kodu değiştirir.</string>
     <string name="game_fast_fp16_shader_math">Hızlı FP16 gölgelendirici matematiği</string>
     <string name="game_fp16_on_turnip_faster">Turnip\'te 16 bit yarım duyarlık: daha hızlı gölgelendirme, daha az ısı</string>
     <string name="game_fp16_default_precision">Varsayılan duyarlık</string>

@@ -160,7 +160,7 @@ typedef struct {
 } vka_half_bcast_in;
 uint32_t vka_half_bcast_size(const vka_half_bcast_in *in, const char **why);
 
-// Turn if-blocks that only assign one value into OpSelect (huge compute shaders on older Qualcomm drivers).
+// Turn if-blocks that only assign one value into OpSelect (huge compute shaders on Qualcomm drivers).
 uint32_t *vka_spv_local_selects(const uint32_t *w, size_t nw, size_t *out_nw);
 // Keep retired lanes at workgroup barriers in a straight-line compute reduction.
 uint32_t *vka_spv_reduction_barriers(const uint32_t *w, size_t nw, size_t *out_nw);

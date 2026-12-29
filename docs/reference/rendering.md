@@ -1729,6 +1729,14 @@ The replay on Metal (`dm/gfx/nvn/nvn_mtl.m`) and the Vulkan and OpenGL layers. E
 - **Fix:** such copies (a format change, a scaled region or a mirrored one) are drawn (`copy_t2t_draw`, Depth16Unorm as well since Kirby Air Riders' far shadow mips), one render pass per layer; a destination made without render-target use is upgraded first ([Render-target use added on demand](#render-target-use-added-on-demand)); depth and stencil are written from a fragment shader, stencil through `[[stencil]]` export from an `X32_Stencil8` view of the source.
 - **Found on:** [The Legend of Zelda: Link's Awakening](../../dm/games/01006BB00C6F0000/README.md): RG11B10F → RGBA16F every frame, half-size depth-stencil copies, and a scaled `MIRROR_Y` copy of the frame to 1280×720 RGBA8. [Super Mario 3D World + Bowser's Fury](../../dm/games/010028600EBDA000/README.md): one scaled copy when leaving the title (1920×1080 → 1280×720, RGB10A2, flags `ENGINE_2D`; probably the captured frame for the transition): 04 listed it as open (skipped with a red line); `copy_t2t_draw` now draws scaled copies too (its comment in `nvn_mtl.m` names this one), so it is no longer skipped.
 
+### Packed D24S8 texture-to-buffer copies (Android)
+
+- **Symptom:** A packed D24S8 readback leaves the guest buffer unchanged. Upstream observed erratic Scan Visor targeting in Metroid Prime 4.
+- **Cause:** Vulkan transfers depth and stencil as separate aspect planes. NVN expects each 32-bit word to hold UNORM24 depth in the high bits and S8 in the low bits.
+- **Fix:** The replay copies both aspects into submission scratch, packs them on the GPU, then copies the active bytes into each guest row. Native D24 depth keeps its copied integer bits. A D32F substitute converts depth to UNORM24 with round-to-nearest, ties-to-even. Each copy uses its own descriptor set from the submission pool.
+- **Check:** The Vulkan self-test clears three depth and stencil values including a fractional depth and checks a subrectangle readback with padded rows.
+- **Found on:** [Metroid Prime 4 upstream](https://github.com/seedds/nxnative/commit/42fe51ed3).
+
 ### A scaled depth copy into a format with no BLIT_DST (Android)
 
 - **Symptom:** (Android) a depth texture filled by a scaled texture-to-texture copy stays empty, or the validation layer reports `vkCmdBlitImage` on a format without `VK_FORMAT_FEATURE_BLIT_DST_BIT`; on Qualcomm's driver only.

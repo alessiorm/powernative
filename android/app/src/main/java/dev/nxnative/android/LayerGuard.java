@@ -169,6 +169,12 @@ final class LayerGuard {
         return cores >= 6 && thermal < THERMAL_LIGHT ? 2 : 1;
     }
 
+    // Four translators peaked at 1.5 GiB. Keep Android's low-memory reserve free.
+    // After an interrupted batch, publish a small library before growing again.
+    static boolean smallBatch(int workers, long available, long reserve, int emptyRuns) {
+        return emptyRuns > 0 || available - reserve < workers * (384L << 20);
+    }
+
     // ---- requests a prepared library already has ----
 
     /**
@@ -192,7 +198,7 @@ final class LayerGuard {
             for (String k : keys) {
                 long v;
                 try { v = Long.parseUnsignedLong(k, 16); } catch (NumberFormatException e) { continue; }
-                if (has(f, t[0], t[1], v)) covered.add(k);
+                if (covers(f, t, v)) covered.add(k);
             }
         } catch (IOException e) {
             return 0;
@@ -220,7 +226,7 @@ final class LayerGuard {
         return n;
     }
 
-    /** {entry count, entry offset} of a library file of titleId (dmsh_vk_header: magic, version, game at 40, entry_count at 72, entry_off at 76), null when it is none */
+    /** Entry and binding table counts and offsets for this title, or null for an unusable library. */
     static long[] entries(RandomAccessFile f, String titleId) throws IOException {
         if (f.length() < 128) return null;
         byte[] h = new byte[128];
@@ -236,11 +242,38 @@ final class LayerGuard {
         sh.entryCount = count; sh.entryOff = off; sh.bindCount = u32(h, 80); sh.bindOff = u32(h, 84); sh.modCount = u32(h, 88); sh.modOff = u32(h, 92);
         sh.blobOff = u32(h, 96) | u32(h, 100) << 32; sh.blobSize = u32(h, 104) | u32(h, 108) << 32;
         if (ShaderLibs.tableProblem(sh, f.length()) != null) return null;
-        return new long[] {count, off};
+        return new long[] {count, off, sh.bindCount, sh.bindOff};
+    }
+
+    // Keep repair requests across restarts. An old entry can have the right key but
+    // more draw descriptors than vka_stage_fits allows. Pool arrays use a separate set.
+    private static boolean fitsStage(RandomAccessFile f, long pos, long count, long off) throws IOException {
+        f.seek(pos + 24);
+        long first = Integer.toUnsignedLong(Integer.reverseBytes(f.readInt()));
+        int n = Short.toUnsignedInt(Short.reverseBytes(f.readShort()));
+        if (first + n > count) return false;
+        if (n == 0) return true;
+        byte[] bindings = new byte[24 * n];
+        f.seek(off + 24 * first);
+        f.readFully(bindings);
+        int left = 512;
+        for (int i = 0; i < bindings.length; i += 24) {
+            int kind = bindings[i] & 255;
+            if (bindings[i + 4] == 1 || kind == 18 || kind == 19) continue;
+            int size = (bindings[i + 6] & 255) | ((bindings[i + 7] & 255) << 8);
+            left -= Math.max(1, size);
+            if (left < 0) return false;
+        }
+        return true;
     }
 
     /** Whether the library's entries (sorted by key as an unsigned number, 64 bytes each, the key first, little-endian) hold key: a binary search */
-    static boolean has(RandomAccessFile f, long count, long off, long key) throws IOException {
+    static boolean covers(RandomAccessFile f, long[] tables, long key) throws IOException {
+        long pos = findEntry(f, tables[0], tables[1], key);
+        return pos >= 0 && fitsStage(f, pos, tables[2], tables[3]);
+    }
+
+    private static long findEntry(RandomAccessFile f, long count, long off, long key) throws IOException {
         long lo = 0, hi = count - 1;
         byte[] b = new byte[8];
         while (lo <= hi) {
@@ -250,10 +283,10 @@ final class LayerGuard {
             long k = 0;
             for (int i = 7; i >= 0; i--) k = k << 8 | (b[i] & 0xff);
             int c = Long.compareUnsigned(k, key);
-            if (c == 0) return true;
+            if (c == 0) return off + mid * 64;
             if (c < 0) lo = mid + 1; else hi = mid - 1;
         }
-        return false;
+        return -1;
     }
 
     private static long u32(byte[] h, int o) { return (h[o] & 0xffL) | (h[o + 1] & 0xffL) << 8 | (h[o + 2] & 0xffL) << 16 | (h[o + 3] & 0xffL) << 24; }

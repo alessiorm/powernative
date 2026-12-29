@@ -23,7 +23,7 @@ final class LayerWatch {
     /** Runs that ended with requests still pending, one after the other, before the watcher stops starting them (a shader the tools cannot build ends in built.tsv as a failure; this is for a packer that cannot run at all) */
     static final int MAX_EMPTY_RUNS = 5;
     /** The intent extras: the layer's quota (LayerGuard.quota) and the packer's workers (LayerGuard.procs) */
-    static final String EXTRA_MAX_BYTES = "max_bytes", EXTRA_PROCS = "procs", EXTRA_WARM_OK = "warm_ok";
+    static final String EXTRA_MAX_BYTES = "max_bytes", EXTRA_PROCS = "procs", EXTRA_SMALL_BATCH = "small_batch", EXTRA_WARM_OK = "warm_ok";
     /** The game file and version the packer seeds the layer from at a first start with no library (LayerService.seed) */
     static final String EXTRA_SEED_DUMP = "seed_dump", EXTRA_SEED_VERSION = "seed_version", EXTRA_SEED_PACK = "seed_pack";
     /** The kept library's folder (a sample kept it: ShaderLibs.kept) the service's builds leave the verification of to verify runs, and whether this run is one (shader_layer.py --kept, --verify) */
@@ -227,11 +227,16 @@ final class LayerWatch {
             lastStart = now; lastSettled = s;
             if (emptyRuns < MAX_EMPTY_RUNS) {
                 int procs = LayerGuard.procs(Runtime.getRuntime().availableProcessors(), thermal(ctx), n, headroom(ctx));
+                android.app.ActivityManager am = ctx.getSystemService(android.app.ActivityManager.class);
+                android.app.ActivityManager.MemoryInfo mem = new android.app.ActivityManager.MemoryInfo();
+                if (am != null) am.getMemoryInfo(mem);
+                boolean small = mem.lowMemory || LayerGuard.smallBatch(procs, mem.availMem, mem.threshold, emptyRuns);
+                if (small) procs = 1;
                 try {
                     ctx.startService(new Intent().setComponent(new ComponentName(ctx, SERVICE)).putExtra(LayerPending.EXTRA_GAME, titleId).putExtra(LayerPending.EXTRA_ROOT, root.getPath())
-                            .putExtra(EXTRA_MAX_BYTES, quota).putExtra(EXTRA_PROCS, procs).putExtra(EXTRA_WARM_OK, nNote != null)
+                            .putExtra(EXTRA_MAX_BYTES, quota).putExtra(EXTRA_SMALL_BATCH, small).putExtra(EXTRA_PROCS, procs).putExtra(EXTRA_WARM_OK, nNote != null)
                             .putExtra(EXTRA_KEPT, keptFolder == null ? null : keptFolder.getPath()));
-                    Native.note("shader layer: " + n + " requests, the packer is asked to build them (" + procs + (procs == 1 ? " worker)" : " workers)"));
+                    Native.note("shader layer: " + n + " requests, the packer is asked to build them (" + procs + (small ? " worker, small batch)" : procs == 1 ? " worker)" : " workers)"));
                 } catch (RuntimeException e) {   // no service (a build without the packer), or the system refuses it: the list stays, the game goes on
                     Native.note("shader layer: the packer cannot be started: " + e);
                     emptyRuns = MAX_EMPTY_RUNS;

@@ -1468,6 +1468,8 @@
     <string name="game_mods_remove_note">Файли мода буде видалено з цього телефона. Власні файли гри залишаться.</string>
     <string name="game_mods_imported">Імпортовано %1$s (%2$d файлів). Застосується під час наступного запуску.</string>
     <string name="game_mods_refused">Не імпортовано: %1$s</string>
+    <string name="game_mod_shadows_note">Малює тіні на картах 3072 і 2048 пікселів замість 12288 і 4096: приблизно на 290 МБ менше памʼяті GPU, грубіші тіні. Для телефонів із 8 ГБ RAM. Змінює код під час наступного запуску.</string>
+    <string name="game_mod_texture_heap_note">Памʼять текстур гри має 1024 МБ замість 2400. Для телефонів із малим обсягом RAM; на телефонах не перевірено. Змінює код під час наступного запуску.</string>
     <string name="game_fast_fp16_shader_math">Швидка математика шейдерів FP16</string>
     <string name="game_fp16_on_turnip_faster">16-бітна половинна точність на Turnip: швидші шейдери, менше тепла</string>
     <string name="game_fp16_default_precision">Точність за замовчуванням</string>

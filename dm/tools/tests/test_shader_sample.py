@@ -437,6 +437,21 @@ class Check(SampleFixture, unittest.TestCase):
 
 
 class Split(unittest.TestCase):
+    def test_oversized_kept_stage_and_mate_are_ordinary_requests(self):
+        a, b, c, d = keys = [key(i) for i in range(4)]
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp) / 'dmsh_vk.lib'
+            write_lib(lib, '111111111111', shaders=[(k, [spirv(8, i)], b'') for i, k in enumerate(keys)], codec=0)
+            data = bytearray(lib.read_bytes())
+            start = 128 + len(keys) * delta.ENTRY.size
+            for i, (kind, group, count) in enumerate([(8, 0, 513), (1, 0, 0), (18, 1, 8192), (8, 0, 512)]):
+                struct.pack_into('<B3xBxH', data, start + i * delta.VK['BIND_SIZE'], kind, group, count)
+            lib.write_bytes(data)
+            self.assertEqual(LAYER.kept_keys(lib), set(keys))
+            covered = LAYER.kept_keys(lib, keys)
+            self.assertEqual(covered, {b, c, d})
+            self.assertEqual(LAYER.split_requests(keys, [(a, b)], covered, {}), ({a, b}, {c, d}))
+
     def test_verification_requests_apart_from_missing_ones(self):
         a, b, c, d, e = (key(i) for i in range(1, 6))
         reqs = {k: None for k in (a, b, c, d, e)}
