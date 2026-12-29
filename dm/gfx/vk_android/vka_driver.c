@@ -5,7 +5,9 @@
 // changes dlopen's page protection, which the system driver path must not see.
 //   DM_VK_DRIVER=<folder>   the folder holds the driver and its meta.json ("libraryName": the .so to load), as the driver zips Eden and others use
 //   DM_VK_DRIVER=<path>.so  that library (its folder must hold whatever else it loads)
-//   unset, empty, "system"  the system libvulkan.so, as before
+//   unset, empty            the system libvulkan.so; on a PowerVR phone with the APK's own shim in front (libvulkan_pvrplaced.so, tools/powervr-shim), which loads the phone's
+//                           driver and adds only what it lacks
+//   "system"                the system libvulkan.so alone
 // DM_VK_HOOKDIR overrides where the hook libraries are (by default the folder libnxhost.so was loaded from, inside the APK). Restart only (vka_ctl.c g_restart).
 // A driver that fails to load falls back to the system one, with a [RED] line saying why.
 #if defined(__ANDROID__)
@@ -121,8 +123,15 @@ void vka_driver_notes(void) {   // at device creation, once the log is open
 
 static void *driver_open(void) {
     const char *drv = getenv("DM_VK_DRIVER");
-    if (!drv || !*drv || !strcmp(drv, "system")) return NULL;
-    char dir[1024], name[256];
+    if (drv && !strcmp(drv, "system")) return NULL;
+    char dir[1024], name[256]; int shim = 0; Dl_info own;
+    if (!drv || !*drv) {   // PowerVR: the shim beside libnxhost.so. The file it loads must be readable, else the phone's driver runs alone as on any other GPU
+        const char *s;
+        if (access("/vendor/lib64/hw/vulkan.powervr.so", R_OK) || !dladdr((void *)vka_driver_open, &own) || !own.dli_fname || !(s = strrchr(own.dli_fname, '/'))) return NULL;
+        static char at[1100]; snprintf(at, sizeof at, "%.*s/libvulkan_pvrplaced.so", (int)(s - own.dli_fname), own.dli_fname);
+        if (access(at, R_OK)) return NULL;
+        drv = at; shim = 1;
+    }
     size_t l = strlen(drv);
     if (l > 3 && !strcmp(drv + l - 3, ".so")) {
         const char *sl = strrchr(drv, '/');
@@ -144,7 +153,7 @@ static void *driver_open(void) {
     }
     // Mesa's variables, before Turnip reads them at its first device: set for any custom driver, since only Mesa reads them and a Turnip build's library can have any
     // name (PurpleVK's T30 is vulkan.purple.so, which the old check for "vulkan.ad0" missed)
-    ubwc_hint(); turnip_env();
+    if (!shim) { ubwc_hint(); turnip_env(); }
     void *at = dlopen("libnxadreno.so", RTLD_NOW | RTLD_LOCAL);
     open_libvulkan_fn open_vk = at ? (open_libvulkan_fn)dlsym(at, "adrenotools_open_libvulkan") : NULL;
     if (!open_vk) { VRED("DM_VK_DRIVER: libnxadreno.so not loaded (%s): the system driver is used", dlerror()); return NULL; }
@@ -152,7 +161,7 @@ static void *driver_open(void) {
     if (!lib) { VRED("DM_VK_DRIVER: adrenotools could not load %s%s (hooks in %s; logcat tags adrenotools / hook_impl say why): the system driver is used", dir, name, hook); return NULL; }
     const char *base = dir + strlen(dir) - 1; while (base > dir && base[-1] != '/') base--;   // the folder's name, else the library's
     char b[128]; snprintf(b, sizeof b, "%.*s", (int)(dir + strlen(dir) - 1 - base), base);
-    set_tag(b[0] ? b : name);
+    set_tag(shim ? "powervr-shim" : b[0] ? b : name);   // (the library folder's name, "arm64", would say nothing)
     snprintf(g_dir, sizeof g_dir, "%s", dir); snprintf(g_name, sizeof g_name, "%s", name);
     VLOG("custom GPU driver: %s%s (hooks in %s), pipeline cache vk_pipelines-%s" VKA_PCACHE_GEN ".bin", dir, name, hook, g_tag);
     return lib;

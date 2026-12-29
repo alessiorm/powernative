@@ -8,9 +8,16 @@ The PowerVR system driver (tested: 26.1 on the Pixel 10 Pro XL) lacks two things
   CPU in `vkQueueSubmit` ([bcdec](https://github.com/iOrange/bcdec), MIT), on a thread pool (`PVRPLACED_BC_THREADS`,
   default 5; `0` = serial). The host can also hand the decoding to the shim in the background (`DM_VK_ASYNC_BC`).
 
-Without it nothing draws on PowerVR. It loads the real driver (`vulkan.powervr.so`) and hooks `GetInstanceProcAddr`.
+It loads the real driver (`vulkan.powervr.so`) and hooks `GetInstanceProcAddr`.
 
-Install: build or download `powervr-shim.zip`, then in the app Settings › **GPU driver** › **Install…** › **Pick a zip…**.
+**It goes by what the driver can do, not by the phone.** At start it asks the driver for placed maps, BC7 and BC6H. What the
+driver has itself is passed through untouched, only what is missing is emulated; the `v50:` log line says which. Tested on the
+Pixel 10 Pro XL only. `PVRPLACED_NATIVE=0` emulates everything, for a driver that reports a feature which does not work.
+
+**The app brings it along** (since 1.0.6.3) and loads it on PowerVR phones while no other GPU driver is picked.
+`DM_VK_DRIVER=system` in `env.txt` turns that off. A driver you picked, this zip included, comes first.
+
+By hand (older versions): build or download `powervr-shim.zip`, then in the app Settings › **GPU driver** › **Install…** › **Pick a zip…**.
 Build: `NDK=/path/to/android-ndk sh build.sh`. Comments in `shim.cpp` are partly German.
 
 Test switch `PVRPLACED_BC_GPU` (0 = off, default; 1 = GPU; 2 = CPU with the GPU path ready; 3 = Auto; `GPUBC=1 sh build.sh` builds

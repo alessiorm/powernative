@@ -313,10 +313,50 @@ static const void *find(const void *chain, VkStructureType t) {
     return nullptr;
 }
 
+// ---- v50: was der Treiber selbst kann, bleibt bei ihm ----
+// Andere PowerVR-Chips oder neuere Treiber koennen BC7, BC6H oder VK_EXT_map_memory_placed vielleicht selbst; dann reicht der Shim durch, statt zu bremsen.
+// PVRPLACED_NATIVE=0 erzwingt die Emulation (falls ein Treiber etwas meldet, das nicht geht).
+static bool nat_placed, nat_bc7, nat_bc6, has_bc1, feat_bc;
+static void probe(VkPhysicalDevice pd) {   // shortcut: eine GPU, wie g_inst
+    static std::once_flag once;
+    std::call_once(once, [pd] {
+        auto g = [](const char *n) { return real_dev->GetInstanceProcAddr(g_inst, n); };
+        auto fmt = (PFN_vkGetPhysicalDeviceFormatProperties)g("vkGetPhysicalDeviceFormatProperties");
+        auto ext = (PFN_vkEnumerateDeviceExtensionProperties)g("vkEnumerateDeviceExtensionProperties");
+        auto feat = (PFN_vkGetPhysicalDeviceFeatures2)g("vkGetPhysicalDeviceFeatures2");
+        if (!fmt || !ext || !feat) { has_bc1 = true; LOG("v50: Treiber nicht abfragbar, alles emuliert"); return; }
+        auto can = [&](VkFormat f) {
+            const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+            VkFormatProperties p = {}; fmt(pd, f, &p); return (p.optimalTilingFeatures & need) == need;
+        };
+        uint32_t c = 0; ext(pd, nullptr, &c, nullptr);
+        std::vector<VkExtensionProperties> v(c); ext(pd, nullptr, &c, v.data()); v.resize(c);
+        bool placed = std::any_of(v.begin(), v.end(), [](auto &e) { return !strcmp(e.extensionName, VK_EXT_MAP_MEMORY_PLACED_EXTENSION_NAME); });
+        VkPhysicalDeviceMapMemoryPlacedFeaturesEXT mp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT};
+        VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, placed ? &mp : nullptr}; feat(pd, &f2);
+        feat_bc = f2.features.textureCompressionBC;
+        has_bc1 = can(VK_FORMAT_BC1_RGBA_UNORM_BLOCK);
+        const char *e = getenv("PVRPLACED_NATIVE");
+        if (!e || *e != '0') {
+            nat_placed = placed && mp.memoryMapPlaced;
+            nat_bc7 = can(VK_FORMAT_BC7_UNORM_BLOCK) && can(VK_FORMAT_BC7_SRGB_BLOCK);
+            nat_bc6 = can(VK_FORMAT_BC6H_UFLOAT_BLOCK) && can(VK_FORMAT_BC6H_SFLOAT_BLOCK);
+        }
+        // Fuer die App (vka.h vka_bc_shim): diese Bilder sind echte BC-Bilder. Bit 0 BC7, Bit 1 BC6H. Das Entpacken im Hintergrund setzt RGBA-Bilder voraus: dann aus
+        setenv("PVRPLACED_BC_NATIVE", nat_bc7 && nat_bc6 ? "3" : nat_bc6 ? "2" : nat_bc7 ? "1" : "0", 1);
+        if (nat_bc7 || nat_bc6) unsetenv("PVRPLACED_BC_OPS");
+        VkPhysicalDeviceProperties pr = {};
+        if (auto prop = (PFN_vkGetPhysicalDeviceProperties)g("vkGetPhysicalDeviceProperties")) prop(pd, &pr);
+        LOG("v50: %s (device %#x, driver %u): placed maps %s, BC7 %s, BC6H %s, BC1-5 %s", pr.deviceName, pr.deviceID, pr.driverVersion, nat_placed ? "native" : "emulated",
+            nat_bc7 ? "native" : "emulated", nat_bc6 ? "native" : "emulated", has_bc1 ? "native" : "MISSING");
+    });
+}
+
 // ---- Geraete-Abfragen: Extension, Features, Properties ----
 
 static VKAPI_ATTR VkResult VKAPI_CALL my_enum_ext(VkPhysicalDevice pd, const char *layer, uint32_t *n, VkExtensionProperties *out) {
-    if (layer) return R.enum_ext(pd, layer, n, out);
+    probe(pd);
+    if (layer || nat_placed) return R.enum_ext(pd, layer, n, out);
     uint32_t c = 0;
     VkResult r = R.enum_ext(pd, nullptr, &c, nullptr);
     std::vector<VkExtensionProperties> v(c);
@@ -335,7 +375,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL my_enum_ext(VkPhysicalDevice pd, const cha
 }
 
 static void features(PFN_vkGetPhysicalDeviceFeatures2 fn, VkPhysicalDevice pd, VkPhysicalDeviceFeatures2 *f) {
-    Unlinked u = unlink(f, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT);
+    probe(pd);
+    Unlinked u = nat_placed ? Unlinked{} : unlink(f, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT);
     fn(pd, f);
     relink(u);
     if (auto *p = (VkPhysicalDeviceMapMemoryPlacedFeaturesEXT *)u.s) {
@@ -343,17 +384,19 @@ static void features(PFN_vkGetPhysicalDeviceFeatures2 fn, VkPhysicalDevice pd, V
         p->memoryMapRangePlaced = VK_FALSE;  // dma-buf-mmap ignoriert den Offset
         p->memoryUnmapReserve = VK_TRUE;
     }
-    f->features.textureCompressionBC = VK_TRUE;  // BC1-5 nativ, BC6H/BC7 emuliert
+    if (has_bc1) f->features.textureCompressionBC = VK_TRUE;  // BC1-5 nativ (der Treiber 26.1 meldet das Feature trotzdem mit 0), BC6H/BC7 nativ oder emuliert
 }
 static VKAPI_ATTR void VKAPI_CALL my_feat1(VkPhysicalDevice pd, VkPhysicalDeviceFeatures *f) {
+    probe(pd);
     R.feat1(pd, f);
-    f->textureCompressionBC = VK_TRUE;
+    if (has_bc1) f->textureCompressionBC = VK_TRUE;
 }
 static VKAPI_ATTR void VKAPI_CALL my_feat2(VkPhysicalDevice pd, VkPhysicalDeviceFeatures2 *f) { features(R.feat2, pd, f); }
 static VKAPI_ATTR void VKAPI_CALL my_feat2khr(VkPhysicalDevice pd, VkPhysicalDeviceFeatures2 *f) { features(R.feat2khr, pd, f); }
 
 static void properties(PFN_vkGetPhysicalDeviceProperties2 fn, VkPhysicalDevice pd, VkPhysicalDeviceProperties2 *p) {
-    Unlinked u = unlink(p, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_PROPERTIES_EXT);
+    probe(pd);
+    Unlinked u = nat_placed ? Unlinked{} : unlink(p, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_PROPERTIES_EXT);
     fn(pd, p);
     relink(u);
     if (u.s) ((VkPhysicalDeviceMapMemoryPlacedPropertiesEXT *)u.s)->minPlacedMemoryMapAlignment = getpagesize();
@@ -363,33 +406,38 @@ static VKAPI_ATTR void VKAPI_CALL my_prop2khr(VkPhysicalDevice pd, VkPhysicalDev
 
 // ---- BC6H/BC7: Formatabfragen ----
 
-// shortcut: feste Liste, weil der PowerVR-Treiber 25.3 BC6H/BC7 nicht kann; bei einem Treiber mit BC7 abfragen.
+// Ersatzformat fuer BC6H/BC7, die der Treiber nicht selbst kann (probe); sonst UNDEFINED = durchreichen.
 static VkFormat bc_subst(VkFormat f) {
     switch (f) {
-    case VK_FORMAT_BC7_UNORM_BLOCK: return VK_FORMAT_R8G8B8A8_UNORM;
-    case VK_FORMAT_BC7_SRGB_BLOCK: return VK_FORMAT_R8G8B8A8_SRGB;
+    case VK_FORMAT_BC7_UNORM_BLOCK: return nat_bc7 ? VK_FORMAT_UNDEFINED : VK_FORMAT_R8G8B8A8_UNORM;
+    case VK_FORMAT_BC7_SRGB_BLOCK: return nat_bc7 ? VK_FORMAT_UNDEFINED : VK_FORMAT_R8G8B8A8_SRGB;
     case VK_FORMAT_BC6H_UFLOAT_BLOCK:
-    case VK_FORMAT_BC6H_SFLOAT_BLOCK: return VK_FORMAT_R16G16B16A16_SFLOAT;
+    case VK_FORMAT_BC6H_SFLOAT_BLOCK: return nat_bc6 ? VK_FORMAT_UNDEFINED : VK_FORMAT_R16G16B16A16_SFLOAT;
     default: return VK_FORMAT_UNDEFINED;
     }
 }
 static bool is_bc7(VkFormat f) { return f == VK_FORMAT_BC7_UNORM_BLOCK || f == VK_FORMAT_BC7_SRGB_BLOCK; }
 
 // Gemeldet wird, was BC1 kann (Sampeln, Filtern, Kopieren): dasselbe gilt fuer die RGBA-Ersatzbilder.
+static VkFormat bc_ref(VkFormat f) { return has_bc1 ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK : bc_subst(f); }
 static VKAPI_ATTR void VKAPI_CALL my_fmt1(VkPhysicalDevice pd, VkFormat f, VkFormatProperties *p) {
-    R.fmt1(pd, bc_subst(f) ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK : f, p);
+    probe(pd);
+    R.fmt1(pd, bc_subst(f) ? bc_ref(f) : f, p);
 }
 static VKAPI_ATTR void VKAPI_CALL my_fmt2(VkPhysicalDevice pd, VkFormat f, VkFormatProperties2 *p) {
-    R.fmt2(pd, bc_subst(f) ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK : f, p);
+    probe(pd);
+    R.fmt2(pd, bc_subst(f) ? bc_ref(f) : f, p);
 }
 static VKAPI_ATTR void VKAPI_CALL my_fmt2khr(VkPhysicalDevice pd, VkFormat f, VkFormatProperties2 *p) {
-    R.fmt2khr(pd, bc_subst(f) ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK : f, p);
+    probe(pd);
+    R.fmt2khr(pd, bc_subst(f) ? bc_ref(f) : f, p);
 }
 
 static const VkImageUsageFlags BC_NO_USAGE = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                                              VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
 static VKAPI_ATTR VkResult VKAPI_CALL my_ifp1(VkPhysicalDevice pd, VkFormat f, VkImageType t, VkImageTiling ti,
                                               VkImageUsageFlags u, VkImageCreateFlags fl, VkImageFormatProperties *p) {
+    probe(pd);
     VkFormat s = bc_subst(f);
     if (!s) return R.ifp1(pd, f, t, ti, u, fl, p);
     if (u & BC_NO_USAGE || ti != VK_IMAGE_TILING_OPTIMAL) return VK_ERROR_FORMAT_NOT_SUPPORTED;
@@ -397,6 +445,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL my_ifp1(VkPhysicalDevice pd, VkFormat f, V
 }
 static VkResult ifp2(PFN_vkGetPhysicalDeviceImageFormatProperties2 fn, VkPhysicalDevice pd,
                      const VkPhysicalDeviceImageFormatInfo2 *i, VkImageFormatProperties2 *p) {
+    probe(pd);
     VkFormat s = bc_subst(i->format);
     if (!s) return fn(pd, i, p);
     if (i->usage & BC_NO_USAGE || i->tiling != VK_IMAGE_TILING_OPTIMAL) return VK_ERROR_FORMAT_NOT_SUPPORTED;
@@ -414,43 +463,47 @@ static VKAPI_ATTR VkResult VKAPI_CALL my_ifp2khr(VkPhysicalDevice pd, const VkPh
 // Sparse gibt es fuer die Ersatzbilder nicht: BananaNative nimmt dann dichte Bilder.
 static VKAPI_ATTR void VKAPI_CALL my_sp1(VkPhysicalDevice pd, VkFormat f, VkImageType t, VkSampleCountFlagBits s, VkImageUsageFlags u,
                                          VkImageTiling ti, uint32_t *n, VkSparseImageFormatProperties *p) {
+    probe(pd);
     if (bc_subst(f)) *n = 0;
     else R.sp1(pd, f, t, s, u, ti, n, p);
 }
 static VKAPI_ATTR void VKAPI_CALL my_sp2(VkPhysicalDevice pd, const VkPhysicalDeviceSparseImageFormatInfo2 *i, uint32_t *n, VkSparseImageFormatProperties2 *p) {
+    probe(pd);
     if (bc_subst(i->format)) *n = 0;
     else R.sp2(pd, i, n, p);
 }
 static VKAPI_ATTR void VKAPI_CALL my_sp2khr(VkPhysicalDevice pd, const VkPhysicalDeviceSparseImageFormatInfo2 *i, uint32_t *n, VkSparseImageFormatProperties2 *p) {
+    probe(pd);
     if (bc_subst(i->format)) *n = 0;
     else R.sp2khr(pd, i, n, p);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL my_create_device(VkPhysicalDevice pd, const VkDeviceCreateInfo *ci,
                                                        const VkAllocationCallbacks *a, VkDevice *dev) {
+    probe(pd);
     std::vector<const char *> ext;
     bool has_fd = false;
     for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) {
         const char *e = ci->ppEnabledExtensionNames[i];
-        if (!strcmp(e, VK_EXT_MAP_MEMORY_PLACED_EXTENSION_NAME)) continue;
+        if (!nat_placed && !strcmp(e, VK_EXT_MAP_MEMORY_PLACED_EXTENSION_NAME)) continue;
         has_fd |= !strcmp(e, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
         ext.push_back(e);
     }
-    if (!has_fd) ext.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);  // external_memory selbst ist seit 1.1 Kern
+    if (!has_fd && !nat_placed) ext.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);  // external_memory selbst ist seit 1.1 Kern
     VkDeviceCreateInfo c = *ci;
     c.enabledExtensionCount = ext.size();
     c.ppEnabledExtensionNames = ext.data();
-    Unlinked u = unlink(&c, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT);
+    Unlinked u = nat_placed ? Unlinked{} : unlink(&c, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT);
     // textureCompressionBC kennt der Treiber nicht (meldet 0): vor dem Durchreichen abschalten, danach zuruecksetzen
     VkPhysicalDeviceFeatures ef;
-    if (c.pEnabledFeatures && c.pEnabledFeatures->textureCompressionBC) {
+    if (!feat_bc && c.pEnabledFeatures && c.pEnabledFeatures->textureCompressionBC) {
         ef = *c.pEnabledFeatures;
         ef.textureCompressionBC = VK_FALSE;
         c.pEnabledFeatures = &ef;
     }
     auto *f2 = (VkPhysicalDeviceFeatures2 *)find(c.pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2);
     VkBool32 bc = f2 ? f2->features.textureCompressionBC : VK_FALSE;
-    if (f2) f2->features.textureCompressionBC = VK_FALSE;
+    if (f2 && !feat_bc) f2->features.textureCompressionBC = VK_FALSE;
     VkResult r = R.create_device(pd, &c, a, dev);
     if (f2) f2->features.textureCompressionBC = bc;
     relink(u);
@@ -507,7 +560,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL my_create_device(VkPhysicalDevice pd, cons
     if (own_app()) { gs_bypass = 0; ups_blit = false; LOG("Test-App dev.nxnative.android: GS-Umweg und Upscaler-Blit macht die App selbst, %s", lean_mode() ? "Lean-Modus (ohne Diagnose-Hooks)" : "Diagnose-Hooks AN (PVRPLACED_DIAG=1)"); }
     if (diag_vp < 1.0) LOG("DIAGNOSE: Viewport/Scissor x%.2f (Pixelarbeit ~x%.2f, Bild absichtlich falsch), Render-Area %s", diag_vp,
                            diag_vp * diag_vp, diag_area ? "MIT verkleinert" : "unveraendert");
-    LOG("Geraet erstellt: placed nachgebaut, host-visible Typen 0x%x, vkGetMemoryFdKHR %s, BC %s, BC-Pool %d Threads + Submit-Thread%s", host_visible_types,
+    LOG("Geraet erstellt: placed %s, host-visible Typen 0x%x, vkGetMemoryFdKHR %s, BC %s, BC-Pool %d Threads + Submit-Thread%s", nat_placed ? "vom Treiber" : "nachgebaut", host_visible_types,
         R.get_fd ? "da" : "FEHLT", bc_debug ? "als FARBFLAECHEN (Farbschalter an)" : "entpackt", bc_threads, bc_threads ? "" : " (seriell wie v44)");
     return VK_SUCCESS;
 }
@@ -521,6 +574,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL my_alloc(VkDevice d, const VkMemoryAllocat
               s->sType != VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID &&
               s->sType != VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT;
     if (!exp) return R.alloc(d, ai, a, m);
+    if (nat_placed) {   // nicht exportieren, nur merken (die BC-Emulation liest ueber die CPU-Adresse)
+        VkResult r = R.alloc(d, ai, a, m);
+        if (!r) { std::lock_guard<std::mutex> l(mu); mems[*m] = {ai->allocationSize, nullptr, nullptr}; }
+        return r;
+    }
     // shortcut: Puffer werden ohne VkExternalMemoryBufferCreateInfo gebunden (Spec verlangt es); shimtest prueft,
     // dass PowerVR das hinnimmt. Falls nicht: vkCreateBuffer mit abfangen.
     VkExportMemoryAllocateInfo e = {VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, ai->pNext, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
@@ -557,7 +615,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL my_map1(VkDevice d, VkDeviceMemory m, VkDe
 }
 
 static VkResult map2(PFN_vkMapMemory2KHR fn, VkDevice d, const VkMemoryMapInfoKHR *mi, void **pp) {
-    if (!(mi->flags & VK_MEMORY_MAP_PLACED_BIT_EXT)) {
+    if (nat_placed || !(mi->flags & VK_MEMORY_MAP_PLACED_BIT_EXT)) {
         VkResult r = fn(d, mi, pp);
         if (!r) set_host(mi->memory, *pp, mi->offset);
         return r;
@@ -593,7 +651,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL my_map2khr(VkDevice d, const VkMemoryMapIn
 static VkResult unmap2(PFN_vkUnmapMemory2KHR fn, VkDevice d, const VkMemoryUnmapInfoKHR *ui) {
     unplace(ui->memory, ui->flags & VK_MEMORY_UNMAP_RESERVE_BIT_EXT);
     VkMemoryUnmapInfoKHR c = *ui;
-    c.flags = 0;
+    if (!nat_placed) c.flags = 0;
     return fn(d, &c);
 }
 static VKAPI_ATTR VkResult VKAPI_CALL my_unmap2(VkDevice d, const VkMemoryUnmapInfoKHR *ui) { return unmap2(R.unmap2, d, ui); }
@@ -1997,6 +2055,7 @@ static PFN_vkVoidFunction hook(const char *n, PFN_vkVoidFunction r) {
     return r;
 }
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL my_gdpa(VkDevice d, const char *n) {
+    if ((nat_bc7 || nat_bc6) && !strncmp(n, "vkPvrplaced", 11)) return nullptr;
     if (!strcmp(n, "vkPvrplacedBcKickDM")) return (PFN_vkVoidFunction)pv_bc_kick;   // v47 (BananaNative DM_VK_ASYNC_BC)
     if (!strcmp(n, "vkPvrplacedBcBusyDM")) return (PFN_vkVoidFunction)pv_bc_busy;
     return hook(n, R.gdpa(d, n));
@@ -2065,7 +2124,7 @@ static int my_open(const hw_module_t *, const char *id, hw_device_t **out) {
         // v48: Rueckweg fuer BananaNative DM_VK_ASYNC_BC, falls libvulkan.so vkGetDeviceProcAddr("vkPvrplacedBcKickDM") mit NULL beantwortet:
         // "<pid>:<kick>:<busy>" (hex); die PID, weil die Umgebung an Kindprozesse vererbt wird, deren Adressen nicht stimmen. Nur die Kopie, die den Treiber stellt, setzt sie
         { char ops[96]; snprintf(ops, sizeof ops, "%x:%llx:%llx", (unsigned)getpid(), (unsigned long long)(uintptr_t)pv_bc_kick, (unsigned long long)(uintptr_t)pv_bc_busy); setenv("PVRPLACED_BC_OPS", ops, 1); }
-        LOG("pvrplaced v48 (impl, %s): echter Treiber geladen, PVRPLACED_BC_DEBUG beim Laden: %s",
+        LOG("pvrplaced v50 (impl, %s): echter Treiber geladen, PVRPLACED_BC_DEBUG beim Laden: %s",
             lean_mode() ? "lean_mode=1" : "diag", getenv("PVRPLACED_BC_DEBUG") ? getenv("PVRPLACED_BC_DEBUG") : "(nicht gesetzt)");
     }
     *out = &my_dev.common;

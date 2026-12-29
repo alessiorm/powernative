@@ -2708,7 +2708,7 @@ static gval *gfx_obtain(const gkey_full *fk, uint64_t h, size_t len, vka_shader 
     *made = 0;
     int async = !prewarm && !sh[7] && as_threads() > 0, kept = async && !vka_pso_redrawn;
     if (async && gfx_must_wait(wait_why)) async = 0;   // (upstream) a pass the game keeps, or a draw with a reason to wait unless DM_VK_PSO_DROP=1: made at once
-    int wms = async && wait_why ? VKA_ENV("DM_VK_PSO_WAIT_MS", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 0 : 200) : 0;   // 0 on PowerVR: a stalled draw would add to the hitches when turning (merge 01.12., unmeasured there)
+    int wms = async && wait_why ? VKA_ENV("DM_VK_PSO_WAIT_MS", vka_pvr_tuned() ? 0 : 200) : 0;   // 0 on PowerVR: a stalled draw would add to the hitches when turning (merge 01.12., unmeasured there)
     // M41 DM_VK_PSO_WAIT_SCENE_MS (live, default 150; 0 = only DM_VK_PSO_WAIT_MS): a draw that writes the opaque scene (several colour targets = the G-buffer, depth/stencil,
     // opaque colour) waits at least this long, within the frame budget (DM_VK_PSO_WAIT_FRAME_MS): skipped, it leaves a hole in the ground showing sky or fog until its
     // pipeline is made (Ocarina M40 02.12.: G-buffer pipelines d9fa65f9/876321da/aef871df not made in 30 ms, 250 draws skipped; holes that come and go). A one-off wait beats a hole

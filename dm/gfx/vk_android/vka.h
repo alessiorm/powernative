@@ -157,6 +157,7 @@ typedef struct {
     // The driver (VkPhysicalDeviceDriverProperties.driverID: VK_DRIVER_ID_QUALCOMM_PROPRIETARY, VK_DRIVER_ID_MESA_TURNIP, ...). A per-driver default keys on this and on
     // feature queries, never on the driver's name; each such default keeps its DM_VK_* switch (android/README.md "Custom GPU drivers")
     int driver_id;
+    int bc_native;   // PowerVR: the block formats the driver has itself, the rest are the shim's RGBA images (vka_bc_shim)
     int qcom_old;                                   // Qualcomm's own driver before 512.800 (512.676 on the Adreno 740): per-driver defaults key on it (vka_dev.c DM_VK_VIN_DYN, vka_pso.c DM_VK_PREWARM)
     VkDeviceSize ub_align, sb_align, ub_range, sb_range;
     VkDeviceSize placed_align, max_alloc;
@@ -448,10 +449,15 @@ static inline int vka_img_lv(const vka_img *im, uint32_t *lv) { if (!vksoft_lv(i
 // The layers a render target view of level lv can name: a 3D texture's slices at that level (drawn into through 2D / 2D-array views, VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT), else the array layers
 // BC6H / BC7 on Imagination's driver exist only through the pvrplaced shim, as RGBA images (bcdec/pvrplaced): only vkCmdCopyBufferToImage into them is decoded there. A block
 // copy through a buffer (vkCmdCopyImageToBuffer) reads RGBA texels (4x / 8x a block's bytes) into block-sized scratch, and the shim decodes that buffer on the CPU at submit, before the GPU wrote it
-static inline int vka_bc_shim(const vka_img *im) {
+static inline int vka_bc_shim(const vka_img *im) {   // V.bc_native: what the driver itself has (the shim says so, PVRPLACED_BC_NATIVE: bit 0 BC7, bit 1 BC6H)
     VkFormat f = im->f.vk;
-    return V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY && (f == VK_FORMAT_BC6H_UFLOAT_BLOCK || f == VK_FORMAT_BC6H_SFLOAT_BLOCK || f == VK_FORMAT_BC7_UNORM_BLOCK || f == VK_FORMAT_BC7_SRGB_BLOCK);
+    int bit = f == VK_FORMAT_BC6H_UFLOAT_BLOCK || f == VK_FORMAT_BC6H_SFLOAT_BLOCK ? 2 : f == VK_FORMAT_BC7_UNORM_BLOCK || f == VK_FORMAT_BC7_SRGB_BLOCK ? 1 : 0;
+    return bit && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY && !(V.bc_native & bit);
 }
+// The speed defaults measured on the Pixel 10 (PowerVR D-Series DXT-48-1536) hold on that GPU only; another PowerVR takes the general ones. Defaults that work around
+// the PowerVR driver keep to its driver ID
+#define VKA_PVR_DXT48 0x71061212u
+static inline int vka_pvr_tuned(void) { return V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY && V.props.deviceID == VKA_PVR_DXT48; }
 static inline uint32_t vka_img_slices(const vka_img *im, uint32_t lv) { return im->d.target == NVN_TEXTURE_TARGET_3D ? (im->depth >> lv ? im->depth >> lv : 1) : im->layers; }
 vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb);   // the texture's image, made (and filled from guest memory, or cleared) on first use in cb; NULL = no image
 uint64_t vka_tex_mem(int *n, uint64_t *gpu_written);   // bytes of image memory now: n images, of which gpu_written bytes the GPU wrote (the rest copies pool storage)

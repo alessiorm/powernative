@@ -4457,7 +4457,7 @@ static void fb_snap(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const
     // And for Tears of the Kingdom on PowerVR: ~40 a frame, GPU of the frames without the 9-frame spike 46 -> 35 ms, 17-19 -> 20-22 fps, picture checked clean (2026-11-18)
     int fb_def = DM_GAME_PROGRAM_ID != UINT64_C(0x040074A01BF12000) && !((DM_GAME_PROGRAM_ID == UINT64_C(0x0400486024DEC000) || DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000)
                                                                          || DM_GAME_PROGRAM_ID == UINT64_C(0x0100F2C0115B6000))
-                                                                        && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY);
+                                                                        && vka_pvr_tuned());
     if (!has_rt) return;
     // DM_VK_FB_SNAP_KEYS=<key>[,<key>...] (restart): the draws of these shaders get the snapshot while DM_VK_FB_SNAP is off, the one copy a frame where in-place reads
     // show. Default for Donkey Kong Bananza on PowerVR: f9b50f0536b57926, the pixel shader of agl_ndsr.pck's pass after the upscale, which reads the 1280x720 target it
@@ -6973,7 +6973,7 @@ int vka_nvn2(void) { if (g_nvn2 < 0) g_nvn2 = dm_sdk_ounce(); return g_nvn2; }  
 // scene picture (the largest texture it samples in the storage image's format, smaller than it) into its storage image costs about 1 ms. Measured in the
 // pvrplaced shim prototype (Pixel 10 Pro XL, same scene): 16.3 -> 20.7 fps, the picture slightly softer. Default on for Imagination's driver; live switch.
 static int ups_blit(vka_shader *cs) {
-    int on = VKA_ENV("DM_VK_UPS_BLIT", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY) != 0;
+    int on = VKA_ENV("DM_VK_UPS_BLIT", vka_pvr_tuned()) != 0;
     static int told = -1; if (on != told) { told = on; VLOG("upscaler blit (DKB's upscaler network replaced by a linear blit): %s", on ? "on (DM_VK_UPS_BLIT=0: off)" : "off (DM_VK_UPS_BLIT=1: on)"); }
     if (!on || cs->key != 0x14a8aaf3e0a9edbdull) return 0;
     vka_img *dst = NULL, *src = NULL;

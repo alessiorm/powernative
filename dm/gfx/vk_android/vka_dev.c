@@ -395,6 +395,9 @@ static int init_once(void) {
     VLOG("driver: %s (%s), driver ID %d, conformance %u.%u.%u.%u, driver version %#x; %s", pdr.driverName, pdr.driverInfo, pdr.driverID, pdr.conformanceVersion.major,
          pdr.conformanceVersion.minor, pdr.conformanceVersion.subminor, pdr.conformanceVersion.patch, V.props.driverVersion, vka_driver_tag() ? "custom (DM_VK_DRIVER)" : "the system's");
     V.driver_id = (int)pdr.driverID;
+    { const char *bn = getenv("PVRPLACED_BC_NATIVE"); V.bc_native = bn ? atoi(bn) : 0; }
+    if (V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY && !vka_pvr_tuned())
+        VLOG("PowerVR device %#x is not the one the speed defaults were measured on (%#x): the general defaults are used", V.props.deviceID, VKA_PVR_DXT48);
     if (V.img_comp && vk.vkGetImageSubresourceLayout2EXT && VKA_ENV("DM_VK_TFBC_LOG", 0)) {
         static const struct { VkFormat f, alt; VkImageAspectFlags a; VkImageUsageFlags u; const char *name; } fmts[] = {
             {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, "RGBA8"},
@@ -791,7 +794,7 @@ static _Atomic uint64_t g_hand_ns;
 uint64_t vka_hand_ns(void) { return atomic_load_explicit(&g_hand_ns, memory_order_acquire); }
 static VkResult submit_x(VkCommandBuffer cb, uint64_t signal, uint32_t nwait, const VkSemaphore *wait, const uint64_t *wait_vals, const VkPipelineStageFlags *stages, VkSemaphore bin_signal, VkFence fence) {
     atomic_store_explicit(&g_hand_ns, now_ns(), memory_order_release);
-    if (!g_sq_self && !vka_hung() && VKA_ENV("DM_VK_SUBMIT_THREAD", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 1 : 0)) {
+    if (!g_sq_self && !vka_hung() && VKA_ENV("DM_VK_SUBMIT_THREAD", vka_pvr_tuned() ? 1 : 0)) {
         pthread_mutex_lock(&g_sq_mu);
         if (!g_sq_started) { pthread_t th; if (!pthread_create(&th, NULL, sq_main, NULL)) { pthread_detach(th); __atomic_store_n(&g_sq_started, 1, __ATOMIC_RELEASE); } }
         if (g_sq_started) {

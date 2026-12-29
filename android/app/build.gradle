@@ -377,7 +377,7 @@ android {
             cmake {
                 arguments "-DNX_GAMES=${nxGames.join(',')}", '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON', "-DNX_LSFG=${nxLsfg ? 'ON' : 'OFF'}"
                 // a host and its shim per game, then the custom GPU drivers' loader and hooks (DM_VK_DRIVER)
-                targets(*(['nxhost', 'nxlaunch', 'nxadreno', 'hook_impl', 'main_hook', 'nxpack_decoder', 'nxearly'] + (nxLsfg ? ['nxlsfg4'] : [])))
+                targets(*(['nxhost', 'nxlaunch', 'nxadreno', 'hook_impl', 'main_hook', 'vulkan_pvrplaced', 'nxpack_decoder', 'nxearly'] + (nxLsfg ? ['nxlsfg4'] : [])))
             }
         }
     }

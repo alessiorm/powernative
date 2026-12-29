@@ -249,7 +249,7 @@ void vka_perf_frame(double period_s) {
     if (g_s && tgt != g_target) { g_target = tgt; H.target(g_s, tgt); VLOG("ADPF target %.2f ms", tgt / 1e6); }
     // DM_VK_ADPF_BOOST (live, default 1 on PowerVR, else 0): 1 asks for power efficiency off once and announces a CPU workload increase every frame, 2 only in frames slower than the target.
     // Echoes of Wisdom in the village (2026-11-15, Perfetto): the fast cores sat at 0.7 of 3.05 GHz, 55-65 % busy, the job threads ~0.57 s of 10 s runnable; span reports did not raise them
-    { int bo = VKA_ENV("DM_VK_ADPF_BOOST", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 1 : 0); static int pe_was = -1;
+    { int bo = VKA_ENV("DM_VK_ADPF_BOOST", vka_pvr_tuned() ? 1 : 0); static int pe_was = -1;
       if (g_s && H.pe && (bo > 0) != pe_was) { pe_was = bo > 0; int r = H.pe(g_s, !pe_was); VLOG("ADPF prefer power efficiency %s: %d", pe_was ? "off" : "on", r); }
       if (g_s && H.boost && bo > 0 && bo < 3 && (bo == 1 || work > g_target)) { int r = H.boost(g_s, 1, 0, "dm frame"); static int nl; if (nl++ < 2) VLOG("ADPF workload increase: %d (DM_VK_ADPF_BOOST=%d)", r, bo); }
       if (g_s && H.spike && bo == 3) { int r = H.spike(g_s, 1, 0, "dm frame"); static int nl; if (nl++ < 2) VLOG("ADPF workload spike: %d (DM_VK_ADPF_BOOST=3)", r); } }   // 3: the stronger one-shot hint, every frame
@@ -523,7 +523,7 @@ static int uc_set(int32_t tid, int v) {
     return syscall(SYS_sched_setattr, tid, &a, 0) ? errno : 0;
 }
 static int guest_uclamp_val(void) {
-    int v = VKA_ENV("DM_VK_GUEST_UCLAMP", DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000) && V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 384 : 0);
+    int v = VKA_ENV("DM_VK_GUEST_UCLAMP", DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000) && vka_pvr_tuned() ? 384 : 0);
     return v < 0 ? 0 : v > 1024 ? 1024 : v;
 }
 static void guest_uclamp(const tsnap *base, const tsnap *now) {
@@ -542,7 +542,7 @@ static void guest_uclamp(const tsnap *base, const tsnap *now) {
     if (g_uc_n && (!v || v != g_uc_val)) VLOG("guest threads: util clamp minimum %d -> %d (DM_VK_GUEST_UCLAMP)", g_uc_val, v);
     g_uc_n = n; g_uc_val = v;
     if (!v) return;
-    int pct = VKA_ENV("DM_VK_ADPF_GUEST_PCT", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 4 : 10); if (pct < 1) pct = 1;
+    int pct = VKA_ENV("DM_VK_ADPF_GUEST_PCT", vka_pvr_tuned() ? 4 : 10); if (pct < 1) pct = 1;
     for (int i = 0; i < now->n && g_uc_n < UC_MAX; i++) {
         int32_t t = (int32_t)now->e[i].tid; int k = 0; while (k < g_uc_n && g_uc_tid[k] != t) k++;
         if (k < g_uc_n) continue;
@@ -627,7 +627,7 @@ static void adpf_guests(const tsnap *base, const tsnap *now) {
         // DM_VK_ADPF_GUEST_PCT=<n> (live; default 10, 4 on PowerVR): the share of the window a game thread must run to join. Donkey Kong Bananza's heavy area on the Pixel 10 Pro
         // XL (Perfetto, 2026-11-16): its five GameUpdate job threads ran 8-9 % each and its ExecuteD threads ~4.5 %, so none joined; the main thread waited on them over 3,000 times a
         // second, they waited ~12 % for a core, and the cores averaged 1.7 of 3.05 GHz
-        int pct = VKA_ENV("DM_VK_ADPF_GUEST_PCT", V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? 4 : 10); if (pct < 1) pct = 1;
+        int pct = VKA_ENV("DM_VK_ADPF_GUEST_PCT", vka_pvr_tuned() ? 4 : 10); if (pct < 1) pct = 1;
         if (d * 100 < win * (uint64_t)pct) continue;
         char path[64], nm[32] = ""; snprintf(path, sizeof path, "/proc/self/task/%d/comm", now->e[i].tid);
         FILE *f = fopen(path, "re"); if (f) { if (fgets(nm, sizeof nm, f)) nm[strcspn(nm, "\n")] = 0; fclose(f); }

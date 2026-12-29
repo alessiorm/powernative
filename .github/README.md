@@ -34,7 +34,7 @@ Everything below was built and measured on one Pixel 10 Pro XL. Details, numbers
 [PowerVR notes](../docs/powervr/README.md).
 
 - **Placed-memory shim for the PowerVR driver.** The system driver lacks `VK_EXT_map_memory_placed` and BC6H/BC7
-  textures; the shim adds both (BC6H/BC7 decoded on the CPU on 5 threads). Without it nothing draws on PowerVR.
+  textures; the shim adds what is missing (BC6H/BC7 decoded on the CPU on 5 threads). It is built into the app.
 - **Own PowerVR shader path** (`pvr_lean`): relaxed float rules where the exact emulation made pixel shaders about 30 %
   longer, about −6 ms GPU in Ocarina.
 - **Per-game tuning** in `dm/games/<title id>/game.tsv`: frame caps, handheld mode, dynamic resolution, GPU clock warm-up,
@@ -47,13 +47,12 @@ Everything below was built and measured on one Pixel 10 Pro XL. Details, numbers
 ## Setup
 
 > [!IMPORTANT]
-> **You need the PowerVR shim.** Without it nothing draws on a PowerVR phone. It is a separate download:
-> [`powervr-shim.zip`](https://github.com/alessiorm/powernative/raw/main/tools/powervr-shim/powervr-shim.zip)
-> (also under [Releases](https://github.com/alessiorm/powernative/releases)), source in [`tools/powervr-shim`](../tools/powervr-shim/README.md).
+> **The PowerVR shim is built in since 1.0.6.3** and switches itself on: leave Settings › **GPU driver** on **System**.
+> Up to 1.0.6.2 it is a separate download, `powervr-shim.zip` under [Releases](https://github.com/alessiorm/powernative/releases),
+> installed under Settings › **GPU driver** › **Install…** › **Pick a zip…**. Source: [`tools/powervr-shim`](../tools/powervr-shim/README.md).
 
 1. Install the APK from [Releases](https://github.com/alessiorm/powernative/releases) and allow **All files access**.
-2. Download `powervr-shim.zip` (link above), then Settings › **GPU driver** › **Install…** › **Pick a zip…**, and select it.
-3. Copy your own game dump to the phone, tap **Add game**, then **Prepare** (20–45 minutes the first time, on the charger).
+2. Copy your own game dump to the phone, tap **Add game**, then **Prepare** (20–45 minutes the first time, on the charger).
 
 ## About Banana Native (upstream)
 

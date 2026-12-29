@@ -1145,7 +1145,7 @@ void vka_rp_sub_begin(void) {
     // Also 40 for Donkey Kong Bananza on PowerVR: live 600/40/150/600 in a level (720p, ~3,600 draws, 2026-11-12): 23.3-25.5 / 26.0-27.0 / 24.2-25.4 / 22.5-22.8 fps,
     // recording start to GPU end ~47 -> ~39 ms. Not for every game on PowerVR: Ocarina of Time (GPU-bound, 67 ms) gained nothing, 13.0-13.4 against 12.9-13.8 fps,
     // and its recording grew 3-10 ms (39 -> 45 submits a frame)
-    int ch_def = V.driver_id == VK_DRIVER_ID_IMAGINATION_PROPRIETARY ? (DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000) ? 40 : DM_GAME_PROGRAM_ID == UINT64_C(0x040074A01BF12000) ? 200 : 600) : 600;
+    int ch_def = vka_pvr_tuned() ? (DM_GAME_PROGRAM_ID == UINT64_C(0x01008CF01BAAC000) ? 40 : DM_GAME_PROGRAM_ID == UINT64_C(0x040074A01BF12000) ? 200 : 600) : 600;
     g_chunk_draws = VKA_ENV("DM_VK_CHUNK", ch_def);   // live: from the next submission
     g_nx = 0; g_chunk_d0 = g_stat_draws;
     g_t_begin += now_ns() - tb0;
